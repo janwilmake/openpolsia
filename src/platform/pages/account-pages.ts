@@ -38,6 +38,7 @@
 // accepted them (from before sign-in asked; it blocks nothing). The site's look (public/pricing.html, the billing page).
 import { escapeHtml } from "../types";
 import type { PasskeyLine } from "../stepup";
+import { PASSKEY_HERE_SCRIPT } from "../passkey-client";
 import type { DashboardInvite } from "../waitlist";
 import type { GrantListItem } from "../../mcp/mcp-oauth";
 import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
@@ -155,13 +156,14 @@ export const CONFIRM_RISK =
   "Your AI can do what now needs your click (payments, limits, keys, handovers) once you say yes in the chat. At your own risk: an AI can get it wrong or be tricked.";
 /** What stays out of it, in one line (beside the switch, /help's voice) */
 export const CONFIRM_STILL = "Still in the browser: rules, your first card, Stripe's identity check, connecting accounts and deleting your account.";
-const CONFIRM_SCRIPT = `function confirmInChat(box) {
+const CONFIRM_SCRIPT = `${PASSKEY_HERE_SCRIPT}
+function confirmInChat(box, retried) {
   var on = box.checked;
   box.disabled = true;
   var back = function() { box.checked = !on; box.disabled = false; alert('Try again.'); };
   fetch('/api/account/confirm-in-chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ on: on }) })
     .then(function(r) { return r.json(); })
-    .then(function(d) { if (d && d.ok) box.disabled = false; else if (d && d.verify) { box.checked = false; location.href = d.verify; } else back(); })
+    .then(function(d) { if (d && d.ok) box.disabled = false; else if (d && d.verify) { box.checked = false; if (retried) { location.href = d.verify; return; } passkeyHere(d.purpose).then(function() { box.checked = on; confirmInChat(box, true); }, function() { location.href = d.verify; }); } else back(); })
     .catch(back);
 }`;
 

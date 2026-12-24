@@ -7133,7 +7133,14 @@ await test("decideCard and stripeRule: allowing an app's kind of live request is
     assert.equal((await clickLink(byModel.data.approvalUrl, three)).status, 404);
     assert.equal(rules().length, 0);
     // The founder's click allows it
-    await ownCheck(byModel.data.approvalUrl, q(`SELECT id FROM confirmation WHERE card_id = ?`, byModel.data.card.id)[0].id);
+    const ruleEntry = q(`SELECT id FROM confirmation WHERE card_id = ?`, byModel.data.card.id)[0].id;
+    await ownCheck(byModel.data.approvalUrl, ruleEntry);
+    // With a passkey ready and no check: Allow asks for it right on the page, for this card alone, then sends the same form
+    const inPlace = await call(byModel.data.approvalUrl, { headers: { cookie: founder } });
+    assert.match(inPlace.headers.get("content-security-policy") || "", /connect-src 'self'; script-src 'nonce-[A-Za-z0-9_-]+';/);
+    const inPlaceJs = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(await inPlace.text())![1];
+    assert.ok(inPlaceJs.includes(`purpose=${JSON.stringify(ruleEntry)},verify=${JSON.stringify(`/approvals/verify?next=${encodeURIComponent(new URL(byModel.data.approvalUrl).pathname)}&for=${ruleEntry}`)},marked=false`));
+    assert.doesNotThrow(() => new Function(inPlaceJs));
     const allowed = await clickLink(byModel.data.approvalUrl, founder);
     assert.equal(allowed.status, 200);
     assert.match(await allowed.text(), /Allowed.*shop can send this kind of live request now/s);

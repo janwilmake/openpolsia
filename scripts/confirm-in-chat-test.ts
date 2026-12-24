@@ -349,9 +349,13 @@ await test("only the founder's click turns it on: signed in, from our own page; 
   for (const c of [cookie, batch, others]) {
     const no = await post({ cookie: c, origin: ORIGIN, "sec-fetch-site": "same-origin" });
     assert.equal(no.status, 403);
-    assert.deepEqual(await no.json(), { ok: false, error: "Turning it on needs your passkey.", verify: "/approvals/verify?next=%2Faccount" });
+    assert.deepEqual(await no.json(), { ok: false, error: "Turning it on needs your passkey.", verify: "/approvals/verify?next=%2Faccount", purpose: "chat" });
     assert.ok(!isOn());
   }
+  // The switch asks for the passkey right there (passkey-client.ts), for this purpose, then posts again once; else the verify page
+  const account = await (await call(ORIGIN + "/account", { headers: { cookie } })).text();
+  assert.match(account, /var passkeyHere=\(function\(\)\{[\s\S]*post\('auth\/options',\{purpose:purpose,local:local\}\)/);
+  assert.match(account, /if \(retried\) \{ location\.href = d\.verify; return; \} passkeyHere\(d\.purpose\)\.then\(function\(\) \{ box\.checked = on; confirmInChat\(box, true\); \}, function\(\) \{ location\.href = d\.verify; \}\);/);
   const checked = `${cookie}; ${await stepupFor(main, SECRET, "u1", { purpose: "chat" })}`;
   const on = await post({ cookie: checked, origin: ORIGIN, "sec-fetch-site": "same-origin" });
   assert.equal(on.status, 200);

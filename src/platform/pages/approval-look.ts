@@ -2,7 +2,7 @@
 // card at a time) and the confirm pages under it and /mcp/approve (not yet
 // wallet, invite, transfer and secret links). Style only: the pages' words,
 // fields and buttons stay as their files make them (confirm-in-chat.ts reads
-// those), and no script. The panel in the AI's chat (mcp/mcp-apps/
+// those), and no script of its own (the passkey's: stepup.ts). The panel in the AI's chat (mcp/mcp-apps/
 // approvals.html) has the same look.
 import { LOGOS_CSS, TOKENS_CSS } from "./site-kit";
 
