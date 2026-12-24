@@ -133,7 +133,7 @@ export async function sendConnectReminders(env: Pick<Env, "DB" | "RESEND_API_KEY
             AND NOT EXISTS (SELECT 1 FROM mcp_grant g WHERE g.user_id = l.user_id AND g.client_id NOT IN ('agent-trial', 'connection-token'))
             AND NOT EXISTS (SELECT 1 FROM connect_reminder r WHERE r.user_id = l.user_id)
             AND NOT EXISTS (SELECT 1 FROM weekly_review_stop s WHERE s.user_id = l.user_id)
-            -- A company of their own (also the one Jan builds for them) or a team's: not this
+            -- A company of their own or a team's: not this
             AND NOT EXISTS (SELECT 1 FROM "company" c WHERE c.user_id = l.user_id)
             AND NOT EXISTS (SELECT 1 FROM company_member cm WHERE cm.user_id = l.user_id)
             -- Invited to someone's company: they come to work there
