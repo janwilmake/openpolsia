@@ -3172,7 +3172,6 @@ await test("paying for a campaign: each check holds in the transaction itself (s
   const cases: [string, string][] = [
     ["the ledger changed", `INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'card_bonus', 1000000, 'b:1', '${now}')`],
     ["the apps drew it", `INSERT INTO wallet_month (company_id, month, user_id, held_micros, booked_micros, closed, updated_at) VALUES ('c1', '2026-12', 'u1', 60000000, 0, 0, '${now}')`],
-    ["the cap per founder", `INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c9', 'u1', 'adjustment', 4960000000, 'adj:x', '${now}')`],
     ["the limit", `INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, created_at, paid_at, method) VALUES ('wallet:x', 'c9', 'u1', 108000, 'usd', 'paid', '${now}', '${now}', 'wallet')`],
     ["frozen", `INSERT INTO ad_profile (company_id, frozen_at, updated_at) VALUES ('c1', 'x', 'x') ON CONFLICT(company_id) DO UPDATE SET frozen_at = 'x'`],
     ["ended", `INSERT INTO ad_profile (company_id, ended_at, updated_at) VALUES ('c1', 'x', 'x') ON CONFLICT(company_id) DO UPDATE SET ended_at = 'x'`],

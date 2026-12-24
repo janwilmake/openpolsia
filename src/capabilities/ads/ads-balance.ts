@@ -20,7 +20,7 @@
 //   (closeMonth), and the founder gets it by email (ads.ts reportMonth).
 // No cash-out, no interest, no transfers between companies or owners.
 import type { AdsEnv } from "./ad-network";
-import { AD_BALANCE, ADS, ADS_SELLER, AD_CARD_WINDOW_DAYS } from "./ads-const";
+import { ADS, ADS_SELLER, AD_CARD_WINDOW_DAYS } from "./ads-const";
 import { AVAILABLE_SQL } from "../payments/wallet";
 import { CREDIT_TO_ADS, REFUNDABLE_KINDS, WALLET_REFUND_DELAY_MS, expiryRule, lotsOf } from "../payments/credit-lots";
 import { getIdentity } from "../../platform/company-identity";
@@ -89,16 +89,6 @@ export async function bvStripe(env: BalanceEnv, method: "GET" | "POST" | "DELETE
 /** What a company's ads hold for its owner outside its campaigns' reservations (micros): normally 0. */
 export async function balanceOf(db: D1Database, companyId: string, userId: string): Promise<number> {
   const r = await db.prepare(`SELECT COALESCE(SUM(amount_micros), 0) AS n FROM ad_balance_ledger WHERE company_id = ? AND user_id = ?`).bind(companyId, userId).first<{ n: number }>();
-  return Number(r?.n) || 0;
-}
-
-/** What we hold for a founder account, as SQL: its balances and what its open campaigns still have reserved (micros). */
-const HELD_SQL = (user: string) =>
-  `((SELECT COALESCE(SUM(amount_micros), 0) FROM ad_balance_ledger WHERE user_id = ${user})
-    + (SELECT COALESCE(SUM(MAX(reserved_micros - charged_micros, 0)), 0) FROM ad_campaign WHERE user_id = ${user} AND funding = 'balance' AND status IN ('launching', 'active', 'paused', 'stopped', 'approved')))`;
-
-export async function heldFor(db: D1Database, userId: string): Promise<number> {
-  const r = await db.prepare(`SELECT ${HELD_SQL("?1")} AS n`).bind(userId).first<{ n: number }>();
   return Number(r?.n) || 0;
 }
 
@@ -304,17 +294,16 @@ export async function payCampaign(env: BalanceEnv, o: { companyId: string; userI
     db
       .prepare(
         `INSERT INTO wallet_ledger (user_id, kind, amount_micros, company_id, ref, note, created_at)
-         SELECT ?1, '${CREDIT_TO_ADS}', -?2, ?3, ?4, ?12, ?5
+         SELECT ?1, '${CREDIT_TO_ADS}', -?2, ?3, ?4, ?11, ?5
           WHERE ${AVAILABLE_SQL("?1")} >= ?2
             AND (SELECT COALESCE(MAX(id), 0) FROM wallet_ledger WHERE user_id = ?1) = ?6
-            AND ${HELD_SQL("?1")} + ?2 <= ?7
-            AND ${CARD_USED_SQL("?1", "?8")} + ?9 <= ?10
+            AND ${CARD_USED_SQL("?1", "?7")} + ?8 <= ?9
             AND NOT ${DISPUTED_SQL("?1")}
             AND NOT EXISTS (SELECT 1 FROM ad_profile WHERE company_id = ?3 AND (ended_at IS NOT NULL OR frozen_at IS NOT NULL))
-            AND NOT EXISTS (SELECT 1 FROM ad_balance_ledger WHERE ref = ?13)
-            AND (SELECT COALESCE(SUM(amount_micros), 0) FROM ad_balance_ledger WHERE company_id = ?3 AND user_id = ?1) + ?2 >= ?11`
+            AND NOT EXISTS (SELECT 1 FROM ad_balance_ledger WHERE ref = ?12)
+            AND (SELECT COALESCE(SUM(amount_micros), 0) FROM ad_balance_ledger WHERE company_id = ?3 AND user_id = ?1) + ?2 >= ?10`
       )
-      .bind(o.userId, take, o.companyId, ref, at, can.money.last, AD_BALANCE.capPerFounderUsd * MICROS, nowIso(now - AD_CARD_WINDOW_DAYS * DAY_MS), cents, can.money.capCents, micros, `ads: ${o.note}`.slice(0, 300), `reserve:${o.campaignId}`),
+      .bind(o.userId, take, o.companyId, ref, at, can.money.last, nowIso(now - AD_CARD_WINDOW_DAYS * DAY_MS), cents, can.money.capCents, micros, `ads: ${o.note}`.slice(0, 300), `reserve:${o.campaignId}`),
     db
       .prepare(
         `INSERT OR IGNORE INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, created_at, paid_at, method, charge_currency, charge_cents)
