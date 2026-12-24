@@ -130,7 +130,7 @@ export async function runCompanyMove(env: Env, state: Mover, a: Record<string, a
   if (a.dryRun === true) {
     const plan = await planOf(c, true);
     if (isErr(plan)) return fail(plan.error);
-    return answer({ dryRun: true, kind: "company", from: from.slug, to: to.slug, ...plan, next: plan.blocked ? "Clear the blockers first (each says how), then ask for the plan again." : "Run each step's args in order (each app's own dryRun first is fine; an app in the background: the same call again until it says moved). Then the last step, again until done: true." });
+    return answer({ dryRun: true, kind: "company", from: from.slug, to: to.slug, ...plan, next: plan.blocked ? "Clear the blockers first (each says how), then ask for the plan again." : plan.unchecked ? "Dry-run each step with checked: false first (its args with dryRun: true); then run each step's args in order (an app in the background: the same call again until it says moved), then the last step, again until done: true." : "Run each step's args in order (each app's own dryRun first is fine; an app in the background: the same call again until it says moved). Then the last step, again until done: true." });
   }
   return runRest(c);
 }

@@ -3462,6 +3462,7 @@ await test('kind "company" dryRun: a domain whose addresses move with their apps
     assert.deepEqual(late.body.steps.map((s: any) => s.checked), [false, false, false, undefined]);
     assert.match(late.body.unchecked, /3 steps \(checked: false\) not dry-run here.*own dryRun before it/);
     assert.equal(late.body.blocked, undefined);
+    assert.match(late.body.next, /Dry-run each step with checked: false first/);
     assert.equal(snapshot(w), before);
   } finally {
     Object.assign(PLAN_LIMITS, limits);
