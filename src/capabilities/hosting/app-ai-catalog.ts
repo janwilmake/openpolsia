@@ -25,7 +25,6 @@
 import type { Env } from "../../platform/types";
 import { gatewayConfig } from "./app-ai-gateway";
 import { tokenPrices } from "./app-ai-price";
-import { alertOwner } from "../../platform/owner-alert";
 
 /** What a call is, for what it holds before it runs (app-ai.ts AI_HOLD_USD)
  *  and what its answer is. speech: speech to text; audio: speech, sound or
@@ -146,18 +145,29 @@ export async function fetchAiCatalog(env: Pick<Env, "AI_GATEWAY_ID" | "AI_GATEWA
 export const CATALOG_MIN_SHARE = 0.7;
 const priced = (ms: AiModelInfo[]) => ms.filter((m) => m.price && (m.kind !== "text" || tokenPrices(m.price, "most"))).length;
 
-type CatalogEnv = Pick<Env, "DB" | "AI_GATEWAY_ID" | "AI_GATEWAY_ACCOUNT_ID" | "AI_GATEWAY_TOKEN" | "ADMIN_EMAILS" | "RESEND_API_KEY">;
+type CatalogEnv = Pick<Env, "DB" | "AI_GATEWAY_ID" | "AI_GATEWAY_ACCOUNT_ID" | "AI_GATEWAY_TOKEN">;
+
+/** A read with far fewer priced models than the stored catalog: the stored
+ *  one stays, and the daily cron (worker.ts) emails the admins this alert
+ *  (not from here: an app's door loads this file, not the mail code). */
+export class CatalogShrunk extends Error {
+  readonly subject = "env.AI: Cloudflare's model catalog came back short";
+  readonly html: string;
+  constructor(found: number, stored: number) {
+    super(`the catalog came back with ${found} priced models, the stored one has ${stored}: kept the stored one`);
+    this.html = `<p>The daily read found ${found} priced models; the stored catalog has ${stored}. The stored one stays, so new models and prices wait until a read looks whole again. Check Cloudflare's /ai/models/search and /ai/models answers (app-ai-catalog.ts).</p>`;
+  }
+}
 
 /** The daily cron: the catalog read and kept. When it fails, or reads far
  *  fewer priced models than the stored one, the stored one stays (the
- *  latter also emailed to the admins: new models and prices wait). */
+ *  latter: CatalogShrunk, emailed to the admins: new models and prices wait). */
 export async function refreshAiCatalog(env: CatalogEnv, doFetch: typeof fetch = fetch, now = Date.now()): Promise<AiModelInfo[]> {
   const models = await fetchAiCatalog(env, doFetch);
   const before = await storedCatalog(env).catch(() => null);
   if (before && priced(models) < CATALOG_MIN_SHARE * priced(before)) {
     console.error(JSON.stringify({ ai_catalog_shrunk: priced(models), before: priced(before) }));
-    await alertOwner(env, null, "env.AI: Cloudflare's model catalog came back short", `<p>The daily read found ${priced(models)} priced models; the stored catalog has ${priced(before)}. The stored one stays, so new models and prices wait until a read looks whole again. Check Cloudflare's /ai/models/search and /ai/models answers (app-ai-catalog.ts).</p>`);
-    throw new Error(`the catalog came back with ${priced(models)} priced models, the stored one has ${priced(before)}: kept the stored one`);
+    throw new CatalogShrunk(priced(models), priced(before));
   }
   await env.DB.prepare("INSERT OR REPLACE INTO ai_catalog (id, models, at) VALUES (1, ?, ?)").bind(JSON.stringify(models), now).run();
   cached = null;

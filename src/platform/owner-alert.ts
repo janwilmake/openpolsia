@@ -2,7 +2,8 @@
 // (monitor.ts), and alerts from features such as email on own domains
 // (mail-domain.ts). From monitor@openpolsia.com in our look, through
 // sendPlatformEmail like every email of ours. An alert of one kind goes out
-// at most once per interval (alert_log, migration 0010).
+// at most once per interval (alert_log, migration 0010). Not for an app's
+// door (app-part-test): app-ai-catalog.ts leaves its alert to the cron.
 import { adminEmails } from "./types";
 import { DEFAULT_BRAND, type Brand } from "./brand";
 import { emailLayout, type LaidOutHtml } from "./email-layout";
