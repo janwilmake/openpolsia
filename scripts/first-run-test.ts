@@ -149,6 +149,8 @@ async function signIn(email: string, next = "/dashboard", b = new Browser()): Pr
   return { to: at(await b.post("/sign-in/link", fields)), b };
 }
 const idOf = (email: string) => q(`SELECT id FROM "user" WHERE email = ?`, email)[0]?.id as string;
+/** The field before the interview (a new account without a website or social): this one given */
+const giveLink = (b: Browser, url = "shop.example") => b.post("/start/interview", { lang: "en", was: "", op_hp: "", url });
 
 // ---------- /start.md ----------
 
@@ -228,6 +230,7 @@ await test("/start.md, public on both brands: the same interview, nothing of any
 await test("ChatGPT on the interview page: not there yet, said on the page, with Claude and the guide for ChatGPT Business; the tap kept per account, not as an interview opened; signed out: sign in first", async () => {
   assert.match((await new Browser().get("/start/interview/chatgpt")).headers.get("location")!, /\/sign-in\?next=%2Fstart%2Finterview$/);
   const { b } = await signIn("gpt@example.com");
+  await giveLink(b);
   const r = await b.get("/start/interview/chatgpt");
   assert.deepEqual([r.status, r.headers.get("location")], [303, "/start/interview?ai=chatgpt"]);
   const html = plain(await (await b.get("/start/interview?ai=chatgpt")).text());
@@ -242,6 +245,11 @@ await test("/start/interview: signed out, sign in first and back; a new account'
   assert.equal(new URL(out.headers.get("location")!, ORIGIN).search, "?next=%2Fstart%2Finterview");
   const { to, b } = await signIn("first@example.com");
   assert.equal(to, "/start/interview");
+  // No website or social yet: the home page's field first, nothing else (askLink); its buttons wait too
+  const ask = plain(await (await b.get("/start/interview")).text());
+  assert.ok(ask.includes('<form class="join" method="post" action="/start/interview" novalidate>') && ask.includes(`<label for="w-url">${LANGS.en.landing.url}</label>`) && !ask.includes("/start/interview/go/claude"), "the field");
+  assert.equal(at(await b.get("/start/interview/go/claude")), "/start/interview");
+  assert.equal(at(await giveLink(b, "first.example")), "/start/interview");
   const res = await b.get("/start/interview");
   assert.equal(res.status, 200);
   assert.match(res.headers.get("content-security-policy")!, /script-src 'nonce-[^']+'/);
@@ -258,19 +266,20 @@ await test("/start/interview: signed out, sign in first and back; a new account'
   assert.ok(claude > 0 && claude < grok && grok < person, "the two AIs first, a person right under them");
   assert.ok(html.includes(`${s.person} <a href="/call">${s.call}</a> · <a href="/waitlist/call">${s.number}</a>`));
   // To copy for another AI: the whole interview, theirs
-  assert.ok(html.includes(interviewMessage(BRANDS.openpolsia, "en", undefined, { links: [], email: "first@example.com" })) && !html.includes("start.md") && !html.includes("/start/interview/read"), "to copy");
+  assert.ok(html.includes(interviewMessage(BRANDS.openpolsia, "en", undefined, { links: ["https://first.example/"], email: "first@example.com" })) && !html.includes("start.md") && !html.includes("/start/interview/read"), "to copy");
   assert.equal(q(`SELECT lang FROM plan_mail_code WHERE user_id = ?`, idOf("first@example.com"))[0]?.lang, "en", "the language of their interview, for the emails");
   assert.ok(!html.includes("/start/plan"), "no paste offer");
   // The admins' list and Jan's welcome, as the waiting list's page did
   assert.ok(q(`SELECT 1 FROM waitlist_contact WHERE user_id = ?`, idOf("first@example.com")).length === 1);
   // Dutch
   const nl = plain(await (await b.req("/start/interview", { headers: { "accept-language": "nl" } })).text());
-  assert.ok(nl.includes(fill(LANGS.nl.interview.title, { brand: "OpenPolsia" })) && nl.includes(interviewMessage(BRANDS.openpolsia, "nl", undefined, { links: [], email: "first@example.com" })));
+  assert.ok(nl.includes(fill(LANGS.nl.interview.title, { brand: "OpenPolsia" })) && nl.includes(interviewMessage(BRANDS.openpolsia, "nl", undefined, { links: ["https://first.example/"], email: "first@example.com" })));
 });
 
 await test("the two buttons: the AI's own link with the message filled in, counted per AI; of them only what they gave: their links and the account's email; a company or a team: the dashboard", async () => {
   const { b } = await signIn("buttons@example.com");
-  const me = { links: [], email: "buttons@example.com" };
+  await giveLink(b, "buttons.example");
+  const me = { links: ["https://buttons.example/"], email: "buttons@example.com" };
   const c = await b.get("/start/interview/go/claude");
   assert.equal(c.status, 303);
   assert.equal(c.headers.get("location"), "https://claude.ai/new?q=" + encodeURIComponent(interviewMessage(BRANDS.openpolsia, "en", "claude", me)));
@@ -278,7 +287,7 @@ await test("the two buttons: the AI's own link with the message filled in, count
   assert.match(g.headers.get("location")!, /\/sign-in\?next=%2Fstart%2Finterview$/, "signed out: sign in, back to the page");
   const g2 = await b.get("/start/interview/go/grok-bot");
   assert.equal(g2.headers.get("location"), "https://cursor.com/grok-bot/link/v1/prompt?text=" + encodeURIComponent(interviewMessage(BRANDS.openpolsia, "en", "grok-bot", me)));
-  assert.ok(decodeURIComponent(g2.headers.get("location")!).includes("\n\nMy OpenPolsia account: buttons@example.com\n\n"), "no link given: only the account");
+  assert.ok(decodeURIComponent(g2.headers.get("location")!).includes("\n\nMy website or social: https://buttons.example/\nMy OpenPolsia account: buttons@example.com\n\n"), "the link they gave and the account");
   const long = { links: ["https://a.example/", "https://b.example/", "https://c.example/", "https://d.example/"], email: "x@example.com" };
   assert.ok(interviewMessage(BRANDS.openpolsia, "en", "claude", long).includes("My website or social: https://b.example/, https://c.example/, https://d.example/\n"), "the last three");
   // The AI reads the message, and a link can come with a sign-in someone else started: no room for a sentence

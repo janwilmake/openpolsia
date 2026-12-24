@@ -99,7 +99,7 @@ import { platformEmailOutcome } from "../capabilities/email/mail";
 import type { Brand } from "./brand";
 import type { Look } from "./email-layout";
 import { sha256Hex } from "./encode";
-import { readFirstTouch, type FirstTouch } from "./signup-source";
+import { entryOfUser, readFirstTouch, type FirstTouch } from "./signup-source";
 import { countField, countPressed, fromOurPage, sourceOfNewAccount } from "./start-flow";
 import { EMAIL_TYPED } from "./email-typed";
 import { brandOf, brandOfHost } from "./brand";
@@ -153,11 +153,17 @@ const cookieName = (url: URL) => (url.protocol === "https:" ? "__Host-op_waitlis
 const CARRIED = "~";
 const cookie = (url: URL, value: string, maxAge: number) => `${cookieName(url)}=${encodeURIComponent(value)}; Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${url.protocol === "https:" ? "; Secure" : ""}`;
 
+/** What was typed in the field, as meant: without zero-width characters
+ *  (pasted from apps), a full-width ＠ as @, and no dot at the end
+ *  ("example.com.") */
+export const typedLink = (raw: unknown): string =>
+  typeof raw === "string" ? raw.replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").replace(/\uFF20/g, "@").trim().replace(/\.+$/, "") : "";
+
 /** A website or a social profile as https://, or null. A bare domain
  *  (example.com), x.com/name, instagram.com/name, linkedin.com/in/name,
  *  tiktok.com/@name; http:// becomes https://; @name is instagram.com/name. */
 export function waitlistUrl(raw: unknown): string | null {
-  const s = typeof raw === "string" ? raw.trim().replace(/^http:\/\//i, "https://") : "";
+  const s = typedLink(raw).replace(/^http:\/\//i, "https://");
   return s && s.length <= LINK_MAX ? introLink(instagramOf(s) ?? s) : null;
 }
 
@@ -262,9 +268,9 @@ export function janWelcome(brand: Brand, name: string | null | undefined, link: 
 }
 
 const escHtml = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-/** The admins' note: who, their links, their number */
-const adminNote = (brand: Brand, email: string, links: string[], phone: string | null) =>
-  `<p>On the ${escHtml(brand.name)} waiting list:</p><ul><li>Email: ${escHtml(email)}</li><li>Links: ${links.map((l) => `<a href="${escHtml(l)}" rel="noopener nofollow ugc">${escHtml(l)}</a>`).join("<br>") || "none"}</li><li>Phone: ${phone ? `${escHtml(phone)} (recording OK)` : "none yet"}</li></ul><p>The whole list: GET /admin/api/waitlist</p>`;
+/** The admins' note: who, their links, their number, their way in (signup-source.ts entry; null: not known) */
+const adminNote = (brand: Brand, email: string, links: string[], phone: string | null, entry: string | null = null) =>
+  `<p>On the ${escHtml(brand.name)} waiting list:</p><ul><li>Email: ${escHtml(email)}</li><li>Links: ${links.map((l) => `<a href="${escHtml(l)}" rel="noopener nofollow ugc">${escHtml(l)}</a>`).join("<br>") || "none"}</li><li>Phone: ${phone ? `${escHtml(phone)} (recording OK)` : "none yet"}</li><li>Way in: ${escHtml(entry ?? "unknown")}</li></ul><p>The whole list: GET /admin/api/waitlist</p>`;
 
 const listOf = (json: string | null | undefined): string[] => {
   try {
@@ -317,9 +323,10 @@ async function changeLinks(db: D1Database, userId: string, change: (links: strin
 /** What was given in the home page's website field, per day sums of the last
  *  `days`: go (a link), handle (of those, "@name"), email (an email address
  *  and GO), then email-link (a link after it) or email-signin (a sign-in
- *  link asked for with it); the rest left */
+ *  link asked for with it); asked: a link given on the same field after
+ *  signing in, before the interview (first-run.ts); the rest left */
 export async function fieldCounts(db: D1Database, days = 30, now = Date.now()): Promise<Record<string, number>> {
-  const out: Record<string, number> = { go: 0, handle: 0, email: 0, "email-link": 0, "email-signin": 0 };
+  const out: Record<string, number> = { go: 0, handle: 0, email: 0, "email-link": 0, "email-signin": 0, asked: 0 };
   const { results } = await db.prepare(`SELECT detail, SUM(n) AS n FROM start_count WHERE step = 'field' AND day > ? GROUP BY detail`).bind(new Date(now - days * 86400_000).toISOString().slice(0, 10)).all<{ detail: string; n: number }>();
   for (const r of results ?? []) if (r.detail in out) out[r.detail] = Number(r.n);
   return out;
@@ -390,7 +397,7 @@ export async function noteNewSignup(env: WaitlistEnv, user: WaitlistUser, brand:
   const links = await linksOf(env.DB, user.id);
   if (await claimNote(env.DB, user.id, at)) {
     if (links.length) await linksNoted(env.DB, user.id, at);
-    await noteAdmins(env, `Waiting list: ${user.email}`, adminNote(brand, user.email, links, null));
+    await noteAdmins(env, `Waiting list: ${user.email}`, adminNote(brand, user.email, links, null, await entryOfUser(env.DB, user.id)));
   }
 }
 
@@ -463,7 +470,7 @@ export async function waitlistTick(env: WaitlistEnv, now = Date.now()): Promise<
       continue;
     }
     await linksNoted(env.DB, u.id, at);
-    await noteAdmins(env, `Waiting list: ${u.email} added links`, adminNote(brandOf(u.brand), u.email, links, u.phone));
+    await noteAdmins(env, `Waiting list: ${u.email} added links`, adminNote(brandOf(u.brand), u.email, links, u.phone, await entryOfUser(env.DB, u.id)));
     notes++;
   }
   return { welcomes, notes };
@@ -479,13 +486,13 @@ async function phoneOf(db: D1Database, userId: string): Promise<string | null> {
  *  connected, newest first, each with all their links.
  *  terms_at, terms_version: when they last accepted the terms and which
  *  (terms-versions.ts; null: never), for Jan before a call */
-type AdminRow = { email: string; name: string; brand: string | null; created_at: string; phone: string | null; phone_at: string | null; consented_at: string | null; consent_text: string | null; welcome_at: string | null; terms_at: string | null; terms_version: string | null };
+type AdminRow = { email: string; name: string; brand: string | null; created_at: string; entry: string | null; phone: string | null; phone_at: string | null; consented_at: string | null; consent_text: string | null; welcome_at: string | null; terms_at: string | null; terms_version: string | null };
 export async function waitlistForAdmin(db: D1Database, limit = 500): Promise<(AdminRow & { links: string[] })[]> {
-  const rows =
-    (
-      await db
+  // entry: their way in (signup-source.ts; without migration 0199: null)
+  const read = (entry: string) =>
+    db
         .prepare(
-          `SELECT u.email, u.name, u.brand, u."createdAt" AS created_at, fi.links, w.phone, w.phone_at, w.consented_at, w.consent_text, w.welcome_at,
+          `SELECT u.email, u.name, u.brand, u."createdAt" AS created_at, ${entry} AS entry, fi.links, w.phone, w.phone_at, w.consented_at, w.consent_text, w.welcome_at,
                   (SELECT t.at FROM user_terms t WHERE t.user_id = u.id AND t.status = 'accepted' ORDER BY t.at DESC, t.version_id DESC LIMIT 1) AS terms_at,
                   (SELECT t.version_id FROM user_terms t WHERE t.user_id = u.id AND t.status = 'accepted' ORDER BY t.at DESC, t.version_id DESC LIMIT 1) AS terms_version
              FROM "user" u LEFT JOIN founder_intro fi ON fi.user_id = u.id LEFT JOIN waitlist_contact w ON w.user_id = u.id
@@ -494,8 +501,8 @@ export async function waitlistForAdmin(db: D1Database, limit = 500): Promise<(Ad
             ORDER BY u."createdAt" DESC LIMIT ?`
         )
         .bind(Math.max(1, Math.min(limit, 2000)))
-        .all<AdminRow & { links: string | null }>()
-    ).results ?? [];
+        .all<AdminRow & { links: string | null }>();
+  const rows = ((await read(`(SELECT s.entry FROM signup_source s WHERE s.user_id = u.id)`).catch(() => read("NULL"))).results ?? []);
   return rows.map((r) => ({ ...r, links: listOf(r.links) }));
 }
 
@@ -503,11 +510,13 @@ const tokenKey = async (token: string) => "waitlist:" + (await sha256Hex(token))
 
 /** An emailed sign-in link to the thank-you page was made (sign-in.ts): the
  *  address this browser gave and its first visit go with it, on the server */
-export async function rememberForLink(db: D1Database, request: Request, url: URL, token: string, expiresAt: Date): Promise<void> {
+export async function rememberForLink(db: D1Database, request: Request, url: URL, token: string, expiresAt: Date, entry?: string): Promise<void> {
   const link = waitlistGiven(request, url);
   if (!link) return;
   const now = new Date().toISOString();
-  const value = JSON.stringify({ u: link, s: readFirstTouch(request.headers.get("cookie")) });
+  // (with the way in the sign-in that asked for it set: signup-source.ts entry)
+  const t = readFirstTouch(request.headers.get("cookie"));
+  const value = JSON.stringify({ u: link, s: t && entry ? { ...t, w: entry } : t });
   await db
     .batch([
       db.prepare(`DELETE FROM "verification" WHERE identifier LIKE 'waitlist:%' AND "expiresAt" < ?`).bind(now),
@@ -641,7 +650,7 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
       await later(
         linksOf(env.DB, session.user.id).then(async (links) => {
           if (links.length) await linksNoted(env.DB, session.user.id, at);
-          await noteAdmins(env, `Waiting list: ${session.user.email} left a phone number`, adminNote(brand, session.user.email, links, phone));
+          await noteAdmins(env, `Waiting list: ${session.user.email} left a phone number`, adminNote(brand, session.user.email, links, phone, await entryOfUser(env.DB, session.user.id)));
         })
       );
     }
@@ -711,7 +720,7 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
   if (form.get("seen") === "email") return await count("email"), new Response(null, { status: 204 });
   // Checked as sent; only the copy shown back is cut
   const raw = String(form.get("url") || "");
-  const typed = raw.trim();
+  const typed = typedLink(raw);
   if (EMAIL_TYPED.test(typed) && typed.length <= 254) {
     await count("email");
     const error = stringsOf(lang).landing.isEmail;

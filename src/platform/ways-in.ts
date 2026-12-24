@@ -20,7 +20,7 @@
 import { brandOf, perBrand, type BrandId, type PerBrand } from "./brand";
 import { notEvalCompany, notEvalUser } from "./evals";
 import type { Milestone, Milestones } from "./founder-step";
-import { NO_SOURCE, sourceName } from "./signup-source";
+import { NO_SOURCE, TRACKED_SQL, sourceName } from "./signup-source";
 import { PEOPLE_FROM, periodOf } from "./start-flow";
 
 const DAY = 86400_000;
@@ -165,7 +165,7 @@ export async function brandReport(db: D1Database, days = 7, now = Date.now(), le
     ),
     all<{ detail: string; brand: string; n: number }>(`SELECT detail, brand, SUM(n) AS n FROM start_count WHERE day >= ? AND day < ? AND ${VIEW} AND detail <> '' GROUP BY detail, brand`, since.slice(0, 10), until.slice(0, 10)),
     all<{ brand: string | null; referrer_host: string | null; utm_source: string | null; mcp_client: string | null; tracked: number; invited: number }>(
-      `SELECT u.brand, s.referrer_host, s.utm_source, s.mcp_client, s.user_id IS NOT NULL AS tracked, EXISTS (SELECT 1 FROM company_invite i WHERE i.accepted_by = u.id AND i.created_at < u.createdAt) AS invited
+      `SELECT u.brand, s.referrer_host, s.utm_source, s.mcp_client, ${TRACKED_SQL("s")} AS tracked, EXISTS (SELECT 1 FROM company_invite i WHERE i.accepted_by = u.id AND i.created_at < u.createdAt) AS invited
          FROM "user" u LEFT JOIN signup_source s ON s.user_id = u.id WHERE u.createdAt >= ?1 AND ${notEvalUser("u.id")} ${notUs}`,
       since,
       ...leaveOut

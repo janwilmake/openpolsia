@@ -1,8 +1,8 @@
 // The signed-in founder's pages, each with the menu (account-nav.ts):
 // - /dashboard: every company they own or are a member of, A to Z (each
 //   followed by the ones this person put under it, indented with a └ per
-//   level: company-tree.ts), with
-//   its live own domains as links, each pending one with the address the
+//   level: company-tree.ts), with the EU mark after the name of one stored
+//   in the EU (eu-mark.ts), its live own domains as links, each pending one with the address the
 //   app runs at meanwhile (its apps-domain address when it has neither),
 //   the domains it holds without an app (parked: dim, with when they renew
 //   or end), its live apps (each to its live address) and its repos, each
@@ -17,7 +17,7 @@
 //   daily ideas (routines-button.ts) and Add to ▾. With none: the interview (first-run.ts) for who has nothing yet
 //   (waitlist.ts standing), their open invites, else the signed-in address and Get started; and Use
 //   another account (Log out, then the sign-in page).
-// - /dashboard/<company>: one company: its addresses (own domains with
+// - /dashboard/<company>: one company (the EU mark in its header, too): its addresses (own domains with
 //   live or pending, a pending one with where the app runs meanwhile, and
 //   a link to each one's settings, the parked domains, the apps-domain
 //   address, the email address), its live apps (each to its live
@@ -69,6 +69,7 @@ import { OUTSIDE_EU_LABEL, outsideEuPath } from "../outside-eu";
 import { companyPath } from "../company-path";
 import { AUTOPAY_CONSENT_HEAD, AUTOPAY_CONSENT_POINTS } from "../../capabilities/hosting/app-open-consent";
 import { DPA_LABEL, dpaPath, type DpaAcceptance } from "../company-dpa-text";
+import { EU_MARK_CSS, euMark } from "./eu-mark";
 
 export const ADD_TO_CLAUDE_URL = claudeAddUrl();
 const MCP_ADDRESS = "https://openpolsia.com/mcp";
@@ -211,14 +212,13 @@ const CUSTOMER_DATA_SCRIPT = `function customerData(box) {
     .catch(function() { box.checked = !on; box.disabled = false; });
 }`;
 
-// The company page's switches under its email address (POST
-// /api/company/<id>/owner-mail, email/owner-mail.ts; /signup-mail with
-// data-what, signup-mail.ts; worker.ts)
+// The company page's switch under its email address (POST
+// /api/company/<id>/owner-mail, email/owner-mail.ts; worker.ts)
 const OWNER_MAIL_SCRIPT = `function ownerMail(box) {
   var on = box.checked;
   box.disabled = true;
   var back = function() { box.checked = !on; box.disabled = false; alert('Try again.'); };
-  fetch('/api/company/' + encodeURIComponent(box.getAttribute('data-company')) + '/' + (box.getAttribute('data-what') || 'owner-mail'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ on: on }) })
+  fetch('/api/company/' + encodeURIComponent(box.getAttribute('data-company')) + '/owner-mail', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ on: on }) })
     .then(function(r) { return r.json(); })
     .then(function(d) { if (d && d.ok) box.disabled = false; else back(); })
     .catch(back);
@@ -491,7 +491,7 @@ ${PERSONAL_SOCIALS_CSS}/* a company under another (company-tree.ts): indented, t
   .rows.cos li.d3{margin-left:36px}
   .rows.cos li.d1::before,.rows.cos li.d2::before,.rows.cos li.d3::before{left:-9px;width:5px}
 }
-${ACCOUNT_NAV_CSS}${ALSO_CSS}${ROUTINES_CSS}${GET_PAID_CSS}${CONNECT_CSS}`;
+${ACCOUNT_NAV_CSS}${ALSO_CSS}${ROUTINES_CSS}${GET_PAID_CSS}${CONNECT_CSS}${EU_MARK_CSS}.rows .co .eu{margin-left:-2px}`;
 
 /** A repo (a branch) */
 const REPO_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Repos" role="img"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="7" r="2.2"/><path d="M6 7.2v9.6M18 9.2c0 4.8-12 3-12 7.6"/></svg>`;
@@ -796,7 +796,7 @@ function companyRow(c: OverviewCompany, i: number, list: OverviewCompany[]): str
   const arrow = under.length
     ? `<button type="button" class="tg" hidden data-id="${escapeHtml(c.id)}" data-n="${under.length}" aria-expanded="true" aria-label="Companies under ${escapeHtml(c.name)}">${ARROW_ICON}</button>`
     : "";
-  return `<li${depth ? ` class="d${depth}"` : ""}>${arrow}<span class="co"><a class="name" href="${companyPath(c)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}${removeJan(c)}</span><span class="doms">${companyEntries(c)
+  return `<li${depth ? ` class="d${depth}"` : ""}>${arrow}<span class="co"><a class="name" href="${companyPath(c)}">${escapeHtml(c.name)}</a>${euMark(c.eu)}${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}${removeJan(c)}</span><span class="doms">${companyEntries(c)
     .map(entryHtml)
     .join("")}${extrasHtml(c)}</span>${under.length ? totalsHtml(c, under) : ""}${bin(c)}</li>`;
 }
@@ -989,11 +989,10 @@ const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escape
 
 /** /dashboard/<company>: its addresses, live apps and domain pages.
  *  mail: what came back for its email (mail-numbers.ts), hidden when empty.
- *  forward: its email also goes to the owner's own mailbox, for the owner;
- *  signups: the emails about its sign-ups (signup-mail.ts), the same.
+ *  forward: its email also goes to the owner's own mailbox, for the owner.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string } | null; signups?: { on: boolean } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** An EU company's services outside the EU (outside-eu.ts) */ outsideEu?: { on: boolean; at: string | null } | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton; /** Agents buying (the Money card), the owner's */ agentPay?: AgentPayView | null }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** An EU company's services outside the EU (outside-eu.ts) */ outsideEu?: { on: boolean; at: string | null } | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton; /** Agents buying (the Money card), the owner's */ agentPay?: AgentPayView | null }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   // (orders without Stripe: the way to Stripe for a business in another country stays, as on the list)
@@ -1016,13 +1015,11 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
     i.pay ? `<a href="/pay/${encodeURIComponent(c.id)}">${i.pay === "pays" ? "You pay for it" : "Pay for it"}</a>` : ""
   ].filter(Boolean);
   const body = `${lines(i.notice, i.terms)}<p class="crumb"><a href="/dashboard">Companies</a> /</p>
-<div class="head"><h1>${escapeHtml(c.name)}</h1>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</div>
+<div class="head"><h1>${escapeHtml(c.name)}${euMark(c.eu)}</h1>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</div>
 ${next ? ROUTINES_LINE + next : ""}<div class="card"><h2>Addresses</h2><ul class="rows adr">${own}${c.parked
     .map((p) => `<li><span class="name">${escapeHtml(p.domain)}</span><span class="end">parked${p.ends ? ` · ${parkedWhen(p)}` : ""}</span></li>`)
     .join("")}${c.site?.live ? `<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li>` : ""}<li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li>${
     i.forward ? `<li><label class="sw fwd"><input type="checkbox" role="switch" data-company="${escapeHtml(c.id)}"${i.forward.on ? " checked" : ""} onchange="ownerMail(this)"><span>Forward to ${escapeHtml(i.forward.to)}</span></label></li>` : ""
-  }${
-    i.signups ? `<li><label class="sw fwd"><input type="checkbox" role="switch" data-company="${escapeHtml(c.id)}" data-what="signup-mail"${i.signups.on ? " checked" : ""} onchange="ownerMail(this)"><span>Email me about sign-ups</span></label></li>` : ""
   }${
     i.mail ? `<li><span class="name">Email, 30 days</span><span class="end mail">${escapeHtml(i.mail)}</span></li>` : ""
   }</ul></div>${
@@ -1036,7 +1033,7 @@ ${next ? ROUTINES_LINE + next : ""}<div class="card"><h2>Addresses</h2><ul class
   }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${c.role === "owner" && i.agentPay ? agentPayCard(c.slug, i.agentPay) : ""}${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.outsideEu ? outsideEuRow(c.id, i.outsideEu, c.role) : ""}${i.dpa ? dpaCard(c, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
-  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", i.forward || i.signups ? OWNER_MAIL_SCRIPT : "", i.revenue?.owner ? REVENUE_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
+  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", i.forward ? OWNER_MAIL_SCRIPT : "", i.revenue?.owner ? REVENUE_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
 }
 
 /** The Team card (the owner's, only where someone else may pay:

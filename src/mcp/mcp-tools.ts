@@ -198,12 +198,7 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   deployApp: (a) => `deployed ${q(a.app ?? a.name)} to preview${a.goLive ? " and put it live" : ""}`,
   promoteApp: (a) => `put the preview of ${q(a.app ?? a.name)} live`,
   rollbackApp: (a) => `rolled ${q(a.app ?? a.name)} back to its previous live version`,
-  runAppScript: (a, out) =>
-    out?.waitingForFounder
-      ? `proposed running ${q(a.script)} on ${q(a.app)} (${short(a.env, 12)}) without a restore point: a card asks you`
-      : out?.ok === false
-        ? null
-        : `ran ${q(a.script)} on ${q(a.app)} (${short(a.env, 12)})`,
+  runAppScript: (a, out) => (out?.ok === false || out?.error ? null : `ran ${q(a.script)} on ${q(a.app)} (${short(a.env, 12)})`),
   runAppCron: (a) => `ran the cron ${q(a.name)} of ${q(a.app)} (${short(a.env, 12)})`,
   // Method and path only (never the body or the query); a read: no note
   callApp: (a) =>

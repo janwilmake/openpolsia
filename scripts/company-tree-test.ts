@@ -37,6 +37,7 @@ import { sparkHtml } from "../src/platform/pages/account-pages";
 import { formatPhone } from "../src/capabilities/phone/phone-format";
 import { toolRole } from "../src/platform/tool-roles";
 import { isAuditedCall } from "../src/mcp/mcp-tool-meta";
+import { EU_MARK_TEXT } from "../src/platform/pages/eu-mark";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -809,6 +810,41 @@ await test("before migration 0113 (no index): the same numbers", async () => {
   } finally {
     main.exec(readFileSync(join(ROOT, "migrations/0113_mcp_call_company.sql"), "utf8"));
     clearNumbers();
+  }
+});
+
+// ---------- The EU mark (eu-mark.ts) ----------
+
+await test("the EU mark: a company stored in the EU (region 'eu') has it after its name on /dashboard and on its page, to /security#eu; the others don't; before migration 0188: none, no error", async () => {
+  const row = (page: string, id: string) => {
+    const at = page.indexOf(`<a class="name" href="/dashboard/${SLUG[id]}">`);
+    return at < 0 ? "" : page.slice(at, page.indexOf("</li>", at));
+  };
+  const mark = `<a class="eu" title="${EU_MARK_TEXT}" aria-label="Stored in the EU" href="/security#eu"><svg `;
+  const err = console.error;
+  const logged: string[] = [];
+  console.error = (...a: unknown[]) => void logged.push(a.map(String).join(" "));
+  try {
+    assert.ok(!(await (await call("/dashboard", { headers: { cookie: adaCookie } })).text()).includes('class="eu"'), "no region column: no mark");
+  } finally {
+    console.error = err;
+  }
+  assert.deepEqual(logged.filter((l) => /eu mark/.test(l)), [], "and nothing logged for it");
+  main.exec(readFileSync(join(ROOT, "migrations/0188_company_region.sql"), "utf8"));
+  main.exec(`UPDATE "company" SET region = 'eu' WHERE id = 'k5'`);
+  try {
+    const html = await (await call("/dashboard", { headers: { cookie: adaCookie } })).text();
+    assert.ok(row(html, "k5").startsWith(`<a class="name" href="/dashboard/${SLUG.k5}">Zeta</a>${mark}`), row(html, "k5").slice(0, 200));
+    for (const id of ["a1", "k1", "k2", "k3", "k4"]) assert.ok(row(html, id) && !row(html, id).includes('class="eu"'), `${id}: no mark`);
+    assert.equal(html.split('class="eu"').length - 1, 1, "one mark");
+    assert.ok(html.includes(".eu svg{display:block;width:14px;height:14px"), "its CSS");
+    assert.equal((row(html, "k5").match(/<polygon /g) || []).length, 12, "12 stars");
+    const page = await (await call(`/dashboard/${SLUG.k5}`, { headers: { cookie: adaCookie } })).text();
+    assert.ok(page.includes(`<h1>Zeta${mark}`), "the company page's header");
+    assert.ok(!(await (await call(`/dashboard/${SLUG.k1}`, { headers: { cookie: adaCookie } })).text()).includes('class="eu"'), "not on another's page");
+    assert.match(readFileSync(join(ROOT, "public/security.html"), "utf8"), /<tr id="eu"><td>EU companies<\/td>/, "the anchor it links to");
+  } finally {
+    main.exec(`UPDATE "company" SET region = NULL WHERE id = 'k5'`);
   }
 });
 

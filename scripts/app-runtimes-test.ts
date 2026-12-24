@@ -530,7 +530,8 @@ function shapeOf(code: { compatibilityDate: string; mainModule: string; modules:
 }
 
 await test("every frozen runtime builds the sandbox it was recorded with (runtimes/sandboxes.json): a platform change can't alter a pinned version's sandbox", async () => {
-  const c = fakeCompany({ runtimes: RUNTIMES });
+  // (an insecure one too: its versions run on the current one, but its own build stays as it was)
+  const c = fakeCompany({ runtimes: { ...RUNTIMES, insecure: {} } });
   const apps = c.apps as any;
   try {
     for (const [name, files] of Object.entries(SHAPE_FIXTURES)) {

@@ -231,10 +231,8 @@ export const ptBr: Strings = {
   },
   signupMail: {
     next: "Veja com o {brand} os novos cadastros da minha empresa {company} e escreva para eles.",
-    stopAsk: "Parar os e-mails sobre os cadastros de {company}?",
-    stopNow: "Parar estes e-mails",
-    stopped: "Pronto",
-    stoppedLine: "Os cadastros continuam sendo salvos, e a sua IA continua vendo. Quer estes e-mails de volta? Ative na página da empresa ou peça à sua IA."
+    ended: "Estes e-mails acabaram",
+    endedLine: "Não escrevemos mais sobre os cadastros de {company}. Suas ideias diárias contam dos novos, e a sua IA vê todos eles."
   },
   ownerMail: {
     follow: "Me ajude com o {brand} a dar andamento ao e-mail {code}, enviado para a minha empresa {company}.",
@@ -331,6 +329,8 @@ Jan continua como membro da sua empresa, para ajudar. Para encerrar isso, clique
     send: "Abre com a primeira mensagem já escrita. Toque em enviar.",
     other: "Outra IA? Copie esta mensagem",
     person: "Prefere falar com uma pessoa?",
+    notYou: "Não é você?",
+    signOut: "Sair",
     call: "Marcar uma conversa",
     number: "Deixar seu número",
     planTitle: "Salve seu plano",

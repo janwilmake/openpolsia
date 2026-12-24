@@ -56,6 +56,9 @@ const classes = [D1_CLASS, KV_CLASS, QUEUE_CLASS, "Room"];
 /** runtime "other": the current build under another id, as a next runtime
  *  next to the one before */
 const REG = RUNTIMES.builds;
+// Every older runtime as it ran before it was marked insecure (their
+// versions now run on the current one), for data each of them wrote
+for (const r of Object.keys(RUNTIMES.insecure)) delete RUNTIMES.insecure[r];
 REG.other = REG[RUNTIMES.current];
 /** runtime "app": one the platform doesn't know, so every object runs in the
  *  app's own sandbox, as before app-stores.ts */

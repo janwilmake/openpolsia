@@ -127,7 +127,7 @@
       <tr><td>Git repos</td><td>Cloudflare Artifacts</td></tr>
       <tr><td>Apps with code</td><td>Each in its own Cloudflare Workers sandbox</td></tr>
       <tr><td>Copies of apps' files and code</td><td>Cloudflare Workers KV and Durable Objects near the apps' visitors, worldwide; never of EU companies. The code is encrypted with our own key. Gone within 7 days after their last use. App databases, sign-ups, email and uploads are not copied</td></tr>
-      <tr><td>EU companies</td><td>New companies of founders in Europe (an account whose country, as Cloudflare saw it at sign-up or first sign-in, is in Europe; not a company made in a trial before signing up), from 22 December 2026: the company's own database, its app databases and its files are stored only in the EU (Cloudflare's EU jurisdiction), with no copies near visitors. Account exports are stored only in the EU too, for every account. Not EU-only: the backup copy of the old accounts database (above, until 24 January 2027), Git repos, and providers outside the EU for every company. In an EU company, AI models outside the EU, phone and Git repos work only after the founder's yes. Mail: sent and stored by Resend in the US. Payments: Stripe. Cloudflare processes requests worldwide. Companies made before stay where they are for now</td></tr>
+      <tr id="eu"><td>EU companies</td><td>New companies of founders in Europe (an account whose country, as Cloudflare saw it at sign-up or first sign-in, is in Europe; not a company made in a trial before signing up), from 22 December 2026: the company's own database, its app databases and its files are stored only in the EU (Cloudflare's EU jurisdiction), with no copies near visitors. Account exports are stored only in the EU too, for every account. Not EU-only: the backup copy of the old accounts database (above, until 24 January 2027), Git repos, and providers outside the EU for every company. In an EU company, AI models outside the EU, phone and Git repos work only after the founder's yes. Mail: sent and stored by Resend in the US. Payments: Stripe. Cloudflare processes requests worldwide. Companies made before stay where they are for now</td></tr>
     </table>
 
     <h3 id="encryption">Encryption</h3>
@@ -141,7 +141,7 @@
     <h3 id="backups">Backups and restore</h3>
     <table>
       <tr><td>Trash</td><td>Deleted apps, files, repos, documents and companies: 7 days (<code>restoreFromTrash</code>)</td></tr>
-      <tr><td>App databases</td><td>A restore point before each live script run; the last 2, up to 7 days (<code>changeAppData undoScript</code>, the founder approves)</td></tr>
+      <tr><td>App databases</td><td>Point-in-time history (Durable Objects): each live script run can be undone for 29 days (<code>changeAppData undoScript</code>, the founder approves)</td></tr>
       <tr><td>Git repos</td><td>Every committed version (<code>listRepos history</code>, <code>manageRepo restoreFiles</code>)</td></tr>
       <tr><td>Platform database</td><td>Cloudflare D1 Time Travel: any minute of the last 30 days (by us)</td></tr>
       <tr><td>Company databases</td><td>Cloudflare Durable Objects: 30 days of point-in-time history. No restore tool of ours yet</td></tr>

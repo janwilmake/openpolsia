@@ -195,10 +195,20 @@ interface Facets {
 }
 interface HostState {
   id?: { toString(): string };
-  storage: { sql: any; setAlarm(t: number): Promise<void>; getAlarm(): Promise<number | null>; deleteAlarm(): Promise<void> };
+  storage: {
+    sql: any;
+    setAlarm(t: number): Promise<void>;
+    getAlarm(): Promise<number | null>;
+    deleteAlarm(): Promise<void>;
+    get(key: string): Promise<unknown>;
+    put(key: string, value: unknown): Promise<void>;
+    getCurrentBookmark?(): Promise<string>;
+    onNextSessionRestoreBookmark?(bookmark: string): Promise<string>;
+  };
   facets?: Facets;
   exports?: SandboxExports;
   waitUntil?: (p: Promise<unknown>) => void;
+  abort?: (reason?: string) => void;
 }
 
 /** A spec in a header (JSON, URI-encoded). */
@@ -244,6 +254,13 @@ export interface AppHostStub {
   destroy(incarnation: string): Promise<boolean>;
   freeze(incarnation: string, ms: number): Promise<{ ok: true; waitedMs: number } | { error: string }>;
   unfreeze(): Promise<void>;
+  // Undo of an app script (app-scripts.ts): the bookmark and object id
+  // now; undo(bookmark) schedules the restore, then arms the abort 100 ms
+  // on, so its answer goes first (the aborting call gets 1101), with a mark newer than the
+  // bookmark; undo("") after the restart: ok once the mark is gone
+  // (restarting: still the old instance). Errors are codes (UNDO_REFUSED).
+  bookmark(): Promise<{ bookmark?: string; object?: string } | { error: string }>;
+  undo(bookmark: string, token: string, object?: string): Promise<{ ok: true; redo?: string } | { restarting: true } | { error: string }>;
 }
 
 /** An operation from the company DO (AppHost.op: crons, scripts, queries,
@@ -477,7 +494,7 @@ export class AppHost extends DurableObject<Env> {
   /** How the object may write now: read-only while frozen for a move
    *  ("moving": its own message), else modeOf. */
   private modeFor(spec: HostSpec): "" | "full" | "ro" | "moving" {
-    return this.frozen() ? "moving" : modeOf(spec);
+    return this.restoring || this.frozen() ? "moving" : modeOf(spec);
   }
 
   /** A move to another company (app-move.ts) is about to copy this
@@ -502,6 +519,27 @@ export class AppHost extends DurableObject<Env> {
   async unfreeze(): Promise<void> {
     this.host.storage.sql.exec("DELETE FROM host_freeze");
     this.frozenUntil = 0;
+  }
+
+  private restoring = false;
+
+  async bookmark(): Promise<{ bookmark?: string; object?: string } | { error: string }> {
+    if (this.restoring) return this.host.abort?.("undo"), { error: "busy" };
+    return { bookmark: await this.host.storage.getCurrentBookmark?.(), object: this.host.id?.toString() };
+  }
+
+  async undo(bookmark: string, token: string, object?: string): Promise<{ ok: true; redo?: string } | { restarting: true } | { error: string }> {
+    const st = this.host.storage;
+    if (this.restoring) return bookmark ? { error: "busy" } : { restarting: true };
+    if (!bookmark) return (await st.get("undo")) === token ? { error: "same" } : { ok: true };
+    const no = this.scriptRun ? "busy" : object !== this.host.id?.toString() ? "gone" : this.frozen() ? "moving" : this.host.abort ? "" : "none";
+    if (no) return { error: no };
+    await st.put("undo", token);
+    this.restoring = true;
+    this.flushLines();
+    // The abort is armed once scheduled (or failed): the answer goes first
+    const redo = await st.onNextSessionRestoreBookmark!(bookmark).finally(() => this.waitUntil(scheduler.wait(100).then(() => this.host.abort!("undo"))));
+    return { ok: true, redo };
   }
 
   /** A visit (from the edge) or a request through env.OBJECTS: the spec is
@@ -844,7 +882,10 @@ export class AppHost extends DurableObject<Env> {
       }
     }
     this.startedFrom = useId;
-    if (opts.script) this.scriptRun = { id: spec.loaderId, worker };
+    if (opts.script) {
+      if (this.restoring) return this.host.abort?.("undo"), busy();
+      this.scriptRun = { id: spec.loaderId, worker };
+    }
     const cls = spec.cls;
     return facets.get("obj", () => ({ class: useWorker.getDurableObjectClass(cls) }));
   }

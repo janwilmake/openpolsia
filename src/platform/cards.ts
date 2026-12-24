@@ -781,7 +781,7 @@ export function editCard(sql: any, slug: SiteRef, id: string, edits: CardEdits):
 // are for what can't be undone: what leaves the company (a customer's clone
 // link, repos.ts), live money (stripe-tools.ts), Stripe's identity check,
 // a key only the founder has (secrets.ts), and an app database change
-// without undo (apps.ts: a restore point put back, a script without one).
+// without undo (apps.ts: a live object put back to before a script run).
 // What the AI can undo it does itself (deleting goes to the trash,
 // trash.ts). The code that makes the card sets payload._action (proposeCard
 // can't); decideCard runs it only when it is given `actions`, which only

@@ -23,6 +23,7 @@ import { SITE_NONE } from "../capabilities/git/repo-index";
 import { NETWORK_LABEL, accountProfile, isSocialNetwork } from "../capabilities/social/social";
 import { companyExtras, type OverviewMoney, type OverviewPhone, type OverviewTraffic } from "./overview-numbers";
 import { readContexts } from "./company-context";
+import { euCompanyIds } from "./pages/eu-mark";
 
 export interface OverviewDomain {
   hostname: string;
@@ -140,6 +141,8 @@ export interface OverviewCompany {
   /** /dashboard only: its documents and stored files (null: not read,
    *  before migration 0150) and their page, /repo/<slug>/files (files-repo.ts) */
   files?: { n: number | null; url: string };
+  /** Stored in the EU (company.region = 'eu'): the EU mark (eu-mark.ts) */
+  eu?: boolean;
 }
 
 /** A company's context as /dashboard shows it: only what is set */
@@ -360,10 +363,10 @@ export async function accountOverview(db: D1Database, userId: string, site?: str
   });
   const parents = effectiveParents(placed, new Set(list.map((c) => c.id)));
   // What each is, its stage and momentum (company-context.ts): none before migration 0134
-  const contexts = await readContexts(db, list.map((c) => c.id), now);
+  const [contexts, eu] = await Promise.all([readContexts(db, list.map((c) => c.id), now), euCompanyIds(db, list.map((c) => c.id))]);
   return treeOrder(list, parents).map(({ item, depth }) => {
     const x = contexts.get(item.id);
-    return { ...item, depth, ...(x ? { context: { stage: x.stage, oneLiner: x.oneLiner, team: x.momentum.founderAndTeam, engine: x.momentum.engine } } : {}) };
+    return { ...item, depth, ...(eu.has(item.id) ? { eu: true } : {}), ...(x ? { context: { stage: x.stage, oneLiner: x.oneLiner, team: x.momentum.founderAndTeam, engine: x.momentum.engine } } : {}) };
   });
 }
 
@@ -391,10 +394,13 @@ export async function companyOverview(db: D1Database, userId: string, companyId:
     () => db.prepare(`SELECT c.id, c.name, c.slug, c.brand, 'owner' AS role, ${REPOS}, ${APPS}, NULL AS people FROM "company" c WHERE c.id = ?1 AND c.user_id = ?2`).bind(companyId, userId).first<CompanyRow>()
   );
   if (!c) return null;
-  const { results } = await db
-    .prepare(`SELECT ${DOMAIN_COLUMNS} FROM custom_domain d WHERE d.company_id = ?1 AND ${FOUNDERS} UNION ALL ${PARKED("c.id = ?1")}`)
-    .bind(c.id)
-    .all<DomainRow>()
-    .catch(() => ({ results: [] as DomainRow[] }));
-  return companyOf(c, results || [], site);
+  const [{ results }, eu] = await Promise.all([
+    db
+      .prepare(`SELECT ${DOMAIN_COLUMNS} FROM custom_domain d WHERE d.company_id = ?1 AND ${FOUNDERS} UNION ALL ${PARKED("c.id = ?1")}`)
+      .bind(c.id)
+      .all<DomainRow>()
+      .catch(() => ({ results: [] as DomainRow[] })),
+    euCompanyIds(db, [c.id])
+  ]);
+  return { ...companyOf(c, results || [], site), ...(eu.has(c.id) ? { eu: true } : {}) };
 }

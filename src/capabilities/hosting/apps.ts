@@ -280,7 +280,7 @@ import {
   validObjectName,
   validClassName
 } from "./app-serve";
-import { hostOp, hostStub } from "./app-host";
+import { hostOp, hostStub, type AppHostStub } from "./app-host";
 import { codeId, copyTag, nearOn, type BuiltCode } from "./app-copies";
 import { errorKind } from "../../platform/log-text";
 import { APP_REGION_SQL, RegionPush, type NearRecord, type NearUnchanged } from "./app-region";
@@ -320,8 +320,6 @@ import {
   DB_BYTES_HEADER,
   MOVE_IMPORT_OP,
   SCRIPT_OP,
-  RESTORE_OP,
-  oldRuntimeFtsHint,
   SCHEDULED_OP,
   EMAIL_OP,
   EMAIL_MIN_RUNTIME,
@@ -340,7 +338,7 @@ import {
   isPrivateFile,
   syncHash
 } from "./runtime-api";
-import { ASSETS_304_MIN_RUNTIME, DOMAINS_MIN_RUNTIME, FTS_MIN_RUNTIME } from "./runtime-api";
+import { ASSETS_304_MIN_RUNTIME, DOMAINS_MIN_RUNTIME } from "./runtime-api";
 import { RUNTIMES, runtimeFor, runtimeOrder, sandboxShapeParts, type RuntimeRegistry } from "./runtimes/index";
 import {
   APP_LOG_TABLE_SQL,
@@ -372,7 +370,8 @@ import {
 import {
   APP_SCRIPT_RUN_SQL,
   SCRIPT_LIMITS,
-  BACKUP_LIMITS,
+  UNDO_DAYS,
+  undoUntil,
   scriptPath,
   isScriptContent,
   splitSql,
@@ -1224,6 +1223,12 @@ export function ensureAppTables(sql: any) {
     ["app", "auth_salt", "TEXT"],
     // The object a script ran on ("Class/name"; NULL: App/main)
     ["app_script_run", "obj", "TEXT"],
+    // The object's point-in-time bookmark right before a production run
+    // (its undo, app-scripts.ts), and after an undo the one of just before it
+    ["app_script_run", "bookmark", "TEXT"],
+    ["app_script_run", "redo_bookmark", "TEXT"],
+    // The Durable Object id the bookmark is of (an undo elsewhere is refused)
+    ["app_script_run", "undo_object", "TEXT"],
     // What the version's wrangler config and openpolsia.json add (app-config.ts:
     // assets, Durable Object bindings, vars); NULL: deployed before, served as then
     ["app_version", "config", "TEXT"],
@@ -1484,6 +1489,19 @@ interface AppRow {
 }
 /** An app that is moving to another company right now (app-move.ts). */
 const MOVING_ERROR = (name: string) => `${name} is moving to another company right now: try again once it is done (moveToCompany with the same arguments says how far it is), then in the company it moved to.`;
+
+/** What an AppHost's undo codes mean (app-host.ts bookmark and
+ *  undo). */
+const UNDO_REFUSED: Record<string, string> = {
+  busy: "A script or another undo is running on this object right now. Try again in a minute.",
+  gone: "This object isn't the one the script ran on anymore.",
+  moving: "The app is being moved to another company right now: try again once the move is done.",
+  none: "This object has no point-in-time history here.",
+  same: "The object started again without going back: nothing was changed so far (Cloudflare may still put it back at a later restart). Check the data (queryAppDb) before approving again."
+};
+
+/** An undo during a move (it copies the object the undo would rewind). */
+const UNDO_MOVING = (name: string) => `${name} is moving to another company right now, and an undo can't run during a move: try again once the move is done.`;
 
 /** An app name that isn't one of the company's: where to find the names. */
 export function noApp(name: unknown): string {
@@ -2068,10 +2086,11 @@ function scriptsNote(scripts: string[]): Record<string, unknown> {
   return scripts.length ? { scripts, scriptsNote: "App scripts aren't deployed (never served or run on deploy): run them with changeAppData script." } : {};
 }
 
-/** Founder-only card: put an app's live database back to a restore point. */
+/** Founder-only card: put an app's live object back to right before one
+ *  production script run (its point-in-time bookmark). */
 export const APP_RESTORE_DB_ACTION = "restore_app_db";
-/** Founder-only card: run one app script on a live database without a
- *  restore point (once, for that exact proof). */
+/** An old founder-only card (before every production run had its undo):
+ *  run one script without a restore point. Approving one now only closes it. */
 export const APP_SCRIPT_NO_UNDO_ACTION = "allow_script_without_undo";
 
 const TEST_LOG_LINES = 20;
@@ -3970,8 +3989,8 @@ export class CompanyApps {
     return this.usage.walletValue(`included:${monthOf(Date.now())}`) !== "" ? "paid" : "";
   }
 
-  /** Founder-only cards still waiting about this app (a restore point, a
-   *  script without one). */
+  /** Founder-only cards still waiting about this app (undoing a script
+   *  run). */
   private waitingCards(name: string): string[] {
     return ([...this.sql.exec("SELECT id, payload FROM card WHERE status = 'pending' AND kind = 'decision'")] as any[])
       .filter((c) => {
@@ -7457,8 +7476,10 @@ export class CompanyApps {
 
   /** runAppScript: run the current content of apps/<app>/scripts/<name>
    *  against one environment's database, in one transaction. Production
-   *  needs a successful preview run of the same content, and gets a
-   *  restore point first (unless withoutUndo). `who`: the chat or task. */
+   *  needs a successful preview run of the same content, and the object's
+   *  point-in-time bookmark is taken first (its undo, restoreFromCard).
+   *  withoutUndo is ignored (every production run has its undo now).
+   *  `who`: the chat or task. */
   async runScript(input: { app: string; script: string; env: string; withoutUndo?: boolean; className?: string; objectName?: string }, who: string, slug = "", by: PutBy = OWNER_PUT): Promise<Record<string, unknown>> {
     if (this.moveOut.isMoving(String(input.app || ""))) return { error: MOVING_ERROR(String(input.app)) };
     const env: AppEnv | null = input.env === "preview" || input.env === "production" ? input.env : null;
@@ -7511,7 +7532,6 @@ export class CompanyApps {
     const proof = await proofHash(p.kind, p.path, content, v.hash, objTag);
 
     // Preview first: production runs only what ran OK on preview lately
-    let approvalCard: string | null = null;
     if (env === "production") {
       const pv = this.version(a.preview_version);
       if (!pv || !(objTag ? this.metaOf(pv).classes.includes(obj.cls) : pv.has_app_class)) {
@@ -7539,12 +7559,6 @@ export class CompanyApps {
                 : "The preview runs another version of the app than live, and a JS script runs with the app's code: promote the preview first, or run it on preview again once both are the same version.";
         return { error: `Run this exact script on the preview first (changeAppData script with env "preview"). ${why} Production only runs what ran OK on preview.`, preview_required: true };
       }
-      // Without a restore point: only with the founder's OK for this proof
-      if (input.withoutUndo) {
-        const ok = this.noUndoApproval(a.name, proof);
-        if (ok.approved) approvalCard = ok.approved;
-        else return ok.pending ? { error: "The founder hasn't approved running this script without a restore point yet (a card is waiting).", cardId: ok.pending } : this.requestNoUndo(a, p.path, proof, slug);
-      }
     }
 
     const key = `${a.name}:${env}:${obj.cls}:${obj.name}`;
@@ -7554,9 +7568,23 @@ export class CompanyApps {
     const release = () => {
       if (this.scriptBusy.get(key) === id) this.scriptBusy.delete(key);
     };
+    // The undo: the object's bookmark of right now, before the script
+    // (kept here, not in the object, which an undo rewinds)
+    let bookmark: string | null = null;
+    let undoObject: string | null = null;
+    if (env === "production") {
+      const b = await this.objectBookmark(a, obj);
+      if ("error" in b && UNDO_REFUSED[b.error]) b.error = UNDO_REFUSED[b.error];
+      if ("error" in b) {
+        release();
+        return { error: `Nothing ran: the undo point of ${a.name}'s live database${objTag ? ` (${objTag})` : ""} couldn't be taken (${b.error}). Try again in a minute.` };
+      }
+      bookmark = b.bookmark;
+      undoObject = b.object || null;
+    }
     const started = Date.now();
     this.sql.exec(
-      "INSERT INTO app_script_run (id, app, env, path, hash, proof, started_at, who, approval_card, obj) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO app_script_run (id, app, env, path, hash, proof, started_at, who, obj, bookmark, undo_object) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       id,
       a.name,
       env,
@@ -7565,25 +7593,15 @@ export class CompanyApps {
       proof,
       new Date(started).toISOString(),
       String(who || "AI").slice(0, 200),
-      approvalCard,
-      objTag
+      objTag,
+      bookmark,
+      undoObject
     );
     this.pruneRuns(a.name);
-    const backup =
-      env === "production" && !approvalCard
-        ? {
-            id: id.replace(/-/g, "").slice(0, 16),
-            maxBytes: BACKUP_LIMITS.maxBytes,
-            dbLimit: APP_OBJECT_LIMITS[tier].soft,
-            keep: BACKUP_LIMITS.keep,
-            maxAgeMs: BACKUP_LIMITS.maxAgeDays * 86400_000,
-            now: started
-          }
-        : null;
     const req = new Request("https://openpolsia.internal/__openpolsia/script", {
       method: "POST",
       headers: { [OP_HEADER]: SCRIPT_OP, "Content-Type": "application/json" },
-      body: JSON.stringify({ kind: p.kind, statements, backup })
+      body: JSON.stringify({ kind: p.kind, statements })
     });
     const logs: CapturedLog[] = [];
     const settled = (async () => {
@@ -7642,56 +7660,15 @@ export class CompanyApps {
     } catch {}
   }
 
-  /** The founder's OK (an approved card, at most PROOF_DAYS old, not used by
-   *  a run yet) to run this proof on production without a restore point. */
-  private noUndoApproval(app: string, proof: string): { approved?: string; pending?: string } {
-    const since = new Date(Date.now() - PROOF_DAYS * 86400_000).toISOString();
-    const cards = [...this.sql.exec(
-      "SELECT id, status, decided_at, payload FROM card WHERE kind = 'decision' AND status IN ('pending', 'approved') AND json_extract(payload, '$._action') = ? ORDER BY created_at DESC",
-      APP_SCRIPT_NO_UNDO_ACTION
-    )] as any[];
-    let pending: string | undefined;
-    for (const c of cards) {
-      let p: any = {};
-      try {
-        p = JSON.parse(c.payload || "{}");
-      } catch {}
-      if (p.app !== app || p._proof !== proof) continue;
-      if (c.status === "pending") {
-        pending ??= c.id;
-        continue;
-      }
-      if (!c.decided_at || c.decided_at < since) continue;
-      const used = [...this.sql.exec("SELECT 1 FROM app_script_run WHERE approval_card = ? LIMIT 1", c.id)][0];
-      if (!used) return { approved: c.id };
+  /** The point-in-time bookmark of one object of an app's live version
+   *  (its AppHost), or why not. */
+  private async objectBookmark(a: AppRow, obj: ObjectRef): Promise<{ bookmark: string; object?: string } | { error: string }> {
+    try {
+      const b = await this.host(a, "production", await this.o.companyId(), obj.cls, obj.name).bookmark();
+      return "error" in b || b.bookmark ? (b as { bookmark: string; object?: string } | { error: string }) : { error: "none" };
+    } catch (e) {
+      return { error: String((e as Error)?.message || e).slice(0, 300) };
     }
-    return { pending };
-  }
-
-  /** A founder-only card: run this script on the live database without a
-   *  restore point (once). */
-  private requestNoUndo(a: AppRow, path: string, proof: string, slug: string): Record<string, unknown> {
-    const out = createCard(
-      this.sql,
-      slug,
-      {
-        kind: "decision",
-        title: `Run ${path} on ${a.name === MAIN_APP ? "the website" : a.name} without a restore point?`,
-        body:
-          `The AI wants to run the data script ${path} on the live database of ${a.name}, and no restore point can be made first (too much data). ` +
-          `It ran fine on the preview. If it goes wrong, OpenPolsia can't put the data back. Approve only if you agree with the change.`,
-        payload: { app: a.name, script: path, _proof: proof, _action: APP_SCRIPT_NO_UNDO_ACTION }
-      },
-      "operator",
-      { allowAction: true }
-    );
-    if ("error" in out) return out;
-    this.changed();
-    return {
-      error: "Running without a restore point needs the founder's OK: a card asks them now. Tell them what the script changes and why; once they approve, run it again with withoutUndo: true.",
-      cardId: out.card.id,
-      waitingForFounder: true
-    };
   }
 
   /** Store a run's outcome (also when it ends after runScript stopped
@@ -7700,20 +7677,17 @@ export class CompanyApps {
     const mask = await this.logMask();
     const ok = data.ok === true;
     const rawError = ok ? null : String(data.error || "The script failed.");
-    const noBackup = !!rawError && rawError.includes("NO_BACKUP:");
-    const error = rawError ? mask(oldRuntimeFtsHint(rawError.replace(/^(?:Error: )?NO_BACKUP: /, ""))).slice(0, 2000) : null;
+    const error = rawError ? mask(rawError).slice(0, 2000) : null;
     const rowsChanged = ok ? Math.max(0, Number(data.rowsChanged) || 0) : 0;
     const consoleLines = logs.filter((l) => l.level !== "request");
     const output = consoleLines.length ? formatLogLines(consoleLines.map((l) => ({ at: new Date(l.at).toISOString(), level: l.level, status: null, text: l.text }))).slice(0, SCRIPT_LIMITS.outputChars) : null;
-    const backupId = ok && data.backup && typeof data.backup.id === "string" ? data.backup.id : null;
     this.sql.exec(
-      "UPDATE app_script_run SET finished_at = ?, ok = ?, error = ?, rows_changed = ?, output = ?, backup_id = ? WHERE id = ?",
+      "UPDATE app_script_run SET finished_at = ?, ok = ?, error = ?, rows_changed = ?, output = ? WHERE id = ?",
       new Date().toISOString(),
       ok ? 1 : 0,
       error,
       rowsChanged,
       output,
-      backupId,
       id
     );
     await this.recordLogs(app, env, [
@@ -7739,13 +7713,13 @@ export class CompanyApps {
     // An error can quote stored data (a trigger's message, a value)
     if (error) out.error = wrapUntrusted(`error of the script ${path}`, error);
     if (ok && env === "production") {
-      out.restorePoint = backupId
-        ? `Made before the run (run ${id}). If this turns out wrong, changeAppData undoScript {app, run} asks the founder to put the live database back.`
-        : "None (withoutUndo).";
+      const run = [...this.sql.exec("SELECT * FROM app_script_run WHERE id = ?", id)][0] as ScriptRunRow | undefined;
+      const until = run ? undoUntil(run) : null;
+      out.undo = until
+        ? `Possible until ${until.slice(0, 10)} (run ${id}): changeAppData undoScript {app, run} asks the founder to put this object back to right before the run, all of its data (tables and key-value data); what was saved since is lost too. Other objects and what the script sent out aren't undone.`
+        : "None.";
     }
-    out.next = noBackup
-      ? "Nothing ran: no restore point could be made. To run it without one, call changeAppData script again with withoutUndo: true; that asks the founder with a card first, and runs only once they approved."
-      : !ok
+    out.next = !ok
         ? "Nothing was changed: the whole script was rolled back. Fix it (appLogs shows its console output) and run it on preview again."
         : env === "preview"
           ? "Check the preview data (queryAppDb env preview). Then run the same script on production; ask the founder first if it deletes data, changes many rows or the schema of live data."
@@ -7783,11 +7757,11 @@ export class CompanyApps {
   private recentRuns(app: string) {
     return ([...this.sql.exec("SELECT * FROM app_script_run WHERE app = ? ORDER BY started_at DESC LIMIT 3", app)] as ScriptRunRow[]).map((r) => {
       const v = runView(r);
-      return { id: v.id, env: v.env, script: v.script, status: v.status, rowsChanged: v.rowsChanged, startedAt: v.startedAt, restoredAt: v.restoredAt };
+      return { id: v.id, env: v.env, script: v.script, status: v.status, rowsChanged: v.rowsChanged, startedAt: v.startedAt, undoUntil: v.undoUntil, restoredAt: v.restoredAt };
     });
   }
 
-  /** A production run whose restore point can still be put back, or why not. */
+  /** A production run that can still be undone, or why not. */
   private restorableRun(app: string, runId: string): ScriptRunRow | { refused: string; close?: boolean } {
     const id = String(runId || "").trim();
     const r = [...this.sql.exec(
@@ -7800,29 +7774,22 @@ export class CompanyApps {
     )] as ScriptRunRow[];
     if (r.length !== 1) return { refused: r.length ? "More than one run starts with that id: give the full run id (appLogs scriptRuns)." : `No script run ${id} for ${app} (appLogs scriptRuns lists them).`, close: true };
     const run = r[0];
-    if (run.env !== "production") return { refused: "Only production runs have a restore point (a preview database can be fixed with another script).", close: true };
+    if (run.env !== "production") return { refused: "Only production runs can be undone (a preview database can be fixed with another script).", close: true };
     if (run.ok !== 1) return { refused: "That run didn't change anything (it failed and was rolled back).", close: true };
-    if (!run.backup_id) return { refused: "That run has no restore point (it ran with withoutUndo).", close: true };
     if (run.restored_at) return { refused: `The database was already put back to before that run (${run.restored_at}).`, close: true };
-    if (Date.parse(run.started_at) < Date.now() - BACKUP_LIMITS.maxAgeDays * 86400_000) {
-      return { refused: `That restore point is older than ${BACKUP_LIMITS.maxAgeDays} days and is gone.`, close: true };
-    }
-    const newer = ([...this.sql.exec(
-      "SELECT COUNT(*) AS n FROM app_script_run WHERE app = ? AND env = 'production' AND backup_id IS NOT NULL AND started_at > ?",
-      app,
-      run.started_at
-    )][0] as any).n as number;
-    if (newer >= BACKUP_LIMITS.keep) return { refused: `Newer script runs replaced that restore point (the last ${BACKUP_LIMITS.keep} are kept).`, close: true };
+    if (!run.bookmark) return { refused: "That run was made before undo by the object's history (it had a restore point, which can't be put back anymore). Fix the data with another script instead.", close: true };
+    if (!undoUntil(run)) return { refused: `That run is older than ${UNDO_DAYS} days: Cloudflare keeps an object's history 30 days (undo stops a day before), so it can't be undone anymore. Fix the data with another script instead.`, close: true };
     return run;
   }
 
-  /** restoreAppDb: a founder-only card that puts an app's live database
-   *  back to the restore point of one production run. */
+  /** restoreAppDb: a founder-only card that puts an app's live object back
+   *  to right before one production run. */
   requestRestore(input: { app: string; run: string }, slug: string): Record<string, unknown> {
     const a = this.app(String(input.app || ""));
     if (!a) return { error: noApp(input.app) };
     const run = this.restorableRun(a.name, input.run);
     if ("refused" in run) return { error: run.refused };
+    if (this.moveOut.isMoving(a.name)) return { error: UNDO_MOVING(a.name) };
     const waiting = ([...this.sql.exec("SELECT payload FROM card WHERE status = 'pending' AND kind = 'decision'")] as any[]).some((c) => {
       try {
         const p = JSON.parse(c.payload || "{}");
@@ -7833,6 +7800,8 @@ export class CompanyApps {
     });
     if (waiting) return { error: "A card to undo this run is already waiting for the founder." };
     const at = run.started_at.slice(0, 16).replace("T", " ");
+    const objTag = String((run as any).obj || "");
+    const what = objTag ? `the object ${objTag} of ${a.name}` : `the live database of ${a.name}`;
     const out = createCard(
       this.sql,
       slug,
@@ -7840,8 +7809,8 @@ export class CompanyApps {
         kind: "decision",
         title: `Undo the script ${run.path} on ${a.name === MAIN_APP ? "the website" : a.name}?`,
         body:
-          `This puts the live database of ${a.name} back to how it was right before ${run.path} ran (${at} UTC). ` +
-          `Everything saved after that is lost: the script's changes, later script runs, and what visitors saved since (sign-ups, orders, messages). This can't be undone.`,
+          `This puts ${what} back to how it was right before ${run.path} ran (${at} UTC): all of its data. ` +
+          `Everything saved there after that is lost: the script's changes, later script runs, and what visitors saved since (sign-ups, orders, messages). This can't be undone.`,
         payload: { app: a.name, run: run.id, _action: APP_RESTORE_DB_ACTION }
       },
       "operator",
@@ -7849,27 +7818,40 @@ export class CompanyApps {
     );
     if ("error" in out) return out;
     this.changed();
-    return { cardId: out.card.id, note: "The founder decides it in listApprovals; nothing changes until they approve. Tell them why you propose it." };
+    return {
+      cardId: out.card.id,
+      undoUntil: undoUntil(run),
+      note: "The founder decides it in listApprovals; nothing changes until they approve. Tell them why you propose it."
+    };
   }
 
-  /** The founder allowed one script run without a restore point: the
-   *  approval itself is the record (runScript looks for it). */
-  allowNoUndoFromCard(payload: Record<string, unknown>): { result: string } | { error: string; close?: boolean } {
-    if (!this.app(String(payload.app || ""))) return { error: "This app doesn't exist anymore.", close: true };
-    return { result: `Allowed once: the AI can now run ${String(payload.script || "the script")} on the live database without a restore point (for ${PROOF_DAYS} days, this exact script).` };
+  /** An old card to run a script without a restore point: not needed
+   *  anymore (every production run can be undone), so it closes. */
+  allowNoUndoFromCard(_payload: Record<string, unknown>): { result: string } | { error: string; close?: boolean } {
+    return { error: "Not needed anymore: every script run on live data can be undone now, so the AI runs it without this.", close: true };
   }
 
-  /** The founder approved putting a live database back (restore point of
-   *  one production run). */
+  /** Wait between checks while the object restarts after an undo (tests
+   *  make it shorter), and how long in all. */
+  undoPollMs = 250;
+  undoWaitMs = 15_000;
+
+  /** The founder approved an undo: the run's object goes back to its
+   *  bookmark (app-host.ts undo). After the restart its alarm is the
+   *  earlier of the bookmark's and the one of just before (rows that came
+   *  back may wait for the bookmark's; a newer one must not be lost), and a
+   *  freeze that came back goes (there was none just before: refused then). */
   async restoreFromCard(payload: Record<string, unknown>): Promise<{ result: string } | { error: string; close?: boolean }> {
     const name = String(payload.app || "");
     const a = this.app(name);
     if (!a) return { error: "This app doesn't exist anymore.", close: true };
-    // (A restore writes past the move's freeze: it waits until the move is done)
-    if (this.moveOut.isMoving(name)) return { error: MOVING_ERROR(name) };
+    // Not during a move: it copies this object (an undo waits until it is done)
+    if (this.moveOut.isMoving(name)) return { error: UNDO_MOVING(name) };
     if (a.disabled_at) return { error: `${offLine(a)}.` };
     const run = this.restorableRun(a.name, String(payload.run || ""));
     if ("refused" in run) return { error: run.refused, close: run.close };
+    // The app was made again since (deleted, a new one of the same name)
+    if (Date.parse(a.created_at) > Date.parse(run.started_at)) return { error: "This app was made again after that run: its object isn't the one the script ran on.", close: true };
     const v = this.version(a.production_version);
     // The object the run changed (App "main" unless it says another)
     const tag = String((run as any).obj || "");
@@ -7882,39 +7864,76 @@ export class CompanyApps {
     if (this.scriptBusy.has(key)) return { error: "A script is running on this database right now. Try again in a minute." };
     const token = `restore:${run.id}`;
     this.scriptBusy.set(key, token);
-    let data: Record<string, any>;
+    const what = main ? "the live database" : `the object ${tag}`;
     try {
-      const req = new Request("https://openpolsia.internal/__openpolsia/restore", {
-        method: "POST",
-        headers: { [OP_HEADER]: RESTORE_OP, "Content-Type": "application/json" },
-        body: JSON.stringify({ backup: run.backup_id })
-      });
-      const res = await this.runWorker(a, "production", v, req, undefined, undefined, undefined, obj);
-      data = (await res.json().catch(() => ({ ok: false, error: `The app answered ${res.status}.` }))) as Record<string, any>;
-    } catch (e) {
-      data = { ok: false, error: String((e as Error)?.message || e).slice(0, 500) };
+      const companyId = await this.o.companyId();
+      const spec = await this.specFor(a, "production", v, obj.cls, obj.name);
+      const stub = () => this.host(a, "production", companyId, obj.cls, obj.name);
+      const mark = `${run.id}:${crypto.randomUUID()}`;
+      const alarmOf = (h: AppHostStub) => h.alarmOp(spec, "get", null).catch(() => null);
+      const before = await alarmOf(stub());
+      let r: Awaited<ReturnType<AppHostStub["undo"]>>;
+      try {
+        r = await stub().undo(String(run.bookmark), mark, run.undo_object ?? undefined);
+      } catch (e) {
+        r = { error: String((e as Error)?.message || e).slice(0, 300) };
+      }
+      if (!("ok" in r)) {
+        const why = "error" in r ? UNDO_REFUSED[r.error] || r.error.slice(0, 300) : UNDO_REFUSED.busy;
+        await this.recordLogs(a.name, "production", [{ at: Date.now(), level: "error", text: `Undo of ${run.path} failed: ${why}` }]);
+        return { error: `Nothing was changed: ${why}` };
+      }
+      const redo = r.redo || null;
+      // Asked until the new instance answers
+      let after: Awaited<ReturnType<AppHostStub["undo"]>> = { restarting: true };
+      const until = Date.now() + this.undoWaitMs;
+      while ("restarting" in after && Date.now() < until) {
+        await new Promise((res) => setTimeout(res, this.undoPollMs));
+        after = await stub()
+          .undo("", mark)
+          .catch(() => ({ restarting: true }) as const);
+      }
+      if ("error" in after) {
+        await this.recordLogs(a.name, "production", [
+          { at: Date.now(), level: "error", text: `Undo of ${run.path} didn't happen: the object started again without going back (Cloudflare may still put it back at a later restart)` }
+        ]);
+        return { error: UNDO_REFUSED[after.error] || after.error.slice(0, 300) };
+      }
+      const now = new Date().toISOString();
+      this.sql.exec("UPDATE app_script_run SET restored_at = ?, redo_bookmark = ? WHERE id = ?", now, redo, run.id);
+      // Later runs on this object went back with it: nothing of them to undo
+      this.sql.exec(
+        "UPDATE app_script_run SET restored_at = ? WHERE app = ? AND env = 'production' AND IFNULL(obj, '') = ? AND started_at > ? AND ok = 1 AND restored_at IS NULL",
+        now,
+        a.name,
+        tag,
+        run.started_at
+      );
+      if (!("restarting" in after)) {
+        const h = stub();
+        await h.unfreeze().catch(() => {});
+        const back = await alarmOf(h);
+        const earliest = [back, before].filter((t): t is number => typeof t === "number").sort((x, y) => x - y)[0];
+        if (earliest !== undefined && earliest !== back) await h.alarmOp(spec, "set", earliest).catch((e) => console.error("apps: alarm not set after undo", String(e).slice(0, 200)));
+      }
+      this.invalidateSignups(a.name);
+      const slow = "restarting" in after;
+      await this.recordLogs(a.name, "production", [
+        {
+          at: Date.now(),
+          level: slow ? "error" : "info",
+          text: `${main ? "Database" : `Object ${tag}`} put back to before ${run.path} ran (run ${run.id.slice(0, 8)}), approved by the founder${slow ? "; it hadn't restarted yet after " + this.undoWaitMs / 1000 + " s (its alarm and freeze are as at the bookmark)" : ""}`
+        }
+      ]);
+      this.changed();
+      return {
+        result:
+          `Put ${what} back to before ${run.path} ran (${run.started_at.slice(0, 16).replace("T", " ")} UTC): all of its data.` +
+          (slow ? " It is still starting again: check it in a minute (queryAppDb)." : "")
+      };
     } finally {
       if (this.scriptBusy.get(key) === token) this.scriptBusy.delete(key);
     }
-    if (data.ok !== true) {
-      const msg = String(data.error || "The restore failed.");
-      const gone = msg.includes("NO_RESTORE_POINT:");
-      await this.recordLogs(a.name, "production", [{ at: Date.now(), level: "error", text: `Restore to before ${run.path} failed: ${msg.slice(0, 300)}` }]);
-      // A restore point with full-text tables (made on FTS_MIN_RUNTIME or
-      // later) refuses an older runtime's restore (a rollback since): say how
-      const old = !gone && !runtimeAtLeast(this.runtimeOf(v).id, FTS_MIN_RUNTIME) ? ` The live version runs on an older app runtime (${this.runtimeOf(v).id}), which can't put back full-text tables: deploy the app again, then approve this again.` : "";
-      return { error: `Nothing was changed: ${msg.replace(/^(?:Error: )?NO_RESTORE_POINT: /, "").slice(0, 300)}${old}`, close: gone };
-    }
-    const now = new Date().toISOString();
-    this.sql.exec("UPDATE app_script_run SET restored_at = ? WHERE id = ?", now, run.id);
-    // The app starts again on the restored database (nothing it kept in
-    // memory from before survives)
-    this.stopFacet(a, "production", obj);
-    this.invalidateSignups(a.name);
-    await this.recordLogs(a.name, "production", [{ at: Date.now(), level: "info", text: `Database put back to before ${run.path} ran (run ${run.id.slice(0, 8)}), approved by the founder` }]);
-    this.changed();
-    const r = data.restored || {};
-    return { result: `Put back to before ${run.path} ran (${run.started_at.slice(0, 16).replace("T", " ")} UTC): ${Number(r.tables) || 0} tables, ${Number(r.rows) || 0} rows.` };
   }
 
   // ----- Crons (app-crons.ts) -----

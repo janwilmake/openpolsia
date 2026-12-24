@@ -231,10 +231,8 @@ export const nl: Strings = {
   },
   signupMail: {
     next: "Bekijk met {brand} de nieuwe aanmeldingen van mijn bedrijf {company} en schrijf ze.",
-    stopAsk: "Geen mails meer over de aanmeldingen van {company}?",
-    stopNow: "Stop deze mails",
-    stopped: "Gestopt",
-    stoppedLine: "De aanmeldingen worden nog steeds bewaard, en je AI ziet ze nog. Toch weer deze mails? Zet ze aan op de pagina van het bedrijf, of vraag het je AI."
+    ended: "Deze mails zijn gestopt",
+    endedLine: "We mailen je niet meer over de aanmeldingen van {company}. Je dagelijkse ideeën vertellen je over nieuwe, en je AI ziet ze allemaal."
   },
   ownerMail: {
     follow: "Help me met {brand} verder met e-mail {code}, gestuurd aan mijn bedrijf {company}.",
@@ -331,6 +329,8 @@ Jan is nog lid van je bedrijf, om te helpen. Wil je dat niet meer, klik dan op "
     send: "Hij opent met het eerste bericht al ingevuld. Druk op verzenden.",
     other: "Een andere AI? Kopieer dit bericht",
     person: "Liever iemand spreken?",
+    notYou: "Niet jij?",
+    signOut: "Uitloggen",
     call: "Plan een gesprek",
     number: "Laat je nummer achter",
     planTitle: "Bewaar je plan",

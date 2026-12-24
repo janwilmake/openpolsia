@@ -48,8 +48,6 @@ export const DAILY_CAPS = {
   /** Companies' incoming email sent on to their owners (owner-mail.ts; also
    *  OWNER_MAILS_PER_DAY per company). Low while it is new (review, 16 Dec 2026) */
   owner_mail: 300,
-  /** Emails to owners about their sign-ups (signup-mail.ts) */
-  signup_mail: 2000,
   /** New OAuth clients registered for MCP (dynamic client registration, see
    *  mcp-oauth.ts; also REGISTER_PER_IP per IP address or IPv6 /64; the same
    *  public client registered again counts nothing) */
