@@ -20,6 +20,7 @@
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { fakeCompany } from "./app-fakes";
+import { minuteRates } from "./rate-fake";
 import { AGENT_HEADER, AGENT_PROOF_MS, APP_AUTH_API_HOST, CALL_APP_LIMITS, appSessionSecret, emailUserId, sealForApp, signAgentProof, resetAppAuthOnCache } from "../src/capabilities/hosting/app-auth";
 import { AppGateway } from "../src/capabilities/hosting/apps";
 import { visitorRequest } from "../src/capabilities/hosting/app-serve";
@@ -294,7 +295,10 @@ function plan(p: Plan) {
   if (p === "paid") db.exec(`INSERT INTO wallet_ledger VALUES ('u1', 'topup', 20000000, 'pi:pi_1', 'pi_1')`);
   forgetPaidAccounts();
 }
-const ctxOf = (userId: string, p: Plan = "free") => ({ apps: c.apps, db: d1(db), companyId: "c1", companySlug: "acme", paidSubscriber: p !== "free", mcp: { userId, grantId: "g1", origin: "https://openpolsia.com" } }) as unknown as ToolContext;
+/** The DO's env: its rate limiting bindings (rate-fake.ts), only in the
+ *  limits' test (none: open) */
+let rates: ReturnType<typeof minuteRates> = {};
+const ctxOf = (userId: string, p: Plan = "free") => ({ apps: c.apps, db: d1(db), env: rates, companyId: "c1", companySlug: "acme", paidSubscriber: p !== "free", mcp: { userId, grantId: "g1", origin: "https://openpolsia.com" } }) as unknown as ToolContext;
 const run = (userId: string, input: Record<string, unknown>, p: Plan = "free") => {
   plan(p);
   return (callAppTool(ctxOf(userId, p)) as any).execute({ method: "GET", env: "production", ...input }, { toolCallId: "t", messages: [] }) as Promise<any>;
@@ -362,24 +366,34 @@ await test("the platform's keys for an app environment (AUTH_SECRET, MEET_WEBHOO
   assert.match(next.body, /\[secret AUTH_SECRET of portal production\]/);
 });
 
-await test("the tool: calls per company a minute and a day (paid: ten times the minute, no day cap; a saved card alone isn't paid)", async () => {
+await test("the tool: calls per company a minute (Cloudflare's rate limiting binding, open when it fails) and a day (paid: ten times both, the day never lifted; a saved card alone isn't paid)", async () => {
   db.exec("DELETE FROM daily_cap");
-  const day = new Date().toISOString().slice(0, 10);
-  const minute = () => new Date().toISOString().slice(11, 16);
-  const fill = (kind: string, n: number) => db.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, ?, ?)`).run(day, kind, n);
+  rates = minuteRates();
+  const fill = (kind: string, n: number) => db.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, ?, ?)`).run(new Date().toISOString().slice(0, 10), kind, n);
   assert.equal((await run("u1", { app: "portal", path: "/me" })).status, 200);
-  assert.deepEqual((db.prepare(`SELECT kind, n FROM daily_cap ORDER BY kind`).all() as any[]).map((r) => [r.kind.replace(/\d\d:\d\d$/, "HH:MM"), r.n]), [["call_app:c1", 1], ["call_app_min:c1:HH:MM", 1]]);
-  fill(`call_app_min:c1:${minute()}`, CALL_APP_LIMITS.perMinute);
+  assert.deepEqual((db.prepare(`SELECT kind, n FROM daily_cap ORDER BY kind`).all() as any[]).map((r) => [r.kind, r.n]), [["call_app:c1", 1]], "the day in D1, the minute not");
+  assert.equal(rates.MINUTE_RATE_30.n.get("app:c1"), 1);
+  rates.MINUTE_RATE_30.n.set("app:c1", CALL_APP_LIMITS.perMinute);
   const limited = await run("u1", { app: "portal", path: "/me" });
-  assert.match(limited.error, /Limit: 30 useAppAsFounder calls a minute per company/);
+  assert.equal(limited.error, "Limit: 30 useAppAsFounder calls a minute per company. Wait a minute.");
   assert.equal(limited.status, undefined, "no request");
   assert.match((await run("u1", { app: "portal", path: "/me" }, "card")).error, /Limit: 30 useAppAsFounder calls a minute per company/, "the trial: a free company's limit");
   assert.equal((await run("u1", { app: "portal", path: "/me" }, "paid")).status, 200, "paid: ten times the minute");
+  assert.equal(rates.MINUTE_RATE_300.n.get("app:c1"), 1, "on the paid binding");
+  rates.MINUTE_RATE_300.n.set("app:c1", CALL_APP_LIMITS.perMinute * 10);
+  assert.match((await run("u1", { app: "portal", path: "/me" }, "paid")).error, /Limit: 300 useAppAsFounder calls a minute per company/);
+  // The binding fails: the call goes on
+  rates.MINUTE_RATE_30.fails = true;
+  assert.equal((await run("u1", { app: "portal", path: "/me" })).status, 200, "open when it fails");
+  rates = {};
   db.exec("DELETE FROM daily_cap");
   fill("call_app:c1", CALL_APP_LIMITS.perDay);
-  assert.match((await run("u1", { app: "portal", path: "/me" })).error, /Limit: 1000 useAppAsFounder calls a day per company/);
+  assert.equal((await run("u1", { app: "portal", path: "/me" })).error, "Limit: 1000 useAppAsFounder calls a day per company (UTC). Paying raises it 10×; changeAppData script does bulk changes.");
   assert.match((await run("u1", { app: "portal", path: "/me" }, "card")).error, /Limit: 1000 useAppAsFounder calls a day per company/, "the trial: a free company's limit");
-  assert.equal((await run("u1", { app: "portal", path: "/me" }, "paid")).status, 200, "paid: no day cap");
+  assert.equal((await run("u1", { app: "portal", path: "/me" }, "paid")).status, 200, "paid: ten times the day");
+  // ... never lifted: the minute counts per location and fails open
+  fill("call_app:c1", CALL_APP_LIMITS.perDay * 10);
+  assert.equal((await run("u1", { app: "portal", path: "/me" }, "paid")).error, "Limit: 10000 useAppAsFounder calls a day per company (UTC). changeAppData script does bulk changes.");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

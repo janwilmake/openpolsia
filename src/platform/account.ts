@@ -462,11 +462,18 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       ledger: cleanAll(await rows(db, `SELECT * FROM wallet_ledger WHERE user_id = ? ORDER BY id`, userId))
     },
     connections: grants.map((g) => clean(g)),
-    toolCalls: await rows(
-      db,
-      `SELECT at, company_id, client_name, tool, args, ok, ms, error FROM mcp_call WHERE grant_id IN (SELECT id FROM mcp_grant WHERE user_id = ?) ORDER BY id DESC LIMIT ${CALLS_MAX}`,
-      userId
-    ),
+    // With the name the AI sent, when it was another (migration 0202; before it: without)
+    toolCalls: await db
+      .prepare(`SELECT at, company_id, client_name, tool, asked, args, ok, ms, error FROM mcp_call WHERE grant_id IN (SELECT id FROM mcp_grant WHERE user_id = ?) ORDER BY id DESC LIMIT ${CALLS_MAX}`)
+      .bind(userId)
+      .all()
+      .then(
+        (r) => r.results ?? [],
+        (e) => {
+          if (!/no such column: asked|has no column named asked/i.test(String((e as Error)?.message ?? e))) throw e;
+          return rows(db, `SELECT at, company_id, client_name, tool, args, ok, ms, error FROM mcp_call WHERE grant_id IN (SELECT id FROM mcp_grant WHERE user_id = ?) ORDER BY id DESC LIMIT ${CALLS_MAX}`, userId);
+        }
+      ),
     // "Confirm in the chat" (confirm-switch.ts): when it was on, what they
     // agreed to, and what they were asked (no codes; a secret by its name)
     confirmInChat: {
@@ -781,9 +788,6 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM account_passkey WHERE user_id = ?`,
     `DELETE FROM account_passkey_challenge WHERE user_id = ?`,
     `DELETE FROM account_passkey_hold WHERE user_id = ?`,
-    // (files on their way: expired, so the cron deletes their bytes, then the rows)
-    `UPDATE mcp_file_upload SET expires_at = 0 WHERE state_hash IN (SELECT state_hash FROM mcp_file_call WHERE user_id = ?)`,
-    `UPDATE mcp_file_call SET expires_at = 0 WHERE user_id = ?`,
     `DELETE FROM mcp_grant WHERE user_id = ?`,
     `DELETE FROM founder_activity_day WHERE user_id = ?`,
     `DELETE FROM signup_source WHERE user_id = ?`,

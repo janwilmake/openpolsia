@@ -71,7 +71,7 @@ jobs:
           - group: mcp
             sets: mcp tool-search mcp-freeze personal-socials repos host-lookup
           - group: apps-1
-            sets: file-transfer large-upload app-rows app-provenance app-ai-api repo-public file-index app-part app-places
+            sets: large-upload app-rows app-provenance app-ai-api repo-public file-index app-part app-places
           - group: apps-2
             sets: app-cache app-files-cache secret-levels files app-near
           - group: apps-3

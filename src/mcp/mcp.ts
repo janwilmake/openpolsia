@@ -39,8 +39,7 @@
 // activateCompany, billing, deleteCompany) run here (mcp-account.ts), the
 // rest in the company DO (mcp-tools.ts: the company tools, src/tools/),
 // the app tools (pendingApprovals, decideCard, stripeRule,
-// overview, uploadFiles) here with the DO's help (mcp-apps.ts), and so
-// saveFile (files from the chat, off for now: mcp-file-transfer.ts). Every tool's title and
+// overview, uploadFiles) here with the DO's help (mcp-apps.ts). Every tool's title and
 // annotations: mcp-tool-meta.ts. Every call is logged in mcp_call (arguments in short,
 // secrets, secret values and Stripe request bodies masked; 30 days).
 // A ChatGPT connection (mcp-chatgpt.ts, isChatGptClient) doesn't get
@@ -50,7 +49,7 @@ import { revenueSwitch, revenueUrl } from "../platform/revenue-public";
 import { payersOn } from "../capabilities/payments/payer-of";
 import { reserveDailyLimit } from "../platform/caps";
 import { attestAnswer, attestationMissing } from "../platform/customer-data";
-import { burstLimit, dailyLimit, isPaidAccount, payLifts, withoutPayLines } from "../platform/paid-limits";
+import { burstLimit, isPaidAccount, paidCeiling, payLifts, withinMinute, withoutPayLines } from "../platform/paid-limits";
 import { microsoftOn } from "../platform/types";
 import { EVAL_CLIENT_ID, buildRefuses, grantForAccessToken, isBoundGrant, isBuildGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
 import { AUTO_ACCOUNT_TOOLS, autoConnectHolds, autoInstructions, autoRefusal, autoRefusesCall, isAutoGrant, ownerHere, sharedLine, socialsShared } from "./auto-connect";
@@ -82,7 +81,6 @@ import {
 import { COMPANY_TRASH_PREFIX } from "../platform/company-trash";
 import { UNIPILE_OFF, unipileConnectOn } from "../capabilities/social/unipile";
 import { APP_TOOL_NAMES, MCP_APP_MIME, appResources, appTools, claudeAppDomain, readAppResource, runAppTool, showsApps, viewTool, type McpAppStub } from "./mcp-apps";
-import { FILES_EXTENSION, SAVE_FILE, fileTransfersOn, loggedFiles, saveFileCall, saveFileTool, showsSaveFile, type SaveFileOutcome, type SaveFileStub } from "./mcp-file-transfer";
 import { SKILLS_EXTENSION, readSkillResource, skillResources, skillText, skillsRequest, type SkillsAnswer } from "./mcp-skills";
 import { companySkillResources, companySkillUri, companySkillsFor, companySkillsLine, companySkillsOf, readCompanySkill, withCompanySkills } from "./company-skills";
 import { noteSkillUse, type SkillUse } from "./mcp-skill-use";
@@ -142,18 +140,20 @@ export const MCP_MODERN_VERSIONS = ["2026-07-28"];
 // MCP Apps (io.modelcontextprotocol/ui) declared too: claude.ai shows a
 // server's views only when it does
 export const MCP_CAPABILITIES = { tools: { listChanged: false }, resources: { listChanged: false }, extensions: { [SKILLS_EXTENSION]: {}, "io.modelcontextprotocol/ui": { mimeTypes: [MCP_APP_MIME] } } };
-/** server/discover's, with file uploads where they are on (mcp-file-transfer.ts):
- *  the same for every user, as Claude keeps it for all of them */
-const discoverCapabilities = (env: Env) => (fileTransfersOn(env) ? { ...MCP_CAPABILITIES, extensions: { ...MCP_CAPABILITIES.extensions, [FILES_EXTENSION]: { upload: {} } } } : MCP_CAPABILITIES);
 /** Who answers: OpenPolsia on openpolsia.com, Firmkit on firmkit.ai (brand.ts) */
 export const serverInfoOf = (brand: Brand) => ({ name: brand.id, title: brand.name, version: "1.0.0" });
 /** How long a modern client may keep tools/list and server/discover
  *  (they follow the founder's company: private) */
 const CLAUDE_APP_DOMAIN = false;
 const PRIVATE_CACHE = { ttlMs: 60_000, cacheScope: "private" };
+/** tools/call per grant and minute (paid: burstLimit; a binding per
+ *  limit, paid-limits.ts MINUTE_RATES) */
 export const MCP_CALLS_PER_MINUTE = 60;
-/** initialize and server/discover per grant and minute */
+/** initialize and server/discover per grant and minute (as above) */
 export const MCP_STARTS_PER_MINUTE = 30;
+/** ... and a day (D1, one row per grant and day; paid: paidCeiling). The
+ *  most real use on 17-24 Dec: 896 starts by one grant in a day */
+export const MCP_STARTS_PER_DAY = 5000;
 export const MCP_CALLS_PER_DAY = 3000;
 const BODY_MAX = 1_000_000;
 
@@ -448,8 +448,6 @@ export function argsSummary(args: unknown, tool = ""): string {
     const d = (args as any).dpa;
     args = { ...(args as object), dpa: { legalName: d.legalName, accept: d.accept } };
   }
-  // Files of a chat: their names and sizes (also from a call that put their bytes in)
-  if (tool === SAVE_FILE) args = loggedFiles(args);
   // A Stripe or app path's query string can hold customer details (search by email)
   if (STRIPE_PATH_TOOLS.some((t) => bare(t) === bare(tool)) && args && typeof args === "object" && typeof (args as any).path === "string") {
     const path: string = (args as any).path;
@@ -726,10 +724,13 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   // A paid account (paid-limits.ts): no daily call limit, bursts ×10; never a trial
   const paid = !trial && (await isPaidAccount(env.DB, grant.user_id));
 
-  // initialize and server/discover: their own limit per minute (each may
-  // ask the company DO for the stage)
-  const startAllowed = async () =>
-    reserveDailyLimit(env.DB, `mcp_start:${grant.id}:${new Date().toISOString().slice(11, 16)}`, burstLimit(MCP_STARTS_PER_MINUTE, paid));
+  // initialize and server/discover: their own limits a minute (each may
+  // ask the company DO for the stage; paid-limits.ts withinMinute) and a
+  // day (the minute counts per location and fails open): the one passed,
+  // or null
+  const startsPerDay = paidCeiling(MCP_STARTS_PER_DAY, paid);
+  const startRefused = async (): Promise<"minute" | "day" | null> =>
+    !(await withinMinute(env, MCP_STARTS_PER_MINUTE, paid, `start:${grant.id}`)) ? "minute" : !(await reserveDailyLimit(env.DB, `mcp_start_day:${grant.id}`, startsPerDay)) ? "day" : null;
   // What the company still needs set up (founder-step.ts setupOf), in the
   // instructions of the founder's own AI: the session's company if it is
   // theirs, with several (choose) the one used last; not a trial's, a
@@ -749,11 +750,22 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
     const no = company ? await attestationMissing(env.DB, grant.id, company.id) : null;
     return !!no && !("since" in no);
   };
-  const startLimited = () => reply(rpcError(id, -32000, `Limit: ${burstLimit(MCP_STARTS_PER_MINUTE, paid)} initialize and server/discover requests a minute. Wait a minute.`), 429);
+  const startLimited = (over: "minute" | "day") =>
+    reply(
+      rpcError(
+        id,
+        -32000,
+        over === "minute"
+          ? `Limit: ${burstLimit(MCP_STARTS_PER_MINUTE, paid)} initialize and server/discover requests a minute. Wait a minute.`
+          : `Limit: ${startsPerDay} initialize and server/discover requests a day for this connection. Try again tomorrow (UTC).${trial || paid ? "" : payLifts(issuer, chatgpt, true)}`
+      ),
+      429
+    );
 
   if (isInitialize) {
     // A new session, on the founder's latest paid and active company
-    if (!(await startAllowed())) return startLimited();
+    const over = await startRefused();
+    if (over) return startLimited(over);
     const asked = msg.params?.protocolVersion;
     // One line per new session: which client, protocol and extensions (no
     // user data), to see what hosts support (MCP Apps, skills)
@@ -835,9 +847,6 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   state.company = resolved.company;
   state.lost = resolved.lost;
   const caller = () => callerOf(!!session);
-  // saveFile (mcp-file-transfer.ts), off in production: listed for its users
-  // whatever this request declares (the call checks that); ChatGPT can't send files
-  const savesFiles = !chatgpt && !trial && showsSaveFile(env, grant.user_id);
 
   // Not for a colleague's by their Claude organisation (auto-connect.ts)
   const autoNot = (name: string, args: Record<string, unknown> = {}) => (ACCOUNT_TOOL_NAMES.includes(name) ? !AUTO_ACCOUNT_TOOLS.includes(name) : autoRefusesCall(name, args));
@@ -845,16 +854,12 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   switch (msg.method) {
     case "server/discover": {
       seen();
-      // With file uploads on, Claude wants an answer within two seconds and
-      // never an error (it then leaves them off for a day): past the limit,
-      // or with a slow company, the instructions just don't name its stage
-      const files = fileTransfersOn(env);
-      const allowed = await startAllowed();
-      if (!allowed && !files) return startLimited();
+      const over = await startRefused();
+      if (over) return startLimited(over);
       const choose = await mustChoose(!!session);
-      const next = state.company && allowed && !choose && !(await closedHere(state.company)) ? await stageOf(state.company.id, stubOf(state.company.id), caller(), files ? 300 : undefined) : null;
+      const next = state.company && !choose && !(await closedHere(state.company)) ? await stageOf(state.company.id, stubOf(state.company.id), caller()) : null;
       return done(
-        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: discoverCapabilities(env), instructions: brandText(mcpInstructions(state.company, next, { chatgpt, editions: editions.ids, origin: issuer, onboarding: state.company ? null : await onboardingForAgent(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && state.company && !choose ? await trialClaimedAt(env.DB, state.company.id) : null, sessionless: !session, choose, alwaysAllow: await newInClaude(env.DB, grant), auto, setup: allowed ? await setupFor(state.company, choose, files ? 300 : 800) : null }), brand) },
+        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: MCP_CAPABILITIES, instructions: brandText(mcpInstructions(state.company, next, { chatgpt, editions: editions.ids, origin: issuer, onboarding: state.company ? null : await onboardingForAgent(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && state.company && !choose ? await trialClaimedAt(env.DB, state.company.id) : null, sessionless: !session, choose, alwaysAllow: await newInClaude(env.DB, grant), auto, setup: await setupFor(state.company, choose, 800) }), brand) },
         PRIVATE_CACHE
       );
     }
@@ -863,7 +868,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       const companyTools = state.company ? await stubOf(state.company.id).mcpTools(caller()) : await mcpToolListWithoutCompany();
       // Every tool with its title and annotations (mcp-tool-meta.ts), in the
       // host's brand; a ChatGPT connection's without the hidden ones
-      const all = [...accountTools(chatgpt, payersOn(env), await autoConnectForUser(env, grant.user_id)), ...[...appTools(), ...(savesFiles ? [saveFileTool()] : []), ...companyTools].map(withCompanyArg)].filter((t) => editions.hasTool(t.name) && (t.name !== "connectUnipile" || unipileConnectOn(env)));
+      const all = [...accountTools(chatgpt, payersOn(env), await autoConnectForUser(env, grant.user_id)), ...[...appTools(), ...companyTools].map(withCompanyArg)].filter((t) => editions.hasTool(t.name) && (t.name !== "connectUnipile" || unipileConnectOn(env)));
       // An agent trial: its own tool, and only the trial's (mcp-trial.ts)
       const mine = trial ? all.filter((t) => TRIAL_TOOLS.includes(t.name)) : all.filter((t) => !buildRefuses(grant, t.name) && !(auto && autoNot(t.name)));
       // The tools an AI sees: some are a few of these behind an action (tool-surface.ts)
@@ -885,13 +890,14 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       const { name, args: sentArgs, removed } = toolAlias(asked, askedArgs);
       const def = working.find((t) => t.name === name);
       const args = textBooleans(def?.inputSchema, sentArgs);
-      const minute = new Date().toISOString().slice(11, 16);
-      if (!(await reserveDailyLimit(env.DB, `mcp_min:${grant.id}:${minute}`, burstLimit(MCP_CALLS_PER_MINUTE, paid)))) {
+      if (!(await withinMinute(env, MCP_CALLS_PER_MINUTE, paid, `mcp:${grant.id}`))) {
         return done({ content: [{ type: "text", text: `Limit: ${burstLimit(MCP_CALLS_PER_MINUTE, paid)} calls a minute. Wait a minute.` }], isError: true });
       }
-      const perDay = trial ? TRIAL_CALLS_PER_DAY : MCP_CALLS_PER_DAY;
-      if (!(await reserveDailyLimit(env.DB, `mcp_day:${grant.id}`, dailyLimit(perDay, paid)))) {
-        return done({ content: [{ type: "text", text: `Limit: ${perDay} calls a day for this connection. Try again tomorrow (UTC).${trial ? "" : payLifts(issuer, chatgpt)}` }], isError: true });
+      // A day: raised ten times when paid, never lifted (the minute counts
+      // per location and fails open: paid-limits.ts)
+      const perDay = paidCeiling(trial ? TRIAL_CALLS_PER_DAY : MCP_CALLS_PER_DAY, paid);
+      if (!(await reserveDailyLimit(env.DB, `mcp_day:${grant.id}`, perDay))) {
+        return done({ content: [{ type: "text", text: `Limit: ${perDay} calls a day for this connection. Try again tomorrow (UTC).${trial || paid ? "" : payLifts(issuer, chatgpt, true)}` }], isError: true });
       }
       const started = Date.now();
       // A whoami, as early as can be: a call sent beside it isn't nudged
@@ -922,9 +928,6 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // needs none (ANY_COMPANY_TOOLS). No company to name or log it on
       let choices: McpCompany[] | null = null;
       let acting: Awaited<ReturnType<typeof actingAs>> | null = null;
-      // saveFile's answer, when it isn't a tool result: an error of the
-      // protocol, or the request to send the files
-      let files: Exclude<SaveFileOutcome, { answer: McpCallAnswer }> | null = null;
       // Whether this chat called nothing on the company yet (whoami's nudge),
       // read beside the call
       let firstCall: Promise<boolean> | null = null;
@@ -934,7 +937,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       try {
         // A deleted company is in none of them: restored beside the company tools
         const restores = name === "restoreFromTrash" && typeof args.id === "string" && args.id.startsWith(COMPANY_TRASH_PREFIX);
-        companyTool = !restores && (APP_TOOL_NAMES.includes(name) || (savesFiles && name === SAVE_FILE) || (await mcpToolListWithoutCompany()).some((t) => t.name === name));
+        companyTool = !restores && (APP_TOOL_NAMES.includes(name) || (await mcpToolListWithoutCompany()).some((t) => t.name === name));
         let callArgs: Record<string, unknown> = args;
         let refused: McpCallAnswer | null = null;
         if (companyTool && Object.prototype.hasOwnProperty.call(args, COMPANY_ARG)) {
@@ -1066,16 +1069,6 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
           const more = also && target && "content" in app && !app.isError ? await stubOf(target.id).mcpCall({ ...caller(), companyArg: !!named, ...acting }, also, {}) : null;
           if (more && "content" in more && "content" in app) answer = { ...app, content: [...app.content, ...more.content] };
         }
-        else if (target && savesFiles && name === SAVE_FILE) {
-          const out = await saveFileCall(
-            { env, caller: { ...caller(), companyArg: !!named, ...acting }, origin: issuer, company: target, stub: stubOf(target.id) as unknown as SaveFileStub, modern },
-            msg.params,
-            callArgs
-          );
-          if ("answer" in out) answer = out.answer;
-          // (answer: for the log only)
-          else (files = out), (answer = { content: [{ type: "text", text: "error" in out ? out.error.message : "" }], isError: "error" in out });
-        }
         else if (target) {
           // The role and the owner (the plan is theirs) go to the DO too
           answer = await stubOf(target.id).mcpCall({ ...caller(), companyArg: !!named, ...acting }, name, callArgs);
@@ -1150,7 +1143,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       const fromView = msg.params?._meta?.[VIEW_CALL] === true;
       // Joined through the company's Claude organisation, so without a page:
       // what it may now do with the social accounts they had, once, to them
-      if (auto && ok && companyId && state.company && !files && !run && !fromView) {
+      if (auto && ok && companyId && state.company && !run && !fromView) {
         const shared = await socialsShared(env.DB, grant.user_id, companyId);
         if (shared.length && !(await inRun(env.DB, grant.id))) {
           answer = withLine(answer, "yourSocials", sharedLine(state.company.name, shared, issuer));
@@ -1158,7 +1151,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         }
       }
       let introHint = false;
-      if (ownAI && !run && !fromView && !offered && companyId && !files && !NO_INTRO_HINT.includes(name)) {
+      if (ownAI && !run && !fromView && !offered && companyId && !NO_INTRO_HINT.includes(name)) {
         const always = wentLive || name === "whoami" || name === "overview" || (name === "companyLog" && (args.action ?? "list") === "list");
         try {
           const step = await introStep(env.DB, grant.user_id, { companyId, live: wentLive, grantId: grant.id, always });
@@ -1191,12 +1184,12 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // No whoami yet: the first company call of a chat that isn't whoami
       // (none on this company from this connection in WHOAMI_GAP_MS; most
       // clients have no MCP session to tell a chat by)
-      if (ok && firstCall && !files && !run && !fromView && (await firstCall) && !whoamiBeside(grant.id, [ref, companyId], started)) {
+      if (ok && firstCall && !run && !fromView && (await firstCall) && !whoamiBeside(grant.id, [ref, companyId], started)) {
         answer = withLine(answer, "whoami", WHOAMI_LINE);
       }
       // The company's own skills (company-skills.ts), in every AI: with
       // whoami, and on a chat's first call on the company
-      if (ok && companyId && companyTool && !files && !fromView && (name === "whoami" || (firstOnCompany && (await firstOnCompany)))) {
+      if (ok && companyId && companyTool && !fromView && (name === "whoami" || (firstOnCompany && (await firstOnCompany)))) {
         const line = companySkillsLine(await companySkillsOf(env.DB, companyId));
         if (line) answer = withLine(answer, "companySkills", line);
       }
@@ -1205,7 +1198,9 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         companyId,
         grantId: grant.id,
         client: grant.client_name,
-        tool: files && "upload" in files ? "saveFileStart" : asked.slice(0, 64),
+        tool: asked.slice(0, 64),
+        // The name the AI sent, when the façade resolved it to another (tool-surface.ts)
+        asked: called.slice(0, 64),
         args: argsSummary(logArgs(name, askedArgs, answer), asked),
         ok,
         ms: Date.now() - started,
@@ -1249,7 +1244,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       );
       // The company's activity (audit.ts): each change, also a refused one,
       // with the person whose connection made it (the owner's too)
-      if (companyId && !badRef && !lostRefused && !files && (companyTool || name === "members") && isAuditedCall(name, args) && !(name === "bashWrite" && ok && !(logArgs(name, args, answer) as { files: number }).files)) {
+      if (companyId && !badRef && !lostRefused && (companyTool || name === "members") && isAuditedCall(name, args) && !(name === "bashWrite" && ok && !(logArgs(name, args, answer) as { files: number }).files)) {
         const who = acting?.who;
         ctx.waitUntil(
           (async () =>
@@ -1267,11 +1262,8 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         );
       }
       if ("unknownTool" in answer) return reply(rpcError(id, -32602, `Unknown tool: ${called.slice(0, 64)}. tools/list has the tools; a chat's list can be out of date: start a new chat.`));
-      // (its resultType over done's "complete")
-      if (files && "upload" in files) return done({ resultType: "upload_required", ...files.upload });
       // (last: its codes are in no log)
-      if (!files && !chatgpt) answer = await offerConfirm(env, ctx, { grant, origin: issuer, tool: name, args, company: worked?.id ?? null }, answer);
-      if (files) return reply({ jsonrpc: "2.0", id, error: files.error }, files.error.code === -32021 && modern ? 400 : 200);
+      if (!chatgpt) answer = await offerConfirm(env, ctx, { grant, origin: issuer, tool: name, args, company: worked?.id ?? null }, answer);
       return done(answer);
     }
     default:
@@ -1401,21 +1393,24 @@ async function stageOf(companyId: string, stub: McpStub, caller: McpCaller, wait
 }
 
 /** One tools/call in mcp_call; a failed one with its error text (the
- *  column of migration 0091: without it, the row without the text). */
+ *  column of migration 0091), and the name the AI sent when it isn't the
+ *  tool logged (migration 0202). A column not there yet: the row without
+ *  it (asked first, then the error). */
 export async function logMcpCall(
   db: D1Database,
-  c: { at: string; companyId: string; grantId: string; client: string; tool: string; args: string; ok: boolean; ms: number; error?: string | null }
+  c: { at: string; companyId: string; grantId: string; client: string; tool: string; args: string; ok: boolean; ms: number; error?: string | null; asked?: string | null }
 ): Promise<void> {
-  const base = [c.at, c.companyId, c.grantId, c.client, c.tool, c.args, c.ok ? 1 : 0, c.ms];
-  const plain = () => db.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, args, ok, ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).bind(...base).run();
+  const base: [string, unknown][] = [["at", c.at], ["company_id", c.companyId], ["grant_id", c.grantId], ["client_name", c.client], ["tool", c.tool], ["args", c.args], ["ok", c.ok ? 1 : 0], ["ms", c.ms]];
+  const extra: [string, unknown][] = [...(c.error ? [["error", c.error] as [string, unknown]] : []), ...(c.asked && c.asked !== c.tool ? [["asked", c.asked.slice(0, 64)] as [string, unknown]] : [])];
+  const insert = (cols: [string, unknown][]) => db.prepare(`INSERT INTO mcp_call (${cols.map(([k]) => k).join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).bind(...cols.map(([, v]) => v)).run();
   try {
-    if (!c.error) await plain();
-    else {
+    // Without asked, then without the error too (the newest column goes first)
+    for (let keep = extra.length; ; keep--) {
       try {
-        await db.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, args, ok, ms, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(...base, c.error).run();
+        await insert([...base, ...extra.slice(0, keep)]);
+        return;
       } catch (e) {
-        if (!/no (such )?column|has no column/i.test(String(e))) throw e;
-        await plain();
+        if (keep === 0 || !/no (such )?column|has no column/i.test(String(e))) throw e;
       }
     }
   } catch (e) {

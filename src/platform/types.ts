@@ -66,6 +66,12 @@ export interface Env {
   APP_CPU_RATE?: { limit(o: { key: string }): Promise<{ success: boolean }> };
   /** How fast one company's apps may store and delete files (app-files.ts FILES_RATE_LIMIT) */
   FILES_RATE?: { limit(o: { key: string }): Promise<{ success: boolean }> };
+  /** MCP's and useAppAsFounder's per-minute limits, one binding per limit
+   *  (paid-limits.ts MINUTE_RATES, withinMinute) */
+  MINUTE_RATE_30?: { limit(o: { key: string }): Promise<{ success: boolean }> };
+  MINUTE_RATE_300?: { limit(o: { key: string }): Promise<{ success: boolean }> };
+  MINUTE_RATE_60?: { limit(o: { key: string }): Promise<{ success: boolean }> };
+  MINUTE_RATE_600?: { limit(o: { key: string }): Promise<{ success: boolean }> };
   GOOGLE_CLIENT_ID: string;
   GOOGLE_CLIENT_SECRET: string;
   /** Sign in with Microsoft (auth.ts): the Entra app's client id and a
@@ -178,10 +184,6 @@ export interface Env {
   /** ... for which companies: ids, comma-separated; "*": all; unset or empty:
    *  none, so off */
   EMA_COMPANIES?: string;
-  /** Files from a chat straight to a tool, saveFile (mcp-file-transfer.ts):
-   *  unset or empty: off; user ids (comma-separated): on, the tool only for
-   *  them; "on": for everyone. Only once Anthropic approved our hosts */
-  MCP_FILES?: string;
   /** "true": a person in the team may pay for a company (payer-of.ts);
    *  unset or empty: its owner always does */
   TEAM_PAYER?: string;

@@ -10,7 +10,7 @@
 //   tools that name a company; domains, daily ideas), one
 //   query per call, so a change counts at once;
 // - the links a connection left (upload links and drop zones, secret links,
-//   file links, files sent by saveFile) ask it too: claude-org.ts usableGrant
+//   file links) ask it too: claude-org.ts usableGrant
 //   with the company; a confirmInChat code (confirm-in-chat.ts); a social
 //   link (social-link.ts) leaves such a company out. What a
 //   signed-in person decides in the browser (/approvals) stays as it was;

@@ -1,12 +1,15 @@
 // Daily count limits that only guard against free-account abuse, or whose
 // use is billed as usage or can be undone, are lifted for paid accounts and
-// their companies (Jan, 8 Dec 2026): new companies, MCP calls a day, secret
+// their companies (Jan, 8 Dec 2026): new companies, secret
 // links, uploaded bytes, file reads and writes, CPU time per request
 // (an app's limits.cpu_ms, app-serve.ts APP_CPU_MAX_MS). Limits on something shared
 // are ten times higher instead (paidCeiling): repo commits and clone links
 // (the platform-wide DAILY_CAPS), domain connects, subdomain assigns and
 // DNS changes (Cloudflare's API, custom hostnames), the company's own email
-// (sendMail and replies: 200 a day, mail.ts). MCP's per-minute burst
+// (sendMail and replies: 200 a day, mail.ts), and MCP's own load: tool
+// calls and starts a day per connection, useAppAsFounder a day per company
+// (their per-minute limits count per Cloudflare location and fail open, so
+// the day is what bounds them; 24 Dec). MCP's per-minute burst
 // limits are ten times higher too. Free accounts keep the limits as they
 // are; their refusals say that paying lifts or raises them (payLifts; never
 // to ChatGPT).
@@ -36,6 +39,41 @@ const cache = new Map<string, { paid: boolean; until: number }>();
 export const dailyLimit = (limit: number, paid: boolean): number => (paid ? LIFTED : limit);
 /** A per-minute limit: ten times higher when paid. */
 export const burstLimit = (limit: number, paid: boolean): number => (paid ? limit * PAID_BURST : limit);
+
+/** The per-minute burst limits of MCP (tool calls and starts per grant)
+ *  and of useAppAsFounder (per company), on Cloudflare's rate limiting
+ *  bindings, not D1 rows (they were 83% of daily_cap's rows): one binding
+ *  per limit, free and paid (burstLimit), each 60 seconds (wrangler.json
+ *  ratelimits, both envs; scripts/mcp-test.ts checks they match). A binding
+ *  counts per Cloudflare location, which is enough for a burst guard; the
+ *  daily limits stay exact in D1. The key says what is counted (mcp:,
+ *  start: and app: with the grant or company id). */
+export const MINUTE_RATES = { 30: ["MINUTE_RATE_30", "MINUTE_RATE_300"], 60: ["MINUTE_RATE_60", "MINUTE_RATE_600"] } as const;
+export type MinuteLimit = keyof typeof MINUTE_RATES;
+export type MinuteRateEnv = Partial<Record<(typeof MINUTE_RATES)[MinuteLimit][number], { limit(o: { key: string }): Promise<{ success: boolean }> }>>;
+/** Whether this call fits the minute (free: `limit`; paid: burstLimit's).
+ *  Fails open, as MEET_RATE and APP_RATE do: without the binding (tests,
+ *  local dev) or when it errs, the call goes on (the daily limit in D1
+ *  still counts it). */
+export async function withinMinute(env: MinuteRateEnv | undefined, limit: MinuteLimit, paid: boolean, key: string): Promise<boolean> {
+  const name = MINUTE_RATES[limit][paid ? 1 : 0];
+  const rate = env?.[name];
+  if (!rate) return warnOpen(name, "missing"), true;
+  try {
+    return (await rate.limit({ key })).success !== false;
+  } catch (e) {
+    warnOpen(name, String(e).slice(0, 120));
+    return true;
+  }
+}
+/** Once per binding and isolate: a per-minute limit that let calls through
+ *  unchecked (missing or failing) */
+const warnedOpen = new Set<string>();
+function warnOpen(name: string, why: string) {
+  if (warnedOpen.has(name)) return;
+  warnedOpen.add(name);
+  console.warn(`rate limit ${name} open: ${why}`);
+}
 /** Paid accounts' ceiling for a daily limit on something shared (the
  *  platform-wide DAILY_CAPS, Cloudflare's API, custom hostnames): this
  *  times the free limit, never lifted */

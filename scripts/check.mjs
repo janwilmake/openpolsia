@@ -99,7 +99,6 @@ const TESTS = {
   seo: ["app-seo-test", "seo-reach-test"], // also in app-edge
   "seo-reach": ["seo-reach-test"], // missing pages (404s people got, where from), "redirects" in openpolsia.json (301 before the app, query kept, prefixes, checked at deploy, named by testApp and promoteApp), llms.txt, AI crawler visits per crawler; also in app-edge and seo
   "large-upload": ["large-upload-test"], // large uploads (mcp-upload-large.ts, r2-presign.ts): the signer against AWS's SigV4 example and an independent PUT vector, /sign's limits paid and without a card (two at once, a share given back), apps/ and documents refused, links to staging and /done adopting (the trash then, a large file copied by R2; what others write at a path never touched), indexing, billing and metering once, the cron's pass, order and close (revoked links save nothing, late PUTs swept unsaved), a refused /sign leaving the link usable; the one shell command run for real with sh and zsh; paying lifts the per-file and daily caps; the real worker, D1 on SQLite
-  "file-transfer": ["file-transfer-test", "photo-test"], // photo-test: photos made ready for an app's pages (photo.ts) on real JPEG, PNG and WebP files: smaller, upright, no location; files from a chat straight to saveFile (the MCP extension io.modelcontextprotocol/files), both sides played: the first call, the one-time URLs, the second call, what each refuses, the switch, the sweep; the real worker, D1 on SQLite
   "repo-public": ["repo-public-test"], // the agent's setRepoPublic: both ways, only the named company's repo, an admin's, in the activity (and the page's switch); the real worker, D1 on SQLite
   "app-provenance": ["app-provenance-test"], // App Provenance ("source": "public"): one commit per live version in the app's own public repo, the in-toto statement in a DSSE envelope (checked by the spec's own verify.js), no key = nothing unsigned, the secrets refusal, Link rel="provenance", the page; real git, fake Artifacts
   repos: ["repos-host-test", "repo-import-test"], // repo-import-test: importRepo (url, bundle), repoPushLink and the branch sync, on real git (git upload-pack/receive-pack)
@@ -201,7 +200,7 @@ try {
       // Minified as it is deployed (wrangler.json), names kept as wrangler does
       minify: true,
       keepNames: true,
-      external: ["stripe", "miniflare", "esbuild", "sharp", "typescript"],
+      external: ["stripe", "miniflare", "esbuild", "typescript"],
       // The worker imports the public pages and the skills as text
       // (src/html.d.ts, src/md.d.ts), the PNG logo as bytes (src/png.d.ts)
       loader: { ".html": "text", ".md": "text", ".png": "binary", ".webp": "binary", ".wasm": "binary" },
