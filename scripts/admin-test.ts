@@ -532,14 +532,14 @@ async function main() {
     // In the company DO
     const doDb = new DatabaseSync(":memory:");
     const sql = shim(doDb);
-    ok(eq(companyFunnelFacts(sql), { live: false, signup: false }), "DO facts: no tables, nothing reached");
+    ok(eq({ ...companyFunnelFacts(sql), messages: undefined }, { live: false, signup: false, messages: undefined }), "DO facts: no tables, nothing reached");
     doDb.exec(`CREATE TABLE app_version (id TEXT, app TEXT, env TEXT);
       CREATE TABLE an_day (app TEXT, env TEXT, day TEXT, forms INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE an_dim (app TEXT, env TEXT, day TEXT, kind TEXT, key TEXT, n INTEGER)`);
     doDb.exec(`INSERT INTO app_version VALUES ('v1', 'site', 'preview'); INSERT INTO an_day VALUES ('site', 'preview', '2026-12-01', 3);`);
-    ok(eq(companyFunnelFacts(sql), { live: false, signup: false }), "DO facts: a preview and its forms don't count");
+    ok(eq({ ...companyFunnelFacts(sql), messages: undefined }, { live: false, signup: false, messages: undefined }), "DO facts: a preview and its forms don't count");
     doDb.exec(`INSERT INTO app_version VALUES ('v2', 'site', 'production'); INSERT INTO an_dim VALUES ('site', 'production', '2026-12-01', 'api', 'POST /signup', 1);`);
-    ok(eq(companyFunnelFacts(sql), { live: true, signup: true }), "DO facts: a live version; a POST /signup to the live app");
+    ok(eq({ ...companyFunnelFacts(sql), messages: undefined }, { live: true, signup: true, messages: undefined }), "DO facts: a live version; a POST /signup to the live app");
     doDb.exec(`DELETE FROM an_dim; INSERT INTO an_day VALUES ('site', 'production', '2026-12-02', 1);`);
     ok(companyFunnelFacts(sql).signup, "DO facts: a form post to the live app");
     // As it is stored now: a row of counts a day (analytics.ts)

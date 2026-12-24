@@ -100,7 +100,7 @@ import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal } from "../platform/memb
 import { toolRole } from "../platform/tool-roles";
 import { emailOf, recordAudit } from "../platform/audit";
 import { inRun, introStep, isRunCall, markRun } from "../platform/founder-intro";
-import { aiStepOf, dashboardStep, firstPostWaits, inTime, localOrdersRead, refreshStep, SEEN_STEPS, setupOf, SETUP_WORDS, stepPastPosts, SOCIAL_ASKS, type Setup } from "../platform/founder-step";
+import { aiStepOf, dashboardPlace, dmLinks, DM_STEPS, firstPostWaits, inTime, localOrdersRead, messagesMade, refreshStep, SEEN_STEPS, setupOf, SETUP_WORDS, stepPastPosts, SOCIAL_ASKS, withMessages, type Setup } from "../platform/founder-step";
 import { CLAUDE_APP_IDS } from "./client-ids";
 import { IDEAS_TOOL_NAMES } from "../platform/ideas/ideas";
 import { FOUNDER_TOOL_NAMES } from "./mcp-founder-intro";
@@ -1203,26 +1203,32 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       });
       ctx.waitUntil(logged);
       // A link to connect an account asked for: the step moves on now, also
-      // when the link is never used (founder-step.ts socialAsked)
-      if (ownAI && SOCIAL_ASKS.includes(asked)) ctx.waitUntil(logged.then(() => refreshStep(env, grant.user_id)).catch((e) => console.error("step not refreshed", String(e).slice(0, 120))));
+      // when the link is never used (founder-step.ts socialAsked); an ad
+      // after the messages to people they know (dmsAgain) too
+      if (ownAI && (SOCIAL_ASKS.includes(asked) || asked === "adCampaign")) ctx.waitUntil(logged.then(() => refreshStep(env, grant.user_id)).catch((e) => console.error("step not refreshed", String(e).slice(0, 120))));
       // The founder's one next step in the company the call names
       // (founder-step.ts, the dashboard's Next line), for the owner's own AI
       // in a chat: with whoami and the overview the hourly row; after a page
-      // put live or a form tested (or a row from before their AI's first
-      // call) made again first, which moves the dashboard on too. One
-      // question at a time: not beside the daily ideas' offer or the intro's
-      // question. How to offer it: NEXT_STEP_LINE
-      if (ownAI && !run && !fromView && !offered && !introHint && companyId && (name === "whoami" || name === "overview" || wentLive || name === "testAppWrite")) {
+      // put live, a form tested or the links for messages made (or a row
+      // from before their AI's first call) made again first, which moves the
+      // dashboard on too. One question at a time: not beside the daily
+      // ideas' offer or the intro's question. How to offer it: NEXT_STEP_LINE
+      const madeLinks = ok && ownAI && companyId && dmLinks(name, args) ? messagesMade(env.DB, grant.user_id, companyId, new Date(started).toISOString()) : null;
+      if (madeLinks) ctx.waitUntil(madeLinks);
+      const stepDone = wentLive || name === "testAppWrite" || !!madeLinks;
+      if (ownAI && !run && !fromView && !offered && !introHint && companyId && (name === "whoami" || name === "overview" || stepDone)) {
         const userId = grant.user_id;
-        const kept = () => dashboardStep(env, userId, Date.now(), companyId);
-        const fresh = async () => (await logged.catch(() => {}), await inTime(() => refreshStep(env, userId)), kept());
-        const [running, was] = await Promise.all([inRun(env.DB, grant.id), wentLive || name === "testAppWrite" ? fresh() : kept()]);
+        const kept = () => dashboardPlace(env, userId, Date.now(), companyId);
+        const fresh = async () => (await Promise.all([logged, madeLinks]).catch(() => {}), await inTime(() => refreshStep(env, userId)), kept());
+        const [running, was] = await Promise.all([inRun(env.DB, grant.id), stepDone ? fresh() : kept()]);
         // "Connect" or "first message" can't be true while their AI calls: from before it did
-        const now = was === "connect" || was === "ask" ? await fresh() : was;
-        // An edition without posts (editions.ts): the step that comes after them
-        const id = now && editions.lacks("posts") && SEEN_STEPS.includes(now) ? await inTime(() => stepPastPosts(env, userId, companyId)) : now;
+        const now = was?.step === "connect" || was?.step === "ask" ? await fresh() : was;
+        // An edition without posts (editions.ts): the step that comes after them and the share links
+        const posts = !editions.lacks("posts");
+        const id = now?.step && !posts && [...SEEN_STEPS, ...DM_STEPS].includes(now.step) ? await inTime(() => stepPastPosts(env, userId, companyId)) : (now?.step ?? null);
         const step = !running && id ? aiStepOf(id, { origin: issuer, chatgpt }) : null;
-        if (step) answer = withLine(answer, "nextStep", step);
+        // With what their messages to people they know brought so far
+        if (step) answer = withLine(answer, "nextStep", posts && now ? await withMessages(env, step, now.milestones, companyId) : step);
       }
       // What the company still needs set up: the instructions' list
       // (setupLine), newest; nothing when all is done

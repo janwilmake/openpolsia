@@ -4,7 +4,7 @@
 // file is in the Worker's second part (app-part-test.ts), apart from
 // analytics.ts, which counts every visit in the first.
 import { cleanUntrusted } from "../../platform/cards";
-import { DAILY_RETENTION_DAYS, DIRECT, MAX_VISITORS_PER_DAY, OTHER, COUNTERS, dayBefore, dimCounts, isoDay, pick, probeRequest, totals, type AppEnv, type Counters, type Sql } from "./analytics";
+import { DAILY_RETENTION_DAYS, DIRECT, DM_PREFIX, DM_REFS, MESSAGE_DAYS, MAX_VISITORS_PER_DAY, OTHER, COUNTERS, dayBefore, dimCounts, isoDay, pick, probeRequest, totals, type AppEnv, type Counters, type Sql } from "./analytics";
 
 /** What each of analytics.ts AI_AGENTS is, for people. */
 export const AI_WHAT: Record<string, string> = {
@@ -186,4 +186,18 @@ export function sourceCounts(sql: Sql, tags: readonly string[], days: number, no
     }
   } catch {}
   return out;
+}
+
+/** What the messages to people the founder knows brought (DM_REFS, and any
+ *  other dm-* tag seen), as sourceCounts: for their AI's next step
+ *  (source-funnel.ts funnelFacts) and the daily ideas (mcp-apps.ts overview) */
+export function dmCounts(sql: Sql, days = MESSAGE_DAYS, now = Date.now()): Record<string, { clicks: number; signups: number }> {
+  let seen: string[] = [];
+  try {
+    seen = sql
+      .exec(`SELECT DISTINCT key FROM an_dim_all WHERE env = 'production' AND kind IN ('src', 'fsrc') AND day >= ? AND key LIKE ? LIMIT 20`, isoDay(now - (Math.max(1, days) - 1) * 86400000), `${DM_PREFIX}%`)
+      .toArray()
+      .map((r: any) => String(r.key));
+  } catch {}
+  return sourceCounts(sql, [...new Set([...DM_REFS, ...seen])], days, now);
 }

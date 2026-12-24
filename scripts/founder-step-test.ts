@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { aiStepOf, alive, dashboardPlace, dashboardStep, firstPostOut, firstPostWaits, founderStepTick, localOrdersRead, founders, placeNow, placeOf, stepPastPosts, refreshOwner, refreshStep, setupOf, setupOpen, SETUP_WORDS, stepLater, stepOfId, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
+import { aiStepOf, alive, dashboardPlace, dmLinks, DMS_AGAIN_DAYS, DMS_DAYS, DMS_FROM, messagesMade, messagesOut, withMessages, dashboardStep, firstPostOut, firstPostWaits, founderStepTick, localOrdersRead, founders, placeNow, placeOf, stepPastPosts, refreshOwner, refreshStep, setupOf, setupOpen, SETUP_WORDS, stepLater, stepOfId, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
 import { connectPage, connectPost } from "../src/platform/connect-setup";
 import { mcpInstructions, NEXT_STEP_LINE, SKILLS_FIRST_LINE, setupLine } from "../src/mcp/mcp";
 import { connectBody, CONNECT_CSS } from "../src/platform/pages/connect-rows";
@@ -65,7 +65,8 @@ const live = (u: string, days: number) => (put("funnel_event", { user_id: u, kin
 const step = async (u: string) => (await founders(env, { user: u, now: NOW })).get(u)!;
 
 const none: Now = { connected: true, company: true, live: true, listed: false, member: false, paying: false, card: false, visitors: 5, ideasStopped: false };
-const all: Milestones = { signedUp: at(20), connected: at(19), used: at(19), company: at(19), live: at(18), form: at(17) };
+// (past the messages to people they know: 10 visitors or a sign-up; their own test below)
+const all: Milestones = { signedUp: at(20), connected: at(19), used: at(19), company: at(19), live: at(18), form: at(17), firstTen: at(17) };
 
 await test("the one step: online first, then get seen (the accounts, the first posts), the form, what they began, daily ideas, payments", () => {
   const go = (m: Milestones, n: Partial<Now> = {}) => placeOf({ ...all, ...m }, { ...none, ...n }, { now: NOW, waitlist: true }).step;
@@ -124,19 +125,20 @@ await test("the first post on the first day (Jan, 19 Dec 2026): before the page 
   // Connected: the post itself; out: the old order
   assert.equal(go({ social: at(0.1) }), "post");
   assert.equal(go({ social: at(0.1), posted: at(0.05) }), "live");
-  assert.equal(go({ live: at(0.1), social: at(0.1), posted: at(0.05) }, { live: true }), "ideas");
+  // (live: the messages to people they know first, as for any page under 10 visitors and no sign-up)
+  assert.equal(go({ live: at(0.1), social: at(0.1), posted: at(0.05) }, { live: true }), "dms");
   // Asked, not connected: it never holds up the rest
   assert.equal(go({ socialAsked: at(0.1) }), "live");
-  assert.equal(go({ live: at(0.1), socialAsked: at(0.1) }, { live: true }), "ideas");
+  assert.equal(go({ live: at(0.1), socialAsked: at(0.1) }, { live: true }), "dms");
   // A day on, the old order; an AI connected today to an older company: its first day
   assert.equal(go({ company: at(2), connected: at(1.5) }), "live");
   // The AI connected again (or another one): not a new first day
   assert.equal(go({ company: at(200), connected: at(199) }, { since: at(0.1) }), "live");
-  assert.equal(go({ company: at(200), connected: at(199), live: at(190), form: at(180), social: at(150), payReady: at(2) }, { since: at(0.1), live: true }), "offer");
+  assert.equal(go({ company: at(200), connected: at(199), live: at(190), form: at(180), social: at(150), firstTen: at(170), payReady: at(2) }, { since: at(0.1), live: true }), "offer");
   // "Later" on the dashboard: the step after it, until the later is over
   const later = (step: string, until = at(-20)) => ({ later: { step, until } });
   assert.equal(go({}, later("social")), "live");
-  assert.equal(go({ live: at(0.1) }, { live: true, ...later("social") }), "ideas");
+  assert.equal(go({ live: at(0.1) }, { live: true, ...later("social") }), "dms");
   assert.equal(go({ social: at(0.1) }, later("social")), "post", "connected after all: the post");
   assert.equal(go({ social: at(0.1) }, later("post")), "live");
   assert.equal(go({}, later("social", at(0.01))), "social");
@@ -198,6 +200,132 @@ await test("daily ideas early (Jan, 18 Dec 2026): for 3 days once the page is li
   assert.equal(go({ live: at(1), payForm: at(0.5) }), "payForm");
   // Its own line for the founder's AI; the dashboard keeps its own button (no Next line)
   assert.deepEqual(aiStepOf("ideas", { origin: "https://openpolsia.com" }), { id: "ideas", next: "Every morning, your next step by email.", yes: "turn on my daily ideas." });
+});
+
+await test("messages to people they know (Jan, 24 Dec 2026): once the page is live, until 10 visitors or a sign-up; once more two days on, for a week; payments wait for it, what they began doesn't", () => {
+  const under: Milestones = { ...all, firstTen: undefined };
+  const go = (m: Milestones, n: Partial<Now> = {}, posts?: boolean) => placeOf({ ...under, ...m }, { ...none, ...n }, { now: NOW, waitlist: true, posts }).step;
+  assert.equal(go({}), "dms");
+  assert.equal(go({ form: undefined }), "dms");
+  assert.equal(go({}, { live: false }), "live");
+  // What is half done, or needed first, still comes first
+  assert.equal(go({}, { paywall: at(1) }), "card");
+  assert.equal(go({}, { paying: true }), "payForm", "they asked for payments");
+  // Written: the old order, then once more two days on (a new message or an ad ends it), for a week
+  assert.equal(go({ dms: at(0.5) }), "social");
+  assert.equal(go({ dms: at(DMS_AGAIN_DAYS + 0.1) }), "dmsAgain");
+  assert.equal(go({ dms: at(DMS_AGAIN_DAYS + 0.1), dmsAgain: at(0.1) }), "social");
+  assert.equal(go({ dms: at(DMS_AGAIN_DAYS + 7.1) }), "social");
+  // Done: 10 visitors or a sign-up (or a payment); a client's company and an edition without share links never
+  for (const m of [{ firstTen: at(1) }, { paid: at(1) }]) assert.equal(go(m), "social", JSON.stringify(m));
+  assert.equal(go({}, { client: true }), "social");
+  assert.equal(go({}, {}, false), "ideas");
+  assert.equal(go({ dms: at(DMS_AGAIN_DAYS + 0.1) }, {}, false), "ideas");
+  // Payments wait for it: no offer, no Get paid; then as before
+  const done: Milestones = { social: at(16), posted: at(15), ideasOn: at(1), dms: at(12) };
+  assert.equal(go(done), null);
+  assert.equal(go(done, { noStripe: true }), null);
+  assert.equal(go({ ...done, firstTen: at(1) }), "pay");
+  assert.equal(go({ ...done, firstTen: at(1), payForm: at(5), payDone: at(4), payReady: at(4) }), "offer");
+  // Stripe ready already (they began payments): the messages first, then the offer at once, never nothing (review of #943)
+  const ready: Milestones = { payForm: at(5), payDone: at(4), payReady: at(4) };
+  assert.equal(go(ready), "dms");
+  assert.equal(go({ ...ready, dms: at(0.5) }), "offer", "right after the messages, before the rest");
+  assert.equal(go({ ...ready, dms: at(DMS_AGAIN_DAYS + 0.1) }), "dmsAgain");
+  assert.equal(go({ ...ready, dms: at(DMS_AGAIN_DAYS + 0.1), dmsAgain: at(0.1) }), "offer");
+  assert.equal(go({ ...done, ...ready }), "offer");
+  assert.equal(go({ ...done, ...ready, offer: at(1) }), null);
+  // Without share links (Claude's directory): no messages and nothing held back: Get paid and the offer as before (review of #943)
+  assert.equal(go(done, {}, false), "pay");
+  assert.equal(go(done, { noStripe: true }, false), "order");
+  assert.equal(go({ ...done, ...ready }, {}, false), "offer");
+  // For DMS_DAYS: from the first sign of the page live, or from when the step came (DMS_FROM); then the rest, so a no never holds back the form test
+  const from = Date.parse(DMS_FROM);
+  const iso = (t: number) => new Date(t).toISOString();
+  const later = (m: Milestones, t: number) => placeOf({ ...under, ...m }, none, { now: t, waitlist: true }).step;
+  const seen = { social: at(9), posted: at(8), form: undefined };
+  assert.equal(later(seen, from + (DMS_DAYS - 0.1) * D), "dms", "live before the step came: from DMS_FROM");
+  assert.equal(later(seen, from + (DMS_DAYS + 0.1) * D), "form");
+  const lv = from + 20 * D;
+  const fresh = { ...seen, live: iso(lv), visitor: undefined };
+  assert.equal(later(fresh, lv + (DMS_DAYS - 0.1) * D), "dms");
+  assert.equal(later(fresh, lv + (DMS_DAYS + 0.1) * D), "form", "not written in a week: the form test comes");
+  assert.equal(later({ ...fresh, ideasOn: iso(lv), social: iso(lv), posted: iso(lv), form: iso(lv) }, lv + (DMS_DAYS + 0.1) * D), null, "and payments still wait for the goal");
+  // Nobody has seen the page: said so
+  assert.match(placeOf(under, { ...none, visitors: 0 }, { now: NOW }).reason!, /nobody has seen/);
+  // Their AI: the three messages, each with its own link, sent by the founder; the dashboard's line short
+  const ai = aiStepOf("dms", { origin: "https://openpolsia.com" })!;
+  assert.equal(ai.next, "Write 3 short messages for people you know, each with its own link.");
+  assert.match(ai.yes!, /friends and family.*niche.*group or community.*socialMedia shareLinks, channels dm-friends, dm-niche, dm-group.*from my own phone\. Never send them for me\.$/);
+  assert.match(aiStepOf("dmsAgain", { origin: "https://openpolsia.com" })!.yes!, /what my messages brought.*one new, different message.*dm-2.*run-ads skill; nothing starts without my yes/);
+  // The call that makes the links
+  assert.ok(dmLinks("shareLinks", { channels: ["dm-friends", "dm-niche"] }) && dmLinks("shareLinks", { channels: [" DM-2"] }));
+  for (const [tool, args] of [["shareLinks", { channels: ["x"] }], ["shareLinks", {}], ["shareLinks", null], ["writeFile", { channels: ["dm-friends"] }]] as const) assert.ok(!dmLinks(tool, args), `${tool} ${JSON.stringify(args)}`);
+});
+
+await test("messages from the tables: links made (shareLinks, a dm-* channel), once more a day or more on (or an ad), 10 visitors or a form sent; what they brought in their AI's step and the daily ideas", async () => {
+  user("dee", 10), grant("dee", 9), company("dee", 9), live("dee", 8), call("dee", "testAppWrite", 8);
+  // (the call's own channels, kept by mcp.ts: messagesMade; its logged arguments don't count, they may be cut)
+  call("dee", "shareLinks", 6, { args: '{"channels":["dm-friends","dm-niche"]}' });
+  assert.equal((await step("dee")).companies.get("c-dee")!.place.step, "dms");
+  await messagesMade(DB, "dee", "c-dee", at(5));
+  await messagesMade(DB, "dee", "c-dee", at(4.5));
+  let d = (await step("dee")).companies.get("c-dee")!;
+  assert.deepEqual([d.milestones.dms, d.milestones.dmsAgain, d.place.step], [at(5), undefined, "dmsAgain"], "the same day: not once more");
+  // Only an ad that started counts: an ad campaign call, a draft or a discarded one don't (review of #943)
+  call("dee", "adCampaign", 3.5);
+  const ad = (id: string, o: object) => put("ad_campaign", { id, company_id: "c-dee", network: "google", name: id, status: "draft", spec: "{}", spec_hash: "h", daily_budget_cents: 500, total_cap_cents: 5000, fee_bps: 1000, created_at: at(4), updated_at: at(4), ...o });
+  ad("ad-draft", {});
+  ad("ad-closed", { status: "closed", closed_at: at(3.5) });
+  ad("ad-early", { status: "active", launched_at: at(4.9) });
+  assert.equal((await step("dee")).companies.get("c-dee")!.place.step, "dmsAgain", "a call, a draft, a discarded one, or one that started the same day: not");
+  ad("ad-live", { status: "active", launched_at: at(3) });
+  d = (await step("dee")).companies.get("c-dee")!;
+  assert.deepEqual([d.milestones.dmsAgain, d.place.step], [at(3), "social"]);
+  await messagesMade(DB, "dee", "c-dee", at(2));
+  assert.equal((await step("dee")).companies.get("c-dee")!.milestones.dmsAgain, at(3), "the first");
+  // 10 visitors, the days added up; or a form a person sent
+  const day = (n: number) => at(n).slice(0, 10);
+  put("company_traffic_day", { company_id: "c-dee", day: day(4), visitors: 4, signups: 0, updated_at: at(4) });
+  put("company_traffic_day", { company_id: "c-dee", day: day(3), visitors: 5, signups: 0, updated_at: at(3) });
+  assert.equal((await step("dee")).companies.get("c-dee")!.milestones.firstTen, undefined);
+  put("company_traffic_day", { company_id: "c-dee", day: day(2), visitors: 1, signups: 0, updated_at: at(2) });
+  assert.equal((await step("dee")).companies.get("c-dee")!.milestones.firstTen, day(2) + "T00:00:00.000Z");
+  user("fay", 10), grant("fay", 9), company("fay", 9), live("fay", 8);
+  put("company_traffic_day", { company_id: "c-fay", day: day(6), visitors: 1, signups: 1, updated_at: at(6) });
+  assert.equal((await step("fay")).companies.get("c-fay")!.milestones.firstTen, day(6) + "T00:00:00.000Z");
+  // A page live long ago: a day with visitors or a form before what company_traffic_day keeps is past the goal (review of #943)
+  user("gus", 90), grant("gus", 89), company("gus", 89), live("gus", 88), call("gus", "whoami", 1);
+  const keep = (m: Milestones) => (main.exec(`DELETE FROM founder_step WHERE user_id = 'gus'`), put("founder_step", { user_id: "gus", step: "dms", milestones: "{}", companies: JSON.stringify({ "c-gus": { step: "dms", m } }), updated_at: at(1) }));
+  keep({ visitor: at(60) });
+  let g = (await step("gus")).companies.get("c-gus")!;
+  assert.deepEqual([g.milestones.firstTen, g.place.step === "dms"], [at(60), false]);
+  keep({ form: at(55) });
+  assert.equal((await step("gus")).companies.get("c-gus")!.milestones.firstTen, at(55));
+  keep({ visitor: at(10) });
+  g = (await step("gus")).companies.get("c-gus")!;
+  assert.deepEqual([g.milestones.firstTen, g.place.step], [undefined, "dms"], "still kept: counted, not assumed");
+  main.exec(`DELETE FROM founder_step WHERE user_id = 'gus'; DELETE FROM company_app WHERE company_id = 'c-gus'; DELETE FROM mcp_call WHERE grant_id = 'g-gus'; DELETE FROM mcp_grant WHERE user_id = 'gus'; DELETE FROM "company" WHERE user_id = 'gus'; DELETE FROM "user" WHERE id = 'gus'`);
+
+  // What they brought: in the step for their AI while they are out and under the goal, for as long as visits are counted
+  const counts = { "dm-friends": { clicks: 4, signups: 1 }, "dm-niche": { clicks: 0, signups: 0 }, "dm-group": { clicks: 0, signups: 0 } };
+  const asked: string[] = [];
+  const e = { DB, COMPANY_DO: { idFromName: (id: string) => id, get: (id: string) => ({ funnelFacts: async () => (asked.push(id), { live: true, signup: false, messages: counts }) }) } } as any;
+  const s = aiStepOf("social", { origin: "https://openpolsia.com" })!;
+  const w = await withMessages(e, s, { dms: at(2) }, "c-dee", NOW);
+  assert.deepEqual(w.messages, { since: day(2), links: { "dm-friends": { visits: 4, signups: 1 }, "dm-niche": { visits: 0, signups: 0 }, "dm-group": { visits: 0, signups: 0 } }, goal: "ten visitors or a first sign-up", say: w.messages!.say });
+  assert.match(w.messages!.say, /^Once in this chat, before the question/);
+  assert.deepEqual(asked, ["c-dee"]);
+  for (const m of [{}, { dms: at(2), firstTen: at(1) }, { dms: at(2), paid: at(1) }, { dms: at(15) }]) assert.equal(await withMessages(e, s, m, "c-dee", NOW), s, JSON.stringify(m));
+  const slow = { DB, COMPANY_DO: { idFromName: (id: string) => id, get: () => ({ funnelFacts: () => new Promise(() => {}) }) } } as any;
+  assert.equal(await withMessages(slow, s, { dms: at(2) }, "c-dee", NOW), s, "not read in time: as it was");
+  // The daily ideas: the companies whose messages are out, from the hourly row
+  await founderStepTick(env, NOW);
+  assert.deepEqual([...(await messagesOut(DB, "dee", NOW))], [], "dee has 10 visitors");
+  main.exec(`UPDATE founder_step SET companies = '{"c-dee":{"step":"social","m":{"dms":"${at(2)}"}},"c-x":{"step":"social","m":{"dms":"${at(20)}"}}}' WHERE user_id = 'dee'`);
+  assert.deepEqual([...(await messagesOut(DB, "dee", NOW))], [["c-dee", at(2)]]);
+  assert.deepEqual([...(await messagesOut(DB, "nobody", NOW))], []);
+  main.exec(`DELETE FROM founder_step WHERE user_id IN ('dee', 'fay'); DELETE FROM company_traffic_day WHERE company_id IN ('c-dee', 'c-fay'); DELETE FROM funnel_event WHERE user_id IN ('dee', 'fay'); DELETE FROM ad_campaign WHERE company_id = 'c-dee'; DELETE FROM company_app WHERE company_id IN ('c-dee', 'c-fay'); DELETE FROM mcp_call WHERE grant_id IN ('g-dee', 'g-fay'); DELETE FROM mcp_grant WHERE user_id IN ('dee', 'fay'); DELETE FROM "company" WHERE user_id IN ('dee', 'fay'); DELETE FROM "user" WHERE id IN ('dee', 'fay')`);
 });
 
 await test("without posts (Claude's directory, mcp/editions.ts): the step that comes after them, never none because of them; the dashboard keeps its own", async () => {
@@ -264,7 +392,7 @@ await test("from the tables: each milestone on the day it first happened, the co
   put("mcp_call", { id: ++calls, at: at(2), company_id: "c-ann", grant_id: "g-ben", client_name: "Claude", tool: "connectSocial", ok: 1, ms: 5 });
   const a = await step("ann");
   const day = (d: number) => at(d).slice(0, 10) + "T00:00:00.000Z";
-  assert.deepEqual(a.milestones, { signedUp: at(10), connected: at(9), used: at(9), company: at(8), live: at(7), form: day(5), visitor: day(5), payAsked: at(6), payForm: at(4.5), offerTest: at(4) });
+  assert.deepEqual(a.milestones, { signedUp: at(10), connected: at(9), used: at(9), company: at(8), live: at(7), form: day(5), visitor: day(5), firstTen: day(5), payAsked: at(6), payForm: at(4.5), offerTest: at(4) });
   // Her last call was 3 days ago: since then, and not stuck yet
   // Halfway through Stripe's form: that before the social accounts
   assert.deepEqual([a.place.step, a.place.since, a.place.stuck], ["payForm", at(3), false]);
@@ -411,8 +539,8 @@ await test("steps per company: a second company starts at its own first step; no
   put("social_account", { company_id: "c-max2", network: "x", account_id: "2", token_enc: "x", connected_at: at(0.8), updated_at: at(0.8) });
   let f = await step("max");
   const [a, b] = [f.companies.get("c-max")!, f.companies.get("c-max2")!];
-  assert.deepEqual([a.place.step, b.place.step], ["social", "live"]);
-  // A's live is "now" (from before it was recorded): its social step counts from the form test, so it is stuck
+  assert.deepEqual([a.place.step, b.place.step], ["dms", "live"]);
+  // A's live is "now" (from before it was recorded): its messages step counts from the form test, so it is stuck
   assert.deepEqual([a.milestones.live, a.place.since, a.place.stuck], [at(0), at(26), true]);
   // The founder's own milestones in both; a company's only in its own
   assert.deepEqual([a.milestones.connected, b.milestones.connected], [at(29), at(29)]);
@@ -421,19 +549,21 @@ await test("steps per company: a second company starts at its own first step; no
   // The founder's step: the company used last (B); the milestones of all together
   assert.deepEqual([f.company, f.place.step, f.milestones.form, f.milestones.social], ["c-max2", "live", at(26), at(0.8)]);
   // The dashboard and their AI: each company its own; another's company none
-  assert.deepEqual([await dashboardStep(env, "max", NOW, "c-max"), await dashboardStep(env, "max", NOW, "c-max2"), await dashboardStep(env, "max", NOW, "c-ann")], ["social", "live", null]);
+  assert.deepEqual([await dashboardStep(env, "max", NOW, "c-max"), await dashboardStep(env, "max", NOW, "c-max2"), await dashboardStep(env, "max", NOW, "c-ann")], ["dms", "live", null]);
   assert.equal((await dashboardPlace(env, "max", NOW))?.company, "c-max2");
   // Kept per company: the form test forgotten by the tables, A is still past it
   await founderStepTick(env, NOW);
   main.exec(`DELETE FROM mcp_call WHERE grant_id = 'g-max'`);
   f = await step("max");
-  assert.deepEqual([f.companies.get("c-max")!.place.step, f.companies.get("c-max2")!.place.step], ["social", "live"]);
-  assert.deepEqual([await dashboardStep(env, "max", NOW, "c-max"), await dashboardStep(env, "max", NOW, "c-max2"), await dashboardStep(env, "max", NOW)], ["social", "live", "live"]);
-  // B goes live: B's step moves on (its X is connected: the first posts), A's stays
+  assert.deepEqual([f.companies.get("c-max")!.place.step, f.companies.get("c-max2")!.place.step], ["dms", "live"]);
+  assert.deepEqual([await dashboardStep(env, "max", NOW, "c-max"), await dashboardStep(env, "max", NOW, "c-max2"), await dashboardStep(env, "max", NOW)], ["dms", "live", "live"]);
+  // B goes live: B's step moves on (the messages first; its X is connected, then the first posts), A's stays
   main.exec(`UPDATE company_app SET live = 1 WHERE company_id = 'c-max2'`);
   await refreshStep(env, "max", NOW);
-  assert.deepEqual([await dashboardStep(env, "max", NOW, "c-max"), await dashboardStep(env, "max", NOW, "c-max2")], ["social", "post"]);
-  assert.equal((await step("max")).companies.get("c-max2")!.place.since, at(0.8), "since its account was connected");
+  assert.deepEqual([await dashboardStep(env, "max", NOW, "c-max"), await dashboardStep(env, "max", NOW, "c-max2")], ["dms", "dms"]);
+  assert.equal((await step("max")).companies.get("c-max2")!.place.since, at(0), "since it went live");
+  put("company_traffic_day", { company_id: "c-max2", day: at(0).slice(0, 10), visitors: 10, signups: 0, updated_at: at(0) });
+  assert.deepEqual([(await step("max")).companies.get("c-max2")!.place.step, (await step("max")).companies.get("c-max2")!.place.since], ["post", at(0.8)], "10 visitors: the first posts, since its account was connected");
   // A row from before 0170: what was kept goes to their first company, not to a newer one
   main.exec(`UPDATE founder_step SET companies = NULL WHERE user_id = 'max'`);
   f = await step("max");
@@ -448,7 +578,7 @@ await test("steps per company: a second company starts at its own first step; no
   const page = companyPageHTML({ email: "max@example.com", company: co("c-max2", "Grokmake"), approvals: 0, step: "live", routines });
   assert.ok(page.includes("<b>Next:</b> Your website") && page.includes("for%20Grokmake%2C%20show%20me") && page.includes('id="copied"'));
   assert.ok(!companyPageHTML({ email: "max@example.com", company: co("c-max2", "Grokmake"), approvals: 0, step: null, routines }).includes('class="next"'));
-  main.exec(`DELETE FROM founder_step WHERE user_id = 'max'; DELETE FROM social_account WHERE company_id = 'c-max2'; DELETE FROM funnel_event WHERE user_id = 'max'; DELETE FROM company_app WHERE company_id IN ('c-max', 'c-max2'); DELETE FROM mcp_grant WHERE user_id = 'max'; DELETE FROM "company" WHERE user_id = 'max'; DELETE FROM "user" WHERE id = 'max'`);
+  main.exec(`DELETE FROM founder_step WHERE user_id = 'max'; DELETE FROM social_account WHERE company_id = 'c-max2'; DELETE FROM company_traffic_day WHERE company_id = 'c-max2'; DELETE FROM funnel_event WHERE user_id = 'max'; DELETE FROM company_app WHERE company_id IN ('c-max', 'c-max2'); DELETE FROM mcp_grant WHERE user_id = 'max'; DELETE FROM "company" WHERE user_id = 'max'; DELETE FROM "user" WHERE id = 'max'`);
 });
 
 await test("the first day, kept rows: a post that went out moves the step at once (firstPostOut), later too; a client's company; what waits for the post (firstPostWaits); posts read of the companies used last", async () => {
@@ -561,7 +691,7 @@ await test("the founder's own milestones reach every company, also the kept ones
   put("company_app", { company_id: "c-dot2", name: "site", live: 1 });
   main.prepare(`INSERT INTO founder_step (user_id, step, milestones, updated_at) VALUES ('dot', 'choose', ?, ?)`).run(JSON.stringify({ signedUp: at(120), connected: at(119), used: at(118), company: at(118), live: at(117), form: at(116) }), at(1));
   const d = await step("dot");
-  assert.deepEqual([d.company, d.companies.get("c-dot2")!.milestones.used, d.place.step, d.companies.get("c-dot")!.place.step], ["c-dot2", at(118), "social", "social"]);
+  assert.deepEqual([d.company, d.companies.get("c-dot2")!.milestones.used, d.place.step, d.companies.get("c-dot")!.place.step], ["c-dot2", at(118), "dms", "social"], "the first's form was before what company_traffic_day keeps: past the messages");
   main.exec(`DELETE FROM founder_step WHERE user_id IN ('kim', 'dot'); DELETE FROM confirm_in_chat WHERE user_id = 'kim'; DELETE FROM company_traffic_day WHERE company_id = 'c-kim2'; DELETE FROM funnel_event WHERE user_id IN ('kim', 'dot'); DELETE FROM company_app WHERE company_id IN ('c-kim', 'c-kim2', 'c-dot', 'c-dot2'); DELETE FROM mcp_call WHERE grant_id IN ('g-kim', 'g-dot'); DELETE FROM mcp_grant WHERE user_id IN ('kim', 'dot'); DELETE FROM "company" WHERE user_id IN ('kim', 'dot'); DELETE FROM "user" WHERE id IN ('kim', 'dot')`);
 });
 
@@ -573,6 +703,12 @@ await test("posts: from the company's own cards; only one that went out counts a
   db.exec(`INSERT INTO card VALUES ('1', 'email_reply', '{}', '2026-12-01', NULL), ('2', 'post', '{"_posted":{}}', '2026-12-02', '2026-12-03'), ('3', 'post', '{"_posted":{"x":"https://x.com/1"}}', '2026-12-04', '2026-12-05'), ('4', 'post', 'no json', '2026-12-06', NULL)`);
   const f = companyFunnelFacts(sql);
   assert.deepEqual([f.postAt, f.postedAt], ["2026-12-02", "2026-12-05"]);
+  // What the messages to people they know brought: the three links always, any other dm-* one seen, live visits and forms, two weeks
+  assert.deepEqual(f.messages, { "dm-friends": { clicks: 0, signups: 0 }, "dm-niche": { clicks: 0, signups: 0 }, "dm-group": { clicks: 0, signups: 0 } }, "no analytics yet");
+  db.exec(`CREATE TABLE an_dim_all (app TEXT, env TEXT, day TEXT, kind TEXT, key TEXT, n INTEGER)`);
+  const today = new Date().toISOString().slice(0, 10);
+  db.prepare(`INSERT INTO an_dim_all VALUES ('site', 'production', ?, 'src', 'dm-friends', 3), ('site', 'production', ?, 'src', 'dm-friends', 1), ('site', 'production', ?, 'fsrc', 'dm-friends', 1), ('site', 'production', ?, 'src', 'dm-2', 2), ('site', 'preview', ?, 'src', 'dm-niche', 9), ('site', 'production', '2020-01-01', 'src', 'dm-group', 9), ('site', 'production', ?, 'src', 'x', 5)`).run(today, today, today, today, today, today);
+  assert.deepEqual(companyFunnelFacts(sql).messages, { "dm-friends": { clicks: 4, signups: 1 }, "dm-niche": { clicks: 0, signups: 0 }, "dm-group": { clicks: 0, signups: 0 }, "dm-2": { clicks: 2, signups: 0 } });
 });
 
 await test("the dashboard says the one next step, with a button; none when there is nothing to do or daily ideas has its own", () => {
@@ -773,6 +909,8 @@ await test("where Stripe takes no businesses: orders another way instead of Get 
     main.prepare(`UPDATE "user" SET country = ? WHERE id = ?`).run(country, id);
     call(id, "testAppWrite", 20);
     put("social_account", { company_id: `c-${id}`, network: "x", connected_at: at(15) });
+    // (past the messages to people they know: a sign-up)
+    put("company_traffic_day", { company_id: `c-${id}`, day: at(19).slice(0, 10), visitors: 2, signups: 1, updated_at: at(19) });
     put("ideas_run", { user_id: id, at: at(5), day: at(5).slice(0, 10), asked: 0 });
     put("ideas_run", { user_id: id, at: at(4), day: at(4).slice(0, 10), asked: 0 });
   }
@@ -818,7 +956,8 @@ await test("without posts: worked out for one company, after \"later\" too", asy
   company("few", 19);
   live("few", 18);
   call("few", "whoami", 5);
-  assert.equal((await step("few")).companies.get("c-few")!.place.step, "social");
+  // (the messages to people they know are made with share links: not there either)
+  assert.equal((await step("few")).companies.get("c-few")!.place.step, "dms");
   assert.equal(await stepPastPosts(env, "few", "c-few", NOW), "form");
   assert.equal(await stepPastPosts(env, "few", "c-nobody", NOW), null);
   put("founder_step", { user_id: "few", step: "form", milestones: "{}", later_step: "form", later_until: at(-5), updated_at: at(0) });

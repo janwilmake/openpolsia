@@ -29,6 +29,7 @@
 import { notEvalUser } from "./evals";
 import { isChatGptClient } from "../mcp/mcp-chatgpt";
 import { companyDo } from "./company-region";
+import { dmCounts } from "../capabilities/analytics/analytics-summary";
 
 const DAY = 86400_000;
 /** How long mcp_call is kept (mcp.ts, the daily cleanup) */
@@ -45,6 +46,8 @@ export interface CompanyFacts {
   /** The first post proposed, and the first one out (founder-step.ts) */
   postAt?: string | null;
   postedAt?: string | null;
+  /** What the messages to people the founder knows brought (founder-step.ts dms; analytics-summary.ts dmCounts) */
+  messages?: Record<string, { clicks: number; signups: number }>;
 }
 
 interface Sql {
@@ -73,7 +76,8 @@ export function companyFunnelFacts(sql: Sql): CompanyFacts {
       any("SELECT 1 FROM an_dim WHERE env = 'production' AND kind = 'api' AND key IN ('POST /signup', 'POST /signup/') LIMIT 1") ||
       any("SELECT 1 FROM an_dim_all WHERE env = 'production' AND kind = 'api' AND key IN ('POST /signup', 'POST /signup/') LIMIT 1"),
     ...(post.postAt ? { postAt: post.postAt } : {}),
-    ...(post.postedAt ? { postedAt: post.postedAt } : {})
+    ...(post.postedAt ? { postedAt: post.postedAt } : {}),
+    messages: dmCounts(sql as Parameters<typeof dmCounts>[0])
   };
 }
 

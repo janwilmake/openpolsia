@@ -155,7 +155,8 @@ This version has no social accounts: you write the post, the founder posts it. O
 /** Sections about it, by file and heading: what is there instead */
 export const DIRECTORY_SECTIONS: Record<string, Record<string, string>> = {
   "start-my-business/SKILL.md": { "The first post": FIRST_POST },
-  "grow/SKILL.md": { Posting: POSTING },
+  // (no share links here, so no messages step: founder-step.ts DM_STEPS)
+  "grow/SKILL.md": { Posting: POSTING, "Messages to people you know": "" },
   "add-phone/SKILL.md": { WhatsApp: "" }
 };
 /** Sentences about it in the other files, rewritten; each must be found
@@ -180,6 +181,7 @@ export const DIRECTORY_SKILL_TEXTS: Record<string, [from: string, to: string][]>
   "start-my-business/account-and-team.md": [["(phone, domain renewal, live payments, ads)", "(phone, domain renewal, live payments)"]],
   "start-my-business/for-someone-else.md": [["(apps with code, phone, ads, email on its domain)", "(apps with code, phone, email on its domain)"], [", or `buyDomain` to buy one), their social accounts (`connectSocial`).", ", or `buyDomain` to buy one)."]],
   "grow/SKILL.md": [
+    ["Under 10 visitors and no sign-up: first the messages to people the founder knows (below).\n\n", ""],
     [" A post goes out only when the founder approves its card (or you approve it under their posting rule): never say you posted before the card's result has its link.", " You write posts, the founder posts them: never say you posted."],
     ["(https://<website>/?ref=linkedin): `socialMedia shareLinks` makes them, with the post filled in.", "(https://<website>/?ref=linkedin)."],
     ["`useAppAsFounder` acts there as the founder, `queryAppDb` reads;", "the founder does those actions in the app, signed in; `queryAppDb` reads;"],

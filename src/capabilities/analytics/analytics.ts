@@ -159,6 +159,17 @@ const DASHBOARD_REFERER = /^https?:\/\/(www\.)?openpolsia\.com(\/|$)/i;
 const TAG_RE = /^[a-z0-9][a-z0-9._-]{0,39}$/;
 /** A ?ref= tag that analytics counts as a source (lowercase, 1-40 characters). */
 export const isSourceTag = (tag: string): boolean => TAG_RE.test(tag);
+/** The ?ref= tags of the messages a founder sends people they know
+ *  (founder-step.ts "dms"); a later one is dm-<anything> too */
+export const DM_REFS = ["dm-friends", "dm-niche", "dm-group"] as const;
+export const DM_PREFIX = "dm-";
+/** How far back what they brought is counted (analytics-summary.ts dmCounts) */
+export const MESSAGE_DAYS = 14;
+/** The first day company_traffic_day keeps (company-do.ts syncTraffic): the start of last month, UTC, as ISO */
+export const trafficKeptFrom = (now: number): string => {
+  const d = new Date(now);
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1)).toISOString();
+};
 const FORM_TYPE = /^\s*(application\/x-www-form-urlencoded|multipart\/form-data)\b/i;
 const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
