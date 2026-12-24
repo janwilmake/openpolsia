@@ -66,9 +66,15 @@ export const ptBr: Strings = {
     demoPosts: "Agendado para sexta às 9:00",
     demoReplies: "Responde todo comentário por você",
     demoReply: "Responder ao Claude",
+    // The site's header (pages/site-chrome.ts)
+    forTeams: "Para equipes",
+    forAgencies: "Para agências de IA",
+    pricing: "Preços",
+    docs: "Docs",
     signIn: "Entrar",
-    language: "Idioma",
-    english: "Estas páginas estão em inglês:"
+    dashboard: "Painel",
+    menu: "Menu",
+    language: "Idioma"
   },
   start: {
     back: "Voltar"

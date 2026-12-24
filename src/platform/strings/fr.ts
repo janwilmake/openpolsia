@@ -66,9 +66,15 @@ export const fr: Strings = {
     demoPosts: "Programmé vendredi 9:00",
     demoReplies: "Répond à chaque commentaire pour vous",
     demoReply: "Répondre à Claude",
+    // The site's header (pages/site-chrome.ts)
+    forTeams: "Pour les équipes",
+    forAgencies: "Pour les agences IA",
+    pricing: "Tarifs",
+    docs: "Docs",
     signIn: "Se connecter",
-    language: "Langue",
-    english: "Ces pages sont en anglais :"
+    dashboard: "Tableau de bord",
+    menu: "Menu",
+    language: "Langue"
   },
   start: {
     back: "Retour"

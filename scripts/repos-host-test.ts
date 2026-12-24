@@ -509,7 +509,9 @@ await test("visitor: a public repo page, escaped, with the permanent clone addre
   assert.ok(html.includes('id="readme"') && html.includes('<h1 id="md-booking-app">Booking app</h1>'), "README rendered");
   assert.ok(html.includes(`<img src="${RAW}/open/raw/apps/site/logo.png"`), "README images from the raw host");
   assert.ok(html.includes("About") && html.includes("Mirrors all of Acme"), "About");
-  assert.ok(html.includes('Hosted on <a href="https://firmkit.ai">Firmkit</a>'), "the site's brand");
+  // The site's header and footer (site-chrome.ts), in the site's brand
+  const siteHeader = html.match(/<header class="sh sc-light">[\s\S]*?<\/header>/)?.[0] ?? "";
+  assert.ok(siteHeader.includes("</svg>Firmkit</a>") && html.includes('<footer class="sf sc-light">'), "the site's brand: " + siteHeader.slice(0, 300));
   const commits = await page(env, "/repo/acme/open/commits");
   assert.ok(commits.includes(">ccccccc</code>") && commits.includes("Commits on"), "commits page");
   assert.ok(!commits.includes("<script>alert") && !commits.includes("<img src=x"), "commits escaped");
@@ -533,7 +535,7 @@ await test("visitor: a public repo page, escaped, with the permanent clone addre
   assert.equal((await site(env, "/repo/acme/")).headers.get("location"), "https://firmkit.ai/repo/acme");
   // The same pages on openpolsia.com, in its brand
   const op = await (await site(env, "/repo/acme/open", null, {}, "https://openpolsia.com")).text();
-  assert.ok(op.includes('value="git clone https://openpolsia.com/repo/acme/open.git"') && op.includes('Hosted on <a href="https://openpolsia.com">OpenPolsia</a>'));
+  assert.ok(op.includes('value="git clone https://openpolsia.com/repo/acme/open.git"') && (op.match(/<header class="sh sc-light">[\s\S]*?<\/header>/)?.[0] ?? "").includes("</svg>Open Polsia</a>"));
 });
 
 await test("public clone through the proxy, on the site and the old address: only upload-pack, token server-side", async () => {

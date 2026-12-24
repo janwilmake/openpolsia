@@ -1,19 +1,21 @@
 // /terms, /privacy, /security, /dpa, /domain-data and /docs (and its guides) in the site's look
-// (site-kit.ts: its menu, footer, paper and ink, light or dark), as a
+// (site-kit.ts: its menu, paper and ink, light or dark), as a
 // reading page: one column of comfortable width, tables and code styled,
 // and on /docs a list of its sections ("On this page").
 //
-// The pages stay as they are in public/ (their own standalone look): the
-// terms and privacy texts are hashed as written (terms-versions.ts: a
-// published version's hash is of the page as renderLegalPage renders it),
-// so the look is put on when the worker serves them. Only the part between
-// the page's own header and footer is kept, word for word, every id with
-// it; the page's own <title> and meta tags too (no canonical or og: added
-// where the page has none). The first <h2> (the page's name) becomes the
-// <h1>. A page without the expected header or footer is served as written.
+// The look is put on when the worker serves them: only the part between
+// the site's header and footer markers (site-chrome.ts) is kept, word for
+// word, every id with it; the page's own <title> and meta tags too (no
+// canonical or og: added where the page has none). The first <h2> (the
+// page's name) becomes the <h1>. The terms and privacy texts are hashed as
+// written (terms-versions.ts: a published version's hash is of the page as
+// renderLegalPage renders it), so they keep their old standalone header and
+// footer in the file (<div class="header"> ... <hr class="divider" />),
+// never shown: the part between those is kept instead. A page with neither
+// is served as written.
 
-import { FOOTER_CSS, footerHTML, page } from "./site-kit";
-import { FOOTER } from "./guides";
+import { page } from "./site-kit";
+import { SITE_FOOTER_MARKER, SITE_HEADER_MARKER } from "./site-chrome";
 
 /** The pages served in this look, and which get the list of sections */
 export const INFO_PAGES: Record<string, { toc?: boolean }> = {
@@ -75,25 +77,22 @@ const CSS = `
 }
 `;
 
-/** Where a static page of public/ gets the site's footer (pricing.html):
- *  replaced when the worker serves it (withSiteFooter), so there is one
- *  footer and it can't drift */
-export const SITE_FOOTER_MARKER = "<!--site:footer-->";
-
-/** A static page with SITE_FOOTER_MARKER: the site's footer there, its CSS
- *  in the head. Without the marker, the page as it is. */
-export function withSiteFooter(html: string): string {
-  if (!html.includes(SITE_FOOTER_MARKER)) return html;
-  return html.replace("</head>", `<style>${FOOTER_CSS}</style>\n</head>`).replace(SITE_FOOTER_MARKER, footerHTML(FOOTER));
+/** Where a page's text starts and ends: the site's markers, or the old
+ *  standalone header and footer of the hashed terms and privacy pages */
+function textOf(html: string): { start: number; end: number } | null {
+  const marked = html.indexOf(SITE_HEADER_MARKER);
+  if (marked >= 0) return { start: marked + SITE_HEADER_MARKER.length, end: html.lastIndexOf(SITE_FOOTER_MARKER) };
+  const header = html.match(/<div class="header">[\s\S]*?<\/div>/);
+  if (!header || header.index === undefined) return null;
+  return { start: header.index + header[0].length, end: html.lastIndexOf('<hr class="divider" />') };
 }
 
 /** The page's text between its header and footer, with its <title> and
  *  meta tags; null when it isn't one of these pages. */
 function partsOf(html: string): { head: string; title: string; description: string; content: string } | null {
   const head = html.match(/<head>([\s\S]*?)<\/head>/)?.[1];
-  const header = html.match(/<div class="header">[\s\S]*?<\/div>/);
-  const end = html.lastIndexOf('<hr class="divider" />');
-  if (!head || !header || header.index === undefined || end < header.index) return null;
+  const text = textOf(html);
+  if (!head || !text || text.end < text.start) return null;
   const tags = head
     .replace(/<style>[\s\S]*?<\/style>/g, "")
     .split("\n")
@@ -103,7 +102,7 @@ function partsOf(html: string): { head: string; title: string; description: stri
     head: tags.join("\n  "),
     title: head.match(/<title>([\s\S]*?)<\/title>/)?.[1] ?? "",
     description: head.match(/<meta name="description" content="([^"]*)"/)?.[1] ?? "",
-    content: html.slice(header.index + header[0].length, end).trim()
+    content: html.slice(text.start, text.end).trim()
   };
 }
 
@@ -127,5 +126,5 @@ export function inSiteLook(html: string, path: string, o: { toc?: boolean } = {}
   } else {
     body = `<div class="wrap doc-wrap"><article class="doc">${content}</article></div>`;
   }
-  return page({ path, title: p.title, description: p.description, head: p.head, body, footer: FOOTER, css: CSS });
+  return page({ path, title: p.title, description: p.description, head: p.head, body, css: CSS });
 }

@@ -12,7 +12,7 @@
 // BUILDER_SHARE_MONTHS); apps with AI and scheduled jobs (hosting/); the
 // client-work skill's recipes; moving Workers in (/cloudflare).
 import { BUILDER_SHARE_BPS, BUILDER_SHARE_MONTHS } from "../pricing";
-import { MARK, appLd, claudeAddUrl, esc, faqBlock, faqLd, hero, icon, page, section, type FooterLinks } from "./site-kit";
+import { MARK, appLd, claudeAddUrl, esc, faqBlock, faqLd, hero, icon, page, section } from "./site-kit";
 
 /** Add to Claude, counted as this page's (?ref=ai-agencies) */
 const AGENCIES_ADD = esc(claudeAddUrl("ai-agencies"));
@@ -51,7 +51,7 @@ const FAQ: [string, string][] = [
   ["Does the client need Claude?", "To run it themselves, yes: their own Claude (a plan from Anthropic) with OpenPolsia added. The site and apps run either way."]
 ];
 
-export function forAiAgenciesPage(footer: FooterLinks): string {
+export function forAiAgenciesPage(): string {
   const body = `
 ${hero({
   colors: ["#c9bdf2", "#4b3a8c", "#120d24"],
@@ -88,7 +88,6 @@ ${section({ h2: "Questions", body: faqBlock(FAQ) })}
     title: "OpenPolsia for AI agencies: host what you build for clients, hand it over, earn from it",
     description,
     body,
-    footer,
     css: CSS,
     ld: [appLd("/for/ai-agencies", description), faqLd(FAQ)]
   });

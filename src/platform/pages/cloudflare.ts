@@ -9,7 +9,7 @@
 // apps.md and apps.ts (MAX_APP_FILES, MAX_APP_BYTES_PAID, cpu_ms); what
 // isn't built yet from TODO.md; the speed from the first blog post. Check
 // them again when the limits change.
-import { appLd, claudeAddUrl, esc, faqBlock, faqLd, page, section, type FooterLinks } from "./site-kit";
+import { appLd, claudeAddUrl, esc, faqBlock, faqLd, page, section } from "./site-kit";
 
 /** Add to Claude, counted as this page's (?ref=cloudflare) */
 export const CLOUDFLARE_ADD = esc(claudeAddUrl("cloudflare"));
@@ -42,7 +42,7 @@ const CSS = `
 .cf .prose ul{margin-top:16px}
 `;
 
-export function cloudflarePage(footer: FooterLinks): string {
+export function cloudflarePage(): string {
   const compare: [string, string, string][] = [
     ["Setup", "An account, API tokens, wrangler, DNS by hand", "One connector in your AI: no account, no keys"],
     ["Around the code", "Domain, email, payments and repo: each set up by you", "One company: domain, email, Stripe, a repo with history, previews, rollback, a 7-day trash"],
@@ -102,7 +102,6 @@ ${section({ h2: "Questions", body: faqBlock(faq) })}
     title: "Move Cloudflare Workers to OpenPolsia: comparison and migration guide",
     description,
     body,
-    footer,
     css: CSS,
     ld: [appLd("/cloudflare", description), howTo, faqLd(faq)]
   });

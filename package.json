@@ -7,6 +7,7 @@
     "dev": "wrangler dev",
     "check:dashboard": "node scripts/check-dashboard.mjs",
     "check:company-plan": "node scripts/company-plan-check.mjs",
+    "check:site-chrome": "node scripts/check.mjs site-chrome",
     "check:parts": "node scripts/check.mjs parts",
     "check:retention": "node scripts/check.mjs retention",
     "parts": "node scripts/parts.mjs",

@@ -17,7 +17,7 @@ import { CLAUDE_CONNECTORS_URL } from "./clients";
 import { CONFIRM_STILL } from "./account-pages";
 import { BY_NAME, LINKS } from "./routines-button";
 import { GET_PAID_PATH } from "../founder-step";
-import { MCP_URL, SITE, appLd, claudeAddUrl, esc, faqLd, icon, page, plain, urlFor, type FooterLinks } from "./site-kit";
+import { MCP_URL, SITE, appLd, claudeAddUrl, esc, faqLd, icon, page, plain, urlFor } from "./site-kit";
 
 export const HELP_PATH = "/help";
 /** Where "Still stuck?" is counted (help-count.ts) */
@@ -262,7 +262,7 @@ const SCRIPT = `
 })();
 `;
 
-export function helpPage(footer: FooterLinks): string {
+export function helpPage(): string {
   const stop = (s: HelpStop) => `<details name="stop" id="${s.id}"><summary>${s.q}${icon("arrow")}</summary><div class="stop"><p class="see">${s.see}</p>
 ${AIS.map((ai) => `<ol class="for for-${ai}">${s.steps[ai].map((x) => `<li><div>${x}</div></li>`).join("")}</ol>`).join("\n")}
 <p class="still"><b>Still stuck?</b>${out(`mailto:${HELP_MAIL}?subject=${encodeURIComponent(`Stuck: ${s.q}`)}`, "Email Jan")}<a href="/call">Book a call</a></p></div></details>`;
@@ -277,5 +277,5 @@ ${AIS.map((ai) => `<ol class="for for-${ai}">${s.steps[ai].map((x) => `<li><div>
   const description = "Can't connect, nothing happens, your AI keeps asking, or your admin has to allow it: the fix in three steps.";
   // For search engines: Claude's steps, without the buttons
   const faq = HELP_STOPS.map((s): [string, string] => [s.q, s.steps.claude.map((x) => plain(x.replace(/<button[\s\S]*?<\/button>/g, "").replace(/<(?:q|span|pre)\b/g, " $&"))).join(" ")]);
-  return page({ path: HELP_PATH, title: "Help: where are you stuck? | OpenPolsia", description, body, footer, css: CSS, ld: [appLd(HELP_PATH, description), faqLd(faq)] });
+  return page({ path: HELP_PATH, title: "Help: where are you stuck? | OpenPolsia", description, body, css: CSS, ld: [appLd(HELP_PATH, description), faqLd(faq)] });
 }

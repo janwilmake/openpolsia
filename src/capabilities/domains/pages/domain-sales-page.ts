@@ -12,7 +12,8 @@ import type { TransferInRow, TransferInView } from "../domain-openprovider";
 import { registrarOf } from "../openprovider";
 import type { CompanyIdentity } from "../../../platform/company-identity";
 import { accountNav } from "../../../platform/pages/account-nav";
-import { DASHBOARD_CSS, siteFooter } from "../../../platform/pages/account-pages";
+import { DASHBOARD_CSS } from "../../../platform/pages/account-pages";
+import { siteFooter } from "../../../platform/pages/site-chrome";
 import { PICTURE_IMG_SRC } from "../../../platform/picture";
 
 export const SALES_PAGE_HEADERS = {
@@ -407,6 +408,6 @@ export function domainSalesPageHTML(i: SalesPageInput): string {
 <p class="hint"><a href="${dashboard}/domain?app=site">Own domain settings</a></p>
 ${notice}${i.buy ? buySection(i.company, i.buy) : ""}${i.renew ? renewSection(i.company.id, i.renew) : ""}${i.moveIn?.view ? moveInSection(i.company, i.moveIn) : ""}${list}${i.moveIn && !i.moveIn.view ? moveInSection(i.company, i.moveIn) : ""}${identitySection(i.company.id, i.identity)}
 </main>
-<footer class="wrap">${siteFooter(brand)}</footer>
+${siteFooter(brand, { script: false })}
 </body></html>`;
 }

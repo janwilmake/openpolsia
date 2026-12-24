@@ -78,9 +78,15 @@ export const en = {
     demoPosts: "Scheduled Friday 9:00",
     demoReplies: "Answers every comment for you",
     demoReply: "Reply to Claude",
+    // The site's header (pages/site-chrome.ts)
+    forTeams: "For teams",
+    forAgencies: "For AI agencies",
+    pricing: "Pricing",
+    docs: "Docs",
     signIn: "Sign in",
-    language: "Language",
-    english: "These pages are in English:"
+    dashboard: "Dashboard",
+    menu: "Menu",
+    language: "Language"
   },
   start: {
     back: "Back"

@@ -1,5 +1,5 @@
 // GET /api/github-stars: the star count of OpenPolsia's repo for the GitHub
-// pill in the menu of the landing and pricing pages. The worker asks GitHub
+// pill in the site's footer (pages/site-chrome.ts). The worker asks GitHub
 // (no visitor's IP goes there) and keeps the answer an hour in the Cache API,
 // far under GitHub's limit for requests without a token.
 

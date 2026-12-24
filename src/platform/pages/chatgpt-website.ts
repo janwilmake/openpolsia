@@ -18,7 +18,7 @@
 //
 // Written naming OpenPolsia (brandText renames it on firmkit.ai).
 import { AI_WEBSITE_CSS } from "./claude-website";
-import { appLd, faqBlock, faqLd, page, type FooterLinks } from "./site-kit";
+import { appLd, faqBlock, faqLd, page } from "./site-kit";
 
 const PATH = "/can-chatgpt-build-a-website";
 /** The day OpenAI's pages were read, as the page says it */
@@ -60,7 +60,7 @@ const FAQ: [string, string][] = [
   ["And Claude?", 'Claude needs a host for your own domain and payments. See <a href="/can-claude-build-a-website">the same question for Claude</a>.']
 ];
 
-export function chatgptWebsitePage(footer: FooterLinks): string {
+export function chatgptWebsitePage(): string {
   const description = "Yes, on a paid plan: ChatGPT Sites builds and hosts your site, also on your own domain. Payments go through Stripe. Three ways side by side, with costs.";
   const body = `
   <section class="cw-top"><div class="wrap">
@@ -93,7 +93,6 @@ export function chatgptWebsitePage(footer: FooterLinks): string {
     title: "Can ChatGPT build my website and take payments? | OpenPolsia",
     description,
     body,
-    footer,
     css: AI_WEBSITE_CSS,
     ld: [appLd(PATH, description), faqLd(FAQ)]
   });

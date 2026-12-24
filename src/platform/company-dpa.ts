@@ -35,6 +35,7 @@ import { brandText, type Brand } from "./brand";
 import { sha256Hex } from "./encode";
 import { BV, BV_ALL_FROM, bvSignsUp, day as dayOf, partyOf } from "./entity";
 import { renderPricePage } from "./pages/price-pages";
+import { SITE_FOOTER_MARKER } from "./pages/site-chrome";
 import { escapeHtml, type Env } from "./types";
 
 export const DPA_ACTION = "dpa.accept";
@@ -58,7 +59,7 @@ export interface DpaText {
 /** /dpa's text as it is served at `now` (the same path as the page) */
 export async function dpaText(env: Env, now = Date.now()): Promise<DpaText> {
   const page = await renderPricePage("/dpa", dpaPageHTML, env, now);
-  const html = between(page, /<h2>Data Processing Agreement<\/h2>/, `<hr class="divider" />`);
+  const html = between(page, /<h2>Data Processing Agreement<\/h2>/, SITE_FOOTER_MARKER);
   return { html, version: dpaVersionOf(html) ?? "unknown", hash: await sha256Hex(html) };
 }
 const LIMITS = { legalName: 200, regNo: 60, address: 300, contactEmail: 254 };

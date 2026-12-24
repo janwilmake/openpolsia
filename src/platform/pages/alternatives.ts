@@ -89,7 +89,7 @@
 // Written naming OpenPolsia (brandText renames it on firmkit.ai; "Polsia"
 // alone stays). Never write "Open Polsia" with a space for us here.
 
-import { SITE, appLd, faqBlock, faqLd, page, type FooterLinks } from "./site-kit";
+import { SITE, appLd, faqBlock, faqLd, page } from "./site-kit";
 
 /** The day their side was read, as the page says it */
 export const ALTERNATIVES_CHECKED = "14 December 2026";
@@ -388,7 +388,7 @@ const proseSection = (s: { h2: string; body: string }) => `  <section class="sec
   </div></section>
 `;
 
-function alternativePage(a: Alternative, footer: FooterLinks): string {
+function alternativePage(a: Alternative): string {
   const path = `/alternatives/${a.slug}`;
   const rows = a.rows
     .map(([what, theirs, ours]) => `<tr${what === "Price" ? ' class="price"' : ""}><td>${what}</td><td>${theirs}</td><td>${ours}</td></tr>`)
@@ -411,10 +411,10 @@ ${a.news ? proseSection(a.news) : ""}  <section class="sec alt"><div class="wrap
 ${a.moving ? proseSection(a.moving) : ""}  <section class="sec"><div class="wrap"><h2>Questions</h2>${faqBlock(a.faq)}<p class="note">Other comparisons: <a href="/alternatives">alternatives</a>, <a href="/capabilities">per tool</a>.</p></div></section>
   <section class="band"><div class="wrap"><div><h2>Try it in your own AI</h2><p>Companies are free.</p></div><div class="ctas">${GET_STARTED}</div></div></section>
   <div class="wrap"><p class="legal">${trademarkLine(a.name)}</p></div>`;
-  return page({ path, title: a.title, description: a.description, body, footer, css: CSS, ld: [appLd(path, a.description), faqLd(a.faq)] });
+  return page({ path, title: a.title, description: a.description, body, css: CSS, ld: [appLd(path, a.description), faqLd(a.faq)] });
 }
 
-function alternativesIndex(footer: FooterLinks): string {
+function alternativesIndex(): string {
   const names = ALTERNATIVES.map((a) => a.name).join(", ").replace(/, ([^,]*)$/, " and $1");
   const description = `OpenPolsia next to ${names}: who does the work, what's included and what it costs, from their own pages.`;
   const body = `
@@ -431,16 +431,15 @@ function alternativesIndex(footer: FooterLinks): string {
     title: `OpenPolsia as an alternative to ${names}`,
     description,
     body,
-    footer,
     css: CSS,
     ld: [appLd("/alternatives", description), { "@type": "ItemList", itemListElement: ALTERNATIVES.map((a, i) => ({ "@type": "ListItem", position: i + 1, name: `${a.name} alternative`, url: `${SITE}/alternatives/${a.slug}` })) }]
   });
 }
 
 /** Path → page, for GUIDE_PAGES (guides.ts) */
-export function alternativesPages(footer: FooterLinks): Record<string, string> {
+export function alternativesPages(): Record<string, string> {
   return {
-    "/alternatives": alternativesIndex(footer),
-    ...Object.fromEntries(ALTERNATIVES.map((a) => [`/alternatives/${a.slug}`, alternativePage(a, footer)]))
+    "/alternatives": alternativesIndex(),
+    ...Object.fromEntries(ALTERNATIVES.map((a) => [`/alternatives/${a.slug}`, alternativePage(a)]))
   };
 }

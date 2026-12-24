@@ -49,7 +49,7 @@
 // Written naming OpenPolsia (brandText renames it on firmkit.ai). Names
 // only, no logos (nominative use); the legal line says so.
 
-import { appLd, claudeAddUrl, esc, faqBlock, faqLd, page, type FooterLinks } from "./site-kit";
+import { appLd, claudeAddUrl, esc, faqBlock, faqLd, page } from "./site-kit";
 
 /** Add to Claude, counted as this page's (?ref=capabilities) */
 export const COMPARE_ADD = esc(claudeAddUrl("capabilities"));
@@ -103,7 +103,7 @@ function compareRow(c: Compare): string {
   return `<tr id="${c.id}"><td>${name}${c.tag ? ` <span class="tag dim">${c.tag}</span>` : ""}</td><td>${c.what}</td><td>${c.rival}</td><td>${c.price[0]}<small>${c.rival}: ${c.price[1]}</small></td></tr>`;
 }
 
-export function capabilitiesPage(footer: FooterLinks): string {
+export function capabilitiesPage(): string {
   const faq: [string, string][] = [
     ["Why these products?", "Per capability, the one most founders would sign up for otherwise. Several do more than OpenPolsia; the price is what you pay for the basics."],
     ["Can I keep using them?", 'Yes. OpenPolsia works next to them, and some have a connector of their own for your AI: see <a href="/works-with">works with</a>.'],
@@ -123,5 +123,5 @@ export function capabilitiesPage(footer: FooterLinks): string {
   <section class="band"><div class="wrap"><div><h2>Add OpenPolsia to Claude</h2><p>All of the above, in the AI you already use.</p></div><div class="ctas"><a class="btn btn-ink" href="${COMPARE_ADD}" target="_blank" rel="noopener">Add to Claude</a></div></div></section>
   <div class="wrap"><p class="legal">Product names are their owners' trademarks, named only to compare. OpenPolsia is not affiliated with or endorsed by them. Their side: their own pages, read on 8 and 14 December 2026.</p></div>`;
   const description = "Per capability, what your AI does through OpenPolsia next to Vercel, Google Workspace, Cloudflare, Stripe, Twilio, Calendly, Zoom, Buffer, Google Ads and more.";
-  return page({ path: "/capabilities", title: "OpenPolsia compared: website, email, domains, payments, phone, social, ads", description, body, footer, css: CSS, ld: [appLd("/capabilities", description), faqLd(faq)] });
+  return page({ path: "/capabilities", title: "OpenPolsia compared: website, email, domains, payments, phone, social, ads", description, body, css: CSS, ld: [appLd("/capabilities", description), faqLd(faq)] });
 }
