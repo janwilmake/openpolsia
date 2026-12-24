@@ -157,7 +157,7 @@ import { skillUseSection } from "../src/platform/pages/admin-metrics";
 import { mcpInstructions, argsSummary, errorSummary, redactError, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS, MCP_STARTS_PER_MINUTE, COMPANY_ARG, SKILLS_FIRST_LINE, WHOAMI_LINE, newDomainCall } from "../src/mcp/mcp";
 import { issueEvalToken, revokeEvalGrants, listCompanyGrants, forgetMcpCompany, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_USER, REGISTER_PER_IP, REFRESH_TTL_MS, REFRESH_GRACE_MS } from "../src/mcp/mcp-oauth";
 import { billingApi, defaultCompany, ACCOUNT_TOOL_NAMES } from "../src/mcp/mcp-account";
-import { agentsPageHTML } from "../src/platform/pages/account-pages";
+import { accountPageHTML } from "../src/platform/pages/account-pages";
 import { receiveUpload, beginDropZone, planEntry, MAX_UPLOAD_BYTES, MAX_UPLOAD_ENTRIES } from "../src/mcp/mcp-upload";
 import { DELETE_META, DELETE_URI } from "../src/mcp/delete-company";
 import { UNIPILE_URI } from "../src/capabilities/social/unipile-app";
@@ -1717,7 +1717,7 @@ await test("a connection gets the full preface and every tool", async () => {
   const who = toolJson(await callTool(build.access_token, "whoami"));
   assert.equal(who.connection.access, "full");
   assert.equal(who.planSettings, ORIGIN + "/billing", "the founder's billing page");
-  assert.doesNotMatch(agentsPageHTML({ email: "f@example.com", grants: await listCompanyGrants(DB, "c1") }), /\bRead\b|\bBuild\b|\bFull\b/, "no access level shown");
+  assert.doesNotMatch(accountPageHTML({ email: "f@example.com", grants: await listCompanyGrants(DB, "c1"), approvals: 0 }).split('id="agents"')[1].split("</ul></div>")[0], /\bRead\b|\bBuild\b|\bFull\b/, "no access level shown");
 });
 
 await test("before the pricing switch (FEE_FLAT_FROM, STRIPE_TAX unset; no price known): the instructions and every tool say no $20, no $10 included, no flat fee, no VAT", async () => {
@@ -4963,16 +4963,18 @@ await test("listConnections and revokeConnection: the founder's own grants only;
   await revokeGrant(DB, other.grant);
 });
 
-await test("/mcp in a browser lists the founder's connected agents, with Revoke on the account's route", async () => {
+await test("/mcp in a browser goes to /account#agents, which lists the founder's connected agents, with Revoke on the account's route", async () => {
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u5', 'u5', 'five@example.com', 1, ?, ?)`).run(now, now);
   const five = await sessionCookie("u5");
   const browser = { cookie: five, accept: "text/html" };
-  const none = await (await call(ORIGIN + "/mcp", { headers: browser })).text();
-  assert.match(none, /<h1>Connected agents<\/h1>/);
+  const moved = await call(ORIGIN + "/mcp", { headers: browser });
+  assert.deepEqual([moved.status, moved.headers.get("location")], [301, ORIGIN + "/account#agents"]);
+  const none = await (await call(ORIGIN + "/account", { headers: browser })).text();
+  assert.match(none, /<div class="card" id="agents"><h2>Connected agents<\/h2>/);
   assert.match(none, /<li class="none"><span class="muted">None yet\.<\/span><\/li>/, "no agents: one line");
   const g = await rawConnect(five, stepClient);
-  const html = await (await call(ORIGIN + "/mcp", { headers: browser })).text();
-  assert.match(html, /<h1>Connected agents<\/h1>/);
+  const html = await (await call(ORIGIN + "/account", { headers: browser })).text();
+  assert.match(html, /<h2>Connected agents<\/h2>/);
   assert.match(html, new RegExp(`data-grant="${g.grant}"`));
   assert.match(html, /fetch\('\/api\/mcp\/grants\/' \+ encodeURIComponent\(id\) \+ '\/revoke'/);
   assert.equal((await call(`${ORIGIN}/api/mcp/grants/${g.grant}/revoke`, { method: "POST", headers: sameSite(five) })).status, 200);

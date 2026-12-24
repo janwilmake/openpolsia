@@ -273,7 +273,7 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
     if (request.method === "GET" && (list || path === VERIFY_PATH)) return signInRedirect(request, path + url.search);
     return json({ error: "Sign in first." }, 401);
   }
-  const user = { id: session.user.id, email: session.user.email as string };
+  const user = { id: session.user.id, email: session.user.email as string, name: session.user.name ?? null };
   const host = url.hostname;
   // Each ceremony is checked against this page's own origin (the POSTs are same-origin only)
   const origin = url.origin;
@@ -424,14 +424,14 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
 }
 
 /** The site's menu on the approvals inbox and the passkeys page */
-export async function approvalsMenu(env: Env, url: URL, user: { id: string; email: string }): Promise<string> {
+export async function approvalsMenu(env: Env, url: URL, user: { id: string; email: string; name?: string | null }): Promise<string> {
   const approvals = await pendingCount(env.DB, user.id);
-  return `<style>${ACCOUNT_NAV_CSS}</style>${accountNav({ current: "approvals", email: user.email, brand: brandOfHost(url.hostname), approvals })}`;
+  return `<style>${ACCOUNT_NAV_CSS}</style>${accountNav({ current: "approvals", email: user.email, me: { name: user.name ?? null, image: null }, brand: brandOfHost(url.hostname), approvals })}`;
 }
 
 /** The founder's passkeys: each with where and since when; Remove (one that
  *  works) and another one after a check */
-async function passkeysPage(request: Request, env: Env, url: URL, user: { id: string; email: string }, keys: Key[]): Promise<Response> {
+async function passkeysPage(request: Request, env: Env, url: URL, user: { id: string; email: string; name?: string | null }, keys: Key[]): Promise<Response> {
   const stepped = await hasStepup(request, env, user.id, { purpose: FOR_PASSKEYS });
   if (request.method === "POST") {
     const body = await request.text().catch(() => "");
@@ -492,7 +492,7 @@ async function removeByEmail(request: Request, env: Env, path: string): Promise<
   if (!gone) return pageOf("Link expired", "This passkey was removed already.", 410, dash);
   await setConfirmInChat(env, gone.user_id, false).catch((e) => console.error("passkey removed: chat switch not off", String(e).slice(0, 120)));
   await tellRemoved(env, gone.user_id, gone.id);
-  return pageOf("Removed", "This passkey can't approve anything any more. Didn't add it yourself? Someone else may be in your account: log out everywhere you don't know, and disconnect AIs you don't know on the Agents page.", 200, dash);
+  return pageOf("Removed", "This passkey can't approve anything any more. Didn't add it yourself? Someone else may be in your account: log out everywhere you don't know, and disconnect AIs you don't know under Connected agents on your Account page.", 200, dash);
 }
 
 async function tellRemoved(env: Env, userId: string, passkeyId: string): Promise<void> {

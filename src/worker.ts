@@ -19,7 +19,7 @@ import { pruneSkillUse } from "./mcp/mcp-skill-use";
 import { createAuth, microsoftOn, pruneSessions, pruneVerifications, signOutResponse, type Auth } from "./platform/auth";
 import { SIGN_IN_LINK_PATH, SIGN_IN_PATH, handleSignIn, signInRedirect } from "./platform/sign-in";
 import type { Env, Company } from "./platform/types";
-import { accountPageHTML, agentsPageHTML, companyPageHTML, dashboardHTML, movedNotice, signedInPage, type SecretsCardView, type TeamCardView } from "./platform/pages/account-pages";
+import { accountPageHTML, companyPageHTML, dashboardHTML, movedNotice, signedInPage, type SecretsCardView, type TeamCardView } from "./platform/pages/account-pages";
 import { ACCOUNT_PATH, SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN } from "./platform/pages/account-nav";
 import { accountOverview, companyOverview, looseDomains } from "./platform/overview";
 import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capabilities/payments/stripe";
@@ -122,7 +122,7 @@ import { pollUnipileInboxes } from "./capabilities/social/inbox-unipile";
 import { META_PATH, metaCron } from "./capabilities/social/social-meta";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp/mcp-files";
 import { connectedClients } from "./mcp/mcp-clients";
-import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth } from "./mcp/mcp-oauth";
+import { handleMcpOAuth, listUserGrants, MAX_GRANTS_PER_USER, revokeGrant, pruneMcpAuth } from "./mcp/mcp-oauth";
 import { isMcpPath, MCP_LATEST_PATH } from "./mcp/mcp-paths";
 import { handleAttest } from "./mcp/attest";
 import { handleOutsideEu } from "./platform/outside-eu-page";
@@ -774,7 +774,7 @@ const worker = {
     if (connectVideo) return connectVideo;
 
     // --- MCP for outside agents: the endpoint (bearer tokens, mcp.ts); a
-    // browser (mcpPageWanted) signed in gets its connected agents, signed
+    // browser (mcpPageWanted) signed in goes to /account#agents, signed
     // out the landing page (a first visit: signup-source.ts) ---
     // (/mcp, and the addresses of the stores' editions: mcp-paths.ts)
     if (isMcpPath(url.pathname)) return mcpPageWanted(request) ? firstVisit(request, env, ctx, url, await mcpBrowserPage(request, env, ctx, url)) : handleMcp(request, env, ctx, url);
@@ -1125,6 +1125,18 @@ const worker = {
       if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
       return (await revokeGrant(env.DB, userGrantMatch[1], session.user.id)) ? Response.json({ ok: true }) : Response.json({ error: "Not found" }, { status: 404 });
     }
+    // ... all of one client's at once (/account's Revoke all): the listed
+    // ids, each as above (only the founder's own; another's is left alone)
+    if (url.pathname === "/api/mcp/grants/revoke" && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+      const body = await request.json<{ ids?: unknown }>().catch(() => ({}) as { ids?: unknown });
+      const ids = Array.isArray(body.ids) ? [...new Set(body.ids.filter((x): x is string => typeof x === "string" && x.length > 0 && x.length <= 100))].slice(0, MAX_GRANTS_PER_USER) : [];
+      if (!ids.length) return Response.json({ error: "No agents given." }, { status: 400 });
+      let revoked = 0;
+      for (const id of ids) if (await revokeGrant(env.DB, id, session.user.id)) revoked++;
+      return revoked ? Response.json({ ok: true, revoked }) : Response.json({ error: "Not found" }, { status: 404 });
+    }
     // --- Live payments: the founder onboards with Stripe (owner only).
     // POST {country} makes the account and answers an onboarding link; GET
     // (Stripe's return and refresh address, setupPayments' link) makes a
@@ -1398,7 +1410,7 @@ const worker = {
         const [step, clients] = company.role === "owner" ? await Promise.all([dashboardStep(env, session.user.id, Date.now(), company.id), connectedClients(env.DB, session.user.id).catch(() => [])]) : [null, []];
         return html(companyPageHTML({ ...page, company, step, routines: { clients, lang: langOf(request), phone: isPhone(request) }, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, outsideEu, forward, signups, revenue, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
-      const [companies, loose, clients, ideas, last, founder, country, socials] = await Promise.all([
+      const [companies, loose, clients, ideas, last, founder, country] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),
         looseDomains(env.DB, session.user.id),
         connectedClients(env.DB, session.user.id).catch((e) => {
@@ -1408,12 +1420,7 @@ const worker = {
         ideasStatus(env.DB, session.user.id).catch(() => null),
         lastIdeas(env.DB, session.user.id).catch(() => null),
         dashboardPlace(env, session.user.id),
-        stripeCountryFor(env.DB, session.user.id, countryOf(request)),
-        // Their own social accounts, on top (account-socials.ts): our database only
-        personalSocials(env, session.user.id).catch((e) => {
-          console.error("personal socials not read", String(e).slice(0, 120));
-          return null;
-        })
+        stripeCountryFor(env.DB, session.user.id, countryOf(request))
       ]);
       // Get paid (get-paid.ts): an owner with nothing to buy yet; in the head unless the Next line has it
       const getPaidOn = companies.some((c) => c.role === "owner") && !founder?.milestones.offer;
@@ -1431,7 +1438,7 @@ const worker = {
       const waits = stands === "waiting" && !passing;
       if (waits) ctx.waitUntil(seenWaiting(env, session.user, page.brand, Date.now(), langOf(request)));
       const waiting = waits ? { ...(await waitingView(env.DB, session.user.id)), lang: langOf(request) } : null;
-      return html(dashboardHTML({ ...page, companies, socials, loose, passkey, waiting, invites, passing, step: founder?.step ?? null, stepCompany: founder?.company, getPaid: getPaidHere, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
+      return html(dashboardHTML({ ...page, companies, loose, passkey, waiting, invites, passing, step: founder?.step ?? null, stepCompany: founder?.company, getPaid: getPaidHere, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
     }
 
     // --- "later" on the dashboard's Next line: that step hidden a few weeks (founder-step.ts) ---
@@ -1473,12 +1480,18 @@ const worker = {
       return out;
     }
 
-    // --- The account page (pages/account-pages.ts): Export my data and
-    // Delete my account, buttons for the POSTs of account-routes.ts ---
+    // --- The account page (pages/account-pages.ts): Connected agents,
+    // Personal socials, Export my data and Delete my account, buttons for
+    // the POSTs of account-routes.ts ---
     if (url.pathname === ACCOUNT_PATH && (request.method === "GET" || request.method === "HEAD")) {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session) return firstVisit(request, env, ctx, url, signInRedirect(request, url.pathname));
-      return new Response(accountPageHTML({ email: session.user.email, me: session.user, approvals: await pendingCount(env.DB, session.user.id), brand: brandOfHost(hostname), intro: await introOf(env.DB, session.user.id), confirmInChat: await confirmInChatOn(env.DB, session.user.id), mailSteps: await mayEmailSteps(env.DB, session.user.id) }), {
+      return new Response(accountPageHTML({ email: session.user.email, me: session.user, approvals: await pendingCount(env.DB, session.user.id), brand: brandOfHost(hostname), intro: await introOf(env.DB, session.user.id), confirmInChat: await confirmInChatOn(env.DB, session.user.id), mailSteps: await mayEmailSteps(env.DB, session.user.id), grants: await listUserGrants(env.DB, session.user.id).catch(() => []),
+        // Their own social accounts (account-socials.ts): our database only
+        socials: await personalSocials(env, session.user.id).catch((e) => {
+          console.error("personal socials not read", String(e).slice(0, 120));
+          return null;
+        }) }), {
         headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" }
       });
     }
@@ -1630,16 +1643,14 @@ const worker = {
 };
 export default worker;
 
-/** GET /mcp from a browser (mcp.ts mcpPageWanted): signed in, the
- *  founder's connected agents with Revoke (pages/account-pages.ts); signed
- *  out, what mcp.ts answers a browser (the landing page). */
+/** GET /mcp from a browser (mcp.ts mcpPageWanted): signed in, to the
+ *  founder's connected agents on /account#agents (pages/account-pages.ts;
+ *  never cached: signed out it is what mcp.ts answers a browser, the
+ *  landing page). */
 async function mcpBrowserPage(request: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response> {
   const session = request.headers.has("cookie") ? await createAuth(env, url).api.getSession({ headers: request.headers }).catch(() => null) : null;
   if (!session) return handleMcp(request, env, ctx, url);
-  const grants = await listUserGrants(env.DB, session.user.id).catch(() => []);
-  return new Response(agentsPageHTML({ email: session.user.email, me: session.user, approvals: await pendingCount(env.DB, session.user.id), grants, brand: brandOfHost(url.hostname) }), {
-    headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", Vary: "Accept, Cookie", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" }
-  });
+  return new Response(null, { status: 301, headers: { Location: `${url.origin}${ACCOUNT_PATH}${url.search}#agents`, "Cache-Control": "no-store", Vary: "Accept, Cookie" } });
 }
 
 /** A change on a company's page (/api/company/<id>/..., not a GET): in the

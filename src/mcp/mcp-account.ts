@@ -72,7 +72,7 @@ import { CONSENT_HEADERS, deleteMessagePageHTML, tokenConfirmPageHTML, tokenShow
 import { DEFAULT_BRAND, brandOfHost, linkSite } from "../platform/brand";
 import { BILLING_PATH, billingUrl } from "../platform/billing-urls";
 import { BILLING_CHART_HEADERS, BILLING_PAGE_HEADERS, billingCompanyHTML, billingMessageHTML, billingV3HTML } from "../capabilities/payments/pages/billing";
-import { dailyCostsOf } from "../capabilities/payments/daily-costs";
+import { chartMonth, dailyChartsOf } from "../capabilities/payments/daily-costs";
 import { financesCsv, financesOf, ownedCompanies, ownedCompany, type FinCompany } from "../capabilities/payments/finances";
 import { AUTOPAY_CONSENT, OPEN_LIMITS, setAutoPay } from "../capabilities/hosting/app-open-pages";
 import { paymentsSummary } from "../capabilities/payments/stripe-connect";
@@ -974,14 +974,18 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
     }
     if (company) {
       const since = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1)).toISOString();
-      const [fin, month, all] = await Promise.all([
+      const [fin, month, all, daily] = await Promise.all([
         financesOf(db, user.id, { companies, company }),
         paymentsSummary(env, company.id, { since }).catch(() => null),
-        paymentsSummary(env, company.id).catch(() => null)
+        paymentsSummary(env, company.id).catch(() => null),
+        dailyChartsOf(db, user.id, { companyId: company.id, month: chartMonth(url.searchParams.get("month")) }).catch((e) => {
+          console.error("billing v3: daily charts not read", String((e as Error)?.message || e).slice(0, 200));
+          return null;
+        })
       ]);
       const moneyIn = all ? { month: month?.revenue.live ?? [], all: all.revenue.live } : null;
       const agentPay = await agentPayView(db, company.id, user.id).catch(() => undefined);
-      return new Response(billingCompanyHTML({ email: user.email, approvals: await pendingCount(db, user.id), fin, moneyIn, agentPay }, brand), { headers: BILLING_PAGE_HEADERS });
+      return new Response(billingCompanyHTML({ email: user.email, approvals: await pendingCount(db, user.id), fin, daily, moneyIn, agentPay }, brand), { headers: BILLING_CHART_HEADERS });
     }
   }
   // The monthly top-up's link (the agent's propose, /pricing's Start):
@@ -1068,10 +1072,7 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       return toStripe(await billingApi.portal(env, customer, url.origin + "/billing"));
     } else return billingPage("Billing", "Unknown action.", 400);
   }
-  // The daily chart: the companies whose usage this account pays (its own,
-  // but those someone else pays for, and others' it pays for), from D1 only
   const own = companies ?? (await ownedCompanies(db, user.id));
-  const payersOf = [...own.filter((c) => !paidBy.has(c.id)), ...paidFor];
   const [w, nums, allowance, limits, state, now, last, hadPlan, monthly, expiring, fin, daily] = await Promise.all([
     walletSettings(db, user.id),
     walletNumbers(db, user.id),
@@ -1085,8 +1086,9 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
     monthlyOf(db, user.id),
     expiringView(db, user.id, env),
     financesOf(db, user.id, { companies: own, paidFor: [...paidFor] }),
-    dailyCostsOf(db, payersOf).catch((e) => {
-      console.error("billing v3: daily costs not read", String((e as Error)?.message || e).slice(0, 200));
+    // Paid per day (as "Spent this month") and Sales per day, from D1 only
+    dailyChartsOf(db, user.id, { month: chartMonth(url.searchParams.get("month")), paysFor: paidFor.map((c) => c.id) }).catch((e) => {
+      console.error("billing v3: daily charts not read", String((e as Error)?.message || e).slice(0, 200));
       return null;
     })
   ]);

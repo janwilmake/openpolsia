@@ -104,7 +104,7 @@ export async function handleDomainSalesRoutes(request: Request, env: Env, url: U
   const companyId = page && dashId ? dashId : decodeURIComponent((page || api || moveIn)![1]);
   const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, session.user.id).first<Company>();
   if (!company) return page ? Response.redirect(url.origin + "/dashboard", 302) : json({ error: "Not found" }, 404);
-  const user = { id: session.user.id, email: String(session.user.email || "") };
+  const user = { id: session.user.id, email: String(session.user.email || ""), name: session.user.name ?? null };
   const back = (done: string) => Response.redirect(url.origin + companyPath(company, `domains?done=${done}`), 303);
 
   if (page) {
@@ -247,7 +247,7 @@ async function render(
   env: Env,
   url: URL,
   company: Company,
-  user: { id: string; email: string },
+  user: { id: string; email: string; name?: string | null },
   o: { notice?: SalesPageInput["notice"]; /** The domain of the move-in form */ transfer?: string; buyName?: string; years?: number; form?: Record<string, string>; /** Whose name they chose on the one-button form, and the company numbers typed there */ registrant?: string; numbers?: Record<string, string>; purchaseOf?: string | null; pending?: boolean; identityForm?: Record<string, string> },
   status = 200
 ): Promise<Response> {
@@ -323,6 +323,6 @@ async function render(
     regs.map(async (r) => ({ view: regView(r, Date.now(), pricingV3BillingOn(env)), dns: r.state === "registered" && r.zone_id ? await dnsOf(env, r) : null, retry: failedRenewalOpen(r), closed: (r.state === "failed" || r.state === "refunded") && !!(await notSold(env, r.domain, user.email)) }))
   );
   const identity = { values: o.identityForm ? { ...o.identityForm, postalCode: o.identityForm.postal_code } : savedRaw || {}, saved: !!savedRaw, open: !!o.identityForm };
-  const html = domainSalesPageHTML({ company: { id: company.id, name: company.name, slug: company.slug }, brand: brandOfHost(url.hostname), notice: o.notice, buy, renew, moveIn, regs: items, identity, email: user.email, approvals: await pendingCount(env.DB, user.id) });
+  const html = domainSalesPageHTML({ company: { id: company.id, name: company.name, slug: company.slug }, brand: brandOfHost(url.hostname), notice: o.notice, buy, renew, moveIn, regs: items, identity, email: user.email, name: user.name ?? null, approvals: await pendingCount(env.DB, user.id) });
   return new Response(html, { status, headers: SALES_PAGE_HEADERS });
 }

@@ -687,7 +687,7 @@ await test("who joins by it with social accounts of their own connected before: 
   assert.doesNotMatch((await tool(tok, "listApps")).text, /yourSocials/);
   run(`UPDATE mcp_grant SET run_at = NULL WHERE user_id = 'u7'`);
   const first = await tool(tok, "whoami");
-  assert.match(first.text, /yourSocials.*can use the social accounts they connected to their own account \(linkedin\) in full, and so can the other people there\. To stop: .*openpolsia\.com\/dashboard, or leave/);
+  assert.match(first.text, /yourSocials.*can use the social accounts they connected to their own account \(linkedin\) in full, and so can the other people there\. To stop: .*openpolsia\.com\/account#socials, or leave/);
   assert.doesNotMatch((await tool(tok, "whoami")).text, /yourSocials/, "once");
   // Connected after joining: that page said it
   own("u7", "kim2", "x", new Date(Date.now() + 1000).toISOString());
@@ -1367,10 +1367,10 @@ await test("round 4: the confirm page of a Claude organisation has the site's me
   const r = await call(`${ORIGIN}/api/company/c1/auto-connect`, post(await sessionCookie("u1"), `issuer=${encodeURIComponent(OTHER_ORG)}&domain=acme-care.com`));
   const id = r.headers.get("location")!.split("/").pop()!;
   const cookie = await sessionCookie("u1");
-  const menu = (html: string) => html.match(/<a [^>]*href="\/approvals"[^>]*>.*?<\/a>/)?.[0].replace(/<[^>]+>/g, "").trim();
+  const menu = (html: string) => html.match(/<a class="opn-bell" href="\/approvals" aria-label="([^"]+)"/)?.[1];
   await call(`${ORIGIN}/approvals`, { headers: { cookie } }); // (it closes a card another test left)
   const inbox = menu(await (await call(`${ORIGIN}/approvals`, { headers: { cookie } })).text());
-  assert.match(String(inbox), /^Approvals\s*[1-9]/);
+  assert.match(String(inbox), /^Approvals, [1-9]\d* waiting$/);
   assert.equal(menu(await (await call(`${ORIGIN}/approvals/${id}`, { headers: { cookie } })).text()), inbox);
   const other = await tool(await token("owner@acme-care.com"), "manageTeam", { action: "remove", email: "ada@acme-care.com" });
   assert.equal(menu(await (await call(`${ORIGIN}/approvals/${other.data.confirmationId}`, { headers: { cookie } })).text()), undefined);

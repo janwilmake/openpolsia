@@ -1,19 +1,22 @@
-// /billing's daily chart (daily-costs.ts): a bar per UTC day of the month,
-// stacked by company (the dearest CHART_SERIES with a color each, the rest
-// "Other"), today's bar marked as not complete, and where the bars passed
-// the account's free allowance. Inline SVG; the axis labels, the legend
-// (the table view: each company's month) and the tooltip are HTML, so text
-// keeps its size on a phone while the bars stretch. The one script (the
-// tooltip) is allowed by its hash (BILLING_CHART_HEADERS), nothing else.
+// /billing's "Paid per day" (daily-costs.ts): a bar per UTC day of the
+// month, stacked by company (the dearest CHART_SERIES with a color each,
+// the rest "Other"), today's bar marked as not complete; the month's total
+// is "Spent this month". Hovering (or tapping, or focusing) a bar's part,
+// a day or a company in the legend shows one tooltip: per kind what was
+// paid, with its parts (App usage: what the apps used, measured). Inline
+// SVG; the axis labels, the legend and the tooltip are HTML, so text keeps
+// its size on a phone while the bars stretch. Each tooltip is a <template>
+// (escaped here); the one script (cloning it in, placing it) is allowed by
+// its hash (BILLING_CHART_HEADERS), nothing else.
 import { escapeHtml } from "../../../platform/types";
-import { usd } from "../../../platform/usage";
-import type { DailyCell, DailyCosts } from "../daily-costs";
+import type { DailyCharts, DayChart, PaidLine } from "../daily-costs";
+import { moneyText } from "../money";
 
 /** The categorical palette (validated for CVD and contrast on the page's
  *  card in both modes; light's paler hues get the legend as their labels),
  *  in its fixed order; "Other" is neutral. */
 export const DAILY_CHART_CSS = `
-.dc{--s0:#257de0;--s1:#f47230;--s2:#00b894;--s3:#f2a600;--s4:#ee7fac;--s5:#008a17;--s6:#6a4ce2;--s7:#ec4647;--so:#9a9a92}
+.dc{position:relative;--s0:#257de0;--s1:#f47230;--s2:#00b894;--s3:#f2a600;--s4:#ee7fac;--s5:#008a17;--s6:#6a4ce2;--s7:#ec4647;--so:#9a9a92}
 @media (prefers-color-scheme:dark){.dc{--s0:#338ced;--s1:#e76624;--s2:#00a888;--s3:#d28e05;--s4:#e24d8b;--s5:#0aac23;--s6:#9887ef;--s7:#eb6263;--so:#6b6a62}}
 .dc-plot{position:relative;height:150px;margin:6px 0 0 44px}
 .dc-plot svg{display:block;width:100%;height:100%;overflow:visible}
@@ -22,32 +25,40 @@ export const DAILY_CHART_CSS = `
 .dc-plot rect.hit{fill:transparent}
 .dc-plot rect.hit:focus{outline:none;fill:var(--rule)}
 .dc-plot line{stroke:var(--rule);stroke-width:1px;vector-effect:non-scaling-stroke}
-.dc-plot line.free{stroke:var(--ink);stroke-dasharray:3 3}
 .dc-y{position:absolute;right:100%;margin-right:8px;transform:translateY(50%);font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
-.dc-free{position:absolute;top:-6px;font-size:11.5px;background:var(--card);padding:0 4px;white-space:nowrap}
 .dc-x{position:relative;height:18px;margin-left:44px;font-size:12px;color:var(--muted)}
 .dc-x span{position:absolute;transform:translateX(-50%);white-space:nowrap}
-.dc-tip{position:absolute;z-index:2;pointer-events:none;background:var(--ink);color:var(--paper);border-radius:8px;padding:6px 10px;font-size:12.5px;line-height:1.4;max-width:260px;width:max-content}
-.dc-tip b,.dc-tip span{display:block}
-.dc-tip span{opacity:.8}
+.dc-tip{position:absolute;z-index:2;pointer-events:none;background:var(--ink);color:var(--paper);border-radius:8px;padding:6px 10px;font-size:12.5px;line-height:1.4;max-width:300px;width:max-content}
+.dc-tip>b,.dc-tip>span{display:block}
+.dc-tip>span{opacity:.8}
+.dc-tip ul{list-style:none;margin-top:4px}
+.dc-tip li{display:grid;grid-template-columns:1fr auto;column-gap:12px}
+.dc-tip li>span+span{text-align:right;font-variant-numeric:tabular-nums}
+.dc-tip ul.sub{grid-column:1/-1;margin:0 0 2px 10px;font-size:12px;opacity:.8}
+.dc-tip li.m{display:block;font-style:italic}
+.dc+.dc{margin-top:16px}
 .dc-sum{margin-top:10px;font-size:14px}
 .dc-sum b{font-variant-numeric:tabular-nums}
+.dc-note{font-size:12.5px;color:var(--muted);margin-top:2px}
+.dc h3 small a{color:var(--forest);text-decoration:none}
+.dc h3 small a:hover{text-decoration:underline}
 .dc-legend{list-style:none;display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:8px;font-size:13px;color:var(--muted)}
+.dc-legend li:focus{outline:1px dotted var(--muted);outline-offset:2px}
 .dc-legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
 .dc-legend b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums;margin-left:4px}`;
 
-/** The tooltip: the hovered (or tapped, or focused) bar's data-tip, its
- *  first line bold. textContent only: nothing in it is markup. */
-export const DAILY_CHART_SCRIPT = `(function(){var p=document.querySelector(".dc-plot");if(!p)return;var t=p.querySelector(".dc-tip");
-function show(e){var r=e.target&&e.target.closest?e.target.closest("[data-tip]"):null;if(!r){t.hidden=true;return}
-t.textContent="";r.getAttribute("data-tip").split("\\n").forEach(function(l,i){var d=document.createElement(i?"span":"b");d.textContent=l;t.appendChild(d)});t.hidden=false;
-var b=p.getBoundingClientRect(),q=r.getBoundingClientRect(),x=q.left+q.width/2-b.left-t.offsetWidth/2;
-t.style.left=Math.max(-40,Math.min(b.width-t.offsetWidth,x))+"px";t.style.top=Math.max(-t.offsetHeight,q.top-b.top-t.offsetHeight-8)+"px"}
-p.addEventListener("pointermove",show);p.addEventListener("pointerdown",show);p.addEventListener("focusin",show);
-p.addEventListener("pointerleave",function(){t.hidden=true});p.addEventListener("focusout",function(){t.hidden=true})})();`;
+/** The tooltips: in each chart, the hovered (or tapped, or focused)
+ *  element's template (data-tip: its id), cloned in, above it (below when
+ *  there's no room). */
+export const DAILY_CHART_SCRIPT = `document.querySelectorAll(".dc").forEach(function(c){var t=c.querySelector(".dc-tip");if(!t)return;function hide(){t.hidden=true}
+function show(e){var r=e.target&&e.target.closest?e.target.closest("[data-tip]"):null,g=r&&document.getElementById(r.getAttribute("data-tip"));if(!g||!g.content){hide();return}
+t.replaceChildren(g.content.cloneNode(true));t.hidden=false;
+var b=c.getBoundingClientRect(),q=r.getBoundingClientRect(),x=q.left+q.width/2-b.left-t.offsetWidth/2,y=q.top-b.top-t.offsetHeight-8;
+t.style.left=Math.max(0,Math.min(b.width-t.offsetWidth,x))+"px";t.style.top=(y<0?q.bottom-b.top+8:y)+"px"}
+c.addEventListener("pointermove",show);c.addEventListener("pointerdown",show);c.addEventListener("focusin",show);c.addEventListener("pointerleave",hide);c.addEventListener("focusout",hide)});`;
 
 /** CSP's hash of DAILY_CHART_SCRIPT (finances-test.ts checks it). */
-export const DAILY_CHART_SCRIPT_HASH = "sha256-Z2PHyDn64r5pxf62S8pGXyF8g4qTscB16SluH0CLrKA=";
+export const DAILY_CHART_SCRIPT_HASH = "sha256-/Lzv2EnH2YURDGfIh+y6RS0AtRuwD7peKPoHIfQx+pc=";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const dayName = (day: string) => `${Number(day.slice(8))} ${MONTHS[Number(day.slice(5, 7)) - 1].slice(0, 3)}`;
@@ -59,24 +70,51 @@ function niceMax(v: number): number {
   return 10 * p;
 }
 const axisUsd = (n: number) => (n === 0 ? "$0" : n >= 1 ? `$${Number.isInteger(n) ? n : n.toFixed(2)}` : n >= 0.1 ? `$${n.toFixed(2)}` : `$${Number(n.toPrecision(2))}`);
-/** A tooltip's text: lines, escaped for an attribute (newlines kept) */
-const tip = (lines: string[]) => escapeHtml(lines.join("\n")).replace(/\n/g, "&#10;");
-const itemsLine = (c: DailyCell) =>
-  c.items
-    .slice(0, 3)
-    .map((i) => `${i.label} ${usd(i.usd)}`)
-    .join(" · ");
+/** Money as paid: always cents ("$149.68"); a measured part below a cent "<$0.01" */
+export const money = (n: number) => (n !== 0 && Math.abs(n) < 0.005 ? "<$0.01" : `${n < 0 ? "-" : ""}$${(Math.round(Math.abs(n) * 100 + 1e-6) / 100).toFixed(2)}`);
+const SUBS_SHOWN = 8;
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
-/** The chart's card ("" when there is nothing to show). */
-export function dailyChartHTML(d: DailyCosts | null | undefined): string {
-  if (!d || !(d.total > 0)) return "";
+/** "this month", or the month shown ("in November 2026") */
+const monthWords = (d: DayChart) => (d.days.includes(d.today) ? "this month" : `in ${MONTHS[Number(d.month.slice(5, 7)) - 1]} ${d.month.slice(0, 4)}`);
+
+/** A chart's card ("" when nothing in it was paid or sold). id: unique on
+ *  the page (its tooltips' ids). */
+export function dayChartHTML(d: DayChart | null | undefined, o: { id: string; title: string; note?: string; head?: string; empty?: { text: string } }): string {
+  if (!d || !Object.values(d.cells).some((cs) => cs.some((c) => c.amount > 0))) {
+    // Nothing that month: the card with its steps, one line
+    // (only credits that month: their total, below zero)
+    const line = d && d.total !== 0 ? `<p class="dc-sum"><b>${escapeHtml(d.currency ? moneyText(d.total, d.currency) : money(d.total))}</b> ${monthWords(d)}</p>` : o.empty ? `<p class="dc-note">${escapeHtml(o.empty.text)}</p>` : "";
+    return line && (o.empty || d) ? `<section class="card dc"><h3>${escapeHtml(o.title)}${o.head ?? ""}</h3>${line}</section>` : "";
+  }
+  const cur = d.currency;
+  const fmt = cur ? (n: number) => moneyText(n, cur) : money;
+  const axis = cur ? (n: number) => moneyText(n, cur).replace(/\.00$/, "") : axisUsd;
+  /** The lines, a list (nested: each line's parts) */
+  const linesHTML = (lines: PaidLine[]): string => {
+    const li = (l: PaidLine, measured = false): string => {
+      const subs = l.subs ?? [];
+      const more = subs.length > SUBS_SHOWN ? `<li><span>and ${subs.length - SUBS_SHOWN} more</span></li>` : "";
+      const sub = subs.length ? `<ul class="sub">${l.measured ? `<li class="m">measured</li>` : ""}${subs.slice(0, SUBS_SHOWN).map((x) => li(x, !!l.measured)).join("")}${more}</ul>` : "";
+      // (what the apps used is at cost in USD, whatever the chart's currency)
+      return `<li><span>${escapeHtml(l.label)}</span><span>${escapeHtml(measured ? money(l.amount) : fmt(l.amount))}</span>${sub}</li>`;
+    };
+    return lines.length ? `<ul>${lines.map((l) => li(l)).join("")}</ul>` : "";
+  };
+  const tips: string[] = [];
+  const tip = (id: string, title: string, sub: string, lines: PaidLine[]) => {
+    tips.push(`<template id="${o.id}-${id}"><b>${escapeHtml(title)}</b>${sub ? `<span>${escapeHtml(sub)}</span>` : ""}${linesHTML(lines)}</template>`);
+    return `${o.id}-${id}`;
+  };
   const n = d.days.length;
   const W = n * 10;
-  const dayTotal = (day: string) => (d.cells[day] ?? []).reduce((a, c) => a + c.usd, 0);
+  // Drawn: what was paid or sold (a credit for an older month's charge is
+  // in the tooltip and the total, not a bar below the axis)
+  const up = (v: number) => Math.max(0, v);
+  const dayTotal = (day: string) => (d.cells[day] ?? []).reduce((a, c) => a + up(c.amount), 0);
   const max = niceMax(Math.max(...d.days.map(dayTotal)));
   const h = (v: number) => (v / max) * 100;
-  const color = (s: number) => (d.series[s].id === null ? "var(--so)" : `var(--s${s})`);
+  const color = (s: number) => (d.series[s].color === null ? "var(--so)" : `var(--s${d.series[s].color})`);
   const seriesName = (s: number) => {
     const x = d.series[s];
     return x.id === null ? `Other (${x.count} ${x.count === 1 ? "company" : "companies"})` : x.name;
@@ -87,20 +125,19 @@ export function dailyChartHTML(d: DailyCosts | null | undefined): string {
       if (!cells.length) return "";
       const today = day === d.today;
       const when = `${dayName(day)}${today ? " (today, so far)" : ""}`;
-      const total = dayTotal(day);
       let y = 100;
       const segs = cells.map((c) => {
-        const hh = h(c.usd);
+        const hh = h(up(c.amount));
         y -= hh;
-        return `<rect class="seg" x="${i * 10 + 1.5}" y="${r2(y)}" width="7" height="${r2(hh)}" fill="${color(c.s)}" data-s="${c.s}" data-tip="${tip([seriesName(c.s), `${when}: ${usd(c.usd)}`, ...(c.items.length ? [itemsLine(c)] : [])])}"/>`;
+        return `<rect class="seg" x="${i * 10 + 1.5}" y="${r2(y)}" width="7" height="${r2(hh)}" fill="${color(c.s)}" data-s="${c.s}" data-tip="${tip(`${i}-${c.s}`, seriesName(c.s), `${when}: ${fmt(c.amount)}`, c.lines)}"/>`;
       });
       // The whole day: a target the size of its column (a phone's finger)
-      const hit = `<rect class="hit" x="${i * 10}" y="0" width="10" height="100" tabindex="0" data-tip="${tip([`${when}: ${usd(total)}`, cells.map((c) => `${seriesName(c.s)} ${usd(c.usd)}`).join(" · ")])}"/>`;
-      return `<g data-day="${day}"${today ? ` class="today" data-partial="1"` : ""}>${hit}${segs.join("")}</g>`;
+      const all = tip(`${i}`, `${when}: ${fmt(cells.reduce((a, c) => a + c.amount, 0))}`, "", cells.map((c) => ({ label: seriesName(c.s), amount: c.amount })));
+      return `<g data-day="${day}"${today ? ` class="today" data-partial="1"` : ""}><rect class="hit" x="${i * 10}" y="0" width="10" height="100" tabindex="0" data-tip="${all}"/>${segs.join("")}</g>`;
     })
     .join("");
   const grid = [0.5, 1].map((f) => `<line x1="0" x2="${W}" y1="${100 - f * 100}" y2="${100 - f * 100}"/>`).join("") + `<line x1="0" x2="${W}" y1="100" y2="100"/>`;
-  const yLabels = [0, 0.5, 1].map((f) => `<span class="dc-y" style="bottom:${f * 100}%">${axisUsd(max * f)}</span>`).join("");
+  const yLabels = [0, 0.5, 1].map((f) => `<span class="dc-y" style="bottom:${f * 100}%">${escapeHtml(axis(max * f))}</span>`).join("");
   const at = (i: number) => `${r2(((i * 10 + 5) / W) * 100)}%`;
   const todayIdx = d.days.indexOf(d.today);
   const xLabels = d.days
@@ -110,24 +147,54 @@ export function dailyChartHTML(d: DailyCosts | null | undefined): string {
       return `<span style="left:${at(i)}">${dayName(day)}</span>`;
     })
     .join("");
-  // The free allowance's end: a dashed line into that day's bar, its label
-  // on the side with room (never over the axis)
-  let free = "";
-  let freeLabel = "";
-  if (d.freeOut) {
-    const x = d.days.indexOf(d.freeOut.day) * 10 + 1.5 + d.freeOut.at * 7;
-    const pct = (x / W) * 100;
-    free = `<line class="free" x1="${r2(x)}" x2="${r2(x)}" y1="0" y2="100"/>`;
-    freeLabel = `<span class="dc-free" style="${pct < 60 ? `left:${r2(pct)}%` : `right:${r2(100 - pct)}%`}">free ${escapeHtml(usd(d.allowance))} used</span>`;
-  }
   const month = MONTHS[Number(d.month.slice(5, 7)) - 1];
-  const legend = d.series.map((x, s) => `<li><i style="background:${color(s)}"></i>${escapeHtml(seriesName(s))}<b>${escapeHtml(usd(x.usd))}</b></li>`).join("");
-  const markup = d.markup >= 0.005 ? ` + ${escapeHtml(usd(d.markup))} (10% above the free ${escapeHtml(usd(d.allowance))})` : "";
-  return `<section class="card dc"><h3>Daily cost<small>${month}, at cost</small></h3>
-<div class="dc-plot"><svg viewBox="0 0 ${W} 100" preserveAspectRatio="none" role="img" aria-label="Daily cost per company in ${month}">${grid}${bars}${free}</svg>${yLabels}${freeLabel}<div class="dc-tip" hidden></div></div>
+  // A company's month: the same tooltip
+  const legend = d.series
+    .map((x, s) => `<li tabindex="0" data-tip="${tip(`l${s}`, seriesName(s), `${month}: ${fmt(x.amount)}`, x.lines)}"><i style="background:${color(s)}"></i>${escapeHtml(seriesName(s))}<b>${escapeHtml(fmt(x.amount))}</b></li>`)
+    .join("");
+  return `<section class="card dc"><h3>${escapeHtml(o.title)}${o.head ?? `<small>${month}</small>`}</h3>
+<div class="dc-plot"><svg viewBox="0 0 ${W} 100" preserveAspectRatio="none" role="img" aria-label="${escapeHtml(o.title)} per company in ${month}">${grid}${bars}</svg>${yLabels}</div>
 <div class="dc-x" aria-hidden="true">${xLabels}</div>
-<p class="dc-sum"><b>${escapeHtml(usd(d.total))}</b> this month${markup}</p>
+<p class="dc-sum"><b>${escapeHtml(fmt(d.total))}</b> ${monthWords(d)}</p>${o.note ? `<p class="dc-note">${escapeHtml(o.note)}</p>` : ""}
 <ul class="dc-legend">${legend}</ul>
-</section>
-<script>${DAILY_CHART_SCRIPT}</script>`;
+<div class="dc-tip" hidden></div>${tips.join("")}
+</section>`;
+}
+
+const SHORT = (m: string) => `${MONTHS[Number(m.slice(5, 7)) - 1].slice(0, 3)} ${m.slice(0, 4)}`;
+/** Where the charts link to: a month's page (keeping its company), the CSV */
+export interface ChartLinks {
+  month: (m: string) => string;
+  csv?: string;
+}
+/** A chart's title line: ‹ the month before · the month · the month after › (· CSV) */
+const headOf = (c: DailyCharts, l: ChartLinks, csv: boolean) =>
+  `<small>${c.prev ? `<a href="${escapeHtml(l.month(c.prev))}">‹ ${SHORT(c.prev)}</a> · ` : ""}${MONTHS[Number(c.month.slice(5, 7)) - 1]} ${c.month.slice(0, 4)}${c.next ? ` · <a href="${escapeHtml(l.month(c.next))}">${SHORT(c.next)} ›</a>` : ""}${csv && l.csv ? ` · <a href="${escapeHtml(l.csv)}">CSV</a>` : ""}</small>`;
+
+/** "Paid per day" of the account or of its company (c.companyId): its card
+ *  ("" with nothing to show, ever). Its script: DAILY_CHART_SCRIPT, once a
+ *  page (CSP: DAILY_CHART_SCRIPT_HASH). */
+export function paidChartHTML(c: DailyCharts, l: ChartLinks): string {
+  const any = !!(c.paid || c.sales.length || c.prev || c.next);
+  return dayChartHTML(c.paid, {
+    id: "dcp",
+    title: "Paid per day",
+    head: headOf(c, l, true),
+    ...(c.paid?.usage ? { note: "Today's app usage is charged tomorrow." } : {}),
+    ...(any ? { empty: { text: "Nothing paid." } } : {})
+  });
+}
+
+/** "Sales per day": a card per currency (its code in the title when there
+ *  are more), the same colors as Paid per day */
+export function salesChartHTML(c: DailyCharts, l: ChartLinks): string {
+  const many = c.sales.length > 1;
+  return c.sales.map((d, i) => dayChartHTML(d, { id: `dcs${i}`, title: many ? `Sales per day, ${(d.currency || "").toUpperCase()}` : "Sales per day", head: headOf(c, l, false) })).join("");
+}
+
+/** Both, and the script once */
+export function dailyChartsHTML(c: DailyCharts | null | undefined, l: ChartLinks): string {
+  if (!c) return "";
+  const html = paidChartHTML(c, l) + salesChartHTML(c, l);
+  return html ? `${html}<script>${DAILY_CHART_SCRIPT}</script>` : "";
 }

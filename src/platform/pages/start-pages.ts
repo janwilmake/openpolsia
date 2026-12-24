@@ -224,7 +224,7 @@ export function signInMessageHTML(v: Pick<StartView, "brand" | "lang" | "path">,
 const joined = (v: StartView, s: Strings) => (v.joined ? `<p class="in">${icon("check")}<span>${esc(fill(s.done.joined, { company: v.joined }))}</span></p>` : "");
 
 /** /start/socials: after joining a company by an invite, once: the icons of
- *  the dashboard's Personal socials. Connecting one comes back here. */
+ *  Personal socials on /account. Connecting one comes back here. */
 export function socialsPageHTML(v: StartView, o: { company: string; socials: PersonalSocials }): string {
   const s = stringsOf(v.lang);
   const title = fill(s.socials.title, { company: o.company });

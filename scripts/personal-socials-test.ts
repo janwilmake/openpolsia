@@ -8,7 +8,7 @@
 // - Whose an account is: asked on the link's page where it can be either,
 //   with who can use it said before the button; a member connects only their own.
 // - A bare network: the company's own account, else the asker's, else named.
-// - What went out, per company, with who asked and approved, on /dashboard;
+// - What went out, per company, with who asked and approved, on /account;
 //   every network an icon there, and on the step after an invite, once.
 // - One renewal at a time, one daily limit, one row for an account that is
 //   also the company's.
@@ -83,7 +83,7 @@ migrate("0001_auth");
 migrate("0105_session_sign_in");
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT, brand TEXT);`);
 for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0072_members", "0141_social_inbox", "0158_social_forget", "0160_post_rule"]) migrate(m);
-// (/dashboard's)
+// (/account's)
 for (const m of ["0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0146_app_user_domains", "0096_company_repo", "0106_company_app", "0110_domain_hostnames", "0080_phone"]) migrate(m);
 main.exec(`ALTER TABLE company_repo ADD COLUMN app TEXT; ALTER TABLE company_app ADD COLUMN live INTEGER NOT NULL DEFAULT 1`);
 const DB = d1(main);
@@ -337,7 +337,7 @@ await test("a bare network: the company's own account first, else the asker's, e
   for (const id of [a.json.card.id, c.json.card.id]) cos.gamma.sql.exec("DELETE FROM card WHERE id = ?", id);
 });
 
-await test("somebody else in the company posts from it: the record has the company, whose AI asked and who approved, and only its owner reads it, on /dashboard", async () => {
+await test("somebody else in the company posts from it: the record has the company, whose AI asked and who approved, and only its owner reads it, on /account", async () => {
   const r = await propose("bob", "gamma", "Hello", [`x:${key("ann", "x")}`]);
   assert.equal(r.isError, false, r.text);
   const out = await approve("bob", "gamma", r.json.card.id);
@@ -347,10 +347,10 @@ await test("somebody else in the company posts from it: the record has the compa
   const posts = await personalPosts(DB, "ann");
   assert.deepEqual(posts.map((p) => [p.network, p.company, p.asked, p.approved]), [["x", "Gamma", PEOPLE.bob, PEOPLE.bob]]);
   assert.deepEqual(await personalPosts(DB, "bob"), []);
-  const html = await (await get("/dashboard", "ann")).text();
+  const html = await (await get("/account", "ann")).text();
   assert.match(html, new RegExp(`id="soc-x"[\\s\\S]*<b>Gamma</b>[\\s\\S]*href="${posts[0].url.replace(/[.?/]/g, "\\$&")}"[^>]*>Hello</a></span><small>${now.slice(0, 10)}, bob@example\\.com</small>`));
-  assert.doesNotMatch(await (await get("/dashboard", "bob")).text(), /id="soc-/, "hers isn't on his");
-  assert.match(await (await get("/account", "ann")).text(), /href="\/dashboard#socials"/);
+  assert.doesNotMatch(await (await get("/account", "bob")).text(), /id="soc-/, "hers isn't on his");
+  assert.doesNotMatch(await (await get("/dashboard", "ann")).text(), /id="socials"|id="soc-/, "on /account only");
 });
 
 await test("two companies at once with a token that ran out: renewed once, both post with the new one", async () => {
@@ -869,7 +869,7 @@ await test("a company deleted or handed over touches nobody's account", async ()
   assert.deepEqual(own("ann"), before);
 });
 
-await test("only its own person disconnects it, from any company or on /dashboard: gone everywhere, its tokens revoked, its scheduled posts cancelled, its record gone", async () => {
+await test("only its own person disconnects it, from any company or on /account: gone everywhere, its tokens revoked, its scheduled posts cancelled, its record gone", async () => {
   const ch = `x:${key("ann", "x")}`;
   assert.match((await tool("bob", "gamma", "disconnectSocial", { account: ch })).json.error, /It is Ann's own account: only they disconnect it/);
   await post("/api/account/socials", "bob", `key=${key("ann", "x")}`);
@@ -891,7 +891,7 @@ await test("only its own person disconnects it, from any company or on /dashboar
   env.COMPANY_DO = { ...answers, get: (id: Co) => ({ ...answers.get(id), socialAccountsLeft: async (...a: unknown[]) => (await late, answers.get(id).socialAccountsLeft(...a)) }) };
   const request = new Request(`${ORIGIN}/api/account/socials`, { method: "POST", redirect: "manual", headers: { cookie: cookies.ann, "content-type": "application/x-www-form-urlencoded", "sec-fetch-site": "same-origin", "cf-connecting-ip": "203.0.113.9" }, body: `key=${key("ann", "x")}` });
   const out = await Promise.race([worker.fetch(request, env, ctx), new Promise<Response>((_, no) => setTimeout(() => no(new Error("the page waited for the companies")), 5000))]);
-  assert.deepEqual([out.status, out.headers.get("location")], [303, "/dashboard#socials"]);
+  assert.deepEqual([out.status, out.headers.get("location")], [303, "/account#socials"]);
   assert.deepEqual(own("ann").map((r) => r.network), ["linkedin"]);
   assert.equal(sent("https://api.x.com/2/oauth2/revoke").length, revoked + 2);
   assert.equal(card("gamma", id).status, "scheduled", "not asked yet");
@@ -916,8 +916,8 @@ await test("only its own person disconnects it, from any company or on /dashboar
   assert.ok(!(await personalPosts(DB, "ann")).some((p) => p.network === "x"));
 });
 
-await test("/dashboard: Connect opens the same page for their own account, with no company or AI behind it; a Page can't be connected there", async () => {
-  const html = await (await get("/dashboard", "ann")).text();
+await test("/account: Connect opens the same page for their own account, with no company or AI behind it; a Page can't be connected there", async () => {
+  const html = await (await get("/account", "ann")).text();
   assert.match(html, /<form method="post" action="\/api\/account\/socials"[^>]*><button class="si" name="network" value="x" aria-label="Connect X"/);
   assert.doesNotMatch(html, /Connect (Facebook|Discord|Telegram|LinkedIn page)/);
   const go = await post("/api/account/socials", "ann", "network=x");
@@ -927,15 +927,15 @@ await test("/dashboard: Connect opens the same page for their own account, with 
   assert.equal((await post(url, "bob", "whose=mine")).status, 403);
   xMe = { id: "1003", username: "ann_new" };
   const back = await connect("ann", url, "x", "mine");
-  assert.deepEqual([back.status, back.headers.get("location")], [303, "/dashboard#socials"], "back where they clicked");
-  assert.match(await (await get("/dashboard", "ann")).text(), /class="si on" popovertarget="soc-x" aria-label="X: @ann_new, connected"/);
+  assert.deepEqual([back.status, back.headers.get("location")], [303, "/account#socials"], "back where they clicked");
+  assert.match(await (await get("/account", "ann")).text(), /class="si on" popovertarget="soc-x" aria-label="X: @ann_new, connected"/);
   // Used, or cancelled at the network
   const used = await get(url, "ann");
   assert.equal(used.status, 410);
-  assert.match(await used.text(), /href="\/dashboard#socials"/);
+  assert.match(await used.text(), /href="\/account#socials"/);
   const other = (await post("/api/account/socials", "ann", "network=x")).headers.get("location")!;
   const no = await get(`/connect/x/callback?state=${stateOf(await post(other, "ann", "whose=mine"))}&error=access_denied`, "ann");
-  assert.deepEqual([no.status, no.headers.get("location")], [303, "/dashboard#socials"]);
+  assert.deepEqual([no.status, no.headers.get("location")], [303, "/account#socials"]);
   assert.deepEqual(await listed("bob", "gamma", "x"), [["gamma_co", "founder", false], ["ann_new", "Ann", true]]);
   assert.equal((await post("/api/account/socials", "ann", "network=facebook")).status, 400);
   assert.equal((await post("/api/account/socials", "ann", "network=discord")).status, 400);
@@ -949,15 +949,15 @@ await test("TikTok's sign-in has one site of ours: it ends on the site they star
     assert.ok(go, url);
     return (await get(`https://firmkit.cc/connect/tiktok/callback?state=${stateOf(go)}&error=access_denied`, "ann")).headers.get("location");
   };
-  assert.equal(await cancelled(await start(ORIGIN)), "https://openpolsia.com/dashboard#socials");
+  assert.equal(await cancelled(await start(ORIGIN)), "https://openpolsia.com/account#socials");
   assert.equal(await cancelled(await start("https://firmkit.ai", "from=start&")), "https://firmkit.ai/start/socials");
-  assert.equal(await cancelled(await start("https://firmkit.cc")), "/dashboard#socials", "the same site");
+  assert.equal(await cancelled(await start("https://firmkit.cc")), "/account#socials", "the same site");
   // The page with "Go back", and a site that isn't ours
   const url = await start(ORIGIN);
   main.prepare("UPDATE social_connect_link SET used_at = 1 WHERE back_site IS NOT NULL").run();
-  assert.match(await (await get(url, "ann")).text(), /href="https:\/\/openpolsia\.com\/dashboard#socials"/);
+  assert.match(await (await get(url, "ann")).text(), /href="https:\/\/openpolsia\.com\/account#socials"/);
   main.prepare("UPDATE social_connect_link SET back_site = 'evil.example' WHERE back_site IS NOT NULL").run();
-  assert.match(await (await get(url, "ann")).text(), /href="\/dashboard#socials"/);
+  assert.match(await (await get(url, "ann")).text(), /href="\/account#socials"/);
 });
 
 await test("a network with a form of ours (Bluesky's app password): whose first, then the form, which keeps the answer and who can use it on the page", async () => {
@@ -972,7 +972,7 @@ await test("a network with a form of ours (Bluesky's app password): whose first,
   assert.doesNotMatch(form, /inbox/, "its DMs aren't read");
   assert.ok(form.includes(SHARED) && form.includes('<input type="hidden" name="whose" value="mine">'));
   const done = await post(url, "ann", "whose=mine&handle=ann.bsky.social&password=abcd-efgh-ijkl-mnop");
-  assert.deepEqual([done.status, done.headers.get("location")], [303, "/dashboard#socials"]);
+  assert.deepEqual([done.status, done.headers.get("location")], [303, "/account#socials"]);
   assert.deepEqual(own("ann").map((r) => r.network).sort(), ["bluesky", "linkedin", "x"]);
   assert.deepEqual(await listed("bob", "gamma", "bluesky"), [["ann.bsky.social", "Ann", true]]);
   main.prepare("DELETE FROM social_account WHERE network = 'bluesky'").run();
@@ -983,27 +983,27 @@ const funnel = readFileSync(join(ROOT, "migrations/0063_trial_funnel.sql"), "utf
 main.exec(funnel);
 for (const m of ["0118_start_flow", "0119_start_flow_company"]) migrate(m);
 
-// ---------- The icons: /dashboard, and the step after an invite ----------
+// ---------- The icons: /account, and the step after an invite ----------
 
 const icons = (html: string) => [...html.replace(/<li class="soon">[\s\S]*?<\/li>/g, "").matchAll(/class="si( on)?( again)?"[^>]*? aria-label="([^"]+)"/g)].map((m) => m[3]);
 const section = (html: string) => html.match(/<section class="card" id="socials"[\s\S]*?<\/section>/)?.[0] ?? "";
 
-await test("/dashboard: above the companies, an icon per network that can be connected now, said in words too; several accounts behind one; Reconnect on it", async () => {
-  const none = await (await get("/dashboard", "bob")).text();
+await test("/account: next to Connected agents, an icon per network that can be connected now, said in words too; several accounts behind one; Reconnect on it", async () => {
+  const none = await (await get("/account", "bob")).text();
   assert.deepEqual(icons(section(none)), ["Connect LinkedIn", "Connect X", "Connect Bluesky", "Connect TikTok", "Connect Mastodon"], "what this env allows (socialAvailable), never a company's networks");
-  assert.ok(none.indexOf('id="socials"') < none.search(/<h1[^>]*>Companies/), "on top");
+  assert.ok(none.indexOf('id="agents"') > 0 && none.indexOf('id="agents"') < none.indexOf('id="socials"') && none.indexOf('id="socials"') < none.indexOf("<h2>About you</h2>"), "after Connected agents, near the top");
   const key_ = env.TIKTOK_CLIENT_KEY;
   delete env.TIKTOK_CLIENT_KEY;
-  assert.ok(!icons(section(await (await get("/dashboard", "bob")).text())).includes("Connect TikTok"), "no app for it: no icon");
+  assert.ok(!icons(section(await (await get("/account", "bob")).text())).includes("Connect TikTok"), "no app for it: no icon");
   env.TIKTOK_CLIENT_KEY = key_;
   // A second one, next to the first; the first asks to sign in again
   await saveAccount(env, "user:ann", "x", { owner: { kind: "user" }, add: true, profile: { id: "1004", handle: "ann_two", name: "Ann" }, tokens: { access: "a2", refresh: "r2" }, grantId: "", connectedBy: "ann" } as any);
-  let html = section(await (await get("/dashboard", "ann")).text());
+  let html = section(await (await get("/account", "ann")).text());
   assert.deepEqual(icons(html).filter((n) => /X/.test(n)), ["X: @ann_new, @ann_two, connected"]);
   assert.match(html, /name="network" value="x">Add another</);
   assert.equal(html.match(/name="key"/g)?.length, 3, "Disconnect for each (X twice, LinkedIn)");
   main.prepare("UPDATE social_account SET last_error = 'reconnect' WHERE account_id = '1003'").run();
-  html = section(await (await get("/dashboard", "ann")).text());
+  html = section(await (await get("/account", "ann")).text());
   assert.ok(icons(html).includes("X: @ann_new, @ann_two, reconnect"));
   assert.match(html, /<span>Reconnect<\/span>/);
   main.prepare("UPDATE social_account SET last_error = NULL WHERE account_id = '1003'").run();
@@ -1013,16 +1013,16 @@ await test("/dashboard: above the companies, an icon per network that can be con
 await test("coming soon: the networks that wait for an approval come last, named, in no button and no colour; one connected there shows as connected; a company's networks never", async () => {
   tiktokStatus.everyone = tiktokOpen;
   const soon = (html: string) => [...html.matchAll(/<li class="soon">([\s\S]*?)<\/li>/g)].map((m) => m[1]);
-  const html = section(await (await get("/dashboard", "bob")).text());
+  const html = section(await (await get("/account", "bob")).text());
   assert.deepEqual(soon(html).map((li) => li.match(/aria-label="([^"]+)"/)?.[1]), ["TikTok: coming soon", "Threads: coming soon", "Instagram: coming soon", "Pinterest: coming soon"]);
   assert.ok(soon(html).every((li) => li.includes(">coming soon</small>") && !/<button|<form|class="mk"|--c:/.test(li)), "nothing to click, no plus, no brand colour");
   assert.ok(html.indexOf('class="soon"') > html.lastIndexOf('class="mk"'), "after the ones that work");
   for (const n of ["instagram", "tiktok"]) assert.equal((await post("/api/account/socials", "bob", `network=${n}`)).status, 400, "nor by hand");
   await saveAccount(env, "user:bob", "pinterest", { owner: { kind: "user" }, profile: { id: "pin-bob", handle: "bob", name: "Bob" }, tokens: { access: "a", refresh: "r" }, grantId: "", connectedBy: "bob" } as any);
-  const some = section(await (await get("/dashboard", "bob")).text());
+  const some = section(await (await get("/account", "bob")).text());
   assert.equal(soon(some).length, 3);
   main.prepare("UPDATE social_account SET last_error = 'reconnect' WHERE company_id = 'user:bob'").run();
-  const again = section(await (await get("/dashboard", "bob")).text());
+  const again = section(await (await get("/account", "bob")).text());
   assert.match(again, /can't be connected again until Pinterest approves our app/);
   assert.doesNotMatch(again, /through Claude for now/);
   assert.ok(icons(some).some((n) => /^Pinterest: .*(connected|reconnect)$/.test(n)));
@@ -1030,9 +1030,9 @@ await test("coming soon: the networks that wait for an approval come last, named
   tiktokStatus.everyone = true;
 });
 
-await test("no new Bluesky while the AI they used last is Claude (mcp-claude.ts): no icon and no link, on the dashboard and after an invite; one connected before stays, without a way to sign in again", async () => {
+await test("no new Bluesky while the AI they used last is Claude (mcp-claude.ts): no icon and no link, on /account and after an invite; one connected before stays, without a way to sign in again", async () => {
   const used = (name: string, at: string) => main.prepare("UPDATE mcp_grant SET client_name = ?, last_used_at = ? WHERE id = 'g-bob'").run(name, at);
-  const shown = async () => icons(section(await (await get("/dashboard", "bob")).text()));
+  const shown = async () => icons(section(await (await get("/account", "bob")).text()));
   const connect = (from = "") => post("/api/account/socials", "bob", `network=bluesky${from}`);
   used("Claude", "2026-12-19T10:00:00.000Z");
   assert.deepEqual(await shown(), ["Connect LinkedIn", "Connect X", "Connect TikTok", "Connect Mastodon"]);
@@ -1047,7 +1047,7 @@ await test("no new Bluesky while the AI they used last is Claude (mcp-claude.ts)
   await saveAccount(env, "user:bob", "bluesky", { owner: { kind: "user" }, profile: { id: "did:plc:bob", handle: "bob.bsky.social", name: "Bob" }, tokens: { access: "a", refresh: "r" }, grantId: "", connectedBy: "bob" } as any);
   assert.ok((await shown()).includes("Bluesky: @bob.bsky.social, connected"));
   main.prepare("UPDATE social_account SET last_error = 'reconnect' WHERE company_id = 'user:bob'").run();
-  const html = section(await (await get("/dashboard", "bob")).text());
+  const html = section(await (await get("/account", "bob")).text());
   assert.match(html, /can't be connected again through Claude for now/);
   assert.match(html, />Disconnect</);
   assert.doesNotMatch(html, /name="network" value="bluesky"/);
@@ -1090,7 +1090,7 @@ await test("after an invite, before the AI: their socials, once; an icon there g
     const form = await (await get((await post("/api/account/socials", "dan", `from=start&network=${n}`)).headers.get("location")!, "dan")).text();
     assert.ok(form.includes(SHARED) && /<input/.test(form), n);
   }
-  // From the dashboard the page that says it stays
+  // From /account the page that says it stays
   assert.ok((await (await get((await post("/api/account/socials", "dan", "network=x")).headers.get("location")!, "dan")).text()).includes(SHARED));
   assert.equal((await post("/start/socials", "dan", "")).headers.get("location"), "/start/ai");
   assert.deepEqual([...new Set(did("dan"))], ["shown", "connected", "continued"]);
@@ -1122,7 +1122,7 @@ await test("skipped counts too; not for who has an account, nor with nothing to 
   main.prepare("DELETE FROM social_account WHERE company_id = 'user:dan'").run();
 });
 
-await test("a LinkedIn profile companies had from before, connected on /dashboard: theirs in all of them, whoever connected it there; disconnected, nothing of it posts anywhere", async () => {
+await test("a LinkedIn profile companies had from before, connected on /account: theirs in all of them, whoever connected it there; disconnected, nothing of it posts anywhere", async () => {
   main.prepare("DELETE FROM social_account WHERE network = 'linkedin'").run();
   company("beta", "ann");
   const profile = { id: "li-ann", name: "Ann" };

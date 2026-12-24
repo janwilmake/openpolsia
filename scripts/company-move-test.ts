@@ -63,7 +63,7 @@ import { fanOutEvent, handleConnectWebhook, newApiKey, registerKey, resolveKey, 
 import { seal } from "../src/platform/secrets";
 import { oldRuntimeFtsHint } from "../src/capabilities/hosting/runtime-api";
 import { fileObjects, withFileIndex } from "./file-index-fakes";
-import { COMPANY_MOVE_LIMITS } from "../src/mcp/mcp-move-company";
+import { COMPANY_MOVE_LIMITS, PLAN_LIMITS } from "../src/mcp/mcp-move-company";
 import { COMPANY_FILES_PAGE } from "../src/capabilities/files/doc-files";
 import { DOCS_PAGE } from "../src/platform/company-move-steps";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
@@ -3407,7 +3407,10 @@ await test('kind "company" dryRun: the plan, in order (each app withDomains as n
     );
     const [app, phone, mail, shop, repo] = dry.body.steps;
     assert.equal(app.blockers, undefined, JSON.stringify(app));
-    assert.match(mail.blockers.join(" "), /email runs on acme-mail\.example.*setupEmail removeDomain in acme.*then this step, then setupEmail domain in beta/);
+    // Its email goes along with it: what stops it is the domain's own dry run's (here: beta can't have email on its own domain yet)
+    assert.doesNotMatch(JSON.stringify(mail), /doesn't take the company's email along/);
+    assert.match(mail.note, /email setup on acme-mail\.example goes along.*mail history stays in acme/);
+    assert.match(mail.blockers.join(" "), /moves with the domain, but beta can't have email on its own domain yet/);
     assert.match(shop.note, /shop\.acme-shop\.example\) move with their apps first/);
     assert.equal(shop.blockers, undefined);
     assert.match(repo.blockers[0], /the repo stub/);
@@ -3425,6 +3428,67 @@ await test('kind "company" dryRun: the plan, in order (each app withDomains as n
     assert.deepEqual(run.body.steps.map((s: any) => s.args.kind), ["app", "phone", "domain", "domain", "repo"]);
     assert.equal(snapshot(w), before, "refused: nothing changed");
   } finally {
+    w.cleanup();
+  }
+});
+
+await test('kind "company" dryRun: an email-only domain whose mail goes to an app that an earlier step moves: its email\'s own check, no "isn\'t there" blocker (review of #909)', async () => {
+  const w = world();
+  try {
+    const now = new Date().toISOString();
+    await notesApp(w);
+    w.db.prepare(`INSERT INTO domain_registration (id, domain, company_id, user_id, years, state, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, created_at, updated_at) VALUES ('dr_2', 'acme-help.example', 'c1', 'u1', 1, 'registered', 1000, 1000, 1300, '{}', ?, ?, ?)`).run(now, now, now);
+    w.db.prepare(`INSERT INTO mail_domain (company_id, domain, status, created_at) VALUES ('c1', 'acme-help.example', 'verified', ?)`).run(now);
+    w.db.prepare(`INSERT INTO mail_route (company_id, domain, local_part, action, app, created_at) VALUES ('c1', 'acme-help.example', 'support', 'app', 'notes', ?)`).run(now);
+    // beta may have email on its own domains (its owner's card, auto top-up on)
+    w.db.prepare(`INSERT INTO wallet (user_id, auto_on, payment_method_id, created_at, updated_at) VALUES ('u1', 1, 'pm_test', ?, ?) ON CONFLICT(user_id) DO UPDATE SET auto_on = 1, payment_method_id = 'pm_test'`).run(now, now);
+    const dry = await moveCompany(w, { dryRun: true });
+    assert.equal(dry.error, false, dry.text);
+    const kinds = dry.body.steps.map((s: any) => s.args.kind);
+    assert.ok(kinds.indexOf("app") < kinds.indexOf("domain"), kinds.join());
+    const mail = dry.body.steps.find((s: any) => s.args.kind === "domain");
+    assert.match(mail.note, /email setup on acme-help\.example goes along/);
+    assert.doesNotMatch(JSON.stringify(mail.blockers ?? []), /isn't there|deploy it there first|send that mail to the inbox/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test('kind "company" dryRun: a domain whose addresses move with their apps and that has email: its email\'s own check, the setup said to go along; many steps: their dry runs a few at a time, those not started in time checked: false', async () => {
+  const w = world();
+  const limits = { ...PLAN_LIMITS };
+  try {
+    const now = new Date().toISOString();
+    await notesApp(w);
+    await staticSite(w, "c1", "acme");
+    w.db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, cf_id, created_at, updated_at) VALUES ('www.acme-mail.example', 'c1', 'notes', 'production', 'active', 't', 'cf_1', ?, ?)`).run(now, now);
+    w.db.prepare(`INSERT INTO domain_registration (id, domain, company_id, user_id, years, state, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, created_at, updated_at) VALUES ('dr_1', 'acme-mail.example', 'c1', 'u1', 1, 'registered', 1000, 1000, 1300, '{}', ?, ?, ?)`).run(now, now, now);
+    w.db.prepare(`INSERT INTO mail_domain (company_id, domain, status, created_at) VALUES ('c1', 'acme-mail.example', 'verified', ?)`).run(now);
+    assert.equal((await w.move({ name: "notes", withDomains: true, dryRun: true })).error, false);
+    const before = snapshot(w);
+    PLAN_LIMITS.parallel = 2;
+    const dry = await moveCompany(w, { dryRun: true });
+    assert.equal(dry.error, false, dry.text);
+    assert.equal(snapshot(w), before, "a dry run changes nothing");
+    const mail = dry.body.steps.find((s: any) => s.args.kind === "domain");
+    assert.match(mail.note, /www\.acme-mail\.example\) move with their apps first.*email setup on acme-mail\.example goes along/);
+    assert.match(mail.blockers.join(" "), /moves with the domain, but beta can't have email on its own domain yet/);
+    assert.ok(dry.body.stays.some((x: string) => /the mail archive.*the email setup on acme-mail\.example goes with its domain/.test(x)), JSON.stringify(dry.body.stays));
+    assert.ok(!dry.body.stays.includes("the company's email and its mail archive"));
+    assert.ok(dry.body.steps.every((s: any) => s.checked === undefined), "all checked in time");
+    assert.equal(dry.body.unchecked, undefined);
+    // The time is up before any: each step says so, the plan still answers in full
+    PLAN_LIMITS.ms = 0;
+    const late = await moveCompany(w, { dryRun: true });
+    assert.equal(late.error, false, late.text);
+    assert.deepEqual(late.body.steps.map((s: any) => s.checked), [false, false, false, undefined]);
+    assert.match(late.body.unchecked, /3 steps \(checked: false\) not dry-run here.*own dryRun right before you run it, after the steps before it/);
+    assert.equal(late.body.blocked, undefined);
+    assert.match(late.body.next, /checked: false: its own dryRun .* right before you run it, once the steps before it are done/);
+    assert.doesNotMatch(late.body.next, /first/);
+    assert.equal(snapshot(w), before);
+  } finally {
+    Object.assign(PLAN_LIMITS, limits);
     w.cleanup();
   }
 });

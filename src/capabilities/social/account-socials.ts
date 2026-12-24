@@ -1,4 +1,4 @@
-// "Personal socials", the top of /dashboard: somebody's own accounts
+// "Personal socials", on /account (id socials): somebody's own accounts
 // (personal.ts), one icon per network they can be on, apart from what their
 // companies connected. Connect makes a one-time link for no company
 // (social-connect.ts), whose page says who can use the account before the
@@ -30,7 +30,7 @@ import { linkConnectable, whoOf } from "./social-link";
 /** POST network: on to its connect page; POST key: disconnected (account-routes.ts) */
 export const ACCOUNT_SOCIALS_API = "/api/account/socials";
 /** Where they are shown, and where a sign-in started there ends */
-export const SOCIALS_HOME = "/dashboard#socials";
+export const SOCIALS_HOME = "/account#socials";
 /** ... or on the step after an invite (start-flow.ts) */
 export const SOCIALS_START = "/start/socials";
 /** The page a sign-in started on: its link's back and back_site (migration

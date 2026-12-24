@@ -105,9 +105,9 @@ export async function handleAccountRoutes(request: Request, env: Env, ctx: Pick<
   // "Personal socials" (account-socials.ts): a form's button, on to the
   // connect page or back here
   if (p === ACCOUNT_SOCIALS_API) {
-    if (request.method !== "POST") return pageOf("Not here", "Use the icons on your dashboard (/dashboard).", 405);
+    if (request.method !== "POST") return pageOf("Not here", "Use the icons on your account page (/account).", 405);
     const session = await auth.api.getSession({ headers: request.headers });
-    if (!session) return signInRedirect(request, "/dashboard");
+    if (!session) return signInRedirect(request, "/account");
     const body = await request.text().catch(() => "");
     const r = await changeAccountSocials(env, session.user.id, url.origin, new URLSearchParams(body.length <= 500 ? body : ""), (x) => ctx.waitUntil(x));
     if ("error" in r) return pageOf("Not connected", r.error, r.status);
