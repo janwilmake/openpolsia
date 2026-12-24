@@ -23,3 +23,14 @@ A shared element changed in one place and forgotten in another is the most commo
 3. **Prefer one source.** If the same block is copied in several files, make it one component or a serve-time marker instead of editing the copies; then it can't drift again.
 4. **Add a check** in `scripts/` that fails when a copy is out of line (e.g. every public page's footer has the same sections in the same order).
 5. **Say what you didn't do.** When reporting, name the places still on the old version instead of saying "done".
+
+## Fewer parts: a mini Raptor review in every PR
+
+Before a PR is ready, look at the subsystem it touches as a whole (the folder and its tables, routes, tools, switches), not only the diff. Answer in the PR body under **Fewer parts**, a few lines:
+
+1. **Same job twice?** Does this add a mechanism for a job something already does (approvals, sending email, moving data, usage counting, sign-in, background jobs, rate limits)? Then use or extend that one instead.
+2. **What does it make obsolete?** Code, a table, a switch, a tool alias, a test of old behaviour: delete it in this PR.
+3. **Each new part earns its place:** a new table, setting, tool, route, cron or external service names the requirement it serves and why an existing part can't.
+4. **One thing that can go:** something in the touched subsystem that no requirement needs any more. Small: delete it here. Bigger: one line in the body as a follow-up for `/raptor-review`.
+
+"Nothing" is a fine answer when it's true. Deleting what users use, or data, still needs Jan's yes; frozen surfaces (the store review) wait. The full method: the raptor-review skill (`~/.claude/skills/raptor-review/`).
