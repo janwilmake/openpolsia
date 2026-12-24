@@ -29,6 +29,10 @@
 // the final identity, never to itself, never in a loop, and at most
 // OPEN_MAX_HOPS deep.
 //
+// A Firmkit company's caller token (app-open-token.ts) is taken once: its
+// id is kept here until it expires (a minute), so the app it is passed on
+// to can't spend it again.
+//
 // An IP counter holds a row per hashed IP for today (free calls) and the
 // pages' per-IP limits, each deleted 24 hours after it was made (its alarm).
 import { DurableObject } from "cloudflare:workers";
@@ -48,6 +52,7 @@ CREATE TABLE IF NOT EXISTS sessions (session TEXT PRIMARY KEY, keyed INTEGER NOT
 CREATE TABLE IF NOT EXISTS ips (hash TEXT PRIMARY KEY, day TEXT NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS limits (k TEXT PRIMARY KEY, day TEXT NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS calls (n INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, day TEXT NOT NULL, op TEXT NOT NULL, held INTEGER NOT NULL, cents INTEGER NOT NULL, settled INTEGER NOT NULL DEFAULT 0, version TEXT, source TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS once_ids (jti TEXT PRIMARY KEY, exp INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS calls_at ON calls (at)`;
 
 /** Keys per identity; days of totals kept; how long an IP row and a paid
@@ -124,7 +129,13 @@ export class AppOpen extends DurableObject<Env> {
   /** One call: a free one while today's are left, else the most it may
    *  cost (hold) off the balance when it covers that. A key must be one of
    *  this identity's. */
-  async take(a: { ref: OpenRef; id: string; kind?: CallerKind; keyHash?: string; free: OpenConfig["free"]; price: number; hold?: number; day: string; op?: string; version?: string; hops?: number }): Promise<TakeAnswer> {
+  async take(a: { ref: OpenRef; id: string; kind?: CallerKind; keyHash?: string; once?: { jti: string; exp: number }; free: OpenConfig["free"]; price: number; hold?: number; day: string; op?: string; version?: string; hops?: number }): Promise<TakeAnswer> {
+    if (a.once) {
+      const now = Date.now();
+      this.sql.exec("DELETE FROM once_ids WHERE exp <= ?", now);
+      if (this.one("SELECT 1 AS x FROM once_ids WHERE jti = ?", a.once.jti)) return { ok: false, why: "used" };
+      this.sql.exec("INSERT INTO once_ids (jti, exp) VALUES (?, ?)", a.once.jti, Math.max(now, Math.floor(a.once.exp)));
+    }
     let w = this.who();
     let made: { made?: true } = {};
     if (a.keyHash) {
@@ -452,7 +463,7 @@ export class AppOpen extends DurableObject<Env> {
       const w = this.who();
       if (w && !w.alias && Number(w.balance) > 0) return false;
       const pis = this.sql.exec("SELECT pi FROM topups WHERE credited = 1").toArray();
-      for (const t of ["who", "keys", "days", "topups", "disputes", "sessions", "ips", "limits", "calls"]) this.sql.exec(`DELETE FROM ${t}`);
+      for (const t of ["who", "keys", "days", "topups", "disputes", "sessions", "ips", "limits", "calls", "once_ids"]) this.sql.exec(`DELETE FROM ${t}`);
       // Where it pointed stays: a late payment's check follows it (seen)
       this.sql.exec("INSERT OR IGNORE INTO gone (one, at, alias) VALUES (1, ?, ?)", Date.now(), w?.alias ?? null);
       for (const r of pis) this.sql.exec("INSERT OR IGNORE INTO gone_pis (pi) VALUES (?)", r.pi);

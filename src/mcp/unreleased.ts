@@ -19,6 +19,10 @@
 // Keyed by the tool's name as tools/list has it. tool: the working tool
 // behind it, when tool-surface.ts lists it under another name (moveToCompany
 // is move). Top-level input properties only.
+//
+// The other way round (LATEST_UNLISTED): a listed tool /mcp keeps that the
+// code replaced. /mcp/latest doesn't list it; a call to it still answers
+// there, as an old name does (tool-surface.ts OLD_NAMES), for open chats.
 
 import approvals11HTML from "./mcp-apps/approvals-11.html";
 
@@ -44,7 +48,19 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   moveToCompany: { tool: "move", values: { kind: ["company"] } },
   // Who liked and reposted an X post (x-engagement.ts; #869). Released: the
   // /social page says it too (pages/capabilities.ts: X's note, "Numbers per post")
-  socialMedia: { values: { action: ["engagement"] }, tools: { postEngagement: "engagement" } }
+  socialMedia: { values: { action: ["engagement"] }, tools: { postEngagement: "engagement" } },
+  // One tool for an app hosted here: an own app as the founder, or another
+  // company's app with Open Access as the company (app-call.ts)
+  useApp: { whole: true }
+};
+
+/** Listed at /mcp (frozen), not at /mcp/latest, where the named tool took
+ *  its place; a call to it there still answers as before. Releasing the
+ *  new one: delete the old one's line in tool-surface.ts and its entry
+ *  here, with the snapshot update. */
+export const LATEST_UNLISTED: Readonly<Record<string, string>> = {
+  // useApp does what it did (an own app as the founder)
+  useAppAsFounder: "useApp"
 };
 
 /** Skill files not served at /mcp and /claude/mcp yet ("<skill>/<path>"):
@@ -74,6 +90,22 @@ export const UNRELEASED_INSTRUCTIONS: readonly TextEdit[] = [
 
 /** A skill file's text ("<skill>/<path>", as skills/ has it) */
 export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
+  // useApp in place of useAppAsFounder (/mcp keeps that one: LATEST_UNLISTED)
+  "start-my-business/SKILL.md": [["`useApp`", "`useAppAsFounder`"]],
+  "start-my-business/customer-login.md": [["`useApp`", "`useAppAsFounder`"]],
+  "start-my-business/apps.md": [
+    ["changeAppData, useApp\n", "changeAppData, useAppAsFounder\n"],
+    ["- `useApp` acts as", "- `useAppAsFounder` acts as"]
+  ],
+  "grow/SKILL.md": [["`useApp`", "`useAppAsFounder`"]],
+  "grow/pipeline.md": [
+    ["you act on it with `useApp` (For Claude).", "you act on it with `useAppAsFounder` (For Claude)."],
+    ["(For Claude: `useApp` with the preview's address, as deployApp gives it)", "(For Claude: `useAppAsFounder` env preview)"],
+    ["with `useApp` app \"pipeline/<route>\" (the preview's address with the route to test),", "with `useAppAsFounder` app \"pipeline\" (env \"preview\" to test),"]
+  ],
+  "grow/pipeline-api.md": [["// JSON routes (useApp):", "// JSON routes (useAppAsFounder):"]],
+  "compliance-pack/SKILL.md": [["`useApp`", "`useAppAsFounder`"]],
+  "launch/payments.md": [["- Another company's app with \"open\": `useApp` with its address calls it as this company, never as a person (owner or admin): its free calls, then this company's credit there. The answer has `freeLeft` or `balance`; at a 402 the price and a `buy` link for the founder.\n", ""]],
   // socialMedia engagement (#869)
   "grow/social.md": [["- `socialMedia engagement` (a link to one of the company's own X posts): who liked and reposted it, up to 100 each with followers and bio (outside text), to pick who to follow up with on X itself (a reply the founder approves); never look them up elsewhere. Once per post: each read is charged to the wallet from the first one (X's price + 10%: $0.0011 a person, so up to about $0.23 a call).\n", ""]]
 };

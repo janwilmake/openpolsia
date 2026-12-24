@@ -158,7 +158,7 @@ import { imageBytes } from "../files/images";
 import { hitFrom, visitorHash } from "../analytics/analytics";
 import { BLOCKED_VISIT_SAMPLE, blockedBy, blockedResponse, wasBlocked } from "./app-traffic";
 import { companyDo } from "../../platform/company-region";
-import { openCall, withoutKeyCookie, type OpenHooks } from "./app-open-gate";
+import { OPEN_ONLY_HEADER, openCall, withoutKeyCookie, type OpenHooks } from "./app-open-gate";
 import { OPEN_PREFIX } from "./app-open-config";
 
 /** The company DO as the edge uses it: RPC methods of CompanyDO
@@ -821,6 +821,10 @@ export class AppEdge {
     if (gate.counted && rec.overLimit) return tooManyVisits();
     // Open Access ("open", app-open-gate.ts): its pages, then every call to the code counted
     const open = rec.version?.kind === "worker" && rec.version.open && !rec.budget ? rec.version : null;
+    // Another company's AI (useApp, app-call.ts): only an app with "open" on this environment takes it
+    if (request.headers.has(OPEN_ONLY_HEADER) && !(rec.version?.kind === "worker" && rec.version.open)) {
+      return new Response(JSON.stringify({ error: "This app doesn't take calls from other companies." }), { status: 403, headers: { "content-type": "application/json", "cache-control": "no-store", "Firmkit-Refused": "not-open" } });
+    }
     if (open && url.pathname.startsWith(OPEN_PREFIX) && this.openPages) return this.openPages(request, env, ctx, target, rec);
     // Bursts: a per-company limit on requests that run app code
     // (with a cache in front: only what isn't answered by it, front below)

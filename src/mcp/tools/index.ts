@@ -25,7 +25,7 @@ import { uploadSecretLinkTool } from "../mcp-secret";
 import { screenshotPageTool } from "../../capabilities/hosting/app-browser-tool";
 import { trashTools } from "../../platform/trash-tools";
 import { trashAppFilesFolder } from "../../capabilities/files/app-files-trash";
-import { callAppTool } from "../../capabilities/hosting/app-call";
+import { callAppTool, useAppTool } from "../../capabilities/hosting/app-call";
 import { socialTools } from "../../capabilities/social/social";
 import { socialPostTools } from "../../capabilities/social/social-posts";
 import { xEngagementTools } from "../../capabilities/social/x-engagement";
@@ -62,6 +62,7 @@ export const MCP_TOOL_NAMES = [
   "testApp",
   "testAppWrite",
   "callApp",
+  "useApp",
   "screenshotPage",
   "getAnalytics",
   "shareLinks",
@@ -200,6 +201,9 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     ...Object.fromEntries(Object.entries(all).filter(([name]) => keep.includes(name))),
     // The founder, signed in, on one of the company's apps (app-call.ts)
     callApp: callAppTool(ctx),
+    // An own app as the founder, or another company's app with Open Access
+    // as this company (app-call.ts; /mcp/latest only: unreleased.ts)
+    useApp: useAppTool(ctx),
     // How a page looks, as an image in the chat (app-browser.ts)
     screenshotPage: screenshotPageTool(ctx),
     // ?ref= links per channel for a launch or a post (share.ts)

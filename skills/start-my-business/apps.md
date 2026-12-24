@@ -31,7 +31,7 @@ An app is a folder, apps/<app>/; the website is "site".
 - `setAppEnabled` off: visitors get "This app is turned off", its crons and payment keys stop, nothing is deleted. Only an app the founder turned off can be turned on again here; one OpenPolsia turned off stays off. Signing users out ends every session and unused email link of the app's customer login ("auth" in its openpolsia.json) in that environment.
 - `deleteApp` needs no approval: the app stops serving at once and stays in the trash 7 days with its code, data, files and own domain, then gone for good. `restoreFromTrash` with the returned id brings it back. The answer warns when a live domain or live payments stop: tell the founder.
 
-## Data: queryAppDb, changeAppData, useAppAsFounder
+## Data: queryAppDb, changeAppData, useApp
 
 - `queryAppDb` reads a worker app's database (class App), read-only: one SELECT (or WITH ... SELECT), at most 200 rows and 64 KB. On a static site: the sign-ups saved before 24 Dec 2026 (forms save nothing now), whatever the SQL. Another Durable Object class (e.g. "Room") or a D1 binding (e.g. "DB") with its object's name (default "main") reads that one instead.
 
@@ -51,7 +51,7 @@ export default async function (db, env) {
 
 - `changeAppData undoScript` asks the founder (a card) to put the live database back to right before one production run (its id: `appLogs scriptRuns`), within 29 days. That object's data all goes back, visitors' later data too; not other objects or what the script sent out. Only when a run went wrong and no script can fix it.
 - `changeAppData deleteSignups` deletes sign-ups OpenPolsia saved before 24 Dec 2026 (a static site, or one from before it had its own database): by email address (at most 100), or all from before a time. Only when the founder asks (a person asked to be removed, test sign-ups).
-- `useAppAsFounder` acts as the person this connection belongs to, as someone on the app's team does. The app's allowed() refuses someone not on its team. Routes: the recipe's "For Claude" section (e.g. POST /api/events); read data with `queryAppDb`.
+- `useApp` acts as the person this connection belongs to, as someone on the app's team does. The app's allowed() refuses someone not on its team. Routes: the recipe's "For Claude" section (e.g. POST /api/events); read data with `queryAppDb`.
 
 ## Logs and costs: appLogs, appUsage, runAppCron
 

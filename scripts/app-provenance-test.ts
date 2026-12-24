@@ -28,7 +28,7 @@ import { PAY_HEADER, openStub } from "../src/capabilities/hosting/app-open-gate"
 import { mintKey } from "../src/capabilities/hosting/app-open-pages";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -683,8 +683,11 @@ await test("an Open Access app read by another company's app (AppGateway, in-pro
     jurisdiction: () => ns()
   });
   const noD1: any = { prepare: () => ({ bind: () => ({ run: async () => ({}), first: async () => null, all: async () => ({ results: [] }) }) }) };
-  const openEnv: any = { APP_OPEN: ns(), DB: noD1, BETTER_AUTH_SECRET: "test-auth-secret" };
-  const app = 'export default { fetch(r) { return new Response("seen cookie: " + (r.headers.get("cookie") || "none")); } };';
+  // The caller token's key (app-open-token.ts): the gateway signs with it, the gate checks
+  const idPair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
+  const OPEN_ID_SIGNING_KEY = JSON.stringify(await crypto.subtle.exportKey("jwk", idPair.privateKey));
+  const openEnv: any = { APP_OPEN: ns(), DB: noD1, BETTER_AUTH_SECRET: "test-auth-secret", OPEN_ID_SIGNING_KEY };
+  const app = 'export default { fetch(r) { return new Response("seen cookie: " + (r.headers.get("cookie") || "none") + ", token: " + (r.headers.get("firmkit-caller") ? "yes" : "no")); } };';
   const d = await c.deploy("toll", { "index.js": app, "openpolsia.json": JSON.stringify({ source: "public", open: { free: { ip: 1, firmkit: 2 }, price: 5 }, block: [{ path: "/blocked" }] }) });
   assert.equal(d.error, undefined, String(d.error));
   const link = `<${linkOf(c, "toll")}>; rel="provenance"`;
@@ -700,10 +703,14 @@ await test("an Open Access app read by another company's app (AppGateway, in-pro
   };
   setSelfHandler((r) => serve(r));
   const { db, d1 } = sqliteD1();
-  db.exec(`CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));`);
+  // (the gateway resolves the host it signs for as visitors' are: D1 with every migration)
+  for (const f of readdirSync("migrations").filter((f) => f.endsWith(".sql")).sort()) db.exec(readFileSync(join("migrations", f), "utf8"));
+  db.exec(`CREATE TABLE IF NOT EXISTS daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));`);
+  db.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u_toll', 'x', 'toll@example.com', 1, 'x', 'x')`).run();
+  db.prepare(`INSERT INTO company (id, user_id, name, slug, method, created_at) VALUES (?, 'u_toll', 'Acme', ?, 'x', 'x')`).run(c.companyId, SLUG);
   const reports: any[] = [];
   const reader = Object.assign(Object.create(AppGateway.prototype), {
-    env: { DB: d1, BETTER_AUTH_SECRET: "test-auth-secret", COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ appEdgeReport: async (r: any) => void reports.push(r) }) } },
+    env: { DB: d1, BETTER_AUTH_SECRET: "test-auth-secret", OPEN_ID_SIGNING_KEY, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ appEdgeReport: async (r: any) => void reports.push(r) }) } },
     ctx: { props: { companyId: "readerco", app: "productsim", tier: "paid", env: "production" }, waitUntil() {} }
   }) as AppGateway;
   const url = `https://${host("toll")}/run`;
@@ -711,7 +718,7 @@ await test("an Open Access app read by another company's app (AppGateway, in-pro
     // The ip tier: the address of a Worker's subrequest, as for an outside Worker
     const first = await reader.fetch(new Request(url, { headers: { cookie: "session=someone" } }));
     assert.equal(first.status, 200);
-    assert.equal(await first.text(), "seen cookie: none", "signed out");
+    assert.equal(await first.text(), "seen cookie: none, token: no", "signed out");
     assert.equal(first.headers.get("Firmkit-Free-Left"), "0");
     assert.equal(first.headers.get("Link"), link);
     const second = await reader.fetch(new Request(url));
@@ -719,9 +726,11 @@ await test("an Open Access app read by another company's app (AppGateway, in-pro
     assert.equal(second.headers.get("Link"), link);
     const outsideWorker = await serve(new Request(url, { headers: { "cf-connecting-ip": WORKER_SUBREQUEST_IP } }));
     assert.equal(outsideWorker.status, 402, "the same bucket an outside Worker's call is counted in: no extra free calls in-process");
-    // Firmkit-Pay naming this host: the company's proof, its own tier (2 a day), then the 402
+    // Firmkit-Pay naming this host: the company's caller token, its own tier (2 a day), then the 402
     const pay = { [PAY_HEADER]: host("toll") };
-    assert.equal((await reader.fetch(new Request(url, { headers: pay }))).headers.get("Firmkit-Free-Left"), "1");
+    const asCompany = await reader.fetch(new Request(url, { headers: pay }));
+    assert.equal(asCompany.headers.get("Firmkit-Free-Left"), "1");
+    assert.equal(await asCompany.text(), "seen cookie: none, token: yes", "the app gets the token it can check");
     assert.equal((await reader.fetch(new Request(url, { headers: pay }))).headers.get("Firmkit-Free-Left"), "0");
     assert.equal((await reader.fetch(new Request(url, { headers: pay }))).status, 402);
     // ... naming another host: no proof, the ip tier (used up)

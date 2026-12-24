@@ -16,7 +16,10 @@ import { withSpec } from "../src/capabilities/hosting/app-host";
 import { appCallerOf, setSelfHandler } from "../src/platform/self-fetch";
 import { KEYS_PATH, PROVENANCE_PATH } from "../src/capabilities/hosting/app-provenance";
 import { STATUS_JSON_PATH } from "../src/platform/status";
-import { FROM_HEADER, PAY_HEADER, readFrom } from "../src/capabilities/hosting/app-open-gate";
+import { CALLER_TOKEN_HEADER, PAY_HEADER } from "../src/capabilities/hosting/app-open-gate";
+import { JWKS_PATH, readCaller } from "../src/capabilities/hosting/app-open-token";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { usageBuffer, companySink } from "../src/platform/usage";
 import { DailyCounter, capDay } from "../src/platform/caps";
 import { LIST_API_HOST } from "../src/capabilities/email/newsletter";
@@ -455,35 +458,59 @@ await test("a company's own domain live here: served in-process, not sent out (C
   assert.equal(served.length, 1);
 });
 
-await test("Open Access: the company proof only on a request whose code asks for that very host (Firmkit-Pay: <host>), signed for it; the header never leaves", async () => {
+await test("Open Access: the caller token only on a request whose code asks for that very host (Firmkit-Pay: <host>), for that host, method, path and app; the header never leaves", async () => {
   const served: Request[] = [];
   setSelfHandler(async (r) => {
     served.push(r);
     return new Response("ok");
   });
+  // The host resolved as visitors' are (D1 with every migration): app.own-test.com is acme's app "api"
+  const full = new DatabaseSync(":memory:");
+  for (const f of readdirSync("migrations").filter((f) => f.endsWith(".sql")).sort()) full.exec(readFileSync(join("migrations", f), "utf8"));
+  full.exec(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u2', 'x', 'x@example.com', 1, 'x', 'x');
+    INSERT INTO company (id, user_id, name, slug, method, created_at) VALUES ('c2', 'u2', 'Acme', 'acme', 'x', 'x');`);
+  const cols = (full.prepare("PRAGMA table_info(custom_domain)").all() as any[]).map((c) => c.name);
+  const row: Record<string, unknown> = { hostname: "app.own-test.com", company_id: "c2", app_name: "api", env: "production", status: "active", ssl_status: "active", verified_at: "2026-12-01T00:00:00Z", cf_id: "cf1", created_at: "x", updated_at: "x" };
+  // (every other NOT NULL column: a placeholder)
+  for (const c of full.prepare("PRAGMA table_info(custom_domain)").all() as any[]) if (c.notnull && c.dflt_value === null && !(c.name in row)) row[c.name] = c.type === "INTEGER" ? 0 : "x";
+  const keys = Object.keys(row).filter((k) => cols.includes(k));
+  full.prepare(`INSERT INTO custom_domain (${keys.join(", ")}) VALUES (${keys.map(() => "?").join(", ")})`).run(...(keys.map((k) => row[k]) as any[]));
+  const d1 = env.DB;
+  env.DB = fakeD1(full);
   env.BETTER_AUTH_SECRET = "gateway-test-secret-0123456789abcdef";
+  const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
+  env.OPEN_ID_SIGNING_KEY = JSON.stringify(await crypto.subtle.exportKey("jwk", pair.privateKey));
   try {
     await call("https://app.own-test.com/plain");
-    await call("https://app.own-test.com/own", { headers: { [FROM_HEADER]: "made-up" } });
+    await call("https://app.own-test.com/own", { headers: { [CALLER_TOKEN_HEADER]: "made-up" } });
     await call("https://app.own-test.com/pay", { headers: { [PAY_HEADER]: "App.Own-Test.com" } });
-    // "yes", or another host's name (a redirect from there to here): no proof
+    // "yes", or another host's name (a redirect from there to here): no token
     await call("https://app.own-test.com/yes", { headers: { [PAY_HEADER]: "yes" } });
     await call("https://app.own-test.com/moved", { headers: { [PAY_HEADER]: "api.upstream-test.com" } });
     const [plain, own, pay, yes, moved] = served;
-    assert.equal(plain.headers.get(FROM_HEADER), null, "not by default");
-    assert.equal(own.headers.get(FROM_HEADER), null, "never the app's own");
-    assert.deepEqual(await readFrom(env.BETTER_AUTH_SECRET, pay.headers.get(FROM_HEADER), "app.own-test.com"), { companyId: "c1", app: "yumscan", env: "production" });
-    assert.equal(yes.headers.get(FROM_HEADER), null, "the old yes: none");
-    assert.equal(moved.headers.get(FROM_HEADER), null, "asked for another host: none");
+    assert.equal(plain.headers.get(CALLER_TOKEN_HEADER), null, "not by default");
+    assert.equal(own.headers.get(CALLER_TOKEN_HEADER), null, "never the app's own");
+    const token = pay.headers.get(CALLER_TOKEN_HEADER);
+    const on = { host: "app.own-test.com", method: "GET", path: "/pay", target: { companyId: "c2", app: "api" } };
+    assert.deepEqual(await readCaller(env, token, on).then((c) => c && [c.companyId, c.app]), ["c1", "yumscan"], "the calling company and app, for the app the host is");
+    assert.equal(await readCaller(env, token, { ...on, path: "/plain" }), null, "for that path only");
+    assert.equal(yes.headers.get(CALLER_TOKEN_HEADER), null, "the old yes: none");
+    assert.equal(moved.headers.get(CALLER_TOKEN_HEADER), null, "asked for another host: none");
     for (const r of served) assert.equal(r.headers.get(PAY_HEADER), null);
-    // Out to the internet: no proof, and the header is dropped
+    // Without the signing key: no token (the call goes as any outside call)
+    delete env.OPEN_ID_SIGNING_KEY;
+    await call("https://app.own-test.com/pay", { headers: { [PAY_HEADER]: "app.own-test.com" } });
+    assert.equal(served[5].headers.get(CALLER_TOKEN_HEADER), null);
+    // Out to the internet: no token, and the header is dropped
     const before = seen.length;
     await call("https://api.upstream-test.com/ok", { headers: { [PAY_HEADER]: "api.upstream-test.com" } });
     assert.equal(seen.length, before + 1);
     assert.equal(seen[before].headers.get(PAY_HEADER), null);
-    assert.equal(seen[before].headers.get(FROM_HEADER), null);
+    assert.equal(seen[before].headers.get(CALLER_TOKEN_HEADER), null);
   } finally {
     delete env.BETTER_AUTH_SECRET;
+    delete env.OPEN_ID_SIGNING_KEY;
+    env.DB = d1;
   }
 });
 
@@ -615,7 +642,7 @@ await test("own domain: counted and limited like any outgoing request, the body 
 await test("platformRead: GET and HEAD to a brand site's provenance pages, keys and status only, or to a company's address on an apps domain; nothing else of ours", () => {
   // The list names the real routes (provenance-page.ts, app-provenance.ts, status.ts)
   assert.equal(SITE_READ_PATHS.prefix, PROVENANCE_PATH + "/");
-  assert.deepEqual(SITE_READ_PATHS.exact, [PROVENANCE_PATH, KEYS_PATH, STATUS_JSON_PATH]);
+  assert.deepEqual(SITE_READ_PATHS.exact, [PROVENANCE_PATH, KEYS_PATH, JWKS_PATH, STATUS_JSON_PATH]);
   for (const u of ["https://firmkit.ai/provenance/x.json", "https://openpolsia.com/.well-known/provenance-keys.json", "https://firmkit.cc/status.json", "https://FIRMKIT.AI./provenance/index.json", "https://firmkit.ai:443/provenance/x@v.json", "https://firmkit.ai/provenance"]) {
     assert.equal(platformRead(u, "GET"), "site", u);
     assert.equal(platformRead(u, "HEAD"), "site", u);

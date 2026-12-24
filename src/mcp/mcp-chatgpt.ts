@@ -42,12 +42,12 @@ export const CHATGPT_HIDDEN_TOOLS = ["stripeRead", "stripeWrite", "billing", "st
   "adCampaign",
   // One tool for any request to an app: OpenAI wants each operation as its
   // own tool (its scan, 18 Dec 2026)
-  "callApp", "useAppAsFounder",
+  "callApp", "useAppAsFounder", "useApp",
   // Moving from another host asks for that host's token, which can't be added
   // here (a file import needs none, but is one of the same tool's ways)
   "importAppData"];
 
-const APP_TOOLS = ["callApp", "useAppAsFounder", "importAppData"];
+const APP_TOOLS = ["callApp", "useAppAsFounder", "useApp", "importAppData"];
 
 /** The networks whose account is connected with a pasted password, token or
  *  webhook address (social-connect.ts); the others sign in there. */
@@ -152,7 +152,7 @@ export function chatGptRefusal(origin: string, tool = ""): string {
 
 /** What an answer or a skill may tell the AI to call that ChatGPT hasn't:
  *  the texts are the same for every client. */
-const NAMES_HIDDEN = /\b(?:uploadSecretLink|importAppData|useAppAsFounder|buyDomain|buyPhoneNumber|adBalance|adCampaign (?:draft|propose|launch|resume))\b/g;
+const NAMES_HIDDEN = /\b(?:uploadSecretLink|importAppData|useAppAsFounder|useApp|buyDomain|buyPhoneNumber|adBalance|adCampaign (?:draft|propose|launch|resume))\b/g;
 
 /** A ChatGPT connection's answer that names such a tool says so after it
  *  (mcp.ts), so the AI doesn't promise the founder what it can't do. */

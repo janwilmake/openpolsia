@@ -42,7 +42,8 @@ import { DatabaseSync } from "node:sqlite";
 import { fakeStorage } from "./app-fakes";
 import { appConfigOf } from "../src/capabilities/hosting/app-config";
 import { parseOpen } from "../src/capabilities/hosting/app-open-config";
-import { CALLER_HEADER, FROM_HEADER, KEY_COOKIE, callerId, firmkitName, ipHash, keyOf, openCall, openStub, signFrom, withoutKeyCookie, type OpenOutcome } from "../src/capabilities/hosting/app-open-gate";
+import { CALLER_HEADER, CALLER_TOKEN_HEADER, KEY_COOKIE, OPEN_ONLY_HEADER, callerId, firmkitName, ipHash, keyOf, openCall, openStub, withoutKeyCookie, type OpenOutcome } from "../src/capabilities/hosting/app-open-gate";
+import { JWKS_PATH, NO_ID_KEY, TOKEN_ISSUER, callerSub, jwksResponse, readCaller, signCaller } from "../src/capabilities/hosting/app-open-token";
 import { AppOpen, OPEN_OBJECT_LIMITS } from "../src/capabilities/hosting/app-open-object";
 import { OPEN_LIMITS, autoPayConsent, autoPayOf, autoPayStripe, forgetSellerMoney, mintKey, openAutoPay, openCreditLeft, openHooks, openMinimum, openPages, openRefused, openStripeEvent, openWipe, setAutoPay } from "../src/capabilities/hosting/app-open-pages";
 import { StripeApiError } from "../src/capabilities/payments/stripe-connect";
@@ -81,6 +82,12 @@ function d1(db: DatabaseSync): D1Database {
 // ---------- The world: AppOpen objects, Stripe, a company's object ----------
 
 const SECRET = "test-secret-for-open-access-0123456789";
+/** The caller token's key (OPEN_ID_SIGNING_KEY): an Ed25519 private JWK */
+const newIdKey = async () => JSON.stringify(await crypto.subtle.exportKey("jwk", ((await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair).privateKey));
+const ID_KEY = await newIdKey();
+/** A caller token of the company co2's app "agent" for co1's app "api" (one call: each is taken once) */
+const firm = async (o: { host?: string; method?: string; path?: string; now?: number; key?: string; secret?: string; caller?: string } = {}) =>
+  (await signCaller({ OPEN_ID_SIGNING_KEY: o.key ?? ID_KEY, BETTER_AUTH_SECRET: o.secret ?? SECRET }, { caller: { companyId: o.caller ?? "co2", app: "agent" }, target: { companyId: "co1", app: "api" }, host: o.host ?? "api.example.test", method: o.method ?? "GET", path: o.path ?? "/run" }, o.now))!;
 function world() {
   const main = new DatabaseSync(":memory:");
   for (const f of readdirSync(join(ROOT, "migrations")).filter((f) => f.endsWith(".sql")).sort()) main.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
@@ -91,6 +98,7 @@ function world() {
   const env: any = {
     DB: d1(main),
     BETTER_AUTH_SECRET: SECRET,
+    OPEN_ID_SIGNING_KEY: ID_KEY,
     STRIPE_TEST_SECRET_KEY: "sk_test_fake",
     STRIPE_CONNECT_LIVE_KEY: "rk_live_fake",
     STRIPE_SECRET_KEY: "sk_live_fake_wallet",
@@ -246,22 +254,19 @@ await test("tier: a key carries what its identity proved: Google 4, email 3, a b
   assert.equal(callerOf(tomorrow).id, await uid(oid("A")), "the same id every day");
 });
 
-await test("tier: a Firmkit company's app (AppGateway's signed proof, this host only, a minute)", async () => {
+await test("tier: a Firmkit company (its caller token: this host, method and path, a minute, once)", async () => {
   const w = world();
-  const proof = await signFrom(SECRET, { companyId: "co2", app: "agent", env: "production" }, "api.example.test");
-  const a = await call(w, { headers: { [FROM_HEADER]: proof } });
+  const a = await call(w, { headers: { [CALLER_TOKEN_HEADER]: await firm() } });
   assert.equal(a.res.status, 200);
   const caller = callerOf(a);
   assert.equal(caller.kind, "firmkit");
   assert.equal(caller.id, await uid(await firmkitName(SECRET, "co1", "co2")));
-  assert.equal((await call(w, { headers: { [FROM_HEADER]: proof } })).res.status, 402, "firmkit: 1 free call");
-  // Another host's proof, an old one, or a forged one: just an IP
-  const other = await signFrom(SECRET, { companyId: "co2", app: "agent", env: "production" }, "other.example.test");
-  assert.equal(callerOf(await call(w, { headers: { [FROM_HEADER]: other } })).kind, "ip");
-  const old = await signFrom(SECRET, { companyId: "co2", app: "agent", env: "production" }, "api.example.test", Date.now() - 120_000);
-  assert.equal(callerOf(await call(w, { headers: { [FROM_HEADER]: old } })).kind, "ip");
-  const forged = await signFrom("another-secret-entirely-0123456789", { companyId: "co2", app: "agent", env: "production" }, "api.example.test");
-  assert.equal((await call(w, { headers: { [FROM_HEADER]: forged } })).res.status, 402, "a forged proof is an IP (whose 2 free calls are used)");
+  assert.equal((await call(w, { headers: { [CALLER_TOKEN_HEADER]: await firm() } })).res.status, 402, "firmkit: 1 free call");
+  // Another host's, method's or path's token, an old one, one signed with another key or for another secret: just an IP
+  for (const bad of [await firm({ host: "other.example.test" }), await firm({ method: "POST" }), await firm({ path: "/other" }), await firm({ now: Date.now() - 120_000 }), await firm({ key: await newIdKey() }), await firm({ secret: "another-secret-entirely-0123456789" })]) {
+    assert.equal((await call(w, { headers: { [CALLER_TOKEN_HEADER]: bad } })).outcome!.kind, "ip");
+  }
+  assert.equal((await call(w, { headers: { [CALLER_TOKEN_HEADER]: "x.y.z" } })).res.status, 402, "a made-up token is an IP (whose 2 free calls are used)");
   // Listed for a delete (D1 open_object), by its opaque name only
   assert.deepEqual(w.q("SELECT object FROM open_object").map((r) => r.object), [await firmkitName(SECRET, "co1", "co2")]);
 });
@@ -632,17 +637,16 @@ await test("(3) maxPrice: held when the call starts, settled down to the price, 
   assert.equal(no.got, null);
   assert.equal(balanceOf(w, id), 4);
   // An agent below zero (a refund of spent credit): no top-up
-  const firm = await firmkitName(SECRET, "co1", "co2");
-  await openStub(w.env, ref, firm).take({ ref, id: firm, kind: "firmkit", free: CFG.free, price: 5, day: new Date().toISOString().slice(0, 10) });
-  sqlOf(w, firm).prepare("UPDATE who SET balance = -5").run();
+  const agent = await firmkitName(SECRET, "co1", "co2");
+  await openStub(w.env, ref, agent).take({ ref, id: agent, kind: "firmkit", free: CFG.free, price: 5, day: new Date().toISOString().slice(0, 10) });
+  sqlOf(w, agent).prepare("UPDATE who SET balance = -5").run();
   let tries = 0;
   const hooks = { refused: openHooks.refused, autoPay: async () => (tries++, true) };
-  const proof = await signFrom(SECRET, { companyId: "co2", app: "agent", env: "production" }, "api.example.test");
-  await call(w, { v, headers: { [FROM_HEADER]: proof }, hooks });
+  await call(w, { v, headers: { [CALLER_TOKEN_HEADER]: await firm() }, hooks });
   assert.equal(tries, 0, "never while the balance is below zero");
   // At zero: one top-up a call, even when it adds nothing
-  sqlOf(w, firm).prepare("UPDATE who SET balance = 0").run();
-  const r2 = await call(w, { v, headers: { [FROM_HEADER]: proof }, hooks });
+  sqlOf(w, agent).prepare("UPDATE who SET balance = 0").run();
+  const r2 = await call(w, { v, headers: { [CALLER_TOKEN_HEADER]: await firm() }, hooks });
   assert.equal(tries, 1);
   assert.equal(r2.res.status, 402);
 });
@@ -829,9 +833,8 @@ await test("agents: SCA required or declined: no credit, the payment cancelled, 
     assert.equal(await openAutoPay(t.w.env, { ...t.a, id: oid("Y") }), false, "no new try at that seller for a day");
     assert.equal(t.calls.filter((c) => c.what === "charge").length, 1);
     // Through the gate: refused once, the hook, the 402 with buy
-    const proof = await signFrom(SECRET, { companyId: "co2", app: "agent", env: "production" }, "api.example.test");
-    await call(t.w, { headers: { [FROM_HEADER]: proof }, hooks: openHooks });
-    const r = await call(t.w, { headers: { [FROM_HEADER]: proof }, hooks: openHooks });
+    await call(t.w, { headers: { [CALLER_TOKEN_HEADER]: await firm() }, hooks: openHooks });
+    const r = await call(t.w, { headers: { [CALLER_TOKEN_HEADER]: await firm() }, hooks: openHooks });
     assert.equal(r.res.status, 402);
     assert.equal(((await r.res.json()) as any).buy, "https://api.example.test/.firmkit/buy");
     assert.equal(t.calls.filter((c) => c.what === "charge").length, 1, "no loop: no second charge");
@@ -844,9 +847,8 @@ await test("agents: through the gate: the free call, then one top-up and the cal
   const t = agentWorld();
   try {
     await setAutoPay(t.w.env.DB, "co2", "u_payer", 2000);
-    const proof = await signFrom(SECRET, { companyId: "co2", app: "agent", env: "production" }, "api.example.test");
-    assert.equal((await call(t.w, { headers: { [FROM_HEADER]: proof }, hooks: openHooks })).res.headers.get("Firmkit-Free-Left"), "0");
-    const paid = await call(t.w, { headers: { [FROM_HEADER]: proof }, hooks: openHooks });
+    assert.equal((await call(t.w, { headers: { [CALLER_TOKEN_HEADER]: await firm() }, hooks: openHooks })).res.headers.get("Firmkit-Free-Left"), "0");
+    const paid = await call(t.w, { headers: { [CALLER_TOKEN_HEADER]: await firm() }, hooks: openHooks });
     assert.equal(paid.res.status, 200);
     assert.equal(paid.res.headers.get("Firmkit-Balance"), "495");
     assert.equal(callerOf(paid).kind, "firmkit");
@@ -1345,7 +1347,7 @@ await test("third review (3): only OPTIONS with Origin and Access-Control-Reques
   const w = world();
   const id = oid("O");
   const key = await funded(w, id, 100);
-  const pre = await call(w, { method: "OPTIONS", headers: { ...PREFLIGHT, ...bearer(key), [FROM_HEADER]: "x" }, body: "the request" });
+  const pre = await call(w, { method: "OPTIONS", headers: { ...PREFLIGHT, ...bearer(key), [CALLER_TOKEN_HEADER]: "x" }, body: "the request" });
   assert.equal(pre.outcome, null);
   assert.equal(pre.got, null, "nothing reaches the app");
   assert.equal(balanceOf(w, id), 100);
@@ -1413,6 +1415,7 @@ await test("third review (7): the company proof goes only with a request whose c
   const src = readFileSync(join(ROOT, "src/capabilities/hosting/apps.ts"), "utf8");
   assert.match(src, /const pay = \(inner\.headers\.get\(PAY_HEADER\) \|\| ""\)\.trim\(\)\.toLowerCase\(\)\.replace\(\/\\\.\$\/, ""\) === host\.toLowerCase\(\)/);
   assert.match(src, /if \(pay && props\.env === "production"/);
+  assert.match(src, /inner\.headers\.delete\(CALLER_TOKEN_HEADER\);/, "an app's own token never goes on");
   const skill = readFileSync(join(ROOT, "skills/launch/payments.md"), "utf8");
   assert.match(skill, /`Firmkit-Pay` to the host it calls/);
   assert.match(skill, /a redirect to another host gets no proof/);
@@ -1835,6 +1838,139 @@ await test("getCaller (r42): the edge's caller, null without it; visitors can't 
   const serve = readFileSync(join(ROOT, "src/capabilities/hosting/app-serve.ts"), "utf8");
   assert.match(serve, /x-openpolsia-/, "visitorRequest removes every x-openpolsia-* header (CALLER_HEADER is one)");
   assert.ok(CALLER_HEADER.startsWith("x-openpolsia-"));
+});
+
+// ---------- The caller token (app-open-token.ts) ----------
+
+const parts = (t: string) => t.split(".").map((x, i) => (i < 2 ? JSON.parse(Buffer.from(x, "base64url").toString()) : x));
+const ON = { host: "api.example.test", method: "GET", path: "/run", target: { companyId: "co1", app: "api" } };
+const idEnv = (key = ID_KEY) => ({ OPEN_ID_SIGNING_KEY: key, BETTER_AUTH_SECRET: SECRET });
+
+await test("caller token: EdDSA JWT, kid, iss firmkit.ai, sub opaque per (company, app), aud the host, htm/htp, a minute, a jti; fkc sealed (no company id in clear)", async () => {
+  const t = await firm();
+  const [head, body] = parts(t) as any[];
+  assert.deepEqual(Object.keys(head).sort(), ["alg", "kid", "typ"]);
+  assert.equal(head.alg, "EdDSA");
+  assert.equal(head.typ, "JWT");
+  assert.match(head.kid, /^fk-[0-9a-f]{16}$/);
+  assert.equal(body.iss, TOKEN_ISSUER);
+  assert.equal(TOKEN_ISSUER, "https://firmkit.ai");
+  assert.equal(body.aud, "api.example.test");
+  assert.deepEqual([body.htm, body.htp], ["GET", "/run"]);
+  assert.equal(body.exp - body.iat, 60);
+  assert.match(body.jti, /^[A-Za-z0-9_-]{22}$/);
+  assert.equal(body.sub, await callerSub(SECRET, "co2", { companyId: "co1", app: "api" }));
+  assert.match(body.sub, /^fc_[A-Za-z0-9_-]{22}$/);
+  assert.notEqual(body.sub, await callerSub(SECRET, "co2", { companyId: "co1", app: "other" }), "another app: another id");
+  assert.equal(body.sub, (parts(await firm()) as any[])[1].sub, "stable for the same pair");
+  assert.ok(!t.includes("co2") && !Buffer.from(t.split(".")[1], "base64url").toString().includes("co2"), "the calling company's id is never in clear");
+  // Checks: good; the wrong aud, method or path; expired; an unknown kid; alg none; a tampered body
+  assert.deepEqual(await readCaller(idEnv(), t, ON).then((c) => c && [c.companyId, c.app, c.sub]), ["co2", "agent", body.sub]);
+  assert.equal(await readCaller(idEnv(), t, { ...ON, host: "other.example.test" }), null, "wrong aud");
+  assert.equal(await readCaller(idEnv(), t, { ...ON, method: "POST" }), null, "wrong method");
+  assert.equal(await readCaller(idEnv(), t, { ...ON, path: "/run/other" }), null, "wrong path");
+  assert.equal(await readCaller(idEnv(), t, { ...ON, target: { companyId: "co1", app: "other" } }), null, "for another app of the same host's company");
+  assert.equal(await readCaller(idEnv(), t, ON, Date.now() + 61_000), null, "expired");
+  assert.equal(await readCaller(idEnv(await newIdKey()), t, ON), null, "unknown kid");
+  const none = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT", kid: head.kid })).toString("base64url") + "." + t.split(".")[1] + ".";
+  assert.equal(await readCaller(idEnv(), none, ON), null, "alg none");
+  const tampered = t.split(".")[0] + "." + Buffer.from(JSON.stringify({ ...body, aud: "other.example.test" })).toString("base64url") + "." + t.split(".")[2];
+  assert.equal(await readCaller(idEnv(), tampered, { ...ON, host: "other.example.test" }), null, "a changed body");
+  // Verified with the public key alone (as any app does): node's own Ed25519 on the JWKS
+  const jwks = (await (await jwksResponse(idEnv())).json()) as any;
+  const pub = await crypto.subtle.importKey("jwk", jwks.keys.find((k: any) => k.kid === head.kid), { name: "Ed25519" }, false, ["verify"]);
+  const [h, b, sig] = t.split(".");
+  assert.ok(await crypto.subtle.verify({ name: "Ed25519" }, pub, Buffer.from(sig, "base64url"), new TextEncoder().encode(`${h}.${b}`)));
+});
+
+await test("JWKS: the public keys only (no d), kid, alg, cacheable, CORS; a second key for a rotation is published and checks; no key: 503 and no token", async () => {
+  const res = await jwksResponse(idEnv());
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("Cache-Control"), "public, max-age=300");
+  assert.equal(res.headers.get("Access-Control-Allow-Origin"), "*");
+  const { keys } = (await res.json()) as any;
+  assert.equal(keys.length, 1);
+  assert.deepEqual(Object.keys(keys[0]).sort(), ["alg", "crv", "kid", "kty", "use", "x"]);
+  assert.equal(JSON.stringify(keys).includes('"d"'), false);
+  assert.equal(JWKS_PATH, "/.well-known/jwks.json");
+  // Rotation: the next key first (it signs), the old one kept (its tokens still check)
+  const next = await newIdKey();
+  const pubOf = (k: string) => { const { d, ...rest } = JSON.parse(k); void d; return rest; };
+  const both = JSON.stringify({ keys: [JSON.parse(next), pubOf(ID_KEY)] });
+  const listed = ((await (await jwksResponse(idEnv(both))).json()) as any).keys;
+  assert.equal(listed.length, 2);
+  const old = await firm();
+  assert.ok(await readCaller(idEnv(both), old, ON), "a token of the old key still checks");
+  const made = await firm({ key: both });
+  assert.equal((parts(made) as any[])[0].kid, listed[0].kid, "the first key signs");
+  assert.ok(await readCaller(idEnv(both), made, ON));
+  // No key, or one that isn't: nothing signed, 503
+  assert.equal(await signCaller({ BETTER_AUTH_SECRET: SECRET }, { caller: { companyId: "co2", app: "" }, target: ON.target, host: ON.host, method: "GET", path: "/run" }), null);
+  assert.equal(await signCaller(idEnv("not json"), { caller: { companyId: "co2", app: "" }, target: ON.target, host: ON.host, method: "GET", path: "/run" }), null);
+  const none = await jwksResponse({ BETTER_AUTH_SECRET: SECRET });
+  assert.equal(none.status, 503);
+  assert.equal(none.headers.get("Cache-Control"), "no-store");
+  assert.match(NO_ID_KEY, /OPEN_ID_SIGNING_KEY/);
+  // A public key alone can't sign
+  assert.equal(await signCaller(idEnv(JSON.stringify(pubOf(ID_KEY))), { caller: { companyId: "co2", app: "" }, target: ON.target, host: ON.host, method: "GET", path: "/run" }), null);
+});
+
+await test("caller token at the gate: taken once (a replay, also by the app it reached, is refused), passed on to the app only once counted; with a key: stripped", async () => {
+  const w = world();
+  const t = await firm();
+  const a = await call(w, { headers: { [CALLER_TOKEN_HEADER]: t } });
+  assert.equal(a.res.status, 200);
+  assert.equal(a.got!.headers.get(CALLER_TOKEN_HEADER), t, "the app gets the token it can check itself");
+  const again = await call(w, { headers: { [CALLER_TOKEN_HEADER]: t } });
+  assert.equal(again.res.status, 401);
+  assert.match(((await again.res.json()) as any).error, /used already/);
+  assert.equal(again.got, null);
+  // A key wins; the token then never reaches the app (it wasn't taken)
+  const key = await funded(w, oid("K"), 100);
+  const keyed = await call(w, { headers: { ...bearer(key), [CALLER_TOKEN_HEADER]: await firm() } });
+  assert.equal(keyed.got!.headers.get(CALLER_TOKEN_HEADER), null);
+  // One that doesn't check: an IP, and the app never sees it
+  const ip = await call(w, { headers: { [CALLER_TOKEN_HEADER]: await firm({ path: "/x" }) } });
+  assert.equal(callerOf(ip).kind, "ip");
+  assert.equal(ip.got!.headers.get(CALLER_TOKEN_HEADER), null);
+  // Expired ids leave the object
+  const firmObj = await firmkitName(SECRET, "co1", "co2");
+  sqlOf(w, firmObj).prepare("UPDATE once_ids SET exp = 1").run();
+  await call(w, { headers: { [CALLER_TOKEN_HEADER]: await firm() } });
+  assert.equal(Number(sqlOf(w, firmObj).prepare("SELECT COUNT(*) AS n FROM once_ids").get()!.n), 1);
+});
+
+await test("useApp's request (open only): without a token that checks, 401, never the ip tier; the platform's 402 carries Firmkit-Free-Left", async () => {
+  const w = world();
+  for (const h of [{}, { [CALLER_TOKEN_HEADER]: await firm({ path: "/x" }) }]) {
+    const r = await call(w, { headers: { [OPEN_ONLY_HEADER]: "1", ...h } });
+    assert.equal(r.res.status, 401);
+    assert.equal(r.got, null);
+  }
+  await call(w, { headers: { [OPEN_ONLY_HEADER]: "1", [CALLER_TOKEN_HEADER]: await firm() } });
+  const refused = await call(w, { headers: { [OPEN_ONLY_HEADER]: "1", [CALLER_TOKEN_HEADER]: await firm() }, hooks: openHooks });
+  assert.equal(refused.res.status, 402);
+  assert.equal(refused.res.headers.get("Firmkit-Free-Left"), "0", "the platform's refusal, told apart from an app's own 402");
+});
+
+await test("agents' top-up through the gate is never silent: Firmkit-Topped-Up on that call; the payer's log names useApp when the AI called", async () => {
+  const t = agentWorld();
+  try {
+    await setAutoPay(t.w.env.DB, "co2", "u_payer", 2000);
+    await call(t.w, { headers: { [CALLER_TOKEN_HEADER]: await firm() }, hooks: openHooks });
+    const paid = await call(t.w, { headers: { [CALLER_TOKEN_HEADER]: await firm() }, hooks: openHooks });
+    assert.equal(paid.res.status, 200);
+    assert.equal(paid.res.headers.get("Firmkit-Topped-Up"), "1");
+    const plain = await call(t.w, { headers: { [CALLER_TOKEN_HEADER]: await firm() }, hooks: openHooks });
+    assert.equal(plain.res.headers.get("Firmkit-Topped-Up"), null, "only the call it paid for");
+    assert.ok(t.w.logs.some((l) => /for your app agent/.test(l)));
+    // The AI (useApp: no app): its own words
+    await openAutoPay(t.w.env, { ...t.a, id: oid("Q"), payer: { companyId: "co2", app: "" } }).catch(() => false);
+  } finally {
+    t.done();
+  }
+  const src = readFileSync(join(ROOT, "src/capabilities/hosting/app-open-pages.ts"), "utf8");
+  assert.match(src, /your AI \(useApp\)/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

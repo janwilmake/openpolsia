@@ -72,7 +72,7 @@ return Response.json({ me, files: files.documents.map((d) => d.path), firm: firm
 
 Also `co.overview()`, `co.fileLink(path)`, `co.domains()`, `co.members()`, `co.usage()`. Writes (files only, from the app's own pages): `co.writeFile(path, text)`, `co.editFile(path, edits)`, `co.uploadFile(path, bytes, type)`, `co.deleteFile(path)` (7-day trash, logged). Preview writes change the real files. No deploys, team, secrets, money or settings.
 
-Sign in with Google or Microsoft to use company data in apps (or `useAppAsFounder`), for 12 hours; an email link doesn't. With "This company holds customer data" on: not in the browser until Google or Microsoft has a DPA; `useAppAsFounder` still works. `env.AUTH_SECRET` or someone who left the team reaches no company file.
+Sign in with Google or Microsoft to use company data in apps (or `useApp`), for 12 hours; an email link doesn't. With "This company holds customer data" on: not in the browser until Google or Microsoft has a DPA; `useApp` still works. `env.AUTH_SECRET` or someone who left the team reaches no company file.
 
 ## What the helper does
 
@@ -83,7 +83,7 @@ Sign in with Google or Microsoft to use company data in apps (or `useAppAsFounde
 - The user's email is always verified (accounts with an unverified address are refused). **Key the customer's data by user.email**, not by user.id: someone who signs in with Google one day and by email the next has the same email, but not the same id.
 - A POST, PUT or DELETE counts as signed in only when it comes from the app's own pages (other apps on the same apps domain can't act for the customer). Keep forms and fetch calls on the same site.
 - The routes are under /auth/; other /auth/ paths stay the app's own.
-- `useAppAsFounder` (you, as the founder) comes in signed in: handleAuth checks it and `allowed`, and getUser returns the founder with via "agent" and their own team role, also for a POST. Call handleAuth first on every request, as above.
+- `useApp` (you, as the founder) comes in signed in: handleAuth checks it and `allowed`, and getUser returns the founder with via "agent" and their own team role, also for a POST. Call handleAuth first on every request, as above.
 
 ## The customer's data
 
@@ -91,7 +91,7 @@ Keep what belongs to each customer in the app's own database (`class App`, as in
 
 ## Test
 
-1. `deployApp`, then `testApp` /auth/login: the sign-in page. `testApp` can't sign in with Google or Microsoft itself: give the founder the preview address and ask them to sign in once; `useAppAsFounder` shows what getUser gives the founder (team "owner").
+1. `deployApp`, then `testApp` /auth/login: the sign-in page. `testApp` can't sign in with Google or Microsoft itself: give the founder the preview address and ask them to sign in once; `useApp` shows what getUser gives the founder (team "owner").
 2. `testAppWrite` POST /auth/email with email=<the founder's address> (contentType application/x-www-form-urlencoded). The preview sends it for real; `appLogs emails` shows it with the link.
 3. `promoteApp` once the founder says it can go live.
 

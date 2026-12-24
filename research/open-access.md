@@ -17,7 +17,7 @@
 ```
 visitor ─► edge (app-edge.ts answer) ─► openCall (app-open-gate.ts)
               │  key (Bearer fk_… or cookie) ──► AppOpen o_<name>    take: free, else maxPrice held from the balance
-              │  AppGateway proof (firmkit)  ──► AppOpen o_<hmac>    (402 + allowed: one agent top-up, once more)
+              │  caller token (firmkit)      ──► AppOpen o_<hmac>    (402 + allowed: one agent top-up, once more)
               │  nothing                     ──► AppOpen ip-<0..15>  takeIp: today's count per hashed IP
               │  OPTIONS + Origin + ACRM      ──► answered at the edge, uncounted, the app not run (echoes origin/method/headers, max-age 600, no credentials)
               ▼
@@ -27,10 +27,42 @@ visitor ─► edge (app-edge.ts answer) ─► openCall (app-open-gate.ts)
 - One object call per call, only for apps with `open`. A second one (settle) when the price differs from what was held, X-Price was sent, the answer was a 5xx (which costs nothing) or the app threw (the hold goes back, source `failed`, the error goes on). Static assets are never counted. The front cache is off for these apps.
 - **Names:** an object is `o_` + 24 characters: an HMAC of the company and what was proven (a sign-in's per-company id, a calling company), or random for a key bought without signing in. Keys are `fk_<name>.<secret>`. The kind is stored in the object, never read from the name. The id the app sees (getCaller) is another HMAC (`u_…`, per app incarnation); the overview shows that one too. Stripe's metadata carries object names only.
 - **Tier:** the highest proof: Google, Microsoft, email, a Firmkit company, or `key` (bought without signing in: 0 free calls). Paying never gives a sign-in's tier.
-- **Firmkit proof:** AppGateway signs `x-openpolsia-from` (HMAC, bound to the host, 60 s) for a live app's outbound request to our own hosts, only when that request carries `Firmkit-Pay: <that host>` (the app's code asks, for that host: a redirect to another host gets none; the header never leaves, also not to Google Places, and an app's own `x-openpolsia-from` is dropped). Never by default: an app calling another doesn't spend its company's free calls or top-ups unless it says so. callApp can't prove a company to another company's app: it only calls the company's own apps, in-process.
+- **Firmkit proof:** the caller token (below), from two places. AppGateway signs one for a live app's outbound request to our own hosts, only when that request carries `Firmkit-Pay: <that host>` (the app's code asks, for that host: a redirect to another host gets none; the header never leaves, also not to Google Places, and an app's own `Firmkit-Caller` is dropped). Never by default: an app calling another doesn't spend its company's free calls or top-ups unless it says so. useApp (/mcp/latest) signs one for each call to another company's app, with "open only": that app's gate refuses it (403, `Firmkit-Refused`) without `open` on that environment and never counts it as an IP (401 without a token that checks). Its own company's apps it calls in-process as the founder, as callApp does.
 - **X-Price:** the app's own price for a paid call (at most 10000), removed before the caller sees it. A free call ignores it.
 - **Held, then settled:** a paid call holds `maxPrice` when it starts, or what is left when that is less (at least the price: the last of the credit buys a last call), and settle keeps what it cost, never more than it held. Buying starts at about €5, or one call's `maxPrice` when that is more. A call never takes the balance below zero; only a refund or a dispute of credit already spent does. While below zero, no agent top-up is tried.
 - **Headers:** no `X-Balance`/`X-PaymentLink`. The 402 body carries the buy link; `Firmkit-*` headers can't be confused with an app's own. X-Price is honoured, so a stripeflare app's pricing still works.
+
+## The caller token
+
+`Firmkit-Caller`: a JWT (`app-open-token.ts`), signed with Ed25519 by the Worker secret `OPEN_ID_SIGNING_KEY` (a private JWK; a JWK Set during a rotation: the first key signs, every key is published).
+
+```
+header  {"alg":"EdDSA","typ":"JWT","kid":"fk-<16 hex>"}
+payload {"iss":"https://firmkit.ai","sub":"fc_<22>","aud":"<host>","htm":"GET","htp":"/path","iat":…,"exp":iat+60,"jti":"<22>","fkc":"<sealed>"}
+```
+
+- `sub`: the calling company, one opaque id per (company, target app): an HMAC, so two apps can't match their callers. Never an email or a name.
+- `htp` is the path without the query; `aud` the host asked for (lowercase).
+- `fkc`: the calling company and app, sealed (AES-GCM, a key from BETTER_AUTH_SECRET) for the gate only; apps ignore it. The gate checks `sub` against it.
+- The gate takes each `jti` once (the caller's AppOpen object, `once_ids`, kept to its exp): a replay, also by the app it reached, is refused (401). The app gets the token after the gate took it, never before.
+- Keys: `GET /.well-known/jwks.json` on firmkit.ai and openpolsia.com (`max-age=300`, CORS `*`; 503 without the secret). Rotate: put `{"keys":[new, old]}`, then drop the old one after a day.
+- Without the secret: no token (Firmkit-Pay calls go as an IP), useApp says it isn't available for other companies' apps; nothing else changes. The old HMAC `x-openpolsia-from` is gone (no release accepts it: AppGateway and the gate are one Worker version).
+
+Any app (also outside Firmkit) checks one so:
+
+```js
+const [h, p, s] = token.split(".");
+const head = JSON.parse(atob(h.replace(/-/g, "+").replace(/_/g, "/")));
+const body = JSON.parse(atob(p.replace(/-/g, "+").replace(/_/g, "/")));
+const { keys } = await (await fetch("https://firmkit.ai/.well-known/jwks.json")).json(); // cache it
+const jwk = keys.find((k) => k.kid === head.kid);
+const key = await crypto.subtle.importKey("jwk", jwk, { name: "Ed25519" }, false, ["verify"]);
+const sig = Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+const ok = head.alg === "EdDSA" && await crypto.subtle.verify({ name: "Ed25519" }, key, sig, new TextEncoder().encode(h + "." + p))
+  && body.iss === "https://firmkit.ai" && body.aud === url.hostname && body.htm === request.method && body.htp === url.pathname
+  && body.exp > Date.now() / 1000;
+// then: body.jti seen before? refuse. body.sub is the caller.
+```
 
 ## Storage
 

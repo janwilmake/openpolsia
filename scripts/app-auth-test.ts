@@ -1309,6 +1309,28 @@ await test("recipe: customer-login.md's own files deploy and work: /account asks
 
 // ---------- The worker's routing ----------
 
+await test("worker: /.well-known/jwks.json on firmkit.ai and openpolsia.com (the caller token's public keys, cacheable); 503 without the key; only GET and HEAD", async () => {
+  const t = await setup();
+  try {
+    const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
+    const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
+    const env = { ...t.env, OPEN_ID_SIGNING_KEY: JSON.stringify(await crypto.subtle.exportKey("jwk", pair.privateKey)) };
+    for (const host of ["firmkit.ai", "openpolsia.com"]) {
+      const res = await worker.fetch(new Request(`https://${host}/.well-known/jwks.json`), env, ctx);
+      assert.equal(res.status, 200, host);
+      assert.equal(res.headers.get("Cache-Control"), "public, max-age=300");
+      const { keys } = (await res.json()) as any;
+      assert.equal(keys.length, 1);
+      assert.equal(keys[0].alg, "EdDSA");
+      assert.equal(keys[0].d, undefined, "never the private part");
+    }
+    assert.equal((await worker.fetch(new Request("https://firmkit.ai/.well-known/jwks.json", { method: "POST" }), env, ctx)).status, 405);
+    assert.equal((await worker.fetch(new Request("https://firmkit.ai/.well-known/jwks.json"), t.env, ctx)).status, 503, "no key: none to publish");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
 await test("worker: /app-auth/google resolves return addresses as visitors' hosts; Google's callback goes to the broker only for its states", async () => {
   const t = await setup();
   try {

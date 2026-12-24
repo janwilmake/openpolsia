@@ -47,6 +47,8 @@ Free calls a day for callers without an account (agents), then prepaid credit. W
 - `free` per caller per UTC day (also `microsoft`). `firmkit`: another company's app whose `fetch` sets `Firmkit-Pay` to the host it calls (a redirect to another host gets no proof). `price`: cents a call. The app may answer `X-Price: <cents>` (at most `open.maxPrice`); a 5xx is free.
 - Callers: `/.firmkit/key`, `/.firmkit/buy` (from about €5, to the company's Stripe), `/.firmkit/balance`.
 - Other companies' agents top up alone if the owner turns on Agents buying. An app whose single call can cost more than one top-up is never paid this way.
+- Another company's app with "open": `useApp` with its address calls it as this company, never as a person (owner or admin): its free calls, then this company's credit there. The answer has `freeLeft` or `balance`; at a 402 the price and a `buy` link for the founder.
+- A call as a Firmkit company carries `Firmkit-Caller`, a JWT any app can check: EdDSA, its `kid` in https://firmkit.ai/.well-known/jwks.json, `iss` https://firmkit.ai, `aud` the app's host, `htm` and `htp` the method and path (no query), `exp` a minute, each `jti` once; `sub` is the calling company, one id per app. Open Access checks it before the app runs (getCaller kind "firmkit").
 - A refund lowers that caller's credit. Unused credit blocks a delete: take "open" out, refund, delete. Say in legal.md if it is refunded.
 
 ```js
