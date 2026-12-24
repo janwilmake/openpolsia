@@ -18,7 +18,7 @@ export const ALERT_FROM = "monitor@openpolsia.com";
  *  admin-card.ts): as it is, with its own text. */
 export function alertMail(subject: string, html: string | LaidOutHtml, brand: Brand = DEFAULT_BRAND, text?: string): { subject: string; text: string; html: LaidOutHtml } {
   const words = text ?? htmlToText(html.replace(/<a\s[^>]*?href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, "$2 ($1)")).trim();
-  return { subject, text: words, html: isLaidOut(html) ? (html as LaidOutHtml) : emailLayout({ brand, bodyHtml: html }) };
+  return { subject, text: words, html: isLaidOut(html) ? html : emailLayout({ brand, bodyHtml: html }) };
 }
 
 /** An email to each admin (ADMIN_EMAILS); nothing when no admin or no
