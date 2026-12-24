@@ -17,6 +17,8 @@ import worker from "../src/worker";
 import { MICROSOFT_CONSUMER_TENANT } from "../src/platform/auth";
 import { LINKS_MAX } from "../src/platform/founder-intro";
 import { SETTLE_MS, WELCOME_FROM, janWelcome, linkKey, parseLinks, waitlistForAdmin, waitlistTick } from "../src/platform/waitlist";
+import { entryOf } from "../src/platform/sign-in";
+import { entryCounts, signupSources } from "../src/platform/signup-source";
 import { waitlistBlock } from "../src/platform/pages/landing";
 import { interviewCard } from "../src/platform/pages/interview-card";
 import { BRANDS } from "../src/platform/brand";
@@ -150,9 +152,9 @@ const plain = (html: string) => html.replaceAll("&#39;", "'").replaceAll("&amp;"
 type Way = "google" | "microsoft" | "email" | "email elsewhere";
 const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
 /** Sign in as this address: where the browser is sent, and the browser that is signed in */
-async function signIn(email: string, way: Way, next = "/dashboard", b = new Browser()): Promise<{ to: string | null; b: Browser }> {
+async function signIn(email: string, way: Way, next = "/dashboard", b = new Browser(), extra: Record<string, string> = {}): Promise<{ to: string | null; b: Browser }> {
   if (way === "google" || way === "microsoft") {
-    const start = await b.post("/sign-in", { via: way, next, agreed: "1" });
+    const start = await b.post("/sign-in", { via: way, next, agreed: "1", ...extra });
     const u = new URL(start.headers.get("location")!);
     const exp = Math.floor(Date.now() / 1000) + 3600;
     idToken = `${b64({ alg: "none" })}.${b64(
@@ -162,7 +164,7 @@ async function signIn(email: string, way: Way, next = "/dashboard", b = new Brow
     )}.sig`;
     return { to: at(await b.get(`/api/auth/callback/${way}?code=c&state=${encodeURIComponent(u.searchParams.get("state")!)}`)), b };
   }
-  assert.equal((await b.post("/sign-in", { via: "email", email, next })).status, 200);
+  assert.equal((await b.post("/sign-in", { via: "email", email, next, ...extra })).status, 200);
   const link = new URL(mails.filter((m) => m.to === email).at(-1)!.text.match(/https:\/\/\S+\/sign-in\/link\S+/)![0]);
   const other = way === "email" ? b : new Browser();
   const page = await (await other.get(link.pathname + link.search)).text();
@@ -713,6 +715,95 @@ await test("the home page's field again adds behind the ones there are; an addre
   await b.get("/waitlist/thanks");
   assert.equal(linksOf("home@example.com").length, 2);
   assert.ok(!b.jar.has("__Host-op_waitlist"));
+});
+
+// ---------- The way in (signup-source.ts entry, sign-in.ts entryOf) ----------
+
+const entryOfEmail = (email: string) => q(`SELECT s.entry FROM signup_source s JOIN "user" u ON u.id = s.user_id WHERE u.email = ?`, email)[0]?.entry ?? null;
+const opSrc = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
+
+await test("the way in: the home page's field with a link; GO with nothing typed goes nowhere (no account that way)", async () => {
+  const b = new Browser();
+  await b.post("/waitlist", { lang: "en", op_hp: "", url: "https://home-way.example", to: "interview" });
+  assert.equal((await signIn("way-home@example.com", "google", "/start/interview", b)).to, "/start/interview");
+  assert.equal(entryOfEmail("way-home@example.com"), "home-field-link");
+  // Empty GO: refused, no link kept, so no way in from it; signing in after
+  // that to the interview is only "interview"
+  const e = new Browser();
+  const empty = await e.post("/waitlist", { lang: "en", op_hp: "", url: "", to: "interview" }, { accept: "application/json" });
+  assert.equal(empty.status, 400);
+  assert.ok(![...e.jar.keys()].some((k) => k.includes("op_waitlist")), "nothing kept");
+  await signIn("way-empty@example.com", "google", "/start/interview", e);
+  assert.equal(entryOfEmail("way-empty@example.com"), "interview");
+});
+
+await test("the way in: the nav's Sign in (the home page's window, the pricing page's link to /sign-in?way=nav-signin), and /sign-in reached by itself", async () => {
+  // The window: its script fills the field (join.ts)
+  await signIn("way-nav@example.com", "google", "/dashboard", new Browser(), { way: "nav-signin" });
+  assert.equal(entryOfEmail("way-nav@example.com"), "nav-signin");
+  // The pricing page's link: the sign-in page carries it in its form
+  assert.ok(readFileSync(join(ROOT, "public/pricing.html"), "utf8").includes('<a href="/sign-in?way=nav-signin">Sign in</a>'));
+  const page = await (await new Browser().get("/sign-in?way=nav-signin")).text();
+  assert.ok(page.includes('<input type="hidden" name="way" value="nav-signin">'));
+  assert.ok(!(await (await new Browser().get("/sign-in?way=%3Cb%3E")).text()).includes('name="way"'), "a word that isn't one: not carried");
+  await signIn("way-page@example.com", "microsoft");
+  assert.equal(entryOfEmail("way-page@example.com"), "signin-page");
+  // Its emailed link, opened in the same browser and in another one
+  await signIn("way-nav-mail@example.com", "email", "/dashboard", new Browser(), { way: "nav-signin" });
+  assert.equal(entryOfEmail("way-nav-mail@example.com"), "nav-signin");
+  await signIn("way-elsewhere@example.com", "email elsewhere", "/dashboard", new Browser(), { way: "nav-signin" });
+  assert.equal(entryOfEmail("way-elsewhere@example.com"), "email-link-other-browser");
+  // ... a row with only that: no source known
+  const r = await signupSources(DB, 1);
+  assert.ok(r.byEntry?.some((x) => x.entry === "email-link-other-browser"));
+});
+
+await test("the way in: a door page's form (its page in the word), and the door without the script", async () => {
+  const b = new Browser();
+  await b.post("/waitlist", { lang: "en", op_hp: "", url: "door-way.example" });
+  await signIn("way-door@example.com", "google", "/waitlist/thanks", b, { way: "door-smb" });
+  assert.equal(entryOfEmail("way-door@example.com"), "door-smb");
+  const m = mails.length;
+  await b.get("/waitlist/thanks");
+  assert.match(to("admin@example.com", m)[0].html!, /Way in: door-smb/, "in the admins' note");
+  assert.equal((await waitlistForAdmin(DB)).find((r) => r.email === "way-door@example.com")!.entry, "door-smb", "in the admins' list");
+  const plainDoor = new Browser();
+  await plainDoor.post("/waitlist", { lang: "en", op_hp: "", url: "door-plain.example" });
+  await signIn("way-door-plain@example.com", "google", "/waitlist/thanks", plainDoor, { way: "door-<b>" });
+  assert.equal(entryOfEmail("way-door-plain@example.com"), "door");
+});
+
+await test("the way in: an AI app's consent (by its name), an invite, a takeover, a page of their own; an old account gets none", async () => {
+  const ai = new Browser();
+  ai.jar.set("op_src", opSrc({ p: "/oauth/authorize", h: "firmkit.ai", c: "Claude Desktop", ch: "claude.ai", t: new Date().toISOString() }));
+  await signIn("way-ai@example.com", "google", "/oauth/authorize?client_id=c&state=s", ai);
+  assert.equal(entryOfEmail("way-ai@example.com"), "ai-consent:claude-desktop");
+  const land = q(`SELECT s.landing_path, s.mcp_client FROM signup_source s JOIN "user" u ON u.id = s.user_id WHERE u.email = 'way-ai@example.com'`)[0];
+  assert.deepEqual({ ...land }, { landing_path: "/oauth/authorize", mcp_client: "Claude Desktop" }, "the first visit stays as it was");
+  await signIn("way-invite@example.com", "google", "/invite/opiv_" + "c".repeat(43));
+  await signIn("way-takeover@example.com", "microsoft", "/transfer/opxf_" + "d".repeat(43));
+  await signIn("way-pay@example.com", "google", "/pay/c1");
+  assert.deepEqual(["way-invite", "way-takeover", "way-pay"].map((e) => entryOfEmail(e + "@example.com")), ["invite", "takeover", "page-pay"]);
+  oldUser("u-way-old", "way-old@example.com");
+  await signIn("way-old@example.com", "email", "/dashboard", new Browser(), { way: "nav-signin" });
+  await signIn("way-old@example.com", "email elsewhere");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM signup_source WHERE user_id = 'u-way-old'`)[0].n, 0, "untouched");
+  // A second account's sign-in later doesn't change the first one's
+  await signIn("way-nav@example.com", "google", "/invite/opiv_" + "c".repeat(43));
+  assert.equal(entryOfEmail("way-nav@example.com"), "nav-signin");
+});
+
+await test("the way in (unit) and the admins' 7-day count", async () => {
+  assert.equal(entryOf("/start"), "start");
+  assert.equal(entryOf("/start/ai"), "start");
+  assert.equal(entryOf("/start/interview", { givenLink: true, way: "nav-signin" }), "home-field-link");
+  assert.equal(entryOf("/dashboard", { fromField: true }), "home-field-email");
+  assert.equal(entryOf("/oauth/authorize?x=1"), "ai-consent");
+  assert.equal(entryOf("/oauth/authorize", { client: "ChatGPT (web)" }), "ai-consent:chatgpt-web");
+  assert.equal(entryOf("/dashboard/c1/domain"), "page-dashboard");
+  assert.equal(entryOf("/dashboard", { way: "door-x".repeat(20) }), "signin-page", "too long: not a word");
+  const counts = (await entryCounts(DB, 7))!;
+  assert.ok(counts.find((c) => c.entry === "nav-signin")!.signups >= 1 && counts.some((c) => c.entry === "unknown"), "old accounts: unknown");
 });
 
 await test("parsing and the block (unit): separators, a comma inside an address, one key per address, escaped in every language", () => {

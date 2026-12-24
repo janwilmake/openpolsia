@@ -235,7 +235,7 @@ const LOCK =
  *  isCrossSiteWrite) that carry where to go after. No script.
  *  brand: the host's (brand.ts), for the name at the top. As a step of
  *  "Get started" it looks like the other steps: signInStepHTML (start-pages.ts). */
-export function signInPageHTML(v: { action: string; next: string; microsoft: boolean; error?: string; email?: string; fromField?: boolean; signedInAs?: string; chooseAccount?: boolean; brand?: Brand; lang: Lang }): string {
+export function signInPageHTML(v: { action: string; next: string; microsoft: boolean; error?: string; email?: string; fromField?: boolean; signedInAs?: string; chooseAccount?: boolean; brand?: Brand; lang: Lang; way?: string }): string {
   const brand = v.brand || DEFAULT_BRAND;
   const s = stringsOf(v.lang).signIn;
   const t = (k: keyof typeof s) => escapeHtml(s[k]);
@@ -245,7 +245,7 @@ export function signInPageHTML(v: { action: string; next: string; microsoft: boo
 <html lang="${langTag(v.lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light dark"><title>${t("title")} · ${escapeHtml(brand.name)}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<style>${SIGN_IN_STYLE}${LANG_MENU_CSS}.lang{position:absolute;top:18px;right:22px}</style></head><body>${langMenu(v.lang, (l) => langHref(`${v.action}?next=${encodeURIComponent(v.next)}${v.signedInAs || v.chooseAccount ? "&switch=1" : ""}`, l))}<main>
+<style>${SIGN_IN_STYLE}${LANG_MENU_CSS}.lang{position:absolute;top:18px;right:22px}</style></head><body>${langMenu(v.lang, (l) => langHref(`${v.action}?next=${encodeURIComponent(v.next)}${v.signedInAs || v.chooseAccount ? "&switch=1" : ""}${v.way ? `&way=${encodeURIComponent(v.way)}` : ""}`, l))}<main>
 <a class="brand" href="/">${MARK}<span>${escapeHtml(brand.name)}</span></a>
 <div class="card">
 <h1>${t("title")}</h1>

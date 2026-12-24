@@ -99,7 +99,7 @@ import { platformEmailOutcome } from "../capabilities/email/mail";
 import type { Brand } from "./brand";
 import type { Look } from "./email-layout";
 import { sha256Hex } from "./encode";
-import { readFirstTouch, type FirstTouch } from "./signup-source";
+import { entryOfUser, readFirstTouch, type FirstTouch } from "./signup-source";
 import { countField, countPressed, fromOurPage, sourceOfNewAccount } from "./start-flow";
 import { EMAIL_TYPED } from "./email-typed";
 import { brandOf, brandOfHost } from "./brand";
@@ -262,9 +262,9 @@ export function janWelcome(brand: Brand, name: string | null | undefined, link: 
 }
 
 const escHtml = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-/** The admins' note: who, their links, their number */
-const adminNote = (brand: Brand, email: string, links: string[], phone: string | null) =>
-  `<p>On the ${escHtml(brand.name)} waiting list:</p><ul><li>Email: ${escHtml(email)}</li><li>Links: ${links.map((l) => `<a href="${escHtml(l)}" rel="noopener nofollow ugc">${escHtml(l)}</a>`).join("<br>") || "none"}</li><li>Phone: ${phone ? `${escHtml(phone)} (recording OK)` : "none yet"}</li></ul><p>The whole list: GET /admin/api/waitlist</p>`;
+/** The admins' note: who, their links, their number, their way in (signup-source.ts entry; null: not known) */
+const adminNote = (brand: Brand, email: string, links: string[], phone: string | null, entry: string | null = null) =>
+  `<p>On the ${escHtml(brand.name)} waiting list:</p><ul><li>Email: ${escHtml(email)}</li><li>Links: ${links.map((l) => `<a href="${escHtml(l)}" rel="noopener nofollow ugc">${escHtml(l)}</a>`).join("<br>") || "none"}</li><li>Phone: ${phone ? `${escHtml(phone)} (recording OK)` : "none yet"}</li><li>Way in: ${escHtml(entry ?? "unknown")}</li></ul><p>The whole list: GET /admin/api/waitlist</p>`;
 
 const listOf = (json: string | null | undefined): string[] => {
   try {
@@ -390,7 +390,7 @@ export async function noteNewSignup(env: WaitlistEnv, user: WaitlistUser, brand:
   const links = await linksOf(env.DB, user.id);
   if (await claimNote(env.DB, user.id, at)) {
     if (links.length) await linksNoted(env.DB, user.id, at);
-    await noteAdmins(env, `Waiting list: ${user.email}`, adminNote(brand, user.email, links, null));
+    await noteAdmins(env, `Waiting list: ${user.email}`, adminNote(brand, user.email, links, null, await entryOfUser(env.DB, user.id)));
   }
 }
 
@@ -463,7 +463,7 @@ export async function waitlistTick(env: WaitlistEnv, now = Date.now()): Promise<
       continue;
     }
     await linksNoted(env.DB, u.id, at);
-    await noteAdmins(env, `Waiting list: ${u.email} added links`, adminNote(brandOf(u.brand), u.email, links, u.phone));
+    await noteAdmins(env, `Waiting list: ${u.email} added links`, adminNote(brandOf(u.brand), u.email, links, u.phone, await entryOfUser(env.DB, u.id)));
     notes++;
   }
   return { welcomes, notes };
@@ -479,13 +479,13 @@ async function phoneOf(db: D1Database, userId: string): Promise<string | null> {
  *  connected, newest first, each with all their links.
  *  terms_at, terms_version: when they last accepted the terms and which
  *  (terms-versions.ts; null: never), for Jan before a call */
-type AdminRow = { email: string; name: string; brand: string | null; created_at: string; phone: string | null; phone_at: string | null; consented_at: string | null; consent_text: string | null; welcome_at: string | null; terms_at: string | null; terms_version: string | null };
+type AdminRow = { email: string; name: string; brand: string | null; created_at: string; entry: string | null; phone: string | null; phone_at: string | null; consented_at: string | null; consent_text: string | null; welcome_at: string | null; terms_at: string | null; terms_version: string | null };
 export async function waitlistForAdmin(db: D1Database, limit = 500): Promise<(AdminRow & { links: string[] })[]> {
-  const rows =
-    (
-      await db
+  // entry: their way in (signup-source.ts; without migration 0199: null)
+  const read = (entry: string) =>
+    db
         .prepare(
-          `SELECT u.email, u.name, u.brand, u."createdAt" AS created_at, fi.links, w.phone, w.phone_at, w.consented_at, w.consent_text, w.welcome_at,
+          `SELECT u.email, u.name, u.brand, u."createdAt" AS created_at, ${entry} AS entry, fi.links, w.phone, w.phone_at, w.consented_at, w.consent_text, w.welcome_at,
                   (SELECT t.at FROM user_terms t WHERE t.user_id = u.id AND t.status = 'accepted' ORDER BY t.at DESC, t.version_id DESC LIMIT 1) AS terms_at,
                   (SELECT t.version_id FROM user_terms t WHERE t.user_id = u.id AND t.status = 'accepted' ORDER BY t.at DESC, t.version_id DESC LIMIT 1) AS terms_version
              FROM "user" u LEFT JOIN founder_intro fi ON fi.user_id = u.id LEFT JOIN waitlist_contact w ON w.user_id = u.id
@@ -494,8 +494,8 @@ export async function waitlistForAdmin(db: D1Database, limit = 500): Promise<(Ad
             ORDER BY u."createdAt" DESC LIMIT ?`
         )
         .bind(Math.max(1, Math.min(limit, 2000)))
-        .all<AdminRow & { links: string | null }>()
-    ).results ?? [];
+        .all<AdminRow & { links: string | null }>();
+  const rows = ((await read(`(SELECT s.entry FROM signup_source s WHERE s.user_id = u.id)`).catch(() => read("NULL"))).results ?? []);
   return rows.map((r) => ({ ...r, links: listOf(r.links) }));
 }
 
@@ -503,11 +503,13 @@ const tokenKey = async (token: string) => "waitlist:" + (await sha256Hex(token))
 
 /** An emailed sign-in link to the thank-you page was made (sign-in.ts): the
  *  address this browser gave and its first visit go with it, on the server */
-export async function rememberForLink(db: D1Database, request: Request, url: URL, token: string, expiresAt: Date): Promise<void> {
+export async function rememberForLink(db: D1Database, request: Request, url: URL, token: string, expiresAt: Date, entry?: string): Promise<void> {
   const link = waitlistGiven(request, url);
   if (!link) return;
   const now = new Date().toISOString();
-  const value = JSON.stringify({ u: link, s: readFirstTouch(request.headers.get("cookie")) });
+  // (with the way in the sign-in that asked for it set: signup-source.ts entry)
+  const t = readFirstTouch(request.headers.get("cookie"));
+  const value = JSON.stringify({ u: link, s: t && entry ? { ...t, w: entry } : t });
   await db
     .batch([
       db.prepare(`DELETE FROM "verification" WHERE identifier LIKE 'waitlist:%' AND "expiresAt" < ?`).bind(now),
@@ -641,7 +643,7 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
       await later(
         linksOf(env.DB, session.user.id).then(async (links) => {
           if (links.length) await linksNoted(env.DB, session.user.id, at);
-          await noteAdmins(env, `Waiting list: ${session.user.email} left a phone number`, adminNote(brand, session.user.email, links, phone));
+          await noteAdmins(env, `Waiting list: ${session.user.email} left a phone number`, adminNote(brand, session.user.email, links, phone, await entryOfUser(env.DB, session.user.id)));
         })
       );
     }

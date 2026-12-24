@@ -99,11 +99,14 @@ export const JOIN_FORM_CSS = `
 `;
 
 /** The window. Microsoft when it is on where the page is served. Its next
- *  is set by what opens it (the script); without one: the waiting list's */
+ *  is set by what opens it (the script); without one: the waiting list's.
+ *  So is its way (sign-in.ts entryOf): nav-signin from Sign in, door-<the
+ *  page's last path part> from a door page's GO, none from the home page's
+ *  GO (the server knows that one by its link) */
 export function signInWindow(lang: Lang): string {
   const s = stringsOf(lang);
   return `<dialog class="si" id="si" aria-label="${esc(s.signIn.title)}" data-app="${esc(IN_APP_SOURCE)}">
-${signInChoices({ lang, action: "/sign-in", next: "/waitlist/thanks", microsoft: "block" })}
+${signInChoices({ lang, action: "/sign-in", next: "/waitlist/thanks", microsoft: "block", way: "" })}
 <button type="button" class="si-x" aria-label="${esc(s.landing.close)}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
 </dialog>`;
 }
@@ -147,8 +150,9 @@ export const JOIN_SCRIPT = `(function () {
   // X's newer app says nothing of itself: its links come from t.co
   var app = new RegExp(d.getAttribute("data-app")).test(navigator.userAgent) || (/iPhone|iPad|Android/.test(navigator.userAgent) && /^https:\\/\\/(t\\.co|(mobile\\.)?(x|twitter)\\.com)\\//.test(document.referrer));
   var can = !app && typeof d.showModal === "function" && !!window.fetch && !!window.URLSearchParams;
-  function open(next) {
+  function open(next, way) {
     d.querySelectorAll("input[name=next]").forEach(function (i) { i.value = next; });
+    d.querySelectorAll("input[name=way]").forEach(function (i) { i.value = way || ""; });
     document.documentElement.style.overflow = "hidden";
     if (!d.open) d.showModal();
     d.querySelector(".google").focus();
@@ -179,7 +183,7 @@ export const JOIN_SCRIPT = `(function () {
         var next = a.getAttribute("data-next") || "/dashboard";
         // Start: counted here (start-flow.ts START_PRESSED_PATH), no one named
         if (next === "${FIRST_RUN}" && !d.open) fetch("/api/start/pressed", { method: "POST", credentials: "same-origin", keepalive: true }).catch(function () {});
-        open(next);
+        open(next, "nav-signin");
       }).catch(function () { clearTimeout(t); go(); });
     });
   });
@@ -221,7 +225,7 @@ export const JOIN_SCRIPT = `(function () {
     post(new URLSearchParams(new FormData(f))).then(function (r) { return r.json(); }).then(function (r) {
       b.removeAttribute("aria-busy");
       if (r.go) location.href = r.go;
-      else if (r.ok) { b.focus(); open(r.next || "/waitlist/thanks"); }
+      else if (r.ok) { b.focus(); open(r.next || "/waitlist/thanks", r.next ? "" : "door-" + ((location.pathname.split("/").filter(Boolean).pop() || "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").slice(0, 40) || "home")); }
       else { say(r.error || ""); look(); u.focus(); }
     }).catch(function () { f.submit(); });
   });

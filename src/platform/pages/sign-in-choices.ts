@@ -32,6 +32,10 @@ export const AGREED_FIELD = `<input type="hidden" name="${AGREED}" value="1">`;
  *  field (join.ts): counted, no address (sign-in.ts) */
 export const FROM_FIELD = "field";
 
+/** The page's word for how it opened the sign-in (sign-in.ts entryOf):
+ *  set by the window's script (join.ts), or ?way= on /sign-in */
+export const WAY_FIELD = "way";
+
 export interface SignInChoices {
   lang: Lang;
   action: string;
@@ -51,12 +55,14 @@ export interface SignInChoices {
   fromField?: boolean;
   /** The brand's name in the line about emails; none: OpenPolsia (pages put through brandText) */
   brand?: string;
+  /** How the page opened it (WAY_FIELD); "": the field, for the script to fill */
+  way?: string;
 }
 
 export function signInChoices(v: SignInChoices): string {
   const s = stringsOf(v.lang).signIn;
   const e = escapeHtml;
-  const hidden = `<input type="hidden" name="next" value="${e(v.next)}">${v.chooseAccount ? `<input type="hidden" name="switch" value="1">` : ""}${AGREED_FIELD}`;
+  const hidden = `<input type="hidden" name="next" value="${e(v.next)}">${v.way !== undefined ? `<input type="hidden" name="${WAY_FIELD}" value="${e(v.way)}">` : ""}${v.chooseAccount ? `<input type="hidden" name="switch" value="1">` : ""}${AGREED_FIELD}`;
   const button = (via: "google" | "microsoft", mark: string, label: string) => `<div class="idp"><button type="submit" class="${via}" name="via" value="${via}" formnovalidate>${mark}<span>${e(label)}</span></button></div>`;
   const ms = button("microsoft", MICROSOFT_LOGO, s.microsoft);
   return `<form method="post" action="${e(v.action)}" class="choices">${hidden}<button type="submit" name="via" value="email" class="enter" tabindex="-1" aria-hidden="true"></button>

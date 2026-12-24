@@ -17,8 +17,17 @@
 // - When Better Auth creates the user (Google sign-in, auth.ts), the cookie
 //   goes into signup_source (migrations/0046_signup_source.sql). Users from
 //   before have no row.
+// - The way in (entry, migration 0199): each sign-in's button (sign-in.ts
+//   entryOf) writes one short word into the cookie (w), the one exception
+//   to "later views never change it": the last one before the account was
+//   made is its way in (home-field-link, nav-signin, door-smb, invite ...).
+//   It travels with the cookie (an app's browser, an emailed link's server
+//   copy) and lands in signup_source.entry. An emailed link opened in a
+//   browser without the cookie: "email-link-other-browser", a row with only
+//   that (recordEntry; counted as no source, TRACKED_SQL).
 // - The admin reads it per day and source (signupSources): /admin/metrics,
-//   GET /admin/api/signup-sources and the daily report.
+//   GET /admin/api/signup-sources and the daily report; the ways in over 7
+//   days (entryCounts) there and in GET /admin/api/waitlist.
 import { notEvalUser } from "./evals";
 import { isOpenPolsiaHost } from "./hosts";
 
@@ -45,9 +54,22 @@ export interface FirstTouch {
   ch?: string;
   /** first seen, ISO */
   t?: string;
+  /** the way in of the last sign-in asked for here (ENTRY) */
+  w?: string;
 }
 
-const LIMITS: Record<keyof FirstTouch, number> = { r: 100, q: 100, p: 200, h: 100, us: 100, um: 100, uc: 100, rf: 60, c: 80, ch: 100, t: 30 };
+/** A way in: a word, or a word and a name (ai-consent:claude) */
+export const ENTRY = /^[a-z][a-z0-9-]{0,40}(?::[a-z0-9.-]{1,40})?$/;
+/** A name in a way in (an AI app's), lowercase, or "" */
+export const entryName = (v: string | null | undefined): string =>
+  String(v ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9.]+/g, "-")
+    .replace(/^[-.]+|[-.]+$/g, "")
+    .slice(0, 40)
+    .replace(/[-.]+$/, "");
+
+const LIMITS: Record<keyof FirstTouch, number> = { r: 100, q: 100, p: 200, h: 100, us: 100, um: 100, uc: 100, rf: 60, c: 80, ch: 100, t: 30, w: 82 };
 
 /** One line of plain text, cut to `max`; "" when there is nothing. */
 function clean(v: unknown, max: number): string {
@@ -68,6 +90,7 @@ function sanitize(o: unknown): FirstTouch {
     let v = clean((o as Record<string, unknown>)[k], LIMITS[k]);
     if (HOST_KEYS.has(k)) v = HOST.test(v.toLowerCase()) ? v.toLowerCase() : "";
     if (k === "p") v = v.split(/[?#]/)[0];
+    if (k === "w" && !ENTRY.test(v)) v = "";
     if (v) out[k] = v;
   }
   return out;
@@ -256,6 +279,34 @@ export function withOAuthTouch(request: Request, url: URL, res: Response, client
   return out;
 }
 
+/** A sign-in's button (sign-in.ts): its way in into the cookie on `res`,
+ *  the rest of the cookie as it was (none yet: this request as the first
+ *  visit). A way that isn't one: `res` as it is. */
+export function withEntry(request: Request, url: URL, res: Response, entry: string): Response {
+  if (!ENTRY.test(entry)) return res;
+  const had = readFirstTouch(request.headers.get("cookie"));
+  const out = new Response(res.body, res);
+  out.headers.append("Set-Cookie", setCookie({ ...(had ?? firstTouchOf(request, url)), w: entry }, url));
+  return out;
+}
+
+/** A new account's way in when its cookie had none (an emailed link opened
+ *  in another browser): kept only where there is none, a row with only it
+ *  if there was no row. Never throws. */
+export async function recordEntry(db: D1Database, userId: string, entry: string): Promise<void> {
+  if (!userId || !ENTRY.test(entry)) return;
+  await db
+    .batch([
+      db.prepare(`INSERT OR IGNORE INTO signup_source (user_id, created_at) VALUES (?, ?)`).bind(userId, new Date().toISOString()),
+      db.prepare(`UPDATE signup_source SET entry = ? WHERE user_id = ? AND entry IS NULL`).bind(entry, userId)
+    ])
+    .catch((e) => console.error("signup entry not stored", String(e).slice(0, 200)));
+}
+
+/** A row that knows where they came from (s: the table's alias): not one
+ *  with only a way in (recordEntry) */
+export const TRACKED_SQL = (s: string) => `COALESCE(${s}.first_seen_at, ${s}.referrer_host, ${s}.landing_path, ${s}.utm_source, ${s}.mcp_client) IS NOT NULL`;
+
 /** At user creation (auth.ts): the cookie into signup_source. Never throws:
  *  a sign-up must not fail for this. Nothing stored without the cookie. */
 export async function recordSignupSource(db: D1Database, userId: string, cookieHeader: string | null | undefined): Promise<void> {
@@ -272,6 +323,8 @@ export async function recordSignupSource(db: D1Database, userId: string, cookieH
     // (apart: without migration 0138 the row above is still stored)
     // (only with the row it added: one that was there keeps its own)
     if (t.rf && Number(added.meta?.changes ?? 0) > 0) await db.prepare(`UPDATE signup_source SET ref = ? WHERE user_id = ? AND ref IS NULL`).bind(t.rf, userId).run().catch(() => null);
+    // (the same: without migration 0199 the row above is still stored)
+    if (t.w && Number(added.meta?.changes ?? 0) > 0) await db.prepare(`UPDATE signup_source SET entry = ? WHERE user_id = ? AND entry IS NULL`).bind(t.w, userId).run().catch(() => null);
   } catch (e) {
     console.error("recordSignupSource failed", String(e).slice(0, 200));
   }
@@ -327,6 +380,8 @@ export interface SignupSourceReport {
   polsiaRelated: number;
   /** sign-ups with no row (from before tracking) */
   unknown: number;
+  /** per way in over the whole window, most first (entryCounts); null: unreadable */
+  byEntry: EntryCount[] | null;
 }
 
 /** Customers' sign-ups (no eval users) of the last `days` days by source. */
@@ -334,7 +389,7 @@ export async function signupSources(db: D1Database, days = 30, now = Date.now())
   const since = new Date(now - days * 86400_000).toISOString();
   const { results } = await db
     .prepare(
-      `SELECT substr(u.createdAt, 1, 10) day, s.user_id IS NOT NULL tracked, s.referrer_host, s.search_term, s.landing_path,
+      `SELECT substr(u.createdAt, 1, 10) day, ${TRACKED_SQL("s")} tracked, s.referrer_host, s.search_term, s.landing_path,
               s.utm_source, s.utm_medium, s.utm_campaign, s.mcp_client
          FROM "user" u LEFT JOIN signup_source s ON s.user_id = u.id
         WHERE u.createdAt >= ? AND ${notEvalUser("u.id")}`
@@ -358,8 +413,40 @@ export async function signupSources(db: D1Database, days = 30, now = Date.now())
       .sort((a, b) => b.day.localeCompare(a.day) || b.signups - a.signups || a.source.localeCompare(b.source)),
     bySource: [...bySource].map(([source, signups]) => ({ source, signups })).sort((a, b) => b.signups - a.signups || a.source.localeCompare(b.source)),
     polsiaRelated: bySource.get("polsia-related") ?? 0,
-    unknown: bySource.get("unknown") ?? 0
+    unknown: bySource.get("unknown") ?? 0,
+    byEntry: await entryCounts(db, days, now)
   };
+}
+
+// ---------- Ways in (entry) ----------
+
+/** NULL: an account from before migration 0199, or made without the cookie */
+export const NO_ENTRY = "unknown";
+export interface EntryCount {
+  entry: string;
+  signups: number;
+}
+/** New accounts (no eval users, not leaveOut: lowercase addresses) of the
+ *  last `days` days per way in, most first. null: unreadable (no migration
+ *  0199 yet) */
+export async function entryCounts(db: D1Database, days = 7, now = Date.now(), leaveOut: string[] = []): Promise<EntryCount[] | null> {
+  const notUs = leaveOut.length ? `AND LOWER(u.email) NOT IN (${leaveOut.map(() => "?").join(", ")})` : "";
+  const r = await db
+    .prepare(
+      `SELECT COALESCE(s.entry, '${NO_ENTRY}') AS entry, COUNT(*) AS signups
+         FROM "user" u LEFT JOIN signup_source s ON s.user_id = u.id
+        WHERE u.createdAt >= ? AND ${notEvalUser("u.id")} ${notUs}
+        GROUP BY 1 ORDER BY signups DESC, entry`
+    )
+    .bind(new Date(now - days * 86400_000).toISOString(), ...leaveOut)
+    .all<EntryCount>()
+    .catch(() => null);
+  return r ? (r.results ?? []).map((x) => ({ entry: String(x.entry), signups: Number(x.signups) })) : null;
+}
+
+/** One account's way in, or null (none, or unreadable) */
+export async function entryOfUser(db: D1Database, userId: string): Promise<string | null> {
+  return (await db.prepare(`SELECT entry FROM signup_source WHERE user_id = ?`).bind(userId).first<{ entry: string | null }>().catch(() => null))?.entry ?? null;
 }
 
 // ---------- Campaigns and ?ref= links (/admin/metrics) ----------

@@ -99,6 +99,7 @@ ${row("Sign-ups", String(d1.signups), String(d7.signups))}
 ${wafEmailHTML(retention)}
 ${funnelEmailHTML(funnel)}
 ${sources && sources.total ? `<p style="color:#111"><strong>Sign-ups by source, 7 days:</strong> ${sources.bySource.map((x) => `${escapeHtml(x.source)} ${x.signups}`).join(", ")}.</p>` : ""}
+${sources?.byEntry?.length ? `<p style="color:#111"><strong>Sign-ups by way in, 7 days:</strong> ${sources.byEntry.map((x) => `${escapeHtml(x.entry)} ${x.signups}`).join(", ")}.</p>` : ""}
 <p style="color:#111"><strong>Monthly top-ups now:</strong> ${monthly ? `${monthly.n} (${usd(monthly.usd)} a month), ${monthly.failed} payment failed.` : "could not be read."}</p>
 ${ideasLeft ? `<p style="color:#b00020"><strong>Mail to ideas@:</strong> ${ideasLeft} more yesterday, over the ${FORWARDS_PER_DAY} a day that are forwarded: not read by anyone.</p>` : ""}
 ${mail ? `<p style="color:${mailFull ? "#b00020" : "#111"}"><strong>Email domains at Resend:</strong> ${mail.used} of ${mail.limit} in use (${mail.atResend} of companies, ${mail.verified} verified; openpolsia.com, openpolsia.app, firmkit.cc and firmkit.cloud included).${mailFull ? " Close to the plan's domain limit: upgrade Resend or add the domains add-on, then raise RESEND_DOMAIN_LIMIT." : ""}</p>` : ""}
