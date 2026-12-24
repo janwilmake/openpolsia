@@ -122,7 +122,9 @@ const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "a
 // is copied over the path (copyToTrash, keepTrashCopy in files.ts), 1 KB
 // 397: with env.FILES.uploadUrl and confirm (23 Dec 2026): app-files.ts's two
 // methods and their documentation in its header; measured
-const MAX_DOOR_KB = 397;
+// 400: the D1 read-only switch (24 Dec 2026, db-read-only.ts): regionEnv puts
+// it in every entry point's env.DB, also an app object's, 3 KB
+const MAX_DOOR_KB = 400;
 
 const options = {
   bundle: true,

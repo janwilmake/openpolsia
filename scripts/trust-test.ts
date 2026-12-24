@@ -20,6 +20,7 @@ import { SECURITY_CONTACTS, SECURITY_TXT_EXPIRES } from "../src/platform/pages/g
 import { REGISTRANT_CONFIRM_PATH } from "../src/capabilities/domains/registrant-email";
 import { sha256Hex } from "../src/platform/encode";
 import { forgetStatus } from "../src/platform/status";
+import { regionEnv } from "../src/platform/region-files";
 import { INCIDENTS } from "../src/platform/incidents";
 import { dashboardHTML } from "../src/platform/pages/account-pages";
 
@@ -251,6 +252,31 @@ await test("/status: a failing check is shown as Down, with 503 (also the JSON)"
     assert.equal((await json.json<any>()).ok, false);
   } finally {
     dbDown = false;
+    forgetStatus();
+  }
+});
+
+await test("/status while the platform's D1 is read-only (DB_READ_ONLY = \"1\", regionEnv): up, 200, \"readOnly\": true and the message; off: no readOnly; signing in says why it can't", async () => {
+  forgetStatus();
+  try {
+    const ro = regionEnv({ ...env, DB_READ_ONLY: "1" });
+    const json = await worker.fetch(new Request("https://openpolsia.com/status.json"), ro, ctx);
+    assert.equal(json.status, 200);
+    const j = await json.json<any>();
+    assert.equal(j.ok, true);
+    assert.equal(j.readOnly, true);
+    const html = await (await worker.fetch(new Request("https://firmkit.ai/status"), ro, ctx)).text();
+    assert.ok(html.includes("The platform is being moved to the EU for a few minutes: try again shortly."), html.slice(0, 200));
+    forgetStatus();
+    assert.equal((await (await call("https://openpolsia.com/status.json")).json<any>()).readOnly, undefined);
+    // Signing in (email, Google, Microsoft): a 503 with the message (entry.ts), not "too many" or the provider's error
+    for (const via of ["email", "google", "microsoft"]) {
+      const req = new Request("https://openpolsia.com/sign-in", { method: "POST", body: `via=${via}&email=ann%40example.com`, headers: { "content-type": "application/x-www-form-urlencoded", accept: "text/html", origin: "https://openpolsia.com", "sec-fetch-site": "same-origin", "cf-connecting-ip": "203.0.113.9" } });
+      const r = await worker.fetch(req, ro, ctx);
+      assert.equal(r.status, 503, via);
+      assert.match(await r.text(), /The platform is being moved to the EU for a few minutes: try again shortly\./, via);
+    }
+  } finally {
     forgetStatus();
   }
 });

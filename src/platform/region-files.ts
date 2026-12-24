@@ -6,7 +6,8 @@
 // belongs to. So everything after it (ScopedFiles, doc-files, the crons, the
 // moves) uses env.FILES as before and lands in the right bucket.
 // check:company-region fails on an entry point without regionEnv and on any
-// other use of FILES_EU.
+// other use of FILES_EU. regionEnv also puts the D1 read-only switch in
+// env.DB while DB_READ_ONLY is on (db-read-only.ts).
 //
 // Keys: "<companyId>/..." (files.ts: files/, apps/<app>/<env>/, trash/) and
 // "mcp-staging/<companyId>/<uuid>" (an MCP file upload, until it is saved)
@@ -18,6 +19,7 @@
 // over every company uses filesEverywhere.
 
 import { COMPANY_REGIONS, companyRegion, type CompanyRegion, type RegionEnv } from "./company-region";
+import { isReadOnlyDb, readOnlyDb, readOnlyOn } from "./db-read-only";
 
 export interface RegionFilesEnv extends RegionEnv {
   FILES?: R2Bucket;
@@ -90,15 +92,22 @@ export class RegionFiles {
 const wrapped = new WeakMap<object, object>();
 
 /** The env with env.FILES routed by region (the same env for the same env).
- *  Without FILES_EU (tests, a Worker without the binding) it is the env as
- *  it is: wrangler.json binds it in every environment
- *  (check:company-region). */
+ *  Without FILES_EU (tests, a Worker without the binding) FILES is as it
+ *  is: wrangler.json binds it in every environment (check:company-region).
+ *  With DB_READ_ONLY = "1" also env.DB refuses every write (db-read-only.ts:
+ *  the platform's D1 being copied); the router reads D1 through the env as
+ *  it came, reads only. */
 export function regionEnv<E extends object>(env: E): E {
-  const e = env as unknown as RegionFilesEnv;
-  if (!e || !e.FILES || !e.FILES_EU || isRegionFiles(e.FILES)) return env;
+  const e = env as unknown as RegionFilesEnv & { DB_READ_ONLY?: string };
+  if (!e) return env;
+  const files = !!e.FILES && !!e.FILES_EU && !isRegionFiles(e.FILES);
+  const db = !!e.DB && readOnlyOn(e) && !isReadOnlyDb(e.DB);
+  if (!files && !db) return env;
   let w = wrapped.get(env);
   if (!w) {
-    w = { ...env, FILES: new RegionFiles(e as RegionFilesEnv & { FILES: R2Bucket; FILES_EU: R2Bucket }) as unknown as R2Bucket };
+    w = { ...env };
+    if (files) (w as RegionFilesEnv).FILES = new RegionFiles(e as RegionFilesEnv & { FILES: R2Bucket; FILES_EU: R2Bucket }) as unknown as R2Bucket;
+    if (db) (w as RegionFilesEnv).DB = readOnlyDb(e.DB);
     wrapped.set(env, w);
   }
   return w as E;

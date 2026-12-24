@@ -61,6 +61,7 @@
 // stops sending (the same page).
 import { EMAIL_LINK_MINUTES, EMAIL_LINK_TOKEN, authBaseURL, emailLinkAddress, emailLinkAuth, googleSignInRedirect, microsoftOn, microsoftSignInRedirect, providerWords, signInPageAuth, signsInWithGoogle, type Auth } from "./auth";
 import { DAILY_CAPS, capDay, reserveDailyLimit } from "./caps";
+import { D1ReadOnlyError, isReadOnlyDb } from "./db-read-only";
 import { alertOwner } from "./owner-alert";
 import { sha256Hex } from "./encode";
 import { isReviewAddress, reviewLogin, reviewPage, reviewSignIn } from "./review-login";
@@ -216,6 +217,9 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
 
   // --- Its buttons ---
   let via = String(form?.get("via") || "");
+  // The platform's D1 read-only for a few minutes (db-read-only.ts): no
+  // sign-in can be saved, so the 503 that says why (entry.ts), not "too many"
+  if (isReadOnlyDb(env.DB) && ["google", "microsoft", "email"].includes(via)) throw new D1ReadOnlyError();
   // An email address typed in the home page's website field (pages/join.ts),
   // going on with it: this page with Other open and the address in it, in an
   // answer to a POST (never in a web address). In an app's browser, where

@@ -9,6 +9,7 @@ import { appEdge } from "./capabilities/hosting/app-edge";
 import { hostLookup } from "./capabilities/hosting/host-near";
 import { late } from "./late";
 import { dbTroubleResponse, isDbTrouble } from "./platform/db-retry";
+import { D1_READ_ONLY_MESSAGE, isReadOnlyError } from "./platform/db-read-only";
 import { firstHere } from "./platform/fresh-server";
 import { isSitesApex, onPlatformDomain, onSitesDomain, onTrialSitesDomain } from "./platform/hosts";
 import { asksThis, withRelease } from "./platform/release-check";
@@ -114,7 +115,8 @@ export default {
     } catch (e) {
       if (!isDbTrouble(e)) throw e;
       console.error("database trouble: answered 503", new URL(request.url).pathname.replace(/^(\/mcp\/[^/]*\/).*/, "$1…").slice(0, 100), String(e).slice(0, 200));
-      return dbTroubleResponse(request);
+      // DB_READ_ONLY (db-read-only.ts): a write refused while D1 is copied
+      return isReadOnlyError(e) ? dbTroubleResponse(request, D1_READ_ONLY_MESSAGE, D1_READ_ONLY_MESSAGE) : dbTroubleResponse(request);
     }
   },
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {

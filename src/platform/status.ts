@@ -7,10 +7,13 @@
 // - file storage (R2): a HEAD of a key that doesn't exist (one class B
 //   read), when the FILES binding is there.
 // There is no KV binding. /status.json gives the same as JSON for monitors;
-// both answer 503 while a check fails.
+// both answer 503 while a check fails. While the platform's D1 is read-only
+// (DB_READ_ONLY, db-read-only.ts) both say so ("readOnly": true), with 200:
+// scripts/d1-move-eu.sh checks it before it copies anything.
 import { INCIDENTS, type Incident } from "./incidents";
 import { brandText, type Brand } from "./brand";
 import { escapeHtml, type Env } from "./types";
+import { D1_READ_ONLY_MESSAGE, isReadOnlyDb } from "./db-read-only";
 
 export const STATUS_PATH = "/status";
 export const STATUS_JSON_PATH = "/status.json";
@@ -27,6 +30,8 @@ export interface StatusResult {
   checkedAt: string;
   checks: StatusCheck[];
   incidents: Incident[];
+  /** The platform's D1 refuses writes for a few minutes (db-read-only.ts) */
+  readOnly?: true;
 }
 
 let last: { at: number; result: StatusResult } | null = null;
@@ -58,7 +63,7 @@ export async function statusChecks(env: Pick<Env, "DB" | "FILES">, now = Date.no
     await timed("Database", () => env.DB.prepare("SELECT 1 AS ok").first()),
     ...(env.FILES ? [await timed("File storage", () => env.FILES!.head("status/probe"))] : [])
   ];
-  const result: StatusResult = { ok: checks.every((c) => c.ok), checkedAt: new Date(now).toISOString(), checks, incidents: INCIDENTS };
+  const result: StatusResult = { ok: checks.every((c) => c.ok), checkedAt: new Date(now).toISOString(), checks, incidents: INCIDENTS, ...(isReadOnlyDb(env.DB) ? { readOnly: true as const } : {}) };
   last = { at: now, result };
   return result;
 }
@@ -125,6 +130,7 @@ export function statusPageHTML(r: StatusResult, brand: Brand): string {
     </div>
     <h2>${r.ok ? "All systems up" : "Something is down"}</h2>
     <p class="when">Checked ${escapeHtml(r.checkedAt.slice(0, 16).replace("T", " "))} UTC, at most once a minute. <a href="/status.json">JSON</a></p>
+    ${r.readOnly ? `<p>${escapeHtml(D1_READ_ONLY_MESSAGE)} Sites and apps stay up; signing in and saving changes wait.</p>` : ""}
     <table>${rows}</table>
     <h3>Incidents</h3>
     ${incidents}
