@@ -187,6 +187,8 @@ export const SURFACE: readonly Listed[] = [
     args: { app: APP, env: "Live (production) or preview" }
   },
   { name: "useAppAsFounder", title: "Use an App as the Founder", intro: "", ...one("callApp") },
+  // (/mcp/latest only: unreleased.ts; there useAppAsFounder isn't listed, a call to it still answers)
+  { name: "useApp", title: "Use an App", intro: "", ...one("useApp") },
   {
     name: "promoteApp",
     title: "Put an App Live",

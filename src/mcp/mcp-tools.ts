@@ -197,6 +197,13 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   // Method and path only (never the body or the query); a read: no note
   callApp: (a) =>
     !a.method || a.method === "GET" ? null : `sent ${q(`${String(a.method)} ${String(a.path).split("?")[0]}`, 80)} to ${q(a.app)} (${short(a.env || "production", 12)}) as you`,
+  // Where it went from the answer (never the query or the body); another
+  // company's app every time (it may cost credit), an own app's writes
+  useApp: (_a, out) => {
+    const to = out?.to;
+    if (!to || typeof out?.request !== "string" || (to.own && /^GET /.test(out.request))) return null;
+    return to.own ? `sent ${q(out.request, 80)} to ${q(to.app)} (${short(to.env, 12)}) as you` : `called ${q(out.request, 80)} in the app ${q(to.app)} (${short(to.env, 12)}) of the company ${q(to.company)}`;
+  },
   importAppData: (a, out) =>
     a.from === "durable-object" || a.from === "d1"
       ? doImportNote(a, out)

@@ -127,7 +127,8 @@ import { recordFailure } from "../../platform/metrics";
 import { createCard, wrapUntrusted, type CardActions } from "../../platform/cards";
 import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomains, appMailRows, appMayHaveOwnSender, senderRow } from "../email/mail";
 import { BLOCKED_DAYS, BLOCKED_KIND, MAX_BLOCK_RULES, blockedKind } from "./app-traffic";
-import { FROM_HEADER, PAY_HEADER, signFrom } from "./app-open-gate";
+import { CALLER_TOKEN_HEADER, PAY_HEADER } from "./app-open-gate";
+import { signCaller } from "./app-open-token";
 import { DailyCounter, addDailyAmount, capDay, freeKey, reserveDailyLimit } from "../../platform/caps";
 import { alertOwner } from "../../platform/owner-alert";
 import { WINDOW_MS, WritePace } from "../../platform/write-pace";
@@ -274,6 +275,7 @@ import {
   type ReportAnswer,
   type HostSpec,
   recordStamp,
+  sameSecret,
   APP_OBJECT_LIMITS,
   MAIN_CLASS,
   MAIN_OBJECT,
@@ -287,7 +289,7 @@ import { APP_REGION_SQL, RegionPush, type NearRecord, type NearUnchanged } from 
 import { CRON_RUNNER, cronRunnerName, cronDuration, type CronJob, type CronReport } from "./app-cron-runner";
 import { APP_MOVE_COPY_SQL, APP_MOVE_IN_SQL, APP_MOVE_OUT_SQL, MOVE_IN_WAITS_SQL, MoveIn, MoveOut, type MovePort } from "./app-move";
 import { activeOwnDomains, appAddress, ownDomainHosts, ownZones, platformAppUrl, type OwnDomains, type OwnZones } from "./app-address";
-import { validAppName } from "./company-host";
+import { resolveCompanyHost, validAppName } from "./company-host";
 import { late } from "../../late";
 import type { RepoCtx } from "../git/repos";
 import type { SourceAnswer } from "./app-provenance";
@@ -666,11 +668,12 @@ export function outboundBlockReason(raw: string): string | null {
 
 /** The paths of a brand site an app may read (platformRead "site"), and
  *  nothing else there: App Provenance's pages and statements (/provenance,
- *  provenance-page.ts), the operator's keys (app-provenance.ts KEYS_PATH)
- *  and the live status (status.ts STATUS_JSON_PATH). Least privilege: the
+ *  provenance-page.ts), the operator's keys (app-provenance.ts KEYS_PATH),
+ *  the caller token's keys (app-open-token.ts JWKS_PATH) and the live
+ *  status (status.ts STATUS_JSON_PATH). Least privilege: the
  *  dashboard, API, /mcp, OAuth, sign-in and the rest stay refused
  *  (app-gateway-test checks the names against those constants). */
-export const SITE_READ_PATHS = { prefix: "/provenance/", exact: ["/provenance", "/.well-known/provenance-keys.json", "/status.json"] };
+export const SITE_READ_PATHS = { prefix: "/provenance/", exact: ["/provenance", "/.well-known/provenance-keys.json", "/.well-known/jwks.json", "/status.json"] };
 
 /** An app's read of the platform's own addresses (AppGateway), or null:
  *  GET or HEAD, https on the default port, no user name or password, to
@@ -1039,13 +1042,18 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
         // Open Access (app-open-gate.ts): only when the app's code asks on
         // this request for this very host (Firmkit-Pay: <host>; a redirect
         // elsewhere carries none) does a live app say which company's app
-        // calls, signed for this host only (the called app never sees it),
-        // so that company's free calls and agents' top-ups apply
+        // calls: a caller token (app-open-token.ts) for this host, method
+        // and path, a minute, once, so that company's free calls and
+        // agents' top-ups apply. An app's own token never goes on
         const pay = (inner.headers.get(PAY_HEADER) || "").trim().toLowerCase().replace(/\.$/, "") === host.toLowerCase().replace(/\.$/, "") && read !== "site";
         inner.headers.delete(PAY_HEADER);
-        inner.headers.delete(FROM_HEADER);
-        if (pay && props.env === "production" && props.companyId && props.app && this.env.BETTER_AUTH_SECRET)
-          inner.headers.set(FROM_HEADER, await signFrom(this.env.BETTER_AUTH_SECRET, { companyId: props.companyId, app: String(props.app), env: "production" }, host));
+        inner.headers.delete(CALLER_TOKEN_HEADER);
+        if (pay && props.env === "production" && props.companyId && props.app) {
+          const u = new URL(inner.url);
+          const to = await resolveCompanyHost(new Request(u.origin + "/"), this.env, u.hostname).catch(() => null);
+          const token = to && !(to instanceof Response) ? await signCaller(this.env, { caller: { companyId: props.companyId, app: String(props.app) }, target: { companyId: to.companyId, app: to.app }, host: u.hostname, method: inner.method, path: u.pathname }) : null;
+          if (token) inner.headers.set(CALLER_TOKEN_HEADER, token);
+        }
         // A read (platformRead) signed out, as anyone on the internet asks:
         // no session reaches the site or another app; on the site no token
         // either. (Authorization
@@ -1876,7 +1884,7 @@ async function hashFiles(files: { path: string; content: string }[]): Promise<st
 }
 
 /** The first bytes of a response body as text (stops reading after max). */
-async function readPrefix(res: Response, max: number): Promise<{ text: string; truncated: boolean }> {
+export async function readPrefix(res: Response, max: number): Promise<{ text: string; truncated: boolean }> {
   if (!res.body) return { text: "", truncated: false };
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -9982,6 +9990,13 @@ export class CompanyApps {
     }
   }
 
+  /** The worker's own handler in-process, from the company's object
+   *  (useApp, app-call.ts: another company's app is served as a visitor's
+   *  request is, never sent out) */
+  inProcess(): ((request: Request) => Promise<Response>) | undefined {
+    return selfFetch(this.o.env, this.o.state as unknown as ExecutionContext);
+  }
+
   /** callApp (app-call.ts): one request to an app environment as a signed-in
    *  person, the agent's proof in AGENT_HEADER (app-auth.ts): its key is this
    *  company's, app's and environment's AUTH_SECRET, so it works nowhere
@@ -9989,7 +10004,7 @@ export class CompanyApps {
    *  and its allowed(). The answer's text as it is (masked, capped): the
    *  caller wraps it as untrusted. */
   async callAs(
-    input: { name: string; env: AppEnv; method: string; path: string; body?: string; contentType?: string },
+    input: { name: string; env: AppEnv; method: string; path: string; body?: string; contentType?: string; token?: string },
     who: { email: string; name: string | null },
     slug: string
   ): Promise<Record<string, unknown>> {
@@ -9997,9 +10012,11 @@ export class CompanyApps {
     const env: AppEnv = input.env === "preview" ? "preview" : "production";
     const a = this.app(input.name);
     if (!a) return { error: noApp(input.name) };
+    // A preview's secret address (useApp): its token, as a visitor's is checked
+    if (input.token !== undefined && (env !== "preview" || !sameSecret(input.token, a.preview_token))) return { error: noApp(input.name) };
     if (a.disabled_at) return { error: `${a.name} is turned off (setAppEnabled).` };
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
-    if (!v) return { error: env === "production" ? `${a.name} isn't live yet: useAppAsFounder env "preview", or promoteApp first.` : `${a.name} has no preview: deployApp first.` };
+    if (!v) return { error: env === "production" ? `${a.name} isn't live yet: promoteApp first, or call its preview.` : `${a.name} has no preview: deployApp first.` };
     if (!this.authOn(v)) return { error: `${a.name} has no sign-in ("auth": true in its ${this.settingsName(v)}), so it can't know who calls. testApp and testAppWrite reach its preview; queryAppDb reads its data.` };
     const path = String(input.path || "/");
     if (path.length > CALL_APP_LIMITS.pathChars) return { error: `The path is over ${CALL_APP_LIMITS.pathChars} characters: send the data in the body.` };

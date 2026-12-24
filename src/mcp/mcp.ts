@@ -57,6 +57,7 @@ import { autoConnectForUser } from "../platform/claude-org";
 import { bashSummary } from "./tools/bash";
 import { textBooleans } from "./arg-help";
 import { listedTools, resolveCall, shownAnswer } from "./tool-surface";
+import { listedHere } from "./mcp-stable";
 import { mcpToolListWithoutCompany, toolAlias, type McpCallAnswer, type McpCaller, type McpToolDef } from "./mcp-tools";
 import {
   ACCOUNT_TOOL_NAMES,
@@ -379,6 +380,7 @@ const MASKED_ARGS: Record<string, string[]> = {
   stripeRequest: ["body", "idempotencyKey"],
   // What an app gets as the founder (a lead's details, notes)
   callApp: ["body"],
+  useApp: ["body"],
   // A code, and a secret's value (confirm-in-chat.ts)
   confirmAction: ["code", "value"],
   // The panel's one-time code (unipile-app.ts)
@@ -443,6 +445,11 @@ export function argsSummary(args: unknown, tool = ""): string {
   if (bare(tool) === "updatecompany" && args && typeof args === "object" && (args as any).dpa && typeof (args as any).dpa === "object") {
     const d = (args as any).dpa;
     args = { ...(args as object), dpa: { legalName: d.legalName, accept: d.accept } };
+  }
+  // ... and useApp's app (a name and path, or an address)
+  if (bare(tool) === "useapp" && args && typeof args === "object" && typeof (args as any).app === "string" && (args as any).app.includes("?")) {
+    const app: string = (args as any).app;
+    args = { ...(args as object), app: app.slice(0, app.indexOf("?")) + "?…" };
   }
   // A Stripe or app path's query string can hold customer details (search by email)
   if (STRIPE_PATH_TOOLS.some((t) => bare(t) === bare(tool)) && args && typeof args === "object" && typeof (args as any).path === "string") {
@@ -868,7 +875,8 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // An agent trial: its own tool, and only the trial's (mcp-trial.ts)
       const mine = trial ? all.filter((t) => TRIAL_TOOLS.includes(t.name)) : all.filter((t) => !(auto && autoNot(t.name)));
       // The tools an AI sees: some are a few of these behind an action (tool-surface.ts)
-      const tools = [...(trial ? [{ ...CLAIM_TOOL }] : []), ...listedTools(mine, (tool, args, listed) => (!trial || trialArgsProblem(tool, args) === null) && !editions.hides(tool, args) && !editions.hidesListed(listed.name, listed.args))];
+      // (/mcp/latest: without a tool the code replaced, unreleased.ts LATEST_UNLISTED)
+      const tools = [...(trial ? [{ ...CLAIM_TOOL }] : []), ...listedTools(mine, (tool, args, listed) => (!trial || trialArgsProblem(tool, args) === null) && !editions.hides(tool, args) && !editions.hidesListed(listed.name, listed.args)).filter((t) => listedHere(editions.ids, t.name))];
       return done(inBrand({ tools: tools.map(withToolMeta).map((t) => editions.forTool(t)) }), PRIVATE_CACHE);
     }
     case "tools/call": {

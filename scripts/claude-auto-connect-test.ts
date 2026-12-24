@@ -11,6 +11,7 @@
 // the docs, the account's export and deletion; "Only our organisation's AI"
 // (ai-access.ts): on by the owner's passkey with a live trust, what a
 // person's own connection gets then, off by an admin.
+import { UNRELEASED } from "../src/mcp/unreleased";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
@@ -1475,7 +1476,11 @@ await test("review 7: every tool is decided: open to such a connection or closed
   for (const n of [...AUTO_COMPANY_TOOLS, ...AUTO_CLOSED_TOOLS]) assert.ok(company.includes(n), `${n}: no such tool`);
   assert.equal(autoRefusesCall("aToolMadeTomorrow"), true);
   const tok = await token("ada@acme-care.com");
-  for (const n of AUTO_CLOSED_TOOLS) assert.match((await tool(tok, n, {})).text, /Not with this connection/, n);
+  // (a tool only /mcp/latest has, unreleased.ts: refused by the same check; this connection is /mcp's)
+  for (const n of AUTO_CLOSED_TOOLS) {
+    if (UNRELEASED[n]?.whole) assert.equal(autoRefusesCall(n), true, n);
+    else assert.match((await tool(tok, n, {})).text, /Not with this connection/, n);
+  }
 });
 
 // What a connection sees of Acme Care's and Secret Beta's own skills (company-skills.ts)

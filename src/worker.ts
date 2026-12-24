@@ -52,6 +52,7 @@ import { sweepDomains } from "./capabilities/domains/domains";
 import { appUserDomainsDaily, checkAppUserDomains } from "./capabilities/domains/app-user-domains";
 import { resolveCompanyHost } from "./capabilities/hosting/company-host";
 import { handleProvenanceSite } from "./platform/pages/provenance-page";
+import { JWKS_PATH, jwksResponse } from "./capabilities/hosting/app-open-token";
 import { appEdge } from "./capabilities/hosting/app-edge";
 import type { ResolveAppHost } from "./capabilities/hosting/app-auth";
 import { appAuthStartProvider, handleAppAuthCallback, handleAppAuthStart, isAppAuthCallback } from "./capabilities/hosting/app-auth-broker";
@@ -705,6 +706,9 @@ const worker = {
         headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=3600" }
       });
     }
+    // The caller token's public keys (app-open-token.ts), on both brands:
+    // any app checks a Firmkit company's Firmkit-Caller with them
+    if (url.pathname === JWKS_PATH) return request.method === "GET" || request.method === "HEAD" ? jwksResponse(env) : new Response("Not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
     // App Provenance (app-provenance.ts): an app's signed statement
     // /provenance/<host>(.json) and the operator's keys
     // /.well-known/provenance-keys.json, for anyone (pages/provenance-page.ts).

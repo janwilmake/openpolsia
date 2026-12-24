@@ -8,7 +8,7 @@
 // (skillFile), and a view's address and HTML (forTool's _meta, view).
 // Nothing else: with empty lists, /mcp is the code.
 import type { Edition, EditionTool } from "./editions";
-import { UNRELEASED, UNRELEASED_INSTRUCTIONS, UNRELEASED_SKILL_FILES, UNRELEASED_SKILL_TEXTS, UNRELEASED_TEXTS, UNRELEASED_VIEWS, type TextEdit, type Unreleased } from "./unreleased";
+import { LATEST_UNLISTED, UNRELEASED, UNRELEASED_INSTRUCTIONS, UNRELEASED_SKILL_FILES, UNRELEASED_SKILL_TEXTS, UNRELEASED_TEXTS, UNRELEASED_VIEWS, type TextEdit, type Unreleased } from "./unreleased";
 
 /** The texts unreleased.ts puts back (another only in a check) */
 export interface UnreleasedTexts {
@@ -132,3 +132,8 @@ export const STABLE_HIDDEN_TOOLS: readonly string[] = STABLE_EDITION.hiddenTools
 export const stableHides = (tool: string, args: Record<string, unknown> = {}): boolean => STABLE_EDITION.hides(tool, args);
 export const stableRefusal = (origin: string, tool: string, args: Record<string, unknown> = {}): string => STABLE_EDITION.refusal(origin, tool, args);
 export const forStable = <T extends EditionTool>(tool: T): T => STABLE_EDITION.forTool!(tool);
+
+/** Is this listed tool in this connection's tools/list? Not at /mcp/latest
+ *  when the code replaced it (unreleased.ts LATEST_UNLISTED); a call to it
+ *  still answers. ids: the connection's editions */
+export const listedHere = (ids: readonly string[], name: string): boolean => ids.includes("stable") || !Object.hasOwn(LATEST_UNLISTED, name);

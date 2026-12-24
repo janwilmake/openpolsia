@@ -3,7 +3,7 @@
 // when paid, by the platform before the app runs. One object call a call:
 //
 //   key (Authorization: Bearer fk_..., or the key cookie)  ─ its identity's AppOpen
-//   another app here (AppGateway's signed FROM_HEADER)     ─ that company's AppOpen
+//   a Firmkit company (its caller token, app-open-token.ts) ─ that company's AppOpen
 //   nothing                                                ─ one of 16 IP counters
 //
 // The objects are named like an app's own (hostName: company:app:env:
@@ -14,13 +14,14 @@
 // stripped. What isn't on the hot path (the 402's currency, an agent's
 // top-up, the pages under /.firmkit/) is in the second part (hooks).
 import type { Env } from "../../platform/types";
-import { b64url, fromB64url, sha256Hex, timingSafeEqual } from "../../platform/encode";
+import { b64url, sha256Hex } from "../../platform/encode";
 import { inRegion } from "../../platform/company-region";
 import { hostName, type AppTarget, type HostRef, type RecordVersion } from "./app-serve";
 import { visitorNet } from "./static-signups";
 import { CALLER_HEADER } from "./runtime-api";
 import type { PriceSource, Statement } from "./app-open-object";
 import { maxPriceOf, type CallerKind, type OpenConfig, type OpenKind } from "./app-open-config";
+import { CALLER_TOKEN_HEADER, readCaller } from "./app-open-token";
 
 declare module "../../platform/types" {
   interface Env {
@@ -35,21 +36,23 @@ export const OPEN_CLASS = "__open";
 export const OPEN_IP_SHARDS = 16;
 /** To the app: who calls (runtime-api.ts) */
 export { CALLER_HEADER };
-/** From AppGateway: the calling app's company, signed (signFrom); removed
- *  from what the called app sees */
-export const FROM_HEADER = "x-openpolsia-from";
-/** What an app's own fetch sets to send its company's proof with that
- *  request (to pay as its company: its free calls, its agents' top-ups):
- *  the host it calls, so a redirect to another host gets no proof; never
- *  sent on, and without it no proof goes */
+/** A Firmkit company's caller token (app-open-token.ts): checked here, and
+ *  the app gets it only once it was counted (taken once) */
+export { CALLER_TOKEN_HEADER };
+/** What an app's own fetch sets to send its company's caller token with
+ *  that request (to pay as its company: its free calls, its agents'
+ *  top-ups): the host it calls, so a redirect to another host gets none;
+ *  never sent on, and without it no token goes */
 export const PAY_HEADER = "firmkit-pay";
+/** useApp's request (app-call.ts): only an app with "open" answers it, and
+ *  only with a caller token that checks (the edge refuses it otherwise);
+ *  x-openpolsia-*: the app never sees it */
+export const OPEN_ONLY_HEADER = "x-openpolsia-open-only";
 /** A browser's key (set by the key and buy pages) */
 export const KEY_COOKIE = "__Host-fk_key";
 /** fk_<object name>.<secret>: the name (opaque, o_...) names the object,
  *  the object holds the key's SHA-256 */
 export const KEY_RE = /^fk_(o_[A-Za-z0-9_-]{24})\.([A-Za-z0-9_-]{43})$/;
-/** How long AppGateway's proof is good for */
-export const FROM_MS = 60_000;
 
 /** Where an app environment's Open Access objects are. inc: the app's
  *  incarnation (its creation time): an app made again under the same name
@@ -62,6 +65,7 @@ export type TakeAnswer =
   | { ok: true; how: "free"; left: number; id: string; kind: CallerKind; balance: number; made?: true }
   | { ok: true; how: "paid"; charged: number; call: number; id: string; kind: CallerKind; balance: number }
   | { ok: false; why: "key" }
+  | { ok: false; why: "used" }
   | { ok: false; why: "pay"; id: string; kind: CallerKind; balance: number; made?: true };
 
 /** What the visit point says of the call (app-visits.ts) */
@@ -83,7 +87,7 @@ export interface OpenHooks {
 
 /** An AppOpen's RPC methods the edge and the second part use */
 export interface OpenStub {
-  take(a: { ref: OpenRef; id: string; kind?: CallerKind; keyHash?: string; free: OpenConfig["free"]; price: number; hold?: number; day: string; op?: string; version?: string; hops?: number }): Promise<TakeAnswer>;
+  take(a: { ref: OpenRef; id: string; kind?: CallerKind; keyHash?: string; once?: { jti: string; exp: number }; free: OpenConfig["free"]; price: number; hold?: number; day: string; op?: string; version?: string; hops?: number }): Promise<TakeAnswer>;
   takeIp(a: { hash: string; day: string; free: number }): Promise<{ ok: boolean; left: number }>;
   limit(a: { key: string; day: string; max: number }): Promise<boolean>;
   settle(a: { ref: OpenRef; call: number; cents: number; day: string; source: PriceSource; hops?: number }): Promise<{ balance: number; cents: number }>;
@@ -185,23 +189,13 @@ export function withoutKeyCookie(req: Request): Request {
   return new Request(req, { headers });
 }
 
-/** AppGateway's proof that an app of this company sends the request (to
- *  this host only, for FROM_MS). The called app never sees it. */
-export async function signFrom(secret: string, from: { companyId: string; app: string; env: string }, host: string, now = Date.now()): Promise<string> {
-  const body = b64url(enc.encode(JSON.stringify({ c: from.companyId, a: from.app, e: from.env, h: host.toLowerCase(), exp: now + FROM_MS })));
-  return body + "." + b64url(await openMac(secret, "from", body));
-}
-export async function readFrom(secret: string, value: string | null, host: string, now = Date.now()): Promise<{ companyId: string; app: string; env: string } | null> {
-  if (!secret || !value || value.length > 1024) return null;
-  const [body, sig] = value.split(".");
-  if (!body || !sig || !timingSafeEqual(sig, b64url(await openMac(secret, "from", body)))) return null;
-  try {
-    const d = JSON.parse(new TextDecoder().decode(fromB64url(body)));
-    if (d?.h !== host.toLowerCase() || !(d.exp > now) || typeof d.c !== "string" || typeof d.a !== "string") return null;
-    return { companyId: d.c, app: d.a, env: String(d.e) };
-  } catch {
-    return null;
-  }
+/** The request without a caller token (an app without "open": a token
+ *  never reaches it unused) */
+export function withoutCallerToken(req: Request): Request {
+  if (!req.headers.has(CALLER_TOKEN_HEADER)) return req;
+  const headers = new Headers(req.headers);
+  headers.delete(CALLER_TOKEN_HEADER);
+  return new Request(req, { headers });
 }
 
 // ---------- The call ----------
@@ -225,7 +219,7 @@ const today = (now: number) => new Date(now).toISOString().slice(0, 10);
 
 /** One call to an app with "open": counted (and a paid one's most held)
  *  first, then the app (run), then what it cost settled. `original`: the
- *  visitor's request as it came (FROM_HEADER is read there); `req`: what
+ *  visitor's request as it came (the caller token is read there); `req`: what
  *  the app gets (visitorRequest). A CORS preflight (OPTIONS with Origin
  *  and Access-Control-Request-Method) is answered here, uncounted, without
  *  running the app; any other OPTIONS is a call like the others. */
@@ -249,21 +243,29 @@ export async function openCall(
   const day = today(now);
   const key = keyOf(original);
   if (key === "bad") return json(401, { error: "This isn't a key of this app: fk_ keys come from " + url.origin + "/.firmkit/key." });
-  const from = key ? null : await readFrom(secret, original.headers.get(FROM_HEADER), url.hostname, now);
+  const token = key ? null : original.headers.get(CALLER_TOKEN_HEADER);
+  const from = token ? await readCaller(env, token, { host: url.hostname, method: original.method, path: url.pathname, target }, now) : null;
+  // useApp's call (OPEN_ONLY_HEADER) is a company's, or nothing
+  if (!from && original.headers.has(OPEN_ONLY_HEADER)) return json(401, { error: "The caller's token didn't check out (made for another address, method or path, expired, or not ours)." });
   const hold = maxPriceOf(cfg);
   let answer: TakeAnswer;
   let stub: OpenStub | null = null;
+  let toppedUp = false;
   if (key || from) {
     const id = key ? key.id : await firmkitName(secret, target.companyId, from!.companyId);
     stub = openStub(env, ref, id);
     const op = `${original.method} ${url.pathname}`.slice(0, 200);
-    const ask = async () => stub!.take({ ref, id, ...(key ? { keyHash: await sha256Hex(key.key) } : { kind: "firmkit" as const }), free: cfg.free, price: cfg.price, hold, day, op, version: v.id });
-    answer = await ask();
+    // (a token is taken once: the second ask after a top-up is the same call)
+    const ask = async (once?: { jti: string; exp: number }) => stub!.take({ ref, id, ...(key ? { keyHash: await sha256Hex(key.key) } : { kind: "firmkit" as const, ...(once ? { once } : {}) }), free: cfg.free, price: cfg.price, hold, day, op, version: v.id });
+    answer = await ask(from ? { jti: from.jti, exp: from.exp } : undefined);
     if ("made" in answer && answer.made) await registerOpen(env, ref, id).catch((e) => console.error("open: object not listed", String(e).slice(0, 160)));
     // An agent of a Firmkit company: one top-up from its saved card, when
     // its founder allowed it and it owes nothing, then this call once more
     // (never a loop, never twice a call)
-    if (!answer.ok && answer.why === "pay" && from && answer.balance >= 0 && cfg.price > 0 && hooks && (await hooks.autoPay(env, { target, v, ref, id: answer.id, payer: { companyId: from.companyId, app: from.app } }).catch(() => false))) answer = await ask();
+    if (!answer.ok && answer.why === "pay" && from && answer.balance >= 0 && cfg.price > 0 && hooks && (await hooks.autoPay(env, { target, v, ref, id: answer.id, payer: { companyId: from.companyId, app: from.app } }).catch(() => false))) {
+      toppedUp = true;
+      answer = await ask();
+    }
   } else {
     const ip = original.headers.get("cf-connecting-ip") || "";
     const h = await ipHash(secret, ip, day);
@@ -273,12 +275,20 @@ export async function openCall(
   }
   if (!answer.ok) {
     if (answer.why === "key") return json(401, { error: "This key isn't valid (any more) for this app. Get one at " + url.origin + "/.firmkit/key." });
+    if (answer.why === "used") return json(401, { error: "This caller token was used already: each is good for one call." });
     note({ kind: answer.kind, how: "refused", cents: 0 });
-    return hooks ? hooks.refused(env, { target, v, url, kind: answer.kind, balance: answer.balance }) : json(402, { error: "Payment required" });
+    const refused = hooks ? await hooks.refused(env, { target, v, url, kind: answer.kind, balance: answer.balance }) : json(402, { error: "Payment required" });
+    // The platform's own refusal: a Firmkit-* header, which an app's answer never has
+    refused.headers.set("Firmkit-Free-Left", "0");
+    if (toppedUp) refused.headers.set("Firmkit-Topped-Up", "1");
+    return refused;
   }
-  // What the app gets: the caller, never the key, its object's name or the proof
+  // What the app gets: the caller, never the key or its object's name; a
+  // company's caller token only now that it was counted (taken once)
   const headers = new Headers(withoutKeyCookie(req).headers);
   if (key?.from === "header") headers.delete("authorization");
+  headers.delete(CALLER_TOKEN_HEADER);
+  if (from && token) headers.set(CALLER_TOKEN_HEADER, token);
   headers.set(CALLER_HEADER, JSON.stringify({ id: await callerId(secret, ref, answer.id), kind: answer.kind, paid: answer.how === "paid", balance: answer.balance }));
   const appReq = new Request(req, { headers });
   const paid = answer.how === "paid" && stub ? answer : null;
@@ -318,6 +328,8 @@ export async function openCall(
   for (const k of [...res.headers.keys()]) if (/^firmkit-/i.test(k)) res.headers.delete(k);
   if (answer.how === "free") res.headers.set("Firmkit-Free-Left", String(answer.left));
   else res.headers.set("Firmkit-Balance", String(balance));
+  // An agent's top-up made for this call (its company's card): never silent
+  if (toppedUp) res.headers.set("Firmkit-Topped-Up", "1");
   note({ kind: answer.kind, how: answer.how, cents: charged });
   return res;
 }

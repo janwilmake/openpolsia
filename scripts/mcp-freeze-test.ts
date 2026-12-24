@@ -4,7 +4,8 @@
 // instructions, per client (ChatGPT, Claude, any other) and per founder
 // state, are compared with scripts/fixtures/mcp-frozen.json, byte for byte.
 // Then /mcp/latest: the same as /mcp plus exactly what unreleased.ts lists
-// (its parts, and its texts and views as the code has them).
+// (its parts, and its texts and views as the code has them), less the
+// listed tools the code replaced (LATEST_UNLISTED: a call still answers).
 //
 // When this fails, a change reached /mcp or /claude/mcp. Not meant: put it in
 // unreleased.ts (it is then only on /mcp/latest). Meant (a release): update
@@ -27,9 +28,9 @@ import { mcpInstructions, withCompanyArg } from "../src/mcp/mcp";
 import { editionIds, editionsOf, type EditionTool } from "../src/mcp/editions";
 import { CLAUDE_DIRECTORY_PATH, MCP_LATEST_PATH, MCP_PATH, MCP_PATHS, type McpPath } from "../src/mcp/mcp-paths";
 import { listedTools, resolveCall } from "../src/mcp/tool-surface";
-import { UNRELEASED, UNRELEASED_INSTRUCTIONS, UNRELEASED_SKILL_FILES, UNRELEASED_SKILL_TEXTS, UNRELEASED_TEXTS, UNRELEASED_VIEWS } from "../src/mcp/unreleased";
+import { LATEST_UNLISTED, UNRELEASED, UNRELEASED_INSTRUCTIONS, UNRELEASED_SKILL_FILES, UNRELEASED_SKILL_TEXTS, UNRELEASED_TEXTS, UNRELEASED_VIEWS } from "../src/mcp/unreleased";
 import { servedSkills, SKILL_SOURCES } from "../src/mcp/mcp-skills";
-import { forStable, stableEdition, stableHides, stableRefusal, STABLE_EDITION, STABLE_HIDDEN_TOOLS } from "../src/mcp/mcp-stable";
+import { forStable, listedHere, stableEdition, stableHides, stableRefusal, STABLE_EDITION, STABLE_HIDDEN_TOOLS } from "../src/mcp/mcp-stable";
 
 let passed = 0;
 const test = async (name: string, f: () => unknown) => {
@@ -54,7 +55,10 @@ function listAt(path: McpPath, client: Client, without: readonly string[] = []):
   const e = editionsOf(editionIds(path, CLIENTS[client]));
   const chatgpt = e.ids.includes("chatgpt");
   const working = [...accountTools(chatgpt, true, false), ...company].filter((t) => e.hasTool(t.name) && t.name !== "connectUnipile" && !without.includes(t.name));
-  return listedTools(working, (tool, args, listed) => !e.hides(tool, args) && !e.hidesListed(listed.name, listed.args)).map(withToolMeta).map((t) => e.forTool(t)) as EditionTool[];
+  return listedTools(working, (tool, args, listed) => !e.hides(tool, args) && !e.hidesListed(listed.name, listed.args))
+    .filter((t) => listedHere(e.ids, t.name))
+    .map(withToolMeta)
+    .map((t) => e.forTool(t)) as EditionTool[];
 }
 /** The instructions at an address, for a client, per founder state */
 function instructionsAt(path: McpPath, client: Client): Record<string, string> {
@@ -129,12 +133,39 @@ await test("/mcp/latest: /mcp and exactly what unreleased.ts lists; the instruct
     const latest = listAt(MCP_LATEST_PATH, c);
     const stable = served[MCP_PATH][c].tools;
     const whole = Object.entries(UNRELEASED).filter(([, u]) => u.whole).map(([n]) => n);
-    // Without the unreleased parts, /mcp/latest is /mcp
-    assert.deepEqual(JSON.parse(JSON.stringify(listAt(MCP_LATEST_PATH, c, actions).filter((t) => !whole.includes(t.name)).map(forStable))), stable, c);
-    for (const n of whole) assert.ok(latest.some((t) => t.name === n), `${c}: ${n} on /mcp/latest`);
+    // Without the unreleased parts, /mcp/latest is /mcp, less what the code replaced
+    assert.deepEqual(JSON.parse(JSON.stringify(listAt(MCP_LATEST_PATH, c, actions).filter((t) => !whole.includes(t.name)).map(forStable))), stable.filter((t) => !Object.hasOwn(LATEST_UNLISTED, t.name)), c);
+    // (a whole tool a client's edition hides, as ChatGPT's useApp, isn't there either)
+    const e = editionsOf(editionIds(MCP_LATEST_PATH, CLIENTS[c]));
+    for (const n of whole) assert.equal(latest.some((t) => t.name === n), !e.hides(UNRELEASED[n].tool ?? n), `${c}: ${n} on /mcp/latest`);
+    for (const [old, now] of Object.entries(LATEST_UNLISTED)) {
+      assert.ok(!latest.some((t) => t.name === old), `${c}: ${old} not listed on /mcp/latest`);
+      if (stable.some((t) => t.name === old)) assert.ok(latest.some((t) => t.name === now), `${c}: ${now} in its place`);
+    }
     const back = (t: Record<string, string>) => Object.fromEntries(Object.entries(t).map(([k, v]) => [k, STABLE_EDITION.instructions?.(v) ?? v]));
     assert.deepEqual(back(instructionsAt(MCP_LATEST_PATH, c)), served[MCP_PATH][c].instructions, `${c}: the instructions`);
   }
+});
+
+await test("LATEST_UNLISTED: useAppAsFounder stays on /mcp and /claude/mcp as frozen; on /mcp/latest it isn't listed, useApp is, and a call by the old name still goes to callApp, not refused", () => {
+  const working = [...accountTools(false, true, false), ...company].filter((t) => t.name !== "connectUnipile");
+  for (const [old, now] of Object.entries(LATEST_UNLISTED)) {
+    assert.ok(served[MCP_PATH].other.tools.some((t) => t.name === old), `${old} on /mcp`);
+    assert.ok(!served[MCP_PATH].other.tools.some((t) => t.name === now), `${now} not on /mcp`);
+    assert.ok(UNRELEASED[now]?.whole, `${now} is unreleased as a whole`);
+    const latest = listAt(MCP_LATEST_PATH, "other").map((t) => t.name);
+    assert.ok(latest.includes(now) && !latest.includes(old));
+    const r = resolveCall(old, { app: "pipeline", path: "/api/events" }, working);
+    assert.equal(r.name, "callApp");
+    const e = editionsOf(editionIds(MCP_LATEST_PATH, CLIENTS.claude));
+    assert.equal(e.refusal(ORIGIN, r.name, r.args) ?? e.listedRefusal(ORIGIN, old, { app: "pipeline", path: "/api/events" }), null, "answered at /mcp/latest");
+  }
+  // The new tool's inputs, exactly (company as every company tool)
+  const u = listAt(MCP_LATEST_PATH, "other").find((t) => t.name === "useApp")!;
+  assert.deepEqual(Object.keys(u.inputSchema.properties).sort(), ["app", "body", "company", "contentType", "method"]);
+  assert.deepEqual(u.inputSchema.properties.method.enum, ["GET", "POST", "PUT", "PATCH", "DELETE"]);
+  assert.equal(u.inputSchema.properties.method.default, "GET");
+  assert.ok(!listAt(MCP_LATEST_PATH, "chatgpt").some((t) => t.name === "useApp"), "not for ChatGPT (as useAppAsFounder)");
 });
 
 await test("unreleased.ts: each entry names a tool, property and value the code has, and /mcp has none of them", () => {

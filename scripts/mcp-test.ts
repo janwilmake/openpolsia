@@ -200,7 +200,9 @@ import { ensureAnalytics } from "../src/capabilities/analytics/analytics";
 import { SECRET_REQUEST_KIND, SECRET_REQUEST_ACTION } from "../src/platform/secrets";
 import { createCard } from "../src/platform/cards";
 import { SKILL_CODE_FILES, SKILL_SOURCES, parseFrontmatter } from "../src/mcp/mcp-skills";
-import { UNRELEASED_SKILL_FILES, UNRELEASED_TEXTS, UNRELEASED_VIEWS } from "../src/mcp/unreleased";
+import { LATEST_UNLISTED, UNRELEASED, UNRELEASED_SKILL_FILES, UNRELEASED_TEXTS, UNRELEASED_VIEWS } from "../src/mcp/unreleased";
+/** Whole tools only /mcp/latest has (unreleased.ts): useApp */
+const LATEST_ONLY = Object.keys(UNRELEASED).filter((n) => UNRELEASED[n].whole);
 import { forStable, STABLE_EDITION } from "../src/mcp/mcp-stable";
 // The approvals view as /mcp serves it (these checks connect there): the
 // address it keeps while the code's isn't released (unreleased.ts)
@@ -758,8 +760,8 @@ await test("the company tools are exactly the one access level: the old Build to
     [
       "appEmailLog", "appLogs", "appScriptRuns", "appUsage", "getAnalytics", "listApps", "listCards", "listSecrets", "listTasks", "listTrash", "queryAppDb", "readFile", "repoCloneLink", "repoHistory", "stripeEvents", "stripeStatus", "testApp", "whoami",
       "testAppWrite", "shareLinks",
-      // The founder, signed in, on one of the company's apps (app-call.ts)
-      "callApp",
+      // The founder, signed in, on one of the company's apps (app-call.ts); useApp also on another company's open app (/mcp/latest)
+      "callApp", "useApp",
       // What the platform covers for the business, and other MCP servers for its gaps (fit.ts)
       "businessFit", "readSkill",
       // How a page looks (app-browser.ts)
@@ -7765,7 +7767,8 @@ await test("a drop zone file refused with a 200 (notSaved) is given back to the 
 // ---------- MCP only, step 5: skills over MCP (mcp-skills.ts, mcp-stage.ts) ----------
 
 const SKILLS_DIR = join(ROOT, "skills");
-const MCP_TOOL_SET = new Set(ALL_TOOLS);
+// (the skills' source is the code's: /mcp/latest's tools; /mcp gets its old texts, unreleased.ts)
+const MCP_TOOL_SET = new Set([...ALL_TOOLS, ...LATEST_ONLY]);
 /** A listed tool's actions: "changeAppData deleteSignups" */
 const ACTIONS = new Set(SURFACE.flatMap((l) => Object.keys(l.acts)));
 const sha256 = (text: string) => "sha256:" + createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
@@ -7838,7 +7841,7 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
     // and grow carry app templates (their code: grow's waitlist, short links, survey, customer list and sales pipeline with its JSON routes)
     // start-my-business, grow and launch also hold the tools' details (apps.md, domains-and-email.md, social.md, payments.md; env.COMPANY in customer-login.md;
     // start-my-business's move-company.md, served only at /mcp/latest)
-    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 162_000 : name === "launch" ? 102_000 : name === "start-my-business" ? 128_000 : 50_000), `${name}: ${total} bytes`);
+    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 162_000 : name === "launch" ? 102_500 : name === "start-my-business" ? 128_000 : 50_000), `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);
@@ -8627,7 +8630,7 @@ await test("tool lists: the company DO's tools/list is the worker's fixed list (
   const listed = ((await (await rpc(pick.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" }, { "mcp-session-id": s })).json()) as any).result.tools;
   // Each of the DO's is listed, under its own name or as an action (tool-surface.ts)
   const has = new Set(listed.map((t: any) => t.name));
-  for (const n of fixed) assert.ok(UNLISTED.includes(n) ? !has.has(n) : (OLD_NAMES.get(n) ?? [n]).every((x) => has.has(x.split(" ")[0])), n);
+  for (const n of fixed) assert.ok(UNLISTED.includes(n) || LATEST_ONLY.includes(n) ? !has.has(n) : (OLD_NAMES.get(n) ?? [n]).every((x) => has.has(x.split(" ")[0])), n);
 });
 
 await test("tool metadata: every tool in tools/list has a title and all four hints (Claude's and ChatGPT's directories ask for them)", async () => {
@@ -9156,7 +9159,9 @@ await test("/mcp/latest: /mcp's tools, createCompany's region, moveToCompany's k
   const dir = (await connectWithResource(FK, nine, FK_DIR)).access_token!;
   const list = async (url: string, token: string) => (await rpcAt(url, token, { jsonrpc: "2.0", id: 1, method: "tools/list" })).result.tools as { name: string; inputSchema: any }[];
   const [l, m, d] = [await list(FK_LATEST, latest), await list(FK_MCP, full), await list(FK_DIR, dir)];
-  assert.deepEqual(l.map((t) => t.name), m.map((t) => t.name), "the same tools");
+  // The same tools, but the whole ones only there (useApp) and their old names unlisted there (LATEST_UNLISTED)
+  assert.deepEqual(l.map((t) => t.name).filter((n) => !LATEST_ONLY.includes(n)), m.map((t) => t.name).filter((n) => !Object.hasOwn(LATEST_UNLISTED, n)), "the same tools");
+  for (const n of LATEST_ONLY) assert.ok(l.some((t) => t.name === n) && !m.some((t) => t.name === n) && !d.some((t) => t.name === n), n);
   const cc = (ts: typeof l) => ts.find((t) => t.name === "createCompany")!.inputSchema.properties;
   assert.deepEqual(cc(l).region.enum, ["eu"]);
   assert.equal(cc(m).region, undefined);
@@ -9170,7 +9175,7 @@ await test("/mcp/latest: /mcp's tools, createCompany's region, moveToCompany's k
   // socialMedia's action "engagement" (an unreleased action: its line too): only there
   const social = (ts: typeof l) => JSON.stringify(ts.find((t) => t.name === "socialMedia"));
   assert.ok(social(l).includes('"engagement"') && !social(m).includes("engagement"), "socialMedia engagement");
-  const others = (ts: typeof l) => JSON.stringify(ts.filter((t) => t.name !== "createCompany" && t.name !== "moveToCompany" && t.name !== "socialMedia"));
+  const others = (ts: typeof l) => JSON.stringify(ts.filter((t) => t.name !== "createCompany" && t.name !== "moveToCompany" && t.name !== "socialMedia" && !LATEST_ONLY.includes(t.name) && !Object.hasOwn(LATEST_UNLISTED, t.name)));
   assert.equal(others(l.map(forStable)), others(m), "nothing else differs, but the texts and views unreleased.ts puts back");
   // Those: the code's at /mcp/latest, the old ones at /mcp
   for (const [name, edits] of Object.entries(UNRELEASED_TEXTS)) {

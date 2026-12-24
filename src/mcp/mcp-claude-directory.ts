@@ -17,7 +17,7 @@ import type { McpCallAnswer } from "./mcp-tools";
 import type { Edition, EditionTool } from "./editions";
 
 /** The listed tools this edition has none of (tool-surface.ts) */
-export const DIRECTORY_LISTED_OUT = ["connectSocial", "socialMedia", "socialInbox", "replySocial", "changePost", "connectUnipile", "useAppAsFounder", "adsStatus", "adCampaign", "adBalance"] as const;
+export const DIRECTORY_LISTED_OUT = ["connectSocial", "socialMedia", "socialInbox", "replySocial", "changePost", "connectUnipile", "useAppAsFounder", "useApp", "adsStatus", "adCampaign", "adBalance"] as const;
 
 /** The working tools behind them, also under their old names: a chat or a
  *  skill that still calls one gets the refusal */
@@ -27,10 +27,10 @@ export const DIRECTORY_HIDDEN_TOOLS = [
   // The founder's posting rule (decideApproval postingRule)
   "postRule",
   "ads", "adsStatus", "adCampaign", "adBalance",
-  "callApp", "useAppAsFounder"
+  "callApp", "useAppAsFounder", "useApp"
 ];
 const SOCIAL_TOOLS = DIRECTORY_HIDDEN_TOOLS.slice(0, DIRECTORY_HIDDEN_TOOLS.indexOf("ads"));
-const APP_TOOLS = ["callApp", "useAppAsFounder"];
+const APP_TOOLS = ["callApp", "useAppAsFounder", "useApp"];
 
 const is = (v: unknown, ...of: string[]) => typeof v === "string" && of.includes(v.trim());
 
@@ -208,7 +208,7 @@ export const DIRECTORY_SKILL_TEXTS: Record<string, [from: string, to: string][]>
 };
 
 /** What a served text may not name: the hidden tools, and a card that posts */
-export const DIRECTORY_NAMES = /\b(?:connectSocial|socialAccountsApp|socialMedia|socialInbox|replySocial|changePost|connectUnipile|useAppAsFounder|adsStatus|adCampaign|adBalance|run-ads)\b|\bkind post\b|\bpost cards?\b|\bposting rule\b|\bsocial\.md\b|\b(?:phoneStatus|setupPhone) (?:whatsapp|templates?)\b|\bcloseWhatsApp\b/;
+export const DIRECTORY_NAMES = /\b(?:connectSocial|socialAccountsApp|socialMedia|socialInbox|replySocial|changePost|connectUnipile|useAppAsFounder|useApp|adsStatus|adCampaign|adBalance|run-ads)\b|\bkind post\b|\bpost cards?\b|\bposting rule\b|\bsocial\.md\b|\b(?:phoneStatus|setupPhone) (?:whatsapp|templates?)\b|\bcloseWhatsApp\b/;
 
 /** A section (a heading to the next of its level) replaced */
 function withSection(text: string, heading: string, by: string): string {
@@ -248,7 +248,7 @@ export function directorySkillFile(skill: string, path: string, text: string): s
 
 // ---------- The answers ----------
 
-const ANSWER_NAMES = /\b(?:connectSocial|socialMedia|socialInbox|replySocial|changePost|useAppAsFounder|adsStatus|adCampaign|adBalance)\b/g;
+const ANSWER_NAMES = /\b(?:connectSocial|socialMedia|socialInbox|replySocial|changePost|useAppAsFounder|useApp|adsStatus|adCampaign|adBalance)\b/g;
 
 /** Our own lines in answers on what needs a card: exactly these, so nothing
  *  a founder wrote changes (editions-test.ts finds each in src/) */

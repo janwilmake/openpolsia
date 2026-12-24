@@ -444,8 +444,9 @@ export const AUTO_COMPANY_TOOLS: ReadonlySet<string> = new Set([
 /** ... and the ones it doesn't get, decided: they reach the person's other
  *  companies (socialLink, and connectSocial's panel that makes one), leave something that works on without the
  *  connection (a repo's push link), or are the owner's
- *  money. */
-export const AUTO_CLOSED_TOOLS: ReadonlySet<string> = new Set(["socialLink", "socialAccountsApp", "repoPushLink", "setupPayments", "adBalance"]);
+ *  money. useApp reaches other companies' apps and may top up there with
+ *  the owner's card (Agents buying); its own-app part is callApp, open. */
+export const AUTO_CLOSED_TOOLS: ReadonlySet<string> = new Set(["socialLink", "socialAccountsApp", "repoPushLink", "setupPayments", "adBalance", "useApp"]);
 /** A company tool, or these arguments of one, that it doesn't get */
 export function autoRefusesCall(name: string, args: Record<string, unknown> = {}): boolean {
   // (the person's own list of companies; their account's secrets)

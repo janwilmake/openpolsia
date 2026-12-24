@@ -52,6 +52,12 @@ export interface Env {
    *  as a JWK, which signs each live version's statement (public key at
    *  /.well-known/provenance-keys.json). Without it no statement is signed */
   PROVENANCE_KEY?: string;
+  /** The caller token (app-open-token.ts): an Ed25519 private key as a JWK
+   *  (or a JWK Set whose first key signs, for a rotation) that signs a
+   *  Firmkit company's Firmkit-Caller token (public keys at
+   *  /.well-known/jwks.json). Without it no company calls another's app as
+   *  itself (useApp says so; Firmkit-Pay sends no token) */
+  OPEN_ID_SIGNING_KEY?: string;
   /** App Provenance: retired public keys, a JSON list of {kty, crv, x, exp}
    *  (a plain var), still listed at /.well-known/provenance-keys.json */
   PROVENANCE_OLD_KEYS?: string;

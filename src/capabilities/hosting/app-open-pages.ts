@@ -843,7 +843,7 @@ export async function openAutoPay(env: Env, a: { target: AppTarget; v: RecordVer
     .bind(a.payer.companyId, a.target.companyId, id)
     .first();
   const amount = moneyText(cents, m.currency);
-  const did = `${before ? "" : `First top-up at ${sellerName}: `}${amount} of credit in the app ${a.target.app} of ${sellerName}, for your app ${a.payer.app}, paid with the saved card (Stripe's receipt comes from ${sellerName}).`;
+  const did = `${before ? "" : `First top-up at ${sellerName}: `}${amount} of credit in the app ${a.target.app} of ${sellerName}, for ${a.payer.app ? `your app ${a.payer.app}` : "your AI (useApp)"}, paid with the saved card (Stripe's receipt comes from ${sellerName}).`;
   await (companyDo(env, a.payer.companyId) as unknown as { openLog(did: string): Promise<void> }).openLog(did).catch((e) => console.error("open: top-up not in the log", String(e).slice(0, 160)));
   return out.credited;
 }

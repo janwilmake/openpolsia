@@ -57,6 +57,8 @@ export const TOOL_ROLES: Record<string, Need> = {
   testAppWrite: "member",
   // The app's own allowed() decides what the person may do there
   callApp: "member",
+  // (another company's app: owners and admins only, app-call.ts)
+  useApp: "member",
   screenshotPage: "member",
   getAnalytics: "member",
   shareLinks: "member",
