@@ -99,6 +99,8 @@ import { renderPricePage } from "./platform/pages/price-pages";
 import { feeOverRateAlert } from "./capabilities/payments/fee";
 import { missingFees } from "./capabilities/payments/fee-missing";
 import { reconcileUsage } from "./platform/usage-reconcile";
+import { alertAdmins } from "./platform/owner-alert";
+import { escapeHtml } from "./platform/types";
 import { handleMcp, mcpPageWanted, pruneMcpCalls } from "./mcp/mcp";
 import { pruneAudit, recordAudit } from "./platform/audit";
 import { rollupFounderActivity } from "./platform/retention";
@@ -396,7 +398,18 @@ const worker = {
       // Old Stripe events, deliveries and API log lines (stripe-connect.ts)
       ctx.waitUntil(pruneStripeData(env).catch((e) => console.log("stripe prune failed", String(e).slice(0, 120))));
       // Apps' cost checked against Cloudflare's own numbers (usage-reconcile.ts)
-      ctx.waitUntil(reconcileUsage(env, { trigger: "cron" }).then((r) => { if (!r.ok) console.log("usage reconcile failed", String(r.error).slice(0, 200)); }));
+      // A run that isn't ok tells the admins: 3 days of them pause every
+      // wallet (usage.ts RECONCILE_FRESH_MS; 22-24 Dec 2026 went unnoticed)
+      ctx.waitUntil(
+        reconcileUsage(env, { trigger: "cron" })
+          .then(async (r) => {
+            if (r.ok) return;
+            console.log("usage reconcile failed", String(r.error).slice(0, 200));
+            const ids = (r.failedCompanies || []).slice(0, 10).map((id) => escapeHtml(id)).join(", ");
+            await alertAdmins(env, `Usage check ${r.partial ? "partial" : "failed"}: wallets pause after 3 days of this`, `<p>${escapeHtml(String(r.error || "no error given").slice(0, 300))}</p>${ids ? `<p>Not told: ${ids}</p>` : ""}<p>Runs and drift: /admin/metrics. Rerun: POST /admin/api/usage/reconcile.</p>`);
+          })
+          .catch((e) => console.log("usage reconcile alert failed", String(e).slice(0, 120)))
+      );
       // MCP: expired codes and tokens, dead grants and clients; calls older than 30 days
       ctx.waitUntil(pruneMcpAuth(env.DB).catch((e) => console.log("mcp auth prune failed", String(e).slice(0, 120))));
       // ... after rolling the complete days up for retention (retention.ts)

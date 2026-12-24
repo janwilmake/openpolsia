@@ -41,7 +41,10 @@ export function payerAlertText(kind: "warn" | "reached", s: UsageStatus, o: { co
   };
 }
 
-export function budgetAlertText(kind: "warn" | "reached", s: UsageStatus): { title: string; line: string; next: string } {
+/** account: the one email for all the account's companies (company-do.ts
+ *  budgetAlert: a stop under the account's free allowance, not a company's
+ *  own wallet cap), without one company's numbers. */
+export function budgetAlertText(kind: "warn" | "reached", s: UsageStatus, o: { account?: boolean } = {}): { title: string; line: string; next: string } {
   const resets = day(s.resetsAt);
   const w = s.wallet;
   const top = s.apps[0] ? ` Most of it: ${usageAppLabel(s.apps[0].app)} (${usd(s.apps[0].usd)})${s.topDriver ? `, mainly ${s.topDriver.toLowerCase()}` : ""}.` : "";
@@ -56,9 +59,9 @@ export function budgetAlertText(kind: "warn" | "reached", s: UsageStatus): { tit
   // What the founder can do next
   const next = kind === "warn"
     ? `A new month starts on ${resets}. In Claude, ask Open Polsia what costs most (appUsage)${w?.allowed ? ", or add credit (walletSettings topUp, walletSettings autoRecharge)" : ""}.`
-    : !w || s.stop === "paused"
+    : !w
       ? `It starts again on ${resets}. In Claude, ask Open Polsia what costs most (appUsage).`
-      : s.stop === "unchecked"
+      : s.stop === "unchecked" || s.stop === "paused"
         ? "You don't have to do anything: our team was told and looks into it. Your apps start again once it works."
         : s.stop === "cap"
         ? `It starts again on ${resets}, or sooner with a higher wallet cap for this company (in Claude: walletSettings limits; you confirm a raise by a link). Ask Open Polsia what costs most (appUsage).`
@@ -71,7 +74,7 @@ export function budgetAlertText(kind: "warn" | "reached", s: UsageStatus): { tit
       ? `Companies your wallet doesn't pay for pause until next month once they need more: ${PAUSED_PAGE}.`
       : w.allowed
         ? `From here your prepaid wallet pays, up to each company's monthly limit; without credit apps that need more pause: ${PAUSED_PAGE}.`
-        : `Apps that need more pause for now (wallet spending is paused while OpenPolsia checks its usage numbers against Cloudflare's): ${PAUSED_PAGE}.`;
+        : `Apps that need more pause for now: wallet spending is paused while OpenPolsia's daily check of usage is behind, a fault on our side (your credit isn't touched): ${PAUSED_PAGE}.`;
     return { title: "This month's free usage is used up", line: `Your account's ${usd(FREE_ALLOWANCE_USD)} of free usage a month (all your companies together) is used up. ${after}`, next };
   }
   if (kind === "warn") {
@@ -79,16 +82,33 @@ export function budgetAlertText(kind: "warn" | "reached", s: UsageStatus): { tit
       ? `When it is used up they pause until next month: ${PAUSED_PAGE}.`
       : w.allowed
         ? `Above it, your prepaid wallet pays, up to ${usd(w.cap)} a month for this company; without credit they pause: ${PAUSED_PAGE}.`
-        : `Above it they pause for now (wallet spending is paused while OpenPolsia checks its usage numbers against Cloudflare's): ${PAUSED_PAGE}.`;
+        : `Above it they pause for now: wallet spending is paused while OpenPolsia's daily check of usage is behind, a fault on our side (your credit isn't touched): ${PAUSED_PAGE}.`;
     return {
       title: `Your apps used ${Math.round((s.cost / Math.max(s.included, 0.01)) * 100)}% of this month's included amount`,
       line: `Your apps cost ${usd(s.cost)} so far this month, of the ${usd(s.included)} included.${cloud}${top} ${after}`,
       next
     };
   }
+  // A fault on our side leads: the wallet has credit, it may not pay now
+  if (s.stop === "paused" && w) {
+    const what = o.account ? "Apps in your companies that need more than their free usage" : "Your apps";
+    return {
+      title: "Your apps are paused: a fault on our side",
+      line: `${what} are paused for now: OpenPolsia's daily check of app usage is behind, and until it runs again no wallet pays for usage (your credit isn't touched). ${o.account ? "They wait" : "They don't run until then"}: ${PAUSED_PAGE}, scheduled jobs wait. Your websites' pages and files stay online.`,
+      next
+    };
+  }
+  if (o.account) {
+    const empty = s.stop === "empty";
+    return {
+      title: empty ? "Your apps are paused: your wallet is empty" : "Your apps are paused: this month's free usage is used",
+      line: `Used up: ${free}${empty ? ", and your wallet has no credit left" : ""}. Apps ${empty ? "your wallet pays for" : "your wallet doesn't pay for"} that need more wait: ${PAUSED_PAGE}, scheduled jobs wait. Your websites' pages and files stay online. Each company's usage is on its dashboard.`,
+      next
+    };
+  }
   const why = {
     included,
-    paused: `${included}, and wallet spending is paused for now (OpenPolsia's check of usage against Cloudflare's own numbers isn't running)`,
+    paused: `${included}, and wallet spending is paused for now: OpenPolsia's daily check of usage is behind`,
     empty: `${included}${w && w.used > 0 ? ` and ${usd(w.used)} from your wallet` : ""}, and your wallet has no credit left`,
     cap: `${included} and this company's ${usd(w?.cap ?? 0)} monthly wallet cap`,
     unchecked: `${included}, and your wallet couldn't be charged: a fault on our side`

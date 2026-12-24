@@ -1324,7 +1324,7 @@ await test("what stays the owner's, and the recharge that fails for the owner, l
   near(w.spent("pete"), 2, "Pete's");
 });
 
-await test("the account's free $2 used up: one email and card, not one per company; not sent: the next company tells them; apps paused: each company's own", async () => {
+await test("the account's free $2 used up: one email and card, not one per company; not sent: the next company tells them; apps paused by the empty wallet: one email for the account too (24 Dec 2026)", async () => {
   const w = await fresh();
   await w.card("olive", 1, "visa OWNERCARD");
   // (paid without auto-recharge: companies from before pricing v3)
@@ -1353,10 +1353,12 @@ await test("the account's free $2 used up: one email and card, not one per compa
   const text = mails.find((m) => free.test(m.subject))!.text;
   assert.match(text, /From here your prepaid wallet pays/);
   assert.doesNotMatch(text, /Your apps cost/);
-  // Their apps stopped: every company says so
+  // Their apps stopped: the wallet is the account's, so one email that day
+  // (not one per company), with no one company's numbers
   assert.equal((await w.use("c1", 3)).stop, "empty");
   assert.equal((await w.use("c2", 3)).stop, "empty");
-  assert.ok(got(paused) >= 2, "each");
+  assert.equal(got(paused), 1, "one for the account");
+  assert.doesNotMatch(mails.find((m) => paused.test(m.subject))!.text, /Your apps cost|Most of it/);
   // Another account has its own
   await w.card("pete", 5, "visa PAYERCARD");
   await w.use("c3", 2.25);

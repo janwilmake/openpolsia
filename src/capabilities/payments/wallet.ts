@@ -700,7 +700,7 @@ export async function walletView(db: D1Database, userId: string, o: { allowed: b
     availableUsd: cents(usdOf(nums.available)),
     spending: o.allowed
       ? "on: above each paid company's included amount, up to its cap"
-      : "paused: the daily check of app usage against Cloudflare's own numbers isn't running, so apps stop at the included amount for now. Credit stays.",
+      : "paused: OpenPolsia's daily check of app usage is behind, a fault on our side (its team was told), so apps stop at the included amount for now. Credit stays.",
     month,
     companies: (companies.results ?? []).map((c) => {
       const paid = auto.ready;

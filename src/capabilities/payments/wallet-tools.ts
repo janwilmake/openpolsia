@@ -128,7 +128,7 @@ async function spendingOn(env: Env): Promise<boolean> {
   return raiseAllowed(env, "paid", (await lastReconciledAt(env.DB)) || 0);
 }
 const PAUSED =
-  "Wallet spending is paused for now: the daily check of app usage against Cloudflare's own numbers isn't running, so apps stop at their included amount. Credit added now stays in the wallet.";
+  "Wallet spending is paused for now: OpenPolsia's daily check of app usage is behind, a fault on our side (its team was told), so apps stop at their included amount. Credit added now stays in the wallet.";
 
 /** A wallet tool, or null when name isn't one. */
 export async function runWalletTool(env: Env, c: WalletCaller, name: string, a: Record<string, any>): Promise<McpCallAnswer | null> {
