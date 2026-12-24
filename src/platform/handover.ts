@@ -32,8 +32,6 @@ const MOVING_IN_SQL = `EXISTS (SELECT 1 FROM domain_transfer_in WHERE company_id
 /** The same before migration 0073 (no client columns): any of them blocks. */
 const LEGACY_LIVE_STRIPE_SQL = `EXISTS (SELECT 1 FROM stripe_account WHERE company_id = ?2 AND mode = 'live' AND (details_submitted = 1 OR charges_enabled = 1))`;
 const LEGACY_BOUGHT_DOMAIN_SQL = `EXISTS (SELECT 1 FROM domain_registration WHERE company_id = ?2 AND sandbox = 0 AND state IN ('checkout', 'paid', 'registering', 'registered'))`;
-/** Migration 0189's open_autopay before it is applied: skipped */
-const autopayMissing = (e: unknown) => /no such table: open_autopay/i.test(String((e as Error)?.message ?? e));
 /** "Show revenue publicly" (revenue-public.ts) goes off with a new owner, for
  *  good: handing the company back doesn't turn it on again (?2 the company,
  *  ?3 the time) */
@@ -200,9 +198,7 @@ async function handOver(
   db: D1Database,
   way: HandoverWay,
   v: { companyId: string; fromUser: string; toUser: string; tokenHash: string; now: number; stays: boolean; audit?: HandoverAudit },
-  legacy: boolean,
-  /** Turn agents' top-ups off (open_autopay, migration 0189) */
-  autopay = true
+  legacy: boolean
 ): Promise<{ fromUser: string; at: string } | null> {
   // The steps after the move check only that ?1 owns it now (MOVED) and
   // the link is open: so never start when ?1 isn't moving in from ?4 (a
@@ -249,8 +245,6 @@ async function handOver(
           )
         ]),
     bind(`DELETE FROM stripe_account_attempt WHERE company_id = ?2 AND mode = 'live' AND ${here}`),
-    // Agents' top-ups were the old owner's card: off (Open Access, app-open-pages.ts)
-    ...(legacy || !autopay ? [] : [bind(`UPDATE open_autopay SET month_max_cents = 0, updated_at = ?3 WHERE company_id = ?2 AND ${here}`)]),
     ...(revenue ? [bind(`${REVENUE_HANDOVER_SQL} AND ${here}`)] : []),
     // Any other handover of the company (the old owner's) goes
     bind(`DELETE FROM company_transfer WHERE company_id = ?2 AND token_hash != ?5 AND ${here}`),
@@ -278,9 +272,7 @@ async function handOverAny(db: D1Database, way: HandoverWay, v: Parameters<typeo
   } catch (e) {
     // It sells through the old owner's Stripe account since just now (0115's trigger)
     if (refusedBySharing(e)) return null;
-    // Before migration 0189 (Open Access): no agents' top-ups to turn off
-    if (autopayMissing(e)) done = await handOver(db, way, v, false, false);
-    else if (!clientMissing(e)) throw e;
+    if (!clientMissing(e)) throw e;
     else done = await handOver(db, way, v, true);
   }
   // Email on own domains paused for the old owner (mail-domain.ts

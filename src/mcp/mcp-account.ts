@@ -68,6 +68,7 @@ import { NO_SLOTS } from "../platform/plan";
 import { CARD_HOW, autoChargeOf } from "../platform/pricing";
 import { WALLET, allowanceOf, expiringView, setAutoRecharge, walletNumbers, walletSettings } from "../capabilities/payments/wallet";
 import { changeMonthly, monthlyLinkCheckout, monthlyOf, setMonthlyByFounder } from "../capabilities/payments/monthly-topup";
+import { AGENTS_BUYING_PATH, MANDATE_FIELD, mandateAsk } from "../capabilities/payments/agent-mandate";
 import { MONTHLY } from "../platform/pricing";
 import { createOrGetCustomer, createPortalSession } from "../capabilities/payments/stripe";
 import { CONSENT_HEADERS, deleteMessagePageHTML, tokenConfirmPageHTML, tokenShownPageHTML } from "./pages/mcp-consent";
@@ -77,9 +78,6 @@ import { BILLING_CHART_HEADERS, BILLING_PAGE_HEADERS, billingCompanyHTML, billin
 import { chartMonth, dailyChartsOf } from "../capabilities/payments/daily-costs";
 import { financesCsv, financesOf, ownedCompanies, ownedCompany, type FinCompany } from "../capabilities/payments/finances";
 import { euCompanyIds } from "../platform/pages/eu-mark";
-import { OPEN_LIMITS, setAutoPay } from "../capabilities/hosting/app-open-pages";
-import type { AgentPayView } from "../platform/pages/account-pages";
-import { companyPath } from "../platform/company-path";
 import { paymentsSummary } from "../capabilities/payments/stripe-connect";
 import { AGENT_SPEND, setSpendLimit, spendLimits } from "../capabilities/payments/agent-spend";
 import { billingState, statementOf } from "../capabilities/payments/billing-cycle";
@@ -912,26 +910,13 @@ export async function handleBillingPage(request: Request, env: Env, url: URL, au
   return billingV3(request, env, url, { id: session.user.id, email: session.user.email, me: { name: session.user.name ?? null, image: session.user.image ?? null } });
 }
 
-/** "Agents buying in other apps" of one company, for its owner's company
- *  page (account-pages.ts agentPayCard, the Money card; the POST: op
- *  agentpay on /billing, below) */
-export async function agentPayView(db: D1Database, companyId: string, userId: string): Promise<AgentPayView> {
-  const [row, w] = await Promise.all([
-    // On only while the person who turned it on owns the company (their card)
-    db.prepare(`SELECT a.month_max_cents, a.consented_at FROM open_autopay a JOIN "company" c ON c.id = a.company_id AND c.user_id = a.user_id WHERE a.company_id = ?`).bind(companyId).first<{ month_max_cents: number; consented_at: string | null }>(),
-    walletSettings(db, userId)
-  ]);
-  const def = OPEN_LIMITS.autoDefaultMonthCents / 100;
-  const eur = Math.round((Number(row?.month_max_cents) || 0) / 100);
-  return { monthMaxEur: eur, defaultEur: def, maxEur: OPEN_LIMITS.autoMaxMonthCents / 100, consentedAt: row?.consented_at || null, hasCard: !!w.paymentMethod };
-}
-
 /** /billing (billing.ts billingV3HTML). GET: the page.
  *  POST (same-origin only, worker.ts; the founder's own click, signed in):
  *  op topup (Stripe's page; the card saved; auto: auto-recharge on with
  *  its defaults), auto (on/off), limits (both limits, up or down: this is
- *  the founder's confirmation), portal (the old plan's invoices), agentpay
- *  (the company page's Agents buying, owner only: back there, #money). */
+ *  the founder's confirmation), portal (the old plan's invoices). The
+ *  top-up's and the monthly top-up's box "agents" (unticked): Agents
+ *  buying, stored once Stripe saved the card (agent-mandate.ts). */
 async function billingV3(request: Request, env: Env, url: URL, user: { id: string; email: string; me?: { name: string | null; image: string | null } }): Promise<Response> {
   const db = env.DB;
   const brand = brandOfHost(url.hostname);
@@ -998,7 +983,8 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       }
       try {
         const customer = await walletStripe.customer(env, user.id, user.email);
-        return toStripe(await walletStripe.topUpSession(env, { customer, cents, userId: user.id, saveCard: true, returnUrl: url.origin + "/billing", brand }));
+        const mandate = mandateAsk(brand, "billing", f?.get(MANDATE_FIELD) === "1");
+        return toStripe(await walletStripe.topUpSession(env, { customer, cents, userId: user.id, saveCard: true, returnUrl: url.origin + "/billing", brand, mandate }));
       } catch (e) {
         console.error("billing v3: top-up failed", String((e as Error)?.message || e).slice(0, 200));
         return billingPage("Billing", "Stripe isn't available right now. Try again in a minute.", 502);
@@ -1018,6 +1004,7 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
           const out = await setMonthlyByFounder(env, user, Math.round(num("amount") * 100), {
             origin: url.origin,
             brand,
+            mandate: mandateAsk(brand, "monthly", f?.get(MANDATE_FIELD) === "1"),
             customer: () => walletStripe.customer(env, user.id, user.email)
           });
           if (!out.ok) return billingPage("Billing", out.error, 400);
@@ -1039,19 +1026,6 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       await setSpendLimit(db, user.id, "month", Math.round(monthly * 100), Date.now(), true);
       await setSpendLimit(db, user.id, "purchase", Math.round(purchase * 100), Date.now(), true);
       done = "Limits saved.";
-    } else if (op === "agentpay") {
-      // Open Access (app-open-pages.ts): the owner's own click on the
-      // company page (Money) turns their company's agents' top-ups in other
-      // companies' apps on (with the consent text as shown and the time) or
-      // off, for one company of theirs
-      const company = ownedCompany(await ownedCompanies(db, user.id), String(f?.get("company") || ""));
-      if (!company) return billingPage("Billing", "You don't own a company by that name.", 404);
-      const eur = f?.get("act") === "off" ? 0 : num("eur");
-      if (!Number.isInteger(eur) || eur < 0 || eur * 100 > OPEN_LIMITS.autoMaxMonthCents) return billingPage("Billing", `A whole amount from €0 to €${OPEN_LIMITS.autoMaxMonthCents / 100}.`, 400);
-      if (eur > 0 && !(await walletSettings(db, user.id)).paymentMethod) return billingPage("Billing", "Save a card first on /billing (Pay or Add card): the top-ups are paid with it.", 400);
-      await setAutoPay(db, company.id, user.id, eur * 100);
-      // Back to the company page's Money card, its line saying what changed
-      return new Response(null, { status: 303, headers: { Location: companyPath(company, `?agentpay=${eur > 0 ? "on" : "off"}#money`), "Cache-Control": "no-store" } });
     } else if (op === "portal") {
       if (!env.STRIPE_SECRET_KEY) return billingPage("Billing", "Billing isn't available right now. Try again later.", 503);
       const customer = await billingApi.customer(env, user.id, user.email);
@@ -1083,7 +1057,11 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
   ]);
   const ask = Number(url.searchParams.get("monthly"));
   const msg = url.searchParams.get("monthly");
-  if (!done && msg === "started") done = "Monthly top-up on: Stripe confirms it in a moment.";
+  if (!done && msg === "started")
+    done =
+      url.searchParams.get("agents") === "card"
+        ? `Monthly top-up on: Stripe confirms it in a moment. Agents buying is not on: it uses your saved card (${w.card || "saved card"}), not the one you just gave Stripe. Allow it for that card on your account page: ${url.origin}${AGENTS_BUYING_PATH}`
+        : "Monthly top-up on: Stripe confirms it in a moment.";
   const html = billingV3HTML(
     {
       email: user.email,

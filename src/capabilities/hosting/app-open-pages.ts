@@ -19,8 +19,10 @@
 // - /.firmkit/balance: the caller's own statement, with its key;
 // - an agent's top-up: a caller proven as a Firmkit company (AppGateway's
 //   proof) whose credit ran out gets one top-up from the saved card of the
-//   person who allowed it on the company page (open_autopay), as a direct charge on
-//   the seller's account (the card cloned there), never through us;
+//   company's payer, when they gave their mandate (Agents buying,
+//   agent-mandate.ts: one per person, across the companies they pay for),
+//   as a direct charge on the seller's account (the card cloned there),
+//   never through us;
 // - the Connect webhook's part (stripe-connect.ts): credit, refunds, disputes;
 // - deleting: refused while callers have credit (openCreditLeft), then the
 //   objects go with the app (openWipe);
@@ -55,7 +57,7 @@ import {
   verifyAppAuthToken
 } from "./app-auth";
 import type { AppRecord, AppTarget, RecordVersion } from "./app-serve";
-import { autoPayConsent } from "./app-open-consent";
+import { COUNTS_SQL, MANDATE_MAX_SQL, MANDATE_ON_SQL, TIED_SQL, agentPayer } from "../payments/agent-mandate";
 import { maxPriceOf, OPEN_BUY_PATH, OPEN_KEY_PATH, type CallerKind, type OpenConfig } from "./app-open-config";
 import { callerId, ipHash, KEY_COOKIE, keyOf, moreThan, newOpenName, OPEN_IP_SHARDS, openMac, openName, openStub, registerOpen, type OpenHooks, type OpenRef } from "./app-open-gate";
 
@@ -77,11 +79,6 @@ export const OPEN_LIMITS = {
   /** An agent's top-up that is in flight, and how long after a refusal no new one is tried */
   autoPendingMs: 2 * 60_000,
   autoRefusedMs: 24 * 3600_000,
-  /** The month's most when a founder turns agents' top-ups on (EUR cents):
-   *  four €5 top-ups, enough for an agent's work in a few apps, small
-   *  enough that a runaway loop costs little */
-  autoDefaultMonthCents: 2000,
-  autoMaxMonthCents: 100_000,
   /** The account's currency is asked again after this */
   currencyMs: 3600_000
 };
@@ -89,9 +86,6 @@ export const OPEN_LIMITS = {
 /** The description of every Open Access payment (and so of its charge):
  *  a refund of another payment costs no Stripe call */
 export const OPEN_DESC = "Prepaid credit for ";
-/** The consent shown next to the switch (company page, Money), stored with
- *  it as shown, the monthly most filled in: app-open-consent.ts */
-export { autoPayConsent } from "./app-open-consent";
 
 const day = (now = Date.now()) => new Date(now).toISOString().slice(0, 10);
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
@@ -678,34 +672,6 @@ function noteTopUp(env: Env, companyId: string, app: string, appEnv: string, how
 
 // ---------- An agent's top-up (a Firmkit company as the caller) ----------
 
-/** The owner's switch (company page, Money): agents of the company may buy credit
- *  in other companies' apps, up to month_max_cents (about-EUR) a month.
- *  Only while the person who turned it on still owns the company (a
- *  handover turns it off too, handover.ts). */
-export interface AutoPay {
-  userId: string;
-  monthMaxCents: number;
-}
-export async function autoPayOf(db: D1Database, companyId: string): Promise<AutoPay | null> {
-  const r = await db
-    .prepare(`SELECT a.user_id, a.month_max_cents FROM open_autopay a JOIN "company" c ON c.id = a.company_id AND c.user_id = a.user_id WHERE a.company_id = ?`)
-    .bind(companyId)
-    .first<{ user_id: string; month_max_cents: number }>();
-  return r && r.month_max_cents > 0 ? { userId: r.user_id, monthMaxCents: Number(r.month_max_cents) } : null;
-}
-/** Turn it on (with the consent text as shown, its monthly most in it, and
- *  the time) or off (the last consent stays on record) */
-export async function setAutoPay(db: D1Database, companyId: string, userId: string, monthMaxCents: number, now = Date.now()): Promise<void> {
-  const at = new Date(now).toISOString();
-  await db
-    .prepare(
-      `INSERT INTO open_autopay (company_id, user_id, month_max_cents, consent_text, consented_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)
-       ON CONFLICT(company_id) DO UPDATE SET user_id = ?2, month_max_cents = ?3, consent_text = CASE WHEN ?3 > 0 THEN ?4 ELSE consent_text END, consented_at = CASE WHEN ?3 > 0 THEN ?5 ELSE consented_at END, updated_at = ?5`
-    )
-    .bind(companyId, userId, Math.max(0, Math.floor(monthMaxCents)), autoPayConsent(Math.max(0, Math.floor(monthMaxCents)) / 100), at)
-    .run();
-}
-
 /** Stripe for agents' top-ups, replaced in the checks */
 export const autoPayStripe = {
   /** The payer's saved card, cloned to the seller's account (Connect's
@@ -720,16 +686,20 @@ export const autoPayStripe = {
 const UNFINISHED = new Set(["requires_action", "requires_payment_method", "requires_confirmation"]);
 
 /** The edge's autoPay hook: one top-up of about €5 (at least one call's
- *  most) when the caller's company allowed it, the month's most isn't
- *  reached, the caller owes nothing, its credit is in the seller's currency,
- *  no top-up of this caller at this app is in flight and none was refused
- *  in the last day. SCA, a decline or the cap: false (an unfinished payment
- *  is cancelled), and the caller gets the 402 with the buy link. Never retried. */
+ *  most) when the calling company's payer gave their mandate (Agents
+ *  buying, agent-mandate.ts) for their saved card, their month's most
+ *  across all the companies they pay for isn't reached, the seller isn't tied
+ *  to the calling company (TIED_SQL), the caller owes nothing, its credit is in the seller's currency,
+ *  no top-up of this caller at this app is in flight and none of theirs was
+ *  refused there in the last day. SCA, a decline or the cap: false (an
+ *  unfinished payment is cancelled), and the caller gets the 402 with the
+ *  buy link. Never retried. Production only. */
 export async function openAutoPay(env: Env, a: { target: AppTarget; v: RecordVersion; ref: OpenRef; id: string; payer: { companyId: string; app: string } }, now = Date.now()): Promise<boolean> {
   const db = env.DB;
   if (a.target.env !== "production" || a.payer.companyId === a.target.companyId || !env.STRIPE_SECRET_KEY) return false;
-  const consent = await autoPayOf(db, a.payer.companyId);
-  if (!consent) return false;
+  const who = await agentPayer(env, a.payer.companyId, a.target.companyId);
+  if (who?.why !== "ok" || !who.mandate) return false;
+  const mandate = who.mandate;
   const m = await sellerMoney(env, a.target.companyId, "live");
   const min = m.currency ? openMinimum(m.currency) : null;
   if (!m.live || !m.account || !m.currency || !min) return false;
@@ -743,16 +713,21 @@ export async function openAutoPay(env: Env, a: { target: AppTarget; v: RecordVer
   const eur = aboutEur(cents, m.currency);
   const monthFrom = new Date(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1)).toISOString();
   const id = `fkap_${crypto.randomUUID()}`;
-  // Claimed in one statement: the month's most (a refused payment that
-  // reached Stripe counts: it may still be paid), nothing in flight for
-  // this caller here, no refusal of this seller in the last day
+  // Claimed in one statement: the mandate still on for this card (a
+  // turn-off stops the next top-up), the payer's month's most across all
+  // their companies (a refused payment that reached Stripe counts: it may
+  // still be paid), the seller not tied to the caller (TIED_SQL: nobody who
+  // runs or pays for it is in the calling company), nothing in flight for this caller here, no refusal of
+  // the payer's at this seller in the last day
   const claimed = await db
     .prepare(
-      `INSERT INTO open_autopay_charge (id, payer_company_id, seller_company_id, app, caller_id, cents, currency, eur_cents, status, created_at)
-       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9
-       WHERE (SELECT COALESCE(SUM(eur_cents), 0) FROM open_autopay_charge WHERE payer_company_id = ?2 AND created_at >= ?10 AND (status != 'failed' OR payment_intent IS NOT NULL)) + ?8 <= ?11
-         AND NOT EXISTS (SELECT 1 FROM open_autopay_charge WHERE payer_company_id = ?2 AND seller_company_id = ?3 AND app = ?4 AND caller_id = ?5 AND status = 'pending' AND created_at >= ?12)
-         AND NOT EXISTS (SELECT 1 FROM open_autopay_charge WHERE payer_company_id = ?2 AND seller_company_id = ?3 AND status IN ('failed', 'unknown') AND created_at >= ?13)`
+      `INSERT INTO open_autopay_charge (id, payer_company_id, payer_user_id, seller_company_id, app, caller_id, cents, currency, eur_cents, status, created_at)
+       SELECT ?1, ?2, ?13, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9
+       WHERE ${MANDATE_ON_SQL("?13", "?14")}
+         AND NOT ${TIED_SQL("?2", "?3", "?13", "?15")}
+         AND (SELECT COALESCE(SUM(c.eur_cents), 0) FROM open_autopay_charge c WHERE c.payer_user_id = ?13 AND c.created_at >= ?10 AND ${COUNTS_SQL("c")}) + ?8 <= ${MANDATE_MAX_SQL("?13")}
+         AND NOT EXISTS (SELECT 1 FROM open_autopay_charge WHERE payer_company_id = ?2 AND seller_company_id = ?3 AND app = ?4 AND caller_id = ?5 AND status = 'pending' AND created_at >= ?11)
+         AND NOT EXISTS (SELECT 1 FROM open_autopay_charge WHERE payer_user_id = ?13 AND seller_company_id = ?3 AND status IN ('failed', 'unknown') AND created_at >= ?12)`
     )
     .bind(
       id,
@@ -765,9 +740,11 @@ export async function openAutoPay(env: Env, a: { target: AppTarget; v: RecordVer
       eur,
       new Date(now).toISOString(),
       monthFrom,
-      consent.monthMaxCents,
       new Date(now - OPEN_LIMITS.autoPendingMs).toISOString(),
-      new Date(now - OPEN_LIMITS.autoRefusedMs).toISOString()
+      new Date(now - OPEN_LIMITS.autoRefusedMs).toISOString(),
+      who.userId,
+      mandate.paymentMethod,
+      who.sellerPayerId
     )
     .run();
   if (!claimed.meta?.changes) return false;
@@ -777,14 +754,7 @@ export async function openAutoPay(env: Env, a: { target: AppTarget; v: RecordVer
   const unfinished = async (pi: any) => {
     if (pi?.id && UNFINISHED.has(String(pi.status))) await autoPayStripe.cancel(env, m.account!, pi.id).catch((e) => console.error("open: unfinished top-up not cancelled", pi.id, String(e).slice(0, 160)));
   };
-  const card = await db
-    .prepare(`SELECT w.payment_method_id AS pm, b.stripe_customer_id AS customer, u.email AS email FROM wallet w JOIN user_billing b ON b.user_id = w.user_id JOIN "user" u ON u.id = w.user_id WHERE w.user_id = ?`)
-    .bind(consent.userId)
-    .first<{ pm: string | null; customer: string | null; email: string | null }>();
-  if (!card?.pm || !card.customer) {
-    await end("failed", "no saved card", null);
-    return false;
-  }
+  const card = { pm: mandate.paymentMethod, customer: mandate.customer, email: who.email };
   const seller = await db.prepare(`SELECT name FROM company WHERE id = ?`).bind(a.target.companyId).first<{ name: string }>();
   const sellerName = seller?.name || "another company";
   let pi: any;
@@ -843,7 +813,7 @@ export async function openAutoPay(env: Env, a: { target: AppTarget; v: RecordVer
     .bind(a.payer.companyId, a.target.companyId, id)
     .first();
   const amount = moneyText(cents, m.currency);
-  const did = `${before ? "" : `First top-up at ${sellerName}: `}${amount} of credit in the app ${a.target.app} of ${sellerName}, for ${a.payer.app ? `your app ${a.payer.app}` : "your AI (useApp)"}, paid with the saved card (Stripe's receipt comes from ${sellerName}).`;
+  const did = `${before ? "" : `First top-up at ${sellerName}: `}${amount} of credit in the app ${a.target.app} of ${sellerName}, for ${a.payer.app ? `your app ${a.payer.app}` : "your AI (useApp)"}, paid with the card of this company's payer (Agents buying; Stripe's receipt comes from ${sellerName}).`;
   await (companyDo(env, a.payer.companyId) as unknown as { openLog(did: string): Promise<void> }).openLog(did).catch((e) => console.error("open: top-up not in the log", String(e).slice(0, 160)));
   return out.credited;
 }

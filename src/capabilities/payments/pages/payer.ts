@@ -4,6 +4,7 @@
 import { escapeHtml } from "../../../platform/types";
 import type { Brand } from "../../../platform/brand";
 import { moneyInput, shell } from "./billing";
+import { mandateBox } from "../agent-mandate";
 
 export interface PayerPageView {
   email: string;
@@ -69,7 +70,7 @@ ${what}
       ? `<section class="card feat"><h2>Your card</h2><p class="muted">Stripe confirms it in a moment. This page follows. <a href="${action}">Start over</a></p></section>`
       : `<section class="card feat"><h2>1. Your card</h2>
 ${v.saved ? `<form method="post" action="${action}">${op("auto")}<div class="row"><span class="muted">${escapeHtml(v.saved)}</span><button type="submit" class="pri">Use it, with auto-recharge</button></div></form>` : ""}
-<form method="post" action="${action}">${op("card")}<div class="row"><span class="muted">First top-up</span>${moneyInput("First top-up (USD)", `name="amount" type="number" min="10" max="1000" value="10"`)}<button type="submit" class="${v.saved ? "sec" : "pri"}">${v.saved ? "Another card" : "Add card"}</button></div></form>
+<form method="post" action="${action}">${op("card")}<div class="row"><span class="muted">First top-up</span>${moneyInput("First top-up (USD)", `name="amount" type="number" min="10" max="1000" value="10"`)}<button type="submit" class="${v.saved ? "sec" : "pri"}">${v.saved ? "Another card" : "Add card"}</button></div><div class="row">${mandateBox(brand)}</div></form>
 <p class="note">Credit in your own wallet. Below $5 it adds $20 by itself, up to $100 a month. <a href="/billing">A fixed amount a month instead</a></p></section>
 <p class="can">2. Then you set your limit and accept, here.</p>`;
     const accept = `<section class="card feat"><h2>Your monthly limit</h2>

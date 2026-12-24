@@ -237,13 +237,12 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   await env.DB.prepare(`DELETE FROM old_form_company WHERE company_id = ?`).bind(companyId).run().catch((e) => console.log("old forms forget on company delete failed", String(e).slice(0, 120)));
   // (the older weekly review's state, ended 24 Dec: weekly_review, until it is dropped)
   await env.DB.prepare(`DELETE FROM weekly_review WHERE company_id = ?`).bind(companyId).run().catch((e) => console.log("weekly review forget on company delete failed", String(e).slice(0, 120)));
-  // ... its apps' Open Access objects, and its agents' top-up switch (app-open-pages.ts)
+  // ... its apps' Open Access objects (app-open-pages.ts)
   // (credit that came after the delete's check: kept, so its refunds still reach it)
   await (await late())
     .openWipe(env, companyId)
     .then((kept) => {
       if (kept) console.error("open access kept on company delete", companyId, kept.kept.slice(0, 200));
-      return env.DB.prepare(`DELETE FROM open_autopay WHERE company_id = ?`).bind(companyId).run();
     })
     .catch((e) => console.log("open access forget on company delete failed", String(e).slice(0, 120)));
   // ... and its saved identity (company-identity.ts)

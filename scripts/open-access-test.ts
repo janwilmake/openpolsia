@@ -45,7 +45,8 @@ import { parseOpen } from "../src/capabilities/hosting/app-open-config";
 import { CALLER_HEADER, CALLER_TOKEN_HEADER, KEY_COOKIE, OPEN_ONLY_HEADER, callerId, firmkitName, ipHash, keyOf, openCall, openStub, withoutKeyCookie, type OpenOutcome } from "../src/capabilities/hosting/app-open-gate";
 import { JWKS_PATH, NO_ID_KEY, TOKEN_ISSUER, callerSub, jwksResponse, readCaller, signCaller } from "../src/capabilities/hosting/app-open-token";
 import { AppOpen, OPEN_OBJECT_LIMITS } from "../src/capabilities/hosting/app-open-object";
-import { OPEN_LIMITS, autoPayConsent, autoPayOf, autoPayStripe, forgetSellerMoney, mintKey, openAutoPay, openCreditLeft, openHooks, openMinimum, openPages, openRefused, openStripeEvent, openWipe, setAutoPay } from "../src/capabilities/hosting/app-open-pages";
+import { OPEN_LIMITS, autoPayStripe, forgetSellerMoney, mintKey, openAutoPay, openCreditLeft, openHooks, openMinimum, openPages, openRefused, openStripeEvent, openWipe } from "../src/capabilities/hosting/app-open-pages";
+import { MANDATE, TIED_SQL, agentPayer, grantMandate, mandateFromCheckout, mandateRecord, mandateText, revokeMandate } from "../src/capabilities/payments/agent-mandate";
 import { StripeApiError } from "../src/capabilities/payments/stripe-connect";
 import { sha256Hex } from "../src/platform/encode";
 import { runtimeModuleSource } from "../src/capabilities/hosting/app-runtime";
@@ -725,9 +726,14 @@ function agentWorld() {
     return { id: pi, status: "canceled" };
   };
   const a = { target: target(), v: version(CFG), ref, id: oid("Z"), payer: { companyId: "co2", app: "agent" } };
+  // The payer's mandate (agent-mandate.ts), each newer than the last
+  let at = Date.now() - 60_000;
+  const allow = (cents: number, o: { user?: string; pm?: string; customer?: string } = {}) =>
+    grantMandate(w.env.DB, { userId: o.user ?? "u_payer", cents, text: mandateText({ name: "Firmkit" }, cents), page: "billing", at: (at = Math.max(Date.now(), at + 1)), customer: o.customer ?? "cus_payer", paymentMethod: o.pm ?? "pm_saved", card: "visa 4242" });
   return {
     w,
     a,
+    allow,
     calls,
     setCharge: (f: (p: any) => any) => (charge = f),
     done: () => {
@@ -737,25 +743,37 @@ function agentWorld() {
   };
 }
 
-await test("agents: off by default (no consent: no Stripe call); the switch stores the consent text and time", async () => {
+await test("agents: off by default (no mandate: no Stripe call); the mandate keeps the text, its version and page, the card and the time; off keeps the record", async () => {
   const t = agentWorld();
   try {
     assert.equal(await openAutoPay(t.w.env, t.a), false);
     assert.equal(t.calls.length, 0);
-    await setAutoPay(t.w.env.DB, "co2", "u_payer", 2000);
-    const row = t.w.q("SELECT * FROM open_autopay")[0];
+    assert.equal(await t.allow(2000), true);
+    const row = t.w.q("SELECT * FROM agent_mandate")[0];
+    assert.equal(row.user_id, "u_payer", "one per person, not per company");
     assert.equal(row.month_max_cents, 2000);
-    assert.equal(row.consent_text, autoPayConsent(20), "the text as shown, its monthly most in it");
-    assert.ok(Date.parse(row.consented_at) > Date.now() - 60_000);
-    await setAutoPay(t.w.env.DB, "co2", "u_payer", 0);
-    assert.equal(await openAutoPay(t.w.env, t.a), false, "off again");
-    assert.equal(t.w.q("SELECT consent_text FROM open_autopay")[0].consent_text, autoPayConsent(20), "what they agreed to stays on record");
-    // An old consent keeps its own text until the owner turns it on (or saves) again
-    t.w.main.prepare(`UPDATE open_autopay SET consent_text = 'the 2026 text', month_max_cents = 2000`).run();
-    await setAutoPay(t.w.env.DB, "co2", "u_payer", 0);
-    assert.equal(t.w.q("SELECT consent_text FROM open_autopay")[0].consent_text, "the 2026 text", "off: the old text stays");
-    await setAutoPay(t.w.env.DB, "co2", "u_payer", 3500);
-    assert.equal(t.w.q("SELECT consent_text FROM open_autopay")[0].consent_text, autoPayConsent(35), "on again: the text shown now");
+    assert.equal(row.consent_text, "Let the AI of every company I pay for also buy from other apps on Firmkit with this card, up to €20 a month in all. The app charges this card and emails me the receipt; I can turn it off anytime on my account page.");
+    assert.equal(row.consent_version, MANDATE.version);
+    assert.equal(row.consent_page, "billing");
+    assert.deepEqual([row.stripe_customer_id, row.payment_method_id, row.card_label], ["cus_payer", "pm_saved", "visa 4242"]);
+    assert.ok(Date.parse(row.consented_at) > Date.now() - 120_000);
+    assert.equal(await revokeMandate(t.w.env.DB, "u_payer"), true);
+    assert.equal(await openAutoPay(t.w.env, t.a), false, "off: no top-up");
+    assert.equal(t.calls.length, 0);
+    const kept = t.w.q("SELECT consent_text, revoked_at FROM agent_mandate")[0];
+    assert.match(kept.consent_text, /up to €20 a month/, "what they agreed to stays on record");
+    assert.ok(kept.revoked_at);
+    // A Checkout's webhook from before the turn-off (or again): nothing changes
+    assert.equal(await mandateFromCheckout(t.w.env.DB, "u_payer", { agents_mandate: "2000", agents_mandate_page: "billing", agents_mandate_at: String(Date.now() - 3_600_000), agents_mandate_text: "old" }, { customer: "cus_payer", paymentMethod: "pm_saved" }), false);
+    assert.ok(t.w.q("SELECT revoked_at FROM agent_mandate")[0].revoked_at, "still off");
+    // Metadata nobody wrote (no time, no page, too much): nothing
+    for (const bad of [{ agents_mandate: "2000" }, { agents_mandate: "999999999", agents_mandate_page: "billing", agents_mandate_at: String(Date.now()), agents_mandate_text: "x" }, { agents_mandate: "2000", agents_mandate_page: "elsewhere", agents_mandate_at: String(Date.now()), agents_mandate_text: "x" }])
+      assert.equal(await mandateFromCheckout(t.w.env.DB, "u_payer", bad, { customer: "cus_payer", paymentMethod: "pm_saved" }), false);
+    // On again (a newer yes, a later millisecond than the turn-off): on
+    await new Promise((r) => setTimeout(r, 2));
+    assert.equal(await t.allow(3500), true);
+    assert.equal((await mandateRecord(t.w.env.DB, "u_payer"))!.revokedAt, null);
+    assert.equal(await openAutoPay(t.w.env, t.a), true);
   } finally {
     t.done();
   }
@@ -764,7 +782,7 @@ await test("agents: off by default (no consent: no Stripe call); the switch stor
 await test("agents: the saved card cloned to the seller's account, one direct charge there, credited, logged", async () => {
   const t = agentWorld();
   try {
-    await setAutoPay(t.w.env.DB, "co2", "u_payer", 2000);
+    await t.allow(2000);
     assert.equal(await openAutoPay(t.w.env, t.a), true);
     const [clone, charge] = t.calls;
     assert.deepEqual([clone.what, clone.account, clone.args], ["clone", "acct_co1", { customer: "cus_payer", pm: "pm_saved" }]);
@@ -803,12 +821,12 @@ await test("agents: the saved card cloned to the seller's account, one direct ch
 await test("agents: the month's most; one top-up in flight per caller; never for the seller itself or a preview", async () => {
   const t = agentWorld();
   try {
-    await setAutoPay(t.w.env.DB, "co2", "u_payer", 900);
+    await t.allow(900);
     assert.equal(await openAutoPay(t.w.env, t.a), true);
     assert.equal(await openAutoPay(t.w.env, { ...t.a, id: oid("Y") }), false, "500 + 500 is over 900");
     assert.equal(t.calls.filter((c) => c.what === "charge").length, 1);
-    await setAutoPay(t.w.env.DB, "co2", "u_payer", 5000);
-    t.w.main.prepare(`INSERT INTO open_autopay_charge (id, payer_company_id, seller_company_id, app, caller_id, cents, currency, eur_cents, status, created_at) VALUES ('x', 'co2', 'co1', 'api', ?, 500, 'eur', 500, 'pending', ?)`).run(oid("X"), new Date().toISOString());
+    await t.allow(5000);
+    t.w.main.prepare(`INSERT INTO open_autopay_charge (id, payer_company_id, payer_user_id, seller_company_id, app, caller_id, cents, currency, eur_cents, status, created_at) VALUES ('x', 'co2', 'u_payer', 'co1', 'api', ?, 500, 'eur', 500, 'pending', ?)`).run(oid("X"), new Date().toISOString());
     assert.equal(await openAutoPay(t.w.env, { ...t.a, id: oid("X") }), false, "one in flight");
     assert.equal(await openAutoPay(t.w.env, { ...t.a, payer: { companyId: "co1", app: "x" } }), false, "the seller's own agents");
     assert.equal(await openAutoPay(t.w.env, { ...t.a, target: target({ env: "preview" }) }), false, "previews never charge");
@@ -818,10 +836,143 @@ await test("agents: the month's most; one top-up in flight per caller; never for
   }
 });
 
+await test("agents: one mandate per payer: its month's most spans every company they pay for, each top-up names the company that called", async () => {
+  const t = agentWorld();
+  try {
+    const now = new Date().toISOString();
+    t.w.main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('co3', 'u_payer', 'Second Co', 'co3', 'x', ?)`).run(now);
+    await t.allow(1000);
+    assert.equal(await openAutoPay(t.w.env, t.a), true, "co2's first €5");
+    assert.equal(await openAutoPay(t.w.env, { ...t.a, id: oid("Y"), payer: { companyId: "co3", app: "agent" } }), true, "co3's: the same mandate");
+    assert.equal(await openAutoPay(t.w.env, { ...t.a, id: oid("X"), payer: { companyId: "co3", app: "agent" } }), false, "€10 used across both: the most");
+    assert.equal(await openAutoPay(t.w.env, { ...t.a, id: oid("W") }), false, "co2 too");
+    assert.deepEqual(t.w.q("SELECT payer_company_id AS c, payer_user_id AS u FROM open_autopay_charge ORDER BY created_at, payer_company_id"), [{ c: "co2", u: "u_payer" }, { c: "co3", u: "u_payer" }]);
+    assert.equal(t.calls.filter((c) => c.what === "charge").length, 2);
+  } finally {
+    t.done();
+  }
+});
+
+await test("agents: no charge at a seller the payer owns or pays for; none with a card the mandate doesn't cover; none before migration 0203", async () => {
+  const t = agentWorld();
+  try {
+    await t.allow(5000);
+    // The seller is the payer's own company
+    t.w.main.prepare(`UPDATE "company" SET user_id = 'u_payer' WHERE id = 'co1'`).run();
+    assert.equal(await openAutoPay(t.w.env, t.a), false, "their own company");
+    assert.equal((await agentPayer(t.w.env, "co2", "co1"))!.why, "seller");
+    t.w.main.prepare(`UPDATE "company" SET user_id = 'u_seller' WHERE id = 'co1'`).run();
+    // Another saved card since: not the one it covers
+    t.w.main.prepare(`UPDATE wallet SET payment_method_id = 'pm_new' WHERE user_id = 'u_payer'`).run();
+    assert.equal(await openAutoPay(t.w.env, t.a), false, "another card");
+    assert.equal((await agentPayer(t.w.env, "co2", "co1"))!.why, "card");
+    t.w.main.prepare(`UPDATE wallet SET payment_method_id = 'pm_saved' WHERE user_id = 'u_payer'`).run();
+    assert.equal(t.calls.length, 0, "no Stripe call");
+    // A team payer (payer-of.ts): their mandate, not the owner's
+    assert.equal((await agentPayer(t.w.env, "co2", "co1"))!.userId, "u_payer");
+    // Before migration 0203: nobody's agents buy
+    t.w.main.exec(`DROP TABLE agent_mandate`);
+    assert.equal(await openAutoPay(t.w.env, t.a), false);
+    assert.equal((await agentPayer(t.w.env, "co2", "co1"))!.why, "none");
+    assert.equal(t.calls.length, 0);
+  } finally {
+    t.done();
+  }
+});
+
+await test("agents: never at a seller tied to the calling company: an admin, member or owner of the caller who owns or runs the seller, or the payer as its admin; an unrelated seller is charged", async () => {
+  const t = agentWorld();
+  try {
+    const now = new Date().toISOString();
+    t.w.main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u_x', 'x', 'x@example.com', 1, ?, ?)`).run(now, now);
+    await t.allow(5000);
+    const member = (company: string, user: string, role: string) => t.w.main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES (?, ?, ?, ?)`).run(company, user, role, now);
+    const clear = () => t.w.main.exec(`DELETE FROM company_member; UPDATE "company" SET user_id = 'u_seller' WHERE id = 'co1'`);
+    const refused = async (what: string) => {
+      assert.equal((await agentPayer(t.w.env, "co2", "co1"))!.why, "seller", what);
+      assert.equal(await openAutoPay(t.w.env, { ...t.a, id: oid("T") }), false, what);
+      clear();
+    };
+    // An admin of the calling company owns the seller
+    member("co2", "u_x", "admin");
+    t.w.main.prepare(`UPDATE "company" SET user_id = 'u_x' WHERE id = 'co1'`).run();
+    await refused("admin owns the seller");
+    // A plain member of the calling company owns the seller
+    member("co2", "u_x", "member");
+    t.w.main.prepare(`UPDATE "company" SET user_id = 'u_x' WHERE id = 'co1'`).run();
+    await refused("member owns the seller");
+    // A member of the calling company is the seller's admin
+    member("co2", "u_x", "member");
+    member("co1", "u_x", "admin");
+    await refused("member is the seller's admin");
+    // The payer is the seller's admin
+    member("co1", "u_payer", "admin");
+    await refused("payer is the seller's admin");
+    // The calling company's owner owns the seller while a team member pays (TIED_SQL with another payer)
+    const tied = (cp: string, sp: string) => t.w.main.prepare(`SELECT ${TIED_SQL("?1", "?2", "?3", "?4")} AS t`).get("co2", "co1", cp, sp)!.t;
+    t.w.main.prepare(`UPDATE "company" SET user_id = 'u_payer' WHERE id = 'co1'`).run();
+    assert.equal(tied("u_team", "u_payer"), 1, "owner owns the seller");
+    clear();
+    assert.equal(tied("u_team", "u_seller"), 0);
+    assert.equal(tied("u_team", "u_payer"), 1, "the seller's payer owns the caller");
+    // A plain member of the seller (no payouts, no admin) doesn't tie it
+    member("co1", "u_x", "member");
+    member("co2", "u_x", "member");
+    assert.equal(t.calls.length, 0, "no Stripe call so far");
+    assert.equal((await agentPayer(t.w.env, "co2", "co1"))!.why, "ok");
+    assert.equal(await openAutoPay(t.w.env, t.a), true, "an unrelated seller: charged");
+    assert.equal(t.calls.filter((c) => c.what === "charge").length, 1);
+  } finally {
+    t.done();
+  }
+});
+
+await test("agents: tied between the check and the claim: the claim reads the teams in its own statement, no charge", async () => {
+  const t = agentWorld();
+  try {
+    await t.allow(2000);
+    const db = t.w.env.DB;
+    t.w.env.DB = {
+      ...db,
+      prepare: (q: string) => {
+        if (/^\s*INSERT INTO open_autopay_charge/.test(q)) t.w.main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('co1', 'u_payer', 'admin', ?)`).run(new Date().toISOString());
+        return db.prepare(q);
+      }
+    };
+    assert.equal(await openAutoPay(t.w.env, t.a), false);
+    t.w.env.DB = db;
+    assert.equal(t.w.q("SELECT COUNT(*) AS n FROM open_autopay_charge")[0].n, 0, "not claimed");
+    assert.equal(t.calls.length, 0, "no Stripe call");
+  } finally {
+    t.done();
+  }
+});
+
+await test("agents: turned off between the check and the claim: the claim reads the mandate in its own statement, no charge", async () => {
+  const t = agentWorld();
+  try {
+    await t.allow(2000);
+    const db = t.w.env.DB;
+    t.w.env.DB = {
+      ...db,
+      prepare: (q: string) => {
+        if (/^\s*INSERT INTO open_autopay_charge/.test(q)) t.w.main.prepare(`UPDATE agent_mandate SET revoked_at = ?, updated_at = ?`).run(new Date().toISOString(), new Date().toISOString());
+        return db.prepare(q);
+      }
+    };
+    assert.equal(await openAutoPay(t.w.env, t.a), false);
+    t.w.env.DB = db;
+    assert.equal(t.w.q("SELECT COUNT(*) AS n FROM open_autopay_charge")[0].n, 0, "not claimed");
+    assert.equal(t.calls.length, 0, "no Stripe call");
+  } finally {
+    t.done();
+  }
+});
+
 await test("agents: SCA required or declined: no credit, the payment cancelled, the 402 with the buy link, no retry of that seller for a day", async () => {
   const t = agentWorld();
   try {
-    await setAutoPay(t.w.env.DB, "co2", "u_payer", 5000);
+    await t.allow(5000);
     t.setCharge(() => {
       throw new StripeApiError(402, { error: { code: "authentication_required", payment_intent: { id: "pi_sca", status: "requires_action" } } });
     });
@@ -846,7 +997,7 @@ await test("agents: SCA required or declined: no credit, the payment cancelled, 
 await test("agents: through the gate: the free call, then one top-up and the call goes through", async () => {
   const t = agentWorld();
   try {
-    await setAutoPay(t.w.env.DB, "co2", "u_payer", 2000);
+    await t.allow(2000);
     assert.equal((await call(t.w, { headers: { [CALLER_TOKEN_HEADER]: await firm() }, hooks: openHooks })).res.headers.get("Firmkit-Free-Left"), "0");
     const paid = await call(t.w, { headers: { [CALLER_TOKEN_HEADER]: await firm() }, hooks: openHooks });
     assert.equal(paid.res.status, 200);
@@ -858,17 +1009,18 @@ await test("agents: through the gate: the free call, then one top-up and the cal
   }
 });
 
-await test("(6) agents: only while the person who turned it on owns the company; a handover turns it off", async () => {
+await test("(6) agents: the company's payer pays: after a handover the new owner's own mandate, never the old owner's", async () => {
   const t = agentWorld();
   try {
-    await setAutoPay(t.w.env.DB, "co2", "u_payer", 2000);
-    assert.ok(await autoPayOf(t.w.env.DB, "co2"));
-    t.w.main.prepare(`UPDATE "company" SET user_id = 'u_seller' WHERE id = 'co2'`).run();
-    assert.equal(await autoPayOf(t.w.env.DB, "co2"), null, "another owner: not their card");
-    assert.equal(await openAutoPay(t.w.env, t.a), false);
+    await t.allow(2000);
+    const now = new Date().toISOString();
+    t.w.main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u_new', 'x', 'new@example.com', 1, ?, ?)`).run(now, now);
+    t.w.main.prepare(`UPDATE "company" SET user_id = 'u_new' WHERE id = 'co2'`).run();
+    assert.equal((await agentPayer(t.w.env, "co2", "co1"))!.userId, "u_new");
+    assert.equal(await openAutoPay(t.w.env, t.a), false, "the new owner gave none");
     assert.equal(t.calls.length, 0);
     const src = readFileSync(join(ROOT, "src/platform/handover.ts"), "utf8");
-    assert.match(src, /UPDATE open_autopay SET month_max_cents = 0, updated_at = \?3 WHERE company_id = \?2 AND \$\{here\}/);
+    assert.doesNotMatch(src, /open_autopay/, "nothing per company to turn off");
   } finally {
     t.done();
   }
@@ -877,9 +1029,9 @@ await test("(6) agents: only while the person who turned it on owns the company;
 await test("(7) agents: the webhook marks the row succeeded and credits only with a row; a refused payment that reached Stripe counts toward the cap", async () => {
   const t = agentWorld();
   try {
-    await setAutoPay(t.w.env.DB, "co2", "u_payer", 900);
+    await t.allow(900);
     // A payment the agent saw fail, but Stripe finished later
-    t.w.main.prepare(`INSERT INTO open_autopay_charge (id, payer_company_id, seller_company_id, app, caller_id, cents, currency, eur_cents, status, reason, payment_intent, created_at) VALUES ('fkap_late', 'co2', 'co1', 'api', ?, 500, 'eur', 500, 'failed', 'timeout', 'pi_late', ?)`).run(oid("Z"), new Date(Date.now() - 2 * 86_400_000).toISOString());
+    t.w.main.prepare(`INSERT INTO open_autopay_charge (id, payer_company_id, payer_user_id, seller_company_id, app, caller_id, cents, currency, eur_cents, status, reason, payment_intent, created_at) VALUES ('fkap_late', 'co2', 'u_payer', 'co1', 'api', ?, 500, 'eur', 500, 'failed', 'timeout', 'pi_late', ?)`).run(oid("Z"), new Date(Date.now() - 2 * 86_400_000).toISOString());
     assert.equal(await openAutoPay(t.w.env, { ...t.a, id: oid("Y") }), false, "500 that may still be paid + 500 is over 900");
     assert.equal(t.calls.length, 0);
     const meta = { fk_open: "1", fk_auto: "1", fk_company: "co1", fk_app: "api", fk_env: "production", fk_key: "api", fk_inc: INC, fk_region: "", fk_obj: oid("Z") };
@@ -1129,42 +1281,39 @@ await test("second review (2): the delete check reads every credited object, pag
 await test("second review (3): one agent top-up is about €5 at most; a seller whose call can cost more is never auto-paid", async () => {
   const t = agentWorld();
   try {
-    await setAutoPay(t.w.env.DB, "co2", "u_payer", 100_000);
+    await t.allow(100_000);
     assert.equal(await openAutoPay(t.w.env, { ...t.a, v: version({ free: {}, price: 10_000 }) }), false, "price 10000: a person decides");
     assert.equal(await openAutoPay(t.w.env, { ...t.a, v: version({ free: {}, price: 5, maxPrice: 600 }) }), false, "maxPrice over €5");
     assert.equal(t.calls.length, 0, "no Stripe call");
     assert.equal(await openAutoPay(t.w.env, { ...t.a, v: version({ free: {}, price: 5, maxPrice: 500 }) }), true);
     assert.equal(t.calls.find((c) => c.what === "charge")!.args.amount, 500);
-    for (const f of ["public/terms.html"]) assert.match(readFileSync(join(ROOT, f), "utf8"), /about €5 at a time[\s\S]{0,80}An app whose single call can cost more than one top-up is never paid this way/);
+    for (const f of ["public/terms.html", "public/terms-2027-02-01-b.html", "public/terms-2027-02-01-c.html"]) assert.match(readFileSync(join(ROOT, f), "utf8").replace(/\s+/g, " "), /about €5 at a time[\s\S]{0,320}An app whose single call can cost more than one top-up is never paid this way/, f);
     // The consent stays short (the founder, 24 Dec 2026): the safeguard is in the code above and in the docs, not in it
-    assert.doesNotMatch(autoPayConsent(20), /single call/);
-    assert.match(autoPayConsent(20), /^- About €5 at a time, at most €20 a month$/m);
+    assert.doesNotMatch(mandateText({ name: "Firmkit" }, 2000), /single call/);
+    assert.match(mandateText({ name: "Firmkit" }, 2000), /with this card, up to €20 a month/);
     assert.match(readFileSync(join(ROOT, "skills/launch/payments.md"), "utf8"), /An app whose single call can cost more than one top-up is never paid this way\./);
   } finally {
     t.done();
   }
 });
 
-await test("second review (4): before migration 0189 nothing breaks: no credit, nothing listed, handovers skip the switch", async () => {
+await test("second review (4): before migration 0189 nothing breaks: no credit, nothing listed", async () => {
   const w = world();
   for (const tb of ["open_object", "open_pi", "open_pi_dispute", "open_gone"]) w.main.exec(`DROP TABLE ${tb}`);
   assert.equal(await openCreditLeft(w.env, "co1", "api"), null);
   assert.equal(await openWipe(w.env, "co1", "api"), null);
   const key = await mintKey(w.env, ref, oid("A"), "google");
   assert.equal((await call(w, { headers: bearer(key) })).res.status, 200);
-  const src = readFileSync(join(ROOT, "src/platform/handover.ts"), "utf8");
-  assert.match(src, /if \(autopayMissing\(e\)\) done = await handOver\(db, way, v, false, false\);/);
-  assert.match(src, /const autopayMissing = \(e: unknown\) => \/no such table: open_autopay\/i/);
 });
 
 await test("second review (6): the privacy statement, the terms and the consent say what is kept and what the card copy shows", async () => {
-  for (const f of ["public/privacy.html"]) {
+  for (const f of ["public/privacy.html", "public/privacy-2027-02-01-b.html", "public/privacy-2027-02-01-c.html"]) {
     const t = readFileSync(join(ROOT, f), "utf8");
-    for (const want of [/SHA-256 of each key/, /each paid call for 90 days \(when, the method and path/, /daily totals of free and paid calls for 400 days/, /each top-up \(Stripe's payment id/, /__Host-fk_key, one\s+year/, /copies the owner's saved card to the selling company's Stripe account, which then sees the card's brand, last 4 digits, expiry and billing name/, /email address goes to Stripe as the receipt address/])
+    for (const want of [/SHA-256 of each key/, /each paid call for 90 days \(when, the method and path/, /daily totals of free and paid calls for 400 days/, /each top-up \(Stripe's payment id/, /__Host-fk_key, one\s+year/, /copies your saved card to the selling company's Stripe account, which then sees the card's brand, last 4 digits, expiry and billing name/, /email address goes to Stripe as the receipt address/])
       assert.match(t, want, `${f}: ${want}`);
   }
-  for (const f of ["public/terms.html"]) assert.match(readFileSync(join(ROOT, f), "utf8"), /copied to that company's Stripe account \(it\s+sees the card's brand, last 4 digits, expiry and billing name\)[\s\S]{0,80}receipt goes\s+to the owner's email address/);
-  assert.match(autoPayConsent(20), /^- The seller charges my card through its Stripe \(it sees brand, last 4, expiry, name\) and emails me the receipt$/m);
+  for (const f of ["public/terms.html", "public/terms-2027-02-01-b.html", "public/terms-2027-02-01-c.html"]) assert.match(readFileSync(join(ROOT, f), "utf8").replace(/\s+/g, " "), /copied to that company's Stripe account \(it sees the card's brand, last 4 digits, expiry and billing name\)[\s\S]{0,80}receipt goes to your email address/, f);
+  assert.match(mandateText({ name: "Firmkit" }, 2000), /^Let the AI of every company I pay for .* The app charges this card and emails me the receipt/);
 });
 
 await test("second review (7): credit that came after the delete's check keeps the objects; an old incarnation's objects go when another app has the name", async () => {
@@ -1231,8 +1380,8 @@ await test("second review (9): the key and the session's mark in one step; the c
   // No answer from Stripe while charging: unknown, with the key, counted toward the cap
   const t = agentWorld();
   try {
-    await setAutoPay(t.w.env.DB, "co2", "u_payer", 900);
-    assert.equal(t.w.q("SELECT consent_text FROM open_autopay")[0].consent_text, autoPayConsent(9), "the text the company page shows, exactly");
+    await t.allow(900);
+    assert.equal(t.w.q("SELECT consent_text FROM agent_mandate")[0].consent_text, mandateText({ name: "Firmkit" }, 900), "the text the page shows, exactly");
     t.setCharge(() => {
       throw new Error("network lost");
     });
@@ -1960,7 +2109,7 @@ await test("useApp's request (open only): without a token that checks, 401, neve
 await test("agents' top-up through the gate is never silent: Firmkit-Topped-Up on that call; the payer's log names useApp when the AI called", async () => {
   const t = agentWorld();
   try {
-    await setAutoPay(t.w.env.DB, "co2", "u_payer", 2000);
+    await t.allow(2000);
     await call(t.w, { headers: { [CALLER_TOKEN_HEADER]: await firm() }, hooks: openHooks });
     const paid = await call(t.w, { headers: { [CALLER_TOKEN_HEADER]: await firm() }, hooks: openHooks });
     assert.equal(paid.res.status, 200);

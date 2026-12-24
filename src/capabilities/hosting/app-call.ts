@@ -15,8 +15,10 @@
 // a caller token (app-open-token.ts) whose subject is opaque per (this
 // company, that app). The request is served in-process as a visitor's
 // (the worker's own handler: the app's block rules, rate limits and Open
-// Access's gate: free calls, then credit, an agent's top-up only when this
-// company's owner turned Agents buying on), never sent out; an address
+// Access's gate: free calls, then credit, an agent's top-up only when the
+// person who pays for this company gave their mandate: Agents buying,
+// agent-mandate.ts; without it, the 402's answer links them to it), never
+// sent out; an address
 // that isn't an app here is refused before anything is sent. Owners and
 // admins only (it may spend the company's credit); a day's most per
 // company of its own (never lifted). What it cost or left comes in plain
@@ -42,6 +44,7 @@ import { ownHostRequest, readPrefix } from "./apps";
 import { CALLER_TOKEN_HEADER, OPEN_ONLY_HEADER } from "./app-open-gate";
 import { NO_ID_KEY, idKeys, signCaller } from "./app-open-token";
 import { OPEN_BUY_PATH } from "./app-open-config";
+import { AGENTS_BUYING_PATH, MANDATE, agentPayer, eurText } from "../payments/agent-mandate";
 import type { AppTarget } from "./app-serve";
 
 const SIGN_IN_HINT =
@@ -227,7 +230,7 @@ async function callOther(ctx: ToolContext, u: URL, t: AppTarget, i: { method: st
     contentType: type,
     ...(freeLeft !== undefined ? { freeLeft } : {}),
     ...(balance !== undefined ? { balance } : {}),
-    ...(res.headers.get("Firmkit-Topped-Up") === "1" ? { toppedUp: "This company's card topped up its credit in this app for this call (Agents buying; the owner's email has the receipt)." } : {})
+    ...(res.headers.get("Firmkit-Topped-Up") === "1" ? { toppedUp: "The card of whoever pays for this company topped up its credit in this app for this call (Agents buying); the receipt went to their email." } : {})
   };
   // The platform's 402 (no free call left, no credit): the price, and the
   // buy page for the founder to open (always this app's own /.firmkit/buy)
@@ -240,8 +243,10 @@ async function callOther(ctx: ToolContext, u: URL, t: AppTarget, i: { method: st
         ...(Number.isFinite(p.max_price) ? { maxPrice: p.max_price } : {}),
         ...(typeof p.currency === "string" ? { currency: p.currency } : {}),
         ...(Number.isFinite(p.balance) ? { balance: p.balance } : {}),
-        ...(buy ? { buy, forTheFounder: "The free calls are used and there is no credit: give the founder this link to buy credit (from about €5, paid to that company). Agents buying on the company page lets this company top up by itself, within its monthly most." } : { note: "No paid calls here now: try again tomorrow (UTC)." })
+        ...(buy ? { buy, forTheFounder: "The free calls are used and there is no credit: give the founder this link to buy credit (from about €5, paid to that company)." } : { note: "No paid calls here now: try again tomorrow (UTC)." })
       };
+      // No top-up ran: without a mandate, the one-tap link that gives it
+      if (buy && res.status === 402 && t.env === "production") (out.payment as Record<string, unknown>).agentsBuying = await agentsBuyingHint(ctx, t.companyId);
     } catch {}
     return out;
   }
@@ -252,6 +257,27 @@ async function callOther(ctx: ToolContext, u: URL, t: AppTarget, i: { method: st
   if (location) out.location = wrapUntrusted(`the Location header of ${label}`, location.slice(0, 300));
   out.ms = Date.now() - started;
   return out;
+}
+
+/** A 402's part on Agents buying (agent-mandate.ts): the payer's mandate
+ *  lets this company's AI top up by itself; none, off or for another card:
+ *  the page that gives it, for the payer (the caller, or the one who pays) */
+async function agentsBuyingHint(ctx: ToolContext, sellerId: string): Promise<Record<string, unknown> | undefined> {
+  const who = await agentPayer(ctx.env!, ctx.companyId, sellerId).catch(() => null);
+  if (!who || who.why === "seller") return undefined;
+  if (who.why === "ok")
+    return { on: `Agents buying is on (up to €${eurText(who.mandate!.monthMaxCents)} a month across the companies its payer pays for), but no top-up ran here: the month's most is reached, the card was refused, one call here can cost more than one top-up, or a top-up here failed in the last day. A person buys with the buy link.` };
+  const origin = ctx.mcp?.origin;
+  if (!origin) return undefined;
+  const link = `${origin}${AGENTS_BUYING_PATH}?via=app`;
+  const why = who.why === "card" ? "Agents buying was given for another card than the saved one" : who.why === "off" ? "Agents buying is turned off" : "Agents buying isn't on";
+  const self = ctx.mcp?.userId === who.userId;
+  return {
+    link,
+    [self ? "forTheFounder" : "forThePayer"]: self
+      ? `${why}. With it, this AI buys credit in other apps by itself (about €5 at a time, at most €${eurText(MANDATE.defaultCents)} a month unless they change it, receipts by email). Give the founder this link (one tap, signed in); after their yes, call again.`
+      : `${why}. Only the person who pays for this company can allow it: ask ${who.userId === who.ownerId ? "the owner" : "the team member who pays for it"} to open this link, signed in as themselves; after their yes, call again.`
+  };
 }
 
 export function useAppTool(ctx: ToolContext) {

@@ -17,6 +17,7 @@
 // members-test (the real worker's mcp.ts). Worker apps really run
 // (scripts/app-fakes.ts).
 // Run: node scripts/check.mjs call-app
+import { grantMandate, revokeMandate } from "../src/capabilities/payments/agent-mandate";
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { fakeCompany } from "./app-fakes";
@@ -515,9 +516,28 @@ await test("useApp, another company's app: a paid call says the balance and a to
   assert.match(paid.toppedUp, /topped up/);
   const no = await use({ app: SHOP + "/pay" });
   assert.equal(no.status, 402);
-  assert.deepEqual(no.payment, { price: 5, maxPrice: 5, currency: "eur", balance: 0, buy: SHOP + "/.firmkit/buy", forTheFounder: no.payment.forTheFounder });
-  assert.match(no.payment.forTheFounder, /Agents buying/);
+  assert.deepEqual(no.payment, { price: 5, maxPrice: 5, currency: "eur", balance: 0, buy: SHOP + "/.firmkit/buy", forTheFounder: no.payment.forTheFounder, agentsBuying: no.payment.agentsBuying });
+  assert.match(no.payment.forTheFounder, /buy credit/);
   assert.equal(no.body, undefined);
+  // Agents buying (agent-mandate.ts): the payer (here the caller) gave none: the one-tap link for them
+  assert.deepEqual(Object.keys(no.payment.agentsBuying), ["link", "forTheFounder"]);
+  assert.equal(no.payment.agentsBuying.link, "https://openpolsia.com/account/agents-buying?via=app");
+  assert.match(no.payment.agentsBuying.forTheFounder, /^Agents buying isn't on\. With it, this AI buys credit in other apps by itself \(about €5 at a time, at most €20 a month/);
+  // An admin who isn't the payer: the payer (the owner) must allow it, the link is for them
+  const admin = await use({ app: SHOP + "/pay" }, { user: "u5", role: "admin" });
+  assert.deepEqual(Object.keys(admin.payment.agentsBuying), ["link", "forThePayer"]);
+  assert.match(admin.payment.agentsBuying.forThePayer, /Only the person who pays for this company can allow it: ask the owner to open this link/);
+  // Given, for the saved card: no link, why no top-up ran
+  hosts.exec(`INSERT INTO wallet (user_id, payment_method_id, created_at, updated_at) VALUES ('u1', 'pm_1', 'x', 'x'); INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_1')`);
+  await grantMandate(hostsD1, { userId: "u1", cents: 2000, text: "t", page: "billing", at: Date.now(), customer: "cus_1", paymentMethod: "pm_1" });
+  const on = await use({ app: SHOP + "/pay" });
+  assert.deepEqual(Object.keys(on.payment.agentsBuying), ["on"]);
+  assert.match(on.payment.agentsBuying.on, /^Agents buying is on \(up to €20 a month/);
+  // Turned off: the link again, saying so
+  await revokeMandate(hostsD1, "u1");
+  assert.match((await use({ app: SHOP + "/pay" })).payment.agentsBuying.forTheFounder, /^Agents buying is turned off\./);
+  // An answer that is no 402: none
+  assert.equal((await use({ app: SHOP + "/free" })).payment, undefined);
   // A buy link elsewhere: never handed on
   const lie = await use({ app: SHOP + "/lie402" });
   assert.equal(lie.payment.buy, undefined);

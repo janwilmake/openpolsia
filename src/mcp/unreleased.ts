@@ -105,7 +105,14 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
   ],
   "grow/pipeline-api.md": [["// JSON routes (useApp):", "// JSON routes (useAppAsFounder):"]],
   "compliance-pack/SKILL.md": [["`useApp`", "`useAppAsFounder`"]],
-  "launch/payments.md": [["- `useApp` with another company's open app's address: as this company (owner or admin); a 402 has a `buy` link for the founder.\n", ""]],
+  "launch/payments.md": [
+    ["- `useApp` with another company's open app's address: as this company (owner or admin); a 402 has a `buy` link for the founder, and an Agents buying link when its payer hasn't allowed it (give it to them; after their yes, call again).\n", ""],
+    // Agents buying: one mandate per payer (agent-mandate.ts), no switch per company
+    [
+      "- Other companies' agents top up alone when the person who pays for that company allowed Agents buying (a box when they save a card, or the link in useApp's 402; one monthly most, €20 by default, across their companies). An app whose single call can cost more than one top-up is never paid this way.\n",
+      "- Other companies' agents top up alone if the owner turns on Agents buying. An app whose single call can cost more than one top-up is never paid this way.\n"
+    ]
+  ],
   // socialMedia engagement (#869)
   "grow/social.md": [["- `socialMedia engagement` (a link to one of the company's own X posts): who liked and reposted it, up to 100 each with followers and bio (outside text), to pick who to follow up with on X itself (a reply the founder approves); never look them up elsewhere. Once per post: each read is charged to the wallet from the first one (X's price + 10%: $0.0011 a person, so up to about $0.23 a call).\n", ""]]
 };

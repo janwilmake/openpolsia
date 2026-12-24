@@ -389,7 +389,7 @@ await test("the terms of 2027-02-01-b: 2027-02-01 (locked) plus only Open Access
   assert.equal(legalPageAt("privacy", Date.parse("2026-12-23T12:00:00Z") - 1), p.html, "until 2027-02-01-c takes effect");
   // Nothing else changed: without the added paragraphs, the line under the title and the link to its own privacy page, it is 2027-02-01 byte for byte
   const head = (id: string, eff: string, changed: string) => `<p class="updated">Version ${id}, in force from ${eff}. Last changed: ${changed}</p>`;
-  const base = (h: string) => h.replace(head("2027-02-01-b", "22 December 2026", "22 December 2026"), head("2027-02-01", "21 December 2026", "20 December 2026")).replace('<a href="/privacy/2027-02-01-b">', '<a href="/privacy/2027-02-01">');
+  const base = (h: string) => h.replace(head("2027-02-01-b", "22 December 2026", "24 December 2026"), head("2027-02-01", "21 December 2026", "20 December 2026")).replace('<a href="/privacy/2027-02-01-b">', '<a href="/privacy/2027-02-01">');
   const added = {
     terms: [/ {4}<p>\n {6}<strong>Your apps buying credit in other apps\.<\/strong>[\s\S]*?<\/p>\n/],
     privacy: [/ {4}<p>\n {6}<strong>Pay-per-call apps \(Open Access\)\.<\/strong>[\s\S]*?<\/p>\n/, / <strong>Agents' top-ups:<\/strong>[^<]*(?:<[^l][^<]*)*?(?=<\/li>)/, /A browser that gets a key for a pay-per-call app keeps it in a cookie on that app \(__Host-fk_key, one year\)\. /]
@@ -399,8 +399,14 @@ await test("the terms of 2027-02-01-b: 2027-02-01 (locked) plus only Open Access
   assert.equal(strip(p.html, added.privacy), raw("privacy-2027-02-01"));
   // What it adds (the live pages before the BV say the same)
   const flat = (h: string) => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-  for (const f of ["terms-2027-02-01-b", "terms"]) assert.match(flat(raw(f)), /copied to that company's Stripe account \(it sees the card's brand, last 4 digits, expiry and billing name\) and charged there, and its Stripe receipt goes to the owner's email address/, f);
-  for (const f of ["privacy-2027-02-01-b", "privacy"]) for (const want of [/SHA-256 of each key/, /each paid call for 90 days \(when, the method and path/, /daily totals of free and paid calls for 400 days/, /each top-up \(Stripe's payment id/, /a hash of the IP address that changes every day, deleted after 24 hours/, /__Host-fk_key, one year/, /the owner's email address goes to Stripe as the receipt address/]) assert.match(flat(raw(f)), want, `${f}: ${want}`);
+  // (one mandate per payer since 24 Dec 2026, agent-mandate.ts: "your" card and email, not the owner's; edited in place, better for users)
+  for (const [f, who] of [["terms-2027-02-01-b", "your"], ["terms-2027-02-01-c", "your"], ["terms", "your"]]) assert.match(flat(raw(f)), new RegExp(`copied to that company's Stripe account \\(it sees the card's brand, last 4 digits, expiry and billing name\\) and charged there, and its Stripe receipt goes to ${who} email address`), f);
+  for (const f of ["terms-2027-02-01-b", "terms-2027-02-01-c", "terms"]) {
+    assert.match(flat(raw(f)), /every company you pay for[^.]*\. These top-ups have their own most: they don't count toward your wallet's monthly spending limit\./, f);
+    assert.match(flat(raw(f)), /nor an app of a company whose owner, an admin or payer is you or someone in the company that buys/, f);
+    assert.doesNotMatch(flat(raw(f)), /When the owner of a company turns it on|a handover of the company turns it off/, f);
+  }
+  for (const [f, who] of [["privacy-2027-02-01-b", "your"], ["privacy-2027-02-01-c", "your"], ["privacy", "your"]]) for (const want of [/SHA-256 of each key/, /each paid call for 90 days \(when, the method and path/, /daily totals of free and paid calls for 400 days/, /each top-up \(Stripe's payment id/, /a hash of the IP address that changes every day, deleted after 24 hours/, /__Host-fk_key, one year/, new RegExp(`${who} email address goes to Stripe as the receipt address`)]) assert.match(flat(raw(f)), want, `${f}: ${want}`);
   // The final text, rendered as written; the hashes the admin publishes are the files' own, and the live hashes from the date
   assert.doesNotMatch(t.html + p.html, /\{\{|<!--\/?if:/);
   const anyEnv = { ...env, STRIPE_TAX: "1", FEE_FLAT_FROM: "2027-02-01T00:00:00Z", PRICING_V3_BILLING_FROM: "2027-02-01T00:00:00Z" };
@@ -944,7 +950,7 @@ await test("the terms of 2027-02-01-c: 2027-02-01-b (published, locked from its 
   assert.equal(legalPageAt("privacy", at), p.html);
   // Nothing else changed: without the added item, the line under the title and the link to its own privacy page, it is 2027-02-01-b byte for byte
   const head = (id: string, eff: string, changed: string) => `<p class="updated">Version ${id}, in force from ${eff}. Last changed: ${changed}</p>`;
-  const base = (h: string) => h.replace(head("2027-02-01-c", "23 December 2026", "22 December 2026"), head("2027-02-01-b", "22 December 2026", "22 December 2026")).replace('<a href="/privacy/2027-02-01-c">', '<a href="/privacy/2027-02-01-b">');
+  const base = (h: string) => h.replace(head("2027-02-01-c", "23 December 2026", "24 December 2026"), head("2027-02-01-b", "22 December 2026", "24 December 2026")).replace('<a href="/privacy/2027-02-01-c">', '<a href="/privacy/2027-02-01-b">');
   assert.equal(base(t.html), raw("terms-2027-02-01-b"));
   const item = / {6}<li><strong>Public revenue\.<\/strong>[^\n]*<\/li>\n/;
   assert.match(p.html, item);

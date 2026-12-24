@@ -65,7 +65,7 @@ import type { AutoConnectView } from "../claude-org";
 import { CUSTOMER_DATA_HINT, CUSTOMER_DATA_LABEL, type CustomerDataCardView } from "../customer-data";
 import { OUTSIDE_EU_LABEL, outsideEuPath } from "../outside-eu";
 import { companyPath } from "../company-path";
-import { AUTOPAY_CONSENT_HEAD, AUTOPAY_CONSENT_POINTS } from "../../capabilities/hosting/app-open-consent";
+import { AGENTS_BUYING_PATH, eurText } from "../../capabilities/payments/agent-mandate";
 import { DPA_LABEL, dpaPath, type DpaAcceptance } from "../company-dpa-text";
 import { EU_MARK_CSS, euMark } from "./eu-mark";
 
@@ -81,26 +81,12 @@ const NOTICES: [string, string, string][] = [
   ["payments", "client", "Stripe: these live payments are set up in your client's name, on the link we emailed them. Ask Claude to send it again (setupPayments for)."],
   ["payments", "error", "Stripe's verification didn't open. Ask Claude to run setupPayments again."],
   ["deleted", "1", "Company deleted."],
-  // After the Money card's Agents buying (op agentpay on /billing)
-  ["agentpay", "on", "Agents buying is on."],
-  ["agentpay", "off", "Agents buying is off."],
   // After an emailed sign-in link on the way to another page (sign-in.ts OWN)
   ["own", "1", "You're signed in. Go back to your AI app."],
   ["own", "page", "You're signed in. Go back to the page you came from."],
   ["domain_cf", "expired", "That Cloudflare link expired. Ask Claude for a new one."],
   ["domain_cf", "*", "Connect with Cloudflare didn't finish. Ask Claude for a new link."]
 ];
-
-/** The company page's line: movedNotice, but ?agentpay=on|off only while
- *  it says what is saved now (agentPayOn: the owner's Agents buying is on;
- *  null: not the owner's page, so never) */
-export function companyNotice(params: URLSearchParams, agentPayOn: boolean | null): string | null {
-  const said = params.get("agentpay");
-  if (said === null || (agentPayOn !== null && said === (agentPayOn ? "on" : "off"))) return movedNotice(params);
-  const rest = new URLSearchParams(params);
-  rest.delete("agentpay");
-  return movedNotice(rest);
-}
 
 export function movedNotice(params: URLSearchParams): string | null {
   for (const [key, value, text] of NOTICES) {
@@ -443,6 +429,7 @@ ul.rows{list-style:none}
 .empty strong{color:var(--ink);font-weight:600;overflow-wrap:anywhere}
 .empty .other{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0 0}
 .act{display:grid;gap:6px;justify-items:start;padding:16px 0}
+.act form.inl{display:inline;margin:0}.act button.link{all:unset;color:var(--forest);text-decoration:underline;cursor:pointer}.act a{color:var(--forest)}
 .sw{display:flex;align-items:center;gap:10px;font-weight:600;cursor:pointer}
 .sw input{appearance:none;flex:none;width:38px;height:22px;margin:0;border-radius:11px;background:var(--muted);position:relative;cursor:pointer;transition:background .15s}
 .sw input::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:var(--paper);transition:left .15s}
@@ -953,30 +940,23 @@ function outsideEuRow(companyId: string, v: { on: boolean; at: string | null }, 
   }</span></li></ul></div>`;
 }
 
-/** "Agents buying in other apps" (Open Access, app-open-pages.ts): this
- *  company's apps may buy credit in other companies' apps with the owner's
- *  saved card, up to monthMaxEur a month (0: off). hasCard: a saved card
- *  to pay with. (mcp-account.ts agentPayView) */
-export interface AgentPayView {
-  monthMaxEur: number;
-  defaultEur: number;
-  maxEur: number;
-  consentedAt: string | null;
-  hasCard: boolean;
+/** "Agents buying in other apps" on /account (agent-mandate.ts): one
+ *  mandate per person, for every company they pay for. on: the monthly
+ *  most (EUR cents), null: off; spent: this month per company that called. */
+export interface AgentsBuyingView {
+  monthMaxCents: number | null;
+  spent: { name: string; eurCents: number }[];
 }
 
-/** The owner's Money card: Agents buying, its consent in full with the
- *  monthly most's field in it (what is stored is this text, the field's
- *  amount filled in: app-open-consent.ts), Turn on / Save / Turn off.
- *  Posts to /billing (op agentpay: the owner only, same-origin), which
- *  comes back here. Save / Turn on comes first: Enter in the field is
- *  that button, never Turn off. */
-function agentPayCard(slug: string, a: AgentPayView): string {
-  const on = a.monthMaxEur > 0;
-  const field = `<input aria-label="A month at most (EUR)" name="eur" type="number" min="0" max="${a.maxEur}" step="1" required value="${on ? a.monthMaxEur : a.defaultEur}">`;
-  const points = AUTOPAY_CONSENT_POINTS.map((p) => `<li>${p.split("{eur}").map(escapeHtml).join(field)}</li>`).join("");
-  const state = on ? `On since ${escapeHtml((a.consentedAt || "").slice(0, 10))}` : a.hasCard ? "Off" : `Off: needs a <a href="/billing">saved card</a>`;
-  return `<div class="card money" id="money"><h2>Money</h2><form class="about" method="post" action="/billing"><input type="hidden" name="op" value="agentpay"><input type="hidden" name="company" value="${escapeHtml(slug)}"><b>Agents buying in other apps</b><p>${escapeHtml(AUTOPAY_CONSENT_HEAD)}</p><ul>${points}</ul><div class="btns"><span class="muted">${state}</span><button type="submit" name="act" value="on"${a.hasCard ? "" : " disabled"}>${on ? "Save" : "Turn on"}</button>${on ? `<button type="submit" name="act" value="off" formnovalidate>Turn off</button>` : ""}</div></form></div>`;
+/** One line: up to €20 a month · change · turn off (a same-origin POST to
+ *  AGENTS_BUYING_PATH, at once), what agents spent per company this month */
+function agentsBuyingCard(v: AgentsBuyingView): string {
+  const on = v.monthMaxCents !== null;
+  const spent = v.spent.length ? `<span class="hint">This month: ${v.spent.map((s) => `${escapeHtml(s.name)} €${escapeHtml(eurText(s.eurCents))}`).join(" · ")}</span>` : "";
+  const line = on
+    ? `<span>Agents buying: up to €${escapeHtml(eurText(v.monthMaxCents!))} a month · <a href="${AGENTS_BUYING_PATH}">change</a> · <form method="post" action="${AGENTS_BUYING_PATH}" class="inl"><input type="hidden" name="op" value="off"><input type="hidden" name="back" value="account"><button type="submit" class="link">turn off</button></form></span>`
+    : `<span>Agents buying: off · <a href="${AGENTS_BUYING_PATH}">turn on</a></span>`;
+  return `<div class="card" id="agents-buying"><div class="act">${line}${spent}</div></div>`;
 }
 
 const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escapeHtml(d.app)}${d.env === "preview" ? ", preview" : ""}`;
@@ -986,7 +966,7 @@ const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escape
  *  forward: its email also goes to the owner's own mailbox, for the owner.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** An EU company's services outside the EU (outside-eu.ts) */ outsideEu?: { on: boolean; at: string | null } | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton; /** Agents buying (the Money card), the owner's */ agentPay?: AgentPayView | null }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** An EU company's services outside the EU (outside-eu.ts) */ outsideEu?: { on: boolean; at: string | null } | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   // (orders without Stripe: the way to Stripe for a business in another country stays, as on the list)
@@ -1024,7 +1004,7 @@ ${next ? ROUTINES_LINE + next : ""}<div class="card"><h2>Addresses</h2><ul class
       : ""
   }${
     c.repos.length ? `<div class="card"><h2>Repos</h2><ul class="rows">${c.repos.map((r) => `<li><span class="name">${extUrl(r.url)}</span></li>`).join("")}</ul></div>` : ""
-  }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${c.role === "owner" && i.agentPay ? agentPayCard(c.slug, i.agentPay) : ""}${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.outsideEu ? outsideEuRow(c.id, i.outsideEu, c.role) : ""}${i.dpa ? dpaCard(c, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null) : ""}${
+  }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.outsideEu ? outsideEuRow(c.id, i.outsideEu, c.role) : ""}${i.dpa ? dpaCard(c, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
   return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", i.forward ? OWNER_MAIL_SCRIPT : "", i.revenue?.owner ? REVENUE_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
@@ -1100,13 +1080,14 @@ function aboutCard(intro: FounderIntro | null): string {
 /** /account: who the founder is, whether their AI may confirm for them
  *  (confirm-switch.ts), and their data. Export and Delete each
  *  email a link (account.ts): the export's download, the deletion's confirm page. */
-export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intro?: FounderIntro | null; confirmInChat?: boolean; grants?: GrantListItem[]; /** Their own social accounts (account-socials.ts) */ socials?: PersonalSocials | null; approvals: number }): string {
+export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intro?: FounderIntro | null; confirmInChat?: boolean; grants?: GrantListItem[]; /** Their own social accounts (account-socials.ts) */ socials?: PersonalSocials | null; /** Agents buying (agent-mandate.ts) */ agentsBuying?: AgentsBuyingView | null; approvals: number }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const body = `<div class="head"><h1>Account</h1></div>
 ${agentsCard(brand, i.grants ?? [])}
 ${i.socials ? personalSocialsHTML(i.socials) : ""}
 ${aboutCard(i.intro ?? null)}
 <div class="card"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="confirm-line"${i.confirmInChat ? " checked" : ""} onchange="confirmInChat(this)">${CONFIRM_LABEL}</label><span class="hint" id="confirm-line">${escapeHtml(CONFIRM_RISK)} ${escapeHtml(CONFIRM_STILL)}</span></div></div>
+${i.agentsBuying ? agentsBuyingCard(i.agentsBuying) : ""}
 <div class="card"><div class="act"><a href="/approvals/passkeys">Passkeys</a><span class="hint">They approve what your AI can't approve itself.</span></div></div>
 <div class="card"><div class="act"><button type="button" class="sec" data-line="export-line" onclick="account(this, '/api/account/export', 'Sent. Check your email.')">Export my data</button><span class="hint" id="export-line">We email you a link to download a copy of your data.</span></div></div>
 <div class="card danger"><div class="act"><button type="button" class="red" data-line="delete-line" onclick="account(this, '/api/account/delete-link', 'Sent. Open the link in your email to confirm.')">Delete my account</button><span class="hint" id="delete-line">We email you a link to confirm. Nothing is deleted before you do.</span></div></div>`;

@@ -51,6 +51,7 @@ import {
   walletSettings
 } from "./wallet";
 import { expiryRule } from "./credit-lots";
+import { mandateFromCheckout, mandateMetadata, type MandateAsk } from "./agent-mandate";
 import { chargeWhenBonusUsed, grantCardBonus, handleMonthlyEvent } from "./monthly-topup";
 import { escapeHtml, type Env } from "../../platform/types";
 import { companyDo } from "../../platform/company-region";
@@ -78,8 +79,9 @@ export interface WalletPayment {
 /** A top-up's Checkout Session; with STRIPE_TAX on, VAT on top of the
  *  credit (an exclusive price with the SaaS tax code, stripe-tax.ts
  *  checkoutTaxParams). Pure. */
-export function topUpSessionParams(env: Pick<Env, "STRIPE_TAX"> & Partial<Pick<Env, "PRICING_V3_BILLING_FROM">>, o: { customer: string; cents: number; userId: string; saveCard: boolean; returnUrl: string; brand: Brand }) {
-  const metadata = { op_kind: TOPUP_KIND, user_id: o.userId, credit_cents: String(o.cents) };
+export function topUpSessionParams(env: Pick<Env, "STRIPE_TAX"> & Partial<Pick<Env, "PRICING_V3_BILLING_FROM">>, o: TopUpAsk) {
+  // (the box "Agents buying", ticked: stored with the card it saves, settlePayment)
+  const metadata = { op_kind: TOPUP_KIND, user_id: o.userId, credit_cents: String(o.cents), ...(o.saveCard ? mandateMetadata(o.mandate) : {}) };
   const tax = stripeTaxOn(env);
   return {
     mode: "payment" as const,
@@ -131,11 +133,14 @@ interface Recharge {
   noVat?: boolean;
 }
 
+/** A top-up's Checkout; mandate: the box "Agents buying" ticked on our page (agent-mandate.ts) */
+type TopUpAsk = { customer: string; cents: number; userId: string; saveCard: boolean; returnUrl: string; brand: Brand; mandate?: MandateAsk | null };
+
 /** Stripe for the wallet, replaced in the checks (no network there). */
 export const walletStripe = {
   customer: async (env: Env, userId: string, email: string) => (await late()).createOrGetCustomer(env, userId, email),
   /** A Checkout Session for a top-up: its URL. */
-  async topUpSession(env: WalletEnv, o: { customer: string; cents: number; userId: string; saveCard: boolean; returnUrl: string; brand: Brand }): Promise<string> {
+  async topUpSession(env: WalletEnv, o: TopUpAsk): Promise<string> {
     const stripe = (await late()).getStripe(env as Env);
     const session = await stripe.checkout.sessions.create(topUpSessionParams(env, o));
     return session.url!;
@@ -483,6 +488,8 @@ export async function settlePayment(env: WalletEnv, paymentIntent: string, known
     await env.DB.prepare(`UPDATE wallet SET payment_method_id = ?, card_label = ?, updated_at = ? WHERE user_id = ?`).bind(id, card.slice(0, 40), new Date().toISOString(), userId).run();
     // The account's first card: the card-save bonus (once per account and card, monthly-topup.ts)
     if (!before?.payment_method_id) bonus = await grantCardBonus(env, userId, typeof pm === "object" ? (pm.card?.fingerprint ?? null) : null);
+    // Agents buying, when its box was ticked: on this card (agent-mandate.ts)
+    await mandateFromCheckout(env.DB, userId, pi.metadata, { customer: typeof pi.customer === "string" ? pi.customer : null, paymentMethod: id, label: card });
   }
   // Only this recharge's own claim (its claim id, or its PaymentIntent once processing)
   if (kind === "recharge") {

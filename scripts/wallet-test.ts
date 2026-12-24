@@ -15,6 +15,7 @@
 // transactional batches, as D1's) and the company DO.
 // Run: npm run check:wallet (scripts/check.mjs bundles it).
 // The second part first: its modules load in the order the worker needs
+import { mandateAsk, mandateFromCheckout, mandateMetadata, mandateText, revokeMandate } from "../src/capabilities/payments/agent-mandate";
 import "../src/late-part";
 import { isDbTrouble } from "../src/platform/db-retry";
 import assert from "node:assert/strict";
@@ -931,6 +932,39 @@ await test("webhook: a top-up is credited once per PaymentIntent (session comple
   assert.equal(forged.status, 400);
   assert.equal(await balance(d1), 39);
   assert.equal(q(db, "SELECT COUNT(*) AS n FROM wallet_ledger WHERE kind = 'topup'")[0].n, 3);
+});
+
+await test("webhook: Agents buying, its box ticked at the top-up: the mandate once the card is saved, on that card; unticked none; a replay after a turn-off changes nothing", async () => {
+  const { db, d1 } = freshDb();
+  db.exec(readFileSync(join(ROOT, "migrations/0203_agent_mandate.sql"), "utf8").split("ALTER TABLE")[0]);
+  const { env } = envOf(d1);
+  const box = mandateMetadata(mandateAsk({ name: "Firmkit" }, "billing", true, Date.now() - 60_000));
+  const paid = (id: string, metadata: Record<string, string>, saved = true) => {
+    const p = pi(id, { cents: 1000, ...(saved ? { setup_future_usage: "off_session", payment_method: { id: "pm_" + id, card: { brand: "visa", last4: "4242" } } } : {}) });
+    p.metadata = { ...p.metadata, ...metadata };
+    return webhook(env, "payment_intent.succeeded", { id, object: "payment_intent", metadata: p.metadata });
+  };
+  const row = () => q(db, "SELECT * FROM agent_mandate WHERE user_id = 'u1'")[0];
+  await paid("pi_plain", {});
+  assert.equal(row(), undefined, "unticked: none");
+  await paid("pi_nocard", box, false);
+  assert.equal(row(), undefined, "no card saved: none");
+  await paid("pi_box", box);
+  assert.deepEqual([row().month_max_cents, row().consent_page, row().payment_method_id, row().stripe_customer_id, row().card_label, row().revoked_at], [2000, "billing", "pm_pi_box", "cus_ada", "visa 4242", null]);
+  assert.equal(row().consent_text, mandateText({ name: "Firmkit" }, 2000));
+  await revokeMandate(d1, "u1");
+  await paid("pi_box", box);
+  assert.ok(row().revoked_at, "the same payment again: still off");
+  await paid("pi_box2", box);
+  assert.ok(row().revoked_at, "another Checkout from before the turn-off: still off");
+  assert.equal(q(db, "SELECT COUNT(*) AS n FROM wallet_ledger WHERE kind = 'topup'")[0].n, 4, "the payments credited all the same");
+  // A webhook for an account deleted since: no mandate written for it
+  assert.equal(await mandateFromCheckout(d1, "u_deleted", box, { customer: "cus_gone", paymentMethod: "pm_gone" }), false);
+  assert.equal(q(db, "SELECT COUNT(*) AS n FROM agent_mandate WHERE user_id = 'u_deleted'")[0].n, 0);
+  // Before migration 0203: the payment is credited, the box is lost (logged)
+  db.exec(`DROP TABLE agent_mandate`);
+  await paid("pi_late", mandateMetadata(mandateAsk({ name: "Firmkit" }, "billing", true)));
+  assert.equal(q(db, "SELECT COUNT(*) AS n FROM wallet_ledger WHERE kind = 'topup'")[0].n, 5);
 });
 
 await test("webhook: a dispute of a wallet payment whose credit went to ads holds the founder's ads, lost it bans them; one that was won does neither", async () => {
