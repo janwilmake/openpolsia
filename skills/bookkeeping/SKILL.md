@@ -24,7 +24,7 @@ Rules:
 
 ## 2. Expenses
 
-The founder adds them at <books>/m/<month> (date, supplier, what, category, the amount paid and the VAT on it). When they give you receipts in the chat, you add them the same way as a script, after showing the list and getting their yes: apps/books/scripts/expenses-<date>.sql, then `changeAppData script` env preview, then env production (a restore point is made first). Amounts in cents, the date as YYYY-MM-DD, `vat` 0 when the receipt shows none:
+The founder adds them at <books>/m/<month> (date, supplier, what, category, the amount paid and the VAT on it). When they give you receipts in the chat, you add them the same way as a script, after showing the list and getting their yes: apps/books/scripts/expenses-<date>.sql, then `changeAppData script` env preview, then env production (it can be undone for 29 days). Amounts in cents, the date as YYYY-MM-DD, `vat` 0 when the receipt shows none:
 
 ```sql
 INSERT INTO expense (date, supplier, description, category, amount, vat, currency, receipt, created_at, by) VALUES

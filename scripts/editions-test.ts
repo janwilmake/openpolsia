@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { accountTools } from "../src/mcp/mcp-account";
-import { appTools } from "../src/mcp/mcp-apps";
+import { appResources, appTools, APPROVALS_URI, OVERVIEW_URI, readAppResource } from "../src/mcp/mcp-apps";
 import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
 import { withToolMeta } from "../src/mcp/mcp-tool-meta";
 import { mcpInstructions, withCompanyArg, withoutPosts } from "../src/mcp/mcp";
@@ -15,6 +15,8 @@ import { CLAUDE_DIRECTORY_PATH, MCP_LATEST_PATH, MCP_PATH } from "../src/mcp/mcp
 import { listedTools, resolveCall, SURFACE } from "../src/mcp/tool-surface";
 import { SKILL_SOURCES, servedSkills, skillText } from "../src/mcp/mcp-skills";
 import { BRANDS } from "../src/platform/brand";
+import { stableEdition, STABLE_EDITION } from "../src/mcp/mcp-stable";
+import { UNRELEASED_INSTRUCTIONS, UNRELEASED_SKILL_TEXTS, UNRELEASED_TEXTS, UNRELEASED_VIEWS } from "../src/mcp/unreleased";
 import { CARD_KINDS } from "../src/platform/cards";
 import { CARD_HOW, PAID_THINGS } from "../src/platform/pricing";
 import { SEEN_STEPS } from "../src/platform/founder-step";
@@ -72,6 +74,75 @@ await test("together: each takes its own part away", () => {
   const both = listFor(["claude-directory", "chatgpt"]).map((t) => t.name);
   for (const n of ["stripeWrite", "wallet", "connectSocial", "useAppAsFounder"]) assert.ok(!both.includes(n), n);
   assert.ok(both.includes("decideApproval"));
+});
+
+// ---------- The stable edition's texts and views (unreleased.ts) ----------
+
+await test("the stable edition puts back what /mcp had: a tool's text, the instructions', a skill file's, a view's address and HTML; /mcp/latest has the code's", async () => {
+  // Made up, on real texts: the way it works holds also while unreleased.ts has none
+  const whoami = all.find((t) => t.name === "whoami")!;
+  const from = whoami.description!.slice(0, 24);
+  const old = "ui://openpolsia/approvals-0.html";
+  const e = stableEdition({}, ["grow/hidden.md"], {
+    texts: { whoami: [[from, 'As "released"']] },
+    instructions: [["the founder's own agent", "the founder's agent"]],
+    skillTexts: { "grow/social.md": [["NEW line\n", ""], ["new", "old"]] },
+    views: { [APPROVALS_URI]: { uri: old, html: "<p>as it was</p>" } }
+  });
+  const w = e.forTool!(whoami);
+  assert.ok(w.description!.startsWith('As "released"') && w.description!.endsWith(whoami.description!.slice(24)), "every place, quotes as they read");
+  assert.deepEqual(Object.keys(w), Object.keys(whoami), "its keys where they were");
+  assert.deepEqual(w.inputSchema, whoami.inputSchema);
+  const plain = all.find((t) => t.name === "readFile")!;
+  assert.equal(e.forTool!(plain), plain, "a tool with none of it: the same object");
+  const text = mcpInstructions(null);
+  assert.ok(text.includes("the founder's own agent"));
+  assert.equal(e.instructions!(text), text.split("the founder's own agent").join("the founder's agent"));
+  assert.equal(e.skillFile!("grow", "social.md", "a\nNEW line\nnew b new"), "a\nold b old");
+  assert.equal(e.skillFile!("grow", "hidden.md", "x"), null);
+  assert.equal(e.skillFile!("grow", "SKILL.md", "new"), "new", "another file as it is");
+  // The view: tools/list, resources/list and resources/read at the old address, with the old HTML; the new one isn't there
+  const approvals = all.find((t) => (t as any)._meta?.ui?.resourceUri === APPROVALS_URI)!;
+  const a = e.forTool!(approvals) as any;
+  assert.deepEqual([a._meta.ui.resourceUri, a._meta["ui/resourceUri"], a._meta.ui.visibility], [old, old, (approvals as any)._meta.ui.visibility]);
+  const listed = appResources(ORIGIN, false, [], e.view!).map((r) => r.uri);
+  assert.ok(listed.includes(old) && !listed.includes(APPROVALS_URI) && listed.includes(OVERVIEW_URI));
+  assert.equal(readAppResource(APPROVALS_URI, ORIGIN, undefined, false, [], e.view!), null);
+  for (const uri of [old, "ui://openpolsia/approvals.html"]) assert.equal(readAppResource(uri, ORIGIN, undefined, false, [], e.view!)?.contents[0].text, "<p>as it was</p>", uri);
+  assert.equal(readAppResource(OVERVIEW_URI, ORIGIN, undefined, false, [], e.view!)?.contents[0].text, readAppResource(OVERVIEW_URI, ORIGIN)?.contents[0].text);
+  // Without it (/mcp/latest): the code's
+  assert.match(readAppResource("ui://openpolsia/approvals.html", ORIGIN)!.contents[0].text, /<html/i);
+  assert.ok(appResources(ORIGIN, false).some((r) => r.uri === APPROVALS_URI));
+
+  // The real lists, by address: /mcp the old, /mcp/latest the code's
+  const atMcp = editionsOf(editionIds(MCP_PATH, other));
+  const atLatest = editionsOf(editionIds(MCP_LATEST_PATH, other));
+  const mcpList = listFor(["stable"]);
+  const json = (v: unknown) => JSON.stringify(v);
+  const inJson = (t: string) => JSON.stringify(t).slice(1, -1);
+  for (const [name, edits] of Object.entries(UNRELEASED_TEXTS)) {
+    const [latest, mine] = [all.find((t) => t.name === name), mcpList.find((t) => t.name === name)];
+    for (const [from, to] of edits) {
+      assert.ok(json(latest).includes(inJson(from)), `/mcp/latest ${name}: "${from}"`);
+      assert.ok(!json(mine).includes(inJson(from)) && (!to || json(mine).includes(inJson(to))), `/mcp ${name}: "${to}"`);
+    }
+  }
+  const co = { id: "c1", name: "Acme" };
+  assert.equal(mcpInstructions(co, null, { editions: atMcp.ids }), STABLE_EDITION.instructions?.(mcpInstructions(co)) ?? mcpInstructions(co), "/mcp: the code's instructions with the old texts");
+  assert.equal(mcpInstructions(co, null, { editions: atLatest.ids }), mcpInstructions(co));
+  for (const [from] of UNRELEASED_INSTRUCTIONS) assert.ok(!mcpInstructions(co, null, { editions: atMcp.ids }).includes(from) && !mcpInstructions(null, null, { editions: atMcp.ids }).includes(from), `/mcp: "${from}"`);
+  for (const [file, edits] of Object.entries(UNRELEASED_SKILL_TEXTS)) {
+    const [skill, path] = [file.slice(0, file.indexOf("/")), file.slice(file.indexOf("/") + 1)];
+    const at = async (e: typeof atMcp) => (await servedSkills(BRANDS.firmkit, e)).find((s) => s.name === skill)!.files.find((f) => f.path === path)!.text;
+    for (const [from] of edits) assert.ok((await at(atLatest)).includes(from) && !(await at(atMcp)).includes(from), `${file}: "${from}"`);
+  }
+  for (const [uri, kept] of Object.entries(UNRELEASED_VIEWS)) {
+    assert.ok(appResources(ORIGIN, false, [], atMcp.view).some((r) => r.uri === kept.uri) && !appResources(ORIGIN, false, [], atMcp.view).some((r) => r.uri === uri));
+    assert.ok(appResources(ORIGIN, false, [], atLatest.view).some((r) => r.uri === uri));
+    assert.equal(readAppResource(kept.uri, ORIGIN, undefined, false, [], atMcp.view)?.contents[0].text, kept.html);
+    assert.notEqual(readAppResource(uri, ORIGIN, undefined, false, [], atLatest.view)?.contents[0].text, kept.html);
+    assert.ok(!json(mcpList).includes(uri) && json(all).includes(uri), uri);
+  }
 });
 
 // ---------- Claude's directory ----------

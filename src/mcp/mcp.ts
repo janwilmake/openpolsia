@@ -335,7 +335,9 @@ export function mcpInstructions(
     chatgpt ? "What OpenPolsia covers: OpenPolsia doesn't cover every business. At the start of a business, businessFit (pick its type from the list it gives) says what OpenPolsia covers and what it doesn't: tell the founder in 2-3 lines. Never say OpenPolsia covers a gap, or when it will." : "Other tools: OpenPolsia doesn't cover every business. At the start of a business, businessFit (pick its type from the list it gives) says what OpenPolsia covers and which other MCP servers to add next to it for the rest: tell the founder in 2-3 lines. For something OpenPolsia can't do, businessFit with hit (the gap's id) names the companion to offer. To add one, give the founder its directory link for their AI (claude or grok, one click), its URL as a custom connector only when there is none. Never say OpenPolsia covers a gap, or when it will.",
     "Daily ideas: a message with a code in brackets, such as (K7F2), comes from the button in the founder's daily ideas email. Call startIdea with that code first: it has the whole idea and its company. dailyIdeas with offer true in an answer, or nextStep \"ideas\": they don't have this email yet. Once what they asked for is done, or you show them a first version (their first post, when nextStep is about it, goes first), offer it in one line (every morning you look at what happened in their companies and email them the next step; you change nothing but each company's numbers) and on a yes make the scheduled task now, the way the setup-routines skill says. Not now: offer one such email for tomorrow morning (sendIdeas with when). No: don't ask again in this chat; saveProfile dailyIdeas with on false only when they say they never want these emails. Otherwise don't bring it up (the setup line's one mention aside, and the last question of OpenPolsia's interview, start.md)."
   ].join("\n\n");
-  return posts ? text : withoutPosts(text);
+  // As released at the address (the stable edition: unreleased.ts), then without posts
+  const served = edition.instructions(text);
+  return posts ? served : withoutPosts(served);
 }
 
 /** The instructions' lines that name posts or ads only in passing, for an
@@ -794,7 +796,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
     // (skill://): static, the same for everyone
     case "resources/list":
       skillUse("list");
-      return skillsAnswer(Promise.all([skillResources(brand, editions), ownSkills()]).then(([resources, theirs]) => ({ result: { resources: [...appResources(issuer, unipileConnectOn(env), r2S3Origins(env)).filter((r) => editions.hasTool(r.name)), ...resources, ...companySkillResources(theirs)], ...PRIVATE_CACHE } })));
+      return skillsAnswer(Promise.all([skillResources(brand, editions), ownSkills()]).then(([resources, theirs]) => ({ result: { resources: [...appResources(issuer, unipileConnectOn(env), r2S3Origins(env), editions.view).filter((r) => editions.hasTool(r.name)), ...resources, ...companySkillResources(theirs)], ...PRIVATE_CACHE } })));
     case "resources/templates/list":
       return done({ resourceTemplates: [] });
     case "resources/read": {
@@ -817,7 +819,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // Off for now: Fastmail's views render in claude.ai without a domain
       const domain = CLAUDE_APP_DOMAIN && /claude/i.test(clientName) ? await claudeAppDomain(url.origin + url.pathname) : undefined;
       const its = viewTool(uri);
-      const view = its && !editions.hasTool(its) ? null : readAppResource(uri, issuer, domain, unipileConnectOn(env), r2S3Origins(env));
+      const view = its && !editions.hasTool(its) ? null : readAppResource(uri, issuer, domain, unipileConnectOn(env), r2S3Origins(env), editions.view);
       // Which client read which view on which revision: whether a host that
       console.log(JSON.stringify({ mcp: "resources/read", uri: uri.slice(0, 80), found: !!view, client: clientName.slice(0, 40) || null, version: version || null }));
       // As every other result: on 2026-07-28 a read MUST carry resultType,

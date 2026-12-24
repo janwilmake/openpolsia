@@ -222,14 +222,8 @@ const check = (name, ok, detail) => {
         fwd(true).includes("function ownerMail(box)") &&
         !companyHtml.includes("ownerMail")
     );
-    // ... and the emails about its sign-ups (signup-mail.ts), the same script to its own address
-    const sw = (on) => m.companyPageHTML({ email, company, signups: { on } });
-    check(
-      "company page: the switch for the emails about its sign-ups, for the owner, with the script; none without it",
-      sw(true).includes('<li><label class="sw fwd"><input type="checkbox" role="switch" data-company="c1" data-what="signup-mail" checked onchange="ownerMail(this)"><span>Email me about sign-ups</span></label></li>') &&
-        sw(false).includes('data-what="signup-mail" onchange="ownerMail(this)"') &&
-        sw(true).includes("(box.getAttribute('data-what') || 'owner-mail')")
-    );
+    // ... and no switch for the emails about its sign-ups: there are none (signup-mail.ts, 24 Dec)
+    check("company page: no switch for emails about sign-ups", !fwd(true).includes("about sign-ups") && !fwd(true).includes("signup-mail") && fwd(true).includes("'/owner-mail'"));
     // "Show revenue publicly" (revenue-public.ts): the owner's switch with the text to agree to; others only the link while on
     const rev = (on, owner, status) => m.companyPageHTML({ email, company, revenue: { on, owner, url: "https://openpolsia.com/revenue/acme", confirm: 'Anyone "sees" <it>', label: "Show revenue publicly", ...(status ? { status } : {}) } });
     check(

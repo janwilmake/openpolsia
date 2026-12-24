@@ -3,7 +3,7 @@
 // routes went in step 9 of research/mcp-only.md). The checks are cards.ts
 // decideCard and editCard; only this path passes the founder-only actions
 // (payload._action: live Stripe requests, Stripe verification, app rules,
-// restore points, clone links). The follow-up of a decision goes back to
+// undoing app scripts, clone links). The follow-up of a decision goes back to
 // the connected agent (the answer is its text, not the founder's). The
 // caller has checked that the founder (the company's owner) is the one
 // asking: a live grant of the owner over MCP.

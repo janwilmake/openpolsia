@@ -75,6 +75,7 @@ import { BILLING_PATH, billingUrl } from "../platform/billing-urls";
 import { BILLING_CHART_HEADERS, BILLING_PAGE_HEADERS, billingCompanyHTML, billingMessageHTML, billingV3HTML } from "../capabilities/payments/pages/billing";
 import { chartMonth, dailyChartsOf } from "../capabilities/payments/daily-costs";
 import { financesCsv, financesOf, ownedCompanies, ownedCompany, type FinCompany } from "../capabilities/payments/finances";
+import { euCompanyIds } from "../platform/pages/eu-mark";
 import { OPEN_LIMITS, setAutoPay } from "../capabilities/hosting/app-open-pages";
 import type { AgentPayView } from "../platform/pages/account-pages";
 import { companyPath } from "../platform/company-path";
@@ -984,17 +985,18 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
     }
     if (company) {
       const since = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1)).toISOString();
-      const [fin, month, all, daily] = await Promise.all([
+      const [fin, month, all, daily, eu] = await Promise.all([
         financesOf(db, user.id, { companies, company }),
         paymentsSummary(env, company.id, { since }).catch(() => null),
         paymentsSummary(env, company.id).catch(() => null),
         dailyChartsOf(db, user.id, { companyId: company.id, month: chartMonth(url.searchParams.get("month")) }).catch((e) => {
           console.error("billing v3: daily charts not read", String((e as Error)?.message || e).slice(0, 200));
           return null;
-        })
+        }),
+        euCompanyIds(db, companies.map((c) => c.id))
       ]);
       const moneyIn = all ? { month: month?.revenue.live ?? [], all: all.revenue.live } : null;
-      return new Response(billingCompanyHTML({ email: user.email, me: user.me ?? null, approvals: await pendingCount(db, user.id), fin, daily, moneyIn }, brand), { headers: BILLING_CHART_HEADERS });
+      return new Response(billingCompanyHTML({ email: user.email, me: user.me ?? null, approvals: await pendingCount(db, user.id), fin, daily, moneyIn, eu: [...eu] }, brand), { headers: BILLING_CHART_HEADERS });
     }
   }
   // The monthly top-up's link (the agent's propose, /pricing's Start):
@@ -1084,7 +1086,7 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
     } else return billingPage("Billing", "Unknown action.", 400);
   }
   const own = companies ?? (await ownedCompanies(db, user.id));
-  const [w, nums, allowance, limits, state, now, last, hadPlan, monthly, expiring, fin, daily, toppedUp] = await Promise.all([
+  const [w, nums, allowance, limits, state, now, last, hadPlan, monthly, expiring, fin, daily, toppedUp, eu] = await Promise.all([
     walletSettings(db, user.id),
     walletNumbers(db, user.id),
     allowanceOf(db, user.id),
@@ -1103,7 +1105,8 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       return null;
     }),
     // Ever topped up (a top-up, auto-recharge or monthly top-up in the ledger): no "Free this month"
-    db.prepare(`SELECT 1 AS x FROM wallet_ledger WHERE user_id = ? AND kind IN ('topup', 'recharge', 'monthly') LIMIT 1`).bind(user.id).first().then((r) => !!r, () => false)
+    db.prepare(`SELECT 1 AS x FROM wallet_ledger WHERE user_id = ? AND kind IN ('topup', 'recharge', 'monthly') LIMIT 1`).bind(user.id).first().then((r) => !!r, () => false),
+    euCompanyIds(db, own.map((c) => c.id))
   ]);
   const ask = Number(url.searchParams.get("monthly"));
   const msg = url.searchParams.get("monthly");
@@ -1140,7 +1143,8 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       expiring: expiring ? { usd: expiring.usd, firstOn: expiring.firstOn } : null,
       done,
       fin,
-      daily
+      daily,
+      eu: [...eu]
     },
     brand
   );

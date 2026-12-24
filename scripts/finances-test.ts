@@ -29,6 +29,7 @@ import { ROUTINES_SCRIPT } from "../src/platform/pages/routines-button";
 import { setRatesForTests } from "../src/capabilities/ads/ads-fx";
 import { accountNav } from "../src/platform/pages/account-nav";
 import { brandOfHost } from "../src/platform/brand";
+import { EU_MARK_TEXT } from "../src/platform/pages/eu-mark";
 
 // The ECB's rates, fixed (ads-fx.ts): 1.04 US dollars to the euro, 0.80 pounds to the dollar's 1.04 (1.30 a pound)
 setRatesForTests({ USD: 1.04, GBP: 0.8 });
@@ -806,6 +807,28 @@ await test("the charts: past 8 colors the rest are one \"Other\" in its neutral 
   assert.ok(tipOf(html, "dcp-0-8").startsWith("<b>Other (2 companies)</b>"));
   assert.ok(!html.includes("var(--s8)"), "8 hues, never a 9th");
   void TODAY;
+});
+
+await test("the EU mark (eu-mark.ts): \" · EU\" in the picker's option of a company stored in the EU, not the others'; the mark on its own page's header, to /security#eu", async () => {
+  db.exec(`UPDATE "company" SET region = 'eu' WHERE id = 'c2'`);
+  try {
+    const html = await text(await open(env, "/billing"));
+    assert.ok(
+      html.includes(`<option value="sum">=Sum</option><option value="acme">Acme</option><option value="bakery">Bakery &lt;b&gt; · EU</option></select>`),
+      html.slice(html.indexOf('<form class="cos"'), html.indexOf('<form class="cos"') + 400)
+    );
+    assert.equal(html.split(" · EU").length - 1, 1, "only Bakery's option");
+    assert.ok(!html.includes('class="eu"'), "no flag on /billing itself");
+    const bakery = await text(await open(env, "/billing?company=bakery"));
+    assert.ok(bakery.includes(`<h1>Bakery &lt;b&gt;<a class="eu" title="${EU_MARK_TEXT}" aria-label="Stored in the EU" href="/security#eu"><svg `), "its own page's header: the mark, a link there");
+    assert.equal(bakery.split('class="eu"').length - 1, 1, "one mark");
+    assert.ok(bakery.includes(".eu svg{display:block;width:14px;height:14px"), "its CSS");
+    assert.ok(!(await text(await open(env, "/billing?company=acme"))).includes('class="eu"'), "another company's page: none");
+  } finally {
+    db.exec(`UPDATE "company" SET region = NULL WHERE id = 'c2'`);
+  }
+  const after = await text(await open(env, "/billing"));
+  assert.ok(!after.includes('class="eu"') && !after.includes(" · EU"), "none in the EU: no mark");
 });
 
 await test("Agents buying: the owner's Money card on the company page, not /billing's (one line links there); the text stored is the text shown; never another's", async () => {

@@ -42,13 +42,22 @@ export interface JoinField {
   error?: string;
   /** On to the interview after signing in, not the waiting list */
   interview?: boolean;
+  /** Where it posts; none: the waiting list (the interview's own field, first-run.ts) */
+  action?: string;
+}
+
+/** The field's examples, the first one its placeholder: one each for
+ *  Instagram, LinkedIn and TikTok, with the language's example name */
+export function fieldExamples(lang: Lang): string[] {
+  const n = stringsOf(lang).landing.phName;
+  return [`instagram.com/${n}`, `linkedin.com/in/${n}`, `tiktok.com/@${n}`];
 }
 
 /** The form with what goes under it */
 export function joinForm(lang: Lang, v: JoinField): string {
   const s = stringsOf(lang).landing;
   // (an email address sent there: counted by the server already)
-  return `<div class="joins"><form class="join" method="post" action="/waitlist" novalidate>
+  return `<div class="joins"><form class="join" method="post" action="${esc(v.action ?? "/waitlist")}" novalidate>
       <input type="hidden" name="lang" value="${lang}"><input type="hidden" name="was" value="${v.error === s.isEmail ? "counted" : ""}">${v.interview ? `<input type="hidden" name="to" value="interview">` : ""}
       <div class="hp" aria-hidden="true"><label>Leave this empty <input name="op_hp" tabindex="-1" autocomplete="off"></label></div>
       <label for="w-url">${esc(s.url)}</label>

@@ -37,6 +37,7 @@ export interface EditionTool {
   description?: string;
   inputSchema?: any;
   outputSchema?: any;
+  _meta?: any;
 }
 
 /** A whole part of the product, for the texts that aren't one tool's
@@ -75,6 +76,11 @@ export interface Edition {
   /** An answer that names something it hides says so after it */
   noted?(answer: McpCallAnswer, origin: string): McpCallAnswer;
   lacks?: readonly Part[];
+  /** The server instructions as it serves them */
+  instructions?(text: string): string;
+  /** A view (mcp-apps.ts), by its address in the code: the address and HTML
+   *  it serves instead; null: the code's own */
+  view?(uri: string): { uri: string; html: string } | null;
 }
 
 const EDITIONS: Record<EditionId, Edition> = {
@@ -116,6 +122,8 @@ export interface Editions {
   skillsKey: string;
   noted(answer: McpCallAnswer, origin: string): McpCallAnswer;
   lacks(part: Part): boolean;
+  instructions(text: string): string;
+  view(uri: string): { uri: string; html: string } | null;
 }
 
 /** A card as the editions judge it */
@@ -151,7 +159,9 @@ export function editionsOf(ids: readonly EditionId[] = []): Editions {
     skillFile: (skill, path, text) => list.reduce<string | null>((t, e) => (t === null || !e.skillFile ? t : e.skillFile(skill, path, t)), text),
     skillsKey: list.filter((e) => e.skillFile || e.hiddenSkills?.length).map((e) => e.id).join("+"),
     noted: (answer, origin) => list.reduce((a, e) => e.noted?.(a, origin) ?? a, answer),
-    lacks: (part) => list.some((e) => e.lacks?.includes(part))
+    lacks: (part) => list.some((e) => e.lacks?.includes(part)),
+    instructions: (text) => list.reduce((t, e) => e.instructions?.(t) ?? t, text),
+    view: (uri) => list.reduce<{ uri: string; html: string } | null>((v, e) => v ?? e.view?.(uri) ?? null, null)
   };
   made.set(key, all);
   return all;

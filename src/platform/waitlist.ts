@@ -153,11 +153,17 @@ const cookieName = (url: URL) => (url.protocol === "https:" ? "__Host-op_waitlis
 const CARRIED = "~";
 const cookie = (url: URL, value: string, maxAge: number) => `${cookieName(url)}=${encodeURIComponent(value)}; Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${url.protocol === "https:" ? "; Secure" : ""}`;
 
+/** What was typed in the field, as meant: without zero-width characters
+ *  (pasted from apps), a full-width ＠ as @, and no dot at the end
+ *  ("example.com.") */
+export const typedLink = (raw: unknown): string =>
+  typeof raw === "string" ? raw.replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").replace(/\uFF20/g, "@").trim().replace(/\.+$/, "") : "";
+
 /** A website or a social profile as https://, or null. A bare domain
  *  (example.com), x.com/name, instagram.com/name, linkedin.com/in/name,
  *  tiktok.com/@name; http:// becomes https://; @name is instagram.com/name. */
 export function waitlistUrl(raw: unknown): string | null {
-  const s = typeof raw === "string" ? raw.trim().replace(/^http:\/\//i, "https://") : "";
+  const s = typedLink(raw).replace(/^http:\/\//i, "https://");
   return s && s.length <= LINK_MAX ? introLink(instagramOf(s) ?? s) : null;
 }
 
@@ -314,9 +320,10 @@ async function changeLinks(db: D1Database, userId: string, change: (links: strin
 /** What was given in the home page's website field, per day sums of the last
  *  `days`: go (a link), handle (of those, "@name"), email (an email address
  *  and GO), then email-link (a link after it) or email-signin (a sign-in
- *  link asked for with it); the rest left */
+ *  link asked for with it); asked: a link given on the same field after
+ *  signing in, before the interview (first-run.ts); the rest left */
 export async function fieldCounts(db: D1Database, days = 30, now = Date.now()): Promise<Record<string, number>> {
-  const out: Record<string, number> = { go: 0, handle: 0, email: 0, "email-link": 0, "email-signin": 0 };
+  const out: Record<string, number> = { go: 0, handle: 0, email: 0, "email-link": 0, "email-signin": 0, asked: 0 };
   const { results } = await db.prepare(`SELECT detail, SUM(n) AS n FROM start_count WHERE step = 'field' AND day > ? GROUP BY detail`).bind(new Date(now - days * 86400_000).toISOString().slice(0, 10)).all<{ detail: string; n: number }>();
   for (const r of results ?? []) if (r.detail in out) out[r.detail] = Number(r.n);
   return out;
@@ -738,7 +745,7 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
   if (form.get("seen") === "email") return await count("email"), new Response(null, { status: 204 });
   // Checked as sent; only the copy shown back is cut
   const raw = String(form.get("url") || "");
-  const typed = raw.trim();
+  const typed = typedLink(raw);
   if (EMAIL_TYPED.test(typed) && typed.length <= 254) {
     await count("email");
     const error = stringsOf(lang).landing.isEmail;

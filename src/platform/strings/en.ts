@@ -250,13 +250,11 @@ export const en = {
   },
   // An email to a company, sent on to its owner (email/owner-mail.ts).
   // follow, followAll: what its link hands to the founder's AI
-  // A company's sign-ups, told to its owner (signup-mail.ts). next: what its link hands to the founder's AI
+  // The links in the sign-up emails sent 16-24 Dec (signup-mail.ts). next: what its link hands to the founder's AI; ended: the page of the stop link
   signupMail: {
     next: "Use {brand} to look at the new sign-ups of my company {company} and write to them.",
-    stopAsk: "Stop the emails about {company}'s sign-ups?",
-    stopNow: "Stop these emails",
-    stopped: "Stopped",
-    stoppedLine: "The sign-ups are still saved, and your AI still sees them. Want these emails back? Turn them on on the company's page, or ask your AI."
+    ended: "These emails have ended",
+    endedLine: "We don't email you about {company}'s sign-ups any more. Your daily ideas tell you about new ones, and your AI sees them all."
   },
   ownerMail: {
     follow: "Use {brand} to follow up on email {code}, sent to my company {company}.",
@@ -357,6 +355,8 @@ Jan is still a member of your company, to help. To end that, click "Remove Jan":
     send: "It opens with the first message filled in. Press send.",
     other: "Another AI? Copy this message",
     person: "Rather talk to a person?",
+    notYou: "Not you?",
+    signOut: "Sign out",
     call: "Book a call",
     number: "Leave your number",
     planTitle: "Save your plan",

@@ -7,6 +7,9 @@
 // AI with the message filled in (through /start/interview/go/<ai>, which
 // counts the click); right under them a person instead (Jan's /call, or a
 // number Jan calls: /waitlist/call); then the message to copy for another AI.
+// Before it, for a new account without a website or social yet (first-run.ts
+// askLink): the home page's field and nothing else (joinForm: its label,
+// examples and errors), posting to /start/interview.
 // /start/plan: the summary and the plan their AI wrote, pasted and kept (old
 // links only: linked from nowhere since 18 Dec; the plan comes by email).
 // /add, /add/claude, /add/grok-bot: connect the founder's AI (which AI; its 4 steps).
@@ -16,6 +19,8 @@ import { CLIENTS } from "./clients";
 import { icon, logo, esc } from "./site-kit";
 import { copyBox, copyScript, shell } from "./start-pages";
 import { CHATGPT_PATH_CLIENT, startAiOptions } from "./start-ais";
+import { JOIN_FORM_CSS, fieldExamples, joinForm } from "./join";
+import { SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN } from "./account-nav";
 import type { ConnectVideo, PlanError } from "../first-run";
 
 export interface FirstRunView {
@@ -66,6 +71,23 @@ ${PERSON(v.lang)}
 </div>`,
     { script: copyScript(t), css: CSS }
   );
+}
+
+/** The field's colours in this flow's look (join.ts JOIN_FORM_CSS) */
+const ASK_CSS = `.joins{--j-text:var(--ink);--j-bg:var(--card);--j-ink:var(--ink);--j-ph:var(--muted);--j-line:var(--rule);--j-ring:var(--leaf);margin-top:8px}
+.join .cta{display:inline-flex;align-items:center;gap:6px;height:56px;padding:0 26px;border:0;border-radius:999px;background:var(--ink);color:var(--paper);font:600 18px var(--sans);cursor:pointer}
+.join .cta svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2}
+.out{margin-top:28px;font-size:14px;color:var(--muted)}
+.out button{border:0;background:none;padding:0;font:inherit;color:var(--forest);text-decoration:underline;cursor:pointer}`;
+
+/** /start/interview before the interview: their website or social, one
+ *  field (value: what they sent, shown again with its error); under it,
+ *  small, who is signed in and a way out (the sign-in page after) */
+export function askLinkPageHTML(v: FirstRunView, o: { value?: string; error?: string; email?: string } = {}): string {
+  const t = stringsOf(v.lang);
+  const phs = fieldExamples(v.lang);
+  const out = `<form class="out" method="post" action="${SIGN_OUT_PATH}"><input type="hidden" name="then" value="${SIGN_OUT_THEN_SIGN_IN}">${o.email ? `${esc(o.email)} · ` : ""}${esc(t.interview.notYou)} <button type="submit">${esc(t.interview.signOut)}</button></form>`;
+  return shell({ ...v, inApp: false }, t.landing.url, joinForm(v.lang, { placeholder: phs[0], examples: phs, value: o.value, error: o.error, action: v.path }) + out, { css: JOIN_FORM_CSS + ASK_CSS });
 }
 
 /** /start/plan: what they pasted (shown again), its error, or saved */

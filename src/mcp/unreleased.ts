@@ -6,9 +6,15 @@
 // out of tools/list, and a call that uses one is refused as if it weren't
 // there.
 //
-// Releasing one: delete its entry, then update the snapshot
-// (OP_FREEZE_UPDATE=1 node scripts/check.mjs mcp-freeze) in the same PR,
-// and have the stores' listings synced and reviewed where they need it.
+// Texts too: a tool's description (UNRELEASED_TEXTS), the server
+// instructions (UNRELEASED_INSTRUCTIONS) and a skill file's
+// (UNRELEASED_SKILL_TEXTS) are served at /mcp as they were, and a view
+// (UNRELEASED_VIEWS) at the address and with the HTML /mcp had.
+//
+// Releasing one: delete its entry (a view: the old HTML file it names too),
+// then update the snapshot (OP_FREEZE_UPDATE=1 node scripts/check.mjs
+// mcp-freeze) in the same PR, and have the stores' listings synced and
+// reviewed where they need it.
 //
 // Keyed by the tool's name as tools/list has it. tool: the working tool
 // behind it, when tool-surface.ts lists it under another name (moveToCompany
@@ -36,3 +42,29 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
 /** Skill files not served at /mcp and /claude/mcp yet ("<skill>/<path>"):
  *  the recipes of what is above. No released file names them. */
 export const UNRELEASED_SKILL_FILES: readonly string[] = ["start-my-business/move-company.md"];
+
+/** A text the code has and /mcp doesn't yet: [as the code has it, as /mcp
+ *  keeps it]. Plain text (quotes and newlines as they read); every place it
+ *  is in goes back. "" as the second: /mcp has no such part. Each must be
+ *  found where it is said to be (mcp-freeze-test.ts). */
+export type TextEdit = readonly [latest: string, released: string];
+
+/** A listed tool's texts (its description, its inputSchema's and
+ *  outputSchema's), by the name tools/list has */
+export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
+  // A post's confirm link works a day (stripe-approval-link.ts POST_LINK_TTL_MS)
+  decideApproval: [["the post's confirm link for the founder (one use, 24 hours)", "the post's confirm link for the founder (one use, 15 minutes)"]]
+};
+
+/** The server instructions (mcp.ts mcpInstructions), in every founder state */
+export const UNRELEASED_INSTRUCTIONS: readonly TextEdit[] = [];
+
+/** A skill file's text ("<skill>/<path>", as skills/ has it) */
+export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {};
+
+/** A view (mcp-apps.ts): its address in the code -> the address /mcp keeps
+ *  and that address's HTML (a copy of the file as released, kept next to
+ *  the code's). /mcp lists the tool with the old address, serves the old
+ *  HTML for it and for every older alias, and doesn't know the new one.
+ *  Never bump an address /mcp serves: the stores reviewed it. */
+export const UNRELEASED_VIEWS: Readonly<Record<string, { uri: string; html: string }>> = {};
