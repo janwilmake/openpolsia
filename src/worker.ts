@@ -1310,7 +1310,7 @@ const worker = {
       if (!company) return Response.json({ error: "Not found" }, { status: 404 });
       // The MCP's rule (stripe-tools.ts setupPayments seller): only a company nobody else is or was in
       if (!(await aloneIn(env, company.id))) return Response.json({ ok: false, error: "Somebody else is or was in this company: use the account of one only you are in." }, { status: 409 });
-      if (!(await useStepup(request, env, session.user.id, FOR_OWNER_ACCOUNT))) return Response.json({ ok: false, error: "This needs your passkey.", verify: verifyHref(`${GET_PAID_PATH}?company=${company.id}`) }, { status: 403, headers: { "Cache-Control": "no-store" } });
+      if (!(await useStepup(request, env, session.user.id, FOR_OWNER_ACCOUNT))) return Response.json({ ok: false, error: "This needs your passkey.", verify: verifyHref(`${GET_PAID_PATH}?company=${company.id}`), purpose: FOR_OWNER_ACCOUNT }, { status: 403, headers: { "Cache-Control": "no-store" } });
       const r = await makeOwnerAccount(env, { companyId: company.id, userId: session.user.id, seller: String(body?.seller ?? ""), supportEmail: session.user.email });
       return "error" in r ? Response.json({ ok: false, error: r.error }, { status: 400 }) : Response.json({ ok: true }, { headers: { "Set-Cookie": STEPUP_CLEAR } });
     }

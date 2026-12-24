@@ -18,14 +18,17 @@
 //   what the page showed (seen), the asking connection still connected), used
 //   once, then run. A handover or an admin needs a passkey check made for it alone.
 // - /approvals/verify, /approvals/passkeys: stepup.ts.
-// The pages have no script, a strict CSP and are never framed (CONSENT_HEADERS).
+// The pages have a strict CSP and are never framed (CONSENT_HEADERS). Their one
+// script, by nonce, is the passkey's (passkey-client.ts): without a check,
+// Confirm asks for it in place, then sends the form (the POST checks as
+// before); after a check with a passkey from before, the "both sites" offer.
 import { escapeHtml, type Env } from "./types";
 import type { Auth } from "./auth";
 import { signInRedirect } from "./sign-in";
 import { recordAudit } from "./audit";
 import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
 import { CARD_ACTION_LABEL, CONFIRM_ID, INBOX_PATH, aiAccessAsk, autoConnectAsk, seenOf, claimConfirmation, closeCardConfirmation, confirmationOf, inboxRows, postRows, isHandover, needsOwnCheck, settleConfirmation, type ConfirmationRow } from "./confirmations";
-import { approvalsMenu, handleStepup, hasStepup, stepupBanner, useStepup, verifyHref, PASSKEYS_PATH } from "./stepup";
+import { approvalsMenu, handleStepup, hasStepup, stepupGate, useStepup, verifyHref, withBothSites, withPageScript, PASSKEYS_PATH, STEPUP_MS } from "./stepup";
 import { approvalPage, approvalView, LINK_ONLY_ACTIONS } from "../capabilities/payments/stripe-approval-link";
 import { usableGrant } from "./claude-org";
 import { confirmedAutoConnect, confirmedTeamAction } from "../mcp/mcp-members";
@@ -165,8 +168,9 @@ const seenField = (seen: string) => `<input type="hidden" name="seen" value="${s
 const countOf = (v: string | null) => (/^\d{1,2}$/.test(v || "") ? Number(v) : 0);
 
 /** banner: what to do before approving (empty: checked). top: the menu. n:
- *  how many were decided just now (the bar) */
-export function inboxPage(top: string, list: Item[], banner: string, done: string | null, n: number, now = Date.now()): Response {
+ *  how many were decided just now (the bar). window: Approve asks for the
+ *  passkey in place, and that one check approves for STEPUP_MS (said under it) */
+export function inboxPage(top: string, list: Item[], banner: string, done: string | null, n: number, now = Date.now(), window = false): Response {
   const e = escapeHtml;
   const many = list.length > 1;
   const card = (i: Item, at: number) => {
@@ -185,7 +189,7 @@ export function inboxPage(top: string, list: Item[], banner: string, done: strin
         : `${i.facts?.length ? `<ul class="gone">${i.facts.map((f) => `<li>${e(f)}</li>`).join("")}</ul>` : ""}${
             i.review
               ? `${i.sells ? "" : banner}<form method="get" action="${path}"><button type="submit" class="primary">Review</button>${x.later}</form>`
-              : `${banner}<form method="post" action="${path}">${seenField(i.seen)}${x.fields}<div class="actions"><button type="submit" name="decision" value="approve" class="primary">Approve</button><button type="submit" name="decision" value="reject" class="no" title="Decline">Decline</button>${x.later}</div></form><p class="foot"><a href="${path}">Details</a></p>`
+              : `${banner}<form method="post" action="${path}" data-passkey>${seenField(i.seen)}${x.fields}<div class="actions"><button type="submit" name="decision" value="approve" class="primary">Approve</button><button type="submit" name="decision" value="reject" class="no" title="Decline">Decline</button>${x.later}</div></form><p class="foot">${window ? `<span class="muted">Approves for ${STEPUP_MS / 60_000} minutes</span> · ` : ""}<a href="${path}">Details</a></p>`
           }`;
     const left = list.length;
     return `<section class="c${many ? " more" : ""}" id="${e(i.id)}"><div class="top"><span class="bar"><i style="width:${Math.round((100 * (n + 0.5)) / (n + left))}%"></i></span><span>${left} left</span>${many ? `<a href="#all">See all</a>` : ""}</div>
@@ -291,8 +295,12 @@ async function approvals(request: Request, env: Env, url: URL, auth: Auth, ctx: 
     const doneId = url.searchParams.get("done");
     const done = doneId ? await confirmationOf(env.DB, doneId, user.id) : null;
     const doneLine = done && done.status !== "pending" ? doneHTML(done) : null;
-    const banner = (await hasStepup(request, env, user.id)) ? "" : await stepupBanner(env, user.id, url, path);
-    return inboxPage(await approvalsMenu(env, url, user), [...(await items(env, user.id)), ...(await posts(env, user.id, url.origin))].sort((a, b) => b.created - a.created), banner, doneLine, countOf(url.searchParams.get("n")));
+    const gate = (await hasStepup(request, env, user.id)) ? { banner: "", script: null } : await stepupGate(env, user.id, url, path, null, Date.now(), true);
+    const list = [...(await items(env, user.id)), ...(await posts(env, user.id, url.origin))].sort((a, b) => b.created - a.created);
+    // Confirm in place only where the list has an Approve that needs the passkey (posts and Review don't)
+    const inPlace = !!gate.script && list.some((i) => !i.post && !i.review && i.expires > Date.now());
+    const page = inboxPage(await approvalsMenu(env, url, user), list, gate.banner, doneLine, countOf(url.searchParams.get("n")), Date.now(), inPlace);
+    return withBothSites(request, env, user.id, url, inPlace ? await withPageScript(page, gate.script!) : page);
   }
 
   // "Add it with Cloudflare" on a Claude organisation's page: to Cloudflare's
@@ -327,7 +335,12 @@ async function approvals(request: Request, env: Env, url: URL, auth: Auth, ctx: 
   const stepped = await hasStepup(request, env, user.id, only ? { purpose: only } : {});
   const org = autoConnectAsk(row);
   const box = await attestBox(env, row);
-  if (request.method === "GET") return itemPage(row, stepped ? "" : await stepupBanner(env, user.id, url, path, only), path, codeBox(env, row, url) + box, autoConnectAsk(row) ? await approvalsMenu(env, url, user) : "");
+  if (request.method === "GET") {
+    // Without a check, Confirm asks for the passkey right there (for this one alone: only)
+    const gate = stepped ? { banner: "", script: null } : await stepupGate(env, user.id, url, path, only);
+    const page = await itemPage(row, gate.banner, path, codeBox(env, row, url) + box, autoConnectAsk(row) ? await approvalsMenu(env, url, user) : "");
+    return withBothSites(request, env, user.id, url, gate.script ? await withPageScript(page, gate.script) : page);
+  }
 
   const body = await request.text().catch(() => "");
   const form = new URLSearchParams(body.length <= 2000 ? body : "");

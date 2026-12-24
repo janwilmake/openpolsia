@@ -269,7 +269,8 @@ await test("a failed domain renewal: 'failed' with its end date and a Retry butt
 
 await test("payments: the wallet's top-ups, domains by card, the old plan; not a wallet renewal, a bonus, ads, a payment before the handover or another founder's", async () => {
   const html = await text(await open(env, "/billing"));
-  const pays = html.slice(html.indexOf('<details class="pays">'), html.indexOf("</details>"));
+  const paysAt = html.indexOf('<details class="pays">');
+  const pays = html.slice(paysAt, html.indexOf("</details>", paysAt));
   // One line, its rows inside: this month's count and sum
   assert.match(pays, /<summary>Card payments · \d+ this month · \$\d+\.\d\d<\/summary>/);
   const lines = [...pays.matchAll(/<tr><td>(\d{4}-\d{2}-\d{2}) ([^<]+?)(?: <small>([^<]+)<\/small>)?<\/td><td>([^<]+)<\/td><\/tr>/g)].map((m) => [m[2], m[3] || "", m[4]]);
@@ -289,7 +290,8 @@ await test("payments: the wallet's top-ups, domains by card, the old plan; not a
   );
   // Bob: his own renewal on what is Ada's domain now (Other), never Ada's payments
   const bob = await text(await open(env, "/billing", { id: "u2", email: "bob@bobco.example" }));
-  const bobPays = bob.slice(bob.indexOf('<details class="pays">'), bob.indexOf("</details>"));
+  const bobAt = bob.indexOf('<details class="pays">');
+  const bobPays = bob.slice(bobAt, bob.indexOf("</details>", bobAt));
   assert.match(bobPays, /acme\.test renewal <small>Other<\/small><\/td><td>\$11\.00/);
   for (const not of ["sold.test", "acme.test (1 year)", "Acme", "Ada", "$20.00"]) assert.ok(!bobPays.includes(not), `Bob doesn't see: ${not}`);
   assert.match(pays, /href="\/billing\?csv=1">CSV<\/a>/);
