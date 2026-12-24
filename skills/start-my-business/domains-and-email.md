@@ -117,7 +117,7 @@ async function connectDomain(request, env) {
 - app (default "site"): a live worker app's `email(message, env, ctx)` handler gets the mail, as on Cloudflare: in `export default`, or a method of class App. message has from (the envelope sender), to, headers, raw (the original MIME; the npm package postal-mime reads it), its size and setReject(reason): not kept, no bounce. Not forward() and reply(): set the address to forward, or send with env.RESEND_KEY.
   - A From address is proven only when `message.headers.get("authentication-results")` (ours; the sender's are removed) matches `/; dmarc=pass header\.from=([a-z0-9.-]+)$/` and group 1 equals its domain. Never match a part.
   - The inbox gets it instead when the app can't: no handler, an error, over 25 seconds, turned off, a limit (1,000 emails to apps a day per company, 25 MB each). `appLogs` says why.
-  - It counts as a request. An app from before this: deploy it again. Previews get no mail.
+  - It counts as a request. Previews get no mail.
 - Replies from the inbox go out from the address the mail was sent to.
 - Mail arrives only on domains that are receiving (`emailSetupStatus domains`).
 - `setupEmail removeAddress`: the address's rule goes; its mail follows the catch-all again. "*" sets the catch-all back to the inbox.

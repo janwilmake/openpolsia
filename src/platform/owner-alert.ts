@@ -6,7 +6,7 @@
 // door (app-part-test): app-ai-catalog.ts leaves its alert to the cron.
 import { adminEmails } from "./types";
 import { DEFAULT_BRAND, type Brand } from "./brand";
-import { emailLayout, type LaidOutHtml } from "./email-layout";
+import { emailLayout, isLaidOut, type LaidOutHtml } from "./email-layout";
 import { sendPlatformEmail } from "../capabilities/email/mail";
 import { htmlToText } from "../capabilities/email/html-text";
 
@@ -14,23 +14,26 @@ import { htmlToText } from "../capabilities/email/html-text";
 export const ALERT_FROM = "monitor@openpolsia.com";
 
 /** An alert as it is sent: the body in our look, and as text (a link's
- *  address after its words). */
-export function alertMail(subject: string, html: string, brand: Brand = DEFAULT_BRAND): { subject: string; text: string; html: LaidOutHtml } {
-  const text = htmlToText(html.replace(/<a\s[^>]*?href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, "$2 ($1)")).trim();
-  return { subject, text, html: emailLayout({ brand, bodyHtml: html }) };
+ *  address after its words). Already laid out (an admin card,
+ *  admin-card.ts): as it is, with its own text. */
+export function alertMail(subject: string, html: string | LaidOutHtml, brand: Brand = DEFAULT_BRAND, text?: string): { subject: string; text: string; html: LaidOutHtml } {
+  const words = text ?? htmlToText(html.replace(/<a\s[^>]*?href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, "$2 ($1)")).trim();
+  return { subject, text: words, html: isLaidOut(html) ? (html as LaidOutHtml) : emailLayout({ brand, bodyHtml: html }) };
 }
 
 /** An email to each admin (ADMIN_EMAILS); nothing when no admin or no
  *  Resend key is set. Never throws. kind: unless one of that kind went out
  *  less than `everyMs` ago; the time is claimed first, so two at once send
  *  one email, and the answer is whether it was claimed. Without a kind:
- *  whether it went out. html: the body, escaped by the caller. */
+ *  whether it went out. html: the body, escaped by the caller (or laid out
+ *  already, with o.text); o.fromName: the name on the monitor's address. */
 export async function alertOwner(
   env: { DB?: D1Database; ADMIN_EMAILS?: string; RESEND_API_KEY?: string },
   kind: string | null,
   subject: string,
-  html: string,
-  everyMs = 6 * 3600 * 1000
+  html: string | LaidOutHtml,
+  everyMs = 6 * 3600 * 1000,
+  o: { text?: string; fromName?: string } = {}
 ): Promise<boolean> {
   const to = adminEmails(env);
   if (kind) {
@@ -53,7 +56,7 @@ export async function alertOwner(
     if (!claimed) return false;
   }
   if (!to.length || !env.RESEND_API_KEY) return !!kind;
-  const mail = { ...alertMail(subject, html), from: ALERT_FROM, fromName: "OpenPolsia Monitor", textIsData: true };
+  const mail = { ...alertMail(subject, html, DEFAULT_BRAND, o.text), from: ALERT_FROM, fromName: o.fromName || "OpenPolsia Monitor", textIsData: true };
   const sent = await Promise.all(to.map((a) => sendPlatformEmail(env.RESEND_API_KEY!, { ...mail, to: a }).catch(() => false)));
   if (!sent.every(Boolean)) console.error("monitor email failed", subject.slice(0, 80));
   return kind ? true : sent.some(Boolean);

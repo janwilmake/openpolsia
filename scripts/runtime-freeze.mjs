@@ -1,6 +1,6 @@
 // Freezes the app runtime that app-runtime.ts builds now (RUNTIME_VERSION):
 //   npm run runtime:freeze              writes src/capabilities/hosting/runtimes/<id>.js
-//   npm run runtime:freeze -- --retire r34 [r35 ...]   removes runtimes: their versions run on the current one
+//   npm run runtime:freeze -- --retire r44 [r45 ...]   removes runtimes: their versions run on the current one
 // The frozen file is app-runtime.ts's wrapperSource, runtimeModuleSource and
 // cachesModuleSource bundled on their own (esbuild, not minified); app versions pinned to that
 // runtime run exactly it. A frozen runtime is never written again: change

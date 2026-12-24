@@ -17,7 +17,6 @@ import { builtMime, cleanHead, emailOpBody, verdictHeaders } from "../src/capabi
 import { APP_MAILS_PER_DAY, listMailRoutes, removeMailRoute, routeFor, setMailRoute } from "../src/capabilities/email/mail-routes";
 import { APP_EMAIL } from "../src/capabilities/hosting/app-serve";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
-import { RUNTIMES, runtimeOrder } from "../src/capabilities/hosting/runtimes/index";
 import { mailTestStatus } from "../src/capabilities/email/mail-test";
 import { CompanyDO } from "../src/platform/company-do";
 import { fakeCompany, fakeStorage } from "./app-fakes";
@@ -91,12 +90,12 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
 type Fake = ReturnType<typeof fakeCompany>;
 
 /** Two companies with their mail domains, each with its apps. */
-function setup(opts: { runtime?: string; paid?: boolean } = {}) {
+function setup(opts: { paid?: boolean } = {}) {
   received = {};
   fetched = [];
   original = () => new Response("no", { status: 404 });
   const db = setupDb();
-  const make = (companyId: string): Fake => fakeCompany({ companyId, paid: opts.paid, ...(opts.runtime ? { runtimes: { ...RUNTIMES, current: opts.runtime } } : {}) });
+  const make = (companyId: string): Fake => fakeCompany({ companyId, paid: opts.paid });
   const companies: Record<string, Fake> = { c1: make("c1"), c2: make("c2") };
   const inbox: { company: string; to: string; subject: string }[] = [];
   const heard: any[] = [];
@@ -402,26 +401,6 @@ await test("off, gone, moved to a static version: the inbox; setMailRoute refuse
     assert.equal(t.inbox.length, 2);
   } finally {
     t.cleanup();
-  }
-});
-
-await test("an app on an older runtime: allowed with a note, its mail goes to the inbox with deploy again in the log, and nothing reaches its code", async () => {
-  const before = runtimeOrder(Object.keys(RUNTIMES.builds)).filter((r) => Number(r.slice(1)) < 40);
-  for (const runtime of [before[0], before[before.length - 1]]) {
-    const t = setup({ runtime });
-    try {
-      await t.deploy("site", { "index.js": `export default { async fetch() { console.log("a visit"); return new Response("x"); }, async email() { console.log("mail"); } };` });
-      const r = await t.route({ address: "orders", action: "app" });
-      assert.equal(r.ok, true);
-      assert.match(r.note, /deploy it again/);
-      await t.mail("e-1", "orders@acme.com");
-      assert.equal(t.inbox.length, 1, runtime);
-      const logs = t.logs();
-      assert.ok(logs.some((l) => /^warn .*deploy it again/.test(l)), logs.join("\n"));
-      assert.ok(!logs.some((l) => /a visit|email: mail/.test(l)), "not run");
-    } finally {
-      t.cleanup();
-    }
   }
 });
 

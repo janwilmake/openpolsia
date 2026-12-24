@@ -177,6 +177,8 @@ const giveLink = (b: Browser, url = "shop.example") => b.post("/start/interview"
 const linksOf = (email: string): string[] => JSON.parse(q(`SELECT links FROM founder_intro WHERE user_id = ?`, idOf(email))[0]?.links ?? "[]");
 const contact = (email: string) => q(`SELECT * FROM waitlist_contact WHERE user_id = ?`, idOf(email))[0];
 const to = (email: string, from = 0) => mails.slice(from).filter((m) => m.to === email && !/sign in/i.test(m.subject));
+/** The admins' notes about this address (admin-notes.ts: the card names it) */
+const about = (email: string, from = 0) => to("admin@example.com", from).filter((m) => m.text.includes(email));
 const oldUser = (id: string, email: string) => run(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, 'Old', ?, 1, '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z')`, id, email);
 const later = (ms: number) => Date.now() + ms;
 const LIST = "You're on the waiting list.";
@@ -224,8 +226,7 @@ await test("connecting an AI by an emailed link: the dashboard says to go back t
       assert.ok(html.includes(`<p class="notice">${line}</p>`) && !html.includes(LIST) && !html.includes("Get started") && html.includes("Use another account"), next);
       await waitlistTick(env, later(SETTLE_MS + 1000));
       assert.equal(contact(email), undefined);
-      // (the admins' notes about others: the first test's links, given after their note)
-      assert.equal(to(email, m).length + to("admin@example.com", m).filter((x) => x.subject.includes(email)).length, 0);
+      assert.equal(to(email, m).length + about(email, m).length, 0);
       // Back in the AI app, signed in: on to the consent
       if (own === "1") assert.equal(at(await b.get("/sign-in?next=" + encodeURIComponent(next))), next);
       assert.equal((await signIn(email, way, next)).to, "/dashboard?own=" + own, "the second time too");
@@ -261,7 +262,7 @@ await test("an open invite (member, admin, or to take a company over) to their v
     assert.equal(html.includes(`<a class="cta big" href="/invite/${id}">Open the invite</a>`), role === "member");
     assert.equal(html.includes(`Open the link in our email to <strong>${email}</strong>.`), role !== "member");
     await waitlistTick(env, later(SETTLE_MS + 1000));
-    assert.equal(to(email, m).length + to("admin@example.com", m).length, 0, role);
+    assert.equal(to(email, m).length + about(email, m).length, 0, role);
     assert.ok(!(await waitlistForAdmin(DB)).some((r) => r.email === email));
     // The page behind it: theirs only
     if (role === "member") assert.ok(plain(await (await b.get("/invite/" + id)).text()).includes("Join Lamps & Co?"));
@@ -424,7 +425,7 @@ await test("who came in by a company's Claude organisation (auto-connect) is in 
     assert.equal(at(await b.get("/waitlist/thanks")), "/dashboard");
     await waitlistTick(env, later(SETTLE_MS + 1000));
     assert.equal(contact(email), undefined);
-    assert.equal(to(email, m).length + to("admin@example.com", m).length, 0);
+    assert.equal(to(email, m).length + about(email, m).length, 0);
     assert.ok(!(await waitlistForAdmin(DB)).some((r) => r.email === email));
   }
 });
@@ -453,22 +454,22 @@ await test("WAITLIST off: new accounts go to the dashboard with Get started, and
 
 // ---------- The welcome and the notes ----------
 
-await test("a new account: the admins' note at once, the welcome by the cron after ten minutes, asking for a link when there is none; once, whichever page came first; in the admins' list", async () => {
+await test("a new account: the admins' note and the welcome by the cron after ten minutes (the welcome asking for a link when there is none); once each, whichever page came first; in the admins' list", async () => {
   for (const [email, first, then] of [["dash-first@example.com", "/dashboard", "/waitlist/thanks"], ["list-first@example.com", "/waitlist/thanks", "/dashboard"]]) {
     const { b } = await signIn(email, "google");
     const m = mails.length;
     await b.get(first);
-    assert.deepEqual(to("admin@example.com", m).map((x) => x.subject), [`Waiting list: ${email}`]);
-    assert.match(to("admin@example.com", m)[0].html!, /Links: none/);
-    assert.equal(to(email, m).length, 0, "not yet");
+    assert.equal(about(email, m).length + to(email, m).length, 0, "not yet");
     await b.get(then);
     await b.get(first);
-    assert.equal((await waitlistTick(env, later(SETTLE_MS - 60_000))).welcomes, 0);
+    assert.deepEqual(await waitlistTick(env, later(SETTLE_MS - 60_000)), { welcomes: 0, notes: 0 });
     await waitlistTick(env, later(SETTLE_MS + 1000));
+    assert.deepEqual(about(email, m).map((x) => x.subject), ["New sign-up: Kim Doe"]);
+    assert.ok(about(email, m)[0].text.includes(`New sign-up: Kim Doe (${email})`) && /\nLinks: none\n/.test(about(email, m)[0].text));
     await waitlistTick(env, later(SETTLE_MS + 2000));
     await b.get(then);
     assert.deepEqual(to(email, m).map((x) => x.subject), ["hey from jan"], "once");
-    assert.equal(to("admin@example.com", m).length, 1, "one note");
+    assert.equal(about(email, m).length, 1, "one note");
     assert.equal(
       to(email, m)[0].text,
       "Hey Kim,\n\nJan here, the guy behind Firmkit. Saw you signed up, cool!\n\nCurious what you're working on. Got a website or socials? Drop them here: https://firmkit.ai/waitlist/call\n\nEasiest is a quick call: grab a time here https://firmkit.ai/call, or leave your number here https://firmkit.ai/waitlist/call and I'll ring you.\n\nRather start right away? Let your own AI build your business with you: https://firmkit.ai/start/interview\n\nCheers,\nJan\n"
@@ -485,13 +486,17 @@ await test("links added within those ten minutes: the welcome names the first, a
   await b.get("/waitlist/thanks");
   await b.post("/waitlist/links", { links: "www.adds.example" });
   await b.post("/waitlist/links", { links: "instagram.com/adds, https://shop.adds.example/" });
-  assert.equal(to("admin@example.com", m).length, 1, "not one per link");
+  assert.equal(about("adds@example.com", m).length, 0, "not one per link, nor at once");
   assert.deepEqual(await waitlistTick(env, later(SETTLE_MS + 1000)), { welcomes: 1, notes: 1 });
   await b.post("/waitlist/links", { links: "more.example" });
   assert.deepEqual(await waitlistTick(env, later(3 * SETTLE_MS)), { welcomes: 0, notes: 0 });
-  const notes = to("admin@example.com", m);
-  assert.deepEqual(notes.map((x) => x.subject), ["Waiting list: adds@example.com", "Waiting list: adds@example.com added links"]);
-  for (const l of ["https://www.adds.example/", "https://instagram.com/adds", "https://shop.adds.example/"]) assert.ok(notes[1].html!.includes(`<a href="${l}" rel="noopener nofollow ugc">${l}</a>`), l);
+  const notes = about("adds@example.com", m);
+  assert.equal(notes.length, 1, "one note, with all of them");
+  assert.ok(notes[0].text.includes("adds@example.com"));
+  for (const [l, words] of [["https://www.adds.example/", "adds.example"], ["https://instagram.com/adds", "instagram.com/adds"], ["https://shop.adds.example/", "shop.adds.example"]]) {
+    assert.ok(notes[0].html!.includes(`<a href="${l}" rel="noopener nofollow ugc">${words}</a>`), l);
+    assert.ok(notes[0].text.includes(l), l);
+  }
   assert.match(to("adds@example.com", m)[0].text, /Saw you signed up and left www\.adds\.example, thanks!/);
   assert.deepEqual((await waitlistForAdmin(DB)).find((r) => r.email === "adds@example.com")!.links.length, 4);
 });
@@ -518,8 +523,14 @@ await test("a link with the first note, or with a phone number's note: no extra 
   await g.post("/waitlist/links", { links: "gone.example" });
   await g.post("/waitlist/links", { remove: "https://gone.example/" });
   const n = mails.length;
-  assert.equal((await waitlistTick(env, later(SETTLE_MS + 1000))).notes, 0);
-  assert.equal(to("admin@example.com", n).length, 0);
+  assert.equal(to("admin@example.com").filter((x) => /^(Added links|Left a phone number):/.test(x.subject)).length, 0, "the number came before the note: in it");
+  assert.equal((await waitlistTick(env, later(SETTLE_MS + 1000))).notes, 2, "the two sign-up notes, nothing else");
+  const notes = to("admin@example.com", n);
+  assert.deepEqual(notes.map((x) => x.subject), ["New sign-up: Kim Doe", "New sign-up: Kim Doe"]);
+  const of = (email: string) => notes.find((x) => x.text.includes(`(${email})`))!.text;
+  assert.ok(of("phone@example.com").includes("Links: https://phone.example/") && of("phone@example.com").includes("Phone: 0612345678 (recording OK)"));
+  assert.ok(of("gone@example.com").includes("Links: none"));
+  assert.equal((await waitlistTick(env, later(3 * SETTLE_MS))).notes, 0);
   assert.equal(contact("gone@example.com").links_at, null, "a next first one counts");
 });
 
@@ -558,7 +569,9 @@ await test("no account from before WELCOME_FROM is ever welcomed or noted: one a
   for (const min of [11, 60, 300, 900, 1300]) await waitlistTick(env, later(min * MIN));
   for (const who of ["failed", "tried", "opens"]) assert.equal(to(`floor-${who}@example.com`, m).length, 0, who);
   assert.equal(to("floor-new@example.com", m).length, 1);
-  assert.deepEqual(mails.slice(m).filter((x) => x.to === "admin@example.com").map((x) => x.subject), ["Waiting list: floor-new@example.com", "Waiting list: floor-new@example.com added links"]);
+  const notes = mails.slice(m).filter((x) => x.to === "admin@example.com");
+  assert.equal(notes.length, 1, "one note, with the link they added");
+  assert.ok(notes[0].text.includes("floor-new@example.com") && notes[0].text.includes("Links: https://floor.example/"));
 });
 
 await test("a welcome that fails: tried again after half an hour, two hours and eight, never more; the day's cap counts only what went out; then the owner hears it, once", async () => {
@@ -771,7 +784,8 @@ await test("the way in: a door page's form (its page in the word), and the door 
   assert.equal(entryOfEmail("way-door@example.com"), "door-smb");
   const m = mails.length;
   await b.get("/waitlist/thanks");
-  assert.match(to("admin@example.com", m)[0].html!, /Way in: door-smb/, "in the admins' note");
+  await waitlistTick(env, later(SETTLE_MS + 1000));
+  assert.match(to("admin@example.com", m).find((x) => x.text.includes("(way-door@example.com)"))!.text, /\nWay in: door-smb\n/, "in the admins' note");
   assert.equal((await waitlistForAdmin(DB)).find((r) => r.email === "way-door@example.com")!.entry, "door-smb", "in the admins' list");
   const plainDoor = new Browser();
   await plainDoor.post("/waitlist", { lang: "en", op_hp: "", url: "door-plain.example" });

@@ -181,7 +181,7 @@ export function rootRef(network: string, url: string, refs: string[] | undefined
 /** A request with the account's token; on a 401 the token is renewed once
  *  (when it can be) and the request sent again, before the account is
  *  marked to connect again. */
-async function withToken(env: Env, row: AccountRow, send: (token: string) => Promise<Answer>): Promise<Answer | { error: string }> {
+export async function withToken(env: Env, row: AccountRow, send: (token: string) => Promise<Answer>): Promise<Answer | { error: string }> {
   let token = await accessToken(env, row);
   if (typeof token !== "string") return token;
   let r = await send(token);
