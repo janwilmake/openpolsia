@@ -366,7 +366,7 @@ await test("the platform's keys for an app environment (AUTH_SECRET, MEET_WEBHOO
   assert.match(next.body, /\[secret AUTH_SECRET of portal production\]/);
 });
 
-await test("the tool: calls per company a minute (Cloudflare's rate limiting binding, open when it fails) and a day (paid: ten times the minute, no day cap; a saved card alone isn't paid)", async () => {
+await test("the tool: calls per company a minute (Cloudflare's rate limiting binding, open when it fails) and a day (paid: ten times both, the day never lifted; a saved card alone isn't paid)", async () => {
   db.exec("DELETE FROM daily_cap");
   rates = minuteRates();
   const fill = (kind: string, n: number) => db.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, ?, ?)`).run(new Date().toISOString().slice(0, 10), kind, n);
@@ -388,9 +388,12 @@ await test("the tool: calls per company a minute (Cloudflare's rate limiting bin
   rates = {};
   db.exec("DELETE FROM daily_cap");
   fill("call_app:c1", CALL_APP_LIMITS.perDay);
-  assert.match((await run("u1", { app: "portal", path: "/me" })).error, /Limit: 1000 useAppAsFounder calls a day per company/);
+  assert.equal((await run("u1", { app: "portal", path: "/me" })).error, "Limit: 1000 useAppAsFounder calls a day per company (UTC). Paying raises it 10×; changeAppData script does bulk changes.");
   assert.match((await run("u1", { app: "portal", path: "/me" }, "card")).error, /Limit: 1000 useAppAsFounder calls a day per company/, "the trial: a free company's limit");
-  assert.equal((await run("u1", { app: "portal", path: "/me" }, "paid")).status, 200, "paid: no day cap");
+  assert.equal((await run("u1", { app: "portal", path: "/me" }, "paid")).status, 200, "paid: ten times the day");
+  // ... never lifted: the minute counts per location and fails open
+  fill("call_app:c1", CALL_APP_LIMITS.perDay * 10);
+  assert.equal((await run("u1", { app: "portal", path: "/me" }, "paid")).error, "Limit: 10000 useAppAsFounder calls a day per company (UTC). changeAppData script does bulk changes.");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -461,11 +461,18 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       ledger: cleanAll(await rows(db, `SELECT * FROM wallet_ledger WHERE user_id = ? ORDER BY id`, userId))
     },
     connections: grants.map((g) => clean(g)),
-    toolCalls: await rows(
-      db,
-      `SELECT at, company_id, client_name, tool, args, ok, ms, error FROM mcp_call WHERE grant_id IN (SELECT id FROM mcp_grant WHERE user_id = ?) ORDER BY id DESC LIMIT ${CALLS_MAX}`,
-      userId
-    ),
+    // With the name the AI sent, when it was another (migration 0202; before it: without)
+    toolCalls: await db
+      .prepare(`SELECT at, company_id, client_name, tool, asked, args, ok, ms, error FROM mcp_call WHERE grant_id IN (SELECT id FROM mcp_grant WHERE user_id = ?) ORDER BY id DESC LIMIT ${CALLS_MAX}`)
+      .bind(userId)
+      .all()
+      .then(
+        (r) => r.results ?? [],
+        (e) => {
+          if (!/no such column: asked|has no column named asked/i.test(String((e as Error)?.message ?? e))) throw e;
+          return rows(db, `SELECT at, company_id, client_name, tool, args, ok, ms, error FROM mcp_call WHERE grant_id IN (SELECT id FROM mcp_grant WHERE user_id = ?) ORDER BY id DESC LIMIT ${CALLS_MAX}`, userId);
+        }
+      ),
     // "Confirm in the chat" (confirm-switch.ts): when it was on, what they
     // agreed to, and what they were asked (no codes; a secret by its name)
     confirmInChat: {

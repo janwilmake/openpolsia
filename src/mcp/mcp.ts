@@ -49,7 +49,7 @@ import { revenueSwitch, revenueUrl } from "../platform/revenue-public";
 import { payersOn } from "../capabilities/payments/payer-of";
 import { reserveDailyLimit } from "../platform/caps";
 import { attestAnswer, attestationMissing } from "../platform/customer-data";
-import { burstLimit, dailyLimit, isPaidAccount, payLifts, withinMinute, withoutPayLines } from "../platform/paid-limits";
+import { burstLimit, isPaidAccount, paidCeiling, payLifts, withinMinute, withoutPayLines } from "../platform/paid-limits";
 import { microsoftOn } from "../platform/types";
 import { EVAL_CLIENT_ID, buildRefuses, grantForAccessToken, isBoundGrant, isBuildGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
 import { AUTO_ACCOUNT_TOOLS, autoConnectHolds, autoInstructions, autoRefusal, autoRefusesCall, isAutoGrant, ownerHere, sharedLine, socialsShared } from "./auto-connect";
@@ -151,6 +151,9 @@ const PRIVATE_CACHE = { ttlMs: 60_000, cacheScope: "private" };
 export const MCP_CALLS_PER_MINUTE = 60;
 /** initialize and server/discover per grant and minute (as above) */
 export const MCP_STARTS_PER_MINUTE = 30;
+/** ... and a day (D1, one row per grant and day; paid: paidCeiling). The
+ *  most real use on 17-24 Dec: 896 starts by one grant in a day */
+export const MCP_STARTS_PER_DAY = 5000;
 export const MCP_CALLS_PER_DAY = 3000;
 const BODY_MAX = 1_000_000;
 
@@ -721,9 +724,13 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   // A paid account (paid-limits.ts): no daily call limit, bursts ×10; never a trial
   const paid = !trial && (await isPaidAccount(env.DB, grant.user_id));
 
-  // initialize and server/discover: their own limit per minute (each may
-  // ask the company DO for the stage; paid-limits.ts withinMinute)
-  const startAllowed = () => withinMinute(env, MCP_STARTS_PER_MINUTE, paid, `start:${grant.id}`);
+  // initialize and server/discover: their own limits a minute (each may
+  // ask the company DO for the stage; paid-limits.ts withinMinute) and a
+  // day (the minute counts per location and fails open): the one passed,
+  // or null
+  const startsPerDay = paidCeiling(MCP_STARTS_PER_DAY, paid);
+  const startRefused = async (): Promise<"minute" | "day" | null> =>
+    !(await withinMinute(env, MCP_STARTS_PER_MINUTE, paid, `start:${grant.id}`)) ? "minute" : !(await reserveDailyLimit(env.DB, `mcp_start_day:${grant.id}`, startsPerDay)) ? "day" : null;
   // What the company still needs set up (founder-step.ts setupOf), in the
   // instructions of the founder's own AI: the session's company if it is
   // theirs, with several (choose) the one used last; not a trial's, a
@@ -743,11 +750,22 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
     const no = company ? await attestationMissing(env.DB, grant.id, company.id) : null;
     return !!no && !("since" in no);
   };
-  const startLimited = () => reply(rpcError(id, -32000, `Limit: ${burstLimit(MCP_STARTS_PER_MINUTE, paid)} initialize and server/discover requests a minute. Wait a minute.`), 429);
+  const startLimited = (over: "minute" | "day") =>
+    reply(
+      rpcError(
+        id,
+        -32000,
+        over === "minute"
+          ? `Limit: ${burstLimit(MCP_STARTS_PER_MINUTE, paid)} initialize and server/discover requests a minute. Wait a minute.`
+          : `Limit: ${startsPerDay} initialize and server/discover requests a day for this connection. Try again tomorrow (UTC).${trial || paid ? "" : payLifts(issuer, chatgpt, true)}`
+      ),
+      429
+    );
 
   if (isInitialize) {
     // A new session, on the founder's latest paid and active company
-    if (!(await startAllowed())) return startLimited();
+    const over = await startRefused();
+    if (over) return startLimited(over);
     const asked = msg.params?.protocolVersion;
     // One line per new session: which client, protocol and extensions (no
     // user data), to see what hosts support (MCP Apps, skills)
@@ -836,7 +854,8 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   switch (msg.method) {
     case "server/discover": {
       seen();
-      if (!(await startAllowed())) return startLimited();
+      const over = await startRefused();
+      if (over) return startLimited(over);
       const choose = await mustChoose(!!session);
       const next = state.company && !choose && !(await closedHere(state.company)) ? await stageOf(state.company.id, stubOf(state.company.id), caller()) : null;
       return done(
@@ -874,9 +893,11 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       if (!(await withinMinute(env, MCP_CALLS_PER_MINUTE, paid, `mcp:${grant.id}`))) {
         return done({ content: [{ type: "text", text: `Limit: ${burstLimit(MCP_CALLS_PER_MINUTE, paid)} calls a minute. Wait a minute.` }], isError: true });
       }
-      const perDay = trial ? TRIAL_CALLS_PER_DAY : MCP_CALLS_PER_DAY;
-      if (!(await reserveDailyLimit(env.DB, `mcp_day:${grant.id}`, dailyLimit(perDay, paid)))) {
-        return done({ content: [{ type: "text", text: `Limit: ${perDay} calls a day for this connection. Try again tomorrow (UTC).${trial ? "" : payLifts(issuer, chatgpt)}` }], isError: true });
+      // A day: raised ten times when paid, never lifted (the minute counts
+      // per location and fails open: paid-limits.ts)
+      const perDay = paidCeiling(trial ? TRIAL_CALLS_PER_DAY : MCP_CALLS_PER_DAY, paid);
+      if (!(await reserveDailyLimit(env.DB, `mcp_day:${grant.id}`, perDay))) {
+        return done({ content: [{ type: "text", text: `Limit: ${perDay} calls a day for this connection. Try again tomorrow (UTC).${trial || paid ? "" : payLifts(issuer, chatgpt, true)}` }], isError: true });
       }
       const started = Date.now();
       // A whoami, as early as can be: a call sent beside it isn't nudged

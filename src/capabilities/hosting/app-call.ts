@@ -18,7 +18,7 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import type { ToolContext } from "../../mcp/tools/context";
 import { reserveDailyLimit } from "../../platform/caps";
-import { burstLimit, dailyLimit, isPaidCompany, withinMinute } from "../../platform/paid-limits";
+import { burstLimit, isPaidCompany, paidCeiling, withinMinute } from "../../platform/paid-limits";
 import { wrapUntrusted } from "../../platform/cards";
 import { CALL_APP_LIMITS } from "./app-auth";
 
@@ -56,8 +56,10 @@ export function callAppTool(ctx: ToolContext) {
       const paid = await isPaidCompany(ctx.db, ctx.companyId);
       // (a minute: Cloudflare's rate limiting binding, paid-limits.ts withinMinute; a day: D1)
       if (!(await withinMinute(ctx.env, CALL_APP_LIMITS.perMinute, paid, `app:${ctx.companyId}`))) return { error: `Limit: ${burstLimit(CALL_APP_LIMITS.perMinute, paid)} useAppAsFounder calls a minute per company. Wait a minute.` };
-      if (!(await reserveDailyLimit(ctx.db, `call_app:${ctx.companyId}`, dailyLimit(CALL_APP_LIMITS.perDay, paid)))) {
-        return { error: `Limit: ${CALL_APP_LIMITS.perDay} useAppAsFounder calls a day per company (UTC). Paying lifts it; changeAppData script does bulk changes.` };
+      // (a day: ten times when paid, never lifted, as the minute fails open)
+      const perDay = paidCeiling(CALL_APP_LIMITS.perDay, paid);
+      if (!(await reserveDailyLimit(ctx.db, `call_app:${ctx.companyId}`, perDay))) {
+        return { error: `Limit: ${perDay} useAppAsFounder calls a day per company (UTC). ${paid ? "" : "Paying raises it 10×; "}changeAppData script does bulk changes.` };
       }
       const out = await ctx.apps.callAs(
         { name: app, env, method, path, body: sending ? body : undefined, contentType: sending ? contentType || "application/json" : undefined },

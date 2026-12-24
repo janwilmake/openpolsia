@@ -154,7 +154,7 @@ import { MCP_TOOL_NAMES, toolNames } from "../src/mcp/tools";
 import { skillUseReport } from "../src/mcp/mcp-skill-use";
 import { brandText, DEFAULT_BRAND } from "../src/platform/brand";
 import { skillUseSection } from "../src/platform/pages/admin-metrics";
-import { mcpInstructions, logMcpCall, argsSummary, errorSummary, redactError, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS, MCP_STARTS_PER_MINUTE, COMPANY_ARG, SKILLS_FIRST_LINE, WHOAMI_LINE, newDomainCall } from "../src/mcp/mcp";
+import { mcpInstructions, logMcpCall, argsSummary, errorSummary, redactError, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS, MCP_STARTS_PER_MINUTE, MCP_STARTS_PER_DAY, COMPANY_ARG, SKILLS_FIRST_LINE, WHOAMI_LINE, newDomainCall } from "../src/mcp/mcp";
 import { issueEvalToken, revokeEvalGrants, listCompanyGrants, forgetMcpCompany, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_USER, REGISTER_PER_IP, REFRESH_TTL_MS, REFRESH_GRACE_MS } from "../src/mcp/mcp-oauth";
 import { billingApi, defaultCompany, ACCOUNT_TOOL_NAMES } from "../src/mcp/mcp-account";
 import { accountPageHTML } from "../src/platform/pages/account-pages";
@@ -360,6 +360,16 @@ main.exec(readFileSync(join(ROOT, "migrations/0159_slug_hold.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0196_slug_hold_owner.sql"), "utf8"));
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
+/** A paid account (paid-limits.ts: a wallet top-up) until the returned
+ *  function takes it back */
+const paidFor = (userId: string) => {
+  main.exec(`CREATE TABLE IF NOT EXISTS wallet_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, kind TEXT NOT NULL, amount_micros INTEGER NOT NULL, ref TEXT NOT NULL UNIQUE, stripe_id TEXT, created_at TEXT NOT NULL)`);
+  main.exec(`CREATE TABLE IF NOT EXISTS revenue_event (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, user_id TEXT, stripe_customer_id TEXT, amount_usd REAL NOT NULL, kind TEXT NOT NULL, billing_reason TEXT)`);
+  const ref = `pi:pi_ceiling_${userId}`;
+  main.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES (?, 'topup', 10000000, ?, 'pi_ceiling', ?)`).run(userId, ref, new Date().toISOString());
+  forgetPaidAccounts();
+  return () => (main.prepare(`DELETE FROM wallet_ledger WHERE ref = ?`).run(ref), forgetPaidAccounts());
+};
 const now = new Date().toISOString();
 for (const [id, email] of [["u1", "founder@example.com"], ["u2", "other@example.com"]]) {
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`).run(id, id, email, now, now);
@@ -1090,7 +1100,18 @@ await test("limits: 60 calls a minute (Cloudflare's rate limiting binding, open 
   main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, ?, 3000)`).run(day, `mcp_day:${grant}`);
   const d = (await (await rpc(token, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "whoami", arguments: {} } })).json()) as any;
   assert.equal(d.result.isError, true);
-  assert.match(d.result.content[0].text, /3000 calls a day/);
+  assert.match(d.result.content[0].text, /^Limit: 3000 calls a day for this connection\. Try again tomorrow \(UTC\)\. Paying raises this limit 10×/);
+  // Paid: ten times the day, never lifted (the minute counts per location and fails open)
+  const unpay = paidFor(q(`SELECT user_id FROM mcp_grant WHERE id = ?`, grant)[0].user_id);
+  try {
+    assert.equal((await whoami(4)).isError, false, "paid: past the free day");
+    main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, ?, 30000)`).run(day, `mcp_day:${grant}`);
+    const ceiling = await whoami(5);
+    assert.equal(ceiling.isError, true);
+    assert.equal(ceiling.content[0].text, "Limit: 30000 calls a day for this connection. Try again tomorrow (UTC).");
+  } finally {
+    unpay();
+  }
   main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_%'`).run();
 });
 
@@ -9195,6 +9216,30 @@ await test(`initialize and server/discover: at most ${MCP_STARTS_PER_MINUTE} a m
     rates.MINUTE_RATE_30.fails = true;
     assert.equal((await modern(g.access_token, 6, "server/discover")).status, 200);
     assert.deepEqual(q(`SELECT kind FROM daily_cap WHERE kind LIKE 'mcp_start:%'`), [], "no row a minute in D1");
+    rates.MINUTE_RATE_30.fails = false;
+    rates.MINUTE_RATE_30.n.clear();
+    // A day too, in D1 (one row per connection): the minute counts per location and fails open
+    const day = new Date().toISOString().slice(0, 10);
+    const dayKey = `mcp_start_day:${g.grant}`;
+    assert.ok(q(`SELECT n FROM daily_cap WHERE kind = ?`, dayKey)[0].n >= 3, "counted");
+    main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, ?, ?)`).run(day, dayKey, MCP_STARTS_PER_DAY);
+    const full = await modern(g.access_token, 7, "server/discover");
+    assert.equal(full.status, 429);
+    assert.match(full.body.error.message, new RegExp(`^Limit: ${MCP_STARTS_PER_DAY} initialize and server/discover requests a day for this connection\\. Try again tomorrow \\(UTC\\)\\. Paying raises this limit 10×`));
+    assert.equal((await initSession(g.access_token)).res.status, 429, "initialize too");
+    assert.equal((await modern(g.access_token, 8, "tools/call", { name: "whoami", arguments: {} })).body.result.isError, false, "tool calls go on");
+    // Paid: ten times, never lifted
+    const unpay = paidFor("u7");
+    try {
+      assert.equal((await modern(g.access_token, 9, "server/discover")).status, 200, "paid: past the free day");
+      main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, ?, ?)`).run(day, dayKey, MCP_STARTS_PER_DAY * 10);
+      const ceiling = await modern(g.access_token, 10, "server/discover");
+      assert.equal(ceiling.status, 429);
+      assert.equal(ceiling.body.error.message, `Limit: ${MCP_STARTS_PER_DAY * 10} initialize and server/discover requests a day for this connection. Try again tomorrow (UTC).`);
+    } finally {
+      unpay();
+    }
+    main.prepare(`DELETE FROM daily_cap WHERE kind = ?`).run(dayKey);
   } finally {
     for (const k of Object.keys(rates)) delete env[k];
   }

@@ -1,12 +1,15 @@
 // Daily count limits that only guard against free-account abuse, or whose
 // use is billed as usage or can be undone, are lifted for paid accounts and
-// their companies (Jan, 8 Dec 2026): new companies, MCP calls a day, secret
+// their companies (Jan, 8 Dec 2026): new companies, secret
 // links, uploaded bytes, file reads and writes, CPU time per request
 // (an app's limits.cpu_ms, app-serve.ts APP_CPU_MAX_MS). Limits on something shared
 // are ten times higher instead (paidCeiling): repo commits and clone links
 // (the platform-wide DAILY_CAPS), domain connects, subdomain assigns and
 // DNS changes (Cloudflare's API, custom hostnames), the company's own email
-// (sendMail and replies: 200 a day, mail.ts). MCP's per-minute burst
+// (sendMail and replies: 200 a day, mail.ts), and MCP's own load: tool
+// calls and starts a day per connection, useAppAsFounder a day per company
+// (their per-minute limits count per Cloudflare location and fail open, so
+// the day is what bounds them; 24 Dec). MCP's per-minute burst
 // limits are ten times higher too. Free accounts keep the limits as they
 // are; their refusals say that paying lifts or raises them (payLifts; never
 // to ChatGPT).
@@ -53,14 +56,23 @@ export type MinuteRateEnv = Partial<Record<(typeof MINUTE_RATES)[MinuteLimit][nu
  *  local dev) or when it errs, the call goes on (the daily limit in D1
  *  still counts it). */
 export async function withinMinute(env: MinuteRateEnv | undefined, limit: MinuteLimit, paid: boolean, key: string): Promise<boolean> {
-  const rate = env?.[MINUTE_RATES[limit][paid ? 1 : 0]];
-  if (!rate) return true;
+  const name = MINUTE_RATES[limit][paid ? 1 : 0];
+  const rate = env?.[name];
+  if (!rate) return warnOpen(name, "missing"), true;
   try {
     return (await rate.limit({ key })).success !== false;
   } catch (e) {
-    console.log("minute rate limit failed", String(e).slice(0, 120));
+    warnOpen(name, String(e).slice(0, 120));
     return true;
   }
+}
+/** Once per binding and isolate: a per-minute limit that let calls through
+ *  unchecked (missing or failing) */
+const warnedOpen = new Set<string>();
+function warnOpen(name: string, why: string) {
+  if (warnedOpen.has(name)) return;
+  warnedOpen.add(name);
+  console.warn(`rate limit ${name} open: ${why}`);
 }
 /** Paid accounts' ceiling for a daily limit on something shared (the
  *  platform-wide DAILY_CAPS, Cloudflare's API, custom hostnames): this
