@@ -771,6 +771,8 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM company_delete_code WHERE user_id = ?`,
     // Their one-time links and sign-in states (one-time.ts)
     `DELETE FROM one_time WHERE user_id = ?`,
+    // ... and those the code before one_time wrote (until the drop migration)
+    ...["wallet_confirm_link", "account_delete_link", "mcp_token_link", "ad_oauth_state"].map((t) => `DELETE FROM ${t} WHERE user_id = ?`),
     // (that they had the free allowance's email: company-do.ts budgetAlert)
     `DELETE FROM alert_log WHERE kind LIKE 'free_used:' || ? || ':%'`,
     `DELETE FROM stripe_approval_link WHERE user_id = ?`,

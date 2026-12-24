@@ -79,6 +79,16 @@ await test("no new *_link, *_code, *_state or *_challenge table: a one_time kind
   assert.deepEqual(found.filter((t) => !OLD_TOKEN_TABLES.includes(t)), [], "a new one-time table: use one_time (platform/one-time.ts) with a new kind");
 });
 
+// Pinned: taking an entry out (or adding one) is a decision, seen in this diff
+const PINNED = [
+  "one_time", "confirm_chat_code", "stripe_approval_link", "registrant_email_link", "daily_cap", "session", "verification", "mail_inbound_seen",
+  "mcp_skill_use", "company_audit", "ai_attestation", "company_usage_day", "mail_record_day", "mail_record_step", "company_dpa", "social_page_choice",
+  "social_connect_link", "social_oauth_state", "social_invite", "mcp_secret_link", "mcp_secret_link_instructions", "mcp_upload_files"
+];
+await test("RETENTION prunes exactly the pinned tables (also those by day, at, created_at, deleted_at)", () => {
+  assert.deepEqual(RETENTION.map((k) => bare(k.table)), PINNED);
+});
+
 await test("every RETENTION entry runs on the real schema (its table and column exist), none fails", async () => {
   for (const k of RETENTION) {
     assert.ok(tables.includes(bare(k.table)), `${k.table}: no such table`);
@@ -171,6 +181,11 @@ await test("takeToken: once; not by another person or connection (and they don't
   const r = await Promise.all([takeToken(d1, "account-delete", bothHash, { user: "u1" }), takeToken(d1, "account-delete", bothHash, { user: "u1" })]);
   assert.equal(r.filter(Boolean).length, 1);
   assert.equal(n(db, `SELECT COUNT(*) AS n FROM one_time WHERE grant_id IS NULL`), 2, "an emailed link has no connection");
+  // grant null: any connection, never "grant_id = NULL" (which matches nothing)
+  const anyGrant = await issueToken(d1, "wallet-link", { user: "u1", grant: "g1" }, 60_000);
+  const anyHash = await oneTimeHash("wallet-link", anyGrant);
+  assert.ok(await peekToken(d1, "wallet-link", anyHash, { user: "u1", grant: null }), "peek with grant null");
+  assert.ok(await takeToken(d1, "wallet-link", anyHash, { user: "u1", grant: null }), "take with grant null");
 });
 
 await test("the ads sign-in state: only the signed-in admin who started it uses it, once, for its network", async () => {

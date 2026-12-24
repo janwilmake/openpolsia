@@ -32,18 +32,18 @@ export interface OneTime<P = Record<string, unknown>> {
   used_at: number | null;
 }
 
-/** Whom a take or peek is for: always the person, and the connection when it must be the one that made it. */
+/** Whom a take or peek is for: always the person, and the connection when it must be the one that made it (null or left out: any). */
 export interface For {
   user: string;
-  grant?: string;
+  grant?: string | null;
 }
 
 export const oneTimeHash = (kind: OneTimeKind, token: string): Promise<string> => sha256Hex(kind + ":" + token);
 
 type Raw = Omit<OneTime, "payload"> & { payload: string | null };
 const parsed = <P>(r: Raw | null): OneTime<P> | null => (r ? { ...r, payload: (r.payload ? JSON.parse(r.payload) : {}) as P } : null);
-const whereFor = (who: For) => ` AND user_id = ?${who.grant !== undefined ? " AND grant_id = ?" : ""}`;
-const argsFor = (who: For) => (who.grant !== undefined ? [who.user, who.grant] : [who.user]);
+const whereFor = (who: For) => ` AND user_id = ?${who.grant != null ? " AND grant_id = ?" : ""}`;
+const argsFor = (who: For) => (who.grant != null ? [who.user, who.grant] : [who.user]);
 
 /** A new token (prefix + 43 characters): only its hash is stored. */
 export async function issueToken(
