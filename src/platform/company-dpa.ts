@@ -23,7 +23,7 @@
 // host's brand before the customer's own fields go in. It prints to A4.
 //
 // Kept 7 years after the company is deleted, proof of the contract
-// (retireDpa in companies.ts deleteCompanyEverything; pruneDpa in the daily
+// (retireDpa in companies.ts deleteCompanyEverything; retention-list.ts in the daily
 // cron), without the privacy contact. An account deleted: its acceptances
 // stay with the company, without who (account.ts). Not in audit.ts: that
 // one is in the Worker's first part (app-part).
@@ -139,17 +139,6 @@ export async function retireDpa(db: D1Database, companyId: string, now = Date.no
   await db
     .prepare(`UPDATE company_dpa SET deleted_at = ?, contact_email = NULL WHERE company_id = ? AND deleted_at IS NULL`)
     .bind(new Date(now).toISOString(), companyId)
-    .run()
-    .catch((e) => {
-      if (!isMissing(e)) throw e;
-    });
-}
-
-/** The daily cron: acceptances of companies deleted DPA_KEPT_DAYS ago go. */
-export async function pruneDpa(db: D1Database, now = Date.now()): Promise<void> {
-  await db
-    .prepare(`DELETE FROM company_dpa WHERE deleted_at < ?`)
-    .bind(new Date(now - DPA_KEPT_DAYS * 86400_000).toISOString())
     .run()
     .catch((e) => {
       if (!isMissing(e)) throw e;

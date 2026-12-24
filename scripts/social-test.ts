@@ -67,6 +67,7 @@
 //   content.media or multiImage; Bluesky's uploadBlob and embed; an image
 //   document's bytes; an X connection without media.write told to connect
 //   again.
+import { pruneRetention } from "../src/platform/retention-list";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -91,7 +92,6 @@ import {
   mp4Seconds,
   postTooLong,
   pruneLinkedInPageChoices,
-  pruneSocialLinks,
   saveAccount,
   socialPublisher,
   tiktokChunks,
@@ -2053,7 +2053,7 @@ await test("a deleted company's accounts and links go; the cron prunes old links
   main.prepare("UPDATE social_connect_link SET expires_at = ?").run(Date.now() - 2 * 86400_000);
   main.prepare("INSERT INTO social_oauth_state (id, user_id, link_hash, network, redirect_uri, created_at, expires_at) VALUES ('s', 'u1', 'h', 'x', 'r', ?, ?)").run(now, Date.now() - 1);
   const live = q("SELECT COUNT(*) AS n FROM social_oauth_state WHERE expires_at > ?", Date.now())[0].n;
-  await pruneSocialLinks(DB);
+  await pruneRetention(DB, Date.now(), ["social_connect_link", "social_oauth_state", "social_invite"]);
   assert.equal(q("SELECT COUNT(*) AS n FROM social_connect_link")[0].n, 0);
   assert.equal(q("SELECT COUNT(*) AS n FROM social_oauth_state WHERE id = 's'")[0].n, 0, "an expired sign-in goes");
   assert.equal(q("SELECT COUNT(*) AS n FROM social_oauth_state")[0].n, live, "one still running stays");

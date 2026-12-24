@@ -11,7 +11,7 @@
 // - autoRecharge: on or off, threshold, amount at once; raising the monthly
 //   maximum of recharges is a confirm link.
 // The link: /mcp/wallet/<token>, one use, WALLET_LINK_TTL_MS, only its
-// SHA-256 stored (wallet_confirm_link, migration 0055), for the signed-in
+// SHA-256 stored (one_time kind wallet-link, platform/one-time.ts), for the signed-in
 // founder it was made for; the POST (same-origin only, worker.ts
 // isCrossSiteWrite) needs the connection that made it still live and, for a
 // cap, the company still theirs. As with live Stripe writes
@@ -22,7 +22,7 @@ import { PAYER_PATH, paidByOthers, paysFor } from "./payer";
 import { type Auth } from "../../platform/auth";
 import { signInRedirect } from "../../platform/sign-in";
 import { reserveDailyLimit } from "../../platform/caps";
-import { b64url, sha256Hex } from "../../platform/encode";
+import { findToken, issueToken, oneTimeHash, peekToken, takeToken } from "../../platform/one-time";
 import { liveGrant } from "../../mcp/mcp-oauth";
 import { linkSite } from "../../platform/brand";
 import { lastReconciledAt, raiseAllowed } from "../../platform/usage";
@@ -42,8 +42,10 @@ const LINKS_PER_DAY = 50;
 const TOP_UP_LINKS_PER_DAY = 30;
 const TOKEN = /^opwl_[A-Za-z0-9_-]{43}$/;
 const MINUTES = WALLET_LINK_TTL_MS / 60_000;
-export const walletLinkHash = (token: string) => sha256Hex("wallet-link:" + token);
+export const walletLinkHash = (token: string) => oneTimeHash("wallet-link", token);
 const hashOf = walletLinkHash;
+/** What a confirm link raises (one_time payload) */
+export type WalletLink = { what: "cap" | "recharge_max" | "purchase_limit" | "month_limit" | "auto_on"; cents: number };
 
 export const WALLET_TOOLS: McpToolDef[] = [
   {
@@ -315,18 +317,9 @@ async function makeLink(
 ): Promise<{ url: string } | { error: string }> {
   if (!c.grantId) return { error: "No confirm link from here." };
   if (!(await reserveDailyLimit(db, `wallet_links:${c.grantId}`, LINKS_PER_DAY))) return { error: `This connection made ${LINKS_PER_DAY} confirm links today, the most a day (UTC).` };
-  const token = "opwl_" + b64url(crypto.getRandomValues(new Uint8Array(32)));
-  const now = Date.now();
-  await db
-    .prepare(`INSERT INTO wallet_confirm_link (token_hash, grant_id, user_id, kind, company_id, cents, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-    .bind(await hashOf(token), c.grantId, c.userId, o.kind, o.companyId, o.cents, new Date(now).toISOString(), now + WALLET_LINK_TTL_MS)
-    .run();
+  const payload: WalletLink = { what: o.kind, cents: o.cents };
+  const token = await issueToken(db, "wallet-link", { user: c.userId, grant: c.grantId, company: o.companyId, payload }, WALLET_LINK_TTL_MS, "opwl_");
   return { url: c.origin + WALLET_LINK_PATH + token };
-}
-
-/** The daily cron: links a day past their end go. */
-export async function pruneWalletLinks(db: D1Database): Promise<void> {
-  await db.prepare(`DELETE FROM wallet_confirm_link WHERE expires_at < ?`).bind(Date.now() - 86400_000).run();
 }
 
 const pageOf = (title: string, message: string, status = 200) => new Response(deleteMessagePageHTML(title, message), { status, headers: CONSENT_HEADERS });
@@ -350,18 +343,15 @@ export async function handleWalletLink(request: Request, env: Env, url: URL, aut
 export async function walletPage(request: Request, env: Env, url: URL, hash: string, userId: string): Promise<Response> {
   const now = Date.now();
   const why = async () => {
-    const row = await env.DB.prepare(`SELECT user_id, used_at FROM wallet_confirm_link WHERE token_hash = ?`).bind(hash).first<{ user_id: string; used_at: number | null }>();
+    const row = await findToken(env.DB, "wallet-link", hash);
     if (!row || row.user_id !== userId) return pageOf("Unknown link", "This confirm link doesn't exist, or it is for another account.", 404);
     if (row.used_at) return pageOf("Link used", "This confirm link was used already: each works once.", 410);
     return pageOf("Link expired", `Confirm links work ${MINUTES} minutes. Ask your agent for a new one.`, 410);
   };
-  const link = await env.DB.prepare(
-    `SELECT grant_id, kind, company_id, cents FROM wallet_confirm_link WHERE token_hash = ? AND user_id = ? AND used_at IS NULL AND expires_at > ?`
-  )
-    .bind(hash, userId, now)
-    .first<{ grant_id: string; kind: string; company_id: string | null; cents: number }>();
-  if (!link) return why();
-  const grant = await liveGrant(env.DB, link.grant_id);
+  const row = await peekToken<WalletLink>(env.DB, "wallet-link", hash, { user: userId }, now);
+  if (!row) return why();
+  const link = { kind: row.payload.what as string, cents: row.payload.cents, company_id: row.company_id };
+  const grant = await liveGrant(env.DB, row.grant_id ?? "");
   if (!grant || grant.user_id !== userId) return pageOf("Connection revoked", "The agent that made this link was disconnected, so the link no longer works.", 410);
   let company: { id: string; name: string } | null = null;
   if (link.kind === "cap") {
@@ -416,10 +406,7 @@ export async function walletPage(request: Request, env: Env, url: URL, hash: str
   const body = await request.text().catch(() => "");
   const decision = body.length <= 2000 ? new URLSearchParams(body).get("decision") : null;
   if (decision !== "confirm" && decision !== "reject") return pageOf("Nothing done", "Click Confirm or Keep it on the page.", 400);
-  const used = await env.DB.prepare(`UPDATE wallet_confirm_link SET used_at = ?1 WHERE token_hash = ?2 AND user_id = ?3 AND used_at IS NULL AND expires_at > ?1 RETURNING kind`)
-    .bind(now, hash, userId)
-    .first<{ kind: string }>();
-  if (!used) return why();
+  if (!(await takeToken(env.DB, "wallet-link", hash, { user: userId }, now))) return why();
   if (decision === "reject") return pageOf("Nothing changed", "Your agent sees nothing changed.");
   if (link.kind === "purchase_limit" || link.kind === "month_limit") {
     await setSpendLimit(env.DB, userId, link.kind === "purchase_limit" ? "purchase" : "month", link.cents, Date.now(), true);

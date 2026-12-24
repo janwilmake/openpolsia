@@ -56,6 +56,7 @@ import { NEW_COMPANIES_PER_DAY, createCompanyRecord, mayMakeCompany } from "../p
 import { euChoiceOpen } from "../platform/company-place";
 import { DELETE_LINK_TTL_MS as ACCOUNT_DELETE_TTL_MS, EXPORTS_PER_DAY, EXPORT_TTL_MS, requestDeleteLink, requestExport } from "../platform/account";
 import { b64url, sha256Hex } from "../platform/encode";
+import { findToken, issueToken, oneTimeHash, releaseToken, takeToken } from "../platform/one-time";
 import { connectionApp } from "./mcp-clients";
 import { SESSION_IDLE_MS, STATIC_TOKEN_TTL_MS, createConnectionToken, isBoundGrant, isBuildGrant, isEvalGrant, issuerOf, liveGrant, listUserGrants, resourceOf, revokeGrant, type Grant } from "./mcp-oauth";
 import { AUTO_ACCOUNT_TOOLS, autoRefusal, isAutoGrant } from "./auto-connect";
@@ -797,12 +798,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
       if (!(await reserveDailyLimit(db, `mcp_token_link:${state.grant.id}`, TOKEN_LINKS_PER_DAY))) {
         return fail(`Limit: ${TOKEN_LINKS_PER_DAY} token links a day. Try again tomorrow (UTC).`);
       }
-      const token = randomToken("opcl_");
-      const now = Date.now();
-      await db
-        .prepare(`INSERT INTO mcp_token_link (token_hash, grant_id, user_id, label, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`)
-        .bind(await hashOf("token", token), state.grant.id, userId, label, new Date(now).toISOString(), now + TOKEN_LINK_TTL_MS)
-        .run();
+      const token = await issueToken(db, "mcp-token", { user: userId, grant: state.grant.id, payload: { label } }, TOKEN_LINK_TTL_MS, "opcl_");
       return answer({
         url: state.origin + TOKEN_LINK_PATH + token,
         label,
@@ -881,36 +877,32 @@ export async function handleTokenLink(request: Request, env: Env, url: URL, auth
     return signInRedirect(request, url.pathname);
   }
   const userId = session.user.id;
-  const hash = await hashOf("token", link);
+  const hash = await oneTimeHash("mcp-token", link);
   const now = Date.now();
-  const row = await env.DB.prepare(`SELECT grant_id, user_id, label, expires_at, used_at FROM mcp_token_link WHERE token_hash = ?`)
-    .bind(hash)
-    .first<{ grant_id: string; user_id: string; label: string; expires_at: number; used_at: number | null }>();
+  const row = await findToken<{ label: string }>(env.DB, "mcp-token", hash);
   if (!row || row.user_id !== userId) return pageOf("Unknown link", "This link doesn't exist, or it is for another account.", 404);
   if (row.used_at) return pageOf("Link used", "This link was used already: each works once. Ask your agent for a new one.", 410);
   if (Number(row.expires_at) <= now) return pageOf("Link expired", `Token links work ${TOKEN_LINK_TTL_MS / 60_000} minutes. Ask your agent for a new one.`, 410);
-  const grant = await liveGrant(env.DB, row.grant_id);
+  const grant = await liveGrant(env.DB, row.grant_id ?? "");
   if (!grant || grant.user_id !== userId) return pageOf("Connection revoked", "The agent that made this link was disconnected, so the link no longer works.", 410);
   const brand = brandOfHost(url.hostname);
-  if (request.method === "GET") return new Response(tokenConfirmPageHTML(row.label, url.pathname, brand), { headers: CONSENT_HEADERS });
+  if (request.method === "GET") return new Response(tokenConfirmPageHTML(row.payload.label, url.pathname, brand), { headers: CONSENT_HEADERS });
   // The click: used at once (one use), only by the founder it was made for
-  const used = await env.DB.prepare(`UPDATE mcp_token_link SET used_at = ?1 WHERE token_hash = ?2 AND user_id = ?3 AND used_at IS NULL AND expires_at > ?1 RETURNING label`)
-    .bind(now, hash, userId)
-    .first<{ label: string }>();
+  const used = await takeToken<{ label: string }>(env.DB, "mcp-token", hash, { user: userId }, now);
   if (!used) return pageOf("Link used", "This link was used already: each works once.", 410);
   // The same issuer as /mcp on this host (the token is for that resource)
   const issuer = issuerOf(env, url);
-  const made = await createConnectionToken(env.DB, userId, used.label, issuer);
+  const made = await createConnectionToken(env.DB, userId, used.payload.label, issuer);
   if (!made) {
     // Not used up: the founder revokes one and opens the same link again
-    await env.DB.prepare(`UPDATE mcp_token_link SET used_at = NULL WHERE token_hash = ? AND user_id = ?`).bind(hash, userId).run();
+    await releaseToken(env.DB, "mcp-token", hash, userId);
     return pageOf("Too many connections", "Your account has the most connections it can have. Revoke one (listConnections, account disconnect), then open this link again.", 409);
   }
   // A new connection: the admins' note (admin-notes.ts), after the answer
   const note = aiConnectedNote(env, made.grantId);
   if (ctx) ctx.waitUntil(note);
   else await note;
-  return new Response(tokenShownPageHTML(used.label, made.token, resourceOf(issuer)), { headers: CONSENT_HEADERS });
+  return new Response(tokenShownPageHTML(used.payload.label, made.token, resourceOf(issuer)), { headers: CONSENT_HEADERS });
 }
 
 // ---------- The billing page ----------

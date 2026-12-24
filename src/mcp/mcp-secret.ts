@@ -546,14 +546,6 @@ async function secretLink(request: Request, env: Env, ctx: Pick<ExecutionContext
   return page ? html(secretStateHTML("Saved", `${out.name} is saved.${late ? " " + late : ""} You can close this tab.`)) : json({ ok: true, name: out.name, ...(late ? { visitors: late } : {}) });
 }
 
-/** The daily cron: links a day after they expired. */
-export async function pruneMcpSecretLinks(db: D1Database): Promise<void> {
-  const before = Date.now() - 86400_000;
-  await db.prepare(`DELETE FROM mcp_secret_link WHERE expires_at < ?`).bind(before).run();
-  // ... and their instructions (none before migration 0173)
-  await db.prepare(`DELETE FROM mcp_secret_link_instructions WHERE expires_at < ?`).bind(before).run().catch(() => {});
-}
-
 // ---------- The link: the company DO's side ----------
 
 /** Store a value that came by link (the worker checked the link and the

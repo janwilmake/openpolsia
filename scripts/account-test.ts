@@ -102,7 +102,7 @@ for (const m of [
   "0051_onboarding", "0044_routine_triggers", "0045_stripe_approval_link", "0046_signup_source", "0022_files", "0027_stripe_connect", "0065_domain_sales",
   "0055_wallet", "0070_company_identity", "0029_stripe_app_rules", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team",
   "0067_founder_activity", "0072_members", "0121_invite_why", "0074_mcp_skill_use", "0076_mcp_token_link", "0080_phone", "0081_ads", "0082_ads_suspensions", "0083_ads_balance",
-  "0084_ads_approval", "0085_company_audit", "0086_ads_kyc", "0087_notices", "0088_account", "0091_mcp_call_error", "0127_founder_intro", "0133_confirm_in_chat", "0132_company_trash", "0161_confirmations", "0167_mail_steps", "0181_registrant_email", "0184_personal_socials"
+  "0084_ads_approval", "0085_company_audit", "0086_ads_kyc", "0087_notices", "0088_account", "0091_mcp_call_error", "0127_founder_intro", "0133_confirm_in_chat", "0132_company_trash", "0161_confirmations", "0167_mail_steps", "0181_registrant_email", "0184_personal_socials", "0201_one_time"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -496,6 +496,11 @@ await test("the click: plan ended, companies deleted, teams left, connections an
   run(`INSERT INTO company_audit (at, company_id, actor_kind, actor_id, actor_label, via, action, detail, ok) VALUES (?, 'cz', 'mcp', 'u9', 'zed@example.com', 'Claude', 'sendMail', 'to olive@example.com', 1)`, nowIso);
   run(`INSERT INTO notice_send (notice_id, user_id, email, brand, variant, status, at, updated_at) VALUES ('n1', 'u1', 'olive@example.com', 'openpolsia', 'a', 'delivered', ?, ?)`, nowIso, nowIso);
   run(`INSERT INTO user_terms (user_id, version_id, status, how, at) VALUES ('u1', 'tv1', 'accepted', 'consent', ?)`, nowIso);
+  // Rows the code before one_time wrote (the deploy window): cleared too, until the drop migration
+  run(`INSERT INTO wallet_confirm_link (token_hash, grant_id, user_id, kind, cents, created_at, expires_at) VALUES ('wh', 'g', 'u1', 'cap', 1, ?, 1)`, nowIso);
+  run(`INSERT INTO account_delete_link (token_hash, user_id, created_at, expires_at) VALUES ('dh', 'u1', ?, 1)`, nowIso);
+  run(`INSERT INTO mcp_token_link (token_hash, grant_id, user_id, label, created_at, expires_at) VALUES ('th', 'g', 'u1', 'x', ?, 1)`, nowIso);
+  run(`INSERT INTO ad_oauth_state (state_hash, network, user_id, redirect_uri, expires_at) VALUES ('ah', 'snapchat', 'u1', 'r', 1)`);
   const res = await call(deleteLink, form(cookie, "confirm=+olive%40example.com+"));
   const html = await res.text();
   assert.equal(res.status, 200, html);
@@ -510,7 +515,7 @@ await test("the click: plan ended, companies deleted, teams left, connections an
   assert.deepEqual(forgotten, [{ company: "c3", email: "olive@example.com" }], "their cards there name them no more");
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_invite WHERE email = 'olive@example.com'`)[0].n, 0);
   assert.deepEqual({ ...q(`SELECT email, why, task FROM company_invite WHERE id = 'inv_2'`)[0] }, { email: "", why: null, task: null });
-  for (const t of [`"user" WHERE id = 'u1'`, `"session" WHERE "userId" = 'u1'`, `"account" WHERE "userId" = 'u1'`, `mcp_grant WHERE user_id = 'u1'`, `confirm_in_chat WHERE user_id = 'u1'`, `account_passkey WHERE user_id = 'u1'`, `account_passkey_challenge WHERE user_id = 'u1'`, `confirmation WHERE user_id = 'u1'`, `confirm_chat_code WHERE user_id = 'u1'`, `mcp_call WHERE grant_id = '${olive.grant}'`, `wallet WHERE user_id = 'u1'`, `founder_intro WHERE user_id = 'u1'`, `mail_steps WHERE user_id = 'u1'`, `account_export WHERE user_id = 'u1'`, `account_delete_link WHERE user_id = 'u1'`]) {
+  for (const t of [`"user" WHERE id = 'u1'`, `"session" WHERE "userId" = 'u1'`, `"account" WHERE "userId" = 'u1'`, `mcp_grant WHERE user_id = 'u1'`, `confirm_in_chat WHERE user_id = 'u1'`, `account_passkey WHERE user_id = 'u1'`, `account_passkey_challenge WHERE user_id = 'u1'`, `confirmation WHERE user_id = 'u1'`, `confirm_chat_code WHERE user_id = 'u1'`, `mcp_call WHERE grant_id = '${olive.grant}'`, `wallet WHERE user_id = 'u1'`, `founder_intro WHERE user_id = 'u1'`, `mail_steps WHERE user_id = 'u1'`, `account_export WHERE user_id = 'u1'`, `one_time WHERE user_id = 'u1'`, ...["wallet_confirm_link", "account_delete_link", "mcp_token_link", "ad_oauth_state"].map((t) => `${t} WHERE user_id = 'u1'`)]) {
     assert.equal(q(`SELECT COUNT(*) AS n FROM ${t}`)[0].n, 0, t);
   }
   assert.deepEqual(q(`SELECT id, asked_by, approved_by FROM social_personal_post`).map((r) => ({ ...r })), [{ id: "sp2", asked_by: null, approved_by: "u2" }], "her posts' record gone; Dave's keeps his, without her");
@@ -541,7 +546,7 @@ await test("the click: plan ended, companies deleted, teams left, connections an
   assert.doesNotMatch(bye.text, /ad balance/i, "no ad balance: not mentioned");
   assert.equal((await tool(olive.token, "whoami").catch(() => ({ isError: true }))).isError, true, "the agent is out");
   assert.equal((await call(deleteLink, form(cookie, "confirm=olive%40example.com"))).status, 401, "signed out: the session went with the account");
-  assert.equal(q(`SELECT used_at FROM account_delete_link`).length, 0, "the link's row went too");
+  assert.equal(q(`SELECT used_at FROM one_time WHERE kind = 'account-delete'`).length, 0, "the link's row went too");
 });
 
 await test("the wallet refund two days later: newest payment first, not credit we gave, VAT's share, once", async () => {

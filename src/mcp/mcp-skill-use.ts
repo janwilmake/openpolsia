@@ -70,7 +70,3 @@ export async function skillUseReport(db: D1Database, days = 30, now = Date.now()
     never: Number(r.never) || 0
   }));
 }
-
-export async function pruneSkillUse(db: D1Database, now = Date.now()): Promise<void> {
-  await db.prepare(`DELETE FROM mcp_skill_use WHERE day < ?`).bind(new Date(now - 90 * 86400_000).toISOString().slice(0, 10)).run();
-}

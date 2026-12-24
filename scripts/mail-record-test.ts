@@ -1,12 +1,13 @@
 // How well a company's email arrives (src/capabilities/email/mail-record.ts):
 // the counts, the step a company would have, the copy in D1. Real SQLite.
 // Run: node scripts/check.mjs app-mail
+import { pruneRetention } from "../src/platform/retention-list";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { sqlShim } from "./app-fakes";
 import {
-  MAIL_RECORD, MAIL_RECORD_SQL, STEPS, clearMailRecord, copyMailRecord, mailCopyAt, mailRecordOf, pruneMailRecord, addReplyCounts,
+  MAIL_RECORD, MAIL_RECORD_SQL, STEPS, clearMailRecord, copyMailRecord, mailCopyAt, mailRecordOf, addReplyCounts,
   recordDomain, recordEvent, recordRefused, recordReplied, recordSent, recordUnsubscribed, replaySteps, stepLimit, stepsNow, type RecordDay
 } from "../src/capabilities/email/mail-record";
 import { mailNumbers, mailNumbersForAi, mailNumbersLine, mailRecordOverview } from "../src/capabilities/email/mail-numbers";
@@ -288,11 +289,11 @@ await test("the copy: only what changed, at most every 5 minutes; different peop
     // Deleted: the company's own tables are empty, D1 keeps the record for 90 days
     clearMailRecord(c.sql);
     assert.equal((c.db.prepare("SELECT COUNT(*) AS n FROM mail_sent").get() as any).n, 0);
-    await pruneMailRecord(DB, at(91));
+    await pruneRetention(DB, at(91), ["mail_record_day", "mail_record_step"]);
     assert.equal(rows().length, 7);
-    await pruneMailRecord(DB, at(92));
+    await pruneRetention(DB, at(92), ["mail_record_day", "mail_record_step"]);
     assert.equal(rows()[0].day, day(2));
-    await pruneMailRecord(DB, at(200));
+    await pruneRetention(DB, at(200), ["mail_record_day", "mail_record_step"]);
     assert.equal(rows().length + steps().length, 0);
     assert.equal((await stepsNow(c.sql, dmarc, at(3))).length, 0);
   } finally {

@@ -15,8 +15,7 @@ import { billingNotices } from "./capabilities/payments/billing-cycle";
 import { PAYER_PATH, payerSweep, rightHolders } from "./capabilities/payments/payer";
 import { payerOf, payersReady } from "./capabilities/payments/payer-of";
 import { handlePayerPage } from "./capabilities/payments/payer-routes";
-import { pruneSkillUse } from "./mcp/mcp-skill-use";
-import { createAuth, microsoftOn, pruneSessions, pruneVerifications, signOutResponse, type Auth } from "./platform/auth";
+import { createAuth, microsoftOn, signOutResponse, type Auth } from "./platform/auth";
 import { SIGN_IN_LINK_PATH, SIGN_IN_PATH, handleSignIn, signInRedirect } from "./platform/sign-in";
 import type { Env, Company } from "./platform/types";
 import { accountPageHTML, companyNotice, companyPageHTML, dashboardHTML, movedNotice, signedInPage, type SecretsCardView, type TeamCardView } from "./platform/pages/account-pages";
@@ -28,11 +27,11 @@ import { logoResponse } from "./platform/logo";
 import { handleAdmin } from "./platform/admin";
 import { acceptTerms, legalPageAt, pendingTerms, renderLegalPage, unacceptedTerms, versionPage } from "./platform/terms-versions";
 import { sendDailyReport } from "./platform/monitor";
-import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen, sweepAppMail } from "./capabilities/email/inbound-mail";
+import { fromCloudflare, handleInboundMail, handleResendInbound, sweepAppMail } from "./capabilities/email/inbound-mail";
 import { mailTestId, pruneMailTests, recordMailTest } from "./capabilities/email/mail-test";
 import { flushRoutineTriggers } from "./mcp/routine-triggers";
 import { pollSocialInboxes, pruneSocialInboxes } from "./capabilities/social/inbox";
-import { pruneExpiredChoices, sweepSocialForgets } from "./capabilities/social/social-retention";
+import { sweepSocialForgets } from "./capabilities/social/social-retention";
 import { handleTelegramWebhook, TELEGRAM_HOOK_PATH } from "./capabilities/social/inbox-telegram";
 import { FOLLOW_PATH, STOP_PATH, handleOwnerMailFollow, handleOwnerMailStop, ownerMail, replyTagOf, setOwnerMail } from "./capabilities/email/owner-mail";
 import { handleOwnerReply } from "./capabilities/email/owner-reply";
@@ -74,8 +73,6 @@ import { dnsMoveTick } from "./capabilities/domains/domain-dns-move";
 import { forwardedRequest } from "./capabilities/domains/edge-forward";
 import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./capabilities/files/image-transform";
 import { parseReposHost, handleReposHost, handleRepoSite } from "./capabilities/git/repos-host";
-import { pruneDailyCaps } from "./platform/caps";
-import { pruneUsageDays } from "./platform/usage-days";
 import { sweepCompanyTrash } from "./platform/company-trash";
 import { FILES_API_PATH, publicFilesResponse } from "./capabilities/files/files";
 import { sweepFileCleanups, reconcileFileUsage } from "./capabilities/files/files-cron";
@@ -104,16 +101,16 @@ import { reconcileUsage } from "./platform/usage-reconcile";
 import { alertAdmins } from "./platform/owner-alert";
 import { escapeHtml } from "./platform/types";
 import { handleMcp, mcpPageWanted, pruneMcpCalls } from "./mcp/mcp";
-import { pruneAudit, recordAudit } from "./platform/audit";
+import { recordAudit } from "./platform/audit";
 import { rollupFounderActivity } from "./platform/retention";
 import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp/mcp-upload";
 import { LARGE_UPLOAD, handleLargeUpload, sweepLargeUploads } from "./mcp/mcp-upload-large";
-import { handleUploadFiles, pruneUploadFiles, UPLOAD_FILES_PATH } from "./mcp/mcp-upload-files";
+import { handleUploadFiles, UPLOAD_FILES_PATH } from "./mcp/mcp-upload-files";
 import { FILE_TRANSFER_PATH, handleFileTransfer, sweepFileTransfers } from "./mcp/mcp-file-transfer";
-import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp/mcp-secret";
+import { handleMcpSecretLink, SECRET_LINK_PATH } from "./mcp/mcp-secret";
 import { connectOrigin, handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capabilities/social/social-connect";
 import { connectPage, connectPost, SETUP_PATH } from "./platform/connect-setup";
-import { disconnectTheirAccounts, pruneLinkedInPageChoices, pruneSocialLinks } from "./capabilities/social/social";
+import { disconnectTheirAccounts, pruneLinkedInPageChoices } from "./capabilities/social/social";
 import { pruneSocialLinkRows, socialLinkDigests } from "./capabilities/social/social-link";
 import { unipileTick } from "./capabilities/social/unipile";
 import { gscConfigured, gscTick } from "./capabilities/analytics/gsc";
@@ -128,19 +125,19 @@ import { handleAttest } from "./mcp/attest";
 import { handleOutsideEu } from "./platform/outside-eu-page";
 import { OUTSIDE_EU_PATH, outsideEuState } from "./platform/outside-eu";
 import { ATTEST_PATH, PHONE_KEY_NOT_REPLACED, customerDataCard, setCustomerData } from "./platform/customer-data";
-import { acceptDpa, dpaChanged, dpaCopyHTML, dpaInput, dpaPath, dpaText, lastDpa, pruneDpa } from "./platform/company-dpa";
+import { acceptDpa, dpaChanged, dpaCopyHTML, dpaInput, dpaPath, dpaText, lastDpa } from "./platform/company-dpa";
 import { agentPayView, handleBillingPage, handleTokenLink, TOKEN_LINK_PATH } from "./mcp/mcp-account";
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
 import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink, sendHeldInvites } from "./mcp/mcp-members";
 import { REMOVE_BUILDER_PATH, companyPeople, companyWithRole, roleOf } from "./platform/members";
 import { BILLING_PATH } from "./platform/billing-urls";
-import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
+import { handleApprovalLink, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
 import { handleApprovals } from "./platform/approvals";
 import { INBOX_PATH, pendingCount, pruneConfirmations } from "./platform/confirmations";
 import { PASSKEY_HOSTS, WEBAUTHN_WELL_KNOWN_PATH, passkeyLine, webauthnWellKnown } from "./platform/stepup";
-import { REGISTRANT_CONFIRM_PATH, handleRegistrantConfirm, pruneRegistrantLinks } from "./capabilities/domains/registrant-email";
+import { REGISTRANT_CONFIRM_PATH, handleRegistrantConfirm } from "./capabilities/domains/registrant-email";
 import { PAYMENTS_SETUP_PATH, handlePaymentsSetupLink, prepareOwnName } from "./capabilities/payments/stripe-client-setup";
-import { handleWalletLink, pruneWalletLinks, WALLET_LINK_PATH } from "./capabilities/payments/wallet-tools";
+import { handleWalletLink, WALLET_LINK_PATH } from "./capabilities/payments/wallet-tools";
 import { expireCredits } from "./capabilities/payments/wallet";
 import { githubStarsResponse, GITHUB_STARS_PATH } from "./platform/github-stars";
 import { handlePhoneHook, PHONE_HOOK_PREFIX } from "./capabilities/phone/phone-hook";
@@ -157,7 +154,8 @@ import { handleAdsOAuthCallback, ADS_OAUTH_PATHS } from "./capabilities/ads/ads-
 import { handleAccountRoutes } from "./platform/account-routes";
 import { personalSocials } from "./capabilities/social/account-socials";
 import { introOf } from "./platform/founder-intro";
-import { confirmInChatOn, pruneConfirmCodes } from "./platform/confirm-switch";
+import { confirmInChatOn } from "./platform/confirm-switch";
+import { pruneRetention } from "./platform/retention-list";
 import { mayEmailSteps } from "./platform/mail-steps";
 import { finishAccountDeletions, pruneAccountLinks } from "./platform/account";
 
@@ -195,7 +193,6 @@ const landingPage = landingServer(mcpPageHTML);
 
 import { UNSUBSCRIBE_PATH, handleUnsubscribe } from "./capabilities/email/app-mail";
 import { FORWARD_CONFIRM_PATH, handleForwardConfirm } from "./capabilities/email/mail-routes";
-import { pruneMailRecord } from "./capabilities/email/mail-record";
 import { OUTREACH_OPTOUT_PATH, handleOutreachOptOut, pruneOutreach } from "./capabilities/email/outreach";
 import { LIST_CONFIRM_PATH, LIST_UNSUBSCRIBE_PATH, handleListPage } from "./capabilities/email/newsletter";
 import { companyDo } from "./platform/company-region";
@@ -370,38 +367,25 @@ const worker = {
       ctx.waitUntil(refreshAiCatalog(env).then((m) => console.log("ai catalog", m.length)).catch((e) => console.log("ai catalog failed", String(e).slice(0, 120))));
       // Data read from social networks past its 30 days (social-retention.ts: messages, numbers, quotes in answer cards): also where nothing new came
       ctx.waitUntil(pruneSocialInboxes(env).catch((e) => console.log("social inbox prune failed", String(e).slice(0, 120))));
-      // ... and account choices (Pages, boards, locations) nobody made, past their time
-      ctx.waitUntil(pruneExpiredChoices(env.DB).catch((e) => console.log("social choice prune failed", String(e).slice(0, 120))));
       // The public pages that changed: their <lastmod>, and IndexNow hears
       // (site-pages.ts); none changed, nothing sent
       const get = selfFetch(env, ctx);
       if (get && env.LOCAL_DEV !== "1") ctx.waitUntil(refreshSitePages(env, get).then((sent) => sent.length && console.log("site pages to IndexNow", sent.length)).catch((e) => console.log("site pages failed", String(e).slice(0, 120))));
       // "Jan builds it for me": a reminder on the day one is due (start-build.ts)
       ctx.waitUntil(remindJan(env).catch((e) => console.log("start build reminders failed", String(e).slice(0, 120))));
-      // Old daily counters (caps.ts)
-      ctx.waitUntil(pruneDailyCaps(env.DB).catch((e) => console.log("daily cap prune failed", String(e).slice(0, 120))));
-      // Usage days past 70 days (usage.ts company_usage_day: the billing page's chart)
-      ctx.waitUntil(pruneUsageDays(env.DB).catch((e) => console.log("usage day prune failed", String(e).slice(0, 120))));
-      // Account exports and deletion links past their time (account.ts)
-      ctx.waitUntil(pruneAccountLinks(env).catch((e) => console.log("account link prune failed", String(e).slice(0, 120))));
-      // Sign-in sessions a week past their end (auth.ts)
-      ctx.waitUntil(pruneSessions(env.DB).catch((e) => console.log("session prune failed", String(e).slice(0, 120))));
-      // ... and emailed sign-in links and sign-in states a day past theirs
-      ctx.waitUntil(pruneVerifications(env.DB).catch((e) => console.log("verification prune failed", String(e).slice(0, 120))));
-      // ... and links to confirm a registrant's email address nobody clicked (registrant-email.ts)
-      ctx.waitUntil(pruneRegistrantLinks(env.DB).catch((e) => console.log("registrant link prune failed", String(e).slice(0, 120))));
+      // Old rows, one list (retention-list.ts): one-time links, counters, sessions, codes, logs past their time
+      ctx.waitUntil(pruneRetention(env.DB).then((n) => n && console.log("retention pruned", n)).catch((e) => console.log("retention prune failed", String(e).slice(0, 120))));
+      // Account exports past their time, their files first (account.ts)
+      ctx.waitUntil(pruneAccountLinks(env).catch((e) => console.log("account export prune failed", String(e).slice(0, 120))));
       // Release custom domains that are no longer covered
       ctx.waitUntil(sweepDomains(env).catch((e) => console.log("custom domain sweep failed", String(e).slice(0, 120))));
       // Apps' users' own domains (app-user-domains.ts): today's day charged
       ctx.waitUntil(appUserDomainsDaily(env).then((r) => r.charged && console.log("app user domains", JSON.stringify(r))).catch((e) => console.log("app user domains daily failed", String(e).slice(0, 120))));
-      // ... and email domains (mail-domain.ts: of deleted companies, paused past the grace), and old inbound webhook ids
+      // ... and email domains (mail-domain.ts: of deleted companies, paused past the grace)
       ctx.waitUntil(sweepMailDomains(env).catch((e) => console.log("mail domain sweep failed", String(e).slice(0, 120))));
-      ctx.waitUntil(pruneInboundSeen(env.DB).catch((e) => console.log("inbound prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMailTests(env.DB).catch((e) => console.log("mail test prune failed", String(e).slice(0, 120))));
       // Expired bounces off the platform's suppression list (outreach.ts)
       ctx.waitUntil(pruneOutreach(env.DB).catch((e) => console.log("outreach prune failed", String(e).slice(0, 120))));
-      // How companies' email arrived, after 90 days (mail-record.ts)
-      ctx.waitUntil(pruneMailRecord(env.DB).catch((e) => console.log("mail record prune failed", String(e).slice(0, 120))));
       // Old Stripe events, deliveries and API log lines (stripe-connect.ts)
       ctx.waitUntil(pruneStripeData(env).catch((e) => console.log("stripe prune failed", String(e).slice(0, 120))));
       // Apps' cost checked against Cloudflare's own numbers (usage-reconcile.ts)
@@ -428,23 +412,12 @@ const worker = {
       );
       // Daily ideas (ideas/): what came of the started ones, from the call log, and old rows
       ctx.waitUntil(settleIdeas(env.DB).then(() => pruneIdeas(env.DB)).catch((e) => console.log("ideas cron failed", String(e).slice(0, 120))));
-      // The companies' activity older than a year (audit.ts)
-      ctx.waitUntil(pruneAudit(env.DB).catch((e) => console.log("audit prune failed", String(e).slice(0, 120))));
-      // A deleted company's DPA acceptances after 7 years (company-dpa.ts)
-      ctx.waitUntil(pruneDpa(env.DB).catch((e) => console.log("dpa prune failed", String(e).slice(0, 120))));
-      ctx.waitUntil(pruneSkillUse(env.DB).catch((e) => console.log("skill use prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMcpUploads(env.DB, env.FILES).catch((e) => console.log("mcp upload prune failed", String(e).slice(0, 120))));
-      ctx.waitUntil(pruneUploadFiles(env.DB).catch((e) => console.log("mcp upload-files prune failed", String(e).slice(0, 120))));
-      ctx.waitUntil(pruneMcpSecretLinks(env.DB).catch((e) => console.log("mcp secret link prune failed", String(e).slice(0, 120))));
-      ctx.waitUntil(pruneConfirmCodes(env.DB).catch((e) => console.log("confirm code prune failed", String(e).slice(0, 120))));
-      ctx.waitUntil(pruneApprovalLinks(env.DB).catch((e) => console.log("stripe approval link prune failed", String(e).slice(0, 120))));
       // Claude's auto-connect (claude-org.ts): used assertions, connections that no longer hold
       ctx.waitUntil(pruneAutoConnect(env).catch((e) => console.log("auto-connect prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneConfirmations(env.DB).catch((e) => console.log("confirmations prune failed", String(e).slice(0, 120))));
-      // The usage wallet: old confirm links, and credit past its validity (wallet.ts, credit-lots.ts)
-      ctx.waitUntil(pruneWalletLinks(env.DB).catch((e) => console.log("wallet link prune failed", String(e).slice(0, 120))));
+      // The usage wallet: credit past its validity (wallet.ts, credit-lots.ts)
       ctx.waitUntil(expireCredits(env.DB, Date.now(), env).catch((e) => console.log("wallet expiry failed", String(e).slice(0, 120))));
-      ctx.waitUntil(pruneSocialLinks(env.DB).catch((e) => console.log("social link prune failed", String(e).slice(0, 120))));
       // The social links' pages (social-link.ts): the founder's daily digest, then old links
       ctx.waitUntil(
         socialLinkDigests(env)

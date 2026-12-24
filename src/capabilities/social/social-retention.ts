@@ -38,7 +38,7 @@
 //   card; no numbers are read (social-posts.ts fetchStats has no Pinterest)
 //   and nothing comes into the inbox. The board list of a sign-in waits
 //   sealed for the founder's pick (PAGE_CHOICE_TTL_MS) and goes once picked
-//   or expired (pruneExpiredChoices). Pinterest documents no token revoke:
+//   or expired (retention-list.ts). Pinterest documents no token revoke:
 //   the disconnect note says where the founder removes the app.
 // - Google Business Profile: reviews follow rule 1. Its token is not
 //   revoked at Google: a revoke ends the Google user's whole grant to our
@@ -392,12 +392,4 @@ export async function backfillSocialData(env: ForgetEnv, companies: { id: string
     }
   }
   return out;
-}
-
-/** The daily cron: account choices (a Page, a board, a location) nobody
- *  made, past their time: the network's list and the sealed tokens go.
- *  LinkedIn Page choices have their own (social.ts
- *  pruneLinkedInPageChoices: their token is revoked first). */
-export async function pruneExpiredChoices(db: D1Database, now = Date.now()): Promise<void> {
-  await db.prepare(`DELETE FROM social_page_choice WHERE network != 'linkedin_page' AND expires_at < ?`).bind(now).run();
 }
