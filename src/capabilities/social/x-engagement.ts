@@ -31,7 +31,8 @@
 //   inbox's or the numbers' x_read). Each list reserves a whole page first
 //   and gives back what X didn't return.
 // - Money (chargeXReads): what X returned, at X's price + 10%
-//   (x-reads-price.ts: $0.0055 the post, $0.011 a profile), from the
+//   (x-reads-price.ts: $0.0055 the post, $0.0011 a profile: the lower
+//   bound of X's price, to check in X's Developer Console), from the
 //   wallet of the company's owner, as every resold service charged to the
 //   ledger (unipile.ts, app-user-domains.ts, phone.ts), kind X_READS_KIND
 //   ("X reads" on /billing). Before anything is read the wallet must hold
