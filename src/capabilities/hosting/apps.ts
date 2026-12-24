@@ -1227,6 +1227,8 @@ export function ensureAppTables(sql: any) {
     // (its undo, app-scripts.ts), and after an undo the one of just before it
     ["app_script_run", "bookmark", "TEXT"],
     ["app_script_run", "redo_bookmark", "TEXT"],
+    // The Durable Object id the bookmark is of (an undo elsewhere is refused)
+    ["app_script_run", "undo_object", "TEXT"],
     // What the version's wrangler config and openpolsia.json add (app-config.ts:
     // assets, Durable Object bindings, vars); NULL: deployed before, served as then
     ["app_version", "config", "TEXT"],
@@ -1488,14 +1490,14 @@ interface AppRow {
 /** An app that is moving to another company right now (app-move.ts). */
 const MOVING_ERROR = (name: string) => `${name} is moving to another company right now: try again once it is done (moveToCompany with the same arguments says how far it is), then in the company it moved to.`;
 
-/** What an AppHost's undo codes mean (app-host.ts restoreBookmark,
- *  afterRestore). */
+/** What an AppHost's undo codes mean (app-host.ts bookmark and
+ *  undo). */
 const UNDO_REFUSED: Record<string, string> = {
   busy: "A script or another undo is running on this object right now. Try again in a minute.",
   gone: "This object isn't the one the script ran on anymore.",
   moving: "The app is being moved to another company right now: try again once the move is done.",
   none: "This object has no point-in-time history here.",
-  same: "The object started again without going back: nothing was changed."
+  same: "The object started again without going back: nothing was changed so far (Cloudflare may still put it back at a later restart). Check the data (queryAppDb) before approving again."
 };
 
 /** An undo during a move (it copies the object the undo would rewind). */
@@ -7569,18 +7571,20 @@ export class CompanyApps {
     // The undo: the object's bookmark of right now, before the script
     // (kept here, not in the object, which an undo rewinds)
     let bookmark: string | null = null;
+    let undoObject: string | null = null;
     if (env === "production") {
-      const b = await this.objectBookmark(a, v, obj);
+      const b = await this.objectBookmark(a, obj);
       if ("error" in b && UNDO_REFUSED[b.error]) b.error = UNDO_REFUSED[b.error];
       if ("error" in b) {
         release();
         return { error: `Nothing ran: the undo point of ${a.name}'s live database${objTag ? ` (${objTag})` : ""} couldn't be taken (${b.error}). Try again in a minute.` };
       }
       bookmark = b.bookmark;
+      undoObject = b.object || null;
     }
     const started = Date.now();
     this.sql.exec(
-      "INSERT INTO app_script_run (id, app, env, path, hash, proof, started_at, who, obj, bookmark) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO app_script_run (id, app, env, path, hash, proof, started_at, who, obj, bookmark, undo_object) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       id,
       a.name,
       env,
@@ -7590,7 +7594,8 @@ export class CompanyApps {
       new Date(started).toISOString(),
       String(who || "AI").slice(0, 200),
       objTag,
-      bookmark
+      bookmark,
+      undoObject
     );
     this.pruneRuns(a.name);
     const req = new Request("https://openpolsia.internal/__openpolsia/script", {
@@ -7657,11 +7662,10 @@ export class CompanyApps {
 
   /** The point-in-time bookmark of one object of an app's live version
    *  (its AppHost), or why not. */
-  private async objectBookmark(a: AppRow, v: VersionRow, obj: ObjectRef): Promise<{ bookmark: string } | { error: string }> {
+  private async objectBookmark(a: AppRow, obj: ObjectRef): Promise<{ bookmark: string; object?: string } | { error: string }> {
     try {
-      const companyId = await this.o.companyId();
-      const spec = await this.specFor(a, "production", v, obj.cls, obj.name);
-      return await this.host(a, "production", companyId, obj.cls, obj.name).bookmark(spec);
+      const b = await this.host(a, "production", await this.o.companyId(), obj.cls, obj.name).bookmark();
+      return "error" in b || b.bookmark ? (b as { bookmark: string; object?: string } | { error: string }) : { error: "none" };
     } catch (e) {
       return { error: String((e as Error)?.message || e).slice(0, 300) };
     }
@@ -7774,7 +7778,7 @@ export class CompanyApps {
     if (run.ok !== 1) return { refused: "That run didn't change anything (it failed and was rolled back).", close: true };
     if (run.restored_at) return { refused: `The database was already put back to before that run (${run.restored_at}).`, close: true };
     if (!run.bookmark) return { refused: "That run was made before undo by the object's history (it had a restore point, which can't be put back anymore). Fix the data with another script instead.", close: true };
-    if (!undoUntil(run)) return { refused: `That run is older than ${UNDO_DAYS} days: Cloudflare keeps an object's history ${UNDO_DAYS} days, so it can't be undone anymore. Fix the data with another script instead.`, close: true };
+    if (!undoUntil(run)) return { refused: `That run is older than ${UNDO_DAYS} days: Cloudflare keeps an object's history 30 days (undo stops a day before), so it can't be undone anymore. Fix the data with another script instead.`, close: true };
     return run;
   }
 
@@ -7827,14 +7831,16 @@ export class CompanyApps {
     return { error: "Not needed anymore: every script run on live data can be undone now, so the AI runs it without this.", close: true };
   }
 
-  /** Wait between afterRestore calls while the object restarts (tests make
-   *  it shorter), and how long in all. */
+  /** Wait between checks while the object restarts after an undo (tests
+   *  make it shorter), and how long in all. */
   undoPollMs = 250;
   undoWaitMs = 15_000;
 
   /** The founder approved an undo: the run's object goes back to its
-   *  bookmark (app-host.ts restoreBookmark), and its alarm and freeze as
-   *  they were just before come back after the restart (afterRestore). */
+   *  bookmark (app-host.ts undo). After the restart its alarm is the
+   *  earlier of the bookmark's and the one of just before (rows that came
+   *  back may wait for the bookmark's; a newer one must not be lost), and a
+   *  freeze that came back goes (there was none just before: refused then). */
   async restoreFromCard(payload: Record<string, unknown>): Promise<{ result: string } | { error: string; close?: boolean }> {
     const name = String(payload.app || "");
     const a = this.app(name);
@@ -7864,36 +7870,51 @@ export class CompanyApps {
       const spec = await this.specFor(a, "production", v, obj.cls, obj.name);
       const stub = () => this.host(a, "production", companyId, obj.cls, obj.name);
       const mark = `${run.id}:${crypto.randomUUID()}`;
-      let r: Awaited<ReturnType<AppHostStub["restoreBookmark"]>>;
+      const alarmOf = (h: AppHostStub) => h.alarmOp(spec, "get", null).catch(() => null);
+      const before = await alarmOf(stub());
+      let r: Awaited<ReturnType<AppHostStub["undo"]>>;
       try {
-        r = await stub().restoreBookmark(spec, String(run.bookmark), mark);
+        r = await stub().undo(String(run.bookmark), mark, run.undo_object ?? undefined);
       } catch (e) {
         r = { error: String((e as Error)?.message || e).slice(0, 300) };
       }
-      if ("error" in r) {
-        const why = UNDO_REFUSED[r.error] || r.error.slice(0, 300);
+      if (!("ok" in r)) {
+        const why = "error" in r ? UNDO_REFUSED[r.error] || r.error.slice(0, 300) : UNDO_REFUSED.busy;
         await this.recordLogs(a.name, "production", [{ at: Date.now(), level: "error", text: `Undo of ${run.path} failed: ${why}` }]);
         return { error: `Nothing was changed: ${why}` };
       }
-      const now = new Date().toISOString();
-      this.sql.exec("UPDATE app_script_run SET restored_at = ?, redo_bookmark = ? WHERE id = ?", now, r.redo || null, run.id);
-      // The object starts again on its old storage: its alarm and freeze as
-      // they were just before go back (asked until the new instance answers)
-      let after: { ok: true } | { restarting: true } | { error: string } = { restarting: true };
+      const redo = r.redo || null;
+      // Asked until the new instance answers
+      let after: Awaited<ReturnType<AppHostStub["undo"]>> = { restarting: true };
       const until = Date.now() + this.undoWaitMs;
       while ("restarting" in after && Date.now() < until) {
         await new Promise((res) => setTimeout(res, this.undoPollMs));
-        try {
-          after = await stub().afterRestore(spec, mark, r.keep);
-        } catch {
-          after = { restarting: true };
-        }
+        after = await stub()
+          .undo("", mark)
+          .catch(() => ({ restarting: true }) as const);
       }
       if ("error" in after) {
-        const why = UNDO_REFUSED[after.error] || after.error.slice(0, 300);
-        this.sql.exec("UPDATE app_script_run SET restored_at = NULL, redo_bookmark = NULL WHERE id = ?", run.id);
-        await this.recordLogs(a.name, "production", [{ at: Date.now(), level: "error", text: `Undo of ${run.path} failed: ${why}` }]);
-        return { error: why };
+        await this.recordLogs(a.name, "production", [
+          { at: Date.now(), level: "error", text: `Undo of ${run.path} didn't happen: the object started again without going back (Cloudflare may still put it back at a later restart)` }
+        ]);
+        return { error: UNDO_REFUSED[after.error] || after.error.slice(0, 300) };
+      }
+      const now = new Date().toISOString();
+      this.sql.exec("UPDATE app_script_run SET restored_at = ?, redo_bookmark = ? WHERE id = ?", now, redo, run.id);
+      // Later runs on this object went back with it: nothing of them to undo
+      this.sql.exec(
+        "UPDATE app_script_run SET restored_at = ? WHERE app = ? AND env = 'production' AND IFNULL(obj, '') = ? AND started_at > ? AND ok = 1 AND restored_at IS NULL",
+        now,
+        a.name,
+        tag,
+        run.started_at
+      );
+      if (!("restarting" in after)) {
+        const h = stub();
+        await h.unfreeze().catch(() => {});
+        const back = await alarmOf(h);
+        const earliest = [back, before].filter((t): t is number => typeof t === "number").sort((x, y) => x - y)[0];
+        if (earliest !== undefined && earliest !== back) await h.alarmOp(spec, "set", earliest).catch((e) => console.error("apps: alarm not set after undo", String(e).slice(0, 200)));
       }
       this.invalidateSignups(a.name);
       const slow = "restarting" in after;
@@ -7901,7 +7922,7 @@ export class CompanyApps {
         {
           at: Date.now(),
           level: slow ? "error" : "info",
-          text: `${main ? "Database" : `Object ${tag}`} put back to before ${run.path} ran (run ${run.id.slice(0, 8)}), approved by the founder${slow ? "; it hadn't restarted yet after " + this.undoWaitMs / 1000 + " s (its alarm may be as it was then)" : ""}`
+          text: `${main ? "Database" : `Object ${tag}`} put back to before ${run.path} ran (run ${run.id.slice(0, 8)}), approved by the founder${slow ? "; it hadn't restarted yet after " + this.undoWaitMs / 1000 + " s (its alarm and freeze are as at the bookmark)" : ""}`
         }
       ]);
       this.changed();

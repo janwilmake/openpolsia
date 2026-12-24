@@ -27,14 +27,16 @@
 // PROOF_DAYS, of the same proof (proofHash: kind, path and content, and for
 // JS also the app version it imports from). Every run is recorded
 // (app_script_run). Undo: before a production run the object's AppHost
-// gives its point-in-time bookmark (Durable Object point-in-time recovery,
-// kept UNDO_DAYS by Cloudflare), kept in the run's row in the company DO
-// (app_script_run.bookmark: in the AppHost it would be rewound with the
-// rest). restoreAppDb asks the founder (a card) and then has the AppHost
-// restore it (app-host.ts restoreBookmark): the whole object goes back,
-// every table, the key-value data (_cf_KV) and rowids included, at any size.
-// The AppHost's own state that must not go back (its alarm, a move's
-// freeze) is read before and put back after the restart (afterRestore).
+// gives its point-in-time bookmark (Durable Object point-in-time recovery:
+// Cloudflare keeps 30 days, undo is for UNDO_DAYS) and its object id, kept
+// in the run's row in the company DO (app_script_run.bookmark: in the
+// AppHost it would be rewound with the rest). restoreAppDb asks the founder
+// (a card) and then has the AppHost restore it (app-host.ts undo): the
+// whole object goes back, every table, the key-value data (_cf_KV) and
+// rowids included, at any size. After the restart the AppHost's alarm is
+// the earlier of the bookmark's and the one of just before; a freeze that
+// came back goes (refused during one). Later runs on the object count as
+// undone too.
 // One object: the one the script ran on (App "main" unless className and
 // objectName say another). A script's sandbox has no env.OBJECTS, so it
 // can't change other objects; what it sent out (fetch) isn't undone.
@@ -63,8 +65,8 @@ export const SCRIPT_LIMITS = {
 export const PROOF_DAYS = 7;
 
 /** How long a production run can be undone: Cloudflare keeps a Durable
- *  Object's point-in-time history 30 days. */
-export const UNDO_DAYS = 30;
+ *  Object's point-in-time history 30 days; a day less, to stay clear of it. */
+export const UNDO_DAYS = 29;
 
 /** Until when a run can be undone (ISO), or null: production runs that
  *  succeeded and have a bookmark, not undone yet. */
@@ -243,6 +245,8 @@ export interface ScriptRunRow {
   bookmark?: string | null;
   /** After an undo: the bookmark of just before it (a redo could go there) */
   redo_bookmark?: string | null;
+  /** The Durable Object id the bookmark is of */
+  undo_object?: string | null;
   proof: string | null;
   approval_card: string | null;
 }

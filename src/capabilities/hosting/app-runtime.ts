@@ -82,7 +82,7 @@ import { isBase64Path } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r43";
+export const RUNTIME_VERSION = "r44";
 
 export * from "./runtime-api";
 import {
@@ -1448,7 +1448,7 @@ function __guard(self, kind) {
 const __owners = new WeakMap();
 /** The runtime's own methods, kept here only (app code reaches the guarded
  *  ones, also through the prototypes once they are replaced). */
-const __orig = { exec: null, put: null, delete: null, transaction: null, kvPut: null, kvDelete: null };
+const __orig = { exec: null, put: null, delete: null, deleteAll: null, transaction: null, kvPut: null, kvDelete: null };
 /** ... or, when replaced on the object itself (tests), per object */
 const __origOf = new WeakMap();
 function __put(obj, k, f) {
@@ -1506,6 +1506,34 @@ function __guardTxn(self, txn) {
     }
   });
 }
+/** What app code may use of ctx.storage (since r44). Every other method or
+ *  getter throws, today point-in-time recovery (getCurrentBookmark,
+ *  getBookmarkForTime, onNextSessionRestoreBookmark), which acts on the
+ *  whole AppHost object, OpenPolsia's part of it too; and whatever
+ *  Cloudflare adds later, until it is checked and added here. */
+const __STORAGE_OK = { __proto__: null, constructor: 1, sql: 1, kv: 1, get: 1, list: 1, put: 1, delete: 1, deleteAll: 1, transaction: 1, transactionSync: 1, getAlarm: 1, setAlarm: 1, deleteAlarm: 1, sync: 1 };
+const __blocked = { __proto__: null };
+/** Replaced on the storage's prototype for good (not configurable), with
+ *  the built-ins as they were before the app's code ran (__I): not
+ *  reachable from app code, OpenPolsia's own calls (__rawCtx) included.
+ *  Fails (the object doesn't start) when it can't. */
+function __lockStorage(s) {
+  for (let o = s; o && o !== __I.proto; o = __I.getProto(o)) {
+    const keys = __I.keys(o);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (__STORAGE_OK[k] === 1) continue;
+      const d = __I.desc(o, k);
+      const getter = !!(d && (d.get || d.set));
+      const mine = __blocked[k];
+      if (!d || (typeof d.value !== "function" && !getter) || (mine && (d.value === mine || d.get === mine))) continue;
+      const name = typeof k === "string" ? k : "this method";
+      const stub = mine || (__blocked[k] = function () { throw new Error("ctx.storage." + name + " isn't available to apps on OpenPolsia (SQL, the key-value API, transactions, alarms and sync are)."); });
+      const to = getter ? { get: stub, set: stub, configurable: false, enumerable: !!d.enumerable } : { value: stub, writable: false, configurable: false, enumerable: !!d.enumerable };
+      try { __I.define(o, k, to); } catch (e) { __I.define(s, k, to); }
+    }
+  }
+}
 function __patchStorage(ctx, env, self) {
   // The runtime's DurableObject wants the real ctx (a Proxy fails its
   // check), so the storage's methods are replaced in place
@@ -1522,6 +1550,7 @@ function __patchStorage(ctx, env, self) {
   };
   const s = ctx && ctx.storage;
   if (!s) return;
+  __lockStorage(s);
   self.ctx = ctx;
   __put(s, "setAlarm", (time) => alarm("set", time));
   __put(s, "getAlarm", () => alarm("get"));
@@ -1567,6 +1596,13 @@ function __patchStorage(ctx, env, self) {
     const owner = __owners.get(this);
     try { __guard(owner, "shrink"); __writeRate(owner); } catch (e) { return Promise.reject(e); }
     __wrote(owner, __kvRows(a));
+    __markWritten(owner);
+    return orig.apply(this, a);
+  });
+  // (since r44: also read-only while moving or frozen, as delete)
+  __replace(s, "deleteAll", (orig) => function (...a) {
+    const owner = __owners.get(this);
+    try { __guard(owner, "shrink"); } catch (e) { return Promise.reject(e); }
     __markWritten(owner);
     return orig.apply(this, a);
   });
@@ -1633,7 +1669,7 @@ function __rawCtx(ctx) {
     get(t, p) {
       if (p === "sql") return sql;
       if (p === "kv" && rawKv) return rawKv;
-      if (p === "put" || p === "delete" || p === "transaction") return raw(p);
+      if (p === "put" || p === "delete" || p === "deleteAll" || p === "transaction") return raw(p);
       const v = Reflect.get(t, p, t);
       return typeof v === "function" ? v.bind(t) : v;
     }
@@ -3504,6 +3540,11 @@ const CTX_CACHE_JS = `function __ctxCache(ctx, env) {
   try { Object.defineProperty(ctx, "cache", { value: Object.freeze({ purge, invalidate: purge }), configurable: true }); } catch (e) {}
 }`;
 
+/** The built-ins __lockStorage uses, as they are when this runs: in the
+ *  caches module, imported before the app's code, so the app can't have
+ *  replaced them (a wrapper without that module takes them itself, later). */
+const INTRINSICS_JS = "Object.freeze({ proto: Object.prototype, getProto: Object.getPrototypeOf, keys: Reflect.ownKeys, desc: Object.getOwnPropertyDescriptor, define: Object.defineProperty })";
+
 /** The app's global `caches` (Cloudflare's Cache API), which the Worker
  *  Loader doesn't give: match, put and delete go to the platform's cache
  *  through AppCache (app-cache.ts), which keeps each app environment apart.
@@ -3511,6 +3552,8 @@ const CTX_CACHE_JS = `function __ctxCache(ctx, env) {
  *  `const cache = caches.default` at the top of a file gets it too. */
 export function cachesModuleSource(): string {
   return `import * as cw from "cloudflare:workers";
+/** For the wrapper (since r44): the built-ins before the app's code ran */
+export const __I = ${INTRINSICS_JS};
 const binding = () => {
   const b = cw.env && cw.env.${CACHE_BINDING};
   if (!b) throw new Error("The Cache API isn't available here.");
@@ -3679,7 +3722,7 @@ export function wrapperSource(o: WrapperOptions): string {
   for (const [name, p] of Object.entries(queues.producers || {})) if (envName(name) && !(name in aliases) && !kv.includes(name) && !d1.includes(name) && !(name in r2)) producers[name] = p;
   const own = (c: string) => (c === KV_CLASS ? "__KVStore" : c === D1_CLASS ? "__D1Store" : c === QUEUE_CLASS ? "__QueueStore" : `user.${c}`);
   const usesDO = classes.includes(KV_CLASS) || classes.includes(D1_CLASS) || classes.includes(QUEUE_CLASS);
-  return `${o.caches ? `import ${JSON.stringify("./" + CACHES_MODULE)};\n` : ""}import * as user from ${JSON.stringify("./" + (o.entry || "index.js"))};
+  return `${o.caches ? `import { __I } from ${JSON.stringify("./" + CACHES_MODULE)};\n` : `const __I = ${INTRINSICS_JS};\n`}import * as user from ${JSON.stringify("./" + (o.entry || "index.js"))};
 ${o.scriptPath ? `import * as __script from ${JSON.stringify("./" + o.scriptPath)};` : "const __script = null;"}
 import { DurableObject as __DO } from "cloudflare:workers";
 ${classes.includes(KV_CLASS) ? `${KV_STORE_JS}\n${KV_CLIENT_JS}` : ""}

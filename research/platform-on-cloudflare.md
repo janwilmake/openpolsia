@@ -215,7 +215,7 @@ Cloudflare provides the network and the storage. We try not to be the weak link.
 - **No object on the hot path.** A slow company object means visitors get the last known version, up to 60 s old.
 - **Frozen runtimes.** A platform deploy can't break an app.
 - **Preview, promote, and a one-call rollback.**
-- **No surprise data loss.** A 7-day trash, imports that never overwrite unless asked, and an undo of production scripts for 30 days (the app object's point-in-time history).
+- **No surprise data loss.** A 7-day trash, imports that never overwrite unless asked, and an undo of production scripts for 29 days (the app object's point-in-time history).
 - **Clean limits.** A full database refuses writes. A spent budget stops growth and never deletes anything.
 - **Watched.** A public [status page](https://firmkit.ai/status) checks sites, apps, MCP, database and files at most once a minute.
 

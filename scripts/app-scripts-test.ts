@@ -11,13 +11,13 @@
 import assert from "node:assert/strict";
 import { splitSql, forbiddenStatement, scriptPath, isScriptContent, SCRIPT_LIMITS, UNDO_DAYS } from "../src/capabilities/hosting/app-scripts";
 import { APP_RESTORE_DB_ACTION, APP_SCRIPT_NO_UNDO_ACTION, scriptEnv } from "../src/capabilities/hosting/apps";
-import { HOST_LIMITS } from "../src/capabilities/hosting/app-host";
 import { createCard } from "../src/platform/cards";
 import { appTools } from "../src/capabilities/hosting/apps-tools";
 import { decideCard } from "../src/platform/cards";
 import { saveSecret } from "../src/platform/secrets";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { fakeCompany, deleteForGood } from "./app-fakes";
+import type { RuntimeRegistry } from "../src/capabilities/hosting/runtimes/index";
 
 let passed = 0;
 let failed = 0;
@@ -47,8 +47,8 @@ export class App extends DurableObject {
 
 /** A paid company with the app "booking" (class App) live and a preview,
  *  each database with two sign-ups. */
-async function setup(files: Record<string, string> = {}) {
-  const c = fakeCompany();
+async function setup(files: Record<string, string> = {}, runtimes?: RuntimeRegistry) {
+  const c = fakeCompany({ runtimes });
   c.write("apps/booking/index.js", APP);
   for (const [p, content] of Object.entries(files)) c.write(`apps/booking/${p}`, content);
   const out = await c.apps.deploy({ name: "booking", goLive: true }, "acme");
@@ -363,49 +363,84 @@ await test("undo: the bookmark is taken before a production run and kept in the 
   }
 });
 
-await test("undo: the AppHost answers first and aborts after (the aborting call would get Cloudflare's 1101)", async () => {
+await test("undo: the AppHost answers first and aborts after (the aborting call would get Cloudflare's 1101); meanwhile it takes no bookmark, script or write", async () => {
   const c = await setup();
   try {
     const prod = await live(c, "scripts/a.sql", "UPDATE signups SET name = 'a'");
-    const a = (c.apps as any).app("booking");
-    const spec = await (c.apps as any).specFor(a, "production", (c.apps as any).version(a.production_version), "App", "main");
+    const row = runRow(c, prod.run);
+    assert.equal(row.undo_object, MAIN_HOST, "the bookmark's object id is kept with it");
     const host = c.hosts.ns.get(MAIN_HOST);
-    const r = await host.restoreBookmark(spec, runRow(c, prod.run).bookmark, "t1");
+    assert.equal((await host.undo(row.bookmark, "t1", "another-object")).error, "gone", "another object's bookmark is refused");
+    const r = await host.undo(row.bookmark, "t1", row.undo_object);
     assert.equal(r.ok, true, JSON.stringify(r));
     assert.match(r.redo, /^bm-/);
     assert.ok(!c.hosts.pitr.calls.some((x: any) => x.op === "abort"), "not aborted before the answer");
-    assert.deepEqual(await host.afterRestore(spec, "t1", r.keep), { restarting: true }, "the old instance says so");
-    assert.equal((await host.restoreBookmark(spec, "bm-1", "t2")).error, "busy", "not twice");
-    await new Promise((res) => setTimeout(res, HOST_LIMITS.restoreAbortMs + 50));
-    assert.ok(c.hosts.pitr.calls.some((x: any) => x.op === "abort"), "aborted after");
-    assert.deepEqual(await c.hosts.ns.get(MAIN_HOST).afterRestore(spec, "t1", r.keep), { ok: true }, "the new instance: restored (its mark is gone)");
+    assert.deepEqual(await host.undo("", "t1"), { restarting: true }, "the old instance says so");
+    assert.equal((await host.undo(row.bookmark, "t2", row.undo_object)).error, "busy", "not twice");
+    // A visitor's write in those 100 ms is refused (read-only), not lost
+    const w = await c.apps.serve("booking", "production", new Request("https://booking--acme.openpolsia.app/?email=lost@x.com", { method: "POST" }));
+    assert.notEqual(w.response.status, 200, "refused while it restarts");
+    // A bookmark asked now is refused, and the object is aborted at once
+    assert.equal((await host.bookmark()).error, "busy");
+    assert.ok(c.hosts.pitr.calls.some((x: any) => x.op === "abort"), "aborted again");
+    await new Promise((res) => setTimeout(res, 150));
+    assert.deepEqual(await c.hosts.ns.get(MAIN_HOST).undo("", "t1"), { ok: true }, "the new instance: restored (its mark is gone)");
+    assert.deepEqual((await c.rows("production")).map((x: any) => x.name), ["production", "production"]);
   } finally {
     c.cleanup();
   }
 });
 
-await test("undo: the AppHost's alarm and freeze stay as they were just before the undo, not as at the bookmark", async () => {
+await test("undo: the AppHost's alarm after the restart is the earlier of the bookmark's and the one of just before; a freeze that came back goes", async () => {
+  const cases: [number | null, number | null, number | null][] = [
+    [1_000_000, 2_000_000, 1_000_000],
+    [3_000_000, 2_000_000, 2_000_000],
+    [null, 2_000_000, 2_000_000],
+    [1_000_000, null, 1_000_000],
+    [null, null, null]
+  ];
+  for (const [atBookmark, beforeUndo, want] of cases) {
+    const c = await setup();
+    c.apps.undoPollMs = 5;
+    try {
+      const st = c.hosts.storages.get(MAIN_HOST);
+      await (atBookmark === null ? st.deleteAlarm() : st.setAlarm(atBookmark));
+      const prod = await live(c, "scripts/a.sql", "UPDATE signups SET name = 'a'");
+      await (beforeUndo === null ? st.deleteAlarm() : st.setAlarm(beforeUndo));
+      const mark = c.hosts.pitr.marks.get(runRow(c, prod.run).bookmark);
+      assert.equal(mark.host.alarm, atBookmark);
+      // Say a freeze was on at the bookmark
+      mark.host.rows.set("host_freeze", [{ __rowid: 1, id: 1, until: Date.now() + 600_000 }]);
+      const ask = await c.tools.restoreAppDb.execute({ app: "booking", run: prod.run }, {} as any);
+      const done = await approve(c, ask.cardId);
+      assert.ok(!("error" in done), JSON.stringify(done));
+      assert.equal(await st.getAlarm(), want, `bookmark ${atBookmark}, before ${beforeUndo}`);
+      assert.equal(st.sql.exec("SELECT COUNT(*) AS n FROM host_freeze").toArray()[0].n, 0, "no freeze (there was none just before)");
+      assert.equal(st.sql.exec("SELECT COUNT(*) AS n FROM host_identity").toArray()[0].n, 1, "the same identity");
+      assert.deepEqual((await c.rows("production")).map((r: any) => r.name), ["production", "production"]);
+      const w = await c.apps.serve("booking", "production", new Request("https://booking--acme.openpolsia.app/?email=z@x.com", { method: "POST" }));
+      assert.equal(w.response.status, 200, "writes work at once (not read-only from the rewound freeze)");
+    } finally {
+      c.cleanup();
+    }
+  }
+});
+
+await test("undo of a run: later runs on the same object went back with it (shown as undone, refused); another object's runs don't", async () => {
   const c = await setup();
   c.apps.undoPollMs = 5;
   try {
-    const st = c.hosts.storages.get(MAIN_HOST);
-    await st.setAlarm(1_000_000);
-    const prod = await live(c, "scripts/a.sql", "UPDATE signups SET name = 'a'");
-    // The app moved its alarm after the run; and say a freeze was on at the bookmark
-    await st.setAlarm(2_000_000);
-    const mark = c.hosts.pitr.marks.get(runRow(c, prod.run).bookmark);
-    assert.equal(mark.host.alarm, 1_000_000);
-    mark.host.rows.set("host_freeze", [{ __rowid: 1, id: 1, until: Date.now() + 600_000 }]);
-    const ask = await c.tools.restoreAppDb.execute({ app: "booking", run: prod.run }, {} as any);
-    const done = await approve(c, ask.cardId);
-    assert.ok(!("error" in done), JSON.stringify(done));
-    assert.equal(await st.getAlarm(), 2_000_000, "the alarm of just before the undo");
-    assert.equal(st.sql.exec("SELECT COUNT(*) AS n FROM host_freeze").toArray()[0].n, 0, "no freeze (there was none just before)");
-    assert.equal(st.sql.exec("SELECT COUNT(*) AS n FROM host_identity").toArray()[0].n, 1, "the same identity");
-    assert.deepEqual((await c.rows("production")).map((r: any) => r.name), ["production", "production"]);
-    // Writes work at once (not read-only from the rewound freeze)
-    const w = await c.apps.serve("booking", "production", new Request("https://booking--acme.openpolsia.app/?email=z@x.com", { method: "POST" }));
-    assert.equal(w.response.status, 200);
+    const a = await live(c, "scripts/a.sql", "UPDATE signups SET name = 'a'");
+    await new Promise((r) => setTimeout(r, 5));
+    const b = await live(c, "scripts/b.sql", "UPDATE signups SET name = 'b'");
+    const ask = await c.tools.restoreAppDb.execute({ app: "booking", run: a.run }, {} as any);
+    assert.match(c.sql.exec("SELECT body FROM card WHERE id = ?", ask.cardId).toArray()[0].body, /later script runs/);
+    assert.ok(!("error" in (await approve(c, ask.cardId))));
+    const runs = (c.apps.scriptRuns("booking") as any).runs;
+    const later = runs.find((r: any) => r.id === b.run);
+    assert.ok(later.restoredAt, "b went back too");
+    assert.equal(later.undoUntil, null);
+    assert.match((await c.tools.restoreAppDb.execute({ app: "booking", run: b.run }, {} as any)).error, /already put back to before that run/);
   } finally {
     c.cleanup();
   }
@@ -449,10 +484,10 @@ await test(`undo for ${UNDO_DAYS} days (Cloudflare's history): the run list says
     const ask = await c.tools.restoreAppDb.execute({ app: "booking", run: prod.run }, {} as any);
     c.sql.exec("UPDATE app_script_run SET started_at = ? WHERE id = ?", new Date(Date.now() - (UNDO_DAYS + 1) * 86400_000).toISOString(), prod.run);
     assert.equal((c.apps.scriptRuns("booking") as any).runs.find((r: any) => r.id === prod.run).undoUntil, null);
-    assert.match((await c.tools.restoreAppDb.execute({ app: "booking", run: prod.run }, {} as any)).error, /older than 30 days: Cloudflare keeps an object's history 30 days/);
+    assert.match((await c.tools.restoreAppDb.execute({ app: "booking", run: prod.run }, {} as any)).error, /older than 29 days: Cloudflare keeps an object's history 30 days \(undo stops a day before\)/);
     // A card from before: refused and closed
     const late = await approve(c, ask.cardId);
-    assert.match(String(late.error), /older than 30 days/);
+    assert.match(String(late.error), /older than 29 days/);
     assert.equal(c.sql.exec("SELECT status FROM card WHERE id = ?", ask.cardId).toArray()[0].status, "rejected");
     assert.ok(!c.hosts.pitr.calls.some((x: any) => x.op === "restore"));
     // Preview runs, failed runs and runs from before (a restore point, no bookmark) have no undo
@@ -519,7 +554,7 @@ await test("undo: no bookmark, nothing runs; an object that started again withou
     c.hosts.pitr.broken = true;
     const ask = await c.tools.restoreAppDb.execute({ app: "booking", run: prod.run }, {} as any);
     const failed = await approve(c, ask.cardId);
-    assert.match(String(failed.error), /started again without going back: nothing was changed/);
+    assert.match(String(failed.error), /started again without going back: nothing was changed so far \(Cloudflare may still put it back at a later restart\)/);
     assert.equal(runRow(c, prod.run).restored_at, null, "not marked as undone");
     assert.deepEqual((await c.rows("production")).map((r: any) => r.name), ["a", "a"]);
     c.hosts.pitr.broken = false;
