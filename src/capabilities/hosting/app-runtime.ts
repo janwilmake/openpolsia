@@ -3541,8 +3541,9 @@ const CTX_CACHE_JS = `function __ctxCache(ctx, env) {
 }`;
 
 /** The built-ins __lockStorage uses, as they are when this runs: in the
- *  caches module, imported before the app's code, so the app can't have
- *  replaced them (a wrapper without that module takes them itself, later). */
+ *  caches module, which imports nothing and is the wrapper's first import,
+ *  so no other code (the app's) can have replaced them yet (a wrapper
+ *  without that module takes them itself, later). */
 const INTRINSICS_JS = "Object.freeze({ proto: Object.prototype, getProto: Object.getPrototypeOf, keys: Reflect.ownKeys, desc: Object.getOwnPropertyDescriptor, define: Object.defineProperty })";
 
 /** The app's global `caches` (Cloudflare's Cache API), which the Worker
@@ -3551,11 +3552,15 @@ const INTRINSICS_JS = "Object.freeze({ proto: Object.prototype, getProto: Object
  *  A module of its own, imported before the app's code, so a
  *  `const cache = caches.default` at the top of a file gets it too. */
 export function cachesModuleSource(): string {
-  return `import * as cw from "cloudflare:workers";
-/** For the wrapper (since r44): the built-ins before the app's code ran */
+  return `/** For the wrapper (since r44): the built-ins before any other code
+ *  ran. This module imports nothing (the worker's env comes from the
+ *  wrapper, __cachesEnv), so no module runs before it. */
 export const __I = ${INTRINSICS_JS};
+let envOf = () => null;
+export function __cachesEnv(f) { if (typeof f === "function") envOf = f; }
 const binding = () => {
-  const b = cw.env && cw.env.${CACHE_BINDING};
+  const e = envOf();
+  const b = e && e.${CACHE_BINDING};
   if (!b) throw new Error("The Cache API isn't available here.");
   return b;
 };
@@ -3722,9 +3727,10 @@ export function wrapperSource(o: WrapperOptions): string {
   for (const [name, p] of Object.entries(queues.producers || {})) if (envName(name) && !(name in aliases) && !kv.includes(name) && !d1.includes(name) && !(name in r2)) producers[name] = p;
   const own = (c: string) => (c === KV_CLASS ? "__KVStore" : c === D1_CLASS ? "__D1Store" : c === QUEUE_CLASS ? "__QueueStore" : `user.${c}`);
   const usesDO = classes.includes(KV_CLASS) || classes.includes(D1_CLASS) || classes.includes(QUEUE_CLASS);
-  return `${o.caches ? `import { __I } from ${JSON.stringify("./" + CACHES_MODULE)};\n` : `const __I = ${INTRINSICS_JS};\n`}import * as user from ${JSON.stringify("./" + (o.entry || "index.js"))};
+  return `${o.caches ? `import { __I, __cachesEnv } from ${JSON.stringify("./" + CACHES_MODULE)};\n` : `const __I = ${INTRINSICS_JS};\n`}import * as user from ${JSON.stringify("./" + (o.entry || "index.js"))};
 ${o.scriptPath ? `import * as __script from ${JSON.stringify("./" + o.scriptPath)};` : "const __script = null;"}
 import { DurableObject as __DO } from "cloudflare:workers";
+${o.caches ? `import * as __cw from "cloudflare:workers";\n__cachesEnv(() => __cw.env);` : ""}
 ${classes.includes(KV_CLASS) ? `${KV_STORE_JS}\n${KV_CLIENT_JS}` : ""}
 ${classes.includes(D1_CLASS) ? `${D1_STORE_JS}\n${D1_CLIENT_JS}` : ""}
 ${classes.includes(QUEUE_CLASS) ? `${QUEUE_STORE_JS.replace("__QUEUE_CONSUMERS__", () => JSON.stringify(queues.consumers || {}))}\n${QUEUE_CLIENT_JS}` : ""}

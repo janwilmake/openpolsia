@@ -1,5 +1,5 @@
 // Frozen app runtime r44: wrapperSource, runtimeModuleSource and
-// cachesModuleSource of app-runtime.ts as released (on top of 1ae80d2f), written by scripts/runtime-freeze.mjs.
+// cachesModuleSource of app-runtime.ts as released (on top of 0b6d0c5e), written by scripts/runtime-freeze.mjs.
 // Never edit this file: app versions pinned to r44 run exactly this code.
 // The rules are at the top of app-runtime.ts.
 // src/capabilities/files/image-types.ts
@@ -3230,11 +3230,15 @@ var CTX_CACHE_JS = `function __ctxCache(ctx, env) {
 }`;
 var INTRINSICS_JS = "Object.freeze({ proto: Object.prototype, getProto: Object.getPrototypeOf, keys: Reflect.ownKeys, desc: Object.getOwnPropertyDescriptor, define: Object.defineProperty })";
 function cachesModuleSource() {
-  return `import * as cw from "cloudflare:workers";
-/** For the wrapper (since r44): the built-ins before the app's code ran */
+  return `/** For the wrapper (since r44): the built-ins before any other code
+ *  ran. This module imports nothing (the worker's env comes from the
+ *  wrapper, __cachesEnv), so no module runs before it. */
 export const __I = ${INTRINSICS_JS};
+let envOf = () => null;
+export function __cachesEnv(f) { if (typeof f === "function") envOf = f; }
 const binding = () => {
-  const b = cw.env && cw.env.${CACHE_BINDING};
+  const e = envOf();
+  const b = e && e.${CACHE_BINDING};
   if (!b) throw new Error("The Cache API isn't available here.");
   return b;
 };
@@ -3359,11 +3363,13 @@ function wrapperSource(o) {
   for (const [name, p] of Object.entries(queues.producers || {})) if (envName(name) && !(name in aliases) && !kv.includes(name) && !d1.includes(name) && !(name in r2)) producers[name] = p;
   const own = (c) => c === KV_CLASS ? "__KVStore" : c === D1_CLASS ? "__D1Store" : c === QUEUE_CLASS ? "__QueueStore" : `user.${c}`;
   const usesDO = classes.includes(KV_CLASS) || classes.includes(D1_CLASS) || classes.includes(QUEUE_CLASS);
-  return `${o.caches ? `import { __I } from ${JSON.stringify("./" + CACHES_MODULE)};
+  return `${o.caches ? `import { __I, __cachesEnv } from ${JSON.stringify("./" + CACHES_MODULE)};
 ` : `const __I = ${INTRINSICS_JS};
 `}import * as user from ${JSON.stringify("./" + (o.entry || "index.js"))};
 ${o.scriptPath ? `import * as __script from ${JSON.stringify("./" + o.scriptPath)};` : "const __script = null;"}
 import { DurableObject as __DO } from "cloudflare:workers";
+${o.caches ? `import * as __cw from "cloudflare:workers";
+__cachesEnv(() => __cw.env);` : ""}
 ${classes.includes(KV_CLASS) ? `${KV_STORE_JS}
 ${KV_CLIENT_JS}` : ""}
 ${classes.includes(D1_CLASS) ? `${D1_STORE_JS}
