@@ -14,20 +14,23 @@ import { escapeHtml } from "../../../platform/types";
 import { DEFAULT_BRAND, type Brand } from "../../../platform/brand";
 import { SECRET_PAGE_HEADERS } from "../../../mcp/pages/mcp-secret";
 import { ACCOUNT_NAV_CSS, accountNav } from "../../../platform/pages/account-nav";
+
+/** The founder in the menu: name and Google picture */
+type Me = { name?: string | null; image?: string | null } | null;
 import { moneyText } from "../money";
 import { recurringTotals, usedThisMonth, type FinCompany, type Finances, type Recurring } from "../finances";
 import type { RevenueLine } from "../stripe-connect";
 import type { DailyCharts } from "../daily-costs";
 import { DAILY_CHART_CSS, DAILY_CHART_SCRIPT_HASH, dailyChartsHTML, type ChartLinks } from "./daily-chart";
+import { PICTURE_IMG_SRC } from "../../../platform/picture";
 
 /** The page's headers: the form posts here, and goes on to Stripe's
  *  Checkout or its billing portal (a 303). */
 export const BILLING_PAGE_HEADERS: Record<string, string> = {
   ...SECRET_PAGE_HEADERS,
-  "Content-Security-Policy": SECRET_PAGE_HEADERS["Content-Security-Policy"].replace(
-    "form-action 'self'",
-    "form-action 'self' https://checkout.stripe.com https://billing.stripe.com"
-  )
+  "Content-Security-Policy": SECRET_PAGE_HEADERS["Content-Security-Policy"]
+    .replace("form-action 'self'", "form-action 'self' https://checkout.stripe.com https://billing.stripe.com")
+    .replace("img-src 'self'", PICTURE_IMG_SRC)
 };
 
 /** The company picker on /billing: a company chosen opens its page (the
@@ -157,13 +160,13 @@ footer a{color:var(--muted);text-underline-offset:2px}
 
 /** A page in the site's look: the menu (account-nav.ts; brand none: the mark
  *  alone, email none: no Sign out), the body, a footer row. */
-export function shell(title: string, body: string, brand: Brand | null, footer = "", email = "", approvals: number | null = null): string {
+export function shell(title: string, body: string, brand: Brand | null, footer = "", email = "", approvals: number | null = null, me: Me = null): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><title>${escapeHtml(title)}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>${STYLE}${ACCOUNT_NAV_CSS}</style></head><body>
-${accountNav({ current: "billing", email, brand, approvals })}
+${accountNav({ current: "billing", email, me, brand, approvals })}
 <main class="wrap">${body}</main>
 <footer class="wrap">${footer}</footer>
 </body></html>`;
@@ -181,6 +184,8 @@ export interface BillingV3View {
   email: string;
   /** What waits on /approvals (the menu) */
   approvals: number;
+  /** the founder's name and Google picture, for the menu */
+  me?: Me;
   card: string | null;
   autoOn: boolean;
   belowUsd: number;
@@ -279,7 +284,8 @@ ${v.fin ? recurringHTML(v.fin) + historyHTML(v.fin) + usage : usage}`,
     brand,
     footer,
     v.email,
-    v.approvals
+    v.approvals,
+    v.me ?? null
   );
 }
 
@@ -415,6 +421,8 @@ export interface BillingCompanyView {
   email: string;
   /** What waits on /approvals (the menu) */
   approvals: number;
+  /** the founder's name and Google picture, for the menu */
+  me?: Me;
   fin: Finances;
   /** Its month per day: paid, sold (daily-costs.ts) */
   daily?: DailyCharts | null;
@@ -472,7 +480,8 @@ ${historyHTML(f)}`,
     brand,
     `<a href="${escapeHtml(billingLink(c, "csv=1"))}">CSV</a><a href="/pricing">Pricing</a>`,
     v.email,
-    v.approvals
+    v.approvals,
+    v.me ?? null
   );
 }
 

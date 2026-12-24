@@ -12,11 +12,12 @@ import { registrarOf } from "../openprovider";
 import type { CompanyIdentity } from "../../../platform/company-identity";
 import { accountNav } from "../../../platform/pages/account-nav";
 import { DASHBOARD_CSS, siteFooter } from "../../../platform/pages/account-pages";
+import { PICTURE_IMG_SRC } from "../../../platform/picture";
 
 export const SALES_PAGE_HEADERS = {
   "Content-Type": "text/html;charset=utf-8",
   "Cache-Control": "no-store",
-  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self' https://checkout.stripe.com; frame-ancestors 'none'; base-uri 'none'",
+  "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; ${PICTURE_IMG_SRC}; form-action 'self' https://checkout.stripe.com; frame-ancestors 'none'; base-uri 'none'`,
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "same-origin",
   "X-Robots-Tag": "noindex, nofollow"
@@ -74,6 +75,8 @@ export interface SalesPageInput {
   email?: string;
   /** ... and their name, the menu's item */
   name?: string | null;
+  /** the founder's Google picture, for the menu */
+  image?: string | null;
   /** What waits on /approvals (the menu) */
   approvals: number;
 }
@@ -393,7 +396,7 @@ export function domainSalesPageHTML(i: SalesPageInput): string {
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="noindex, nofollow">
 <title>Domains — ${e(i.company.name)} — ${e(brand.name)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><style>${DASHBOARD_CSS}${PAGE_CSS}</style></head>
-<body>${accountNav({ current: "companies", email: i.email, me: { name: i.name ?? null, image: null }, brand, approvals: i.approvals })}
+<body>${accountNav({ current: "companies", email: i.email, me: { name: i.name ?? null, image: i.image ?? null }, brand, approvals: i.approvals })}
 <main class="wrap">
 <p class="crumb"><a href="/dashboard">Companies</a> / <a href="${dashboard}">${e(i.company.name)}</a> /</p>
 <div class="head" style="margin-bottom:4px"><h1>Domains</h1></div>

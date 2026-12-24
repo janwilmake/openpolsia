@@ -212,6 +212,19 @@ await test("the overview: a company picker (all, then Ada's companies by name), 
   assert.match(html, /<\/i>Former companies<b>\$0\.75<\/b>/);
 });
 
+await test("the menu shows the founder's name and Google picture, and the page's CSP lets that picture load", async () => {
+  const pic = "https://lh3.googleusercontent.com/a/ada=s96-c";
+  const r = await open(env, "/billing", { ...ADA, name: "Ada Lovelace", image: pic } as any);
+  const csp = r.headers.get("content-security-policy")!;
+  const html = await text(r);
+  assert.ok(html.includes(`src="${pic}"`), "the picture in the menu");
+  assert.ok(html.includes("<span>Ada Lovelace</span>"), "the name in the menu");
+  assert.match(csp, /img-src 'self' https:\/\/googleusercontent\.com https:\/\/\*\.googleusercontent\.com/);
+  const co = await open(env, "/billing?company=acme", { ...ADA, name: "Ada Lovelace", image: pic } as any);
+  assert.match(co.headers.get("content-security-policy")!, /\*\.googleusercontent\.com/);
+  assert.ok((await text(co)).includes(`src="${pic}"`), "the company page's menu too");
+});
+
 await test("recurring: domains at the renewal's own price (nextRenewalPriceCents) on the charge day; numbers at their stored price; auto-renew off not in the total; the monthly top-up apart", async () => {
   const html = await text(await open(env, "/billing"));
   const r1 = (await acme(d1, "dr_1"))!;

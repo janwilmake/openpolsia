@@ -93,6 +93,7 @@ import { sendPlatformEmail } from "../capabilities/email/mail";
 import { BOTH_SITES_JS, checkInPlaceJs, verifyPageJs } from "./passkey-client";
 import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
 import type { Auth } from "./auth";
+import { PICTURE_IMG_SRC } from "./picture";
 
 /** How long one passkey check lets the founder approve */
 export const STEPUP_MS = 10 * 60_000;
@@ -348,7 +349,7 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
     if (request.method === "GET" && (list || path === VERIFY_PATH)) return signInRedirect(request, path + url.search);
     return json({ error: "Sign in first." }, 401);
   }
-  const user = { id: session.user.id, email: session.user.email as string, name: session.user.name ?? null };
+  const user = { id: session.user.id, email: session.user.email as string, name: session.user.name ?? null, image: session.user.image ?? null };
   const host = url.hostname;
   // Each ceremony is checked against this page's own origin (the POSTs are same-origin only)
   const origin = url.origin;
@@ -502,9 +503,9 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
 }
 
 /** The site's menu on the approvals inbox and the passkeys page */
-export async function approvalsMenu(env: Env, url: URL, user: { id: string; email: string; name?: string | null }): Promise<string> {
+export async function approvalsMenu(env: Env, url: URL, user: { id: string; email: string; name?: string | null; image?: string | null }): Promise<string> {
   const approvals = await pendingCount(env.DB, user.id);
-  return `<style>${ACCOUNT_NAV_CSS}</style>${accountNav({ current: "approvals", email: user.email, me: { name: user.name ?? null, image: null }, brand: brandOfHost(url.hostname), approvals })}`;
+  return `<style>${ACCOUNT_NAV_CSS}</style>${accountNav({ current: "approvals", email: user.email, me: { name: user.name ?? null, image: user.image ?? null }, brand: brandOfHost(url.hostname), approvals })}`;
 }
 
 /** The founder's passkeys: each with where and since when; Remove (one that
@@ -588,7 +589,7 @@ async function tellRemoved(env: Env, userId: string, passkeyId: string): Promise
 export const stepupHeaders = (nonce: string) => ({
   "Content-Type": "text/html;charset=utf-8",
   "Cache-Control": "no-store",
-  "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
+  "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; style-src 'unsafe-inline'; ${PICTURE_IMG_SRC}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "no-referrer"
 });

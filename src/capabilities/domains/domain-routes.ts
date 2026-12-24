@@ -321,7 +321,7 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
  *  whole setup: connect, steps, Connect with Cloudflare, preview address,
  *  share, remove). The caller (worker.ts) has checked the session and that
  *  the company is this founder's. Unknown app: back to the dashboard. */
-export async function domainPage(env: Env, url: URL, user: { id: string; email?: string | null; name?: string | null }, company: Company): Promise<Response> {
+export async function domainPage(env: Env, url: URL, user: { id: string; email?: string | null; name?: string | null; image?: string | null }, company: Company): Promise<Response> {
   const app = cleanAppName(url.searchParams.get("app"));
   const dashboard = Response.redirect(`${url.origin}/dashboard/${encodeURIComponent(company.id)}`, 302);
   if (!app) return dashboard;
@@ -395,6 +395,7 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
     brand: brandOfHost(url.hostname),
     email: user.email || "",
     name: user.name ?? null,
+    image: user.image ?? null,
     approvals: await pendingCount(env.DB, user.id),
   });
   return new Response(html, {
