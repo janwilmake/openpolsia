@@ -104,7 +104,7 @@ const FILES = {
   "launch/payments.md": [
     [" as Stripe's docs (https://docs.stripe.com/api), mode", " as Stripe's own API, mode"],
     // (useApp: /mcp/latest only, unreleased.ts)
-    [/- Another company's app with "open": `useApp`.*\n/, ""]
+    [/- `useApp` with another company's open app's address.*\n/, ""]
   ],
   "launch/legal.md": [
     [/- A live privacy page that names "W, Groningen" as the host:.*\n/, ""],

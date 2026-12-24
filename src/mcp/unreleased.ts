@@ -105,7 +105,7 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
   ],
   "grow/pipeline-api.md": [["// JSON routes (useApp):", "// JSON routes (useAppAsFounder):"]],
   "compliance-pack/SKILL.md": [["`useApp`", "`useAppAsFounder`"]],
-  "launch/payments.md": [["- Another company's app with \"open\": `useApp` with its address calls it as this company, never as a person (owner or admin): its free calls, then this company's credit there. The answer has `freeLeft` or `balance`; at a 402 the price and a `buy` link for the founder.\n", ""]],
+  "launch/payments.md": [["- `useApp` with another company's open app's address: as this company (owner or admin); a 402 has a `buy` link for the founder.\n", ""]],
   // socialMedia engagement (#869)
   "grow/social.md": [["- `socialMedia engagement` (a link to one of the company's own X posts): who liked and reposted it, up to 100 each with followers and bio (outside text), to pick who to follow up with on X itself (a reply the founder approves); never look them up elsewhere. Once per post: each read is charged to the wallet from the first one (X's price + 10%: $0.0011 a person, so up to about $0.23 a call).\n", ""]]
 };
