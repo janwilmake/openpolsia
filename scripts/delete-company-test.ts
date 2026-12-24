@@ -1911,8 +1911,12 @@ await test("its slug is held for it a year (security review T1): nobody else get
   assert.equal(w.there(), false);
   assert.deepEqual(holds().map((r) => [r.slug, r.company_id]), [["acme", "c1"]]);
   // Deleted at once (an account's delete takes its companies along)
+  // (with the older weekly review's and old forms' rows, ended 24 Dec)
+  w.run(`INSERT INTO weekly_review (company_id, updates) VALUES ('c3', 1)`);
+  w.run(`INSERT INTO old_form_company (company_id, told_at) VALUES ('c3', '2026-12-18T12:00:00Z')`);
   await deleteCompanyEverything(w.env, () => {}, { id: "c3" }, "u1");
   assert.deepEqual(holds().map((r) => [r.slug, r.company_id, r.reason]), [["acme", "c1", "deleted"], ["gamma", "c3", "deleted"]]);
+  assert.deepEqual([w.q(`SELECT 1 FROM weekly_review WHERE company_id = 'c3'`).length, w.q(`SELECT 1 FROM old_form_company WHERE company_id = 'c3'`).length], [0, 0]);
 }));
 
 await test("a deleted company's slug to another company of its owner's (everything moved into a new one, updateCompany): never another user's or into another user's company, never while it is back; the owner stamped at the delete, also after the wipe; a restore then gets a new slug and names the company that has it", using(undefined, async (w) => {

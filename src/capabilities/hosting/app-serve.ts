@@ -937,6 +937,8 @@ export async function recordStamp(content: unknown): Promise<string> {
  *  24 December 2026 OpenPolsia saves no sign-up for such a site
  *  (static-signups.ts); a form is the app's own code. */
 export const FORM_NOT_SAVED = { title: "This form can't be sent", text: "This website doesn't take forms here, so nothing was saved. Please contact the business another way." } as const;
+/** The same for the website while its app is paused (no card): forms come back with it */
+export const FORM_PAUSED = { title: "This form can't be sent right now", text: "Nothing was saved. Please try again later, or contact the business another way." } as const;
 
 /** A worker version whose code doesn't answer this request: it may not run
  *  (loaderId null: turned off, or it uses what needs a saved card and the
@@ -1324,8 +1326,8 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
       // (with an assets folder, that folder's files: serveFiles)
       return { response: await serveFiles(v, request, deps, { main: true, filesOnly: true }), kind: "static", ...(why ? { error: `${why}: served as static files.` } : {}), lines };
     }
-    // ... and its sign-up form saves nothing (FORM_NOT_SAVED)
-    if (rec.main && hasWebsite(v) && request.method === "POST" && /^\/signup\/?$/.test(pathname)) return { response: page(405, FORM_NOT_SAVED.title, FORM_NOT_SAVED.text), kind: "static", lines };
+    // ... and its sign-up form saves nothing while it is paused (FORM_PAUSED)
+    if (rec.main && hasWebsite(v) && request.method === "POST" && /^\/signup\/?$/.test(pathname)) return { response: page(405, FORM_PAUSED.title, FORM_PAUSED.text), kind: "static", lines };
     return { response: page(503, "App paused", "This app is paused. Please come back later."), ...(why ? { error: `${why}.` } : {}), kind: "worker", lines };
   }
   // Without a saved card: no WebSockets (they keep the app running between requests)

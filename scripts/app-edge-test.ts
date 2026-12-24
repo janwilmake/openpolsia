@@ -354,7 +354,7 @@ await test("a form on a site served from files saves nothing (24 Dec): POST /sig
     (t.c.apps as any).paidCache = { value: false, at: Date.now() };
     const res = await t.afterChange(MAIN_APP, "/signup", { init: { method: "POST", body: "email=w%40example.com", headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": "198.51.100.10" } } });
     assert.equal(res.status, 405);
-    assert.match(await res.text(), /nothing was saved/);
+    assert.match(await res.text(), /This form can(&#39;|')t be sent right now[\s\S]*Nothing was saved\. Please try again later/, "paused: it comes back with the card");
     assert.equal(t.forwarded.length, 0, "nothing went through the company DO's fetch");
     await t.settle();
   } finally {

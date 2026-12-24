@@ -235,6 +235,8 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   await retireDpa(env.DB, companyId).catch((e) => console.log("dpa retire on company delete failed", String(e).slice(0, 120)));
   // (who was told about its old sign-up forms, 18 Dec: old_form_company, unused since 24 Dec until it is dropped)
   await env.DB.prepare(`DELETE FROM old_form_company WHERE company_id = ?`).bind(companyId).run().catch((e) => console.log("old forms forget on company delete failed", String(e).slice(0, 120)));
+  // (the older weekly review's state, ended 24 Dec: weekly_review, until it is dropped)
+  await env.DB.prepare(`DELETE FROM weekly_review WHERE company_id = ?`).bind(companyId).run().catch((e) => console.log("weekly review forget on company delete failed", String(e).slice(0, 120)));
   // ... its apps' Open Access objects, and its agents' top-up switch (app-open-pages.ts)
   // (credit that came after the delete's check: kept, so its refunds still reach it)
   await (await late())
