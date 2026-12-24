@@ -1373,7 +1373,7 @@ async function stageOf(companyId: string, stub: McpStub, caller: McpCaller, wait
 
 /** One tools/call in mcp_call; a failed one with its error text (the
  *  column of migration 0091), and the name the AI sent when it isn't the
- *  tool logged (migration 0201). A column not there yet: the row without
+ *  tool logged (migration 0202). A column not there yet: the row without
  *  it (asked first, then the error). */
 export async function logMcpCall(
   db: D1Database,

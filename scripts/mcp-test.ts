@@ -310,7 +310,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0013_daily_caps.sql"), "utf8"));
 for (const st of readFileSync(join(ROOT, "migrations/0063_trial_funnel.sql"), "utf8").split(";")) if (/\b(ALTER|CREATE)\b/.test(st) && !/\bINSERT\b/.test(st)) main.exec(st);
 main.exec(readFileSync(join(ROOT, "migrations/0038_mcp.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0091_mcp_call_error.sql"), "utf8"));
-main.exec(readFileSync(join(ROOT, "migrations/0201_mcp_call_asked.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0202_mcp_call_asked.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0075_mcp_refresh_grace.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0039_mcp_upload.sql"), "utf8"));
 // The same public client registered again (mcp-oauth.ts sameClient), and
@@ -1094,7 +1094,7 @@ await test("limits: 60 calls a minute (Cloudflare's rate limiting binding, open 
   main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_%'`).run();
 });
 
-await test("the log: the tool that did the work, and the name the AI sent only when it was another (migration 0201)", async () => {
+await test("the log: the tool that did the work, and the name the AI sent only when it was another (migration 0202)", async () => {
   const token = sdk!.provider.saved.access_token;
   const seen = q(`SELECT MAX(id) AS n FROM mcp_call`)[0].n ?? 0;
   for (const [id, args] of [[1, {}], [2, { founder: true }]] as const) await rpc(token, { jsonrpc: "2.0", id, method: "tools/call", params: { name: "whoami", arguments: args } });
