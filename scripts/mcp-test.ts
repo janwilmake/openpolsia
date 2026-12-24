@@ -9642,7 +9642,10 @@ await test("/mcp/latest: /mcp's tools, createCompany's region, moveToCompany's k
   assert.deepEqual(kinds(d), kinds(m));
   const moveOf = (ts: typeof l) => JSON.stringify(ts.find((t) => t.name === "moveToCompany")).replace(',"company"]', "]");
   assert.equal(moveOf(l), moveOf(m), "moveToCompany: only the value differs");
-  const others = (ts: typeof l) => JSON.stringify(ts.filter((t) => t.name !== "createCompany" && t.name !== "moveToCompany"));
+  // socialMedia's action "engagement" (an unreleased action: its line too): only there
+  const social = (ts: typeof l) => JSON.stringify(ts.find((t) => t.name === "socialMedia"));
+  assert.ok(social(l).includes('"engagement"') && !social(m).includes("engagement"), "socialMedia engagement");
+  const others = (ts: typeof l) => JSON.stringify(ts.filter((t) => t.name !== "createCompany" && t.name !== "moveToCompany" && t.name !== "socialMedia"));
   assert.equal(others(l.map(forStable)), others(m), "nothing else differs, but the texts and views unreleased.ts puts back");
   // Those: the code's at /mcp/latest, the old ones at /mcp
   for (const [name, edits] of Object.entries(UNRELEASED_TEXTS)) {
@@ -9675,6 +9678,14 @@ await test("/mcp/latest: /mcp's tools, createCompany's region, moveToCompany's k
     assert.equal(r.isError, true);
     assert.equal(r.content[0].text, `Invalid arguments for moveToCompany: kind "company" is not one of its values. Call moveToCompany again with one tools/list gives.`);
   }
+  // socialMedia engagement at /mcp, as called and by its working tool's own name: as if it weren't there
+  for (const [called, args] of [["socialMedia", { action: "engagement", post: "123" }], ["postEngagement", { post: "123" }]] as const) {
+    const r = await toolAt(FK_MCP, full, called, args);
+    assert.equal(r.isError, true, called);
+    assert.equal(r.content[0].text, `Invalid arguments for socialMedia: action "engagement" is not one of its values. Call socialMedia again with one tools/list gives.`, called);
+  }
+  // At /mcp/latest it reaches the tool (here: no company, so the company's answer)
+  assert.doesNotMatch((await toolAt(FK_LATEST, latest, "socialMedia", { action: "engagement", post: "123" })).content[0].text, /is not one of its values/);
   // At /mcp/latest it is taken (here: no such companies)
   const mv = await toolAt(FK_LATEST, latest, "moveToCompany", { kind: "company", name: "x", from: "x", to: "y", dryRun: true });
   assert.match(mv.content[0].text, /No company of the founder's is/);

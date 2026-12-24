@@ -50,10 +50,10 @@ type Client = keyof typeof CLIENTS;
 
 const company = [...appTools(), ...(await mcpToolListWithoutCompany())].map(withCompanyArg);
 /** tools/list at an address, for a client */
-function listAt(path: McpPath, client: Client): EditionTool[] {
+function listAt(path: McpPath, client: Client, without: readonly string[] = []): EditionTool[] {
   const e = editionsOf(editionIds(path, CLIENTS[client]));
   const chatgpt = e.ids.includes("chatgpt");
-  const working = [...accountTools(chatgpt, true, false), ...company].filter((t) => e.hasTool(t.name) && t.name !== "connectUnipile");
+  const working = [...accountTools(chatgpt, true, false), ...company].filter((t) => e.hasTool(t.name) && t.name !== "connectUnipile" && !without.includes(t.name));
   return listedTools(working, (tool, args, listed) => !e.hides(tool, args) && !e.hidesListed(listed.name, listed.args)).map(withToolMeta).map((t) => e.forTool(t)) as EditionTool[];
 }
 /** The instructions at an address, for a client, per founder state */
@@ -123,12 +123,14 @@ await test("/mcp and /claude/mcp: tools/list and the instructions as frozen, per
 
 await test("/mcp/latest: /mcp and exactly what unreleased.ts lists; the instructions /mcp's but for its texts", () => {
   assert.ok(MCP_PATHS.includes(MCP_LATEST_PATH));
+  // An unreleased action's working tool: without it, its listed tool has neither the action nor its line
+  const actions = Object.values(UNRELEASED).flatMap((u) => Object.keys(u.tools ?? {}));
   for (const c of Object.keys(CLIENTS) as Client[]) {
     const latest = listAt(MCP_LATEST_PATH, c);
     const stable = served[MCP_PATH][c].tools;
     const whole = Object.entries(UNRELEASED).filter(([, u]) => u.whole).map(([n]) => n);
     // Without the unreleased parts, /mcp/latest is /mcp
-    assert.deepEqual(JSON.parse(JSON.stringify(latest.filter((t) => !whole.includes(t.name)).map(forStable))), stable, c);
+    assert.deepEqual(JSON.parse(JSON.stringify(listAt(MCP_LATEST_PATH, c, actions).filter((t) => !whole.includes(t.name)).map(forStable))), stable, c);
     for (const n of whole) assert.ok(latest.some((t) => t.name === n), `${c}: ${n} on /mcp/latest`);
     const back = (t: Record<string, string>) => Object.fromEntries(Object.entries(t).map(([k, v]) => [k, STABLE_EDITION.instructions?.(v) ?? v]));
     assert.deepEqual(back(instructionsAt(MCP_LATEST_PATH, c)), served[MCP_PATH][c].instructions, `${c}: the instructions`);
@@ -155,6 +157,15 @@ await test("unreleased.ts: each entry names a tool, property and value the code 
       assert.ok(!(mine!.inputSchema.required ?? []).includes(k));
       assert.ok(stableHides(u.tool ?? name, { [k]: "x" }));
       assert.equal(stableRefusal(ORIGIN, u.tool ?? name, { [k]: "x" }), `Invalid arguments for ${name}: "${k}" is not one of its arguments. Call ${name} again without it.`);
+    }
+    for (const [working, value] of Object.entries(u.tools ?? {})) {
+      const k = Object.entries(u.values ?? {}).find(([, vs]) => vs.includes(value))?.[0];
+      assert.ok(k, `${name}: ${working} is behind ${value}, which isn't in its values`);
+      assert.ok(company.some((t) => t.name === working) || accountTools(false, true, false).some((t) => t.name === working), `${name}: no working tool ${working}`);
+      assert.equal(resolveCall(name, { [k!]: value }, [...accountTools(false, true, false), ...company]).name, working, `${name} ${k} ${value} is ${working} (tool-surface.ts)`);
+      assert.ok(STABLE_HIDDEN_TOOLS.includes(working), `${working}: hidden at /mcp by its own name too`);
+      assert.equal(stableRefusal(ORIGIN, working, {}), `Invalid arguments for ${name}: ${k} ${JSON.stringify(value)} is not one of its values. Call ${name} again with one tools/list gives.`);
+      assert.ok(!JSON.stringify(mine).includes(JSON.stringify(value)), `${name} ${value} on /mcp`);
     }
     for (const [k, values] of Object.entries(u.values ?? {})) {
       const of = (s: any) => s?.enum ?? s?.items?.enum ?? [];

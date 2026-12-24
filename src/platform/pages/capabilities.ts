@@ -38,7 +38,7 @@ export interface Capability {
  *  isn't done. Reddit is built but not offered for now. */
 export const NETWORK_STATUS: { id: string; status: "live" | "review"; note: string }[] = [
   { id: "linkedin", status: "live", note: "Your profile. A company page waits for LinkedIn's approval" },
-  { id: "x", status: "live", note: "Posts, threads and images; who liked and reposted your posts" },
+  { id: "x", status: "live", note: "Posts, threads and images" },
   { id: "bluesky", status: "live", note: "With an app password, never your own; for now not from Claude or ChatGPT" },
   { id: "mastodon", status: "live", note: "Any server: you type yours" },
   { id: "telegram", status: "live", note: "A channel, through your own bot" },
@@ -302,7 +302,7 @@ export const CAPABILITIES: Capability[] = [
       ["Your team's accounts", "Several accounts per network. A colleague who isn't in the company connects theirs by an invite link and approves posts for it by email, or you do.", ["connectSocial", "socialMedia"]],
       ["Draft, you approve", "A post is a card with the text and media. It's posted when you approve it (or by your AI, on the networks you let it), and the post's link is kept.", ["requestApproval", "listApprovals", "decideApproval"]],
       ["Schedule and threads", "A post can wait for a time you pick, or go out as a thread with a first comment. Move or delete it later.", ["changePost"]],
-      ["Numbers per post", "Views, clicks and sign-ups per post, and on X who liked and reposted it; links carry ?ref=<network>, so visits show per network.", ["socialMedia", "getAnalytics"]]
+      ["Numbers per post", "Views, clicks and sign-ups per post; links carry ?ref=<network>, so visits show per network.", ["socialMedia", "getAnalytics"]]
     ],
     asks: [
       { id: "social", prompt: "Write a launch post for LinkedIn and X." },

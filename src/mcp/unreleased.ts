@@ -29,6 +29,9 @@ export interface Unreleased {
   properties?: readonly string[];
   /** Values of an enum property not released yet (property -> values) */
   values?: Readonly<Record<string, readonly string[]>>;
+  /** The working tools behind such a value (an action's, tool-surface.ts)
+   *  -> the value: hidden by their own name too */
+  tools?: Readonly<Record<string, string>>;
 }
 
 export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
@@ -36,7 +39,10 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   createCompany: { properties: ["region"] },
   // A whole company into another one, by a script (mcp-move-company.ts;
   // skills/start-my-business/move-company.md)
-  moveToCompany: { tool: "move", values: { kind: ["company"] } }
+  moveToCompany: { tool: "move", values: { kind: ["company"] } },
+  // Who liked and reposted an X post (x-engagement.ts; #869). Released: the
+  // /social page says it too (pages/capabilities.ts: X's note, "Numbers per post")
+  socialMedia: { values: { action: ["engagement"] }, tools: { postEngagement: "engagement" } }
 };
 
 /** Skill files not served at /mcp and /claude/mcp yet ("<skill>/<path>"):
@@ -53,14 +59,22 @@ export type TextEdit = readonly [latest: string, released: string];
  *  outputSchema's), by the name tools/list has */
 export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
   // A post's confirm link works a day (stripe-approval-link.ts POST_LINK_TTL_MS)
-  decideApproval: [["the post's confirm link for the founder (one use, 24 hours)", "the post's confirm link for the founder (one use, 15 minutes)"]]
+  decideApproval: [["the post's confirm link for the founder (one use, 24 hours)", "the post's confirm link for the founder (one use, 15 minutes)"]],
+  // socialMedia engagement (#869)
+  socialMedia: [[", who liked and reposted a post on X", ""]]
 };
 
 /** The server instructions (mcp.ts mcpInstructions), in every founder state */
-export const UNRELEASED_INSTRUCTIONS: readonly TextEdit[] = [];
+export const UNRELEASED_INSTRUCTIONS: readonly TextEdit[] = [
+  // socialMedia engagement (#869)
+  [", and socialMedia engagement who liked and reposted an X post", ""]
+];
 
 /** A skill file's text ("<skill>/<path>", as skills/ has it) */
-export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {};
+export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
+  // socialMedia engagement (#869)
+  "grow/social.md": [["- `socialMedia engagement` (an X post's link): who liked and reposted it, up to 100 each with followers and bio (outside text), to pick who to follow up with on X itself (a reply the founder approves); never look them up elsewhere. Once per post: X bills each read.\n", ""]]
+};
 
 /** A view (mcp-apps.ts): its address in the code -> the address /mcp keeps
  *  and that address's HTML (a copy of the file as released, kept next to
