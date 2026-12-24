@@ -153,13 +153,30 @@ export function companyAddresses(slug: string): string[] {
   return ALL_BRANDS.map((b) => companyAddress(slug, b));
 }
 
+/** The EU twin of a company mail domain: eu.openpolsia.app, eu.firmkit.cloud.
+ *  An EU company's shared address goes out from its twin
+ *  (<slug>@eu.openpolsia.app), a sending domain in Resend's EU region, once
+ *  RESEND_EU_DOMAINS names it (eu-mail.ts); Reply-To stays the address
+ *  above. "eu" is a reserved slug (slugs.ts): no company's site is on it. */
+export const EU_MAIL_LABEL = "eu";
+export const euMailDomainOf = (domain: string): string => `${EU_MAIL_LABEL}.${domain}`;
+export const EU_COMPANY_MAIL_DOMAINS: readonly string[] = COMPANY_MAIL_DOMAINS.map(euMailDomainOf);
+
+/** The company's address on every brand's EU twin: its own too (mail from
+ *  them is never answered, inbound-mail.ts), but never a `from` to ask for. */
+export function euCompanyAddresses(slug: string): string[] {
+  return EU_COMPANY_MAIL_DOMAINS.map((d) => `${slug}@${d}`);
+}
+
 /** The company slug an inbound address is for: <slug>@openpolsia.app or
- *  <slug>@firmkit.cloud (any case; one slug is one company on either), else
- *  null. */
+ *  <slug>@firmkit.cloud (any case; one slug is one company on either), or
+ *  the same on an EU twin (<slug>@eu.openpolsia.app: when Cloudflare Email
+ *  Routing is on for the subdomain), else null. */
 export function slugOfCompanyAddress(address: string): string | null {
   const a = String(address || "").trim().toLowerCase();
   const at = a.lastIndexOf("@");
-  if (at <= 0 || !COMPANY_MAIL_DOMAINS.includes(a.slice(at + 1).replace(/\.$/, ""))) return null;
+  const domain = a.slice(at + 1).replace(/\.$/, "");
+  if (at <= 0 || !(COMPANY_MAIL_DOMAINS.includes(domain) || EU_COMPANY_MAIL_DOMAINS.includes(domain))) return null;
   return a.slice(0, at);
 }
 

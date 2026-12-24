@@ -67,7 +67,7 @@ import { newCompanyObject } from "./company-place";
 import { removeCompanyDomains } from "../capabilities/domains/domains";
 import { platformAppUrl } from "../capabilities/hosting/app-address";
 import { RUNTIMES, runtimeOrder } from "../capabilities/hosting/runtimes/index";
-import { removeMailDomain } from "../capabilities/email/mail-domain";
+import { euMailDomains, moveMailDomainToEu, removeMailDomain } from "../capabilities/email/mail-domain";
 import { buildPreview, builderScript, markReady, putLive, startBuilds } from "./start-build";
 import { forgetMcpCompany, issueEvalToken, issuerOf, resourceOf, revokeEvalGrants, EVAL_TOKEN_TTL_MS } from "../mcp/mcp-oauth";
 import { forgetRoutineTriggers } from "../mcp/routine-triggers";
@@ -984,6 +984,26 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     if (body.on) await tripBreaker(env.DB, `stopped by the owner${typeof body.reason === "string" && body.reason.trim() ? `: ${body.reason.trim().slice(0, 300)}` : ""}`);
     else await resetBreaker(env.DB);
     return json(await appMailOverview(env));
+  }
+  // EU companies' email domains (eu-mail.ts, research/eu-region.md "Mail").
+  // GET /admin/api/eu-mail-domains: each one at Resend, with Resend's region
+  // (move: not in eu-west-1). POST {domain, apply?}: one made again in
+  // eu-west-1 (new DNS records for the founder); without apply: true, a dry run
+  if (path === "/admin/api/eu-mail-domains" && method === "GET") {
+    await audit(env, actor, request);
+    if (!env.RESEND_API_KEY) return json({ error: "RESEND_API_KEY isn't set" }, 503);
+    const domains = await euMailDomains(env);
+    return json({ domains, move: domains.filter((d) => d.move).map((d) => d.domain) });
+  }
+  if (path === "/admin/api/eu-mail-domains" && method === "POST") {
+    const body = jsonObject(await request.text());
+    const apply = body?.apply === true;
+    const companyOf = typeof body?.domain === "string" ? await env.DB.prepare(`SELECT c.id, c.brand FROM mail_domain m JOIN "company" c ON c.id = m.company_id WHERE m.domain = ?`).bind(body.domain.trim().toLowerCase()).first<{ id: string; brand: string | null }>().catch(() => null) : null;
+    await audit(env, actor, request, companyOf?.id ?? null, { domain: body?.domain ?? null, apply });
+    if (!env.RESEND_API_KEY) return json({ error: "RESEND_API_KEY isn't set" }, 503);
+    const out = await moveMailDomainToEu(env, body?.domain, apply);
+    if (companyOf && out.ok && !("already" in out)) await companyAdminAudit(env, actor, companyOf, request, `email domain ${String(body?.domain).slice(0, 100)} to Resend's EU region`, !apply);
+    return out.ok ? json(out) : json({ error: out.error }, out.status);
   }
   // POST /admin/api/mail-suppression {address, remove?}: whether an address
   // is on the platform's suppression list (outreach.ts; stored hashed), and

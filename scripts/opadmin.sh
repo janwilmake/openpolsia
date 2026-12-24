@@ -18,6 +18,11 @@
 #       data read from social networks that no connected account owns, or 29
 #       days old (social-retention.ts): a dry run with the counts per
 #       company; add "apply":true to delete it. Run until next is null
+#   scripts/opadmin.sh get /admin/api/eu-mail-domains
+#   scripts/opadmin.sh post /admin/api/eu-mail-domains '{"domain":"example.com"}'
+#       EU companies' email domains and Resend's region for each (eu-mail.ts);
+#       the post is a dry run; add "apply":true to make one again in eu-west-1
+#       (new DNS records: tell the founder first)
 #   scripts/opadmin.sh post /admin/api/company/<id>/stripe/fee-returns '{"mode":"live"}'
 #       OpenPolsia's fee on past refunds, 100 charges a call: a dry run that
 #       lists what would go back; add "apply":true to return it, and

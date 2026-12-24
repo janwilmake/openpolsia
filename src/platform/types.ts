@@ -86,6 +86,11 @@ export interface Env {
   /** "1" or "true": all email from apps is off (app-mail.ts); platform and
    *  the AI's mail keep going */
   APP_MAIL_OFF?: string;
+  /** The EU twins of the company mail domains verified at Resend in its EU
+   *  region, comma-separated: eu.openpolsia.app,eu.firmkit.cloud. An EU
+   *  company's shared address goes out from its twin (eu-mail.ts). Empty
+   *  or unset: off, every company's from the US-region domains */
+  RESEND_EU_DOMAINS?: string;
   /** Domains the Resend plan allows in all (mail-domain.ts; unset: 10, the
    *  Pro plan's; Scale: 1000; the domains add-on: +100 each) */
   RESEND_DOMAIN_LIMIT?: string;

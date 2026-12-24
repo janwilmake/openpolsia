@@ -112,6 +112,8 @@ export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   "accounts",
   "mailer-daemon",
   "dmarc",
+  // eu.openpolsia.app and eu.firmkit.cloud: EU companies' sending domains (hosts.ts EU_MAIL_LABEL)
+  "eu",
 ]);
 
 export function isReservedSlug(slug: string): boolean {

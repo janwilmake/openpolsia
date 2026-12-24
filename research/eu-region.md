@@ -13,6 +13,16 @@
 
 Not in the EU: the platform's D1 (Western Europe), `APP_COPIES` (KV) and `APP_REGION` copies near visitors (worldwide, as for every company), Git repos (Artifacts), account exports (`account-exports/`, default bucket: account-level like D1), providers outside the EU. Requests are processed wherever Cloudflare receives them.
 
+## Mail
+
+Resend sends a domain's mail from the region the domain was made in (`region` on POST /domains: `us-east-1` by default, `eu-west-1` is Ireland). One domain has one region; to change it, delete it and add it again, with new DNS records ([Resend: regions](https://resend.com/docs/dashboard/domains/regions)).
+
+- **Own domains** of an EU company are made in `eu-west-1` (mail-domain.ts `createMailDomain`; a region that can't be known is a "try again", never the US by guess). Others: Resend's default, as before.
+- **Shared addresses**: `<slug>@openpolsia.app` and `<slug>@firmkit.cloud` are on US-region domains. Their EU twins, `eu.openpolsia.app` and `eu.firmkit.cloud` (hosts.ts `EU_COMPANY_MAIL_DOMAINS`; `eu` is a reserved slug, so no company's site is on it), are sending domains in `eu-west-1`. An EU company's mail from its shared address goes out from `<slug>@eu.openpolsia.app`, Reply-To `<slug>@openpolsia.app` (eu-mail.ts `euSender`: sendMail and reply cards, app email, newsletters, forwards and copies to the owner). Only the twins `RESEND_EU_DOMAINS` names (wrangler.json prod vars; empty: off, the region isn't even read). A twin Resend refuses as not verified: sendMail and reply cards go out once more from `<slug>@openpolsia.app` (as for a brand domain); the others fail, so set the var only once a twin is verified.
+- **Inbound**: the shared addresses through Cloudflare Email Routing (worker.ts `email()`), stored in the company's object, so in the EU for an EU company. Mail to a twin address reaches the company too when Email Routing is turned on for the subdomain (`slugOfCompanyAddress` takes it). Own domains receive through Resend (its webhook, then the company's object).
+- **Existing EU companies' own domains** made in the US before this: `GET /admin/api/eu-mail-domains` lists every EU company's domain with Resend's region; `POST {domain, apply: true}` makes one again in `eu-west-1` (dry run without `apply`). New DKIM keys (and a new MX when it receives): pending until the founder's DNS has the new records, the company sends from its shared address meanwhile, and mail to the domain isn't delivered. Tell the founder first.
+- **What it doesn't change**: Resend stores message content, delivery logs, webhook payloads and received email in the US whatever the sending region, 30 days on our plan ([Resend: GDPR](https://resend.com/security/gdpr); its sub-processors are all US: [list](https://resend.com/legal/subprocessors)). So Resend stays a US provider for EU companies: /security says "sent from Ireland, stored in the US". Platform mail (noreply@ to founders) stays on the platform's US-region domains.
+
 ## Routing
 
 - **D1** `company.region` (NULL default, `'eu'`) and `company.region_moving_at` (migration 0188). Kept through the trash (the row's JSON) and restore.

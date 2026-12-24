@@ -11,7 +11,9 @@
 // inbound catch-all, routing rules (drop, forward after confirmation, the
 // catch-all) and their caps (mail-routes.ts). Mail per brand: a Firmkit
 // company's From on firmkit.cloud, a Firmkit founder's on firmkit.ai, the
-// OpenPolsia fallback, inbound on both domains. Resend,
+// OpenPolsia fallback, inbound on both domains. EU companies: own domains
+// made in Resend's EU region, the shared address from its EU twin, the
+// admin's move of a US-region domain (eu-mail.ts). Resend,
 // Cloudflare and DNS-over-HTTPS are stubbed (no network), Node's SQLite
 // stands in for D1 and for the company's SQLite, and a fake Durable Object
 // namespace records what the company receives.
@@ -49,7 +51,7 @@ import { BRANDS, brandMail } from "../src/platform/brand";
 import { companyAddress } from "../src/platform/hosts";
 import worker from "../src/worker";
 import { recordContact } from "../src/capabilities/email/outreach";
-import { handleInboundMail, handleResendInbound, isFromOwner, verifyWebhookSignature, fromResend, fromCloudflare, afterBlankLine, strictFromAddress, parseAuthResults, forwardInbound, ownAddresses } from "../src/capabilities/email/inbound-mail";
+import { handleInboundMail, handleResendInbound, isFromOwner, verifyWebhookSignature, fromResend, fromCloudflare, afterBlankLine, strictFromAddress, parseAuthResults, forwardInbound, forwardFrom, ownAddresses } from "../src/capabilities/email/inbound-mail";
 import {
   cleanLocalPart,
   listMailDomains,
@@ -69,6 +71,12 @@ import { mailPanelHTML, MAIL_PANEL_CSS } from "../src/capabilities/email/pages/m
 import { mailDomainView } from "../src/capabilities/email/mail-domain";
 import { seal } from "../src/platform/secrets";
 import { setPaid } from "./paid-fixture";
+import { euTwinsOn, resendRegionFor } from "../src/capabilities/email/eu-mail";
+import { euMailDomains, moveMailDomainToEu } from "../src/capabilities/email/mail-domain";
+import { resetCompanyRegions } from "../src/platform/company-region";
+import { euCompanyAddresses, slugOfCompanyAddress } from "../src/platform/hosts";
+import { isReservedSlug } from "../src/platform/slugs";
+import { recordDomain } from "../src/capabilities/email/mail-record";
 
 let passed = 0;
 let failed = 0;
@@ -2690,6 +2698,194 @@ await test("copies: draftReply, reply cards and sendMail never answer a copy fro
   assert.equal(emailForAI(row("out1")).copy_of, "you@theirco.com");
   assert.equal("copy" in emailMeta(row("plain")), false);
 });
+
+// --- EU companies: Resend's EU region (eu-mail.ts, research/eu-region.md "Mail") ---
+
+/** setupDb with company.region (migration 0188's columns): `eu` are EU companies. */
+function euDb(eu: string[] = ["c1"]) {
+  resetCompanyRegions();
+  const db = setupDb();
+  db.exec(`ALTER TABLE company ADD COLUMN region TEXT; ALTER TABLE company ADD COLUMN region_moving_at TEXT; CREATE TABLE company_trash (company_id TEXT PRIMARY KEY, company TEXT)`);
+  for (const id of eu) db.prepare(`UPDATE company SET region = 'eu' WHERE id = ?`).run(id);
+  return db;
+}
+const TWINS = "eu.openpolsia.app, eu.firmkit.cloud";
+
+await test("EU: the twins, the region asked for, the reserved slug, the twin addresses are the company's", () => {
+  assert.deepEqual([...euTwinsOn({ RESEND_EU_DOMAINS: " EU.openpolsia.app,eu.firmkit.cloud  eu.example.com" })], ["eu.openpolsia.app", "eu.firmkit.cloud"], "only the brands' twins");
+  assert.equal(euTwinsOn({ RESEND_EU_DOMAINS: "" }).size, 0);
+  assert.equal(euTwinsOn(undefined).size, 0);
+  assert.equal(resendRegionFor("eu"), "eu-west-1");
+  assert.equal(resendRegionFor(null), undefined);
+  assert.ok(isReservedSlug("eu"), "no company's site on eu.openpolsia.app");
+  assert.equal(slugOfCompanyAddress("Acme@EU.openpolsia.app"), "acme");
+  assert.equal(slugOfCompanyAddress("acme@eu.firmkit.cloud"), "acme");
+  assert.equal(slugOfCompanyAddress("acme@us.openpolsia.app"), null);
+  assert.deepEqual(euCompanyAddresses("acme"), ["acme@eu.openpolsia.app", "acme@eu.firmkit.cloud"]);
+  assert.equal(recordDomain("acme", "acme@eu.openpolsia.app"), "", "a shared address in the mail record");
+  // Never asked for as `from`: the twin is chosen by the region, not by the AI
+  const r = resolveFrom("acme", [], "acme@eu.openpolsia.app");
+  assert.ok("error" in r);
+});
+
+await test("EU: an EU company's new email domain is made in eu-west-1; another company's as before (no region)", async () => {
+  reset();
+  const db = euDb(["c1"]);
+  const { env } = envFor(db);
+  const r = await createMailDomain(env, "c1", { domain: "acme.com" });
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.deepEqual(sent("/domains").find((c) => c.method === "POST")!.body, { name: "acme.com", region: "eu-west-1", capabilities: { sending: "enabled", receiving: "enabled" } });
+  reset();
+  record("beta.io", 2, "ns1.example-dns.net.");
+  const b = await createMailDomain(env, "c2", { domain: "beta.io" });
+  assert.ok(b.ok, JSON.stringify(b));
+  assert.equal("region" in sent("/domains").find((c) => c.method === "POST")!.body, false);
+});
+
+await test("EU: a region that can't be known is a try-again, nothing made at Resend", async () => {
+  reset();
+  const db = euDb(["c1"]);
+  db.prepare(`UPDATE company SET region_moving_at = '2026-12-24T00:00:00Z' WHERE id = 'c1'`).run();
+  const { env } = envFor(db);
+  const r = await createMailDomain(env, "c1", { domain: "acme.com" });
+  assert.ok(!r.ok && r.status === 503, JSON.stringify(r));
+  assert.equal(sent("/domains").filter((c) => c.method === "POST").length, 0);
+  assert.equal(await getMailDomain(env.DB, "c1", "acme.com"), null, "no claim left");
+});
+
+await test("EU: the shared address goes out from the EU twin, Reply-To the shared one; env unset, a company outside the EU and an own domain as before", async () => {
+  const send = async (envExtra: Record<string, unknown>, companyId = "c1", slug = "acme", to = "a@customer.example") => {
+    calls = [];
+    const c = companySql();
+    const out = await sendCompanyEmail({ sql: c.sql, resendApiKey: "re_test", companySlug: slug, companyName: "Acme", db: envExtra.DB as D1Database, companyId, env: envExtra }, { to, subject: "Hi", body: "Hello" });
+    assert.ok("sent" in out, JSON.stringify(out));
+    return { mail: sent("/emails")[0].body, stored: (c.db.prepare(`SELECT from_addr FROM email WHERE origin = 'sent'`).get() as any).from_addr };
+  };
+  reset();
+  const db = euDb(["c1"]);
+  const DB = fakeD1(db);
+  let got = await send({ DB, RESEND_EU_DOMAINS: TWINS });
+  assert.equal(got.mail.from, "Acme <acme@eu.openpolsia.app>");
+  assert.equal(got.mail.reply_to, "acme@openpolsia.app", "replies reach the inbox (Cloudflare Email Routing)");
+  assert.equal(got.stored, "acme@eu.openpolsia.app", "the address it really went out from");
+  // Off: as before, and no region read
+  let regionReads = 0;
+  const counting = { ...DB, prepare: (q: string) => ((regionReads += /region/.test(q) ? 1 : 0), DB.prepare(q)) } as D1Database;
+  resetCompanyRegions();
+  got = await send({ DB: counting, RESEND_EU_DOMAINS: "" });
+  assert.equal(got.mail.from, "Acme <acme@openpolsia.app>");
+  assert.equal(got.mail.reply_to, undefined);
+  got = await send({ DB: counting });
+  assert.equal(got.mail.from, "Acme <acme@openpolsia.app>");
+  assert.equal(regionReads, 0, "env unset: the region isn't looked up");
+  // Outside the EU: as before
+  got = await send({ DB, RESEND_EU_DOMAINS: TWINS }, "c2", "beta");
+  assert.equal(got.mail.from, "Acme <beta@openpolsia.app>");
+  assert.equal(got.mail.reply_to, undefined);
+  // The EU company's own verified domain: from it (made in eu-west-1 itself)
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd', 'hello', 1, 'verified', 1, '2026-11-01')`).run();
+  got = await send({ DB, RESEND_EU_DOMAINS: TWINS }, "c1", "acme", "b@customer.example");
+  assert.equal(got.mail.from, "Acme <hello@acme.com>");
+  assert.equal(got.mail.reply_to, undefined);
+});
+
+await test("EU: a Firmkit company's twin is eu.firmkit.cloud, only when that one is on", async () => {
+  reset();
+  const db = euDb(["c2"]);
+  db.prepare(`UPDATE company SET brand = 'firmkit' WHERE id = 'c2'`).run();
+  const DB = fakeD1(db);
+  const from = async (twins: string) => {
+    calls = [];
+    const c = companySql();
+    await sendCompanyEmail({ sql: c.sql, resendApiKey: "re_test", companySlug: "beta", companyName: "Beta", db: DB, companyId: "c2", env: { RESEND_EU_DOMAINS: twins } }, { to: "a@customer.example", subject: "Hi", body: "Hello" });
+    const m = sent("/emails")[0].body;
+    return [m.from, m.reply_to ?? null];
+  };
+  assert.deepEqual(await from(TWINS), ["Beta <beta@eu.firmkit.cloud>", "beta@firmkit.cloud"]);
+  assert.deepEqual(await from("eu.openpolsia.app"), ["Beta <beta@firmkit.cloud>", null], "its brand's twin isn't on");
+});
+
+await test("EU: a twin Resend calls not verified: once more from <slug>@openpolsia.app", async () => {
+  reset();
+  const db = euDb(["c1"]);
+  resendSend = (body) => (String(body.from).includes("@eu.openpolsia.app") ? { status: 403, json: { name: "validation_error", message: "The eu.openpolsia.app domain is not verified. Please, add and verify your domain." } } : null);
+  const c = companySql();
+  const out = await sendCompanyEmail({ sql: c.sql, resendApiKey: "re_test", companySlug: "acme", companyName: "Acme", db: fakeD1(db), companyId: "c1", env: { RESEND_EU_DOMAINS: TWINS } }, { to: "a@customer.example", subject: "Hi", body: "Hello" });
+  assert.ok("sent" in out, JSON.stringify(out));
+  assert.deepEqual(sent("/emails").map((m) => [m.body.from, m.body.reply_to ?? null]), [["Acme <acme@eu.openpolsia.app>", "acme@openpolsia.app"], ["Acme <acme@openpolsia.app>", null]]);
+});
+
+await test("EU: forwards and copies to the owner go out from the twin too; mail from a twin address is the company's own", async () => {
+  reset();
+  const db = euDb(["c1"]);
+  const DB = fakeD1(db);
+  const company = { id: "c1", slug: "acme" };
+  assert.deepEqual(await forwardFrom(DB, company, "acme@openpolsia.app", BRANDS.openpolsia, { RESEND_EU_DOMAINS: TWINS }), { address: "acme@eu.openpolsia.app", replyTo: "acme@openpolsia.app", custom: true });
+  assert.deepEqual(await forwardFrom(DB, company, "acme@openpolsia.app", BRANDS.openpolsia), { address: "acme@openpolsia.app", replyTo: null, custom: true });
+  assert.ok((await ownAddresses(DB, company)).includes("acme@eu.openpolsia.app"));
+  // Every company send path picks its sender through euSender
+  const src = (f: string) => readFileSync(join(ROOT, f), "utf8");
+  assert.equal(src("src/capabilities/email/newsletter.ts").split("await euSender(").length - 1, 2, "the newsletter's test and its batches");
+  for (const f of ["src/capabilities/email/app-mail.ts", "src/capabilities/email/mail.ts", "src/capabilities/email/inbound-mail.ts"]) assert.match(src(f), /euSender\(/, f);
+  assert.match(src("src/capabilities/email/owner-mail.ts"), /forwardFrom\(env\.DB, c, mail\.to, brand, env\)/);
+});
+
+await test("EU: the admin's list and move of an EU company's US-region domain (dry run first; old one deleted before the new one is made)", async () => {
+  reset();
+  const db = euDb(["c1"]);
+  const { env } = envFor(db);
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, records, created_at, verified_at) VALUES ('c1', 'acme.com', 'rd-old', 'hello', 1, 'verified', 1, ?, '2026-12-22T10:00:00Z', '2026-12-22T11:00:00Z')`).run(
+    JSON.stringify(parseRecords("acme.com", { records: resendRecords(true, "verified") }))
+  );
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c2', 'beta.io', 'rd-beta', 'hello', 1, 'verified', 0, '2026-11-01')`).run();
+  resendList = [{ id: "rd-old", name: "acme.com", status: "verified", region: "us-east-1" }, { id: "rd-beta", name: "beta.io", status: "verified" }];
+  const listed = await euMailDomains(env);
+  assert.deepEqual(listed.map((d) => [d.domain, d.region, d.move]), [["acme.com", "us-east-1", true]], "only EU companies'");
+
+  // Dry run: nothing changes at Resend or here
+  calls = [];
+  const dry = await moveMailDomainToEu(env, "acme.com", false);
+  assert.ok(dry.ok && "dryRun" in dry && dry.receiving && dry.from === "us-east-1", JSON.stringify(dry));
+  assert.deepEqual(calls.map((c) => c.method), ["GET"]);
+  assert.equal((await getMailDomain(env.DB, "c1", "acme.com"))!.status, "verified");
+
+  // Outside the EU: refused
+  const other = await moveMailDomainToEu(env, "beta.io", true);
+  assert.ok(!other.ok && other.status === 409);
+
+  // Apply: delete, then make it in eu-west-1 with the same capabilities; pending with the new records
+  calls = [];
+  resendCreate = (body) => ({ status: 200, json: { id: "rd-eu", name: body.name, region: body.region, status: "not_started", capabilities: body.capabilities, records: resendRecords(true, "not_started") } });
+  const moved = await moveMailDomainToEu(env, "acme.com", true, Date.parse("2026-12-24T12:00:00Z"));
+  assert.ok(moved.ok && "moved" in moved, JSON.stringify(moved));
+  const writes = calls.filter((c) => c.method !== "GET").map((c) => `${c.method} ${new URL(c.url).pathname}`);
+  assert.deepEqual(writes, ["DELETE /domains/rd-old", "POST /domains", "POST /domains/rd-eu/verify"]);
+  assert.deepEqual(sent("/domains").find((c) => c.method === "POST")!.body, { name: "acme.com", region: "eu-west-1", capabilities: { sending: "enabled", receiving: "enabled" } });
+  const row = (await getMailDomain(env.DB, "c1", "acme.com"))!;
+  assert.deepEqual([row.resend_domain_id, row.status, row.receiving, row.is_default, row.created_at], ["rd-eu", "pending", 0, 1, "2026-12-24T12:00:00.000Z"]);
+  assert.equal(await verifiedMailDomain(env.DB, "c1"), null, "the shared address meanwhile");
+
+  // In eu-west-1 already: nothing to do
+  resendList = [{ id: "rd-eu", name: "acme.com", status: "not_started", region: "eu-west-1" }];
+  calls = [];
+  const again = await moveMailDomainToEu(env, "acme.com", true);
+  assert.ok(again.ok && "already" in again);
+  assert.deepEqual(calls.map((c) => c.method), ["GET"]);
+});
+
+await test("EU: Resend refuses the new one after the delete: the row is failed (a new set-up makes it in the EU)", async () => {
+  reset();
+  const db = euDb(["c1"]);
+  const { env } = envFor(db);
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd-old', 'hello', 1, 'verified', 0, '2026-12-22T10:00:00Z')`).run();
+  resendList = [{ id: "rd-old", name: "acme.com", status: "verified" }];
+  resendCreate = () => ({ status: 422, json: { name: "validation_error", message: "Invalid region" } });
+  const r = await moveMailDomainToEu(env, "acme.com", true);
+  assert.ok(!r.ok && r.status === 502 && /Invalid region/.test(r.error), JSON.stringify(r));
+  const row = (await getMailDomain(env.DB, "c1", "acme.com"))!;
+  assert.deepEqual([row.status, row.resend_domain_id, row.is_default], ["failed", null, 0]);
+});
+resetCompanyRegions();
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

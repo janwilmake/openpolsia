@@ -53,6 +53,7 @@ import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import type { AppEnv, Tier } from "../hosting/app-serve";
 import { recordDomain, recordRefused, recordSent } from "./mail-record";
+import { euSender } from "./eu-mail";
 import { singleAddress, reserveDailyCount, releaseDailyCount, dailyCount, mailIdentity, verifiedMailDomain, shortHash, resendSend } from "./mail";
 import { addressKey, appMailOff, globalMail, sendSlot, countMailStat, displayName, NEWSLETTER_KIND, type AppMailAnswer, type AppMailEvent, type AppEmail } from "./app-mail";
 import { reserveDailyAmount, releaseDailyAmount, reserveDailyLimit, capDay } from "../../platform/caps";
@@ -945,7 +946,8 @@ export class CompanyList {
     const r = await this.renderFor(n, f, f.postal, f.founderEmail);
     if (!(await this.h.evalCompany?.().catch(() => false))) {
       const companyId = await this.h.companyId();
-      const identity = mailIdentity(f.slug, await verifiedMailDomain(this.h.env.DB, companyId), await companyBrand(this.h.env.DB, companyId));
+      // An EU company's shared address: from its EU twin when that is on (eu-mail.ts)
+      const identity = await euSender(this.h.env, companyId, f.slug, mailIdentity(f.slug, await verifiedMailDomain(this.h.env.DB, companyId), await companyBrand(this.h.env.DB, companyId)));
       const sent = await resendSend(this.h.env.RESEND_API_KEY, {
         from: `"${f.name}" <${identity.address}>`,
         to: [f.founderEmail],
@@ -1296,7 +1298,8 @@ export class CompanyList {
         await giveBack(picked.length);
         return this.later(id, again, null);
       }
-      const identity = mailIdentity(f.slug, await verifiedMailDomain(this.h.env.DB, companyId), await companyBrand(this.h.env.DB, companyId));
+      // An EU company's shared address: from its EU twin when that is on (eu-mail.ts)
+      const identity = await euSender(this.h.env, companyId, f.slug, mailIdentity(f.slug, await verifiedMailDomain(this.h.env.DB, companyId), await companyBrand(this.h.env.DB, companyId)));
       domain = recordDomain(f.slug, identity.address);
       const emails: Record<string, unknown>[] = [];
       for (const r of picked) {

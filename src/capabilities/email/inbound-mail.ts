@@ -77,7 +77,8 @@ import { companiesForRecipients, listMailDomains } from "./mail-domain";
 import { FORWARD_KIND } from "./mail-forward";
 import { APP_MAILS_PER_DAY, FORWARDS_PER_DAY, routeFor } from "./mail-routes";
 import { claimAppMail, deliverToApp, emailKept, endAppMail, mailTestArrived } from "./app-email";
-import { companyAddresses } from "../../platform/hosts";
+import { companyAddresses, euCompanyAddresses } from "../../platform/hosts";
+import { euSender, type EuMailEnv } from "./eu-mail";
 import { companyBrand, type Brand } from "../../platform/brand";
 import { mailBody } from "../../platform/ideas/mime";
 import { routineEvent, oneLine, type RoutineEvent } from "../../mcp/routine-triggers";
@@ -424,7 +425,7 @@ export function htmlToText(html: string): string {
 }
 
 /** The company's own addresses: <slug>@openpolsia.app and
- *  <slug>@firmkit.cloud (every brand's), the default one on each of its own
+ *  <slug>@firmkit.cloud (every brand's, and their EU twins), the default one on each of its own
  *  domains (any state: mail from it is ours too), and every
  *  other address on them it really sent from (mail_sent_from: sendMail,
  *  replies, app email, forwards). Mail from these is never answered or
@@ -432,7 +433,7 @@ export function htmlToText(html: string): string {
  *  addresses it used: not the whole domain (a colleague's own mailbox on
  *  it is a person). */
 export async function ownAddresses(db: D1Database, company: Pick<Company, "id" | "slug">): Promise<string[]> {
-  const own = companyAddresses(company.slug);
+  const own = [...companyAddresses(company.slug), ...euCompanyAddresses(company.slug)];
   const { results } = await db
     .prepare(`SELECT domain, local_part FROM mail_domain WHERE company_id = ? LIMIT 20`)
     .bind(company.id)
@@ -481,12 +482,19 @@ export async function forwardable(
 }
 
 /** The address a forward goes out from: the one the email was sent to, when
- *  the company may send from it, else its default; null: none. */
-export async function forwardFrom(db: D1Database, company: Pick<Company, "id" | "slug">, to: string, brand: Brand): Promise<{ address: string; replyTo: string | null; custom: boolean } | null> {
+ *  the company may send from it, else its default (an EU company's shared
+ *  one: its EU twin when that is on, eu-mail.ts); null: none. */
+export async function forwardFrom(
+  db: D1Database,
+  company: Pick<Company, "id" | "slug">,
+  to: string,
+  brand: Brand,
+  env?: EuMailEnv
+): Promise<{ address: string; replyTo: string | null; custom: boolean } | null> {
   const rows = await verifiedMailDomains(db, company.id);
   let from = resolveFrom(company.slug, rows, to, brand);
   if ("error" in from) from = resolveFrom(company.slug, rows, undefined, brand);
-  return "error" in from ? null : from;
+  return "error" in from ? null : euSender({ ...env, DB: db }, company.id, company.slug, from);
 }
 
 /** A forward's sender name: "ann at shop.example via <place>" (the address
@@ -507,7 +515,7 @@ const oneMailLine = (s: string, n: number) => s.replace(/[\u0000-\u001f\u007f\u2
  *  text with the original's From, To and Subject on top, Reply-To the
  *  original sender. false (with why): it goes to the inbox instead. */
 export async function forwardInbound(
-  env: Pick<Env, "DB" | "RESEND_API_KEY"> & Partial<Pick<Env, "APP_MAIL_OFF">>,
+  env: Pick<Env, "DB" | "RESEND_API_KEY"> & Partial<Pick<Env, "APP_MAIL_OFF" | "RESEND_EU_DOMAINS">>,
   company: Pick<Company, "id" | "slug">,
   mail: InboundMail,
   dest: string,
@@ -517,7 +525,7 @@ export async function forwardInbound(
   if ("why" in ok) return { forwarded: false, why: ok.why };
   const { sender } = ok;
   if (!(await reserveDailyLimit(env.DB, `mail_forward:${company.id}`, FORWARDS_PER_DAY))) return { forwarded: false, why: "daily limit" };
-  const from = await forwardFrom(env.DB, company, mail.to, await companyBrand(env.DB, company.id));
+  const from = await forwardFrom(env.DB, company, mail.to, await companyBrand(env.DB, company.id), env);
   if (!from) return { forwarded: false, why: "no address" };
   const clean = oneMailLine;
   const name = viaName(sender, mail.to.slice(mail.to.lastIndexOf("@") + 1));
@@ -559,7 +567,7 @@ export async function forwardInbound(
  *  the caller (the webhook, which Resend gives a short time) answers right
  *  away; without it, the turn is awaited (Cloudflare's email handler). */
 export async function handleInboundMail(
-  env: Pick<Env, "DB" | "COMPANY_DO"> & Partial<Pick<Env, "BETTER_AUTH_SECRET" | "RESEND_API_KEY" | "APP_MAIL_OFF">>,
+  env: Pick<Env, "DB" | "COMPANY_DO"> & Partial<Pick<Env, "BETTER_AUTH_SECRET" | "RESEND_API_KEY" | "APP_MAIL_OFF" | "RESEND_EU_DOMAINS">>,
   company: Pick<Company, "id" | "slug" | "user_id">,
   mail: InboundMail,
   opts: { background?: boolean; waitUntil?: (p: Promise<unknown>) => void; /** A routing rule forwards this address elsewhere (it came to the inbox only because that forward wasn't sent): not to the owner either */ ruled?: boolean } = {}
@@ -661,7 +669,7 @@ export async function handleInboundMail(
   // off, or a rule sends this address elsewhere. It is in the inbox already:
   // what goes wrong here stops nothing
   if (!automated && !fromFounder && !fromMember && !copy && !opts.ruled && emailId && env.RESEND_API_KEY && env.BETTER_AUTH_SECRET && !(before && (await env.DB.prepare(`SELECT 1 AS x FROM mail_inbound_seen WHERE email_id = ?`).bind(did("owner")).first().catch(() => null)))) {
-    const sent = forwardToOwner({ DB: env.DB, RESEND_API_KEY: env.RESEND_API_KEY, BETTER_AUTH_SECRET: env.BETTER_AUTH_SECRET, APP_MAIL_OFF: env.APP_MAIL_OFF }, company.id, mail, emailId).then(
+    const sent = forwardToOwner({ DB: env.DB, RESEND_API_KEY: env.RESEND_API_KEY, BETTER_AUTH_SECRET: env.BETTER_AUTH_SECRET, APP_MAIL_OFF: env.APP_MAIL_OFF, RESEND_EU_DOMAINS: env.RESEND_EU_DOMAINS }, company.id, mail, emailId).then(
       async (r) => {
         console.log("mail to the owner:", r);
         if (mail.receivedId) await note("owner").catch(() => null);

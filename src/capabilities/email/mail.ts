@@ -22,8 +22,11 @@
 // replies still reach the AI; with receiving there is no Reply-To. A reply
 // to a customer goes out from the address the customer wrote to, when that
 // is on a verified own domain (replyFromFor).
+// An EU company's shared address goes out from its EU twin
+// (<slug>@eu.openpolsia.app, Resend's EU region) when RESEND_EU_DOMAINS
+// names it, Reply-To the shared address (eu-mail.ts euSender).
 //
-// A brand's sending domain that Resend refuses as not verified (a Firmkit
+// A brand's sending domain (or EU twin) that Resend refuses as not verified (a Firmkit
 // domain whose records are gone): sendMail, reply cards (sendCompanyEmail)
 // and platform mail (sendPlatformEmail) go out once more from OpenPolsia's
 // address (<slug>@openpolsia.app, noreply@openpolsia.com), and the log says
@@ -54,7 +57,8 @@ import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits
 import { recordDomain, recordRefused, recordSent } from "./mail-record";
 import { COMPANY_MAIL_KIND, countCompanyMailSent, optOutExtras, recipientGate } from "./outreach";
 
-import { companyAddress, companyAddresses, PLATFORM_DOMAINS, SITES_DOMAINS } from "../../platform/hosts";
+import { companyAddress, companyAddresses, euCompanyAddresses, PLATFORM_DOMAINS, SITES_DOMAINS } from "../../platform/hosts";
+import { euSender, type EuMailEnv } from "./eu-mail";
 import { DEFAULT_BRAND, brandMail, brandText, companyBrand, type Brand } from "../../platform/brand";
 import type { LaidOutHtml, Look } from "../../platform/email-layout";
 import { firstAddress, singleAddress } from "./address";
@@ -88,8 +92,8 @@ export interface MailSender {
   /** The founder's address (mail to it always goes); else read from D1
    *  when needed */
   userEmail?: string;
-  /** outreach.ts: the opt-out link's secret, the lists' hash key */
-  env?: Partial<Pick<Env, "BETTER_AUTH_SECRET" | "OUTREACH_HASH_KEY">>;
+  /** outreach.ts: the opt-out link's secret, the lists' hash key; eu-mail.ts: the EU twins */
+  env?: Partial<Pick<Env, "BETTER_AUTH_SECRET" | "OUTREACH_HASH_KEY">> & EuMailEnv;
 }
 
 /** The company's own email domain as mail_domain stores it (mail-domain.ts). */
@@ -514,9 +518,11 @@ export async function sendCompanyEmail(
   if (noDpa) return { error: `Not sent: ${noDpa}` };
   const rows = await verifiedMailDomains(from.db, from.companyId);
   const brand = from.brand || (await companyBrand(from.db, from.companyId));
-  let identity = resolveFrom(from.companySlug, rows, mail.from, brand);
-  if ("error" in identity && opts.fromFallback) identity = resolveFrom(from.companySlug, rows, undefined, brand);
-  if ("error" in identity) return { error: `Not sent: ${identity.error}` };
+  let resolved = resolveFrom(from.companySlug, rows, mail.from, brand);
+  if ("error" in resolved && opts.fromFallback) resolved = resolveFrom(from.companySlug, rows, undefined, brand);
+  if ("error" in resolved) return { error: `Not sent: ${resolved.error}` };
+  // An EU company's shared address: from its EU twin when that is on (eu-mail.ts)
+  const identity = await euSender(from.db ? { ...from.env, DB: from.db } : null, from.companyId, from.companySlug, resolved);
   let fromAddr = identity.address;
   if (identity.custom) await recordSentFrom(from.db, from.companyId, fromAddr);
 
@@ -601,11 +607,11 @@ export async function sendCompanyEmail(
   let err: string | null = null;
   try {
     resendRes = await send(fromAddr, replyTo, opts.idempotencyKey);
-    // A brand address whose mail domain isn't (any more) verified at
-    // Resend: from <slug>@openpolsia.app instead (it receives too, so no
-    // Reply-To)
+    // A brand address (or its EU twin) whose mail domain isn't (any more)
+    // verified at Resend: from <slug>@openpolsia.app instead (it receives
+    // too, so no Reply-To)
     const fallback = companyAddress(from.companySlug);
-    if (!resendRes.ok && fromAddr !== fallback && companyAddresses(from.companySlug).includes(fromAddr)) {
+    if (!resendRes.ok && fromAddr !== fallback && [...companyAddresses(from.companySlug), ...euCompanyAddresses(from.companySlug)].includes(fromAddr)) {
       err = await resendRes.text();
       if (isUnverifiedDomainRefusal(resendRes.status, err)) {
         console.log(`company email: ${fromAddr.slice(fromAddr.lastIndexOf("@") + 1)} not verified at Resend, sent from ${brandMail(DEFAULT_BRAND).companyMailDomain}`);

@@ -111,7 +111,7 @@ export const isReplyProof = async (secret: string, companyId: string, emailId: s
 /** In a link: the emails that wait, not one of them */
 const ALL = "all";
 
-type MailEnv = Pick<Env, "DB" | "RESEND_API_KEY" | "BETTER_AUTH_SECRET"> & Partial<Pick<Env, "APP_MAIL_OFF">>;
+type MailEnv = Pick<Env, "DB" | "RESEND_API_KEY" | "BETTER_AUTH_SECRET"> & Partial<Pick<Env, "APP_MAIL_OFF" | "RESEND_EU_DOMAINS">>;
 
 interface Owned {
   id: string;
@@ -339,7 +339,7 @@ export async function forwardToOwner(env: MailEnv, companyId: string, mail: Inbo
     return "cap";
   }
   const brand = brandOf(c.brand);
-  const sendFrom = await forwardFrom(env.DB, c, mail.to, brand);
+  const sendFrom = await forwardFrom(env.DB, c, mail.to, brand, env);
   if (!sendFrom) return "no address";
   const stop = await stopUrl(env.BETTER_AUTH_SECRET, c, brand);
   const told = { brand, company: c.name, stop, follow: await followUrl(env.BETTER_AUTH_SECRET, c, within ? emailCode(emailId) : ALL, brand) };

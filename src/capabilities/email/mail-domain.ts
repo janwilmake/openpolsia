@@ -83,6 +83,8 @@ import { checkLocalPart, isSharedMailDomain, mailIdentity, mailPausedAt, sendPla
 import { ALL_BRANDS, brandMail, companyBrand } from "../../platform/brand";
 import { companyAddress } from "../../platform/hosts";
 import { alertOwner } from "../../platform/owner-alert";
+import { companyRegion } from "../../platform/company-region";
+import { RESEND_EU_REGION, resendRegionFor } from "./eu-mail";
 
 const RESEND = "https://api.resend.com";
 const HOUR = 3600_000;
@@ -214,6 +216,8 @@ interface ResendDomain {
   id: string;
   name: string;
   status?: string;
+  /** Where Resend sends it from: us-east-1 (its default), eu-west-1, ... */
+  region?: string;
   capabilities?: { sending?: string; receiving?: string };
   records?: { record?: string; name?: string; type?: string; value?: string; priority?: number; status?: string }[];
 }
@@ -557,10 +561,11 @@ async function clearAtResend(env: Pick<Env, "DB" | "RESEND_API_KEY" | "ADMIN_EMA
  *  incoming mail for some minutes (both seen on 19 Dec 2026). When Resend
  *  timed out or says it's registered already, we look once more, delete and
  *  make it again. */
-async function createAtResend(env: Pick<Env, "DB" | "RESEND_API_KEY" | "ADMIN_EMAILS">, claim: Claim, receive: boolean): Promise<{ ok: true; data: ResendDomain } | NotMade> {
+async function createAtResend(env: Pick<Env, "DB" | "RESEND_API_KEY" | "ADMIN_EMAILS">, claim: Claim, receive: boolean, region?: string): Promise<{ ok: true; data: ResendDomain } | NotMade> {
   const before = await clearAtResend(env, claim);
   if (!before.ok) return before;
-  const body = { name: claim.domain, capabilities: { sending: "enabled", receiving: receive ? "enabled" : "disabled" } };
+  // An EU company's domain in Resend's EU region (eu-mail.ts); else Resend's default
+  const body = { name: claim.domain, ...(region ? { region } : {}), capabilities: { sending: "enabled", receiving: receive ? "enabled" : "disabled" } };
   const make = async (): Promise<{ ok: true; data: ResendDomain } | (NotMade & { registered: boolean })> => {
     const r = await resendApi<ResendDomain>(env.RESEND_API_KEY, "POST", "/domains", body);
     if (r.ok && r.data?.id) return { ok: true, data: r.data };
@@ -657,6 +662,16 @@ export async function createMailDomain(
     }
   }
 
+  // Where Resend sends it from: an EU company's in its EU region. Never a
+  // guess: a region that can't be known now is a "try again" (checked before anything changes)
+  let region: string | undefined;
+  try {
+    region = resendRegionFor(await companyRegion(env, companyId));
+  } catch (e) {
+    console.log("mail domain: region not known", String(e).slice(0, 120));
+    return { ok: false, error: "Email on your own domain couldn't be set up just now. Please try again in a minute.", status: 503 };
+  }
+
   // Resend's domain limit, counted here: at the limit Resend isn't asked
   // (checked before anything changes, so a refusal takes nobody's claim)
   const use = await resendDomainUse(env).catch(() => null);
@@ -735,7 +750,7 @@ export async function createMailDomain(
     return late;
   }
 
-  const created = await createAtResend(env, { companyId, domain, createdAt: now }, receive).catch((e) => later(String(e)));
+  const created = await createAtResend(env, { companyId, domain, createdAt: now }, receive, region).catch((e) => later(String(e)));
   if (!created.ok) {
     await unclaim();
     const { why, status, message } = created;
@@ -1067,6 +1082,104 @@ export async function checkMailDomains(env: Pick<Env, "DB" | "RESEND_API_KEY" | 
     if (row.status === "verified" && !receivingPlanned(row)) continue;
     await checkMailDomain(env, row, now).catch((e) => console.log("mail domain check failed", String(e).slice(0, 120)));
   }
+}
+
+// --- EU companies' domains made in the US region (eu-mail.ts) ---
+
+/** One EU company's email domain at Resend, and where Resend sends it from. */
+export interface EuMailDomain {
+  company_id: string;
+  slug: string;
+  domain: string;
+  status: MailDomainStatus;
+  receiving: number;
+  resend_domain_id: string;
+  /** Resend's region for it (us-east-1 when Resend names none), or null: Resend didn't answer */
+  region: string | null;
+  /** In another region than Resend's EU one: moveMailDomainToEu makes it there */
+  move: boolean;
+}
+
+/** The admin's list (GET /admin/api/eu-mail-domains): every email domain of
+ *  an EU company that has one at Resend, with Resend's region for it. Only
+ *  reads: D1, and Resend's GET of each domain. */
+export async function euMailDomains(env: Pick<Env, "DB" | "RESEND_API_KEY">): Promise<EuMailDomain[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT m.company_id, c.slug, m.domain, m.status, m.receiving, m.resend_domain_id FROM mail_domain m JOIN "company" c ON c.id = m.company_id
+     WHERE c.region = 'eu' AND m.resend_domain_id IS NOT NULL ORDER BY m.created_at LIMIT 200`
+  ).all<Omit<EuMailDomain, "region" | "move">>();
+  const out: EuMailDomain[] = [];
+  for (const r of results || []) {
+    const got = await resendApi<ResendDomain>(env.RESEND_API_KEY, "GET", `/domains/${encodeURIComponent(r.resend_domain_id)}`);
+    const region = got.ok ? String(got.data?.region || "us-east-1") : null;
+    out.push({ ...r, region, move: region !== null && region !== RESEND_EU_REGION });
+  }
+  return out;
+}
+
+/** What moveMailDomainToEu did, or would do (apply false). */
+export type EuMove =
+  | { ok: true; domain: string; company_id: string; from: string; dryRun: true; receiving: boolean; note: string }
+  | { ok: true; domain: string; company_id: string; from: string; moved: true; records: MailRecord[]; note: string }
+  | { ok: true; domain: string; company_id: string; already: true }
+  | { ok: false; error: string; status: number };
+
+/** Make one EU company's email domain again in Resend's EU region (POST
+ *  /admin/api/eu-mail-domains {domain, apply}). A domain's region can't be
+ *  changed at Resend: it is deleted and added again (resend.com/docs/
+ *  dashboard/domains/regions). The new one has new DKIM keys (and, when it
+ *  receives, an EU MX), so until the founder's DNS has the new records the
+ *  domain is pending: the company sends from its shared address, and mail
+ *  to the domain isn't delivered. The cron verifies it as any new domain
+ *  (72 hours from now, the founder's email when verified). The old one goes
+ *  first: two of one name make Resend sign with the old key (createAtResend).
+ *  Without apply: only what it would do. */
+export async function moveMailDomainToEu(env: Pick<Env, "DB" | "RESEND_API_KEY" | "ADMIN_EMAILS">, domainInput: unknown, apply: boolean, now = Date.now()): Promise<EuMove> {
+  const domain = String(domainInput || "").trim().toLowerCase().replace(/\.$/, "");
+  if (!domain) return { ok: false, error: "domain: one email domain of an EU company", status: 400 };
+  const row = await env.DB.prepare(`SELECT m.*, c.region AS company_region FROM mail_domain m JOIN "company" c ON c.id = m.company_id WHERE m.domain = ?`)
+    .bind(domain)
+    .first<MailDomainRow & { company_region: string | null }>();
+  if (!row) return { ok: false, error: `${domain} isn't a company's email domain.`, status: 404 };
+  if (row.company_region !== "eu") return { ok: false, error: `${domain} is a domain of a company outside the EU: it stays where it is.`, status: 409 };
+  if (row.status === "failed" || !row.resend_domain_id) return { ok: false, error: `${domain} has no domain at Resend (${row.status}): a new set-up makes it in the EU.`, status: 409 };
+  const oldId = row.resend_domain_id;
+  const got = await resendApi<ResendDomain>(env.RESEND_API_KEY, "GET", `/domains/${encodeURIComponent(oldId)}`);
+  if (!got.ok) return { ok: false, error: `Resend didn't show the domain (${got.status}): ${got.message}`, status: 502 };
+  const from = String(got.data?.region || "us-east-1");
+  if (from === RESEND_EU_REGION) return { ok: true, domain, company_id: row.company_id, already: true };
+  const receive = row.receiving === 1 || receivingPlanned(row);
+  const note = `New DNS records for ${domain} (new DKIM${receive ? ", and the MX: mail to the domain doesn't arrive until it points to the new one" : ""}): until they are in and verified, the company sends from its shared address. Tell the founder first; the cron verifies it within 72 hours, else it fails and the founder is emailed.`;
+  if (!apply) return { ok: true, domain, company_id: row.company_id, from, dryRun: true, receiving: receive, note };
+
+  const del = await resendApi(env.RESEND_API_KEY, "DELETE", `/domains/${encodeURIComponent(oldId)}`);
+  if (!del.ok && del.status !== 404) return { ok: false, error: `Resend didn't delete the old domain (${del.status}): nothing changed.`, status: 502 };
+  const body = { name: domain, region: RESEND_EU_REGION, capabilities: { sending: "enabled", receiving: receive ? "enabled" : "disabled" } };
+  const made = await resendApi<ResendDomain>(env.RESEND_API_KEY, "POST", "/domains", body);
+  const at = new Date(now).toISOString();
+  if (!made.ok || !made.data?.id) {
+    // The old one is gone: the row is failed, as when it expires (a new set-up makes it in the EU)
+    await env.DB.prepare(`UPDATE mail_domain SET status = 'failed', is_default = 0, resend_domain_id = NULL, receiving = 0, last_checked_at = ? WHERE domain = ? AND resend_domain_id = ?`)
+      .bind(at, domain, oldId)
+      .run();
+    await promoteDefaultMailDomain(env.DB, row.company_id).run().catch(() => null);
+    return { ok: false, error: `The old domain was deleted, but Resend didn't make it in ${RESEND_EU_REGION}: ${made.ok ? "no domain id" : made.message}. ${domain} is failed now: setupEmail domain sets it up again (in the EU).`, status: 502 };
+  }
+  const newId = String(made.data.id).slice(0, 100);
+  const records = parseRecords(domain, made.data);
+  // The 72 hours start again; the default stays the default once verified
+  const saved = await env.DB.prepare(
+    `UPDATE mail_domain SET resend_domain_id = ?, records = ?, status = 'pending', receiving = 0, created_at = ?, last_checked_at = NULL WHERE domain = ? AND resend_domain_id = ?`
+  )
+    .bind(newId, JSON.stringify(records), at, domain, oldId)
+    .run()
+    .then((r) => r.meta.changes > 0);
+  if (!saved) {
+    await deleteAtResend(env, newId, domain);
+    return { ok: false, error: `${domain} changed meanwhile: the new domain was deleted again. Look at it and try again.`, status: 409 };
+  }
+  await startVerify(env.RESEND_API_KEY, newId);
+  return { ok: true, domain, company_id: row.company_id, from, moved: true, records, note };
 }
 
 // --- Emails to the founder ---

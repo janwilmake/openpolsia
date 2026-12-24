@@ -22,7 +22,7 @@
 
 import type { Env } from "../../platform/types";
 import { knownPaidCompany } from "../../platform/paid-limits";
-import { companyAddresses } from "../../platform/hosts";
+import { companyAddresses, euCompanyAddresses } from "../../platform/hosts";
 import { addressKey, singleAddress } from "./mail";
 import { doh, guessZone } from "../domains/domain-dns";
 
@@ -126,7 +126,7 @@ function add(sql: any, day: string, domain: string, kind: string, counts: Count[
 /** The own domain an address is on, or "" for our shared ones. */
 export function recordDomain(slug: string, from: string): string {
   const a = singleAddress(from);
-  return !a || companyAddresses(slug).includes(a) ? "" : a.slice(a.lastIndexOf("@") + 1);
+  return !a || companyAddresses(slug).includes(a) || euCompanyAddresses(slug).includes(a) ? "" : a.slice(a.lastIndexOf("@") + 1);
 }
 
 /** One live email went out. */

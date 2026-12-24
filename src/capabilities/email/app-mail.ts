@@ -87,6 +87,7 @@ import { requireDpa } from "../../platform/subprocessors";
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import type { AppEnv, Tier } from "../hosting/app-serve";
+import { euSender } from "./eu-mail";
 import { addressKey, singleAddress, addressIn, resolveFrom, appMailRows, appMayHaveOwnSender, verifiedMailDomains, recordSentFrom, reserveDailyCount, releaseDailyCount, dailyCount, resendSend, shortHash, type ResendAnswer } from "./mail";
 import { companyBrand } from "../../platform/brand";
 import { FORWARD_KIND, forwardBounced } from "./mail-forward";
@@ -1597,7 +1598,9 @@ export class CompanyAppMail {
     const brand = await companyBrand(this.h.env.DB, companyId);
     const asked = email.fromAddress ? resolveFrom(facts.slug, rows, email.fromAddress, brand) : null;
     // (With no address asked for, resolveFrom always has the default)
-    const identity = asked && !("error" in asked) ? asked : (resolveFrom(facts.slug, rows, undefined, brand) as { address: string; replyTo: string | null; custom: boolean });
+    const picked = asked && !("error" in asked) ? asked : (resolveFrom(facts.slug, rows, undefined, brand) as { address: string; replyTo: string | null; custom: boolean });
+    // An EU company's shared address: from its EU twin when that is on (eu-mail.ts)
+    const identity = await euSender(this.h.env, companyId, facts.slug, picked);
     const rewritten = identity.custom ? email.rewritten.filter((r) => r !== "from") : email.rewritten;
     // Mail from this address is the company's own from now on (no loops)
     if (identity.custom) await recordSentFrom(this.h.env.DB, companyId, identity.address);
