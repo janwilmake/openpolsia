@@ -129,7 +129,7 @@ import { handleOutsideEu } from "./platform/outside-eu-page";
 import { OUTSIDE_EU_PATH, outsideEuState } from "./platform/outside-eu";
 import { ATTEST_PATH, PHONE_KEY_NOT_REPLACED, customerDataCard, setCustomerData } from "./platform/customer-data";
 import { acceptDpa, dpaChanged, dpaCopyHTML, dpaInput, dpaPath, dpaText, lastDpa, pruneDpa } from "./platform/company-dpa";
-import { handleBillingPage, handleTokenLink, TOKEN_LINK_PATH } from "./mcp/mcp-account";
+import { agentPayView, handleBillingPage, handleTokenLink, TOKEN_LINK_PATH } from "./mcp/mcp-account";
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
 import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink, sendHeldInvites } from "./mcp/mcp-members";
 import { REMOVE_BUILDER_PATH, companyPeople, companyWithRole, roleOf } from "./platform/members";
@@ -1408,7 +1408,9 @@ const worker = {
           .catch(() => null);
         // Its one next step (founder-step.ts), for the owner: the Next line, in the AI they used last
         const [step, clients] = company.role === "owner" ? await Promise.all([dashboardStep(env, session.user.id, Date.now(), company.id), connectedClients(env.DB, session.user.id).catch(() => [])]) : [null, []];
-        return html(companyPageHTML({ ...page, company, step, routines: { clients, lang: langOf(request), phone: isPhone(request) }, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, outsideEu, forward, signups, revenue, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
+        // Agents buying in other apps (Open Access): the owner's, with their card (the Money card)
+        const agentPay = company.role === "owner" ? await agentPayView(env.DB, company.id, session.user.id).catch(() => null) : null;
+        return html(companyPageHTML({ ...page, company, step, routines: { clients, lang: langOf(request), phone: isPhone(request) }, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, outsideEu, forward, signups, revenue, dpa, agentPay, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
       const [companies, loose, clients, ideas, last, founder, country] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),

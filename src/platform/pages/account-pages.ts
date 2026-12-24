@@ -67,6 +67,7 @@ import type { AutoConnectView } from "../claude-org";
 import { CUSTOMER_DATA_HINT, CUSTOMER_DATA_LABEL, type CustomerDataCardView } from "../customer-data";
 import { OUTSIDE_EU_LABEL, outsideEuPath } from "../outside-eu";
 import { companyPath } from "../company-path";
+import { AUTOPAY_CONSENT_HEAD, AUTOPAY_CONSENT_POINTS } from "../../capabilities/hosting/app-open-consent";
 import { DPA_LABEL, dpaPath, type DpaAcceptance } from "../company-dpa-text";
 
 export const ADD_TO_CLAUDE_URL = claudeAddUrl();
@@ -81,6 +82,9 @@ const NOTICES: [string, string, string][] = [
   ["payments", "client", "Stripe: these live payments are set up in your client's name, on the link we emailed them. Ask Claude to send it again (setupPayments for)."],
   ["payments", "error", "Stripe's verification didn't open. Ask Claude to run setupPayments again."],
   ["deleted", "1", "Company deleted."],
+  // After the Money card's Agents buying (op agentpay on /billing)
+  ["agentpay", "on", "Agents buying is on."],
+  ["agentpay", "off", "Agents buying is off."],
   // After an emailed sign-in link on the way to another page (sign-in.ts OWN)
   ["own", "1", "You're signed in. Go back to your AI app."],
   ["own", "page", "You're signed in. Go back to the page you came from."],
@@ -450,6 +454,9 @@ ul.rows{list-style:none}
 .dpa .sw input::after{content:none}
 .about textarea{font:15px/1.5 var(--sans);color:var(--ink);background:var(--paper);border:1px solid var(--rule);border-radius:10px;padding:9px 12px;width:100%;resize:vertical}
 .btns{display:flex;gap:8px;flex-wrap:wrap}
+.money .about ul{list-style:disc;padding-left:18px}
+.money input{width:5.5em;font:14px var(--sans);color:var(--ink);background:var(--paper);border:1px solid var(--rule);border-radius:8px;padding:1px 6px}
+.money .btns{align-items:center}
 .card.danger{border-color:var(--red)}
 button.red{background:var(--red);border-color:var(--red);color:#fff}
 button.red:hover{border-color:var(--red);filter:brightness(1.08)}
@@ -941,6 +948,31 @@ function outsideEuRow(companyId: string, v: { on: boolean; at: string | null }, 
   }</span></li></ul></div>`;
 }
 
+/** "Agents buying in other apps" (Open Access, app-open-pages.ts): this
+ *  company's apps may buy credit in other companies' apps with the owner's
+ *  saved card, up to monthMaxEur a month (0: off). hasCard: a saved card
+ *  to pay with. (mcp-account.ts agentPayView) */
+export interface AgentPayView {
+  monthMaxEur: number;
+  defaultEur: number;
+  maxEur: number;
+  consentedAt: string | null;
+  hasCard: boolean;
+}
+
+/** The owner's Money card: Agents buying, its consent in full with the
+ *  monthly most's field in it (what is stored is this text, the field's
+ *  amount filled in: app-open-consent.ts), Turn on / Save / Turn off.
+ *  Posts to /billing (op agentpay: the owner only, same-origin), which
+ *  comes back here. */
+function agentPayCard(slug: string, a: AgentPayView): string {
+  const on = a.monthMaxEur > 0;
+  const field = `<input aria-label="A month at most (EUR)" name="eur" type="number" min="0" max="${a.maxEur}" step="1" required value="${on ? a.monthMaxEur : a.defaultEur}">`;
+  const points = AUTOPAY_CONSENT_POINTS.map((p) => `<li>${p.split("{eur}").map(escapeHtml).join(field)}</li>`).join("");
+  const state = on ? `On since ${escapeHtml((a.consentedAt || "").slice(0, 10))}` : a.hasCard ? "Off" : `Off: needs a <a href="/billing">saved card</a>`;
+  return `<div class="card money" id="money"><h2>Money</h2><form class="about" method="post" action="/billing"><input type="hidden" name="op" value="agentpay"><input type="hidden" name="company" value="${escapeHtml(slug)}"><b>Agents buying in other apps</b><p>${escapeHtml(AUTOPAY_CONSENT_HEAD)}</p><ul>${points}</ul><div class="btns"><span class="muted">${state}</span>${on ? `<button type="submit" name="act" value="off" formnovalidate>Turn off</button>` : ""}<button type="submit" name="act" value="on"${a.hasCard ? "" : " disabled"}>${on ? "Save" : "Turn on"}</button></div></form></div>`;
+}
+
 const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escapeHtml(d.app)}${d.env === "preview" ? ", preview" : ""}`;
 
 /** /dashboard/<company>: its addresses, live apps and domain pages.
@@ -949,7 +981,7 @@ const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escape
  *  signups: the emails about its sign-ups (signup-mail.ts), the same.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string } | null; signups?: { on: boolean } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** An EU company's services outside the EU (outside-eu.ts) */ outsideEu?: { on: boolean; at: string | null } | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string } | null; signups?: { on: boolean } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** An EU company's services outside the EU (outside-eu.ts) */ outsideEu?: { on: boolean; at: string | null } | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton; /** Agents buying (the Money card), the owner's */ agentPay?: AgentPayView | null }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   // (orders without Stripe: the way to Stripe for a business in another country stays, as on the list)
@@ -989,7 +1021,7 @@ ${next ? ROUTINES_LINE + next : ""}<div class="card"><h2>Addresses</h2><ul class
       : ""
   }${
     c.repos.length ? `<div class="card"><h2>Repos</h2><ul class="rows">${c.repos.map((r) => `<li><span class="name">${extUrl(r.url)}</span></li>`).join("")}</ul></div>` : ""
-  }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.outsideEu ? outsideEuRow(c.id, i.outsideEu, c.role) : ""}${i.dpa ? dpaCard(c, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null) : ""}${
+  }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${c.role === "owner" && i.agentPay ? agentPayCard(c.slug, i.agentPay) : ""}${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.outsideEu ? outsideEuRow(c.id, i.outsideEu, c.role) : ""}${i.dpa ? dpaCard(c, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
   return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", i.forward || i.signups ? OWNER_MAIL_SCRIPT : "", i.revenue?.owner ? REVENUE_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next ? ROUTINES_SCRIPT : ""], approvals: i.approvals });

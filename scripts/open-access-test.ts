@@ -44,7 +44,7 @@ import { appConfigOf } from "../src/capabilities/hosting/app-config";
 import { parseOpen } from "../src/capabilities/hosting/app-open-config";
 import { CALLER_HEADER, FROM_HEADER, KEY_COOKIE, callerId, firmkitName, ipHash, keyOf, openCall, openStub, signFrom, withoutKeyCookie, type OpenOutcome } from "../src/capabilities/hosting/app-open-gate";
 import { AppOpen, OPEN_OBJECT_LIMITS } from "../src/capabilities/hosting/app-open-object";
-import { OPEN_LIMITS, AUTOPAY_CONSENT, autoPayOf, autoPayStripe, forgetSellerMoney, mintKey, openAutoPay, openCreditLeft, openHooks, openMinimum, openPages, openRefused, openStripeEvent, openWipe, setAutoPay } from "../src/capabilities/hosting/app-open-pages";
+import { OPEN_LIMITS, autoPayConsent, autoPayOf, autoPayStripe, forgetSellerMoney, mintKey, openAutoPay, openCreditLeft, openHooks, openMinimum, openPages, openRefused, openStripeEvent, openWipe, setAutoPay } from "../src/capabilities/hosting/app-open-pages";
 import { StripeApiError } from "../src/capabilities/payments/stripe-connect";
 import { sha256Hex } from "../src/platform/encode";
 import { runtimeModuleSource } from "../src/capabilities/hosting/app-runtime";
@@ -741,11 +741,17 @@ await test("agents: off by default (no consent: no Stripe call); the switch stor
     await setAutoPay(t.w.env.DB, "co2", "u_payer", 2000);
     const row = t.w.q("SELECT * FROM open_autopay")[0];
     assert.equal(row.month_max_cents, 2000);
-    assert.equal(row.consent_text, AUTOPAY_CONSENT);
+    assert.equal(row.consent_text, autoPayConsent(20), "the text as shown, its monthly most in it");
     assert.ok(Date.parse(row.consented_at) > Date.now() - 60_000);
     await setAutoPay(t.w.env.DB, "co2", "u_payer", 0);
     assert.equal(await openAutoPay(t.w.env, t.a), false, "off again");
-    assert.equal(t.w.q("SELECT consent_text FROM open_autopay")[0].consent_text, AUTOPAY_CONSENT, "what they agreed to stays on record");
+    assert.equal(t.w.q("SELECT consent_text FROM open_autopay")[0].consent_text, autoPayConsent(20), "what they agreed to stays on record");
+    // An old consent keeps its own text until the owner turns it on (or saves) again
+    t.w.main.prepare(`UPDATE open_autopay SET consent_text = 'the 2026 text', month_max_cents = 2000`).run();
+    await setAutoPay(t.w.env.DB, "co2", "u_payer", 0);
+    assert.equal(t.w.q("SELECT consent_text FROM open_autopay")[0].consent_text, "the 2026 text", "off: the old text stays");
+    await setAutoPay(t.w.env.DB, "co2", "u_payer", 3500);
+    assert.equal(t.w.q("SELECT consent_text FROM open_autopay")[0].consent_text, autoPayConsent(35), "on again: the text shown now");
   } finally {
     t.done();
   }
@@ -1128,8 +1134,10 @@ await test("second review (3): one agent top-up is about €5 at most; a seller 
     assert.equal(await openAutoPay(t.w.env, { ...t.a, v: version({ free: {}, price: 5, maxPrice: 500 }) }), true);
     assert.equal(t.calls.find((c) => c.what === "charge")!.args.amount, 500);
     for (const f of ["public/terms.html"]) assert.match(readFileSync(join(ROOT, f), "utf8"), /about €5 at a time[\s\S]{0,80}An app whose single call can cost more than one top-up is never paid this way/);
-    assert.match(AUTOPAY_CONSENT, /about €5 at a time and up to the monthly most I set here\. An app whose single call can cost more than one top-up is never paid this way\./);
-    assert.match(readFileSync(join(ROOT, "skills/launch/payments.md"), "utf8"), /Never when one call can cost more than about €5/);
+    // The consent stays short (the founder, 24 Dec 2026): the safeguard is in the code above and in the docs, not in it
+    assert.doesNotMatch(autoPayConsent(20), /single call/);
+    assert.match(autoPayConsent(20), /^- About €5 at a time, at most €20 a month$/m);
+    assert.match(readFileSync(join(ROOT, "skills/launch/payments.md"), "utf8"), /An app whose single call can cost more than one top-up is never paid this way\./);
   } finally {
     t.done();
   }
@@ -1154,7 +1162,7 @@ await test("second review (6): the privacy statement, the terms and the consent 
       assert.match(t, want, `${f}: ${want}`);
   }
   for (const f of ["public/terms.html"]) assert.match(readFileSync(join(ROOT, f), "utf8"), /copied to that company's Stripe account \(it\s+sees the card's brand, last 4 digits, expiry and billing name\)[\s\S]{0,80}receipt goes\s+to the owner's email address/);
-  assert.match(AUTOPAY_CONSENT, /my card is copied to that company's Stripe account \(it sees the card's brand, last 4 digits, expiry and billing name\).*its Stripe receipt goes to my email address/);
+  assert.match(autoPayConsent(20), /^- The seller's Stripe gets my card \(brand, last 4, expiry, name\) and emails me the receipt$/m);
 });
 
 await test("second review (7): credit that came after the delete's check keeps the objects; an old incarnation's objects go when another app has the name", async () => {
@@ -1222,7 +1230,7 @@ await test("second review (9): the key and the session's mark in one step; the c
   const t = agentWorld();
   try {
     await setAutoPay(t.w.env.DB, "co2", "u_payer", 900);
-    assert.equal(t.w.q("SELECT consent_text FROM open_autopay")[0].consent_text, AUTOPAY_CONSENT, "the text /billing shows, exactly");
+    assert.equal(t.w.q("SELECT consent_text FROM open_autopay")[0].consent_text, autoPayConsent(9), "the text the company page shows, exactly");
     t.setCharge(() => {
       throw new Error("network lost");
     });

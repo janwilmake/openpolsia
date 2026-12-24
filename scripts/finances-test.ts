@@ -12,7 +12,10 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { handleBillingPage } from "../src/mcp/mcp-account";
+import { agentPayView, handleBillingPage } from "../src/mcp/mcp-account";
+import { companyPageHTML } from "../src/platform/pages/account-pages";
+import { companyOverview } from "../src/platform/overview";
+import { autoPayConsent } from "../src/capabilities/hosting/app-open-consent";
 import { financesCsv, financesOf, ownedCompanies, recurringTotals, type Recurring } from "../src/capabilities/payments/finances";
 import { nextRenewalPriceCents, renewalChargeDay, usd } from "../src/capabilities/domains/domain-sales";
 import { statementOf, walletSpendCents } from "../src/capabilities/payments/billing-cycle";
@@ -646,6 +649,71 @@ await test("the charts: past 8 colors the rest are one \"Other\" in its neutral 
   assert.ok(tipOf(html, "dcp-0-8").startsWith("<b>Other (2 companies)</b>"));
   assert.ok(!html.includes("var(--s8)"), "8 hues, never a 9th");
   void TODAY;
+});
+
+await test("Agents buying: the owner's Money card on the company page, not /billing's (one line links there); the text stored is the text shown; never another's", async () => {
+  const { db: adb, d1: ad1 } = freshDb();
+  const aenv = envOf(ad1);
+  // /billing?company=acme: one line to the company page's Money card, no form
+  const bill = await text(await open(aenv, "/billing?company=acme"));
+  assert.ok(bill.includes('<p class="muted">Agents buying: <a href="/dashboard/acme#money">on the company page</a></p>'));
+  assert.ok(!bill.includes('value="agentpay"') && !bill.includes("Let this company"), "no form, no consent there");
+  // The company page: the owner's card (with a saved card), a member's and an admin's without it
+  adb.exec(`INSERT INTO wallet (user_id, payment_method_id, card_label, created_at, updated_at) VALUES ('u1', 'pm_saved', 'Visa 4242', '${iso(NOW)}', '${iso(NOW)}')`);
+  adb.exec(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', 'member', '${iso(NOW)}'), ('c1', 'u3', 'admin', '${iso(NOW)}')`);
+  const pageOf = async (userId: string) => {
+    const company = (await companyOverview(ad1, userId, "c1"))!;
+    const agentPay = company.role === "owner" ? await agentPayView(ad1, "c1", userId) : null;
+    return companyPageHTML({ email: "x@example.com", company, approvals: 0, agentPay });
+  };
+  const unhtml = (h: string) => h.replace(/<[^>]+>/g, "").replace(/&#39;|&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  /** The consent as the card shows it: its first line, then its points, the field as the amount in it */
+  const shown = (h: string) => {
+    const card = h.match(/<div class="card money" id="money">[\s\S]*?<\/form><\/div>/)![0].replace(/<input aria-label="A month at most \(EUR\)"[^>]*value="(\d+)">/, "$1");
+    const head = unhtml(card.match(/<p>([\s\S]*?)<\/p>/)![1]);
+    return [head, ...[...card.matchAll(/<li>([\s\S]*?)<\/li>/g)].map((m) => "- " + unhtml(m[1]))].join("\n");
+  };
+  const owner = await pageOf("u1");
+  assert.equal(
+    shown(owner),
+    "Let this company's apps top up their credit in other apps here with my card when it runs out.\n- About €5 at a time, at most €20 a month\n- The seller's Stripe gets my card (brand, last 4, expiry, name) and emails me the receipt\n- Refunds and disputes go through the seller · Off any time",
+    "the founder's words, the default most in the field"
+  );
+  for (const u of ["u2", "u3"]) assert.ok(!(await pageOf(u)).includes('id="money"'), `${u}: no Money card`);
+  // Turn on with what the field shows: stored exactly as shown, then back to the card
+  const post = (fields: Record<string, string>, user = ADA) => {
+    const body = new URLSearchParams({ op: "agentpay", company: "acme", ...fields });
+    const req = new Request("https://openpolsia.com/billing", { method: "POST", body, headers: { "content-type": "application/x-www-form-urlencoded" } });
+    return handleBillingPage(req, aenv, new URL(req.url), auth(user));
+  };
+  const on = await post({ act: "on", eur: "20" });
+  assert.equal(on.status, 303);
+  assert.equal(on.headers.get("location"), "/dashboard/acme?agentpay=on#money");
+  const row = () => adb.prepare("SELECT month_max_cents, consent_text, consented_at FROM open_autopay WHERE company_id = 'c1'").get() as any;
+  assert.equal(row().month_max_cents, 2000);
+  assert.equal(row().consent_text, shown(owner), "the text stored is the text shown");
+  // A new most: Save stores the text with it, as the card now shows it
+  const saved = await post({ act: "on", eur: "35" });
+  assert.equal(saved.status, 303);
+  const after = await pageOf("u1");
+  assert.match(after, /On since \d{4}-\d\d-\d\d<\/span><button type="submit" name="act" value="off" formnovalidate>Turn off<\/button><button type="submit" name="act" value="on">Save<\/button>/);
+  assert.equal(row().consent_text, shown(after));
+  assert.equal(row().consent_text, autoPayConsent(35));
+  // Turn off: the last consent stays on record
+  const off = await post({ act: "off" });
+  assert.equal(off.headers.get("location"), "/dashboard/acme?agentpay=off#money");
+  assert.equal(row().month_max_cents, 0);
+  assert.equal(row().consent_text, autoPayConsent(35));
+  // Someone who doesn't own it (a member, an admin, another founder): not found, nothing changed
+  for (const u of [{ id: "u2", email: "bob@bobco.example" }, { id: "u3", email: "cyd@none.example" }]) {
+    const r = await post({ act: "on", eur: "50" }, u);
+    assert.equal(r.status, 404, u.id);
+    assert.equal(row().month_max_cents, 0, u.id);
+  }
+  // No saved card: refused
+  adb.exec(`UPDATE wallet SET payment_method_id = NULL WHERE user_id = 'u1'`);
+  assert.equal((await post({ act: "on", eur: "20" })).status, 400);
+  assert.equal(row().month_max_cents, 0);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
