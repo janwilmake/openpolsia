@@ -461,6 +461,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       settings: cleanAll(await rows(db, `SELECT * FROM wallet WHERE user_id = ?`, userId), ["payment_method_id"]),
       ledger: cleanAll(await rows(db, `SELECT * FROM wallet_ledger WHERE user_id = ? ORDER BY id`, userId))
     },
+    // Agents buying (agent-mandate.ts): what they agreed to, when, on which page
+    agentsBuying: cleanAll(await rows(db, `SELECT month_max_cents, consent_text, consent_version, consent_page, card_label, consented_at, revoked_at FROM agent_mandate WHERE user_id = ?`, userId)),
     connections: grants.map((g) => clean(g)),
     // With the name the AI sent, when it was another (migration 0202; before it: without)
     toolCalls: await db
@@ -822,6 +824,8 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `UPDATE social_personal_post SET approved_by = NULL WHERE approved_by = ?`,
     `DELETE FROM domain_oauth_state WHERE user_id = ?`,
     `DELETE FROM wallet WHERE user_id = ?`,
+    // Agents buying (agent-mandate.ts): no card, no mandate
+    `DELETE FROM agent_mandate WHERE user_id = ?`,
     `DELETE FROM account_secret WHERE user_id = ?`,
     `DELETE FROM account_secret_retired WHERE user_id = ?`,
     // Where they placed companies (company-tree.ts): their own structure

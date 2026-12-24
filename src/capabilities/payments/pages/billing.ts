@@ -23,7 +23,7 @@ import { moneyText } from "../money";
 import { recurringTotals, usedThisMonth, type FinCompany, type Finances, type Recurring } from "../finances";
 import type { RevenueLine } from "../stripe-connect";
 import type { DailyCharts } from "../daily-costs";
-import { companyPath } from "../../../platform/company-path";
+import { mandateBox } from "../agent-mandate";
 import { DAILY_CHART_CSS, DAILY_CHART_SCRIPT_HASH, dailyChartsHTML, type ChartLinks } from "./daily-chart";
 import { PICTURE_IMG_SRC } from "../../../platform/picture";
 import { CHEVRON, PROMPT_MENU_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, promptMenu } from "../../../platform/pages/routines-button";
@@ -116,6 +116,9 @@ h3 small{font-family:var(--sans);font-weight:400;font-size:13px;color:var(--mute
 .money input{width:64px;border:0;background:transparent;color:var(--ink);font:600 15px var(--sans);padding:8px 0;font-variant-numeric:tabular-nums;outline:none}
 .check{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--muted);cursor:pointer}
 .check input{width:16px;height:16px;accent-color:var(--forest)}
+.check.agents{align-items:flex-start;font-size:13px;line-height:1.45}
+.check.agents input{flex:none;margin-top:1px}
+input.eur{width:72px;font:600 15px var(--sans);border:1px solid var(--rule);border-radius:8px;padding:2px 6px;margin:0 2px;background:var(--paper);color:var(--ink)}
 button{font:600 14px var(--sans);border-radius:999px;padding:9px 18px;cursor:pointer;border:1px solid var(--ink);background:var(--ink);color:var(--paper);white-space:nowrap;transition:transform .15s ease}
 button:hover{transform:translateY(-1px)}
 .feat button.pri{background:var(--forest);border-color:var(--forest);color:var(--paper)}
@@ -274,6 +277,7 @@ ${v.toppedUp ? "" : `<div><dt>Free this month</dt><dd>${m(v.allowance.usedUsd)} 
 <form method="post" action="/billing"><input type="hidden" name="op" value="topup">
 <div class="row"><span class="muted">${v.card ? "Top up" : "First top-up"}</span>${moneyInput(v.card ? "Pay (USD)" : "Pay and save a card (USD)", `name="amount" type="number" min="10" max="1000" value="20"`)}
 <label class="check"><input type="checkbox" name="auto" value="1"${v.autoOn || !v.card ? " checked" : ""}> Auto-recharge: below $5, add $20</label></div>
+<div class="row">${mandateBox(brand)}</div>
 <div class="row"><button type="submit"${v.card ? ` class="sec"` : ""}>${v.card ? "Pay" : "Add card"}</button></div>
 </form>
 ${v.card ? `<div class="row"><span class="muted">Auto-recharge ${v.autoOn ? `on: below ${m(v.belowUsd)}, add ${m(v.amountUsd)}` : "off"}</span><span class="acts"><form method="post" action="/billing"><input type="hidden" name="op" value="auto"><input type="hidden" name="on" value="${v.autoOn ? "0" : "1"}"><button type="submit" class="sec sm">${v.autoOn ? "Turn off" : "Turn on"}</button></form></span></div>` : ""}
@@ -303,7 +307,7 @@ ${v.done ? `<p class="msg">${escapeHtml(v.done)}</p>` : ""}${bad}${v.fin ? alert
 ${summary}
 ${dailyChartsHTML(v.daily, chartLinks(null))}
 ${v.fin ? companies : ""}
-${monthlyHTML(v)}
+${monthlyHTML(v, brand)}
 <div class="grid">${card}${limits}</div>
 ${v.fin ? historyHTML(v.fin) + recurringHTML(v.fin) + usage : usage}`,
     brand,
@@ -316,7 +320,7 @@ ${v.fin ? historyHTML(v.fin) + recurringHTML(v.fin) + usage : usage}`,
 
 /** The monthly top-up's part of /billing: what runs, or the form that
  *  starts it (the amount the agent proposed filled in). */
-function monthlyHTML(v: BillingV3View): string {
+function monthlyHTML(v: BillingV3View, brand: Brand): string {
   const m = (n: number) => `$${n % 1 ? n.toFixed(2) : n}`;
   const min = v.monthlyMin ?? 10;
   const max = v.monthlyMax ?? 1000;
@@ -330,7 +334,8 @@ function monthlyHTML(v: BillingV3View): string {
     return `<section class="card feat">
 <h2>Monthly top-up</h2>
 <form method="post" action="/billing"><input type="hidden" name="op" value="monthly"><input type="hidden" name="act" value="set">
-<div class="row">${amount(ask, "Add to your wallet each month")}<button type="submit" class="pri">Start ${escapeHtml(m(ask))} a month</button></div></form>
+<div class="row">${amount(ask, "Add to your wallet each month")}<button type="submit" class="pri">Start ${escapeHtml(m(ask))} a month</button></div>
+<div class="row">${mandateBox(brand)}</div></form>
 <p class="note">First charge now${v.card ? ", on your saved card" : `; $${v.bonusUsd ?? 5} bonus on your first card`}. Change, pause or stop any time.</p>
 </section>`;
   }
@@ -478,8 +483,8 @@ export interface BillingCompanyView {
   now?: number;
 }
 
-/** "Agents buying in other apps" is on the company page (Money): one line here */
-const agentPayLine = (c: FinCompany) => `<p class="muted">Agents buying: <a href="${escapeHtml(companyPath(c, "#money"))}">on the company page</a></p>`;
+/** "Agents buying in other apps" is one per person (agent-mandate.ts), on /account: one line here */
+const agentPayLine = () => `<p class="muted">Agents buying: <a href="/account#agents-buying">on your account page</a></p>`;
 
 export function billingCompanyHTML(v: BillingCompanyView, brand: Brand = DEFAULT_BRAND): string {
   const f = v.fin;
@@ -504,7 +509,7 @@ ${alertsHTML(f)}
 ${summary}
 ${dailyChartsHTML(v.daily, chartLinks(c))}
 ${moneyInHTML(v.moneyIn)}
-${agentPayLine(c)}
+${agentPayLine()}
 ${historyHTML(f)}
 ${recurringHTML(f)}`,
     brand,

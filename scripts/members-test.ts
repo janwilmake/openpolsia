@@ -371,7 +371,7 @@ await test("before migration 0072: the owner works as before; members says teams
 main.exec(readFileSync(join(ROOT, "migrations/0072_members.sql"), "utf8"));
 // Domains on their way in (handover.ts waits for them): the table only
 main.exec(readFileSync(join(ROOT, "migrations/0185_domain_transfer_in.sql"), "utf8").split(/^ALTER TABLE/m)[0]);
-for (const m of ["0118_start_flow", "0119_start_flow_company", "0106_company_app", "0121_invite_why", "0189_open_autopay"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+for (const m of ["0118_start_flow", "0119_start_flow_company", "0106_company_app", "0121_invite_why"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 main.exec(`ALTER TABLE company_app ADD COLUMN live INTEGER NOT NULL DEFAULT 1`);
 
 await test("before migration 0085: activity says it isn't recorded yet; calls work as before", async () => {

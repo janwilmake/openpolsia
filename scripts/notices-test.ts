@@ -399,8 +399,9 @@ await test("the terms of 2027-02-01-b: 2027-02-01 (locked) plus only Open Access
   assert.equal(strip(p.html, added.privacy), raw("privacy-2027-02-01"));
   // What it adds (the live pages before the BV say the same)
   const flat = (h: string) => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-  for (const f of ["terms-2027-02-01-b", "terms"]) assert.match(flat(raw(f)), /copied to that company's Stripe account \(it sees the card's brand, last 4 digits, expiry and billing name\) and charged there, and its Stripe receipt goes to the owner's email address/, f);
-  for (const f of ["privacy-2027-02-01-b", "privacy"]) for (const want of [/SHA-256 of each key/, /each paid call for 90 days \(when, the method and path/, /daily totals of free and paid calls for 400 days/, /each top-up \(Stripe's payment id/, /a hash of the IP address that changes every day, deleted after 24 hours/, /__Host-fk_key, one year/, /the owner's email address goes to Stripe as the receipt address/]) assert.match(flat(raw(f)), want, `${f}: ${want}`);
+  // (the live pages before the BV: one mandate per payer since 24 Dec 2026, agent-mandate.ts: "your" card and email, not the owner's)
+  for (const [f, who] of [["terms-2027-02-01-b", "the owner's"], ["terms", "your"]]) assert.match(flat(raw(f)), new RegExp(`copied to that company's Stripe account \\(it sees the card's brand, last 4 digits, expiry and billing name\\) and charged there, and its Stripe receipt goes to ${who} email address`), f);
+  for (const [f, who] of [["privacy-2027-02-01-b", "the owner's"], ["privacy", "your"]]) for (const want of [/SHA-256 of each key/, /each paid call for 90 days \(when, the method and path/, /daily totals of free and paid calls for 400 days/, /each top-up \(Stripe's payment id/, /a hash of the IP address that changes every day, deleted after 24 hours/, /__Host-fk_key, one year/, new RegExp(`${who} email address goes to Stripe as the receipt address`)]) assert.match(flat(raw(f)), want, `${f}: ${want}`);
   // The final text, rendered as written; the hashes the admin publishes are the files' own, and the live hashes from the date
   assert.doesNotMatch(t.html + p.html, /\{\{|<!--\/?if:/);
   const anyEnv = { ...env, STRIPE_TAX: "1", FEE_FLAT_FROM: "2027-02-01T00:00:00Z", PRICING_V3_BILLING_FROM: "2027-02-01T00:00:00Z" };

@@ -12,6 +12,7 @@
 // options.
 // Stripe and Resend are faked; Node's SQLite stands in for D1.
 // Run: node scripts/check.mjs wallet
+import { mandateAsk, mandateMetadata } from "../src/capabilities/payments/agent-mandate";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -449,6 +450,32 @@ await test("Checkout done: the subscription mirrored, the card saved, the bonus,
   // Its updates and invoices are the wallet's too (by metadata or by its id)
   assert.equal(await handleWalletEvent(env, event("customer.subscription.updated", { id: "sub_m1", metadata: {} })), true);
   assert.equal(await handleWalletEvent(env, event("customer.subscription.updated", { id: "sub_plan", metadata: {} })), false, "another subscription: the plan's handling");
+});
+
+await test("Agents buying, its box ticked at the monthly top-up: the mandate on the card the subscription saved; another card than the wallet's: none; unticked: none", async () => {
+  const { db, d1 } = freshDb();
+  db.exec(readFileSync(join(ROOT, "migrations/0203_agent_mandate.sql"), "utf8").split("ALTER TABLE")[0]);
+  const env = envOf(d1);
+  const box = mandateMetadata(mandateAsk(DEFAULT_BRAND, "monthly", true, Date.now() - 60_000));
+  subs.set("sub_plain", sub({ id: "sub_plain", userId: "u1" }));
+  await handleWalletEvent(env, checkoutDone("sub_plain"));
+  assert.equal(q(db, `SELECT COUNT(*) AS n FROM agent_mandate`)[0].n, 0, "unticked: none");
+  db.exec(`DELETE FROM monthly_topup`);
+  subs.set("sub_box", sub({ id: "sub_box", userId: "u1", metadata: { op_kind: MONTHLY_KIND, user_id: "u1", ...box } }));
+  await handleWalletEvent(env, checkoutDone("sub_box"));
+  const row = q(db, `SELECT * FROM agent_mandate WHERE user_id = 'u1'`)[0];
+  assert.deepEqual([row.month_max_cents, row.consent_page, row.payment_method_id, row.stripe_customer_id, row.card_label], [2000, "monthly", "pm_card", "cus_ada", "visa 4242"]);
+  // The wallet keeps a card saved before: a subscription with another card covers none
+  db.exec(`DELETE FROM agent_mandate; DELETE FROM monthly_topup; UPDATE wallet SET payment_method_id = 'pm_older' WHERE user_id = 'u1'`);
+  subs.set("sub_other", sub({ id: "sub_other", userId: "u1", metadata: { op_kind: MONTHLY_KIND, user_id: "u1", ...mandateMetadata(mandateAsk(DEFAULT_BRAND, "monthly", true)) } }));
+  await handleWalletEvent(env, checkoutDone("sub_other"));
+  assert.equal(q(db, `SELECT COUNT(*) AS n FROM agent_mandate`)[0].n, 0);
+  // The saved-card start passes the box on to the subscription's metadata
+  calls.length = 0;
+  db.exec(`DELETE FROM monthly_topup`);
+  await setMonthlyByFounder(env, { id: "u1", email: "ada@acme.example" }, 2000, { origin: "https://openpolsia.com", brand: DEFAULT_BRAND, customer: async () => "cus_ada", mandate: mandateAsk(DEFAULT_BRAND, "monthly", true) });
+  const made = calls.find((c) => c.op === "create" || c.op === "checkout")!;
+  assert.equal((made.params.metadata ?? made.params.subscription_data?.metadata).agents_mandate_page, "monthly");
 });
 
 await test("a card that brought another account its bonus: no bonus, and the first charge at once (the trial ends)", async () => {

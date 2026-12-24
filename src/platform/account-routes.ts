@@ -13,6 +13,8 @@ import { FOR_CHAT, STEPUP_CLEAR, useStepup, verifyHref } from "./stepup";
 import { deleteIntro, introInput, saveIntro } from "./founder-intro";
 import { ACCOUNT_SOCIALS_API, changeAccountSocials } from "../capabilities/social/account-socials";
 import { CONSENT_HEADERS, accountDeletePageHTML, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
+import { AGENTS_BUYING_PATH } from "../capabilities/payments/agent-mandate";
+import { handleAgentsBuying } from "../capabilities/payments/pages/agents-buying";
 
 export const ACCOUNT_EXPORT_API = "/api/account/export";
 export const ACCOUNT_DELETE_API = "/api/account/delete-link";
@@ -100,6 +102,9 @@ export async function handleAccountRoutes(request: Request, env: Env, ctx: Pick<
     if ("error" in r) return pageOf("Not connected", r.error, r.status);
     return new Response(null, { status: 303, headers: { Location: r.to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
   }
+
+  // Agents buying (agent-mandate.ts): the person's own mandate, its page
+  if (p === AGENTS_BUYING_PATH) return handleAgentsBuying(request, env, url, auth);
 
   if (!p.startsWith(DELETE_PATH)) return null;
   if (request.method !== "GET" && request.method !== "POST") return pageOf("Not here", "Open the link in your browser.", 405);

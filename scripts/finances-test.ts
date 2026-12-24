@@ -12,10 +12,14 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { agentPayView, handleBillingPage } from "../src/mcp/mcp-account";
-import { companyNotice, companyPageHTML } from "../src/platform/pages/account-pages";
+import { handleBillingPage } from "../src/mcp/mcp-account";
 import { companyOverview } from "../src/platform/overview";
-import { autoPayConsent } from "../src/capabilities/hosting/app-open-consent";
+import { AGENTS_BUYING_PATH, mandateText } from "../src/capabilities/payments/agent-mandate";
+import { handleAgentsBuying } from "../src/capabilities/payments/pages/agents-buying";
+import { topUpSessionParams, walletStripe } from "../src/capabilities/payments/wallet-stripe";
+import { monthlyCheckoutParams } from "../src/capabilities/payments/monthly-topup";
+import { DEFAULT_BRAND } from "../src/platform/brand";
+import { movedNotice } from "../src/platform/pages/account-pages";
 import { financesCsv, financesOf, ownedCompanies, recurringTotals, type Recurring } from "../src/capabilities/payments/finances";
 import { nextRenewalPriceCents, renewalChargeDay, usd } from "../src/capabilities/domains/domain-sales";
 import { statementOf, walletSpendCents } from "../src/capabilities/payments/billing-cycle";
@@ -834,77 +838,119 @@ await test("the EU mark (eu-mark.ts): \" · EU\" in the picker's option of a com
   assert.ok(!after.includes('class="eu"') && !after.includes(" · EU"), "none in the EU: no mark");
 });
 
-await test("Agents buying: the owner's Money card on the company page, not /billing's (one line links there); the text stored is the text shown; never another's", async () => {
+await test("Agents buying: an unticked box at the card moment (top-up, monthly top-up); ticked, the Checkout carries what it said; the company page has no switch", async () => {
+  const { db: adb, d1: ad1 } = freshDb();
+  const aenv = { ...envOf(ad1), STRIPE_SECRET_KEY: "sk_test_fake" };
+  const page = await text(await open(aenv, "/billing"));
+  const box = `<label class="check agents"><input type="checkbox" name="agents" value="1"> ${mandateText(brandOfHost("openpolsia.com"), 2000).replace(/'/g, "&#39;")}</label>`;
+  assert.equal(page.split(box).length - 1, 1, "in the top-up's form (Ada's monthly top-up runs: no start form)");
+  adb.exec(`DELETE FROM monthly_topup`);
+  assert.equal((await text(await open(aenv, "/billing"))).split(box).length - 1, 2, "and in the monthly top-up's start form");
+  assert.doesNotMatch(page, /name="agents"[^>]*checked/, "never ticked by default");
+  assert.match(mandateText(brandOfHost("openpolsia.com"), 2000), /^Let my AI also buy from other apps on OpenPolsia with this card, up to €20 a month\. The app charges my card and emails me the receipt; I can turn it off anytime on my account page\.$/);
+  // The top-up's POST: the box's words go to Stripe only when ticked
+  const real = { ...walletStripe };
+  const asked: any[] = [];
+  walletStripe.customer = async () => "cus_ada";
+  walletStripe.topUpSession = async (_env: any, o: any) => {
+    asked.push(o);
+    return "https://checkout.stripe.com/c/pay/x";
+  };
+  try {
+    const post = (fields: Record<string, string>) => {
+      const req = new Request("https://openpolsia.com/billing", { method: "POST", body: new URLSearchParams({ op: "topup", amount: "20", ...fields }), headers: { "content-type": "application/x-www-form-urlencoded" } });
+      return handleBillingPage(req, aenv, new URL(req.url), auth(ADA));
+    };
+    assert.equal((await post({})).status, 303);
+    assert.equal(asked[0].mandate, null, "unticked: no mandate");
+    assert.equal((await post({ agents: "1" })).status, 303);
+    assert.equal(asked[1].mandate.cents, 2000);
+    assert.equal(asked[1].mandate.page, "billing");
+    assert.equal(asked[1].mandate.text, mandateText(brandOfHost("openpolsia.com"), 2000), "the text the box showed");
+  } finally {
+    Object.assign(walletStripe, real);
+  }
+  // In the Checkout's metadata (session, its PaymentIntent and its invoice), only for a top-up that saves the card
+  const ask = { cents: 2000, text: "t", page: "billing" as const, at: 1 };
+  const params = topUpSessionParams({} as any, { customer: "cus", cents: 2000, userId: "u1", saveCard: true, returnUrl: "https://x/billing", brand: DEFAULT_BRAND, mandate: ask });
+  for (const m of [params.metadata, params.payment_intent_data.metadata] as any[]) assert.deepEqual([m.agents_mandate, m.agents_mandate_page, m.agents_mandate_at, m.agents_mandate_text], ["2000", "billing", "1", "t"]);
+  assert.equal((topUpSessionParams({} as any, { customer: "cus", cents: 2000, userId: "u1", saveCard: false, returnUrl: "https://x/billing", brand: DEFAULT_BRAND, mandate: ask }).metadata as any).agents_mandate, undefined, "no card saved: no mandate");
+  assert.equal((topUpSessionParams({} as any, { customer: "cus", cents: 2000, userId: "u1", saveCard: true, returnUrl: "https://x/billing", brand: DEFAULT_BRAND }).metadata as any).agents_mandate, undefined);
+  const monthly = monthlyCheckoutParams({} as any, { customer: "cus", cents: 5000, userId: "u1", product: "p", trialEnd: null, returnUrl: "https://x/billing", brand: DEFAULT_BRAND, mandate: { ...ask, page: "monthly" } });
+  assert.equal((monthly.subscription_data.metadata as any).agents_mandate_page, "monthly");
+  // /billing?company=acme: one line to the account page; the company page: no switch, no card
+  const bill = await text(await open(aenv, "/billing?company=acme"));
+  assert.ok(bill.includes('<p class="muted">Agents buying: <a href="/account#agents-buying">on your account page</a></p>'));
+  const company = (await companyOverview(ad1, "u1", "c1"))!;
+  const cp = companyPageHTML({ email: "x@example.com", company, approvals: 0 });
+  assert.ok(!cp.includes('id="money"') && !cp.includes("agentpay"), "no Money card");
+  assert.equal(movedNotice(new URLSearchParams("agentpay=on")), null, "its old line is gone");
+  void adb;
+});
+
+await test("Agents buying: its page (the 402's link, /account's change): the line as shown is stored, with the card; off at once; /account's one line with this month per company", async () => {
   const { db: adb, d1: ad1 } = freshDb();
   const aenv = envOf(ad1);
-  // /billing?company=acme: one line to the company page's Money card, no form
-  const bill = await text(await open(aenv, "/billing?company=acme"));
-  assert.ok(bill.includes('<p class="muted">Agents buying: <a href="/dashboard/acme#money">on the company page</a></p>'));
-  assert.ok(!bill.includes('value="agentpay"') && !bill.includes("Let this company"), "no form, no consent there");
-  // The company page: the owner's card (with a saved card), a member's and an admin's without it
-  adb.exec(`INSERT INTO wallet (user_id, payment_method_id, card_label, created_at, updated_at) VALUES ('u1', 'pm_saved', 'Visa 4242', '${iso(NOW)}', '${iso(NOW)}')`);
-  adb.exec(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', 'member', '${iso(NOW)}'), ('c1', 'u3', 'admin', '${iso(NOW)}')`);
-  const pageOf = async (userId: string) => {
-    const company = (await companyOverview(ad1, userId, "c1"))!;
-    const agentPay = company.role === "owner" ? await agentPayView(ad1, "c1", userId) : null;
-    return companyPageHTML({ email: "x@example.com", company, approvals: 0, agentPay });
+  const go = (method: string, path: string, fields?: Record<string, string>, user: { id: string; email: string } | null = ADA) => {
+    const req = new Request("https://openpolsia.com" + path, { method, ...(fields ? { body: new URLSearchParams(fields), headers: { "content-type": "application/x-www-form-urlencoded" } } : {}) });
+    return handleAgentsBuying(req, aenv, new URL(req.url), auth(user));
   };
-  const unhtml = (h: string) => h.replace(/<[^>]+>/g, "").replace(/&#39;|&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
-  /** The consent as the card shows it: its first line, then its points, the field as the amount in it */
-  const shown = (h: string) => {
-    const card = h.match(/<div class="card money" id="money">[\s\S]*?<\/form><\/div>/)![0].replace(/<input aria-label="A month at most \(EUR\)"[^>]*value="(\d+)">/, "$1");
-    const head = unhtml(card.match(/<p>([\s\S]*?)<\/p>/)![1]);
-    return [head, ...[...card.matchAll(/<li>([\s\S]*?)<\/li>/g)].map((m) => "- " + unhtml(m[1]))].join("\n");
-  };
-  const owner = await pageOf("u1");
-  assert.equal(
-    shown(owner),
-    "Let this company's apps top up their credit in other apps here with my card when it runs out.\n- About €5 at a time, at most €20 a month\n- The seller charges my card through its Stripe (it sees brand, last 4, expiry, name) and emails me the receipt\n- Refunds and disputes go through the seller · Off any time",
-    "the founder's words, the default most in the field"
-  );
-  for (const u of ["u2", "u3"]) assert.ok(!(await pageOf(u)).includes('id="money"'), `${u}: no Money card`);
-  // Turn on with what the field shows: stored exactly as shown, then back to the card
-  const post = (fields: Record<string, string>, user = ADA) => {
-    const body = new URLSearchParams({ op: "agentpay", company: "acme", ...fields });
-    const req = new Request("https://openpolsia.com/billing", { method: "POST", body, headers: { "content-type": "application/x-www-form-urlencoded" } });
-    return handleBillingPage(req, aenv, new URL(req.url), auth(user));
-  };
-  const on = await post({ act: "on", eur: "20" });
+  const row = () => adb.prepare("SELECT * FROM agent_mandate WHERE user_id = 'u1'").get() as any;
+  // Signed out: to sign in, then back
+  const out = await go("GET", AGENTS_BUYING_PATH + "?via=app", undefined, null);
+  assert.equal(out.status, 302);
+  // No saved card: the button is off, a POST refused
+  const none = await text(await go("GET", AGENTS_BUYING_PATH + "?via=app"));
+  assert.match(none, /<button type="submit" class="pri" disabled>Allow<\/button>/);
+  assert.equal((await go("POST", AGENTS_BUYING_PATH, { op: "on", eur: "20", via: "app" })).status, 400);
+  assert.equal(row(), undefined);
+  adb.exec(`INSERT INTO wallet (user_id, payment_method_id, card_label, created_at, updated_at) VALUES ('u1', 'pm_saved', 'visa 4242', '${iso(NOW)}', '${iso(NOW)}')`);
+  adb.exec(`INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_ada')`);
+  const shown = await text(await go("GET", AGENTS_BUYING_PATH + "?via=app"));
+  // The line as the page shows it, its field read as the amount
+  const unhtml = (h: string) => h.replace(/<input aria-label="A month at most \(EUR\)"[^>]*value="(\d+)"[^>]*>/, "$1").replace(/<[^>]+>/g, "").replace(/&#39;/g, "'").replace(/&amp;/g, "&");
+  const line = unhtml(shown.match(/<form method="post" action="\/account\/agents-buying">[\s\S]*?<p>([\s\S]*?)<\/p>/)![1]);
+  assert.equal(line, mandateText(brandOfHost("openpolsia.com"), 2000));
+  // Allow: stored as shown, the link's page, the saved card
+  const on = await go("POST", AGENTS_BUYING_PATH, { op: "on", eur: "20", via: "app" });
   assert.equal(on.status, 303);
-  assert.equal(on.headers.get("location"), "/dashboard/acme?agentpay=on#money");
-  const row = () => adb.prepare("SELECT month_max_cents, consent_text, consented_at FROM open_autopay WHERE company_id = 'c1'").get() as any;
-  assert.equal(row().month_max_cents, 2000);
-  assert.equal(row().consent_text, shown(owner), "the text stored is the text shown");
-  // A new most: Save stores the text with it, as the card now shows it
-  const saved = await post({ act: "on", eur: "35" });
-  assert.equal(saved.status, 303);
-  const after = await pageOf("u1");
-  assert.match(after, /On since \d{4}-\d\d-\d\d<\/span><button type="submit" name="act" value="on">Save<\/button><button type="submit" name="act" value="off" formnovalidate>Turn off<\/button>/);
-  assert.equal(row().consent_text, shown(after));
-  assert.equal(row().consent_text, autoPayConsent(35));
-  // Turn off: the last consent stays on record
-  const off = await post({ act: "off" });
-  assert.equal(off.headers.get("location"), "/dashboard/acme?agentpay=off#money");
-  assert.equal(row().month_max_cents, 0);
-  assert.equal(row().consent_text, autoPayConsent(35));
-  // Someone who doesn't own it (a member, an admin, another founder): not found, nothing changed
-  for (const u of [{ id: "u2", email: "bob@bobco.example" }, { id: "u3", email: "cyd@none.example" }]) {
-    const r = await post({ act: "on", eur: "50" }, u);
-    assert.equal(r.status, 404, u.id);
-    assert.equal(row().month_max_cents, 0, u.id);
-  }
-  // The line after the POST only while it says what is saved (a stale or hand-made link: none)
-  const q = (s: string) => new URLSearchParams(s);
-  assert.equal(companyNotice(q("agentpay=off"), false), "Agents buying is off.");
-  assert.equal(companyNotice(q("agentpay=on"), true), "Agents buying is on.");
-  assert.equal(companyNotice(q("agentpay=on"), false), null, "says on, is off");
-  assert.equal(companyNotice(q("agentpay=off"), true), null, "says off, is on");
-  assert.equal(companyNotice(q("agentpay=on"), null), null, "not the owner's page");
-  assert.equal(companyNotice(q("agentpay=on&deleted=1"), false), "Company deleted.", "another line still shows");
-  // No saved card: refused
-  adb.exec(`UPDATE wallet SET payment_method_id = NULL WHERE user_id = 'u1'`);
-  assert.equal((await post({ act: "on", eur: "20" })).status, 400);
-  assert.equal(row().month_max_cents, 0);
+  assert.equal(on.headers.get("location"), AGENTS_BUYING_PATH + "?done=on&via=app");
+  assert.deepEqual([row().month_max_cents, row().consent_text, row().consent_page, row().payment_method_id, row().stripe_customer_id, row().card_label, row().revoked_at], [2000, line, "link", "pm_saved", "cus_ada", "visa 4242", null]);
+  // Change from /account: the new most in the text, its page
+  await new Promise((r) => setTimeout(r, 2));
+  assert.equal((await go("POST", AGENTS_BUYING_PATH, { op: "on", eur: "35", via: "account" })).status, 303);
+  assert.deepEqual([row().month_max_cents, row().consent_page], [3500, "account"]);
+  assert.match(row().consent_text, /up to €35 a month/);
+  const changed = await text(await go("GET", AGENTS_BUYING_PATH));
+  assert.match(changed, /On since \d{4}-\d\d-\d\d, up to €35 a month, visa 4242\./);
+  assert.match(changed, /<button type="submit" class="pri">Save<\/button><button type="submit" name="op" value="off" class="sec" formnovalidate>Turn off<\/button>/);
+  for (const eur of ["0", "1001", "2.5", "x"]) assert.equal((await go("POST", AGENTS_BUYING_PATH, { op: "on", eur })).status, 400, eur);
+  assert.equal(row().month_max_cents, 3500);
+  // Someone else signed in: their own record, never this one
+  assert.equal((await go("POST", AGENTS_BUYING_PATH, { op: "off" }, { id: "u2", email: "bob@bobco.example" })).status, 303);
+  assert.equal(row().revoked_at, null);
+  // /account's line: on, with what agents spent this month per company that bought
+  adb.exec(`INSERT INTO open_autopay_charge (id, payer_company_id, payer_user_id, seller_company_id, app, caller_id, cents, currency, eur_cents, status, created_at) VALUES
+    ('a', 'c1', 'u1', 'c3', 'api', 'o1', 500, 'eur', 500, 'succeeded', '${iso(NOW)}'), ('b', 'c2', 'u1', 'c3', 'api', 'o2', 500, 'eur', 500, 'succeeded', '${iso(NOW)}'),
+    ('c', 'c2', 'u1', 'c3', 'api', 'o2', 500, 'eur', 500, 'failed', '${iso(NOW)}'), ('d', 'c1', 'u1', 'c3', 'api', 'o1', 500, 'eur', 500, 'succeeded', '2000-01-01T00:00:00.000Z')`);
+  const { agentsBuyingView } = await import("../src/capabilities/payments/agent-mandate");
+  const v = await agentsBuyingView(ad1, "u1");
+  assert.deepEqual(v, { monthMaxCents: 3500, spent: [{ name: "Acme", eurCents: 500 }, { name: "Bakery <b>", eurCents: 500 }] }, "a refusal that never reached Stripe and last month's: not counted");
+  const acc = accountPageHTML({ email: "ada@acme.example", approvals: 0, agentsBuying: v });
+  assert.ok(acc.includes(`<span>Agents buying: up to €35 a month · <a href="/account/agents-buying">change</a> · <form method="post" action="/account/agents-buying" class="inl"><input type="hidden" name="op" value="off"><input type="hidden" name="back" value="account"><button type="submit" class="link">turn off</button></form></span><span class="hint">This month: Acme €5 · Bakery &lt;b&gt; €5</span>`));
+  // Turn off (from /account: back there): at once, the record kept
+  const off = await go("POST", AGENTS_BUYING_PATH, { op: "off", back: "account" });
+  assert.equal(off.headers.get("location"), "/account#agents-buying");
+  assert.ok(row().revoked_at);
+  assert.match(row().consent_text, /€35/);
+  const offView = await agentsBuyingView(ad1, "u1");
+  assert.equal(offView.monthMaxCents, null);
+  assert.ok(accountPageHTML({ email: "x", approvals: 0, agentsBuying: offView }).includes(`<span>Agents buying: off · <a href="/account/agents-buying">turn on</a></span>`));
+  // A wallet card saved since: the page says so; allowing again covers it
+  adb.exec(`UPDATE wallet SET payment_method_id = 'pm_new', card_label = 'mastercard 5555' WHERE user_id = 'u1'`);
+  await new Promise((r) => setTimeout(r, 2));
+  assert.equal((await go("POST", AGENTS_BUYING_PATH, { op: "on", eur: "20" })).status, 303);
+  assert.deepEqual([row().payment_method_id, row().card_label, row().revoked_at], ["pm_new", "mastercard 5555", null]);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

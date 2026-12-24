@@ -36,6 +36,7 @@ import { late } from "../../late";
 import { checkoutTaxParams, stripeTaxOn, SAAS_TAX_CODE } from "./stripe-tax";
 import { ensureWalletStatement, money } from "./wallet";
 import { cardUnusable, notifyCompanies, surelyRefused } from "./wallet-stripe";
+import { mandateFromCheckout, mandateMetadata, type MandateAsk } from "./agent-mandate";
 import type { Brand } from "../../platform/brand";
 import type { Env } from "../../platform/types";
 
@@ -71,6 +72,8 @@ export interface MonthlySub {
   /** The next invoice (unix seconds): the trial's end, or the period's */
   next: number | null;
   card: { id: string; label: string; fingerprint: string | null } | null;
+  /** Its metadata, when the box "Agents buying" was ticked (agent-mandate.ts) */
+  metadata?: Record<string, string>;
 }
 
 /** An invoice of it, read back from Stripe. */
@@ -103,7 +106,9 @@ export function subOf(s: any): MonthlySub {
         ? { id: String(pm.id), label: `${pm.card?.brand || "card"} ${pm.card?.last4 || ""}`.trim().slice(0, 40), fingerprint: pm.card?.fingerprint ? String(pm.card.fingerprint) : null }
         : typeof pm === "string"
           ? { id: pm, label: "card", fingerprint: null }
-          : null
+          : null,
+    // (only with the box "Agents buying" ticked: agent-mandate.ts)
+    ...(s?.metadata?.agents_mandate ? { metadata: { ...s.metadata } } : {})
   };
 }
 
@@ -279,6 +284,11 @@ export async function syncMonthly(env: MonthlyEnv, subscriptionId: string, now =
       endTrialNow = !bonus && s.status === "trialing" && !(await db.prepare(`SELECT 1 AS x FROM card_bonus WHERE user_id = ?`).bind(userId).first());
     }
     carded = true;
+    // Agents buying, when the box was ticked: on the wallet's card, when it is this one (agent-mandate.ts)
+    if (s.metadata?.agents_mandate) {
+      const walletCard = await db.prepare(`SELECT payment_method_id, card_label FROM wallet WHERE user_id = ?`).bind(userId).first<{ payment_method_id: string | null; card_label: string | null }>();
+      if (walletCard?.payment_method_id === s.card.id) await mandateFromCheckout(db, userId, s.metadata, { customer: s.customer, paymentMethod: s.card.id, label: walletCard.card_label || s.card.label });
+    }
   }
   await db
     .prepare(
@@ -415,8 +425,8 @@ export const itemPrice = (env: Pick<Env, "STRIPE_TAX">, product: string, cents: 
 });
 
 /** The Checkout that saves the card and starts the subscription. Pure. */
-export function monthlyCheckoutParams(env: Pick<Env, "STRIPE_TAX">, o: { customer: string; cents: number; userId: string; product: string; trialEnd: number | null; returnUrl: string; brand: Brand; now?: number }) {
-  const metadata = { op_kind: MONTHLY_KIND, user_id: o.userId };
+export function monthlyCheckoutParams(env: Pick<Env, "STRIPE_TAX">, o: { customer: string; cents: number; userId: string; product: string; trialEnd: number | null; returnUrl: string; brand: Brand; now?: number; mandate?: MandateAsk | null }) {
+  const metadata = { op_kind: MONTHLY_KIND, user_id: o.userId, ...mandateMetadata(o.mandate) };
   const trialEnd = trialEndOf(o.trialEnd, o.now ?? Date.now());
   const trial = trialEnd ? { trial_end: trialEnd } : {};
   return {
@@ -449,7 +459,7 @@ export type MonthlyOutcome = { ok: true; text: string; redirect?: string; pendin
  * a yes and /billing, with two amounts are two idempotency keys, and one
  * key for both would still let two start around its minute.
  */
-export async function setMonthlyByFounder(env: MonthlyEnv, user: { id: string; email: string }, cents: number, o: { origin: string; brand: Brand; customer: () => Promise<string>; now?: number }): Promise<MonthlyOutcome> {
+export async function setMonthlyByFounder(env: MonthlyEnv, user: { id: string; email: string }, cents: number, o: { origin: string; brand: Brand; customer: () => Promise<string>; now?: number; mandate?: MandateAsk | null }): Promise<MonthlyOutcome> {
   if (!Number.isInteger(cents) || cents < MONTHLY.min * 100 || cents > MONTHLY.max * 100) return { ok: false, error: `An amount from $${MONTHLY.min} to $${MONTHLY.max} a month.` };
   if (!env.STRIPE_SECRET_KEY) return { ok: false, error: "Payments aren't available right now. Try again later." };
   let release: (() => Promise<void>) | null;
@@ -470,7 +480,7 @@ export async function setMonthlyByFounder(env: MonthlyEnv, user: { id: string; e
   }
 }
 
-async function setMonthlyLocked(env: MonthlyEnv, user: { id: string; email: string }, cents: number, o: { origin: string; brand: Brand; customer: () => Promise<string>; now?: number }): Promise<MonthlyOutcome> {
+async function setMonthlyLocked(env: MonthlyEnv, user: { id: string; email: string }, cents: number, o: { origin: string; brand: Brand; customer: () => Promise<string>; now?: number; mandate?: MandateAsk | null }): Promise<MonthlyOutcome> {
   const now = o.now ?? Date.now();
   const db = env.DB;
   const had = await monthlyOf(db, user.id);
@@ -510,7 +520,7 @@ async function setMonthlyLocked(env: MonthlyEnv, user: { id: string; email: stri
           payment_behavior: "error_if_incomplete",
           proration_behavior: "none",
           description: `${o.brand.name} monthly usage credit`,
-          metadata: { op_kind: MONTHLY_KIND, user_id: user.id },
+          metadata: { op_kind: MONTHLY_KIND, user_id: user.id, ...mandateMetadata(o.mandate) },
           ...(stripeTaxOn(env) ? { automatic_tax: { enabled: true } } : {})
         },
         `monthly-${user.id}-${cents}-${Math.floor(now / 60_000)}`
@@ -532,7 +542,7 @@ async function setMonthlyLocked(env: MonthlyEnv, user: { id: string; email: stri
       return { ok: true, text: `Monthly top-up on: ${money(cents / 100)} a month on your saved card, the first now.` };
     }
   }
-  const url = await monthlyStripe.checkout(env, monthlyCheckoutParams(env, { customer, cents, userId: user.id, product, trialEnd: null, returnUrl, brand: o.brand, now }));
+  const url = await monthlyStripe.checkout(env, monthlyCheckoutParams(env, { customer, cents, userId: user.id, product, trialEnd: null, returnUrl, brand: o.brand, now, mandate: o.mandate }));
   return { ok: true, text: "On to Stripe.", redirect: url };
 }
 
