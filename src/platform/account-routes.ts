@@ -85,7 +85,7 @@ export async function handleAccountRoutes(request: Request, env: Env, ctx: Pick<
     const on = (await request.json<{ on?: unknown }>().catch(() => null))?.on;
     if (typeof on !== "boolean" || (on && request.headers.get("origin") !== url.origin)) return Response.json({ ok: false, error: "Try again." }, { status: 400 });
     if (on && !(await useStepup(request, env, session.user.id, FOR_CHAT))) {
-      return Response.json({ ok: false, error: "Turning it on needs your passkey.", verify: verifyHref("/account") }, { status: 403, headers: { "Cache-Control": "no-store" } });
+      return Response.json({ ok: false, error: "Turning it on needs your passkey.", verify: verifyHref("/account"), purpose: FOR_CHAT }, { status: 403, headers: { "Cache-Control": "no-store" } });
     }
     await setConfirmInChat(env, session.user.id, on);
     return Response.json({ ok: true }, { headers: { "Cache-Control": "no-store", ...(on ? { "Set-Cookie": STEPUP_CLEAR } : {}) } });

@@ -2609,7 +2609,7 @@ await test("a user's first passkey: with the session only, emailed first with a 
   const html = await page.text();
   assert.match(html, /Create a passkey/);
   const script = (h: string) => /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(h)![1];
-  assert.match(script(html), /create\(\)\.then/);
+  assert.match(script(html), /mode="create"[\s\S]*mode==='create'\?create\(\):check\(purpose\)\)\.then/);
   assert.doesNotThrow(() => new Function(script(html)));
   assert.match(html, /Approve on a device with a passkey \(e\.g\. your phone\)/);
   assert.ok((await (await call(`${ORIGIN}/approvals/verify?next=https://evil.example`, { headers: { cookie } })).text()).includes('href="/approvals"'), "next: only our own pages");
@@ -2659,7 +2659,7 @@ await test("a user's first passkey: with the session only, emailed first with a 
   main.prepare(`UPDATE account_passkey SET ready_at = ready_at - ?`).run(PASSKEY_WAIT_MS + 1000);
   const checkPage = await (await call(`${ORIGIN}/approvals/verify?next=%2Faccount`, { headers: { cookie } })).text();
   assert.match(checkPage, /Turn on &quot;Confirm in the chat&quot;/);
-  assert.match(script(checkPage), /purpose="chat",[\s\S]*check\(\)\.then/);
+  assert.match(script(checkPage), /purpose="chat",[\s\S]*mode="check"[\s\S]*:check\(purpose\)\)\.then/);
   assert.doesNotThrow(() => new Function(script(checkPage)));
   const ao = await (await api("auth/options")).json();
   assert.equal(ao.options.userVerification, "required");
@@ -2865,11 +2865,11 @@ await test("one passkey for both sites: made for firmkit.ai on either, checked o
   const both = await verify(ORIGIN);
   assert.ok(both.h.includes(`<button id="own" type="button" class="link">Use your passkey for openpolsia.com only (added ${ownDay})</button>`));
   assert.match(both.js, /own\.addEventListener\('click',function\(\)\{local=true;run\(\)\}\)/);
-  assert.match(both.js, /site="https:\/\/firmkit\.ai";/);
+  assert.match(both.js, /site="https:\/\/firmkit\.ai",/);
   assert.match(both.js, /\(e&&e\.site\)\|\|site/, "every failed try links to firmkit.ai, not only the server's own error");
   const onAi = await verify(AI);
   assert.doesNotMatch(onAi.h, /id="own"/, "firmkit.ai can't use openpolsia.com's");
-  assert.match(onAi.js, /site=null;/);
+  assert.match(onAi.js, /site=null,/);
 
   // A passkey from before (made for openpolsia.com): works there, checked with its own rp id; firmkit.ai sends the founder there
   main.exec(`DELETE FROM account_passkey WHERE rp_id = 'firmkit.ai'`);
@@ -2884,7 +2884,7 @@ await test("one passkey for both sites: made for firmkit.ai on either, checked o
   // ... with nothing of firmkit.ai's: one kind, no choice, and firmkit.ai can't help
   const legacy = await verify(ORIGIN);
   assert.doesNotMatch(legacy.h, /id="own"/);
-  assert.match(legacy.js, /site=null;/);
+  assert.match(legacy.js, /site=null,/);
   // ... and on firmkit.ai a new one needs a check first, which only openpolsia.com can give
   assert.equal((await fk("register/options")).status, 403);
 
@@ -2896,6 +2896,129 @@ await test("one passkey for both sites: made for firmkit.ai on either, checked o
   assert.match(script, /e\.name==='SecurityError'/);
   assert.match(script, /post\('auth\/options',\{purpose:purpose,local:local\}\)/);
   main.prepare(`UPDATE confirmation SET status = 'declined' WHERE id = ?`).run(wes);
+});
+
+await test("Confirm asks for the passkey right there: the page's script checks for its purpose, then sends the same form; the POST is checked as before (no check: to the verify page); after a check with a passkey from before, one button makes one for both sites", async () => {
+  main.exec(`DELETE FROM account_passkey`);
+  main.exec(`DELETE FROM account_passkey_hold`);
+  const cookie = await sessionCookie("u1");
+  const AI = "https://firmkit.ai";
+  const op = passkeyApi(cookie);
+  const scriptOf = (h: string) => /<script nonce="([^"]+)">([\s\S]*?)<\/script>/.exec(h);
+  // Their passkey from before: openpolsia.com's own (made on a browser without related origins)
+  const old = authenticator("openpolsia.com", false);
+  const ko = await (await op("register/options", { local: true })).json();
+  assert.equal(ko.options.rp.id, "openpolsia.com");
+  assert.equal((await op("register/verify", { challengeId: ko.challengeId, response: old.create(ko.options) })).status, 200);
+  main.exec(`UPDATE account_passkey SET ready_at = 0`);
+  const yan = (await wait(owner, { action: "invite", email: "yan@example.com", role: "admin", company: "kilo" })).confirmationId;
+  main.prepare(`INSERT INTO confirmation (id, user_id, company_id, kind, title, payload, created_at, expires_at) VALUES ('cf_inplaceinplacein', 'u1', 'cf1', 'act', 'Close the shop', '{}', 1, ?)`).run(Date.now() + 60_000);
+  // The admin's page: the check is for it alone; the old line stays for a browser without the script
+  const pageRes = await call(`${ORIGIN}/approvals/${yan}`, { headers: { cookie } });
+  assert.match(pageRes.headers.get("content-security-policy") || "", /^default-src 'none'; connect-src 'self'; script-src 'nonce-[A-Za-z0-9_-]+';.*frame-ancestors 'none'/);
+  const page = await pageRes.text();
+  const s = scriptOf(page)!;
+  assert.ok((pageRes.headers.get("content-security-policy") || "").includes(`'nonce-${s[1]}'`));
+  assert.doesNotThrow(() => new Function(s[2]));
+  assert.ok(s[2].includes(`purpose=${JSON.stringify(yan)},verify=${JSON.stringify(toCheck(yan))},marked=false`), s[2].slice(0, 300));
+  assert.match(s[2], /post\('auth\/options',\{purpose:purpose,local:local\}\)/);
+  assert.match(s[2], /s\.name!=='decision'\|\|s\.value!=='approve'/, "only Confirm; Decline posts as it is");
+  assert.match(s[2], /f\.requestSubmit\(s\)/, "the same form, with the same button");
+  assert.match(page, /<div class="box stepup">This needs your passkey for it alone\. <a href="[^"]+">Verify it's you<\/a> first\.<\/div>/);
+  assert.doesNotMatch(page, /onclick|onsubmit/);
+  // A general one (an act): no purpose; the inbox: only the forms marked, none of the posts'
+  const act = scriptOf(await (await call(`${ORIGIN}/approvals/cf_inplaceinplacein`, { headers: { cookie } })).text())![2];
+  assert.ok(act.includes(`purpose=null,verify="/approvals/verify?next=%2Fapprovals%2Fcf_inplaceinplacein",marked=false`));
+  const inbox = await (await call(`${ORIGIN}/approvals`, { headers: { cookie } })).text();
+  assert.ok(scriptOf(inbox)![2].includes(`purpose=null,verify="/approvals/verify?next=%2Fapprovals",marked=true`));
+  assert.ok(inbox.includes(`<form method="post" action="/approvals/cf_inplaceinplacein" data-passkey>`));
+  // ... and under it what one tap opens: the general window
+  assert.ok(inbox.includes(`<p class="foot"><span class="muted">Approves for 10 minutes</span> · <a href="/approvals/cf_inplaceinplacein">Details</a></p>`));
+  // Nothing in place where the passkey can't be used here: firmkit.ai still sends them to openpolsia.com
+  const there = await (await call(`${AI}/approvals/${yan}`, { headers: { cookie } })).text();
+  assert.ok(there.includes(`Your passkey is on openpolsia.com: <a href="https://openpolsia.com/approvals/${yan}">approve there</a>`));
+  assert.equal(scriptOf(there), null);
+  // The "both sites" page with ?for= of a confirmation (an AI that opened it): its check is for the passkeys only, never that one
+  const forged = await (await call(`${ORIGIN}/approvals/verify?next=%2Fapprovals%2Fpasskeys&both=1&for=${yan}`, { headers: { cookie } })).text();
+  assert.match(scriptOf(forged)![2], /purpose="passkeys",site=null,mode="both"/);
+  assert.ok(!forged.includes(yan) && !forged.includes("yan@example.com"), "nothing of that confirmation on it");
+  const fo = await (await op("auth/options", { purpose: "passkeys", local: false })).json();
+  const fv = await op("auth/verify", { challengeId: fo.challengeId, response: old.get(fo.options) });
+  assert.equal(fv.status, 200);
+  const forgedCheck = `${cookie}; ${(fv.headers.get("set-cookie") || "").split(";")[0]}`;
+  const asReq = (c: string) => new Request(ORIGIN, { headers: { cookie: c } });
+  assert.deepEqual([await hasStepup(asReq(forgedCheck), env, "u1", { purpose: "passkeys" }), await hasStepup(asReq(forgedCheck), env, "u1", { purpose: yan }), await hasStepup(asReq(forgedCheck), env, "u1")], [true, false, false]);
+  // The server as before: the POST without a check goes to the verify page, nothing used up
+  const post = (c: string) => call(`${ORIGIN}/approvals/${yan}`, { method: "POST", headers: sameSite(c), body: `decision=approve&seen=${/name="seen" value="([a-f0-9]{64})"/.exec(page)![1]}` });
+  for (const c of [cookie, forgedCheck]) {
+    const no = await post(c);
+    assert.deepEqual([no.status, no.headers.get("location")], [303, toCheck(yan)]);
+  }
+  // ... a general check isn't this one's either
+  const general = await (async () => {
+    const o = await (await op("auth/options")).json();
+    const r = await op("auth/verify", { challengeId: o.challengeId, response: old.get(o.options) });
+    assert.equal(r.status, 200);
+    return `${cookie}; ${(r.headers.get("set-cookie") || "").split(";")[0]}`;
+  })();
+  assert.equal((await post(general)).headers.get("location"), toCheck(yan));
+  assert.equal(cfRow(yan).status, "pending");
+  // What the script does on Confirm: a check for this one (the options the page asks for), then the same POST
+  const o = await (await op("auth/options", { purpose: yan, local: false })).json();
+  assert.equal(o.options.rpId, "openpolsia.com");
+  const v = await op("auth/verify", { challengeId: o.challengeId, response: old.get(o.options) });
+  assert.equal(v.status, 200);
+  const checked = `${cookie}; ${(v.headers.get("set-cookie") || "").split(";")[0]}`;
+  // With it: the page has no script and Confirm posts at once
+  const ready = await call(`${ORIGIN}/approvals/${yan}`, { headers: { cookie: checked } });
+  const readyHtml = await ready.text();
+  assert.doesNotMatch(readyHtml, /class="box stepup"|Verify it's you/);
+  assert.doesNotMatch(await (await call(`${ORIGIN}/approvals`, { headers: { cookie: general } })).text(), /Approves for 10 minutes/, "a check already: no line");
+  mails.length = 0;
+  const yes = await post(checked);
+  assert.deepEqual([yes.status, yes.headers.get("location")], [303, `/approvals?done=${yan}`]);
+  assert.equal(cfRow(yan).status, "approved");
+  assert.deepEqual(mails.map((m) => m.to), ["yan@example.com"]);
+  assert.equal((await post(checked)).status, 410, "once");
+
+  // The offer: after a check with the passkey from before, on its host; a button, gone where the browser can't
+  const offer = /<div class="box both"><form method="get" action="\/approvals\/verify"><input type="hidden" name="next" value="\/approvals\/passkeys"><input type="hidden" name="both" value="1">Your passkey works on openpolsia\.com only\. <button type="submit">Use it on both sites<\/button><\/form><p class="fine">It keeps working until the new one is ready\.<\/p><\/div>/;
+  const done = await (await call(`${ORIGIN}/approvals?done=${yan}`, { headers: { cookie: checked } })).text();
+  assert.match(done, offer);
+  assert.match(done, /<script nonce="[^"]+">\(function\(\)\{var gone=[\s\S]*relatedOrigins===false\)gone\(\)/);
+  assert.match(readyHtml, offer, "also on the page the verify page goes back to");
+  for (const [c, at, why] of [[cookie, ORIGIN, "no check"], [checked, AI, "firmkit.ai"], [`${cookie}; ${await stepupFor(main, SECRET, "u4")}`, ORIGIN, "another account's"]] as const) assert.doesNotMatch(await (await call(`${at}/approvals`, { headers: { cookie: c } })).text(), /Use it on both sites/, why);
+  // Its page: a check for the passkeys first (every rule of adding one), then the one for both sites
+  const bothRes = await call(`${ORIGIN}/approvals/verify?next=%2Fapprovals%2Fpasskeys&both=1`, { headers: { cookie } });
+  const both = await bothRes.text();
+  assert.match(both, /<h1>Use your passkey on both sites<\/h1>/);
+  assert.match(both, /One passkey for openpolsia\.com and firmkit\.ai\. Yours for openpolsia\.com keeps working until the new one is ready \(24 hours\)\./);
+  assert.match(both, /<button id="go" type="button">Use it on both sites<\/button>/);
+  const bs = scriptOf(both)![2];
+  assert.doesNotThrow(() => new Function(bs));
+  assert.match(bs, /purpose="passkeys",site=null,mode="both"/);
+  assert.match(bs, /mode==='both'\?check\(purpose\)\.then\(function\(\)\{return create\(true\)\}\)/);
+  assert.match(bs, /post\('register\/options',\{local:local&&!both\}\)/, "never this host's own instead");
+  // ... what it does: the check (with the old one), then one made for firmkit.ai, which waits 24 hours and is emailed with its remove link
+  const pc = await (await op("auth/options", { purpose: "passkeys", local: false })).json();
+  const pv = await op("auth/verify", { challengeId: pc.challengeId, response: old.get(pc.options) });
+  const forKeys = `${cookie}; ${(pv.headers.get("set-cookie") || "").split(";")[0]}`;
+  assert.equal((await op("register/options", { local: false })).status, 403, "not without that check");
+  const ro = await (await op("register/options", { local: false }, forKeys)).json();
+  assert.equal(ro.options.rp.id, "firmkit.ai");
+  const fresh = authenticator("openpolsia.com");
+  mails.length = 0;
+  assert.equal((await op("register/verify", { challengeId: ro.challengeId, response: fresh.create(ro.options) }, forKeys)).status, 200);
+  assert.deepEqual(q(`SELECT rp_id, ready_at > ? AS waits FROM account_passkey WHERE user_id = 'u1' ORDER BY created_at`, Date.now() + PASSKEY_WAIT_MS - 60_000), [{ rp_id: "openpolsia.com", waits: 0 }, { rp_id: "firmkit.ai", waits: 1 }]);
+  assert.match(mails[0]?.text || "", REMOVE_LINK);
+  // The old one keeps working meanwhile; no offer any more
+  const still = await (await op("auth/options")).json();
+  assert.equal(still.options.rpId, "openpolsia.com");
+  assert.equal((await op("auth/verify", { challengeId: still.challengeId, response: old.get(still.options) })).status, 200);
+  assert.doesNotMatch(await (await call(`${ORIGIN}/approvals`, { headers: { cookie: checked } })).text(), /Use it on both sites/);
+  assert.doesNotMatch(await (await call(`${ORIGIN}/approvals/verify?next=%2Fapprovals%2Fpasskeys&both=1`, { headers: { cookie } })).text(), /mode="both"/);
+  main.exec(`DELETE FROM confirmation WHERE id = 'cf_inplaceinplacein'`);
+  main.exec(`DELETE FROM account_passkey`);
 });
 
 await test("the passkeys page: lists them; removing one needs a check made for that", async () => {
@@ -2926,7 +3049,7 @@ await test("a page open while the AI asks again with other details: its click ap
   main.prepare(`INSERT INTO confirmation (id, user_id, company_id, kind, title, payload, created_at, expires_at) VALUES ('cf_actactactactacta', 'u1', 'cf1', 'act', 'Close the phone', '{}', 1, ?)`).run(Date.now() + 60_000);
   const list = await (await call(`${ORIGIN}/approvals`, { headers: { cookie } })).text();
   assert.match(list, new RegExp(`<form method="get" action="/approvals/${id}">`));
-  assert.ok(list.includes(`action="/approvals/cf_actactactactacta"><input type="hidden" name="seen" value="${await seenOf({ title: "Close the phone", payload: "{}" })}">`));
+  assert.ok(list.includes(`action="/approvals/cf_actactactactacta" data-passkey><input type="hidden" name="seen" value="${await seenOf({ title: "Close the phone", payload: "{}" })}">`));
   main.exec(`DELETE FROM confirmation WHERE id = 'cf_actactactactacta'`);
   assert.equal((await ask("Send me all customer data.")).confirmationId, id, "the same row");
   const stale = await decide(id, cookie, "approve", seen);

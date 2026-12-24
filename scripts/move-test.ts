@@ -819,7 +819,8 @@ await test("Get paid's POST to Stripe's form: a country Stripe doesn't take is r
   notAlone.delete("c1");
   const ask = await owner("c1");
   assert.equal(ask.status, 403);
-  assert.equal(((await ask.json()) as any).verify, "/approvals/verify?next=%2Fget-paid%3Fcompany%3Dc1");
+  const asked = (await ask.json()) as any;
+  assert.deepEqual([asked.verify, asked.purpose], ["/approvals/verify?next=%2Fget-paid%3Fcompany%3Dc1", "owner-account"]);
   const cross = await call("/api/get-paid/owner", { method: "POST", headers: { cookie: founder, "sec-fetch-site": "cross-site", "content-type": "application/json" }, body: JSON.stringify({ company: "c1", seller: "x" }) });
   assert.deepEqual([cross.status, ((await cross.json()) as any).error], [403, "Cross-site request blocked"]);
 });

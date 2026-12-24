@@ -118,16 +118,25 @@ export function r2S3Origins(env: R2S3Env): string[] {
   return [`https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`, `https://${env.R2_ACCOUNT_ID}.eu.r2.cloudflarestorage.com`];
 }
 
+/** How long one CopyObject may take: R2 copies up to 5 GiB in one request,
+ *  server-side; a copy that hangs past this is given up (a large upload's
+ *  /done holds the path's lock while it waits) */
+export const R2_COPY_TIMEOUT_MS = 10 * 60_000;
+/** R2 answered the copy with an error: it wasn't made. Any other failure
+ *  (a timeout, the network) may still have made it */
+export class R2CopyRefused extends Error {}
 /** A signed request of our own (not a link for someone else): R2 does it,
  *  the bytes never come here. Copy an object within its bucket (S3
  *  CopyObject, up to 5 GiB): the trash of a large file (files.ts
  *  moveObject's serverCopy). */
-export async function r2CopyObject(env: R2S3Env, region: CompanyRegion | null, from: string, to: string, fetcher: typeof fetch = (...a) => fetch(...a)): Promise<void> {
+export async function r2CopyObject(env: R2S3Env, region: CompanyRegion | null, from: string, to: string, fetcher: typeof fetch = (...a) => fetch(...a), timeoutMs = R2_COPY_TIMEOUT_MS): Promise<void> {
   const bucket = region === "eu" ? env.R2_BUCKET_EU! : env.R2_BUCKET!;
   const headers = { "x-amz-copy-source": `/${uriEncode(bucket)}/${uriEncode(from, true)}` };
+  // (the signature's validity is for the request to start, not to finish)
   const url = await presignUrl({ method: "PUT", url: objectUrl(env, region, to), accessKeyId: env.R2_ACCESS_KEY_ID!, secretAccessKey: env.R2_SECRET_ACCESS_KEY!, expires: 300, headers });
-  const res = await fetcher(url, { method: "PUT", headers });
-  const text = await res.text().catch(() => "");
+  const signal = AbortSignal.timeout(timeoutMs);
+  const res = await fetcher(url, { method: "PUT", headers, signal });
+  const text = await res.text();
   // (S3 may answer 200 with an <Error> in the body)
-  if (!res.ok || /<Error>/.test(text)) throw new Error(`R2 copy failed: ${res.status} ${(/<Code>([^<]+)<\/Code>/.exec(text)?.[1] ?? "").slice(0, 60)}`);
+  if (!res.ok || /<Error>/.test(text)) throw new R2CopyRefused(`R2 copy failed: ${res.status} ${(/<Code>([^<]+)<\/Code>/.exec(text)?.[1] ?? "").slice(0, 60)}`);
 }

@@ -42,6 +42,9 @@
 // (approvalPage with a confirmation instead of a link), and Confirm, by
 // the link or the inbox, needs a passkey check of the founder's in the last
 // STEPUP_MS (an AI driving the browser can't pass the system's prompt).
+// Without one, Confirm asks for it right on the page and then sends the
+// same form (passkey-client.ts; 24 December 2026): the POST is checked as
+// ever, only the check is made first.
 // A rule (an app's live one, the posting rule) lasts: its check is made for
 // that card alone and used once, not a batch's (OWN_CHECK_ACTIONS).
 // The chat's yes (via "chat") is the founder's own opt-in and stays as it
@@ -66,7 +69,7 @@ import { adsApprovalPageHTML, adsApprovalView, checkApproval, recordApproval } f
 import { snapshotLanding } from "../ads/ads-landing";
 import { selfFetch } from "../../platform/self-fetch";
 import { cardConfirmationId, closeCardConfirmation, inboxLine, indexCard } from "../../platform/confirmations";
-import { hasStepup, stepupBanner, useStepup, verifyHref } from "../../platform/stepup";
+import { hasStepup, stepupGate, useStepup, verifyHref, withBothSites, withPageScript } from "../../platform/stepup";
 import { ADS_CAMPAIGN_ACTION } from "../ads/ads-const";
 import { STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, STRIPE_OWNER_ACCOUNT_ACTION, STRIPE_SHARED_LINK_ACTION, amountShown, refundedId, heldParams, oneLine } from "./stripe-tools";
 import { sellsOnly } from "./stripe-sell";
@@ -234,6 +237,12 @@ async function approvalLink(request: Request, env: Env, url: URL, auth: Auth, ct
  *  the signed-in founder (via "link"), or the founder's yes in the chat
  *  (via "chat": confirm-in-chat.ts, the only other caller). */
 export async function approvalPage(request: Request, env: Env, url: URL, src: ApprovalSource | string, who: { id: string; email?: string | null; via: "link" | "chat" }, ctx?: ExecutionContext): Promise<Response> {
+  const r = await approvalPageOf(request, env, url, src, who, ctx);
+  // In the browser, after a check with a passkey from before: the offer to use it on both sites
+  return who.via === "link" ? withBothSites(request, env, who.id, url, r) : r;
+}
+
+async function approvalPageOf(request: Request, env: Env, url: URL, src: ApprovalSource | string, who: { id: string; email?: string | null; via: "link" | "chat" }, ctx?: ExecutionContext): Promise<Response> {
   const userId = who.id;
   const now = Date.now();
   const source: ApprovalSource = typeof src === "string" ? { hash: src } : src;
@@ -309,11 +318,13 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
   if (own && !only) return pageOf("Not now", "This can't be checked now. Ask your agent for a new link.", 409);
   const sells = action === STRIPE_LIVE_REQUEST_ACTION && sellsOnly(payload._req);
   const stepped = post || sells || who.via === "chat" || (await hasStepup(request, env, userId, only ? { purpose: only } : {}));
-  // Without one the page says what to do first (verify, add one, wait for it, where it is)
+  // Without one the page says what to do first (verify, add one, wait for it, where it is);
+  // with a passkey ready here, Confirm asks for it in place, then sends the form (checked below as ever)
   const shown = async (r: Response) => {
     if (stepped) return r;
-    const [html, banner] = [await r.text(), await stepupBanner(env, userId, url, url.pathname, only)];
-    return new Response(html.replace("<main>", () => "<main>" + banner), { status: r.status, headers: CONSENT_HEADERS });
+    const [html, gate] = [await r.text(), await stepupGate(env, userId, url, url.pathname, only)];
+    const page = new Response(html.replace("<main>", () => "<main>" + gate.banner), { status: r.status, headers: CONSENT_HEADERS });
+    return gate.script ? withPageScript(page, gate.script) : page;
   };
   // A post that can't go out now: why, and Reject (else it could never leave the list)
   const cantApprove = (title: string, why: string) => new Response(postRejectPageHTML(title, why, url.pathname), { status: 409, headers: CONSENT_HEADERS });
