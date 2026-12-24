@@ -502,8 +502,8 @@ export const AI_HOLD_MS = 20 * 60_000;
 
 /** Report ids are remembered this long (a retried report is counted once). */
 const REPORT_KEEP_MS = 86400_000;
-/** Days kept in usage_day and usage_cloud */
-const DAYS_KEEP_MS = 70 * 86400_000;
+/** Days kept in usage_day and usage_cloud (and in D1's company_usage_day) */
+export const DAYS_KEEP_MS = 70 * 86400_000;
 
 /** Amounts of one day (usage_day, usage_cloud). */
 export interface DayAmounts {
@@ -960,6 +960,55 @@ export class CompanyUsage {
     return { amounts, through: days[days.length - 1] };
   }
 
+  /** A month per UTC day as the budget counts it (costOf, status): our
+   *  count of each day (usage_day), and, when the month as a whole counts
+   *  Cloudflare's numbers (`enforce` and cloudOf higher than ours), its
+   *  numbers in place of ours for the days it has complete. USD at list
+   *  prices (usageCost), so the days add up to the month's cost before the
+   *  mark-up: markupOf works on the month above the included amount, not on
+   *  a day. Storage is integrated up to `now` first. */
+  dayCosts(month: string, enforce = false, now = Date.now()): { day: string; usd: number; byMetric: Record<string, number> }[] {
+    this.integrate(now);
+    const range = [`${month}-01`, `${month}-99`];
+    const days = new Set(([...this.sql.exec("SELECT day FROM usage_day WHERE day >= ? AND day < ?", ...range)] as { day: string }[]).map((r) => r.day));
+    for (const h of [this.held, ...this.accrued.values()]) for (const d of h.days.keys()) if (d >= range[0] && d < range[1]) days.add(d);
+    let cloud: Map<string, Record<string, number>> | null = null;
+    if (enforce) {
+      const total: UsageAmounts = {};
+      for (const r of this.rows(month)) total[r.metric] = (total[r.metric] || 0) + Number(r.amount);
+      const c = this.cloudOf(month, total);
+      if (c && usageCost(c.amounts).total > usageCost(total).total) {
+        cloud = new Map();
+        for (const r of [...this.sql.exec("SELECT day, metric, amount FROM usage_cloud WHERE day >= ? AND day < ?", ...range)] as { day: string; metric: string; amount: number }[]) {
+          const d = cloud.get(r.day) || {};
+          d[r.metric] = Number(r.amount) || 0;
+          cloud.set(r.day, d);
+        }
+      }
+    }
+    return [...days].sort().map((day) => {
+      const m = this.dayRow(day);
+      const c = cloud?.get(day);
+      if (c) for (const k of RECONCILED_METRICS) m[k] = c[k] || 0;
+      const cost = usageCost(m);
+      return { day, usd: cost.total, byMetric: cost.byMetric };
+    });
+  }
+
+  /** What mirrorUsage last wrote to company_usage_day: day -> cost (USD),
+   *  so a day that didn't change isn't written again. */
+  daysMirrored(): Record<string, number> {
+    try {
+      const v = JSON.parse(this.setting("days_mirrored") || "{}");
+      return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+    } catch {
+      return {};
+    }
+  }
+  noteDaysMirrored(days: Record<string, number>) {
+    this.setSetting("days_mirrored", JSON.stringify(days));
+  }
+
   /** Set an amount (metrics counted in D1, read back). */
   set(month: string, app: string, metric: UsageMetric, amount: number) {
     this.ensure();
@@ -1379,7 +1428,8 @@ export const usageBuffer = new UsageBuffer();
  * cloud_usd the month with Cloudflare's numbers for its complete days (once
  * reconciliation has any), cap_usd the included amount; `extra` this
  * month's counted_usd (what the budget counts) and wallet_usd (the wallet's
- * part), from the company DO.
+ * part), from the company DO. And the days of those months
+ * (company_usage_day, mirrorDays): the billing page's chart.
  */
 export async function mirrorUsage(
   db: D1Database,
@@ -1389,7 +1439,8 @@ export async function mirrorUsage(
   now = Date.now(),
   raise = false,
   extra: Record<string, number> = {},
-  companies?: DurableObjectNamespace
+  companies?: DurableObjectNamespace,
+  enforce = false
 ): Promise<void> {
   // (the index of its files: in the company's object, file-index.ts)
   const files = await fileIndex({ DB: db, COMPANY_DO: companies }, companyId)
@@ -1433,4 +1484,50 @@ export async function mirrorUsage(
     }
     if (stmts.length) await db.batch(stmts);
   }
+  // The days: on their own, so a failure here never holds up the month's
+  // numbers (the budget, the wallet), and tried again at the next mirror
+  await mirrorDays(db, companyId, usage, months, enforce, now).catch((e) => console.error("usage: days not mirrored", String(e).slice(0, 200)));
+}
+
+/** Rounded for D1 and for the change check (a nano-dollar) */
+const nano = (n: number) => Math.round(n * 1e9) / 1e9;
+
+/**
+ * The company's days of these months to D1 (company_usage_day: the cost
+ * of each UTC day as the budget counts it, CompanyUsage.dayCosts, and its
+ * items, USD per metric, at list prices before the mark-up), for the
+ * billing page's chart: one row per day, only the days whose cost changed
+ * since the last mirror (usually today alone), in batches of 50.
+ */
+export async function mirrorDays(db: D1Database, companyId: string, usage: CompanyUsage, months: string[], enforce = false, now = Date.now()): Promise<number> {
+  const had = usage.daysMirrored();
+  const keep: Record<string, number> = {};
+  const at = new Date(now).toISOString();
+  const stmts: D1PreparedStatement[] = [];
+  for (const month of months) {
+    for (const d of usage.dayCosts(month, enforce, now)) {
+      const cost = nano(d.usd);
+      keep[d.day] = cost;
+      if (had[d.day] === cost) continue;
+      const items: Record<string, number> = {};
+      for (const [k, v] of Object.entries(d.byMetric)) if (nano(v) > 0) items[k] = nano(v);
+      stmts.push(
+        db
+          .prepare(
+            `INSERT INTO company_usage_day (company_id, day, cost_usd, items, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(company_id, day) DO UPDATE SET cost_usd = excluded.cost_usd, items = excluded.items, updated_at = excluded.updated_at`
+          )
+          .bind(companyId, d.day, cost, JSON.stringify(items), at)
+      );
+    }
+  }
+  for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
+  // (a batch that failed threw: nothing noted, all of it again next time)
+  usage.noteDaysMirrored(keep);
+  return stmts.length;
+}
+
+/** Days past DAYS_KEEP_MS out of company_usage_day (the daily cron). */
+export async function pruneUsageDays(db: D1Database, now = Date.now()): Promise<void> {
+  await db.prepare("DELETE FROM company_usage_day WHERE day < ?").bind(dayOf(now - DAYS_KEEP_MS)).run();
 }

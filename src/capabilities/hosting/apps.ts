@@ -3007,7 +3007,7 @@ export class CompanyApps {
         // The edge (files.ts) refuses to grow the company's files while set
         [BUDGET_STOPPED_METRIC]: st.stop ? 1 : 0,
         [STORAGE_FULL_METRIC]: this.storageFull(now) ? 1 : 0
-      }, this.o.env.COMPANY_DO);
+      }, this.o.env.COMPANY_DO, cloudEnforced(this.o.env));
       // What the wallet paid, to its ledger (once a day; wallet.ts)
       await this.wallet.book(now, (m, included) => this.usage.costOf(m, cloudEnforced(this.o.env), now, included), st.included);
     } catch (e) {

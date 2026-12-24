@@ -20,6 +20,7 @@ import {
   CPU_CHARGE_MAX_MS,
   mirrorUsage,
   monthOf,
+  pruneUsageDays,
   reportId,
   sendReport,
   usageBuffer,
@@ -58,10 +59,11 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
 const near = (a: number, b: number, what: string) => assert.ok(Math.abs(a - b) < 1e-9 * Math.max(1, Math.abs(b)), `${what}: ${a} vs ${b}`);
 
 /** D1 on Node's SQLite, with the migrations' tables. */
-function fakeD1(opts: { failBatch?: () => boolean } = {}) {
+function fakeD1(opts: { failBatch?: () => boolean; noDays?: boolean } = {}) {
   const db = new DatabaseSync(":memory:");
   // npm runs the check from the repository's root
   db.exec(readFileSync(join(process.cwd(), "migrations/0030_company_usage.sql"), "utf8"));
+  if (!opts.noDays) db.exec(readFileSync(join(process.cwd(), "migrations/0195_company_usage_day.sql"), "utf8"));
   const stmt = (q: string, args: unknown[] = []) => ({
     bind: (...a: unknown[]) => stmt(q, a),
     first: async <T>() => ((db.prepare(q).get(...(args as any[])) as T) ?? null),
@@ -416,6 +418,75 @@ await test("mirrorUsage: the DO's numbers written as they are (a repeat writes t
   // An hour later the file storage has grown by an hour of 1 GB
   await mirrorUsage(d1, "c1", u, "paid", now + 3600_000, false, {}, files.ns);
   near(u.rows("2026-12").find((r) => r.metric === "r2_byte_ms")!.amount, 1e9 * 3600_000, "an hour of 1 GB in R2");
+});
+
+await test("mirrorUsage: each day of the month to company_usage_day, its cost as usageCost of that day and its items; only days that changed are written again", async () => {
+  const { d1, db } = fakeD1();
+  const u = usage();
+  u.add("shop", { requests: 1e6, rows_written: 2e6 }, at("2026-12-08T10:00:00Z"));
+  u.add("blog", { rows_written: 7.2e5, requests: 2.6e5 }, at("2026-12-09T23:30:00Z"));
+  u.add("", { emails: 30 }, at("2026-12-10T08:00:00Z"));
+  const now = at("2026-12-10T10:00:00Z");
+  await mirrorUsage(d1, "c1", u, "paid", now);
+  const days = () => (db.prepare("SELECT day, cost_usd, items FROM company_usage_day WHERE company_id = 'c1' ORDER BY day").all() as any[]).map((r) => ({ day: r.day, usd: r.cost_usd, items: JSON.parse(r.items) }));
+  const got = days();
+  assert.deepEqual(got.map((d) => d.day), ["2026-12-08", "2026-12-09", "2026-12-10"]);
+  near(got[0].usd, usageCost({ requests: 1e6, rows_written: 2e6 }).total, "the 8th");
+  near(got[1].usd, usageCost({ rows_written: 7.2e5, requests: 2.6e5 }).total, "the 9th");
+  near(got[1].items.rows_written, 0.72, "its items, USD per metric");
+  near(got[1].items.requests, 2.6e5 * USAGE_PRICES.requests, "visits");
+  near(got[2].usd, 0.03, "the 10th");
+  // The days add up to the month's cost_usd (company_usage)
+  const month = (db.prepare("SELECT amount FROM company_usage WHERE company_id = 'c1' AND month = '2026-12' AND metric = 'cost_usd'").get() as any).amount;
+  near(got.reduce((a, d) => a + d.usd, 0), month, "the month");
+  // Nothing changed: nothing written; today grows: only today
+  let n = 0;
+  const counting = { prepare: d1.prepare, batch: (list: any[]) => ((n += list.filter((s) => /company_usage_day/.test(s.q)).length), d1.batch(list)) } as unknown as D1Database;
+  await mirrorUsage(counting, "c1", u, "paid", now);
+  assert.equal(n, 0, "no day changed");
+  u.add("shop", { requests: 10 }, at("2026-12-10T10:30:00Z"));
+  await mirrorUsage(counting, "c1", u, "paid", now + 3600_000);
+  assert.equal(n, 1, "today alone");
+  near(days()[2].usd, 0.03 + 10 * USAGE_PRICES.requests, "today again");
+  // Old rows go (70 days)
+  db.prepare("INSERT INTO company_usage_day (company_id, day, cost_usd, items) VALUES ('c1', '2026-09-01', 1, '{}')").run();
+  await pruneUsageDays(d1, now);
+  assert.equal(days()[0].day, "2026-12-08", "September's day pruned, December's kept");
+});
+
+await test("mirrorUsage: with enforcement and Cloudflare's month higher, a day Cloudflare has complete counts its numbers (as status does); the days add up to what the budget counts", async () => {
+  const { d1, db } = fakeD1();
+  const u = usage();
+  u.add("shop", { requests: 10 }, at("2026-12-01T10:00:00Z"));
+  u.add("shop", { rows_written: 1e6 }, at("2026-12-02T10:00:00Z"));
+  u.add("shop", { rows_written: 2e6 }, at("2026-12-03T10:00:00Z"));
+  u.noteCloud([{ day: "2026-12-02", m: { rows_written: 3e6 } }]);
+  const now = at("2026-12-03T12:00:00Z");
+  const day2 = () => (db.prepare("SELECT cost_usd FROM company_usage_day WHERE day = '2026-12-02'").get() as any).cost_usd;
+  await mirrorUsage(d1, "c1", u, "paid", now);
+  near(day2(), 1, "not enforced: ours");
+  await mirrorUsage(d1, "c1", u, "paid", now, false, {}, undefined, true);
+  near(day2(), 3, "enforced: Cloudflare's");
+  const all = (db.prepare("SELECT SUM(cost_usd) AS n FROM company_usage_day").get() as any).n;
+  near(all, u.status("paid", now, false, true).cost - u.status("paid", now, false, true).markup, "what the budget counts, before the mark-up");
+});
+
+await test("mirrorUsage: without the day table (migration 0195 not applied yet) the month is still mirrored, and the days come once it is", async () => {
+  const { d1, db, rows } = fakeD1({ noDays: true });
+  const u = usage();
+  u.add("shop", { requests: 1e6 }, at("2026-12-08T10:00:00Z"));
+  const now = at("2026-12-10T10:00:00Z");
+  const err = console.error;
+  console.error = () => {};
+  try {
+    await mirrorUsage(d1, "c1", u, "paid", now);
+  } finally {
+    console.error = err;
+  }
+  assert.ok(rows().some((r) => r.metric === "cost_usd"), "the month's numbers");
+  db.exec(readFileSync(join(process.cwd(), "migrations/0195_company_usage_day.sql"), "utf8"));
+  await mirrorUsage(d1, "c1", u, "paid", now);
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM company_usage_day").get() as any).n, 1, "the day, written now");
 });
 
 // ---------- Through CompanyApps ----------
