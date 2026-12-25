@@ -1641,7 +1641,7 @@ await test("only our organisation's AI, review: a social link leaves the company
   // Every link a connection left that names its company asks with it; the
   // ones without are what a signed-in person decides in the browser
   const one = readdirSync(join(ROOT, "src"), { recursive: true }).map(String).filter((f) => f.endsWith(".ts") && /\busableGrant\(env, [\w.]+\)/.test(readFileSync(join(ROOT, "src", f), "utf8")));
-  assert.deepEqual(one.sort(), ["capabilities/payments/stripe-approval-link.ts", "mcp/attest.ts", "mcp/mcp-members.ts", "platform/approvals.ts", "platform/connect-setup.ts"], "a link a connection made for a company: usableGrant(env, grant, company)");
+  assert.deepEqual(one.sort(), ["capabilities/payments/stripe-approval-link.ts", "capabilities/payments/stripe-confirm-reminder.ts", "mcp/attest.ts", "mcp/mcp-members.ts", "platform/approvals.ts", "platform/connect-setup.ts"], "a link a connection made for a company: usableGrant(env, grant, company)");
 
   assert.equal((await call(path, post(await sessionCookie("u2"), "managed=off"))).status, 303);
   assert.deepEqual(JSON.parse(((await openSocialLink(DB, "sl_review")) as any).companies), ["c1", "c2"], "off: back on the link");
