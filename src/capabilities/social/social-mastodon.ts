@@ -51,7 +51,7 @@ import { usedIn } from "./personal";
 import type { AccountRow, Profile, Tokens } from "./social";
 import { mediaOf } from "./social-http";
 import type { PostAdapter } from "./post-adapters";
-import { H264, HEVC, VIDEO_WAIT_MS, videoState, type VideoLimits } from "./video-types";
+import { H264, HEVC, ONE_REQUEST_BYTES, VIDEO_WAIT_MS, videoState, type VideoLimits } from "./video-types";
 
 /** read:notifications: the social inbox (inbox-mastodon.ts,
  *  from December 2026). Our apps registered before with fewer scopes stay
@@ -71,8 +71,6 @@ const MB = 1024 * 1024;
  *  held in memory; still capped); a server's own limit applies when it is
  *  lower */
 export const MASTODON_MAX_UPLOAD = 40 * MB;
-/** ... and of a video, on a server that says it takes that much */
-const MASTODON_MAX_VIDEO = 500_000_000;
 /** An answer's JSON is read up to this size */
 const JSON_MAX = 256 * 1024;
 /** The media types we send (a server may take fewer: its supported_mime_types) */
@@ -441,7 +439,7 @@ const isVideo = (type: string) => type.startsWith("video/");
 const tooMany = (count: number, info: InstanceInfo) => (count > info.maxMedia ? `This Mastodon server takes at most ${info.maxMedia} images or videos in a post: propose it again with fewer.` : null);
 
 /** The most bytes of this medium the server (and we) take */
-const maxBytes = (type: string, info: InstanceInfo) => (isVideo(type) ? Math.min(MASTODON_MAX_VIDEO, info.videoMax ?? MASTODON_MAX_UPLOAD) : Math.min(MASTODON_MAX_UPLOAD, info.imageMax ?? MASTODON_MAX_UPLOAD));
+const maxBytes = (type: string, info: InstanceInfo) => (isVideo(type) ? Math.min(ONE_REQUEST_BYTES, info.videoMax ?? MASTODON_MAX_UPLOAD) : Math.min(MASTODON_MAX_UPLOAD, info.imageMax ?? MASTODON_MAX_UPLOAD));
 
 /** The videos this account's server takes */
 async function mastodonVideo(row: AccountRow): Promise<VideoLimits> {

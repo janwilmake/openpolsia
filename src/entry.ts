@@ -59,7 +59,7 @@ export { AppCronRunner } from "./capabilities/hosting/app-cron-runner";
 // parallel, each runner from its own alarm (app-import-runner.ts)
 export { AppImportRunner } from "./capabilities/hosting/app-import-runner";
 // The video compressor of posts: ffmpeg in a container (video-press.ts)
-export { VideoPress } from "./capabilities/social/video-press";
+export { PressMirror, VideoPress } from "./capabilities/social/video-press";
 export type { Env } from "./platform/types";
 
 /** Where domain-reach.ts answers on a company's host (REACH_PATH) */

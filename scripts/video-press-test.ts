@@ -10,7 +10,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { VideoPress, pressPlan } from "../src/capabilities/social/video-press";
+import { PressMirror, VideoPress, pressPlan } from "../src/capabilities/social/video-press";
 
 let passed = 0;
 let failed = 0;
@@ -74,6 +74,7 @@ console.log(JSON.stringify({ streams: [{ width: +v[1], height: +v[2], ...(r ? { 
     let alarm: number | null = null;
     let dir = "";
     const started: any[] = [];
+    const ways: unknown[] = [];
     const box = {
       running: false,
       start(o: any) {
@@ -82,7 +83,9 @@ console.log(JSON.stringify({ streams: [{ width: +v[1], height: +v[2], ...(r ? { 
         box.running = true;
       },
       destroy: async () => void (box.running = false),
-      setInactivityTimeout: async () => {},
+      setInactivityTimeout: async () => void box.timeouts++,
+      timeouts: 0,
+      interceptOutboundHttp: async (host: string, to: unknown) => void ways.push([host, to]),
       exec: async (cmd: string[], o: any = {}) => {
         const [file, ...args] = cmd.map((c) => c.replaceAll("/work", dir));
         const p = spawn(file, args, { env: envPath, stdio: [o.stdin ? "pipe" : "ignore", "pipe", "pipe"] });
@@ -115,7 +118,7 @@ console.log(JSON.stringify({ streams: [{ width: +v[1], height: +v[2], ...(r ? { 
         return { httpEtag: '"out"' };
       }
     };
-    const press: any = new (VideoPress as any)({ storage, container: box }, { FILES });
+    const press: any = new (VideoPress as any)({ storage, container: box, exports: { PressMirror: "mirror" } }, { FILES });
     const run = async (each?: () => void) => {
       for (let i = 0; i < 600; i++) {
         const s = await press.status();
@@ -126,7 +129,7 @@ console.log(JSON.stringify({ streams: [{ width: +v[1], height: +v[2], ...(r ? { 
       }
       throw new Error("never done");
     };
-    return { press, run, box, kv, started };
+    return { press, run, box, kv, started, ways };
   }
   const make_ = (name: string, args: string[]) => {
     const out = join(root, name);
@@ -144,7 +147,7 @@ console.log(JSON.stringify({ streams: [{ width: +v[1], height: +v[2], ...(r ? { 
   const job = { companyId: "c1", key: "phone.mov", etag: '"v1"', size, maxBytes: 3_000_000 };
 
   await test("a video comes out under the size, as long as it was, H.264 and AAC, starting at once; in the company's folder that empties itself", async () => {
-    const { press, run, box, started } = make();
+    const { press, run, box, started, ways } = make();
     assert.equal((await press.begin(job)).state, "working");
     const r = await run();
     assert.equal(r.state, "done", JSON.stringify(r));
@@ -157,8 +160,25 @@ console.log(JSON.stringify({ streams: [{ width: +v[1], height: +v[2], ...(r ? { 
     assert.ok(text.indexOf("moov") < text.indexOf("mdat"));
     assert.equal(box.running, false, "the container is stopped");
     assert.deepEqual(started.map((s) => s.image), ["cloudflare/debian-trixie"]);
+    // The image's own command (node) ends at once: ours stays. No internet but Debian's mirror
+    assert.deepEqual([started[0].entrypoint, started[0].enableInternet, ways], [["sleep", "infinity"], false, [["deb.debian.org", "mirror"]]]);
     assert.deepEqual(await press.begin(job), r, "asked again: the same result, not made twice");
     assert.equal(started.length, 1);
+  });
+
+  await test("a restarted object (a deploy) sets its running container's timeout again; the way out reads Debian's mirror and nothing else", async () => {
+    let set = 0;
+    new (VideoPress as any)({ storage: {}, blockConcurrencyWhile: (f: any) => f(), container: { running: true, setInactivityTimeout: async () => void set++ } }, {});
+    assert.equal(set, 1);
+    const was = globalThis.fetch;
+    globalThis.fetch = (async () => new Response("ok")) as any;
+    try {
+      const m: any = new (PressMirror as any)({}, {});
+      const status = async (u: string, method = "GET") => (await m.fetch(new Request(u, { method }))).status;
+      assert.deepEqual([await status("http://deb.debian.org/debian/x"), await status("http://example.com/x"), await status("http://deb.debian.org/x", "POST")], [200, 403, 403]);
+    } finally {
+      globalThis.fetch = was;
+    }
   });
 
   await test("a container that goes away: started again, and done; one that always does: failed after 3 tries, with a line for the founder", async () => {

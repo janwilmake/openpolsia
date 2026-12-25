@@ -265,7 +265,7 @@ await test("X with Premium: 839 MB in parts of 8 MB, every byte once, never more
   assert.ok(nextUploadAt(co.sql)! <= Date.now());
   assert.deepEqual(await fire(), []);
   assert.equal(tweets.length, 0, "not even when the alarm asks");
-  for (let i = 0; i < 27; i++) {
+  for (let i = 0; i < 54; i++) {
     co.sql.exec("UPDATE post_upload SET next_at = 0");
     await stepUploads(co.sql, post(), 0);
   }
@@ -286,14 +286,14 @@ await test("X with Premium: 839 MB in parts of 8 MB, every byte once, never more
   assert.match(row(id).result, /Posted on X/);
 });
 
-await test("X: a part refused (503) is sent again, with at most the one beside it; an upload X lost (404) starts over; the video in payload.video goes too", async () => {
+await test("X: a part refused (503) is sent again; an upload X lost (404) starts over; the video in payload.video goes too", async () => {
   xUploads = [];
   let busy = 2;
   xAppend = (seg) => (seg === 1 && busy-- > 0 ? 503 : null);
   await approveAndPost({ media: ["videos/clip.mp4"], channels: ["x"] });
   assert.equal(xUploads.length, 1);
   whole(xUploads[0]);
-  assert.ok(again <= 2);
+  assert.equal(again, 0, "no part twice");
   xUploads = [];
   let lost = 1;
   xAppend = (seg) => (seg === 2 && lost-- > 0 ? 404 : null);
@@ -565,6 +565,99 @@ await test("a file replaced while it goes up stops there; an account changed mea
   }
   main.exec("UPDATE social_account SET account_id = '1' WHERE network = 'x'");
   assert.equal(tweets.length, t);
+});
+
+const past = (at: number) => at + 1000;
+const inTwoHours = () => Date.now() + 2 * 3600_000;
+await test("an upload belongs to its approval: unscheduled and approved again with an image, or without media, the old video never goes out", async () => {
+  file("videos/clip.mp4", 20 * MB, 30, { etag: "v1" });
+  objects.set("c1/files/img.png", { head: new Uint8Array(8), size: 1000, etag: "img", type: "image/png" });
+  on("https://upload.twitter.com", () => Response.json({ media_id_string: "555" }));
+  for (const media of [["img.png"], undefined]) {
+    const at = inTwoHours();
+    const id = card({ media: ["videos/clip.mp4"], channels: ["x"], scheduledAt: new Date(at).toISOString() });
+    assert.equal((await approve(id)).error, "");
+    await upload(id);
+    const [old] = uploads(id);
+    assert.equal(old.state.phase, "ok");
+    reschedulePost(co.sql, "acme", id, null);
+    assert.equal(uploads(id).length, 0, "gone with its approval");
+    // Even with a row left behind
+    co.sql.exec("INSERT INTO post_upload (card_id, channel, state, start, next_at) VALUES (?, 'x', ?, ?, NULL)", id, JSON.stringify(old.state), JSON.stringify(old.state));
+    const { media: _m, ...rest } = JSON.parse(row(id).payload);
+    co.sql.exec("UPDATE card SET payload = ? WHERE id = ?", JSON.stringify({ ...rest, ...(media ? { media } : {}), scheduledAt: new Date(at).toISOString() }), id);
+    assert.equal((await approve(id)).error, "");
+    assert.equal(uploads(id).length, 0);
+    const t = tweets.length;
+    await fire(past(at));
+    for (const x of tweets.slice(t)) assert.notDeepEqual(x.media?.media_ids, [old.state.data.id]);
+    if (!media) assert.deepEqual(tweets.slice(t).map((x) => x.media), [undefined]);
+  }
+});
+
+await test("a step still under way from an approval before can't save into the next one's upload", async () => {
+  const id = card({ media: ["videos/clip.mp4"], channels: ["x"] });
+  await approve(id);
+  let go = () => {};
+  let there = () => {};
+  const held = new Promise<void>((r) => (go = r));
+  const asked = new Promise<void>((r) => (there = r));
+  const p = post();
+  const step = p.publisher.videoStep!;
+  const slow = { ...p, publisher: { ...p.publisher, for: undefined, videoStep: async (...a: Parameters<typeof step>) => {
+    there();
+    await held;
+    const out = await step(...a);
+    return { ...out, state: { ...out.state, phase: "ok" as const, data: { id: "1" } } };
+  } } };
+  co.sql.exec("UPDATE post_upload SET next_at = 0");
+  const running = stepUploads(co.sql, slow, 0);
+  await asked;
+  reschedulePost(co.sql, "acme", id, null);
+  file("videos/clip.mp4", 20 * MB, 30, { etag: "v2" });
+  assert.equal((await approve(id)).error, "");
+  go();
+  await running;
+  assert.deepEqual(uploads(id).map((u) => [u.state.phase, u.state.data]), [["send", {}]]);
+  assert.match(uploads(id)[0].state.version, /v2/);
+  await upload(id);
+  assert.deepEqual(await fire(), []);
+  assert.equal(row(id).status, "done");
+});
+
+await test("a post scheduled before videos went to its network: uploaded when its time comes, then posted once with it", async () => {
+  const id = card({ video: "videos/clip.mp4", channels: ["x"], scheduledAt: new Date(inTwoHours()).toISOString() });
+  await approve(id);
+  co.sql.exec("DELETE FROM post_upload WHERE card_id = ?", id);
+  co.sql.exec("UPDATE card SET payload = json_remove(payload, '$._upload') WHERE id = ?", id);
+  const t = tweets.length;
+  const at = past(inTwoHours());
+  assert.deepEqual(await fire(at), []);
+  assert.equal(row(id).status, "scheduled");
+  assert.equal(tweets.length, t);
+  await upload(id);
+  assert.deepEqual(await fire(at), []);
+  assert.equal(row(id).status, "done", row(id).result);
+  assert.equal(tweets.length, t + 1);
+  assert.equal(tweets.at(-1).media.media_ids.length, 1);
+});
+
+await test("our database not answering for a moment doesn't end an upload; a channel taken off the card doesn't hold up the others", async () => {
+  const id = card({ media: ["videos/clip.mp4"], channels: ["x", "bluesky"] });
+  await approve(id);
+  const prepare = DB.prepare;
+  (DB as any).prepare = () => { throw new Error("D1 is away"); };
+  co.sql.exec("UPDATE post_upload SET next_at = 0");
+  await stepUploads(co.sql, post(), 0);
+  (DB as any).prepare = prepare;
+  assert.deepEqual(uploads(id).map((u) => [u.state.phase, u.state.tries]), [["send", 1], ["send", 1]]);
+  co.sql.exec("UPDATE post_upload SET next_at = NULL, state = json_set(state, '$.phase', 'ok') WHERE channel = 'x'");
+  co.sql.exec("UPDATE card SET payload = json_remove(json_set(payload, '$.channels', json('[\"x\"]')), '$._targets.\"bluesky\"'), result = result || char(10) || 'Anna disconnected the account: it no longer goes out there.' WHERE id = ?", id);
+  await upload(id);
+  assert.deepEqual(uploads(id).map((u) => u.channel), ["x"]);
+  assert.equal(JSON.parse(row(id).payload)._upload, "sent");
+  assert.match(row(id).result, /Anna disconnected the account/);
+  reschedulePost(co.sql, "acme", id, null);
 });
 
 // The words: what an AI reads never has the founder post or upload themselves

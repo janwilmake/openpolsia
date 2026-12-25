@@ -6,7 +6,7 @@
 import { open } from "../../platform/secrets";
 import type { Env } from "../../platform/types";
 import { usedIn } from "./personal";
-import { MP4, passing, sentVideo, type SendContext, type SendStep, videoState } from "./video-types";
+import { MP4, ONE_REQUEST_BYTES, passing, sentVideo, videoState, type SendContext, type SendStep } from "./video-types";
 import { blueskyEmbed, postImagesOf, readImages, uploadBlueskyImage, type PostImages } from "./social-images";
 import { NETWORK_LABEL, blueskyHandle, blueskySession, call, markReconnect, publicHttpsOrigin, reconnectLine, refused, tokenName, type AccountRow, type Posted } from "./social";
 import { fileStream } from "./social-http";
@@ -76,7 +76,7 @@ async function sendBlueskyVideo(c: SendContext): Promise<SendStep> {
     if (blob) return { data: { blob }, done: true };
     const why = `${j?.error || ""} ${j?.message || ""}`;
     if (/unconfirmed|verif.*email|email.*verif/i.test(why)) return { error: "Bluesky takes videos only from accounts with a verified email address: verify it in Bluesky (Settings, Account), then approve again." };
-    if (/limit|quota/i.test(why)) return { error: "This Bluesky account reached its limit of videos for today. Approve again tomorrow." };
+    if (status !== 429 && /limit|quota/i.test(why)) return { error: "This Bluesky account reached its limit of videos for today. Approve again tomorrow." };
     if (j?.state === "JOB_STATE_FAILED") return { error: `Bluesky couldn't process the video ${file.name}: use an MP4 with H.264, then approve again.`, press: true };
     const job = typeof j?.jobId === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(j.jobId) ? j.jobId : d.job;
     if (job && (status < 300 || status === 409)) return { data: { job }, part: 0.9 + 0.09 * (Math.min(100, Number(j?.progress) || 0) / 100), wait: 4_000 };
@@ -99,7 +99,7 @@ async function sendBlueskyVideo(c: SendContext): Promise<SendStep> {
   const r = await call(
     `${VIDEO_SERVICE}.uploadVideo?${new URLSearchParams({ did: row.account_id, name })}`,
     { method: "POST", headers: { Authorization: `Bearer ${auth.json.token}`, "Content-Type": MP4, Accept: "application/json" }, body: fileStream(file), duplex: "half" } as RequestInit,
-    600_000
+    300_000
   );
   return answer(r.status, r.json);
 }
@@ -166,8 +166,8 @@ export const blueskyPost: PostAdapter = {
   network: "bluesky",
   problem: async (c) => textAndImages({ ...c, network: "bluesky" }, blueskyTooLong(c.text)),
   publish: (env, row, text, payload, docs) => postBluesky(env, row, text, undefined, postImagesOf(payload, docs), videoEmbed(payload)),
-  // app.bsky.embed.video: MP4 up to 300 MB and 10 minutes (since August 2026)
-  video: { limits: () => ({ types: [MP4], maxBytes: 300_000_000, maxSeconds: 10 * 60 }), send: sendBlueskyVideo },
+  // app.bsky.embed.video: MP4 up to 300 MB and 10 minutes (since August 2026), in one request
+  video: { limits: () => ({ types: [MP4], maxBytes: ONE_REQUEST_BYTES, maxSeconds: 10 * 60 }), send: sendBlueskyVideo },
   tooLong: blueskyTooLong,
   replyMode: () => "chain",
   reply: async (env, row, chain, text) => replyRef(NETWORK_LABEL.bluesky, await postBluesky(env, row, text, chain))

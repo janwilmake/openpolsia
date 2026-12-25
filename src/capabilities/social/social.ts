@@ -1521,7 +1521,7 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
       const network = netOf(channel);
       const net = network && postAdapter(network);
       if (!id || !network || !net) return { state: { ...state, phase: "bad", error: "No account here." }, wait: 0 };
-      const row = await channelAccount(env.DB, id, channel, by);
+      const row = await channelAccount(env.DB, id, channel, by).catch(() => null);
       return videoStep({ env, companyId: id, row, net, label: NETWORK_LABEL[network], text, payload, approved: payload._mediaHash, token: (force) => accessToken(env, row!, force), docs }, state);
     },
     publish: async (channel, text, payload, video) => {

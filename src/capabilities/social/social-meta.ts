@@ -614,6 +614,8 @@ export function metaMediaProblem(n: MetaNetwork, items: MediaItem[]): string | n
       if (items.length > 1 && m.size > META_VIDEO[n].maxBytes) return `${name}: ${META_LABEL[n]} takes videos up to ${Math.round(META_VIDEO[n].maxBytes / 1e6)} MB. A video by itself is made smaller by us.`;
       continue;
     }
+    // Another kind of video by itself: planVideo has it made an MP4
+    if (items.length === 1 && m.contentType.startsWith("video/")) continue;
     const ok = n === "instagram" ? ["image/jpeg"] : n === "threads" ? ["image/jpeg", "image/png"] : ["image/jpeg", "image/png", "image/gif"];
     if (!ok.includes(m.contentType)) {
       return `${name} (${m.contentType}): ${META_LABEL[n]} takes ${n === "instagram" ? "JPEG images" : n === "threads" ? "JPEG or PNG images" : "JPEG, PNG or GIF photos"} and MP4/MOV videos.`;

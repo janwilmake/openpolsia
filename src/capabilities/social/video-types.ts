@@ -15,6 +15,11 @@ export const H264 = ["avc1", "avc3"];
 /** A phone's own, on newer ones */
 export const HEVC = ["hvc1", "hev1"];
 
+/** The most for a network that takes the file in one request: Cloudflare
+ *  sends at most 100 MiB in one from a Durable Object, streamed or not. A
+ *  larger video is made smaller first. */
+export const ONE_REQUEST_BYTES = 95_000_000;
+
 export interface VideoLimits {
   types: string[];
   /** The picture's codecs it reads (Mp4Details.codec); without it: any */
@@ -59,9 +64,14 @@ export interface VideoState {
   path: string;
   /** The account it is sent to: another one now, and it stops */
   account: string;
+  /** This upload, of this approval (cards.ts setUploads) and this version of the file */
+  run?: string;
+  version?: string;
   /** For the compressor: the most bytes it may be, and seconds */
   max: number;
   maxSeconds?: number;
+  /** Its place in the day's compressions is taken */
+  reserved?: boolean;
   pressing?: boolean;
   /** The compressed copy, posted in the file's place */
   key?: string;

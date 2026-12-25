@@ -33,6 +33,8 @@ export const BACKGROUND_BYTES = 64 * 1024 * 1024;
 /** An upload that isn't there after this long has failed */
 export const UPLOAD_MAX_MS = 12 * 3600_000;
 const MAX_TRIES = 12;
+/** The account isn't found, or is another one: looked at this often before it counts (a read can fail) */
+const ACCOUNT_TRIES = 3;
 /** Videos compressed per company and UTC day (all companies: caps.ts video_press) */
 export const PRESS_PER_DAY = 20;
 
@@ -143,7 +145,7 @@ async function step(c: StepContext, s: VideoState): Promise<{ state: VideoState;
   if (s.phase === "ok" || s.phase === "bad") return { state: s, wait: 0 };
   s = { ...s, began: s.began ?? Date.now() };
   if (Date.now() - s.began! > UPLOAD_MAX_MS) return bad(`${c.label} didn't take the video in ${UPLOAD_MAX_MS / 3600_000} hours. Approve again to retry.`);
-  if (!c.row || c.row.account_id !== s.account) return bad(`The ${c.label} account it was approved for isn't the one connected now (changed or disconnected): check it, then approve again.`);
+  if (!c.row || c.row.account_id !== s.account) return s.tries < ACCOUNT_TRIES ? again(s, "") : bad(`The ${c.label} account it was approved for isn't the one connected now (changed or disconnected): check it, then approve again.`);
   if (c.row.last_error === "reconnect") return bad(`The ${c.label} connection stopped working: the founder connects it again (connectSocial), then approves again.`);
   const m = await approvedMedia(c.env, c.companyId, [s.path], c.approved, c.docs, s.key ? { [s.path]: s.key } : undefined);
   if ("error" in m) return bad(m.error);
@@ -153,9 +155,10 @@ async function step(c: StepContext, s: VideoState): Promise<{ state: VideoState;
     if (!etag) return bad(`${s.path} can't be made smaller here: use a company file.`);
     const job = { companyId: c.companyId, key: m.objects[0].key, etag, size: m.objects[0].size, maxBytes: s.max };
     const press = await pressFor(c.env, job);
-    if (!s.pressing) {
+    if (!s.reserved) {
       if (!(await reserveDailyLimit(c.env.DB, `video_press:${c.companyId}`, PRESS_PER_DAY))) return bad(`${PRESS_PER_DAY} videos were made smaller today, the most a day (UTC). Approve again tomorrow, or use a smaller video.`);
       if (!(await reserveDailyCap(c.env.DB, "video_press"))) return bad("Making videos smaller is paused for today on our side. Approve again tomorrow, or use a smaller video.");
+      return { state: { ...s, reserved: true }, wait: 0 };
     }
     const r = s.pressing ? await press.status() : await press.begin(job);
     if (r.state === "failed") return bad(r.error);
@@ -174,6 +177,6 @@ async function step(c: StepContext, s: VideoState): Promise<{ state: VideoState;
   }
   if (await m.changed()) return bad("The video changed after you approved it. Approve again.");
   // The network couldn't read it: once more as a plain H.264 MP4
-  if (r.press && !s.key && pressAvailable(c.env) && (!file.seconds || pressPlan(file.seconds, s.max))) return { state: { ...s, phase: "press", pressing: false, data: {}, part: 0, tries: 0 }, wait: 0 };
+  if (r.press && !s.key && pressAvailable(c.env) && (!file.seconds || pressPlan(file.seconds, s.max))) return { state: { ...s, phase: "press", reserved: false, pressing: false, data: {}, part: 0, tries: 0 }, wait: 0 };
   return r.retry ? again(s, r.error) : bad(r.error);
 }

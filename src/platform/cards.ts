@@ -877,6 +877,10 @@ export function resetInterruptedActionCards(sql: any): { id: string; title: stri
     "UPDATE card SET status = 'pending', result = ? WHERE status = 'sending' AND kind = 'post'",
     `This was interrupted (${at}). Approving again posts it only where it isn't posted yet (check the account if one went out just now).`
   );
+  // Uploads of posts that aren't scheduled any more (cancelled, interrupted)
+  try {
+    sql.exec("DELETE FROM post_upload WHERE card_id NOT IN (SELECT id FROM card WHERE status = 'scheduled')");
+  } catch {}
   return fired.map((r) => ({ id: String(r.id), title: String(r.title) }));
 }
 
@@ -1071,7 +1075,7 @@ async function approvePost(
       row.payload
     )].length > 0;
     if (!moved) return { error: "This card was just handled by someone else.", card: card() };
-    setUploads(sql, id, uploads, timed ? Date.parse(timed.at) : 0);
+    setUploads(sql, id, uploads, timed ? Date.parse(timed.at) : 0, next.payload);
     return { card: card() };
   }
   const claimed = [...sql.exec(
@@ -1082,6 +1086,7 @@ async function approvePost(
     row.payload
   )].length > 0;
   if (!claimed) return { error: "This card was just handled by someone else.", card: card() };
+  dropUploads(sql, id);
   // A colleague's approval: the card's other channels still wait for the founder
   const others = colleague ? ((next.payload.channels as string[]) || []).filter((ch) => !colleague.channels.includes(ch)) : [];
   const out = await postClaimed(sql, id, next, post.publisher, plan, colleague ? { who: colleague.who, others } : undefined);
@@ -1271,7 +1276,7 @@ async function postClaimed(
     console.error("post failed", n, String((e as Error)?.message || e).slice(0, 200));
     return { error: `${publisher.label(n)} didn't work on our side. Approve again to retry.` };
   };
-  for (const n of plan.targets) {
+  const postTo = async (n: string) => {
     const { text, replies } = plan.parts[n];
     if (!posted[n]) {
       let out: PostOutcome;
@@ -1283,7 +1288,7 @@ async function postClaimed(
       if (!("url" in out)) {
         errors[n] = out.error;
         failed.push(out.error);
-        continue;
+        return;
       }
       posted[n] = out.url;
       if (out.id && POST_ID.test(out.id)) ids[n] = out.id;
@@ -1314,7 +1319,12 @@ async function postClaimed(
       refs[n] = chain;
       save("sending", null);
     }
-  }
+  };
+  const queue = [...plan.targets];
+  const lanes = next.payload.video || Object.keys(uploads).length ? VIDEO_LANES : 1;
+  await Promise.all(Array.from({ length: lanes }, async () => {
+    for (let n = queue.shift(); n; n = queue.shift()) await postTo(n);
+  }));
   const lines = Object.entries(posted).map(([n, url]) => {
     const more = (refs[n]?.length || 1) - 1;
     const extra = [notes[n], more ? `${more} repl${more === 1 ? "y" : "ies"}` : ""].filter(Boolean).join("; ");
@@ -1345,13 +1355,32 @@ const UPLOADED = "COALESCE(json_extract(payload, '$._upload'), '') NOT IN ('now'
 const UPLOAD_AHEAD_MS = 4 * 3600_000;
 /** An alarm's share of uploading (a step ends when it ends) */
 const UPLOAD_SLICE_MS = 20_000;
+/** Steps side by side: each holds a part of its file in memory (X: 8 MB,
+ *  three times while it is sent), in the object the whole company runs in */
+const UPLOADS_AT_ONCE = 2;
+/** Scheduled posts go out this long per alarm, the rest in the next one
+ *  (Cloudflare ends an alarm after 15 minutes) */
+const POST_SLICE_MS = 3 * 60_000;
+/** A post with a video goes to this many networks at once: some take
+ *  minutes to process it. Without one: one after another. */
+const VIDEO_LANES = 4;
 
-/** The card's uploads, from their start (postAt: 0 when it posts at once). */
-function setUploads(sql: any, id: string, uploads: Record<string, VideoState>, postAt: number): void {
-  if (!Object.keys(uploads).length) return;
-  sql.exec("DELETE FROM post_upload WHERE card_id = ?", id);
+/** The card's uploads are over, or belong to an approval that is */
+function dropUploads(sql: any, id: string): void {
+  try {
+    sql.exec("DELETE FROM post_upload WHERE card_id = ?", id);
+  } catch {}
+}
+/** The version of a file that was approved (payload._mediaHash) */
+const approvedVersion = (payload: Record<string, unknown>, path: string) => (payload._mediaHash as Record<string, string> | undefined)?.[path];
+/** The card's uploads, from their start (postAt: 0 when it posts at once),
+ *  in place of any from an approval before: also when there are none now.
+ *  run: a step still under way from before can't save into these; version:
+ *  the post takes only a video sent from the file as approved. */
+function setUploads(sql: any, id: string, uploads: Record<string, VideoState>, postAt: number, payload: Record<string, unknown>): void {
+  dropUploads(sql, id);
   for (const [ch, state] of Object.entries(uploads)) {
-    const s = JSON.stringify(state);
+    const s = JSON.stringify({ ...state, run: crypto.randomUUID(), version: approvedVersion(payload, state.path) });
     sql.exec("INSERT INTO post_upload (card_id, channel, state, start, next_at) VALUES (?, ?, ?, ?, ?)", id, ch, s, s, Math.max(Date.now(), postAt - UPLOAD_AHEAD_MS));
   }
 }
@@ -1377,7 +1406,7 @@ const uploadLine = (label: string, s: VideoState): string =>
   s.phase === "bad" ? `${label}: ${s.error}` : s.phase === "ok" ? `${label}: the video is ready` : `${label}: ${s.phase === "press" ? "making the video smaller" : "uploading the video"}, ${Math.floor(s.part * 10) * 10}%`;
 
 /** The company's alarm (company-do.ts): the videos on their way to a network
- *  ahead of their post, a step each (all due channels side by side) until
+ *  ahead of their post, a step each (UPLOADS_AT_ONCE side by side) until
  *  the slice is over; each step's state is stored before the next, so a
  *  restart goes on from there. A card whose videos are all there, or failed
  *  for good, goes out by postDueScheduled: a failed one's network says why,
@@ -1386,7 +1415,7 @@ export async function stepUploads(sql: any, post: { publisher: PostPublisher; si
   const end = Date.now() + sliceMs;
   let site: SiteRef | undefined;
   do {
-    const due = [...sql.exec("SELECT card_id, channel, state FROM post_upload WHERE next_at <= ? ORDER BY next_at LIMIT 4", Date.now())] as { card_id: string; channel: string; state: string }[];
+    const due = [...sql.exec(`SELECT card_id, channel, state FROM post_upload WHERE next_at <= ? ORDER BY next_at LIMIT ${UPLOADS_AT_ONCE}`, Date.now())] as { card_id: string; channel: string; state: string }[];
     if (!due.length) return;
     site ??= await post.site();
     await Promise.all(due.map((u) => stepUpload(sql, u, post.publisher, site!)));
@@ -1399,23 +1428,34 @@ async function stepUpload(sql: any, u: { card_id: string; channel: string; state
     payload = JSON.parse(row?.payload || "null");
   } catch {}
   if (!row || row.status !== "scheduled" || (payload?._upload !== "now" && payload?._upload !== "wait")) {
-    sql.exec("DELETE FROM post_upload WHERE card_id = ?", u.card_id);
+    dropUploads(sql, u.card_id);
     return;
   }
   const publisher = publisherFor(all, row, payload._approver);
+  // Taken off the card meanwhile (deletePost, an account that went): the others don't wait for it
+  if (payload._targets && !Object.prototype.hasOwnProperty.call(payload._targets, u.channel)) {
+    sql.exec("DELETE FROM post_upload WHERE card_id = ? AND channel = ?", u.card_id, u.channel);
+    settleUploads(sql, u.card_id, publisher);
+    return;
+  }
   const mode = payload._replyMode?.[u.channel];
   const { text } = postParts(payload, site, u.channel, mode === "chain" || mode === "comment" ? mode : null);
   const { state, wait } = await publisher.videoStep!(u.channel, text, payload, JSON.parse(u.state));
   const over = state.phase === "ok" || state.phase === "bad";
   // Only from the state this step began with: a new time meanwhile started over
   const kept = [...sql.exec("UPDATE post_upload SET state = ?, next_at = ? WHERE card_id = ? AND channel = ? AND state = ? RETURNING channel", JSON.stringify(state), over ? null : Date.now() + wait, u.card_id, u.channel, u.state)].length > 0;
-  if (!kept) return;
-  const now = uploadsOf(sql, u.card_id);
+  if (kept) settleUploads(sql, u.card_id, publisher);
+}
+/** The card says how far its videos are; all there, or failed for good: it can go out */
+function settleUploads(sql: any, id: string, publisher: PostPublisher): void {
+  const now = uploadsOf(sql, id);
   const lines = Object.entries(now).map(([ch, s]) => uploadLine(publisher.label(ch), s));
-  const first = String(getCard(sql, u.card_id)?.result || "").split("\n")[0];
-  sql.exec("UPDATE card SET result = ? WHERE id = ? AND status = 'scheduled'", [first, ...lines].join("\n").slice(0, 1000), u.card_id);
+  // Its first line, and what isn't an upload's (an account that went: account-cards.ts)
+  const [first, ...old] = String(getCard(sql, id)?.result || "").split("\n");
+  const kept = old.filter((l) => /: it no longer goes out there\.$/.test(l));
+  sql.exec("UPDATE card SET result = ? WHERE id = ? AND status = 'scheduled'", [first, ...kept, ...lines].join("\n").slice(0, 1000), id);
   if (Object.values(now).every((s) => s.phase === "ok" || s.phase === "bad")) {
-    sql.exec("UPDATE card SET payload = CASE json_extract(payload, '$._upload') WHEN 'now' THEN json_set(payload, '$._upload', 'sent') ELSE json_remove(payload, '$._upload') END WHERE id = ? AND status = 'scheduled'", u.card_id);
+    sql.exec("UPDATE card SET payload = CASE json_extract(payload, '$._upload') WHEN 'now' THEN json_set(payload, '$._upload', 'sent') ELSE json_remove(payload, '$._upload') END WHERE id = ? AND status = 'scheduled'", id);
   }
 }
 
@@ -1438,7 +1478,9 @@ export async function postDueScheduled(
     nowIso
   )] as { id: string }[];
   const failures: { id: string; title: string; error: string }[] = [];
+  const end = Date.now() + POST_SLICE_MS;
   for (const { id } of due) {
+    if (Date.now() > end) break;
     // Read again right before the claim (no await between): a cancel or a
     // new time since the list was read wins; the claim names the payload read
     const row = getCard(sql, id);
@@ -1455,18 +1497,31 @@ export async function postDueScheduled(
     const next = { body: row.body as string, payload: rest };
     const claimed = [...sql.exec("UPDATE card SET payload = ?, status = 'sending', result = NULL WHERE id = ? AND status = 'scheduled' AND payload = ? RETURNING id", JSON.stringify(rest), id, row.payload)].length > 0;
     if (!claimed) continue;
-    const uploads = uploadsOf(sql, id);
+    // Only what was sent from the files as this approval has them
+    const uploads = Object.fromEntries(Object.entries(uploadsOf(sql, id)).filter(([, s]) => s.version === approvedVersion(rest, s.path)));
     const at = _upload === "sent" ? "After its video was uploaded" : `Scheduled for ${postSchedule({ scheduledAt, timeZone: rest.timeZone }, now)?.label || String(scheduledAt)}`;
     let out: { ok: true } | { error: string };
     try {
       const only = rest._targets && typeof rest._targets === "object" ? (rest._targets as Record<string, string>) : undefined;
       const publisher = publisherFor(post.publisher, row, _approver);
       const plan = await postPlan(rest, { ...post, publisher }, only, undefined, uploads);
+      // A video that should have gone ahead and didn't (scheduled before
+      // videos went to this network): it goes now, then the post
+      const missing: Record<string, VideoState> = {};
+      for (const n of "error" in plan || !publisher.startVideo ? [] : plan.targets) {
+        const start = uploads[n] || (rest._posted as Record<string, string>)?.[n] ? null : await publisher.startVideo!(n, rest);
+        if (start) missing[n] = start;
+      }
+      if (Object.keys(missing).length) {
+        const back = [...sql.exec("UPDATE card SET payload = ?, status = 'scheduled', result = ? WHERE id = ? AND status = 'sending' RETURNING id", JSON.stringify({ ...payload, _upload: "now" }), `${at}: its video is uploaded first.`, id)].length > 0;
+        if (back) setUploads(sql, id, { ...uploads, ...missing }, 0, rest);
+        continue;
+      }
       out = "error" in plan ? plan : await postClaimed(sql, row.id, next, publisher, plan, undefined, uploads);
     } catch (e) {
       out = { error: `Posting didn't work on our side: ${String((e as Error)?.message || e).slice(0, 200)}` };
     }
-    if (Object.keys(uploads).length) sql.exec("DELETE FROM post_upload WHERE card_id = ?", id);
+    dropUploads(sql, id);
     if ("error" in out) {
       // Back to the founder, with what went out and what didn't
       sql.exec(
@@ -1506,6 +1561,7 @@ export function reschedulePost(sql: any, slug: SiteRef, id: string, at: string |
   if (at === null) {
     const { scheduledAt: _s, _approvedBy: _a, _approver: _o, _upload: _u, ...rest } = payload;
     const done = [...sql.exec("UPDATE card SET payload = ?, status = 'pending', decided_at = NULL, result = ? WHERE id = ? AND status = 'scheduled' RETURNING id", JSON.stringify(rest), "Unscheduled: approve it to post it now, or give it a new time.", id)].length > 0;
+    if (done) dropUploads(sql, id);
     return done ? { card: formatCard(getCard(sql, id), slug) } : { error: "This card was just handled by someone else." };
   }
   // Its video starts over for the new time (the networks keep one a day or so)
@@ -1526,11 +1582,12 @@ export function reschedulePost(sql: any, slug: SiteRef, id: string, at: string |
       id,
       row.payload
     )].length > 0;
+    if (done) dropUploads(sql, id);
     return done ? { card: formatCard(getCard(sql, id), slug), reapprove: who } : { error: "This card was just handled by someone else." };
   }
   const on = String(row.result || "").match(/ on ([^\n]+)\.(?:\n|$)/)?.[1];
   const done = [...sql.exec("UPDATE card SET payload = ?, result = ? WHERE id = ? AND status = 'scheduled' RETURNING id", JSON.stringify(checked.payload), `Scheduled: posts ${when.label}${on ? ` on ${on}` : ""}.`, id)].length > 0;
-  if (done) setUploads(sql, id, uploads, Date.parse(when.at));
+  if (done) setUploads(sql, id, uploads, Date.parse(when.at), checked.payload);
   return done ? { card: formatCard(getCard(sql, id), slug) } : { error: "This card was just handled by someone else." };
 }
 

@@ -30,7 +30,7 @@ import type { Env } from "../../platform/types";
 import { usedIn } from "./personal";
 import type { AccountRow, Profile, Tokens } from "./social";
 import type { DocLookup } from "./social-meta";
-import { H264, HEVC, MOV, MP4, passing, sentVideo, withToken, type SendContext, type SendStep, type VideoRoute } from "./video-types";
+import { H264, HEVC, MOV, MP4, ONE_REQUEST_BYTES, passing, sentVideo, withToken, type SendContext, type SendStep, type VideoRoute } from "./video-types";
 import { b64, basic, call, cleanName, form, linkInText, markReconnect, mediaOf, multipartStream, openMedia, postMultipart, readAll, reconnectLine, refused, tokensOf, type Posted } from "./social-http";
 
 export const PINTEREST_API = {
@@ -166,12 +166,12 @@ async function sendPinterestVideo(c: SendContext): Promise<SendStep> {
   const fields = r.json?.upload_parameters;
   if (r.status !== 201 && r.status !== 200) return no(r.status, "register");
   if (!ID.test(id) || !url || !fields || typeof fields !== "object") return no(0, "register");
-  const put = await postMultipart(url, multipartStream(Object.entries(fields).map(([k, v]) => [k, String(v)]), { field: "file", filename: file.name, parts: file }), 600_000);
+  const put = await postMultipart(url, multipartStream(Object.entries(fields).map(([k, v]) => [k, String(v)]), { field: "file", filename: file.name, parts: file }), 300_000);
   // S3's refusals are never a token of ours
   return put.status >= 200 && put.status < 300 ? { data: { media: id }, part: 0.9, wait: 5_000 } : no(put.status === 401 ? 403 : put.status, "upload");
 }
-/** Pinterest's own: 2 GB, 4 seconds to 15 minutes; 1 GB here (one request) */
-export const pinterestVideo = (): VideoRoute => ({ limits: () => ({ types: [MP4, MOV], codecs: [...H264, ...HEVC], maxBytes: 1_000_000_000, minSeconds: 4, maxSeconds: 15 * 60 }), send: sendPinterestVideo });
+/** Pinterest's own: 2 GB, 4 seconds to 15 minutes, in one request */
+export const pinterestVideo = (): VideoRoute => ({ limits: () => ({ types: [MP4, MOV], codecs: [...H264, ...HEVC], maxBytes: ONE_REQUEST_BYTES, minSeconds: 4, maxSeconds: 15 * 60 }), send: sendPinterestVideo });
 
 export async function publishPinterest(
   env: Env,

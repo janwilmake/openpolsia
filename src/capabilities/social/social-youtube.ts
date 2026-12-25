@@ -319,9 +319,10 @@ async function startUpload(env: Env, row: AccountRow, token: Token, video: FileP
  *  publishYouTube sends. data: session, offset (what Google has). */
 async function sendYouTubeVideo(c: SendContext): Promise<SendStep> {
   const { env, row, file } = c;
-  const d = c.data as { session?: string; offset?: number };
+  const d = c.data as { reserved?: boolean; session?: string; offset?: number };
   if (!d.session) {
-    if (!(await reserveDailyCap(env.DB, "youtube_upload"))) return { error: YOUTUBE_PAUSED };
+    // Its place in the day's uploads, once however often the start is tried
+    if (!d.reserved) return (await reserveDailyCap(env.DB, "youtube_upload")) ? { data: { reserved: true } } : { error: YOUTUBE_PAUSED };
     const s = await startUpload(env, row, c.token, file, videoMeta(c.text, c.payload, file).body);
     return "error" in s ? s : { data: { session: s.session, offset: 0 } };
   }

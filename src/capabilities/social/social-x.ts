@@ -53,9 +53,8 @@ async function xVideoLimits(env: Env, row: AccountRow): Promise<VideoLimits> {
   const reads = { types: [MP4, MOV, WEBM], codecs: H264, minSeconds: 0.5 };
   return (await xPremium(env, row)) ? { ...reads, maxBytes: 16_000_000_000, maxSeconds: 6 * 3600 } : { ...reads, maxBytes: 500_000_000, maxSeconds: 20 * 60, note: " without X Premium" };
 }
-/** Parts of 8 MB, two at a time */
+/** Parts of 8 MB */
 const X_PART_BYTES = 8 * 1024 * 1024;
-const X_PARTS_AT_ONCE = 2;
 const X_ID = /^\d{1,25}$/;
 
 /** One step of a video's way to X. data: id (X's media id), seg (the parts
@@ -101,30 +100,19 @@ async function sendXVideo(c: SendContext): Promise<SendStep> {
   const seg = d.seg ?? 0;
   const count = Math.ceil(file.size / X_PART_BYTES);
   if (seg < count) {
-    const sent = await Promise.all(
-      Array.from({ length: Math.min(X_PARTS_AT_ONCE, count - seg) }, async (_, i) => {
-        const n = seg + i;
-        const bytes = await part(file, n * X_PART_BYTES, Math.min(file.size, (n + 1) * X_PART_BYTES));
-        return api(
-          `${X_MEDIA.upload}/${d.id}/append`,
-          () => {
-            const body = new FormData();
-            body.append("segment_index", String(n));
-            body.append("media", new Blob([bytes], { type: "application/octet-stream" }), "part");
-            return { method: "POST", body };
-          },
-          120_000
-        );
-      })
+    const bytes = await part(file, seg * X_PART_BYTES, Math.min(file.size, (seg + 1) * X_PART_BYTES));
+    const r = await api(
+      `${X_MEDIA.upload}/${d.id}/append`,
+      () => {
+        const body = new FormData();
+        body.append("segment_index", String(seg));
+        body.append("media", new Blob([bytes], { type: "application/octet-stream" }), "part");
+        return { method: "POST", body };
+      },
+      120_000
     );
-    // The parts X has, up to the first it didn't take
-    let have = 0;
-    for (const r of sent) {
-      if ("error" in r) return r;
-      if (r.status < 200 || r.status > 299) return have ? { data: { ...d, seg: seg + have }, part: (seg + have) / count, wait: 3_000 } : no(r.status, "append");
-      have++;
-    }
-    return { data: { ...d, seg: seg + have }, part: (0.98 * (seg + have)) / count };
+    if ("error" in r) return r;
+    return r.status >= 200 && r.status < 300 ? { data: { ...d, seg: seg + 1 }, part: (0.98 * (seg + 1)) / count } : no(r.status, "append");
   }
   const r = await api(`${X_MEDIA.upload}/${d.id}/finalize`, () => ({ method: "POST" }));
   if ("error" in r) return r;

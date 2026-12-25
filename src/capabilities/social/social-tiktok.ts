@@ -223,9 +223,10 @@ async function postTikTok(env: Env, row: AccountRow, text: string, payload: Reco
 // TikTok's caption: 2,200 UTF-16 units
 const tiktokTooLong = (text: string) => tooLongLine(NETWORK_LABEL.tiktok, text.length, 2200, "characters");
 
-/** TikTok's own: 4 GB, from 3 seconds. The longest is the account's, asked
+/** TikTok's own: 4 GB, from 3 seconds; 500 MB here, because it goes with the
+ *  post itself and an alarm ends after 15 minutes (a larger one is made smaller). The longest is the account's, asked
  *  right before posting (creatorInfo) */
-const TIKTOK_LIMITS: VideoLimits = { types: [MP4, MOV, WEBM], maxBytes: 4_000_000_000, minSeconds: 3 };
+const TIKTOK_LIMITS: VideoLimits = { types: [MP4, MOV, WEBM], maxBytes: 500_000_000, minSeconds: 3 };
 
 export const tiktokPost: PostAdapter = {
   network: "tiktok",

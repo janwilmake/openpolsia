@@ -2008,8 +2008,8 @@ export class CompanyDO extends DurableObject<Env> {
    *  each claimed once, as an approval posts it); a failure goes back to
    *  the founder's approvals and the founder gets an email. */
   private async postScheduled(): Promise<void> {
-    const at = this.nextPostAt();
-    if (at === null || at > Date.now()) return;
+    const at = nextScheduledPostAt(this.ctx.storage.sql);
+    if (at === null || Math.max(at, this.postsWaitUntil) > Date.now()) return;
     const sql = this.ctx.storage.sql;
     const slug = await this.storedSlug();
     const failures = await postDueScheduled(sql, slug || "unknown", await this.alarmPost());

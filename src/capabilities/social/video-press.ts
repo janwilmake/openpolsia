@@ -14,10 +14,12 @@
 //   start -> install (ffmpeg, from Debian's signed packages) -> load (the
 //   file from R2 into the container's disk, over exec's stdin) -> run
 //   (ffmpeg, detached) -> poll -> store (to R2, over exec's stdout) -> done
+// It has no internet but Debian's mirror, for the install (PressMirror):
+// ffmpeg reads files strangers may have made.
 // The container gets no link, no key and no token: only the bytes. What it
 // writes goes to mcp-large/<companyId>/press/..., in the company's region,
 // deleted by the bucket's rule after a day (region-files.ts).
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { companyRegion, inRegion } from "../../platform/company-region";
 import { firstHere } from "../../platform/fresh-server";
 import { pressPrefix, regionEnv } from "../../platform/region-files";
@@ -120,6 +122,9 @@ const POLL_MS = 10_000;
 /** A result is used this long (the bucket deletes it after a day) */
 const KEEP_MS = 16 * 3600_000;
 const IMAGE = "cloudflare/debian-trixie";
+const MIRROR = "deb.debian.org";
+/** It stays this long between our calls */
+const IDLE_MS = 10 * 60_000;
 const DIR = "/work";
 const FAILED = "The video couldn't be made smaller on our side. Approve again to retry, or use a smaller video.";
 
@@ -148,7 +153,23 @@ interface PressContainer {
   start(o: Record<string, unknown>): void;
   destroy(): Promise<void>;
   setInactivityTimeout(ms: number): Promise<void>;
+  interceptOutboundHttp(host: string, to: unknown): Promise<void>;
   exec(cmd: string[], o?: Record<string, unknown>): Promise<Exec>;
+}
+
+/** The only way out of the container: reading from Debian's mirror (apt
+ *  checks its packages' signatures, so plain HTTP as Debian has it) */
+export class PressMirror extends WorkerEntrypoint<Env> {
+  // env.FILES: each key in its company's bucket (region-files.ts)
+  constructor(ctx: ExecutionContext, env: Env) {
+    super(ctx, regionEnv(env));
+  }
+  fetch(request: Request): Promise<Response> | Response {
+    // The URL comes from the request's own Host header
+    const u = new URL(request.url);
+    if (u.hostname !== MIRROR || !["GET", "HEAD"].includes(request.method)) return new Response("Forbidden", { status: 403 });
+    return fetch(request);
+  }
 }
 
 export class VideoPress extends DurableObject<Env> {
@@ -164,6 +185,9 @@ export class VideoPress extends DurableObject<Env> {
     this.store = ctx.storage;
     this.bindings = env;
     this.box = (ctx as unknown as { container?: PressContainer }).container;
+    // A restarted object has no timeout: without it the container may stop between two alarms
+    const box = this.box;
+    if (box?.running) void ctx.blockConcurrencyWhile(() => box.setInactivityTimeout(IDLE_MS).catch(() => {}));
   }
 
   private async state(): Promise<State | null> {
@@ -232,8 +256,10 @@ export class VideoPress extends DurableObject<Env> {
     switch (s.phase) {
       case "start":
         if (box.running) await box.destroy();
-        box.start({ image: IMAGE, enableInternet: true, instance: "standard-4" });
-        await box.setInactivityTimeout(10 * 60_000);
+        await box.interceptOutboundHttp(MIRROR, (this.ctx as unknown as { exports: Record<string, unknown> }).exports.PressMirror);
+        // The image's own command ends at once, and the container with it
+        box.start({ image: IMAGE, entrypoint: ["sleep", "infinity"], enableInternet: false, instance: "standard-4" });
+        await box.setInactivityTimeout(IDLE_MS);
         s.phase = "install";
         return 1_000;
       case "install":
