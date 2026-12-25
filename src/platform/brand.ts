@@ -144,6 +144,10 @@ export function brandOfHost(hostname: string): Brand {
   return siteBrandOf(hostname) || DEFAULT_BRAND;
 }
 
+/** Our own company here: no other one takes chat orders under a name like
+ *  our brands' (confirm-in-chat.ts orderOf); told by its id, never its name */
+export const OUR_COMPANY_ID = "d80881c8-ef25-4d74-8513-aed68df725d4";
+
 /** The brand whose apps domain a host is on (acme.firmkit.cloud: Firmkit),
  *  else null. */
 export function appsBrandOf(hostname: string): Brand | null {

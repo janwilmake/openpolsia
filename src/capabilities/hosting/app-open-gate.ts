@@ -20,7 +20,7 @@ import { hostName, type AppTarget, type HostRef, type RecordVersion } from "./ap
 import { visitorNet } from "./static-signups";
 import { CALLER_HEADER } from "./runtime-api";
 import type { PriceSource, Statement } from "./app-open-object";
-import { ORDER_MAX, ORDER_MIN, maxPriceOf, type CallerKind, type OpenConfig, type OpenKind } from "./app-open-config";
+import { maxPriceOf, type CallerKind, type OpenConfig, type OpenKind } from "./app-open-config";
 import { CALLER_TOKEN_HEADER, readCaller, type CallerOrder } from "./app-open-token";
 
 declare module "../../platform/types" {
@@ -61,9 +61,9 @@ export const ORDER_PAID_HEADER = "firmkit-order-price";
 export const ORDER_STATE_HEADER = "Firmkit-Order-State";
 /** How long the app gets to place one */
 export const ORDER_APP_MS = 25_000;
-/** placed; refunded (the app said no); kept (it said
- *  no, but the refund failed: the money is this caller's credit there); unsure (paid, no answer from the app:
- *  the money is this caller's credit there); not charged: bank (it wants
+/** placed; refunded (not placed, the money went back); kept (not placed,
+ *  but the refund failed: openOrdersTick tries again); unsure (paid, no
+ *  answer from the app: a person looks at it); not charged: bank (it wants
  *  the cardholder), declined, refused (a rule); stripe: no clear answer
  *  from Stripe, the app wasn't asked, a charge that went through goes back */
 export type OrderState = "placed" | "refunded" | "kept" | "unsure" | "bank" | "declined" | "refused" | "stripe";
@@ -103,18 +103,20 @@ export interface OpenHooks {
    *  credit was added */
   autoPay(env: Env, a: { target: AppTarget; v: RecordVersion; ref: OpenRef; id: string; payer: { companyId: string; app: string } }): Promise<boolean>;
   /** An order a person said yes to: its exact price from their saved card,
-   *  as this caller's credit; or why not */
-  payOrder(env: Env, a: { target: AppTarget; ref: OpenRef; id: string; payer: string; order: CallerOrder }): Promise<{ pi: string } | { why: Exclude<OrderState, "placed" | "refunded" | "kept" | "unsure"> }>;
-  /** It wasn't placed: the payment back in full. False: Stripe didn't take it */
+   *  as this caller's credit; or why not (refunded, kept: charged, but it
+   *  broke after that). It throws only before the card is charged */
+  payOrder(env: Env, a: { target: AppTarget; ref: OpenRef; id: string; payer: string; order: CallerOrder }): Promise<{ pi: string } | { why: Exclude<OrderState, "placed" | "unsure"> }>;
+  /** It wasn't placed: the payment back in full. False: Stripe didn't take
+   *  it, openOrdersTick tries again. Never throws */
   refundOrder(env: Env, a: { target: AppTarget; ref: OpenRef; id: string; order: CallerOrder; pi: string }): Promise<boolean>;
 }
 
 /** An AppOpen's RPC methods the edge and the second part use */
 export interface OpenStub {
-  take(a: { ref: OpenRef; id: string; kind?: CallerKind; keyHash?: string; once?: { jti: string; exp: number }; free: OpenConfig["free"]; price: number; hold?: number; day: string; op?: string; version?: string; hops?: number }): Promise<TakeAnswer>;
+  take(a: { ref: OpenRef; id: string; kind?: CallerKind; keyHash?: string; once?: { jti: string; exp: number }; free: OpenConfig["free"]; price: number; hold?: number; day: string; op?: string; version?: string; order?: string; hops?: number }): Promise<TakeAnswer>;
   takeIp(a: { hash: string; day: string; free: number }): Promise<{ ok: boolean; left: number }>;
   limit(a: { key: string; day: string; max: number }): Promise<boolean>;
-  settle(a: { ref: OpenRef; call: number; cents: number; day: string; source: PriceSource; hops?: number }): Promise<{ balance: number; cents: number }>;
+  settle(a: { ref: OpenRef; call: number; cents: number; day: string; source: PriceSource; order?: string; hops?: number }): Promise<{ balance: number; cents: number }>;
   checkKey(keyHash: string): Promise<{ ok: boolean; currency: string | null }>;
   statement(a: { ref: OpenRef; keyHash: string }): Promise<Statement | null>;
   ledger(a?: { ref: OpenRef; hops?: number }): Promise<Statement | null>;
@@ -272,7 +274,12 @@ export async function openCall(
   const token = key ? null : original.headers.get(CALLER_TOKEN_HEADER);
   const from = token ? await readCaller(env, token, { host: url.hostname, method: original.method, path: url.pathname, target }, now) : null;
   // useApp's call (OPEN_ONLY_HEADER) is a company's, or nothing
-  if (!from && original.headers.has(OPEN_ONLY_HEADER)) return json(401, { error: "The caller's token didn't check out (made for another address, method or path, expired, or not ours)." });
+  if (!from && original.headers.has(OPEN_ONLY_HEADER)) {
+    const res = json(401, { error: "The caller's token didn't check out (made for another address, method or path, expired, or not ours)." });
+    // (an order's: nothing was charged. A token used before says no state: that call may have been)
+    res.headers.set(ORDER_STATE_HEADER, "refused");
+    return res;
+  }
   if (from?.order) return openOrder(env, { target, v, ref, req, run, hooks, note, day, from: { ...from, order: from.order }, token: token!, op: `${original.method} ${url.pathname}`.slice(0, 200) });
   const hold = maxPriceOf(cfg);
   let answer: TakeAnswer;
@@ -368,18 +375,24 @@ function ourHeadersOnly(res: Response) {
   for (const k of [...res.headers.keys()]) if (k === "x-price" || k === ORDER_PRICE_HEADER || /^firmkit-/i.test(k)) res.headers.delete(k);
 }
 
-/** The exact price an app asks for one order, or null */
+/** The exact price an app asks for one order, or null (whether it can be
+ *  ordered at that price: app-call.ts, orderBounds) */
 function quoteOf(res: Response): number | null {
   const raw = res.status === 402 ? (res.headers.get(ORDER_PRICE_HEADER) || "").trim() : "";
-  const cents = /^\d{1,6}$/.test(raw) ? Number(raw) : 0;
-  return cents >= ORDER_MIN && cents <= ORDER_MAX ? cents : null;
+  return /^\d{1,8}$/.test(raw) && Number(raw) > 0 ? Number(raw) : null;
 }
 
 /** An order a person said yes to (its token says so, once): paid first with
  *  their card, held from this caller's credit, then the app. A 2xx: placed,
  *  it costs exactly its price. Any other answer: not placed, refunded in
- *  full. No answer (it throws, or ORDER_APP_MS) says nothing about it: the
- *  money stays as this caller's credit there, and a person sorts it out. */
+ *  full. No answer (it throws, or ORDER_APP_MS) says nothing about it: a
+ *  person sorts it out.
+ *
+ *  Once the card may be charged, every answer has its true state, and its
+ *  row (open_autopay_charge) says how far it came, for openOrdersTick
+ *  (app-open-pages.ts) to finish what breaks here: succeeded without a
+ *  reason: the app was never asked, the money goes back; "asked": it may be
+ *  placed, a person looks; "refund": the refund failed, again; "placed". */
 async function openOrder(
   env: Env,
   a: { target: AppTarget; v: RecordVersion; ref: OpenRef; req: Request; run: (req: Request) => Promise<Response>; hooks: OpenHooks | null; note: (o: OpenOutcome) => void; day: string; from: { companyId: string; jti: string; exp: number; order: CallerOrder }; token: string; op: string }
@@ -389,42 +402,75 @@ async function openOrder(
   const secret = env.BETTER_AUTH_SECRET || "";
   const id = await firmkitName(secret, target.companyId, from.companyId);
   const stub = openStub(env, ref, id);
+  const log = (what: string, e: unknown) => console.error("open: order", what, target.companyId, target.app, order.id, String(e).slice(0, 160));
   const answer = (state: OrderState, status = 402) => {
     if (state !== "placed") a.note({ kind: "firmkit", how: "refused", cents: 0 });
     const res = json(status, { error: "The order wasn't placed." });
     res.headers.set(ORDER_STATE_HEADER, state);
     return res;
   };
-  // Taken once, before any money: a replayed token never pays
-  const first = await stub.take({ ref, id, kind: "firmkit", once: { jti: from.jti, exp: from.exp }, free: {}, price: 0, day: a.day });
-  if (!first.ok && first.why === "used") return json(401, { error: "This caller token was used already: each is good for one call." });
-  if (!first.ok && first.why === "pay" && first.made) await registerOpen(env, ref, id).catch((e) => console.error("open: object not listed", String(e).slice(0, 160)));
   if (!hooks || target.env !== "production") return answer("refused");
-  const paid = await hooks.payOrder(env, { target, ref, id, payer: from.companyId, order });
+  let paid: Awaited<ReturnType<OpenHooks["payOrder"]>>;
+  try {
+    // Taken once, before any money: a replayed token never pays
+    const first = await stub.take({ ref, id, kind: "firmkit", once: { jti: from.jti, exp: from.exp }, free: {}, price: 0, day: a.day });
+    if (!first.ok && first.why === "used") return json(401, { error: "This caller token was used already: each is good for one call." });
+    if (!first.ok && first.why === "pay" && first.made) await registerOpen(env, ref, id).catch((e) => log("object not listed", e));
+    paid = await hooks.payOrder(env, { target, ref, id, payer: from.companyId, order });
+  } catch (e) {
+    log("not paid", e);
+    return answer("refused");
+  }
   if ("why" in paid) return answer(paid.why);
-  const back = async (): Promise<OrderState> => ((await hooks.refundOrder(env, { target, ref, id, order, pi: paid.pi }).catch((e) => (console.error("open: order not refunded", paid.pi, String(e).slice(0, 160)), false))) ? "refunded" : "kept");
-  const held = await stub.take({ ref, id, free: {}, price: order.cents, hold: order.cents, day: a.day, op: a.op, version: a.v.id });
-  // (its credit went to another call meanwhile, or below zero before)
-  if (!held.ok || held.how !== "paid") return answer(await back());
-  const headers = new Headers(withoutKeyCookie(a.req).headers);
-  headers.set(CALLER_TOKEN_HEADER, a.token);
-  headers.set(CALLER_HEADER, JSON.stringify({ id: await callerId(secret, ref, held.id), kind: held.kind, paid: true, balance: held.balance }));
-  headers.set(ORDER_HEADER, order.id);
-  headers.set(ORDER_PAID_HEADER, String(order.cents));
+  const { pi } = paid;
+  /** Once more when it fails: each of these changes nothing the second time */
+  const twice = <T>(what: string, f: () => Promise<T>) =>
+    f()
+      .catch(f)
+      .catch((e) => (log(what, e), null));
+  const step = (to: "asked" | "placed", after: string) =>
+    env.DB.prepare(`UPDATE open_autopay_charge SET reason = ? WHERE id = ? AND status = 'succeeded' AND COALESCE(reason, '') = ?`)
+      .bind(to, order.id, after)
+      .run()
+      .then((r) => !!r.meta?.changes);
+  let call = 0;
+  const settle = (cents: number) => (call ? twice("not settled", () => stub.settle({ ref, call, cents, day: a.day, source: cents ? "header" : "failed", order: pi })) : null);
+  const back = async (): Promise<OrderState> => {
+    await settle(0);
+    return (await hooks.refundOrder(env, { target, ref, id, order, pi })) ? "refunded" : "kept";
+  };
+  let appReq: Request;
+  try {
+    const held = await stub.take({ ref, id, free: {}, price: order.cents, hold: order.cents, day: a.day, op: a.op, version: a.v.id, order: pi });
+    // (its credit went to another call meanwhile, or below zero before)
+    if (!held.ok || held.how !== "paid") return answer(await back());
+    call = held.call;
+    const headers = new Headers(withoutKeyCookie(a.req).headers);
+    headers.set(CALLER_TOKEN_HEADER, a.token);
+    headers.set(CALLER_HEADER, JSON.stringify({ id: await callerId(secret, ref, held.id), kind: held.kind, paid: true, balance: held.balance }));
+    headers.set(ORDER_HEADER, order.id);
+    headers.set(ORDER_PAID_HEADER, String(order.cents));
+    appReq = new Request(a.req, { headers });
+    // Written before the app is asked: an order that stops here is one openOrdersTick may refund, one after it isn't
+    if (!(await step("asked", ""))) return answer(await back());
+  } catch (e) {
+    log("stopped before its app", e);
+    return answer(await back());
+  }
   let res: Response;
   try {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    res = await Promise.race([a.run(new Request(a.req, { headers })), new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error("no answer")), ORDER_APP_MS)))]).finally(() => clearTimeout(timer));
+    res = await Promise.race([a.run(appReq), new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error("no answer")), ORDER_APP_MS)))]).finally(() => clearTimeout(timer));
   } catch (e) {
-    console.error("open: order's app failed", target.companyId, target.app, order.id, String(e).slice(0, 160));
-    await stub.settle({ ref, call: held.call, cents: 0, day: a.day, source: "failed" }).catch(() => {});
+    log("without an answer from its app", e);
+    await settle(0);
     return answer("unsure", 502);
   }
   const placed = res.status >= 200 && res.status < 300;
-  await stub.settle({ ref, call: held.call, cents: placed ? order.cents : 0, day: a.day, source: placed ? "header" : "failed", ...(placed ? { placed: paid.pi } : {}) }).catch((e) => console.error("open: order not settled", order.id, String(e).slice(0, 160)));
+  if (placed) await Promise.all([settle(order.cents), twice("not marked as placed", () => step("placed", "asked"))]);
   const state: OrderState = placed ? "placed" : await back();
-  a.note({ kind: "firmkit", how: placed ? "paid" : "refused", cents: placed ? order.cents : 0 });
   if (res.status === 101) return answer(state);
+  a.note({ kind: "firmkit", how: placed ? "paid" : "refused", cents: placed ? order.cents : 0 });
   res = new Response(res.body, res);
   ourHeadersOnly(res);
   res.headers.set(ORDER_STATE_HEADER, state);

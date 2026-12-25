@@ -53,6 +53,7 @@ import { appUserDomainsDaily, checkAppUserDomains } from "./capabilities/domains
 import { resolveCompanyHost } from "./capabilities/hosting/company-host";
 import { handleProvenanceSite } from "./platform/pages/provenance-page";
 import { JWKS_PATH, jwksResponse } from "./capabilities/hosting/app-open-token";
+import { openOrdersTick } from "./capabilities/hosting/app-open-pages";
 import { appEdge } from "./capabilities/hosting/app-edge";
 import type { ResolveAppHost } from "./capabilities/hosting/app-auth";
 import { appAuthStartProvider, handleAppAuthCallback, handleAppAuthStart, isAppAuthCallback } from "./capabilities/hosting/app-auth-broker";
@@ -485,6 +486,8 @@ const worker = {
       ctx.waitUntil(payerSweep(env).then((r) => (r.ended || r.paused) && console.log("payers ended", r.ended, "paused", r.paused)).catch((e) => console.log("payer sweep failed", String(e).slice(0, 120))));
       // Stripe events that apps didn't take yet (stripe-connect.ts)
       ctx.waitUntil(retryStripeDeliveries(env).catch((e) => console.log("stripe delivery retry failed", String(e).slice(0, 120))));
+      // Orders in other companies' apps that stopped halfway: refunded, or a person is told (app-open-pages.ts)
+      ctx.waitUntil(openOrdersTick(env).then((r) => (r.over || r.person || r.stuck) && console.log("open orders", JSON.stringify(r))).catch((e) => console.log("open orders tick failed", String(e).slice(0, 120))));
       // Emails whose run in an app was cut off: to the company inbox (inbound-mail.ts)
       ctx.waitUntil(sweepAppMail(env, (p) => ctx.waitUntil(p)).then((n) => n && console.log("mail to apps, cut off and kept", n)).catch((e) => console.log("mail to apps sweep failed", String(e).slice(0, 120))));
       // ... and old payment links on a founder's own account that should be off (stripe-owner.ts)

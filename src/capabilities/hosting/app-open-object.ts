@@ -133,7 +133,7 @@ export class AppOpen extends DurableObject<Env> {
   /** One call: a free one while today's are left, else the most it may
    *  cost (hold) off the balance when it covers that. A key must be one of
    *  this identity's. */
-  async take(a: { ref: OpenRef; id: string; kind?: CallerKind; keyHash?: string; once?: { jti: string; exp: number }; free: OpenConfig["free"]; price: number; hold?: number; day: string; op?: string; version?: string; hops?: number }): Promise<TakeAnswer> {
+  async take(a: { ref: OpenRef; id: string; kind?: CallerKind; keyHash?: string; once?: { jti: string; exp: number }; free: OpenConfig["free"]; price: number; hold?: number; day: string; op?: string; version?: string; /** An order (app-open-gate.ts): the payment this hold spends */ order?: string; hops?: number }): Promise<TakeAnswer> {
     if (a.once) {
       const now = Date.now();
       this.sql.exec("DELETE FROM once_ids WHERE exp <= ?", now);
@@ -184,6 +184,8 @@ export class AppOpen extends DurableObject<Env> {
           a.version ?? null
         )!;
         this.count(a.day, "paid", held);
+        // Its payment is the order's from here: given back at Stripe, it takes no credit (settle at 0 ends this)
+        if (a.order) this.sql.exec("INSERT OR IGNORE INTO orders (pi) VALUES (?)", a.order);
         return { balance: Number(r.balance), call: Number(row.n), held };
       });
       if (paid) {
@@ -197,7 +199,7 @@ export class AppOpen extends DurableObject<Env> {
 
   /** What the call cost (the config's price, the app's X-Price, 0 for a
    *  failed answer), at most what it held: the rest goes back, once */
-  async settle(a: { ref: OpenRef; call: number; cents: number; day: string; source: PriceSource; /** An order placed (app-open-gate.ts): the payment that paid for it */ placed?: string; hops?: number }): Promise<{ balance: number; cents: number }> {
+  async settle(a: { ref: OpenRef; call: number; cents: number; day: string; source: PriceSource; /** An order's payment: at 0 it is credit again, in the same step */ order?: string; hops?: number }): Promise<{ balance: number; cents: number }> {
     const w = this.who();
     if (!w) return { balance: 0, cents: 0 };
     if (w.alias) return openStub(this.env, a.ref, w.alias).settle({ ...a, hops: hop(a.hops) });
@@ -209,7 +211,7 @@ export class AppOpen extends DurableObject<Env> {
       const r = this.one("UPDATE who SET balance = balance + ? WHERE one = 1 RETURNING balance", back)!;
       this.sql.exec("UPDATE calls SET cents = ?, settled = 1, source = ? WHERE n = ?", cents, a.source, a.call);
       this.sql.exec("UPDATE days SET cents = cents - ? WHERE day = ?", back, c.day);
-      if (a.placed) this.sql.exec("INSERT OR IGNORE INTO orders (pi) VALUES (?)", a.placed);
+      if (a.order && !cents) this.sql.exec("DELETE FROM orders WHERE pi = ?", a.order);
       return { balance: Number(r.balance), cents };
     });
   }
@@ -228,7 +230,9 @@ export class AppOpen extends DurableObject<Env> {
     if (w.alias) return openStub(this.env, a.ref, w.alias).ledger({ ref: a.ref, hops: 1 });
     return this.ledger();
   }
-  /** The statement without a key check: the owner's overview, a delete's check */
+  /** The statement without a key check: the owner's overview, a delete's
+   *  check. Without the orders' payments: they went for the orders, so a
+   *  refund of one lowers no credit */
   async ledger(a?: { ref: OpenRef; hops?: number }): Promise<Statement | null> {
     const w = this.who();
     if (!w) return null;
@@ -236,7 +240,7 @@ export class AppOpen extends DurableObject<Env> {
     const calls = this.sql.exec("SELECT at, op, cents, version, source FROM calls ORDER BY n DESC LIMIT ?", OPEN_OBJECT_LIMITS.statementCalls).toArray() as CallRow[];
     const days = this.sql.exec("SELECT day, free, paid, cents FROM days ORDER BY day DESC LIMIT 31").toArray() as Statement["days"];
     const topups = this.sql
-      .exec("SELECT pi, cents, currency, refunded, disputed, auto, at FROM topups WHERE credited = 1 ORDER BY at DESC, rowid DESC LIMIT 50")
+      .exec("SELECT pi, cents, currency, refunded, disputed, auto, at FROM topups WHERE credited = 1 AND pi NOT IN (SELECT pi FROM orders) ORDER BY at DESC, rowid DESC LIMIT 50")
       .toArray()
       .map((t) => ({ pi: String(t.pi), cents: Number(t.cents), currency: String(t.currency || ""), refunded: Number(t.refunded), disputed: Number(t.disputed), auto: !!t.auto, at: Number(t.at) }));
     return { id: String(w.id), kind: String(w.kind), balance: Number(w.balance), currency: w.currency || null, calls, days, topups };
@@ -316,8 +320,8 @@ export class AppOpen extends DurableObject<Env> {
     });
   }
 
-  /** Whether this payment was a placed order's: its money went for the
-   *  order, so a later refund or dispute (a return) takes no credit */
+  /** Whether this payment is an order's (held for it, or placed): its money
+   *  went for the order, so a refund or dispute (a return) takes no credit */
   private placed(pi: string): boolean {
     return !!this.one("SELECT 1 AS x FROM orders WHERE pi = ?", pi);
   }

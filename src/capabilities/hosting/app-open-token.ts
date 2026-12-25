@@ -30,6 +30,8 @@ export const TOKEN_ISSUER = "https://firmkit.ai";
 /** On every brand's site (worker.ts) */
 export const JWKS_PATH = "/.well-known/jwks.json";
 export const TOKEN_SECONDS = 60;
+/** The longest one (its path is in it) */
+export const CALLER_TOKEN_CHARS = 2048;
 export const NO_ID_KEY = "Calls as a company to other companies' apps aren't available on this server yet (its signing key, OPEN_ID_SIGNING_KEY, isn't set).";
 
 type IdEnv = { OPEN_ID_SIGNING_KEY?: string; BETTER_AUTH_SECRET?: string };
@@ -201,7 +203,7 @@ export interface Caller {
  *  method and path, not expired, its sub this caller's for this app */
 export async function readCaller(env: IdEnv, token: string | null, a: { host: string; method: string; path: string; target: { companyId: string; app: string } }, now = Date.now()): Promise<Caller | null> {
   const secret = env.BETTER_AUTH_SECRET || "";
-  if (!token || token.length > 2048 || !secret) return null;
+  if (!token || token.length > CALLER_TOKEN_CHARS || !secret) return null;
   const parts = token.split(".");
   if (parts.length !== 3) return null;
   try {
