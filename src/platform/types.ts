@@ -434,9 +434,9 @@ export interface Env {
    *  repo): served as plain text at /.well-known/muse-challenge/<hash>
    *  (mcp-oauth.ts) */
   MUSE_CHALLENGE?: string;
-  /** Secret: the one account app stores' reviewers sign in to with a
-   *  password, "<address> <SHA-256 of the password, hex>" (review-login.ts);
-   *  unset: no such login */
+  /** Secret: the accounts app stores' reviewers sign in to with a
+   *  password, "<address> <SHA-256 of the password, hex>", up to four,
+   *  separated by ";" (review-login.ts); unset: no such login */
   REVIEW_LOGIN?: string;
   /** "1" in wrangler dev only (top-level vars in wrangler.json; the prod env
    *  has its own vars): allows the *.localhost.localhost hosts of the repos host */

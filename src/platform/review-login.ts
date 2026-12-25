@@ -1,12 +1,15 @@
-// The login for app stores' reviewers: one account that signs in with a
+// The login for app stores' reviewers: a few accounts that sign in with a
 // password. OpenAI and Meta ask for a login without codes, emailed links or
-// 2-step checks, and Google asks for a code on a new device. Everyone else
-// signs in as before (sign-in.ts).
+// 2-step checks (Meta Muse asks for two test users), and Google asks for a
+// code on a new device. Everyone else signs in as before (sign-in.ts).
 //
 // - Off unless the secret REVIEW_LOGIN is set: "<address> <SHA-256 of the
-//   password, hex>". Only that one address. Taking the secret away, or a new
-//   password, stops new sign-ins only: to end all access, also delete that
-//   user's sessions, AI connections (90 days otherwise) and passkeys.
+//   password, hex>", up to REVIEW_LOGINS_MAX of them, separated by ";" or a
+//   line break, each with its own password. Only those addresses; a secret
+//   with any entry not of that form is off as a whole. Taking the secret
+//   away, or a new password, stops new sign-ins only: to end all access,
+//   also delete that user's sessions, AI connections (90 days otherwise)
+//   and passkeys.
 // - The password is made at random, never chosen: that is why a plain
 //   SHA-256 is enough, and why a limit per IP is. One under
 //   REVIEW_PASSWORD_MIN characters never signs in, also when the secret holds
@@ -35,14 +38,33 @@ export const REVIEW_TRIES_PER_IP_DAY = 100;
 
 export const REVIEW_PASSWORD_MIN = 32;
 
-/** The reviewers' address and its password's hash; null: off (also when the
- *  secret isn't of that form) */
-export function reviewLogin(env: Pick<Env, "REVIEW_LOGIN">): { email: string; hash: string } | null {
-  const m = /^([^\s@]{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}) ([a-f0-9]{64})$/i.exec((env.REVIEW_LOGIN ?? "").trim());
-  return m ? { email: m[1].toLowerCase(), hash: m[2].toLowerCase() } : null;
+export const REVIEW_LOGINS_MAX = 4;
+
+/** The reviewers' addresses and their passwords' hashes; empty: off (also
+ *  when any entry isn't of that form, an address comes twice, or there are
+ *  more than REVIEW_LOGINS_MAX) */
+export function reviewLogins(env: Pick<Env, "REVIEW_LOGIN">): { email: string; hash: string }[] {
+  const parts = (env.REVIEW_LOGIN ?? "").split(/[;\n]/).map((p) => p.trim()).filter(Boolean);
+  if (parts.length === 0 || parts.length > REVIEW_LOGINS_MAX) return [];
+  const out: { email: string; hash: string }[] = [];
+  for (const p of parts) {
+    const m = /^([^\s@]{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}) ([a-f0-9]{64})$/i.exec(p);
+    if (!m) return [];
+    const email = m[1].toLowerCase();
+    if (out.some((e) => e.email === email)) return [];
+    out.push({ email, hash: m[2].toLowerCase() });
+  }
+  return out;
 }
 
-export const isReviewAddress = (env: Pick<Env, "REVIEW_LOGIN">, email: string): boolean => reviewLogin(env)?.email === email;
+/** The entry for that address; null: not a reviewer's (or the login is off) */
+export const reviewLoginFor = (env: Pick<Env, "REVIEW_LOGIN">, email: string): { email: string; hash: string } | null =>
+  reviewLogins(env).find((e) => e.email === email) ?? null;
+
+/** Whether the reviewers' login is on at all */
+export const reviewLoginOn = (env: Pick<Env, "REVIEW_LOGIN">): boolean => reviewLogins(env).length > 0;
+
+export const isReviewAddress = (env: Pick<Env, "REVIEW_LOGIN">, email: string): boolean => reviewLoginFor(env, email) !== null;
 
 /** The password field for that address */
 export const reviewPage = (action: string, next: string, email: string, error?: string, status = 200): Response =>
@@ -52,8 +74,8 @@ export const reviewPage = (action: string, next: string, email: string, error?: 
  *  here (safeNext), also an AI app's consent: the reviewer typed the
  *  password in this browser, on the way there. */
 export async function reviewSignIn(request: Request, env: Env, url: URL, auth: Auth, form: URLSearchParams, next: string, action: string, ipKey: string): Promise<Response> {
-  const want = reviewLogin(env);
   const email = String(form.get("email") || "").trim().toLowerCase();
+  const want = reviewLoginFor(env, email);
   const no = (error: string, status: number) => reviewPage(action, next, email.slice(0, 254), error, status);
   // (a failed read or no binding: refused)
   const burst = await Promise.resolve(env.SIGNIN_RATE?.limit({ key: "review:" + ipKey })).then((r) => r?.success === true, () => false);

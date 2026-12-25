@@ -190,7 +190,7 @@ ${
   );
 }
 
-/** The password field of the store reviewers' account (platform/review-login.ts) */
+/** The password field of a store reviewer's account (platform/review-login.ts) */
 export function reviewPasswordPageHTML(v: { action: string; next: string; email: string; error?: string; agree: string }): string {
   return page(
     "Sign in with a password",
