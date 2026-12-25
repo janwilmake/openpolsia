@@ -4,6 +4,7 @@ import { z } from "zod/v4";
 import type { ToolContext } from "../../mcp/tools/context";
 import { BROWSER_DAILY, BrowserError, renderPage, restRenderer, type BrowserRenderer } from "./app-browser";
 import { sniffImage } from "../files/image-types";
+import { readCapped } from "../../platform/net-guard";
 
 /** An image for the chat: mcpRunTool (mcp-tools.ts) sends it as MCP image
  *  content next to the rest of the answer as text. */
@@ -65,6 +66,24 @@ export function shownImage(bytes: Uint8Array): Record<string, unknown> | "large"
   const size = imageSize(bytes, kind);
   if (bytes.byteLength > SHOW_IMAGE_BYTES || !size || size.width > SHOW_IMAGE_PX || size.height > SHOW_IMAGE_PX) return "large";
   return { [MCP_IMAGE]: { data: base64(bytes), mimeType } };
+}
+
+/** An app's answer that says it is an image, for the chat: {[MCP_IMAGE], note}
+ *  or only a note why it isn't shown; null for any other answer (its body
+ *  is left alone). What it is comes from its bytes, not its content type,
+ *  and at most SHOW_IMAGE_BYTES are read. */
+export async function answerImage(res: Response, type: string): Promise<Record<string, unknown> | null> {
+  if (!Object.values(SHOWN).includes(type)) return null;
+  const large = { image: `Not shown: an image an app answers with is shown up to ${SHOW_IMAGE_BYTES / 1024 / 1024} MB and ${SHOW_IMAGE_PX} pixels a side. Ask the app for a smaller one.` };
+  let bytes: Uint8Array;
+  try {
+    bytes = await readCapped(res, SHOW_IMAGE_BYTES);
+  } catch {
+    return large;
+  }
+  const shown = shownImage(bytes);
+  if (shown === "large") return large;
+  return shown ? { ...shown, image: `In this answer. ${IMAGE_UNTRUSTED}` } : { image: "Not shown: the answer says it is an image, but its bytes aren't one a chat shows (PNG, JPEG, WebP or GIF)." };
 }
 
 /** screenshotPage, the agent's MCP tool (run in the company DO). */

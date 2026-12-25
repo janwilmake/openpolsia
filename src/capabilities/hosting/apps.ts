@@ -177,6 +177,7 @@ import { aliasesIn } from "./app-ai-catalog";
 import { aiKeyEnv, handleAppAiApi, isAppAiRequest } from "./app-ai-api";
 import { PLACES_LIMITS, PLACES_OFF, isAppPlacesRequest, placesKeyEnv } from "./app-places";
 import { BROWSER_DAILY } from "./app-browser";
+import { answerImage } from "./app-browser-tool";
 import { makeMasker } from "../../platform/net-guard";
 import { parsePhoneSetting, lenientPhoneSetting, PHONE_ENV_NAMES, type PhoneAppSettings } from "../phone/phone-settings";
 import { loadPhoneKey, phoneAppEnv, type PhoneKey } from "../phone/phone-keys";
@@ -10055,6 +10056,7 @@ export class CompanyApps {
           // Location capped (the tool wraps it with the body as untrusted)
           const type = (response.headers.get("content-type") || "").match(/^[\w.+-]+\/[\w.+-]+/)?.[0].toLowerCase() || "";
           const textual = !type || /^(text\/|application\/([\w.+-]*json|javascript|xml|x-www-form-urlencoded)|image\/svg)/.test(type);
+          const picture = await answerImage(response, type);
           const mask = await this.masker();
           let read: { text: string; truncated: boolean };
           try {
@@ -10063,7 +10065,7 @@ export class CompanyApps {
             // A stream that errors: its message is the app's, never shown
             return { app: a.name, env, status: response.status, error: "The app's answer could not be read (its body stream failed).", ms: Date.now() - started };
           }
-          if (!textual) response.body?.cancel().catch(() => {});
+          if (!textual && !picture) response.body?.cancel().catch(() => {});
           const masked = mask(read.text);
           const location = response.headers.get("location");
           return {
@@ -10075,6 +10077,7 @@ export class CompanyApps {
             body: masked.slice(0, CALL_APP_LIMITS.answerBytes),
             ...(read.truncated || masked.length > CALL_APP_LIMITS.answerBytes ? { truncated: true } : {}),
             ...(error ? { appError: mask(error) } : {}),
+            ...picture,
             ms: Date.now() - started
           };
         })(),
