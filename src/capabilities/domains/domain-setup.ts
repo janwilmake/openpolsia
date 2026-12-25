@@ -71,6 +71,7 @@ import {
 } from "./domains";
 import { advanceMove, mayNudge, moveRecords, moveText, moveView, onCloudflareDns, seenRecords, servesElsewhere, startMove, storedVerification, type MoveView } from "./domain-move";
 import { behindProxy, buildGuide, detectProvider, diagnose, diagnosisText, guideText, nameField, problemLine, PROVIDERS, reachesUs, targetValue, type Diagnosis, type Guide, type ProviderKey, type RecordRow, type Stage } from "./domain-guide";
+import { atOpenprovider } from "./openprovider";
 import { NEW_DOMAIN_QUIET_MS, dnsReach, dnsSnapshot, findZone, hasTxt } from "./domain-dns";
 import { cfActive, ownRecord, reachesUsNow, redirectsTo, throughProxy } from "./domain-reach";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
@@ -1139,7 +1140,10 @@ export const BOUGHT_SETTLE_MS = 48 * 3600_000;
 export function boughtSettling(hostname: string, connectedAt: string, wasLive = false, now = Date.now()): string {
   const by = new Date(Date.parse(connectedAt) + BOUGHT_SETTLE_MS);
   if (wasLive) {
-    return `${hostname} was live and stopped. If the registrant never clicked the link in Cloudflare's email to confirm their address (sent after the purchase), the registrar suspends the domain: that link brings it back. Otherwise email ${SUPPORT_EMAIL} with the domain's name.`;
+    const why = atOpenprovider(getDomain(hostname) || hostname)
+      ? "If the registry asked the holder to confirm something and got no answer, it can suspend the domain: look for its email."
+      : "If Cloudflare emailed the registrant a link to confirm their address (it may, after the purchase) and it wasn't clicked, the domain is suspended: that link brings it back.";
+    return `${hostname} was live and stopped. ${why} Otherwise email ${SUPPORT_EMAIL} with the domain's name.`;
   }
   return now > by.getTime()
     ? `${hostname} isn't live yet, ${Math.round(BOUGHT_SETTLE_MS / 3600_000)} hours after we set it up. That's on our side, not the founder's: email ${SUPPORT_EMAIL} with the domain's name.`
