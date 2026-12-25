@@ -28,7 +28,8 @@
 // Only the cron, the tools and a move use this file: it loads behind
 // late(), never with what serves apps.
 
-import { FilesError, ScopedFiles, exactly, filePathError, forgetObjects, guessContentType, moveObject, newVer, storageBlocked, type FilesBindings, type FilesTier } from "./files";
+import { FilesError, filePathError, forgetObjects, newVer, storageBlocked, type FilesBindings, type FilesTier } from "./files";
+import { MovableFiles, copyForMove, isCopyOf, moveObject } from "./copy-object";
 import { fileIndex } from "./file-index";
 import { BINARY_TYPES, IMAGE_EXTS, base64TypeOf, isBase64Path } from "./image-types";
 import { imageBytes } from "./images";
@@ -67,9 +68,9 @@ export interface DocFilesEnv extends FilesBindings {}
 /** The company files that hold the documents' binary files: no daily
  *  operations counted (uploads have their own daily bytes); tier "paid"
  *  has no fixed limit (the move of what was there already) */
-export function docFiles(env: DocFilesEnv, companyId: string, o: { tier?: FilesTier; onSize?: (delta: number) => void } = {}): ScopedFiles {
+export function docFiles(env: DocFilesEnv, companyId: string, o: { tier?: FilesTier; onSize?: (delta: number) => void } = {}): MovableFiles {
   if (!env.FILES) throw new FilesError(503, "Files aren't available right now.");
-  return new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId, tier: o.tier ?? "paid", scope: { kind: "company" }, onSize: o.onSize, docs: true });
+  return new MovableFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId, tier: o.tier ?? "paid", scope: { kind: "company" }, onSize: o.onSize, docs: true });
 }
 
 export interface DocFile {
@@ -416,7 +417,7 @@ export async function trashDocFilesInto(env: DocFilesEnv, companyId: string, ent
   for (const path of paths) {
     if (docFilePathError(path)) continue;
     const m = await moveObject(env, filesPrefix(companyId) + path, bundlePrefix(companyId, entryId) + path, { index });
-    if (m && m !== "taken") moved.push(path);
+    if (m && typeof m === "object") moved.push(path);
   }
   return moved;
 }
@@ -447,40 +448,15 @@ export async function trashFolder(
   return { ...entry, documents: ids.length, files: moved };
 }
 
-/** Company files one delete streams into the trash, as one bash command
+/** Company files one delete copies into the trash, as one bash command
  *  may (shell/plan.ts MAX_FILE_STEPS, MAX_FILE_STEP_BYTES; doc-files-test
  *  checks they are the same: plan.ts imports this file); one larger file
  *  goes on its own. More: the same call again takes the next ones. */
 export const TRASH_STEP_FILES = 50;
 export const TRASH_STEP_BYTES = 200 * 1024 * 1024;
 
-/** moveObject (files.ts), but only while `from` is still the object it
- *  copied (its etag): one written there meanwhile (an upload) stays, with
- *  its row, and the copy goes again ("changed"); one gone meanwhile
- *  (another delete took it) leaves no second copy (null). Here, not in
- *  files.ts: that one is in every app's door (app-part-test). */
-async function moveIfUnchanged(env: DocFilesEnv, from: string, to: string, index: ReturnType<typeof fileIndex>): Promise<"moved" | "changed" | null> {
-  const bucket = env.FILES!;
-  const o = await bucket.get(from);
-  if (!o) return null;
-  await bucket.put(to, exactly(o.body, o.size), { httpMetadata: { contentType: o.httpMetadata?.contentType || guessContentType(from) } });
-  const now = await bucket.head(from);
-  if (!now || now.etag !== o.etag) {
-    await bucket.delete(to);
-    return now ? "changed" : null;
-  }
-  try {
-    await index.rename(from, to);
-  } catch (e) {
-    // The cron's reconcile corrects the row
-    console.error("files: usage row not moved", String(e).slice(0, 200));
-  }
-  await bucket.delete(from);
-  return "moved";
-}
-
 /** These company files (document paths) into a trash entry, one at a
- *  time, each only if it is still the file that was read (moveIfUnchanged).
+ *  time, each only if it is still the file that was read (moveObject).
  *  Stops at the first failure: what moved stays in the entry. */
 async function moveFilesInto(env: DocFilesEnv, companyId: string, entryId: string, paths: string[]): Promise<{ moved: string[]; changed: string[]; left: string[]; error?: string }> {
   const out = { moved: [] as string[], changed: [] as string[], left: [] as string[] };
@@ -488,10 +464,9 @@ async function moveFilesInto(env: DocFilesEnv, companyId: string, entryId: strin
   for (let i = 0; i < paths.length; i++) {
     const path = paths[i];
     try {
-      // (a large file streams through here: R2's own copy, serverCopy, once #887 has it)
-      const m = await moveIfUnchanged(env, filesPrefix(companyId) + path, bundlePrefix(companyId, entryId) + path, index);
+      const m = await moveObject(env, filesPrefix(companyId) + path, bundlePrefix(companyId, entryId) + path, { index });
       if (m === "changed") out.changed.push(path);
-      else if (m === "moved") out.moved.push(path);
+      else if (m) out.moved.push(path);
     } catch (e) {
       return { ...out, left: paths.slice(i), error: String((e as Error)?.message || e).slice(0, 200) };
     }
@@ -509,7 +484,7 @@ const mbLabel = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 
  *  (isDocFilePath) went: a folder's other files stayed, and their paths
  *  answered "No document". An app's own files (apps/<app>/preview|production/)
  *  are not company files: trashAppFilesFolder takes those.
- *  Files are streamed (moveObject), so one call takes at most
+ *  Files are copied (moveObject), so one call takes at most
  *  TRASH_STEP_FILES and TRASH_STEP_BYTES of them, with the documents;
  *  `more` says what is left (the same call again takes the next ones, in
  *  an entry of their own). A failure midway keeps what moved in the entry
@@ -638,8 +613,8 @@ async function bundleFiles(env: DocFilesEnv, companyId: string, entryId: string)
   }
 }
 
-async function restoreDocFilesOf(sql: any, env: DocFilesEnv, companyId: string, row: TrashRow, docTitles: string[], kept: string[]): Promise<{ back: string[]; replacedTrashId?: string }> {
-  if (!env.FILES) return { back: [] };
+async function restoreDocFilesOf(sql: any, env: DocFilesEnv, companyId: string, row: TrashRow, docTitles: string[], kept: string[]): Promise<{ back: string[]; left: string[]; replacedTrashId?: string }> {
+  if (!env.FILES) return { back: [], left: [] };
   const prefix = bundlePrefix(companyId, row.id);
   const index = fileIndex(env, companyId);
   const data = trashData(row);
@@ -651,19 +626,20 @@ async function restoreDocFilesOf(sql: any, env: DocFilesEnv, companyId: string, 
     if (!(await env.FILES.head(at))) continue;
     aside ??= { id: addTrash(sql, { kind: "document", name: `files replaced by the restore of ${row.name.slice(0, 200)}`, data: { count: 0, titles: [] }, by: "ai" }).id, n: 0 };
     const m = await moveObject(env, at, bundlePrefix(companyId, aside.id) + path, { index });
-    if (m && m !== "taken") aside.n++;
+    if (m && typeof m === "object") aside.n++;
   }
   const back: string[] = [];
-  // (each file streams through here, a large one too: R2's own copy, serverCopy, once #887 has it)
+  const left: string[] = [];
   for (const path of kept) {
-    const m = await moveObject(env, prefix + path, filesPrefix(companyId) + path, { index, onlyIfAbsent: true });
-    if (m && m !== "taken") back.push(path);
+    const m = await moveObject(env, prefix + path, filesPrefix(companyId) + path, { index, onlyIfAbsent: true, resume: true });
+    if (m && typeof m === "object") back.push(path);
+    else if (m) left.push(path);
   }
   if (aside) {
     if (aside.n) noteEntryFiles(sql, aside.id, { files: aside.n });
     else sql.exec("DELETE FROM trash WHERE id = ?", aside.id);
   }
-  return { back, ...(aside?.n ? { replacedTrashId: aside.id } : {}) };
+  return { back, left, ...(aside?.n ? { replacedTrashId: aside.id } : {}) };
 }
 
 /** A document entry's binary files deleted for good (its purge). */
@@ -702,6 +678,8 @@ export function withDocFiles(h: TrashHandler, sql: any, env: DocFilesEnv | undef
       // The files first: where a document from before comes back, the file
       // there now steps aside (else it would still win)
       const files = await restoreDocFilesOf(sql, env, companyId, row, binary.map((r) => String(r.title)), kept);
+      // (its path taken again meanwhile: the entry stays, with that file)
+      if (files.left.length) return { error: `${files.left[0]}${files.left.length > 1 ? ` and ${files.left.length - 1} more` : ""} changed meanwhile (an upload), so ${files.left.length > 1 ? "they stay" : "it stays"} in the trash. Restore again.` };
       const out = await h.restore(row);
       if ("error" in out) return out;
       // Documents from before the files: their files now (best effort: one
@@ -748,10 +726,9 @@ export async function copyDocFilesPage(
       const there = await env.FILES.head(key);
       if (there && there.uploaded.getTime() >= head.uploaded.getTime()) continue;
     }
-    const obj = await env.FILES.get(head.key);
+    const obj = await copyForMove(env.FILES, head.key, key);
     if (!obj) continue;
-    await env.FILES.put(key, obj.body, { httpMetadata: obj.httpMetadata });
-    await index.put([{ key, size: obj.size, ver: [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("") }]);
+    await index.put([{ key, size: obj.size, ver: newVer() }]);
     copied++;
     bytes += obj.size;
   }
@@ -765,8 +742,8 @@ export const COMPANY_FILES_PAGE = { bytes: 64 * 1024 * 1024 };
 
 /** One page of all of a company's files (<companyId>/files/, every kind:
  *  what is left after its apps moved) to another company, a whole
- *  company's move (mcp-move-company.ts). Get, then put: each in its own
- *  company's bucket (region-files.ts), so into an EU company's in the EU.
+ *  company's move (mcp-move-company.ts). Each in its own company's bucket
+ *  (region-files.ts), so into an EU company's in the EU.
  *  A file there already is never replaced: the same bytes (etag) count as
  *  already there, other bytes as the new company's own (conflicts). */
 export async function copyCompanyFilesPage(
@@ -794,14 +771,13 @@ export async function copyCompanyFilesPage(
     last = path;
     const there = await env.FILES.head(key);
     if (there) {
-      if (there.etag === head.etag && there.size === head.size) out.already++;
+      if (isCopyOf(there, head)) out.already++;
       else out.conflicts.push(path);
       continue;
     }
-    const obj = await env.FILES.get(head.key);
+    const obj = await copyForMove(env.FILES, head.key, key);
     if (!obj) continue;
-    await env.FILES.put(key, obj.body, { httpMetadata: obj.httpMetadata, ...(obj.customMetadata ? { customMetadata: obj.customMetadata } : {}) });
-    await index.put([{ key, size: obj.size, ver: [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("") }]);
+    await index.put([{ key, size: obj.size, ver: newVer() }]);
     out.copied++;
     out.bytes += obj.size;
   }

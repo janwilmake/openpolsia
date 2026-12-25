@@ -31,6 +31,7 @@ import { APP_URL_SECONDS, APP_URLS_PER_HOUR, DOC_REASON, MAX_SESSION_FILES, PASS
 import { AppFiles } from "../src/capabilities/hosting/app-files";
 import { R2CopyRefused, R2_COPY_TIMEOUT_MS, objectUrl, presignUrl, r2CopyObject, r2S3Origins } from "../src/platform/r2-presign";
 import { resetCompanyRegions } from "../src/platform/company-region";
+import { regionEnv } from "../src/platform/region-files";
 import { UPLOAD_FILES_PATH, UPLOAD_META, UPLOAD_URI, uploadFilesCall } from "../src/mcp/mcp-upload-files";
 import { appResources, readAppResource } from "../src/mcp/mcp-apps";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
@@ -204,7 +205,7 @@ class FakeR2 {
     this.gets++;
     const o = this.objects.get(key);
     if (!o) return null;
-    return { key, size: o.size, uploaded: new Date(o.at), httpMetadata: { contentType: o.type }, body: new Response((o.bytes ?? new Uint8Array(o.size)) as any).body! };
+    return { key, size: o.size, etag: etagOf(o), uploaded: new Date(o.at), httpMetadata: { contentType: o.type }, body: new Response((o.bytes ?? new Uint8Array(o.size)) as any).body! };
   }
   async head(key: string) {
     const o = this.objects.get(key);
@@ -336,7 +337,7 @@ const COMPANY_DO = {
     fetch: async () => Response.json({ ok: true })
   })
 };
-env = { DB, COMPANY_DO, FILES: r2, ...R2, BETTER_AUTH_URL: ORIGIN, BETTER_AUTH_SECRET: "test-better-auth-secret-0123456789abcdef", GOOGLE_CLIENT_ID: "x", GOOGLE_CLIENT_SECRET: "x" };
+env = regionEnv({ DB, COMPANY_DO, FILES: r2, FILES_EU: new FakeR2(), ...R2, BETTER_AUTH_URL: ORIGIN, BETTER_AUTH_SECRET: "test-better-auth-secret-0123456789abcdef", GOOGLE_CLIENT_ID: "x", GOOGLE_CLIENT_SECRET: "x" });
 const pending: Promise<unknown>[] = [];
 const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
 async function call(path: string, init: RequestInit = {}): Promise<Response> {

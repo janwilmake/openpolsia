@@ -38,10 +38,19 @@ class R2 {
     const o = this.objects.get(key);
     return o ? this.meta(key, o) : null;
   }
-  async get(key: string) {
+  /** The most bytes one get gave */
+  largest = 0;
+  async get(key: string, opts?: { range?: { offset: number; length: number } }) {
     await this.on?.("get", key);
     const o = this.objects.get(key);
-    return o ? { ...this.meta(key, o), body: new Response(o.bytes).body! } : null;
+    if (!o) return null;
+    const bytes = opts?.range ? o.bytes.subarray(opts.range.offset, opts.range.offset + opts.range.length) : o.bytes;
+    this.largest = Math.max(this.largest, bytes.byteLength);
+    return { ...this.meta(key, o), body: new Response(bytes as any).body! };
+  }
+  async createMultipartUpload(key: string, opts?: any) {
+    const parts: ArrayBuffer[] = [];
+    return { uploadPart: async (n: number, b: ArrayBuffer) => void (parts[n - 1] = b), complete: async () => this.put(key, new Uint8Array(await new Blob(parts).arrayBuffer()), opts), abort: async () => {} };
   }
   async put(key: string, value: any, opts?: { httpMetadata?: { contentType?: string }; onlyIf?: unknown }) {
     await this.on?.("put", key);

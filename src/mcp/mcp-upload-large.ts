@@ -78,7 +78,8 @@
 
 import type { Env } from "../platform/types";
 import { MAX_SAVED_DOC_BYTES, newTitleError } from "../platform/doc-store";
-import { FILE_DAILY_OPS, FilesError, MAX_FILE_BYTES, MAX_KEY_BYTES, ScopedFiles, trashFileKey, type TrashedFile, type FilesEnv, blockedText, filePathError, fileQuotaBytes, forgetObjects, guessContentType, maxFileBytes, sizeLabel, storageBlocked, trashedFileName, type FilesTier } from "../capabilities/files/files";
+import { MovableFiles, copyObject } from "../capabilities/files/copy-object";
+import { FILE_DAILY_OPS, FilesError, MAX_KEY_BYTES, trashFileKey, type TrashedFile, type FilesEnv, blockedText, filePathError, fileQuotaBytes, forgetObjects, guessContentType, maxFileBytes, sizeLabel, storageBlocked, trashedFileName, type FilesTier } from "../capabilities/files/files";
 import { fileIndex } from "../capabilities/files/file-index";
 import { addTrash } from "../platform/trash";
 import { chatNote } from "../platform/chat-note";
@@ -365,9 +366,9 @@ export const TAR_MAX_FILES = 900;
 /** Types that are never documents: signed at any size */
 const BINARY_TYPE = /^(image|video|audio|font)\/|^application\/(pdf|zip|gzip|x-gzip|x-tar|x-7z-compressed|x-rar-compressed|x-bzip2|wasm|msword|vnd\.)/;
 
-function companyFiles(d: McpDeps, tier: FilesTier): ScopedFiles {
+function companyFiles(d: McpDeps, tier: FilesTier): MovableFiles {
   if (!d.env?.FILES) throw new FilesError(503, "Files aren't available right now.");
-  return new ScopedFiles({ bucket: d.env.FILES, db: d.db, companies: d.env.COMPANY_DO, companyId: d.companyId, tier, scope: { kind: "company" }, onSize: (delta) => d.apps?.noteFilesDelta(delta) });
+  return new MovableFiles({ bucket: d.env.FILES, db: d.db, companies: d.env.COMPANY_DO, companyId: d.companyId, tier, scope: { kind: "company" }, onSize: (delta) => d.apps?.noteFilesDelta(delta) });
 }
 /** Where a part's link writes: the company's staging, in its region */
 export const stagingKey = (companyId: string, linkHash: string) => `${LARGE_STAGING_FOLDER}/${companyId}/${linkHash.slice(0, 16)}/${crypto.randomUUID()}`;
@@ -617,7 +618,6 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
   const index = fileIndex({ DB: d.db, COMPANY_DO: env.COMPANY_DO }, d.companyId);
   const region = await companyRegion(env, d.companyId);
   const r2copy = (from: string, to: string) => r2CopyObject(env, region, from, to);
-  const serverCopy = { minBytes: MAX_FILE_BYTES, copy: r2copy };
   const parts = await read();
   let added = 0;
   let addedTrash = 0;
@@ -713,14 +713,9 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
     await undoOverwrite(p);
     await refuse(p, state, reason);
   };
-  /** One object's copy, from one key to another (large ones by R2 itself) */
   const copyKey = async (from: string, to: string) => {
-    const o = await bucket.head(from);
-    if (!o) throw new Error("copy: nothing at " + from.slice(0, 40));
-    if (o.size >= MAX_FILE_BYTES) return r2copy(from, to);
-    const got = await bucket.get(from);
-    if (!got) throw new Error("copy: nothing at " + from.slice(0, 40));
-    await bucket.put(to, got.body, { httpMetadata: { contentType: o.httpMetadata?.contentType || guessContentType(to) } });
+    const c = await copyObject(bucket, from, to);
+    if (!c || typeof c === "string") throw new Error("copy: nothing at " + from.slice(0, 40));
   };
   // An adopt that died midway is taken again
   const todo = parts.filter((p) => p.state === "signed" || (p.state === "adopting" && Number(p.claimed_at) < now - ADOPT_STALE_MS));
@@ -815,7 +810,7 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
           }
           const id = crypto.randomUUID();
           await setTrash(p, "~" + id);
-          copied = await files.copyToTrash(p.title, id, serverCopy);
+          copied = await files.copyToTrash(p.title, id);
         }
       } else if (trash.startsWith("~")) {
         const id = trash.slice(1);
@@ -826,7 +821,7 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
         else {
           // (it died before its copy, or the path was written since: from the start)
           if (t) await bucket.delete(trashFileKey(d.companyId, id));
-          copied = await files.copyToTrash(p.title, id, serverCopy);
+          copied = await files.copyToTrash(p.title, id);
         }
       }
       // 2. R2 copies staging over the path (never empty: the old file until
@@ -980,9 +975,9 @@ function appScopeOf(scope: string | null): AppScope | null {
   const m = /^app:([^:]+):(preview|production)$/.exec(scope || "");
   return m ? { app: m[1], env: m[2] as FilesEnv } : null;
 }
-function appScopedFiles(d: McpDeps, tier: FilesTier, a: AppScope): ScopedFiles {
+function appScopedFiles(d: McpDeps, tier: FilesTier, a: AppScope): MovableFiles {
   if (!d.env?.FILES) throw new FilesError(503, "Files aren't available right now.");
-  return new ScopedFiles({ bucket: d.env.FILES, db: d.db, companies: d.env.COMPANY_DO, companyId: d.companyId, tier, scope: { kind: "app", app: a.app, env: a.env }, onSize: (delta) => d.apps?.noteFilesDelta(delta) });
+  return new MovableFiles({ bucket: d.env.FILES, db: d.db, companies: d.env.COMPANY_DO, companyId: d.companyId, tier, scope: { kind: "app", app: a.app, env: a.env }, onSize: (delta) => d.apps?.noteFilesDelta(delta) });
 }
 const APP_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 export interface AppUploadUrl {

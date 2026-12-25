@@ -54,6 +54,7 @@ import { MAX_IMAGE_BYTES, MAX_SAVED_DOC_BYTES, imageKindError, isImagePath, mark
 import { FilesError, MAX_FILE_BYTES, ScopedFiles, maxFileBytes, sizeLabel, trashedFileName } from "../capabilities/files/files";
 import { r2S3Ready } from "../platform/r2-presign";
 import { SESSION_MS, largeUploadCommand } from "./mcp-upload-large";
+import { MovableFiles } from "../capabilities/files/copy-object";
 import { docFilePathError, docFiles, folderDocFileSizes, listDocFiles, moveDocsIntoEntry, noteEntryFiles, trashDocFilesInto, trashFolder } from "../capabilities/files/doc-files";
 import { MAX_TRASH_DOCUMENTS, addTrash, trashReplaced, type Trashed } from "../platform/trash";
 import { chatAt, chatNote } from "../platform/chat-note";
@@ -1004,7 +1005,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
         // (an app that isn't there yet gets its files before its first deploy)
         const trashedApp = () => !!m && !!d.apps?.appTrashed(m[1]);
         if (trashedApp()) throw new FilesError(409, `the app ${m![1]} is in the trash: restore the app first`);
-        const files = new ScopedFiles({
+        const files = new MovableFiles({
           bucket,
           db: d.db,
           companies: d.env?.COMPANY_DO,
@@ -1030,7 +1031,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
             notSaved.push({ path: p.rel, reason: `a file is already there; it would go to the trash, and this connection may keep ${MCP_VERSIONS_PER_DAY} earlier versions a day` });
             return;
           }
-          const f = await files.trash(path, crypto.randomUUID());
+          const f = await files.trash(path);
           if (f) {
             const item = addTrash(sql, { id: f.id, kind: "file", name: trashedFileName(f), data: { scope: f.scope, path: f.path, key: f.key, size: f.size, contentType: f.contentType }, by: "mcp" });
             trashed.push({ id: item.id, line: item.line });

@@ -11,7 +11,6 @@ import {
   MAX_FILE_BYTES,
   MAX_KEY_BYTES,
   MB,
-  ScopedFiles,
   appFilesSize,
   contentTypeFor,
   download,
@@ -20,7 +19,6 @@ import {
   forgetObjects,
   infoJson,
   json,
-  moveObject,
   parseFilesTarget,
   scopePrefix,
   trashFileKey,
@@ -31,6 +29,7 @@ import {
   type FilesTier,
   type TrashedFile
 } from "./files";
+import { MovableFiles, moveObject } from "./copy-object";
 import { fileIndex } from "./file-index";
 
 const tooLargeForApp = (size: number) => `${Math.round(size / 1024)} KB: a file in an app's folder can be at most ${Math.round(MAX_IMAGE_BYTES / 1024)} KB (a deploy keeps it in the app); put a larger one in apps/<app>/preview/ (env.FILES).`;
@@ -51,9 +50,9 @@ export interface FilesCaller {
   trash?: (f: TrashedFile) => { id: string; line: string; purgeAt: string };
 }
 
-function scoped(env: FilesBindings, caller: Pick<FilesCaller, "companyId" | "tier" | "onSize" | "hasApp">, scope: FileScope): ScopedFiles {
+function scoped(env: FilesBindings, caller: Pick<FilesCaller, "companyId" | "tier" | "onSize" | "hasApp">, scope: FileScope): MovableFiles {
   if (!env.FILES) throw new FilesError(503, "Files aren't available right now.");
-  return new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId: caller.companyId, tier: caller.tier, scope, onSize: caller.onSize, appGone: () => scope.kind === "app" && !!caller.hasApp && !caller.hasApp(scope.app) });
+  return new MovableFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId: caller.companyId, tier: caller.tier, scope, onSize: caller.onSize, appGone: () => scope.kind === "app" && !!caller.hasApp && !caller.hasApp(scope.app) });
 }
 
 /** A request body as one file: the body itself, or the first file of a
@@ -160,7 +159,7 @@ export async function handleFilesApi(env: FilesBindings, caller: FilesCaller, re
       if (t.folder) return json(400, { error: "Delete files one by one (give a file path)." });
       if (caller.trash) {
         if (!(await files.head(t.path))) return json(404, { error: `No file ${t.path}.` });
-        const moved = await files.trash(t.path, crypto.randomUUID());
+        const moved = await files.trash(t.path);
         if (!moved) return json(404, { error: `No file ${t.path}.` });
         const item = caller.trash(moved);
         if (t.scope.kind === "company") caller.onChange?.();
@@ -219,8 +218,8 @@ export function fileTrashHandler(env: FilesBindings, companyId: string, appHere:
       const no = refused();
       if (no) return no;
       if (!(await env.FILES.head(e.key))) return { error: "The file isn't in the trash anymore." };
-      // Its path, or "name (2).ext" when a file took it meanwhile (also
-      // between the look and the write: the write is conditional)
+      // Its path, or "name (2).ext" when another file took it meanwhile (the
+      // write is conditional; the same file there is an earlier try's)
       const slash = e.path.lastIndexOf("/");
       const file = e.path.slice(slash + 1);
       const dot = file.lastIndexOf(".");
@@ -229,12 +228,12 @@ export function fileTrashHandler(env: FilesBindings, companyId: string, appHere:
         const path = n === 1 ? e.path : `${e.path.slice(0, slash + 1)}${base} (${n})${ext}`;
         // With " (2)" it may pass a limit: then nobody could open or delete it
         if (filePathError(path) || new TextEncoder().encode(e.prefix + path).byteLength > MAX_KEY_BYTES) return { error: "A newer file has this name, and the name is too long to add a number: rename or delete the newer one first." };
-        if (await env.FILES.head(e.prefix + path)) continue;
         // (deleted since the start of this restore?)
         const gone = refused();
         if (gone) return gone;
-        const moved = await moveObject(env, e.key, e.prefix + path, { onlyIfAbsent: true });
+        const moved = await moveObject(env, e.key, e.prefix + path, { onlyIfAbsent: true, resume: true });
         if (moved === "taken") continue;
+        if (moved === "changed") return { error: "The file changed in the trash meanwhile. Try again." };
         if (!moved) return { error: "The file isn't in the trash anymore." };
         const name = trashedFileName({ scope: e.scope, path });
         return { restored: `file ${name}`, path: name, ...(path !== e.path ? { note: `A newer file has the old name, so it came back as ${name}.` } : {}) };

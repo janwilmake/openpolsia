@@ -342,7 +342,8 @@ export async function planChanges(ctx: ToolContext, tree: Tree, out: ShellOutcom
   const steps = plan.files.remove.length + plan.files.move.length + plan.files.put.length;
   if (docs > MAX_CHANGES) no("(all)", `it changes ${docs} documents; one command can change ${MAX_CHANGES}: do it in parts`);
   if (steps > MAX_FILE_STEPS) no("(all)", `it changes ${steps} stored files; one command can change ${MAX_FILE_STEPS}: do it in parts`);
-  if (fileBytes > MAX_FILE_STEP_BYTES) no("(all)", `it moves or copies ${sizeText(fileBytes)} of stored files; one command can do ${MAX_FILE_STEP_BYTES / MB} MB: do it in parts`);
+  // (one larger file goes on its own: R2 copies it, copy-object.ts)
+  if (steps > 1 && fileBytes > MAX_FILE_STEP_BYTES) no("(all)", `it moves or copies ${sizeText(fileBytes)} of stored files; one command can do ${MAX_FILE_STEP_BYTES / MB} MB: do it in parts`);
   return { plan, report, refused, versions, bytes, olderCopies };
 }
 

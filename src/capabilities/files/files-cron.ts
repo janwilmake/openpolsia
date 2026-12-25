@@ -3,6 +3,7 @@
 // the worker's crons and a move use them: they come with the Worker's
 // second part, not with what serves apps.
 
+import { copyForMove } from "./copy-object";
 import { MAX_LIST, cleanupPrefix, newVer, runFilesCleanup, validCompanyId, type FilesBindings } from "./files";
 import { fileIndex, type FileFix } from "./file-index";
 
@@ -233,9 +234,8 @@ export async function copyAppFilesPage(
         return;
       }
     }
-    const obj = await R2.get(head.key);
+    const obj = await copyForMove(R2, head.key, key);
     if (!obj) return;
-    await R2.put(key, obj.body, { httpMetadata: obj.httpMetadata });
     rows.push({ key, size: obj.size, ver: newVer() });
     copied++;
     bytes += obj.size;
