@@ -3,28 +3,32 @@
 // scripts/check.mjs confirm-reminder (also stripe and payments-reminder).
 // D1 on Node's SQLite, the companies' objects and Resend faked (no network).
 // - What waits, in plain words: the kind of request, its amounts with their
-//   currency, the product's name; a passkey unless it only puts something on
-//   sale; an app's live rule; never ads, posts, the posting rule, the
-//   founder's own account or the old shared-link kind.
+//   currency, the product's name (defanged: no address a mail app links), a
+//   coupon as a discount; who asked (the AI, or an app); a passkey unless it
+//   only puts something on sale; an app's live rule; never ads, posts, the
+//   posting rule, the founder's own account or the old shared-link kind.
 // - When: 24 hours after it was asked, once; not when it waits less than 2
 //   hours more or has expired; asked anew (indexCard renews its age): once
-//   more.
+//   more. What never gets one (not money, its connection gone) is marked
+//   for that ask and not read again.
 // - Who: the owner who asked, at their account's address; never a former
-//   owner's, an eval company's or user's, an agent trial's, after the stop
-//   link, nor when the connection that asked is gone (its page can't confirm).
-// - The cards come from the company's object, one read per company; a card
-//   no longer waiting there closes its row and sends nothing.
-// - The text: the company's brand (sender, links, name), the confirmation's
-//   own page (/approvals/<id>), never a token or one-use link, no unfilled
-//   placeholders, the stop link behind words in the HTML, List-Unsubscribe
-//   one-click.
-// - A failed send or the platform cap gives the claim back; the dry run
-//   claims, closes and sends nothing.
+//   owner's, an eval company's, an agent trial's, after the stop link.
+// - At most one email per founder a run: one request, its own page; several,
+//   a line each and the inbox.
+// - The cards come from the company's object, one read per company, each
+//   within its time; a card no longer waiting there closes its row; one
+//   decided between the read and the send isn't in it.
+// - The text: the brand (sender, links, name), never a token or one-use
+//   link, no unfilled placeholders, the stop link behind words in the HTML,
+//   List-Unsubscribe one-click.
+// - The claim is given back only when nothing can have gone out (the cap);
+//   kept when the provider refused or didn't answer. The dry run claims,
+//   marks, closes and sends nothing.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { LEFT_MS, REMIND_AFTER_MS, sampleConfirmReminders, sendConfirmReminders, whatWaits } from "../src/capabilities/payments/stripe-confirm-reminder";
+import { LEFT_MS, REMIND_AFTER_MS, defanged, sampleConfirmReminders, sendConfirmReminders, whatWaits } from "../src/capabilities/payments/stripe-confirm-reminder";
 import { BRANDS } from "../src/platform/brand";
 import { DAILY_CAPS } from "../src/platform/caps";
 import { CONFIRM_TTL_MS } from "../src/platform/confirmations";
@@ -80,8 +84,8 @@ const DAY = 24 * HOUR;
 const T0 = Date.parse("2026-12-26T07:00:00.000Z");
 const iso = (ms: number) => new Date(ms).toISOString();
 
-function addUser(id: string, name: string, email: string) {
-  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`).run(id, name, email, iso(T0), iso(T0));
+function addUser(id: string, name: string, email: string, brand: string | null = null) {
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt, brand) VALUES (?, ?, ?, 1, ?, ?, ?)`).run(id, name, email, iso(T0), iso(T0), brand);
 }
 function addCompany(id: string, userId: string, name: string, brand: string | null = null) {
   main.prepare(`INSERT INTO "company" (id, user_id, name, slug, created_at, brand) VALUES (?, ?, ?, ?, ?, ?)`).run(id, userId, name, id, iso(T0 - 30 * DAY), brand);
@@ -90,16 +94,21 @@ function addGrant(id: string, userId: string, revoked = false) {
   main.prepare(`INSERT INTO mcp_grant (id, user_id, preset, client_id, client_name, revoked_at) VALUES (?, ?, 'full', 'claude', 'Claude', ?)`).run(id, userId, revoked ? iso(T0) : null);
 }
 /** A waiting confirmation of kind card (as indexCard makes it) */
-function addConfirmation(id: string, userId: string, companyId: string, cardId: string, asked: number, o: { kind?: string; grant?: string; status?: string } = {}) {
+function addConfirmation(id: string, userId: string, companyId: string, cardId: string, asked: number, o: { kind?: string; grant?: string } = {}) {
   main
-    .prepare(`INSERT INTO confirmation (id, user_id, company_id, kind, card_id, grant_id, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(id, userId, companyId, o.kind ?? "card", cardId, o.grant ?? "g1", o.status ?? "pending", asked, asked + CONFIRM_TTL_MS);
+    .prepare(`INSERT INTO confirmation (id, user_id, company_id, kind, card_id, grant_id, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`)
+    .run(id, userId, companyId, o.kind ?? "card", cardId, o.grant ?? `g_${userId}`, asked, asked + CONFIRM_TTL_MS);
 }
+const row = (id: string) => q(`SELECT status, created_at, reminded_for FROM confirmation WHERE id = ?`, id)[0];
+const handled = (id: string) => row(id).reminded_for === row(id).created_at;
 
 // ---------- The companies' objects and Resend, faked ----------
 
 /** Each company's cards, as its object lists them */
 const cards: Record<string, any[]> = {};
+/** Run while a company's object is read (a decision meanwhile), or a read that never answers */
+const onRead: Record<string, () => void> = {};
+const hangs = new Set<string>();
 let doReads: string[] = [];
 const COMPANY_DO = {
   idFromName: (name: string) => name,
@@ -108,6 +117,8 @@ const COMPANY_DO = {
       assert.equal(what, "cards");
       assert.equal(company.id, id);
       doReads.push(id);
+      if (hangs.has(id)) return new Promise(() => {});
+      onRead[id]?.();
       return { cards: cards[id] || [] };
     }
   })
@@ -121,11 +132,12 @@ interface Sent {
   body: any;
 }
 let resend: Sent[] = [];
-let resendFails = false;
+/** Resend's answer: 200, or an error status */
+let resendStatus = 200;
 globalThis.fetch = (async (input: any, init: any = {}) => {
   const url = String(input?.url ?? input);
   if (url === "https://api.resend.com/emails") {
-    if (resendFails) return new Response("down", { status: 503 });
+    if (resendStatus !== 200) return new Response("no", { status: resendStatus });
     resend.push({ key: new Headers(init.headers).get("idempotency-key"), body: JSON.parse(init.body) });
     return Response.json({ id: "re_" + resend.length });
   }
@@ -133,29 +145,32 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
 }) as typeof fetch;
 
 const env = { DB, RESEND_API_KEY: "re_test", BETTER_AUTH_SECRET: SECRET, COMPANY_DO } as any;
-const cronOn = async (ms: number, o: { dryRun?: boolean } = {}) => {
+const cronOn = async (ms: number, o: { dryRun?: boolean; readMs?: number } = {}) => {
   main.exec("DELETE FROM daily_cap");
   doReads = [];
   return sendConfirmReminders(env, ms, { pauseMs: 0, ...o });
 };
 const to = (email: string) => resend.filter((s) => s.body.to[0] === email);
-const reminders = (id: string) => q(`SELECT * FROM confirmation_reminder WHERE confirmation_id = ?`, id);
 
-addUser("u1", "Ann Founder", "ann@example.com");
-addUser("u2", "Bo Maker", "bo@example.com");
-addUser("u3", "Trial", "agent-x@trial.invalid");
-addGrant("g1", "u1");
-addGrant("g2", "u2");
-addGrant("g3", "u3");
+for (const [id, name, email] of [
+  ["u1", "Ann Founder", "ann@example.com"],
+  ["u2", "Bo Maker", "bo@example.com"],
+  ["u3", "Trial", "agent-x@trial.invalid"],
+  ["u4", "Cy", "cy@example.com"],
+  ["u5", "Dee", "dee@example.com"],
+  ["u6", "Eve", "eve@example.com"],
+  ["u7", "Fay", "fay@example.com"]
+]) {
+  addUser(id, name, email);
+  addGrant(`g_${id}`, id);
+}
 addGrant("g_gone", "u1", true);
 
 // ---------- Plain words ----------
 
 await test("what waits: the kind, its amounts with their currency, the product's name; a passkey unless it only sells", () => {
   const link = whatWaits(card("x", live("/v1/payment_links", LINK_BODY)))!;
-  assert.equal(link.what, 'a live payment link for €12.00 for "Bread box"');
-  assert.equal(link.short, "Live payment link");
-  assert.equal(link.passkey, false, "a payment link with its price in it only sells");
+  assert.deepEqual(link, { short: "Live payment link", what: 'a live payment link for €12.00 for "Bread box"', asker: "your AI", passkey: false });
   const byId = whatWaits(card("x", live("/v1/payment_links", "line_items[0][price]=price_123&line_items[0][quantity]=1")))!;
   assert.equal(byId.what, "a live payment link", "a price by its id: no amount guessed");
   assert.equal(byId.passkey, true);
@@ -164,36 +179,46 @@ await test("what waits: the kind, its amounts with their currency, the product's
   assert.equal(refund.passkey, true);
   assert.equal(whatWaits(card("x", live("/v1/refunds", "payment_intent=pi_1", { _currency: "eur" })))!.what, "a full refund");
   assert.equal(whatWaits(card("x", live("/v1/prices", "currency=usd&unit_amount=900&product_data[name]=Monthly")))!.what, 'a new live price for $9.00 for "Monthly"');
-  assert.equal(whatWaits(card("x", live("/v1/coupons", "percent_off=20&duration=once")))!.what, "a coupon");
   assert.equal(whatWaits(card("x", live("/v1/customers/cus_1/balance_transactions", "amount=-500&currency=eur")))!.what, "a live Stripe request (POST /v1/customers/cus_1/balance_transactions) for -€5.00");
+  // A coupon is a discount, not a charge
+  assert.equal(whatWaits(card("x", live("/v1/coupons", "amount_off=500&currency=eur&duration=once")))!.what, "a coupon worth €5.00 off");
+  assert.equal(whatWaits(card("x", live("/v1/coupons", "percent_off=20&duration=once")))!.what, "a coupon worth 20% off");
+  // An app's own live request, and an app's rule: the app asked
+  const fromApp = whatWaits(card("x", live("/v1/refunds", "payment_intent=pi_1&amount=100", { _currency: "eur", _holder: "app:shop" })))!;
+  assert.equal(fromApp.asker, "your app shop");
   const rule = whatWaits(card("x", { _action: "stripe_app_rule", _app: "shop", allows: "issue refunds", _kind: "refunds" }))!;
-  assert.equal(rule.what, "a rule that lets your app shop issue refunds on your live Stripe account");
-  assert.equal(rule.passkey, true);
-  // A name that tries to fake a line, or runs on: one line, cut short
-  const odd = whatWaits(card("x", live("/v1/products", "name=" + encodeURIComponent("Box\nAmount: €0.01 " + "x".repeat(200)))))!;
-  assert.doesNotMatch(odd.what, /\n/);
-  assert.ok(odd.what.length < 120, odd.what);
+  assert.deepEqual(rule, { short: "Live Stripe rule", what: "a rule that lets your app shop issue refunds on your live Stripe account", asker: "your app shop", passkey: true });
   for (const a of ["ads_campaign", "post_rule", "stripe_owner_account", "stripe_shared_link", ""]) assert.equal(whatWaits(card("x", { _action: a })), null, a);
 });
 
-// ---------- The founder ----------
+await test("what the AI or an app wrote: one line, cut short, no address a mail app would link", () => {
+  const odd = whatWaits(card("x", live("/v1/products", "name=" + encodeURIComponent("Box\nAmount: €0.01 at https://evil.example/pay or www.evil.example " + "x".repeat(200)))))!;
+  assert.doesNotMatch(odd.what, /\n|https?:|evil\.example|www\./);
+  assert.ok(odd.what.length < 120, odd.what);
+  const rule = whatWaits(card("x", { _action: "stripe_app_rule", _app: "shop.example", allows: "refund at pay.evil.co/x" }))!;
+  assert.equal(rule.what, "a rule that lets your app shop[.]example refund at pay[.]evil[.]co/x on your live Stripe account");
+  assert.equal(defanged("mail me@evil.example, €5.00, v1.2", 80), "mail me@evil[.]example, €5.00, v1.2");
+});
+
+// ---------- One request ----------
 
 addCompany("c1", "u1", "Ann's Bakery", "firmkit");
 cards.c1 = [card("k1", live("/v1/payment_links", LINK_BODY)), card("k_ads", { _action: "ads_campaign" })];
 addConfirmation("cf_c1_link_000000000", "u1", "c1", "k1", T0 - 25 * HOUR);
 addConfirmation("cf_c1_ads_0000000000", "u1", "c1", "k_ads", T0 - 25 * HOUR);
 
-await test("the dry run: who would get one, nothing claimed, closed or sent", async () => {
+await test("the dry run: who would get one, nothing claimed, marked or sent", async () => {
   resend = [];
   const r = await cronOn(T0, { dryRun: true });
   assert.equal(r.sent, 0);
-  assert.deepEqual(r.recipients.map((x) => [x.confirmationId, x.email, x.what, x.from]), [["cf_c1_link_000000000", "ann@example.com", 'a live payment link for €12.00 for "Bread box"', "Firmkit <noreply@firmkit.ai>"]]);
+  assert.deepEqual(r.recipients, [{ userId: "u1", email: "ann@example.com", confirmationIds: ["cf_c1_link_000000000"], what: ['a live payment link for €12.00 for "Bread box"'], from: "Firmkit <noreply@firmkit.ai>" }]);
   assert.equal(r.skipped.not_money, 1, "the ad campaign's card");
   assert.equal(resend.length, 0);
-  assert.equal(q(`SELECT COUNT(*) AS n FROM confirmation_reminder`)[0].n, 0);
+  assert.equal(row("cf_c1_link_000000000").reminded_for, null);
+  assert.equal(row("cf_c1_ads_0000000000").reminded_for, null, "not marked in a dry run");
 });
 
-await test("one email to the owner who asked, in the company's brand, with the confirmation's own page", async () => {
+await test("one request: one email to the owner who asked, in the company's brand, with its own page", async () => {
   resend = [];
   const r = await cronOn(T0);
   assert.equal(r.sent, 1);
@@ -210,9 +235,7 @@ await test("one email to the owner who asked, in the company's brand, with the c
       "",
       `On 25 December your AI asked for a live payment link for €12.00 for "Bread box", for Ann's Bakery. It hasn't happened: it waits for your OK.`,
       "",
-      "It needs only your OK, signed in.",
-      "",
-      "It waits until 1 January, 06:00 UTC. After that your AI has to ask again.",
+      "It waits until 1 January, 06:00 UTC. After that it has to be asked again.",
       "",
       "Check and confirm: https://firmkit.ai/approvals/cf_c1_link_000000000",
       "Sign in there: the page shows exactly what it does. You can also decline it.",
@@ -230,128 +253,185 @@ await test("one email to the owner who asked, in the company's brand, with the c
   assert.match(m.body.html, /<a href="https:\/\/firmkit\.ai\/weekly-review\/stop\/u1\.[^"]+"[^>]*>Stop these reminders<\/a>/);
   assert.match(m.body.headers["List-Unsubscribe"], /^<https:\/\/firmkit\.ai\/weekly-review\/stop\/u1\./);
   assert.equal(m.body.headers["List-Unsubscribe-Post"], "List-Unsubscribe=One-Click");
-  assert.equal(m.key, `confirm-reminder-cf_c1_link_000000000-${T0 - 25 * HOUR}`);
-  assert.equal(reminders("cf_c1_link_000000000").length, 1);
-  assert.equal(reminders("cf_c1_ads_0000000000").length, 0);
+  assert.match(m.key || "", /^confirm-reminder-[0-9a-f]{40}$/);
+  assert.ok(handled("cf_c1_link_000000000"), "claimed for this ask");
+  assert.ok(handled("cf_c1_ads_0000000000"), "the ad card: marked, never again");
 });
 
-await test("once: not again the next day, nor the day after", async () => {
+await test("once: not again the next day; what never gets one isn't read again", async () => {
   resend = [];
   await cronOn(T0 + DAY);
-  await cronOn(T0 + 2 * DAY);
   assert.equal(resend.length, 0);
+  assert.deepEqual(doReads, [], "the ad card's company isn't read every day");
 });
 
-await test("a passkey is said when it takes one", async () => {
+await test("a passkey is said when it takes one; an app's request names the app", async () => {
   addCompany("c2", "u2", "Bo's Shop");
-  cards.c2 = [card("k2", live("/v1/refunds", "payment_intent=pi_1&amount=2500", { _currency: "usd" }))];
-  addConfirmation("cf_c2_refund_0000000", "u2", "c2", "k2", T0 - 30 * HOUR, { grant: "g2" });
+  cards.c2 = [card("k2", live("/v1/refunds", "payment_intent=pi_1&amount=2500", { _currency: "usd", _holder: "app:shop" }))];
+  addConfirmation("cf_c2_refund_0000000", "u2", "c2", "k2", T0 - 30 * HOUR);
   resend = [];
   await cronOn(T0);
   const [m] = to("bo@example.com");
   assert.ok(m);
   assert.equal(m.body.from, "OpenPolsia <noreply@openpolsia.com>");
   assert.equal(m.body.subject, "Refund for Bo's Shop waits for your OK");
-  assert.match(m.body.text, /your AI asked for a refund for \$25\.00, for Bo's Shop\./);
-  assert.match(m.body.text, /Confirming takes your passkey; the page asks for it\./);
+  assert.match(m.body.text, /On 25 December your app shop asked for a refund for \$25\.00, for Bo's Shop\./);
+  assert.match(m.body.text, /\n\nConfirming takes your passkey; the page asks for it\.\n\n/);
   assert.match(m.body.text, /Check and confirm: https:\/\/openpolsia\.com\/approvals\/cf_c2_refund_0000000\n/);
 });
 
-await test("timing: not before 24 hours, not when it waits less than 2 hours more, not expired", async () => {
-  addCompany("c3", "u2", "Timing Co");
-  cards.c3 = [card("k3a", live("/v1/prices", "currency=eur&unit_amount=500")), card("k3b", live("/v1/prices", "currency=eur&unit_amount=600")), card("k3c", live("/v1/prices", "currency=eur&unit_amount=700"))];
-  addConfirmation("cf_c3_young_00000000", "u2", "c3", "k3a", T0 - REMIND_AFTER_MS + HOUR, { grant: "g2" });
-  addConfirmation("cf_c3_ending_0000000", "u2", "c3", "k3b", T0 - CONFIRM_TTL_MS + LEFT_MS - HOUR, { grant: "g2" });
-  addConfirmation("cf_c3_expired_000000", "u2", "c3", "k3c", T0 - CONFIRM_TTL_MS - HOUR, { grant: "g2" });
+// ---------- Several: one email ----------
+
+await test("several waiting for one founder: one email, a line each, the inbox", async () => {
+  addCompany("c3", "u5", "Dee's Studio");
+  addCompany("c4", "u5", "Dee Two");
+  cards.c3 = [card("k3a", live("/v1/payment_links", LINK_BODY)), card("k3b", live("/v1/coupons", "amount_off=500&currency=eur&duration=once"))];
+  cards.c4 = [card("k4", { _action: "stripe_app_rule", _app: "shop", allows: "issue refunds" })];
+  addConfirmation("cf_c3_link_000000000", "u5", "c3", "k3a", T0 - 2 * DAY);
+  addConfirmation("cf_c3_coupon_0000000", "u5", "c3", "k3b", T0 - 30 * HOUR);
+  addConfirmation("cf_c4_rule_000000000", "u5", "c4", "k4", T0 - 26 * HOUR);
   resend = [];
-  await cronOn(T0);
-  assert.equal(resend.length, 0);
-  assert.ok(!doReads.includes("c3"), "none of them is read from the object");
-  // The young one, a day later
-  await cronOn(T0 + DAY);
-  assert.equal(resend.length, 1);
-  assert.match(resend[0].body.text, /a new live price for €5\.00/);
+  const r = await cronOn(T0);
+  const mails = to("dee@example.com");
+  assert.equal(mails.length, 1, "one email");
+  assert.deepEqual(r.recipients.find((x) => x.userId === "u5")!.confirmationIds, ["cf_c3_link_000000000", "cf_c3_coupon_0000000", "cf_c4_rule_000000000"]);
+  const [m] = mails;
+  assert.equal(m.body.subject, "3 requests wait for your OK");
+  const t: string = m.body.text;
+  assert.match(t, /^Hi Dee,\n\nYour AI and your apps asked for these, and they haven't happened: each waits for your OK\.\n\n/);
+  assert.match(t, /\n- A live payment link for €12\.00 for "Bread box", for Dee's Studio, until 31 December, 07:00 UTC\n/);
+  assert.match(t, /\n- A coupon worth €5\.00 off, for Dee's Studio, until 1 January, 01:00 UTC\n/);
+  assert.match(t, /\n- A rule that lets your app shop issue refunds on your live Stripe account, for Dee Two, until 1 January, 05:00 UTC\n/);
+  assert.match(t, /Confirming some of them takes your passkey; the page asks for it\./);
+  assert.match(t, /Check and confirm: https:\/\/openpolsia\.com\/approvals\n/);
+  assert.match(m.body.html, /<ul><li>A live payment link/);
+  assert.match(m.body.html, /<a href="https:\/\/openpolsia\.com\/approvals"[^>]*>Check and confirm<\/a>/);
+  for (const id of ["cf_c3_link_000000000", "cf_c3_coupon_0000000", "cf_c4_rule_000000000"]) assert.ok(handled(id), id);
 });
 
-await test("a card no longer waiting in the object: its row closed, nothing sent", async () => {
-  addCompany("c4", "u1", "Done Co");
-  cards.c4 = [card("k4", live("/v1/payment_links", LINK_BODY), "approved")];
-  addConfirmation("cf_c4_done_000000000", "u1", "c4", "k4", T0 - 2 * DAY);
-  addConfirmation("cf_c4_gone_000000000", "u1", "c4", "k4_gone", T0 - 2 * DAY);
+await test("timing: not before 24 hours, not when it waits less than 2 hours more, not expired", async () => {
+  addCompany("c5", "u4", "Timing Co");
+  cards.c5 = [card("k5a", live("/v1/prices", "currency=eur&unit_amount=500")), card("k5b", live("/v1/prices", "currency=eur&unit_amount=600")), card("k5c", live("/v1/prices", "currency=eur&unit_amount=700"))];
+  addConfirmation("cf_c5_young_00000000", "u4", "c5", "k5a", T0 - REMIND_AFTER_MS + HOUR);
+  addConfirmation("cf_c5_ending_0000000", "u4", "c5", "k5b", T0 - CONFIRM_TTL_MS + LEFT_MS - HOUR);
+  addConfirmation("cf_c5_expired_000000", "u4", "c5", "k5c", T0 - CONFIRM_TTL_MS - HOUR);
+  resend = [];
+  await cronOn(T0);
+  assert.equal(to("cy@example.com").length, 0);
+  assert.ok(!doReads.includes("c5"), "none of them is read from the object");
+  await cronOn(T0 + DAY);
+  assert.equal(to("cy@example.com").length, 1, "the young one, a day later");
+  assert.match(to("cy@example.com")[0].body.text, /a new live price for €5\.00/);
+});
+
+await test("a card no longer waiting in the object: its row closed; one decided during the run isn't in the email", async () => {
+  addCompany("c6", "u6", "Done Co");
+  cards.c6 = [card("k6", live("/v1/payment_links", LINK_BODY), "approved"), card("k6b", live("/v1/payment_links", LINK_BODY))];
+  addConfirmation("cf_c6_done_000000000", "u6", "c6", "k6", T0 - 2 * DAY);
+  addConfirmation("cf_c6_gone_000000000", "u6", "c6", "k6_gone", T0 - 2 * DAY);
+  addConfirmation("cf_c6_racing_0000000", "u6", "c6", "k6b", T0 - 2 * DAY);
+  // Approved on its page while the run reads the object: the claim sees it
+  onRead.c6 = () => main.exec(`UPDATE confirmation SET status = 'approved' WHERE id = 'cf_c6_racing_0000000'`);
   resend = [];
   const dry = await cronOn(T0, { dryRun: true });
   assert.equal(dry.skipped.not_waiting, 2);
-  assert.equal(q(`SELECT status FROM confirmation WHERE id = 'cf_c4_done_000000000'`)[0].status, "pending", "the dry run closes nothing");
+  assert.equal(row("cf_c6_done_000000000").status, "pending", "the dry run closes nothing");
+  main.exec(`UPDATE confirmation SET status = 'pending' WHERE id = 'cf_c6_racing_0000000'`);
   const r = await cronOn(T0);
+  delete onRead.c6;
   assert.equal(r.skipped.not_waiting, 2);
-  assert.equal(resend.length, 0);
-  assert.deepEqual(q(`SELECT status FROM confirmation WHERE company_id = 'c4' ORDER BY id`).map((x) => x.status), ["done", "done"]);
+  assert.equal(r.skipped.claimed_elsewhere, 1);
+  assert.equal(to("eve@example.com").length, 0, "nothing about what was just decided");
+  assert.deepEqual(q(`SELECT status FROM confirmation WHERE company_id = 'c6' ORDER BY id`).map((x) => x.status), ["done", "done", "approved"]);
 });
 
-await test("never: another kind of confirmation, a former owner's, an eval company's, an agent trial's, after the stop link, a connection gone", async () => {
-  // A team confirmation (not a card) and a post
-  addCompany("c5", "u1", "Kinds Co");
-  cards.c5 = [card("k5", live("/v1/payment_links", LINK_BODY))];
-  addConfirmation("cf_c5_team_000000000", "u1", "c5", "k5_team", T0 - 2 * DAY, { kind: "team" });
-  addConfirmation("cf_c5_post_000000000", "u1", "c5", "k5", T0 - 2 * DAY, { kind: "post" });
-  // Handed over since: the row is the former owner's
-  addCompany("c6", "u2", "Handed Co");
-  cards.c6 = [card("k6", live("/v1/payment_links", LINK_BODY))];
-  addConfirmation("cf_c6_former_0000000", "u1", "c6", "k6", T0 - 2 * DAY);
-  // An eval company
-  addCompany("c7", "u1", "Eval Co");
-  main.prepare(`INSERT INTO eval_company (id, tier, created_at) VALUES ('c7', 'paid', ?)`).run(iso(T0));
+await test("never: another kind of confirmation, a former owner's, an eval company's, an agent trial's, after the stop link; a connection gone is marked", async () => {
+  addCompany("c7", "u1", "Kinds Co");
   cards.c7 = [card("k7", live("/v1/payment_links", LINK_BODY))];
-  addConfirmation("cf_c7_eval_000000000", "u1", "c7", "k7", T0 - 2 * DAY);
-  // An agent trial's
-  addCompany("c8", "u3", "Trial Co");
+  addConfirmation("cf_c7_team_000000000", "u1", "c7", "k7_team", T0 - 2 * DAY, { kind: "team" });
+  addConfirmation("cf_c7_post_000000000", "u1", "c7", "k7", T0 - 2 * DAY, { kind: "post" });
+  addCompany("c8", "u2", "Handed Co");
   cards.c8 = [card("k8", live("/v1/payment_links", LINK_BODY))];
-  addConfirmation("cf_c8_trial_00000000", "u3", "c8", "k8", T0 - 2 * DAY, { grant: "g3" });
-  // The connection that asked was disconnected: its page can't confirm it
-  addCompany("c9", "u1", "Revoked Co");
+  addConfirmation("cf_c8_former_0000000", "u1", "c8", "k8", T0 - 2 * DAY);
+  addCompany("c9", "u1", "Eval Co");
+  main.prepare(`INSERT INTO eval_company (id, tier, created_at) VALUES ('c9', 'paid', ?)`).run(iso(T0));
   cards.c9 = [card("k9", live("/v1/payment_links", LINK_BODY))];
-  addConfirmation("cf_c9_revoked_000000", "u1", "c9", "k9", T0 - 2 * DAY, { grant: "g_gone" });
+  addConfirmation("cf_c9_eval_000000000", "u1", "c9", "k9", T0 - 2 * DAY);
+  addCompany("c10", "u3", "Trial Co");
+  cards.c10 = [card("k10", live("/v1/payment_links", LINK_BODY))];
+  addConfirmation("cf_c10_trial_0000000", "u3", "c10", "k10", T0 - 2 * DAY);
+  addCompany("c11", "u1", "Revoked Co");
+  cards.c11 = [card("k11", live("/v1/payment_links", LINK_BODY))];
+  addConfirmation("cf_c11_revoked_00000", "u1", "c11", "k11", T0 - 2 * DAY, { grant: "g_gone" });
   resend = [];
   const r = await cronOn(T0);
   assert.equal(resend.length, 0);
   assert.equal(r.skipped.connection_gone, 1);
-  assert.deepEqual(doReads.sort(), ["c1", "c9"], "read: the ad card's company (it waits, still a candidate) and the revoked one's; none of the others");
+  assert.ok(handled("cf_c11_revoked_00000"), "its page can't confirm it: marked");
+  assert.deepEqual(doReads, ["c11"], "none of the others is read");
+  await cronOn(T0 + DAY);
+  assert.deepEqual(doReads, [], "and not again");
   // After the founder's stop link: nothing for any of theirs
-  addCompany("c10", "u2", "Stopped Co");
-  cards.c10 = [card("k10", live("/v1/payment_links", LINK_BODY))];
-  addConfirmation("cf_c10_stopped_00000", "u2", "c10", "k10", T0 - 2 * DAY, { grant: "g2" });
+  addCompany("c12", "u2", "Stopped Co");
+  cards.c12 = [card("k12", live("/v1/payment_links", LINK_BODY))];
+  addConfirmation("cf_c12_stopped_00000", "u2", "c12", "k12", T0 - 2 * DAY);
   main.prepare(`INSERT INTO weekly_review_stop (user_id, at) VALUES ('u2', ?)`).run(iso(T0));
-  await cronOn(T0);
+  await cronOn(T0 + DAY);
   assert.equal(resend.length, 0);
-  main.exec(`DELETE FROM weekly_review_stop WHERE user_id = 'u2'`);
+  main.exec(`UPDATE confirmation SET status = 'declined' WHERE id = 'cf_c12_stopped_00000'`);
 });
 
-// ---------- Failures give the claim back ----------
-
-await test("a failed send or the cap: the claim given back; the next day it goes", async () => {
-  main.exec(`UPDATE confirmation SET status = 'declined' WHERE company_id = 'c10'`);
-  addCompany("c11", "u2", "Retry Co");
-  cards.c11 = [card("k11", live("/v1/payment_links", LINK_BODY))];
-  addConfirmation("cf_c11_retry_0000000", "u2", "c11", "k11", T0 - 2 * DAY, { grant: "g2" });
+await test("a company's object that doesn't answer: skipped within its time, the others go on", async () => {
+  addCompany("c13", "u7", "Hung Co");
+  addCompany("c14", "u7", "Fine Co");
+  cards.c14 = [card("k14", live("/v1/payment_links", LINK_BODY))];
+  addConfirmation("cf_c13_hung_000000000", "u7", "c13", "k13", T0 - 2 * DAY);
+  addConfirmation("cf_c14_fine_000000000", "u7", "c14", "k14", T0 - 2 * DAY);
+  hangs.add("c13");
   resend = [];
-  resendFails = true;
-  const failedRun = await cronOn(T0);
-  resendFails = false;
-  assert.equal(failedRun.skipped.send_failed, 1);
-  assert.equal(reminders("cf_c11_retry_0000000").length, 0);
-  // The platform cap reached: nothing goes out, nothing kept
+  const started = Date.now();
+  const r = await cronOn(T0, { readMs: 50 });
+  assert.ok(Date.now() - started < 2000);
+  assert.equal(r.skipped.cards_unavailable, 1);
+  assert.equal(to("fay@example.com").length, 1);
+  assert.match(to("fay@example.com")[0].body.text, /for Fine Co\./);
+  assert.equal(row("cf_c13_hung_000000000").reminded_for, null, "tried again on another day");
+  hangs.delete("c13");
+  cards.c13 = [card("k13", live("/v1/payment_links", LINK_BODY))];
+  await cronOn(T0 + DAY);
+  assert.equal(to("fay@example.com").length, 2);
+});
+
+// ---------- The claim: given back only when nothing can have gone out ----------
+
+await test("the cap: given back, it goes the next day; refused or no answer: kept", async () => {
+  addCompany("c15", "u6", "Retry Co");
+  cards.c15 = [card("k15", live("/v1/payment_links", LINK_BODY))];
+  addConfirmation("cf_c15_retry_0000000", "u6", "c15", "k15", T0 - 2 * DAY);
   main.exec("DELETE FROM daily_cap");
   main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'confirm_reminder_email', ?)`).run(new Date().toISOString().slice(0, 10), DAILY_CAPS.confirm_reminder_email);
+  resend = [];
   const capped = await sendConfirmReminders(env, T0, { pauseMs: 0 });
-  assert.equal(capped.sent, 0);
   assert.equal(capped.skipped.cap, 1);
-  assert.equal(reminders("cf_c11_retry_0000000").length, 0);
+  assert.equal(row("cf_c15_retry_0000000").reminded_for, null, "given back");
   await cronOn(T0 + DAY);
-  assert.equal(to("bo@example.com").length, 1);
-  assert.equal(reminders("cf_c11_retry_0000000").length, 1);
+  assert.equal(to("eve@example.com").length, 1);
+  assert.ok(handled("cf_c15_retry_0000000"));
+
+  for (const [status, why] of [[503, "send_unknown"], [422, "send_refused"]] as const) {
+    const id = `cf_c16_${status}_00000000`.slice(0, 19);
+    addCompany(`c16_${status}`, "u6", `Mail ${status} Co`);
+    cards[`c16_${status}`] = [card(`k16_${status}`, live("/v1/payment_links", LINK_BODY))];
+    addConfirmation(id, "u6", `c16_${status}`, `k16_${status}`, T0 - 2 * DAY);
+    resendStatus = status;
+    const r = await cronOn(T0 + DAY);
+    resendStatus = 200;
+    assert.equal(r.skipped[why], 1, why);
+    assert.ok(handled(id), `${why}: kept, it may have gone out`);
+  }
 });
 
-await test("asked anew (indexCard renews its age after it was closed): one more, a day later", async () => {
+await test("asked anew (indexCard renews its age): one more, a day later", async () => {
   resend = [];
   const again = T0 + 3 * DAY;
   main.exec(`UPDATE confirmation SET created_at = ${again}, expires_at = ${again + CONFIRM_TTL_MS} WHERE id = 'cf_c1_link_000000000'`);
@@ -359,15 +439,16 @@ await test("asked anew (indexCard renews its age after it was closed): one more,
   assert.equal(resend.length, 0);
   await cronOn(again + DAY + HOUR);
   assert.equal(to("ann@example.com").length, 1);
-  assert.equal(reminders("cf_c1_link_000000000").length, 2);
+  assert.ok(handled("cf_c1_link_000000000"));
 });
 
-await test("the admin's preview texts: no placeholders, the brand's own links", async () => {
+await test("the admin's preview texts: one and several, no placeholders, the brand's own links", async () => {
   for (const brand of [BRANDS.firmkit, BRANDS.openpolsia]) {
-    const list = await sampleConfirmReminders(SECRET, brand);
-    assert.equal(list.length, 2);
-    for (const m of list) {
-      assert.match(m.text, new RegExp(`Check and confirm: https://${brand.siteDomain.replace(".", "\\.")}/approvals/cf_`));
+    const [one, several] = await sampleConfirmReminders(SECRET, brand);
+    assert.match(one.text, new RegExp(`Check and confirm: https://${brand.siteDomain.replace(".", "\\.")}/approvals/cf_`));
+    assert.match(several.text, new RegExp(`Check and confirm: https://${brand.siteDomain.replace(".", "\\.")}/approvals\\n`));
+    assert.equal(several.subject, "3 requests wait for your OK");
+    for (const m of [one, several]) {
       assert.doesNotMatch(m.text + m.html, /undefined|null|NaN|\{\{/);
       for (const other of [BRANDS.firmkit, BRANDS.openpolsia]) if (other !== brand) assert.ok(!(m.text + m.html).includes(other.siteDomain));
     }
