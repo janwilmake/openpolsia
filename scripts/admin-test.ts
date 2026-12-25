@@ -104,6 +104,7 @@ function mainDb() {
   db.exec(readFileSync(join(ROOT, "migrations/0025_admin_runs.sql"), "utf8"));
   db.exec(readFileSync(join(ROOT, "migrations/0085_company_audit.sql"), "utf8"));
   db.exec(readFileSync(join(ROOT, "migrations/0046_signup_source.sql"), "utf8"));
+  db.exec(readFileSync(join(ROOT, "migrations/0118_start_flow.sql"), "utf8"));
   db.exec(readFileSync(join(ROOT, "migrations/0138_start_device_ref.sql"), "utf8"));
   db.exec(GATE_TABLES);
   // The funnel per source: grants, the call log, brands, live charges
@@ -430,12 +431,20 @@ async function main() {
       if (ref) grant.run(`g-${id}`, id, day(ago), ref);
     }
     ok((main.prepare(`SELECT ref FROM signup_source WHERE user_id = 'c2'`).get() as any).ref === "x-bio", "?ref= stored with the sign-up");
+    // Visits by a ?ref= tag's links (start-flow.ts countRef), on both brands; other steps aren't visits
+    const seen = main.prepare(`INSERT INTO start_count (day, step, detail, brand, lang, n) VALUES (?, ?, ?, ?, 'en', ?)`);
+    seen.run(day(0).slice(0, 10), "ref", "uithub-repo", "firmkit", 4);
+    seen.run(day(6).slice(0, 10), "ref", "uithub-repo", "openpolsia", 1);
+    seen.run(day(7).slice(0, 10), "ref", "uithub-repo", "firmkit", 2);
+    seen.run(day(0).slice(0, 10), "field", "uithub-repo", "firmkit", 9);
     const r = await campaignReport(DB, 7, now, ["owner@example.com"]);
     const row = (rows: any[], name: string) => rows.find((x) => x.name === name);
     ok(JSON.stringify(row(r.byCampaign, "bio")) === JSON.stringify({ name: "bio", signups: 2, connected: 1, signupsBefore: 1, connectedBefore: 1 }), "by utm_campaign: this week, connected, the week before; the owner left out", r.byCampaign);
     ok(row(r.byRef, "x-bio")?.signups === 2 && row(r.byRef, "x-bio")?.connected === 1, "by ?ref=: the landing address's first", r.byRef);
     ok(row(r.byRef, "poke")?.signups === 1 && row(r.byRef, "start")?.signups === 1, "else the AI connection's ?ref=", r.byRef);
     ok(r.byCampaign[r.byCampaign.length - 1].name === NONE, "none last", r.byCampaign);
+    ok(row(r.byRef, "uithub-repo")?.visits === 5 && row(r.byRef, "uithub-repo")?.visitsBefore === 2 && row(r.byRef, "uithub-repo")?.signups === 0, "by ?ref=: the tag's visits, also without a sign-up", r.byRef);
+    ok(row(r.byRef, "x-bio")?.visits === 0 && row(r.byCampaign, "bio")?.visits === undefined && campaignSection(r).includes("<td>uithub-repo</td><td>5</td><td>0</td><td>0</td><td>2</td>") && campaignSection(r).includes("<td>x-bio</td><td>0</td><td>2</td>"), "the metrics section: visits by ?ref=, 0 without any; none by utm_campaign");
     ok(!JSON.stringify(r).includes("@"), "counts only");
     const html = campaignSection({ ...r, byCampaign: [{ name: "<b>x</b>", signups: 1, connected: 0, signupsBefore: 0, connectedBefore: 0 }] });
     ok(html.includes("utm_campaign") && html.includes("?ref=") && html.includes("&lt;b&gt;x&lt;/b&gt;") && !html.includes("<b>x</b>"), "the metrics section: both tables, escaped");
@@ -443,6 +452,7 @@ async function main() {
     // (gone again: the funnel per source counts first connections)
     const ids = people.map(([id]) => `'${id}'`).join(", ");
     main.exec(`DELETE FROM mcp_grant WHERE user_id IN (${ids}); DELETE FROM signup_source WHERE user_id IN (${ids}); DELETE FROM "user" WHERE id IN (${ids})`);
+    main.exec(`DELETE FROM start_count WHERE detail = 'uithub-repo'`);
   }
 
   // ---------- The funnel per source (source-funnel.ts) ----------

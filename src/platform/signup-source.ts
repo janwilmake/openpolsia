@@ -252,14 +252,12 @@ export function firstTouchOf(request: Request, url: URL): FirstTouch {
   });
 }
 
-/** The channels whose links we count (start-flow.ts firstVisit): what their
- *  ?ref= starts with, e.g. makers-x. A new channel: add it here. */
-export const REF_CHANNELS = ["makers-", "apps-", "name-", "coach-", "grokmake"];
-/** The address's ?ref= when it is one of those channels' tags, else null:
- *  anyone can write anything there. */
-export function channelRef(url: URL): string | null {
+/** The address's ?ref= when it is a tag (start-flow.ts firstVisit counts
+ *  its visits): any lowercase letters, digits and dashes, at most 40, so a
+ *  new link needs no code. Else null: anyone can write anything there. */
+export function refTag(url: URL): string | null {
   const ref = url.searchParams.get("ref") ?? "";
-  return /^[a-z0-9-]{1,40}$/.test(ref) && REF_CHANNELS.some((c) => ref.startsWith(c)) ? ref : null;
+  return /^[a-z0-9-]{1,40}$/.test(ref) ? ref : null;
 }
 
 /** A page view: the cookie added to `res` when the visitor has none yet; the
@@ -475,6 +473,9 @@ export interface CampaignRow {
   connected: number;
   signupsBefore: number;
   connectedBefore: number;
+  /** ?ref= only: first visits by the tag's links (start-flow.ts countRef) */
+  visits?: number;
+  visitsBefore?: number;
 }
 export interface CampaignReport {
   days: number;
@@ -486,8 +487,8 @@ export const NONE = "(none)";
 /** New accounts (no eval users, not leaveOut: the owner's addresses,
  *  lowercase) of the last `days` days next to the `days` before, by
  *  utm_campaign and by ?ref=: the landing address's, else the one of their
- *  first AI connection (the MCP address's ?ref=, mcp_grant.ref). Counts
- *  only. */
+ *  first AI connection (the MCP address's ?ref=, mcp_grant.ref). By ?ref=
+ *  also the visits its links brought (start_count). Counts only. */
 export async function campaignReport(db: D1Database, days = 7, now = Date.now(), leaveOut: string[] = []): Promise<CampaignReport> {
   const end = (Math.floor(now / 86400_000) + 1) * 86400_000;
   const mid = new Date(end - days * 86400_000).toISOString();
@@ -503,11 +504,17 @@ export async function campaignReport(db: D1Database, days = 7, now = Date.now(),
     )
     .bind(from, mid, ...leaveOut, new Date(end).toISOString())
     .all<{ now: number; campaign: string | null; ref: string | null; connected: number }>();
+  const day = (t: number) => new Date(t).toISOString().slice(0, 10);
+  const { results: visits } = await db
+    .prepare(`SELECT detail AS name, SUM(CASE WHEN day >= ?2 THEN n ELSE 0 END) AS now, SUM(CASE WHEN day < ?2 THEN n ELSE 0 END) AS before FROM start_count WHERE step = 'ref' AND day >= ?1 AND day < ?3 GROUP BY detail`)
+    .bind(day(end - 2 * days * 86400_000), day(end - days * 86400_000), day(end))
+    .all<{ name: string; now: number; before: number }>();
   const group = (key: "campaign" | "ref") => {
     const rows = new Map<string, CampaignRow>();
+    if (key === "ref") for (const v of visits ?? []) rows.set(v.name, { name: v.name, signups: 0, connected: 0, signupsBefore: 0, connectedBefore: 0, visits: Number(v.now), visitsBefore: Number(v.before) });
     for (const r of results ?? []) {
       const name = clean(r[key], 100) || NONE;
-      const row = rows.get(name) ?? rows.set(name, { name, signups: 0, connected: 0, signupsBefore: 0, connectedBefore: 0 }).get(name)!;
+      const row = rows.get(name) ?? rows.set(name, { name, signups: 0, connected: 0, signupsBefore: 0, connectedBefore: 0, ...(key === "ref" && { visits: 0, visitsBefore: 0 }) }).get(name)!;
       if (r.now) {
         row.signups++;
         if (r.connected) row.connected++;
@@ -517,7 +524,7 @@ export async function campaignReport(db: D1Database, days = 7, now = Date.now(),
       }
     }
     // (none) last: the named ones are what this table is for
-    return [...rows.values()].sort((a, b) => Number(a.name === NONE) - Number(b.name === NONE) || b.signups - a.signups || b.signupsBefore - a.signupsBefore || a.name.localeCompare(b.name));
+    return [...rows.values()].sort((a, b) => Number(a.name === NONE) - Number(b.name === NONE) || b.signups - a.signups || (b.visits ?? 0) - (a.visits ?? 0) || b.signupsBefore - a.signupsBefore || a.name.localeCompare(b.name));
   };
   return { days, byCampaign: group("campaign"), byRef: group("ref") };
 }
