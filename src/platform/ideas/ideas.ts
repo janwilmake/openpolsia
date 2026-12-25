@@ -11,7 +11,8 @@
 //   With when: tomorrow, one email ever, to see what it is like (sendTastes).
 //   The email starts with what waits for approval and what their routines did
 //   (news.ts); when a run skips for a day and there is something new of
-//   those, we send that alone (sendNews).
+//   those, we send that alone (sendNews). So too, once a day, when the
+//   founder's run came no more but other routines of theirs still work.
 // - setDailyIdeas: on or off, the founder's own word.
 // - startIdea: an email's button opens the founder's AI with a short message
 //   that has the idea's code (links.ts); this gives the whole idea, and is
@@ -38,7 +39,7 @@ import type { McpCallAnswer, McpToolDef } from "../../mcp/mcp-tools";
 import type { Env } from "../types";
 import { doFacts, doneIn, moneyLine, noNumbers, numbersOf, unfinishedOf, utcDay, type Numbers } from "./facts";
 // (EVERY_MS: one email in 20 hours, so a run that shifts a little still passes each day)
-import { EVERY_MS, mayTaste, nextMorning } from "./state";
+import { AFTER_PAUSE_MS, EVERY_MS, ON_MS, mayTaste, nextMorning } from "./state";
 import { validTimeZone } from "../../capabilities/social/post-schedule";
 import { turnOnUrl } from "../pages/routines-button";
 import { figureProblem, fillNumbers, ideasAddress, ideasEmail, newsSubject, NUMBERS, oneLine, type EmailIdea } from "./email";
@@ -284,9 +285,13 @@ async function missesOf(db: D1Database, userId: string, now: number): Promise<nu
   return Number(r?.n) || 0;
 }
 
+/** ideas_email.news: 0 with ideas, 1 only the news after a run that skipped,
+ *  and this one, without a run (newsWithoutRuns). It never holds up ideas: a
+ *  run that comes late or again that day still sends them */
+const OFF = 2;
 /** When the last email in these 20 hours went out, or null. asked: one with
  *  only the news doesn't count (deliver) */
-const lastEmailOf = (db: D1Database, userId: string, now: number, asked = false) => db.prepare(`SELECT at FROM ideas_email WHERE user_id = ? AND at > ?${asked ? " AND news = 0" : ""} ORDER BY at DESC LIMIT 1`).bind(userId, iso(now - EVERY_MS)).first<string>("at");
+const lastEmailOf = (db: D1Database, userId: string, now: number, asked = false) => db.prepare(`SELECT at FROM ideas_email WHERE user_id = ? AND at > ?${asked ? " AND news = 0" : ` AND news <> ${OFF}`} ORDER BY at DESC LIMIT 1`).bind(userId, iso(now - EVERY_MS)).first<string>("at");
 
 /** What was done is told from the last run of an earlier day on; the call log has 30 days */
 async function lastRunOf(db: D1Database, userId: string, now: number): Promise<string> {
@@ -635,10 +640,11 @@ const settled = (db: D1Database, id: string) => db.prepare(`UPDATE ideas_email S
  *  so it may have arrived: kept, and tried again (retryIdeas). taste: it
  *  ends with the button to turn it on. companies: the ones it may be about.
  *  news: read already (sendNews), else read here; then picked may be empty.
- *  asked: the founder asks for ideas now: an email with only the news doesn't hold it up */
+ *  asked: the founder asks for ideas now: an email with only the news doesn't hold it up.
+ *  off: news without a run (OFF) */
 async function deliver(
   env: Env,
-  o: { userId: string; email: string; brand: Brand; grantId: string; subject: string; lang: Lang; picked: Picked[]; companies: Company[]; now: number; taste?: boolean; news?: News; asked?: boolean }
+  o: { userId: string; email: string; brand: Brand; grantId: string; subject: string; lang: Lang; picked: Picked[]; companies: Company[]; now: number; taste?: boolean; news?: News; asked?: boolean; off?: boolean }
 ): Promise<{ ideas: { title: string; company: string; code: string }[]; waits: boolean } | { error: string }> {
   const db = env.DB;
   const { userId, brand, subject, lang, picked, now } = o;
@@ -681,8 +687,8 @@ async function deliver(
   const id = crypto.randomUUID();
   const [taking] = await db.batch([
     db
-      .prepare(`INSERT INTO ideas_email (id, user_id, at, subject, grant_id, mail, news) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8 WHERE NOT EXISTS (SELECT 1 FROM ideas_email WHERE user_id = ?2 AND at > ?7 AND (?9 = 0 OR news = 0)) RETURNING id`)
-      .bind(id, userId, iso(now), filledSubject, o.grantId, JSON.stringify(mail), iso(now - EVERY_MS), picked.length ? 0 : 1, o.asked ? 1 : 0),
+      .prepare(`INSERT INTO ideas_email (id, user_id, at, subject, grant_id, mail, news) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8 WHERE NOT EXISTS (SELECT 1 FROM ideas_email WHERE user_id = ?2 AND at > ?7 AND (?9 = 0 OR (?9 = 1 AND news <> ${OFF}) OR news = 0)) RETURNING id`)
+      .bind(id, userId, iso(now), filledSubject, o.grantId, JSON.stringify(mail), iso(now - EVERY_MS), picked.length ? 0 : o.off ? OFF : 1, o.asked ? 2 : picked.length ? 1 : 0),
     ...ready.map((r) =>
       db
         .prepare(
@@ -769,12 +775,48 @@ export async function sendTastes(env: Env, now = Date.now()): Promise<number> {
   return sent;
 }
 
+interface NewsRow {
+  user_id: string;
+  grant_id: string;
+  lang: string | null;
+  email: string;
+  brand: string | null;
+  /** Their scheduled run came no more: only when a routine did something */
+  off?: number;
+}
+
+/** Founders whose scheduled run came no more (off in their own AI, or it
+ *  doesn't start), but who never stopped these emails: other routines of
+ *  theirs may still work, and this tells what those did. Off as ideasStatus
+ *  has it: no run in 48 hours, nor a pause until a day ago. In the hour after
+ *  the one their run used to come in, so once a day at the same time; once
+ *  that run is forgotten (pruneIdeas), in the hour of the last of these
+ *  emails. Never someone whose run never came. A run that comes back
+ *  the same day still sends its ideas (OFF). */
+async function newsWithoutRuns(db: D1Database, now: number): Promise<NewsRow[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT r.user_id, r.grant_id, s.lang, u.email, u.brand, 1 AS off FROM (
+          SELECT user_id, grant_id FROM ideas_run r WHERE asked = 0 AND at <= ?1 AND substr(at, 12, 2) = ?2 AND NOT EXISTS (SELECT 1 FROM ideas_run l WHERE l.user_id = r.user_id AND l.asked = 0 AND l.day > r.day)
+          UNION ALL
+          SELECT user_id, grant_id FROM ideas_email e WHERE news = ${OFF} AND substr(at, 12, 2) = ?6 AND NOT EXISTS (SELECT 1 FROM ideas_email l WHERE l.user_id = e.user_id AND l.news = ${OFF} AND l.at > e.at) AND NOT EXISTS (SELECT 1 FROM ideas_run l WHERE l.user_id = e.user_id AND l.asked = 0)
+        ) r JOIN "user" u ON u.id = r.user_id LEFT JOIN ideas_state s ON s.user_id = r.user_id
+        WHERE s.stopped_at IS NULL AND (s.skip_until IS NULL OR s.skip_until <= ?3) AND u.email IS NOT NULL AND u.emailVerified = 1
+          AND NOT EXISTS (SELECT 1 FROM ideas_email e WHERE e.user_id = r.user_id AND e.at > ?4)
+          AND NOT EXISTS (SELECT 1 FROM ideas_taste t WHERE t.user_id = r.user_id AND t.email IS NOT NULL)
+          AND EXISTS (SELECT 1 FROM "company" c JOIN mcp_call m ON m.company_id = c.id AND m.at > ?5 AND m.tool = 'companyLog' AND m.ok = 1 WHERE c.user_id = r.user_id) ORDER BY RANDOM() LIMIT 100`
+    )
+    .bind(iso(now - ON_MS), iso(now - 3600_000).slice(11, 13), iso(now - AFTER_PAUSE_MS), iso(now - EVERY_MS), iso(now - 7 * DAY), iso(now).slice(11, 13))
+    .all<NewsRow>();
+  return results ?? [];
+}
+
 /** The hourly cron: a run just skipped for a day (nothing worth an idea), and
  *  since the last email a routine did something or a new approval waits: that
  *  alone, with the same 20 hours, stop and address. A longer pause was chosen
  *  because they want less: nothing then. Nor while an email is planned for a
  *  morning (sendTastes): that one starts with the news. The same approvals still waiting are
- *  no news. */
+ *  no news. Also a founder whose scheduled run came no more (newsWithoutRuns). */
 export async function sendNews(env: Env, now = Date.now()): Promise<number> {
   const db = env.DB;
   const { results } = await db
@@ -786,17 +828,17 @@ export async function sendNews(env: Env, now = Date.now()): Promise<number> {
           AND NOT EXISTS (SELECT 1 FROM ideas_taste t WHERE t.user_id = r.user_id AND t.email IS NOT NULL) ORDER BY r.at DESC LIMIT 100`
     )
     .bind(utcDay(now - NEWS_MS), iso(now - NEWS_MS), iso(now - EVERY_MS))
-    .all<{ user_id: string; grant_id: string; lang: string | null; email: string; brand: string | null }>();
+    .all<NewsRow>();
   let sent = 0;
-  for (const r of results ?? []) {
+  for (const r of [...(results ?? []), ...(await newsWithoutRuns(db, now).catch((e) => (console.error("routines' news without a run not read", String(e).slice(0, 160)), [])))]) {
     try {
       const brand = brandOf(r.brand);
       const lang: Lang = isLang(r.lang) ? r.lang : "en";
       const companies = await companiesOf(db, r.user_id, r.grant_id);
       const news = await newsOf(env, r.user_id, r.email, companies, `https://${brand.siteDomain}`, now);
       // (they may have stopped while others were done)
-      if (!news.fresh || (await stateOf(db, r.user_id))?.stopped_at) continue;
-      const out = await deliver(env, { userId: r.user_id, email: r.email, brand, grantId: r.grant_id, subject: newsSubject(news, lang), lang, picked: [], companies, now, news });
+      if (!news.fresh || (r.off && !news.did.length) || (await stateOf(db, r.user_id))?.stopped_at) continue;
+      const out = await deliver(env, { userId: r.user_id, email: r.email, brand, grantId: r.grant_id, subject: newsSubject(news, lang), lang, picked: [], companies, now, news, off: !!r.off });
       if ("ideas" in out) sent++;
     } catch (e) {
       // One that fails never holds up the others

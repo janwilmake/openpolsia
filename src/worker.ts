@@ -571,7 +571,7 @@ const worker = {
       ctx.waitUntil(finishAccountDeletions(env, (p) => ctx.waitUntil(p)).catch((e) => console.log("account deletions failed", String(e).slice(0, 120))));
       // Daily ideas emails without a clear answer from the mail service (ideas/)
       ctx.waitUntil(retryIdeas(env).then((n) => n && console.log("ideas emails sent again", n)).catch((e) => console.log("ideas retry failed", String(e).slice(0, 120))));
-      // Daily ideas: a run skipped, and their routines did something or an approval waits (ideas/)
+      // Daily ideas: a run skipped or came no more, and their routines did something (ideas/; or, skipped, an approval waits)
       ctx.waitUntil(sendNews(env).then((n) => n && console.log("routines' news sent", n)).catch((e) => console.log("routines' news failed", String(e).slice(0, 120))));
       // Daily ideas: the one email a founder said yes to for this morning (ideas/)
       ctx.waitUntil(sendTastes(env).then((n) => n && console.log("ideas for this morning sent", n)).catch((e) => console.log("ideas for this morning failed", String(e).slice(0, 120))));

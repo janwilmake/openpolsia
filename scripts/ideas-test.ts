@@ -1613,6 +1613,83 @@ await test("no news email: a longer pause, a stop, a run in the chat, no run now
   newsReset();
 });
 
+await test("the scheduled run comes no more: what other routines did still goes out, once a day at the hour of that run, until a stop; never to who didn't have it", async () => {
+  const run0 = T0 - 3 * DAY;
+  const at = (days: number, hours = 1) => run0 + days * DAY + hours * HOUR;
+  const did = (when: number, text = "Did it") => {
+    called("a1", when, "companyLog");
+    overview = async () => ({ ...(await quietDo()), log: [logged(1, when, { did: text })] });
+  };
+  const ready = async () => {
+    newsReset();
+    await send("ann", [idea("a1")], run0, { lang: "nl" });
+    mails = [];
+    did(at(3) - 3 * HOUR);
+  };
+  await ready();
+  assert.equal(await sendNews(env, at(1)), 0, "a late run may still come");
+  assert.equal(await sendNews(env, at(3, 0)), 0, "before its hour");
+  assert.equal(await sendNews(env, at(3, 5)), 0, "after its hour");
+  assert.equal(await sendNews(env, at(3)), 1);
+  assert.match(plainOf(lastMail()), /^Wat je routines hebben gedaan\n\nAcme 24\n(7 dagen: .*\n)?- Did it\n/);
+  assert.equal(await sendNews(env, at(3) + 60_000), 0, "once");
+  assert.equal(await sendNews(env, at(4)), 0, "nothing new");
+  // Only an approval is new: not without a run
+  waits("cf_1", "ann", "a1", at(4));
+  assert.equal(await sendNews(env, at(5)), 0);
+  did(at(5, 3), "The next");
+  assert.equal(await sendNews(env, at(6)), 1);
+  assert.match(plainOf(lastMail()), /^Wacht op je goedkeuring: 1\n[^]*- The next\n/);
+  assert.equal(mails.length, 2);
+  // Half a year on the run is forgotten, as we say; the emails go on at their own hour
+  await pruneIdeas(DB, run0 + (KEEP_DAYS + 2) * DAY);
+  assert.equal(count("ideas_run"), 0);
+  did(at(KEEP_DAYS + 2, 0), "Much later");
+  assert.equal(await sendNews(env, at(KEEP_DAYS + 2, 2)), 0, "another hour");
+  assert.equal(await sendNews(env, at(KEEP_DAYS + 2)), 1);
+  assert.match(plainOf(lastMail()), /- Much later\n/);
+  assert.equal(await sendNews(env, at(KEEP_DAYS + 3)), 0, "nothing new");
+  // Ideas they ask for in a chat don't end them
+  assert.equal((await send("ann", [idea("a1")], at(KEEP_DAYS + 3, 5), { founderAsks: true })).isError, false);
+  did(at(KEEP_DAYS + 5, 0), "After the chat");
+  assert.equal(await sendNews(env, at(KEEP_DAYS + 5)), 1);
+
+  // The run comes late, or is on again: its ideas still go out, and count
+  await ready();
+  assert.equal(await sendNews(env, at(3)), 1);
+  assert.equal((await ideasStatus(DB, "ann", at(3))).nextFrom, null);
+  assert.equal((await tool("ann", "dailyIdeas", {}, at(3, 2))).json.emailedRecently, undefined);
+  const late = await send("ann", [idea("a1")], at(3, 2));
+  assert.equal(late.isError, false, late.text);
+  assert.equal((await send("ann", [idea("a1")], at(3, 3))).isError, true, "one email with ideas");
+  // ... and a run that comes back and skips: no second news
+  await ready();
+  assert.equal(await sendNews(env, at(3)), 1);
+  called("a1", at(3, 2), "companyLog");
+  await skip("ann", at(3, 2));
+  assert.equal(await sendNews(env, at(3, 3)), 0);
+
+  const none: [string, () => unknown][] = [
+    ["a stop", () => tool("ann", "setDailyIdeas", { on: false })],
+    ["a pause a run chose", () => run(`UPDATE ideas_state SET skip_until = ? WHERE user_id = 'ann'`, iso(at(3) - HOUR))],
+    ["only ever asked in a chat", () => run(`UPDATE ideas_run SET asked = 1`)],
+    ["never had it", () => run(`DELETE FROM ideas_run`)],
+    ["an unconfirmed address", () => run(`UPDATE "user" SET emailVerified = 0 WHERE id = 'ann'`)],
+    ["an email planned for a morning", () => run(`INSERT INTO ideas_taste (user_id, send_at, grant_id, email, created_at) VALUES ('ann', ?, 'g', '{}', ?)`, iso(at(9)), iso(run0))],
+    ["customer data", () => run(`UPDATE company SET customer_data_at = ? WHERE id = 'a1'`, iso(run0))],
+    ["no routine: the founder's own work", () => (overview = async () => ({ ...(await quietDo()), log: [logged(1, at(3) - HOUR, { mode: "founder" })] }))]
+  ];
+  for (const [what, before] of none) {
+    await ready();
+    await before();
+    assert.equal(await sendNews(env, at(3)), 0, what);
+    assert.equal(mails.length, 0, what);
+    run(`UPDATE "user" SET emailVerified = 1 WHERE id = 'ann'`);
+    run(`UPDATE company SET customer_data_at = NULL WHERE id = 'a1'`);
+  }
+  newsReset();
+});
+
 await test("the email in every language: filled in, with the stop link", () => {
   for (const lang of LANG_CODES) {
     const m = ideasEmail({ brand: BRANDS.firmkit, lang, now: T0, news: { waiting: 3, fresh: true, did: [{ company: { id: "x", name: "Acme" }, lines: [{ text: "Did it", failed: false }, { text: "Tried", failed: true }], more: 2, numbers: null }] }, stopUrl: "https://firmkit.ai/ideas/stop/x", ask: true, turnOn: "https://firmkit.ai/dashboard", ideas: [{ company: { id: "x", name: "Acme" }, lastActive: iso(T0 - 3 * DAY), numbers: { visitors: 1200, visitorsBefore: 3, signups: 1, signupsBefore: 0, revenue: [{ currency: "eur", amount: 1200 }], revenueBefore: [], measuredBefore: true, quiet: false }, status: "s", title: "t", pitch: "p", button: "b", url: "https://firmkit.ai/i/x" }] });

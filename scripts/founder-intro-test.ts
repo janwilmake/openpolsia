@@ -467,7 +467,7 @@ await test("in the account's own export, nobody else's", async () => {
 
 await test("one question at a time: the answer that offers the daily ideas doesn't also ask who they are; the next one does", async () => {
   reset();
-  for (const f of readdirSync(join(ROOT, "migrations")).filter((f) => /^012[68]_/.test(f)).sort()) main.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
+  for (const f of readdirSync(join(ROOT, "migrations")).filter((f) => /^(012[68]|0204)_/.test(f)).sort()) main.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
   live("c1");
   const first = (await tool(ada.token, "promoteApp", { app: "site" })).data;
   assert.equal(first.dailyIdeas?.offer, true);
