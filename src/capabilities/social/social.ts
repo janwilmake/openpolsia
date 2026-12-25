@@ -147,7 +147,9 @@ import { approvedMedia } from "./approved-media";
 import { GBP_NOT_AVAILABLE } from "./social-gbp";
 import { xchatConfig } from "./xchat-config";
 import { X_MEDIA_RECONNECT, imagePostProblem, isImageNetwork } from "./social-images";
-import { mediaOf } from "./social-http";
+import { payloadFor, planVideo, startVideo, videoStep } from "./social-video";
+import { type VideoState } from "./video-types";
+import { FETCH_MS, call, mediaOf, type Answer } from "./social-http";
 import { tooLongLine, type PostCheck } from "./post-adapters";
 import { postAdapter } from "./post-adapters-all";
 import { xMediaAllowed } from "./social-x";
@@ -170,7 +172,7 @@ import { companyDo } from "../../platform/company-region";
 export { xLength } from "./social-x";
 export { linkedInText } from "./social-linkedin";
 export { blueskyFacets } from "./social-bluesky";
-export { TIKTOK_CHUNK_BYTES, mp4Seconds, tiktokChunks, tiktokTiming } from "./social-tiktok";
+export { TIKTOK_CHUNK_BYTES, tiktokChunks, tiktokTiming } from "./social-tiktok";
 
 export const SOCIAL_NETWORKS = ["linkedin", "x", "bluesky", "tiktok", ...META_NETWORKS, "linkedin_page", "mastodon", ...MORE_NETWORKS] as const;
 export type SocialNetwork = (typeof SOCIAL_NETWORKS)[number];
@@ -237,7 +239,6 @@ export const X_LIKE_SCOPES = "like.read";
 export const xScopes = (env: Partial<Env>, founder: boolean, likes = true) =>
   [SOCIAL_SCOPES.x, ...(likes ? [X_LIKE_SCOPES] : []), ...(founder && xchatConfig(env) ? [X_DM_SCOPES] : [])].join(" ");
 
-const FETCH_MS = 15_000;
 const LINK_TOKEN = /^opsc_[A-Za-z0-9_-]{43}$/;
 export const isConnectToken = (t: string) => LINK_TOKEN.test(t);
 export const connectLinkHash = (token: string) => sha256Hex("social-connect-link:" + token);
@@ -354,28 +355,7 @@ export function socialLinkOrigin(origin: string, network: SocialNetwork | null =
   }
 }
 
-export interface Answer {
-  status: number;
-  json: any;
-  /** The body as text (TikTok's int64 ids don't survive JSON.parse) */
-  text: string;
-  headers: Headers | null;
-}
-/** One request to a network: its status (0: no answer) and JSON. Never throws. */
-export async function call(url: string, init: RequestInit): Promise<Answer> {
-  try {
-    const res = await fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(FETCH_MS) });
-    const text = await res.text().catch(() => "");
-    let json: any = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch {}
-    return { status: res.status, json, text, headers: res.headers };
-  } catch (e) {
-    console.log("social request failed", new URL(url).host, String((e as Error)?.name || "error").slice(0, 60));
-    return { status: 0, json: null, text: "", headers: null };
-  }
-}
+export { call, type Answer };
 /** A form-encoded POST body with its headers (and any extra headers) */
 const form = (o: Record<string, string>, extra: Record<string, string> = {}) => ({
   headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json", ...extra },
@@ -1454,7 +1434,7 @@ export async function mediaFingerprints(env: Env, companyId: string, paths: stri
     if (!env.FILES) return { error: "Files aren't available right now. Approve again later." };
     const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId, tier: await companyTier(env, companyId), scope: t.scope });
     const info = await files.head(t.path).catch((e) => (e instanceof FilesError ? null : Promise.reject(e)));
-    if (!info) return { error: `There is no file ${raw} (listFiles shows the company's files).` };
+    if (!info) return { error: `There is no file ${raw} (listFiles shows the company's files). Not here yet: uploadLink or uploadFiles takes it, up to 5 GB.` };
     out[raw] = info.etag ? `etag:${info.etag}` : `file:${info.size}:${new Date(info.uploaded).getTime()}`;
   }
   return out;
@@ -1472,6 +1452,8 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
   const by = card?.proposed_by;
   /** How each channel reads (filled by connected: accountLabel) */
   const labels: Record<string, string> = {};
+  /** Where each channel's video starts (cantPost planned it) */
+  const starts: Record<string, VideoState | null> = {};
   const netOf = (ch: string): SocialNetwork | null => {
     const n = channelNetwork(ch);
     return n && isSocialNetwork(n) ? n : null;
@@ -1507,9 +1489,10 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
       }
       return out;
     },
-    cantPost: async (channel, text, payload) => {
+    cantPost: async (channel, text, payload, uploaded) => {
       const network = netOf(channel);
       if (!network) return null;
+      const net = postAdapter(network);
       if (OWN_YES_NETWORKS.includes(network)) {
         const id = await companyId();
         const theirs = id && (await othersTiktok(env.DB, id, [channel], by, card?.approver, Array.isArray(payload.channels) && payload.channels.length > 1));
@@ -1520,18 +1503,38 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
         const id = await companyId();
         if (id && (await unipileByChannel(env.DB, id, channel).catch(() => null))) return "Images and videos don't go through Unipile yet: post it without them, or from the official LinkedIn connection.";
       }
+      if (!net) return null;
       // The network's own: the text, its settings, the media
-      return postAdapter(network)?.problem(check(network, channel, text, payload)) ?? null;
-    },
-    publish: async (channel, text, payload) => {
+      const why = await net.problem(check(network, channel, text, payloadFor(net, payload)));
+      if (why || !net.video || uploaded) return why;
+      // Its video: as it is, made smaller first, or not there at all
       const id = await companyId();
-      if (!id || !netOf(channel)) return { error: "No account here." };
+      const row = id ? await channelAccount(env.DB, id, channel, by).catch(() => null) : null;
+      const plan = id && row ? await planVideo(env, id, row, net, NETWORK_LABEL[network], payload, docs) : null;
+      if (plan && "error" in plan) return plan.error;
+      starts[channel] = row && startVideo(plan, net, row.account_id);
+      return null;
+    },
+    startVideo: async (channel) => starts[channel] ?? null,
+    videoStep: async (channel, text, payload, state) => {
+      const id = await companyId();
+      const network = netOf(channel);
+      const net = network && postAdapter(network);
+      if (!id || !network || !net) return { state: { ...state, phase: "bad", error: "No account here." }, wait: 0 };
+      const row = await channelAccount(env.DB, id, channel, by);
+      return videoStep({ env, companyId: id, row, net, label: NETWORK_LABEL[network], text, payload, approved: payload._mediaHash, token: (force) => accessToken(env, row!, force), docs }, state);
+    },
+    publish: async (channel, text, payload, video) => {
+      const id = await companyId();
+      const network = netOf(channel);
+      if (!id || !network) return { error: "No account here." };
+      if (video?.phase === "bad") return { error: video.error || "The video wasn't uploaded. Approve again to retry." };
       // Only the files as they were approved, whenever this runs (approved-media.ts)
       const paths = [...(payload.video ? [String(payload.video)] : []), ...mediaOf(payload)];
-      const m = await approvedMedia(env, id, paths, payload._mediaHash, docs);
+      const m = await approvedMedia(env, id, paths, payload._mediaHash, docs, video?.key ? { [video.path]: video.key } : undefined);
       if ("error" in m) return m;
       try {
-        const out = await publishPost(m.env, id, channel, text, payload, m.docs, card);
+        const out = await publishPost(m.env, id, channel, text, { ...payloadFor(postAdapter(network) ?? { network }, payload), ...(video ? { _video: video } : {}) }, m.docs, card);
         return "error" in out && (await m.changed()) ? { error: mediaChanged(paths) } : out;
       } catch (e) {
         if (await m.changed()) return { error: mediaChanged(paths) };
@@ -1765,7 +1768,7 @@ export function socialTools(ctx: ToolContext) {
           accounts,
           ...(unipile ? { unipile } : {}),
           ...(invites.length ? { invites } : {}),
-          note: `A post card (requestApproval kind post) names its channels: a network (the company's own account there, else the personal one of the person you work for) or an account (its id). personal: a member's own account, in every company they are in; their daily limit counts over all of them. It is posted from connected accounts only when approved: by the founder, or for a colleague's account by that colleague (their email link), and on a member's own TikTok only by that member; the rest stay links the founder posts by hand. A company posts at most ${COMPANY_POSTS_FACTOR} times an account's daily limit per network, over all its accounts.`
+          note: `A post card (requestApproval kind post) names its channels: a network (the company's own account there, else the personal one of the person you work for) or an account (its id). personal: a member's own account, in every company they are in; their daily limit counts over all of them. It is posted from connected accounts only when approved: by the founder, or for a colleague's account by that colleague (their email link), and on a member's own TikTok only by that member. A network without an account: offer connectSocial. Never tell the founder to post there themselves when an account can be connected. A post takes its images or one video (payload.media, on tiktok and youtube payload.video) on every network but Reddit (text and links) and Google Business Profile (a photo), X, LinkedIn and Bluesky too: up to 5 GB, uploaded and made smaller here where the network needs it. A file that isn't here yet: uploadLink or uploadFiles. A company posts at most ${COMPANY_POSTS_FACTOR} times an account's daily limit per network, over all its accounts.`
         };
       }
     }),

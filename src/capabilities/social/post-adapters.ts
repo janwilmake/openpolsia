@@ -20,6 +20,10 @@
 //   account is recorded after. The answer: the post's url (and its ref, for
 //   the replies, deleting and the numbers: social-posts.ts) or our own words
 //   for why not, never the network's text.
+// - video: the videos it takes (types, size, length) and, where the file
+//   goes in parts before the post, one such step (social-video.ts sends,
+//   compresses and waits). publish finds what the steps kept in
+//   payload._video.data.
 // - tooLong(text, max): the text alone (postTooLong: also the inbox's and
 //   Unipile's); without it 3,000 characters (LinkedIn, and the networks
 //   whose problem says more).
@@ -40,6 +44,7 @@ import type { AccountRow, Posted, SocialNetwork } from "./social";
 import type { DocLookup } from "./social-meta";
 import { imagePostProblem, type ImageNetwork } from "./social-images";
 import { mediaOf } from "./social-http";
+import type { VideoRoute } from "./video-types";
 
 /** What problem and replyProblem get: the card on one of its channels */
 export interface PostCheck {
@@ -65,6 +70,8 @@ export interface PostAdapter {
   dailyCap?: CapKind;
   publish(env: Env, row: AccountRow, text: string, payload: Record<string, unknown>, docs?: DocLookup): Promise<Posted>;
   tooLong?(text: string, max?: number): string | null;
+  /** What videos it takes, and how one is sent ahead of the post (social-video.ts) */
+  video?: VideoRoute;
   replyMode?(row: () => Promise<AccountRow | null>): ReplyMode | Promise<ReplyMode>;
   reply?(env: Env, row: AccountRow, chain: string[], text: string): Promise<{ ref: string } | { error: string }>;
   replyProblem?(c: PostCheck): Promise<string | null>;

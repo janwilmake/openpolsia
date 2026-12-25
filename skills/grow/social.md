@@ -12,26 +12,27 @@ The details behind "Posting" in SKILL.md. A post goes out once it is approved: b
 - linkedin: the founder's own profile. linkedin_page: a LinkedIn company page they administer (they sign in as its admin and pick the page).
 - x, threads, tiktok: their account. bluesky: their handle and an app password (Bluesky: Settings, Privacy and security, App passwords); a new one can't be connected from Claude or ChatGPT for now, one connected before works there. mastodon: they type their server (e.g. mastodon.social), then sign in there.
 - instagram: a professional account; the founder signs in with Instagram or Facebook and picks their business portfolio and the account; its posts always need an image or video. facebook: a Page they manage (they pick it).
-- youtube: their channel (videos). reddit: their account, posting in a subreddit they name and whose rules they follow. pinterest: they pick a board (Pins with one image and the link). telegram: a channel, through a bot they make with @BotFather (they paste its token and the channel). discord: they paste a channel's webhook URL. gbp: their Google Business Profile (below).
+- youtube: their channel (videos). reddit: their account, posting in a subreddit they name and whose rules they follow. pinterest: they pick a board (Pins with one image or video and the link). telegram: a channel, through a bot they make with @BotFather (they paste its token and the channel). discord: they paste a channel's webhook URL. gbp: their Google Business Profile (below).
 - Connecting again replaces that account (theirs or the company's) on that network; `add` connects another one next to it (it gets its own account id).
-- `connectSocial disconnect`: account (its id) or network (the company's account there, else the founder's own). Someone's own account: only they disconnect it, and it then stops in every company. Its tokens are deleted and revoked at the network where it allows that; the other accounts stay. Post cards for it then give the founder links again.
+- `connectSocial disconnect`: account (its id) or network (the company's account there, else the founder's own). Someone's own account: only they disconnect it, and it then stops in every company. Its tokens are deleted and revoked at the network where it allows that; the other accounts stay. Post cards for it then wait for an account.
 
 ## What a post takes per network
 
-- X 280 characters (a link counts 23; with X Premium 25,000), up to 4 images (JPEG, PNG, GIF, WebP; 5 MB each), no video.
-- Bluesky 300, up to 4 images (JPEG, PNG, WebP; 1 MB each), no video.
-- LinkedIn (profile or page) 3,000, JPEG, PNG or GIF images, no video.
-- Threads 500, JPEG or PNG images, MP4 or MOV videos.
+- X 280 characters (a link counts 23; with X Premium 25,000), up to 4 images (JPEG, PNG, GIF, WebP; 5 MB each) or one video of up to 20 minutes (6 hours with X Premium).
+- Bluesky 300, up to 4 images (JPEG, PNG, WebP; 1 MB each) or one video of up to 10 minutes.
+- LinkedIn (profile or page) 3,000, JPEG, PNG or GIF images or one video of 3 seconds to 30 minutes.
+- Threads 500, JPEG or PNG images, videos of up to 5 minutes.
 - Mastodon the server's limit (usually 500), up to 4 images or one video.
-- Instagram 2,200 and always one image (JPEG) or video (MP4, MOV).
-- Facebook Page: text (a link gets its preview) or one JPEG or PNG photo.
+- Instagram 2,200 and always one image (JPEG) or video (3 seconds to 15 minutes).
+- Facebook Page: text (a link gets its preview) or one JPEG or PNG photo or one video.
 - YouTube: a video (`video`, a company file: MP4, MOV or WebM), description up to 5,000 bytes; the title in youtube.title (100 characters; else the card's title, else the text's first line); youtube.privacyStatus and youtube.madeForKids are the founder's choices.
 - TikTok: a video; its text is the caption.
-- Reddit: a title (300) and the subreddit the founder named. Pinterest: one image, 500 characters. Telegram 4,096 (1,024 with media). Discord 2,000.
+- Reddit: a title (300) and the subreddit the founder named. Pinterest: one image or video (4 seconds to 15 minutes), 500 characters. Telegram 4,096 (1,024 with media). Discord 2,000.
 - Google Business Profile (gbp): an update, 1,500 characters, at most one JPEG or PNG photo (10 KB to 5 MB); the card's link becomes a Learn more button.
 - `media` takes up to 10 paths as `listFiles` shows them (uploaded images and company files), e.g. ["posts/launch.jpg"]; `alt` gives alt text per image, in the same order (X, Bluesky, LinkedIn): what the image shows.
+- A video: one per post, a company file of up to 5 GB (MP4, MOV or WebM), in `media` (TikTok and YouTube: `video`; a card with only `video` posts it on every channel). Not here yet: open `uploadFiles` for them; never tell them to post it themselves. One that is too large for a network, or in a format it doesn't read, is made smaller first, the same length (not when it would look bad: the card says so). Once approved it is uploaded in the background and the post goes out when it is there; a scheduled one starts 4 hours ahead. `socialMedia posts` shows how far it is.
 - `thread`: up to 10 posts after the first, as replies in order on X, Bluesky, Threads and Mastodon; elsewhere they join the post's text. Each fits the network's length. `firstComment`: a reply right after it (e.g. the link) on X, Bluesky, Threads and Mastodon, a comment on LinkedIn, a LinkedIn page and a Facebook Page that allows it; elsewhere it joins the text.
-- `channels`: by default every network but tiktok, youtube, pinterest, telegram, discord and gbp (those only when named; instagram only with media). On approval it is posted where an account is connected; the other channels get links the founder posts by hand (Instagram, linkedin_page, mastodon and discord have none).
+- `channels`: by default every network but tiktok, youtube, pinterest, telegram, discord and gbp (those only when named; instagram only with media). On approval it is posted where an account is connected; a channel without an account: offer `connectSocial`.
 
 ## Google Business Profile
 

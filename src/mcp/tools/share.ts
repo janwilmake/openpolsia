@@ -46,7 +46,7 @@ export function composeLink(channel: string, url: string, text: string, title: s
 export function shareLinksTool(ctx: ToolContext) {
   return tool({
     description:
-      "Links the founder posts by hand: the live page with ?ref=<channel> per channel, and a link that opens the post filled in where a network has one. Nothing is posted. channels: any names (default x, linkedin, producthunt and more).",
+      "Links to share outside a post card (a bio, a newsletter, a directory, a group; a post on a network goes out with requestApproval): the live page with ?ref=<channel> per channel, and a link that opens the post filled in where a network has one. Nothing is posted. channels: any names (default x, linkedin, producthunt and more).",
     inputSchema: z.object({
       app: z.string().optional().describe('A live app (default the website, "site")'),
       path: z.string().max(200).optional().describe('A page of it, e.g. "/pricing"; default "/"'),

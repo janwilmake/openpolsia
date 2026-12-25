@@ -1,5 +1,5 @@
-// What the networks of social-more.ts share (YouTube, Reddit, Pinterest,
-// Telegram, Discord): one request that never throws and logs the host only
+// What the networks share (all but Meta's and Mastodon's requests, which
+// are their own): one request that never throws and logs the host only
 // (Telegram's and Discord's URLs carry their tokens), our own words for a
 // refusal, the reconnect mark, and a post's company file read from R2 (or an
 // image document) in parts. Nothing here imports social.ts (it imports the
@@ -11,11 +11,12 @@ import type { Env } from "../../platform/types";
 import type { AccountRow, Tokens } from "./social";
 import type { DocLookup } from "./social-meta";
 
-const FETCH_MS = 20_000;
+export const FETCH_MS = 20_000;
 
 export interface Answer {
   status: number;
   json: any;
+  /** The body as text (TikTok's int64 ids don't survive JSON.parse) */
   text: string;
   headers: Headers | null;
 }
@@ -151,7 +152,7 @@ export async function openMedia(env: Env, companyId: string, rawPath: string, do
   const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId, tier: await companyTier(env, companyId), scope: t.scope });
   try {
     const info = await files.head(t.path);
-    if (!info) return { error: `There is no file ${path} (listFiles shows the company's files).` };
+    if (!info) return { error: `There is no file ${path} (listFiles shows the company's files). Not here yet: uploadLink or uploadFiles takes it, up to 5 GB.` };
     const own = String(info.contentType || "").split(";")[0].trim().toLowerCase();
     const type = Object.values(TYPES).includes(own) ? own : TYPES[ext] || own || "application/octet-stream";
     if (!info.size) return { error: `${name} is empty.` };
@@ -189,16 +190,36 @@ export const isImageType = (t: string) => t.startsWith("image/");
 /** A post card's media paths (cards.ts payload.media) */
 export const mediaOf = (payload: Record<string, unknown>) => (Array.isArray(payload.media) ? payload.media.map(String) : []);
 
-/** A multipart/form-data body streamed with a known length: the text
- *  fields, then one file read from R2 (or a document) in parts as it is
- *  sent, so a large file is never held in memory whole (workerd's
+/** Bytes, then a file read from R2 (or a document) in parts as it is sent,
+ *  then bytes: a request body that is never in memory whole (workerd's
  *  FixedLengthStream sends the length as Content-Length and fails the
  *  request when the bytes don't add up). */
-export function multipartStream(
-  fields: [string, string][],
-  file: { field: string; filename: string; parts: FileParts },
-  chunk = 4 * 1024 * 1024
-): { body: ReadableStream<Uint8Array>; contentType: string; length: number } {
+export function fileStream(f: FileParts, head = new Uint8Array(0), tail = new Uint8Array(0), chunk = 4 * 1024 * 1024): ReadableStream<Uint8Array> {
+  const Fixed = (globalThis as { FixedLengthStream?: new (n: number) => TransformStream<Uint8Array, Uint8Array> }).FixedLengthStream;
+  const { readable, writable } = Fixed ? new Fixed(head.byteLength + f.size + tail.byteLength) : new TransformStream<Uint8Array, Uint8Array>();
+  (async () => {
+    const w = writable.getWriter();
+    try {
+      if (head.byteLength) await w.write(head);
+      for (let off = 0; off < f.size; ) {
+        const want = Math.min(chunk, f.size - off);
+        const b = await f.read(off, want);
+        if (b.byteLength !== want) throw new Error("the file changed while it was sent");
+        await w.write(b);
+        off += want;
+      }
+      if (tail.byteLength) await w.write(tail);
+      await w.close();
+    } catch (e) {
+      await w.abort(e).catch(() => {});
+    }
+  })();
+  return readable;
+}
+
+/** A multipart/form-data body streamed with a known length: the text
+ *  fields, then one file (fileStream). */
+export function multipartStream(fields: [string, string][], file: { field: string; filename: string; parts: FileParts }, chunk?: number): { body: ReadableStream<Uint8Array>; contentType: string; length: number } {
   const boundary = "----firmkit" + [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, "0")).join("");
   const safe = (v: string) => v.replace(/[\r\n"]/g, "_");
   const enc = new TextEncoder();
@@ -207,28 +228,7 @@ export function multipartStream(
       `--${boundary}\r\nContent-Disposition: form-data; name="${safe(file.field)}"; filename="${file.filename.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 100) || "file"}"\r\nContent-Type: ${safe(file.parts.type)}\r\n\r\n`
   );
   const tail = enc.encode(`\r\n--${boundary}--\r\n`);
-  const size = file.parts.size;
-  const length = head.byteLength + size + tail.byteLength;
-  const Fixed = (globalThis as { FixedLengthStream?: new (n: number) => TransformStream<Uint8Array, Uint8Array> }).FixedLengthStream;
-  const { readable, writable } = Fixed ? new Fixed(length) : new TransformStream<Uint8Array, Uint8Array>();
-  (async () => {
-    const w = writable.getWriter();
-    try {
-      await w.write(head);
-      for (let off = 0; off < size; ) {
-        const want = Math.min(chunk, size - off);
-        const b = await file.parts.read(off, want);
-        if (b.byteLength !== want) throw new Error("the file changed while it was sent");
-        await w.write(b);
-        off += want;
-      }
-      await w.write(tail);
-      await w.close();
-    } catch (e) {
-      await w.abort(e).catch(() => {});
-    }
-  })();
-  return { body: readable, contentType: `multipart/form-data; boundary=${boundary}`, length };
+  return { body: fileStream(file.parts, head, tail, chunk), contentType: `multipart/form-data; boundary=${boundary}`, length: head.byteLength + file.parts.size + tail.byteLength };
 }
 
 /** POST a multipart body (streamed: duplex half, which Node needs said). */

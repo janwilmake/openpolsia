@@ -169,7 +169,7 @@ export async function postApprovalView(env: Env, company: { id: string; name: st
     hold: timePassed(p, postsTo),
     postsOn: postsTo.map((ch) => label(ch, conn.labels)),
     markOnly,
-    notFromHere: channels.filter((ch) => !postsTo.includes(ch)).map((ch) => `${label(ch, conn.labels)}${posted.includes(ch) ? " (posted already)" : " (no account connected: by hand)"}`),
+    notFromHere: channels.filter((ch) => !postsTo.includes(ch)).map((ch) => `${label(ch, conn.labels)}${posted.includes(ch) ? " (posted already)" : " (no account connected yet)"}`),
     when: when ? `${when.label}${when.zoneKnown ? "" : " (UTC)"}` : null,
     text: String(p.text || ""),
     thread: Array.isArray(p.thread) ? p.thread.map(String) : [],
@@ -233,7 +233,7 @@ export function postPartHTML(v: PostApprovalView, action: string, notTheirs: str
   const row = (k: string, val: string) => `<li><strong>${escapeHtml(k)}:</strong> ${escapeHtml(val)}</li>`;
   const verb = verbOf(v);
   const lines = [
-    row("Posts on", v.postsOn.join(", ") || "nothing from here (no account connected): you post it yourself, then mark it"),
+    row("Posts on", v.postsOn.join(", ") || "nothing yet: no account connected (ask your AI to connect one). Posted already? Mark it"),
     ...(v.notFromHere.length ? [row("Not from here", v.notFromHere.join(", "))] : []),
     row("When", v.when || "at once"),
     ...(v.note ? [row("Last time", v.note)] : []),

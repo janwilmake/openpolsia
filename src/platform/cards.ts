@@ -9,6 +9,7 @@ import { SITES_DOMAIN, SITES_DOMAINS, companyAddress, siteHostOf } from "./hosts
 import { COLD_MAIL_REFUSAL } from "../capabilities/email/outreach";
 import { copyMarker, copyRefusal, repliedCopy } from "../capabilities/email/copied-mail";
 import { knownTimeZone, parseScheduledAt, scheduleLabel, validTimeZone } from "../capabilities/social/post-schedule";
+import type { VideoState } from "../capabilities/social/video-types";
 import { NAMED_ONLY, morePostSettings, moreShareLink, postsFromAccount } from "../capabilities/social/post-settings";
 
 export const CARD_TABLE_SQL = `CREATE TABLE IF NOT EXISTS card (
@@ -25,6 +26,20 @@ export const CARD_TABLE_SQL = `CREATE TABLE IF NOT EXISTS card (
   proposed_by TEXT,
   decided_by TEXT,
   decided_via TEXT
+)`;
+
+/** A post's video on its way to a network before the post (stepUploads): one
+ *  row per card and channel. state: social-video.ts VideoState, with upload
+ *  addresses that are secrets, so never on the card, which agents read;
+ *  start: the state it began with (a new time starts over); next_at: its
+ *  next step (ms), NULL once it is ready or failed. */
+export const POST_UPLOAD_SQL = `CREATE TABLE IF NOT EXISTS post_upload (
+  card_id TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  state TEXT NOT NULL,
+  start TEXT NOT NULL,
+  next_at INTEGER,
+  PRIMARY KEY (card_id, channel)
 )`;
 
 /** Who proposed and who decided a card (multiplayer v1, step 2): columns a
@@ -114,11 +129,17 @@ export interface PostPublisher {
   /** Why this post can't go on this network as it is (too long; TikTok's
    *  video or settings missing; Meta: its media's count, type or size,
    *  looked up, so it may be async), or null */
-  cantPost(network: string, text: string, payload: Record<string, unknown>): string | null | Promise<string | null>;
+  cantPost(network: string, text: string, payload: Record<string, unknown>, uploaded?: VideoState): string | null | Promise<string | null>;
+  /** Where the post's video starts on this network when it goes there before
+   *  the post, in the background (compressed, in parts); null: with the post.
+   *  After cantPost found nothing. */
+  startVideo?(network: string, payload: Record<string, unknown>): Promise<VideoState | null>;
+  /** One step of it (social-video.ts): the new state, the next step in ms */
+  videoStep?(network: string, text: string, payload: Record<string, unknown>, state: VideoState): Promise<{ state: VideoState; wait: number }>;
   /** Post it: the post's URL (id: the network's id for it, e.g. TikTok's
    *  publish id; ref: what replies, deleting and stats need, e.g. a
    *  Bluesky post's at-uri and cid; note: one line for the founder), or why not */
-  publish(network: string, text: string, payload: Record<string, unknown>): Promise<{ url: string; id?: string; ref?: string; note?: string } | { error: string }>;
+  publish(network: string, text: string, payload: Record<string, unknown>, video?: VideoState): Promise<{ url: string; id?: string; ref?: string; note?: string } | { error: string }>;
   label(network: string): string;
   /** How a network takes a thread and a first comment: "chain" (each a
    *  reply to the one before: X, Bluesky, Threads), "comment" (the first
@@ -403,8 +424,8 @@ function normalizePayload(
     if (accounts.length > MAX_ACCOUNT_CHANNELS) return { error: `post payload.channels: at most ${MAX_ACCOUNT_CHANNELS} accounts.` };
     let channels: string[] = [...POST_CHANNELS.filter((c) => wanted.includes(c)), ...accounts];
     // Instagram only takes posts with an image or video
-    if (networksOf(channels).includes("instagram") && !media.length) return { error: "instagram needs payload.media: an image (JPEG) or video (MP4/MOV), a path from listFiles or an uploaded image." };
-    if (!channels.length) channels = DEFAULT_CHANNELS.filter((c) => c !== "instagram" || media.length);
+    if (networksOf(channels).includes("instagram") && !media.length && !p.video) return { error: "instagram needs payload.media: an image (JPEG) or video (MP4/MOV), a path from listFiles or an uploaded image." };
+    if (!channels.length) channels = DEFAULT_CHANNELS.filter((c) => c !== "instagram" || media.length || p.video);
     const nets = networksOf(channels);
     // TikTok: a video (a company file's path, as listFiles gives it) and the
     // founder's settings (checked again with TikTok before posting)
@@ -439,6 +460,8 @@ function normalizePayload(
     const modes = keepPosted ? lineMap(p._replyMode, (u) => u === "chain" || u === "comment" || u === "none") : {};
     const targets = keepPosted ? lineMap(p._targets, (u) => u.length <= 200) : {};
     const mediaHash = keepPosted ? frozenMedia(p._mediaHash) : {};
+    // Its video goes ahead of it (stepUploads)
+    const upload = keepPosted && UPLOAD_MARKS.includes(p._upload as string) ? { _upload: p._upload } : {};
     return {
       payload: {
         text,
@@ -463,7 +486,8 @@ function normalizePayload(
         ...(approver ? { _approver: approver } : {}),
         ...(Object.keys(modes).length ? { _replyMode: modes } : {}),
         ...(Object.keys(targets).length || p._targets ? { _targets: targets } : {}),
-        ...(p._mediaHash && typeof p._mediaHash === "object" ? { _mediaHash: mediaHash } : {})
+        ...(p._mediaHash && typeof p._mediaHash === "object" ? { _mediaHash: mediaHash } : {}),
+        ...upload
       }
     };
   }
@@ -500,6 +524,7 @@ function scheduleOf(sql: any, p: Record<string, unknown>, storedAt?: string): { 
 /** When a post card goes out, as the founder reads it, or null (now). */
 export function postSchedule(payload: any, now = Date.now()): { at: string; label: string; timeZone: string; zoneKnown: boolean } | null {
   const at = typeof payload?.scheduledAt === "string" && Number.isFinite(Date.parse(payload.scheduledAt)) ? payload.scheduledAt : "";
+  if (at && (payload._upload === "now" || payload._upload === "sent")) return { at, label: "when its video is uploaded", timeZone: "UTC", zoneKnown: true };
   return at ? { at, ...scheduleLabel(at, payload?.timeZone, now) } : null;
 }
 
@@ -881,7 +906,7 @@ export async function decideCard(
   if (founderAction) return decideActionCard(sql, slug, row, founderAction, action, actions);
   if (!["approve", "reject", "done"].includes(action)) return { error: "action must be approve, reject or done" };
   if (row.kind === "post" && action === "approve" && !post) {
-    return { error: "A post is marked done once the founder posted it (action done), or rejected. You can't post it yourself." };
+    return { error: "A post is marked done once the founder posted it (action done), or rejected. No account is connected for it here: offer to connect one (connectSocial), then it posts from here." };
   }
   // A rejected card keeps what it said; edits only count when it is used
   const next = action === "reject" ? applyEdits(sql, row, undefined) : applyEdits(sql, row, edits);
@@ -986,7 +1011,7 @@ async function approvePost(
   const seen = post.same && (await post.same(row.payload));
   if (seen === null) return { error: POST_CHANGED, card: card() };
   // What a scheduled approval froze before is decided again now
-  const { _targets: _t, _mediaHash: _m, _firedAt: _f, _approver: _a, ...fresh } = next.payload;
+  const { _targets: _t, _mediaHash: _m, _firedAt: _f, _approver: _a, _upload: _u, ...fresh } = next.payload;
   next = { ...next, payload: fresh };
   const plan = await postPlan(next.payload, post, undefined, colleague?.channels);
   if ("error" in plan) return { error: plan.error, card: card() };
@@ -999,11 +1024,27 @@ async function approvePost(
   const media = seen || (post.publisher.mediaFingerprint ? await post.publisher.mediaFingerprint(next.payload) : {});
   if ("error" in media) return { error: String(media.error), card: card() };
   next.payload._mediaHash = media;
+  const timed = postSchedule(next.payload);
+  if (timed && Date.parse(timed.at) <= Date.now() + 30_000) {
+    return { error: `Its time (${timed.label}) has passed: give a new scheduledAt, or clear it (scheduledAt "") to post now.`, card: card() };
+  }
+  // A video that takes more than one request goes ahead of the post, from
+  // the company's alarm: the card waits for it as a scheduled one does
+  const uploads: Record<string, VideoState> = {};
+  for (const n of post.publisher.startVideo ? plan.targets : []) {
+    if ((next.payload._posted as Record<string, string>)?.[n]) continue;
+    const start = await post.publisher.startVideo!(n, next.payload);
+    if (start) uploads[n] = start;
+  }
+  if (Object.keys(uploads).length) {
+    if (colleague && ((next.payload.channels as string[]) || []).some((ch) => !colleague.channels.includes(ch))) {
+      return { error: "This post's video is uploaded first, also for other accounts: the company owner approves it.", card: card() };
+    }
+    next.payload._upload = timed ? "wait" : "now";
+    if (!timed) next.payload.scheduledAt = new Date().toISOString();
+  }
   const when = postSchedule(next.payload);
   if (when) {
-    if (Date.parse(when.at) <= Date.now() + 30_000) {
-      return { error: `Its time (${when.label}) has passed: give a new scheduledAt, or clear it (scheduledAt "") to post now.`, card: card() };
-    }
     const held = ([...sql.exec("SELECT COUNT(*) AS n FROM card WHERE kind = 'post' AND status = 'scheduled'")][0] as any).n;
     if (held >= MAX_SCHEDULED_POSTS) return { error: `${MAX_SCHEDULED_POSTS} posts are scheduled already, the most at once: post or cancel some first.`, card: card() };
     // It goes out only from these accounts (postDueScheduled)
@@ -1030,6 +1071,7 @@ async function approvePost(
       row.payload
     )].length > 0;
     if (!moved) return { error: "This card was just handled by someone else.", card: card() };
+    setUploads(sql, id, uploads, timed ? Date.parse(timed.at) : 0);
     return { card: card() };
   }
   const claimed = [...sql.exec(
@@ -1134,7 +1176,9 @@ async function postPlan(
   /** A scheduled post: only these networks, from these accounts */
   only?: Record<string, string>,
   /** A colleague's approval: only these channels (their own accounts) */
-  restrict?: string[]
+  restrict?: string[],
+  /** Its videos already on their way or there: not looked at again */
+  uploads: Record<string, VideoState> = {}
 ): Promise<PostPlan | { error: string }> {
   const p = payload as { channels?: string[]; _posted?: Record<string, string>; _refs?: Record<string, string[]>; _replyMode?: Record<string, string> };
   const posted = p._posted || {};
@@ -1172,10 +1216,10 @@ async function postPlan(
     targets.push(n);
   }
   if (!targets.length && !Object.keys(posted).length) {
-    return { error: "None of this post's channels has a connected account (socialMedia accounts): the founder posts it with the links and marks it as posted, or connects one (connectSocial)." };
+    return { error: "None of this post's channels has a connected account (socialMedia accounts): connect one (connectSocial), then approve again. No account there at all: the card's links open each network with the text filled in." };
   }
   for (const n of targets) {
-    const why = posted[n] ? null : await publisher.cantPost(n, parts[n].text, payload);
+    const why = posted[n] ? null : await publisher.cantPost(n, parts[n].text, payload, uploads[n]);
     if (why) return { error: why };
     for (const r of parts[n].replies) {
       const bad = publisher.cantReply ? await publisher.cantReply(n, r) : await publisher.cantPost(n, r, {});
@@ -1195,7 +1239,8 @@ async function postClaimed(
   publisher: PostPublisher,
   plan: PostPlan,
   /** A colleague's approval: the card's other channels wait for the founder */
-  colleague?: { who: string; others: string[] }
+  colleague?: { who: string; others: string[] },
+  uploads: Record<string, VideoState> = {}
 ): Promise<{ ok: true } | { error: string }> {
   const p = next.payload as { _posted?: Record<string, string>; _ids?: Record<string, string>; _refs?: Record<string, string[]> };
   const posted: Record<string, string> = { ...(p._posted || {}) };
@@ -1231,7 +1276,7 @@ async function postClaimed(
     if (!posted[n]) {
       let out: PostOutcome;
       try {
-        out = await publisher.publish(n, text, next.payload);
+        out = await publisher.publish(n, text, next.payload, uploads[n]);
       } catch (e) {
         out = ourSide(n, e);
       }
@@ -1289,6 +1334,91 @@ async function postClaimed(
   return { ok: true };
 }
 
+/** payload._upload, while a card's video goes ahead of it: "now" (it posts
+ *  once the video is there), "wait" (at its time, if the video is there);
+ *  "sent": there, for one that posts at once */
+const UPLOAD_MARKS = ["now", "wait", "sent"];
+/** SQL: no video of the card is still on its way */
+const UPLOADED = "COALESCE(json_extract(payload, '$._upload'), '') NOT IN ('now', 'wait')";
+/** A scheduled post's video starts this long before its time (X keeps an
+ *  upload for a day) */
+const UPLOAD_AHEAD_MS = 4 * 3600_000;
+/** An alarm's share of uploading (a step ends when it ends) */
+const UPLOAD_SLICE_MS = 20_000;
+
+/** The card's uploads, from their start (postAt: 0 when it posts at once). */
+function setUploads(sql: any, id: string, uploads: Record<string, VideoState>, postAt: number): void {
+  if (!Object.keys(uploads).length) return;
+  sql.exec("DELETE FROM post_upload WHERE card_id = ?", id);
+  for (const [ch, state] of Object.entries(uploads)) {
+    const s = JSON.stringify(state);
+    sql.exec("INSERT INTO post_upload (card_id, channel, state, start, next_at) VALUES (?, ?, ?, ?, ?)", id, ch, s, s, Math.max(Date.now(), postAt - UPLOAD_AHEAD_MS));
+  }
+}
+/** The card's uploads as they are now, per channel ({}: none). */
+function uploadsOf(sql: any, id: string, column: "state" | "start" = "state"): Record<string, VideoState> {
+  try {
+    return Object.fromEntries([...sql.exec(`SELECT channel, ${column} AS s FROM post_upload WHERE card_id = ?`, id)].map((r: any) => [r.channel, JSON.parse(r.s)]));
+  } catch {
+    return {};
+  }
+}
+/** When the next step of an upload is due (ms), or null. */
+export function nextUploadAt(sql: any): number | null {
+  try {
+    const r = [...sql.exec("SELECT MIN(next_at) AS at FROM post_upload")][0] as { at: number | null } | undefined;
+    return typeof r?.at === "number" ? r.at : null;
+  } catch {
+    return null;
+  }
+}
+/** How far a channel's video is, as the card says it */
+const uploadLine = (label: string, s: VideoState): string =>
+  s.phase === "bad" ? `${label}: ${s.error}` : s.phase === "ok" ? `${label}: the video is ready` : `${label}: ${s.phase === "press" ? "making the video smaller" : "uploading the video"}, ${Math.floor(s.part * 10) * 10}%`;
+
+/** The company's alarm (company-do.ts): the videos on their way to a network
+ *  ahead of their post, a step each (all due channels side by side) until
+ *  the slice is over; each step's state is stored before the next, so a
+ *  restart goes on from there. A card whose videos are all there, or failed
+ *  for good, goes out by postDueScheduled: a failed one's network says why,
+ *  the others post. One no longer scheduled: its uploads are dropped. */
+export async function stepUploads(sql: any, post: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef> }, sliceMs = UPLOAD_SLICE_MS): Promise<void> {
+  const end = Date.now() + sliceMs;
+  let site: SiteRef | undefined;
+  do {
+    const due = [...sql.exec("SELECT card_id, channel, state FROM post_upload WHERE next_at <= ? ORDER BY next_at LIMIT 4", Date.now())] as { card_id: string; channel: string; state: string }[];
+    if (!due.length) return;
+    site ??= await post.site();
+    await Promise.all(due.map((u) => stepUpload(sql, u, post.publisher, site!)));
+  } while (Date.now() < end);
+}
+async function stepUpload(sql: any, u: { card_id: string; channel: string; state: string }, all: PostPublisher, site: SiteRef): Promise<void> {
+  const row = getCard(sql, u.card_id);
+  let payload: any = null;
+  try {
+    payload = JSON.parse(row?.payload || "null");
+  } catch {}
+  if (!row || row.status !== "scheduled" || (payload?._upload !== "now" && payload?._upload !== "wait")) {
+    sql.exec("DELETE FROM post_upload WHERE card_id = ?", u.card_id);
+    return;
+  }
+  const publisher = publisherFor(all, row, payload._approver);
+  const mode = payload._replyMode?.[u.channel];
+  const { text } = postParts(payload, site, u.channel, mode === "chain" || mode === "comment" ? mode : null);
+  const { state, wait } = await publisher.videoStep!(u.channel, text, payload, JSON.parse(u.state));
+  const over = state.phase === "ok" || state.phase === "bad";
+  // Only from the state this step began with: a new time meanwhile started over
+  const kept = [...sql.exec("UPDATE post_upload SET state = ?, next_at = ? WHERE card_id = ? AND channel = ? AND state = ? RETURNING channel", JSON.stringify(state), over ? null : Date.now() + wait, u.card_id, u.channel, u.state)].length > 0;
+  if (!kept) return;
+  const now = uploadsOf(sql, u.card_id);
+  const lines = Object.entries(now).map(([ch, s]) => uploadLine(publisher.label(ch), s));
+  const first = String(getCard(sql, u.card_id)?.result || "").split("\n")[0];
+  sql.exec("UPDATE card SET result = ? WHERE id = ? AND status = 'scheduled'", [first, ...lines].join("\n").slice(0, 1000), u.card_id);
+  if (Object.values(now).every((s) => s.phase === "ok" || s.phase === "bad")) {
+    sql.exec("UPDATE card SET payload = CASE json_extract(payload, '$._upload') WHEN 'now' THEN json_set(payload, '$._upload', 'sent') ELSE json_remove(payload, '$._upload') END WHERE id = ? AND status = 'scheduled'", u.card_id);
+  }
+}
+
 /** The company's alarm (company-do.ts): every scheduled post whose time has
  *  come, posted as an approval posts it (the same checks: the accounts,
  *  limits, tokens renewed, TikTok's creator info asked again). Each card is
@@ -1304,7 +1434,7 @@ export async function postDueScheduled(
 ): Promise<{ id: string; title: string; error: string }[]> {
   const nowIso = new Date(now).toISOString();
   const due = [...sql.exec(
-    "SELECT id FROM card WHERE kind = 'post' AND status = 'scheduled' AND json_valid(payload) AND json_extract(payload, '$.scheduledAt') <= ? ORDER BY json_extract(payload, '$.scheduledAt') ASC LIMIT 20",
+    `SELECT id FROM card WHERE kind = 'post' AND status = 'scheduled' AND json_valid(payload) AND json_extract(payload, '$.scheduledAt') <= ? AND ${UPLOADED} ORDER BY json_extract(payload, '$.scheduledAt') ASC LIMIT 20`,
     nowIso
   )] as { id: string }[];
   const failures: { id: string; title: string; error: string }[] = [];
@@ -1319,22 +1449,24 @@ export async function postDueScheduled(
     } catch {
       continue;
     }
-    if (typeof payload.scheduledAt !== "string" || payload.scheduledAt > nowIso) continue;
-    const { scheduledAt, _approver, ...rest } = payload;
+    if (typeof payload.scheduledAt !== "string" || payload.scheduledAt > nowIso || payload._upload === "now" || payload._upload === "wait") continue;
+    const { scheduledAt, _approver, _upload, ...rest } = payload;
     rest._firedAt = nowIso;
     const next = { body: row.body as string, payload: rest };
     const claimed = [...sql.exec("UPDATE card SET payload = ?, status = 'sending', result = NULL WHERE id = ? AND status = 'scheduled' AND payload = ? RETURNING id", JSON.stringify(rest), id, row.payload)].length > 0;
     if (!claimed) continue;
-    const at = `Scheduled for ${postSchedule({ scheduledAt, timeZone: rest.timeZone }, now)?.label || String(scheduledAt)}`;
+    const uploads = uploadsOf(sql, id);
+    const at = _upload === "sent" ? "After its video was uploaded" : `Scheduled for ${postSchedule({ scheduledAt, timeZone: rest.timeZone }, now)?.label || String(scheduledAt)}`;
     let out: { ok: true } | { error: string };
     try {
       const only = rest._targets && typeof rest._targets === "object" ? (rest._targets as Record<string, string>) : undefined;
       const publisher = publisherFor(post.publisher, row, _approver);
-      const plan = await postPlan(rest, { ...post, publisher }, only);
-      out = "error" in plan ? plan : await postClaimed(sql, row.id, next, publisher, plan);
+      const plan = await postPlan(rest, { ...post, publisher }, only, undefined, uploads);
+      out = "error" in plan ? plan : await postClaimed(sql, row.id, next, publisher, plan, undefined, uploads);
     } catch (e) {
       out = { error: `Posting didn't work on our side: ${String((e as Error)?.message || e).slice(0, 200)}` };
     }
+    if (Object.keys(uploads).length) sql.exec("DELETE FROM post_upload WHERE card_id = ?", id);
     if ("error" in out) {
       // Back to the founder, with what went out and what didn't
       sql.exec(
@@ -1351,7 +1483,7 @@ export async function postDueScheduled(
 /** When the next scheduled post is due (ms), or null. */
 export function nextScheduledPostAt(sql: any): number | null {
   try {
-    const r = [...sql.exec("SELECT MIN(json_extract(payload, '$.scheduledAt')) AS at FROM card WHERE kind = 'post' AND status = 'scheduled' AND json_valid(payload)")][0] as { at: string | null } | undefined;
+    const r = [...sql.exec(`SELECT MIN(json_extract(payload, '$.scheduledAt')) AS at FROM card WHERE kind = 'post' AND status = 'scheduled' AND json_valid(payload) AND ${UPLOADED}`)][0] as { at: string | null } | undefined;
     const t = r?.at ? Date.parse(r.at) : NaN;
     return Number.isFinite(t) ? t : null;
   } catch {
@@ -1372,18 +1504,21 @@ export function reschedulePost(sql: any, slug: SiteRef, id: string, at: string |
     payload = JSON.parse(row.payload || "{}");
   } catch {}
   if (at === null) {
-    const { scheduledAt: _s, _approvedBy: _a, _approver: _o, ...rest } = payload;
+    const { scheduledAt: _s, _approvedBy: _a, _approver: _o, _upload: _u, ...rest } = payload;
     const done = [...sql.exec("UPDATE card SET payload = ?, status = 'pending', decided_at = NULL, result = ? WHERE id = ? AND status = 'scheduled' RETURNING id", JSON.stringify(rest), "Unscheduled: approve it to post it now, or give it a new time.", id)].length > 0;
     return done ? { card: formatCard(getCard(sql, id), slug) } : { error: "This card was just handled by someone else." };
   }
-  const checked = normalizePayload(sql, "post", { ...payload, scheduledAt: at, ...(timeZone !== undefined ? { timeZone } : {}) }, true);
+  // Its video starts over for the new time (the networks keep one a day or so)
+  const uploads = uploadsOf(sql, id, "start");
+  const marked = Object.keys(uploads).length ? { ...payload, _upload: "wait" } : payload;
+  const checked = normalizePayload(sql, "post", { ...marked, scheduledAt: at, ...(timeZone !== undefined ? { timeZone } : {}) }, true);
   if ("error" in checked) return checked;
   const when = postSchedule(checked.payload)!;
   // A colleague approved it for its old time: the new one waits for their
   // approval again (or the founder's), nothing frozen kept
   const who = theirs || (typeof payload._approvedBy === "string" ? payload._approvedBy : "");
   if (who) {
-    const { _targets: _t, _mediaHash: _m, _approvedBy: _a, _approver: _o, ...fresh } = checked.payload;
+    const { _targets: _t, _mediaHash: _m, _approvedBy: _a, _approver: _o, _upload: _u, ...fresh } = checked.payload;
     const done = [...sql.exec(
       "UPDATE card SET payload = ?, status = 'pending', decided_at = NULL, result = ? WHERE id = ? AND status = 'scheduled' AND payload = ? RETURNING id",
       JSON.stringify(fresh),
@@ -1393,8 +1528,9 @@ export function reschedulePost(sql: any, slug: SiteRef, id: string, at: string |
     )].length > 0;
     return done ? { card: formatCard(getCard(sql, id), slug), reapprove: who } : { error: "This card was just handled by someone else." };
   }
-  const on = String(row.result || "").match(/ on ([^\n]+)\.$/)?.[1];
+  const on = String(row.result || "").match(/ on ([^\n]+)\.(?:\n|$)/)?.[1];
   const done = [...sql.exec("UPDATE card SET payload = ?, result = ? WHERE id = ? AND status = 'scheduled' RETURNING id", JSON.stringify(checked.payload), `Scheduled: posts ${when.label}${on ? ` on ${on}` : ""}.`, id)].length > 0;
+  if (done) setUploads(sql, id, uploads, Date.parse(when.at));
   return done ? { card: formatCard(getCard(sql, id), slug) } : { error: "This card was just handled by someone else." };
 }
 

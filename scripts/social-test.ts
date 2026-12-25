@@ -69,6 +69,7 @@
 //   again.
 import { pruneRetention } from "../src/platform/retention-list";
 import assert from "node:assert/strict";
+import { mp4Details } from "../src/capabilities/social/social-youtube";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -89,7 +90,6 @@ import {
   blueskyFacets,
   forgetSocialAccounts,
   linkedInText,
-  mp4Seconds,
   postTooLong,
   pruneLinkedInPageChoices,
   saveAccount,
@@ -861,7 +861,7 @@ await test("never posted without the founder's path: decideCard without a publis
   const sender = founderDeps(false).sender;
   const out = await decideCard(sender as any, id, "approve");
   assert.ok("error" in out);
-  assert.match(out.error, /You can't post it yourself/);
+  assert.match(out.error, /offer to connect one \(connectSocial\)/);
   assert.equal((await founderCard(founderDeps(false), id, "decide", { action: "approve" })).status, 400);
   assert.equal((await app("decideCard", { id, decision: "edit", text: "Sixth!" })).isError, false);
   assert.equal((await app("decideCard", { id, decision: "reject" })).isError, false);
@@ -903,7 +903,7 @@ routes["https://pds.example.com/xrpc/com.atproto.repo.uploadBlob"] = (s) => {
 const resetX = (scopes: string | null) =>
   main.prepare("UPDATE social_account SET last_error = NULL, expires_at = ?, scopes = ? WHERE network = 'x'").run(Date.now() + 3600_000, scopes);
 
-await test("images: checked at proposal per network (X 4 and 5 MB, Bluesky 1 MB, LinkedIn's types, no video there, a missing path); nothing is made", async () => {
+await test("images: checked at proposal per network (X 4 and 5 MB, Bluesky 1 MB, LinkedIn's one video alone, a missing path); nothing is made", async () => {
   resetX("tweet.read tweet.write users.read offline.access media.write");
   const cards = () => ([...co.sql.exec("SELECT COUNT(*) AS n FROM card")][0] as any).n;
   const n = cards();
@@ -913,8 +913,8 @@ await test("images: checked at proposal per network (X 4 and 5 MB, Bluesky 1 MB,
   assert.match(big.json.error, /^Not proposed: big\.png is 1\.1 MB: Bluesky takes images up to 1 MB\. Use a smaller image/);
   const five = await propose({ media: ["posts/launch.png", "posts/second.png", "posts/hero.jpg", "posts/big.png", "posts/fifth.png"], channels: ["x"] });
   assert.match(five.json.error, /X takes at most 4 images in a post/);
-  const video = await propose({ media: ["posts/clip.mp4"], channels: ["linkedin"] });
-  assert.match(video.json.error, /clip\.mp4 \(video\/mp4\): LinkedIn takes JPEG, PNG or GIF images here, no video\. Leave linkedin out of channels/);
+  const video = await propose({ media: ["posts/clip.mp4", "posts/launch.png"], channels: ["linkedin"] });
+  assert.match(video.json.error, /LinkedIn takes one video alone, or images only/);
   assert.match((await propose({ media: ["posts/nope.png"], channels: ["x"] })).json.error, /there is no posts\/nope\.png/);
   // No channels named: the defaults (X, LinkedIn, Bluesky among them) are checked
   assert.match((await propose({ media: ["posts/big.png"] })).json.error, /Bluesky takes images up to/);
@@ -1136,7 +1136,7 @@ await test("an X connection from before images (no media.write): the proposal sa
   const before = seen.length;
   const out = await app("decideCard", { id: r.json.card.id, decision: "approve" });
   assert.equal(out.isError, true);
-  assert.match(out.text, /Images on X need X's media permission, which this X connection was made without: the founder connects X again \(connectSocial x\)/);
+  assert.match(out.text, /Images and videos on X need X's media permission, which this X connection was made without: the founder connects X again \(connectSocial x\)/);
   assert.equal(seen.length, before, "nothing sent to any network");
   assert.equal(card(r.json.card.id).status, "pending");
   // A connection whose grant wasn't stored: tried; X's 403 says the same, nothing posted there
@@ -1145,7 +1145,7 @@ await test("an X connection from before images (no media.write): the proposal sa
   const tweetsBefore = tweets;
   const again = await app("decideCard", { id: r.json.card.id, decision: "approve" });
   assert.equal(again.isError, true);
-  assert.match(again.text, /Images on X need X's media permission/);
+  assert.match(again.text, /Images and videos on X need X's media permission/);
   assert.equal(tweets, tweetsBefore, "no tweet without its image");
   xMediaStatus = 200;
   // Text-only posts from the old connection keep working
@@ -1992,10 +1992,10 @@ await test("TikTok helpers: chunks (one under 10 MB; the last takes the rest), a
   assert.deepEqual(tiktokChunks(100 * MB - 1), { chunkSize: 10 * MB, count: 9 });
   const read = (b: Uint8Array) => async (o: number, l: number) => b.slice(o, o + l) as Uint8Array<ArrayBuffer>;
   const v0 = mp4(42, 5000);
-  assert.equal(await mp4Seconds(read(v0), v0.length), 42);
+  assert.equal((await mp4Details(read(v0), v0.length)).seconds, 42);
   const v1 = mp4(7, 10, 1);
-  assert.equal(await mp4Seconds(read(v1), v1.length), 7);
-  assert.equal(await mp4Seconds(read(new Uint8Array(64)), 64), null, "not an MP4");
+  assert.equal((await mp4Details(read(v1), v1.length)).seconds, 7);
+  assert.equal((await mp4Details(read(new Uint8Array(64)), 64)).seconds, null, "not an MP4");
 });
 
 // ---------- Disconnect, deletion, the cron ----------

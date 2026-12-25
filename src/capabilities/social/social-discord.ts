@@ -22,6 +22,7 @@ import type { Env } from "../../platform/types";
 import { usedIn } from "./personal";
 import type { AccountRow, Profile, Tokens } from "./social";
 import type { DocLookup } from "./social-meta";
+import { MOV, MP4, WEBM, type VideoLimits } from "./video-types";
 import { call, cleanName, markReconnect, mediaOf, multipartStream, openMedia, postMultipart, reconnectLine, refused, type FileParts, type Posted } from "./social-http";
 
 const API = "https://discord.com/api/webhooks/";
@@ -67,9 +68,14 @@ export async function discordLogin(urlIn: string): Promise<{ profile: Profile; t
 
 /** Why Discord can't take this file from here (its type, its size), or null. */
 export function discordMediaProblem(f: Pick<FileParts, "name" | "type" | "size">): string | null {
-  if (!/^(image\/(jpeg|png|gif|webp)|video\/(mp4|quicktime|webm))$/.test(f.type)) return `${f.name} (${f.type}): Discord here takes an image or a video.`;
-  return f.size > 10 * MB ? `${f.name}: Discord takes files up to 10 MB (without server boosts).` : null;
+  // A video: social-video.ts planVideo looked at it (discordVideo)
+  if (f.type.startsWith("video/")) return null;
+  if (!/^image\/(jpeg|png|gif|webp)$/.test(f.type)) return `${f.name} (${f.type}): Discord here takes an image or a video.`;
+  return f.size > DISCORD_MAX_BYTES ? `${f.name}: Discord takes files up to 20 MB (without server boosts).` : null;
 }
+/** Discord's default for a server without boosts (20 MiB: its API reference) */
+const DISCORD_MAX_BYTES = 20_000_000;
+export const discordVideo = (): VideoLimits => ({ types: [MP4, MOV, WEBM], maxBytes: DISCORD_MAX_BYTES, note: " (without server boosts)" });
 
 export function discordTooLong(text: string, payload: Record<string, unknown>): string | null {
   if (mediaOf(payload).length > 1) return "A Discord post here takes one image or video: propose it again with one in payload.media.";
@@ -106,7 +112,7 @@ export async function publishDiscord(env: Env, row: AccountRow, text: string, pa
   const id = String(r.json?.id || "");
   if (r.status !== 200 || !SNOWFLAKE.test(id)) {
     console.log("discord post failed", r.status);
-    if (r.status === 413) return { error: "Discord refused the file: too large (10 MB)." };
+    if (r.status === 413) return { error: "Discord refused the file: too large (20 MB)." };
     return { error: refused(LABEL, r.status === 200 ? 0 : r.status) };
   }
   const channel = SNOWFLAKE.test(String(r.json?.channel_id || "")) ? String(r.json.channel_id) : s.channel;

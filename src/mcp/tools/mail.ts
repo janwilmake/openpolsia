@@ -102,7 +102,7 @@ export function mailTools(ctx: ToolContext) {
     proposeCard: tool({
       description:
         "Put something in the founder's approvals as a card: a post to publish, an offer or price, a decision (a reply to a customer email: draftReply). A post is never posted by this call: only the founder's approval (or that colleague's) posts it, or your decideApproval approve when the founder's posting rule covers it. " +
-        "Length: X 280, Bluesky 300, Threads 500, LinkedIn 3,000, Instagram 2,200 and always an image or video. Other networks and formats: readSkill grow, social.md.",
+        "Length: X 280, Bluesky 300, Threads 500, LinkedIn 3,000, Instagram 2,200 and always an image or video. One video per post, on every network but Reddit and Google Business Profile: up to 5 GB, uploaded and made smaller here where the network needs it. Other networks and formats: readSkill grow, social.md.",
       inputSchema: z.object({
         kind: z.enum(CARD_KINDS).describe("post, email_reply, decision or other"),
         title: z.string().describe("Short title (max 120 chars)"),
@@ -119,13 +119,13 @@ export function mailTools(ctx: ToolContext) {
             media: z
               .array(z.string())
               .optional()
-              .describe('post: images or videos, paths as listFiles shows them, up to 10 (per network: social.md)'),
+              .describe('post: images or videos, paths as listFiles shows them, up to 10 (per network: social.md). Not here yet: uploadFiles or uploadLink'),
             alt: z.array(z.string()).optional().describe("post: alt text per image in media, same order"),
             channels: z
               .array(z.string())
               .optional()
               .describe(`post: networks (${POST_CHANNELS.join(", ")}: the company's account, else the founder's own) or account ids (socialMedia accounts). Default all but tiktok, youtube, pinterest, telegram, discord, gbp; instagram only with media`),
-            video: z.string().optional().describe("post on tiktok or youtube: a company file (MP4, MOV or WebM)"),
+            video: z.string().optional().describe("post: its video, a company file (MP4, MOV or WebM); tiktok and youtube need it here"),
             youtube: z
               .object({
                 privacyStatus: z.enum(YOUTUBE_PRIVACY).optional().describe("The founder's choice; never choose it yourself"),

@@ -73,7 +73,7 @@ export function morePostSettings(p: Record<string, unknown>, channels: readonly 
     if (!has.video) return { error: "A post on youtube needs payload.video: the path of a company file (listFiles), an MP4, MOV or WebM." };
     settings.youtube = youtubeSettingsOf(p.youtube);
   }
-  if (channels.includes("pinterest") && !has.media.length) return { error: "A post on pinterest needs an image: payload.media, a JPEG or PNG (listFiles, or an uploaded image)." };
+  if (channels.includes("pinterest") && !has.media.length && !has.video) return { error: "A post on pinterest needs an image or a video: payload.media (listFiles, or an uploaded image)." };
   if (channels.includes("reddit")) {
     const r = redditSettingsOf(p.reddit);
     const typed = obj(p.reddit).subreddit;

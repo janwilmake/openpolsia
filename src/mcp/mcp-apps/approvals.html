@@ -296,8 +296,8 @@
     i.setAttribute("aria-hidden", "true");
     x.appendChild(i);
     x.appendChild(document.createTextNode(n.label));
-    if (link) { x.setAttribute("aria-label", n.label + ": post it yourself (opens " + n.label + ")"); x.setAttribute("title", "Post it yourself"); }
-    else if (n.state === "link") x.setAttribute("title", "Post it yourself");
+    if (link) { x.setAttribute("aria-label", n.label + ": no account connected (opens " + n.label + " with the text)"); x.setAttribute("title", "No account connected: opens " + n.label + " with the text"); }
+    else if (n.state === "link") x.setAttribute("title", "No account connected");
     if (n.state === "posted") x.setAttribute("aria-label", n.label + ": posted");
     return x;
   }
@@ -516,7 +516,7 @@
       card.appendChild(btns);
       // One short line by the Post button: why it waits, or TikTok's consent line
       if (c.post) {
-        var fine = c.post.hold || c.post.consent || (c.postsTo && c.postsTo.length ? "" : "Post it with the links, then mark it as posted.");
+        var fine = c.post.hold || c.post.consent || (c.postsTo && c.postsTo.length ? "" : "No account connected yet: ask for a link to connect one, and it posts from here.");
         if (fine) card.appendChild(el("div", "fine" + (c.post.hold ? " hold" : ""), fine));
       }
     }

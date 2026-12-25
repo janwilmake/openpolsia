@@ -1013,6 +1013,42 @@ await test("the company DO: its alarm comes for the next scheduled post; at its 
   }
 });
 
+await test("the company DO: a video that goes ahead of its post: the alarm comes for its next step, then for the post, which goes out once", async () => {
+  const st = doStorage();
+  const { d, waits } = makeDO(st);
+  await d.ensureInit();
+  await st.put({ companyId: "c1", companySlug: "acme", companyName: "Acme", userEmail: "founder@example.com" });
+  main.exec("UPDATE social_account SET scopes = 'tweet.write media.write' WHERE network = 'x'");
+  r2.set("c1/files/videos/up.mp4", { size: 1000, contentType: "video/mp4", etag: "u" });
+  const none = FILES.get;
+  FILES.get = (async (key: string, o: any) => ({ key, size: 1000, uploaded: new Date(0), httpEtag: '"u"', httpMetadata: { contentType: "video/mp4" }, range: o?.range, body: new Response(new Uint8Array(o?.range?.length ?? 1000)).body })) as any;
+  routes["https://api.x.com/2/media/upload"] = () => Response.json({ data: { id: "55" } });
+  try {
+    st.sql.exec("INSERT INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES ('v1', 'post', 'Video', '', ?, 'pending', 'mcp', ?)", JSON.stringify({ text: "With a video", media: ["videos/up.mp4"], channels: ["x"] }), now);
+    const out = await founderCard({ ...founderDeps(), sender: { ...founderDeps().sender, sql: st.sql } as any }, "v1", "decide", { action: "approve" });
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    const row = () => [...st.sql.exec("SELECT * FROM card WHERE id = 'v1'")][0] as any;
+    assert.equal(row().status, "scheduled");
+    st.clearAlarm();
+    await d.ensureAlarm();
+    assert.ok(((await st.getAlarm()) as number) <= Date.now() + 1000, "now, for the upload");
+    const t0 = tweets.length;
+    for (let i = 0; i < 4 && row().status === "scheduled"; i++) {
+      const next = (await st.getAlarm()) as number;
+      assert.ok(next !== null && next <= Date.now() + 2000, "the alarm comes again soon");
+      st.clearAlarm();
+      await d.alarm();
+      await Promise.all(waits.splice(0));
+    }
+    assert.equal(row().status, "done", row().result);
+    assert.equal(tweets.length, t0 + 1);
+    assert.deepEqual(JSON.parse(sent("https://api.x.com/2/tweets", "POST").at(-1)!.body).media, { media_ids: ["55"] });
+  } finally {
+    FILES.get = none;
+    delete routes["https://api.x.com/2/media/upload"];
+  }
+});
+
 await test("the company DO: when the run itself fails (the Worker's second part doesn't load), the next try is 5 minutes later, not every second", async () => {
   const st = doStorage();
   const { d, waits } = makeDO(st);

@@ -311,7 +311,7 @@ export const CAPABILITIES: Capability[] = [
     facts: [
       ["Limits", "10 posts a day per account (Bluesky, Mastodon, Telegram and Discord 20; TikTok and YouTube 5); a company at most 3 accounts' worth per network"],
       ["Approval", "Every post waits for your approval, unless you let your AI post on the networks you pick (never TikTok, YouTube or a colleague's account). On somebody's own TikTok or YouTube only they approve"],
-      ["Media", "X, LinkedIn and Bluesky post images; Threads, Mastodon, Instagram and Facebook images or videos; TikTok and YouTube a video. From your files or dropped in the chat"],
+      ["Media", "Images or a video on every network (Reddit: text and links; Google Business Profile: a photo; TikTok and YouTube: a video). Videos up to 5 GB, from your files or dropped in the chat; one too large for a network is made smaller, the same length"],
       ["TikTok", "You choose who sees each video; comments, duets and stitches are off unless you turn them on"]
     ],
     faq: [

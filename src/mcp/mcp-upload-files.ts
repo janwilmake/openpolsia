@@ -57,7 +57,7 @@ import { companyDo } from "../platform/company-region";
 import { hashOf as linkHashOf } from "./mcp-upload";
 import { MAX_SESSION_FILES, type LargeUploadStub } from "./mcp-upload-large";
 import { readCapped } from "../platform/net-guard";
-import { FilesError } from "../capabilities/files/files";
+import { FilesError, MAX_FILE_BYTES, maxFileBytes, sizeLabel } from "../capabilities/files/files";
 
 export const UPLOAD_FILES_PATH = "/mcp/upload-files";
 export const UPLOAD_FILES_TTL_MS = 60 * 60_000;
@@ -82,8 +82,8 @@ export const UPLOAD_FILES_TOOL: McpToolDef = {
   // (the import cycle through mcp-account.ts)
   get description() {
     return (
-      "Let the founder drop files or a folder from their computer into the company's documents (apps/<app>/ for an app), in the chat: for chats without a shell; with one, uploadLink is quicker. " +
-      `Valid ${UPLOAD_FILES_TTL_MS / 60_000} minutes, up to ${MAX_UPLOAD_ENTRIES} files and ${MAX_UPLOAD_BYTES / MB} MB (${MCP_UPLOAD_BYTES_PER_DAY / MB} MB a day per company). ` +
+      "Let the founder drop files or a folder from their computer into the company's documents (apps/<app>/ for an app), in the chat: for chats without a shell; with one, uploadLink is quicker. Offer it yourself when they have a file, photo or video for you, also from a phone. " +
+      `Valid ${UPLOAD_FILES_TTL_MS / 60_000} minutes, up to ${MAX_UPLOAD_ENTRIES} files and ${MAX_UPLOAD_BYTES / MB} MB (${MCP_UPLOAD_BYTES_PER_DAY / MB} MB a day per company); a larger file goes straight to storage, up to ${sizeLabel(maxFileBytes("paid"))} with a card, ${sizeLabel(MAX_FILE_BYTES)} without. ` +
       "Where files land and replace: readSkill start-my-business, file apps.md. The view tells you what landed; app documents are online after the next deployApp."
     );
   },

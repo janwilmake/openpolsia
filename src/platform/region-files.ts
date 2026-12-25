@@ -38,6 +38,8 @@ export const STAGING_FOLDER = "mcp-staging";
  *  of a link goes with its rows (pruneMcpUploads), in every bucket. */
 // (a bucket rule, "expire-mcp-large", deletes what is under it after 1 day)
 export const LARGE_STAGING_FOLDER = "mcp-large";
+/** Where a company's compressed videos wait to be posted (video-press.ts) */
+export const pressPrefix = (companyId: string) => `${LARGE_STAGING_FOLDER}/${companyId}/press/`;
 
 /** The company a key (or a list's prefix) belongs to, or null. */
 export function companyOfR2Key(key: string): string | null {

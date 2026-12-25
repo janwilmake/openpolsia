@@ -968,7 +968,7 @@ const directOf = (names: string) => (code: string) =>
   new RegExp(`=\\s*[\\w.?!]*\\b(${names})[!?]*\\s*(;|$|\\|\\||\\?\\?)`).test(code) ||
   new RegExp(`\\{[^}]*\\b(${names})\\b[^}:]*\\}\\s*=`).test(code);
 const directCompanyDo = directOf("COMPANY_DO");
-const directAppNs = directOf("APP_HOST|APP_CRON|APP_IMPORT");
+const directAppNs = directOf("APP_HOST|APP_CRON|APP_IMPORT|VIDEO_PRESS");
 
 await test("the source checks below catch every way in: plain, with ! or ?, taken into a variable or destructured; not companyDo's env", () => {
   for (const l of [
@@ -1003,7 +1003,7 @@ await test("no other way to a company's object: COMPANY_DO's get, idFromName and
   assert.deepEqual(bad, [], "use companyDo(env, companyId) (company-region.ts)");
 });
 
-await test("apps' objects and runners in their company's region: APP_HOST, APP_CRON and APP_IMPORT only through inRegion", () => {
+await test("apps' objects and runners in their company's region: APP_HOST, APP_CRON, APP_IMPORT and VIDEO_PRESS only through inRegion", () => {
   const bad: string[] = [];
   for (const f of SRC)
     read(f)

@@ -33,6 +33,8 @@ import { usedIn } from "./personal";
 import type { AccountRow, Profile, Tokens } from "./social";
 import type { DocLookup } from "./social-meta";
 import { youtubeSettingsOf } from "./post-settings";
+import { reserveDailyCap } from "../../platform/caps";
+import { MOV, MP4, WEBM, sentVideo, type SendContext, type SendStep, type VideoRoute } from "./video-types";
 import { call, cleanName, form, markReconnect, openMedia, reconnectLine, refused, tokensOf, type FileParts, type Posted } from "./social-http";
 
 export const YOUTUBE_API = {
@@ -47,9 +49,9 @@ const UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload";
 const MB = 1024 * 1024;
 /** Parts of 8 MB (Google: a multiple of 256 KB; the last may be smaller) */
 export const YOUTUBE_CHUNK_BYTES = 8 * MB;
-/** The biggest video sent from here (an approval waits for the upload) */
-export const YOUTUBE_MAX_BYTES = 1024 * MB;
-const VIDEO_TYPES = ["video/mp4", "video/quicktime", "video/webm"];
+/** Above this a video goes ahead of the post, all but its last part (the
+ *  whole file there: it is published); a smaller one goes with the post */
+const YOUTUBE_AHEAD_BYTES = 64 * MB;
 const CHANNEL_ID = /^UC[A-Za-z0-9_-]{22}$/;
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 const HANDLE = /^[A-Za-z0-9._-]{3,30}$/;
@@ -211,13 +213,6 @@ function boxAt(b: Uint8Array, p: number, rest: number): { type: string; len: num
 
 // ---------- Posting ----------
 
-/** Why YouTube can't take this file from here (its type, its size), or null. */
-export function youtubeVideoProblem(video: Pick<FileParts, "type" | "size">): string | null {
-  if (!VIDEO_TYPES.includes(video.type)) return "YouTube here takes MP4, MOV or WebM videos: payload.video is another kind of file.";
-  if (video.size > YOUTUBE_MAX_BYTES) return `The video is ${Math.round(video.size / MB)} MB; uploads from here take up to ${YOUTUBE_MAX_BYTES / MB} MB. Upload it in YouTube Studio instead.`;
-  return null;
-}
-
 /** The video's title: youtube.title, payload.title, else the text's first line. */
 export function youtubeTitle(text: string, payload: Record<string, unknown>): string {
   const y = youtubeSettingsOf(payload.youtube);
@@ -269,37 +264,26 @@ const REJECTED: Record<string, string> = {
   termsOfUse: "of YouTube's terms"
 };
 
-/** Upload the card's video (approval only): a resumable session, the file
- *  in parts, the video's link. token(force): social.ts's access token,
- *  renewed under the account guard. */
-export async function publishYouTube(
-  env: Env,
-  row: AccountRow,
-  text: string,
-  payload: Record<string, unknown>,
-  token: (force?: boolean) => Promise<string | { error: string }>,
-  docs?: DocLookup
-): Promise<Posted> {
+/** The video as YouTube gets it with the file: its title, description and
+ *  who can see it (short: a Short, vertical and under a minute) */
+function videoMeta(text: string, payload: Record<string, unknown>, info: Pick<Mp4Details, "seconds" | "width" | "height">): { short: boolean; body: string } {
   const y = youtubeSettingsOf(payload.youtube);
-  if (!y.privacyStatus) return { error: 'YouTube needs the founder\'s choice of who can see it: decideApproval youtube.privacyStatus "public", "unlisted" or "private", then approve.' };
-  const long = youtubeTooLong(text, payload);
-  if (long) return { error: long };
-  const video = await openMedia(env, usedIn(row), String(payload.video || ""), docs);
-  if ("error" in video) return { error: `payload.video: ${video.error}` };
-  const bad = youtubeVideoProblem(video);
-  if (bad) return { error: bad };
-  const info = video.type === "video/webm" ? { seconds: null, width: null, height: null } : await mp4Info(video.read, video.size).catch(() => ({ seconds: null, width: null, height: null }));
-  // A Short: vertical and under a minute
   const short = !!(info.width && info.height && info.height > info.width && info.seconds !== null && info.seconds <= 60);
   const title = youtubeTitle(text, payload);
   const description = short && !/#shorts\b/i.test(title + " " + text) ? `${text}\n\n#Shorts` : text;
-  const meta = {
-    snippet: { title, description, categoryId: "22" },
-    status: { privacyStatus: y.privacyStatus, ...(y.madeForKids !== undefined ? { selfDeclaredMadeForKids: y.madeForKids } : {}) }
+  return {
+    short,
+    body: JSON.stringify({
+      snippet: { title, description, categoryId: "22" },
+      status: { privacyStatus: y.privacyStatus, ...(y.madeForKids !== undefined ? { selfDeclaredMadeForKids: y.madeForKids } : {}) }
+    })
   };
+}
 
-  let access = await token();
-  if (typeof access !== "string") return access;
+type Token = (force?: boolean) => Promise<string | { error: string }>;
+
+/** A resumable upload started: its address (Google's upload host only) */
+async function startUpload(env: Env, row: AccountRow, token: Token, video: FileParts, body: string): Promise<{ session: string } | { error: string; retry?: boolean }> {
   const start = (t: string) =>
     call(YOUTUBE_API.upload, {
       method: "POST",
@@ -309,8 +293,10 @@ export async function publishYouTube(
         "X-Upload-Content-Length": String(video.size),
         "X-Upload-Content-Type": video.type
       },
-      body: JSON.stringify(meta)
+      body
     });
+  let access = await token();
+  if (typeof access !== "string") return access;
   let init = await start(access);
   if (init.status === 401) {
     access = await token(true);
@@ -321,19 +307,58 @@ export async function publishYouTube(
       return { error: reconnectLine(LABEL) };
     }
   }
-  // The session's address: Google's upload host only
-  const location = init.headers?.get("location") || "";
-  let session = "";
   try {
-    const u = new URL(location);
-    if (u.protocol === "https:" && !u.port && u.hostname === "www.googleapis.com" && u.pathname.startsWith("/upload/youtube/v3/videos")) session = u.toString();
+    const u = new URL(init.headers?.get("location") || "");
+    if (init.status === 200 && u.protocol === "https:" && !u.port && u.hostname === "www.googleapis.com" && u.pathname.startsWith("/upload/youtube/v3/videos")) return { session: u.toString() };
   } catch {}
-  if (init.status !== 200 || !session) {
-    console.log("youtube upload start failed", init.status, reasonOf(init.json));
-    return { error: youtubeRefused(reasonOf(init.json), init.status === 200 ? 0 : init.status) };
+  console.log("youtube upload start failed", init.status, reasonOf(init.json));
+  return { error: youtubeRefused(reasonOf(init.json), init.status === 200 ? 0 : init.status), retry: init.status === 0 || init.status >= 500 };
+}
+
+/** One step of a big video's way to YouTube: its parts but the last, which
+ *  publishYouTube sends. data: session, offset (what Google has). */
+async function sendYouTubeVideo(c: SendContext): Promise<SendStep> {
+  const { env, row, file } = c;
+  const d = c.data as { session?: string; offset?: number };
+  if (!d.session) {
+    if (!(await reserveDailyCap(env.DB, "youtube_upload"))) return { error: YOUTUBE_PAUSED };
+    const s = await startUpload(env, row, c.token, file, videoMeta(c.text, c.payload, file).body);
+    return "error" in s ? s : { data: { session: s.session, offset: 0 } };
   }
-  const done = await sendParts(session, access, video);
-  if ("error" in done) return done;
+  const access = await c.token();
+  if (typeof access !== "string") return access;
+  const last = lastPart(file.size);
+  if ((d.offset ?? 0) >= last && !c.again) return { data: d, done: true };
+  // After a failure: what Google has, asked first (bytes */size)
+  const r = await putPart(d.session, access, file, d.offset ?? 0, c.again);
+  if ("error" in r) return r;
+  if ("json" in r) return { error: "YouTube ended the upload early. Check YouTube Studio before approving again." };
+  return { data: { ...d, offset: r.offset }, part: r.offset / file.size, done: r.offset >= last };
+}
+export const YOUTUBE_PAUSED = "Uploading to YouTube is paused for today on our side (YouTube's daily quota for our app). Approve again tomorrow.";
+/** YouTube's own: 256 GB and 12 hours (15 minutes on a channel that isn't
+ *  verified, which its API doesn't tell); here a company file's most */
+export const youtubeVideo = (): VideoRoute => ({ limits: () => ({ types: [MP4, MOV, WEBM], maxBytes: 5_000_000_000, maxSeconds: 12 * 3600 }), send: sendYouTubeVideo, sendOver: YOUTUBE_AHEAD_BYTES });
+
+/** Upload the card's video (approval only): a resumable session (or the one
+ *  the steps before filled), the file in parts, the video's link.
+ *  token(force): social.ts's access token, renewed under the account guard. */
+export async function publishYouTube(env: Env, row: AccountRow, text: string, payload: Record<string, unknown>, token: Token, docs?: DocLookup): Promise<Posted> {
+  const y = youtubeSettingsOf(payload.youtube);
+  if (!y.privacyStatus) return { error: 'YouTube needs the founder\'s choice of who can see it: decideApproval youtube.privacyStatus "public", "unlisted" or "private", then approve.' };
+  const long = youtubeTooLong(text, payload);
+  if (long) return { error: long };
+  const video = await openMedia(env, usedIn(row), String(payload.video || ""), docs);
+  if ("error" in video) return { error: `payload.video: ${video.error}` };
+  const info = video.type === WEBM ? { seconds: null, width: null, height: null } : await mp4Details(video.read, video.size).catch(() => ({ seconds: null, width: null, height: null }));
+  const { short, body } = videoMeta(text, payload, info);
+  const sent = sentVideo(payload) as { session?: string; offset?: number } | null;
+  const up = sent?.session ? { session: sent.session } : await startUpload(env, row, token, video, body);
+  if ("error" in up) return { error: up.error };
+  const access = await token();
+  if (typeof access !== "string") return access;
+  const done = await sendParts(up.session, access, video, sent?.session ? (sent.offset ?? 0) : 0);
+  if ("error" in done) return { error: done.error };
   const v = done.json;
   const id = String(v?.id || "");
   if (!VIDEO_ID.test(id)) return { error: "YouTube didn't say which video it made. Check YouTube Studio before approving again." };
@@ -354,34 +379,50 @@ export async function publishYouTube(
   return { url, id, ...(y.privacyStatus === "private" ? { note: "private: only the channel sees it" } : {}) };
 }
 
-/** The file in parts to the session; each part's 308 says how far Google
- *  has it (the next part starts there). The video resource at the end. */
-async function sendParts(session: string, access: string, video: FileParts): Promise<{ json: any } | { error: string }> {
-  let offset = 0;
-  for (let guard = 0; guard < Math.ceil(video.size / YOUTUBE_CHUNK_BYTES) + 8; guard++) {
-    const end = Math.min(offset + YOUTUBE_CHUNK_BYTES, video.size) - 1;
-    let bytes: Uint8Array<ArrayBuffer>;
+/** Where the file's last part starts */
+const lastPart = (size: number) => (Math.ceil(size / YOUTUBE_CHUNK_BYTES) - 1) * YOUTUBE_CHUNK_BYTES;
+
+/** One part from offset (ask: none, only what Google has): how far Google
+ *  has the file, or the video resource once it has all of it. */
+async function putPart(session: string, access: string, video: FileParts, offset: number, ask = false): Promise<{ offset: number } | { json: any } | { error: string; retry?: boolean }> {
+  const end = Math.min(offset + YOUTUBE_CHUNK_BYTES, video.size) - 1;
+  let bytes: Uint8Array<ArrayBuffer> | undefined;
+  if (!ask) {
     try {
       bytes = await video.read(offset, end - offset + 1);
     } catch (e) {
       return { error: e instanceof FilesError ? e.message : "The video couldn't be read. Approve again to retry." };
     }
     if (bytes.byteLength !== end - offset + 1) return { error: "The video changed while it was sent. Approve again to retry." };
-    let put = { status: 0, json: null as any, text: "", headers: null as Headers | null };
-    for (let attempt = 0; attempt < 2 && (put.status === 0 || put.status >= 500); attempt++) {
-      put = await call(session, { method: "PUT", headers: { Authorization: `Bearer ${access}`, "Content-Type": video.type, "Content-Range": `bytes ${offset}-${end}/${video.size}` }, body: bytes }, 120_000);
+  }
+  const put = await call(session, { method: "PUT", headers: { Authorization: `Bearer ${access}`, "Content-Type": video.type, "Content-Range": ask ? `bytes */${video.size}` : `bytes ${offset}-${end}/${video.size}` }, ...(bytes ? { body: bytes } : {}) }, 120_000);
+  if (put.status === 200 || put.status === 201) return { json: put.json };
+  if (put.status !== 308) {
+    console.log("youtube upload failed", put.status, reasonOf(put.json));
+    return { error: put.status === 404 || put.status === 410 ? "YouTube dropped the upload. Approve again to retry." : youtubeRefused(reasonOf(put.json), put.status), retry: put.status === 0 || put.status >= 500 };
+  }
+  // Range: bytes=0-N (what Google has); none: nothing yet
+  const m = /^bytes=0-(\d+)$/.exec(put.headers?.get("range") || "");
+  return { offset: m ? Number(m[1]) + 1 : 0 };
+}
+
+/** The file in parts to the session; each part's 308 says how far Google
+ *  has it (the next part starts there). The video resource at the end. */
+async function sendParts(session: string, access: string, video: FileParts, from: number): Promise<{ json: any } | { error: string }> {
+  let offset = from;
+  let failed = false;
+  for (let guard = 0; guard < Math.ceil(video.size / YOUTUBE_CHUNK_BYTES) + 8; guard++) {
+    const r = await putPart(session, access, video, offset);
+    if ("json" in r) return r;
+    if ("error" in r) {
+      if (!r.retry || failed) return { error: r.error };
+      failed = true;
+      continue;
     }
-    if (put.status === 200 || put.status === 201) return { json: put.json };
-    if (put.status !== 308) {
-      console.log("youtube upload failed", put.status, reasonOf(put.json));
-      return { error: put.status === 404 || put.status === 410 ? "YouTube dropped the upload. Approve again to retry." : youtubeRefused(reasonOf(put.json), put.status) };
-    }
-    // Range: bytes=0-N (what Google has); none: nothing yet
-    const m = /^bytes=0-(\d+)$/.exec(put.headers?.get("range") || "");
-    const next = m ? Number(m[1]) + 1 : 0;
-    if (next <= offset && guard > 0 && next === 0) return { error: "YouTube didn't keep the upload. Approve again to retry." };
-    offset = next;
-    if (offset >= video.size) return { error: "YouTube didn't finish the upload. Check YouTube Studio before approving again." };
+    failed = false;
+    if (r.offset === 0 && guard > 0) return { error: "YouTube didn't keep the upload. Approve again to retry." };
+    offset = r.offset;
+    if (offset >= video.size) break;
   }
   return { error: "YouTube didn't finish the upload. Check YouTube Studio before approving again." };
 }

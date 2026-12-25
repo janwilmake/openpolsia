@@ -1389,6 +1389,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   const lines = [
     decision === "edit" ? `Saved: ${view.title}. It still waits for the founder.` : `${verb[0].toUpperCase() + verb.slice(1)}: ${view.title}.${underRule ? " Under the founder's posting rule: tell them what went out." : ""}`,
     out.body.card.result && decision !== "edit" ? `Result: ${out.body.card.result}` : "",
+    scheduled && (out.body.card.payload as any)?._upload ? "Its video is uploaded first, in the background; then it posts by itself (socialMedia posts shows how far it is). Nothing for the founder to do." : "",
     typeof (extra as any).url === "string" ? `Open: ${(extra as any).url}` : "",
     (extra as any).link?.url ? `Clone link for ${(extra as any).link.customer}: ${(extra as any).link.url} (until ${String((extra as any).link.expiresAt || "").slice(0, 10)}; shown once)` : "",
     view.links.length && decision === "edit" ? view.links.map((l) => `${l.label}: ${l.url}`).join("\n") : "",

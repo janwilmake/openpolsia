@@ -52,6 +52,9 @@ export const DAILY_CAPS = {
   /** Posts to X from founders' accounts (social.ts; X bills each post;
    *  also POSTS_PER_DAY per company) */
   x_post: 2000,
+  /** Videos made smaller for a post (video-press.ts: a few cents each; also
+   *  PRESS_PER_DAY per company) */
+  video_press: 200,
   /** Posts read back from X for their numbers (social-posts.ts; X bills
    *  each read; cached an hour, also STATS_FETCHES_PER_DAY per company) */
   x_read: 5000,

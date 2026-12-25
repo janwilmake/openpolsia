@@ -31,7 +31,7 @@ import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
 import { accountsLeft } from "../src/capabilities/social/account-cards";
-import { postDueScheduled, withProposer } from "../src/platform/cards";
+import { postDueScheduled, stepUploads, withProposer } from "../src/platform/cards";
 import { toolRole } from "../src/platform/tool-roles";
 import { open } from "../src/platform/secrets";
 import { disconnectTheirAccounts, forgetPersonalAccounts, forgetSocialAccounts, personalAccountGone, POSTS_PER_DAY, saveAccount, socialPublisher, tiktokTiming, usableAccounts, type SocialNetwork } from "../src/capabilities/social/social";
@@ -685,6 +685,11 @@ await test("... a bare tiktok on her card means hers: the same; with more networ
   assert.equal(tweets.length, t);
   assert.equal(status(all.id), "pending");
   assert.equal((await direct(all.id, "ann", "link")).status, 200);
+  // X gets the card's video too: it goes ahead of the whole post (social-video.ts)
+  routes["https://api.x.com/2/media/upload"] = () => Response.json({ data: { id: "71" } });
+  assert.deepEqual([status(all.id), tweets.length], ["scheduled", t]);
+  await stepUploads(cos.gamma.sql, { publisher: publisher("gamma"), site: async () => site("gamma") });
+  assert.deepEqual(await due("gamma"), []);
   assert.deepEqual([tweets.length, ttPosts.at(-1)], [t + 1, "Everywhere (Bearer tt-ann)"]);
   for (const ch of [x, li]) {
     const c = await propose("bob", "gamma", `On ${ch}`, [ch]);

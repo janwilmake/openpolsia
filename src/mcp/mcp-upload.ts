@@ -110,7 +110,7 @@ export function uploadLinkTool(ctx: ToolContext) {
     description:
       "Get a one-time link to upload files or a folder into the company's documents (apps/<app>/ for an app); your shell sends the bytes, never the tool call. " +
       "One file: pass path, and run the answer's curl command. A folder: no path, send a .tar.gz (tar czf - -C ./dist . | curl -sS -T - '<url>'). " +
-      `One upload, ${UPLOAD_TTL_MS / 60_000} minutes, up to ${MAX_UPLOAD_BYTES / MB} MB (${MCP_UPLOAD_BYTES_PER_DAY / MB} MB a day per company) and ${MAX_UPLOAD_ENTRIES} files. ` +
+      `One upload, ${UPLOAD_TTL_MS / 60_000} minutes, up to ${MAX_UPLOAD_BYTES / MB} MB (${MCP_UPLOAD_BYTES_PER_DAY / MB} MB a day per company) and ${MAX_UPLOAD_ENTRIES} files; the answer's largeFiles command takes files up to ${sizeLabel(maxFileBytes("paid"))} with a card, ${sizeLabel(MAX_FILE_BYTES)} without. ` +
       "Where files land, replace and the trash: readSkill start-my-business, file apps.md. App documents are online after the next deployApp.",
     inputSchema: z.object({
       folder: z.string().describe('Folder of documents, e.g. "apps/blog/" ("" for the top)'),
