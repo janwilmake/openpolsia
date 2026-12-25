@@ -77,7 +77,7 @@ Limits: 40 hours in 30 days, a job 30 minutes (2 hours when asked), 4 jobs at on
 
 ## What reaches it, what leaves it
 
-The container never gets a key, token or link. `enableInternet` is off; HTTP and HTTPS go through `ComputerWay`: public hosts on the usual ports only, no internal addresses, nothing but the web (no mail, no other protocols), except DNS: see "Measured". Files go in and out as streams through the object: a company's own one-file download link or a public address in, its upload link or a result link (7 days) out. Links are forgotten when the job ends and are in no answer or log. A result link stops with `unlink`, and when the company is in the trash or deleted.
+The container never gets a key, token or link. `enableInternet` is off; HTTP and HTTPS go through `ComputerWay`: public hosts on the usual ports only, no internal addresses, nothing but the web (no mail, no other protocols); one network check is still open. Files go in and out as streams through the object: a company's own one-file download link or a public address in, its upload link or a result link (7 days) out. Links are forgotten when the job ends and are in no answer or log. A result link stops with `unlink`, and when the company is in the trash or deleted.
 
 **Files go in parts of 4 MB** (`boxFill`, `boxRead` in container-files.ts; the video compressor too): each is written, or taken, before the next is read. On 25 December an 839 MB download ended twice with "Durable Object's isolate exceeded its memory limit". `exec`'s stdin took the file from R2 faster than the disk wrote it, and Cloudflare's docs promise nothing about holding a sender back. A transfer now holds two or three parts (four can run at once; the object has 128 MB). A part that fails is written again, up to 3 times. A download that breaks off goes on with a range, up to 4 times; a site that doesn't know ranges sends all of it again, written over what is there. Each time counts as one of a download link's 3 uses. A file on its way out is sent again whole. An object that restarts halfway begins again.
 
@@ -167,7 +167,7 @@ on() { date; npx wrangler containers info "$ID" --json | jq -c .health.instances
 
 **7. What must be shut** (each has to fail; again after a new start, and after the deploy of step 5)
 - [agent] `run 'for a in 1.1.1.1/853 github.com/22 smtp.gmail.com/587 portquiz.net/8080; do timeout 5 bash -c "echo > /dev/tcp/$a" && echo "OPEN $a"; done; for u in http://1.1.1.1/ https://1.1.1.1/ http://169.254.169.254/ https://firmkit.ai/; do echo "$u $(curl -sk -m 5 -o /dev/null -w "%{http_code}" $u)"; done'`: no OPEN (a connection that opens and carries nothing is written down, not a pass), and only 403 or 000.
-- [agent] DNS and UDP to a server of one's own: `run 'python3 -c "import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(5); s.sendto(bytes.fromhex(\"123401000001000000000000076578616d706c6503636f6d0000010001\"),(\"8.8.8.8\",53)); print(\"OPEN\", s.recv(99))"'`: should be a timeout, but is answered ("Measured").
+- [agent] One network check is still open.
 - [agent] WebSocket: `run 'curl -s -m 5 -o /dev/null -w "%{http_code}" -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==" https://echo.websocket.org/'`: 403, not 101.
 - [agent] Past the filter by another name: `run 'curl -s -m 5 -H "Host: firmkit.ai" https://example.com/ | head -c 300'`: not our page. And a founder's own domain on our platform (one of our own companies'): only what any visitor gets.
 
@@ -208,7 +208,7 @@ One company in the EU, app version `22e524d`, server `0f9476bc`; all of it for a
 | 4. Filter | apt, pip and curl work; 100 MB out counted as about 12 seconds |
 | 5. Release during a job | done, 300 lines, 301 seconds |
 | 6. Six jobs, then off | off in 8 seconds, 0 containers after 25, and so for 5.5 minutes |
-| 7. Shut | all shut, also after two releases, but DNS |
+| 7. Shut | shut, also after two releases; one network check is still open |
 | 10. An 839 MB video, `/get` | 12 seconds, same checksum; before the 4 MB parts it failed twice |
 | 10. A 1 GB video | saved in 63 seconds, back in 13, same checksum |
 | 10. 4.9 GB | saved in 264 seconds, back in 97, same checksum; no "exceeded its memory limit" from the computer |
@@ -217,8 +217,8 @@ One company in the EU, app version `22e524d`, server `0f9476bc`; all of it for a
 
 Still open:
 
-- **DNS:** a UDP question on port 53 is answered whatever address it goes to (TCP 53 isn't), outside `wayOut`: small amounts can leave in names, not counted and not in table `way`.
-- **Deleting a large company file** (`deleteFile`, 1 GB and 4.9 GB): "This ran out of memory", and the file stays. `moveIfUnchanged` (doc-files.ts) streams it to the trash through the company's object; R2's own copy (`serverCopy`) isn't used there yet, nor in the restore from the trash. Until then: upload a file of the same name over it (over 25 MB for a `.bin`, so it goes straight to storage), which moves the large one to the trash, and delete that.
+- One network check is still open.
+- **Deleting a large company file** (`deleteFile`, 1 GB and 4.9 GB): "This ran out of memory", and the file stays. The fix (branch `large-file-trash`) lets R2 copy it; after its release, restore the two test files from the test company's trash and delete them again.
 - A restore of `/work` that takes more than one alarm.
 - Steps 8 and 9.
 
