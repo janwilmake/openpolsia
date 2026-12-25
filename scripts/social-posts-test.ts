@@ -579,7 +579,7 @@ await test("a scheduled post card: its time in the founder's zone, Schedule inst
   const n = await viewInNode(approvalsHTML, res.raw);
   assert.deepEqual(n.errors, []);
   assert.ok(n.text.includes(`Posts ${label}`), n.text);
-  assert.deepEqual(n.buttons, ["Reddit", "Reject", "Edit", "Schedule"]);
+  assert.deepEqual(n.buttons, ["Reject", "Edit", "Schedule"]);
   assert.doesNotMatch(n.text, /Schedules it|connectSocial|scheduledAt|timeZone/, "few words");
   // whoami knows the founder's zone now; a new card without a zone gets it
   assert.equal((await tool("whoami")).json.timeZone, "Europe/Amsterdam");
@@ -1106,8 +1106,6 @@ await test("a thread with a first comment: X and Bluesky as a reply chain in ord
   res.raw.structuredContent.cards = res.raw.structuredContent.cards.filter((c: any) => c.id === threadId);
   const n = await viewInNode(approvalsHTML, res.raw);
   assert.match(n.text, /1\/ Big news[\s\S]*2\/ more[\s\S]*3\/ the end[\s\S]*Try it: acme\.openpolsia\.app/, "compact: the parts under the post");
-  // Reddit by hand: one post with everything in it
-  assert.match(v.links.find((l: any) => l.label === "Reddit").url, /2%2F%20more/);
   const t0 = tweets.length;
   const b0 = records.length;
   const a = await app("decideCard", { id: threadId, decision: "approve" });

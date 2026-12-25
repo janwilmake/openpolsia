@@ -681,11 +681,12 @@ await test("no tool text, skill, card or page tells the founder to post by hand,
     "skills/grow/SKILL.md", "skills/grow/social.md", "skills/start-my-business/SKILL.md", "skills/start-my-business/apps.md",
     "src/mcp/tools/mail.ts", "src/mcp/tools/share.ts", "src/mcp/mcp-upload.ts", "src/mcp/mcp-upload-files.ts", "src/mcp/mcp-apps/approvals.html",
     "src/capabilities/social/social.ts", "src/capabilities/social/social-more.ts", "src/capabilities/social/social-images.ts", "src/capabilities/social/post-approval.ts",
-    "src/platform/pages/capabilities.ts"
+    "src/platform/pages/capabilities.ts", "src/mcp/mcp-claude.ts", "src/capabilities/social/social-reddit.ts"
   ];
-  const old = /posts? by hand|post(?:ed)? it yourself|you post it yourself|paste it there by hand|no video\b|You can't post it yourself/i;
+  const old = /posts? by hand|post(?:ed)? it yourself|you post it yourself|paste it there by hand|no video\b|by hand with|text filled in|You can't post it yourself/i;
   const bad = files.flatMap((f) => readFileSync(join(ROOT, f), "utf8").split("\n").flatMap((l, i) => (old.test(l) ? [`${f}:${i + 1}: ${l.match(old)![0]}`] : [])));
   assert.deepEqual(bad, []);
+  for (const f of ["src/platform/cards.ts", "src/mcp/mcp-apps.ts"]) assert.doesNotMatch(readFileSync(join(ROOT, f), "utf8"), /\/intent\/|shareActive|reddit\.com\/submit/, `${f}: a card has no link that opens a network to post by hand`);
   const mcp = readFileSync(join(ROOT, "src/mcp/mcp.ts"), "utf8");
   assert.match(mcp, /fileUploads: FILES_LINE/);
 });

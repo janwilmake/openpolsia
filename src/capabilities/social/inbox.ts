@@ -987,7 +987,7 @@ export function socialInboxTools(ctx: ToolContext) {
           ...(old ? { replaced: old.id } : {})
         };
         if (account.owner_kind === "colleague") {
-          const sent = await emailColleagues(ctx, formatCard([...sql.exec("SELECT * FROM card WHERE id = ?", made.card.id)][0], site)).catch(() => null);
+          const sent = await emailColleagues(ctx, formatCard([...sql.exec("SELECT * FROM card WHERE id = ?", made.card.id)][0])).catch(() => null);
           if (sent?.emailed.length) out.approvalEmailed = sent.emailed;
           else if (sent?.unconfirmed.length) out.confirmNote = "Their email isn't confirmed yet: the founder approves meanwhile.";
         }

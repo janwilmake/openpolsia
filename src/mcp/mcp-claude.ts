@@ -51,7 +51,7 @@ export const claudeHides = (tool: string, args: Record<string, unknown> = {}): b
   tool === "connectSocial" && typeof args.network === "string" && APP_PASSWORD_NETWORKS.includes(args.network.trim()) && (args.inbox === undefined || args.inbox === null);
 
 export const claudeRefusal = (origin: string): string =>
-  `Bluesky can't be connected, or connected again, from Claude for now: it takes an app password. Never ask for one in this chat. A connection that works keeps working. The founder can connect it with another AI app connected to their account (not ChatGPT): ${origin}/agents. Until then a post card gives them a link that opens Bluesky with the text filled in.`;
+  `Bluesky can't be connected, or connected again, from Claude for now: it takes an app password. Never ask for one in this chat. A connection that works keeps working. The founder can connect it with another AI app connected to their account (not ChatGPT): ${origin}/agents.`;
 
 /** connectSocial's texts without it (disconnect and inbox still take the network) */
 const NOT_HERE: [string, string][] = [

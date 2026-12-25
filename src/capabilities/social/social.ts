@@ -127,7 +127,6 @@ import {
   MORE_CONNECT_HOW,
   MORE_DISCONNECT_NOTE,
   MORE_LABEL,
-  MORE_MEANWHILE,
   MORE_NETWORKS,
   MORE_POSTS_PER_DAY,
   isMoreNetwork,
@@ -1674,7 +1673,7 @@ export function socialTools(ctx: ToolContext) {
         if (!ctx.mcp) return { error: "Connect links are for connected agents (MCP) only." };
         if (!connectOpen(ctx.env, network, ctx.companyId)) {
           return {
-            error: `${notAvailable(network)} Until then a post card gives the founder ${isMoreNetwork(network) ? MORE_MEANWHILE[network] : `a link that opens ${NETWORK_LABEL[network]}${network === "tiktok" ? "'s upload page" : " with the text filled in"}`}.`
+            error: `${notAvailable(network)} Until then nothing can be posted there from here.`
           };
         }
         const kind = whose(network);

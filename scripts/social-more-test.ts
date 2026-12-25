@@ -561,12 +561,12 @@ await test("Reddit: duration=permanent, its scopes, no PKCE; the code with Basic
   tokenFree("reddit", "rd-access", "rd-refresh");
 });
 
-await test("Reddit without a subreddit stays a link (nothing submitted); with the founder's subreddit a link post with ?ref=reddit", async () => {
+await test("Reddit without a subreddit goes nowhere, without a link; with the founder's subreddit a link post with ?ref=reddit", async () => {
   freshDay();
   const plain = (await tool("proposeCard", { kind: "post", title: "We launched", payload: { text: "We launched", link: "https://acme.openpolsia.app/", channels: ["reddit"] } })).json.card.id;
   const pv = await view(plain);
   assert.deepEqual(pv.postsTo, []);
-  assert.deepEqual(pv.links.map((l: any) => l.label), ["Reddit"]);
+  assert.deepEqual(pv.links, []);
   assert.match(pv.details.find((d: any) => d[0] === "Reddit")[1], /no subreddit named/);
   reject(plain);
   const bad = await tool("proposeCard", { kind: "post", title: "x", payload: { text: "x", channels: ["reddit"], reddit: { subreddit: "not a sub!" } } });

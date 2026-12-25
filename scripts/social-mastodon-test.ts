@@ -473,14 +473,13 @@ await test("the app is registered once per server: the next sign-in there reuses
 
 // ---------- Posting ----------
 
-await test("the approvals view: approving posts on Mastodon; the rest by their links (none offered for networks without one)", async () => {
+await test("the approvals view: approving posts on Mastodon; the rest are named, without a link to post by hand", async () => {
   const id = (await tool("proposeCard", { kind: "post", title: "Hello", payload: { text: "Hello fediverse", channels: ["mastodon", "reddit", "linkedin_page"] } })).json.card.id;
   const v = (await app("pendingApprovals")).data.cards.find((c: any) => c.id === id);
   assert.deepEqual(v.postsTo, ["mastodon"]);
   assert.match(v.approve.does, /^Posts it now on Mastodon, from the account connected with connectSocial/);
-  assert.match(v.approve.does, /Reddit: by the links\.$/);
-  assert.ok(!/LinkedIn Page/.test(v.approve.does), "no 'by the links' for a network without one");
-  assert.deepEqual(v.links.map((l: any) => l.label), ["Reddit"]);
+  assert.match(v.approve.does, /Not on Reddit and LinkedIn Page: no account connected/);
+  assert.deepEqual(v.links, []);
   co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", id);
 });
 

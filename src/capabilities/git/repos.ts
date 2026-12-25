@@ -1871,7 +1871,7 @@ function insertCard(ctx: RepoCtx, kind: string, title: string, body: string, pay
     new Date().toISOString(),
     cardProposer()
   );
-  return formatCard([...ctx.sql.exec("SELECT * FROM card WHERE id = ?", id)][0], ctx.companySlug);
+  return formatCard([...ctx.sql.exec("SELECT * FROM card WHERE id = ?", id)][0]);
 }
 
 function cardRoom(sql: any): Err | null {

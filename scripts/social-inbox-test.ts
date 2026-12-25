@@ -631,7 +631,7 @@ await test("replySocial: a card waits for the founder, nothing is sent; a newer 
 await test("the approvals view: a social reply says what Send does; what they wrote and their handle inside untrusted markers; its text not editable", async () => {
   const m = msgByExt("inj-1");
   const r = await tool("replySocial", { messageId: m.id, text: "We hear you." });
-  const v = cardView(formatCard(card(r.json.card), site));
+  const v = cardView(formatCard(card(r.json.card)));
   assert.equal(v.tag, "Social reply");
   assert.match(v.approve.does, /Sends a reply on Bluesky/);
   assert.equal(v.text, null);
@@ -779,7 +779,7 @@ await test("a provider's own accounts (accounts, label), meta (metaProblem, stor
   assert.equal(c.isError, false, c.text);
   const pl = JSON.parse(card(c.json.card).payload);
   assert.deepEqual(pl.meta, { template: "HX123" });
-  const v = cardView(formatCard(card(c.json.card), site));
+  const v = cardView(formatCard(card(c.json.card)));
   assert.match(v.approve.does, /on FakeChat/);
   assert.deepEqual(v.details[0], ["On", "FakeChat"]);
   assert.equal((await approve(c.json.card)).status, 200);
@@ -936,7 +936,7 @@ await test("meta on the approval card (With), afterWindow gets the context, and 
   const c = await tool("replySocial", { messageId: msgByExt("w3-1").id, text: "Hello", meta: { contentSid: "HX1", variables: { "1": "Ann" } } });
   assert.equal(c.isError, false, c.text);
   assert.deepEqual(seenCtx[0], { account: "w3", msg: "w3-1", mode: "reply", text: "Hello", company: "c1" });
-  const v = cardView(formatCard(card(c.json.card), site));
+  const v = cardView(formatCard(card(c.json.card)));
   assert.deepEqual(v.details.find(([k]) => k === "With"), ["With", '{"contentSid":"HX1","variables":{"1":"Ann"}}']);
   checkFails = true;
   const out = await approve(c.json.card);

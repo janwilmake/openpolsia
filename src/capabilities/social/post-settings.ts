@@ -1,7 +1,6 @@
 // A post card's settings for YouTube, Reddit and Pinterest (social-more.ts
 // posts them): what proposeCard and decideCard take (cards.ts keeps them in
-// the payload), what a card for them needs, the approvals view's lines and
-// the links for posting by hand. Imported by cards.ts and mcp-apps.ts, so
+// the payload), what a card for them needs, and the approvals view's lines. Imported by cards.ts and mcp-apps.ts, so
 // nothing here imports social.ts.
 //
 // - YouTube: the card's video (payload.video, a company file) with
@@ -121,7 +120,7 @@ export function moreRows(p: Record<string, unknown>, channels: readonly string[]
       "Reddit",
       r.subreddit
         ? `r/${r.subreddit}, ${(r.kind || (p.link ? "link" : "self")) === "link" ? "link post" : "text post"}; its rules: https://www.reddit.com/r/${r.subreddit}/about/rules`
-        : "no subreddit named: posted by hand with the link"
+        : "no subreddit named: it goes out once the founder names one"
     ]);
   }
   return rows;
@@ -150,13 +149,4 @@ export function moreHold(p: Record<string, unknown>, postsTo: readonly string[])
 export function moreNote(p: Record<string, unknown>, postsTo: readonly string[]): string {
   const r = redditSettingsOf(p.reddit);
   return postsTo.includes("reddit") && r.subreddit ? ` Reddit: r/${r.subreddit}; the founder follows its rules (many ban self-promotion or AI-written posts).` : "";
-}
-
-/** A link for posting by hand (no account connected), or null. */
-export function moreShareLink(channel: string, full: string, link: string): { label: string; url: string } | null {
-  const enc = encodeURIComponent;
-  if (channel === "youtube") return { label: "YouTube (upload the video)", url: "https://www.youtube.com/upload" };
-  if (channel === "pinterest") return { label: "Pinterest", url: `https://www.pinterest.com/pin-builder/?${link ? `url=${enc(link)}&` : ""}description=${enc(full.slice(0, 500))}` };
-  if (channel === "telegram") return { label: "Telegram", url: link ? `https://t.me/share/url?url=${enc(link)}&text=${enc(full)}` : `https://t.me/share/url?url=${enc(full)}` };
-  return null;
 }

@@ -141,7 +141,7 @@ function redditRefused(code: string, sr: string): string {
     case "NO_SELFS":
       return `r/${sr} takes link posts only: decideApproval reddit.kind "link" (with the card's link), then approve again.`;
     case "SUBMIT_VALIDATION_FLAIR_REQUIRED":
-      return `r/${sr} requires a flair on every post: the founder posts this one by hand (the card's Reddit link).`;
+      return `r/${sr} requires a flair on every post, which we can't set. Pick another subreddit (decideApproval reddit.subreddit).`;
     case "ALREADY_SUB":
       return `This link was posted in r/${sr} already.`;
     case "TOO_LONG":

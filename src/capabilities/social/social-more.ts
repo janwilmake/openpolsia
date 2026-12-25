@@ -255,15 +255,6 @@ export const MORE_CONNECT_HOW: Record<MoreNetwork, string> = {
   discord: "paste the channel's webhook URL: in Discord, the channel's settings → Integrations → Webhooks → New Webhook → Copy Webhook URL",
   gbp: "sign in with the Google account that manages the business on Google (Business Profile) and allow managing it. With several locations they come back to this chat: connectSocial pick lists them and connects the one the founder names. A listing that isn't on Google yet, or isn't verified, is made and verified at business.google.com or in Google's own app first"
 };
-/** connectSocial, a network not on yet: what the founder has meanwhile */
-export const MORE_MEANWHILE: Record<MoreNetwork, string> = {
-  youtube: "a link to YouTube's upload page",
-  reddit: "a link that opens Reddit with the post filled in",
-  pinterest: "a link that opens Pinterest's Pin builder",
-  telegram: "a share link",
-  discord: "the text to paste",
-  gbp: "the text to paste in the profile's Add update (business.google.com)"
-};
 export const MORE_DISCONNECT_NOTE: Record<MoreNetwork, string> = {
   youtube:
     "Disconnected; Google was asked to revoke the access (unless another company here uses the same channel). A grant that wasn't revoked stays at Google until removed there: myaccount.google.com → Security → Third-party connections.",
