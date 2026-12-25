@@ -184,7 +184,7 @@ export function companyInfoTools(ctx: ToolContext) {
           : name && buy === true
             ? buyAsAgent(ctx, name, years ?? 1)
             : name
-              ? checkNameForAi(ctx.env!, { companyId: ctx.companyId, name, years, origin: platformOrigin(ctx), chatgpt: !!ctx.mcp?.chatgpt })
+              ? checkNameForAi(ctx.env!, { companyId: ctx.companyId, name, years, origin: platformOrigin(ctx), chatgpt: !!ctx.mcp?.chatgpt, owner: (ctx.mcp?.role ?? "owner") === "owner" })
               : checkDomainForAi(ctx.db, ctx.companyId, app, env, ctx.env)
     }),
 
@@ -514,7 +514,9 @@ export function companyInfoTools(ctx: ToolContext) {
         const applyIdentity = async (): Promise<Record<string, unknown>> => {
           if (clear) {
             await clearCompanyIdentity(ctx.db, ctx.companyId);
-            return { identity: null, identityCleared: true };
+            // (the owner's details, saved for another company, apply again)
+            const now = await getIdentity(ctx.db, ctx.companyId);
+            return { identity: now, identityCleared: true, ...(now?.sameAs ? { note: `This company has no details of its own now: it uses those of ${now.sameAs}. To delete those too: clearIdentity there.` } : {}) };
           }
           if (nextIdentity) {
             await saveIdentity(ctx.db, ctx.companyId, nextIdentity, "agent");

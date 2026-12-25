@@ -2,6 +2,7 @@
 // pause, resume, stop) and adCampaign (draft, propose, launch, discard).
 // A campaign runs only after the founder's click on a confirm link
 // (propose gives it; the card's action approves and launches it).
+import { getIdentity } from "../../platform/company-identity";
 import { tool } from "ai";
 import { z } from "zod/v4";
 import type { ToolContext } from "../../mcp/tools/context";
@@ -121,7 +122,8 @@ export function adsTools(ctx: ToolContext) {
           const out = await draftCampaign(e, company(), a, a.campaign || undefined, Date.now(), own);
           if (!out.ok) return { error: out.error };
           if (out.row.status === "draft" && out.row.card_id) closeCard(out.row.card_id, "Replaced: the campaign changed. A new card asks again.");
-          return { campaign: campaignView(out.row), next: "Show the founder what it says, then adCampaign propose." };
+          const id = await getIdentity(e.DB, ctx.companyId);
+          return { campaign: campaignView(out.row), next: `Show the founder what it says, then adCampaign propose.${!id?.sameAs ? "" : (ctx.mcp?.role ?? "owner") === "owner" ? ` The advertiser is ${id.organization || id.name}, the same as ${id.sameAs}: ask if that is right for this company (else updateCompany identity, and draft again).` : " The advertiser comes from the owner's details: the owner checks it on the confirm page."}` };
         }
         const r = await row(a.campaign);
         if (!r) return { error: "campaign: the id of one of this company's campaigns (adsStatus lists them)." };

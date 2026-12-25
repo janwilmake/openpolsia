@@ -84,7 +84,7 @@ const DONE: Record<string, string> = {
   renew_on: "Auto-renew is on.",
   renew_off: "Auto-renew is off: the domain ends on its date.",
   identity: "Company details saved.",
-  identity_deleted: "Saved company details deleted."
+  identity_deleted: "This company's own details are deleted."
 };
 
 /** dashId: the company of /dashboard/<company>/domains, by its slug or id
@@ -296,7 +296,7 @@ async function render(
       refusal: el.ok ? null : el.error,
       sandbox: sandboxOn(env),
       tax: taxOn(env),
-      form: o.form || { ...(other ? { email: other.email, save: "0" } : formOf(savedRaw, user.email)), registrant: o.registrant ?? ((other ?? email)?.client ? "client" : "self"), ...o.numbers },
+      form: o.form || { ...(savedRaw?.sameAs ? { save: "0" } : {}), ...(other ? { email: other.email, save: "0" } : formOf(savedRaw, user.email)), registrant: o.registrant ?? ((other ?? email)?.client ? "client" : "self"), ...o.numbers },
       saved,
       unconfirmed: !!email && !email.confirmed,
       // A failed submit, or the founder's "change": the full form
@@ -322,7 +322,7 @@ async function render(
   const items = await Promise.all(
     regs.map(async (r) => ({ view: regView(r, Date.now(), pricingV3BillingOn(env)), dns: r.state === "registered" && r.zone_id ? await dnsOf(env, r) : null, retry: failedRenewalOpen(r), closed: (r.state === "failed" || r.state === "refunded") && !!(await notSold(env, r.domain, user.email)) }))
   );
-  const identity = { values: o.identityForm ? { ...o.identityForm, postalCode: o.identityForm.postal_code } : savedRaw || {}, saved: !!savedRaw, open: !!o.identityForm };
+  const identity = { values: o.identityForm ? { ...o.identityForm, postalCode: o.identityForm.postal_code } : savedRaw || {}, saved: !!savedRaw && !savedRaw.sameAs, sameAs: savedRaw?.sameAs, open: !!o.identityForm };
   const html = domainSalesPageHTML({ company: { id: company.id, name: company.name, slug: company.slug }, brand: brandOfHost(url.hostname), notice: o.notice, buy, renew, moveIn, regs: items, identity, email: user.email, name: user.name ?? null, image: user.image ?? null, approvals: await pendingCount(env.DB, user.id) });
   return new Response(html, { status, headers: SALES_PAGE_HEADERS });
 }
