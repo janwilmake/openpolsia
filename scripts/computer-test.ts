@@ -1221,6 +1221,76 @@ await test("a lot of files to put back has its own time, not what is left of the
   }
 });
 
+await test("an alarm that comes while another one works only waits: files are stored once, the container is ended once", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "echo x > a", wait: 10 });
+  const { box } = w.of("shop");
+  let go!: () => void;
+  const gate = new Promise<void>((r) => (go = r));
+  const { put } = w.FILES;
+  const { destroy } = box;
+  let puts = 0;
+  let ends = 0;
+  (w.FILES as any).put = async (...a: any[]) => (puts++, await gate, (put as any)(...a));
+  box.destroy = async () => (ends++, destroy());
+  await shop("off");
+  await until(async () => puts, (n) => n === 1);
+  const second = w.of("shop").now().alarm();
+  assert.equal(await Promise.race([second.then(() => "waits"), quiet(1500).then(() => "works too")]), "waits");
+  assert.ok((await soon(w, "shop")) > 50_000, "it comes again in a minute");
+  go();
+  await isOff(shop);
+  assert.deepEqual([puts, ends], [1, 1]);
+
+  // One that never ends doesn't hold up the others for longer than 15 minutes
+  const side = as(w, "side");
+  await side("grant", { id: "a", minutes: 60, days: 365 });
+  await side("run", { cmd: "echo x > a", wait: 10 });
+  const x = w.of("side");
+  x.box.destroy = () => new Promise(() => {});
+  puts = 0;
+  (w.FILES as any).put = (...a: any[]) => (puts++ ? (put as any)(...a) : new Promise(() => {}));
+  await side("off");
+  await until(async () => puts, (n) => n === 1);
+  later(14 * MIN);
+  await x.now().alarm();
+  assert.equal(puts, 1);
+  x.box.destroy = async () => x.box.crash();
+  later(2 * MIN);
+  await x.now().alarm();
+  assert.deepEqual([puts, (await x.storage.get("s")).phase, x.box.running], [2, "off", false]);
+});
+
+await test("a save that is cut off while a file is on its way: that copy goes, only the one of the next save is kept", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "echo x > a", wait: 10 });
+  const { put } = w.FILES;
+  let go!: () => void;
+  const gate = new Promise<void>((r) => (go = r));
+  let puts = 0;
+  // (stored, but the answer comes after the save was ended)
+  (w.FILES as any).put = async (...a: any[]) => {
+    const first = puts++ === 0;
+    const r = await (put as any)(...a);
+    if (first) await gate;
+    return r;
+  };
+  const { storage, q } = w.of("shop");
+  await storage.put("s", { ...(await storage.get("s")), savedAt: Date.now() - 11 * MIN });
+  later(6000);
+  await until(async () => w.FILES.keys().length, (n) => n === 1);
+  await shop("off");
+  await isOff(shop);
+  assert.equal(w.FILES.keys().length, 2);
+  go();
+  await until(async () => w.FILES.keys().length, (n) => n === 1);
+  assert.deepEqual(w.FILES.keys(), q("SELECT key FROM kept").map((k: any) => k.key));
+});
+
 await test("openpolsia.json: \"computer\" is owner or open; it isn't named where other apps read", () => {
   const p = (x: unknown) => parseAppSettings(JSON.stringify(x)) as any;
   assert.equal(p({ computer: "owner" }).computer, "owner");

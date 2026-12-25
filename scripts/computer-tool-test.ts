@@ -504,6 +504,86 @@ await test("an answer got lost and the job ended: job \"last\" has it, without r
   assert.equal(x.own("side").q("SELECT id FROM jobs").length, 2);
 });
 
+await test("last: only this connection's own jobs, never setup.sh; its command is in the answer; another connection can't stop it that way", async () => {
+  const x = world();
+  await x.side.call({ command: "echo 'echo setup' > setup.sh" });
+  await sleeps(x);
+  await toEnd(x, x.side.call({ command: "echo mine" }));
+  assert.deepEqual(x.own("side").q("SELECT name FROM jobs ORDER BY at DESC, rowid DESC").slice(0, 2).map((j) => j.name).sort(), ["echo mine", "setup.sh"]);
+  const a = await x.side.call({ job: "last" });
+  assert.deepEqual([a.output, a.command], ["mine", "echo mine"]);
+  x.w.main.prepare("INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g-2', 'u_jan', NULL, 'full', 'c', 'X', 'x')").run();
+  const other = { grantId: "g-2" };
+  const run = x.side.call({ command: "sleep 1; echo done" });
+  await until(() => x.own("side").q("SELECT 1 FROM jobs WHERE state = 'running'").length, "running");
+  assert.match((await x.side.call({ job: "last", stop: true }, other)).error, /no earlier job of this connection/);
+  assert.deepEqual([(await run).state, (await run).output], ["done", "done"]);
+  await x.side.call({ command: "echo theirs" }, other);
+  assert.equal((await x.side.call({ job: "last" })).output, "done");
+  assert.equal((await x.side.call({ job: "last" }, other)).output, "theirs");
+});
+
+await test("off, and the answer got lost: \"last\" still has what it printed, marked, without a start", async () => {
+  const x = world();
+  await x.side.call({ command: "echo result-42", off: true });
+  await until(async () => (await x.own("side").storage.get("s")).phase === "off" && !x.side.used().held, "off");
+  const a = await x.side.call({ job: "last" });
+  assert.deepEqual([a.state, a.output, a.computer], ["done", "result-42", "off"]);
+  assert.match(JSON.parse((await x.side.raw({ job: "last" })).content[0].text).output, MARKS);
+  assert.equal(x.own("side").box.running, false);
+});
+
+await test("off waits for another chat's look", async () => {
+  const x = world();
+  await x.side.call({ command: "echo hi > t.txt" });
+  const { box } = x.own("side");
+  const exec = box.exec;
+  let looks = 0;
+  let ended = false;
+  box.exec = async (cmd: string[], o: any) => {
+    const r = await exec(cmd, o);
+    if (!/peek\.err/.test(cmd.join(" ")) || looks++) return r;
+    const out = r.output;
+    r.output = async () => {
+      const v = await out();
+      await new Promise((z) => setTimeout(z, 1500));
+      ended = true;
+      return v;
+    };
+    return r;
+  };
+  const look = x.side.call({ job: "last", look: "t.txt" });
+  await until(() => looks, "looking");
+  const a = await x.side.call({ command: "echo short", off: true });
+  assert.deepEqual([a.output, a.computer, ended], ["short", "going off", true]);
+  await look;
+});
+
+await test("a job that waits while the container won't go holds no money; it runs, and is paid, after that", async () => {
+  const x = world();
+  await x.side.call({ command: "echo hi" });
+  const { box } = x.own("side");
+  const destroy = box.destroy;
+  box.destroy = async () => {
+    throw new Error("no");
+  };
+  await x.side.call({ command: "echo hi2", off: true });
+  await until(() => !x.side.used().held, "released");
+  const { used } = x.side.used();
+  const q = x.side.call({ command: "echo queued" });
+  await until(() => x.own("side").q("SELECT 1 FROM jobs WHERE state = 'queued'").length, "queued");
+  later(MIN);
+  await x.own("side").storage.setAlarm(Date.now());
+  await until(() => !x.side.used().held, "released with a job that waits");
+  assert.equal(x.own("side").q("SELECT 1 FROM jobs WHERE state = 'queued'").length, 1);
+  assert.equal(x.side.used().used, used);
+  box.destroy = destroy;
+  later(MIN);
+  assert.equal((await toEnd(x, q)).output, "queued");
+  await sleeps(x);
+  assert.ok(x.side.used().used > used);
+});
+
 await test("a slow answer to a command's start: its result is still saved once", async () => {
   const x = world();
   await x.side.call({ command: "echo warm" });

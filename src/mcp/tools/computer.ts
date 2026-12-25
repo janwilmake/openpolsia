@@ -86,7 +86,7 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
       save: z.record(z.string(), z.string()).optional().describe('Results to keep: file there -> company path, e.g. {"out.mp4":"videos/spring.mp4"}. Saved when the command ends well. In apps/ up to 10 MB a file'),
       look: z.string().optional().describe('A picture or video there to see, e.g. "out.mp4" (a video: 9 frames)'),
       minutes: z.number().positive().max(L.jobMostMs / MIN).optional().describe(`The most the command may take (default ${L.jobMs / MIN})`),
-      job: z.string().optional().describe('Instead of command: how this earlier job is doing ("last": the newest)'),
+      job: z.string().optional().describe('Instead of command: how this earlier job is doing ("last": the newest of this connection, maybe of another chat: check its command)'),
       stop: z.boolean().optional().describe("With job: stop it"),
       off: z.boolean().optional().describe("Nothing follows: turn it off once this is done well"),
       monthlyLimit: z.number().min(0).max(COMPUTER_MONTH.maxUsd).optional().describe("Alone: USD the computer may cost a month. Lower at once; higher gives a link the founder confirms")
@@ -119,8 +119,11 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
       let answer: any;
       if (job) {
         if (files.length || Object.keys(save).length) return { error: "files and save go with a command." };
-        const id = job === "last" ? ((await ownComputer(env, ctx.companyId, "jobs", {})) as { jobs?: { id: string }[] }).jobs?.[0]?.id : job;
-        if (!id) return { error: "There is no earlier job." };
+        // ("last" is this connection's own newest: not a colleague's, nor setup.sh)
+        const mine: any = job === "last" ? await ownComputer(env, ctx.companyId, "jobs", { grantId: mcp.grantId }) : null;
+        if (mine?.error) return { error: mine.error };
+        const id = mine ? mine.jobs[0]?.id : job;
+        if (!id) return { error: "There is no earlier job of this connection." };
         answer = await ownComputer(env, ctx.companyId, stop ? "stop" : "jobs", { id });
       } else {
         // Refused here, before a computer starts
@@ -145,10 +148,12 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
       while (!answer.error && !stop && ["queued", "running"].includes(answer.job.state) && Date.now() < until) answer = await ownComputer(env, ctx.companyId, "jobs", { id: answer.job.id, wait: 10 });
       if (answer.error) return { error: answer.error, thisMonth: month() };
 
-      const { id, state, seconds, exit, note, output, cut, log, saved } = answer.job;
+      const { id, name, state, seconds, exit, note, output, cut, log, saved } = answer.job;
       const busy = ["queued", "running"].includes(state);
       const out: Record<string, unknown> = {
         job: id,
+        // (chats can share a connection: its first line says whose it is)
+        ...(job ? { command: name } : {}),
         state,
         ...(seconds !== undefined ? { seconds } : {}),
         ...(exit !== undefined ? { exit } : {}),

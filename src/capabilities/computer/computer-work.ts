@@ -287,6 +287,13 @@ interface Job {
   tries: number;
   note: string | null;
   result: string | null;
+  /** The company's own: the end of what it printed, as JSON (Printed), for when it is off */
+  out: string | null;
+}
+interface Printed {
+  output?: string;
+  cut?: boolean;
+  log?: string;
 }
 interface Run {
   id: number;
@@ -344,11 +351,14 @@ export class ComputerWork {
   private own = false;
   /** Calls that may just have got minutes for a start that comes */
   private asking = 0;
+  /** Looks (peek) that are going on: no jobs, but "off" of another chat waits for them */
+  private looking = 0;
   private holding: Promise<void> | null = null;
   /** Why the company gave no more minutes */
   private refused?: string;
   private stopSaving?: AbortController;
-  private working = false;
+  /** Since when an alarm works; 0: none does */
+  private working = 0;
   /** Bytes requests of its programs may still send (wayOut), by request */
   private held = new Map<string, { n: number; at: number }>();
 
@@ -366,7 +376,7 @@ export class ComputerWork {
     for (const t of [
       `grants (id TEXT PRIMARY KEY, ms INTEGER NOT NULL, left INTEGER NOT NULL, at INTEGER NOT NULL, ends INTEGER NOT NULL)`,
       `runs (id INTEGER PRIMARY KEY AUTOINCREMENT, ready INTEGER NOT NULL, seen INTEGER NOT NULL, ended INTEGER, used INTEGER NOT NULL DEFAULT 0, back INTEGER NOT NULL DEFAULT 0, out INTEGER NOT NULL DEFAULT 0, why TEXT)`,
-      `jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, arg TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, began INTEGER, ended INTEGER, exit INTEGER, most INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, note TEXT, result TEXT)`,
+      `jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, arg TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, began INTEGER, ended INTEGER, exit INTEGER, most INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, note TEXT, result TEXT, out TEXT)`,
       `kept (path TEXT PRIMARY KEY, key TEXT NOT NULL, size INTEGER NOT NULL, mtime REAL NOT NULL, sign TEXT)`,
       `links (token TEXT PRIMARY KEY, key TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, type TEXT NOT NULL, ends INTEGER NOT NULL)`,
       // Held minutes that are over, until the company heard what they used
@@ -523,7 +533,9 @@ export class ComputerWork {
   private async settle(): Promise<void> {
     const s = await this.state();
     if (!s || !this.own || this.holding) return;
-    if ((s.phase === "off" || s.phase === "closing") && !this.run() && !this.asking && !this.rows(`SELECT 1 FROM jobs WHERE state = 'queued' LIMIT 1`).length)
+    // (a container that won't go can take long: what waits asks for its own minutes when it starts)
+    const stuck = s.phase === "closing" && s.over !== undefined;
+    if ((s.phase === "off" || s.phase === "closing") && !this.run() && (stuck || (!this.asking && !this.rows(`SELECT 1 FROM jobs WHERE state = 'queued' LIMIT 1`).length)))
       this.store.transactionSync(() => {
         this.sql.exec(`INSERT INTO owed (id, ms) SELECT id, ms - left FROM grants WHERE id LIKE 'hold-%'`);
         this.sql.exec(`DELETE FROM grants WHERE id LIKE 'hold-%'`);
@@ -577,6 +589,7 @@ export class ComputerWork {
     }
     if (op === "jobs") return this.jobs(a);
     if (op === "off") {
+      for (const end = now + WAIT.short; a.unlessBusy && this.looking && Date.now() < end; s = (await this.state()) ?? s) await new Promise((r) => setTimeout(r, 200));
       if (s.phase === "off" || (a.unlessBusy && this.rows(`SELECT 1 FROM jobs WHERE state IN ('queued', 'running') LIMIT 1`).length)) return this.account(s, now);
       // What waits goes too, now: what is asked after this starts it again
       this.endAll("queued", OUT.asked);
@@ -601,7 +614,9 @@ export class ComputerWork {
     await this.set(s, { touched: now });
     if (op === "peek" || op === "write") {
       if (!(await this.wake(s))) return { starting: true, computer: s.phase === "closing" || s.want ? "going off, then on again" : "starting" };
-      return op === "peek" ? this.peek(a) : this.write(a);
+      if (op === "write") return this.write(a);
+      this.looking++;
+      return this.peek(a).finally(() => void this.looking--);
     }
     return this.add(op, a, s, now);
   }
@@ -685,7 +700,7 @@ export class ComputerWork {
       }
       const now = Date.now();
       const acc = this.account((await this.state())!, now);
-      if (!j) return { ...acc, jobs: this.rows<Job>(`SELECT * FROM jobs ORDER BY at DESC, rowid DESC LIMIT 15`).map((x) => this.shown(x, now)) };
+      if (!j) return { ...acc, jobs: this.rows<Job>(`SELECT * FROM jobs ${a.grantId ? `WHERE json_extract(arg, '$.by.grantId') = ? ` : ""}ORDER BY at DESC, rowid DESC LIMIT 15`, ...(a.grantId ? [String(a.grantId)] : [])).map((x) => this.shown(x, now)) };
       return { ...acc, job: { ...this.shown(j, now), ...(j.kind === "run" && j.state !== "queued" ? await this.output(j) : {}) } };
     }
   }
@@ -700,7 +715,8 @@ export class ComputerWork {
       ...(j.result ? (JSON.parse(j.result) as object) : {})
     };
   }
-  private async output(j: Job): Promise<{ output?: string; cut?: boolean; log?: string }> {
+  private async output(j: Job): Promise<Printed> {
+    if (j.out) return JSON.parse(j.out) as Printed;
     const log = `${WORK}/.jobs/${j.id}.log`;
     if (!this.box?.running) return {};
     try {
@@ -835,6 +851,9 @@ export class ComputerWork {
       if (exit === undefined) continue;
       if (exit !== "-") {
         const code = Number(exit);
+        // (kept here too: whoever asks later may find the computer off)
+        const said = this.own ? await this.output(j) : {};
+        if (said.output !== undefined) this.sql.exec(`UPDATE jobs SET out = ? WHERE id = ?`, JSON.stringify(said), j.id);
         // It ended well: its results to the company's files, then it is done
         const out = code === 0 && argOf(j).saves?.length ? this.next(j.id, "out") : undefined;
         if (out) {
@@ -1245,10 +1264,12 @@ export class ComputerWork {
     if (!s) return;
     this.own = !!s.own;
     // A new version of the server, or Cloudflare after 15 minutes, can end this
-    // one halfway: then another comes. While this one works it only waits
+    // one halfway: then another comes. While this one works it only waits, those
+    // 15 minutes at most
     await this.store.setAlarm(Date.now() + MIN);
-    if (this.working) return;
-    this.working = true;
+    const mine = Date.now();
+    if (this.working && mine - this.working < 15 * MIN) return;
+    this.working = mine;
     try {
       if (s.gone) await this.forget(s);
       else if (s.over !== undefined) await this.goOff(s, s.over);
@@ -1261,7 +1282,7 @@ export class ComputerWork {
     } catch (e) {
       console.error("computer alarm", s.phase, String((e as Error)?.message || e).slice(0, 200));
     } finally {
-      this.working = false;
+      if (this.working === mine) this.working = 0;
     }
     await this.settle().catch((e) => console.error("computer: the wallet wasn't told", String((e as Error)?.message || e).slice(0, 200)));
     s = await this.state();
