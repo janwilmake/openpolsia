@@ -120,6 +120,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   callApp: destructive("Call App as You", false, true),
   // As callApp on an own app; another company's app may cost credit there
   useApp: destructive("Use an App", false, true),
+  // Any command, with the web; a result can replace a file (its earlier version to the trash)
+  computer: destructive("Use the Company's Computer", false, true),
   promoteApp: destructive("Put App Live", true, true),
   rollbackApp: destructive("Roll Back App", false, true),
   deleteApp: destructive("Delete App", true, true),
