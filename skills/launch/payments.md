@@ -44,7 +44,7 @@ Free calls a day for callers without an account (agents), then prepaid credit. W
 { "open": { "free": { "ip": 5, "email": 10, "google": 50, "firmkit": 100 }, "price": 1, "maxPrice": 20 } }
 ```
 
-- `free` per caller per UTC day (also `microsoft`). `firmkit`: another company's app whose `fetch` sets `Firmkit-Pay` to the host it calls (a redirect to another host gets no proof; its `Firmkit-Caller` is a JWT, keys at https://firmkit.ai/.well-known/jwks.json). `price`: cents a call. The app may answer `X-Price: <cents>` (at most `open.maxPrice`); a 5xx is free.
+- `free` per caller per UTC day (also `microsoft`). `firmkit`: another company's app whose `fetch` sets `Firmkit-Pay` to the host it calls (a redirect to another host gets no proof; its `Firmkit-Caller` is a JWT, keys at https://firmkit.ai/.well-known/jwks.json). `price`: cents a call. The app may answer `X-Price: <cents>` (at most `open.maxPrice`); a 5xx is free. `paid: ["/orders"]`: exact paths where free calls don't count.
 - Callers: `/.firmkit/key`, `/.firmkit/buy` (from about €5, to the company's Stripe), `/.firmkit/balance`.
 - Other companies' agents top up alone when the person who pays for that company allowed Agents buying (a box when they save a card, or the link in useApp's 402; one monthly most, €20 by default, across their companies). An app whose single call can cost more than one top-up is never paid this way.
 - `useApp` with another company's open app's address: as this company (owner or admin); a 402 has a `buy` link for the founder, and an Agents buying link when its payer hasn't allowed it (give it to them; after their yes, call again).
