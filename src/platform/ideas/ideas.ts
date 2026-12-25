@@ -799,7 +799,7 @@ async function newsWithoutRuns(db: D1Database, now: number): Promise<NewsRow[]> 
       `SELECT r.user_id, r.grant_id, s.lang, u.email, u.brand, 1 AS off FROM (
           SELECT user_id, grant_id FROM ideas_run r WHERE asked = 0 AND at <= ?1 AND substr(at, 12, 2) = ?2 AND NOT EXISTS (SELECT 1 FROM ideas_run l WHERE l.user_id = r.user_id AND l.asked = 0 AND l.day > r.day)
           UNION ALL
-          SELECT user_id, grant_id FROM ideas_email e WHERE news = ${OFF} AND substr(at, 12, 2) = ?6 AND NOT EXISTS (SELECT 1 FROM ideas_email l WHERE l.user_id = e.user_id AND l.at > e.at) AND NOT EXISTS (SELECT 1 FROM ideas_run l WHERE l.user_id = e.user_id AND l.asked = 0)
+          SELECT user_id, grant_id FROM ideas_email e WHERE news = ${OFF} AND substr(at, 12, 2) = ?6 AND NOT EXISTS (SELECT 1 FROM ideas_email l WHERE l.user_id = e.user_id AND l.news = ${OFF} AND l.at > e.at) AND NOT EXISTS (SELECT 1 FROM ideas_run l WHERE l.user_id = e.user_id AND l.asked = 0)
         ) r JOIN "user" u ON u.id = r.user_id LEFT JOIN ideas_state s ON s.user_id = r.user_id
         WHERE s.stopped_at IS NULL AND (s.skip_until IS NULL OR s.skip_until <= ?3) AND u.email IS NOT NULL AND u.emailVerified = 1
           AND NOT EXISTS (SELECT 1 FROM ideas_email e WHERE e.user_id = r.user_id AND e.at > ?4)

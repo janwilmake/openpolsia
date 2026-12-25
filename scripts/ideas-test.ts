@@ -1649,6 +1649,10 @@ await test("the scheduled run comes no more: what other routines did still goes 
   assert.equal(await sendNews(env, at(KEEP_DAYS + 2)), 1);
   assert.match(plainOf(lastMail()), /- Much later\n/);
   assert.equal(await sendNews(env, at(KEEP_DAYS + 3)), 0, "nothing new");
+  // Ideas they ask for in a chat don't end them
+  assert.equal((await send("ann", [idea("a1")], at(KEEP_DAYS + 3, 5), { founderAsks: true })).isError, false);
+  did(at(KEEP_DAYS + 5, 0), "After the chat");
+  assert.equal(await sendNews(env, at(KEEP_DAYS + 5)), 1);
 
   // The run comes late, or is on again: its ideas still go out, and count
   await ready();
