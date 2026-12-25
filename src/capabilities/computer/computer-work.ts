@@ -384,6 +384,8 @@ export class ComputerWork {
   private asking = 0;
   /** Looks (peek) that are going on: no jobs, but "off" of another chat waits for them */
   private looking = 0;
+  /** Jobs whose start is under way */
+  private launching = new Set<string>();
   private holding: Promise<void> | null = null;
   /** Why the company gave no more minutes */
   private refused?: string;
@@ -695,7 +697,8 @@ export class ComputerWork {
     // (the company's own: the same work again while it runs, as when an answer got lost)
     const extra: JobArg = this.own && kind === "run" ? { files: a.files as string[], saves: a.saves as JobArg["saves"], by: a.by as OwnBy, step: (a.files as string[]).length ? "in" : "cmd", ...offOf(a) } : {};
     const same = extra.step && this.rows<{ id: string }>(`SELECT id FROM jobs WHERE state IN ('queued', 'running') AND json_extract(arg, '$.cmd') = ? AND json_extract(arg, '$.files') = ? AND json_extract(arg, '$.saves') = ?`, String(a.cmd), JSON.stringify(a.files), JSON.stringify(a.saves))[0];
-    if (same) return this.jobs({ ...a, id: same.id });
+    // (its `off` stays as it was: whoever asked first may go on after it)
+    if (same) return this.jobs({ id: same.id, wait: a.wait });
     const waiting = this.rows<{ n: number }>(`SELECT COUNT(*) AS n FROM jobs WHERE state IN ('queued', 'running')`)[0].n;
     if (waiting >= L.queue) return no("limit", `There are ${waiting} jobs already: wait for them or stop some.`);
     const path = kind === "run" ? null : workPath(a.path);
@@ -731,6 +734,7 @@ export class ComputerWork {
     const find = () => this.rows<Job>(`SELECT * FROM jobs WHERE id = ?`, id)[0];
     if (id && !find()) return no("bad", "There is no such job (the last 200 are remembered).");
     if (id && this.own && a.off) this.sql.exec(`UPDATE jobs SET arg = json_patch(arg, ?) WHERE id = ? AND state IN ('queued', 'running')`, JSON.stringify(offOf(a)), id);
+    if (id && this.own && a.off === false) this.sql.exec(`UPDATE jobs SET arg = json_remove(arg, '$.off', '$.look') WHERE id = ?`, id);
     for (;;) {
       const s = (await this.state())!;
       if (s.phase === "ready" && this.box?.running) await inTime(WAIT.call, () => this.poll()).catch(() => {});
@@ -833,7 +837,15 @@ export class ComputerWork {
       else await this.launch(box, j);
     }
   }
-  private launch = (box: Box, j: Job): Promise<void> =>
+  private launch(box: Box, j: Job): Promise<void> {
+    this.launching.add(j.id);
+    return this.launched(box, j).finally(() => {
+      this.launching.delete(j.id);
+      // (its time counts from here)
+      this.sql.exec(`UPDATE jobs SET began = ? WHERE id = ? AND state = 'running'`, Date.now(), j.id);
+    });
+  }
+  private launched = (box: Box, j: Job): Promise<void> =>
     this.startRun(box, j).catch(async (e) => {
       // (it may have begun all the same: ended before anyone hears it failed. Not possible: poll says what became of it)
       const ended = await boxSh(box, jobDrop(j.id)).then(() => true, () => false);
@@ -880,7 +892,8 @@ export class ComputerWork {
         await this.dropPart(j);
       } else this.move(j);
     }
-    const jobs = all.filter((x) => !moving(x));
+    // (one that is being started has no process yet: not gone)
+    const jobs = all.filter((x) => !moving(x) && !this.launching.has(x.id));
     const lines = (await boxSh(box, jobPoll(jobs.map((j) => j.id)))).split("\n");
     const disk = lines.find((l) => l.startsWith("disk "))?.split(" ");
     if (disk) {
@@ -923,15 +936,35 @@ export class ComputerWork {
 
   // ---------- Files in and out ----------
 
-  /** Where a file is until all of it came in */
-  private partOf = (id: string, path: string) => `${path}.${id}.part`;
+  /** Where a file is really written: its folder made, links followed as a
+   *  program would, so a link stays one; never a folder, never outside /work */
+  private async place(path: string): Promise<string> {
+    const long = (p: string) => new TextEncoder().encode(p.split("/").pop()).length > 255;
+    if (long(path)) throw new Said("Its name is too long for the computer: at most 255 bytes. Give it a shorter one.");
+    const [said, ...rest] = (
+      await boxSh(
+        this.box!,
+        `p=${shq(path)}; mkdir -p "$(dirname "$p")" 2>/dev/null; w=$(readlink -f ${WORK}); if ! r=$(readlink -f "$p"); then echo none; else case "$r" in "$w"/*) if [ -e "$r" ] && [ ! -f "$r" ]; then echo folder; else printf 'at %s/' "\${r#"$w"/}"; fi;; *) echo out;; esac; fi`
+      )
+    ).split(" ");
+    const name = path.slice(WORK.length + 1);
+    if (said.trim() === "folder") throw new Said(`"${name}" is a folder on the computer (or no plain file): move it away first, or give the file another name.`);
+    if (said.trim() === "out") throw new Said(`"${name}" is a link to outside ${WORK} on the computer: remove the link first.`);
+    const to = rest.join(" ").replace(/\/\s*$/, "");
+    if (said !== "at" || !to || long(to)) throw new Said(`"${name}" can't be made on the computer: one of its folders is a file, a link leads nowhere, or the disk is full.`);
+    return `${WORK}/${to}`;
+  }
+  /** ... and where it is until all of it came in: a short name of its own next to that */
+  private partOf = (id: string, to: string) => `${to.slice(0, to.lastIndexOf("/"))}/.${id}.part`;
   /** A file that comes in, written next to its place (`write`: its size then)
-   *  and put there when all of it is there: what was there stays until then */
-  private async inPlace(id: string, path: string, write: (tmp: string) => Promise<number>): Promise<number> {
-    const tmp = shq(this.partOf(id, path));
+   *  and put there when all of it is there: what was there stays until then,
+   *  and gives it its mode (a script stays one). `to`: from place() */
+  private async inPlace(id: string, to: string, write: (tmp: string) => Promise<number>): Promise<number> {
+    const tmp = shq(this.partOf(id, to));
+    const at = shq(to);
     try {
-      const size = await write(this.partOf(id, path));
-      const whole = await boxSh(this.box!, `[ "$(wc -c < ${tmp})" -eq ${size} ] && mv ${tmp} ${shq(path)}`).then(() => true, () => false);
+      const size = await write(this.partOf(id, to));
+      const whole = await boxSh(this.box!, `[ "$(wc -c < ${tmp})" -eq ${size} ] && { [ ! -e ${at} ] || chmod "$(stat -c %a ${at})" ${tmp}; } && [ ! -d ${at} ] && mv -f ${tmp} ${at}`).then(() => true, () => false);
       if (!whole) throw new Said("The file couldn't be put in its place: something on the computer changed it while it came in. Try again with a new link.");
       return size;
     } catch (e) {
@@ -942,7 +975,7 @@ export class ComputerWork {
   private async dropPart(j: Job): Promise<void> {
     const { path, files = [] } = argOf(j);
     const all = j.kind === "get" ? [path!] : files.map((f) => workPath(f)!);
-    if (all.length) await boxSh(this.box!, `rm -f ${all.map((f) => shq(this.partOf(j.id, f))).join(" ")}`).catch(() => {});
+    if (all.length) await boxSh(this.box!, all.map((f) => `r=$(readlink -f ${shq(f)}) && rm -f "$(dirname "$r")/.${j.id}.part"`).join("; ") + "; true").catch(() => {});
   }
   private move(j: Job, told: object = {}): void {
     const c = new AbortController();
@@ -979,8 +1012,10 @@ export class ComputerWork {
       if (f.error) throw new Said(`${path}: ${f.error}`);
       if (f.url) await this.fetchIn(id, to, f.url, signal);
       else {
-        await boxSh(this.box!, `mkdir -p "$(dirname ${shq(to)})"`);
-        await this.inPlace(id, to, (tmp) =>
+        const at = await this.place(to).catch((e) => {
+          throw e instanceof Said ? new Said(`${path}: ${e.message}`) : e;
+        });
+        await this.inPlace(id, at, (tmp) =>
           boxFill(this.box!, tmp, new Blob([f.bytes as Uint8Array<ArrayBuffer>]).stream(), { signal }).catch((e) => {
             throw e instanceof BoxFull ? new Said(`${path} couldn't be written: the disk may be full.`) : e;
           })
@@ -1024,6 +1059,8 @@ export class ComputerWork {
   }
   /** A link's file onto the computer: a download link of a company here, or any public address */
   private async fetchIn(id: string, path: string, link: string, signal: AbortSignal): Promise<object> {
+    // (first: a link may work only once)
+    const to = await this.place(path);
     const res = await this.opened(link, signal);
     if (res.status !== 200 || !res.body) {
       res.body?.cancel().catch(() => {});
@@ -1031,7 +1068,7 @@ export class ComputerWork {
     }
     let { size, mark } = this.known(res);
     const box = this.box!;
-    const free = Number(await boxSh(box, `mkdir -p "$(dirname ${shq(path)})"; df -Pk ${WORK} | tail -1 | awk '{print $4}'`)) * 1024;
+    const free = Number(await boxSh(box, `df -Pk ${WORK} | tail -1 | awk '{print $4}'`)) * 1024;
     const most = Math.min(L.fileBytes, free - 200 * 1024 * 1024);
     const tooLarge = () => `The file doesn't fit: ${size ? sizeText(size) + ", with " : ""}${sizeText(Math.max(0, free))} free on the computer, and at most ${sizeText(L.fileBytes)} a file.`;
     if (size > most) {
@@ -1040,7 +1077,7 @@ export class ComputerWork {
     }
     let body: ReadableStream = res.body;
     let at = 0;
-    const bytes = await this.inPlace(id, path, async (tmp) => {
+    const bytes = await this.inPlace(id, to, async (tmp) => {
       for (let tries = 1; ; tries++) {
         try {
           if (tries > 1) {
@@ -1604,12 +1641,13 @@ export class ComputerWork {
     const j = this.rows<Job>(`SELECT * FROM jobs WHERE ended >= ? AND id NOT LIKE 'setup%' ORDER BY ended DESC, rowid DESC LIMIT 1`, s.since)[0];
     return j?.state === "done" && argOf(j).off ? j : null;
   }
-  /** The look asked with it, once */
+  /** The look asked with it, until there is a picture */
   private async see(j: Job): Promise<void> {
     const cmd = argOf(j).look;
     if (!cmd || ((await this.store.get("seen")) as Seen | undefined)?.id === j.id) return;
     const answer = await this.peek({ cmd }).catch(() => no("failed", "looking took too long"));
-    await this.store.put("seen", { id: j.id, cmd, answer } satisfies Seen);
+    // (only a picture: what went wrong now may work for whoever looks later)
+    if ((answer.bytes as Uint8Array | undefined)?.byteLength) await this.store.put("seen", { id: j.id, cmd, answer } satisfies Seen);
   }
 
   /** It went away by itself, or gives no answer */

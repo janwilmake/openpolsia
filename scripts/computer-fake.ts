@@ -27,6 +27,21 @@ const tool = (name: string, text: string) => existsSync(join("/usr/bin", name)) 
 if (existsSync("/bin/dash")) symlinkSync("/bin/dash", join(bin, "sh"));
 // (CI has no ffmpeg: a start only asks whether it is there)
 if (!(process.env.PATH ?? "").split(":").some((d) => existsSync(join(d, "ffmpeg")))) tool("ffmpeg", "#!/bin/sh\nexit 0\n");
+// Debian's stat -c %a and readlink -f (which takes a last part that isn't there), on a Mac
+if (process.platform === "darwin") {
+  writeFileSync(join(bin, "stat"), `#!/bin/sh\nexec /usr/bin/stat -f %Lp "$3"\n`, { mode: 0o755 });
+  const link = `import os, sys
+p = sys.argv[2]
+for _ in range(40):
+    d = os.path.realpath(os.path.dirname(p))
+    if not os.path.isdir(d): sys.exit(1)
+    p = os.path.join(d, os.path.basename(p))
+    if not os.path.islink(p): print(p); sys.exit(0)
+    p = os.path.join(d, os.readlink(p))
+sys.exit(1)
+`;
+  writeFileSync(join(bin, "readlink"), `#!/usr/bin/env python3\n${link}`, { mode: 0o755 });
+}
 tool("setsid", `#!/usr/bin/perl\nuse POSIX;\nif (my $p = fork) { waitpid($p, 0) if 0; exit 0 }\nPOSIX::setsid();\nexec @ARGV or exit 127;\n`);
 tool("timeout", `#!/usr/bin/perl\nmy $t = shift;\nalarm $t;\nexec @ARGV or exit 127;\n`);
 tool(
