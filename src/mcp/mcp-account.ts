@@ -65,10 +65,10 @@ import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
 import { argsHelp, type ArgsSchema } from "./arg-help";
 import { nextSkill } from "./mcp-stage";
 import { NO_SLOTS } from "../platform/plan";
-import { CARD_HOW, autoChargeOf } from "../platform/pricing";
+import { CARD_HOW, autoChargeOf, shownCard } from "../platform/pricing";
 import { WALLET, allowanceOf, expiringView, setAutoRecharge, walletNumbers, walletSettings } from "../capabilities/payments/wallet";
-import { changeMonthly, monthlyLinkCheckout, monthlyOf, setMonthlyByFounder } from "../capabilities/payments/monthly-topup";
-import { MANDATE_FIELD, mandateAsk } from "../capabilities/payments/agent-mandate";
+import { changeMonthly, monthlyLinkCheckout, monthlyOf, setMonthlyByFounder, syncMonthly } from "../capabilities/payments/monthly-topup";
+import { MANDATE_FIELD, mandateAsk, mandateOn, mandateRecord } from "../capabilities/payments/agent-mandate";
 import { MONTHLY } from "../platform/pricing";
 import { createOrGetCustomer, createPortalSession } from "../capabilities/payments/stripe";
 import { CONSENT_HEADERS, deleteMessagePageHTML, tokenConfirmPageHTML, tokenShownPageHTML } from "./pages/mcp-consent";
@@ -83,6 +83,9 @@ import { AGENT_SPEND, setSpendLimit, spendLimits } from "../capabilities/payment
 import { billingState, statementOf } from "../capabilities/payments/billing-cycle";
 import { prevMonth } from "../capabilities/payments/builder-share";
 import { walletStripe } from "../capabilities/payments/wallet-stripe";
+import { topUpGivesMain, topUpPage } from "../capabilities/payments/main-card";
+import { cardPageParams, companyCardRow } from "../capabilities/payments/company-card";
+import { companyCustomer, companyStripe, ownCards, removeOwnCard } from "../capabilities/payments/company-stripe";
 import { firstCompanyStep, firstPlanStep } from "../platform/onboarding";
 import { introLink } from "../platform/founder-intro";
 import { addLinks } from "../platform/waitlist";
@@ -984,7 +987,7 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       try {
         const customer = await walletStripe.customer(env, user.id, user.email);
         const mandate = mandateAsk(brand, "billing", f?.get(MANDATE_FIELD) === "1");
-        return toStripe(await walletStripe.topUpSession(env, { customer, cents, userId: user.id, saveCard: true, returnUrl: url.origin + "/billing", brand, mandate }));
+        return toStripe(await topUpPage(env, { customer, cents, userId: user.id, saveCard: true, returnUrl: url.origin + "/billing", brand, mandate }));
       } catch (e) {
         console.error("billing v3: top-up failed", String((e as Error)?.message || e).slice(0, 200));
         return billingPage("Billing", "Stripe isn't available right now. Try again in a minute.", 502);
@@ -1026,14 +1029,41 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       await setSpendLimit(db, user.id, "month", Math.round(monthly * 100), Date.now(), true);
       await setSpendLimit(db, user.id, "purchase", Math.round(purchase * 100), Date.now(), true);
       done = "Limits saved.";
+    } else if (op === "card" || op === "card-remove") {
+      // Change the main card, or a company's own: Stripe's page, nothing paid (company-card.ts)
+      if (!env.STRIPE_SECRET_KEY) return billingPage("Billing", "Billing isn't available right now. Try again later.", 503);
+      const key = String(f?.get("company") ?? "");
+      const c = key ? (await ownedCompanies(db, user.id)).find((x) => x.id === key) : null;
+      if (key && !c) return billingPage("Billing", "You don't own a company by that name.", 404);
+      if (op === "card-remove") {
+        if (!c) return billingPage("Billing", "The main card can be changed, not removed.", 400);
+        const had = await removeOwnCard(env, { companyId: c.id, company: c.name, userId: user.id, email: user.email });
+        done = had ? `${c.name} has no card of its own now: your main card pays for it.` : `${c.name} had no card of its own.`;
+      } else {
+        if (!c && !(await walletSettings(db, user.id)).paymentMethod) return billingPage("Billing", "Your first card comes with your first top-up, or a monthly top-up.", 400);
+        if (!(await reserveDailyLimit(db, `billing_card:${user.id}`, 10))) return billingPage("Billing", "Limit: 10 card pages a day. Try again tomorrow (UTC).", 429);
+        try {
+          const customer = c ? await companyCustomer(env, { userId: user.id, email: user.email, companyId: c.id, company: c.name }) : await billingApi.customer(env, user.id, user.email);
+          // Before migration 0205 a company's card has nowhere to go: nothing is asked
+          if (c && !(await companyCardRow(db, c.id, user.id))) return billingPage("Billing", "A company's own card isn't available yet. Try again later.", 503);
+          return toStripe(await companyStripe.cardPage(env, cardPageParams({ customer, userId: user.id, company: c, declined: !c && (await topUpGivesMain(db, user.id)).declined, returnUrl: url.origin + "/billing", brand })));
+        } catch (e) {
+          console.error("billing v3: card page failed", String((e as Error)?.message || e).slice(0, 200));
+          return billingPage("Billing", "Stripe isn't available right now. Try again in a minute.", 502);
+        }
+      }
     } else if (op === "portal") {
       if (!env.STRIPE_SECRET_KEY) return billingPage("Billing", "Billing isn't available right now. Try again later.", 503);
-      const customer = await billingApi.customer(env, user.id, user.email);
+      // The account's billing details and invoices, or one company's own
+      const key = String(f?.get("company") ?? "");
+      const c = key && (await companyCardRow(db, key, user.id)) ? (await ownedCompanies(db, user.id)).find((x) => x.id === key) : null;
+      if (key && !c) return billingPage("Billing", "That company has no billing details of its own.", 404);
+      const customer = c ? await companyCustomer(env, { userId: user.id, email: user.email, companyId: c.id, company: c.name }) : await billingApi.customer(env, user.id, user.email);
       return toStripe(await billingApi.portal(env, customer, url.origin + "/billing"));
     } else return billingPage("Billing", "Unknown action.", 400);
   }
   const own = companies ?? (await ownedCompanies(db, user.id));
-  const [w, nums, allowance, limits, state, now, last, hadPlan, monthly, expiring, fin, daily, toppedUp, eu] = await Promise.all([
+  const [w, nums, allowance, limits, state, now, last, monthly, expiring, fin, daily, toppedUp, eu, cards, customers, agents] = await Promise.all([
     walletSettings(db, user.id),
     walletNumbers(db, user.id),
     allowanceOf(db, user.id),
@@ -1041,9 +1071,8 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
     billingState(env, user.id),
     statementOf(db, user.id, new Date().toISOString().slice(0, 7)),
     statementOf(db, user.id, prevMonth()),
-    // Had the old plan (ended): its invoices are in Stripe's portal
-    db.prepare(`SELECT 1 AS x FROM user_billing WHERE user_id = ? AND COALESCE(subscription_status, 'none') NOT IN ('none', '')`).bind(user.id).first().catch(() => null),
-    monthlyOf(db, user.id),
+    // (its card not read yet, since migration 0206: read once)
+    monthlyOf(db, user.id).then((r) => (r?.subscription_id && r.payment_method_id === null && env.STRIPE_SECRET_KEY && ["trialing", "active", "paused", "past_due"].includes(r.status) ? syncMonthly(env, r.subscription_id).catch(() => r) : r)),
     expiringView(db, user.id, env),
     financesOf(db, user.id, { companies: own, paidFor: [...paidFor] }),
     // Cost per day (as "Spent this month") and Sales per day (in USD: other currencies at the ECB's rate)
@@ -1053,9 +1082,14 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
     }),
     // Ever topped up (a top-up, auto-recharge or monthly top-up in the ledger): no "Free this month"
     db.prepare(`SELECT 1 AS x FROM wallet_ledger WHERE user_id = ? AND kind IN ('topup', 'recharge', 'monthly') LIMIT 1`).bind(user.id).first().then((r) => !!r, () => false),
-    euCompanyIds(db, own.map((c) => c.id))
+    euCompanyIds(db, own.map((c) => c.id)),
+    ownCards(env, user.id),
+    // Companies with billing details of their own (company-card.ts)
+    db.prepare(`SELECT company_id AS id FROM company_card WHERE user_id = ?`).bind(user.id).all<{ id: string }>().then((r) => new Set(r.results.map((x) => x.id)), () => new Set<string>()),
+    mandateRecord(db, user.id).then(mandateOn)
   ]);
   const ask = Number(url.searchParams.get("monthly"));
+  if (!done && url.searchParams.get("card") === "saved") done = "Card saved: it shows below as soon as Stripe confirms it.";
   const msg = url.searchParams.get("monthly");
   if (!done && msg === "started")
     done =
@@ -1082,7 +1116,14 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       paused: state?.paused ? state.why : null,
       companies: now.companies,
       statement: last.companies.length || last.earnedUsd ? { month: prevMonth(), costUsd: last.costUsd, earnedUsd: last.earnedUsd, netUsd: last.netUsd } : null,
-      oldInvoices: !!hadPlan,
+      cards: {
+        agents,
+        monthly: monthly?.payment_method_id && w.paymentMethod && monthly.payment_method_id !== w.paymentMethod && ["trialing", "active", "past_due"].includes(monthly.status) ? (shownCard(monthly.card_label) ?? "another card") : null,
+        companies: own.map((c) => {
+          const o = cards.get(c.id);
+          return { id: c.id, name: c.name, card: o ? { label: shownCard(o.label) ?? "saved card", gone: o.gone, renewals: !!o.chosenAt } : null, details: customers.has(c.id) };
+        })
+      },
       monthly:
         monthly && ["trialing", "active", "paused", "past_due"].includes(monthly.status)
           ? { amountUsd: monthly.amount_cents / 100, status: monthly.status, nextChargeOn: monthly.next_charge_at ? monthly.next_charge_at.slice(0, 10) : null }

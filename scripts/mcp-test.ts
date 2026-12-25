@@ -4427,6 +4427,8 @@ await test("/billing: signed out to sign-in (a POST refused); signed in the card
   assert.equal(out.status, 302);
   assert.equal(new URL((await viaGoogle(out)).headers.get("location")!).host, "accounts.google.com");
   assert.equal((await call(BILLING, { method: "POST", headers: { "sec-fetch-site": "same-origin" } })).status, 401);
+  // The page reads the cards given for a domain; a later test makes this table itself
+  main.exec(`CREATE TABLE domain_registration (company_id TEXT, user_id TEXT, payment_method_id TEXT, payment_intent_id TEXT, stripe_customer_id TEXT, card_label TEXT, card_gone_at TEXT, sandbox INTEGER, checkout_session_id TEXT, oneclick_at TEXT, refund_id TEXT, state TEXT, paid_at TEXT)`);
   for (const cookie of [four, three]) {
     const page = await call(BILLING, { headers: { cookie } });
     assert.equal(page.status, 200);
@@ -4441,6 +4443,7 @@ await test("/billing: signed out to sign-in (a POST refused); signed in the card
   assert.equal(fk.status, 200);
   assert.match(await fk.text(), /Firmkit/);
   assert.equal((await call(BILLING, { method: "PUT", headers: sameSite(four) })).status, 405);
+  main.exec(`DROP TABLE domain_registration`);
 });
 
 await test("Always allow: told in the instructions to a founder new in the Claude app, until its first tool call; never to another client, or after a week", async () => {

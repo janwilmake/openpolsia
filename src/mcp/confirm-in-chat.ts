@@ -44,10 +44,10 @@ import { companyWithRole, withMembers } from "../platform/members";
 import { MONTHLY } from "../platform/pricing";
 import { secretValueError } from "../platform/secrets";
 import { atOpenprovider } from "../capabilities/domains/openprovider";
-import { DOMAIN_SALES, DRA_URL, REGISTRANT_RIGHTS_URL, agentBuyDomain, cleanBuyName, savedCard } from "../capabilities/domains/domain-sales";
+import { DOMAIN_SALES, DRA_URL, REGISTRANT_RIGHTS_URL, agentBuyDomain, cleanBuyName, savedCard, whichCard } from "../capabilities/domains/domain-sales";
 import { ORDER_BODY_CHARS } from "../capabilities/hosting/app-call";
 import { aboutEur, orderBounds, sellerMoney } from "../capabilities/hosting/app-open-pages";
-import { agentPayer } from "../capabilities/payments/agent-mandate";
+import { agentPayer } from "../capabilities/payments/agent-payer";
 import { moneyText } from "../capabilities/payments/money";
 import { makeRepoPublic } from "../capabilities/git/repos-host";
 import { OVER_PURCHASE_LIMIT, spendLimits, usdText } from "../capabilities/payments/agent-spend";
@@ -56,6 +56,7 @@ import { APPROVAL_LINK_PATH, approvalLinkHash, approvalPage } from "../capabilit
 import { stripeTaxOn } from "../capabilities/payments/stripe-tax";
 import { WALLET, walletSettings } from "../capabilities/payments/wallet";
 import { CREDIT_TERMS, topUpOnCard, walletStripe } from "../capabilities/payments/wallet-stripe";
+import { topUpPage } from "../capabilities/payments/main-card";
 import { WALLET_LINK_PATH, walletLinkHash, walletPage, type WalletLink } from "../capabilities/payments/wallet-tools";
 import { peekToken } from "../platform/one-time";
 import { isTrialGrant } from "./mcp-trial";
@@ -291,13 +292,13 @@ async function look(x: X, a: Act): Promise<Look | null> {
     case "domain": {
       // (.nl: on its page only, agentBuyDomain)
       if (atOpenprovider(a.domain)) return null;
-      const [c, id, card, limits] = await Promise.all([ownCompany(x, a.company), completeIdentity(env.DB, a.company), savedCard(env, who.id), spendLimits(env.DB, who.id)]);
+      const [c, id, card, limits] = await Promise.all([ownCompany(x, a.company), completeIdentity(env.DB, a.company), savedCard(env, who.id, a.company), spendLimits(env.DB, who.id)]);
       if (!c || !id || !card) return null;
       return {
         company: c.id,
         brief: `Buy ${a.domain} for ${flat(c.name)}: ${usdText(a.cents)}`,
         shown: [
-          `Buy ${a.domain} for ${flat(c.name)}, ${a.years} year${a.years > 1 ? "s" : ""}: ${usdText(a.cents)}, charged to ${flat(card.label)} now. That is above the limit of ${usdText(limits.purchaseCents)} for one purchase.`,
+          `Buy ${a.domain} for ${flat(c.name)}, ${a.years} year${a.years > 1 ? "s" : ""}: ${usdText(a.cents)}, charged to ${flat(whichCard(card, c.name))} now. That is above the limit of ${usdText(limits.purchaseCents)} for one purchase.`,
           `In the name of ${[id.name, id.organization].map(flat).filter(Boolean).join(", ")}. Not refundable once registered.`,
           `It renews every year, charged ${DOMAIN_SALES.renewDays} days before it ends, until auto-renew is turned off.`,
           `Cloudflare may then email ${flat(id.email)} a link to confirm that address: if it comes, click it within 15 days, or the domain is suspended. No email? Then usually nothing is needed.`,
@@ -334,7 +335,7 @@ async function look(x: X, a: Act): Promise<Look | null> {
         card: payer.card.pm,
         brief: `${price} order at the company ${seller.slug}`,
         shown: [
-          `${price} is charged to the saved card (${flat(payer.card.label)}) now, for an order at ${new URL(a.address).host}.`,
+          `${price} is charged to ${flat(whichCard(payer.card, c.name))} now, for an order at ${new URL(a.address).host}.`,
           `The seller is ${a.seller === OUR_COMPANY_ID ? "our own" : "another"} company, ${seller.slug} (its app ${flat(a.app)}): delivery, returns and refunds are with them. It is ordered for ${quoted(c.name, 60)}.`,
           "If the order isn't placed, the payment goes back to the card. If that refund fails, we keep trying, and a person at our side and the seller are told; until it works the money is with the seller.",
           ...(last ? [`This is another one: ${moneyText(last.cents, last.currency)} was ordered there at ${last.at.slice(11, 16)} UTC.`] : []),
@@ -401,7 +402,7 @@ async function topUp(x: X, a: Extract<Act, { k: "topup" }>, key: string): Promis
   await notCharged();
   if (out === "refused") return { ok: false, text: "Stripe refused the payment. Nothing was charged. walletSettings topUp gives a new link." };
   const customer = await walletStripe.customer(env, who.id, who.email);
-  return { ok: false, text: "The card needs the founder: they pay on Stripe's page.", url: await walletStripe.topUpSession(env, { customer, cents: a.cents, userId: who.id, saveCard: true, returnUrl: who.origin + "/dashboard", brand: linkSite(who.origin).brand }) };
+  return { ok: false, text: "The card needs the founder: they pay on Stripe's page.", url: await topUpPage(env, { customer, cents: a.cents, userId: who.id, saveCard: true, returnUrl: who.origin + "/dashboard", brand: linkSite(who.origin).brand }) };
 }
 
 /** It, once: the code was just used up. seen: what look gave. key: one per yes. */
