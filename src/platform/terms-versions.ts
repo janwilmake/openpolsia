@@ -202,7 +202,11 @@ const lockedSql = (idExpr: string) =>
  *  (the dashboard's OK). A notified row becomes accepted; an accepted one
  *  stays as it was. Returns the version id, or null when there is none. */
 export async function recordAccepted(db: D1Database, userId: string, how: "consent" | "accept" | "start" | "sign-in" | "takeover" | "confirm", versionId?: string, now = Date.now()): Promise<string | null> {
-  const v = versionId ? await getVersion(db, versionId) : await versionInForce(db, now);
+  let v: Pick<TermsVersion, "id" | "effective_at"> | null = versionId ? await getVersion(db, versionId) : await versionInForce(db, now);
+  // The switch, while /terms serves the version with orders and nobody
+  // published it yet: that is what they saw and accepted
+  const from = Date.parse(ORDER_TERMS.effectiveAt);
+  if (how === "confirm" && !versionId && now >= from && !(v && Date.parse(v.effective_at) >= from)) v = { id: ORDER_TERMS.id, effective_at: ORDER_TERMS.effectiveAt };
   if (!v || !userId) return null;
   await db
     .prepare(

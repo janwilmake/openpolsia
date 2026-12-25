@@ -4,7 +4,7 @@
 // (confirm-switch.ts), and whether anything can be ordered at all.
 import type { Env } from "./types";
 
-export const ORDER_TERMS = { id: "2027-02-01-d", effectiveAt: "2026-12-26T12:00:00Z" };
+export const ORDER_TERMS = { id: "2027-02-01-d", effectiveAt: "2026-12-27T12:00:00Z" };
 
 /** Orders are open: /terms serves that version, and it was published (POST
  *  /admin/api/terms), so an acceptance records it. Not read: closed. */
