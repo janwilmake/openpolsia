@@ -63,6 +63,7 @@ import { forgetPerson, removeFromTeam } from "./claude-org";
 import { adminEmails, escapeHtml, type Env } from "./types";
 import { sendPlatformEmail, undeliverable } from "../capabilities/email/mail";
 import { revokeGrant } from "../mcp/mcp-oauth";
+import { openCreditBlock } from "../mcp/delete-company";
 import { companyAccounts, disconnectTheirAccounts, forgetPersonalAccounts } from "../capabilities/social/social";
 import { personalPosts, personalScope } from "../capabilities/social/personal";
 import { closePhone, phoneConfigured } from "../capabilities/phone/phone";
@@ -294,6 +295,11 @@ export async function deletionPlan(env: Env, userId: string): Promise<DeletionPl
     else blockers.push(`${r.domain} is being registered: try again in an hour.`);
   }
   for (const r of await rows<{ domain: string }>(db, `SELECT domain FROM domain_transfer_in WHERE user_id = ? AND state IN ('started', 'requested')`, userId)) blockers.push(`${r.domain} is moving here from another registrar: try again when it is here.`);
+  // Callers' credit and orders that aren't settled (Open Access), as for one company
+  for (const c of companies) {
+    const left = await openCreditBlock(env, c.id);
+    if (left) blockers.push(`${c.name}: ${left.replace(/^Not deleted: /, "")}`);
+  }
   if (companies.length) notices.push("To keep a company, hand it over to someone first (ask your AI: manageTeam invite with role owner).");
   return { email: u.email, brand, companies, teams, blockers, notices };
 }

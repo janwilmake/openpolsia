@@ -112,7 +112,7 @@ export async function deleteForOwner(
 /** Callers' unused prepaid credit in the company's apps (Open Access,
  *  app-open-pages.ts), or orders that aren't settled: what to refund before the company can go. A check
  *  that fails refuses too: it is the callers' money. */
-async function openCreditBlock(env: Env, companyId: string): Promise<string | null> {
+export async function openCreditBlock(env: Env, companyId: string): Promise<string | null> {
   if (!env.APP_OPEN) return null;
   try {
     const l = await late();

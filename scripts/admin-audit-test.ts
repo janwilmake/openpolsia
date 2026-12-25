@@ -76,12 +76,13 @@ assert.ok(/const res = await \(async \(\): Promise<Response> => \{/.test(company
 for (const [name, start] of [
   ["ads", 'if (path === "/admin/api/ads" || path.startsWith("/admin/api/ads/")) {'],
   ["app users' domains", 'if (path === "/admin/api/app-user-domains" || path === "/admin/api/app-user-domains/off") {'],
+  ["orders", 'if (path === "/admin/api/orders/close" && method === "POST") {'],
   ["domains", 'if (path.startsWith("/admin/api/domains/")) {'],
   ["file index", 'if (path === "/admin/api/file-total/reconcile" && method === "POST") {']
 ] as const) {
   const b = blocks.find((x) => x.text.startsWith(`  ${start}`));
   assert.ok(b, `${name}: its route`);
-  assert.ok(/await audit\(env, actor, request, (target\?\.id \?\? null|company)\)/.test(b!.text), `${name}: admin_audit with the company`);
+  assert.ok(/await audit\(env, actor, request, (target\?\.id \?\? null|company)[,)]/.test(b!.text), `${name}: admin_audit with the company`);
   assert.ok(/await companyAdminAudit\(env, actor, (target|row), request, /.test(b!.text), `${name}: the company's activity`);
   assert.ok(b!.text.indexOf("companyAdminAudit(") > b!.text.search(/const res = /), `${name}: after the call ran`);
 }
