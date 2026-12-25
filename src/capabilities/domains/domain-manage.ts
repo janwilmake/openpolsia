@@ -578,17 +578,18 @@ export async function applyDomainMove(
   const regApp = plan.hostnames[0]?.toApp || (connectApp ? String(connectApp).trim().toLowerCase() : MAIN_APP);
   if (reg) {
     // With its addresses it stays connected; alone, setupDomain (or app) connects it there
+    // (the card given for it stays the old company's: never the new one's, savedCard)
     forward.push(
       plan.hostnames.length
-        ? db.prepare(`UPDATE domain_registration SET company_id = ?1, app_name = ?2, updated_at = ?3 WHERE id = ?4 AND company_id = ?5 AND state = 'registered' AND ${may}`).bind(to.id, regApp, at, reg.id, from.id)
+        ? db.prepare(`UPDATE domain_registration SET company_id = ?1, app_name = ?2, payment_method_id = NULL, card_label = NULL, updated_at = ?3 WHERE id = ?4 AND company_id = ?5 AND state = 'registered' AND ${may}`).bind(to.id, regApp, at, reg.id, from.id)
         : db
-            .prepare(`UPDATE domain_registration SET company_id = ?1, app_name = ?2, connected_at = NULL, connect_error = NULL, updated_at = ?3 WHERE id = ?4 AND company_id = ?5 AND state = 'registered' AND ${may}`)
+            .prepare(`UPDATE domain_registration SET company_id = ?1, app_name = ?2, connected_at = NULL, connect_error = NULL, payment_method_id = NULL, card_label = NULL, updated_at = ?3 WHERE id = ?4 AND company_id = ?5 AND state = 'registered' AND ${may}`)
             .bind(to.id, regApp, at, reg.id, from.id)
     );
     back.push(
       db
-        .prepare(`UPDATE domain_registration SET company_id = ?, app_name = ?, connected_at = ?, connect_error = ?, updated_at = ? WHERE id = ? AND company_id = ?`)
-        .bind(from.id, reg.app_name, reg.connected_at ?? null, reg.connect_error ?? null, at, reg.id, to.id)
+        .prepare(`UPDATE domain_registration SET company_id = ?, app_name = ?, connected_at = ?, connect_error = ?, payment_method_id = ?, card_label = ?, updated_at = ? WHERE id = ? AND company_id = ?`)
+        .bind(from.id, reg.app_name, reg.connected_at ?? null, reg.connect_error ?? null, reg.payment_method_id ?? null, reg.card_label ?? null, at, reg.id, to.id)
     );
   }
   // Its email (mail-move.ts): the mail domains, their rules and forward

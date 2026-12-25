@@ -22,6 +22,7 @@ import { LIFECYCLE, SHOWN_USE_SQL, SPEND_KINDS_SQL, WALLET_SPEND_SQL, monthBound
 import { MONTH_LIMIT, SPENT, spendLimits, usdText } from "./agent-spend";
 import { allowanceOf, expiringView } from "./wallet";
 import { monthlyView } from "./monthly-topup";
+import { walletCard } from "./wallet-stripe";
 import { expiringSoon, expiryCandidates, expiryRule, lotsOf } from "./credit-lots";
 import { CARD_HOW, autoChargeOf } from "../../platform/pricing";
 import { builderEarned, prevMonth, monthRange } from "./builder-share";
@@ -215,7 +216,7 @@ export async function walletSpendCents(db: D1Database, userId: string, now = Dat
 /** whoami's account lines under pricing v3: auto-charge (card,
  *  auto-recharge, both limits, this month's spend), the free allowance,
  *  and the lifecycle's notes. For the owner only. */
-export async function accountView(env: Pick<Env, "DB" | "PRICING_V3_BILLING_FROM">, userId: string, billingUrl: string): Promise<Record<string, unknown>> {
+export async function accountView(env: Pick<Env, "DB" | "STRIPE_SECRET_KEY" | "PRICING_V3_BILLING_FROM">, userId: string, billingUrl: string): Promise<Record<string, unknown>> {
   const origin = billingUrl.replace(/\/billing.*$/, "");
   const [auto, limits, allowance, state, monthly, expiring] = await Promise.all([
     autoChargeOf(env.DB, userId),
@@ -228,7 +229,8 @@ export async function accountView(env: Pick<Env, "DB" | "PRICING_V3_BILLING_FROM
   return {
     autoCharge: {
       ready: auto.ready,
-      card: auto.card,
+      // (named from Stripe when we don't have its name yet)
+      card: auto.card && ((await walletCard(env, userId))?.label || auto.card),
       autoRecharge: auto.autoRecharge,
       purchaseLimitUsd: limits.purchaseCents / 100,
       monthlyLimitUsd: limits.monthCents / 100,

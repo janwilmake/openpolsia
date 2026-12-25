@@ -31,7 +31,7 @@
 // - After every change to a balance, the owner's companies hear of it
 //   (CompanyDO.appWalletChanged): apps stopped for an empty wallet run again.
 import { payerFailed, paysNow, paysFor } from "./payer";
-import { LIFECYCLE, pricingV3BillingOn } from "../../platform/pricing";
+import { LIFECYCLE, cardName, pricingV3BillingOn, shownCard } from "../../platform/pricing";
 import { late } from "../../late";
 import { alertOwner } from "../../platform/owner-alert";
 import { checkoutTaxParams, notCharged, stripeTaxOn, SAAS_TAX_CODE } from "./stripe-tax";
@@ -73,7 +73,7 @@ export interface WalletPayment {
   metadata: Record<string, string>;
   customer: string | null;
   setup_future_usage: string | null;
-  payment_method: { id: string; card?: { brand?: string; last4?: string; fingerprint?: string } } | string | null;
+  payment_method: { id: string; type?: string; card?: { brand?: string; last4?: string; fingerprint?: string } } | string | null;
 }
 
 /** A top-up's Checkout Session; with STRIPE_TAX on, VAT on top of the
@@ -170,6 +170,10 @@ export const walletStripe = {
         ? await (await late()).invoiceCharge(stripe, { customer: o.customer, paymentMethod: o.paymentMethod, cents: o.cents, description: p.description, metadata: p.metadata, key: o.key, taxCode: SAAS_TAX_CODE, retries: !o.topUp })
         : await stripe.paymentIntents.create(p, { idempotencyKey: o.key });
     return pi as unknown as WalletPayment;
+  },
+  /** A saved payment method's name (cardName), or null. */
+  async cardLabel(env: Pick<Env, "STRIPE_SECRET_KEY">, paymentMethod: string): Promise<string | null> {
+    return cardName(await (await late()).getStripe(env as Env).paymentMethods.retrieve(paymentMethod));
   },
   /** A PaymentIntent as Stripe has it now, with its payment method. */
   async payment(env: WalletEnv, id: string): Promise<WalletPayment> {
@@ -273,6 +277,23 @@ export async function walletCheck(env: WalletEnv, userId: string, now = Date.now
     ],
     `wallet-low-${userId}-${month}`
   );
+}
+
+/** The account's main card: the wallet's, with its Stripe customer. A name
+ *  we don't have is read from Stripe, then kept. Null: none saved. */
+export async function walletCard(env: Pick<Env, "DB" | "STRIPE_SECRET_KEY">, userId: string): Promise<{ customer: string; paymentMethod: string; label: string | null } | null> {
+  const w = await env.DB.prepare(
+    `SELECT w.payment_method_id AS pm, w.card_label AS label, b.stripe_customer_id AS customer FROM wallet w JOIN user_billing b ON b.user_id = w.user_id WHERE w.user_id = ? AND w.payment_method_id IS NOT NULL AND b.stripe_customer_id IS NOT NULL`
+  )
+    .bind(userId)
+    .first<{ pm: string; label: string | null; customer: string }>();
+  if (!w) return null;
+  let label = shownCard(w.label);
+  if (!label && env.STRIPE_SECRET_KEY) {
+    label = await walletStripe.cardLabel(env, w.pm).catch((e) => (console.error("wallet: card not read", String((e as Error)?.message || e).slice(0, 160)), null));
+    if (label) await env.DB.prepare(`UPDATE wallet SET card_label = ? WHERE user_id = ? AND payment_method_id = ?`).bind(label, userId, w.pm).run();
+  }
+  return { customer: w.customer, paymentMethod: w.pm, label };
 }
 
 // ---------- Auto-recharge ----------
@@ -483,9 +504,9 @@ export async function settlePayment(env: WalletEnv, paymentIntent: string, known
   let bonus = false;
   if (kind === "topup" && pi.setup_future_usage === "off_session" && pm) {
     const id = typeof pm === "string" ? pm : pm.id;
-    const card = typeof pm === "object" && pm.card ? `${pm.card.brand || "card"} ${pm.card.last4 || ""}`.trim() : "card";
+    const card = cardName(pm);
     const before = await env.DB.prepare(`SELECT payment_method_id FROM wallet WHERE user_id = ?`).bind(userId).first<{ payment_method_id: string | null }>();
-    await env.DB.prepare(`UPDATE wallet SET payment_method_id = ?, card_label = ?, updated_at = ? WHERE user_id = ?`).bind(id, card.slice(0, 40), new Date().toISOString(), userId).run();
+    await env.DB.prepare(`UPDATE wallet SET payment_method_id = ?, card_label = ?, updated_at = ? WHERE user_id = ?`).bind(id, card, new Date().toISOString(), userId).run();
     // The account's first card: the card-save bonus (once per account and card, monthly-topup.ts)
     if (!before?.payment_method_id) bonus = await grantCardBonus(env, userId, typeof pm === "object" ? (pm.card?.fingerprint ?? null) : null);
     // Agents buying, when its box was ticked: on this card (agent-mandate.ts)

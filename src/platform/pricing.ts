@@ -57,11 +57,30 @@ export interface AutoCharge {
   monthly: boolean;
 }
 
+/** A saved card's stored name as people read it ("visa 4242", stored before
+ *  26 Dec 2026: "Visa •••• 4242"). Null for "card": a payment method that
+ *  isn't a card (Link, a bank debit) was stored so, which names nothing. */
+export function shownCard(label: string | null | undefined): string | null {
+  if (!label || label === "card") return null;
+  const old = /^([a-z][a-z_]*) (\d{4})$/.exec(label);
+  return old ? `${old[1][0].toUpperCase()}${old[1].slice(1).replace(/_/g, " ")} •••• ${old[2]}` : label;
+}
+/** A Stripe payment method's name: "Visa •••• 4242", "Link", "Sepa debit
+ *  •••• 3000". Null when it wasn't expanded (an id). */
+export function cardName(pm: unknown): string | null {
+  const p = pm as { type?: string; card?: { brand?: string; last4?: string } } | string | null | undefined;
+  if (!p || typeof p !== "object") return null;
+  const kind = String(p.card ? p.card.brand || "card" : p.type || "").replace(/_/g, " ");
+  if (!kind) return null;
+  const last4 = (p.card ?? (p as Record<string, { last4?: string } | undefined>)[String(p.type)])?.last4;
+  return `${kind[0].toUpperCase()}${kind.slice(1)}${last4 ? ` •••• ${last4}` : ""}`.slice(0, 40);
+}
+
 /** Auto-charge state of a user (a failed read: not ready). */
 export async function autoChargeOf(db: D1Database, userId: string): Promise<AutoCharge> {
   try {
     const r = await db.prepare(`SELECT auto_on, payment_method_id, card_label FROM wallet WHERE user_id = ?`).bind(userId).first<{ auto_on: number; payment_method_id: string | null; card_label: string | null }>();
-    const card = r?.payment_method_id ? r.card_label || "saved card" : null;
+    const card = r?.payment_method_id ? shownCard(r.card_label) || "saved card" : null;
     const monthly = !!(await db
       .prepare(`SELECT 1 AS x FROM monthly_topup WHERE user_id = ? AND status IN ('trialing', 'active', 'past_due')`)
       .bind(userId)

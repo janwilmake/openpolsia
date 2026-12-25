@@ -907,7 +907,7 @@ await test("webhook: a top-up is credited once per PaymentIntent (session comple
   assert.deepEqual(told, ["c1", "c2"], "the owner's companies are told once");
   const s = await walletSettings(d1, "u1");
   assert.equal(s.paymentMethod, "pm_1");
-  assert.equal(s.card, "visa 4242");
+  assert.equal(s.card, "Visa •••• 4242");
   // A session not paid yet (a bank debit): credited when the money arrives
   pi("pi_top2", { cents: 1000, status: "processing" });
   await webhook(env, "checkout.session.completed", { ...session, id: "cs_2", payment_status: "unpaid", payment_intent: "pi_top2" });
@@ -950,7 +950,7 @@ await test("webhook: Agents buying, its box ticked at the top-up: the mandate on
   await paid("pi_nocard", box, false);
   assert.equal(row(), undefined, "no card saved: none");
   await paid("pi_box", box);
-  assert.deepEqual([row().month_max_cents, row().consent_page, row().payment_method_id, row().stripe_customer_id, row().card_label, row().revoked_at], [2000, "billing", "pm_pi_box", "cus_ada", "visa 4242", null]);
+  assert.deepEqual([row().month_max_cents, row().consent_page, row().payment_method_id, row().stripe_customer_id, row().card_label, row().revoked_at], [2000, "billing", "pm_pi_box", "cus_ada", "Visa •••• 4242", null]);
   assert.equal(row().consent_text, mandateText({ name: "Firmkit" }, 2000));
   await revokeMandate(d1, "u1");
   await paid("pi_box", box);

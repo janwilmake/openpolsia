@@ -30,7 +30,7 @@
 //   wallet-stripe.ts handleWalletEvent): subscriptions and invoices are read
 //   back from Stripe, so the webhook endpoint's old API version doesn't
 //   matter.
-import { MONTHLY, pricingV3BillingOn } from "../../platform/pricing";
+import { MONTHLY, cardName, pricingV3BillingOn } from "../../platform/pricing";
 import { lockFor, reserveDailyLimit } from "../../platform/caps";
 import { late } from "../../late";
 import { checkoutTaxParams, stripeTaxOn, SAAS_TAX_CODE } from "./stripe-tax";
@@ -71,7 +71,7 @@ export interface MonthlySub {
   product: string | null;
   /** The next invoice (unix seconds): the trial's end, or the period's */
   next: number | null;
-  card: { id: string; label: string; fingerprint: string | null } | null;
+  card: { id: string; label: string | null; fingerprint: string | null } | null;
   /** Its metadata, when the box "Agents buying" was ticked (agent-mandate.ts) */
   metadata?: Record<string, string>;
 }
@@ -103,9 +103,9 @@ export function subOf(s: any): MonthlySub {
     next: s.status === "trialing" && s.trial_end ? Number(s.trial_end) : Number(item?.current_period_end ?? s.current_period_end) || null,
     card:
       pm && typeof pm === "object"
-        ? { id: String(pm.id), label: `${pm.card?.brand || "card"} ${pm.card?.last4 || ""}`.trim().slice(0, 40), fingerprint: pm.card?.fingerprint ? String(pm.card.fingerprint) : null }
+        ? { id: String(pm.id), label: cardName(pm), fingerprint: pm.card?.fingerprint ? String(pm.card.fingerprint) : null }
         : typeof pm === "string"
-          ? { id: pm, label: "card", fingerprint: null }
+          ? { id: pm, label: null, fingerprint: null }
           : null,
     // (only with the box "Agents buying" ticked: agent-mandate.ts)
     ...(s?.metadata?.agents_mandate ? { metadata: { ...s.metadata } } : {})

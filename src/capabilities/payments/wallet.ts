@@ -43,7 +43,7 @@
 import { isDbTrouble } from "../../platform/db-retry";
 import type { CompanyUsage, UsageStatus, WalletLimit } from "../../platform/usage";
 import { dayOf, monthOf, monthStart, nextMonthStart, USAGE_CAPS } from "../../platform/usage";
-import { FREE_ALLOWANCE_USD, OVERDRAFT_SQL, autoChargeOf, monthBounds } from "../../platform/pricing";
+import { FREE_ALLOWANCE_USD, OVERDRAFT_SQL, autoChargeOf, monthBounds, shownCard } from "../../platform/pricing";
 import { ARRANGEMENT_SQL, PAYER_SQL } from "./payer-of";
 import { CREDIT_KINDS, CREDIT_VALID, expiredLeft, expiringSoon, expiryCandidates, expiryRule, lotsOf } from "./credit-lots";
 
@@ -151,7 +151,7 @@ export async function walletSettings(db: D1Database, userId: string): Promise<Wa
     amountCents: Number(r?.auto_amount_cents ?? WALLET.autoAmount * 100),
     monthMaxCents: Number(r?.auto_month_max_cents ?? WALLET.autoMonthMax * 100),
     paymentMethod: r?.payment_method_id ?? null,
-    card: r?.card_label ?? null,
+    card: shownCard(r?.card_label),
     inflight: r?.recharge_inflight ?? null,
     lowAlertMonth: r?.low_alert_month ?? null
   };

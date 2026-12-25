@@ -42,7 +42,7 @@ import { companyWithRole, withMembers } from "../platform/members";
 import { MONTHLY } from "../platform/pricing";
 import { secretValueError } from "../platform/secrets";
 import { atOpenprovider } from "../capabilities/domains/openprovider";
-import { DOMAIN_SALES, DRA_URL, REGISTRANT_RIGHTS_URL, agentBuyDomain, cleanBuyName, savedCard } from "../capabilities/domains/domain-sales";
+import { DOMAIN_SALES, DRA_URL, REGISTRANT_RIGHTS_URL, agentBuyDomain, cleanBuyName, savedCard, whichCard } from "../capabilities/domains/domain-sales";
 import { makeRepoPublic } from "../capabilities/git/repos-host";
 import { OVER_PURCHASE_LIMIT, spendLimits, usdText } from "../capabilities/payments/agent-spend";
 import { LIVE_STATUSES, MONTHLY_TERMS, linkHasTrial, monthlyOf, setMonthlyByFounder } from "../capabilities/payments/monthly-topup";
@@ -265,12 +265,12 @@ async function look(x: X, a: Act): Promise<Look | null> {
     case "domain": {
       // (.nl: on its page only, agentBuyDomain)
       if (atOpenprovider(a.domain)) return null;
-      const [c, id, card, limits] = await Promise.all([ownCompany(x, a.company), completeIdentity(env.DB, a.company), savedCard(env, who.id), spendLimits(env.DB, who.id)]);
+      const [c, id, card, limits] = await Promise.all([ownCompany(x, a.company), completeIdentity(env.DB, a.company), savedCard(env, who.id, a.company), spendLimits(env.DB, who.id)]);
       if (!c || !id || !card) return null;
       return {
         company: c.id,
         shown: [
-          `Buy ${a.domain} for ${flat(c.name)}, ${a.years} year${a.years > 1 ? "s" : ""}: ${usdText(a.cents)}, charged to ${flat(card.label)} now. That is above the limit of ${usdText(limits.purchaseCents)} for one purchase.`,
+          `Buy ${a.domain} for ${flat(c.name)}, ${a.years} year${a.years > 1 ? "s" : ""}: ${usdText(a.cents)}, charged to ${flat(whichCard(card, c.name))} now. That is above the limit of ${usdText(limits.purchaseCents)} for one purchase.`,
           `In the name of ${[id.name, id.organization].map(flat).filter(Boolean).join(", ")}. Not refundable once registered.`,
           `It renews every year, charged ${DOMAIN_SALES.renewDays} days before it ends, until auto-renew is turned off.`,
           `Cloudflare then emails ${flat(id.email)} a link of its own: click it within 15 days, or the domain is suspended.`,

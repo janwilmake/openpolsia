@@ -42,8 +42,8 @@ export interface BuyView {
   unconfirmed?: boolean;
   /** The founder chose to change the details or the term: the full form */
   edit?: boolean;
-  /** A card saved before ("Visa •••• 4242"): one-click payment */
-  card?: string | null;
+  /** The card that pays for this company (savedCard): one-click payment */
+  card?: { label: string; own: boolean } | null;
   /** The purchase id of this form (a repeated submit is the same purchase) */
   purchaseId?: string;
   /** The ending wants an organization in the holder's details (holderNeeds) */
@@ -175,14 +175,16 @@ function buySection(company: { id: string; slug: string }, b: BuyView): string {
   const choice = (mine: string) => `<fieldset><legend class="muted">Whose name is the domain in?</legend>
 <label><input type="radio" name="registrant" value="self"${client ? "" : " checked"}>${mine}</label>
 <label><input type="radio" name="registrant" value="client"${client ? " checked" : ""}>The client's: the business's owner, when you build it for someone. Use their details: they confirm their email address first, and the domain goes with the company when you hand it over to them (their card pays the renewals then).</label></fieldset>`;
+  // Paying on Stripe's page: the card is kept for this company only when they say so
+  const saveCard = b.sandbox ? "" : `<label><input type="checkbox" name="save_card" value="1" autocomplete="off"> Paying with a new card: save it as this company's own, for its later domains (no other company uses it)</label>`;
   const terms = `<ul class="legal">
 <li>Registered at ${cc ? `${registrarCompany(q.domain)}, a registrar of ${cc.registry}, the ${cc.ending} registry,` : "Cloudflare, Inc., the ICANN-accredited registrar,"} in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar.</li>
 <li>Price: ${marginText(q.domain)}${cc ? "; a renewal follows their price in euros" : ", the same each year"}${b.tax ? ", excl. VAT: VAT is added at checkout where due; a business can enter its VAT id there (EU reverse charge)" : ""}. Paid before we register; not refundable once registered; refunded at once if registration fails.</li>
-<li>Renews every year: we charge your card ${DOMAIN_SALES.renewDays} days before it ends. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it.</li>
+<li>Renews every year: ${DOMAIN_SALES.renewDays} days before it ends we take it from the owner's usage wallet, which their main card tops up. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it.</li>
 <li>Moving it to another registrar: ${cc ? "at any time" : `possible ${DOMAIN_SALES.transferLockDays} days after registration (ICANN)`}; ${cc?.code?.holder ? e(cc.code.holder) : `ask on this page, you get the code within ${DOMAIN_SALES.transferDays} days.`}</li>
 <li>${cc ? `The holder's details go to Openprovider and ${cc.registry}, which decides what its public lookup shows. A new email address is confirmed before you pay: we email it a link.${cc.before ? " " + cc.before : ""}${cc.after ? " " + cc.after : ""}${cc.zoneFirst ? " Registering can take up to half an hour." : ""}${cc.live ? ` After that your website is on it: ${cc.live}.` : ""}` : "WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration the registrar emails a link of its own: click that one too, within 15 days."} <a href="/domain-data" target="_blank" rel="noopener">How we handle these details</a>.</li>
 </ul>
-<label style="margin-top:10px"><input type="checkbox" name="agree" value="1" required>${cc ? `I agree to the <a href="${e(cc.termsUrl)}" target="_blank" rel="noopener">terms of ${e(cc.registry)}</a> for holders of a ${cc.ending} domain and to ${opAgreement}${cc.agree ? `, and that ${e(cc.agree)}` : ""}. In a client's name: the client agreed to this too.` : `I agree to Cloudflare's <a href="${DRA_URL}" target="_blank" rel="noopener">Domain Registration Agreement</a> and have read the <a href="${REGISTRANT_RIGHTS_URL}" target="_blank" rel="noopener">registrants' benefits and responsibilities</a>.`}</label>`;
+<label style="margin-top:10px"><input type="checkbox" name="agree" value="1" required>${cc ? `I agree to the <a href="${e(cc.termsUrl)}" target="_blank" rel="noopener">terms of ${e(cc.registry)}</a> for holders of a ${cc.ending} domain and to ${opAgreement}${cc.agree ? `, and that ${e(cc.agree)}` : ""}. In a client's name: the client agreed to this too.` : `I agree to Cloudflare's <a href="${DRA_URL}" target="_blank" rel="noopener">Domain Registration Agreement</a> and have read the <a href="${REGISTRANT_RIGHTS_URL}" target="_blank" rel="noopener">registrants' benefits and responsibilities</a>.`}</label>${saveCard}`;
   const head = `<div class="box"><h2>Buy ${e(q.domain)}</h2>
 <p class="muted">${usd(priceFor(q.regCostCents, q.renewalCostCents, 1).priceCents)} a year, renews at ${usd(q.renewalPriceCents)} a year${vat}${b.sandbox ? " · SANDBOX: a test registration, nothing is paid or billed" : ""}</p>
 <form method="POST" action="/api/company/${encodeURIComponent(companyId)}/registrations/checkout">
@@ -195,7 +197,7 @@ function buySection(company: { id: string; slug: string }, b: BuyView): string {
     const buy = b.sandbox
       ? `<button type="submit">Register (sandbox, no charge)</button>`
       : b.card
-        ? `<button type="submit" name="pay" value="saved">Buy for ${price}${vat} with ${e(b.card)}</button> <button type="submit" class="small">Pay another way</button>`
+        ? `<button type="submit" name="pay" value="saved">Buy for ${price}${vat} with ${e(b.card.label)}</button> <button type="submit" class="small">Pay another way</button><p class="muted">${b.card.own ? "This company's own card, saved for its domains. No other company uses it." : "Your account's main card."}</p>`
         : `<button type="submit">Buy for ${price}${vat}</button>`;
     return `${head}<input type="hidden" name="years" value="${b.years}"><input type="hidden" name="use_saved" value="1"><input type="hidden" name="price" value="${priceFor(q.regCostCents, q.renewalCostCents, b.years).priceCents}">
 <dl style="margin-top:8px"><dt>Term</dt><dd>${b.years} year${b.years > 1 ? "s" : ""}, ${price}${vat}</dd><dt>Registrant</dt><dd>${e(who)}</dd><dt>Contact</dt><dd>${e(s.email)} · ${e(s.phone)}${b.unconfirmed ? `<br><span class="muted">Email not confirmed yet: Buy sends it a link first</span>` : ""}</dd><dt>Address</dt><dd>${e(where)}</dd></dl>

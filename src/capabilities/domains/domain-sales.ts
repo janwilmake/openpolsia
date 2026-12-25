@@ -10,7 +10,7 @@
 //    the founder, signed in, picks the years, types the registrant contact
 //    (the domain is theirs), accepts Cloudflare's Domain Registration
 //    Agreement and pays on Stripe's Checkout page (OpenPolsia's own Stripe
-//    account, card only, the card saved for renewals).
+//    account, card only, the card kept for this company only when ticked).
 // 2. Only the verified webhook (stripe.ts) marks it paid; then the domain
 //    is registered (price checked again first: never more than what was
 //    paid for). Registration fails, the name is gone or the price went up:
@@ -75,7 +75,7 @@ import { reservePurchase, sendReceipt, settleAgentPurchase, spendLimits } from "
 import { notCharged } from "../payments/stripe-tax";
 import { invoiceCharge } from "../payments/invoice-charge";
 import { chargeWallet } from "../payments/wallet";
-import { cardUnusable as walletCardUnusable, rechargeNow } from "../payments/wallet-stripe";
+import { cardUnusable as walletCardUnusable, rechargeNow, walletCard, walletStripe } from "../payments/wallet-stripe";
 import { parse } from "tldts";
 import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { alertOwner } from "../../platform/owner-alert";
@@ -612,9 +612,12 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
   // Whose details, and the owner's other company: only to the owner (as whoami)
   const sameAs = saved && o.owner && (await getIdentity(env.DB, o.companyId))?.sameAs;
   const email = saved && (await registrantState(env, { userId: el.company.user_id, email: saved.email }));
+  // Which card buyDomain would charge: said before the yes, to the owner only
+  const card = o.owner && !sandboxOn(env) ? await savedCard(env, el.company.user_id, o.companyId) : null;
   return {
     ...out,
     buyUrl: `${page}?buy=${encodeURIComponent(q.domain)}&years=${years}`,
+    ...(card ? { card: `buyDomain charges ${whichCard(card, el.company.name)}: name it when you ask for their yes. Another card: they pay on the buyUrl page.` } : {}),
     // The registrant: the company's saved details (updateCompany identity), or the form on the page once
     registrant: saved ? `${sameAs ? `the same as ${sameAs}: ${holderName(saved)}` : "saved"}: the page shows them with one Buy button` : "not saved: the founder fills them in once on the page (or tell them to you: updateCompany identity)",
     ...(email ? { registrantEmail: email.confirmed ? "confirmed" : "not confirmed yet: buying first emails a link to the registrant's address, and goes on once it is clicked" } : {}),
@@ -662,10 +665,12 @@ export interface CheckoutInput {
   brand: Brand;
   /** A line above the pay button (e.g. the saved card was declined) */
   note?: string;
+  /** Ticked on our page: the card is kept as this company's own (its name). Else it pays only this */
+  saveCardFor?: string;
 }
 
 /** The Checkout Session of a purchase or a renewal by hand: card only, the
- *  card saved for renewals, an invoice. With STRIPE_TAX=1, Stripe Tax: the
+ *  card kept only when that was ticked (saveCardFor), an invoice. With STRIPE_TAX=1, Stripe Tax: the
  *  price excl. VAT (tax_behavior exclusive), automatic tax, the billing
  *  address required and saved on the customer (customer_update: the
  *  off-session renewals are taxed from it), and a VAT id (EU reverse charge). */
@@ -685,10 +690,10 @@ export function checkoutParams(env: Pick<Env, "STRIPE_TAX">, o: CheckoutInput) {
         }
       : {}),
     // (net_cents: vatOf)
-    payment_intent_data: { metadata: tax ? { ...o.metadata, net_cents: String(o.cents) } : o.metadata, description: o.description, setup_future_usage: "off_session" as const },
+    payment_intent_data: { metadata: tax ? { ...o.metadata, net_cents: String(o.cents) } : o.metadata, description: o.description, ...(o.saveCardFor ? { setup_future_usage: "off_session" as const } : {}) },
     metadata: o.metadata,
     invoice_creation: { enabled: true, invoice_data: { description: o.description, metadata: o.metadata } },
-    custom_text: { submit: { message: `${o.note ? o.note + " " : ""}Registered at ${registrarOf(o.metadata.domain || "")} in your name ${endingOf(o.metadata.domain || "")?.before ? "once its registry has approved it" : "right after payment"}. Not refundable once registered; refunded at once if registration fails.`.slice(0, 1200) } },
+    custom_text: { submit: { message: `${o.note ? o.note + " " : ""}Registered at ${registrarOf(o.metadata.domain || "")} in your name ${endingOf(o.metadata.domain || "")?.before ? "once its registry has approved it" : "right after payment"}. Not refundable once registered; refunded at once if registration fails. ${o.saveCardFor ? `This card is saved as ${o.saveCardFor}'s own: its later domains can be charged to it, never another company's.` : "This card pays only this and isn't saved."}`.slice(0, 1200) } },
     expires_at: Math.floor(Date.now() / 1000) + DOMAIN_SALES.checkoutMinutes * 60 + 60,
     success_url: o.successUrl,
     cancel_url: o.cancelUrl
@@ -698,7 +703,7 @@ export function checkoutParams(env: Pick<Env, "STRIPE_TAX">, o: CheckoutInput) {
 /** What Stripe does for domains, replaced in the checks (no network there). */
 export const domainStripe = {
   customer: (env: Env, userId: string, email: string) => createOrGetCustomer(env, userId, email),
-  /** A Checkout Session (card only, the card saved for renewals): id and URL.
+  /** A Checkout Session (checkoutParams): id and URL.
    *  With STRIPE_TAX=1, Stripe Tax: the price excl. VAT (tax_behavior
    *  exclusive), the billing address required and saved on the customer
    *  (renewals are taxed from it), a VAT id for EU reverse charge. */
@@ -749,11 +754,6 @@ export const domainStripe = {
     const r = await getStripe(env).refunds.create({ payment_intent: o.paymentIntent, metadata: { op_kind: "domain_refund" } }, { idempotencyKey: o.key });
     return { id: r.id, status: r.status, amount: r.amount };
   },
-  /** "Visa •••• 4242" of a saved card. */
-  async cardLabel(env: Env, paymentMethod: string): Promise<string | null> {
-    const pm = await getStripe(env).paymentMethods.retrieve(paymentMethod);
-    return pm.card ? `${pm.card.brand.charAt(0).toUpperCase()}${pm.card.brand.slice(1)} •••• ${pm.card.last4}` : null;
-  },
 };
 
 /** The VAT in a domain's payment: said by the invoice charge, or what
@@ -777,7 +777,12 @@ export interface StripePayment {
   metadata: Record<string, string>;
   customer: string | null;
   payment_method: string | { id: string } | null;
+  /** "off_session": the payer chose to keep the card (checkoutParams saveCardFor) */
+  setup_future_usage?: string | null;
 }
+
+/** The card a payment at Checkout gave to its company: only when that was chosen */
+const givenCard = (pi: StripePayment): string | null => (pi.setup_future_usage === "off_session" ? (typeof pi.payment_method === "string" ? pi.payment_method : pi.payment_method?.id || null) : null);
 
 /** confirm: nothing was bought, the registrant's address gets a link first (error says so) */
 export type PurchaseResult = { ok: true; url: string } | { ok: false; error: string; confirm?: string };
@@ -817,7 +822,7 @@ export const ONE_CLICK_BUSY_MS = 30 * 60_000;
 export async function startPurchase(
   env: Env,
   o: { userId: string; userEmail: string; companyId: string; form: Record<string, unknown>; origin: string; brand: Brand; ip?: string | null; agent?: boolean; yes?: boolean }
-): Promise<PurchaseResult & { charged?: boolean; fallback?: boolean; spendId?: string }> {
+): Promise<PurchaseResult & { charged?: boolean; fallback?: boolean; spendId?: string; card?: string }> {
   if (!registrarConfigured(env)) return { ok: false, error: "Buying domains isn't available yet." };
   const el = await eligibility(env, o.companyId);
   if (!el.ok) return el;
@@ -848,7 +853,7 @@ export async function startPurchase(
       if (same.company_id !== o.companyId || same.domain !== c.domain) return { ok: false, error: "This purchase form is out of date: open the page again." };
       // A one-click payment of it: asked again with the same key, Stripe answers with the same payment
       if (same.state === "checkout" && same.oneclick_at && oneClick) {
-        const card = await savedCard(env, o.userId);
+        const card = await savedCard(env, o.userId, o.companyId);
         if (card) {
           const r = (await payWithSavedCard(env, { regId: same.id, card, cents: same.price_cents, metadata: purchaseMetadata(same.id, c.domain, o), domain: c.domain, years: same.years, vat: taxOn(env) })).status;
           if (r !== "fallback") return { ok: true, url: doneUrl(same.id, r === "paid" ? "paid" : "pending") };
@@ -1024,17 +1029,18 @@ export async function startPurchase(
   let limitNote: string | null = null;
   if (o.agent) {
     const r = await reservePurchase(env.DB, { userId: o.userId, companyId: o.companyId, kind: "domain", ref: `domain:${id}`, what: `${c.domain} (${years} year${years > 1 ? "s" : ""})`, cents: q.priceCents, yes: o.yes });
-    const card = r.ok ? await savedCard(env, o.userId) : null;
+    const card = r.ok ? await savedCard(env, o.userId, o.companyId) : null;
+    const which = card ? whichCard(card, el.company.name) : undefined;
     if (r.ok && card) {
       // While Stripe Tax is on: by an invoice, the VAT on top (the limits count the price without it)
       const { status: paid, vatCents, noVat } = await payWithSavedCard(env, { regId: id, card, cents: q.priceCents, metadata, domain: c.domain, years, offSession: true, vat: taxOn(env) });
       if (paid === "paid") {
         await settleAgentPurchase(env.DB, r.id, "charged", { paidWith: "card" });
-        await sendReceipt(env, r.id, { card: card.label, vatCents }).catch((e) => console.error("domain: receipt not sent", String(e).slice(0, 120)));
-        return { ok: true, url: doneUrl(id), charged: true, spendId: r.id };
+        await sendReceipt(env, r.id, { card: which, vatCents }).catch((e) => console.error("domain: receipt not sent", String(e).slice(0, 120)));
+        return { ok: true, url: doneUrl(id), charged: true, spendId: r.id, card: which };
       }
       // Stripe didn't say: the reservation stays (it counts), the webhook settles the payment
-      if (paid === "unknown") return { ok: true, url: doneUrl(id, "pending"), spendId: r.id };
+      if (paid === "unknown") return { ok: true, url: doneUrl(id, "pending"), spendId: r.id, card: which };
       if (noVat) {
         // The VAT invoice couldn't be made: nothing charged, the founder pays on Stripe's page (it asks the address); we hear of it
         await settleAgentPurchase(env.DB, r.id, "fallback", { reason: "VAT invoice couldn't be made" });
@@ -1043,10 +1049,11 @@ export async function startPurchase(
       } else {
         await settleAgentPurchase(env.DB, r.id, "fallback", { reason: "card declined or needs the founder's confirmation" });
         declined = true;
+        limitNote = `${which} couldn't be charged (declined, or the bank wants the founder to confirm it). No other card was tried.`;
       }
     } else if (r.ok) {
       await settleAgentPurchase(env.DB, r.id, "fallback", { reason: "no saved card" });
-      limitNote = "No saved card to charge: the founder pays on this page.";
+      limitNote = "No card to charge (none saved, or the company's own card stopped working; no other was tried): the founder pays on this page.";
     } else limitNote = r.text;
   }
   // One click with a card saved from an earlier purchase (the founder's
@@ -1055,7 +1062,7 @@ export async function startPurchase(
   // Checkout page instead. Any other Stripe trouble: the payment's status
   // is unknown, the webhook settles it (no second payment is started)
   if (oneClick && !o.agent) {
-    const card = await savedCard(env, o.userId);
+    const card = await savedCard(env, o.userId, o.companyId);
     if (card) {
       const r = (await payWithSavedCard(env, { regId: id, card, cents: q.priceCents, metadata, domain: c.domain, years })).status;
       if (r === "paid") return { ok: true, url: doneUrl(id) };
@@ -1074,10 +1081,11 @@ export async function startPurchase(
       successUrl: doneUrl(id),
       cancelUrl: `${page}?buy=${encodeURIComponent(c.domain)}&years=${years}`,
       brand: o.brand,
+      ...(o.form.save_card === "1" ? { saveCardFor: el.company.name } : {}),
       ...(declined ? { note: "Your saved card couldn't be charged (declined, or it needs your confirmation): pay here." } : {})
     });
     await env.DB.prepare(`UPDATE domain_registration SET checkout_session_id = ?, checkout_url = ?, stripe_customer_id = ?, updated_at = ? WHERE id = ?`).bind(s.id, s.url, customer, nowIso(), id).run();
-    return { ok: true, url: s.url, ...(o.agent ? { fallback: true, ...(declined ? { error: "The saved card couldn't be charged (declined, or the bank wants the founder to confirm it)." } : limitNote ? { error: limitNote } : {}) } : {}) } as PurchaseResult;
+    return { ok: true, url: s.url, ...(o.agent ? { fallback: true, ...(limitNote ? { error: limitNote } : {}) } : {}) } as PurchaseResult;
   } catch (e) {
     console.error("domain checkout failed", String((e as Error)?.message || e).slice(0, 200));
     await env.DB.prepare(`UPDATE domain_registration SET state = 'expired', error = 'checkout failed', updated_at = ? WHERE id = ? AND state = 'checkout' AND oneclick_at IS NULL`).bind(nowIso(), id).run();
@@ -1128,9 +1136,9 @@ export async function agentBuyDomain(
   });
   if (!r.ok && r.confirm) return { bought: false, waitsForEmail: r.confirm, note: `Nothing was bought or charged. The registrant's address ${r.confirm} must be confirmed first: we emailed a link there (it works ${CONFIRM_DAYS} days). Tell the founder; once it is clicked, buy again the same way. Another address: updateCompany identity.` };
   if (!r.ok) return { error: r.error };
-  if (r.charged) return { bought: o.domain, years: o.years, charged: true, status: r.url, note: "Charged to the founder's saved card; a receipt was emailed. It is registered and put on the website by itself in a few minutes (domainStatus price shows it). Cloudflare then emails the registrant a link of its own: they click it within 15 days, or the domain is suspended." };
+  if (r.charged) return { bought: o.domain, years: o.years, charged: true, status: r.url, card: r.card, note: "Charged to the card named here (tell the founder which); a receipt was emailed. It is registered and put on the website by itself in a few minutes (domainStatus price shows it). Cloudflare then emails the registrant a link of its own: they click it within 15 days, or the domain is suspended." };
   if (r.fallback) return { bought: false, url: r.url, why: (r as { error?: string }).error || "The founder pays on this page.", note: "Nothing was charged. Give the founder this link (Stripe's page) and say why in one line." };
-  return { bought: o.domain, charged: "pending", status: r.url, note: "The payment is being confirmed by Stripe: domainStatus price shows when it is registered." };
+  return { bought: o.domain, charged: "pending", status: r.url, ...(r.card ? { card: r.card } : {}), note: "The payment is being confirmed by Stripe: domainStatus price shows when it is registered." };
 }
 
 /** The same purchase form sent again: paid or settled, its page; a
@@ -1160,36 +1168,39 @@ export interface SavedCard {
   paymentMethod: string;
   /** "Visa •••• 4242", or "your saved card" */
   label: string;
+  /** The company's own card (given at Checkout for it), else the account's (the wallet's) */
+  own: boolean;
 }
 
-/** A card the founder saved with us before, for one click: the latest
- *  domain purchase's that wasn't refunded (its label read from Stripe once,
- *  then kept on the row), else the usage wallet's (auto-recharge). Null
- *  when none. The plan's card isn't offered (it was saved for the plan). */
-export async function savedCard(env: Env, userId: string): Promise<SavedCard | null> {
+/** A card as the founder and their AI hear it before a yes: which one, and whose */
+export const whichCard = (c: Pick<SavedCard, "label" | "own">, company: string) => (c.own ? `${company}'s own card (${c.label})` : `the account's main card (${c.label})`);
+
+/** The card that pays for this company: its own (the one last given at
+ *  Stripe's Checkout for a domain of this very company; its label read from
+ *  Stripe once, then kept on the row), else the account's, the usage
+ *  wallet's. Never a card given for another company: a purchase we charged
+ *  to a saved card ourselves (oneclick_at) gave none, whatever its row says.
+ *  Its own card is gone at Stripe: null (Checkout asks), not another card. */
+export async function savedCard(env: Env, userId: string, companyId: string): Promise<SavedCard | null> {
   const d = await env.DB.prepare(
-    `SELECT id, payment_method_id AS pm, stripe_customer_id AS customer, card_label AS label FROM domain_registration
-     WHERE user_id = ? AND sandbox = 0 AND payment_method_id IS NOT NULL AND stripe_customer_id IS NOT NULL AND refund_id IS NULL AND card_gone_at IS NULL AND state IN ('registered', 'transferred_out', 'lapsed')
+    `SELECT id, payment_method_id AS pm, stripe_customer_id AS customer, card_label AS label, card_gone_at AS gone FROM domain_registration
+     WHERE user_id = ? AND company_id = ? AND sandbox = 0 AND checkout_session_id IS NOT NULL AND oneclick_at IS NULL
+       AND payment_method_id IS NOT NULL AND stripe_customer_id IS NOT NULL AND refund_id IS NULL AND state IN ('registered', 'transferred_out', 'lapsed')
      ORDER BY paid_at DESC LIMIT 1`
   )
-    .bind(userId)
-    .first<{ id: string; pm: string; customer: string; label: string | null }>()
-    .catch(() => null);
+    .bind(userId, companyId)
+    .first<{ id: string; pm: string; customer: string; label: string | null; gone: string | null }>();
   if (d) {
+    if (d.gone) return null;
     let label = d.label;
     if (!label) {
-      label = await domainStripe.cardLabel(env, d.pm).catch(() => null);
-      if (label) await env.DB.prepare(`UPDATE domain_registration SET card_label = ? WHERE id = ?`).bind(label.slice(0, 40), d.id).run();
+      label = await walletStripe.cardLabel(env, d.pm).catch(() => null);
+      if (label) await env.DB.prepare(`UPDATE domain_registration SET card_label = ? WHERE id = ?`).bind(label, d.id).run();
     }
-    return { customer: d.customer, paymentMethod: d.pm, label: label || "your saved card" };
+    return { customer: d.customer, paymentMethod: d.pm, label: label || "your saved card", own: true };
   }
-  const w = await env.DB.prepare(
-    `SELECT w.payment_method_id AS pm, w.card_label AS label, b.stripe_customer_id AS customer FROM wallet w JOIN user_billing b ON b.user_id = w.user_id WHERE w.user_id = ? AND w.payment_method_id IS NOT NULL AND b.stripe_customer_id IS NOT NULL`
-  )
-    .bind(userId)
-    .first<{ pm: string; label: string | null; customer: string }>()
-    .catch(() => null);
-  return w ? { customer: w.customer, paymentMethod: w.pm, label: w.label || "your saved card" } : null;
+  const w = await walletCard(env, userId);
+  return w && { ...w, label: w.label || "your saved card", own: false };
 }
 
 /** Pay a purchase with the saved card, the founder on our page (one
@@ -1382,8 +1393,12 @@ export async function settlePurchase(env: Env, regId: string, paymentIntent: str
     .bind(nowIso(), `domain:${row.id}`)
     .first<{ id: string }>()
     .catch(() => null);
-  if (spend) await sendReceipt(env, spend.id, { vatCents: vatOf(pi) || undefined }).catch(() => false);
   const pm = typeof pi.payment_method === "string" ? pi.payment_method : pi.payment_method?.id || null;
+  if (spend) {
+    const card = await savedCard(env, row.user_id, row.company_id).catch(() => null);
+    const company = card?.paymentMethod === pm ? await env.DB.prepare(`SELECT name FROM "company" WHERE id = ?`).bind(row.company_id).first<{ name: string }>() : null;
+    await sendReceipt(env, spend.id, { vatCents: vatOf(pi) || undefined, card: card && company ? whichCard(card, company.name) : null }).catch(() => false);
+  }
   const now = nowIso();
   const day0 = todayStart();
   // Paid today (UTC), this one left out: of this company, and of all (the caps, counted in the claim itself)
@@ -1400,7 +1415,7 @@ export async function settlePurchase(env: Env, regId: string, paymentIntent: str
          AND (${PAID_TODAY}) < ?9
        RETURNING *`
     )
-      .bind(now, pi.id, pm, pi.customer, row.id, day0, row.company_id, DOMAIN_SALES.buysPerCompany, DAILY_CAPS.domain_buy)
+      .bind(now, pi.id, givenCard(pi), pi.customer, row.id, day0, row.company_id, DOMAIN_SALES.buysPerCompany, DAILY_CAPS.domain_buy)
       .first<RegRow>();
   } catch (e) {
     if (!/UNIQUE|constraint/i.test(String(e))) throw e;
@@ -2276,7 +2291,7 @@ export async function settleRenewal(env: Env, regId: string, paymentIntent: stri
   // owner now). A payment of someone else's (an old owner's renewal page
   // paid after a handover) counts, but their card is never saved here
   const payer = !pi.metadata?.user_id || pi.metadata.user_id === row.user_id;
-  const pm = payer ? (typeof pi.payment_method === "string" ? pi.payment_method : pi.payment_method?.id || null) : null;
+  const pm = payer ? givenCard(pi) : null;
   const now = nowIso();
   // Counts unless another payment counted for this year (this same payment
   // counting again, after a takeover, is fine); the card with its customer
