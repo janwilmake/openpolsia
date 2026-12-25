@@ -44,7 +44,16 @@ await test("bought here: registration, website, email; the registrar's email tha
   assert.deepEqual(shape(settling), ["registration:done:us", "site:waiting:us", "mail:waiting:founder"]);
   assert.match(settling.steps[0].todo, /Until 2027-12-16, renews by itself/);
   assert.match(settling.steps[0].note!, /Cloudflare may email you a link .*If you get one, click it by 2026-12-31, or the domain is suspended\. No email\? Then usually nothing is needed/);
-  assert.equal(domainProgress(facts({ domain: "example.nl", registration: reg, zoneOurs: true })).steps[0].note, undefined, "a .nl: its registry's own rule, not Cloudflare's email");
+  // At Openprovider: what its own registry may ask, never Cloudflare's email
+  const noteAt = (domain: string, days: number) => {
+    const p = domainProgress(facts({ domain, addresses: [www({ hostname: domain, boughtHere: true })], registration: { ...reg, registeredAt: ago(24 * days) }, zoneOurs: true }));
+    assert.equal(p.steps[0].key, "registration", domain);
+    return p.steps[0].note;
+  };
+  assert.match(noteAt("example.se", 1)!, /email to confirm their address: they click it within 14 days, or the domain is suspended/);
+  assert.match(noteAt("example.de", 29)!, /DENIC may want proof .* we email you then, answer within 30 days/);
+  assert.equal(noteAt("example.de", 31), undefined, "only the first weeks");
+  assert.equal(noteAt("example.nl", 1), undefined, "a .nl: its registry asks nothing");
   assert.equal(settling.waitingOn, "Waiting on us: website");
   // Ready: the founder's AI starts it (setupDomain connect does by itself); no promise of "by itself" here
   assert.equal(mailOf(settling).ask, "Set up email on example.com.");
@@ -72,11 +81,16 @@ await test("bought here: registration, website, email; the registrar's email tha
   assert.deepEqual(shape(domainProgress(facts({ registration: { ...reg, state: "registering" }, addresses: [] })))[0], "registration:waiting:us");
 });
 
-await test("bought here, was live and stopped: Cloudflare's link only if it sent one; a .nl points to its registry instead", () => {
+await test("bought here, was live and stopped: Cloudflare's link only if it sent one; a country ending says what its own registry asks", () => {
   assert.match(boughtSettling("www.example.com", ago(1), true, NOW), /If Cloudflare emailed the registrant a link .* and it wasn't clicked, the domain is suspended: that link brings it back/);
   const nl = boughtSettling("www.example.nl", ago(1), true, NOW);
-  assert.match(nl, /If the registry asked the holder/);
-  assert.doesNotMatch(nl, /Cloudflare/);
+  assert.match(nl, /got no answer\. Look for an email about it\. Otherwise email/);
+  const se = boughtSettling("www.example.se", ago(1), true, NOW);
+  assert.match(se, /they click it within 14 days, or the domain is suspended/);
+  const de = boughtSettling("example.de", ago(1), true, NOW);
+  assert.match(de, /we email you then, answer within 30 days/);
+  assert.doesNotMatch(de, /Look for an email/, "for .de the email is ours");
+  for (const s of [nl, se, de]) assert.doesNotMatch(s, /Cloudflare/);
 });
 
 await test("nameservers moved here: the two nameservers for the founder, then the website (their AI adds a record here), then email", () => {

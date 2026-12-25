@@ -71,7 +71,7 @@ import {
 } from "./domains";
 import { advanceMove, mayNudge, moveRecords, moveText, moveView, onCloudflareDns, seenRecords, servesElsewhere, startMove, storedVerification, type MoveView } from "./domain-move";
 import { behindProxy, buildGuide, detectProvider, diagnose, diagnosisText, guideText, nameField, problemLine, PROVIDERS, reachesUs, targetValue, type Diagnosis, type Guide, type ProviderKey, type RecordRow, type Stage } from "./domain-guide";
-import { atOpenprovider } from "./openprovider";
+import { endingOf } from "./openprovider";
 import { NEW_DOMAIN_QUIET_MS, dnsReach, dnsSnapshot, findZone, hasTxt } from "./domain-dns";
 import { cfActive, ownRecord, reachesUsNow, redirectsTo, throughProxy } from "./domain-reach";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
@@ -1140,8 +1140,9 @@ export const BOUGHT_SETTLE_MS = 48 * 3600_000;
 export function boughtSettling(hostname: string, connectedAt: string, wasLive = false, now = Date.now()): string {
   const by = new Date(Date.parse(connectedAt) + BOUGHT_SETTLE_MS);
   if (wasLive) {
-    const why = atOpenprovider(getDomain(hostname) || hostname)
-      ? "If the registry asked the holder to confirm something and got no answer, it can suspend the domain: look for its email."
+    const ending = endingOf(getDomain(hostname) || hostname);
+    const why = ending
+      ? `The registry can stop a domain when it asked the holder something and got no answer. ${ending.after || "Look for an email about it."}`
       : "If Cloudflare emailed the registrant a link to confirm their address (it may, after the purchase) and it wasn't clicked, the domain is suspended: that link brings it back.";
     return `${hostname} was live and stopped. ${why} Otherwise email ${SUPPORT_EMAIL} with the domain's name.`;
   }
