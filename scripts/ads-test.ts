@@ -32,7 +32,7 @@ import { startKyc, loadSanctionList, loadSanctionText, listsReady, ofacState, of
 import { adsApprovalView, adsApprovalPageHTML, recordApproval, statusKey } from "../src/capabilities/ads/ads-approval";
 import { endCompanyAds } from "../src/capabilities/ads/ads";
 import { decideNotice, noticeOpenFor, reportMonth, recordSuspension, walletDispute, adsTick, approveCampaign, draftCampaign, getCampaign, launchCampaign, pauseCampaign, resumeCampaign, stopCampaign, adsReport, adsStatus, stopForTransfer, ownLanding, NETWORKS } from "../src/capabilities/ads/ads";
-import { adsCardActions } from "../src/capabilities/ads/ads-tools";
+import { adsCardActions, adsTools } from "../src/capabilities/ads/ads-tools";
 import { ADS, ADS_CAMPAIGN_ACTION, ADS_FEE_BPS } from "../src/capabilities/ads/ads-const";
 import { setSelfHandler } from "../src/platform/self-fetch";
 import { offerConfirm, runConfirmTool } from "../src/mcp/confirm-in-chat";
@@ -539,6 +539,19 @@ async function approved(e: any, input: Record<string, unknown> = googleDraft, op
 }
 
 // ---------- Drafting ----------
+
+await test("a draft with the owner's details of another company: the owner hears whose, a member doesn't", async () => {
+  const d = fresh();
+  const at = new Date().toISOString();
+  d.db.exec(`DELETE FROM company_identity;
+    INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c8', 'u1', 'Other Shop', 'other-shop', 'manual', '${at}', 1);
+    INSERT INTO company_identity (company_id, name, organization, email, country, updated_at) SELECT 'c8', 'Ada Lovelace', 'Hidden B.V.', email, 'NL', '${at}' FROM "user" WHERE id = 'u1'`);
+  const draft = async (role: string) => JSON.stringify(await (adsTools({ env: env(d), db: (env(d) as any).DB, companyId: "c1", companySlug: company.slug, sql: { exec: () => [] }, apps: { knownOwnDomains: () => ({ site: { production: "acme.example" } }), sitesDomain: () => undefined }, mcp: { role } } as any).adCampaign as any).execute({ action: "draft", ...googleDraft }));
+  assert.match(await draft("owner"), /The advertiser is Hidden B\.V\., the same as Other Shop/);
+  const seen = await draft("member");
+  assert.match(seen, /comes from the owner's details/);
+  assert.doesNotMatch(seen, /Hidden|Other Shop|Lovelace/);
+});
 
 await test("draft: the restricted list attested, the company's identity, each network's text rules, budgets and dates", async () => {
   reset();

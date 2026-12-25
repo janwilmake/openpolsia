@@ -72,7 +72,7 @@ export interface SalesPageInput {
   moveIn?: { endings: string; view: TransferInView | null; open: Pick<TransferInRow, "domain" | "state" | "error">[] } | null;
   regs: RegItem[];
   /** The company's details box: its values (saved or empty), whether saved */
-  identity?: { values: Partial<CompanyIdentity>; saved: boolean; open?: boolean } | null;
+  identity?: { values: Partial<CompanyIdentity>; saved: boolean; /** The owner's details, saved for the company of this name */ sameAs?: string; open?: boolean } | null;
   /** The signed-in founder's, in the menu (account-nav.ts) */
   email?: string;
   /** ... and their name, the menu's item */
@@ -232,7 +232,7 @@ function identitySection(companyId: string, i: SalesPageInput["identity"]): stri
   if (!i) return "";
   const v = (k: string) => e((i.values as Record<string, string | undefined>)[k] || "");
   const base = `/api/company/${encodeURIComponent(companyId)}/identity`;
-  return `<details class="box"${i.open ? " open" : ""}><summary><b>Company details</b> <span class="muted">${i.saved ? "saved: used for new domains" : "not saved yet"}</span></summary>
+  return `<details class="box"${i.open ? " open" : ""}><summary><b>Company details</b> <span class="muted">${i.sameAs ? `the same as ${e(i.sameAs)}: save here to change them for this company only` : i.saved ? "saved: used for new domains, also of your companies without their own" : "not saved yet"}</span></summary>
 <form method="POST" action="${base}">
 <div class="row"><label>Full name<input name="name" required maxlength="100" value="${v("name")}"></label><label>Organization (optional)<input name="organization" maxlength="100" value="${v("organization")}"></label></div>
 <div class="row"><label>Email<input name="email" type="email" required maxlength="254" value="${v("email")}"></label><label>Phone, with country code<input name="phone" required maxlength="30" placeholder="+31 6 12345678" value="${v("phone")}"></label></div>
