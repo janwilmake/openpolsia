@@ -38,6 +38,9 @@ export { AppAssets } from "./capabilities/hosting/app-assets";
 // that ask for them in openpolsia.json (via ctx.exports)
 export { AppAI } from "./capabilities/hosting/app-ai";
 export { AppBrowser } from "./capabilities/hosting/app-browser";
+// The cloud computer: env.COMPUTER of one app of ours, its object (a
+// container each) and the container's way out (computer.ts)
+export { AppComputer, Computer, ComputerWay } from "./capabilities/computer/computer";
 // env.MEET (calls on RealtimeKit, a proxy) of worker apps that ask for it
 export { AppMeet } from "./capabilities/meet/meet";
 // env.COMPANY of worker apps with "auth": the company's own data for the

@@ -21,6 +21,7 @@
 // deleted by the bucket's rule after a day (region-files.ts).
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { companyRegion, inRegion } from "../../platform/company-region";
+import { BOX_IMAGE, DEBIAN_MIRROR, aptInstall, boxIn, boxOf, boxOut, boxSh, type Box } from "../../platform/container";
 import { firstHere } from "../../platform/fresh-server";
 import { pressPrefix, regionEnv } from "../../platform/region-files";
 import type { Env } from "../../platform/types";
@@ -121,8 +122,6 @@ const PRESS_MS = 2 * 3600_000;
 const POLL_MS = 10_000;
 /** A result is used this long (the bucket deletes it after a day) */
 const KEEP_MS = 16 * 3600_000;
-const IMAGE = "cloudflare/debian-trixie";
-const MIRROR = "deb.debian.org";
 /** It stays this long between our calls */
 const IDLE_MS = 10 * 60_000;
 const DIR = "/work";
@@ -143,20 +142,6 @@ interface State {
 /** Not worth another try: the video itself */
 class PressRefused extends Error {}
 
-interface Exec {
-  stdout: ReadableStream | null;
-  exitCode: Promise<number>;
-  output(): Promise<{ stdout: ArrayBuffer; stderr: ArrayBuffer; exitCode: number }>;
-}
-interface PressContainer {
-  running: boolean;
-  start(o: Record<string, unknown>): void;
-  destroy(): Promise<void>;
-  setInactivityTimeout(ms: number): Promise<void>;
-  interceptOutboundHttp(host: string, to: unknown): Promise<void>;
-  exec(cmd: string[], o?: Record<string, unknown>): Promise<Exec>;
-}
-
 /** The only way out of the container: reading from Debian's mirror (apt
  *  checks its packages' signatures, so plain HTTP as Debian has it) */
 export class PressMirror extends WorkerEntrypoint<Env> {
@@ -167,7 +152,7 @@ export class PressMirror extends WorkerEntrypoint<Env> {
   fetch(request: Request): Promise<Response> | Response {
     // The URL comes from the request's own Host header
     const u = new URL(request.url);
-    if (u.hostname !== MIRROR || !["GET", "HEAD"].includes(request.method)) return new Response("Forbidden", { status: 403 });
+    if (u.hostname !== DEBIAN_MIRROR || !["GET", "HEAD"].includes(request.method)) return new Response("Forbidden", { status: 403 });
     return fetch(request);
   }
 }
@@ -175,7 +160,7 @@ export class PressMirror extends WorkerEntrypoint<Env> {
 export class VideoPress extends DurableObject<Env> {
   private store: DurableObjectStorage;
   private bindings: Env;
-  private box?: PressContainer;
+  private box?: Box;
 
   constructor(ctx: DurableObjectState, env: Env) {
     // env.FILES: each key in its company's bucket (region-files.ts)
@@ -184,7 +169,7 @@ export class VideoPress extends DurableObject<Env> {
     firstHere();
     this.store = ctx.storage;
     this.bindings = env;
-    this.box = (ctx as unknown as { container?: PressContainer }).container;
+    this.box = boxOf(ctx);
     // A restarted object has no timeout: without it the container may stop between two alarms
     const box = this.box;
     if (box?.running) void ctx.blockConcurrencyWhile(() => box.setInactivityTimeout(IDLE_MS).catch(() => {}));
@@ -252,27 +237,26 @@ export class VideoPress extends DurableObject<Env> {
   }
 
   /** One phase; how long to wait for the next (ms). */
-  private async step(s: State, box: PressContainer): Promise<number> {
+  private async step(s: State, box: Box): Promise<number> {
     switch (s.phase) {
       case "start":
         if (box.running) await box.destroy();
-        await box.interceptOutboundHttp(MIRROR, (this.ctx as unknown as { exports: Record<string, unknown> }).exports.PressMirror);
+        await box.interceptOutboundHttp(DEBIAN_MIRROR, (this.ctx as unknown as { exports: Record<string, unknown> }).exports.PressMirror);
         // The image's own command ends at once, and the container with it
-        box.start({ image: IMAGE, entrypoint: ["sleep", "infinity"], enableInternet: false, instance: "standard-4" });
+        box.start({ image: BOX_IMAGE, entrypoint: ["sleep", "infinity"], enableInternet: false, instance: "standard-4" });
         await box.setInactivityTimeout(IDLE_MS);
         s.phase = "install";
         return 1_000;
       case "install":
-        await this.sh(box, `mkdir -p ${DIR} && export DEBIAN_FRONTEND=noninteractive APT="-o Acquire::EnableSrvRecords=false" && apt-get $APT update -qq && apt-get $APT install -y -qq --no-install-recommends ffmpeg >/dev/null && ffmpeg -version >/dev/null`);
+        await boxSh(box, `mkdir -p ${DIR} && ${aptInstall("ffmpeg")} && ffmpeg -version >/dev/null`);
         s.phase = "load";
         s.part = 0.05;
         return 0;
       case "load": {
         const o = await this.bindings.FILES!.get(s.job.key, { onlyIf: { etagMatches: s.job.etag.replace(/^W\//, "").replace(/"/g, "") } });
         if (!o || !("body" in o) || !o.body) throw new PressRefused("The video changed after you approved it. Approve again.");
-        const p = await box.exec(["sh", "-c", `cat > ${DIR}/in`], { stdin: o.body, stdout: "ignore", stderr: "ignore" });
-        if ((await p.exitCode) !== 0) throw new Error("load failed");
-        const size = Number(await this.sh(box, `wc -c < ${DIR}/in`));
+        if ((await boxIn(box, `cat > ${DIR}/in`, o.body)) !== 0) throw new Error("load failed");
+        const size = Number(await boxSh(box, `wc -c < ${DIR}/in`));
         if (size !== s.job.size) throw new Error(`loaded ${size} of ${s.job.size}`);
         s.info = await this.probe(box);
         s.phase = "run";
@@ -283,22 +267,21 @@ export class VideoPress extends DurableObject<Env> {
         const plan = pressPlan(s.info!.seconds, s.job.maxBytes, s.shrink);
         if (!plan) throw new PressRefused(tooLongToPress(s.info!.seconds, s.job.maxBytes));
         const script = pressScript(DIR, plan);
-        const w = await box.exec(["sh", "-c", `rm -f ${DIR}/exit ${DIR}/out.mp4 ${DIR}/progress; cat > ${DIR}/run.sh`], { stdin: new Response(script).body, stdout: "ignore", stderr: "ignore" });
-        if ((await w.exitCode) !== 0) throw new Error("script not written");
+        if ((await boxIn(box, `rm -f ${DIR}/exit ${DIR}/out.mp4 ${DIR}/progress; cat > ${DIR}/run.sh`, new Response(script).body!)) !== 0) throw new Error("script not written");
         // Detached: it goes on between alarms, its exit code in a file
-        await this.sh(box, `setsid nohup sh ${DIR}/run.sh >/dev/null 2>&1 </dev/null &`);
+        await boxSh(box, `setsid nohup sh ${DIR}/run.sh >/dev/null 2>&1 </dev/null &`);
         s.phase = "poll";
         return POLL_MS;
       }
       case "poll": {
-        const [exit, us] = (await this.sh(box, `cat ${DIR}/exit 2>/dev/null || echo -; grep -o 'out_time_us=[0-9]*' ${DIR}/progress 2>/dev/null | tail -1 | cut -d= -f2`)).split("\n");
+        const [exit, us] = (await boxSh(box, `cat ${DIR}/exit 2>/dev/null || echo -; grep -o 'out_time_us=[0-9]*' ${DIR}/progress 2>/dev/null | tail -1 | cut -d= -f2`)).split("\n");
         if (exit === "-") {
           const done = Number(us) / 1e6 / s.info!.seconds;
           s.part = Math.max(s.part, Math.min(0.95, 0.15 + 0.8 * (done > 0 ? done : 0)));
           return POLL_MS;
         }
         if (exit !== "0") throw new PressRefused("The video couldn't be read: check that it plays, or use an MP4 with H.264.");
-        const size = Number(await this.sh(box, `wc -c < ${DIR}/out.mp4`));
+        const size = Number(await boxSh(box, `wc -c < ${DIR}/out.mp4`));
         if (size > s.job.maxBytes) {
           // Came out too large (a busy picture): once more, smaller
           if (s.shrink < 0.75) throw new PressRefused(tooLongToPress(s.info!.seconds, s.job.maxBytes));
@@ -310,10 +293,9 @@ export class VideoPress extends DurableObject<Env> {
         return 0;
       }
       case "store": {
-        const size = Number(await this.sh(box, `wc -c < ${DIR}/out.mp4`));
-        const p = await box.exec(["cat", `${DIR}/out.mp4`], { stdout: "pipe", stderr: "ignore" });
+        const size = Number(await boxSh(box, `wc -c < ${DIR}/out.mp4`));
         const key = `${pressPrefix(s.job.companyId)}${crypto.randomUUID()}`;
-        const o = await this.bindings.FILES!.put(key, p.stdout!.pipeThrough(new FixedLengthStream(size)), { httpMetadata: { contentType: "video/mp4" } });
+        const o = await this.bindings.FILES!.put(key, await boxOut(box, ["cat", `${DIR}/out.mp4`], size), { httpMetadata: { contentType: "video/mp4" } });
         const info = await this.probe(box, "out.mp4");
         s.out = { key, size, etag: o!.httpEtag, ...info, at: Date.now() };
         s.part = 1;
@@ -325,25 +307,16 @@ export class VideoPress extends DurableObject<Env> {
   }
 
   /** The video's length and size as shown (a turned phone video is portrait) */
-  private async probe(box: PressContainer, file = "in"): Promise<{ seconds: number; width: number; height: number }> {
+  private async probe(box: Box, file = "in"): Promise<{ seconds: number; width: number; height: number }> {
     let j: any = null;
     try {
-      j = JSON.parse(await this.sh(box, `ffprobe -v error -protocol_whitelist file -select_streams v:0 -show_entries stream=width,height:stream_side_data=rotation:format=duration -of json ${DIR}/${file}`));
+      j = JSON.parse(await boxSh(box, `ffprobe -v error -protocol_whitelist file -select_streams v:0 -show_entries stream=width,height:stream_side_data=rotation:format=duration -of json ${DIR}/${file}`));
     } catch {}
     const v = j?.streams?.[0];
     const seconds = Number(j?.format?.duration);
     if (!(seconds > 0) || !(v?.width > 0) || !(v?.height > 0)) throw new PressRefused("The video couldn't be read: check that it plays, or use an MP4 with H.264.");
     const turned = Math.abs(Number(v.side_data_list?.find((d: any) => d.rotation !== undefined)?.rotation) || 0) % 180 === 90;
     return { seconds, width: turned ? v.height : v.width, height: turned ? v.width : v.height };
-  }
-
-  /** One shell command in the container: what it printed; throws when it fails */
-  private async sh(box: PressContainer, cmd: string): Promise<string> {
-    const p = await box.exec(["sh", "-c", cmd], { stdout: "pipe", stderr: "pipe" });
-    const r = await p.output();
-    const text = (b: ArrayBuffer) => new TextDecoder().decode(b).trim();
-    if (r.exitCode !== 0) throw new Error(`exit ${r.exitCode}: ${text(r.stderr).slice(-200)}`);
-    return text(r.stdout);
   }
 }
 

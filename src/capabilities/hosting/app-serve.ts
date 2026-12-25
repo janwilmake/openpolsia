@@ -413,6 +413,8 @@ export interface SandboxUses {
   browser?: boolean;
   meet?: boolean;
   company?: boolean;
+  /** env.COMPUTER (computer.ts; one app only): who may use it */
+  computer?: "owner" | "open";
 }
 
 /** A sandbox's code without its bindings: the modules and the env strings
@@ -438,6 +440,8 @@ export interface SandboxExports {
   AppBrowser?: (opts: { props: { companyId: string; app: string; env: AppEnv; tier: Tier } }) => Fetcher;
   /** env.MEET (meet.ts) */
   AppMeet?: (opts: { props: { companyId: string; app: string; env: AppEnv; tier: Tier } }) => Fetcher;
+  /** env.COMPUTER (computer.ts) */
+  AppComputer?: (opts: { props: { companyId: string; app: string; env: AppEnv; access: "owner" | "open" } }) => Fetcher;
   /** env.COMPANY (app-company.ts) */
   AppCompany?: (opts: { props: { companyId: string; app: string; env: AppEnv; tier: Tier } }) => Fetcher;
   /** The tail of stateless sandboxes: their real CPU (app-tail.ts) */
@@ -572,6 +576,7 @@ export function sandboxBindings(
     ...(exports?.AppAI ? { AI: () => exports.AppAI!({ props: p }) } : {}),
     ...(exports?.AppBrowser ? { BROWSER: () => exports.AppBrowser!({ props: p }) } : {}),
     ...(exports?.AppMeet ? { MEET: () => exports.AppMeet!({ props: p }) } : {}),
+    ...(exports?.AppComputer ? { COMPUTER: (access: "owner" | "open") => exports.AppComputer!({ props: { companyId: p.companyId, app: p.app, env: p.env, access } }) } : {}),
     ...(exports?.AppCompany ? { COMPANY: () => exports.AppCompany!({ props: p }) } : {}),
     ...(exports?.AppCache ? { CACHE: () => exports.AppCache!({ props: { companyId: p.companyId, app: p.app, env: p.env } }) } : {}),
     ...(exports?.AppAssets ? { ASSETS: (a: AssetsBinding) => exports.AppAssets!({ props: { ...a, companyId: p.companyId, env: p.env, region } }) } : {})
@@ -584,7 +589,7 @@ export interface SandboxBindings {
   files: { FILES?: Fetcher; __OBJECTS?: Fetcher };
   gateway: Fetcher | null;
   /** env.AI and env.BROWSER, made on demand */
-  platform?: { AI?: () => Fetcher; BROWSER?: () => Fetcher; MEET?: () => Fetcher; COMPANY?: () => Fetcher; CACHE?: () => Fetcher; ASSETS?: (a: AssetsBinding) => Fetcher };
+  platform?: { AI?: () => Fetcher; BROWSER?: () => Fetcher; MEET?: () => Fetcher; COMPUTER?: (access: "owner" | "open") => Fetcher; COMPANY?: () => Fetcher; CACHE?: () => Fetcher; ASSETS?: (a: AssetsBinding) => Fetcher };
   tails?: Fetcher[];
 }
 
@@ -603,6 +608,8 @@ export function withBindings(code: SandboxCode, b: SandboxBindings, cpu?: Sandbo
   if (code.uses?.ai && b.platform?.AI) platform.AI = b.platform.AI();
   if (code.uses?.browser && b.platform?.BROWSER) platform.BROWSER = b.platform.BROWSER();
   if (code.uses?.meet && b.platform?.MEET) platform.MEET = b.platform.MEET();
+  // (checked at the deploy, and by the binding itself at every call)
+  if (code.uses?.computer && b.platform?.COMPUTER) platform.COMPUTER = b.platform.COMPUTER(code.uses.computer);
   // "auth": true (app-company.ts); a version from before that has its own
   // var or secret COMPANY keeps it (deployApp refuses the clash now)
   if (code.uses?.company && b.platform?.COMPANY && !Object.prototype.hasOwnProperty.call(code.env, "COMPANY")) platform.COMPANY = b.platform.COMPANY();

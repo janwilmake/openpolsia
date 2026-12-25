@@ -31,7 +31,9 @@
 // Caps: the body sent and the answer read (CALL_APP_LIMITS), calls per
 // company a minute and a day (paid as isPaidCompany counts it). The answer
 // is the app's output: its body, error and Location wrapped as untrusted,
-// its content type only the media type. Each call is in the company's
+// its content type only the media type. A PNG, JPEG, WebP or GIF answer is
+// shown as an image (answerImage: its type by its bytes, a size limit), as
+// untrusted as the text. Each call is in the company's
 // activity (mcp.ts, audit.ts), with the method and the path, never the
 // body or the query; a call to another company's app names that company
 // and app.
@@ -45,6 +47,7 @@ import { markFromApp } from "../../platform/self-fetch";
 import { CALL_APP_LIMITS } from "./app-auth";
 import { resolveCompanyHost } from "./company-host";
 import { ownHostRequest, readPrefix } from "./apps";
+import { answerImage } from "../files/shown-image";
 import { ordersOpen } from "../../platform/order-terms";
 import { CALLER_TOKEN_HEADER, OPEN_ONLY_HEADER, ORDER_PAID_HEADER, ORDER_STATE_HEADER, type OrderState } from "./app-open-gate";
 import { CALLER_TOKEN_CHARS, NO_ID_KEY, idKeys, signCaller, type CallerOrder } from "./app-open-token";
@@ -264,7 +267,8 @@ async function callOther(ctx: ToolContext, u: URL, t: AppTarget, i: { method: st
   } catch {
     return { error: "The app's answer could not be read (its body stream failed).", status: res.status, to: where, request, ms: Date.now() - started };
   }
-  if (!textual) res.body?.cancel().catch(() => {});
+  const picture = await answerImage(res, type);
+  if (!textual && !picture) res.body?.cancel().catch(() => {});
   // What it cost or left: the platform's own headers (an app's never reach
   // here, app-open-gate.ts), in plain fields
   const freeLeft = num(res.headers.get("Firmkit-Free-Left"));
@@ -332,6 +336,7 @@ async function callOther(ctx: ToolContext, u: URL, t: AppTarget, i: { method: st
   if (res.headers.has("Firmkit-Refused")) return { ...out, error: "This app doesn't take calls from other companies (it has no Open Access on this environment)." };
   const location = res.headers.get("location");
   out.body = wrapUntrusted(label, read.text.slice(0, CALL_APP_LIMITS.answerBytes));
+  if (picture) Object.assign(out, picture);
   if (read.truncated) out.truncated = true;
   if (location) out.location = wrapUntrusted(`the Location header of ${label}`, location.slice(0, 300));
   out.ms = Date.now() - started;
