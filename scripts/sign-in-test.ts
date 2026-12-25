@@ -1099,16 +1099,17 @@ await test("store reviewers: several accounts in REVIEW_LOGIN (Meta Muse asks fo
       freshLimits();
       assert.equal((await enter(pb, b)).status, 303, JSON.stringify(sep));
     }
-    const off = [
-      `${a} ${h(pa)};${b} ${pb}`,
-      `${a} ${h(pa)};${a} ${h(pb)}`,
-      [1, 2, 3, 4, 5].map((i) => `r${i}@firmkit.example ${h(pa + i)}`).join(";"),
+    // Each case: the secret, and an address and password that would sign in were it on
+    const off: [string, string, string][] = [
+      [`${a} ${h(pa)};${b} ${pb}`, a, pa],
+      [`${a} ${h(pa)};${a} ${h(pb)}`, a, pa],
+      [[1, 2, 3, 4, 5].map((i) => `r${i}@firmkit.example ${h(pa + i)}`).join(";"), "r1@firmkit.example", pa + 1],
     ];
-    for (const secret of off) {
+    for (const [secret, email, pw] of off) {
       env.REVIEW_LOGIN = secret;
       freshLimits();
-      assert.doesNotMatch(await (await ask(a)).text(), /type="password"/, secret.slice(0, 60));
-      assert.equal(sessionTokenOf(await enter(pa, a)), null, secret.slice(0, 60));
+      assert.doesNotMatch(await (await ask(email)).text(), /type="password"/, secret.slice(0, 60));
+      assert.equal(sessionTokenOf(await enter(pw, email)), null, secret.slice(0, 60));
     }
     // Four is the most
     env.REVIEW_LOGIN = [1, 2, 3, 4].map((i) => `r${i}@firmkit.example ${h(pa + i)}`).join(";");
