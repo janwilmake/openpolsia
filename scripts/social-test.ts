@@ -742,6 +742,9 @@ await test("a failure keeps what was posted: approving again posts only the rest
   const over = (await app("pendingApprovals")).data.cards.find((x: any) => x.id === id);
   assert.deepEqual(over.postsTo, []);
   assert.match(over.approve.does, /^Posted on X\. Not on Reddit: .* Approving only closes the card\.$/);
+  // A thread may have been cut off half-way: approving posts the rest, so that isn't said
+  co.sql.exec("UPDATE card SET payload = ? WHERE id = ?", JSON.stringify({ ...JSON.parse(kept), channels: ["x", "reddit"], thread: ["The rest of it"] }), id);
+  assert.doesNotMatch((await app("pendingApprovals")).data.cards.find((x: any) => x.id === id).approve.does, /only closes/);
   co.sql.exec("UPDATE card SET payload = ? WHERE id = ?", kept, id);
   // An edit keeps what was posted (the founder can't fake it either)
   assert.equal((await app("decideCard", { id, decision: "edit", text: "Second news, now on LinkedIn" })).isError, false);

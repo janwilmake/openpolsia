@@ -885,7 +885,8 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
             does: `Posts it now on ${names(postsTo)}, from the account${postsTo.length === 1 ? "" : "s"} connected with connectSocial (links to the website get ?ref=<network>).${restNote}${tiktokNote}`
           }
         : posted.length
-        ? { label: "Post", does: `Posted on ${names(posted)}.${restNote}${c.status === "pending" ? " Approving only closes the card." : ""}` }
+        // (a thread or first comment cut off half-way: approving posts the rest)
+        ? { label: "Post", does: `Posted on ${names(posted)}.${restNote}${c.status === "pending" && !thread.length && !firstComment && !when ? " Approving only closes the card." : ""}` }
         : { label: "Mark as posted", does: "Marks it done; nothing is posted: no account connected (connectSocial; then approving posts it), or something the network needs is missing." },
       reject: { label: "Reject", does: "Closes the card; nothing is posted." },
       text: { label: "Post", value: String(p.text || "") },
