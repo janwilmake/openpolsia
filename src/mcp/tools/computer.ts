@@ -10,7 +10,7 @@
 // and only at /mcp/latest (unreleased.ts).
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { lookCommand } from "../../capabilities/computer/computer-look";
+import { LOOK_FRAMES, lookAt, lookCommand } from "../../capabilities/computer/computer-look";
 import { COMPUTER_LIMITS as L, MIN, WORK, workPath } from "../../capabilities/computer/computer-rules";
 import { OWN_CLOSED, computerFor, ownComputer, type DoorAnswer, type DoorArgs, type DoorOp, type OwnBy } from "../../capabilities/computer/computer-work";
 import { IMAGE_UNTRUSTED, MCP_IMAGE, base64 } from "../../capabilities/files/shown-image";
@@ -78,6 +78,8 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
       "Edit video and sound, convert files, run Python, Node or any script on the company's own Linux computer. " +
       "One call: files of the company go in, command runs, save puts results back in the company's files, look shows one here. " +
       `Has ffmpeg, ImageMagick and Python; command can install more (${WORK}/setup.sh runs at every start). A start takes a minute or so. ` +
+      `Speech: \`words in.mp4\` writes in.mp4.json (each word with its start and end in seconds) and in.mp4.srt (--language nl, --chars 18 a line). ` +
+      `Titles and animation: \`hyperframes render\` makes a video of an HTML page animated with CSS or the Web Animations API (\`hyperframes docs\`; it has no GSAP). ` +
       `Long work goes on after the answer: ask again with its job. An answer got lost: ask job "last" first, the same command again runs again. ` +
       `Costs $${COMPUTER_USD_PER_MINUTE} from the wallet for each minute it is on, also the ${L.idleMs / MIN} minutes it stays on after the last command; off: true when nothing follows. ${WORK} is kept for 7 days.`,
     inputSchema: z.object({
@@ -85,13 +87,14 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
       files: z.array(z.string()).max(MOST_FILES).optional().describe(`Company files it needs, e.g. ["videos/raw.mov"]: each is put at the same path in ${WORK} first`),
       save: z.record(z.string(), z.string()).optional().describe('Results to keep: file there -> company path, e.g. {"out.mp4":"videos/spring.mp4"}. Saved when the command ends well. In apps/ up to 10 MB a file'),
       look: z.string().optional().describe('A picture or video there to see, e.g. "out.mp4" (a video: 9 frames)'),
+      at: z.string().max(500).optional().describe(`With look, what of the video: moments "1.5, 0:12" (up to ${LOOK_FRAMES}), or a piece "0:10-0:20" as a film strip with its sound wave and, after \`words\`, the words under it`),
       minutes: z.number().positive().max(L.jobMostMs / MIN).optional().describe(`The most the command may take (default ${L.jobMs / MIN})`),
       job: z.string().optional().describe('Instead of command: how this earlier job is doing ("last": the newest of this connection, maybe of another chat: check its command)'),
       stop: z.boolean().optional().describe("With job: stop it"),
       off: z.boolean().optional().describe("Nothing follows: turn it off once this is done well"),
       monthlyLimit: z.number().min(0).max(COMPUTER_MONTH.maxUsd).optional().describe("Alone: USD the computer may cost a month. Lower at once; higher gives a link the founder confirms")
     }),
-    execute: async ({ command, files = [], save = {}, look, minutes, job, stop, off, monthlyLimit }) => {
+    execute: async ({ command, files = [], save = {}, look, at: when, minutes, job, stop, off, monthlyLimit }) => {
       const { env, apps, mcp } = ctx;
       if (!env || !apps || !mcp || mcp.app || !(await computerFor(env, ctx.companyId))) return { error: OWN_CLOSED };
       const month = () => {
@@ -116,6 +119,8 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
       if (!job === !command) return { error: "Give command, or the job of an earlier one." };
       const at = look === undefined ? null : workPath(look);
       if (look !== undefined && !at) return { error: `look is a file in ${WORK}, like "out.mp4".` };
+      const what = when === undefined ? {} : lookAt(when);
+      if (when !== undefined && (!at || !what)) return { error: `at goes with look: moments like "1.5, 0:12" (up to ${LOOK_FRAMES}), or a piece like "0:10-0:20".` };
       let answer: any;
       if (job) {
         if (files.length || Object.keys(save).length) return { error: "files and save go with a command." };
@@ -164,7 +169,7 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
         computer: answer.computer,
         ...(!busy && answer.note && answer.note !== note ? { computerNote: theirs(answer.note) } : {}),
         thisMonth: month(),
-        ...(busy ? { next: `Not done yet${answer.computer === "starting" ? " (the computer starts)" : ""}: call computer with job "${id}"${look ? " and look" : ""} in a while.` } : {})
+        ...(busy ? { next: `Not done yet${answer.computer === "starting" ? " (the computer starts)" : ""}: call computer with job "${id}"${look ? ` and look${when ? " and at" : ""}` : ""} in a while.` } : {})
       };
       // (done, and seen: nothing more is paid for. Not while another chat's job is there)
       const sleep = async () => {
@@ -174,7 +179,7 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
         await sleep();
         return out;
       }
-      const seen: any = await ownComputer(env, ctx.companyId, "peek", { cmd: lookCommand(at) });
+      const seen: any = await ownComputer(env, ctx.companyId, "peek", { cmd: lookCommand(at, what!) });
       if (!(seen.bytes?.byteLength > 0)) return { ...out, look: seen.starting ? "The computer went to sleep and starts again: ask for this job with look in a minute." : `It can't be shown: ${theirs(String(seen.error || "nothing came out").slice(0, 300))}` };
       await sleep();
       return { ...out, look: IMAGE_UNTRUSTED, [MCP_IMAGE]: { data: base64(new Uint8Array(seen.bytes)), mimeType: "image/jpeg" } };

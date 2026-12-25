@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+# words <video or sound> [--language nl] [--chars 32]
+# The speech in it, on this computer (nothing is sent to a model elsewhere):
+#   <file>.json  {"language", "words": [{"word", "start", "end"}]}, in seconds
+#   <file>.srt   the same as captions: lines of at most --chars letters
+# --captions: only the .srt again, from the words in a .json that was corrected.
+# Whisper large-v3-turbo (MIT) with faster-whisper (MIT): install.txt puts them
+# there at the first use, when our image doesn't have them.
+import argparse, json, os, re, subprocess, sys
+
+HOME = "/opt/computer/words"
+
+def captions(words, chars):
+    """Short lines, a new one at a pause or the end of a sentence, on screen while they are said"""
+    said = []
+    for w in words:
+        text = str(w["word"]).strip()
+        if not text:
+            continue
+        last = said[-1][-1] if said else None
+        if not last or w["start"] - last["end"] > 0.6 or re.search(r"[.!?\u2026]$", last["text"]):
+            said.append([])
+        said[-1].append({"start": w["start"], "end": w["end"], "text": text})
+    def lines(part, most):
+        out = []
+        for w in part:
+            if not out or len(out[-1]["text"]) + 1 + len(w["text"]) > most:
+                out.append(dict(w))
+            else:
+                out[-1].update(text=out[-1]["text"] + " " + w["text"], end=w["end"])
+        return out
+    # Lines about equally long: the narrowest that needs no more of them (no single last word)
+    cues = []
+    for part in said:
+        n, most = len(lines(part, chars)), chars
+        while most > 8 and len(lines(part, most - 1)) == n:
+            most -= 1
+        cues += lines(part, most)
+    # (a caption stays a moment, never into the next one)
+    for i, c in enumerate(cues):
+        c["end"] = max(c["end"] + 0.15, c["start"] + 0.7)
+        if i + 1 < len(cues):
+            c["end"] = min(c["end"], cues[i + 1]["start"])
+    return cues
+
+def stamp(s):
+    ms = max(0, round(s * 1000))
+    return "%02d:%02d:%02d,%03d" % (ms // 3600000, ms // 60000 % 60, ms // 1000 % 60, ms % 1000)
+
+def write(path, text):
+    with open(path + ".part", "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(path + ".part", path)
+
+def hear(path, language):
+    subprocess.run(["bash", os.path.join(os.path.dirname(os.path.abspath(__file__)), "install.sh"), "words"], check=True)
+    sys.path.insert(0, HOME + "/lib")
+    from faster_whisper import WhisperModel
+    model = WhisperModel(HOME + "/model", device="cpu", compute_type="int8", local_files_only=True)
+    parts, info = model.transcribe(path, language=language, word_timestamps=True, vad_filter=True)
+    words = []
+    for p in parts:
+        print(p.text.strip(), flush=True)
+        words += [{"word": w.word.strip(), "start": round(float(w.start), 3), "end": round(float(w.end), 3)} for w in p.words or []]
+    return {"language": info.language, "words": words}
+
+p = argparse.ArgumentParser(prog="words")
+p.add_argument("file")
+p.add_argument("--language")
+p.add_argument("--chars", type=int, default=32)
+p.add_argument("--captions", action="store_true")
+a = p.parse_args()
+if not os.path.isfile(a.file):
+    sys.exit("There is no file " + a.file)
+if a.captions:
+    with open(a.file + ".json", encoding="utf-8") as f:
+        heard = json.load(f)
+else:
+    heard = hear(a.file, a.language)
+    if not heard["words"]:
+        sys.exit("No speech was heard in " + a.file)
+    write(a.file + ".json", json.dumps(heard, ensure_ascii=False))
+cues = captions(heard["words"], min(80, max(8, a.chars)))
+write(a.file + ".srt", "\n".join("%d\n%s --> %s\n%s\n" % (i + 1, stamp(c["start"]), stamp(c["end"]), c["text"]) for i, c in enumerate(cues)))
+print("%s.json: %d words with their times. %s.srt: %d captions." % (a.file, len(heard["words"]), a.file, len(cues)))

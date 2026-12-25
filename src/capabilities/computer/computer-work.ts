@@ -1,6 +1,7 @@
 // What the cloud computer does (computer.ts has the shape and the rules):
 // who may use it, a result by its link, the way out, and the object's work.
 // In the Worker's second part: only a computer in use loads it.
+import { TOOLS_HOST, toolFile } from "./tools-cache";
 import { companyDo, companyRegion, inRegion, type CompanyRegion } from "../../platform/company-region";
 import { BOX_IMAGE, BoxSlow, aptInstall, boxIn, boxOf, boxSh as boxShell, inTime, type Box } from "../../platform/container";
 import { BoxFull, BoxLost, boxFill, boxRead } from "../../platform/container-files";
@@ -12,7 +13,7 @@ import { selfFetch } from "../../platform/self-fetch";
 import type { Env } from "../../platform/types";
 import { readCaller } from "../hosting/app-open-token";
 import { BOX_IDLE_MS, type AppComputerProps, type Answer, type WayProps, type Who } from "./computer";
-import { COMPUTER_LIMITS as L, CTL, DAY, JOB_ENV, MIN, PACK_PY, TOOLS, TOOLS_VERSION, TRUST, WAIT, WORK, jobDrop, jobKill, jobPoll, jobStart, shq, typeOf, workPath } from "./computer-rules";
+import { COMPUTER_LIMITS as L, CTL, DAY, JOB_ENV, MIN, PUT, SCRIPTS, TOOLS, TOOLS_VERSION, TRUST, WAIT, WORK, jobDrop, jobKill, jobPoll, jobStart, shq, typeOf, workPath } from "./computer-rules";
 
 // ---------- The app's binding ----------
 
@@ -183,6 +184,7 @@ const WAY_STEP = 8 * 1024 * 1024;
  *  day's most, sends nothing more, however many requests it makes at once */
 export async function wayOut(request: Request, env: Env, p: WayProps | undefined, waitUntil: (p: Promise<unknown>) => void): Promise<Response> {
   const url = new URL(request.url);
+  if (url.hostname === TOOLS_HOST) return toolFile(request, env.FILES!);
   const stop = (why: string) => new Response(`Blocked: ${why}.`, { status: 403 });
   const why = wayBlocked(url);
   if (why) return stop(why);
@@ -1444,7 +1446,9 @@ export class ComputerWork {
     if (where !== "here") return fail(where ? this.why(where) : RETRY);
     const slot = await (await this.registry(s)).enter(this.ctx.id.toString());
     if (!slot.ok) return fail(OUT.busy);
-    const snapshot = s.tries < 2 ? slot.snapshot : null;
+    // Our image has all tools; one that doesn't start twice: as without it
+    const image = s.tries < 2 ? box.images?.tools : undefined;
+    const snapshot = s.tries < 2 && !image ? slot.snapshot : null;
     const start = async () => {
       if (box.running) await box.destroy();
       const way = (this.ctx as unknown as { exports: { ComputerWay(o: { props: WayProps }): unknown } }).exports.ComputerWay({ props: { company: s.company, id: this.ctx.id.toString() } });
@@ -1452,9 +1456,9 @@ export class ComputerWork {
       await box.interceptOutboundHttps("*", way);
       // The image's own command ends at once, and the container with it
       const o = { entrypoint: ["sleep", "infinity"], enableInternet: false, instance: "standard-4" };
-      box.start(snapshot ? { ...o, containerSnapshot: { id: snapshot } } : { ...o, image: BOX_IMAGE });
+      box.start(snapshot ? { ...o, containerSnapshot: { id: snapshot } } : { ...o, image: image ?? BOX_IMAGE });
       await box.setInactivityTimeout(BOX_IDLE_MS);
-      if (snapshot) await boxSh(box, `rm -rf ${CTL} ${WORK}; ffmpeg -version >/dev/null && python3 --version >/dev/null`);
+      if (snapshot || image) await boxSh(box, `rm -rf ${CTL} ${WORK}; ffmpeg -version >/dev/null && python3 --version >/dev/null`);
       else {
         await boxSh(box, `${aptInstall(TOOLS)} && rm -rf /var/lib/apt/lists/*`, { ms: WAIT.start });
         // Every computer after this one starts from here. Nothing of the
@@ -1472,7 +1476,7 @@ export class ComputerWork {
         return await this.set(s, { up: true, back: undefined });
       }
       await boxSh(box, TRUST);
-      if ((await textIn(box, `cat > ${CTL}/pack.py`, PACK_PY)) !== 0) throw new Error("pack.py");
+      if ((await textIn(box, PUT, SCRIPTS)) !== 0) throw new Error("our scripts");
       await inTime(WAIT.restore, (signal) => this.restore(s, box, signal));
     } catch (e) {
       // (much to put back: a file more is there, so the next alarm goes on with the others)
