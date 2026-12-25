@@ -38,13 +38,16 @@ export const STAGING_FOLDER = "mcp-staging";
  *  of a link goes with its rows (pruneMcpUploads), in every bucket. */
 // (a bucket rule, "expire-mcp-large", deletes what is under it after 1 day)
 export const LARGE_STAGING_FOLDER = "mcp-large";
+/** What a company's cloud computer keeps while it is off, and the results it
+ *  has a link to (computer.ts, which deletes them itself after a week) */
+export const COMPUTER_FOLDER = "computer";
 /** Where a company's compressed videos wait to be posted (video-press.ts) */
 export const pressPrefix = (companyId: string) => `${LARGE_STAGING_FOLDER}/${companyId}/press/`;
 
 /** The company a key (or a list's prefix) belongs to, or null. */
 export function companyOfR2Key(key: string): string | null {
   const parts = String(key).split("/");
-  if (parts[0] === STAGING_FOLDER || parts[0] === LARGE_STAGING_FOLDER) return parts.length > 2 && COMPANY_ID.test(parts[1]) ? parts[1] : null;
+  if (parts[0] === STAGING_FOLDER || parts[0] === LARGE_STAGING_FOLDER || parts[0] === COMPUTER_FOLDER) return parts.length > 2 && COMPANY_ID.test(parts[1]) ? parts[1] : null;
   if (parts.length < 2 || NO_COMPANY.has(parts[0]) || !COMPANY_ID.test(parts[0])) return null;
   return parts[0];
 }

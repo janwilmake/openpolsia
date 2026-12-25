@@ -25,7 +25,7 @@ import { MB, parseFilesTarget } from "../capabilities/files/files";
 import { reserveDailyLimit } from "../platform/caps";
 import { wrapDocument } from "../platform/cards";
 import { apiPath, filesApi } from "./mcp-files";
-import { IMAGE_UNTRUSTED, SHOW_IMAGE_BYTES, shownImage } from "../capabilities/hosting/app-browser-tool";
+import { IMAGE_UNTRUSTED, SHOW_IMAGE_BYTES, shownImage } from "../capabilities/files/shown-image";
 import { oneLine, type ToolContext } from "./tools/context";
 import { outsideEuRefusal } from "../platform/outside-eu";
 

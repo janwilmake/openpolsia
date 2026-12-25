@@ -28,6 +28,11 @@ export interface OpenConfig {
   maxPrice?: number;
 }
 
+/** An app that isn't open to other owners yet ("computer": "owner") sells
+ *  nothing: a call there never charges a card or takes credit, also not
+ *  before the app itself says no */
+export const sellsNothing = (c: OpenConfig): OpenConfig => ({ free: c.free, price: 0 });
+
 /** What a paid call holds from the balance when it starts */
 export const maxPriceOf = (c: OpenConfig): number => Math.max(c.price, c.maxPrice ?? c.price);
 

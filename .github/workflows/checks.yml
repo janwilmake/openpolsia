@@ -93,7 +93,7 @@ jobs:
           - group: payments-2
             sets: ads stripe-owner open-access phone wallet dns-move app-user-domains catchall mail-dns wildcard-claims funnel owner-mail verified-revenue signup-mail old-plan domain-progress
           - group: registrar
-            sets: openprovider mail-domain domain-sales domain-proxy domain-hosts
+            sets: openprovider mail-domain domain-sales domain-proxy domain-hosts computer
           - group: recipes
             sets: booking client-work meetings meet support brand-kit mobile-app books shop customers pipeline waitlist survey short-links newsletter
           - group: account

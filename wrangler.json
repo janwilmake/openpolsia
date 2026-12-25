@@ -35,6 +35,10 @@
         "class_name": "VideoPress"
       },
       {
+        "name": "COMPUTERS",
+        "class_name": "Computer"
+      },
+      {
         "name": "APP_REGION",
         "class_name": "AppRegion"
       },
@@ -72,6 +76,10 @@
     {
       "tag": "v7",
       "new_sqlite_classes": ["VideoPress"]
+    },
+    {
+      "tag": "v8",
+      "new_sqlite_classes": ["Computer"]
     }
   ],
   "d1_databases": [
@@ -243,6 +251,10 @@
             "class_name": "VideoPress"
           },
           {
+            "name": "COMPUTERS",
+            "class_name": "Computer"
+          },
+          {
             "name": "APP_REGION",
             "class_name": "AppRegion"
           },
@@ -280,9 +292,13 @@
         {
           "tag": "v7",
           "new_sqlite_classes": ["VideoPress"]
+        },
+        {
+          "tag": "v8",
+          "new_sqlite_classes": ["Computer"]
         }
       ],
-      "containers": [{ "class_name": "VideoPress", "scheduling_policy": "durable_object" }]
+      "containers": [{ "class_name": "VideoPress", "scheduling_policy": "durable_object" }, { "class_name": "Computer", "scheduling_policy": "durable_object" }]
     }
   }
 }

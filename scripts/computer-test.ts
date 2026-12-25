@@ -1,0 +1,1309 @@
+// The cloud computer (src/capabilities/computer; research/cloud-computer.md)
+// with its real object, scripts and binding; the container is this machine's
+// shell (computer-fake.ts):
+// - who: one app of a company an admin owns; the caller from the platform's
+//   token only; closed to other owners until "open"; one company never sees
+//   another's jobs, files or results
+// - jobs: output, exit code, long ones from another chat, stop (the whole
+//   process group), the most minutes, four at once, setup.sh first
+// - files: a link in (redirects, size, a used one), out to an upload link and
+//   as a result link with ranges; no link in any answer, log or row
+// - kept: /work survives sleep, changed files only; what isn't kept is said
+// - time: grants once per id, counted by the ms, never beyond what is left,
+//   the end in the middle of a job, a crash, a restart of the object, a
+//   failed start; granted = left + used, always
+// - an EU company's bytes reach an AI model only after its own founder's yes
+// - the way out: public web addresses only, its bytes counted by host
+// - closed again by the platform's switch; a company in the trash or deleted
+// - the settings: refused at the deploy for every other app
+//
+// Run: node scripts/check.mjs computer
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { SELLER, computerWorld, later } from "./computer-fake";
+import { CALLER_TOKEN_HEADER, signCaller } from "../src/capabilities/hosting/app-open-token";
+import { ComputerWay } from "../src/capabilities/computer/computer";
+import { DOWNLOAD, UPLOAD, setComputerMayOpen, wayBlocked } from "../src/capabilities/computer/computer-work";
+import { COMPUTER_LIMITS as L, WAIT, DAY, MIN, workPath } from "../src/capabilities/computer/computer-rules";
+import { FILE_LINK_PATH } from "../src/mcp/mcp-files";
+import { UPLOAD_PATH } from "../src/mcp/mcp-upload";
+import { parseAppSettings } from "../src/capabilities/hosting/apps";
+import { setSelfHandler } from "../src/platform/self-fetch";
+import { resetCompanyRegions } from "../src/platform/company-region";
+import { forgetOutsideEu } from "../src/platform/outside-eu";
+
+let passed = 0;
+let failed = 0;
+const only = process.env.ONLY;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  if (only && !name.includes(only)) return;
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 8).join("\n  "));
+  }
+}
+const noted: string[] = [];
+console.error = (...a: unknown[]) => void noted.push(a.map(String).join(" "));
+const OPEN_ID_SIGNING_KEY = JSON.stringify(await crypto.subtle.exportKey("jwk", ((await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair).privateKey));
+const world = () => computerWorld({ OPEN_ID_SIGNING_KEY });
+type W = ReturnType<typeof world>;
+const HOST = "computer--computerplease.openpolsia.app";
+/** A company, as the gate hands its token to the app */
+const who = async (w: W, companyId: string, path = "/x") => ({ token: await signCaller(w.env, { caller: { companyId, app: "" }, target: { companyId: SELLER, app: "computer" }, host: HOST, method: "POST", path }), host: HOST, method: "POST", path });
+const as = (w: W, company: string, b = w.binding()) => async (op: string, a: any = {}) => b.call(await who(w, company), op, a);
+const until = async <T>(f: () => Promise<T>, ok: (x: T) => boolean, ms = 15_000): Promise<T> => {
+  const end = performance.now() + ms;
+  for (;;) {
+    const x = await f();
+    if (ok(x)) return x;
+    if (performance.now() > end) throw new Error("never: " + JSON.stringify(x).slice(0, 600));
+    await new Promise((r) => setTimeout(r, 50));
+  }
+};
+const ended = (call: any, id: string) => until(() => call("jobs", { id, wait: 5 }), (x: any) => !["queued", "running"].includes(x.job.state));
+const isOff = (call: any) => until(() => call("account"), (x: any) => x.computer === "off");
+/** granted = left + used, of every company in this world */
+const adds = (w: W, company: string) => {
+  const x = w.of(company);
+  const g = x.q("SELECT SUM(ms) AS ms, SUM(left) AS left FROM grants")[0];
+  const used = x.q("SELECT SUM(used) AS n FROM runs")[0].n ?? 0;
+  assert.equal(g.ms, g.left + used, `${company}: ${g.ms} granted, ${g.left} left, ${used} used`);
+  return { granted: g.ms, left: g.left, used };
+};
+const all: W[] = [];
+const fresh = () => (all.push(world()), all.at(-1)!);
+
+await test("who: only this app of an admin's company; the caller only from the platform's token; closed to other owners until open, before anything starts", async () => {
+  const w = fresh();
+  const t = await who(w, "shop");
+  for (const b of [w.binding({ app: "other" }), w.binding({ company: "shop" }), w.binding({ company: "side" }), w.binding({ company: "computerplease" })]) {
+    const a = await b.call("own", "run", { cmd: "echo hi" });
+    assert.deepEqual([a.code, a.error], ["no", '"computer" (a cloud computer) is only for the platform\'s own app "computer".']);
+  }
+  const closed = w.binding({ access: "owner" });
+  assert.match((await closed.call(t, "run", { cmd: "echo hi" })).error, /isn't open to other companies yet/);
+  assert.equal(w.objects.size, 0, "nothing was made");
+  for (const bad of [{ ...t, token: null }, { ...t, path: "/y" }, { ...t, host: "evil.example" }, { ...t, token: t.token!.slice(0, -4) + "AAAA" }]) assert.equal((await w.binding().call(bad, "account")).code, "who");
+  assert.equal((await closed.call(await who(w, "side"), "account")).own, true, "another company of the same owner");
+  assert.equal((await closed.call("own", "account")).own, true);
+  assert.equal((await w.binding().call(t, "account")).own, false);
+  assert.equal((await w.binding().call(t, "linked")).code, "bad", "only the calls it has");
+});
+
+await test("no minutes: nothing starts; a grant counts once per id", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  assert.equal((await shop("run", { cmd: "echo hi" })).code, "credit");
+  assert.equal(w.of("shop").box.started.length, 0);
+  assert.equal((await shop("grant", { id: "a", minutes: 30, days: 365 })).made, true);
+  const again = await shop("grant", { id: "a", minutes: 30, days: 365 });
+  assert.deepEqual([again.made, again.secondsLeft], [false, 1800]);
+  for (const bad of [{ id: "b", minutes: -5, days: 1 }, { id: "b", minutes: 5 }, { id: "", minutes: 5, days: 1 }, { id: "b", minutes: 1e9, days: 1 }]) assert.equal((await shop("grant", bad)).code, "bad");
+});
+
+await test("a grant of the app can't take a name the platform books under: time given back always arrives", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  for (const id of ["back-1", "hold-x"]) assert.equal((await shop("grant", { id, minutes: 1, days: 1 })).code, "bad", id);
+  assert.equal(w.of("shop").q("SELECT * FROM grants").length, 0);
+  assert.equal((await shop("grant", { id: "buy-back-1", minutes: 1, days: 1 })).made, true);
+});
+
+await test("a job: starts the computer by itself (its container without internet but our filter), output, exit code; a second chat sees it; a failing one says so", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 30, days: 365 });
+  const first = await shop("run", { cmd: "echo hello; echo oops >&2; pwd", wait: 10 });
+  assert.equal(first.job.state, "done", JSON.stringify(first));
+  assert.match(first.job.output, /^hello\noops\n.*\/work$/);
+  const box = w.of("shop").box;
+  assert.deepEqual([box.started[0].enableInternet, box.started[0].image, box.started[0].env, box.ways.map((x: any) => x[0])], [false, "cloudflare/debian-trixie", undefined, ["http", "*"]]);
+  const bad = await shop("run", { cmd: "echo no; exit 3", wait: 10 });
+  assert.deepEqual([bad.job.state, bad.job.exit, bad.job.output], ["failed", 3, "no"]);
+  const other = await as(w, "shop")("jobs");
+  assert.deepEqual(other.jobs.map((j: any) => j.state), ["failed", "done"]);
+  const long = await shop("run", { cmd: "seq 1 20000", wait: 10 });
+  assert.ok(long.job.output.length <= 8000 && long.job.cut && long.job.output.endsWith("20000"));
+  assert.equal(readFileSync(box.path(`.jobs/${long.job.id}.log`), "utf8").split("\n").length, 20001, "the full log is a file there");
+  const bar = await shop("run", { cmd: "printf 'frame 1\\rframe 2\\rframe 3\\n'", wait: 10 });
+  assert.equal(bar.job.output, "frame 3", "a progress line that overwrites itself: its last state");
+  adds(w, "shop");
+});
+
+await test("an EU company's bytes for an AI model: only after ITS founder's yes, before a computer starts; the app's own company's yes is no yes; the rest works", async () => {
+  const w = fresh();
+  const set = (id: string, region: string | null, yes: string | null) => (w.main.prepare(`UPDATE company SET region = ?, outside_eu_at = ? WHERE id = ?`).run(region, yes, id), resetCompanyRegions(), forgetOutsideEu());
+  const now = new Date().toISOString();
+  try {
+    set("shop", "eu", null);
+    set(SELLER, "eu", now);
+    const shop = as(w, "shop");
+    await shop("grant", { id: "a", minutes: 30, days: 365 });
+    const no = await shop("peek", { cmd: "echo sound", ai: true });
+    assert.deepEqual([no.code, no.bytes], ["no", undefined], JSON.stringify(no));
+    assert.match(no.error, /keeps its data in the EU.*AI models.*Only the founder allows.*\/outside-eu\/shop /);
+    assert.equal(w.of("shop").box.started.length, 0, "nothing started");
+    // (not for a model: as before)
+    const peek = (a: any) => until(() => shop("peek", a), (x: any) => !x.starting);
+    assert.equal(Buffer.from((await peek({ cmd: "echo sound" })).bytes).toString(), "sound\n");
+    set("shop", "eu", now);
+    assert.equal(Buffer.from((await peek({ cmd: "echo sound", ai: true })).bytes).toString(), "sound\n");
+    // A setting that can't be read is no yes
+    set("shop", "eu", now);
+    const db = w.env.DB;
+    w.env.DB = { ...db, prepare: (q: string) => { if (/outside_eu_at/.test(q)) throw new Error("down"); return db.prepare(q); } };
+    const unread = await shop("peek", { cmd: "echo sound", ai: true });
+    w.env.DB = db;
+    assert.deepEqual([unread.code, unread.bytes], ["no", undefined]);
+    assert.match(unread.error, /couldn't be read just now/);
+    // Not in the EU: nothing asked, whatever the app's own company said
+    set(SELLER, "eu", null);
+    const cafe = as(w, "cafe");
+    await cafe("grant", { id: "a", minutes: 30, days: 365 });
+    assert.ok((await until(() => cafe("peek", { cmd: "echo sound", ai: true }), (x: any) => !x.starting)).bytes);
+  } finally {
+    resetCompanyRegions();
+    forgetOutsideEu();
+  }
+});
+
+await test("closed again: the platform's switch alone refuses every call of another owner's company, whatever the app says, and stops its computer; own companies go on", async () => {
+  const w = fresh();
+  const [shop, side] = [as(w, "shop"), as(w, "side")];
+  for (const c of [shop, side]) await c("grant", { id: "a", minutes: 60, days: 365 });
+  const j = (await shop("run", { cmd: "echo x > x.txt; sleep 100", wait: 1 })).job.id;
+  await until(async () => w.of("shop").box.running, Boolean);
+  try {
+    setComputerMayOpen(false);
+    for (const op of ["account", "run", "jobs", "peek", "grant", "link", "unlink", "off"]) assert.match((await shop(op, { id: "b", cmd: "true", minutes: 5, days: 1 })).error, /isn't open to other companies/, op);
+    assert.ok(!(await side("run", { cmd: "true" })).error);
+    later(2 * MIN);
+    await until(async () => w.of("shop").box.running, (x) => !x);
+    setComputerMayOpen(true);
+    const off: any = await until(() => shop("account"), (x: any) => x.computer === "off");
+    assert.match(off.note, /isn't open to other companies/);
+    assert.ok(off.filesKeptUntil);
+    assert.equal((await shop("jobs", { id: j })).job.state, "stopped");
+  } finally {
+    setComputerMayOpen(true);
+  }
+});
+
+const drop = (w: W, id: string) => w.main.prepare("DELETE FROM company WHERE id = ?").run(id);
+const empty = (w: W, id: string) => ["kept", "links", "jobs", "grants", "runs", "way"].every((t) => !w.of(id).q(`SELECT 1 FROM ${t}`).length);
+await test("a company deleted for good: its computer stops without saving, while on, going off or off; all it kept goes, its links stop", async () => {
+  for (const when of ["on", "going off", "off"]) {
+    const w = fresh();
+    const shop = as(w, "shop");
+    await shop("grant", { id: "a", minutes: 60, days: 365 });
+    await shop("run", { cmd: "echo private > p.txt", wait: 10 });
+    const l = await ended(shop, (await shop("link", { path: "p.txt" })).job.id);
+    const b = w.binding();
+    assert.equal((await b.file(l.job.link)).status, 200, when);
+    if (when === "off") {
+      await shop("off");
+      await isOff(shop);
+      assert.equal(w.FILES.keys().length, 2);
+    }
+    let puts = 0;
+    const put = w.FILES.put;
+    (w.FILES as any).put = (...a: any[]) => (puts++, (put as any)(...a));
+    drop(w, "shop");
+    assert.equal((await b.file(l.job.link)).status, 404, "its link stops at once");
+    if (when === "on") later(2 * MIN);
+    if (when === "going off") await w.of("shop").now().op("shop", "off", {});
+    if (when === "off") later(L.keepMs + MIN);
+    await until(async () => empty(w, "shop") && !w.FILES.keys().length, Boolean);
+    assert.deepEqual([w.of("shop").box.running, puts, await w.of("shop").storage.get("s")], [false, 0, undefined], when);
+  }
+});
+
+await test("a company in the trash: its computer stops, files are kept, links stop; restored: all back. A database that can't be read saves nothing and deletes nothing", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "echo mine > p.txt", wait: 10 });
+  const l = await ended(shop, (await shop("link", { path: "p.txt" })).job.id);
+  const db = w.env.DB;
+  w.env.DB = { ...db, prepare: (q: string) => { if (/company_trash/.test(q)) throw new Error("down"); return db.prepare(q); } };
+  later(2 * MIN);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(w.of("shop").box.running, true, "not known: it goes on");
+  assert.equal((await w.binding().file(l.job.link)).status, 404);
+  w.env.DB = db;
+  w.main.prepare("INSERT INTO company_trash (company_id, user_id, name, company, deleted_at, purge_at) VALUES ('shop', 'u_sam', 'shop', '{}', 'x', 'x')").run();
+  drop(w, "shop");
+  later(2 * MIN);
+  await until(async () => (await w.of("shop").storage.get("s")).phase === "off", Boolean);
+  assert.equal((await w.binding().file(l.job.link)).status, 404);
+  w.main.prepare("DELETE FROM company_trash").run();
+  w.main.prepare("INSERT INTO company (id, user_id, name, slug, method, created_at) VALUES ('shop', 'u_sam', 'shop', 'shop', 'x', 'x')").run();
+  assert.match((await shop("account")).note, /in the trash/);
+  assert.equal((await w.binding().file(l.job.link)).status, 200);
+  const back = await ended(shop, (await shop("run", { cmd: "cat p.txt" })).job.id);
+  assert.equal(back.job.output, "mine");
+});
+
+await test("unlink: the link stops and its file goes, also by its whole address; not another company's", async () => {
+  const w = fresh();
+  const [shop, cafe] = [as(w, "shop"), as(w, "cafe")];
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "echo a > a.txt", wait: 10 });
+  const link = async () => (await ended(shop, (await shop("link", { path: "a.txt" })).job.id)).job.link as string;
+  const [one, two] = [await link(), await link()];
+  assert.match((await cafe("unlink", { link: one })).error, /no such link/);
+  assert.equal((await w.binding().file(one)).status, 200);
+  assert.deepEqual((await shop("unlink", { link: `https://${HOST}/f/${one}/a.txt` })).removed, true);
+  assert.deepEqual([(await w.binding().file(one)).status, (await w.binding().file(two)).status, w.FILES.keys().length], [404, 200, 1]);
+  for (const bad of [one, "", undefined, "x"]) assert.equal((await shop("unlink", { link: bad })).code, "bad");
+});
+
+await test("what is kept is checked by us, not by the script on the computer: count, whole sizes, the total, names, and how much it prints", async () => {
+  const lies: [string, string, (kept: any[], note: string) => void][] = [
+    ["sizes and names", `for x in [("ok.bin", 3), ("ok.bin", 3), ("neg.bin", -5), ("neg2.bin", -1e13), ("half.bin", 1.5), ("text.bin", "9"), ("big.bin", ${L.fileBytes + 1}), ("../ctl/pack.py", 3), ("/etc/passwd", 3)]: print(json.dumps({"path": x[0], "size": x[1], "mtime": 1}))`, (k, note) => (assert.deepEqual(k.map((x) => x.path), ["ok.bin"]), assert.match(note, /Not kept: .*neg\.bin/))],
+    ["the total", `print(json.dumps({"path": "neg.bin", "size": -10**14, "mtime": 1}))\nfor i in range(4): print(json.dumps({"path": "f%d" % i, "size": ${L.fileBytes}, "mtime": 1}))`, (k) => assert.equal(k.length, 0)],
+    ["too many", `for i in range(1500): print(json.dumps({"path": "f%d" % i, "size": 0, "mtime": 1}))`, (k, note) => (assert.equal(k.length, 0), assert.match(note, /couldn't be kept/))],
+    ["endless", `\nwhile True: print("x" * 100000)`, (k, note) => (assert.equal(k.length, 0), assert.match(note, /couldn't be kept/))]
+  ];
+  for (const [name, lie, check] of lies) {
+    const w = fresh();
+    const shop = as(w, "shop");
+    await shop("grant", { id: "a", minutes: 60, days: 365 });
+    await shop("run", { cmd: "printf abc > ok.bin", wait: 10 });
+    const box = w.of("shop").box;
+    const sizes: number[] = [];
+    const put = w.FILES.put;
+    (w.FILES as any).put = (k: string, ...a: any[]) => (sizes.push(1), (put as any)(k, ...a));
+    writeFileSync(box.path("../ctl/pack.py"), `import json\n${lie}\nprint(json.dumps({"small": "", "count": 0, "out": [], "outCount": 0}))\n`);
+    await shop("off");
+    const off: any = await isOff(shop);
+    check(w.of("shop").q("SELECT path, size FROM kept"), off.note);
+    if (name === "endless") assert.ok(noted.some((x) => /printed too much/.test(x)), "cut off, not read to its end");
+    if (name === "the total") assert.ok(sizes.length <= 2, "no more is read than may be kept: " + sizes.length);
+    adds(w, "shop");
+  }
+});
+
+const all6 = async (shop: any, cmd: string) => {
+  for (let i = 0; i < 6; i++) await shop("run", { cmd });
+};
+const starts = (w: W, id: string) => w.of(id).box.started.length;
+const quiet = (ms: number) => new Promise((r) => setTimeout(r, ms));
+await test("off with jobs waiting: all of them end and it stays off; what is asked after that starts it again", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await all6(shop, "sleep 300");
+  await until(() => shop("account"), (a: any) => a.computer === "on");
+  await shop("off");
+  await isOff(shop);
+  await quiet(700);
+  const a: any = await shop("jobs");
+  assert.deepEqual([a.computer, starts(w, "shop"), a.jobs.map((j: any) => j.state)], ["off", 1, Array(6).fill("stopped")]);
+  adds(w, "shop");
+  // Off and at once a new job, while the first ones are still being started
+  // (slowly, so off always lands in between): that one runs
+  const box = w.of("shop").box;
+  const exec = box.exec;
+  box.exec = async (cmd: string[], o: any) => (await quiet(cmd.join(" ").includes("setsid") ? 200 : 0), exec.call(box, cmd, o));
+  await all6(shop, "sleep 300");
+  await until(() => shop("account"), (x: any) => x.computer === "on");
+  await shop("off");
+  const after = (await shop("run", { cmd: "echo after" })).job.id;
+  const j = await ended(shop, after);
+  box.exec = exec;
+  assert.deepEqual([j.job.state, j.job.output, starts(w, "shop")], ["done", "after", 3]);
+  // Turned off while it starts, and asked for again
+  await shop("off");
+  await isOff(shop);
+  const old = (await shop("run", { cmd: "echo old" })).job.id;
+  await shop("off");
+  const again = await ended(shop, (await shop("run", { cmd: "echo new" })).job.id);
+  assert.equal(again.job.output, "new");
+  assert.equal((await shop("jobs", { id: old })).job.state, "stopped");
+});
+
+await test("the minutes end with a setup.sh and a job waiting: off once, never on again by itself", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "echo 'sleep 100' > setup.sh", wait: 10 });
+  await shop("off");
+  await isOff(shop);
+  const id = (await shop("run", { cmd: "echo mywork" })).job.id;
+  await until(() => shop("account"), (a: any) => a.computer === "on");
+  const n = starts(w, "shop");
+  later(61 * MIN);
+  await isOff(shop);
+  await quiet(700);
+  const a: any = await shop("jobs");
+  assert.deepEqual([a.computer, starts(w, "shop"), a.secondsLeft], ["off", n, 0]);
+  const j = a.jobs.find((x: any) => x.id === id);
+  assert.equal(j.state, "stopped");
+  assert.match(j.note, /minutes are used up/);
+  adds(w, "shop");
+});
+
+await test("a transfer that stalls: stop ends it at once, the most it may take ends it by itself; no half file, no link, no minutes lost", async () => {
+  const real = globalThis.fetch;
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 600, days: 365 });
+  await shop("run", { cmd: "head -c 3000000 /dev/zero > big.bin", wait: 10 });
+  let cut = 0;
+  const stalls = () => new Response(new ReadableStream({ start: (c) => c.enqueue(new Uint8Array(10)), cancel: () => void cut++ }));
+  globalThis.fetch = (async () => stalls()) as any;
+  const put = w.FILES.put;
+  try {
+    const get = async () => (await shop("get", { url: "https://files.example.com/a.mp4", path: "a.mp4", minutes: 1 })).job.id;
+    const one = await get();
+    await until(() => shop("jobs", { id: one }), (x: any) => x.job.state === "running");
+    await quiet(200);
+    assert.equal((await shop("stop", { id: one })).job.state, "stopped");
+    await until(async () => cut, (n) => n === 1);
+    const two = await get();
+    await until(() => shop("jobs", { id: two }), (x: any) => x.job.state === "running");
+    later(2 * MIN);
+    const late: any = await ended(shop, two);
+    assert.equal(late.job.state, "stopped");
+    assert.match(late.job.note, /after 1 minutes, the most/);
+    await until(async () => cut, (n) => n === 2);
+    // A link whose storing never ends
+    (w.FILES as any).put = (_k: string, body: any) => (void body.getReader().read(), new Promise(() => {}));
+    const out = Number(w.of("shop").q("SELECT SUM(out) AS n FROM runs")[0].n);
+    const l = (await shop("link", { path: "big.bin" })).job.id;
+    await quiet(300);
+    assert.equal((await shop("stop", { id: l })).job.state, "stopped");
+    await quiet(100);
+    assert.equal(Number(w.of("shop").q("SELECT SUM(out) AS n FROM runs")[0].n) - out, 3_000_000, "stopped halfway it counts whole");
+    assert.equal(w.of("shop").q("SELECT * FROM links").length, 0);
+    assert.doesNotMatch((await shop("run", { cmd: "ls", wait: 10 })).job.output, /a\.mp4/);
+    // Nothing keeps it on now
+    later(4 * MIN);
+    (w.FILES as any).put = put;
+    await isOff(shop);
+  } finally {
+    (w.FILES as any).put = put;
+    globalThis.fetch = real;
+  }
+});
+
+await test("a computer that never answers: given up within a minute, also after \"off\"; a call doesn't wait for it; its time is given back", async () => {
+  const was = { ...WAIT };
+  Object.assign(WAIT, { short: 400, call: 200, list: 400 });
+  try {
+    for (const how of ["by itself", "off"]) {
+      const w = fresh();
+      const shop = as(w, "shop");
+      await shop("grant", { id: "a", minutes: 600, days: 365 });
+      await shop("run", { cmd: "true", wait: 10 });
+      const { box } = w.of("shop");
+      const exec = box.exec;
+      box.exec = () => new Promise(() => {});
+      if (how === "off") await shop("off");
+      const began = performance.now();
+      // (after "off" a new job would start a new computer, as broken here)
+      const j: any = how === "off" ? await shop("account") : await shop("run", { cmd: "echo x", wait: 1 });
+      assert.ok(performance.now() - began < 3000, "the call comes back");
+      await until(async () => box.running, (on) => !on, 30_000);
+      box.exec = exec;
+      if (how === "off") continue;
+      await isOff(shop).catch(() => {});
+      assert.match((await shop("jobs", { id: j.job.id })).job.note, /went away by itself/);
+      assert.equal(w.of("shop").q("SELECT why FROM runs")[0].why, "gone");
+      adds(w, "shop");
+    }
+  } finally {
+    Object.assign(WAIT, was);
+  }
+});
+
+await test("a lost alarm: the next call sets it again, and the time ends as it should", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 5, days: 365 });
+  await shop("run", { cmd: "sleep 500", wait: 1 });
+  const st = w.of("shop").storage;
+  const set = st.setAlarm;
+  st.setAlarm = async () => {};
+  await until(async () => (await st.deleteAlarm(), await quiet(60), await st.getAlarm()), (a) => a === null);
+  await quiet(5200);
+  await st.deleteAlarm();
+  st.setAlarm = set;
+  later(10 * MIN);
+  await quiet(200);
+  assert.equal(w.of("shop").box.running, true, "nothing looks after it");
+  await shop("account");
+  assert.match((await isOff(shop) as any).note, /minutes are used up/);
+  adds(w, "shop");
+});
+
+await test("COMPUTERS_STOP: every call and every link is refused, no computer starts, the running one saves and stops; switched back, the files are there", async () => {
+  const w = fresh();
+  const [shop, side] = [as(w, "shop"), as(w, "side")];
+  for (const c of [shop, side]) await c("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "echo kept > k.txt", wait: 10 });
+  const l = await ended(shop, (await shop("link", { path: "k.txt" })).job.id);
+  await all6(shop, "sleep 300");
+  // (it comes with a new version of the server: its objects start again)
+  await side("run", { cmd: "true" });
+  w.env.COMPUTERS_STOP = "1";
+  for (const op of ["account", "run", "jobs", "grant", "link", "off"]) assert.match((await shop(op, { cmd: "true", id: "x", minutes: 1, days: 1 })).error, /All computers are stopped/, op);
+  assert.equal((await w.binding().file(l.job.link)).status, 404);
+  later(MIN);
+  await until(async () => w.of("shop").box.running || w.of("side").box.running, (on) => !on);
+  await until(async () => (await w.of("shop").storage.get("s")).phase === "off" && (await w.of("side").storage.get("s")).phase === "off", Boolean);
+  const n = [starts(w, "shop"), starts(w, "side")];
+  await quiet(500);
+  assert.deepEqual([starts(w, "shop"), starts(w, "side")], n);
+  assert.deepEqual(await w.of("shop").now().enter("x").then((r: any) => r.ok), false);
+  delete w.env.COMPUTERS_STOP;
+  assert.equal((await ended(shop, (await shop("run", { cmd: "cat k.txt" })).job.id)).job.output, "kept");
+});
+
+await test("save takes an upload link that ends in ?path=; storing /work costs no minutes, only the day's bytes", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "echo x > out.mp4; head -c 60000000 /dev/zero > big.bin", wait: 10 });
+  const seen: string[] = [];
+  setSelfHandler(async (r) => (seen.push(new URL(r.url).pathname + new URL(r.url).search), Response.json({ error: "x" })));
+  await ended(shop, (await shop("save", { path: "out.mp4", url: "https://openpolsia.com/mcp/upload/opup_abc?path=out.mp4" })).job.id);
+  assert.deepEqual(seen, ["/mcp/upload/opup_abc/sign"]);
+  await shop("off");
+  await isOff(shop);
+  const r = w.of("shop").q("SELECT used, out FROM runs")[0];
+  assert.equal(r.used, L.leastMs, "a start's minute, nothing for the 60 MB");
+  assert.ok(r.out > 60_000_000);
+  adds(w, "shop");
+});
+
+await test("a kept file we lost: it starts all the same, says which, and keeps the tools' snapshot; a snapshot that doesn't start is dropped", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "echo small > s.txt; head -c 17000000 /dev/zero > big.bin", wait: 10 });
+  await shop("off");
+  await isOff(shop);
+  await w.FILES.delete(w.of("shop").q("SELECT key FROM kept WHERE path = 'big.bin'")[0].key);
+  const j = await ended(shop, (await shop("run", { cmd: "cat s.txt; ls" })).job.id);
+  assert.equal(j.job.output, "small\ns.txt");
+  assert.match((await shop("account")).note, /we lost what was kept.*: big\.bin/);
+  const { box } = w.of("shop");
+  assert.deepEqual([box.started.length, box.snapshots, !!box.started[1].containerSnapshot], [2, 1, true]);
+});
+
+await test("the same order word again is the same job, also at once; another word or none is a new one", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  const run = (order?: string) => shop("run", { cmd: "echo x >> n.txt", ...(order ? { order } : {}) });
+  const ids = (await Promise.all([run("a-1"), run("a-1"), run("a-1")])).map((r: any) => r.job.id);
+  assert.equal(new Set(ids).size, 1);
+  await ended(shop, ids[0]);
+  const again: any = await run("a-1");
+  assert.deepEqual([again.job.id, again.job.state], [ids[0], "done"]);
+  assert.match(again.again, /given before/);
+  await ended(shop, (await run("a-2") as any).job.id);
+  await ended(shop, (await run() as any).job.id);
+  assert.equal((await shop("run", { cmd: "wc -l < n.txt | tr -d ' '", wait: 10 })).job.output, "3");
+  assert.equal((await run("a b") as any).code, "bad");
+});
+
+await test("Not kept says why: too much, today's bytes, a file that changed while it was stored", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "for i in a b; do head -c 17000000 /dev/zero > $i.bin; done", wait: 10 });
+  const put = w.FILES.put;
+  let n = 0;
+  (w.FILES as any).put = (...a: any[]) => (n++ ? (put as any)(...a) : Promise.reject(new Error("short")));
+  w.of("shop").storage.db.prepare("UPDATE runs SET out = ?").run(L.outDayBytes - 18_000_000);
+  await shop("off");
+  const { note } = (await isOff(shop)) as any;
+  assert.match(note, /Not kept: the small files \(it changed while it was stored, or storing it failed\)/);
+  assert.doesNotMatch(note, /12\.\d GB in all/);
+  w.of("shop").storage.db.prepare("UPDATE runs SET out = ?").run(L.outDayBytes - 1000);
+  await shop("run", { cmd: "touch a.bin b.bin", wait: 10 });
+  await shop("off");
+  assert.match(((await isOff(shop)) as any).note, /Not kept: .*\(at most 21\.5 GB a day leaves a computer, and today's is used\)/);
+});
+
+await test("two companies: own computers, jobs, files and results; an id of one is nothing to the other", async () => {
+  const w = fresh();
+  const [shop, cafe] = [as(w, "shop"), as(w, "cafe")];
+  await shop("grant", { id: "a", minutes: 30, days: 365 });
+  await cafe("grant", { id: "a", minutes: 30, days: 365 });
+  const j = await shop("run", { cmd: "echo secret-of-shop > mine.txt; echo secret-of-shop", wait: 10 });
+  assert.equal(j.job.state, "done");
+  const look = await cafe("run", { cmd: "ls -a; cat mine.txt", wait: 10 });
+  assert.equal(look.job.state, "failed");
+  assert.doesNotMatch(JSON.stringify([look, await cafe("jobs"), await cafe("jobs", { id: j.job.id }), await cafe("stop", { id: j.job.id })]), /secret-of-shop/);
+  assert.equal((await cafe("jobs", { id: j.job.id })).code, "bad");
+  assert.notEqual(w.of("shop").box.dir, w.of("cafe").box.dir);
+  await shop("off");
+  await cafe("off");
+  await isOff(shop);
+  await isOff(cafe);
+  assert.ok(w.FILES.keys().some((k) => k.startsWith("computer/shop/")) && w.FILES.keys().every((k) => /^computer\/(shop|cafe)\//.test(k)), "each company's own folder in R2");
+});
+
+await test("stop: the whole process group; the most minutes; four at once, the fifth waits", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  const j = (await shop("run", { cmd: "(while true; do date > alive.txt; sleep 0.1; done) & sleep 100", wait: 1 })).job;
+  assert.equal((await until(() => shop("jobs", { id: j.id }), (x: any) => x.job.state === "running")).job.state, "running");
+  await until(async () => existsSync(w.of("shop").box.path("alive.txt")), Boolean);
+  assert.equal((await shop("stop", { id: j.id })).job.state, "stopped");
+  await new Promise((r) => setTimeout(r, 300));
+  const at = readFileSync(w.of("shop").box.path("alive.txt"), "utf8");
+  writeFileSync(w.of("shop").box.path("alive.txt"), "dead");
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(readFileSync(w.of("shop").box.path("alive.txt"), "utf8"), "dead", "its child too (was " + at.trim() + ")");
+  const ids: string[] = [];
+  for (let i = 0; i < 5; i++) ids.push((await shop("run", { cmd: "sleep 100", minutes: 1 })).job.id);
+  assert.deepEqual((await shop("jobs")).jobs.slice(0, 5).map((x: any) => x.state).sort(), ["queued", "running", "running", "running", "running"]);
+  later(61_000);
+  const late = await until(() => shop("jobs", { id: ids[0] }), (x: any) => x.job.state === "stopped");
+  assert.match(late.job.note, /Stopped after 1 minutes/);
+  await until(() => shop("jobs", { id: ids[4] }), (x: any) => x.job.state === "running");
+  assert.equal((await shop("run", { cmd: "x", minutes: 500 })).code, "bad");
+});
+
+await test("sleep: off after some minutes idle, /work kept and back at the next start, setup.sh run first; node_modules isn't kept; unchanged large files aren't stored again", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: `mkdir -p "a b" node_modules/x; echo hé > "a b/it's.txt"; echo 1 > node_modules/x/y; dd if=/dev/urandom of=big.mp4 bs=1048576 count=20 2>/dev/null; cksum < big.mp4 > sum; echo 'cd $(dirname $0); echo set > set.txt' > setup.sh`, wait: 10 });
+  later(L.idleMs + 1000);
+  const off = await isOff(shop);
+  assert.match(off.note, /went to sleep/);
+  assert.ok(off.filesKeptUntil);
+  const box = w.of("shop").box;
+  assert.equal(box.running, false);
+  const big = w.of("shop").q("SELECT key FROM kept WHERE path = 'big.mp4'")[0].key;
+  const back = await shop("run", { cmd: `cat "a b/it's.txt" set.txt; ls node_modules 2>&1 | wc -l | tr -d ' '; cksum < big.mp4 | cmp - sum && echo same`, wait: 10 });
+  const done = await ended(shop, back.job.id);
+  assert.match(done.job.output, /^hé\nset\n1\nsame$/);
+  assert.equal(box.started.length, 2);
+  assert.ok(box.started[1].containerSnapshot?.id, "the second start: from the tools' snapshot");
+  await shop("off");
+  await isOff(shop);
+  assert.equal(w.of("shop").q("SELECT key FROM kept WHERE path = 'big.mp4'")[0].key, big);
+  // A week without use: gone, the minutes stay
+  later(L.keepMs + MIN);
+  await until(async () => w.FILES.keys().length, (n) => n === 0);
+  assert.ok((await shop("account")).secondsLeft > 3000);
+  adds(w, "shop");
+});
+
+await test("time: from ready to off by the ms, idle too, at least a minute a start; start-up and saving aren't counted", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 30, days: 365 });
+  await shop("run", { cmd: "true", wait: 10 });
+  await shop("off");
+  await isOff(shop);
+  // (a few ms more: the bytes that were kept)
+  assert.ok(adds(w, "shop").used - MIN < 20, "a second's work: a minute");
+  await shop("run", { cmd: "true", wait: 10 });
+  later(100_000);
+  await shop("off");
+  await isOff(shop);
+  const { used } = adds(w, "shop");
+  assert.ok(used >= MIN + 100_000 && used < MIN + 106_000, String(used));
+  later(DAY);
+  assert.equal((await shop("account")).secondsLeft, Math.floor((30 * MIN - used) / 1000), "off costs nothing");
+});
+
+await test("the minutes end during a job: stopped to the second, files kept; new minutes: goes on", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 2, days: 365 });
+  const j = (await shop("run", { cmd: "echo part > part.txt; sleep 1000", wait: 1 })).job;
+  await until(async () => existsSync(w.of("shop").box.path("part.txt")), Boolean);
+  later(2 * MIN + 30_000);
+  const off = await isOff(shop);
+  assert.match(off.note, /minutes are used up/);
+  assert.equal(off.secondsLeft, 0);
+  assert.equal((await shop("jobs", { id: j.id })).job.state, "stopped");
+  assert.equal(adds(w, "shop").used, 2 * MIN, "never beyond what was granted");
+  assert.equal((await shop("run", { cmd: "cat part.txt" })).code, "credit");
+  await shop("grant", { id: "b", minutes: 30, days: 365 });
+  const on = await shop("run", { cmd: "cat part.txt", wait: 10 });
+  assert.equal((await ended(shop, on.job.id)).job.output, "part");
+  adds(w, "shop");
+});
+
+await test("minutes that end first are used first; an ended grant is gone", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "long", minutes: 30, days: 365 });
+  await shop("grant", { id: "short", minutes: 10, days: 1 });
+  await shop("run", { cmd: "true", wait: 10 });
+  await shop("off");
+  await isOff(shop);
+  const [long, short] = w.of("shop").q("SELECT id, left FROM grants ORDER BY id");
+  assert.ok(long.left === 30 * MIN && 9 * MIN - short.left < 20, JSON.stringify([long, short]));
+  later(DAY);
+  assert.equal((await shop("account")).secondsLeft, 1800);
+});
+
+await test("a crash: the job says so, the time is given back (within limits), the next start works; a restarted object goes on with the running job", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  let j = (await shop("run", { cmd: "sleep 2; echo survived", wait: 0 })).job;
+  await until(() => shop("jobs", { id: j.id }), (x: any) => x.job.state === "running");
+  w.of("shop").restart();
+  assert.equal((await ended(shop, j.id)).job.output, "survived");
+  for (const [minutes, back] of [[20, 20], [50, 30], [20, 10]]) {
+    j = (await shop("run", { cmd: "sleep 1000", minutes: 110, wait: 1 })).job;
+    await until(() => shop("jobs", { id: j.id }), (x: any) => x.job.state === "running");
+    await shop("grant", { id: `more${minutes}${back}`, minutes: 60, days: 365 });
+    const before = w.of("shop").q("SELECT COALESCE(SUM(back), 0) AS n FROM runs")[0].n;
+    // (a tick a minute, as time passes)
+    for (let i = 0; i < minutes; i++) {
+      later(MIN);
+      await shop("account");
+    }
+    w.of("shop").box.crash();
+    const off = await isOff(shop);
+    assert.match(off.note, /went away by itself/);
+    assert.equal((await shop("jobs", { id: j.id })).job.state, "failed");
+    const got = (w.of("shop").q("SELECT SUM(back) AS n FROM runs")[0].n - before) / MIN;
+    assert.ok(Math.abs(got - back) < 0.3, `${minutes} minutes lost, ${got} back, expected ${back}`);
+    adds(w, "shop");
+  }
+});
+
+await test("a start that fails: three tries, nothing counted, the job says so; a snapshot that doesn't start: the tools are installed again", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 30, days: 365 });
+  const box = w.of("shop").box;
+  box.broken = "start";
+  const j = await shop("run", { cmd: "echo hi", wait: 10 });
+  assert.deepEqual([j.job.state, /couldn't be started\. Nothing was counted/.test(j.job.note), box.started.length, j.secondsLeft], ["failed", true, 3, 1800]);
+  box.broken = "";
+  await shop("run", { cmd: "true", wait: 10 });
+  await shop("off");
+  await isOff(shop);
+  box.broken = "snapshot";
+  const again = await shop("run", { cmd: "echo hi", wait: 10 });
+  assert.equal((await ended(shop, again.job.id)).job.output, "hi");
+  assert.deepEqual(box.started.slice(-2).map((s) => !!s.containerSnapshot), [true, false]);
+  adds(w, "shop");
+});
+
+await test("two chats at once: one computer, both jobs, time counted once", async () => {
+  const w = fresh();
+  const [one, two] = [as(w, "shop"), as(w, "shop")];
+  await one("grant", { id: "a", minutes: 30, days: 365 });
+  const [a, b] = await Promise.all([one("run", { cmd: "sleep 1; echo a", wait: 10 }), two("run", { cmd: "sleep 1; echo b", wait: 10 })]);
+  assert.deepEqual([a.job.output, b.job.output], ["a", "b"]);
+  assert.equal(w.of("shop").box.started.length, 1);
+  assert.equal(w.of("shop").q("SELECT COUNT(*) AS n FROM runs")[0].n, 1);
+  assert.ok(adds(w, "shop").used < 10_000);
+});
+
+await test("limits: hours a month, hours at a stretch, computers at once", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 6000, days: 365 });
+  const j = (await shop("run", { cmd: "sleep 1000", minutes: 120, wait: 1 })).job;
+  await until(() => shop("jobs", { id: j.id }), (x: any) => x.job.state === "running");
+  later(L.upMs + 1000);
+  assert.match((await isOff(shop)).note, /6 hours at a stretch/);
+  w.of("shop").storage.db.prepare("INSERT INTO runs (ready, seen, ended, used) VALUES (?, ?, ?, ?)").run(Date.now(), Date.now(), Date.now(), L.monthMs);
+  assert.equal((await shop("run", { cmd: "true" })).code, "limit");
+  const cafe = as(w, "cafe");
+  await cafe("grant", { id: "a", minutes: 30, days: 365 });
+  const registry = w.env.COMPUTERS.get({ name: "registry" });
+  for (let i = 0; i < L.atOnce; i++) assert.equal((await registry.enter("other" + i)).ok, true);
+  const no = await cafe("run", { cmd: "true", wait: 10 });
+  assert.match(no.job.note, /All computers are in use/);
+  assert.equal(no.secondsLeft, 1800);
+  await registry.leave("other0");
+  assert.equal((await cafe("run", { cmd: "true", wait: 10 })).job.state, "done");
+});
+
+await test("a link in: a company's download link in-process, a public address through its redirects; used up, private or our own pages: refused; the link is in no answer, row or log", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  const real = globalThis.fetch;
+  const seen: string[] = [];
+  setSelfHandler(async (r) => {
+    seen.push(r.url);
+    return r.url.includes("used") ? new Response("used", { status: 410 }) : new Response("the clip", { headers: { "content-length": "8" } });
+  });
+  globalThis.fetch = (async (r: Request) => {
+    seen.push(r.url);
+    const u = new URL(r.url);
+    if (u.pathname === "/go") return new Response(null, { status: 302, headers: { location: "https://cdn.example.com/v.mp4" } });
+    if (u.pathname === "/trap") return new Response(null, { status: 302, headers: { location: "http://169.254.169.254/latest" } });
+    if (u.pathname === "/short") return new Response("abc", { headers: { "content-length": "10" } });
+    if (u.pathname === "/huge") return new Response("abc", { headers: { "content-length": String(6e9) } });
+    return new Response("public");
+  }) as any;
+  try {
+    const get = async (url: string, path = "in/clip.mp4") => (await ended(shop, (await shop("get", { url, path })).job.id)).job;
+    const ok = await get("https://openpolsia.com/mcp/file/SECRETTOKEN.mac");
+    assert.deepEqual([ok.state, ok.bytes, readFileSync(w.of("shop").box.path("in/clip.mp4"), "utf8")], ["done", 8, "the clip"]);
+    assert.equal((await get("https://files.example.com/go")).state, "done");
+    assert.match((await get("https://openpolsia.com/mcp/file/used.x")).note, /used up, expired or wrong/);
+    for (const u of ["https://openpolsia.com/api/companies", "https://169.254.169.254/x", "https://metadata.google.internal/x", "https://files.example.com/trap", "https://x.workers.dev/a"]) assert.match((await get(u)).note, /isn't allowed/, u);
+    assert.ok(!seen.some((u) => /169\.254|\/api\/|internal|workers/.test(u)), "never asked");
+    assert.match((await get("https://files.example.com/short", "short")).note, /broke off/);
+    assert.equal(existsSync(w.of("shop").box.path("short")), false);
+    assert.match((await get("https://files.example.com/huge")).note, /at most 5\.0 GB a file/);
+    for (const bad of ["http://files.example.com/a", "https://u:p@files.example.com/a", "nope"]) assert.equal((await shop("get", { url: bad, path: "x" })).code, "bad", bad);
+    for (const bad of ["../etc/passwd", "/etc/passwd", "a/../../x", "", "/work"]) assert.equal((await shop("get", { url: "https://files.example.com/a", path: bad })).code, "bad", bad);
+    const everywhere = JSON.stringify([await shop("jobs"), w.of("shop").q("SELECT * FROM jobs"), noted]);
+    assert.doesNotMatch(everywhere, /SECRETTOKEN|files\.example\.com/);
+  } finally {
+    globalThis.fetch = real;
+  }
+  assert.ok(DOWNLOAD.test(FILE_LINK_PATH + "abc_-.def") && UPLOAD.test(UPLOAD_PATH + "opup_abc"), "the paths the platform's links have");
+});
+
+await test("out: into a company's files by its upload link (sign, the bytes straight to R2, done); a result link plays with ranges, also when the computer is off, and ends after a week", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "printf 0123456789 > out.mp4; printf '<script>' > page.html", wait: 10 });
+  const real = globalThis.fetch;
+  const got: any = {};
+  setSelfHandler(async (r) => {
+    const path = new URL(r.url).pathname;
+    if (path.endsWith("/sign")) {
+      got.sign = await r.text();
+      return Response.json({ status: 200, lines: [{ path: "out.mp4", kind: "put", type: "video/mp4", url: "https://r2.example.com/signed?sig=SECRETSIG" }] });
+    }
+    got.done = (got.done ?? 0) + 1;
+    return Response.json(got.done === 1 ? { status: 200, saved: [], waiting: [{ path: "out.mp4" }], folder: "videos" } : { status: 200, saved: [{ path: "videos/out.mp4", bytes: 10 }], waiting: [], refused: [], folder: "videos" });
+  });
+  globalThis.fetch = (async (u: any, i: any) => {
+    got.put = [String(u), i.method, i.headers["content-type"], await new Response(i.body).text()];
+    return new Response("");
+  }) as any;
+  try {
+    const j = (await ended(shop, (await shop("save", { path: "out.mp4", url: "https://openpolsia.com/mcp/upload/opup_SECRETUP" })).job.id)).job;
+    assert.deepEqual([j.state, j.savedAs, j.bytes], ["done", "videos/out.mp4", 10], JSON.stringify(j));
+    assert.equal(got.sign, "10 out.mp4\n");
+    assert.deepEqual(got.put, ["https://r2.example.com/signed?sig=SECRETSIG", "PUT", "video/mp4", "0123456789"]);
+    assert.equal((await shop("save", { path: "out.mp4", url: "https://evil.example/mcp/upload/opup_x" })).code, "bad", "only the platform's own upload links");
+  } finally {
+    globalThis.fetch = real;
+  }
+  const l = (await ended(shop, (await shop("link", { path: "out.mp4" })).job.id)).job;
+  const html = (await ended(shop, (await shop("link", { path: "page.html" })).job.id)).job;
+  await shop("off");
+  await isOff(shop);
+  const b = w.binding();
+  const whole = await b.file(l.link);
+  assert.deepEqual([whole.status, whole.headers.get("content-type"), await whole.text()], [200, "video/mp4", "0123456789"]);
+  for (const [range, status, text, cr] of [["bytes=0-1", 206, "01", "bytes 0-1/10"], ["bytes=7-", 206, "789", "bytes 7-9/10"], ["bytes=-3", 206, "789", "bytes 7-9/10"], ["bytes=5-99", 206, "56789", "bytes 5-9/10"]] as const) {
+    const r = await b.file(l.link, range);
+    assert.deepEqual([r.status, r.headers.get("content-range"), await r.text()], [status, cr, text], range);
+  }
+  assert.equal((await b.file(l.link, "bytes=50-")).status, 416);
+  const page = await b.file(html.link);
+  assert.match(page.headers.get("content-disposition")!, /^attachment/);
+  assert.match(page.headers.get("content-security-policy")!, /sandbox/);
+  for (const bad of ["", "d" + "0".repeat(96), l.link.slice(0, -1) + (l.link.endsWith("0") ? "1" : "0")]) assert.equal((await b.file(bad)).status, 404);
+  assert.equal((await w.binding({ app: "other" }).file(l.link)).status, 404);
+  assert.doesNotMatch(JSON.stringify([await shop("jobs"), w.of("shop").q("SELECT * FROM jobs"), noted]), /SECRET/);
+  later(L.keepMs + MIN);
+  assert.equal((await b.file(l.link)).status, 404);
+  adds(w, "shop");
+});
+
+await test("look: a command's bytes, up to 1 MB; its error is said; a big answer refused", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  assert.equal((await shop("peek", { cmd: "echo hi" })).starting, true, "it is off: starting, ask again");
+  const p = await until(() => shop("peek", { cmd: "printf '\\000\\377'" }), (x: any) => !x.starting);
+  assert.deepEqual([...new Uint8Array(p.bytes)], [0, 255]);
+  assert.equal((await shop("peek", { cmd: "head -c 2000000 /dev/zero" })).code, "large");
+  const bad = await shop("peek", { cmd: "ls nothing-here" });
+  assert.ok(bad.code === "command" && /nothing-here/.test(bad.error));
+  assert.deepEqual((({ path, written }) => ({ path, written }))(await shop("write", { path: "a b/c.srt", text: "hé" })), { path: "/work/a b/c.srt", written: 3 });
+  assert.equal(readFileSync(w.of("shop").box.path("a b/c.srt"), "utf8"), "hé");
+});
+
+await test("a job's environment and the computer itself hold no key, token or address of ours", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  const src = readFileSync("src/capabilities/computer/computer-rules.ts", "utf8") + readFileSync("src/capabilities/computer/computer-work.ts", "utf8");
+  assert.doesNotMatch(src, /R2_SECRET|R2_ACCESS|BETTER_AUTH_SECRET|STRIPE/);
+  const j = await shop("run", { cmd: "env", wait: 10 });
+  assert.doesNotMatch(j.job.output, /test-secret-for-the-computer|"kty"/);
+});
+
+await test("the way out: public web addresses on the usual ports; private, metadata and our own refused; redirects go back to the computer", async () => {
+  for (const u of ["http://169.254.169.254/", "http://10.0.0.1/", "http://localhost/", "http://metadata.google.internal/", "https://[::1]/", "https://firmkit.ai/", "https://openpolsia.com/", "https://x.workers.dev/", "https://example.com:25/", "https://example.com:8080/", "http://1.1.1.1/", "https://a.nip.io/"]) assert.ok(wayBlocked(new URL(u)), u);
+  for (const u of ["http://deb.debian.org/debian", "https://pypi.org/simple", "https://registry.npmjs.org/x", "https://github.com/a/b"]) assert.equal(wayBlocked(new URL(u)), null, u);
+  const real = globalThis.fetch;
+  let asked: Request[] = [];
+  globalThis.fetch = (async (r: Request) => (asked.push(r), new Response("ok"))) as any;
+  try {
+    const w = fresh();
+    const shop = as(w, "shop");
+    await shop("grant", { id: "a", minutes: 60, days: 365 });
+    await shop("run", { cmd: "true", wait: 10 });
+    const mine = w.of("shop");
+    const told: Promise<unknown>[] = [];
+    const wayOf = (props: unknown) => Object.assign(new (ComputerWay as any)({}, {}), { env: w.env, ctx: { props, waitUntil: (p: Promise<unknown>) => void told.push(p) } });
+    const way = wayOf(mine.box.ways[0][1]);
+    assert.equal((await way.fetch(new Request("https://pypi.org/simple"))).status, 200);
+    assert.equal(asked[0].redirect, "manual");
+    assert.equal((await way.fetch(new Request("http://169.254.169.254/latest/meta-data"))).status, 403);
+    assert.equal(asked.length, 1);
+    // What a command sends is counted for its own computer, by host, also without a length
+    await Promise.all(told);
+    const out = () => Number(mine.q("SELECT SUM(out) AS n FROM runs")[0].n);
+    assert.ok(out() > 20 && out() < 1000, `${out()}: the address and headers`);
+    let got = 0;
+    globalThis.fetch = (async (r: Request) => {
+      for await (const c of r.body as any) got += c.length;
+      return new Response("ok");
+    }) as any;
+    const MB = 1024 * 1024;
+    const up = (mb: number, headers = {}) => {
+      let n = 0;
+      return way.fetch(new Request("https://drop.example.org/up", { method: "POST", headers, body: new ReadableStream({ pull: (c) => (n++ < mb ? c.enqueue(new Uint8Array(MB)) : c.close()) }), duplex: "half" } as any));
+    };
+    const before = adds(w, "shop").left;
+    assert.equal((await up(200)).status, 200);
+    assert.equal((await up(3, { "content-length": String(3 * MB) })).status, 200);
+    await Promise.all(told);
+    assert.equal(got, 203 * MB);
+    assert.ok(out() >= 203 * MB && out() < 204 * MB, String(out()));
+    assert.ok(before - adds(w, "shop").left >= (203 / 1024) * L.outMsPerGb, "it counts as time, as our own transfers do");
+    const hosts = mine.q("SELECT host, bytes FROM way ORDER BY bytes DESC");
+    assert.deepEqual(hosts.map((h: any) => h.host), ["drop.example.org", "pypi.org"]);
+    assert.ok(hosts[0].bytes >= 203 * MB);
+    // The day's most: refused before, and cut off during
+    got = 0;
+    mine.storage.db.prepare("UPDATE runs SET out = ?").run(L.outDayBytes - 5 * MB);
+    assert.equal((await up(9, { "content-length": String(9 * MB) })).status, 403);
+    assert.equal(got, 0);
+    assert.equal((await up(50)).status, 403);
+    assert.equal(got, 0);
+    mine.storage.db.prepare("UPDATE runs SET out = ?").run(L.outDayBytes - 12 * MB);
+    assert.equal((await up(50)).status, 502);
+    assert.ok(got >= 7 * MB && got <= 12 * MB, String(got));
+    // Nobody's computer, and what can't be counted
+    assert.equal((await wayOf(undefined).fetch(new Request("https://pypi.org/"))).status, 403);
+    assert.equal((await way.fetch({ url: "https://ws.example.org/", headers: new Headers({ upgrade: "websocket" }) })).status, 403);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+const MB = 1024 * 1024;
+/** Requests a company's own programs make (wayOut), and what arrived at the other side */
+const programs = (w: W, company: string) => {
+  const real = globalThis.fetch;
+  const pending: Promise<unknown>[] = [];
+  const o = { got: 0, pending, back: () => void (globalThis.fetch = real) };
+  globalThis.fetch = (async (r: Request) => {
+    if (r.body) for await (const c of r.body as any) o.got += c.length;
+    return new Response("ok");
+  }) as any;
+  const send = (body?: ReadableStream, url = "https://drop.example.org/up") => {
+    const way = Object.assign(new (ComputerWay as any)({}, {}), { env: w.env, ctx: { props: w.of(company).box.ways[0][1], waitUntil: (p: Promise<unknown>) => void pending.push(p) } });
+    return way.fetch(new Request(url, body ? ({ method: "POST", body, duplex: "half" } as any) : {})) as Promise<Response>;
+  };
+  const up = (mb: number) => {
+    let n = 0;
+    return send(new ReadableStream({ pull: (c) => (n++ < mb ? c.enqueue(new Uint8Array(MB)) : c.close()) }));
+  };
+  return Object.assign(o, { send, up });
+};
+const soon = async (w: W, c: string) => (await w.of(c).storage.getAlarm()) - Date.now();
+
+await test("a container that can't be destroyed: it isn't called off, nothing gets out, and it is tried again until it is gone", async () => {
+  for (const how of ["off", "hangs", "deleted"]) {
+    const w = fresh();
+    const shop = as(w, "shop");
+    await shop("grant", { id: "a", minutes: 60, days: 365 });
+    await shop("run", { cmd: "echo x > a", wait: 10 });
+    const { box, storage } = w.of("shop");
+    const { destroy, exec } = box;
+    let tries = 0;
+    box.destroy = async () => {
+      tries++;
+      throw new Error("internal error");
+    };
+    if (how === "off") await shop("off");
+    if (how === "deleted") (drop(w, "shop"), later(2 * MIN));
+    if (how === "hangs") {
+      box.exec = async () => {
+        throw new Error("fork: Resource temporarily unavailable");
+      };
+      later(6000);
+      await until(async () => (await storage.get("s")).hung, Boolean);
+      later(MIN);
+    }
+    await until(async () => tries, (n) => n > 0);
+    await quiet(100);
+    if (how !== "deleted") assert.equal((await shop("account")).computer, "going off", how);
+    assert.ok((await soon(w, "shop")) <= 31_000, `${how}: next in ${await soon(w, "shop")} ms`);
+    const p = programs(w, "shop");
+    try {
+      assert.deepEqual([(await p.up(3)).status, (await p.send()).status, p.got], [403, 403, 0], how);
+    } finally {
+      p.back();
+    }
+    Object.assign(box, { destroy, exec });
+    later(MIN);
+    await until(async () => box.running, (on) => !on);
+    if (how === "deleted") await until(async () => empty(w, "shop"), Boolean);
+    else {
+      await isOff(shop);
+      adds(w, "shop");
+    }
+  }
+  // Off, and yet a container is there: the next alarm ends it
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "true", wait: 10 });
+  await shop("off");
+  await isOff(shop);
+  w.of("shop").box.running = true;
+  await w.of("shop").storage.setAlarm(Date.now());
+  await until(async () => w.of("shop").box.running, (on) => !on);
+});
+
+await test("the day's most holds for all requests at once, for the ones without a body too; what is on its way ends when all are stopped", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 600, days: 365 });
+  await shop("run", { cmd: "true", wait: 10 });
+  const { storage, q } = w.of("shop");
+  const out = () => Number(q("SELECT SUM(out) AS n FROM runs")[0].n);
+  const p = programs(w, "shop");
+  try {
+    storage.db.prepare("UPDATE runs SET out = ?").run(L.outDayBytes - 50 * MB);
+    await Promise.all(Array.from({ length: 8 }, () => p.up(45)));
+    await Promise.all(p.pending);
+    await quiet(50);
+    assert.ok(p.got > 20 * MB && p.got <= 50 * MB, `${p.got / MB} MB`);
+    assert.ok(out() <= L.outDayBytes && out() >= L.outDayBytes - 50 * MB + p.got, String(out() - L.outDayBytes));
+    storage.db.prepare("UPDATE runs SET out = ?").run(L.outDayBytes);
+    assert.equal((await p.send()).status, 403, "a GET sends its address");
+    storage.db.prepare("UPDATE runs SET out = 0").run();
+    assert.equal((await p.send()).status, 200);
+    p.got = 0;
+    let more!: () => void;
+    const wait = new Promise<void>((r) => (more = r));
+    let n = 0;
+    const slow = p.send(new ReadableStream({ pull: async (c) => (n++ === 1 && (await wait), n < 5 ? c.enqueue(new Uint8Array(1000)) : c.close()) }));
+    await until(async () => p.got, (x) => x === 1000);
+    w.env.COMPUTERS_STOP = "1";
+    later(6000);
+    more();
+    assert.equal((await slow).status, 502);
+    assert.equal(p.got, 1000);
+  } finally {
+    p.back();
+  }
+});
+
+await test("while /work is stored after the end, a program that is left sends nothing", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "echo x > a", wait: 10 });
+  let go!: () => void;
+  const gate = new Promise<void>((r) => (go = r));
+  const put = w.FILES.put;
+  (w.FILES as any).put = async (...a: any[]) => (await gate, (put as any)(...a));
+  await shop("off");
+  await until(async () => (await w.of("shop").storage.get("s")).phase, (x) => x === "closing");
+  const p = programs(w, "shop");
+  try {
+    assert.deepEqual([(await p.up(3)).status, p.got], [403, 0]);
+  } finally {
+    p.back();
+    go();
+  }
+  await isOff(shop);
+});
+
+await test("a company deleted long after its files went, or while R2 is down: all it had goes too; hosts are kept 30 days", async () => {
+  const w = fresh();
+  for (const c of ["shop", "cafe"]) {
+    const call = as(w, c);
+    await call("grant", { id: "a", minutes: 60, days: 365 });
+    await call("run", { cmd: "echo x > a", wait: 10 });
+    const p = programs(w, c);
+    await p.send();
+    p.back();
+    await Promise.all(p.pending);
+    assert.equal(w.of(c).q("SELECT 1 FROM way").length, 1);
+    await call("off");
+    await isOff(call);
+  }
+  later(L.keepMs + 2 * MIN);
+  await until(async () => w.FILES.keys().length, (n) => !n);
+  await quiet(100);
+  drop(w, "shop");
+  later(L.keepMs);
+  await until(async () => empty(w, "shop") && !(await w.of("shop").storage.get("s")), Boolean);
+  for (let day = 0; day < 18; day++) {
+    later(DAY);
+    await quiet(60);
+  }
+  assert.equal(w.of("cafe").q("SELECT 1 FROM way").length, 0);
+  assert.equal(w.of("cafe").q("SELECT 1 FROM grants").length, 1, "its minutes stay");
+
+  const side = as(w, "side");
+  await side("grant", { id: "a", minutes: 60, days: 365 });
+  await side("run", { cmd: "echo x > a", wait: 10 });
+  await ended(side, (await side("link", { path: "a" })).job.id);
+  const del = w.FILES.delete;
+  let n = 0;
+  (w.FILES as any).delete = async (k: any) => {
+    if (n++ === 0) throw new Error("r2 down");
+    return del(k);
+  };
+  drop(w, "side");
+  later(2 * MIN);
+  await until(async () => n, (x) => x > 0);
+  await quiet(50);
+  assert.ok((await soon(w, "side")) < 6 * MIN);
+  later(6 * MIN);
+  await until(async () => empty(w, "side") && !w.FILES.keys().length, Boolean);
+});
+
+await test("COMPUTERS_STOP while files are stored: the rest is given up in time, what was stored stays; a server that restarts halfway goes on within 2 minutes", async () => {
+  const was = { ...WAIT };
+  try {
+    for (const how of ["between jobs", "going off"]) {
+      const w = fresh();
+      const shop = as(w, "shop");
+      await shop("grant", { id: "a", minutes: 60, days: 365 });
+      await shop("run", { cmd: "echo x > a", wait: 10 });
+      let puts = 0;
+      (w.FILES as any).put = () => (puts++, new Promise(() => {}));
+      if (how === "going off") await shop("off");
+      else {
+        const s = await w.of("shop").storage.get("s");
+        await w.of("shop").storage.put("s", { ...s, savedAt: Date.now() - 11 * MIN });
+      }
+      later(6000);
+      await until(async () => puts, (n) => n > 0);
+      WAIT.halt = 700;
+      if (how === "going off") {
+        assert.ok((await soon(w, "shop")) <= 2 * MIN, "a new version ends this alarm: the next is near");
+        // (the old one's alarm is gone with it, as in the runtime)
+        w.of("shop").restart();
+      }
+      w.env.COMPUTERS_STOP = "1";
+      later(2 * MIN);
+      const began = performance.now();
+      if (how === "going off") void w.of("shop").now().alarm();
+      await until(async () => (await w.of("shop").storage.get("s")).phase, (x) => x === "off", 8000);
+      assert.ok(performance.now() - began < 8000);
+      assert.equal(w.of("shop").box.running, false);
+      assert.match((await w.of("shop").storage.get("s")).note, /All computers are stopped.*couldn't be kept/);
+    }
+  } finally {
+    Object.assign(WAIT, was);
+  }
+});
+
+await test("every command on it fails at once: given up, the job with it, and the time given back", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  const j = await shop("run", { cmd: "sleep 500", minutes: 1, wait: 1 });
+  await until(() => shop("account"), (x: any) => x.computer === "on");
+  const { box, q } = w.of("shop");
+  const exec = box.exec;
+  box.exec = async () => {
+    throw new Error("fork: Resource temporarily unavailable");
+  };
+  later(6000);
+  await until(async () => (await w.of("shop").storage.get("s")).hung, Boolean);
+  assert.equal(box.running, true, "once isn't enough");
+  later(40_000);
+  await until(async () => box.running, (on) => !on);
+  box.exec = exec;
+  await isOff(shop);
+  assert.equal((await shop("jobs", { id: j.job.id })).job.state, "failed");
+  const run = q("SELECT why, used, back FROM runs")[0];
+  assert.deepEqual([run.why, run.back], ["gone", run.used]);
+  adds(w, "shop");
+});
+
+await test("the database can't be read while it goes off: the result is stored all the same, at once when it is back and after 3 minutes when it isn't", async () => {
+  for (const back of [true, false]) {
+    const w = fresh();
+    const shop = as(w, "shop");
+    await shop("grant", { id: "a", minutes: 60, days: 365 });
+    await shop("run", { cmd: "echo result > out.txt", wait: 10 });
+    const db = w.env.DB;
+    let asked = 0;
+    w.env.DB = { ...db, prepare: (q: string) => { if (/company_trash/.test(q) && ++asked) throw new Error("down"); return db.prepare(q); } };
+    const { box, q, storage } = w.of("shop");
+    await w.of("shop").now().op("shop", "off", {});
+    for (let i = 0; i < 4; i++) {
+      const n = asked;
+      later(21_000);
+      await until(async () => asked, (x) => x > n);
+    }
+    assert.deepEqual([box.running, q("SELECT 1 FROM kept").length], [true, 0]);
+    if (back) w.env.DB = db;
+    later(back ? 31_000 : 3 * MIN);
+    await until(async () => (await storage.get("s")).phase, (x) => x === "off");
+    w.env.DB = db;
+    assert.equal(q("SELECT 1 FROM kept").length, 1);
+    assert.doesNotMatch((await shop("account")).note, /couldn't be kept/);
+  }
+});
+
+await test("a job whose start gave no answer in time: it is ended before it is said to have failed", async () => {
+  const was = { ...WAIT };
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "true", wait: 10 });
+  const { box } = w.of("shop");
+  const exec = box.exec;
+  try {
+    WAIT.short = 1500;
+    box.exec = async (c: string[], o: any) => {
+      if (!/setsid/.test(c.join(" "))) return exec(c, o);
+      await exec(c, { ...o, signal: undefined });
+      return new Promise(() => {}) as any;
+    };
+    const one = await ended(shop, (await shop("run", { cmd: "sleep 4; echo ran >> count.txt" })).job.id);
+    assert.equal(one.job.state, "failed");
+    box.exec = exec;
+    await quiet(4500);
+    assert.equal((await shop("run", { cmd: "cat count.txt || echo none", wait: 10 })).job.output.split("\n").at(-1), "none");
+  } finally {
+    Object.assign(WAIT, was);
+    box.exec = exec;
+  }
+});
+
+await test("a lot of files to put back has its own time, not what is left of the start's", async () => {
+  const was = { ...WAIT };
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "echo mine > a", wait: 10 });
+  await shop("off");
+  await isOff(shop);
+  const get = w.FILES.get;
+  (w.FILES as any).get = async (...a: any[]) => (await quiet(3000), (get as any)(...a));
+  try {
+    WAIT.start = 2500;
+    const j = await ended(shop, (await shop("run", { cmd: "cat a" })).job.id);
+    assert.equal(j.job.output, "mine");
+    assert.equal(w.of("shop").box.started.length, 2, "one start each time");
+  } finally {
+    Object.assign(WAIT, was);
+  }
+});
+
+await test("an alarm that comes while another one works only waits: files are stored once, the container is ended once", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "echo x > a", wait: 10 });
+  const { box } = w.of("shop");
+  let go!: () => void;
+  const gate = new Promise<void>((r) => (go = r));
+  const { put } = w.FILES;
+  const { destroy } = box;
+  let puts = 0;
+  let ends = 0;
+  (w.FILES as any).put = async (...a: any[]) => (puts++, await gate, (put as any)(...a));
+  box.destroy = async () => (ends++, destroy());
+  await shop("off");
+  await until(async () => puts, (n) => n === 1);
+  const second = w.of("shop").now().alarm();
+  assert.equal(await Promise.race([second.then(() => "waits"), quiet(1500).then(() => "works too")]), "waits");
+  assert.ok((await soon(w, "shop")) > 50_000, "it comes again in a minute");
+  go();
+  await isOff(shop);
+  assert.deepEqual([puts, ends], [1, 1]);
+
+  // One that never ends doesn't hold up the others for longer than 15 minutes
+  const side = as(w, "side");
+  await side("grant", { id: "a", minutes: 60, days: 365 });
+  await side("run", { cmd: "echo x > a", wait: 10 });
+  const x = w.of("side");
+  x.box.destroy = () => new Promise(() => {});
+  puts = 0;
+  (w.FILES as any).put = (...a: any[]) => (puts++ ? (put as any)(...a) : new Promise(() => {}));
+  await side("off");
+  await until(async () => puts, (n) => n === 1);
+  later(14 * MIN);
+  await x.now().alarm();
+  assert.equal(puts, 1);
+  x.box.destroy = async () => x.box.crash();
+  later(2 * MIN);
+  await x.now().alarm();
+  assert.deepEqual([puts, (await x.storage.get("s")).phase, x.box.running], [2, "off", false]);
+});
+
+await test("a save that is cut off while a file is on its way: that copy goes, only the one of the next save is kept", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "echo x > a", wait: 10 });
+  const { put } = w.FILES;
+  let go!: () => void;
+  const gate = new Promise<void>((r) => (go = r));
+  let puts = 0;
+  // (stored, but the answer comes after the save was ended)
+  (w.FILES as any).put = async (...a: any[]) => {
+    const first = puts++ === 0;
+    const r = await (put as any)(...a);
+    if (first) await gate;
+    return r;
+  };
+  const { storage, q } = w.of("shop");
+  await storage.put("s", { ...(await storage.get("s")), savedAt: Date.now() - 11 * MIN });
+  later(6000);
+  await until(async () => w.FILES.keys().length, (n) => n === 1);
+  await shop("off");
+  await isOff(shop);
+  assert.equal(w.FILES.keys().length, 2);
+  go();
+  await until(async () => w.FILES.keys().length, (n) => n === 1);
+  assert.deepEqual(w.FILES.keys(), q("SELECT key FROM kept").map((k: any) => k.key));
+});
+
+await test("openpolsia.json: \"computer\" is owner or open; it isn't named where other apps read", () => {
+  const p = (x: unknown) => parseAppSettings(JSON.stringify(x)) as any;
+  assert.equal(p({ computer: "owner" }).computer, "owner");
+  assert.equal(p({ computer: "open" }).computer, "open");
+  assert.match(p({ computer: true }).error, /"owner" .* or "open"/);
+  assert.doesNotMatch(p({ nope: 1 }).error, /computer/);
+  assert.equal(p({}).computer, undefined);
+});
+
+await test("a path is always inside /work", () => {
+  assert.deepEqual(["a.mp4", "/work/a.mp4", "./a//b.mp4", "/work/../etc/x", "/workshop/a", "../x", "a\nb"].map(workPath), ["/work/a.mp4", "/work/a.mp4", "/work/a/b.mp4", null, null, null, null]);
+});
+
+for (const w of all) await w.stop();
+console.log(`${passed} ok, ${failed} failed`);
+process.exit(failed ? 1 : 0);

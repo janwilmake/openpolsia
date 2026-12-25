@@ -52,7 +52,7 @@ import { isPaidCompany, payLifts } from "../../platform/paid-limits";
 import { fileIndex, type FileIndex, type Reservation } from "./file-index";
 import { BUDGET_STOPPED_METRIC, STORAGE_FULL_METRIC } from "../../platform/usage";
 import { isBase64Path } from "./image-types";
-import { filesEverywhere } from "../../platform/region-files";
+import { COMPUTER_FOLDER, filesEverywhere } from "../../platform/region-files";
 import { canBeEu, companyHasRow } from "../../platform/company-region";
 
 export const MB = 1024 * 1024;
@@ -1007,11 +1007,13 @@ export async function deleteFilesUnder(env: FilesBindings, prefix: string, opts:
   const index = await cleanupIndex(env, prefix);
   let deleted = 0;
   let done = true;
-  for (const bucket of filesEverywhere(env.FILES)) {
+  // A whole company: also what its cloud computer kept (computer.ts)
+  const under = prefix === `${companyOfKey(prefix)}/` ? [prefix, `${COMPUTER_FOLDER}/${prefix}`] : [prefix];
+  for (const [bucket, at] of filesEverywhere(env.FILES).flatMap((b) => under.map((p) => [b, p] as const))) {
     let startAfter: string | undefined;
     let all = false;
     for (let i = 0; i < (opts.maxBatches ?? 50); i++) {
-      const r = await bucket.list({ prefix, limit: MAX_LIST, ...(startAfter ? { startAfter } : {}) });
+      const r = await bucket.list({ prefix: at, limit: MAX_LIST, ...(startAfter ? { startAfter } : {}) });
       const keys = r.objects.filter((o) => !(o.uploaded.getTime() > (opts.until ?? Infinity))).map((o) => o.key);
       if (keys.length) {
         await bucket.delete(keys);

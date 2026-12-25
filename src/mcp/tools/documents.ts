@@ -9,7 +9,7 @@ import { wrapDocument } from "../../platform/cards";
 import { imageBytes, imageSummary, isBase64Title, isImageTitle, publicUrl } from "../../capabilities/files/images";
 import { docFilePathError, filesPrefix } from "../../capabilities/files/doc-files";
 import { FROM_URL_PER_DAY, editVersion, fetchPublicFile, fromUrlPath, pageInsteadOfFile, type KeptVersion } from "../mcp-upload";
-import { IMAGE_UNTRUSTED, SHOW_IMAGE_BYTES, SHOW_IMAGE_PX, shownImage } from "../../capabilities/hosting/app-browser-tool";
+import { IMAGE_UNTRUSTED, SHOW_IMAGE_BYTES, SHOW_IMAGE_PX, shownImage } from "../../capabilities/files/shown-image";
 import { capDay, releaseDailyAmount, reserveDailyLimit } from "../../platform/caps";
 import { BrowserError, renderPage, restRenderer } from "../../capabilities/hosting/app-browser";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
