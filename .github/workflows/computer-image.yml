@@ -1,8 +1,7 @@
 # The cloud computers' own image (containers/computer/Dockerfile): built, and
 # its tools really used, without a network; then the same tools on the plain
-# image, installed at first use. No secrets: the image is kept here for a
-# week as a file, and goes to Cloudflare by hand (research/cloud-computer.md,
-# "The image").
+# image, installed at first use. On a pull request without any secret. Started by hand
+# on main it also goes to Cloudflare (research/cloud-computer.md, "The image").
 name: Computer image
 
 on:
@@ -28,7 +27,8 @@ jobs:
       - name: Build
         run: |
           time docker build --platform linux/amd64 -t computer-tools -f containers/computer/Dockerfile src/capabilities/computer/tools
-          docker image inspect computer-tools --format '{{.Size}}' | awk '{ printf "== %.2f GB unpacked\n", $1 / 1e9 }'
+          docker run --rm computer-tools du -sxm / | awk '{ printf "== %.1f GB on the disk\n", $1 / 1000 }'
+          docker save computer-tools | gzip -1 | wc -c | awk '{ printf "== %.1f GB to load\n", $1 / 1e9 }'
       - name: Speech to hear
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng > /dev/null
@@ -51,11 +51,18 @@ jobs:
             out
             out-plain
           retention-days: 7
-      - name: The image as a file
-        run: docker save computer-tools | gzip -1 > computer-tools.tar.gz && ls -la computer-tools.tar.gz
-      - uses: actions/upload-artifact@v4
-        with:
-          name: computer-tools
-          path: computer-tools.tar.gz
-          compression-level: 0
-          retention-days: 7
+      # Only started by hand on main: to Cloudflare's own registry (it takes no
+      # image from another one). With a password that is good for an hour and
+      # for pushing images only
+      - name: To Cloudflare
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        env:
+          PASSWORD: ${{ secrets.COMPUTER_IMAGE_PASSWORD }}
+          ACCOUNT: ${{ secrets.COMPUTER_IMAGE_ACCOUNT }}
+        run: |
+          [ -n "$PASSWORD" ] && [ -n "$ACCOUNT" ] || { echo "Set the two secrets first: research/cloud-computer.md, The image"; exit 1; }
+          to=registry.cloudflare.com/$ACCOUNT/computer-tools:${GITHUB_SHA::12}
+          echo "$PASSWORD" | docker login registry.cloudflare.com --username v1 --password-stdin
+          docker tag computer-tools "$to" && docker push "$to" | tail -1
+          docker logout registry.cloudflare.com
+          echo "For wrangler.json: registry.cloudflare.com/<account>/computer-tools@$(docker image inspect --format '{{join .RepoDigests "\n"}}' "$to" | grep '^registry.cloudflare.com/' | sed 's/.*@//')"

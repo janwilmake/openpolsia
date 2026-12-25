@@ -69,6 +69,35 @@ A kept file that is missing doesn't stop a start; the caller is told which. The 
 
 A company in the trash: its computer stops, its files stay for the 7 days, its links stop. Deleted for good: it stops without storing anything, and all it had goes: at once when it is on, within a week when it is off (it looks at least that often), and again every few minutes when that fails.
 
+## Tools
+
+**On every computer** (`TOOLS`): ffmpeg, ImageMagick, Python with numpy and Pillow, sox, fonts. **Two commands of ours**, first in each job's PATH (`src/capabilities/computer/tools/`, written at every start):
+
+- `words in.mp4`: speech to text on the computer itself, each word with its start and end in seconds (`in.mp4.json`), and captions (`in.mp4.srt`). Whisper large-v3-turbo with faster-whisper (both MIT). Nothing goes to a model elsewhere, so an EU company needs no yes for it. A word's start can be up to about 0.3 s early after a pause: for a cut on the frame, look at the sound wave.
+- `hyperframes`: HTML and CSS animation to video (HyperFrames, Apache 2.0) with its own headless Chrome, and the fonts Inter and Gelasio (OFL). It runs CSS animations, the Web Animations API, anime.js and Lottie. **GSAP is left out**: its licence is not an open one, so we don't hand it out. Its examples use GSAP: write those with CSS. `containers/computer/test/index.html` has a title, captions word by word and an end card made that way. No tool tells its maker what is done (`JOB_ENV`). Chrome trusts our filter's certificate by its own list (`hyperframes.txt`); the filter stays as it is.
+
+They are too large for every start (words 1.8 GB, animation 0.4 GB), so `install.sh` puts them there at the first use of a start, in this order: our own image has them; else our cache; else their makers. Each file is in `tools/files.txt` with its checksum, npm's in the lock file.
+
+**Our cache** (`tools-cache.ts`): `http://tools.internal/<sha256>`, answered by `wayOut` for a computer only, from `tools/` in the default bucket. The first one asked for is read from its maker by the Worker; R2 stores it only with the right checksum. A computer can't put anything in. It costs 2 GB of storage, about $0.03 a month. Free of the maker's limits and outages after the first time.
+
+`look` (`tools/look.txt`): nine frames over a video, or with `at` moments ("1.5, 0:12") or a piece ("0:10-0:20") as a film strip of up to 24 frames with the sound wave and, after `words`, the words under it. ComputerPlease's `/look` is its own.
+
+### The image
+
+Cloudflare's own `cloudflare/debian-trixie` needs no upload from us; that is what starts now. In the EU there are no snapshots, so there every start installs `TOOLS` again. An image of our own (`containers/computer/Dockerfile`) has everything. With the `durable_object` policy it can only come from Cloudflare's registry: no Docker Hub, no other registry. So it must be pushed there, once per version of the tools, by the workflow "Computer image". It is built and used there on every pull request that touches it, without a network, and the same tools are tried on the plain image.
+
+To put it live (the computer works the same without it, only slower):
+
+1. After the merge, signed in with wrangler. The password is good for an hour and can only push images; no token is made:
+   `npx wrangler containers registries credentials --push --expiration-minutes 60 | gh secret set COMPUTER_IMAGE_PASSWORD`, and the account's id with `gh secret set COMPUTER_IMAGE_ACCOUNT`.
+2. `gh workflow run computer-image.yml --ref main`. Its last line has the digest.
+3. In wrangler.json, prod, the container of `Computer`: `"images": { "tools": { "image": "registry.cloudflare.com/<account id>/computer-tools@sha256:<digest>" } }`, and a release. `boot` uses it when it is there, and the plain image when ours fails twice.
+4. `gh secret delete COMPUTER_IMAGE_PASSWORD`.
+
+To let the workflow do it without step 1 each time, it would need an API token with one permission, **Account > Containers > Edit**, for this account only. That also lets it change and delete containers, so the password of an hour is better. An image that a version we may go back to uses must stay in the registry.
+
+Measured on GitHub's machine (4 cores), not on Cloudflare's: `TOOLS` 36 s, words 10 s, animation 10 s; with our image all three 0. How long Cloudflare takes to load an image of 2.1 GB is only known from a live start.
+
 ## Time
 
 From ready to off, idle too, by the millisecond; at least a minute a start; starting and storing `/work` are free; 1 GB sent out counts as 2 minutes (stopped halfway: the whole file). The app grants minutes, each id once, so a repeated purchase adds nothing. Always: granted = left + used. The alarm is set for the moment the minutes end.
@@ -97,7 +126,7 @@ We don't promise anyone that commands or files are never looked at.
 ## An EU company
 
 - Its object and container run in the EU: a container's place follows its object's jurisdiction (Cloudflare's placement page, 25 Dec 2026). What is kept is in the EU bucket. Snapshots are stored outside the EU, so one is made only before anything of a caller is on the computer.
-- Captions send the sound to Workers AI, which runs worldwide: only after the yes of **the calling company's** founder (`outside-eu.ts`). The hold of the app's `env.AI` asks the app's own company, which can't say yes for another one, so the app marks such a read with `ai: true` and `computerCall` refuses it, with the page where the founder says yes, before a computer starts. The app's owner doesn't see the setting, only the refusal. Anything new that is sent to a model or a service needs the same mark.
+- `words` stays on the computer. ComputerPlease's `/captions`, until its version with `words` is deployed, sends the sound to Workers AI, which runs worldwide: only after the yes of **the calling company's** founder (`outside-eu.ts`). The hold of the app's `env.AI` asks the app's own company, which can't say yes for another one, so the app marks such a read with `ai: true` and `computerCall` refuses it, with the page where the founder says yes, before a computer starts. The app's owner doesn't see the setting, only the refusal. Anything new that is sent to a model or a service needs the same mark.
 - Pictures (`/look`), texts and files go only to the caller's own AI, link or upload link; the app sends nothing to a social network. Commands, output and pictures do pass through the app, which runs where its own company lives and stores none of them.
 
 ## Not proven without Cloudflare
@@ -174,12 +203,29 @@ on() { date; npx wrangler containers instances "$ID" --json; }         # ID: fro
 **8. Does its own traffic keep it alive?**
 - [main] Only when the list and the switch worked in steps 0 to 2. It can't be seen as long as our object looks after the container, and we don't break that on production: ask Cloudflare, or try it with a small Worker of its own (the same `setInactivityTimeout`, no alarm, a program that sends every second). Until it is known: only our own destroy ends a container, so watch the list.
 
+**7b. Does DNS let anything out?**
+- [agent] On 25 December a question on UDP port 53 was answered whatever address it went to, also 192.0.2.1, where nothing is. Cloudflare's docs (Containers, outbound traffic) say it is their own responder: with `interceptAllOutboundHttp` every name gets a placeholder address, also names that don't exist, and no lookup reaches a public resolver. This shows whether that is so:
+  `run 'python3 -c "import socket,struct,os
+def ask(n,t=1,to=\"192.0.2.1\"):
+    q=struct.pack(\">HHHHHH\",7,256,1,0,0,0)+b\"\".join(bytes([len(p)])+p.encode() for p in n.split(\".\"))+b\"\\0\"+struct.pack(\">HH\",t,1)
+    s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(4); s.sendto(q,(to,53))
+    try: a=s.recv(512); return a[3]&15, struct.unpack(\">H\",a[6:8])[0], a[-4:].hex()
+    except Exception as e: return type(e).__name__
+r=os.urandom(12).hex()
+for n in [r+\".invalid\",r+\".com\",\"example.com\"]: print(n,ask(n),ask(n,16),ask(n,1,\"8.8.8.8\"))"'`
+  Nothing leaves when the unregistered `.invalid` and `.com` names get an address (first number 0, second 1 or more) and the TXT question has no answer or a timeout. A real resolver says 3 (no such name). Is that what comes back? Then it leaks: ask Cloudflare. For certainty: a question for a name in a zone of ours, and that zone's DNS statistics show no query.
+
 **9. Two companies, and the EU**
 - [main] As a second company of the owner, one that keeps its data in the EU, with `useApp` at `/mcp/latest` (it isn't at `/mcp` yet): `POST https://computer--computerplease.openpolsia.app/run` with `{"cmd": "ls -la /work; ps aux; echo two > two.txt"}` while the first one is on: nothing of the first. [agent] `run 'ls /work; ps aux'` has no `two.txt`; `on` shows two, and the second one's `location` is in the EU.
 
 **10. Last: one large file**
 - [agent] `run 'head -c 4900000000 /dev/urandom > big.bin'`, `call POST /save` with a new upload link, `run 'rm big.bin'`, `call POST /get` with its download link, `run 'ls -l big.bin'`. Then delete it from the company's files.
 - [agent] Before that the 839 MB video that failed, with `/get`: it is there, whole (`sha256sum`), and no "exceeded its memory limit" in the tail. Note the time: a part costs one `exec`, about 1,200 for 4.9 GB.
+
+**10b. The tools**
+- [agent] `run 'time words in.mp4'` twice after a new start (the first one fills our cache, from its makers), then after another start: how long the install takes from our cache.
+- [agent] `run 'time hyperframes render film -o film.mp4'` with `containers/computer/test/index.html` as `film/index.html`.
+- [agent] In an EU company: the time from the call to "on", without and then with our image.
 
 **11. A company's own computer** (the tool `computer`, after the app's test is good)
 - [agent] A video in, cut, saved, and seen in the chat with `look`. `look` on a long 4K video: within its 12 seconds?
@@ -204,6 +250,8 @@ on() { date; npx wrangler containers instances "$ID" --json; }         # ID: fro
 - What a customer gets back when a long job is lost by our fault: now at most 30 minutes.
 
 ## Releasing and going back
+
+ComputerPlease's version with `words` needs this platform version live first.
 
 `v8` adds the class `Computer`: release this alone. `check-release before` can't upload a version with a new class, so its exit 2 is expected here. After the release there is no `wrangler rollback` to before v8: only forward, with the class, the binding and the container kept.
 
