@@ -240,7 +240,7 @@ await test("one request: one email to the owner who asked, in the company's bran
       "Check and confirm: https://firmkit.ai/approvals/cf_c1_link_000000000",
       "Sign in there: the page shows exactly what it does. You can also decline it.",
       "",
-      `One email per request. Stop these reminders: ${t.match(/https:\/\/firmkit\.ai\/weekly-review\/stop\/u1\.[A-Za-z0-9_-]+/)?.[0]}`,
+      `At most one of these emails a day. Stop these reminders: ${t.match(/https:\/\/firmkit\.ai\/weekly-review\/stop\/u1\.[A-Za-z0-9_-]+/)?.[0]}`,
       "",
       "Firmkit"
     ].join("\n")
@@ -305,6 +305,8 @@ await test("several waiting for one founder: one email, a line each, the inbox",
   assert.match(t, /Confirming some of them takes your passkey; the page asks for it\./);
   assert.match(t, /Check and confirm: https:\/\/openpolsia\.com\/approvals\n/);
   assert.match(m.body.html, /<ul><li>A live payment link/);
+  assert.match(t, /\nAt most one of these emails a day\. Stop these reminders: /);
+  assert.match(m.body.html, /At most one of these emails a day\. <a href="https:\/\/openpolsia\.com\/weekly-review\/stop\/u5\./);
   assert.match(m.body.html, /<a href="https:\/\/openpolsia\.com\/approvals"[^>]*>Check and confirm<\/a>/);
   for (const id of ["cf_c3_link_000000000", "cf_c3_coupon_0000000", "cf_c4_rule_000000000"]) assert.ok(handled(id), id);
 });

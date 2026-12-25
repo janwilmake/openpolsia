@@ -116,6 +116,14 @@ for (const [brand, list] of all)
       assert.doesNotMatch(s.text, /<[a-z]/i, "the text part is text");
     });
 
+await test("the confirm reminder's footer, one request or several: at most one of these emails a day", async () => {
+  for (const m of await sampleConfirmReminders("secret", ALL_BRANDS[0])) {
+    assert.match(m.text, /\nAt most one of these emails a day\. Stop these reminders: https:\/\//);
+    assert.match(m.html, /At most one of these emails a day\. <a href="[^"]+"[^>]*>Stop these reminders<\/a>/);
+    assert.doesNotMatch(m.text + m.html, /One email per request/);
+  }
+});
+
 // ---------- The layout itself ----------
 
 const BV_FOOT = "Wilmake B.V., Herengracht 161, 1015 BJ Amsterdam";

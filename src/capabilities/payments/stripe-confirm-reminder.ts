@@ -219,7 +219,7 @@ export function confirmReminderEmail(o: { brand: Brand; firstName: string; items
     : [passkey === o.items.length ? "Confirming takes your passkey; the page asks for it." : passkey ? "Confirming some of them takes your passkey; the page asks for it." : "", "After its date, each has to be asked again."].filter(Boolean);
   const label = "Check and confirm";
   const linkLine = "Sign in there: the page shows exactly what each does. You can also decline.";
-  const stopLine = "One email per request.";
+  const stopLine = "At most one of these emails a day.";
   const text = [
     `Hi ${o.firstName},`,
     "",
