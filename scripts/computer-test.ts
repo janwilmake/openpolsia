@@ -1852,6 +1852,34 @@ await test("words: the times are the picture's: sound that starts later or earli
   assert.ok(dark < 30 && light > 220, `${dark}, ${light}`);
 });
 
+await test("look: nine frames of a long video are the nearest whole ones, each with its own time; every frame is read when there are too few of those; many slow moments end in time", async () => {
+  if (!canHear("look at a long video")) return;
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "true", wait: 10 });
+  const { box } = w.of("shop");
+  const run = async (cmd: string) => (await ended(shop, (await shop("run", { cmd })).job.id)).job;
+  // An ffmpeg that writes down what it is asked; slow when it must read up to the exact frame
+  const slow = `#!/bin/sh\necho "$*" >> /work/asked\ncase "$*" in *nokey*) ;; *) sleep "\${SLOW:-0}" ;; esac\nexec "$(cat /work/real)" "$@"\n`.replaceAll("/work", box.path(""));
+  mkdirSync(box.path("slow"));
+  writeFileSync(box.path("slow/ffmpeg"), slow, { mode: 0o755 });
+  const made = await run(`command -v ffmpeg > real; for g in 20 9999; do ffmpeg -v error -f lavfi -i testsrc=s=160x90:r=1:d=700 -g $g -keyint_min $g -sc_threshold 0 -pix_fmt yuv420p g$g.mp4; done`);
+  assert.equal(made.state, "done", JSON.stringify(made));
+  const look = async (file: string, what: LookAt, env = "") => {
+    writeFileSync(box.path("asked"), "");
+    // (as a job: this machine may be busy, and a peek ends at 12 seconds)
+    const r = await run(`PATH=/work/slow:$PATH ${env} ${lookCommand(file, what)} > look.jpg`);
+    assert.equal(r.state, "done", JSON.stringify(r));
+    const asked = readFileSync(box.path("asked"), "utf8").split("\n").filter((l) => l.includes("-frames:v"));
+    return { near: asked.filter((l) => /nokey/.test(l)).length, exact: asked.filter((l) => !/nokey/.test(l)).length };
+  };
+  assert.deepEqual(await look("g20.mp4", {}), { near: 9, exact: 0 });
+  assert.deepEqual(await look("g9999.mp4", {}), { near: 9, exact: 9 });
+  const many = await look("g20.mp4", { at: Array.from({ length: 24 }, (_, i) => i * 25 + 3) }, "SLOW=2");
+  assert.ok(many.near > 0 && many.exact > 0 && many.near + many.exact === 24, JSON.stringify(many));
+});
+
 await test("words: a long one in pieces, no word lost, cut or twice; stopped, both files are there and it goes on from there", async () => {
   if (!canHear("words in pieces")) return;
   const w = fresh();
