@@ -252,15 +252,12 @@ export function firstTouchOf(request: Request, url: URL): FirstTouch {
   });
 }
 
-/** The channels whose links we count (start-flow.ts firstVisit): what their
- *  ?ref= starts with, e.g. makers-x (uithub-: the links on uithub.com). A
- *  new channel: add it here. */
-export const REF_CHANNELS = ["makers-", "apps-", "name-", "coach-", "grokmake", "uithub-"];
-/** The address's ?ref= when it is one of those channels' tags, else null:
- *  anyone can write anything there. */
-export function channelRef(url: URL): string | null {
+/** The address's ?ref= when it is a tag (start-flow.ts firstVisit counts
+ *  its visits): any lowercase letters, digits and dashes, at most 40, so a
+ *  new link needs no code. Else null: anyone can write anything there. */
+export function refTag(url: URL): string | null {
   const ref = url.searchParams.get("ref") ?? "";
-  return /^[a-z0-9-]{1,40}$/.test(ref) && REF_CHANNELS.some((c) => ref.startsWith(c)) ? ref : null;
+  return /^[a-z0-9-]{1,40}$/.test(ref) ? ref : null;
 }
 
 /** A page view: the cookie added to `res` when the visitor has none yet; the
@@ -476,8 +473,7 @@ export interface CampaignRow {
   connected: number;
   signupsBefore: number;
   connectedBefore: number;
-  /** ?ref= only: first visits by our channels' links (REF_CHANNELS,
-   *  start-flow.ts countRef); none for another ?ref=, whose visits aren't counted */
+  /** ?ref= only: first visits by the tag's links (start-flow.ts countRef) */
   visits?: number;
   visitsBefore?: number;
 }
@@ -492,7 +488,7 @@ export const NONE = "(none)";
  *  lowercase) of the last `days` days next to the `days` before, by
  *  utm_campaign and by ?ref=: the landing address's, else the one of their
  *  first AI connection (the MCP address's ?ref=, mcp_grant.ref). By ?ref=
- *  also the visits our channels' links brought (start_count). Counts only. */
+ *  also the visits its links brought (start_count). Counts only. */
 export async function campaignReport(db: D1Database, days = 7, now = Date.now(), leaveOut: string[] = []): Promise<CampaignReport> {
   const end = (Math.floor(now / 86400_000) + 1) * 86400_000;
   const mid = new Date(end - days * 86400_000).toISOString();
@@ -518,7 +514,7 @@ export async function campaignReport(db: D1Database, days = 7, now = Date.now(),
     if (key === "ref") for (const v of visits ?? []) rows.set(v.name, { name: v.name, signups: 0, connected: 0, signupsBefore: 0, connectedBefore: 0, visits: Number(v.now), visitsBefore: Number(v.before) });
     for (const r of results ?? []) {
       const name = clean(r[key], 100) || NONE;
-      const row = rows.get(name) ?? rows.set(name, { name, signups: 0, connected: 0, signupsBefore: 0, connectedBefore: 0 }).get(name)!;
+      const row = rows.get(name) ?? rows.set(name, { name, signups: 0, connected: 0, signupsBefore: 0, connectedBefore: 0, ...(key === "ref" && { visits: 0, visitsBefore: 0 }) }).get(name)!;
       if (r.now) {
         row.signups++;
         if (r.connected) row.connected++;

@@ -469,13 +469,13 @@ export function brandSection(r: BrandReport | null, days = PERIOD): string {
 
 /** Sign-ups and connected founders by utm_campaign and by ?ref=
  *  (signup-source.ts campaignReport), the period next to the one before; by
- *  ?ref= also the visits our own links brought. */
+ *  ?ref= also the visits its links brought. */
 export function campaignSection(r: CampaignReport | null): string {
   const head = `<h2>Campaigns and ?ref= links</h2>`;
   if (!r) return head + '<p class="note">Not available (migration 0138 not applied, or the query failed: see the logs).</p>';
   const table = (first: string, rows: CampaignRow[], visits = false) =>
-    `<div class="box"><table><thead><tr><th>${first}</th>${visits ? '<th title="First visits by our own links, once per browser per 30 days; a dash: this ?ref=\'s visits are not counted">Visits</th>' : ""}<th>Sign-ups</th><th title="Of those sign-ups, with an AI connected by now">Connected</th>${visits ? `<th>Visits, ${r.days} days before</th>` : ""}<th>Sign-ups, ${r.days} days before</th><th>Connected</th></tr></thead><tbody>${
-      rows.map((c) => `<tr><td>${c.name === NONE ? "<small>none</small>" : esc(c.name)}</td>${visits ? `<td>${c.visits ?? "–"}</td>` : ""}<td>${c.signups}</td><td>${c.connected}</td>${visits ? `<td>${c.visitsBefore ?? "–"}</td>` : ""}<td>${c.signupsBefore}</td><td>${c.connectedBefore}</td></tr>`).join("") || `<tr><td colspan="${visits ? 7 : 5}">None yet</td></tr>`
+    `<div class="box"><table><thead><tr><th>${first}</th>${visits ? '<th title="First visits by this ?ref=, people only, once per browser per 30 days">Visits</th>' : ""}<th>Sign-ups</th><th title="Of those sign-ups, with an AI connected by now">Connected</th>${visits ? `<th>Visits, ${r.days} days before</th>` : ""}<th>Sign-ups, ${r.days} days before</th><th>Connected</th></tr></thead><tbody>${
+      rows.map((c) => `<tr><td>${c.name === NONE ? "<small>none</small>" : esc(c.name)}</td>${visits ? `<td>${c.visits ?? 0}</td>` : ""}<td>${c.signups}</td><td>${c.connected}</td>${visits ? `<td>${c.visitsBefore ?? 0}</td>` : ""}<td>${c.signupsBefore}</td><td>${c.connectedBefore}</td></tr>`).join("") || `<tr><td colspan="${visits ? 7 : 5}">None yet</td></tr>`
     }</tbody></table></div>`;
   return `${head}
 <p class="note">New accounts of the last ${r.days} days, without us. ?ref=: the landing address's, else the one of their first AI connection.</p>

@@ -252,7 +252,7 @@ const count = (step: string, detail = "") => Number(q(`SELECT COALESCE(SUM(n), 0
 
 // ---------- Visits by a channel's link ----------
 
-await test("a channel's ?ref=: counted once per browser, people only, known tags only, at most so many a day; nothing of the visitor kept, no report changed", async () => {
+await test("a ?ref= tag: counted once per browser, people only, any tag of lowercase letters, digits and dashes, at most so many a day; nothing of the visitor kept, no report changed", async () => {
   main.exec("DELETE FROM start_count; DELETE FROM daily_cap");
   const refs = () => q("SELECT detail, brand, lang, n FROM start_count WHERE step = 'ref' ORDER BY detail, brand").map((r) => ({ ...r }));
   const b = new Browser();
@@ -269,18 +269,23 @@ await test("a channel's ?ref=: counted once per browser, people only, known tags
   await new Browser().get("/dashboard?ref=name-check");
   await new Browser().get("/start?ref=name-check");
   await new Browser(CHROME, FIRMKIT).get("/?ref=uithub-repo");
+  // Any tag, no list of channels
+  await new Browser().get("/?ref=bio");
+  await new Browser().get("/?ref=x-post-42");
   const all = [
     { detail: "apps-hn", brand: "openpolsia", lang: "en", n: 1 },
+    { detail: "bio", brand: "openpolsia", lang: "en", n: 1 },
     { detail: "coach-evening", brand: "openpolsia", lang: "en", n: 1 },
     { detail: "grokmake", brand: "openpolsia", lang: "en", n: 1 },
     { detail: "makers-x", brand: "firmkit", lang: "en", n: 1 },
     { detail: "makers-x", brand: "openpolsia", lang: "en", n: 2 },
     { detail: "name-check", brand: "openpolsia", lang: "en", n: 2 },
-    { detail: "uithub-repo", brand: "firmkit", lang: "en", n: 1 }
+    { detail: "uithub-repo", brand: "firmkit", lang: "en", n: 1 },
+    { detail: "x-post-42", brand: "openpolsia", lang: "en", n: 1 }
   ];
   assert.deepEqual(refs(), all);
-  // Not a channel's tag: invented, our other tags, capitals, other signs, too long, none
-  for (const ref of ["bio", "evil-makers-x", "makers", "Makers-x", "makers-a%20b", "makers-x%0A", "makers-%3Cb%3E", "makers-a@b.nl", "makers-" + "x".repeat(34), ""]) await new Browser().get("/?ref=" + ref);
+  // Not a tag: capitals, other signs, too long, none
+  for (const ref of ["Makers-x","makers-a%20b", "makers-x%0A", "makers-%3Cb%3E", "makers-a@b.nl", "makers-" + "x".repeat(34), ""]) await new Browser().get("/?ref=" + ref);
   await new Browser().get("/");
   // Not a person opening a page: a crawler, a script, a prefetch, a HEAD
   await new Browser("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)").get("/?ref=makers-x");

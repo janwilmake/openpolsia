@@ -55,7 +55,7 @@ import { aiStepOf, type AiStep } from "./founder-step";
 import { ipPrefix, linkNext, signInRedirect } from "./sign-in";
 import { cappedText } from "./capped-body";
 import { reserveDailyLimit } from "./caps";
-import { channelRef, firstTouchCookie, firstTouchHeader, firstTouchOf, readFirstTouch, recordSignupSource, referrerParts, sourceName, sourceOfView, withFirstTouch, type FirstTouch } from "./signup-source";
+import { firstTouchCookie, firstTouchHeader, firstTouchOf, readFirstTouch, recordSignupSource, referrerParts, sourceName, sourceOfView, refTag, withFirstTouch, type FirstTouch } from "./signup-source";
 import { clientOf } from "../mcp/mcp-chatgpt";
 import { FIRST_RUN_PATH } from "./first-run";
 import { standing, takesLink, waitlistCookie, waitlistGiven, waitlistUrl } from "./waitlist";
@@ -277,12 +277,12 @@ export async function countField(db: D1Database, request: Request, brand: Brand,
 const FIELD_PER_DAY = 5000;
 
 /** A page view: the first-visit cookie (withFirstTouch), and when it is new
- *  and the address has a channel's ?ref= (channelRef), one more for that tag
+ *  and the address has a ?ref= tag (refTag), one more for that tag
  *  today: once per browser per 30 days, at most REFS_PER_DAY a day. The tag
  *  and the site only, nothing of the visitor. */
 export function firstVisit(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, res: Response): Response {
   const out = withFirstTouch(request, url, res);
-  const ref = out === res ? null : channelRef(url);
+  const ref = out === res ? null : refTag(url);
   if (ref && humanPage(request)) ctx.waitUntil(countRef(env.DB, ref, brandOfHost(url.hostname)));
   return out;
 }

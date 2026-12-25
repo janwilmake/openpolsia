@@ -431,7 +431,7 @@ async function main() {
       if (ref) grant.run(`g-${id}`, id, day(ago), ref);
     }
     ok((main.prepare(`SELECT ref FROM signup_source WHERE user_id = 'c2'`).get() as any).ref === "x-bio", "?ref= stored with the sign-up");
-    // Visits by our own links (start-flow.ts countRef), on both brands; other steps aren't visits
+    // Visits by a ?ref= tag's links (start-flow.ts countRef), on both brands; other steps aren't visits
     const seen = main.prepare(`INSERT INTO start_count (day, step, detail, brand, lang, n) VALUES (?, ?, ?, ?, 'en', ?)`);
     seen.run(day(0).slice(0, 10), "ref", "uithub-repo", "firmkit", 4);
     seen.run(day(6).slice(0, 10), "ref", "uithub-repo", "openpolsia", 1);
@@ -443,8 +443,8 @@ async function main() {
     ok(row(r.byRef, "x-bio")?.signups === 2 && row(r.byRef, "x-bio")?.connected === 1, "by ?ref=: the landing address's first", r.byRef);
     ok(row(r.byRef, "poke")?.signups === 1 && row(r.byRef, "start")?.signups === 1, "else the AI connection's ?ref=", r.byRef);
     ok(r.byCampaign[r.byCampaign.length - 1].name === NONE, "none last", r.byCampaign);
-    ok(row(r.byRef, "uithub-repo")?.visits === 5 && row(r.byRef, "uithub-repo")?.visitsBefore === 2 && row(r.byRef, "uithub-repo")?.signups === 0, "by ?ref=: our own links' visits, also without a sign-up", r.byRef);
-    ok(row(r.byRef, "x-bio")?.visits === undefined && campaignSection(r).includes("<td>uithub-repo</td><td>5</td><td>0</td><td>0</td><td>2</td>") && campaignSection(r).includes("<td>x-bio</td><td>–</td><td>2</td>"), "the metrics section: visits, a dash where they aren't counted");
+    ok(row(r.byRef, "uithub-repo")?.visits === 5 && row(r.byRef, "uithub-repo")?.visitsBefore === 2 && row(r.byRef, "uithub-repo")?.signups === 0, "by ?ref=: the tag's visits, also without a sign-up", r.byRef);
+    ok(row(r.byRef, "x-bio")?.visits === 0 && row(r.byCampaign, "bio")?.visits === undefined && campaignSection(r).includes("<td>uithub-repo</td><td>5</td><td>0</td><td>0</td><td>2</td>") && campaignSection(r).includes("<td>x-bio</td><td>0</td><td>2</td>"), "the metrics section: visits by ?ref=, 0 without any; none by utm_campaign");
     ok(!JSON.stringify(r).includes("@"), "counts only");
     const html = campaignSection({ ...r, byCampaign: [{ name: "<b>x</b>", signups: 1, connected: 0, signupsBefore: 0, connectedBefore: 0 }] });
     ok(html.includes("utm_campaign") && html.includes("?ref=") && html.includes("&lt;b&gt;x&lt;/b&gt;") && !html.includes("<b>x</b>"), "the metrics section: both tables, escaped");
