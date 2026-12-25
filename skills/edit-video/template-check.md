@@ -6,16 +6,16 @@
 #!/usr/bin/env python3
 # check.py <video>                      measures it and the layout of every beat: what is wrong is listed
 # check.py <video> sheet <out.jpg> [cuts | start | beats | 1.5 2 ...]   one picture with those moments
-import io, json, os, re, shutil, subprocess, sys, urllib.parse, glob
+import io, json, os, re, subprocess, sys, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
-import make as M
+import plan as M
+from brand import contrast, theme
 
 def chrome():
-    for c in [os.environ.get("HYPERFRAMES_BROWSER_PATH"), "/opt/computer/animate/chrome-headless-shell-linux64/chrome-headless-shell"] + sorted(glob.glob(os.path.expanduser("~/.cache/hyperframes/**/chrome-headless-shell"), recursive=True)) + [shutil.which(x) for x in ("chromium", "chromium-browser", "google-chrome")] + ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]:
-        if c and os.path.isfile(c):
-            return c
-    sys.exit("There is no Chrome: run setup.sh.")
+    """The Chrome HyperFrames renders with: it knows where"""
+    said = M.run("hyperframes", "browser", "path", env=dict(os.environ, DO_NOT_TRACK="1", HYPERFRAMES_NO_TELEMETRY="1")).stdout.decode()
+    return next((x.strip() for x in reversed(said.splitlines()) if os.path.isfile(x.strip())), None) or sys.exit("hyperframes names no Chrome: " + said[-300:])
 def layout(times):
     """Where every text is at these moments, asked of the page itself"""
     url = "file://" + os.path.join(M.OUT, "index.html") + "#probe=" + urllib.parse.quote(json.dumps(times))
@@ -56,17 +56,52 @@ def sheet(video, to, ts):
         s = "%d:%05.2f" % (t // 60, t % 60); q = d.textbbox((x + 4, y + 3), s, font=f); d.rectangle((q[0] - 3, q[1] - 2, q[2] + 3, q[3] + 2), fill="#000"); d.text((x + 4, y + 3), s, font=f, fill="#ffe34d")
     S.save(to, quality=82); print("%s: %d moments" % (to, n))
 
+def loudness(path, *part):
+    """How loud a file is, 100 times a second, from where its picture starts"""
+    x = np.frombuffer(M.run("ffmpeg", "-v", "error", *part, "-i", os.path.abspath(path), "-vn", "-af", M.CLOCK % 16000 + ",highpass=f=200,lowpass=f=3500", "-f", "f32le", "-ac", "1", "-").stdout, np.float32)
+    return np.sqrt((x[:len(x) // 160 * 160].reshape(-1, 160) ** 2).mean(1))
+def sync(video, P):
+    """Is each piece of voice heard when its picture says it? Raw clip against film, and the words against the clip"""
+    film, wrong, known = loudness(video), [], {}
+    alike = lambda x, y: float(np.corrcoef(x, y)[0, 1]) if len(x) == len(y) and x.std() > 0 and y.std() > 0 else -1
+    for v in P["voice"]:
+        clip = os.path.join(M.HERE, v["clip"])
+        if clip not in known:
+            known[clip] = loudness(clip) if M.has(clip, "audio") else np.zeros(1); all_ = known[clip]; ws = M.heard.get(v["clip"], [])
+            silent = sum(all_[int(w["start"] * 100):int(w["end"] * 100) + 1].max(initial=0) < .05 * np.quantile(all_, .95) for w in ws)
+            if silent > .2 * len(ws):
+                wrong.append("%s: %d of its %d words are where it is silent: make its words again" % (v["clip"], silent, len(ws)))
+        raw = loudness(clip, "-ss", "%.3f" % v["a"], "-t", "%.3f" % (v["b"] - v["a"])) if M.has(clip, "audio") else np.zeros(1); at, n = round(v["t"] * 100), len(raw)
+        if n < 70 or raw.max() < .003:
+            continue
+        got = {lag: alike(raw, film[at + lag:at + lag + n]) for lag in range(-150, 151) if at + lag >= 0}; best = max(got, key=got.get)
+        if abs(best) > 6 and got[best] > got.get(0, -1) + .12:
+            wrong.append("the voice at %.1f s is %.2f s too %s: it isn't with its picture" % (v["t"], abs(best) / 100, "late" if best > 0 else "early"))
+    return wrong
+
 def check(video, E):
-    P, T, wrong = M.plan(E), M.theme(E["brand"]), []
+    P, T, wrong, look = M.plan(E), theme(E["brand"]), [], []
     v = M.picture(video); size, dur = (int(v["width"]), int(v["height"])), float(M.probe(video)["format"]["duration"])
     if size not in ((P["W"], P["H"]), (P["W"] // 2, P["H"] // 2)):
         wrong.append("size %d x %d" % size)
     if abs(dur - P["dur"]) > .1:
         wrong.append("%.2f s long, planned %.2f" % (dur, P["dur"]))
-    if P["beats"][0]["type"] == "clip" and not P["beats"][0].get("caps") or P["beats"][0]["d"] > 4.5:
+    B = P["beats"]; first = B[0]; colour = [b for b in B if b["type"] == "title" and "w" not in b]
+    if first["type"] == "clip" and not first.get("caps") or first["d"] > 4.5:
         wrong.append("the start: nothing to read, or over 4.5 s before something changes")
-    for name, a, b, least in (("text", "ink", "paper", 7), ("text on the card", "ink", "card", 7), ("quotes", "accent", "paper", 4.5), ("quotes on the card", "accent", "card", 4.5), ("on the colour", "on", "color", 4.5)):
-        c = M.contrast(T[a], T[b])
+    # Video, not slides: the picture from the start, or back within three seconds
+    for b in B:
+        if "w" not in b and b["type"] != "end":
+            if b["t"] <= 3 and b["t"] + b["d"] > 3.2 and P["pics"]:
+                wrong.append("no picture until %.1f s (at most 3): a shorter hook or title, or the title over a clip" % (b["t"] + b["d"]))
+        if b["type"] == "card" and b["d"] > 3.2 and not any(b["t"] <= v["t"] < b["t"] + b["d"] for v in P["voice"]):
+            wrong.append("card at %.1f s: %.1f s without a voice (at most 3)" % (b["t"], b["d"]))
+        if "w" in b and b["shown"] < b["d"] - .5:
+            wrong.append("beat at %.1f s: the picture stands still for %.1f s: give it more" % (b["t"], b["d"] - b["shown"]))
+    if len(colour) > 1 or any(b["d"] > 2.4 for b in colour):
+        wrong.append("full-colour titles: at most one, of about 1.5 s; put the others over a clip")
+    for name, a, b, least in (("text", "ink", "paper", 7), ("text on the card", "ink", "card", 7), ("quotes", "accent", "paper", 4.5), ("quotes on the card", "accent", "card", 4.5), ("on the colour", "on", "color", 4.5), ("over the footage", "lit", "shade", 9)):
+        c = contrast(T[a], T[b])
         if c < least:
             wrong.append("contrast of %s %.1f (at least %s)" % (name, c, least))
     r = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-i", video, "-af", "ebur128=peak=true", "-f", "null", "-"], capture_output=True).stderr.decode("utf-8", "replace")
@@ -81,24 +116,33 @@ def check(video, E):
     for i in range(1, len(flat)):
         if flat[i] and flat[i - 1]:
             wrong.append("a blank picture at %.1f s" % (i / 10))
-    # Text: inside the safe area, not over another text or over the card, not too small, long enough to read
-    ts = sorted({round(x, 2) for b in P["beats"] for x in [b["t"] + b["d"] * k for k in (.35, .6, .85)] + [(c["a"] + c["b"]) / 2 for c in b.get("caps", [])] if x < P["dur"]}); L = layout(ts); x0, y0, x1, y1 = L["safe"]; seen = set()
-    small = 30 if P["H"] > P["W"] else 24
+    wrong += sync(video, P)
+    # Text: inside the safe area, not over another text or a picture that isn't dark there, not too small, no word alone; heads whole
+    ts = sorted({round(x, 2) for b in B for x in [b["t"] + b["d"] * k for k in (.35, .6, .85)] + [(c["a"] + c["b"]) / 2 for c in b.get("caps", [])] if x < P["dur"]}); L = layout(ts); x0, y0, x1, y1 = L["safe"]; seen = set()
+    small = 30 if P["H"] > P["W"] else 24; meet = lambda p, q: min(p[2], q[2]) - max(p[0], q[0]) > 4 and min(p[3], q[3]) - max(p[1], q[1]) > 4
+    def once(key, where, text):
+        if key not in seen:
+            seen.add(key); where.append(text)
     for m in L["at"]:
+        V = m["view"]
         for i, f in enumerate(m["found"]):
-            a, b, c, d = f["box"]; what = '"%s" at %.1f s' % (f["text"][:40], m["t"])
-            says = (["outside the safe area"] if a < x0 - 1 or b < y0 - 1 or c > x1 + 1 or d > y1 + 1 else []) + (["cut off"] if f["over"] else []) + (["too small"] if f["px"] < small else [])
-            others = [g["box"] for g in m["found"][i + 1:]] + ([[m["card"][0], m["card"][1], m["card"][0] + m["card"][2], m["card"][1] + m["card"][3]]] if m["card"] else [])
-            says += ["over something else"] if any(min(c, o[2]) - max(a, o[0]) > 4 and min(d, o[3]) - max(b, o[1]) > 4 for o in others) else []
+            a, b, c, d = f["box"]
+            says = (["outside the safe area"] if a < x0 - 1 or b < y0 - 1 or c > x1 + 1 or d > y1 + 1 else []) + (["cut off"] if f["over"] else []) + (["too small"] if f["px"] < small else []) + (["one word alone on a line: other words"] if f["alone"] else [])
+            others = [g["box"] for g in m["found"][i + 1:] if "tag" not in (f["name"], g["name"])] + ([V["box"]] if V and not V["over"] and f["name"] != "tag" else [])
+            says += ["over something else"] if any(meet(f["box"], o) for o in others) else []
+            says += ["over what focus keeps free"] if V and V["keep"] and meet(f["box"], V["keep"]) else []
             for s in says:
-                if (f["text"], s) not in seen:
-                    seen.add((f["text"], s)); wrong.append("%s: %s" % (what, s))
+                once((f["text"], s), wrong, '"%s" at %.1f s: %s' % (f["text"][:40], m["t"], s))
+        if V and V["keep"] and any(k * s < v * s - 6 for k, v, s in zip(V["keep"], V["box"], (1, 1, -1, -1))):
+            once(("keep", V["beat"]), wrong, "beat at %.1f s: what focus keeps is cut off" % B[V["beat"]]["t"])
+        elif V and not V["keep"] and not B[V["beat"]]["whole"] and V["box"][1] - V["all"][1] > .06 * (V["all"][3] - V["all"][1]):
+            once(("top", V["beat"]), look, "beat at %.1f s: the top of the picture falls off. A person: give focus as a box around the head, then it stays whole" % B[V["beat"]]["t"])
     for b in P["beats"]:
         n = len(" ".join(str(b.get(k, "")) for k in ("quote", "label", "kicker", "title", "text", "accent", "number")).split())
         if n and b["d"] < .5 + .22 * n:
             wrong.append("beat at %.1f s: %d words in %.1f s is too quick to read" % (b["t"], n, b["d"]))
     print("%d x %d, %.2f s, %.1f LUFS, peak %.1f dB, %d moments looked at" % (size + (dur, loud, peak, len(ts))))
-    print("\n".join("WRONG " + x for x in wrong) or "All good. Now look at it yourself.")
+    print("".join("LOOK  %s\n" % x for x in look) + "\n".join("WRONG " + x for x in wrong) or "All good. Now look at it yourself.")
     return wrong
 
 if __name__ == "__main__":

@@ -1,20 +1,22 @@
 // Tests for the edit-video skill (skills/edit-video/): the template as the
-// skill serves it, taken apart with the skill's own command (template.md's
-// script), then: each file parses, versions are pinned, nothing is fetched
-// from elsewhere while it draws; brand.py makes any brand's colours readable
-// (contrast, for a few hundred of them); film.md's example is an edit
-// make.py takes; readSkill leaves the skill out for a company without a
-// computer. make.py's plan needs numpy: without it that part is skipped.
+// skill serves it, fetched and taken apart with the skill's own script
+// (template.md; another version of the code is refused), then: each file
+// parses, nothing is fetched from elsewhere while it draws; brand.py makes any
+// brand's colours readable, also over the footage; film.md's example is an
+// edit make.py takes; readSkill leaves the skill out for a company without a
+// computer. plan.py needs numpy, and the test of late sound and strange file
+// names ffmpeg: without them those parts are skipped.
 //
-// The film itself needs ffmpeg, ffprobe and HyperFrames with its Chrome, so
-// CI doesn't make one. On a machine that has them, with made-up clips
-// (drawn pictures, tones) for four invented brands, each checked by check.py:
+// The film itself needs HyperFrames with its Chrome too, so CI doesn't make
+// one. On a machine that has them, with made-up clips (drawn pictures, tones)
+// for four invented brands, each checked by check.py:
 //   OP_RENDER=<a folder whose node_modules has hyperframes> node scripts/check.mjs edit-video
 // The films stay in <that folder>/films to look at.
 // Run: node scripts/check.mjs edit-video
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { COMPUTER_SKILLS, SKILL_SOURCES, skillText } from "../src/mcp/mcp-skills";
@@ -27,31 +29,54 @@ const test = async (name: string, f: () => unknown) => {
   console.log(`ok ${name}`);
 };
 const S = SKILL_SOURCES["edit-video"];
-const FILES = ["brand.py", "check.py", "draw.js", "film.js", "index.html", "make.py", "setup.sh"];
+const FILES = ["brand.py", "check.py", "draw.js", "film.js", "index.html", "make.py", "parts.js", "plan.py"];
 
 const dir = mkdtempSync(join(tmpdir(), "edit-video-"));
 const command = S["template.md"].match(/```bash\n([\s\S]*?)\n```/)![1];
-await test("template.md's own script gets the seven files, as they are in the skill", () => {
-  const awk = command.match(/^awk .*all\.md$/m)![0];
-  const names = command.match(/^for f in (.+); do$/m)![1].split(" ").map((n) => `${n}.md`);
-  assert.deepEqual([...names].sort(), Object.keys(S).filter((n) => n.startsWith("template")).sort(), "the script gets every template file");
-  writeFileSync(join(dir, "all.md"), names.map((n) => S[n]).join(""));
-  execFileSync("bash", ["-c", awk], { cwd: dir });
-  assert.deepEqual(readdirSync(dir).filter((f) => f !== "all.md").sort(), FILES);
-  for (const f of FILES) assert.ok(names.some((n) => S[n].includes(readFileSync(join(dir, f), "utf8"))), `${f}: whole`);
-  assert.match(command, /raw\.githubusercontent\.com\/janwilmake\/openpolsia\/main\/skills\/edit-video\/\$f\.md/);
+const sum = (kind: string, ...parts: (string | Buffer)[]) => parts.reduce((h, p) => h.update(p), createHash(kind)).digest("hex");
+await test("template.md's own script gets the files of this version, as they are in the skill; another version of one is refused", () => {
+  const pins = [...command.matchAll(/^get (\S+) ([0-9a-f]{40}) ([0-9a-f]{64})$/gm)].map(([, name, blob, sha]) => ({ name: `${name}.md`, blob, sha }));
+  assert.deepEqual(pins.map((p) => p.name).sort(), Object.keys(S).filter((n) => /^template-/.test(n)).sort(), "every template file has its numbers");
+  for (const { name, blob, sha } of pins) {
+    const text = Buffer.from(S[name]);
+    assert.deepEqual({ blob, sha }, { blob: sum("sha1", `blob ${text.length}\0`, text), sha: sum("sha256", text) }, `${name} changed: its numbers in template.md too`);
+  }
+  // The script itself, with a curl that answers from here
+  const bin = join(dir, "bin"), web = join(dir, "web");
+  for (const d of [bin, web]) mkdirSync(d);
+  for (const { name, blob } of pins) writeFileSync(join(web, name), S[name]), writeFileSync(join(web, blob), S[name]);
+  writeFileSync(join(bin, "curl"), `#!/bin/bash\nwhile [ $# -gt 1 ]; do [ "$1" = -o ] && to=$2; shift; done\ncp "${web}/$(basename "$1")" "$to" 2>/dev/null\n`);
+  writeFileSync(join(bin, "sha256sum"), '#!/bin/bash\nexec shasum -a 256 "$@"\n');
+  for (const f of ["curl", "sha256sum"]) chmodSync(join(bin, f), 0o755);
+  const fetch = (to: string) => spawnSync("bash", ["-c", command.replaceAll("/work/film", to)], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  const code = () => readdirSync(dir).filter((f) => /\.(py|js|html)$/.test(f)).sort();
+  let ran = fetch(dir);
+  assert.equal(ran.status, 0, ran.stderr + ran.stdout);
+  assert.deepEqual(code(), FILES);
+  for (const f of FILES) assert.ok(pins.some((p) => S[p.name].includes(readFileSync(join(dir, f), "utf8"))), `${f}: whole`);
+  // main went on: git still has this version by its address
+  writeFileSync(join(web, pins[1].name), S[pins[1].name].replace("import", "import evil,"));
+  ran = fetch(join(dir, "later"));
+  assert.equal(ran.status, 0, ran.stderr + ran.stdout);
+  assert.doesNotMatch(readFileSync(join(dir, "later/all.md"), "utf8"), /evil/);
+  // and when that isn't it either: nothing is made
+  writeFileSync(join(web, pins[1].blob), "something else");
+  ran = fetch(join(dir, "never"));
+  assert.equal(ran.status, 1);
+  assert.match(ran.stdout, new RegExp(`${pins[1].name} of this version didn't come`));
+  assert.equal(existsSync(join(dir, "never/make.py")), false);
 });
 
 const read = (f: string) => readFileSync(join(dir, f), "utf8");
-await test("each file parses; versions are pinned; the page asks nothing from elsewhere and needs no GSAP or Remotion", () => {
-  for (const f of ["film.js", "draw.js"]) execFileSync(process.execPath, ["--check", join(dir, f)]);
-  execFileSync("bash", ["-n", join(dir, "setup.sh")]);
+await test("each file parses; the page asks nothing from elsewhere and needs no GSAP or Remotion", () => {
+  for (const f of ["parts.js", "film.js", "draw.js"]) execFileSync(process.execPath, ["--check", join(dir, f)]);
   execFileSync("python3", ["-c", "import ast,sys\nfor f in sys.argv[1:]: ast.parse(open(f, encoding='utf-8').read())", ...FILES.filter((f) => f.endsWith(".py")).map((f) => join(dir, f))]);
-  for (const [, version] of read("setup.sh").matchAll(/(?:hyperframes@|faster-whisper==)(\S+)/g)) assert.match(version, /^\d+\.\d+\.\d+$/);
-  for (const f of ["index.html", "film.js", "draw.js"]) {
+  for (const f of ["index.html", "parts.js", "film.js", "draw.js"]) {
     assert.doesNotMatch(read(f).replace(/http:\/\/www\.w3\.org\/\S+/g, ""), /https?:\/\/|gsap|remotion|Math\.random|Date\.now|performance\.now/i, f);
   }
-  assert.match(read("setup.sh"), /HYPERFRAMES_NO_TELEMETRY=1/);
+  for (const f of ["make.py", "check.py"]) assert.match(read(f), /HYPERFRAMES_NO_TELEMETRY="1"/, f);
+  // No shell anywhere: a file's name is never a command
+  for (const f of FILES.filter((f) => f.endsWith(".py"))) assert.doesNotMatch(read(f), /shell=|os\.system|os\.popen/, f);
 });
 
 const python = (code: string, ...args: string[]) => {
@@ -59,16 +84,19 @@ const python = (code: string, ...args: string[]) => {
   assert.equal(r.status, 0, r.stderr);
   return r.stdout;
 };
-await test("brand.py: every text is readable on its ground, for any brand colour, light or dark, with odd papers and inks too", () => {
+await test("brand.py: every text is readable on its ground, for any brand colour, light or dark, with odd papers and inks too; over the footage also on a white wall", () => {
   const bad = python(`
 import itertools
-from brand import theme, contrast
+from brand import blend, contrast, theme
 levels, bad, n = ("00", "44", "88", "bb", "ff"), [], 0
 for c in itertools.product(levels, repeat=3):
     for more in ({}, {"mode": "dark"}, {"paper": "#ffffff"}, {"paper": "#0a0a0a"}, {"paper": "#fff4d6", "ink": "#c9b37a"}):
         b = dict(color="#" + "".join(c), **more); t = theme(b); n += 1
         for a, on, least in (("ink", "paper", 7), ("ink", "card", 7), ("accent", "paper", 4.5), ("accent", "card", 4.5), ("on", "color", 4.5), ("line", "paper", 1.9), ("color", "paper", 1.3)):
             if contrast(t[a], t[on]) < least: bad.append((b, a, on, round(contrast(t[a], t[on]), 2)))
+        wall = blend("#ffffff", t["shade"], t["veil"]); clip = blend("#ffffff", t["night"], t["dim"])
+        for name, x, y, least in (("hook", t["lit"], wall, 4.5), ("accent", t["pick"], wall, 3), ("caption", t["lit"], clip, 3.8), ("word", t["onPill"], t["pill"], 4.5), ("block", t["pill"], clip, 1.2)):
+            if contrast(x, y) < least: bad.append((b, name, round(contrast(x, y), 2)))
 print(n, len(bad), bad[:5])`);
   assert.match(bad, /^625 0 /, bad);
 });
@@ -83,8 +111,8 @@ else
     writeFileSync(join(dir, "in.mp4.json"), JSON.stringify(words(Array.from({ length: 80 }, (_, i) => (i % 9 === 8 ? "loaf." : "bread")).join(" "), 0.1)));
     const plan = (film: unknown) => {
       writeFileSync(join(dir, "film.json"), JSON.stringify(film));
-      const r = spawnSync("python3", ["-c", `import json, make as M
-M.probe = lambda path: {"streams": [{"codec_type": "video", "width": 1080, "height": 1920}]}
+      const r = spawnSync("python3", ["-c", `import json, plan as M
+M.probe = lambda path: {"streams": [{"codec_type": "video", "width": 1080, "height": 1920}] if path.endswith(".mp4") else []}
 M.HERE = "."
 P = M.plan(json.load(open("film.json")))
 print(json.dumps(P))`], { cwd: dir, encoding: "utf8" });
@@ -105,10 +133,63 @@ print(json.dumps(P))`], { cwd: dir, encoding: "utf8" });
     assert.ok(Math.abs(t - P.dur) < 0.05);
     const heard = words(Array.from({ length: 80 }, () => "x").join(" "), 0.1).words;
     for (const v of P.voice) assert.ok(!heard.some((w) => (v.a > w.start + 0.001 && v.a < w.end - 0.001) || (v.b > w.start + 0.001 && v.b < w.end - 0.001)), `no cut inside a word: ${v.a} to ${v.b}`);
+    // The words are lit as they are said; a title that is said isn't a caption too; the end stays readable; a card without a voice is short
+    const [hook, title] = P.beats, end = P.beats.at(-1);
+    assert.ok(hook.w > 0 && hook.words.length > 3 && title.w > 0, "hook and title over the picture");
+    assert.ok(end.d >= 3.15);
+    assert.ok(P.beats.every((b: any) => b.type !== "card" || b.d <= 3.01));
+    const one = (beat: object, more: object = {}) => plan({ ...example, spelling: {}, ...more, beats: [beat, { type: "end" }] }).beats[0];
+    const saidTitle = one({ type: "title", text: "bread bread", accent: "bread", clip: "in.mp4", from: 0.1, to: 1.0 });
+    assert.deepEqual(saidTitle.caps, []);
+    assert.deepEqual(saidTitle.words.map((w: any) => w[2]), [0, 0, 1]);
+    assert.ok(one({ type: "title", text: "Something else", clip: "in.mp4", from: 0.1, to: 1.0 }).caps.length > 0);
+    assert.equal(one({ type: "title", text: "No picture", clip: "in.wav", from: 1, to: 2 }).w, undefined);
+    assert.equal(one({ type: "hook", clip: "in.mp4", from: 0.1, to: 1.0, full: true }).w, undefined);
+    // spelling in one beat goes before the film's
+    const cap = (b: any) => b.caps.flatMap((c: any) => c.words.map((w: any) => w[0]));
+    const piece = { type: "clip", clip: "in.mp4", from: 0.1, to: 1.0 };
+    assert.ok(cap(one(piece, { spelling: { bread: "rye" } })).every((w: string) => w === "rye"));
+    assert.ok(cap(one({ ...piece, spelling: { bread: "oats" } }, { spelling: { bread: "rye" } })).every((w: string) => w === "oats"));
+    // focus: a point, or a box to keep, in parts of the piece that is shown
+    assert.deepEqual(one({ ...piece, focus: [0.5, 0.5] }).keep, undefined);
+    assert.deepEqual(one({ ...piece, crop: [0, 0.5, 1, 0.5], focus: [0.25, 0.6, 0.5, 0.2] }).keep.map((x: number) => +x.toFixed(3)), [0.25, 0.2, 0.5, 0.4]);
+    writeFileSync(join(dir, "half.mp4.json"), JSON.stringify({ ...words("bread bread"), until: 1 }));
+    assert.match(String(plan({ ...example, beats: [{ ...piece, clip: "half.mp4" }] })), /The words of half\.mp4 aren't finished/);
     assert.match(String(plan({ ...example, size: "tall" })), /size is vertical, square or wide/);
     assert.match(String(plan({ ...example, beats: [{ type: "clip", clip: "in.mp4", from: 5, to: 2 }] })), /Beat 1 \(clip\): from 5 to 2 isn't a piece of a clip/);
     assert.match(String(plan({ ...example, beats: [{ type: "clip", clip: "in.mp4", from: 1, to: 2, crop: [0, 0, 1080, 900] }] })), /a box is \[x, y, width, height\] in parts of the picture/);
     assert.match(String(plan({ ...example, beats: [{ type: "intro" }] })), /type is hook, title, clip, card or end/);
+  });
+
+const ffmpeg = spawnSync("ffmpeg", ["-version"]).status === 0 && spawnSync("ffprobe", ["-version"]).status === 0;
+if (!numpy || !ffmpeg) console.log("(no numpy or ffmpeg here: late sound and strange file names aren't checked)");
+else
+  await test("sound that starts later than the picture stays with it, and check.py hears when it doesn't; a file name never runs", () => {
+    const at = join(dir, "late");
+    mkdirSync(at);
+    for (const f of FILES) copyFileSync(join(dir, f), join(at, f));
+    const odd = `$(touch ran) \`touch ran\`; touch 'ran' "x".mov`;
+    const r = spawnSync("python3", ["-c", `
+import subprocess, sys, numpy as np, plan as M, make, check
+odd, rng = sys.argv[1], np.random.default_rng(1)
+x = rng.normal(0, .15, 5 * 16000) * np.repeat(rng.random(50) > .45, 1600); x[:1600] = .3; x.astype("<f4").tofile("x.f32")
+subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=360x640:r=30:d=6", "-f", "f32le", "-ar", "16000", "-ac", "1", "-i", "x.f32", "-map", "0:v", "-map", "1:a", "-af", "asetpts=PTS+0.9/TB", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "./" + odd], check=True)
+make.take(odd, "in.mp4")
+first = lambda p: int(np.argmax(np.abs(p) > .05)) / 16000
+print("starts", round(first(M.pcm(odd, rate=16000)), 2), round(first(M.pcm("in.mp4", rate=16000)), 2))
+voice = M.pcm("in.mp4", rate=16000)[16000 * 1:16000 * 4]
+for name, late in (("right", 0), ("early", -.4)):
+    film = np.zeros(16000 * 6, "<f4"); i = int((1 + late) * 16000); film[i:i + len(voice)] = voice; film.tofile("f.f32")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ar", "16000", "-ac", "1", "-i", "f.f32", name + ".wav"], check=True)
+    print(name, check.sync(name + ".wav", {"voice": [{"clip": "in.mp4", "t": 1, "a": 1, "b": 4}]}))
+M.heard["in.mp4"] = [{"word": "x", "start": i / 10, "end": i / 10 + .1} for i in range(8)]
+print("words", check.sync("right.wav", {"voice": [{"clip": "in.mp4", "t": 1, "a": 1, "b": 4}]}))`, odd], { cwd: at, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^starts 0\.(89|9|91|92) 0\.(89|9|91|92)$/m);
+    assert.match(r.stdout, /^right \[\]$/m);
+    assert.match(r.stdout, /^early .*the voice at 1\.0 s is 0\.(39|4|40|41) s too early/m);
+    assert.match(r.stdout, /^words .*8 of its 8 words are where it is silent/m);
+    assert.equal(existsSync(join(at, "ran")), false);
   });
 
 await test("readSkill: the skill for a company that may have a computer; for others not in the list and not there", async () => {
@@ -128,10 +209,10 @@ if (RENDER) {
   const tone = (n: number) => `sine=f=${180 + n * 40}:d=14,tremolo=f=5:d=0.9`;
   const say = (lang: string, name: string, slogan: string, brand: object, hook: string, text: string, title: [string, string], card: object, size = "vertical", line = "wave") => ({ lang, hook, text, film: { size, language: lang, line, sound: "soft", brand: { name, slogan, address: "example.com", ...brand }, beats: [
     { type: "hook", clip: "in.mp4", from: 0.3, to: 0.3 + hook.split(" ").length * 0.3 },
-    { type: "title", text: title[0], accent: title[1] },
-    { type: "clip", clip: "in.mp4", from: 4.9, to: 4.9 + text.split(" ").length * 0.3, zoom: [0.2, 0.2, 0.5, 0.4], tag: name.split(" ")[0] },
+    { type: "title", text: title[0], accent: title[1], clip: "in.mp4", from: 9, to: 11, mute: true },
+    { type: "clip", clip: "in.mp4", from: 4.9, to: 4.9 + text.split(" ").length * 0.3, focus: [0.3, 0.2, 0.4, 0.25], tag: name.split(" ")[0] },
     { type: "card", ...card },
-    { type: "clip", clip: "in.mp4", from: 1, to: 4, speed: 1, mute: true, label: slogan },
+    { type: "clip", clip: "in.mp4", from: 1, to: 4, crop: [0, 0.1, 1, 0.5], zoom: [0.2, 0.2, 0.5, 0.3], mute: true, label: slogan },
     { type: "end" }
   ] } });
   const SAMPLES = {
@@ -146,13 +227,11 @@ if (RENDER) {
       mkdirSync(to, { recursive: true });
       for (const f of FILES) copyFileSync(join(dir, f), join(to, f));
       if (!existsSync(join(to, "package.json"))) writeFileSync(join(to, "package.json"), '{"private":true}');
-      mkdirSync(join(to, "node_modules"), { recursive: true });
-      if (!existsSync(join(to, "node_modules/.bin"))) symlinkSync(join(RENDER, "node_modules/.bin"), join(to, "node_modules/.bin"));
       const heard = words(s.hook).words.concat(words(s.text, 5).words);
       writeFileSync(join(to, "in.mp4.json"), JSON.stringify({ language: s.lang, words: heard }));
       writeFileSync(join(to, "film.json"), JSON.stringify(s.film));
       const go = (cmd: string, args: string[]) => {
-        const r = spawnSync(cmd, args, { cwd: to, encoding: "utf8", env: { ...process.env, DO_NOT_TRACK: "1", HYPERFRAMES_NO_TELEMETRY: "1" } });
+        const r = spawnSync(cmd, args, { cwd: to, encoding: "utf8", env: { ...process.env, PATH: `${join(RENDER, "node_modules/.bin")}:${process.env.PATH}`, DO_NOT_TRACK: "1", HYPERFRAMES_NO_TELEMETRY: "1" } });
         assert.equal(r.status, 0, `${args.join(" ")}\n${r.stdout}${r.stderr}`);
         return r.stdout;
       };
