@@ -8,6 +8,7 @@
 // when Resend's slots are full or another domain waits; each step's time;
 // the view only on domainSteps. DNS and D1 faked.
 // Run: node scripts/check.mjs domain-progress.
+import { boughtSettling } from "../src/capabilities/domains/domain-setup";
 import assert from "node:assert/strict";
 import { domainProgress, hostState, mailStartOf, pathOf, platformProgress, type AddressFacts, type ProgressFacts } from "../src/capabilities/domains/domain-progress";
 import { DOMAIN_URI, DOMAIN_VIEW_TOOLS } from "../src/mcp/domain-app";
@@ -36,13 +37,23 @@ const facts = (more: Partial<ProgressFacts>): ProgressFacts => ({ domain: "examp
 const shape = (p: ReturnType<typeof domainProgress>) => p.steps.map((s) => `${s.key}:${s.state}:${s.who}`);
 const mailOf = (p: ReturnType<typeof domainProgress>) => p.steps.find((s) => s.key === "mail")!;
 
-await test("bought here: registration, website, email; the registrar's email to confirm in the first 15 days; the renewal; all by us", () => {
+await test("bought here: registration, website, email; the registrar's email that may come in the first 15 days (not at Openprovider); the renewal; all by us", () => {
   const reg = { state: "registered", registeredAt: ago(30), expiresAt: "2027-12-16T00:00:00Z", autoRenew: true, renewal: undefined };
   const settling = domainProgress(facts({ registration: reg, zoneOurs: true, addresses: [{ ...www(), hostname: "example.com", boughtHere: true, settling: "wait" }], mailStart: { kind: "ready" } }));
   assert.equal(settling.path, "bought");
   assert.deepEqual(shape(settling), ["registration:done:us", "site:waiting:us", "mail:waiting:founder"]);
   assert.match(settling.steps[0].todo, /Until 2027-12-16, renews by itself/);
-  assert.match(settling.steps[0].note!, /registrar's own email too, to confirm your address \(by 2026-12-31\)/);
+  assert.match(settling.steps[0].note!, /Cloudflare may email you a link .*If you get one, click it by 2026-12-31, or the domain is suspended\. No email\? Then usually nothing is needed/);
+  // At Openprovider: what its own registry may ask, never Cloudflare's email
+  const noteAt = (domain: string, days: number) => {
+    const p = domainProgress(facts({ domain, addresses: [www({ hostname: domain, boughtHere: true })], registration: { ...reg, registeredAt: ago(24 * days) }, zoneOurs: true }));
+    assert.equal(p.steps[0].key, "registration", domain);
+    return p.steps[0].note;
+  };
+  assert.match(noteAt("example.se", 1)!, /email to confirm their address: they click it within 14 days, or the domain is suspended/);
+  assert.match(noteAt("example.de", 29)!, /DENIC may want proof .* we email you then, answer within 30 days/);
+  assert.equal(noteAt("example.de", 31), undefined, "only the first weeks");
+  assert.equal(noteAt("example.nl", 1), undefined, "a .nl: its registry asks nothing");
   assert.equal(settling.waitingOn, "Waiting on us: website");
   // Ready: the founder's AI starts it (setupDomain connect does by itself); no promise of "by itself" here
   assert.equal(mailOf(settling).ask, "Set up email on example.com.");
@@ -68,6 +79,18 @@ await test("bought here: registration, website, email; the registrar's email to 
   assert.equal(mailOf(done).todo, "hello@example.com: sends and receives; test passed");
   // Still being registered
   assert.deepEqual(shape(domainProgress(facts({ registration: { ...reg, state: "registering" }, addresses: [] })))[0], "registration:waiting:us");
+});
+
+await test("bought here, was live and stopped: Cloudflare's link only if it sent one; a country ending says what its own registry asks", () => {
+  assert.match(boughtSettling("www.example.com", ago(1), true, NOW), /If Cloudflare emailed the registrant a link .* and it wasn't clicked, the domain is suspended: that link brings it back/);
+  const nl = boughtSettling("www.example.nl", ago(1), true, NOW);
+  assert.match(nl, /got no answer\. Look for an email about it\. Otherwise email/);
+  const se = boughtSettling("www.example.se", ago(1), true, NOW);
+  assert.match(se, /they click it within 14 days, or the domain is suspended/);
+  const de = boughtSettling("example.de", ago(1), true, NOW);
+  assert.match(de, /we email you then, answer within 30 days/);
+  assert.doesNotMatch(de, /Look for an email/, "for .de the email is ours");
+  for (const s of [nl, se, de]) assert.doesNotMatch(s, /Cloudflare/);
 });
 
 await test("nameservers moved here: the two nameservers for the founder, then the website (their AI adds a record here), then email", () => {
