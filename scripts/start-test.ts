@@ -1235,7 +1235,7 @@ await test("stopped halfway: /start goes on at the step, on another device too; 
 });
 
 await test("connected with something built already: /start/done and /dashboard turn daily ideas on, until they are on or stopped", async () => {
-  for (const m of ["0126_daily_ideas", "0128_daily_ideas_on"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+  for (const m of ["0126_daily_ideas", "0128_daily_ideas_on", "0204_ideas_email_news"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
   const b = new Browser();
   await signIn(b, "vic@example.com", "/dashboard");
   const id = userId("vic@example.com");

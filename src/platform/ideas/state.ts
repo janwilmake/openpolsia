@@ -50,19 +50,20 @@ export async function ideasStatus(db: D1Database, userId: string, now = Date.now
   return { state: r?.stopped ? "stopped" : !days ? "never" : days === 1 ? "tried" : fresh ? "on" : "stopped", lastRun, nextFrom: next > at ? next : null, fresh };
 }
 
-/** The last ideas email, with its ideas (the dashboard's line opens them) */
+/** The last email that had ideas, with them (the dashboard's line opens them) */
 export interface LastIdeas {
   /** When it went out, ISO */
   at: string;
   ideas: { title: string; code: string; app: string | null; lang: string; company: string }[];
 }
 
-/** The founder's last ideas email; null: none, or its companies are gone */
+/** The founder's last email with ideas (one with only the routines' news has
+ *  none); null: none, or its companies are gone */
 export async function lastIdeas(db: D1Database, userId: string): Promise<LastIdeas | null> {
   const { results } = await db
     .prepare(
       `SELECT e.at, i.title, i.code, i.app, i.lang, c.name AS company FROM ideas_email e JOIN idea i ON i.email_id = e.id JOIN "company" c ON c.id = i.company_id AND c.user_id = i.user_id
-        WHERE e.id = (SELECT id FROM ideas_email WHERE user_id = ?1 ORDER BY at DESC LIMIT 1) ORDER BY i.rowid`
+        WHERE e.id = (SELECT id FROM ideas_email WHERE user_id = ?1 AND news = 0 ORDER BY at DESC LIMIT 1) ORDER BY i.rowid`
     )
     .bind(userId)
     .all<{ at: string; title: string; code: string; app: string | null; lang: string; company: string }>();
@@ -106,7 +107,7 @@ export const somethingBuilt = async (db: D1Database, userId: string): Promise<bo
 export async function mayTaste(db: D1Database, userId: string, now = Date.now()): Promise<boolean> {
   const s = await ideasStatus(db, userId, now);
   if (s.state === "on" || s.state === "stopped") return false;
-  return !(await db.prepare(`SELECT 1 AS x FROM ideas_email WHERE user_id = ?`).bind(userId).first()) && (await somethingBuilt(db, userId));
+  return !(await db.prepare(`SELECT 1 AS x FROM ideas_email WHERE user_id = ? AND news = 0`).bind(userId).first()) && (await somethingBuilt(db, userId));
 }
 
 /** What the clock in a time zone shows, as if it were UTC */

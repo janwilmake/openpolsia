@@ -29,7 +29,7 @@ export const USES = {
   social: { cap: "social", title: "Post to LinkedIn, X and more", does: "Drafts the post as a card. It goes out from your own account when you approve it, or by your AI on the networks you let it post on.", tools: ["connectSocial", "requestApproval", "listApprovals"] },
   booking: { cap: "calendar", title: "Book and pay for calls", does: "A booking page from your weekly hours: invites, a cancel link, paid bookings through Stripe.", tools: ["deployApp", "testAppWrite", "promoteApp"] },
   analytics: { cap: "chart", title: "See what brings visitors", does: "Cookie-free visitor stats, sign-ups and revenue, and share links tagged per channel.", tools: ["getAnalytics", "socialMedia", "companyOverview"] },
-  weekly: { cap: "chart", title: "Daily ideas by email", does: "Once a day your own AI looks at what happened in your companies and emails you one to three next steps.", tools: ["dailyIdeas", "sendIdeas", "startIdea"] },
+  weekly: { cap: "chart", title: "Daily ideas by email", does: "Once a day your own AI looks at what happened in your companies and emails you one to three next steps, with what waits for your approval and what your routines did.", tools: ["dailyIdeas", "sendIdeas", "startIdea"] },
   repo: { cap: "git", title: "Keep the code in Git", does: "The company's own Git repos: commit the app, see its history, restore any version; import a repo from GitHub with its history and push to it.", tools: ["createRepo", "commitFolder", "manageRepo", "repoPushLink"] }
 } as const;
 export type UseId = keyof typeof USES;

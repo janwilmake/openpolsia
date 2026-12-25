@@ -38,7 +38,7 @@ import { NEXT_PATH as SIGNUP_NEXT_PATH, STOP_PATH as SIGNUP_STOP_PATH, handleSig
 import { REVENUE_SWITCH_LABEL, clearRevenue, refreshInObject, refreshPublicRevenue, revenueConfirmText, revenueStateOf, revenueStatusLine, revenueSwitch, revenueUrl, setRevenuePublic } from "./platform/revenue-public";
 import { handleRevenuePage } from "./platform/pages/revenue-page";
 import { handleIdeaLink, handleIdeasStop, IDEA_PATH, IDEAS_STOP_PATH } from "./platform/ideas/links";
-import { pruneIdeas, retryIdeas, sendTastes, settleIdeas } from "./platform/ideas/ideas";
+import { pruneIdeas, retryIdeas, sendNews, sendTastes, settleIdeas } from "./platform/ideas/ideas";
 import { ideasStatus, lastIdeas } from "./platform/ideas/state";
 import { validTimeZone } from "./capabilities/social/post-schedule";
 import { handleIdeasMail, isIdeasAddress } from "./platform/ideas/replies";
@@ -571,6 +571,8 @@ const worker = {
       ctx.waitUntil(finishAccountDeletions(env, (p) => ctx.waitUntil(p)).catch((e) => console.log("account deletions failed", String(e).slice(0, 120))));
       // Daily ideas emails without a clear answer from the mail service (ideas/)
       ctx.waitUntil(retryIdeas(env).then((n) => n && console.log("ideas emails sent again", n)).catch((e) => console.log("ideas retry failed", String(e).slice(0, 120))));
+      // Daily ideas: a run skipped, and their routines did something or an approval waits (ideas/)
+      ctx.waitUntil(sendNews(env).then((n) => n && console.log("routines' news sent", n)).catch((e) => console.log("routines' news failed", String(e).slice(0, 120))));
       // Daily ideas: the one email a founder said yes to for this morning (ideas/)
       ctx.waitUntil(sendTastes(env).then((n) => n && console.log("ideas for this morning sent", n)).catch((e) => console.log("ideas for this morning failed", String(e).slice(0, 120))));
       // Where every founder stands, for /admin/stuck (founder-step.ts)

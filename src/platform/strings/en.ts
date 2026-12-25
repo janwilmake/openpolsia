@@ -240,6 +240,13 @@ export const en = {
     message: "Let's do this idea from {brand}: {title} ({code})",
     remove: "Delete {company}",
     ask: "Reply with a link about you, or what you'd rather work on.",
+    // The top of the daily email (ideas/news.ts). didAt: after a company's name, in the subject
+    waiting: "Waiting for your approval: {n}",
+    approvals: "Open your approvals",
+    did: "What your routines did",
+    didAt: "what your routines did",
+    failed: "Didn't work: {what}",
+    more: "and {n} more",
     footer: "Written by your own AI from what happened in your companies. Reply with what you'd rather work on, or {stop}.",
     stop: "stop these emails",
     paste: "Copy this into {ai}",
