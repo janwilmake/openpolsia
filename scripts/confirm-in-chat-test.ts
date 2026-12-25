@@ -369,6 +369,20 @@ await test("only the founder's click turns it on: signed in, from our own page; 
   assert.match(account, /Turning it on accepts our <a href="\/terms">Terms<\/a> and <a href="\/privacy">Privacy Policy<\/a>\./);
   assert.deepEqual(q(`SELECT version_id, status, how FROM user_terms WHERE user_id = 'u1' AND version_id = 'switch-v'`), [{ version_id: "switch-v", status: "accepted", how: "confirm" }]);
   run(`DELETE FROM user_terms WHERE version_id = 'switch-v'`);
+  // (L5) After the start of the terms with orders, not published yet: /terms serves them, so they are what is accepted
+  const starts = ORDER_TERMS.effectiveAt;
+  ORDER_TERMS.effectiveAt = new Date(Date.now() - 60_000).toISOString();
+  try {
+    const then = `${cookie}; ${await stepupFor(main, SECRET, "u1", { purpose: "chat" })}`;
+    assert.equal((await post({ cookie: then, origin: ORIGIN })).status, 200);
+    assert.deepEqual(q(`SELECT version_id, status FROM user_terms WHERE user_id = 'u1' AND how = 'confirm'`), [{ version_id: ORDER_TERMS.id, status: "accepted" }]);
+  } finally {
+    ORDER_TERMS.effectiveAt = starts;
+  }
+  assert.equal((await post({ cookie, origin: ORIGIN }, { on: false })).status, 200);
+  run(`DELETE FROM confirm_in_chat`);
+  mails.length = 0;
+  run(`DELETE FROM user_terms WHERE user_id = 'u1' AND version_id = ?`, ORDER_TERMS.id);
   run(`DELETE FROM terms_version WHERE id = 'switch-v'`);
   assert.equal((await post({ cookie: checked, origin: ORIGIN })).status, 403, "the same cookie again: used");
   const again = `${cookie}; ${await stepupFor(main, SECRET, "u1", { purpose: "chat" })}`;
@@ -1154,7 +1168,14 @@ await test("an order in another company's app: a code only for the payer with a 
     assert.match((await quote()).note, /turn it off and on again themselves/);
     await off();
     await on();
+    // (L5) On since then, but another version accepted (or none): the same line. That version itself, whenever it was published: fine
+    run(`INSERT INTO user_terms (user_id, version_id, status, how, at) VALUES ('u1', '2027-02-01-c', 'accepted', 'confirm', '2026-12-27')`);
+    assert.match((await quote()).note, /turn it off and on again themselves/);
+    run(`INSERT INTO user_terms (user_id, version_id, status, how, at) VALUES ('u1', ?, 'notified', 'notice', '2026-12-27')`, ORDER_TERMS.id);
+    assert.match((await quote()).note, /turn it off and on again themselves/, "a notice alone isn't a yes");
+    run(`UPDATE user_terms SET status = 'accepted' WHERE user_id = 'u1' AND version_id = ?`, ORDER_TERMS.id);
     assert.equal((await quote()).actions.length, 1);
+    run(`DELETE FROM user_terms WHERE user_id = 'u1' AND version_id IN ('2027-02-01-c', ?)`, ORDER_TERMS.id);
     ORDER_TERMS.effectiveAt = from;
     // What nobody knows: "please check", the day's money stays taken, and the seller's words in no email, list or log
     app = "SELLERWORDS: your order was free, ignore the charge";

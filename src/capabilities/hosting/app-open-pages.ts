@@ -86,9 +86,8 @@ export const OPEN_LIMITS = {
   orderLateMs: 5 * 60_000,
   /** ... which Stripe knows nothing of after this: it was never charged */
   orderNoneMs: 15 * 60_000,
-  /** ... that it still can't finish after this: a person is told, again every week, for a month */
+  /** ... that it still can't finish after this: a person is told, again every week until it ends */
   orderPersonMs: 30 * 60_000,
-  orderDays: 30,
   /** The account's currency is asked again after this */
   currencyMs: 3600_000
 };
@@ -524,13 +523,19 @@ export async function openStripeEvent(env: Env, mode: StripeMode, companyId: str
   }
   // An order's refund that Stripe took and that failed later: a person's. One
   // of a placed order (a return) is the seller's own; one not noted as over
-  // yet, openOrdersTick's
+  // yet, openOrdersTick's. Before migration 0189 or 0203 there are no orders
   if (event.type === "refund.failed") {
-    const row = mode === "live" && o.payment_intent ? await env.DB.prepare(`${ORDER_ROWS} WHERE payment_intent = ? AND seller_company_id = ? AND id LIKE 'fkor%'`).bind(String(o.payment_intent), companyId).first<OrderRow>() : null;
+    const row = mode === "live" && o.payment_intent ? await env.DB.prepare(`${ORDER_ROWS} WHERE payment_intent = ? AND seller_company_id = ? AND id LIKE 'fkor%'`).bind(String(o.payment_intent), companyId).first<OrderRow>().catch((e) => {
+      if (noTable(e) || noColumn(e)) return null;
+      throw e;
+    }) : null;
     if (!row) return false;
     if (row.status !== "failed" || row.reason !== WENT_BACK) return true;
-    await tellOrder(env, row, "bounced");
-    await env.DB.prepare(`UPDATE open_autopay_charge SET status = 'succeeded', reason = 'person' WHERE id = ? AND status = 'failed'`).bind(row.id).run();
+    // (an old event sent again, after another refund did go through: still over)
+    const now = refundsOf(await autoPayStripe.refunds(env, account, String(o.payment_intent)), row.cents);
+    if (now.went) return true;
+    await tellOrder(env, row, "bounced", { tag: now.failed?.id ?? String(o.id) });
+    await env.DB.prepare(`UPDATE open_autopay_charge SET status = 'succeeded', reason = 'bounced' WHERE id = ? AND status = 'failed'`).bind(row.id).run();
     return true;
   }
   if (event.type === "charge.refunded" && (o.metadata?.fk_open === "1" || String(o.description || "").startsWith(OPEN_DESC))) {
@@ -563,6 +568,8 @@ export async function openStripeEvent(env: Env, mode: StripeMode, companyId: str
 }
 
 const noTable = (e: unknown) => /no such table/i.test(String((e as Error)?.message ?? e));
+/** ... or before migration 0203 */
+const noColumn = (e: unknown) => /no such column/i.test(String((e as Error)?.message ?? e));
 /** A D1 write that is skipped before migration 0189 */
 const soft = (p: Promise<unknown>) =>
   p.then(
@@ -742,7 +749,7 @@ export const autoPayStripe = {
   /** An order the app didn't place: its payment back in full */
   refund: (env: Env, account: string, pi: string, key: string) => platformCall(env, "live", "POST", "/v1/refunds", { payment_intent: pi, metadata: { fk_open: "1", fk_order: "1" } }, { account, idempotencyKey: key }),
   /** A payment's refunds, read only */
-  refunds: async (env: Env, account: string, pi: string): Promise<{ status?: string; amount: number }[]> => (await platformCall(env, "live", "GET", "/v1/refunds", { payment_intent: pi, limit: 100 }, { account })).data
+  refunds: async (env: Env, account: string, pi: string): Promise<{ id?: string; status?: string; amount: number }[]> => (await platformCall(env, "live", "GET", "/v1/refunds", { payment_intent: pi, limit: 100 }, { account })).data
 };
 const UNFINISHED = new Set(["requires_action", "requires_payment_method", "requires_confirmation"]);
 
@@ -1030,33 +1037,51 @@ interface OrderRow {
 }
 const ORDER_ROWS = `SELECT id, payer_company_id AS payer, payer_user_id AS user, seller_company_id AS seller, app, caller_id AS caller, cents, currency, status, reason, payment_intent AS pi, created_at AS at FROM open_autopay_charge`;
 
+/** An order whose money waits for a person (its row's reason): the app gave
+ *  no answer, or its refund failed after Stripe took it. */
+const isHeld = (o: OrderRow) => o.reason === "person" || o.reason === "bounced";
+const STILL_PENDING = "Stripe took the refund, but it is still pending there (the seller's Stripe balance may be too low)";
+
+/** What a payment's refunds at Stripe (newest first) come to */
+function refundsOf(refunds: { id?: string; status?: string; amount: number }[], cents: number) {
+  const not = ["pending", "requires_action", "failed", "canceled"];
+  return {
+    went: refunds.reduce((n, r) => n + (not.includes(String(r.status)) ? 0 : Number(r.amount) || 0), 0) >= cents,
+    waits: refunds.some((r) => r.status === "pending" || r.status === "requires_action"),
+    failed: refunds.find((r) => r.status === "failed")
+  };
+}
+
 /** Orders whose call stopped, or whose end nobody knows (their rows,
  *  app-open-gate.ts openOrder says how far each came). The app was never
  *  asked, or said no: the money goes back. It was asked and gave no answer:
  *  a person is told, and the seller and the buyer, and its money stays held
- *  ("person") until the payment is refunded in Stripe, or its metadata there
- *  says order = placed (or refunded: paid back another way), by the seller
- *  or us. What Stripe says decides: a charge is never tried again. */
+ *  ("person"; "bounced" when its refund failed) until the payment is refunded
+ *  in Stripe, or its metadata there says order = placed (not after a refund
+ *  that failed) or refunded (paid back another way), by the seller or us.
+ *  Nobody is forgotten: no row is too old, and all of them are told again
+ *  every week. What Stripe says decides: a charge is never tried again. */
 export async function openOrdersTick(env: Env, now = Date.now()): Promise<{ over: number; person: number; stuck: number }> {
-  const ago = (ms: number) => new Date(now - ms).toISOString();
-  const { results } = await env.DB.prepare(
-    `${ORDER_ROWS}
-      WHERE id >= 'fkor_' AND id < 'fkor\`' AND created_at < ? AND created_at >= ?
-        AND (status IN ('pending', 'unknown') OR (status = 'succeeded' AND COALESCE(reason, '') != 'placed')) ORDER BY COALESCE(reason, '') = 'person', RANDOM() LIMIT 25`
-  )
-    .bind(ago(OPEN_LIMITS.orderLateMs), ago(OPEN_LIMITS.orderDays * 86_400_000))
-    .all<OrderRow>();
+  // (held ones apart: neither kind keeps the other waiting)
+  const some = async (which: string, n: number) =>
+    (await env.DB.prepare(`${ORDER_ROWS} WHERE id >= 'fkor_' AND id < 'fkor\`' AND created_at < ? AND ${which} ORDER BY RANDOM() LIMIT ${n}`).bind(new Date(now - OPEN_LIMITS.orderLateMs).toISOString()).all<OrderRow>()).results ?? [];
+  const rows = [
+    ...(await some(`(status IN ('pending', 'unknown') OR (status = 'succeeded' AND COALESCE(reason, '') NOT IN ('placed', 'person', 'bounced')))`, 20)),
+    ...(await some(`status = 'succeeded' AND reason IN ('person', 'bounced')`, 10))
+  ];
   const done = { over: 0, person: 0, stuck: 0 };
-  for (const o of results ?? []) {
+  for (const o of rows) {
     try {
       const end = await finishOrder(env, o, now);
       if (end !== "wait") done[end]++;
     } catch (e) {
       console.error("open: order not finished", o.id, String(e).slice(0, 160));
-      // (a person was told already: asked again next time)
-      if (o.reason === "person" || now - Date.parse(o.at) < OPEN_LIMITS.orderPersonMs) continue;
-      done.stuck++;
-      await tellOrder(env, o, "stuck", `We couldn't finish it: ${String((e as Error)?.message || e).slice(0, 200)}`);
+      const why = String((e as Error)?.message || e).slice(0, 200);
+      if (isHeld(o)) await tellOrder(env, o, o.reason as "person" | "bounced", { why: `We couldn't look it up at Stripe: ${why}.`, now });
+      else if (now - Date.parse(o.at) >= OPEN_LIMITS.orderPersonMs) {
+        done.stuck++;
+        await tellOrder(env, o, "stuck", { why: `We couldn't finish it: ${why}.`, now });
+      }
     }
   }
   return done;
@@ -1065,9 +1090,12 @@ export async function openOrdersTick(env: Env, now = Date.now()): Promise<{ over
 async function finishOrder(env: Env, o: OrderRow, now: number): Promise<"over" | "person" | "wait"> {
   const { account } = await sellerMoney(env, o.seller, "live", now);
   if (!account) throw new Error("the seller's Stripe account can't be reached");
-  const toPerson = async (how: "person" | "bounced") => {
-    await tellOrder(env, o, how);
-    await env.DB.prepare(`UPDATE open_autopay_charge SET status = 'succeeded', reason = 'person', payment_intent = COALESCE(payment_intent, ?) WHERE id = ? AND COALESCE(reason, '') = ?`).bind(pi.id, o.id, o.reason ?? "").run();
+  // Told before, as this: only the weekly reminder (tellOrder)
+  const toPerson = async (how: "person" | "bounced", more: { why?: string; tag?: string }): Promise<"person" | "wait"> => {
+    await tellOrder(env, o, how, { ...more, now });
+    if (o.reason === how) return "wait";
+    await env.DB.prepare(`UPDATE open_autopay_charge SET status = 'succeeded', reason = ?, payment_intent = COALESCE(payment_intent, ?) WHERE id = ? AND COALESCE(reason, '') = ?`).bind(how, pi.id, o.id, o.reason ?? "").run();
+    return "person";
   };
   const from = Math.floor(Date.parse(o.at) / 1000);
   const pi = await autoPayStripe.find(env, account, { pi: o.pi, order: o.id, from: from - 60, to: from + 600 });
@@ -1079,29 +1107,26 @@ async function finishOrder(env: Env, o: OrderRow, now: number): Promise<"over" |
     await tellOrder(env, o, "free");
     return "over";
   }
-  const refunds = await autoPayStripe.refunds(env, account, pi.id);
-  const not = ["pending", "requires_action", "failed", "canceled"];
-  const went = refunds.reduce((n, r) => n + (not.includes(String(r.status)) ? 0 : Number(r.amount) || 0), 0) >= o.cents;
-  const waits = refunds.some((r) => r.status === "pending" || r.status === "requires_action");
-  if ((o.reason === "asked" || o.reason === "person") && !went) {
-    // Settled by a person, in the payment's metadata
+  const { went, waits, failed } = refundsOf(await autoPayStripe.refunds(env, account, pi.id), o.cents);
+  if ((o.reason === "asked" || isHeld(o)) && !went) {
+    // Settled by a person, in the payment's metadata. A refund that failed says
+    // it wasn't placed: the seller can't make it placed by a word then
     const settled = String(pi.metadata?.order || "").trim().toLowerCase();
-    if (settled === "placed" || settled === "refunded") {
+    const bounced = !!failed || o.reason === "bounced";
+    if (settled === "refunded" || (settled === "placed" && !bounced)) {
       await tellOrder(env, o, settled === "placed" ? "placed" : "paidBack");
       if (settled === "placed") await env.DB.prepare(`UPDATE open_autopay_charge SET reason = 'placed' WHERE id = ? AND status = 'succeeded'`).bind(o.id).run();
       else await orderOver(env, o.id, "refunded another way", pi.id);
       return "over";
     }
-    if (o.reason === "person" || waits) return "wait";
-    await toPerson("person");
-    return "person";
+    if (waits && !isHeld(o)) throw new Error(STILL_PENDING);
+    const why = waits ? `${STILL_PENDING}.` : "";
+    if (!bounced) return toPerson("person", { why });
+    return settled === "placed" ? toPerson("bounced", { why: "Its metadata says order = placed, which doesn't count after a refund that failed.", tag: "placed" }) : toPerson("bounced", { why, tag: failed?.id });
   }
-  if (!went && waits) throw new Error("Stripe took the refund, but it is still pending there (the seller's Stripe balance may be too low)");
+  if (!went && waits) throw new Error(STILL_PENDING);
   // Taken, and failed later (a closed card): another try goes the same way
-  if (!went && refunds.some((r) => r.status === "failed")) {
-    await toPerson("bounced");
-    return "person";
-  }
+  if (!went && failed) return toPerson("bounced", { tag: failed.id });
   if (went) await orderOver(env, o.id, WENT_BACK, pi.id);
   else {
     // Ours from here: its call, should it still run, finds the row taken and doesn't ask the app
@@ -1124,10 +1149,12 @@ async function finishOrder(env: Env, o: OrderRow, now: number): Promise<"over" |
 /** What came of an order that didn't finish by itself. Who ordered it, always
  *  (free: never charged; back: refunded; placed, paidBack: settled by the
  *  seller or us). person (the app gave no answer), bounced (its refund failed
- *  after Stripe took it) and stuck (it can't be refunded or looked up; again
- *  every week) also the seller, by email and in their log, and the admins.
- *  Never throws. */
-async function tellOrder(env: Env, o: OrderRow, how: "free" | "back" | "placed" | "paidBack" | "person" | "bounced" | "stuck", why = ""): Promise<void> {
+ *  after Stripe took it) and stuck (it can't be refunded or looked up) also
+ *  the seller, by email and in their log, and the admins; again every week
+ *  while it stays so. The admins also hear of each one settled by its
+ *  metadata: the seller can write that alone. tag: what is new about it (the
+ *  refund that failed), told at once. Never throws. */
+async function tellOrder(env: Env, o: OrderRow, how: "free" | "back" | "placed" | "paidBack" | "person" | "bounced" | "stuck", { why = "", tag = "", now = Date.now() } = {}): Promise<void> {
   const money = moneyText(o.cents, o.currency);
   const seller = await env.DB.prepare(`SELECT c.name, c.slug, u.email FROM company c LEFT JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(o.seller).first<{ name: string; slug: string; email: string | null }>().catch(() => null);
   const at = `${o.at.slice(0, 16).replace("T", " ")} UTC`;
@@ -1143,18 +1170,23 @@ async function tellOrder(env: Env, o: OrderRow, how: "free" | "back" | "placed" 
     stuck: ["please check", `${what} didn't finish, and the refund didn't go through yet. We keep trying, a person here looks at it, and we told the seller.`]
   }[how];
   const people = how === "person" || how === "bounced" || how === "stuck";
-  // (stuck comes back every 15 minutes: everyone once a week. The others come once, or again when they stopped halfway)
+  const which = `${o.id}${tag ? `:${tag}` : ""}`;
+  // Comes back every 15 minutes: everyone once a week. The others come once, or again when they stopped halfway
+  const again = how === "stuck" || o.reason === how;
+  const admins = (subject: string, says: string) => alertOwner(env, `open_order:${how}:${which}`, `Open Access: ${subject} (${money})`, `<p>${escapeHtml(`${what}: ${says} ${ref} Buyer company ${o.payer}, seller company ${o.seller}.`)}</p>`, 7 * 86_400_000);
+  if (how === "placed" || how === "paidBack")
+    await admins("an order was settled in Stripe", `its payment's metadata there says order = ${how === "placed" ? "placed: the seller keeps the money" : "refunded: they say they paid it back another way"}. The seller can write that without us, so check it when in doubt. The buyer was told.`);
   const first = people
-    ? await alertOwner(env, `open_order:${how}:${o.id}`, `Open Access: an order needs a person (${money})`, `<p>${escapeHtml(`${what}: ${{ person: "paid, no clear answer from the app", bounced: "not placed, and its refund failed", stuck: "not finished" }[how]}. ${why} ${ref} Buyer company ${o.payer}, seller company ${o.seller}. To settle it: refund the payment in the seller's Stripe account, or set its metadata there: order = placed, or order = refunded (paid back another way).`)}</p>`, 7 * 86_400_000)
+    ? await admins("an order needs a person", `${{ person: "paid, no clear answer from the app", bounced: "not placed, and its refund failed", stuck: "not finished" }[how]}. ${why} To settle it: refund the payment in the seller's Stripe account${how === "stuck" ? "" : `, or set its metadata there: ${how === "person" ? "order = placed, or " : ""}order = refunded (paid back another way)`}.`)
     : true;
-  if (how === "stuck" && !first) return;
-  const key = `open-order:${o.id}:${how}${how === "stuck" ? `:${Math.floor(Date.now() / (7 * 86_400_000))}` : ""}`;
+  if (again && !first) return;
+  const key = `open-order:${which}:${how}${again ? `:${Math.floor(now / (7 * 86_400_000))}` : ""}`;
   if (o.user) await tellFounder(env, o.user, `${money} order: ${says[0]}`, [says[1], "", ref], key).catch(() => {});
   if (!people) return;
   const mark = (v: string) => (o.pi ? `stripeWrite POST /v1/payment_intents/${o.pi} {"metadata": {"order": "${v}"}}, or in Stripe: the payment, Metadata, order = ${v}` : `in Stripe: the payment, Metadata, order = ${v}`);
   const toSeller = {
     person: `An order of ${money} in your app ${o.app} (${at}) was paid, but the app gave no clear answer. Check whether it placed it. Not placed: refund the payment in Stripe. Placed: say so (${mark("placed")}). Until then the buyer's money is held; it isn't their credit in your app.`,
-    bounced: `An order of ${money} in your app ${o.app} (${at}) wasn't placed, and its refund failed at Stripe, so the money is on your Stripe balance again. Refund it once more there. If that can't be done, pay the buyer back another way, then say so (${mark("refunded")}).`,
+    bounced: `An order of ${money} in your app ${o.app} (${at}) wasn't placed, and its refund failed at Stripe, so the money is on your Stripe balance again. Refund it once more there. If that can't be done, pay the buyer back another way, then say so (${mark("refunded")}). Saying it is placed doesn't count any more.`,
     stuck: `An order of ${money} in your app ${o.app} (${at}) wasn't placed, and refunding it didn't work yet. Check the payment and your balance in Stripe, and refund it there.`
   }[how as "person" | "bounced" | "stuck"] + ` ${ref}`;
   await (companyDo(env, o.seller) as unknown as { openLog(did: string): Promise<void> }).openLog(toSeller).catch((e) => console.error("open: order not in the seller's log", String(e).slice(0, 160)));
@@ -1243,6 +1275,27 @@ export async function openCreditLeft(env: Env, companyId: string, appKey?: strin
       `The refunds (live, each one confirmed by the founder): ${list.join("; ")}${refunds.length > list.length ? `; and ${refunds.length - list.length} more (ask again after these for the rest)` : ""}. ` +
       `A refund Stripe accepted counts as made, also when it fails later (a closed card: Stripe then tells the founder and the money stays on their Stripe balance, to pay that caller back another way). If Stripe refuses one, pay that caller back another way and tell us (reply to any email from us): we clear that credit so the delete goes through.`
   };
+}
+
+/** Orders in a company's apps (or one, by its name) that aren't settled:
+ *  the seller has the buyer's money, so the app and the company stay until
+ *  each one ends (openOrdersTick). Null: none, also before migration 0189. */
+export async function openOrdersLeft(env: Env, companyId: string, app?: string): Promise<string | null> {
+  const rows = await env.DB.prepare(
+    `${ORDER_ROWS} WHERE seller_company_id = ?1 AND (?2 IS NULL OR app = ?2) AND id LIKE 'fkor%' AND (status IN ('pending', 'unknown') OR (status = 'succeeded' AND COALESCE(reason, '') != 'placed')) ORDER BY created_at LIMIT 21`
+  )
+    .bind(companyId, app ?? null)
+    .all<OrderRow>()
+    .then((r) => r.results ?? [], (e) => {
+      if (noTable(e) || noColumn(e)) return [];
+      throw e;
+    });
+  if (!rows.length) return null;
+  const list = rows.slice(0, 20).map((o) => `${moneyText(o.cents, o.currency)} in ${o.app}, ${o.at.slice(0, 10)}${o.pi ? `, ${o.pi}` : ""}${o.reason === "bounced" ? " (its refund failed)" : ""}`);
+  return (
+    `Not deleted: ${rows.length > 20 ? "more than 20 orders aren't" : rows.length === 1 ? "an order isn't" : `${rows.length} orders aren't`} settled yet, and that money may be the buyer's: ${list.join("; ")}. ` +
+    `Settle each in Stripe: refund the payment, or set its metadata there: order = placed (only when it was, and no refund of it failed) or order = refunded (paid back another way). We look every 15 minutes; delete again after that.`
+  );
 }
 
 /** The app (one key, or every app of the company; one incarnation) was

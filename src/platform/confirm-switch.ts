@@ -14,12 +14,19 @@ export const CONFIRM_MINUTES = 15;
 export { CONFIRM_LABEL, CONFIRM_RISK };
 
 /** On for this user now: the line they agreed to; null: off. Turned on
- *  before the terms with orders (ORDER_TERMS) were in force: not that line,
- *  so orders ask them again. Throws when it can't be read. */
+ *  before the terms with orders (ORDER_TERMS) were in force, or without an
+ *  acceptance of them (or later ones) on record: not that line, so orders
+ *  ask them again. Throws when it can't be read. */
 export async function confirmAgreed(db: D1Database, userId: string, now = Date.now()): Promise<string | null> {
-  const r = await db.prepare(`SELECT agreed, on_at FROM confirm_in_chat WHERE user_id = ? AND off_at IS NULL`).bind(userId).first<{ agreed: string; on_at: string }>();
   const from = Date.parse(ORDER_TERMS.effectiveAt);
-  return !r ? null : now >= from && Date.parse(r.on_at) < from ? "under earlier terms" : r.agreed;
+  const r = await db
+    .prepare(
+      `SELECT agreed, on_at, EXISTS (SELECT 1 FROM user_terms t LEFT JOIN terms_version v ON v.id = t.version_id
+         WHERE t.user_id = c.user_id AND t.status = 'accepted' AND (t.version_id = ? OR v.effective_at >= ?)) AS orders FROM confirm_in_chat c WHERE user_id = ? AND off_at IS NULL`
+    )
+    .bind(ORDER_TERMS.id, new Date(from).toISOString(), userId)
+    .first<{ agreed: string; on_at: string; orders: number }>();
+  return !r ? null : now >= from && (Date.parse(r.on_at) < from || !r.orders) ? "under earlier terms" : r.agreed;
 }
 export const isOn = async (db: D1Database, userId: string): Promise<boolean> => (await confirmAgreed(db, userId)) !== null;
 
