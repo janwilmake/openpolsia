@@ -151,9 +151,10 @@ export const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
  *  its exit code in a file */
 export const jobStart = (id: string) =>
   `mkdir ${CTL}/${id}.d 2>/dev/null || exit 0; cd ${WORK} && setsid nohup sh -c 'echo $$ > ${CTL}/${id}.pid; bash ${CTL}/${id}.sh > ${WORK}/.jobs/${id}.log 2>&1 < /dev/null; echo $? > ${CTL}/${id}.exit' >/dev/null 2>&1 </dev/null &`;
-/** One line per job: its id, its exit code ("-": none yet) and whether it still runs */
+/** One line per job: its id, its exit code ("-": none yet) and whether it still
+ *  runs. That first: one that ends in between has written its code */
 export const jobPoll = (ids: string[]) =>
-  `for i in ${ids.join(" ")}; do x=$(cat ${CTL}/$i.exit 2>/dev/null); a=0; p=$(cat ${CTL}/$i.pid 2>/dev/null); if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then a=1; fi; echo "$i \${x:--} $a"; done; df -Pk ${WORK} | tail -1 | awk '{print "disk", $4, $5}'`;
+  `for i in ${ids.join(" ")}; do a=0; p=$(cat ${CTL}/$i.pid 2>/dev/null); if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then a=1; fi; x=$(cat ${CTL}/$i.exit 2>/dev/null); echo "$i \${x:--} $a"; done; df -Pk ${WORK} | tail -1 | awk '{print "disk", $4, $5}'`;
 /** The whole group (Debian's sh, dash, knows no "--" here: it would stop nothing) */
 export const jobKill = (ids: string[]) =>
   `for i in ${ids.join(" ")}; do p=$(cat ${CTL}/$i.pid 2>/dev/null); [ -n "$p" ] && kill -TERM "-$p" 2>/dev/null; done; sleep 1; for i in ${ids.join(" ")}; do p=$(cat ${CTL}/$i.pid 2>/dev/null); [ -n "$p" ] && kill -KILL "-$p" 2>/dev/null; done; true`;
