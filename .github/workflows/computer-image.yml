@@ -42,7 +42,7 @@ jobs:
       - name: Use it, without a network
         run: docker run --rm --network none --cpus 4 -v "$PWD/containers/computer/test:/t:ro" -v "$PWD/scripts-on-it:/scripts:ro" -v "$PWD/in:/in:ro" -v "$PWD/out:/out" computer-tools bash /t/test.sh
       - name: A long one, by hand only
-        if: always()
+        if: github.event_name == 'workflow_dispatch'
         run: |
           mkdir -p long && cp in/*.wav long/ && sudo apt-get install -y -qq ffmpeg > /dev/null
           ffmpeg -v error -stream_loop 20 -i in/count.wav -t 1500 long/long.wav

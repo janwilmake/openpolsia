@@ -73,16 +73,16 @@ A company in the trash: its computer stops, its files stay for the 7 days, its l
 
 ## Tools
 
-**On every computer** (`TOOLS`): ffmpeg, ImageMagick, Python with numpy and Pillow, sox, fonts. **Two commands of ours**, first in each job's PATH (`src/capabilities/computer/tools/`, written at every start):
+**On every computer** (`TOOLS`): ffmpeg, ImageMagick, Python with numpy and Pillow, sox, fonts. **Two commands of ours**, first in each job's PATH (`src/capabilities/computer/tools/`, written at every start, and before the first job after a release):
 
-- `words in.mp4`: speech to text on the computer itself, each word with its start and end in seconds (`in.mp4.json`), and captions (`in.mp4.srt`). Whisper large-v3-turbo with faster-whisper (both MIT). Nothing goes to a model elsewhere, so an EU company needs no yes for it. A word's start can be up to about 0.3 s early after a pause: for a cut on the frame, look at the sound wave.
-- `hyperframes`: HTML and CSS animation to video (HyperFrames, Apache 2.0) with its own headless Chrome, and the fonts Inter and Gelasio (OFL). It runs CSS animations, the Web Animations API, anime.js and Lottie. **GSAP is left out**: its licence is not an open one, so we don't hand it out. Its examples use GSAP: write those with CSS. `containers/computer/test/index.html` has a title, captions word by word and an end card made that way. No tool tells its maker what is done (`JOB_ENV`). Chrome trusts our filter's certificate by its own list (`hyperframes.txt`); the filter stays as it is.
+- `words in.mp4`: speech to text on the computer itself, each word with its start and end in seconds (`in.mp4.json`), and captions (`in.mp4.srt`). Whisper large-v3-turbo with faster-whisper (both MIT). Nothing goes to a model elsewhere, so an EU company needs no yes for it. A word's start can be up to about 0.3 s early after a pause: for a cut on the frame, look at the sound wave. Times are the picture's: ffmpeg first makes the sound start with it, with silence where there is none. Heard in pieces of 10 minutes (two hours at once took 9 to 10 GB of memory), each ended in the longest pause of its last minute; both files are written after each, and the same command goes on where it stopped.
+- `hyperframes`: HTML and CSS animation to video (HyperFrames, Apache 2.0) with Debian's headless Chromium, and the fonts Inter and Gelasio (OFL). It runs CSS animations, the Web Animations API, anime.js and Lottie. **GSAP is left out**: its licence is not an open one, so we don't hand it out. The same goes for Google's own build of Chrome, which HyperFrames would fetch. What sends to its maker's site or a cloud (`publish`, `share`, `cloud`, `feedback` and more) is refused. Its examples use GSAP: write those with CSS. `containers/computer/test/index.html` has a title, captions word by word and an end card made that way. No tool tells its maker what is done (`JOB_ENV`). Chrome trusts our filter's certificate by its own list (`hyperframes.txt`); the filter stays as it is.
 
 They are too large for every start (words 1.8 GB, animation 0.4 GB), so `install.sh` puts them there at the first use of a start, in this order: our own image has them; else our cache; else their makers. Each file is in `tools/files.txt` with its checksum, npm's in the lock file.
 
 **Our cache** (`tools-cache.ts`): `http://tools.internal/<sha256>`, answered by `wayOut` for a computer only, from `tools/` in the default bucket. The first one asked for is read from its maker by the Worker; R2 stores it only with the right checksum. A computer can't put anything in. It costs 2 GB of storage, about $0.03 a month. Free of the maker's limits and outages after the first time.
 
-`look` (`tools/look.txt`): nine frames over a video, or with `at` moments ("1.5, 0:12") or a piece ("0:10-0:20") as a film strip of up to 24 frames with the sound wave and, after `words`, the words under it. ComputerPlease's `/look` is its own.
+`look` (`tools/look.txt`): nine frames over a video, or with `at` moments ("1.5, 0:12") or a piece ("0:10-0:20") of at most 5 minutes as a film strip of up to 24 frames with the sound wave and, after `words`, the words under it. It has 12 seconds: over a long video the nine frames are the nearest whole ones, each with its real time, and so are the last of many moments when they take long. ComputerPlease's `/look` is its own.
 
 ### The image
 
@@ -98,7 +98,7 @@ To put it live (the computer works the same without it, only slower):
 
 To let the workflow do it without step 1 each time, it would need an API token with one permission, **Account > Containers > Edit**, for this account only. That also lets it change and delete containers, so the password of an hour is better. An image that a version we may go back to uses must stay in the registry.
 
-Measured on GitHub's machine (4 cores), not on Cloudflare's: `TOOLS` 36 s, words 10 s, animation 10 s; with our image all three 0. How long Cloudflare takes to load an image of 2.1 GB is only known from a live start.
+Measured on GitHub's machine (4 cores), not on Cloudflare's: `TOOLS` 24 to 36 s, words 6 to 10 s, animation 8 to 10 s; with our image all three 0. 25 minutes of speech took `words` 16 minutes (38 s for each minute) and at most 2.3 GB of memory. So two hours take about 76 minutes: more than a job's 30, unless `minutes` says so. How long Cloudflare takes to load an image of 2.1 GB is only known from a live start.
 
 ## Time
 

@@ -1845,9 +1845,9 @@ await test("words: the times are the picture's: sound that starts later or earli
     writeFileSync(box.path("look.jpg"), new Uint8Array(bytes));
     return JSON.parse((await run(`python3 -c 'import json, numpy as np; from PIL import Image; p = np.asarray(Image.open("look.jpg").convert("RGB")).astype(int); print(json.dumps(${py}))'`)).output);
   };
-  const blue = "int(((abs(p - [90, 200, 250]).max(axis=2)) < 40).sum())";
-  const [before, during] = [await count("late.mp4", { from: 0.5, to: 2.9 }, blue), await count("late.mp4", { from: 3.1, to: 5.5 }, blue)];
-  assert.ok(during > before * 2.5, `the wave starts with the sound: ${before}, ${during}`);
+  // (four rows of frames: until 3 seconds there is no sound, so its wave is in the last two)
+  const [upper, lower] = await count("late.mp4", { from: 2, to: 4 }, "[int((abs(q - [90, 200, 250]).max(axis=2) < 40).sum()) for q in (p[:len(p) // 2], p[len(p) // 2:])]");
+  assert.ok(lower > upper * 1.5, `the wave starts with the sound: ${upper}, ${lower}`);
   const [dark, light] = await count("phone.mp4", { at: [1.7, 2.2] }, "[int(p[int(p.shape[0] * y), int(p.shape[1] * x)].mean()) for y, x in ((0.3, 0.25), (0.8, 0.75))]");
   assert.ok(dark < 30 && light > 220, `${dark}, ${light}`);
 });
@@ -1988,7 +1988,7 @@ await test("our own image has the tools of a plain start, and the same files wit
   assert.ok(docker.includes(` ${TOOLS} \\\n`), "TOOLS of computer-rules.ts");
   const list = toolFiles.trim().split("\n").map((l) => l.split(" "));
   for (const f of list) assert.ok(f.length === 5 && /^(words|animate)$/.test(f[0]) && /^[0-9a-f]{64}$/.test(f[1]) && Number(f[2]) > 0 && /^https:\/\//.test(f[4]), f.join(" "));
-  assert.doesNotMatch(toolFiles, /\/(main|master|latest)\//, "no address that can change");
+  assert.doesNotMatch(toolFiles.replaceAll("/pool/updates/main/", "/"), /\/(main|master|latest)\//, "no address that can change");
   assert.doesNotMatch(toolFiles, /chrome-for-testing|\/av-\d/, "Google's build of Chrome: not free to hand on");
   assert.match(readFileSync(join(ROOT, ".github/workflows/computer-image.yml"), "utf8"), /\n    defaults:\n      run:\n(        #.*\n)*        shell: bash\n/, "with pipefail");
   assert.doesNotMatch(readFileSync(join(ROOT, "src/capabilities/computer/tools/package-lock.txt"), "utf8"), /node_modules\/gsap"/);
