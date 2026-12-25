@@ -133,6 +133,7 @@ const TESTS = {
   whatsapp: ["whatsapp-test"], // WhatsApp per company (whatsapp.ts): the sign-up page and Meta's answer (state, owner), the sender registered (Senders API), Meta's code never read, the webhook into the inbox, the 24-hour window, templates, caps, the bill (Twilio faked); also in phone
   phone: ["phone-test", "whatsapp-test"], // phone on Twilio: subaccounts, the restricted key, numbers and the wallet, metering, stops, the webhook proxy, compliance, the add-phone template (Twilio and Resend faked)
   support: ["support-test"], // the add-support skill's app template (contact form and the assistant), deployed and run
+  "edit-video": ["edit-video-test"], // the edit-video skill: its template taken apart with its own script, brand colours readable for any brand, the edit plan; with OP_RENDER= also four sample films
   "mobile-app": ["mobile-app-test"], // the mobile-app skill: the installable web app's files served with the right types (static site, worker site, worker app), its service worker and install button run in fakes; store-check with Apple and Google faked
   "brand-kit": ["brand-kit-test"], // the start-my-business skill's brand kit recipe, deployed and run (the brand page, contrast, the PNGs by env.BROWSER kept in env.FILES)
   books: ["books-test"], // the bookkeeping skill's app template, deployed and run (Stripe's balance transactions, expenses, the VAT overview, the CSV and its monthly email)

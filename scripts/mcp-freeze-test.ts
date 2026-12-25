@@ -29,7 +29,7 @@ import { editionIds, editionsOf, type EditionTool } from "../src/mcp/editions";
 import { CLAUDE_DIRECTORY_PATH, MCP_LATEST_PATH, MCP_PATH, MCP_PATHS, type McpPath } from "../src/mcp/mcp-paths";
 import { listedTools, resolveCall } from "../src/mcp/tool-surface";
 import { ALL_BRANDS } from "../src/platform/brand";
-import { LATEST_UNLISTED, UNRELEASED, UNRELEASED_INSTRUCTIONS, UNRELEASED_SKILL_FILES, UNRELEASED_SKILL_TEXTS, UNRELEASED_TEXTS, UNRELEASED_VIEWS } from "../src/mcp/unreleased";
+import { LATEST_UNLISTED, UNRELEASED, UNRELEASED_INSTRUCTIONS, UNRELEASED_SKILL_FILES, UNRELEASED_SKILL_TEXTS, UNRELEASED_SKILLS, UNRELEASED_TEXTS, UNRELEASED_VIEWS } from "../src/mcp/unreleased";
 import { servedSkills, SKILL_SOURCES } from "../src/mcp/mcp-skills";
 import { forStable, listedHere, stableEdition, stableHides, stableRefusal, STABLE_EDITION, STABLE_HIDDEN_TOOLS } from "../src/mcp/mcp-stable";
 
@@ -283,6 +283,25 @@ await test("unreleased.ts's texts and views: each is in what /mcp/latest serves 
     const code = readAppResource(uri, ORIGIN)?.contents[0].text;
     assert.ok(code && code !== kept.html, `${uri}: the code's view`);
     assert.equal(readAppResource(kept.uri, ORIGIN)?.contents[0].text, code, `${kept.uri}: an alias of ${uri} in mcp-apps.ts RETIRED_URIS`);
+  }
+});
+
+await test("a whole skill that isn't released: at /mcp/latest only; no list, no text and no address of /mcp and /claude/mcp names it, and readSkill there doesn't know it", async () => {
+  const clients = Object.keys(CLIENTS) as Client[];
+  for (const name of UNRELEASED_SKILLS) {
+    assert.ok(name in SKILL_SOURCES, name);
+    assert.ok(UNRELEASED.readSkill?.values?.skill.includes(name), `${name}: also a value of readSkill's skill`);
+    for (const c of clients) {
+      const skillsAt = async (p: McpPath) => servedSkills(undefined, editionsOf(editionIds(p, CLIENTS[c])));
+      assert.ok((await skillsAt(MCP_LATEST_PATH)).some((s) => s.name === name), `/mcp/latest ${c}: ${name}`);
+      const enumAt = (p: McpPath) => (listAt(p, c).find((t) => t.name === "readSkill") as any).inputSchema.properties.skill.enum as string[];
+      assert.ok(enumAt(MCP_LATEST_PATH).includes(name));
+      for (const p of FROZEN) {
+        assert.ok(!enumAt(p).includes(name), `${p} ${c}: readSkill`);
+        assert.ok(!JSON.stringify([await skillsAt(p), served[p][c]]).includes(name), `${p} ${c}: ${name}`);
+        assert.ok(editionsOf(editionIds(p, CLIENTS[c])).hides("readSkill", { skill: name }), `${p} ${c}: a call`);
+      }
+    }
   }
 });
 

@@ -3,12 +3,12 @@
 // unreleased.ts lists: a whole tool (hiddenTools), an input property or an
 // enum value (forTool; an action's working tool: hiddenTools), and refuses a call that uses one, as if it weren't
 // there (hides, refusal), and the skill files that are their recipes
-// (UNRELEASED_SKILL_FILES: not served). It puts back the texts /mcp had: a
+// (UNRELEASED_SKILL_FILES: not served) or whole skills (UNRELEASED_SKILLS). It puts back the texts /mcp had: a
 // tool's (forTool), the instructions' (instructions), a skill file's
 // (skillFile), and a view's address and HTML (forTool's _meta, view).
 // Nothing else: with empty lists, /mcp is the code.
 import type { Edition, EditionTool } from "./editions";
-import { LATEST_UNLISTED, UNRELEASED, UNRELEASED_INSTRUCTIONS, UNRELEASED_SKILL_FILES, UNRELEASED_SKILL_TEXTS, UNRELEASED_TEXTS, UNRELEASED_VIEWS, type TextEdit, type Unreleased } from "./unreleased";
+import { LATEST_UNLISTED, UNRELEASED, UNRELEASED_INSTRUCTIONS, UNRELEASED_SKILL_FILES, UNRELEASED_SKILL_TEXTS, UNRELEASED_SKILLS, UNRELEASED_TEXTS, UNRELEASED_VIEWS, type TextEdit, type Unreleased } from "./unreleased";
 
 /** The texts unreleased.ts puts back (another only in a check) */
 export interface UnreleasedTexts {
@@ -110,7 +110,7 @@ function viewBack<T extends EditionTool>(views: Readonly<Record<string, { uri: s
 }
 
 /** The stable edition of a list (unreleased.ts; another only in a check) */
-export function stableEdition(list: Readonly<Record<string, Unreleased>> = UNRELEASED, skillFiles: readonly string[] = UNRELEASED_SKILL_FILES, released: UnreleasedTexts = RELEASED_TEXTS): Edition {
+export function stableEdition(list: Readonly<Record<string, Unreleased>> = UNRELEASED, skillFiles: readonly string[] = UNRELEASED_SKILL_FILES, released: UnreleasedTexts = RELEASED_TEXTS, skills: readonly string[] = UNRELEASED_SKILLS): Edition {
   const entries = entriesOf(list);
   const { texts = {}, instructions = [], skillTexts = {}, views = {} } = released;
   const skillTextsOf = (skill: string, path: string) => (Object.hasOwn(skillTexts, `${skill}/${path}`) ? skillTexts[`${skill}/${path}`] : []);
@@ -119,6 +119,7 @@ export function stableEdition(list: Readonly<Record<string, Unreleased>> = UNREL
     ...(instructions.length ? { instructions: (text: string) => textsBack(text, instructions) } : {}),
     ...(Object.keys(views).length ? { view: (uri: string) => (Object.hasOwn(views, uri) ? views[uri] : null) } : {}),
     id: "stable",
+    ...(skills.length ? { hiddenSkills: skills } : {}),
     hiddenTools: [...new Set([...entries.filter(([, u]) => u.whole).flatMap((e) => [e[0], workingOf(e)]), ...entries.flatMap(([, u]) => Object.keys(u.tools ?? {}))])],
     hides: (tool, args = {}) => unreleasedIn(entries, tool, args) !== null,
     hidesListed: (listed, args = {}) => unreleasedIn(entries, listed, args, true) !== null,

@@ -82,7 +82,7 @@ import {
 import { COMPANY_TRASH_PREFIX } from "../platform/company-trash";
 import { UNIPILE_OFF, unipileConnectOn } from "../capabilities/social/unipile";
 import { APP_TOOL_NAMES, MCP_APP_MIME, appResources, appTools, claudeAppDomain, readAppResource, runAppTool, showsApps, viewTool, type McpAppStub } from "./mcp-apps";
-import { SKILLS_EXTENSION, readSkillResource, skillResources, skillText, skillsRequest, type SkillsAnswer } from "./mcp-skills";
+import { COMPUTER_SKILLS, SKILLS_EXTENSION, readSkillResource, skillResources, skillText, skillsRequest, type SkillsAnswer } from "./mcp-skills";
 import { companySkillResources, companySkillUri, companySkillsFor, companySkillsLine, companySkillsOf, readCompanySkill, withCompanySkills } from "./company-skills";
 import { noteSkillUse, type SkillUse } from "./mcp-skill-use";
 import { NEW_DOMAIN_SKILLS, SKILL_NAMES, STAGE_RULES, isSkillName, nextSkill, type NextSkill } from "./mcp-stage";
@@ -312,7 +312,7 @@ export function mcpInstructions(
     // Early too: what the company still needs set up, once a chat (none open: nothing)
     ...(setup?.open.length && !trial && !auto ? [setupLine(setup, choose)] : []),
     // The skills early: a client may cut the instructions short
-    `Skills: the know-how for the founder's work: ${SKILL_NAMES.filter((s) => edition.hasSkill(s)).join(", ")} (readSkill without skill says what each is for; ${!edition.hasSkill("run-ads") ? "" : "run-ads is paid from the company's ad balance, each campaign confirmed by the founder; "}bookkeeping and compliance-pack are not tax or legal advice). Load the one that fits before you start that work; ${chatgpt ? "call" : "in Claude Code they are in the / menu as <this server's name>:<skill>. Where skills don't load, call"} readSkill {skill} (and readSkill {skill, file} for the files it names) and follow it. Which one fits: ${STAGE_RULES} ${
+    `Skills: the know-how for the founder's work: ${SKILL_NAMES.filter((s) => edition.hasSkill(s) && !COMPUTER_SKILLS.includes(s)).join(", ")} (readSkill without skill says what each is for; ${!edition.hasSkill("run-ads") ? "" : "run-ads is paid from the company's ad balance, each campaign confirmed by the founder; "}bookkeeping and compliance-pack are not tax or legal advice). Load the one that fits before you start that work; ${chatgpt ? "call" : "in Claude Code they are in the / menu as <this server's name>:<skill>. Where skills don't load, call"} readSkill {skill} (and readSkill {skill, file} for the files it names) and follow it. Which one fits: ${STAGE_RULES} ${
       stage ? `Now: ${stage.skill} (${stage.why.replace(/\.$/, "")}).` : "whoami says which one fits now (nextSkill)."
     }`,
     ...(trial || auto ? [] : [NEXT_STEP_LINE]),
