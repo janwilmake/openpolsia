@@ -19,7 +19,14 @@ Names that stay: ComputerPlease's objects are `<app's company>:computer:<env>:<c
 
 ## Stopping them all
 
-`COMPUTERS_STOP` = `1` on the server: every call and every result link is refused, none starts, and the ones that are on store `/work` and stop, within 5 minutes. Set it with `npx wrangler secret put COMPUTERS_STOP --env prod` (type 1), undo it with `npx wrangler secret delete COMPUTERS_STOP --env prod`. That needs no code and no release of ours, but Cloudflare does put a new version of the Worker live with it, which starts every object again: that is how a computer that is on hears it. Neither was tried on the live server yet.
+`COMPUTERS_STOP` = `1` on the server: every call and every result link is refused, none starts, nothing a program sends gets out any more, and the ones that are on store `/work` for at most 2 minutes and stop: within 5 minutes (what isn't stored by then is lost; what was stored before stays). Only when Cloudflare refuses to destroy a container does it take longer: tried again at least every 30 seconds.
+
+- **On:** `npx wrangler secret put COMPUTERS_STOP --env prod` (type 1). **Undo:** `npx wrangler secret delete COMPUTERS_STOP --env prod`.
+- That needs no code and no release of ours, but Cloudflare does put a new version of the Worker live with it, which starts every object again: that is how a computer that is on hears it.
+- **It answers "the latest version of your Worker isn't currently deployed"?** Then the newest upload isn't what is live, as after `check-release before` without a release. In a checkout of the commit that **is live**: `npm run deploy -- --var COMPUTERS_STOP:1`. That puts the same code live again with the switch on. Undo: `npm run deploy` there, without it.
+- Then **not** `wrangler versions secret put`, which wrangler proposes: it adds the secret to the newest upload, so deploying that puts the release live that was stopped.
+
+Checked on 25 Dec 2026 in the source of wrangler 4.163 (`secret put` gives that error; `versions secret put` changes `versions/latest`) and with `--dry-run` (the switch is in the upload). None of it was tried on the live server yet.
 
 ## A computer's life
 
@@ -28,13 +35,15 @@ Names that stay: ComputerPlease's objects are `<app's company>:computer:<env>:<c
 3. Off after 3 minutes without work, when asked, when the minutes end, after 6 hours. Jobs that wait end with it: only a new call starts it again, and a start asks for at least a minute left. `/work` goes to R2 (up to 12 GB; only what changed) and stays 7 days. Lost: running programs, installed packages, `node_modules` and venv folders.
 4. Gone by itself: what came after the last save is lost (between jobs it saves every 10 minutes) and the time is given back (30 minutes a time, 60 in 30 days).
 
-Only the object's alarm turns it on or off, so two chats can't start two. A lost alarm is set again by the next call.
+Only the object's alarm turns it on or off, so two chats can't start two. A lost alarm is set again by the next call; one that a new version of the server ends halfway comes again within a minute.
 
-Everything we ask of a computer has a limit (`WAIT`): 30 seconds for a short command, 10 minutes for a start and for storing `/work`. No answer twice in a row: it is destroyed and the time given back. A transfer ends after 30 minutes, or at "stop".
+It is "off" only when its container is gone. Until then it is "going off", nothing gets out of it, and destroying it is tried again every few seconds. When our database can't be read while it goes off, it waits up to 3 minutes and then stores `/work` all the same.
+
+Everything we ask of a computer has a limit (`WAIT`): 30 seconds for a short command, 10 minutes for a start and for storing `/work`. Putting `/work` back has 10 minutes of its own. When every command on it fails for 30 seconds, or gives no answer twice in a row (about a minute), it is destroyed and the time given back. A transfer ends after 30 minutes, or at "stop".
 
 A kept file that is missing doesn't stop a start; the caller is told which. The tools' snapshot is dropped only when a start from it fails.
 
-A company in the trash: its computer stops, its files stay for the 7 days, its links stop. Deleted for good: it stops without storing anything, and all it had goes.
+A company in the trash: its computer stops, its files stay for the 7 days, its links stop. Deleted for good: it stops without storing anything, and all it had goes: at once when it is on, within a week when it is off (it looks at least that often), and again every few minutes when that fails.
 
 ## Time
 
@@ -49,7 +58,7 @@ The container never gets a key, token or link. `enableInternet` is off; HTTP and
 What is asked passes one function, `ComputerWork.op()`: checks of commands belong there. Bytes pass in more places:
 
 - our own transfers: `fetchIn`, `saveTo`, `makeLink`; `peek` answers up to 1 MB;
-- **whatever a command itself loads or sends** (curl, pip, git, a script): only `wayOut`. It knows whose computer asks (`ComputerWay` gets the company and the object as props), counts what it sends as time and towards the 20 GB a day, and keeps the bytes per day and host in the object (table `way`, 30 days). HTTPS is opened there, so a check can read it. What it loads isn't counted. WebSockets are refused: their bytes couldn't be counted.
+- **whatever a command itself loads or sends** (curl, pip, git, a script): only `wayOut`. It knows whose computer asks (`ComputerWay` gets the company and the object as props), asks the object for room before bytes leave (so the 20 GB a day hold for all requests together, and nothing gets out while it goes off), counts what it sends as time, and keeps the bytes per day and host in the object (table `way`, 30 days). HTTPS is opened there, so a check can read it. What it loads isn't counted. WebSockets are refused: their bytes couldn't be counted.
 
 Each run ends with one line in our logs (`computer run`): the company, how long, bytes out, the five hosts that got most. What is on the computer is the caller's to change, our own scripts too, so the list of files to keep is checked again outside it (`saveAll`).
 
@@ -65,11 +74,19 @@ We don't promise anyone that commands or files are never looked at.
 
 The tests (`computer`, and the app's own) run the real object and scripts in the test machine's shell. Only a live run shows these; do them right after the release, with one of the owner's own companies.
 
+How to look, from this repo:
+
+- **Which containers are on:** `npx wrangler containers list` gives the id of the one for `Computer`; then `npx wrangler containers instances <id> --json`: each with its object and state. "running", "provisioning" and "stopping" are on. This list decides, not our own `GET /state`; look in Cloudflare's dashboard too, once.
+- **The clock:** the `date` of the machine that runs the test, noted before each call. What is counted: `usedThisTime` and `usedIn30Days` of `GET /state`.
+- **Cost:** add up the hours each container was in that list, times $0.40 (full power). The bill comes later, so it doesn't decide.
+
+**First, that it can be stopped**
+1. Start one (installs the tools, makes the snapshot; time it) and leave a detached program on it that uploads a little every second to an address of ours that shows what arrives. Set `COMPUTERS_STOP` for real. Uploads stop, and the list is empty. Unset it: a new call starts one, from the snapshot (time it), and `/work` is there.
+2. The same program again, then `/off`; and again, then leave it alone for idle. The list is empty each time, and nothing arrives after it said "going off".
+
 **The work**
-1. The first start (installs the tools, makes the snapshot) and a start from the snapshot, both timed.
-2. `apt`, `pip` and `curl` through our filter.
-3. A real vertical video from a phone: in, cut, captions, look, `/link` (on a phone), `/save`.
-4. It goes off by itself after 3 minutes.
+3. A real 4K HDR video from a phone: in, the "phone" block (time it; it scales down first), cut, captions, look, `/link` (on a phone), `/save`.
+4. `apt`, `pip` and `curl` through our filter.
 5. A platform deploy while a job runs: the job goes on.
 6. Six jobs, then off: it stays off.
 7. Last: one file of 4.9 GB in and out.
@@ -77,12 +94,29 @@ The tests (`computer`, and the app's own) run the real object and scripts in the
 **What must be shut**
 8. Ports other than 80 and 443, UDP, DNS to a server of one's own and bare IP addresses don't get out; again after a start from the snapshot, and after the object restarted.
 9. WebSockets are refused.
-10. An EU company's container really is in the EU.
-11. Nothing of company one is on company two's computer (files, jobs, links, processes).
-12. `/get` and `/save` work with our own links.
-13. Bytes sent by `curl` are in the count and in the log line.
+10. From inside, `curl -H "Host: firmkit.ai"` to another address doesn't reach our own pages past the filter; and what a founder's own domain on our platform answers: only what any visitor gets.
+11. Does outgoing traffic keep a container alive past its 10 minutes without us (`BOX_IDLE_MS`)? If so, only our own destroy ends it, and the list must be watched.
+12. An EU company's container really is in the EU.
+13. Nothing of company one is on company two's computer (files, jobs, links, processes).
+14. `/get` and `/save` work with our own links.
+15. Bytes sent by `curl` are in the count and in the log line.
 
-**Stop the test, and set `COMPUTERS_STOP`, when** one is still on 5 minutes after off or idle; one starts without a call; a start takes over 10 minutes or fails 3 times; the minutes counted differ from the clock by more than 1; or it cost over $2.
+**Stop the test, and set `COMPUTERS_STOP`, when**
+- one is still in the list 5 minutes after `/state` said "off";
+- `/state` says "going off" for over 15 minutes (storing may take 10, so shorter is no fault);
+- one is in the list 10 minutes after `COMPUTERS_STOP` was set (then delete the container in Cloudflare's dashboard);
+- one starts without a call;
+- a start takes over 20 minutes or fails 3 times;
+- the minutes counted differ by more than 1 from the clock, between "on" and "going off";
+- hours in the list times $0.40 is over $2.
+
+## Before it opens to others
+
+- Cloudflare's written yes, and `COMPUTER_MAY_OPEN` and `"open"` (above).
+- Orders live, and one really paid and refunded with the app.
+- The privacy and terms lines: files kept 7 days, the hosts a computer sent to 30 days.
+- The price's currency: the app says euro.
+- What a customer gets back when a long job is lost by our fault: now at most 30 minutes.
 
 ## Releasing and going back
 

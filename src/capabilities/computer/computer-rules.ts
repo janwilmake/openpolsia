@@ -49,7 +49,11 @@ export const WAIT = {
   /** Reading through all of /work */
   list: 2 * MIN,
   start: 10 * MIN,
-  save: 10 * MIN
+  /** /work back on a computer that started */
+  restore: 10 * MIN,
+  save: 10 * MIN,
+  /** ... when all computers are stopped (COMPUTERS_STOP) */
+  halt: 2 * MIN
 };
 
 export const WORK = "/work";
@@ -149,6 +153,9 @@ export const jobPoll = (ids: string[]) =>
 /** The whole group (Debian's sh, dash, knows no "--" here: it would stop nothing) */
 export const jobKill = (ids: string[]) =>
   `for i in ${ids.join(" ")}; do p=$(cat ${CTL}/$i.pid 2>/dev/null); [ -n "$p" ] && kill -TERM "-$p" 2>/dev/null; done; sleep 1; for i in ${ids.join(" ")}; do p=$(cat ${CTL}/$i.pid 2>/dev/null); [ -n "$p" ] && kill -KILL "-$p" 2>/dev/null; done; true`;
+
+/** The same for a job whose start gave no answer: it doesn't begin after this either */
+export const jobDrop = (id: string) => `mkdir ${CTL}/${id}.d 2>/dev/null; ${jobKill([id])}`;
 
 /** A path on the computer, inside /work, or null */
 export function workPath(raw: unknown): string | null {
