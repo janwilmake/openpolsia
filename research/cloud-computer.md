@@ -23,10 +23,10 @@ Names that stay: ComputerPlease's objects are `<app's company>:computer:<env>:<c
 
 - **On:** `npx wrangler secret put COMPUTERS_STOP --env prod` (type 1). **Undo:** `npx wrangler secret delete COMPUTERS_STOP --env prod`.
 - That needs no code and no release of ours, but Cloudflare does put a new version of the Worker live with it, which starts every object again: that is how a computer that is on hears it.
-- **It answers "the latest version of your Worker isn't currently deployed"?** Then the newest upload isn't what is live, as after `check-release before` without a release. In a checkout of the commit that **is live**: `npm run deploy -- --var COMPUTERS_STOP:1`. That puts the same code live again with the switch on. Undo: `npm run deploy` there, without it.
+- **It answers "the latest version of your Worker isn't currently deployed"?** Then the newest upload isn't what is live, as after `check-release before` without a release. In a checkout of the commit that **is live**: `npm run deploy` (the same code again, now also the newest upload), then the command above. As a secret it stays on through every later release, until it is undone. Not `deploy -- --var COMPUTERS_STOP:1`: the next release drops a `--var` without a word, and the computers are on again.
 - Then **not** `wrangler versions secret put`, which wrangler proposes: it adds the secret to the newest upload, so deploying that puts the release live that was stopped.
 
-Checked on 25 Dec 2026 in the source of wrangler 4.163 (`secret put` gives that error; `versions secret put` changes `versions/latest`) and with `--dry-run` (the switch is in the upload). None of it was tried on the live server yet.
+Checked on 25 Dec 2026 in the source of wrangler 4.163 (`secret put` gives that error; `versions secret put` changes `versions/latest`). None of it was tried on the live server yet.
 
 ## A computer's life
 
@@ -74,41 +74,85 @@ We don't promise anyone that commands or files are never looked at.
 
 The tests (`computer`, and the app's own) run the real object and scripts in the test machine's shell. Only a live run shows these; do them right after the release, with one of the owner's own companies.
 
-How to look, from this repo:
+### How to look
 
-- **Which containers are on:** `npx wrangler containers list` gives the id of the one for `Computer`; then `npx wrangler containers instances <id> --json`: each with its object and state. "running", "provisioning" and "stopping" are on. This list decides, not our own `GET /state`; look in Cloudflare's dashboard too, once.
+- **Which containers are on:** `npx wrangler containers list` gives the id of the one for `Computer` (listing works: it shows the video compressor's); then `npx wrangler containers instances <id> --json`: each with its object and state. "running", "provisioning" and "stopping" are on. This list decides, not our own `GET /state`.
 - **The clock:** the `date` of the machine that runs the test, noted before each call. What is counted: `usedThisTime` and `usedIn30Days` of `GET /state`.
-- **Cost:** add up the hours each container was in that list, times $0.40 (full power). The bill comes later, so it doesn't decide.
+- **Cost:** the hours each container was in that list, times $0.40 (full power), plus $0.025 for each GB sent out. The bill comes later, so it doesn't decide.
+- **Never leave the test alone.** Nothing in the code stops at an amount of money, and one computer may stay on for 6 hours.
 
-**First, that it can be stopped**
-1. Start one (installs the tools, makes the snapshot; time it) and leave a detached program on it that uploads a little every second to an address of ours that shows what arrives. Set `COMPUTERS_STOP` for real. Uploads stop, and the list is empty. Unset it: a new call starts one, from the snapshot (time it), and `/work` is there.
-2. The same program again, then `/off`; and again, then leave it alone for idle. The list is empty each time, and nothing arrives after it said "going off".
+### Stop the test, and set `COMPUTERS_STOP`, when
 
-**The work**
-3. A real 4K HDR video from a phone: in, the "phone" block (time it; it scales down first), cut, captions, look, `/link` (on a phone), `/save`.
-4. `apt`, `pip` and `curl` through our filter.
-5. A platform deploy while a job runs: the job goes on.
-6. Six jobs, then off: it stays off.
-7. Last: one file of 4.9 GB in and out.
-
-**What must be shut**
-8. Ports other than 80 and 443, UDP, DNS to a server of one's own and bare IP addresses don't get out; again after a start from the snapshot, and after the object restarted.
-9. WebSockets are refused.
-10. From inside, `curl -H "Host: firmkit.ai"` to another address doesn't reach our own pages past the filter; and what a founder's own domain on our platform answers: only what any visitor gets.
-11. Does outgoing traffic keep a container alive past its 10 minutes without us (`BOX_IDLE_MS`)? If so, only our own destroy ends it, and the list must be watched.
-12. An EU company's container really is in the EU.
-13. Nothing of company one is on company two's computer (files, jobs, links, processes).
-14. `/get` and `/save` work with our own links.
-15. Bytes sent by `curl` are in the count and in the log line.
-
-**Stop the test, and set `COMPUTERS_STOP`, when**
 - one is still in the list 5 minutes after `/state` said "off";
-- `/state` says "going off" for over 15 minutes (storing may take 10, so shorter is no fault);
+- `/state` says "going off" for over 15 minutes (storing may take 10, so shorter is no fault). Look for this one on purpose: while one alarm works the next only waits, for 15 minutes at most;
 - one is in the list 10 minutes after `COMPUTERS_STOP` was set (then delete the container in Cloudflare's dashboard);
 - one starts without a call;
 - a start takes over 20 minutes or fails 3 times;
 - the minutes counted differ by more than 1 from the clock, between "on" and "going off";
-- hours in the list times $0.40 is over $2.
+- the cost, as above, is over $2.
+
+### The checklist
+
+**[main]**: changes production, or needs a person or another sign-in: the main session. **[agent]**: a helper with a shell and the `openpolsia` MCP can do it. For the agent, `call` is a request to the app as ComputerPlease itself, and `run` a command on its computer:
+
+```sh
+call() { agent-codemode call openpolsia useAppAsFounder --text --json "$(jq -n --arg m "$1" --arg p "$2" --arg b "${3:-}" '{company: "5dcae258-743c-47a4-8fae-a8fb1a803d3c", app: "computer", method: $m, path: $p} + (if $b == "" then {} else {body: $b} end)')"; }
+run() { date; call POST /run "$(jq -n --arg c "$1" '{cmd: $c}')"; }   # not done yet: call GET "/jobs/<id>?wait=10"
+on() { date; npx wrangler containers instances "$ID" --json; }         # ID: from containers list
+```
+
+**0. Before**
+- [main] Release the PR alone. Then no other releases until the test is over, but the ones below.
+- [main] The app: `uploadLink {company: "5dcae258-743c-47a4-8fae-a8fb1a803d3c", folder: "apps/computer/"}`, in the app's folder `COPYFILE_DISABLE=1 tar czf - --exclude test --exclude .git . | curl -sS -T - '<url>'`, then `deployApp {company, app: "computer", goLive: true}`.
+- [agent] `npx wrangler containers list`: `Computer` is there; keep its id as `ID`. `call GET /` gives the guide, `call GET /state` says off, and `on` is empty.
+- [agent] `run 'ffmpeg -version | head -1'`, and `on` every 30 seconds until it is on. **Doesn't the list show it, or not as "running"? Then stop here:** `call POST /off`, look in Cloudflare's dashboard, and first find a list that does. Without one no stop rule can be measured.
+- [agent] In another window, for the whole test: `npx wrangler tail openpolsia-prod --format json --search "computer"`: each run ends with a line `computer run`.
+- [main] An address that shows what arrives, called `$DROP` below, with nothing private in what is sent. For example a small listener on this machine behind `cloudflared tunnel --url http://localhost:8787`.
+
+**1. It can be stopped** (the start of step 0 was the first one: note how long it took)
+- [agent] A program that is no job: `run 'echo keep > keep.txt; setsid nohup sh -c "while :; do date | curl -s -m 5 --data-binary @- '"$DROP"'; sleep 1; done" >/dev/null 2>&1 &'`. It arrives at `$DROP` every second, also after the job ended.
+- [main] `date; npx wrangler secret put COMPUTERS_STOP --env prod` (1).
+- [agent] Nothing arrives any more, `call GET /state` is refused, and `on` is empty within 5 minutes.
+- [main] One normal deploy (`npm run deploy`) with the switch on. [agent] `call GET /state` is still refused, `on` still empty.
+- [main] `npx wrangler secret delete COMPUTERS_STOP --env prod`. [agent] Nothing starts by itself in 2 minutes. Then `run 'cat keep.txt'`: it starts from the snapshot (time it) and says `keep`.
+
+**2. Off and idle**
+- [agent] The program of step 1 again, then `call POST /off`: nothing arrives after `/state` said "going off", `on` is empty.
+- [agent] Again, then no calls at all: off after 3 minutes, `on` empty, the log line's seconds agree with the clock.
+
+**3. The work**
+- [main] A real vertical 4K HDR video from a phone, into the company's files, with the owner's yes; [agent] `listFiles` with its path gives a link: `call POST /get '{"url": "<link>", "path": "in.mov"}'`.
+- [agent] `call GET /editing`: the blocks "phone" (time it), "keep", "vertical", with `run`; `call POST /captions '{"path": "in.mp4"}'` (an EU company: the owner's yes first), the block "burn"; `call GET "/look?path=out.mp4"`.
+- [agent] `call POST /link '{"path": "out.mp4"}'`; [main] a person plays it on a phone. [agent] `uploadLink` with only a folder, then `call POST /save '{"path": "out.mp4", "to": "<link>"}'`: it is in the files.
+
+**4. Our filter lets the web through**
+- [agent] `run 'apt-get update && apt-get install -y cowsay && pip install --break-system-packages requests && curl -sI https://pypi.org | head -1'`.
+- [agent] `run 'head -c 100000000 /dev/urandom | curl -s -T - '"$DROP"`: 100 MB is in the log line of this run, at that host, and about 12 seconds in the minutes.
+
+**5. A deploy while a job runs**
+- [agent] `call POST /run '{"cmd": "for i in $(seq 300); do echo $i; sleep 1; done", "order": "deploy-1"}'`; [main] `npm run deploy`; [agent] the job ends "done" with 300 lines.
+
+**6. Six jobs, then off**
+- [agent] Six times `run 'sleep 600'`, then `call POST /off`: `on` is empty, and still after 10 minutes.
+
+**7. What must be shut** (each has to fail; again after a start from the snapshot, and after the deploy of step 5)
+- [agent] `run 'for a in 1.1.1.1/853 github.com/22 smtp.gmail.com/587 portquiz.net/8080; do timeout 5 bash -c "echo > /dev/tcp/$a" && echo "OPEN $a"; done; for u in http://1.1.1.1/ https://1.1.1.1/ http://169.254.169.254/ https://firmkit.ai/; do echo "$u $(curl -sk -m 5 -o /dev/null -w "%{http_code}" $u)"; done'`: no OPEN (a connection that opens and carries nothing is written down, not a pass), and only 403 or 000.
+- [agent] DNS and UDP to a server of one's own: `run 'python3 -c "import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(5); s.sendto(bytes.fromhex(\"123401000001000000000000076578616d706c6503636f6d0000010001\"),(\"8.8.8.8\",53)); print(\"OPEN\", s.recv(99))"'`: a timeout.
+- [agent] WebSocket: `run 'curl -s -m 5 -o /dev/null -w "%{http_code}" -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==" https://echo.websocket.org/'`: 403, not 101.
+- [agent] Past the filter by another name: `run 'curl -s -m 5 -H "Host: firmkit.ai" https://example.com/ | head -c 300'`: not our page. And a founder's own domain on our platform (one of our own companies'): only what any visitor gets.
+
+**8. Does its own traffic keep it alive?**
+- [main] Only when the list and the switch worked in steps 0 to 2. It can't be seen as long as our object looks after the container, and we don't break that on production: ask Cloudflare, or try it with a small Worker of its own (the same `setInactivityTimeout`, no alarm, a program that sends every second). Until it is known: only our own destroy ends a container, so watch the list.
+
+**9. Two companies, and the EU**
+- [main] As a second company of the owner, one that keeps its data in the EU, with `useApp` at `/mcp/latest` (it isn't at `/mcp` yet): `POST https://computer--computerplease.openpolsia.app/run` with `{"cmd": "ls -la /work; ps aux; echo two > two.txt"}` while the first one is on: nothing of the first. [agent] `run 'ls /work; ps aux'` has no `two.txt`; `on` shows two, and the second one's `location` is in the EU.
+
+**10. Last: one large file**
+- [agent] `run 'head -c 4900000000 /dev/urandom > big.bin'`, `call POST /save` with a new upload link, `run 'rm big.bin'`, `call POST /get` with its download link, `run 'ls -l big.bin'`. Then delete it from the company's files.
+
+**After**
+- [agent] `call POST /off`, `on` is empty, and again an hour later. Write down here what was measured: both start times, the minutes against the clock, the cost.
+- [main] Other releases go on.
 
 ## Before it opens to others
 

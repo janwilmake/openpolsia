@@ -279,7 +279,8 @@ export class ComputerWork {
   private polling: Promise<void> | null = null;
   private saving: Promise<unknown> | null = null;
   private stopSaving?: AbortController;
-  private working = false;
+  /** Since when an alarm works; 0: none does */
+  private working = 0;
   /** Bytes requests of its programs may still send (wayOut), by request */
   private held = new Map<string, { n: number; at: number }>();
 
@@ -1048,10 +1049,12 @@ export class ComputerWork {
     let s = await this.state();
     if (!s) return;
     // A new version of the server, or Cloudflare after 15 minutes, can end this
-    // one halfway: then another comes. While this one works it only waits
+    // one halfway: then another comes. While this one works it only waits, those
+    // 15 minutes at most
     await this.store.setAlarm(Date.now() + MIN);
-    if (this.working) return;
-    this.working = true;
+    const mine = Date.now();
+    if (this.working && mine - this.working < 15 * MIN) return;
+    this.working = mine;
     try {
       if (s.gone) await this.forget(s);
       else if (s.over !== undefined) await this.goOff(s, s.over);
@@ -1064,7 +1067,7 @@ export class ComputerWork {
     } catch (e) {
       console.error("computer alarm", s.phase, String((e as Error)?.message || e).slice(0, 200));
     } finally {
-      this.working = false;
+      if (this.working === mine) this.working = 0;
     }
     s = await this.state();
     if (!s) return this.store.deleteAlarm();
