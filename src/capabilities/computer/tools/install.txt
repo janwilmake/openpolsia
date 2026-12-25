@@ -2,8 +2,8 @@
 # install.sh words | animate: tools too large to install at every start. Our
 # image has them; without it the first use puts them there, once per start.
 #   words    faster-whisper with Whisper large-v3-turbo (MIT)
-#   animate  HyperFrames (Apache 2.0), its headless Chrome, the fonts Inter and
-#            Gelasio (OFL). Without GSAP, which has a licence of its own.
+#   animate  HyperFrames (Apache 2.0), Debian's headless Chromium (BSD), the fonts
+#            Inter and Gelasio (OFL). Without GSAP, which has a licence of its own.
 # Each file is in files.txt (group, sha256, size, name, url) and checked; it
 # comes from our own cache (tools-cache.ts), else from its maker. npm's
 # packages are checked by package-lock.json.
@@ -43,12 +43,13 @@ else
   cp "$here/package.json" "$here/package-lock.json" "$new/"
   (cd "$new" && npm ci --silent --no-audit --no-fund --ignore-scripts >&2)
   rm -rf "$new"/node_modules/hyperframes/dist/vendor/npm/gsap@*
-  (cd "$new" && python3 -m zipfile -e chrome.zip . && rm chrome.zip && chmod 755 chrome-headless-shell-linux64/chrome-headless-shell)
-  if ldd "$new/chrome-headless-shell-linux64/chrome-headless-shell" | grep -q "not found" || ! command -v certutil > /dev/null; then
+  # (Debian's own build: free to hand on, unlike Google's)
+  if ! [ -x /usr/lib/chromium/chromium-headless-shell ] || ! command -v certutil > /dev/null; then
     export DEBIAN_FRONTEND=noninteractive
     apt-get -o Acquire::EnableSrvRecords=false update -qq
-    apt-get -o Acquire::EnableSrvRecords=false install -y -qq --no-install-recommends libnss3 libnss3-tools libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libdbus-1-3 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 libcups2t64 libpango-1.0-0 libcairo2 > /dev/null
+    apt-get -o Acquire::EnableSrvRecords=false install -y -qq --no-install-recommends libnss3-tools "$new"/chromium/*.deb > /dev/null
   fi
+  rm -rf "$new/chromium"
   mkdir -p /usr/local/share/fonts
   cp "$new"/fonts/* /usr/local/share/fonts/
   fc-cache -f

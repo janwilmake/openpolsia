@@ -163,8 +163,9 @@ const BIN = `${CTL}/bin`;
 export const PUT = `python3 -c 'import json, os, sys
 for path, text in json.load(sys.stdin).items():
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    open(path, "w").write(text)
-    os.chmod(path, 0o755)' # ${CTL}/pack.py`;
+    open(path + ".new", "w").write(text)
+    os.chmod(path + ".new", 0o755)
+    os.replace(path + ".new", path)' # ${CTL}/pack.py`;
 export const SCRIPTS = JSON.stringify({ [`${CTL}/pack.py`]: PACK_PY, [`${BIN}/words`]: words, [`${BIN}/hyperframes`]: hyperframes, [`${BIN}/install.sh`]: install, [`${BIN}/files.txt`]: files, [`${BIN}/package.json`]: npm, [`${BIN}/package-lock.json`]: npmLock });
 
 export const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;

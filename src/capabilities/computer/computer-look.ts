@@ -6,6 +6,8 @@ import script from "./tools/look.txt";
 /** Moments of a video, or a piece of it as a film strip; {}: nine frames over all of it */
 export type LookAt = { at?: number[] } | { from: number; to: number };
 export const LOOK_FRAMES = 24;
+/** The most seconds of a piece: its sound is read whole, within one short call */
+export const LOOK_PIECE = 300;
 
 /** Seconds from "12.5", "1:02" or "0:01:02.5" */
 function seconds(t: string): number | null {
@@ -17,7 +19,7 @@ export function lookAt(raw: string): LookAt | null {
   const range = raw.split("-").map(seconds);
   if (range.length === 2) {
     const [from, to] = range;
-    return from !== null && to !== null && to > from ? { from, to } : null;
+    return from !== null && to !== null && to > from && to - from <= LOOK_PIECE ? { from, to } : null;
   }
   const at = raw.split(",").map(seconds);
   return at.length <= LOOK_FRAMES && at.every((t) => t !== null) ? { at: at as number[] } : null;

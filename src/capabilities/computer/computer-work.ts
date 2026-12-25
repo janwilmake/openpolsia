@@ -386,6 +386,8 @@ export class ComputerWork {
   private looking = 0;
   /** Jobs whose start is under way */
   private launching = new Set<string>();
+  /** Our scripts of this version are on it: not when it was on before a release */
+  private scripts = false;
   private holding: Promise<void> | null = null;
   /** Why the company gave no more minutes */
   private refused?: string;
@@ -857,6 +859,7 @@ export class ComputerWork {
   }
   private async startRun(box: Box, j: Job): Promise<void> {
     const { cmd } = JSON.parse(j.arg) as { cmd: string };
+    if (!this.scripts) this.scripts = (await textIn(box, PUT, SCRIPTS).catch(() => 1)) === 0;
     // (4 MB in reserve: on a full disk the command that empties it still fits)
     const spare = `${CTL}/spare`;
     const write = () => textIn(box, `cat > ${CTL}/${j.id}.sh && { [ -f ${spare} ] || head -c 4194304 /dev/zero > ${spare} 2>/dev/null || rm -f ${spare}; }`, cmd + "\n");
@@ -1556,6 +1559,7 @@ export class ComputerWork {
       }
       await boxSh(box, TRUST);
       if ((await textIn(box, PUT, SCRIPTS)) !== 0) throw new Error("our scripts");
+      this.scripts = true;
       await inTime(WAIT.restore, (signal) => this.restore(s, box, signal));
     } catch (e) {
       // (much to put back: a file more is there, so the next alarm goes on with the others)

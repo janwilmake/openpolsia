@@ -3,12 +3,13 @@
 # what, JSON: {} 9 frames over the whole video; {"at": [1.5, 12]} those
 # moments; {"from": 10, "to": 20} a film strip: up to 24 frames, under each
 # row the sound and the words said then (<file>.json, which `words` writes).
-import io, json, math, os, re, subprocess, sys, tempfile
+import io, json, math, os, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+began = time.time()
 GAP = 6
 # No side over 1900 pixels: a chat shows no larger picture
 TALL = 1900
@@ -64,8 +65,19 @@ def show(img):
             break
     sys.stdout.buffer.write(out.getvalue())
 
+def near(t):
+    """The last whole frame at or before t, and when that is: quick in any file, as nothing is read up to t"""
+    r = run("ffmpeg", "-nostdin", "-hide_banner", "-noaccurate_seek", "-skip_frame", "nokey", "-ss", "%.3f" % t, "-i", path, "-an", "-sn", "-dn", "-frames:v", "1", "-vf", scaled(1600, 1400) + ",showinfo", "-fps_mode", "passthrough", "-q:v", "3", "-c:v", "mjpeg", "-f", "image2pipe", "-")
+    at = re.search(rb"pts_time:\s*(-?[\d.]+)", r.stderr)
+    return (max(0, t + float(at[1])), Image.open(io.BytesIO(r.stdout)).convert("RGB")) if r.stdout and at else None
+
 def moment(t):
     """The frame at t (the last one, when the picture ends before it)"""
+    # (the call ends at 12 seconds: when it takes long, the nearest that is quick)
+    if time.time() - began > 5:
+        quick = near(t)
+        if quick:
+            return quick
     for s in (t, t - 0.5, 0):
         r = run("ffmpeg", "-nostdin", "-v", "error", "-ss", "%.3f" % max(0, s), "-i", path, "-frames:v", "1", "-vf", scaled(1600, 1400), "-q:v", "3", "-c:v", "mjpeg", "-f", "image2pipe", "-")
         if r.stdout:
@@ -109,7 +121,10 @@ if strip and end - start <= 30:
     frames = together()
 else:
     with ThreadPoolExecutor(4) as pool:
-        frames = [f for f in pool.map(moment, times) if f]
+        # (nine over a long video: any frame near will do, unless there are too few of those)
+        frames = [f for f in pool.map(near, times) if f] if length > 600 and not want else []
+        if len({t for t, _ in frames}) < len(times):
+            frames = [f for f in pool.map(moment, times) if f]
 if not frames:
     fail("No frame could be read from " + path)
 
@@ -147,8 +162,8 @@ if not strip:
     show(sheet)
     sys.exit(0)
 
-# The sound: the loudest point in each column of pixels
-sound = np.frombuffer(run("ffmpeg", "-nostdin", "-v", "error", "-ss", "%.3f" % start, "-t", "%.3f" % (end - start), "-i", path, "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "-").stdout, dtype="<i2")
+# The sound, on the picture's clock: the loudest point in each column of pixels
+sound = np.frombuffer(run("ffmpeg", "-nostdin", "-v", "error", "-ss", "%.3f" % start, "-t", "%.3f" % (end - start), "-i", path, "-vn", "-af", "aresample=8000:async=1:first_pts=0", "-ac", "1", "-f", "s16le", "-").stdout, dtype="<i2")
 loud = np.abs(sound.astype(np.int32))
 most = max(int(loud.max()) if loud.size else 0, 1000)
 
@@ -158,8 +173,11 @@ try:
     if os.path.getmtime(path + ".json") < os.path.getmtime(path):
         about = "its words are older than the video: run  words %s  again" % os.path.basename(path)
     else:
-        words = [x for x in json.load(open(path + ".json"))["words"] if x["end"] > start and x["start"] < end]
+        heard = json.load(open(path + ".json"))
+        words = [x for x in heard["words"] if x["end"] > start and x["start"] < end]
         about = "" if words else "nothing said here"
+        if heard.get("until", end) < end:
+            about = "words up to %s so far: run  words %s  again" % (clock(heard["until"]), os.path.basename(path))
 except (OSError, ValueError, KeyError, TypeError):
     pass
 

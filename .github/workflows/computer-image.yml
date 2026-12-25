@@ -20,6 +20,10 @@ jobs:
   image:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    defaults:
+      run:
+        # (with pipefail: a failed push isn't hidden by what follows it)
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - name: Room for it
@@ -34,8 +38,15 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng > /dev/null
           mkdir -p in out out-plain && node containers/computer/test/scripts.mjs scripts-on-it
           espeak-ng -v en-us -s 140 -w in/speech.wav "Hello there. This is a test of the film strip. We cut out the silence, and then we look at every word, right around the cut."
+          espeak-ng -v en-us -s 140 -w in/count.wav "$(for i in $(seq 21 60); do echo "This is station $i. People get on, and others get off."; done)"
       - name: Use it, without a network
         run: docker run --rm --network none --cpus 4 -v "$PWD/containers/computer/test:/t:ro" -v "$PWD/scripts-on-it:/scripts:ro" -v "$PWD/in:/in:ro" -v "$PWD/out:/out" computer-tools bash /t/test.sh
+      - name: A long one, by hand only
+        if: always()
+        run: |
+          mkdir -p long && cp in/*.wav long/ && sudo apt-get install -y -qq ffmpeg > /dev/null
+          ffmpeg -v error -stream_loop 20 -i in/count.wav -t 1500 long/long.wav
+          docker run --rm --network none --cpus 4 -v "$PWD/containers/computer/test:/t:ro" -v "$PWD/scripts-on-it:/scripts:ro" -v "$PWD/long:/in:ro" -v "$PWD/out:/out" computer-tools bash /t/test.sh | grep "^=="
       - name: The plain image, tools at first use
         run: |
           tools=$(node -e 'console.log(/TOOLS =\s*"([^"]+)"/.exec(require("fs").readFileSync("src/capabilities/computer/computer-rules.ts", "utf8"))[1])')

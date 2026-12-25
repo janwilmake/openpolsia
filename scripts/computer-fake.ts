@@ -77,25 +77,32 @@ class Fixed extends TransformStream {
 (globalThis as any).FixedLengthStream ??= Fixed;
 
 /** Stands in for faster-whisper, next to `words`: each piece of sound between
- *  silences is a line of heard.json, its words spread over it */
-const HEARS = `import json, os, re, subprocess
+ *  silences is a line of heard.json, its words spread over it. ["pitch"]: each
+ *  tone is a word, "n" and its number (200 Hz and 10 more for each), so what
+ *  is lost, cut or heard twice shows; with a file "stop" it dies at its third piece */
+const HEARS = `import json, os, sys
 from types import SimpleNamespace as N
+import numpy as np
+calls = 0
 class WhisperModel:
     def __init__(self, *a, **k): pass
-    def transcribe(self, path, language=None, **k):
+    def transcribe(self, x, language=None, **k):
+        global calls
+        calls += 1
         lines = json.load(open(os.path.join(os.path.dirname(__file__), "heard.json")))
-        t = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", path, "-af", "silencedetect=noise=-40dB:d=0.5", "-f", "null", "-"], stderr=subprocess.PIPE, text=True).stderr
-        h, m, s = re.search(r"Duration: (\\d+):(\\d+):([\\d.]+)", t).groups()
-        end = int(h) * 3600 + int(m) * 60 + float(s)
-        froms = [max(0, float(x)) for x in re.findall(r"silence_start: ([\\d.-]+)", t)]
-        tos = [float(x) for x in re.findall(r"silence_end: ([\\d.]+)", t)]
-        spoken, at = [], 0
-        for i in range(len(froms) + 1):
-            to = froms[i] if i < len(froms) else end
-            if to - at > 0.5: spoken.append((at, to))
-            at = tos[i] if i < len(tos) else end
+        pitch = lines == ["pitch"]
+        if pitch and calls == 3 and os.path.exists("stop"): sys.exit("stopped")
+        loud = np.flatnonzero(np.abs(x) > 0.02)
+        cuts = np.flatnonzero(np.diff(loud) > 16000 * (0.04 if pitch else 0.5))
+        spoken = [(a / 16000, b / 16000) for a, b in zip(loud[np.r_[0, cuts + 1]], loud[np.r_[cuts, len(loud) - 1]])] if len(loud) else []
         out = []
-        for (a, b), line in zip(spoken, lines):
+        if pitch:
+            for a, b in spoken:
+                t = x[int(a * 16000):int(b * 16000)]
+                n = round((np.count_nonzero(np.diff(np.signbit(t))) / 2 / max(b - a, 0.001) - 200) / 10)
+                w = N(word=" n%d" % n if b - a > 0.25 else " half", start=a, end=b)
+                out.append(N(text=w.word, words=[w]))
+        for (a, b), line in zip(spoken, [] if pitch else lines):
             w = line.split(" ")
             out.append(N(text=line, words=[N(word=" " + x, start=a + (b - a) * k / len(w), end=a + (b - a) * (k + 1) / len(w)) for k, x in enumerate(w)]))
         return out, N(language=language or "en")

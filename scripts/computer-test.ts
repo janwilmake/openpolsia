@@ -20,6 +20,7 @@
 // Run: node scripts/check.mjs computer
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { lookCommand, type LookAt } from "../src/capabilities/computer/computer-look";
 import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import toolFiles from "../src/capabilities/computer/tools/files.txt";
@@ -1766,13 +1767,12 @@ await test("words: each word with its time as .json, and captions of whole lines
   await shop("grant", { id: "a", minutes: 60, days: 365 });
   await shop("run", { cmd: "true", wait: 10 });
   const { box } = w.of("shop");
-  const ready = spawnSync("sh", ["-c", "command -v ffmpeg"]).status === 0;
-  if (!ready) return;
+  if (!canHear("words")) return;
   const run = async (cmd: string) => (await ended(shop, (await shop("run", { cmd })).job.id)).job;
   await run("ffmpeg -v error -f lavfi -i 'sine=d=2' -f lavfi -i 'anullsrc=r=44100:d=1' -f lavfi -i 'sine=d=4' -filter_complex '[0][1][2]concat=n=3:v=0:a=1' a.wav");
   box.lines = ["Hello there.", "This is the second line, and it is too long for one."];
   const j = await run("words a.wav --chars 30 --language en");
-  assert.deepEqual([j.state, /13 words.*captions/.test(j.output)], ["done", true], JSON.stringify(j));
+  assert.deepEqual([j.state, /14 words.*captions/.test(j.output)], ["done", true], JSON.stringify(j));
   const heard = JSON.parse(readFileSync(box.path("a.wav.json"), "utf8"));
   assert.equal(heard.language, "en");
   assert.deepEqual(heard.words[0].word, "Hello");
@@ -1789,6 +1789,125 @@ await test("words: each word with its time as .json, and captions of whole lines
   box.lines = null;
   const no = await run("words a.wav");
   assert.deepEqual([no.exit !== 0, /no network/.test(no.output)], [true, true]);
+});
+
+/** ffmpeg, numpy and Pillow: CI has them (checks.yml) */
+function canHear(what: string): boolean {
+  const ready = spawnSync("sh", ["-c", "command -v ffmpeg && python3 -c 'import numpy, PIL'"]).status === 0;
+  if (!ready) console.log(`SKIPPED ${what}: no ffmpeg, numpy or Pillow here`);
+  return ready;
+}
+/** Tones as words (HEARS in computer-fake.ts): 0.3 s each, at these seconds */
+function tones(at: number[], length: number): Buffer {
+  const pcm = Buffer.alloc(44 + Math.ceil(length * 16000) * 2);
+  pcm.write("RIFF", 0), pcm.writeUInt32LE(pcm.length - 8, 4), pcm.write("WAVEfmt ", 8), pcm.writeUInt32LE(16, 16), pcm.writeUInt16LE(1, 20), pcm.writeUInt16LE(1, 22);
+  pcm.writeUInt32LE(16000, 24), pcm.writeUInt32LE(32000, 28), pcm.writeUInt16LE(2, 32), pcm.writeUInt16LE(16, 34), pcm.write("data", 36), pcm.writeUInt32LE(pcm.length - 44, 40);
+  at.forEach((t, k) => {
+    for (let i = 0; i < 4800; i++) pcm.writeInt16LE(Math.round(9000 * Math.sin((2 * Math.PI * (200 + 10 * k) * i) / 16000)), 44 + (Math.round(t * 16000) + i) * 2);
+  });
+  return pcm;
+}
+
+await test("words: the times are the picture's: sound that starts later or earlier than it, a gap in the sound, a phone's uneven frames; look too", async () => {
+  if (!canHear("the times of words")) return;
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "true", wait: 10 });
+  const { box } = w.of("shop");
+  const run = async (cmd: string) => (await ended(shop, (await shop("run", { cmd })).job.id)).job;
+  box.lines = ["pitch"];
+  const said = [0.2, 0.8, 1.4, 2.4, 3];
+  writeFileSync(box.path("a.wav"), tones(said, 3.5));
+  const picture = "-f lavfi -i testsrc=s=320x180:r=25:d=7";
+  for (const make of [
+    `${picture} -itsoffset 3 -i a.wav -map 0:v -map 1:a -pix_fmt yuv420p late.mp4`,
+    `-itsoffset 1 ${picture} -i a.wav -map 0:v -map 1:a -pix_fmt yuv420p early.mp4`,
+    `${picture} -i a.wav -map 0:v -map 1:a -af "asetpts='PTS+gte(T,2)*2/TB'" -c:a pcm_s16le -pix_fmt yuv420p gap.mkv`,
+    `-f lavfi -i "color=black:s=320x180:r=30:d=2[a];color=white:s=320x180:r=30:d=5[b];[a][b]concat,select='not(mod(n,4))+lt(random(1),0.3)'" -i a.wav -map 0:v -map 1:a -fps_mode vfr -pix_fmt yuv420p phone.mp4`
+  ]) {
+    const j = await run(`set -e; ffmpeg -v error -y ${make}; words ${make.split(" ").at(-1)}`);
+    assert.equal(j.state, "done", j.output);
+  }
+  const starts = (f: string) => JSON.parse(readFileSync(box.path(`${f}.json`), "utf8")).words.map((x: any) => x.start);
+  const near = (f: string, want: number[]) => {
+    const got = starts(f);
+    assert.ok(got.length === want.length && want.every((t, i) => Math.abs(t - got[i]) < 0.12), `${f}: ${got} for ${want}`);
+  };
+  near("late.mp4", said.map((t) => t + 3));
+  near("early.mp4", said);
+  near("gap.mkv", said.map((t) => (t > 2 ? t + 2 : t)));
+  near("phone.mp4", said);
+  // look: the wave of a strip has its place too (its color, counted), and a moment is that moment
+  const count = async (file: string, what: LookAt, py: string) => {
+    const { bytes, error } = (await shop("peek", { cmd: lookCommand(file, what) })) as any;
+    assert.ok(bytes, error);
+    writeFileSync(box.path("look.jpg"), new Uint8Array(bytes));
+    return JSON.parse((await run(`python3 -c 'import json, numpy as np; from PIL import Image; p = np.asarray(Image.open("look.jpg").convert("RGB")).astype(int); print(json.dumps(${py}))'`)).output);
+  };
+  const blue = "int(((abs(p - [90, 200, 250]).max(axis=2)) < 40).sum())";
+  const [before, during] = [await count("late.mp4", { from: 0.5, to: 2.9 }, blue), await count("late.mp4", { from: 3.1, to: 5.5 }, blue)];
+  assert.ok(during > before * 2.5, `the wave starts with the sound: ${before}, ${during}`);
+  const [dark, light] = await count("phone.mp4", { at: [1.7, 2.2] }, "[int(p[int(p.shape[0] * y), int(p.shape[1] * x)].mean()) for y, x in ((0.3, 0.25), (0.8, 0.75))]");
+  assert.ok(dark < 30 && light > 220, `${dark}, ${light}`);
+});
+
+await test("words: a long one in pieces, no word lost, cut or twice; stopped, both files are there and it goes on from there", async () => {
+  if (!canHear("words in pieces")) return;
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "true", wait: 10 });
+  const { box } = w.of("shop");
+  const run = async (cmd: string) => (await ended(shop, (await shop("run", { cmd })).job.id)).job;
+  box.lines = ["pitch"];
+  let t = 0.1;
+  const at = Array.from({ length: 90 }, (_, k) => (t += k % 6 === 5 ? 0.6 : 0.37 + (k % 3) * 0.02));
+  writeFileSync(box.path("a.wav"), tones(at, t + 1));
+  const heard = () => JSON.parse(readFileSync(box.path("a.wav.json"), "utf8"));
+  const right = (list: any[], what: string) => {
+    assert.deepEqual(list.map((x) => x.word), at.slice(0, list.length).map((_, k) => `n${k}`), what);
+    list.forEach((x, k) => assert.ok(Math.abs(x.start - at[k]) < 0.05, `${what}: word ${k} at ${x.start}, not ${at[k]}`));
+  };
+  assert.equal((await run("WORDS_PIECE=7 words a.wav")).state, "done");
+  right(heard().words, "whole");
+  assert.deepEqual([heard().words.length, heard().until, heard().of], [90, undefined, undefined]);
+  // It dies at its third piece
+  const no = await run("rm a.wav.json a.wav.srt; touch stop; WORDS_PIECE=7 words a.wav");
+  assert.deepEqual([no.state, /Written up to 0:00:1\d of 0:00:\d\d\. If this stops/.test(no.output)], ["failed", true], no.output);
+  const half = heard();
+  right(half.words, "half");
+  assert.ok(half.until > 10 && half.words.length > 20 && half.words.length < 60, String(half.until));
+  assert.match(readFileSync(box.path("a.wav.srt"), "utf8"), /-->/);
+  const go = await run("rm stop; WORDS_PIECE=7 words a.wav");
+  assert.match(go.output, /Going on at 0:00:1\d/);
+  assert.doesNotMatch(go.output, /\bn0\b/);
+  right(heard().words, "gone on");
+  assert.deepEqual([heard().words.length, heard().until], [90, undefined]);
+});
+
+await test("words without sound says so before it installs; hyperframes sends nothing to its maker's site; a computer that was on before a release gets our commands", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "true", wait: 10 });
+  const c = w.of("shop");
+  const run = async (cmd: string) => (await ended(shop, (await shop("run", { cmd })).job.id)).job;
+  c.box.lines = null;
+  for (const x of ["publish film", "cloud render", "feedback --rating 1", "--json share film"]) {
+    const j = await run(`hyperframes ${x}`);
+    assert.deepEqual([j.exit, /sends to another company's site/.test(j.output)], [2, true], x);
+  }
+  assert.match((await run("hyperframes render film")).output, /no network/);
+  if (canHear("a video without sound")) {
+    await run("ffmpeg -v error -f lavfi -i testsrc=s=320x180:d=1 -pix_fmt yuv420p mute.mp4");
+    const mute = await run("words mute.mp4");
+    assert.deepEqual([mute.state, mute.output.trim()], ["failed", "There is no sound in mute.mp4"]);
+  }
+  const bin = join(c.box.dir, "ctl", "bin");
+  await run(`rm -r ${bin}`);
+  c.restart();
+  assert.match((await run("command -v words")).output, /\/bin\/words/);
 });
 
 await test("the tools' cache: only files of our list, each once from its maker and only with its checksum; nobody else's bytes get in", async () => {
@@ -1842,6 +1961,8 @@ await test("our own image has the tools of a plain start, and the same files wit
   const list = toolFiles.trim().split("\n").map((l) => l.split(" "));
   for (const f of list) assert.ok(f.length === 5 && /^(words|animate)$/.test(f[0]) && /^[0-9a-f]{64}$/.test(f[1]) && Number(f[2]) > 0 && /^https:\/\//.test(f[4]), f.join(" "));
   assert.doesNotMatch(toolFiles, /\/(main|master|latest)\//, "no address that can change");
+  assert.doesNotMatch(toolFiles, /chrome-for-testing|\/av-\d/, "Google's build of Chrome: not free to hand on");
+  assert.match(readFileSync(join(ROOT, ".github/workflows/computer-image.yml"), "utf8"), /\n    defaults:\n      run:\n(        #.*\n)*        shell: bash\n/, "with pipefail");
   assert.doesNotMatch(readFileSync(join(ROOT, "src/capabilities/computer/tools/package-lock.txt"), "utf8"), /node_modules\/gsap"/);
 });
 

@@ -783,13 +783,13 @@ await test("look: the result as an image in the answer (with ffmpeg here), or wh
 
 await test("look at: moments or a piece of a video; anything else is refused before a computer starts", async () => {
   assert.deepEqual(["1.5, 0:12", "0:01:02.5", "0:10-0:20", "3-4.5"].map(lookAt), [{ at: [1.5, 12] }, { at: [62.5] }, { from: 10, to: 20 }, { from: 3, to: 4.5 }]);
-  assert.deepEqual(["", "end", "5-3", "1-2-3", "1,,2", "1;rm", Array(25).fill("1").join(",")].map(lookAt), Array(7).fill(null));
+  assert.deepEqual(["", "end", "5-3", "1-2-3", "0:00-5:01", "1,,2", "1;rm", Array(25).fill("1").join(",")].map(lookAt), Array(8).fill(null));
   const x = world();
   assert.match((await x.side.call({ command: "true", look: "v.mp4", at: "5-3" })).error, /moments like/);
   assert.match((await x.side.call({ command: "true", at: "1" })).error, /goes with look/);
   assert.equal(x.own("side").box?.started.length ?? 0, 0);
   const ready = spawnSync("sh", ["-c", "command -v ffmpeg && python3 -c 'import numpy, PIL'"]).status === 0;
-  if (!ready) return;
+  if (!ready) return console.log("SKIPPED the pictures: no ffmpeg, numpy or Pillow here");
   await x.side.call({ command: "ffmpeg -v error -f lavfi -i testsrc=s=320x240:d=3 -f lavfi -i sine=d=3 -pix_fmt yuv420p v.mp4" });
   const wide = async (at?: string) => {
     const a = await x.side.raw({ command: `true ${at}`, look: "v.mp4", ...(at ? { at } : {}) });

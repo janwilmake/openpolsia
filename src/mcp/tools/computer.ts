@@ -10,7 +10,7 @@
 // and only at /mcp/latest (unreleased.ts).
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { LOOK_FRAMES, lookAt, lookCommand } from "../../capabilities/computer/computer-look";
+import { LOOK_FRAMES, LOOK_PIECE, lookAt, lookCommand } from "../../capabilities/computer/computer-look";
 import { COMPUTER_LIMITS as L, MIN, WORK, workPath } from "../../capabilities/computer/computer-rules";
 import { OWN_CLOSED, computerFor, ownComputer, type DoorAnswer, type DoorArgs, type DoorOp, type OwnBy } from "../../capabilities/computer/computer-work";
 import { IMAGE_UNTRUSTED, MCP_IMAGE, base64 } from "../../capabilities/files/shown-image";
@@ -120,7 +120,7 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
       const at = look === undefined ? null : workPath(look);
       if (look !== undefined && !at) return { error: `look is a file in ${WORK}, like "out.mp4".` };
       const what = when === undefined ? {} : lookAt(when);
-      if (when !== undefined && (!at || !what)) return { error: `at goes with look: moments like "1.5, 0:12" (up to ${LOOK_FRAMES}), or a piece like "0:10-0:20".` };
+      if (when !== undefined && (!at || !what)) return { error: `at goes with look: moments like "1.5, 0:12" (up to ${LOOK_FRAMES}), or a piece like "0:10-0:20" (up to ${LOOK_PIECE / 60} minutes).` };
       const looking = at ? lookCommand(at, what!) : undefined;
       const then = off === undefined ? {} : { off, look: looking };
       let answer: any;
