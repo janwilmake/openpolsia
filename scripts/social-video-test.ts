@@ -657,7 +657,13 @@ await test("our database not answering for a moment doesn't end an upload; a cha
   co.sql.exec("UPDATE post_upload SET next_at = 0");
   await stepUploads(co.sql, post(), 0);
   (DB as any).prepare = prepare;
-  assert.deepEqual(uploads(id).map((u) => [u.state.phase, u.state.tries]), [["send", 1], ["send", 1]]);
+  assert.deepEqual(uploads(id).map((u) => [u.state.phase, u.state.missed, u.state.tries]), [["send", 1, 0], ["send", 1, 0]]);
+  // Also after the network refused a few times: those are counted apart
+  co.sql.exec("UPDATE post_upload SET next_at = 0, state = json_set(state, '$.tries', 4)");
+  (DB as any).prepare = () => { throw new Error("D1 is away"); };
+  await stepUploads(co.sql, post(), 0);
+  (DB as any).prepare = prepare;
+  assert.deepEqual(uploads(id).map((u) => [u.state.phase, u.state.missed]), [["send", 2], ["send", 2]]);
   co.sql.exec("UPDATE post_upload SET next_at = NULL, state = json_set(state, '$.phase', 'ok') WHERE channel = 'x'");
   co.sql.exec("UPDATE card SET payload = json_remove(json_set(payload, '$.channels', json('[\"x\"]')), '$._targets.\"bluesky\"'), result = result || char(10) || 'Anna disconnected the account: it no longer goes out there.' WHERE id = ?", id);
   await upload(id);

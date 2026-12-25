@@ -79,6 +79,8 @@ export interface VideoState {
   height?: number;
   began?: number;
   tries: number;
+  /** Looks in a row that didn't find the account it was approved for */
+  missed?: number;
   part: number;
   data: Record<string, any>;
   error?: string;

@@ -263,7 +263,7 @@ export class VideoPress extends DurableObject<Env> {
         s.phase = "install";
         return 1_000;
       case "install":
-        await this.sh(box, `mkdir -p ${DIR} && export DEBIAN_FRONTEND=noninteractive && apt-get update -qq && apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null && ffmpeg -version >/dev/null`);
+        await this.sh(box, `mkdir -p ${DIR} && export DEBIAN_FRONTEND=noninteractive APT="-o Acquire::EnableSrvRecords=false" && apt-get $APT update -qq && apt-get $APT install -y -qq --no-install-recommends ffmpeg >/dev/null && ffmpeg -version >/dev/null`);
         s.phase = "load";
         s.part = 0.05;
         return 0;
