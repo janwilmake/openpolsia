@@ -4,29 +4,33 @@
 import { companyRegion, inRegion, type CompanyRegion } from "../../platform/company-region";
 import { BOX_IMAGE, aptInstall, boxIn, boxOf, boxOut, boxSh, type Box } from "../../platform/container";
 import { onPlatformDomain, onSitesDomain } from "../../platform/hosts";
+import { outsideEuRefusal } from "../../platform/outside-eu";
 import { hostBlockReason } from "../../platform/net-guard";
 import { COMPUTER_FOLDER } from "../../platform/region-files";
 import { selfFetch } from "../../platform/self-fetch";
-import { adminEmails, type Env } from "../../platform/types";
+import type { Env } from "../../platform/types";
 import { readCaller } from "../hosting/app-open-token";
 import type { AppComputerProps, Answer, Who } from "./computer";
 import { BOX_IDLE_MS, COMPUTER_LIMITS as L, CTL, DAY, JOB_ENV, PACK_PY, TOOLS, TOOLS_VERSION, TRUST, WORK, jobKill, jobPoll, jobStart, shq, typeOf, workPath } from "./computer-rules";
 
 // ---------- The app's binding ----------
 
-/** The one app that gets it: this name, in a company an admin of the platform owns */
+/** The one app that gets it: this name, in our company ComputerPlease (by its
+ *  id: a slug or a name can become someone else's) */
 export const COMPUTER_APP = "computer";
+export const COMPUTER_COMPANY = "5dcae258-743c-47a4-8fae-a8fb1a803d3c";
+/** May it be open to other owners' companies ("computer": "open")? Not before
+ *  Cloudflare says in writing that others may pay for a container's time
+ *  (research/cloud-computer.md). Opening takes this change and the app's */
+export const COMPUTER_MAY_OPEN: boolean = false;
+export const COMPUTER_CLOSED = `"computer": "open" isn't allowed yet: only "owner" (the companies of this app's own owner).`;
 export const COMPUTER_ONLY = `"computer" (a cloud computer) is only for the platform's own app "${COMPUTER_APP}".`;
 
 const ownerOf = (db: D1Database, companyId: string) =>
   db.prepare(`SELECT c.user_id AS id, u.email AS email FROM company c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(companyId).first<{ id: string; email: string | null }>();
 
 /** May this app have the binding? Asked at the deploy and again at every call */
-export async function computerAllowed(env: Env, companyId: string, app: string): Promise<boolean> {
-  if (app !== COMPUTER_APP) return false;
-  const owner = await ownerOf(env.DB, companyId);
-  return !!owner?.email && adminEmails(env).includes(owner.email.toLowerCase());
-}
+export const computerAllowed = (companyId: string, app: string): boolean => app === COMPUTER_APP && companyId === COMPUTER_COMPANY;
 
 const OPS = ["account", "grant", "run", "jobs", "stop", "peek", "write", "get", "save", "link", "off"] as const;
 type Op = (typeof OPS)[number];
@@ -37,13 +41,18 @@ const no = (code: string, error: string): Answer => ({ error, code });
 export async function computerCall(env: Env, p: AppComputerProps, who: Who, op: string, args: Record<string, unknown> = {}): Promise<Answer> {
   try {
     if (!OPS.includes(op as Op)) return no("bad", "Unknown.");
-    if (!(await computerAllowed(env, p.companyId, p.app))) return no("no", COMPUTER_ONLY);
+    if (!computerAllowed(p.companyId, p.app)) return no("no", COMPUTER_ONLY);
     const caller = who === "own" ? p.companyId : (await readCaller(env, who.token, { host: who.host, method: who.method, path: who.path, target: { companyId: p.companyId, app: p.app } }))?.companyId;
     if (!caller) return no("who", "Call this app with useApp, as a company: it needs to know whose computer it is.");
     const [mine, theirs] = await Promise.all([ownerOf(env.DB, p.companyId), ownerOf(env.DB, caller)]);
     const own = !!mine && mine.id === theirs?.id;
     if (!theirs || (!own && p.access !== "open")) return no("no", "This app isn't open to other companies yet.");
     if (!env.COMPUTERS || (env as { LOCAL_DEV?: string }).LOCAL_DEV) return no("no", "There are no computers on this server.");
+    // What the app will send to an AI model (`ai`: the sound for captions) is
+    // the caller's. The hold of the app's env.AI asks the app's own company
+    // (apps.ts aiHold), which can't say yes for another one
+    const outside = args.ai ? await outsideEuRefusal(env.DB, caller, "ai") : null;
+    if (outside) return no("no", outside);
     const ns = inRegion(env.COMPUTERS, await companyRegion(env, caller));
     const stub = ns.get(ns.idFromName(`${p.companyId}:${p.app}:${p.env}:${caller}`)) as unknown as ComputerWork;
     return { ...(await stub.op(caller, op as Op, args)), own };
@@ -57,7 +66,7 @@ export async function computerCall(env: Env, p: AppComputerProps, who: Who, op: 
 export async function computerFile(env: Env, p: AppComputerProps, token: string, range?: string | null): Promise<Response> {
   const none = () => new Response("This link doesn't work (any more).", { status: 404 });
   const m = /^([de])([0-9a-f]{64})([0-9a-f]{32})$/.exec(String(token));
-  if (!m || !env.COMPUTERS || !env.FILES || !(await computerAllowed(env, p.companyId, p.app))) return none();
+  if (!m || !env.COMPUTERS || !env.FILES || !computerAllowed(p.companyId, p.app)) return none();
   const ns = inRegion(env.COMPUTERS, m[1] === "e" ? "eu" : null);
   let id: DurableObjectId;
   try {

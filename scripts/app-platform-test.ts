@@ -9,6 +9,7 @@
 // in scripts/fixtures/ai-catalog.json, the neurons Workers AI reports).
 // D1 is Node's SQLite; the app's code really runs (scripts/app-fakes.ts).
 // Run: node scripts/check.mjs app-platform
+import { COMPUTER_COMPANY, COMPUTER_MAY_OPEN } from "../src/capabilities/computer/computer-work";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -842,13 +843,10 @@ await test("withBindings: env.AI and env.BROWSER only for a sandbox whose code a
   assert.equal(script.env!.AI, undefined);
 });
 
-await test("\"computer\": env.COMPUTER only for the platform's own app: refused at the deploy for another name or company; closed (\"owner\") it sells nothing", async () => {
-  const mail = { of: "admin@example.com" };
+await test("\"computer\": env.COMPUTER only for the platform's own app: refused at the deploy for another name or company; closed (\"owner\") it sells nothing; \"open\" is refused until the platform allows it", async () => {
   const c = fakeCompany();
-  const env: any = c.apps.o?.env ?? (c as any).apps["o"].env;
-  const DB = env.DB;
-  env.ADMIN_EMAILS = "admin@example.com";
-  env.DB = { ...DB, prepare: (q: string) => (/JOIN "user" u/.test(q) ? { bind: () => ({ first: async () => ({ id: "u1", email: mail.of }) }) } : DB.prepare(q)) };
+  const o: any = (c.apps as any).o;
+  const was = o.companyId;
   const props: any[] = [];
   c.hosts.exports.AppComputer = (o: any) => (props.push(o.props), { call: async () => ({ ok: 1 }) });
   try {
@@ -860,20 +858,20 @@ await test("\"computer\": env.COMPUTER only for the platform's own app: refused 
     put("other", "owner");
     assert.match(String(((await c.apps.deploy({ name: "other" }, "acme")) as any).error), /only for the platform's own app/);
     put("computer", "owner");
-    mail.of = "someone@example.com";
     assert.match(String(((await c.apps.deploy({ name: "computer" }, "acme")) as any).error), /only for the platform's own app/);
     assert.equal(props.length, 0);
-    mail.of = "admin@example.com";
+    o.companyId = () => COMPUTER_COMPANY;
     const d: any = await c.apps.deploy({ name: "computer" }, "acme");
     assert.ok(!d.error, d.error);
     assert.deepEqual(JSON.parse(((await c.apps.test({ name: "computer", path: "/" }, "acme")) as any).body), { has: "object", a: { ok: 1 } });
-    assert.deepEqual([props[0].companyId, props[0].app, props[0].env, props[0].access], ["c1", "computer", "preview", "owner"]);
+    assert.deepEqual([props[0].companyId, props[0].app, props[0].env, props[0].access], [COMPUTER_COMPANY, "computer", "preview", "owner"]);
     assert.deepEqual(await open(), { free: { firmkit: 5 }, price: 0 }, "nobody's card is charged for an app that refuses them");
     put("computer", "open");
-    assert.ok(!((await c.apps.deploy({ name: "computer" }, "acme")) as any).error);
-    assert.deepEqual(await open(), { free: { firmkit: 5 }, price: 60, paid: ["/minutes"] });
+    assert.equal(COMPUTER_MAY_OPEN, false, "only once Cloudflare said in writing that others may pay for a container's time");
+    assert.match(String(((await c.apps.deploy({ name: "computer" }, "acme")) as any).error), /"open" isn't allowed yet/);
+    assert.deepEqual(await open(), { free: { firmkit: 5 }, price: 0 }, "the closed version stays");
   } finally {
-    env.DB = DB;
+    o.companyId = was;
     c.cleanup();
   }
 });

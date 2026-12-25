@@ -12,13 +12,14 @@
 // - time: grants once per id, counted by the ms, never beyond what is left,
 //   the end in the middle of a job, a crash, a restart of the object, a
 //   failed start; granted = left + used, always
+// - an EU company's bytes reach an AI model only after its own founder's yes
 // - the way out: public web addresses only
 // - the settings: refused at the deploy for every other app
 //
 // Run: node scripts/check.mjs computer
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { computerWorld, later } from "./computer-fake";
+import { SELLER, computerWorld, later } from "./computer-fake";
 import { CALLER_TOKEN_HEADER, signCaller } from "../src/capabilities/hosting/app-open-token";
 import { ComputerWay } from "../src/capabilities/computer/computer";
 import { DOWNLOAD, UPLOAD, wayBlocked } from "../src/capabilities/computer/computer-work";
@@ -27,6 +28,8 @@ import { FILE_LINK_PATH } from "../src/mcp/mcp-files";
 import { UPLOAD_PATH } from "../src/mcp/mcp-upload";
 import { parseAppSettings } from "../src/capabilities/hosting/apps";
 import { setSelfHandler } from "../src/platform/self-fetch";
+import { resetCompanyRegions } from "../src/platform/company-region";
+import { forgetOutsideEu } from "../src/platform/outside-eu";
 
 let passed = 0;
 let failed = 0;
@@ -47,9 +50,9 @@ console.error = (...a: unknown[]) => void noted.push(a.map(String).join(" "));
 const OPEN_ID_SIGNING_KEY = JSON.stringify(await crypto.subtle.exportKey("jwk", ((await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair).privateKey));
 const world = () => computerWorld({ OPEN_ID_SIGNING_KEY });
 type W = ReturnType<typeof world>;
-const HOST = "computer--firmkit.openpolsia.app";
+const HOST = "computer--computerplease.openpolsia.app";
 /** A company, as the gate hands its token to the app */
-const who = async (w: W, companyId: string, path = "/x") => ({ token: await signCaller(w.env, { caller: { companyId, app: "" }, target: { companyId: "firmkit", app: "computer" }, host: HOST, method: "POST", path }), host: HOST, method: "POST", path });
+const who = async (w: W, companyId: string, path = "/x") => ({ token: await signCaller(w.env, { caller: { companyId, app: "" }, target: { companyId: SELLER, app: "computer" }, host: HOST, method: "POST", path }), host: HOST, method: "POST", path });
 const as = (w: W, company: string, b = w.binding()) => async (op: string, a: any = {}) => b.call(await who(w, company), op, a);
 const until = async <T>(f: () => Promise<T>, ok: (x: T) => boolean, ms = 15_000): Promise<T> => {
   const end = performance.now() + ms;
@@ -76,7 +79,7 @@ const fresh = () => (all.push(world()), all.at(-1)!);
 await test("who: only this app of an admin's company; the caller only from the platform's token; closed to other owners until open, before anything starts", async () => {
   const w = fresh();
   const t = await who(w, "shop");
-  for (const b of [w.binding({ app: "other" }), w.binding({ company: "shop" })]) {
+  for (const b of [w.binding({ app: "other" }), w.binding({ company: "shop" }), w.binding({ company: "side" }), w.binding({ company: "computerplease" })]) {
     const a = await b.call("own", "run", { cmd: "echo hi" });
     assert.deepEqual([a.code, a.error], ["no", '"computer" (a cloud computer) is only for the platform\'s own app "computer".']);
   }
@@ -120,6 +123,43 @@ await test("a job: starts the computer by itself (its container without internet
   const bar = await shop("run", { cmd: "printf 'frame 1\\rframe 2\\rframe 3\\n'", wait: 10 });
   assert.equal(bar.job.output, "frame 3", "a progress line that overwrites itself: its last state");
   adds(w, "shop");
+});
+
+await test("an EU company's bytes for an AI model: only after ITS founder's yes, before a computer starts; the app's own company's yes is no yes; the rest works", async () => {
+  const w = fresh();
+  const set = (id: string, region: string | null, yes: string | null) => (w.main.prepare(`UPDATE company SET region = ?, outside_eu_at = ? WHERE id = ?`).run(region, yes, id), resetCompanyRegions(), forgetOutsideEu());
+  const now = new Date().toISOString();
+  try {
+    set("shop", "eu", null);
+    set(SELLER, "eu", now);
+    const shop = as(w, "shop");
+    await shop("grant", { id: "a", minutes: 30, days: 365 });
+    const no = await shop("peek", { cmd: "echo sound", ai: true });
+    assert.deepEqual([no.code, no.bytes], ["no", undefined], JSON.stringify(no));
+    assert.match(no.error, /keeps its data in the EU.*AI models.*Only the founder allows.*\/outside-eu\/shop /);
+    assert.equal(w.of("shop").box.started.length, 0, "nothing started");
+    // (not for a model: as before)
+    const peek = (a: any) => until(() => shop("peek", a), (x: any) => !x.starting);
+    assert.equal(Buffer.from((await peek({ cmd: "echo sound" })).bytes).toString(), "sound\n");
+    set("shop", "eu", now);
+    assert.equal(Buffer.from((await peek({ cmd: "echo sound", ai: true })).bytes).toString(), "sound\n");
+    // A setting that can't be read is no yes
+    set("shop", "eu", now);
+    const db = w.env.DB;
+    w.env.DB = { ...db, prepare: (q: string) => { if (/outside_eu_at/.test(q)) throw new Error("down"); return db.prepare(q); } };
+    const unread = await shop("peek", { cmd: "echo sound", ai: true });
+    w.env.DB = db;
+    assert.deepEqual([unread.code, unread.bytes], ["no", undefined]);
+    assert.match(unread.error, /couldn't be read just now/);
+    // Not in the EU: nothing asked, whatever the app's own company said
+    set(SELLER, "eu", null);
+    const cafe = as(w, "cafe");
+    await cafe("grant", { id: "a", minutes: 30, days: 365 });
+    assert.ok((await until(() => cafe("peek", { cmd: "echo sound", ai: true }), (x: any) => !x.starting)).bytes);
+  } finally {
+    resetCompanyRegions();
+    forgetOutsideEu();
+  }
 });
 
 await test("two companies: own computers, jobs, files and results; an id of one is nothing to the other", async () => {

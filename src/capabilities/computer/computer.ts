@@ -1,6 +1,6 @@
 // The cloud computer: a temporary Linux machine for one app of ours, one per
 // company that calls it (research/cloud-computer.md). The app
-// (firmkit-computer, not in this repo) is the product: routes, prices,
+// (of our company ComputerPlease, not in this repo) is the product: routes, prices,
 // texts. Here is only what an app can't do itself:
 //
 //   env.COMPUTER (AppComputer)  the app's binding: who calls (from the

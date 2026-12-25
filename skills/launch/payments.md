@@ -1,14 +1,14 @@
 # Payments through OpenPolsia
 
-The company's Stripe account lives inside OpenPolsia. Reach Stripe's own API with `stripeRead` (GET) and `stripeWrite` (POST or DELETE): the same paths and parameters as Stripe's docs (https://docs.stripe.com/api), mode "test" or "live". Never ask the founder for a Stripe key or store one as a secret.
+The company's Stripe account lives inside OpenPolsia. Reach Stripe's own API with `stripeRead` (GET) and `stripeWrite` (POST or DELETE): the same paths and parameters as Stripe's docs (https://docs.stripe.com/api), mode "test" or "live". Never ask for a Stripe key or store one.
 
 ## A payment link
 
 Amounts are in the currency's smallest unit (cents): 4900 is 49.00.
 
-One call makes the product, its price and the link, so in live mode the founder approves once, not three times:
+One call makes the product, its price and the link, so in live mode the founder approves once:
 
-`stripeWrite` {mode: "test", method: "POST", path: "/v1/payment_links", body: {line_items: [{quantity: 1, price_data: {unit_amount: 4900, currency: "eur", product_data: {name: "Founding member pre-order", description: "Ships in March"}}}]}}. Its url goes on the buy button. A subscription: add recurring: {interval: "month"} to price_data. Add after_completion: {type: "redirect", redirect: {url: "https://<website>/thanks"}} for a thank-you page.
+`stripeWrite` {mode: "test", method: "POST", path: "/v1/payment_links", body: {line_items: [{quantity: 1, price_data: {unit_amount: 4900, currency: "eur", product_data: {name: "Founding member pre-order", description: "Ships in March"}}}]}}. Its url goes on the buy button. A subscription: add recurring: {interval: "month"} to price_data. Add after_completion: {type: "redirect", redirect: {url: "https://<website>/thanks"}} for a thanks page.
 
 A product or price sold in more than one place: make it on its own (/v1/products, /v1/prices) and use {price: "<price id>", quantity: 1} as the line item.
 
@@ -44,7 +44,7 @@ Free calls a day for callers without an account (agents), then prepaid credit. W
 { "open": { "free": { "ip": 5, "email": 10, "google": 50, "firmkit": 100 }, "price": 1, "maxPrice": 20 } }
 ```
 
-- `free` per caller per UTC day (also `microsoft`). `firmkit`: another company's app whose `fetch` sets `Firmkit-Pay` to the host it calls (a redirect to another host gets no proof; its `Firmkit-Caller` is a JWT, keys at https://firmkit.ai/.well-known/jwks.json). `price`: cents a call. The app may answer `X-Price: <cents>` (at most `open.maxPrice`); a 5xx is free. `paid: ["/orders"]`: exact paths where free calls don't count.
+- `free` per caller per UTC day (also `microsoft`). `firmkit`: another company's app whose `fetch` sets `Firmkit-Pay` to the host it calls (a redirect to another host gets no proof; its `Firmkit-Caller` is a JWT, keys at https://firmkit.ai/.well-known/jwks.json). `price`: cents a call, or what the app answers in `X-Price: <cents>` (at most `open.maxPrice`); a 5xx is free. `paid: ["/orders"]`: exact paths without free calls.
 - Callers: `/.firmkit/key`, `/.firmkit/buy` (from about €5, to the company's Stripe), `/.firmkit/balance`.
 - Other companies' agents top up alone when the person who pays for that company allowed Agents buying (a box when they save a card, or the link in useApp's 402; one monthly most, €20 by default, across their companies). An app whose single call can cost more than one top-up is never paid this way.
 - `useApp` with another company's open app's address: as this company (owner or admin); a 402 has a `buy` link for the founder, and an Agents buying link when its payer hasn't allowed it (give it to them; after their yes, call again).
@@ -57,7 +57,7 @@ import { getCaller } from "./__openpolsia.js"; // { id, kind, paid, balance }
 ## Live mode
 
 - Real payments need the founder's one-time verification with Stripe: `setupPayments`. `stripeStatus` shows whether live is ready and what Stripe still needs.
-- A founder who reuses details of another company at Stripe gets that company's support phone, email or website here too. Once live is ready, call `setupPayments branding` without input: it shows what customers see. Call it again to set what is wrong, or to clear the support email or page with "" (a phone can only be replaced: ask the founder which number to show). The founder doesn't need Stripe's dashboard for it.
+- A founder who reuses details of another company at Stripe gets that company's support phone, email or website here too. Once live is ready, call `setupPayments branding` without input: it shows what customers see. Call it again to set what is wrong, or to clear the support email or page with "" (a phone can only be replaced: ask which number).
 - Your live reads (`stripeRead`) run at once. Every live `stripeWrite`, POST or DELETE (products, prices, payment links, refunds, coupons, anything that changes the live account) waits for the founder: the answer has a card id and a confirm link (one use, 15 minutes). Give the founder the link and say in one line what it does; they open it signed in to OpenPolsia, check the request and click Confirm, and it runs once. The payment link above, with its price in it, needs only that click; so does a plain new product or price (an amount of at least a cent, nothing given away). Other live writes need their passkey too on that page: a link on a price by its id, promotion codes, trials, automatic tax, refunds, coupons, switching a link off, any change. The answer to your call says which it is. A new passkey approves only from 24 hours after it was added (7 days if they had one removed by email). The founder wants one of those and has no passkey: give them [the page to add it](https://openpolsia.com/approvals/passkeys). The link's page says from when it works, and the request waits on https://openpolsia.com/approvals for 7 days; a new link doesn't make it faster. You can't approve it (`decideApproval` approve only gives a fresh link). Don't send the request again: `listApprovals` shows it while it waits, `listApprovals` with decided: true its result once confirmed. Never give something away without the founder's yes (discounts, coupons, promotion codes, trials, a free first period).
 - Live refunds: at most 3 a day per company and about €500 a day per currency. The founder can refund more in their Stripe dashboard. The founder gets an email for every live refund, refund that failed (the customer got nothing; the email says what to do) and dispute.
 - A live app's own key asks the founder's approval for refunds, cancelling, coupons, discounts, long trials and the like: the app gets a 403 "approval_required", and the founder approves that kind once for the app. You can't approve it yourself: `decideApproval` approve and `decideApproval allowAgain` only give a confirm link for the founder, who allows it in their browser with their passkey (a yes in the chat never does). `stripeStatus` lists what is allowed and refused; `decideApproval stopAllowing` takes a kind back at once.

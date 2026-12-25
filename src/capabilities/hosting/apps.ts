@@ -4285,7 +4285,11 @@ export class CompanyApps {
         return { error: `${prefix}${settingsName} asks for "auth", but only worker apps (index.js) sign people in: a static app has no server to keep a session. Make it a worker app, or remove "auth".` };
       }
       appUses = { ...(parsed.ai ? { ai: true } : {}), ...(parsed.browser ? { browser: true } : {}), ...(parsed.meet ? { meet: true } : {}), ...(parsed.computer ? { computer: parsed.computer } : {}) };
-      if (parsed.computer && !(this.o.env && (await (await late()).computerAllowed(this.o.env, await this.o.companyId(), name)))) return { error: `${prefix}${(await late()).COMPUTER_ONLY} Remove it from ${settingsName}.` };
+      if (parsed.computer) {
+        const l = await late();
+        const no = !l.computerAllowed(await this.o.companyId(), name) ? `${l.COMPUTER_ONLY} Remove it from ${settingsName}.` : parsed.computer === "open" && !l.COMPUTER_MAY_OPEN ? l.COMPUTER_CLOSED : null;
+        if (no) return { error: `${prefix}${no}` };
+      }
       if (parsed.computer === "owner" && config.open) config.open = sellsNothing(config.open);
       appMeet = parsed.meet || null;
       if (parsed.places && kind !== "worker") return { error: `${prefix}${settingsName} asks for "places", but only worker apps (index.js) get the key: a static app's files are public. Make it a worker app, or remove "places".` };

@@ -1,7 +1,7 @@
 // The cloud computer (src/capabilities/computer) without Cloudflare: its
 // container is this machine's shell in a temp folder ("/work" and the control
 // folder are rewritten to it), its objects run on SQLite, R2 is a Map.
-// Shared by computer-test.ts and the app's own tests (firmkit-computer).
+// Shared by computer-test.ts and the app's own tests (ComputerPlease).
 // Debian's tools this machine lacks are small stand-ins (setsid, timeout,
 // ffprobe). Not proven here: Cloudflare's containers themselves (start time,
 // snapshots, the network filter's certificate, apt).
@@ -14,6 +14,7 @@ import { pipeline } from "node:stream/promises";
 import { DatabaseSync } from "node:sqlite";
 import { fakeStorage } from "./app-fakes";
 import { AppComputer, Computer } from "../src/capabilities/computer/computer";
+import { COMPUTER_COMPANY } from "../src/capabilities/computer/computer-work";
 import { CTL } from "../src/capabilities/computer/computer-rules";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -182,12 +183,14 @@ export function d1(db: DatabaseSync): D1Database {
   return { prepare: (q: string) => stmt(q), batch: async (list: any[]) => list.map((x) => x._exec()) } as unknown as D1Database;
 }
 
-/** Jan's companies firmkit (the seller) and side; Sam's shop and Kim's cafe */
+/** The app's company, ComputerPlease */
+export const SELLER = COMPUTER_COMPANY;
+/** Jan's companies ComputerPlease (the seller) and side; Sam's shop and Kim's cafe */
 export function computerWorld(extra: Record<string, unknown> = {}, mount?: string) {
   const main = new DatabaseSync(":memory:");
   for (const f of readdirSync(join(ROOT, "migrations")).filter((f) => f.endsWith(".sql")).sort()) main.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
   for (const [id, mail] of [["u_jan", "admin@example.com"], ["u_sam", "sam@example.com"], ["u_kim", "kim@example.com"]]) main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, 'x', 'x')`).run(id, id, mail);
-  for (const [id, user] of [["firmkit", "u_jan"], ["side", "u_jan"], ["shop", "u_sam"], ["cafe", "u_kim"]]) main.prepare(`INSERT INTO company (id, user_id, name, slug, method, created_at) VALUES (?, ?, ?, ?, 'x', 'x')`).run(id, user, id, id);
+  for (const [id, user] of [[SELLER, "u_jan"], ["side", "u_jan"], ["shop", "u_sam"], ["cafe", "u_kim"]]) main.prepare(`INSERT INTO company (id, user_id, name, slug, method, created_at) VALUES (?, ?, ?, ?, 'x', 'x')`).run(id, user, id === SELLER ? "ComputerPlease" : id, id === SELLER ? "computerplease" : id);
   const FILES = fakeBucket();
   const objects = new Map<string, { o: any; box: FakeBox; storage: any }>();
   const env: any = { DB: d1(main), ADMIN_EMAILS: "admin@example.com", FILES, BETTER_AUTH_SECRET: "test-secret-for-the-computer-0123456789", ...extra };
@@ -215,7 +218,7 @@ export function computerWorld(extra: Record<string, unknown> = {}, mount?: strin
   };
   env.COMPUTERS = ns;
   const of = (company: string) => {
-    const name = `firmkit:computer:production:${company}`;
+    const name = `${SELLER}:computer:production:${company}`;
     ns.get({ name });
     const x = objects.get(name)!;
     return {
@@ -228,7 +231,7 @@ export function computerWorld(extra: Record<string, unknown> = {}, mount?: strin
   };
   const binding = (o: { app?: string; company?: string; access?: "owner" | "open" } = {}): any =>
     // (the tests' WorkerEntrypoint is empty: what the runtime's sets)
-    Object.assign(new (AppComputer as any)({}, env), { env, ctx: { props: { companyId: o.company ?? "firmkit", app: o.app ?? "computer", env: "production", access: o.access ?? "open" } } });
+    Object.assign(new (AppComputer as any)({}, env), { env, ctx: { props: { companyId: o.company ?? SELLER, app: o.app ?? "computer", env: "production", access: o.access ?? "open" } } });
   /** Runs the alarms that are due (as Cloudflare does), until stopped */
   let on = true;
   const busy = new Set<string>();
