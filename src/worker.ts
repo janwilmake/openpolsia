@@ -452,7 +452,7 @@ const worker = {
             // Auto-renew off without the founder's choice (e.g. imported off): the owner told before the end
             const told = await remindAutoRenewOff(env).catch((e) => (console.log("domain auto-renew-off reminders failed", String(e).slice(0, 120)), 0));
             if (told) console.log("domain auto-renew-off reminders", told);
-            // Bought at Cloudflare 7 and 12 days ago: click the registrar's own link (ICANN, 15 days)
+            // Bought at Cloudflare 7 and 12 days ago: click the registrar's own link, if one came (ICANN, 15 days)
             const confirm = await remindRegistrantConfirm(env).catch((e) => (console.log("domain registrant-confirm reminders failed", String(e).slice(0, 120)), 0));
             if (confirm) console.log("domain registrant-confirm reminders", confirm);
             await reconcileRegistrations(env);
