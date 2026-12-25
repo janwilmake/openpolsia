@@ -27,9 +27,18 @@ tool(
   "ffprobe",
   `#!/usr/bin/env node
 const t = String(require("child_process").spawnSync("ffmpeg", ["-hide_banner", "-i", process.argv.at(-1)]).stderr);
-const d = t.match(/Duration: (\\d+):(\\d+):([\\d.]+)/), v = t.match(/Video: (\\w+).*? (\\d{2,5})x(\\d{2,5})/), r = t.match(/rotation of (-?[\\d.]+)/), f = t.match(/([\\d.]+) fps/), a = t.match(/Audio: (\\w+)/);
+const d = t.match(/Duration: (?:N\\/A|(\\d+):(\\d+):([\\d.]+))/), v = t.match(/Video: (\\w+).*? (\\d{2,5})x(\\d{2,5})/), r = t.match(/rotation of (-?[\\d.]+)/), f = t.match(/([\\d.]+) fps/), a = t.match(/Audio: (\\w+)/);
 if (!d) { console.error(t.trim().split("\\n").at(-1)); process.exit(1); }
-console.log(JSON.stringify({ streams: [...(v ? [{ codec_type: "video", codec_name: v[1], width: +v[2], height: +v[3], ...(f ? { r_frame_rate: f[1] + "/1" } : {}), ...(r ? { side_data_list: [{ rotation: +r[1] }] } : {}) }] : []), ...(a ? [{ codec_type: "audio", codec_name: a[1] }] : [])], format: { duration: String(d[1] * 3600 + d[2] * 60 + +d[3]) } }));
+const c = (t.match(/Video: .*?\\([^)]*?\\/[^)]*?\\/([\\w-]+)/) || [])[1];
+const streams = [...(v ? [{ codec_type: "video", codec_name: v[1], width: +v[2], height: +v[3], ...(f ? { r_frame_rate: f[1] + "/1" } : {}), ...(c ? { color_transfer: c } : {}), ...(r ? { side_data_list: [{ rotation: +r[1] }] } : {}) }] : []), ...(a ? [{ codec_type: "audio", codec_name: a[1] }] : [])];
+const format = { duration: d[1] ? String(d[1] * 3600 + d[2] * 60 + +d[3]) : "N/A" };
+const arg = (n) => { const i = process.argv.indexOf(n); return i < 0 ? "" : process.argv[i + 1]; };
+if (!arg("-of").startsWith("csv")) console.log(JSON.stringify({ streams, format }));
+else {
+  // (the values asked for, a line per stream)
+  const [what, keys] = arg("-show_entries").split(":")[0].split("="), of = arg("-select_streams")[0];
+  for (const x of what === "format" ? [format] : streams.filter((x) => !of || x.codec_type[0] === of)) console.log(keys.split(",").map((k) => x[k] ?? "unknown").join(","));
+}
 `
 );
 

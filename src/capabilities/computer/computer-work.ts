@@ -282,6 +282,10 @@ export class ComputerWork {
 
   // ---------- Calls ----------
 
+  /** The one door: every command (run, peek), text (write) and file in (get)
+   *  or out (save, link) a company asks for passes here before anything
+   *  happens. A check of what is asked belongs here; one of a file's bytes in
+   *  fetchIn, saveTo and makeLink, the only places they come in or go out. */
   async op(company: string, op: Op, a: Record<string, unknown>): Promise<Answer> {
     const now = Date.now();
     let s = await this.state();
@@ -464,7 +468,13 @@ export class ComputerWork {
   }
   private async startRun(box: Box, j: Job): Promise<void> {
     const { cmd } = JSON.parse(j.arg) as { cmd: string };
-    if ((await boxIn(box, `cat > ${CTL}/${j.id}.sh`, new Response(cmd + "\n").body!)) !== 0) throw new Error("not written");
+    // (4 MB in reserve: on a full disk the command that empties it still fits)
+    const spare = `${CTL}/spare`;
+    const write = () => boxIn(box, `cat > ${CTL}/${j.id}.sh && { [ -f ${spare} ] || head -c 4194304 /dev/zero > ${spare} 2>/dev/null || rm -f ${spare}; }`, new Response(cmd + "\n").body!);
+    if ((await write()) !== 0) {
+      await boxSh(box, `rm -f ${spare}`);
+      if ((await write()) !== 0) throw new Error("not written");
+    }
     const start = () => boxSh(box, jobStart(j.id), { env: JOB_ENV });
     await start().catch(start);
   }
