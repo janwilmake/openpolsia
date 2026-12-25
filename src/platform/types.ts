@@ -430,6 +430,10 @@ export interface Env {
    *  server (a secret, not in the repo): served as plain text at
    *  /.well-known/openai-apps-challenge (mcp-oauth.ts) */
   OPENAI_APPS_CHALLENGE?: string;
+  /** Meta Muse's server check, "muse-challenge=<hash>" (a secret, not in the
+   *  repo): served as plain text at /.well-known/muse-challenge/<hash>
+   *  (mcp-oauth.ts) */
+  MUSE_CHALLENGE?: string;
   /** Secret: the one account app stores' reviewers sign in to with a
    *  password, "<address> <SHA-256 of the password, hex>" (review-login.ts);
    *  unset: no such login */

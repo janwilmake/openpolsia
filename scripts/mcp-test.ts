@@ -9291,6 +9291,28 @@ await test("OpenAI's domain challenge: the OPENAI_APPS_CHALLENGE secret as plain
   delete env.OPENAI_APPS_CHALLENGE;
 });
 
+await test("Meta Muse's server check: the MUSE_CHALLENGE line as plain text at /.well-known/muse-challenge/<its hash>, 404 while unset or for another hash", async () => {
+  const hash = "9f".repeat(32);
+  const path = "/.well-known/muse-challenge/" + hash;
+  delete env.MUSE_CHALLENGE;
+  assert.equal((await call(FK + path)).status, 404, "unset");
+  env.MUSE_CHALLENGE = ` muse-challenge=${hash}\n`;
+  // firmkit.ai is the host Muse checks (the MCP server URL in its specs)
+  for (const site of ["https://firmkit.ai", FK, ORIGIN]) {
+    const res = await call(site + path);
+    assert.equal(res.status, 200, site);
+    assert.equal(res.headers.get("location"), null, "no redirect");
+    assert.match(res.headers.get("content-type") || "", /^text\/plain/);
+    assert.equal(await res.text(), "muse-challenge=" + hash, "the exact line, nothing else");
+    assert.equal((await call(site + "/.well-known/muse-challenge/" + "ab".repeat(32))).status, 404, "another hash");
+    assert.equal((await call(site + "/.well-known/muse-challenge/")).status, 404, "no hash");
+    assert.equal((await call(site + path, { method: "POST" })).status, 405);
+  }
+  env.MUSE_CHALLENGE = "something else";
+  assert.equal((await call(FK + path)).status, 404, "a secret that isn't a challenge line");
+  delete env.MUSE_CHALLENGE;
+});
+
 await test("Firmkit: MCP on firmkit.cc speaks Firmkit (initialize, tools, skills with their digests); a Firmkit company's addresses on firmkit.cloud", async () => {
   const token = await tokenOn(FK, nine);
   const init = (await (await rpcOn(FK, token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "1" } } })).json()) as any;

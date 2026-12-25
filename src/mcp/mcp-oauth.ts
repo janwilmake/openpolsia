@@ -9,8 +9,9 @@
 //   same name and redirect URIs gets the client it has; new clients are
 //   limited per IP address and in all), the token endpoint
 //   (POST /oauth/token), revocation (POST /oauth/revoke), Glama's
-//   ownership file (/.well-known/glama.json) and OpenAI's domain challenge
-//   (/.well-known/openai-apps-challenge). These take no
+//   ownership file (/.well-known/glama.json), OpenAI's domain challenge
+//   (/.well-known/openai-apps-challenge) and Meta Muse's
+//   (/.well-known/muse-challenge/<hash>). These take no
 //   cookies: a client proves itself with a code and its PKCE verifier, or a
 //   refresh token (and its secret, if it registered one).
 // - the signed-in founder: GET /oauth/authorize (without a session: Google
@@ -244,6 +245,23 @@ function openaiAppsChallenge(env: Env): Response {
   const token = (env.OPENAI_APPS_CHALLENGE ?? "").trim();
   if (!token) return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
   return new Response(token, { headers: { ...CORS, "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+}
+
+/** /.well-known/muse-challenge/<hash>: the file Meta Muse's connector
+ *  portal asks for before it reviews an MCP connector (Technical details,
+ *  Verify server): exactly "muse-challenge=<hash>" as plain text, HTTP 200,
+ *  no sign-in or redirect. It comes from the MUSE_CHALLENGE secret, set to
+ *  that line (wrangler secret put MUSE_CHALLENGE --env prod: live without a
+ *  deploy), never from the repo; 404 while it isn't set, and for any other
+ *  hash. Muse's challenge expires after a week: a new one is a new secret. */
+export const MUSE_CHALLENGE_PREFIX = "/.well-known/muse-challenge/";
+function museChallenge(env: Env, path: string): Response {
+  const line = (env.MUSE_CHALLENGE ?? "").trim();
+  const hash = path.slice(MUSE_CHALLENGE_PREFIX.length);
+  if (!/^muse-challenge=[0-9a-f]{16,128}$/.test(line) || !/^[0-9a-f]{16,128}$/.test(hash) || line !== "muse-challenge=" + hash) {
+    return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+  }
+  return new Response(line, { headers: { ...CORS, "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
 }
 
 // ---------- Secrets and hashes ----------
@@ -1112,9 +1130,11 @@ export async function handleMcpOAuth(request: Request, env: Env, url: URL, auth:
     path === "/oauth/token" ||
     path === "/oauth/revoke" ||
     path === "/.well-known/glama.json" ||
-    path === "/.well-known/openai-apps-challenge";
+    path === "/.well-known/openai-apps-challenge" ||
+    path.startsWith(MUSE_CHALLENGE_PREFIX);
   if (isPublic && m === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
   if (path === "/.well-known/openai-apps-challenge" && m === "GET") return openaiAppsChallenge(env);
+  if (path.startsWith(MUSE_CHALLENGE_PREFIX) && m === "GET") return museChallenge(env, path);
   if (path === "/.well-known/glama.json" && m === "GET") return Response.json(GLAMA_CONNECTOR, { headers: { ...CORS, "Cache-Control": "public, max-age=3600" } });
   if (path === "/.well-known/oauth-authorization-server" && m === "GET") return json(authorizationServerMetadata(issuer, autoConnectOn(env)));
   const metadata = metadataFor(path);
