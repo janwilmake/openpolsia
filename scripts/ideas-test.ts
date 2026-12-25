@@ -33,9 +33,9 @@ import { accessSql, insertTransfer } from "../src/platform/members";
 import { completeTransfer } from "../src/platform/handover";
 import { BRANDS } from "../src/platform/brand";
 import { LANG_CODES, stringsOf } from "../src/platform/strings";
-import { ideasEmail, statusLine, unlinked } from "../src/platform/ideas/email";
+import { ideasEmail, newsSubject, statusLine, unlinked } from "../src/platform/ideas/email";
 import { numbersOf } from "../src/platform/ideas/facts";
-import { DAILY_PROMPT, IDEAS_TOOLS, KEEP_DAYS, pruneIdeas, retryIdeas, runIdeasTool, sendTastes, settleIdeas } from "../src/platform/ideas/ideas";
+import { DAILY_PROMPT, IDEAS_TOOLS, KEEP_DAYS, pruneIdeas, retryIdeas, runIdeasTool, sendNews, sendTastes, settleIdeas } from "../src/platform/ideas/ideas";
 import { ideasStopUrl } from "../src/platform/ideas/links";
 import { forgetCompanyIdeas } from "../src/platform/ideas/forget";
 import { mailText } from "../src/platform/ideas/mime";
@@ -1441,12 +1441,156 @@ await test("the funnel: founders by week and app, each step once; chat runs and 
   assert.ok(ideasFunnelSection(null).includes("Not available"));
 });
 
+const waits = (id: string, userId: string, companyId: string, at: number, kind = "act") =>
+  run(`INSERT INTO confirmation (id, user_id, company_id, kind, card_id, status, title, payload, created_at, expires_at) VALUES (?, ?, ?, ?, ?, 'pending', 'Refund SECRET-CUSTOMER', '{}', ?, ?)`, id, kind === "post" ? "" : userId, companyId, kind, kind === "post" ? id : null, at, at + 7 * DAY);
+const logged = (id: number, at: number, over: Record<string, unknown> = {}) => ({ id, at: iso(at), updatedAt: iso(at), who: "ann@example.com", mode: "engine", intention: "Weekly SEO", did: "", result: "done", note: null, resolvedBy: null, ...over });
+const quietDo = async () => ({ apps: [], mailWaiting: 0, cards: 0 });
+const plainOf = (m: any) => m.text.replaceAll("\u2060", "");
+const newsReset = () => {
+  reset();
+  mails = [];
+  overview = quietDo;
+  main.exec(`DELETE FROM confirmation; DELETE FROM mcp_call;`);
+};
+
+await test("the email starts with what waits for approval (the number /approvals has, one button to it), then what the routines did since the last email, then the ideas", async () => {
+  newsReset();
+  company("news2", "ann", "Beta News");
+  await send("ann", [idea("a1")], T0 - DAY);
+  assert.ok(!lastMail().html.includes("/approvals"), "nothing waits: no button");
+  waits("cf_1", "ann", "a1", T0 - 3 * DAY);
+  waits("cf_2", "ann", "news2", T0 - HOUR, "post");
+  waits("cf_3", "bob", "b1", T0 - HOUR);
+  called("a1", T0 - HOUR, "companyLog", { action: "add" });
+  called("news2", T0 - 2 * DAY, "companyLog", { action: "add" });
+  const asked: string[] = [];
+  overview = async (id) => {
+    asked.push(id);
+    return {
+      ...(await quietDo()),
+      log: [
+        logged(9, T0 - HOUR, { did: 'Published <b>two</b> articles, see evil.example/x' }),
+        logged(8, T0 - 2 * HOUR, { intention: "Post on LinkedIn", result: "failed" }),
+        logged(7, T0 - 3 * HOUR, { did: "FOUNDER-DID", mode: "founder" }),
+        logged(6, T0 - 3 * HOUR, { did: "NOT-YET", result: "pending" }),
+        logged(5, T0 - 3 * HOUR, { did: "OUR-LINE", who: "Open Access" }),
+        logged(4, T0 - 2 * DAY, { did: "Resolved today", updatedAt: iso(T0 - 3 * HOUR) }),
+        logged(3, T0 - 2 * DAY, { did: "BEFORE-THE-LAST-EMAIL" })
+      ]
+    };
+  };
+  const r = await send("ann", [idea("news2")]);
+  assert.equal(r.isError, false, r.text);
+  assert.deepEqual(asked, ["a1"], "only the company whose log was written since is asked");
+  const m = lastMail();
+  const plain = plainOf(m);
+  assert.match(plain, /^Waiting for your approval: 2\nOpen your approvals: https:\/\/openpolsia\.com\/approvals\n/);
+  assert.match(plain, /What your routines did\n\nAcme 24\n(7 days: .*\n)?- Published <b>two<\/b> articles, see evil\.example\/x\n- Didn't work: Post on LinkedIn\n- Resolved today\n/);
+  assert.ok(plain.indexOf("Resolved today") < plain.indexOf("Fix the order form"), "the ideas come last");
+  assert.doesNotMatch(m.text + m.html, /FOUNDER-DID|NOT-YET|OUR-LINE|BEFORE-THE-LAST-EMAIL|SECRET-CUSTOMER/);
+  assert.ok(m.html.replaceAll("\u2060", "").includes("&lt;b&gt;two&lt;/b&gt;") && !m.html.includes("evil.example/x"), "a routine's words are text, and no link");
+  assert.equal(hrefs(m.html).filter((l) => l === "https://openpolsia.com/approvals").length, 1);
+  assert.equal(q(`SELECT news FROM ideas_email ORDER BY at DESC LIMIT 1`)[0].news, 0);
+  // More than fits, and the company's object down: the ideas still go
+  overview = async () => ({ ...(await quietDo()), log: Array.from({ length: 7 }, (_, k) => logged(20 - k, T0 + DAY - HOUR, { did: k ? `Did ${"word ".repeat(90)}` : "First" })) });
+  called("a1", T0 + DAY - HOUR, "companyLog");
+  await send("ann", [idea("a1")], T0 + DAY);
+  assert.match(plainOf(lastMail()), /- First\n(- Did [word ]+…\n){3}- and 3 more\n/);
+  overview = async () => {
+    throw new Error("down");
+  };
+  called("a1", T0 + 2 * DAY - HOUR, "companyLog");
+  assert.equal((await send("ann", [idea("a1")], T0 + 2 * DAY)).isError, false);
+  assert.doesNotMatch(lastMail().text, /What your routines did/);
+  run(`DELETE FROM company WHERE id = 'news2'`);
+});
+
+await test("a run that skips for a day: the routines' news and new approvals go out alone, once; the same approvals waiting are no news", async () => {
+  newsReset();
+  await send("ann", [idea("a1", { title: "Yesterday's" })], T0 - DAY, { lang: "nl" });
+  const didToday = (at: number) => {
+    called("a1", at, "companyLog");
+    overview = async () => ({ ...(await quietDo()), log: [logged(1, at, { did: "Artikel geplaatst" })] });
+  };
+  didToday(T0 - HOUR);
+  mails = [];
+  await skip("ann", T0);
+  assert.equal(mails.length, 0, "the skip itself mails nothing");
+  assert.equal(await sendNews(env, T0 + HOUR), 1);
+  const m = lastMail();
+  assert.equal(m.subject, "Acme 24: wat je routines deden");
+  assert.match(plainOf(m), /^Wat je routines deden\n\nAcme 24\n(7 dagen: .*\n)?- Artikel geplaatst\n/);
+  const stop = await ideasStopUrl(SECRET, "ann", BRANDS.openpolsia);
+  assert.ok(m.html.includes(stop) && m.headers["List-Unsubscribe"] === `<${stop}>`);
+  assert.equal(await sendNews(env, T0 + 2 * HOUR), 0, "once");
+  assert.equal(mails.length, 1);
+  assert.equal((await send("ann", [idea("a1")], T0 + 3 * HOUR)).isError, true, "its 20 hours count");
+  // No ideas in it: no miss, and the dashboard keeps the last ideas
+  assert.equal((await tool("ann", "dailyIdeas", {}, T0 + 23 * HOUR)).json.missesInARow, 1);
+  assert.deepEqual((await lastIdeas(DB, "ann"))!.ideas.map((i) => i.title), ["Yesterday's"]);
+  // The next day only an approval is new; the day after it still waits
+  waits("cf_1", "ann", "a1", T0 + 20 * HOUR);
+  await skip("ann", T0 + DAY);
+  assert.equal(await sendNews(env, T0 + 25 * HOUR), 1);
+  assert.equal(lastMail().subject, "Wacht op je goedkeuring: 1");
+  await skip("ann", T0 + 2 * DAY);
+  assert.equal(await sendNews(env, T0 + 49 * HOUR), 0, "no second email about the same one");
+});
+
+await test("no news email: a longer pause, a stop, a run in the chat, no run now, an unconfirmed address, a company with customer data; a deleted company's isn't tried again", async () => {
+  const ready = () => {
+    newsReset();
+    called("a1", T0 - HOUR, "companyLog");
+    overview = async () => ({ ...(await quietDo()), log: [logged(1, T0 - HOUR, { did: "Did it" })] });
+  };
+  const none: [string, () => unknown, number?][] = [
+    ["a longer pause", () => skip("ann", T0, { days: 3 })],
+    ["a day's skip inside a longer pause", async () => (await skip("ann", T0 - DAY, { days: 4 }), await skip("ann", T0))],
+    ["a stop", async () => (await skip("ann", T0), await tool("ann", "setDailyIdeas", { on: false }))],
+    ["a run in the chat", () => skip("ann", T0, { founderAsks: true })],
+    ["no run", () => {}],
+    ["a run of hours ago", () => skip("ann", T0), 3 * HOUR],
+    ["an unconfirmed address", async () => (await skip("ann", T0), run(`UPDATE "user" SET emailVerified = 0 WHERE id = 'ann'`))]
+  ];
+  for (const [what, before, later] of none) {
+    ready();
+    await before();
+    assert.equal(await sendNews(env, T0 + (later ?? HOUR)), 0, what);
+    assert.equal(mails.length, 0, what);
+    run(`UPDATE "user" SET emailVerified = 1 WHERE id = 'ann'`);
+  }
+  // Customer data: nothing of that company in the email
+  ready();
+  run(`UPDATE company SET customer_data_at = ? WHERE id = 'a1'`, iso(T0 - DAY));
+  await skip("ann", T0);
+  assert.equal(await sendNews(env, T0 + HOUR), 0, "a company with customer data");
+  run(`UPDATE company SET customer_data_at = NULL WHERE id = 'a1'`);
+  // Refused: nothing kept, the next hour tries again
+  ready();
+  await skip("ann", T0);
+  resend = [422];
+  assert.equal(await sendNews(env, T0 + 60_000), 0);
+  assert.equal(count("ideas_email"), 0);
+  assert.equal(await sendNews(env, T0 + HOUR), 1);
+  // Not confirmed by the mail service, then the company goes
+  ready();
+  await skip("ann", T0);
+  resend = [503, 503];
+  await sendNews(env, T0 + HOUR);
+  assert.equal(count("ideas_email", "mail IS NOT NULL"), 1);
+  assert.ok(!tries[0].body.includes('"companies"'), "our own note isn't sent along");
+  await forgetCompanyIdeas(DB, "a1");
+  assert.equal(count("ideas_email", "mail IS NOT NULL"), 0);
+  newsReset();
+});
+
 await test("the email in every language: filled in, with the stop link", () => {
   for (const lang of LANG_CODES) {
-    const m = ideasEmail({ brand: BRANDS.firmkit, lang, now: T0, stopUrl: "https://firmkit.ai/ideas/stop/x", ask: true, turnOn: "https://firmkit.ai/dashboard", ideas: [{ company: { id: "x", name: "Acme" }, lastActive: iso(T0 - 3 * DAY), numbers: { visitors: 1200, visitorsBefore: 3, signups: 1, signupsBefore: 0, revenue: [{ currency: "eur", amount: 1200 }], revenueBefore: [], measuredBefore: true, quiet: false }, status: "s", title: "t", pitch: "p", button: "b", url: "https://firmkit.ai/i/x" }] });
+    const m = ideasEmail({ brand: BRANDS.firmkit, lang, now: T0, news: { waiting: 3, fresh: true, did: [{ company: { id: "x", name: "Acme" }, lines: [{ text: "Did it", failed: false }, { text: "Tried", failed: true }], more: 2, numbers: null }] }, stopUrl: "https://firmkit.ai/ideas/stop/x", ask: true, turnOn: "https://firmkit.ai/dashboard", ideas: [{ company: { id: "x", name: "Acme" }, lastActive: iso(T0 - 3 * DAY), numbers: { visitors: 1200, visitorsBefore: 3, signups: 1, signupsBefore: 0, revenue: [{ currency: "eur", amount: 1200 }], revenueBefore: [], measuredBefore: true, quiet: false }, status: "s", title: "t", pitch: "p", button: "b", url: "https://firmkit.ai/i/x" }] });
     assert.doesNotMatch(m.text + m.html.replace(/<style>.*<\/style>/s, ""), /[{}]|undefined|NaN|OpenPolsia/, lang);
     assert.ok(m.text.includes("https://firmkit.ai/ideas/stop/x"), lang);
   }
+  for (const lang of LANG_CODES) for (const did of [[], [{ company: { id: "x", name: "Acme" }, lines: [], more: 0 }], [1, 2].map((k) => ({ company: { id: `${k}`, name: "Acme" }, lines: [], more: 0 }))]) assert.doesNotMatch(newsSubject({ waiting: 2, fresh: true, did }, lang), /[{}]|undefined/, lang);
 });
 
 await test("the figures above an idea: no 'was' for a company that was never measured before, zero in the same currency; delete only under a company nobody visits or works on", async () => {

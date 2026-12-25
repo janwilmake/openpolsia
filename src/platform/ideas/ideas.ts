@@ -9,6 +9,9 @@
 //   email to the founder's own address (email.ts), at most one in 20 hours,
 //   or none for some days. That is how we know the routine is on (ideas_run).
 //   With when: tomorrow, one email ever, to see what it is like (sendTastes).
+//   The email starts with what waits for approval and what their routines did
+//   (news.ts); when a run skips for a day and there is something new of
+//   those, we send that alone (sendNews).
 // - setDailyIdeas: on or off, the founder's own word.
 // - startIdea: an email's button opens the founder's AI with a short message
 //   that has the idea's code (links.ts); this gives the whole idea, and is
@@ -38,8 +41,9 @@ import { doFacts, doneIn, moneyLine, noNumbers, numbersOf, unfinishedOf, utcDay,
 import { EVERY_MS, mayTaste, nextMorning } from "./state";
 import { validTimeZone } from "../../capabilities/social/post-schedule";
 import { turnOnUrl } from "../pages/routines-button";
-import { figureProblem, fillNumbers, ideasAddress, ideasEmail, NUMBERS, oneLine, type EmailIdea } from "./email";
+import { figureProblem, fillNumbers, ideasAddress, ideasEmail, newsSubject, NUMBERS, oneLine, type EmailIdea } from "./email";
 import { IDEA_PATH, ideasStopUrl } from "./links";
+import { newsOf, type News } from "./news";
 import { contextShown, readContexts } from "../company-context";
 import { attestAnswer, attestationMissing } from "../customer-data";
 import { requireDpa } from "../subprocessors";
@@ -72,6 +76,8 @@ export const KEEP_DAYS = 180;
  *  tried again (the mail provider knows its key for 24 hours) */
 const SEND_MS = 20_000;
 const RETRY_MS = EVERY_MS;
+/** After a run that skipped: two rounds of the hourly cron */
+const NEWS_MS = 2 * 3600_000 + 10 * 60_000;
 /** Companies shown in full, and in one line each */
 const FULL = 5;
 const SHORT = 60;
@@ -266,11 +272,11 @@ const list = (json: string | null): string[] => {
 
 // ---------- dailyIdeas ----------
 
-/** Emails since the last one that did something, the last 20 hours' left out */
+/** Emails with ideas since the last one that did something, the last 20 hours' left out */
 async function missesOf(db: D1Database, userId: string, now: number): Promise<number> {
   const r = await db
     .prepare(
-      `SELECT COUNT(*) AS n FROM ideas_email e WHERE e.user_id = ?1 AND e.at <= ?2
+      `SELECT COUNT(*) AS n FROM ideas_email e WHERE e.user_id = ?1 AND e.news = 0 AND e.at <= ?2
           AND e.at > COALESCE((SELECT MAX(i.sent_at) FROM idea i WHERE i.user_id = ?1 AND (i.clicked_at IS NOT NULL OR i.started_at IS NOT NULL)), '')`
     )
     .bind(userId, iso(now - EVERY_MS))
@@ -590,7 +596,7 @@ async function sendIdeas(env: Env, who: IdeasCaller, a: Record<string, unknown>,
       .first();
     return planned ? answer({ planned: sendAt, ideas: picked.map((p) => ({ title: p.title, company: p.company!.name })) }) : fail("They had this one already. Nothing was planned.");
   }
-  const out = await deliver(env, { userId, email: user.email, brand: brandOf(user.brand), grantId: who.grant.id, subject, lang, picked: picked.map((p) => ({ ...p, company: p.company! })), now });
+  const out = await deliver(env, { userId, email: user.email, brand: brandOf(user.brand), grantId: who.grant.id, subject, lang, picked: picked.map((p) => ({ ...p, company: p.company! })), companies, now });
   if ("error" in out) return fail(out.error);
   await saveState(db, userId, { learned, lang, skipUntil: null, skipAt: null, reason: null }).catch((e) => console.error("ideas state not saved", String(e).slice(0, 160)));
   await recordRun(db, who, companies.map((c) => c.id), asked, now);
@@ -615,8 +621,8 @@ interface Draft {
 }
 
 /** Sent as it is kept (ideas_email.mail), so a second try is the same mail */
-type KeptMail = Omit<PlatformEmail, "brand"> & { brand: string };
-async function post(env: Env, id: string, mail: KeptMail): Promise<"sent" | "refused" | "unknown"> {
+type KeptMail = Omit<PlatformEmail, "brand"> & { brand: string; /** The companies it is about: one that goes takes it along (forget.ts) */ companies?: string[] };
+async function post(env: Env, id: string, { companies: _, ...mail }: KeptMail): Promise<"sent" | "refused" | "unknown"> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<"unknown">((r) => (timer = setTimeout(() => r("unknown"), SEND_MS)));
   return Promise.race([platformEmailOutcome(env.RESEND_API_KEY, { ...mail, brand: brandOf(mail.brand) }, `ideas:${id}`), late]).finally(() => clearTimeout(timer));
@@ -626,14 +632,17 @@ const settled = (db: D1Database, id: string) => db.prepare(`UPDATE ideas_email S
 /** The email, with texts that were checked: our numbers filled in, the 20
  *  hours taken, the ideas kept. waits: the mail service gave no clear answer,
  *  so it may have arrived: kept, and tried again (retryIdeas). taste: it
- *  ends with the button to turn it on */
+ *  ends with the button to turn it on. companies: the ones it may be about.
+ *  news: read already (sendNews), else read here; then picked may be empty */
 async function deliver(
   env: Env,
-  o: { userId: string; email: string; brand: Brand; grantId: string; subject: string; lang: Lang; picked: Picked[]; now: number; taste?: boolean }
+  o: { userId: string; email: string; brand: Brand; grantId: string; subject: string; lang: Lang; picked: Picked[]; companies: Company[]; now: number; taste?: boolean; news?: News }
 ): Promise<{ ideas: { title: string; company: string; code: string }[]; waits: boolean } | { error: string }> {
   const db = env.DB;
   const { userId, brand, subject, lang, picked, now } = o;
-  const numbers = await numbersOf(db, [...new Set(picked.map((p) => p.company.id))], now);
+  const news = o.news ?? (await newsOf(env, userId, o.companies, `https://${brand.siteDomain}`, now));
+  const aboutIds = [...new Set([...picked.map((p) => p.company.id), ...news.did.map((d) => d.company.id)])];
+  const numbers = await numbersOf(db, aboutIds, now);
   const n = (id: string): Numbers => numbers.get(id) ?? noNumbers();
   const [app, misses, about, taken] = await Promise.all([appRefOf(db, o.grantId), missesOf(db, userId, now), introOf(db, userId), db.prepare(`SELECT code FROM idea WHERE user_id = ?`).bind(userId).all<{ code: string }>()]);
   const codes = new Set((taken.results ?? []).map((r) => r.code));
@@ -648,7 +657,7 @@ async function deliver(
       return { id: crypto.randomUUID(), code, hash: await ideaTokenHash(token), company: c, kind: p.kind, prompt: p.prompt, status: say(p.status), title: say(p.title), pitch: say(p.pitch), button: say(p.button), url: `https://${brand.siteDomain}${IDEA_PATH}${token}` };
     })
   );
-  const filledSubject = fillNumbers(subject, n(picked[0].company.id), lang);
+  const filledSubject = picked.length ? fillNumbers(subject, n(picked[0].company.id), lang) : subject;
   const stop = await ideasStopUrl(env.BETTER_AUTH_SECRET, userId, brand);
 
   const body = ideasEmail({
@@ -656,20 +665,22 @@ async function deliver(
     lang,
     stopUrl: stop,
     now,
-    ask: misses >= ASK_AFTER && !about,
+    ask: picked.length > 0 && misses >= ASK_AFTER && !about,
+    // (a company with an idea has its numbers there)
+    news: { ...news, did: news.did.map((d) => ({ ...d, numbers: picked.some((p) => p.company.id === d.company.id) ? null : n(d.company.id) })) },
     ...(o.taste ? { turnOn: turnOnUrl(brand, lang, app) } : {}),
     ideas: ready.map((r): EmailIdea => ({ company: r.company, lastActive: r.company.last_change || r.company.created_at, numbers: n(r.company.id), status: r.status, title: r.title, pitch: r.pitch, button: r.button, url: r.url }))
   });
   const from = ideasAddress(brand);
-  const mail: KeptMail = { to: o.email, subject: filledSubject, ...body, brand: brand.id, from, replyTo: from, textIsData: true, headers: { "List-Unsubscribe": `<${stop}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" } };
+  const mail: KeptMail = { to: o.email, subject: filledSubject, ...body, brand: brand.id, companies: aboutIds, from, replyTo: from, textIsData: true, headers: { "List-Unsubscribe": `<${stop}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" } };
 
   // Taken before anything goes out, with the ideas, in one go: of two calls
   // at once, one gets it
   const id = crypto.randomUUID();
   const [taking] = await db.batch([
     db
-      .prepare(`INSERT INTO ideas_email (id, user_id, at, subject, grant_id, mail) SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE NOT EXISTS (SELECT 1 FROM ideas_email WHERE user_id = ?2 AND at > ?7) RETURNING id`)
-      .bind(id, userId, iso(now), filledSubject, o.grantId, JSON.stringify(mail), iso(now - EVERY_MS)),
+      .prepare(`INSERT INTO ideas_email (id, user_id, at, subject, grant_id, mail, news) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8 WHERE NOT EXISTS (SELECT 1 FROM ideas_email WHERE user_id = ?2 AND at > ?7) RETURNING id`)
+      .bind(id, userId, iso(now), filledSubject, o.grantId, JSON.stringify(mail), iso(now - EVERY_MS), picked.length ? 0 : 1),
     ...ready.map((r) =>
       db
         .prepare(
@@ -679,7 +690,7 @@ async function deliver(
         .bind(r.id, userId, r.company.id, id, r.code, r.hash, app, lang, r.kind, r.title, r.pitch, r.prompt, iso(now))
     )
   ]);
-  if (!taking.results?.length) return { error: "An email with ideas went to the founder in the last 20 hours: no second one. Nothing was sent." };
+  if (!taking.results?.length) return { error: "An email went to the founder in the last 20 hours: no second one. Nothing was sent." };
   const giveBack = () => db.batch([db.prepare(`DELETE FROM idea WHERE email_id = ?`).bind(id), db.prepare(`DELETE FROM ideas_email WHERE id = ?`).bind(id)]).catch((e) => console.error("ideas email not given back", String(e).slice(0, 160)));
   if (!(await reserveDailyCap(db, "ideas_email"))) {
     await giveBack();
@@ -693,7 +704,7 @@ async function deliver(
   // No clear answer: it may have arrived, so the ideas stay. Once more now, then by the cron
   if (got === "unknown") got = await post(env, id, mail);
   if (got !== "unknown") await settled(db, id).catch((e) => console.error("ideas email not settled", String(e).slice(0, 160)));
-  console.log(JSON.stringify({ ideas: got, n: ready.length, ...(o.taste ? { taste: true } : {}) }));
+  console.log(JSON.stringify({ ideas: got, n: ready.length, waiting: news.waiting, did: news.did.length, ...(o.taste ? { taste: true } : {}) }));
   return { ideas: ready.map((r) => ({ title: r.title, company: r.company.name, code: r.code })), waits: got === "unknown" };
 }
 
@@ -738,11 +749,12 @@ export async function sendTastes(env: Env, now = Date.now()): Promise<number> {
   let sent = 0;
   for (const r of results ?? []) {
     const d = JSON.parse(r.draft) as Draft;
-    const own = new Map((await companiesOf(db, r.user_id, r.grant_id)).map((c) => [c.id, c]));
+    const companies = await companiesOf(db, r.user_id, r.grant_id);
+    const own = new Map(companies.map((c) => [c.id, c]));
     const picked = d.ideas.flatMap((i): Picked[] => (own.has(i.company) ? [{ ...i, company: own.get(i.company)! }] : []));
     const ok =
       r.email && r.verified && picked.length && (await mayTaste(db, r.user_id, now))
-        ? await deliver(env, { userId: r.user_id, email: r.email, brand: brandOf(r.brand), grantId: r.grant_id, subject: d.subject, lang: d.lang, picked, now, taste: true }).catch((e) => {
+        ? await deliver(env, { userId: r.user_id, email: r.email, brand: brandOf(r.brand), grantId: r.grant_id, subject: d.subject, lang: d.lang, picked, companies, now, taste: true }).catch((e) => {
             // One that fails never holds up the others
             console.error("planned ideas not sent", String(e).slice(0, 160));
             return { error: "failed" };
@@ -751,6 +763,40 @@ export async function sendTastes(env: Env, now = Date.now()): Promise<number> {
     if (ok && "ideas" in ok) sent++;
     else if (ok && now - Date.parse(r.send_at) < DAY / 2) continue;
     await db.prepare(`UPDATE ideas_taste SET email = NULL WHERE user_id = ? AND email = ?`).bind(r.user_id, r.draft).run();
+  }
+  return sent;
+}
+
+/** The hourly cron: a run just skipped for a day (nothing worth an idea), and
+ *  since the last email a routine did something or a new approval waits: that
+ *  alone, with the same 20 hours, stop and address. A longer pause was chosen
+ *  because they want less: nothing then. The same approvals still waiting are
+ *  no news. */
+export async function sendNews(env: Env, now = Date.now()): Promise<number> {
+  const db = env.DB;
+  const { results } = await db
+    .prepare(
+      `SELECT r.user_id, r.grant_id, s.lang, u.email, u.brand FROM ideas_run r JOIN ideas_state s ON s.user_id = r.user_id JOIN "user" u ON u.id = r.user_id
+        WHERE r.asked = 0 AND r.day >= ?1 AND r.at > ?2 AND s.stopped_at IS NULL AND s.skip_at = r.at
+          AND julianday(s.skip_until) - julianday(s.skip_at) < 1 AND u.email IS NOT NULL AND u.emailVerified = 1
+          AND NOT EXISTS (SELECT 1 FROM ideas_email e WHERE e.user_id = r.user_id AND e.at > ?3) ORDER BY r.at LIMIT 200`
+    )
+    .bind(utcDay(now - NEWS_MS), iso(now - NEWS_MS), iso(now - EVERY_MS))
+    .all<{ user_id: string; grant_id: string; lang: string | null; email: string; brand: string | null }>();
+  let sent = 0;
+  for (const r of results ?? []) {
+    try {
+      const brand = brandOf(r.brand);
+      const lang: Lang = isLang(r.lang) ? r.lang : "en";
+      const companies = await companiesOf(db, r.user_id, r.grant_id);
+      const news = await newsOf(env, r.user_id, companies, `https://${brand.siteDomain}`, now);
+      if (!news.fresh) continue;
+      const out = await deliver(env, { userId: r.user_id, email: r.email, brand, grantId: r.grant_id, subject: newsSubject(news, lang), lang, picked: [], companies, now, news });
+      if ("ideas" in out) sent++;
+    } catch (e) {
+      // One that fails never holds up the others
+      console.error("routines' news not sent", String(e).slice(0, 160));
+    }
   }
   return sent;
 }

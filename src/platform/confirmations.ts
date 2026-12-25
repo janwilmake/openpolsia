@@ -172,13 +172,14 @@ export async function closeCardConfirmation(db: D1Database, companyId: string, c
 /** The companies whose posts user ?1 decides: their own, and those they are an admin of */
 const POSTS_OF = `SELECT id FROM "company" WHERE user_id = ?1 UNION SELECT company_id FROM company_member WHERE user_id = ?1 AND role = 'admin'`;
 
-/** What waits on /approvals: the founder's own confirmations, and posts */
-export async function pendingCount(db: D1Database, userId: string, now = Date.now()): Promise<number> {
+/** What waits on /approvals: the founder's own confirmations, and posts.
+ *  after: only what was asked later than that */
+export async function pendingCount(db: D1Database, userId: string, now = Date.now(), after = 0): Promise<number> {
   const [own, posts] = await Promise.all([
-    passkeyCount(db, userId, now),
+    passkeyCount(db, userId, now, null, after),
     db
-      .prepare(`SELECT COUNT(*) AS n FROM confirmation f JOIN "company" c ON c.id = f.company_id WHERE f.company_id IN (${POSTS_OF}) AND f.card_id IS NOT NULL AND f.kind = 'post' AND f.status = 'pending'`)
-      .bind(userId)
+      .prepare(`SELECT COUNT(*) AS n FROM confirmation f JOIN "company" c ON c.id = f.company_id WHERE f.company_id IN (${POSTS_OF}) AND f.card_id IS NOT NULL AND f.kind = 'post' AND f.status = 'pending' AND f.created_at > ?2`)
+      .bind(userId, after)
       .first<{ n: number }>()
       .catch(() => null)
   ]);
@@ -187,13 +188,13 @@ export async function pendingCount(db: D1Database, userId: string, now = Date.no
 
 /** The founder's own pending confirmations, as far as they still own the
  *  company (a handover since: no longer theirs to confirm). Without posts. */
-async function passkeyCount(db: D1Database, userId: string, now = Date.now(), grantId: string | null = null): Promise<number> {
+async function passkeyCount(db: D1Database, userId: string, now = Date.now(), grantId: string | null = null, after = 0): Promise<number> {
   const row = await db
     .prepare(
-      `SELECT COUNT(*) AS n FROM confirmation f JOIN "company" c ON c.id = f.company_id AND c.user_id = f.user_id WHERE f.user_id = ?1 AND f.kind != 'post' AND f.status = 'pending' AND f.expires_at > ?2
+      `SELECT COUNT(*) AS n FROM confirmation f JOIN "company" c ON c.id = f.company_id AND c.user_id = f.user_id WHERE f.user_id = ?1 AND f.kind != 'post' AND f.status = 'pending' AND f.expires_at > ?2 AND f.created_at > ?4
          AND NOT EXISTS (SELECT 1 FROM mcp_grant g WHERE g.id = ?3 AND g.client_id = 'claude-auto-connect' AND g.company_id IS NOT f.company_id)`
     )
-    .bind(userId, now, grantId)
+    .bind(userId, now, grantId, after)
     .first<{ n: number }>()
     .catch(() => null);
   return Number(row?.n || 0);
