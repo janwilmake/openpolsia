@@ -107,7 +107,7 @@ export const somethingBuilt = async (db: D1Database, userId: string): Promise<bo
 export async function mayTaste(db: D1Database, userId: string, now = Date.now()): Promise<boolean> {
   const s = await ideasStatus(db, userId, now);
   if (s.state === "on" || s.state === "stopped") return false;
-  return !(await db.prepare(`SELECT 1 AS x FROM ideas_email WHERE user_id = ?`).bind(userId).first()) && (await somethingBuilt(db, userId));
+  return !(await db.prepare(`SELECT 1 AS x FROM ideas_email WHERE user_id = ? AND news = 0`).bind(userId).first()) && (await somethingBuilt(db, userId));
 }
 
 /** What the clock in a time zone shows, as if it were UTC */

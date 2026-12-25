@@ -225,7 +225,7 @@ export const fr: Strings = {
     approvals: "Voir ce qui attend votre accord",
     did: "Ce que vos routines ont fait",
     didAt: "ce que vos routines ont fait",
-    failed: "N'a pas marché : {what}",
+    failed: "Ça n'a pas marché : {what}",
     more: "et {n} de plus",
     footer: "Écrit par votre propre IA à partir de ce qui s'est passé dans vos entreprises. Répondez avec ce que vous préférez faire, ou {stop}.",
     stop: "arrêtez ces e-mails",

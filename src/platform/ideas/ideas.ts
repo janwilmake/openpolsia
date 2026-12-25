@@ -284,8 +284,9 @@ async function missesOf(db: D1Database, userId: string, now: number): Promise<nu
   return Number(r?.n) || 0;
 }
 
-/** When the last email in these 20 hours went out, or null */
-const lastEmailOf = (db: D1Database, userId: string, now: number) => db.prepare(`SELECT at FROM ideas_email WHERE user_id = ? AND at > ? ORDER BY at DESC LIMIT 1`).bind(userId, iso(now - EVERY_MS)).first<string>("at");
+/** When the last email in these 20 hours went out, or null. asked: one with
+ *  only the news doesn't count (deliver) */
+const lastEmailOf = (db: D1Database, userId: string, now: number, asked = false) => db.prepare(`SELECT at FROM ideas_email WHERE user_id = ? AND at > ?${asked ? " AND news = 0" : ""} ORDER BY at DESC LIMIT 1`).bind(userId, iso(now - EVERY_MS)).first<string>("at");
 
 /** What was done is told from the last run of an earlier day on; the call log has 30 days */
 async function lastRunOf(db: D1Database, userId: string, now: number): Promise<string> {
@@ -321,7 +322,7 @@ async function dailyIdeas(env: Env, who: IdeasCaller, a: Record<string, unknown>
   const { userId } = who;
   const asks = a.founderAsks === true;
   const today = utcDay(now);
-  const [state, since, emailed] = await Promise.all([stateOf(db, userId), lastRunOf(db, userId, now), lastEmailOf(db, userId, now)]);
+  const [state, since, emailed] = await Promise.all([stateOf(db, userId), lastRunOf(db, userId, now), lastEmailOf(db, userId, now, asks)]);
   const stopped = state?.stopped_at ? { stopped: state.stopped_at, means: `The founder stopped these emails: none go out until they turn them on again${asks ? " (saveProfile dailyIdeas)" : ""}.` } : null;
   if (stopped && !asks) return answer(stopped);
   if (emailed && !asks) return answer({ emailedRecently: true, nextEmailFrom: iso(Date.parse(emailed) + EVERY_MS), means: "An email went out in the last 20 hours: no second one." });
@@ -596,7 +597,7 @@ async function sendIdeas(env: Env, who: IdeasCaller, a: Record<string, unknown>,
       .first();
     return planned ? answer({ planned: sendAt, ideas: picked.map((p) => ({ title: p.title, company: p.company!.name })) }) : fail("They had this one already. Nothing was planned.");
   }
-  const out = await deliver(env, { userId, email: user.email, brand: brandOf(user.brand), grantId: who.grant.id, subject, lang, picked: picked.map((p) => ({ ...p, company: p.company! })), companies, now });
+  const out = await deliver(env, { userId, email: user.email, brand: brandOf(user.brand), grantId: who.grant.id, subject, lang, picked: picked.map((p) => ({ ...p, company: p.company! })), companies, now, asked });
   if ("error" in out) return fail(out.error);
   await saveState(db, userId, { learned, lang, skipUntil: null, skipAt: null, reason: null }).catch((e) => console.error("ideas state not saved", String(e).slice(0, 160)));
   await recordRun(db, who, companies.map((c) => c.id), asked, now);
@@ -633,14 +634,15 @@ const settled = (db: D1Database, id: string) => db.prepare(`UPDATE ideas_email S
  *  hours taken, the ideas kept. waits: the mail service gave no clear answer,
  *  so it may have arrived: kept, and tried again (retryIdeas). taste: it
  *  ends with the button to turn it on. companies: the ones it may be about.
- *  news: read already (sendNews), else read here; then picked may be empty */
+ *  news: read already (sendNews), else read here; then picked may be empty.
+ *  asked: the founder asks for ideas now: an email with only the news doesn't hold it up */
 async function deliver(
   env: Env,
-  o: { userId: string; email: string; brand: Brand; grantId: string; subject: string; lang: Lang; picked: Picked[]; companies: Company[]; now: number; taste?: boolean; news?: News }
+  o: { userId: string; email: string; brand: Brand; grantId: string; subject: string; lang: Lang; picked: Picked[]; companies: Company[]; now: number; taste?: boolean; news?: News; asked?: boolean }
 ): Promise<{ ideas: { title: string; company: string; code: string }[]; waits: boolean } | { error: string }> {
   const db = env.DB;
   const { userId, brand, subject, lang, picked, now } = o;
-  const news = o.news ?? (await newsOf(env, userId, o.companies, `https://${brand.siteDomain}`, now));
+  const news = o.news ?? (await newsOf(env, userId, o.email, o.companies, `https://${brand.siteDomain}`, now));
   const aboutIds = [...new Set([...picked.map((p) => p.company.id), ...news.did.map((d) => d.company.id)])];
   const numbers = await numbersOf(db, aboutIds, now);
   const n = (id: string): Numbers => numbers.get(id) ?? noNumbers();
@@ -679,8 +681,8 @@ async function deliver(
   const id = crypto.randomUUID();
   const [taking] = await db.batch([
     db
-      .prepare(`INSERT INTO ideas_email (id, user_id, at, subject, grant_id, mail, news) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8 WHERE NOT EXISTS (SELECT 1 FROM ideas_email WHERE user_id = ?2 AND at > ?7) RETURNING id`)
-      .bind(id, userId, iso(now), filledSubject, o.grantId, JSON.stringify(mail), iso(now - EVERY_MS), picked.length ? 0 : 1),
+      .prepare(`INSERT INTO ideas_email (id, user_id, at, subject, grant_id, mail, news) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8 WHERE NOT EXISTS (SELECT 1 FROM ideas_email WHERE user_id = ?2 AND at > ?7 AND (?9 = 0 OR news = 0)) RETURNING id`)
+      .bind(id, userId, iso(now), filledSubject, o.grantId, JSON.stringify(mail), iso(now - EVERY_MS), picked.length ? 0 : 1, o.asked ? 1 : 0),
     ...ready.map((r) =>
       db
         .prepare(
@@ -779,7 +781,7 @@ export async function sendNews(env: Env, now = Date.now()): Promise<number> {
       `SELECT r.user_id, r.grant_id, s.lang, u.email, u.brand FROM ideas_run r JOIN ideas_state s ON s.user_id = r.user_id JOIN "user" u ON u.id = r.user_id
         WHERE r.asked = 0 AND r.day >= ?1 AND r.at > ?2 AND s.stopped_at IS NULL AND s.skip_at = r.at
           AND julianday(s.skip_until) - julianday(s.skip_at) < 1 AND u.email IS NOT NULL AND u.emailVerified = 1
-          AND NOT EXISTS (SELECT 1 FROM ideas_email e WHERE e.user_id = r.user_id AND e.at > ?3) ORDER BY r.at LIMIT 200`
+          AND NOT EXISTS (SELECT 1 FROM ideas_email e WHERE e.user_id = r.user_id AND e.at > ?3) ORDER BY r.at DESC LIMIT 100`
     )
     .bind(utcDay(now - NEWS_MS), iso(now - NEWS_MS), iso(now - EVERY_MS))
     .all<{ user_id: string; grant_id: string; lang: string | null; email: string; brand: string | null }>();
@@ -789,8 +791,9 @@ export async function sendNews(env: Env, now = Date.now()): Promise<number> {
       const brand = brandOf(r.brand);
       const lang: Lang = isLang(r.lang) ? r.lang : "en";
       const companies = await companiesOf(db, r.user_id, r.grant_id);
-      const news = await newsOf(env, r.user_id, companies, `https://${brand.siteDomain}`, now);
-      if (!news.fresh) continue;
+      const news = await newsOf(env, r.user_id, r.email, companies, `https://${brand.siteDomain}`, now);
+      // (they may have stopped while others were done)
+      if (!news.fresh || (await stateOf(db, r.user_id))?.stopped_at) continue;
       const out = await deliver(env, { userId: r.user_id, email: r.email, brand, grantId: r.grant_id, subject: newsSubject(news, lang), lang, picked: [], companies, now, news });
       if ("ideas" in out) sent++;
     } catch (e) {

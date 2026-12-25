@@ -16,8 +16,6 @@ const BACK_MS = 7 * DAY;
 const COMPANIES = 8;
 const LINES = 4;
 const LINE = 220;
-/** Written by us in the same log (company-do.ts), no routine */
-const OURS = "Open Access";
 
 type NewsCompany = { id: string; name: string; slug: string };
 export interface RoutineNews {
@@ -36,12 +34,15 @@ export interface News {
 
 const cut = (s: string): string => (s.length > LINE ? `${s.slice(0, LINE - 1).replace(/\s+\S*$/, "")}…` : s);
 
-/** companies: the ones the email may be about (ideas.ts companiesOf: none with customer data). Never fails: an email goes out without it */
-export async function newsOf(env: Env, userId: string, companies: NewsCompany[], origin: string, now: number): Promise<News> {
+/** email: the founder's, as their routines' log lines have it: not our own
+ *  lines, nor those of who had the company before. companies: the ones the email may be about (ideas.ts companiesOf: none with customer data). Never fails: an email goes out without it */
+export async function newsOf(env: Env, userId: string, email: string, companies: NewsCompany[], origin: string, now: number): Promise<News> {
   try {
     const last = await env.DB.prepare(`SELECT MAX(at) AS at FROM ideas_email WHERE user_id = ?`).bind(userId).first<string>("at");
     const since = Math.max(now - BACK_MS, Date.parse(last || "") || 0);
     const from = new Date(since).toISOString();
+    // (written while this runs: the next email's)
+    const upTo = new Date(now).toISOString();
     const [waiting, asked, wrote] = await Promise.all([
       pendingCount(env.DB, userId, now),
       pendingCount(env.DB, userId, now, since),
@@ -58,7 +59,7 @@ export async function newsOf(env: Env, userId: string, companies: NewsCompany[],
         .slice(0, COMPANIES)
         .map(async (c): Promise<RoutineNews> => {
           const log = (await doFacts(env, c, origin))?.log ?? [];
-          const mine = log.filter((e) => e.mode === "engine" && e.who !== OURS && e.updatedAt > from && (e.result === "done" || e.result === "failed"));
+          const mine = log.filter((e) => e.mode === "engine" && e.who.toLowerCase() === email.toLowerCase() && e.updatedAt > from && e.updatedAt <= upTo && (e.result === "done" || e.result === "failed"));
           return {
             company: { id: c.id, name: c.name },
             lines: mine.slice(0, LINES).map((e) => ({ text: cut(oneLine(e.did || e.intention)), failed: e.result === "failed" })),

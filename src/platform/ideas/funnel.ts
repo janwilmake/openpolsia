@@ -40,7 +40,7 @@ export async function ideasFunnel(db: D1Database, now = Date.now()): Promise<Ide
                 EXISTS (SELECT 1 FROM ideas_state x WHERE x.user_id = f.user_id AND x.first_offered_at IS NOT NULL) AS offered,
                 r.first IS NOT NULL AS ran,
                 EXISTS (SELECT 1 FROM ideas_run x WHERE x.user_id = f.user_id AND x.asked = 0 AND x.day BETWEEN date(r.first, '+7 days') AND date(r.first, '+8 days')) AS on7,
-                EXISTS (SELECT 1 FROM ideas_email x WHERE x.user_id = f.user_id) AS emailed,
+                EXISTS (SELECT 1 FROM ideas_email x WHERE x.user_id = f.user_id AND x.news = 0) AS emailed,
                 EXISTS (SELECT 1 FROM idea x WHERE x.user_id = f.user_id AND x.clicked_at IS NOT NULL) AS clicked,
                 EXISTS (SELECT 1 FROM idea x WHERE x.user_id = f.user_id AND x.started_at IS NOT NULL) AS started,
                 EXISTS (SELECT 1 FROM idea x WHERE x.user_id = f.user_id AND x.went_live = 1) AS live

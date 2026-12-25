@@ -41,7 +41,7 @@ import { forgetCompanyIdeas } from "../src/platform/ideas/forget";
 import { mailText } from "../src/platform/ideas/mime";
 import { FORWARDS_PER_DAY, ideasMailLeft } from "../src/platform/ideas/mail-limit";
 import { ideasFunnel } from "../src/platform/ideas/funnel";
-import { daysToEmail, ideasForAnswer, ideasStatus, lastIdeas, nextMorning } from "../src/platform/ideas/state";
+import { daysToEmail, ideasForAnswer, ideasStatus, lastIdeas, mayTaste, nextMorning } from "../src/platform/ideas/state";
 import { ideasFunnelSection } from "../src/platform/pages/admin-metrics";
 import { newText } from "../src/platform/ideas/replies";
 import { isStop } from "../src/platform/ideas/stop-words";
@@ -1518,13 +1518,13 @@ await test("a run that skips for a day: the routines' news and new approvals go 
   assert.equal(mails.length, 0, "the skip itself mails nothing");
   assert.equal(await sendNews(env, T0 + HOUR), 1);
   const m = lastMail();
-  assert.equal(m.subject, "Acme 24: wat je routines deden");
-  assert.match(plainOf(m), /^Wat je routines deden\n\nAcme 24\n(7 dagen: .*\n)?- Artikel geplaatst\n/);
+  assert.equal(m.subject, "Acme 24: wat je routines hebben gedaan");
+  assert.match(plainOf(m), /^Wat je routines hebben gedaan\n\nAcme 24\n(7 dagen: .*\n)?- Artikel geplaatst\n/);
   const stop = await ideasStopUrl(SECRET, "ann", BRANDS.openpolsia);
   assert.ok(m.html.includes(stop) && m.headers["List-Unsubscribe"] === `<${stop}>`);
   assert.equal(await sendNews(env, T0 + 2 * HOUR), 0, "once");
   assert.equal(mails.length, 1);
-  assert.equal((await send("ann", [idea("a1")], T0 + 3 * HOUR)).isError, true, "its 20 hours count");
+  assert.equal((await send("ann", [idea("a1")], T0 + 3 * HOUR)).isError, true, "a scheduled run: its 20 hours count");
   // No ideas in it: no miss, and the dashboard keeps the last ideas
   assert.equal((await tool("ann", "dailyIdeas", {}, T0 + 23 * HOUR)).json.missesInARow, 1);
   assert.deepEqual((await lastIdeas(DB, "ann"))!.ideas.map((i) => i.title), ["Yesterday's"]);
@@ -1550,6 +1550,10 @@ await test("no news email: a longer pause, a stop, a run in the chat, no run now
     ["a run in the chat", () => skip("ann", T0, { founderAsks: true })],
     ["no run", () => {}],
     ["a run of hours ago", () => skip("ann", T0), 3 * HOUR],
+    ["the routine of who had the company before", async () => {
+      await skip("ann", T0);
+      overview = async () => ({ ...(await quietDo()), log: [logged(1, T0 - HOUR, { did: "Theirs", who: "before@example.com" })] });
+    }],
     ["an unconfirmed address", async () => (await skip("ann", T0), run(`UPDATE "user" SET emailVerified = 0 WHERE id = 'ann'`))]
   ];
   for (const [what, before, later] of none) {
@@ -1565,6 +1569,16 @@ await test("no news email: a longer pause, a stop, a run in the chat, no run now
   await skip("ann", T0);
   assert.equal(await sendNews(env, T0 + HOUR), 0, "a company with customer data");
   run(`UPDATE company SET customer_data_at = NULL WHERE id = 'a1'`);
+  // It holds up neither ideas the founder asks for that day (once), nor the one email planned for a morning
+  ready();
+  await skip("ann", T0);
+  assert.equal(await sendNews(env, T0 + HOUR), 1);
+  run(`INSERT INTO company_app (company_id, name, live) VALUES ('a1', 'tasted', 1)`);
+  assert.equal(await mayTaste(DB, "ann", T0 + DAY), true);
+  run(`DELETE FROM company_app WHERE name = 'tasted'`);
+  assert.equal((await tool("ann", "dailyIdeas", { founderAsks: true }, T0 + 5 * HOUR)).json.emailedRecently, undefined);
+  assert.equal((await send("ann", [idea("a1")], T0 + 5 * HOUR, { founderAsks: true })).isError, false);
+  assert.equal((await send("ann", [idea("a1")], T0 + 6 * HOUR, { founderAsks: true })).isError, true);
   // Refused: nothing kept, the next hour tries again
   ready();
   await skip("ann", T0);
