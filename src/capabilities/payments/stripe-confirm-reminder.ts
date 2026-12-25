@@ -18,7 +18,8 @@
 // - Which cards: the confirmation row doesn't say (indexCard stores only the
 //   card's id), so the cards are read from the company's object, one call
 //   per company (as /approvals does: approvals.ts), never one per row, each
-//   given READ_MS (a hung object doesn't stall the run). Only
+//   given READ_MS (a hung object doesn't stall the run), and none started
+//   after RUN_MS (10 minutes; the rest waits for the next day). Only
 //   REMIND_ACTIONS: a live Stripe write (money in or out: a payment link, a
 //   price, a refund, a coupon ...) and an app's live Stripe rule. Never ads
 //   (ads-approval.ts emails those), posts or the posting rule, the founder's
@@ -45,7 +46,8 @@
 //   by whom (their AI, or their app), that it needs their OK (and their
 //   passkey, unless it only puts something on sale: stripe-sell.ts), until
 //   when it waits. What the AI or app wrote (a product's name, what a rule
-//   allows) is cut short and any address in it defanged. One stop line (the
+//   allows) and the company's name are cut short and any address in them
+//   defanged. One stop line (the
 //   founder's stop link) and List-Unsubscribe one-click.
 // - Within the platform's daily cap (caps.ts confirm_reminder_email).
 // - The admin's dry run (admin.ts POST /admin/api/approvals/reminders): who
@@ -79,13 +81,20 @@ export const REMIND_ACTIONS: readonly string[] = [STRIPE_LIVE_REQUEST_ACTION, ST
 const BATCH = 100;
 /** One company's cards: read within this, else skipped this run */
 export const READ_MS = 8000;
+/** The whole run: no new company read is started after this (the cron has 15
+ *  minutes); what is left is picked up the next day */
+export const RUN_MS = 10 * 60_000;
 /** Pause after each send (Resend takes a few requests a second) */
 const SEND_PAUSE_MS = 600;
 
 const firstName = (name: string | null | undefined) => (name || "").trim().split(/\s+/)[0] || "there";
-/** Text the AI or an app wrote: one line, cut short, no address a mail app would make a link of */
+/** Text the AI, an app or the founder wrote: one line, cut short, no
+ *  address a mail app would make a link of (the full stops of other scripts
+ *  as ".", IP addresses too) */
 export const defanged = (s: string, n: number): string => {
   const t = oneLine(s.trim().replace(/\s+/g, " "))
+    .replace(/[\u3002\uFF0E\uFF61]/g, ".")
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, (ip) => ip.replace(/\./g, "[.]"))
     .replace(/\b(?:https?|ftp|mailto):\/*/gi, "")
     .replace(/\bwww\./gi, "www[.]")
     .replace(/([\p{L}\p{N}_-])\.(?=[\p{L}\p{N}-]*\p{L}[\p{L}\p{N}-]*)/gu, "$1[.]");
@@ -195,6 +204,8 @@ const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /** The email: one request (link: its own page) or several (link: the inbox). */
 export function confirmReminderEmail(o: { brand: Brand; firstName: string; items: Waiting[]; link: string; stopUrl: string }): ConfirmReminderEmail {
+  // The company's name too: whoever named it, no address a mail app links
+  o = { ...o, items: o.items.map((i) => ({ ...i, companyName: defanged(i.companyName, 100) })) };
   const one = o.items.length === 1 ? o.items[0] : null;
   const passkey = o.items.filter((i) => i.waits.passkey).length;
   let paras: string[];
@@ -288,13 +299,16 @@ export interface ConfirmReminderRun {
 }
 
 type RunEnv = Pick<Env, "DB" | "RESEND_API_KEY" | "BETTER_AUTH_SECRET" | "COMPANY_DO" | "EMA_FROM" | "EMA_COMPANIES">;
-type Opts = { dryRun?: boolean; pauseMs?: number; readMs?: number };
+type Opts = { dryRun?: boolean; pauseMs?: number; readMs?: number; runMs?: number };
 
 /** The daily run (dryRun: who would get one; nothing claimed, marked, closed or sent). */
 export async function sendConfirmReminders(env: RunEnv, now = Date.now(), o: Opts = {}): Promise<ConfirmReminderRun> {
   const out: ConfirmReminderRun = { sent: 0, recipients: [], skipped: {} };
   const skip = (why: string, n = 1) => (out.skipped[why] = (out.skipped[why] || 0) + n);
   if (!env.BETTER_AUTH_SECRET || (!o.dryRun && !env.RESEND_API_KEY)) return out;
+  // The run's own clock (now can be another day in a test or the dry run)
+  const started = Date.now();
+  const outOfTime = () => Date.now() - started >= (o.runMs ?? RUN_MS);
   const rows =
     ((
       await env.DB.prepare(
@@ -321,6 +335,8 @@ export async function sendConfirmReminders(env: RunEnv, now = Date.now(), o: Opt
   const byCompany = new Map<string, Promise<Card[] | null>>();
   const cardsOf = (r: Candidate): Promise<Card[] | null> => {
     if (!byCompany.has(r.company_id)) {
+      // Past the run's time: no new read (the next day's run picks it up)
+      if (outOfTime()) return Promise.resolve(null);
       const stub = companyDo(env as Env, r.company_id) as unknown as { mcpAppData(c: { id: string; slug: string; name: string }, what: "cards"): Promise<{ cards: Card[] }> };
       let timer: ReturnType<typeof setTimeout> | undefined;
       const read = stub.mcpAppData({ id: r.company_id, slug: r.company_slug || "", name: r.company_name }, "cards").then(
@@ -340,6 +356,10 @@ export async function sendConfirmReminders(env: RunEnv, now = Date.now(), o: Opt
   const byUser = new Map<string, Candidate[]>();
   for (const r of rows) byUser.set(r.user_id, [...(byUser.get(r.user_id) || []), r]);
   for (const list of byUser.values()) {
+    if (outOfTime()) {
+      skip("out_of_time", list.length);
+      continue;
+    }
     try {
       const sent = await remindFounder(env, list, now, o, out, cardsOf, skip);
       if (sent && !o.dryRun) await new Promise((res) => setTimeout(res, o.pauseMs ?? SEND_PAUSE_MS));
@@ -409,20 +429,20 @@ async function remindFounder(
   // the same ask now, so nothing just decided goes in); given back only when
   // nothing can have gone out
   const claimed: typeof items = [];
-  for (const i of items) {
-    const row = await env.DB.prepare(
-      `UPDATE confirmation SET reminded_for = created_at
-        WHERE id = ?1 AND status = 'pending' AND created_at = ?2 AND expires_at > ?3 AND (reminded_for IS NULL OR reminded_for != created_at)
-        RETURNING id`
-    )
-      .bind(i.r.id, i.r.created_at, now + LEFT_MS)
-      .first();
-    if (row) claimed.push(i);
-    else skip("claimed_elsewhere");
-  }
-  if (!claimed.length) return false;
   let keep = false;
   try {
+    for (const i of items) {
+      const row = await env.DB.prepare(
+        `UPDATE confirmation SET reminded_for = created_at
+          WHERE id = ?1 AND status = 'pending' AND created_at = ?2 AND expires_at > ?3 AND (reminded_for IS NULL OR reminded_for != created_at)
+          RETURNING id`
+      )
+        .bind(i.r.id, i.r.created_at, now + LEFT_MS)
+        .first();
+      if (row) claimed.push(i);
+      else skip("claimed_elsewhere");
+    }
+    if (!claimed.length) return false;
     if (!(await reserveDailyCap(env.DB, "confirm_reminder_email"))) return skip("cap", claimed.length), false;
     const stop = await stopUrl(env.BETTER_AUTH_SECRET, first.user_id, brand);
     const site = `https://${brand.siteDomain}`;
@@ -447,6 +467,7 @@ async function remindFounder(
     out.recipients.push(recipient(claimed));
     return true;
   } finally {
+    // Every claim made, also when a later one threw: back when nothing can have gone out
     if (!keep) {
       for (const i of claimed) {
         await env.DB.prepare(`UPDATE confirmation SET reminded_for = ?1 WHERE id = ?2 AND created_at = ?3 AND reminded_for = created_at`)

@@ -198,6 +198,11 @@ await test("what the AI or an app wrote: one line, cut short, no address a mail 
   const rule = whatWaits(card("x", { _action: "stripe_app_rule", _app: "shop.example", allows: "refund at pay.evil.co/x" }))!;
   assert.equal(rule.what, "a rule that lets your app shop[.]example refund at pay[.]evil[.]co/x on your live Stripe account");
   assert.equal(defanged("mail me@evil.example, €5.00, v1.2", 80), "mail me@evil[.]example, €5.00, v1.2");
+  // Other scripts' full stops, and IP addresses with or without a path
+  assert.equal(defanged("pay\u3002evil\uFF0Eco and x\uFF61example", 80), "pay[.]evil[.]co and x[.]example");
+  assert.equal(defanged("open 192.168.1.1/confirm now", 80), "open 192[.]168[.]1[.]1/confirm now");
+  assert.equal(defanged("at 10.0.0.7", 80), "at 10[.]0[.]0[.]7");
+  assert.equal(defanged("€1,234.56 for 2.5 kg", 80), "€1,234.56 for 2.5 kg", "amounts and numbers stay");
 });
 
 // ---------- One request ----------
@@ -402,6 +407,64 @@ await test("a company's object that doesn't answer: skipped within its time, the
   cards.c13 = [card("k13", live("/v1/payment_links", LINK_BODY))];
   await cronOn(T0 + DAY);
   assert.equal(to("fay@example.com").length, 2);
+});
+
+await test("the company's name in the email is defanged too", async () => {
+  addUser("u8", "Gus", "gus@example.com");
+  addGrant("g_u8", "u8");
+  addCompany("c20", "u8", "Pay at shop.example or 192.168.1.1/confirm");
+  cards.c20 = [card("k20", live("/v1/payment_links", LINK_BODY))];
+  addConfirmation("cf_c20_name_00000000", "u8", "c20", "k20", T0 - 2 * DAY);
+  resend = [];
+  await cronOn(T0);
+  const [m] = to("gus@example.com");
+  assert.ok(m);
+  for (const s of [m.body.subject, m.body.text, m.body.html]) {
+    assert.doesNotMatch(s, /shop\.example|192\.168/);
+    assert.match(s, /Pay at shop\[\.\]example or 192\[\.\]168\[\.\]1\[\.\]1\/confirm/);
+  }
+});
+
+await test("the run's own time: no new company read after it, the rest the next day", async () => {
+  for (const n of [1, 2, 3, 4]) {
+    addUser(`ut${n}`, `Tim${n}`, `tim${n}@example.com`);
+    addGrant(`g_ut${n}`, `ut${n}`);
+    addCompany(`ct${n}`, `ut${n}`, `Slow ${n}`);
+    cards[`ct${n}`] = [card(`kt${n}`, live("/v1/payment_links", LINK_BODY))];
+    addConfirmation(`cf_ct${n}_slow_000000`.slice(0, 19), `ut${n}`, `ct${n}`, `kt${n}`, T0 - 2 * DAY + n);
+    hangs.add(`ct${n}`);
+  }
+  resend = [];
+  const started = Date.now();
+  const r = await cronOn(T0, { readMs: 60, runMs: 100 });
+  assert.ok(Date.now() - started < 1000, `${Date.now() - started} ms`);
+  assert.ok(r.skipped.out_of_time >= 2, JSON.stringify(r.skipped));
+  assert.ok(doReads.filter((c) => c.startsWith("ct")).length <= 2, "no read started after the run's time");
+  for (const n of [1, 2, 3, 4]) hangs.delete(`ct${n}`);
+  await cronOn(T0 + DAY);
+  assert.equal(resend.filter((m) => /^tim\d@/.test(m.body.to[0])).length, 4, "the next day: all of them");
+});
+
+await test("a claim that throws halfway: the ones made before it are given back", async () => {
+  addUser("u9", "Hal", "hal@example.com");
+  addGrant("g_u9", "u9");
+  addCompany("c21", "u9", "Half Co");
+  cards.c21 = [card("k21a", live("/v1/payment_links", LINK_BODY)), card("k21b", live("/v1/payment_links", LINK_BODY))];
+  addConfirmation("cf_c21_a_00000000000", "u9", "c21", "k21a", T0 - 2 * DAY);
+  addConfirmation("cf_c21_b_00000000000", "u9", "c21", "k21b", T0 - 2 * DAY + 1);
+  let claims = 0;
+  const throwing = { ...env, DB: { ...DB, prepare: (sql: string) => (/SET reminded_for = created_at\s+WHERE id = \?1 AND status = 'pending'/.test(sql) && ++claims === 2 ? (() => { throw new Error("D1 down"); })() : DB.prepare(sql)) } };
+  resend = [];
+  main.exec("DELETE FROM daily_cap");
+  const r = await sendConfirmReminders(throwing, T0, { pauseMs: 0 });
+  assert.equal(claims, 2);
+  assert.equal(r.skipped.error, 2);
+  assert.equal(resend.length, 0);
+  assert.equal(row("cf_c21_a_00000000000").reminded_for, null, "the first claim given back");
+  assert.equal(row("cf_c21_b_00000000000").reminded_for, null);
+  await cronOn(T0 + DAY);
+  assert.equal(to("hal@example.com").length, 1, "both the next day, in one email");
+  assert.equal(to("hal@example.com")[0].body.subject, "2 requests wait for your OK");
 });
 
 // ---------- The claim: given back only when nothing can have gone out ----------
