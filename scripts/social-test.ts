@@ -1169,6 +1169,22 @@ await test("an X connection from before images (no media.write): the proposal sa
   resetX("tweet.read tweet.write users.read offline.access media.write");
 });
 
+await test("X answers our media.write with the name media: that is the permission; its own 403 on an upload then isn't a reason to connect again", async () => {
+  resetX("offline.access tweet.write like.read media users.read tweet.read");
+  const r = await tool("proposeCard", { kind: "post", title: "Granted", payload: { text: "Granted", media: ["posts/launch.png"], channels: ["x"] } });
+  assert.equal(r.isError, false, r.text);
+  assert.equal(r.json.mediaNote, undefined);
+  xMediaStatus = 403;
+  const no = await app("decideCard", { id: r.json.card.id, decision: "approve" });
+  xMediaStatus = 200;
+  assert.equal(no.isError, true);
+  assert.match(no.text, /X didn't take the image/);
+  assert.doesNotMatch(no.text, /connects X again/);
+  const out = await app("decideCard", { id: r.json.card.id, decision: "approve" });
+  assert.equal(out.isError, false, out.text);
+  resetX("tweet.read tweet.write users.read offline.access media.write");
+});
+
 await test("images: a file that grew past the limit after the proposal is refused at approval, before anything posts", async () => {
   r2Objects.set("c1/files/posts/grows.png", { bytes: PNG_IMG, contentType: "image/png" });
   const r = await tool("proposeCard", { kind: "post", title: "Grows", payload: { text: "Grows", media: ["posts/grows.png"], channels: ["bluesky"] } });
