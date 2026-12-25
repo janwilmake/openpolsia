@@ -1,6 +1,9 @@
 // The second file: what the first one asks for (late.ts).
 export { default as worker } from "./worker";
 
+// The cloud computer of one app of ours (computer.ts)
+export { COMPUTER_ONLY, ComputerWork, computerAllowed, computerCall, computerFile, wayOut } from "./capabilities/computer/computer-work";
+
 // The company's object (company-do.ts): the dashboard, /mcp, approvals
 export { adsCardActions } from "./capabilities/ads/ads-tools";
 export { removeAppDomain } from "./capabilities/domains/domains";

@@ -27,7 +27,7 @@ import { AppGateway } from "../src/capabilities/hosting/apps";
 import { visitorRequest } from "../src/capabilities/hosting/app-serve";
 import { withSpec } from "../src/capabilities/hosting/app-host";
 import { callAppTool, useAppTool } from "../src/capabilities/hosting/app-call";
-import { MCP_IMAGE } from "../src/capabilities/hosting/app-browser-tool";
+import { MCP_IMAGE } from "../src/capabilities/files/shown-image";
 import { CALLER_TOKEN_HEADER, OPEN_ONLY_HEADER } from "../src/capabilities/hosting/app-open-gate";
 import { NO_ID_KEY, readCaller } from "../src/capabilities/hosting/app-open-token";
 import { appCallerOf, setSelfHandler } from "../src/platform/self-fetch";

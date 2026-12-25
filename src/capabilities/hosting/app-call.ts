@@ -43,7 +43,7 @@ import { markFromApp } from "../../platform/self-fetch";
 import { CALL_APP_LIMITS } from "./app-auth";
 import { resolveCompanyHost } from "./company-host";
 import { ownHostRequest, readPrefix } from "./apps";
-import { answerImage } from "./app-browser-tool";
+import { answerImage } from "../files/shown-image";
 import { CALLER_TOKEN_HEADER, OPEN_ONLY_HEADER } from "./app-open-gate";
 import { NO_ID_KEY, idKeys, signCaller } from "./app-open-token";
 import { OPEN_BUY_PATH } from "./app-open-config";

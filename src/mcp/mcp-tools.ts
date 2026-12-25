@@ -23,7 +23,7 @@ import type { Env } from "../platform/types";
 import { linkSite } from "../platform/brand";
 import { mcpNote } from "./mcp-note";
 import { receiveUpload } from "./mcp-upload";
-import { MCP_IMAGE } from "../capabilities/hosting/app-browser-tool";
+import { MCP_IMAGE } from "../capabilities/files/shown-image";
 import { paywall } from "../platform/paywall";
 import { trialArgsProblem } from "./trial-rules";
 import { argsHelp, validationProblems, type ArgsSchema } from "./arg-help";

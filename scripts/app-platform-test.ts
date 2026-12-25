@@ -27,7 +27,8 @@ import {
   renderUrlBlockReason,
   restRenderer
 } from "../src/capabilities/hosting/app-browser";
-import { MCP_IMAGE, screenshotPageTool } from "../src/capabilities/hosting/app-browser-tool";
+import { screenshotPageTool } from "../src/capabilities/hosting/app-browser-tool";
+import { MCP_IMAGE } from "../src/capabilities/files/shown-image";
 import { forgetSwitch } from "../src/platform/subprocessors";
 import { USAGE_MARKUP_BPS, USAGE_PRICES, markupOf, usageCost } from "../src/platform/usage";
 import { withBindings, sandboxBindings } from "../src/capabilities/hosting/app-serve";

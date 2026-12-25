@@ -177,7 +177,8 @@ import { aliasesIn } from "./app-ai-catalog";
 import { aiKeyEnv, handleAppAiApi, isAppAiRequest } from "./app-ai-api";
 import { PLACES_LIMITS, PLACES_OFF, isAppPlacesRequest, placesKeyEnv } from "./app-places";
 import { BROWSER_DAILY } from "./app-browser";
-import { answerImage } from "./app-browser-tool";
+import { answerImage } from "../files/shown-image";
+import type { ComputerAccess } from "../computer/computer";
 import { makeMasker } from "../../platform/net-guard";
 import { parsePhoneSetting, lenientPhoneSetting, PHONE_ENV_NAMES, type PhoneAppSettings } from "../phone/phone-settings";
 import { loadPhoneKey, phoneAppEnv, type PhoneKey } from "../phone/phone-keys";
@@ -1581,7 +1582,7 @@ function mb(n: number): string {
 export function parseAppSettings(
   content: string,
   file = APP_SETTINGS_FILE
-): { secrets: string[]; crons: CronSpec[]; stripe?: StripeAppSettings; email?: true; ai?: boolean; browser?: boolean; auth?: true; sitemap?: string[]; meet?: MeetAppSettings; phone?: PhoneAppSettings; places?: true; domains?: true; source?: "public" } | { error: string } {
+): { secrets: string[]; crons: CronSpec[]; stripe?: StripeAppSettings; email?: true; ai?: boolean; browser?: boolean; auth?: true; sitemap?: string[]; meet?: MeetAppSettings; phone?: PhoneAppSettings; places?: true; domains?: true; source?: "public"; computer?: ComputerAccess } | { error: string } {
   const example = `{"secrets": ["OPENAI_API_KEY"]}`;
   let j: unknown;
   try {
@@ -1591,12 +1592,16 @@ export function parseAppSettings(
   }
   if (!j || typeof j !== "object" || Array.isArray(j)) return { error: `${file} must be an object, like ${example}.` };
   // "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block", "redirects", "entry" and "open" are checked with the wrangler config's (app-config.ts)
-  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "places", "domains", "source", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block", "redirects", "entry", "open"].includes(k));
+  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "places", "domains", "source", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block", "redirects", "entry", "open", "computer"].includes(k));
   if (extra.length) return { error: `${file} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "places", "domains", "source", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block", "redirects", "entry" and "open" are read, like ${example}.` };
   // Its live source public (app-provenance.ts): "public", or "private" (the same as leaving it out)
   const rawSource = (j as { source?: unknown }).source;
   if (rawSource !== undefined && rawSource !== "public" && rawSource !== "private") return { error: `"source" in ${file} is "public" (anyone can read the code that runs live, signed by the platform) or "private", like {"source": "public"}.` };
   const source = rawSource === "public" ? ({ source: "public" } as const) : {};
+  // env.COMPUTER (computer.ts): for one app of ours, so not named in the messages above
+  const rawComputer = (j as { computer?: unknown }).computer;
+  if (rawComputer !== undefined && rawComputer !== "owner" && rawComputer !== "open") return { error: `"computer" in ${file} is "owner" (only companies of this app's own owner) or "open".` };
+  const computer = rawComputer ? { computer: rawComputer as ComputerAccess } : {};
   // Pages for sitemap.xml besides the HTML files (app-seo.ts)
   const sitemapList = parseSitemapSetting((j as { sitemap?: unknown }).sitemap, file);
   if ("error" in sitemapList) return sitemapList;
@@ -1674,12 +1679,12 @@ export function parseAppSettings(
     if (clash.length) return { error: `${file} asks for "domains", which sets ${DOMAINS_ENV_NAMES.join(" and ")} itself: remove ${clash.join(", ")} from "secrets" (or remove "domains" to use your own Cloudflare account).` };
   }
   const rawStripe = (j as { stripe?: unknown }).stripe;
-  if (rawStripe === undefined) return { secrets: names, crons, ...email, ...platform, ...auth, ...meet, ...sitemap, ...phone, ...places, ...domains, ...source };
+  if (rawStripe === undefined) return { secrets: names, crons, ...email, ...platform, ...auth, ...meet, ...sitemap, ...phone, ...places, ...domains, ...source, ...computer };
   const stripe = parseStripeSettings(rawStripe, file);
   if ("error" in stripe) return stripe;
   const clash = names.filter((n) => PAYMENT_ENV_NAMES.includes(n));
   if (clash.length) return { error: `${file} asks for "stripe", which sets ${PAYMENT_ENV_NAMES.join(", ")} itself: remove ${clash.join(", ")} from "secrets".` };
-  return { secrets: names, crons, stripe, ...email, ...platform, ...auth, ...meet, ...sitemap, ...phone, ...places, ...domains, ...source };
+  return { secrets: names, crons, stripe, ...email, ...platform, ...auth, ...meet, ...sitemap, ...phone, ...places, ...domains, ...source, ...computer };
 }
 
 /** The env name of app email's placeholder key (app-mail.ts). */
@@ -1748,7 +1753,7 @@ function runtimeSettings(content: string): { secrets: string[]; crons: CronSpec[
   const secrets = [...new Set(list.filter((x): x is string => typeof x === "string").map((x) => x.trim()))].filter((n) => !secretNameError(n)).slice(0, MAX_SECRETS);
   const meet = lenientMeetSettings(j.meet);
   // env.COMPANY with the one switch "auth": true (not an older version's {"google": ...})
-  const uses: SandboxUses = { ...(j.ai === true ? { ai: true } : {}), ...(j.browser === true ? { browser: true } : {}), ...(meet ? { meet: true } : {}), ...(j.auth === true ? { company: true } : {}) };
+  const uses: SandboxUses = { ...(j.ai === true ? { ai: true } : {}), ...(j.browser === true ? { browser: true } : {}), ...(j.computer === "owner" || j.computer === "open" ? { computer: j.computer } : {}), ...(meet ? { meet: true } : {}), ...(j.auth === true ? { company: true } : {}) };
   // "auth": true sends its sign-in links with the email placeholder, unless the version lists a key
   // of its own; an older version's {"google": ...} only with its own "email": true, as deployed
   const auth = lenientAuthSetting(j.auth);
@@ -1794,6 +1799,7 @@ function configEnvError(
   // env.COMPANY: only with the one switch "auth": true (app-company.ts)
   if (auth === true) own.add(COMPANY_ENV_NAME);
   if (meet || uses.meet) MEET_ENV_NAMES.forEach((n) => own.add(n));
+  if (uses.computer) own.add("COMPUTER");
   if (phone) PHONE_ENV_NAMES.forEach((n) => own.add(n));
   if (stripe) PAYMENT_ENV_NAMES.forEach((n) => own.add(n));
   const seen = new Map<string, string>();
@@ -4277,7 +4283,8 @@ export class CompanyApps {
       if (appAuth && kind !== "worker") {
         return { error: `${prefix}${settingsName} asks for "auth", but only worker apps (index.js) sign people in: a static app has no server to keep a session. Make it a worker app, or remove "auth".` };
       }
-      appUses = { ...(parsed.ai ? { ai: true } : {}), ...(parsed.browser ? { browser: true } : {}), ...(parsed.meet ? { meet: true } : {}) };
+      appUses = { ...(parsed.ai ? { ai: true } : {}), ...(parsed.browser ? { browser: true } : {}), ...(parsed.meet ? { meet: true } : {}), ...(parsed.computer ? { computer: parsed.computer } : {}) };
+      if (parsed.computer && !(this.o.env && (await (await late()).computerAllowed(this.o.env, await this.o.companyId(), name)))) return { error: `${prefix}${(await late()).COMPUTER_ONLY} Remove it from ${settingsName}.` };
       appMeet = parsed.meet || null;
       if (parsed.places && kind !== "worker") return { error: `${prefix}${settingsName} asks for "places", but only worker apps (index.js) get the key: a static app's files are public. Make it a worker app, or remove "places".` };
       if (parsed.places && !this.o.env?.GOOGLE_MAPS_KEY) return { error: `${prefix}${PLACES_OFF} Remove "places" from ${settingsName}, or use a Google key of your own (a secret).` };
@@ -5878,7 +5885,7 @@ export class CompanyApps {
     return {
       ...code,
       env: { [APP_ENV_NAME]: env, ...aiEnv, ...placesEnv, ...vars, ...secretEnv, ...paymentEnv, ...mailEnv, ...authEnv, ...meetEnv, ...phoneEnv, ...cfEnv },
-      ...(uses.ai || uses.browser || uses.meet || uses.company ? { uses } : {})
+      ...(uses.ai || uses.browser || uses.meet || uses.company || uses.computer ? { uses } : {})
     };
   }
 
