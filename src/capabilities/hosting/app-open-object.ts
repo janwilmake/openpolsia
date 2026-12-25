@@ -475,7 +475,7 @@ export class AppOpen extends DurableObject<Env> {
       const w = this.who();
       if (w && !w.alias && Number(w.balance) > 0) return false;
       const pis = this.sql.exec("SELECT pi FROM topups WHERE credited = 1").toArray();
-      for (const t of ["who", "keys", "days", "topups", "disputes", "sessions", "ips", "limits", "calls", "once_ids"]) this.sql.exec(`DELETE FROM ${t}`);
+      for (const t of ["who", "keys", "days", "topups", "disputes", "sessions", "ips", "limits", "calls", "orders", "once_ids"]) this.sql.exec(`DELETE FROM ${t}`);
       // Where it pointed stays: a late payment's check follows it (seen)
       this.sql.exec("INSERT OR IGNORE INTO gone (one, at, alias) VALUES (1, ?, ?)", Date.now(), w?.alias ?? null);
       for (const r of pis) this.sql.exec("INSERT OR IGNORE INTO gone_pis (pi) VALUES (?)", r.pi);
