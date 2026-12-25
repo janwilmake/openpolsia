@@ -148,7 +148,7 @@ await test("the gate: a saved card with auto-recharge on; a card alone, auto-rec
   assert.equal(await ownerGate(d1, "u1"), false);
   cardOn(db, "u1", 0);
   assert.equal(await ownerGate(d1, "u1"), false, "card, auto-recharge off");
-  assert.deepEqual(await autoChargeOf(d1, "u1"), { ready: false, card: "visa 4242", autoRecharge: false, monthly: false });
+  assert.deepEqual(await autoChargeOf(d1, "u1"), { ready: false, card: "Visa •••• 4242", autoRecharge: false, monthly: false });
   cardOn(db, "u1", 1);
   assert.equal(await ownerGate(d1, "u1"), true);
   assert.equal((await autoChargeOf(d1, "u1")).ready, true);

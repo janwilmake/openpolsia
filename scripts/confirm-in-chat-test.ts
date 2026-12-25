@@ -697,7 +697,7 @@ await test("without a saved card: auto-recharge, a top-up and the monthly top-up
 await test("a top-up on the saved card: the amount, the card and the terms are said; charged once and credited; the bank asks: Stripe's page, no credit", async () => {
   const r = await tool(ada, "topUpLink", { amount: 20 });
   assert.equal(r.actions.length, 1, r.raw);
-  assert.match(r.actions[0].what, /Charge \$20\.00.* to the saved card \(visa 4242\) now/);
+  assert.match(r.actions[0].what, /Charge \$20\.00.* to the saved card \(Visa •••• 4242\) now/);
   assert.equal(charges.length, 0);
   const credit = () => q(`SELECT COALESCE(SUM(amount_micros), 0) AS s FROM wallet_ledger WHERE user_id = 'u1' AND kind = 'topup'`)[0].s / 1e6;
   const done = await confirm(ada, r.actions[0].code);
@@ -883,7 +883,7 @@ await test("the monthly top-up: no code while the link has a trial; Stripe gives
 await test("the monthly top-up: started on the saved card by the code", async () => {
   const r = await tool(ada, "wallet", { monthlyTopUp: "propose", amount: 25 });
   assert.equal(r.actions.length, 1, r.raw);
-  assert.match(r.actions[0].what, /\$25\.00 now and every month, charged to the saved card \(visa 4242\)/);
+  assert.match(r.actions[0].what, /\$25\.00 now and every month, charged to the saved card \(Visa •••• 4242\)/);
   const done = await confirm(ada, r.actions[0].code);
   assert.ok(!done.isError, done.raw);
   assert.equal(monthlies.length, 1);
@@ -1052,7 +1052,7 @@ await test("an order in another company's app: a code only for the payer with a 
     // Ours first: the price, the card, the address and the seller's slug; the seller's own words last, in quotes
     const lines = w.split("\n").slice(1, -1);
     assert.deepEqual(lines, [
-      "€24.95 is charged to the saved card (visa 4242) now, for an order at shirts--cas-co.openpolsia.app.",
+      "€24.95 is charged to the account's main card (Visa •••• 4242) now, for an order at shirts--cas-co.openpolsia.app.",
       'The seller is another company, cas-co (its app shirts): delivery, returns and refunds are with them. It is ordered for "Acme".',
       "If the order isn't placed, the payment goes back to the card. If that refund fails, we keep trying, and a person at our side and the seller are told; until it works the money is with the seller.",
       `The seller got this already, to give the price, and gets it again with the order: POST ${SHIRT} with: "{\\"size\\":\\"M\\",\\"to\\":\\"Main St 1\\"}" (application/json)`,

@@ -22,6 +22,7 @@ import { LIFECYCLE, SHOWN_USE_SQL, SPEND_KINDS_SQL, WALLET_SPEND_SQL, monthBound
 import { MONTH_LIMIT, SPENT, spendLimits, usdText } from "./agent-spend";
 import { allowanceOf, expiringView } from "./wallet";
 import { monthlyView } from "./monthly-topup";
+import { walletCard } from "./main-card";
 import { expiringSoon, expiryCandidates, expiryRule, lotsOf } from "./credit-lots";
 import { CARD_HOW, autoChargeOf } from "../../platform/pricing";
 import { builderEarned, prevMonth, monthRange } from "./builder-share";
@@ -75,8 +76,8 @@ export async function billingNotices(env: NoticeEnv, now = Date.now(), limit = 3
     // The first day's email went with the failure itself (wallet-stripe.ts)
     if (day === s.failedAt.slice(0, 10)) continue;
     const lines = s.inGrace
-      ? [`Your card was declined, so your usage wallet couldn't be recharged. Please pay: ${pay} (a top-up or a new card).`, `Everything keeps running until ${s.graceEndsAt!.slice(0, 10)}; ads are stopped. After that, AI, outgoing calls and texts and bulk email pause until it is paid. Nothing is deleted.`]
-      : [`Your card was declined and the 7 days of grace ended: AI, outgoing calls and texts and bulk email are paused. Your website, sign-ups, incoming email and calls and your customers' payments keep running; nothing is deleted.`, `Pay here and it all resumes: ${pay}`];
+      ? [`Your card was declined, so your usage wallet couldn't be recharged. Change the card, or top up with another one, which then becomes your main card: ${pay}`, `Everything keeps running until ${s.graceEndsAt!.slice(0, 10)}; ads are stopped. After that, AI, outgoing calls and texts and bulk email pause until it is paid. Nothing is deleted.`]
+      : [`Your card was declined and the 7 days of grace ended: AI, outgoing calls and texts and bulk email are paused. Your website, sign-ups, incoming email and calls and your customers' payments keep running; nothing is deleted.`, `Change the card, or top up with another one, and it all resumes: ${pay}`];
     if (await mail(env, f.user_id, "Please pay: your card was declined", lines, `billing-failed-${f.user_id}-${day}`)) sent++;
   }
   // 80% and the limit, for accounts that spent this month
@@ -215,7 +216,7 @@ export async function walletSpendCents(db: D1Database, userId: string, now = Dat
 /** whoami's account lines under pricing v3: auto-charge (card,
  *  auto-recharge, both limits, this month's spend), the free allowance,
  *  and the lifecycle's notes. For the owner only. */
-export async function accountView(env: Pick<Env, "DB" | "PRICING_V3_BILLING_FROM">, userId: string, billingUrl: string): Promise<Record<string, unknown>> {
+export async function accountView(env: Pick<Env, "DB" | "STRIPE_SECRET_KEY" | "PRICING_V3_BILLING_FROM">, userId: string, billingUrl: string): Promise<Record<string, unknown>> {
   const origin = billingUrl.replace(/\/billing.*$/, "");
   const [auto, limits, allowance, state, monthly, expiring] = await Promise.all([
     autoChargeOf(env.DB, userId),
@@ -228,7 +229,8 @@ export async function accountView(env: Pick<Env, "DB" | "PRICING_V3_BILLING_FROM
   return {
     autoCharge: {
       ready: auto.ready,
-      card: auto.card,
+      // (named from Stripe when we don't have its name yet)
+      card: auto.card && ((await walletCard(env, userId))?.label || auto.card),
       autoRecharge: auto.autoRecharge,
       purchaseLimitUsd: limits.purchaseCents / 100,
       monthlyLimitUsd: limits.monthCents / 100,

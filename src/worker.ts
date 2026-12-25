@@ -150,7 +150,7 @@ import { loadSanctionLists, ofacStaleAlert, screenAll } from "./capabilities/ads
 import { handleAdsStripeWebhook, ADS_STRIPE_HOOK_PATH } from "./capabilities/ads/ads-stripe-hook";
 import { handleAdsOAuthCallback, ADS_OAUTH_PATHS } from "./capabilities/ads/ads-admin";
 import { handleAccountRoutes } from "./platform/account-routes";
-import { agentsBuyingView } from "./capabilities/payments/agent-mandate";
+import { agentsBuyingView } from "./capabilities/payments/agent-payer";
 import { personalSocials } from "./capabilities/social/account-socials";
 import { introOf } from "./platform/founder-intro";
 import { confirmInChatOn } from "./platform/confirm-switch";

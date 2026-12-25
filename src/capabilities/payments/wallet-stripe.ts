@@ -31,7 +31,7 @@
 // - After every change to a balance, the owner's companies hear of it
 //   (CompanyDO.appWalletChanged): apps stopped for an empty wallet run again.
 import { payerFailed, paysNow, paysFor } from "./payer";
-import { LIFECYCLE, pricingV3BillingOn } from "../../platform/pricing";
+import { LIFECYCLE, cardName, pricingV3BillingOn } from "../../platform/pricing";
 import { late } from "../../late";
 import { alertOwner } from "../../platform/owner-alert";
 import { checkoutTaxParams, notCharged, stripeTaxOn, SAAS_TAX_CODE } from "./stripe-tax";
@@ -60,9 +60,11 @@ import { companyDo } from "../../platform/company-region";
  *  and of a recharge (PaymentIntent): the Stripe account is shared with
  *  other products, so only these are the wallet's. */
 export const TOPUP_KIND = "wallet_topup";
+/** A card given on /billing's Stripe page, nothing paid (company-card.ts cardPageParams) */
+export const CARD_KIND = "card";
 export const RECHARGE_KIND = "wallet_recharge";
 
-type WalletEnv = Pick<Env, "DB" | "STRIPE_SECRET_KEY" | "RESEND_API_KEY" | "COMPANY_DO" | "STRIPE_TAX"> & Partial<Pick<Env, "PRICING_V3_BILLING_FROM" | "TEAM_PAYER">>;
+export type WalletEnv = Pick<Env, "DB" | "STRIPE_SECRET_KEY" | "RESEND_API_KEY" | "COMPANY_DO" | "STRIPE_TAX"> & Partial<Pick<Env, "PRICING_V3_BILLING_FROM" | "TEAM_PAYER">>;
 
 /** What a PaymentIntent tells the wallet. */
 export interface WalletPayment {
@@ -73,7 +75,7 @@ export interface WalletPayment {
   metadata: Record<string, string>;
   customer: string | null;
   setup_future_usage: string | null;
-  payment_method: { id: string; card?: { brand?: string; last4?: string; fingerprint?: string } } | string | null;
+  payment_method: { id: string; type?: string; card?: { brand?: string; last4?: string; fingerprint?: string } } | string | null;
 }
 
 /** A top-up's Checkout Session; with STRIPE_TAX on, VAT on top of the
@@ -100,7 +102,7 @@ export function topUpSessionParams(env: Pick<Env, "STRIPE_TAX"> & Partial<Pick<E
     payment_intent_data: { metadata, description: `${o.brand.name} usage credit`, ...(o.saveCard ? { setup_future_usage: "off_session" as const } : {}) },
     metadata,
     invoice_creation: { enabled: true, invoice_data: { description: `Prepaid usage credit for ${o.brand.name}'s services`, metadata } },
-    custom_text: { submit: { message: CREDIT_TERMS(o.brand) } },
+    custom_text: { submit: { message: `${o.saveCard ? "This card becomes your main card, for later charges too. " : ""}${CREDIT_TERMS(o.brand)}` } },
     ...checkoutTaxParams(env),
     success_url: `${o.returnUrl}?wallet=topped-up`,
     cancel_url: `${o.returnUrl}?wallet=cancelled`
@@ -134,7 +136,7 @@ interface Recharge {
 }
 
 /** A top-up's Checkout; mandate: the box "Agents buying" ticked on our page (agent-mandate.ts) */
-type TopUpAsk = { customer: string; cents: number; userId: string; saveCard: boolean; returnUrl: string; brand: Brand; mandate?: MandateAsk | null };
+export type TopUpAsk = { customer: string; cents: number; userId: string; saveCard: boolean; returnUrl: string; brand: Brand; mandate?: MandateAsk | null };
 
 /** Stripe for the wallet, replaced in the checks (no network there). */
 export const walletStripe = {
@@ -170,6 +172,10 @@ export const walletStripe = {
         ? await (await late()).invoiceCharge(stripe, { customer: o.customer, paymentMethod: o.paymentMethod, cents: o.cents, description: p.description, metadata: p.metadata, key: o.key, taxCode: SAAS_TAX_CODE, retries: !o.topUp })
         : await stripe.paymentIntents.create(p, { idempotencyKey: o.key });
     return pi as unknown as WalletPayment;
+  },
+  /** A saved payment method's name (cardName), or null. */
+  async cardLabel(env: Pick<Env, "STRIPE_SECRET_KEY">, paymentMethod: string): Promise<string | null> {
+    return cardName(await (await late()).getStripe(env as Env).paymentMethods.retrieve(paymentMethod));
   },
   /** A PaymentIntent as Stripe has it now, with its payment method. */
   async payment(env: WalletEnv, id: string): Promise<WalletPayment> {
@@ -211,7 +217,7 @@ async function owner(db: D1Database, userId: string): Promise<{ email: string; b
   return u?.email ? { email: u.email, brand: brandOf(u.brand) } : null;
 }
 
-async function emailOwner(env: WalletEnv, userId: string, subject: string, lines: string[], key: string): Promise<void> {
+export async function emailOwner(env: Pick<Env, "DB"> & Partial<Pick<Env, "RESEND_API_KEY">>, userId: string, subject: string, lines: string[], key: string): Promise<void> {
   const to = await owner(env.DB, userId);
   if (!to || !env.RESEND_API_KEY || !(await reserveDailyCap(env.DB, "usage_email"))) return;
   await sendPlatformEmail(env.RESEND_API_KEY, { to: to.email, subject, text: ["Hi,", "", ...lines, "", "OpenPolsia"].join("\n"), brand: to.brand }, key);
@@ -457,7 +463,7 @@ export async function rechargeFailed(env: WalletEnv, userId: string, ref: string
 export function failedLines(cents: number, reason: string): string[] {
   return [
     `We couldn't charge your saved card ${money(cents / 100)} for your usage wallet (${String(reason).slice(0, 60)}).`,
-    `Everything keeps running for ${LIFECYCLE.graceDays} days; ads stop now. Pay on your billing page (${BILLING_HINT}): a top-up there, or a new card, and all goes on as before.`,
+    `Everything keeps running for ${LIFECYCLE.graceDays} days; ads stop now. Go to your billing page (${BILLING_HINT}). Under Cards, Change card: we charge the new card at once, and all goes on as before. Or top up there: the card you pay with becomes your main card.`,
     `After ${LIFECYCLE.graceDays} days, AI, outgoing calls and texts and bulk email pause until it is paid. Your website, sign-ups, incoming email and calls and your customers' payments keep running. Nothing is deleted.`
   ];
 }
@@ -477,19 +483,24 @@ export async function settlePayment(env: WalletEnv, paymentIntent: string, known
   const asked = Number(pi.metadata.credit_cents);
   const cents = Math.min(Number.isInteger(asked) && asked > 0 ? asked : pi.amount_received, pi.amount_received);
   const credited = await creditPayment(env.DB, { userId, kind, cents, paymentIntent: pi.id, note: kind === "recharge" ? "auto-recharge" : "top-up" });
+  const before = await env.DB.prepare(`SELECT payment_method_id, recharge_failed_at AS failed FROM wallet WHERE user_id = ?`).bind(userId).first<{ payment_method_id: string | null; failed: string | null }>();
   // Pricing v3: paid, so the grace after a failed recharge ends here and everything resumes (billing-cycle.ts)
   if (pricingV3BillingOn(env)) await env.DB.prepare(`UPDATE wallet SET recharge_failed_at = NULL, updated_at = ? WHERE user_id = ? AND recharge_failed_at IS NOT NULL`).bind(new Date().toISOString(), userId).run();
   const pm = pi.payment_method;
   let bonus = false;
   if (kind === "topup" && pi.setup_future_usage === "off_session" && pm) {
     const id = typeof pm === "string" ? pm : pm.id;
-    const card = typeof pm === "object" && pm.card ? `${pm.card.brand || "card"} ${pm.card.last4 || ""}`.trim() : "card";
-    const before = await env.DB.prepare(`SELECT payment_method_id FROM wallet WHERE user_id = ?`).bind(userId).first<{ payment_method_id: string | null }>();
-    await env.DB.prepare(`UPDATE wallet SET payment_method_id = ?, card_label = ?, updated_at = ? WHERE user_id = ?`).bind(id, card.slice(0, 40), new Date().toISOString(), userId).run();
+    const card = cardName(pm);
+    // The main card only when there was none (or it is that one), or it was
+    // declined (topUpPage said so; an old top-up's event again: not)
+    const instead = !!before?.payment_method_id && before.payment_method_id !== id && !!before.failed && credited;
+    const main = !before?.payment_method_id || before.payment_method_id === id || instead;
+    if (instead) await (await late()).setMainCard(env, userId, { id, label: card });
+    else if (main) await env.DB.prepare(`UPDATE wallet SET payment_method_id = ?, card_label = ?, updated_at = ? WHERE user_id = ?`).bind(id, card, new Date().toISOString(), userId).run();
     // The account's first card: the card-save bonus (once per account and card, monthly-topup.ts)
     if (!before?.payment_method_id) bonus = await grantCardBonus(env, userId, typeof pm === "object" ? (pm.card?.fingerprint ?? null) : null);
     // Agents buying, when its box was ticked: on this card (agent-mandate.ts)
-    await mandateFromCheckout(env.DB, userId, pi.metadata, { customer: typeof pi.customer === "string" ? pi.customer : null, paymentMethod: id, label: card });
+    if (main) await mandateFromCheckout(env.DB, userId, pi.metadata, { customer: typeof pi.customer === "string" ? pi.customer : null, paymentMethod: id, label: card });
   }
   // Only this recharge's own claim (its claim id, or its PaymentIntent once processing)
   if (kind === "recharge") {
@@ -511,6 +522,12 @@ export async function handleWalletEvent(env: WalletEnv, event: { type: string; d
   switch (event.type) {
     case "checkout.session.completed":
     case "checkout.session.async_payment_succeeded": {
+      // A card given on /billing, nothing paid (company-card.ts)
+      if (o.mode === "setup" && o.metadata?.op_kind === CARD_KIND) {
+        const si = typeof o.setup_intent === "string" ? o.setup_intent : o.setup_intent?.id;
+        if (si && o.status === "complete") await (await late()).settleCard(env as Env, si);
+        return true;
+      }
       if (o.mode !== "payment" || o.metadata?.op_kind !== TOPUP_KIND) return false;
       const pi = typeof o.payment_intent === "string" ? o.payment_intent : o.payment_intent?.id;
       // Not paid yet (a bank debit): async_payment_succeeded or

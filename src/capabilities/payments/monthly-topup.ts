@@ -30,7 +30,7 @@
 //   wallet-stripe.ts handleWalletEvent): subscriptions and invoices are read
 //   back from Stripe, so the webhook endpoint's old API version doesn't
 //   matter.
-import { MONTHLY, pricingV3BillingOn } from "../../platform/pricing";
+import { MONTHLY, cardName, pricingV3BillingOn } from "../../platform/pricing";
 import { lockFor, reserveDailyLimit } from "../../platform/caps";
 import { late } from "../../late";
 import { checkoutTaxParams, stripeTaxOn, SAAS_TAX_CODE } from "./stripe-tax";
@@ -54,7 +54,7 @@ export const MONTHLY_LINK_CHECKOUTS_PER_DAY = 10;
 export const LIVE_STATUSES = ["trialing", "active", "paused", "past_due"] as const;
 export const LIVE_SQL = `('trialing', 'active', 'paused', 'past_due')`;
 
-type MonthlyEnv = Pick<Env, "DB" | "STRIPE_SECRET_KEY" | "COMPANY_DO" | "STRIPE_TAX"> & Partial<Pick<Env, "PRICING_V3_BILLING_FROM" | "RESEND_API_KEY">>;
+export type MonthlyEnv = Pick<Env, "DB" | "STRIPE_SECRET_KEY" | "COMPANY_DO" | "STRIPE_TAX"> & Partial<Pick<Env, "PRICING_V3_BILLING_FROM" | "RESEND_API_KEY">>;
 
 const nowIso = (now = Date.now()) => new Date(now).toISOString();
 const CENT = 10_000;
@@ -71,7 +71,7 @@ export interface MonthlySub {
   product: string | null;
   /** The next invoice (unix seconds): the trial's end, or the period's */
   next: number | null;
-  card: { id: string; label: string; fingerprint: string | null } | null;
+  card: { id: string; label: string | null; fingerprint: string | null } | null;
   /** Its metadata, when the box "Agents buying" was ticked (agent-mandate.ts) */
   metadata?: Record<string, string>;
 }
@@ -103,9 +103,9 @@ export function subOf(s: any): MonthlySub {
     next: s.status === "trialing" && s.trial_end ? Number(s.trial_end) : Number(item?.current_period_end ?? s.current_period_end) || null,
     card:
       pm && typeof pm === "object"
-        ? { id: String(pm.id), label: `${pm.card?.brand || "card"} ${pm.card?.last4 || ""}`.trim().slice(0, 40), fingerprint: pm.card?.fingerprint ? String(pm.card.fingerprint) : null }
+        ? { id: String(pm.id), label: cardName(pm), fingerprint: pm.card?.fingerprint ? String(pm.card.fingerprint) : null }
         : typeof pm === "string"
-          ? { id: pm, label: "card", fingerprint: null }
+          ? { id: pm, label: null, fingerprint: null }
           : null,
     // (only with the box "Agents buying" ticked: agent-mandate.ts)
     ...(s?.metadata?.agents_mandate ? { metadata: { ...s.metadata } } : {})
@@ -233,13 +233,16 @@ export interface MonthlyRow {
   status: string;
   next_charge_at: string | null;
   trial_ended_at: string | null;
+  /** The card it is charged to; null: not read yet, undefined: before migration 0206 */
+  payment_method_id?: string | null;
+  card_label?: string | null;
 }
 
 export async function monthlyOf(db: D1Database, userId: string): Promise<MonthlyRow | null> {
   return db.prepare(`SELECT * FROM monthly_topup WHERE user_id = ?`).bind(userId).first<MonthlyRow>().catch(() => null);
 }
 
-const live = (status: string | null | undefined) => (LIVE_STATUSES as readonly string[]).includes(String(status));
+export const live = (status: string | null | undefined) => (LIVE_STATUSES as readonly string[]).includes(String(status));
 
 /**
  * Read a subscription back from Stripe and mirror it (monthly_topup); a
@@ -266,6 +269,12 @@ export async function syncMonthly(env: MonthlyEnv, subscriptionId: string, now =
     return had;
   }
   if (had?.subscription_id && had.subscription_id !== s.id && !live(status)) return had;
+  // Its card is gone at Stripe (deleted there): paused, never another card
+  if (had?.subscription_id === s.id && had.payment_method_id && !s.card && live(s.status) && !s.paused) {
+    const paused = await monthlyStripe.update(env, s.id, { pause_collection: { behavior: "void" } });
+    await (await late()).monthlyCardGone(env, userId, s.id, had).catch((e) => console.error("monthly top-up: card gone, not emailed", String(e).slice(0, 160)));
+    return syncMonthly(env, s.id, now, { ...paused, paused: true });
+  }
   const next = s.next ? new Date(s.next * 1000).toISOString() : null;
   // The wallet's card first (only when it has none: a card saved before
   // stays), with its bonus, before the row says trialing: a draw in between
@@ -300,6 +309,16 @@ export async function syncMonthly(env: MonthlyEnv, subscriptionId: string, now =
     )
     .bind(userId, s.id, s.cents || had?.amount_cents || 0, status, live(status) ? next : null, nowIso(now))
     .run();
+  if (s.card) {
+    await db
+      .prepare(`UPDATE monthly_topup SET card_label = COALESCE(?1, CASE WHEN payment_method_id = ?2 THEN card_label END), payment_method_id = ?2 WHERE user_id = ?3`)
+      .bind(s.card.label, s.card.id, userId)
+      .run()
+      .catch((e) => {
+        // Before migration 0206
+        if (!/no such column/i.test(String((e as Error)?.message ?? e))) throw e;
+      });
+  }
   if (endTrialNow) await endTrial(env, userId, s.id, now);
   if (carded) await notifyCompanies(env, userId).catch(() => undefined);
   return monthlyOf(db, userId);
@@ -495,6 +514,9 @@ async function setMonthlyLocked(env: MonthlyEnv, user: { id: string; email: stri
     const params: Record<string, unknown> = { proration_behavior: "none" };
     if (s.cents !== cents && s.itemId) params.items = [{ id: s.itemId, price_data: itemPrice(env, s.product || product, cents) }];
     if (s.paused) params.pause_collection = "";
+    // Its card was deleted at Stripe: their click resumes it on the main card
+    const main = s.card ? null : await db.prepare(`SELECT payment_method_id AS pm FROM wallet WHERE user_id = ?`).bind(user.id).first<{ pm: string | null }>();
+    if (main?.pm) params.default_payment_method = main.pm;
     if (Object.keys(params).length > 1) await syncMonthly(env, s.id, now, await monthlyStripe.update(env, s.id, params));
     return { ok: true, text: `Monthly top-up: ${money(cents / 100)} a month${s.paused ? ", resumed" : ""}, from the next charge.` };
   }

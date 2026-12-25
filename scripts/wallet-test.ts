@@ -116,6 +116,8 @@ function freshDb() {
     INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl', 'Claude', '2026-01-01'), ('g2', 'u2', 'c3', 'full', 'cl', 'Claude', '2026-01-01');
   `);
   for (const f of ["0030_company_usage.sql", "0031_usage_reconcile.sql", "0055_wallet.sql", "0132_company_trash.sql", "0022_files.sql", "0081_ads.sql", "0083_ads_balance.sql", "0089_ads_risk.sql", "0201_one_time.sql"]) db.exec(readFileSync(join(ROOT, "migrations", f), "utf8").split("-- The confirm links")[0]);
+  // (of 0094_pricing_v3.sql)
+  db.exec("ALTER TABLE wallet ADD COLUMN recharge_failed_at TEXT");
   return { db, d1: fakeD1(db) };
 }
 
@@ -907,7 +909,7 @@ await test("webhook: a top-up is credited once per PaymentIntent (session comple
   assert.deepEqual(told, ["c1", "c2"], "the owner's companies are told once");
   const s = await walletSettings(d1, "u1");
   assert.equal(s.paymentMethod, "pm_1");
-  assert.equal(s.card, "visa 4242");
+  assert.equal(s.card, "Visa •••• 4242");
   // A session not paid yet (a bank debit): credited when the money arrives
   pi("pi_top2", { cents: 1000, status: "processing" });
   await webhook(env, "checkout.session.completed", { ...session, id: "cs_2", payment_status: "unpaid", payment_intent: "pi_top2" });
@@ -949,22 +951,27 @@ await test("webhook: Agents buying, its box ticked at the top-up: the mandate on
   assert.equal(row(), undefined, "unticked: none");
   await paid("pi_nocard", box, false);
   assert.equal(row(), undefined, "no card saved: none");
+  // Another card than the main one: paid once, it stays the main one, and no mandate on either
+  await paid("pi_other", box);
+  assert.equal(q(db, "SELECT payment_method_id AS pm FROM wallet WHERE user_id = 'u1'")[0].pm, "pm_pi_plain");
+  assert.equal(row(), undefined, "not the main card: none");
+  db.exec("UPDATE wallet SET payment_method_id = NULL WHERE user_id = 'u1'");
   await paid("pi_box", box);
-  assert.deepEqual([row().month_max_cents, row().consent_page, row().payment_method_id, row().stripe_customer_id, row().card_label, row().revoked_at], [2000, "billing", "pm_pi_box", "cus_ada", "visa 4242", null]);
+  assert.deepEqual([row().month_max_cents, row().consent_page, row().payment_method_id, row().stripe_customer_id, row().card_label, row().revoked_at], [2000, "billing", "pm_pi_box", "cus_ada", "Visa •••• 4242", null]);
   assert.equal(row().consent_text, mandateText({ name: "Firmkit" }, 2000));
   await revokeMandate(d1, "u1");
   await paid("pi_box", box);
   assert.ok(row().revoked_at, "the same payment again: still off");
   await paid("pi_box2", box);
   assert.ok(row().revoked_at, "another Checkout from before the turn-off: still off");
-  assert.equal(q(db, "SELECT COUNT(*) AS n FROM wallet_ledger WHERE kind = 'topup'")[0].n, 4, "the payments credited all the same");
+  assert.equal(q(db, "SELECT COUNT(*) AS n FROM wallet_ledger WHERE kind = 'topup'")[0].n, 5, "the payments credited all the same");
   // A webhook for an account deleted since: no mandate written for it
   assert.equal(await mandateFromCheckout(d1, "u_deleted", box, { customer: "cus_gone", paymentMethod: "pm_gone" }), false);
   assert.equal(q(db, "SELECT COUNT(*) AS n FROM agent_mandate WHERE user_id = 'u_deleted'")[0].n, 0);
   // Before migration 0203: the payment is credited, the box is lost (logged)
   db.exec(`DROP TABLE agent_mandate`);
   await paid("pi_late", mandateMetadata(mandateAsk({ name: "Firmkit" }, "billing", true)));
-  assert.equal(q(db, "SELECT COUNT(*) AS n FROM wallet_ledger WHERE kind = 'topup'")[0].n, 5);
+  assert.equal(q(db, "SELECT COUNT(*) AS n FROM wallet_ledger WHERE kind = 'topup'")[0].n, 6);
 });
 
 await test("webhook: a dispute of a wallet payment whose credit went to ads holds the founder's ads, lost it bans them; one that was won does neither", async () => {

@@ -14,11 +14,16 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { handleBillingPage } from "../src/mcp/mcp-account";
 import { companyOverview } from "../src/platform/overview";
-import { AGENTS_BUYING_PATH, mandateText } from "../src/capabilities/payments/agent-mandate";
+import { AGENTS_BUYING_PATH, grantMandate, mandateText } from "../src/capabilities/payments/agent-mandate";
 import { handleAgentsBuying } from "../src/capabilities/payments/pages/agents-buying";
 import { topUpSessionParams, walletStripe } from "../src/capabilities/payments/wallet-stripe";
 import { monthlyCheckoutParams } from "../src/capabilities/payments/monthly-topup";
 import { DEFAULT_BRAND } from "../src/platform/brand";
+import { cardPageParams } from "../src/capabilities/payments/company-card";
+import { companyStripe, ownCard, type CardSetup } from "../src/capabilities/payments/company-stripe";
+import { setMainCard, topUpPage } from "../src/capabilities/payments/main-card";
+import { handleWalletEvent, settlePayment } from "../src/capabilities/payments/wallet-stripe";
+import { monthlyStripe, syncMonthly } from "../src/capabilities/payments/monthly-topup";
 import { movedNotice } from "../src/platform/pages/account-pages";
 import { financesCsv, financesOf, ownedCompanies, recurringTotals, type Recurring } from "../src/capabilities/payments/finances";
 import { nextRenewalPriceCents, renewalChargeDay, usd } from "../src/capabilities/domains/domain-sales";
@@ -253,7 +258,7 @@ await test("the menu: the same markup on /dashboard, a company's page, /billing,
   const brand = brandOfHost("openpolsia.com");
   const company = { id: "c1", slug: "acme", name: "Acme <b>", role: "owner", domains: [], parked: [], apps: [], repos: [], people: [] } as any;
   const fin = { companies: [{ id: "c1", slug: "acme", name: "Acme <b>" }], company: { id: "c1", slug: "acme", name: "Acme <b>" }, recurring: [], payments: [], uses: [], sales: [], alerts: [] };
-  const billing = { email, me, approvals: 2, card: null, autoOn: false, belowUsd: 5, amountUsd: 20, balanceUsd: 0, allowance: { usd: 2, usedUsd: 0 }, purchaseLimitUsd: 50, monthlyLimitUsd: 100, spentUsd: 0, maxLimitUsd: 1000, failed: null, paused: null, companies: [], statement: null, oldInvoices: false };
+  const billing = { email, me, approvals: 2, card: null, autoOn: false, belowUsd: 5, amountUsd: 20, balanceUsd: 0, allowance: { usd: 2, usedUsd: 0 }, purchaseLimitUsd: 50, monthlyLimitUsd: 100, spentUsd: 0, maxLimitUsd: 1000, failed: null, paused: null, companies: [], statement: null };
   const pages: [string, string][] = [
     ["/dashboard", dashboardHTML({ email, me, brand, companies: [company], approvals: 2 })],
     ["/dashboard/<company>", companyPageHTML({ email, me, brand, company, approvals: 2 })],
@@ -895,7 +900,7 @@ await test("Agents buying: an unticked box at the card moment (top-up, monthly t
 await test("Agents buying on /account: the old address goes there; the line as shown is stored, with the card; the slider changes only what is on for that card; off at once; the states", async () => {
   const { db: adb, d1: ad1 } = freshDb();
   const aenv = envOf(ad1);
-  const { agentsBuyingView } = await import("../src/capabilities/payments/agent-mandate");
+  const { agentsBuyingView } = await import("../src/capabilities/payments/agent-payer");
   const go = (method: string, path: string, fields?: Record<string, string>, user: { id: string; email: string } | null = ADA, json = false) => {
     const req = new Request("https://openpolsia.com" + path, { method, headers: { ...(json ? { accept: "application/json" } : {}), ...(fields ? { "content-type": "application/x-www-form-urlencoded" } : {}) }, ...(fields ? { body: new URLSearchParams(fields) } : {}) });
     return handleAgentsBuying(req, aenv, new URL(req.url), auth(user));
@@ -921,7 +926,7 @@ await test("Agents buying on /account: the old address goes there; the line as s
   assert.match(await card(), /<button type="submit" disabled>Allow<\/button>.*Add a card on Billing/);
   assert.deepEqual(await to(go("POST", AGENTS_BUYING_PATH, { op: "on", eur: "20", via: "app" })), [303, "/account?agents=card&via=app#agents-buying"]);
   assert.equal(row(), undefined);
-  adb.exec(`INSERT INTO wallet (user_id, payment_method_id, card_label, created_at, updated_at) VALUES ('u1', 'pm_saved', 'visa 4242', '${iso(NOW)}', '${iso(NOW)}')`);
+  adb.exec(`INSERT INTO wallet (user_id, payment_method_id, card_label, created_at, updated_at) VALUES ('u1', 'pm_saved', 'Visa •••• 4242', '${iso(NOW)}', '${iso(NOW)}')`);
   adb.exec(`INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_ada')`);
   // Off: the slider only shows (no change handler): Allow gives it, for the amount the line says
   const shown = await card({ viaApp: true });
@@ -929,12 +934,12 @@ await test("Agents buying on /account: the old address goes there; the line as s
   assert.deepEqual(posts(shown), { op: "on", via: "app", eur: "20" });
   assert.match(shown, /<input type="range" min="20" max="1000" step="5" value="20"[^>]*aria-label="Most a month, in euros"[^>]*oninput="abShow\(this\)">/);
   assert.doesNotMatch(shown, /onchange|Turn off/);
-  assert.match(shown, /<button type="submit">Allow<\/button>.*Off · visa 4242/);
+  assert.match(shown, /<button type="submit">Allow<\/button>.*Off · Visa •••• 4242/);
   // The slider before Allow: nothing to change, nothing given
   assert.equal((await go("POST", AGENTS_BUYING_PATH, { op: "change", eur: "500" }, ADA, true)).status, 409);
   assert.equal(row(), undefined);
   assert.deepEqual(await to(go("POST", AGENTS_BUYING_PATH, posts(shown))), [303, "/account?agents=on&via=app#agents-buying"]);
-  assert.deepEqual([row().month_max_cents, row().consent_text, row().consent_page, row().payment_method_id, row().stripe_customer_id, row().card_label, row().revoked_at], [2000, lineOf(shown), "link", "pm_saved", "cus_ada", "visa 4242", null]);
+  assert.deepEqual([row().month_max_cents, row().consent_text, row().consent_page, row().payment_method_id, row().stripe_customer_id, row().card_label, row().revoked_at], [2000, lineOf(shown), "link", "pm_saved", "cus_ada", "Visa •••• 4242", null]);
   assert.match(await card({ viaApp: true, said: "on" }), /role="status">On\. Your AI can try again\.</);
   // On: letting go saves, the text as shown then
   await later();
@@ -943,7 +948,7 @@ await test("Agents buying on /account: the old address goes there; the line as s
   const on = await card();
   assert.deepEqual([row().month_max_cents, row().consent_page, row().consent_text], [3500, "account", lineOf(on)]);
   assert.match(on, /onchange="abSave\(this\)"/);
-  assert.match(on, /<button type="submit">Turn off<\/button><\/form><span class="hint">On · visa 4242/);
+  assert.match(on, /<button type="submit">Turn off<\/button><\/form><span class="hint">On · Visa •••• 4242/);
   assert.doesNotMatch(on, />Allow</);
   for (const eur of ["0", "19", "1001", "20.5", "x", ""]) assert.equal((await go("POST", AGENTS_BUYING_PATH, { op: "change", eur }, ADA, true)).status, 400, eur);
   for (const eur of ["1000", "20", "35"]) {
@@ -960,12 +965,12 @@ await test("Agents buying on /account: the old address goes there; the line as s
     ('c', 'c2', 'u1', 'c3', 'api', 'o2', 500, 'eur', 500, 'failed', '${iso(NOW)}'), ('d', 'c1', 'u1', 'c3', 'api', 'o1', 500, 'eur', 500, 'succeeded', '2000-01-01T00:00:00.000Z'),
     ('fkor_1', 'c1', 'u1', 'c3', 'api', 'o1', 2495, 'eur', 2495, 'succeeded', '${iso(NOW)}')`);
   const v = await agentsBuyingView(ad1, "u1");
-  assert.deepEqual(v, { monthMaxCents: 3500, card: "visa 4242", covered: true, spent: [{ name: "Acme", eurCents: 500 }, { name: "Bakery <b>", eurCents: 500 }] }, "a refusal that never reached Stripe and last month's: not counted");
+  assert.deepEqual(v, { monthMaxCents: 3500, card: "Visa •••• 4242", covered: true, spent: [{ name: "Acme", eurCents: 500 }, { name: "Bakery <b>", eurCents: 500 }] }, "a refusal that never reached Stripe and last month's: not counted");
   assert.match(await card(), /This month: Acme €5 · Bakery &lt;b&gt; €5/);
   // A card saved since: it says so, no "on" from a link, the slider can't extend it to that card; Allow does
-  adb.exec(`UPDATE wallet SET payment_method_id = 'pm_new', card_label = 'mastercard 5555' WHERE user_id = 'u1'`);
+  adb.exec(`UPDATE wallet SET payment_method_id = 'pm_new', card_label = 'Mastercard •••• 5555' WHERE user_id = 'u1'`);
   const moved = await card({ said: "on" });
-  assert.match(moved, /Your saved card changed \(mastercard 5555\), so nothing is bought\. Allow it again for this card\./);
+  assert.match(moved, /Your saved card changed \(Mastercard •••• 5555\), so nothing is bought\. Allow it again for this card\./);
   assert.match(moved, />Allow<.*>Turn off</);
   assert.doesNotMatch(moved, /onchange|Saved\./);
   const refused = await go("POST", AGENTS_BUYING_PATH, { op: "change", eur: "1000" }, ADA, true);
@@ -974,7 +979,7 @@ await test("Agents buying on /account: the old address goes there; the line as s
   assert.deepEqual([row().month_max_cents, row().payment_method_id], [3500, "pm_saved"]);
   await later();
   assert.equal((await go("POST", AGENTS_BUYING_PATH, posts(moved))).status, 303);
-  assert.deepEqual([row().month_max_cents, row().payment_method_id, row().card_label], [3500, "pm_new", "mastercard 5555"]);
+  assert.deepEqual([row().month_max_cents, row().payment_method_id, row().card_label], [3500, "pm_new", "Mastercard •••• 5555"]);
   // Off: at once, the record kept; no "Saved" from an old link; the slider can't turn it on
   assert.deepEqual(await to(go("POST", AGENTS_BUYING_PATH, { op: "off" })), [303, "/account?agents=off#agents-buying"]);
   assert.ok(row().revoked_at);
@@ -993,6 +998,191 @@ await test("Agents buying on /account: the old address goes there; the line as s
     if (op === "change") assert.equal(r.status, 409);
     else assert.deepEqual([r.status, await r.json()], [503, { error: "Agents buying isn't available yet. Nothing changed." }], op);
   }
+});
+
+await test("the main card declined: Change card charges the new one at once and all goes on; that fails too: the same days of grace, not new ones; a top-up's card becomes the main one, said before paying; else never", async () => {
+  const real = { ...walletStripe };
+  const realMonthly = { ...monthlyStripe };
+  const failedAt = iso(NOW - 3 * DAY);
+  const world = () => {
+    const { db: wdb, d1: wd1 } = freshDb();
+    const wenv = { ...envOf(wd1), STRIPE_SECRET_KEY: "sk_test_x", PRICING_V3_BILLING_FROM: "2020-01-01T00:00:00Z", COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ appWalletChanged: async () => ({ ok: true }) }) } } as any;
+    wdb.exec(`INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_ada'); DELETE FROM wallet_ledger; DELETE FROM monthly_topup;
+      INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'spend', -3000000, 's', '${iso(NOW)}');
+      INSERT INTO wallet (user_id, auto_on, payment_method_id, card_label, recharge_failed_at, created_at, updated_at) VALUES ('u1', 1, 'pm_dead', 'Visa •••• 1111', '${failedAt}', 'x', 'x')`);
+    return { wdb, wenv, w: () => wdb.prepare("SELECT payment_method_id AS pm, recharge_failed_at AS failed FROM wallet").get() as any };
+  };
+  const pi = (id: string, pm: string, kind: string, save = false) => ({ id, status: "succeeded", currency: "usd", amount_received: 2000, customer: "cus_ada", metadata: { op_kind: kind, user_id: "u1", credit_cents: "2000" }, setup_future_usage: save ? "off_session" : null, payment_method: { id: pm, type: "card", card: { brand: "visa", last4: "9999" } } }) as any;
+  const tried: string[] = [];
+  try {
+    walletStripe.recharge = async (_e, o) => (tried.push(o.paymentMethod), pi("pi_r", o.paymentMethod, "wallet_recharge"));
+    const a = world();
+    assert.match(await text(await open(a.wenv, "/billing")), /Your card was declined\..*Change the card/);
+    await setMainCard(a.wenv, "u1", { id: "pm_new", label: "Visa •••• 9999" });
+    assert.deepEqual([tried, { ...a.w() }], [["pm_new"], { pm: "pm_new", failed: null }]);
+    assert.equal(a.wdb.prepare("SELECT 1 AS x FROM wallet_ledger WHERE kind = 'recharge'").all().length, 1);
+    // Declined as well
+    walletStripe.recharge = async () => Promise.reject(Object.assign(new Error("no"), { type: "StripeCardError", code: "card_declined" }));
+    const b = world();
+    await setMainCard(b.wenv, "u1", { id: "pm_bad", label: null });
+    assert.deepEqual({ ...b.w() }, { pm: "pm_bad", failed: failedAt });
+    // Auto-recharge off: nothing tried, still to be paid
+    const c = world();
+    c.wdb.exec("UPDATE wallet SET auto_on = 0");
+    await setMainCard(c.wenv, "u1", { id: "pm_off", label: null });
+    assert.deepEqual({ ...c.w() }, { pm: "pm_off", failed: failedAt });
+    // A top-up with another card
+    const d = world();
+    let ask: any;
+    walletStripe.topUpSession = async (_e, o) => ((ask = o), "https://checkout.stripe.com/x");
+    const page = () => topUpPage(d.wenv, { customer: "cus_ada", cents: 2000, userId: "u1", saveCard: false, returnUrl: "x", brand: DEFAULT_BRAND });
+    await page();
+    assert.equal(ask.saveCard, true);
+    assert.match(topUpSessionParams(d.wenv, ask).custom_text.submit.message, /^This card becomes your main card/);
+    assert.match(await text(await open(d.wenv, "/billing")), /The card you pay with becomes your main card\./);
+    await settlePayment(d.wenv, "pi_t", pi("pi_t", "pm_paid", "wallet_topup", true));
+    assert.deepEqual({ ...d.w() }, { pm: "pm_paid", failed: null });
+    // The same event later, another card since and declined: the old one doesn't come back
+    d.wdb.exec(`UPDATE wallet SET payment_method_id = 'pm_later', recharge_failed_at = '${failedAt}'`);
+    await settlePayment(d.wenv, "pi_t", pi("pi_t", "pm_paid", "wallet_topup", true));
+    assert.equal(d.w().pm, "pm_later");
+    // Not declined: another card pays once
+    await page();
+    assert.equal(ask.saveCard, false);
+    assert.doesNotMatch(topUpSessionParams(d.wenv, ask).custom_text.submit.message, /main card/);
+  } finally {
+    Object.assign(walletStripe, real);
+    Object.assign(monthlyStripe, realMonthly);
+  }
+});
+
+// ---------- Cards and billing details: one main card, a company's own ----------
+
+await test("/billing's cards: Change card moves the main card everywhere (wallet and monthly top-up), nothing paid; a company's own card is that company's only, changed and removed there; never another founder's company", async () => {
+  const { db: cdb, d1: cd1 } = freshDb();
+  const cenv = { ...envOf(cd1), STRIPE_SECRET_KEY: "sk_test_x", COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ appWalletChanged: async () => ({ ok: true }) }) } } as any;
+  cdb.exec(`INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_ada');
+    INSERT INTO wallet (user_id, auto_on, payment_method_id, card_label, created_at, updated_at) VALUES ('u1', 1, 'pm_main', 'Visa •••• 1111', 'x', 'x')`);
+  const real = { ...companyStripe };
+  const realMonthly = { ...monthlyStripe };
+  const sent: any[] = [];
+  const setups = new Map<string, CardSetup>();
+  const detached: string[] = [];
+  let monthlyCard = { id: "pm_monthly", label: "Mastercard •••• 2222" as string | null, fingerprint: null };
+  companyStripe.create = async (_e, o) => `cus_${o.companyId}`;
+  companyStripe.cardPage = async (_e, p) => (sent.push(p), "https://checkout.stripe.com/c/setup/1");
+  companyStripe.setup = async (_e, id) => setups.get(id)!;
+  companyStripe.setupDone = async (_e, x) => void (x.metadata.done = "1");
+  companyStripe.newerSetup = async (_e, x) => [...setups.values()].some((y) => y.created > x.created && y.metadata.company_id === x.metadata.company_id);
+  companyStripe.alive = async () => true;
+  companyStripe.detach = async (_e, pm) => void detached.push(pm);
+  const sub = () => ({ id: "sub_ada", customer: "cus_ada", status: "active", paused: false, userId: "u1", itemId: "si_1", cents: 5000, product: "p", next: null, card: monthlyCard });
+  monthlyStripe.retrieve = async () => sub();
+  monthlyStripe.update = async (_e, _id, p: any) => ((monthlyCard = { id: p.default_payment_method, label: "Visa •••• 3333", fingerprint: null }), sub());
+  const post = (f: Record<string, string>, user = ADA) =>
+    handleBillingPage(new Request("https://openpolsia.com/billing", { method: "POST", body: new URLSearchParams(f), headers: { "content-type": "application/x-www-form-urlencoded", origin: "https://openpolsia.com" } }), cenv, new URL("https://openpolsia.com/billing"), auth(user));
+  const given = async (id: string, customer: string, pm: string, label: string) => {
+    const metadata = { ...sent.at(-1).metadata };
+    if (!setups.has(id)) setups.set(id, { id, created: setups.size + 1, status: "succeeded", customer, card: { id: pm, label }, metadata: { ...metadata } });
+    await handleWalletEvent(cenv, { type: "checkout.session.completed", data: { object: { mode: "setup", status: "complete", setup_intent: id, metadata } } });
+  };
+  const main = () => (cdb.prepare("SELECT payment_method_id AS pm FROM wallet WHERE user_id = 'u1'").get() as any).pm;
+  const cards = (html: string) => html.slice(html.indexOf('id="cards"'), html.indexOf("</section>", html.indexOf('id="cards"')));
+  try {
+    const before = cards(await text(await open(cenv, "/billing")));
+    assert.match(before, /<b>Main card<\/b> Visa •••• 1111/);
+    assert.match(before, /Your monthly top-up is still on Mastercard •••• 2222: Change card moves it too\./);
+    // The main card, on Stripe's own page, nothing paid
+    assert.equal((await post({ op: "card" })).status, 303);
+    assert.deepEqual([sent[0].mode, sent[0].customer, sent[0].metadata.company_id], ["setup", "cus_ada", undefined]);
+    assert.match(sent[0].custom_text.submit.message, /^Nothing is charged now\./);
+    await given("seti_1", "cus_ada", "pm_new", "Visa •••• 3333");
+    assert.deepEqual([main(), monthlyCard.id], ["pm_new", "pm_new"]);
+    assert.doesNotMatch(cards(await text(await open(cenv, "/billing"))), /monthly top-up is still on/);
+    // Two pages open, the older one's event last: the newer card stays
+    setups.set("seti_old", { ...setups.get("seti_1")!, id: "seti_old", created: 0, card: { id: "pm_old", label: "Old" }, metadata: { op_kind: "card", user_id: "u1" } });
+    await given("seti_old", "cus_ada", "pm_old", "Old");
+    assert.equal(main(), "pm_new");
+    // "Allow again" only for who had allowed it
+    assert.doesNotMatch(cards(await text(await open(cenv, "/billing"))), /Agents buying/);
+    await grantMandate(cd1, { userId: "u1", cents: 2000, text: "x", page: "link", at: Date.now(), customer: "cus_ada", paymentMethod: "pm_new" });
+    assert.match(cards(await text(await open(cenv, "/billing"))), /After Change card, allow .*Agents buying/);
+    // Acme's own, on Acme's own customer: the main one stays
+    assert.equal((await post({ op: "card", company: "c1" })).status, 303);
+    assert.deepEqual([sent[1].customer, sent[1].metadata.company_id], ["cus_c1", "c1"]);
+    await given("seti_2", "cus_c1", "pm_acme", "Visa •••• 4444");
+    assert.equal(main(), "pm_new");
+    assert.equal((await ownCard(cenv, "u1", "c1"))!.paymentMethod, "pm_acme");
+    assert.equal(await ownCard(cenv, "u1", "c2"), null, "no other company's");
+    assert.match(cards(await text(await open(cenv, "/billing"))), /<b>Acme<\/b> Visa •••• 4444[\s\S]*Its domains, renewals and orders\./);
+    // Another founder's company: nothing
+    assert.equal((await post({ op: "card", company: "c3" })).status, 404);
+    assert.equal((await post({ op: "card-remove", company: "c3" })).status, 404);
+    assert.equal((await post({ op: "portal", company: "c3" })).status, 404);
+    // Removed: the main card pays; Stripe's old event again brings nothing back
+    assert.match(await text(await post({ op: "card-remove", company: "c1" })), /Acme has no card of its own now: your main card pays for it\./);
+    assert.deepEqual(detached, ["pm_acme"]);
+    await given("seti_2", "cus_c1", "pm_acme", "Visa •••• 4444");
+    assert.equal(await ownCard(cenv, "u1", "c1"), null);
+    // Handed over with a page still open: the card isn't saved for the new owner
+    await post({ op: "card", company: "c1" });
+    cdb.exec("UPDATE company SET user_id = 'u2' WHERE id = 'c1'");
+    await given("seti_3", "cus_c1", "pm_late", "Visa •••• 5555");
+    assert.equal(await ownCard(cenv, "u2", "c1"), null);
+    assert.equal(cdb.prepare("SELECT payment_method_id AS pm FROM company_card WHERE company_id = 'c1'").get()!.pm, null);
+    // No card yet: the first comes with a first payment
+    assert.equal((await post({ op: "card" }, { id: "u3", email: "cyd@none.example" })).status, 400);
+    // Before migrations 0205 and 0206: the page as before, no page for a company's card
+    cdb.exec("DROP TABLE company_card; ALTER TABLE monthly_topup DROP COLUMN payment_method_id; ALTER TABLE monthly_topup DROP COLUMN card_label");
+    assert.equal((await open(cenv, "/billing")).status, 200);
+    assert.equal((await post({ op: "card", company: "c2" })).status, 503);
+    await syncMonthly(cenv, "sub_ada");
+  } finally {
+    Object.assign(companyStripe, real);
+    Object.assign(monthlyStripe, realMonthly);
+  }
+});
+
+await test("a monthly top-up whose card was deleted at Stripe: paused with an email, no other card charged; Resume puts it on the main card", async () => {
+  const { db: mdb, d1: md1 } = freshDb();
+  const menv = { ...envOf(md1), STRIPE_SECRET_KEY: "sk_test_x", COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ appWalletChanged: async () => ({ ok: true }) }) } } as any;
+  mdb.exec(`INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_ada');
+    INSERT INTO wallet (user_id, payment_method_id, card_label, created_at, updated_at) VALUES ('u1', 'pm_main', 'Visa •••• 1111', 'x', 'x');
+    UPDATE monthly_topup SET payment_method_id = 'pm_deleted', card_label = 'Visa •••• 9999' WHERE user_id = 'u1'`);
+  const real = { ...monthlyStripe };
+  const updates: any[] = [];
+  const s = { id: "sub_ada", customer: "cus_ada", status: "active", paused: false, userId: "u1", itemId: "si_1", cents: 5000, product: "p", next: null, card: null as any };
+  monthlyStripe.product = async () => "p";
+  monthlyStripe.retrieve = async () => ({ ...s });
+  monthlyStripe.update = async (_e, _id, p: any) => {
+    updates.push(p);
+    if (p.pause_collection !== undefined) s.paused = p.pause_collection !== "";
+    if (p.default_payment_method) s.card = { id: p.default_payment_method, label: "Visa •••• 1111", fingerprint: null };
+    return { ...s };
+  };
+  try {
+    assert.equal((await syncMonthly(menv, "sub_ada"))!.status, "paused");
+    assert.deepEqual(updates, [{ pause_collection: { behavior: "void" } }]);
+    await syncMonthly(menv, "sub_ada");
+    assert.equal(updates.length, 1, "once");
+    const res = await handleBillingPage(new Request("https://openpolsia.com/billing", { method: "POST", body: new URLSearchParams({ op: "monthly", act: "set", amount: "50" }), headers: { "content-type": "application/x-www-form-urlencoded", origin: "https://openpolsia.com" } }), menv, new URL("https://openpolsia.com/billing"), auth(ADA));
+    assert.equal(res.status, 200);
+    assert.deepEqual(updates[1], { proration_behavior: "none", pause_collection: "", default_payment_method: "pm_main" });
+  } finally {
+    Object.assign(monthlyStripe, real);
+  }
+});
+
+await test("Stripe's card page says which it becomes, and for a company names only that one", () => {
+  const p = cardPageParams({ customer: "c", userId: "u1", company: { id: "c1", name: "Acme" }, returnUrl: "https://x/billing", brand: { name: "Firmkit" } });
+  assert.match(p.custom_text.submit.message, /only for Acme/);
+  assert.match(cardPageParams({ customer: "c", userId: "u1", returnUrl: "https://x/billing", brand: { name: "Firmkit" } }).custom_text.submit.message, /your main card/);
+});
+
+await test("every top-up page goes through topUpPage: a card paid with there never replaces the main one", () => {
+  const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((f) => (f.isDirectory() ? (f.name === "vendor" ? [] : files(join(dir, f.name))) : f.name.endsWith(".ts") ? [join(dir, f.name)] : []));
+  const users = files(join(ROOT, "src")).filter((f) => readFileSync(f, "utf8").includes("walletStripe.topUpSession("));
+  assert.deepEqual(users.map((f) => f.slice(ROOT.length + 1)), ["src/capabilities/payments/main-card.ts"]);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
