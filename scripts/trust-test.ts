@@ -191,7 +191,7 @@ await test("/domain-data on both brands: what the law wants public (what we keep
     const html = (await res.text()).replace(/\s+/g, " ");
     for (const id of ["keep", "check", "public", "request"]) assert.ok(html.includes(`id="${id}"`), `${host}: #${id}`);
     assert.ok(html.includes("at the latest within 72 hours") && html.includes('href="mailto:support@firmkit.ai"'), host);
-    assert.ok(html.includes("Not clicked within 15 days") && html.includes("Not confirmed: nothing is bought") && html.includes("At least two years after the domain ends"), host);
+    assert.ok(html.includes("Cloudflare may email the registrant a link") && html.includes("not clicked within 15 days") && html.includes("No email? Then usually nothing is needed") && html.includes("Not confirmed: nothing is bought") && html.includes("At least two years after the domain ends"), host);
     assert.doesNotMatch(html, /\{\{|<!--\/?if:/);
     if (host === "firmkit.ai") assert.ok(!/Open ?Polsia/.test(html), "Firmkit's brand");
     assert.ok((await (await call(`https://${host}/security`)).text()).includes('href="/domain-data"'), `${host}: linked from /security`);

@@ -68,7 +68,7 @@ export function cleanIdentity(f: Record<string, unknown>): { identity: CompanyId
   const state = clean(f.state, 100);
   const organization = clean(f.organization, 100);
   if (name.length < 2) return { error: "Enter the registrant's full name." };
-  if (!EMAIL.test(email)) return { error: "Enter a working email address: the registrar sends a verification email there." };
+  if (!EMAIL.test(email)) return { error: "Enter a working email address: the registrar may send a verification email there." };
   if (!PHONE.test(phone)) return { error: "Enter the phone number with the country code, e.g. +31 6 12345678." };
   if (street.length < 2 || city.length < 1 || postalCode.length < 2) return { error: "Enter the full address: street, city and postal code." };
   if (!/^[A-Z]{2}$/.test(country)) return { error: "Enter the country as its two-letter code, e.g. NL or US." };
