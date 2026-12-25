@@ -1481,13 +1481,28 @@ await test("metadata documents: a blocked host, a redirect, too big or too many 
   ip = "203.0.113.1";
 });
 
-await test("the token and revocation endpoints take known clients only: an unknown metadata document is never fetched there", async () => {
+await test("the token and revocation endpoints take known clients only: an unknown metadata document is never fetched there; at the token endpoint its code is what's wrong (invalid_grant: Meta Muse's credential test), unless it sends a secret", async () => {
   const stranger = "https://stranger.example.org/meta.json";
   cimdDocs.set(stranger, { client_id: stranger, client_name: "Stranger", redirect_uris: [REDIRECT] });
   fetched.length = 0;
   const tok = await call(ORIGIN + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "authorization_code", code: "opac_x", redirect_uri: REDIRECT, client_id: stranger, code_verifier: "v".repeat(43) }) });
-  assert.equal(tok.status, 401);
-  assert.equal(((await tok.json()) as any).error, "invalid_client");
+  assert.equal(tok.status, 400);
+  assert.equal(((await tok.json()) as any).error, "invalid_grant");
+  const refresh = await call(ORIGIN + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "refresh_token", refresh_token: "oprt_x", client_id: stranger }) });
+  assert.equal(refresh.status, 400);
+  assert.equal(((await refresh.json()) as any).error, "invalid_grant");
+  // A secret, a Basic header, a client_id that isn't a document's address, another grant type: invalid_client as before
+  for (const [body, headers] of [
+    [{ grant_type: "authorization_code", code: "opac_x", client_id: stranger, client_secret: "s" }, FORM],
+    [{ grant_type: "authorization_code", code: "opac_x", client_id: stranger }, { ...FORM, authorization: "Basic " + btoa(stranger + ":s") }],
+    [{ grant_type: "authorization_code", code: "opac_x", client_id: "opc_unknown" }, FORM],
+    [{ grant_type: "authorization_code", code: "opac_x", client_id: "http://stranger.example.org/meta.json" }, FORM],
+    [{ grant_type: "client_credentials", client_id: stranger }, FORM],
+  ] as const) {
+    const res = await call(ORIGIN + "/oauth/token", { method: "POST", headers: headers as Record<string, string>, body: form(body as Record<string, string>) });
+    assert.equal(res.status, 401, JSON.stringify(body));
+    assert.equal(((await res.json()) as any).error, "invalid_client", JSON.stringify(body));
+  }
   const rev = await call(ORIGIN + "/oauth/revoke", { method: "POST", headers: FORM, body: form({ token: "oprt_x", client_id: stranger }) });
   assert.equal(rev.status, 401);
   assert.deepEqual(fetched, []);
