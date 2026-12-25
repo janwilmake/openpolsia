@@ -28,7 +28,7 @@ get() {
   local sha=$1 size=$2 file=$3 url=$4
   for from in "http://tools.internal/$sha" "$url"; do
     case "$from" in http://tools.internal/*) [ -n "${TOOLS_CACHE-yes}" ] || continue ;; esac
-    if curl -fsSL --connect-timeout 10 --max-time 600 -o "$file" "$from" && echo "$sha  $file" | sha256sum -c --quiet - 2>/dev/null; then return 0; fi
+    if curl -fsSL --retry 4 --connect-timeout 10 --max-time 600 -o "$file" "$from" && echo "$sha  $file" | sha256sum -c --quiet - 2>/dev/null; then return 0; fi
   done
   echo "Couldn't get $(basename "$file"). Try again in a few minutes." >&2
   return 1
