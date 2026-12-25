@@ -17,8 +17,9 @@
 // - The address may be a typo, so a stranger may read the email and the
 //   page: they name the domain, the company and the address itself, nothing
 //   else the buyer typed.
-// - The registrar (Cloudflare) also emails the registrant its own link after
-//   the registration, 15 days: that one stays, and our texts name both.
+// - The registrar (Cloudflare) may also email the registrant its own link
+//   after the registration, 15 days; not always (an address it verified
+//   before needs no new check). Our texts say "may": registrarMayEmail.
 import { atOpenprovider } from "./openprovider";
 import { b64url, sha256Hex } from "../../platform/encode";
 import { companyPath } from "../../platform/company-path";
@@ -32,6 +33,13 @@ import type { Env } from "../../platform/types";
 import { CONSENT_HEADERS, teamPageHTML } from "../../mcp/pages/mcp-consent";
 import { addressHash } from "../email/outreach";
 import { addressKey, platformEmailOutcome, undeliverable } from "../email/mail";
+
+/** Cloudflare's own link after a purchase, as our texts say it. "May": we
+ *  can't see whether it sent one, and often it doesn't
+ *  (developers.cloudflare.com/registrar/troubleshooting). Not for a domain
+ *  at Openprovider: there each registry has its own rule (endingOf after). */
+export const registrarMayEmail = (to = "you"): string =>
+  `Cloudflare (the registrar) may email ${to} a link to confirm ${to === "you" ? "your address. If you get one, click it" : "their address. If they get one, they click it"} within 15 days, or the domain is suspended. No email? Then usually nothing is needed.`;
 
 export const REGISTRANT_CONFIRM_PATH = "/domain-confirm/";
 const TOKEN = /^opdc_[A-Za-z0-9_-]{43}$/;
@@ -169,7 +177,7 @@ export async function askRegistrant(
           "",
           COVERS,
           "",
-          `The link works ${CONFIRM_DAYS} days.${atOpenprovider(o.domain) ? "" : " After the purchase, Cloudflare (the registrar) emails you a link of its own: click that one too."}`,
+          `The link works ${CONFIRM_DAYS} days.${atOpenprovider(o.domain) ? "" : ` After the purchase, ${registrarMayEmail()}`}`,
           "",
           "Not yours, or you don't know this? Ignore this email: without your click, this domain isn't bought with your address.",
           "",
@@ -250,7 +258,7 @@ export async function handleRegistrantConfirm(request: Request, env: Pick<Env, "
   }
   const done = await env.DB.prepare(`UPDATE registrant_email_link SET confirmed_at = ? WHERE token_hash = ? AND confirmed_at IS NULL AND expires_at > ? RETURNING token_hash`).bind(new Date(now).toISOString(), hash, now).first();
   if (!done) return used();
-  return pageOf("Confirmed", `${row.domain} can now be bought with ${row.email}.${atOpenprovider(row.domain) ? "" : " Cloudflare, the registrar, emails you a link of its own after that: click it within 15 days."}`, 200, {
+  return pageOf("Confirmed", `${row.domain} can now be bought with ${row.email}.${atOpenprovider(row.domain) ? "" : ` After that, ${registrarMayEmail()}`}`, 200, {
     // The client can't open the buyer's page. (confirmed=1: it offers this address, not other details saved before)
     ...(row.client ? {} : { link: { label: `Buy ${row.domain}`, href: companyPath(row, `domains?buy=${encodeURIComponent(row.domain)}&years=${row.years}&confirmed=1`) } })
   });
