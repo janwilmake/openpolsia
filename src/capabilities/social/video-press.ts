@@ -21,7 +21,7 @@
 // deleted by the bucket's rule after a day (region-files.ts).
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { companyRegion, inRegion } from "../../platform/company-region";
-import { BOX_IMAGE, DEBIAN_MIRROR, aptInstall, boxIn, boxOf, boxOut, boxSh, type Box } from "../../platform/container";
+import { BOX_IMAGE, DEBIAN_MIRROR, aptInstall, boxFill, boxIn, boxOf, boxRead, boxSh, type Box } from "../../platform/container";
 import { firstHere } from "../../platform/fresh-server";
 import { pressPrefix, regionEnv } from "../../platform/region-files";
 import type { Env } from "../../platform/types";
@@ -255,8 +255,7 @@ export class VideoPress extends DurableObject<Env> {
       case "load": {
         const o = await this.bindings.FILES!.get(s.job.key, { onlyIf: { etagMatches: s.job.etag.replace(/^W\//, "").replace(/"/g, "") } });
         if (!o || !("body" in o) || !o.body) throw new PressRefused("The video changed after you approved it. Approve again.");
-        if ((await boxIn(box, `cat > ${DIR}/in`, o.body)) !== 0) throw new Error("load failed");
-        const size = Number(await boxSh(box, `wc -c < ${DIR}/in`));
+        const size = await boxFill(box, `${DIR}/in`, o.body);
         if (size !== s.job.size) throw new Error(`loaded ${size} of ${s.job.size}`);
         s.info = await this.probe(box);
         s.phase = "run";
@@ -295,7 +294,7 @@ export class VideoPress extends DurableObject<Env> {
       case "store": {
         const size = Number(await boxSh(box, `wc -c < ${DIR}/out.mp4`));
         const key = `${pressPrefix(s.job.companyId)}${crypto.randomUUID()}`;
-        const o = await this.bindings.FILES!.put(key, await boxOut(box, ["cat", `${DIR}/out.mp4`], size), { httpMetadata: { contentType: "video/mp4" } });
+        const o = await this.bindings.FILES!.put(key, boxRead(box, `${DIR}/out.mp4`, size), { httpMetadata: { contentType: "video/mp4" } });
         const info = await this.probe(box, "out.mp4");
         s.out = { key, size, etag: o!.httpEtag, ...info, at: Date.now() };
         s.part = 1;

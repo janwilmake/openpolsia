@@ -55,6 +55,8 @@ Limits: 40 hours in 30 days, a job 30 minutes (2 hours when asked), 4 jobs at on
 
 The container never gets a key, token or link. `enableInternet` is off; HTTP and HTTPS go through `ComputerWay`: public hosts on the usual ports only, no internal addresses, nothing but the web (no mail, no other protocols). Files go in and out as streams through the object: a company's own one-file download link or a public address in, its upload link or a result link (7 days) out. Links are forgotten when the job ends and are in no answer or log. A result link stops with `unlink`, and when the company is in the trash or deleted.
 
+**Files go in parts of 4 MB** (`boxFill`, `boxRead` in container.ts; the video compressor too): each is written, or taken, before the next is read. On 25 December an 839 MB download ended twice with "Durable Object's isolate exceeded its memory limit". `exec`'s stdin took the file from R2 faster than the disk wrote it, and Cloudflare's docs promise nothing about holding a sender back. A transfer now holds two or three parts (four can run at once; the object has 128 MB). A part that fails is written again, up to 3 times. A download that breaks off goes on with a range, up to 4 times; a site that doesn't know ranges sends all again and we pass over what we have. Each time counts as one of a download link's 3 uses. A file on its way out is sent again whole. An object that restarts halfway begins again.
+
 What is asked passes one function, `ComputerWork.op()`: checks of commands belong there. Bytes pass in more places:
 
 - our own transfers: `fetchIn`, `saveTo`, `makeLink`; `peek` answers up to 1 MB;
@@ -149,6 +151,7 @@ on() { date; npx wrangler containers instances "$ID" --json; }         # ID: fro
 
 **10. Last: one large file**
 - [agent] `run 'head -c 4900000000 /dev/urandom > big.bin'`, `call POST /save` with a new upload link, `run 'rm big.bin'`, `call POST /get` with its download link, `run 'ls -l big.bin'`. Then delete it from the company's files.
+- [agent] Before that the 839 MB video that failed, with `/get`: it is there, whole (`sha256sum`), and no "exceeded its memory limit" in the tail. Note the time: a part costs one `exec`, about 1,200 for 4.9 GB.
 
 **After**
 - [agent] `call POST /off`, `on` is empty, and again an hour later. Write down here what was measured: both start times, the minutes against the clock, the cost.

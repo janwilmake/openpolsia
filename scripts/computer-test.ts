@@ -19,12 +19,13 @@
 //
 // Run: node scripts/check.mjs computer
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { SELLER, computerWorld, later } from "./computer-fake";
 import { CALLER_TOKEN_HEADER, signCaller } from "../src/capabilities/hosting/app-open-token";
 import { ComputerWay } from "../src/capabilities/computer/computer";
 import { DOWNLOAD, UPLOAD, setComputerMayOpen, wayBlocked } from "../src/capabilities/computer/computer-work";
 import { COMPUTER_LIMITS as L, WAIT, DAY, MIN, workPath } from "../src/capabilities/computer/computer-rules";
+import { BOX_PART } from "../src/platform/container";
 import { FILE_LINK_PATH } from "../src/mcp/mcp-files";
 import { UPLOAD_PATH } from "../src/mcp/mcp-upload";
 import { parseAppSettings } from "../src/capabilities/hosting/apps";
@@ -1289,6 +1290,211 @@ await test("a save that is cut off while a file is on its way: that copy goes, o
   go();
   await until(async () => w.FILES.keys().length, (n) => n === 1);
   assert.deepEqual(w.FILES.keys(), q("SELECT key FROM kept").map((k: any) => k.key));
+});
+
+// ---------- Large files ----------
+
+/** Bytes that differ everywhere, so a part at the wrong place shows */
+const noise = (n: number) => {
+  const b = Buffer.alloc(n);
+  for (let i = 0; i + 4 <= n; i += 4) b.writeUInt32LE(Math.imul(i, 2654435761) >>> 0, i);
+  return b;
+};
+/** Bytes read and not yet given on: now, and the most */
+const flow = () => {
+  const f = { now: 0, peak: 0, add: (n: number) => void (f.peak = Math.max(f.peak, (f.now += n))) };
+  return f;
+};
+const stream = (b: Buffer, o: { f?: ReturnType<typeof flow>; breakAt?: number } = {}) => {
+  let at = 0;
+  return new ReadableStream<Uint8Array>(
+    {
+      pull(c) {
+        if (at >= (o.breakAt ?? Infinity)) return c.error(new Error("connection lost"));
+        if (at >= b.length) return c.close();
+        const x = b.subarray(at, Math.min(at + 65_536, o.breakAt ?? b.length, b.length));
+        at += x.length;
+        o.f?.add(x.length);
+        c.enqueue(new Uint8Array(x));
+      }
+    },
+    { highWaterMark: 0 }
+  );
+};
+/** exec as Cloudflare doesn't rule out: it takes all of stdin at once, in this object's memory, whatever the disk can take */
+const greedy = (box: any, f: ReturnType<typeof flow>) => {
+  const exec = box.exec;
+  box.exec = async (cmd: string[], o: any = {}) => {
+    if (!o.stdin) return exec(cmd, o);
+    const b = new Uint8Array(await new Response(o.stdin).arrayBuffer());
+    await new Promise((r) => setTimeout(r, 10));
+    const p = await exec(cmd, { ...o, stdin: new Blob([b]).stream() });
+    void p.exitCode.then(() => f.add(-b.length));
+    return p;
+  };
+};
+
+await test("a large file in: a container that takes all it is sent never makes this object hold more than a few parts", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "true", wait: 10 });
+  const all = noise(60 * MB + 12345);
+  const f = flow();
+  const { box } = w.of("shop");
+  greedy(box, f);
+  const real = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(stream(all, { f }), { headers: { "content-length": String(all.length) } })) as any;
+  try {
+    const j = (await ended(shop, (await shop("get", { url: "https://files.example.com/v", path: "v.mov" })).job.id)).job;
+    assert.deepEqual([j.state, j.bytes], ["done", all.length], JSON.stringify(j));
+  } finally {
+    globalThis.fetch = real;
+  }
+  assert.ok(readFileSync(box.path("v.mov")).equals(all), "the same bytes");
+  assert.ok(f.peak <= 2 * BOX_PART, `${(f.peak / MB).toFixed(1)} MB at once`);
+});
+
+await test("a large file out: a slow receiver holds back what is read from the computer; broken off, it is sent again whole", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "true", wait: 10 });
+  const all = noise(40 * MB + 777);
+  const { box } = w.of("shop");
+  writeFileSync(box.path("v.mp4"), all);
+  const f = flow();
+  const exec = box.exec;
+  box.exec = async (cmd: string[], o: any) => {
+    const p = await exec(cmd, o);
+    if (!/head -c/.test(cmd.join(" "))) return p;
+    const out = p.output;
+    p.output = async () => {
+      const r = await out();
+      f.add(r.stdout.byteLength);
+      return r;
+    };
+    return p;
+  };
+  const { put } = w.FILES;
+  let puts = 0;
+  let stored = Buffer.alloc(0);
+  (w.FILES as any).put = async (k: string, body: ReadableStream) => {
+    const got: Uint8Array[] = [];
+    let n = 0;
+    const cut = ++puts === 1;
+    for await (const c of body as any) {
+      await new Promise((r) => setTimeout(r, 5));
+      f.add(-c.length);
+      got.push(c);
+      if (cut && (n += c.length) > 10 * MB) {
+        f.now = 0;
+        throw new Error("Network connection lost");
+      }
+    }
+    stored = Buffer.concat(got);
+    return (put as any)(k, stored);
+  };
+  const j = (await ended(shop, (await shop("link", { path: "v.mp4" })).job.id)).job;
+  assert.deepEqual([j.state, j.bytes, puts], ["done", all.length, 2], JSON.stringify(j));
+  assert.ok(stored.equals(all), "the same bytes");
+  assert.ok(f.peak <= 3 * BOX_PART, `${(f.peak / MB).toFixed(1)} MB at once`);
+});
+
+await test("a download that breaks off goes on where it was: by a range, or over what it had; a file that changed or a link used up says so", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "true", wait: 10 });
+  const { box } = w.of("shop");
+  const all = noise(20 * MB + 5);
+  const asked: (string | null)[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (r: Request) => {
+    const kind = new URL(r.url).pathname.slice(1);
+    const range = r.headers.get("range");
+    asked.push(range);
+    const headers = { "content-length": String(all.length), etag: '"one"' };
+    if (asked.length === 1) return new Response(stream(all, { breakAt: 10 * MB }), { headers });
+    if (kind === "always") return new Response(stream(all, { breakAt: 10 * MB }), { headers });
+    if (kind === "changed") return new Response(stream(all), { headers: { ...headers, etag: '"two"' } });
+    if (kind === "used") return new Response("no", { status: 410 });
+    if (kind === "whole") return new Response(stream(all), { headers });
+    const at = Number(/bytes=(\d+)-/.exec(range!)![1]);
+    return new Response(stream(all.subarray(at)), { status: 206, headers: { etag: '"one"', "content-range": `bytes ${at}-${all.length - 1}/${all.length}` } });
+  }) as any;
+  try {
+    const get = async (kind: string) => {
+      asked.length = 0;
+      return (await ended(shop, (await shop("get", { url: "https://files.example.com/" + kind, path: kind })).job.id)).job;
+    };
+    for (const kind of ["ranges", "whole"]) {
+      const j = await get(kind);
+      assert.deepEqual([j.state, j.bytes, asked], ["done", all.length, [null, `bytes=${8 * MB}-`]], JSON.stringify(j));
+      assert.ok(readFileSync(box.path(kind)).equals(all), kind);
+    }
+    assert.match((await get("changed")).note, /changed while it was read/);
+    assert.match((await get("used")).note, /broke off after 8 MB, and the link can't be used again\. Get a new link/);
+    const j = await get("always");
+    assert.match(j.note, /broke off 4 times, the last time after 8 MB of 21 MB; nothing of it was kept\. Try again with a new link\. If it goes on, send a smaller file/);
+    assert.deepEqual(readdirSync(box.path("")).filter((x) => /part|changed|used|always/.test(x)), []);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+await test("a part that was written halfway is written again, at its place; a disk that is full says so", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "true", wait: 10 });
+  const { box } = w.of("shop");
+  const all = noise(9 * MB);
+  const exec = box.exec;
+  let n = 0;
+  let full = false;
+  box.exec = async (cmd: string[], o: any = {}) => {
+    if (o.stdin && /cat >>/.test(cmd[2]) && (full || ++n === 2)) {
+      const b = new Uint8Array(await new Response(o.stdin).arrayBuffer());
+      await (await exec(cmd, { ...o, stdin: new Blob([b.subarray(0, 1000)]).stream() })).exitCode;
+      return { exitCode: Promise.resolve(1) };
+    }
+    return exec(cmd, o);
+  };
+  const real = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(stream(all), { headers: { "content-length": String(all.length) } })) as any;
+  try {
+    const get = async () => (await ended(shop, (await shop("get", { url: "https://files.example.com/v", path: "v" })).job.id)).job;
+    assert.equal((await get()).state, "done");
+    assert.ok(readFileSync(box.path("v")).equals(all));
+    full = true;
+    assert.match((await get()).note, /its disk may be full\. Delete files you don't need/);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+await test("/work with large and small files is kept and back after a start; also when the disk has no room to pack the small ones", async () => {
+  for (const room of [true, false]) {
+    const w = fresh();
+    const shop = as(w, "shop");
+    await shop("grant", { id: "a", minutes: 60, days: 365 });
+    await shop("run", { cmd: "true", wait: 10 });
+    const { box } = w.of("shop");
+    const big = noise(17 * MB);
+    const small = noise(5 * MB);
+    mkdirSync(box.path("d"));
+    writeFileSync(box.path("d/big.bin"), big);
+    writeFileSync(box.path("it's small"), small);
+    const exec = box.exec;
+    if (!room) box.exec = async (cmd: string[], o: any) => exec(/pack\.py tar > /.test(cmd.join(" ")) ? ["sh", "-c", "exit 1"] : cmd, o);
+    await shop("off");
+    await isOff(shop);
+    box.exec = exec;
+    await shop("run", { cmd: "true", wait: 10 });
+    assert.ok(readFileSync(box.path("d/big.bin")).equals(big));
+    assert.ok(readFileSync(box.path("it's small")).equals(small));
+  }
 });
 
 await test("openpolsia.json: \"computer\" is owner or open; it isn't named where other apps read", () => {
