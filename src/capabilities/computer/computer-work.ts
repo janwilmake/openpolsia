@@ -2,7 +2,8 @@
 // who may use it, a result by its link, the way out, and the object's work.
 // In the Worker's second part: only a computer in use loads it.
 import { companyDo, companyRegion, inRegion, type CompanyRegion } from "../../platform/company-region";
-import { BOX_IMAGE, BoxSlow, aptInstall, boxIn, boxOf, boxOut, boxSh as boxShell, inTime, type Box } from "../../platform/container";
+import { BOX_IMAGE, BoxSlow, aptInstall, boxIn, boxOf, boxSh as boxShell, inTime, type Box } from "../../platform/container";
+import { BoxFull, BoxLost, boxFill, boxRead } from "../../platform/container-files";
 import { onPlatformDomain, onSitesDomain } from "../../platform/hosts";
 import { outsideEuRefusal } from "../../platform/outside-eu";
 import { hostBlockReason } from "../../platform/net-guard";
@@ -267,6 +268,8 @@ interface State {
   hung?: number;
   /** Starting: it is on, with its tools; /work comes next */
   up?: boolean;
+  /** How far /work is put back (by path), and what we no longer have */
+  back?: { path: string; lost: string[] };
   renewAt?: number;
   /** All is done but the container itself, tried until it is gone; the note for then */
   over?: string;
@@ -336,8 +339,18 @@ const moving = (j: Job) => j.kind !== "run" || ["in", "out"].includes(argOf(j).s
 /** A result up to this size goes to its company in one call (text becomes a
  *  document there); a larger one by an upload link */
 const DIRECT_BYTES = 10 * 1024 * 1024;
+/** The small files in one, on their way to or from what is kept: a name for
+ *  each time, as a save that was ended may still be clearing up */
+const smallTar = () => `${CTL}/small-${crypto.randomUUID()}.tar`;
+/** Without room to pack them they are read from the script, which runs again
+ *  for each part: only for this much */
+const UNPACKED = 256 * 1024 * 1024;
+/** A file that breaks off on its way is sent this often */
+const TRANSFER_TRIES = 4;
 /** A message of ours, for the caller */
 class Said extends Error {}
+/** A download's next piece isn't of the file it began with */
+class Changed extends Error {}
 
 export class ComputerWork {
   private store: DurableObjectStorage;
@@ -827,13 +840,16 @@ export class ComputerWork {
       if (now - (j.began ?? now) > j.most) {
         this.end(j.id, "stopped", tooLong(j));
         this.live.get(j.id)?.abort(new Said(tooLong(j)));
+        if (!this.live.has(j.id)) await this.dropPart(j);
         await this.set((await this.state())!, { touched: now });
         continue;
       }
       if (this.live.has(j.id)) continue;
       // This object restarted during a transfer: once more from the start
-      if (j.tries >= 2) this.end(j.id, "failed", "The transfer broke off. Try again with a new link.");
-      else this.move(j);
+      if (j.tries >= 2) {
+        this.end(j.id, "failed", "Our server restarted twice during this transfer, so it was given up. Ask for it again, with a new link.");
+        await this.dropPart(j);
+      } else this.move(j);
     }
     const jobs = all.filter((x) => !moving(x));
     const lines = (await boxSh(box, jobPoll(jobs.map((j) => j.id)))).split("\n");
@@ -878,6 +894,13 @@ export class ComputerWork {
 
   // ---------- Files in and out ----------
 
+  /** Where a file is until all of it came in */
+  private partOf = (id: string, path: string) => `${path}.${id}.part`;
+  private async dropPart(j: Job): Promise<void> {
+    const { path, files = [] } = argOf(j);
+    const all = j.kind === "get" ? [path!] : files.map((f) => workPath(f)!);
+    if (all.length) await boxSh(this.box!, `rm -f ${all.map((f) => shq(this.partOf(j.id, f))).join(" ")}`).catch(() => {});
+  }
   private move(j: Job, told: object = {}): void {
     const c = new AbortController();
     this.live.set(j.id, c);
@@ -895,7 +918,7 @@ export class ComputerWork {
       .catch((e) => {
         // (never the link: only our own words)
         if (!(e instanceof Said)) console.error("computer", j.kind, String((e as Error)?.name || "error").slice(0, 40));
-        this.end(j.id, "failed", e instanceof Said ? e.message : "The transfer broke off. Try again with a new link.");
+        this.end(j.id, "failed", e instanceof Said ? e.message : "The transfer failed on our side. Try again with a new link; if it goes on, send a smaller file, or the file in parts.");
       })
       .then(async () => {
         // (its next step may be under way already, with an entry of its own)
@@ -912,7 +935,12 @@ export class ComputerWork {
       const f = await this.door("in", { path, by: arg.by });
       if (f.error) throw new Said(`${path}: ${f.error}`);
       if (f.url) await this.fetchIn(id, to, f.url, signal);
-      else if ((await boxIn(this.box!, `mkdir -p "$(dirname ${shq(to)})" && cat > ${shq(to)}`, new Blob([f.bytes as Uint8Array<ArrayBuffer>]).stream(), signal)) !== 0) throw new Said(`${path} couldn't be written: the disk may be full.`);
+      else {
+        await boxSh(this.box!, `mkdir -p "$(dirname ${shq(to)})"`);
+        await boxFill(this.box!, to, new Blob([f.bytes as Uint8Array<ArrayBuffer>]).stream(), { signal }).catch((e) => {
+          throw e instanceof BoxFull ? new Said(`${path} couldn't be written: the disk may be full.`) : e;
+        });
+      }
     }
     return {};
   }
@@ -951,53 +979,89 @@ export class ComputerWork {
   }
   /** A link's file onto the computer: a download link of a company here, or any public address */
   private async fetchIn(id: string, path: string, link: string, signal: AbortSignal): Promise<object> {
-    let url = new URL(link);
-    let res: Response | null = null;
-    for (let hop = 0; hop < 6; hop++) {
-      // Of the platform's own pages only a file's download link; the apps' sites as any visitor sees them
-      const ours = onPlatformDomain(url.hostname);
-      if (url.protocol !== "https:" || (ours ? !DOWNLOAD.test(url.pathname) : !onSitesDomain(url.hostname) && wayBlocked(url))) throw new Said("That address isn't allowed: use a download link (listFiles with a path gives one) or a public https:// address.");
-      res = await this.open(new Request(url, { redirect: "manual", signal, headers: { "user-agent": "Mozilla/5.0 (compatible; cloud-computer)" } }));
-      const to = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
-      if (!to) break;
+    const res = await this.opened(link, signal);
+    if (res.status !== 200 || !res.body) {
       res.body?.cancel().catch(() => {});
-      url = new URL(to, url);
+      throw new Said(res.status === 410 || res.status === 404 ? "That link is used up, expired or wrong: get a new one and try again." : `The link answered ${res.status} instead of a file.`);
     }
-    if (!res || res.status !== 200 || !res.body) {
-      res?.body?.cancel().catch(() => {});
-      throw new Said(res?.status === 410 || res?.status === 404 ? "That link is used up, expired or wrong: get a new one and try again." : `The link answered ${res?.status ?? "nothing"} instead of a file.`);
-    }
-    const size = Number(res.headers.get("content-length")) || 0;
+    let { size, mark } = this.known(res);
     const box = this.box!;
     const free = Number(await boxSh(box, `mkdir -p "$(dirname ${shq(path)})"; df -Pk ${WORK} | tail -1 | awk '{print $4}'`)) * 1024;
     const most = Math.min(L.fileBytes, free - 200 * 1024 * 1024);
-    const tooLarge = `The file doesn't fit: ${size ? sizeText(size) + ", with " : ""}${sizeText(Math.max(0, free))} free on the computer, and at most ${sizeText(L.fileBytes)} a file.`;
+    const tooLarge = () => `The file doesn't fit: ${size ? sizeText(size) + ", with " : ""}${sizeText(Math.max(0, free))} free on the computer, and at most ${sizeText(L.fileBytes)} a file.`;
     if (size > most) {
       res.body.cancel().catch(() => {});
-      throw new Said(tooLarge);
+      throw new Said(tooLarge());
     }
-    let n = 0;
-    const counted = res.body.pipeThrough(
-      new TransformStream<Uint8Array, Uint8Array>({
-        transform(c, out) {
-          n += c.byteLength;
-          if (n > most) throw new Said(tooLarge);
-          out.enqueue(c);
+    const tmp = this.partOf(id, path);
+    let body: ReadableStream = res.body;
+    let at = 0;
+    try {
+      for (let tries = 1; ; tries++) {
+        try {
+          if (tries > 1) {
+            const more = await this.further(link, size && mark ? at : 0, size, mark, after(at), signal);
+            // (all of it again, maybe another file by now: over what is there)
+            if (!more.part) (({ size, mark } = more), (at = 0));
+            body = more.body;
+          }
+          await boxFill(box, tmp, body, { at, most, over: () => new Said(tooLarge()), signal, wrote: (n) => (at = n) });
+          if (size && at !== size) throw new Error("it ended early");
+          break;
+        } catch (e) {
+          if (signal.aborted || e instanceof Said) throw e;
+          if (!box.running) throw new Said(OUT.gone);
+          if (e instanceof BoxFull) throw new Said(`Writing it on the computer failed${after(at)}: its disk may be full. Delete files you don't need, then try again with a new link.`);
+          // (it broke off after its last byte)
+          if (size && at === size) break;
+          if (tries >= TRANSFER_TRIES) throw new Said(`The download broke off ${tries} times${at ? `, the last time${after(at)}${size ? ` of ${sizeText(size)}` : ""}` : ""}; nothing of it was kept. Try again with a new link. If it goes on, send a smaller file, or the file in parts.`);
+          if (e instanceof BoxLost || e instanceof Changed) at = 0;
+          await new Promise((r) => setTimeout(r, 500 * 2 ** (tries - 1)));
         }
-      }),
-      { signal }
-    );
-    const tmp = `${path}.${id}.part`;
-    const code = await boxIn(box, `cat > ${shq(tmp)}`, counted, signal).catch(() => 1);
-    const got = Number(await boxSh(box, `wc -c < ${shq(tmp)}`).catch(() => "0"));
-    if (n > most) await boxSh(box, `rm -f ${shq(tmp)}`).catch(() => {});
-    if (n > most) throw new Said(tooLarge);
-    if (code !== 0 || got !== n || (size && !res.headers.get("content-encoding") && got !== size)) {
+      }
+      const whole = await boxSh(box, `[ "$(wc -c < ${shq(tmp)})" -eq ${at} ] && mv ${shq(tmp)} ${shq(path)}`).then(() => true, () => false);
+      if (!whole) throw new Said("The file couldn't be put in its place: something on the computer changed it while it came in. Try again with a new link.");
+    } catch (e) {
       await boxSh(box, `rm -f ${shq(tmp)}`).catch(() => {});
-      throw new Said("The download broke off before the end. Try again with a new link.");
+      throw e;
     }
-    await boxSh(box, `mv ${shq(tmp)} ${shq(path)}`);
-    return { path, bytes: got };
+    return { path, bytes: at };
+  }
+  /** What a link answers, through its redirects */
+  private async opened(link: string, signal: AbortSignal, headers: Record<string, string> = {}): Promise<Response> {
+    let url = new URL(link);
+    for (let hop = 0; ; hop++) {
+      // Of the platform's own pages only a file's download link; the apps' sites as any visitor sees them
+      const ours = onPlatformDomain(url.hostname);
+      if (url.protocol !== "https:" || (ours ? !DOWNLOAD.test(url.pathname) : !onSitesDomain(url.hostname) && wayBlocked(url))) throw new Said("That address isn't allowed: use a download link (listFiles with a path gives one) or a public https:// address.");
+      const res = await this.open(new Request(url, { redirect: "manual", signal, headers: { "user-agent": "Mozilla/5.0 (compatible; cloud-computer)", ...headers } }));
+      const to = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
+      if (!to || hop >= 5) return res;
+      res.body?.cancel().catch(() => {});
+      url = new URL(to, url);
+    }
+  }
+  /** What says that two answers are the same file: its size (0: not known) and
+   *  a strong etag or its date. (Packed on its way: its length isn't the file's) */
+  private known(res: Response): { size: number; mark: string } {
+    const tag = res.headers.get("etag") ?? "";
+    return { size: (!res.headers.get("content-encoding") && Number(res.headers.get("content-length"))) || 0, mark: (/^"/.test(tag) ? tag : res.headers.get("last-modified")) ?? "" };
+  }
+  /** A download that broke off: what follows its first `at` bytes, only when
+   *  the site says it is the same file (`part`); else all of it again */
+  private async further(link: string, at: number, size: number, mark: string, far: string, signal: AbortSignal): Promise<{ body: ReadableStream; part: boolean; size: number; mark: string }> {
+    const res = await this.opened(link, signal, at ? { range: `bytes=${at}-`, "if-range": mark } : {});
+    const refuse = (e: Error) => (res.body?.cancel().catch(() => {}), e);
+    const now = this.known(res);
+    const part = at > 0 && res.status === 206;
+    if (at && res.status === 416) throw refuse(new Changed("no such part"));
+    if (res.status >= 500 || res.status === 429) throw refuse(new Error(`answered ${res.status}`));
+    if (!res.body || (res.status !== 200 && !part)) throw refuse(new Said(`The download broke off${far}, and the link can't be used again. Get a new link and try again.`));
+    if (part) {
+      const [, from, of] = /^bytes (\d+)-\d+\/(\d+)$/.exec(res.headers.get("content-range") ?? "") ?? [];
+      if (Number(from) !== at || Number(of) !== size || now.mark !== mark) throw refuse(new Changed("another file"));
+    }
+    return { body: res.body, part, ...now };
   }
 
   private async sizeOf(path: string): Promise<number> {
@@ -1015,10 +1079,23 @@ export class ComputerWork {
     const count = () => this.chargeOut(size);
     signal.addEventListener("abort", count, { once: true });
     try {
-      const r = await send(await boxOut(this.box!, ["cat", path], size, signal));
-      signal.throwIfAborted();
-      count();
-      return r;
+      for (let tries = 1; ; tries++) {
+        // (over, or broken: nothing of it stays behind)
+        const over = new AbortController();
+        try {
+          const r = await send(boxRead(this.box!, path, size, AbortSignal.any([signal, over.signal])));
+          signal.throwIfAborted();
+          count();
+          return r;
+        } catch (e) {
+          if (signal.aborted || e instanceof Said) throw e;
+          if (!this.box?.running) throw new Said(OUT.gone);
+          if (tries >= TRANSFER_TRIES) throw new Said(`Sending the file broke off ${tries} times. It is still on the computer: try again in a few minutes.`);
+          await new Promise((r) => setTimeout(r, 500 * 2 ** (tries - 1)));
+        } finally {
+          over.abort();
+        }
+      }
     } finally {
       signal.removeEventListener("abort", count);
     }
@@ -1037,6 +1114,7 @@ export class ComputerWork {
     await this.sent(path, size, signal, async (body) => {
       const res = await fetch(line.url, { method: "PUT", headers: { "content-type": line.type }, body, signal });
       res.body?.cancel().catch(() => {});
+      if (res.status >= 500) throw new Error(`answered ${res.status}`);
       if (!res.ok) throw new Said("Storing the file failed. Try again with a new upload link.");
     });
     let d: any;
@@ -1116,7 +1194,7 @@ export class ComputerWork {
 
   /** What a command printed, at most so many bytes: what is on the computer
    *  is the caller's to change, our own scripts there too */
-  private printed = (cmd: string, most: number) => inTime(WAIT.list, (signal) => this.print(cmd, most, signal));
+  private printed = (cmd: string, most: number, stop: AbortSignal) => inTime(WAIT.list, (signal) => this.print(cmd, most, signal), stop);
   private async print(cmd: string, most: number, signal: AbortSignal): Promise<string> {
     const p = await this.box!.exec(["sh", "-c", cmd], { stdout: "pipe", stderr: "ignore", signal });
     const r = p.stdout!.getReader();
@@ -1149,7 +1227,7 @@ export class ComputerWork {
     const prefix = `${COMPUTER_FOLDER}/${s.company}/`;
     const pack = (what: string) => `python3 ${CTL}/pack.py ${what}`;
     // Checked here again: the script that prints it is on the caller's computer
-    const raw = (await this.printed(pack("list"), 4_000_000)).split("\n");
+    const raw = (await this.printed(pack("list"), 4_000_000, signal)).split("\n");
     if (raw.length > 1000) throw new Said("too many files");
     const lines = raw.map((l) => JSON.parse(l) as Record<string, unknown>);
     const last = lines.pop()!;
@@ -1159,10 +1237,10 @@ export class ComputerWork {
       outCount: Math.min(1e9, Math.max(0, Math.floor(Number(last.outCount)) || 0))
     };
     const had = new Map(this.rows<{ path: string; key: string; size: number; mtime: number; sign: string | null }>(`SELECT * FROM kept`).map((k) => [k.path, k]));
-    const keep = async (path: string, size: number, mtime: number, sign: string | null, cmd: string[]) => {
+    const keep = async (path: string, size: number, mtime: number, sign: string | null, from: string | { cmd: string }) => {
       signal.throwIfAborted();
       const key = `${prefix}${crypto.randomUUID()}`;
-      await FILES.put(key, await boxOut(box, cmd, size, signal));
+      await FILES.put(key, boxRead(box, from, size, signal));
       if (signal.aborted) {
         // (another one may be storing this file by now)
         await FILES.delete(key).catch(() => {});
@@ -1177,18 +1255,30 @@ export class ComputerWork {
     const missed = new Map<string, string[]>();
     const miss = (why: string, path: string) => void missed.set(why, [...(missed.get(why) ?? []), path.slice(0, 200)]);
     const MUCH = `at most ${sizeText(L.keepBytes)} in all and ${sizeText(L.fileBytes)} a file is kept`;
-    const store = async (path: string, name: string, size: number, mtime: number, sign: string | null, cmd: string[]) => {
+    const store = async (path: string, name: string, size: number, mtime: number, sign: string | null, from: string | { cmd: string }) => {
       if (!this.outLeft(size)) return miss(`at most ${sizeText(L.outDayBytes)} a day leaves a computer, and today's is used`, name);
-      await keep(path, size, mtime, sign, cmd).catch(() => miss("it changed while it was stored, or storing it failed", name));
+      await keep(path, size, mtime, sign, from).catch(() => miss("it changed while it was stored, or storing it failed", name));
     };
     let total = 0;
     /** A whole size that still fits in what is kept */
     const fits = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 0 && (n as number) <= L.fileBytes && (total += n as number) <= L.keepBytes;
     // The small ones first: scripts, captions, logs
     if (end.small && had.get("")?.sign !== end.small) {
-      const size = Number(await this.printed(pack("tarsize"), 100));
+      const size = Number(await this.printed(pack("tarsize"), 100, signal));
       if (!fits(size)) miss(MUCH, "the small files");
-      else await store("", "the small files", size, 0, end.small, ["sh", "-c", pack("tar")]);
+      else {
+        const tar = smallTar();
+        try {
+          const packed = await this.printed(`exec ${pack("tar")} > ${tar}`, 100, signal).then(() => true, () => false);
+          signal.throwIfAborted();
+          // (no room on the disk: what is written of it goes first)
+          if (!packed) await boxSh(box, `rm -f ${tar}`).catch(() => {});
+          if (packed || size <= UNPACKED) await store("", "the small files", size, 0, end.small, packed ? tar : { cmd: pack("tar") });
+          else miss("the computer's disk had no room to pack them", "the small files");
+        } finally {
+          await boxSh(box, `rm -f ${tar}`).catch(() => {});
+        }
+      }
     } else if (end.small) total += had.get("")!.size;
     const seen = new Set<string>();
     for (const x of lines) {
@@ -1204,7 +1294,7 @@ export class ComputerWork {
       seen.add(f.path);
       const k = had.get(f.path);
       if (k && k.size === f.size && k.mtime === f.mtime) continue;
-      await store(f.path, f.path, f.size, f.mtime, null, ["cat", `${WORK}/${f.path}`]);
+      await store(f.path, f.path, f.size, f.mtime, null, `${WORK}/${f.path}`);
     }
     signal.throwIfAborted();
     const now = new Set([...(end.small ? [""] : []), ...lines.map((f) => String(f.path))]);
@@ -1218,22 +1308,28 @@ export class ComputerWork {
     const more = (why: string, l: string[]) => (why === MUCH ? Math.max(0, end.outCount - end.out.length) : 0) + Math.max(0, l.length - 5);
     return missed.size ? `Not kept: ${[...missed].map(([why, l]) => `${l.slice(0, 5).join(", ")}${more(why, l) ? ` and ${more(why, l)} more` : ""} (${why})`).join("; ")}.` : null;
   }
-  /** /work as it was kept; what isn't there any more (named) doesn't stop the others */
-  private async restore(box: Box, signal: AbortSignal): Promise<string[]> {
-    const lost: string[] = [];
-    for (const k of this.rows<{ path: string; key: string; mtime: number }>(`SELECT path, key, mtime FROM kept ORDER BY path`)) {
+  /** /work as it was kept, on from where the last alarm was (s.back); what
+   *  isn't there any more (named) doesn't stop the others */
+  private async restore(s: State, box: Box, signal: AbortSignal): Promise<void> {
+    const lost = s.back?.lost ?? [];
+    const from = s.back?.path ?? null;
+    for (const k of this.rows<{ path: string; key: string; mtime: number }>(`SELECT path, key, mtime FROM kept WHERE ? IS NULL OR path > ? ORDER BY path`, from, from)) {
       const o = await this.bindings.FILES!.get(k.key);
       if (!o || !("body" in o) || !o.body) {
         console.error("computer: a kept file is missing");
         lost.push(k.path || "the small files");
+        await this.set(s, { back: { path: k.path, lost } });
         this.sql.exec(`DELETE FROM kept WHERE path = ?`, k.path);
         continue;
       }
-      const at = shq(`${WORK}/${k.path}`);
-      const cmd = k.path ? `mkdir -p "$(dirname ${at})" && cat > ${at} && python3 -c 'import os,sys; os.utime(sys.argv[1], (float(sys.argv[2]),) * 2)' ${at} ${Number(k.mtime)}` : `tar -xf - -C ${WORK}`;
-      if ((await boxIn(box, cmd, o.body, signal)) !== 0) throw new Error("restore failed");
+      const to = k.path ? `${WORK}/${k.path}` : smallTar();
+      const at = shq(to);
+      if (k.path) await boxSh(box, `mkdir -p "$(dirname ${at})"`);
+      await boxFill(box, to, o.body, { signal });
+      await boxSh(box, k.path ? `python3 -c 'import os,sys; os.utime(sys.argv[1], (float(sys.argv[2]),) * 2)' ${at} ${Number(k.mtime)}` : `tar -xf ${at} -C ${WORK} && rm -f ${at}`, { ms: WAIT.list });
+      signal.throwIfAborted();
+      await this.set(s, { back: { path: k.path, lost } });
     }
-    return lost;
   }
   /** While it is off, at least once a week. Its company deleted: all goes. A
    *  week without use: the files go; the count of minutes stays as long as any could */
@@ -1325,7 +1421,7 @@ export class ComputerWork {
   }
   /** The last step of every end: "going off" until the container is gone (alarm() tries again) */
   private async goOff(s: State, note: string): Promise<void> {
-    await this.set(s, { phase: "closing", over: note, tries: s.tries + 1, up: undefined });
+    await this.set(s, { phase: "closing", over: note, tries: s.tries + 1, up: undefined, back: undefined });
     if (!(await this.destroy())) return;
     await this.leaves(s);
     await this.set(s, { phase: "off", since: Date.now(), tries: 0, want: undefined, over: undefined, note });
@@ -1368,29 +1464,32 @@ export class ComputerWork {
           .catch((e) => console.error("computer: no snapshot", String((e as Error)?.message || e).slice(0, 200)));
       }
     };
-    let lost: string[] = [];
+    let far = s.back?.path;
     try {
       if (!s.up || !box.running) {
         await inTime(WAIT.start, start);
         // (/work has a limit of its own, and an alarm of its own: those end after 15 minutes)
-        return await this.set(s, { up: true });
+        return await this.set(s, { up: true, back: undefined });
       }
       await boxSh(box, TRUST);
       if ((await textIn(box, `cat > ${CTL}/pack.py`, PACK_PY)) !== 0) throw new Error("pack.py");
-      lost = await inTime(WAIT.restore, (signal) => this.restore(box, signal));
+      await inTime(WAIT.restore, (signal) => this.restore(s, box, signal));
     } catch (e) {
+      // (much to put back: a file more is there, so the next alarm goes on with the others)
+      if (e instanceof BoxSlow && s.up && box.running && s.back && s.back.path !== far) return;
       console.error("computer boot", String((e as Error)?.message || e).slice(0, 300));
       await this.destroy();
       // (what fails after the start isn't the snapshot's fault)
       if (snapshot && !s.up) await (await this.registry(s)).snapshot(null);
       if (s.tries >= 2) return fail(RETRY);
-      return this.set(s, { tries: s.tries + 1, up: undefined });
+      return this.set(s, { tries: s.tries + 1, up: undefined, back: undefined });
     }
+    const lost = s.back?.lost ?? [];
     const now = Date.now();
     this.sql.exec(`INSERT INTO runs (ready, seen) VALUES (?, ?)`, now, now);
     const setup = await boxSh(box, `[ -f ${WORK}/setup.sh ] && echo y || true`).catch(() => "");
     if (setup) this.sql.exec(`INSERT INTO jobs (id, kind, name, arg, state, at, most) VALUES (?, 'run', 'setup.sh', ?, 'queued', ?, ?)`, `setup${now.toString(36)}`, JSON.stringify({ cmd: `bash ${WORK}/setup.sh` }), now, 10 * 60_000);
-    await this.set(s, { phase: "ready", since: now, tries: 0, up: undefined, hung: 0, touched: now, savedAt: now, renewAt: now + 5 * 60_000, note: lost.length ? `Not there any more (we lost what was kept): ${lost.slice(0, 5).join(", ")}${lost.length > 5 ? ` and ${lost.length - 5} more` : ""}.` : undefined });
+    await this.set(s, { phase: "ready", since: now, tries: 0, up: undefined, back: undefined, hung: 0, touched: now, savedAt: now, renewAt: now + 5 * 60_000, note: lost.length ? `Not there any more (we lost what was kept): ${lost.slice(0, 5).join(", ")}${lost.length > 5 ? ` and ${lost.length - 5} more` : ""}.` : undefined });
     await this.startJobs();
   }
 
@@ -1522,4 +1621,6 @@ export class ComputerWork {
 /** Our own links it may use (mcp-files.ts FILE_LINK_PATH, mcp-upload.ts UPLOAD_PATH; not imported: this is in the apps' small part) */
 export const DOWNLOAD = /^\/mcp\/file\/[A-Za-z0-9._-]+$/;
 export const UPLOAD = /^\/mcp\/upload\/[A-Za-z0-9._-]+\/?$/;
+/** How far a transfer was, when it was anywhere */
+const after = (at: number) => (at ? ` after ${sizeText(at)}` : "");
 const sizeText = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`);
