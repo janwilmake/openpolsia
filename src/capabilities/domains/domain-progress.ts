@@ -36,6 +36,7 @@ import { companyPassesGate } from "../../platform/plan";
 import { CARD_GATE } from "../../platform/pricing";
 import { mxHosts } from "./domain-dns";
 import { NEW_DOMAIN_QUIET_MS } from "./domain-setup";
+import { endingOf } from "./openprovider";
 import { UNAVAILABLE, mailDomainCap, resendDomainUse } from "../email/mail-domain";
 import { requireDpa } from "../../platform/subprocessors";
 
@@ -210,8 +211,11 @@ const DAY = 86_400_000;
 /** Email records here not verified after this long: something at one of
  *  their names may be in the way (planMailRecords leaves those out) */
 const MAIL_STUCK_MS = 3600_000;
-/** Cloudflare's email to the registrant: confirm within this many days */
+/** Cloudflare may email the registrant a link: if so, confirm within this many days */
 const REGISTRANT_CONFIRM_DAYS = 15;
+/** A country ending at Openprovider: what its registry may ask (endingOf
+ *  after) is shown this long: .se 14 days to click, .de 30 to answer */
+const REGISTRY_ASKS_DAYS = 30;
 
 const day = (iso: string | null | undefined) => (iso ? iso.slice(0, 10) : "");
 const step = (s: ProgressStep): ProgressStep => Object.fromEntries(Object.entries(s).filter(([, v]) => v !== undefined)) as unknown as ProgressStep;
@@ -243,7 +247,10 @@ export function domainProgress(f: ProgressFacts): DomainProgress {
 
   if (path === "bought") {
     const r = f.registration;
-    const confirmBy = r?.registeredAt ? Date.parse(r.registeredAt) + REGISTRANT_CONFIRM_DAYS * DAY : 0;
+    // Country endings at Openprovider: each registry's own rule, not Cloudflare's email
+    const ending = endingOf(f.domain);
+    const askedUntil = r?.registeredAt ? Date.parse(r.registeredAt) + (ending ? REGISTRY_ASKS_DAYS : REGISTRANT_CONFIRM_DAYS) * DAY : 0;
+    const asks = askedUntil <= now ? undefined : ending ? ending.after : `Cloudflare may email you a link to confirm your address. If you get one, click it by ${day(new Date(askedUntil).toISOString())}, or the domain is suspended. No email? Then usually nothing is needed.`;
     const renews = r?.expiresAt ? `Until ${day(r.expiresAt)}${r.autoRenew === false ? ", auto-renew off" : r.autoRenew ? ", renews by itself" : ""}` : "";
     steps.push(
       step(
@@ -254,7 +261,7 @@ export function domainProgress(f: ProgressFacts): DomainProgress {
               state: "done",
               who: "us",
               todo: renews || "Registered here",
-              note: confirmBy > now ? `Click the link in the registrar's own email too, to confirm your address (by ${day(new Date(confirmBy).toISOString())}), or the domain is suspended.` : r?.renewal ? `Renewal: ${r.renewal}` : undefined
+              note: asks || (r?.renewal ? `Renewal: ${r.renewal}` : undefined)
             }
           : r.state === "paid" || r.state === "registering"
             ? { key: "registration", name: "Registration", state: "waiting", who: "us", todo: "Being registered (minutes)" }

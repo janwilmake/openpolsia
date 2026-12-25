@@ -273,7 +273,7 @@ async function look(x: X, a: Act): Promise<Look | null> {
           `Buy ${a.domain} for ${flat(c.name)}, ${a.years} year${a.years > 1 ? "s" : ""}: ${usdText(a.cents)}, charged to ${flat(whichCard(card, c.name))} now. That is above the limit of ${usdText(limits.purchaseCents)} for one purchase.`,
           `In the name of ${[id.name, id.organization].map(flat).filter(Boolean).join(", ")}. Not refundable once registered.`,
           `It renews every year, charged ${DOMAIN_SALES.renewDays} days before it ends, until auto-renew is turned off.`,
-          `Cloudflare then emails ${flat(id.email)} a link of its own: click it within 15 days, or the domain is suspended.`,
+          `Cloudflare may then email ${flat(id.email)} a link to confirm that address: if it comes, click it within 15 days, or the domain is suspended. No email? Then usually nothing is needed.`,
           `They confirm: I agree to Cloudflare's Domain Registration Agreement (${DRA_URL}) and have read the registrants' benefits and responsibilities (${REGISTRANT_RIGHTS_URL}).`
         ].join("\n")
       };
