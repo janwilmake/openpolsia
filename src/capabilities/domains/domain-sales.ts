@@ -82,7 +82,8 @@ import { alertOwner } from "../../platform/owner-alert";
 import { brandOf, type Brand } from "../../platform/brand";
 import { adminEmails, escapeHtml, type Company, type Env } from "../../platform/types";
 import { sendPlatformEmail } from "../email/mail";
-import { createOrGetCustomer, getStripe } from "../payments/stripe";
+import { getStripe } from "../payments/stripe";
+import { companyCustomer } from "../payments/company-card";
 import { CNAME_TARGET } from "./domain-guide";
 import { connectDomain, normalizeHostname, refreshDomain, type CustomDomainRow } from "./domains";
 import { addAlias, bareIsMain, checkNow, MAIN_APP, type DomainRow } from "./domain-setup";
@@ -673,7 +674,7 @@ export interface CheckoutInput {
  *  card kept only when that was ticked (saveCardFor), an invoice. With STRIPE_TAX=1, Stripe Tax: the
  *  price excl. VAT (tax_behavior exclusive), automatic tax, the billing
  *  address required and saved on the customer (customer_update: the
- *  off-session renewals are taxed from it), and a VAT id (EU reverse charge). */
+ *  company's own, never the account's: company-card.ts), and a VAT id (EU reverse charge). */
 export function checkoutParams(env: Pick<Env, "STRIPE_TAX">, o: CheckoutInput) {
   const tax = taxOn(env);
   return {
@@ -702,7 +703,8 @@ export function checkoutParams(env: Pick<Env, "STRIPE_TAX">, o: CheckoutInput) {
 
 /** What Stripe does for domains, replaced in the checks (no network there). */
 export const domainStripe = {
-  customer: (env: Env, userId: string, email: string) => createOrGetCustomer(env, userId, email),
+  /** Checkout's customer: the company's own, whose details it may change (company-card.ts) */
+  customer: companyCustomer,
   /** A Checkout Session (checkoutParams): id and URL.
    *  With STRIPE_TAX=1, Stripe Tax: the price excl. VAT (tax_behavior
    *  exclusive), the billing address required and saved on the customer
@@ -1071,7 +1073,7 @@ export async function startPurchase(
     }
   }
   try {
-    const customer = await domainStripe.customer(env, o.userId, o.userEmail);
+    const customer = await domainStripe.customer(env, { userId: o.userId, email: o.userEmail, companyId: o.companyId, company: el.company.name });
     const s = await domainStripe.checkout(env, {
       customer,
       cents: q.priceCents,
@@ -2111,7 +2113,9 @@ export async function startRenewal(env: Env, o: { userId: string; userEmail: str
   const cents = renewalPriceCents(row, now);
   const metadata = { op_kind: RENEWAL_KIND, registration_id: row.id, for_expiry: row.expires_at, domain: row.domain, company_id: row.company_id, user_id: o.userId };
   try {
-    const customer = row.stripe_customer_id || (await domainStripe.customer(env, o.userId, o.userEmail));
+    const el = await eligibility(env, row.company_id);
+    if (!el.ok) return el;
+    const customer = await domainStripe.customer(env, { userId: o.userId, email: o.userEmail, companyId: row.company_id, company: el.company.name });
     const s = await domainStripe.checkout(env, {
       customer,
       cents,

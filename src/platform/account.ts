@@ -66,6 +66,7 @@ import { companyAccounts, disconnectTheirAccounts, forgetPersonalAccounts } from
 import { personalPosts, personalScope } from "../capabilities/social/personal";
 import { closePhone, phoneConfigured } from "../capabilities/phone/phone";
 import { getStripe } from "../capabilities/payments/stripe";
+import { companyCardRow } from "../capabilities/payments/company-card";
 import { MICROS, debitRefund, money, walletNumbers } from "../capabilities/payments/wallet";
 import { endPayer, paysFor } from "../capabilities/payments/payer";
 import { PAYER_GRACE_DAYS } from "../capabilities/payments/payer-of";
@@ -312,6 +313,12 @@ async function exportFiles(env: Env, companyId: string): Promise<{ key: string; 
 }
 const EXPORT_FILES_PAGE = 5000;
 
+/** The invoices on a company's own billing details (company-card.ts) */
+async function companyInvoices(env: Env, companyId: string, userId: string): Promise<unknown> {
+  const own = env.STRIPE_SECRET_KEY ? await companyCardRow(env.DB, companyId, userId) : null;
+  return own ? accountStripe.invoices(env, own.stripe_customer_id).catch(() => "Not available now: the billing page (/billing) has them.") : [];
+}
+
 /** The file: everything about the account and its own companies (see the top). */
 export async function buildExport(env: Env, userId: string, now = Date.now()): Promise<Record<string, unknown>> {
   const db = env.DB;
@@ -344,6 +351,9 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
     companies.push({
       company: clean(c),
       identity: await by("company_identity"),
+      // Its own billing at our Stripe account (company-card.ts), and the invoices made out to it
+      card: await by("company_card", "", ["payment_method_id"]),
+      invoices: await companyInvoices(env, id, userId),
       members: await rows(db, `SELECT u.email, m.role, m.created_at FROM company_member m LEFT JOIN "user" u ON u.id = m.user_id WHERE m.company_id = ?`, id),
       invites: await rows(db, `SELECT email, role, why, task, created_at, accepted_at, revoked_at FROM company_invite WHERE company_id = ?`, id),
       files: await exportFiles(env, id),
@@ -826,6 +836,7 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM wallet WHERE user_id = ?`,
     // Agents buying (agent-mandate.ts): no card, no mandate
     `DELETE FROM agent_mandate WHERE user_id = ?`,
+    `DELETE FROM company_card WHERE user_id = ?`,
     `DELETE FROM account_secret WHERE user_id = ?`,
     `DELETE FROM account_secret_retired WHERE user_id = ?`,
     // Where they placed companies (company-tree.ts): their own structure

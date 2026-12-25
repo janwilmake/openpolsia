@@ -18,6 +18,7 @@
 // any other request fails the test. Node's SQLite stands in for D1, with
 // every migration applied.
 // Run: npm run check:domain-sales (scripts/check.mjs bundles it).
+import { companyCardRow, companyCustomer, companyStripe } from "../src/capabilities/payments/company-card";
 import { pruneRetention } from "../src/platform/retention-list";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -2756,6 +2757,40 @@ await test("a card is the company's own only when that was ticked; one paid with
   await settle("keep.com", "pm_keep", true);
   assert.equal((await savedCard(env, "u1", "c1"))!.paymentMethod, "pm_keep");
   assert.equal(await savedCard(env, "u1", "c2"), null, "no other company's");
+});
+
+await test("a purchase for one company never changes whose name is on another company's or the account's invoices: each company has its own Stripe customer; before migration 0205 too", async () => {
+  resetCf();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  db.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c3', 'u1', 'Bakery', 'bakery', 'manual', '2026-12-01T00:00:00Z', 1)`);
+  const oldCustomer = domainStripe.customer;
+  const oldCreate = companyStripe.create;
+  const made: string[] = [];
+  domainStripe.customer = companyCustomer;
+  companyStripe.create = async (_env, o) => (made.push(o.company), `cus_${o.companyId}_${made.length}`);
+  try {
+    const buy = async (company: string, domain: string) => {
+      cf.prices.set(domain, { registrable: true });
+      const r = await route(env, "POST", `/api/company/${company}/registrations/checkout`, { ...FORM, domain });
+      assert.match(r!.headers.get("location") || "", /checkout\.stripe\.com/);
+      return stripeCalls.filter((c) => c.op === "checkout").pop()!.args.customer;
+    };
+    assert.equal(await buy("c1", "one.com"), "cus_c1_1");
+    assert.equal(await buy("c1", "two.com"), "cus_c1_1", "the company's own, kept");
+    assert.equal(await buy("c3", "three.com"), "cus_c3_2");
+    assert.deepEqual(made, ["Acme", "Bakery"]);
+    assert.equal(q(db, "SELECT stripe_customer_id AS c FROM user_billing WHERE user_id = 'u1'")[0].c, "cus_ada", "the account's stays its own");
+    // A new owner never gets the old one's
+    assert.equal(await companyCustomer(env, { userId: "u2", email: "bob@free.example", companyId: "c1", company: "Acme" }), "cus_c1_3");
+    assert.equal(await companyCardRow(d1, "c1", "u1"), null);
+    // Before the migration: one per purchase, never the account's
+    db.exec("DROP TABLE company_card");
+    assert.equal(await buy("c1", "four.com"), "cus_c1_4");
+  } finally {
+    domainStripe.customer = oldCustomer;
+    companyStripe.create = oldCreate;
+  }
 });
 
 await test("a company's own card that fails: Stripe's page, no other card tried; gone at Stripe: none is offered, not the main one", async () => {
