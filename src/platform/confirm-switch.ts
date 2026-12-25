@@ -6,7 +6,7 @@ import type { EmailLink } from "./email-layout";
 import { brandOf } from "./brand";
 import { ORDER_TERMS } from "./order-terms";
 import { CONFIRM_LABEL, CONFIRM_RISK } from "./pages/account-pages";
-import { sendPlatformEmail } from "../capabilities/email/mail";
+import { platformEmailOutcome } from "../capabilities/email/mail";
 import type { McpToolDef } from "../mcp/mcp-tools";
 
 /** How long a code works */
@@ -50,10 +50,12 @@ export async function setConfirmInChat(env: Env, userId: string, on: boolean, no
   await tellFounder(env, userId, `"${CONFIRM_LABEL}" is on`, [CONFIRM_RISK, "", "You get an email for each thing done this way."], `confirm-on:${userId}:${now}`);
 }
 
-/** An email to the founder, with where to turn it off. */
-export async function tellFounder(env: Env, userId: string, subject: string, lines: string[], key: string, links: EmailLink[] = []): Promise<void> {
-  const u = await env.DB.prepare(`SELECT email, brand FROM "user" WHERE id = ?`).bind(userId).first<{ email: string | null; brand: string | null }>().catch(() => null);
-  if (!u?.email || !env.RESEND_API_KEY) return;
+/** An email to the founder, with where to turn it off. False: it didn't go
+ *  out now, so try again (the same mail, the same key); true also when it never can. */
+export async function tellFounder(env: Env, userId: string, subject: string, lines: string[], key: string, links: EmailLink[] = []): Promise<boolean> {
+  const u = await env.DB.prepare(`SELECT email, brand FROM "user" WHERE id = ?`).bind(userId).first<{ email: string | null; brand: string | null }>().catch(() => false as const);
+  if (u === false) return false;
+  if (!u?.email || !env.RESEND_API_KEY) return true;
   const brand = brandOf(u.brand);
   const mail = {
     to: u.email,
@@ -63,8 +65,11 @@ export async function tellFounder(env: Env, userId: string, subject: string, lin
     text: [...lines, "", `Wasn't this you? Turn it off at https://${brand.siteDomain}/account and disconnect that AI at https://${brand.siteDomain}/mcp.`, "", brand.name].join("\n"),
     look: { links: [...links, { url: `https://${brand.siteDomain}/account`, words: "Turn it off" }, { url: `https://${brand.siteDomain}/mcp`, words: "disconnect that AI" }] }
   };
-  const send = () => sendPlatformEmail(env.RESEND_API_KEY!, mail, key).catch(() => false);
-  if (!((await send()) || (await send()))) console.error("confirm in chat: founder not emailed", userId);
+  const send = () => platformEmailOutcome(env.RESEND_API_KEY!, mail, key);
+  let out = await send();
+  if (out !== "sent") out = await send();
+  if (out !== "sent") console.error("confirm in chat: founder not emailed", userId);
+  return out !== "unknown";
 }
 
 export const CONFIRM_TOOL: McpToolDef = {

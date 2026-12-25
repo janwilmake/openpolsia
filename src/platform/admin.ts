@@ -78,7 +78,7 @@ import { appMailOverview, resetBreaker, tripBreaker } from "../capabilities/emai
 import { platformListAdmin } from "../capabilities/email/outreach";
 import { adjustWallet, adjustmentError, walletNumbers, walletOverview, walletView } from "../capabilities/payments/wallet";
 import { notifyCompanies } from "../capabilities/payments/wallet-stripe";
-import { closeOrder } from "../capabilities/hosting/app-open-pages";
+import { clearCredit, closeOrder } from "../capabilities/hosting/app-open-pages";
 import { meterPhoneUsage } from "../capabilities/phone/phone";
 import { lastReconciledAt, raiseAllowed } from "./usage";
 import { companyDo } from "./company-region";
@@ -211,7 +211,7 @@ async function companyOfCall(env: Env, request: Request, url: URL): Promise<{ id
   if (!c && typeof body?.hostname === "string" && url.pathname === "/admin/api/app-user-domains/off")
     c = await one(`SELECT c.id, c.brand FROM custom_domain d JOIN "company" c ON c.id = d.company_id WHERE d.hostname = ?`, body.hostname.trim().toLowerCase());
   if (!c && typeof body?.id === "string" && url.pathname === "/admin/api/orders/close")
-    c = await one(`SELECT c.id, c.brand FROM open_autopay_charge o JOIN "company" c ON c.id = o.seller_company_id WHERE o.id = ?`, body.id);
+    c = await one(`SELECT c.id, c.brand FROM open_autopay_charge o JOIN "company" c ON c.id = o.seller_company_id WHERE o.id = ?1 UNION SELECT c.id, c.brand FROM open_pi p JOIN "company" c ON c.id = p.company_id WHERE p.pi = ?1`, body.id);
   return c ? { ...c, body } : null;
 }
 
@@ -499,7 +499,9 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   // POST /admin/api/orders/close {id: "fkor_...", as: "placed" | "refunded" |
   // "free", reason}: an order in another company's app that can't end by
   // itself (app-open-pages.ts closeOrder). Its row only: no money moves; the
-  // buyer is told. Also when the seller's company is gone
+  // buyer is told. Also when the seller's company is gone. {id: "pi_...", as:
+  // "refunded", reason}: a top-up's unused credit, paid back another way
+  // (clearCredit; when and how: research/open-access.md, Deleting)
   if (path === "/admin/api/orders/close" && method === "POST") {
     const target = await companyOfCall(env, request, url);
     const b = jsonObject(await request.text());
@@ -508,9 +510,11 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const reason = typeof b?.reason === "string" ? b.reason.trim().slice(0, 300) : "";
     await audit(env, actor, request, target?.id ?? null, { id, as: String(as).slice(0, 20), reason });
     if ((as !== "placed" && as !== "refunded" && as !== "free") || !reason) return json({ error: 'as is "placed", "refunded" (they have their money another way) or "free" (never charged); reason says why' }, 400);
-    const out = await closeOrder(env, id, as);
+    const credit = id.startsWith("pi_");
+    if (credit && as !== "refunded") return json({ error: "A top-up's credit is only \"refunded\"" }, 400);
+    const out = credit ? await clearCredit(env, id) : await closeOrder(env, id, as);
     const res = "error" in out ? json({ error: out.error }, out.status) : json(out);
-    if (target && ran(res)) await companyAdminAudit(env, actor, target, request, `order ${id} closed as ${as}`);
+    if (target && ran(res)) await companyAdminAudit(env, actor, target, request, `${credit ? "unused credit of" : "order"} ${id} closed as ${as}`);
     return res;
   }
 

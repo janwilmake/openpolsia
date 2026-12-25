@@ -302,6 +302,8 @@ async function main() {
   }
   ok((main.prepare(`SELECT detail FROM company_audit WHERE company_id = 'co1' ORDER BY id DESC LIMIT 1`).get() as any).detail === "order fkor_a closed as refunded", "order close: in the seller's activity");
   ok((await close({ id: "fkor_a", as: "refunded", reason: "again" })).status === 409, "order close: once");
+  // ... and a top-up's unused credit, by its payment: the same route and logs
+  ok((await close({ id: "pi_no", as: "refunded", reason: "y" })).status === 404 && (await close({ id: "pi_no", as: "free", reason: "y" })).status === 400, "credit close: a known payment, only refunded");
 
   // Eval companies
   const made = await call("POST", "/admin/api/eval/company", { body: { name: "Kettle & Kiln", description: "Made-up pottery studio", tier: "paid", documents: [{ title: "a.md", content: "x" }] } });
