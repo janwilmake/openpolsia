@@ -93,7 +93,7 @@ import { claimsLeft, heldByOther, heldNames, releaseClaims } from "./domain-clai
 import { storedRecords, type MailRecord } from "../email/mail-domain";
 import { STATE_HINT, cleanIdentity, completeIdentity, getIdentity, normalizePhone, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { inboundMailboxRefusal, sameMailbox } from "../../platform/client-email";
-import { CONFIRM_DAYS, askRegistrant, registrantProof, registrantState, type RegistrantProof } from "./registrant-email";
+import { CONFIRM_DAYS, askRegistrant, registrantProof, registrantState, registrarMayEmail, type RegistrantProof } from "./registrant-email";
 import { OP_AGREEMENT, OP_ENDINGS, OP_NO_BALANCE, OP_NO_CONTRACT, SIGN_CONTRACT, ZONE_NEW, atOpenprovider, endingOf, holderNumbers, holderProblem, numbersAsked, offSale, opBalance, openproviderOpen, opNotStarted, registrarCompany, registrarOf } from "./openprovider";
 import {
   addDns,
@@ -619,9 +619,8 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
     // The registrant: the company's saved details (updateCompany identity), or the form on the page once
     registrant: saved ? `${sameAs ? `the same as ${sameAs}: ${holderName(saved)}` : "saved"}: the page shows them with one Buy button` : "not saved: the founder fills them in once on the page (or tell them to you: updateCompany identity)",
     ...(email ? { registrantEmail: email.confirmed ? "confirmed" : "not confirmed yet: buying first emails a link to the registrant's address, and goes on once it is clicked" } : {}),
-    registrantChoice: (nl ? (s: string) => s.replace(", the registrar emails them a link of its own after it,", ",") : (s: string) => s)(
-      "The page asks whose name it is in: the founder's, or the client's (the business's owner, when the founder builds it for someone: an agency, a friend). In the client's name, the client confirms their email address first (we email them a link when the founder chooses Buy), the registrar emails them a link of its own after it, and the domain comes along when the company is handed over to them (manageTeam invite with role owner); in the founder's name it stays theirs (a handover waits until support changes the registrant)."
-    ),
+    registrantChoice:
+      "The page asks whose name it is in: the founder's, or the client's (the business's owner, when the founder builds it for someone: an agency, a friend). In the client's name, the client confirms their email address first (we email them a link when the founder chooses Buy), " + (nl ? "" : "Cloudflare may email them a link of its own after it (if so: click it within 15 days), ") + "and the domain comes along when the company is handed over to them (manageTeam invite with role owner); in the founder's name it stays theirs (a handover waits until support changes the registrant).",
     note:
       `Give the founder buyUrl: on that page (signed in) they ${saved ? "check the saved registrant details" : "enter the registrant's name and address (the domain is theirs)"}, choose whose name it is in, accept ${nl ? `the ${nl.ending} registry's terms` : "Cloudflare's registration agreement"} and pay. An email address not confirmed here before gets a link first. Nothing is bought until they pay. ` +
       `Price: ${marginText(c.domain)}, one price a year; not refundable once registered. Renews yearly: ${pricingV3BillingOn(env) ? "paid from the company owner's wallet (or the company's own card, if they chose one)" : "their card is charged"} ${DOMAIN_SALES.renewDays} days before expiry. After payment it is registered and put on the website by itself.`
@@ -1128,7 +1127,7 @@ export async function agentBuyDomain(
   });
   if (!r.ok && r.confirm) return { bought: false, waitsForEmail: r.confirm, note: `Nothing was bought or charged. The registrant's address ${r.confirm} must be confirmed first: we emailed a link there (it works ${CONFIRM_DAYS} days). Tell the founder; once it is clicked, buy again the same way. Another address: updateCompany identity.` };
   if (!r.ok) return { error: r.error };
-  if (r.charged) return { bought: o.domain, years: o.years, charged: true, status: r.url, card: r.card, note: "Charged to the card named here (tell the founder which); a receipt was emailed. It is registered and put on the website by itself in a few minutes (domainStatus price shows it). Cloudflare then emails the registrant a link of its own: they click it within 15 days, or the domain is suspended." };
+  if (r.charged) return { bought: o.domain, years: o.years, charged: true, status: r.url, card: r.card, note: "Charged to the card named here (tell the founder which); a receipt was emailed. It is registered and put on the website by itself in a few minutes (domainStatus price shows it). " + registrarMayEmail("the registrant") };
   if (r.fallback) return { bought: false, url: r.url, why: (r as { error?: string }).error || "The founder pays on this page.", note: "Nothing was charged. Give the founder this link (Stripe's page) and say why in one line." };
   return { bought: o.domain, charged: "pending", status: r.url, ...(r.card ? { card: r.card } : {}), note: "The payment is being confirmed by Stripe: domainStatus price shows when it is registered." };
 }
@@ -1760,7 +1759,7 @@ async function onRegistered(env: Env, row: RegRow, reg?: Partial<Registration>):
       // read the domains in the body, and one registered minutes ago is on
       // Spamhaus's ZRD list (domain-setup.ts NEW_DOMAIN_QUIET_MS)
       `It is registered in your name at ${registrarCompany(done.domain)} until ${day(done.expires_at) || "next year"}.`,
-      atOpenprovider(done.domain) ? endingOf(done.domain)!.after || "" : `Cloudflare (the registrar) emails ${done.registrant_email ? "the client a link of its own to confirm their" : "you a link of its own to confirm your"} email address: click that one too, within 15 days, or the domain is suspended.`,
+      atOpenprovider(done.domain) ? endingOf(done.domain)!.after || "" : registrarMayEmail(done.registrant_email ? "the client" : "you"),
       connected?.ok
         ? `It is being put on your ${done.app_name === MAIN_APP ? "website" : `app ${done.app_name}`}${connected.other ? " now, with and without www" : " now"}: that takes ${endingOf(done.domain)?.live || "minutes"}. Your AI can check it (domainStatus).`
         : connected
@@ -2922,13 +2921,14 @@ export async function remindAutoRenewOff(env: Env, now = Date.now()): Promise<nu
   return sent;
 }
 
-/** ICANN: the registrant confirms their address within 15 days of a new
- *  registration (Cloudflare emails them a link), or the domain is suspended */
+/** ICANN: a registrant Cloudflare emails a link after a new registration
+ *  confirms their address within 15 days, or the domain is suspended. It
+ *  "may" send one: contact details verified before need no new check */
 export const REGISTRANT_CONFIRM_DAYS = 15;
 /** Reminders on these days after the registration */
 const CONFIRM_REMIND_DAYS = [7, 12] as const;
 
-/** Where Cloudflare's own link went: the client's address, else the registrant contact's. */
+/** Where Cloudflare's own link goes, if it sends one: the client's address, else the registrant contact's. */
 function registrantAddress(row: Pick<RegRow, "registrant_email" | "contact">): string | null {
   if (row.registrant_email) return row.registrant_email;
   try {
@@ -2942,9 +2942,9 @@ function registrantAddress(row: Pick<RegRow, "registrant_email" | "contact">): s
 /**
  * Daily: a domain bought here at Cloudflare (an ICANN ending) 7 and 12 days
  * after its registration: the company's owner is reminded to click the
- * registrar's own link, once per day of the two (the later one only, when
- * the first was missed). We can't see whether it was clicked: the email says
- * so. Not for country endings (Openprovider: each registry's own rule, on the
+ * registrar's own link, if they got one, once per day of the two (the later one only, when
+ * the first was missed). The registrar's API doesn't say whether a link
+ * was sent or clicked, only that a domain is suspended: the email says so. Not for country endings (Openprovider: each registry's own rule, on the
  * purchase page), a domain moved in, or one Cloudflare already suspended
  * (refreshRegistrations tells of that). Charges nothing.
  */
@@ -2975,11 +2975,11 @@ export async function remindRegistrantConfirm(env: Env, now = Date.now()): Promi
     const ok = await emailFounder(
       env,
       { ...row, user_id: row.company_owner },
-      `${row.domain}: click Cloudflare's link by ${day(by)}`,
+      `${row.domain}: if Cloudflare emailed a link, click it by ${day(by)}`,
       [
-        `When ${row.domain} was registered, Cloudflare (the registrar) emailed ${to ? to : "the registrant's address"} a link to confirm that address. The rules for these domains (ICANN) ask it within 15 days: if it isn't clicked by ${day(by)}, Cloudflare suspends the domain, and the website and email on it stop until it is.`,
-        `Look for an email from Cloudflare about verifying the registrant's contact details${to && row.registrant_email ? " (your client gets it)" : ""}, also in spam, and click the link in it.`,
-        "Already clicked it? Then there is nothing to do: we can't see the click, so we remind you anyway. Can't find the email? Write to support@firmkit.ai and we have it sent again."
+        `When ${row.domain} was registered, Cloudflare (the registrar) may have emailed ${to ? to : "the registrant's address"} a link to confirm that address. If it did and the link isn't clicked by ${day(by)} (15 days, an ICANN rule), Cloudflare suspends the domain, and the website and email on it stop until it is.`,
+        `Please look once for an email from Cloudflare about verifying the registrant's contact details${to && row.registrant_email ? " (your client gets it)" : ""}, also in spam, and click the link if it is there.`,
+        "No email, also not in spam? Then usually nothing is needed. Already clicked it? Then you're done. We can't see whether Cloudflare sent a link or whether it was clicked, so we remind you anyway. Got the email but lost it? Write to support@firmkit.ai and we have it sent again."
       ],
       `domain-registrant-confirm-${row.id}-${remind}`
     ).catch(() => false);
