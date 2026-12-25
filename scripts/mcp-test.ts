@@ -8143,7 +8143,7 @@ await test("readSkill: the skills as a tool for clients without skills over MCP 
   const s = await initSession(sk.access_token);
   const list = (await sessionTool(sk.access_token, s.sid, "readSkill")).json;
   assert.deepEqual(list.skills.map((x: any) => x.skill), SERVED_NAMES);
-  assert.match(JSON.stringify(await rawCall(sk.access_token, s.sid, "readSkill", { skill: "edit-video" })), /not one of its values/, "not released: as if it weren't there");
+  assert.match(await (await rpc(sk.access_token, { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "readSkill", arguments: { skill: "edit-video" } } }, { "mcp-session-id": s.sid })).text(), /not one of its values/, "not released: as if it weren't there");
   assert.ok(list.skills.every((x: any) => x.for.length > 30));
   const start = (await sessionTool(sk.access_token, s.sid, "readSkill", { skill: "start-my-business" })).json;
   assert.equal(start.file, "SKILL.md");

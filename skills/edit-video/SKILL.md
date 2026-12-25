@@ -105,6 +105,6 @@ Changes they ask for: film.json, `plan`, one draft, the final. /work is kept for
 
 ## 7. Post it, after their yes
 
-One post card with `requestApproval`: the film in `media`, the text per network from the grow skill (its social.md has each network's rules and lengths). After their yes, `decideApproval`. A network that isn't connected: `connectSocial`. Another shape for another network (`size` square or wide) is one more final, not a crop of this one.
+One post card with `requestApproval`: the film in `media`, the text per network by the grow skill (its file on social networks has each one's rules and lengths). After their yes, `decideApproval`. A network that isn't connected: `connectSocial`. Another shape for another network (`size` square or wide) is one more final, not a crop of this one.
 
 Write one line in "Growth log" with the link's ?ref= (`socialMedia` shareLinks), so next week shows whether it brought anyone.
