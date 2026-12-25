@@ -135,8 +135,9 @@ export const jobStart = (id: string) =>
 /** One line per job: its id, its exit code ("-": none yet) and whether it still runs */
 export const jobPoll = (ids: string[]) =>
   `for i in ${ids.join(" ")}; do x=$(cat ${CTL}/$i.exit 2>/dev/null); a=0; p=$(cat ${CTL}/$i.pid 2>/dev/null); if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then a=1; fi; echo "$i \${x:--} $a"; done; df -Pk ${WORK} | tail -1 | awk '{print "disk", $4, $5}'`;
+/** The whole group (Debian's sh, dash, knows no "--" here: it would stop nothing) */
 export const jobKill = (ids: string[]) =>
-  `for i in ${ids.join(" ")}; do p=$(cat ${CTL}/$i.pid 2>/dev/null); [ -n "$p" ] && kill -TERM -- "-$p" 2>/dev/null; done; sleep 1; for i in ${ids.join(" ")}; do p=$(cat ${CTL}/$i.pid 2>/dev/null); [ -n "$p" ] && kill -KILL -- "-$p" 2>/dev/null; done; true`;
+  `for i in ${ids.join(" ")}; do p=$(cat ${CTL}/$i.pid 2>/dev/null); [ -n "$p" ] && kill -TERM "-$p" 2>/dev/null; done; sleep 1; for i in ${ids.join(" ")}; do p=$(cat ${CTL}/$i.pid 2>/dev/null); [ -n "$p" ] && kill -KILL "-$p" 2>/dev/null; done; true`;
 
 /** A path on the computer, inside /work, or null */
 export function workPath(raw: unknown): string | null {

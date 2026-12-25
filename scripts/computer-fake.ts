@@ -6,7 +6,7 @@
 // ffprobe). Not proven here: Cloudflare's containers themselves (start time,
 // snapshots, the network filter's certificate, apt).
 import { spawn } from "node:child_process";
-import { createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -22,6 +22,10 @@ export const root = mkdtempSync(join(tmpdir(), "computer-"));
 const bin = join(root, "bin");
 mkdirSync(bin);
 const tool = (name: string, text: string) => existsSync(join("/usr/bin", name)) || writeFileSync(join(bin, name), text, { mode: 0o755 });
+// Debian's sh is dash: the Mac's takes things dash refuses (kill -TERM -- -5)
+if (existsSync("/bin/dash")) symlinkSync("/bin/dash", join(bin, "sh"));
+// (CI has no ffmpeg: a start only asks whether it is there)
+if (!(process.env.PATH ?? "").split(":").some((d) => existsSync(join(d, "ffmpeg")))) tool("ffmpeg", "#!/bin/sh\nexit 0\n");
 tool("setsid", `#!/usr/bin/perl\nuse POSIX;\nif (my $p = fork) { waitpid($p, 0) if 0; exit 0 }\nPOSIX::setsid();\nexec @ARGV or exit 127;\n`);
 tool("timeout", `#!/usr/bin/perl\nmy $t = shift;\nalarm $t;\nexec @ARGV or exit 127;\n`);
 tool(
