@@ -772,7 +772,8 @@ export async function sendTastes(env: Env, now = Date.now()): Promise<number> {
 /** The hourly cron: a run just skipped for a day (nothing worth an idea), and
  *  since the last email a routine did something or a new approval waits: that
  *  alone, with the same 20 hours, stop and address. A longer pause was chosen
- *  because they want less: nothing then. The same approvals still waiting are
+ *  because they want less: nothing then. Nor while an email is planned for a
+ *  morning (sendTastes): that one starts with the news. The same approvals still waiting are
  *  no news. */
 export async function sendNews(env: Env, now = Date.now()): Promise<number> {
   const db = env.DB;
@@ -781,7 +782,8 @@ export async function sendNews(env: Env, now = Date.now()): Promise<number> {
       `SELECT r.user_id, r.grant_id, s.lang, u.email, u.brand FROM ideas_run r JOIN ideas_state s ON s.user_id = r.user_id JOIN "user" u ON u.id = r.user_id
         WHERE r.asked = 0 AND r.day >= ?1 AND r.at > ?2 AND s.stopped_at IS NULL AND s.skip_at = r.at
           AND julianday(s.skip_until) - julianday(s.skip_at) < 1 AND u.email IS NOT NULL AND u.emailVerified = 1
-          AND NOT EXISTS (SELECT 1 FROM ideas_email e WHERE e.user_id = r.user_id AND e.at > ?3) ORDER BY r.at DESC LIMIT 100`
+          AND NOT EXISTS (SELECT 1 FROM ideas_email e WHERE e.user_id = r.user_id AND e.at > ?3)
+          AND NOT EXISTS (SELECT 1 FROM ideas_taste t WHERE t.user_id = r.user_id AND t.email IS NOT NULL) ORDER BY r.at DESC LIMIT 100`
     )
     .bind(utcDay(now - NEWS_MS), iso(now - NEWS_MS), iso(now - EVERY_MS))
     .all<{ user_id: string; grant_id: string; lang: string | null; email: string; brand: string | null }>();

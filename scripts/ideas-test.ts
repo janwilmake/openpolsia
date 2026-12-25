@@ -1579,6 +1579,21 @@ await test("no news email: a longer pause, a stop, a run in the chat, no run now
   assert.equal((await tool("ann", "dailyIdeas", { founderAsks: true }, T0 + 5 * HOUR)).json.emailedRecently, undefined);
   assert.equal((await send("ann", [idea("a1")], T0 + 5 * HOUR, { founderAsks: true })).isError, false);
   assert.equal((await send("ann", [idea("a1")], T0 + 6 * HOUR, { founderAsks: true })).isError, true);
+  // One is planned for this morning: the news waits for it, so one email with both
+  ready();
+  run(`INSERT INTO company_app (company_id, name, live) VALUES ('a1', 'tasted', 1)`);
+  const plan = await send("ann", [idea("a1", { title: "The planned one" })], T0 - DAY, { when: "tomorrow" });
+  assert.equal(plan.isError, false, plan.text);
+  const due = Date.parse(plan.json.planned);
+  called("a1", due - 2 * HOUR, "companyLog");
+  overview = async () => ({ ...(await quietDo()), log: [logged(1, due - 2 * HOUR, { did: "Did it" })] });
+  await skip("ann", due - HOUR);
+  assert.equal(await sendNews(env, due - HOUR / 2), 0);
+  assert.equal(await sendTastes(env, due + HOUR / 2), 1);
+  assert.equal(await sendNews(env, due + HOUR / 2), 0);
+  assert.equal(mails.length, 1);
+  assert.match(plainOf(lastMail()), /- Did it\n[^]*The planned one/);
+  run(`DELETE FROM company_app WHERE name = 'tasted'`);
   // Refused: nothing kept, the next hour tries again
   ready();
   await skip("ann", T0);
