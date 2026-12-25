@@ -263,6 +263,50 @@ await test("it goes away by itself: the time is given back", async () => {
   assert.equal(x.side.used().used, 0);
 });
 
+await test("going off: nothing more is paid, however long the container takes to go, and what was held is free at once", async () => {
+  const x = world();
+  await x.side.call({ command: "echo hi" });
+  const { box } = x.own("side");
+  const destroy = box.destroy;
+  box.destroy = async () => {};
+  const phase = async () => (await x.own("side").storage.get("s")).phase;
+  later(4 * MIN);
+  await x.own("side").storage.setAlarm(Date.now());
+  await until(() => !x.side.used().held, "settled");
+  assert.equal(await phase(), "closing");
+  const { used } = x.side.used();
+  assert.ok(used >= 0.08 && used < 0.09, String(used));
+  later(60 * MIN);
+  await x.own("side").storage.setAlarm(Date.now());
+  await new Promise((r) => setTimeout(r, 300));
+  box.destroy = destroy;
+  later(MIN);
+  await until(async () => (await phase()) === "off", "off");
+  assert.deepEqual(x.side.used(), { used, held: 0 });
+  // Used again after it: a block of its own
+  assert.equal((await x.side.call({ command: "echo again" })).output, "again");
+  assert.ok(x.side.used().held > 0);
+});
+
+await test("given up because every command on it fails: the time is given back", async () => {
+  const x = world();
+  const run = x.side.call({ command: "sleep 60" });
+  await until(() => x.own("side")?.q("SELECT 1 FROM jobs WHERE state = 'running'").length, "running");
+  await new Promise((r) => setTimeout(r, 300));
+  const { box } = x.own("side");
+  box.exec = async () => {
+    throw new Error("no process left");
+  };
+  for (let i = 0; i < 3; i++) {
+    later(20_000);
+    await x.own("side").storage.setAlarm(Date.now());
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  assert.equal((await toEnd(x, run)).state, "failed");
+  await until(() => !x.side.used().held, "settled");
+  assert.equal(x.side.used().used, 0);
+});
+
 await test("an unknown outcome costs nothing: a hold whose answer got lost is let go; one nobody ends is dropped, never counted at its most", async () => {
   const x = world();
   x.on.door = (op, _a, when) => {

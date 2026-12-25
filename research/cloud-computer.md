@@ -26,8 +26,10 @@ The tool `computer`: files of the company in, a command, results back in the com
 **Money.** `COMPUTER_USD_PER_MINUTE` (usage.ts) is the only place with the price: no mark-up comes on top. The same `usage_hold` as AI and Google Places:
 
 1. Before a start, and again when it runs low, the object asks its company for 10 minutes (`computerDoor` "hold"): a saved card, room under the month's limit and in the wallet. What is held counts towards the limit.
-2. When it is off, the object tells what was used ("settle") and repeats that every 5 seconds until it is heard. The company counts each hold's id once.
+2. When its time has stopped (off, or going off for as long as that takes), the object tells what was used ("settle") and repeats that every 5 seconds until it is heard. The company counts each hold's id once.
 3. Its table `owed` has a hold's id before it is asked for, so one whose answer got lost is let go at 0. A failed start: 0. Gone by itself: the time is given back, as above. A hold nobody ends is dropped after 36 hours and never counted.
+
+**The founder pays** from ready until it starts to go off, idle too. Not for starting, storing `/work`, "going off" (also when Cloudflare is slow to destroy it: that is ours) or a failed start. When it goes away, or is given up because its commands fail, the time is given back within the limits above.
 
 The same command, files and results asked again while they wait or run are the same job. After its end they run again (the files may have changed), so an AI that lost an answer asks job "last".
 

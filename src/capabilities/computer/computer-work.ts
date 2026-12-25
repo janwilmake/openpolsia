@@ -518,11 +518,12 @@ export class ComputerWork {
       if (!r.error) this.grant(id, ms, 2);
     });
   }
-  /** Off, and nothing waits: what the held minutes were used for, to the company */
+  /** Off or going off (its time stopped; a container that won't go is ours to
+   *  pay), and nothing waits: what the held minutes were used for, to the company */
   private async settle(): Promise<void> {
     const s = await this.state();
     if (!s || !this.own || this.holding) return;
-    if (s.phase === "off" && !this.asking && !this.rows(`SELECT 1 FROM jobs WHERE state = 'queued' LIMIT 1`).length)
+    if ((s.phase === "off" || s.phase === "closing") && !this.run() && !this.asking && !this.rows(`SELECT 1 FROM jobs WHERE state = 'queued' LIMIT 1`).length)
       this.store.transactionSync(() => {
         this.sql.exec(`INSERT INTO owed (id, ms) SELECT id, ms - left FROM grants WHERE id LIKE 'hold-%'`);
         this.sql.exec(`DELETE FROM grants WHERE id LIKE 'hold-%'`);
