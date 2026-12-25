@@ -25,7 +25,7 @@ import { CALLER_TOKEN_HEADER, signCaller } from "../src/capabilities/hosting/app
 import { ComputerWay } from "../src/capabilities/computer/computer";
 import { DOWNLOAD, UPLOAD, setComputerMayOpen, wayBlocked } from "../src/capabilities/computer/computer-work";
 import { COMPUTER_LIMITS as L, WAIT, DAY, MIN, workPath } from "../src/capabilities/computer/computer-rules";
-import { BOX_PART } from "../src/platform/container";
+import { BOX_PART } from "../src/platform/container-files";
 import { FILE_LINK_PATH } from "../src/mcp/mcp-files";
 import { UPLOAD_PATH } from "../src/mcp/mcp-upload";
 import { parseAppSettings } from "../src/capabilities/hosting/apps";

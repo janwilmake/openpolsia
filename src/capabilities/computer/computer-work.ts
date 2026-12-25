@@ -2,7 +2,8 @@
 // who may use it, a result by its link, the way out, and the object's work.
 // In the Worker's second part: only a computer in use loads it.
 import { companyRegion, inRegion, type CompanyRegion } from "../../platform/company-region";
-import { BOX_IMAGE, BoxFull, BoxSlow, aptInstall, boxFill, boxIn, boxOf, boxRead, boxSh as boxShell, inTime, type Box } from "../../platform/container";
+import { BOX_IMAGE, BoxSlow, aptInstall, boxIn, boxOf, boxSh as boxShell, inTime, type Box } from "../../platform/container";
+import { BoxFull, boxFill, boxRead } from "../../platform/container-files";
 import { onPlatformDomain, onSitesDomain } from "../../platform/hosts";
 import { outsideEuRefusal } from "../../platform/outside-eu";
 import { hostBlockReason } from "../../platform/net-guard";
