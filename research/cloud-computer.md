@@ -1,9 +1,11 @@
 # The cloud computer
 
-25 Dec 2026. A temporary Linux computer for each company, so its AI can edit video, convert files and run scripts. Two parts:
+25 Dec 2026. A temporary Linux computer for each company, so its AI can edit video, convert files and run scripts. Three parts:
 
 - **The app** `computer` of our company ComputerPlease (its own folder, not in this repo): what an AI calls through `useApp`, the prices, the know-how.
 - **The platform part** (`src/capabilities/computer/`): the binding `env.COMPUTER`, for that one app only. The app's name and the company's id (`COMPUTER_COMPANY`, never a slug or a name: those can become someone else's) are checked at the deploy and again at every call.
+
+- **The tool `computer`** (`src/mcp/tools/computer.ts`, `/mcp/latest` only): a company's own computer on the same engine, paid from its wallet. See "A company's own computer".
 
 `computer.ts` has the classes (every server loads them), `computer-work.ts` the work (behind `late()`), `computer-rules.ts` the limits and scripts. `src/platform/container.ts` is shared with the video compressor.
 
@@ -15,7 +17,29 @@ While `COMPUTER_MAY_OPEN` is false every call of another owner's company is refu
 
 One object per calling company (its id is in the object's name), in that company's region. Nothing a caller sends names an object.
 
-Names that stay: ComputerPlease's objects are `<app's company>:computer:<env>:<calling company>`. **Never change that name**: bought minutes live in the object and last a year. Reserved for computers as a feature of every company, on this same engine: object names that start with `own:` and `job:`, the binding's methods `run`, `job` and `stop`, the setting `"computer": true`, and grant ids that start with `back-` (in use: time given back) and `hold-`; an app's grant with those is refused.
+Names that stay: ComputerPlease's objects are `<app's company>:computer:<env>:<calling company>`. **Never change that name**: bought minutes live in the object and last a year. A company's own computer is `own:<company>`: another object, so the two never share files or minutes. Still reserved, for computers in every company's apps: object names that start with `job:`, the binding's methods `run`, `job` and `stop`, and the setting `"computer": true`. Grant ids that start with `back-` (time given back) and `hold-` (minutes held in a wallet) are ours; an app's grant with those is refused.
+
+## A company's own computer
+
+The tool `computer`: files of the company in, a command, results back in the company's files, a picture of one in the answer. Only for companies of the platform's own founder, also when `COMPUTER_MAY_OPEN` is true (`computerFor`); an admin or the owner; not in ChatGPT, not for an app.
+
+**Money.** `COMPUTER_USD_PER_MINUTE` (usage.ts) is the only place with the price: no mark-up comes on top. The same `usage_hold` as AI and Google Places:
+
+1. Before a start, and again when it runs low, the object asks its company for 10 minutes (`computerDoor` "hold"): a saved card, room under the month's limit and in the wallet. What is held counts towards the limit.
+2. When its time has stopped (off, or going off for as long as that takes), the object tells what was used ("settle") and repeats that every 5 seconds until it is heard. The company counts each hold's id once. A job that waits while the container won't go holds nothing: it asks for its own minutes when it starts.
+3. Its table `owed` has a hold's id before it is asked for, so one whose answer got lost is let go at 0. A failed start: 0. Gone by itself: the time is given back, as above. A hold nobody ends is dropped after 36 hours and never counted.
+
+**The founder pays** from ready until it starts to go off, idle too. Not for starting, storing `/work`, "going off" (also when Cloudflare is slow to destroy it: that is ours) or a failed start. When it goes away, or is given up because its commands fail, the time is given back within the limits above.
+
+The same command, files and results asked again while they wait or run are the same job. After its end they run again (the files may have changed), so an AI that lost an answer asks job "last": the newest job its own connection gave, never `setup.sh` or a colleague's. Chats can share a connection, so the answer has the command's first line. The end of what a finished command printed (8,000 characters) is kept with the job, so it is there when the computer is off; the whole log is in `/work/.jobs/`.
+
+It stays on, and counts, for 3 minutes after the last command. `off: true` ends it as soon as that call is done well, unless another job is there; it waits for another chat's `look`. A short one-off then counts 1 minute.
+
+Minutes count in the month in which the computer goes off: a run over the month's turn is wholly in the new month, for the limit and on the bill.
+
+**The limit a month**: $10, at most $50. The tool lowers it at once. Higher is a link that only the company's owner can confirm, signed in; it isn't in "Confirm in the chat".
+
+**Files.** The object gets no link from the AI: it asks its company with the connection that gave the job, whose rights (still an admin, not revoked) are checked again at every file. Into `apps/` a result can be at most 10 MB. A text comes back as a document, up to 10 MB through the object, more by an upload link that stays inside.
 
 ## Stopping them all
 
@@ -39,7 +63,7 @@ Only the object's alarm turns it on or off, so two chats can't start two. A lost
 
 It is "off" only when its container is gone. Until then it is "going off", nothing gets out of it, and destroying it is tried again every few seconds. When our database can't be read while it goes off, it waits up to 3 minutes and then stores `/work` all the same.
 
-Everything we ask of a computer has a limit (`WAIT`): 30 seconds for a short command, 10 minutes for a start and for storing `/work`. Putting `/work` back has 10 minutes of its own. When every command on it fails for 30 seconds, or gives no answer twice in a row (about a minute), it is destroyed and the time given back. A transfer ends after 30 minutes, or at "stop".
+Everything we ask of a computer has a limit (`WAIT`): 30 seconds for a short command, 10 minutes for a start and for storing `/work`. Putting `/work` back has 10 minutes per alarm, as many as it gets further in. When every command on it fails for 30 seconds, or gives no answer twice in a row (about a minute), it is destroyed and the time given back. A transfer ends after 30 minutes, or at "stop".
 
 A kept file that is missing doesn't stop a start; the caller is told which. The tools' snapshot is dropped only when a start from it fails.
 
@@ -54,6 +78,12 @@ Limits: 40 hours in 30 days, a job 30 minutes (2 hours when asked), 4 jobs at on
 ## What reaches it, what leaves it
 
 The container never gets a key, token or link. `enableInternet` is off; HTTP and HTTPS go through `ComputerWay`: public hosts on the usual ports only, no internal addresses, nothing but the web (no mail, no other protocols), except DNS: see "Measured". Files go in and out as streams through the object: a company's own one-file download link or a public address in, its upload link or a result link (7 days) out. Links are forgotten when the job ends and are in no answer or log. A result link stops with `unlink`, and when the company is in the trash or deleted.
+
+**Files go in parts of 4 MB** (`boxFill`, `boxRead` in container-files.ts; the video compressor too): each is written, or taken, before the next is read. On 25 December an 839 MB download ended twice with "Durable Object's isolate exceeded its memory limit". `exec`'s stdin took the file from R2 faster than the disk wrote it, and Cloudflare's docs promise nothing about holding a sender back. A transfer now holds two or three parts (four can run at once; the object has 128 MB). A part that fails is written again, up to 3 times. A download that breaks off goes on with a range, up to 4 times; a site that doesn't know ranges sends all of it again, written over what is there. Each time counts as one of a download link's 3 uses. A file on its way out is sent again whole. An object that restarts halfway begins again.
+
+A download that breaks off goes on halfway only when it is surely the same file: its size is known, and a strong etag or its date is the same in the next answer. Else all of it is read again. What was written is checked before each part and at the end, as a program on the computer can delete it.
+
+Each save packs the small files under a name of its own, and an ended save stops packing. Without room on the disk to pack them they are read from the script, up to 256 MB; more isn't kept, and the note says so. Putting `/work` back has 10 minutes per alarm and goes on in the next one after the last whole file, so a full 12 GB comes back; an alarm that puts back nothing counts as a failed start.
 
 What is asked passes one function, `ComputerWork.op()`: checks of commands belong there. Bytes pass in more places:
 
@@ -149,6 +179,17 @@ on() { date; npx wrangler containers info "$ID" --json | jq -c .health.instances
 
 **10. Last: one large file**
 - [agent] `run 'head -c 4900000000 /dev/urandom > big.bin'`, `call POST /save` with a new upload link, `run 'rm big.bin'`, `call POST /get` with its download link, `run 'ls -l big.bin'`. Then delete it from the company's files.
+- [agent] Before that the 839 MB video that failed, with `/get`: it is there, whole (`sha256sum`), and no "exceeded its memory limit" in the tail. Note the time: a part costs one `exec`, about 1,200 for 4.9 GB.
+
+**11. A company's own computer** (the tool `computer`, after the app's test is good)
+- [agent] A video in, cut, saved, and seen in the chat with `look`. `look` on a long 4K video: within its 12 seconds?
+- [agent] The wallet, appUsage and the log line have the same minutes, once.
+- [agent] A 200 MB result (the upload link) is in the company's files.
+- [main] A deploy in the middle of a job: it goes on, and is saved and counted once.
+- [main] The computer destroyed from outside: the time is given back.
+- [agent] How long a start takes against the 40 seconds a call waits.
+- [main] An empty wallet stops it, and `/work` is there at the next start.
+- [agent] After 3 minutes idle, and after `off: true`, `on` is empty.
 
 **After**
 - [agent] `call POST /off`, `on` is empty, and again an hour later. Write down here what was measured: both start times, the minutes against the clock, the cost.
@@ -187,3 +228,5 @@ Still open:
 ## Releasing and going back
 
 `v8` adds the class `Computer`: release this alone. `check-release before` can't upload a version with a new class, so its exit 2 is expected here. After the release there is no `wrangler rollback` to before v8: only forward, with the class, the binding and the container kept.
+
+**Before going back to a version without the tool `computer`** (one that doesn't know `computer_ms`): set `COMPUTERS_STOP` and wait until no computer minutes are held any more. Older code reads a hold of 10 minutes as 600,000 AI neurons and counts it: $6.60. Ask the tool in each company that used it: its answer (refused, by the switch) has `thisMonth`, without `heldWhileItIsOn` when nothing is held. Then go back.

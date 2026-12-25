@@ -149,11 +149,11 @@ export function folderDocuments(sql: any, folder: string): { documents: FolderDo
 }
 
 /** The documents at exactly this path (newest last) */
-const documentsAt = (sql: any, path: string) =>
+export const documentsAt = (sql: any, path: string) =>
   [...sql.exec("SELECT id, title, content, created_at FROM document WHERE title = ? ORDER BY created_at, rowid", path)] as { id: string; title: string; content: string; created_at: string }[];
 
 /** A document's bytes: an image's (font's, PDF's, audio's) decoded, a text's UTF-8 */
-function documentBytes(d: { title: string; content: string }): Uint8Array<ArrayBuffer> {
+export function documentBytes(d: { title: string; content: string }): Uint8Array<ArrayBuffer> {
   if (isBase64Title(d.title)) return Uint8Array.from(atob(String(d.content).replace(/\s+/g, "")), (c) => c.charCodeAt(0));
   return new TextEncoder().encode(String(d.content));
 }

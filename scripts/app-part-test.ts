@@ -106,7 +106,11 @@ import { build, type Metafile } from "esbuild";
 // and env.COMPUTER are classes of this part, which only pass on (the work is
 // behind late(), computer-work.ts); an app's image answer shown in the chat
 // (shown-image.ts, for callAs), 5 KB
-const MAX_FIRST_KB = 1375;
+// 1377: a company's own computer (25 Dec 2026, mcp/tools/computer.ts): its
+// minutes are held in the company's budget (usage.ts, apps.ts computerHold)
+// and its object asks through one method (company-do.ts computerDoor); the
+// tool, the files in and out and the engine are behind late(), 2 KB
+const MAX_FIRST_KB = 1377;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 // 381: App Provenance's second review (21 Dec 2026): the app's Link parsed
@@ -134,7 +138,10 @@ const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "a
 // 2026): AppHost's bookmark and undo (app-host.ts: the PITR calls must be on
 // the object itself; the alarm and freeze go back through alarmOp and
 // unfreeze from the company DO), 1 KB; measured 402.0 (401.998)
-const MAX_DOOR_KB = 402;
+// 403: the usage metric of a company's own computer (25 Dec 2026, usage.ts
+// computer_ms: its name and price in the list the door counts from); the
+// door was at 401.998
+const MAX_DOOR_KB = 403;
 
 const options = {
   bundle: true,

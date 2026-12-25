@@ -51,7 +51,10 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   socialMedia: { values: { action: ["engagement"] }, tools: { postEngagement: "engagement" } },
   // One tool for an app hosted here: an own app as the founder, or another
   // company's app with Open Access as the company (app-call.ts)
-  useApp: { whole: true }
+  useApp: { whole: true },
+  // The company's own Linux computer (tools/computer.ts), for now only for
+  // companies of the platform's own founder
+  computer: { whole: true }
 };
 
 /** Listed at /mcp (frozen), not at /mcp/latest, where the named tool took

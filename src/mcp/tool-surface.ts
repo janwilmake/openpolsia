@@ -189,6 +189,8 @@ export const SURFACE: readonly Listed[] = [
   { name: "useAppAsFounder", title: "Use an App as the Founder", intro: "", ...one("callApp") },
   // (/mcp/latest only: unreleased.ts; there useAppAsFounder isn't listed, a call to it still answers)
   { name: "useApp", title: "Use an App", intro: "", ...one("useApp") },
+  // (/mcp/latest only: unreleased.ts)
+  { name: "computer", title: "Use the Company's Computer", intro: "", ...one("computer") },
   {
     name: "promoteApp",
     title: "Put an App Live",

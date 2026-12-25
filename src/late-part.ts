@@ -3,6 +3,8 @@ export { default as worker } from "./worker";
 
 // The cloud computer of one app of ours (computer.ts)
 export { COMPUTER_CLOSED, computerMayOpen, COMPUTER_ONLY, ComputerWork, computerAllowed, computerCall, computerFile, wayOut } from "./capabilities/computer/computer-work";
+// The video compressor's video in and out (video-press.ts)
+export { boxFill, boxRead } from "./platform/container-files";
 
 // The company's object (company-do.ts): the dashboard, /mcp, approvals
 export { adsCardActions } from "./capabilities/ads/ads-tools";
@@ -29,6 +31,8 @@ export { appDataInDo, companyRequest } from "./mcp/mcp-apps";
 export { receiveSecret } from "./mcp/mcp-secret";
 export { deleteFactsMore } from "./platform/delete-facts";
 export { mcpContext, mcpRunTool, mcpToolList } from "./mcp/mcp-tools";
+// What a company's own computer asks of it (company-do.ts computerDoor)
+export { computerDoor } from "./mcp/tools/computer";
 // A company's own skills (skill-index.ts): their index to D1, one file for skill:// over MCP
 export { skillFileText, syncSkillIndex, writeSkillIndex } from "./platform/skill-index";
 // env.COMPANY of apps with "auth" (app-company.ts): one call, in the company's object
