@@ -279,6 +279,9 @@ export interface Env {
   ADS?: string;
   ADS_LIVE?: string;
   ADS_KILL?: string;
+  /** "1": no cloud computer starts or answers, and the running ones save and
+   *  stop within minutes (research/cloud-computer.md says how to set it) */
+  COMPUTERS_STOP?: string;
   /** The one company whose ads may run in our shared accounts (Google's
    *  GOOGLE_ADS_CUSTOMER_ID, our Meta ad account): ours. The networks allow
    *  one advertiser per ad account, so every other company needs an account

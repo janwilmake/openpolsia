@@ -48,6 +48,11 @@ export interface AppComputerProps {
   env: "preview" | "production";
   access: ComputerAccess;
 }
+/** Whose computer sends a request (ComputerWay): its company and its object */
+export interface WayProps {
+  company: string;
+  id: string;
+}
 /** Who calls: the platform's caller token with the request it came with, or
  *  "own": the app's own company, whose person the app signed in */
 export type Who = "own" | { token: string | null; host: string; method: string; path: string };
@@ -67,13 +72,13 @@ export class AppComputer extends WorkerEntrypoint<Env, AppComputerProps> {
   }
 }
 
-export class ComputerWay extends WorkerEntrypoint<Env> {
+export class ComputerWay extends WorkerEntrypoint<Env, WayProps> {
   // env.FILES: each key in its company's bucket (region-files.ts)
   constructor(ctx: ExecutionContext, env: Env) {
     super(ctx, regionEnv(env));
   }
   async fetch(request: Request): Promise<Response> {
-    return (await late()).wayOut(request);
+    return (await late()).wayOut(request, this.env, this.ctx.props, (p) => this.ctx.waitUntil(p));
   }
 }
 
@@ -96,6 +101,12 @@ export class Computer extends DurableObject<Env> {
   }
   async linked(...a: Args<"linked">) {
     return (await this.work()).linked(...a);
+  }
+  async way(...a: Args<"way">) {
+    return (await this.work()).way(...a);
+  }
+  async wayLeft(...a: Args<"wayLeft">) {
+    return (await this.work()).wayLeft(...a);
   }
   async enter(...a: Args<"enter">) {
     return (await this.work()).enter(...a);

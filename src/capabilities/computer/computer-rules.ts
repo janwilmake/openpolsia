@@ -39,6 +39,19 @@ export const COMPUTER_LIMITS = {
   peekBytes: 1024 * 1024
 } as const;
 
+/** The most our own work on a computer may take; longer: it hangs. A start and
+ *  a save each stay well under the 15 minutes an alarm may run */
+export const WAIT = {
+  /** One of our short commands */
+  short: 30_000,
+  /** ... while a call waits for it (useApp waits 15 seconds) */
+  call: 8_000,
+  /** Reading through all of /work */
+  list: 2 * MIN,
+  start: 10 * MIN,
+  save: 10 * MIN
+};
+
 /** The container stays this long between our calls */
 export const BOX_IDLE_MS = 10 * MIN;
 export const WORK = "/work";

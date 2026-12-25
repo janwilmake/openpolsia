@@ -4287,7 +4287,7 @@ export class CompanyApps {
       appUses = { ...(parsed.ai ? { ai: true } : {}), ...(parsed.browser ? { browser: true } : {}), ...(parsed.meet ? { meet: true } : {}), ...(parsed.computer ? { computer: parsed.computer } : {}) };
       if (parsed.computer) {
         const l = await late();
-        const no = !l.computerAllowed(await this.o.companyId(), name) ? `${l.COMPUTER_ONLY} Remove it from ${settingsName}.` : parsed.computer === "open" && !l.COMPUTER_MAY_OPEN ? l.COMPUTER_CLOSED : null;
+        const no = !l.computerAllowed(await this.o.companyId(), name) ? `${l.COMPUTER_ONLY} Remove it from ${settingsName}.` : parsed.computer === "open" && !l.computerMayOpen() ? l.COMPUTER_CLOSED : null;
         if (no) return { error: `${prefix}${no}` };
       }
       if (parsed.computer === "owner" && config.open) config.open = sellsNothing(config.open);

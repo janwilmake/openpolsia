@@ -10,7 +10,7 @@
 { "open": { "free": { "ip": 5, "email": 10, "google": 50, "microsoft": 50, "firmkit": 100 }, "price": 1 } }
 ```
 
-`free` is per caller per UTC day. `"free": 20` means `{"ip": 20}`. `price` is in cents of the company's Stripe currency; 0 means free calls only (then a 429). `maxPrice` (optional, default `price`) is the most the app's X-Price may set one call to; it is in the 402 (`max_price`) and on the buy page. `paid` (optional) is a list of exact paths where free calls don't count, for an app that sells something of its own there while its other calls are free (`"paid": ["/minutes"]`).
+`free` is per caller per UTC day. `"free": 20` means `{"ip": 20}`. `price` is in cents of the company's Stripe currency; 0 means free calls only (then a 429). `maxPrice` (optional, default `price`) is the most the app's X-Price may set one call to; it is in the 402 (`max_price`) and on the buy page.
 
 ## One call
 

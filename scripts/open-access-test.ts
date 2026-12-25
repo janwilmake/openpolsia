@@ -203,12 +203,9 @@ await test("config: free per kind and a price; a number is the ip tier; maxPrice
   assert.match(err({ price: -1, free: 1 }), /open\.price in firmkit\.json is the price of one call in cents/);
   assert.match(err({ price: 0.5 }), /whole number from 0 to 10000/);
   assert.match(err({ free: {} }), /no free calls and no price/);
-  assert.match(err({ free: 1, prices: 2 }), /only "free", "price", "maxPrice" and "paid", not prices/);
+  assert.match(err({ free: 1, prices: 2 }), /only "free", "price" and "maxPrice", not prices/);
   assert.match(err({ price: 5, maxPrice: 4 }), /open\.maxPrice in firmkit\.json .* from the price \(5\) to 10000/);
   assert.match(err({ free: 1, maxPrice: 4 }), /open\.maxPrice in firmkit\.json needs a price/);
-  assert.deepEqual(parseOpen({ free: 5, price: 60, paid: ["/minutes", "/minutes"] }, "openpolsia.json", true), { value: { free: { ip: 5 }, price: 60, paid: ["/minutes"] } });
-  assert.match(err({ free: 5, paid: ["/x"] }), /open\.paid in firmkit\.json needs a price/);
-  for (const bad of ["/x", [], ["x"], ["/a?b"], ["/.firmkit/buy"], [1]]) assert.match(err({ price: 5, paid: bad }), /list of 1 to 20 exact paths/, JSON.stringify(bad));
   assert.match(err([1]), /is a table like/);
   const c = appConfigOf(new Map([["index.js", "export default {}"]]), { open: { free: { google: 3 }, price: 2 } }, { worker: true });
   assert.ok("config" in c && c.config.open && c.config.open.price === 2 && c.config.open.free.google === 3);
@@ -376,18 +373,6 @@ await test("paid: charged before the app, X-Price settles it up to maxPrice, a 5
   const free = await call(w, { headers: bearer(g), answer: () => new Response("x", { headers: { "X-Price": "50" } }) });
   assert.equal(free.res.headers.get("Firmkit-Free-Left"), "3");
   assert.equal(free.res.headers.get("x-price"), null);
-});
-
-await test("paid paths (open.paid): free calls neither count nor are used there, also for an IP; the 402 promises none; other paths keep theirs", async () => {
-  const w = world();
-  const v = version({ ...CFG, paid: ["/run"] });
-  const no = await call(w, { v });
-  assert.deepEqual([no.res.status, no.got], [402, null], "an IP with free calls left");
-  assert.doesNotMatch(String(((await no.res.json()) as any).more || ""), /free calls a day/i);
-  const asFirm = await call(w, { v, headers: { [CALLER_TOKEN_HEADER]: await firm() } });
-  assert.equal(asFirm.res.status, 402);
-  const other = await call(w, { v: version({ ...CFG, paid: ["/other"] }), headers: { [CALLER_TOKEN_HEADER]: await firm() } });
-  assert.deepEqual([other.res.status, other.res.headers.get("firmkit-free-left")], [200, "0"], "its one free call is still there");
 });
 
 await test("ledger: the call's row is written in the same transaction as the charge (no row, no charge)", async () => {

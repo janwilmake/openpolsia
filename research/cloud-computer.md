@@ -11,28 +11,49 @@
 
 `"computer": "owner"` in the app's openpolsia.json: only companies of the app's own owner. `"open"`: every company; the deploy refuses it while `COMPUTER_MAY_OPEN` (computer-work.ts) is false. It stays false until Cloudflare says in writing that others may pay for a container's time. The caller comes from the platform's signed caller token, never from the app or the request. With `"owner"` the deploy also takes the price out of `open`: the gate tops up a card before an app can refuse, so a closed app must sell nothing.
 
+While `COMPUTER_MAY_OPEN` is false every call of another owner's company is refused too, whatever the app was deployed with, and a computer of theirs that is on stops. So setting it back to false (a deploy) closes it again; deploy the app with `"owner"` as well.
+
 One object per calling company (its id is in the object's name), in that company's region. Nothing a caller sends names an object.
+
+Names that stay: ComputerPlease's objects are `<app's company>:computer:<env>:<calling company>`. **Never change that name**: bought minutes live in the object and last a year. Reserved for computers as a feature of every company, on this same engine: object names that start with `own:` and `job:`, the binding's methods `run`, `job` and `stop`, the setting `"computer": true`, and grant ids that start with `back-` (in use: time given back) and `hold-`; an app's grant with those is refused.
+
+## Stopping them all
+
+`COMPUTERS_STOP` = `1` on the server: every call and every result link is refused, none starts, and the ones that are on store `/work` and stop, within 5 minutes. Set it with `npx wrangler secret put COMPUTERS_STOP --env prod` (type 1), undo it with `npx wrangler secret delete COMPUTERS_STOP --env prod`. That needs no code and no release of ours, but Cloudflare does put a new version of the Worker live with it, which starts every object again: that is how a computer that is on hears it. Neither was tried on the live server yet.
 
 ## A computer's life
 
 1. The first call that needs it starts a container (standard-4: 4 vCPU, 12 GiB, 20 GB) from a snapshot with the tools, or installs them (first time, a new tools version, a snapshot that fails) and makes that snapshot.
 2. `/work` is put back, `/work/setup.sh` runs, then the jobs. A job is a process group with its log in `/work/.jobs`; a call answers within seconds, with an id for the rest.
-3. Off after 3 minutes without work, when asked, when the minutes end, after 6 hours. `/work` goes to R2 (up to 12 GB; only what changed) and stays 7 days. Lost: running programs, installed packages, `node_modules` and venv folders.
+3. Off after 3 minutes without work, when asked, when the minutes end, after 6 hours. Jobs that wait end with it: only a new call starts it again, and a start asks for at least a minute left. `/work` goes to R2 (up to 12 GB; only what changed) and stays 7 days. Lost: running programs, installed packages, `node_modules` and venv folders.
 4. Gone by itself: what came after the last save is lost (between jobs it saves every 10 minutes) and the time is given back (30 minutes a time, 60 in 30 days).
 
-Only the object's alarm turns it on or off, so two chats can't start two.
+Only the object's alarm turns it on or off, so two chats can't start two. A lost alarm is set again by the next call.
+
+Everything we ask of a computer has a limit (`WAIT`): 30 seconds for a short command, 10 minutes for a start and for storing `/work`. No answer twice in a row: it is destroyed and the time given back. A transfer ends after 30 minutes, or at "stop".
+
+A kept file that is missing doesn't stop a start; the caller is told which. The tools' snapshot is dropped only when a start from it fails.
+
+A company in the trash: its computer stops, its files stay for the 7 days, its links stop. Deleted for good: it stops without storing anything, and all it had goes.
 
 ## Time
 
-From ready to off, idle too, by the millisecond; at least a minute a start; starting and saving are free; 1 GB out counts as 2 minutes. The app grants minutes, each id once, so a repeated purchase adds nothing. Always: granted = left + used. The alarm is set for the moment the minutes end.
+From ready to off, idle too, by the millisecond; at least a minute a start; starting and storing `/work` are free; 1 GB sent out counts as 2 minutes (stopped halfway: the whole file). The app grants minutes, each id once, so a repeated purchase adds nothing. Always: granted = left + used. The alarm is set for the moment the minutes end.
 
 Limits: 40 hours in 30 days, a job 30 minutes (2 hours when asked), 4 jobs at once, 5 computers at once and 3,000 minutes a day per region, 20 GB out a day.
 
 ## What reaches it, what leaves it
 
-The container never gets a key, token or link. `enableInternet` is off; HTTP and HTTPS go through `ComputerWay`: public hosts on the usual ports only, no internal addresses, nothing but the web (no mail, no other protocols). Files go in and out as streams through the object: a company's own one-file download link or a public address in, its upload link or a result link (7 days) out. Links are forgotten when the job ends and are in no answer or log.
+The container never gets a key, token or link. `enableInternet` is off; HTTP and HTTPS go through `ComputerWay`: public hosts on the usual ports only, no internal addresses, nothing but the web (no mail, no other protocols). Files go in and out as streams through the object: a company's own one-file download link or a public address in, its upload link or a result link (7 days) out. Links are forgotten when the job ends and are in no answer or log. A result link stops with `unlink`, and when the company is in the trash or deleted.
 
-Every command and file request passes one function, `ComputerWork.op()`; bytes come in and go out only in `fetchIn`, `saveTo` and `makeLink` (`peek` answers up to 1 MB). Checks belong there. We don't promise anyone that commands or files are never looked at.
+What is asked passes one function, `ComputerWork.op()`: checks of commands belong there. Bytes pass in more places:
+
+- our own transfers: `fetchIn`, `saveTo`, `makeLink`; `peek` answers up to 1 MB;
+- **whatever a command itself loads or sends** (curl, pip, git, a script): only `wayOut`. It knows whose computer asks (`ComputerWay` gets the company and the object as props), counts what it sends as time and towards the 20 GB a day, and keeps the bytes per day and host in the object (table `way`, 30 days). HTTPS is opened there, so a check can read it. What it loads isn't counted. WebSockets are refused: their bytes couldn't be counted.
+
+Each run ends with one line in our logs (`computer run`): the company, how long, bytes out, the five hosts that got most. What is on the computer is the caller's to change, our own scripts too, so the list of files to keep is checked again outside it (`saveAll`).
+
+We don't promise anyone that commands or files are never looked at.
 
 ## An EU company
 
@@ -42,4 +63,27 @@ Every command and file request passes one function, `ComputerWork.op()`; bytes c
 
 ## Not proven without Cloudflare
 
-The tests (`computer`, and the app's own) run the real object and scripts in the test machine's shell. Only a live run shows: the start time, snapshots (beta), apt and HTTPS through our filter, memory and disk limits, `exec` with 5 GB streams.
+The tests (`computer`, and the app's own) run the real object and scripts in the test machine's shell. Only a live run shows these; do them right after the release, with one of the owner's own companies.
+
+**The work**
+1. The first start (installs the tools, makes the snapshot) and a start from the snapshot, both timed.
+2. `apt`, `pip` and `curl` through our filter.
+3. A real vertical video from a phone: in, cut, captions, look, `/link` (on a phone), `/save`.
+4. It goes off by itself after 3 minutes.
+5. A platform deploy while a job runs: the job goes on.
+6. Six jobs, then off: it stays off.
+7. Last: one file of 4.9 GB in and out.
+
+**What must be shut**
+8. Ports other than 80 and 443, UDP, DNS to a server of one's own and bare IP addresses don't get out; again after a start from the snapshot, and after the object restarted.
+9. WebSockets are refused.
+10. An EU company's container really is in the EU.
+11. Nothing of company one is on company two's computer (files, jobs, links, processes).
+12. `/get` and `/save` work with our own links.
+13. Bytes sent by `curl` are in the count and in the log line.
+
+**Stop the test, and set `COMPUTERS_STOP`, when** one is still on 5 minutes after off or idle; one starts without a call; a start takes over 10 minutes or fails 3 times; the minutes counted differ from the clock by more than 1; or it cost over $2.
+
+## Releasing and going back
+
+`v8` adds the class `Computer`: release this alone. `check-release before` can't upload a version with a new class, so its exit 2 is expected here. After the release there is no `wrangler rollback` to before v8: only forward, with the class, the binding and the container kept.

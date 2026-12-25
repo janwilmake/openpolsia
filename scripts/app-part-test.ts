@@ -105,7 +105,7 @@ import { build, type Metafile } from "esbuild";
 // 1374: the cloud computer (25 Dec 2026, computer.ts): its object, its way out
 // and env.COMPUTER are classes of this part, which only pass on (the work is
 // behind late(), computer-work.ts); an app's image answer shown in the chat
-// (shown-image.ts, for callAs) and open.paid (app-open-config.ts), 4 KB
+// (shown-image.ts, for callAs), 4 KB
 const MAX_FIRST_KB = 1374;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];

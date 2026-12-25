@@ -20,7 +20,7 @@ import { hostName, type AppTarget, type HostRef, type RecordVersion } from "./ap
 import { visitorNet } from "./static-signups";
 import { CALLER_HEADER } from "./runtime-api";
 import type { PriceSource, Statement } from "./app-open-object";
-import { openAt, maxPriceOf, type CallerKind, type OpenConfig, type OpenKind } from "./app-open-config";
+import { maxPriceOf, type CallerKind, type OpenConfig, type OpenKind } from "./app-open-config";
 import { CALLER_TOKEN_HEADER, readCaller } from "./app-open-token";
 
 declare module "../../platform/types" {
@@ -235,9 +235,7 @@ export async function openCall(
   now = Date.now()
 ): Promise<Response> {
   if (isPreflight(original)) return preflight(original);
-  // (on a path the app sells on, no free calls: neither here nor in the 402)
-  const cfg = openAt(v.open!, new URL(original.url).pathname);
-  if (cfg !== v.open) v = { ...v, open: cfg };
+  const cfg = v.open!;
   const secret = env.BETTER_AUTH_SECRET || "";
   if (!env.APP_OPEN || !secret || !v.host) return json(503, { error: "This app's access can't be counted right now. Try again in a minute." });
   const ref: OpenRef = { companyId: target.companyId, key: v.host.key, env: target.env, inc: v.host.incarnation, ...(v.host.region ? { region: v.host.region } : {}) };

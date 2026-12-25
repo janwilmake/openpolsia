@@ -14,7 +14,7 @@ import { pipeline } from "node:stream/promises";
 import { DatabaseSync } from "node:sqlite";
 import { fakeStorage } from "./app-fakes";
 import { AppComputer, Computer } from "../src/capabilities/computer/computer";
-import { COMPUTER_COMPANY } from "../src/capabilities/computer/computer-work";
+import { COMPUTER_COMPANY, setComputerMayOpen } from "../src/capabilities/computer/computer-work";
 import { CTL } from "../src/capabilities/computer/computer-rules";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -119,6 +119,8 @@ export function fakeBox(mount?: string): FakeBox {
       const [file, ...args] = cmd.map(here);
       const p = spawn(file, args, { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...o.env, HOME: process.env.HOME }, stdio: [o.stdin ? "pipe" : "ignore", "pipe", "pipe"] });
       if (p.pid) pids.add(p.pid);
+      // (as exec's signal: the process is killed)
+      o.signal?.addEventListener("abort", () => p.kill("SIGKILL"), { once: true });
       const exitCode = new Promise<number>((r) => p.on("close", (c) => (pids.delete(p.pid!), r(c ?? 1))));
       const all = (s: Readable) =>
         new Promise<ArrayBuffer>((r) => {
@@ -187,6 +189,8 @@ export function d1(db: DatabaseSync): D1Database {
   return { prepare: (q: string) => stmt(q), batch: async (list: any[]) => list.map((x) => x._exec()) } as unknown as D1Database;
 }
 
+// (its state once it is open; what is closed is tested by its own tests)
+setComputerMayOpen(true);
 /** The app's company, ComputerPlease */
 export const SELLER = COMPUTER_COMPANY;
 /** Jan's companies ComputerPlease (the seller) and side; Sam's shop and Kim's cafe */
@@ -200,7 +204,7 @@ export function computerWorld(extra: Record<string, unknown> = {}, mount?: strin
   const env: any = { DB: d1(main), ADMIN_EMAILS: "admin@example.com", FILES, BETTER_AUTH_SECRET: "test-secret-for-the-computer-0123456789", ...extra };
   const hex = (name: string) => Buffer.from(name).toString("hex").padEnd(64, "0").slice(-64);
   const make = (name: string, storage: any, box: FakeBox) => {
-    const ctx = { storage, container: box, id: { toString: () => hex(name) }, exports: { ComputerWay: "way" }, waitUntil: (p: Promise<unknown>) => void p.catch(() => {}), blockConcurrencyWhile: (f: any) => f() };
+    const ctx = { storage, container: box, id: { toString: () => hex(name) }, exports: { ComputerWay: (o: any) => o.props }, waitUntil: (p: Promise<unknown>) => void p.catch(() => {}), blockConcurrencyWhile: (f: any) => f() };
     return new (Computer as any)(ctx, env);
   };
   const ns: any = {
