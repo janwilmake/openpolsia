@@ -709,6 +709,7 @@ await test("the founder approves: posted on each connected network with ?ref=<ne
   const start = Buffer.byteLength("We launched (beta)! ");
   assert.deepEqual(bs.body.record.facets[0].index, { byteStart: start, byteEnd: start + Buffer.byteLength("https://acme.openpolsia.app/?ref=bluesky") });
   assert.match(r.data.card.approve.does, /^Posted on X, LinkedIn and Bluesky\. Not on Reddit/, "never 'nothing is posted' once it was");
+  assert.doesNotMatch(r.data.card.approve.does, /only closes/);
   const c = card(launchId);
   assert.equal(c.status, "done");
   assert.equal(
@@ -735,6 +736,13 @@ await test("a failure keeps what was posted: approving again posts only the rest
   const v = (await app("pendingApprovals")).data.cards.find((x: any) => x.id === id);
   assert.deepEqual(v.postsTo, ["linkedin"]);
   assert.match(v.error, /Not posted: LinkedIn/);
+  // Nothing more can be posted (only Reddit left, not connected): approving only closes it
+  const kept = card(id).payload;
+  co.sql.exec("UPDATE card SET payload = ? WHERE id = ?", JSON.stringify({ ...JSON.parse(kept), channels: ["x", "reddit"] }), id);
+  const over = (await app("pendingApprovals")).data.cards.find((x: any) => x.id === id);
+  assert.deepEqual(over.postsTo, []);
+  assert.match(over.approve.does, /^Posted on X\. Not on Reddit: .* Approving only closes the card\.$/);
+  co.sql.exec("UPDATE card SET payload = ? WHERE id = ?", kept, id);
   // An edit keeps what was posted (the founder can't fake it either)
   assert.equal((await app("decideCard", { id, decision: "edit", text: "Second news, now on LinkedIn" })).isError, false);
   assert.deepEqual(JSON.parse(card(id).payload)._posted, { x: "https://x.com/acme_co/status/9002" });

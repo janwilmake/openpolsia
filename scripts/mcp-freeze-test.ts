@@ -28,6 +28,7 @@ import { mcpInstructions, withCompanyArg } from "../src/mcp/mcp";
 import { editionIds, editionsOf, type EditionTool } from "../src/mcp/editions";
 import { CLAUDE_DIRECTORY_PATH, MCP_LATEST_PATH, MCP_PATH, MCP_PATHS, type McpPath } from "../src/mcp/mcp-paths";
 import { listedTools, resolveCall } from "../src/mcp/tool-surface";
+import { ALL_BRANDS } from "../src/platform/brand";
 import { LATEST_UNLISTED, UNRELEASED, UNRELEASED_INSTRUCTIONS, UNRELEASED_SKILL_FILES, UNRELEASED_SKILL_TEXTS, UNRELEASED_TEXTS, UNRELEASED_VIEWS } from "../src/mcp/unreleased";
 import { servedSkills, SKILL_SOURCES } from "../src/mcp/mcp-skills";
 import { forStable, listedHere, stableEdition, stableHides, stableRefusal, STABLE_EDITION, STABLE_HIDDEN_TOOLS } from "../src/mcp/mcp-stable";
@@ -246,8 +247,20 @@ await test("unreleased.ts's texts and views: each is in what /mcp/latest serves 
   }
   // A post card has no links to post by hand: no skill promises them, at the stable addresses either
   const BY_HAND = /links? (?:to post|the founder posts|they post) by hand|paste it there by hand|goes by links|give the founder links/i;
+  // ... and every file is under 20,000 bytes as served (mcp-test.ts checks one edition)
+  let largest = { bytes: 0, where: "" };
   for (const p of [...FROZEN, MCP_LATEST_PATH])
-    for (const s of await servedSkills(undefined, editionsOf(editionIds(p, CLIENTS.claude)))) for (const f of s.files) assert.doesNotMatch(f.text, BY_HAND, `${p} ${s.name}/${f.path}`);
+    for (const brand of ALL_BRANDS)
+      for (const c of clients)
+        for (const s of await servedSkills(brand, editionsOf(editionIds(p, CLIENTS[c]))))
+          for (const f of s.files) {
+            const where = `${p} ${brand.id} ${c} ${s.name}/${f.path}`;
+            assert.doesNotMatch(f.text, BY_HAND, where);
+            const bytes = Buffer.byteLength(f.text);
+            if (bytes > largest.bytes) largest = { bytes, where };
+          }
+  console.log(`     largest skill file as served: ${largest.bytes} bytes, ${largest.where}`);
+  assert.ok(largest.bytes < 20_000, `${largest.where}: ${largest.bytes} bytes, the most is 19,999`);
   for (const [uri, kept] of Object.entries(UNRELEASED_VIEWS)) {
     assert.notEqual(uri, kept.uri);
     for (const c of clients) {
