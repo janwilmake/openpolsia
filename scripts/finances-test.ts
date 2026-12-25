@@ -958,11 +958,11 @@ await test("Agents buying on /account: the old address goes there; the line as s
   // Someone else signed in: their own record, never this one
   assert.equal((await go("POST", AGENTS_BUYING_PATH, { op: "off" }, { id: "u2", email: "bob@bobco.example" })).status, 303);
   assert.equal(row().revoked_at, null);
-  // This month per company that bought; an order (no payer_user_id) isn't the mandate's
+  // This month per company that bought; an order (fkor_) isn't the mandate's
   adb.exec(`INSERT INTO open_autopay_charge (id, payer_company_id, payer_user_id, seller_company_id, app, caller_id, cents, currency, eur_cents, status, created_at) VALUES
     ('a', 'c1', 'u1', 'c3', 'api', 'o1', 500, 'eur', 500, 'succeeded', '${iso(NOW)}'), ('b', 'c2', 'u1', 'c3', 'api', 'o2', 500, 'eur', 500, 'succeeded', '${iso(NOW)}'),
     ('c', 'c2', 'u1', 'c3', 'api', 'o2', 500, 'eur', 500, 'failed', '${iso(NOW)}'), ('d', 'c1', 'u1', 'c3', 'api', 'o1', 500, 'eur', 500, 'succeeded', '2000-01-01T00:00:00.000Z'),
-    ('fkor_1', 'c1', NULL, 'c3', 'api', 'o1', 2495, 'eur', 2495, 'succeeded', '${iso(NOW)}')`);
+    ('fkor_1', 'c1', 'u1', 'c3', 'api', 'o1', 2495, 'eur', 2495, 'succeeded', '${iso(NOW)}')`);
   const v = await agentsBuyingView(ad1, "u1");
   assert.deepEqual(v, { monthMaxCents: 3500, card: "Visa •••• 4242", covered: true, spent: [{ name: "Acme", eurCents: 500 }, { name: "Bakery <b>", eurCents: 500 }] }, "a refusal that never reached Stripe and last month's: not counted");
   assert.match(await card(), /This month: Acme €5 · Bakery &lt;b&gt; €5/);

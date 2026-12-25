@@ -66,7 +66,7 @@ export const ORDER_APP_MS = 25_000;
  *  answer from the app: a person looks at it); not charged: bank (it wants
  *  the cardholder), declined, refused (a rule); stripe: no clear answer
  *  from Stripe, the app wasn't asked, a charge that went through goes back */
-export type OrderState = "placed" | "refunded" | "kept" | "unsure" | "bank" | "declined" | "refused" | "stripe";
+export type OrderState = "placed" | "refunded" | "pending" | "kept" | "unsure" | "bank" | "declined" | "refused" | "stripe";
 /** A browser's key (set by the key and buy pages) */
 export const KEY_COOKIE = "__Host-fk_key";
 /** fk_<object name>.<secret>: the name (opaque, o_...) names the object,
@@ -108,7 +108,7 @@ export interface OpenHooks {
   payOrder(env: Env, a: { target: AppTarget; ref: OpenRef; id: string; payer: string; order: CallerOrder }): Promise<{ pi: string } | { why: Exclude<OrderState, "placed" | "unsure"> }>;
   /** It wasn't placed: the payment back in full. False: Stripe didn't take
    *  it, openOrdersTick tries again. Never throws */
-  refundOrder(env: Env, a: { target: AppTarget; ref: OpenRef; id: string; order: CallerOrder; pi: string }): Promise<boolean>;
+  refundOrder(env: Env, a: { target: AppTarget; ref: OpenRef; id: string; order: CallerOrder; pi: string }): Promise<"refunded" | "pending" | "kept">;
 }
 
 /** An AppOpen's RPC methods the edge and the second part use */
@@ -385,8 +385,8 @@ function quoteOf(res: Response): number | null {
 /** An order a person said yes to (its token says so, once): paid first with
  *  their card, held from this caller's credit, then the app. A 2xx: placed,
  *  it costs exactly its price. Any other answer: not placed, refunded in
- *  full. No answer (it throws, or ORDER_APP_MS) says nothing about it: a
- *  person sorts it out.
+ *  full. No answer (it throws, or ORDER_APP_MS) says nothing about it: the
+ *  money stays held until the seller or we settle it (openOrdersTick).
  *
  *  Once the card may be charged, every answer has its true state, and its
  *  row (open_autopay_charge) says how far it came, for openOrdersTick
@@ -436,8 +436,10 @@ async function openOrder(
   let call = 0;
   const settle = (cents: number) => (call ? twice("not settled", () => stub.settle({ ref, call, cents, day: a.day, source: cents ? "header" : "failed", order: pi })) : null);
   const back = async (): Promise<OrderState> => {
+    // (the hold ends after the refund: its money is never credit to spend meanwhile)
+    const state = await hooks.refundOrder(env, { target, ref, id, order, pi });
     await settle(0);
-    return (await hooks.refundOrder(env, { target, ref, id, order, pi })) ? "refunded" : "kept";
+    return state;
   };
   let appReq: Request;
   try {
@@ -462,8 +464,8 @@ async function openOrder(
     let timer: ReturnType<typeof setTimeout> | undefined;
     res = await Promise.race([a.run(appReq), new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error("no answer")), ORDER_APP_MS)))]).finally(() => clearTimeout(timer));
   } catch (e) {
+    // (its money stays held: it may be placed, so it is no credit to spend)
     log("without an answer from its app", e);
-    await settle(0);
     return answer("unsure", 502);
   }
   const placed = res.status >= 200 && res.status < 300;

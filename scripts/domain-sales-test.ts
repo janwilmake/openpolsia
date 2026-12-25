@@ -5220,7 +5220,10 @@ await test("a domain above the limit for one purchase: with the founder's switch
   assert.ok((await confirm(c.code)).isError);
   assert.equal(charged().length, 1);
   assert.ok(emails.some((m) => /^Confirmed in the chat: Buy one\.com/.test(m.subject)));
-  assert.equal(q(db, `SELECT via FROM company_audit WHERE action = 'confirm.domain'`)[0].via, "chat");
+  const log = q(db, `SELECT via, detail FROM company_audit WHERE action = 'confirm.domain'`)[0];
+  assert.equal(log.via, "chat");
+  assert.match(log.detail, /Buy one\.com for Acme/);
+  assert.ok(c.what.includes("4242") && !log.detail.includes("4242"), "(S6) the team reads this: never the payer's card");
   // The price went up since they were asked
   const two = await buy("two.com");
   cf.prices.set("two.com", { registrable: true, reg: "40.00", ren: "40.00" });

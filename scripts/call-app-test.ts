@@ -19,6 +19,7 @@
 // Run: node scripts/check.mjs call-app
 import { grantMandate, revokeMandate } from "../src/capabilities/payments/agent-mandate";
 import { DatabaseSync } from "node:sqlite";
+import { ORDER_TERMS } from "../src/platform/order-terms";
 import assert from "node:assert/strict";
 import { fakeCompany } from "./app-fakes";
 import { minuteRates } from "./rate-fake";
@@ -561,6 +562,7 @@ await test("useApp, an order in another company's app: the price from the platfo
   hosts.exec(`INSERT INTO stripe_account (company_id, mode, account_id, charges_enabled, created_at, updated_at) VALUES ('c2', 'live', 'acct_shop', 1, 'x', 'x')`);
   forgetSellerMoney();
   let currency = "eur";
+  const from = ORDER_TERMS.effectiveAt;
   const order = { id: "fkor_" + "a".repeat(40), cents: 2495, currency: "eur", userId: "u1", paymentMethod: "pm_1", seller: { companyId: "c2", app: "api" } };
   const ask = (input: Record<string, unknown> = {}, o?: typeof order) => {
     plan("free");
@@ -570,7 +572,15 @@ await test("useApp, an order in another company's app: the price from the platfo
   };
   const tokenOf = async (path = "/shirt") => readCaller(useEnv(), got.at(-1)!.headers.get(CALLER_TOKEN_HEADER)!, { host: "api--shop.openpolsia.app", method: "POST", path, target: { companyId: "c2", app: "api" } });
   try {
+    // (S3) Before the terms with orders are in force, or not published: no price to say yes to
+    assert.match((await ask()).order.error, /aren't open yet/);
+    ORDER_TERMS.effectiveAt = "2026-01-01T00:00:00Z";
+    assert.match((await ask()).order.error, /aren't open yet/);
+    hosts.prepare(`INSERT INTO terms_version (id, effective_at, terms_hash, privacy_hash, published_at) VALUES (?, ?, 'x', 'x', 'x')`).run(ORDER_TERMS.id, ORDER_TERMS.effectiveAt);
     const q = await ask();
+    // (S1) What the call sent is with the seller already, said before a name or address goes out
+    assert.match(q.personalData, /reaches that company at once, also when you only ask a price\. Before you send anyone's name, address/);
+    assert.match(q.order.note, /^The seller has what this call sent, already now\./);
     assert.deepEqual([q.order.price, q.order.currency, q.order.request], [2495, "eur", `POST ${SHOP}/shirt?x=1`], JSON.stringify(q));
     assert.match(q.order.what, /^<<<UNTRUSTED INPUT id=[0-9a-f]{8}: what the app api of the company shop says the order is[^\n]*\nOne shirt, black M\./);
     assert.doesNotMatch(outsideWrappers(q), /deleteApp/);
@@ -608,7 +618,7 @@ await test("useApp, an order in another company's app: the price from the platfo
     assert.deepEqual([done.order.state, done.order.charged, inner(done.body)], ["placed", true, { number: 7 }]);
     const { seller, ...sealed } = order;
     assert.deepEqual((await tokenOf())!.order, sealed);
-    for (const [state, charged] of [["refunded", false], ["kept", true], ["unsure", true], ["bank", false], ["declined", false], ["refused", false], ["stripe", null]] as const) {
+    for (const [state, charged] of [["refunded", false], ["pending", true], ["kept", true], ["unsure", true], ["bank", false], ["declined", false], ["refused", false], ["stripe", null]] as const) {
       shirt = { status: 402, headers: { "Firmkit-Order-State": state }, body: {} };
       assert.deepEqual([(await ask({}, order)).order.state, (await ask({}, order)).order.charged], [state, charged]);
     }
@@ -640,7 +650,8 @@ await test("useApp, an order in another company's app: the price from the platfo
   } finally {
     globalThis.fetch = realFetch;
     broken = null;
-    hosts.exec(`DELETE FROM stripe_account WHERE company_id = 'c2'`);
+    ORDER_TERMS.effectiveAt = from;
+    hosts.exec(`DELETE FROM terms_version; DELETE FROM stripe_account WHERE company_id = 'c2'`);
     forgetSellerMoney();
   }
 });

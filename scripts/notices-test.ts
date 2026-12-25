@@ -10,6 +10,7 @@
 import { ORDERS_PER_DAY, ORDER_CENTS_PER_DAY } from "../src/mcp/confirm-in-chat";
 import { orderBounds } from "../src/capabilities/hosting/app-open-pages";
 import { CONFIRM_RISK } from "../src/platform/pages/account-pages";
+import { ORDER_TERMS } from "../src/platform/order-terms";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -288,7 +289,7 @@ await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /priv
     ["2027-02-01", "2026-12-21T00:00:00Z"],
     ["2027-02-01-b", "2026-12-22T12:00:00Z"],
     ["2027-02-01-c", "2026-12-23T12:00:00Z"],
-    ["2027-02-01-d", "2026-12-26T12:00:00Z"]
+    ["2027-02-01-d", ORDER_TERMS.effectiveAt]
   ]);
   // One start for the prices, the terms, old domains' renewals and the move: they can't drift apart
   const started = JSON.parse(readFileSync(join(ROOT, "wrangler.json"), "utf8")).env.prod.vars.PRICING_V3_BILLING_FROM;
@@ -973,7 +974,9 @@ await test("the terms of 2027-02-01-c: 2027-02-01-b (published, locked from its 
 });
 
 await test("the terms of 2027-02-01-d: 2027-02-01-c (published, locked from its date) plus only orders in other companies' apps; -b and -c don't have them; the limits are the code's; its hashes as the admin publishes them", async () => {
-  const at = Date.parse("2026-12-26T12:00:00Z");
+  // (its date has one place in the code; the two files say the same day)
+  const at = Date.parse(ORDER_TERMS.effectiveAt);
+  const day = new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
   const raw = (f: string) => readFileSync(join(ROOT, `public/${f}.html`), "utf8");
   const t = versionPage("/terms/2027-02-01-d")!;
   const p = versionPage("/privacy/2027-02-01-d")!;
@@ -988,7 +991,7 @@ await test("the terms of 2027-02-01-d: 2027-02-01-c (published, locked from its 
       assert.match(x, r);
       assert.equal(raw(page).match(r)?.[0], x.match(r)![0], `${page}: ${r}`);
       return x.replace(r, was);
-    }, h.replace(head("2027-02-01-d", "26 December 2026", "25 December 2026"), head("2027-02-01-c", "23 December 2026", "24 December 2026")).replace('<a href="/privacy/2027-02-01-d">', '<a href="/privacy/2027-02-01-c">'));
+    }, h.replace(head("2027-02-01-d", day, "25 December 2026"), head("2027-02-01-c", "23 December 2026", "24 December 2026")).replace('<a href="/privacy/2027-02-01-d">', '<a href="/privacy/2027-02-01-c">'));
   assert.equal(
     back(t.html, "terms", [
       [/ {4}<p>\n {6}<strong>Orders in other apps\.<\/strong>[\s\S]*?<\/p>\n/, ""],
@@ -1012,8 +1015,9 @@ await test("the terms of 2027-02-01-d: 2027-02-01-c (published, locked from its 
   for (const f of ["terms-2027-02-01-d", "terms"]) {
     const s = flat(raw(f));
     assert.ok(s.includes(`At most about €${orderBounds("eur")!.max / 100} an order, ${ORDERS_PER_DAY} orders and about €${ORDER_CENTS_PER_DAY / 100} a day`), f);
-    for (const want of ["the exact price, the card, the seller, what the seller says it is (its words, not checked by us) and everything that is sent", "If that refund fails, we keep trying, and we tell you, the seller and a person at our side; until it works the money is with the seller.", "the order may be placed: we tell the same people, the payment isn't refunded by itself"]) assert.ok(s.includes(want), `${f}: ${want}`);
+    for (const want of ["the exact price, the card, the seller, what the seller says it is (its words, not checked by us) and everything that is sent", "If that refund fails, we keep trying, and we tell you, the seller and a person at our side; until it works the money is with the seller.", "the order may be placed: we tell the same people, and the payment is held. It is no credit in that app, and it isn't refunded until the seller or we settle it.", "To get the price, it sends the seller the request, with any name or delivery address in it: the seller has that before your yes, also when you then say no."]) assert.ok(s.includes(want), `${f}: ${want}`);
   }
+  for (const f of ["privacy-2027-02-01-d", "privacy"]) assert.match(flat(raw(f)), /The seller has that already from the question for the price, before your yes, also when you then say no: any name or delivery address in it too\./, f);
   for (const f of ["privacy-2027-02-01-d", "privacy"]) assert.match(flat(raw(f)), /and when you said yes, for about two days\. For an order in another company's app the question holds what you order and everything that is sent, such as a delivery address; we also send it to you in the email about that order\./, f);
   // What they agree to at the switch, and every page that says what the switch does, name orders
   assert.match(CONFIRM_RISK, /order in other companies' apps with your saved card/);
