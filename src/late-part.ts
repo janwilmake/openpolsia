@@ -29,6 +29,8 @@ export { appDataInDo, companyRequest } from "./mcp/mcp-apps";
 export { receiveSecret } from "./mcp/mcp-secret";
 export { deleteFactsMore } from "./platform/delete-facts";
 export { mcpContext, mcpRunTool, mcpToolList } from "./mcp/mcp-tools";
+// What a company's own computer asks of it (company-do.ts computerDoor)
+export { computerDoor } from "./mcp/tools/computer";
 // A company's own skills (skill-index.ts): their index to D1, one file for skill:// over MCP
 export { skillFileText, syncSkillIndex, writeSkillIndex } from "./platform/skill-index";
 // env.COMPANY of apps with "auth" (app-company.ts): one call, in the company's object

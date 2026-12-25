@@ -23,6 +23,8 @@ export const COMPUTER_LIMITS = {
   queue: 20,
   /** A start counts for at least this long (starting it costs us too) */
   leastMs: MIN,
+  /** A company's own computer: minutes held in its wallet at a time */
+  holdMs: 10 * MIN,
   /** Bytes out of the computer count as time: they cost us money, not time */
   outMsPerGb: 2 * MIN,
   /** Out of one computer in 24 hours, saving too */

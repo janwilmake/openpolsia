@@ -42,6 +42,7 @@ import { alarmWithCrons, earlierAlarm, CRON_LIMITS } from "../capabilities/hosti
 import type { CronReport } from "../capabilities/hosting/app-cron-runner";
 import type { AppAuthInfo } from "../capabilities/hosting/app-auth";
 import type { AppCompanyAnswer, AppCompanyCreds } from "../capabilities/hosting/app-company";
+import type { DoorAnswer, DoorArgs, DoorOp } from "../capabilities/computer/computer-work";
 import type { ImportClaim } from "../capabilities/hosting/app-import-runner";
 import type { R2Report } from "../capabilities/hosting/import-jobs";
 import { submitIndexNow } from "../capabilities/hosting/app-seo";
@@ -588,6 +589,13 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) return;
     await this.ensureInit();
     await this.apps.aiSettle(String(id), Number(neurons));
+  }
+
+  /** The company's own computer asks: minutes from the wallet, files in and
+   *  out (computer-work.ts ComputerWork.door; mcp/tools/computer.ts) */
+  async computerDoor(op: DoorOp, a: DoorArgs): Promise<DoorAnswer> {
+    await this.regionGate();
+    return (await late()).computerDoor(await this.mcpDeps(), op, a);
   }
 
   /** An app's Google Places call before it runs, and after (app-places-api.ts placesDeps). */
