@@ -241,7 +241,7 @@ const days = (d: number) => Date.now() + d * 86400_000;
 const PDS = "https://bsky.example";
 const DID = "did:plc:abcdefghijklmnopqrstuvwx";
 const add = (network: any, o: any) => saveAccount(env, "c1", network, { grantId: "", connectedBy: "u1", ...o });
-await add("x", { profile: { id: "1", handle: "acme" }, tokens: { access: "xat", refresh: "xrt", expiresAt: days(1), scopes: "tweet.read tweet.write users.read offline.access media.write" } });
+await add("x", { profile: { id: "1", handle: "acme" }, tokens: { access: "xat", refresh: "xrt", expiresAt: days(1), scopes: "tweet.read tweet.write users.read offline.access media" } });
 await add("linkedin", { profile: { id: "AbC", name: "Jane" }, tokens: { access: "li", expiresAt: days(50) } });
 await add("bluesky", { profile: { id: DID, handle: "acme.bsky.social" }, tokens: { access: "abcd-efgh-ijkl-mnop" }, pds: PDS });
 await add("youtube", { profile: { id: "UCabcdefghijklmnopqrstuv", handle: "acme", ownerId: "UCabcdefghijklmnopqrstuv" }, tokens: { access: "yt", refresh: "ytr", expiresAt: days(1) } });

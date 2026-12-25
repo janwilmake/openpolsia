@@ -29,9 +29,11 @@ export function xLength(text: string): number {
 const X_MAX = 280;
 const X_PREMIUM_MAX = 25_000;
 
-/** X knows the connection may upload media (media.write); a connection
- *  whose grant wasn't stored: tried */
-export const xMediaAllowed = (row: Pick<AccountRow, "scopes">) => !row.scopes || hasScope(row, "media.write");
+/** X granted media uploads. We ask for media.write; X's answer calls it
+ *  "media" (seen on every connection stored in December 2026) */
+const mediaGranted = (row: Pick<AccountRow, "scopes">) => hasScope(row, "media.write") || hasScope(row, "media");
+/** The connection may upload media; one whose grant wasn't stored: tried */
+export const xMediaAllowed = (row: Pick<AccountRow, "scopes">) => !row.scopes || mediaGranted(row);
 
 /** Has this X account a paid plan (X Premium)? Asked at X (subscription_type
  *  of the signed-in account) only for a text over 280 or a video, each time,
@@ -74,7 +76,7 @@ async function sendXVideo(c: SendContext): Promise<SendStep> {
       await markReconnect(c.env.DB, c.row);
       return { error: reconnectLine("x") };
     }
-    if (status === 403 && !hasScope(c.row, "media.write")) return { error: X_MEDIA_RECONNECT };
+    if (status === 403 && !mediaGranted(c.row)) return { error: X_MEDIA_RECONNECT };
     if (passing(status)) return { error: `X didn't take the video (${status || "no answer"}). Approve again to retry.`, retry: true };
     // The upload is gone or refused: from the start, twice at most
     if (what !== "initialize" && (d.restarts ?? 0) < 2) return { data: { restarts: (d.restarts ?? 0) + 1 }, part: 0, wait: 5_000 };
@@ -135,7 +137,7 @@ async function postX(env: Env, row: AccountRow, text: string, retried = false, r
         return { error: reconnectLine("x") };
       }
       // No media permission on this token (a connection whose grant wasn't stored, from before media.write)
-      if (u.status === 403 && !hasScope(row, "media.write")) return { error: X_MEDIA_RECONNECT };
+      if (u.status === 403 && !mediaGranted(row)) return { error: X_MEDIA_RECONNECT };
       console.log("x media upload failed", u.what, u.status);
       return { error: `X didn't take the image ${img.name} (${u.status || "no answer"}): nothing was posted there. Check its format and size, then approve again.` };
     }
