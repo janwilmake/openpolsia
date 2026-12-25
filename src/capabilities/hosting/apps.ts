@@ -136,6 +136,7 @@ import { knownPaidCompany, PAID_TTL_MS, payLifts } from "../../platform/paid-lim
 import { markFromApp, selfFetch } from "../../platform/self-fetch";
 import {
   CompanyUsage,
+  COMPUTER_USD_PER_MINUTE,
   USAGE_CAPS,
   USAGE_PRICES,
   USAGE_MARKUP_BPS,
@@ -157,6 +158,7 @@ import {
   cloudEnforced,
   lastReconciledAt,
   type DayAmounts,
+  type HeldMetric,
   type CloudAnswer,
   type UsageStatus,
   BUDGET_STOPPED_METRIC,
@@ -2528,7 +2530,7 @@ export class CompanyApps {
   /** The mark-up on what calls running now may still cost, at most. */
   private heldCost(st: UsageStatus, extra: number, extraMarkedUp = false): number {
     const all = this.usage.heldUsd() + extra;
-    // (Google Places' holds carry their own 10%: none on top)
+    // (Google Places' and a computer's holds have a price of their own: no 10% on top)
     const pending = this.usage.heldUsd(true) + (extraMarkedUp ? 0 : extra);
     const marked = st.wallet && monthMarkedUp(st.month, this.usage.markupFrom);
     return all + (marked ? (Math.min(pending, Math.max(0, st.cost + all - st.included)) * USAGE_MARKUP_BPS) / 10_000 : 0);
@@ -2561,11 +2563,12 @@ export class CompanyApps {
   }
 
   /** A call's most (`amount` of its metric) held in the monthly budget next
-   *  to every other call running now (AI's, Google Places'), or why not.
+   *  to every other call running now (AI's, Google Places', a computer's
+   *  minutes), or why not.
    *  Checked and held in one synchronous step, so calls at once can't pass
    *  the budget together. One draw at a time (oneDraw): the others wait for it
    *  and look again. */
-  private async holdInBudget(name: string, id: string, metric: "ai_neurons" | "places_micros", amount: number, refused: (tier: Tier) => string | null, less: string): Promise<string | null> {
+  private async holdInBudget(name: string, id: string, metric: HeldMetric, amount: number, refused: (tier: Tier) => string | null, less: string): Promise<string | null> {
     const most = amount * USAGE_PRICES[metric];
     this.usage.expireHolds();
     await this.usageStatus();
@@ -2579,7 +2582,7 @@ export class CompanyApps {
       const no = refused(tier);
       if (no) return no;
       const st = this.usage.status(tier, now, raise, cloudEnforced(this.o.env), tier === "paid" ? this.wallet.limit(month, raise, now) : null, this.wallet.skipUsd(month));
-      const cost = st.cost + this.heldCost(st, most, metric === "places_micros");
+      const cost = st.cost + this.heldCost(st, most, metric !== "ai_neurons");
       if (cost <= st.cap) {
         this.usage.addHold(id, name, amount, now, metric);
         return null;
@@ -2664,8 +2667,25 @@ export class CompanyApps {
     return rows.map((r) => ({ day: r.day, sku: r.kind.slice(prefix.length), calls: Number(r.n) || 0 }));
   }
 
-  /** That call is over: what it used (0: it didn't run) takes the hold's
-   *  place. Told twice, it counts once. */
+  /** Minutes of the company's own computer (mcp/tools/computer.ts), before it
+   *  spends them: the founder's saved card, the computer's own limit a month,
+   *  and room in the budget. aiSettle with the time it was on ends the hold;
+   *  one never settled costs nothing (usage.ts expireHolds). */
+  async computerHold(id: string, ms: number): Promise<string | null> {
+    if (!id || !(ms > 0) || !Number.isFinite(ms)) return "The computer isn't available.";
+    const refused = (tier: Tier): string | null => {
+      if (tier !== "paid") return `The computer needs the founder's saved card: ${CARD_GATE}.`;
+      const { used, held } = this.usage.computerUsd(monthOf(Date.now()));
+      const limit = this.usage.computerLimit();
+      return used + held + ms * USAGE_PRICES.computer_ms > limit + 1e-9
+        ? `The computer's limit of ${usd(limit)} a month doesn't cover more minutes: ${usd(used)} is used${held > 0 ? ` and ${usd(held)} held for the time it is on now` : ""}. Only the founder can raise it: computer with monthlyLimit gives their link.`
+        : null;
+    };
+    return this.holdInBudget(COMPANY_STORAGE_APP, id, "computer_ms", ms, refused, "Try again next month");
+  }
+
+  /** That call is over (AI's, or a computer's minutes): what it used (0: it
+   *  didn't run) takes the hold's place. Told twice, it counts once. */
   async aiSettle(id: string, neurons: number): Promise<void> {
     if (!this.usage.settleHold(id, Number.isFinite(neurons) ? neurons : 0)) return;
     if (neurons > 0) {
@@ -3654,12 +3674,15 @@ export class CompanyApps {
       meet_transcribed_minutes: `${meetPriceText("meet_transcribed_minutes")} per recorded minute`,
       meet_transcribed_other_minutes: `${meetPriceText("meet_transcribed_other_minutes")} per recorded minute`,
       meet_caption_minutes: `${meetPriceText("meet_caption_minutes")} per minute per person`,
-      places_micros: "Google's list price per call, by its SKU (the field mask), + 10%; appLogs shows the calls per SKU"
+      places_micros: "Google's list price per call, by its SKU (the field mask), + 10%; appLogs shows the calls per SKU",
+      computer_ms: `$${COMPUTER_USD_PER_MINUTE.toFixed(2)} a minute`
     };
     // Storage per MB-day (Jan, 9 Dec 2026), from byte-ms
     const amount = (m: string, n: number) =>
       m === "places_micros"
         ? usd(n / 1e6)
+        : m === "computer_ms"
+        ? `${(n / 60_000).toFixed(1)} minutes`
         : STORAGE_METRICS.has(m) ? `${mbDays(n).toLocaleString("en-US", { maximumFractionDigits: 1 })} MB-days` : m.endsWith("_ms") ? `${Math.round(n).toLocaleString("en-US")} ms` : Math.round(n).toLocaleString("en-US");
     // From USAGE_MARKUP_FROM on: above the included amount, cost + 10%
     const markupOn = monthMarkedUp(s.month, this.usage.markupFrom);

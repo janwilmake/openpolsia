@@ -101,11 +101,27 @@ export const USAGE_METRICS = {
   meet_transcribed_minutes: "Call transcription (recorded minutes)",
   meet_transcribed_other_minutes: "Call transcription, other languages (recorded minutes)",
   meet_caption_minutes: "Live captions in calls (minutes per person)",
-  places_micros: "Google Places"
+  places_micros: "Google Places",
+  computer_ms: "Cloud computer (ms it was on)"
 } as const;
 export type UsageMetric = keyof typeof USAGE_METRICS;
 export const METRIC_NAMES = Object.keys(USAGE_METRICS) as UsageMetric[];
 export type UsageAmounts = Partial<Record<UsageMetric, number>>;
+/** Metrics held at their most before the work, and counted after it (usage_hold) */
+export type HeldMetric = "ai_neurons" | "places_micros" | "computer_ms";
+
+/** A company's own cloud computer (mcp/tools/computer.ts): one price for each
+ *  minute it is on, bytes out counted as minutes (computer-rules.ts). $0.02,
+ *  decided 25 Dec 2026: an exception to cost + 10%. Here only. */
+export const COMPUTER_USD_PER_MINUTE = 0.02;
+/** The most a company's computer may cost in a month (USD): what it starts
+ *  with, and the most the founder can raise it to by a link (about the 40
+ *  hours a computer may be on in 30 days, computer-rules.ts monthMs) */
+export const COMPUTER_MONTH = { usd: 10, maxUsd: 50 };
+/** A computer's hold nobody settled in this long is let go, never counted:
+ *  how long it was on isn't known. Above the longest a computer stays on
+ *  (computer-rules.ts upMs) with its start, its save and a day of tries */
+export const COMPUTER_HOLD_MS = 36 * 3600_000;
 
 const GB = 1e9;
 /** A month for storage pro rata: 30 days. */
@@ -230,7 +246,8 @@ export const USAGE_PRICES: Record<UsageMetric, number> = {
   meet_caption_minutes: meetPrice(MEET_LIST_PRICES.meet_caption_minutes),
   // Google Places (app-places-api.ts PLACES_PRICES): counted in micro-dollars,
   // Google's list price + its mark-up already in
-  places_micros: 1e-6
+  places_micros: 1e-6,
+  computer_ms: COMPUTER_USD_PER_MINUTE / 60_000
 };
 
 /** Our mark-up on apps' usage above the included amount, in basis points:
@@ -239,12 +256,13 @@ export const USAGE_PRICES: Record<UsageMetric, number> = {
  *  (usageMarkupStart: existing customers get the pricing email first);
  *  before, and while it is unset, usage above the included amount is at
  *  cost, as always. Not on the meet_* metrics: their prices carry
- *  MEET_MARKUP_BPS already. Phone (phone.ts PHONE_MARKUP_BPS) and ads are
+ *  MEET_MARKUP_BPS already, nor on a company's computer (its price is
+ *  the price). Phone (phone.ts PHONE_MARKUP_BPS) and ads are
  *  billed outside these metrics. Change it here only. */
 export const USAGE_MARKUP_BPS = 1000;
 
 /** Metrics whose price already holds a mark-up of its own (no second one). */
-const OWN_MARKUP: ReadonlySet<string> = new Set([...Object.keys(MEET_LIST_PRICES), "places_micros"]);
+const OWN_MARKUP: ReadonlySet<string> = new Set([...Object.keys(MEET_LIST_PRICES), "places_micros", "computer_ms"]);
 
 /** When the usage mark-up starts (ms): the first month that starts at or
  *  after USAGE_MARKUP_FROM (an ISO time, UTC). Usage is counted per month,
@@ -618,19 +636,19 @@ export class CompanyUsage {
     }
   }
 
-  // AI and Google Places calls running now (CompanyApps.aiHold,
-  // placesHold): each held at the most it can cost (`neurons`: the amount
+  // AI and Google Places calls running now, and a computer's minutes
+  // (CompanyApps.aiHold, placesHold, computerHold): each held at the most it can cost (`neurons`: the amount
   // of its metric), then counted at what it used
 
-  addHold(id: string, app: string, neurons: number, now = Date.now(), metric: "ai_neurons" | "places_micros" = "ai_neurons") {
+  addHold(id: string, app: string, neurons: number, now = Date.now(), metric: HeldMetric = "ai_neurons") {
     this.ensure();
     this.sql.exec("INSERT OR IGNORE INTO usage_hold (id, app, neurons, at, metric) VALUES (?, ?, ?, ?, ?)", id, app, neurons, now, metric);
   }
 
   /** What the calls running now may still cost (USD): at their metrics'
-   *  prices, so without the usage mark-up, except Google Places', whose
-   *  price holds its own. `markable`: only the holds the usage mark-up still
-   *  applies to (not Places'). */
+   *  prices, so without the usage mark-up, except those with their own
+   *  (OWN_MARKUP). `markable`: only the holds the usage mark-up still
+   *  applies to. */
   heldUsd(markable = false): number {
     this.ensure();
     const rows = [...this.sql.exec("SELECT metric, SUM(neurons) AS n FROM usage_hold GROUP BY metric")] as { metric: string; n: number | null }[];
@@ -642,16 +660,35 @@ export class CompanyUsage {
   settleHold(id: string, neurons: number, now = Date.now()): boolean {
     this.ensure();
     const r = [...this.sql.exec("DELETE FROM usage_hold WHERE id = ? RETURNING app, metric", id)][0] as { app: string; metric: string } | undefined;
-    if (r && neurons > 0) this.add(r.app, { [r.metric === "places_micros" ? "places_micros" : "ai_neurons"]: neurons }, now);
+    if (r && neurons > 0) this.add(r.app, { [r.metric in USAGE_METRICS ? r.metric : "ai_neurons"]: neurons }, now);
     return !!r;
   }
 
-  /** Calls that never reported back, counted at their most. */
+  /** Calls that never reported back, counted at their most. A computer's
+   *  minutes aren't: let go. */
   expireHolds(now = Date.now()): number {
     this.ensure();
-    const old = [...this.sql.exec("SELECT id, neurons, at FROM usage_hold WHERE at < ?", now - AI_HOLD_MS)] as { id: string; neurons: number; at: number }[];
+    this.sql.exec("DELETE FROM usage_hold WHERE metric = 'computer_ms' AND at < ?", now - COMPUTER_HOLD_MS);
+    const old = [...this.sql.exec("SELECT id, neurons, at FROM usage_hold WHERE metric != 'computer_ms' AND at < ?", now - AI_HOLD_MS)] as { id: string; neurons: number; at: number }[];
     for (const h of old) this.settleHold(h.id, Number(h.neurons), Number(h.at));
     return old.length;
+  }
+
+  /** The company's own computer this month (USD): counted, and held now */
+  computerUsd(month: string): { used: number; held: number } {
+    this.ensure();
+    const held = [...this.sql.exec("SELECT SUM(neurons) AS n FROM usage_hold WHERE metric = 'computer_ms'")][0] as { n: number | null };
+    const used = this.rows(month).reduce((t, r) => (r.metric === "computer_ms" ? t + r.amount : t), 0);
+    return { used: used * USAGE_PRICES.computer_ms, held: (Number(held.n) || 0) * USAGE_PRICES.computer_ms };
+  }
+  /** ... and the most it may cost in a month. Set lower at once by the tool,
+   *  higher only by the founder's click (wallet-tools.ts walletPage) */
+  computerLimit(): number {
+    const v = this.setting("computer_limit_usd");
+    return v === "" ? COMPUTER_MONTH.usd : Math.min(COMPUTER_MONTH.maxUsd, Math.max(0, Number(v) || 0));
+  }
+  setComputerLimit(usd: number) {
+    this.setSetting("computer_limit_usd", String(usd));
   }
 
   /** A report with this id was counted already. */
