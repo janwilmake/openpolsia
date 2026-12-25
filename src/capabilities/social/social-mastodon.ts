@@ -51,6 +51,7 @@ import { usedIn } from "./personal";
 import type { AccountRow, Profile, Tokens } from "./social";
 import { mediaOf } from "./social-http";
 import type { PostAdapter } from "./post-adapters";
+import { H264, HEVC, ONE_REQUEST_BYTES, VIDEO_WAIT_MS, videoState, type VideoLimits } from "./video-types";
 
 /** read:notifications: the social inbox (inbox-mastodon.ts,
  *  from December 2026). Our apps registered before with fewer scopes stay
@@ -438,7 +439,14 @@ const isVideo = (type: string) => type.startsWith("video/");
 const tooMany = (count: number, info: InstanceInfo) => (count > info.maxMedia ? `This Mastodon server takes at most ${info.maxMedia} images or videos in a post: propose it again with fewer.` : null);
 
 /** The most bytes of this medium the server (and we) take */
-const maxBytes = (type: string, info: InstanceInfo) => Math.min(MASTODON_MAX_UPLOAD, (isVideo(type) ? info.videoMax : info.imageMax) ?? MASTODON_MAX_UPLOAD);
+const maxBytes = (type: string, info: InstanceInfo) => (isVideo(type) ? Math.min(ONE_REQUEST_BYTES, info.videoMax ?? MASTODON_MAX_UPLOAD) : Math.min(MASTODON_MAX_UPLOAD, info.imageMax ?? MASTODON_MAX_UPLOAD));
+
+/** The videos this account's server takes */
+async function mastodonVideo(row: AccountRow): Promise<VideoLimits> {
+  const host = mastodonHost(row.pds);
+  const info = (host && (await instanceInfo(host))) || DEFAULT_INFO;
+  return { types: MEDIA_TYPES.filter((t) => isVideo(t) && (!info.types || info.types.includes(t))), codecs: [...H264, ...HEVC], maxBytes: maxBytes("video/mp4", info), note: " on this server" };
+}
 
 /** Why these media can't go on this server (count, types, sizes), or null. */
 export function mastodonMediaProblem(items: MediaItem[], info: InstanceInfo): string | null {
@@ -446,11 +454,13 @@ export function mastodonMediaProblem(items: MediaItem[], info: InstanceInfo): st
   if (many) return many;
   if (items.some((m) => isVideo(m.contentType)) && items.length > 1) return "Mastodon takes one video alone, or images only: propose it again with the video by itself.";
   for (const m of items) {
+    // A video: social-video.ts planVideo looked at it
+    if (isVideo(m.contentType)) continue;
     const name = m.path.split("/").pop();
     const ok = MEDIA_TYPES.includes(m.contentType) && (!info.types || info.types.includes(m.contentType));
     if (!ok) return `${name} (${m.contentType}): this Mastodon server takes ${(info.types ? MEDIA_TYPES.filter((t) => info.types!.includes(t)) : MEDIA_TYPES).map((t) => t.split("/")[1].toUpperCase()).join(", ")}.`;
     const max = maxBytes(m.contentType, info);
-    if (m.size > max) return `${name}: Mastodon here takes ${isVideo(m.contentType) ? "videos" : "images"} up to ${Math.floor(max / MB)} MB.`;
+    if (m.size > max) return `${name}: Mastodon here takes images up to ${Math.floor(max / MB)} MB.`;
   }
   return null;
 }
@@ -572,7 +582,8 @@ async function upload(host: string, token: string, m: MediaItem, src: MediaSourc
     `${origin(host)}/api/v2/media`,
     // duplex: a streamed request body (Node needs it said; workerd ignores it)
     { method: "POST", headers: { ...bearer(token), "Content-Type": part.contentType }, body: part.body, duplex: "half" } as RequestInit,
-    mastodonTiming.uploadMs
+    // A big video: a minute more for each 50 MB
+    mastodonTiming.uploadMs + Math.floor(src.size / 50e6) * 60_000
   );
   if (r.status === 401) return { error: reconnectLine, dead: true };
   const id = r.json?.id;
@@ -596,7 +607,8 @@ async function upload(host: string, token: string, m: MediaItem, src: MediaSourc
 
 /** Post one text (and its media) from the company's Mastodon account
  *  (social.ts publishPost has checked the account and the day's limit). */
-export async function publishMastodon(env: Env, row: AccountRow, text: string, media: string[], docs?: DocLookup): Promise<Posted> {
+export async function publishMastodon(env: Env, row: AccountRow, text: string, payload: Record<string, unknown>, docs?: DocLookup): Promise<Posted> {
+  const media = mediaOf(payload);
   const host = mastodonHost(row.pds);
   const token = host ? await open(env.BETTER_AUTH_SECRET, row.company_id, "social:mastodon:token", row.token_enc) : null;
   if (!host || !token) return { error: reconnectLine };
@@ -611,7 +623,7 @@ export async function publishMastodon(env: Env, row: AccountRow, text: string, m
     await markReconnect(env.DB, row);
     return { error: reconnectLine };
   };
-  const budget = { leftMs: items.some((m) => isVideo(m.contentType)) ? mastodonTiming.videoBudgetMs : mastodonTiming.imageBudgetMs };
+  const budget = { leftMs: items.some((m) => isVideo(m.contentType)) ? (videoState(payload) ? VIDEO_WAIT_MS : mastodonTiming.videoBudgetMs) : mastodonTiming.imageBudgetMs };
   const ids: string[] = [];
   for (const m of items) {
     const src = await mediaSource(env, usedIn(row), m, maxBytes(m.contentType, info), docs);
@@ -684,7 +696,8 @@ export const mastodonPost: PostAdapter = {
     const id = await c.companyId();
     return id ? mastodonPostProblem(c.env, id, c.text, mediaOf(c.payload), c.docs, (await c.account(id))?.pds ?? null) : null;
   },
-  publish: (env, row, text, payload, docs) => publishMastodon(env, row, text, mediaOf(payload), docs),
+  publish: (env, row, text, payload, docs) => publishMastodon(env, row, text, payload, docs),
+  video: { limits: (_env, row) => mastodonVideo(row) },
   // The default (500); the server's own limit: problem
   tooLong: (text) => mastodonTooLong(text),
   replyMode: () => "chain",

@@ -31,6 +31,10 @@
         "class_name": "AppImportRunner"
       },
       {
+        "name": "VIDEO_PRESS",
+        "class_name": "VideoPress"
+      },
+      {
         "name": "APP_REGION",
         "class_name": "AppRegion"
       },
@@ -64,6 +68,10 @@
     {
       "tag": "v6",
       "new_sqlite_classes": ["AppOpen"]
+    },
+    {
+      "tag": "v7",
+      "new_sqlite_classes": ["VideoPress"]
     }
   ],
   "d1_databases": [
@@ -231,6 +239,10 @@
             "class_name": "AppImportRunner"
           },
           {
+            "name": "VIDEO_PRESS",
+            "class_name": "VideoPress"
+          },
+          {
             "name": "APP_REGION",
             "class_name": "AppRegion"
           },
@@ -264,8 +276,13 @@
         {
           "tag": "v6",
           "new_sqlite_classes": ["AppOpen"]
+        },
+        {
+          "tag": "v7",
+          "new_sqlite_classes": ["VideoPress"]
         }
-      ]
+      ],
+      "containers": [{ "class_name": "VideoPress", "scheduling_policy": "durable_object" }]
     }
   }
 }

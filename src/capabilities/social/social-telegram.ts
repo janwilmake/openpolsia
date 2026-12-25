@@ -22,6 +22,7 @@ import type { Env } from "../../platform/types";
 import { usedIn } from "./personal";
 import type { AccountRow, Profile, Tokens } from "./social";
 import type { DocLookup } from "./social-meta";
+import { H264, MP4, type VideoLimits } from "./video-types";
 import { call, cleanName, markReconnect, mediaOf, multipartStream, openMedia, postMultipart, reconnectLine, type FileParts, type Posted } from "./social-http";
 
 const API = "https://api.telegram.org/bot";
@@ -71,11 +72,13 @@ export async function telegramLogin(tokenIn: string, channelIn: string): Promise
 const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
 /** Why Telegram can't take this file from here (its type, its size), or null. */
 export function telegramMediaProblem(f: Pick<FileParts, "name" | "type" | "size">): string | null {
-  const photo = PHOTO_TYPES.includes(f.type);
-  if (!photo && f.type !== "video/mp4") return `${f.name} (${f.type}): Telegram here takes a JPEG, PNG or WebP image, or an MP4 video.`;
-  const max = photo ? 10 * MB : 50 * MB;
-  return f.size > max ? `${f.name}: Telegram takes ${photo ? "photos" : "videos"} from a bot up to ${max / MB} MB.` : null;
+  // A video: social-video.ts planVideo looked at it (telegramVideo)
+  if (f.type.startsWith("video/")) return null;
+  if (!PHOTO_TYPES.includes(f.type)) return `${f.name} (${f.type}): Telegram here takes a JPEG, PNG or WebP image, or a video.`;
+  return f.size > 10 * MB ? `${f.name}: Telegram takes photos from a bot up to 10 MB.` : null;
 }
+/** What a bot may send: an MP4 up to 50 MB */
+export const telegramVideo = (): VideoLimits => ({ types: [MP4], codecs: H264, maxBytes: 50_000_000, note: " from a bot" });
 
 export function telegramTooLong(text: string, payload: Record<string, unknown>): string | null {
   const media = mediaOf(payload);

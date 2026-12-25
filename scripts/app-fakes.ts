@@ -33,7 +33,7 @@ import { AppCronRunner } from "../src/capabilities/hosting/app-cron-runner";
 import { AppImportRunner } from "../src/capabilities/hosting/app-import-runner";
 import { AppFiles } from "../src/capabilities/hosting/app-files";
 import { AppAssets } from "../src/capabilities/hosting/app-assets";
-import { CARD_TABLE_SQL } from "../src/platform/cards";
+import { CARD_TABLE_SQL, POST_UPLOAD_SQL } from "../src/platform/cards";
 import { SECRET_TABLE_SQL } from "../src/platform/secrets";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
 import { CompanyTrash, TRASH_SQL } from "../src/platform/trash";
@@ -909,6 +909,7 @@ export function fakeCompany(
   Object.defineProperty(sql, "databaseSize", { get: () => Number((db.prepare("SELECT page_count * page_size AS n FROM pragma_page_count(), pragma_page_size()").get() as any).n) });
   db.exec("CREATE TABLE document (id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)");
   sql.exec(CARD_TABLE_SQL);
+  sql.exec(POST_UPLOAD_SQL);
   sql.exec(SECRET_TABLE_SQL);
   sql.exec(MAIL_QUOTA_TABLE_SQL);
   sql.exec(MAIL_RECORD_SQL);

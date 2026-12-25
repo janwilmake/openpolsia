@@ -43,7 +43,7 @@ A business they already run (method "existing"): the first post now (below), the
 On day one, also before there is a website. Not for a business that is someone else's (a client's): skip it. Never ask the founder to "connect their socials": show them their post; connecting is how it goes out.
 
 1. Write it from what you know (their words, the interview, their page): 2 to 5 short sentences as they'd say it, one idea, nothing invented, no wall of hashtags. A business: what they do, for whom, one true detail, its link. An idea: what they're starting and for whom, and a question ("Who wants to try it?"); with the page's link once it is live.
-2. Show it whole in the chat, then one question: "Shall we put this on your LinkedIn?" X instead when their customers are there. Both take a text post; Instagram, TikTok and YouTube need a picture or a video, so not for the first one (they can paste it there by hand).
+2. Show it whole in the chat, then one question: "Shall we put this on your LinkedIn?" X instead when their customers are there. Both take a text post; Instagram, TikTok and YouTube need a picture or a video, so not first, unless they have one (`uploadFiles`).
 3. Yes: `connectSocial` with that one network gives the link. Already connected (`socialMedia accounts`): skip this.
 4. Connected: the post as a card (`requestApproval` kind post, that channel). It goes out once they approve it, or under a posting rule they turned on, from an account connected before it.
 5. One network now. The second one when the first post brought visitors (`getAnalytics`, ?ref=<network>): say how many, then offer it. A no: go on, and don't ask again in this chat.
@@ -100,7 +100,7 @@ The company has its own address (`whoami`, addresses.email). Mail to it shows in
 
 Pick one channel from the growth plan and do its first action today, together:
 
-- **A post.** As "The first post" above, with the page's link, as a card (`requestApproval` kind post). The founder's approval posts it from the connected accounts (`connectSocial`), its link tagged per network (?ref=linkedin); other channels get links to post by hand; never say you posted before the card's result has the link. An image goes with it as `media` (its path from `listFiles` or the drop zone's message) and `alt`.
+- **A post.** As "The first post" above, with the page's link, as a card (`requestApproval` kind post). The founder's approval posts it from the connected accounts (`connectSocial`), its link tagged per network (?ref=linkedin); a channel without an account: offer `connectSocial`; never say you posted before the card's result has the link. An image (with `alt`) or a video of up to 5 GB goes with it as `media` (its path from `listFiles`).
 - **Personal outreach email.** Business contacts only. Each one personal and relevant to that recipient, never a mass mailing: say who you are, why you write to them and where you found their address. The law differs per country (some require consent even from businesses): the founder checks theirs first. OpenPolsia sends no cold email (`sendMail` with contactedVia is only for someone who contacted the founder first): show the founder the drafts, and after their yes they go from the founder's own mailbox, through their own Google or Microsoft connection in this chat, or copied by hand. The grow skill's Outreach section has the rest.
 
 The grow skill runs the weekly experiments from here.

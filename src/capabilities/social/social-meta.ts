@@ -56,6 +56,8 @@ import type { Env } from "../../platform/types";
 import { usedIn } from "./personal";
 import type { AccountRow, Profile, Tokens } from "./social";
 import { mediaOf } from "./social-http";
+import { H264, HEVC, MOV, MP4, VIDEO_WAIT_MS, videoState, type VideoLimits } from "./video-types";
+import { pressPrefix } from "../../platform/region-files";
 import type { PostAdapter } from "./post-adapters";
 import { companyDo } from "../../platform/company-region";
 import { hmac } from "../../platform/hmac";
@@ -178,9 +180,9 @@ export interface Answer {
 }
 /** One request to Meta: its status (0: no answer) and JSON. Never throws;
  *  logs the host only (URLs carry tokens). */
-export async function call(url: string, init: RequestInit = {}): Promise<Answer> {
+export async function call(url: string, init: RequestInit = {}, ms = FETCH_MS): Promise<Answer> {
   try {
-    const res = await fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(FETCH_MS) });
+    const res = await fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(ms) });
     const json = await res.json().catch(() => null);
     return { status: res.status, json };
   } catch (e) {
@@ -189,8 +191,8 @@ export async function call(url: string, init: RequestInit = {}): Promise<Answer>
   }
 }
 export const get = (url: string, params: Record<string, string>) => call(`${url}?${new URLSearchParams(params)}`, { headers: { Accept: "application/json" } });
-export const post = (url: string, params: Record<string, string>) =>
-  call(url, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body: new URLSearchParams(params) });
+export const post = (url: string, params: Record<string, string>, ms?: number) =>
+  call(url, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body: new URLSearchParams(params) }, ms);
 
 export const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
 /** Facebook's appsecret_proof: every Graph call with a token proves it comes from us */
@@ -532,7 +534,7 @@ export function metaTooLong(n: MetaNetwork, text: string): string | null {
 /** Why the card's media don't fit the network (by count), or null. */
 export function metaMediaCount(n: MetaNetwork, media: string[]): string | null {
   if (n === "instagram" && !media.length) return "Instagram needs an image or a video: the card's payload.media (a JPEG, or an MP4/MOV video). Propose the post again with media.";
-  if (n === "facebook" && media.length > 1) return "A Facebook Page post here takes one photo: propose it again with one in payload.media, or post the others by hand.";
+  if (n === "facebook" && media.length > 1) return "A Facebook Page post here takes one photo or video: propose it again with one in payload.media.";
   if (media.length > MAX_POST_MEDIA) return `At most ${MAX_POST_MEDIA} images or videos in one post.`;
   return null;
 }
@@ -545,6 +547,8 @@ export interface MediaItem {
   size: number;
   /** Its version, for its link: a file's etag, a document's "doc:<SHA-256>" */
   etag?: string;
+  /** Our compressed copy, served in its place (video-press.ts: its R2 key) */
+  copy?: string;
 }
 /** An image document's type, size and bytes (base64), read in the company DO. */
 export type DocLookup = (path: string) => { contentType: string; size: number; base64: string } | null;
@@ -583,28 +587,43 @@ export async function resolveMedia(env: Env, companyId: string, paths: string[],
     const f = await files.head(t.path).catch((e) => (e instanceof FilesError ? { error: e.message } : null));
     if (f && "error" in f) return { error: `payload.media: ${f.error}` };
     if (!f) return { error: `payload.media: there is no ${path} (listFiles, or an image uploaded with uploadLink).` };
-    out.push({ path, kind: "file", contentType: f.contentType.split(";")[0].trim().toLowerCase(), size: f.size, ...(f.etag ? { etag: f.etag } : {}) });
+    out.push({ path, kind: "file", contentType: typeOf(f.contentType), size: f.size, ...(f.etag ? { etag: f.etag } : {}) });
   }
   return out;
 }
 
+/** A stored file's type; an .m4v (Apple's name for it) is an MP4 */
+const typeOf = (stored: string) => {
+  const t = stored.split(";")[0].trim().toLowerCase();
+  return t === "video/x-m4v" ? MP4 : t;
+};
 const VIDEO_TYPES = ["video/mp4", "video/quicktime"];
 /** What a media link serves: the types some Meta network takes, nothing else */
 const LINK_TYPES = ["image/jpeg", "image/png", "image/gif", ...VIDEO_TYPES];
 const isVideo = (m: MediaItem) => VIDEO_TYPES.includes(m.contentType);
+
+/** The videos each takes (Meta fetches the file from us, mediaLink). A Page's
+ *  own limit isn't in Meta's documents: 1 GB, as Threads */
+const META_VIDEO: Record<MetaNetwork, VideoLimits> = {
+  threads: { types: [MP4, MOV], codecs: [...H264, ...HEVC], maxBytes: 1_000_000_000, maxSeconds: 300 },
+  instagram: { types: [MP4, MOV], codecs: [...H264, ...HEVC], maxBytes: 300_000_000, minSeconds: 3, maxSeconds: 15 * 60 },
+  facebook: { types: [MP4, MOV], maxBytes: 1_000_000_000 }
+};
 
 /** Why these media can't go on the network (types and sizes), or null. */
 export function metaMediaProblem(n: MetaNetwork, items: MediaItem[]): string | null {
   for (const m of items) {
     const name = m.path.split("/").pop();
     if (isVideo(m)) {
-      if (n === "facebook") return `${name}: a Facebook Page post here takes a photo, not a video.`;
-      if (n === "instagram" && m.size > 300 * MB) return `${name}: Instagram takes videos up to 300 MB.`;
+      // Alone: planVideo looked at it (its size, its length, compressed when needed)
+      if (items.length > 1 && m.size > META_VIDEO[n].maxBytes) return `${name}: ${META_LABEL[n]} takes videos up to ${Math.round(META_VIDEO[n].maxBytes / 1e6)} MB. A video by itself is made smaller by us.`;
       continue;
     }
+    // Another kind of video by itself: planVideo has it made an MP4
+    if (items.length === 1 && m.contentType.startsWith("video/")) continue;
     const ok = n === "instagram" ? ["image/jpeg"] : n === "threads" ? ["image/jpeg", "image/png"] : ["image/jpeg", "image/png", "image/gif"];
     if (!ok.includes(m.contentType)) {
-      return `${name} (${m.contentType}): ${META_LABEL[n]} takes ${n === "instagram" ? "JPEG images" : n === "threads" ? "JPEG or PNG images" : "JPEG, PNG or GIF photos"}${n === "facebook" ? "" : " and MP4/MOV videos"}.`;
+      return `${name} (${m.contentType}): ${META_LABEL[n]} takes ${n === "instagram" ? "JPEG images" : n === "threads" ? "JPEG or PNG images" : "JPEG, PNG or GIF photos"} and MP4/MOV videos.`;
     }
     const max = n === "facebook" ? 4 * MB : 8 * MB;
     if (m.size > max) return `${name}: ${META_LABEL[n]} takes images up to ${max / MB} MB.`;
@@ -626,6 +645,8 @@ interface MediaLinkData {
   e: number;
   /** Only this version, when set (a file's etag, a document's "doc:<SHA-256>"): one replaced since isn't served */
   t?: string;
+  /** Our compressed copy of it (MediaItem.copy) */
+  s?: string;
 }
 const mediaOrigin = (env: Partial<Env>) => {
   try {
@@ -639,8 +660,8 @@ const mediaSig = async (secret: string, payload: string) => b64url(await hmac(se
 /** A link Meta can fetch the file from, for MEDIA_LINK_TTL_MS. The
  *  approvals view's links (mcp-apps.ts): kind any, on the connection's own
  *  origin, for less time (o). */
-export async function mediaLink(env: Env, companyId: string, m: { path: string; kind: MediaLinkData["k"]; etag?: string }, o: { origin?: string; ttlMs?: number } = {}): Promise<string> {
-  const payload = b64url(new TextEncoder().encode(JSON.stringify({ c: companyId, p: m.path, k: m.kind, e: Date.now() + (o.ttlMs ?? MEDIA_LINK_TTL_MS), ...(m.etag ? { t: m.etag } : {}) } satisfies MediaLinkData)));
+export async function mediaLink(env: Env, companyId: string, m: { path: string; kind: MediaLinkData["k"]; etag?: string; copy?: string }, o: { origin?: string; ttlMs?: number } = {}): Promise<string> {
+  const payload = b64url(new TextEncoder().encode(JSON.stringify({ c: companyId, p: m.path, k: m.kind, e: Date.now() + (o.ttlMs ?? MEDIA_LINK_TTL_MS), ...(m.etag ? { t: m.etag } : {}), ...(m.copy ? { s: m.copy } : {}) } satisfies MediaLinkData)));
   return `${o.origin || mediaOrigin(env)}${META_MEDIA_PATH}${payload}.${await mediaSig(env.BETTER_AUTH_SECRET, payload)}`;
 }
 
@@ -654,6 +675,21 @@ function byteRange(h: string | null): { offset: number; length?: number } | { su
   if (!m[2]) return { offset: a };
   const b = Number(m[2]);
   return b >= a ? { offset: a, length: b - a + 1 } : null;
+}
+
+/** A compressed copy read as a company file is (ScopedFiles head and get) */
+function copyFiles(bucket: R2Bucket, key: string): Pick<ScopedFiles, "head" | "get"> {
+  const file = (o: R2Object, body: ReadableStream | null = null) => ({ path: key, size: o.size, contentType: o.httpMetadata?.contentType || MP4, uploaded: o.uploaded, etag: o.httpEtag, body });
+  return {
+    head: async () => {
+      const o = await bucket.head(key);
+      return o && file(o);
+    },
+    get: async (_path: string, opts?: { range?: R2Range }) => {
+      const o = await bucket.get(key, opts?.range ? { range: opts.range } : {});
+      return o && file(o, o.body);
+    }
+  } as unknown as Pick<ScopedFiles, "head" | "get">;
 }
 
 /** GET /connect/meta/media/<payload>.<sig>: the file, if the link is ours,
@@ -700,7 +736,9 @@ export async function handleMetaMedia(request: Request, env: Env, url: URL): Pro
     }
     const t = parseFilesTarget(apiPath(d.p));
     if ("error" in t || t.folder || !env.FILES) return fail(404);
-    const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId: d.c, tier: await companyTier(env, d.c), scope: t.scope });
+    // A compressed copy: only one of this company's own
+    if (d.s && !d.s.startsWith(pressPrefix(d.c))) return fail(404);
+    const files = d.s ? copyFiles(env.FILES, d.s) : new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId: d.c, tier: await companyTier(env, d.c), scope: t.scope });
     // A part of it: a video player asks for ranges (Safari plays a video only so)
     const range = request.method === "GET" ? byteRange(request.headers.get("range")) : null;
     let unsatisfiable = false;
@@ -714,7 +752,7 @@ export async function handleMetaMedia(request: Request, env: Env, url: URL): Pro
           });
     if (unsatisfiable) return new Response(null, { status: 416, headers: { "Cache-Control": "no-store" } });
     // A link made for one version of the file (an approved ad video): only that version
-    if (!f || (d.t && f.etag !== d.t) || !media(f.contentType.split(";")[0].trim().toLowerCase())) return fail(404);
+    if (!f || (d.t && f.etag !== d.t) || !media(typeOf(f.contentType))) return fail(404);
     const res = download(f, {});
     if (range) {
       const start = "suffix" in range ? Math.max(0, f.size - range.suffix) : range.offset;
@@ -723,11 +761,11 @@ export async function handleMetaMedia(request: Request, env: Env, url: URL): Pro
         await res.body?.cancel();
         return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${f.size}`, "Cache-Control": "no-store" } });
       }
-      const h = headers(f.contentType, end - start + 1);
+      const h = headers(typeOf(f.contentType), end - start + 1);
       h.set("Content-Range", `bytes ${start}-${end}/${f.size}`);
       return new Response(res.body, { status: 206, headers: h });
     }
-    for (const [k, v] of headers(f.contentType, f.size)) res.headers.set(k, v);
+    for (const [k, v] of headers(typeOf(f.contentType), f.size)) res.headers.set(k, v);
     return res;
   } catch (e) {
     console.error("meta media link failed", String((e as Error)?.message || e).slice(0, 200));
@@ -772,7 +810,7 @@ async function quotaLeft(r: Answer): Promise<boolean> {
 }
 
 /** Threads and Instagram: containers, ready, published, its permalink. */
-async function postContainers(env: Env, row: AccountRow, token: string, text: string, items: MediaItem[]): Promise<Posted> {
+async function postContainers(env: Env, row: AccountRow, token: string, text: string, items: MediaItem[], waitMs?: number): Promise<Posted> {
   const n = row.network as "threads" | "instagram";
   const label = META_LABEL[n];
   const g = n === "threads" ? THREADS_API.graph : fbGraph(env);
@@ -799,7 +837,7 @@ async function postContainers(env: Env, row: AccountRow, token: string, text: st
   };
   const field = n === "threads" ? "status" : "status_code";
   // One wait limit for the whole post, however many items it has
-  const budget = { leftMs: items.some(isVideo) ? metaTiming.videoBudgetMs : metaTiming.imageBudgetMs };
+  const budget = { leftMs: items.some(isVideo) ? (waitMs ?? metaTiming.videoBudgetMs) : metaTiming.imageBudgetMs };
   const ready = async (id: string, video: boolean): Promise<Posted | null> => {
     const s = await waitReady(() => get(`${g}/${id}`, { fields: n === "threads" ? "status,error_message" : "status_code", ...auth }), field, budget);
     if (s === "FINISHED") return null;
@@ -860,11 +898,16 @@ async function postContainers(env: Env, row: AccountRow, token: string, text: st
   return { url: profileUrl || (n === "threads" ? "https://www.threads.com/" : "https://www.instagram.com/"), ref: id };
 }
 
-/** A Page: /feed (text; a link gets its preview) or /photos (one photo). */
+/** Facebook answers once it has fetched the file */
+const PAGE_VIDEO_MS = 5 * 60_000;
+/** A Page: /feed (text; a link gets its preview), /photos (one photo) or
+ *  /videos (one video, fetched by Facebook from our link). */
 async function postPage(env: Env, row: AccountRow, token: string, text: string, items: MediaItem[]): Promise<Posted> {
   const auth = await metaAuth(env, "facebook", token);
   const page = row.account_id;
-  const r = items.length
+  const r = items.length && isVideo(items[0])
+    ? await post(`${fbGraph(env)}/${page}/videos`, { file_url: await mediaLink(env, usedIn(row), items[0]), description: text, ...auth }, PAGE_VIDEO_MS)
+    : items.length
     ? await post(`${fbGraph(env)}/${page}/photos`, { url: await mediaLink(env, usedIn(row), items[0]), message: text, ...auth })
     : await post(`${fbGraph(env)}/${page}/feed`, { message: text, ...auth });
   if (tokenDead(r)) {
@@ -882,17 +925,21 @@ async function postPage(env: Env, row: AccountRow, token: string, text: string, 
 /** Post one text (and its media) from the company's account on a Meta
  *  network (social.ts publishPost has checked the account and the day's
  *  limit). */
-export async function publishMeta(env: Env, row: AccountRow, text: string, media: string[], docs?: DocLookup): Promise<Posted> {
+export async function publishMeta(env: Env, row: AccountRow, text: string, payload: Record<string, unknown>, docs?: DocLookup): Promise<Posted> {
   const n = row.network as MetaNetwork;
+  const media = mediaOf(payload);
   const count = metaMediaCount(n, media);
   if (count) return { error: count };
   const items = await resolveMedia(env, usedIn(row), media, docs);
   if ("error" in items) return items;
   const bad = metaMediaProblem(n, items);
   if (bad) return { error: bad };
+  // Compressed before (video-press.ts): Meta fetches that copy
+  const sent = videoState(payload);
+  if (sent?.key && items.length === 1) items[0].copy = sent.key;
   const token = await metaAccessToken(env, row);
   if (typeof token !== "string") return token;
-  return n === "facebook" ? postPage(env, row, token, text, items) : postContainers(env, row, token, text, items);
+  return n === "facebook" ? postPage(env, row, token, text, items) : postContainers(env, row, token, text, items, sent ? VIDEO_WAIT_MS : undefined);
 }
 
 /** Before anything is posted: what keeps this card off the network (text,
@@ -958,7 +1005,8 @@ const metaPost = (network: MetaNetwork, replyMode?: PostAdapter["replyMode"]): P
     const id = await c.companyId();
     return id ? metaPostProblem(c.env, id, network, c.text, mediaOf(c.payload), c.docs) : null;
   },
-  publish: (env, row, text, payload, docs) => publishMeta(env, row, text, mediaOf(payload), docs),
+  publish: (env, row, text, payload, docs) => publishMeta(env, row, text, payload, docs),
+  video: { limits: () => META_VIDEO[network] },
   tooLong: (text) => metaTooLong(network, text),
   replyMode,
   reply: metaReply,

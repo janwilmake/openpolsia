@@ -27,7 +27,7 @@ import {
   trafficDays,
   trafficKeptFrom
 } from "../capabilities/analytics/analytics";
-import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, tellOutreachCards, cardActionOf, nextScheduledPostAt, postDueScheduled, type SiteRef } from "./cards";
+import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, tellOutreachCards, cardActionOf, POST_UPLOAD_SQL, nextScheduledPostAt, nextUploadAt, postDueScheduled, stepUploads, type SiteRef } from "./cards";
 import { MAIL_RECORD_SQL, addReplyCounts, clearMailRecord, copyMailRecord, mailCopyAt, mailRecordOf, recordEvent, recordReplied, recordUnsubscribed } from "../capabilities/email/mail-record";
 import { sendPlatformEmail, ownDomainAddress, addressIn, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
@@ -1805,6 +1805,7 @@ export class CompanyDO extends DurableObject<Env> {
       );
     `);
     sql.exec(CARD_TABLE_SQL);
+    sql.exec(POST_UPLOAD_SQL);
     ensureAppTables(sql);
     sql.exec(REPO_TABLE_SQL);
     sql.exec(REPO_PROXY_TOKEN_TABLE_SQL);
@@ -1965,27 +1966,53 @@ export class CompanyDO extends DurableObject<Env> {
    *  the posts are still due, and the alarm would come back every second */
   private postsWaitUntil = 0;
 
-  /** When the next scheduled post is due (ms), or null. */
+  /** When the next scheduled post is due, or the next step of a video that
+   *  goes ahead of its post (ms), or null. */
   private nextPostAt(): number | null {
     const at = nextScheduledPostAt(this.ctx.storage.sql);
-    return at === null ? null : Math.max(at, this.postsWaitUntil);
+    const next = Math.min(at === null ? Infinity : Math.max(at, this.postsWaitUntil), this.uploadAt() ?? Infinity);
+    return next < Infinity ? next : null;
+  }
+  private uploadsWaitUntil = 0;
+  private uploadAt(): number | null {
+    const at = nextUploadAt(this.ctx.storage.sql);
+    return at === null ? null : Math.max(at, this.uploadsWaitUntil);
+  }
+
+  /** What posts from the alarm go out with (postScheduled, uploadStep) */
+  private async alarmPost() {
+    const sql = this.ctx.storage.sql;
+    const companyId = async () => ((await this.ctx.storage.get("companyId")) as string) || null;
+    const { docImage, socialPublisher } = await late();
+    return { publisher: socialPublisher(this.env, companyId, (path) => docImage(sql, path)), site: () => this.site(new Request("https://do/scheduled-posts")) };
+  }
+
+  /** The videos that go to a network ahead of their post (cards.ts
+   *  stepUploads), then the alarm for the next step or the post. */
+  private async uploadStep(): Promise<void> {
+    const at = this.uploadAt();
+    if (at === null || at > Date.now()) return;
+    try {
+      await stepUploads(this.ctx.storage.sql, await this.alarmPost());
+      this.onTaskData("card");
+    } catch (e) {
+      this.uploadsWaitUntil = Date.now() + POSTS_RETRY_MS;
+      console.error("video upload step failed", String(e).slice(0, 200));
+    }
+    const next = this.nextPostAt();
+    const want = next === null ? null : earlierAlarm(await this.ctx.storage.getAlarm(), Math.max(next, Date.now() + 100));
+    if (want !== null) await this.ctx.storage.setAlarm(want);
   }
 
   /** Scheduled posts whose time has come go out (cards.ts postDueScheduled:
    *  each claimed once, as an approval posts it); a failure goes back to
    *  the founder's approvals and the founder gets an email. */
   private async postScheduled(): Promise<void> {
-    const at = this.nextPostAt();
-    if (at === null || at > Date.now()) return;
+    const at = nextScheduledPostAt(this.ctx.storage.sql);
+    if (at === null || Math.max(at, this.postsWaitUntil) > Date.now()) return;
     const sql = this.ctx.storage.sql;
-    const request = new Request("https://do/scheduled-posts");
-    const companyId = async () => ((await this.ctx.storage.get("companyId")) as string) || null;
     const slug = await this.storedSlug();
-    const { docImage, socialPublisher } = await late();
-    const failures = await postDueScheduled(sql, slug || "unknown", {
-      publisher: socialPublisher(this.env, companyId, (path) => docImage(sql, path)),
-      site: () => this.site(request)
-    });
+    const failures = await postDueScheduled(sql, slug || "unknown", await this.alarmPost());
     this.onTaskData("card");
     await this.tellScheduledFailed(failures);
   }
@@ -2824,7 +2851,8 @@ export class CompanyDO extends DurableObject<Env> {
       nextCronAt: () => this.apps.nextCronAt(),
       // A bulk import's step (up to IMPORT_JOB_LIMITS.stepMs) as the task
       // part: crons that come due meanwhile still run on time
-      runTasks: () => this.importJobStep(),
+      // ... and the videos on their way to a network (uploadStep)
+      runTasks: async () => void (await Promise.all([this.importJobStep(), this.uploadStep()])),
       getAlarm: () => this.ctx.storage.getAlarm(),
       setAlarm: (at) => this.ctx.storage.setAlarm(at)
     });

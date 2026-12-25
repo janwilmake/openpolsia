@@ -176,7 +176,7 @@ r2Objects.set("c1/files/videos/launch.mp4", { bytes: BIG, contentType: "video/mp
 r2Objects.set("c1/files/videos/short.mp4", { bytes: mp4(30, 1080, 1920, 5000), contentType: "video/mp4" });
 r2Objects.set("c1/files/images/launch.jpg", { bytes: JPEG, contentType: "image/jpeg" });
 r2Objects.set("c1/files/videos/clip.mp4", { bytes: mp4(20, 720, 1280, 9 * 1024 * 1024 + 7), contentType: "video/mp4" });
-r2Objects.set("c1/files/videos/mid.mp4", { bytes: mp4(40, 1920, 1080, 12 * 1024 * 1024), contentType: "video/mp4" });
+r2Objects.set("c1/files/videos/mid.mp4", { bytes: mp4(40, 1920, 1080, 24 * 1024 * 1024), contentType: "video/mp4" });
 r2Objects.set("c1/files/images/big.jpg", { bytes: new Uint8Array(11 * 1024 * 1024), contentType: "image/jpeg" });
 r2Objects.set("c1/files/notes/page.html", { bytes: new TextEncoder().encode("<b>x</b>"), contentType: "text/html" });
 
@@ -879,7 +879,7 @@ await test("a file one network can't take fails the card before anything posts (
   const id = (await tool("proposeCard", { kind: "post", title: "Big", payload: { text: "Big video", media: ["videos/mid.mp4"], channels: ["telegram", "discord"] } })).json.card.id;
   const r = await app("decideCard", { id, decision: "approve" });
   assert.equal(r.isError, true);
-  assert.match(r.text, /mid\.mp4: Discord takes files up to 10 MB/);
+  assert.match(r.text, /mid\.mp4 is \d+ MB: Discord takes videos up to 20 MB/);
   assert.equal(sent(`https://api.telegram.org/bot${BOT}/send`).length, tg, "nothing on Telegram");
   assert.equal(sent(`https://discord.com/api/webhooks/${HOOK_ID}/${HOOK_TOKEN}?wait=true`).length, dc, "nothing on Discord");
   assert.equal(card(id).status, "pending");
@@ -913,7 +913,8 @@ await test("Telegram video: the multipart body streamed from R2 in parts of at m
   const reads = r2Ranges.filter((x) => x.key === "c1/files/videos/clip.mp4");
   const size = 9 * 1024 * 1024 + 7;
   assert.ok(reads.every((x) => (x.length || 0) <= 4 * 1024 * 1024), "parts of at most 4 MB");
-  assert.equal(reads.filter((x) => (x.length || 0) > 64).reduce((n, x) => n + (x.length || 0), 0), size, "every byte read once, in parts");
+  // (parts of a megabyte and up: its length and codec are looked up in small reads before)
+  assert.equal(reads.filter((x) => (x.length || 0) > 1024 * 1024 || x.length === size % (4 * 1024 * 1024)).reduce((n, x) => n + (x.length || 0), 0), size, "every byte read once, in parts");
   assert.equal(card(id).result, "Posted on Telegram: https://t.me/acmenews/43");
   const tooBig = (await tool("proposeCard", { kind: "post", title: "Big", payload: { text: "x", media: ["images/big.jpg"], channels: ["telegram"] } })).json.card.id;
   assert.match((await app("decideCard", { id: tooBig, decision: "approve" })).text, /big\.jpg: Telegram takes photos from a bot up to 10 MB/);

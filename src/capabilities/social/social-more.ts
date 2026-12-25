@@ -37,13 +37,14 @@ import { accessToken, type AccountRow, type Profile, type Tokens } from "./socia
 import type { PostAdapter } from "./post-adapters";
 import type { DocLookup } from "./social-meta";
 import { moreMissing } from "./post-settings";
-import { publishYouTube, revokeYouTube, youtubeAuthorizeUrl, youtubeAvailable, youtubeProfileOf, youtubeRefresh, youtubeSignIn, youtubeTooLong, youtubeVideoProblem } from "./social-youtube";
+import { publishYouTube, revokeYouTube, youtubeAuthorizeUrl, youtubeAvailable, youtubeProfileOf, youtubeRefresh, youtubeSignIn, YOUTUBE_PAUSED, youtubeTooLong, youtubeVideo } from "./social-youtube";
 import { publishReddit, redditAuthorizeUrl, redditAvailable, redditProfileOf, redditRefresh, redditSignIn, redditTooLong, revokeReddit, revokeTokens } from "./social-reddit";
-import { pinterestAuthorizeUrl, pinterestAvailable, pinterestImage, pinterestProfileOf, pinterestRefresh, pinterestSignIn, pinterestTooLong, publishPinterest, type PinterestBoard } from "./social-pinterest";
-import { publishTelegram, telegramLogin, telegramMediaProblem, telegramProfileOf, telegramTooLong } from "./social-telegram";
-import { discordLogin, discordMediaProblem, discordTooLong, publishDiscord } from "./social-discord";
+import { pinterestAuthorizeUrl, pinterestAvailable, pinterestImage, pinterestProfileOf, pinterestRefresh, pinterestSignIn, pinterestTooLong, pinterestVideo, publishPinterest, type PinterestBoard } from "./social-pinterest";
+import { publishTelegram, telegramLogin, telegramMediaProblem, telegramProfileOf, telegramTooLong, telegramVideo } from "./social-telegram";
+import { discordLogin, discordMediaProblem, discordTooLong, discordVideo, publishDiscord } from "./social-discord";
 import { GBP_LABEL, deleteGbpPost, gbpAuthorizeUrl, gbpAvailable, gbpPostProblem, gbpProfileOf, gbpRefresh, gbpSignIn, gbpTooLong, publishGbp, type GbpLocation } from "./social-gbp";
-import { mediaOf, openMedia, type Posted } from "./social-http";
+import { isVideoType, mediaOf, openMedia, type Posted } from "./social-http";
+import { sentVideo, type VideoRoute } from "./video-types";
 import { usedIn } from "./personal";
 
 export const MORE_NETWORKS = ["youtube", "reddit", "pinterest", "telegram", "discord", "gbp"] as const;
@@ -143,12 +144,15 @@ export async function morePostProblem(env: Env, companyId: string, n: MoreNetwor
   const long = await moreTooLong(n, text, payload);
   if (long) return long;
   if (n === "pinterest") {
+    // A video: social-video.ts planVideo looked at it
+    const f = await openMedia(env, companyId, mediaOf(payload)[0], docs);
+    if (!("error" in f) && isVideoType(f.type)) return null;
     const img = await pinterestImage(env, companyId, payload, docs);
     return "error" in img ? img.error : null;
   }
   if (n === "youtube") {
     const v = await openMedia(env, companyId, String(payload.video || ""), docs);
-    return "error" in v ? `payload.video: ${v.error}` : youtubeVideoProblem(v);
+    return "error" in v ? `payload.video: ${v.error}` : isVideoType(v.type) ? null : "YouTube here takes MP4, MOV or WebM videos: payload.video is another kind of file.";
   }
   if (n === "gbp") return gbpPostProblem(env, companyId, text, payload, docs);
   if ((n === "telegram" || n === "discord") && mediaOf(payload).length) {
@@ -179,7 +183,8 @@ export async function publishMore(
     // The company the post is for (usedIn): a person's own account has "user:<id>" as company_id, no company's files
     const bad = await morePostProblem(env, usedIn(row), n, text, payload, docs);
     if (bad) return { error: bad };
-    if (!(await reserveDailyCap(env.DB, "youtube_upload"))) return { error: "Uploading to YouTube is paused for today on our side (YouTube's daily quota for our app). Approve again tomorrow." };
+    // (taken when a big one started ahead of the post: sendYouTubeVideo)
+    if (!sentVideo(payload)?.session && !(await reserveDailyCap(env.DB, "youtube_upload"))) return { error: YOUTUBE_PAUSED };
     return publishYouTube(env, row, text, payload, token, docs);
   }
   if (n === "reddit") return publishReddit(env, row, text, payload, token);
@@ -189,10 +194,19 @@ export async function publishMore(
   return publishDiscord(env, row, text, payload, docs);
 }
 
+/** The videos each takes (Reddit's and Google Business Profile's posts: none) */
+const MORE_VIDEO: Partial<Record<MoreNetwork, () => VideoRoute>> = {
+  youtube: youtubeVideo,
+  pinterest: pinterestVideo,
+  telegram: () => ({ limits: telegramVideo }),
+  discord: () => ({ limits: discordVideo })
+};
+
 /** Posting on each of them (post-adapters.ts): no thread, no first comment */
 export const morePosts = (): PostAdapter[] =>
   MORE_NETWORKS.map((network) => ({
     network,
+    video: MORE_VIDEO[network]?.(),
     problem: async (c) => {
       const id = await c.companyId();
       return id ? morePostProblem(c.env, id, network, c.text, c.payload, c.docs) : null;
@@ -224,8 +238,8 @@ export const MORE_ASK: Partial<Record<MoreNetwork, string>> = {
   youtube:
     'Before a YouTube post card (payload.video, a company file): ask the founder who can see it, public, unlisted or private (youtube.privacyStatus; never choose it for them, there is no default), the title (youtube.title, 100 characters) and, if they say, whether it is made for kids (youtube.madeForKids). Show them the video (a link from listFiles with its path). A vertical video under a minute goes up as a Short.',
   reddit:
-    "Before a Reddit post card: the founder names the subreddit (reddit.subreddit) and reads its rules (https://www.reddit.com/r/<name>/about/rules); many ban self-promotion or AI-written posts, so never pick one for them. Without a subreddit Reddit stays a link they post by hand. A link post with the card's link, else a text post (reddit.kind).",
-  pinterest: "A Pinterest post card needs one JPEG or PNG image (payload.media); the Pin links to the card's link and goes on the board the founder picked when connecting (connect again for another board).",
+    "Before a Reddit post card: the founder names the subreddit (reddit.subreddit) and reads its rules (https://www.reddit.com/r/<name>/about/rules); many ban self-promotion or AI-written posts, so never pick one for them. Without a subreddit Reddit can't post it. A link post with the card's link, else a text post (reddit.kind).",
+  pinterest: "A Pinterest post card needs one JPEG or PNG image, or one video (payload.media); the Pin links to the card's link and goes on the board the founder picked when connecting (connect again for another board).",
   telegram: "A Telegram post card posts its text (4,096 characters), or one image or video with a caption (1,024), in the channel, from the founder's bot.",
   discord: "A Discord post card posts its text (2,000 characters, mentions never ping), with one image or video when it has media, through the channel's webhook.",
   gbp: "A Google Business Profile post card is an update on the profile: its text (1,500 characters, no phone numbers: Google rejects them), one JPEG or PNG photo (payload.media, optional) and the card's link as a Learn more button. Reviews come into the inbox; a reply goes out only after the founder approves it (no offers, discounts or incentives in replies: Google's policy)."

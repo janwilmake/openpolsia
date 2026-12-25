@@ -8,7 +8,7 @@
 |---|---|
 | The company's object (`COMPANY_DO`) | `COMPANY_DO.jurisdiction("eu").idFromName(id)` |
 | Apps' objects (`APP_HOST`), with their facets: app databases, D1, KV, queues | `hostStub` uses `APP_HOST.jurisdiction("eu")` when the spec has `region: "eu"` |
-| Cron and import runners (`APP_CRON`, `APP_IMPORT`) | the same jurisdiction (transient run state) |
+| Cron and import runners, the video compressor (`APP_CRON`, `APP_IMPORT`, `VIDEO_PRESS`) | the same jurisdiction (transient run state) |
 | Files, apps' R2 buckets, the trash, staged uploads | R2 bucket `openpolsia-files-eu` (jurisdiction `eu`), bound as `FILES_EU` |
 | Account exports (`account-exports/<hash>/`, a few days; for every account, EU company or not: an export holds its companies' data) | `FILES_EU` too (account.ts through `exportsBucket`, region-files.ts; `env.FILES` routes `account-exports/` keys to the default). One from before 24 Dec 2026 is still downloaded from the default bucket, and the prune and an account's deletion delete in both (`filesEverywhere`), until it expires (3 days) |
 

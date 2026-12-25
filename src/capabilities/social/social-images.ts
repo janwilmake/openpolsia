@@ -14,8 +14,8 @@
 // - LinkedIn: the Images API (images?action=initializeUpload, the bytes PUT
 //   to its uploadUrl), then the post's content.media (one) or
 //   content.multiImage (several), with altText.
-// Images only (no video) on these three. Read whole into memory: they are
-// small (X 5 MB, Bluesky 1 MB, LinkedIn our own 10 MB cap: LinkedIn states
+// A video instead goes in parts (social-video.ts). Images are read whole into
+// memory: they are small (X 5 MB, Bluesky 1 MB, LinkedIn our own 10 MB cap: LinkedIn states
 // a pixel limit, not a byte one).
 import { call, mediaOf, openMedia, readAll } from "./social-http";
 import { resolveMedia, type DocLookup, type MediaItem } from "./social-meta";
@@ -51,10 +51,14 @@ const sizeLabel = (n: number) => (n >= MB ? `${(n / MB).toFixed(1)} MB` : `${Mat
 export function imageProblem(network: ImageNetwork, items: MediaItem[]): string | null {
   const r = IMAGE_RULES[network];
   if (items.length > r.maxCount) return `${r.label} takes at most ${r.maxCount} images in a post: propose it with fewer, or without ${network === "linkedin_page" ? "linkedin_page" : network} in channels.`;
+  // A video goes by its own rules (social-video.ts planVideo), alone
+  const videos = items.filter((m) => m.contentType.startsWith("video/"));
+  if (videos.length && items.length === 1) return null;
+  if (videos.length) return `${r.label} takes one video alone, or images only: propose it again with the video by itself.`;
   for (const m of items) {
     const name = m.path.split("/").pop();
     if (!r.types.includes(m.contentType)) {
-      return `${name} (${m.contentType}): ${r.label} takes ${r.typesLabel} here${m.contentType.startsWith("video/") ? ", no video" : ""}. Leave ${network} out of channels for it, or use an image.`;
+      return `${name} (${m.contentType}): ${r.label} takes ${r.typesLabel} or a video here. Leave ${network} out of channels for it, or use an image.`;
     }
     if (m.size > r.maxBytes) return `${name} is ${sizeLabel(m.size)}: ${r.label} takes images up to ${r.maxLabel}. Use a smaller image (or leave ${network} out of channels).`;
   }
@@ -122,7 +126,7 @@ export const X_MEDIA = {
 };
 /** An X connection made before images (no media.write): what to do */
 export const X_MEDIA_RECONNECT =
-  "Images on X need X's media permission, which this X connection was made without: the founder connects X again (connectSocial x), then approves again. Or leave x out of the card's channels, or post it without the image.";
+  "Images and videos on X need X's media permission, which this X connection was made without: the founder connects X again (connectSocial x), then approves again. Or leave x out of the card's channels, or post it without them.";
 
 /** Upload one image to X: its media id, or the status of the refusal. */
 export async function uploadXImage(token: string, img: Image): Promise<{ id: string } | { status: number; what: string }> {
@@ -172,7 +176,7 @@ export const blueskyEmbed = (images: { blob: Record<string, unknown>; alt: strin
 export const LINKEDIN_IMAGES = "https://api.linkedin.com/rest/images?action=initializeUpload";
 
 /** Only LinkedIn's own upload hosts get the token */
-function linkedInUploadUrl(raw: unknown): string | null {
+export function linkedInUploadUrl(raw: unknown): string | null {
   try {
     const u = new URL(String(raw));
     return u.protocol === "https:" && (u.hostname === "linkedin.com" || u.hostname.endsWith(".linkedin.com")) ? u.toString() : null;
