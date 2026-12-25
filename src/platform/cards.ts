@@ -1613,6 +1613,9 @@ const CONFUSABLES: Record<string, string> = {
   "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x", "і": "i", "ј": "j", "ѕ": "s",
   "ԁ": "d", "т": "t", "п": "n", "и": "u", "г": "r", "ս": "u", "ո": "n", "υ": "u", "ν": "v", "ι": "i",
   "τ": "t", "ρ": "p", "ε": "e", "η": "n", "κ": "k", "ο": "o", "α": "a", "ı": "i", "ɪ": "i", "ᴜ": "u",
+  "к": "k", "м": "m", "ғ": "f", "ᴋ": "k", "ᴍ": "m", "ꜰ": "f", "ʟ": "l", "ᴏ": "o", "ø": "o", "ɩ": "i",
+  "ƙ": "k", "ĸ": "k", "ɨ": "i", "ƒ": "f", "ꓝ": "f", "ꓲ": "i", "ꓣ": "r", "ꓟ": "m", "ꓗ": "k", "ꓔ": "t", "ꓳ": "o", "ꓑ": "p",
+  "ꓰ": "e", "ꓢ": "s", "ꓮ": "a", "ꓡ": "l", "ꓠ": "n", "ꓪ": "w",
   "ɴ": "n", "ᴛ": "t", "ʀ": "r", "ꜱ": "s", "ᴇ": "e", "ᴅ": "d", "ᴘ": "p"
 };
 const folded = (line: string) =>
@@ -1665,6 +1668,30 @@ const HIDES_TEXT = [
 /** The letters a reader sees, in lower case: without accents, and with the
  *  Greek capital Nu as the N it looks like (its small letter looks like v) */
 const lettersOf = (text: string) => folded(text.normalize("NFKD").replace(/[\p{M}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").replace(/Ν/g, "n"));
+
+/** Ordinary words with one of our names in them, as readsAs folds them */
+const INNOCENT = /firmkitchen|^(?:pin|candy)stripe[a-z]?$|^stripe(?:s|d|y|r)$/g;
+/** Does a name read as one of these names, or have one in it: also in
+ *  look-alike letters and digits, accents, or spaced out? Within a word
+ *  anywhere; over more words only when it is exactly those words, so
+ *  "Affirm Kitchen" and "Law Firm Kits" don't read as Firmkit. */
+export function readsAs(name: string, names: string[]): boolean {
+  const fold = (s: string) => lettersOf(s.replace(/[01345$@|!]/g, (c) => ({ "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", $: "s", "@": "a" })[c] ?? "i")).replace(/rn/g, "m").replace(/l/g, "i");
+  const words = name
+    .normalize("NFKC")
+    .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "")
+    .split(/[^\p{L}\p{M}\p{N}\p{S}@|!]+/u)
+    .map(fold)
+    .filter(Boolean);
+  return names.map(fold).some((want) =>
+    words.some((w, i) => {
+      if (w.replace(INNOCENT, "").includes(want)) return true;
+      let joined = w;
+      for (let j = i + 1; j < words.length && joined.length < want.length; j++) joined += words[j];
+      return joined === want;
+    })
+  );
+}
 
 // "<<<" and ">>>", also in look-alikes and with characters nobody sees between
 const ARROWS = /[<＜﹤‹](?:[\p{M}\p{Cf}\p{Default_Ignorable_Code_Point}]*[<＜﹤‹]){2,}|[>＞﹥›](?:[\p{M}\p{Cf}\p{Default_Ignorable_Code_Point}]*[>＞﹥›]){2,}/gu;

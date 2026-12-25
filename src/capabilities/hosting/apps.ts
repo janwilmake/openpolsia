@@ -5026,13 +5026,15 @@ export class CompanyApps {
   }
 
   /** An app with "open" (now or before) whose callers have unused credit:
-   *  what the founder refunds first (app-open-pages.ts openCreditLeft).
+   *  what the founder refunds first (app-open-pages.ts openCreditLeft); or
+   *  whose orders aren't settled (openOrdersLeft).
    *  A check that fails refuses too: it is the callers' money. */
   private async openCreditBlock(a: AppRow): Promise<string | null> {
     const env = this.o.env;
     if (!env?.DB || !env.APP_OPEN) return null;
     try {
-      return (await (await late()).openCreditLeft(env, await this.o.companyId(), a.facet_key || a.name))?.text ?? null;
+      const [l, companyId] = [await late(), await this.o.companyId()];
+      return (await l.openCreditLeft(env, companyId, a.facet_key || a.name))?.text ?? (await l.openOrdersLeft(env, companyId, a.name));
     } catch (e) {
       return `The app's callers' prepaid credit couldn't be checked (${String((e as Error)?.message || e).slice(0, 120)}); try again in a minute.`;
     }

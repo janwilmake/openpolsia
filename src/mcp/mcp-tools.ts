@@ -28,6 +28,7 @@ import { paywall } from "../platform/paywall";
 import { trialArgsProblem } from "./trial-rules";
 import { argsHelp, validationProblems, type ArgsSchema } from "./arg-help";
 import type { Role } from "../platform/members";
+import type { AppOrder } from "../capabilities/hosting/app-call";
 
 /** Who calls (from the grant), as the worker passes it. */
 export interface McpCaller {
@@ -53,6 +54,9 @@ export interface McpCaller {
   /** The founder said yes in the chat to this one purchase, at this price in
    *  cents (confirm-in-chat.ts; never from a call's arguments) */
   yes?: number;
+  /** ... or to one order in another company's app, with its exact price and
+   *  whose card pays (useApp; never from a call's arguments either) */
+  order?: AppOrder;
   /** The caller's role on this company (members.ts; mcp.ts checked the
    *  tool against it), the owner (the plan is theirs), and the caller's
    *  email when they aren't the owner (the company's log names them) */
@@ -155,6 +159,7 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
       editions: caller.editions,
       trial: caller.trial,
       yes: caller.yes,
+      order: caller.order,
       role: caller.role,
       ownerId: caller.ownerId,
       actor: caller.actor,

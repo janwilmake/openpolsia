@@ -2265,6 +2265,18 @@ await test("panel: a company under another (listCompanies nests it): Delete is t
   assert.ok(left.deleted.some((d: any) => d.name === "Client"));
 }));
 
+await test("an order in its apps that isn't settled: the list says the delete waits, and it isn't deleted until it ends", using(undefined, async (w) => {
+  w.env.APP_OPEN = {};
+  w.run(`INSERT INTO open_autopay_charge (id, payer_company_id, payer_user_id, seller_company_id, app, caller_id, cents, currency, eur_cents, status, reason, payment_intent, created_at) VALUES ('fkor_1', 'x1', 'u2', 'c1', 'shop', 'o', 2495, 'eur', 2495, 'succeeded', 'person', 'pi_1', '2026-10-01T00:00:00.000Z')`);
+  const list = (await w.del()).body;
+  assert.match(JSON.stringify(list), /the delete waits: in its apps, an order isn't settled yet, and that money may be the buyer's: €24\.95 in shop, 2026-10-01, pi_1/);
+  assert.match((await w.del({ code: list.code })).error!, /^Not deleted: in its apps, an order isn't settled yet/);
+  assert.ok(w.there());
+  w.run(`UPDATE open_autopay_charge SET reason = 'placed'`);
+  assert.equal((await w.del({ code: (await w.del()).body.code })).error, null);
+  assert.ok(!w.there());
+}));
+
 await test("panel: Keep it; a code that ran out or was used gets a new list by itself; a change shows the new list; nothing is deleted by any of them", using(undefined, async (w) => {
   const { used, raw, tools } = panelTools(w);
   const kept = await viewInNode(deletePanelHTML, await raw("deleteCompany", { company: "c1" }), {

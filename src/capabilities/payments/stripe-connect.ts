@@ -77,7 +77,7 @@ export const RETRY_DELAYS_MS = [15 * 60_000, 60 * 60_000, 4 * 60 * 60_000, 12 * 
 export const MAX_DELIVERY_ATTEMPTS = RETRY_DELAYS_MS.length + 1;
 const MAX_EVENT_BYTES = 1024 * 1024;
 /** Open Access's events (app-open-pages.ts openStripeEvent) */
-const OPEN_EVENTS = new Set(["checkout.session.completed", "checkout.session.async_payment_succeeded", "payment_intent.succeeded", "charge.refunded", "charge.dispute.funds_withdrawn", "charge.dispute.funds_reinstated"]);
+const OPEN_EVENTS = new Set(["checkout.session.completed", "checkout.session.async_payment_succeeded", "payment_intent.succeeded", "charge.refunded", "refund.failed", "charge.dispute.funds_withdrawn", "charge.dispute.funds_reinstated"]);
 /** Of those, the ones whose object carries no metadata of ours (asked from Stripe then) */
 /** An Open Access top-up: paid credit (a Checkout, or an agent's charge) */
 const openTopUp = (event: any) => {
@@ -86,7 +86,7 @@ const openTopUp = (event: any) => {
   if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") return o.payment_status === "paid";
   return event.type === "payment_intent.succeeded" && o.metadata.fk_auto === "1";
 };
-const OPEN_ASK = new Set(["charge.refunded", "charge.dispute.funds_withdrawn", "charge.dispute.funds_reinstated"]);
+const OPEN_ASK = new Set(["charge.refunded", "refund.failed", "charge.dispute.funds_withdrawn", "charge.dispute.funds_reinstated"]);
 const SIGNATURE_TOLERANCE_S = 300;
 
 export const LIVE_NOT_SET_UP = "Live payments aren't set up for this company yet: the founder connects Stripe on the dashboard first.";

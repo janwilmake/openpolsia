@@ -12,6 +12,7 @@ import { commandTrashHandler } from "../../capabilities/shell/save";
 import { filesPageUrl, repoTrashHandler, type RepoCtx } from "../../capabilities/git/repos";
 import { MAIN_APP, type CompanyApps } from "../../capabilities/hosting/apps";
 import type { SiteRef } from "../../platform/cards";
+import type { AppOrder } from "../../capabilities/hosting/app-call";
 import { companyAddress } from "../../platform/hosts";
 import { companyBrand, linkSite } from "../../platform/brand";
 import type { UploadAnswer, UploadEntry, UploadRequest } from "../mcp-upload";
@@ -70,6 +71,8 @@ export interface ToolContext {
     trial?: boolean;
     /** The founder's yes in the chat to one purchase, in cents (confirm-in-chat.ts) */
     yes?: number;
+    /** ... to one order in another company's app (useApp, app-call.ts) */
+    order?: AppOrder;
     role?: Role;
     ownerId?: string;
     actor?: string;

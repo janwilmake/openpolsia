@@ -66,7 +66,7 @@ import type { AutoConnectView } from "../claude-org";
 import { CUSTOMER_DATA_HINT, CUSTOMER_DATA_LABEL, type CustomerDataCardView } from "../customer-data";
 import { OUTSIDE_EU_LABEL, outsideEuPath } from "../outside-eu";
 import { companyPath } from "../company-path";
-import { AGENTS_BUYING_PATH, eurText } from "../../capabilities/payments/agent-mandate";
+import { AGENTS_BUYING_PATH, MANDATE, eurText, mandateText } from "../../capabilities/payments/agent-mandate";
 import { DPA_LABEL, dpaPath, type DpaAcceptance } from "../company-dpa-text";
 import { EU_MARK_CSS, euMark } from "./eu-mark";
 
@@ -154,10 +154,14 @@ function introSave(form) {
 
 // Confirm in the chat (confirm-switch.ts; POST /api/account/confirm-in-chat,
 // account-routes.ts). The line beside the switch is kept with each time it
-// was turned on: what they agreed to
+// was turned on: what they agreed to. Orders in other companies' apps came
+// later: only for who agreed to this very line (confirm-in-chat.ts), so a
+// change here asks everyone again before their next order
 export const CONFIRM_LABEL = "Confirm in the chat";
 export const CONFIRM_RISK =
-  "Your AI can do what now needs your click (payments, limits, keys, handovers) once you say yes in the chat. At your own risk: an AI can get it wrong or be tricked.";
+  "Your AI can do what now needs your click (payments, limits, keys, handovers), and order in other companies' apps with your saved card, once you say yes in the chat. At your own risk: an AI can get it wrong or be tricked.";
+/** Beside the switch when they turned it on with an earlier line */
+export const CONFIRM_AGAIN = "You turned it on before orders were part of it: turn it off and on again to add them.";
 /** What stays out of it, in one line (beside the switch, /help's voice) */
 export const CONFIRM_STILL = "Still in the browser: rules, your first card, Stripe's identity check, connecting accounts and deleting your account.";
 const CONFIRM_SCRIPT = `${PASSKEY_HERE_SCRIPT}
@@ -431,7 +435,7 @@ ul.rows{list-style:none}
 .empty strong{color:var(--ink);font-weight:600;overflow-wrap:anywhere}
 .empty .other{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0 0}
 .act{display:grid;gap:6px;justify-items:start;padding:16px 0}
-.act form.inl{display:inline;margin:0}.act button.link{all:unset;color:var(--forest);text-decoration:underline;cursor:pointer}.act a{color:var(--forest)}
+.act a{color:var(--forest)}
 .sw{display:flex;align-items:center;gap:10px;font-weight:600;cursor:pointer}
 .sw input{appearance:none;flex:none;width:38px;height:22px;margin:0;border-radius:11px;background:var(--muted);position:relative;cursor:pointer;transition:background .15s}
 .sw input::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:var(--paper);transition:left .15s}
@@ -443,6 +447,7 @@ ul.rows{list-style:none}
 .about{display:grid;gap:10px;justify-items:start;padding:2px 0 14px}
 .about[hidden]{display:none}
 .about p{white-space:pre-line;overflow-wrap:anywhere}
+.ab form{display:grid;gap:8px;justify-items:start;width:100%;margin:0}.ab input[type=range]{width:100%;max-width:420px;height:28px;margin:0;accent-color:var(--forest);cursor:pointer}.ab .ends{display:flex;justify-content:space-between;width:100%;max-width:420px;margin-top:-6px;font-size:13px;color:var(--muted)}.ab a{color:var(--forest)}.ab #ab-line:empty{display:none}
 .about ul{list-style:none;display:grid;gap:2px;font-size:14px}
 .about ul a{color:var(--forest);overflow-wrap:anywhere}
 .about label{display:grid;gap:4px;width:100%;font-size:13px;color:var(--muted)}
@@ -936,23 +941,86 @@ function outsideEuRow(companyId: string, v: { on: boolean; at: string | null }, 
 }
 
 /** "Agents buying in other apps" on /account (agent-mandate.ts): one
- *  mandate per person, for every company they pay for. on: the monthly
- *  most (EUR cents), null: off; spent: this month per company that called. */
+ *  mandate per person, for every company they pay for. monthMaxCents: the
+ *  monthly most (EUR cents), null: off; card: the saved one, null: none;
+ *  covered: on, and for that card; spent: this month per company that called. */
 export interface AgentsBuyingView {
   monthMaxCents: number | null;
+  card: string | null;
+  covered: boolean;
   spent: { name: string; eurCents: number }[];
+  /** What the last click did (?agents=, a key of AGENTS_SAYS) */
+  said?: string | null;
+  /** From useApp's 402 link: its AI waits to try again */
+  viaApp?: boolean;
 }
 
-/** One line: up to €20 a month · change · turn off (a same-origin POST to
- *  AGENTS_BUYING_PATH, at once), what agents spent per company this month */
-function agentsBuyingCard(v: AgentsBuyingView): string {
+/** What a click there came to, in fixed words (pages/agents-buying.ts) */
+export const AGENTS_SAYS = {
+  on: "Saved.",
+  off: "Agents buying is off.",
+  card: "Save a card on Billing first. Nothing changed.",
+  changed: "It is off, or your saved card changed. Nothing changed: load this page again.",
+  amount: `A whole amount from €${MANDATE.minCents / 100} to €${MANDATE.maxCents / 100}. Nothing changed.`,
+  retry: "Not saved: try again in a moment.",
+  soon: "Agents buying isn't available yet. Nothing changed.",
+  unknown: "Unknown action. Nothing changed."
+} as const;
+
+/** The consent line as it is stored (mandateText), its amount following the
+ *  slider. What is posted is the amount the line says (the hidden eur; without
+ *  scripts the slider changes neither). On: letting the slider go saves it
+ *  (AGENTS_SCRIPT). Off, or on for another card: only Allow gives it. */
+function agentsBuyingCard(v: AgentsBuyingView, brand: Brand): string {
   const on = v.monthMaxCents !== null;
+  // (an old most below the least stays as it is while it pays)
+  const cents = v.covered ? v.monthMaxCents! : Math.max(v.monthMaxCents ?? MANDATE.defaultCents, MANDATE.minCents);
+  const eur = eurText(cents);
+  const [before, after] = mandateText(brand, cents).split(`€${eur}`);
+  const said = v.said && Object.hasOwn(AGENTS_SAYS, v.said) ? (v.said as keyof typeof AGENTS_SAYS) : null;
+  // (the state as it is, not as the link says)
+  const line = said && !(said === "on" && !v.covered) && !(said === "off" && on) ? (said === "on" && v.viaApp ? "On. Your AI can try again." : AGENTS_SAYS[said]) : "";
+  const state = !v.card
+    ? `<span class="hint">${on ? "No saved card, so nothing is bought. " : ""}<a href="/billing">Add a card on Billing</a> first.</span>`
+    : on && !v.covered
+      ? `<span class="hint">Your saved card changed (${escapeHtml(v.card)}), so nothing is bought. Allow it again for this card.</span>`
+      : `<span class="hint">${on ? "On" : "Off"} · ${escapeHtml(v.card)}</span>`;
   const spent = v.spent.length ? `<span class="hint">This month: ${v.spent.map((s) => `${escapeHtml(s.name)} €${escapeHtml(eurText(s.eurCents))}`).join(" · ")}</span>` : "";
-  const line = on
-    ? `<span>Agents buying: up to €${escapeHtml(eurText(v.monthMaxCents!))} a month · <a href="${AGENTS_BUYING_PATH}">change</a> · <form method="post" action="${AGENTS_BUYING_PATH}" class="inl"><input type="hidden" name="op" value="off"><input type="hidden" name="back" value="account"><button type="submit" class="link">turn off</button></form></span>`
-    : `<span>Agents buying: off · <a href="${AGENTS_BUYING_PATH}">turn on</a></span>`;
-  return `<div class="card" id="agents-buying"><div class="act">${line}${spent}</div></div>`;
+  const via = v.viaApp ? `<input type="hidden" name="via" value="app">` : "";
+  return `<div class="card" id="agents-buying"><h2>Agents buying</h2><div class="about ab"><form method="post" action="${AGENTS_BUYING_PATH}" id="ab-form"><input type="hidden" name="op" value="${v.covered ? "change" : "on"}">${via}<p id="ab-text">${escapeHtml(before)}€<b id="ab-eur">${escapeHtml(eur)}</b>${escapeHtml(after)}</p><input type="hidden" name="eur" value="${escapeHtml(eur)}" autocomplete="off"><input type="range" min="${MANDATE.minCents / 100}" max="${MANDATE.maxCents / 100}" step="5" value="${Math.round(cents / 100)}" autocomplete="off" aria-label="Most a month, in euros" aria-valuetext="€${escapeHtml(eur)} a month" oninput="abShow(this)"${v.covered ? ' onchange="abSave(this)"' : ""}><span class="ends" aria-hidden="true"><span>€${MANDATE.minCents / 100}</span><span>€${MANDATE.maxCents / 100}</span></span>${
+    v.covered ? "" : `<button type="submit"${v.card ? "" : " disabled"}>Allow</button>`
+  }</form>${on ? `<form method="post" action="${AGENTS_BUYING_PATH}"><input type="hidden" name="op" value="off">${via}<button type="submit">Turn off</button></form>` : ""}${state}<span class="hint" id="ab-line" role="status">${escapeHtml(line)}</span>${spent}</div></div>`;
 }
+/** abShow: the line's amount while dragging. abSave: let go (or a key
+ *  pressed) while it is on: saved, one at a time, the newest last; a
+ *  refusal puts the last saved amount back. */
+const AGENTS_SCRIPT = `var abWant = null, abBusy = false;
+function abShow(i, eur) {
+  var n = eur || i.value;
+  document.getElementById("ab-eur").textContent = i.form.elements.eur.value = n;
+  i.setAttribute("aria-valuetext", "\\u20ac" + n + " a month");
+}
+async function abSave(i) {
+  abWant = i.value;
+  if (abBusy) return;
+  abBusy = true;
+  var line = document.getElementById("ab-line"), kept = i.dataset.kept || i.form.elements.eur.defaultValue, say = "";
+  while (abWant !== null) {
+    var eur = abWant, body = new URLSearchParams(new FormData(i.form));
+    abWant = null;
+    body.set("eur", eur);
+    line.textContent = "Saving\\u2026";
+    try {
+      var r = await fetch(i.form.getAttribute("action"), { method: "POST", headers: { Accept: "application/json" }, body: body, keepalive: true });
+      var o = await r.json();
+      say = r.ok ? "Saved." : o.error || "Not saved: try again.";
+      if (r.ok) kept = i.dataset.kept = eur;
+    } catch (e) { say = "Not saved: try again."; }
+  }
+  if (say !== "Saved.") { i.value = kept; abShow(i, kept); }
+  line.textContent = say;
+  abBusy = false;
+}`;
 
 const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escapeHtml(d.app)}${d.env === "preview" ? ", preview" : ""}`;
 
@@ -1075,16 +1143,16 @@ function aboutCard(intro: FounderIntro | null): string {
 /** /account: who the founder is, whether their AI may confirm for them
  *  (confirm-switch.ts), and their data. Export and Delete each
  *  email a link (account.ts): the export's download, the deletion's confirm page. */
-export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intro?: FounderIntro | null; confirmInChat?: boolean; grants?: GrantListItem[]; /** Their own social accounts (account-socials.ts) */ socials?: PersonalSocials | null; /** Agents buying (agent-mandate.ts) */ agentsBuying?: AgentsBuyingView | null; approvals: number }): string {
+export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intro?: FounderIntro | null; /** On: the line they agreed to (confirm-switch.ts) */ confirmInChat?: string | null; grants?: GrantListItem[]; /** Their own social accounts (account-socials.ts) */ socials?: PersonalSocials | null; /** Agents buying (agent-mandate.ts) */ agentsBuying?: AgentsBuyingView | null; approvals: number }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const body = `<div class="head"><h1>Account</h1></div>
 ${agentsCard(brand, i.grants ?? [])}
 ${i.socials ? personalSocialsHTML(i.socials) : ""}
 ${aboutCard(i.intro ?? null)}
-<div class="card"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="confirm-line"${i.confirmInChat ? " checked" : ""} onchange="confirmInChat(this)">${CONFIRM_LABEL}</label><span class="hint" id="confirm-line">${escapeHtml(CONFIRM_RISK)} ${escapeHtml(CONFIRM_STILL)}</span></div></div>
-${i.agentsBuying ? agentsBuyingCard(i.agentsBuying) : ""}
+<div class="card"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="confirm-line"${i.confirmInChat ? " checked" : ""} onchange="confirmInChat(this)">${CONFIRM_LABEL}</label><span class="hint" id="confirm-line">${escapeHtml(CONFIRM_RISK)} ${escapeHtml(CONFIRM_STILL)}${i.confirmInChat && i.confirmInChat !== CONFIRM_RISK ? ` ${escapeHtml(CONFIRM_AGAIN)}` : ""} Turning it on accepts our <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</span></div></div>
+${i.agentsBuying ? agentsBuyingCard(i.agentsBuying, brand) : ""}
 <div class="card"><div class="act"><a href="/approvals/passkeys">Passkeys</a><span class="hint">They approve what your AI can't approve itself.</span></div></div>
 <div class="card"><div class="act"><button type="button" class="sec" data-line="export-line" onclick="account(this, '/api/account/export', 'Sent. Check your email.')">Export my data</button><span class="hint" id="export-line">We email you a link to download a copy of your data.</span></div></div>
 <div class="card danger"><div class="act"><button type="button" class="red" data-line="delete-line" onclick="account(this, '/api/account/delete-link', 'Sent. Open the link in your email to confirm.')">Delete my account</button><span class="hint" id="delete-line">We email you a link to confirm. Nothing is deleted before you do.</span></div></div>`;
-  return shell({ title: "Account", brand, current: "account", email: i.email, me: i.me, approvals: i.approvals, body, scripts: [ACCOUNT_SCRIPT, INTRO_SCRIPT, CONFIRM_SCRIPT, REVOKE_SCRIPT] });
+  return shell({ title: "Account", brand, current: "account", email: i.email, me: i.me, approvals: i.approvals, body, scripts: [ACCOUNT_SCRIPT, INTRO_SCRIPT, CONFIRM_SCRIPT, REVOKE_SCRIPT, i.agentsBuying ? AGENTS_SCRIPT : ""] });
 }

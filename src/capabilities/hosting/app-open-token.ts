@@ -14,7 +14,8 @@
 // sub: the calling company, opaque, one per (calling company, called app):
 // two apps can't match their callers. fkc: the calling company and app,
 // sealed (AES-GCM) for the platform alone (whose free calls, credit and
-// top-ups count); an app ignores it.
+// top-ups count); an app ignores it. A confirmed order (CallerOrder) is
+// sealed in there too: only the platform can say that a person said yes.
 //
 // The key: OPEN_ID_SIGNING_KEY, an Ed25519 private JWK, or a JWK Set whose
 // first key signs; every key in it is published at /.well-known/jwks.json
@@ -29,6 +30,8 @@ export const TOKEN_ISSUER = "https://firmkit.ai";
 /** On every brand's site (worker.ts) */
 export const JWKS_PATH = "/.well-known/jwks.json";
 export const TOKEN_SECONDS = 60;
+/** The longest one (its path is in it) */
+export const CALLER_TOKEN_CHARS = 2048;
 export const NO_ID_KEY = "Calls as a company to other companies' apps aren't available on this server yet (its signing key, OPEN_ID_SIGNING_KEY, isn't set).";
 
 type IdEnv = { OPEN_ID_SIGNING_KEY?: string; BETTER_AUTH_SECRET?: string };
@@ -141,11 +144,26 @@ async function unseal(secret: string, s: string): Promise<any> {
 
 const hostOf = (h: string) => h.toLowerCase().replace(/\.$/, "");
 
+/** One order a person said yes to in the chat (confirm-in-chat.ts): its id
+ *  (the app's idempotency key), the exact price, and whose saved card */
+export interface CallerOrder {
+  id: string;
+  cents: number;
+  currency: string;
+  userId: string;
+  /** Their saved card, as they were told it */
+  paymentMethod: string;
+}
+const orderOf = (o: any): CallerOrder | null =>
+  /^fkor_[A-Za-z0-9_-]{16,64}$/.test(String(o?.id)) && Number.isInteger(o.cents) && o.cents > 0 && typeof o.currency === "string" && typeof o.userId === "string" && !!o.userId && typeof o.paymentMethod === "string" && !!o.paymentMethod
+    ? { id: o.id, cents: o.cents, currency: o.currency, userId: o.userId, paymentMethod: o.paymentMethod }
+    : null;
+
 /** A token for one request of a Firmkit company (caller: its app, "" for
  *  its AI) to an app here, or null without the key */
 export async function signCaller(
   env: IdEnv,
-  a: { caller: { companyId: string; app: string }; target: { companyId: string; app: string }; host: string; method: string; path: string },
+  a: { caller: { companyId: string; app: string }; target: { companyId: string; app: string }; host: string; method: string; path: string; order?: CallerOrder },
   now = Date.now()
 ): Promise<string | null> {
   const secret = env.BETTER_AUTH_SECRET || "";
@@ -162,7 +180,7 @@ export async function signCaller(
     iat,
     exp: iat + TOKEN_SECONDS,
     jti: b64url(crypto.getRandomValues(new Uint8Array(16))),
-    fkc: await seal(secret, { c: a.caller.companyId, a: a.caller.app })
+    fkc: await seal(secret, { c: a.caller.companyId, a: a.caller.app, ...(a.order ? { o: a.order } : {}) })
   });
   const sig = new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, k.sign.key, enc.encode(`${head}.${body}`)));
   return `${head}.${body}.${b64url(sig)}`;
@@ -176,6 +194,8 @@ export interface Caller {
   sub: string;
   jti: string;
   exp: number;
+  /** This request is an order a person said yes to */
+  order?: CallerOrder;
 }
 
 /** A token checked for this request to this app (the gate), or null:
@@ -183,7 +203,7 @@ export interface Caller {
  *  method and path, not expired, its sub this caller's for this app */
 export async function readCaller(env: IdEnv, token: string | null, a: { host: string; method: string; path: string; target: { companyId: string; app: string } }, now = Date.now()): Promise<Caller | null> {
   const secret = env.BETTER_AUTH_SECRET || "";
-  if (!token || token.length > 2048 || !secret) return null;
+  if (!token || token.length > CALLER_TOKEN_CHARS || !secret) return null;
   const parts = token.split(".");
   if (parts.length !== 3) return null;
   try {
@@ -199,7 +219,9 @@ export async function readCaller(env: IdEnv, token: string | null, a: { host: st
     const who = await unseal(secret, p.fkc);
     if (typeof who?.c !== "string" || typeof who?.a !== "string") return null;
     if (!timingSafeEqual(p.sub, await callerSub(secret, who.c, a.target))) return null;
-    return { companyId: who.c, app: who.a, sub: p.sub, jti: p.jti, exp: Number(p.exp) * 1000 };
+    const order = who.o === undefined ? undefined : orderOf(who.o);
+    if (order === null) return null;
+    return { companyId: who.c, app: who.a, sub: p.sub, jti: p.jti, exp: Number(p.exp) * 1000, ...(order ? { order } : {}) };
   } catch {
     return null;
   }
