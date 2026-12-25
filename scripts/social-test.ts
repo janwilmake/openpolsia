@@ -655,15 +655,16 @@ await test("proposeCard posts nothing and can't fake what was posted; the approv
   const v = list.data.cards.find((c: any) => c.id === launchId);
   assert.equal(v.approve.label, "Post");
   assert.match(v.approve.does, /^Posts it now on X, LinkedIn and Bluesky, from the accounts connected with connectSocial/);
-  assert.match(v.approve.does, /Reddit: by the links\.$/);
+  assert.match(v.approve.does, /Not on Reddit: no account connected \(connectSocial\), or something it needs is missing\.$/);
   assert.equal(v.confirm, false, "one click: the card shows what goes where, the button says it while it runs");
   assert.deepEqual(v.postsTo, ["x", "linkedin", "bluesky"]);
-  assert.deepEqual(v.links.map((l: any) => l.label), ["Reddit"]);
+  assert.deepEqual(v.links, [], "no link to post it by hand");
+  assert.equal((r.json.card as any).links, undefined);
   assert.deepEqual(
     v.post.networks.map((n: any) => [n.id, n.label, n.state]),
     [["x", "X", "posts"], ["linkedin", "LinkedIn", "posts"], ["bluesky", "Bluesky", "posts"], ["reddit", "Reddit", "link"]]
   );
-  assert.match(v.post.networks[3].url, /^https:\/\/www\.reddit\.com\//, "Reddit: the link that fills it in");
+  assert.equal(v.post.networks[3].url, null);
   assert.deepEqual([v.post.media, v.post.settings, v.post.consent, v.post.hold], [[], null, null, null]);
 });
 
@@ -676,7 +677,7 @@ await test("the approvals view (approvals.html) shows the post card from pending
   assert.match(n.text, /X[\s\S]*LinkedIn[\s\S]*Bluesky[\s\S]*Reddit[\s\S]*We launched/, "the networks first");
   assert.match(n.text, /We launched \(beta\)! acme\.openpolsia\.app/);
   assert.doesNotMatch(n.text, /Launch post|For the launch|Posts it now|connectSocial|channels/, "the post as it will look: no title, note, explanation or fields");
-  assert.deepEqual(n.buttons, ["Reddit", "Reject", "Edit", "Post"], "the link for Reddit, then the card's buttons");
+  assert.deepEqual(n.buttons, ["Reject", "Edit", "Post"], "the card's buttons, no link to post by hand");
   assert.ok(n.sizes.length > 0, "a size-changed after the render");
   assert.equal(n.sizes.at(-1)!.height, n.finalHeight, "the last size sent is the size of what is shown");
   // Real layout, when there is a Chrome (OP_CHROME names one)
@@ -684,7 +685,7 @@ await test("the approvals view (approvals.html) shows the post card from pending
   if (!c) return console.log("     (no Chrome here: the view's real height is not checked)");
   assert.deepEqual(c.errors, [], "no error in Chrome");
   assert.match(c.text, /We launched \(beta\)! acme\.openpolsia\.app/);
-  assert.deepEqual(c.buttons, ["Reddit", "Reject", "Edit", "Post"]);
+  assert.deepEqual(c.buttons, ["Reject", "Edit", "Post"]);
   assert.ok(c.sizes.length && c.sizes.at(-1)!.height > 150, `the host is told the card's height: ${JSON.stringify(c.sizes)}`);
 });
 
@@ -707,6 +708,8 @@ await test("the founder approves: posted on each connected network with ?ref=<ne
   assert.equal(bs.body.record.text, "We launched (beta)! https://acme.openpolsia.app/?ref=bluesky");
   const start = Buffer.byteLength("We launched (beta)! ");
   assert.deepEqual(bs.body.record.facets[0].index, { byteStart: start, byteEnd: start + Buffer.byteLength("https://acme.openpolsia.app/?ref=bluesky") });
+  assert.match(r.data.card.approve.does, /^Posted on X, LinkedIn and Bluesky\. Not on Reddit/, "never 'nothing is posted' once it was");
+  assert.doesNotMatch(r.data.card.approve.does, /only closes/);
   const c = card(launchId);
   assert.equal(c.status, "done");
   assert.equal(
@@ -733,6 +736,16 @@ await test("a failure keeps what was posted: approving again posts only the rest
   const v = (await app("pendingApprovals")).data.cards.find((x: any) => x.id === id);
   assert.deepEqual(v.postsTo, ["linkedin"]);
   assert.match(v.error, /Not posted: LinkedIn/);
+  // Nothing more can be posted (only Reddit left, not connected): approving only closes it
+  const kept = card(id).payload;
+  co.sql.exec("UPDATE card SET payload = ? WHERE id = ?", JSON.stringify({ ...JSON.parse(kept), channels: ["x", "reddit"] }), id);
+  const over = (await app("pendingApprovals")).data.cards.find((x: any) => x.id === id);
+  assert.deepEqual(over.postsTo, []);
+  assert.match(over.approve.does, /^Posted on X\. Not on Reddit: .* Approving only closes the card\.$/);
+  // A thread may have been cut off half-way: approving posts the rest, so that isn't said
+  co.sql.exec("UPDATE card SET payload = ? WHERE id = ?", JSON.stringify({ ...JSON.parse(kept), channels: ["x", "reddit"], thread: ["The rest of it"] }), id);
+  assert.doesNotMatch((await app("pendingApprovals")).data.cards.find((x: any) => x.id === id).approve.does, /only closes/);
+  co.sql.exec("UPDATE card SET payload = ? WHERE id = ?", kept, id);
   // An edit keeps what was posted (the founder can't fake it either)
   assert.equal((await app("decideCard", { id, decision: "edit", text: "Second news, now on LinkedIn" })).isError, false);
   assert.deepEqual(JSON.parse(card(id).payload)._posted, { x: "https://x.com/acme_co/status/9002" });

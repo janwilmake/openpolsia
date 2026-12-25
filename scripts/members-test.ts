@@ -848,7 +848,7 @@ await test("cards: the proposer is the person whose call made it, also with two 
   sql.exec("UPDATE card SET status = 'approved' WHERE id = ?", id);
   markDecidedBy(sql, id, "owner@example.com", "mcp");
   assert.deepEqual({ ...sql.exec("SELECT decided_by, decided_via FROM card WHERE id = ?", id)[0] }, { decided_by: "owner@example.com", decided_via: "mcp" });
-  const f = formatCard(sql.exec("SELECT * FROM card WHERE id = ?", id)[0], "acme");
+  const f = formatCard(sql.exec("SELECT * FROM card WHERE id = ?", id)[0]);
   assert.deepEqual([f.decided_by, f.decided_via], ["owner@example.com", "mcp"]);
 });
 

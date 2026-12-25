@@ -45,7 +45,6 @@
   textarea, input[type=text] { width: 100%; font: 14px/1.5 var(--sans); color: var(--ink); background: var(--msg); border: 1px solid var(--line); border-radius: 18px; padding: 12px 15px; margin: 8px 0; resize: vertical; }
   .does { font-size: 12px; color: var(--muted); margin: 8px 0 0; }
   .does b { color: var(--ink); font-weight: 600; }
-  .links { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
   .btns { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; }
   button { font: 600 15px/1.2 var(--sans); border: 0; border-radius: 999px; padding: 10px 18px; min-height: 52px; cursor: pointer; background: var(--leaf); color: var(--ink); }
   button.small { min-height: 34px; padding: 6px 13px; font-size: 13px; }
@@ -283,11 +282,10 @@
   }
   function names(list) { return list.join(", ").replace(/, ([^,]*)$/, " and $1"); }
   function labelOf(c, id) { var n = (c.post.networks || []).filter(function (x) { return x.id === id; })[0]; return n ? n.label : id; }
-  // A network: posts (approving posts it there), link (the founder posts it: opens the link), posted
+  // A network: posts (approving posts it there), link (no account connected: it isn't posted there), posted
   function chip(n) {
     var g = NETS[n.id] || [String(n.label || "?").charAt(0), "#6b6a62"];
-    var link = n.state === "link" && n.url;
-    var x = link ? button("", "chip", function () { openLink(n.url); }) : el("span", "chip" + (n.state === "posted" ? " done" : ""));
+    var x = el("span", "chip" + (n.state === "posted" ? " done" : ""));
     // The glyph by CSS (attr): not part of the chip's name
     var logo = ICONS[n.id] && ICONS[n.id].path ? ICONS[n.id] : null;
     var i = el("span", "ico" + (logo ? " logo" : ""));
@@ -296,8 +294,7 @@
     i.setAttribute("aria-hidden", "true");
     x.appendChild(i);
     x.appendChild(document.createTextNode(n.label));
-    if (link) { x.setAttribute("aria-label", n.label + ": no account connected (opens " + n.label + " with the text)"); x.setAttribute("title", "No account connected: opens " + n.label + " with the text"); }
-    else if (n.state === "link") x.setAttribute("title", "No account connected");
+    if (n.state === "link") x.setAttribute("title", "No account connected");
     if (n.state === "posted") x.setAttribute("aria-label", n.label + ": posted");
     return x;
   }
@@ -478,11 +475,6 @@
         input.value = answers[c.id] || "";
         input.addEventListener("input", function () { answers[c.id] = input.value; });
         card.appendChild(input);
-      }
-      if (c.links && c.links.length) {
-        var links = el("div", "links");
-        c.links.forEach(function (l) { links.appendChild(button(l.label, "small", function () { openLink(l.url); })); });
-        card.appendChild(links);
       }
       var does = el("div", "does");
       var b1 = el("b", null, c.approve.label + ": "); does.appendChild(b1); does.appendChild(document.createTextNode(c.approve.does + " "));

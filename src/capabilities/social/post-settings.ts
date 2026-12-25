@@ -1,8 +1,7 @@
 // A post card's settings for YouTube, Reddit and Pinterest (social-more.ts
 // posts them): what proposeCard and decideCard take (cards.ts keeps them in
-// the payload), what a card for them needs, the approvals view's lines and
-// the links for posting by hand. Imported by cards.ts and mcp-apps.ts, so
-// nothing here imports social.ts.
+// the payload), what a card for them needs, and the approvals view's lines.
+// Imported by cards.ts and mcp-apps.ts, so nothing here imports social.ts.
 //
 // - YouTube: the card's video (payload.video, a company file) with
 //   youtube.privacyStatus, the founder's own choice (public, unlisted or
@@ -10,9 +9,8 @@
 //   payload.title, else the text's first line) and madeForKids when the
 //   founder said it.
 // - Reddit: posts from the account only to the subreddit the founder named
-//   (reddit.subreddit); without one Reddit stays a link the founder posts by
-//   hand. A link post when the card has a link, else a text post
-//   (reddit.kind overrides). The founder reads the subreddit's rules: many
+//   (reddit.subreddit); without one it isn't posted there. A link post when the card
+//   has a link, else a text post (reddit.kind overrides). The founder reads the subreddit's rules: many
 //   ban self-promotion or AI-written posts.
 // - Pinterest: an image (the card's first media) on the board picked when
 //   connecting, the card's link on the Pin.
@@ -84,7 +82,7 @@ export function morePostSettings(p: Record<string, unknown>, channels: readonly 
 }
 
 /** Whether approving posts this channel from the account (Reddit: only
- *  with the founder's subreddit; else it stays a link). */
+ *  with the founder's subreddit; else not at all). */
 export function postsFromAccount(channel: string, payload: Record<string, unknown>): boolean {
   if (channel === "reddit") return !!redditSettingsOf(payload.reddit).subreddit;
   return true;
@@ -121,7 +119,7 @@ export function moreRows(p: Record<string, unknown>, channels: readonly string[]
       "Reddit",
       r.subreddit
         ? `r/${r.subreddit}, ${(r.kind || (p.link ? "link" : "self")) === "link" ? "link post" : "text post"}; its rules: https://www.reddit.com/r/${r.subreddit}/about/rules`
-        : "no subreddit named: posted by hand with the link"
+        : "no subreddit named: it needs one to go out"
     ]);
   }
   return rows;
@@ -150,13 +148,4 @@ export function moreHold(p: Record<string, unknown>, postsTo: readonly string[])
 export function moreNote(p: Record<string, unknown>, postsTo: readonly string[]): string {
   const r = redditSettingsOf(p.reddit);
   return postsTo.includes("reddit") && r.subreddit ? ` Reddit: r/${r.subreddit}; the founder follows its rules (many ban self-promotion or AI-written posts).` : "";
-}
-
-/** A link for posting by hand (no account connected), or null. */
-export function moreShareLink(channel: string, full: string, link: string): { label: string; url: string } | null {
-  const enc = encodeURIComponent;
-  if (channel === "youtube") return { label: "YouTube (upload the video)", url: "https://www.youtube.com/upload" };
-  if (channel === "pinterest") return { label: "Pinterest", url: `https://www.pinterest.com/pin-builder/?${link ? `url=${enc(link)}&` : ""}description=${enc(full.slice(0, 500))}` };
-  if (channel === "telegram") return { label: "Telegram", url: link ? `https://t.me/share/url?url=${enc(link)}&text=${enc(full)}` : `https://t.me/share/url?url=${enc(full)}` };
-  return null;
 }

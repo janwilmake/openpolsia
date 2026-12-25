@@ -17,7 +17,7 @@
 //   unaudited project's lock to private said in our words; a 401 renews the
 //   token once. Disconnect revokes, unless another company keeps the channel.
 // - Reddit: duration=permanent, Basic auth, the User-Agent Reddit asks for;
-//   without a subreddit Reddit stays a link (nothing submitted); with one a
+//   without a subreddit Reddit gets nothing (nothing submitted); with one a
 //   link post with ?ref=reddit; Reddit's errors in our words; revoked on
 //   disconnect and on replace.
 // - Pinterest: several boards give a single-use picker (bound to the
@@ -561,12 +561,12 @@ await test("Reddit: duration=permanent, its scopes, no PKCE; the code with Basic
   tokenFree("reddit", "rd-access", "rd-refresh");
 });
 
-await test("Reddit without a subreddit stays a link (nothing submitted); with the founder's subreddit a link post with ?ref=reddit", async () => {
+await test("Reddit without a subreddit goes nowhere, without a link; with the founder's subreddit a link post with ?ref=reddit", async () => {
   freshDay();
   const plain = (await tool("proposeCard", { kind: "post", title: "We launched", payload: { text: "We launched", link: "https://acme.openpolsia.app/", channels: ["reddit"] } })).json.card.id;
   const pv = await view(plain);
   assert.deepEqual(pv.postsTo, []);
-  assert.deepEqual(pv.links.map((l: any) => l.label), ["Reddit"]);
+  assert.deepEqual(pv.links, []);
   assert.match(pv.details.find((d: any) => d[0] === "Reddit")[1], /no subreddit named/);
   reject(plain);
   const bad = await tool("proposeCard", { kind: "post", title: "x", payload: { text: "x", channels: ["reddit"], reddit: { subreddit: "not a sub!" } } });

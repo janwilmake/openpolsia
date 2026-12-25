@@ -667,13 +667,13 @@ await test("the approvals view: a post card for Threads, Instagram and a Faceboo
     assert.equal(c.media[0].tag, "img");
     assert.deepEqual(c.buttons, ["Reject", "Edit", "Post"]);
   }
-  // Not connected (Threads off): its link opens Threads with the text filled in; Instagram has none
+  // Not connected (Threads off): no link to post it by hand
   setKeys(false);
   Object.assign(env, { INSTAGRAM_LOGIN_CONFIG_ID: "ig-cfg", META_APP_ID: "fb-app", META_APP_SECRET: "fb-secret" });
   const off = (await app("pendingApprovals")).data.cards.find((x: any) => x.id === id);
   assert.deepEqual(off.postsTo, ["facebook", "instagram"]);
-  assert.deepEqual(off.links.map((l: any) => l.label), ["Threads"]);
-  assert.match(off.links[0].url, /^https:\/\/www\.threads\.com\/intent\/post\?text=Our%20first%20loaf$/);
+  assert.deepEqual(off.links, []);
+  assert.match(off.approve.does, /Not on Threads: no account connected/);
   setKeys(true);
   co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", id);
 });
@@ -741,11 +741,7 @@ await test("Instagram needs media: a card for instagram without it is refused wh
   const d = await tool("proposeCard", { kind: "post", title: "Default", payload: { text: "Hi" } });
   assert.ok(!d.json.card.payload.channels.includes("instagram"));
   assert.ok(d.json.card.payload.channels.includes("threads"));
-  assert.deepEqual(
-    d.json.card.links.map((l: any) => l.channel).filter((c: string) => c === "threads" || c === "instagram"),
-    ["threads"],
-    "Threads has a link that opens it filled in; Instagram has none"
-  );
+  assert.equal(d.json.card.links, undefined, "no links to post by hand");
   co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", d.json.card.id);
   const bad = await tool("proposeCard", { kind: "post", title: "Bad", payload: { text: "Hi", media: ["../secrets.txt"], channels: ["threads"] } });
   assert.equal(bad.isError, true);

@@ -567,7 +567,7 @@ export interface AppLine {
  *  cards, or its part of the overview. The caller loads the own domains
  *  first (addresses) and writes the counted visits (analytics). */
 export async function appDataInDo(o: { sql: any; apps: CompanyApps; slug: string; site: SiteRef }, what: "cards" | "overview"): Promise<{ cards: Card[] } | DoOverview> {
-  if (what === "cards") return { cards: listCards(o.sql, o.site).filter(isOpen) };
+  if (what === "cards") return { cards: listCards(o.sql).filter(isOpen) };
   const list = o.apps.list(o.slug).filter((a) => !(/^tool-/.test(a.name) && !a.production));
   if (!list.some((a) => a.main)) list.unshift({ name: "site", main: true } as any);
   const apps = await Promise.all(
@@ -657,6 +657,7 @@ export interface CardView {
   /** Who may approve or edit it (cardApprover) */
   approver: "owner" | "admin";
   details: [string, string][];
+  /** Always empty, for released views and the frozen output schema: no link to post by hand */
   links: { label: string; url: string }[];
   /** "Add key" cards: the secret's name (uploadSecretLink) */
   secretName?: string;
@@ -805,16 +806,9 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
     const nets: string[] = networksOf(channels);
     const postNets: string[] = networksOf(postsTo);
     const names = (list: string[]) => list.map(name).join(", ").replace(/, ([^,]*)$/, " and $1");
-    // The rest go by hand, where a link opens the network (Instagram, a
-    // LinkedIn company page and Mastodon have none)
-    const linked = (((c as any).links || []) as { channel?: string }[]).map((l) => String(l.channel));
-    // (one link per network: an account's channel goes by its network's link)
-    const byHand = (ch: string) => !postsTo.includes(ch) && !posted.includes(ch);
-    const rest = channels.filter((ch) => byHand(ch) && linked.includes(channelNetwork(ch) || ch));
-    // A link only for what approving doesn't post
-    const links = (((c as any).links || []) as { channel?: string; label: unknown; url: unknown }[])
-      .filter((l) => channels.some((ch) => (channelNetwork(ch) || ch) === String(l.channel) && byHand(ch)))
-      .map((l) => ({ label: String(l.label), url: String(l.url) }));
+    // Not posted by approving: no account connected for it, or it can't go out as it is
+    const rest = channels.filter((ch) => !postsTo.includes(ch) && !posted.includes(ch));
+    const restNote = rest.length ? ` Not on ${names(rest)}: no account connected (connectSocial), or something it needs is missing.` : "";
     // TikTok: the founder's settings, what is still missing, and TikTok's consent line
     const tiktok = nets.includes("tiktok") ? tiktokSettingsOf(p.tiktok) : null;
     const tiktokRow: [string, string][] = tiktok
@@ -838,13 +832,12 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
     const thread: string[] = Array.isArray(p.thread) ? p.thread.map(String) : [];
     const firstComment = p.firstComment ? String(p.firstComment) : null;
     // The view's short form: no field table, one settings line
-    const linkOf = (ch: string) => ((c as any).links || []).find((l: { channel?: string }) => l.channel === (channelNetwork(ch) || ch))?.url;
     const post: PostView = {
       networks: channels.map((ch) => ({
         id: ch,
         label: name(ch),
         state: posted.includes(ch) ? "posted" : postsTo.includes(ch) ? "posts" : "link",
-        url: posted.includes(ch) ? String(p._posted[ch]) : postsTo.includes(ch) ? null : linkOf(ch) ? String(linkOf(ch)) : null
+        url: posted.includes(ch) ? String(p._posted[ch]) : null
       })),
       media: [],
       settings:
@@ -884,14 +877,17 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
       approve: postsTo.length && when
         ? {
             label: "Schedule",
-            does: `Schedules it: posts ${when.label} on ${names(postsTo)}, from the account${postsTo.length === 1 ? "" : "s"} connected with connectSocial (links to the website get ?ref=<network>).${rest.length ? ` ${names(rest)}: by the links.` : ""}${tiktokNote}`
+            does: `Schedules it: posts ${when.label} on ${names(postsTo)}, from the account${postsTo.length === 1 ? "" : "s"} connected with connectSocial (links to the website get ?ref=<network>).${restNote}${tiktokNote}`
           }
         : postsTo.length
         ? {
             label: "Post",
-            does: `Posts it now on ${names(postsTo)}, from the account${postsTo.length === 1 ? "" : "s"} connected with connectSocial (links to the website get ?ref=<network>).${rest.length ? ` ${names(rest)}: by the links.` : ""}${tiktokNote}`
+            does: `Posts it now on ${names(postsTo)}, from the account${postsTo.length === 1 ? "" : "s"} connected with connectSocial (links to the website get ?ref=<network>).${restNote}${tiktokNote}`
           }
-        : { label: "Mark as posted", does: "Marks it done once the founder posted it (each link opens a site with the text filled in)." },
+        : posted.length
+        // (a thread or first comment cut off half-way: approving posts the rest)
+        ? { label: "Post", does: `Posted on ${names(posted)}.${restNote}${c.status === "pending" && !thread.length && !firstComment && !when ? " Approving only closes the card." : ""}` }
+        : { label: "Mark as posted", does: "Marks it done; nothing is posted: no account connected (connectSocial; then approving posts it), or something the network needs is missing." },
       reject: { label: "Reject", does: "Closes the card; nothing is posted." },
       text: { label: "Post", value: String(p.text || "") },
       // One click: the view shows what is posted where, and the button says
@@ -908,7 +904,6 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
         ...moreRows(p, nets),
         ...(posted.length ? ([["Posted", posted.map((ch) => `${name(ch)}: ${p._posted[ch]}`).join(" ")]] as [string, string][]) : [])
       ],
-      links,
       postsTo,
       post
     };
@@ -1014,7 +1009,6 @@ function cardText(v: CardView, n?: number): string {
   for (const [k, val] of v.details) lines.push(`${k}: ${val}`);
   if (v.text && v.kind !== "decision" && v.kind !== "other") lines.push(`${v.text.label} (editable, decideApproval text):\n${v.text.value}`);
   if (v.preview) lines.push(`Preview: ${v.preview}`);
-  for (const l of v.links) lines.push(`${l.label}: ${l.url}`);
   lines.push(`${v.approve.label}: ${v.approve.does} ${v.reject.label}: ${v.reject.does}`);
   if (v.approver === "owner") lines.push("Only the owner approves it.");
   if (v.secretName) lines.push(`To add it: uploadSecretLink {"name": "${v.secretName}"}.`);
@@ -1392,7 +1386,6 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
     scheduled && (out.body.card.payload as any)?._upload ? "Its video is uploaded first, in the background; then it posts by itself (socialMedia posts shows how far it is). Nothing for the founder to do." : "",
     typeof (extra as any).url === "string" ? `Open: ${(extra as any).url}` : "",
     (extra as any).link?.url ? `Clone link for ${(extra as any).link.customer}: ${(extra as any).link.url} (until ${String((extra as any).link.expiresAt || "").slice(0, 10)}; shown once)` : "",
-    view.links.length && decision === "edit" ? view.links.map((l) => `${l.label}: ${l.url}`).join("\n") : "",
     follow,
     remaining ? `${remaining} card${remaining === 1 ? "" : "s"} still wait${remaining === 1 ? "s" : ""}.` : "Nothing else waits."
   ];

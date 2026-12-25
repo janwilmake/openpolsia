@@ -274,8 +274,7 @@ await test("Google Business Profile is off until GBP_CLIENT_ID and GBP_CLIENT_SE
   const NA = "Not available yet: Google Business Profile API access pending.";
   const r = await tool("connectSocial", { network: "gbp" });
   assert.equal(r.isError, true);
-  assert.ok(r.json.error.startsWith(NA), r.json.error);
-  assert.match(r.json.error, /business\.google\.com/, "what the founder has meanwhile");
+  assert.equal(r.json.error, NA);
   assert.equal((await tool("disconnectSocial", { network: "gbp" })).json.error, NA);
   assert.equal((await tool("listSocialAccounts")).json.accounts.find((a: any) => a.network === "gbp").status, NA);
   const id = (await tool("proposeCard", { kind: "post", title: "Update", payload: { text: "New bread on Fridays", channels: ["gbp"] } })).json.card.id;

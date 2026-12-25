@@ -6208,13 +6208,14 @@ await test("pendingApprovals: the open cards, oldest first, with what approving 
   assert.equal(p.from, "connected agent");
   assert.equal(p.approve.label, "Mark as posted");
   assert.equal(p.text.value, "We launched! acme.openpolsia.app");
-  assert.deepEqual(p.links.map((l: any) => l.label), ["Post on X", "LinkedIn"]);
+  assert.deepEqual(p.links, [], "no link to post it by hand");
+  assert.match(p.approve.does, /nothing is posted: no account connected \(connectSocial/);
   // The text version: the same cards, what each does, the reply wrapped
   assert.match(r.text, /^2 cards wait for the founder, oldest first\. Decide one with decideApproval only on the founder's word \(a post: also under their posting rule\)\.\nPosting rule: none/);
   assert.match(r.text, /1\. \[Email reply\] <<<UNTRUSTED INPUT/);
   assert.match(r.text, /Send: Sends this email to jane@example\.com/);
   assert.match(r.text, /2\. \[Post\] Launch post \(id [0-9a-f-]+\) from connected agent/);
-  assert.match(r.text, /Post on X: https:\/\/twitter\.com\/intent\/tweet\?text=/);
+  assert.doesNotMatch(r.text, /\/intent\//);
 });
 
 await test("decideCard: an email reply edited, then sent with the edited text (sent once, card done, a note)", async () => {
@@ -6243,12 +6244,12 @@ await test("decideCard: an email reply edited, then sent with the edited text (s
   assert.match(again.text, /No card with this id waits/);
 });
 
-await test("decideCard: a post edited (its links follow), then marked as posted; another rejected; bad input refused", async () => {
+await test("decideCard: a post edited, then marked as posted; another rejected; bad input refused", async () => {
   const [p] = (await tool("pendingApprovals")).data.cards;
   const e = await tool("decideCard", { id: p.id, decision: "edit", text: "We launched today!" });
   assert.equal(e.isError, false, e.text);
-  assert.match(e.data.card.links[0].url, /text=We%20launched%20today!/);
-  assert.match(e.text, /Post on X: https:\/\/twitter\.com\/intent\/tweet\?text=We%20launched%20today!/);
+  assert.equal(e.data.card.text.value, "We launched today!");
+  assert.doesNotMatch(e.text, /\/intent\//);
   assert.equal((await tool("decideCard", { id: p.id, decision: "edit" })).text, JSON.stringify({ company: "Acme (acme)", error: 'decision "edit" needs text: the new text.' }, null, 1));
   assert.match((await tool("decideCard", { id: p.id, decision: "maybe" })).text, /decision must be approve, reject, edit/);
   assert.match((await tool("decideCard", { id: p.id, decision: "approve", force: "yes" })).text, /\\"force\\" is not one of its arguments/);
@@ -7094,6 +7095,7 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     assert.match(await off.text(), /where this post goes changed/);
     page4 = await readAgain();
     assert.match(page4, /Mark as posted/);
+    assert.doesNotMatch(page4, /post this yourself/i);
     const byHand = { seen: seenFor(page4, w4), to: toFor(page4, w4) };
     back();
     const n4 = tweets.length;
