@@ -223,6 +223,8 @@ await test("a longer job gets the next block by itself; each block counts once",
   const x = world();
   const run = x.side.call({ command: "sleep 2; echo end" });
   await until(() => x.own("side")?.q("SELECT 1 FROM jobs WHERE state = 'running'").length, "running");
+  // (really: on a busy machine it takes a moment, and after the jump it would count as gone)
+  await until(() => readdirSync(x.own("side").box.path("../ctl")).some((f) => f.endsWith(".pid")), "started");
   later(9 * MIN + 30_000);
   await x.own("side").storage.setAlarm(Date.now());
   await until(() => x.calls.filter((c) => c.op === "hold").length === 2, "a second block");
@@ -704,7 +706,7 @@ await test("look at: moments or a piece of a video; anything else is refused bef
   const x = world();
   assert.match((await x.side.call({ command: "true", look: "v.mp4", at: "5-3" })).error, /moments like/);
   assert.match((await x.side.call({ command: "true", at: "1" })).error, /goes with look/);
-  assert.equal(x.own("side")?.box.started.length ?? 0, 0);
+  assert.equal(x.own("side").box?.started.length ?? 0, 0);
   const ready = spawnSync("sh", ["-c", "command -v ffmpeg && python3 -c 'import numpy, PIL'"]).status === 0;
   if (!ready) return;
   await x.side.call({ command: "ffmpeg -v error -f lavfi -i testsrc=s=320x240:d=3 -f lavfi -i sine=d=3 -pix_fmt yuv420p v.mp4" });
