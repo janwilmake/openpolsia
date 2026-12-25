@@ -71,6 +71,7 @@ import { addWildcard } from "../src/capabilities/domains/domain-wildcard";
 import { resolveCompanyHost } from "../src/capabilities/hosting/company-host";
 import { domainRenewalFee, eppPhone, errorText, resetHolderNeeds, ukHolder } from "../src/capabilities/domains/registrar";
 import { handleWebhook } from "../src/capabilities/payments/stripe";
+import { completeIdentity, getIdentity, saveIdentity } from "../src/platform/company-identity";
 import { companyInfoTools } from "../src/mcp/tools/company";
 import { toolNames, MCP_TOOL_NAMES } from "../src/mcp/tools";
 import { trialArgsProblem } from "../src/mcp/trial-rules";
@@ -2412,6 +2413,47 @@ await test("company identity: saved from the first purchase (on by default), the
   // The agreement is still needed on the one-button form
   const noAgree = await route(env, "POST", "/api/company/c1/registrations/checkout", { domain: "second.com", years: "1", use_saved: "1" });
   assert.equal(noAgree!.status, 400);
+});
+
+await test("company identity: a company without its own has its owner's, saved for another company in their own name; never a client's, another founder's, or mixed into a partial update", async () => {
+  resetCf();
+  stripeCalls.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const now = new Date().toISOString();
+  db.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c3', 'u1', 'Three', 'three', 'manual', ?, 1), ('c4', 'u1', 'Client', 'client', 'manual', ?, 1)`).run(now, now);
+  const mine = { name: "Ada Lovelace", email: "Ada@acme.example", phone: "+31612345678", street: "Main St 1", city: "Amsterdam", postalCode: "1011AA", state: "Noord-Holland", country: "NL" };
+  // A client's details, saved for the client's company: nobody else's
+  await saveIdentity(d1, "c4", { ...mine, name: "Carl Client", email: "carl@client.example" }, "page");
+  assert.equal(await getIdentity(d1, "c3"), null);
+  await saveIdentity(d1, "c1", mine, "page");
+  const got = await getIdentity(d1, "c3");
+  assert.equal(got!.street, "Main St 1");
+  assert.equal(got!.sameAs, "Acme");
+  assert.equal((await completeIdentity(d1, "c3"))!.name, "Ada Lovelace");
+  assert.equal((await getIdentity(d1, "c4"))!.name, "Carl Client", "its own first");
+  assert.equal((await getIdentity(d1, "c1"))!.sameAs, undefined);
+  assert.equal(await getIdentity(d1, "c2"), null, "another founder's company");
+  // The page: whose they are, nothing to delete; the purchase is one button
+  const page = await (await route(env, "GET", "/dashboard/c3/domains"))!.text();
+  assert.match(page, /the same as Acme/);
+  assert.doesNotMatch(page, /Delete saved details/);
+  cf.prices.set("third.com", { registrable: true });
+  await route(env, "POST", "/api/company/c3/registrations/checkout", { domain: "third.com", years: "1", use_saved: "1", agree: "1" });
+  assert.equal(JSON.parse(reg(db, "third.com")!.contact).name, "Ada Lovelace");
+  assert.equal(q(db, `SELECT COUNT(*) AS n FROM company_identity WHERE company_id = 'c3'`)[0].n, 0, "read, not copied");
+  // A partial update never mixes a client's name with the owner's address
+  const tools = companyInfoTools({ db: d1, env, companyId: "c3", companySlug: "three", companyName: "Three", sql: { exec: () => [] }, mcp: { origin: ORIGIN } } as any) as any;
+  assert.match((await tools.updateCompany.execute({ identity: { name: "Bob Client", email: "bob@client.example" } })).error, /identity:/);
+  // Its own, then deleted: the owner's again
+  await tools.updateCompany.execute({ identity: { ...mine, city: "Utrecht" } });
+  assert.equal((await getIdentity(d1, "c3"))!.city, "Utrecht");
+  const cleared = await tools.updateCompany.execute({ clearIdentity: true });
+  assert.equal(cleared.identityCleared, true);
+  assert.equal(cleared.identity.sameAs, "Acme");
+  // Handed over: the new owner's (none), not the old owner's
+  db.exec(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c3'`);
+  assert.equal(await getIdentity(d1, "c3"), null);
 });
 
 await test("company identity: the domains page edits and deletes it; updateCompany identity merges and checks it (the founder's agent), clearIdentity deletes; the company's deletion takes it", async () => {

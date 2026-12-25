@@ -322,7 +322,7 @@ async function render(
   const items = await Promise.all(
     regs.map(async (r) => ({ view: regView(r, Date.now(), pricingV3BillingOn(env)), dns: r.state === "registered" && r.zone_id ? await dnsOf(env, r) : null, retry: failedRenewalOpen(r), closed: (r.state === "failed" || r.state === "refunded") && !!(await notSold(env, r.domain, user.email)) }))
   );
-  const identity = { values: o.identityForm ? { ...o.identityForm, postalCode: o.identityForm.postal_code } : savedRaw || {}, saved: !!savedRaw, open: !!o.identityForm };
+  const identity = { values: o.identityForm ? { ...o.identityForm, postalCode: o.identityForm.postal_code } : savedRaw || {}, saved: !!savedRaw && !savedRaw.sameAs, sameAs: savedRaw?.sameAs, open: !!o.identityForm };
   const html = domainSalesPageHTML({ company: { id: company.id, name: company.name, slug: company.slug }, brand: brandOfHost(url.hostname), notice: o.notice, buy, renew, moveIn, regs: items, identity, email: user.email, name: user.name ?? null, image: user.image ?? null, approvals: await pendingCount(env.DB, user.id) });
   return new Response(html, { status, headers: SALES_PAGE_HEADERS });
 }

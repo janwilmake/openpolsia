@@ -10,6 +10,11 @@
 // Every field is checked as a registrar needs it (cleanIdentity): a person's
 // or legal name, a working email, an E.164 phone, the full postal address
 // with a state or province, a two-letter country.
+//
+// A company without details of its own has its owner's: the ones last saved
+// for another company of theirs, in their own name (the details' email is
+// their account's, so a client's never spread). Read, never copied: changed
+// there, changed here; saving details here ends it.
 
 export interface CompanyIdentity {
   name: string;
@@ -87,15 +92,38 @@ interface Row {
   updated_at: string;
 }
 
-/** The saved identity (fields as saved; may be partial if saved by hand
+export type SavedIdentity = Partial<CompanyIdentity> & { updatedAt: string; updatedBy: string | null; /** Not this company's own: the owner's details, saved for the company of this name */ sameAs?: string };
+
+/** The company's details: its own, else its owner's (above), or null. */
+export async function getIdentity(db: D1Database, companyId: string): Promise<SavedIdentity | null> {
+  const own = await ownIdentity(db, companyId);
+  if (own) return own;
+  const r = await db
+    .prepare(
+      `SELECT i.*, o.name AS same_as FROM "company" c
+         JOIN "user" u ON u.id = c.user_id
+         JOIN "company" o ON o.user_id = c.user_id AND o.id != c.id
+         JOIN company_identity i ON i.company_id = o.id AND lower(i.email) = lower(u.email)
+        WHERE c.id = ? ORDER BY i.updated_at DESC, i.company_id LIMIT 1`
+    )
+    .bind(companyId)
+    .first<Row & { same_as: string }>()
+    .catch(() => null);
+  return r && { ...identityOfRow(r), sameAs: r.same_as };
+}
+
+/** Only the company's own (fields as saved; may be partial if saved by hand
  *  long ago), or null. Null too when the table isn't there yet. */
-export async function getIdentity(db: D1Database, companyId: string): Promise<(Partial<CompanyIdentity> & { updatedAt: string; updatedBy: string | null }) | null> {
+async function ownIdentity(db: D1Database, companyId: string): Promise<SavedIdentity | null> {
   const r = await db
     .prepare(`SELECT * FROM company_identity WHERE company_id = ?`)
     .bind(companyId)
     .first<Row>()
     .catch(() => null);
-  if (!r) return null;
+  return r && identityOfRow(r);
+}
+
+function identityOfRow(r: Row): SavedIdentity {
   const out: Partial<CompanyIdentity> = {};
   const set = (k: keyof CompanyIdentity, v: string | null) => {
     if (v) (out as Record<string, string>)[k] = v;
@@ -117,7 +145,7 @@ export function missingFields(i: Partial<CompanyIdentity> | null): string[] {
   return REQUIRED.filter((k) => !i?.[k]);
 }
 
-/** The saved identity when it is complete and valid, else null. */
+/** The company's details (its own or its owner's) when complete and valid, else null. */
 export async function completeIdentity(db: D1Database, companyId: string): Promise<CompanyIdentity | null> {
   const i = await getIdentity(db, companyId);
   if (!i) return null;
@@ -147,9 +175,10 @@ export async function updateIdentity(db: D1Database, companyId: string, patch: R
 }
 
 /** The saved identity with a partial update merged in and checked, not
- *  saved yet (updateCompany saves it only once its other changes went through). */
+ *  saved yet (updateCompany saves it only once its other changes went through).
+ *  Merged with its own only: a client's name never gets the owner's address. */
 export async function mergedIdentity(db: D1Database, companyId: string, patch: Record<string, unknown>): Promise<{ identity: CompanyIdentity } | { error: string }> {
-  const now = (await getIdentity(db, companyId)) || {};
+  const now = (await ownIdentity(db, companyId)) || {};
   const merged: Record<string, unknown> = { ...now };
   for (const k of IDENTITY_FIELDS) if (patch[k] !== undefined) merged[k] = patch[k];
   return cleanIdentity(merged);

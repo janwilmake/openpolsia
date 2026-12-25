@@ -514,7 +514,8 @@ export function companyInfoTools(ctx: ToolContext) {
         const applyIdentity = async (): Promise<Record<string, unknown>> => {
           if (clear) {
             await clearCompanyIdentity(ctx.db, ctx.companyId);
-            return { identity: null, identityCleared: true };
+            // (the owner's details, saved for another company, apply again)
+            return { identity: await getIdentity(ctx.db, ctx.companyId), identityCleared: true };
           }
           if (nextIdentity) {
             await saveIdentity(ctx.db, ctx.companyId, nextIdentity, "agent");
