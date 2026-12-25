@@ -45,7 +45,7 @@ import { parseOpen } from "../src/capabilities/hosting/app-open-config";
 import { CALLER_HEADER, CALLER_TOKEN_HEADER, KEY_COOKIE, OPEN_ONLY_HEADER, callerId, firmkitName, ipHash, keyOf, openCall, openStub, withoutKeyCookie, type OpenOutcome } from "../src/capabilities/hosting/app-open-gate";
 import { JWKS_PATH, NO_ID_KEY, TOKEN_ISSUER, callerSub, jwksResponse, readCaller, signCaller } from "../src/capabilities/hosting/app-open-token";
 import { AppOpen, OPEN_OBJECT_LIMITS } from "../src/capabilities/hosting/app-open-object";
-import { OPEN_LIMITS, autoPayStripe, forgetSellerMoney, mintKey, openAutoPay, openCreditLeft, openHooks, openMinimum, openPages, openRefused, openStripeEvent, openWipe } from "../src/capabilities/hosting/app-open-pages";
+import { OPEN_LIMITS, autoPayStripe, forgetSellerMoney, mintKey, openAutoPay, openCreditLeft, openHooks, openMinimum, openOrdersTick, openOverview, openPages, openRefused, openStripeEvent, openWipe, orderBounds } from "../src/capabilities/hosting/app-open-pages";
 import { MANDATE, TIED_SQL, agentPayer, grantMandate, mandateFromCheckout, mandateRecord, mandateText, revokeMandate } from "../src/capabilities/payments/agent-mandate";
 import { StripeApiError } from "../src/capabilities/payments/stripe-connect";
 import { sha256Hex } from "../src/platform/encode";
@@ -712,6 +712,8 @@ function agentWorld() {
   const s = stripe({ "GET /v1/accounts/acct_co1": () => ({ id: "acct_co1", default_currency: "eur" }) });
   const calls: { what: string; account: string; args: any; key: string }[] = [];
   let charge: (params: any) => any = (p) => ({ id: "pi_auto_" + calls.length, status: "succeeded", amount: p.amount });
+  // What Stripe has: the payments made, and which went back
+  const at_stripe = new Map<string, { status: string; metadata: any; refunded: boolean }>();
   const real = { ...autoPayStripe };
   autoPayStripe.clone = async (_env, account, customer, pm, key) => {
     calls.push({ what: "clone", account, args: { customer, pm }, key });
@@ -719,11 +721,24 @@ function agentWorld() {
   };
   autoPayStripe.charge = async (_env, account, params, key) => {
     calls.push({ what: "charge", account, args: params, key });
-    return charge(params);
+    const pi = await charge(params);
+    if (pi?.id) at_stripe.set(pi.id, { status: pi.status, metadata: params.metadata, refunded: false });
+    return pi;
   };
   autoPayStripe.cancel = async (_env, account, pi) => {
     calls.push({ what: "cancel", account, args: { pi }, key: "" });
     return { id: pi, status: "canceled" };
+  };
+  autoPayStripe.refund = async (_env, account, pi, key) => {
+    calls.push({ what: "refund", account, args: { pi }, key });
+    const had = at_stripe.get(pi);
+    if (had?.refunded && calls.filter((c) => c.what === "refund" && c.args.pi === pi)[0].key !== key) throw new StripeApiError(400, { error: { code: "charge_already_refunded" } });
+    if (had) had.refunded = true;
+    return { id: "re_" + pi };
+  };
+  autoPayStripe.find = async (_env, _account, a) => {
+    const [id, p] = [...at_stripe].find(([id, p]) => (a.pi ? id === a.pi : p.metadata.fk_charge === a.order)) ?? [];
+    return p ? { id, ...p, latest_charge: { refunded: p.refunded, amount_refunded: p.refunded ? 2495 : 0 } } : null;
   };
   const a = { target: target(), v: version(CFG), ref, id: oid("Z"), payer: { companyId: "co2", app: "agent" } };
   // The payer's mandate (agent-mandate.ts), each newer than the last
@@ -735,6 +750,7 @@ function agentWorld() {
     a,
     allow,
     calls,
+    at_stripe,
     setCharge: (f: (p: any) => any) => (charge = f),
     done: () => {
       s.restore();
@@ -752,7 +768,7 @@ await test("agents: off by default (no mandate: no Stripe call); the mandate kee
     const row = t.w.q("SELECT * FROM agent_mandate")[0];
     assert.equal(row.user_id, "u_payer", "one per person, not per company");
     assert.equal(row.month_max_cents, 2000);
-    assert.equal(row.consent_text, "Let the AI of every company I pay for also buy from other apps on Firmkit with this card, up to €20 a month in all. The app charges this card and emails me the receipt; I can turn it off anytime on my account page.");
+    assert.equal(row.consent_text, "Let the AI of every company I pay for buy from other apps on Firmkit with my saved card, up to €20 a month in all. Receipts by email; off anytime on my account page.");
     assert.equal(row.consent_version, MANDATE.version);
     assert.equal(row.consent_page, "billing");
     assert.deepEqual([row.stripe_customer_id, row.payment_method_id, row.card_label], ["cus_payer", "pm_saved", "visa 4242"]);
@@ -1007,6 +1023,427 @@ await test("agents: through the gate: the free call, then one top-up and the cal
   } finally {
     t.done();
   }
+});
+
+// ---------- Orders ----------
+
+const orderCall = async (t: ReturnType<typeof agentWorld>, app: (r: Request) => Response | Promise<Response>, o: { order?: any; token?: string; hooks?: any; headers?: Record<string, string> } = {}) => {
+  const url = "https://api.example.test/shirt";
+  const order = { id: "fkor_" + crypto.randomUUID().replace(/-/g, ""), cents: 2495, currency: "eur", userId: "u_payer", paymentMethod: "pm_saved", ...o.order };
+  const token = o.token ?? (await signCaller(t.w.env, { caller: { companyId: "co2", app: "useApp" }, target: { companyId: "co1", app: "api" }, host: "api.example.test", method: "POST", path: "/shirt", ...(o.order === null ? {} : { order }) }))!;
+  const req = new Request(url, { method: "POST", body: '{"size":"M"}', headers: { [CALLER_TOKEN_HEADER]: token, ...o.headers } });
+  let seen: Request | null = null;
+  const res = await openCall(t.w.env, target(), version(CFG), req, req, async (r) => ((seen = r), app(r)), o.hooks === undefined ? (openHooks as any) : o.hooks, () => {});
+  return { res, state: res.headers.get("Firmkit-Order-State"), seen: seen as Request | null, order, token };
+};
+const what = (t: ReturnType<typeof agentWorld>) => t.calls.map((c) => c.what);
+const orderRow = (t: ReturnType<typeof agentWorld>, id: string) => t.w.q("SELECT * FROM open_autopay_charge").find((r: any) => r.id === id) as any;
+const shopId = (t: ReturnType<typeof agentWorld>) => firmkitName(t.w.env.BETTER_AUTH_SECRET as string, "co1", "co2");
+
+await test("orders: a quote costs nothing and passes its price only from the platform; a visitor's order headers never reach the app", async () => {
+  const t = agentWorld();
+  try {
+    const quote = () => Response.json({ order: "One shirt" }, { status: 402, headers: { "X-Order-Price": "2495", "Firmkit-Order-Price": "1", "Firmkit-Order-State": "placed" } });
+    const q = await orderCall(t, quote, { order: null, headers: { "Firmkit-Order": "fkor_forged_forged_1", "Firmkit-Order-Price": "2495" } });
+    assert.equal(q.res.status, 402);
+    assert.equal(q.res.headers.get("firmkit-order-price"), "2495");
+    assert.equal(q.res.headers.get("x-order-price"), null);
+    assert.equal(q.state, null);
+    assert.deepEqual([q.seen!.headers.get("firmkit-order"), q.seen!.headers.get("firmkit-order-price")], [null, null], "forged headers dropped");
+    assert.equal(t.calls.length, 0, "no charge");
+    // Not a whole price, or not a 402: no price (what it may cost: orderBounds, where the currency is known)
+    for (const [status, price] of [[402, "0"], [402, "123456789"], [402, "24.95"], [200, "2495"]] as const)
+      assert.equal((await orderCall(t, () => new Response("{}", { status, headers: { "X-Order-Price": price } }), { order: null })).res.headers.get("firmkit-order-price"), null, `${status} ${price}`);
+  } finally {
+    t.done();
+  }
+});
+
+await test("orders: the exact price once on the saved card, no mandate needed, the app gets the order; 2xx: placed, no credit left, not in the month's most", async () => {
+  const t = agentWorld();
+  try {
+    const r = await orderCall(t, () => Response.json({ number: 7 }));
+    assert.equal(r.state, "placed");
+    assert.deepEqual(what(t), ["clone", "charge"]);
+    const c = t.calls[1];
+    assert.deepEqual([c.account, c.args.amount, c.args.currency, c.args.receipt_email, c.key, c.args.metadata.fk_order], ["acct_co1", 2495, "eur", "payer@example.com", r.order.id + ":pi", r.order.id]);
+    for (const k of ["transfer_data", "on_behalf_of", "application_fee_amount"]) assert.ok(!(k in c.args), k);
+    assert.deepEqual([r.seen!.headers.get("firmkit-order"), r.seen!.headers.get("firmkit-order-price"), await r.seen!.text()], [r.order.id, "2495", '{"size":"M"}']);
+    const row = orderRow(t, r.order.id);
+    assert.deepEqual([row.status, row.cents, row.payer_user_id, row.payer_company_id], ["succeeded", 2495, null, "co2"]);
+    assert.equal(balanceOf(t.w, await shopId(t)), 0);
+    // The same token again: refused, nothing charged, the app not run
+    const again = await orderCall(t, () => new Response("ok"), { token: r.token });
+    assert.deepEqual([again.res.status, again.state, again.seen, t.calls.length], [401, null, null, 2]);
+    // A new token for the same order id: its row is taken, nothing charged
+    const twice = await orderCall(t, () => new Response("ok"), { order: { id: r.order.id } });
+    assert.deepEqual([twice.state, twice.seen, t.calls.length], ["refused", null, 2]);
+    // The webhook of its payment: credited once
+    await openStripeEvent(t.w.env, "live", "co1", "acct_co1", ev("payment_intent.succeeded", { id: row.payment_intent, amount_received: 2495, currency: "eur", metadata: c.args.metadata }));
+    assert.equal(balanceOf(t.w, await shopId(t)), 0);
+    assert.deepEqual(what(t), ["clone", "charge"]);
+    // A return, refunded by the seller, or a dispute: it was the order's money, so the caller owes nothing there
+    await openStripeEvent(t.w.env, "live", "co1", "acct_co1", ev("charge.refunded", { id: "ch_1", payment_intent: row.payment_intent, amount_refunded: 1000, metadata: c.args.metadata }));
+    assert.equal(balanceOf(t.w, await shopId(t)), 0);
+    for (const type of ["charge.dispute.funds_withdrawn", "charge.dispute.funds_reinstated"]) {
+      await openStripeEvent(t.w.env, "live", "co1", "acct_co1", ev(type, { id: "dp_o", payment_intent: row.payment_intent, amount: 1495, metadata: c.args.metadata }));
+      assert.equal(balanceOf(t.w, await shopId(t)), 0, type);
+    }
+    assert.equal((await orderCall(t, () => new Response("ok"))).state, "placed", "and may order again");
+  } finally {
+    t.done();
+  }
+});
+
+await test("orders: any other answer is refunded in full (409, 500); a refund that fails says so; no answer: unsure, the money stays as credit", async () => {
+  for (const status of [409, 500, 302]) {
+    const t = agentWorld();
+    try {
+      const r = await orderCall(t, () => new Response("no", { status, headers: { location: "/x", "Firmkit-Order-State": "placed" } }));
+      assert.equal(r.state, "refunded", String(status));
+      assert.deepEqual([what(t), t.calls[2].key], [["clone", "charge", "refund"], r.order.id + ":refund"]);
+      assert.equal(orderRow(t, r.order.id).status, "failed");
+      assert.equal(balanceOf(t.w, await shopId(t)), 0);
+      // Stripe's own events after it change nothing
+      const pi = orderRow(t, r.order.id).payment_intent;
+      await openStripeEvent(t.w.env, "live", "co1", "acct_co1", ev("payment_intent.succeeded", { id: pi, amount_received: 2495, currency: "eur", metadata: t.calls[1].args.metadata }));
+      assert.equal(balanceOf(t.w, await shopId(t)), 0, "never credited after its refund");
+    } finally {
+      t.done();
+    }
+  }
+  const t = agentWorld();
+  try {
+    autoPayStripe.refund = async () => {
+      throw new Error("down");
+    };
+    assert.equal((await orderCall(t, () => new Response("no", { status: 409 }))).state, "kept");
+    assert.equal(balanceOf(t.w, await shopId(t)), 2495);
+  } finally {
+    t.done();
+  }
+  const u = agentWorld();
+  try {
+    const r = await orderCall(u, () => {
+      throw new Error("boom");
+    });
+    assert.deepEqual([r.state, what(u)], ["unsure", ["clone", "charge"]]);
+    assert.equal(balanceOf(u.w, await shopId(u)), 2495);
+  } finally {
+    u.done();
+  }
+});
+
+await test("orders: another payer or card than the one that said yes, a tied seller, another currency, a preview, no hooks: refused before any charge", async () => {
+  const never = () => assert.fail("the app must not run") as never;
+  const cases: [string, (t: ReturnType<typeof agentWorld>) => any][] = [
+    ["another person", () => ({ order: { userId: "u_seller" } })],
+    ["a card changed since", (t) => (t.w.main.exec("UPDATE wallet SET payment_method_id = 'pm_new'"), {})],
+    ["no card", (t) => (t.w.main.exec("UPDATE wallet SET payment_method_id = NULL"), {})],
+    ["tied", (t) => (t.w.main.exec("UPDATE company SET user_id = 'u_payer' WHERE id = 'co1'"), {})],
+    ["another currency", () => ({ order: { currency: "usd" } })],
+    ["over the most", () => ({ order: { cents: 10_001 } })],
+    ["under the least", () => ({ order: { cents: 49 } })],
+    ["no hooks", () => ({ hooks: null })]
+  ];
+  for (const [name, set] of cases) {
+    const t = agentWorld();
+    try {
+      const r = await orderCall(t, never, set(t));
+      assert.equal(r.state, "refused", name);
+      assert.equal(t.calls.length, 0, name);
+    } finally {
+      t.done();
+    }
+  }
+});
+
+await test("orders: declined or the bank wants the cardholder: cancelled, the app not run; no answer from Stripe: the app not run, and a late payment is refunded, never credited", async () => {
+  const never = () => assert.fail("the app must not run") as never;
+  for (const [status, state] of [["requires_action", "bank"], ["requires_payment_method", "declined"]] as const) {
+    const t = agentWorld();
+    try {
+      t.setCharge(() => ({ id: "pi_x", status }));
+      const r = await orderCall(t, never);
+      assert.deepEqual([r.state, what(t)], [state, ["clone", "charge", "cancel"]]);
+      assert.equal(orderRow(t, r.order.id).status, "failed");
+    } finally {
+      t.done();
+    }
+  }
+  const t = agentWorld();
+  try {
+    t.setCharge(() => {
+      throw new Error("socket hang up");
+    });
+    const r = await orderCall(t, never);
+    assert.deepEqual([r.state, orderRow(t, r.order.id).status], ["stripe", "unknown"]);
+    const late = () => openStripeEvent(t.w.env, "live", "co1", "acct_co1", ev("payment_intent.succeeded", { id: "pi_late", amount_received: 2495, currency: "eur", metadata: t.calls[1].args.metadata }));
+    // Its refund fails first: thrown, so Stripe sends it again; then once more after it worked
+    const refund = autoPayStripe.refund;
+    autoPayStripe.refund = async () => {
+      throw new Error("down");
+    };
+    await assert.rejects(late());
+    autoPayStripe.refund = refund;
+    await late();
+    await late();
+    const back = t.calls.filter((c) => c.what === "refund");
+    assert.ok(back.length >= 1 && back.every((c) => c.args.pi === "pi_late" && c.key === r.order.id + ":refund"), "one refund at Stripe (its idempotency key)");
+    assert.equal(balanceOf(t.w, await shopId(t)), 0);
+    assert.deepEqual([orderRow(t, r.order.id).status, orderRow(t, r.order.id).payment_intent], ["failed", "pi_late"]);
+  } finally {
+    t.done();
+  }
+});
+
+/** agentWorld with our emails caught, and people to write to */
+function orderWorld() {
+  const t = agentWorld();
+  Object.assign(t.w.env, { RESEND_API_KEY: "re_test", ADMIN_EMAILS: "admin@example.com" });
+  const mails: { to: string; subject: string; text: string }[] = [];
+  const inner = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init?: any) => {
+    if (!String(input.url || input).includes("resend")) return inner(input, init);
+    const m = JSON.parse(String(init?.body));
+    mails.push({ to: String([m.to].flat()[0]), subject: m.subject, text: m.text });
+    return new Response("{}");
+  }) as typeof fetch;
+  const to = (who: string) => mails.filter((m) => m.to === who + "@example.com");
+  /** The job, minutes after the order */
+  const later = (min: number) => openOrdersTick(t.w.env, Date.now() + min * 60_000);
+  return { ...t, mails, to, later, done: () => ((globalThis.fetch = inner), t.done()) };
+}
+const paidEvent = (t: ReturnType<typeof agentWorld>, pi: string, metadata: any) => openStripeEvent(t.w.env, "live", "co1", "acct_co1", ev("payment_intent.succeeded", { id: pi, amount_received: 2495, currency: "eur", metadata }));
+
+await test("orders: each step between the charge and the answer broken in turn (it fails, its answer is lost, or everything fails from there): the money, the credit, the message and the row agree", async () => {
+  const APPS = { yes: () => new Response("ok"), no: () => new Response("no", { status: 409 }), none: () => { throw new Error("boom"); } } as const;
+  let tried = 0;
+  for (const says of ["yes", "no", "none"] as const)
+    for (const how of ["fails", "lost", "all"] as const)
+      for (let at = 1; ; at++) {
+        const t = orderWorld();
+        try {
+          const id = await shopId(t);
+          let on = false;
+          let n = 0;
+          let broke = "";
+          const step = async (name: string, f: () => any) => {
+            if (!on) return f();
+            const k = ++n;
+            if (how === "all" ? k < at : k !== at) return f();
+            broke ||= name;
+            if (how === "lost") await f();
+            throw new Error("broken: " + name);
+          };
+          const wrap = (s: any, q: string): any => ({ ...Object.fromEntries(["run", "first", "all"].map((k) => [k, (...a: any[]) => step(`${k} ${q.trim().slice(0, 60)}`, () => s[k](...a))])), bind: (...a: any[]) => wrap(s.bind(...a), q) });
+          const db = t.w.env.DB;
+          t.w.env.DB = { batch: db.batch.bind(db), prepare: (q: string) => wrap(db.prepare(q), q) } as any;
+          openStub(t.w.env, ref, id);
+          const o: any = t.w.objects.get(NAME + id);
+          for (const k of ["take", "credit", "settle", "refund"]) {
+            const real = o[k].bind(o);
+            o[k] = (a: any) => step(k, () => real(a));
+          }
+          const refund = autoPayStripe.refund;
+          autoPayStripe.refund = (...a) => step("stripe refund", () => refund(...a));
+          t.setCharge((p) => ((on = true), { id: "pi_o", status: "succeeded", amount: p.amount }));
+          let ran = 0;
+          const r = await orderCall(t, () => (ran++, APPS[says]()));
+          on = false;
+          const label = `${says}/${how}/${at} ${broke}: ${r.state}`;
+          if (!broke) break;
+          tried++;
+          // What they were told is true at once
+          const p = t.at_stripe.get("pi_o")!;
+          assert.ok(["placed", "refunded", "kept", "unsure"].includes(String(r.state)), label);
+          assert.equal(r.state === "placed", ran === 1 && says === "yes", label);
+          assert.equal(r.state === "unsure", ran === 1 && says === "none", label);
+          if (r.state === "refunded") assert.ok(p.refunded, label);
+          // Then Stripe's events and the job, twice
+          await paidEvent(t, "pi_o", t.calls[1].args.metadata);
+          for (const min of [6, 21]) await t.later(min);
+          if (p.refunded) await openStripeEvent(t.w.env, "live", "co1", "acct_co1", ev("charge.refunded", { id: "ch_o", payment_intent: "pi_o", amount_refunded: 2495, metadata: p.metadata }));
+          const row = orderRow(t, r.order.id);
+          const left = `${label}, row ${row.status} ${row.reason}, balance ${balanceOf(t.w, id)}`;
+          const bal = Number(balanceOf(t.w, id));
+          if (r.state === "placed") {
+            assert.ok(!p.refunded && bal === 0 && row.status === "succeeded" && ["placed", "person"].includes(row.reason), left);
+          } else if (r.state === "unsure" || row.reason === "person") {
+            // (kept with the database down too: nobody wrote that the app said no)
+            if (r.state !== "unsure") assert.ok(r.state === "kept" && how === "all", left);
+            assert.ok(!p.refunded && (bal === 2495 || bal === 0) && row.reason === "person", left);
+            assert.ok(t.to("payer").length && t.to("seller").length && t.to("admin").length, left);
+          } else {
+            assert.ok(p.refunded && row.status === "failed", left);
+            assert.equal(bal, 0, left);
+            if (r.state === "kept") assert.match(t.to("payer").at(-1)!.subject, /was refunded/, left);
+          }
+          // Nothing is owed: they can order again
+          t.setCharge(() => ({ id: "pi_next", status: "succeeded" }));
+          assert.equal((await orderCall(t, () => new Response("ok"))).state, "placed", left);
+        } finally {
+          t.done();
+        }
+      }
+  assert.ok(tried > 60, `${tried} breaks tried`);
+});
+
+await test("orders: stopped by a restart: before its app was asked the money goes back; asked: a person, the seller and the buyer are told, once; never charged: closed; a healthy one is left alone", async () => {
+  const stop = async (t: ReturnType<typeof orderWorld>, set: string) => {
+    const r = await orderCall(t, () => new Response("ok"));
+    t.w.main.exec(`UPDATE open_autopay_charge SET ${set}`);
+    return r;
+  };
+  // Pending, paid at Stripe, nothing credited: the webhook only says it's paid (its call may still run), the job refunds
+  const t = orderWorld();
+  try {
+    let hang = false;
+    t.setCharge(() => new Promise(() => (hang = true)));
+    void orderCall(t, () => assert.fail("the app must not run") as never);
+    while (!hang) await new Promise((r) => setTimeout(r, 5));
+    const meta = t.calls[1].args.metadata;
+    t.at_stripe.set("pi_dead", { status: "succeeded", metadata: meta, refunded: false });
+    await paidEvent(t, "pi_dead", meta);
+    const row = () => orderRow(t, meta.fk_order);
+    assert.deepEqual([row().status, row().reason, t.at_stripe.get("pi_dead")!.refunded], ["succeeded", null, false], "not refunded from the webhook");
+    assert.equal(t.w.q("SELECT COUNT(*) AS n FROM open_pi")[0].n, 0, "nor credited");
+    assert.deepEqual(await t.later(4), { over: 0, person: 0, stuck: 0 }, "not yet: it may be running");
+    assert.deepEqual(await t.later(6), { over: 1, person: 0, stuck: 0 });
+    assert.deepEqual([row().status, t.at_stripe.get("pi_dead")!.refunded], ["failed", true]);
+    assert.match(t.to("payer")[0].text, /€24\.95.*wasn't placed\. The payment goes back to the card in full/s);
+    await paidEvent(t, "pi_dead", meta);
+    assert.deepEqual(await t.later(21), { over: 0, person: 0, stuck: 0 }, "once");
+  } finally {
+    t.done();
+  }
+  // Asked, and no word of the app
+  const u = orderWorld();
+  try {
+    const r = await stop(u, "reason = 'asked'");
+    assert.deepEqual(await u.later(6), { over: 0, person: 1, stuck: 0 });
+    assert.equal(u.at_stripe.get(orderRow(u, r.order.id).payment_intent)!.refunded, false, "it may be placed: never refunded by itself");
+    for (const who of ["payer", "seller", "admin"]) assert.equal(u.to(who).length, 1, who);
+    assert.match(u.to("payer")[0].text, /may or may not be placed/);
+    assert.ok(u.w.logs.some((l) => /An order of €24\.95 in your app api .* gave no clear answer/.test(l)), "and in the seller's log");
+    assert.deepEqual(await u.later(21), { over: 0, person: 0, stuck: 0 });
+    assert.equal(u.mails.length, 3, "once");
+  } finally {
+    u.done();
+  }
+  // Never charged, and one that may still be paid (cancelled)
+  for (const status of [null, "requires_action"]) {
+    const v = orderWorld();
+    try {
+      const r = await stop(v, "status = 'unknown', reason = 'no answer', payment_intent = NULL");
+      const pi = [...v.at_stripe.keys()][0];
+      if (status) v.at_stripe.get(pi)!.status = status;
+      else v.at_stripe.clear();
+      assert.equal((await v.later(6)).over, status ? 1 : 0, "Stripe may be late to list it");
+      await v.later(21);
+      assert.equal(orderRow(v, r.order.id).status, "failed");
+      assert.equal(what(v).includes("cancel"), !!status);
+      assert.equal(what(v).filter((c) => c === "charge").length, 1, "never charged again");
+      assert.match(v.to("payer")[0].text, /The card wasn't charged/);
+    } finally {
+      v.done();
+    }
+  }
+  const h = orderWorld();
+  try {
+    await orderCall(h, () => new Response("ok"));
+    await orderCall(h, () => new Response("no", { status: 409 }));
+    assert.deepEqual([await h.later(30), h.mails.length], [{ over: 0, person: 0, stuck: 0 }, 0]);
+  } finally {
+    h.done();
+  }
+});
+
+await test("orders: a refund that keeps failing is tried again with another key; the buyer, the seller and the admins hear of it, not every time; it ends when Stripe takes it", async () => {
+  const t = orderWorld();
+  try {
+    const refund = autoPayStripe.refund;
+    const keys = new Set<string>();
+    autoPayStripe.refund = async (_e, _a, _p, key) => {
+      keys.add(key);
+      throw new StripeApiError(400, { error: { message: "Insufficient funds in your Stripe balance" } });
+    };
+    const r = await orderCall(t, () => new Response("no", { status: 409 }));
+    assert.equal(r.state, "kept");
+    assert.deepEqual([orderRow(t, r.order.id).status, orderRow(t, r.order.id).reason], ["succeeded", "refund"]);
+    for (const min of [6, 45, 60, 120]) await t.later(min);
+    assert.ok(keys.size >= 3, "Stripe repeats a refusal under the same key for a day");
+    assert.deepEqual([t.to("admin").length, t.to("seller").length], [1, 1]);
+    assert.match(t.to("payer")[0].text, /the refund didn't go through yet/);
+    autoPayStripe.refund = refund;
+    assert.equal((await t.later(180)).over, 1);
+    assert.deepEqual([orderRow(t, r.order.id).status, balanceOf(t.w, await shopId(t))], ["failed", 0]);
+    assert.match(t.to("payer").at(-1)!.subject, /was refunded/);
+  } finally {
+    t.done();
+  }
+});
+
+await test("orders: a payment that comes in while its call gives up on Stripe is refunded, never credited; Stripe's answer cut off: not 'nothing was charged'", async () => {
+  const t = orderWorld();
+  try {
+    let no: any;
+    t.setCharge(() => new Promise((_r, rej) => (no = rej)));
+    const p = orderCall(t, () => assert.fail("the app must not run") as never);
+    while (!no) await new Promise((r) => setTimeout(r, 5));
+    const meta = t.calls[1].args.metadata;
+    // The webhook has read the row, and the call ends before the webhook writes
+    const db = t.w.env.DB;
+    let state: any;
+    t.w.env.DB = {
+      batch: db.batch.bind(db),
+      prepare: (q: string) => {
+        const s = db.prepare(q);
+        if (!/SET status = 'succeeded'/.test(q)) return s;
+        return { bind: (...a: any[]) => ({ run: async () => (state ?? (no(new Error("timeout")), (state = (await p).state)), s.bind(...a).run()) }) };
+      }
+    } as any;
+    await paidEvent(t, "pi_race", meta);
+    assert.deepEqual([state, orderRow(t, meta.fk_order).status, balanceOf(t.w, await shopId(t)) || 0, what(t).filter((c) => c === "refund").length], ["stripe", "failed", 0, 1]);
+  } finally {
+    t.done();
+  }
+  const u = orderWorld();
+  try {
+    u.setCharge(() => ({}));
+    const r = await orderCall(u, () => assert.fail("the app must not run") as never);
+    assert.deepEqual([r.state, orderRow(u, r.order.id).status], ["stripe", "unknown"]);
+  } finally {
+    u.done();
+  }
+});
+
+await test("orders: a placed order's payment isn't in a deleted app's refunds, and a refunded order isn't a top-up in the overview", async () => {
+  const t = orderWorld();
+  try {
+    await t.allow(2000);
+    const id = await shopId(t);
+    assert.equal(await openAutoPay(t.w.env, { ...t.a, id }), true);
+    await new Promise((r) => setTimeout(r, 5));
+    const placed = await orderCall(t, () => new Response("ok"));
+    assert.equal((await orderCall(t, () => new Response("no", { status: 409 }))).state, "refunded");
+    autoPayStripe.refund = async () => {
+      throw new Error("down");
+    };
+    assert.equal((await orderCall(t, () => new Response("no", { status: 409 }))).state, "kept");
+    const left = await openCreditLeft(t.w.env, "co1");
+    assert.ok(left && left.refunds.length >= 1);
+    assert.ok(!left!.refunds.some((r) => r.payment_intent === orderRow(t, placed.order.id).payment_intent), left!.text);
+    assert.equal(left!.refunds.reduce((n, r) => n + r.amount, 0), Number(balanceOf(t.w, id)), "the refunds cover the credit");
+    const [o] = (await openOverview(t.w.env, "co1", [{ app: "api", env: "production", ref }])) as any[];
+    assert.deepEqual(o.agentTopUps, { count: 2, cents: 500 + 2495, currency: "eur" }, "the top-up and the placed order");
+  } finally {
+    t.done();
+  }
+});
+
+await test("orders: what one may cost is about €0.50 to €100 in each currency, never under Stripe's own least; none in a currency we can't charge", () => {
+  assert.deepEqual([orderBounds("eur"), orderBounds("USD"), orderBounds("jpy"), orderBounds("czk"), orderBounds("sek"), orderBounds("xyz")], [{ min: 50, max: 10_000 }, { min: 60, max: 12_000 }, { min: 90, max: 18_000 }, { min: 1500, max: 250_000 }, { min: 590, max: 118_000 }, null]);
 });
 
 await test("(6) agents: the company's payer pays: after a handover the new owner's own mandate, never the old owner's", async () => {
@@ -1287,11 +1724,11 @@ await test("second review (3): one agent top-up is about €5 at most; a seller 
     assert.equal(t.calls.length, 0, "no Stripe call");
     assert.equal(await openAutoPay(t.w.env, { ...t.a, v: version({ free: {}, price: 5, maxPrice: 500 }) }), true);
     assert.equal(t.calls.find((c) => c.what === "charge")!.args.amount, 500);
-    for (const f of ["public/terms.html", "public/terms-2027-02-01-b.html", "public/terms-2027-02-01-c.html"]) assert.match(readFileSync(join(ROOT, f), "utf8").replace(/\s+/g, " "), /about €5 at a time[\s\S]{0,320}An app whose single call can cost more than one top-up is never paid this way/, f);
+    for (const f of ["public/terms.html", "public/terms-2027-02-01-b.html", "public/terms-2027-02-01-c.html", "public/terms-2027-02-01-d.html"]) assert.match(readFileSync(join(ROOT, f), "utf8").replace(/\s+/g, " "), /about €5 at a time[\s\S]{0,320}An app whose single call can cost more than one top-up is never paid this way/, f);
     // The consent stays short (the founder, 24 Dec 2026): the safeguard is in the code above and in the docs, not in it
     assert.doesNotMatch(mandateText({ name: "Firmkit" }, 2000), /single call/);
-    assert.match(mandateText({ name: "Firmkit" }, 2000), /with this card, up to €20 a month/);
-    assert.match(readFileSync(join(ROOT, "skills/launch/payments.md"), "utf8"), /An app whose single call can cost more than one top-up is never paid this way\./);
+    assert.match(mandateText({ name: "Firmkit" }, 2000), /with my saved card, up to €20 a month/);
+    assert.match(readFileSync(join(ROOT, "skills/launch/payments.md"), "utf8"), /An app whose single call can cost more than one top-up is never paid this way(\.|: use an order\.)/);
   } finally {
     t.done();
   }
@@ -1307,13 +1744,13 @@ await test("second review (4): before migration 0189 nothing breaks: no credit, 
 });
 
 await test("second review (6): the privacy statement, the terms and the consent say what is kept and what the card copy shows", async () => {
-  for (const f of ["public/privacy.html", "public/privacy-2027-02-01-b.html", "public/privacy-2027-02-01-c.html"]) {
+  for (const f of ["public/privacy.html", "public/privacy-2027-02-01-b.html", "public/privacy-2027-02-01-c.html", "public/privacy-2027-02-01-d.html"]) {
     const t = readFileSync(join(ROOT, f), "utf8");
     for (const want of [/SHA-256 of each key/, /each paid call for 90 days \(when, the method and path/, /daily totals of free and paid calls for 400 days/, /each top-up \(Stripe's payment id/, /__Host-fk_key, one\s+year/, /copies your saved card to the selling company's Stripe account, which then sees the card's brand, last 4 digits, expiry and billing name/, /email address goes to Stripe as the receipt address/])
       assert.match(t, want, `${f}: ${want}`);
   }
-  for (const f of ["public/terms.html", "public/terms-2027-02-01-b.html", "public/terms-2027-02-01-c.html"]) assert.match(readFileSync(join(ROOT, f), "utf8").replace(/\s+/g, " "), /copied to that company's Stripe account \(it sees the card's brand, last 4 digits, expiry and billing name\)[\s\S]{0,80}receipt goes to your email address/, f);
-  assert.match(mandateText({ name: "Firmkit" }, 2000), /^Let the AI of every company I pay for .* The app charges this card and emails me the receipt/);
+  for (const f of ["public/terms.html", "public/terms-2027-02-01-b.html", "public/terms-2027-02-01-c.html", "public/terms-2027-02-01-d.html"]) assert.match(readFileSync(join(ROOT, f), "utf8").replace(/\s+/g, " "), /copied to that company's Stripe account \(it sees the card's brand, last 4 digits, expiry and billing name\)[\s\S]{0,80}receipt goes to your email address/, f);
+  assert.match(mandateText({ name: "Firmkit" }, 2000), /^Let the AI of every company I pay for .* with my saved card, .* Receipts by email; off anytime on my account page\.$/);
 });
 
 await test("second review (7): credit that came after the delete's check keeps the objects; an old incarnation's objects go when another app has the name", async () => {

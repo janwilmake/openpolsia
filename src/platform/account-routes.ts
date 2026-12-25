@@ -103,7 +103,7 @@ export async function handleAccountRoutes(request: Request, env: Env, ctx: Pick<
     return new Response(null, { status: 303, headers: { Location: r.to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
   }
 
-  // Agents buying (agent-mandate.ts): the person's own mandate, its page
+  // Agents buying (agent-mandate.ts): the person's own mandate; its card is on /account
   if (p === AGENTS_BUYING_PATH) return handleAgentsBuying(request, env, url, auth);
 
   if (!p.startsWith(DELETE_PATH)) return null;

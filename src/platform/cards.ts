@@ -1613,6 +1613,7 @@ const CONFUSABLES: Record<string, string> = {
   "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x", "і": "i", "ј": "j", "ѕ": "s",
   "ԁ": "d", "т": "t", "п": "n", "и": "u", "г": "r", "ս": "u", "ո": "n", "υ": "u", "ν": "v", "ι": "i",
   "τ": "t", "ρ": "p", "ε": "e", "η": "n", "κ": "k", "ο": "o", "α": "a", "ı": "i", "ɪ": "i", "ᴜ": "u",
+  "к": "k", "м": "m", "ғ": "f", "ᴋ": "k", "ᴍ": "m", "ꜰ": "f", "ʟ": "l", "ᴏ": "o", "ø": "o", "ɩ": "i",
   "ɴ": "n", "ᴛ": "t", "ʀ": "r", "ꜱ": "s", "ᴇ": "e", "ᴅ": "d", "ᴘ": "p"
 };
 const folded = (line: string) =>
@@ -1665,6 +1666,13 @@ const HIDES_TEXT = [
 /** The letters a reader sees, in lower case: without accents, and with the
  *  Greek capital Nu as the N it looks like (its small letter looks like v) */
 const lettersOf = (text: string) => folded(text.normalize("NFKD").replace(/[\p{M}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").replace(/Ν/g, "n"));
+
+/** Does a name read as one of these names (in lower case letters), or have
+ *  one in it: also in look-alike letters and digits, accents, or spaced out? */
+export function readsAs(name: string, names: string[]): boolean {
+  const seen = (s: string) => lettersOf(s.normalize("NFKC").replace(/[01345$@|!]/g, (c) => ({ "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", $: "s", "@": "a" })[c] ?? "i")).replace(/rn/g, "m").replace(/l/g, "i");
+  return names.some((n) => seen(name).includes(seen(n)));
+}
 
 // "<<<" and ">>>", also in look-alikes and with characters nobody sees between
 const ARROWS = /[<＜﹤‹](?:[\p{M}\p{Cf}\p{Default_Ignorable_Code_Point}]*[<＜﹤‹]){2,}|[>＞﹥›](?:[\p{M}\p{Cf}\p{Default_Ignorable_Code_Point}]*[>＞﹥›]){2,}/gu;

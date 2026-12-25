@@ -137,7 +137,7 @@ export const HELP_STOPS: HelpStop[] = [
     q: "I want to use it by voice",
     see: "Talk to it from your phone. Two settings, one minute.",
     steps: (() => {
-      const confirm = `${button("/account", "Turn on Confirm in the chat")}<span>On your Account page, with your passkey. Then your yes in the chat does what now needs a click (payments, limits, keys, handovers). ${esc(CONFIRM_STILL)}</span>`;
+      const confirm = `${button("/account", "Turn on Confirm in the chat")}<span>On your Account page, with your passkey. Then your yes in the chat does what now needs a click (payments, limits, keys, handovers), and orders in other companies' apps with your saved card. ${esc(CONFIRM_STILL)}</span>`;
       return {
         claude: [
           `${button(CLAUDE_CONNECTORS_URL, "Open Claude's connectors")}<span>Pick OpenPolsia, set each group to <strong>Always allow</strong>. On a phone: in the browser, not the app.</span>`,

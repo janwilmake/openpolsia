@@ -1295,7 +1295,7 @@ await test("the text to agree to says what the page and /privacy say: split per 
   // Never the stronger claim (third review F1)
   for (const text of [t, PRIVACY_RULE, readFileSync(join(ROOT, "public/privacy.html"), "utf8"), readFileSync(join(ROOT, "public/privacy-2027-02-01-c.html"), "utf8"), readFileSync(join(ROOT, "skills/bookkeeping/SKILL.md"), "utf8"), readFileSync(join(ROOT, "research/verified-revenue.md"), "utf8")])
     assert.ok(!/can.t be worked out|never single payments/i.test(text.replace(/&rsquo;/g, "'")), text.slice(0, 60));
-  for (const f of ["public/privacy.html", "public/privacy-2027-02-01-c.html"]) {
+  for (const f of ["public/privacy.html", "public/privacy-2027-02-01-c.html", "public/privacy-2027-02-01-d.html"]) {
     const html = readFileSync(join(ROOT, f), "utf8").replace(/&rsquo;/g, "'");
     for (const part of ["split per app by app name", ...SAME]) assert.ok(html.includes(part), `${f}: ${part}`);
   }

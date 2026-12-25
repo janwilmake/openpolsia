@@ -196,7 +196,7 @@ const ownPart = (html) => html.replace(/<header class="sh[\s\S]*?<\/header>/, ""
     const sw = (on) => m.accountPageHTML({ email, confirmInChat: on }).match(/<label class="sw"><input[^>]*>[^<]*<\/label>/)?.[0] ?? "";
     check(
       "account: one switch, Confirm in the chat, off unless it is on, with the risk in one line",
-      sw(true).includes(" checked") && !sw(false).includes(" checked") && !sw(undefined).includes(" checked") && sw(false).endsWith(">Confirm in the chat</label>") && m.accountPageHTML({ email }).includes("At your own risk")
+      sw("the line").includes(" checked") && !sw(null).includes(" checked") && !sw(undefined).includes(" checked") && sw(null).endsWith(">Confirm in the chat</label>") && m.accountPageHTML({ email }).includes("At your own risk")
     );
   }
   {
@@ -244,9 +244,21 @@ const ownPart = (html) => html.replace(/<header class="sh[\s\S]*?<\/header>/, ""
     // Agents buying in other apps: one per person on /account (agent-mandate.ts), no switch on any company page
     const ab = (v) => m.accountPageHTML({ email, approvals: 0, agentsBuying: v });
     check(
-      "account page: Agents buying in one line (up to €N a month · change · turn off, posting at once; off: turn on), this month per company escaped; none without it; the company page has no Money card",
-      ab({ monthMaxCents: 2000, spent: [{ name: "Acme <b>", eurCents: 500 }] }).includes('<div class="card" id="agents-buying"><div class="act"><span>Agents buying: up to €20 a month · <a href="/account/agents-buying">change</a> · <form method="post" action="/account/agents-buying" class="inl"><input type="hidden" name="op" value="off"><input type="hidden" name="back" value="account"><button type="submit" class="link">turn off</button></form></span><span class="hint">This month: Acme &lt;b&gt; €5</span></div></div>') &&
-        ab({ monthMaxCents: null, spent: [] }).includes('<span>Agents buying: off · <a href="/account/agents-buying">turn on</a></span></div></div>') &&
+      "account page: Agents buying as a card: the line with its amount, the slider €20 to €1,000, Allow when off, Turn off and saving on release when on, this month per company escaped; none without it; the company page has no Money card",
+      (() => {
+        const on = ab({ monthMaxCents: 2500, card: "visa 4242", covered: true, spent: [{ name: "Acme <b>", eurCents: 500 }] });
+        const off = ab({ monthMaxCents: null, card: "visa 4242", covered: false, spent: [] });
+        return (
+          on.includes('up to €<b id="ab-eur">25</b> a month in all.') &&
+          on.includes('type="range" min="20" max="1000" step="5" value="25"') &&
+          on.includes('onchange="abSave(this)"') &&
+          on.includes("Turn off") &&
+          on.includes("This month: Acme &lt;b&gt; €5") &&
+          off.includes('<button type="submit">Allow</button>') &&
+          !off.includes('onchange="abSave(this)"') &&
+          !off.includes("Turn off")
+        );
+      })() &&
         !m.accountPageHTML({ email, approvals: 0 }).includes('id="agents-buying"') &&
         ["owner", "admin", "member"].every((role) => !m.companyPageHTML({ email, company: { ...company, role } }).includes('id="money"')) &&
         !companyHtml.includes("agentpay")
@@ -796,7 +808,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   // founder-country.ts: the country only, from the connection
   check("privacy page: says we store the country you signed up from", privacy.includes("The country you signed up from, from your connection."));
   // first-run.ts: the interview's plan, pasted on the plan page (by email until 24 Dec 2026); the account's code keeps its language (plan-code.ts)
-  for (const f of ["privacy.html", "privacy-2027-02-01.html", "privacy-2027-02-01-b.html", "privacy-2027-02-01-c.html"]) {
+  for (const f of ["privacy.html", "privacy-2027-02-01.html", "privacy-2027-02-01-b.html", "privacy-2027-02-01-c.html", "privacy-2027-02-01-d.html"]) {
     const p = readFileSync(join(root, "public", f), "utf8");
     check(`${f}: the interview plan, pasted on the plan page; no plan by email`, p.includes("If you paste your AI's plan on the plan page") && p.includes("is kept with the language we write to you in") && !p.includes("plan@"));
   }
@@ -805,7 +817,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
 // ---------- Terms and privacy: who runs it, for the MCP-only product ----------
 {
   const text = (f) => readFileSync(join(root, "public", f), "utf8").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-  for (const [path, file, updated] of [["/terms", "terms.html", "20 December 2026"], ["/privacy", "privacy.html", "24 December 2026"]]) {
+  for (const [path, file, updated] of [["/terms", "terms.html", "20 December 2026"], ["/privacy", "privacy.html", "25 December 2026"]]) {
     const t = text(file);
     check(`${path}: run by W, KvK 64843769, both brands`, t.includes("made and run by W, a sole proprietorship in Groningen") && t.includes("KvK 64843769") && t.includes("&#79;penPolsia and Firmkit"));
     check(`${path}: no company AI, dashboard, credits or human advisors`, !/company AI|dashboard|credits|advisor/i.test(t), t.match(/.{0,60}(company AI|dashboard|credits|advisor).{0,60}/i)?.[0]);
@@ -852,7 +864,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   check("docs: the anchors linked from elsewhere stay (#weekly-review, #support)", ['id="weekly-review"', 'id="support"'].every((a) => docs.includes(a)));
   // Served in the site's look (info-pages.ts): the text between the page's own header and footer, word for word
   const text = (h) => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-  for (const f of ["terms", "privacy", "terms-2027-02-01", "privacy-2027-02-01", "terms-2027-02-01-b", "privacy-2027-02-01-b", "terms-2027-02-01-c", "privacy-2027-02-01-c", "security", "dpa", "domain-data", "docs", "docs-google-workspace-mail", "docs-microsoft-365-mail"]) {
+  for (const f of ["terms", "privacy", "terms-2027-02-01", "privacy-2027-02-01", "terms-2027-02-01-b", "privacy-2027-02-01-b", "terms-2027-02-01-c", "privacy-2027-02-01-c", "terms-2027-02-01-d", "privacy-2027-02-01-d", "security", "dpa", "domain-data", "docs", "docs-google-workspace-mail", "docs-microsoft-365-mail"]) {
     const src = readFileSync(join(root, `public/${f}.html`), "utf8");
     const out = m.inSiteLook(src, `/${f.replace(/^docs-/, "docs/")}`, { toc: f === "docs" });
     // Between the site's markers (the hashed terms and privacy: their old header and footer)

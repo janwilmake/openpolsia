@@ -95,7 +95,12 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, seen: {
   return (await late()).worker.fetch(request, env, ctx, began, fresh);
 }
 // Open Access (app-open-gate.ts): the 402, an agent's top-up and the pages under /.firmkit/
-appEdge.openHooks = { refused: async (env, a) => (await late()).openHooks.refused(env, a), autoPay: async (env, a) => (await late()).openHooks.autoPay(env, a) };
+appEdge.openHooks = {
+  refused: async (env, a) => (await late()).openHooks.refused(env, a),
+  autoPay: async (env, a) => (await late()).openHooks.autoPay(env, a),
+  payOrder: async (env, a) => (await late()).openHooks.payOrder(env, a),
+  refundOrder: async (env, a) => (await late()).openHooks.refundOrder(env, a)
+};
 appEdge.openPages = async (request, env, ctx, target, rec) => (await late()).openPages(request, env, ctx, target, rec);
 // For our own pages read from inside the Worker (self-fetch.ts)
 setSelfHandler((request, env, ctx) => answer(request, env, ctx));

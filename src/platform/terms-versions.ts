@@ -52,6 +52,8 @@ import terms20270201bHTML from "../../public/terms-2027-02-01-b.html";
 import privacy20270201bHTML from "../../public/privacy-2027-02-01-b.html";
 import terms20270201cHTML from "../../public/terms-2027-02-01-c.html";
 import privacy20270201cHTML from "../../public/privacy-2027-02-01-c.html";
+import terms20270201dHTML from "../../public/terms-2027-02-01-d.html";
+import privacy20270201dHTML from "../../public/privacy-2027-02-01-d.html";
 import { renderPricePage } from "./pages/price-pages";
 import { sha256Hex } from "./encode";
 import { BV, partyOf } from "./entity";
@@ -80,7 +82,13 @@ export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; ter
   // their line under the title and their privacy link). No notice: opt-in,
   // the owner agrees to the text first. effectiveAt is a placeholder: set to
   // just after #870 ships, then published (research/notice-mailer.md).
-  { id: "2027-02-01-c", effectiveAt: "2026-12-23T12:00:00Z", terms: terms20270201cHTML, privacy: privacy20270201cHTML }
+  { id: "2027-02-01-c", effectiveAt: "2026-12-23T12:00:00Z", terms: terms20270201cHTML, privacy: privacy20270201cHTML },
+  // 2027-02-01-c (locked from its date) and orders in other companies' apps:
+  // what is charged and sent after a yes in the chat, what happens when it
+  // isn't placed, what is kept. No notice: opt-in, and it takes the new line
+  // at the switch (account-pages.ts CONFIRM_RISK). effectiveAt is a
+  // placeholder: set to just after the ship, then published.
+  { id: "2027-02-01-d", effectiveAt: "2026-12-26T12:00:00Z", terms: terms20270201dHTML, privacy: privacy20270201dHTML }
 ];
 
 /** The page /terms or /privacy serves at `now`: the newest scheduled
