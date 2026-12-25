@@ -193,7 +193,7 @@ export function d1(db: DatabaseSync): D1Database {
 setComputerMayOpen(true);
 /** The app's company, ComputerPlease */
 export const SELLER = COMPUTER_COMPANY;
-/** Jan's companies ComputerPlease (the seller) and side; Sam's shop and Kim's cafe */
+/** Our own companies ComputerPlease (the seller) and side; Sam's shop and Kim's cafe */
 export function computerWorld(extra: Record<string, unknown> = {}, mount?: string) {
   const main = new DatabaseSync(":memory:");
   for (const f of readdirSync(join(ROOT, "migrations")).filter((f) => f.endsWith(".sql")).sort()) main.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));

@@ -153,7 +153,7 @@ export const CLIENTS: ClientGuide[] = [
         <li>In a chat: <strong>+ → Connectors</strong>, turn OpenPolsia on.</li>
       </ol>`,
     more: `<p><strong>With Always allow</strong>: live payments and refunds and ad campaigns still wait for your click, unless you turned on Confirm in the chat. Before it deletes a company or posts, Claude is told to ask you. Email goes out at once.</p>
-      <p><strong>With Confirm in the chat on</strong> (your Account page): leave <code>confirmAction</code> on ask, that is safer. Always allow is for voice: your yes in the chat is then the only confirmation. <a href="/help#voice">Voice: the two settings</a>.</p>
+      <p><strong>With Confirm in the chat on</strong> (your Account page): leave <code>confirmAction</code> on ask, that is safer. Always allow is for voice: your yes in the chat is then the only confirmation, also for orders in other companies' apps with your saved card. <a href="/help#voice">Voice: the two settings</a>.</p>
       <p>Team and Enterprise: an Owner adds it under <strong>Organization settings → Connectors</strong>; members then <strong>Connect</strong> it under Customize → Connectors. Claude keeps asking? The Owner sets the tools to <strong>Always allow</strong> there, under <strong>Tools</strong>; then you do the same for yourself. <a href="/help#admin">A text for your admin</a>.</p>
       <p class="note">The Free plan allows one custom connector. Claude Cowork uses the same connector: <a href="/claude-cowork">Cowork guide</a>.</p>
       <p><strong>On your phone</strong>: add it once in the phone's browser. It then shows in the Claude app on iOS and Android. On Android, does the button open the Claude app? Copy its link and paste it in your browser. More: <a href="/phone">your phone</a>.</p>
@@ -176,7 +176,7 @@ export const CLIENTS: ClientGuide[] = [
     faq: [
       ["Which Claude plans can add it?", "Every plan can add a custom connector; the Free plan allows one. On Team and Enterprise an Owner adds it for the organization first."],
       ["Does it work on my phone?", "Yes. A connector you add on claude.ai is there in the desktop and mobile apps too."],
-      ["Can Claude spend money or post without me?", "A live Stripe write waits for your click on a confirmation link. Only if you turn on Confirm in the chat (your Account page, off by default) does your yes in the chat count instead. With a saved card and auto-recharge or a monthly top-up, Claude can buy a domain or a phone number within your limits. A post waits as a card, and Claude is told to approve it only when you say so."],
+      ["Can Claude spend money or post without me?", "A live Stripe write waits for your click on a confirmation link. Only if you turn on Confirm in the chat (your Account page, off by default) does your yes in the chat count instead; Claude can then also order in other companies' apps with your saved card, each order after your yes. With a saved card and auto-recharge or a monthly top-up, Claude can buy a domain or a phone number within your limits. A post waits as a card, and Claude is told to approve it only when you say so."],
       ["Can Claude build a website without OpenPolsia?", 'It can write one and share it as a page with a link. Your own domain and payments need a host and Stripe. <a href="/can-claude-build-a-website">Three ways, side by side</a>.'],
       ["What does it cost?", 'Free to start. {{COST_LINE}} See <a href="/pricing">pricing</a>.']
     ]
@@ -391,7 +391,7 @@ export const CLIENTS: ClientGuide[] = [
     faq: [
       ["Is Grok Bot the same as Grok?", 'No. Grok is the chat on grok.com (<a href="/grok">its guide</a>). Grok Bot is an agent with its own computer that keeps working when you\'re away.'],
       ["Which plan has Grok Bot?", "Premium, Super or Ultra of The X Subscription, and SuperGrok or X Premium+ if you still have it. OpenPolsia itself is free to start."],
-      ["Can my Bot spend money or post without me?", "A live payment waits for your own click in OpenPolsia. Only if you turn on Confirm in the chat (your Account page, off by default) does your yes in the chat count instead. With a saved card and auto-recharge or a monthly top-up, your Bot can buy a domain or a phone number within your limits. A post waits as a card, and your Bot is told to approve it only when you say so."]
+      ["Can my Bot spend money or post without me?", "A live payment waits for your own click in OpenPolsia. Only if you turn on Confirm in the chat (your Account page, off by default) does your yes in the chat count instead; your Bot can then also order in other companies' apps with your saved card, each order after your yes. With a saved card and auto-recharge or a monthly top-up, your Bot can buy a domain or a phone number within your limits. A post waits as a card, and your Bot is told to approve it only when you say so."]
     ]
   },
   // ------------------------------------------------------- Dots (in ChatGPT)

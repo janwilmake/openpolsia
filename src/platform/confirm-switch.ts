@@ -4,6 +4,7 @@
 import type { Env } from "./types";
 import type { EmailLink } from "./email-layout";
 import { brandOf } from "./brand";
+import { ORDER_TERMS } from "./order-terms";
 import { CONFIRM_LABEL, CONFIRM_RISK } from "./pages/account-pages";
 import { sendPlatformEmail } from "../capabilities/email/mail";
 import type { McpToolDef } from "../mcp/mcp-tools";
@@ -12,13 +13,25 @@ import type { McpToolDef } from "../mcp/mcp-tools";
 export const CONFIRM_MINUTES = 15;
 export { CONFIRM_LABEL, CONFIRM_RISK };
 
-/** On for this user now? Throws when it can't be read. */
-export async function isOn(db: D1Database, userId: string): Promise<boolean> {
-  return !!(await db.prepare(`SELECT 1 AS x FROM confirm_in_chat WHERE user_id = ? AND off_at IS NULL`).bind(userId).first());
+/** On for this user now: the line they agreed to; null: off. Turned on
+ *  before the terms with orders (ORDER_TERMS) were in force, or without an
+ *  acceptance of them (or later ones) on record: not that line, so orders
+ *  ask them again. Throws when it can't be read. */
+export async function confirmAgreed(db: D1Database, userId: string, now = Date.now()): Promise<string | null> {
+  const from = Date.parse(ORDER_TERMS.effectiveAt);
+  const r = await db
+    .prepare(
+      `SELECT agreed, on_at, EXISTS (SELECT 1 FROM user_terms t LEFT JOIN terms_version v ON v.id = t.version_id
+         WHERE t.user_id = c.user_id AND t.status = 'accepted' AND (t.version_id = ? OR v.effective_at >= ?)) AS orders FROM confirm_in_chat c WHERE user_id = ? AND off_at IS NULL`
+    )
+    .bind(ORDER_TERMS.id, new Date(from).toISOString(), userId)
+    .first<{ agreed: string; on_at: string; orders: number }>();
+  return !r ? null : now >= from && (Date.parse(r.on_at) < from || !r.orders) ? "under earlier terms" : r.agreed;
 }
+export const isOn = async (db: D1Database, userId: string): Promise<boolean> => (await confirmAgreed(db, userId)) !== null;
 
 /** ... for the Account page: off when it can't be read. */
-export const confirmInChatOn = (db: D1Database, userId: string): Promise<boolean> => isOn(db, userId).catch(() => false);
+export const confirmInChatOn = (db: D1Database, userId: string): Promise<string | null> => confirmAgreed(db, userId).catch(() => null);
 
 /** The founder's own click on the Account page (account-routes.ts): the only
  *  caller. On: what they agreed to and when, and an email. Off: the codes

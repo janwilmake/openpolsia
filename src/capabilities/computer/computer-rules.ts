@@ -52,8 +52,6 @@ export const WAIT = {
   save: 10 * MIN
 };
 
-/** The container stays this long between our calls */
-export const BOX_IDLE_MS = 10 * MIN;
 export const WORK = "/work";
 /** Scripts, exit codes and process ids of the jobs (not kept) */
 export const CTL = "/tmp/.computer";

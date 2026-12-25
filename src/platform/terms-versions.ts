@@ -32,6 +32,9 @@
 //     same line (mcp-members.ts handoverPage).
 //   - accepted, how "start": the button of the start flow ("Jan builds it
 //     for me"), when a company was made there; none since 24 Dec 2026.
+//   - accepted, how "confirm": "Confirm in the chat" turned on, on the
+//     Account page, under "Turning it on accepts our Terms"
+//     (account-routes.ts).
 //   - accepted, how "accept": OK on the dashboard's one line (POST
 //     /api/terms/accept): about new terms, shown after a notice until the
 //     version takes effect; or about the terms in force, for an account
@@ -52,6 +55,9 @@ import terms20270201bHTML from "../../public/terms-2027-02-01-b.html";
 import privacy20270201bHTML from "../../public/privacy-2027-02-01-b.html";
 import terms20270201cHTML from "../../public/terms-2027-02-01-c.html";
 import privacy20270201cHTML from "../../public/privacy-2027-02-01-c.html";
+import terms20270201dHTML from "../../public/terms-2027-02-01-d.html";
+import privacy20270201dHTML from "../../public/privacy-2027-02-01-d.html";
+import { ORDER_TERMS } from "./order-terms";
 import { renderPricePage } from "./pages/price-pages";
 import { sha256Hex } from "./encode";
 import { BV, partyOf } from "./entity";
@@ -80,7 +86,13 @@ export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; ter
   // their line under the title and their privacy link). No notice: opt-in,
   // the owner agrees to the text first. effectiveAt is a placeholder: set to
   // just after #870 ships, then published (research/notice-mailer.md).
-  { id: "2027-02-01-c", effectiveAt: "2026-12-23T12:00:00Z", terms: terms20270201cHTML, privacy: privacy20270201cHTML }
+  { id: "2027-02-01-c", effectiveAt: "2026-12-23T12:00:00Z", terms: terms20270201cHTML, privacy: privacy20270201cHTML },
+  // 2027-02-01-c (locked from its date) and orders in other companies' apps:
+  // what is charged and sent after a yes in the chat, what happens when it
+  // isn't placed, what is kept. No notice: opt-in, and it takes the new line
+  // at the switch (account-pages.ts CONFIRM_RISK). Its date: order-terms.ts;
+  // nothing can be ordered before it is in force and published.
+  { ...ORDER_TERMS, terms: terms20270201dHTML, privacy: privacy20270201dHTML }
 ];
 
 /** The page /terms or /privacy serves at `now`: the newest scheduled
@@ -186,11 +198,15 @@ const lockedSql = (idExpr: string) =>
   `(EXISTS (SELECT 1 FROM user_terms WHERE version_id = ${idExpr})
     OR EXISTS (SELECT 1 FROM notice_send s JOIN notice n ON n.id = s.notice_id WHERE n.terms_version = ${idExpr} AND s.status <> 'skipped'))`;
 
-/** Accepted: the version in force (consent, sign-in, takeover, start) or a given published version
+/** Accepted: the version in force (consent, sign-in, takeover, start, confirm) or a given published version
  *  (the dashboard's OK). A notified row becomes accepted; an accepted one
  *  stays as it was. Returns the version id, or null when there is none. */
-export async function recordAccepted(db: D1Database, userId: string, how: "consent" | "accept" | "start" | "sign-in" | "takeover", versionId?: string, now = Date.now()): Promise<string | null> {
-  const v = versionId ? await getVersion(db, versionId) : await versionInForce(db, now);
+export async function recordAccepted(db: D1Database, userId: string, how: "consent" | "accept" | "start" | "sign-in" | "takeover" | "confirm", versionId?: string, now = Date.now()): Promise<string | null> {
+  let v: Pick<TermsVersion, "id" | "effective_at"> | null = versionId ? await getVersion(db, versionId) : await versionInForce(db, now);
+  // The switch, while /terms serves the version with orders and nobody
+  // published it yet: that is what they saw and accepted
+  const from = Date.parse(ORDER_TERMS.effectiveAt);
+  if (how === "confirm" && !versionId && now >= from && !(v && Date.parse(v.effective_at) >= from)) v = { id: ORDER_TERMS.id, effective_at: ORDER_TERMS.effectiveAt };
   if (!v || !userId) return null;
   await db
     .prepare(

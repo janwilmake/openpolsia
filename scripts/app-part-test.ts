@@ -102,11 +102,11 @@ import { build, type Metafile } from "esbuild";
 // (24 Dec 2026, /billing's daily chart: the days to D1 went behind late(),
 // usage-days.ts; where an account stands moved out of billing-cycle.ts to
 // billing-state.ts, so its notices and statements left this part: 13 KB less)
-// 1374: the cloud computer (25 Dec 2026, computer.ts): its object, its way out
+// 1375: the cloud computer (25 Dec 2026, computer.ts): its object, its way out
 // and env.COMPUTER are classes of this part, which only pass on (the work is
 // behind late(), computer-work.ts); an app's image answer shown in the chat
-// (shown-image.ts, for callAs), 4 KB
-const MAX_FIRST_KB = 1374;
+// (shown-image.ts, for callAs), 5 KB
+const MAX_FIRST_KB = 1375;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 // 381: App Provenance's second review (21 Dec 2026): the app's Link parsed

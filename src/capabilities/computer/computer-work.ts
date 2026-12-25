@@ -10,8 +10,8 @@ import { COMPUTER_FOLDER, filesEverywhere } from "../../platform/region-files";
 import { selfFetch } from "../../platform/self-fetch";
 import type { Env } from "../../platform/types";
 import { readCaller } from "../hosting/app-open-token";
-import type { AppComputerProps, Answer, WayProps, Who } from "./computer";
-import { BOX_IDLE_MS, COMPUTER_LIMITS as L, CTL, DAY, JOB_ENV, MIN, PACK_PY, TOOLS, TOOLS_VERSION, TRUST, WAIT, WORK, jobKill, jobPoll, jobStart, shq, typeOf, workPath } from "./computer-rules";
+import { BOX_IDLE_MS, type AppComputerProps, type Answer, type WayProps, type Who } from "./computer";
+import { COMPUTER_LIMITS as L, CTL, DAY, JOB_ENV, MIN, PACK_PY, TOOLS, TOOLS_VERSION, TRUST, WAIT, WORK, jobKill, jobPoll, jobStart, shq, typeOf, workPath } from "./computer-rules";
 
 // ---------- The app's binding ----------
 

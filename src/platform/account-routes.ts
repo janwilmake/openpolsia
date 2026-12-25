@@ -3,6 +3,7 @@
 // link and the deletion's confirm link: both emailed to the account's
 // address, and both opened signed in as that account (the founder's browser
 // session).
+import { recordAccepted } from "./terms-versions";
 import { type Auth } from "./auth";
 import { signInRedirect } from "./sign-in";
 import type { Env } from "./types";
@@ -87,6 +88,8 @@ export async function handleAccountRoutes(request: Request, env: Env, ctx: Pick<
     if (on && !(await useStepup(request, env, session.user.id, FOR_CHAT))) {
       return Response.json({ ok: false, error: "Turning it on needs your passkey.", verify: verifyHref("/account"), purpose: FOR_CHAT }, { status: 403, headers: { "Cache-Control": "no-store" } });
     }
+    // The card says it accepts the terms: kept first (not kept: it stays off)
+    if (on) await recordAccepted(env.DB, session.user.id, "confirm");
     await setConfirmInChat(env, session.user.id, on);
     return Response.json({ ok: true }, { headers: { "Cache-Control": "no-store", ...(on ? { "Set-Cookie": STEPUP_CLEAR } : {}) } });
   }
@@ -103,7 +106,7 @@ export async function handleAccountRoutes(request: Request, env: Env, ctx: Pick<
     return new Response(null, { status: 303, headers: { Location: r.to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
   }
 
-  // Agents buying (agent-mandate.ts): the person's own mandate, its page
+  // Agents buying (agent-mandate.ts): the person's own mandate; its card is on /account
   if (p === AGENTS_BUYING_PATH) return handleAgentsBuying(request, env, url, auth);
 
   if (!p.startsWith(DELETE_PATH)) return null;

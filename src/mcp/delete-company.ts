@@ -110,13 +110,14 @@ export async function deleteForOwner(
 }
 
 /** Callers' unused prepaid credit in the company's apps (Open Access,
- *  app-open-pages.ts): what to refund before the company can go. A check
+ *  app-open-pages.ts), or orders that aren't settled: what to refund before the company can go. A check
  *  that fails refuses too: it is the callers' money. */
 async function openCreditBlock(env: Env, companyId: string): Promise<string | null> {
   if (!env.APP_OPEN) return null;
   try {
-    const left = await (await late()).openCreditLeft(env, companyId);
-    return left ? left.text.replace(/^Not deleted: /, "Not deleted: in its apps, ") : null;
+    const l = await late();
+    const left = (await l.openCreditLeft(env, companyId))?.text ?? (await l.openOrdersLeft(env, companyId));
+    return left?.replace(/^Not deleted: /, "Not deleted: in its apps, ") ?? null;
   } catch (e) {
     return `The prepaid credit of its apps' callers couldn't be checked (${String((e as Error)?.message || e).slice(0, 120)}); try again in a minute.`;
   }
@@ -252,14 +253,15 @@ const sameAsShown = (now: { mark: string; warn: string }, shown: { mark: string;
  *  for those (Stripe, Open Access) are here only. */
 async function whatGoes(env: Env, c: Co, userId: string): Promise<{ goes: string[]; again: string[]; keeps: Keeps; mark: string; warn: string; also: string }> {
   const db = env.DB;
-  const [base, served, files, subs, ads, credit] = await Promise.all([
+  const [base, served, files, subs, ads, credit, orders] = await Promise.all([
     listMark(env, c, userId),
     tried(db.prepare(`SELECT hostname, app_name AS app FROM custom_domain WHERE company_id = ? AND added_by IS NULL ORDER BY hostname`).bind(c.id).all<{ hostname: string; app: string }>().then((r) => r.results ?? []), []),
     tried(db.prepare(`SELECT files, bytes FROM file_total WHERE company_id = ?`).bind(c.id).first<{ files: number; bytes: number }>(), null),
     liveSubscriptions(env, c.id),
     // (ads-balance.ts balanceOf: micros of a dollar, the owner's credit set aside for this company's ads)
     tried(db.prepare(`SELECT COALESCE(SUM(amount_micros), 0) AS n FROM ad_balance_ledger WHERE company_id = ? AND user_id = ?`).bind(c.id, userId).first<{ n: number }>().then((r) => Number(r?.n) || 0), 0),
-    env.APP_OPEN ? tried(late().then((l) => l.openCreditLeft(env, c.id)), null) : Promise.resolve(null)
+    env.APP_OPEN ? tried(late().then((l) => l.openCreditLeft(env, c.id)), null) : Promise.resolve(null),
+    env.APP_OPEN ? tried(late().then((l) => l.openOrdersLeft(env, c.id)), null) : Promise.resolve(null)
   ]);
   const { facts, keeps, again, hosts, mail, team, mark, warn, breaks } = base;
   // What stops that others see: a live app (its addresses, its crons), another company's addresses on a domain bought here
@@ -274,7 +276,8 @@ async function whatGoes(env: Env, c: Co, userId: string): Promise<{ goes: string
       (b) =>
         `Warning: ${b.domain} is registered here and ${b.companies.join(", ")} serve${b.companies.length === 1 ? "s" : ""} ${b.hosts.slice(0, 5).join(", ")}${b.hosts.length > 5 ? ` and ${b.hosts.length - 5} more` : ""} on it: deleted too, it isn't renewed and ${b.hosts.length === 1 ? "that address stops" : "those addresses stop"} when it ends; boughtHere "move" keeps them.`
     ),
-    ...(credit ? [`Warning: ${many(credit.callers, "caller")} of its apps hold ${credit.owed} of unused prepaid credit: it is their money, refunded first (the delete waits for it).`] : [])
+    ...(credit ? [`Warning: ${many(credit.callers, "caller")} of its apps hold ${credit.owed} of unused prepaid credit: it is their money, refunded first (the delete waits for it).`] : []),
+    ...(orders ? [orders.replace(/^Not deleted: /, "Warning: the delete waits: in its apps, ")] : [])
   ];
   const objects = facts.objects ?? 0;
   const goes = [

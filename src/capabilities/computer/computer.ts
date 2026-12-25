@@ -29,7 +29,6 @@ import { boxOf } from "../../platform/container";
 import { firstHere } from "../../platform/fresh-server";
 import { regionEnv } from "../../platform/region-files";
 import type { Env } from "../../platform/types";
-import { BOX_IDLE_MS } from "./computer-rules";
 import type { ComputerWork } from "./computer-work";
 
 declare module "../../platform/types" {
@@ -38,6 +37,10 @@ declare module "../../platform/types" {
     COMPUTERS?: DurableObjectNamespace;
   }
 }
+
+/** The container stays this long between our calls. (Here, not in
+ *  computer-rules.ts: that is of the work only, and would load with every app) */
+export const BOX_IDLE_MS = 10 * 60_000;
 
 /** "computer" in openpolsia.json: who may use it. "owner": only companies of
  *  the app's own owner; "open": every company that calls */
