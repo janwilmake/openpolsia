@@ -39,7 +39,10 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { fakeStorage } from "./app-fakes";
+import { edgeControlOf, fakeCompany, fakeLoader, fakeStorage } from "./app-fakes";
+import { AppEdge } from "../src/capabilities/hosting/app-edge";
+import { useAppTool } from "../src/capabilities/hosting/app-call";
+import { resolveCompanyHost } from "../src/capabilities/hosting/company-host";
 import { appConfigOf } from "../src/capabilities/hosting/app-config";
 import { parseOpen } from "../src/capabilities/hosting/app-open-config";
 import { CALLER_HEADER, CALLER_TOKEN_HEADER, KEY_COOKIE, OPEN_ONLY_HEADER, callerId, firmkitName, ipHash, keyOf, openCall, openStub, withoutKeyCookie, type OpenOutcome } from "../src/capabilities/hosting/app-open-gate";
@@ -1560,6 +1563,102 @@ await test("(M4) orders: the emails go to who ordered, also after the company ch
     autoPayStripe.refund = real;
     await t.later(50 * 60);
     assert.deepEqual([orderRow(t, r.order.id).status, t.to("payer").length, t.to("new").length], ["failed", 2, 0]);
+  } finally {
+    t.done();
+  }
+});
+
+/** co1's app "api" really deployed, behind the real edge and gate, on its own
+ *  domain shirts.example (www goes on to it), and co2's useApp calling it */
+async function ownDomainWorld() {
+  const t = orderWorld();
+  const row = (table: string, r: Record<string, unknown>) => {
+    const cols = t.w.q(`PRAGMA table_info(${table})`);
+    for (const c of cols) if (c.notnull && c.dflt_value === null && !(c.name in r)) r[c.name] = c.type === "INTEGER" ? 0 : "x";
+    t.w.main.prepare(`INSERT INTO ${table} (${Object.keys(r).join(", ")}) VALUES (${Object.keys(r).map(() => "?").join(", ")})`).run(...(Object.values(r) as any[]));
+  };
+  const on = { company_id: "co1", status: "active", ssl_status: "active", verified_at: "2026-12-01T00:00:00Z" };
+  row("custom_domain", { ...on, hostname: "shirts.example", app_name: "api", env: "production", cf_id: "cf1", is_primary: 1 });
+  row("domain_alias", { ...on, hostname: "www.shirts.example", primary_hostname: "shirts.example", cf_id: "cf2" });
+  const co = fakeCompany({ companyId: "co1" });
+  co.write("apps/api/index.js", `export default { async fetch(r) {
+    const id = r.headers.get("firmkit-order");
+    if (!id) return Response.json({ order: "One shirt, " + (await r.json()).size }, { status: 402, headers: { "X-Order-Price": "2495" } });
+    return Response.json({ number: 7, id, price: r.headers.get("firmkit-order-price"), host: new URL(r.url).host, body: await r.json() });
+  } };`);
+  co.write("apps/api/openpolsia.json", JSON.stringify({ open: { free: { ip: 2, firmkit: 9 }, price: 5 } }));
+  const d: any = await co.apps.deploy({ name: "api", goLive: true }, "co1");
+  assert.equal(d.error, undefined, String(d.error));
+  const edge = new AppEdge({ now: () => Date.now(), control: () => edgeControlOf(co.apps), limits: { flushMs: 5 } });
+  edge.openHooks = openHooks;
+  const env: any = { ...t.w.env, LOADER: fakeLoader().loader, FILES: {}, APP_HOST: co.workerEnv.APP_HOST, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ fetch: (r: Request) => co.apps.serveFromWorker(r), openLog: async () => {} }) } };
+  const pending: Promise<unknown>[] = [];
+  const ctx: any = { waitUntil: (p: Promise<unknown>) => void pending.push(p), exports: { AppGateway: (o: any) => ({ gateway: o.props }), AppFiles: (o: any) => ({ files: o.props }) } };
+  const hosts: string[] = [];
+  /** A request on a host, as worker.ts answers it: its app, or where it goes on to */
+  const serve = async (r: Request) => {
+    const { hostname } = new URL(r.url);
+    hosts.push(hostname);
+    const to = await resolveCompanyHost(r, env, hostname);
+    if (!to || to instanceof Response) return to ?? new Response("no such host", { status: 404 });
+    const res = await edge.serve(r, env, ctx, to);
+    await Promise.all(pending.splice(0));
+    return res;
+  };
+  const ask = (app: string, order?: any): Promise<any> => {
+    const tools = { apps: { inProcess: () => serve }, db: env.DB, env, companyId: "co2", companySlug: "co2", mcp: { userId: "u_payer", grantId: "g", origin: "https://openpolsia.com", role: "owner", ...(order ? { order } : {}) } } as any;
+    return (useAppTool(tools) as any).execute({ app, method: "POST", body: '{"size":"M"}' }, { toolCallId: "t", messages: [] });
+  };
+  const order = () => ({ id: "fkor_" + crypto.randomUUID().replace(/-/g, ""), cents: 2495, currency: "eur", userId: "u_payer", paymentMethod: "pm_saved" });
+  return { ...t, serve, ask, hosts, order };
+}
+
+await test("orders on the seller's own domain, through useApp, the real edge and gate: quoted, charged once and placed there, also by its www address", async () => {
+  const t = await ownDomainWorld();
+  try {
+    for (const app of ["https://shirts.example/shop", "https://www.shirts.example/shop"]) {
+      const q = await t.ask(app);
+      assert.deepEqual([q.order?.price, q.order?.currency, q.order?.request], [2495, "eur", "POST https://shirts.example/shop"], JSON.stringify(q));
+      assert.match(q.order.what, /One shirt, M/);
+      const charged = what(t).filter((c) => c === "charge").length;
+      const o = t.order();
+      const r = await t.ask(q.order.request.slice(5), { ...o, seller: { companyId: "co1", app: "api" } });
+      assert.deepEqual([r.order?.state, r.order?.charged], ["placed", true], JSON.stringify(r));
+      const said = JSON.parse(/\{.*\}/.exec(r.body)![0]);
+      assert.deepEqual(said, { number: 7, id: o.id, price: "2495", host: "shirts.example", body: { size: "M" } });
+      assert.equal(what(t).filter((c) => c === "charge").length, charged + 1);
+      const c = t.calls.at(-1)!;
+      assert.deepEqual([c.what, c.account, c.args.amount, c.args.currency], ["charge", "acct_co1", 2495, "eur"]);
+      assert.deepEqual([orderRow(t, o.id).status, orderRow(t, o.id).reason], ["succeeded", "placed"]);
+      // (a deployed app's objects have its own incarnation in their names)
+      const at = [...t.w.storages.keys()].find((n) => n.startsWith("co1:api:production:__open:") && n.endsWith("/" + orderRow(t, o.id).caller_id))!;
+      assert.equal((t.w.storages.get(at).db as DatabaseSync).prepare("SELECT balance FROM who").get()!.balance, 0, "no credit left of it");
+      wait(t);
+    }
+    assert.deepEqual([...new Set(t.hosts)], ["shirts.example"], "nothing was sent to www");
+  } finally {
+    t.done();
+  }
+});
+
+await test("orders on the seller's own domain: its token is refused on the app's other hosts (its address here, www) and theirs on it; no charge, the app not run", async () => {
+  const t = await ownDomainWorld();
+  try {
+    const APP = "api--co1.openpolsia.app";
+    const send = async (signedFor: string, to: string) => {
+      const order = t.order();
+      const token = (await signCaller(t.w.env, { caller: { companyId: "co2", app: "useApp" }, target: { companyId: "co1", app: "api" }, host: signedFor, method: "POST", path: "/shop", order }))!;
+      const res = await t.serve(new Request(`https://${to}/shop`, { method: "POST", body: '{"size":"M"}', headers: { [CALLER_TOKEN_HEADER]: token, [OPEN_ONLY_HEADER]: "1" } }));
+      return { status: res.status, state: res.headers.get("Firmkit-Order-State"), text: await res.text(), row: orderRow(t, order.id) };
+    };
+    for (const [signedFor, to] of [["shirts.example", APP], ["shirts.example", "www.shirts.example"], [APP, "shirts.example"], ["www.shirts.example", "shirts.example"]]) {
+      const r = await send(signedFor, to);
+      assert.ok(to === "www.shirts.example" ? r.status >= 300 : r.status === 401, `${signedFor} -> ${to}: ${r.status} ${r.text.slice(0, 200)}`);
+      assert.deepEqual([r.state, r.row, t.calls.length], [to === "www.shirts.example" ? null : "refused", undefined, 0], `${signedFor} -> ${to}`);
+      assert.doesNotMatch(r.text, /number/);
+    }
+    // The same token on its own host is good
+    assert.equal((await send("shirts.example", "shirts.example")).state, "placed");
   } finally {
     t.done();
   }

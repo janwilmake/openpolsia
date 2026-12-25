@@ -1125,6 +1125,10 @@ await test("an order in another company's app: a code only for the payer with a 
       assert.equal((await quote()).actions.length, 1, n);
     }
     name("Cas Co");
+    at = "https://casshirts.example/shop";
+    const there = await quote();
+    assert.equal(there.actions.length, 1, there.raw);
+    assert.match(there.actions[0].what, /for an order at casshirts\.example\.[\s\S]*POST https:\/\/casshirts\.example\/shop with: /, "a seller's own domain, named as it is");
     at = "https://firmkit-pay.example/order";
     assert.match((await quote()).note, /it isn't theirs/, "an own domain with our name");
     at = "https://xn--frmkit-q4a.example/order";
