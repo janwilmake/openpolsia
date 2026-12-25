@@ -13,7 +13,9 @@
 //
 // Run: node scripts/check.mjs computer-tool
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { lookAt } from "../src/capabilities/computer/computer-look";
 import { SELLER, computerWorld, later } from "./computer-fake";
 import { fakeCompany } from "./app-fakes";
 import { fileObjects } from "./file-index-fakes";
@@ -640,6 +642,29 @@ await test("look: the result as an image in the answer (with ffmpeg here), or wh
     const a = await x.side.raw({ command: cmd, look: out });
     assert.deepEqual([a.content[1]?.type, a.content[1]?.mimeType, a.content[1]?.data.slice(0, 4)], ["image", "image/jpeg", "/9j/"], a.content[0].text);
   }
+});
+
+await test("look at: moments or a piece of a video; anything else is refused before a computer starts", async () => {
+  assert.deepEqual(["1.5, 0:12", "0:01:02.5", "0:10-0:20", "3-4.5"].map(lookAt), [{ at: [1.5, 12] }, { at: [62.5] }, { from: 10, to: 20 }, { from: 3, to: 4.5 }]);
+  assert.deepEqual(["", "end", "5-3", "1-2-3", "1,,2", "1;rm", Array(25).fill("1").join(",")].map(lookAt), Array(7).fill(null));
+  const x = world();
+  assert.match((await x.side.call({ command: "true", look: "v.mp4", at: "5-3" })).error, /moments like/);
+  assert.match((await x.side.call({ command: "true", at: "1" })).error, /goes with look/);
+  assert.equal(x.own("side")?.box.started.length ?? 0, 0);
+  const ready = spawnSync("sh", ["-c", "command -v ffmpeg && python3 -c 'import numpy, PIL'"]).status === 0;
+  if (!ready) return;
+  await x.side.call({ command: "ffmpeg -v error -f lavfi -i testsrc=s=320x240:d=3 -f lavfi -i sine=d=3 -pix_fmt yuv420p v.mp4" });
+  const wide = async (at?: string) => {
+    const a = await x.side.raw({ command: `true ${at}`, look: "v.mp4", ...(at ? { at } : {}) });
+    assert.equal(a.content[1]?.mimeType, "image/jpeg", a.content[0].text);
+    const jpg = Buffer.from(a.content[1].data, "base64");
+    // (its size is after the SOF mark)
+    const i = jpg.indexOf(Buffer.from([0xff, 0xc0]));
+    return [jpg.readUInt16BE(i + 7), jpg.readUInt16BE(i + 5)].join("x");
+  };
+  const all = [await wide(), await wide("0.5,2"), await wide("1-2")];
+  assert.equal(new Set(all).size, 3, `three pictures: ${all}`);
+  assert.match(JSON.parse((await x.side.raw({ command: "true", look: "v.mp4", at: "0:20-0:30" })).content[0].text).look, /ends at 0:03/);
 });
 
 for (const w of worlds) await w.stop();

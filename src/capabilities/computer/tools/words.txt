@@ -53,7 +53,8 @@ def write(path, text):
     os.replace(path + ".part", path)
 
 def hear(path, language):
-    subprocess.run(["bash", os.path.join(os.path.dirname(os.path.abspath(__file__)), "install.sh"), "words"], check=True)
+    if subprocess.run(["bash", os.path.join(os.path.dirname(os.path.abspath(__file__)), "install.sh"), "words"]).returncode:
+        sys.exit("The speech model couldn't be installed. Try again in a few minutes.")
     sys.path.insert(0, HOME + "/lib")
     from faster_whisper import WhisperModel
     model = WhisperModel(HOME + "/model", device="cpu", compute_type="int8", local_files_only=True)

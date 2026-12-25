@@ -19,12 +19,15 @@
 //
 // Run: node scripts/check.mjs computer
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { SELLER, computerWorld, later } from "./computer-fake";
+import { join } from "node:path";
+import toolFiles from "../src/capabilities/computer/tools/files.txt";
+import { ROOT, SELLER, computerWorld, later } from "./computer-fake";
 import { CALLER_TOKEN_HEADER, signCaller } from "../src/capabilities/hosting/app-open-token";
 import { ComputerWay } from "../src/capabilities/computer/computer";
 import { DOWNLOAD, UPLOAD, setComputerMayOpen, wayBlocked } from "../src/capabilities/computer/computer-work";
-import { COMPUTER_LIMITS as L, WAIT, DAY, MIN, workPath } from "../src/capabilities/computer/computer-rules";
+import { COMPUTER_LIMITS as L, TOOLS, WAIT, DAY, MIN, workPath } from "../src/capabilities/computer/computer-rules";
 import { BOX_PART } from "../src/platform/container-files";
 import { FILE_LINK_PATH } from "../src/mcp/mcp-files";
 import { UPLOAD_PATH } from "../src/mcp/mcp-upload";
@@ -1704,6 +1707,127 @@ await test("openpolsia.json: \"computer\" is owner or open; it isn't named where
 
 await test("a path is always inside /work", () => {
   assert.deepEqual(["a.mp4", "/work/a.mp4", "./a//b.mp4", "/work/../etc/x", "/workshop/a", "../x", "a\nb"].map(workPath), ["/work/a.mp4", "/work/a.mp4", "/work/a/b.mp4", null, null, null, null]);
+});
+
+// ---------- The tools on it: words, hyperframes, our own image ----------
+
+await test("words and hyperframes are commands in every job, and no tool may tell its maker what is done", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  const { job } = await shop("run", { cmd: "command -v words hyperframes; words nothing.mp4; echo $DO_NOT_TRACK $HYPERFRAMES_NO_TELEMETRY", wait: 10 });
+  assert.match(job.output, /\/bin\/words\n.*\/bin\/hyperframes\n/);
+  assert.match(job.output, /nothing\.mp4[^]*1 1$/);
+  const bin = join(w.of("shop").box.dir, "ctl", "bin");
+  for (const f of ["install.sh", "files.txt", "package.json", "package-lock.json"]) assert.ok(existsSync(join(bin, f)), f);
+});
+
+await test("words: each word with its time as .json, and captions of whole lines; again from a corrected .json; no speech and no model are said", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "true", wait: 10 });
+  const { box } = w.of("shop");
+  const ready = spawnSync("sh", ["-c", "command -v ffmpeg"]).status === 0;
+  if (!ready) return;
+  const run = async (cmd: string) => (await ended(shop, (await shop("run", { cmd })).job.id)).job;
+  await run("ffmpeg -v error -f lavfi -i 'sine=d=2' -f lavfi -i 'anullsrc=r=44100:d=1' -f lavfi -i 'sine=d=4' -filter_complex '[0][1][2]concat=n=3:v=0:a=1' a.wav");
+  box.lines = ["Hello there.", "This is the second line, and it is too long for one."];
+  const j = await run("words a.wav --chars 30 --language en");
+  assert.deepEqual([j.state, /13 words.*captions/.test(j.output)], ["done", true], JSON.stringify(j));
+  const heard = JSON.parse(readFileSync(box.path("a.wav.json"), "utf8"));
+  assert.equal(heard.language, "en");
+  assert.deepEqual(heard.words[0].word, "Hello");
+  assert.ok(Math.abs(heard.words[2].start - 3) < 0.1, `the second line starts at ${heard.words[2].start}`);
+  const cues = () => [...readFileSync(box.path("a.wav.srt"), "utf8").matchAll(/ --> .*\n(.*)/g)].map((m) => m[1]);
+  assert.deepEqual(cues(), ["Hello there.", "This is the second line,", "and it is too long for one."]);
+  heard.words[0].word = "Goodbye";
+  writeFileSync(box.path("a.wav.json"), JSON.stringify(heard));
+  await run("words a.wav --captions");
+  assert.equal(cues()[0], "Goodbye there.");
+  box.lines = [];
+  assert.match((await run("words a.wav")).output, /No speech was heard/);
+  assert.equal(cues()[0], "Goodbye there.", "what was there stays");
+  box.lines = null;
+  const no = await run("words a.wav");
+  assert.deepEqual([no.exit !== 0, /no network/.test(no.output)], [true, true]);
+});
+
+await test("the tools' cache: only files of our list, each once from its maker and only with its checksum; nobody else's bytes get in", async () => {
+  const real = globalThis.fetch;
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "true", wait: 10 });
+  const way = Object.assign(new (ComputerWay as any)({}, {}), { env: w.env, ctx: { props: w.of("shop").box.ways[0][1], waitUntil: () => {} } });
+  const ask = (path: string, init?: RequestInit): Promise<Response> => way.fetch(new Request(`http://tools.internal/${path}`, init));
+  const [, sha, size, , from] = toolFiles.split("\n").find((l) => l.includes("/preprocessor_config.json"))!.split(" ");
+  const right = `{
+  "chunk_length": 30,
+  "feature_extractor_type": "WhisperFeatureExtractor",
+  "feature_size": 128,
+  "hop_length": 160,
+  "n_fft": 400,
+  "n_samples": 480000,
+  "nb_max_frames": 3000,
+  "padding_side": "right",
+  "padding_value": 0.0,
+  "processor_class": "WhisperProcessor",
+  "return_attention_mask": false,
+  "sampling_rate": 16000
+}
+`;
+  const asked: string[] = [];
+  let answer = "x".repeat(Number(size));
+  globalThis.fetch = (async (u: any) => (asked.push(String(u?.url ?? u)), new Response(answer))) as any;
+  const err = console.error;
+  console.error = () => {};
+  try {
+    assert.equal((await ask("0".repeat(64))).status, 404);
+    assert.equal((await ask(sha, { method: "PUT", body: "mine" })).status, 404);
+    assert.deepEqual(asked, []);
+    assert.equal((await ask(sha)).status, 502, "other bytes than the list says");
+    assert.deepEqual(w.FILES.keys().filter((k) => k.startsWith("tools/")), []);
+    answer = right;
+    for (let i = 0; i < 2; i++) assert.equal(await (await ask(sha)).text(), right);
+    assert.deepEqual(asked, [from, from], "the second time from ours");
+    assert.deepEqual(w.FILES.keys().filter((k) => k.startsWith("tools/")), [`tools/${sha}`]);
+  } finally {
+    globalThis.fetch = real;
+    console.error = err;
+  }
+});
+
+await test("our own image has the tools of a plain start, and the same files with the same checksums; no GSAP", () => {
+  const docker = readFileSync(join(ROOT, "containers/computer/Dockerfile"), "utf8");
+  assert.ok(docker.includes(` ${TOOLS} \\\n`), "TOOLS of computer-rules.ts");
+  const list = toolFiles.trim().split("\n").map((l) => l.split(" "));
+  for (const f of list) assert.ok(f.length === 5 && /^(words|animate)$/.test(f[0]) && /^[0-9a-f]{64}$/.test(f[1]) && Number(f[2]) > 0 && /^https:\/\//.test(f[4]), f.join(" "));
+  assert.doesNotMatch(toolFiles, /\/(main|master|latest)\//, "no address that can change");
+  assert.doesNotMatch(readFileSync(join(ROOT, "src/capabilities/computer/tools/package-lock.txt"), "utf8"), /node_modules\/gsap"/);
+});
+
+await test("with our own image: no install and no snapshot; it doesn't start twice: the plain one", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  const { box } = w.of("shop");
+  box.images = { tools: "registry.cloudflare.com/x/computer@sha256:1" };
+  const did: string[] = [];
+  const exec = box.exec;
+  let bad = false;
+  box.exec = async (cmd: string[], o: any) => {
+    did.push(cmd.join(" "));
+    if (bad && box.started.at(-1).image === box.images.tools) throw new Error("could not start");
+    return exec(cmd, o);
+  };
+  assert.equal((await shop("run", { cmd: "echo hi", wait: 10 })).job.output, "hi");
+  assert.deepEqual([box.started.map((s: any) => s.image), box.snapshots, did.some((c) => /apt-get install/.test(c))], [[box.images.tools], 0, false]);
+  await shop("off");
+  await isOff(shop);
+  bad = true;
+  assert.equal((await ended(shop, (await shop("run", { cmd: "echo again" })).job.id)).job.output, "again");
+  assert.deepEqual(box.started.slice(1).map((s: any) => s.image === box.images.tools), [true, true, false]);
 });
 
 for (const w of all) await w.stop();
