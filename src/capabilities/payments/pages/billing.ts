@@ -347,8 +347,8 @@ ${own
           ? "This card no longer works. Nothing is charged for this company until you change or remove it."
           : c.card.renewals
             ? "Only for this company: domains, their renewals and orders you confirm."
-            : "Only for this company: domains and orders you confirm. Renewals come from your wallet until you change this card.",
-      (c.card ? act("card", "Change", c.id, `Change ${c.name}'s card`) + act("card-remove", "Remove", c.id, `Remove ${c.name}'s card`) : "") + (c.details ? act("portal", "Details and invoices", c.id, `${c.name}: billing details and invoices`) : "")
+            : "Only for this company: domains and orders you confirm. Renewals come from your wallet. This card was given before companies had billing details of their own, so what it pays is on your account's invoices: press Change and give a card again to put both on this company.",
+      (c.card ? act("card", "Change", c.id, `Change ${c.name}'s card`) + act("card-remove", "Remove", c.id, `Remove ${c.name}'s card`) : "") + (c.details ? act("portal", "Billing details and invoices", c.id, `${c.name}: billing details and invoices`) : "")
     )
   )
   .join("\n")}

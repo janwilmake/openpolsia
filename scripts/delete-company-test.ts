@@ -39,6 +39,7 @@ import { confirmedAct } from "../src/mcp/confirmed-act";
 import { resolveCall } from "../src/mcp/tool-surface";
 import { accountTools, restoreCompanyCall, runAccountTool } from "../src/mcp/mcp-account";
 import { CompanyDO } from "../src/platform/company-do";
+import { companyStripe } from "../src/capabilities/payments/company-stripe";
 import { deleteCompanyEverything } from "../src/platform/companies";
 import { COMPANY_TRASH_PREFIX, sweepCompanyTrash, trashedCompanies } from "../src/platform/company-trash";
 import { dropOwnHold, giveBackHold, holdCurrentSlug, ownDeletedHold, slugHeldByOther, takeOverHold } from "../src/platform/slug-hold";
@@ -2144,7 +2145,13 @@ await test("the owner gets an email of every delete: which, when, by whom, until
   // With the account, or after its days: none
   calls = [];
   down = null;
+  w.run(`INSERT INTO company_card (company_id, user_id, stripe_customer_id, payment_method_id, card_label, chosen_at, created_at, updated_at) VALUES ('c3', 'u1', 'cus_c3', 'pm_c3', 'Visa', 'x', 'x', 'x')`);
+  const detach = companyStripe.detach;
+  const off: string[] = [];
+  companyStripe.detach = async (_env, pm) => (off.push(pm), Promise.reject(new Error("Stripe is down")));
   await deleteCompanyEverything(w.env, () => {}, { id: "c3" }, "u1");
+  companyStripe.detach = detach;
+  assert.deepEqual([off, w.q(`SELECT 1 FROM company_card WHERE company_id = 'c3'`)], [["pm_c3"], []], "its card taken off at Stripe, its row gone, also when Stripe is down");
   w.run(`UPDATE company_trash SET purge_at = '2026-01-01T00:00:00.000Z'`);
   assert.equal(await sweepCompanyTrash(w.env, () => {}), 2);
   assert.equal(mails().length, 0);

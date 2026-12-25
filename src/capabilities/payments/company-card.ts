@@ -45,7 +45,7 @@ export async function companyCardRow(db: D1Database, companyId: string, userId: 
     });
 }
 
-/** The company is deleted: its row goes. */
+/** The company changes hands: the old owner's row goes (deleted: company-stripe.ts dropCompanyCard). */
 export async function forgetCompanyCard(db: D1Database, companyId: string): Promise<void> {
   await db.prepare(`DELETE FROM company_card WHERE company_id = ?`).bind(companyId).run();
 }
@@ -64,36 +64,20 @@ export interface OwnCard {
   chosen: boolean;
 }
 
-/** The own cards of the owner's companies (one: companyId). A card given at
- *  a Checkout before the table is on the domain's row: a purchase we charged
- *  to a saved card ourselves (oneclick_at) gave none, whatever its row says. */
-export async function ownCards(db: D1Database, userId: string, companyId: string | null = null): Promise<Map<string, OwnCard>> {
-  const out = new Map<string, OwnCard>();
-  const { results: given } = await db
-    .prepare(
-      `SELECT company_id AS id, payment_method_id AS pm, stripe_customer_id AS customer, card_label AS label, card_gone_at AS gone FROM domain_registration
-        WHERE user_id = ?1 AND (?2 IS NULL OR company_id = ?2) AND sandbox = 0 AND checkout_session_id IS NOT NULL AND oneclick_at IS NULL
-          AND payment_method_id IS NOT NULL AND stripe_customer_id IS NOT NULL AND refund_id IS NULL AND state IN ('registered', 'transferred_out', 'lapsed')
-        ORDER BY paid_at`
-    )
-    .bind(userId, companyId)
-    .all<{ id: string; pm: string; customer: string; label: string | null; gone: string | null }>();
-  for (const r of given) out.set(r.id, { companyId: r.id, customer: r.customer, paymentMethod: r.pm, label: r.label, gone: !!r.gone, chosen: false });
-  const { results: rows } = await db
-    .prepare(`SELECT * FROM company_card WHERE user_id = ?1 AND (?2 IS NULL OR company_id = ?2) AND chosen_at IS NOT NULL`)
-    .bind(userId, companyId)
+/** What the owners chose since the table: a company's own card, or null when
+ *  they took it off. Not in it: never chosen (company-stripe.ts ownCards
+ *  looks for one given before). */
+export async function chosenCards(db: D1Database, userId: string): Promise<Map<string, OwnCard | null>> {
+  const { results } = await db
+    .prepare(`SELECT * FROM company_card WHERE user_id = ? AND chosen_at IS NOT NULL`)
+    .bind(userId)
     .all<CompanyCardRow>()
     .catch((e) => {
       if (companyCardMissing(e)) return { results: [] as CompanyCardRow[] };
       throw e;
     });
-  for (const r of rows) {
-    if (r.payment_method_id) out.set(r.company_id, { companyId: r.company_id, customer: r.stripe_customer_id, paymentMethod: r.payment_method_id, label: r.card_label, gone: !!r.gone_at, chosen: true });
-    else out.delete(r.company_id);
-  }
-  return out;
+  return new Map(results.map((r) => [r.company_id, r.payment_method_id ? { companyId: r.company_id, customer: r.stripe_customer_id, paymentMethod: r.payment_method_id, label: r.card_label, gone: !!r.gone_at, chosen: true } : null]));
 }
-export const ownCard = async (db: D1Database, userId: string, companyId: string): Promise<OwnCard | null> => (await ownCards(db, userId, companyId)).get(companyId) ?? null;
 
 /** A card given for the company, on its own customer: from now on it pays.
  *  Only while the giver owns the company. */

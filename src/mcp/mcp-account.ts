@@ -83,8 +83,8 @@ import { AGENT_SPEND, setSpendLimit, spendLimits } from "../capabilities/payment
 import { billingState, statementOf } from "../capabilities/payments/billing-cycle";
 import { prevMonth } from "../capabilities/payments/builder-share";
 import { topUpPage, walletStripe } from "../capabilities/payments/wallet-stripe";
-import { cardPageParams, companyCardRow, ownCards } from "../capabilities/payments/company-card";
-import { companyCustomer, companyStripe, removeOwnCard } from "../capabilities/payments/company-stripe";
+import { cardPageParams, companyCardRow } from "../capabilities/payments/company-card";
+import { companyCustomer, companyStripe, ownCards, removeOwnCard } from "../capabilities/payments/company-stripe";
 import { firstCompanyStep, firstPlanStep } from "../platform/onboarding";
 import { introLink } from "../platform/founder-intro";
 import { addLinks } from "../platform/waitlist";
@@ -1055,9 +1055,9 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       if (!env.STRIPE_SECRET_KEY) return billingPage("Billing", "Billing isn't available right now. Try again later.", 503);
       // The account's billing details and invoices, or one company's own
       const key = String(f?.get("company") ?? "");
-      const row = key ? await companyCardRow(db, key, user.id) : null;
-      if (key && !row) return billingPage("Billing", "That company has no billing details of its own.", 404);
-      const customer = row ? row.stripe_customer_id : await billingApi.customer(env, user.id, user.email);
+      const c = key && (await companyCardRow(db, key, user.id)) ? (await ownedCompanies(db, user.id)).find((x) => x.id === key) : null;
+      if (key && !c) return billingPage("Billing", "That company has no billing details of its own.", 404);
+      const customer = c ? await companyCustomer(env, { userId: user.id, email: user.email, companyId: c.id, company: c.name }) : await billingApi.customer(env, user.id, user.email);
       return toStripe(await billingApi.portal(env, customer, url.origin + "/billing"));
     } else return billingPage("Billing", "Unknown action.", 400);
   }
@@ -1082,7 +1082,7 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
     // Ever topped up (a top-up, auto-recharge or monthly top-up in the ledger): no "Free this month"
     db.prepare(`SELECT 1 AS x FROM wallet_ledger WHERE user_id = ? AND kind IN ('topup', 'recharge', 'monthly') LIMIT 1`).bind(user.id).first().then((r) => !!r, () => false),
     euCompanyIds(db, own.map((c) => c.id)),
-    ownCards(db, user.id),
+    ownCards(env, user.id),
     // Companies with billing details of their own (company-card.ts)
     db.prepare(`SELECT company_id AS id FROM company_card WHERE user_id = ?`).bind(user.id).all<{ id: string }>().then((r) => new Set(r.results.map((x) => x.id)), () => new Set<string>())
   ]);

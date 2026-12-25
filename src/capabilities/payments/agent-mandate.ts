@@ -26,7 +26,7 @@
 //
 // Light imports only: wallet-stripe.ts (in the first part) reads it.
 import type { Brand } from "../../platform/brand";
-import { ownCard } from "./company-card";
+import { ownCard } from "./company-stripe";
 import { shownCard } from "../../platform/pricing";
 import { payerOf, type PayerEnv } from "./payer-of";
 
@@ -216,7 +216,7 @@ export async function buyingCard(db: D1Database, userId: string): Promise<{ pm: 
     .prepare(`SELECT w.payment_method_id AS pm, w.card_label AS label, b.stripe_customer_id AS customer FROM wallet w JOIN user_billing b ON b.user_id = w.user_id WHERE w.user_id = ?`)
     .bind(userId)
     .first<{ pm: string | null; label: string | null; customer: string | null }>();
-  return c?.pm && c.customer ? { pm: c.pm, customer: c.customer, label: c.label || "card" } : null;
+  return c?.pm && c.customer ? { pm: c.pm, customer: c.customer, label: shownCard(c.label) || "saved card" } : null;
 }
 
 /** On, and for the saved card: what pays (agentPayer's "ok") */
@@ -263,7 +263,7 @@ export async function agentPayer(env: PayerEnv, payerCompanyId: string, sellerCo
   if (!payer || !seller) return null;
   const [mandate, own, card, tied] = await Promise.all([
     mandateRecord(env.DB, payer.userId),
-    ownCard(env.DB, payer.userId, payerCompanyId),
+    ownCard(env, payer.userId, payerCompanyId),
     env.DB.prepare(`SELECT w.payment_method_id AS pm, w.card_label AS label, b.stripe_customer_id AS customer, u.email AS email FROM "user" u LEFT JOIN wallet w ON w.user_id = u.id LEFT JOIN user_billing b ON b.user_id = u.id WHERE u.id = ?`)
       .bind(payer.userId)
       .first<{ pm: string | null; label: string | null; customer: string | null; email: string | null }>(),
@@ -283,5 +283,5 @@ export async function agentPayer(env: PayerEnv, payerCompanyId: string, sellerCo
           : !card?.pm || card.pm !== mandate.paymentMethod || card.customer !== mandate.customer
             ? "card"
             : "ok";
-  return { userId: payer.userId, ownerId: payer.ownerId, sellerPayerId: seller.userId, mandate, email: card?.email ?? null, card: own ? (own.gone ? null : { pm: own.paymentMethod, customer: own.customer, label: shownCard(own.label) || "card", own: true }) : card?.pm && card.customer ? { pm: card.pm, customer: card.customer, label: shownCard(card.label) || "card", own: false } : null, why };
+  return { userId: payer.userId, ownerId: payer.ownerId, sellerPayerId: seller.userId, mandate, email: card?.email ?? null, card: own ? (own.gone ? null : { pm: own.paymentMethod, customer: own.customer, label: shownCard(own.label) || "saved card", own: true }) : card?.pm && card.customer ? { pm: card.pm, customer: card.customer, label: shownCard(card.label) || "saved card", own: false } : null, why };
 }

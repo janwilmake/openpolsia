@@ -58,6 +58,7 @@ import { issueToken, oneTimeHash, peekToken, releaseToken, takeToken } from "./o
 import { alertOwner } from "./owner-alert";
 import { brandOf, type Brand } from "./brand";
 import { deleteCompanyEverything } from "./companies";
+import { detachCard } from "../capabilities/payments/company-stripe";
 import { forgetPerson, removeFromTeam } from "./claude-org";
 import { adminEmails, escapeHtml, type Env } from "./types";
 import { sendPlatformEmail, undeliverable } from "../capabilities/email/mail";
@@ -704,6 +705,8 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
   }
 
   // 2. The wallet: no recharge any more, the saved card forgotten
+  const main = await one<{ pm: string | null }>(db, `SELECT payment_method_id AS pm FROM wallet WHERE user_id = ?`, userId);
+  if (main?.pm && env.STRIPE_SECRET_KEY) await detachCard(env, main.pm);
   await tryRun(db, `UPDATE wallet SET auto_on = 0, payment_method_id = NULL, card_label = NULL, updated_at = ? WHERE user_id = ?`, nowIso(now), userId);
 
   // 3. Every connection: agents stop now

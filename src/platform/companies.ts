@@ -22,7 +22,7 @@ import { removeCompanyDomains } from "../capabilities/domains/domains";
 import { removeMailDomain } from "../capabilities/email/mail-domain";
 import { removeCompanyStripe } from "../capabilities/payments/stripe-connect";
 import { clearIdentity } from "./company-identity";
-import { forgetCompanyCard } from "../capabilities/payments/company-card";
+import { dropCompanyCard } from "../capabilities/payments/company-stripe";
 import { euChoiceOpen, newCompanyObject, placeForFounder, regionForPlace } from "./company-place";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import type { Company, Env } from "./types";
@@ -247,7 +247,7 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
     })
     .catch((e) => console.log("open access forget on company delete failed", String(e).slice(0, 120)));
   // ... and its own card and billing details (company-card.ts)
-  await forgetCompanyCard(env.DB, companyId).catch((e) => console.log("company card forget on company delete failed", String(e).slice(0, 120)));
+  await dropCompanyCard(env, companyId).catch((e) => console.log("company card forget on company delete failed", String(e).slice(0, 120)));
   // ... and its saved identity (company-identity.ts)
   // Its slug stays its own for a year (slug-hold.ts): deleted at once (an
   // account's delete), not from the trash, where it was held already

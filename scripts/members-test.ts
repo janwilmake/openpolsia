@@ -1417,7 +1417,10 @@ await test("in the client's name: an unfinished onboarding sent to the new owner
   };
   setup("c5", "gina@example.com");
   setup("c6", "someone@example.com");
+  main.exec(readFileSync(join(ROOT, "migrations/0205_company_card.sql"), "utf8"));
+  main.exec(`INSERT INTO company_card (company_id, user_id, stripe_customer_id, payment_method_id, card_label, chosen_at, created_at, updated_at) VALUES ('c5', 'u1', 'cus_c5', 'pm_c5', 'Visa', 'x', 'x', 'x')`);
   assert.ok(await completeTransfer(DB, "c5", "t_c5", "u6"));
+  assert.deepEqual(q(`SELECT 1 FROM company_card`), [], "the old owner's card and billing details don't go along");
   assert.ok(await completeTransfer(DB, "c6", "t_c6", "u6"));
   assert.deepEqual(q(`SELECT company_id FROM stripe_account WHERE company_id IN ('c5', 'c6') AND mode = 'live'`), [{ company_id: "c5" }]);
   assert.deepEqual(q(`SELECT company_id FROM stripe_setup_link WHERE company_id IN ('c5', 'c6')`), [{ company_id: "c5" }]);
