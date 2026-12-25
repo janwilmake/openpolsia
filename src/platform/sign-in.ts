@@ -43,8 +43,8 @@
 // window's script, or ?way= on this page): see entryOf. An emailed link
 // that makes an account in a browser without that word:
 // "email-link-other-browser".
-// One address may sign in with a password, for app stores' reviewers, when
-// the secret REVIEW_LOGIN names it: review-login.ts.
+// A few addresses may sign in with a password, for app stores' reviewers,
+// when the secret REVIEW_LOGIN names them: review-login.ts.
 // The terms: under every way in, on the page itself (also as a step of "Get
 // started", inside an app's browser, and on the emailed link's page): "By
 // signing in you accept our Terms and confirm you're 18+ · Privacy policy"
@@ -71,7 +71,7 @@ import { DAILY_CAPS, capDay, reserveDailyLimit } from "./caps";
 import { D1ReadOnlyError, isReadOnlyDb } from "./db-read-only";
 import { alertOwner } from "./owner-alert";
 import { sha256Hex } from "./encode";
-import { isReviewAddress, reviewLogin, reviewPage, reviewSignIn } from "./review-login";
+import { isReviewAddress, reviewLoginOn, reviewPage, reviewSignIn } from "./review-login";
 import { recordCountry } from "./founder-country";
 import { FOR_INTERVIEW, START_PATH, carryToBrowser, countField, countStart, dropStartAnswer, firstVisit, inAppOf, isOpenPath, isStartPath } from "./start-flow";
 import { signInMessageHTML, signInStepHTML } from "./pages/start-pages";
@@ -283,7 +283,7 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
     if (fromField) ctx.waitUntil(countField(env.DB, request, brandOfHost(url.hostname), lang, ["email-signin"]));
     return mark(await sendSignInEmail(request, env, ctx, url, email, next, lang, entry));
   }
-  if (via === "review" && reviewLogin(env)) return reviewSignIn(request, env, url, auth, form!, next, SIGN_IN_PATH, await ipKeyOf(request));
+  if (via === "review" && reviewLoginOn(env)) return reviewSignIn(request, env, url, auth, form!, next, SIGN_IN_PATH, await ipKeyOf(request));
   return see(`${SIGN_IN_PATH}?next=${encodeURIComponent(next)}`);
 }
 
