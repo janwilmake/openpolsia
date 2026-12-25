@@ -39,7 +39,7 @@ Only the object's alarm turns it on or off, so two chats can't start two. A lost
 
 It is "off" only when its container is gone. Until then it is "going off", nothing gets out of it, and destroying it is tried again every few seconds. When our database can't be read while it goes off, it waits up to 3 minutes and then stores `/work` all the same.
 
-Everything we ask of a computer has a limit (`WAIT`): 30 seconds for a short command, 10 minutes for a start and for storing `/work`. Putting `/work` back has 10 minutes of its own. When every command on it fails for 30 seconds, or gives no answer twice in a row (about a minute), it is destroyed and the time given back. A transfer ends after 30 minutes, or at "stop".
+Everything we ask of a computer has a limit (`WAIT`): 30 seconds for a short command, 10 minutes for a start and for storing `/work`. Putting `/work` back has 10 minutes per alarm, as many as it gets further in. When every command on it fails for 30 seconds, or gives no answer twice in a row (about a minute), it is destroyed and the time given back. A transfer ends after 30 minutes, or at "stop".
 
 A kept file that is missing doesn't stop a start; the caller is told which. The tools' snapshot is dropped only when a start from it fails.
 
@@ -55,7 +55,11 @@ Limits: 40 hours in 30 days, a job 30 minutes (2 hours when asked), 4 jobs at on
 
 The container never gets a key, token or link. `enableInternet` is off; HTTP and HTTPS go through `ComputerWay`: public hosts on the usual ports only, no internal addresses, nothing but the web (no mail, no other protocols). Files go in and out as streams through the object: a company's own one-file download link or a public address in, its upload link or a result link (7 days) out. Links are forgotten when the job ends and are in no answer or log. A result link stops with `unlink`, and when the company is in the trash or deleted.
 
-**Files go in parts of 4 MB** (`boxFill`, `boxRead` in container-files.ts; the video compressor too): each is written, or taken, before the next is read. On 25 December an 839 MB download ended twice with "Durable Object's isolate exceeded its memory limit". `exec`'s stdin took the file from R2 faster than the disk wrote it, and Cloudflare's docs promise nothing about holding a sender back. A transfer now holds two or three parts (four can run at once; the object has 128 MB). A part that fails is written again, up to 3 times. A download that breaks off goes on with a range, up to 4 times; a site that doesn't know ranges sends all again and we pass over what we have. Each time counts as one of a download link's 3 uses. A file on its way out is sent again whole. An object that restarts halfway begins again.
+**Files go in parts of 4 MB** (`boxFill`, `boxRead` in container-files.ts; the video compressor too): each is written, or taken, before the next is read. On 25 December an 839 MB download ended twice with "Durable Object's isolate exceeded its memory limit". `exec`'s stdin took the file from R2 faster than the disk wrote it, and Cloudflare's docs promise nothing about holding a sender back. A transfer now holds two or three parts (four can run at once; the object has 128 MB). A part that fails is written again, up to 3 times. A download that breaks off goes on with a range, up to 4 times; a site that doesn't know ranges sends all of it again, written over what is there. Each time counts as one of a download link's 3 uses. A file on its way out is sent again whole. An object that restarts halfway begins again.
+
+A download that breaks off goes on halfway only when it is surely the same file: its size is known, and a strong etag or its date is the same in the next answer. Else all of it is read again. What was written is checked before each part and at the end, as a program on the computer can delete it.
+
+Each save packs the small files under a name of its own, and an ended save stops packing. Without room on the disk to pack them they are read from the script, up to 256 MB; more isn't kept, and the note says so. Putting `/work` back has 10 minutes per alarm and goes on in the next one after the last whole file, so a full 12 GB comes back; an alarm that puts back nothing counts as a failed start.
 
 What is asked passes one function, `ComputerWork.op()`: checks of commands belong there. Bytes pass in more places:
 
