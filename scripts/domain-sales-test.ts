@@ -2661,7 +2661,14 @@ await test("the founder's AI buys for a company with its owner's details: first 
   db.prepare(`INSERT INTO wallet (user_id, auto_on, payment_method_id, card_label, purchase_limit_cents, created_at, updated_at) VALUES ('u1', 1, 'pm_wallet', 'visa 4242', 5000, ?, ?)`).run(at, at);
   db.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c7', 'u1', 'Side', 'side', 'manual', ?, 1)`).run(at);
   const buy = (domain: string, yes?: boolean) => agentBuyDomain(env, { userId: "u1", userEmail: "ada@acme.example", companyId: "c7", domain, years: 1, origin: ORIGIN, brand: "openpolsia" as any, yes }) as any;
-  assert.match(((await checkNameForAi(env, { companyId: "c7", name: "side.com", origin: ORIGIN })) as any).registrant, /^the same as Acme: Ada Lovelace/);
+  // Whose name, and the owner's other company: only to the owner
+  const check = async (mcp: object) => JSON.stringify(await (companyInfoTools({ db: d1, env, companyId: "c7", sql: { exec: () => [] }, mcp: { origin: ORIGIN, ...mcp } } as any).checkDomain as any).execute({ name: "side.com" }));
+  assert.match(await check({ role: "owner" }), /the same as Acme: Ada Lovelace/);
+  for (const role of ["member", "admin"]) {
+    const seen = await check({ role });
+    assert.match(seen, /"registrant":"saved: /);
+    assert.doesNotMatch(seen, /Acme|Lovelace/, role);
+  }
   stripeCalls.length = 0;
   const r = await buy("side.com");
   assert.equal(r.bought, false);

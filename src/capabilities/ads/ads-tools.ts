@@ -123,7 +123,7 @@ export function adsTools(ctx: ToolContext) {
           if (!out.ok) return { error: out.error };
           if (out.row.status === "draft" && out.row.card_id) closeCard(out.row.card_id, "Replaced: the campaign changed. A new card asks again.");
           const id = await getIdentity(e.DB, ctx.companyId);
-          return { campaign: campaignView(out.row), next: `Show the founder what it says, then adCampaign propose.${id?.sameAs ? ` The advertiser is ${id.organization || id.name}, the same as ${id.sameAs}: ask if that is right for this company (else updateCompany identity, and draft again).` : ""}` };
+          return { campaign: campaignView(out.row), next: `Show the founder what it says, then adCampaign propose.${!id?.sameAs ? "" : (ctx.mcp?.role ?? "owner") === "owner" ? ` The advertiser is ${id.organization || id.name}, the same as ${id.sameAs}: ask if that is right for this company (else updateCompany identity, and draft again).` : " The advertiser comes from the owner's details: the owner checks it on the confirm page."}` };
         }
         const r = await row(a.campaign);
         if (!r) return { error: "campaign: the id of one of this company's campaigns (adsStatus lists them)." };

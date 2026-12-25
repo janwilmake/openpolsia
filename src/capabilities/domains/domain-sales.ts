@@ -557,7 +557,7 @@ export async function eligibility(env: Env, companyId: string): Promise<{ ok: tr
 
 /** checkDomain with a name: a domain bought here (its status), or whether
  *  it can be bought and our price, with the purchase page's link. */
-export async function checkNameForAi(env: Env, o: { companyId: string; name: unknown; years?: number; origin: string; chatgpt?: boolean }) {
+export async function checkNameForAi(env: Env, o: { companyId: string; name: unknown; years?: number; origin: string; chatgpt?: boolean; owner?: boolean }) {
   const page = pageUrl(env, { slug: await companySlug(env.DB, o.companyId) }, o.origin);
   const raw = String(o.name ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").split(/[/?#]/)[0].replace(/^www\./, "");
   const mine = raw ? await companyReg(env.DB, o.companyId, raw) : null;
@@ -609,7 +609,8 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
   if (!el.ok) return { ...out, canBuy: false, why: el.error };
   if (o.chatgpt) return { ...out, canBuy: false, why: "Buying a domain isn't offered in ChatGPT." };
   const saved = await completeIdentity(env.DB, o.companyId);
-  const sameAs = saved && (await getIdentity(env.DB, o.companyId))?.sameAs;
+  // Whose details, and the owner's other company: only to the owner (as whoami)
+  const sameAs = saved && o.owner && (await getIdentity(env.DB, o.companyId))?.sameAs;
   const email = saved && (await registrantState(env, { userId: el.company.user_id, email: saved.email }));
   return {
     ...out,

@@ -184,7 +184,7 @@ export function companyInfoTools(ctx: ToolContext) {
           : name && buy === true
             ? buyAsAgent(ctx, name, years ?? 1)
             : name
-              ? checkNameForAi(ctx.env!, { companyId: ctx.companyId, name, years, origin: platformOrigin(ctx), chatgpt: !!ctx.mcp?.chatgpt })
+              ? checkNameForAi(ctx.env!, { companyId: ctx.companyId, name, years, origin: platformOrigin(ctx), chatgpt: !!ctx.mcp?.chatgpt, owner: (ctx.mcp?.role ?? "owner") === "owner" })
               : checkDomainForAi(ctx.db, ctx.companyId, app, env, ctx.env)
     }),
 

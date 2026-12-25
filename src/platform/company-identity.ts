@@ -12,9 +12,9 @@
 // with a state or province, a two-letter country.
 //
 // A company without details of its own has its owner's: the ones last saved
-// for another company of theirs, under
-// their account's own email (a client's details have the client's). Read, never copied: changed
-// there, changed here; saving details here ends it.
+// for another company of theirs under their account's own email (a client's
+// name saved with that email spreads too). Read, never copied: changed there,
+// changed here; saving details here ends it. Only the owner sees whose they are.
 
 export interface CompanyIdentity {
   name: string;
