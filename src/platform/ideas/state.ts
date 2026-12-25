@@ -31,14 +31,14 @@ export interface IdeasStatus {
   /** The last run within 48 hours, or no more than a day after a pause */
   fresh: boolean;
 }
-/** One email in this time (ideas.ts) */
+/** One email in this time (ideas.ts; news 2, sent without a run, holds up no ideas) */
 export const EVERY_MS = 20 * 3600_000;
 
 export async function ideasStatus(db: D1Database, userId: string, now = Date.now()): Promise<IdeasStatus> {
   const r = await db
     .prepare(
       `SELECT COUNT(*) AS days, MAX(at) AS last, (SELECT stopped_at FROM ideas_state WHERE user_id = ?1) AS stopped, (SELECT skip_until FROM ideas_state WHERE user_id = ?1) AS skip,
-              (SELECT MAX(at) FROM ideas_email WHERE user_id = ?1) AS emailed FROM ideas_run WHERE user_id = ?1 AND asked = 0`
+              (SELECT MAX(at) FROM ideas_email WHERE user_id = ?1 AND news <> 2) AS emailed FROM ideas_run WHERE user_id = ?1 AND asked = 0`
     )
     .bind(userId)
     .first<{ days: number; last: string | null; stopped: string | null; skip: string | null; emailed: string | null }>();

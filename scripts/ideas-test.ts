@@ -1641,13 +1641,29 @@ await test("the scheduled run comes no more: what other routines did still goes 
   assert.equal(await sendNews(env, at(6)), 1);
   assert.match(plainOf(lastMail()), /^Wacht op je goedkeuring: 1\n[^]*- The next\n/);
   assert.equal(mails.length, 2);
-  // Half a year on, the last run is kept while these go out, and goes after them
-  const old = run0 + (KEEP_DAYS + 5) * DAY;
-  run(`UPDATE ideas_email SET at = ? WHERE news = 1`, iso(old - 2 * DAY));
-  await pruneIdeas(DB, old);
-  assert.equal(count("ideas_run"), 1);
-  await pruneIdeas(DB, old + KEEP_DAYS * DAY);
+  // Half a year on the run is forgotten, as we say; the emails go on at their own hour
+  await pruneIdeas(DB, run0 + (KEEP_DAYS + 2) * DAY);
   assert.equal(count("ideas_run"), 0);
+  did(at(KEEP_DAYS + 2, 0), "Much later");
+  assert.equal(await sendNews(env, at(KEEP_DAYS + 2, 2)), 0, "another hour");
+  assert.equal(await sendNews(env, at(KEEP_DAYS + 2)), 1);
+  assert.match(plainOf(lastMail()), /- Much later\n/);
+  assert.equal(await sendNews(env, at(KEEP_DAYS + 3)), 0, "nothing new");
+
+  // The run comes late, or is on again: its ideas still go out, and count
+  await ready();
+  assert.equal(await sendNews(env, at(3)), 1);
+  assert.equal((await ideasStatus(DB, "ann", at(3))).nextFrom, null);
+  assert.equal((await tool("ann", "dailyIdeas", {}, at(3, 2))).json.emailedRecently, undefined);
+  const late = await send("ann", [idea("a1")], at(3, 2));
+  assert.equal(late.isError, false, late.text);
+  assert.equal((await send("ann", [idea("a1")], at(3, 3))).isError, true, "one email with ideas");
+  // ... and a run that comes back and skips: no second news
+  await ready();
+  assert.equal(await sendNews(env, at(3)), 1);
+  called("a1", at(3, 2), "companyLog");
+  await skip("ann", at(3, 2));
+  assert.equal(await sendNews(env, at(3, 3)), 0);
 
   const none: [string, () => unknown][] = [
     ["a stop", () => tool("ann", "setDailyIdeas", { on: false })],
@@ -1655,6 +1671,7 @@ await test("the scheduled run comes no more: what other routines did still goes 
     ["only ever asked in a chat", () => run(`UPDATE ideas_run SET asked = 1`)],
     ["never had it", () => run(`DELETE FROM ideas_run`)],
     ["an unconfirmed address", () => run(`UPDATE "user" SET emailVerified = 0 WHERE id = 'ann'`)],
+    ["an email planned for a morning", () => run(`INSERT INTO ideas_taste (user_id, send_at, grant_id, email, created_at) VALUES ('ann', ?, 'g', '{}', ?)`, iso(at(9)), iso(run0))],
     ["customer data", () => run(`UPDATE company SET customer_data_at = ? WHERE id = 'a1'`, iso(run0))],
     ["no routine: the founder's own work", () => (overview = async () => ({ ...(await quietDo()), log: [logged(1, at(3) - HOUR, { mode: "founder" })] }))]
   ];
