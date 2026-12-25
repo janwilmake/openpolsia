@@ -65,15 +65,8 @@ export async function boxSh(box: Box, cmd: string, { ms, ...o }: Record<string, 
   return text(r.stdout);
 }
 
-/** A stream into a shell command's stdin (`cat > file`); its exit code */
+/** A short text into a shell command's stdin; its exit code. For a file: boxFill (container-files.ts) */
 export async function boxIn(box: Box, cmd: string, body: ReadableStream, signal?: AbortSignal): Promise<number> {
   const p = await box.exec(["sh", "-c", cmd], { stdin: body, stdout: "ignore", stderr: "ignore", ...(signal ? { signal } : {}) });
   return p.exitCode;
-}
-
-/** What a command prints, exactly `size` bytes of it, as a stream R2 and
- *  fetch take (they need the length) */
-export async function boxOut(box: Box, cmd: string[], size: number, signal?: AbortSignal): Promise<ReadableStream> {
-  const p = await box.exec(cmd, { stdout: "pipe", stderr: "ignore", ...(signal ? { signal } : {}) });
-  return p.stdout!.pipeThrough(new FixedLengthStream(size));
 }

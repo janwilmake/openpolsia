@@ -394,6 +394,7 @@ const MASKED_ARGS: Record<string, string[]> = {
   // A command can hold a customer's details or a key (logArgs: what it changed)
   bash: ["command"],
   bashWrite: ["command"],
+  computer: ["command"],
   // The company's details: a person's name, contact and address (company-identity.ts)
   // parent: the caller's own structure (company-tree.ts), not for the activity
   updateCompany: ["identity", "postalAddress", "parent"],
