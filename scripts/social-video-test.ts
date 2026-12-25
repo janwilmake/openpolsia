@@ -486,6 +486,13 @@ await test("a Facebook Page and Instagram fetch the video from our link: a small
     return Response.json({ id: "1", permalink: "https://www.instagram.com/reel/abc/" });
   });
   on("https://graph.instagram.com/", (s) => routes.find(([p]) => p === "https://graph.facebook.com/")![1](s));
+  // An iPhone's .m4v is an MP4, never sent as a photo
+  file("videos/clip.m4v", 20 * MB, 30, { type: "video/x-m4v" });
+  const m4v = card({ media: ["videos/clip.m4v"], channels: ["facebook"] });
+  assert.deepEqual(await approve(m4v), { status: 200, error: "" });
+  assert.equal(row(m4v).status, "done", row(m4v).result);
+  const got = await handleMetaMedia(new Request(links[0], { method: "HEAD" }), env, new URL(links.pop()!));
+  assert.deepEqual([got.status, got.headers.get("content-type")], [200, "video/mp4"]);
   const small = card({ media: ["videos/clip.mp4"], channels: ["facebook"] });
   assert.deepEqual(await approve(small), { status: 200, error: "" });
   assert.equal(row(small).status, "done", row(small).result);

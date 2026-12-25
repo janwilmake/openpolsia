@@ -587,11 +587,16 @@ export async function resolveMedia(env: Env, companyId: string, paths: string[],
     const f = await files.head(t.path).catch((e) => (e instanceof FilesError ? { error: e.message } : null));
     if (f && "error" in f) return { error: `payload.media: ${f.error}` };
     if (!f) return { error: `payload.media: there is no ${path} (listFiles, or an image uploaded with uploadLink).` };
-    out.push({ path, kind: "file", contentType: f.contentType.split(";")[0].trim().toLowerCase(), size: f.size, ...(f.etag ? { etag: f.etag } : {}) });
+    out.push({ path, kind: "file", contentType: typeOf(f.contentType), size: f.size, ...(f.etag ? { etag: f.etag } : {}) });
   }
   return out;
 }
 
+/** A stored file's type; an .m4v (Apple's name for it) is an MP4 */
+const typeOf = (stored: string) => {
+  const t = stored.split(";")[0].trim().toLowerCase();
+  return t === "video/x-m4v" ? MP4 : t;
+};
 const VIDEO_TYPES = ["video/mp4", "video/quicktime"];
 /** What a media link serves: the types some Meta network takes, nothing else */
 const LINK_TYPES = ["image/jpeg", "image/png", "image/gif", ...VIDEO_TYPES];
@@ -747,7 +752,7 @@ export async function handleMetaMedia(request: Request, env: Env, url: URL): Pro
           });
     if (unsatisfiable) return new Response(null, { status: 416, headers: { "Cache-Control": "no-store" } });
     // A link made for one version of the file (an approved ad video): only that version
-    if (!f || (d.t && f.etag !== d.t) || !media(f.contentType.split(";")[0].trim().toLowerCase())) return fail(404);
+    if (!f || (d.t && f.etag !== d.t) || !media(typeOf(f.contentType))) return fail(404);
     const res = download(f, {});
     if (range) {
       const start = "suffix" in range ? Math.max(0, f.size - range.suffix) : range.offset;
@@ -756,11 +761,11 @@ export async function handleMetaMedia(request: Request, env: Env, url: URL): Pro
         await res.body?.cancel();
         return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${f.size}`, "Cache-Control": "no-store" } });
       }
-      const h = headers(f.contentType, end - start + 1);
+      const h = headers(typeOf(f.contentType), end - start + 1);
       h.set("Content-Range", `bytes ${start}-${end}/${f.size}`);
       return new Response(res.body, { status: 206, headers: h });
     }
-    for (const [k, v] of headers(f.contentType, f.size)) res.headers.set(k, v);
+    for (const [k, v] of headers(typeOf(f.contentType), f.size)) res.headers.set(k, v);
     return res;
   } catch (e) {
     console.error("meta media link failed", String((e as Error)?.message || e).slice(0, 200));
