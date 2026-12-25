@@ -1489,6 +1489,7 @@ await test("the token and revocation endpoints take known clients only: an unkno
   assert.equal(tok.status, 400);
   assert.equal(((await tok.json()) as any).error, "invalid_grant");
   const refresh = await call(ORIGIN + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "refresh_token", refresh_token: "oprt_x", client_id: stranger }) });
+  assert.equal(refresh.status, 400);
   assert.equal(((await refresh.json()) as any).error, "invalid_grant");
   // A secret, a Basic header, a client_id that isn't a document's address, another grant type: invalid_client as before
   for (const [body, headers] of [
