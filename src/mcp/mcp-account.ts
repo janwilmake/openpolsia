@@ -68,7 +68,7 @@ import { NO_SLOTS } from "../platform/plan";
 import { CARD_HOW, autoChargeOf, shownCard } from "../platform/pricing";
 import { WALLET, allowanceOf, expiringView, setAutoRecharge, walletNumbers, walletSettings } from "../capabilities/payments/wallet";
 import { changeMonthly, monthlyLinkCheckout, monthlyOf, setMonthlyByFounder, syncMonthly } from "../capabilities/payments/monthly-topup";
-import { MANDATE_FIELD, mandateAsk } from "../capabilities/payments/agent-mandate";
+import { MANDATE_FIELD, mandateAsk, mandateOn, mandateRecord } from "../capabilities/payments/agent-mandate";
 import { MONTHLY } from "../platform/pricing";
 import { createOrGetCustomer, createPortalSession } from "../capabilities/payments/stripe";
 import { CONSENT_HEADERS, deleteMessagePageHTML, tokenConfirmPageHTML, tokenShownPageHTML } from "./pages/mcp-consent";
@@ -83,7 +83,7 @@ import { AGENT_SPEND, setSpendLimit, spendLimits } from "../capabilities/payment
 import { billingState, statementOf } from "../capabilities/payments/billing-cycle";
 import { prevMonth } from "../capabilities/payments/builder-share";
 import { walletStripe } from "../capabilities/payments/wallet-stripe";
-import { topUpPage } from "../capabilities/payments/main-card";
+import { topUpGivesMain, topUpPage } from "../capabilities/payments/main-card";
 import { cardPageParams, companyCardRow } from "../capabilities/payments/company-card";
 import { companyCustomer, companyStripe, ownCards, removeOwnCard } from "../capabilities/payments/company-stripe";
 import { firstCompanyStep, firstPlanStep } from "../platform/onboarding";
@@ -1046,7 +1046,7 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
           const customer = c ? await companyCustomer(env, { userId: user.id, email: user.email, companyId: c.id, company: c.name }) : await billingApi.customer(env, user.id, user.email);
           // Before migration 0205 a company's card has nowhere to go: nothing is asked
           if (c && !(await companyCardRow(db, c.id, user.id))) return billingPage("Billing", "A company's own card isn't available yet. Try again later.", 503);
-          return toStripe(await companyStripe.cardPage(env, cardPageParams({ customer, userId: user.id, company: c, returnUrl: url.origin + "/billing", brand })));
+          return toStripe(await companyStripe.cardPage(env, cardPageParams({ customer, userId: user.id, company: c, declined: !c && (await topUpGivesMain(db, user.id)).declined, returnUrl: url.origin + "/billing", brand })));
         } catch (e) {
           console.error("billing v3: card page failed", String((e as Error)?.message || e).slice(0, 200));
           return billingPage("Billing", "Stripe isn't available right now. Try again in a minute.", 502);
@@ -1063,7 +1063,7 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
     } else return billingPage("Billing", "Unknown action.", 400);
   }
   const own = companies ?? (await ownedCompanies(db, user.id));
-  const [w, nums, allowance, limits, state, now, last, monthly, expiring, fin, daily, toppedUp, eu, cards, customers] = await Promise.all([
+  const [w, nums, allowance, limits, state, now, last, monthly, expiring, fin, daily, toppedUp, eu, cards, customers, agents] = await Promise.all([
     walletSettings(db, user.id),
     walletNumbers(db, user.id),
     allowanceOf(db, user.id),
@@ -1085,10 +1085,11 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
     euCompanyIds(db, own.map((c) => c.id)),
     ownCards(env, user.id),
     // Companies with billing details of their own (company-card.ts)
-    db.prepare(`SELECT company_id AS id FROM company_card WHERE user_id = ?`).bind(user.id).all<{ id: string }>().then((r) => new Set(r.results.map((x) => x.id)), () => new Set<string>())
+    db.prepare(`SELECT company_id AS id FROM company_card WHERE user_id = ?`).bind(user.id).all<{ id: string }>().then((r) => new Set(r.results.map((x) => x.id)), () => new Set<string>()),
+    mandateRecord(db, user.id).then(mandateOn)
   ]);
   const ask = Number(url.searchParams.get("monthly"));
-  if (!done && url.searchParams.get("card") === "saved") done = "Card saved: it shows below as soon as Stripe confirms it. Nothing was charged.";
+  if (!done && url.searchParams.get("card") === "saved") done = "Card saved: it shows below as soon as Stripe confirms it.";
   const msg = url.searchParams.get("monthly");
   if (!done && msg === "started")
     done =
@@ -1116,10 +1117,11 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       companies: now.companies,
       statement: last.companies.length || last.earnedUsd ? { month: prevMonth(), costUsd: last.costUsd, earnedUsd: last.earnedUsd, netUsd: last.netUsd } : null,
       cards: {
+        agents,
         monthly: monthly?.payment_method_id && w.paymentMethod && monthly.payment_method_id !== w.paymentMethod && ["trialing", "active", "past_due"].includes(monthly.status) ? (shownCard(monthly.card_label) ?? "another card") : null,
         companies: own.map((c) => {
           const o = cards.get(c.id);
-          return { id: c.id, name: c.name, card: o ? { label: shownCard(o.label) ?? "saved card", gone: o.gone, renewals: o.chosen } : null, details: customers.has(c.id) };
+          return { id: c.id, name: c.name, card: o ? { label: shownCard(o.label) ?? "saved card", gone: o.gone, renewals: !!o.chosenAt } : null, details: customers.has(c.id) };
         })
       },
       monthly:

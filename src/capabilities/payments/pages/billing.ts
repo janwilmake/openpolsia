@@ -237,7 +237,7 @@ export interface BillingV3View {
   statement: { month: string; costUsd: number; earnedUsd: number; netUsd: number } | null;
   /** Cards (company-card.ts). monthly: the monthly top-up's, when it isn't
    *  the main one. companies: their own card, their own billing details */
-  cards?: { monthly: string | null; companies: { id: string; name: string; card: { label: string; gone: boolean; renewals: boolean } | null; details: boolean }[] };
+  cards?: { monthly: string | null; /** Agents buying is on: for the main card of now only */ agents: boolean; companies: { id: string; name: string; card: { label: string; gone: boolean; renewals: boolean } | null; details: boolean }[] };
   /** The monthly top-up running (monthly-topup.ts), or null */
   monthly?: { amountUsd: number; status: string; nextChargeOn: string | null } | null;
   /** The amount filled in (the agent's propose, /pricing), USD */
@@ -270,7 +270,7 @@ export function billingV3HTML(v: BillingV3View, brand: Brand = DEFAULT_BRAND): s
   const m = usd;
   const row = (k: string, val: string, cls = "") => `<tr${cls ? ` class="${cls}"` : ""}><td>${escapeHtml(k)}</td><td>${val}</td></tr>`;
   const bad = v.failed
-    ? `<p class="msg warn">Your card was declined. ${v.paused ? "AI, outgoing calls and texts and bulk email are paused." : `Everything runs until ${escapeHtml((v.failed.graceEndsAt ?? "").slice(0, 10))}; ads are stopped.`} Pay below and it all goes on.</p>`
+    ? `<p class="msg warn">Your card was declined. ${v.paused ? "AI, outgoing calls and texts and bulk email are paused." : `Everything runs until ${escapeHtml((v.failed.graceEndsAt ?? "").slice(0, 10))}; ads are stopped.`} Change the card (charged at once if your wallet is short), or top up with another one, and it all goes on.</p>`
     : v.paused
       ? `<p class="msg warn">${escapeHtml(v.paused)}</p>`
       : "";
@@ -286,7 +286,7 @@ ${v.toppedUp ? "" : `<div><dt>Free this month</dt><dd>${m(v.allowance.usedUsd)} 
 <form method="post" action="/billing"><input type="hidden" name="op" value="topup">
 <div class="row"><span class="muted">${v.card ? "Top up" : "First top-up"}</span>${moneyInput(v.card ? "Pay (USD)" : "Pay and save a card (USD)", `name="amount" type="number" min="10" max="1000" value="20"`)}
 <label class="check"><input type="checkbox" name="auto" value="1"${v.autoOn || !v.card ? " checked" : ""}> Auto-recharge: below $5, add $20</label></div>
-${v.card ? "" : `<div class="row">${mandateBox(brand)}</div>\n`}<div class="row"><button type="submit"${v.card ? ` class="sec"` : ""}>${v.card ? "Pay" : "Add card"}</button></div>
+${v.card ? "" : `<div class="row">${mandateBox(brand)}</div>\n`}${v.card && v.failed ? `<p class="note">The card you pay with becomes your main card.</p>\n` : ""}<div class="row"><button type="submit"${v.card ? ` class="sec"` : ""}>${v.card ? "Pay" : "Add card"}</button></div>
 </form>
 ${v.card ? `<div class="row"><span class="muted">Auto-recharge ${v.autoOn ? `on: below ${m(v.belowUsd)}, add ${m(v.amountUsd)}` : "off"}</span><span class="acts"><form method="post" action="/billing"><input type="hidden" name="op" value="auto"><input type="hidden" name="on" value="${v.autoOn ? "0" : "1"}"><button type="submit" class="sec sm">${v.autoOn ? "Turn off" : "Turn on"}</button></form></span></div>` : ""}
 </section>`;
@@ -358,7 +358,7 @@ ${own
   )
   .join("\n")}
 ${without.length ? `<form method="post" action="/billing" class="pay own"><input type="hidden" name="op" value="card"><select name="company" aria-label="Company" required><option value="">Choose a company</option>${without.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join("")}</select><button type="submit" class="sec sm">Give it its own card</button></form>` : ""}
-<p class="note">Usage, phone numbers and ads always go through your wallet, so the main card. A card you pay with once doesn't replace these.${v.card ? ` After Change card, allow <a href="/account#agents-buying">Agents buying</a> again.` : ""}</p>
+<p class="note">Usage, phone numbers and ads always go through your wallet, so the main card.${v.failed ? "" : " A card you pay with once doesn't replace these."}${v.cards.agents ? ` After Change card, allow <a href="/account#agents-buying">Agents buying</a> again.` : ""}</p>
 </section>`;
 }
 

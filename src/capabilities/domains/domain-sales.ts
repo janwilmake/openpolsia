@@ -1229,7 +1229,7 @@ export async function savedCard(env: Env, userId: string, companyId: string): Pr
     let label = shownCard(own.label);
     if (!label) {
       label = await walletStripe.cardLabel(env, own.paymentMethod).catch(() => null);
-      if (label) await env.DB.prepare(`UPDATE ${own.chosen ? "company_card" : "domain_registration"} SET card_label = ? WHERE payment_method_id = ? AND card_label IS NULL`).bind(label, own.paymentMethod).run();
+      if (label) await env.DB.prepare(`UPDATE ${own.chosenAt ? "company_card" : "domain_registration"} SET card_label = ? WHERE payment_method_id = ? AND card_label IS NULL`).bind(label, own.paymentMethod).run();
     }
     return { customer: own.customer, paymentMethod: own.paymentMethod, label: label || "your saved card", own: true };
   }
@@ -1490,7 +1490,9 @@ export async function settlePurchase(env: Env, regId: string, paymentIntent: str
   await addPayment(env.DB, { reg: claimed, kind: "purchase", state: "succeeded", cents: pi.amount_received, cost: claimed.cost_cents, pi: pi.id, taxCents: vatOf(pi) });
   // The card they ticked to keep, as this company's own
   const given = givenCard(pi);
-  if (given && pi.customer) await saveOwnCard(env.DB, { companyId: claimed.company_id, userId: claimed.user_id, customer: pi.customer, paymentMethod: given, label: await walletStripe.cardLabel(env, given).catch(() => null) });
+  // (a page opened before each company had its own customer: on the account's. Then only the row has it, as one given before)
+  const accounts = given && (await env.DB.prepare(`SELECT 1 AS x FROM user_billing WHERE stripe_customer_id = ?`).bind(pi.customer).first());
+  if (given && pi.customer && !accounts) await saveOwnCard(env.DB, { companyId: claimed.company_id, userId: claimed.user_id, customer: pi.customer, paymentMethod: given, label: await walletStripe.cardLabel(env, given).catch(() => null) });
   // The plan again, at payment (it may have ended while the page was open)
   const el = await eligibility(env, claimed.company_id);
   if (!el.ok) return refundPurchase(env, claimed, `the company can't buy domains now: ${el.error}`);
@@ -2352,12 +2354,13 @@ async function confirmRenewalPrice(db: D1Database, id: string): Promise<void> {
  *  pay for it; the tick retries when Cloudflare refused), the founder
  *  emailed (with the link to pay, when that can still help), the owner
  *  alerted. Once per expiry. */
-export async function renewalFailed(env: Env, row: RegRow, reason: string, opts: { companyGone?: boolean } = {}): Promise<void> {
+export async function renewalFailed(env: Env, row: RegRow, reason: string, opts: { companyGone?: boolean; /** The company's own card was to pay: its name */ own?: string; /** Failed before for this end date, tried again */ again?: boolean } = {}): Promise<void> {
   if (!row.expires_at) return;
-  const claimed = await env.DB.prepare(`UPDATE domain_registration SET renewal_failed_for = ?1, updated_at = ?2 WHERE id = ?3 AND (renewal_failed_for IS NULL OR renewal_failed_for != ?1) AND (renewal_paid_for IS NULL OR renewal_paid_for != ?1) RETURNING *`)
-    .bind(row.expires_at, nowIso(), row.id)
+  const claimed = await env.DB.prepare(`UPDATE domain_registration SET renewal_failed_for = ?1, updated_at = ?2 WHERE id = ?3 AND (renewal_failed_for IS NULL OR renewal_failed_for != ?1 OR ?4 = 1) AND (renewal_paid_for IS NULL OR renewal_paid_for != ?1) RETURNING *`)
+    .bind(row.expires_at, nowIso(), row.id, opts.again ? 1 : 0)
     .first<RegRow>();
   if (!claimed) return;
+  const byCard = !!opts.own && reason !== OVER_LIMIT && reason !== OVER_CAP;
   const off = await setAutoRenew(env, row.sandbox === 1, row.domain, false);
   if (off.ok) await env.DB.prepare(`UPDATE domain_registration SET auto_renew = 0 WHERE id = ?`).bind(row.id).run();
   const cents = renewalPriceCents(row);
@@ -2377,7 +2380,9 @@ export async function renewalFailed(env: Env, row: RegRow, reason: string, opts:
     opts.companyGone
       ? [`The company ${row.domain} was bought for was deleted, so we don't renew it: auto-renew is off, ${end}`, "To keep it, or to move it to another registrar, reply to this email."]
       : [
-          reason === NO_CARD
+          byCard
+            ? `The company's own card (${opts.own}) ${reason === NO_CARD ? "can't be charged any more" : `couldn't be charged (${String(reason).slice(0, 60)})`}, so we didn't renew ${row.domain} (${usd(cents)} a year). No other card was charged.`
+            : reason === NO_CARD
             ? `No card is saved to renew ${row.domain} (${usd(cents)} a year), so we couldn't charge it.`
             : reason === WALLET_SHORT
               ? `We couldn't take ${usd(cents)} from your usage wallet to renew ${row.domain}: the wallet is short and your card couldn't top it up.`
@@ -2387,12 +2392,12 @@ export async function renewalFailed(env: Env, row: RegRow, reason: string, opts:
                   ? `Renewing ${row.domain} now costs ${usd(cents)} a year, more than the price you agreed to, and you didn't renew it at the new price, so we didn't charge it.`
                   : `We couldn't charge ${usd(cents)} to your card to renew ${row.domain} (${String(reason).slice(0, 60)}).`,
           `Auto-renew is off now, ${end}`,
-          `To keep it, click Retry next to it on your billing page: ${billingUrl(env)}`,
+          ...(byCard ? [`To keep it, change that card under Cards on your billing page: ${billingUrl(env)} We try the new card within a day, until a week before the domain ends. Or click Retry there to pay it yourself.`] : [`To keep it, click Retry next to it on your billing page: ${billingUrl(env)}`]),
           ...(reason === WALLET_SHORT ? [`Or add credit to your usage wallet: we try again by ourselves once a day until a week before it ends.`] : []),
           `Or pay on the domain page: ${DOMAIN_PAGE}?renew=${encodeURIComponent(row.domain)}`,
           LET_IT_END
         ],
-    `domain-renew-failed-${row.id}-${row.expires_at}`
+    `domain-renew-failed-${row.id}-${row.expires_at}${opts.again ? `-${day(nowIso())}` : ""}`
   );
 }
 
@@ -2562,18 +2567,21 @@ async function walletRenewalNotice(env: Env, row: RegRow, why: "short" | "limit"
  * never charged; live rows are, whatever DOMAIN_SALES_SANDBOX says (each
  * call goes to the row's own registrar).
  */
-export async function runDomainRenewals(env: Env, now = Date.now(), /** Only this registration (moved in just now) */ only?: string): Promise<{ charged: number; failed: number }> {
+export async function runDomainRenewals(env: Env, now = Date.now(), /** Only this registration (moved in just now) */ only?: string, /** It failed before: tried again (followFailedRenewals) */ again = false): Promise<{ charged: number; failed: number }> {
   const until = new Date(now + DOMAIN_SALES.renewDays * DAY).toISOString();
   const { results } = await env.DB.prepare(
     `SELECT r.*, c.id AS company_alive, c.user_id AS company_owner FROM domain_registration r LEFT JOIN "company" c ON c.id = r.company_id
-     WHERE r.state = 'registered' AND r.sandbox = 0 AND r.auto_renew = 1 AND r.auto_renew_off_at IS NULL AND r.expires_at IS NOT NULL AND r.expires_at > ?1 AND r.expires_at <= ?2 AND (?3 IS NULL OR r.id = ?3) ORDER BY r.expires_at LIMIT 100`
+     WHERE r.state = 'registered' AND r.sandbox = 0 AND (r.auto_renew = 1 OR ?4 = 1) AND r.auto_renew_off_at IS NULL AND r.expires_at IS NOT NULL AND r.expires_at > ?1 AND r.expires_at <= ?2 AND (?3 IS NULL OR r.id = ?3) ORDER BY r.expires_at LIMIT 100`
   )
     // Ended already: never charged (Cloudflare renewed it or it lapsed; refreshRegistrations reads which)
-    .bind(new Date(now).toISOString(), until, only ?? null)
+    .bind(new Date(now).toISOString(), until, only ?? null, again ? 1 : 0)
     .all<RegRow & { company_alive: string | null; company_owner: string | null }>();
   let charged = 0;
+  let ownCardName: string | undefined;
+  const fail = (row: RegRow, reason: string, opts: { companyGone?: boolean } = {}) => renewalFailed(env, row, reason, { ...opts, own: ownCardName, again });
   let failed = 0;
   for (const row of results || []) {
+    ownCardName = undefined;
     const left = (Date.parse(row.expires_at!) - now) / DAY;
     if (row.renewal_paid_for === row.expires_at) {
       // Cloudflare renews about 30 days before the end; Openprovider when we ask (carryOutRenewals), at the latest on the date
@@ -2609,9 +2617,9 @@ export async function runDomainRenewals(env: Env, now = Date.now(), /** Only thi
         400 * DAY
       );
     }
-    if (row.renewal_failed_for === row.expires_at) continue;
+    if (row.renewal_failed_for === row.expires_at && !again) continue;
     if (!row.company_alive) {
-      await renewalFailed(env, row, "the company was deleted", { companyGone: true });
+      await fail(row, "the company was deleted", { companyGone: true });
       failed++;
       continue;
     }
@@ -2620,7 +2628,7 @@ export async function runDomainRenewals(env: Env, now = Date.now(), /** Only thi
     // owner's click on the page pays it. Not by AUTO_RENEW_OFF_DAYS: off
     if (overRenewalCap(row)) {
       if (left <= DOMAIN_SALES.autoRenewOffDays) {
-        await renewalFailed(env, row, OVER_CAP);
+        await fail(row, OVER_CAP);
         failed++;
       }
       continue;
@@ -2630,6 +2638,7 @@ export async function runDomainRenewals(env: Env, now = Date.now(), /** Only thi
     // One domain's error never stops the others; at the last day it fails
     // A company with its own card: that card, never the wallet or another
     const own = row.company_owner ? await renewalCard(env.DB, row.company_owner, row.company_id) : null;
+    if (own) ownCardName = shownCard(own.label) || "saved card";
     if (!own && walletRenews(env, row, row.company_owner)) {
       let w: WalletRenewal;
       try {
@@ -2645,10 +2654,10 @@ export async function runDomainRenewals(env: Env, now = Date.now(), /** Only thi
       }
       if (w.why === "later") continue;
       if (w.why === "gone") {
-        await renewalFailed(env, row, "the company was deleted", { companyGone: true });
+        await fail(row, "the company was deleted", { companyGone: true });
         failed++;
       } else if (left <= DOMAIN_SALES.autoRenewOffDays) {
-        await renewalFailed(env, row, w.why === "limit" ? OVER_LIMIT : WALLET_SHORT);
+        await fail(row, w.why === "limit" ? OVER_LIMIT : WALLET_SHORT);
         failed++;
       } else await walletRenewalNotice(env, row, w.why, now);
       continue;
@@ -2659,7 +2668,7 @@ export async function runDomainRenewals(env: Env, now = Date.now(), /** Only thi
       const l = await spendLimits(env.DB, row.company_owner!, now);
       if (cents > l.purchaseCents || l.spentCents + cents > l.monthCents) {
         if (left <= DOMAIN_SALES.autoRenewOffDays) {
-          await renewalFailed(env, row, OVER_LIMIT);
+          await fail(row, OVER_LIMIT);
           failed++;
         } else await walletRenewalNotice(env, row, "limit", now);
         continue;
@@ -2671,7 +2680,7 @@ export async function runDomainRenewals(env: Env, now = Date.now(), /** Only thi
       // add theirs until AUTO_RENEW_OFF_DAYS; never anyone else's card
       // Imported (moved in, never bought here): the same grace
       if (!own && (row.handed_over_at || row.imported_at) && env.STRIPE_SECRET_KEY && left > DOMAIN_SALES.autoRenewOffDays) continue;
-      await renewalFailed(env, row, NO_CARD);
+      await fail(row, NO_CARD);
       failed++;
       continue;
     }
@@ -2701,7 +2710,8 @@ export async function runDomainRenewals(env: Env, now = Date.now(), /** Only thi
         // The amount in the key: a retry with the same amount is the same
         // charge; another amount is a new one, and a second payment for the
         // year would be refunded (settleRenewal)
-        key: `domain-renew-${row.id}-${row.expires_at}-${cents}`
+        // (a company's own card in it too: another card is another charge)
+        key: `domain-renew-${row.id}-${row.expires_at}-${cents}${own ? `-${card.pm}` : ""}`
       };
       // VAT by the customer's address (the purchase's Checkout saved it).
       // The invoice can't be made, whatever the reason: the renewal is still
@@ -2720,13 +2730,13 @@ export async function runDomainRenewals(env: Env, now = Date.now(), /** Only thi
         // or the tick's takeover of a stuck claim finishes it
         await settleRenewal(env, row.id, pi.id, row.expires_at!).catch((e) => console.error("domain renewal charged, settle left to the webhook", String((e as Error)?.message || e).slice(0, 200)));
       } else if (pi.status !== "processing") {
-        await renewalFailed(env, row, pi.status);
+        await fail(row, pi.status);
         failed++;
       }
     } catch (e) {
       const err = e as { type?: string; code?: string; message?: string };
       if (cardUnusable(err) || left <= DOMAIN_SALES.autoRenewOffDays) {
-        await renewalFailed(env, row, err.code || (cardUnusable(err) ? "declined" : "couldn't charge in time"));
+        await fail(row, err.code || (cardUnusable(err) ? "declined" : "couldn't charge in time"));
         failed++;
       } else console.error("domain renewal charge not sent", String(err?.message || e).slice(0, 200));
     }
@@ -2784,7 +2794,14 @@ export async function followFailedRenewals(env: Env, now = Date.now()): Promise<
   for (const row of results || []) {
     const end = Date.parse(row.expires_at!);
     const retries = row.failed_note === WALLET_SHORT && end - now > DOMAIN_SALES.retryStopDays * DAY;
-    if (retries && walletRenews(env, row, row.company_owner)) {
+    // A company with its own card: never the wallet. One given since it failed is tried
+    const own = await renewalCard(env.DB, row.company_owner, row.company_id);
+    if (own && !own.gone && row.failed_at && own.chosenAt! > row.failed_at && end - now > DOMAIN_SALES.retryStopDays * DAY) {
+      const r = await runDomainRenewals(env, now, row.id, true).catch((e) => (console.error("domain renewal retry", row.domain, String((e as Error)?.message || e).slice(0, 200)), null));
+      if (r?.charged) paid++;
+      if (r?.charged || r?.failed) continue;
+    }
+    if (!own && retries && walletRenews(env, row, row.company_owner)) {
       const w = await walletRenewal(env, row, { now }).catch((e) => (console.error("domain renewal retry", row.domain, String((e as Error)?.message || e).slice(0, 200)), null));
       if (w?.ok) {
         paid++;
@@ -2807,7 +2824,7 @@ export async function followFailedRenewals(env: Env, now = Date.now()): Promise<
       [
         `The renewal of ${row.domain} (${usd(renewalPriceCents(row, now))} for a year) isn't paid, so it ends on ${day(row.expires_at)}: your website and email on it stop then.`,
         `To keep it, click Retry next to it on your billing page: ${billingUrl(env)}`,
-        ...(retries ? [`Or add credit to your usage wallet: we try again by ourselves once a day until a week before it ends.`] : []),
+        ...(own ? [`Or change the company's own card under Cards there: we try the new card within a day, until a week before it ends.`] : retries ? [`Or add credit to your usage wallet: we try again by ourselves once a day until a week before it ends.`] : []),
         LET_IT_END
       ],
       `domain-renew-remind-${d}-${row.id}-${row.expires_at}`

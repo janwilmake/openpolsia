@@ -116,6 +116,8 @@ function freshDb() {
     INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl', 'Claude', '2026-01-01'), ('g2', 'u2', 'c3', 'full', 'cl', 'Claude', '2026-01-01');
   `);
   for (const f of ["0030_company_usage.sql", "0031_usage_reconcile.sql", "0055_wallet.sql", "0132_company_trash.sql", "0022_files.sql", "0081_ads.sql", "0083_ads_balance.sql", "0089_ads_risk.sql", "0201_one_time.sql"]) db.exec(readFileSync(join(ROOT, "migrations", f), "utf8").split("-- The confirm links")[0]);
+  // (of 0094_pricing_v3.sql)
+  db.exec("ALTER TABLE wallet ADD COLUMN recharge_failed_at TEXT");
   return { db, d1: fakeD1(db) };
 }
 

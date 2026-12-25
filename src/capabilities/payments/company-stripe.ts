@@ -38,7 +38,12 @@ export const companyStripe = {
   async setup(env: Env, id: string): Promise<CardSetup> {
     const si = await (await late()).getStripe(env).setupIntents.retrieve(id, { expand: ["payment_method"] });
     const pm = si.payment_method && typeof si.payment_method === "object" ? si.payment_method : null;
-    return { id: si.id, status: si.status, customer: typeof si.customer === "string" ? si.customer : (si.customer?.id ?? null), card: pm ? { id: pm.id, label: cardName(pm), address: pm.billing_details?.address ?? null } : null, metadata: (si.metadata || {}) as Record<string, string> };
+    return { id: si.id, created: si.created, status: si.status, customer: typeof si.customer === "string" ? si.customer : (si.customer?.id ?? null), card: pm ? { id: pm.id, label: cardName(pm), address: pm.billing_details?.address ?? null } : null, metadata: (si.metadata || {}) as Record<string, string> };
+  },
+  /** Whether a card was given since on a newer page for the same (the main card, or that company's own) */
+  async newerSetup(env: Env, s: CardSetup): Promise<boolean> {
+    const { data } = await (await late()).getStripe(env).setupIntents.list({ customer: s.customer!, created: { gt: s.created }, limit: 100 });
+    return data.some((x) => x.status === "succeeded" && x.metadata?.op_kind === s.metadata.op_kind && (x.metadata?.company_id || "") === (s.metadata.company_id || ""));
   },
   /** Handled: its event again changes nothing. A customer without an
    *  address gets the card's (VAT goes by it); one it has stays. */
@@ -57,6 +62,8 @@ export const companyStripe = {
 
 export interface CardSetup {
   id: string;
+  /** Unix seconds */
+  created: number;
   status: string;
   customer: string | null;
   card: { id: string; label: string | null; address?: { country?: string | null } | null } | null;
@@ -87,11 +94,11 @@ export async function ownCards(env: CardEnv, userId: string): Promise<Map<string
       try {
         const p = await companyStripe.payment(env, r.pi);
         if (!p.companyId || !p.customer || p.card !== r.pm) return null;
-        return { companyId: p.companyId, customer: p.customer, paymentMethod: r.pm, label: r.label, gone: !!r.gone, chosen: false };
+        return { companyId: p.companyId, customer: p.customer, paymentMethod: r.pm, label: r.label, gone: !!r.gone, chosenAt: null };
       } catch (e) {
         if ((e as { code?: string })?.code === "resource_missing") return null;
         console.error("company card: payment not read", String((e as Error)?.message || e).slice(0, 160));
-        return { companyId: r.id, customer: "", paymentMethod: r.pm, label: r.label, gone: true, chosen: false };
+        return { companyId: r.id, customer: "", paymentMethod: r.pm, label: r.label, gone: true, chosenAt: null };
       }
     })
   );

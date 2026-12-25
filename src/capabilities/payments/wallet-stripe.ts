@@ -102,7 +102,7 @@ export function topUpSessionParams(env: Pick<Env, "STRIPE_TAX"> & Partial<Pick<E
     payment_intent_data: { metadata, description: `${o.brand.name} usage credit`, ...(o.saveCard ? { setup_future_usage: "off_session" as const } : {}) },
     metadata,
     invoice_creation: { enabled: true, invoice_data: { description: `Prepaid usage credit for ${o.brand.name}'s services`, metadata } },
-    custom_text: { submit: { message: CREDIT_TERMS(o.brand) } },
+    custom_text: { submit: { message: `${o.saveCard ? "This card becomes your main card, for later charges too. " : ""}${CREDIT_TERMS(o.brand)}` } },
     ...checkoutTaxParams(env),
     success_url: `${o.returnUrl}?wallet=topped-up`,
     cancel_url: `${o.returnUrl}?wallet=cancelled`
@@ -463,7 +463,7 @@ export async function rechargeFailed(env: WalletEnv, userId: string, ref: string
 export function failedLines(cents: number, reason: string): string[] {
   return [
     `We couldn't charge your saved card ${money(cents / 100)} for your usage wallet (${String(reason).slice(0, 60)}).`,
-    `Everything keeps running for ${LIFECYCLE.graceDays} days; ads stop now. Pay on your billing page (${BILLING_HINT}): a top-up there, and all goes on as before. If the card is the problem, change it there too (Cards and billing details).`,
+    `Everything keeps running for ${LIFECYCLE.graceDays} days; ads stop now. Go to your billing page (${BILLING_HINT}). Under Cards, Change card: we charge the new card at once, and all goes on as before. Or top up there: the card you pay with becomes your main card.`,
     `After ${LIFECYCLE.graceDays} days, AI, outgoing calls and texts and bulk email pause until it is paid. Your website, sign-ups, incoming email and calls and your customers' payments keep running. Nothing is deleted.`
   ];
 }
@@ -483,6 +483,7 @@ export async function settlePayment(env: WalletEnv, paymentIntent: string, known
   const asked = Number(pi.metadata.credit_cents);
   const cents = Math.min(Number.isInteger(asked) && asked > 0 ? asked : pi.amount_received, pi.amount_received);
   const credited = await creditPayment(env.DB, { userId, kind, cents, paymentIntent: pi.id, note: kind === "recharge" ? "auto-recharge" : "top-up" });
+  const before = await env.DB.prepare(`SELECT payment_method_id, recharge_failed_at AS failed FROM wallet WHERE user_id = ?`).bind(userId).first<{ payment_method_id: string | null; failed: string | null }>();
   // Pricing v3: paid, so the grace after a failed recharge ends here and everything resumes (billing-cycle.ts)
   if (pricingV3BillingOn(env)) await env.DB.prepare(`UPDATE wallet SET recharge_failed_at = NULL, updated_at = ? WHERE user_id = ? AND recharge_failed_at IS NOT NULL`).bind(new Date().toISOString(), userId).run();
   const pm = pi.payment_method;
@@ -490,10 +491,12 @@ export async function settlePayment(env: WalletEnv, paymentIntent: string, known
   if (kind === "topup" && pi.setup_future_usage === "off_session" && pm) {
     const id = typeof pm === "string" ? pm : pm.id;
     const card = cardName(pm);
-    const before = await env.DB.prepare(`SELECT payment_method_id FROM wallet WHERE user_id = ?`).bind(userId).first<{ payment_method_id: string | null }>();
-    // The main card only when there was none (or it is that one)
-    const main = !before?.payment_method_id || before.payment_method_id === id;
-    if (main) await env.DB.prepare(`UPDATE wallet SET payment_method_id = ?, card_label = ?, updated_at = ? WHERE user_id = ?`).bind(id, card, new Date().toISOString(), userId).run();
+    // The main card only when there was none (or it is that one), or it was
+    // declined (topUpPage said so; an old top-up's event again: not)
+    const instead = !!before?.payment_method_id && before.payment_method_id !== id && !!before.failed && credited;
+    const main = !before?.payment_method_id || before.payment_method_id === id || instead;
+    if (instead) await (await late()).setMainCard(env, userId, { id, label: card });
+    else if (main) await env.DB.prepare(`UPDATE wallet SET payment_method_id = ?, card_label = ?, updated_at = ? WHERE user_id = ?`).bind(id, card, new Date().toISOString(), userId).run();
     // The account's first card: the card-save bonus (once per account and card, monthly-topup.ts)
     if (!before?.payment_method_id) bonus = await grantCardBonus(env, userId, typeof pm === "object" ? (pm.card?.fingerprint ?? null) : null);
     // Agents buying, when its box was ticked: on this card (agent-mandate.ts)

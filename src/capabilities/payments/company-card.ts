@@ -57,9 +57,9 @@ export interface OwnCard {
   label: string | null;
   /** Stripe can't use it any more: nothing is charged, no other card either */
   gone: boolean;
-  /** Given for the company since the table (its renewals too); else at a
+  /** Given for the company since the table (its renewals too): when. Null: at a
    *  domain's Checkout before it: the domains it buys only, as was said there */
-  chosen: boolean;
+  chosenAt: string | null;
 }
 
 /** What the owners chose since the table: a company's own card, or null when
@@ -74,7 +74,7 @@ export async function chosenCards(db: D1Database, userId: string): Promise<Map<s
       if (companyCardMissing(e)) return { results: [] as CompanyCardRow[] };
       throw e;
     });
-  return new Map(results.map((r) => [r.company_id, r.payment_method_id ? { companyId: r.company_id, customer: r.stripe_customer_id, paymentMethod: r.payment_method_id, label: r.card_label, gone: !!r.gone_at, chosen: true } : null]));
+  return new Map(results.map((r) => [r.company_id, r.payment_method_id ? { companyId: r.company_id, customer: r.stripe_customer_id, paymentMethod: r.payment_method_id, label: r.card_label, gone: !!r.gone_at, chosenAt: r.chosen_at } : null]));
 }
 
 /** A card given for the company, on its own customer: from now on it pays.
@@ -103,10 +103,10 @@ export async function cardGone(db: D1Database, paymentMethod: string): Promise<v
   });
 }
 
-// ---------- A card given on /billing (nothing paid) ----------
+// ---------- A card given on /billing (nothing paid on the page) ----------
 
 /** Stripe's page for it. company: its own card; none: the main card. Pure. */
-export function cardPageParams(o: { customer: string; userId: string; company?: { id: string; name: string } | null; returnUrl: string; brand: Pick<Brand, "name"> }) {
+export function cardPageParams(o: { customer: string; userId: string; company?: { id: string; name: string } | null; /** The main card was declined: the new one is charged for the wallet at once (setMainCard) */ declined?: boolean; returnUrl: string; brand: Pick<Brand, "name"> }) {
   const metadata = { op_kind: CARD_KIND, user_id: o.userId, ...(o.company ? { company_id: o.company.id } : {}) };
   return {
     mode: "setup" as const,
@@ -119,7 +119,7 @@ export function cardPageParams(o: { customer: string; userId: string; company?: 
       submit: {
         message: o.company
           ? `Nothing is charged now. ${o.brand.name} charges this card later, only for ${o.company.name.slice(0, 200)}: domains, their renewals and orders you confirm.`
-          : `Nothing is charged now. This becomes your main card at ${o.brand.name}, charged later for your wallet, your monthly top-up and every company without a card of its own.`
+          : `${o.declined ? "If your wallet is short, this card is charged for it right away, as your auto-recharge is set." : "Nothing is charged now."} This becomes your main card at ${o.brand.name}, charged later for your wallet, your monthly top-up and every company without a card of its own.`
       }
     },
     success_url: `${o.returnUrl}?card=saved#cards`,

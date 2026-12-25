@@ -76,8 +76,8 @@ export async function billingNotices(env: NoticeEnv, now = Date.now(), limit = 3
     // The first day's email went with the failure itself (wallet-stripe.ts)
     if (day === s.failedAt.slice(0, 10)) continue;
     const lines = s.inGrace
-      ? [`Your card was declined, so your usage wallet couldn't be recharged. Please pay: ${pay} (a top-up or a new card).`, `Everything keeps running until ${s.graceEndsAt!.slice(0, 10)}; ads are stopped. After that, AI, outgoing calls and texts and bulk email pause until it is paid. Nothing is deleted.`]
-      : [`Your card was declined and the 7 days of grace ended: AI, outgoing calls and texts and bulk email are paused. Your website, sign-ups, incoming email and calls and your customers' payments keep running; nothing is deleted.`, `Pay here and it all resumes: ${pay}`];
+      ? [`Your card was declined, so your usage wallet couldn't be recharged. Change the card, or top up with another one, which then becomes your main card: ${pay}`, `Everything keeps running until ${s.graceEndsAt!.slice(0, 10)}; ads are stopped. After that, AI, outgoing calls and texts and bulk email pause until it is paid. Nothing is deleted.`]
+      : [`Your card was declined and the 7 days of grace ended: AI, outgoing calls and texts and bulk email are paused. Your website, sign-ups, incoming email and calls and your customers' payments keep running; nothing is deleted.`, `Change the card, or top up with another one, and it all resumes: ${pay}`];
     if (await mail(env, f.user_id, "Please pay: your card was declined", lines, `billing-failed-${f.user_id}-${day}`)) sent++;
   }
   // 80% and the limit, for accounts that spent this month

@@ -19,7 +19,7 @@
 // every migration applied.
 // Run: npm run check:domain-sales (scripts/check.mjs bundles it).
 import { cardGone, companyCardRow, saveOwnCard } from "../src/capabilities/payments/company-card";
-import { companyCustomer, companyStripe, dropCompanyCard } from "../src/capabilities/payments/company-stripe";
+import { companyCustomer, companyStripe, dropCompanyCard, ownCard } from "../src/capabilities/payments/company-stripe";
 import { pruneRetention } from "../src/platform/retention-list";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -520,10 +520,10 @@ async function webhook(env: any, type: string, object: Record<string, unknown>) 
   return handleWebhook(env, new Request("https://openpolsia.com/api/webhooks/stripe", { method: "POST", headers: { "stripe-signature": header }, body: payload }));
 }
 /** The founder pays the checkout of `domain`: Stripe's events as they come. */
-async function pay(env: any, db: DatabaseSync, domain: string, opts: { cents?: number } = {}) {
+async function pay(env: any, db: DatabaseSync, domain: string, opts: { cents?: number; customer?: string } = {}) {
   const row = reg(db, domain)!;
   const piId = `pi_${row.id.slice(3, 11)}`;
-  payments.set(piId, { id: piId, status: "succeeded", amount_received: opts.cents ?? row.price_cents, currency: "usd", metadata: { op_kind: "domain_purchase", registration_id: row.id, company_id: row.company_id }, customer: "cus_ada", payment_method: "pm_card", setup_future_usage: "off_session" });
+  payments.set(piId, { id: piId, status: "succeeded", amount_received: opts.cents ?? row.price_cents, currency: "usd", metadata: { op_kind: "domain_purchase", registration_id: row.id, company_id: row.company_id }, customer: opts.customer ?? "cus_ada", payment_method: "pm_card", setup_future_usage: "off_session" });
   const res = await webhook(env, "checkout.session.completed", { id: row.checkout_session_id, object: "checkout.session", mode: "payment", payment_status: "paid", payment_intent: piId, metadata: { op_kind: "domain_purchase", registration_id: row.id } });
   assert.equal(res.status, 200);
   return piId;
@@ -2896,7 +2896,7 @@ await test("a card is the company's own only when that was ticked; one paid with
   assert.match(await (await route(env, "GET", "/dashboard/c1/domains?buy=once.com"))!.text(), /<input type="checkbox" name="save_card" value="1" autocomplete="off">/, "never pre-ticked");
   const settle = async (domain: string, pm: string, kept: boolean) => {
     const row = reg(db, domain)!;
-    payments.set(`pi_${pm}`, { id: `pi_${pm}`, status: "succeeded", amount_received: row.price_cents, currency: "usd", metadata: { op_kind: "domain_purchase", registration_id: row.id }, customer: "cus_ada", payment_method: pm, setup_future_usage: kept ? "off_session" : null });
+    payments.set(`pi_${pm}`, { id: `pi_${pm}`, status: "succeeded", amount_received: row.price_cents, currency: "usd", metadata: { op_kind: "domain_purchase", registration_id: row.id }, customer: "cus_acme", payment_method: pm, setup_future_usage: kept ? "off_session" : null });
     await webhook(env, "checkout.session.completed", { id: row.checkout_session_id, object: "checkout.session", mode: "payment", payment_status: "paid", payment_intent: `pi_${pm}`, metadata: { op_kind: "domain_purchase", registration_id: row.id } });
   };
   await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "once.com" });
@@ -2981,6 +2981,75 @@ await test("renewals: charged to the company's own card once its owner chose one
   assert.equal(stripeCalls.filter((c) => c.op === "charge").length, 0);
   assert.equal(debits(), 0, "never the wallet instead");
   for (const d of ["declined", "gone"]) assert.ok(emails.some((m) => new RegExp(d + "\\.com wasn't renewed").test(m.subject)), d);
+});
+
+const V3 = { PRICING_V3_BILLING_FROM: "2020-01-01T00:00:00Z" };
+await test("a Checkout opened on the account's customer before the release and paid after it: the card counts as given before, the account's customer never becomes the company's", async () => {
+  resetCf();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1, V3);
+  cf.prices.set("old.com", { registrable: true, reg: "10.00", ren: "11.00" });
+  await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "old.com" });
+  await pay(env, db, "old.com", { customer: "cus_ada" });
+  assert.notEqual((await companyCardRow(d1, "c1", "u1"))?.stripe_customer_id, "cus_ada");
+  assert.deepEqual([(await ownCard(env, "u1", "c1"))?.paymentMethod, (await ownCard(env, "u1", "c1"))?.chosenAt], ["pm_card", null]);
+});
+
+await test("a renewal that failed on a short wallet, then the company gets its own card: tried on that card, never taken from the wallet", async () => {
+  resetCf();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1, V3);
+  await registered(db, env, "short.com", 20);
+  assert.deepEqual(await runDomainRenewals(env), { charged: 0, failed: 1 });
+  await new Promise((r) => setTimeout(r, 5));
+  await saveOwnCard(d1, { companyId: "c1", userId: "u1", customer: "cus_c1", paymentMethod: "pm_own", label: "Visa •••• 7777" });
+  const at = new Date().toISOString();
+  db.prepare(`INSERT INTO wallet (user_id, created_at, updated_at) VALUES ('u1', ?, ?)`).run(at, at);
+  db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', 100000000, 'pi:x', ?)`).run(at);
+  stripeCalls.length = 0;
+  await followFailedRenewals(env);
+  assert.deepEqual(stripeCalls.filter((c) => c.op === "charge").map((c) => c.args.paymentMethod), ["pm_own"]);
+  assert.equal(q(db, `SELECT 1 FROM wallet_ledger WHERE kind = 'domain'`).length, 0);
+  // Gone meanwhile: still not the wallet
+  db.exec(`UPDATE domain_registration SET renewal_paid_for = NULL, renewal_failed_for = expires_at; UPDATE company_card SET gone_at = 'x'`);
+  await followFailedRenewals(env);
+  assert.equal(q(db, `SELECT 1 FROM wallet_ledger WHERE kind = 'domain'`).length, 0);
+});
+
+await test("the company's own card gone at its renewal: the email says so and that no other was charged; a new card is tried once by itself, declined: said again, not every day", async () => {
+  resetCf();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1, V3);
+  await registered(db, env, "again.com", 34);
+  const own = (pm: string) => saveOwnCard(d1, { companyId: "c1", userId: "u1", customer: "cus_c1", paymentMethod: pm, label: "Visa •••• 7777" });
+  const wait = () => new Promise((r) => setTimeout(r, 5));
+  await own("pm_own");
+  await cardGone(d1, "pm_own");
+  emails.length = 0;
+  stripeCalls.length = 0;
+  assert.equal((await runDomainRenewals(env)).failed, 1);
+  const said = emails.find((m) => /wasn't renewed/.test(m.subject))!.text;
+  assert.match(said, /The company's own card \(Visa •••• 7777\) can't be charged any more, .*No other card was charged\./);
+  assert.match(said, /change that card under Cards on your billing page/);
+  assert.doesNotMatch(said, /No card is saved/);
+  await followFailedRenewals(env);
+  assert.equal(stripeCalls.length, 0, "the same card isn't tried again");
+  const charges = () => stripeCalls.filter((c) => c.op === "charge");
+  await wait();
+  await own("pm_new");
+  chargeMode = "declined";
+  await wait();
+  await followFailedRenewals(env);
+  await followFailedRenewals(env);
+  assert.equal(charges().length, 1, "once");
+  assert.equal(emails.filter((m) => /couldn't be charged \(/.test(m.text)).length, 1);
+  chargeMode = "succeeded";
+  await wait();
+  await own("pm_good");
+  assert.equal((await followFailedRenewals(env)).paid, 1);
+  assert.notEqual(charges()[0].args.key, charges()[1].args.key, "another card is another charge");
+  const row = reg(db, "again.com")!;
+  assert.deepEqual([row.renewal_paid_for, row.auto_renew], [row.expires_at, 1]);
 });
 
 await test("a company's own card that fails: Stripe's page, no other card tried; gone at Stripe: none is offered, not the main one", async () => {
