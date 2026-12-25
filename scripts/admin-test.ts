@@ -176,6 +176,7 @@ async function main() {
     ["DELETE", "/admin/api/eval/company/co1"],
     ["POST", "/admin/api/eval/company/co1/mcp-token"],
     ["GET", "/admin/api/company/co1/apps/site/logs"],
+    ["POST", "/admin/api/orders/close"],
     ["POST", "/admin/api/company/co1/stripe/fee-rate"]
   ];
   for (const [m, p] of NEW_ENDPOINTS) {
@@ -283,6 +284,26 @@ async function main() {
   }
   const cleared = await call("POST", "/admin/api/company/acme/stripe/fee-rate", { body: { bps: null } });
   ok(cleared.status === 200 && cleared.data.fee === "10% of each payment (at least €0.30), Stripe's fees included" && (main.prepare(`SELECT fee_bps FROM "company" WHERE id = 'co1'`).get() as any).fee_bps === null, "fee rate: null is the standard 10% again", cleared.data);
+
+  // An order in an app that can't end by itself, closed by an admin: its row, both logs, the reason kept
+  for (const m of ["0189_open_autopay", "0203_agent_mandate"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+  const order = (id: string, seller: string) =>
+    main.prepare(`INSERT INTO open_autopay_charge (id, payer_company_id, payer_user_id, seller_company_id, app, caller_id, cents, currency, eur_cents, status, reason, created_at) VALUES (?, 'co9', 'u9', ?, 'shop', 'o_x', 2495, 'eur', 2495, 'succeeded', 'refund', '2026-12-01T00:00:00Z')`).run(id, seller);
+  order("fkor_a", "co1");
+  order("fkor_b", "gone");
+  const close = (body: unknown) => call("POST", "/admin/api/orders/close", { body });
+  ok((await close({ id: "fkor_a", as: "refunded" })).status === 400 && (await close({ id: "fkor_a", as: "x", reason: "y" })).status === 400, "order close: a known end and a reason");
+  ok((await close({ id: "fkor_a", as: "placed", reason: "y" })).status === 400, "order close: not placed when its app said no");
+  for (const id of ["fkor_a", "fkor_b"]) {
+    const r = await close({ id, as: "refunded", reason: "their bank took it back" });
+    ok(r.status === 200 && r.data.was === "succeeded, refund" && (main.prepare(`SELECT status FROM open_autopay_charge WHERE id = ?`).get(id) as any).status === "failed", `order close: ${id}`, r);
+    const a = main.prepare(`SELECT company_id, detail FROM admin_audit ORDER BY id DESC LIMIT 1`).get() as any;
+    ok(a.company_id === (id === "fkor_a" ? "co1" : null) && a.detail === JSON.stringify({ id, as: "refunded", reason: "their bank took it back" }), "order close: in admin_audit with the reason", a);
+  }
+  ok((main.prepare(`SELECT detail FROM company_audit WHERE company_id = 'co1' ORDER BY id DESC LIMIT 1`).get() as any).detail === "order fkor_a closed as refunded", "order close: in the seller's activity");
+  ok((await close({ id: "fkor_a", as: "refunded", reason: "again" })).status === 409, "order close: once");
+  // ... and a top-up's unused credit, by its payment: the same route and logs
+  ok((await close({ id: "pi_no", as: "refunded", reason: "y" })).status === 404 && (await close({ id: "pi_no", as: "free", reason: "y" })).status === 400, "credit close: a known payment, only refunded");
 
   // Eval companies
   const made = await call("POST", "/admin/api/eval/company", { body: { name: "Kettle & Kiln", description: "Made-up pottery studio", tier: "paid", documents: [{ title: "a.md", content: "x" }] } });

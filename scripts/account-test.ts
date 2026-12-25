@@ -598,6 +598,25 @@ await test("a domain checkout still open blocks; one that ran out doesn't", asyn
   assert.match((await deletionPlan(env, "u6"))!.blockers.join(" "), /A checkout for fresh\.com is open/);
 });
 
+await test("an order that isn't settled, or callers' credit, in an own company's apps blocks, as it does the company's own delete", async () => {
+  addUser("u7", "shop@example.com");
+  addCompany("c7", "u7", "Shop Co", "shop-co");
+  const blockers = async (e = { ...env, APP_OPEN: {} } as any) => (await deletionPlan(e, "u7"))!.blockers;
+  assert.deepEqual(await blockers(), [], "before the tables too");
+  for (const m of ["0189_open_autopay", "0203_agent_mandate"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+  assert.deepEqual(await blockers(), []);
+  run(`INSERT INTO open_autopay_charge (id, payer_company_id, payer_user_id, seller_company_id, app, caller_id, cents, currency, eur_cents, status, reason, created_at) VALUES ('fkor_1', 'cx', 'ux', 'c7', 'shop', 'o_x', 2495, 'eur', 2495, 'succeeded', 'person', ?)`, nowIso);
+  const [b, ...more] = await blockers();
+  assert.equal(more.length, 0);
+  assert.match(b, /^Shop Co: in its apps, an order isn't settled yet, .*€24\.95 in shop.*Reply to any email from us: we close it/);
+  run(`UPDATE open_autopay_charge SET reason = 'placed'`);
+  assert.deepEqual(await blockers(), []);
+  // The credit can't be read: it blocks too (it is the callers' money)
+  run(`INSERT INTO open_pi (company_id, pi, app_key, env, inc, region, object, cents, refunded) VALUES ('c7', 'pi_1', 'shop', 'production', '', '', 'o_x', 500, 0)`);
+  run(`INSERT INTO open_object (company_id, app_key, env, inc, region, object, credited, created_at) VALUES ('c7', 'shop', 'production', '', '', 'o_x', 1, ?)`, nowIso);
+  assert.match((await blockers())[0], /^Shop Co: The prepaid credit of its apps' callers couldn't be checked/);
+});
+
 await test("a run cut off: the hourly cron finishes it", async () => {
   addUser("u4", "cut@example.com");
   addCompany("c4", "u4", "Cut Co", "cut-co");
