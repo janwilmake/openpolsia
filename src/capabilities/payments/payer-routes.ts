@@ -22,7 +22,8 @@ import { FREE_SHARED, PAYER_PATH, acceptPayer, canPay, endPayer, giveRight, limi
 import { MANDATE_FIELD, mandateAsk } from "./agent-mandate";
 import { PAYER_GRACE_DAYS, payerOf, payersReady } from "./payer-of";
 import { WALLET, money, setAutoRecharge, usdOf, walletNumbers, walletSettings } from "./wallet";
-import { topUpPage, walletStripe } from "./wallet-stripe";
+import { topUpPage } from "./main-card";
+import { walletStripe } from "./wallet-stripe";
 
 const page = (title: string, line: string, status: number) => new Response(billingMessageHTML(title, line), { status, headers: BILLING_PAGE_HEADERS });
 const go = (to: string) => new Response(null, { status: 303, headers: { Location: to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });

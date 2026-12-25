@@ -59,7 +59,8 @@ import {
 } from "./app-auth";
 import type { AppRecord, AppTarget, RecordVersion } from "./app-serve";
 import { ordersOpen } from "../../platform/order-terms";
-import { COUNTS_SQL, MANDATE_MAX_SQL, MANDATE_ON_SQL, TIED_SQL, agentPayer } from "../payments/agent-mandate";
+import { MANDATE_MAX_SQL, MANDATE_ON_SQL } from "../payments/agent-mandate";
+import { COUNTS_SQL, TIED_SQL, agentPayer } from "../payments/agent-payer";
 import { maxPriceOf, OPEN_BUY_PATH, OPEN_KEY_PATH, type CallerKind, type OpenConfig } from "./app-open-config";
 import { callerId, ipHash, KEY_COOKIE, keyOf, moreThan, newOpenName, OPEN_IP_SHARDS, openMac, openName, openStub, registerOpen, type OpenHooks, type OpenRef } from "./app-open-gate";
 

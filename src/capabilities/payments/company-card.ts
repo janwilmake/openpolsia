@@ -8,7 +8,7 @@
 //
 // And the company's own card, which pays for that company only: its domains
 // (bought by the AI or with one click), their renewals, its orders in other
-// apps. Without one: the account's main card, the wallet's (wallet-stripe.ts
+// apps. Without one: the account's main card, the wallet's (main-card.ts
 // walletCard). Usage, phone numbers, auto-recharge and the monthly top-up
 // are the shared wallet's: the main card, always. An own card that fails or
 // is gone never falls back to another. Given on Stripe's page: at a domain's
@@ -16,9 +16,7 @@
 // in setup mode: nothing is paid). What asks Stripe: company-stripe.ts; here
 // only the records, so the pages and agent-mandate.ts stay light.
 import type { Brand } from "../../platform/brand";
-
-/** The metadata of a card given on /billing's Stripe page */
-export const CARD_KIND = "card";
+import { CARD_KIND } from "./wallet-stripe";
 
 export interface CompanyCardRow {
   company_id: string;

@@ -51,7 +51,8 @@ import { CALLER_TOKEN_CHARS, NO_ID_KEY, idKeys, signCaller, type CallerOrder } f
 import { orderBounds, sellerMoney } from "./app-open-pages";
 import { moneyText } from "../payments/money";
 import { OPEN_BUY_PATH } from "./app-open-config";
-import { AGENTS_BUYING_PATH, MANDATE, agentPayer, eurText } from "../payments/agent-mandate";
+import { AGENTS_BUYING_PATH, MANDATE, eurText } from "../payments/agent-mandate";
+import { agentPayer } from "../payments/agent-payer";
 import type { AppTarget } from "./app-serve";
 
 const SIGN_IN_HINT =

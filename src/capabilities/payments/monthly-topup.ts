@@ -30,12 +30,12 @@
 //   wallet-stripe.ts handleWalletEvent): subscriptions and invoices are read
 //   back from Stripe, so the webhook endpoint's old API version doesn't
 //   matter.
-import { MONTHLY, cardName, pricingV3BillingOn, shownCard } from "../../platform/pricing";
+import { MONTHLY, cardName, pricingV3BillingOn } from "../../platform/pricing";
 import { lockFor, reserveDailyLimit } from "../../platform/caps";
 import { late } from "../../late";
 import { checkoutTaxParams, stripeTaxOn, SAAS_TAX_CODE } from "./stripe-tax";
 import { ensureWalletStatement, money } from "./wallet";
-import { cardUnusable, emailOwner, notifyCompanies, surelyRefused } from "./wallet-stripe";
+import { cardUnusable, notifyCompanies, surelyRefused } from "./wallet-stripe";
 import { mandateFromCheckout, mandateMetadata, type MandateAsk } from "./agent-mandate";
 import type { Brand } from "../../platform/brand";
 import type { Env } from "../../platform/types";
@@ -54,7 +54,7 @@ export const MONTHLY_LINK_CHECKOUTS_PER_DAY = 10;
 export const LIVE_STATUSES = ["trialing", "active", "paused", "past_due"] as const;
 export const LIVE_SQL = `('trialing', 'active', 'paused', 'past_due')`;
 
-type MonthlyEnv = Pick<Env, "DB" | "STRIPE_SECRET_KEY" | "COMPANY_DO" | "STRIPE_TAX"> & Partial<Pick<Env, "PRICING_V3_BILLING_FROM" | "RESEND_API_KEY">>;
+export type MonthlyEnv = Pick<Env, "DB" | "STRIPE_SECRET_KEY" | "COMPANY_DO" | "STRIPE_TAX"> & Partial<Pick<Env, "PRICING_V3_BILLING_FROM" | "RESEND_API_KEY">>;
 
 const nowIso = (now = Date.now()) => new Date(now).toISOString();
 const CENT = 10_000;
@@ -242,7 +242,7 @@ export async function monthlyOf(db: D1Database, userId: string): Promise<Monthly
   return db.prepare(`SELECT * FROM monthly_topup WHERE user_id = ?`).bind(userId).first<MonthlyRow>().catch(() => null);
 }
 
-const live = (status: string | null | undefined) => (LIVE_STATUSES as readonly string[]).includes(String(status));
+export const live = (status: string | null | undefined) => (LIVE_STATUSES as readonly string[]).includes(String(status));
 
 /**
  * Read a subscription back from Stripe and mirror it (monthly_topup); a
@@ -272,16 +272,7 @@ export async function syncMonthly(env: MonthlyEnv, subscriptionId: string, now =
   // Its card is gone at Stripe (deleted there): paused, never another card
   if (had?.subscription_id === s.id && had.payment_method_id && !s.card && live(s.status) && !s.paused) {
     const paused = await monthlyStripe.update(env, s.id, { pause_collection: { behavior: "void" } });
-    await emailOwner(
-      env,
-      userId,
-      "Your monthly top-up is paused: its card is gone",
-      [
-        `The card of your monthly top-up${had.card_label ? ` (${shownCard(had.card_label) ?? "saved card"})` : ""} was removed at Stripe, so we paused the top-up. No other card is charged for it.`,
-        `Resume it on your billing page, on your main card: ${((env as Env).BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "")}/billing`
-      ],
-      `monthly-card-gone-${s.id}-${had.payment_method_id}`
-    ).catch((e) => console.error("monthly top-up: card gone, not emailed", String(e).slice(0, 160)));
+    await (await late()).monthlyCardGone(env, userId, s.id, had).catch((e) => console.error("monthly top-up: card gone, not emailed", String(e).slice(0, 160)));
     return syncMonthly(env, s.id, now, { ...paused, paused: true });
   }
   const next = s.next ? new Date(s.next * 1000).toISOString() : null;
@@ -443,19 +434,6 @@ export async function handleMonthlyEvent(env: MonthlyEnv, event: { type: string;
 }
 
 // ---------- Changes ----------
-
-/** The main card changed (wallet-stripe.ts setMainCard): the monthly
- *  top-up is charged to it too. Not done: /billing keeps showing its card. */
-export async function monthlyOnCard(env: MonthlyEnv, userId: string, paymentMethod: string, now = Date.now()): Promise<void> {
-  const had = await monthlyOf(env.DB, userId);
-  if (!had?.subscription_id || !live(had.status)) return;
-  try {
-    await monthlyStripe.update(env, had.subscription_id, { default_payment_method: paymentMethod });
-    await syncMonthly(env, had.subscription_id, now);
-  } catch (e) {
-    console.error("monthly top-up: card not changed", had.subscription_id, String((e as Error)?.message || e).slice(0, 200));
-  }
-}
 
 /** The subscription's item at `cents` (price_data on our product). */
 export const itemPrice = (env: Pick<Env, "STRIPE_TAX">, product: string, cents: number) => ({

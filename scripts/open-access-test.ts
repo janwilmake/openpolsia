@@ -49,7 +49,8 @@ import { CALLER_HEADER, CALLER_TOKEN_HEADER, KEY_COOKIE, OPEN_ONLY_HEADER, calle
 import { JWKS_PATH, NO_ID_KEY, TOKEN_ISSUER, callerSub, jwksResponse, readCaller, signCaller } from "../src/capabilities/hosting/app-open-token";
 import { AppOpen, OPEN_OBJECT_LIMITS } from "../src/capabilities/hosting/app-open-object";
 import { OPEN_LIMITS, autoPayStripe, forgetSellerMoney, mintKey, openAutoPay, openCreditLeft, openHooks, openMinimum, openOrdersTick, openOverview, openPages, openRefused, openStripeEvent, openWipe, orderBounds } from "../src/capabilities/hosting/app-open-pages";
-import { MANDATE, TIED_SQL, agentPayer, grantMandate, mandateFromCheckout, mandateRecord, mandateText, mandateSpent, revokeMandate } from "../src/capabilities/payments/agent-mandate";
+import { TIED_SQL, agentPayer, mandateSpent } from "../src/capabilities/payments/agent-payer";
+import { MANDATE, grantMandate, mandateFromCheckout, mandateRecord, mandateText, revokeMandate } from "../src/capabilities/payments/agent-mandate";
 import { StripeApiError } from "../src/capabilities/payments/stripe-connect";
 import { sha256Hex } from "../src/platform/encode";
 import { ORDER_TERMS } from "../src/platform/order-terms";

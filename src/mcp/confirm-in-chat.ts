@@ -47,7 +47,7 @@ import { atOpenprovider } from "../capabilities/domains/openprovider";
 import { DOMAIN_SALES, DRA_URL, REGISTRANT_RIGHTS_URL, agentBuyDomain, cleanBuyName, savedCard, whichCard } from "../capabilities/domains/domain-sales";
 import { ORDER_BODY_CHARS } from "../capabilities/hosting/app-call";
 import { aboutEur, orderBounds, sellerMoney } from "../capabilities/hosting/app-open-pages";
-import { agentPayer } from "../capabilities/payments/agent-mandate";
+import { agentPayer } from "../capabilities/payments/agent-payer";
 import { moneyText } from "../capabilities/payments/money";
 import { makeRepoPublic } from "../capabilities/git/repos-host";
 import { OVER_PURCHASE_LIMIT, spendLimits, usdText } from "../capabilities/payments/agent-spend";
@@ -55,7 +55,8 @@ import { LIVE_STATUSES, MONTHLY_TERMS, linkHasTrial, monthlyOf, setMonthlyByFoun
 import { APPROVAL_LINK_PATH, approvalLinkHash, approvalPage } from "../capabilities/payments/stripe-approval-link";
 import { stripeTaxOn } from "../capabilities/payments/stripe-tax";
 import { WALLET, walletSettings } from "../capabilities/payments/wallet";
-import { CREDIT_TERMS, topUpOnCard, topUpPage, walletStripe } from "../capabilities/payments/wallet-stripe";
+import { CREDIT_TERMS, topUpOnCard, walletStripe } from "../capabilities/payments/wallet-stripe";
+import { topUpPage } from "../capabilities/payments/main-card";
 import { WALLET_LINK_PATH, walletLinkHash, walletPage, type WalletLink } from "../capabilities/payments/wallet-tools";
 import { peekToken } from "../platform/one-time";
 import { isTrialGrant } from "./mcp-trial";

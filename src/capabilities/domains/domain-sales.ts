@@ -75,7 +75,8 @@ import { reservePurchase, sendReceipt, settleAgentPurchase, spendLimits } from "
 import { notCharged } from "../payments/stripe-tax";
 import { invoiceCharge } from "../payments/invoice-charge";
 import { chargeWallet } from "../payments/wallet";
-import { cardUnusable as walletCardUnusable, rechargeNow, walletCard, walletStripe } from "../payments/wallet-stripe";
+import { cardUnusable as walletCardUnusable, rechargeNow, walletStripe } from "../payments/wallet-stripe";
+import { walletCard } from "../payments/main-card";
 import { parse } from "tldts";
 import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { alertOwner } from "../../platform/owner-alert";

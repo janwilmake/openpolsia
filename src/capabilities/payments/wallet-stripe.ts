@@ -31,7 +31,7 @@
 // - After every change to a balance, the owner's companies hear of it
 //   (CompanyDO.appWalletChanged): apps stopped for an empty wallet run again.
 import { payerFailed, paysNow, paysFor } from "./payer";
-import { LIFECYCLE, cardName, pricingV3BillingOn, shownCard } from "../../platform/pricing";
+import { LIFECYCLE, cardName, pricingV3BillingOn } from "../../platform/pricing";
 import { late } from "../../late";
 import { alertOwner } from "../../platform/owner-alert";
 import { checkoutTaxParams, notCharged, stripeTaxOn, SAAS_TAX_CODE } from "./stripe-tax";
@@ -52,9 +52,7 @@ import {
 } from "./wallet";
 import { expiryRule } from "./credit-lots";
 import { mandateFromCheckout, mandateMetadata, type MandateAsk } from "./agent-mandate";
-import { chargeWhenBonusUsed, grantCardBonus, handleMonthlyEvent, monthlyOnCard } from "./monthly-topup";
-import { CARD_KIND, companyCardRow, saveOwnCard } from "./company-card";
-import { companyStripe } from "./company-stripe";
+import { chargeWhenBonusUsed, grantCardBonus, handleMonthlyEvent } from "./monthly-topup";
 import { escapeHtml, type Env } from "../../platform/types";
 import { companyDo } from "../../platform/company-region";
 
@@ -62,9 +60,11 @@ import { companyDo } from "../../platform/company-region";
  *  and of a recharge (PaymentIntent): the Stripe account is shared with
  *  other products, so only these are the wallet's. */
 export const TOPUP_KIND = "wallet_topup";
+/** A card given on /billing's Stripe page, nothing paid (company-card.ts cardPageParams) */
+export const CARD_KIND = "card";
 export const RECHARGE_KIND = "wallet_recharge";
 
-type WalletEnv = Pick<Env, "DB" | "STRIPE_SECRET_KEY" | "RESEND_API_KEY" | "COMPANY_DO" | "STRIPE_TAX"> & Partial<Pick<Env, "PRICING_V3_BILLING_FROM" | "TEAM_PAYER">>;
+export type WalletEnv = Pick<Env, "DB" | "STRIPE_SECRET_KEY" | "RESEND_API_KEY" | "COMPANY_DO" | "STRIPE_TAX"> & Partial<Pick<Env, "PRICING_V3_BILLING_FROM" | "TEAM_PAYER">>;
 
 /** What a PaymentIntent tells the wallet. */
 export interface WalletPayment {
@@ -136,7 +136,7 @@ interface Recharge {
 }
 
 /** A top-up's Checkout; mandate: the box "Agents buying" ticked on our page (agent-mandate.ts) */
-type TopUpAsk = { customer: string; cents: number; userId: string; saveCard: boolean; returnUrl: string; brand: Brand; mandate?: MandateAsk | null };
+export type TopUpAsk = { customer: string; cents: number; userId: string; saveCard: boolean; returnUrl: string; brand: Brand; mandate?: MandateAsk | null };
 
 /** Stripe for the wallet, replaced in the checks (no network there). */
 export const walletStripe = {
@@ -279,58 +279,6 @@ export async function walletCheck(env: WalletEnv, userId: string, now = Date.now
     ],
     `wallet-low-${userId}-${month}`
   );
-}
-
-/** The account's main card: the wallet's, with its Stripe customer. A name
- *  we don't have is read from Stripe, then kept. Null: none saved. */
-export async function walletCard(env: Pick<Env, "DB" | "STRIPE_SECRET_KEY">, userId: string): Promise<{ customer: string; paymentMethod: string; label: string | null } | null> {
-  const w = await env.DB.prepare(
-    `SELECT w.payment_method_id AS pm, w.card_label AS label, b.stripe_customer_id AS customer FROM wallet w JOIN user_billing b ON b.user_id = w.user_id WHERE w.user_id = ? AND w.payment_method_id IS NOT NULL AND b.stripe_customer_id IS NOT NULL`
-  )
-    .bind(userId)
-    .first<{ pm: string; label: string | null; customer: string }>();
-  if (!w) return null;
-  let label = shownCard(w.label);
-  if (!label && env.STRIPE_SECRET_KEY) {
-    label = await walletStripe.cardLabel(env, w.pm).catch((e) => (console.error("wallet: card not read", String((e as Error)?.message || e).slice(0, 160)), null));
-    if (label) await env.DB.prepare(`UPDATE wallet SET card_label = ? WHERE user_id = ? AND payment_method_id = ?`).bind(label, userId, w.pm).run();
-  }
-  return { customer: w.customer, paymentMethod: w.pm, label };
-}
-
-/** The main card changed, for the wallet, auto-recharge and the monthly
- *  top-up at once. Agents buying covered the old card: the payer allows it
- *  again (agent-mandate.ts covers). Only an account that has one: the first
- *  comes with a first payment. */
-export async function setMainCard(env: WalletEnv, userId: string, card: { id: string; label: string | null }): Promise<boolean> {
-  const r = await env.DB.prepare(`UPDATE wallet SET payment_method_id = ?, card_label = ?, updated_at = ? WHERE user_id = ? AND payment_method_id IS NOT NULL`).bind(card.id, card.label, new Date().toISOString(), userId).run();
-  if (!r.meta?.changes) return false;
-  await monthlyOnCard(env, userId, card.id);
-  await notifyCompanies(env, userId).catch(() => undefined);
-  return true;
-}
-
-/** A card given on /billing's Stripe page (the webhook; read back from
- *  Stripe): the company's own, or the main one. Once. */
-export async function settleCard(env: Env, setupIntent: string): Promise<void> {
-  const s = await companyStripe.setup(env, setupIntent);
-  const { user_id: userId, company_id: companyId, op_kind, done } = s.metadata;
-  if (s.status !== "succeeded" || !s.card || !s.customer || op_kind !== CARD_KIND || !userId || done) return;
-  if (companyId) {
-    if ((await companyCardRow(env.DB, companyId, userId))?.stripe_customer_id !== s.customer) return console.error("card given for a company that changed hands", companyId);
-    await saveOwnCard(env.DB, { companyId, userId, customer: s.customer, paymentMethod: s.card.id, label: s.card.label });
-  } else {
-    if (!(await env.DB.prepare(`SELECT 1 AS x FROM user_billing WHERE user_id = ? AND stripe_customer_id = ?`).bind(userId, s.customer).first())) return;
-    await setMainCard(env, userId, s.card);
-  }
-  await companyStripe.setupDone(env, s).catch((e) => console.error("card given, not marked at Stripe", String((e as Error)?.message || e).slice(0, 160)));
-}
-
-/** A top-up's page. Its card becomes the main one only for an account
- *  without one: else it pays this once (Change card on /billing). */
-export async function topUpPage(env: WalletEnv, o: TopUpAsk): Promise<string> {
-  const saveCard = o.saveCard && !(await walletSettings(env.DB, o.userId)).paymentMethod;
-  return walletStripe.topUpSession(env, { ...o, saveCard, mandate: saveCard ? o.mandate : null });
 }
 
 // ---------- Auto-recharge ----------
@@ -574,7 +522,7 @@ export async function handleWalletEvent(env: WalletEnv, event: { type: string; d
       // A card given on /billing, nothing paid (company-card.ts)
       if (o.mode === "setup" && o.metadata?.op_kind === CARD_KIND) {
         const si = typeof o.setup_intent === "string" ? o.setup_intent : o.setup_intent?.id;
-        if (si && o.status === "complete") await settleCard(env as Env, si);
+        if (si && o.status === "complete") await (await late()).settleCard(env as Env, si);
         return true;
       }
       if (o.mode !== "payment" || o.metadata?.op_kind !== TOPUP_KIND) return false;

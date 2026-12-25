@@ -11,7 +11,8 @@ import { brandOfHost } from "../../../platform/brand";
 import { AGENTS_SAYS } from "../../../platform/pages/account-pages";
 import { signInRedirect } from "../../../platform/sign-in";
 import type { Auth } from "../../../platform/auth";
-import { AGENTS_BUYING_PATH, MANDATE, buyingCard, covers, grantMandate, mandateMissing, mandateRecord, mandateText, revokeMandate } from "../agent-mandate";
+import { buyingCard, covers } from "../agent-payer";
+import { AGENTS_BUYING_PATH, MANDATE, grantMandate, mandateMissing, mandateRecord, mandateText, revokeMandate } from "../agent-mandate";
 
 type Code = keyof typeof AGENTS_SAYS;
 const STATUS: Partial<Record<Code, number>> = { card: 400, changed: 409, amount: 400, retry: 409, soon: 503, unknown: 400 };

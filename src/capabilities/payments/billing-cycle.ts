@@ -22,7 +22,7 @@ import { LIFECYCLE, SHOWN_USE_SQL, SPEND_KINDS_SQL, WALLET_SPEND_SQL, monthBound
 import { MONTH_LIMIT, SPENT, spendLimits, usdText } from "./agent-spend";
 import { allowanceOf, expiringView } from "./wallet";
 import { monthlyView } from "./monthly-topup";
-import { walletCard } from "./wallet-stripe";
+import { walletCard } from "./main-card";
 import { expiringSoon, expiryCandidates, expiryRule, lotsOf } from "./credit-lots";
 import { CARD_HOW, autoChargeOf } from "../../platform/pricing";
 import { builderEarned, prevMonth, monthRange } from "./builder-share";

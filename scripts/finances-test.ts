@@ -899,7 +899,7 @@ await test("Agents buying: an unticked box at the card moment (top-up, monthly t
 await test("Agents buying on /account: the old address goes there; the line as shown is stored, with the card; the slider changes only what is on for that card; off at once; the states", async () => {
   const { db: adb, d1: ad1 } = freshDb();
   const aenv = envOf(ad1);
-  const { agentsBuyingView } = await import("../src/capabilities/payments/agent-mandate");
+  const { agentsBuyingView } = await import("../src/capabilities/payments/agent-payer");
   const go = (method: string, path: string, fields?: Record<string, string>, user: { id: string; email: string } | null = ADA, json = false) => {
     const req = new Request("https://openpolsia.com" + path, { method, headers: { ...(json ? { accept: "application/json" } : {}), ...(fields ? { "content-type": "application/x-www-form-urlencoded" } : {}) }, ...(fields ? { body: new URLSearchParams(fields) } : {}) });
     return handleAgentsBuying(req, aenv, new URL(req.url), auth(user));
@@ -1116,7 +1116,7 @@ await test("Stripe's card page says which it becomes, and for a company names on
 await test("every top-up page goes through topUpPage: a card paid with there never replaces the main one", () => {
   const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((f) => (f.isDirectory() ? (f.name === "vendor" ? [] : files(join(dir, f.name))) : f.name.endsWith(".ts") ? [join(dir, f.name)] : []));
   const users = files(join(ROOT, "src")).filter((f) => readFileSync(f, "utf8").includes("walletStripe.topUpSession("));
-  assert.deepEqual(users.map((f) => f.slice(ROOT.length + 1)), ["src/capabilities/payments/wallet-stripe.ts"]);
+  assert.deepEqual(users.map((f) => f.slice(ROOT.length + 1)), ["src/capabilities/payments/main-card.ts"]);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
