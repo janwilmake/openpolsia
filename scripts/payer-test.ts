@@ -20,6 +20,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fakeStorage } from "./app-fakes";
+import { companyStripe } from "../src/capabilities/payments/company-stripe";
 import worker from "../src/worker";
 import { CompanyDO } from "../src/platform/company-do";
 import { reached } from "./no-network";
@@ -305,7 +306,9 @@ const none = (text: string, words: string[], what: string) => {
 // ---------- Off, and before the migration ----------
 
 for (const [name, o] of [["off", { on: false }], ["on, before migration 0122", { migrated: false }], ["off, before migration 0122", { on: false, migrated: false }]] as const) {
-  await test(`${name}: the owner pays as now; no page, no Team card, no tool field; the sweep does nothing`, async () => {
+  // A deleted account's card is taken off its customer
+companyStripe.detach = async () => undefined;
+await test(`${name}: the owner pays as now; no page, no Team card, no tool field; the sweep does nothing`, async () => {
     const w = await fresh(o);
     await w.card("olive", 50, "visa OWNERCARD");
     const s = await w.use("c1", 5);

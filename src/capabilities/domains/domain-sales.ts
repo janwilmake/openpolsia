@@ -10,7 +10,7 @@
 //    the founder, signed in, picks the years, types the registrant contact
 //    (the domain is theirs), accepts Cloudflare's Domain Registration
 //    Agreement and pays on Stripe's Checkout page (OpenPolsia's own Stripe
-//    account, card only, the card saved for renewals).
+//    account, card only, the card kept for this company only when ticked).
 // 2. Only the verified webhook (stripe.ts) marks it paid; then the domain
 //    is registered (price checked again first: never more than what was
 //    paid for). Registration fails, the name is gone or the price went up:
@@ -69,20 +69,23 @@
 // rows of the mode the worker is in, and never call the other registrar.
 import { isTeamCode } from "../../platform/domain-proof";
 import { resyncCatchallZone } from "./domain-catchall";
-import { pricingV3BillingOn } from "../../platform/pricing";
+import { pricingV3BillingOn, shownCard } from "../../platform/pricing";
 import { companyPath, companySlug } from "../../platform/company-path";
 import { reservePurchase, sendReceipt, settleAgentPurchase, spendLimits } from "../payments/agent-spend";
 import { notCharged } from "../payments/stripe-tax";
 import { invoiceCharge } from "../payments/invoice-charge";
 import { chargeWallet } from "../payments/wallet";
-import { cardUnusable as walletCardUnusable, rechargeNow } from "../payments/wallet-stripe";
+import { cardUnusable as walletCardUnusable, rechargeNow, walletStripe } from "../payments/wallet-stripe";
+import { walletCard } from "../payments/main-card";
 import { parse } from "tldts";
 import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { alertOwner } from "../../platform/owner-alert";
 import { brandOf, type Brand } from "../../platform/brand";
 import { adminEmails, escapeHtml, type Company, type Env } from "../../platform/types";
 import { sendPlatformEmail } from "../email/mail";
-import { createOrGetCustomer, getStripe } from "../payments/stripe";
+import { getStripe } from "../payments/stripe";
+import { cardGone, chosenCards, saveOwnCard } from "../payments/company-card";
+import { companyCustomer, ownCard } from "../payments/company-stripe";
 import { CNAME_TARGET } from "./domain-guide";
 import { connectDomain, normalizeHostname, refreshDomain, type CustomDomainRow } from "./domains";
 import { addAlias, bareIsMain, checkNow, MAIN_APP, type DomainRow } from "./domain-setup";
@@ -183,11 +186,7 @@ export const PURCHASE_KIND = "domain_purchase";
 export const RENEWAL_KIND = "domain_renewal";
 /** The off-session renewal charge of the saved card */
 export const RENEWAL_CHARGE_KIND = "domain_renewal_charge";
-/** A card saved for renewals (Checkout in setup mode): no longer opened;
- *  only the webhook of pages opened before still saves one (saveRenewalCard;
- *  can go after 11 Dec 2026) */
-export const RENEWAL_CARD_KIND = "domain_renewal_card";
-const KINDS = new Set([PURCHASE_KIND, RENEWAL_KIND, RENEWAL_CHARGE_KIND, RENEWAL_CARD_KIND]);
+const KINDS = new Set([PURCHASE_KIND, RENEWAL_KIND, RENEWAL_CHARGE_KIND]);
 
 export const DRA_URL = "https://www.cloudflare.com/domain-registration-agreement/";
 export const REGISTRANT_RIGHTS_URL = "https://www.icann.org/resources/pages/benefits-2013-09-16-en";
@@ -531,7 +530,7 @@ export function regView(r: RegRow, now = Date.now(), billing = false) {
             : r.auto_renew === 1 && overRenewalCap(r)
               ? `${usd(nextRenewalPriceCents(r))}, up from ${usd(nextRenewalPriceCents({ ...r, renewal_cost_cents: confirmedRenewalCost(r) }))}: not charged until renewed by hand on the domain page (by ${day(plusDays(r.expires_at, -DOMAIN_SALES.autoRenewOffDays))}, else auto-renew goes off)`
               : r.auto_renew === 1
-                ? `${usd(nextRenewalPriceCents(r))} ${fromWallet ? "paid from the owner's wallet" : "charged"} on ${renewalChargeDay(r.expires_at)}`
+                ? `${usd(nextRenewalPriceCents(r))} ${fromWallet ? "paid from the owner's wallet" : "charged"} on ${renewalChargeDay(r.expires_at)}${fromWallet ? " (or the company's own card, if one was chosen)" : ""}`
                 : "off",
     transferLockedUntil: lockUntil && Date.parse(lockUntil) > now ? day(lockUntil) : undefined,
     transferOut: r.transfer_state ? `${r.transfer_state} ${day(r.transfer_requested_at) || ""}`.trim() + (r.transfer_state === "requested" && !transferringOut(r, now) ? ": stalled, renews as usual" : "") : undefined,
@@ -612,9 +611,14 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
   // Whose details, and the owner's other company: only to the owner (as whoami)
   const sameAs = saved && o.owner && (await getIdentity(env.DB, o.companyId))?.sameAs;
   const email = saved && (await registrantState(env, { userId: el.company.user_id, email: saved.email }));
+  // Which card buyDomain would charge: said before the yes, to the owner only
+  const card = o.owner && !sandboxOn(env) ? await savedCard(env, el.company.user_id, o.companyId) : null;
+  const dead = !card && o.owner && !sandboxOn(env) ? await ownCard(env, el.company.user_id, o.companyId) : null;
   return {
     ...out,
     buyUrl: `${page}?buy=${encodeURIComponent(q.domain)}&years=${years}`,
+    ...(dead ? { card: `${el.company.name}'s own card (${shownCard(dead.label) || "saved card"}) can't be charged, and no other card is used instead: they pay on the buyUrl page, or change that card on ${billingUrl(env)}.` } : {}),
+    ...(card ? { card: `buyDomain charges ${whichCard(card, el.company.name)}: name it when you ask for their yes. Another card: they pay on the buyUrl page.` } : {}),
     // The registrant: the company's saved details (updateCompany identity), or the form on the page once
     registrant: saved ? `${sameAs ? `the same as ${sameAs}: ${holderName(saved)}` : "saved"}: the page shows them with one Buy button` : "not saved: the founder fills them in once on the page (or tell them to you: updateCompany identity)",
     ...(email ? { registrantEmail: email.confirmed ? "confirmed" : "not confirmed yet: buying first emails a link to the registrant's address, and goes on once it is clicked" } : {}),
@@ -622,7 +626,7 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
       "The page asks whose name it is in: the founder's, or the client's (the business's owner, when the founder builds it for someone: an agency, a friend). In the client's name, the client confirms their email address first (we email them a link when the founder chooses Buy), " + (nl ? "" : "Cloudflare may email them a link of its own after it (if so: click it within 15 days), ") + "and the domain comes along when the company is handed over to them (manageTeam invite with role owner); in the founder's name it stays theirs (a handover waits until support changes the registrant).",
     note:
       `Give the founder buyUrl: on that page (signed in) they ${saved ? "check the saved registrant details" : "enter the registrant's name and address (the domain is theirs)"}, choose whose name it is in, accept ${nl ? `the ${nl.ending} registry's terms` : "Cloudflare's registration agreement"} and pay. An email address not confirmed here before gets a link first. Nothing is bought until they pay. ` +
-      `Price: ${marginText(c.domain)}, one price a year; not refundable once registered. Renews yearly: ${pricingV3BillingOn(env) ? "paid from the company owner's wallet" : "their card is charged"} ${DOMAIN_SALES.renewDays} days before expiry. After payment it is registered and put on the website by itself.`
+      `Price: ${marginText(c.domain)}, one price a year; not refundable once registered. Renews yearly: ${pricingV3BillingOn(env) ? "paid from the company owner's wallet (or the company's own card, if they chose one)" : "their card is charged"} ${DOMAIN_SALES.renewDays} days before expiry. After payment it is registered and put on the website by itself.`
   };
 }
 
@@ -661,13 +665,15 @@ export interface CheckoutInput {
   brand: Brand;
   /** A line above the pay button (e.g. the saved card was declined) */
   note?: string;
+  /** Ticked on our page: the card is kept as this company's own (its name). Else it pays only this */
+  saveCardFor?: string;
 }
 
 /** The Checkout Session of a purchase or a renewal by hand: card only, the
- *  card saved for renewals, an invoice. With STRIPE_TAX=1, Stripe Tax: the
+ *  card kept only when that was ticked (saveCardFor), an invoice. With STRIPE_TAX=1, Stripe Tax: the
  *  price excl. VAT (tax_behavior exclusive), automatic tax, the billing
  *  address required and saved on the customer (customer_update: the
- *  off-session renewals are taxed from it), and a VAT id (EU reverse charge). */
+ *  company's own, never the account's: company-card.ts), and a VAT id (EU reverse charge). */
 export function checkoutParams(env: Pick<Env, "STRIPE_TAX">, o: CheckoutInput) {
   const tax = taxOn(env);
   return {
@@ -684,10 +690,11 @@ export function checkoutParams(env: Pick<Env, "STRIPE_TAX">, o: CheckoutInput) {
         }
       : {}),
     // (net_cents: vatOf)
-    payment_intent_data: { metadata: tax ? { ...o.metadata, net_cents: String(o.cents) } : o.metadata, description: o.description, setup_future_usage: "off_session" as const },
-    metadata: o.metadata,
+    payment_intent_data: { metadata: tax ? { ...o.metadata, net_cents: String(o.cents) } : o.metadata, description: o.description, ...(o.saveCardFor ? { setup_future_usage: "off_session" as const } : {}) },
+    // (save_card: what was ticked, for the same form sent again: sameAgain)
+    metadata: { ...o.metadata, save_card: o.saveCardFor ? "1" : "0" },
     invoice_creation: { enabled: true, invoice_data: { description: o.description, metadata: o.metadata } },
-    custom_text: { submit: { message: `${o.note ? o.note + " " : ""}Registered at ${registrarOf(o.metadata.domain || "")} in your name ${endingOf(o.metadata.domain || "")?.before ? "once its registry has approved it" : "right after payment"}. Not refundable once registered; refunded at once if registration fails.`.slice(0, 1200) } },
+    custom_text: { submit: { message: `${o.note ? o.note + " " : ""}Registered at ${registrarOf(o.metadata.domain || "")} in your name ${endingOf(o.metadata.domain || "")?.before ? "once its registry has approved it" : "right after payment"}. Not refundable once registered; refunded at once if registration fails. ${o.saveCardFor ? `This card is saved as ${o.saveCardFor}'s own: its later domains and renewals can be charged to it, never another company's.` : "This card pays only this and isn't saved."}`.slice(0, 1200) } },
     expires_at: Math.floor(Date.now() / 1000) + DOMAIN_SALES.checkoutMinutes * 60 + 60,
     success_url: o.successUrl,
     cancel_url: o.cancelUrl
@@ -696,8 +703,9 @@ export function checkoutParams(env: Pick<Env, "STRIPE_TAX">, o: CheckoutInput) {
 
 /** What Stripe does for domains, replaced in the checks (no network there). */
 export const domainStripe = {
-  customer: (env: Env, userId: string, email: string) => createOrGetCustomer(env, userId, email),
-  /** A Checkout Session (card only, the card saved for renewals): id and URL.
+  /** Checkout's customer: the company's own, whose details it may change (company-card.ts) */
+  customer: companyCustomer,
+  /** A Checkout Session (checkoutParams): id and URL.
    *  With STRIPE_TAX=1, Stripe Tax: the price excl. VAT (tax_behavior
    *  exclusive), the billing address required and saved on the customer
    *  (renewals are taxed from it), a VAT id for EU reverse charge. */
@@ -705,15 +713,14 @@ export const domainStripe = {
     const s = await getStripe(env).checkout.sessions.create(checkoutParams(env, o) as any);
     return { id: s.id, url: s.url! };
   },
+  /** An open Checkout as it was made: whether the card was to be kept (null:
+   *  not said, a page from before this was written on it) and whether it can still be paid */
+  async session(env: Env, sessionId: string): Promise<{ open: boolean; saves: boolean | null }> {
+    const s = await getStripe(env).checkout.sessions.retrieve(sessionId);
+    return { open: s.status === "open", saves: s.metadata?.save_card ? s.metadata.save_card === "1" : null };
+  },
   async expire(env: Env, sessionId: string): Promise<void> {
     await getStripe(env).checkout.sessions.expire(sessionId);
-  },
-  /** A SetupIntent as Stripe has it now (its card and customer). */
-  async setupCard(env: Env, id: string): Promise<{ status: string; paymentMethod: string | null; customer: string | null; metadata: Record<string, string> }> {
-    const si = await getStripe(env).setupIntents.retrieve(id);
-    const pm = typeof si.payment_method === "string" ? si.payment_method : si.payment_method?.id || null;
-    const customer = typeof si.customer === "string" ? si.customer : si.customer?.id || null;
-    return { status: si.status, paymentMethod: pm, customer, metadata: (si.metadata || {}) as Record<string, string> };
   },
   /** A PaymentIntent as Stripe has it now. */
   async payment(env: Env, id: string): Promise<StripePayment> {
@@ -748,11 +755,6 @@ export const domainStripe = {
     const r = await getStripe(env).refunds.create({ payment_intent: o.paymentIntent, metadata: { op_kind: "domain_refund" } }, { idempotencyKey: o.key });
     return { id: r.id, status: r.status, amount: r.amount };
   },
-  /** "Visa •••• 4242" of a saved card. */
-  async cardLabel(env: Env, paymentMethod: string): Promise<string | null> {
-    const pm = await getStripe(env).paymentMethods.retrieve(paymentMethod);
-    return pm.card ? `${pm.card.brand.charAt(0).toUpperCase()}${pm.card.brand.slice(1)} •••• ${pm.card.last4}` : null;
-  },
 };
 
 /** The VAT in a domain's payment: said by the invoice charge, or what
@@ -776,7 +778,12 @@ export interface StripePayment {
   metadata: Record<string, string>;
   customer: string | null;
   payment_method: string | { id: string } | null;
+  /** "off_session": the payer chose to keep the card (checkoutParams saveCardFor) */
+  setup_future_usage?: string | null;
 }
+
+/** The card a payment at Checkout gave to its company: only when that was chosen */
+const givenCard = (pi: StripePayment): string | null => (pi.setup_future_usage === "off_session" ? (typeof pi.payment_method === "string" ? pi.payment_method : pi.payment_method?.id || null) : null);
 
 /** confirm: nothing was bought, the registrant's address gets a link first (error says so) */
 export type PurchaseResult = { ok: true; url: string } | { ok: false; error: string; confirm?: string };
@@ -816,7 +823,7 @@ export const ONE_CLICK_BUSY_MS = 30 * 60_000;
 export async function startPurchase(
   env: Env,
   o: { userId: string; userEmail: string; companyId: string; form: Record<string, unknown>; origin: string; brand: Brand; ip?: string | null; agent?: boolean; yes?: boolean }
-): Promise<PurchaseResult & { charged?: boolean; fallback?: boolean; spendId?: string }> {
+): Promise<PurchaseResult & { charged?: boolean; fallback?: boolean; spendId?: string; card?: string }> {
   if (!registrarConfigured(env)) return { ok: false, error: "Buying domains isn't available yet." };
   const el = await eligibility(env, o.companyId);
   if (!el.ok) return el;
@@ -839,6 +846,26 @@ export async function startPurchase(
   // charged by an invoice with the VAT on top (invoice-charge.ts, as renewals)
   const oneClick = ((o.form.pay === "saved" && !taxOn(env)) || !!o.agent) && !sandboxOn(env);
 
+  // Stripe's page for this purchase; the card kept only when its box is ticked
+  const saves = o.form.save_card === "1";
+  const toCheckout = async (id: string, cents: number, years: number, note?: string): Promise<string> => {
+    const customer = await domainStripe.customer(env, { userId: o.userId, email: o.userEmail, companyId: o.companyId, company: el.company.name });
+    const s = await domainStripe.checkout(env, {
+      customer,
+      cents,
+      name: `Domain ${c.domain}, ${years} year${years > 1 ? "s" : ""}`,
+      description: `Registration of ${c.domain} for ${years} year${years > 1 ? "s" : ""} (registrar: ${registrarCompany(c.domain)})`,
+      metadata: purchaseMetadata(id, c.domain, o),
+      successUrl: doneUrl(id),
+      cancelUrl: `${page}?buy=${encodeURIComponent(c.domain)}&years=${years}`,
+      brand: o.brand,
+      ...(saves ? { saveCardFor: el.company.name } : {}),
+      ...(note ? { note } : {})
+    });
+    await env.DB.prepare(`UPDATE domain_registration SET checkout_session_id = ?, checkout_url = ?, stripe_customer_id = ?, updated_at = ? WHERE id = ?`).bind(s.id, s.url, customer, nowIso(), id).run();
+    return s.url;
+  };
+
   // The same form sent again (a double click, a reload): the same purchase
   const formId = typeof o.form.purchase === "string" && PURCHASE_ID.test(o.form.purchase) ? o.form.purchase : null;
   if (formId) {
@@ -847,13 +874,13 @@ export async function startPurchase(
       if (same.company_id !== o.companyId || same.domain !== c.domain) return { ok: false, error: "This purchase form is out of date: open the page again." };
       // A one-click payment of it: asked again with the same key, Stripe answers with the same payment
       if (same.state === "checkout" && same.oneclick_at && oneClick) {
-        const card = await savedCard(env, o.userId);
+        const card = await savedCard(env, o.userId, o.companyId);
         if (card) {
           const r = (await payWithSavedCard(env, { regId: same.id, card, cents: same.price_cents, metadata: purchaseMetadata(same.id, c.domain, o), domain: c.domain, years: same.years, vat: taxOn(env) })).status;
           if (r !== "fallback") return { ok: true, url: doneUrl(same.id, r === "paid" ? "paid" : "pending") };
         }
       }
-      return sameAgain(env, same, doneUrl);
+      return sameAgain(env, same, doneUrl, { saves, again: () => toCheckout(same.id, same.price_cents, same.years) });
     }
   }
 
@@ -1023,17 +1050,18 @@ export async function startPurchase(
   let limitNote: string | null = null;
   if (o.agent) {
     const r = await reservePurchase(env.DB, { userId: o.userId, companyId: o.companyId, kind: "domain", ref: `domain:${id}`, what: `${c.domain} (${years} year${years > 1 ? "s" : ""})`, cents: q.priceCents, yes: o.yes });
-    const card = r.ok ? await savedCard(env, o.userId) : null;
+    const card = r.ok ? await savedCard(env, o.userId, o.companyId) : null;
+    const which = card ? whichCard(card, el.company.name) : undefined;
     if (r.ok && card) {
       // While Stripe Tax is on: by an invoice, the VAT on top (the limits count the price without it)
       const { status: paid, vatCents, noVat } = await payWithSavedCard(env, { regId: id, card, cents: q.priceCents, metadata, domain: c.domain, years, offSession: true, vat: taxOn(env) });
       if (paid === "paid") {
         await settleAgentPurchase(env.DB, r.id, "charged", { paidWith: "card" });
-        await sendReceipt(env, r.id, { card: card.label, vatCents }).catch((e) => console.error("domain: receipt not sent", String(e).slice(0, 120)));
-        return { ok: true, url: doneUrl(id), charged: true, spendId: r.id };
+        await sendReceipt(env, r.id, { card: which, vatCents }).catch((e) => console.error("domain: receipt not sent", String(e).slice(0, 120)));
+        return { ok: true, url: doneUrl(id), charged: true, spendId: r.id, card: which };
       }
       // Stripe didn't say: the reservation stays (it counts), the webhook settles the payment
-      if (paid === "unknown") return { ok: true, url: doneUrl(id, "pending"), spendId: r.id };
+      if (paid === "unknown") return { ok: true, url: doneUrl(id, "pending"), spendId: r.id, card: which };
       if (noVat) {
         // The VAT invoice couldn't be made: nothing charged, the founder pays on Stripe's page (it asks the address); we hear of it
         await settleAgentPurchase(env.DB, r.id, "fallback", { reason: "VAT invoice couldn't be made" });
@@ -1042,10 +1070,11 @@ export async function startPurchase(
       } else {
         await settleAgentPurchase(env.DB, r.id, "fallback", { reason: "card declined or needs the founder's confirmation" });
         declined = true;
+        limitNote = `${which} couldn't be charged (declined, or the bank wants the founder to confirm it). No other card was tried.`;
       }
     } else if (r.ok) {
       await settleAgentPurchase(env.DB, r.id, "fallback", { reason: "no saved card" });
-      limitNote = "No saved card to charge: the founder pays on this page.";
+      limitNote = "No card to charge (none saved, or the company's own card stopped working; no other was tried): the founder pays on this page.";
     } else limitNote = r.text;
   }
   // One click with a card saved from an earlier purchase (the founder's
@@ -1054,7 +1083,7 @@ export async function startPurchase(
   // Checkout page instead. Any other Stripe trouble: the payment's status
   // is unknown, the webhook settles it (no second payment is started)
   if (oneClick && !o.agent) {
-    const card = await savedCard(env, o.userId);
+    const card = await savedCard(env, o.userId, o.companyId);
     if (card) {
       const r = (await payWithSavedCard(env, { regId: id, card, cents: q.priceCents, metadata, domain: c.domain, years })).status;
       if (r === "paid") return { ok: true, url: doneUrl(id) };
@@ -1063,20 +1092,8 @@ export async function startPurchase(
     }
   }
   try {
-    const customer = await domainStripe.customer(env, o.userId, o.userEmail);
-    const s = await domainStripe.checkout(env, {
-      customer,
-      cents: q.priceCents,
-      name: `Domain ${c.domain}, ${years} year${years > 1 ? "s" : ""}`,
-      description: `Registration of ${c.domain} for ${years} year${years > 1 ? "s" : ""} (registrar: ${registrarCompany(c.domain)})`,
-      metadata,
-      successUrl: doneUrl(id),
-      cancelUrl: `${page}?buy=${encodeURIComponent(c.domain)}&years=${years}`,
-      brand: o.brand,
-      ...(declined ? { note: "Your saved card couldn't be charged (declined, or it needs your confirmation): pay here." } : {})
-    });
-    await env.DB.prepare(`UPDATE domain_registration SET checkout_session_id = ?, checkout_url = ?, stripe_customer_id = ?, updated_at = ? WHERE id = ?`).bind(s.id, s.url, customer, nowIso(), id).run();
-    return { ok: true, url: s.url, ...(o.agent ? { fallback: true, ...(declined ? { error: "The saved card couldn't be charged (declined, or the bank wants the founder to confirm it)." } : limitNote ? { error: limitNote } : {}) } : {}) } as PurchaseResult;
+    const url = await toCheckout(id, q.priceCents, years, declined ? "Your saved card couldn't be charged (declined, or it needs your confirmation): pay here." : undefined);
+    return { ok: true, url, ...(o.agent ? { fallback: true, ...(limitNote ? { error: limitNote } : {}) } : {}) } as PurchaseResult;
   } catch (e) {
     console.error("domain checkout failed", String((e as Error)?.message || e).slice(0, 200));
     await env.DB.prepare(`UPDATE domain_registration SET state = 'expired', error = 'checkout failed', updated_at = ? WHERE id = ? AND state = 'checkout' AND oneclick_at IS NULL`).bind(nowIso(), id).run();
@@ -1127,16 +1144,16 @@ export async function agentBuyDomain(
   });
   if (!r.ok && r.confirm) return { bought: false, waitsForEmail: r.confirm, note: `Nothing was bought or charged. The registrant's address ${r.confirm} must be confirmed first: we emailed a link there (it works ${CONFIRM_DAYS} days). Tell the founder; once it is clicked, buy again the same way. Another address: updateCompany identity.` };
   if (!r.ok) return { error: r.error };
-  if (r.charged) return { bought: o.domain, years: o.years, charged: true, status: r.url, note: "Charged to the founder's saved card; a receipt was emailed. It is registered and put on the website by itself in a few minutes (domainStatus price shows it). " + registrarMayEmail("the registrant") };
+  if (r.charged) return { bought: o.domain, years: o.years, charged: true, status: r.url, card: r.card, note: "Charged to the card named here (tell the founder which); a receipt was emailed. It is registered and put on the website by itself in a few minutes (domainStatus price shows it). " + registrarMayEmail("the registrant") };
   if (r.fallback) return { bought: false, url: r.url, why: (r as { error?: string }).error || "The founder pays on this page.", note: "Nothing was charged. Give the founder this link (Stripe's page) and say why in one line." };
-  return { bought: o.domain, charged: "pending", status: r.url, note: "The payment is being confirmed by Stripe: domainStatus price shows when it is registered." };
+  return { bought: o.domain, charged: "pending", status: r.url, ...(r.card ? { card: r.card } : {}), note: "The payment is being confirmed by Stripe: domainStatus price shows when it is registered." };
 }
 
 /** The same purchase form sent again: paid or settled, its page; a
  *  Checkout page still open, back to it (Stripe's page for this purchase:
  *  one Checkout per purchase); a one-click payment, its page ("being
  *  confirmed"); else (timed out) a fresh page is needed. */
-async function sameAgain(env: Env, row: RegRow, doneUrl: (id: string, done?: string) => string, o: { waitForCheckout?: boolean } = {}): Promise<PurchaseResult> {
+async function sameAgain(env: Env, row: RegRow, doneUrl: (id: string, done?: string) => string, o: { waitForCheckout?: boolean; saves?: boolean; again?: () => Promise<string> } = {}): Promise<PurchaseResult> {
   if (row.state !== "checkout" && row.state !== "expired") return { ok: true, url: doneUrl(row.id) };
   if (row.oneclick_at) return { ok: true, url: doneUrl(row.id, "pending") };
   let cur: RegRow | null = row;
@@ -1146,8 +1163,43 @@ async function sameAgain(env: Env, row: RegRow, doneUrl: (id: string, done?: str
     cur = await getReg(env.DB, row.id);
   }
   const open = cur && cur.state === "checkout" && cur.checkout_url && Date.now() - Date.parse(cur.created_at) < DOMAIN_SALES.checkoutMinutes * 60_000;
+  if (open && o.again) return changedChoice(env, cur!, doneUrl, o.saves === true, o.again);
   if (open) return { ok: true, url: cur!.checkout_url! };
   return { ok: false, error: "This purchase page timed out: nothing was paid. Open the page again to buy." };
+}
+
+/** The form of an open Checkout sent again: the same page, unless "save this
+ *  card" was changed. Then that page is closed at Stripe first and a new one
+ *  made, so one purchase never has two that can be paid. */
+async function changedChoice(env: Env, row: RegRow, doneUrl: (id: string, done?: string) => string, saves: boolean, again: () => Promise<string>): Promise<PurchaseResult> {
+  const old = row.checkout_session_id!;
+  const later = { ok: false as const, error: "Stripe isn't available right now, so your choice about the card couldn't be changed. Nothing was paid. Try again in a minute." };
+  let s: { open: boolean; saves: boolean | null };
+  try {
+    s = await domainStripe.session(env, old);
+  } catch {
+    return later;
+  }
+  if (!s.open) return { ok: true, url: doneUrl(row.id) };
+  if (s.saves === saves) return { ok: true, url: row.checkout_url! };
+  // One request does it (Stripe's "expired" event of the old page no longer finds the purchase by it)
+  const mine = await env.DB.prepare(`UPDATE domain_registration SET checkout_session_id = NULL, checkout_url = NULL, updated_at = ? WHERE id = ? AND state = 'checkout' AND checkout_session_id = ? RETURNING id`).bind(nowIso(), row.id, old).first();
+  if (!mine) return sameAgain(env, (await getReg(env.DB, row.id)) ?? row, doneUrl, { waitForCheckout: true });
+  const back = () => env.DB.prepare(`UPDATE domain_registration SET checkout_session_id = ?, checkout_url = ? WHERE id = ? AND checkout_session_id IS NULL`).bind(old, row.checkout_url!, row.id).run();
+  try {
+    await domainStripe.expire(env, old);
+  } catch {
+    // Paid at this very moment, or Stripe didn't answer: the old page stays the purchase's
+    await back();
+    return (await domainStripe.session(env, old).catch(() => null))?.open === false ? { ok: true, url: doneUrl(row.id) } : later;
+  }
+  try {
+    return { ok: true, url: await again() };
+  } catch (e) {
+    console.error("domain checkout again failed", String((e as Error)?.message || e).slice(0, 200));
+    await env.DB.prepare(`UPDATE domain_registration SET state = 'expired', error = 'checkout failed', updated_at = ? WHERE id = ? AND state = 'checkout'`).bind(nowIso(), row.id).run();
+    return { ok: false, error: "Stripe's payment page couldn't be made. Nothing was paid. Open the page again to buy." };
+  }
 }
 
 function purchaseMetadata(id: string, domain: string, o: { companyId: string; userId: string }) {
@@ -1159,36 +1211,30 @@ export interface SavedCard {
   paymentMethod: string;
   /** "Visa •••• 4242", or "your saved card" */
   label: string;
+  /** The company's own card (given at Checkout for it), else the account's (the wallet's) */
+  own: boolean;
 }
 
-/** A card the founder saved with us before, for one click: the latest
- *  domain purchase's that wasn't refunded (its label read from Stripe once,
- *  then kept on the row), else the usage wallet's (auto-recharge). Null
- *  when none. The plan's card isn't offered (it was saved for the plan). */
-export async function savedCard(env: Env, userId: string): Promise<SavedCard | null> {
-  const d = await env.DB.prepare(
-    `SELECT id, payment_method_id AS pm, stripe_customer_id AS customer, card_label AS label FROM domain_registration
-     WHERE user_id = ? AND sandbox = 0 AND payment_method_id IS NOT NULL AND stripe_customer_id IS NOT NULL AND refund_id IS NULL AND card_gone_at IS NULL AND state IN ('registered', 'transferred_out', 'lapsed')
-     ORDER BY paid_at DESC LIMIT 1`
-  )
-    .bind(userId)
-    .first<{ id: string; pm: string; customer: string; label: string | null }>()
-    .catch(() => null);
-  if (d) {
-    let label = d.label;
+/** A card as the founder and their AI hear it before a yes: which one, and whose */
+export const whichCard = (c: Pick<SavedCard, "label" | "own">, company: string) => (c.own ? `${company}'s own card (${c.label})` : `the account's main card (${c.label})`);
+
+/** The card that pays for this company: its own (company-stripe.ts ownCard), else the
+ *  account's main card, the usage wallet's. Never a card given for another
+ *  company. Its own card is gone at Stripe: null (Checkout asks), not
+ *  another card. */
+export async function savedCard(env: Env, userId: string, companyId: string): Promise<SavedCard | null> {
+  const own = await ownCard(env, userId, companyId);
+  if (own?.gone) return null;
+  if (own) {
+    let label = shownCard(own.label);
     if (!label) {
-      label = await domainStripe.cardLabel(env, d.pm).catch(() => null);
-      if (label) await env.DB.prepare(`UPDATE domain_registration SET card_label = ? WHERE id = ?`).bind(label.slice(0, 40), d.id).run();
+      label = await walletStripe.cardLabel(env, own.paymentMethod).catch(() => null);
+      if (label) await env.DB.prepare(`UPDATE ${own.chosenAt ? "company_card" : "domain_registration"} SET card_label = ? WHERE payment_method_id = ? AND card_label IS NULL`).bind(label, own.paymentMethod).run();
     }
-    return { customer: d.customer, paymentMethod: d.pm, label: label || "your saved card" };
+    return { customer: own.customer, paymentMethod: own.paymentMethod, label: label || "your saved card", own: true };
   }
-  const w = await env.DB.prepare(
-    `SELECT w.payment_method_id AS pm, w.card_label AS label, b.stripe_customer_id AS customer FROM wallet w JOIN user_billing b ON b.user_id = w.user_id WHERE w.user_id = ? AND w.payment_method_id IS NOT NULL AND b.stripe_customer_id IS NOT NULL`
-  )
-    .bind(userId)
-    .first<{ pm: string; label: string | null; customer: string }>()
-    .catch(() => null);
-  return w ? { customer: w.customer, paymentMethod: w.pm, label: w.label || "your saved card" } : null;
+  const w = await walletCard(env, userId);
+  return w && { ...w, label: w.label || "your saved card", own: false };
 }
 
 /** Pay a purchase with the saved card, the founder on our page (one
@@ -1227,7 +1273,7 @@ async function payWithSavedCard(
       console.log("domain one-click refused, to Checkout", String(err.code || "").slice(0, 60));
       await env.DB.prepare(`UPDATE domain_registration SET oneclick_at = NULL WHERE id = ?`).bind(o.regId).run();
       // A card that's gone isn't offered again
-      if (gone) await env.DB.prepare(`UPDATE domain_registration SET card_gone_at = ? WHERE payment_method_id = ? AND card_gone_at IS NULL`).bind(nowIso(), o.card.paymentMethod).run();
+      if (gone) await cardGone(env.DB, o.card.paymentMethod);
       return { status: "fallback", ...(noInvoice && !refusedOnInvoice && !gone && err?.type !== "StripeCardError" ? { noVat: String(err?.code || err?.message || "unknown").slice(0, 120) } : {}) };
     }
     console.error("domain one-click payment status unknown", String(err?.message || e).slice(0, 200));
@@ -1281,13 +1327,6 @@ export async function handleDomainSaleEvent(env: Env, event: { type: string; dat
     case "checkout.session.completed":
     case "checkout.session.async_payment_succeeded": {
       if (!KINDS.has(kind)) return false;
-      // A card saved for renewals (setup mode: nothing paid), from a page
-      // opened before the /card route went (can go after 11 Dec 2026)
-      if (kind === RENEWAL_CARD_KIND) {
-        const si = typeof o.setup_intent === "string" ? o.setup_intent : o.setup_intent?.id;
-        if (si && o.mode === "setup" && o.status === "complete") await saveRenewalCard(env, si);
-        return true;
-      }
       const pi = typeof o.payment_intent === "string" ? o.payment_intent : o.payment_intent?.id;
       if (pi && o.payment_status === "paid") {
         if (kind === PURCHASE_KIND) await settlePurchase(env, String(o.metadata.registration_id || ""), pi);
@@ -1381,8 +1420,12 @@ export async function settlePurchase(env: Env, regId: string, paymentIntent: str
     .bind(nowIso(), `domain:${row.id}`)
     .first<{ id: string }>()
     .catch(() => null);
-  if (spend) await sendReceipt(env, spend.id, { vatCents: vatOf(pi) || undefined }).catch(() => false);
   const pm = typeof pi.payment_method === "string" ? pi.payment_method : pi.payment_method?.id || null;
+  if (spend) {
+    const card = await savedCard(env, row.user_id, row.company_id).catch(() => null);
+    const company = card?.paymentMethod === pm ? await env.DB.prepare(`SELECT name FROM "company" WHERE id = ?`).bind(row.company_id).first<{ name: string }>() : null;
+    await sendReceipt(env, spend.id, { vatCents: vatOf(pi) || undefined, card: card && company ? whichCard(card, company.name) : null }).catch(() => false);
+  }
   const now = nowIso();
   const day0 = todayStart();
   // Paid today (UTC), this one left out: of this company, and of all (the caps, counted in the claim itself)
@@ -1399,7 +1442,7 @@ export async function settlePurchase(env: Env, regId: string, paymentIntent: str
          AND (${PAID_TODAY}) < ?9
        RETURNING *`
     )
-      .bind(now, pi.id, pm, pi.customer, row.id, day0, row.company_id, DOMAIN_SALES.buysPerCompany, DAILY_CAPS.domain_buy)
+      .bind(now, pi.id, givenCard(pi), pi.customer, row.id, day0, row.company_id, DOMAIN_SALES.buysPerCompany, DAILY_CAPS.domain_buy)
       .first<RegRow>();
   } catch (e) {
     if (!/UNIQUE|constraint/i.test(String(e))) throw e;
@@ -1445,6 +1488,11 @@ export async function settlePurchase(env: Env, regId: string, paymentIntent: str
     return refundPurchase(env, { ...over, error: why }, why, { force: true });
   }
   await addPayment(env.DB, { reg: claimed, kind: "purchase", state: "succeeded", cents: pi.amount_received, cost: claimed.cost_cents, pi: pi.id, taxCents: vatOf(pi) });
+  // The card they ticked to keep, as this company's own
+  const given = givenCard(pi);
+  // (a page opened before each company had its own customer: on the account's. Then only the row has it, as one given before)
+  const accounts = given && (await env.DB.prepare(`SELECT 1 AS x FROM user_billing WHERE stripe_customer_id = ?`).bind(pi.customer).first());
+  if (given && pi.customer && !accounts) await saveOwnCard(env.DB, { companyId: claimed.company_id, userId: claimed.user_id, customer: pi.customer, paymentMethod: given, label: await walletStripe.cardLabel(env, given).catch(() => null) });
   // The plan again, at payment (it may have ended while the page was open)
   const el = await eligibility(env, claimed.company_id);
   if (!el.ok) return refundPurchase(env, claimed, `the company can't buy domains now: ${el.error}`);
@@ -1771,7 +1819,7 @@ async function onRegistered(env: Env, row: RegRow, reg?: Partial<Registration>):
         : connected
           ? `It isn't on your website yet: ${connected.error} We try again every 15 minutes for a day. After that, ask your AI to set it up (setupDomain).`
           : "",
-      `It renews every year: ${pricingV3BillingOn(env) ? "we take the renewal from your usage wallet (auto-recharge tops it up from your card)" : "we charge your card"} ${DOMAIN_SALES.renewDays} days before it ends. The domain page: ${DOMAIN_PAGE}`
+      `It renews every year: ${pricingV3BillingOn(env) ? "we take the renewal from your usage wallet (auto-recharge tops it up from your card), or charge this company's own card if you chose one," : "we charge your card"} ${DOMAIN_SALES.renewDays} days before it ends. The domain page: ${DOMAIN_PAGE}`
     ].filter(Boolean),
     `domain-registered-${done.id}`
   );
@@ -2088,14 +2136,17 @@ export async function startRenewal(env: Env, o: { userId: string; userEmail: str
   const page = pageUrl(env, { slug: await companySlug(env.DB, row.company_id) }, o.origin);
   // Pricing v3: the owner's click pays from their wallet (recharged from
   // their card when short); not possible: Stripe's page below, by card
-  if (walletRenews(env, row, o.userId)) {
+  // (a company with its own card: never the wallet, the main card's)
+  if (walletRenews(env, row, o.userId) && !(await renewalCard(env.DB, o.userId, row.company_id))) {
     const w = await walletRenewal(env, row, { now, founderId: o.userId });
     if (w.ok) return { ok: true, url: `${page}?done=renewed` };
   }
   const cents = renewalPriceCents(row, now);
   const metadata = { op_kind: RENEWAL_KIND, registration_id: row.id, for_expiry: row.expires_at, domain: row.domain, company_id: row.company_id, user_id: o.userId };
   try {
-    const customer = row.stripe_customer_id || (await domainStripe.customer(env, o.userId, o.userEmail));
+    const el = await eligibility(env, row.company_id);
+    if (!el.ok) return el;
+    const customer = await domainStripe.customer(env, { userId: o.userId, email: o.userEmail, companyId: row.company_id, company: el.company.name });
     const s = await domainStripe.checkout(env, {
       customer,
       cents,
@@ -2113,27 +2164,7 @@ export async function startRenewal(env: Env, o: { userId: string; userEmail: str
   }
 }
 
-// ---------- The card for renewals (a domain handed over) ----------
-
-/** A card saved for renewals (the webhook; the SetupIntent read back from
- *  Stripe), from a setup-mode Checkout page opened before the per-domain
- *  card went (pricing v3: renewals come from the wallet). Those pages
- *  expire after 24 hours: this, RENEWAL_CARD_KIND and setupCard can go
- *  after 11 Dec 2026. It pays the renewals of the company's registered domains that
- *  have none (and the one it was saved for), only while whoever saved it
- *  owns the company and the domains. Never anyone else's domains. */
-export async function saveRenewalCard(env: Env, setupIntent: string): Promise<void> {
-  const si = await domainStripe.setupCard(env, setupIntent);
-  const m = si.metadata || {};
-  if (si.status !== "succeeded" || !si.paymentMethod || !si.customer || m.op_kind !== RENEWAL_CARD_KIND || !m.company_id || !m.user_id) return;
-  await env.DB.prepare(
-    `UPDATE domain_registration SET payment_method_id = ?1, stripe_customer_id = ?2, card_label = NULL, card_gone_at = NULL, updated_at = ?3
-     WHERE company_id = ?4 AND user_id = ?5 AND state = 'registered' AND sandbox = 0 AND (id = ?6 OR payment_method_id IS NULL)
-       AND EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?4 AND c.user_id = ?5)`
-  )
-    .bind(si.paymentMethod, si.customer, nowIso(), m.company_id, m.user_id, String(m.registration_id || ""))
-    .run();
-}
+// ---------- A domain handed over ----------
 
 /** The company's registered domains a members transfer just handed from
  *  fromUser to toUser (completeTransfer: in toUser's name, the old card
@@ -2275,7 +2306,7 @@ export async function settleRenewal(env: Env, regId: string, paymentIntent: stri
   // owner now). A payment of someone else's (an old owner's renewal page
   // paid after a handover) counts, but their card is never saved here
   const payer = !pi.metadata?.user_id || pi.metadata.user_id === row.user_id;
-  const pm = payer ? (typeof pi.payment_method === "string" ? pi.payment_method : pi.payment_method?.id || null) : null;
+  const pm = payer ? givenCard(pi) : null;
   const now = nowIso();
   // Counts unless another payment counted for this year (this same payment
   // counting again, after a takeover, is fine); the card with its customer
@@ -2323,12 +2354,13 @@ async function confirmRenewalPrice(db: D1Database, id: string): Promise<void> {
  *  pay for it; the tick retries when Cloudflare refused), the founder
  *  emailed (with the link to pay, when that can still help), the owner
  *  alerted. Once per expiry. */
-export async function renewalFailed(env: Env, row: RegRow, reason: string, opts: { companyGone?: boolean } = {}): Promise<void> {
+export async function renewalFailed(env: Env, row: RegRow, reason: string, opts: { companyGone?: boolean; /** The company's own card was to pay: its name */ own?: string; /** Failed before for this end date, tried again */ again?: boolean } = {}): Promise<void> {
   if (!row.expires_at) return;
-  const claimed = await env.DB.prepare(`UPDATE domain_registration SET renewal_failed_for = ?1, updated_at = ?2 WHERE id = ?3 AND (renewal_failed_for IS NULL OR renewal_failed_for != ?1) AND (renewal_paid_for IS NULL OR renewal_paid_for != ?1) RETURNING *`)
-    .bind(row.expires_at, nowIso(), row.id)
+  const claimed = await env.DB.prepare(`UPDATE domain_registration SET renewal_failed_for = ?1, updated_at = ?2 WHERE id = ?3 AND (renewal_failed_for IS NULL OR renewal_failed_for != ?1 OR ?4 = 1) AND (renewal_paid_for IS NULL OR renewal_paid_for != ?1) RETURNING *`)
+    .bind(row.expires_at, nowIso(), row.id, opts.again ? 1 : 0)
     .first<RegRow>();
   if (!claimed) return;
+  const byCard = !!opts.own && reason !== OVER_LIMIT && reason !== OVER_CAP;
   const off = await setAutoRenew(env, row.sandbox === 1, row.domain, false);
   if (off.ok) await env.DB.prepare(`UPDATE domain_registration SET auto_renew = 0 WHERE id = ?`).bind(row.id).run();
   const cents = renewalPriceCents(row);
@@ -2348,7 +2380,9 @@ export async function renewalFailed(env: Env, row: RegRow, reason: string, opts:
     opts.companyGone
       ? [`The company ${row.domain} was bought for was deleted, so we don't renew it: auto-renew is off, ${end}`, "To keep it, or to move it to another registrar, reply to this email."]
       : [
-          reason === NO_CARD
+          byCard
+            ? `The company's own card (${opts.own}) ${reason === NO_CARD ? "can't be charged any more" : `couldn't be charged (${String(reason).slice(0, 60)})`}, so we didn't renew ${row.domain} (${usd(cents)} a year). No other card was charged.`
+            : reason === NO_CARD
             ? `No card is saved to renew ${row.domain} (${usd(cents)} a year), so we couldn't charge it.`
             : reason === WALLET_SHORT
               ? `We couldn't take ${usd(cents)} from your usage wallet to renew ${row.domain}: the wallet is short and your card couldn't top it up.`
@@ -2358,12 +2392,12 @@ export async function renewalFailed(env: Env, row: RegRow, reason: string, opts:
                   ? `Renewing ${row.domain} now costs ${usd(cents)} a year, more than the price you agreed to, and you didn't renew it at the new price, so we didn't charge it.`
                   : `We couldn't charge ${usd(cents)} to your card to renew ${row.domain} (${String(reason).slice(0, 60)}).`,
           `Auto-renew is off now, ${end}`,
-          `To keep it, click Retry next to it on your billing page: ${billingUrl(env)}`,
+          ...(byCard ? [`To keep it, change that card under Cards on your billing page: ${billingUrl(env)} We try the new card within a day, until a week before the domain ends. Or click Retry there to pay it yourself.`] : [`To keep it, click Retry next to it on your billing page: ${billingUrl(env)}`]),
           ...(reason === WALLET_SHORT ? [`Or add credit to your usage wallet: we try again by ourselves once a day until a week before it ends.`] : []),
           `Or pay on the domain page: ${DOMAIN_PAGE}?renew=${encodeURIComponent(row.domain)}`,
           LET_IT_END
         ],
-    `domain-renew-failed-${row.id}-${row.expires_at}`
+    `domain-renew-failed-${row.id}-${row.expires_at}${opts.again ? `-${day(nowIso())}` : ""}`
   );
 }
 
@@ -2392,6 +2426,11 @@ export function walletRenews(env: Env, row: Pick<RegRow, "payment_method_id" | "
   if (pricingV3BillingOn(env)) return true;
   return !row.payment_method_id || !row.stripe_customer_id || !!row.card_gone_at || (!!ownerId && ownerId !== row.user_id);
 }
+
+/** The company's own card, when its owner chose one: its renewals are
+ *  charged to it, not taken from the wallet. One given at a Checkout before
+ *  that choice existed pays no renewals: they were told the wallet does. */
+const renewalCard = async (db: D1Database, ownerId: string, companyId: string) => (await chosenCards(db, ownerId)).get(companyId) ?? null;
 
 /**
  * Pricing v3: this year's renewal of a registered domain, debited from the
@@ -2528,18 +2567,21 @@ async function walletRenewalNotice(env: Env, row: RegRow, why: "short" | "limit"
  * never charged; live rows are, whatever DOMAIN_SALES_SANDBOX says (each
  * call goes to the row's own registrar).
  */
-export async function runDomainRenewals(env: Env, now = Date.now(), /** Only this registration (moved in just now) */ only?: string): Promise<{ charged: number; failed: number }> {
+export async function runDomainRenewals(env: Env, now = Date.now(), /** Only this registration (moved in just now) */ only?: string, /** It failed before: tried again (followFailedRenewals) */ again = false): Promise<{ charged: number; failed: number }> {
   const until = new Date(now + DOMAIN_SALES.renewDays * DAY).toISOString();
   const { results } = await env.DB.prepare(
     `SELECT r.*, c.id AS company_alive, c.user_id AS company_owner FROM domain_registration r LEFT JOIN "company" c ON c.id = r.company_id
-     WHERE r.state = 'registered' AND r.sandbox = 0 AND r.auto_renew = 1 AND r.auto_renew_off_at IS NULL AND r.expires_at IS NOT NULL AND r.expires_at > ?1 AND r.expires_at <= ?2 AND (?3 IS NULL OR r.id = ?3) ORDER BY r.expires_at LIMIT 100`
+     WHERE r.state = 'registered' AND r.sandbox = 0 AND (r.auto_renew = 1 OR ?4 = 1) AND r.auto_renew_off_at IS NULL AND r.expires_at IS NOT NULL AND r.expires_at > ?1 AND r.expires_at <= ?2 AND (?3 IS NULL OR r.id = ?3) ORDER BY r.expires_at LIMIT 100`
   )
     // Ended already: never charged (Cloudflare renewed it or it lapsed; refreshRegistrations reads which)
-    .bind(new Date(now).toISOString(), until, only ?? null)
+    .bind(new Date(now).toISOString(), until, only ?? null, again ? 1 : 0)
     .all<RegRow & { company_alive: string | null; company_owner: string | null }>();
   let charged = 0;
+  let ownCardName: string | undefined;
+  const fail = (row: RegRow, reason: string, opts: { companyGone?: boolean } = {}) => renewalFailed(env, row, reason, { ...opts, own: ownCardName, again });
   let failed = 0;
   for (const row of results || []) {
+    ownCardName = undefined;
     const left = (Date.parse(row.expires_at!) - now) / DAY;
     if (row.renewal_paid_for === row.expires_at) {
       // Cloudflare renews about 30 days before the end; Openprovider when we ask (carryOutRenewals), at the latest on the date
@@ -2575,9 +2617,9 @@ export async function runDomainRenewals(env: Env, now = Date.now(), /** Only thi
         400 * DAY
       );
     }
-    if (row.renewal_failed_for === row.expires_at) continue;
+    if (row.renewal_failed_for === row.expires_at && !again) continue;
     if (!row.company_alive) {
-      await renewalFailed(env, row, "the company was deleted", { companyGone: true });
+      await fail(row, "the company was deleted", { companyGone: true });
       failed++;
       continue;
     }
@@ -2586,7 +2628,7 @@ export async function runDomainRenewals(env: Env, now = Date.now(), /** Only thi
     // owner's click on the page pays it. Not by AUTO_RENEW_OFF_DAYS: off
     if (overRenewalCap(row)) {
       if (left <= DOMAIN_SALES.autoRenewOffDays) {
-        await renewalFailed(env, row, OVER_CAP);
+        await fail(row, OVER_CAP);
         failed++;
       }
       continue;
@@ -2594,7 +2636,10 @@ export async function runDomainRenewals(env: Env, now = Date.now(), /** Only thi
     // Pricing v3: the owner's wallet pays, no card per domain (before the
     // notice's date only for a domain without a usable card of its own).
     // One domain's error never stops the others; at the last day it fails
-    if (walletRenews(env, row, row.company_owner)) {
+    // A company with its own card: that card, never the wallet or another
+    const own = row.company_owner ? await renewalCard(env.DB, row.company_owner, row.company_id) : null;
+    if (own) ownCardName = shownCard(own.label) || "saved card";
+    if (!own && walletRenews(env, row, row.company_owner)) {
       let w: WalletRenewal;
       try {
         w = await walletRenewal(env, row, { now });
@@ -2609,21 +2654,33 @@ export async function runDomainRenewals(env: Env, now = Date.now(), /** Only thi
       }
       if (w.why === "later") continue;
       if (w.why === "gone") {
-        await renewalFailed(env, row, "the company was deleted", { companyGone: true });
+        await fail(row, "the company was deleted", { companyGone: true });
         failed++;
       } else if (left <= DOMAIN_SALES.autoRenewOffDays) {
-        await renewalFailed(env, row, w.why === "limit" ? OVER_LIMIT : WALLET_SHORT);
+        await fail(row, w.why === "limit" ? OVER_LIMIT : WALLET_SHORT);
         failed++;
       } else await walletRenewalNotice(env, row, w.why, now);
       continue;
     }
     const cents = renewalPriceCents(row, now);
-    if (!row.payment_method_id || !row.stripe_customer_id || !env.STRIPE_SECRET_KEY) {
+    if (own) {
+      // Within the owner's spending limits, as from the wallet
+      const l = await spendLimits(env.DB, row.company_owner!, now);
+      if (cents > l.purchaseCents || l.spentCents + cents > l.monthCents) {
+        if (left <= DOMAIN_SALES.autoRenewOffDays) {
+          await fail(row, OVER_LIMIT);
+          failed++;
+        } else await walletRenewalNotice(env, row, "limit", now);
+        continue;
+      }
+    }
+    const card = own ? (own.gone ? null : { pm: own.paymentMethod, customer: own.customer }) : row.payment_method_id && row.stripe_customer_id ? { pm: row.payment_method_id, customer: row.stripe_customer_id } : null;
+    if (!card || !env.STRIPE_SECRET_KEY) {
       // Handed over (the old owner's card cleared): the new owner may still
       // add theirs until AUTO_RENEW_OFF_DAYS; never anyone else's card
       // Imported (moved in, never bought here): the same grace
-      if ((row.handed_over_at || row.imported_at) && env.STRIPE_SECRET_KEY && left > DOMAIN_SALES.autoRenewOffDays) continue;
-      await renewalFailed(env, row, NO_CARD);
+      if (!own && (row.handed_over_at || row.imported_at) && env.STRIPE_SECRET_KEY && left > DOMAIN_SALES.autoRenewOffDays) continue;
+      await fail(row, NO_CARD);
       failed++;
       continue;
     }
@@ -2635,8 +2692,8 @@ export async function runDomainRenewals(env: Env, now = Date.now(), /** Only thi
       !cur ||
       cur.state !== "registered" ||
       cur.user_id !== row.user_id ||
-      cur.payment_method_id !== row.payment_method_id ||
-      cur.stripe_customer_id !== row.stripe_customer_id ||
+      cur.company_id !== row.company_id ||
+      (own ? (await renewalCard(env.DB, row.company_owner!, row.company_id))?.paymentMethod !== card.pm : cur.payment_method_id !== row.payment_method_id || cur.stripe_customer_id !== row.stripe_customer_id) ||
       cur.expires_at !== row.expires_at ||
       cur.renewal_paid_for === cur.expires_at ||
       transferringOut(cur, now) ||
@@ -2645,15 +2702,16 @@ export async function runDomainRenewals(env: Env, now = Date.now(), /** Only thi
       continue;
     try {
       const o = {
-        customer: row.stripe_customer_id,
-        paymentMethod: row.payment_method_id,
+        customer: card.customer,
+        paymentMethod: card.pm,
         cents,
         description: `Renewal of ${row.domain} for 1 year (registrar: ${registrarCompany(row.domain)})`,
         metadata: { op_kind: RENEWAL_CHARGE_KIND, registration_id: row.id, for_expiry: row.expires_at!, domain: row.domain, user_id: row.user_id },
         // The amount in the key: a retry with the same amount is the same
         // charge; another amount is a new one, and a second payment for the
         // year would be refunded (settleRenewal)
-        key: `domain-renew-${row.id}-${row.expires_at}-${cents}`
+        // (a company's own card in it too: another card is another charge)
+        key: `domain-renew-${row.id}-${row.expires_at}-${cents}${own ? `-${card.pm}` : ""}`
       };
       // VAT by the customer's address (the purchase's Checkout saved it).
       // The invoice can't be made, whatever the reason: the renewal is still
@@ -2672,13 +2730,13 @@ export async function runDomainRenewals(env: Env, now = Date.now(), /** Only thi
         // or the tick's takeover of a stuck claim finishes it
         await settleRenewal(env, row.id, pi.id, row.expires_at!).catch((e) => console.error("domain renewal charged, settle left to the webhook", String((e as Error)?.message || e).slice(0, 200)));
       } else if (pi.status !== "processing") {
-        await renewalFailed(env, row, pi.status);
+        await fail(row, pi.status);
         failed++;
       }
     } catch (e) {
       const err = e as { type?: string; code?: string; message?: string };
       if (cardUnusable(err) || left <= DOMAIN_SALES.autoRenewOffDays) {
-        await renewalFailed(env, row, err.code || (cardUnusable(err) ? "declined" : "couldn't charge in time"));
+        await fail(row, err.code || (cardUnusable(err) ? "declined" : "couldn't charge in time"));
         failed++;
       } else console.error("domain renewal charge not sent", String(err?.message || e).slice(0, 200));
     }
@@ -2736,7 +2794,14 @@ export async function followFailedRenewals(env: Env, now = Date.now()): Promise<
   for (const row of results || []) {
     const end = Date.parse(row.expires_at!);
     const retries = row.failed_note === WALLET_SHORT && end - now > DOMAIN_SALES.retryStopDays * DAY;
-    if (retries && walletRenews(env, row, row.company_owner)) {
+    // A company with its own card: never the wallet. One given since it failed is tried
+    const own = await renewalCard(env.DB, row.company_owner, row.company_id);
+    if (own && !own.gone && row.failed_at && own.chosenAt! > row.failed_at && end - now > DOMAIN_SALES.retryStopDays * DAY) {
+      const r = await runDomainRenewals(env, now, row.id, true).catch((e) => (console.error("domain renewal retry", row.domain, String((e as Error)?.message || e).slice(0, 200)), null));
+      if (r?.charged) paid++;
+      if (r?.charged || r?.failed) continue;
+    }
+    if (!own && retries && walletRenews(env, row, row.company_owner)) {
       const w = await walletRenewal(env, row, { now }).catch((e) => (console.error("domain renewal retry", row.domain, String((e as Error)?.message || e).slice(0, 200)), null));
       if (w?.ok) {
         paid++;
@@ -2759,7 +2824,7 @@ export async function followFailedRenewals(env: Env, now = Date.now()): Promise<
       [
         `The renewal of ${row.domain} (${usd(renewalPriceCents(row, now))} for a year) isn't paid, so it ends on ${day(row.expires_at)}: your website and email on it stop then.`,
         `To keep it, click Retry next to it on your billing page: ${billingUrl(env)}`,
-        ...(retries ? [`Or add credit to your usage wallet: we try again by ourselves once a day until a week before it ends.`] : []),
+        ...(own ? [`Or change the company's own card under Cards there: we try the new card within a day, until a week before it ends.`] : retries ? [`Or add credit to your usage wallet: we try again by ourselves once a day until a week before it ends.`] : []),
         LET_IT_END
       ],
       `domain-renew-remind-${d}-${row.id}-${row.expires_at}`

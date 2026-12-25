@@ -129,6 +129,12 @@ const until = async (ok: () => unknown, what: string, ms = 15_000) => {
   }
 };
 type W = ReturnType<typeof world>;
+/** The call's answer, asked again with its job until it ended (a jump of the clock ends the tool's own wait) */
+const toEnd = async (x: W, call: Promise<any>) => {
+  let a = await call;
+  await until(async () => !["queued", "running"].includes(a.state) || !["queued", "running"].includes((a = await x.side.call({ job: a.job })).state), "the job's end");
+  return a;
+};
 /** Three minutes without work: it goes off, and the company has heard it all */
 const sleeps = async (x: W) => {
   later(4 * MIN);
@@ -219,11 +225,7 @@ await test("a longer job gets the next block by itself; each block counts once",
   await x.own("side").storage.setAlarm(Date.now());
   await until(() => x.calls.filter((c) => c.op === "hold").length === 2, "a second block");
   // (the clock's jump ended the tool's wait too: asked again with the job, as an AI does)
-  const { job, state } = await run;
-  assert.ok(["running", "done"].includes(state), state);
-  let j: any;
-  await until(async () => (j = await x.side.call({ job })).state === "done", "the job done");
-  assert.equal(j.output, "end");
+  assert.equal((await toEnd(x, run)).output, "end");
   await sleeps(x);
   assert.ok(x.side.minutes() > 13 && x.side.minutes() < 14.5, String(x.side.minutes()));
 });
@@ -246,7 +248,7 @@ await test("it goes away by itself: the time is given back", async () => {
   await until(() => x.own("side")?.q("SELECT 1 FROM jobs WHERE state = 'running'").length, "running");
   later(5 * MIN);
   x.own("side").box.crash();
-  assert.match((await run).note, /went away by itself/);
+  assert.match((await toEnd(x, run)).note, /went away by itself/);
   await until(() => !x.side.used().held, "settled");
   assert.equal(x.side.used().used, 0);
   // Gone just as the next command starts: the same words, not "the disk may be full"
@@ -256,7 +258,7 @@ await test("it goes away by itself: the time is given back", async () => {
     if (/cat > .*j[0-9a-f]+\.sh/.test(cmd.join(" "))) box.crash();
     return exec(cmd, o);
   };
-  assert.match((await x.side.call({ command: "echo next" })).note, /went away by itself/);
+  assert.match((await toEnd(x, x.side.call({ command: "echo next" }))).note, /went away by itself/);
   await until(() => !x.side.used().held, "settled again");
   assert.equal(x.side.used().used, 0);
 });
@@ -331,7 +333,7 @@ await test("the limit reached while it works: the job stops and says why, /work 
   await new Promise((r) => setTimeout(r, 300));
   later(11 * MIN);
   await x.own("side").storage.setAlarm(Date.now());
-  const a = await run;
+  const a = await toEnd(x, run);
   assert.equal(a.state, "stopped");
   assert.match(a.note, /limit of \$0\.20 a month/);
   await until(() => !x.side.used().held, "settled");

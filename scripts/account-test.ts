@@ -22,6 +22,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { companyStripe } from "../src/capabilities/payments/company-stripe";
 import worker from "../src/worker";
 import { ACCOUNT_TOOL_NAMES } from "../src/mcp/mcp-account";
 import { TOOL_ROLES } from "../src/platform/tool-roles";
@@ -301,6 +302,12 @@ let oliveCookie = "";
 run(`INSERT INTO social_account (company_id, network, account_id, handle, token_enc, connected_at, updated_at, account_key, owner_kind) VALUES ('user:u1', 'x', '77', 'olive_x', 'SEALED-SOCIAL', ?, ?, 'k77', 'user')`, nowIso, nowIso);
 for (const [id, user, asked, approved] of [["sp1", "u1", "u2", "u1"], ["sp2", "u2", "u1", "u2"]])
   run(`INSERT INTO social_personal_post (id, user_id, company_id, network, account_key, card_id, url, asked_by, approved_by, posted_at) VALUES (?, ?, 'c3', 'x', 'k77', 'card', 'https://x.com/i/status/1', ?, ?, ?)`, id, user, asked, approved, nowIso);
+// Acme's own card and billing details (migration 0205), and Olive's main card
+main.exec(readFileSync(join(ROOT, "migrations/0205_company_card.sql"), "utf8"));
+run(`INSERT INTO company_card (company_id, user_id, stripe_customer_id, payment_method_id, card_label, chosen_at, created_at, updated_at) VALUES ('c1', 'u1', 'cus_acme', 'pm_acme', 'Visa •••• 7777', ?, ?, ?)`, nowIso, nowIso, nowIso);
+const detached: string[] = [];
+companyStripe.detach = async (_env, pm) => void detached.push(pm);
+
 await test("exportAccount: the link goes only to the founder's own email, never in the answer", async () => {
   const r = await tool(olive.token, "exportAccount");
   assert.equal(r.isError, false, r.text);
@@ -334,6 +341,8 @@ await test("the file: only signed in as that account; the account, own companies
   assert.deepEqual(f.companies.map((c: any) => c.company.name).sort(), ["Acme", "Beta"]);
   const acme = f.companies.find((c: any) => c.company.id === "c1");
   assert.equal(acme.documents[0].content, "hello");
+  assert.match(JSON.stringify(acme), /Visa •••• 7777/);
+  assert.doesNotMatch(text, /pm_acme/, "the card's name, never its id at Stripe");
   assert.equal(acme.emails[0].subject, "Hi");
   assert.equal(acme.emails[0].body, undefined, "no email bodies");
   assert.deepEqual(acme.members.map((m: any) => m.email), ["dave@example.com"]);
@@ -490,12 +499,16 @@ await test("the click: plan ended, companies deleted, teams left, connections an
   run(`INSERT INTO account_delete_link (token_hash, user_id, created_at, expires_at) VALUES ('dh', 'u1', ?, 1)`, nowIso);
   run(`INSERT INTO mcp_token_link (token_hash, grant_id, user_id, label, created_at, expires_at) VALUES ('th', 'g', 'u1', 'x', ?, 1)`, nowIso);
   run(`INSERT INTO ad_oauth_state (state_hash, network, user_id, redirect_uri, expires_at) VALUES ('ah', 'snapchat', 'u1', 'r', 1)`);
+  const q0 = { main: q(`SELECT payment_method_id AS pm FROM wallet WHERE user_id = 'u1'`)[0]?.pm };
   const res = await call(deleteLink, form(cookie, "confirm=+olive%40example.com+"));
   const html = await res.text();
   assert.equal(res.status, 200, html);
   assert.match(html, /Account deleted/);
   assert.ok(res.headers.getSetCookie().some((c) => /^__Secure-better-auth\.session_token=;.*Max-Age=0/.test(c)), "signed out");
   assert.deepEqual(stripe.endPlan, ["cus_olive"]);
+  assert.ok(detached.includes("pm_acme"), "Acme's own card can't be charged any more");
+  assert.equal(detached.length, q0.main ? 2 : 1, detached.join());
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_card WHERE user_id = 'u1'`)[0].n, 0);
   assert.deepEqual(destroyed.sort(), ["c1", "c2"]);
   assert.equal(q(`SELECT COUNT(*) AS n FROM "company" WHERE user_id = 'u1'`)[0].n, 0);
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_member WHERE user_id = 'u1'`)[0].n, 0, "left Dave Co");
@@ -583,6 +596,25 @@ await test("a domain checkout still open blocks; one that ran out doesn't", asyn
   assert.deepEqual((await deletionPlan(env, "u6"))!.blockers, []);
   reg("fresh", nowIso);
   assert.match((await deletionPlan(env, "u6"))!.blockers.join(" "), /A checkout for fresh\.com is open/);
+});
+
+await test("an order that isn't settled, or callers' credit, in an own company's apps blocks, as it does the company's own delete", async () => {
+  addUser("u7", "shop@example.com");
+  addCompany("c7", "u7", "Shop Co", "shop-co");
+  const blockers = async (e = { ...env, APP_OPEN: {} } as any) => (await deletionPlan(e, "u7"))!.blockers;
+  assert.deepEqual(await blockers(), [], "before the tables too");
+  for (const m of ["0189_open_autopay", "0203_agent_mandate"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+  assert.deepEqual(await blockers(), []);
+  run(`INSERT INTO open_autopay_charge (id, payer_company_id, payer_user_id, seller_company_id, app, caller_id, cents, currency, eur_cents, status, reason, created_at) VALUES ('fkor_1', 'cx', 'ux', 'c7', 'shop', 'o_x', 2495, 'eur', 2495, 'succeeded', 'person', ?)`, nowIso);
+  const [b, ...more] = await blockers();
+  assert.equal(more.length, 0);
+  assert.match(b, /^Shop Co: in its apps, an order isn't settled yet, .*€24\.95 in shop.*Reply to any email from us: we close it/);
+  run(`UPDATE open_autopay_charge SET reason = 'placed'`);
+  assert.deepEqual(await blockers(), []);
+  // The credit can't be read: it blocks too (it is the callers' money)
+  run(`INSERT INTO open_pi (company_id, pi, app_key, env, inc, region, object, cents, refunded) VALUES ('c7', 'pi_1', 'shop', 'production', '', '', 'o_x', 500, 0)`);
+  run(`INSERT INTO open_object (company_id, app_key, env, inc, region, object, credited, created_at) VALUES ('c7', 'shop', 'production', '', '', 'o_x', 1, ?)`, nowIso);
+  assert.match((await blockers())[0], /^Shop Co: The prepaid credit of its apps' callers couldn't be checked/);
 });
 
 await test("a run cut off: the hourly cron finishes it", async () => {

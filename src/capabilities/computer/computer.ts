@@ -108,9 +108,6 @@ export class Computer extends DurableObject<Env> {
   async way(...a: Args<"way">) {
     return (await this.work()).way(...a);
   }
-  async wayLeft(...a: Args<"wayLeft">) {
-    return (await this.work()).wayLeft(...a);
-  }
   async enter(...a: Args<"enter">) {
     return (await this.work()).enter(...a);
   }

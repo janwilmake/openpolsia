@@ -87,3 +87,5 @@ export { judgeOldVersions } from "./capabilities/hosting/app-trust";
 export { publishSource, sourceLeakError, sourceFirst, SOURCE_DEPLOY_NOTE, sourceView } from "./capabilities/hosting/app-provenance";
 // ... and the company's rows in its public index (company-do.ts syncRepoIndex)
 export { indexedProvenance, provenanceIndexKey, writeProvenanceIndex } from "./capabilities/hosting/provenance-index";
+// Cards given on /billing, and a monthly top-up whose card is gone (wallet-stripe.ts and monthly-topup.ts, from Stripe's events)
+export { monthlyCardGone, setMainCard, settleCard } from "./capabilities/payments/main-card";
