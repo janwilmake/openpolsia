@@ -28,6 +28,9 @@ export const DAILY_CAPS = {
   /** Reminders to finish live Stripe onboarding (stripe-onboarding-reminder.ts;
    *  at most 2 per account) */
   payment_onboarding_email: 200,
+  /** Reminders that a live Stripe write waits for the founder's OK
+   *  (stripe-confirm-reminder.ts; once per confirmation) */
+  confirm_reminder_email: 200,
   /** Emails to founders about their apps' monthly budget (80%, reached;
    *  once a month each per company, see usage.ts). */
   usage_email: 2000,

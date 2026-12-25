@@ -1,0 +1,13 @@
+-- One email when a live Stripe write still waits for the founder a day after
+-- it was asked for (src/capabilities/payments/stripe-confirm-reminder.ts,
+-- Jan, 25 Dec 2026):
+-- - confirmation.reminded_for: the created_at (ms) of the ask it was handled
+--   for: the email went out (claimed with one conditional UPDATE right before
+--   sending, given back only when nothing can have gone out), or it never
+--   gets one (not about money, its connection gone). indexCard renews
+--   created_at only when it is asked anew: then it differs, and the new ask
+--   counts as a new one. NULL: never handled. Goes with its row (account
+--   deletion, pruneConfirmations).
+--
+-- Apply this before deploying the code that uses it.
+ALTER TABLE confirmation ADD COLUMN reminded_for INTEGER;
