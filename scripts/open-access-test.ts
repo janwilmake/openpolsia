@@ -49,7 +49,8 @@ import { CALLER_HEADER, CALLER_TOKEN_HEADER, KEY_COOKIE, OPEN_ONLY_HEADER, calle
 import { JWKS_PATH, NO_ID_KEY, TOKEN_ISSUER, callerSub, jwksResponse, readCaller, signCaller } from "../src/capabilities/hosting/app-open-token";
 import { AppOpen, OPEN_OBJECT_LIMITS } from "../src/capabilities/hosting/app-open-object";
 import { OPEN_LIMITS, autoPayStripe, forgetSellerMoney, mintKey, openAutoPay, openCreditLeft, openHooks, openMinimum, openOrdersLeft, openOrdersTick, openOverview, openPages, openRefused, openStripeEvent, openWipe, orderBounds } from "../src/capabilities/hosting/app-open-pages";
-import { MANDATE, TIED_SQL, agentPayer, grantMandate, mandateFromCheckout, mandateRecord, mandateText, mandateSpent, revokeMandate } from "../src/capabilities/payments/agent-mandate";
+import { TIED_SQL, agentPayer, mandateSpent } from "../src/capabilities/payments/agent-payer";
+import { MANDATE, grantMandate, mandateFromCheckout, mandateRecord, mandateText, revokeMandate } from "../src/capabilities/payments/agent-mandate";
 import { StripeApiError } from "../src/capabilities/payments/stripe-connect";
 import { sha256Hex } from "../src/platform/encode";
 import { ORDER_TERMS } from "../src/platform/order-terms";
@@ -766,6 +767,24 @@ function agentWorld() {
     }
   };
 }
+
+await test("agents: a company with its own card: orders on that card, never the main one; the main card's mandate doesn't carry over; gone: no card", async () => {
+  const t = agentWorld();
+  try {
+    await t.allow(2000);
+    assert.equal((await agentPayer(t.w.env, "co2", "co1"))!.why, "ok");
+    t.w.main.exec(`UPDATE company SET user_id = 'u_payer' WHERE id = 'co2'`);
+    t.w.main.exec(`INSERT INTO company_card (company_id, user_id, stripe_customer_id, payment_method_id, card_label, chosen_at, created_at, updated_at) VALUES ('co2', 'u_payer', 'cus_co2', 'pm_own', 'Visa •••• 7777', 'x', 'x', 'x')`);
+    const who = (await agentPayer(t.w.env, "co2", "co1"))!;
+    assert.deepEqual([who.why, who.card], ["own", { pm: "pm_own", customer: "cus_co2", label: "Visa •••• 7777", own: true }]);
+    assert.equal(await openAutoPay(t.w.env, t.a), false);
+    assert.equal(t.calls.length, 0);
+    t.w.main.exec(`UPDATE company_card SET gone_at = 'x'`);
+    assert.equal((await agentPayer(t.w.env, "co2", "co1"))!.card, null);
+  } finally {
+    t.done();
+  }
+});
 
 await test("agents: off by default (no mandate: no Stripe call); the mandate keeps the text, its version and page, the card and the time; off keeps the record", async () => {
   const t = agentWorld();

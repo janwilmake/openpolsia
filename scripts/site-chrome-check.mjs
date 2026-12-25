@@ -96,7 +96,7 @@ writeFileSync(
     )
   ].join("\n")
 );
-await build({ entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", outfile: join(dir, "out.mjs"), logLevel: "error", loader: { ".html": "text", ".md": "text", ".txt": "text", ".png": "binary", ".webp": "binary", ".wasm": "binary" } });
+await build({ entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", external: ["*/late-part"], outfile: join(dir, "out.mjs"), logLevel: "error", loader: { ".html": "text", ".md": "text", ".txt": "text", ".png": "binary", ".webp": "binary", ".wasm": "binary" } });
 const m = await import(pathToFileURL(join(dir, "out.mjs")).href);
 rmSync(dir, { recursive: true, force: true });
 

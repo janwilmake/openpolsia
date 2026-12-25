@@ -170,7 +170,7 @@ export async function sendReceipt(env: Pick<Env, "DB" | "RESEND_API_KEY">, id: s
   // (the founder's limits), and a receipt for money is never dropped
   if (!u?.email) return false;
   const limits = await spendLimits(env.DB, claimed.user_id, o.now);
-  const how = claimed.paid_with === "wallet" ? "from your usage wallet (it recharges your saved card when it runs low)" : `on your saved card${o.card ? ` (${o.card})` : ""}`;
+  const how = claimed.paid_with === "wallet" ? "from your usage wallet (it recharges your saved card when it runs low)" : `on ${o.card || "your saved card"}`;
   const sent = await sendPlatformEmail(
     env.RESEND_API_KEY,
     {

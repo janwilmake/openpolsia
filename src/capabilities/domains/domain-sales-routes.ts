@@ -305,7 +305,7 @@ async function render(
       needsOrganization: needs?.organization,
       minYears: needs?.minYears,
       // One click: not in the sandbox, and not while Stripe Tax is on (the total would differ from the button)
-      card: saved && !sandboxOn(env) && !taxOn(env) && q.ok && q.available ? ((await savedCard(env, user.id).catch(() => null))?.label ?? null) : null
+      card: saved && !sandboxOn(env) && !taxOn(env) && q.ok && q.available ? await savedCard(env, user.id, company.id).catch(() => null) : null
     };
   }
   // Moving a domain in (only once the registrar for it is set). Moves that

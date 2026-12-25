@@ -54,7 +54,8 @@ import { CALLER_TOKEN_CHARS, NO_ID_KEY, idKeys, signCaller, type CallerOrder } f
 import { orderBounds, sellerMoney } from "./app-open-pages";
 import { moneyText } from "../payments/money";
 import { OPEN_BUY_PATH } from "./app-open-config";
-import { AGENTS_BUYING_PATH, MANDATE, agentPayer, eurText } from "../payments/agent-mandate";
+import { AGENTS_BUYING_PATH, MANDATE, eurText } from "../payments/agent-mandate";
+import { agentPayer } from "../payments/agent-payer";
 import type { AppTarget } from "./app-serve";
 
 const SIGN_IN_HINT =
@@ -366,6 +367,7 @@ async function agentsBuyingHint(ctx: ToolContext, sellerId: string): Promise<Rec
   if (!who || who.why === "seller") return undefined;
   if (who.why === "ok")
     return { on: `Agents buying is on (up to €${eurText(who.mandate!.monthMaxCents)} a month across the companies its payer pays for), but no top-up ran here: the month's most is reached, the card was refused, one call here can cost more than one top-up, or a top-up here failed in the last day. A person buys with the buy link.` };
+  if (who.why === "own") return { on: "This company pays with a card of its own, and Agents buying is for the payer's main card only: no top-up ran, and no other card is charged. The app's own link to buy credit, or the founder removes the company's own card on /billing." };
   const origin = ctx.mcp?.origin;
   if (!origin) return undefined;
   const link = `${origin}${AGENTS_BUYING_PATH}?via=app`;

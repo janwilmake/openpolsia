@@ -100,7 +100,7 @@ function freshDb() {
     INSERT INTO "company" (id, user_id, name, slug, active, created_at) VALUES ('c1', 'u1', 'Acme', 'acme', 1, '2026-01-01');
     INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_ada'), ('u2', 'cus_bob');
   `);
-  for (const f of ["0030_company_usage.sql", "0031_usage_reconcile.sql", "0055_wallet.sql", "0094_pricing_v3.sql", "0095_monthly_topup.sql"]) db.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
+  for (const f of ["0030_company_usage.sql", "0031_usage_reconcile.sql", "0055_wallet.sql", "0094_pricing_v3.sql", "0095_monthly_topup.sql", "0065_domain_sales.sql", "0070_company_identity.sql"]) db.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
   return { db, d1: fakeD1(db) };
 }
 const q = (db: DatabaseSync, sql: string, ...a: any[]) => (db.prepare(sql).all(...a) as any[]).map((r) => ({ ...r }));
@@ -136,7 +136,7 @@ const sub = (o: Partial<MonthlySub> & { id: string; userId: string }): MonthlySu
   cents: 5000,
   product: "op_wallet_monthly_topup",
   next: Math.floor((Date.now() + 3 * DAY) / 1000),
-  card: { id: "pm_card", label: "visa 4242", fingerprint: "fp_a" },
+  card: { id: "pm_card", label: "Visa •••• 4242", fingerprint: "fp_a" },
   ...o
 });
 monthlyStripe.product = async () => "op_wallet_monthly_topup";
@@ -445,7 +445,7 @@ await test("Checkout done: the subscription mirrored, the card saved, the bonus,
   assert.equal(q(db, `SELECT payment_method_id FROM wallet WHERE user_id = 'u1'`)[0].payment_method_id, "pm_card");
   assert.equal(q(db, `SELECT amount_micros FROM wallet_ledger WHERE kind = 'card_bonus'`)[0].amount_micros, 5 * M);
   assert.equal(await ownerGate(d1, "u1"), true, "a monthly top-up with a card passes the gate, auto-recharge off");
-  assert.deepEqual(await autoChargeOf(d1, "u1"), { ready: true, card: "visa 4242", autoRecharge: false, monthly: true });
+  assert.deepEqual(await autoChargeOf(d1, "u1"), { ready: true, card: "Visa •••• 4242", autoRecharge: false, monthly: true });
   assert.ok(!calls.some((c) => c.op === "update"), "the bonus came: the trial runs");
   // Its updates and invoices are the wallet's too (by metadata or by its id)
   assert.equal(await handleWalletEvent(env, event("customer.subscription.updated", { id: "sub_m1", metadata: {} })), true);
@@ -464,7 +464,7 @@ await test("Agents buying, its box ticked at the monthly top-up: the mandate on 
   subs.set("sub_box", sub({ id: "sub_box", userId: "u1", metadata: { op_kind: MONTHLY_KIND, user_id: "u1", ...box } }));
   await handleWalletEvent(env, checkoutDone("sub_box"));
   const row = q(db, `SELECT * FROM agent_mandate WHERE user_id = 'u1'`)[0];
-  assert.deepEqual([row.month_max_cents, row.consent_page, row.payment_method_id, row.stripe_customer_id, row.card_label], [2000, "monthly", "pm_card", "cus_ada", "visa 4242"]);
+  assert.deepEqual([row.month_max_cents, row.consent_page, row.payment_method_id, row.stripe_customer_id, row.card_label], [2000, "monthly", "pm_card", "cus_ada", "Visa •••• 4242"]);
   // The wallet keeps a card saved before: a subscription with another card covers none
   db.exec(`DELETE FROM agent_mandate; DELETE FROM monthly_topup; UPDATE wallet SET payment_method_id = 'pm_older' WHERE user_id = 'u1'`);
   subs.set("sub_other", sub({ id: "sub_other", userId: "u1", metadata: { op_kind: MONTHLY_KIND, user_id: "u1", ...mandateMetadata(mandateAsk(DEFAULT_BRAND, "monthly", true)) } }));
@@ -578,7 +578,7 @@ await test("Stripe's shapes (API 2026-02-25.clover): the subscription and the in
     items: { data: [{ id: "si_c", current_period_end: 1_900_500_000, price: { unit_amount: 5000, product: "op_wallet_monthly_topup" } }] },
     default_payment_method: { id: "pm_c", card: { brand: "visa", last4: "4242", fingerprint: "fp_c" } }
   });
-  assert.deepEqual(s, { id: "sub_c", customer: "cus_ada", status: "trialing", paused: false, userId: "u1", itemId: "si_c", cents: 5000, product: "op_wallet_monthly_topup", next: 1_900_000_000, card: { id: "pm_c", label: "visa 4242", fingerprint: "fp_c" } });
+  assert.deepEqual(s, { id: "sub_c", customer: "cus_ada", status: "trialing", paused: false, userId: "u1", itemId: "si_c", cents: 5000, product: "op_wallet_monthly_topup", next: 1_900_000_000, card: { id: "pm_c", label: "Visa •••• 4242", fingerprint: "fp_c" } });
   assert.equal(subOf({ id: "x", status: "active", pause_collection: { behavior: "void" }, items: { data: [{ current_period_end: 5, price: {} }] } }).next, 5);
   assert.equal(subOf({ id: "x", status: "active", pause_collection: { behavior: "void" }, items: { data: [] } }).paused, true);
   const i = invoiceOf({

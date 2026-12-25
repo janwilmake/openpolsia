@@ -22,6 +22,7 @@ import { FREE_SHARED, PAYER_PATH, acceptPayer, canPay, endPayer, giveRight, limi
 import { MANDATE_FIELD, mandateAsk } from "./agent-mandate";
 import { PAYER_GRACE_DAYS, payerOf, payersReady } from "./payer-of";
 import { WALLET, money, setAutoRecharge, usdOf, walletNumbers, walletSettings } from "./wallet";
+import { topUpPage } from "./main-card";
 import { walletStripe } from "./wallet-stripe";
 
 const page = (title: string, line: string, status: number) => new Response(billingMessageHTML(title, line), { status, headers: BILLING_PAGE_HEADERS });
@@ -138,7 +139,7 @@ export async function handlePayerPage(request: Request, env: Env, url: URL, auth
       try {
         const customer = await walletStripe.customer(env, user.id, user.email);
         const brand = brandOfHost(url.hostname);
-        return go(await walletStripe.topUpSession(env, { customer, cents, userId: user.id, saveCard: true, returnUrl: url.origin + here, brand, mandate: mandateAsk(brand, "payer", f?.get(MANDATE_FIELD) === "1") }));
+        return go(await topUpPage(env, { customer, cents, userId: user.id, saveCard: true, returnUrl: url.origin + here, brand, mandate: mandateAsk(brand, "payer", f?.get(MANDATE_FIELD) === "1") }));
       } catch (e) {
         console.error("payer: card page failed", String((e as Error)?.message || e).slice(0, 200));
         return page("Your card", "Stripe isn't available right now. Try again in a minute.", 502);
