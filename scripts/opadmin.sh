@@ -16,6 +16,10 @@
 #       lists what would go back; add "apply":true to return it, and
 #       "after":"<next>" for the next page
 #
+#   scripts/opadmin.sh post /admin/api/orders/close '{"id":"fkor_...","as":"refunded","reason":"..."}'
+#       an order in an app that can't end by itself (the seller's Stripe is
+#       gone): placed, refunded or free (never charged); moves no money
+#
 #   scripts/opadmin.sh logs <company> <app> [production|preview] [--limit <n>] [--json]
 #       an app's last log lines (console, exceptions, requests)
 #   scripts/opadmin.sh runtimes

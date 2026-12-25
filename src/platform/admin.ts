@@ -78,6 +78,7 @@ import { appMailOverview, resetBreaker, tripBreaker } from "../capabilities/emai
 import { platformListAdmin } from "../capabilities/email/outreach";
 import { adjustWallet, adjustmentError, walletNumbers, walletOverview, walletView } from "../capabilities/payments/wallet";
 import { notifyCompanies } from "../capabilities/payments/wallet-stripe";
+import { closeOrder } from "../capabilities/hosting/app-open-pages";
 import { meterPhoneUsage } from "../capabilities/phone/phone";
 import { lastReconciledAt, raiseAllowed } from "./usage";
 import { companyDo } from "./company-region";
@@ -195,8 +196,8 @@ async function companyAdminAudit(env: Env, actor: Actor, company: { id: string; 
 const ran = (res: Response) => res.status < 400 || res.status >= 500;
 
 /** The company a call names: ?company= or a JSON body's company (id or
- *  slug), else what its campaign id (ads) or hostname (an app user's
- *  domain) belongs to. The body is read from a copy, up to 1 MB. */
+ *  slug), else what its campaign id (ads), hostname (an app user's
+ *  domain) or order (its seller) belongs to. The body is read from a copy, up to 1 MB. */
 async function companyOfCall(env: Env, request: Request, url: URL): Promise<{ id: string; brand: string | null; body: Record<string, any> | null } | null> {
   let body: Record<string, any> | null = null;
   if (request.method !== "GET" && request.method !== "HEAD" && Number(request.headers.get("content-length") || 0) <= 1_000_000) {
@@ -209,6 +210,8 @@ async function companyOfCall(env: Env, request: Request, url: URL): Promise<{ id
     c = await one(`SELECT c.id, c.brand FROM ad_campaign a JOIN "company" c ON c.id = a.company_id WHERE a.id = ?`, body.id);
   if (!c && typeof body?.hostname === "string" && url.pathname === "/admin/api/app-user-domains/off")
     c = await one(`SELECT c.id, c.brand FROM custom_domain d JOIN "company" c ON c.id = d.company_id WHERE d.hostname = ?`, body.hostname.trim().toLowerCase());
+  if (!c && typeof body?.id === "string" && url.pathname === "/admin/api/orders/close")
+    c = await one(`SELECT c.id, c.brand FROM open_autopay_charge o JOIN "company" c ON c.id = o.seller_company_id WHERE o.id = ?`, body.id);
   return c ? { ...c, body } : null;
 }
 
@@ -490,6 +493,24 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     await audit(env, actor, request, target?.id ?? null);
     const res = (await handleAppUserDomainsAdmin(request, env, url)) || json({ error: "Not found" }, 404);
     if (target && ran(res)) await companyAdminAudit(env, actor, target, request, method === "GET" ? "its apps' users' own domains" : "an app's users' own domains switched off");
+    return res;
+  }
+
+  // POST /admin/api/orders/close {id: "fkor_...", as: "placed" | "refunded" |
+  // "free", reason}: an order in another company's app that can't end by
+  // itself (app-open-pages.ts closeOrder). Its row only: no money moves; the
+  // buyer is told. Also when the seller's company is gone
+  if (path === "/admin/api/orders/close" && method === "POST") {
+    const target = await companyOfCall(env, request, url);
+    const b = jsonObject(await request.text());
+    const id = String(b?.id ?? "").slice(0, 100);
+    const as = b?.as;
+    const reason = typeof b?.reason === "string" ? b.reason.trim().slice(0, 300) : "";
+    await audit(env, actor, request, target?.id ?? null, { id, as: String(as).slice(0, 20), reason });
+    if ((as !== "placed" && as !== "refunded" && as !== "free") || !reason) return json({ error: 'as is "placed", "refunded" (they have their money another way) or "free" (never charged); reason says why' }, 400);
+    const out = await closeOrder(env, id, as);
+    const res = "error" in out ? json({ error: out.error }, out.status) : json(out);
+    if (target && ran(res)) await companyAdminAudit(env, actor, target, request, `order ${id} closed as ${as}`);
     return res;
   }
 
