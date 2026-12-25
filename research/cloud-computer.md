@@ -33,7 +33,7 @@ The tool `computer`: files of the company in, a command, results back in the com
 
 The same command, files and results asked again while they wait or run are the same job. After its end they run again (the files may have changed), so an AI that lost an answer asks job "last": the newest job its own connection gave, never `setup.sh` or a colleague's. Chats can share a connection, so the answer has the command's first line. The end of what a finished command printed (8,000 characters) is kept with the job, so it is there when the computer is off; the whole log is in `/work/.jobs/`.
 
-It stays on, and counts, for 3 minutes after the last command. `off: true` ends it as soon as that call is done well, unless another job is there; it waits for another chat's `look`. A short one-off then counts 1 minute.
+It stays on, and counts, for 3 minutes after the last command. `off: true` ends it once the job is done well and its results are saved, unless another job is there or came after it; it waits for another chat's `look`. It is kept with the job: a start takes longer than a call waits, so mostly the answer is out before that. Then the object turns it off itself, 25 seconds after the job's end (`WAIT.off`). The look asked with it is made before that and kept (the last one only), so a later answer shows it without a new start. A short one-off then counts 1 minute.
 
 Minutes count in the month in which the computer goes off: a run over the month's turn is wholly in the new month, for the limit and on the bill.
 
@@ -112,7 +112,7 @@ The container never gets a key, token or link. `enableInternet` is off; HTTP and
 
 A download that breaks off goes on halfway only when it is surely the same file: its size is known, and a strong etag or its date is the same in the next answer. Else all of it is read again. What was written is checked before each part and at the end, as a program on the computer can delete it.
 
-Each save packs the small files under a name of its own, and an ended save stops packing. Without room on the disk to pack them they are read from the script, up to 256 MB; more isn't kept, and the note says so. Putting `/work` back has 10 minutes per alarm and goes on in the next one after the last whole file, so a full 12 GB comes back; an alarm that puts back nothing counts as a failed start.
+Each save packs the small files under a name of its own, and an ended save stops packing. Without room on the disk to pack them they are read from the script, up to 256 MB; more isn't kept. What a save couldn't keep is said in every answer until a save keeps all, and after the next start as long as it is on (`unkept` in the object's state). Putting `/work` back has 10 minutes per alarm and goes on in the next one after the last whole file, so a full 12 GB comes back; an alarm that puts back nothing counts as a failed start.
 
 What is asked passes one function, `ComputerWork.op()`: checks of commands belong there. Bytes pass in more places:
 

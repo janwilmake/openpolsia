@@ -262,6 +262,8 @@ interface State {
   want?: string;
   /** Said with the next state: why it went off, what was lost */
   note?: string;
+  /** What the last save couldn't keep: said with every state until one keeps all (from before a start: as long as it is on) */
+  unkept?: string;
   disk?: string;
   savedAt?: number;
   /** Ask again then whether the company is still there */
@@ -322,6 +324,9 @@ const OUT: Record<string, string> = {
 };
 export const OWN_CLOSED = "The computer isn't available for this company yet.";
 const RETRY = "The computer couldn't be started. Nothing was counted. Try again in a few minutes.";
+/** Before what wasn't kept, once the computer started again without it */
+const BEFORE = "When it last went off, files were lost, and what is in /work can be older. ";
+const UNKEPT = "Files since the last save couldn't be kept.";
 const TICK = 5_000;
 const SNAPSHOT_MS = 14 * DAY;
 /** What a job is, kept with it. A "run" of the company's own computer has
@@ -334,8 +339,19 @@ interface JobArg {
   saves?: { from: string; to: string }[];
   by?: OwnBy;
   step?: "in" | "cmd" | "out";
+  /** Its computer goes off once it is done well, by itself (tick) */
+  off?: boolean;
+  /** The command of the look asked with it: done before that, for a later answer (Seen) */
+  look?: string;
+}
+/** The last look done for a job whose computer went off: one, under "seen" */
+interface Seen {
+  id: string;
+  cmd: string;
+  answer: Answer;
 }
 const argOf = (j: Job) => JSON.parse(j.arg) as JobArg;
+const offOf = (a: Record<string, unknown>): Pick<JobArg, "off" | "look"> => (a.off ? { off: true, ...(a.look ? { look: String(a.look) } : {}) } : {});
 /** Files are moving, no command runs */
 const moving = (j: Job) => j.kind !== "run" || ["in", "out"].includes(argOf(j).step ?? "");
 /** A result up to this size goes to its company in one call (text becomes a
@@ -622,6 +638,11 @@ export class ComputerWork {
       return { removed: true };
     }
 
+    // (its computer went off by itself: what was seen before that)
+    if (op === "peek" && a.job && (s.phase !== "ready" || s.want)) {
+      const seen = (await this.store.get("seen")) as Seen | undefined;
+      if (seen && seen.id === a.job && seen.cmd === a.cmd) return seen.answer;
+    }
     // The rest needs a computer that is on, so time to spend
     await this.topUp();
     if (this.charge() < L.leastMs) return no("credit", this.why("credit"));
@@ -647,7 +668,7 @@ export class ComputerWork {
       ...(r ? { onSince: new Date(r.ready).toISOString(), usedThisTime: Math.round(r.used / 1000) } : {}),
       usedIn30Days: Math.round(this.month(now, "used") / 1000),
       ...(s.disk ? { disk: s.disk } : {}),
-      ...(s.note ? { note: s.note } : {}),
+      ...(s.note || s.unkept ? { note: [s.note, s.unkept].filter(Boolean).join(" ") } : {}),
       ...(s.phase === "off" && this.rows(`SELECT 1 FROM kept LIMIT 1`).length ? { filesKeptUntil: new Date(s.touched + L.keepMs).toISOString() } : {})
     };
   }
@@ -657,10 +678,13 @@ export class ComputerWork {
     if (s.phase === "ready" && this.box?.running && !s.want) return true;
     // (turned off while it started, now asked for again)
     if (s.phase === "boot" && s.want) await this.set(s, { want: undefined });
-    if (s.phase === "off") await this.set(s, { phase: "boot", since: Date.now(), tries: 0, note: undefined, want: undefined });
+    if (s.phase === "off") await this.again(s);
     await this.store.setAlarm(Date.now());
     return false;
   }
+
+  /** From off to starting. What got lost when it went away by itself is said until a save keeps all, too */
+  private again = (s: State) => this.set(s, { phase: "boot", since: Date.now(), tries: 0, note: undefined, want: undefined, unkept: s.unkept ?? (s.note === OUT.gone ? UNKEPT : undefined) });
 
   private async add(kind: Job["kind"], a: Record<string, unknown>, s: State, now: number): Promise<Answer> {
     // The same word again (a call whose answer got lost): the job there is
@@ -669,9 +693,9 @@ export class ComputerWork {
     const id = hash ? "o" + [...hash.slice(0, 10)].map((b) => b.toString(16).padStart(2, "0")).join("") : "j" + crypto.randomUUID().replace(/-/g, "").slice(0, 10);
     if (hash && this.rows(`SELECT 1 FROM jobs WHERE id = ?`, id).length) return { ...(await this.jobs({ id, wait: a.wait })), again: "This order was given before: this is that job. For a new one use a new word." };
     // (the company's own: the same work again while it runs, as when an answer got lost)
-    const extra: JobArg = this.own && kind === "run" ? { files: a.files as string[], saves: a.saves as JobArg["saves"], by: a.by as OwnBy, step: (a.files as string[]).length ? "in" : "cmd" } : {};
+    const extra: JobArg = this.own && kind === "run" ? { files: a.files as string[], saves: a.saves as JobArg["saves"], by: a.by as OwnBy, step: (a.files as string[]).length ? "in" : "cmd", ...offOf(a) } : {};
     const same = extra.step && this.rows<{ id: string }>(`SELECT id FROM jobs WHERE state IN ('queued', 'running') AND json_extract(arg, '$.cmd') = ? AND json_extract(arg, '$.files') = ? AND json_extract(arg, '$.saves') = ?`, String(a.cmd), JSON.stringify(a.files), JSON.stringify(a.saves))[0];
-    if (same) return this.jobs({ id: same.id, wait: a.wait });
+    if (same) return this.jobs({ ...a, id: same.id });
     const waiting = this.rows<{ n: number }>(`SELECT COUNT(*) AS n FROM jobs WHERE state IN ('queued', 'running')`)[0].n;
     if (waiting >= L.queue) return no("limit", `There are ${waiting} jobs already: wait for them or stop some.`);
     const path = kind === "run" ? null : workPath(a.path);
@@ -691,7 +715,8 @@ export class ComputerWork {
     }
     const minutes = a.minutes === undefined ? L.jobMs / 60_000 : Number(a.minutes);
     if (!(minutes > 0 && minutes <= L.jobMostMs / 60_000)) return no("bad", `minutes is the most this job may take: up to ${L.jobMostMs / 60_000}.`);
-    const name = String(a.name || (kind === "run" ? cmd.trim().split("\n")[0] : `${kind} ${path}`)).replace(/[\u0000-\u001f]/g, " ").slice(0, 80);
+    const line = String(a.name || (kind === "run" ? cmd.trim().split("\n")[0] : `${kind} ${path}`)).replace(/[\u0000-\u001f]/g, " ");
+    const name = line.length > 80 ? `${line.slice(0, 79)}…` : line;
     this.sql.exec(`INSERT INTO jobs (id, kind, name, arg, state, at, most) VALUES (?, ?, ?, ?, 'queued', ?, ?)`, id, kind, name, JSON.stringify({ ...(kind === "run" ? { cmd } : { path }), ...(url ? { url } : {}), ...extra }), now, Math.round(minutes * 60_000));
     // (the last 200 jobs are remembered)
     this.sql.exec(`DELETE FROM jobs WHERE state NOT IN ('queued', 'running') AND id NOT IN (SELECT id FROM jobs ORDER BY at DESC LIMIT 200)`);
@@ -705,6 +730,7 @@ export class ComputerWork {
     const id = a.id ? String(a.id) : null;
     const find = () => this.rows<Job>(`SELECT * FROM jobs WHERE id = ?`, id)[0];
     if (id && !find()) return no("bad", "There is no such job (the last 200 are remembered).");
+    if (id && this.own && a.off) this.sql.exec(`UPDATE jobs SET arg = json_patch(arg, ?) WHERE id = ? AND state IN ('queued', 'running')`, JSON.stringify(offOf(a)), id);
     for (;;) {
       const s = (await this.state())!;
       if (s.phase === "ready" && this.box?.running) await inTime(WAIT.call, () => this.poll()).catch(() => {});
@@ -727,7 +753,8 @@ export class ComputerWork {
       ...(j.began ? { seconds: Math.round(((j.ended ?? now) - j.began) / 1000) } : {}),
       ...(j.exit !== null ? { exit: j.exit } : {}),
       ...(j.note ? { note: j.note } : {}),
-      ...(j.result ? (JSON.parse(j.result) as object) : {})
+      ...(j.result ? (JSON.parse(j.result) as object) : {}),
+      ...(argOf(j).off ? { off: true } : {})
     };
   }
   private async output(j: Job): Promise<Printed> {
@@ -898,6 +925,20 @@ export class ComputerWork {
 
   /** Where a file is until all of it came in */
   private partOf = (id: string, path: string) => `${path}.${id}.part`;
+  /** A file that comes in, written next to its place (`write`: its size then)
+   *  and put there when all of it is there: what was there stays until then */
+  private async inPlace(id: string, path: string, write: (tmp: string) => Promise<number>): Promise<number> {
+    const tmp = shq(this.partOf(id, path));
+    try {
+      const size = await write(this.partOf(id, path));
+      const whole = await boxSh(this.box!, `[ "$(wc -c < ${tmp})" -eq ${size} ] && mv ${tmp} ${shq(path)}`).then(() => true, () => false);
+      if (!whole) throw new Said("The file couldn't be put in its place: something on the computer changed it while it came in. Try again with a new link.");
+      return size;
+    } catch (e) {
+      await boxSh(this.box!, `rm -f ${tmp}`).catch(() => {});
+      throw e;
+    }
+  }
   private async dropPart(j: Job): Promise<void> {
     const { path, files = [] } = argOf(j);
     const all = j.kind === "get" ? [path!] : files.map((f) => workPath(f)!);
@@ -939,9 +980,11 @@ export class ComputerWork {
       if (f.url) await this.fetchIn(id, to, f.url, signal);
       else {
         await boxSh(this.box!, `mkdir -p "$(dirname ${shq(to)})"`);
-        await boxFill(this.box!, to, new Blob([f.bytes as Uint8Array<ArrayBuffer>]).stream(), { signal }).catch((e) => {
-          throw e instanceof BoxFull ? new Said(`${path} couldn't be written: the disk may be full.`) : e;
-        });
+        await this.inPlace(id, to, (tmp) =>
+          boxFill(this.box!, tmp, new Blob([f.bytes as Uint8Array<ArrayBuffer>]).stream(), { signal }).catch((e) => {
+            throw e instanceof BoxFull ? new Said(`${path} couldn't be written: the disk may be full.`) : e;
+          })
+        );
       }
     }
     return {};
@@ -995,10 +1038,9 @@ export class ComputerWork {
       res.body.cancel().catch(() => {});
       throw new Said(tooLarge());
     }
-    const tmp = this.partOf(id, path);
     let body: ReadableStream = res.body;
     let at = 0;
-    try {
+    const bytes = await this.inPlace(id, path, async (tmp) => {
       for (let tries = 1; ; tries++) {
         try {
           if (tries > 1) {
@@ -1021,13 +1063,9 @@ export class ComputerWork {
           await new Promise((r) => setTimeout(r, 500 * 2 ** (tries - 1)));
         }
       }
-      const whole = await boxSh(box, `[ "$(wc -c < ${shq(tmp)})" -eq ${at} ] && mv ${shq(tmp)} ${shq(path)}`).then(() => true, () => false);
-      if (!whole) throw new Said("The file couldn't be put in its place: something on the computer changed it while it came in. Try again with a new link.");
-    } catch (e) {
-      await boxSh(box, `rm -f ${shq(tmp)}`).catch(() => {});
-      throw e;
-    }
-    return { path, bytes: at };
+      return at;
+    });
+    return { path, bytes };
   }
   /** What a link answers, through its redirects */
   private async opened(link: string, signal: AbortSignal, headers: Record<string, string> = {}): Promise<Response> {
@@ -1223,7 +1261,7 @@ export class ComputerWork {
     this.stopSaving?.abort(new Error("ended"));
     await this.saving;
   }
-  private async saveAll(s: State, signal: AbortSignal): Promise<string | null> {
+  private async saveAll(s: State, signal: AbortSignal): Promise<void> {
     const box = this.box!;
     const FILES = this.bindings.FILES!;
     const prefix = `${COMPUTER_FOLDER}/${s.company}/`;
@@ -1305,10 +1343,12 @@ export class ComputerWork {
       this.sql.exec(`DELETE FROM kept WHERE path = ?`, path);
       await FILES.delete(k.key).catch(() => {});
     }
-    await this.set(s, { savedAt: Date.now() });
     for (const p of end.out) miss(MUCH, p);
     const more = (why: string, l: string[]) => (why === MUCH ? Math.max(0, end.outCount - end.out.length) : 0) + Math.max(0, l.length - 5);
-    return missed.size ? `Not kept: ${[...missed].map(([why, l]) => `${l.slice(0, 5).join(", ")}${more(why, l) ? ` and ${more(why, l)} more` : ""} (${why})`).join("; ")}.` : null;
+    const unkept = missed.size ? `Not kept: ${[...missed].map(([why, l]) => `${l.slice(0, 5).join(", ")}${more(why, l) ? ` and ${more(why, l)} more` : ""} (${why})`).join("; ")}.` : undefined;
+    // (what the start before lost: said as long as it is on. A save of what came back doesn't mend that)
+    const before = s.phase === "ready" && s.unkept?.startsWith(BEFORE) ? s.unkept : undefined;
+    await this.set(s, { savedAt: Date.now(), unkept: unkept ?? before });
   }
   /** /work as it was kept, on from where the last alarm was (s.back); what
    *  isn't there any more (named) doesn't stop the others */
@@ -1348,6 +1388,8 @@ export class ComputerWork {
         this.sql.exec(`DELETE FROM kept WHERE path = ?`, k.path);
       }
       this.sql.exec(`DELETE FROM jobs`);
+      await this.store.delete("seen");
+      await this.set(s, { unkept: undefined });
     }
     if (now - s.touched > 400 * DAY && !this.rows(`SELECT 1 FROM links`).length) {
       await this.store.deleteAll();
@@ -1389,7 +1431,7 @@ export class ComputerWork {
     if (s.phase === "off") {
       // Work that came while it went off: on again (boot ends it when there is no time left)
       if (this.rows(`SELECT 1 FROM jobs WHERE state = 'queued' LIMIT 1`).length) {
-        await this.set(s, { phase: "boot", since: now, tries: 0, want: undefined });
+        await this.again(s);
         return this.store.setAlarm(now);
       }
       if (this.unsettled()) return this.store.setAlarm(now + TICK);
@@ -1493,7 +1535,7 @@ export class ComputerWork {
     this.sql.exec(`INSERT INTO runs (ready, seen) VALUES (?, ?)`, now, now);
     const setup = await boxSh(box, `[ -f ${WORK}/setup.sh ] && echo y || true`).catch(() => "");
     if (setup) this.sql.exec(`INSERT INTO jobs (id, kind, name, arg, state, at, most) VALUES (?, 'run', 'setup.sh', ?, 'queued', ?, ?)`, `setup${now.toString(36)}`, JSON.stringify({ cmd: `bash ${WORK}/setup.sh` }), now, 10 * 60_000);
-    await this.set(s, { phase: "ready", since: now, tries: 0, up: undefined, back: undefined, hung: 0, touched: now, savedAt: now, renewAt: now + 5 * 60_000, note: lost.length ? `Not there any more (we lost what was kept): ${lost.slice(0, 5).join(", ")}${lost.length > 5 ? ` and ${lost.length - 5} more` : ""}.` : undefined });
+    await this.set(s, { phase: "ready", since: now, tries: 0, up: undefined, back: undefined, hung: 0, touched: now, savedAt: now, renewAt: now + 5 * 60_000, note: lost.length ? `Not there any more (we lost what was kept): ${lost.slice(0, 5).join(", ")}${lost.length > 5 ? ` and ${lost.length - 5} more` : ""}.` : undefined, unkept: s.unkept && (s.unkept.startsWith(BEFORE) ? s.unkept : `${BEFORE}${s.unkept}`) });
     await this.startJobs();
   }
 
@@ -1535,14 +1577,39 @@ export class ComputerWork {
       if (place && !place.ok) return this.close(s, "busy");
       if (place) await this.set(s, { renewAt: now + 5 * 60_000 });
     }
-    const busy = this.rows(`SELECT 1 FROM jobs WHERE state IN ('queued', 'running') LIMIT 1`).length > 0;
+    const isBusy = () => this.rows(`SELECT 1 FROM jobs WHERE state IN ('queued', 'running') LIMIT 1`).length > 0;
+    const last = isBusy() ? null : this.lastOff(s);
+    if (last) await this.see(last);
     const touched = (await this.state())!.touched;
+    const busy = isBusy();
+    if (last && !busy && !this.looking && Date.now() - Math.max(last.ended!, touched) >= WAIT.off) return this.close(s, "asked");
     if (!busy && !this.saving && Date.now() - touched > L.idleMs) return this.close(s, "idle");
     // Between two jobs, now and then: less is lost when the computer goes away
     if (!busy && save && !this.saving) {
       const stop = (this.stopSaving = new AbortController());
-      this.ctx.waitUntil((this.saving = this.save(s, WAIT.save, stop.signal).catch(() => {}).finally(() => (this.saving = null))));
+      // (ended for a job: not a failure, it comes back)
+      this.saving = this.save(s, WAIT.save, stop.signal)
+        .catch((e) => {
+          if (stop.signal.aborted) return;
+          console.error("computer save", String((e as Error)?.message || e).slice(0, 200));
+          return this.set(s, { unkept: UNKEPT });
+        })
+        .finally(() => (this.saving = null));
+      this.ctx.waitUntil(this.saving);
     }
+  }
+
+  /** The job that ended last, when it was done well and its computer should go off then */
+  private lastOff(s: State): Job | null {
+    const j = this.rows<Job>(`SELECT * FROM jobs WHERE ended >= ? AND id NOT LIKE 'setup%' ORDER BY ended DESC, rowid DESC LIMIT 1`, s.since)[0];
+    return j?.state === "done" && argOf(j).off ? j : null;
+  }
+  /** The look asked with it, once */
+  private async see(j: Job): Promise<void> {
+    const cmd = argOf(j).look;
+    if (!cmd || ((await this.store.get("seen")) as Seen | undefined)?.id === j.id) return;
+    const answer = await this.peek({ cmd }).catch(() => no("failed", "looking took too long"));
+    await this.store.put("seen", { id: j.id, cmd, answer } satisfies Seen);
   }
 
   /** It went away by itself, or gives no answer */
@@ -1571,7 +1638,6 @@ export class ComputerWork {
     const ids = running.filter((j) => j.kind === "run").map((j) => j.id);
     if (ids.length) await boxSh(box, jobKill(ids)).catch(() => {});
     await this.endSaving();
-    let lost: string | null = null;
     // What fails (not: hangs) is tried again, for a while
     const again = Date.now() - s.since < (why === "halt" ? WAIT.short : 3 * MIN);
     const where = await this.company(s).catch(() => null);
@@ -1582,14 +1648,14 @@ export class ComputerWork {
       // (all stopped: off within 5 minutes, so what isn't stored by then is lost)
       const ms = why === "halt" ? s.since + WAIT.halt - Date.now() : WAIT.save;
       if (ms <= 0) throw new BoxSlow("no time left to save");
-      lost = await this.save(s, ms);
+      await this.save(s, ms);
     } catch (e) {
       console.error("computer save", String((e as Error)?.message || e).slice(0, 200));
       // (it hangs, or its list is no list: the same again)
       if (!(e instanceof BoxSlow || e instanceof Said) && (again || s.tries < 2) && box.running) return this.set(s, { tries: s.tries + 1 });
-      lost = "Files since the last save couldn't be kept.";
+      await this.set(s, { unkept: UNKEPT });
     }
-    await this.goOff(s, [this.why(why) ?? OUT.asked, lost].filter(Boolean).join(" "));
+    await this.goOff(s, this.why(why) ?? OUT.asked);
   }
 
   // ---------- The registry: one object per region, named "registry" ----------

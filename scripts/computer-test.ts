@@ -684,6 +684,7 @@ await test("a crash: the job says so, the time is given back (within limits), th
     assert.ok(Math.abs(got - back) < 0.3, `${minutes} minutes lost, ${got} back, expected ${back}`);
     adds(w, "shop");
   }
+  assert.match((await ended(shop, (await shop("run", { cmd: "true" })).job.id)).note, /^When it last went off, files were lost.*Files since the last save/, "also said after the next start");
 });
 
 await test("a start that fails: three tries, nothing counted, the job says so; a snapshot that doesn't start: the tools are installed again", async () => {
@@ -1122,7 +1123,8 @@ await test("COMPUTERS_STOP while files are stored: the rest is given up in time,
       await until(async () => (await w.of("shop").storage.get("s")).phase, (x) => x === "off", 8000);
       assert.ok(performance.now() - began < 8000);
       assert.equal(w.of("shop").box.running, false);
-      assert.match((await w.of("shop").storage.get("s")).note, /All computers are stopped.*couldn't be kept/);
+      const { note, unkept } = await w.of("shop").storage.get("s");
+      assert.match(`${note} ${unkept}`, /All computers are stopped.*couldn't be kept/);
     }
   } finally {
     Object.assign(WAIT, was);
@@ -1694,6 +1696,42 @@ await test("no room to pack much of small files: that is said, and the large fil
   box.exec = exec;
   assert.match((await shop("account")).note, /Not kept: the small files \(the computer's disk had no room to pack them\)/);
   assert.deepEqual(w.of("shop").q("SELECT path FROM kept").map((k: any) => k.path), ["big"]);
+});
+
+await test("small files a save between two jobs couldn't keep: said in every answer, also after the next start, until a save keeps all", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 600, days: 365 });
+  await shop("run", { cmd: "echo old > work.txt", wait: 10 });
+  await shop("off");
+  await isOff(shop);
+  assert.equal((await ended(shop, (await shop("run", { cmd: "cat work.txt; echo new > work.txt" })).job.id)).job.output, "old");
+  const { box } = w.of("shop");
+  const exec = box.exec;
+  const noRoom = async (cmd: string[], o: any) => exec(/pack\.py tar > /.test(cmd.join(" ")) ? ["sh", "-c", "exit 1"] : /pack\.py tarsize/.test(cmd.join(" ")) ? ["echo", "1500000000"] : cmd, o);
+  const save = async (want: (x: any) => boolean) => {
+    for (let i = 0; i < 4; i++) {
+      later(3 * 60_000);
+      await shop("peek", { cmd: "true" });
+      await quiet(300);
+    }
+    return until(() => shop("account"), want);
+  };
+  box.exec = noRoom;
+  const why = /Not kept: the small files \(the computer's disk had no room to pack them\)/;
+  assert.match((await save((x) => !!x.note)).note, why);
+  assert.match((await shop("run", { cmd: "true", wait: 10 })).note, why, "in a job's answer");
+  assert.match((await shop("off")).note, why, "in the answer to off");
+  await isOff(shop);
+  assert.match((await shop("account")).note, new RegExp(`turned off.*${why.source}`));
+  box.exec = exec;
+  const back = await ended(shop, (await shop("run", { cmd: "cat work.txt" })).job.id);
+  assert.equal(back.job.output, "old");
+  assert.match(back.note, new RegExp(`^When it last went off, files were lost, and what is in /work can be older\\. ${why.source}`));
+  assert.match((await save(() => true)).note, why, "a save of what came back doesn't mend it");
+  await shop("off");
+  await isOff(shop);
+  assert.doesNotMatch((await shop("account")).note, /Not kept|older/, "a save kept all");
 });
 
 await test("openpolsia.json: \"computer\" is owner or open; it isn't named where other apps read", () => {

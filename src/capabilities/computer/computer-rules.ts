@@ -62,7 +62,9 @@ export const WAIT = {
   restore: 10 * MIN,
   save: 10 * MIN,
   /** ... when all computers are stopped (COMPUTERS_STOP) */
-  halt: 2 * MIN
+  halt: 2 * MIN,
+  /** Off after a job that asked for it: this long after it ended, for one who comes to look */
+  off: 25_000
 };
 
 export const WORK = "/work";
