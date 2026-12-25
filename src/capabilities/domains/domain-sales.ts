@@ -89,7 +89,7 @@ import { addAlias, bareIsMain, checkNow, MAIN_APP, type DomainRow } from "./doma
 import { applyMailRecords } from "./domain-cloudflare";
 import { claimsLeft, heldByOther, heldNames, releaseClaims } from "./domain-claims";
 import { storedRecords, type MailRecord } from "../email/mail-domain";
-import { STATE_HINT, cleanIdentity, completeIdentity, normalizePhone, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
+import { STATE_HINT, cleanIdentity, completeIdentity, getIdentity, normalizePhone, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { inboundMailboxRefusal, sameMailbox } from "../../platform/client-email";
 import { CONFIRM_DAYS, askRegistrant, registrantProof, registrantState, type RegistrantProof } from "./registrant-email";
 import { OP_AGREEMENT, OP_ENDINGS, OP_NO_BALANCE, OP_NO_CONTRACT, SIGN_CONTRACT, ZONE_NEW, atOpenprovider, endingOf, holderNumbers, holderProblem, numbersAsked, offSale, opBalance, openproviderOpen, opNotStarted, registrarCompany, registrarOf } from "./openprovider";
@@ -609,12 +609,13 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
   if (!el.ok) return { ...out, canBuy: false, why: el.error };
   if (o.chatgpt) return { ...out, canBuy: false, why: "Buying a domain isn't offered in ChatGPT." };
   const saved = await completeIdentity(env.DB, o.companyId);
+  const sameAs = saved && (await getIdentity(env.DB, o.companyId))?.sameAs;
   const email = saved && (await registrantState(env, { userId: el.company.user_id, email: saved.email }));
   return {
     ...out,
     buyUrl: `${page}?buy=${encodeURIComponent(q.domain)}&years=${years}`,
     // The registrant: the company's saved details (updateCompany identity), or the form on the page once
-    registrant: saved ? "saved: the page shows them with one Buy button" : "not saved: the founder fills them in once on the page (or tell them to you: updateCompany identity)",
+    registrant: saved ? `${sameAs ? `the same as ${sameAs}: ${holderName(saved)}` : "saved"}: the page shows them with one Buy button` : "not saved: the founder fills them in once on the page (or tell them to you: updateCompany identity)",
     ...(email ? { registrantEmail: email.confirmed ? "confirmed" : "not confirmed yet: buying first emails a link to the registrant's address, and goes on once it is clicked" } : {}),
     registrantChoice: (nl ? (s: string) => s.replace(", the registrar emails them a link of its own after it,", ",") : (s: string) => s)(
       "The page asks whose name it is in: the founder's, or the client's (the business's owner, when the founder builds it for someone: an agency, a friend). In the client's name, the client confirms their email address first (we email them a link when the founder chooses Buy), the registrar emails them a link of its own after it, and the domain comes along when the company is handed over to them (manageTeam invite with role owner); in the founder's name it stays theirs (a handover waits until support changes the registrant)."
@@ -634,6 +635,8 @@ export function cleanContact(f: Record<string, unknown>): { contact: RegistrantC
   if ("error" in c) return c;
   return { contact: contactOf(c.identity) };
 }
+
+const holderName = (i: CompanyIdentity) => [i.name, i.organization].filter(Boolean).join(", ");
 
 /** The registrant contact of a company identity. */
 export function contactOf(i: CompanyIdentity): RegistrantContact {
@@ -1099,7 +1102,18 @@ export async function agentBuyDomain(
   const no = await notSold(env, name.domain, o.userEmail, "OpenPolsia");
   if (no) return { error: `${name.domain} can't be bought: ${no}.` };
   if (atOpenprovider(name.domain)) return { bought: false, url: `${pageUrl(env, { slug: await companySlug(env.DB, o.companyId) }, o.origin)}?buy=${encodeURIComponent(name.domain)}`, why: `A ${endingOf(name.domain)?.ending} domain is bought on its page: the founder accepts the registry's terms there.`, note: "Nothing was charged. Give the founder this link." };
-  if (!(await completeIdentity(env.DB, o.companyId))) return { error: "The company's details (registrant: name, address, phone, email) are incomplete: updateCompany identity first, or give the founder buyUrl." };
+  const saved = await completeIdentity(env.DB, o.companyId);
+  const sameAs = saved && (await getIdentity(env.DB, o.companyId))?.sameAs;
+  // The owner's details of another company: maybe this one is a client's, and a
+  // registered domain is not refundable. Said first; saved here, it buys. (yes: they already said yes to the name, confirm-in-chat.ts)
+  if (sameAs && !o.yes)
+    return {
+      bought: false,
+      why: `This company has no details of its own: the domain would be registered to ${holderName(saved)}, the same as ${sameAs}.`,
+      note: "Nothing was charged. Ask the founder if that is right (is the company a client's? then in the client's name: the buyUrl page). On their yes: updateCompany identity with those details (whoami companyIdentity) for this company, then buy again.",
+      buyUrl: `${pageUrl(env, { slug: await companySlug(env.DB, o.companyId) }, o.origin)}?buy=${encodeURIComponent(name.domain)}&years=${o.years}`
+    };
+  if (!saved) return { error: "The company's details (registrant: name, address, phone, email) are incomplete: updateCompany identity first, or give the founder buyUrl." };
   const r = await startPurchase(env, {
     userId: o.userId,
     userEmail: o.userEmail,

@@ -515,7 +515,8 @@ export function companyInfoTools(ctx: ToolContext) {
           if (clear) {
             await clearCompanyIdentity(ctx.db, ctx.companyId);
             // (the owner's details, saved for another company, apply again)
-            return { identity: await getIdentity(ctx.db, ctx.companyId), identityCleared: true };
+            const now = await getIdentity(ctx.db, ctx.companyId);
+            return { identity: now, identityCleared: true, ...(now?.sameAs ? { note: `This company has no details of its own now: it uses those of ${now.sameAs}. To delete those too: clearIdentity there.` } : {}) };
           }
           if (nextIdentity) {
             await saveIdentity(ctx.db, ctx.companyId, nextIdentity, "agent");

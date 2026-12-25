@@ -2444,13 +2444,16 @@ await test("company identity: a company without its own has its owner's, saved f
   assert.equal(q(db, `SELECT COUNT(*) AS n FROM company_identity WHERE company_id = 'c3'`)[0].n, 0, "read, not copied");
   // A partial update never mixes a client's name with the owner's address
   const tools = companyInfoTools({ db: d1, env, companyId: "c3", companySlug: "three", companyName: "Three", sql: { exec: () => [] }, mcp: { origin: ORIGIN } } as any) as any;
-  assert.match((await tools.updateCompany.execute({ identity: { name: "Bob Client", email: "bob@client.example" } })).error, /identity:/);
+  assert.match((await tools.updateCompany.execute({ identity: { name: "Bob Client", email: "bob@client.example" } })).error, /identity:.*no details of its own \(it uses those of Acme\)/);
+  // "Change details or term" doesn't copy them by itself
+  assert.doesNotMatch(await (await route(env, "GET", "/dashboard/c3/domains?buy=third-b.com&edit=1"))!.text(), /name="save" value="1" checked/);
   // Its own, then deleted: the owner's again
   await tools.updateCompany.execute({ identity: { ...mine, city: "Utrecht" } });
   assert.equal((await getIdentity(d1, "c3"))!.city, "Utrecht");
   const cleared = await tools.updateCompany.execute({ clearIdentity: true });
   assert.equal(cleared.identityCleared, true);
   assert.equal(cleared.identity.sameAs, "Acme");
+  assert.match(cleared.note, /uses those of Acme/);
   // Handed over: the new owner's (none), not the old owner's
   db.exec(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c3'`);
   assert.equal(await getIdentity(d1, "c3"), null);
@@ -2650,6 +2653,24 @@ await test("the founder's AI buys while Stripe Tax is on: the saved card charged
   const receipt = emails.find((e) => /^Receipt: /.test(e.subject));
   assert.ok(receipt, "a receipt");
   assert.match(receipt!.text, /\$11\.00 \+ \$2\.31 VAT = \$13\.31/);
+});
+
+await test("the founder's AI buys for a company with its owner's details: first whose name it would be in, nothing charged; saved there, or after a yes in the chat, it buys", async () => {
+  const { db, d1, env } = await withSavedCard(["side.com", "side-b.com"], {});
+  const at = new Date().toISOString();
+  db.prepare(`INSERT INTO wallet (user_id, auto_on, payment_method_id, card_label, purchase_limit_cents, created_at, updated_at) VALUES ('u1', 1, 'pm_wallet', 'visa 4242', 5000, ?, ?)`).run(at, at);
+  db.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c7', 'u1', 'Side', 'side', 'manual', ?, 1)`).run(at);
+  const buy = (domain: string, yes?: boolean) => agentBuyDomain(env, { userId: "u1", userEmail: "ada@acme.example", companyId: "c7", domain, years: 1, origin: ORIGIN, brand: "openpolsia" as any, yes }) as any;
+  assert.match(((await checkNameForAi(env, { companyId: "c7", name: "side.com", origin: ORIGIN })) as any).registrant, /^the same as Acme: Ada Lovelace/);
+  stripeCalls.length = 0;
+  const r = await buy("side.com");
+  assert.equal(r.bought, false);
+  assert.match(r.why, /registered to Ada Lovelace.*the same as Acme/);
+  assert.ok(!stripeCalls.some((c) => c.op === "charge"), "nothing charged");
+  assert.equal(reg(db, "side.com"), undefined);
+  assert.equal((await buy("side-b.com", true)).charged, true, "the yes named the registrant");
+  await saveIdentity(d1, "c7", (await completeIdentity(d1, "c7"))!, "agent");
+  assert.equal((await buy("side.com")).charged, true);
 });
 
 await test("the founder's AI buys while Stripe Tax is on and the VAT invoice can't be made: nothing charged, Stripe's page instead", async () => {

@@ -12,8 +12,8 @@
 // with a state or province, a two-letter country.
 //
 // A company without details of its own has its owner's: the ones last saved
-// for another company of theirs, in their own name (the details' email is
-// their account's, so a client's never spread). Read, never copied: changed
+// for another company of theirs, under
+// their account's own email (a client's details have the client's). Read, never copied: changed
 // there, changed here; saving details here ends it.
 
 export interface CompanyIdentity {
@@ -181,7 +181,9 @@ export async function mergedIdentity(db: D1Database, companyId: string, patch: R
   const now = (await ownIdentity(db, companyId)) || {};
   const merged: Record<string, unknown> = { ...now };
   for (const k of IDENTITY_FIELDS) if (patch[k] !== undefined) merged[k] = patch[k];
-  return cleanIdentity(merged);
+  const c = cleanIdentity(merged);
+  const sameAs = "error" in c && (await getIdentity(db, companyId))?.sameAs;
+  return sameAs ? { error: `${c.error} This company has no details of its own (it uses those of ${sameAs}): give all fields to save its own, or change them at ${sameAs}.` } : c;
 }
 
 /** Delete it (the founder's choice, or the company deleted). */

@@ -84,7 +84,7 @@ const DONE: Record<string, string> = {
   renew_on: "Auto-renew is on.",
   renew_off: "Auto-renew is off: the domain ends on its date.",
   identity: "Company details saved.",
-  identity_deleted: "Saved company details deleted."
+  identity_deleted: "This company's own details are deleted."
 };
 
 /** dashId: the company of /dashboard/<company>/domains, by its slug or id
@@ -296,7 +296,7 @@ async function render(
       refusal: el.ok ? null : el.error,
       sandbox: sandboxOn(env),
       tax: taxOn(env),
-      form: o.form || { ...(other ? { email: other.email, save: "0" } : formOf(savedRaw, user.email)), registrant: o.registrant ?? ((other ?? email)?.client ? "client" : "self"), ...o.numbers },
+      form: o.form || { ...(savedRaw?.sameAs ? { save: "0" } : {}), ...(other ? { email: other.email, save: "0" } : formOf(savedRaw, user.email)), registrant: o.registrant ?? ((other ?? email)?.client ? "client" : "self"), ...o.numbers },
       saved,
       unconfirmed: !!email && !email.confirmed,
       // A failed submit, or the founder's "change": the full form
