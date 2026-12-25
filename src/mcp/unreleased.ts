@@ -130,9 +130,14 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
   "compliance-pack/SKILL.md": [["`useApp`", "`useAppAsFounder`"]],
   "launch/payments.md": [
     ["- `useApp` with another company's open app's address: as this company (owner or admin); a 402 has a `buy` link for the founder, and an Agents buying link when its payer hasn't allowed it (give it to them; after their yes, call again).\n", ""],
+    // Orders in Open Access (app-open-gate.ts), only by useApp
+    [
+      "- An order: something with its own exact price (a shirt, a booking) that a person says yes to. Only for `useApp` on the live app, with live payments:\n  1. Asked without `Firmkit-Order`, check the request, work out the price and answer 402 with `X-Order-Price: <cents>` (50 to 10000, whole, in the currency of your Stripe account, shipping and tax included) and JSON `{\"order\": \"<what they get, one line, at most 300 characters>\"}`. A quote is free; do nothing else yet. The body: at most 4,000 characters, all of it is shown to the buyer (never ask for secrets).\n  2. After their yes in the chat (\"Confirm in the chat\" on, a saved card) their card is charged on your Stripe, and the same method, path and body come again with `Firmkit-Order: fkor_...` and `Firmkit-Order-Price: <cents>`. Visitors can't send these. Work out the price again: another one is a 409.\n  3. Save the order under its `Firmkit-Order` first (once: the same id is the same order), place it, answer 2xx within 25 seconds with what the buyer needs (number, delivery). Any other answer means not placed: the buyer is refunded in full, so never fail after placing it. `X-Price` doesn't count here.\n  Returns and later refunds are yours (stripeWrite).\n",
+      ""
+    ],
     // Agents buying: one mandate per payer (agent-mandate.ts), no switch per company
     [
-      "- Other companies' agents top up alone when the person who pays for that company allowed Agents buying (a box when they save a card, or the link in useApp's 402; one monthly most, €20 by default, across their companies). An app whose single call can cost more than one top-up is never paid this way.\n",
+      "- Other companies' agents top up alone when the person who pays for that company allowed Agents buying (a box when they save a card, or on their account page: the link in useApp's 402; one monthly most, €20 by default, across their companies). An app whose single call can cost more than one top-up is never paid this way: use an order.\n",
       "- Other companies' agents top up alone if the owner turns on Agents buying. An app whose single call can cost more than one top-up is never paid this way.\n"
     ]
   ],

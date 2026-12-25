@@ -58,7 +58,7 @@ import {
 } from "./app-auth";
 import type { AppRecord, AppTarget, RecordVersion } from "./app-serve";
 import { COUNTS_SQL, MANDATE_MAX_SQL, MANDATE_ON_SQL, TIED_SQL, agentPayer } from "../payments/agent-mandate";
-import { maxPriceOf, OPEN_BUY_PATH, OPEN_KEY_PATH, type CallerKind, type OpenConfig } from "./app-open-config";
+import { maxPriceOf, ORDER_MAX, ORDER_MIN, OPEN_BUY_PATH, OPEN_KEY_PATH, type CallerKind, type OpenConfig } from "./app-open-config";
 import { callerId, ipHash, KEY_COOKIE, keyOf, moreThan, newOpenName, OPEN_IP_SHARDS, openMac, openName, openStub, registerOpen, type OpenHooks, type OpenRef } from "./app-open-gate";
 
 /** Limits of the pages and of agents' top-ups */
@@ -483,6 +483,12 @@ export async function openStripeEvent(env: Env, mode: StripeMode, companyId: str
     const meta = o.metadata;
     const row = await env.DB.prepare(`SELECT id, status FROM open_autopay_charge WHERE id = ? AND seller_company_id = ? AND caller_id = ?`).bind(String(meta.fk_charge || ""), companyId, String(meta.fk_obj || "")).first<{ id: string; status: string }>();
     if (!row) return false;
+    // An order that ended without its app being asked (no answer from Stripe
+    // in time) or was given back: the money goes back, never to credit
+    if (meta.fk_order && (row.status === "unknown" || row.status === "failed")) {
+      await giveBack(env, account, String(o.id), row.id);
+      return true;
+    }
     if (row.status !== "succeeded") await env.DB.prepare(`UPDATE open_autopay_charge SET status = 'succeeded', reason = NULL, payment_intent = ? WHERE id = ?`).bind(o.id, row.id).run();
     const ref = refOfMeta(companyId, meta);
     const gone = { mode, account, app: String(meta.fk_app || ""), obj: String(meta.fk_obj), pi: { id: String(o.id), cents: Number(o.amount_received) || 0, currency: String(o.currency || "") } };
@@ -681,7 +687,9 @@ export const autoPayStripe = {
   /** One off-session payment on the seller's account: a direct charge */
   charge: (env: Env, account: string, params: Record<string, unknown>, key: string) => platformCall(env, "live", "POST", "/v1/payment_intents", params, { account, idempotencyKey: key }),
   /** A payment that wants the cardholder (SCA) or another card: cancelled, so it can't be finished later past the cap */
-  cancel: (env: Env, account: string, pi: string) => platformCall(env, "live", "POST", `/v1/payment_intents/${pi}/cancel`, {}, { account })
+  cancel: (env: Env, account: string, pi: string) => platformCall(env, "live", "POST", `/v1/payment_intents/${pi}/cancel`, {}, { account }),
+  /** An order the app didn't place: its payment back in full */
+  refund: (env: Env, account: string, pi: string, key: string) => platformCall(env, "live", "POST", "/v1/refunds", { payment_intent: pi, metadata: { fk_open: "1", fk_order: "1" } }, { account, idempotencyKey: key })
 };
 const UNFINISHED = new Set(["requires_action", "requires_payment_method", "requires_confirmation"]);
 
@@ -748,36 +756,64 @@ export async function openAutoPay(env: Env, a: { target: AppTarget; v: RecordVer
     )
     .run();
   if (!claimed.meta?.changes) return false;
-  // (the webhook may have marked it succeeded already: never back to failed then)
-  const end = (status: "succeeded" | "failed" | "unknown", reason: string | null, pi: string | null) =>
-    db.prepare(`UPDATE open_autopay_charge SET status = ?, reason = ?, payment_intent = COALESCE(?, payment_intent) WHERE id = ? AND status != 'succeeded'`).bind(status, reason, pi, id).run();
-  const unfinished = async (pi: any) => {
-    if (pi?.id && UNFINISHED.has(String(pi.status))) await autoPayStripe.cancel(env, m.account!, pi.id).catch((e) => console.error("open: unfinished top-up not cancelled", pi.id, String(e).slice(0, 160)));
-  };
-  const card = { pm: mandate.paymentMethod, customer: mandate.customer, email: who.email };
+  const paid = await chargeCard(env, { id, target: a.target, ref: a.ref, obj: a.id, payer: a.payer.companyId, account: m.account, cents, currency: m.currency, card: { pm: mandate.paymentMethod, customer: mandate.customer }, email: who.email, description: OPEN_DESC + a.target.app });
+  if ("why" in paid) return false;
   const seller = await db.prepare(`SELECT name FROM company WHERE id = ?`).bind(a.target.companyId).first<{ name: string }>();
   const sellerName = seller?.name || "another company";
+  noteTopUp(env, a.target.companyId, a.target.app, "production", "auto", cents, a.id);
+  // The caller's company log: which app, which seller, how much
+  const before = await db
+    .prepare(`SELECT 1 AS x FROM open_autopay_charge WHERE payer_company_id = ? AND seller_company_id = ? AND status = 'succeeded' AND id != ? LIMIT 1`)
+    .bind(a.payer.companyId, a.target.companyId, id)
+    .first();
+  const amount = moneyText(cents, m.currency);
+  const did = `${before ? "" : `First top-up at ${sellerName}: `}${amount} of credit in the app ${a.target.app} of ${sellerName}, for ${a.payer.app ? `your app ${a.payer.app}` : "your AI (useApp)"}, paid with the card of this company's payer (Agents buying; Stripe's receipt comes from ${sellerName}).`;
+  await (companyDo(env, a.payer.companyId) as unknown as { openLog(did: string): Promise<void> }).openLog(did).catch((e) => console.error("open: top-up not in the log", String(e).slice(0, 160)));
+  return paid.credited;
+}
+
+/** One payment with a payer's saved card for a caller's credit: the card
+ *  cloned to the seller's account, one off-session direct charge there
+ *  (id: its open_autopay_charge row, claimed before), credited. Refused or
+ *  unfinished: cancelled, nothing charged. No answer from Stripe: "unsure",
+ *  the row unknown until the webhook finds it. */
+async function chargeCard(
+  env: Env,
+  a: { id: string; target: AppTarget; ref: OpenRef; obj: string; payer: string; account: string; cents: number; currency: string; card: { pm: string; customer: string }; email: string | null; description: string; order?: true }
+): Promise<{ pi: string; credited: boolean } | { why: "bank" | "declined" | "unsure" }> {
+  const { id, card, account } = a;
+  // (the webhook may have marked it succeeded already: never back to failed then)
+  const end = (status: "succeeded" | "failed" | "unknown", reason: string | null, pi: string | null) =>
+    env.DB.prepare(`UPDATE open_autopay_charge SET status = ?, reason = ?, payment_intent = COALESCE(?, payment_intent) WHERE id = ? AND status != 'succeeded'`).bind(status, reason, pi, id).run();
+  /** Whether it can't be paid any more */
+  const closed = async (pi: any): Promise<boolean> => {
+    if (!pi?.id || !UNFINISHED.has(String(pi.status))) return !pi?.id || pi.status === "canceled";
+    return autoPayStripe.cancel(env, account, pi.id).then(
+      () => true,
+      (e) => (console.error("open: unfinished top-up not cancelled", pi.id, String(e).slice(0, 160)), false)
+    );
+  };
   let pi: any;
   let charging = false;
   try {
-    const pm = await autoPayStripe.clone(env, m.account, card.customer, card.pm, id + ":pm");
+    const pm = await autoPayStripe.clone(env, account, card.customer, card.pm, id + ":pm");
     charging = true;
     // fk_charge: the row the webhook credits by; fk_obj: the caller's object (opaque)
-    const meta = openMeta(a.target, a.ref, a.id, { fk_auto: "1", fk_charge: id, fk_payer: a.payer.companyId });
+    const meta = openMeta(a.target, a.ref, a.obj, { fk_auto: "1", fk_charge: id, fk_payer: a.payer, ...(a.order ? { fk_order: id } : {}) });
     // A direct charge on the seller's account: no transfer_data, no
     // on_behalf_of, no transfer: the seller is the merchant of record. Our
     // fee: the Platform pricing rule's, as on every payment there
     pi = await autoPayStripe.charge(
       env,
-      m.account,
+      account,
       {
-        amount: cents,
-        currency: m.currency,
+        amount: a.cents,
+        currency: a.currency,
         payment_method: pm.id,
         confirm: true,
         off_session: true,
-        description: OPEN_DESC + a.target.app,
-        ...(card.email ? { receipt_email: card.email } : {}),
+        description: a.description,
+        ...(a.email ? { receipt_email: a.email } : {}),
         metadata: meta
       },
       id + ":pi"
@@ -789,37 +825,93 @@ export async function openAutoPay(env: Env, a: { target: AppTarget; v: RecordVer
     // month's most, and the webhook finds it by fk_charge
     if (charging && !err?.payment_intent && (!(e instanceof StripeApiError) || e.status >= 500 || e.status === 429)) {
       await end("unknown", `no answer from Stripe (idempotency key ${id}:pi)`, null);
-      return false;
+      return { why: "unsure" };
     }
-    await unfinished(err?.payment_intent);
-    await end("failed", String(err?.code || err?.decline_code || (e as Error)?.message || "error").slice(0, 100), err?.payment_intent?.id || null);
-    return false;
+    const shut = await closed(err?.payment_intent);
+    const code = String(err?.code || err?.decline_code || (e as Error)?.message || "error").slice(0, 100);
+    await end("failed", code, err?.payment_intent?.id || null);
+    return { why: !shut ? "unsure" : code === "authentication_required" ? "bank" : "declined" };
   }
   if (pi?.status !== "succeeded") {
-    await unfinished(pi);
+    const shut = await closed(pi);
     await end("failed", String(pi?.status || "unknown"), pi?.id || null);
-    return false;
+    return { why: !shut ? "unsure" : pi?.status === "requires_action" ? "bank" : "declined" };
   }
   await end("succeeded", null, pi.id);
-  const out = await creditTopUp(env, a.ref, a.id, { kind: "firmkit", pi: pi.id, cents, currency: m.currency, auto: true });
+  const out = await creditTopUp(env, a.ref, a.obj, { kind: "firmkit", pi: pi.id, cents: a.cents, currency: a.currency, auto: true });
   if (out.gone) {
-    await goneTopUp(env, a.ref, { mode: "live", account: m.account, app: a.target.app, obj: a.id, pi: { id: pi.id, cents, currency: m.currency } }, out.gone.seen);
-    return false;
+    await goneTopUp(env, a.ref, { mode: "live", account, app: a.target.app, obj: a.obj, pi: { id: pi.id, cents: a.cents, currency: a.currency } }, out.gone.seen);
+    return { why: "unsure" };
   }
-  noteTopUp(env, a.target.companyId, a.target.app, "production", "auto", cents, a.id);
-  // The caller's company log: which app, which seller, how much
-  const before = await db
-    .prepare(`SELECT 1 AS x FROM open_autopay_charge WHERE payer_company_id = ? AND seller_company_id = ? AND status = 'succeeded' AND id != ? LIMIT 1`)
-    .bind(a.payer.companyId, a.target.companyId, id)
-    .first();
-  const amount = moneyText(cents, m.currency);
-  const did = `${before ? "" : `First top-up at ${sellerName}: `}${amount} of credit in the app ${a.target.app} of ${sellerName}, for ${a.payer.app ? `your app ${a.payer.app}` : "your AI (useApp)"}, paid with the card of this company's payer (Agents buying; Stripe's receipt comes from ${sellerName}).`;
-  await (companyDo(env, a.payer.companyId) as unknown as { openLog(did: string): Promise<void> }).openLog(did).catch((e) => console.error("open: top-up not in the log", String(e).slice(0, 160)));
-  return out.credited;
+  return { pi: pi.id, credited: out.credited };
+}
+
+// ---------- An order a person said yes to in the chat ----------
+
+/** The edge's payOrder hook (app-open-gate.ts openOrder): the exact price
+ *  from the saved card of the person who said yes, who must be the one who
+ *  pays for the calling company. Their yes is for this one order, so no
+ *  mandate and none of its monthly most (its row has no payer_user_id);
+ *  the day's most is confirm-in-chat.ts's. Otherwise a top-up's rules:
+ *  production, live payments, a seller not tied to the caller, a direct
+ *  charge on the seller's account. The row's id is the order's: a second
+ *  try of one order charges nothing. */
+export async function openPayOrder(env: Env, a: Parameters<OpenHooks["payOrder"]>[1], now = Date.now()): ReturnType<OpenHooks["payOrder"]> {
+  const { order, target } = a;
+  if (target.env !== "production" || a.payer === target.companyId || !env.STRIPE_SECRET_KEY || order.cents < ORDER_MIN || order.cents > ORDER_MAX) return { why: "refused" };
+  const [who, m] = await Promise.all([agentPayer(env, a.payer, target.companyId), sellerMoney(env, target.companyId, "live")]);
+  if (!who || who.why === "seller" || who.userId !== order.userId || who.card?.pm !== order.paymentMethod) return { why: "refused" };
+  if (!m.live || !m.account || !m.currency || m.currency !== order.currency || !openMinimum(m.currency)) return { why: "refused" };
+  // (owing there, or credit in another currency: its money couldn't pay for the order)
+  const mine = await openStub(env, a.ref, a.id).ledger({ ref: a.ref });
+  if (mine && (mine.balance < 0 || (mine.currency && mine.currency !== m.currency))) return { why: "refused" };
+  if (await mayWrite(env, target.companyId, m)) return { why: "refused" };
+  const claimed = await env.DB.prepare(
+    `INSERT INTO open_autopay_charge (id, payer_company_id, seller_company_id, app, caller_id, cents, currency, eur_cents, status, created_at)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9 WHERE NOT ${TIED_SQL("?2", "?3", "?10", "?11")} ON CONFLICT(id) DO NOTHING`
+  )
+    .bind(order.id, a.payer, target.companyId, target.app, a.id, order.cents, m.currency, aboutEur(order.cents, m.currency), new Date(now).toISOString(), who.userId, who.sellerPayerId)
+    .run();
+  if (!claimed.meta?.changes) return { why: "refused" };
+  const paid = await chargeCard(env, { id: order.id, target, ref: a.ref, obj: a.id, payer: a.payer, account: m.account, cents: order.cents, currency: m.currency, card: who.card!, email: who.email, description: `${OPEN_DESC}an order in ${target.app}`, order: true });
+  if ("why" in paid) {
+    if (paid.why !== "unsure") return { why: paid.why };
+    // The webhook may have credited it before we gave up on Stripe: back too
+    const row = await env.DB.prepare(`SELECT payment_intent AS pi FROM open_autopay_charge WHERE id = ? AND status = 'succeeded'`).bind(order.id).first<{ pi: string | null }>();
+    if (row?.pi) await openRefundOrder(env, { target, ref: a.ref, id: a.id, order, pi: row.pi });
+    return { why: "stripe" };
+  }
+  noteTopUp(env, target.companyId, target.app, "production", "auto", order.cents, a.id);
+  return { pi: paid.pi };
+}
+
+/** An order's payment back in full, once; its row then says failed (the
+ *  webhook of its payment never credits it again) */
+async function giveBack(env: Env, account: string, pi: string, orderId: string): Promise<void> {
+  try {
+    await autoPayStripe.refund(env, account, pi, orderId + ":refund");
+  } catch (e) {
+    if (!(e instanceof StripeApiError && e.body?.error?.code === "charge_already_refunded")) throw e;
+  }
+  await env.DB.prepare(`UPDATE open_autopay_charge SET status = 'failed', reason = 'refunded: not placed', payment_intent = ? WHERE id = ?`).bind(pi, orderId).run();
+}
+
+/** The edge's refundOrder hook: the app didn't place it. Stripe first, then
+ *  the credit it bought (as charge.refunded does, which changes nothing
+ *  then): a failure there is the webhook's to finish. */
+export async function openRefundOrder(env: Env, a: Parameters<OpenHooks["refundOrder"]>[1]): Promise<boolean> {
+  const m = await sellerMoney(env, a.target.companyId, "live");
+  if (!m.account) return false;
+  await giveBack(env, m.account, a.pi, a.order.id);
+  await openStub(env, a.ref, a.id)
+    .refund({ ref: a.ref, pi: a.pi, refunded: a.order.cents })
+    .then(() => notePi(env, a.ref, a.pi, a.id, 0, a.order.cents))
+    .catch((e) => console.error("open: order's credit not taken back yet", a.pi, String(e).slice(0, 160)));
+  return true;
 }
 
 /** The edge's hooks */
-export const openHooks: OpenHooks = { refused: openRefused, autoPay: (env, a) => openAutoPay(env, a) };
+export const openHooks: OpenHooks = { refused: openRefused, autoPay: (env, a) => openAutoPay(env, a), payOrder: (env, a) => openPayOrder(env, a), refundOrder: openRefundOrder };
 
 // ---------- Deleting an app or a company with callers' credit ----------
 

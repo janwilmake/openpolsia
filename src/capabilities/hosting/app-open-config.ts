@@ -31,6 +31,11 @@ export interface OpenConfig {
 /** What a paid call holds from the balance when it starts */
 export const maxPriceOf = (c: OpenConfig): number => Math.max(c.price, c.maxPrice ?? c.price);
 
+/** One order (app-open-gate.ts ORDER_PRICE_HEADER): the least and the most
+ *  it may cost, in the currency's smallest unit (Stripe's own least is about €0.50) */
+export const ORDER_MIN = 50;
+export const ORDER_MAX = 10_000;
+
 /** The most a call may cost (cents), by the config or by X-Price */
 export const OPEN_MAX_PRICE = 10_000;
 /** The most free calls a day per kind */

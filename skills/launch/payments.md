@@ -46,8 +46,13 @@ Free calls a day for callers without an account (agents), then prepaid credit. W
 
 - `free` per caller per UTC day (also `microsoft`). `firmkit`: another company's app whose `fetch` sets `Firmkit-Pay` to the host it calls (a redirect to another host gets no proof; its `Firmkit-Caller` is a JWT, keys at https://firmkit.ai/.well-known/jwks.json). `price`: cents a call. The app may answer `X-Price: <cents>` (at most `open.maxPrice`); a 5xx is free.
 - Callers: `/.firmkit/key`, `/.firmkit/buy` (from about €5, to the company's Stripe), `/.firmkit/balance`.
-- Other companies' agents top up alone when the person who pays for that company allowed Agents buying (a box when they save a card, or the link in useApp's 402; one monthly most, €20 by default, across their companies). An app whose single call can cost more than one top-up is never paid this way.
+- Other companies' agents top up alone when the person who pays for that company allowed Agents buying (a box when they save a card, or on their account page: the link in useApp's 402; one monthly most, €20 by default, across their companies). An app whose single call can cost more than one top-up is never paid this way: use an order.
 - `useApp` with another company's open app's address: as this company (owner or admin); a 402 has a `buy` link for the founder, and an Agents buying link when its payer hasn't allowed it (give it to them; after their yes, call again).
+- An order: something with its own exact price (a shirt, a booking) that a person says yes to. Only for `useApp` on the live app, with live payments:
+  1. Asked without `Firmkit-Order`, check the request, work out the price and answer 402 with `X-Order-Price: <cents>` (50 to 10000, whole, in the currency of your Stripe account, shipping and tax included) and JSON `{"order": "<what they get, one line, at most 300 characters>"}`. A quote is free; do nothing else yet. The body: at most 4,000 characters, all of it is shown to the buyer (never ask for secrets).
+  2. After their yes in the chat ("Confirm in the chat" on, a saved card) their card is charged on your Stripe, and the same method, path and body come again with `Firmkit-Order: fkor_...` and `Firmkit-Order-Price: <cents>`. Visitors can't send these. Work out the price again: another one is a 409.
+  3. Save the order under its `Firmkit-Order` first (once: the same id is the same order), place it, answer 2xx within 25 seconds with what the buyer needs (number, delivery). Any other answer means not placed: the buyer is refunded in full, so never fail after placing it. `X-Price` doesn't count here.
+  Returns and later refunds are yours (stripeWrite).
 - A refund lowers that caller's credit. Unused credit blocks a delete: take "open" out, refund, delete. Say in legal.md if it is refunded.
 
 ```js

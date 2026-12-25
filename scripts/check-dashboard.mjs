@@ -244,9 +244,21 @@ const ownPart = (html) => html.replace(/<header class="sh[\s\S]*?<\/header>/, ""
     // Agents buying in other apps: one per person on /account (agent-mandate.ts), no switch on any company page
     const ab = (v) => m.accountPageHTML({ email, approvals: 0, agentsBuying: v });
     check(
-      "account page: Agents buying in one line (up to €N a month · change · turn off, posting at once; off: turn on), this month per company escaped; none without it; the company page has no Money card",
-      ab({ monthMaxCents: 2000, spent: [{ name: "Acme <b>", eurCents: 500 }] }).includes('<div class="card" id="agents-buying"><div class="act"><span>Agents buying: up to €20 a month · <a href="/account/agents-buying">change</a> · <form method="post" action="/account/agents-buying" class="inl"><input type="hidden" name="op" value="off"><input type="hidden" name="back" value="account"><button type="submit" class="link">turn off</button></form></span><span class="hint">This month: Acme &lt;b&gt; €5</span></div></div>') &&
-        ab({ monthMaxCents: null, spent: [] }).includes('<span>Agents buying: off · <a href="/account/agents-buying">turn on</a></span></div></div>') &&
+      "account page: Agents buying as a card: the line with its amount, the slider €20 to €1,000, Allow when off, Turn off and saving on release when on, this month per company escaped; none without it; the company page has no Money card",
+      (() => {
+        const on = ab({ monthMaxCents: 2500, card: "visa 4242", covered: true, spent: [{ name: "Acme <b>", eurCents: 500 }] });
+        const off = ab({ monthMaxCents: null, card: "visa 4242", covered: false, spent: [] });
+        return (
+          on.includes('up to €<b id="ab-eur">25</b> a month in all.') &&
+          on.includes('type="range" min="20" max="1000" step="5" value="25"') &&
+          on.includes('onchange="abSave(this)"') &&
+          on.includes("Turn off") &&
+          on.includes("This month: Acme &lt;b&gt; €5") &&
+          off.includes('<button type="submit">Allow</button>') &&
+          !off.includes('onchange="abSave(this)"') &&
+          !off.includes("Turn off")
+        );
+      })() &&
         !m.accountPageHTML({ email, approvals: 0 }).includes('id="agents-buying"') &&
         ["owner", "admin", "member"].every((role) => !m.companyPageHTML({ email, company: { ...company, role } }).includes('id="money"')) &&
         !companyHtml.includes("agentpay")
@@ -805,7 +817,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
 // ---------- Terms and privacy: who runs it, for the MCP-only product ----------
 {
   const text = (f) => readFileSync(join(root, "public", f), "utf8").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-  for (const [path, file, updated] of [["/terms", "terms.html", "20 December 2026"], ["/privacy", "privacy.html", "24 December 2026"]]) {
+  for (const [path, file, updated] of [["/terms", "terms.html", "20 December 2026"], ["/privacy", "privacy.html", "25 December 2026"]]) {
     const t = text(file);
     check(`${path}: run by W, KvK 64843769, both brands`, t.includes("made and run by W, a sole proprietorship in Groningen") && t.includes("KvK 64843769") && t.includes("&#79;penPolsia and Firmkit"));
     check(`${path}: no company AI, dashboard, credits or human advisors`, !/company AI|dashboard|credits|advisor/i.test(t), t.match(/.{0,60}(company AI|dashboard|credits|advisor).{0,60}/i)?.[0]);

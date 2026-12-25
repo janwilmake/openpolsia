@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS gone_pis (pi TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS sessions (session TEXT PRIMARY KEY, keyed INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS ips (hash TEXT PRIMARY KEY, day TEXT NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS limits (k TEXT PRIMARY KEY, day TEXT NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS orders (pi TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS calls (n INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, day TEXT NOT NULL, op TEXT NOT NULL, held INTEGER NOT NULL, cents INTEGER NOT NULL, settled INTEGER NOT NULL DEFAULT 0, version TEXT, source TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS once_ids (jti TEXT PRIMARY KEY, exp INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS calls_at ON calls (at)`;
@@ -196,7 +197,7 @@ export class AppOpen extends DurableObject<Env> {
 
   /** What the call cost (the config's price, the app's X-Price, 0 for a
    *  failed answer), at most what it held: the rest goes back, once */
-  async settle(a: { ref: OpenRef; call: number; cents: number; day: string; source: PriceSource; hops?: number }): Promise<{ balance: number; cents: number }> {
+  async settle(a: { ref: OpenRef; call: number; cents: number; day: string; source: PriceSource; /** An order placed (app-open-gate.ts): the payment that paid for it */ placed?: string; hops?: number }): Promise<{ balance: number; cents: number }> {
     const w = this.who();
     if (!w) return { balance: 0, cents: 0 };
     if (w.alias) return openStub(this.env, a.ref, w.alias).settle({ ...a, hops: hop(a.hops) });
@@ -208,6 +209,7 @@ export class AppOpen extends DurableObject<Env> {
       const r = this.one("UPDATE who SET balance = balance + ? WHERE one = 1 RETURNING balance", back)!;
       this.sql.exec("UPDATE calls SET cents = ?, settled = 1, source = ? WHERE n = ?", cents, a.source, a.call);
       this.sql.exec("UPDATE days SET cents = cents - ? WHERE day = ?", back, c.day);
+      if (a.placed) this.sql.exec("INSERT OR IGNORE INTO orders (pi) VALUES (?)", a.placed);
       return { balance: Number(r.balance), cents };
     });
   }
@@ -314,6 +316,12 @@ export class AppOpen extends DurableObject<Env> {
     });
   }
 
+  /** Whether this payment was a placed order's: its money went for the
+   *  order, so a later refund or dispute (a return) takes no credit */
+  private placed(pi: string): boolean {
+    return !!this.one("SELECT 1 AS x FROM orders WHERE pi = ?", pi);
+  }
+
   /** A refund of a top-up: Stripe's refunded total, so a repeated or late
    *  event changes nothing twice. Before its credit: kept for then. */
   async refund(a: { ref: OpenRef; pi: string; refunded: number; hops?: number }): Promise<{ changed: boolean; balance: number; delta: number }> {
@@ -331,7 +339,7 @@ export class AppOpen extends DurableObject<Env> {
     if (more <= 0) return { changed: false, balance: Number(w?.balance) || 0, delta: 0 };
     return this.ctx.storage.transactionSync(() => {
       this.sql.exec("UPDATE topups SET refunded = refunded + ? WHERE pi = ?", more, a.pi);
-      if (!t.credited || !w) return { changed: false, balance: Number(w?.balance) || 0, delta: 0 };
+      if (!t.credited || !w || this.placed(a.pi)) return { changed: false, balance: Number(w?.balance) || 0, delta: 0 };
       const r = this.one("UPDATE who SET balance = balance - ? WHERE one = 1 RETURNING balance", more)!;
       return { changed: true, balance: Number(r.balance), delta: -more };
     });
@@ -373,7 +381,7 @@ export class AppOpen extends DurableObject<Env> {
       if (a.withdrawn) this.sql.exec("UPDATE disputes SET withdrawn = 1, applied = ? WHERE id = ?", take, a.id);
       else this.sql.exec("UPDATE disputes SET reinstated = 1, applied = 0 WHERE id = ?", a.id);
       this.sql.exec("UPDATE topups SET disputed = MAX(0, disputed + ?) WHERE pi = ?", take, a.pi);
-      if (!t.credited || !w || !take) return same;
+      if (!t.credited || !w || !take || this.placed(a.pi)) return same;
       const r = this.one("UPDATE who SET balance = balance - ? WHERE one = 1 RETURNING balance", take)!;
       return { changed: true, balance: Number(r.balance), delta: -take };
     });

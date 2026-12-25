@@ -1440,7 +1440,7 @@ const worker = {
           return null;
         }),
         // Agents buying in other apps (agent-mandate.ts): their one mandate, this month per company
-        agentsBuying: await agentsBuyingView(env.DB, session.user.id).catch((e) => {
+        agentsBuying: await agentsBuyingView(env.DB, session.user.id).then((v) => ({ ...v, said: url.searchParams.get("agents"), viaApp: url.searchParams.get("via") === "app" })).catch((e) => {
           console.error("agents buying not read", String(e).slice(0, 120));
           return null;
         }) }), {

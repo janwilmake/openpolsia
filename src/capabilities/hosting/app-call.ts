@@ -24,6 +24,10 @@
 // company of its own (never lifted). What it cost or left comes in plain
 // fields; a 402's buy link is for the founder to open.
 //
+// An order (a 402 with an exact price, app-open-gate.ts ORDER_PRICE_HEADER):
+// the answer says what, from whom and how much; only the founder's yes in
+// the chat orders it (confirm-in-chat.ts), by this same tool with ctx.mcp.order.
+//
 // Caps: the body sent and the answer read (CALL_APP_LIMITS), calls per
 // company a minute and a day (paid as isPaidCompany counts it). The answer
 // is the app's output: its body, error and Location wrapped as untrusted,
@@ -41,8 +45,10 @@ import { markFromApp } from "../../platform/self-fetch";
 import { CALL_APP_LIMITS } from "./app-auth";
 import { resolveCompanyHost } from "./company-host";
 import { ownHostRequest, readPrefix } from "./apps";
-import { CALLER_TOKEN_HEADER, OPEN_ONLY_HEADER } from "./app-open-gate";
-import { NO_ID_KEY, idKeys, signCaller } from "./app-open-token";
+import { CALLER_TOKEN_HEADER, OPEN_ONLY_HEADER, ORDER_PAID_HEADER, ORDER_STATE_HEADER, type OrderState } from "./app-open-gate";
+import { NO_ID_KEY, idKeys, signCaller, type CallerOrder } from "./app-open-token";
+import { sellerMoney } from "./app-open-pages";
+import { moneyText } from "../payments/money";
 import { OPEN_BUY_PATH } from "./app-open-config";
 import { AGENTS_BUYING_PATH, MANDATE, agentPayer, eurText } from "../payments/agent-mandate";
 import type { AppTarget } from "./app-serve";
@@ -54,6 +60,8 @@ const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 export const USE_OTHER_PER_DAY = 200;
 const NOT_HERE = "This isn't an app on OpenPolsia: useApp reaches only apps hosted here, by their address (no other site or service).";
 const TIMEOUT_MS = 15_000;
+/** An order: Stripe, then the app (ORDER_APP_MS), then maybe a refund */
+const ORDER_TIMEOUT_MS = 50_000;
 
 type Own = { app: string; env: "production" | "preview"; method: string; path: string; body?: string; contentType?: string; token?: string };
 
@@ -164,6 +172,27 @@ async function targetOf(ctx: ToolContext, u: URL): Promise<{ t: AppTarget; host:
 
 const num = (v: string | null) => (v !== null && /^-?\d{1,12}$/.test(v.trim()) ? Number(v.trim()) : undefined);
 
+/** An order's request in full is what a person says yes to: at most this many characters */
+export const ORDER_BODY_CHARS = 4000;
+/** An order the founder said yes to in the chat (confirm-in-chat.ts): the
+ *  seller's app they were told, and what its token carries */
+export interface AppOrder extends CallerOrder {
+  seller: { companyId: string; app: string };
+}
+/** What became of it, for the founder. charged: whether money left the card and stayed away */
+const ORDER_SAYS: Record<OrderState, { charged: boolean | null; says: string }> = {
+  placed: { charged: true, says: "The order is placed and paid. Stripe's receipt comes by email." },
+  refunded: { charged: false, says: "The app didn't place the order. The payment goes back to the card in full (it can take some days to show)." },
+  kept: { charged: true, says: "The app didn't place the order, but the refund didn't go through. The money is this company's credit in that app: ask the seller to refund it." },
+  unsure: { charged: true, says: "The card was charged, but the app gave no answer, so the order may or may not be placed. Don't order again: ask the seller first. If it wasn't placed, the money is this company's credit in that app, and the seller can refund it." },
+  bank: { charged: false, says: "The bank wants the cardholder to confirm this payment, which can't be done in the chat. Nothing was charged or ordered." },
+  declined: { charged: false, says: "The card was declined. Nothing was charged or ordered." },
+  refused: { charged: false, says: "The order couldn't be paid here (the card, the payer or the seller's payments changed, or this company owes credit there). Nothing was charged or ordered." },
+  stripe: { charged: null, says: "Stripe gave no clear answer, so nothing was ordered. If the card was charged after all, that payment goes back by itself." }
+};
+const ORDER_NOTE =
+  'Nothing is ordered or charged yet: only the founder\'s yes orders it. With "Confirm in the chat" on, this answer also has confirmInChat: tell them exactly that and ask. Without confirmInChat it can\'t be ordered here now: it needs that switch (/account), a saved card (/billing), the person who pays for this company as the one who says yes, and a seller that takes live payments and isn\'t run by someone in this company.';
+
 /** One request to another company's app with Open Access, as this company */
 async function callOther(ctx: ToolContext, u: URL, t: AppTarget, i: { method: string; body?: string; contentType?: string }): Promise<Record<string, unknown>> {
   // (fail closed: no role known is no call)
@@ -180,7 +209,10 @@ async function callOther(ctx: ToolContext, u: URL, t: AppTarget, i: { method: st
   if (!(await withinMinute(ctx.env, CALL_APP_LIMITS.perMinute, paid, `app:${ctx.companyId}`))) return { error: `Limit: ${burstLimit(CALL_APP_LIMITS.perMinute, paid)} useApp calls a minute per company. Wait a minute.` };
   const perDay = paidCeiling(USE_OTHER_PER_DAY, paid);
   if (!(await reserveDailyLimit(ctx.db, `use_app_other:${ctx.companyId}`, perDay))) return { error: `Limit: ${perDay} calls a day to other companies' apps per company (UTC).${paid ? "" : " Paying raises it 10×."}` };
-  const token = await signCaller(ctx.env, { caller: { companyId: ctx.companyId, app: "" }, target: { companyId: t.companyId, app: t.app }, host: u.hostname, method: i.method, path: u.pathname });
+  const order = ctx.mcp?.order;
+  // (the very app they were told: an address can move to another company)
+  if (order && (t.env !== "production" || order.seller.companyId !== t.companyId || order.seller.app !== t.app)) return { error: "This address is another app's now. Nothing was charged or ordered." };
+  const token = await signCaller(ctx.env, { ...(order ? { order } : {}), caller: { companyId: ctx.companyId, app: "" }, target: { companyId: t.companyId, app: t.app }, host: u.hostname, method: i.method, path: u.pathname });
   if (!token) return { error: NO_ID_KEY };
   // As an app's fetch to an app here arrives (ownHostRequest): signed out,
   // a Worker's subrequest address, then the token and "open only"
@@ -194,8 +226,9 @@ async function callOther(ctx: ToolContext, u: URL, t: AppTarget, i: { method: st
   let timer: ReturnType<typeof setTimeout> | undefined;
   let res: Response;
   try {
-    res = await Promise.race([run(markFromApp(req, ctx.companyId)), new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("timeout")), TIMEOUT_MS)))]);
+    res = await Promise.race([run(markFromApp(req, ctx.companyId)), new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("timeout")), order ? ORDER_TIMEOUT_MS : TIMEOUT_MS)))]);
   } catch (e) {
+    if (order) return { to: where, request, order: { state: "unsure", charged: null, says: "No answer in time: the card may have been charged and the order placed. Don't order again: check the email for Stripe's receipt, and ask the seller." }, ms: Date.now() - started };
     return {
       error:
         String((e as Error)?.message) === "timeout"
@@ -232,6 +265,35 @@ async function callOther(ctx: ToolContext, u: URL, t: AppTarget, i: { method: st
     ...(balance !== undefined ? { balance } : {}),
     ...(res.headers.get("Firmkit-Topped-Up") === "1" ? { toppedUp: "The card of whoever pays for this company topped up its credit in this app for this call (Agents buying); the receipt went to their email." } : {})
   };
+  if (order) {
+    // (no state: the gate never took it up, so nothing was charged)
+    const said = res.headers.get(ORDER_STATE_HEADER) as OrderState | null;
+    const state: OrderState = said && Object.hasOwn(ORDER_SAYS, said) ? said : "refused";
+    out.order = { state, ...ORDER_SAYS[state] };
+    if (state === "placed" || state === "refunded") out.body = wrapUntrusted(label, read.text.slice(0, CALL_APP_LIMITS.answerBytes));
+    return out;
+  }
+  // The app asks an exact price for one order (app-open-gate.ts quoteOf)
+  const asks = res.status === 402 ? num(res.headers.get(ORDER_PAID_HEADER)) : undefined;
+  if (asks !== undefined) {
+    let what = "";
+    try {
+      const o = JSON.parse(read.text)?.order;
+      if (typeof o === "string") what = o.replace(/\s+/g, " ").trim().slice(0, 300);
+    } catch {}
+    const m = t.env === "production" ? await sellerMoney(ctx.env, t.companyId, "live").catch(() => null) : null;
+    const cant = !what
+      ? 'The app must say what the order is: {"order": "..."} in its 402.'
+      : t.env !== "production"
+        ? "Only the live app takes orders."
+        : !m?.live || !m.currency
+          ? "This company doesn't take live payments."
+          : (i.body?.length ?? 0) > ORDER_BODY_CHARS
+            ? `An order's body is at most ${ORDER_BODY_CHARS} characters, so the founder can be told all of it.`
+            : null;
+    out.order = cant ? { error: `It can't be ordered: ${cant} Nothing was charged.` } : { price: asks, currency: m!.currency, cost: moneyText(asks, m!.currency!), request: `${i.method} ${u}`, what: wrapUntrusted(`what the app ${t.app} of the company ${t.slug} says the order is`, what), note: ORDER_NOTE };
+    return out;
+  }
   // The platform's 402 (no free call left, no credit): the price, and the
   // buy page for the founder to open (always this app's own /.firmkit/buy)
   if (ours && (res.status === 402 || res.status === 429)) {
@@ -295,6 +357,9 @@ export function useAppTool(ctx: ToolContext) {
     execute: async ({ app, method, body, contentType }) => {
       const p = parseUseApp(app);
       if ("error" in p) return { error: p.error };
+      // (an order is for the other company's app its yes named, never an own one)
+      const own = { error: "This address is one of the company's own apps now. Nothing was charged or ordered." };
+      if ("name" in p && ctx.mcp?.order) return own;
       if ("name" in p) return withTo(await callOwnApp(ctx, { app: p.name, env: "production", method, path: p.path, body, contentType }, "useApp"), ctx, p.name, "production", method, p.path);
       if (!ctx.env) return { error: "Apps aren't available here." };
       const found = await targetOf(ctx, p.url);
@@ -305,6 +370,7 @@ export function useAppTool(ctx: ToolContext) {
       to.hostname = found.host;
       const path = p.url.pathname + p.url.search;
       if (t.companyId === ctx.companyId) {
+        if (ctx.mcp?.order) return own;
         const token = t.env === "preview" && t.via === "app-host" ? (t.token ?? "") : undefined;
         return withTo(await callOwnApp(ctx, { app: t.app, env: t.env, method, path, body, contentType, ...(token !== undefined ? { token } : {}) }, "useApp"), ctx, t.app, t.env, method, path);
       }

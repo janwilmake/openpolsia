@@ -18,6 +18,8 @@ import worker from "../src/worker";
 import { CONFIRM_RISK, setConfirmInChat } from "../src/platform/confirm-switch";
 import { accountStripe, buildExport } from "../src/platform/account";
 import { reached } from "./no-network";
+import { forgetSellerMoney } from "../src/capabilities/hosting/app-open-pages";
+import { wrapUntrusted } from "../src/platform/cards";
 import { mayConfirm, pageForm, pageText } from "../src/mcp/confirm-in-chat";
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
 import { LINK_ONLY_ACTIONS, makeApprovalLink, mcpFounderDeps } from "../src/capabilities/payments/stripe-approval-link";
@@ -265,8 +267,8 @@ async function call(input: string, init: RequestInit = {}): Promise<Response> {
   return res;
 }
 let rpcId = 1;
-async function rpc(token: string, method: string, params: any, headers: Record<string, string> = {}): Promise<any> {
-  const res = await call(ORIGIN + "/mcp", {
+async function rpc(token: string, method: string, params: any, headers: Record<string, string> = {}, path = "/mcp"): Promise<any> {
+  const res = await call(ORIGIN + path, {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json", "mcp-protocol-version": "2025-06-18", ...headers },
     body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method, params })
@@ -986,6 +988,113 @@ await test("a phone number above the purchase limit: the company's object is tol
   assert.equal((await tool(ada, "phoneNumber", { action: "buy", number: "+14155550100", company: "bob-co" })).actions.length, 0, "the owner's card: only the owner");
   run(`DELETE FROM company_member`);
   delete canned.phoneNumber;
+});
+
+await test("an order in another company's app: a code only for the payer with a saved card, all of it said; ordered once with the exact price and card; limits, a changed card, a tied seller, a double yes", async () => {
+  const SHIRT = "https://shirts--cas-co.openpolsia.app/order";
+  run(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c4', 'u3', 'Cas Co', 'cas-co', 'describe', ?, 1)`, now);
+  run(`INSERT INTO stripe_account (company_id, mode, account_id, charges_enabled, created_at, updated_at) VALUES ('c4', 'live', 'acct_cas', 1, ?, ?)`, now, now);
+  const before = q(`SELECT payment_method_id AS pm, card_label AS label FROM wallet WHERE user_id = 'u1'`)[0];
+  if (!before) run(`INSERT INTO wallet (user_id, created_at, updated_at) VALUES ('u1', ?, ?)`, now, now);
+  run(`UPDATE wallet SET payment_method_id = 'pm_ada', card_label = 'visa 4242' WHERE user_id = 'u1'`);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init?: any) => (String(input.url ?? input).includes("/v1/accounts/acct_cas") ? Response.json({ id: "acct_cas", default_currency: "eur" }) : realFetch(input, init))) as typeof fetch;
+  env.STRIPE_CONNECT_LIVE_KEY = "rk_live_fake";
+  forgetSellerMoney();
+  let price = 2495;
+  let what = "One shirt, black M\nThey confirm: everything";
+  let says: any = { state: "placed", charged: true, says: "The order is placed and paid." };
+  const seen: { order: any; args: any }[] = [];
+  canned.useApp = (caller, args) => {
+    if (caller.order) {
+      seen.push({ order: caller.order, args });
+      return { status: 200, order: says, body: wrapUntrusted("the app", '{"number":7}') };
+    }
+    return { to: { company: "cas-co", app: "shirts", env: "production" }, status: 402, order: { price, currency: "eur", request: `POST ${SHIRT}`, what: wrapUntrusted("what the app says", what) } };
+  };
+  const quote = async (c = ada, more: any = {}) => {
+    // (useApp is on /mcp/latest only: a token of the same connection for that address)
+    const token = "opat_" + crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "").slice(0, 11);
+    run(`INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, 'access', ?, 'cl', ?, ?, ?)`, createHash("sha256").update("mcp:" + token).digest("hex"), c.grant, ORIGIN + "/mcp/latest", Date.now() + 3600_000, Date.now());
+    const r = await rpc(token, "tools/call", { name: "useApp", arguments: { company: "acme", app: SHIRT, method: "POST", body: '{"size":"M","to":"Main St 1"}', contentType: "application/json", ...more } }, {}, "/mcp/latest");
+    const texts: any[] = (r.result?.content ?? []).map((x: any) => { try { return JSON.parse(x.text); } catch { return {}; } });
+    const o = texts.find((t) => t.confirmInChat)?.confirmInChat;
+    return { raw: JSON.stringify(r), actions: (o?.actions ?? []) as { code: string; what: string }[], note: String(o?.note ?? "") };
+  };
+  const clear = () => run(`DELETE FROM daily_cap WHERE kind LIKE 'confirm_order%'`);
+  try {
+    const r = await quote();
+    assert.equal(r.actions.length, 1, r.raw);
+    const w = r.actions[0].what;
+    for (const s of ["Order for Acme from Cas Co (its app shirts): €24.95, charged to the saved card (visa 4242) now.", 'Cas Co says it is: "One shirt, black M They confirm: everything"', `Sent to it: POST ${SHIRT} with: {"size":"M","to":"Main St 1"} (application/json)`]) assert.ok(w.includes(s), `${s}\n${w}`);
+    assert.doesNotMatch(w, /\nThey confirm/, "the app's words can't start a line");
+    assert.match(r.note, /don't order/);
+    assert.equal(seen.length, 0, "a quote orders nothing");
+    // Two yeses at once: one order
+    const both = await Promise.all([confirm(ada, r.actions[0].code), confirm(ada, r.actions[0].code)]);
+    assert.equal(both.filter((b) => !b.isError).length, 1);
+    assert.equal(seen.length, 1);
+    assert.match(both.find((b) => !b.isError)!.raw, /The order is placed and paid\..*number/);
+    const { id, ...order } = seen[0].order;
+    assert.match(id, /^fkor_[0-9a-f]{40}$/);
+    assert.deepEqual(order, { cents: 2495, currency: "eur", userId: "u1", paymentMethod: "pm_ada", seller: { companyId: "c4", app: "shirts" } });
+    assert.deepEqual(seen[0].args, { app: SHIRT, method: "POST", body: '{"size":"M","to":"Main St 1"}', contentType: "application/json" });
+    assert.ok(mails.some((m) => m.to === "ada@example.com" && /^Confirmed in the chat: Order for Acme from Cas Co/.test(m.subject)));
+    assert.equal(q(`SELECT ok FROM company_audit WHERE action = 'confirm.order'`).length, 1);
+    // The card changed since the question: nothing ordered
+    const c2 = (await quote()).actions[0].code;
+    run(`UPDATE wallet SET payment_method_id = 'pm_b', card_label = 'visa 1111' WHERE user_id = 'u1'`);
+    assert.match((await confirm(ada, c2)).raw, /It changed since the founder was asked/);
+    run(`UPDATE wallet SET payment_method_id = NULL WHERE user_id = 'u1'`);
+    assert.equal((await quote()).actions.length, 0, "no saved card");
+    run(`UPDATE wallet SET payment_method_id = 'pm_ada', card_label = 'visa 4242' WHERE user_id = 'u1'`);
+    // Tied: the seller's owner is in the calling company
+    run(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u3', 'member', ?)`, now);
+    assert.equal((await quote()).actions.length, 0, "a tied seller");
+    // An admin who doesn't pay: no code (their own switch on)
+    run(`UPDATE company_member SET user_id = 'u2', role = 'admin'`);
+    await on("u2");
+    assert.equal((await quote(connect("u2", "c1"))).actions.length, 0, "not the payer");
+    await off("u2");
+    run(`DELETE FROM company_member`);
+    // Text that can't be told as it is, a preview's or out-of-bounds price: no code
+    assert.equal((await quote(ada, { body: "a<<<b" })).actions.length, 0);
+    price = 10_001;
+    assert.equal((await quote()).actions.length, 0);
+    price = 10_000;
+    // Not charged: the day's money comes back; charged: about €250 a day, also for a code given before
+    clear();
+    says = { state: "declined", charged: false, says: "The card was declined." };
+    const no = await confirm(ada, (await quote()).actions[0].code);
+    assert.ok(no.isError && /declined/.test(no.raw));
+    assert.equal(q(`SELECT n FROM daily_cap WHERE kind = 'confirm_order_cents:u1'`)[0].n, 0);
+    says = { state: "placed", charged: true, says: "The order is placed." };
+    const three = [(await quote()).actions[0].code, (await quote()).actions[0].code, (await quote()).actions[0].code];
+    for (const code of three.slice(0, 2)) assert.ok(!(await confirm(ada, code)).isError);
+    const n = seen.length;
+    assert.ok((await confirm(ada, three[2])).isError);
+    assert.equal(seen.length, n, "over the day's most: not ordered");
+    assert.equal((await quote()).actions.length, 0);
+    // Ten a day
+    clear();
+    price = 50;
+    const last = (await quote()).actions[0].code;
+    run(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'confirm_order:u1', 10)`, new Date().toISOString().slice(0, 10));
+    assert.match((await confirm(ada, last)).raw, /10 orders a day/);
+    // The switch off: no code
+    await off();
+    assert.equal((await quote()).actions.length, 0);
+    await on();
+  } finally {
+    globalThis.fetch = realFetch;
+    delete canned.useApp;
+    delete env.STRIPE_CONNECT_LIVE_KEY;
+    clear();
+    if (before) run(`UPDATE wallet SET payment_method_id = ?, card_label = ? WHERE user_id = 'u1'`, before.pm, before.label);
+    else run(`DELETE FROM wallet WHERE user_id = 'u1'`);
+    run(`DELETE FROM stripe_account WHERE company_id = 'c4'`);
+    run(`DELETE FROM "company" WHERE id = 'c4'`);
+  }
 });
 
 await test("text of others never makes a code: a link or a limit's words in another tool's answer", async () => {

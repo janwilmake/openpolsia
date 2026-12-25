@@ -7,6 +7,8 @@
 // complaints through the real webhook handler, the breaker, and the terms
 // records (consent, notified, the dashboard's OK, the report). D1 on Node's
 // SQLite, Resend faked.
+import { ORDER_MAX } from "../src/capabilities/hosting/app-open-config";
+import { ORDERS_PER_DAY, ORDER_CENTS_PER_DAY } from "../src/mcp/confirm-in-chat";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -389,9 +391,9 @@ await test("the terms of 2027-02-01-b: 2027-02-01 (locked) plus only Open Access
   assert.equal(legalPageAt("privacy", Date.parse("2026-12-23T12:00:00Z") - 1), p.html, "until 2027-02-01-c takes effect");
   // Nothing else changed: without the added paragraphs, the line under the title and the link to its own privacy page, it is 2027-02-01 byte for byte
   const head = (id: string, eff: string, changed: string) => `<p class="updated">Version ${id}, in force from ${eff}. Last changed: ${changed}</p>`;
-  const base = (h: string) => h.replace(head("2027-02-01-b", "22 December 2026", "24 December 2026"), head("2027-02-01", "21 December 2026", "20 December 2026")).replace('<a href="/privacy/2027-02-01-b">', '<a href="/privacy/2027-02-01">');
+  const base = (h: string) => h.replace(head("2027-02-01-b", "22 December 2026", "25 December 2026"), head("2027-02-01", "21 December 2026", "20 December 2026")).replace('<a href="/privacy/2027-02-01-b">', '<a href="/privacy/2027-02-01">');
   const added = {
-    terms: [/ {4}<p>\n {6}<strong>Your apps buying credit in other apps\.<\/strong>[\s\S]*?<\/p>\n/],
+    terms: [/ {4}<p>\n {6}<strong>Your apps buying credit in other apps\.<\/strong>[\s\S]*?<\/p>\n/, / {4}<p>\n {6}<strong>Orders in other apps\.<\/strong>[\s\S]*?<\/p>\n/],
     privacy: [/ {4}<p>\n {6}<strong>Pay-per-call apps \(Open Access\)\.<\/strong>[\s\S]*?<\/p>\n/, / <strong>Agents' top-ups:<\/strong>[^<]*(?:<[^l][^<]*)*?(?=<\/li>)/, /A browser that gets a key for a pay-per-call app keeps it in a cookie on that app \(__Host-fk_key, one year\)\. /]
   };
   const strip = (h: string, rs: RegExp[]) => rs.reduce((x, r) => (assert.match(x, r), x.replace(r, "")), base(h));
@@ -404,6 +406,8 @@ await test("the terms of 2027-02-01-b: 2027-02-01 (locked) plus only Open Access
   for (const f of ["terms-2027-02-01-b", "terms-2027-02-01-c", "terms"]) {
     assert.match(flat(raw(f)), /every company you pay for[^.]*\. These top-ups have their own most: they don't count toward your wallet's monthly spending limit\./, f);
     assert.match(flat(raw(f)), /nor an app of a company whose owner, an admin or payer is you or someone in the company that buys/, f);
+    // (orders by a yes in the chat, 25 Dec 2026: opt-in too, edited in place; its limits are the code's)
+    assert.match(flat(raw(f)), new RegExp(`At most ${(ORDER_MAX / 100).toFixed(2)} in the seller's currency an order, ${ORDERS_PER_DAY} orders and about €${ORDER_CENTS_PER_DAY / 100} a day`), f);
     assert.doesNotMatch(flat(raw(f)), /When the owner of a company turns it on|a handover of the company turns it off/, f);
   }
   for (const [f, who] of [["privacy-2027-02-01-b", "your"], ["privacy-2027-02-01-c", "your"], ["privacy", "your"]]) for (const want of [/SHA-256 of each key/, /each paid call for 90 days \(when, the method and path/, /daily totals of free and paid calls for 400 days/, /each top-up \(Stripe's payment id/, /a hash of the IP address that changes every day, deleted after 24 hours/, /__Host-fk_key, one year/, new RegExp(`${who} email address goes to Stripe as the receipt address`)]) assert.match(flat(raw(f)), want, `${f}: ${want}`);
@@ -468,8 +472,8 @@ await test("/terms, /privacy, /dpa and /security: W's text until BV_FROM; from t
     const now = words(fillMarkers(entityBlocks(raw(f), bvSignsUp(E, from)), entityTexts(E)));
     // (all but the terms have a later change of their own: our own Claude, 20 Dec 2026; /dpa and
     // /security another: EU companies from 22 Dec 2026, and the platform database in the EU, 24 Dec
-    // 2026, research/eu-region.md; /privacy and /dpa: who liked and reposted the founder's own X posts, 24 Dec 2026)
-    assert.ok(now.includes(`Last updated: ${{ terms: "16", privacy: "24", dpa: "24", security: "24" }[f]} December 2026`), f);
+    // 2026, research/eu-region.md; /privacy and /dpa: who liked and reposted the founder's own X posts, 24 Dec 2026; /privacy: orders in other apps, 25 Dec 2026)
+    assert.ok(now.includes(`Last updated: ${{ terms: "16", privacy: "25", dpa: "24", security: "24" }[f]} December 2026`), f);
     assert.doesNotMatch(now, /\{\{BV|\{\{W_|if:(bv|w)-->/, f);
     if (f === "security") {
       // (the W and BV rows are in the one sub-processor table: price-pages.ts)
@@ -950,7 +954,7 @@ await test("the terms of 2027-02-01-c: 2027-02-01-b (published, locked from its 
   assert.equal(legalPageAt("privacy", at), p.html);
   // Nothing else changed: without the added item, the line under the title and the link to its own privacy page, it is 2027-02-01-b byte for byte
   const head = (id: string, eff: string, changed: string) => `<p class="updated">Version ${id}, in force from ${eff}. Last changed: ${changed}</p>`;
-  const base = (h: string) => h.replace(head("2027-02-01-c", "23 December 2026", "24 December 2026"), head("2027-02-01-b", "22 December 2026", "24 December 2026")).replace('<a href="/privacy/2027-02-01-c">', '<a href="/privacy/2027-02-01-b">');
+  const base = (h: string) => h.replace(head("2027-02-01-c", "23 December 2026", "25 December 2026"), head("2027-02-01-b", "22 December 2026", "25 December 2026")).replace('<a href="/privacy/2027-02-01-c">', '<a href="/privacy/2027-02-01-b">');
   assert.equal(base(t.html), raw("terms-2027-02-01-b"));
   const item = / {6}<li><strong>Public revenue\.<\/strong>[^\n]*<\/li>\n/;
   assert.match(p.html, item);
