@@ -216,6 +216,7 @@ async function applySender(db: D1Database, companyId: string, s: any, now: numbe
 export async function registerSender(env: WaEnv, companyId: string, now = Date.now()): Promise<{ ok: true; row: WhatsAppSenderRow } | { ok: false; error: string }> {
   if (!whatsappAvailable(env)) return { ok: false, error: WA_UNAVAILABLE };
   const row = await whatsappSender(env.DB, companyId);
+  if (!row?.waba_id && !whatsappOpenFor(env, companyId)) return { ok: false, error: WA_UNAVAILABLE };
   if (!row?.waba_id) return { ok: false, error: "No WhatsApp Business Account yet: the founder runs the sign-up first (phoneStatus whatsapp gives the link)." };
   if (row.status === "closed") return { ok: false, error: "WhatsApp was closed with the phone: sign up again." };
   const a = await activeCreds(env, companyId);
@@ -561,6 +562,11 @@ export interface TemplateInput {
 /** The company's templates with Meta's approval status. */
 export async function listTemplates(env: WaEnv, companyId: string): Promise<{ templates: any[] } | { error: string }> {
   if (!whatsappAvailable(env)) return { error: WA_UNAVAILABLE };
+  // Not open to this company and no sender of its own: as if WhatsApp were off
+  if (!whatsappOpenFor(env, companyId)) {
+    const row = await whatsappSender(env.DB, companyId);
+    if (!row || row.status === "signup" || row.status === "closed") return { error: WA_UNAVAILABLE };
+  }
   const a = await activeCreds(env, companyId);
   if ("error" in a) return a;
   try {

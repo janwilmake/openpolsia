@@ -963,8 +963,20 @@ await test("WHATSAPP_TEST_COMPANIES: only the companies it names may sign up; un
   // Named (with spaces): open as without the variable
   const open = { ...envOf(d1), WHATSAPP_TEST_COMPANIES: "c9, c1" };
   assert.equal(((await whatsappView(open, "c1")) as any).whatsapp, "not connected");
-  const { r: started } = await startPage(open);
+  const { r: started, cfg } = await startPage(open);
   assert.equal(started.status, 200);
+  // Started while open, then the list changed: Meta's answer is refused and the sign-up stays unused
+  const d = await done(closed, "u1", { company: "c1", state: cfg!.state, waba_id: "1234567890" });
+  assert.equal(d.status, 503);
+  const row = await whatsappSender(d1, "c1");
+  assert.equal(row?.status, "signup");
+  assert.equal(row?.waba_id ?? null, null, "no WABA stored");
+  // Templates and registering a sender: off too for a company outside the list without a sender
+  assert.deepEqual(await listTemplates(closed, "c1"), { error: WA_UNAVAILABLE });
+  assert.deepEqual(await registerSender(closed, "c1"), { ok: false, error: WA_UNAVAILABLE });
+  const none = { ...envOf(d1), WHATSAPP_TEST_COMPANIES: "" };
+  assert.equal((await page(none, "/whatsapp/connect?company=acme", { user: "u1" })).status, 503);
+  assert.equal((await startCall(none, "u1", { company: "c1", number: NUMBER, name: "Acme Bakery" })).status, 503);
 });
 
 await test("without migration 0143: nothing breaks (no sender, the page refuses to start, hooks answer)", async () => {
