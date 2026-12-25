@@ -160,7 +160,7 @@ console.log("the object decides (D1's file_object gone)");
   // Delete, trash and back
   ok(await files().delete("b.txt"), "delete");
   ok(!co.rows("c1").get("c1/files/b.txt"), "a delete removes the row");
-  const tid = (await files().trash("a.txt"))!.id;
+  const tid = (await files().trash("a.txt", () => {}))!.id;
   const tk = trashFileKey("c1", tid);
   ok(!!co.rows("c1").get(tk) && !co.rows("c1").get("c1/files/a.txt"), "into the trash: the row moves (still counted)");
   const back = await fileTrashHandler(env, "c1", () => true).restore({ id: tid, data: JSON.stringify({ key: tk, scope: { kind: "company" }, path: "a.txt" }) } as any);
@@ -289,7 +289,7 @@ console.log("the same numbers as D1's triggers on file_object (0120)");
       switch (rnd(9)) {
         case 0: case 1: case 2: return f.put(path, new Uint8Array(size));
         case 3: return f.delete(path);
-        case 4: return f.trash(path);
+        case 4: return f.trash(path, () => {});
         case 5: return f.putMany(Array.from({ length: rnd(5) + 1 }, () => ({ path: `p${rnd(6)}.bin`, body: new Uint8Array(rnd(400)), size: 0 })).map((x) => ({ ...x, size: x.body.byteLength })));
         case 6: return copyAppFilesPage(env, { from: c, fromApp: "shop", to: companies[rnd(3)], app: "shop" });
         case 7: b.failPut = rnd(3) === 0; return;

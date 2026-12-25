@@ -14,6 +14,7 @@
 // zone's /sign and /done (mcp-upload-files.ts), and its view in headless
 // Chrome (when there is one) under the host's CSP, against an S3 endpoint
 // that answers preflights by the CORS rule the buckets get.
+import { s3Parts } from "./s3-fakes";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
@@ -198,22 +199,24 @@ function etagOf(o: { bytes: Uint8Array | null; etag?: string }) {
   o.etag ??= o.bytes ? createHash("md5").update(o.bytes).digest("hex") : crypto.randomUUID().replace(/-/g, "");
   return o.etag;
 }
+/** Which file it is: a copy in parts has an ETag of its own */
+const contentOf = (o: { bytes: Uint8Array | null; etag?: string; content?: string }) => o.content ?? etagOf(o);
 class FakeR2 {
-  objects = new Map<string, { bytes: Uint8Array | null; size: number; type?: string; at: number; etag?: string }>();
+  objects = new Map<string, { bytes: Uint8Array | null; size: number; type?: string; at: number; etag?: string; content?: string; meta?: Record<string, string> }>();
   gets = 0;
   async get(key: string) {
     this.gets++;
     const o = this.objects.get(key);
     if (!o) return null;
-    return { key, size: o.size, etag: etagOf(o), uploaded: new Date(o.at), httpMetadata: { contentType: o.type }, body: new Response((o.bytes ?? new Uint8Array(o.size)) as any).body! };
+    return { key, size: o.size, etag: etagOf(o), uploaded: new Date(o.at), httpMetadata: { contentType: o.type }, customMetadata: o.meta, body: new Response((o.bytes ?? new Uint8Array(o.size)) as any).body! };
   }
   async head(key: string) {
     const o = this.objects.get(key);
-    return o ? { key, size: o.size, etag: etagOf(o), uploaded: new Date(o.at), httpMetadata: { contentType: o.type } } : null;
+    return o ? { key, size: o.size, etag: etagOf(o), uploaded: new Date(o.at), httpMetadata: { contentType: o.type }, customMetadata: o.meta } : null;
   }
   async put(key: string, value: any, opts: any = {}) {
     const bytes = value instanceof Uint8Array ? value.slice() : new Uint8Array(await new Response(value).arrayBuffer());
-    this.objects.set(key, { bytes, size: bytes.byteLength, type: opts?.httpMetadata?.contentType, at: Date.now() });
+    this.objects.set(key, { bytes, size: bytes.byteLength, type: opts?.httpMetadata?.contentType, meta: opts?.customMetadata, at: Date.now() });
     return { key, size: bytes.byteLength };
   }
   async list(o: { prefix?: string } = {}) {
@@ -237,7 +240,8 @@ async function s3Refusal(method: string, raw: string, headers: Headers): Promise
   if (!(Date.now() <= at + expires * 1000)) return "AccessDenied: Request has expired";
   if (!String(p.get("X-Amz-Credential")).startsWith(R2.R2_ACCESS_KEY_ID + "/")) return "InvalidAccessKeyId";
   const names = String(p.get("X-Amz-SignedHeaders")).split(";").filter((n) => n !== "host");
-  const again = await presignUrl({ method: method as "PUT", url: u.origin + u.pathname, accessKeyId: R2.R2_ACCESS_KEY_ID, secretAccessKey: R2.R2_SECRET_ACCESS_KEY, expires, headers: Object.fromEntries(names.map((n) => [n, headers.get(n) ?? ""])), now: new Date(at) });
+  const own = [...p].filter(([k]) => !k.startsWith("X-Amz-"));
+  const again = await presignUrl({ method: method as "PUT", url: u.origin + u.pathname + (own.length ? "?" + new URLSearchParams(own) : ""), accessKeyId: R2.R2_ACCESS_KEY_ID, secretAccessKey: R2.R2_SECRET_ACCESS_KEY, expires, headers: Object.fromEntries(names.map((n) => [n, headers.get(n) ?? ""])), now: new Date(at) });
   return new URL(again).searchParams.get("X-Amz-Signature") === p.get("X-Amz-Signature") ? null : "SignatureDoesNotMatch";
 }
 const keyOf = (raw: string) => {
@@ -267,10 +271,27 @@ const realFetch = globalThis.fetch.bind(globalThis);
 // Our own requests to R2 (CopyObject for the trash of a large file), checked the same way
 globalThis.fetch = (async (input: any, init: any = {}) => {
   const url = typeof input === "string" ? input : input.url;
-  if ((/\.r2\.cloudflarestorage\.com\//.test(url) || (env?.R2_S3_ORIGIN && url.startsWith(env.R2_S3_ORIGIN + "/"))) && init.method === "PUT" && init.headers?.["x-amz-copy-source"]) {
+  if ((/\.r2\.cloudflarestorage\.com\//.test(url) || (env?.R2_S3_ORIGIN && url.startsWith(env.R2_S3_ORIGIN + "/"))) && (init.method !== "PUT" || init.headers?.["x-amz-copy-source"])) {
     const h = new Headers(init.headers);
-    const no = await s3Refusal("PUT", url, h);
+    const no = await s3Refusal(init.method, url, h);
     if (no) return new Response(`<Error><Code>${no}</Code></Error>`, { status: 403 });
+    // (what a path holds, to the trash and back: a copy in parts)
+    const parts = s3Parts(
+      {
+        get: (k) => (r2.objects.has(k) ? { size: r2.objects.get(k)!.size, etag: etagOf(r2.objects.get(k)!) } : undefined),
+        set: (k, c) => {
+          const o = r2.objects.get(c.from)!;
+          r2.objects.set(k, { ...o, etag: c.etag, content: contentOf(o), type: c.contentType, meta: c.customMetadata, at: Date.now() });
+          copies++;
+        }
+      },
+      keyOf(url),
+      init.method,
+      new URL(url),
+      h,
+      init.body
+    );
+    if (parts) return parts;
     const from = decodeURIComponent(h.get("x-amz-copy-source")!).split("/").slice(2).join("/");
     if (copyDelayMs) await new Promise((r) => setTimeout(r, copyDelayMs));
     const o = r2.objects.get(from);
@@ -658,12 +679,12 @@ await test("two links for one path, both /done at once (the CLI and the drop zon
   }
   const state = (url: string) => q(`SELECT state FROM mcp_upload_part WHERE token_hash = ?`, linkRow(url).token_hash)[0].state;
   const at = r2.objects.get("c2/files/race/max.bin");
-  assert.equal(etagOf(at!), etagB, "the newer upload is the path's");
+  assert.equal(contentOf(at!), etagB, "the newer upload is the path's");
   const kept = trashOf();
   if (state(a.url) === "saved") {
     // (the older one saved first: it is in the trash, restorable)
     assert.equal(kept.length, 1, "the replaced file is in the trash");
-    assert.equal(etagOf(r2.objects.get(kept[0])!), etagA);
+    assert.equal(contentOf(r2.objects.get(kept[0])!), etagA);
   } else assert.equal(kept.length, 0, "the older one never saved: nothing replaced");
   assert.equal(state(b.url), "saved");
 });
@@ -682,7 +703,7 @@ await test("a copy over the path that times out (R2 still makes it later): the p
   const size = 2 * MAX_FILE_BYTES;
   r2.objects.set("c2/files/to/old.bin", { bytes: null, size, type: "application/octet-stream", at: Date.now() });
   await fileIdx.door("c2").fileIndex("c2", { op: "put", rows: [{ key: "c2/files/to/old.bin", size, ver: "v1" }], at: nowIso });
-  const oldEtag = etagOf(r2.objects.get("c2/files/to/old.bin")!);
+  const oldEtag = contentOf(r2.objects.get("c2/files/to/old.bin")!);
   const a = await uploadLink("c2", { folder: "to" });
   const s = await sign(a.url, `${size + 1} ./old.bin\n`);
   assert.equal(await s3Put(s.put[0][3], { size: size + 1 }, "application/octet-stream"), 200);
@@ -694,15 +715,15 @@ await test("a copy over the path that times out (R2 still makes it later): the p
   assert.equal(part().state, "signed", "retryable");
   assert.match(String(part().trash_id), /^!./, "the mark and the old file's trash copy stay");
   const trashKey = "c2/trash/" + String(part().trash_id).slice(1);
-  assert.equal(etagOf(r2.objects.get(trashKey)!), oldEtag, "the old file kept under its trash key");
+  assert.equal(contentOf(r2.objects.get(trashKey)!), oldEtag, "the old file kept under its trash key");
   await Promise.all(landing.splice(0));
-  assert.equal(etagOf(r2.objects.get("c2/files/to/old.bin")!), newEtag, "R2 finished the copy after all");
+  assert.equal(contentOf(r2.objects.get("c2/files/to/old.bin")!), newEtag, "R2 finished the copy after all");
   const d1 = await done(a.url);
   assert.match(d1.text, /What these paths held before is in the trash/, d1.text);
   assert.equal(part().state, "saved");
   const trash = ([...companyOf("c2").sql.exec("SELECT data FROM trash WHERE name = 'to/old.bin'")] as any[]).map((t) => JSON.parse(t.data).key as string);
   assert.equal(trash.length, 1, "one trash entry");
-  assert.equal(etagOf(r2.objects.get(trash[0])!), oldEtag, "it is the old file, restorable");
+  assert.equal(contentOf(r2.objects.get(trash[0])!), oldEtag, "it is the old file, restorable");
 });
 
 await test("one path's lock whatever its Unicode form: an NFD name waits for the NFC one's pass", async () => {

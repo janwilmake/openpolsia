@@ -55,8 +55,9 @@ import { FilesError, MAX_FILE_BYTES, ScopedFiles, maxFileBytes, sizeLabel, trash
 import { r2S3Ready } from "../platform/r2-presign";
 import { SESSION_MS, largeUploadCommand } from "./mcp-upload-large";
 import { MovableFiles } from "../capabilities/files/copy-object";
+import { inTurn } from "../capabilities/shell/queue";
 import { docFilePathError, docFiles, folderDocFileSizes, listDocFiles, moveDocsIntoEntry, noteEntryFiles, trashDocFilesInto, trashFolder } from "../capabilities/files/doc-files";
-import { MAX_TRASH_DOCUMENTS, addTrash, trashReplaced, type Trashed } from "../platform/trash";
+import { MAX_TRASH_DOCUMENTS, addTrash, trashReplaced, trashRow, type Trashed } from "../platform/trash";
 import { chatAt, chatNote } from "../platform/chat-note";
 import { ByteReader, TarError, gunzip, isGzip, isTar, readTar } from "./tar";
 import { issuerOf } from "./mcp-oauth";
@@ -604,19 +605,7 @@ export const isMacFile = (rel: string) => /(^|\/)(\._[^/]*|\.DS_Store)$/.test(re
 /** One after the other per file (company and path): what a path holds is
  *  read, kept in the trash and replaced without another upload in between.
  *  The large uploads' /done (mcp-upload-large.ts) takes the same lock */
-const pathLocks = new Map<string, Promise<unknown>>();
-export const onePathAtATime = <T>(companyId: string, title: string, fn: () => Promise<T>): Promise<T> => oneAtATime(`${companyId}/${title.normalize("NFC")}`, fn);
-async function oneAtATime<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const before = pathLocks.get(key) ?? Promise.resolve();
-  const mine = before.then(fn, fn);
-  const settled = mine.catch(() => {});
-  pathLocks.set(key, settled);
-  try {
-    return await mine;
-  } finally {
-    if (pathLocks.get(key) === settled) pathLocks.delete(key);
-  }
-}
+export const onePathAtATime = <T>(companyId: string, title: string, fn: () => Promise<T>): Promise<T> => inTurn(`path ${companyId}/${title.normalize("NFC")}`, fn);
 
 /** Unpack an upload into the folder (see the top of this file). The worker
  *  checked the link and the grant; this runs in the company DO. body: what
@@ -944,7 +933,8 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   // upload's entry (restoring it puts them back where they were)
   const what = `an outside agent's upload to ${folder ? folder + "/" : "the documents"}`;
   const entry = () => {
-    if (uploadEntry) return uploadEntry;
+    // (undone or deleted for good since: one of its own for what comes now)
+    if (uploadEntry && trashRow(sql, uploadEntry)) return uploadEntry;
     const t = addTrash(sql, { kind: "document", name: `files replaced by ${what}`, data: { count: 0, titles: [], replace: true, added: [] }, by: "mcp" });
     trashed.push({ id: t.id, line: t.line });
     return (uploadEntry = t.id);
@@ -1031,13 +1021,12 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
             notSaved.push({ path: p.rel, reason: `a file is already there; it would go to the trash, and this connection may keep ${MCP_VERSIONS_PER_DAY} earlier versions a day` });
             return;
           }
-          const f = await files.trash(path);
-          if (f) {
+          await files.trash(path, (f) => {
             const item = addTrash(sql, { id: f.id, kind: "file", name: trashedFileName(f), data: { scope: f.scope, path: f.path, key: f.key, size: f.size, contentType: f.contentType }, by: "mcp" });
             trashed.push({ id: item.id, line: item.line });
             inTrash = item.id;
             filesTrashed++;
-          }
+          });
         }
         await files.put(path, p.data);
         stored.add(p.title);

@@ -118,7 +118,8 @@ export function inTrash(sql: any, kind: TrashKind, name: string): TrashRow | und
 }
 
 /** Put a deletion in the trash (the thing itself was already set aside by
- *  its module). Synchronous. */
+ *  its module). Synchronous. An id that is there already (a delete tried
+ *  again, files/copy-object.ts trash) is the same entry, from now on. */
 export function addTrash(
   sql: any,
   input: { kind: TrashKind; name: string; data?: Record<string, unknown>; id?: string; by?: string },
@@ -127,7 +128,7 @@ export function addTrash(
   const id = input.id || newTrashId();
   const purgeAt = new Date(now + TRASH_DAYS * 86400_000).toISOString();
   sql.exec(
-    "INSERT INTO trash (id, kind, name, data, deleted_by, deleted_at, purge_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO trash (id, kind, name, data, deleted_by, deleted_at, purge_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, data = excluded.data, deleted_by = excluded.deleted_by, deleted_at = excluded.deleted_at, purge_at = excluded.purge_at",
     id,
     input.kind,
     String(input.name).slice(0, 500),
@@ -181,6 +182,22 @@ export type TrashHandlers = Partial<Record<TrashKind, TrashHandler>>;
 
 /** Trash ids being restored or purged right now (in this isolate): one at a time. */
 const busy = new Set<string>();
+/** An entry whose files are still on their way into it: until they are, its
+ *  restore would find none, and its row would go without them */
+export async function whileFilling<T>(id: string, work: () => Promise<T>): Promise<T> {
+  if (busy.has(id)) throw new Error("the change it belongs to is being undone right now, try again");
+  filling.set(id, (filling.get(id) ?? 0) + 1);
+  try {
+    return await work();
+  } finally {
+    const n = (filling.get(id) ?? 1) - 1;
+    if (n > 0) filling.set(id, n);
+    else filling.delete(id);
+  }
+}
+const filling = new Map<string, number>();
+/** As after a restart of the object (the tests) */
+export const forgetBusy = () => (busy.clear(), filling.clear());
 
 export class CompanyTrash {
   constructor(
@@ -201,7 +218,7 @@ export class CompanyTrash {
     if (!row) return { error: `Nothing in the trash with id ${String(id || "").slice(0, 60)}: it was restored already, or deleted for good after ${TRASH_DAYS} days.` };
     const h = this.handlers[row.kind];
     if (!h) return { error: `A ${row.kind} can't be restored here.` };
-    if (busy.has(row.id)) return { error: "This is being restored or deleted right now." };
+    if (busy.has(row.id) || filling.has(row.id)) return { error: "This is being restored or deleted right now." };
     busy.add(row.id);
     try {
       let out: RestoreResult;
@@ -234,7 +251,7 @@ export class CompanyTrash {
   async purge(id: string, now = Date.now()): Promise<{ purged: string } | { error: string }> {
     const row = trashRow(this.sql, id);
     if (!row) return { error: "Nothing in the trash with that id." };
-    if (busy.has(row.id)) return { error: "This is being restored or deleted right now." };
+    if (busy.has(row.id) || filling.has(row.id)) return { error: "This is being restored or deleted right now." };
     busy.add(row.id);
     try {
       // Without its handler nothing is deleted: the row stays for later

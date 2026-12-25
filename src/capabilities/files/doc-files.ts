@@ -31,11 +31,12 @@
 import { FilesError, filePathError, forgetObjects, newVer, storageBlocked, type FilesBindings, type FilesTier } from "./files";
 import { MovableFiles, copyForMove, isCopyOf, moveObject } from "./copy-object";
 import { fileIndex } from "./file-index";
+import { inTurn } from "../shell/queue";
 import { BINARY_TYPES, IMAGE_EXTS, base64TypeOf, isBase64Path } from "./image-types";
 import { imageBytes } from "./images";
 import { MAX_IMAGE_BYTES, toBase64 } from "../../platform/doc-store";
 import { MAX_APP_BYTES_PAID, MAX_APP_FILES } from "../hosting/apps";
-import { MAX_TRASH_DOCUMENTS, addTrash, trashDocuments, trashData, type TrashHandler, type TrashRow } from "../../platform/trash";
+import { MAX_TRASH_DOCUMENTS, TRASH_DAYS, addTrash, trashDocuments, trashData, whileFilling, type TrashHandler, type TrashRow } from "../../platform/trash";
 import { companyDo } from "../../platform/company-region";
 
 /** A path whose file is binary: kept in R2, not as a document */
@@ -414,12 +415,14 @@ export async function trashDocFilesInto(env: DocFilesEnv, companyId: string, ent
   if (!env.FILES) return [];
   const moved: string[] = [];
   const index = fileIndex(env, companyId);
-  for (const path of paths) {
-    if (docFilePathError(path)) continue;
-    const m = await moveObject(env, filesPrefix(companyId) + path, bundlePrefix(companyId, entryId) + path, { index });
-    if (m && typeof m === "object") moved.push(path);
-  }
-  return moved;
+  return whileFilling(entryId, async () => {
+    for (const path of paths) {
+      if (docFilePathError(path)) continue;
+      const m = await moveObject(env, filesPrefix(companyId) + path, bundlePrefix(companyId, entryId) + path, { index });
+      if (m && typeof m === "object") moved.push(path);
+    }
+    return moved;
+  });
 }
 
 /** A folder's documents and binary files to the trash as one entry
@@ -535,12 +538,21 @@ export async function trashDocumentsAndFiles(
   }
   if ("error" in t) return t;
   const id = t.trashed[0].id;
-  const m = await moveFilesInto(d.env!, d.companyId, id, take);
+  const m = await whileFilling(id, () => moveFilesInto(d.env!, d.companyId, id, take));
   if (m.moved.length) noteEntryFiles(d.sql, id, { files: m.moved.length });
   else if (!hasDocs) {
+    // A failure may come after the copy, or even the delete: then what is in
+    // the entry stays listed (its restore, or its purge)
+    if (m.error) {
+      const kept = await bundleFiles(d.env!, d.companyId, id).catch(() => null);
+      if (!kept || kept.length) {
+        if (kept) noteEntryFiles(d.sql, id, { files: kept.length });
+        return { error: `Not finished: ${m.error} The trash may have a copy already: restoreFromTrash {id: "${id}"} puts it back.` };
+      }
+    }
     // Nothing in it after all (gone or changed meanwhile: another delete, an upload)
     d.sql.exec("DELETE FROM trash WHERE id = ?", id);
-    return { error: m.error ? `Nothing was deleted: ${m.error}. Try again.` : `Nothing was deleted: ${take.length === 1 ? take[0] : "those files"} changed or went meanwhile (an upload, another delete). listFiles shows what is there now.` };
+    return { error: m.error ? `Nothing was deleted: ${m.error}` : `Nothing was deleted: ${take.length === 1 ? take[0] : "those files"} changed or went meanwhile (an upload, another delete). listFiles shows what is there now.` };
   }
   const left = [...m.left, ...notNow.map((f) => f.path)];
   const leftBytes = found.filter((f) => left.includes(f.path)).reduce((n, f) => n + f.size, 0);
@@ -552,7 +564,7 @@ export async function trashDocumentsAndFiles(
     files: m.moved.slice(0, 50),
     ...(m.moved.length > 50 ? { fileCount: m.moved.length } : {}),
     ...(m.changed.length ? { filesNote: `${fileWord(m.changed.length)} changed meanwhile (an upload) and stayed: ${m.changed.slice(0, 5).join(", ")}${m.changed.length > 5 ? ", ..." : ""}.` } : {}),
-    ...(m.error ? { filesError: `Stopped after ${fileWord(m.moved.length)} (${m.error}); what moved is in this entry.` } : {}),
+    ...(m.error ? { filesError: `Stopped after ${fileWord(m.moved.length)}: ${m.error} What moved is in this entry.` } : {}),
     ...(left.length || listCut
       ? {
           more: `${howMany} (${mbLabel(leftBytes)}${listCut ? " and more" : ""}) ${left.length === 1 && !listCut ? "is" : "are"} still there${m.error ? "" : `: one call moves at most ${TRASH_STEP_FILES} files and ${TRASH_STEP_BYTES / 1024 / 1024} MB`}. ${again} puts the next ones in the trash, in an entry of their own.`,
@@ -623,10 +635,13 @@ async function restoreDocFilesOf(sql: any, env: DocFilesEnv, companyId: string, 
   let aside: { id: string; n: number } | null = null;
   for (const path of touched) {
     const at = filesPrefix(companyId) + path;
-    if (!(await env.FILES.head(at))) continue;
+    const there = await env.FILES.head(at);
+    if (!there) continue;
+    // (an earlier try's copy of what comes back)
+    const from = kept.includes(path) ? await env.FILES.head(prefix + path) : null;
+    if (from && isCopyOf(there, from)) continue;
     aside ??= { id: addTrash(sql, { kind: "document", name: `files replaced by the restore of ${row.name.slice(0, 200)}`, data: { count: 0, titles: [] }, by: "ai" }).id, n: 0 };
-    const m = await moveObject(env, at, bundlePrefix(companyId, aside.id) + path, { index });
-    if (m && typeof m === "object") aside.n++;
+    if ((await trashDocFilesInto(env, companyId, aside.id, [path])).length) aside.n++;
   }
   const back: string[] = [];
   const left: string[] = [];
@@ -661,6 +676,43 @@ export async function purgeDocFilesOf(env: DocFilesEnv, companyId: string, entry
     }
     if (!r.truncated || !keys.length) return n;
   }
+}
+
+/** How old a trash copy that nothing lists is before it goes: older than
+ *  the trash keeps anything, should it be the only one after all */
+const UNLISTED_MS = (TRASH_DAYS + 1) * 86400_000;
+/** Copies in the company's trash folder that no entry has (a move cut off,
+ *  or whose file was written meanwhile: copy-object.ts) deleted. In the
+ *  company DO (the reconcile asks, files-cron.ts), each with its key's
+ *  turn, so no move goes on with it meanwhile. An id any entry mentions, or
+ *  a large upload still has (mcp-upload-large.ts "~<id>", "!<id>"), stays. */
+export async function sweepTrashCopies(d: { sql: any; env: DocFilesEnv; companyId: string; onSize?: (delta: number) => void }, now = Date.now()): Promise<number> {
+  const bucket = d.env.FILES;
+  if (!bucket) return 0;
+  const prefix = `${d.companyId}/trash/`;
+  const index = fileIndex(d.env, d.companyId);
+  const listed = (id: string) => [...d.sql.exec("SELECT 1 FROM trash WHERE id = ? OR instr(data, ?) > 0 LIMIT 1", id, id)].length > 0;
+  const old = (o: R2Object | null) => !!o && now - o.uploaded.getTime() > UNLISTED_MS;
+  let n = 0;
+  let cursor: string | undefined;
+  do {
+    const r = await bucket.list({ prefix, limit: 1000, ...(cursor ? { cursor } : {}) });
+    for (const o of r.objects) {
+      const id = o.key.slice(prefix.length).split("/")[0];
+      if (!id || !old(o) || listed(id)) continue;
+      if (await d.env.DB.prepare("SELECT 1 AS x FROM mcp_upload_part WHERE trash_id IN (?1, ?2) LIMIT 1").bind("~" + id, "!" + id).first()) continue;
+      await inTurn(o.key, async () => {
+        if (!old(await bucket.head(o.key)) || listed(id)) return;
+        await bucket.delete(o.key);
+        const bytes = await forgetObjects(index, [o.key]);
+        if (bytes) d.onSize?.(-bytes);
+        n++;
+      });
+    }
+    cursor = r.truncated ? (r as { cursor?: string }).cursor : undefined;
+  } while (cursor);
+  if (n) console.log(JSON.stringify({ trash_copies_swept: d.companyId, n }));
+  return n;
 }
 
 /** The document trash (trash.ts DOCUMENT_TRASH) with the binary files of

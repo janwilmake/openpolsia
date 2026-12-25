@@ -23,7 +23,7 @@
 // (batches), up to MAX_SESSION_FILES files a session; a list takes twice
 // that, each file past it gets a "no" line. A /sign that signs nothing
 // leaves the link as it was. Two /sign at once are taken one after the
-// other (oneAtATime), so the limits can't be passed together.
+// other (oneSign), so the limits can't be passed together.
 //
 // Per file: today's path rules (relPath, a document title, a file path,
 // R2's key length), not under apps/, and the limits of a file put
@@ -78,7 +78,8 @@
 
 import type { Env } from "../platform/types";
 import { MAX_SAVED_DOC_BYTES, newTitleError } from "../platform/doc-store";
-import { MovableFiles, copyObject } from "../capabilities/files/copy-object";
+import { MovableFiles, copyObject, isCopyOf } from "../capabilities/files/copy-object";
+import { inTurn } from "../capabilities/shell/queue";
 import { FILE_DAILY_OPS, FilesError, MAX_KEY_BYTES, trashFileKey, type TrashedFile, type FilesEnv, blockedText, filePathError, fileQuotaBytes, forgetObjects, guessContentType, maxFileBytes, sizeLabel, storageBlocked, trashedFileName, type FilesTier } from "../capabilities/files/files";
 import { fileIndex } from "../capabilities/files/file-index";
 import { addTrash } from "../platform/trash";
@@ -374,19 +375,12 @@ function companyFiles(d: McpDeps, tier: FilesTier): MovableFiles {
 export const stagingKey = (companyId: string, linkHash: string) => `${LARGE_STAGING_FOLDER}/${companyId}/${linkHash.slice(0, 16)}/${crypto.randomUUID()}`;
 /** One /sign at a time in a company's object: the limits checked and
  *  reserved together (two at once could both pass them) */
-const signing = new Map<string, Promise<unknown>>();
-export function oneAtATime<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const run = (signing.get(key) ?? Promise.resolve()).catch(() => {}).then(fn);
-  const tail = run.catch(() => {});
-  signing.set(key, tail);
-  void tail.then(() => signing.get(key) === tail && signing.delete(key));
-  return run;
-}
+const oneSign = <T>(companyId: string, fn: () => Promise<T>): Promise<T> => inTurn(`sign ${companyId}`, fn);
 
 /** /sign in the company DO: each file checked (see the top), the session
  *  started or continued, the links. */
 export function signLargeUpload(d: McpDeps, caller: McpCaller, x: { linkHash: string; files: { path: string; size: number }[] }): Promise<SignAnswer> {
-  return oneAtATime(d.companyId, () => signLocked(d, caller, x));
+  return oneSign(d.companyId, () => signLocked(d, caller, x));
 }
 async function signLocked(d: McpDeps, caller: McpCaller, x: { linkHash: string; files: { path: string; size: number }[] }): Promise<SignAnswer> {
   const env = d.env;
@@ -816,8 +810,8 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
         const id = trash.slice(1);
         const t = await bucket.head(trashFileKey(d.companyId, id));
         const at = await bucket.head(p.r2_key);
-        // (still the path's file: the same ETag, as R2's copies keep it)
-        if (t && at && t.etag && at.etag === t.etag) copied = { id, scope: { kind: "company" }, path: p.title, key: trashFileKey(d.companyId, id), size: t.size, contentType: t.httpMetadata?.contentType || guessContentType(p.title) };
+        // (still the path's file)
+        if (t && at && isCopyOf(t, at)) copied = { id, scope: { kind: "company" }, path: p.title, key: trashFileKey(d.companyId, id), size: t.size, contentType: t.httpMetadata?.contentType || guessContentType(p.title) };
         else {
           // (it died before its copy, or the path was written since: from the start)
           if (t) await bucket.delete(trashFileKey(d.companyId, id));
@@ -992,7 +986,7 @@ export interface AppUploadUrl {
 
 /** env.FILES.uploadUrl in the company DO. Throws FilesError when refused. */
 export function signAppUpload(d: McpDeps, x: { app: string; env: string; path: string; size: number; contentType?: string }): Promise<AppUploadUrl> {
-  return oneAtATime(d.companyId, () => signAppLocked(d, x));
+  return oneSign(d.companyId, () => signAppLocked(d, x));
 }
 async function signAppLocked(d: McpDeps, x: { app: string; env: string; path: string; size: number; contentType?: string }): Promise<AppUploadUrl> {
   const env = d.env;

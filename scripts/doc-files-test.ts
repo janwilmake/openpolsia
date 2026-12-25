@@ -438,7 +438,7 @@ console.log("deleteFile with a folder or paths");
   r2.failPutAt = 3;
   const part = await del({ folder: "part" });
   const partRow = sql.exec("SELECT name, data FROM trash WHERE id = ?", part.trashed?.[0]?.id).toArray()[0] as any;
-  ok(!part.error && part.files?.join() === "part/a.zip,part/b.zip" && /Stopped after 2 files \(R2 is down\)/.test(part.filesError) && /^3 files \(1 KB\) are still there\. The same call again/.test(part.more), "a failure midway: what moved and what stayed, with the entry's id", part);
+  ok(!part.error && part.files?.join() === "part/a.zip,part/b.zip" && /Stopped after 2 files: The file couldn't be copied right now\. Try again\. What moved/.test(part.filesError) && /^3 files \(1 KB\) are still there\. The same call again/.test(part.more), "a failure midway: what moved and what stayed, with the entry's id", part);
   ok(JSON.parse(partRow.data).files === 2 && part.trashed[0].line === "Deleted folder part/" && r2.keys(`c1/trash/${part.trashed[0].id}/`).length === 2 && r2.keys("c1/files/part/").length === 3, "... the entry counts its 2 files", partRow);
   ok(!("error" in (await trash.restore(part.trashed[0].id))) && r2.keys("c1/files/part/").length === 5, "... and its restore puts them back");
   ok((await del({ folder: "part" })).files?.length === 5, "... a call after it takes them all");

@@ -30,5 +30,19 @@ export async function oneAtATime<T>(companyId: string, work: () => Promise<T>, w
   }
 }
 
+/** Run `work` after what runs for this key (a stored file's, a path's, an
+ *  upload's /sign), however long that takes. Not from within that. */
+const turns = new Map<string, Promise<unknown>>();
+export async function inTurn<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const mine = (turns.get(key) ?? Promise.resolve()).then(work);
+  const settled = mine.catch(() => {});
+  turns.set(key, settled);
+  try {
+    return await mine;
+  } finally {
+    if (turns.get(key) === settled) turns.delete(key);
+  }
+}
+
 /** As after a restart of the object (the tests) */
-export const forgetRunning = () => queues.clear();
+export const forgetRunning = () => (queues.clear(), turns.clear());

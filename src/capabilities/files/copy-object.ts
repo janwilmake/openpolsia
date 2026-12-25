@@ -5,76 +5,68 @@
 
 import { FilesError, MB, ScopedFiles, exactly, guessContentType, maxFileBytes, newVer, tooLargeError, trashFileKey, type FileInfo, type FilesBindings, type TrashedFile } from "./files";
 import { fileIndex, type FileIndex } from "./file-index";
+import { inTurn } from "../shell/queue";
 import { isRegionFiles } from "../../platform/region-files";
-import { R2CopyRefused, r2CopyObject, r2S3Ready } from "../../platform/r2-presign";
+import { r2CopyUpload, r2S3Ready, type CopyUpload } from "../../platform/r2-presign";
 
 /** Objects up to this stream through here when they are copied; larger ones
  *  never do (a body of 1 GB took the company's object over its memory) */
 export const COPY_STREAM_BYTES = 25 * MB;
-/** A part of a copy between two regions' buckets: held in memory, one at a
- *  time (R2: 5 MB or more, all the same size, at most 10,000) */
-export const COPY_PART_BYTES = 16 * MB;
-/** On an object copied in parts, whose etag isn't its source's: that etag */
+/** A part of a copy that R2 makes itself, and how many at once (R2: 5 MB or
+ *  more, all the same size, at most 10,000) */
+export const COPY_PART_BYTES = 512 * MB;
+const PARTS_AT_ONCE = 4;
+/** A part of a copy between two regions' buckets: held in memory, one at a time */
+export const COPY_HELD_BYTES = 16 * MB;
+/** On every copy made here: the etag of what it is a copy of. A copy's own
+ *  etag can be another one (a file stored in parts) */
 const COPY_OF = "copyof";
 
 /** The same bytes: `copy` is what a copy of `o` makes */
 export const isCopyOf = (copy: R2Object, o: R2Object): boolean => copy.size === o.size && !!o.etag && (copy.etag === o.etag || copy.customMetadata?.[COPY_OF] === o.etag);
+/** Not written since (also not with the same bytes) */
+const sameVersion = (a: R2Object | null, b: R2Object): a is R2Object => !!a && a.etag === b.etag && a.size === b.size && a.uploaded.getTime() === b.uploaded.getTime();
 
-/** What a copy came to: null, nothing at `from`; "changed", `from` was
- *  written meanwhile (nothing copied); "taken", something is at `to` */
-export type Copied = { from: R2Object; stored: R2Object } | null | "changed" | "taken";
+/** What a copy came to (made: by this call, not an earlier try's): null,
+ *  nothing at `from`; "changed", `from` was written meanwhile (nothing
+ *  copied); "taken", something is at `to` */
+export type Copied = { from: R2Object; stored: R2Object; made: boolean } | null | "changed" | "taken";
 
-/** The one way an object of ours gets to another key, for every size: bytes,
- *  type and metadata, exactly the version that was there when it began. Up
- *  to COPY_STREAM_BYTES it streams through here; a larger one R2 copies
- *  itself (r2-presign.ts r2CopyObject); from one region's bucket to the other's,
- *  which R2 can't, in parts. Nothing half copied is ever at `to`, and the
- *  answer is only that it is there once R2 says so and its size is right.
- *  Safe to repeat: a large copy an earlier try left whole at `to` is taken
- *  as it is (onlyIfAbsent: only with resume, for when `to` can be nothing
- *  but that try's or the same file). etag: only that version of `from`. */
-export async function copyObject(bucket: R2Bucket, from: string, to: string, opts: { onlyIfAbsent?: boolean; resume?: boolean; etag?: string } = {}): Promise<Copied> {
-  const absent = !!opts.onlyIfAbsent;
-  const o = await bucket.head(from);
-  if (!o) return null;
-  if (opts.etag && o.etag !== opts.etag) return "changed";
-  let there: R2Object | null = null;
-  if (o.size > COPY_STREAM_BYTES || opts.resume) {
-    there = await bucket.head(to);
-    if (there && (!absent || opts.resume) && isCopyOf(there, o)) return { from: o, stored: there };
-    if (there && absent) return "taken";
-  }
-  if (o.size <= COPY_STREAM_BYTES) return streamCopy(bucket, o, to, absent);
-  const done = await serverCopy(bucket, o, to, absent);
-  if (done === "refused") {
-    const now = await bucket.head(from);
-    if (!now) return null;
-    if (now.etag !== o.etag) return "changed";
-    if (absent && (await bucket.head(to))) return "taken";
-    throw new FilesError(500, "The file couldn't be copied. Try again.");
-  }
-  if (done === "can't") {
-    const parts = await copyInParts(bucket, o, to, absent);
-    if (parts) return parts;
-  }
-  const stored = await bucket.head(to);
-  if (!stored || stored.size !== o.size) throw new FilesError(500, "The file couldn't be copied: the copy isn't there. Try again.");
-  return { from: o, stored };
+/** What failed, for whoever asked: ours as it is, R2's own words only in the log */
+function failed(e: unknown, text: string): FilesError {
+  if (e instanceof FilesError) return e;
+  console.error("files: not copied or moved", String((e as Error)?.message || e).slice(0, 200));
+  return new FilesError(500, text);
 }
 
-/** R2's own copy, as long as `from` is still that version. "refused": it
- *  isn't or is gone, or (absent) something is at `to`; "can't": different
- *  regions' buckets, or no S3 keys here (tests). Throws when R2 fails or
- *  doesn't answer in time */
-async function serverCopy(bucket: R2Bucket, o: R2Object, to: string, absent: boolean): Promise<"copied" | "refused" | "can't"> {
-  const at = isRegionFiles(bucket) ? await bucket.sameBucket(o.key, to) : null;
-  if (!at || !r2S3Ready(at.env)) return "can't";
+/** The one way an object of ours gets to another key, for every size: its
+ *  bytes and type, exactly the version that was there when it began. Up to
+ *  COPY_STREAM_BYTES it streams through here; a larger one goes in parts
+ *  that R2 copies itself, or, from one region's bucket to the other's, that
+ *  are held here one by one. Nothing half copied is ever at `to`, and the
+ *  answer is only that it is there once it was seen there, whole.
+ *  Safe to repeat: a copy an earlier try left at `to` is taken as it is
+ *  (onlyIfAbsent: only with resume, for when `to` can be nothing but that
+ *  try's or the same file). etag: only that version of `from`. */
+export async function copyObject(bucket: R2Bucket, from: string, to: string, opts: { onlyIfAbsent?: boolean; resume?: boolean; etag?: string } = {}): Promise<Copied> {
   try {
-    await r2CopyObject(at.env, at.region, o.key, to, undefined, undefined, { etag: o.etag, absent });
-    return "copied";
+    const absent = !!opts.onlyIfAbsent;
+    const o = await bucket.head(from);
+    if (!o) return null;
+    if (opts.etag && o.etag !== opts.etag) return "changed";
+    if (o.size > COPY_STREAM_BYTES || opts.resume) {
+      const there = await bucket.head(to);
+      if (there && (!absent || opts.resume) && isCopyOf(there, o)) return { from: o, stored: there, made: false };
+      if (there && absent) return "taken";
+    }
+    if (o.size <= COPY_STREAM_BYTES) return await streamCopy(bucket, o, to, absent);
+    const not = await copyInParts(bucket, o, to, absent);
+    if (not !== "copied") return not;
+    const stored = await bucket.head(to);
+    if (!stored || !isCopyOf(stored, o)) throw new Error("the copy isn't there, or not whole");
+    return { from: o, stored, made: true };
   } catch (e) {
-    if (e instanceof R2CopyRefused && (e.status === 412 || e.status === 404)) return "refused";
-    throw e;
+    throw failed(e, "The file couldn't be copied right now. Try again.");
   }
 }
 
@@ -98,73 +90,148 @@ async function streamCopy(bucket: R2Bucket, was: R2Object, to: string, absent: b
       o.body.cancel().catch(() => {});
       return "changed";
     }
-    const httpMetadata = { ...o.httpMetadata, contentType: o.httpMetadata?.contentType || guessContentType(was.key) };
-    const stored = await bucket.put(to, exactly(o.body, o.size), { httpMetadata, ...(o.customMetadata ? { customMetadata: o.customMetadata } : {}), ...(onlyIf ? { onlyIf } : {}) });
-    return stored ? { from: o, stored } : "taken";
+    const stored = await bucket.put(to, exactly(o.body, o.size), { ...copyMeta(o), ...(onlyIf ? { onlyIf } : {}) });
+    return stored ? { from: was, stored, made: true } : "taken";
   };
   if (!absent) return put();
   // Never over a file written meanwhile: a conditional put (If-None-Match:
   // *) returns null when the key exists. Should R2 refuse the condition,
-  // the put goes ahead without it (the check before it still holds)
+  // the put goes ahead without it, right after a look
   try {
     return await put(new Headers({ "If-None-Match": "*" }));
   } catch (e) {
     if (e instanceof FilesError) throw e;
-    return put();
+    return (await bucket.head(to)) ? "taken" : put();
   }
 }
+/** The type and metadata of a copy of `o`, with its mark */
+const copyMeta = (o: R2Object) => ({
+  httpMetadata: { ...o.httpMetadata, contentType: o.httpMetadata?.contentType || guessContentType(o.key) },
+  customMetadata: { ...o.customMetadata, ...(o.etag ? { [COPY_OF]: o.etag } : {}) }
+});
 
-/** Null: done. The object is at `to` only once every part is there */
-async function copyInParts(bucket: R2Bucket, o: R2Object, to: string, absent: boolean): Promise<"changed" | "taken" | null> {
-  const part = async (offset: number) => {
-    const got = await bucket.get(o.key, { range: { offset, length: Math.min(COPY_PART_BYTES, o.size - offset) }, onlyIf: { etagMatches: o.etag } });
-    return got && "body" in got ? await new Response((got as R2ObjectBody).body).arrayBuffer() : null;
-  };
-  const httpMetadata = { ...o.httpMetadata, contentType: o.httpMetadata?.contentType || guessContentType(o.key) };
-  const upload = await bucket.createMultipartUpload(to, { httpMetadata, customMetadata: { ...o.customMetadata, [COPY_OF]: o.etag } });
+/** The object is at `to` only once every part is there and `from` is still
+ *  the version they are of (R2 has no condition on a part it copies) */
+async function copyInParts(bucket: R2Bucket, o: R2Object, to: string, absent: boolean): Promise<"copied" | null | "changed" | "taken"> {
+  const meta = copyMeta(o);
+  const at = isRegionFiles(bucket) ? await bucket.sameBucket(o.key, to) : null;
+  const own = !!at && r2S3Ready(at.env);
+  const upload = own ? await r2CopyUpload(at!.env, at!.region, o.key, to, { contentType: meta.httpMetadata.contentType, metadata: { [COPY_OF]: o.etag } }) : await heldUpload(bucket, o, to, meta);
+  const size = own ? COPY_PART_BYTES : COPY_HELD_BYTES;
+  const count = Math.ceil(o.size / size);
   let done = false;
   try {
     const parts: R2UploadedPart[] = [];
-    for (let at = 0; at < o.size; at += COPY_PART_BYTES) {
-      const bytes = await part(at);
-      if (!bytes) return "changed";
-      parts.push(await upload.uploadPart(parts.length + 1, bytes));
-    }
+    let next = 0;
+    let gone = false;
+    let error: { e: unknown } | null = null;
+    // (every part under way has ended before anything else happens)
+    await Promise.all(
+      Array.from({ length: Math.min(own ? PARTS_AT_ONCE : 1, count) }, async () => {
+        while (next < count && !gone && !error) {
+          const n = next++;
+          try {
+            const p = await upload.part(n + 1, n * size, Math.min(size, o.size - n * size));
+            if (p) parts[n] = p;
+            else gone = true;
+          } catch (e) {
+            error ??= { e };
+          }
+        }
+      })
+    );
+    if (error) throw (error as { e: unknown }).e;
+    const now = await bucket.head(o.key);
+    if (!now) return null;
+    if (gone || !sameVersion(now, o)) return "changed";
     if (absent && (await bucket.head(to))) return "taken";
-    await upload.complete(parts);
+    if (!(await upload.complete(parts, absent))) return "taken";
     done = true;
-    return null;
+    return "copied";
   } finally {
     if (!done) await upload.abort().catch(() => {});
   }
 }
+/** Between two regions' buckets (and without S3 keys: tests), parts that come through here */
+async function heldUpload(bucket: R2Bucket, o: R2Object, to: string, meta: R2MultipartOptions): Promise<CopyUpload> {
+  const upload = await bucket.createMultipartUpload(to, meta);
+  return {
+    async part(n, offset, length) {
+      const got = await bucket.get(o.key, { range: { offset, length }, onlyIf: { etagMatches: o.etag } });
+      return got && "body" in got ? await upload.uploadPart(n, await new Response((got as R2ObjectBody).body).arrayBuffer()) : null;
+    },
+    complete: async (parts) => !!(await upload.complete(parts), true),
+    abort: () => upload.abort()
+  };
+}
 
-/** Move an object to another key of the same company: copied (copyObject),
- *  the usage row with it (same size, so the quota doesn't change), then the
- *  old key deleted, only when it still holds the version that was copied:
- *  one written there meanwhile stays, with its row ("changed"). Null when
- *  there is nothing at `from` (any more: another call took it). */
-export async function moveObject(env: FilesBindings, from: string, to: string, opts: { onlyIfAbsent?: boolean; resume?: boolean; index?: FileIndex } = {}): Promise<R2Object | null | "taken" | "changed"> {
-  if (!env.FILES) throw new FilesError(503, "Files aren't available right now.");
+export interface MoveOptions {
+  onlyIfAbsent?: boolean;
+  /** `to` may hold an earlier try's copy (or another call's, of the same
+   *  move): gone on with, and never taken away here once it is counted */
+  resume?: boolean;
+  index?: FileIndex;
+  /** The copy is there and counted, the original not deleted yet: the
+   *  place to list it (a trash entry), so it is never the only one unlisted */
+  kept?: (stored: R2Object) => void;
+}
+
+/** Move an object to another key of the same company. In this order, so
+ *  that a stop anywhere leaves the file at one place that is counted, at
+ *  worst at two: copied (copyObject), its row at `to`, listed (kept), and
+ *  only when the original is still the version that was copied and the copy
+ *  is there, the original deleted, then its row. Written meanwhile, it
+ *  stays, with its row ("changed"); what is left is the moment between that
+ *  last look and the delete, which R2 has no condition for. Null when
+ *  there is nothing at `from` (any more: another call took it). Moves from
+ *  or to the same key wait for each other (in the company's object). */
+export async function moveObject(env: FilesBindings, from: string, to: string, opts: MoveOptions = {}): Promise<R2Object | null | "taken" | "changed"> {
   const bucket = env.FILES;
-  const index = opts.index ?? fileIndex(env, from.slice(0, from.indexOf("/")));
+  if (!bucket) throw new FilesError(503, "Files aren't available right now.");
+  if (from === to) throw new FilesError(400, "The file has that name already.");
+  const [a, b] = [from, to].sort();
+  try {
+    return await inTurn(a, () => inTurn(b, () => moveNow(bucket, opts.index ?? fileIndex(env, from.slice(0, from.indexOf("/"))), from, to, opts)));
+  } catch (e) {
+    throw failed(e, "The file couldn't be moved right now. Try again.");
+  }
+}
+async function moveNow(bucket: R2Bucket, index: FileIndex, from: string, to: string, opts: MoveOptions): Promise<R2Object | null | "taken" | "changed"> {
+  // (a file keeps its version when it moves)
+  const row = (await index.rows([from]))[0];
   const c = await copyObject(bucket, from, to, opts);
   if (!c || typeof c === "string") return c;
-  const now = await bucket.head(from);
-  if (!now || now.etag !== c.from.etag) {
-    // Our copy goes, unless it is counted: then the same move, made by
-    // another call at the same time, has it
-    if (!(await index.rows([to])).length) await bucket.delete(to);
-    return now ? "changed" : null;
+  /** `to` is nobody else's: this call made it, at a key only it has */
+  const mine = c.made && !opts.resume;
+  const early = await bucket.head(from);
+  if (!sameVersion(early, c.from)) {
+    // Another call that goes on with this copy counts it before it deletes
+    // the original. So: not counted and the original only written since, it
+    // is nobody's. With the original gone it may be all there is, and stays
+    // (sweepTrashCopies, once nothing lists it)
+    if (mine || (early && c.made && !(await index.rows([to])).length)) await bucket.delete(to);
+    return early ? "changed" : null;
   }
   try {
-    // What `to` counted goes only when there is a row to take its place
-    await index.rename(from, to);
+    await index.put([{ key: to, size: c.stored.size, ver: row?.ver ?? newVer() }]);
+    opts.kept?.(c.stored);
   } catch (e) {
-    // The cron's reconcile corrects the row
-    console.error("files: usage row not moved", String(e).slice(0, 200));
+    if (mine) await bucket.delete(to).catch(() => {});
+    throw e;
+  }
+  const there = await bucket.head(to);
+  if (!there || there.etag !== c.stored.etag || there.size !== c.stored.size) throw new Error("the copy went meanwhile");
+  const now = await bucket.head(from);
+  if (!sameVersion(now, c.from)) {
+    if (mine) {
+      await bucket.delete(to);
+      await index.forget([to]);
+    }
+    return now ? "changed" : null;
   }
   await bucket.delete(from);
+  // (only the row of the version that moved: an upload's own stays)
+  if (row) await index.rollback({ key: from, ver: row.ver, old: null }).catch((e) => console.error("files: old usage row not dropped (the reconcile does)", String(e).slice(0, 200)));
   return c.stored;
 }
 
@@ -195,18 +262,19 @@ export class MovableFiles extends ScopedFiles {
   }
 
   /** Move a file to the trash (trashFileKey): the same bytes, type and
-   *  usage row under the trash key. Null when there is no such file. Its
+   *  usage row under the trash key. Null when there is no such file. list
+   *  makes its trash entry, while the file is still at its path too. Its
    *  trash id is this version's own (path, etag, when it was written): a
-   *  try cut off after a long copy is gone on with by the next one, and
-   *  leaves nothing nobody counts. */
-  async trash(path: string): Promise<TrashedFile | null> {
+   *  try cut off after a long copy is gone on with by the next one. */
+  async trash(path: string, list: (f: TrashedFile) => void): Promise<TrashedFile | null> {
     const key = this.key(path);
     await this.op("write");
     const o = await this.o.bucket.head(key);
     if (!o) return null;
     const id = await versionId(key, o);
     const to = trashFileKey(this.o.companyId, id);
-    const moved = await moveObject({ FILES: this.o.bucket, DB: this.o.db, COMPANY_DO: this.o.companies }, key, to, { index: this.index });
+    const kept = (stored: R2Object) => list(this.trashed(id, key, to, stored));
+    const moved = await moveObject({ FILES: this.o.bucket, DB: this.o.db, COMPANY_DO: this.o.companies }, key, to, { index: this.index, resume: true, kept });
     if (moved === "changed") throw new FilesError(409, CHANGED_MEANWHILE);
     return moved && moved !== "taken" ? this.trashed(id, key, to, moved) : null;
   }

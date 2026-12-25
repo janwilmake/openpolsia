@@ -6,6 +6,7 @@
 import { copyForMove } from "./copy-object";
 import { MAX_LIST, cleanupPrefix, newVer, runFilesCleanup, validCompanyId, type FilesBindings } from "./files";
 import { fileIndex, type FileFix } from "./file-index";
+import { companyDo } from "../../platform/company-region";
 
 /** Cron: finish the cleanups that were interrupted (oldest first; one that
  *  failed waits, see cleanupBackoffMs). */
@@ -110,6 +111,12 @@ export async function reconcileFileUsage(
       // The files were checked: the company is done, the next ones still
       // get their turn
       console.error("files reconcile: total not counted", companyId, String(e).slice(0, 200));
+    }
+    // Trash copies nobody lists (doc-files.ts sweepTrashCopies): only its object knows
+    try {
+      if (env.COMPANY_DO) await (companyDo({ DB: env.DB, COMPANY_DO: env.COMPANY_DO }, companyId) as unknown as { sweepTrashCopies?(c: string): Promise<unknown> }).sweepTrashCopies?.(companyId);
+    } catch (e) {
+      console.error("files reconcile: trash not swept", companyId, String(e).slice(0, 200));
     }
     await env.DB.prepare("INSERT INTO file_reconcile (company_id, checked_at) VALUES (?, ?) ON CONFLICT(company_id) DO UPDATE SET checked_at = excluded.checked_at").bind(companyId, new Date(now).toISOString()).run();
     if (fixed) console.log(JSON.stringify({ files_reconciled: companyId, fixed }));

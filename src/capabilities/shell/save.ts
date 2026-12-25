@@ -19,7 +19,7 @@ import type { ToolContext } from "../../mcp/tools/context";
 import { MCP_DOC_SOURCE, documentSource, type NotSaved } from "../../platform/doc-store";
 import { STILL_RUNNING, oneAtATime } from "./queue";
 import { addTrash, inTrash, newTrashId, trashData, trashRow, type RestoreResult, type TrashHandler, type Trashed } from "../../platform/trash";
-import { MovableFiles, moveObject } from "../files/copy-object";
+import { MovableFiles, isCopyOf, moveObject } from "../files/copy-object";
 import { FilesError, scopePrefix, trashFileKey, type FileScope } from "../files/files";
 import { fileTrashHandler } from "../files/files-api";
 import { fileIndex } from "../files/file-index";
@@ -170,22 +170,23 @@ export async function savePlan(ctx: StoreCtx, plan: Plan, o: { name: string; by:
     /** Where what was at a key at first is now */
     const at = new Map<string, string>();
     const move = async (from: string, to: string, path: string) => {
-      const r = await moveObject(env, from, to, { onlyIfAbsent: true });
-      if (!r || typeof r === "string") throw new Conflict(path);
       const first = [...at].find(([, now]) => now === from)?.[0] ?? from;
-      at.set(first, to);
+      let done = false;
       back.push(async () => {
-        // Deleted or moved by another call, which has it now (its count went
-        // with it): what is at `to` still is a copy nobody counts
-        const there = await fileVersions(ctx, [to, from]);
-        if (!there.size) {
-          await bucket.delete(to);
-          return;
-        }
+        const [was, copy] = await Promise.all([bucket.head(from), bucket.head(to)]);
+        // Gone since (another call has it), or not moved after all
+        if (!copy || (!done && was && isCopyOf(copy, was))) return;
         const b = await moveObject(env, to, from, { onlyIfAbsent: true });
         if (!b || typeof b === "string") throw new Error("its place was taken meanwhile");
         at.set(first, from);
       });
+      const r = await moveObject(env, from, to, { onlyIfAbsent: true });
+      if (!r || typeof r === "string") {
+        back.pop();
+        throw new Conflict(path);
+      }
+      done = true;
+      at.set(first, to);
       return r;
     };
     /** Written or deleted by another call between the look and the move (a

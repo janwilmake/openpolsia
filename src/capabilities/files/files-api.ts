@@ -159,9 +159,10 @@ export async function handleFilesApi(env: FilesBindings, caller: FilesCaller, re
       if (t.folder) return json(400, { error: "Delete files one by one (give a file path)." });
       if (caller.trash) {
         if (!(await files.head(t.path))) return json(404, { error: `No file ${t.path}.` });
-        const moved = await files.trash(t.path);
+        const list = caller.trash;
+        let item!: ReturnType<typeof list>;
+        const moved = await files.trash(t.path, (f) => void (item = list(f)));
         if (!moved) return json(404, { error: `No file ${t.path}.` });
-        const item = caller.trash(moved);
         if (t.scope.kind === "company") caller.onChange?.();
         return json(200, {
           deleted: trashedFileName(moved),
