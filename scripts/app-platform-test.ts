@@ -852,7 +852,7 @@ await test("\"computer\": env.COMPUTER only for the platform's own app: refused 
   try {
     const put = (name: string, computer: string) => {
       c.write(`apps/${name}/index.js`, "export default { fetch: async (r, env) => Response.json({ has: typeof env.COMPUTER, a: env.COMPUTER ? await env.COMPUTER.call() : null }) }");
-      c.write(`apps/${name}/openpolsia.json`, JSON.stringify({ computer, open: { free: { firmkit: 5 }, price: 60, paid: ["/minutes"] } }));
+      c.write(`apps/${name}/openpolsia.json`, JSON.stringify({ computer, open: { free: { firmkit: 5 }, price: 60 } }));
     };
     const open = async () => (await (c.apps as any).record("computer", "preview")).version.open;
     put("other", "owner");

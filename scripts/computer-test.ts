@@ -305,11 +305,17 @@ await test("off with jobs waiting: all of them end and it stays off; what is ask
   const a: any = await shop("jobs");
   assert.deepEqual([a.computer, starts(w, "shop"), a.jobs.map((j: any) => j.state)], ["off", 1, Array(6).fill("stopped")]);
   adds(w, "shop");
-  // Off and at once a new job: that one runs
+  // Off and at once a new job, while the first ones are still being started
+  // (slowly, so off always lands in between): that one runs
+  const box = w.of("shop").box;
+  const exec = box.exec;
+  box.exec = async (cmd: string[], o: any) => (await quiet(cmd.join(" ").includes("setsid") ? 200 : 0), exec.call(box, cmd, o));
   await all6(shop, "sleep 300");
   await until(() => shop("account"), (x: any) => x.computer === "on");
   await shop("off");
-  const j = await ended(shop, (await shop("run", { cmd: "echo after" })).job.id);
+  const after = (await shop("run", { cmd: "echo after" })).job.id;
+  const j = await ended(shop, after);
+  box.exec = exec;
   assert.deepEqual([j.job.state, j.job.output, starts(w, "shop")], ["done", "after", 3]);
   // Turned off while it starts, and asked for again
   await shop("off");

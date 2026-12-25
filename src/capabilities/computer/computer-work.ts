@@ -145,7 +145,8 @@ export async function wayOut(request: Request, env: Env, p: WayProps | undefined
   request.headers.forEach((v, k) => (sent += k.length + v.length + 4));
   let told = 0;
   try {
-    const own = env.COMPUTERS.get(env.COMPUTERS.idFromString(p.id)) as unknown as ComputerWork;
+    const ns = inRegion(env.COMPUTERS, await companyRegion(env, p.company));
+    const own = ns.get(ns.idFromString(p.id)) as unknown as ComputerWork;
     const tell = () => {
       const n = sent - told;
       told = sent;
@@ -580,10 +581,10 @@ export class ComputerWork {
 
   private async startJobs(): Promise<void> {
     const box = this.box!;
-    // (going off: what waits was asked after that, and starts it again)
-    const s = await this.state();
-    if (s?.phase !== "ready" || s.want) return;
     for (;;) {
+      // (going off, asked before each one: what waits was asked after that, and starts it again)
+      const s = await this.state();
+      if (s?.phase !== "ready" || s.want) return;
       const running = this.rows<{ id: string }>(`SELECT id FROM jobs WHERE state = 'running'`);
       // (setup.sh first: the others may need what it installs)
       if (running.length >= L.jobs || running.some((r) => r.id.startsWith("setup"))) return;
