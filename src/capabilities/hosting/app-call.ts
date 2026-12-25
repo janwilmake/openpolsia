@@ -45,6 +45,7 @@ import { markFromApp } from "../../platform/self-fetch";
 import { CALL_APP_LIMITS } from "./app-auth";
 import { resolveCompanyHost } from "./company-host";
 import { ownHostRequest, readPrefix } from "./apps";
+import { ordersOpen } from "../../platform/order-terms";
 import { CALLER_TOKEN_HEADER, OPEN_ONLY_HEADER, ORDER_PAID_HEADER, ORDER_STATE_HEADER, type OrderState } from "./app-open-gate";
 import { CALLER_TOKEN_CHARS, NO_ID_KEY, idKeys, signCaller, type CallerOrder } from "./app-open-token";
 import { orderBounds, sellerMoney } from "./app-open-pages";
@@ -188,17 +189,21 @@ export interface AppOrder extends CallerOrder {
 const ORDER_SAYS: Record<OrderState, { charged: boolean | null; says: string }> = {
   placed: { charged: true, says: "The order is placed and paid. Stripe's receipt comes by email." },
   refunded: { charged: false, says: "The order wasn't placed. The payment goes back to the card in full (it can take some days to show)." },
+  pending: { charged: true, says: "The order wasn't placed. Stripe has taken the refund, but it is still pending: the money isn't on its way to the card yet. An email says how it ends. Don't order again until then." },
   kept: { charged: true, says: "The card was charged, the order wasn't placed, and the refund didn't go through yet. We keep trying; if it keeps failing, a person at our side and the seller are told. An email says how it ends. Don't order again until then." },
-  unsure: { charged: true, says: "The card was charged, but the app gave no answer, so the order may or may not be placed. Don't order again: ask the seller first. The seller and a person at our side are told too; if it wasn't placed, the seller refunds it." },
+  unsure: { charged: true, says: "The card was charged, but the app gave no answer, so the order may or may not be placed. The money is held: it is no credit in that app, and it isn't refunded until the seller says how it ended. Don't order again: ask the seller first. The seller and a person at our side are told too, and an email says how it ends." },
   bank: { charged: false, says: "The bank wants the cardholder to confirm this payment, which can't be done in the chat. Nothing was charged or ordered." },
   declined: { charged: false, says: "The card was declined. Nothing was charged or ordered." },
-  refused: { charged: false, says: "The order couldn't be paid here (the card, the payer or the seller's payments changed, or this company owes credit there). Nothing was charged or ordered." },
+  refused: { charged: false, says: "The order couldn't be paid here (the card, the payer or the seller's payments changed, this company owes credit there, or another order of theirs there is still running or just ended: wait a few minutes). Nothing was charged or ordered." },
   stripe: { charged: null, says: "Stripe gave no clear answer, so nothing was ordered. If the card was charged after all, that payment goes back by itself, and an email says so." }
 };
 /** Nobody knows (the answer got lost): never "nothing was charged" */
 const ORDER_LOST = { state: "unsure", charged: null, says: "No clear answer: the card may have been charged and the order placed. Don't order again: check the email (Stripe's receipt, or ours on how it ended), and ask the seller." };
 const ORDER_NOTE =
-  'Nothing is ordered or charged yet: only the founder\'s yes orders it. With "Confirm in the chat" on, this answer also has confirmInChat: do what its note says. Without a code there it can\'t be ordered here now: it needs that switch (/account), a saved card (/billing), the person who pays for this company as the one who says yes, and a seller that takes live payments and isn\'t run by someone in this company.';
+  'The seller has what this call sent, already now. Nothing is ordered or charged yet: only the founder\'s yes orders it. With "Confirm in the chat" on, this answer also has confirmInChat: do what its note says. Without a code there it can\'t be ordered here now: it needs that switch (/account), a saved card (/billing), the person who pays for this company as the one who says yes, and a seller that takes live payments and isn\'t run by someone in this company.';
+
+/** With each answer of another company's app, so before a price is asked with an address in it */
+const REACHES = "What you send here reaches that company at once, also when you only ask a price. Before you send anyone's name, address or other personal data, tell the founder what goes to which company, and send it only after their OK.";
 
 /** One request to another company's app with Open Access, as this company */
 async function callOther(ctx: ToolContext, u: URL, t: AppTarget, i: { method: string; body?: string; contentType?: string }): Promise<Record<string, unknown>> {
@@ -270,6 +275,7 @@ async function callOther(ctx: ToolContext, u: URL, t: AppTarget, i: { method: st
     request,
     status: res.status,
     contentType: type,
+    personalData: REACHES,
     ...(freeLeft !== undefined ? { freeLeft } : {}),
     ...(balance !== undefined ? { balance } : {}),
     ...(res.headers.get("Firmkit-Topped-Up") === "1" ? { toppedUp: "The card of whoever pays for this company topped up its credit in this app for this call (Agents buying); the receipt went to their email." } : {})
@@ -284,7 +290,9 @@ async function callOther(ctx: ToolContext, u: URL, t: AppTarget, i: { method: st
     } catch {}
     const m = t.env === "production" ? await sellerMoney(ctx.env, t.companyId, "live").catch(() => null) : null;
     const may = m?.currency ? orderBounds(m.currency) : null;
-    const cant = !what
+    const cant = !(await ordersOpen(ctx.env))
+      ? "Orders in other companies' apps aren't open yet."
+      : !what
       ? 'The app must say what the order is: {"order": "..."} in its 402.'
       : t.env !== "production"
         ? "Only the live app takes orders."

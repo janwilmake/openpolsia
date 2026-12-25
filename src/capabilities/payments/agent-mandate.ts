@@ -181,9 +181,10 @@ export async function mandateFromCheckout(db: D1Database, userId: string, metada
   }
 }
 
-/** SQL: a top-up row that counts toward the month's most (a refused
+/** SQL: a top-up row (not an order: app-open-pages.ts openPayOrder) that
+ *  counts toward the month's most (a refused
  *  payment that reached Stripe counts: it may still be paid) */
-export const COUNTS_SQL = (t: string) => `(${t}.status != 'failed' OR ${t}.payment_intent IS NOT NULL)`;
+export const COUNTS_SQL = (t: string) => `(${t}.id NOT LIKE 'fkor%' AND (${t}.status != 'failed' OR ${t}.payment_intent IS NOT NULL))`;
 
 /** What agents bought this calendar month (UTC) with this person's mandate,
  *  per company that called (about-EUR cents; a payment that may still go

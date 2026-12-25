@@ -208,7 +208,9 @@ export class AppOpen extends DurableObject<Env> {
       if (!c || c.settled) return { balance: Number(w.balance), cents: Number(c?.cents) || 0 };
       const cents = Math.min(Number(c.held), Math.max(0, Math.floor(Number(a.cents) || 0)));
       const back = Number(c.cents) - cents;
-      const r = this.one("UPDATE who SET balance = balance + ? WHERE one = 1 RETURNING balance", back)!;
+      // (an order's payment that went back already isn't credit again)
+      const t = a.order && !cents ? this.one("SELECT refunded + disputed AS n FROM topups WHERE pi = ?", a.order) : undefined;
+      const r = this.one("UPDATE who SET balance = balance + ? WHERE one = 1 RETURNING balance", Math.max(0, back - (Number(t?.n) || 0)))!;
       this.sql.exec("UPDATE calls SET cents = ?, settled = 1, source = ? WHERE n = ?", cents, a.source, a.call);
       this.sql.exec("UPDATE days SET cents = cents - ? WHERE day = ?", back, c.day);
       if (a.order && !cents) this.sql.exec("DELETE FROM orders WHERE pi = ?", a.order);

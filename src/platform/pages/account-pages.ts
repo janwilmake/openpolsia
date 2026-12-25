@@ -1149,7 +1149,7 @@ export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intr
 ${agentsCard(brand, i.grants ?? [])}
 ${i.socials ? personalSocialsHTML(i.socials) : ""}
 ${aboutCard(i.intro ?? null)}
-<div class="card"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="confirm-line"${i.confirmInChat ? " checked" : ""} onchange="confirmInChat(this)">${CONFIRM_LABEL}</label><span class="hint" id="confirm-line">${escapeHtml(CONFIRM_RISK)} ${escapeHtml(CONFIRM_STILL)}${i.confirmInChat && i.confirmInChat !== CONFIRM_RISK ? ` ${escapeHtml(CONFIRM_AGAIN)}` : ""}</span></div></div>
+<div class="card"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="confirm-line"${i.confirmInChat ? " checked" : ""} onchange="confirmInChat(this)">${CONFIRM_LABEL}</label><span class="hint" id="confirm-line">${escapeHtml(CONFIRM_RISK)} ${escapeHtml(CONFIRM_STILL)}${i.confirmInChat && i.confirmInChat !== CONFIRM_RISK ? ` ${escapeHtml(CONFIRM_AGAIN)}` : ""} Turning it on accepts our <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</span></div></div>
 ${i.agentsBuying ? agentsBuyingCard(i.agentsBuying, brand) : ""}
 <div class="card"><div class="act"><a href="/approvals/passkeys">Passkeys</a><span class="hint">They approve what your AI can't approve itself.</span></div></div>
 <div class="card"><div class="act"><button type="button" class="sec" data-line="export-line" onclick="account(this, '/api/account/export', 'Sent. Check your email.')">Export my data</button><span class="hint" id="export-line">We email you a link to download a copy of your data.</span></div></div>
