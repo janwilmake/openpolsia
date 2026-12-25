@@ -33,7 +33,7 @@ The tool `computer`: files of the company in, a command, results back in the com
 
 The same command, files and results asked again while they wait or run are the same job. After its end they run again (the files may have changed), so an AI that lost an answer asks job "last": the newest job its own connection gave, never `setup.sh` or a colleague's. Chats can share a connection, so the answer has the command's first line. The end of what a finished command printed (8,000 characters) is kept with the job, so it is there when the computer is off; the whole log is in `/work/.jobs/`.
 
-It stays on, and counts, for 3 minutes after the last command. `off: true` ends it as soon as that call is done well, unless another job is there; it waits for another chat's `look`. A short one-off then counts 1 minute.
+It stays on, and counts, for 3 minutes after the last command. `off: true` ends it once the job is done well and its results are saved, unless another job is there or came after it; it waits for another chat's `look`. It is kept with the job: a start takes longer than a call waits, so mostly the answer is out before that. Then the object turns it off itself, 25 seconds after the job's end (`WAIT.off`). The look asked with it is made before that and kept (the last one only), so a later answer shows it without a new start. A short one-off then counts 1 minute.
 
 Minutes count in the month in which the computer goes off: a run over the month's turn is wholly in the new month, for the limit and on the bill.
 

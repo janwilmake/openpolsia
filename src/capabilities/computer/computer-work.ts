@@ -337,8 +337,19 @@ interface JobArg {
   saves?: { from: string; to: string }[];
   by?: OwnBy;
   step?: "in" | "cmd" | "out";
+  /** Its computer goes off once it is done well, by itself (tick) */
+  off?: boolean;
+  /** The command of the look asked with it: done before that, for a later answer (Seen) */
+  look?: string;
+}
+/** The last look done for a job whose computer went off: one, under "seen" */
+interface Seen {
+  id: string;
+  cmd: string;
+  answer: Answer;
 }
 const argOf = (j: Job) => JSON.parse(j.arg) as JobArg;
+const offOf = (a: Record<string, unknown>): Pick<JobArg, "off" | "look"> => (a.off ? { off: true, ...(a.look ? { look: String(a.look) } : {}) } : {});
 /** Files are moving, no command runs */
 const moving = (j: Job) => j.kind !== "run" || ["in", "out"].includes(argOf(j).step ?? "");
 /** A result up to this size goes to its company in one call (text becomes a
@@ -625,6 +636,11 @@ export class ComputerWork {
       return { removed: true };
     }
 
+    // (its computer went off by itself: what was seen before that)
+    if (op === "peek" && a.job && (s.phase !== "ready" || s.want)) {
+      const seen = (await this.store.get("seen")) as Seen | undefined;
+      if (seen && seen.id === a.job && seen.cmd === a.cmd) return seen.answer;
+    }
     // The rest needs a computer that is on, so time to spend
     await this.topUp();
     if (this.charge() < L.leastMs) return no("credit", this.why("credit"));
@@ -675,9 +691,9 @@ export class ComputerWork {
     const id = hash ? "o" + [...hash.slice(0, 10)].map((b) => b.toString(16).padStart(2, "0")).join("") : "j" + crypto.randomUUID().replace(/-/g, "").slice(0, 10);
     if (hash && this.rows(`SELECT 1 FROM jobs WHERE id = ?`, id).length) return { ...(await this.jobs({ id, wait: a.wait })), again: "This order was given before: this is that job. For a new one use a new word." };
     // (the company's own: the same work again while it runs, as when an answer got lost)
-    const extra: JobArg = this.own && kind === "run" ? { files: a.files as string[], saves: a.saves as JobArg["saves"], by: a.by as OwnBy, step: (a.files as string[]).length ? "in" : "cmd" } : {};
+    const extra: JobArg = this.own && kind === "run" ? { files: a.files as string[], saves: a.saves as JobArg["saves"], by: a.by as OwnBy, step: (a.files as string[]).length ? "in" : "cmd", ...offOf(a) } : {};
     const same = extra.step && this.rows<{ id: string }>(`SELECT id FROM jobs WHERE state IN ('queued', 'running') AND json_extract(arg, '$.cmd') = ? AND json_extract(arg, '$.files') = ? AND json_extract(arg, '$.saves') = ?`, String(a.cmd), JSON.stringify(a.files), JSON.stringify(a.saves))[0];
-    if (same) return this.jobs({ id: same.id, wait: a.wait });
+    if (same) return this.jobs({ ...a, id: same.id });
     const waiting = this.rows<{ n: number }>(`SELECT COUNT(*) AS n FROM jobs WHERE state IN ('queued', 'running')`)[0].n;
     if (waiting >= L.queue) return no("limit", `There are ${waiting} jobs already: wait for them or stop some.`);
     const path = kind === "run" ? null : workPath(a.path);
@@ -697,7 +713,8 @@ export class ComputerWork {
     }
     const minutes = a.minutes === undefined ? L.jobMs / 60_000 : Number(a.minutes);
     if (!(minutes > 0 && minutes <= L.jobMostMs / 60_000)) return no("bad", `minutes is the most this job may take: up to ${L.jobMostMs / 60_000}.`);
-    const name = String(a.name || (kind === "run" ? cmd.trim().split("\n")[0] : `${kind} ${path}`)).replace(/[\u0000-\u001f]/g, " ").slice(0, 80);
+    const line = String(a.name || (kind === "run" ? cmd.trim().split("\n")[0] : `${kind} ${path}`)).replace(/[\u0000-\u001f]/g, " ");
+    const name = line.length > 80 ? `${line.slice(0, 79)}…` : line;
     this.sql.exec(`INSERT INTO jobs (id, kind, name, arg, state, at, most) VALUES (?, ?, ?, ?, 'queued', ?, ?)`, id, kind, name, JSON.stringify({ ...(kind === "run" ? { cmd } : { path }), ...(url ? { url } : {}), ...extra }), now, Math.round(minutes * 60_000));
     // (the last 200 jobs are remembered)
     this.sql.exec(`DELETE FROM jobs WHERE state NOT IN ('queued', 'running') AND id NOT IN (SELECT id FROM jobs ORDER BY at DESC LIMIT 200)`);
@@ -711,6 +728,7 @@ export class ComputerWork {
     const id = a.id ? String(a.id) : null;
     const find = () => this.rows<Job>(`SELECT * FROM jobs WHERE id = ?`, id)[0];
     if (id && !find()) return no("bad", "There is no such job (the last 200 are remembered).");
+    if (id && this.own && a.off) this.sql.exec(`UPDATE jobs SET arg = json_patch(arg, ?) WHERE id = ? AND state IN ('queued', 'running')`, JSON.stringify(offOf(a)), id);
     for (;;) {
       const s = (await this.state())!;
       if (s.phase === "ready" && this.box?.running) await inTime(WAIT.call, () => this.poll()).catch(() => {});
@@ -733,7 +751,8 @@ export class ComputerWork {
       ...(j.began ? { seconds: Math.round(((j.ended ?? now) - j.began) / 1000) } : {}),
       ...(j.exit !== null ? { exit: j.exit } : {}),
       ...(j.note ? { note: j.note } : {}),
-      ...(j.result ? (JSON.parse(j.result) as object) : {})
+      ...(j.result ? (JSON.parse(j.result) as object) : {}),
+      ...(argOf(j).off ? { off: true } : {})
     };
   }
   private async output(j: Job): Promise<Printed> {
@@ -1367,6 +1386,7 @@ export class ComputerWork {
         this.sql.exec(`DELETE FROM kept WHERE path = ?`, k.path);
       }
       this.sql.exec(`DELETE FROM jobs`);
+      await this.store.delete("seen");
       await this.set(s, { unkept: undefined });
     }
     if (now - s.touched > 400 * DAY && !this.rows(`SELECT 1 FROM links`).length) {
@@ -1553,8 +1573,12 @@ export class ComputerWork {
       if (place && !place.ok) return this.close(s, "busy");
       if (place) await this.set(s, { renewAt: now + 5 * 60_000 });
     }
-    const busy = this.rows(`SELECT 1 FROM jobs WHERE state IN ('queued', 'running') LIMIT 1`).length > 0;
+    const isBusy = () => this.rows(`SELECT 1 FROM jobs WHERE state IN ('queued', 'running') LIMIT 1`).length > 0;
+    const last = isBusy() ? null : this.lastOff(s);
+    if (last) await this.see(last);
     const touched = (await this.state())!.touched;
+    const busy = isBusy();
+    if (last && !busy && !this.looking && Date.now() - Math.max(last.ended!, touched) >= WAIT.off) return this.close(s, "asked");
     if (!busy && !this.saving && Date.now() - touched > L.idleMs) return this.close(s, "idle");
     // Between two jobs, now and then: less is lost when the computer goes away
     if (!busy && save && !this.saving) {
@@ -1569,6 +1593,19 @@ export class ComputerWork {
         .finally(() => (this.saving = null));
       this.ctx.waitUntil(this.saving);
     }
+  }
+
+  /** The job that ended last, when it was done well and its computer should go off then */
+  private lastOff(s: State): Job | null {
+    const j = this.rows<Job>(`SELECT * FROM jobs WHERE ended >= ? AND id NOT LIKE 'setup%' ORDER BY ended DESC, rowid DESC LIMIT 1`, s.since)[0];
+    return j?.state === "done" && argOf(j).off ? j : null;
+  }
+  /** The look asked with it, once */
+  private async see(j: Job): Promise<void> {
+    const cmd = argOf(j).look;
+    if (!cmd || ((await this.store.get("seen")) as Seen | undefined)?.id === j.id) return;
+    const answer = await this.peek({ cmd }).catch(() => no("failed", "looking took too long"));
+    await this.store.put("seen", { id: j.id, cmd, answer } satisfies Seen);
   }
 
   /** It went away by itself, or gives no answer */

@@ -18,7 +18,7 @@ import { SELLER, computerWorld, later } from "./computer-fake";
 import { fakeCompany } from "./app-fakes";
 import { fileObjects } from "./file-index-fakes";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
-import { MIN } from "../src/capabilities/computer/computer-rules";
+import { MIN, WAIT } from "../src/capabilities/computer/computer-rules";
 import { mcpContext, mcpRunTool, type McpCaller, type McpDeps } from "../src/mcp/mcp-tools";
 import { computerDoor, computerTool } from "../src/mcp/tools/computer";
 import { handleMcpFileLink } from "../src/mcp/mcp-files";
@@ -492,6 +492,45 @@ await test("off: a one-off call counts one minute, not the idle ones too; not wh
   assert.deepEqual([a.output, a.saved, a.computer], ["hi", ["h.txt"], "going off"]);
   await until(async () => (await phase()) === "off" && !x.side.used().held, "off and settled");
   assert.ok(Math.abs(x.side.used().used - 0.02) < 1e-9, String(x.side.used().used));
+});
+
+await test("off with a start longer than the call waits: it goes off by itself once the job is done well and saved, and a later answer has the look; not when it failed, nor when another job came after", async () => {
+  const x = world();
+  const ffmpeg = (process.env.PATH ?? "").split(":").some((d) => existsSync(d + "/ffmpeg"));
+  const caller = { userId: "u_jan", grantId: "g-side", client: "Claude", origin: ORIGIN, role: "owner" } as McpCaller;
+  const short = (args: any) => (computerTool(mcpContext(x.side.deps, caller), 0) as any).execute(args);
+  const state = async () => (await x.own("side").storage.get("s")).phase;
+  const on = async () => [await state(), x.own("side").box.running];
+  const picture = ffmpeg ? "ffmpeg -v error -f lavfi -i testsrc=s=320x240 -frames:v 1 p.png" : "echo no > p.png";
+  const a = await short({ command: `${picture}; echo done > r.txt; echo ${"long ".repeat(30)}`, save: { "r.txt": "r.txt" }, look: "p.png", off: true });
+  assert.ok(["queued", "running"].includes(a.state), JSON.stringify(a));
+  assert.match(a.next, /goes off by itself soon after it is done well; what look shows is kept/);
+  // No further call: the job ends, is saved, and the computer goes off
+  await until(() => x.own("side").q("SELECT 1 FROM jobs WHERE state = 'done'").length, "done");
+  assert.equal(x.side.doc("r.txt"), "done\n");
+  assert.deepEqual(await on(), ["ready", true], "a moment for one who comes to look");
+  later(WAIT.off + 6000);
+  await until(async () => (await state()) === "off" && !x.side.used().held, "off");
+  const { started } = x.own("side").box;
+  const l = await x.side.raw({ job: a.job, look: "p.png" });
+  const said = JSON.parse(l.content[0].text);
+  assert.deepEqual([said.state, said.computer, started.length], ["done", "off", 1]);
+  assert.match(said.command, /^.{79}…$/);
+  if (ffmpeg) assert.equal(l.content[1]?.mimeType, "image/jpeg", l.content[0].text);
+  else assert.match(said.look, /can't be shown/);
+  assert.equal(started.length, 1, "the look started nothing");
+  // Failed: it stays on, as when the answer waits for it
+  const after = async (args: object, what: string) => {
+    await short(args);
+    await until(() => !x.own("side").q("SELECT 1 FROM jobs WHERE state IN ('queued', 'running')").length, what);
+    later(WAIT.off + 6000);
+    await new Promise((r) => setTimeout(r, 700));
+    return on();
+  };
+  assert.deepEqual(await after({ command: "sleep 0.5; exit 1", off: true }, "failed"), ["ready", true]);
+  await short({ command: "sleep 0.5; echo one", off: true });
+  assert.deepEqual(await after({ command: "sleep 1.5; echo two" }, "both"), ["ready", true], "another job came after it");
+  assert.equal((await after({ command: "sleep 0.5; echo three", off: true }, "three"))[0] === "ready", false);
 });
 
 await test("an answer got lost and the job ended: job \"last\" has it, without running again", async () => {
