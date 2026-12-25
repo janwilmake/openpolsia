@@ -83,7 +83,7 @@ The container never gets a key, token or link. `enableInternet` is off; HTTP and
 
 A download that breaks off goes on halfway only when it is surely the same file: its size is known, and a strong etag or its date is the same in the next answer. Else all of it is read again. What was written is checked before each part and at the end, as a program on the computer can delete it.
 
-Each save packs the small files under a name of its own, and an ended save stops packing. Without room on the disk to pack them they are read from the script, up to 256 MB; more isn't kept, and the note says so. Putting `/work` back has 10 minutes per alarm and goes on in the next one after the last whole file, so a full 12 GB comes back; an alarm that puts back nothing counts as a failed start.
+Each save packs the small files under a name of its own, and an ended save stops packing. Without room on the disk to pack them they are read from the script, up to 256 MB; more isn't kept. What a save couldn't keep is said in every answer until a save keeps all, and after the next start as long as it is on (`unkept` in the object's state). Putting `/work` back has 10 minutes per alarm and goes on in the next one after the last whole file, so a full 12 GB comes back; an alarm that puts back nothing counts as a failed start.
 
 What is asked passes one function, `ComputerWork.op()`: checks of commands belong there. Bytes pass in more places:
 

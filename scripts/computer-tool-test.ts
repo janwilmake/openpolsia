@@ -13,7 +13,7 @@
 //
 // Run: node scripts/check.mjs computer-tool
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { SELLER, computerWorld, later } from "./computer-fake";
 import { fakeCompany } from "./app-fakes";
 import { fileObjects } from "./file-index-fakes";
@@ -607,6 +607,21 @@ await test("a slow answer to a command's start: its result is still saved once",
   const a = await x.side.call({ command: "echo q > q.txt", files: ["i.txt"], save: { "q.txt": "q.txt" } });
   assert.deepEqual(a.saved, ["q.txt"]);
   assert.equal(x.calls.filter((c) => c.op === "save").length, 1);
+});
+
+await test("a company file that comes in only halfway: the one that was there stays, and no half file", async () => {
+  const x = world();
+  await x.side.call({ command: "echo before > i.txt" });
+  const { box } = x.own("side");
+  const exec = box.exec;
+  box.exec = async (cmd: string[], o: any) => exec(/cat >> .*i\.txt/.test(cmd.join(" ")) ? ["sh", "-c", `${cmd.at(-1)}; exit 1`] : cmd, o);
+  x.side.write("i.txt", "after");
+  const a = await x.side.call({ command: "true", files: ["i.txt"] });
+  assert.match(a.note, /i\.txt couldn't be written/);
+  assert.equal(readFileSync(box.path("i.txt"), "utf8"), "before\n");
+  assert.deepEqual(readdirSync(box.path("")).filter((f) => f.includes("i.txt")), ["i.txt"]);
+  box.exec = exec;
+  assert.equal((await x.side.call({ command: "cat i.txt", files: ["i.txt"] })).output, "after");
 });
 
 await test("a command's file on its way when our server restarted twice: said, and no half file stays", async () => {

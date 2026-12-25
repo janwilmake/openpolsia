@@ -162,7 +162,7 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
         ...(note ? { note: theirs(note) } : {}),
         ...(saved?.length ? { saved } : {}),
         computer: answer.computer,
-        ...(!busy && answer.note && answer.note !== note ? { computerNote: theirs(answer.note) } : {}),
+        ...(answer.note && answer.note !== note ? { computerNote: theirs(answer.note) } : {}),
         thisMonth: month(),
         ...(busy ? { next: `Not done yet${answer.computer === "starting" ? " (the computer starts)" : ""}: call computer with job "${id}"${look ? " and look" : ""} in a while.` } : {})
       };
