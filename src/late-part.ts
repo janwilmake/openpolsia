@@ -3,6 +3,8 @@ export { default as worker } from "./worker";
 
 // The cloud computer of one app of ours (computer.ts)
 export { COMPUTER_CLOSED, computerMayOpen, COMPUTER_ONLY, ComputerWork, computerAllowed, computerCall, computerFile, wayOut } from "./capabilities/computer/computer-work";
+// The video compressor's video in and out (video-press.ts)
+export { boxFill, boxRead } from "./platform/container-files";
 
 // The company's object (company-do.ts): the dashboard, /mcp, approvals
 export { adsCardActions } from "./capabilities/ads/ads-tools";

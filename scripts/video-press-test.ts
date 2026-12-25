@@ -101,7 +101,7 @@ console.log(JSON.stringify({ streams: [{ width: +v[1], height: +v[2], ...(r ? { 
         }
         if (o.stderr === "ignore") p.stderr!.resume();
         if (o.stdout === "ignore") p.stdout!.resume();
-        return { stdout: o.stdout === "pipe" && o.stderr === "ignore" ? Readable.toWeb(p.stdout!) : null, exitCode, output: async () => {
+        return { exitCode, output: async () => {
           const [stdout, stderr, code] = await Promise.all([all(p.stdout!), all(p.stderr!), exitCode]);
           return { stdout, stderr, exitCode: code };
         } };
