@@ -268,13 +268,15 @@ await test("a channel's ?ref=: counted once per browser, people only, known tags
   await new Browser().get("/sign-in?ref=coach-evening");
   await new Browser().get("/dashboard?ref=name-check");
   await new Browser().get("/start?ref=name-check");
+  await new Browser(CHROME, FIRMKIT).get("/?ref=uithub-repo");
   const all = [
     { detail: "apps-hn", brand: "openpolsia", lang: "en", n: 1 },
     { detail: "coach-evening", brand: "openpolsia", lang: "en", n: 1 },
     { detail: "grokmake", brand: "openpolsia", lang: "en", n: 1 },
     { detail: "makers-x", brand: "firmkit", lang: "en", n: 1 },
     { detail: "makers-x", brand: "openpolsia", lang: "en", n: 2 },
-    { detail: "name-check", brand: "openpolsia", lang: "en", n: 2 }
+    { detail: "name-check", brand: "openpolsia", lang: "en", n: 2 },
+    { detail: "uithub-repo", brand: "firmkit", lang: "en", n: 1 }
   ];
   assert.deepEqual(refs(), all);
   // Not a channel's tag: invented, our other tags, capitals, other signs, too long, none
