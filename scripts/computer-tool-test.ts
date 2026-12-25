@@ -572,6 +572,20 @@ await test("off: a look that failed before it isn't kept; off: false takes the w
   assert.match((await ask({ job: a.job, look: "p.png" })).look, /starts again/);
 });
 
+await test("a job that ends while it is asked how it does: done, not gone without an exit code", async () => {
+  const x = world();
+  await x.side.call({ command: "true" });
+  const { box } = x.own("side");
+  const exec = box.exec;
+  // (a second after each file that is read)
+  box.exec = async (cmd: string[], o: any) => exec(/\.exit 2>/.test(cmd.join(" ")) ? ["sh", "-c", `cat() { command cat "$@"; r=$?; sleep 1; return $r; }; ${cmd.at(-1)}`] : cmd, o);
+  const run = x.side.call({ command: "sleep 3; echo end" });
+  await until(() => readdirSync(box.path("../ctl")).filter((f) => f.endsWith(".pid")).length === 2, "started");
+  later(6000);
+  const a = await toEnd(x, run);
+  assert.deepEqual([a.state, a.output], ["done", "end"]);
+});
+
 await test("a start that takes long on a busy computer: the job isn't called gone while it starts", async () => {
   const x = world();
   await x.side.call({ command: "true" });
