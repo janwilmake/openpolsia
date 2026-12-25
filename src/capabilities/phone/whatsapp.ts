@@ -676,9 +676,9 @@ export async function whatsappView(env: WaEnv, companyId: string, now = Date.now
  *  row (its hash; single use, WA_SIGNUP_TTL_MS), the number and display
  *  name chosen. Answers the raw nonce for the page, or an error. */
 export async function startSignup(env: WaEnv, companyId: string, userId: string, number: string, displayName: string, now = Date.now()): Promise<{ state: string } | { error: string }> {
-  if (!whatsappOpenFor(env, companyId)) return { error: WA_UNAVAILABLE };
   const noDpa = (await requireDpa(env.DB, companyId, "twilio")) || (await requireDpa(env.DB, companyId, "whatsapp")) || (await outsideEuRefusal(env.DB, companyId, "phone"));
   if (noDpa) return { error: noDpa };
+  if (!whatsappOpenFor(env, companyId)) return { error: WA_UNAVAILABLE };
   const acc = await phoneAccount(env.DB, companyId);
   if (!acc?.account_sid || acc.status !== "active") return { error: "The company's phone isn't on: ask your AI to turn it on (setupPhone on)." };
   if (!(await ownsNumber(env.DB, companyId, number))) return { error: "Pick one of the company's numbers." };
