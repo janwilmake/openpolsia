@@ -47,17 +47,19 @@ function failed(e: unknown, text: string): FilesError {
  *  answer is only that it is there once it was seen there, whole.
  *  Safe to repeat: a copy an earlier try left at `to` is taken as it is
  *  (onlyIfAbsent: only with resume, for when `to` can be nothing but that
- *  try's or the same file). etag: only that version of `from`. */
-export async function copyObject(bucket: R2Bucket, from: string, to: string, opts: { onlyIfAbsent?: boolean; resume?: boolean; etag?: string } = {}): Promise<Copied> {
+ *  try's or the same file; anything else there is never written over).
+ *  only: that version of `from`, as it was seen. */
+export async function copyObject(bucket: R2Bucket, from: string, to: string, opts: { onlyIfAbsent?: boolean; resume?: boolean; only?: R2Object } = {}): Promise<Copied> {
   try {
     const absent = !!opts.onlyIfAbsent;
     const o = await bucket.head(from);
     if (!o) return null;
-    if (opts.etag && o.etag !== opts.etag) return "changed";
+    if (opts.only && !sameVersion(o, opts.only)) return "changed";
     if (o.size > COPY_STREAM_BYTES || opts.resume) {
       const there = await bucket.head(to);
       if (there && (!absent || opts.resume) && isCopyOf(there, o)) return { from: o, stored: there, made: false };
-      if (there && absent) return "taken";
+      // (a copy of this version that isn't whole is made again)
+      if (there && (absent || (opts.resume && there.customMetadata?.[COPY_OF] !== o.etag))) return "taken";
     }
     if (o.size <= COPY_STREAM_BYTES) return await streamCopy(bucket, o, to, absent);
     const not = await copyInParts(bucket, o, to, absent);
@@ -170,6 +172,8 @@ export interface MoveOptions {
   /** `to` may hold an earlier try's copy (or another call's, of the same
    *  move): gone on with, and never taken away here once it is counted */
   resume?: boolean;
+  /** The version that is meant: another one there by this move's turn stays ("changed") */
+  only?: R2Object;
   index?: FileIndex;
   /** The copy is there and counted, the original not deleted yet: the
    *  place to list it (a trash entry), so it is never the only one unlisted */
@@ -274,9 +278,9 @@ export class MovableFiles extends ScopedFiles {
     const id = await versionId(key, o);
     const to = trashFileKey(this.o.companyId, id);
     const kept = (stored: R2Object) => list(this.trashed(id, key, to, stored));
-    const moved = await moveObject({ FILES: this.o.bucket, DB: this.o.db, COMPANY_DO: this.o.companies }, key, to, { index: this.index, resume: true, kept });
-    if (moved === "changed") throw new FilesError(409, CHANGED_MEANWHILE);
-    return moved && moved !== "taken" ? this.trashed(id, key, to, moved) : null;
+    const moved = await moveObject({ FILES: this.o.bucket, DB: this.o.db, COMPANY_DO: this.o.companies }, key, to, { index: this.index, resume: true, only: o, kept });
+    if (typeof moved === "string") throw new FilesError(409, CHANGED_MEANWHILE);
+    return moved && this.trashed(id, key, to, moved);
   }
 
   /** Copy a file of the same company (another scope may be the source):
@@ -302,7 +306,7 @@ export class MovableFiles extends ScopedFiles {
     if (o.size > max) throw tooLargeError(max);
     await this.op("write");
     return this.store(key, o.size, async () => {
-      const c = await copyObject(this.o.bucket, from, key, { etag: o.etag });
+      const c = await copyObject(this.o.bucket, from, key, { only: o });
       if (!c || typeof c === "string") throw new FilesError(409, CHANGED_MEANWHILE);
       try {
         gone();

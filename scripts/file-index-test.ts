@@ -484,7 +484,7 @@ console.log("reconcile and a copy to another company");
   await co.settle();
   const halfRows = co.list("c3").filter((r) => r.key.startsWith("c3/apps/half/")).map((r) => r.key);
   const halfR2 = [...r2.objects.keys()].filter((k) => k.startsWith("c3/apps/half/"));
-  ok(/R2 put failed/.test(failed) && halfR2.length > 0 && same(halfRows.sort(), halfR2.sort()), "a put that fails half-way: the error, and a row for each file copied before it (none without)", [halfRows.length, halfR2.length]);
+  ok(/couldn't be copied/.test(failed) && halfR2.length > 0 && same(halfRows.sort(), halfR2.sort()), "a put that fails half-way: the error, and a row for each file copied before it (none without)", [halfRows.length, halfR2.length]);
   const again = await copyAppFilesPage(env, { from: "c1", fromApp: "half", to: "c3", app: "half", limit: 30, onlyChanged: true });
   await co.settle();
   ok(co.list("c3").filter((r) => r.key.startsWith("c3/apps/half/")).length === 30 && again.copied === 30 - halfR2.length, "the page again copies only the rest", again);

@@ -1485,7 +1485,7 @@ function filesSetup() {
   const files = fileObjects(s.db);
   s.env.COMPANY_DO = withFileIndex(s.env.COMPANY_DO, files);
   const objects = new Map<string, { bytes: Uint8Array; type: string }>();
-  const meta = (key: string, o: { bytes: Uint8Array; type: string }) => ({ key, size: o.bytes.byteLength, uploaded: new Date(), httpMetadata: { contentType: o.type } });
+  const meta = (key: string, o: { bytes: Uint8Array; type: string }) => ({ key, size: o.bytes.byteLength, uploaded: ((o as { at?: Date }).at ??= new Date()), httpMetadata: { contentType: o.type } });
   const bucket = {
     head: async (key: string) => (objects.has(key) ? meta(key, objects.get(key)!) : null),
     // R2's range reads: { offset, length? }

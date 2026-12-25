@@ -94,7 +94,7 @@ function d1(setup = "") {
 class FakeR2 {
   objects = new Map<string, { bytes: Uint8Array; contentType?: string }>();
   private meta(key: string, o: { bytes: Uint8Array; contentType?: string }) {
-    return { key, size: o.bytes.byteLength, uploaded: new Date(), httpMetadata: { contentType: o.contentType } };
+    return { key, size: o.bytes.byteLength, uploaded: ((o as { at?: Date }).at ??= new Date()), httpMetadata: { contentType: o.contentType } };
   }
   async head(key: string) {
     const o = this.objects.get(key);

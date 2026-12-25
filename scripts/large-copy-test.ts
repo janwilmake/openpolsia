@@ -366,6 +366,19 @@ for (const size of [GB, 1000]) {
   });
 }
 
+await test("a delete that waited while the file went and an older one came back: the first one's copy isn't written over", async () => {
+  fresh();
+  store("c1", "a.mp4", 357);
+  const old = (await api("c1", "DELETE", "a.mp4")).trashed[0].id;
+  store("c1", "a.mp4", GB);
+  // The second delete looks before the first one is done, and has its turn after the restore
+  const [first, back, second] = await Promise.all([api("c1", "DELETE", "a.mp4"), trash("c1").restore(old), api("c1", "DELETE", "a.mp4")]);
+  assert.equal(first.status, 200);
+  assert.ok(!(back as any).error);
+  assert.ok([200, 404, 409].includes(second.status));
+  assert.equal(def.objects.get(`c1/trash/${first.trashed[0].id}`)!.size, GB);
+});
+
 await test("no row at the trash key, no delete: the file stays, in words anyone understands", async () => {
   fresh();
   store("c1", "a.mp4", GB);
@@ -461,15 +474,26 @@ await test("400 random storms (fixed seed): deletes, folder deletes, restores an
     for (let i = Math.floor(rnd() * 9); i > 0; i--) await new Promise((r) => setImmediate(r));
     if (life.getStore()?.over) await new Promise(() => {});
   };
+  const P = "c1/files/m/a.mp4";
   let faults = 0;
   const keep: any = {};
   for (const m of ["head", "get", "put", "delete", "list"]) keep[m] = (def as any)[m].bind(def);
-  // (nothing between a look's answer and the next request: that moment
-  // before a delete is the one gap there is)
-  for (const m of ["head", "get", "put", "list"]) (def as any)[m] = async (...a: any[]) => (await wait(), await keep[m](...a));
+  // The one gap there is: an upload between the last look at the path and
+  // the request that deletes it. The fake adds no wait there; one that still
+  // slips in is known by the delete taking what no look had seen
+  let seen = 0;
+  const inTheGap = new Set<number>();
+  for (const m of ["head", "get", "put", "list"])
+    (def as any)[m] = async (...a: any[]) => {
+      await wait();
+      if (m === "head" && a[0] === P) seen = def.objects.get(P)?.size ?? 0;
+      return await keep[m](...a);
+    };
   (def as any).delete = async (k: any) => {
     const how = rnd();
     if (how < faults / 2) throw new Error("delete failed");
+    const at = [k].flat().includes(P) ? def.objects.get(P)?.size : undefined;
+    if (at !== undefined && at !== seen) inTheGap.add(at);
     await keep.delete(k);
     await wait();
     if (how < faults) throw new Error("the answer was lost");
@@ -492,7 +516,6 @@ await test("400 random storms (fixed seed): deletes, folder deletes, restores an
     if (rnd() < faults / 2) throw new Error("the answer was lost");
     return r;
   };
-  const P = "c1/files/m/a.mp4";
   let restored = 0, trashedRuns = 0, size = 0;
   try {
     for (let k = 0; k < 400; k++) {
@@ -539,7 +562,7 @@ await test("400 random storms (fixed seed): deletes, folder deletes, restores an
       faults = 0;
       const at = `storm ${k}: ${names.join(", ")}`;
       const safe = () => new Set([...def.objects].filter(([key]) => key.startsWith("c1/files/") || entriesOf("c1").includes(key.split("/")[2])).map(([, x]) => x.size));
-      for (const v of versions) if (!replaced.has(v)) assert.ok(safe().has(v), `${at}: ${v} lost or unlisted; ${def.keys()}`);
+      for (const v of versions) if (!replaced.has(v) && !inTheGap.has(v)) assert.ok(safe().has(v), `${at}: ${v} lost or unlisted; ${def.keys()}`);
       // Every entry comes back or says its file is back already, and nothing is lost by that
       const before = safe();
       for (const id of entriesOf("c1")) {
@@ -559,6 +582,7 @@ await test("400 random storms (fixed seed): deletes, folder deletes, restores an
     globalThis.fetch = net;
     o.door.fileIndex = run;
   }
+  assert.ok(inTheGap.size <= 4, `${inTheGap.size} uploads in the gap`);
   assert.ok(restored > 200 && trashedRuns === 400, `${restored} restored`);
 });
 

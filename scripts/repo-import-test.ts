@@ -243,7 +243,7 @@ globalThis.fetch = (async (input: any, init?: RequestInit) => {
  *  binary files are written to: doc-files.ts) */
 function fakeBucket() {
   const objects = new Map<string, Uint8Array>();
-  const meta = (key: string) => ({ key, size: objects.get(key)!.byteLength, uploaded: new Date(), etag: `e${objects.get(key)!.byteLength}`, httpEtag: `"e${objects.get(key)!.byteLength}"`, httpMetadata: {} });
+  const meta = (key: string) => ({ key, size: objects.get(key)!.byteLength, uploaded: ((objects.get(key) as { at?: Date }).at ??= new Date()), etag: `e${objects.get(key)!.byteLength}`, httpEtag: `"e${objects.get(key)!.byteLength}"`, httpMetadata: {} });
   return {
     objects,
     get: async (key: string) => {
