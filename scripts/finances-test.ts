@@ -1033,14 +1033,14 @@ await test("/billing's cards: Change card moves the main card everywhere (wallet
   try {
     const before = cards(await text(await open(cenv, "/billing")));
     assert.match(before, /<b>Main card<\/b> Visa •••• 1111/);
-    assert.match(before, /Your monthly top-up is charged to Mastercard •••• 2222 now: Change card moves it too\./);
+    assert.match(before, /Your monthly top-up is still on Mastercard •••• 2222: Change card moves it too\./);
     // The main card, on Stripe's own page, nothing paid
     assert.equal((await post({ op: "card" })).status, 303);
     assert.deepEqual([sent[0].mode, sent[0].customer, sent[0].metadata.company_id], ["setup", "cus_ada", undefined]);
     assert.match(sent[0].custom_text.submit.message, /^Nothing is charged now\./);
     await given("seti_1", "cus_ada", "pm_new", "Visa •••• 3333");
     assert.deepEqual([main(), monthlyCard.id], ["pm_new", "pm_new"]);
-    assert.doesNotMatch(cards(await text(await open(cenv, "/billing"))), /monthly top-up is charged to/);
+    assert.doesNotMatch(cards(await text(await open(cenv, "/billing"))), /monthly top-up is still on/);
     // Acme's own, on Acme's own customer: the main one stays
     assert.equal((await post({ op: "card", company: "c1" })).status, 303);
     assert.deepEqual([sent[1].customer, sent[1].metadata.company_id], ["cus_c1", "c1"]);
@@ -1048,7 +1048,7 @@ await test("/billing's cards: Change card moves the main card everywhere (wallet
     assert.equal(main(), "pm_new");
     assert.equal((await ownCard(cenv, "u1", "c1"))!.paymentMethod, "pm_acme");
     assert.equal(await ownCard(cenv, "u1", "c2"), null, "no other company's");
-    assert.match(cards(await text(await open(cenv, "/billing"))), /<b>Acme<\/b> Visa •••• 4444[\s\S]*Only for this company: domains, their renewals and orders you confirm\./);
+    assert.match(cards(await text(await open(cenv, "/billing"))), /<b>Acme<\/b> Visa •••• 4444[\s\S]*Its domains, renewals and orders\./);
     // Another founder's company: nothing
     assert.equal((await post({ op: "card", company: "c3" })).status, 404);
     assert.equal((await post({ op: "card-remove", company: "c3" })).status, 404);

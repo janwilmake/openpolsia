@@ -136,11 +136,13 @@ export async function companyCustomer(env: Env, o: { userId: string; email: stri
   return kept;
 }
 
-/** The company is deleted: its card can't be charged any more, its row goes.
- *  The customer stays at Stripe, with the invoices. */
-export async function dropCompanyCard(env: Env, companyId: string): Promise<void> {
-  const row = await env.DB.prepare(`SELECT payment_method_id AS pm FROM company_card WHERE company_id = ?`).bind(companyId).first<{ pm: string | null }>();
-  if (row?.pm) await detachCard(env, row.pm);
+/** The company is deleted: its card (also one given before the table) can't
+ *  be charged any more, its row goes. Never the account's main card. The
+ *  customer stays at Stripe, with the invoices. */
+export async function dropCompanyCard(env: Env, companyId: string, userId: string): Promise<void> {
+  const card = await ownCard(env, userId, companyId);
+  // (no customer: Stripe didn't say whose it is)
+  if (card?.customer && !(await env.DB.prepare(`SELECT 1 AS x FROM wallet WHERE payment_method_id = ?`).bind(card.paymentMethod).first())) await detachCard(env, card.paymentMethod);
   await forgetCompanyCard(env.DB, companyId);
 }
 /** Best effort: the row that names it goes anyway */

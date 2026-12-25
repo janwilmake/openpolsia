@@ -19,7 +19,7 @@
 // every migration applied.
 // Run: npm run check:domain-sales (scripts/check.mjs bundles it).
 import { cardGone, companyCardRow, saveOwnCard } from "../src/capabilities/payments/company-card";
-import { companyCustomer, companyStripe } from "../src/capabilities/payments/company-stripe";
+import { companyCustomer, companyStripe, dropCompanyCard } from "../src/capabilities/payments/company-stripe";
 import { pruneRetention } from "../src/platform/retention-list";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -2768,6 +2768,22 @@ await test("a domain moved to another company: the card given for it still pays 
   const r = (await agentBuyDomain(env, { userId: "u1", userEmail: "ada@acme.example", companyId: "c7", domain: "next.com", years: 1, origin: ORIGIN, brand: "openpolsia" as any, yes: true })) as any;
   assert.equal(r.card, "the account's main card (Mastercard •••• 5555)", JSON.stringify(r));
   assert.deepEqual(stripeCalls.filter((c) => c.op === "charge").map((c) => c.args.paymentMethod), ["pm_wallet"]);
+  // Side deleted: Acme's card on its row stays. Acme deleted: its card is taken off at Stripe, unless it's the main one too
+  const { detach } = companyStripe;
+  const off: string[] = [];
+  companyStripe.detach = async (_e, pm) => void off.push(pm);
+  try {
+    await dropCompanyCard(env, "c7", "u1");
+    assert.deepEqual(off, []);
+    await dropCompanyCard(env, "c1", "u1");
+    assert.deepEqual(off, ["pm_card"]);
+    db.exec(`UPDATE wallet SET payment_method_id = 'pm_card'`);
+    await dropCompanyCard(env, "c1", "u1");
+    assert.deepEqual(off, ["pm_card"]);
+    db.exec(`UPDATE wallet SET payment_method_id = 'pm_wallet'`);
+  } finally {
+    companyStripe.detach = detach;
+  }
   // A card on the row that isn't the one that payment was made with proves nothing
   db.exec(`UPDATE domain_registration SET payment_method_id = 'pm_else' WHERE domain = 'one.com'`);
   assert.equal((await savedCard(env, "u1", "c1"))!.paymentMethod, "pm_wallet");

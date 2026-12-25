@@ -133,6 +133,11 @@ button.link:hover{color:var(--ink);transform:none}
 .pill.off{background:var(--rule);color:var(--ink)}
 .pill.bad{background:var(--amber);color:var(--paper)}
 .note{font-size:13px;color:var(--muted);margin-top:10px}
+.pay{display:flex;align-items:center;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;padding:10px 0;border-top:1px solid var(--rule)}
+h3+.pay{border-top:0;padding-top:0}
+.pay small{display:block;color:var(--muted)}
+.pay button.link{font-size:13px}
+.pay.own{justify-content:flex-start;margin:0}
 /* tables */
 table{width:100%;border-collapse:collapse;font-size:14px}
 td{padding:7px 0;border-bottom:1px solid var(--rule)}
@@ -149,8 +154,8 @@ td a:hover{text-decoration:underline}
 .tight td{padding:6px 0}
 .tw{overflow-x:auto}
 .cos{display:flex;align-items:center;gap:8px;margin:-8px 0 18px}
-.cos select{font:14px var(--sans);color:var(--ink);background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:6px 10px;max-width:min(280px,100%);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cos select:focus{outline:none;border-color:var(--forest)}
+.cos select,.own select{font:14px var(--sans);color:var(--ink);background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:6px 10px;max-width:min(280px,100%);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cos select:focus,.own select:focus{outline:none;border-color:var(--forest)}
 .cos .co{display:inline-flex;align-items:center;gap:6px;max-width:min(320px,100%);font-size:13px;padding:4px 6px 4px 12px;border-radius:999px;background:var(--ink);color:var(--paper)}
 .cos .co span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cos .co a{text-decoration:none;padding:0 6px;opacity:.8}
@@ -276,7 +281,7 @@ ${v.toppedUp ? "" : `<div><dt>Free this month</dt><dd>${m(v.allowance.usedUsd)} 
 <div><dt>Card</dt><dd>${v.card ? escapeHtml(v.card) : "none"}</dd></div>
 </dl>
 </section>`;
-  const card = `<section class="card">
+  const card = `<section class="card" id="add-card">
 <h3>${v.card ? "Top up and auto-recharge" : "Add a card"}</h3>
 <form method="post" action="/billing"><input type="hidden" name="op" value="topup">
 <div class="row"><span class="muted">${v.card ? "Top up" : "First top-up"}</span>${moneyInput(v.card ? "Pay (USD)" : "Pay and save a card (USD)", `name="amount" type="number" min="10" max="1000" value="20"`)}
@@ -308,11 +313,11 @@ ${v.card ? `<div class="row"><span class="muted">Auto-recharge ${v.autoOn ? `on:
 ${v.fin ? companyBar(v.fin, v.eu) : ""}
 ${v.done ? `<p class="msg">${escapeHtml(v.done)}</p>` : ""}${bad}${v.fin ? alertsHTML(v.fin) : ""}
 ${summary}
+${cardsHTML(v)}
 ${dailyChartsHTML(v.daily, chartLinks(null))}
 ${v.fin ? companies : ""}
 ${monthlyHTML(v, brand)}
 <div class="grid">${card}${limits}</div>
-${cardsHTML(v)}
 ${v.fin ? historyHTML(v.fin) + recurringHTML(v.fin) + usage : usage}`,
     brand,
     links,
@@ -326,16 +331,16 @@ ${v.fin ? historyHTML(v.fin) + recurringHTML(v.fin) + usage : usage}`,
  *  each with its change. */
 function cardsHTML(v: BillingV3View): string {
   if (!v.cards) return "";
-  const act = (op: string, text: string, company = "", label = "") =>
-    `<form method="post" action="/billing"><input type="hidden" name="op" value="${op}">${company ? `<input type="hidden" name="company" value="${escapeHtml(company)}">` : ""}<button type="submit" class="sec sm"${label ? ` aria-label="${escapeHtml(label)}"` : ""}>${escapeHtml(text)}</button></form>`;
+  const act = (op: string, text: string, cls: string, company = "", label = "") =>
+    `<form method="post" action="/billing"><input type="hidden" name="op" value="${op}">${company ? `<input type="hidden" name="company" value="${escapeHtml(company)}">` : ""}<button type="submit" class="${cls}"${label ? ` aria-label="${escapeHtml(label)}"` : ""}>${text}</button></form>`;
+  const portal = (company = "", name = "") => act("portal", "Billing details and invoices", "link", company, name && `${name}: billing details and invoices`);
   const line = (name: string, val: string, note: string, acts: string) =>
-    `<div class="row"><span><b>${escapeHtml(name)}</b> ${escapeHtml(val)}${note ? `<br><small class="muted">${escapeHtml(note)}</small>` : ""}</span><span class="acts">${acts}</span></div>`;
+    `<div class="pay"><div><b>${escapeHtml(name)}</b> ${escapeHtml(val)}${note ? `<small>${escapeHtml(note)}</small>` : ""}</div><div class="acts">${acts}</div></div>`;
   const own = v.cards.companies.filter((c) => c.card || c.details);
   const without = v.cards.companies.filter((c) => !c.card);
-  const monthly = v.cards.monthly ? ` Your monthly top-up is charged to ${v.cards.monthly} now: Change card moves it too.` : "";
   return `<section class="card" id="cards">
-<h3>Cards and billing details</h3>
-${line("Main card", v.card ?? "none", `Pays for your wallet, auto-recharge, the monthly top-up and every company without a card of its own.${monthly}`, (v.card ? act("card", "Change card") : "") + act("portal", "Billing details and invoices"))}
+<h3>Cards</h3>
+${line("Main card", v.card ?? "none", `Pays for everything, except what a company's own card pays.${v.cards.monthly ? ` Your monthly top-up is still on ${v.cards.monthly}: Change card moves it too.` : ""}`, (v.card ? act("card", "Change card", "sm") : `<a href="#add-card">Add a card</a>`) + portal())}
 ${own
   .map((c) =>
     line(
@@ -344,16 +349,16 @@ ${own
       !c.card
         ? ""
         : c.card.gone
-          ? "This card no longer works. Nothing is charged for this company until you change or remove it."
+          ? "Stopped working. Nothing is charged until you change or remove it."
           : c.card.renewals
-            ? "Only for this company: domains, their renewals and orders you confirm."
-            : "Only for this company: domains and orders you confirm. Renewals come from your wallet. This card was given before companies had billing details of their own, so what it pays is on your account's invoices: press Change and give a card again to put both on this company.",
-      (c.card ? act("card", "Change", c.id, `Change ${c.name}'s card`) + act("card-remove", "Remove", c.id, `Remove ${c.name}'s card`) : "") + (c.details ? act("portal", "Billing details and invoices", c.id, `${c.name}: billing details and invoices`) : "")
+            ? "Its domains, renewals and orders."
+            : "Its domains and orders, on your account's invoices. Change it to put renewals and invoices on this company.",
+      (c.card ? act("card", "Change", "sec sm", c.id, `Change ${c.name}'s card`) + act("card-remove", "Remove", "sec sm", c.id, `Remove ${c.name}'s card`) : "") + (c.details ? portal(c.id, c.name) : "")
     )
   )
   .join("\n")}
-${without.length ? `<form method="post" action="/billing" class="row"><input type="hidden" name="op" value="card"><select name="company" aria-label="Company" required><option value="">Company</option>${without.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join("")}</select><button type="submit" class="sec sm">Give it its own card</button></form>` : ""}
-<p class="note">Usage, phone numbers and ad balance aren't split: a company with its own card still uses your shared wallet for usage and its phone number. A card you pay with once on Stripe's page never replaces one of these. After a change, allow Agents buying again on your account page.</p>
+${without.length ? `<form method="post" action="/billing" class="pay own"><input type="hidden" name="op" value="card"><select name="company" aria-label="Company" required><option value="">Choose a company</option>${without.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join("")}</select><button type="submit" class="sec sm">Give it its own card</button></form>` : ""}
+<p class="note">Usage, phone numbers and ads always go through your wallet, so the main card. A card you pay with once doesn't replace these.${v.card ? ` After Change card, allow <a href="/account#agents-buying">Agents buying</a> again.` : ""}</p>
 </section>`;
 }
 
