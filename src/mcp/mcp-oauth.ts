@@ -845,7 +845,20 @@ async function token(request: Request, env: Env, issuer: string, later: Later): 
   const p = new URLSearchParams(text);
   if (p.get("grant_type") === JWT_BEARER && p.getAll("grant_type").length === 1 && autoConnectOn(env)) return autoConnectToken(request, env, p, issuer, later);
   const client = await authenticateClient(db, request, p);
-  if (!client) return oauthError("invalid_client", "Unknown client or wrong secret", 401);
+  if (!client) {
+    // A metadata document's client we haven't stored yet: it can hold no
+    // code or refresh token (storeCimd runs when its first code is made), so
+    // the grant is what's wrong, not the client. Meta Muse's credential test
+    // posts a made-up code before any sign-in and reads invalid_client as
+    // "your server refused our client ID metadata document" (25 Dec 2026).
+    // Only a public client: nothing that sends a secret.
+    const gt = p.get("grant_type");
+    const id = p.get("client_id");
+    if ((gt === "authorization_code" || gt === "refresh_token") && id && cimdUrl(id) && !p.has("client_secret") && !request.headers.has("authorization")) {
+      return oauthError("invalid_grant", gt === "authorization_code" ? "Unknown or used code" : "Unknown refresh token");
+    }
+    return oauthError("invalid_client", "Unknown client or wrong secret", 401);
+  }
   const res = resourceParam(p, issuer);
   if ("error" in res) return res.error;
   // The code or refresh token says which address it is for; a resource sent
