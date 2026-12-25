@@ -17,7 +17,7 @@
 //   unaudited project's lock to private said in our words; a 401 renews the
 //   token once. Disconnect revokes, unless another company keeps the channel.
 // - Reddit: duration=permanent, Basic auth, the User-Agent Reddit asks for;
-//   without a subreddit Reddit stays a link (nothing submitted); with one a
+//   without a subreddit Reddit gets nothing (nothing submitted); with one a
 //   link post with ?ref=reddit; Reddit's errors in our words; revoked on
 //   disconnect and on replace.
 // - Pinterest: several boards give a single-use picker (bound to the

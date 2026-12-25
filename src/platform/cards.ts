@@ -258,8 +258,6 @@ const str = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice
  *  address only. */
 export type SiteRef = string | { slug: string; domain?: string | null; sitesDomain?: string };
 
-/** The website's address for links (the own domain when active). */
-
 /** Every host of the website: the own domain and the one on each apps
  *  domain (openpolsia.app, firmkit.cloud: they redirect there, with ?ref
  *  kept). */
@@ -525,7 +523,7 @@ export function postSchedule(payload: any, now = Date.now()): { at: string; labe
   return at ? { at, ...scheduleLabel(at, payload?.timeZone, now) } : null;
 }
 
-// ---------- Post share links ----------
+// ---------- A post's links and text ----------
 
 /** The URL with ?ref=<channel> (other query parameters kept). */
 export function tagUrl(url: string, channel: string): string {
@@ -1138,7 +1136,7 @@ async function postPlan(
   const refs = p._refs || {};
   const frozen = p._replyMode || {};
   const { publisher } = post;
-  // Reddit posts from the account only to the founder's subreddit (else it stays a link)
+  // Reddit posts from the account only to the founder's subreddit (else not at all)
   let connected = (await publisher.connected(p.channels || [])).filter((n) => postsFromAccount(channelNetwork(n) || n, payload));
   if (restrict) {
     connected = connected.filter((n) => restrict.includes(n));

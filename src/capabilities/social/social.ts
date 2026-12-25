@@ -1672,9 +1672,7 @@ export function socialTools(ctx: ToolContext) {
         if (inbox !== undefined) return inboxSwitch(ctx, network, inbox);
         if (!ctx.mcp) return { error: "Connect links are for connected agents (MCP) only." };
         if (!connectOpen(ctx.env, network, ctx.companyId)) {
-          return {
-            error: `${notAvailable(network)} Until then nothing can be posted there from here.`
-          };
+          return { error: notAvailable(network) };
         }
         const kind = whose(network);
         if (personal === true && kind === "company") return { error: `${NETWORK_LABEL[network]} is always the company's own: leave personal out.` };

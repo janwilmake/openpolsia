@@ -708,6 +708,7 @@ await test("the founder approves: posted on each connected network with ?ref=<ne
   assert.equal(bs.body.record.text, "We launched (beta)! https://acme.openpolsia.app/?ref=bluesky");
   const start = Buffer.byteLength("We launched (beta)! ");
   assert.deepEqual(bs.body.record.facets[0].index, { byteStart: start, byteEnd: start + Buffer.byteLength("https://acme.openpolsia.app/?ref=bluesky") });
+  assert.match(r.data.card.approve.does, /^Posted on X, LinkedIn and Bluesky\. Not on Reddit/, "never 'nothing is posted' once it was");
   const c = card(launchId);
   assert.equal(c.status, "done");
   assert.equal(

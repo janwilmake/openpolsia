@@ -244,6 +244,10 @@ await test("unreleased.ts's texts and views: each is in what /mcp/latest serves 
       if (to) assert.ok(released.includes(to), `/mcp ${file}: "${to}"`);
     }
   }
+  // A post card has no links to post by hand: no skill promises them, at the stable addresses either
+  const BY_HAND = /links? (?:to post|the founder posts|they post) by hand|paste it there by hand|goes by links|give the founder links/i;
+  for (const p of [...FROZEN, MCP_LATEST_PATH])
+    for (const s of await servedSkills(undefined, editionsOf(editionIds(p, CLIENTS.claude)))) for (const f of s.files) assert.doesNotMatch(f.text, BY_HAND, `${p} ${s.name}/${f.path}`);
   for (const [uri, kept] of Object.entries(UNRELEASED_VIEWS)) {
     assert.notEqual(uri, kept.uri);
     for (const c of clients) {

@@ -206,8 +206,8 @@ const verbOf = (v: PostApprovalView) => (v.markOnly ? "Mark as posted" : v.when 
 /** "Post on X and Bluesky": the card's title in the list on /approvals */
 export function postTitle(v: PostApprovalView): string {
   const on = [...new Set((v.nets ?? []).map((n) => label(n, {})))].join(", ").replace(/, ([^,]*)$/, " and $1");
-  if (!on) return v.markOnly ? "Post this yourself" : "Post";
-  return v.markOnly ? `Post this yourself on ${on}` : `${verbOf(v)} on ${on}`;
+  const where = on ? ` on ${on}` : "";
+  return v.markOnly ? `Post${where}: no connected account can post it` : `${on ? verbOf(v) : "Post"}${where}`;
 }
 
 /** An image or a video as it goes out, with its name under it: the link's

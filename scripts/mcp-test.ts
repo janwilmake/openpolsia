@@ -7095,6 +7095,7 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     assert.match(await off.text(), /where this post goes changed/);
     page4 = await readAgain();
     assert.match(page4, /Mark as posted/);
+    assert.doesNotMatch(page4, /post this yourself/i);
     const byHand = { seen: seenFor(page4, w4), to: toFor(page4, w4) };
     back();
     const n4 = tweets.length;

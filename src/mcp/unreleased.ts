@@ -109,8 +109,6 @@ export const UNRELEASED_INSTRUCTIONS: readonly TextEdit[] = [
 export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
   // useApp in place of useAppAsFounder (/mcp keeps that one: LATEST_UNLISTED)
   "start-my-business/SKILL.md": [
-    ["so not first, unless they have one (`uploadFiles`).", "so not for the first one (they can paste it there by hand)."],
-    ["a channel without an account: offer `connectSocial`; never say you posted", "other channels get links to post by hand; never say you posted"],
     ["An image (with `alt`) or a video of up to 5 GB goes with it as `media` (its path from `listFiles`).", "An image goes with it as `media` (its path from `listFiles` or the drop zone's message) and `alt`."],
     ["`useApp`", "`useAppAsFounder`"]],
   "start-my-business/customer-login.md": [["`useApp`", "`useAppAsFounder`"]],
@@ -120,9 +118,7 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
     ["- `useApp` acts as", "- `useAppAsFounder` acts as"]
   ],
   "grow/SKILL.md": [
-    ["\"Not available yet\" means not for now.", "\"Not available yet\" means that network still goes by links."],
-    ["no account there: offer `connectSocial`, never posting it themselves. A post for", "the other channels get links the founder posts by hand. A post for"],
-    ["Without one it isn't posted there. Pinterest takes one JPEG or PNG or a video (`media`) and links the website.", "Without one, Reddit stays a link they post by hand. Pinterest takes one JPEG or PNG (`media`) and links the website."],
+    ["Pinterest takes one JPEG or PNG or a video (`media`) and links the website.", "Pinterest takes one JPEG or PNG (`media`) and links the website."],
     ["LinkedIn JPEG, PNG or GIF.\n- Video: one per post (`media`), not on Reddit or gbp. Not here yet: open `uploadFiles` (social.md).", "LinkedIn JPEG, PNG or GIF; no video there. An X account connected before images says to connect X again."],
     ["`useApp`", "`useAppAsFounder`"]],
   "grow/pipeline.md": [
@@ -143,7 +139,6 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
   // socialMedia engagement (#869)
   "grow/social.md": [
     ["(Pins with one image or video and the link)", "(Pins with one image and the link)"],
-    ["Post cards for it then wait for an account.", "Post cards for it then give the founder links again."],
     ["WebP; 5 MB each) or one video of up to 20 minutes (6 hours with X Premium).", "WebP; 5 MB each), no video."],
     ["WebP; 1 MB each) or one video of up to 10 minutes.", "WebP; 1 MB each), no video."],
     ["3,000, JPEG, PNG or GIF images or one video of 3 seconds to 30 minutes.", "3,000, JPEG, PNG or GIF images, no video."],
@@ -152,7 +147,6 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
     ["or one JPEG or PNG photo or one video.\n", "or one JPEG or PNG photo.\n"],
     ["Pinterest: one image or video (4 seconds to 15 minutes), 500 characters.", "Pinterest: one image, 500 characters."],
     ["what the image shows.\n- A video: one per post, a company file of up to 5 GB (MP4, MOV or WebM), in `media` (TikTok and YouTube: `video`; a card with only `video` posts it on every channel). Not here yet: open `uploadFiles` for them; never tell them to post it themselves. One that is too large for a network, or in a format it doesn't read, is made smaller first, the same length (not when it would look bad: the card says so). Once approved it is uploaded in the background and the post goes out when it is there; a scheduled one starts 4 hours ahead. `socialMedia posts` shows how far it is.\n", "what the image shows.\n"],
-    ["a channel without an account: offer `connectSocial`.", "the other channels get links the founder posts by hand (Instagram, linkedin_page, mastodon and discord have none)."],
     ["- `socialMedia engagement` (a link to one of the company's own X posts): who liked and reposted it, up to 100 each with followers and bio (outside text), to pick who to follow up with on X itself (a reply the founder approves); never look them up elsewhere. Once per post: each read is charged to the wallet from the first one (X's price + 10%: $0.0011 a person, so up to about $0.23 a call).\n", ""]]
 };
 
