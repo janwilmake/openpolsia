@@ -55,7 +55,7 @@ import { LIVE_STATUSES, MONTHLY_TERMS, linkHasTrial, monthlyOf, setMonthlyByFoun
 import { APPROVAL_LINK_PATH, approvalLinkHash, approvalPage } from "../capabilities/payments/stripe-approval-link";
 import { stripeTaxOn } from "../capabilities/payments/stripe-tax";
 import { WALLET, walletSettings } from "../capabilities/payments/wallet";
-import { CREDIT_TERMS, topUpOnCard, walletStripe } from "../capabilities/payments/wallet-stripe";
+import { CREDIT_TERMS, topUpOnCard, topUpPage, walletStripe } from "../capabilities/payments/wallet-stripe";
 import { WALLET_LINK_PATH, walletLinkHash, walletPage, type WalletLink } from "../capabilities/payments/wallet-tools";
 import { peekToken } from "../platform/one-time";
 import { isTrialGrant } from "./mcp-trial";
@@ -333,7 +333,7 @@ async function look(x: X, a: Act): Promise<Look | null> {
         card: payer.card.pm,
         brief: `${price} order at the company ${seller.slug}`,
         shown: [
-          `${price} is charged to the saved card (${flat(payer.card.label)}) now, for an order at ${new URL(a.address).host}.`,
+          `${price} is charged to ${flat(whichCard(payer.card, c.name))} now, for an order at ${new URL(a.address).host}.`,
           `The seller is ${a.seller === OUR_COMPANY_ID ? "our own" : "another"} company, ${seller.slug} (its app ${flat(a.app)}): delivery, returns and refunds are with them. It is ordered for ${quoted(c.name, 60)}.`,
           "If the order isn't placed, the payment goes back to the card. If that refund fails, we keep trying, and a person at our side and the seller are told; until it works the money is with the seller.",
           ...(last ? [`This is another one: ${moneyText(last.cents, last.currency)} was ordered there at ${last.at.slice(11, 16)} UTC.`] : []),
@@ -400,7 +400,7 @@ async function topUp(x: X, a: Extract<Act, { k: "topup" }>, key: string): Promis
   await notCharged();
   if (out === "refused") return { ok: false, text: "Stripe refused the payment. Nothing was charged. walletSettings topUp gives a new link." };
   const customer = await walletStripe.customer(env, who.id, who.email);
-  return { ok: false, text: "The card needs the founder: they pay on Stripe's page.", url: await walletStripe.topUpSession(env, { customer, cents: a.cents, userId: who.id, saveCard: true, returnUrl: who.origin + "/dashboard", brand: linkSite(who.origin).brand }) };
+  return { ok: false, text: "The card needs the founder: they pay on Stripe's page.", url: await topUpPage(env, { customer, cents: a.cents, userId: who.id, saveCard: true, returnUrl: who.origin + "/dashboard", brand: linkSite(who.origin).brand }) };
 }
 
 /** It, once: the code was just used up. seen: what look gave. key: one per yes. */

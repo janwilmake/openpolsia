@@ -230,8 +230,9 @@ export interface BillingV3View {
   paused: string | null;
   companies: { name: string; usd: number }[];
   statement: { month: string; costUsd: number; earnedUsd: number; netUsd: number } | null;
-  /** Had the old plan: the link to its invoices */
-  oldInvoices: boolean;
+  /** Cards (company-card.ts). monthly: the monthly top-up's, when it isn't
+   *  the main one. companies: their own card, their own billing details */
+  cards?: { monthly: string | null; companies: { id: string; name: string; card: { label: string; gone: boolean; renewals: boolean } | null; details: boolean }[] };
   /** The monthly top-up running (monthly-topup.ts), or null */
   monthly?: { amountUsd: number; status: string; nextChargeOn: string | null } | null;
   /** The amount filled in (the agent's propose, /pricing), USD */
@@ -276,12 +277,11 @@ ${v.toppedUp ? "" : `<div><dt>Free this month</dt><dd>${m(v.allowance.usedUsd)} 
 </dl>
 </section>`;
   const card = `<section class="card">
-<h3>${v.card ? "Card and auto-recharge" : "Add a card"}</h3>
+<h3>${v.card ? "Top up and auto-recharge" : "Add a card"}</h3>
 <form method="post" action="/billing"><input type="hidden" name="op" value="topup">
 <div class="row"><span class="muted">${v.card ? "Top up" : "First top-up"}</span>${moneyInput(v.card ? "Pay (USD)" : "Pay and save a card (USD)", `name="amount" type="number" min="10" max="1000" value="20"`)}
 <label class="check"><input type="checkbox" name="auto" value="1"${v.autoOn || !v.card ? " checked" : ""}> Auto-recharge: below $5, add $20</label></div>
-<div class="row">${mandateBox(brand)}</div>
-<div class="row"><button type="submit"${v.card ? ` class="sec"` : ""}>${v.card ? "Pay" : "Add card"}</button></div>
+${v.card ? "" : `<div class="row">${mandateBox(brand)}</div>\n`}<div class="row"><button type="submit"${v.card ? ` class="sec"` : ""}>${v.card ? "Pay" : "Add card"}</button></div>
 </form>
 ${v.card ? `<div class="row"><span class="muted">Auto-recharge ${v.autoOn ? `on: below ${m(v.belowUsd)}, add ${m(v.amountUsd)}` : "off"}</span><span class="acts"><form method="post" action="/billing"><input type="hidden" name="op" value="auto"><input type="hidden" name="on" value="${v.autoOn ? "0" : "1"}"><button type="submit" class="sec sm">${v.autoOn ? "Turn off" : "Turn on"}</button></form></span></div>` : ""}
 </section>`;
@@ -301,7 +301,7 @@ ${v.card ? `<div class="row"><span class="muted">Auto-recharge ${v.autoOn ? `on:
     ? `<section class="card"><h3>Last month<small>${escapeHtml(v.statement.month)}</small></h3><table>${row("Cost", m(v.statement.costUsd))}${v.statement.earnedUsd ? row("Builder share", m(v.statement.earnedUsd)) + row("Net", m(v.statement.netUsd), "tot") : ""}</table></section>`
     : "";
   const usage = v.fin ? statement : companies && statement ? `<div class="grid">${companies}${statement}</div>` : companies || statement;
-  const links = `${v.oldInvoices ? `<form method="post" action="/billing"><input type="hidden" name="op" value="portal"><button type="submit" class="link">Old plan: invoices</button></form>` : ""}<a href="/pricing">Pricing</a>`;
+  const links = `<a href="/pricing">Pricing</a>`;
   return shell(
     `Billing — ${brand.name}`,
     `<div class="head"><h1>Billing</h1></div>
@@ -312,6 +312,7 @@ ${dailyChartsHTML(v.daily, chartLinks(null))}
 ${v.fin ? companies : ""}
 ${monthlyHTML(v, brand)}
 <div class="grid">${card}${limits}</div>
+${cardsHTML(v)}
 ${v.fin ? historyHTML(v.fin) + recurringHTML(v.fin) + usage : usage}`,
     brand,
     links,
@@ -319,6 +320,41 @@ ${v.fin ? historyHTML(v.fin) + recurringHTML(v.fin) + usage : usage}`,
     v.approvals,
     v.me ?? null
   );
+}
+
+/** The one place for cards and billing details: which card pays for what,
+ *  each with its change. */
+function cardsHTML(v: BillingV3View): string {
+  if (!v.cards) return "";
+  const act = (op: string, text: string, company = "", label = "") =>
+    `<form method="post" action="/billing"><input type="hidden" name="op" value="${op}">${company ? `<input type="hidden" name="company" value="${escapeHtml(company)}">` : ""}<button type="submit" class="sec sm"${label ? ` aria-label="${escapeHtml(label)}"` : ""}>${escapeHtml(text)}</button></form>`;
+  const line = (name: string, val: string, note: string, acts: string) =>
+    `<div class="row"><span><b>${escapeHtml(name)}</b> ${escapeHtml(val)}${note ? `<br><small class="muted">${escapeHtml(note)}</small>` : ""}</span><span class="acts">${acts}</span></div>`;
+  const own = v.cards.companies.filter((c) => c.card || c.details);
+  const without = v.cards.companies.filter((c) => !c.card);
+  const monthly = v.cards.monthly ? ` Your monthly top-up is charged to ${v.cards.monthly} now: Change card moves it too.` : "";
+  return `<section class="card" id="cards">
+<h3>Cards and billing details</h3>
+${line("Main card", v.card ?? "none", `Pays for your wallet, auto-recharge, the monthly top-up and every company without a card of its own.${monthly}`, (v.card ? act("card", "Change card") : "") + act("portal", "Billing details and invoices"))}
+${own
+  .map((c) =>
+    line(
+      c.name,
+      c.card ? c.card.label : "main card",
+      !c.card
+        ? ""
+        : c.card.gone
+          ? "This card no longer works. Nothing is charged for this company until you change or remove it."
+          : c.card.renewals
+            ? "Only for this company: domains, their renewals and orders you confirm."
+            : "Only for this company: domains and orders you confirm. Renewals come from your wallet until you change this card.",
+      (c.card ? act("card", "Change", c.id, `Change ${c.name}'s card`) + act("card-remove", "Remove", c.id, `Remove ${c.name}'s card`) : "") + (c.details ? act("portal", "Details and invoices", c.id, `${c.name}: billing details and invoices`) : "")
+    )
+  )
+  .join("\n")}
+${without.length ? `<form method="post" action="/billing" class="row"><input type="hidden" name="op" value="card"><select name="company" aria-label="Company" required><option value="">Company</option>${without.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join("")}</select><button type="submit" class="sec sm">Give it its own card</button></form>` : ""}
+<p class="note">Usage, phone numbers and ad balance aren't split: a company with its own card still uses your shared wallet for usage and its phone number. A card you pay with once on Stripe's page never replaces one of these. After a change, allow Agents buying again on your account page.</p>
+</section>`;
 }
 
 /** The monthly top-up's part of /billing: what runs, or the form that

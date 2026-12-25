@@ -26,6 +26,8 @@
 //
 // Light imports only: wallet-stripe.ts (in the first part) reads it.
 import type { Brand } from "../../platform/brand";
+import { ownCard } from "./company-card";
+import { shownCard } from "../../platform/pricing";
 import { payerOf, type PayerEnv } from "./payer-of";
 
 export const MANDATE = {
@@ -248,16 +250,20 @@ export interface AgentPayer {
   sellerPayerId: string;
   mandate: Mandate | null;
   email: string | null;
-  /** Their saved card (an order they say yes to is paid with it, mandate or not) */
-  card: { pm: string; customer: string; label: string } | null;
-  why: "ok" | "seller" | "none" | "off" | "card";
+  /** The card that pays for this company (an order they say yes to is paid
+   *  with it, mandate or not): its own, else their main one. Its own is
+   *  gone: null, no other */
+  card: { pm: string; customer: string; label: string; own: boolean } | null;
+  /** "own": the company has its own card, and the mandate is for the main one only */
+  why: "ok" | "seller" | "own" | "none" | "off" | "card";
 }
 export async function agentPayer(env: PayerEnv, payerCompanyId: string, sellerCompanyId: string): Promise<AgentPayer | null> {
   if (payerCompanyId === sellerCompanyId) return null;
   const [payer, seller] = await Promise.all([payerOf(env, payerCompanyId), payerOf(env, sellerCompanyId)]);
   if (!payer || !seller) return null;
-  const [mandate, card, tied] = await Promise.all([
+  const [mandate, own, card, tied] = await Promise.all([
     mandateRecord(env.DB, payer.userId),
+    ownCard(env.DB, payer.userId, payerCompanyId),
     env.DB.prepare(`SELECT w.payment_method_id AS pm, w.card_label AS label, b.stripe_customer_id AS customer, u.email AS email FROM "user" u LEFT JOIN wallet w ON w.user_id = u.id LEFT JOIN user_billing b ON b.user_id = u.id WHERE u.id = ?`)
       .bind(payer.userId)
       .first<{ pm: string | null; label: string | null; customer: string | null; email: string | null }>(),
@@ -268,12 +274,14 @@ export async function agentPayer(env: PayerEnv, payerCompanyId: string, sellerCo
   const why: AgentPayer["why"] =
     seller.ownerId === payer.userId || seller.userId === payer.userId || !!tied?.tied
       ? "seller"
-      : !mandate
+      : own
+        ? "own"
+        : !mandate
         ? "none"
         : !mandateOn(mandate)
           ? "off"
           : !card?.pm || card.pm !== mandate.paymentMethod || card.customer !== mandate.customer
             ? "card"
             : "ok";
-  return { userId: payer.userId, ownerId: payer.ownerId, sellerPayerId: seller.userId, mandate, email: card?.email ?? null, card: card?.pm && card.customer ? { pm: card.pm, customer: card.customer, label: card.label || "card" } : null, why };
+  return { userId: payer.userId, ownerId: payer.ownerId, sellerPayerId: seller.userId, mandate, email: card?.email ?? null, card: own ? (own.gone ? null : { pm: own.paymentMethod, customer: own.customer, label: shownCard(own.label) || "card", own: true }) : card?.pm && card.customer ? { pm: card.pm, customer: card.customer, label: shownCard(card.label) || "card", own: false } : null, why };
 }

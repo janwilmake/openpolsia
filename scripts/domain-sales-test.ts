@@ -18,7 +18,8 @@
 // any other request fails the test. Node's SQLite stands in for D1, with
 // every migration applied.
 // Run: npm run check:domain-sales (scripts/check.mjs bundles it).
-import { companyCardRow, companyCustomer, companyStripe } from "../src/capabilities/payments/company-card";
+import { cardGone, companyCardRow, saveOwnCard } from "../src/capabilities/payments/company-card";
+import { companyCustomer, companyStripe } from "../src/capabilities/payments/company-stripe";
 import { pruneRetention } from "../src/platform/retention-list";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -1160,7 +1161,12 @@ async function registered(db: DatabaseSync, env: any, domain = "mybakery.com", d
   const expires = new Date(Date.now() + daysLeft * DAY).toISOString();
   db.prepare(`UPDATE domain_registration SET expires_at = ? WHERE domain = ?`).run(expires, domain);
   cf.registrations.get(domain)!.expires_at = expires;
+  givenBefore(db);
   return reg(db, domain)!;
+}
+/** Its card was given before company_card existed: it pays the company's domains, not their renewals */
+function givenBefore(db: DatabaseSync) {
+  db.exec(`UPDATE company_card SET chosen_at = NULL, payment_method_id = NULL`);
 }
 
 await test("renewal: charged once 35 days before expiry (renewal price + 10%, idempotent key); not before; paid but not renewed at Cloudflare 25 days before: the owner looks", async () => {
@@ -2071,7 +2077,7 @@ await test("Stripe Tax: Checkout with automatic tax, billing address, VAT id and
   assert.match(on.custom_text.submit.message, /pays only this and isn't saved/);
   const kept = checkoutParams({}, { ...input, saveCardFor: "Acme" }) as any;
   assert.equal(kept.payment_intent_data.setup_future_usage, "off_session");
-  assert.match(kept.custom_text.submit.message, /saved as Acme's own: its later domains can be charged to it, never another company's/);
+  assert.match(kept.custom_text.submit.message, /saved as Acme's own: its later domains and renewals can be charged to it, never another company's/);
   const off = checkoutParams({}, input) as any;
   for (const k of ["automatic_tax", "billing_address_collection", "tax_id_collection", "customer_update"]) assert.equal(off[k], undefined, k);
   assert.equal(off.line_items[0].price_data.tax_behavior, undefined);
@@ -2515,6 +2521,7 @@ async function withSavedCard(next: string[], extra: Record<string, unknown> = {}
   cf.prices.set("one.com", { registrable: true });
   await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "one.com", save: "1" });
   await pay(env, db, "one.com");
+  givenBefore(db);
   for (const n of next) cf.prices.set(n, { registrable: true });
   stripeCalls.length = 0;
   return { db, d1, env };
@@ -2793,6 +2800,44 @@ await test("a purchase for one company never changes whose name is on another co
   }
 });
 
+await test("renewals: charged to the company's own card once its owner chose one, not the wallet; within the limits; declined or gone: no other card, no wallet, the owner emailed", async () => {
+  resetCf();
+  emails.length = 0;
+  chargeMode = "succeeded";
+  const { db, d1 } = freshDb();
+  const v3 = envOf(d1, { PRICING_V3_BILLING_FROM: "2020-01-01T00:00:00Z" });
+  for (const d of ["paid.com", "dear.com", "declined.com", "gone.com"]) {
+    await registered(db, v3, d, d === "paid.com" ? 34 : 60);
+    // (bought long ago: not today's most per company)
+    db.exec(`UPDATE domain_registration SET paid_at = '2026-01-01T00:00:00Z'`);
+  }
+  adaWallet(db, 500);
+  const due = (d: string) => db.prepare(`UPDATE domain_registration SET expires_at = ? WHERE domain = ?`).run(new Date(Date.now() + 34 * DAY).toISOString(), d);
+  await saveOwnCard(d1, { companyId: "c1", userId: "u1", customer: "cus_c1", paymentMethod: "pm_own", label: "Visa •••• 7777" });
+  const debits = () => q(db, `SELECT 1 FROM wallet_ledger WHERE kind = 'domain'`).length;
+  stripeCalls.length = 0;
+  assert.deepEqual(await runDomainRenewals(v3), { charged: 1, failed: 0 });
+  assert.deepEqual(stripeCalls.filter((c) => c.op === "charge").map((c) => [c.args.customer, c.args.paymentMethod]), [["cus_c1", "pm_own"]]);
+  assert.equal(debits(), 0);
+  // Above the owner's limit: not charged, told
+  due("dear.com");
+  db.exec(`UPDATE wallet SET purchase_limit_cents = 100 WHERE user_id = 'u1'`);
+  assert.deepEqual(await runDomainRenewals(v3), { charged: 0, failed: 0 });
+  assert.ok(emails.some((m) => /renewing dear\.com/.test(m.subject)));
+  db.exec(`UPDATE wallet SET purchase_limit_cents = 5000 WHERE user_id = 'u1'; UPDATE domain_registration SET auto_renew = 0 WHERE domain = 'dear.com'`);
+  due("declined.com");
+  chargeMode = "declined";
+  assert.deepEqual(await runDomainRenewals(v3), { charged: 0, failed: 1 });
+  chargeMode = "succeeded";
+  await cardGone(d1, "pm_own");
+  due("gone.com");
+  stripeCalls.length = 0;
+  assert.deepEqual(await runDomainRenewals(v3), { charged: 0, failed: 1 });
+  assert.equal(stripeCalls.filter((c) => c.op === "charge").length, 0);
+  assert.equal(debits(), 0, "never the wallet instead");
+  for (const d of ["declined", "gone"]) assert.ok(emails.some((m) => new RegExp(d + "\\.com wasn't renewed").test(m.subject)), d);
+});
+
 await test("a company's own card that fails: Stripe's page, no other card tried; gone at Stripe: none is offered, not the main one", async () => {
   const { db, env } = await withSavedCard(["fails.com"]);
   const at = new Date().toISOString();
@@ -2924,13 +2969,6 @@ await test("updateCompany: a taken slug saves no company details either", async 
 
 // ---------- In the client's name, and handed over (the agency model) ----------
 
-// SetupIntents of setup-mode Checkout pages (a card for renewals, opened before the /card route went), faked like the rest
-const setupIntents = new Map<string, { status: string; paymentMethod: string | null; customer: string | null; metadata: Record<string, string> }>();
-domainStripe.setupCard = async (_env, id) => {
-  const si = setupIntents.get(id);
-  if (!si) throw new Error("no such setup intent " + id);
-  return si;
-};
 /** A company handed over by a members transfer, as completeTransfer leaves it: the
  *  new owner (u2) owns the company and its domains, the old owner's card is gone */
 function handOver(db: DatabaseSync, domain: string) {
@@ -3398,7 +3436,7 @@ await test("handed over while the renewal run is under way (after it listed the 
   assert.equal(reg(db, "mybakery.com")!.renewal_failed_for, null, "not failed either: the next run sees the new owner");
 });
 
-await test("handed over: no /card page any more; a setup-mode page opened before still saves the new owner's card (nothing charged); renewals use it; the maker's late payment counts but never saves the maker's card", async () => {
+await test("handed over: no /card page any more; the maker's late payment counts but never saves the maker's card", async () => {
   resetCf();
   emails.length = 0;
   stripeCalls.length = 0;
@@ -3412,23 +3450,6 @@ await test("handed over: no /card page any more; a setup-mode page opened before
   const r = await route(env, "POST", "/api/company/c1/registrations/mybakery.com/card", {}, "u2");
   assert.equal(r, null, "not a route here any more (never the DNS form either)");
   assert.equal(stripeCalls.length, before);
-  // A page opened before the deploy, completed now (the metadata the removed /card route gave it)
-  const co = { metadata: { op_kind: "domain_renewal_card", registration_id: reg(db, "mybakery.com")!.id, domain: "mybakery.com", company_id: "c1", user_id: "u2" } };
-  // Someone else's setup (the old owner's id in it) saves nothing
-  setupIntents.set("seti_maker", { status: "succeeded", paymentMethod: "pm_maker2", customer: "cus_ada", metadata: { ...co.metadata, user_id: "u1" } });
-  await webhook(env, "checkout.session.completed", { id: "cs_s0", object: "checkout.session", mode: "setup", status: "complete", setup_intent: "seti_maker", metadata: { ...co.metadata, user_id: "u1" } });
-  assert.equal(reg(db, "mybakery.com")!.payment_method_id, null);
-  // The new owner's: saved with their customer
-  setupIntents.set("seti_bob", { status: "succeeded", paymentMethod: "pm_bob", customer: "cus_bob", metadata: co.metadata });
-  const res = await webhook(env, "checkout.session.completed", { id: "cs_s1", object: "checkout.session", mode: "setup", status: "complete", setup_intent: "seti_bob", metadata: co.metadata });
-  assert.equal(res.status, 200);
-  assert.deepEqual([reg(db, "mybakery.com")!.payment_method_id, reg(db, "mybakery.com")!.stripe_customer_id], ["pm_bob", "cus_bob"]);
-  assert.equal(stripeCalls.filter((c) => c.op === "charge").length, 0, "nothing charged by adding it");
-  // Due: charged to the new owner's card
-  db.prepare(`UPDATE domain_registration SET expires_at = ? WHERE domain = 'mybakery.com'`).run(new Date(Date.now() + 34 * DAY).toISOString());
-  assert.deepEqual(await runDomainRenewals(env), { charged: 1, failed: 0 });
-  const charge = stripeCalls.filter((c) => c.op === "charge")[0].args;
-  assert.deepEqual([charge.customer, charge.paymentMethod, charge.metadata.user_id], ["cus_bob", "pm_bob", "u2"]);
   // Next year: a renewal page the old owner opened before the handover, paid late: it counts, but their card isn't saved
   const exp = new Date(Date.now() + 30 * DAY).toISOString();
   db.prepare(`UPDATE domain_registration SET expires_at = ?, renewal_paid_for = NULL, renewal_paid_pi = NULL, renewal_failed_for = ? WHERE domain = 'mybakery.com'`).run(exp, exp);
@@ -3437,7 +3458,7 @@ await test("handed over: no /card page any more; a setup-mode page opened before
   await webhook(env, "checkout.session.completed", { id: "cs_late", object: "checkout.session", mode: "payment", payment_status: "paid", payment_intent: "pi_maker_late", metadata: { op_kind: "domain_renewal", registration_id: row.id, for_expiry: exp } });
   const after = reg(db, "mybakery.com")!;
   assert.equal(after.renewal_paid_for, exp);
-  assert.deepEqual([after.payment_method_id, after.stripe_customer_id], ["pm_bob", "cus_bob"], "the new owner's card stays");
+  assert.deepEqual([after.payment_method_id, after.stripe_customer_id], [null, null], "never the maker's");
   // The new owner's own renewal by hand: paid once, their card not kept
   const exp2 = new Date(Date.now() + 31 * DAY).toISOString();
   db.prepare(`UPDATE domain_registration SET expires_at = ?, payment_method_id = NULL, stripe_customer_id = NULL WHERE domain = 'mybakery.com'`).run(exp2);

@@ -949,6 +949,11 @@ await test("webhook: Agents buying, its box ticked at the top-up: the mandate on
   assert.equal(row(), undefined, "unticked: none");
   await paid("pi_nocard", box, false);
   assert.equal(row(), undefined, "no card saved: none");
+  // Another card than the main one: paid once, it stays the main one, and no mandate on either
+  await paid("pi_other", box);
+  assert.equal(q(db, "SELECT payment_method_id AS pm FROM wallet WHERE user_id = 'u1'")[0].pm, "pm_pi_plain");
+  assert.equal(row(), undefined, "not the main card: none");
+  db.exec("UPDATE wallet SET payment_method_id = NULL WHERE user_id = 'u1'");
   await paid("pi_box", box);
   assert.deepEqual([row().month_max_cents, row().consent_page, row().payment_method_id, row().stripe_customer_id, row().card_label, row().revoked_at], [2000, "billing", "pm_pi_box", "cus_ada", "Visa •••• 4242", null]);
   assert.equal(row().consent_text, mandateText({ name: "Firmkit" }, 2000));
@@ -957,14 +962,14 @@ await test("webhook: Agents buying, its box ticked at the top-up: the mandate on
   assert.ok(row().revoked_at, "the same payment again: still off");
   await paid("pi_box2", box);
   assert.ok(row().revoked_at, "another Checkout from before the turn-off: still off");
-  assert.equal(q(db, "SELECT COUNT(*) AS n FROM wallet_ledger WHERE kind = 'topup'")[0].n, 4, "the payments credited all the same");
+  assert.equal(q(db, "SELECT COUNT(*) AS n FROM wallet_ledger WHERE kind = 'topup'")[0].n, 5, "the payments credited all the same");
   // A webhook for an account deleted since: no mandate written for it
   assert.equal(await mandateFromCheckout(d1, "u_deleted", box, { customer: "cus_gone", paymentMethod: "pm_gone" }), false);
   assert.equal(q(db, "SELECT COUNT(*) AS n FROM agent_mandate WHERE user_id = 'u_deleted'")[0].n, 0);
   // Before migration 0203: the payment is credited, the box is lost (logged)
   db.exec(`DROP TABLE agent_mandate`);
   await paid("pi_late", mandateMetadata(mandateAsk({ name: "Firmkit" }, "billing", true)));
-  assert.equal(q(db, "SELECT COUNT(*) AS n FROM wallet_ledger WHERE kind = 'topup'")[0].n, 5);
+  assert.equal(q(db, "SELECT COUNT(*) AS n FROM wallet_ledger WHERE kind = 'topup'")[0].n, 6);
 });
 
 await test("webhook: a dispute of a wallet payment whose credit went to ads holds the founder's ads, lost it bans them; one that was won does neither", async () => {

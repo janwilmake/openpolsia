@@ -28,7 +28,7 @@ import { linkSite } from "../../platform/brand";
 import { lastReconciledAt, raiseAllowed } from "../../platform/usage";
 import { CONSENT_HEADERS, deleteMessagePageHTML, walletConfirmPageHTML } from "../../mcp/pages/mcp-consent";
 import { WALLET, companyCap, expiringView, money, setAutoRecharge, setCompanyCap, walletSettings, walletView } from "./wallet";
-import { CREDIT_TERMS, notifyCompanies, walletStripe } from "./wallet-stripe";
+import { CREDIT_TERMS, notifyCompanies, topUpPage, walletStripe } from "./wallet-stripe";
 import { AGENT_SPEND, setSpendLimit, spendLimits } from "./agent-spend";
 import { changeMonthly, linkHasTrial, monthlyOf, monthlyView } from "./monthly-topup";
 import { MONTHLY } from "../../platform/pricing";
@@ -164,11 +164,13 @@ export async function runWalletTool(env: Env, c: WalletCaller, name: string, a: 
       if (!(await reserveDailyLimit(db, `wallet_topup_link:${c.grantId}`, TOP_UP_LINKS_PER_DAY))) return fail(`Limit: ${TOP_UP_LINKS_PER_DAY} top-up links a day. Try again tomorrow (UTC).`);
       const brand = linkSite(c.origin).brand;
       const customer = await walletStripe.customer(env, c.userId, user.email);
-      const url = await walletStripe.topUpSession(env, { customer, cents, userId: c.userId, saveCard: a.saveCard === true, returnUrl: c.origin + "/dashboard", brand });
+      const saved = await walletSettings(db, c.userId);
+      const hadCard = saved.paymentMethod ? saved.card || "the saved card" : null;
+      const url = await topUpPage(env, { customer, cents, userId: c.userId, saveCard: a.saveCard === true, returnUrl: c.origin + "/dashboard", brand });
       return answer({
         url,
         amountUsd: cents / 100,
-        ...(a.saveCard === true ? { saveCard: true } : {}),
+        ...(a.saveCard === true ? (hadCard ? { saveCard: false, mainCard: `Stays ${hadCard}: a card paid with here pays only this top-up. The founder changes the main card on ${c.origin}/billing.` } : { saveCard: true }) : {}),
         note: `Give the founder this link: Stripe's own checkout page. Nothing is charged until they pay there; the credit arrives when Stripe confirms the payment. ${CREDIT_TERMS(brand)}`,
         ...((await spendingOn(env)) ? {} : { spending: PAUSED })
       });

@@ -1031,7 +1031,7 @@ await test("an order in another company's app: a code only for the payer with a 
     // Ours first: the price, the card, the address and the seller's slug; the seller's own words last, in quotes
     const lines = w.split("\n").slice(1, -1);
     assert.deepEqual(lines, [
-      "€24.95 is charged to the saved card (visa 4242) now, for an order at shirts--cas-co.openpolsia.app.",
+      "€24.95 is charged to the account's main card (Visa •••• 4242) now, for an order at shirts--cas-co.openpolsia.app.",
       'The seller is another company, cas-co (its app shirts): delivery, returns and refunds are with them. It is ordered for "Acme".',
       "If the order isn't placed, the payment goes back to the card. If that refund fails, we keep trying, and a person at our side and the seller are told; until it works the money is with the seller.",
       `Sent to the seller: POST ${SHIRT} with: {"size":"M","to":"Main St 1"} (application/json)`,
