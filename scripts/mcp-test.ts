@@ -762,6 +762,8 @@ await test("the company tools are exactly the one access level: the old Build to
       "testAppWrite", "shareLinks",
       // The founder, signed in, on one of the company's apps (app-call.ts); useApp also on another company's open app (/mcp/latest)
       "callApp", "useApp",
+      // The company's own Linux computer (tools/computer.ts; /mcp/latest only)
+      "computer",
       // What the platform covers for the business, and other MCP servers for its gaps (fit.ts)
       "businessFit", "readSkill",
       // How a page looks (app-browser.ts)

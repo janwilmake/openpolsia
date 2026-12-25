@@ -1,7 +1,7 @@
 // What the cloud computer does (computer.ts has the shape and the rules):
 // who may use it, a result by its link, the way out, and the object's work.
 // In the Worker's second part: only a computer in use loads it.
-import { companyRegion, inRegion, type CompanyRegion } from "../../platform/company-region";
+import { companyDo, companyRegion, inRegion, type CompanyRegion } from "../../platform/company-region";
 import { BOX_IMAGE, BoxSlow, aptInstall, boxIn, boxOf, boxOut, boxSh as boxShell, inTime, type Box } from "../../platform/container";
 import { onPlatformDomain, onSitesDomain } from "../../platform/hosts";
 import { outsideEuRefusal } from "../../platform/outside-eu";
@@ -70,6 +70,48 @@ export async function computerCall(env: Env, p: AppComputerProps, who: Who, op: 
     const ns = inRegion(env.COMPUTERS, await companyRegion(env, caller));
     const stub = ns.get(ns.idFromName(`${p.companyId}:${p.app}:${p.env}:${caller}`)) as unknown as ComputerWork;
     return { ...(await stub.op(caller, op as Op, args)), own };
+  } catch (e) {
+    console.error("computer", op, String((e as Error)?.message || e).slice(0, 200));
+    return no("failed", "Something went wrong on our side. Try again in a minute.");
+  }
+}
+
+// ---------- A company's own computer ----------
+
+/** May this company have its own computer (the tool "computer")? For now
+ *  only the companies of the platform's own founder: whoever owns
+ *  ComputerPlease. COMPUTER_MAY_OPEN doesn't open this one */
+export async function computerFor(env: Env, companyId: string): Promise<boolean> {
+  const [ours, theirs] = await Promise.all([ownerOf(env.DB, COMPUTER_COMPANY), ownerOf(env.DB, companyId)]);
+  return !!ours && ours.id === theirs?.id;
+}
+/** Who asked for a job: files move with this connection's rights, checked again each time */
+export interface OwnBy {
+  grantId: string;
+  origin: string;
+}
+/** What the object asks of its company (company-do.ts computerDoor); limit:
+ *  the founder's click on a higher one (wallet-tools.ts walletPage) */
+export type DoorOp = "hold" | "settle" | "in" | "out" | "save" | "limit";
+export interface DoorArgs {
+  id?: string;
+  ms?: number;
+  path?: string;
+  by?: OwnBy;
+  bytes?: Uint8Array;
+  usd?: number;
+}
+export type DoorAnswer = { error?: string; bytes?: Uint8Array; url?: string; saved?: string };
+
+/** One call to the company's own computer, from its own tools only
+ *  (mcp/tools/computer.ts). Another object than the one it has with
+ *  ComputerPlease; its minutes are the wallet's (ComputerWork.topUp). */
+export async function ownComputer(env: Env, companyId: string, op: "run" | "jobs" | "stop" | "peek", args: Record<string, unknown>): Promise<Answer> {
+  try {
+    if (!(await computerFor(env, companyId)) || !env.COMPUTERS || (env as { LOCAL_DEV?: string }).LOCAL_DEV) return no("no", OWN_CLOSED);
+    if (allStopped(env)) return no("limit", OUT.halt);
+    const ns = inRegion(env.COMPUTERS, await companyRegion(env, companyId));
+    return await (ns.get(ns.idFromName(`own:${companyId}`)) as unknown as ComputerWork).op(companyId, op, args, true);
   } catch (e) {
     console.error("computer", op, String((e as Error)?.message || e).slice(0, 200));
     return no("failed", "Something went wrong on our side. Try again in a minute.");
@@ -186,6 +228,8 @@ export async function wayOut(request: Request, env: Env, p: WayProps | undefined
 
 interface State {
   company: string;
+  /** The company's own (ownComputer): its minutes are the wallet's */
+  own?: boolean;
   phase: "off" | "boot" | "ready" | "closing";
   /** Since when it is in this phase */
   since: number;
@@ -239,9 +283,27 @@ const OUT: Record<string, string> = {
   busy: "All computers are in use right now, so it stopped. Your files in /work are kept; try again in a while.",
   gone: "The computer went away by itself (a fault on our side, or something on it stopped it). Files since the last save are lost; the time was given back."
 };
+export const OWN_CLOSED = "The computer isn't available for this company yet.";
 const RETRY = "The computer couldn't be started. Nothing was counted. Try again in a few minutes.";
 const TICK = 5_000;
 const SNAPSHOT_MS = 14 * DAY;
+/** What a job is, kept with it. A "run" of the company's own computer has
+ *  its files in and out around the command (step) */
+interface JobArg {
+  cmd?: string;
+  path?: string;
+  url?: string;
+  files?: string[];
+  saves?: { from: string; to: string }[];
+  by?: OwnBy;
+  step?: "in" | "cmd" | "out";
+}
+const argOf = (j: Job) => JSON.parse(j.arg) as JobArg;
+/** Files are moving, no command runs */
+const moving = (j: Job) => j.kind !== "run" || ["in", "out"].includes(argOf(j).step ?? "");
+/** A result up to this size goes to its company in one call (text becomes a
+ *  document there); a larger one by an upload link */
+const DIRECT_BYTES = 10 * 1024 * 1024;
 /** A message of ours, for the caller */
 class Said extends Error {}
 
@@ -253,6 +315,13 @@ export class ComputerWork {
   private live = new Map<string, AbortController>();
   private polling: Promise<void> | null = null;
   private saving: Promise<unknown> | null = null;
+  /** The company's own computer (State.own) */
+  private own = false;
+  /** Calls that may just have got minutes for a start that comes */
+  private asking = 0;
+  private holding: Promise<void> | null = null;
+  /** Why the company gave no more minutes */
+  private refused?: string;
 
   constructor(
     private ctx: DurableObjectState,
@@ -271,6 +340,8 @@ export class ComputerWork {
       `jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, arg TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, began INTEGER, ended INTEGER, exit INTEGER, most INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, note TEXT, result TEXT)`,
       `kept (path TEXT PRIMARY KEY, key TEXT NOT NULL, size INTEGER NOT NULL, mtime REAL NOT NULL, sign TEXT)`,
       `links (token TEXT PRIMARY KEY, key TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, type TEXT NOT NULL, ends INTEGER NOT NULL)`,
+      // Held minutes that are over, until the company heard what they used
+      `owed (id TEXT PRIMARY KEY, ms INTEGER NOT NULL)`,
       // What its own programs sent, by host and day (30 days)
       `way (day TEXT NOT NULL, host TEXT NOT NULL, n INTEGER NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY (day, host))`
     ])
@@ -358,20 +429,77 @@ export class ComputerWork {
     if (why === "gone") {
       const back = Math.max(0, Math.min(r.used, L.backMs, L.backMonthMs - this.month(now, "back")));
       this.sql.exec(`UPDATE runs SET back = ? WHERE id = ?`, back, r.id);
-      if (back) this.grant(`back-${r.id}`, back, 90, now);
+      if (back && !this.own) this.grant(`back-${r.id}`, back, 90, now);
+      // (held minutes of this run, not told yet: they just weren't used)
+      let give = this.own ? back : 0;
+      for (const g of this.rows<{ id: string; n: number }>(`SELECT id, ms - left AS n FROM grants WHERE id LIKE 'hold-%' ORDER BY at DESC`)) {
+        const n = Math.min(give, g.n);
+        this.sql.exec(`UPDATE grants SET left = left + ? WHERE id = ?`, n, g.id);
+        give -= n;
+      }
     } else if (r.used < L.leastMs) this.take(r.id, L.leastMs - r.used, now, now);
     this.sql.exec(`UPDATE runs SET ended = ?, why = ? WHERE id = ?`, now, why, r.id);
     this.sql.exec(`DELETE FROM way WHERE day < ?`, new Date(now - 30 * DAY).toISOString().slice(0, 10));
   }
   /** One line per run in our logs: who, how long, how much its own programs sent and where to */
   private told(s: State, why: string): void {
-    const r = this.rows<{ ready: number; ended: number; used: number; out: number }>(`SELECT ready, ended, used, out FROM runs ORDER BY id DESC LIMIT 1`)[0];
+    const r = this.rows<{ ready: number; ended: number; used: number; out: number }>(`SELECT ready, ended, used - back AS used, out FROM runs ORDER BY id DESC LIMIT 1`)[0];
     const hosts = this.rows<{ host: string; bytes: number }>(`SELECT host, SUM(bytes) AS bytes FROM way WHERE day >= ? GROUP BY host ORDER BY bytes DESC LIMIT 5`, new Date(r?.ready ?? 0).toISOString().slice(0, 10));
     if (r) console.log("computer run", JSON.stringify({ company: s.company, why, seconds: Math.round((r.ended - r.ready) / 1000), counted: Math.round(r.used / 1000), out: r.out, hosts }));
   }
   /** Minutes the app gives, once per id */
   private grant(id: string, ms: number, days: number, now = Date.now()): boolean {
     return this.rows(`INSERT INTO grants (id, ms, left, at, ends) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING RETURNING id`, id, ms, ms, now, now + days * DAY).length > 0;
+  }
+
+  // ---------- The company's own: minutes from its wallet ----------
+  //
+  // Held there in blocks (apps.ts computerHold) before they are used, a
+  // grant "hold-..." here; told what was used once the computer is off. Each
+  // id counts once there, so telling it again is safe. What the company
+  // never hears about costs nothing (usage.ts expireHolds).
+
+  private async door(op: DoorOp, a: DoorArgs): Promise<DoorAnswer> {
+    return (companyDo(this.bindings, (await this.state())!.company) as unknown as { computerDoor(op: DoorOp, a: DoorArgs): Promise<DoorAnswer> }).computerDoor(op, a);
+  }
+  /** Asks for minutes when fewer than `need` are left; the app's come from its grants */
+  private async topUp(need: number = L.leastMs): Promise<void> {
+    if (!this.own || this.charge() >= need) return;
+    await (this.holding ??= this.hold(Math.max(L.holdMs, need)).finally(() => (this.holding = null)));
+  }
+  private async hold(ms: number): Promise<void> {
+    const id = `hold-${crypto.randomUUID()}`;
+    // First here, as nothing used: when the answer gets lost, the alarm lets it go
+    this.sql.exec(`INSERT INTO owed (id, ms) VALUES (?, 0)`, id);
+    const at = await this.store.getAlarm();
+    if (at === null || at > Date.now() + MIN) await this.store.setAlarm(Date.now() + MIN);
+    const r = await this.door("hold", { id, ms }).catch(() => ({ error: "The wallet didn't answer: try again in a minute.", lost: true }));
+    this.refused = r.error;
+    if (r.error && "lost" in r) return;
+    this.store.transactionSync(() => {
+      this.sql.exec(`DELETE FROM owed WHERE id = ?`, id);
+      if (!r.error) this.grant(id, ms, 2);
+    });
+  }
+  /** Off, and nothing waits: what the held minutes were used for, to the company */
+  private async settle(): Promise<void> {
+    const s = await this.state();
+    if (!s || !this.own || this.holding) return;
+    if (s.phase === "off" && !this.asking && !this.rows(`SELECT 1 FROM jobs WHERE state = 'queued' LIMIT 1`).length)
+      this.store.transactionSync(() => {
+        this.sql.exec(`INSERT INTO owed (id, ms) SELECT id, ms - left FROM grants WHERE id LIKE 'hold-%'`);
+        this.sql.exec(`DELETE FROM grants WHERE id LIKE 'hold-%'`);
+      });
+    for (const o of this.rows<{ id: string; ms: number }>(`SELECT id, ms FROM owed`)) {
+      await this.door("settle", o);
+      this.sql.exec(`DELETE FROM owed WHERE id = ?`, o.id);
+    }
+  }
+  private unsettled = (): boolean => this.own && this.rows(`SELECT id FROM owed UNION SELECT id FROM grants WHERE id LIKE 'hold-%' LIMIT 1`).length > 0;
+  /** Why it is off or can't start, in this computer's words */
+  private why(code: string): string {
+    if (this.own && code === "credit") return `${this.refused ?? "There is no money for more minutes."} The computer is off; files in ${WORK} are kept for 7 days.`;
+    return this.own && code === "closed" ? OWN_CLOSED : OUT[code];
   }
 
   // ---------- Calls ----------
@@ -382,10 +510,19 @@ export class ComputerWork {
    *  places: our own transfers in fetchIn, saveTo and makeLink, short answers
    *  in peek, and whatever a command itself loads or sends (curl, pip, git)
    *  only in wayOut, counted by host in the table way. */
-  async op(company: string, op: Op, a: Record<string, unknown>): Promise<Answer> {
+  async op(company: string, op: Op, a: Record<string, unknown>, own = false): Promise<Answer> {
+    this.asking++;
+    try {
+      return await this.answer(company, op, a, own);
+    } finally {
+      this.asking--;
+    }
+  }
+  private async answer(company: string, op: Op, a: Record<string, unknown>, own: boolean): Promise<Answer> {
     const now = Date.now();
     let s = await this.state();
-    if (!s) await this.store.put("s", (s = { company, phase: "off", since: now, tries: 0, touched: now }));
+    if (!s) await this.store.put("s", (s = { company, ...(own ? { own } : {}), phase: "off", since: now, tries: 0, touched: now }));
+    this.own = !!s.own;
     // (its name has the company in it: another one here is a mistake of ours)
     if (s.company !== company) throw new Error("computer: another company");
     // (an alarm can get lost: without one nothing here ends)
@@ -420,7 +557,8 @@ export class ComputerWork {
     }
 
     // The rest needs a computer that is on, so time to spend
-    if (this.charge(now) < L.leastMs) return no("credit", OUT.credit);
+    await this.topUp();
+    if (this.charge() < L.leastMs) return no("credit", this.why("credit"));
     if (this.month(now, "used") >= L.monthMs) return no("limit", OUT.month);
     await this.set(s, { touched: now });
     if (op === "peek" || op === "write") {
@@ -462,6 +600,10 @@ export class ComputerWork {
     const hash = a.order === undefined ? null : new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${kind} ${a.order}`)));
     const id = hash ? "o" + [...hash.slice(0, 10)].map((b) => b.toString(16).padStart(2, "0")).join("") : "j" + crypto.randomUUID().replace(/-/g, "").slice(0, 10);
     if (hash && this.rows(`SELECT 1 FROM jobs WHERE id = ?`, id).length) return { ...(await this.jobs({ id, wait: a.wait })), again: "This order was given before: this is that job. For a new one use a new word." };
+    // (the company's own: the same work again while it runs, as when an answer got lost)
+    const extra: JobArg = this.own && kind === "run" ? { files: a.files as string[], saves: a.saves as JobArg["saves"], by: a.by as OwnBy, step: (a.files as string[]).length ? "in" : "cmd" } : {};
+    const same = extra.step && this.rows<{ id: string }>(`SELECT id FROM jobs WHERE state IN ('queued', 'running') AND json_extract(arg, '$.cmd') = ? AND json_extract(arg, '$.files') = ? AND json_extract(arg, '$.saves') = ?`, String(a.cmd), JSON.stringify(a.files), JSON.stringify(a.saves))[0];
+    if (same) return this.jobs({ id: same.id, wait: a.wait });
     const waiting = this.rows<{ n: number }>(`SELECT COUNT(*) AS n FROM jobs WHERE state IN ('queued', 'running')`)[0].n;
     if (waiting >= L.queue) return no("limit", `There are ${waiting} jobs already: wait for them or stop some.`);
     const path = kind === "run" ? null : workPath(a.path);
@@ -482,7 +624,7 @@ export class ComputerWork {
     const minutes = a.minutes === undefined ? L.jobMs / 60_000 : Number(a.minutes);
     if (!(minutes > 0 && minutes <= L.jobMostMs / 60_000)) return no("bad", `minutes is the most this job may take: up to ${L.jobMostMs / 60_000}.`);
     const name = String(a.name || (kind === "run" ? cmd.trim().split("\n")[0] : `${kind} ${path}`)).replace(/[\u0000-\u001f]/g, " ").slice(0, 80);
-    this.sql.exec(`INSERT INTO jobs (id, kind, name, arg, state, at, most) VALUES (?, ?, ?, ?, 'queued', ?, ?)`, id, kind, name, JSON.stringify({ ...(kind === "run" ? { cmd } : { path }), ...(url ? { url } : {}) }), now, Math.round(minutes * 60_000));
+    this.sql.exec(`INSERT INTO jobs (id, kind, name, arg, state, at, most) VALUES (?, ?, ?, ?, 'queued', ?, ?)`, id, kind, name, JSON.stringify({ ...(kind === "run" ? { cmd } : { path }), ...(url ? { url } : {}), ...extra }), now, Math.round(minutes * 60_000));
     // (the last 200 jobs are remembered)
     this.sql.exec(`DELETE FROM jobs WHERE state NOT IN ('queued', 'running') AND id NOT IN (SELECT id FROM jobs ORDER BY at DESC LIMIT 200)`);
     if (await this.wake(s)) await inTime(WAIT.call, () => this.startJobs()).catch(() => {});
@@ -591,9 +733,15 @@ export class ComputerWork {
       // Taken before anything is awaited, so two calls never start one job twice
       const j = this.rows<Job>(`UPDATE jobs SET state = 'running', began = ? WHERE id = (SELECT id FROM jobs WHERE state = 'queued' ORDER BY (id LIKE 'setup%') DESC, at, rowid LIMIT 1) RETURNING *`, Date.now())[0];
       if (!j) return;
-      if (j.kind !== "run") this.move(j);
-      else await this.startRun(box, j).catch((e) => this.end(j.id, "failed", e instanceof BoxSlow ? "The computer gave no answer. Try again in a minute." : "It couldn't be started: the disk may be full. Look with: df -h /work; ls -la /work"));
+      if (moving(j)) this.move(j);
+      else await this.launch(box, j);
     }
+  }
+  private launch = (box: Box, j: Job): Promise<void> =>
+    this.startRun(box, j).catch((e) => this.end(j.id, "failed", e instanceof BoxSlow ? "The computer gave no answer. Try again in a minute." : !box.running ? OUT.gone : "It couldn't be started: the disk may be full. Look with: df -h /work; ls -la /work"));
+  /** On to a job's next step, unless it was ended meanwhile */
+  private next(id: string, step: "cmd" | "out"): Job | undefined {
+    return this.rows<Job>(`UPDATE jobs SET arg = json_set(arg, '$.step', ?), tries = 0, began = ? WHERE id = ? AND state = 'running' RETURNING *`, step, Date.now(), id)[0];
   }
   private async startRun(box: Box, j: Job): Promise<void> {
     const { cmd } = JSON.parse(j.arg) as { cmd: string };
@@ -617,7 +765,7 @@ export class ComputerWork {
     const now = Date.now();
     const all = this.rows<Job>(`SELECT * FROM jobs WHERE state = 'running'`);
     const tooLong = (j: Job) => `Stopped after ${Math.round(j.most / 60_000)} minutes, the most it was given (minutes, up to ${L.jobMostMs / 60_000}).`;
-    for (const j of all.filter((x) => x.kind !== "run")) {
+    for (const j of all.filter(moving)) {
       if (now - (j.began ?? now) > j.most) {
         this.end(j.id, "stopped", tooLong(j));
         this.live.get(j.id)?.abort(new Said(tooLong(j)));
@@ -629,7 +777,7 @@ export class ComputerWork {
       if (j.tries >= 2) this.end(j.id, "failed", "The transfer broke off. Try again with a new link.");
       else this.move(j);
     }
-    const jobs = all.filter((x) => x.kind === "run");
+    const jobs = all.filter((x) => !moving(x));
     const lines = (await boxSh(box, jobPoll(jobs.map((j) => j.id)))).split("\n");
     const disk = lines.find((l) => l.startsWith("disk "))?.split(" ");
     if (disk) {
@@ -645,6 +793,12 @@ export class ComputerWork {
       if (exit === undefined) continue;
       if (exit !== "-") {
         const code = Number(exit);
+        // It ended well: its results to the company's files, then it is done
+        const out = code === 0 && argOf(j).saves?.length ? this.next(j.id, "out") : undefined;
+        if (out) {
+          this.move(out, { seconds: Math.round((now - (j.began ?? now)) / 1000) });
+          continue;
+        }
         this.end(j.id, code === 0 ? "done" : "failed", code === 0 ? null : (code === 137 ? "It was killed, mostly for using too much memory (12 GB)." : "It ended with an error: read the output.") + full, code);
         ended = true;
       } else if (now - (j.began ?? now) > j.most) {
@@ -663,15 +817,20 @@ export class ComputerWork {
 
   // ---------- Files in and out ----------
 
-  private move(j: Job): void {
+  private move(j: Job, told: object = {}): void {
     const c = new AbortController();
     this.live.set(j.id, c);
     this.sql.exec(`UPDATE jobs SET tries = tries + 1 WHERE id = ?`, j.id);
-    const arg = JSON.parse(j.arg) as { path: string; url?: string };
+    const arg = argOf(j) as JobArg & { path: string };
     // (stop and the most it may take end it here, wherever it waits)
-    const work = inTime(undefined, (signal) => (j.kind === "get" ? this.fetchIn(j.id, arg.path, arg.url!, signal) : j.kind === "save" ? this.saveTo(arg.path, arg.url!, signal) : this.makeLink(arg.path, signal)), c.signal);
+    const work = inTime<object>(undefined, (signal) => (arg.step === "in" ? this.bringIn(j.id, arg, signal) : arg.step === "out" ? this.bringOut(arg, signal) : j.kind === "get" ? this.fetchIn(j.id, arg.path, arg.url!, signal) : j.kind === "save" ? this.saveTo(arg.path, arg.url!, signal) : this.makeLink(arg.path, signal)), c.signal);
     const done = work
-      .then((r) => this.end(j.id, "done", null, null, r))
+      .then(async (r) => {
+        if (arg.step !== "in") return this.end(j.id, "done", null, j.kind === "run" ? 0 : null, { ...told, ...r });
+        // Its files are there: now its command
+        const run = this.next(j.id, "cmd");
+        if (run) await this.launch(this.box!, run);
+      })
       .catch((e) => {
         // (never the link: only our own words)
         if (!(e instanceof Said)) console.error("computer", j.kind, String((e as Error)?.name || "error").slice(0, 40));
@@ -683,6 +842,42 @@ export class ComputerWork {
         if (s) await this.set(s, { touched: Date.now() });
       });
     this.ctx.waitUntil(done);
+  }
+  /** The company's files a command needs, at their own paths in /work */
+  private async bringIn(id: string, arg: JobArg, signal: AbortSignal): Promise<object> {
+    for (const path of arg.files!) {
+      const to = workPath(path)!;
+      const f = await this.door("in", { path, by: arg.by });
+      if (f.error) throw new Said(`${path}: ${f.error}`);
+      if (f.url) await this.fetchIn(id, to, f.url, signal);
+      else if ((await boxIn(this.box!, `mkdir -p "$(dirname ${shq(to)})" && cat > ${shq(to)}`, new Blob([f.bytes as Uint8Array<ArrayBuffer>]).stream(), signal)) !== 0) throw new Said(`${path} couldn't be written: the disk may be full.`);
+    }
+    return {};
+  }
+  /** ... and its results, to the company's files */
+  private async bringOut(arg: JobArg, signal: AbortSignal): Promise<object> {
+    const saved: string[] = [];
+    for (const { from, to } of arg.saves!) {
+      try {
+        const path = workPath(from)!;
+        const size = await this.sizeOf(path);
+        if (size <= DIRECT_BYTES) {
+          const bytes = new Uint8Array(await this.sent(path, size, signal, (body) => new Response(body).arrayBuffer()));
+          const r = await this.door("save", { path: to, bytes, by: arg.by });
+          if (r.error) throw new Said(r.error);
+          saved.push(r.saved ?? to);
+        } else {
+          const link = await this.door("out", { path: to, by: arg.by });
+          if (!link.url) throw new Said(link.error || "It can't be saved there.");
+          saved.push(((await this.saveTo(path, link.url, signal, to.split("/").pop()!)) as { savedAs: string }).savedAs);
+        }
+      } catch (e) {
+        if (signal.aborted) throw e;
+        if (!(e instanceof Said)) console.error("computer save out", String((e as Error)?.name || "error").slice(0, 40));
+        throw new Said(`The command ended well, but ${from} wasn't saved as ${to}: ${e instanceof Said ? e.message : "that broke off. It is still on the computer: save it with a new command."}${saved.length ? ` Saved: ${saved.join(", ")}.` : ""}`);
+      }
+    }
+    return { saved };
   }
   /** Our own addresses don't route back to this worker: served in-process */
   private async open(request: Request): Promise<Response> {
@@ -747,7 +942,8 @@ export class ComputerWork {
     const n = Number(await boxSh(this.box!, `[ -f ${shq(path)} ] && wc -c < ${shq(path)}`).catch(() => "0"));
     if (!(Number.isSafeInteger(n) && n > 0)) throw new Said(`There is no file ${path}, or it is empty.`);
     if (n > L.fileBytes) throw new Said(`It is ${sizeText(n)}: at most ${sizeText(L.fileBytes)} a file. Make it smaller first.`);
-    if (this.charge() < this.outMs(n)) throw new Said(OUT.credit);
+    await this.topUp(this.outMs(n));
+    if (this.charge() < this.outMs(n)) throw new Said(this.why("credit"));
     if (!this.outLeft(n)) throw new Said(`At most ${sizeText(L.outDayBytes)} a day leaves a computer, and today's is used.`);
     return n;
   }
@@ -766,9 +962,8 @@ export class ComputerWork {
     }
   }
   /** Into a company's files, with the upload link that company's AI made */
-  private async saveTo(path: string, link: string, signal: AbortSignal): Promise<object> {
+  private async saveTo(path: string, link: string, signal: AbortSignal, name = path.split("/").pop()!): Promise<object> {
     const size = await this.sizeOf(path);
-    const name = path.split("/").pop()!;
     // (the link can end in ?path=: only its address counts, the file keeps its own name)
     const to = new URL(link);
     const post = async (action: "sign" | "done", body?: string) =>
@@ -838,7 +1033,7 @@ export class ComputerWork {
       .bind(s.company, COMPUTER_COMPANY)
       .first<{ u: string; trash: number; o: string | null }>();
     if (!r) return "gone";
-    return r.trash ? "trash" : r.u === r.o || mayOpen ? "here" : "closed";
+    return r.trash ? "trash" : r.u === r.o || (mayOpen && !s.own) ? "here" : "closed";
   }
   /** Deleted for good: the computer stops, nothing is saved, and all of it
    *  goes: files (wherever they were stored), jobs, links, minutes */
@@ -990,6 +1185,7 @@ export class ComputerWork {
   async alarm(): Promise<void> {
     let s = await this.state();
     if (!s) return;
+    this.own = !!s.own;
     // (Cloudflare may end this one after 15 minutes: then another comes)
     await this.store.setAlarm(Date.now() + 16 * MIN);
     try {
@@ -1001,6 +1197,7 @@ export class ComputerWork {
     } catch (e) {
       console.error("computer alarm", s.phase, String((e as Error)?.message || e).slice(0, 200));
     }
+    await this.settle().catch((e) => console.error("computer: the wallet wasn't told", String((e as Error)?.message || e).slice(0, 200)));
     s = await this.state();
     if (!s) return this.store.deleteAlarm();
     const now = Date.now();
@@ -1010,6 +1207,7 @@ export class ComputerWork {
         await this.set(s, { phase: "boot", since: now, tries: 0, want: undefined });
         return this.store.setAlarm(now);
       }
+      if (this.unsettled()) return this.store.setAlarm(now + TICK);
       const ends = this.rows<{ n: number | null }>(`SELECT MIN(ends) AS n FROM links`)[0]?.n;
       const kept = this.rows(`SELECT 1 FROM kept LIMIT 1`).length || this.rows(`SELECT 1 FROM jobs LIMIT 1`).length;
       return this.store.setAlarm(Math.max(now + 60_000, Math.min(ends ?? Infinity, s.touched + (kept ? L.keepMs : 401 * DAY))));
@@ -1043,11 +1241,12 @@ export class ComputerWork {
     if (!box) return fail("There are no computers on this server.");
     if (s.want) return fail(OUT.asked);
     if (allStopped(this.bindings)) return fail(OUT.halt);
-    if (this.left() < L.leastMs) return fail(OUT.credit);
+    await this.topUp();
+    if (this.left() < L.leastMs) return fail(this.why("credit"));
     if (this.month(Date.now(), "used") >= L.monthMs) return fail(OUT.month);
     const where = await this.company(s).catch(() => null);
     if (where === "gone") return this.forget(s);
-    if (where !== "here") return fail(where ? OUT[where] : RETRY);
+    if (where !== "here") return fail(where ? this.why(where) : RETRY);
     const slot = await (await this.registry(s)).enter(this.ctx.id.toString());
     if (!slot.ok) return fail(OUT.busy);
     const snapshot = s.tries < 2 ? slot.snapshot : null;
@@ -1098,7 +1297,9 @@ export class ComputerWork {
     const box = this.box;
     const now = Date.now();
     if (!box?.running) return this.gone(s, now);
-    const left = this.charge(now);
+    // (the last minute: the next block, if the company has room for it)
+    if (!s.want) await this.topUp();
+    const left = this.charge();
     if (left <= 0) return this.close(s, "credit");
     if (s.want) return this.close(s, s.want);
     if (allStopped(this.bindings)) return this.close(s, "halt");
@@ -1157,10 +1358,10 @@ export class ComputerWork {
       this.endRun(why, Date.now());
       this.told(s, why);
       // What waits would start it again. (After "off" that is what was asked since: off ended the rest)
-      if (why !== "asked") this.endAll("queued", OUT[why] ?? OUT.asked);
+      if (why !== "asked") this.endAll("queued", this.why(why) ?? OUT.asked);
       await this.set(s, { phase: "closing", since: Date.now(), want: why });
     }
-    const running = this.endAll("running", OUT[why] ?? OUT.asked);
+    const running = this.endAll("running", this.why(why) ?? OUT.asked);
     const ids = running.filter((j) => j.kind === "run").map((j) => j.id);
     if (ids.length) await boxSh(box, jobKill(ids)).catch(() => {});
     await this.saving;
@@ -1177,7 +1378,7 @@ export class ComputerWork {
     const now = Date.now();
     await this.destroy();
     await this.leaves(s);
-    await this.set(s, { phase: "off", since: now, tries: 0, want: undefined, note: [OUT[why] ?? OUT.asked, lost].filter(Boolean).join(" ") });
+    await this.set(s, { phase: "off", since: now, tries: 0, want: undefined, note: [this.why(why) ?? OUT.asked, lost].filter(Boolean).join(" ") });
   }
 
   // ---------- The registry: one object per region, named "registry" ----------

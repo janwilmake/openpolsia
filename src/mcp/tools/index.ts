@@ -38,6 +38,7 @@ import { companyTrash, type ToolContext } from "./context";
 import { linkSite } from "../../platform/brand";
 import { documentTools } from "./documents";
 import { bashTools } from "./bash";
+import { computerTool } from "./computer";
 import { mailTools } from "./mail";
 import { companyInfoTools, deleteSecretTool, moveSecretTool, whoamiTool } from "./company";
 import { shareLinksTool } from "./share";
@@ -63,6 +64,7 @@ export const MCP_TOOL_NAMES = [
   "testAppWrite",
   "callApp",
   "useApp",
+  "computer",
   "screenshotPage",
   "getAnalytics",
   "shareLinks",
@@ -204,6 +206,8 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     // An own app as the founder, or another company's app with Open Access
     // as this company (app-call.ts; /mcp/latest only: unreleased.ts)
     useApp: useAppTool(ctx),
+    // The company's own Linux computer (capabilities/computer; /mcp/latest only: unreleased.ts)
+    computer: computerTool(ctx),
     // How a page looks, as an image in the chat (app-browser.ts)
     screenshotPage: screenshotPageTool(ctx),
     // ?ref= links per channel for a launch or a post (share.ts)

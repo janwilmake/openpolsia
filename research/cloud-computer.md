@@ -1,9 +1,11 @@
 # The cloud computer
 
-25 Dec 2026. A temporary Linux computer for each company, so its AI can edit video, convert files and run scripts. Two parts:
+25 Dec 2026. A temporary Linux computer for each company, so its AI can edit video, convert files and run scripts. Three parts:
 
 - **The app** `computer` of our company ComputerPlease (its own folder, not in this repo): what an AI calls through `useApp`, the prices, the know-how.
 - **The platform part** (`src/capabilities/computer/`): the binding `env.COMPUTER`, for that one app only. The app's name and the company's id (`COMPUTER_COMPANY`, never a slug or a name: those can become someone else's) are checked at the deploy and again at every call.
+
+- **The tool `computer`** (`src/mcp/tools/computer.ts`, `/mcp/latest` only): a company's own computer on the same engine, paid from its wallet. See "A company's own computer".
 
 `computer.ts` has the classes (every server loads them), `computer-work.ts` the work (behind `late()`), `computer-rules.ts` the limits and scripts. `src/platform/container.ts` is shared with the video compressor.
 
@@ -15,7 +17,23 @@ While `COMPUTER_MAY_OPEN` is false every call of another owner's company is refu
 
 One object per calling company (its id is in the object's name), in that company's region. Nothing a caller sends names an object.
 
-Names that stay: ComputerPlease's objects are `<app's company>:computer:<env>:<calling company>`. **Never change that name**: bought minutes live in the object and last a year. Reserved for computers as a feature of every company, on this same engine: object names that start with `own:` and `job:`, the binding's methods `run`, `job` and `stop`, the setting `"computer": true`, and grant ids that start with `back-` (in use: time given back) and `hold-`; an app's grant with those is refused.
+Names that stay: ComputerPlease's objects are `<app's company>:computer:<env>:<calling company>`. **Never change that name**: bought minutes live in the object and last a year. A company's own computer is `own:<company>`: another object, so the two never share files or minutes. Still reserved, for computers in every company's apps: object names that start with `job:`, the binding's methods `run`, `job` and `stop`, and the setting `"computer": true`. Grant ids that start with `back-` (time given back) and `hold-` (minutes held in a wallet) are ours; an app's grant with those is refused.
+
+## A company's own computer
+
+The tool `computer`: files of the company in, a command, results back in the company's files, a picture of one in the answer. Only for companies of the platform's own founder, also when `COMPUTER_MAY_OPEN` is true (`computerFor`); an admin or the owner; not in ChatGPT, not for an app.
+
+**Money.** `COMPUTER_USD_PER_MINUTE` (usage.ts) is the only place with the price: no mark-up comes on top. The same `usage_hold` as AI and Google Places:
+
+1. Before a start, and again when it runs low, the object asks its company for 10 minutes (`computerDoor` "hold"): a saved card, room under the month's limit and in the wallet. What is held counts towards the limit.
+2. When it is off, the object tells what was used ("settle") and repeats that every 5 seconds until it is heard. The company counts each hold's id once.
+3. Its table `owed` has a hold's id before it is asked for, so one whose answer got lost is let go at 0. A failed start: 0. Gone by itself: the time is given back, as above. A hold nobody ends is dropped after 36 hours and never counted.
+
+The same command, files and results asked again while they wait or run are the same job.
+
+**The limit a month**: $10, at most $50. The tool lowers it at once. Higher is a link that only the company's owner can confirm, signed in; it isn't in "Confirm in the chat".
+
+**Files.** The object gets no link from the AI: it asks its company with the connection that gave the job, whose rights are checked again at every file. A text comes back as a document, up to 10 MB through the object, more by an upload link that stays inside.
 
 ## Stopping them all
 
@@ -83,6 +101,11 @@ The tests (`computer`, and the app's own) run the real object and scripts in the
 13. Bytes sent by `curl` are in the count and in the log line.
 
 **Stop the test, and set `COMPUTERS_STOP`, when** one is still on 5 minutes after off or idle; one starts without a call; a start takes over 10 minutes or fails 3 times; the minutes counted differ from the clock by more than 1; or it cost over $2.
+
+**A company's own computer** (the tool `computer`, after the app's test is good)
+14. A video in, cut, saved, and seen in the chat with `look`.
+15. appUsage and the wallet have the same minutes as the log line, once.
+16. A 200 MB result (the upload link) is in the company's files.
 
 ## Releasing and going back
 

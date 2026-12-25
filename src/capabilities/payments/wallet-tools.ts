@@ -25,7 +25,8 @@ import { reserveDailyLimit } from "../../platform/caps";
 import { findToken, issueToken, oneTimeHash, peekToken, takeToken } from "../../platform/one-time";
 import { liveGrant } from "../../mcp/mcp-oauth";
 import { linkSite } from "../../platform/brand";
-import { lastReconciledAt, raiseAllowed } from "../../platform/usage";
+import { companyDo } from "../../platform/company-region";
+import { COMPUTER_USD_PER_MINUTE, lastReconciledAt, raiseAllowed } from "../../platform/usage";
 import { CONSENT_HEADERS, deleteMessagePageHTML, walletConfirmPageHTML } from "../../mcp/pages/mcp-consent";
 import { WALLET, companyCap, expiringView, money, setAutoRecharge, setCompanyCap, walletSettings, walletView } from "./wallet";
 import { CREDIT_TERMS, notifyCompanies, walletStripe } from "./wallet-stripe";
@@ -45,7 +46,7 @@ const MINUTES = WALLET_LINK_TTL_MS / 60_000;
 export const walletLinkHash = (token: string) => oneTimeHash("wallet-link", token);
 const hashOf = walletLinkHash;
 /** What a confirm link raises (one_time payload) */
-export type WalletLink = { what: "cap" | "recharge_max" | "purchase_limit" | "month_limit" | "auto_on"; cents: number };
+export type WalletLink = { what: "cap" | "recharge_max" | "purchase_limit" | "month_limit" | "auto_on" | "computer_limit"; cents: number };
 
 export const WALLET_TOOLS: McpToolDef[] = [
   {
@@ -310,10 +311,10 @@ async function monthlyTool(env: Env, c: WalletCaller, a: Record<string, any>): P
 
 // ---------- The confirm link ----------
 
-async function makeLink(
+export async function makeLink(
   db: D1Database,
-  c: WalletCaller,
-  o: { kind: "cap" | "recharge_max" | "purchase_limit" | "month_limit" | "auto_on"; companyId: string | null; cents: number }
+  c: Pick<WalletCaller, "userId" | "grantId" | "origin">,
+  o: { kind: WalletLink["what"]; companyId: string | null; cents: number }
 ): Promise<{ url: string } | { error: string }> {
   if (!c.grantId) return { error: "No confirm link from here." };
   if (!(await reserveDailyLimit(db, `wallet_links:${c.grantId}`, LINKS_PER_DAY))) return { error: `This connection made ${LINKS_PER_DAY} confirm links today, the most a day (UTC).` };
@@ -354,7 +355,7 @@ export async function walletPage(request: Request, env: Env, url: URL, hash: str
   const grant = await liveGrant(env.DB, row.grant_id ?? "");
   if (!grant || grant.user_id !== userId) return pageOf("Connection revoked", "The agent that made this link was disconnected, so the link no longer works.", 410);
   let company: { id: string; name: string } | null = null;
-  if (link.kind === "cap") {
+  if (link.kind === "cap" || link.kind === "computer_limit") {
     company = await env.DB.prepare(`SELECT id, name FROM "company" WHERE id = ? AND user_id = ?`).bind(link.company_id, userId).first<{ id: string; name: string }>();
     if (!company) return pageOf("Not yours", "This company was deleted, or it isn't yours.", 404);
   } else if (link.kind !== "recharge_max" && link.kind !== "purchase_limit" && link.kind !== "month_limit" && link.kind !== "auto_on") return pageOf("Unknown link", "This confirm link doesn't exist.", 404);
@@ -384,6 +385,15 @@ export async function walletPage(request: Request, env: Env, url: URL, hash: str
           : null;
   const view = limitView
     ? limitView
+    : link.kind === "computer_limit"
+    ? {
+        title: `Let ${company!.name}'s computer cost up to ${amount} a month?`,
+        lines: [
+          `Your agent asked to raise the most the cloud computer of ${company!.name} may cost in a month to ${amount} ($${COMPUTER_USD_PER_MINUTE.toFixed(2)} for each minute it is on).`,
+          "It is paid from your prepaid wallet, within your other limits. You can lower it any time."
+        ],
+        confirm: `Raise to ${amount}`
+      }
     : company
     ? {
         title: `Let your wallet pay up to ${amount} a month for ${company.name}?`,
@@ -415,6 +425,10 @@ export async function walletPage(request: Request, env: Env, url: URL, hash: str
   if (link.kind === "auto_on") {
     await setAutoRecharge(env.DB, userId, { on: true });
     return pageOf("Turned on", "Auto-recharge is on.");
+  }
+  if (company && link.kind === "computer_limit") {
+    await (companyDo(env, company.id) as unknown as { computerDoor(op: "limit", a: { usd: number }): Promise<unknown> }).computerDoor("limit", { usd: link.cents / 100 });
+    return pageOf("Raised", `The computer of ${company.name} may now cost up to ${amount} a month.`);
   }
   if (company) {
     await setCompanyCap(env.DB, userId, company.id, link.cents);
