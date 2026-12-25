@@ -842,6 +842,42 @@ await test("withBindings: env.AI and env.BROWSER only for a sandbox whose code a
   assert.equal(script.env!.AI, undefined);
 });
 
+await test("\"computer\": env.COMPUTER only for the platform's own app: refused at the deploy for another name or company; closed (\"owner\") it sells nothing", async () => {
+  const mail = { of: "admin@example.com" };
+  const c = fakeCompany();
+  const env: any = c.apps.o?.env ?? (c as any).apps["o"].env;
+  const DB = env.DB;
+  env.ADMIN_EMAILS = "admin@example.com";
+  env.DB = { ...DB, prepare: (q: string) => (/JOIN "user" u/.test(q) ? { bind: () => ({ first: async () => ({ id: "u1", email: mail.of }) }) } : DB.prepare(q)) };
+  const props: any[] = [];
+  c.hosts.exports.AppComputer = (o: any) => (props.push(o.props), { call: async () => ({ ok: 1 }) });
+  try {
+    const put = (name: string, computer: string) => {
+      c.write(`apps/${name}/index.js`, "export default { fetch: async (r, env) => Response.json({ has: typeof env.COMPUTER, a: env.COMPUTER ? await env.COMPUTER.call() : null }) }");
+      c.write(`apps/${name}/openpolsia.json`, JSON.stringify({ computer, open: { free: { firmkit: 5 }, price: 60, paid: ["/minutes"] } }));
+    };
+    const open = async () => (await (c.apps as any).record("computer", "preview")).version.open;
+    put("other", "owner");
+    assert.match(String(((await c.apps.deploy({ name: "other" }, "acme")) as any).error), /only for the platform's own app/);
+    put("computer", "owner");
+    mail.of = "someone@example.com";
+    assert.match(String(((await c.apps.deploy({ name: "computer" }, "acme")) as any).error), /only for the platform's own app/);
+    assert.equal(props.length, 0);
+    mail.of = "admin@example.com";
+    const d: any = await c.apps.deploy({ name: "computer" }, "acme");
+    assert.ok(!d.error, d.error);
+    assert.deepEqual(JSON.parse(((await c.apps.test({ name: "computer", path: "/" }, "acme")) as any).body), { has: "object", a: { ok: 1 } });
+    assert.deepEqual([props[0].companyId, props[0].app, props[0].env, props[0].access], ["c1", "computer", "preview", "owner"]);
+    assert.deepEqual(await open(), { free: { firmkit: 5 }, price: 0 }, "nobody's card is charged for an app that refuses them");
+    put("computer", "open");
+    assert.ok(!((await c.apps.deploy({ name: "computer" }, "acme")) as any).error);
+    assert.deepEqual(await open(), { free: { firmkit: 5 }, price: 60, paid: ["/minutes"] });
+  } finally {
+    env.DB = DB;
+    c.cleanup();
+  }
+});
+
 await test("deployApp: a worker app with \"ai\" and \"browser\" gets env.AI and env.BROWSER in its sandbox (preview too); others don't; a static app can't ask", async () => {
   const c = fakeCompany();
   const props: any[] = [];

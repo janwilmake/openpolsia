@@ -392,6 +392,7 @@ import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, mee
 import type { buildApp } from "./app-build";
 import { FIRST_LIVE_SKILLS } from "../../mcp/mcp-stage";
 import { BUILD_DIR, ENTRY_MODULE, findEntry, supersededBy } from "./app-entry";
+import { sellsNothing } from "./app-open-config";
 import { appConfigOf, callsJurisdiction, hasQueueHandler, isPublicAsset, isSourcePublished, storedConfig, type AppConfig } from "./app-config";
 import { AGENT_HEADER, AUTH_ENV_NAMES, CALL_APP_LIMITS, COMPANY_ENV_NAME, COMPANY_PASS, type PassKey, type PassTarget, appAuthEnv, appSessionSecret, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof, type AppAuthInfo, type AuthMethods } from "./app-auth";
 import { companyDo, inRegion, type CompanyRegion } from "../../platform/company-region";
@@ -4285,6 +4286,7 @@ export class CompanyApps {
       }
       appUses = { ...(parsed.ai ? { ai: true } : {}), ...(parsed.browser ? { browser: true } : {}), ...(parsed.meet ? { meet: true } : {}), ...(parsed.computer ? { computer: parsed.computer } : {}) };
       if (parsed.computer && !(this.o.env && (await (await late()).computerAllowed(this.o.env, await this.o.companyId(), name)))) return { error: `${prefix}${(await late()).COMPUTER_ONLY} Remove it from ${settingsName}.` };
+      if (parsed.computer === "owner" && config.open) config.open = sellsNothing(config.open);
       appMeet = parsed.meet || null;
       if (parsed.places && kind !== "worker") return { error: `${prefix}${settingsName} asks for "places", but only worker apps (index.js) get the key: a static app's files are public. Make it a worker app, or remove "places".` };
       if (parsed.places && !this.o.env?.GOOGLE_MAPS_KEY) return { error: `${prefix}${PLACES_OFF} Remove "places" from ${settingsName}, or use a Google key of your own (a secret).` };
