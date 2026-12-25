@@ -197,7 +197,7 @@ on() { date; npx wrangler containers info "$ID" --json | jq -c .health.instances
 
 ### Measured on 25 Dec 2026
 
-One company in the EU, app version `22e524d`, server `0f9476bc`; all of it for about $0.45.
+One company in the EU, app version `22e524d`, server `0f9476bc`; all of it for about $0.45. Step 10 and the full `/work` after the release of `9720f9a0` (files in parts of 4 MB), for at most about $0.60 more by the count of the stop rule (half of it for the 11.9 GB kept from `/work`).
 
 | Step | Result |
 |---|---|
@@ -209,13 +209,18 @@ One company in the EU, app version `22e524d`, server `0f9476bc`; all of it for a
 | 5. Release during a job | done, 300 lines, 301 seconds |
 | 6. Six jobs, then off | off in 8 seconds, 0 containers after 25, and so for 5.5 minutes |
 | 7. Shut | all shut, also after two releases, but DNS |
-| Minutes | 69 counted for 69 seconds, 186 for 185, 121 for 120, 2,668 for 2,658 |
+| 10. An 839 MB video, `/get` | 12 seconds, same checksum; before the 4 MB parts it failed twice |
+| 10. A 1 GB video | saved in 63 seconds, back in 13, same checksum |
+| 10. 4.9 GB | saved in 264 seconds, back in 97, same checksum; no "exceeded its memory limit" from the computer |
+| `/work` of 11.9 GB (83 files) | off: 4 to 5 minutes "going off" while it is kept; on: at most 3 minutes 40 from the call to the first answer, every checksum the same. It fitted in one alarm's 10 minutes, so going on in the next alarm wasn't seen |
+| Minutes | 690 seconds on and 5.95 GB out counted as 1,350, as 2 minutes a GB should; 69 counted for 69 seconds, 186 for 185, 121 for 120, 2,668 for 2,658 |
 
 Still open:
 
 - **DNS:** a UDP question on port 53 is answered whatever address it goes to (TCP 53 isn't), outside `wayOut`: small amounts can leave in names, not counted and not in table `way`.
-- **`POST /get` of 839 MB** failed twice: "Durable Object's isolate exceeded its memory limit and was reset"; the caller only sees "The transfer broke off". Parts of 60 MB worked. Step 10 waits for this.
-- Steps 8, 9 and 10.
+- **Deleting a large company file** (`deleteFile`, 1 GB and 4.9 GB): "This ran out of memory", and the file stays. `moveIfUnchanged` (doc-files.ts) streams it to the trash through the company's object; R2's own copy (`serverCopy`) isn't used there yet, nor in the restore from the trash. Until then: upload a file of the same name over it (over 25 MB for a `.bin`, so it goes straight to storage), which moves the large one to the trash, and delete that.
+- A restore of `/work` that takes more than one alarm.
+- Steps 8 and 9.
 
 ## Before it opens to others
 
