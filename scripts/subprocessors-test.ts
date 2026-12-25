@@ -336,6 +336,7 @@ await test("before migration 0154: the switch reads off everywhere and can't be 
 });
 
 main.exec(readFileSync(join(ROOT, "migrations/0154_customer_data.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0204_ideas_email_news.sql"), "utf8"));
 
 // ---------- requireDpa ----------
 
