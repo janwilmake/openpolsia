@@ -1120,7 +1120,8 @@ await test("COMPUTERS_STOP while files are stored: the rest is given up in time,
       await until(async () => (await w.of("shop").storage.get("s")).phase, (x) => x === "off", 8000);
       assert.ok(performance.now() - began < 8000);
       assert.equal(w.of("shop").box.running, false);
-      assert.match((await w.of("shop").storage.get("s")).note, /All computers are stopped.*couldn't be kept/);
+      const { note, unkept } = await w.of("shop").storage.get("s");
+      assert.match(`${note} ${unkept}`, /All computers are stopped.*couldn't be kept/);
     }
   } finally {
     Object.assign(WAIT, was);
@@ -1701,7 +1702,7 @@ await test("small files a save between two jobs couldn't keep: said in every ans
   await shop("run", { cmd: "echo old > work.txt", wait: 10 });
   await shop("off");
   await isOff(shop);
-  assert.equal((await ended(shop, (await shop("run", { cmd: "cat work.txt; echo new > work.txt" })).job.id)).job.output, "old\n");
+  assert.equal((await ended(shop, (await shop("run", { cmd: "cat work.txt; echo new > work.txt" })).job.id)).job.output, "old");
   const { box } = w.of("shop");
   const exec = box.exec;
   const noRoom = async (cmd: string[], o: any) => exec(/pack\.py tar > /.test(cmd.join(" ")) ? ["sh", "-c", "exit 1"] : /pack\.py tarsize/.test(cmd.join(" ")) ? ["echo", "1500000000"] : cmd, o);
@@ -1722,7 +1723,7 @@ await test("small files a save between two jobs couldn't keep: said in every ans
   assert.match((await shop("account")).note, new RegExp(`turned off.*${why.source}`));
   box.exec = exec;
   const back = await ended(shop, (await shop("run", { cmd: "cat work.txt" })).job.id);
-  assert.equal(back.job.output, "old\n");
+  assert.equal(back.job.output, "old");
   assert.match(back.note, new RegExp(`^When it last went off, files were lost, and what is in /work can be older\\. ${why.source}`));
   assert.match((await save(() => true)).note, why, "a save of what came back doesn't mend it");
   await shop("off");
