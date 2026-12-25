@@ -29,11 +29,15 @@ The tool `computer`: files of the company in, a command, results back in the com
 2. When it is off, the object tells what was used ("settle") and repeats that every 5 seconds until it is heard. The company counts each hold's id once.
 3. Its table `owed` has a hold's id before it is asked for, so one whose answer got lost is let go at 0. A failed start: 0. Gone by itself: the time is given back, as above. A hold nobody ends is dropped after 36 hours and never counted.
 
-The same command, files and results asked again while they wait or run are the same job.
+The same command, files and results asked again while they wait or run are the same job. After its end they run again (the files may have changed), so an AI that lost an answer asks job "last".
+
+It stays on, and counts, for 3 minutes after the last command. `off: true` ends it as soon as that call is done well, unless another job is there: a short one-off then counts 1 minute.
+
+Minutes count in the month in which the computer goes off: a run over the month's turn is wholly in the new month, for the limit and on the bill.
 
 **The limit a month**: $10, at most $50. The tool lowers it at once. Higher is a link that only the company's owner can confirm, signed in; it isn't in "Confirm in the chat".
 
-**Files.** The object gets no link from the AI: it asks its company with the connection that gave the job, whose rights are checked again at every file. A text comes back as a document, up to 10 MB through the object, more by an upload link that stays inside.
+**Files.** The object gets no link from the AI: it asks its company with the connection that gave the job, whose rights (still an admin, not revoked) are checked again at every file. Into `apps/` a result can be at most 10 MB. A text comes back as a document, up to 10 MB through the object, more by an upload link that stays inside.
 
 ## Stopping them all
 
@@ -104,9 +108,17 @@ The tests (`computer`, and the app's own) run the real object and scripts in the
 
 **A company's own computer** (the tool `computer`, after the app's test is good)
 14. A video in, cut, saved, and seen in the chat with `look`.
-15. appUsage and the wallet have the same minutes as the log line, once.
+15. The wallet, appUsage and the log line have the same minutes, once.
 16. A 200 MB result (the upload link) is in the company's files.
+17. A deploy in the middle of a job: it goes on, and is saved and counted once.
+18. The computer destroyed from outside: the time is given back.
+19. How long a start takes against the 40 seconds a call waits.
+20. `look` on a long 4K video: within its 12 seconds?
+21. An empty wallet stops it, and `/work` is there at the next start.
+22. After 3 minutes idle, and after `off: true`, the container is really off in Cloudflare's dashboard.
 
 ## Releasing and going back
 
 `v8` adds the class `Computer`: release this alone. `check-release before` can't upload a version with a new class, so its exit 2 is expected here. After the release there is no `wrangler rollback` to before v8: only forward, with the class, the binding and the container kept.
+
+**Before going back to a version without the tool `computer`** (one that doesn't know `computer_ms`): set `COMPUTERS_STOP` and wait until no computer minutes are held any more. Older code reads a hold of 10 minutes as 600,000 AI neurons and counts it: $6.60. Ask the tool in each company that used it: its answer (refused, by the switch) has `thisMonth`, without `heldWhileItIsOn` when nothing is held. Then go back.

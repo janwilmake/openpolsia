@@ -15,7 +15,9 @@ import { COMPUTER_LIMITS as L, MIN, WORK, workPath } from "../../capabilities/co
 import { OWN_CLOSED, computerFor, ownComputer, type DoorAnswer, type DoorArgs, type DoorOp, type OwnBy } from "../../capabilities/computer/computer-work";
 import { IMAGE_UNTRUSTED, MCP_IMAGE, base64 } from "../../capabilities/files/shown-image";
 import { makeLink } from "../../capabilities/payments/wallet-tools";
-import { COMPUTER_MONTH, monthOf, usd } from "../../platform/usage";
+import { wrapUntrusted } from "../../platform/cards";
+import { atLeast } from "../../platform/members";
+import { COMPUTER_MONTH, COMPUTER_USD_PER_MINUTE, monthOf, usd } from "../../platform/usage";
 import { documentBytes, documentsAt, mcpFileTools } from "../mcp-files";
 import { mcpContext, type McpDeps } from "../mcp-tools";
 import { REVOKED, linkCaller, uploadLinkTool } from "../mcp-upload";
@@ -25,6 +27,8 @@ import type { ToolContext } from "./context";
 const WAIT_MS = 40_000;
 const MOST_FILES = 10;
 
+/** What comes from the computer: a file or a site a command read can have put it there */
+const theirs = (text: unknown) => (text ? wrapUntrusted("the company's computer", String(text)) : "");
 const clean = (path: unknown) => String(path ?? "").trim().replace(/^\/+/, "");
 /** A company path as folder and name */
 const parts = (path: string) => ({ folder: path.slice(0, path.lastIndexOf("/") + 1), name: path.slice(path.lastIndexOf("/") + 1) });
@@ -45,7 +49,8 @@ async function fileOut(ctx: ToolContext, path: string): Promise<{ url?: string; 
 
 /** What the computer asks of its company, in the company's object
  *  (company-do.ts computerDoor). Files move with the rights of the connection
- *  that asked for the job, as they are now: one revoked since moves none. */
+ *  that asked for the job, as they are now: one revoked since, or of someone
+ *  who is no admin any more, moves none. */
 export async function computerDoor(d: McpDeps, op: DoorOp, a: DoorArgs): Promise<DoorAnswer> {
   const apps = d.apps!;
   if (op === "hold") {
@@ -57,6 +62,7 @@ export async function computerDoor(d: McpDeps, op: DoorOp, a: DoorArgs): Promise
   const path = String(a.path);
   const who = await linkCaller(d.env!, { grant_id: a.by!.grantId, company_id: d.companyId }, new URL(a.by!.origin));
   if (!who) return { error: REVOKED };
+  if (!atLeast(who.caller.role, "admin")) return { error: "Whoever asked for this isn't an admin of the company any more." };
   const ctx = mcpContext(d, who.caller);
   if (op === "in") return fileIn(ctx, path);
   if (op === "out") return fileOut(ctx, path);
@@ -72,18 +78,20 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
       "Edit video and sound, convert files, run Python, Node or any script on the company's own Linux computer. " +
       "One call: files of the company go in, command runs, save puts results back in the company's files, look shows one here. " +
       `Has ffmpeg, ImageMagick and Python; command can install more (${WORK}/setup.sh runs at every start). A start takes a minute or so. ` +
-      `Long work goes on after the answer: ask again with its job. Paid from the wallet for each minute it is on; it sleeps after ${L.idleMs / MIN} minutes without work and keeps ${WORK} for 7 days.`,
+      `Long work goes on after the answer: ask again with its job. An answer got lost: ask job "last" first, the same command again runs again. ` +
+      `Costs $${COMPUTER_USD_PER_MINUTE} from the wallet for each minute it is on, also the ${L.idleMs / MIN} minutes it stays on after the last command; off: true when nothing follows. ${WORK} is kept for 7 days.`,
     inputSchema: z.object({
       command: z.string().max(60_000).optional().describe(`A shell command or a whole script (bash), run in ${WORK}`),
       files: z.array(z.string()).max(MOST_FILES).optional().describe(`Company files it needs, e.g. ["videos/raw.mov"]: each is put at the same path in ${WORK} first`),
-      save: z.record(z.string(), z.string()).optional().describe('Results to keep: file there -> company path, e.g. {"out.mp4":"videos/spring.mp4"}. Saved when the command ends well'),
+      save: z.record(z.string(), z.string()).optional().describe('Results to keep: file there -> company path, e.g. {"out.mp4":"videos/spring.mp4"}. Saved when the command ends well. In apps/ up to 10 MB a file'),
       look: z.string().optional().describe('A picture or video there to see, e.g. "out.mp4" (a video: 9 frames)'),
       minutes: z.number().positive().max(L.jobMostMs / MIN).optional().describe(`The most the command may take (default ${L.jobMs / MIN})`),
-      job: z.string().optional().describe("Instead of command: how this earlier job is doing"),
+      job: z.string().optional().describe('Instead of command: how this earlier job is doing ("last": the newest)'),
       stop: z.boolean().optional().describe("With job: stop it"),
+      off: z.boolean().optional().describe("Nothing follows: turn it off once this is done well"),
       monthlyLimit: z.number().min(0).max(COMPUTER_MONTH.maxUsd).optional().describe("Alone: USD the computer may cost a month. Lower at once; higher gives a link the founder confirms")
     }),
-    execute: async ({ command, files = [], save = {}, look, minutes, job, stop, monthlyLimit }) => {
+    execute: async ({ command, files = [], save = {}, look, minutes, job, stop, off, monthlyLimit }) => {
       const { env, apps, mcp } = ctx;
       if (!env || !apps || !mcp || mcp.app || !(await computerFor(env, ctx.companyId))) return { error: OWN_CLOSED };
       const month = () => {
@@ -111,7 +119,9 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
       let answer: any;
       if (job) {
         if (files.length || Object.keys(save).length) return { error: "files and save go with a command." };
-        answer = await ownComputer(env, ctx.companyId, stop ? "stop" : "jobs", { id: job });
+        const id = job === "last" ? ((await ownComputer(env, ctx.companyId, "jobs", {})) as { jobs?: { id: string }[] }).jobs?.[0]?.id : job;
+        if (!id) return { error: "There is no earlier job." };
+        answer = await ownComputer(env, ctx.companyId, stop ? "stop" : "jobs", { id });
       } else {
         // Refused here, before a computer starts
         const saves = Object.entries(save).map(([from, to]) => ({ from, to: clean(to) }));
@@ -142,18 +152,26 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
         state,
         ...(seconds !== undefined ? { seconds } : {}),
         ...(exit !== undefined ? { exit } : {}),
-        ...(output !== undefined ? { output } : {}),
+        ...(output !== undefined ? { output: theirs(output) } : {}),
         ...(cut ? { outputCut: `The end only; all of it is in ${log}.` } : {}),
-        ...(note ? { note } : {}),
+        ...(note ? { note: theirs(note) } : {}),
         ...(saved?.length ? { saved } : {}),
         computer: answer.computer,
-        ...(!busy && answer.note && answer.note !== note ? { computerNote: answer.note } : {}),
+        ...(!busy && answer.note && answer.note !== note ? { computerNote: theirs(answer.note) } : {}),
         thisMonth: month(),
         ...(busy ? { next: `Not done yet${answer.computer === "starting" ? " (the computer starts)" : ""}: call computer with job "${id}"${look ? " and look" : ""} in a while.` } : {})
       };
-      if (busy || !at) return out;
+      // (done, and seen: nothing more is paid for. Not while another chat's job is there)
+      const sleep = async () => {
+        if (off && state === "done") out.computer = ((await ownComputer(env, ctx.companyId, "off", { unlessBusy: true })) as { computer?: string }).computer ?? out.computer;
+      };
+      if (busy || !at) {
+        await sleep();
+        return out;
+      }
       const seen: any = await ownComputer(env, ctx.companyId, "peek", { cmd: lookCommand(at) });
-      if (!(seen.bytes?.byteLength > 0)) return { ...out, look: seen.starting ? "The computer went to sleep and starts again: ask for this job with look in a minute." : `It can't be shown: ${String(seen.error || "nothing came out").slice(0, 300)}` };
+      if (!(seen.bytes?.byteLength > 0)) return { ...out, look: seen.starting ? "The computer went to sleep and starts again: ask for this job with look in a minute." : `It can't be shown: ${theirs(String(seen.error || "nothing came out").slice(0, 300))}` };
+      await sleep();
       return { ...out, look: IMAGE_UNTRUSTED, [MCP_IMAGE]: { data: base64(new Uint8Array(seen.bytes)), mimeType: "image/jpeg" } };
     }
   });

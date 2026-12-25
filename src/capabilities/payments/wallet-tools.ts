@@ -383,6 +383,7 @@ export async function walletPage(request: Request, env: Env, url: URL, hash: str
               confirm: "Turn on"
             }
           : null;
+  const payer = link.kind === "computer_limit" ? (await paidByOthers(env, userId)).get(company!.id) : undefined;
   const view = limitView
     ? limitView
     : link.kind === "computer_limit"
@@ -390,7 +391,7 @@ export async function walletPage(request: Request, env: Env, url: URL, hash: str
         title: `Let ${company!.name}'s computer cost up to ${amount} a month?`,
         lines: [
           `Your agent asked to raise the most the cloud computer of ${company!.name} may cost in a month to ${amount} ($${COMPUTER_USD_PER_MINUTE.toFixed(2)} for each minute it is on).`,
-          "It is paid from your prepaid wallet, within your other limits. You can lower it any time."
+          `It is paid from ${payer ? `the wallet of ${payer}, who pays for this company,` : "your prepaid wallet"} within the other limits. You can lower it any time.`
         ],
         confirm: `Raise to ${amount}`
       }

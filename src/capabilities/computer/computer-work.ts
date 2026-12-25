@@ -106,7 +106,7 @@ export type DoorAnswer = { error?: string; bytes?: Uint8Array; url?: string; sav
 /** One call to the company's own computer, from its own tools only
  *  (mcp/tools/computer.ts). Another object than the one it has with
  *  ComputerPlease; its minutes are the wallet's (ComputerWork.topUp). */
-export async function ownComputer(env: Env, companyId: string, op: "run" | "jobs" | "stop" | "peek", args: Record<string, unknown>): Promise<Answer> {
+export async function ownComputer(env: Env, companyId: string, op: "run" | "jobs" | "stop" | "peek" | "off", args: Record<string, unknown>): Promise<Answer> {
   try {
     if (!(await computerFor(env, companyId)) || !env.COMPUTERS || (env as { LOCAL_DEV?: string }).LOCAL_DEV) return no("no", OWN_CLOSED);
     if (allStopped(env)) return no("limit", OUT.halt);
@@ -539,7 +539,7 @@ export class ComputerWork {
     }
     if (op === "jobs") return this.jobs(a);
     if (op === "off") {
-      if (s.phase === "off") return this.account(s, now);
+      if (s.phase === "off" || (a.unlessBusy && this.rows(`SELECT 1 FROM jobs WHERE state IN ('queued', 'running') LIMIT 1`).length)) return this.account(s, now);
       // What waits goes too, now: what is asked after this starts it again
       this.endAll("queued", OUT.asked);
       await this.set(s, { want: "asked" });
@@ -837,7 +837,8 @@ export class ComputerWork {
         this.end(j.id, "failed", e instanceof Said ? e.message : "The transfer broke off. Try again with a new link.");
       })
       .then(async () => {
-        this.live.delete(j.id);
+        // (its next step may be under way already, with an entry of its own)
+        if (this.live.get(j.id) === c) this.live.delete(j.id);
         const s = await this.state();
         if (s) await this.set(s, { touched: Date.now() });
       });
