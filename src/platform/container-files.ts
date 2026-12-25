@@ -13,6 +13,8 @@ const PART_MS = 60_000;
 const PART_TRIES = 3;
 /** The container didn't take a part: its disk is full, or it is gone */
 export class BoxFull extends Error {}
+/** What was written before isn't all there any more: a program deleted or cut it */
+export class BoxLost extends Error {}
 const shq = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 /** One part, tried again: it is still in memory, or still on the disk */
@@ -28,20 +30,21 @@ async function part<T>(box: Box, signal: AbortSignal | undefined, work: (signal:
 }
 
 /** A stream into a file of the container, from byte `at` on (what is there
- *  after it goes); the file's size then. `skip`: bytes of the stream to leave
- *  out first. `wrote`: how far it is. Never more than `most` bytes (`over`) */
-export async function boxFill(box: Box, file: string, body: ReadableStream, o: { at?: number; skip?: number; most?: number; over?: () => Error; wrote?: (at: number) => void; signal?: AbortSignal } = {}): Promise<number> {
+ *  after it goes); the file's size then. `wrote`: how far it is. Never more
+ *  than `most` bytes (`over`) */
+export async function boxFill(box: Box, file: string, body: ReadableStream, o: { at?: number; most?: number; over?: () => Error; wrote?: (at: number) => void; signal?: AbortSignal } = {}): Promise<number> {
   const f = shq(file);
   let at = o.at ?? 0;
-  let skip = o.skip ?? 0;
   const buf = new Uint8Array(BOX_PART);
   let n = 0;
   const flush = async () => {
     const bytes = buf.subarray(0, n);
-    // (first back to where this part begins: a try before it may have written some)
-    const cmd = `dd if=/dev/null of=${f} bs=1 seek=${at} 2>/dev/null && cat >> ${f} && [ "$(wc -c < ${f})" -eq ${at + n} ]`;
+    // (first back to where this part begins: a try before it may have written some.
+    // A file shorter than that would be filled up with zeros)
+    const cmd = `${at ? `[ "$(wc -c 2>/dev/null < ${f} || echo 0)" -ge ${at} ] || exit 3; ` : ""}dd if=/dev/null of=${f} bs=1 seek=${at} 2>/dev/null && cat >> ${f} && [ "$(wc -c < ${f})" -eq ${at + n} ]`;
     await part(box, o.signal, async (signal) => {
-      if ((await boxIn(box, cmd, new Blob([bytes]).stream(), signal)) !== 0) throw new BoxFull("not written");
+      const exit = await boxIn(box, cmd, new Blob([bytes]).stream(), signal);
+      if (exit !== 0) throw exit === 3 ? new BoxLost("cut off") : new BoxFull("not written");
     });
     at += n;
     n = 0;
@@ -56,11 +59,6 @@ export async function boxFill(box: Box, file: string, body: ReadableStream, o: {
       o.signal?.throwIfAborted();
       if (done) break;
       let c = value;
-      if (skip) {
-        const k = Math.min(skip, c.byteLength);
-        skip -= k;
-        c = c.subarray(k);
-      }
       while (c.byteLength) {
         const k = Math.min(c.byteLength, BOX_PART - n);
         if (o.most !== undefined && at + n + k > o.most) throw o.over?.() ?? new BoxFull("too large");

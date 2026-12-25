@@ -19,7 +19,7 @@
 //
 // Run: node scripts/check.mjs computer
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { SELLER, computerWorld, later } from "./computer-fake";
 import { CALLER_TOKEN_HEADER, signCaller } from "../src/capabilities/hosting/app-open-token";
 import { ComputerWay } from "../src/capabilities/computer/computer";
@@ -374,7 +374,7 @@ await test("a transfer that stalls: stop ends it at once, the most it may take e
     assert.match(late.job.note, /after 1 minutes, the most/);
     await until(async () => cut, (n) => n === 2);
     // A link whose storing never ends
-    (w.FILES as any).put = (_k: string, body: any) => (void body.getReader().read(), new Promise(() => {}));
+    (w.FILES as any).put = (_k: string, body: any) => (void body.getReader().read().catch(() => {}), new Promise(() => {}));
     const out = Number(w.of("shop").q("SELECT SUM(out) AS n FROM runs")[0].n);
     const l = (await shop("link", { path: "big.bin" })).job.id;
     await quiet(300);
@@ -1401,13 +1401,14 @@ await test("a large file out: a slow receiver holds back what is read from the c
   assert.ok(f.peak <= 3 * BOX_PART, `${(f.peak / MB).toFixed(1)} MB at once`);
 });
 
-await test("a download that breaks off goes on where it was: by a range, or over what it had; a file that changed or a link used up says so", async () => {
+await test("a download that breaks off goes on where it was: by a range, or whole again; a link used up says so", async () => {
   const w = fresh();
   const shop = as(w, "shop");
   await shop("grant", { id: "a", minutes: 60, days: 365 });
   await shop("run", { cmd: "true", wait: 10 });
   const { box } = w.of("shop");
   const all = noise(20 * MB + 5);
+  const other = Buffer.from(all).reverse();
   const asked: (string | null)[] = [];
   const real = globalThis.fetch;
   globalThis.fetch = (async (r: Request) => {
@@ -1417,7 +1418,7 @@ await test("a download that breaks off goes on where it was: by a range, or over
     const headers = { "content-length": String(all.length), etag: '"one"' };
     if (asked.length === 1) return new Response(stream(all, { breakAt: 10 * MB }), { headers });
     if (kind === "always") return new Response(stream(all, { breakAt: 10 * MB }), { headers });
-    if (kind === "changed") return new Response(stream(all), { headers: { ...headers, etag: '"two"' } });
+    if (kind === "changed") return new Response(stream(other), { headers: { ...headers, etag: '"two"' } });
     if (kind === "used") return new Response("no", { status: 410 });
     if (kind === "whole") return new Response(stream(all), { headers });
     const at = Number(/bytes=(\d+)-/.exec(range!)![1]);
@@ -1433,13 +1434,193 @@ await test("a download that breaks off goes on where it was: by a range, or over
       assert.deepEqual([j.state, j.bytes, asked], ["done", all.length, [null, `bytes=${8 * MB}-`]], JSON.stringify(j));
       assert.ok(readFileSync(box.path(kind)).equals(all), kind);
     }
-    assert.match((await get("changed")).note, /changed while it was read/);
+    // (another file by now: that one, whole)
+    assert.equal((await get("changed")).state, "done");
+    assert.ok(readFileSync(box.path("changed")).equals(other), "changed");
     assert.match((await get("used")).note, /broke off after 8 MB, and the link can't be used again\. Get a new link/);
     const j = await get("always");
     assert.match(j.note, /broke off 4 times, the last time after 8 MB of 21 MB; nothing of it was kept\. Try again with a new link\. If it goes on, send a smaller file/);
-    assert.deepEqual(readdirSync(box.path("")).filter((x) => /part|changed|used|always/.test(x)), []);
+    assert.deepEqual(readdirSync(box.path("")).filter((x) => /part|used|always/.test(x)), []);
   } finally {
     globalThis.fetch = real;
+  }
+});
+
+await test("a download goes on halfway only in the same file: size and strong etag or date known and the same; else it is read whole again", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "true", wait: 10 });
+  const { box } = w.of("shop");
+  const all = noise(12 * MB + 5);
+  const other = Buffer.from(all).reverse();
+  const less = other.subarray(0, 5 * MB);
+  const [monday, tuesday] = ["Mon, 01 Jan 2024 00:00:00 GMT", "Tue, 02 Jan 2024 00:00:00 GMT"];
+  const length = { "content-length": String(all.length) };
+  const rest = (b: Buffer, at: number, n: number, h = {}) => new Response(stream(b.subarray(at, at + n)), { status: 206, headers: { "content-range": `bytes ${at}-${Math.min(b.length, at + n) - 1}/${b.length}`, ...h } });
+  /** What the first answer says of itself, what the later ones are, and the file it must be */
+  const sites: Record<string, [Record<string, string>, (at: number, n: number) => Response, Buffer]> = {
+    // Nothing known of the file: never from halfway
+    unknownThenShorter: [{}, () => new Response(stream(less)), less],
+    lengthOnly: [length, () => new Response(stream(other), { headers: length }), other],
+    weakEtag: [{ ...length, etag: 'W/"one"' }, () => new Response(stream(other), { headers: { ...length, etag: 'W/"one"' } }), other],
+    otherDate: [{ ...length, "last-modified": monday }, () => new Response(stream(other), { headers: { ...length, "last-modified": tuesday } }), other],
+    // A piece all the same, of another file or without saying of which
+    pieceOfAnother: [{ ...length, etag: '"one"' }, (at) => (at ? rest(other, at, other.length, { etag: '"two"' }) : new Response(stream(other), { headers: length })), other],
+    pieceOfWhat: [{ ...length, etag: '"one"' }, (at) => (at ? rest(other, at, other.length) : new Response(stream(other), { headers: length })), other],
+    noSuchPiece: [{ ...length, etag: '"one"' }, (at) => (at ? new Response("", { status: 416 }) : new Response(stream(less))), less],
+    // The same: on from there, also when a piece is only a part of the rest
+    sameDate: [{ ...length, "last-modified": monday }, (at) => rest(all, at, all.length, { "last-modified": monday }), all],
+    piecemeal: [{ ...length, etag: '"one"' }, (at, n) => rest(all, at, n === 2 ? 1 * MB : all.length, { etag: '"one"' }), all]
+  };
+  const real = globalThis.fetch;
+  let n = 0;
+  const ats: number[] = [];
+  globalThis.fetch = (async (r: Request) => {
+    const kind = new URL(r.url).pathname.slice(1);
+    const at = Number(/bytes=(\d+)-/.exec(r.headers.get("range") ?? "")?.[1] ?? 0);
+    ats.push(at);
+    if (kind === "end") return ++n > 1 ? new Response("", { status: 416 }) : new Response(stream(all.subarray(0, 8 * MB), { breakAt: 8 * MB }), { headers: { "content-length": String(8 * MB) } });
+    return ++n === 1 ? new Response(stream(all, { breakAt: 9 * MB }), { headers: sites[kind][0] }) : sites[kind][1](at, n);
+  }) as any;
+  try {
+    const get = async (kind: string) => {
+      n = ats.length = 0;
+      return (await ended(shop, (await shop("get", { url: "https://files.example.com/" + kind, path: kind })).job.id)).job;
+    };
+    for (const [kind, [, , right]] of Object.entries(sites)) {
+      const j = await get(kind);
+      assert.deepEqual([j.state, j.bytes], ["done", right.length], kind + JSON.stringify(j));
+      assert.ok(readFileSync(box.path(kind)).equals(right), kind + ": one whole file");
+      assert.equal(ats[1], sites[kind][0].etag === '"one"' || kind.endsWith("Date") ? 8 * MB : 0, kind);
+    }
+    // Broken off after its last byte: it is all there
+    assert.deepEqual([(await get("end")).state, n], ["done", 1]);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+await test("a program that deletes or lengthens a file while it comes in: whole again, or said; never zeros in it", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "true", wait: 10 });
+  const { box } = w.of("shop");
+  const all = noise(12 * MB + 5);
+  const exec = box.exec;
+  const real = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(stream(all), { headers: { "content-length": String(all.length) } })) as any;
+  const meddle = (when: RegExp, how: (f: string) => void) => {
+    let done = false;
+    box.exec = async (cmd: string[], o: any) => {
+      const f = readdirSync(box.path("")).find((x) => x.endsWith(".part"));
+      if (!done && f && when.test(cmd[2])) (done = true), how(box.path(f));
+      return exec(cmd, o);
+    };
+  };
+  const get = async () => (await ended(shop, (await shop("get", { url: "https://files.example.com/v", path: "v" })).job.id)).job;
+  try {
+    meddle(new RegExp(`seek=${8 * MB}`), unlinkSync);
+    assert.equal((await get()).state, "done");
+    assert.ok(readFileSync(box.path("v")).equals(all));
+    meddle(/&& mv /, (f) => writeFileSync(f, "x", { flag: "a" }));
+    assert.match((await get()).note, /something on the computer changed it while it came in/);
+    assert.deepEqual(readdirSync(box.path("")).filter((x) => x.endsWith(".part")), []);
+  } finally {
+    box.exec = exec;
+    globalThis.fetch = real;
+  }
+});
+
+await test("a transfer given up after two restarts of ours leaves no half file", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "true", wait: 10 });
+  const c = w.of("shop");
+  const real = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(new ReadableStream({ start: (o) => o.enqueue(new Uint8Array(5 * MB)) }))) as any;
+  const halves = () => readdirSync(c.box.path("")).filter((x) => x.endsWith(".part"));
+  try {
+    const id = (await shop("get", { url: "https://files.example.com/v", path: "v", wait: 0 })).job.id;
+    await until(async () => halves().length, (n) => n === 1);
+    c.storage.db.prepare("UPDATE jobs SET tries = 2 WHERE id = ?").run(id);
+    c.restart();
+    assert.match((await ended(shop, id)).job.note, /restarted twice/);
+    await until(async () => halves().length, (n) => n === 0);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+await test("off while a save between two jobs packs the small files: each has its own tar, and they are kept", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 600, days: 365 });
+  await shop("run", { cmd: "echo new > script.sh", wait: 10 });
+  const { box } = w.of("shop");
+  const exec = box.exec;
+  const tars: string[] = [];
+  let killed = false;
+  box.exec = async (cmd: string[], o: any) => {
+    const tar = /pack\.py tar > (\S+)/.exec(cmd.join(" "))?.[1];
+    if (!tar) return exec(cmd, o);
+    tars.push(tar);
+    if (tars.length > 1) return exec(cmd, o);
+    o.signal.addEventListener("abort", () => (killed = true));
+    // (much to pack: it isn't done before "off")
+    return exec(["sh", "-c", "exec sleep 20"], o);
+  };
+  for (let i = 0; i < 8 && !tars.length; i++) {
+    later(2 * MIN);
+    await shop("peek", { cmd: "true" });
+    await quiet(200);
+  }
+  assert.equal(tars.length, 1, "a save between two jobs");
+  const t = performance.now();
+  await shop("off");
+  const off: any = await isOff(shop);
+  assert.ok(performance.now() - t < 10_000, "nobody waits for the first");
+  box.exec = exec;
+  assert.ok(killed);
+  assert.equal(new Set(tars).size, 2);
+  assert.doesNotMatch(String(off?.note ?? ""), /Not kept/);
+  await shop("run", { cmd: "true", wait: 10 });
+  assert.equal(readFileSync(box.path("script.sh"), "utf8"), "new\n");
+});
+
+await test("much to put back takes more than one alarm: each goes on after the last file; one that gets nowhere ends the start", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 600, days: 365 });
+  const sum = String((await shop("run", { cmd: "for i in 1 2 3 4; do head -c 17000000 /dev/urandom > big$i; done; echo s > small; cat big* | cksum", wait: 10 })).job.output).trim();
+  assert.match(sum, /^\d+ 68000000$/);
+  await shop("off");
+  await isOff(shop);
+  const was = WAIT.restore;
+  const get = w.FILES.get;
+  let gets = 0;
+  let ms = 400;
+  (w.FILES as any).get = async (...a: any[]) => (gets++, await quiet(ms), (get as any)(...a));
+  try {
+    WAIT.restore = 1000;
+    const c = w.of("shop");
+    const starts = c.box.started.length;
+    const j = (await ended(shop, (await shop("run", { cmd: "cat big* | cksum; cat small" })).job.id)).job;
+    assert.equal(j.output.trim(), `${sum}\ns`);
+    assert.equal(c.box.started.length, starts + 1, "one start");
+    assert.ok(gets >= 5 && gets <= 9, `${gets} reads: none all over again`);
+    await shop("off");
+    await isOff(shop);
+    ms = 1500;
+    gets = 0;
+    const no = (await ended(shop, (await shop("run", { cmd: "true" })).job.id)).job;
+    assert.equal(no.state, "failed");
+    assert.equal(gets, 3);
+  } finally {
+    WAIT.restore = was;
+    (w.FILES as any).get = get;
   }
 });
 
@@ -1495,6 +1676,21 @@ await test("/work with large and small files is kept and back after a start; als
     assert.ok(readFileSync(box.path("d/big.bin")).equals(big));
     assert.ok(readFileSync(box.path("it's small")).equals(small));
   }
+});
+
+await test("no room to pack much of small files: that is said, and the large files are kept", async () => {
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "echo s > small; head -c 17000000 /dev/zero > big", wait: 10 });
+  const { box } = w.of("shop");
+  const exec = box.exec;
+  box.exec = async (cmd: string[], o: any) => exec(/pack\.py tar > /.test(cmd.join(" ")) ? ["sh", "-c", "exit 1"] : /pack\.py tarsize/.test(cmd.join(" ")) ? ["echo", "1500000000"] : cmd, o);
+  await shop("off");
+  await isOff(shop);
+  box.exec = exec;
+  assert.match((await shop("account")).note, /Not kept: the small files \(the computer's disk had no room to pack them\)/);
+  assert.deepEqual(w.of("shop").q("SELECT path FROM kept").map((k: any) => k.path), ["big"]);
 });
 
 await test("openpolsia.json: \"computer\" is owner or open; it isn't named where other apps read", () => {

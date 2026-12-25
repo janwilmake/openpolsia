@@ -13,7 +13,7 @@
 //
 // Run: node scripts/check.mjs computer-tool
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { SELLER, computerWorld, later } from "./computer-fake";
 import { fakeCompany } from "./app-fakes";
 import { fileObjects } from "./file-index-fakes";
@@ -607,6 +607,19 @@ await test("a slow answer to a command's start: its result is still saved once",
   const a = await x.side.call({ command: "echo q > q.txt", files: ["i.txt"], save: { "q.txt": "q.txt" } });
   assert.deepEqual(a.saved, ["q.txt"]);
   assert.equal(x.calls.filter((c) => c.op === "save").length, 1);
+});
+
+await test("a command's file on its way when our server restarted twice: said, and no half file stays", async () => {
+  const x = world();
+  const { job } = await x.side.call({ command: "true" });
+  const { box, storage } = x.own("side");
+  const half = box.path(`in/v.mov.${job}.part`);
+  mkdirSync(box.path("in"));
+  writeFileSync(half, "half");
+  storage.db.prepare("UPDATE jobs SET state = 'running', tries = 2, arg = json_set(arg, '$.step', 'in', '$.files', json('[\"in/v.mov\"]')) WHERE id = ?").run(job);
+  const a = await toEnd(x, x.side.call({ job }));
+  assert.match(a.note, /restarted twice/);
+  await until(() => !existsSync(half), "the half file gone");
 });
 
 await test("the description says the price, the minutes it stays on, the lost answer and the most a file in apps/ may be", async () => {
