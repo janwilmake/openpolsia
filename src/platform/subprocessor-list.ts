@@ -95,6 +95,8 @@ export const switchedOff = (): string[] => SUBPROCESSORS.filter((s) => !s.dpa &&
 // ---------- The public list (/security) ----------
 
 const listed = (s: Subprocessor, now: number) => !!s.listedFrom && Date.parse(s.listedFrom) <= now;
+/** Is this sub-processor on the list now (its 30 days' notice run, dpa.html §5)? */
+export const listedNow = (id: SubprocessorId, now = Date.now()): boolean => SUBPROCESSORS.some((s) => s.id === id && listed(s, now));
 
 /** The heading of the second group in the table (/security, /dpa Annex 3) */
 export const CONTROLLERS_HEADING = "Separate controllers, not our sub-processors: each decides on the data it receives under its own terms";
