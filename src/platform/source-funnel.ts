@@ -48,6 +48,12 @@ export interface CompanyFacts {
   postedAt?: string | null;
   /** What the messages to people the founder knows brought (founder-step.ts dms; analytics-summary.ts dmCounts) */
   messages?: Record<string, { clicks: number; signups: number }>;
+  /** For the setup plan (setup-plan.ts): a privacy statement (a document, or a page of a live app) */
+  privacy?: boolean;
+  /** The live site installable on a phone: a web manifest in a live app (the mobile-app skill) */
+  installable?: boolean;
+  /** A newsletter send approved (sent), or waiting for its approval (made) */
+  newsletter?: "sent" | "made" | null;
 }
 
 interface Sql {
@@ -77,7 +83,11 @@ export function companyFunnelFacts(sql: Sql): CompanyFacts {
       any("SELECT 1 FROM an_dim_all WHERE env = 'production' AND kind = 'api' AND key IN ('POST /signup', 'POST /signup/') LIMIT 1"),
     ...(post.postAt ? { postAt: post.postAt } : {}),
     ...(post.postedAt ? { postedAt: post.postedAt } : {}),
-    messages: dmCounts(sql as Parameters<typeof dmCounts>[0])
+    messages: dmCounts(sql as Parameters<typeof dmCounts>[0]),
+    // The setup plan's (setup-plan.ts): what only the company's own object knows; each only when there is one
+    ...(any("SELECT 1 FROM document WHERE lower(title) LIKE '%privacy statement%' LIMIT 1") || any("SELECT 1 FROM app a JOIN app_version v ON v.id = a.production_version WHERE v.files LIKE '%privacy%' LIMIT 1") ? { privacy: true } : {}),
+    ...(any("SELECT 1 FROM app a JOIN app_version v ON v.id = a.production_version WHERE v.files LIKE '%manifest.webmanifest%' LIMIT 1") ? { installable: true } : {}),
+    ...(any("SELECT 1 FROM card WHERE kind = 'newsletter' AND status NOT IN ('pending', 'rejected') LIMIT 1") ? { newsletter: "sent" as const } : any("SELECT 1 FROM card WHERE kind = 'newsletter' AND status = 'pending' LIMIT 1") ? { newsletter: "made" as const } : {})
   };
 }
 
