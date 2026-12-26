@@ -48,7 +48,7 @@ import { fakeCompany } from "./app-fakes";
 // The second part first: its modules load in the order the worker needs
 import "../src/late-part";
 import { MOVE_LIMITS, MoveOut } from "../src/capabilities/hosting/app-move";
-import { MOVE_JOB_LIMITS, MOVE_JOB_TRIED_RETRIES, checksAhead, freezeMovedAlarm, moveJobMinutesLeft, moveJobTick, moveJobView, passingError } from "../src/capabilities/hosting/app-move-job";
+import { MOVE_JOB_LIMITS, MOVE_JOB_TRIED_RETRIES, checksAhead, freezeMovedAlarm, moveJobMinutesLeft, moveJobTick, moveJobView, passingError, readOnlyMsOf, readOnlyOpen } from "../src/capabilities/hosting/app-move-job";
 import { MOVE_EXPORT_OP, OP_HEADER } from "../src/capabilities/hosting/runtime-api";
 import { runMoveTool, MOVE_SWITCH } from "../src/mcp/mcp-move";
 import { applyHits, ensureAnalytics } from "../src/capabilities/analytics/analytics";
@@ -2306,6 +2306,53 @@ await smallJobTest("a move paused in its short pass begins that pass again when 
   assert.equal(there, true, "the files written during the pause were there at the switch");
 });
 
+await smallJobTest("a switch whose count of files fails, a second freeze, then the switch: readOnlySeconds adds up the freeze windows, not the time since the first freeze (a move said 9.1 h read-only for a few short freezes)", async (w) => {
+  // (no margin: the switch counts the files written before its short pass began, these three)
+  MOVE_JOB_LIMITS.sinceMarginMs = 0;
+  for (const t of ["a", "b", "c"]) assert.deepEqual((await w.req("c1", "big", `/file?t=${t}`)).json, { ok: true });
+  const state = () => JSON.parse(([...w.companies.c1.sql.exec("SELECT state FROM app_move_job ORDER BY started_at DESC LIMIT 1")][0] as any)?.state || "{}");
+  const setState = (st: any) => w.companies.c1.sql.exec("UPDATE app_move_job SET state = ?", JSON.stringify(st));
+  // The first try at the switch: its copy there counts no files (an app that writes files all the time)
+  let tries = 0;
+  let since: string | undefined;
+  let between: string | undefined;
+  w.stubs.set("filesSize", async (id, a) => {
+    const r: any = await realStep(w, id, "filesSize", a);
+    if (id === "c2" && state().phase === "switch" && ++tries === 1) return { ...r, files: 0 };
+    // The second try: the status says since when it is read-only now
+    if (id === "c2" && tries === 2) since = (await w.move({ name: "big", job: jobRow(w).id })).body.readOnlySince;
+    return r;
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  const hour = 3_600_000;
+  let shifted = false;
+  const { job } = await runJob(w, {
+    between: async (phase) => {
+      const st = state();
+      // Back to the short pass after the failed count: as if its freeze began an
+      // hour ago and ended by itself after its limit (writes worked meanwhile)
+      if (!shifted && tries === 1 && phase === "delta") {
+        shifted = true;
+        // (still read-only meanwhile, until its freeze ends)
+        between = (await w.move({ name: "big", job: jobRow(w).id })).body.readOnlySince;
+        for (const k of ["frozenAt", "readOnlyFrom", "frozenUntil"]) if (typeof st[k] === "number") st[k] -= hour;
+        setState(st);
+      }
+    }
+  });
+  assert.equal(job.status, "done", job.last_error);
+  // (a second try at the switch: after a second freeze)
+  assert.equal(tries, 2, "one try failed its count, the next switched");
+  assert.ok(shifted, "back to the short pass after the failed count");
+  const ro = JSON.parse(job.result).readOnlySeconds;
+  // The first window (its whole limit: it ended by itself) and the second (seconds), not the hour and more since the first freeze
+  const first = MOVE_JOB_LIMITS.freezeMs / 1000;
+  assert.ok(ro >= first && ro < first + 120, `readOnlySeconds ${ro} (first window ${first} s)`);
+  // The status: read-only in the short pass while the first freeze held, and the second window began after it ended
+  assert.ok(between, "readOnlySince in the short pass while its freeze still holds");
+  assert.ok(since && Date.parse(since) > Date.now() - hour / 2, `readOnlySince ${since}`);
+});
+
 await smallJobTest("a background move writes only to its own copy in the target: another app of the name there (another move's) is refused, untouched", async (w) => {
   const { c2 } = w.companies;
   MOVE_JOB_LIMITS.checkMs = 3_600_000;
@@ -2961,6 +3008,25 @@ await smallJobTest("a background move whose last check keeps finding a write sto
   assert.equal((await w.move({ name: "big" })).body.resumed, true);
   const done = await runJob(w);
   assert.equal(done.job.status, "done", done.job.last_error);
+});
+
+await test("the read-only time: freeze windows added up; a freeze while the last still holds goes on in the same window; a job from before the windows counts from its first freeze", async () => {
+  const ms = MOVE_JOB_LIMITS.freezeMs;
+  const t = Date.UTC(2026, 11, 16, 12);
+  const s: any = { frozenAt: t };
+  readOnlyOpen(s, t);
+  s.frozenUntil = t + ms;
+  // Frozen again 2 minutes in (the last one still holds): one window
+  readOnlyOpen(s, t + 120_000);
+  s.frozenUntil = t + 120_000 + ms;
+  assert.equal(readOnlyMsOf(s, t + 180_000), 180_000);
+  // Ended by itself; frozen again an hour later for 30 seconds: its limit and those 30 seconds
+  readOnlyOpen(s, t + 3_600_000);
+  s.frozenUntil = t + 3_600_000 + ms;
+  assert.equal(readOnlyMsOf(s, t + 3_630_000), 120_000 + ms + 30_000);
+  // A job from before: since its first freeze, as it said then
+  assert.equal(readOnlyMsOf({ frozenAt: t, frozenUntil: t + ms }, t + 60_000), 60_000);
+  assert.equal(readOnlyMsOf({}, t), 0);
 });
 
 await test("the alarm the freeze put off, for an object frozen or renewed minutes after the job's freeze, is the one it had; a new one isn't; and minutesLeft is from the job's real pace", async () => {
