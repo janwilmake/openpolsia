@@ -13,7 +13,7 @@
 // "mcp-staging/<companyId>/<uuid>" (an MCP file upload, until it is saved)
 // and "mcp-large/<companyId>/..." (a large upload's, until /done) are the
 // company's. The rest is no company's and stays in the default
-// bucket: "status/probe", "mcp-staging/<uuid>" (uploads from before), and
+// bucket: "status/probe", "tools/<sha256>" (the cloud computers' tools), "mcp-staging/<uuid>" (uploads from before), and
 // "account-exports/<hash>/" (an account's export, a few days) from before
 // 24 Dec 2026, until it expires: account.ts puts every new one in the EU
 // bucket (exportsBucket), whatever its companies' region (it holds their data).
@@ -31,7 +31,7 @@ export interface RegionFilesEnv extends RegionEnv {
 
 const COMPANY_ID = /^[A-Za-z0-9_-]{1,80}$/;
 /** Platform prefixes: never a company's id */
-const NO_COMPANY = new Set(["account-exports", "status"]);
+const NO_COMPANY = new Set(["account-exports", "status", "tools"]);
 export const STAGING_FOLDER = "mcp-staging";
 /** Large uploads' staging (mcp-large/<companyId>/<link>/<uuid>): a signed
  *  link writes there, /done copies it to its path (mcp-upload-large.ts).
@@ -42,6 +42,8 @@ export const LARGE_STAGING_FOLDER = "mcp-large";
 /** What a company's cloud computer keeps while it is off, and the results it
  *  has a link to (computer.ts, which deletes them itself after a week) */
 export const COMPUTER_FOLDER = "computer";
+/** The cloud computers' own tools (tools-cache.ts): no company's */
+export const TOOLS_FOLDER = "tools";
 /** Where a company's compressed videos wait to be posted (video-press.ts) */
 export const pressPrefix = (companyId: string) => `${LARGE_STAGING_FOLDER}/${companyId}/press/`;
 

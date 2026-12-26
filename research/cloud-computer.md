@@ -71,6 +71,42 @@ A kept file that is missing doesn't stop a start; the caller is told which. The 
 
 A company in the trash: its computer stops, its files stay for the 7 days, its links stop. Deleted for good: it stops without storing anything, and all it had goes: at once when it is on, within a week when it is off (it looks at least that often), and again every few minutes when that fails.
 
+## Tools
+
+**On every computer** (`TOOLS`): ffmpeg, ImageMagick, Python with numpy and Pillow, sox, fonts. **Two commands of ours**, first in each job's PATH (`src/capabilities/computer/tools/`, written at every start, and before the first job after a release):
+
+- `words in.mp4`: speech to text on the computer itself, each word with its start and end in seconds (`in.mp4.json`), and captions (`in.mp4.srt`). Whisper large-v3-turbo with faster-whisper (both MIT). Nothing goes to a model elsewhere, so an EU company needs no yes for it. A word's start can be up to about 0.3 s early after a pause: for a cut on the frame, look at the sound wave. Times are the picture's: ffmpeg first makes the sound start with it, with silence where there is none. Heard in pieces of 10 minutes (two hours at once took 9 to 10 GB of memory), each ended in the longest pause of its last minute; both files are written after each, and the same command goes on where it stopped, also when the video was copied in again: it knows it by its size and three pieces of it, not by its time.
+- `hyperframes`: HTML and CSS animation to video (HyperFrames, Apache 2.0) with Debian's headless Chromium, and the fonts Inter and Gelasio (OFL). It runs CSS animations, the Web Animations API, anime.js and Lottie. **GSAP is left out**: its licence is not an open one, so we don't hand it out. The same goes for Google's own build of Chrome, which HyperFrames would fetch. What sends to its maker's site or a cloud (`publish`, `share`, `cloud`, `feedback` and more) is refused. Its examples use GSAP: write those with CSS. `containers/computer/test/index.html` has a title, captions word by word and an end card made that way. No tool tells its maker what is done (`JOB_ENV`). Chrome trusts our filter's certificate by its own list (`hyperframes.txt`); the filter stays as it is.
+
+They are too large for every start (words 1.8 GB, animation 0.4 GB), so `install.sh` puts them there at the first use of a start, in this order: our own image has them; else our cache; else their makers. Each file is in `tools/files.txt` with its checksum, npm's in the lock file.
+
+**Chromium gets no security updates by itself**: it is one version of Debian's, by its checksum. Raise it about once a month, and at once when Debian's security news names a hole in it that is used:
+
+1. On https://security-tracker.debian.org/tracker/source-package/chromium, the version for trixie (security). On https://snapshot.debian.org/package/chromium/, that version's address: `.../archive/debian-security/<time>/pool/updates/main/c/chromium/`. Not deb.debian.org or security.debian.org: those drop old versions.
+2. Both must be the same version: `chromium-headless-shell_<version>_amd64.deb` and `chromium-common_<version>_amd64.deb`. Compare their SHA-256 with Debian's own signed list, not only with the file that came: `docker run --rm --platform linux/amd64 debian:trixie sh -c "apt-get update -qq && apt-cache show chromium-headless-shell chromium-common | grep -E '^(Package|Version|Size|SHA256)'"`.
+3. In `tools/files.txt`, the two `animate ... chromium/` lines: checksum, size and address. Nothing else: the version that is installed follows from this file, and our cache is by checksum.
+4. A pull request: the workflow "Computer image" makes a film with it, on the plain image and on ours. After its release, each new start has it; a computer that is on keeps the old one until it goes off. Our own image, once it is live, must be built and pushed again.
+
+**Our cache** (`tools-cache.ts`): `http://tools.internal/<sha256>`, answered by `wayOut` for a computer only, from `tools/` in the default bucket. The first one asked for is read from its maker by the Worker; R2 stores it only with the right checksum. A computer can't put anything in. It costs 2 GB of storage, about $0.03 a month. Free of the maker's limits and outages after the first time.
+
+`look` (`tools/look.txt`): nine frames over a video, or with `at` moments ("1.5, 0:12") or a piece ("0:10-0:20") of at most 5 minutes as a film strip of up to 24 frames with the sound wave and, after `words`, the words under it. It has 12 seconds: over a long video the nine frames are the nearest whole ones, each with its real time, and so are the last of many moments when they take long; each of those says so on the picture, with the moment that was asked. ComputerPlease's `/look` is its own.
+
+### The image
+
+Cloudflare's own `cloudflare/debian-trixie` needs no upload from us; that is what starts now. In the EU there are no snapshots, so there every start installs `TOOLS` again. An image of our own (`containers/computer/Dockerfile`) has everything. With the `durable_object` policy it can only come from Cloudflare's registry: no Docker Hub, no other registry. So it must be pushed there, once per version of the tools, by the workflow "Computer image". It is built and used there on every pull request that touches it, without a network, and the same tools are tried on the plain image.
+
+To put it live (the computer works the same without it, only slower):
+
+1. After the merge, signed in with wrangler. The password is good for an hour and can only push images; no token is made:
+   `npx wrangler containers registries credentials --push --expiration-minutes 60 | gh secret set COMPUTER_IMAGE_PASSWORD`, and the account's id with `gh secret set COMPUTER_IMAGE_ACCOUNT`.
+2. `gh workflow run computer-image.yml --ref main`. Its last line has the digest.
+3. In wrangler.json, prod, the container of `Computer`: `"images": { "tools": { "image": "registry.cloudflare.com/<account id>/computer-tools@sha256:<digest>" } }`, and a release. `boot` uses it when it is there, and the plain image when ours fails twice.
+4. `gh secret delete COMPUTER_IMAGE_PASSWORD`.
+
+To let the workflow do it without step 1 each time, it would need an API token with one permission, **Account > Containers > Edit**, for this account only. That also lets it change and delete containers, so the password of an hour is better. An image that a version we may go back to uses must stay in the registry.
+
+Measured on GitHub's machine (4 cores), not on Cloudflare's: `TOOLS` 24 to 36 s, words 6 to 10 s, animation 8 to 10 s; with our image all three 0. 25 minutes of speech took `words` 16 minutes (38 s for each minute) and at most 2.3 GB of memory. So two hours take about 76 minutes: more than a job's 30, unless `minutes` says so. How long Cloudflare takes to load an image of 2.1 GB is only known from a live start.
+
 ## Time
 
 From ready to off, idle too, by the millisecond; at least a minute a start; starting and storing `/work` are free; 1 GB sent out counts as 2 minutes (stopped halfway: the whole file). The app grants minutes, each id once, so a repeated purchase adds nothing. Always: granted = left + used. The alarm is set for the moment the minutes end.
@@ -99,7 +135,7 @@ We don't promise anyone that commands or files are never looked at.
 ## An EU company
 
 - Its object and container run in the EU: a container's place follows its object's jurisdiction (Cloudflare's placement page, 25 Dec 2026). What is kept is in the EU bucket. Cloudflare refuses snapshots there ("Snapshots are not available for containers in the "eu" jurisdiction"), so each start installs the tools again: about a minute. What every start needs belongs in the image.
-- Captions send the sound to Workers AI, which runs worldwide: only after the yes of **the calling company's** founder (`outside-eu.ts`). The hold of the app's `env.AI` asks the app's own company, which can't say yes for another one, so the app marks such a read with `ai: true` and `computerCall` refuses it, with the page where the founder says yes, before a computer starts. The app's owner doesn't see the setting, only the refusal. Anything new that is sent to a model or a service needs the same mark.
+- `words` stays on the computer. ComputerPlease's `/captions`, until its version with `words` is deployed, sends the sound to Workers AI, which runs worldwide: only after the yes of **the calling company's** founder (`outside-eu.ts`). The hold of the app's `env.AI` asks the app's own company, which can't say yes for another one, so the app marks such a read with `ai: true` and `computerCall` refuses it, with the page where the founder says yes, before a computer starts. The app's owner doesn't see the setting, only the refusal. Anything new that is sent to a model or a service needs the same mark.
 - Pictures (`/look`), texts and files go only to the caller's own AI, link or upload link; the app sends nothing to a social network. Commands, output and pictures do pass through the app, which runs where its own company lives and stores none of them.
 
 ## Not proven without Cloudflare
@@ -183,6 +219,11 @@ on() { date; npx wrangler containers info "$ID" --json | jq -c .health.instances
 - [agent] `run 'head -c 4900000000 /dev/urandom > big.bin'`, `call POST /save` with a new upload link, `run 'rm big.bin'`, `call POST /get` with its download link, `run 'ls -l big.bin'`. Then delete it from the company's files.
 - [agent] Before that the 839 MB video that failed, with `/get`: it is there, whole (`sha256sum`), and no "exceeded its memory limit" in the tail. Note the time: a part costs one `exec`, about 1,200 for 4.9 GB.
 
+**10b. The tools**
+- [agent] `run 'time words in.mp4'` twice after a new start (the first one fills our cache, from its makers), then after another start: how long the install takes from our cache.
+- [agent] `run 'time hyperframes render film -o film.mp4'` with `containers/computer/test/index.html` as `film/index.html`.
+- [agent] In an EU company: the time from the call to "on", without and then with our image.
+
 **11. A company's own computer** (the tool `computer`, after the app's test is good)
 - [agent] A video in, cut, saved, and seen in the chat with `look`. `look` on a long 4K video: within its 12 seconds?
 - [agent] The wallet, appUsage and the log line have the same minutes, once.
@@ -233,6 +274,8 @@ Still open:
 - What a customer gets back when a long job is lost by our fault: now at most 30 minutes.
 
 ## Releasing and going back
+
+ComputerPlease's version with `words` needs this platform version live first.
 
 `v8` adds the class `Computer`: release this alone. `check-release before` can't upload a version with a new class, so its exit 2 is expected here. After the release there is no `wrangler rollback` to before v8: only forward, with the class, the binding and the container kept.
 

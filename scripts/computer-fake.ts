@@ -5,6 +5,7 @@
 // Debian's tools this machine lacks are small stand-ins (setsid, timeout,
 // ffprobe). Not proven here: Cloudflare's containers themselves (start time,
 // snapshots, the network filter's certificate, apt).
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,7 +18,7 @@ import { AppComputer, Computer } from "../src/capabilities/computer/computer";
 import { COMPUTER_COMPANY, setComputerMayOpen } from "../src/capabilities/computer/computer-work";
 import { CTL } from "../src/capabilities/computer/computer-rules";
 
-const ROOT = process.env.OP_ROOT || process.cwd();
+export const ROOT = process.env.OP_ROOT || process.cwd();
 export const root = mkdtempSync(join(tmpdir(), "computer-"));
 const bin = join(root, "bin");
 mkdirSync(bin);
@@ -75,6 +76,37 @@ class Fixed extends TransformStream {
 }
 (globalThis as any).FixedLengthStream ??= Fixed;
 
+/** Stands in for faster-whisper, next to `words`: each piece of sound between
+ *  silences is a line of heard.json, its words spread over it. ["pitch"]: each
+ *  tone is a word, "n" and its number (200 Hz and 10 more for each), so what
+ *  is lost, cut or heard twice shows; with a file "stop" it dies at its third piece */
+const HEARS = `import json, os, sys
+from types import SimpleNamespace as N
+import numpy as np
+calls = 0
+class WhisperModel:
+    def __init__(self, *a, **k): pass
+    def transcribe(self, x, language=None, **k):
+        global calls
+        calls += 1
+        lines = json.load(open(os.path.join(os.path.dirname(__file__), "heard.json")))
+        pitch = lines == ["pitch"]
+        if pitch and calls == 3 and os.path.exists("stop"): os.kill(os.getpid(), 9)
+        loud = np.flatnonzero(np.abs(x) > 0.02)
+        cuts = np.flatnonzero(np.diff(loud) > 16000 * (0.04 if pitch else 0.5))
+        spoken = [(a / 16000, b / 16000) for a, b in zip(loud[np.r_[0, cuts + 1]], loud[np.r_[cuts, len(loud) - 1]])] if len(loud) else []
+        out = []
+        if pitch:
+            for a, b in spoken:
+                t = x[int(a * 16000):int(b * 16000)]
+                n = round((np.count_nonzero(np.diff(np.signbit(t))) / 2 / max(b - a, 0.001) - 200) / 10)
+                w = N(word=" n%d" % n if b - a > 0.25 else " half", start=a, end=b)
+                out.append(N(text=w.word, words=[w]))
+        for (a, b), line in zip(spoken, [] if pitch else lines):
+            w = line.split(" ")
+            out.append(N(text=line, words=[N(word=" " + x, start=a + (b - a) * k / len(w), end=a + (b - a) * (k + 1) / len(w)) for k, x in enumerate(w)]))
+        return out, N(language=language or "en")
+`;
 let boxes = 0;
 export interface FakeBox {
   running: boolean;
@@ -88,6 +120,8 @@ export interface FakeBox {
   /** "snapshot": a start from a snapshot fails; "start": every start fails */
   broken: "" | "snapshot" | "start";
   snapshots: number;
+  /** What the speech model hears, a line for each piece of sound; null: it fails */
+  lines: string[] | null;
   [k: string]: any;
 }
 export function fakeBox(mount?: string): FakeBox {
@@ -99,6 +133,7 @@ export function fakeBox(mount?: string): FakeBox {
     ways: [],
     broken: "",
     snapshots: 0,
+    lines: [],
     start(o: any) {
       box.started.push(o);
       box.dir = join(mount || root, `box${++boxes}`);
@@ -131,6 +166,13 @@ export function fakeBox(mount?: string): FakeBox {
       const here = (s: string) => s.replaceAll(CTL, join(box.dir, "ctl")).replaceAll("/work", join(box.dir, "work"));
       // Installing and trusting is Debian's: skipped
       if (/apt-get|update-ca-certificates/.test(cmd.join(" "))) cmd = ["sh", "-c", `mkdir -p /work/.jobs ${CTL}`];
+      const own = join(box.dir, "ctl", "bin");
+      if (/setsid nohup/.test(cmd.join(" ")) && existsSync(own)) {
+        // (the real one is 1.7 GB: the image's own test uses it)
+        writeFileSync(join(own, "install.sh"), box.lines ? "exit 0" : "echo no network >&2; exit 1");
+        writeFileSync(join(own, "faster_whisper.py"), HEARS);
+        writeFileSync(join(own, "heard.json"), JSON.stringify(box.lines ?? []));
+      }
       const [file, ...args] = cmd.map(here);
       const p = spawn(file, args, { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...o.env, HOME: process.env.HOME }, stdio: [o.stdin ? "pipe" : "ignore", "pipe", "pipe"] });
       if (p.pid) pids.add(p.pid);
@@ -180,10 +222,12 @@ export function fakeBucket() {
       const r = o?.range;
       return { body: Readable.toWeb(createReadStream(f, r ? { start: r.offset, end: r.offset + r.length - 1 } : {})), size: statSync(f).size };
     },
-    put: async (k: string, body: any) => {
+    put: async (k: string, body: any, o?: any) => {
       const f = join(dir, String(++n));
       if (body instanceof ReadableStream) await pipeline(Readable.fromWeb(body as any), createWriteStream(f));
       else writeFileSync(f, body);
+      // (as R2: another checksum, not stored)
+      if (o?.sha256 && createHash("sha256").update(readFileSync(f)).digest("hex") !== o.sha256) throw new Error("put: The SHA-256 checksum you specified did not match");
       at.set(k, f);
       return { httpEtag: `"${n}"` };
     },
