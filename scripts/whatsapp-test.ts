@@ -10,7 +10,9 @@
 // 24-hour window; sending (free-form only in the window, an approved
 // template outside it, the caps); templates (made, sent for approval,
 // listed); and the bill: WhatsApp's fees in the subaccount's totalprice,
-// charged daily at + 10%. Twilio is faked; any other request fails.
+// charged daily at + 10%; who may sign up (WHATSAPP_TEST_COMPANIES, and
+// every company through /mcp/latest, its link's proof); only a number a
+// text reaches. Twilio is faked; any other request fails.
 // Node's SQLite stands in for D1, with every migration applied.
 // Run: node scripts/check.mjs whatsapp
 import assert from "node:assert/strict";
@@ -39,8 +41,14 @@ import {
   WA_PLATFORM_PER_DAY,
   WHATSAPP,
   whatsappView,
-  windowEndsAt
+  whatsappOpenProof,
+  windowEndsAt,
+  WA_OPEN_TTL_MS
 } from "../src/capabilities/phone/whatsapp";
+import { phoneTools } from "../src/capabilities/phone/phone-tools";
+import { editionIds } from "../src/mcp/editions";
+import { atLatest } from "../src/mcp/mcp-stable";
+import { CLAUDE_DIRECTORY_PATH, MCP_LATEST_PATH, MCP_PATH, MCP_PATHS } from "../src/mcp/mcp-paths";
 import { sendSocialReply, storeInboxMessages, metaRefusal, inboxAccounts, answerRefusal, pruneInboxMessages, pruneSocialInboxes } from "../src/capabilities/social/inbox";
 import { INBOX_PROVIDERS } from "../src/capabilities/social/inbox-providers";
 import { loadInboxProviders } from "../src/capabilities/social/inbox-all";
@@ -169,9 +177,16 @@ let tw: {
   contentDown?: boolean;
   contents: Map<string, { name: string; body: string; status: string; category?: string }>;
   usage: { category: string; price: string }[];
+  /** A number's capabilities (IncomingPhoneNumbers): sms false, a calls-only number; numbersDown: no answer */
+  callsOnly: Set<string>;
+  /** Numbers whose texts go to no app (SmsUrl at the _none sink) */
+  noTextsApp: Set<string>;
+  /** Numbers whose texts go to a TwiML app of their own (sms_application_sid, no sms_url) */
+  twimlApp: Set<string>;
+  numbersDown?: boolean;
 };
 function resetTwilio() {
-  tw = { calls: [], senders: [], senderStatus: "CREATING", refuseSender: false, contents: new Map(), usage: [] };
+  tw = { calls: [], senders: [], senderStatus: "CREATING", refuseSender: false, contents: new Map(), usage: [], callsOnly: new Set(), noTextsApp: new Set(), twimlApp: new Set() };
   meta.targets = [WABA];
   meta.appId = "1234567890";
 }
@@ -266,6 +281,14 @@ globalThis.fetch = (async (input: any, init?: any) => {
     if (p === `/2010-04-01/Accounts/${SUB}/Usage/Records/Daily.json`) return Response.json({ usage_records: tw.usage.map((u) => ({ ...u, price_unit: "usd" })) });
     if (p === `/2010-04-01/Accounts/${SUB}/Calls.json`) return Response.json({ calls: [] });
     if (/^\/2010-04-01\/Accounts\/AC\w+\/IncomingPhoneNumbers\/PN\w+\.json$/.test(p) && req.method === "DELETE") return new Response(null, { status: 204 });
+    const pn = p.match(new RegExp(`^/2010-04-01/Accounts/${SUB}/IncomingPhoneNumbers/(PN\\w+)\\.json$`));
+    if (pn && req.method === "GET") {
+      if (tw.numbersDown) return bad(503, "down");
+      const calls = tw.callsOnly.has(pn[1]);
+      const sink = tw.noTextsApp.has(pn[1]) ? "_none" : "phone";
+      if (tw.twimlApp.has(pn[1])) return Response.json({ sid: pn[1], capabilities: { voice: true, sms: true, mms: true, fax: false }, sms_url: "", sms_application_sid: "AP" + "9".repeat(32) });
+      return Response.json({ sid: pn[1], capabilities: { voice: true, sms: !calls, mms: !calls, fax: false }, sms_url: `${ORIGIN}/api/phone/c1/${sink}/live/sms`, sms_application_sid: "" });
+    }
   }
   return bad(404, "no such route: " + req.method + " " + url.hostname + p);
 }) as typeof fetch;
@@ -417,7 +440,8 @@ await test("Meta's answer: session, owner, state (single use, this founder, 60 m
   assert.equal((await done(env, "u1", { company: "c1", state: cfg.state, waba_id: WABA }, "cross-site")).status, 403, "another site");
   assert.equal((await done(env, "u1", { company: "c1", state: "x".repeat(43), waba_id: WABA })).status, 403, "a state not made");
   assert.equal((await done(env, "u1", { company: "c1", state: cfg.state, waba_id: "<script>" })).status, 400, "a WABA id is digits");
-  assert.equal(tw.calls.length, 0, "nothing at Twilio yet");
+  // (only the number read: does it receive texts, on the page and at the start)
+  assert.deepEqual(tw.calls.map((c) => `${c.method} ${c.url.pathname}`), [`GET /2010-04-01/Accounts/${SUB}/IncomingPhoneNumbers/PN${"1".repeat(32)}.json`, `GET /2010-04-01/Accounts/${SUB}/IncomingPhoneNumbers/PN${"1".repeat(32)}.json`], "nothing made at Twilio yet");
   const r = await done(env, "u1", { company: "c1", state: cfg.state, waba_id: WABA });
   assert.equal(r.status, 200);
   const j: any = await r.json();
@@ -977,6 +1001,166 @@ await test("WHATSAPP_TEST_COMPANIES: only the companies it names may sign up; un
   const none = { ...envOf(d1), WHATSAPP_TEST_COMPANIES: "" };
   assert.equal((await page(none, "/whatsapp/connect?company=acme", { user: "u1" })).status, 503);
   assert.equal((await startCall(none, "u1", { company: "c1", number: NUMBER, name: "Acme Bakery" })).status, 503);
+});
+
+/** Date.now at another day for fn (the clock-dated switches: Meta's listing) */
+async function atDay(iso: string, fn: () => Promise<void>) {
+  const real = Date.now;
+  const offset = Date.parse(iso) - real();
+  Date.now = () => real() + offset;
+  try {
+    await fn();
+  } finally {
+    Date.now = real;
+  }
+}
+/** Meta (WhatsApp) a listed sub-processor from this day (subprocessor-list.ts) */
+const META_LISTED = "2027-01-16T00:00:00.000Z";
+
+await test("/mcp/latest before Meta is a listed sub-processor (16 Jan 2027, the 30 days' notice): as /mcp, closed for a company outside the list", () =>
+  atDay("2027-01-15T12:00:00.000Z", async () => {
+    resetTwilio();
+    const { d1 } = await fresh();
+    const closed = { ...envOf(d1), WHATSAPP_TEST_COMPANIES: "c9" };
+    const latest = { grantId: "g1", userId: "u1", origin: ORIGIN, editions: editionIds(MCP_LATEST_PATH, { client_id: "x", client_name: "Claude" }) };
+    assert.deepEqual(await (phoneTools({ env: closed, companyId: "c1", mcp: latest } as any) as any).phone.execute({ action: "whatsapp" }), { whatsapp: WA_UNAVAILABLE });
+    const proof = await whatsappOpenProof(closed, "c1");
+    const pg = await page(closed, "/whatsapp/connect?company=acme&open=" + encodeURIComponent(proof), { user: "u1" });
+    assert.equal(pg.status, 503);
+    assert.match(await pg.text(), /WhatsApp onboarding pending/);
+    assert.equal((await startCall(closed, "u1", { company: "c1", open: proof, number: NUMBER, name: "Acme Bakery" })).status, 503);
+    assert.equal(await whatsappSender(d1, "c1"), null);
+    // The listed company as before
+    assert.equal(((await (phoneTools({ env: { ...closed, WHATSAPP_TEST_COMPANIES: "c1" }, companyId: "c1", mcp: latest } as any) as any).phone.execute({ action: "whatsapp" })) as any).whatsapp, "not connected");
+  })
+);
+
+await test("/mcp/latest: every company may sign up (its link carries the proof, the page hands it on); /mcp, /claude/mcp and calls outside MCP keep WHATSAPP_TEST_COMPANIES", () => atDay(META_LISTED, async () => {
+  resetTwilio();
+  const { db, d1 } = await fresh();
+  const closed = { ...envOf(d1), WHATSAPP_TEST_COMPANIES: "c9" };
+  // Which addresses are /mcp/latest, by the real editions of each address and client: every address but /mcp/latest is
+  // stable (a new address without it would open WhatsApp there)
+  for (const client of [{ client_id: "x", client_name: "Claude" }, { client_id: "x", client_name: "ChatGPT" }, { client_id: "x", client_name: "Cursor" }]) {
+    for (const p of MCP_PATHS) assert.equal(atLatest({ editions: editionIds(p, client) }), p === MCP_LATEST_PATH, `${client.client_name} at ${p}`);
+    assert.equal(atLatest({ editions: editionIds(MCP_PATH, client) }), false, `${client.client_name} at /mcp`);
+    assert.equal(atLatest({ editions: editionIds(CLAUDE_DIRECTORY_PATH, client) }), false, `${client.client_name} at /claude/mcp`);
+  }
+  assert.equal(atLatest(undefined), false, "not an MCP call");
+  assert.equal(atLatest({}), false, "no editions known");
+  // The phone tool, as each address calls it
+  const tool = (mcp: any) => (phoneTools({ env: closed, companyId: "c1", companySlug: "acme", companyName: "Acme", mcp } as any) as any).phone;
+  const at = (path: typeof MCP_PATH | typeof CLAUDE_DIRECTORY_PATH | typeof MCP_LATEST_PATH) => ({ grantId: "g1", userId: "u1", origin: ORIGIN, editions: editionIds(path, { client_id: "x", client_name: "Claude" }) });
+  for (const mcp of [at(MCP_PATH), at(CLAUDE_DIRECTORY_PATH), undefined]) {
+    assert.deepEqual(await tool(mcp).execute({ action: "whatsapp" }), { whatsapp: WA_UNAVAILABLE }, JSON.stringify(mcp?.editions));
+    assert.deepEqual(await tool(mcp).execute({ action: "templates" }), { error: WA_UNAVAILABLE });
+    assert.deepEqual(await tool(mcp).execute({ action: "whatsappRegister" }), { error: WA_UNAVAILABLE });
+  }
+  const view: any = await tool(at(MCP_LATEST_PATH)).execute({ action: "whatsapp" });
+  assert.equal(view.whatsapp, "not connected");
+  assert.match(view.how, /receives texts/);
+  const link = new URL(view.connect);
+  assert.equal(link.pathname, "/whatsapp/connect");
+  const proof = link.searchParams.get("open")!;
+  assert.ok(proof, "the link carries its proof");
+  assert.match((await tool(at(MCP_LATEST_PATH)).execute({ action: "whatsappRegister" })).error, /No WhatsApp Business Account yet/, "open: the real reason, not unavailable");
+  // A company the list opens: its link as before, at /mcp/latest too
+  const listed = { ...envOf(d1), WHATSAPP_TEST_COMPANIES: "c1" };
+  const plain: any = await (phoneTools({ env: listed, companyId: "c1", mcp: at(MCP_LATEST_PATH) } as any) as any).phone.execute({ action: "whatsapp" });
+  assert.equal(new URL(plain.connect).search, "?company=c1");
+  // The page: with the proof it opens, and hands the proof to its calls
+  const path = link.pathname + link.search;
+  const pg = await page(closed, path, { user: "u1" });
+  assert.equal(pg.status, 200);
+  const cfg = JSON.parse(/<script type="application\/json" id="wa-cfg">([^<]*)<\/script>/.exec(await pg.text())![1]);
+  assert.equal(cfg.open, proof);
+  assert.match(((h: string) => h)(await (await page(closed, path, { user: "u1" })).text()), /open:cfg\.open/);
+  // Without it, or with another company's, an expired or a changed one: not available
+  const other = await whatsappOpenProof(closed, "c3");
+  const old = await whatsappOpenProof(closed, "c1", Date.now() - WA_OPEN_TTL_MS - 1000);
+  for (const bad of [null, other, old, proof.slice(0, -2) + (proof.endsWith("A") ? "BB" : "AA"), "x"]) {
+    const q = "/whatsapp/connect?company=acme" + (bad === null ? "" : "&open=" + encodeURIComponent(bad));
+    const p = await page(closed, q, { user: "u1" });
+    // A proof that no longer opens it: a new link helps (not "not available")
+    assert.equal(p.status, bad === null ? 503 : 403, String(bad));
+    assert.match(await p.text(), bad === null ? /WhatsApp onboarding pending/ : /This link expired \(a week\) or is another company's\. Ask your AI for a new one/, String(bad));
+    const st = await startCall(closed, "u1", { company: "c1", open: bad ?? undefined, number: NUMBER, name: "Acme Bakery" });
+    assert.equal(st.status, 503, String(bad));
+    assert.match(((await st.json()) as any).error, bad === null ? /onboarding pending/ : /This link expired/, String(bad));
+  }
+  assert.equal(await whatsappSender(d1, "c1"), null, "nothing stored");
+  // Signed in elsewhere: the sign-in keeps the proof in its next
+  const out = await page(closed, path, { nav: true });
+  assert.match(decodeURIComponent(out.headers.get("location") || ""), new RegExp(`open=${proof.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  // Not the owner: the proof opens nothing for them
+  assert.equal((await startCall(closed, "u2", { company: "c1", open: proof, number: NUMBER, name: "Acme Bakery" })).status, 403);
+  // The start and Meta's answer with the proof: WhatsApp on
+  const r = await startCall(closed, "u1", { company: "c1", open: proof, number: NUMBER, name: "Acme Bakery" });
+  assert.equal(r.status, 200, await r.clone().text());
+  const { state } = (await r.json()) as any;
+  assert.equal((await done(closed, "u1", { company: "c1", state, waba_id: WABA })).status, 503, "Meta's answer without the proof: refused, the state unused");
+  const d = await done(closed, "u1", { company: "c1", open: proof, state, waba_id: WABA });
+  assert.equal(d.status, 200, await d.clone().text());
+  assert.equal((await whatsappSender(d1, "c1"))?.waba_id, WABA);
+  // A sender made stays as it is everywhere, /mcp too
+  db.prepare(`UPDATE whatsapp_sender SET status = 'ONLINE'`).run();
+  tw.senderStatus = "ONLINE";
+  assert.equal(((await tool(at(MCP_PATH)).execute({ action: "whatsapp" })) as any).whatsapp, "on");
+  // On: the page reads no number at Twilio
+  const before = tw.calls.length;
+  assert.equal((await page(closed, path, { user: "u1" })).status, 200);
+  assert.equal(tw.calls.filter((c, i) => i >= before && c.url.pathname.includes("IncomingPhoneNumbers")).length, 0);
+}));
+
+await test("only a number that receives texts: a calls-only one isn't offered, its start is refused with why, and nothing is stored; Twilio not answering refuses the start too", async () => {
+  resetTwilio();
+  const { db, d1 } = await fresh();
+  const env = envOf(d1);
+  const PN1 = "PN" + "1".repeat(32);
+  tw.callsOnly.add(PN1);
+  const pg = await page(env, "/whatsapp/connect?company=acme", { user: "u1" });
+  assert.equal(pg.status, 409);
+  const text = await pg.text();
+  assert.match(text, /takes calls only/);
+  assert.match(text, /WhatsApp needs a number that receives texts/);
+  assert.doesNotMatch(text, /Continue with Facebook/);
+  const r = await startCall(env, "u1", { company: "c1", number: NUMBER, name: "Acme Bakery" });
+  assert.equal(r.status, 409);
+  assert.match(((await r.json()) as any).error, new RegExp(`^\\${NUMBER} takes calls only: it can't receive texts, and WhatsApp needs a number that receives texts`));
+  assert.equal(await whatsappSender(d1, "c1"), null, "nothing stored");
+  // A second number that receives texts: only that one is offered, and it starts
+  const SMS_NUMBER = "+14155550199";
+  const now = new Date().toISOString();
+  db.prepare(`INSERT INTO phone_number (sid, company_id, number, country, type, app, monthly_micros, paid_until, created_at, updated_at) VALUES (?, 'c1', ?, 'US', 'local', 'phone', 1150000, '2099-01-01T00:00:00.000Z', ?, ?)`).run("PN" + "2".repeat(32), SMS_NUMBER, now, now);
+  const two = await (await page(env, "/whatsapp/connect?company=acme", { user: "u1" })).text();
+  assert.ok(two.includes(`value="${SMS_NUMBER}"`));
+  assert.ok(!two.includes(`value="${NUMBER}"`), "the calls-only number isn't offered");
+  assert.equal((await startCall(env, "u1", { company: "c1", number: NUMBER, name: "Acme Bakery" })).status, 409, "posted all the same: refused");
+  assert.equal((await startCall(env, "u1", { company: "c1", number: SMS_NUMBER, name: "Acme Bakery" })).status, 200);
+  // Twilio doesn't answer: the page lists the number, the start refuses (unknown is not yes)
+  resetTwilio();
+  tw.numbersDown = true;
+  db.prepare(`DELETE FROM whatsapp_sender`).run();
+  assert.ok((await (await page(env, "/whatsapp/connect?company=acme", { user: "u1" })).text()).includes(`value="${NUMBER}"`));
+  const down = await startCall(env, "u1", { company: "c1", number: NUMBER, name: "Acme Bakery" });
+  assert.equal(down.status, 409);
+  assert.match(((await down.json()) as any).error, /Twilio didn't say whether .* receives texts; try again/);
+  assert.equal(await whatsappSender(d1, "c1"), null, "nothing stored");
+  // A number that receives texts, but its app takes calls only (its texts go to the _none sink): the same, with why
+  resetTwilio();
+  db.prepare(`DELETE FROM phone_number WHERE number = ?`).run(SMS_NUMBER);
+  tw.noTextsApp.add(PN1);
+  const app = await page(env, "/whatsapp/connect?company=acme", { user: "u1" });
+  assert.equal(app.status, 409);
+  assert.match(await app.text(), /takes calls only, so a text to it reaches nobody/);
+  const appStart = await startCall(env, "u1", { company: "c1", number: NUMBER, name: "Acme Bakery" });
+  assert.equal(appStart.status, 409);
+  assert.match(((await appStart.json()) as any).error, /let our phone app take texts/);
+  assert.equal(await whatsappSender(d1, "c1"), null, "nothing stored");
+  // Texts to a TwiML app of the number's own (no sms_url): that app decides, so it starts
+  resetTwilio();
+  tw.twimlApp.add(PN1);
+  assert.equal((await startCall(env, "u1", { company: "c1", number: NUMBER, name: "Acme Bakery" })).status, 200);
 });
 
 await test("without migration 0143: nothing breaks (no sender, the page refuses to start, hooks answer)", async () => {

@@ -577,6 +577,23 @@ await test("an email not confirmed gets nothing of a post; the invite email's li
   co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", r.json.card.id);
 });
 
+await test("the email says which post theirs quotes, and that it waits for it", async () => {
+  const row: any = { ...q("SELECT * FROM social_account WHERE account_id = 'anna-li'")[0], network: "x", account_id: "77", handle: "annab", account_key: "abcabcabca" };
+  const cols = Object.keys(row);
+  main.prepare(`INSERT INTO social_account (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).run(...cols.map((c) => row[c]));
+  const first = await tool("proposeCard", { kind: "post", title: "First", payload: { text: "The launch", channels: ["x"] } });
+  assert.equal(first.isError, false, first.text);
+  for (const [scheduledAt, waits] of [[undefined, /\nIt goes out right after the post it quotes is out\.\n/], [new Date(Date.now() + 86400_000).toISOString(), /\nIt waits for that post: it never goes out before it\.\n/]] as const) {
+    const r = await tool("proposeCard", { kind: "post", title: "Second", payload: { text: "Proud", quote: first.json.card.id, channels: ["x:abcabcabca"], ...(scheduledAt ? { scheduledAt } : {}) } });
+    assert.deepEqual(r.json.approvalEmailed, ["Anna b"], r.text);
+    assert.match(mails.at(-1).text, /\nQuotes: @\w+ · not approved yet: "The launch"\n/);
+    assert.match(mails.at(-1).text, waits);
+    co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", r.json.card.id);
+  }
+  co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", first.json.card.id);
+  main.exec("DELETE FROM social_account WHERE account_key = 'abcabcabca'");
+});
+
 let mixed = "";
 await test("a post card for the colleague's account emails them the post and a signed approval link (one email, from the platform, the brand's name)", async () => {
   const before = mails.length;

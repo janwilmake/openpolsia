@@ -110,7 +110,13 @@ import { build, type Metafile } from "esbuild";
 // minutes are held in the company's budget (usage.ts, apps.ts computerHold)
 // and its object asks through one method (company-do.ts computerDoor); the
 // tool, the files in and out and the engine are behind late(), 2 KB
-const MAX_FIRST_KB = 1377;
+// 1386: posts on X that answer or quote another, also a card not out yet, and
+// a thread's own images and videos (26 Dec 2026): the company object decides
+// what waits for what and never lets one out loose (post-parent.ts, 5 KB) and
+// checks, uploads and posts each part (cards.ts, 6 KB); the look at X
+// (x-parent.ts) and what the founder reads (post-parent-view.ts) are behind
+// late(); measured
+const MAX_FIRST_KB = 1386;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 // 381: App Provenance's second review (21 Dec 2026): the app's Link parsed

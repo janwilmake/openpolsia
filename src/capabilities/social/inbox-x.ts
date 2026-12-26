@@ -21,18 +21,11 @@ import { xchatConfig } from "./xchat-config";
 import { metaOf, setInboxNote, type InboxMessage, type SocialMessage } from "./inbox";
 import { X_API, X_HANDLE, accessToken, call, markReconnect, type AccountRow } from "./social";
 import { xReplyPost } from "./social-x";
+import { mentionsOnPurpose } from "./x-read";
 
 export const X_PER_POLL = 20;
 export const X_REPLY_RULE = "X lets apps reply only to posts that mention this account on purpose or quote it: answer this one in the X app.";
 const ID = /^\d{1,25}$/;
-
-/** Whether the text names the account on purpose: an @mention after the
- *  @names a reply starts with (those X puts there by itself). */
-export function mentionsOnPurpose(text: string, handle: string | null, isReply: boolean): boolean {
-  if (!handle || !X_HANDLE.test(handle)) return false;
-  const rest = isReply ? text.replace(/^(\s*@[A-Za-z0-9_]{1,15})+\s*/, "") : text;
-  return new RegExp(`(^|[^A-Za-z0-9_])@${handle}(?![A-Za-z0-9_])`, "i").test(rest);
-}
 
 export const X_SKIPPED_NOTE = "More X mentions came within the hour than a read takes (60): the oldest of them weren't read (X gives them newest first). Look in the X app for those.";
 /** Pages a poll reads at most (each X_PER_POLL posts). X pages only from

@@ -71,10 +71,15 @@ import {
   postSchedule,
   channelNetwork,
   networksOf,
+  postPaths,
+  threadFiles,
+  threadOf,
   type Card,
   type SiteRef,
   type TikTokPrivacy
 } from "../platform/cards";
+import { PARENT_KEYS, afterParent } from "../capabilities/social/post-parent";
+import { parentGone, parentRows, parentText } from "../capabilities/social/post-parent-view";
 import { MORE_SETTING_KEYS, YOUTUBE_PRIVACY, moreHold, moreNote, moreRows, moreShort, postsFromAccount } from "../capabilities/social/post-settings";
 import { mediaLink } from "../capabilities/social/social-meta";
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
@@ -687,14 +692,20 @@ export interface PostView {
   schedule: { at: string; label: string; timeZone: string | null } | null;
   /** The posts after the first */
   thread: string[];
+  /** Their own images and videos: of which (0: the first of thread), like media */
+  threadMedia?: { post: number; type: "video" | "image"; name: string; url: string }[];
+  /** The X posts it answers and quotes (post-parent.ts parentRows) */
+  about?: { label: string; where: string; text: string }[];
   firstComment: string | null;
 }
 
 /** A post card's media to show: the TikTok video, then payload.media; only
  *  the types a media link serves (MP4, MOV, JPEG, PNG, GIF: social-meta.ts). */
 function postMediaPaths(p: Record<string, any>): { path: string; type: "video" | "image" }[] {
-  const all = [p.video, ...(Array.isArray(p.media) ? p.media : [])].filter((x) => typeof x === "string" && x).map((x: string) => x.replace(/^\/+/, ""));
-  return [...new Set(all)]
+  return viewable(postPaths({ ...p, thread: [] }));
+}
+function viewable(paths: string[]): { path: string; type: "video" | "image" }[] {
+  return paths
     .map((path) => ({ path, type: /\.(mp4|mov)$/i.test(path) ? ("video" as const) : /\.(jpe?g|png|gif)$/i.test(path) ? ("image" as const) : null }))
     .filter((m): m is { path: string; type: "video" | "image" } => !!m.type)
     .slice(0, MAX_POST_MEDIA);
@@ -709,13 +720,14 @@ async function withMediaLinks(x: AppToolContext, companyId: string, pairs: [Card
   await Promise.all(
     pairs.map(async ([c, v]) => {
       if (!v.post) return;
-      v.post.media = await Promise.all(
-        postMediaPaths((c.payload || {}) as Record<string, any>).map(async (m) => ({
-          type: m.type,
-          name: m.path.split("/").pop() || m.path,
-          url: await mediaLink(x.env, companyId, { path: m.path, kind: m.type === "video" ? "file" : "any" }, { origin: x.origin, ttlMs: VIEW_MEDIA_TTL_MS })
-        }))
-      );
+      const linked = async (m: { path: string; type: "video" | "image" }) => ({
+        type: m.type,
+        name: m.path.split("/").pop() || m.path,
+        url: await mediaLink(x.env, companyId, { path: m.path, kind: m.type === "video" ? "file" : "any" }, { origin: x.origin, ttlMs: VIEW_MEDIA_TTL_MS })
+      });
+      v.post.media = await Promise.all(postMediaPaths((c.payload || {}) as Record<string, any>).map(linked));
+      const own = threadFiles(c.payload).flatMap((files, post) => viewable(files).map((m) => ({ post, m })));
+      if (own.length) v.post.threadMedia = await Promise.all(own.map(async ({ post, m }) => ({ post, ...(await linked(m)) })));
     })
   );
 }
@@ -828,8 +840,11 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
       (tiktok && postNets.includes("tiktok") ? ` TikTok: ${tiktokMissing(p) || `${tiktokConsent(tiktok)} It may take a few minutes to show on the profile.`}` : "") + moreNote(p, postNets);
     // When it goes out (scheduledAt), its thread and first comment
     const when = postSchedule(p);
+    const after = afterParent(p);
     const passed = !!when && Date.parse(when.at) <= Date.now() + 30_000;
-    const thread: string[] = Array.isArray(p.thread) ? p.thread.map(String) : [];
+    const thread: string[] = threadOf(p).map((t) => t.text);
+    const files = threadFiles(p);
+    const about = parentRows(p).map((r) => ({ label: r.label, where: r.where, text: parentText(r) }));
     const firstComment = p.firstComment ? String(p.firstComment) : null;
     // The view's short form: no field table, one settings line
     const post: PostView = {
@@ -866,18 +881,19 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
               : "Branded content can't be private on TikTok."
           : passed && postsTo.length
             ? "Its time passed: say a new time in the chat."
-            : moreHold(p, postNets),
+            : parentGone(p) || moreHold(p, postNets),
       schedule: when ? { at: when.at, label: when.label, timeZone: when.zoneKnown ? when.timeZone : null } : null,
       thread,
-      firstComment
+      firstComment,
+      ...(about.length ? { about } : {})
     };
     return {
       ...base,
       tag: "Post",
-      approve: postsTo.length && when
+      approve: postsTo.length && (when || after)
         ? {
             label: "Schedule",
-            does: `Schedules it: posts ${when.label} on ${names(postsTo)}, from the account${postsTo.length === 1 ? "" : "s"} connected with connectSocial (links to the website get ?ref=<network>).${restNote}${tiktokNote}`
+            does: `Schedules it: posts ${when?.label || after} on ${names(postsTo)}, from the account${postsTo.length === 1 ? "" : "s"} connected with connectSocial (links to the website get ?ref=<network>).${restNote}${tiktokNote}`
           }
         : postsTo.length
         ? {
@@ -894,9 +910,10 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
       // so while it runs
       confirm: false,
       details: [
-        ...shown(["text", "channels", "tiktok", "media", ...MORE_SETTING_KEYS, "scheduledAt", "timeZone", "thread", "firstComment"]),
+        ...shown(["text", "channels", "tiktok", "media", ...MORE_SETTING_KEYS, "scheduledAt", "timeZone", "thread", "firstComment", ...PARENT_KEYS]),
+        ...about.map((r) => [r.label, [r.where, r.text].filter(Boolean).join("\n")] as [string, string]),
         ...(when ? ([["Posts", `${when.label}${when.zoneKnown ? "" : " (the founder's time zone isn't known: decideApproval timeZone)"}`]] as [string, string][]) : []),
-        ...(thread.length ? ([["Thread", thread.map((t, i) => `${i + 2}/ ${t}`).join("\n")]] as [string, string][]) : []),
+        ...(thread.length ? ([["Thread", thread.map((t, i) => `${i + 2}/ ${t}${files[i].length ? ` (with ${files[i].join(", ")})` : ""}`).join("\n")]] as [string, string][]) : []),
         ...(firstComment ? ([["First comment", firstComment]] as [string, string][]) : []),
         // Threads, Instagram, a Facebook Page: the images and videos posted with it (social-meta.ts)
         ...(Array.isArray(p.media) && p.media.length ? ([["Media", p.media.map(String).join(", ")]] as [string, string][]) : []),

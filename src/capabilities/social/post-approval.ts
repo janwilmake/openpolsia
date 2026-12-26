@@ -8,7 +8,9 @@
 // fingerprints too, made in the company's object: mcpPostSeen). The media
 // links expire, so they are marked data-volatile: confirm-in-chat.ts leaves
 // them out of the words it compares (the hash in the form covers them).
-import { TIKTOK_PRIVACY_LABEL, channelNetwork, networksOf, postContentHash, postSchedule, tiktokConsent, tiktokSettingsOf, type Card, type PostPublisher } from "../../platform/cards";
+import { TIKTOK_PRIVACY_LABEL, channelNetwork, networksOf, postContentHash, postPaths, postSchedule, threadFiles, threadOf, tiktokConsent, tiktokSettingsOf, type Card, type PostPublisher } from "../../platform/cards";
+import { afterParent, withParents } from "./post-parent";
+import { parentHold, parentRows } from "./post-parent-view";
 import { moreRows, postsFromAccount } from "./post-settings";
 import { accountLabel, accountPerson, channelAccount, cleanLabel, connectedChannels, NETWORK_LABEL, type SocialNetwork } from "./social";
 import { unipileByChannel } from "./unipile";
@@ -31,7 +33,9 @@ export interface PostApprovalView {
   /** When (null: at once) */
   when: string | null;
   text: string;
-  thread: string[];
+  thread: { text: string; media: { name: string; url: string | null }[] }[];
+  /** The posts it answers and quotes (post-parent.ts parentRows) */
+  parents: { label: string; where: string; text: string }[];
   firstComment: string | null;
   link: string | null;
   title: string | null;
@@ -74,11 +78,13 @@ export async function postSeen(payload: Record<string, unknown>, publisher?: Pic
 
 /** The waiting post and what its page shows of it, from one read of the
  *  card (company-do.ts mcpPostSeen); null: it isn't waiting. */
-export async function postSeenOf(sql: any, publisher: Parameters<typeof postSeen>[1], id: string): Promise<{ card: Pick<Card, "payload" | "proposed_by"> & { result?: string | null }; shown: PostSeen | { error: string } } | null> {
+export async function postSeenOf(sql: any, publisher: Parameters<typeof postSeen>[1], id: string): Promise<{ card: Pick<Card, "payload" | "proposed_by"> & { result?: string | null; hold?: string }; shown: PostSeen | { error: string } } | null> {
   const row = [...sql.exec("SELECT payload, proposed_by, result FROM card WHERE id = ? AND kind = 'post' AND status = 'pending'", id)][0] as { payload?: string; proposed_by?: string | null; result?: string | null } | undefined;
   if (!row) return null;
-  const payload = JSON.parse(row.payload || "{}") as Record<string, unknown>;
-  return { card: { payload, proposed_by: row.proposed_by || null, result: row.result || null }, shown: await postSeen(payload, publisher) };
+  // What it answers or quotes, as that post is now
+  const payload = withParents(sql, JSON.parse(row.payload || "{}") as Record<string, unknown>);
+  const hold = parentHold(sql, payload);
+  return { card: { payload, proposed_by: row.proposed_by || null, result: row.result || null, ...(hold ? { hold } : {}) }, shown: await postSeen(payload, publisher) };
 }
 
 /** The company's waiting posts, as /approvals lists them (confirmations.ts
@@ -149,7 +155,7 @@ export function timePassed(payload: unknown, postsTo: string[], now = Date.now()
   return when && Date.parse(when.at) <= now + 30_000 ? `Its time (${when.label}${when.zoneKnown ? "" : " UTC"}) has passed. Tell your agent a new time, or to post it now.` : null;
 }
 
-export async function postApprovalView(env: Env, company: { id: string; name: string }, card: Pick<Card, "payload"> & { proposed_by?: string | null; result?: string | null }, origin: string, { seen, media: prints }: PostSeen): Promise<PostApprovalView> {
+export async function postApprovalView(env: Env, company: { id: string; name: string }, card: Pick<Card, "payload"> & { proposed_by?: string | null; result?: string | null; hold?: string }, origin: string, { seen, media: prints }: PostSeen): Promise<PostApprovalView> {
   const p = (card.payload || {}) as Record<string, any>;
   const channels: string[] = Array.isArray(p.channels) ? p.channels.map(String) : [];
   const { postsTo, posted, labels, markOnly, to } = await postTargets(env, company.id, card);
@@ -157,22 +163,24 @@ export async function postApprovalView(env: Env, company: { id: string; name: st
   const nets: string[] = networksOf(channels);
   const tiktok = networksOf(postsTo).includes("tiktok") ? tiktokSettingsOf(p.tiktok) : null;
   const when = postSchedule(p);
-  const paths = [p.video, ...(Array.isArray(p.media) ? p.media : [])].filter((x) => typeof x === "string" && x).map((x: string) => x.replace(/^\/+/, ""));
-  const media = await Promise.all(
-    [...new Set(paths)].slice(0, 10).map(async (path) => ({
+  const shown = (paths: string[]) => Promise.all(
+    paths.slice(0, 10).map(async (path) => ({
       name: path.split("/").pop() || path,
       url: env.BETTER_AUTH_SECRET && /\.(mp4|mov|jpe?g|png|gif)$/i.test(path) ? await mediaLink(env, company.id, linkedVersion(path, prints[path]), { origin, ttlMs: MEDIA_TTL_MS }).catch(() => null) : null
     }))
   );
+  const media = await shown(postPaths({ ...p, thread: [] }));
+  const files = threadFiles(p);
   return {
     companyName: company.name,
-    hold: timePassed(p, postsTo),
+    hold: timePassed(p, postsTo) ?? card.hold ?? null,
     postsOn: postsTo.map((ch) => label(ch, conn.labels)),
     markOnly,
     notFromHere: channels.filter((ch) => !postsTo.includes(ch)).map((ch) => `${label(ch, conn.labels)}${posted.includes(ch) ? " (posted already)" : " (no account connected yet)"}`),
-    when: when ? `${when.label}${when.zoneKnown ? "" : " (UTC)"}` : null,
+    when: when ? `${when.label}${when.zoneKnown ? "" : " (UTC)"}` : postsTo.length ? afterParent(p) : null,
     text: String(p.text || ""),
-    thread: Array.isArray(p.thread) ? p.thread.map(String) : [],
+    thread: await Promise.all(threadOf(p).map(async (t, i) => ({ text: t.text, media: await shown(files[i]) }))),
+    parents: parentRows(p),
     firstComment: p.firstComment ? String(p.firstComment) : null,
     link: typeof p.link === "string" && p.link ? p.link : null,
     title: typeof p.title === "string" && p.title ? p.title : null,
@@ -236,17 +244,19 @@ export function postPartHTML(v: PostApprovalView, action: string, notTheirs: str
     row("Posts on", v.postsOn.join(", ") || "nothing yet: no account connected (ask your AI to connect one). Posted already? Mark it"),
     ...(v.notFromHere.length ? [row("Not from here", v.notFromHere.join(", "))] : []),
     row("When", v.when || "at once"),
+    ...v.parents.map((r) => row(r.label, `${r.where}${r.text ? `: "${r.text}"` : ""}`)),
     ...(v.note ? [row("Last time", v.note)] : []),
     ...(v.title ? [row("Title", v.title)] : []),
     ...(v.link ? [row("Link", v.link)] : []),
     ...v.settings.map(([k, val]) => row(k, val))
   ];
-  const media = v.media.map((m) => mediaHTML(m, extra.fields !== undefined)).join("");
+  const files = (list: PostApprovalView["media"]) => list.map((m) => mediaHTML(m, extra.fields !== undefined)).join("");
+  const media = files(v.media);
   const logos = (v.nets ?? []).map((n) => tile(NETWORK_LOGOS[n]?.logo ?? { mono: [label(n, {}).slice(0, 1), "#6b6a62"] })).join("");
   return `<div class="msg">${logos ? `<div class="nets" aria-hidden="true">${logos}</div>` : ""}<ul class="gone">${lines.join("")}</ul>
 <p class="lbl">The post:</p>
 <div class="said">${escapeHtml(v.text)}</div>
-${v.thread.map((t, i) => `<p class="lbl">${i + 2}/</p>\n<div class="said">${escapeHtml(t)}</div>`).join("\n")}
+${v.thread.map((t, i) => `<p class="lbl">${i + 2}/</p>\n<div class="said">${escapeHtml(t.text)}</div>${t.media.length ? `\n<p class="lbl">With ${i + 2}/:</p>\n<ul class="gone with">${files(t.media)}</ul>` : ""}`).join("\n")}
 ${v.firstComment ? `<p class="fine" style="margin:12px 0 0">First comment:</p>\n<div class="said" style="border:0;margin:0;padding:2px 0 0">${escapeHtml(v.firstComment)}</div>` : ""}
 ${media ? `<p class="lbl">With:</p>\n<ul class="gone with">${media}</ul>` : ""}</div>
 ${v.consent ? `<p class="fine">${escapeHtml(v.consent)}</p>` : ""}

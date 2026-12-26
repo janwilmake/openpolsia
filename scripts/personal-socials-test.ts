@@ -465,6 +465,7 @@ const real = (co: Co) => {
     ensureInit: async () => {},
     regionGate: async () => {},
     ensureAlarm: async () => {},
+    nextPostAt: () => null,
     onTaskData: () => {},
     personalApproved: async () => {},
     founderCardDeps: async () => ({ sender: { sql: cos[co].sql, resendApiKey: "", companySlug: co, companyName: co, mailDryRun: true, db: DB, companyId: co }, site: async () => site(co), actions: () => ({}), publisher: publisher(co) })
