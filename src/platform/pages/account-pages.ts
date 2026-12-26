@@ -402,7 +402,9 @@ ul.rows{list-style:none}
 .soc .line{display:inline-block;max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .doms.sum,.tg[aria-expanded=false]~.doms{display:none}
 .tg[aria-expanded=false]~.doms.sum{display:flex}
-.rows.adr li{flex-wrap:wrap}
+.rows.adr li,.rows.team li{flex-wrap:wrap}
+.rows.team .name{max-width:100%}
+.rows.team .name small{display:block;font-weight:400;font-size:13.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis}
 .rows .end.mail{flex:0 1 auto;white-space:normal}
 .rows .co{display:flex;align-items:center;gap:8px;min-width:0}
 .ppl{display:inline-flex;align-items:center;flex:none}
@@ -1067,34 +1069,55 @@ ${next ? ROUTINES_LINE + next : ""}<div class="card"><h2>Addresses</h2><ul class
       : ""
   }${
     c.repos.length ? `<div class="card"><h2>Repos</h2><ul class="rows">${c.repos.map((r) => `<li><span class="name">${extUrl(r.url)}</span></li>`).join("")}</ul></div>` : ""
-  }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.outsideEu ? outsideEuRow(c.id, i.outsideEu, c.role) : ""}${i.dpa ? dpaCard(c, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null) : ""}${
+  }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${admin && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.outsideEu ? outsideEuRow(c.id, i.outsideEu, c.role) : ""}${i.dpa ? dpaCard(c, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
   return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", i.forward ? OWNER_MAIL_SCRIPT : "", i.revenue?.owner ? REVENUE_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
 }
 
-/** The Team card (the owner's, only where someone else may pay:
- *  payer-of.ts payersReady): who pays, one button per person. */
+/** The Team card, for the owner and admins: who is in and the open invites
+ *  (team-page.ts), and for the owner, where someone else may pay
+ *  (payer-of.ts payersReady), who pays, one button per person. */
 export interface TeamCardView {
-  people: { id: string; email: string; name: string | null; role: string; may: boolean; pays: boolean }[];
-  /** A payer ended: the day the owner's wallet stops paying; paused: over */
-  grace: { until: string; paused: boolean } | null;
+  people: { id: string; email: string; name: string | null; role: string; /** Who made the link they came in by */ byLinkFrom: string | null; /** The viewer may take them out */ remove: boolean }[];
+  invites: { id: string; email: string; link: boolean; /** Who made it */ by: string; until: number }[];
+  pay?: {
+    may: string[];
+    pays: string | null;
+    /** A payer ended: the day the owner's wallet stops paying; paused: over */
+    grace: { until: string; paused: boolean } | null;
+  } | null;
 }
 function teamCard(companyId: string, t: TeamCardView): string {
-  const form = (op: string, user: string, text: string, cls = "sec sm") =>
-    `<form method="post" action="/pay/${encodeURIComponent(companyId)}"><input type="hidden" name="op" value="${op}">${user ? `<input type="hidden" name="user" value="${escapeHtml(user)}">` : ""}<button type="submit" class="${cls}">${text}</button></form>`;
-  const other = t.people.some((p) => p.pays && p.role !== "owner");
-  const row = (p: TeamCardView["people"][number]) => {
-    const pays = p.pays && !t.grace?.paused ? `<span class="pill">Pays</span>` : "";
-    const act = p.role === "owner" ? (other || t.grace ? form("own", "", "I'll pay", t.grace ? "sm" : "sec sm") : "") : p.may ? `${p.pays ? "" : "· may pay"}${form("take", p.id, "Take back")}` : form("give", p.id, "Let them pay");
-    return `<li><span class="name">${escapeHtml(p.email)}</span><span class="end">${escapeHtml(p.role)} ${pays}${act}</span></li>`;
+  const form = (action: string, fields: Record<string, string>, text: string, cls = "sec sm", ask = "") =>
+    `<form method="post" action="${action}"${ask ? ` data-ask="${escapeHtml(ask)}" onsubmit="return confirm(this.dataset.ask)"` : ""}>${Object.entries(fields)
+      .map(([k, v]) => `<input type="hidden" name="${k}" value="${escapeHtml(v)}">`)
+      .join("")}<button type="submit" class="${cls}">${text}</button></form>`;
+  const team = `/api/company/${encodeURIComponent(companyId)}/team`;
+  const pay = `/pay/${encodeURIComponent(companyId)}`;
+  const p = t.pay;
+  const other = !!p && t.people.some((x) => x.id === p.pays && x.role !== "owner");
+  // (alone in the team: nothing to choose, unless the days after a payer run)
+  const choose = !!p && (t.people.length > 1 || !!p.grace);
+  const payPart = (x: TeamCardView["people"][number]) => {
+    if (!p || !choose) return "";
+    const pays = x.id === p.pays;
+    const pill = pays && !p.grace?.paused ? `<span class="pill">Pays</span>` : "";
+    if (x.role === "owner") return pill + (other || p.grace ? form(pay, { op: "own" }, "I'll pay", p.grace ? "sm" : "sec sm") : "");
+    return pill + (p.may.includes(x.id) ? `${pays ? "" : "· may pay"}${form(pay, { op: "take", user: x.id }, "Take back")}` : form(pay, { op: "give", user: x.id }, "Let them pay"));
   };
-  const note = t.grace
-    ? `<p class="hint">${t.grace.paused ? "Nobody pays: its apps are paused." : `On your wallet until ${escapeHtml(t.grace.until.slice(0, 10))}, then its apps pause.`}</p>`
-    : other
-      ? `<p class="hint">They pay what its apps use. Its domains, phone and ads stay yours.</p>`
-      : `<p class="hint">Someone you let pay accepts it themselves, with their own card. Until then you pay.</p>`;
-  return `<div class="card" id="team"><h2>Team</h2><ul class="rows">${t.people.map(row).join("")}</ul>${note}</div>`;
+  const row = (x: TeamCardView["people"][number]) =>
+    `<li><span class="name">${escapeHtml(x.email)}${x.byLinkFrom ? `<small>by link from ${escapeHtml(x.byLinkFrom)}</small>` : ""}</span><span class="end">${escapeHtml(x.role)} ${payPart(x)}${x.remove ? form(team, { op: "remove", user: x.id }, "Remove", "sec sm", `Remove ${x.email}? Their AI stops here at once.`) : ""}</span></li>`;
+  const open = (i: TeamCardView["invites"][number]) =>
+    `<li><span class="name muted">${i.link ? "Invite link" : escapeHtml(i.email)}<small>from ${escapeHtml(i.by)}, until ${new Date(i.until).toISOString().slice(0, 10)}</small></span><span class="end">${i.link ? "" : "invited"}${i.link ? form(team, { op: "withdraw", id: i.id }, "Withdraw") : ""}</span></li>`;
+  const note = !choose
+    ? ""
+    : p!.grace
+      ? `<p class="hint">${p!.grace.paused ? "Nobody pays: its apps are paused." : `On your wallet until ${escapeHtml(p!.grace.until.slice(0, 10))}, then its apps pause.`}</p>`
+      : other
+        ? `<p class="hint">They pay what its apps use. Its domains, phone and ads stay yours.</p>`
+        : `<p class="hint">Someone you let pay accepts it themselves, with their own card. Until then you pay.</p>`;
+  return `<div class="card" id="team"><h2>Team</h2><ul class="rows team">${t.people.map(row).join("")}${t.invites.map(open).join("")}<li>${form(team, { op: "link" }, "Invite with a link", "sm")}</li></ul>${note}</div>`;
 }
 
 const revokeButton = (g: GrantListItem) => `<button type="button" data-grant="${escapeHtml(g.id)}" onclick="revoke(this)">Revoke</button>`;

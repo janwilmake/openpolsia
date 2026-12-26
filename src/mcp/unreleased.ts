@@ -55,6 +55,8 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   // The company's own Linux computer (tools/computer.ts), for now only for
   // companies of the platform's own founder
   computer: { whole: true },
+  // An invite link for a friend, without an email address (invite-link.ts)
+  manageTeam: { tool: "members", values: { action: ["inviteLink"] } },
   // The skill for it (UNRELEASED_SKILLS)
   readSkill: { values: { skill: ["edit-video"] } }
 };
@@ -87,6 +89,8 @@ export type TextEdit = readonly [latest: string, released: string];
 export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
   // A post's confirm link works a day (stripe-approval-link.ts POST_LINK_TTL_MS)
   decideApproval: [["the post's confirm link for the founder (one use, 24 hours)", "the post's confirm link for the founder (one use, 15 minutes)"]],
+  // An invite link (manageTeam inviteLink) is withdrawn by its id
+  manageTeam: [["The person's email; revoke: also an open link's id", "The person's email"]],
   // The skill for the computer
   readSkill: [[", edit-video. Without skill", ". Without skill"]],
   // Large files, and video with a post (social-video.ts)
@@ -120,8 +124,15 @@ export const UNRELEASED_INSTRUCTIONS: readonly TextEdit[] = [
 export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
   // useApp in place of useAppAsFounder (/mcp keeps that one: LATEST_UNLISTED)
   "start-my-business/SKILL.md": [
+    // manageTeam inviteLink
+    [" Starting this with a friend? I'll make a link to add them.\" (`manageTeam inviteLink`) No yes", "\" No yes"],
+    ["(a payment link or a checkout, test mode first).\n", "(a payment link or a checkout, test mode first). A first sale is the strongest proof that the idea works.\n"],
     ["An image (with `alt`) or a video of up to 5 GB goes with it as `media` (its path from `listFiles`).", "An image goes with it as `media` (its path from `listFiles` or the drop zone's message) and `alt`."],
     ["`useApp`", "`useAppAsFounder`"]],
+  "start-my-business/account-and-team.md": [
+    ["- `manageTeam inviteLink`: \"add my friend\" without an email. A link for one person, always a member; the answer's share page has buttons to send it, and the founder does that. No question first; say what the friend will see. They get an email when the friend joins. `revoke` with the link's id (`team` invites) withdraws it.\n", ""],
+    ["- Before an invite by email: not told", "- Before an invite: not told"]
+  ],
   "start-my-business/customer-login.md": [["`useApp`", "`useAppAsFounder`"]],
   "start-my-business/apps.md": [
     ["for chats without a shell. Offer it. With path, the one file gets that name.", "for chats without a shell. With path, the one file gets that name."],

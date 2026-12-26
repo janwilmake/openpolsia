@@ -128,13 +128,15 @@ export const SURFACE: readonly Listed[] = [
     intro: "Invite someone to the company's team, change or remove their access, or hand the company over to a new owner.",
     acts: {
       ...Object.fromEntries(["invite", "revoke", "remove", "role", "transfer", "cancelTransfer"].map((action) => [action, { tool: "members", set: { action }, out: ["did", "done", "before", "claudeOrganisation", "domain"], ...(action === "cancelTransfer" ? {} : { needs: ["email", ...(action === "role" ? ["role"] : [])] }) }])),
+      // An invite without an email address (invite-link.ts)
+      inviteLink: { tool: "members", set: { action: "inviteLink" }, only: ["company", "why", "task"] },
       // Only while the tool has them (EMA_FROM: mcp-members.ts withAutoConnect)
       autoConnect: { tool: "members", set: { action: "autoConnect" }, only: ["company", "claudeOrganisation", "domain"], needs: ["claudeOrganisation", "domain"] },
       autoConnectOff: { tool: "members", set: { action: "autoConnectOff" }, only: ["company", "claudeOrganisation", "domain"] },
       letBackIn: { tool: "members", set: { action: "letBackIn" }, only: ["company", "email"], needs: ["email"] }
     },
     rules: ["members", "rules"],
-    args: { email: "The person's email" }
+    args: { email: "The person's email; revoke: also an open link's id" }
   },
   {
     name: "account",

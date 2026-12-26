@@ -129,7 +129,7 @@ import { acceptDpa, dpaChanged, dpaCopyHTML, dpaInput, dpaPath, dpaText, lastDpa
 import { handleBillingPage, handleTokenLink, TOKEN_LINK_PATH } from "./mcp/mcp-account";
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
 import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink, sendHeldInvites } from "./mcp/mcp-members";
-import { companyPeople, companyWithRole, roleOf } from "./platform/members";
+import { companyWithRole, roleOf } from "./platform/members";
 import { BILLING_PATH } from "./platform/billing-urls";
 import { handleApprovalLink, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
 import { handleApprovals } from "./platform/approvals";
@@ -170,6 +170,7 @@ import domainDataPageHTML from "../public/domain-data.html";
 import pricingPageHTML from "../public/pricing.html";
 import docsPageHTML from "../public/docs.html";
 import { handleAutoConnectPage, pageWithAutoConnect } from "./platform/auto-connect-page";
+import { handleTeamPage, teamView } from "./platform/team-page";
 import { aiManaged } from "./platform/ai-access";
 import { autoConnectFor, autoConnectForAll, autoConnectView, checkTrusts, pruneAutoConnect } from "./platform/claude-org";
 import googleMailDocHTML from "../public/docs-google-workspace-mail.html";
@@ -936,6 +937,10 @@ const worker = {
     const autoConnectRes = await handleAutoConnectPage(request, env, url, auth);
     if (autoConnectRes) return autoConnectRes;
 
+    // --- Its Team card: an invite link, withdraw one, take someone out (team-page.ts) ---
+    const teamRes = await handleTeamPage(request, env, ctx, url, auth);
+    if (teamRes) return teamRes;
+
     // --- The company page's switch "This company holds customer data"
     // (customer-data.ts): admins and the owner; in the company's activity.
     // Same origin only (above) ---
@@ -1321,19 +1326,14 @@ const worker = {
                 .then(() => (companyDo(env, company.id) as unknown as { secretsCard(userId: string): Promise<SecretsCardView> }).secretsCard(session.user.id))
                 .catch(() => null)
             : null;
-        // Who pays (payer-of.ts): the owner's Team card; someone in the team who may: the link
-        let team: TeamCardView | null = null;
+        // Its team, for the owner and admins (team-page.ts), and who pays (payer-of.ts): the
+        // owner's part of that card; someone in the team who may: the link
+        const team: TeamCardView | null = company.role === "member" ? null : await teamView(env.DB, company.id, company.role);
         let pay: "may" | "pays" | null = null;
         if (await payersReady(env).catch(() => false)) {
           const [who, may] = await Promise.all([payerOf(env, company.id), rightHolders(env.DB, company.id)]);
-          if (company.role === "owner") {
-            // (alone in the team: nothing to choose, unless the days after a payer run)
-            const people = await companyPeople(env.DB, company.id);
-            if (people.length > 1 || who?.grace) team = {
-              people: people.map((p) => ({ id: p.user_id, email: p.email, name: p.name, role: p.role, may: may.has(p.user_id), pays: p.user_id === who?.userId })),
-              grace: who?.grace ? { until: who.grace.endsAt, paused: who.grace.paused } : null
-            };
-          } else if (may.has(session.user.id)) pay = who?.arrangement ? (who.userId === session.user.id ? "pays" : null) : "may";
+          if (company.role === "owner") team!.pay = { may: [...may], pays: who?.userId ?? null, grace: who?.grace ? { until: who.grace.endsAt, paused: who.grace.paused } : null };
+          else if (may.has(session.user.id)) pay = who?.arrangement ? (who.userId === session.user.id ? "pays" : null) : "may";
         }
         // The switch "This company holds customer data" (customer-data.ts): admins and the owner
         const customerData = company.role === "owner" || company.role === "admin" ? await customerDataCard(env.DB, company.id).catch(() => null) : null;

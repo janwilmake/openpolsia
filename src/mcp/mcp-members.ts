@@ -8,6 +8,9 @@
 // anyone, anyone themselves: leave), role and transfer, cancelTransfer (the
 // owner). Every write is noted in the company's log with who did it.
 //
+// inviteLink: an invite without an email address, a link the founder shares
+// themselves (invite-link.ts, which has its rules and its page).
+//
 // /invite/<token>: an invite's link, emailed to the person (the answer has
 // it too: only an account of that email can use it). Signed out: Google or
 // Microsoft sign-in, or a sign-in link emailed to that address (no Google
@@ -79,10 +82,10 @@ import { agreeEnglish, stringsOf } from "../platform/strings";
 import { recordAccepted, unacceptedTerms } from "../platform/terms-versions";
 import { recordCountry } from "../platform/founder-country";
 import { reserveDailyLimit } from "../platform/caps";
-import { b64url, sha256Hex } from "../platform/encode";
 import { companyBrand, linkSite } from "../platform/brand";
-import { TASK_MAX, WHY_MAX, companyCard, foreignAddress, emailVerified, inviteMail, oneLine, personName, saveInviteWhy, whyOfInvite, whysOfCompany } from "../platform/invite-why";
+import { TASK_MAX, WHY_MAX, companyCard, foreignAddress, inviteMail, oneLine, personName, saveInviteWhy, whyOfInvite, whysOfCompany } from "../platform/invite-why";
 import { startForMember } from "../platform/start-flow";
+import { INVITE_PATH, closedLink, emailReadyLink, hashOf, inviteLinkPage, makeInviteLink, newInviteId, randomToken, sharePath, takeInvite, teamNote, tooManyWrong, userOf } from "../platform/invite-link";
 import { sendPlatformEmail as sendMail } from "../capabilities/email/mail";
 import { isEvalGrant } from "./mcp-oauth";
 import { closeCompanyWalletStatement } from "../capabilities/payments/wallet";
@@ -93,16 +96,17 @@ import { billingUrl } from "../platform/billing-urls";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
 import { findCompany, noCompanyAnswer, notFound, type McpState } from "./mcp-account";
 import {
-  INVITES_PER_DAY,
-  INVITES_PER_USER_DAY,
   INVITE_TTL_MS,
+  LINK_EMAIL,
   MEMBERS_MAX,
   MEMBERS_MAX_PAID,
   TRANSFERS_PER_DAY,
   TRANSFER_TTL_MS,
   acceptInvite,
   atLeast,
+  cameByLink,
   cancelHandover,
+  closeLinksOf,
   companyPeople,
   companyMembersMax,
   insertTransfer,
@@ -138,16 +142,15 @@ import { autoConnectFor, autoConnectForUser, autoConnectView, checkTrust, codeFo
 import { isAutoGrant } from "./auto-connect";
 import { companyDo } from "../platform/company-region";
 
-export const INVITE_PATH = "/invite/";
+export { INVITE_PATH };
 export const TRANSFER_PATH = "/transfer/";
 /** The sign-in page's words (strings signIn), in its arrangement: Google, the rest under Other */
 const { google: CONTINUE, other: OTHER, microsoft: MICROSOFT_WORDS } = stringsOf("en").signIn;
 const INVITE_ID = /^inv_[A-Za-z0-9_-]{1,60}$/;
-const INVITE_TOKEN = /^opiv_[A-Za-z0-9_-]{43}$/;
+/** /share: a link's page to share it (invite-link.ts) */
+const INVITE_TOKEN = /^(opiv_[A-Za-z0-9_-]{43})(\/share)?$/;
 const TRANSFER_TOKEN = /^opxf_[A-Za-z0-9_-]{43}$/;
 const EMAIL = /^[^\s@<>(),;:"\[\]]{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}$/;
-const hashOf = (kind: string, s: string) => sha256Hex(`team-${kind}:` + s);
-const randomToken = (prefix: string) => prefix + b64url(crypto.getRandomValues(new Uint8Array(32)));
 
 /** The seats in the members tool's description, and a ChatGPT
  *  connection's (no paying named: mcp-chatgpt.ts, mcp-account.ts accountTools) */
@@ -198,6 +201,7 @@ export const MEMBERS_TOOL: McpToolDef = {
     `[list] The people and their roles, open invites, a handover waiting, and the seats left.\n` +
     `[activity] Who changed what, newest first, for a year (a member sees only their own). email, did, done: filters; before: the next page.\n` +
     `[invite] We email them a link (${INVITE_TTL_MS / 86400_000} days); only that email can join. First ask the founder what this person should do; never make it up (why: their words; task: a first message for that person's AI, by you). Show the founder both and say this person will see the company's documents, email and app data. Role member unless the work is an admin's; role "owner" (the owner only): the handover in one step. Role admin or owner, a transfer, and role admin for a member wait for the founder's own confirm in their browser, with their passkey: the answer gives a confirm link for the founder, never the invite link; you can't confirm it.\n` +
+    `[inviteLink] Without an email: a link for one friend, as a member (${INVITE_TTL_MS / 86400_000} days, one use; several friends: one each). Only when the founder asks to add someone; say that person will see the company's documents, email and app data. Give the founder the answer's share page: they send it to their friend themselves. why, task: optional.\n` +
     `[revoke] Withdraws an open invite or handover.\n` +
     `[remove] Takes someone out (your own email: leave); their social accounts stop there. Removing someone or giving a lower role ends every sign-in to the company's own data in its apps (env.COMPANY; customers stay signed in). Someone who could deploy may have kept an app's AUTH_SECRET: redeploy its apps from reviewed code, or setAppEnabled signOutUsers.\n` +
     `[role] Member or admin (the owner only).\n` +
@@ -209,7 +213,7 @@ export const MEMBERS_TOOL: McpToolDef = {
   inputSchema: {
     type: "object",
     properties: {
-      action: { type: "string", enum: ["list", "activity", "invite", "revoke", "remove", "role", "transfer", "cancelTransfer"], description: "Default list" },
+      action: { type: "string", enum: ["list", "activity", "invite", "inviteLink", "revoke", "remove", "role", "transfer", "cancelTransfer"], description: "Default list" },
       email: { type: "string", description: "The person's email (activity: only theirs)" },
       role: { type: "string", enum: ["member", "admin", "owner"], description: "invite: default member, owner hands over; role: member or admin" },
       why: { type: "string", description: `invite: what they should do, in the founder's words (max ${WHY_MAX})` },
@@ -294,13 +298,6 @@ type Stub = {
   appWalletFinal(): Promise<unknown>;
 };
 const stubOf = (env: Env, companyId: string) => companyDo(env, companyId) as unknown as Stub;
-/** A line in the company's log, with who did it (best effort). */
-async function teamNote(env: Env, companyId: string, text: string): Promise<void> {
-  await stubOf(env, companyId)
-    .teamNote(text)
-    .catch((e) => console.log("team note failed", String(e).slice(0, 120)));
-}
-
 /** The handover email: what moves, the link, who may use it. A letter
  *  from the owner, sent by us for them (PlatformEmail.sentFor), as the
  *  invite (invite-why.ts inviteMail). */
@@ -381,6 +378,12 @@ export async function sendHeldInvites(env: Env, now = Date.now()): Promise<numbe
     const c = r && (await db.prepare(`SELECT name FROM "company" WHERE id = ?`).bind(held.company_id).first<{ name: string }>());
     const by = r && (await userOf(db, r.invited_by));
     if (!r || !c || !by) continue;
+    // A link: to who made it, to share it themselves
+    if (r.email === LINK_EMAIL) {
+      if (await emailReadyLink(env, { id, companyId: held.company_id, company: c.name, to: by.email, origin: held.origin, token })) sent++;
+      else console.error("held invite link not emailed", id);
+      continue;
+    }
     const ok = await emailInvite(env, sendMail, { id, email: r.email, url: held.origin + INVITE_PATH + token, companyId: held.company_id, company: c.name, why: (await whyOfInvite(db, id)).why, by });
     if (!ok) console.error("held invite not emailed", id);
     else sent++;
@@ -389,10 +392,36 @@ export async function sendHeldInvites(env: Env, now = Date.now()): Promise<numbe
   return sent;
 }
 
-/** verified: the address is verified (sentFor: only then Reply-To it) */
-async function userOf(db: D1Database, id: string): Promise<{ id: string; email: string; name: string | null; verified: boolean } | null> {
-  const u = await db.prepare(`SELECT id, email, name FROM "user" WHERE id = ?`).bind(id).first<{ id: string; email: string | null; name: string | null }>();
-  return u ? { id: u.id, email: String(u.email ?? ""), name: u.name, verified: await emailVerified(db, u.id) } : null;
+/** A new invite link, held while the company's payments run on its owner's own
+ *  Stripe account (the tool; the company's page: team-page.ts). */
+export const newLink = (env: Env, v: { companyId: string; by: { id: string; email: string }; why?: { why: string | null; task: string | null }; origin: string; /** false: an evaluation's never goes out */ held?: boolean }) =>
+  makeInviteLink(env, { ...v, hold: async (id) => (v.held === false ? undefined : holdInvite(env.DB, { id, companyId: v.companyId, origin: v.origin })) });
+
+/** Withdraw an open invite link (the caller checked: an admin or the owner). false: none open */
+export async function withdrawLink(env: Env, waitUntil: (p: Promise<unknown>) => void, v: { companyId: string; id: string; by: string }): Promise<boolean> {
+  const r = await env.DB.prepare(`UPDATE company_invite SET revoked_at = ? WHERE id = ? AND company_id = ? AND email = '' AND accepted_at IS NULL AND revoked_at IS NULL`).bind(Date.now(), v.id, v.companyId).run();
+  if (!r.meta?.changes) return false;
+  waitUntil(teamNote(env, v.companyId, `${v.by} withdrew an invite link.`));
+  return true;
+}
+
+/** Someone out of the team, with all that stops (the tool; the company's
+ *  page). The caller checked who may. by: null, they left themselves. null: not in it any more */
+export async function takeOut(
+  env: Env,
+  waitUntil: (p: Promise<unknown>) => void,
+  v: { companyId: string; person: { id: string; email: string; role: Role }; by: string | null }
+): Promise<{ passesEnded: boolean; linksEnded: boolean; disconnected: number } | null> {
+  if (!(await removeFromTeam(env.DB, v.companyId, v.person.id))) return null;
+  // Every env.COMPANY pass ends (team-shrank.ts); customers stay signed in
+  const passesEnded = await teamShrank(env, v.companyId);
+  // Every repo clone and push link and every preview address they knew stop
+  const linksEnded = await teamLinksOff(env, v.companyId, true);
+  // If they paid for it, that ended (payer.ts)
+  await payerGone(env, v.companyId);
+  const disconnected = await disconnectTheirAccounts(env, v.companyId, v.person.id).catch(() => 0);
+  waitUntil(teamNote(env, v.companyId, v.by === null ? `${v.person.email} left the company.` : `${v.by} removed ${v.person.email} (${v.person.role}).`));
+  return { passesEnded, linksEnded, disconnected };
 }
 
 /** The members tool (mcp-account.ts runs it as an account tool). */
@@ -407,7 +436,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
   const userId = state.grant.user_id;
   const action = a.action ?? "list";
   const auto = await autoConnectForUser(env, userId);
-  if (!["list", "activity", "invite", "revoke", "remove", "role", "transfer", "cancelTransfer", ...(auto ? AUTO_ACTIONS : [])].includes(action)) return fail('action: "list", "activity", "invite", "revoke", "remove", "role", "transfer" or "cancelTransfer"');
+  if (!["list", "activity", "invite", "inviteLink", "revoke", "remove", "role", "transfer", "cancelTransfer", ...(auto ? AUTO_ACTIONS : [])].includes(action)) return fail('action: "list", "activity", "invite", "revoke", "remove", "role", "transfer" or "cancelTransfer"');
   const c = a.company !== undefined ? await findCompany(db, userId, a.company) : state.company;
   if (!c) return a.company !== undefined ? notFound(a.company) : noCompanyAnswer();
   // An eval run (isEvalGrant): the invite and handover emails aren't sent
@@ -432,12 +461,15 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     // Who pays, and who may (payer-of.ts)
     const payers = await payersReady(env);
     const may = payers ? await rightHolders(db, c.id) : new Set<string>();
+    // Who came in by a link, and who made it
+    const links = await cameByLink(db, c.id);
+    const emailOf = (id: string | undefined) => people.find((p) => p.user_id === id)?.email ?? "someone who left";
     const pays = payers ? await payerOf(env, c.id) : null;
     return answer({
       company: view,
       you: role,
-      people: people.map((p) => ({ email: p.email, name: p.name, role: p.role, since: p.since.slice(0, 10), ...whyIn(p.role === "owner" ? undefined : whys.find((w) => w.accepted_by === p.user_id)) })),
-      ...(invites.length ? { invites: invites.map((i) => ({ email: i.email, role: i.role === "owner" ? HANDOVER_INVITE : i.role, expiresAt: new Date(i.expires_at).toISOString(), ...whyIn(whys.find((w) => w.id === i.id)) })) } : {}),
+      people: people.map((p) => ({ email: p.email, name: p.name, role: p.role, since: p.since.slice(0, 10), ...(p.role !== "owner" && links.has(p.user_id) ? { byLinkFrom: emailOf(links.get(p.user_id)) } : {}), ...whyIn(p.role === "owner" ? undefined : whys.find((w) => w.accepted_by === p.user_id)) })),
+      ...(invites.length ? { invites: invites.map((i) => ({ ...(i.email === LINK_EMAIL ? { link: i.id, by: emailOf(i.invited_by) } : { email: i.email }), role: i.role === "owner" ? HANDOVER_INVITE : i.role, expiresAt: new Date(i.expires_at).toISOString(), ...whyIn(whys.find((w) => w.id === i.id)) })) } : {}),
       ...(transfer ? { transfer: { to: people.find((p) => p.user_id === transfer.to_user)?.email ?? null, expiresAt: new Date(transfer.expires_at).toISOString() } } : {}),
       // A company that holds customer data (customer-data.ts): for the owner
       // and admins, who confirmed their AI account is covered by a DPA, and when
@@ -508,7 +540,9 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     if (role !== "owner") return fail(`Only the owner decides who may pay for "${c.name}": you are ${article(role)}.`);
   }
   if (action === "autoConnect" || action === "autoConnectOff") return autoConnectAction(env, waitUntil, state, c, me, a);
-  if (action !== "cancelTransfer" && (!email || email.length > 254 || !EMAIL.test(email))) return fail("email: the person's email address.");
+  // revoke: an open link by its id, as list has it
+  const linkId = action === "revoke" && typeof a.email === "string" && INVITE_ID.test(a.email.trim()) ? a.email.trim() : null;
+  if (action !== "cancelTransfer" && action !== "inviteLink" && !linkId && (!email || email.length > 254 || !EMAIL.test(email))) return fail("email: the person's email address.");
   const person: MemberRow | undefined = people.find((p) => p.email.toLowerCase() === email);
   const by = `${me.email}`;
   const days = INVITE_TTL_MS / 86400_000;
@@ -611,11 +645,11 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     const blockers = await transferBlockers(db, c.id, known?.id ?? null, email);
     if (blockers.length) return fail(`Not yet: something here is in someone else's name than ${email}'s.`, { blockers });
     const carries = await transferCarries(db, c.id, known?.id ?? null, email);
-    if (!(await reserveDailyLimit(db, `team_invite:${c.id}`, INVITES_PER_DAY))) return fail(`Limit: ${INVITES_PER_DAY} invites a day for this company. Try again tomorrow (UTC).`);
-    if (!(await reserveDailyLimit(db, `team_invite_user:${userId}`, INVITES_PER_USER_DAY))) return fail(`Limit: ${INVITES_PER_USER_DAY} invites a day. Try again tomorrow (UTC).`);
+    const limit = await takeInvite(db, c.id, userId);
+    if (limit) return fail(limit);
     if (!(await reserveDailyLimit(db, `team_transfer:${c.id}`, TRANSFERS_PER_DAY))) return fail(`Limit: ${TRANSFERS_PER_DAY} handovers a day. Try again tomorrow (UTC).`);
     const token = randomToken("opiv_");
-    const id = "inv_" + b64url(crypto.getRandomValues(new Uint8Array(9)));
+    const id = newInviteId();
     const now = Date.now();
     if (!(await insertInvite(db, { id, tokenHash: await hashOf("invite", token), companyId: c.id, email, role: "owner", invitedBy: userId }, now))) {
       return fail((await otherHandover()) || full());
@@ -634,7 +668,48 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     });
   };
 
+  /** A lower role: the invite links they made are withdrawn with it */
+  const setRole = (p: MemberRow, to: MemberRole) =>
+    db.batch([db.prepare(`UPDATE company_member SET role = ? WHERE company_id = ? AND user_id = ?`).bind(to, c.id, p.user_id), ...(atLeast(to, p.role) ? [] : [closeLinksOf(db, c.id, p.user_id)])]);
+
+  /** why and task, checked: they go out in our name */
+  const whyOf = async (): Promise<{ why: string | null; task: string | null } | { error: string }> => {
+    const why = oneLine(a.why);
+    const task = oneLine(a.task);
+    if ((why?.length ?? 0) > WHY_MAX) return { error: `why: at most ${WHY_MAX} characters. Make it shorter with the founder.` };
+    if ((task?.length ?? 0) > TASK_MAX) return { error: `task: at most ${TASK_MAX} characters.` };
+    // Sent from our address: no addresses but the company's own
+    const { hosts } = await companyCard(db, c.id);
+    const address = foreignAddress(`${why ?? ""}\n${task ?? ""}`, hosts);
+    return address ? { error: `why and task: no web or email addresses, except the company's own website (found: ${JSON.stringify(address.slice(0, 80))}). Say it in words.` } : { why, task };
+  };
+
   switch (action) {
+    case "inviteLink": {
+      if (!atLeast(role, "admin")) return fail(`Only an admin or the owner can invite people to "${c.name}": you are ${article(role)}.`);
+      if (wantRole !== undefined && wantRole !== "member") return fail(`A link is for a member. An admin or a new owner: action "invite" with their email.`);
+      const said = await whyOf();
+      if ("error" in said) return fail(said.error);
+      const made = await newLink(env, { companyId: c.id, by: me, why: said, origin: state.origin, held: !isEvalGrant(state.grant) });
+      if ("error" in made) return fail(made.error);
+      if ("full" in made) return fail(full());
+      if ("waiting" in made)
+        return answer({
+          link: made.id,
+          waiting: true,
+          warning: SHARED_WARNING,
+          note: `No link yet. Tell the founder the warning in your own words. We email ${by} the link by ourselves within 15 minutes after "${c.name}"'s own Stripe account is verified (setupPayments with own: about 5 minutes for the founder).`
+        });
+      return answer({
+        link: made.id,
+        role: "member",
+        sharePage: state.origin + sharePath(made.token),
+        url: state.origin + INVITE_PATH + made.token,
+        expiresAt: new Date(made.expiresAt).toISOString(),
+        note: `Give the founder sharePage: its buttons send the link in the app they choose. url is the link itself, for that one friend: whoever opens it first and joins is in, as a member. Send it to nobody yourself. The founder gets an email when they join. It isn't shown again; revoke with email "${made.id}" withdraws it.`
+      });
+    }
+
     case "invite": {
       const r = wantRole ?? "member";
       if (r === "owner") {
@@ -647,14 +722,9 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (person) return fail(`${email} is in "${c.name}" already, as ${article(person.role)}.`);
       const handover = await openHandover(db, c.id);
       if (handover?.kind === "invite" && handover.email === email) return fail(`${email} has an owner invite open (handover). revoke (their email) withdraws it first.`);
-      const why = oneLine(a.why);
-      const task = oneLine(a.task);
-      if ((why?.length ?? 0) > WHY_MAX) return fail(`why: at most ${WHY_MAX} characters. Make it shorter with the founder.`);
-      if ((task?.length ?? 0) > TASK_MAX) return fail(`task: at most ${TASK_MAX} characters.`);
-      // Sent from our address: no addresses but the company's own
-      const { hosts } = await companyCard(db, c.id);
-      const address = foreignAddress(`${why ?? ""}\n${task ?? ""}`, hosts);
-      if (address) return fail(`why and task: no web or email addresses, except the company's own website (found: ${JSON.stringify(address.slice(0, 80))}). Say it in words.`);
+      const said = await whyOf();
+      if ("error" in said) return fail(said.error);
+      const { why, task } = said;
       // Why isn't known: ask first, once a day per person. The same call again
       // goes through: the founder didn't want to say, or this chat's tool
       // list is from before why
@@ -665,10 +735,10 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
         });
       // An admin: only on the founder's confirm in their browser
       if (r === "admin" && !opts.confirmed) return waitForFounder("admin");
-      if (!(await reserveDailyLimit(db, `team_invite:${c.id}`, INVITES_PER_DAY))) return fail(`Limit: ${INVITES_PER_DAY} invites a day for this company. Try again tomorrow (UTC).`);
-      if (!(await reserveDailyLimit(db, `team_invite_user:${userId}`, INVITES_PER_USER_DAY))) return fail(`Limit: ${INVITES_PER_USER_DAY} invites a day. Try again tomorrow (UTC).`);
+      const limit = await takeInvite(db, c.id, userId);
+      if (limit) return fail(limit);
       const token = randomToken("opiv_");
-      const id = "inv_" + b64url(crypto.getRandomValues(new Uint8Array(9)));
+      const id = newInviteId();
       const made = await insertInvite(db, { id, tokenHash: await hashOf("invite", token), companyId: c.id, email, role: r, invitedBy: userId });
       // Once they join, they may pay for it (payer.ts rightFromInvite)
       if (made && billing) await db.prepare(`UPDATE company_invite SET billing = 1 WHERE id = ?`).bind(id).run();
@@ -705,6 +775,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
 
     case "revoke": {
       if (!atLeast(role, "admin")) return fail(`Only an admin or the owner can withdraw invites: you are ${article(role)}.`);
+      if (linkId) return (await withdrawLink(env, waitUntil, { companyId: c.id, id: linkId, by })) ? answer({ revoked: linkId, note: "The link works no more." }) : fail(`No open link ${linkId}. list shows them.`);
       const open = (await openInvites(db, c.id)).find((i) => i.email === email);
       // A transfer to them (an owner invite to someone in the team): the same as cancelTransfer
       if (!open && person) {
@@ -736,15 +807,9 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (!self && !atLeast(role, "admin")) return fail(`Only an admin or the owner can remove people: you are ${article(role)}. You can leave (remove with your own email).`);
       if (!self && person.role === "admin" && role !== "owner") return fail("Only the owner removes an admin.");
       if (person.role === "admin" && byAuto && !opts.confirmed) return self ? fail("An admin leaves with a connection they signed in for themselves, or the owner takes them out.") : waitForFounder("remove");
-      if (!(await removeFromTeam(db, c.id, person.user_id))) return fail(`${email} isn't in "${c.name}" anymore.`);
-      // Every env.COMPANY pass ends (team-shrank.ts); customers stay signed in
-      const passesEnded = await teamShrank(env, c.id);
-      // Every repo clone and push link and every preview address they knew stop
-      const linksEnded = await teamLinksOff(env, c.id, true);
-      // If they paid for it, that ended (payer.ts)
-      await payerGone(env, c.id);
-      const disconnected = await disconnectTheirAccounts(env, c.id, person.user_id).catch(() => 0);
-      waitUntil(teamNote(env, c.id, self ? `${email} left the company.` : `${by} removed ${email} (${person.role}).`));
+      const out = await takeOut(env, waitUntil, { companyId: c.id, person: { id: person.user_id, email, role: person.role }, by: self ? null : by });
+      if (!out) return fail(`${email} isn't in "${c.name}" anymore.`);
+      const { passesEnded, linksEnded, disconnected } = out;
       return answer({
         removed: email,
         ...(disconnected ? { socialDisconnected: disconnected } : {}),
@@ -765,7 +830,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
         if (!person) return fail(`${email} isn't in "${c.name}". list shows who is; invite with billing true for someone new.`);
         if (person.role === "owner") return fail("The owner pays unless someone in the team accepted to: nothing to give.");
         const was = wantRole && isMemberRole(wantRole) && wantRole !== person.role ? wantRole : null;
-        if (was) await db.prepare(`UPDATE company_member SET role = ? WHERE company_id = ? AND user_id = ?`).bind(was, c.id, person.user_id).run();
+        if (was) await setRole(person, was);
         // A lower role here too: every env.COMPANY pass ends (team-shrank.ts)
         // and every repo link (an admin's push links)
         const lowered = !!was && !atLeast(was, person.role);
@@ -794,7 +859,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (!person) return fail(`${email} isn't in "${c.name}". list shows who is.`);
       if (person.role === "owner") return fail("That's the owner: to hand the company over, use transfer.");
       if (person.role === wantRole) return answer({ email, role: wantRole, note: "Unchanged." });
-      await db.prepare(`UPDATE company_member SET role = ? WHERE company_id = ? AND user_id = ?`).bind(wantRole, c.id, person.user_id).run();
+      await setRole(person, wantRole);
       // A lower role: every env.COMPANY pass ends (team-shrank.ts), and
       // every repo clone and push link (an admin's push links)
       const lowered = !atLeast(wantRole, person.role);
@@ -1003,11 +1068,13 @@ export const EMAIL_LINKS_PER_ADDRESS_DAY = 10;
  *  or a new one) and joins. So a mail scanner that opens the link changes
  *  nothing. */
 export async function handleInviteLink(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response> {
-  if (request.method !== "GET" && request.method !== "POST") return pageOf("Not here", "Open the link in your browser.", 405);
-  const token = url.pathname.slice(INVITE_PATH.length);
-  if (INVITE_ID.test(token)) return ownInvite(request, env, ctx, url, auth, token);
-  if (!INVITE_TOKEN.test(token)) return pageOf("Unknown link", "This invite doesn't exist.", 404);
-  return invitePage(request, env, ctx, url, auth, await hashOf("invite", token), token);
+  if (!["GET", "HEAD", "POST"].includes(request.method)) return pageOf("Not here", "Open the link in your browser.", 405);
+  const key = url.pathname.slice(INVITE_PATH.length);
+  if (INVITE_ID.test(key)) return ownInvite(request, env, ctx, url, auth, key);
+  const m = key.match(INVITE_TOKEN);
+  if (!m) return closedLink(request, url);
+  if (await tooManyWrong(request, env)) return closedLink(request, url, true);
+  return invitePage(request, env, ctx, url, auth, await hashOf("invite", m[1]), m[1], undefined, !!m[2]);
 }
 
 /** /invite/<its id>, from the dashboard (waitlist.ts invitesOf), only for the
@@ -1077,7 +1144,7 @@ type Person = { id: string; email: string; name: string | null };
 /** The invite with this hash. chat: the founder's own AI, for the invited
  *  person themselves (confirm-in-chat.ts, "Confirm in the chat" on): the
  *  signed-in page and its button, with the same checks. */
-export async function invitePage(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth, hash: string, token: string, chat?: Person): Promise<Response> {
+export async function invitePage(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth, hash: string, token: string, chat?: Person, share = false): Promise<Response> {
   type Row = { id: string; company_id: string; email: string; role: string; invited_by: string; expires_at: number; accepted_at: number | null; accepted_by: string | null; revoked_at: number | null; name: string; inviter: string | null };
   const read = () =>
     withMembers(
@@ -1090,9 +1157,12 @@ export async function invitePage(request: Request, env: Env, ctx: Pick<Execution
           .first<Row>(),
       () => null
     );
+  const row = await read();
+  // One without an email address (or none at all: the same words): invite-link.ts
+  if (token && !chat && (!row || row.email === LINK_EMAIL)) return inviteLinkPage(request, env, ctx, url, auth, row, hash, token, share);
+  if (token && share) return closedLink(request, url);
   const form = request.method === "POST" ? await request.formData().catch(() => null) : null;
   const intent = String(form?.get("intent") || "");
-  const row = await read();
   if (!row) return pageOf("Unknown link", "This invite doesn't exist, or its company is gone.", 404);
   const site = linkSite(url.origin);
   const connect = `In Claude or ChatGPT, connect ${site.host}/mcp, then ask it to switch to ${row.name}.`;

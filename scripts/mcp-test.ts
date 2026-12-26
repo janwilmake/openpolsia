@@ -9203,7 +9203,10 @@ await test("/mcp/latest: /mcp's tools, createCompany's region, moveToCompany's k
   // socialMedia's action "engagement" (an unreleased action: its line too): only there
   const social = (ts: typeof l) => JSON.stringify(ts.find((t) => t.name === "socialMedia"));
   assert.ok(social(l).includes('"engagement"') && !social(m).includes("engagement"), "socialMedia engagement");
-  const others = (ts: typeof l) => JSON.stringify(ts.filter((t) => t.name !== "createCompany" && t.name !== "moveToCompany" && t.name !== "socialMedia" && !LATEST_ONLY.includes(t.name) && !Object.hasOwn(LATEST_UNLISTED, t.name)));
+  // manageTeam's action "inviteLink" (invite-link.ts): the same
+  const teamOf = (ts: typeof l) => JSON.stringify(ts.find((t) => t.name === "manageTeam"));
+  assert.ok(teamOf(l).includes('"inviteLink"') && !/inviteLink|open link/.test(teamOf(m) + teamOf(d)), "manageTeam inviteLink");
+  const others = (ts: typeof l) => JSON.stringify(ts.filter((t) => !["createCompany", "moveToCompany", "socialMedia", "manageTeam"].includes(t.name) && !LATEST_ONLY.includes(t.name) && !Object.hasOwn(LATEST_UNLISTED, t.name)));
   assert.equal(others(l.map(forStable)), others(m), "nothing else differs, but the texts and views unreleased.ts puts back");
   // Those: the code's at /mcp/latest, the old ones at /mcp
   for (const [name, edits] of Object.entries(UNRELEASED_TEXTS)) {
