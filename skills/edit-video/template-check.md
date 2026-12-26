@@ -12,7 +12,7 @@ import numpy as np
 import plan as M
 from brand import contrast, theme
 from edges import cut, edges, grey
-FLASH = 65  # how much darker or lighter a part is than just before and after, of 255
+FLASH = 62  # how much darker or lighter a part is than just before and after, of 255
 STILL = .15  # mean change of a small grey picture in 0.1 s
 
 def chrome():
@@ -119,7 +119,7 @@ def flashes(g, cuts):
     for c in sorted(set(cuts)):
         for a, b in ((a, a + k) for a in range(max(1, c - 2), c + 3) for k in (1, 2) if a + k < len(g)):
             x, y, now = g[a - 1], g[b], g[a:b]; off = np.maximum(np.minimum(x, y) - now.max(0), now.min(0) - np.maximum(x, y))
-            if off.reshape(n // 4, 4, n // 4, 4).mean((1, 3)).max() > FLASH:
+            if off.reshape(n // 6, 6, n // 6, 6).mean((1, 3)).max() > FLASH:
                 out.append((a, b)); break
     return out
 def check(video, E):
