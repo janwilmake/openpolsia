@@ -265,7 +265,14 @@ export const firstOpen = (rows: readonly PlanRow[]): PlanRow | null => rows.find
 /** The setup plan for the AI, in the server instructions (mcp.ts):
  *  what it is and who writes it. /mcp/latest only (unreleased.ts
  *  UNRELEASED_INSTRUCTIONS) until the stores' verdicts */
-export const SETUP_PLAN_LINE = `Setup plan: each company has one, up to ${SETUP_MAX} items of a fixed menu in priority order, each with a line on why it matters for this business. whoami and companyOverview have it as setupPlan (✓ done, … begun, ○ open, – later: the founder said not for us), as does an answer that just finished an item. Done is read from the company's data: never say an item is done because you think so. Write it with updateCompany setup (the whole list, the most important first) at the end of the interview, once you know the business, and again when you learn more (the weekly review, grow, or when the founder asks); a scheduled run may too (source routine). Leave out what the company has elsewhere (a phone or email it already uses) or doesn't need; [] only for a holding or an internal tool; null brings back its type's default. The menu: ${SETUP_ITEM_IDS.join(", ")} (payments: by Stripe; orders: only where Stripe takes no businesses, never both). nextStep stays the one step to offer.`;
+/** The menu as the instructions name it; an edition without posts and ads
+ *  (the directory: mcp.ts withoutPosts) names it without those items */
+export const SETUP_MENU_TEXT = `The menu: ${SETUP_ITEM_IDS.join(", ")}`;
+/** Items an edition without posts and ads doesn't name */
+export const POSTS_ITEMS: readonly SetupItemId[] = ["socials", "whatsapp", "ads"];
+export const SETUP_MENU_TEXT_NO_POSTS = `The menu: ${SETUP_ITEM_IDS.filter((i) => !POSTS_ITEMS.includes(i)).join(", ")}`;
+
+export const SETUP_PLAN_LINE = `Setup plan: each company has one, up to ${SETUP_MAX} items of a fixed menu in priority order, each with a line on why it matters for this business. whoami and companyOverview have it as setupPlan (✓ done, … begun, ○ open, – later: the founder said not for us), as does an answer that just finished an item. Done is read from the company's data: never say an item is done because you think so. Write it with updateCompany setup (the whole list, the most important first) at the end of the interview, once you know the business, and again when you learn more (the weekly review, grow, or when the founder asks); a scheduled run may too (source routine). Leave out what the company has elsewhere (a phone or email it already uses) or doesn't need; [] only for a holding or an internal tool; null brings back its type's default. ${SETUP_MENU_TEXT} (payments: by Stripe; orders: only where Stripe takes no businesses, never both). nextStep stays the one step to offer.`;
 
 // ---------- Stored (migration 0208): on the company's row ----------
 
