@@ -1030,6 +1030,6 @@ export async function cleanupFiles(env: FilesBindings, prefix: string, at?: stri
 // ---------- A move to another company (app-move.ts, mcp-move.ts) ----------
 
 /** What an app's files (both environments, its R2 buckets too) hold now. */
-export async function appFilesSize(env: FilesBindings, companyId: string, app: string): Promise<{ files: number; bytes: number }> {
-  return fileIndex(env, companyId).rangeTotal(cleanupPrefix(companyId, app), cleanupPrefix(companyId, app).slice(0, -1) + "0");
+export async function appFilesSize(env: FilesBindings, companyId: string, app: string, /** Only files last written before this (ISO) */ before?: string): Promise<{ files: number; bytes: number }> {
+  return fileIndex(env, companyId).rangeTotal(cleanupPrefix(companyId, app), cleanupPrefix(companyId, app).slice(0, -1) + "0", before);
 }

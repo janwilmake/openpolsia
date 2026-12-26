@@ -546,5 +546,44 @@ console.log("a range walks the key (one lower bound)");
   ok(co.list("big").length === 2900 && !co.list("big").some((r) => r.key.startsWith("big/files/029")), "a cleanup of a prefix: exactly its rows", co.list("big").length);
 }
 
+console.log("files written since: range with since and until, rangeTotal with before, a copy of only those (a move's short pass)");
+{
+  const db = d1();
+  const r2 = new FakeR2();
+  const co = fileObjects(db);
+  const env = { FILES: r2 as any, DB: db, COMPANY_DO: co.ns } as any;
+  const at = (m: number) => new Date(Date.UTC(2026, 0, 5, 8, m)).toISOString();
+  const p = "c1/apps/crawl/production/";
+  for (const [k, m] of [["a", 1], ["b", 5], ["c", 9], ["d", 12]] as const) {
+    r2.objects.set(p + k, { bytes: new Uint8Array(2), uploaded: new Date(at(m)) });
+    co.rows("c1").set({ key: p + k, size: 2, ver: "v", updated_at: at(m) });
+  }
+  const idx = fileIndex(env, "c1");
+  const names = (rs: { key: string }[]) => rs.map((r) => r.key.slice(p.length));
+  ok(same(names(await idx.range(p, prefixEnd(p), 10, undefined, at(5))), ["b", "c", "d"]), "since: those written at or after it");
+  ok(same(names(await idx.range(p, prefixEnd(p), 10, undefined, at(5), at(12))), ["b", "c"]), "since and until: and before until");
+  ok(same(names(await idx.range(p, prefixEnd(p), 1, p + "b", at(5))), ["c"]), "since: a page after a key");
+  ok(same(names(await idx.range(p, prefixEnd(p), 10)), ["a", "b", "c", "d"]), "without: every row, as before");
+  ok(same(await idx.rangeTotal(p, prefixEnd(p), at(9)), { files: 2, bytes: 4 }), "before: only those written before it counted");
+  ok(same(await idx.rangeTotal(p, prefixEnd(p)), { files: 4, bytes: 8 }), "without: all");
+  ok(same(await appFilesSize(env, "c1", "crawl", at(9)), { files: 2, bytes: 4 }), "an app's files written before");
+  // One deleted from R2 meanwhile: skipped; a page of only gone ones goes on
+  r2.objects.delete(p + "c");
+  let cursor: string | null = null;
+  let copied = 0;
+  let pages = 0;
+  do {
+    const page = await copyAppFilesPage(env, { from: "c1", fromApp: "crawl", to: "c3", app: "crawl", since: at(5), until: at(12), limit: 1, cursor });
+    copied += page.copied;
+    cursor = page.cursor;
+  } while (cursor && ++pages < 10);
+  await co.settle();
+  ok(copied === 1 && same(co.list("c3").map((r) => r.key), ["c3/apps/crawl/production/b"]), "a copy of those written since and before until: b (a too old, c gone, d too new)", co.list("c3"));
+  // Again: there already, nothing copied twice
+  const again = await copyAppFilesPage(env, { from: "c1", fromApp: "crawl", to: "c3", app: "crawl", since: at(5), limit: 10 });
+  await co.settle();
+  ok(again.copied === 1 && same(co.list("c3").map((r) => r.key.slice("c3/apps/crawl/production/".length)), ["b", "d"]), "since without until: d too, b not again", again);
+}
+
 console.log(failures ? `\n${failures} failed` : "\nall passed");
 process.exit(failures ? 1 : 0);

@@ -162,3 +162,12 @@ export const forStable = <T extends EditionTool>(tool: T): T => STABLE_EDITION.f
  *  when the code replaced it (unreleased.ts LATEST_UNLISTED); a call to it
  *  still answers. ids: the connection's editions */
 export const listedHere = (ids: readonly string[], name: string): boolean => ids.includes("stable") || !Object.hasOwn(LATEST_UNLISTED, name);
+
+/** Is this call through /mcp/latest (no stable edition: editions.ts BY_PATH)?
+ *  For behaviour only /mcp/latest has while its tools and texts are /mcp's
+ *  (WhatsApp's sign-up for every company, whatsapp.ts whatsappOpenFor).
+ *  No editions known (not an MCP call): not. */
+export const atLatest = (mcp: { editions?: readonly string[] } | undefined): boolean => {
+  const ids = mcp?.editions;
+  return Array.isArray(ids) && !ids.includes("stable");
+};
