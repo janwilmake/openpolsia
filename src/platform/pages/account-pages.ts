@@ -1080,7 +1080,7 @@ ${next ? ROUTINES_LINE + next : ""}<div class="card"><h2>Addresses</h2><ul class
  *  (payer-of.ts payersReady), who pays, one button per person. */
 export interface TeamCardView {
   people: { id: string; email: string; name: string | null; role: string; /** Who made the link they came in by */ byLinkFrom: string | null; /** The viewer may take them out */ remove: boolean }[];
-  invites: { id: string; email: string; link: boolean; /** Who made it */ by: string; until: number }[];
+  invites: { id: string; email: string; link: boolean; /** A link for a few: "2 of 10 joined" */ joined: string | null; /** Who made it */ by: string; until: number }[];
   pay?: {
     may: string[];
     pays: string | null;
@@ -1109,7 +1109,7 @@ function teamCard(companyId: string, t: TeamCardView): string {
   const row = (x: TeamCardView["people"][number]) =>
     `<li><span class="name">${escapeHtml(x.email)}${x.byLinkFrom ? `<small>by link from ${escapeHtml(x.byLinkFrom)}</small>` : ""}</span><span class="end">${escapeHtml(x.role)} ${payPart(x)}${x.remove ? form(team, { op: "remove", user: x.id }, "Remove", "sec sm", `Remove ${x.email}? Their AI stops here at once, and so do all open invite links.`) : ""}</span></li>`;
   const open = (i: TeamCardView["invites"][number]) =>
-    `<li><span class="name muted">${i.link ? "Invite link" : escapeHtml(i.email)}<small>from ${escapeHtml(i.by)}, until ${new Date(i.until).toISOString().slice(0, 10)}</small></span><span class="end">${i.link ? "" : "invited"}${i.link ? form(team, { op: "withdraw", id: i.id }, "Withdraw") : ""}</span></li>`;
+    `<li><span class="name muted">${i.link ? `Invite link${i.joined ? ` · ${escapeHtml(i.joined)}` : ""}` : escapeHtml(i.email)}<small>from ${escapeHtml(i.by)}, until ${new Date(i.until).toISOString().slice(0, 10)}</small></span><span class="end">${i.link ? "" : "invited"}${i.link ? form(team, { op: "withdraw", id: i.id }, "Withdraw") : ""}</span></li>`;
   const note = !choose
     ? ""
     : p!.grace
@@ -1117,7 +1117,7 @@ function teamCard(companyId: string, t: TeamCardView): string {
       : other
         ? `<p class="hint">They pay what its apps use. Its domains, phone and ads stay yours.</p>`
         : `<p class="hint">Someone you let pay accepts it themselves, with their own card. Until then you pay.</p>`;
-  return `<div class="card" id="team"><h2>Team</h2><ul class="rows team">${t.people.map(row).join("")}${t.invites.map(open).join("")}<li>${form(team, { op: "link" }, "Invite with a link", "sm")}</li></ul>${note}</div>`;
+  return `<div class="card" id="team"><h2>Team</h2><ul class="rows team">${t.people.map(row).join("")}${t.invites.map(open).join("")}<li><span class="name">Invite with a link</span><span class="end">${form(team, { op: "link" }, "One person", "sm")}${form(team, { op: "link", for: "few" }, "A few friends")}</span></li></ul>${note}</div>`;
 }
 
 const revokeButton = (g: GrantListItem) => `<button type="button" data-grant="${escapeHtml(g.id)}" onclick="revoke(this)">Revoke</button>`;

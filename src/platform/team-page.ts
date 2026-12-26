@@ -1,7 +1,7 @@
 // The Team card on a company's page (pages/account-pages.ts teamCard), for
 // the owner and admins: who is in, who came by a link, the open invites. Its
-// buttons, plain form posts from that page only: make an invite link (on to
-// its share page), withdraw an open one, take someone out. And for who just
+// buttons, plain form posts from that page only: make an invite link, for one
+// person or a few (on to its share page), withdraw an open one, take someone out. And for who just
 // came in by a link, from the steps after it: leave. The same
 // functions and rules as the members tool (mcp-members.ts); roles, invites
 // by email and handovers stay there. Who pays is payer-routes.ts's (/pay).
@@ -9,7 +9,7 @@ import type { Auth } from "./auth";
 import type { TeamCardView } from "./pages/account-pages";
 import { companyPath } from "./company-path";
 import { LINK_EMAIL, atLeast, companyMembersMax, companyPeople, companyWithRole, openInvites, type Role } from "./members";
-import { cameByLink } from "./invite-accept";
+import { FEW_MAX, cameByLink, isFew, joinedByFew } from "./invite-accept";
 import { sharePath } from "./invite-link";
 import { brandOfHost } from "./brand";
 import { inviteLeftHTML } from "./pages/invite-pages";
@@ -26,7 +26,7 @@ const mayRemove = (mine: Role, theirs: Role) => theirs !== "owner" && (mine === 
 
 /** The card's rows, without who pays (worker.ts adds it for the owner) */
 export async function teamView(db: D1Database, companyId: string, mine: Role): Promise<Pick<TeamCardView, "people" | "invites">> {
-  const [people, invites, links] = await Promise.all([companyPeople(db, companyId), openInvites(db, companyId), cameByLink(db, companyId)]);
+  const [people, invites, links, joined] = await Promise.all([companyPeople(db, companyId), openInvites(db, companyId), cameByLink(db, companyId), joinedByFew(db, companyId)]);
   const emailOf = (id: string) => people.find((p) => p.user_id === id)?.email ?? "someone who left";
   return {
     people: people.map((p) => ({
@@ -37,7 +37,7 @@ export async function teamView(db: D1Database, companyId: string, mine: Role): P
       byLinkFrom: p.role !== "owner" && links.has(p.user_id) ? emailOf(links.get(p.user_id)!) : null,
       remove: mayRemove(mine, p.role)
     })),
-    invites: invites.map((i) => ({ id: i.id, email: i.email, link: i.email === LINK_EMAIL, by: emailOf(i.invited_by), until: i.expires_at }))
+    invites: invites.map((i) => ({ id: i.id, email: i.email, link: i.email === LINK_EMAIL, joined: isFew(i.id) ? `${joined.get(i.id) ?? 0} of ${FEW_MAX} joined` : null, by: emailOf(i.invited_by), until: i.expires_at }))
   };
 }
 
@@ -72,7 +72,7 @@ export async function handleTeamPage(request: Request, env: Env, ctx: Pick<Execu
   if (!c) return page("Not yours", "Only the company's owner and admins change this.", 404);
   back.href = companyPath(c, "#team");
   if (op === "link") {
-    const made = await newLink(env, { companyId: c.id, by: me, origin: url.origin });
+    const made = await newLink(env, { companyId: c.id, by: me, origin: url.origin, few: form.get("for") === "few" });
     if ("error" in made) return page("Not today", made.error, 429);
     if ("full" in made) return page("The team is full", `${await companyMembersMax(env.DB, c.id)} people besides the owner is the most now, open invites too. Withdraw one or remove someone first.`, 409);
     if ("waiting" in made)

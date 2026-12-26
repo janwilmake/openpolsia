@@ -63,17 +63,18 @@ export function inviteJoinHTML(v: StartView, o: InviteNames & { inviter: string;
 
 /** Where to share the link: the phone's own share sheet where there is one
  *  (the script shows it), then the ways that work everywhere */
-export function inviteShareHTML(v: StartView, o: InviteNames & { url: string; until: number }): string {
+export function inviteShareHTML(v: StartView, o: InviteNames & { url: string; until: number; /** For a few: how many at most */ few: number | null }): string {
   const s = stringsOf(v.lang);
   const w = s.invite;
   const x = vars(v, o);
-  const text = fill(w.message, x);
+  const text = fill(o.few ? w.messageFew : w.message, x);
+  const title = fill(o.few ? w.shareTitleFew : w.shareTitle, x);
   const until = new Date(o.until).toLocaleDateString(langTag(v.lang), { day: "numeric", month: "long", timeZone: "UTC" });
   const way = (channel: string, label: string, tab = false) => `<a class="btn plain" href="${esc(composeLink(channel, o.url, text, titleOf(v, o))!)}"${tab ? ' target="_blank" rel="noopener noreferrer"' : ""}>${esc(label)}</a>`;
   return shell(
     { ...v, path: `${v.path}/share` },
-    fill(w.shareTitle, x),
-    `<h1>${esc(fill(w.shareTitle, x))}</h1><p class="who">${esc(fill(w.shareLine, { date: until }))}</p>
+    title,
+    `<h1>${esc(title)}</h1><p class="who">${esc(fill(o.few ? w.shareLineFew : w.shareLine, { date: until, n: String(o.few) }))}</p>
 ${copyBox(s, `${text}\n\n${o.url}`, { say: true })}
 <div class="share"><button class="btn all" type="button" id="share" hidden>${esc(w.share)}</button>${way("whatsapp", "WhatsApp", true)}${way("sms", w.text)}${way("email", s.signIn.emailLabel)}</div>
 <p class="foot"><a href="${esc(v.path)}">${esc(w.mine)}</a></p>`,
