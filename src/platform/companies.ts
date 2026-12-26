@@ -17,6 +17,7 @@ import { newCompanySlug, plainCompanySlug } from "./slugs";
 import { forgetMcpCompany } from "../mcp/mcp-oauth";
 import { forgetCompanyIdeas } from "./ideas/forget";
 import { forgetBusinessFit } from "./business-fit";
+import { forgetSetupItems } from "./setup-measure";
 import { forgetSocialAccounts } from "../capabilities/social/social";
 import { removeCompanyDomains } from "../capabilities/domains/domains";
 import { removeMailDomain } from "../capabilities/email/mail-domain";
@@ -195,7 +196,7 @@ export async function endMoney(env: Env, companyId: string, toTrash = false): Pr
 //   done: delete-retry.ts); repos deleted at Artifacts (a failure: the same
 //   queue); the D1 rows (members,
 //   invites, activity, attestations, identity, tree, payer, social, meet,
-//   Stripe rows) and the row; R2's folder queued with the row's delete and
+//   Stripe rows, the setup plan's measures) and the row; R2's folder queued with the row's delete and
 //   finished by the 15-minute cron (files.ts).
 // - Kept on purpose: mcp_call 30 days, mail_record_* 90 days (counts), billing,
 //   ad and domain records (law), usage counts without personal data.
@@ -218,6 +219,8 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   await endConnections(env, companyId);
   // ... and what its agent recorded about its business type and gaps
   await forgetBusinessFit(env.DB, companyId).catch((e) => console.log("business fit forget on company delete failed", String(e).slice(0, 120)));
+  // ... and how its setup plan went (setup-measure.ts)
+  await forgetSetupItems(env.DB, companyId).catch((e) => console.log("setup items forget on company delete failed", String(e).slice(0, 120)));
   await endMoney(env, companyId);
   // Destroy the Durable Object's data
   await companyDo(env, companyId).fetch(new Request("https://do/destroy", { method: "DELETE" }));

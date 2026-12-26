@@ -3,6 +3,7 @@ import { sendConnectReminders } from "./platform/connect-reminder";
 import { CatalogShrunk, refreshAiCatalog } from "./capabilities/hosting/app-ai-catalog";
 import { countryOf, recordCountry } from "./platform/founder-country";
 import { dashboardPlace, dashboardStep, founderStepTick, PAID_STEPS, refreshStep, stepLater } from "./platform/founder-step";
+import { measureSetup } from "./platform/setup-measure";
 import { STEP_LATER_PATH, STEP_SAID_PATH } from "./platform/pages/routines-button";
 import { recordFunnel } from "./platform/paywall";
 import { GET_PAID_OWNER_API, OWNER_ACCOUNT_REFUSAL, aloneIn, formIsForAll, getPaid, GET_PAID_PATH, sellsThroughOwner, stripeCountryFor } from "./platform/get-paid";
@@ -583,6 +584,8 @@ const worker = {
       ctx.waitUntil(sendTastes(env).then((n) => n && console.log("ideas for this morning sent", n)).catch((e) => console.log("ideas for this morning failed", String(e).slice(0, 120))));
       // Where every founder stands, for /admin/stuck (founder-step.ts)
       ctx.waitUntil(founderStepTick(env).then((r) => (r.written || r.dropped) && console.log("founder steps", JSON.stringify(r))).catch((e) => console.log("founder steps failed", String(e).slice(0, 120))));
+      // How the setup plans go, once a day (setup-measure.ts): in its own run, not the crowded 07:00 one
+      if (new Date(controller.scheduledTime).getUTCHours() === 6) ctx.waitUntil(measureSetup(env).then((r) => r && console.log("setup measured", JSON.stringify(r))).catch((e) => console.log("setup measure failed", String(e).slice(0, 120))));
       // A first connection with no call after an hour: one welcome email (connect-welcome.ts)
       ctx.waitUntil(sendConnectWelcomes(env).then((n) => n && console.log("connect welcomes sent", n)).catch((e) => console.log("connect welcome failed", String(e).slice(0, 120))));
       // The interview done a day ago and no connection: one reminder (connect-reminder.ts)

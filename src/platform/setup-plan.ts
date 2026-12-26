@@ -34,6 +34,7 @@ import { aiStepOf, keptMilestones, type AiStep, type Milestones, type StepId } f
 import { noStripeIn } from "../capabilities/payments/no-stripe";
 import type { ObjectSetupFacts } from "./source-funnel";
 import { companyDo } from "./company-region";
+import { recordPlan } from "./setup-measure";
 import type { Env } from "./types";
 import type { ContextSource } from "./company-context";
 
@@ -350,11 +351,13 @@ export async function savePlan(db: D1Database, companyId: string, plan: unknown,
       .bind(items ? JSON.stringify(items) : null, items ? source : null, items ? new Date(now).toISOString() : null, companyId)
       .run();
     if (!r.meta?.changes) return { error: NO_COMPANY };
-    return { ok: true };
   } catch (e) {
     if (planMissing(e)) return { error: NOT_ON };
     throw e;
   }
+  // What came in, left and came back (setup-measure.ts; never throws)
+  await recordPlan(db, companyId, source, now);
+  return { ok: true };
 }
 
 /** "Not for us" on the dashboard (hide), or undone: one item, the others as they are */
