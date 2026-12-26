@@ -68,6 +68,8 @@
 // stops sending (the same page).
 import { EMAIL_LINK_MINUTES, EMAIL_LINK_TOKEN, authBaseURL, emailLinkAddress, emailLinkAuth, googleSignInRedirect, microsoftOn, microsoftSignInRedirect, providerWords, signInPageAuth, signsInWithGoogle, type Auth } from "./auth";
 import { DAILY_CAPS, capDay, reserveDailyLimit } from "./caps";
+import { boundTo, linkCompany } from "./invite-link";
+import { BACK_PATH, waitingPath } from "./key-path";
 import { D1ReadOnlyError, isReadOnlyDb } from "./db-read-only";
 import { alertOwner } from "./owner-alert";
 import { sha256Hex } from "./encode";
@@ -196,6 +198,8 @@ interface At {
   lang: Lang;
   url: URL;
   next: string;
+  /** The company of the invite link they come from (invite-link.ts) */
+  joining?: string | null;
 }
 /** A message page here: two of the sign-in texts, in the visitor's language */
 const say = ({ lang, url, next }: At, title: keyof Words, line: keyof Words, status: number, vars: Record<string, string> = {}, button?: Parameters<typeof teamPageHTML>[0]["button"], more = "", agree?: string) => {
@@ -205,8 +209,8 @@ const say = ({ lang, url, next }: At, title: keyof Words, line: keyof Words, sta
   return pageOf(o.title, o.line, status, { lang: langTag(lang), button, agree });
 };
 /** The sign-in page, as a step of "Get started" or on its own */
-const signInPage = (request: Request, env: Env, { lang, url, next }: At, o: { error?: string; email?: string; fromField?: boolean; signedInAs?: string; chooseAccount?: boolean; way?: string }): string => {
-  const v = { action: SIGN_IN_PATH, next, microsoft: microsoftOn(env), brand: brandOfHost(url.hostname), lang, ...o };
+const signInPage = (request: Request, env: Env, { lang, url, next, joining }: At, o: { error?: string; email?: string; fromField?: boolean; signedInAs?: string; chooseAccount?: boolean; way?: string }): string => {
+  const v = { action: SIGN_IN_PATH, next, microsoft: microsoftOn(env), brand: brandOfHost(url.hostname), lang, joining, ...o };
   if (!isStartPath(next)) return signInPageHTML(v);
   const path = `${SIGN_IN_PATH}?next=${encodeURIComponent(next)}${o.signedInAs ? "&switch=1" : ""}`;
   return signInStepHTML({ ...v, path }, { ...v, back: startBack(next) });
@@ -226,8 +230,10 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
   const lang = langOf(request);
   const s = stringsOf(lang).signIn;
   const form = m === "POST" ? await readForm(request) : null;
-  const next = safeNext(form ? form.get("next") : url.searchParams.get("next"), url.origin);
-  const at: At = { lang, url, next };
+  const asked = safeNext(form ? form.get("next") : url.searchParams.get("next"), url.origin);
+  // (a sign-in that failed at Microsoft comes back without the link's key: key-path.ts)
+  const next = asked === BACK_PATH ? (waitingPath(request) ?? asked) : asked;
+  const at: At = { lang, url, next, joining: p === SIGN_IN_PATH ? await linkCompany(env.DB, next) : null };
   const again = { label: s.title, action: SIGN_IN_PATH, fields: { next } };
   if (p === SIGN_IN_LINK_PATH) return emailLinkPage(request, env, ctx, url, auth, form, linkNext(next, url.origin), again, lang);
 
@@ -281,7 +287,11 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
     // The app stores' reviewers: a password instead of an email (review-login.ts)
     if (isReviewAddress(env, email)) return reviewPage(SIGN_IN_PATH, next, email);
     if (fromField) ctx.waitUntil(countField(env.DB, request, brandOfHost(url.hostname), lang, ["email-signin"]));
-    return mark(await sendSignInEmail(request, env, ctx, url, email, next, lang, entry));
+    const sent = mark(await sendSignInEmail(request, env, ctx, url, email, next, lang, entry));
+    // Join pressed before (invite-link.ts): for this address only from now on
+    const bound = await boundTo(request, env, url, email);
+    if (bound) sent.headers.append("Set-Cookie", bound);
+    return sent;
   }
   if (via === "review" && reviewLoginOn(env)) return reviewSignIn(request, env, url, auth, form!, next, SIGN_IN_PATH, await ipKeyOf(request));
   return see(`${SIGN_IN_PATH}?next=${encodeURIComponent(next)}`);

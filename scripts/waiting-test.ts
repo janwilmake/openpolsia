@@ -163,7 +163,9 @@ async function signIn(email: string, way: Way, next = "/dashboard", b = new Brow
         ? { iss: "https://accounts.google.com", aud: "google-client", sub: "g-" + email, email, email_verified: true, name: "Kim Doe", exp }
         : { iss: `https://login.microsoftonline.com/${MICROSOFT_CONSUMER_TENANT}/v2.0`, aud: "ms-client", tid: MICROSOFT_CONSUMER_TENANT, oid: "oid-" + email, email, name: "Kim Doe", exp, nonce: u.searchParams.get("nonce") }
     )}.sig`;
-    return { to: at(await b.get(`/api/auth/callback/${way}?code=c&state=${encodeURIComponent(u.searchParams.get("state")!)}`)), b };
+    const to = at(await b.get(`/api/auth/callback/${way}?code=c&state=${encodeURIComponent(u.searchParams.get("state")!)}`));
+    // (a link's key waits in the browser: key-path.ts)
+    return { to: to === "/invite/back" ? at(await b.get(to)) : to, b };
   }
   assert.equal((await b.post("/sign-in", { via: "email", email, next, ...extra })).status, 200);
   const link = new URL(mails.filter((m) => m.to === email).at(-1)!.text.match(/https:\/\/\S+\/sign-in\/link\S+/)![0]);

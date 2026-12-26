@@ -27,7 +27,7 @@ import { LIVE_SALES_SQL } from "./finances";
 import { USAGE_METRICS, dayOf, monthOf, type UsageMetric } from "../../platform/usage";
 import { usdPerUnit } from "../ads/ads-fx";
 import { decimalsOf } from "./money";
-import { X_READS_KIND, X_READS_LABEL } from "../social/x-reads-price";
+import { X_READS_KIND, X_READS_LABEL } from "../social/x-price";
 
 /** Colors in the palette; past them companies are "Other". */
 export const CHART_SERIES = 8;
@@ -127,7 +127,7 @@ function lineOf(r: Row): { label: string; sub: string | null } {
 }
 
 /** The charge a credit gives back (its ref), if it is one */
-const chargeRefOf = (ref: string) => (ref.endsWith(":back") ? ref.slice(0, -5) : ref.startsWith("phone:buy-back:") ? `phone:buy:${ref.slice(15)}` : null);
+const chargeRefOf = (ref: string) => (/:(back|less)$/.test(ref) ? ref.slice(0, -5) : ref.startsWith("phone:buy-back:") ? `phone:buy:${ref.slice(15)}` : null);
 
 // The statements' arguments: ?1 the user, ?2 and ?5 the month's start and
 // the next's (ISO), ?3 and ?4 its first and last day, ?6 one company or

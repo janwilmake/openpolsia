@@ -18,7 +18,7 @@
 //
 // Keyed by the tool's name as tools/list has it. tool: the working tool
 // behind it, when tool-surface.ts lists it under another name (moveToCompany
-// is move). Top-level input properties only.
+// is move). A field inside an input property: fields.
 //
 // The other way round (LATEST_UNLISTED): a listed tool /mcp keeps that the
 // code replaced. /mcp/latest doesn't list it; a call to it still answers
@@ -39,7 +39,13 @@ export interface Unreleased {
   /** The working tools behind such a value (an action's, tool-surface.ts)
    *  -> the value: hidden by their own name too */
   tools?: Readonly<Record<string, string>>;
+  /** Fields inside an input property ("payload.quote"), as /mcp has them:
+   *  null (it hasn't it) or its schema there. A call that gives one, or a
+   *  value that schema doesn't take (a list of texts with something else in
+   *  it), is refused; only where the call's own arguments are these. */
+  fields?: { in: Readonly<Record<string, FieldSchema | null>>; only?: Readonly<Record<string, string>> };
 }
+export type FieldSchema = Readonly<{ description: string; type: "array"; items: Readonly<{ type: "string" }> }>;
 
 export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   // An EU company on the owner's choice (research/eu-region.md)
@@ -56,6 +62,17 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   // The company's own Linux computer (tools/computer.ts), for now only for
   // companies of the platform's own founder
   computer: { whole: true },
+  // An invite link for a friend, without an email address (invite-link.ts)
+  manageTeam: { tool: "members", values: { action: ["inviteLink"] } },
+  // A post on X that answers or quotes another one (social/post-parent.ts),
+  // and a thread whose posts have their own images or video
+  requestApproval: {
+    tool: "proposeCard",
+    fields: {
+      in: { "payload.replyTo": null, "payload.quote": null, "payload.thread": { description: "post: up to 10 posts after the first (a thread)", type: "array", items: { type: "string" } } },
+      only: { kind: "post" }
+    }
+  },
   // The skill for it (UNRELEASED_SKILLS)
   readSkill: { values: { skill: ["edit-video"] } },
   // The company's setup plan (platform/setup-plan.ts; Firmkit company files:
@@ -86,6 +103,16 @@ export const UNRELEASED_SKILL_FILES: readonly string[] = ["start-my-business/mov
  *  keeps it]. Plain text (quotes and newlines as they read); every place it
  *  is in goes back. "" as the second: /mcp has no such part. Each must be
  *  found where it is said to be (mcp-freeze-test.ts). */
+/** A working tool's schema for the error of a call by its own name (an old
+ *  chat's): without the values above, at every address */
+export function releasedSchema<T extends object>(tool: string, schema: T): T {
+  const properties = { ...((schema as { properties?: Record<string, { enum?: string[] }> }).properties ?? {}) };
+  for (const u of Object.values(UNRELEASED))
+    if (u.tool === tool)
+      for (const [k, values] of Object.entries(u.values ?? {})) if (properties[k]?.enum) properties[k] = { ...properties[k], enum: properties[k].enum!.filter((v) => !values.includes(v)) };
+  return { ...schema, properties };
+}
+
 export type TextEdit = readonly [latest: string, released: string];
 
 /** A listed tool's texts (its description, its inputSchema's and
@@ -93,6 +120,8 @@ export type TextEdit = readonly [latest: string, released: string];
 export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
   // A post's confirm link works a day (stripe-approval-link.ts POST_LINK_TTL_MS)
   decideApproval: [["the post's confirm link for the founder (one use, 24 hours)", "the post's confirm link for the founder (one use, 15 minutes)"]],
+  // An invite link (manageTeam inviteLink) is withdrawn by its id
+  manageTeam: [["The person's email; revoke: also an open link's id", "The person's email"]],
   // The skill for the computer
   readSkill: [[", edit-video. Without skill", ". Without skill"]],
   // Large files, and video with a post (social-video.ts)
@@ -104,8 +133,10 @@ export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
   updateCompany: [[", or its setup plan (setup)", ""]],
   uploadLink: [["; the answer's largeFiles command takes files up to 5 GB with a card, 100 MB without", ""]],
   requestApproval: [
+    ["On X a post can answer (replyTo) or quote another one, also a card not posted yet: it then goes out after that one. ", ""],
     [" One video per post, on every network but Reddit and Google Business Profile: up to 5 GB, uploaded and made smaller here where the network needs it.", ""],
     [". Not here yet: uploadFiles or uploadLink", ""],
+    ["A post on X can cost money (costs in the answer): say it before their yes. ", ""],
     ["post: its video, a company file (MP4, MOV or WebM); tiktok and youtube need it here", "post on tiktok or youtube: a company file (MP4, MOV or WebM)"]
   ],
   // socialMedia engagement (#869)
@@ -130,11 +161,17 @@ export const UNRELEASED_INSTRUCTIONS: readonly TextEdit[] = [
 export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
   // useApp in place of useAppAsFounder (/mcp keeps that one: LATEST_UNLISTED)
   "start-my-business/SKILL.md": [
+    // manageTeam inviteLink
+    [" Starting this with a friend? I'll make a link to add them.\" (`manageTeam inviteLink`) No yes", "\" No yes"],
+    ["(a payment link or a checkout, test mode first).\n", "(a payment link or a checkout, test mode first). A first sale is the strongest proof that the idea works.\n"],
     ["An image (with `alt`) or a video of up to 5 GB goes with it as `media` (its path from `listFiles`).", "An image goes with it as `media` (its path from `listFiles` or the drop zone's message) and `alt`."],
     ["`useApp`", "`useAppAsFounder`"],
     // The setup plan (UNRELEASED.updateCompany; the file is at its most: a shorter sentence makes room)
-    [" Then the setup plan: `updateCompany` `setup` (server instructions).", ""],
-    ["Keep them current; a chat that only reads writes nothing.", "Keep both current when something in them changes; a chat that only reads writes nothing."]
+    ["(real values only), then `setup` (the setup plan). Keep them current; a chat that only reads writes nothing.", "(real values only). Keep both current when something in them changes; a chat that only reads writes nothing."]
+  ],
+  "start-my-business/account-and-team.md": [
+    ["- `manageTeam inviteLink`: \"add my friend\" without an email. A link for one person, always a member; the answer's share page has buttons to send it, and the founder does that. No question first; say what the friend will see. They get an email when the friend joins. `revoke` with the link's id (`team` invites) withdraws it.\n", ""],
+    ["- Before an invite by email: not told", "- Before an invite: not told"]
   ],
   "start-my-business/customer-login.md": [["`useApp`", "`useAppAsFounder`"]],
   "start-my-business/apps.md": [
@@ -170,9 +207,13 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
   ],
   // socialMedia engagement (#869)
   "grow/social.md": [
+    ["Each fits the network's length. On X each can have its own images or video: {\"text\", \"media\", \"alt\"} in place of the text (such a card goes only to X). When one fails, approving again posts only the rest.", "Each fits the network's length."],
+    ["- `replyTo` (X only): the post it answers, by link or id. X lets apps answer only posts that mention the account or quote it. Its own older posts can be tried: X may refuse, then nothing is posted. Any other: quote it.\n- `quote` (X only): any post, by link or id. It goes at the end of the text as that post's link (25 characters), with your own images or video.\n- Both also take the id of a post card not posted yet, also one for another account: it goes out right after that one, or at its own later time; each is approved apart. If that one is rejected, deleted or changed, this one comes back to the founder. The other post can't be changed on a card: make a new one.\n", ""],
     ["(Pins with one image or video and the link)", "(Pins with one image and the link)"],
     ["WebP; 5 MB each) or one video of up to 20 minutes (6 hours with X Premium).", "WebP; 5 MB each), no video."],
     ["WebP; 1 MB each) or one video of up to 10 minutes.", "WebP; 1 MB each), no video."],
+    // What X costs (x-price.ts)
+    ["- X costs money from 1 February 2027, from the wallet: $0.0165 a post (each of a thread), $0.22 with a link or a quote, $0.011 a reply to who mentions the account, $0.0055 to read a post. Say the card's `costs` before their yes.\n", ""],
     ["3,000, JPEG, PNG or GIF images or one video of 3 seconds to 30 minutes.", "3,000, JPEG, PNG or GIF images, no video."],
     ["- Threads 500, JPEG or PNG images, videos of up to 5 minutes.", "- Threads 500, JPEG or PNG images, MP4 or MOV videos."],
     ["one image (JPEG) or video (3 seconds to 15 minutes).", "one image (JPEG) or video (MP4, MOV)."],

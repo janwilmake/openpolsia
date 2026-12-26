@@ -67,6 +67,7 @@
 //   content.media or multiImage; Bluesky's uploadBlob and embed; an image
 //   document's bytes; an X connection without media.write told to connect
 //   again.
+import { X_CHARGED } from "../src/capabilities/social/x-price";
 import { pruneRetention } from "../src/platform/retention-list";
 import assert from "node:assert/strict";
 import { mp4Details } from "../src/capabilities/social/social-youtube";
@@ -109,6 +110,8 @@ import { connectSignInHTML, connectedHTML } from "../src/capabilities/social/pag
 import approvalsHTML from "../src/mcp/mcp-apps/approvals.html";
 import { viewInChrome, viewInNode } from "./mcp-app-view";
 
+// What X costs is x-costs-test's; here it stays free, whatever today is
+X_CHARGED.from = "2999-01-01T00:00:00Z";
 const ROOT = process.env.OP_ROOT || process.cwd();
 /** An R2 object's etag: its bytes' own (real R2 always has one) */
 const etagOf = (b: ArrayBuffer | Uint8Array) => `"${createHash("md5").update(new Uint8Array(b as any)).digest("hex")}"`;
