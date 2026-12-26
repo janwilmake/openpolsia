@@ -1889,6 +1889,39 @@ await test("look: nine frames of a long video are the nearest whole ones, each w
   assert.match(drawn[1], /^11:38\.45 nearest whole frame, asked 15:00\.00$/);
 });
 
+await test("words: one that the model begins early, after a silence, is moved to its sound: with room noise and a soft first letter; not when the background is loud", async () => {
+  if (!canHear("words after a silence")) return;
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "true", wait: 10 });
+  const { box } = w.of("shop");
+  const run = async (cmd: string) => (await ended(shop, (await shop("run", { cmd })).job.id)).job;
+  box.lines = ["pitch"];
+  writeFileSync(box.path("early"), "");
+  // (the last two follow at once: they stay where they are)
+  const at = [1, 2.2, 4, 4.35, 4.7];
+  const starts = async (noise: number, soft = 0) => {
+    const pcm = tones(at, 6);
+    let r = 1;
+    const hiss = (much: number) => ((r = (r * 48271) % 2147483647) / 2147483647 - 0.5) * 2 * much * 32767;
+    for (let i = 44, k = 0; i < pcm.length; i += 2, k++) {
+      const letter = at.slice(0, 3).some((t) => k / 16000 >= t - soft && k / 16000 < t);
+      pcm.writeInt16LE(Math.round(pcm.readInt16LE(i) + hiss(noise) + (letter ? hiss(0.012) : 0)), i);
+    }
+    writeFileSync(box.path("a.wav"), pcm);
+    const j = await run("words a.wav");
+    assert.equal(j.state, "done", j.output);
+    return JSON.parse(readFileSync(box.path("a.wav.json"), "utf8")).words.map((x: any) => x.start);
+  };
+  const near = (got: number[], want: number[], what: string) => assert.ok(got.length === want.length && want.every((t, i) => Math.abs(t - got[i]) <= 0.025), `${what}: ${got} for ${want}`);
+  const moved = [0.95, 2.15, 3.95, 4.3, 4.65];
+  near(await starts(0), moved, "silence");
+  near(await starts(0.002), moved, "a room");
+  near(await starts(0.0005, 0.12), [0.83, 2.03, 3.83, 4.3, 4.65], "a soft first letter");
+  near(await starts(0.018), [0.5, 1.7, 3.5, 4.3, 4.65], "a loud background");
+});
+
 await test("words: a long one in pieces, no word lost, cut or twice; stopped, both files are there and it goes on from there", async () => {
   if (!canHear("words in pieces")) return;
   const w = fresh();
