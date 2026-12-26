@@ -12,7 +12,7 @@
 //   approval (seen, media): changed since, it waits for a new yes.
 // - No loops: a card names only one that exists, and can't change it later.
 import { createHash } from "node:crypto";
-import { channelNetwork, postPaths, postSchedule, wrapUntrusted } from "../../platform/cards";
+import { channelNetwork, postPaths, postSchedule } from "../../platform/cards";
 
 export const PARENT_KEYS = ["replyTo", "quote"] as const;
 export type ParentKey = (typeof PARENT_KEYS)[number];
@@ -206,44 +206,9 @@ export function withParents<T extends Payload>(sql: any, payload: T): T {
   return { ...payload, _parents: parents };
 }
 
-/** For the founder's eyes, a row per parent: which post, whose, posted or
- *  planned for when, and the start of its text. text: apart, for who wraps it */
-export function parentRows(payload: Payload): { key: ParentKey; label: string; where: string; text: string; outside: boolean }[] {
-  return PARENT_KEYS.filter((k) => !!payload?.[k]).map((key) => {
-    const p = parentsOf(payload)[key];
-    const where = [p?.by, p?.url || (p?.card ? "" : String(payload[key])), p?.card ? (p.state && p.state !== "posted" ? p.state : "") : "", p?.files?.length ? `with ${p.files.join(", ")}` : ""].filter(Boolean).join(" · ");
-    return { key, label: key === "replyTo" ? "Replies to" : "Quotes", where: where || "a post card of this company", text: p?.text || "", outside: !!p?.outside };
-  });
+/** When one without a time of its own goes out, while a post it answers or
+ *  quotes isn't out yet: after that one */
+export function afterParent(payload: Payload): string | null {
+  const key = PARENT_KEYS.find((k) => payload?.[k] && parentsOf(payload)[k]?.card && !parentsOf(payload)[k]!.id);
+  return key ? `right after the post it ${PARENT_VERB[key]} is out` : null;
 }
-
-/** As shown (withParents): when it goes out, for one without a time of its
- *  own whose other post isn't out yet; and why it can't, when that one went */
-export function parentTurn(payload: Payload): { after: string | null; gone: string | null } {
-  const list = PARENT_KEYS.filter((k) => payload?.[k]).map((k) => ({ k, p: parentsOf(payload)[k] }));
-  const gone = list.find((x) => x.p?.gone);
-  const waits = list.find((x) => x.p?.card && !x.p.id);
-  return { after: waits ? `right after the post it ${PARENT_VERB[waits.k]} is out` : null, gone: gone ? `The post it ${PARENT_VERB[gone.k]} ${String(gone.p!.state).replace(/^it /, "")}.` : null };
-}
-/** A parent's text for a model: someone else's words between the markers */
-export const parentText = (r: { text: string; outside: boolean }): string => (r.outside && r.text ? wrapUntrusted("the text of someone else's post on X", r.text) : r.text);
-/** A card as a tool gives it to a model: what code keeps of the other post
- *  as rows, in place of payload._parents */
-export function cardForModel<T extends { payload: any }>(c: T): T {
-  if (!c.payload?._parents) return c;
-  const { _parents: _p, ...payload } = c.payload;
-  return { ...c, payload, otherPosts: parentRows(c.payload).map((r) => ({ is: r.label, post: r.where, text: parentText(r) })) };
-}
-
-/** What the card is held back by, read on it as shown (withParents) */
-export const parentHold = (sql: any, payload: Payload): string | null => {
-  if (!hasParent(payload)) return null;
-  const s = parentsState(sql, payload);
-  return s.at === "gone" ? s.why : parentTimeProblem(sql, payload);
-};
-
-/** The end of a post that quotes one: its link. Not known yet (that post
- *  isn't out): one of the same length to X, for the checks; publishing
- *  never gets that far (cards.ts postClaimed). */
-export const quoteLine = (payload: Record<string, unknown>): string => (payload.quote ? `\n\n${parentsOf(payload).quote?.url || xPostUrl("0")}` : "");
-/** The X post this one answers, once it is known */
-export const replyToId = (payload: Record<string, unknown>): string | undefined => (payload.replyTo ? parentsOf(payload).replyTo?.id : undefined);

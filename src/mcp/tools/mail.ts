@@ -14,7 +14,8 @@ import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, cardProposer, cleanPost, cre
 import { YOUTUBE_PRIVACY } from "../../capabilities/social/post-settings";
 import { emailColleagues } from "../../capabilities/social/social-team";
 import { nameAccounts, othersTiktok, postImagesAtProposal, socialPublisher } from "../../capabilities/social/social";
-import { cardForModel, hasParent, parentCard, type PostParents } from "../../capabilities/social/post-parent";
+import { hasParent, parentCard, type PostParents } from "../../capabilities/social/post-parent";
+import { cardForModel } from "../../capabilities/social/post-parent-view";
 import { docImage } from "../../capabilities/social/social-meta";
 import { siteOf, type ToolContext } from "./context";
 

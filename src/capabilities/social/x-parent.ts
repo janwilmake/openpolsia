@@ -8,7 +8,7 @@
 //   (x-api/posts/manage-tweets/introduction). Its own other account is
 //   another account.
 // - No quote_tweet_id (x-api/posts/create-post): a quote is the post's link
-//   at the end of the text (post-parent.ts quoteLine), an ordinary post with a
+//   at the end of the text (social-x.ts quoteLine), an ordinary post with a
 //   link to X.
 // A post of X's own is read once per proposal (caps.ts x_read, and
 // X_READS_PER_DAY per company), one more to see what it quotes; a card of

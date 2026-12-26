@@ -78,7 +78,8 @@ import {
   type SiteRef,
   type TikTokPrivacy
 } from "../platform/cards";
-import { PARENT_KEYS, parentRows, parentText, parentTurn } from "../capabilities/social/post-parent";
+import { PARENT_KEYS, afterParent } from "../capabilities/social/post-parent";
+import { parentGone, parentRows, parentText } from "../capabilities/social/post-parent-view";
 import { MORE_SETTING_KEYS, YOUTUBE_PRIVACY, moreHold, moreNote, moreRows, moreShort, postsFromAccount } from "../capabilities/social/post-settings";
 import { mediaLink } from "../capabilities/social/social-meta";
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
@@ -839,7 +840,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
       (tiktok && postNets.includes("tiktok") ? ` TikTok: ${tiktokMissing(p) || `${tiktokConsent(tiktok)} It may take a few minutes to show on the profile.`}` : "") + moreNote(p, postNets);
     // When it goes out (scheduledAt), its thread and first comment
     const when = postSchedule(p);
-    const turn = parentTurn(p);
+    const after = afterParent(p);
     const passed = !!when && Date.parse(when.at) <= Date.now() + 30_000;
     const thread: string[] = threadOf(p).map((t) => t.text);
     const files = threadFiles(p);
@@ -880,7 +881,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
               : "Branded content can't be private on TikTok."
           : passed && postsTo.length
             ? "Its time passed: say a new time in the chat."
-            : turn.gone || moreHold(p, postNets),
+            : parentGone(p) || moreHold(p, postNets),
       schedule: when ? { at: when.at, label: when.label, timeZone: when.zoneKnown ? when.timeZone : null } : null,
       thread,
       firstComment,
@@ -889,10 +890,10 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
     return {
       ...base,
       tag: "Post",
-      approve: postsTo.length && (when || turn.after)
+      approve: postsTo.length && (when || after)
         ? {
             label: "Schedule",
-            does: `Schedules it: posts ${when?.label || turn.after} on ${names(postsTo)}, from the account${postsTo.length === 1 ? "" : "s"} connected with connectSocial (links to the website get ?ref=<network>).${restNote}${tiktokNote}`
+            does: `Schedules it: posts ${when?.label || after} on ${names(postsTo)}, from the account${postsTo.length === 1 ? "" : "s"} connected with connectSocial (links to the website get ?ref=<network>).${restNote}${tiktokNote}`
           }
         : postsTo.length
         ? {

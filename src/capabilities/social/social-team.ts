@@ -41,7 +41,8 @@ import { recordAudit } from "../../platform/audit";
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { capDay, releaseDailyAmount, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
-import { parentRows, parentTurn, withParents } from "./post-parent";
+import { afterParent, withParents } from "./post-parent";
+import { parentRows } from "./post-parent-view";
 import { channelNetwork, decidePostForAccounts, isAccountChannel, networksOf, postContentHash, postParts, postPaths, postSchedule, threadFiles, threadOf, type Card, type PostPublisher, type SiteRef } from "../../platform/cards";
 import { companyBrand } from "../../platform/brand";
 import { b64url, fromB64url, sha256Hex, timingSafeEqual } from "../../platform/encode";
@@ -425,7 +426,7 @@ export async function colleaguePost(sql: any, site: SiteRef, id: string, channel
     firstComment: p.firstComment ? String(p.firstComment) : null,
     media: postPaths(p).slice(0, 20).map((path) => ({ path, type: /\.(mp4|mov|webm|m4v)$/i.test(path) ? ("video" as const) : ("image" as const) })),
     settings: [...parentRows(p).map((r) => [r.label, `${r.where}${r.text ? `: "${r.text}"` : ""}`] as [string, string]), ...moreRows(p, networksOf(mine.length ? mine : channels))],
-    when: postSchedule(p)?.label || (row.status === "pending" ? parentTurn(p).after : null),
+    when: postSchedule(p)?.label || (row.status === "pending" ? afterParent(p) : null),
     open: row.status === "pending" ? mine.filter((ch) => !posted[ch]) : [],
     posted,
     result: row.result ? String(row.result) : null,

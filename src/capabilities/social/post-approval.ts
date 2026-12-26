@@ -9,7 +9,8 @@
 // links expire, so they are marked data-volatile: confirm-in-chat.ts leaves
 // them out of the words it compares (the hash in the form covers them).
 import { TIKTOK_PRIVACY_LABEL, channelNetwork, networksOf, postContentHash, postPaths, postSchedule, threadFiles, threadOf, tiktokConsent, tiktokSettingsOf, type Card, type PostPublisher } from "../../platform/cards";
-import { parentHold, parentRows, parentTurn, withParents } from "./post-parent";
+import { afterParent, withParents } from "./post-parent";
+import { parentHold, parentRows } from "./post-parent-view";
 import { moreRows, postsFromAccount } from "./post-settings";
 import { accountLabel, accountPerson, channelAccount, cleanLabel, connectedChannels, NETWORK_LABEL, type SocialNetwork } from "./social";
 import { unipileByChannel } from "./unipile";
@@ -176,7 +177,7 @@ export async function postApprovalView(env: Env, company: { id: string; name: st
     postsOn: postsTo.map((ch) => label(ch, conn.labels)),
     markOnly,
     notFromHere: channels.filter((ch) => !postsTo.includes(ch)).map((ch) => `${label(ch, conn.labels)}${posted.includes(ch) ? " (posted already)" : " (no account connected yet)"}`),
-    when: when ? `${when.label}${when.zoneKnown ? "" : " (UTC)"}` : postsTo.length ? parentTurn(p).after : null,
+    when: when ? `${when.label}${when.zoneKnown ? "" : " (UTC)"}` : postsTo.length ? afterParent(p) : null,
     text: String(p.text || ""),
     thread: await Promise.all(threadOf(p).map(async (t, i) => ({ text: t.text, media: await shown(files[i]) }))),
     parents: parentRows(p),

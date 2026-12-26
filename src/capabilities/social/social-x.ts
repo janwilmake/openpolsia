@@ -10,7 +10,7 @@ import { usedIn } from "./personal";
 import { H264, MOV, MP4, WEBM, part, passing, withToken, type SendContext, type SendStep, type VideoLimits, sentVideo } from "./video-types";
 import { X_MEDIA, X_MEDIA_RECONNECT, postImagesOf, readImages, uploadXImage, type PostImages } from "./social-images";
 import { NETWORK_LABEL, X_API, X_HANDLE, accessToken, call, hasScope, markReconnect, reconnectLine, refused, type AccountRow, type Posted } from "./social";
-import { quoteLine, replyToId } from "./post-parent";
+import { parentsOf, xPostUrl } from "./post-parent";
 import { replyRef, textAndImages, tooLongLine, type PostAdapter, type PostCheck } from "./post-adapters";
 
 /** X's length: links count 23, most scripts 1 per character, the rest 2. */
@@ -189,6 +189,12 @@ async function accountTooLong(c: PostCheck): Promise<string | null> {
   return row ? xTooLong(c.text, (await xPremium(c.env, row)) ? X_PREMIUM_MAX : X_MAX) : long;
 }
 
+/** The end of a post that quotes one: its link. Not known yet (that post
+ *  isn't out): one of the same length to X, for the checks; publishing
+ *  never gets that far (cards.ts postClaimed). */
+const quoteLine = (payload: Record<string, unknown>): string => (payload.quote ? `\n\n${parentsOf(payload).quote?.url || xPostUrl("0")}` : "");
+/** The X post this one answers, once it is known */
+const replyToId = (payload: Record<string, unknown>): string | undefined => (payload.replyTo ? parentsOf(payload).replyTo?.id : undefined);
 /** The text (with the link of a post it quotes), then its images; a
  *  connection from before images (no media.write) can't upload them */
 async function xProblem(card: PostCheck): Promise<string | null> {

@@ -11,7 +11,7 @@ import { copyMarker, copyRefusal, repliedCopy } from "../capabilities/email/copi
 import { knownTimeZone, parseScheduledAt, scheduleLabel, validTimeZone } from "../capabilities/social/post-schedule";
 import type { VideoState } from "../capabilities/social/video-types";
 import { NAMED_ONLY, morePostSettings, postsFromAccount } from "../capabilities/social/post-settings";
-import { PARENT_KEYS, hasParent, parentCard, parentRef, parentTimeProblem, parentsOf, parentsState, parentTurn, withParents, type ParentCard, type PostParents } from "../capabilities/social/post-parent";
+import { PARENT_KEYS, hasParent, parentCard, parentRef, parentTimeProblem, parentsOf, parentsState, afterParent, withParents, type ParentCard, type PostParents } from "../capabilities/social/post-parent";
 
 export const CARD_TABLE_SQL = `CREATE TABLE IF NOT EXISTS card (
   id TEXT PRIMARY KEY,
@@ -605,7 +605,7 @@ function scheduleOf(sql: any, p: Record<string, unknown>, storedAt?: string): { 
 export function postSchedule(payload: any, now = Date.now()): { at: string; label: string; timeZone: string; zoneKnown: boolean } | null {
   const at = typeof payload?.scheduledAt === "string" && Number.isFinite(Date.parse(payload.scheduledAt)) ? payload.scheduledAt : "";
   if (at && (payload._upload === "now" || payload._upload === "sent")) return { at, label: "when its video is uploaded", timeZone: "UTC", zoneKnown: true };
-  if (at && payload._after) return { at, label: parentTurn(payload).after || "right after the post it answers", timeZone: "UTC", zoneKnown: true };
+  if (at && payload._after) return { at, label: afterParent(payload) || "right after the post it answers", timeZone: "UTC", zoneKnown: true };
   return at ? { at, ...scheduleLabel(at, payload?.timeZone, now) } : null;
 }
 
