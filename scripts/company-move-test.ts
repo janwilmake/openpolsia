@@ -2198,42 +2198,112 @@ for (const parallel of [0, 1]) {
   });
 }
 
-await smallJobTest("an app that writes files all the time (a crawler: a new one after each page the move reads): the switch isn't undone again and again, the job ends, and every file is there (26 Dec: crawler4 looped for days)", async (w) => {
-  // (no margin: the short pass's end is exact, so what is written during it comes after the switch)
+for (const variant of ["", "a job from before the short pass (no deltaFrom)"]) {
+  await smallJobTest(`an app that writes files all the time (a crawler: a new one after each page the move reads)${variant ? `, ${variant}` : ""}: one try at the switch, the job ends, and the short pass and the one after the switch alone bring every file (26 Dec: crawler4 looped for days)`, async (w) => {
+    // (no margin: the short pass's end is exact, so what is written during it comes after the switch)
+    MOVE_JOB_LIMITS.sinceMarginMs = 0;
+    // (its copy there checked each step, as a job of hours has had it checked lately: keptAt is recent)
+    if (variant) MOVE_JOB_LIMITS.checkMs = 0;
+    for (const t of ["a", "b", "c"]) assert.deepEqual((await w.req("c1", "big", `/file?t=${t}`)).json, { ok: true });
+    const state = () => JSON.parse(([...w.companies.c1.sql.exec("SELECT state FROM app_move_job ORDER BY started_at DESC LIMIT 1")][0] as any)?.state || "{}");
+    const written: string[] = [];
+    let inShort = 0;
+    let fullAfter = 0;
+    w.stubs.set("filesPage", async (id, a) => {
+      // The pass after the switch: its walk over every file stubbed out, so
+      // only the short pass and the look at what was written since bring the newest
+      if (state().afterStep === 2 && !a.since) {
+        fullAfter++;
+        return { copied: 0, bytes: 0, cursor: null };
+      }
+      const r = await realStep(w, id, "filesPage", a);
+      // After each page the job reads, in every pass: one more file (until
+      // the old copy is off), paced under an object's 100 file operations a second
+      if (written.length < 400) {
+        await new Promise((res) => setTimeout(res, 15));
+        const t = `w${written.length}`;
+        if ((await w.req("c1", "big", `/file?t=${t}`)).json?.ok) {
+          written.push(t);
+          if (a.since) inShort++;
+        }
+      }
+      return r;
+    });
+    // Each try at the switch counts the old copy's files once
+    let tries = 0;
+    let removed = 0;
+    w.stubs.set("filesSize", async (id, a) => {
+      if (id === "c1") tries++;
+      return realStep(w, id, "filesSize", a);
+    });
+    assert.equal((await w.move({ name: "big" })).body.started, true);
+    // (the move's plan counted them once before the job began)
+    tries = 0;
+    const { job } = await runJob(w, {
+      max: 400,
+      // (a job that was in its full pass when the short pass was deployed: no deltaFrom)
+      between: async () => {
+        const st = state();
+        if (variant && (st.phase === "delta" || st.phase === "prune") && !st.filesSince && st.deltaFrom) {
+          delete st.deltaFrom;
+          removed++;
+          w.companies.c1.sql.exec("UPDATE app_move_job SET state = ?", JSON.stringify(st));
+        }
+      }
+    });
+    if (variant) assert.ok(removed > 0, "deltaFrom taken away during the full pass");
+    assert.equal(job.status, "done", job.last_error);
+    assert.equal(tries, 1, `tries at the switch: ${tries}`);
+    assert.ok(written.length > 3 && written.length < 400, `written ${written.length}`);
+    assert.ok(inShort > 0, "files written during the short pass too");
+    assert.ok(fullAfter > 0, "the walk after the switch was asked (and stubbed out)");
+    // Every file there (read back slowly: at most 100 file operations a second in an object)
+    const all = ["a", "b", "c", ...written];
+    for (let i = 0; i < all.length; i++) {
+      if (i && i % 60 === 0) await new Promise((r) => setTimeout(r, 1100));
+      assert.deepEqual((await w.req("c2", "big", `/fget?t=${all[i]}`)).json, { file: "file " + all[i] }, all[i]);
+    }
+  });
+}
+
+await smallJobTest("a move paused in its short pass begins that pass again when it goes on: what the app wrote while it stood still is there before the switch (review of #983)", async (w) => {
   MOVE_JOB_LIMITS.sinceMarginMs = 0;
-  for (const t of ["a", "b", "c"]) assert.deepEqual((await w.req("c1", "big", `/file?t=${t}`)).json, { ok: true });
-  const written: string[] = [];
-  let inShort = 0;
+  // (a few calls a step: the short pass spans several steps)
+  MOVE_JOB_LIMITS.stepCalls = 3;
+  const write = async (t: string) => assert.deepEqual((await w.req("c1", "big", `/file?t=${t}`)).json, { ok: true }, t);
+  for (const t of ["a", "b", "c"]) await write(t);
+  const state = () => JSON.parse(([...w.companies.c1.sql.exec("SELECT state FROM app_move_job ORDER BY started_at DESC LIMIT 1")][0] as any)?.state || "{}");
+  // Files written during the full pass: the short pass has pages
+  let n = 0;
   w.stubs.set("filesPage", async (id, a) => {
     const r = await realStep(w, id, "filesPage", a);
-    // After each page the job reads, in every pass: one more file (until the old copy is off)
-    if (written.length < 400) {
-      const t = `w${written.length}`;
-      if ((await w.req("c1", "big", `/file?t=${t}`)).json?.ok) {
-        written.push(t);
-        if (a.since) inShort++;
-      }
+    if (!a.since && state().phase === "delta" && n < 8) {
+      await new Promise((res) => setTimeout(res, 15));
+      await write(`d${n++}`);
     }
     return r;
   });
-  const switches: string[] = [];
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  await runJob(w, { stop: () => !!state().filesSince && !!state().filesCursor });
+  assert.ok(state().filesSince && state().filesCursor, "stopped half-way through its short pass");
+  // (the stub goes: it would answer past the failures)
+  w.stubs.delete("filesPage");
+  w.failing.set("filesPage", 1000);
+  const paused = await runJob(w);
+  w.failing.clear();
+  assert.equal(paused.job.status, "paused", paused.job.last_error);
+  // Written while it stood still
+  for (const t of ["p1", "p2"]) await write(t);
+  let there: boolean | null = null;
   w.stubs.set("inEnable", async (id, a) => {
-    switches.push(id);
+    there ??= ["p1", "p2"].every((t) => !!w.files.rows("c2").get(`c2/apps/big/production/f/${t}.txt`));
     return realStep(w, id, "inEnable", a);
   });
-  assert.equal((await w.move({ name: "big" })).body.started, true);
-  const { job } = await runJob(w, { max: 400 });
+  await w.move({ name: "big" });
+  MOVE_JOB_LIMITS.stepCalls = 60;
+  const { job } = await runJob(w);
   assert.equal(job.status, "done", job.last_error);
-  assert.ok(written.length > 3 && written.length < 400, `written ${written.length}`);
-  assert.ok(switches.length <= 2, `switched ${switches.length} times`);
-  assert.ok(inShort > 0, "files written during the short pass too");
-  // Every file there: those written during the short pass came with the pass after the switch
-  // (read back slowly: at most 100 file operations a second in an object)
-  const all = ["a", "b", "c", ...written];
-  for (let i = 0; i < all.length; i++) {
-    if (i && i % 60 === 0) await new Promise((r) => setTimeout(r, 1100));
-    assert.deepEqual((await w.req("c2", "big", `/fget?t=${all[i]}`)).json, { file: "file " + all[i] }, all[i]);
-  }
+  assert.equal(there, true, "the files written during the pause were there at the switch");
 });
 
 await smallJobTest("a background move writes only to its own copy in the target: another app of the name there (another move's) is refused, untouched", async (w) => {

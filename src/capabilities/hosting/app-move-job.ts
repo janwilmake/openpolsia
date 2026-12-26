@@ -1268,9 +1268,9 @@ class Run {
     if (!s.filesCursor) {
       // Then the files written during that pass (an app that writes all the
       // time: a crawler), from the index: a few pages. (A job from before
-      // deltaFrom: all those written since its files were first copied)
+      // deltaFrom: all those written since the job began)
       s.phase = "delta";
-      s.filesSince = s.deltaFrom || new Date((s.keptAt || Date.now()) - MOVE_JOB_LIMITS.sinceMarginMs).toISOString();
+      s.filesSince = s.deltaFrom || new Date((Date.parse(this.r.started_at) || Date.now()) - MOVE_JOB_LIMITS.sinceMarginMs).toISOString();
     }
     this.save();
     return !r.deleted;
@@ -2074,7 +2074,12 @@ class Run {
     }
     // Paused (or on at once): it goes on where it was; from the freeze on,
     // from the background check (what was written since is found again)
-    if (["prepare", "files", "objects", "scan", "delta", "prune"].includes(from)) s.phase = from;
+    if (["prepare", "files", "objects", "scan", "delta", "prune"].includes(from)) {
+      s.phase = from;
+      // In the short pass: it begins again (a new end, a new count's
+      // boundary), so what was written while it stood still is in it
+      if (from === "delta" && s.filesSince) s.filesCursor = null;
+    }
     else {
       s.phase = "scan";
       s.cur = null;

@@ -200,6 +200,8 @@ export async function reconcileFilesPages(
  *  ("Response closed due to connection limit"). More at once means more
  *  calls at once (runners, as the move kit's import has). */
 export const COPY_AT_ONCE = 3;
+/** The since mode's heads of the old files at once (they are light) */
+export const SINCE_HEADS_AT_ONCE = 10;
 /** A page's bytes at most (files up to 100 MB each): the rest of the listed
  *  page comes in the next call, from an "after:<key>" cursor */
 export const COPY_PAGE_BYTES = 256 * 1024 * 1024;
@@ -233,7 +235,9 @@ export async function copyAppFilesPage(
     // now (one deleted meanwhile: none; the prune of the last full pass,
     // or the old copy's trash, has it)
     const rows = await fileIndex(env, o.from).range(fromPrefix, prefixEnd(fromPrefix), limit, after ?? undefined, o.since, o.until);
-    const found = await Promise.all(rows.map((r) => R2.head(r.key)));
+    // (a few at a time, as the copies: never hundreds of R2 calls at once)
+    const found: (R2Object | null)[] = [];
+    for (let i = 0; i < rows.length; i += SINCE_HEADS_AT_ONCE) found.push(...(await Promise.all(rows.slice(i, i + SINCE_HEADS_AT_ONCE).map((r) => R2.head(r.key)))));
     const objects = found.filter((h): h is R2Object => !!h);
     // (a page whose files are all gone goes on after its last row)
     if (!objects.length && rows.length === limit) return { copied: 0, bytes: 0, cursor: "after:" + rows[rows.length - 1].key };
