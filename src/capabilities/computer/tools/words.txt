@@ -4,11 +4,12 @@
 #   <file>.json  {"language", "words": [{"word", "start", "end"}]}, in seconds
 #   <file>.srt   the same as captions: lines of at most --chars letters
 # Long ones in pieces: both files are written after each, with "until" (seconds)
-# as long as there is more; the same command goes on from there.
+# as long as there is more; the same command goes on from there, also when the
+# same file was brought in again ("of" says which file was heard).
 # --captions: only the .srt again, from the words in a .json that was corrected.
 # Whisper large-v3-turbo (MIT) with faster-whisper (MIT): install.txt puts them
 # there at the first use, when our image doesn't have them.
-import argparse, json, os, re, subprocess, sys, tempfile, types
+import argparse, hashlib, json, os, re, subprocess, sys, tempfile, types
 
 HOME = "/opt/computer/words"
 RATE = 16000
@@ -60,6 +61,16 @@ def write(path, text):
         f.write(text)
     os.replace(path + ".part", path)
 
+def same(path):
+    """What tells that a file is the same one: its size and three pieces of it. Not
+    its name or time: a file that is brought in again is a new one by those"""
+    size, h = os.path.getsize(path), hashlib.sha256()
+    with open(path, "rb") as f:
+        for at in (0, size // 2, size - 2**20):
+            f.seek(max(0, at))
+            h.update(f.read(2**20))
+    return [size, h.hexdigest()]
+
 def sound(path):
     """Is there sound in it? (before anything is installed)"""
     r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_type", "-of", "csv=p=0", path], stdin=subprocess.DEVNULL, capture_output=True, text=True)
@@ -99,8 +110,7 @@ def hear(path, language, chars):
     sys.modules["av"] = types.ModuleType("av")
     import numpy as np
     from faster_whisper import WhisperModel
-    about = os.stat(path)
-    source = [about.st_size, int(about.st_mtime)]
+    source = same(path)
     words, at = [], 0
     try:
         with open(path + ".json", encoding="utf-8") as f:
@@ -110,12 +120,13 @@ def hear(path, language, chars):
             print("Going on at %s, where it stopped." % clock(before["until"]), file=sys.stderr, flush=True)
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    with tempfile.NamedTemporaryFile(suffix=".pcm") as f:
+    # (a file without a name: however this ends, nothing of it stays on the disk)
+    with tempfile.TemporaryFile() as f:
         # The sound on the picture's clock: silence where there is none, also before it starts
-        r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", path, "-vn", "-af", "aresample=%d:async=1:first_pts=0" % RATE, "-ac", "1", "-f", "s16le", f.name], stderr=subprocess.PIPE, text=True)
-        if not os.path.getsize(f.name):
+        r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-vn", "-af", "aresample=%d:async=1:first_pts=0" % RATE, "-ac", "1", "-f", "s16le", "-"], stdout=f, stderr=subprocess.PIPE, text=True)
+        if not os.fstat(f.fileno()).st_size:
             sys.exit("The sound of " + path + " can't be read: " + r.stderr.strip()[-300:])
-        pcm = np.memmap(f.name, dtype="<i2", mode="r")
+        pcm = np.memmap(f, dtype="<i2", mode="r")
         total = len(pcm)
         model = WhisperModel(HOME + "/model", device="cpu", compute_type="int8", local_files_only=True)
         while at < total:
@@ -134,8 +145,8 @@ def hear(path, language, chars):
             at = to
             if words:
                 language = language or info.language
-                heard = {"language": language, "words": words}
-                keep(path, heard if at == total else {**heard, "until": round(at / RATE, 3), "of": source}, chars)
+                heard = {"language": language, "of": source, "words": words}
+                keep(path, heard if at == total else {**heard, "until": round(at / RATE, 3)}, chars)
                 if at < total:
                     print("Written up to %s of %s. If this stops, the same command goes on from there." % (clock(at / RATE), clock(total / RATE)), file=sys.stderr, flush=True)
     if not words:

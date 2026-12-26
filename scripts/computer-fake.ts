@@ -91,7 +91,7 @@ class WhisperModel:
         calls += 1
         lines = json.load(open(os.path.join(os.path.dirname(__file__), "heard.json")))
         pitch = lines == ["pitch"]
-        if pitch and calls == 3 and os.path.exists("stop"): sys.exit("stopped")
+        if pitch and calls == 3 and os.path.exists("stop"): os.kill(os.getpid(), 9)
         loud = np.flatnonzero(np.abs(x) > 0.02)
         cuts = np.flatnonzero(np.diff(loud) > 16000 * (0.04 if pitch else 0.5))
         spoken = [(a / 16000, b / 16000) for a, b in zip(loud[np.r_[0, cuts + 1]], loud[np.r_[cuts, len(loud) - 1]])] if len(loud) else []

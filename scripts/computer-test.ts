@@ -1852,6 +1852,21 @@ await test("words: the times are the picture's: sound that starts later or earli
   assert.ok(dark < 30 && light > 220, `${dark}, ${light}`);
 });
 
+/** Python that writes down each text Pillow draws */
+const DRAWN = `import os
+from PIL import ImageDraw
+draw, busy = ImageDraw.ImageDraw.text, []
+def text(self, xy, text, *a, **k):
+    # (Pillow draws several lines by calling this again for each)
+    if not busy:
+        with open(os.environ["DRAWN"], "a") as f: f.write(text.replace("\\n", " ") + "\\n")
+    busy.append(1)
+    try: return draw(self, xy, text, *a, **k)
+    finally: busy.pop()
+ImageDraw.ImageDraw.text = text
+`;
+const spoken = (to: string) => `rm -f ${to}; DRAWN=${to} PYTHONPATH=.`;
+
 await test("look: nine frames of a long video are the nearest whole ones, each with its own time; every frame is read when there are too few of those; many slow moments end in time", async () => {
   if (!canHear("look at a long video")) return;
   const w = fresh();
@@ -1866,18 +1881,27 @@ await test("look: nine frames of a long video are the nearest whole ones, each w
   writeFileSync(box.path("slow/ffmpeg"), slow, { mode: 0o755 });
   const made = await run(`command -v ffmpeg > real; for g in 20 9999; do ffmpeg -v error -f lavfi -i testsrc=s=160x90:r=1:d=700 -g $g -keyint_min $g -sc_threshold 0 -pix_fmt yuv420p g$g.mp4; done`);
   assert.equal(made.state, "done", JSON.stringify(made));
+  let drawn: string[] = [];
+  writeFileSync(box.path("sitecustomize.py"), DRAWN);
   const look = async (file: string, what: LookAt, env = "") => {
     writeFileSync(box.path("asked"), "");
     // (as a job: this machine may be busy, and a peek ends at 12 seconds)
-    const r = await run(`PATH=/work/slow:$PATH ${env} ${lookCommand(file, what)} > look.jpg`);
+    const r = await run(`${spoken("drawn")} PATH=/work/slow:$PATH ${env} ${lookCommand(file, what)} > look.jpg`);
     assert.equal(r.state, "done", JSON.stringify(r));
     const asked = readFileSync(box.path("asked"), "utf8").split("\n").filter((l) => l.includes("-frames:v"));
+    drawn = readFileSync(box.path("drawn"), "utf8").trim().split("\n");
     return { near: asked.filter((l) => /nokey/.test(l)).length, exact: asked.filter((l) => !/nokey/.test(l)).length };
   };
   assert.deepEqual(await look("g20.mp4", {}), { near: 9, exact: 0 });
   assert.deepEqual(await look("g9999.mp4", {}), { near: 9, exact: 9 });
   const many = await look("g20.mp4", { at: Array.from({ length: 24 }, (_, i) => i * 25 + 3) }, "SLOW=2");
   assert.ok(many.near > 0 && many.exact > 0 && many.near + many.exact === 24, JSON.stringify(many));
+  // A picture says when it isn't the moment that was asked, and which one was
+  const off = drawn.filter((l) => /^\d+:\d\d\.\d\d nearest whole frame, asked \d+:\d\d\.\d\d$/.test(l));
+  assert.deepEqual([drawn.length, off.length], [24, many.near], drawn.join("\n"));
+  await look("g20.mp4", { at: [33, 900] });
+  assert.equal(drawn[0], "0:33.00");
+  assert.match(drawn[1], /^11:38\.45 nearest whole frame, asked 15:00\.00$/);
 });
 
 await test("words: a long one in pieces, no word lost, cut or twice; stopped, both files are there and it goes on from there", async () => {
@@ -1899,19 +1923,37 @@ await test("words: a long one in pieces, no word lost, cut or twice; stopped, bo
   };
   assert.equal((await run("WORDS_PIECE=7 words a.wav")).state, "done");
   right(heard().words, "whole");
-  assert.deepEqual([heard().words.length, heard().until, heard().of], [90, undefined, undefined]);
-  // It dies at its third piece
-  const no = await run("rm a.wav.json a.wav.srt; touch stop; WORDS_PIECE=7 words a.wav");
+  assert.deepEqual([heard().words.length, heard().until], [90, undefined]);
+  // It is killed at its third piece: nothing of the sound stays on the disk
+  const no = await run("rm a.wav.json a.wav.srt; mkdir tmp; touch stop; TMPDIR=/work/tmp WORDS_PIECE=7 words a.wav");
+  assert.deepEqual(readdirSync(box.path("tmp")), []);
   assert.deepEqual([no.state, /Written up to 0:00:1\d of 0:00:\d\d\. If this stops/.test(no.output)], ["failed", true], no.output);
   const half = heard();
   right(half.words, "half");
   assert.ok(half.until > 10 && half.words.length > 20 && half.words.length < 60, String(half.until));
   assert.match(readFileSync(box.path("a.wav.srt"), "utf8"), /-->/);
-  const go = await run("rm stop; WORDS_PIECE=7 words a.wav");
+  // The same file brought in again has a new time; another of the same size and time is another
+  const other = tones(at.map((t) => t + 0.05), t + 1);
+  assert.equal(other.length, readFileSync(box.path("a.wav")).length);
+  writeFileSync(box.path("b.wav"), other);
+  const fresh2 = await run("rm stop; touch -r a.wav b.wav; cp a.wav.json b.wav.json; WORDS_PIECE=7 words b.wav");
+  assert.doesNotMatch(fresh2.output, /Going on/);
+  assert.match(fresh2.output, /\bn0\b/);
+  const go = await run("cp a.wav again; rm a.wav; mv again a.wav; touch -t 203001010000 a.wav; WORDS_PIECE=7 words a.wav");
   assert.match(go.output, /Going on at 0:00:1\d/);
   assert.doesNotMatch(go.output, /\bn0\b/);
   right(heard().words, "gone on");
   assert.deepEqual([heard().words.length, heard().until], [90, undefined]);
+  // look: words of this very video, also when it came in after them; not those of another
+  const said = async (what: string) => {
+    const r = await run(`${what}; ${spoken("drawn")} ${lookCommand("v.mkv", { from: 1, to: 3 })} > look.jpg`);
+    assert.equal(r.state, "done", JSON.stringify(r));
+    return readFileSync(box.path("drawn"), "utf8");
+  };
+  writeFileSync(box.path("sitecustomize.py"), DRAWN);
+  const film = "ffmpeg -v error -y -f lavfi -i testsrc=s=160x90:r=5:d=8 -i a.wav -t 8 -c:a pcm_s16le";
+  assert.match(await said(`${film} v.mkv; words v.mkv; touch -t 203001010000 v.mkv`), /\bn3\b/);
+  assert.match(await said(`${film} -g 3 v.mkv; touch -t 200001010000 v.mkv`), /words are of another video/);
 });
 
 await test("words without sound says so before it installs; hyperframes sends nothing to its maker's site; a computer that was on before a release gets our commands", async () => {
