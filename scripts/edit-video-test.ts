@@ -136,6 +136,7 @@ else
       writeFileSync(join(dir, "film.json"), JSON.stringify(film));
       const r = spawnSync("python3", ["-c", `import json, plan as M
 M.probe = lambda path: {"streams": [{"codec_type": "video", "width": 1080, "height": ${height}}] if path.endswith(".mp4") else []}
+M.audible = lambda path: True
 M.HERE = "."
 P = M.plan(json.load(open("film.json")))
 print(json.dumps(P))`], { cwd: dir, encoding: "utf8" });
@@ -259,6 +260,9 @@ photo = np.random.default_rng(2).normal(0, 1, (240, 108)).cumsum(0).cumsum(1); p
 print("photo", edge.cut(photo, (200, 300, 800, 1700), .16, ("top", "bottom", "left", "right")))
 os.makedirs(M.OUT); make.sound(P, "soft"); r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", M.OUT + "/mix.wav", "-af", "ebur128", "-f", "null", "-"], capture_output=True).stderr.decode()
 print("loud", -14.6 < float(re.findall(r"I:\\s+(-?[\\d.]+)", r)[-1]) < -13.2, "stereo" in r)
+subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", "in.mp4", "-an", "-c", "copy", "mute.mp4"], check=True)
+Q = M.plan({"beats": [{"type": "clip", "clip": "mute.mp4", "from": 1, "to": 9, "crop": [0, .1, 1, .4]}]}); make.sound(Q, "soft"); r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", M.OUT + "/mix.wav", "-af", "ebur128", "-f", "null", "-"], capture_output=True).stderr.decode()
+print("no voice", Q["voice"], float(re.findall(r"I:\\s+(-?[\\d.]+)", r)[-1]) < -18)
 print("times", [round(t, 1) for t in check.times(["1.5", "1:02.5"])], len(check.times(["0:10-0:22"])), check.times(["0:10-0:22"])[-1])`], { cwd: at, encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /^ask \['Two', 'loaves', 'on', 'Saturday\?'\] \[\] lines 3 True 1$/m);
@@ -267,6 +271,7 @@ print("times", [round(t, 1) for t in check.times(["1.5", "1:02.5"])], len(check.
     assert.match(r.stdout, /^long .*9 lines are small and quickly gone/m);
     assert.match(r.stdout, /^photo \[\]$/m);
     assert.match(r.stdout, /^loud True True$/m);
+    assert.match(r.stdout, /^no voice \[\] True$/m); // (softer, without a voice)
     assert.match(r.stdout, /^times \[1\.5, 62\.5\] 12 22\.0$/m);
   });
 

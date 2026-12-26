@@ -32,6 +32,13 @@ def pcm(path, more="", rate=SR):
     """The sound of a file on the picture's clock"""
     return np.frombuffer(run("ffmpeg", "-v", "error", "-i", os.path.abspath(path), "-vn", "-af", CLOCK % rate + more, "-f", "f32le", "-ac", "1", "-ar", rate, "-").stdout, np.float32)
 
+loud = {}
+def audible(path):
+    """Is there anything to hear in it? (a screen is often recorded without sound, or with a silent track)"""
+    if path not in loud:
+        loud[path] = has(path, "audio") and float(np.abs(pcm(path, rate=8000)).max(initial=0)) > .01
+    return loud[path]
+
 heard = {}
 def said(clip, a, b, fix):
     """The words of clip between a and b"""
@@ -158,7 +165,8 @@ def plan(E):
         spoken = [(v.get("clip", clip),) + snap(v.get("clip", clip), a, z, fix) for a, z in parts(v)] if v else [(clip,) + x for x in own if talks]
         at, ws = b.get("voiceAt", 0), []
         for c, a, z, w in spoken:
-            voice.append({"clip": c, "t": t + at, "a": a, "b": z})
+            if audible(os.path.join(HERE, c)):
+                voice.append({"clip": c, "t": t + at, "a": a, "b": z})
             ws += [(x, t + at + s - a, t + at + e - a) for x, s, e in w]
             at += z - a
         at = at if spoken else 0; seen = own and has(os.path.join(HERE, clip), "video") and not b.get("full") and kind != "end"
