@@ -84,7 +84,7 @@ import { recordCountry } from "../platform/founder-country";
 import { reserveDailyLimit } from "../platform/caps";
 import { companyBrand, linkSite } from "../platform/brand";
 import { TASK_MAX, WHY_MAX, companyCard, foreignAddress, inviteMail, posesAsUs, oneLine, personName, saveInviteWhy, whyOfInvite, whysOfCompany } from "../platform/invite-why";
-import { FEW_MAX, acceptInvite, cameByLink, isFew, joinedByFew } from "../platform/invite-accept";
+import { FEW_MAX, acceptInvite, cameByLink, isFew, joinedByFew, seatsUsed } from "../platform/invite-accept";
 import { BACK_PATH, backCookie, waitingPath } from "../platform/key-path";
 import { startForMember } from "../platform/start-flow";
 import { INVITE_PATH, closedLink, emailReadyLink, hashOf, inviteLinkPage, makeInviteLink, mask, newInviteId, randomToken, sharePath, takeInvite, teamNote, userOf } from "../platform/invite-link";
@@ -481,7 +481,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
         ? { customerData: { on: true, aiConfirmed: (await attestations(db, c.id)).map((t) => ({ email: t.email, app: t.client, at: t.at, until: t.until.slice(0, 10) })), note: "Their own word: we can't check an AI account's plan." } }
         : {}),
       seats: {
-        used: people.length - 1 + invites.length,
+        used: seatsUsed(people.length - 1, invites, membersMax(paid)),
         max: membersMax(paid),
         price: "free",
         // A free company: how many once its owner pays (not to ChatGPT)

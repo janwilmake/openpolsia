@@ -43,7 +43,7 @@
 // questions' own count ("choice") ended on 16 December 2026: older rows
 // are left out.
 import { keyPath, openPath, sealPath } from "./key-path";
-import { joinedByLinkAt } from "./invite-accept";
+import { joinedByLink } from "./invite-accept";
 import { late } from "../late";
 import type { Auth } from "./auth";
 import type { Env } from "./types";
@@ -683,8 +683,8 @@ const JUST_MS = 86400_000;
 async function justJoined(db: D1Database, userId: string, flow: StartFlow | null, email: string): Promise<StartView["joinedAs"]> {
   const c = await companyOf(db, userId, flow);
   if (c?.how !== "join") return null;
-  const at = await joinedByLinkAt(db, c.id, userId);
-  return at && Date.now() - at < JUST_MS ? { email, companyId: c.id, company: c.name } : null;
+  const by = await joinedByLink(db, c.id, userId);
+  return by && Date.now() - by.at < JUST_MS ? { email, companyId: c.id, company: c.name, open: by.open } : null;
 }
 
 /** What the install page asks and says, for the signed-in user only. */

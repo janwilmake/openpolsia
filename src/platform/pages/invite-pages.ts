@@ -63,18 +63,19 @@ export function inviteJoinHTML(v: StartView, o: InviteNames & { inviter: string;
 
 /** Where to share the link: the phone's own share sheet where there is one
  *  (the script shows it), then the ways that work everywhere */
-export function inviteShareHTML(v: StartView, o: InviteNames & { url: string; until: number; /** For a few: how many at most */ few: number | null }): string {
+export function inviteShareHTML(v: StartView, o: InviteNames & { url: string; until: number; /** For a few: how many can still join */ few: number | null }): string {
   const s = stringsOf(v.lang);
   const w = s.invite;
   const x = vars(v, o);
-  const text = fill(o.few ? w.messageFew : w.message, x);
-  const title = fill(o.few ? w.shareTitleFew : w.shareTitle, x);
+  const few = o.few !== null;
+  const text = fill(few ? w.messageFew : w.message, x);
+  const title = fill(few ? w.shareTitleFew : w.shareTitle, x);
   const until = new Date(o.until).toLocaleDateString(langTag(v.lang), { day: "numeric", month: "long", timeZone: "UTC" });
   const way = (channel: string, label: string, tab = false) => `<a class="btn plain" href="${esc(composeLink(channel, o.url, text, titleOf(v, o))!)}"${tab ? ' target="_blank" rel="noopener noreferrer"' : ""}>${esc(label)}</a>`;
   return shell(
     { ...v, path: `${v.path}/share` },
     title,
-    `<h1>${esc(title)}</h1><p class="who">${esc(fill(o.few ? w.shareLineFew : w.shareLine, { date: until, n: String(o.few) }))}</p>
+    `<h1>${esc(title)}</h1><p class="who">${esc(fill(o.few === 0 ? w.shareLineFull : few && o.few !== 1 ? w.shareLineFew : w.shareLine, { date: until, n: String(o.few) }))}</p>
 ${copyBox(s, `${text}\n\n${o.url}`, { say: true })}
 <div class="share"><button class="btn all" type="button" id="share" hidden>${esc(w.share)}</button>${way("whatsapp", "WhatsApp", true)}${way("sms", w.text)}${way("email", s.signIn.emailLabel)}</div>
 <p class="foot"><a href="${esc(v.path)}">${esc(w.mine)}</a></p>`,
@@ -103,15 +104,17 @@ export function inviteClosedHTML(v: StartView): string {
 }
 
 /** They left again (a wrong account at the sign-in) */
-export function inviteLeftHTML(v: StartView, company: string): string {
+export function inviteLeftHTML(v: StartView, company: string, /** Their link still lets another account in */ open: boolean): string {
   const w = stringsOf(v.lang).invite;
   const title = fill(w.left, { company });
-  return shell(v, title, `<h1>${esc(title)}</h1><p>${esc(w.leftNext)}</p>`, { css: CSS, still: true });
+  return shell(v, title, `<h1>${esc(title)}</h1><p>${esc(open ? w.leftNextOpen : w.leftNext)}</p>`, { css: CSS, still: true });
 }
 
 /** To the signed-in friend: why they can't join by this link now */
 export function inviteSayHTML(v: StartView, what: "blocked" | "full" | "wait", o: InviteNames): string {
   const w = stringsOf(v.lang).invite;
   const x = vars(v, o);
-  return shell(v, fill(w.notNow, x), `<h1>${esc(fill(w.notNow, x))}</h1><p>${esc(fill(w[what], x))}</p>`, { css: CSS, still: true });
+  // (out again after joining as the wrong account: on with the right one)
+  const other = what === "blocked" ? `<p class="foot"><a href="/sign-in?next=${encodeURIComponent(v.path)}&amp;switch=1">${esc(w.other)}</a></p>` : "";
+  return shell(v, fill(w.notNow, x), `<h1>${esc(fill(w.notNow, x))}</h1><p>${esc(fill(w[what], x))}</p>${other}`, { css: CSS, still: true });
 }

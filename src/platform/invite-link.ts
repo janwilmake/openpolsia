@@ -53,7 +53,7 @@ import { companyDo } from "./company-region";
 import { companyPath } from "./company-path";
 import { b64url, sha256Hex, timingSafeEqual } from "./encode";
 import { hmac } from "./hmac";
-import { FEW_MAX, acceptInvite, fewId, isFew, joinedBy, joinedByFew } from "./invite-accept";
+import { FEW_MAX, acceptInvite, fewId, isFew, joinedBy, joinedByFew, placesLeft, takeJoinNews } from "./invite-accept";
 import { hostCookie, keyPath, readHostCookie } from "./key-path";
 import { companyCard, companyName, emailVerified, personName, posesAsUs, saveInviteWhy, whyOfInvite, type InviteWhy } from "./invite-why";
 import { INVITES_PER_DAY, INVITES_PER_USER_DAY, INVITE_TTL_MS, LINK_EMAIL, atLeast, insertInvite, roleOf } from "./members";
@@ -124,6 +124,9 @@ export async function makeInviteLink(
 /** A link that waited (makeInviteLink) works now: its share page, emailed to who made it */
 export async function emailReadyLink(env: Env, v: { id: string; companyId: string; company: string; to: string; origin: string; token: string }): Promise<boolean> {
   const url = v.origin + sharePath(v.token);
+  const few = isFew(v.id);
+  // (not counted: the most it can be)
+  const n = few ? await placesLeft(env.DB, v.companyId, v.id).catch(() => FEW_MAX) : 1;
   return sendMail(
     env.RESEND_API_KEY,
     {
@@ -131,7 +134,7 @@ export async function emailReadyLink(env: Env, v: { id: string; companyId: strin
       brand: await companyBrand(env.DB, v.companyId),
       textIsData: true,
       subject: `Your invite link for ${v.company} is ready`,
-      text: [`${v.company} has its own Stripe account now, so your friend${isFew(v.id) ? "s" : ""} can join.`, "", `Share the link: ${url}`, "", `It is for ${isFew(v.id) ? `up to ${FEW_MAX} people` : "one person"} and works ${INVITE_TTL_MS / 86400_000} days.`].join("\n"),
+      text: [`${v.company} has its own Stripe account now, so your friend${few ? "s" : ""} can join.`, "", `Share the link: ${url}`, "", `${n ? `It is for ${n > 1 ? `up to ${n} people` : "one person"} and works` : "The team is full now: they can join once there is a seat. It works"} ${INVITE_TTL_MS / 86400_000} days.`].join("\n"),
       look: { links: [{ url, button: "Share the link" }] }
     },
     `invite-link-ready:${v.id}`
@@ -270,16 +273,20 @@ async function answerLink(request: Request, env: Env, ctx: Pick<ExecutionContext
   const view = viewOf(request, url, path);
   const post = request.method === "POST";
   const onward = async (userId: string) => see(await startForMember(env, request, userId, row.company_id, view.brand, { byLink: true }));
-  const user = session ? { id: session.user.id, email: String(session.user.email || "") } : null;
+  const user = session ? { id: session.user.id, email: String(session.user.email || ""), name: session.user.name } : null;
+  const joined = (u: NonNullable<typeof user>) => {
+    ctx.waitUntil(tellJoined(env, url, row, u));
+    return onward(u.id);
+  };
   const mine = user ? await roleOf(db, row.company_id, user.id) : null;
   // Who came in by it opens it again: on where they were
   const cameBy = async (id: string) => row.accepted_by === id || (await joinedBy(db, row.id, id));
-  if (user && mine && (await cameBy(user.id))) return onward(user.id);
+  if (user && mine && (await cameBy(user.id))) return joined(user);
   if (!(await isOpen(db, row))) return closedLink(request, url);
-  const { by, slug, names } = await namesOf(db, row);
+  const { by, names } = await namesOf(db, row);
   if (share) {
     if (post) return closedLink(request, url);
-    return startPage(inviteShareHTML(view, { ...names, url: url.origin + path, until: row.expires_at, few: isFew(row.id) ? FEW_MAX : null }), { nonce: view.nonce });
+    return startPage(inviteShareHTML(view, { ...names, url: url.origin + path, until: row.expires_at, few: isFew(row.id) ? await placesLeft(db, row.company_id, row.id) : null }), { nonce: view.nonce });
   }
   const page = async (signedInAs: string | null) => {
     const { why } = await whyOfInvite(db, row.id);
@@ -308,24 +315,48 @@ async function answerLink(request: Request, env: Env, ctx: Pick<ExecutionContext
   if (post && !fromHere(request, url)) return see(path);
   if (!post && !(await finishesPress(request, env, hash, session!.session, user))) return page(user.email);
   if (await isSharing(db, row.company_id)) return say("wait", 409);
-  if (!(await acceptInvite(db, hash, user))) {
+  // The answer of the database can get lost after the join went through: look
+  let lost: unknown = null;
+  const took = await acceptInvite(db, hash, user).catch((e) => {
+    lost = e;
+    return false;
+  });
+  if (!took) {
     const now = await db.prepare(`SELECT accepted_at, accepted_by, revoked_at FROM company_invite WHERE token_hash = ?`).bind(hash).first<Pick<InviteLinkRow, "accepted_at" | "accepted_by" | "revoked_at">>();
     // Pressed twice: in. Someone else was first, or it was withdrawn just now;
     // or they were in by it before and aren't any more: once each
     const before = await joinedBy(db, row.id, user.id);
-    if (now?.accepted_by === user.id || (before && (await roleOf(db, row.company_id, user.id)))) return onward(user.id);
+    if (now?.accepted_by === user.id || (before && (await roleOf(db, row.company_id, user.id)))) return joined(user);
+    if (lost) throw lost;
     return !now || now.accepted_at || now.revoked_at || before ? closedLink(request, url) : say("full", 409);
   }
-  ctx.waitUntil(teamNote(env, row.company_id, `${user.email} joined as a member (by ${by?.email || "an admin"}'s invite link).`));
-  ctx.waitUntil(recordAudit(db, { companyId: row.company_id, kind: "user", actorId: user.id, label: user.email, via: "link", action: "invite.accept", detail: JSON.stringify({ role: "member", invitedBy: by?.email || null, link: true }) }));
-  if (by) ctx.waitUntil(joinedMail(env, url, { id: row.id, joined: isFew(row.id) ? ((await joinedByFew(db, row.company_id)).get(row.id) ?? 1) : null, userId: user.id, companyId: row.company_id, company: names.company, to: by.email, slug, who: { email: user.email, name: personName(session!.user.name) } }));
-  return onward(user.id);
+  return joined(user);
+}
+
+/** Someone is in by this link: a line in the company's log and audit, an email
+ *  to who made it. Once (takeJoinNews); never in the way of who joined. */
+async function tellJoined(env: Env, url: URL, row: InviteLinkRow, user: { id: string; email: string; name: string | null }): Promise<void> {
+  const db = env.DB;
+  try {
+    if (!(await takeJoinNews(db, row.id, user.id))) return;
+    const { by, slug, names } = await namesOf(db, row);
+    await Promise.all([
+      teamNote(env, row.company_id, `${user.email} joined as a member (by ${by?.email || "an admin"}'s invite link).`),
+      recordAudit(db, { companyId: row.company_id, kind: "user", actorId: user.id, label: user.email, via: "link", action: "invite.accept", detail: JSON.stringify({ role: "member", invitedBy: by?.email || null, link: true }) }),
+      by && joinedMail(env, url, { id: row.id, userId: user.id, companyId: row.company_id, company: names.company, to: by.email, slug, who: { email: user.email, name: personName(user.name) } })
+    ]);
+  } catch (e) {
+    console.error("invite link: who joined not told", row.id, String(e).slice(0, 120));
+  }
 }
 
 /** Who made the link hears at once who came in, with the way to undo it: the
  *  team on the company's page (the mail's link itself changes nothing) */
-async function joinedMail(env: Env, url: URL, v: { id: string; /** By a link for a few: how many now */ joined: number | null; userId: string; companyId: string; company: string; to: string; slug: string | null; who: { email: string; name: string | null } }): Promise<void> {
+async function joinedMail(env: Env, url: URL, v: { id: string; userId: string; companyId: string; company: string; to: string; slug: string | null; who: { email: string; name: string | null } }): Promise<void> {
   const brand = await companyBrand(env.DB, v.companyId);
+  // By a link for a few: how many now (not known: without the number)
+  const few = isFew(v.id);
+  const n = few ? await joinedByFew(env.DB, v.companyId).then((m) => m.get(v.id) ?? 0, () => 0) : 0;
   const team = `https://${url.hostname === "localhost" ? url.host : brand.siteDomain}${v.slug ? companyPath({ slug: v.slug }, "#team") : "/dashboard"}`;
   const sent = await sendMail(
     env.RESEND_API_KEY,
@@ -335,13 +366,13 @@ async function joinedMail(env: Env, url: URL, v: { id: string; /** By a link for
       textIsData: true,
       subject: `${v.who.name ?? v.who.email} joined ${v.company}`,
       text: [
-        `${v.who.name ? `${v.who.name} (${v.who.email})` : v.who.email} joined ${v.company} as a member, with your invite link${v.joined ? ` (${v.joined} of ${FEW_MAX} joined)` : ""}.${v.joined && v.joined < FEW_MAX ? "" : " The link works no more."}`,
+        `${v.who.name ? `${v.who.name} (${v.who.email})` : v.who.email} joined ${v.company} as a member, with your invite link${n ? ` (${n} of ${FEW_MAX} joined)` : ""}.${few && n < FEW_MAX ? "" : " The link works no more."}`,
         "",
         `Not who you meant? Remove them here: ${team}`
       ].join("\n"),
       look: { links: [{ url: team, button: "See the team" }] }
     },
-    `invite-link-joined:${v.id}${v.joined ? `:${v.userId}` : ""}`
+    `invite-link-joined:${v.id}${few ? `:${v.userId}` : ""}`
   ).catch(() => false);
   if (!sent) console.error("invite link: who joined not emailed", v.id);
 }

@@ -9,7 +9,7 @@ import type { Auth } from "./auth";
 import type { TeamCardView } from "./pages/account-pages";
 import { companyPath } from "./company-path";
 import { LINK_EMAIL, atLeast, companyMembersMax, companyPeople, companyWithRole, openInvites, type Role } from "./members";
-import { FEW_MAX, cameByLink, isFew, joinedByFew } from "./invite-accept";
+import { FEW_MAX, cameByLink, isFew, joinedByFew, joinedByLink } from "./invite-accept";
 import { sharePath } from "./invite-link";
 import { brandOfHost } from "./brand";
 import { inviteLeftHTML } from "./pages/invite-pages";
@@ -66,7 +66,7 @@ export async function handleTeamPage(request: Request, env: Env, ctx: Pick<Execu
     if (!mine || mine.role === "owner") return page("Not yours", "You aren't a member of this company.", 404);
     await takeOut(env, waitUntil, { companyId: mine.id, person: { ...me, role: mine.role }, by: null });
     const v = { brand: brandOfHost(url.hostname), lang: langOf(request), phone: isPhone(request), nonce: newNonce(), path: "/" };
-    return startPage(inviteLeftHTML(v, mine.name), { nonce: v.nonce });
+    return startPage(inviteLeftHTML(v, mine.name, !!(await joinedByLink(env.DB, mine.id, me.id))?.open), { nonce: v.nonce });
   }
   const c = await companyWithRole<{ id: string; name: string; slug: string }>(env.DB, id, session.user.id, "admin", "c.id, c.name, c.slug");
   if (!c) return page("Not yours", "Only the company's owner and admins change this.", 404);
