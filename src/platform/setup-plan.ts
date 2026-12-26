@@ -423,12 +423,12 @@ export async function planOf(
 export const planShown = (p: { rows: readonly PlanRow[] }): string => planLine(p.rows) || "none: no setup for this company (a holding, an internal tool)";
 
 /** A company's plan by its id, for whoever works on it (the caller checked
- *  that they may), in waitMs; or, without companyId, the one the founder
+ *  that they may), in waitMs (hidden: for the dashboard's undo); or, without companyId, the one the founder
  *  used last if it is theirs. null: none, or not read in time */
 export async function planFor(
   env: Pick<Env, "DB"> & Partial<Pick<Env, "COMPANY_DO">>,
   o: { companyId?: string | null; userId?: string; object?: boolean; waitMs?: number; own?: ObjectSetupFacts }
-): Promise<{ company: { id: string; slug: string }; line: string; marks: string; rows: PlanRow[] } | null> {
+): Promise<{ company: { id: string; slug: string }; line: string; marks: string; rows: PlanRow[]; hidden: Record<string, string> } | null> {
   const read = async () => {
     const id = o.companyId ?? (o.userId ? await env.DB.prepare(`SELECT company_id FROM founder_step WHERE user_id = ?`).bind(o.userId).first<string>("company_id") : null);
     if (!id) return null;
@@ -438,7 +438,7 @@ export async function planFor(
     if (!co) return null;
     // (the object's own wait inside the whole one: a slow object leaves its items open, the plan still comes)
     const p = await planOf(env, co, { object: o.object, own: o.own, waitMs: o.waitMs ? Math.max(200, o.waitMs - 500) : undefined });
-    return p ? { company: { id: co.id, slug: co.slug }, line: planShown(p), marks: planMarks(p.rows) || planShown(p), rows: p.rows } : null;
+    return p ? { company: { id: co.id, slug: co.slug }, line: planShown(p), marks: planMarks(p.rows) || planShown(p), rows: p.rows, hidden: p.hidden } : null;
   };
   return o.waitMs ? inTime(read, o.waitMs) : read().catch((e) => (console.error("setup plan not read", String((e as Error)?.message || e).slice(0, 120)), null));
 }

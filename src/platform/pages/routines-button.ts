@@ -85,7 +85,8 @@ const dayOf = (at: string, timeZone: string | null | undefined): string => new D
 
 /** An app the ideas were written in, by the name we give it; null: not one we know */
 const aiOf = (app: string | null | undefined): NamedClient | null => (app && AI_NAME[app as AppRef] ? { ref: app as AppRef, name: AI_NAME[app as AppRef]!, host: "" } : null);
-const YOUR_AI: NamedClient = { ref: null, name: "your AI", host: "" };
+/** (also the setup card's Set up: setup-card.ts) */
+export const YOUR_AI: NamedClient = { ref: null, name: "your AI", host: "" };
 
 export const CHEVRON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>`;
 
@@ -121,8 +122,9 @@ export const STEP_LATER_PATH = "/api/step/later";
 /** POST {what}: the dashboard's quiet answer, "Always allow is on" (worker.ts) */
 export const STEP_SAID_PATH = "/api/step/said";
 
-/** A link that fills the message in, or a button that copies it */
-function opener(c: NamedClient, b: RoutinesButton, message: string, cls: string, label: string): string {
+/** A link that fills the message in, or a button that copies it (also the
+ *  setup card's Set up: setup-card.ts) */
+export function opener(c: NamedClient, b: Pick<RoutinesButton, "phone">, message: string, cls: string, label: string): string {
   const link = c.ref ? LINKS[c.ref] : undefined;
   const open = link && !(link.computer && b.phone) ? link : null;
   const name = escapeHtml(c.name || "Other");
