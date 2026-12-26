@@ -132,7 +132,7 @@ function draw(t) {
     const on = t >= x.a - 0.001 && t < x.b - 0.001; x.e.style.opacity = 0;
     if (!on) continue;
     const u = p(t, x.a, x.d, x.ease), go = p(t, x.b - x.leave, x.leave, (v) => v * v);
-    x.e.style.opacity = clamp((t - x.a) / Math.min(x.d, 0.2) + 0.001) * (1 - go);
+    x.e.style.opacity = (x.d > 0.02 ? clamp((t - x.a) / Math.min(x.d, 0.2) + 0.001) : 1) * (1 - go);
     x.e.style.transform = `translate(${(1 - u) * (x.side || 0)}px,${(1 - u) * x.up - go * 20}px)`;
     (x.parts || []).forEach((e, i) => { const a = x.a + (x.first || 0) + i * (x.step || 0.08); e.style.opacity = clamp((t - a) / 0.2); e.style.transform = `translateY(${(1 - p(t, a, 0.44, (v) => back(v, 1.2))) * 60}px)`; });
     // Said or not yet; the colour stands behind one word at a time, whole

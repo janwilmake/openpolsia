@@ -119,8 +119,9 @@ def flashes(g, cuts):
     for c in sorted(set(cuts)):
         for a, b in ((a, a + k) for a in range(max(1, c - 2), c + 3) for k in (1, 2) if a + k < len(g)):
             x, y, now = g[a - 1], g[b], g[a:b]; off = np.maximum(np.minimum(x, y) - now.max(0), now.min(0) - np.maximum(x, y))
-            if off.reshape(n // 6, 6, n // 6, 6).mean((1, 3)).max() > FLASH:
-                out.append((a, b)); break
+            part = off.reshape(n // 6, 6, n // 6, 6).mean((1, 3))
+            if part.max() > FLASH:
+                black = (now.max(0) < 32).reshape(n // 6, 6, n // 6, 6).mean((1, 3)); out.append((a, b, bool((black * (part > FLASH)).max() > .5))); break
     return out
 def check(video, E):
     P, T = M.plan(E), theme(E["brand"]); wrong, look = edges(P)
@@ -168,8 +169,8 @@ def check(video, E):
     for i in range(1, len(flat)):
         if flat[i] and flat[i - 1]:
             wrong.append("a blank picture at %.1f s" % (i / 10))
-    for a, b in flashes(every, [round((b["t"] + x) * fps) for b in B for x in [0] + b.get("cuts", [])]):
-        wrong.append("a flash at %.2f s: for %d frame%s a part of the picture is neither what was there nor what comes: sheet x.jpg %.3f %.3f %.3f" % (a / fps, b - a, "s" * (b - a > 1), (a - 1) / fps, a / fps, b / fps))
+    for a, b, black in flashes(every, [round((b["t"] + x) * fps) for b in B for x in [0] + b.get("cuts", [])]):
+        (wrong if black else look).append("a flash at %.2f s: for %d frame%s a part of the picture is %s: sheet x.jpg %.3f %.3f %.3f" % (a / fps, b - a, "s" * (b - a > 1), "black" if black else "neither what was there nor what comes, is that a jump", (a - 1) / fps, a / fps, b / fps))
     # Nothing moves, or nobody speaks, for long (the end counts for itself)
     end = B[-1]["t"] if B[-1]["type"] == "end" else P["dur"]; since = 0
     for i in range(1, len(g)):

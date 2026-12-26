@@ -294,7 +294,7 @@ print("times", [round(t, 1) for t in check.times(["1.5", "1:02.5"])], len(check.
     // (time to read by the quote's words and the lines shown)
     const read = [...r.stdout.matchAll(/^read (\d) (\d) (\d) ([\d.]+) True$/gm)].map((m) => (assert.equal(m[2], m[3]), +m[4]));
     assert.ok(read.length === 3 && read[0] < read[1] && read[1] + 1 < read[2] && read[2] < 4.5, String(read));
-    assert.match(r.stdout, /^flash \[\] \[\(10, 11\)\] \[\]$/m);
+    assert.match(r.stdout, /^flash \[\] \[\(10, 11, True\)\] \[\]$/m);
     assert.match(r.stdout, /^photo \[\]$/m);
     assert.doesNotMatch(r.stdout, /^WIDE/m);
     assert.match(r.stdout, /^two rows left \['bottom'\] \['bottom'\] \[\]$/m);

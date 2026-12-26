@@ -188,9 +188,9 @@ function build() {
     }
     if (b.w) {
       const q = B[i - 1]; b.fresh = fresh; b.from = q?.box;
-      // (a screen keeps its own shape on the way, else its sides would fall off)
+      // (a screen keeps its own shape on the way, else its sides would fall off; a question starts where the one before it stood)
       if (b.grow && b.from) b.from = { ...b.from, h: b.from.w * r };
-      else if (b.whole && b.from) { const f = b.from, w = Math.min(f.w, f.h / r), h = w * r; b.from = { x: f.x + (f.w - w) / 2, y: f.y + (f.h - h) / 2, w, h }; }
+      else if (b.whole && b.from) { const f = b.from, w = Math.min(f.w, f.h / r), h = w * r; b.from = { x: f.x + (f.w - w) / 2, y: f.y + (b.ask ? 0 : (f.h - h) / 2), w, h }; }
       b.was = q?.round; b.k = Math.max(b.box.w / b.w, b.box.h / b.h); b.free = veil === null ? b.box.h : veil - b.box.y;
       // What focus keeps is under the words: closer by, the picture can go up
       if (b.keep && b.free < b.box.h) b.k = Math.max(b.k, Math.min(b.k * 1.3, (b.box.h - b.free + 24) / Math.max(0.01, 1 - b.keep[1] - b.keep[3]) / b.h, (0.98 * b.box.w) / (b.keep[2] * b.w), (0.98 * b.free) / (b.keep[3] * b.h)));
