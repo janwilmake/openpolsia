@@ -25,7 +25,7 @@ import { recurringTotals, usedThisMonth, type FinCompany, type Finances, type Re
 import type { RevenueLine } from "../stripe-connect";
 import type { DailyCharts } from "../daily-costs";
 import type { FailedRecharge } from "../wallet-stripe";
-import { declinedNow, whenText } from "../billing-state";
+import { declinedNow, whenText } from "../billing-cycle";
 import { ALLOWANCE, WALLET } from "../wallet";
 import { mandateBox } from "../agent-mandate";
 import { DAILY_CHART_CSS, DAILY_CHART_SCRIPT_HASH, dailyChartsHTML, type ChartLinks } from "./daily-chart";

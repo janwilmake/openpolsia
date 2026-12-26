@@ -28,7 +28,7 @@ import { movedNotice } from "../src/platform/pages/account-pages";
 import { financesCsv, financesOf, ownedCompanies, recurringTotals, type Recurring } from "../src/capabilities/payments/finances";
 import { nextRenewalPriceCents, renewalChargeDay, usd } from "../src/capabilities/domains/domain-sales";
 import { moneyLine, statementOf, walletSpendCents } from "../src/capabilities/payments/billing-cycle";
-import { whenText } from "../src/capabilities/payments/billing-state";
+import { whenText } from "../src/capabilities/payments/billing-cycle";
 import { createHash } from "node:crypto";
 import { CHART_SERIES, dailyChartsOf } from "../src/capabilities/payments/daily-costs";
 import { DAILY_CHART_SCRIPT, DAILY_CHART_SCRIPT_HASH, dailyChartsHTML, paidChartHTML, salesChartHTML } from "../src/capabilities/payments/pages/daily-chart";

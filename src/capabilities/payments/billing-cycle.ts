@@ -35,9 +35,38 @@ const DAY = 86400_000;
 
 // Where an account stands (billing-state.ts: apart, so what every server
 // starts, which asks it, doesn't load the notices and statements)
-export { billingState, billingView, pausedRefusal, type BillingState } from "./billing-state";
-import { billingState, billingView, declinedNow } from "./billing-state";
+export { billingState, billingView, pausedRefusal } from "./billing-state";
+export type { BillingState } from "./billing-state";
+import { billingState, billingView, type BillingState } from "./billing-state";
 import type { MoneyLine } from "../../platform/pages/account-pages";
+
+// ---------- What a declined recharge means (the box on /billing, the dashboard, the daily email) ----------
+// Here, not in billing-state.ts: that one is in what every server starts (app-part's budget).
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** A time for the founder: "26 Dec 2026, 06:16 UTC" (date only: "26 Dec 2026"). */
+export function whenText(iso: string, time = true): string {
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return "";
+  const day = `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+  return time ? `${day}, ${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")} UTC` : day;
+}
+
+/** What a declined recharge means now, in the founder's words: the one
+ *  text of the billing page's box, the dashboard's line and the daily
+ *  email. In the grace the apps run on as far as the overdraft goes (none
+ *  without last month's spend); past the monthly limit + 10% they pause
+ *  in the grace too. */
+export function declinedNow(s: Pick<BillingState, "graceEndsAt" | "inGrace" | "paused" | "limitCents" | "overdraftUsd">): string {
+  const end = s.graceEndsAt ? whenText(s.graceEndsAt) : `${LIFECYCLE.graceDays} days after it failed`;
+  if (!s.inGrace)
+    return `The ${LIFECYCLE.graceDays} days of grace ended${s.graceEndsAt ? ` on ${end}` : ""}: AI, outgoing calls and texts and bulk email are paused, and ads are stopped. Your website, sign-ups, incoming email and calls and your customers' payments keep running. Nothing is deleted; it all resumes once you pay.`;
+  if (s.paused)
+    return `Ads are stopped, and AI, outgoing calls and texts and bulk email are paused: your monthly spending limit (${usdText(s.limitCents)}) was passed by 10%. Raise it on the billing page, and pay before ${end}. Nothing is deleted.`;
+  return s.overdraftUsd >= 0.01
+    ? `Ads are stopped. Until ${end} your companies may go up to ${usdText(Math.round(s.overdraftUsd * 100))} below zero (last month's use, at most ${usdText(LIFECYCLE.overdraftMaxUsd * 100)}), so the rest keeps running; after that AI, outgoing calls and texts and bulk email pause until you pay. Nothing is deleted.`
+    : `Ads are stopped. Your companies' apps stop once they've used what they reserved; from ${end} AI, outgoing calls and texts and bulk email pause too, until you pay. Nothing is deleted.`;
+}
 
 // ---------- The dashboard's line ----------
 
