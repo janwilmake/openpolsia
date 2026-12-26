@@ -35,7 +35,6 @@ import { UPLOAD_PATH } from "../src/mcp/mcp-upload";
 import { parseAppSettings } from "../src/capabilities/hosting/apps";
 import { setSelfHandler } from "../src/platform/self-fetch";
 import { resetCompanyRegions } from "../src/platform/company-region";
-import { forgetOutsideEu } from "../src/platform/outside-eu";
 
 let passed = 0;
 let failed = 0;
@@ -139,40 +138,26 @@ await test("a job: starts the computer by itself (its container without internet
   adds(w, "shop");
 });
 
-await test("an EU company's bytes for an AI model: only after ITS founder's yes, before a computer starts; the app's own company's yes is no yes; the rest works", async () => {
+await test("an EU company's computer is in the EU, and needs no yes for services outside it", async () => {
   const w = fresh();
-  const set = (id: string, region: string | null, yes: string | null) => (w.main.prepare(`UPDATE company SET region = ?, outside_eu_at = ? WHERE id = ?`).run(region, yes, id), resetCompanyRegions(), forgetOutsideEu());
-  const now = new Date().toISOString();
+  const ns = w.env.COMPUTERS as any;
+  const asked: string[] = [];
+  const real = ns.jurisdiction;
+  ns.jurisdiction = (where: string) => (asked.push(where), real(where));
   try {
-    set("shop", "eu", null);
-    set(SELLER, "eu", now);
-    const shop = as(w, "shop");
-    await shop("grant", { id: "a", minutes: 30, days: 365 });
-    const no = await shop("peek", { cmd: "echo sound", ai: true });
-    assert.deepEqual([no.code, no.bytes], ["no", undefined], JSON.stringify(no));
-    assert.match(no.error, /keeps its data in the EU.*AI models.*Only the founder allows.*\/outside-eu\/shop /);
-    assert.equal(w.of("shop").box.started.length, 0, "nothing started");
-    // (not for a model: as before)
-    const peek = (a: any) => until(() => shop("peek", a), (x: any) => !x.starting);
-    assert.equal(Buffer.from((await peek({ cmd: "echo sound" })).bytes).toString(), "sound\n");
-    set("shop", "eu", now);
-    assert.equal(Buffer.from((await peek({ cmd: "echo sound", ai: true })).bytes).toString(), "sound\n");
-    // A setting that can't be read is no yes
-    set("shop", "eu", now);
-    const db = w.env.DB;
-    w.env.DB = { ...db, prepare: (q: string) => { if (/outside_eu_at/.test(q)) throw new Error("down"); return db.prepare(q); } };
-    const unread = await shop("peek", { cmd: "echo sound", ai: true });
-    w.env.DB = db;
-    assert.deepEqual([unread.code, unread.bytes], ["no", undefined]);
-    assert.match(unread.error, /couldn't be read just now/);
-    // Not in the EU: nothing asked, whatever the app's own company said
-    set(SELLER, "eu", null);
-    const cafe = as(w, "cafe");
-    await cafe("grant", { id: "a", minutes: 30, days: 365 });
-    assert.ok((await until(() => cafe("peek", { cmd: "echo sound", ai: true }), (x: any) => !x.starting)).bytes);
+    w.main.prepare(`UPDATE company SET region = 'eu', outside_eu_at = NULL WHERE id = 'shop'`).run();
+    resetCompanyRegions();
+    const [shop, cafe] = [as(w, "shop"), as(w, "cafe")];
+    for (const c of [shop, cafe]) await c("grant", { id: "a", minutes: 30, days: 365 });
+    assert.ok(asked.length > 0 && asked.every((x) => x === "eu"));
+    asked.length = 0;
+    assert.equal((await shop("run", { cmd: "echo sound", wait: 10 })).job.output, "sound");
+    assert.ok(asked.length > 0);
+    asked.length = 0;
+    await cafe("account");
+    assert.deepEqual(asked, [], "a company outside the EU");
   } finally {
     resetCompanyRegions();
-    forgetOutsideEu();
   }
 });
 
@@ -1902,6 +1887,39 @@ await test("look: nine frames of a long video are the nearest whole ones, each w
   await look("g20.mp4", { at: [33, 900] });
   assert.equal(drawn[0], "0:33.00");
   assert.match(drawn[1], /^11:38\.45 nearest whole frame, asked 15:00\.00$/);
+});
+
+await test("words: one that the model begins early, after a silence, is moved to its sound: with room noise and a soft first letter; not when the background is loud", async () => {
+  if (!canHear("words after a silence")) return;
+  const w = fresh();
+  const shop = as(w, "shop");
+  await shop("grant", { id: "a", minutes: 60, days: 365 });
+  await shop("run", { cmd: "true", wait: 10 });
+  const { box } = w.of("shop");
+  const run = async (cmd: string) => (await ended(shop, (await shop("run", { cmd })).job.id)).job;
+  box.lines = ["pitch"];
+  writeFileSync(box.path("early"), "");
+  // (the last two follow at once: they stay where they are)
+  const at = [1, 2.2, 4, 4.35, 4.7];
+  const starts = async (noise: number, soft = 0) => {
+    const pcm = tones(at, 6);
+    let r = 1;
+    const hiss = (much: number) => ((r = (r * 48271) % 2147483647) / 2147483647 - 0.5) * 2 * much * 32767;
+    for (let i = 44, k = 0; i < pcm.length; i += 2, k++) {
+      const letter = at.slice(0, 3).some((t) => k / 16000 >= t - soft && k / 16000 < t);
+      pcm.writeInt16LE(Math.round(pcm.readInt16LE(i) + hiss(noise) + (letter ? hiss(0.012) : 0)), i);
+    }
+    writeFileSync(box.path("a.wav"), pcm);
+    const j = await run("words a.wav");
+    assert.equal(j.state, "done", j.output);
+    return JSON.parse(readFileSync(box.path("a.wav.json"), "utf8")).words.map((x: any) => x.start);
+  };
+  const near = (got: number[], want: number[], what: string) => assert.ok(got.length === want.length && want.every((t, i) => Math.abs(t - got[i]) <= 0.025), `${what}: ${got} for ${want}`);
+  const moved = [0.95, 2.15, 3.95, 4.3, 4.65];
+  near(await starts(0), moved, "silence");
+  near(await starts(0.002), moved, "a room");
+  near(await starts(0.0005, 0.12), [0.83, 2.03, 3.83, 4.3, 4.65], "a soft first letter");
+  near(await starts(0.018), [0.5, 1.7, 3.5, 4.3, 4.65], "a loud background");
 });
 
 await test("words: a long one in pieces, no word lost, cut or twice; stopped, both files are there and it goes on from there", async () => {

@@ -33,6 +33,13 @@ ffmpeg -v error -y -f lavfi -i testsrc2=s=1280x720:r=30:d=14 -itsoffset 3 -i /in
 words late.mp4 --language en
 jq -n -e --slurpfile a talk.mp4.json --slurpfile b late.mp4.json '($b[0].words[0].start - $a[0].words[0].start) as $d | $d > 2.6 and $d < 3.4'
 
+# The first word after a silence, in a room with some noise: at its sound (at 3 s), not early
+for l in en nl de; do
+  ffmpeg -v error -y -i /in/first-$l.wav -f lavfi -i anoisesrc=a=0.002:c=pink:d=9:seed=1 -filter_complex "[0:a]silenceremove=start_periods=1:start_threshold=-50dB,adelay=3000[a];[a][1:a]amix=2:duration=longest:normalize=0" first-$l.wav
+  words first-$l.wav --language $l
+  jq -e '.words[0] | "== starts at \(.start): \(.word)", (.start > 2.88 and .start < 3.02)' first-$l.wav.json
+done
+
 # In pieces: every number once, in its order, also where two pieces meet
 cp /in/count.wav count.wav
 took env WORDS_PIECE=40 words count.wav --language en > /out/count.txt

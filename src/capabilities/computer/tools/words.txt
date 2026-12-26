@@ -79,6 +79,24 @@ def sound(path):
     if not r.stdout.strip():
         sys.exit("There is no sound in " + path)
 
+def settle(np, x, words, start):
+    """The model begins a word after a silence up to 0.7 s early: its start is moved to where
+    the sound rises. Left alone where the background is nearly as loud as the speech. Rises
+    are measured, not the sound itself, so that a soft s, f or h counts and a hum doesn't"""
+    n = RATE // 100
+    d = np.diff(x[:len(x) // n * n], prepend=0).reshape(-1, n)
+    loud = 10 * np.log10((d ** 2).mean(axis=1) + 1e-12)
+    for w in words:
+        a, b = (max(0, round((w[k] * RATE - start) / n)) for k in ("start", "end"))
+        if b - a < 5 or a >= len(loud):
+            continue
+        low, high = np.percentile(loud[max(0, a - 300):b + 300], [5, 95])
+        # (heard: three hundredths of a second in a row)
+        on = loud[a:b] > max(low, high - 50) + 6
+        on = np.flatnonzero(on[:-2] & on[1:-1] & on[2:])
+        if high - low > 20 and len(on) and on[0] > 10:
+            w["start"] = round(w["start"] + float(on[0] - 5) / 100, 3)
+
 def join(np, x, words, start, end):
     """Where a piece ends and the next begins: in the longest pause of its last
     part, where it is quietest. A pause between words that were heard, so none
@@ -136,6 +154,7 @@ def hear(path, language, chars):
             x = pcm[at:end].astype(np.float32) / 32768
             parts, info = model.transcribe(x, language=language, word_timestamps=True, vad_filter=True)
             said = [[{"word": w.word, "start": round(at / RATE + float(w.start), 3), "end": round(at / RATE + float(w.end), 3)} for w in p.words or []] for p in parts]
+            settle(np, x, [w for p in said for w in p], at)
             to = total if end == total else max(at + RATE, join(np, x, [w for p in said for w in p], at, end))
             for p in said:
                 p = [w for w in p if end == total or (w["start"] + w["end"]) / 2 * RATE < to]

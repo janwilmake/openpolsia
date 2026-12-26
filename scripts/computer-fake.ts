@@ -79,7 +79,8 @@ class Fixed extends TransformStream {
 /** Stands in for faster-whisper, next to `words`: each piece of sound between
  *  silences is a line of heard.json, its words spread over it. ["pitch"]: each
  *  tone is a word, "n" and its number (200 Hz and 10 more for each), so what
- *  is lost, cut or heard twice shows; with a file "stop" it dies at its third piece */
+ *  is lost, cut or heard twice shows; with a file "stop" it dies at its third piece,
+ *  with a file "early" each begins up to 0.5 s early, as the real one after a silence */
 const HEARS = `import json, os, sys
 from types import SimpleNamespace as N
 import numpy as np
@@ -101,6 +102,7 @@ class WhisperModel:
                 t = x[int(a * 16000):int(b * 16000)]
                 n = round((np.count_nonzero(np.diff(np.signbit(t))) / 2 / max(b - a, 0.001) - 200) / 10)
                 w = N(word=" n%d" % n if b - a > 0.25 else " half", start=a, end=b)
+                if os.path.exists("early"): w.start = max(a - 0.5, out[-1].words[0].end if out else 0)
                 out.append(N(text=w.word, words=[w]))
         for (a, b), line in zip(spoken, [] if pitch else lines):
             w = line.split(" ")
