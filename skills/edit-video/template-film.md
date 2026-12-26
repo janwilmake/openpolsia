@@ -87,7 +87,7 @@ function build() {
         const w = Math.min(W - 2 * side, wide ? 1400 : 1e9);
         // (as large as they can be without covering what focus keeps, with the camera a little closer)
         const k = Math.max(W / b.w, H / b.h), head = b.keep ? Math.max(H - (1 - b.keep[1] - b.keep[3]) * b.h * k * 1.24, b.keep[3] * b.h * k) + 30 : 0;
-        b.box = { x: 0, y: 0, w: W, h: H }; veil = words(b, $("#texts"), side, w, clamp(foot - head, H * 0.17, H * (tall ? 0.4 : 0.5)), S.hook, foot, "foot", lit, i);
+        b.box = { x: 0, y: 0, w: W, h: H }; veil = words(b, $("#texts"), side, w, clamp(foot - head, H * 0.13, H * (tall ? 0.4 : 0.5)), S.hook, foot, "foot", lit, i);
       }
       if (b.w) {
         b.say.place(b.split && wide ? b.box.x + b.box.w + 80 : (W - S.talk) / 2, foot + gap, b.split ? "full" : "lit", true, b.split && wide);

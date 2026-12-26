@@ -13,9 +13,9 @@ get() {
 }
 get template-make bc73d3ed9e16b4f2d398eb44235bcdaae7409fa9 4eae1624e163d8a4d5d86a105e6a9f06a9dee4cca70dd5923c45948bc29e8935
 get template-plan c7a024cb018476e5f644f733ce9765623bc0d921 4c6d57e0e4c91d1aa8b36b2e7dbf2a4f21e009847dccbaf67cfeeec28f057ad3
-get template-film d38e225261a3b53a886994f6e645036ae9c06dee 5c8d18f9e48a14270fdf02ec7ac6651059cffb90dec305b1c066fa77cd76888f
+get template-film 588047e8ec2db8c580c1d5a4a72de96e20eadba8 f2fab206091af61bff93123069eea638ac76785eae362827a57729dd749b8fa8
 get template-parts f50d0d0ca037e269582b17fc5036a1a61f1e52bf 7ab9b7f5b95639b6f6fb31f298565471e77fff9791e4d355afe7d3046c5a0eec
-get template-check 01a983b99cc1baef935f277268fdbaa73c191d10 108a1980a3007e20bcb1d0a6be4888ff6646f73211713ddd7664a931ee17201d
+get template-check 7aa0105031830004e11a89e13abea806f7c20fe3 ffe00be016a52e6e7d43547ca4f802f1ae60ab7d50e05cd0b04baeaf3a0fc7f0
 awk '/^## film\//{f=substr($2,6);next} /^\140\140\140/{if(on){close(f);on=0;f=""}else if(f!=""){on=1;printf "" > f} next} on{print > f}' all.md
 ls make.py plan.py brand.py check.py index.html parts.js film.js draw.js
 ```

@@ -94,7 +94,7 @@ def check(video, E):
         if "w" not in b and b["type"] != "end":
             if b["t"] <= 3 and b["t"] + b["d"] > 3.2 and P["pics"]:
                 wrong.append("no picture until %.1f s (at most 3): a shorter hook or title, or the title over a clip" % (b["t"] + b["d"]))
-        if b["type"] == "card" and b["d"] > 3.2 and not any(b["t"] <= v["t"] < b["t"] + b["d"] for v in P["voice"]):
+        if b["type"] == "card" and b["d"] > 3.2 and not any(v["t"] < b["t"] + b["d"] - .3 and v["t"] + v["b"] - v["a"] > b["t"] + .3 for v in P["voice"]):
             wrong.append("card at %.1f s: %.1f s without a voice (at most 3)" % (b["t"], b["d"]))
         if "w" in b and b["shown"] < b["d"] - .5:
             wrong.append("beat at %.1f s: the picture stands still for %.1f s: give it more" % (b["t"], b["d"] - b["shown"]))
