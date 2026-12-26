@@ -642,6 +642,8 @@ export class ComputerWork {
       const seen = (await this.store.get("seen")) as Seen | undefined;
       if (seen && seen.id === a.job && seen.cmd === a.cmd) return seen.answer;
     }
+    // (asked again by one who saw it start: that start failed, or it was turned off. Not started again, but said why)
+    if (op === "peek" && a.started && (s.phase === "off" || s.phase === "closing" || s.want)) return no("off", s.over ?? (s.want ? this.why(s.want) : (s.note ?? OUT.asked)));
     // The rest needs a computer that is on, so time to spend
     await this.topUp();
     if (this.charge() < L.leastMs) return no("credit", this.why("credit"));

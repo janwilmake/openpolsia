@@ -135,9 +135,9 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
         let seen: any = looking ? await ownComputer(env, ctx.companyId, "peek", { cmd: looking }) : null;
         while (seen?.starting && Date.now() < until) {
           await new Promise((r) => setTimeout(r, 2000));
-          seen = await ownComputer(env, ctx.companyId, "peek", { cmd: looking });
+          seen = await ownComputer(env, ctx.companyId, "peek", { cmd: looking, started: seen.computer === "starting" });
         }
-        // (ours, not the look's: no money, closed, stopped)
+        // (ours, not the look's: no money, closed, stopped, a start that failed)
         if (seen?.error && !["command", "large"].includes(seen.code)) return { error: seen.error, thisMonth: month() };
         // (a look that failed or waits is asked again: it stays on)
         const gone: any = off && (!seen || seen.bytes?.byteLength > 0) ? await ownComputer(env, ctx.companyId, "off", { unlessBusy: true }) : null;

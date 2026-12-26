@@ -20,7 +20,7 @@ import { SELLER, computerWorld, later } from "./computer-fake";
 import { fakeCompany } from "./app-fakes";
 import { fileObjects } from "./file-index-fakes";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
-import { MIN, WAIT } from "../src/capabilities/computer/computer-rules";
+import { COMPUTER_LIMITS as L, MIN, WAIT } from "../src/capabilities/computer/computer-rules";
 import { mcpContext, mcpRunTool, type McpCaller, type McpDeps } from "../src/mcp/mcp-tools";
 import { computerDoor, computerTool } from "../src/mcp/tools/computer";
 import { handleMcpFileLink } from "../src/mcp/mcp-files";
@@ -694,6 +694,29 @@ await test("look alone: the file as it is now, also while a job works, and with 
   await y.side.call({ monthlyLimit: 0 });
   const none = await y.side.call({ look: "v.mp4" });
   assert.ok(none.error && !none.look, JSON.stringify(none));
+});
+
+await test("look alone when the start fails: the same reason a command gives, at once, and no further start", async () => {
+  const x = world();
+  const registry = x.w.env.COMPUTERS.get({ name: "registry" });
+  x.w.env.COMPUTERS.get({ name: "own:side" });
+  const same = async (why: RegExp, starts: number) => {
+    const before = x.own("side").box.started.length;
+    const at = performance.now();
+    const a = await x.side.call({ look: "v.mp4", off: true });
+    assert.ok(performance.now() - at < 20_000, "not asked until the call's end");
+    assert.match(a.error, why);
+    assert.equal(a.look, undefined);
+    assert.equal(x.own("side").box.started.length - before, starts);
+    assert.equal(a.error, (await toEnd(x, x.side.call({ command: "true" }))).note.replace(MARKS, "$1"));
+    await until(() => !x.side.used().held, "let go");
+    assert.equal(x.side.used().used, 0);
+  };
+  for (let i = 0; i < L.atOnce; i++) assert.equal((await registry.enter("other" + i)).ok, true);
+  await same(/^All computers are in use/, 0);
+  for (let i = 0; i < L.atOnce; i++) await registry.leave("other" + i);
+  x.own("side").box.broken = "start";
+  await same(/couldn't be started/, 3);
 });
 
 await test("off waits for another chat's look", async () => {
