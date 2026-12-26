@@ -17,7 +17,7 @@ import { newCompanySlug, plainCompanySlug } from "./slugs";
 import { forgetMcpCompany } from "../mcp/mcp-oauth";
 import { forgetCompanyIdeas } from "./ideas/forget";
 import { forgetBusinessFit } from "./business-fit";
-import { forgetSetupItems } from "./setup-measure";
+import { forgetSetupItemsWith } from "./setup-measure";
 import { forgetSocialAccounts } from "../capabilities/social/social";
 import { removeCompanyDomains } from "../capabilities/domains/domains";
 import { removeMailDomain } from "../capabilities/email/mail-domain";
@@ -219,8 +219,6 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   await endConnections(env, companyId);
   // ... and what its agent recorded about its business type and gaps
   await forgetBusinessFit(env.DB, companyId).catch((e) => console.log("business fit forget on company delete failed", String(e).slice(0, 120)));
-  // ... and how its setup plan went (setup-measure.ts)
-  await forgetSetupItems(env.DB, companyId).catch((e) => console.log("setup items forget on company delete failed", String(e).slice(0, 120)));
   await endMoney(env, companyId);
   // Destroy the Durable Object's data
   await companyDo(env, companyId).fetch(new Request("https://do/destroy", { method: "DELETE" }));
@@ -256,7 +254,10 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   // account's delete), not from the trash, where it was held already
   await holdCurrentSlug(env.DB, companyId, "deleted");
   await clearIdentity(env.DB, companyId);
+  // ... and how its setup plan went (setup-measure.ts): with the row, so no run or save writes one in between
+  const setupItems = await forgetSetupItemsWith(env.DB, companyId).catch((e) => (console.log("setup items forget on company delete failed", String(e).slice(0, 120)), []));
   await env.DB.batch([
+    ...setupItems,
     env.DB.prepare(`DELETE FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, userId),
     env.DB.prepare(`DELETE FROM company_trash WHERE company_id = ? AND user_id = ?`).bind(companyId, userId),
     // Its files in R2 go too, only once the company row is gone: queued in

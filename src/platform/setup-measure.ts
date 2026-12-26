@@ -6,9 +6,10 @@
 // the 14 after. Read only by /admin/setup: nothing in MCP answers.
 //
 // Written by
-// - savePlan (setup-plan.ts), after the plan is saved: what came in, what
-//   left before it was done, what came back (recordPlan). Never makes
-//   savePlan fail;
+// - savePlan (setup-plan.ts), after the plan is saved: what came in (done
+//   already or not, from D1 as the job reads it), what left before it was
+//   done, what came back, the default's items the AI kept (theirs now)
+//   (recordPlan). Not for eval companies. Never makes savePlan fail;
 // - once a day (measureSetup, the hourly cron at 06 UTC), for the companies
 //   used in the last 30 days (not evals, not agent trials): the same for a
 //   plan savePlan never saw (the type's default: source "default"; one
@@ -18,11 +19,13 @@
 //   The facts are D1's only (readSetupFacts without the object): privacy,
 //   installable (mobile-app) and newsletter never get done_at here.
 //
-// An item already done when it came in (or within the day before the job
-// looked) has was_open 0: counted as done, not in the days to done nor the
-// before and after.
+// An item already done when it came in has was_open 0 (one the job saw
+// first: done when it looked): counted as done, not in the days to done nor
+// the before and after. A fact source that failed writes nothing for those
+// companies that day (strict): a failure isn't "not done".
 //
-// The rows go with the company for good (companies.ts forgetSetupItems),
+// The rows go with the company for good (companies.ts, in the batch that
+// deletes its row; an eval company's too, admin.ts; none are written for one),
 // are in the account export, and don't move with moveToCompany: the before
 // and after are the old company's visitors and payments, and its analytics
 // history stays with it too. The new company's come from its own plan.
@@ -52,6 +55,7 @@ export const measureMissing = (e: unknown): boolean => /no such table:? (\w+\.)?
 interface Row {
   company_id: string;
   item: string;
+  source: string;
   done_at: string | null;
   removed_at: string | null;
   was_open: number;
@@ -60,16 +64,21 @@ interface Row {
 /** What one pass changed */
 export interface Changed {
   planned: number;
+  /** Left the plan before done (the default's ones too: replaced) */
   removed: number;
+  /** The default's items the AI's plan kept: the AI's now */
+  adopted: number;
   back: number;
   done: number;
   opened: number;
 }
-const noChange = (): Changed => ({ planned: 0, removed: 0, back: 0, done: 0, opened: 0 });
+const noChange = (): Changed => ({ planned: 0, removed: 0, adopted: 0, back: 0, done: 0, opened: 0 });
 
 /** The writes that bring one company's rows in line with its plan; none for
- *  a row that wouldn't change. facts (the daily job): also done and open;
- *  without (savePlan): what came in, left and came back. */
+ *  a row that wouldn't change. With facts: also done and open (without:
+ *  savePlan when they couldn't be read, only what came in, left and came
+ *  back). A new row only while the company is there (its delete may be
+ *  under way: companies.ts deletes the rows with the company's). */
 function writesFor(db: D1Database, companyId: string, plan: CompanyPlan, rows: readonly Row[], o: { source: MeasureSource; now: number; facts?: SetupFacts }, n: Changed): D1PreparedStatement[] {
   const now = iso(o.now);
   const out: D1PreparedStatement[] = [];
@@ -86,7 +95,9 @@ function writesFor(db: D1Database, companyId: string, plan: CompanyPlan, rows: r
       if (done) n.done++;
       out.push(
         db
-          .prepare(`INSERT INTO setup_item (company_id, item, planned_at, position, source, done_at, was_open) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (company_id, item) DO NOTHING`)
+          .prepare(
+            `INSERT INTO setup_item (company_id, item, planned_at, position, source, done_at, was_open) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (SELECT 1 FROM "company" WHERE id = ?1) ON CONFLICT (company_id, item) DO NOTHING`
+          )
           .bind(companyId, p.item, plannedAt, i + 1, o.source, done ? now : null, o.facts && !done ? 1 : 0)
       );
       return;
@@ -94,6 +105,11 @@ function writesFor(db: D1Database, companyId: string, plan: CompanyPlan, rows: r
     if (r.removed_at) {
       n.back++;
       out.push(db.prepare(`UPDATE setup_item SET removed_at = NULL WHERE company_id = ? AND item = ? AND removed_at IS NOT NULL`).bind(companyId, p.item));
+    }
+    // The AI's plan kept one of the default's: the AI chose it now (its first time stays)
+    if (r.source === "default" && o.source !== "default") {
+      n.adopted++;
+      out.push(db.prepare(`UPDATE setup_item SET source = ? WHERE company_id = ? AND item = ? AND source = 'default'`).bind(o.source, companyId, p.item));
     }
     if (!o.facts || r.done_at) return;
     if (done) {
@@ -104,7 +120,7 @@ function writesFor(db: D1Database, companyId: string, plan: CompanyPlan, rows: r
       out.push(db.prepare(`UPDATE setup_item SET was_open = 1 WHERE company_id = ? AND item = ? AND was_open = 0 AND done_at IS NULL`).bind(companyId, p.item));
     }
   });
-  // Left the plan before it was done
+  // Left the plan before it was done (one of the default's: replaced, /admin/setup tells them apart by source)
   for (const r of mine.values())
     if (!inPlan.has(r.item) && !r.done_at && !r.removed_at) {
       n.removed++;
@@ -115,7 +131,7 @@ function writesFor(db: D1Database, companyId: string, plan: CompanyPlan, rows: r
 
 const rowsOf = (db: D1Database, ids: readonly string[]) =>
   db
-    .prepare(`SELECT company_id, item, done_at, removed_at, was_open FROM setup_item WHERE company_id IN (SELECT value FROM json_each(?1))`)
+    .prepare(`SELECT company_id, item, source, done_at, removed_at, was_open FROM setup_item WHERE company_id IN (SELECT value FROM json_each(?1))`)
     .bind(JSON.stringify(ids))
     .all<Row>()
     .then((r) => r.results ?? []);
@@ -125,14 +141,23 @@ const sourceOfPlan = (plan: CompanyPlan, saved?: ContextSource): MeasureSource =
   plan.by === "default" ? "default" : saved && SOURCES.includes(saved) ? (saved as MeasureSource) : plan.source && SOURCES.includes(plan.source) ? (plan.source as MeasureSource) : "founder";
 
 /** After savePlan: the company's plan as it is now (its own, or the default
- *  again) recorded. Never throws: before migration 0209 it does nothing,
- *  anything else is logged. */
+ *  again) recorded, with what our data says is done now (D1 only, as the
+ *  job: an item planned and done the same day is done after it was
+ *  planned). Not for an eval company. Never throws: before migration 0209
+ *  it does nothing, anything else is logged; facts that can't be read: the
+ *  plan alone. */
 export async function recordPlan(db: D1Database, companyId: string, source: ContextSource, now = Date.now()): Promise<void> {
   try {
-    const [plans, rows] = await Promise.all([readPlans(db, [companyId]), rowsOf(db, [companyId])]);
+    const co = await db.prepare(`SELECT id, user_id FROM "company" WHERE id = ? AND ${notEvalCompany("id")}`).bind(companyId).first<{ id: string; user_id: string }>();
+    if (!co) return;
+    const [plans, rows, facts] = await Promise.all([
+      readPlans(db, [companyId]),
+      rowsOf(db, [companyId]),
+      readSetupFacts({ DB: db }, [co], { strict: true }).catch((e) => (console.error("setup plan facts not read", String((e as Error)?.message || e).slice(0, 120)), null))
+    ]);
     const plan = plans.get(companyId);
     if (!plan) return;
-    const writes = writesFor(db, companyId, plan, rows, { source: sourceOfPlan(plan, source), now }, noChange());
+    const writes = writesFor(db, companyId, plan, rows, { source: sourceOfPlan(plan, source), now, facts: facts?.get(companyId) }, noChange());
     if (writes.length) await db.batch(writes);
   } catch (e) {
     if (!measureMissing(e)) console.error("setup plan not measured", String((e as Error)?.message || e).slice(0, 120));
@@ -141,6 +166,8 @@ export async function recordPlan(db: D1Database, companyId: string, source: Cont
 
 export interface MeasureRun extends Changed {
   companies: number;
+  /** Chunks left for tomorrow: a fact source failed (a failure isn't "not done") */
+  skipped: number;
   /** Rows whose 14 days after are now counted */
   counted: number;
   /** More companies were used lately than one run takes */
@@ -167,11 +194,17 @@ export async function measureSetup(env: Pick<Env, "DB">, o: { now?: number; limi
     .all<{ id: string; user_id: string }>();
   const cos = results ?? [];
   const n = noChange();
+  let skipped = 0;
   for (let i = 0; i < cos.length; i += CHUNK) {
     const part = cos.slice(i, i + CHUNK);
     const ids = part.map((c) => c.id);
     // (D1 only: the objects' privacy, installable and newsletter aren't asked)
-    const [plans, facts, rows] = await Promise.all([readPlans(db, ids), readSetupFacts({ DB: db }, part), rowsOf(db, ids)]);
+    const facts = await readSetupFacts({ DB: db }, part, { strict: true }).catch((e) => (console.error("setup measure facts not read", String((e as Error)?.message || e).slice(0, 120)), null));
+    if (!facts) {
+      skipped++;
+      continue;
+    }
+    const [plans, rows] = await Promise.all([readPlans(db, ids), rowsOf(db, ids)]);
     const writes = part.flatMap((c) => {
       const plan = plans.get(c.id);
       const f = facts.get(c.id);
@@ -179,7 +212,7 @@ export async function measureSetup(env: Pick<Env, "DB">, o: { now?: number; limi
     });
     if (writes.length) await db.batch(writes);
   }
-  return { companies: cos.length, ...n, counted: await countAround(db, now), capped: cos.length >= limit };
+  return { companies: cos.length, skipped, ...n, counted: await countAround(db, now), capped: cos.length >= limit };
 }
 
 // ---------- The 14 days before and after ----------
@@ -203,7 +236,7 @@ const noWindow = (): Window => ({ visitors: 0, signups: 0, payments: 0, paid: {}
 /** Items done (after they were planned) at least 15 days ago, not counted
  *  yet: their before and after kept (around) */
 async function countAround(db: D1Database, now: number): Promise<number> {
-  const due = `WITH due AS (SELECT company_id, item, done_at FROM setup_item WHERE around IS NULL AND was_open = 1 AND done_at IS NOT NULL AND done_at <= ?1 ORDER BY done_at LIMIT ${AROUND_MAX})`;
+  const due = `WITH due AS (SELECT company_id, item, done_at FROM setup_item WHERE around IS NULL AND was_open = 1 AND done_at IS NOT NULL AND done_at <= ?1 ORDER BY done_at, company_id, item LIMIT ${AROUND_MAX})`;
   // (a day more: the last day after is in company_traffic_day by then)
   const bind = iso(now - (AROUND_DAYS + 1) * DAY);
   const [list, traffic, pay] = await Promise.all([
@@ -257,8 +290,10 @@ export interface ItemMeasure {
   planned: number;
   byAi: number;
   byDefault: number;
-  /** Left the plan before it was done */
+  /** Left the plan before it was done: dropped (the AI's), or replaced
+   *  (the default's, when the AI wrote a plan or the type changed) */
   removed: number;
+  replaced: number;
   /** Done, and of those done already when they came in */
   done: number;
   doneAlready: number;
@@ -295,7 +330,7 @@ const addTo = (to: Record<string, number>, from: Record<string, number>) => {
  *  trials, not ours: leaveOut emails) */
 export async function measureReport(db: D1Database, o: { leaveOut?: string[] } = {}): Promise<MeasureReport> {
   const items = Object.fromEntries(
-    SETUP_ITEM_IDS.map((k) => [k, { planned: 0, byAi: 0, byDefault: 0, removed: 0, done: 0, doneAlready: 0, medianDays: null, counted: 0, visitors: null, signups: null, payments: { before: 0, after: 0 }, paid: { before: {}, after: {} } }])
+    SETUP_ITEM_IDS.map((k) => [k, { planned: 0, byAi: 0, byDefault: 0, removed: 0, replaced: 0, done: 0, doneAlready: 0, medianDays: null, counted: 0, visitors: null, signups: null, payments: { before: 0, after: 0 }, paid: { before: {}, after: {} } }])
   ) as unknown as Record<SetupItemId, ItemMeasure>;
   type R = { item: string; planned_at: string; source: string; done_at: string | null; removed_at: string | null; was_open: number; around: string | null };
   let rows: R[];
@@ -324,7 +359,10 @@ export async function measureReport(db: D1Database, o: { leaveOut?: string[] } =
     m.planned++;
     if (r.source === "default") m.byDefault++;
     else m.byAi++;
-    if (r.removed_at && !r.done_at) m.removed++;
+    if (r.removed_at && !r.done_at) {
+      if (r.source === "default") m.replaced++;
+      else m.removed++;
+    }
     if (!r.done_at) continue;
     m.done++;
     if (!Number(r.was_open)) {
@@ -360,7 +398,20 @@ export async function measureReport(db: D1Database, o: { leaveOut?: string[] } =
   return { on: true, items, since };
 }
 
-/** The company's rows, for good (companies.ts deleteCompanyEverything) */
+/** The delete of the company's rows, for the batch that deletes the company
+ *  row (companies.ts deleteCompanyEverything: nothing comes back between
+ *  them, a new row needs the company there); before migration 0209 none */
+export async function forgetSetupItemsWith(db: D1Database, companyId: string): Promise<D1PreparedStatement[]> {
+  try {
+    await db.prepare(`SELECT 1 FROM setup_item WHERE company_id = ? LIMIT 1`).bind(companyId).all();
+  } catch (e) {
+    if (measureMissing(e)) return [];
+    throw e;
+  }
+  return [db.prepare(`DELETE FROM setup_item WHERE company_id = ?`).bind(companyId)];
+}
+
+/** The company's rows, for good (the eval companies' deletes, admin.ts) */
 export async function forgetSetupItems(db: D1Database, companyId: string): Promise<void> {
   try {
     await db.prepare(`DELETE FROM setup_item WHERE company_id = ?`).bind(companyId).run();

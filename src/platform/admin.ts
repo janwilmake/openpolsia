@@ -43,7 +43,7 @@ import { adminContextResponse } from "./pages/admin-context";
 import { adminStuckResponse, stuckWithPlans } from "./pages/admin-stuck";
 import { adminSetupResponse } from "./pages/admin-setup";
 import { setupReport } from "./setup-plan";
-import { measureReport } from "./setup-measure";
+import { forgetSetupItems, measureReport } from "./setup-measure";
 import { founders } from "./founder-step";
 import { allContexts, contextOf, CONTEXT_COLUMNS } from "./company-context";
 import { last30, passBody, passCompanies, runPass, teamOf, type PassStub } from "./context-pass";
@@ -987,6 +987,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       // Undo: no half-made eval company stays behind
       await stub.fetch(new Request("https://do/destroy", { method: "DELETE" })).catch(() => {});
       await forgetAudit(env.DB, id).catch(() => {});
+      await forgetSetupItems(env.DB, id).catch(() => {});
       await env.DB.batch([
         env.DB.prepare(`DELETE FROM "company" WHERE id = ? AND user_id IN (?, ?)`).bind(id, EVAL_USER_IDS.free, EVAL_USER_IDS.paid),
         env.DB.prepare(`UPDATE eval_company SET deleted_at = ? WHERE id = ?`).bind(nowIso(), id)
@@ -1035,6 +1036,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     await forgetSocialAccounts(env, row.id).catch((e) => console.log("eval company social accounts forget failed", String(e).slice(0, 120)));
     await forgetMeet(env, row.id).catch((e) => console.log("eval company meet forget failed", String(e).slice(0, 120)));
     await forgetAudit(env.DB, row.id).catch((e) => console.log("eval company audit forget failed", String(e).slice(0, 120)));
+    await forgetSetupItems(env.DB, row.id).catch((e) => console.log("eval company setup items forget failed", String(e).slice(0, 120)));
     await companyDo(env, row.id).fetch(new Request("https://do/destroy", { method: "DELETE" }));
     await removeCompanyDomains(env, row.id, true).catch((e) => console.log("eval company domain release failed", String(e).slice(0, 120)));
     await removeMailDomain(env, row.id, true).catch((e) => console.log("eval company mail domain release failed", String(e).slice(0, 120)));

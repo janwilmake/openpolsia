@@ -807,6 +807,8 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   );
   // founder-country.ts: the country only, from the connection
   check("privacy page: says we store the country you signed up from", privacy.includes("The country you signed up from, from your connection."));
+  // setup-measure.ts: two 14-day totals per setup item, kept with the company (the dated versions: Jan's call)
+  check("privacy page: says what measuring the setup plan keeps", privacy.includes("two 14-day totals of the company's visitors, form submissions and payments around it") && privacy.includes("until the company is deleted"));
   // first-run.ts: the interview's plan, pasted on the plan page (by email until 24 Dec 2026); the account's code keeps its language (plan-code.ts)
   for (const f of ["privacy.html", "privacy-2027-02-01.html", "privacy-2027-02-01-b.html", "privacy-2027-02-01-c.html", "privacy-2027-02-01-d.html"]) {
     const p = readFileSync(join(root, "public", f), "utf8");
@@ -817,7 +819,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
 // ---------- Terms and privacy: who runs it, for the MCP-only product ----------
 {
   const text = (f) => readFileSync(join(root, "public", f), "utf8").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-  for (const [path, file, updated] of [["/terms", "terms.html", "20 December 2026"], ["/privacy", "privacy.html", "25 December 2026"]]) {
+  for (const [path, file, updated] of [["/terms", "terms.html", "20 December 2026"], ["/privacy", "privacy.html", "27 December 2026"]]) {
     const t = text(file);
     check(`${path}: run by W, KvK 64843769, both brands`, t.includes("made and run by W, a sole proprietorship in Groningen") && t.includes("KvK 64843769") && t.includes("&#79;penPolsia and Firmkit"));
     check(`${path}: no company AI, dashboard, credits or human advisors`, !/company AI|dashboard|credits|advisor/i.test(t), t.match(/.{0,60}(company AI|dashboard|credits|advisor).{0,60}/i)?.[0]);

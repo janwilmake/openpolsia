@@ -550,14 +550,15 @@ const CHUNK = 100;
 
 /** The facts of each company (its id and owner), from D1; object: also ask
  *  each company's own object (setupFacts), in parallel, each in waitMs.
- *  A source that fails (a table not there yet) reads as nothing. */
+ *  A source that fails (a table not there yet) reads as nothing; strict:
+ *  any other failure throws instead. */
 export async function readSetupFacts(
   env: Pick<Env, "DB"> & Partial<Pick<Env, "COMPANY_DO">>,
   companies: readonly Co[],
-  o: { object?: boolean | readonly string[]; waitMs?: number } = {}
+  o: { object?: boolean | readonly string[]; waitMs?: number; strict?: boolean } = {}
 ): Promise<Map<string, SetupFacts>> {
   const out = new Map<string, SetupFacts>(companies.map((c) => [c.id, noFacts()]));
-  for (let i = 0; i < companies.length; i += CHUNK) await readChunk(env.DB, companies.slice(i, i + CHUNK), out);
+  for (let i = 0; i < companies.length; i += CHUNK) await readChunk(env.DB, companies.slice(i, i + CHUNK), out, !!o.strict);
   if (o.object && env.COMPANY_DO) {
     // object: true, all of them; a list, only those
     const ask = o.object === true ? companies : companies.filter((c) => (o.object as readonly string[]).includes(c.id));
@@ -571,7 +572,7 @@ export async function readSetupFacts(
   return out;
 }
 
-async function readChunk(db: D1Database, cos: readonly Co[], out: Map<string, SetupFacts>): Promise<void> {
+async function readChunk(db: D1Database, cos: readonly Co[], out: Map<string, SetupFacts>, strict: boolean): Promise<void> {
   const ids = JSON.stringify(cos.map((c) => c.id));
   const users = JSON.stringify([...new Set(cos.map((c) => c.user_id))]);
   const IN = "(SELECT value FROM json_each(?1))";
@@ -581,7 +582,12 @@ async function readChunk(db: D1Database, cos: readonly Co[], out: Map<string, Se
       .bind(bind)
       .all<T>()
       .then((r) => r.results ?? [])
-      .catch((e) => (console.error("setup facts source failed", String((e as Error)?.message || e).slice(0, 120)), [] as T[]));
+      .catch((e) => {
+        // strict (setup-measure.ts): a source that failed isn't "not done"; one not there yet still is
+        if (strict && !/no such table/i.test(String((e as Error)?.message ?? e))) throw e;
+        console.error("setup facts source failed", String((e as Error)?.message || e).slice(0, 120));
+        return [] as T[];
+      });
   // (a live app of the company's: company_app live 1, by name)
   const liveApp = (co: string, name: string) => `EXISTS (SELECT 1 FROM company_app a WHERE a.company_id = ${co} AND a.name = ${name} AND a.live = 1)`;
   const [apps, domains, mail, phones, wa, gbp, ads, kept, people] = await Promise.all([

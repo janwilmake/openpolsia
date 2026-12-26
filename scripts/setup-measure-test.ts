@@ -11,7 +11,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { defaultPlan, savePlan } from "../src/platform/setup-plan";
-import { AROUND_DAYS, forgetSetupItems, measureReport, measureSetup, median, recordPlan, type Around } from "../src/platform/setup-measure";
+import { AROUND_DAYS, forgetSetupItems, forgetSetupItemsWith, measureReport, measureSetup, median, recordPlan, type Around } from "../src/platform/setup-measure";
 import { adminSetupHTML, measureHTML } from "../src/platform/pages/admin-setup";
 import { buildExport } from "../src/platform/account";
 import { fileObjects } from "./file-index-fakes";
@@ -31,8 +31,8 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
 }
 
 const conv = (a: unknown) => (a === undefined ? null : a);
-/** D1 on SQLite: writes counted (a batch's statements, and each run); fail: a query that throws */
-function fakeD1(db: DatabaseSync, o: { fail?: RegExp } = {}) {
+/** D1 on SQLite: writes counted (a batch's statements, and each run); fail: a query that throws; beforeBatch: what happens meanwhile */
+function fakeD1(db: DatabaseSync, o: { fail?: RegExp; beforeBatch?: () => void } = {}) {
   const seen = { batches: 0, statements: 0, runs: 0 };
   const check = (q: string) => {
     if (o.fail?.test(q)) throw new Error("D1_ERROR: down (test)");
@@ -55,6 +55,7 @@ function fakeD1(db: DatabaseSync, o: { fail?: RegExp } = {}) {
   const DB = {
     prepare: (q: string) => stmt(q),
     batch: async (list: any[]) => {
+      o.beforeBatch?.();
       seen.batches++;
       seen.statements += list.length;
       db.exec("BEGIN");
@@ -120,10 +121,11 @@ await test("savePlan records: each new item with now, its place and who; one tha
   assert.deepEqual(
     rowsOf("c1").map((r) => [r.item, r.position, r.source, r.planned_at, r.done_at, r.removed_at, r.was_open]),
     [
-      ["site", 1, "founder", at(0), null, null, 0],
-      ["booking", 2, "founder", at(0), null, null, 0],
-      ["phone", 3, "founder", at(0), null, null, 0]
-    ]
+      ["site", 1, "founder", at(0), null, null, 1],
+      ["booking", 2, "founder", at(0), null, null, 1],
+      ["phone", 3, "founder", at(0), null, null, 1]
+    ],
+    "not done when planned (our data, read at the save): open"
   );
   // A routine writes it again a day later: phone out, whatsapp in, booking moved up
   main.exec(`UPDATE setup_item SET done_at = '${at(0.5)}' WHERE company_id = 'c1' AND item = 'site'`);
@@ -197,9 +199,12 @@ await test("the daily job: the type's default recorded as 'default', done_at onc
   put("eval_company", { id: "c4", tier: "x", created_at: at(5) });
   founder("u4", "c4");
   founder("u5", "c5", { email: "trial-x@trial.invalid" });
-  // c1 has its own plan: site (live now) and booking (not yet)
-  await savePlan(DB, "c1", ["site", "booking"], "founder", NOW - 3 * DAY);
+  // c1 has its own plan: site (live already) and booking (not yet)
   put("company_app", { company_id: "c1", name: "site", live: 1 });
+  await savePlan(DB, "c1", ["site", "booking"], "founder", NOW - 3 * DAY);
+  // An eval company's save records nothing
+  assert.deepEqual(await savePlan(DB, "c4", ["site"], "founder", NOW), { ok: true });
+  assert.deepEqual(rowsOf("c4"), [], "an eval: no rows from savePlan");
   const r1 = (await measureSetup({ DB }, { now: NOW }))!;
   assert.deepEqual([r1.companies, r1.capped], [2, false], "c1 and c2; not c3 (used 40 days ago), c4 (an eval), c5 (a trial)");
   assert.deepEqual(
@@ -209,8 +214,8 @@ await test("the daily job: the type's default recorded as 'default', done_at onc
   assert.deepEqual(rowsOf("c3"), []);
   assert.deepEqual(rowsOf("c4"), []);
   assert.deepEqual(rowsOf("c5"), []);
-  // c1: site done (was open? no: the job first saw it done, so done already), booking seen open
-  assert.deepEqual([one("c1", "site").done_at, one("c1", "site").was_open], [at(0), 0]);
+  // c1: site done when the plan was saved (done already), booking open
+  assert.deepEqual([one("c1", "site").done_at, one("c1", "site").was_open], [at(3), 0]);
   assert.deepEqual([one("c1", "booking").done_at, one("c1", "booking").was_open, one("c1", "booking").source], [null, 1, "founder"]);
   // The next day, nothing changed: no write
   const before = seen.batches;
@@ -225,12 +230,15 @@ await test("the daily job: the type's default recorded as 'default', done_at onc
   main.exec(`DELETE FROM company_app WHERE company_id = 'c1' AND name = 'book'`);
   await measureSetup({ DB }, { now: NOW + 3 * DAY });
   assert.equal(one("c1", "booking").done_at, at(-2));
-  // A plan the job sees first (moved in, or saved before 0209): the AI's, from when it was written
-  main.exec(`UPDATE "company" SET setup_plan = '[{"item":"phone"}]', setup_source = 'routine', setup_at = '${at(1)}' WHERE id = 'c2'`);
+  // A plan the job sees first (moved in, or saved before 0209): the AI's, from when it was written.
+  // It keeps booking of the default's: the AI's now, its first time kept; the rest of the default's left (replaced)
+  assert.ok(defaultPlan("salon").some((p) => p.item === "booking") && !defaultPlan("salon").some((p) => p.item === "phone"));
+  main.exec(`UPDATE "company" SET setup_plan = '[{"item":"phone"},{"item":"booking"}]', setup_source = 'routine', setup_at = '${at(1)}' WHERE id = 'c2'`);
   const r3 = (await measureSetup({ DB }, { now: NOW + 3 * DAY }))!;
-  assert.equal(r3.planned, 1);
+  assert.deepEqual([r3.planned, r3.adopted], [1, 1]);
   assert.deepEqual([one("c2", "phone").source, one("c2", "phone").planned_at, one("c2", "phone").position], ["routine", at(1), 1]);
-  assert.ok(rowsOf("c2").filter((r) => r.item !== "phone").every((r) => r.removed_at === at(-3)), "the default's items left the plan");
+  assert.deepEqual([one("c2", "booking").source, one("c2", "booking").planned_at, one("c2", "booking").removed_at], ["routine", at(0), null]);
+  assert.ok(rowsOf("c2").filter((r) => r.item !== "phone" && r.item !== "booking").every((r) => r.removed_at === at(-3) && r.source === "default"), "the default's other items left the plan");
   // At most limit companies a run, the ones used last
   assert.equal((await measureSetup({ DB }, { now: NOW + 3 * DAY, limit: 1 }))!.capped, true);
   // The facts are D1's only: privacy, mobile-app and newsletter never done here
@@ -274,15 +282,15 @@ await test("the admin numbers: per item planned (AI or default), dropped, done, 
   founder("u6", "c6");
   put("setup_item", { company_id: "c6", item: "booking", planned_at: at(40), position: 1, source: "routine", done_at: at(36), was_open: 1, around: JSON.stringify({ before: { visitors: 1, signups: 0, payments: 0, paid: {} }, after: { visitors: 5, signups: 1, payments: 1, paid: { eur: 2000 } } }) });
   // Ours (leaveOut) and an eval's: not counted
-  founder("u7", "c7", { email: "jan+test@example.com" });
+  founder("u7", "c7", { email: "ops+test@example.com" });
   put("setup_item", { company_id: "c7", item: "booking", planned_at: at(40), position: 1, source: "founder", done_at: at(39), was_open: 1 });
   put("setup_item", { company_id: "c4", item: "booking", planned_at: at(40), position: 1, source: "founder" });
   // One whose days before reached past what was kept: done, not in the before and after
   put("setup_item", { company_id: "c6", item: "phone", planned_at: at(90), position: 2, source: "founder", done_at: at(80), was_open: 1, around: JSON.stringify({ before: { visitors: 9, signups: 9, payments: 9, paid: {} }, after: { visitors: 9, signups: 9, payments: 9, paid: {} }, cut: true }) });
-  const m = await measureReport(DB, { leaveOut: ["JAN+test@example.com"] });
+  const m = await measureReport(DB, { leaveOut: ["OPS+test@example.com"] });
   assert.equal(m.on, true);
   const b = m.items.booking;
-  assert.deepEqual([b.planned, b.byAi, b.byDefault, b.removed, b.done, b.doneAlready, b.counted], [3, 2, 1, 1, 2, 0, 2], "c1 and c6 by the AI, c2's default (then dropped); not c4 (an eval) nor c7 (ours)");
+  assert.deepEqual([b.planned, b.byAi, b.byDefault, b.removed, b.replaced, b.done, b.doneAlready, b.counted], [3, 3, 0, 0, 0, 2, 0, 2], "c1, c6, and c2's default kept by its AI; not c4 (an eval) nor c7 (ours)");
   const c1Days = (Date.parse(one("c1", "booking").done_at) - Date.parse(one("c1", "booking").planned_at)) / DAY;
   assert.equal(b.medianDays, Math.round(((c1Days + 4) / 2) * 10) / 10);
   assert.deepEqual(b.visitors, { before: 4, after: 17.5 }, "medians: (7 + 1) / 2 and (30 + 5) / 2");
@@ -291,7 +299,9 @@ await test("the admin numbers: per item planned (AI or default), dropped, done, 
   assert.deepEqual(b.paid, { before: { eur: 1000 }, after: { eur: 2600, usd: 500 } });
   const site = m.items.site;
   assert.deepEqual([site.done, site.doneAlready, site.medianDays, site.counted, site.visitors], [1, 1, null, 0, null], "done already: no days, no before and after");
-  assert.deepEqual([m.items.form.planned, m.items.form.byDefault, m.items.form.removed], [1, 1, 1], "c2's default, dropped when its AI wrote a plan");
+  assert.deepEqual([site.planned, site.byAi, site.byDefault, site.removed, site.replaced], [2, 1, 1, 0, 1]);
+  assert.deepEqual([m.items.form.planned, m.items.form.byDefault, m.items.form.removed, m.items.form.replaced], [1, 1, 0, 1], "c2's default, replaced when its AI wrote a plan: not dropped");
+  assert.equal(m.items.phone.removed, 0);
   assert.deepEqual([m.items.phone.done, m.items.phone.counted], [1, 0], "cut: not counted");
   assert.ok(m.items.phone.byAi >= 1);
   assert.equal(m.since, at(90));
@@ -299,7 +309,8 @@ await test("the admin numbers: per item planned (AI or default), dropped, done, 
   // The page
   const html = measureHTML(m);
   assert.match(html, /The numbers are small: read them, don't chase them/);
-  assert.match(html, /<td>booking<\/td><td class="n">3<\/td><td class="n">2<\/td><td class="n">1<\/td>/);
+  assert.match(html, /<td>booking<\/td><td class="n">3<\/td><td class="n">3<\/td><td class="n">0<\/td>/);
+  assert.match(html, /<td>form<\/td><td class="n">1<\/td><td class="n">0<\/td><td class="n">1<\/td><td class="n">0<\/td><td class="n">1<\/td>/, "form: replaced, not dropped");
   assert.ok(html.includes("4 → 17.5") && html.includes("€10.00 → €26.00 + $5.00"), html.slice(0, 400));
   assert.match(html, /median company/);
   assert.match(html, /summed over the companies/);
@@ -330,12 +341,72 @@ await test("the account export has the rows; the company's delete for good remov
     ]
   );
   assert.equal(JSON.stringify(out).includes("c1"), false, "only the account's own companies");
-  await forgetSetupItems(DB, "c6");
+  // The delete for good: in the batch that deletes the company row (forgetSetupItemsWith), only its rows
+  const del = await forgetSetupItemsWith(DB, "c6");
+  assert.equal(del.length, 1);
+  await DB.batch([...del, DB.prepare(`DELETE FROM "company" WHERE id = ?`).bind("c6")]);
   assert.deepEqual(rowsOf("c6"), []);
   assert.ok(rowsOf("c1").length > 0, "another company's stay");
-  assert.match(readFileSync(join(ROOT, "src/platform/companies.ts"), "utf8"), /await forgetSetupItems\(env\.DB, companyId\)/);
+  assert.deepEqual(await forgetSetupItemsWith(fakeD1(migrated("0209")).DB, "c6"), [], "before 0209: nothing in the batch, the delete goes on");
+  const companies = readFileSync(join(ROOT, "src/platform/companies.ts"), "utf8");
+  assert.match(companies, /const setupItems = await forgetSetupItemsWith\(env\.DB, companyId\)[^\n]*\n\s+await env\.DB\.batch\(\[\n\s+\.\.\.setupItems,\n\s+env\.DB\.prepare\(`DELETE FROM "company" WHERE id = \? AND user_id = \?`\)/);
+  // The eval companies' deletes (admin.ts): the undo of a failed eval-init and DELETE /admin/api/eval/company/<id>
+  const admin = readFileSync(join(ROOT, "src/platform/admin.ts"), "utf8");
+  assert.match(admin, /await forgetSetupItems\(env\.DB, id\)\.catch\(\(\) => \{\}\);\n\s+await env\.DB\.batch\(\[\n\s+env\.DB\.prepare\(`DELETE FROM "company" WHERE id = \? AND user_id IN/);
+  assert.match(admin, /await forgetSetupItems\(env\.DB, row\.id\)/);
   // Not moved with moveToCompany: the before and after are the old company's
   assert.ok(!readFileSync(join(ROOT, "src/mcp/mcp-move-company.ts"), "utf8").includes("setup_item"));
+});
+
+await test("a company deleted while a save or a run is under way gets no row again: a new row needs the company there", async () => {
+  founder("u8", "c8");
+  // The company row goes between the plan's read and the write (its delete's batch)
+  const racing = fakeD1(main, { beforeBatch: () => main.exec(`DELETE FROM setup_item WHERE company_id = 'c8'; DELETE FROM "company" WHERE id = 'c8'`) });
+  await recordPlan(racing.DB, "c8", "founder", NOW);
+  assert.equal(racing.seen.batches, 1, "it wrote");
+  assert.deepEqual(rowsOf("c8"), [], "no row for a company that is gone");
+  // The job: the same
+  founder("u10", "c10");
+  const job = fakeD1(main, { beforeBatch: () => main.exec(`DELETE FROM "company" WHERE id = 'c10'`) });
+  await measureSetup({ DB: job.DB }, { now: NOW });
+  assert.deepEqual(rowsOf("c10"), []);
+  assert.ok(rowsOf("c1").length > 0);
+});
+
+await test("a fact source that fails: the job writes nothing for those companies that day (not \"not done\"); savePlan records the plan alone", async () => {
+  founder("u11", "c11");
+  main.exec(`UPDATE "company" SET last_used_at = '${at(0)}' WHERE id = 'c11'`);
+  const errors: string[] = [];
+  const was = console.error;
+  console.error = (...a: unknown[]) => void errors.push(a.join(" "));
+  try {
+    const down = fakeD1(main, { fail: /FROM company_app/ });
+    const r = (await measureSetup({ DB: down.DB }, { now: NOW }))!;
+    assert.equal(r.skipped, 1);
+    assert.equal(down.seen.batches, 0, "nothing written");
+    assert.deepEqual(rowsOf("c11"), [], "c11's default not recorded today");
+    assert.ok(errors.some((e) => /setup measure facts not read/.test(e)));
+    // savePlan: the plan recorded without facts (was_open not known yet: 0)
+    assert.deepEqual(await savePlan(down.DB, "c11", ["site", "form"], "founder", NOW), { ok: true });
+    assert.deepEqual(rowsOf("c11").map((r) => [r.item, r.was_open, r.done_at]), [["site", 0, null], ["form", 0, null]]);
+    // The next day with the source back: open seen
+    await measureSetup({ DB }, { now: NOW + DAY });
+    assert.deepEqual(rowsOf("c11").map((r) => r.was_open), [1, 1]);
+  } finally {
+    console.error = was;
+  }
+});
+
+await test("planned and done the same day: done after it was planned, in the days to done", async () => {
+  founder("u12", "c12");
+  main.exec(`UPDATE "company" SET last_used_at = '${at(0)}' WHERE id = 'c12'`);
+  await savePlan(DB, "c12", ["support"], "founder", NOW);
+  assert.equal(one("c12", "support").was_open, 1, "not there when planned");
+  put("company_app", { company_id: "c12", name: "support", live: 1 });
+  await measureSetup({ DB }, { now: NOW + 3 * 3600_000 });
+  assert.deepEqual([one("c12", "support").done_at, one("c12", "support").was_open], [new Date(NOW + 3 * 3600_000).toISOString(), 1]);
+  const m = await measureReport(DB);
+  assert.deepEqual([m.items.support.done, m.items.support.doneAlready, m.items.support.medianDays], [1, 0, 0.1]);
 });
 
 console.log(`\n${passed} passed, ${failed} failed (the ${AROUND_DAYS} days before and after)`);
