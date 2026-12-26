@@ -5,7 +5,7 @@
 // brand's colours readable, also over the footage; film.md's example is an
 // edit make.py takes; readSkill leaves the skill out for a company without a
 // computer. plan.py needs numpy, and the test of late sound and strange file
-// names ffmpeg: without them those parts are skipped.
+// names ffmpeg: without them those parts are skipped, in CI they fail.
 //
 // The film itself needs HyperFrames with its Chrome too, so CI doesn't make
 // one. On a machine that has them, with made-up clips (drawn pictures, tones)
@@ -127,6 +127,7 @@ echo "@font-face { font-family: 'Gelasio Variable'; src: url(./files/a.woff2) }"
 const example = JSON.parse(S["film.md"].match(/```json\n([\s\S]*?)\n```/)![1]);
 const words = (text: string, from = 0.4, each = 0.3) => ({ language: "en", words: text.split(" ").map((word, i) => ({ word, start: +(from + i * each).toFixed(2), end: +(from + i * each + each * 0.8).toFixed(2) })) });
 const numpy = spawnSync("python3", ["-c", "import numpy"]).status === 0;
+assert.ok(numpy || !process.env.CI, "CI has no numpy: install it for this group (.github/workflows/checks.yml)");
 if (!numpy) console.log("(no numpy here: make.py's plan isn't checked)");
 else
   await test("make.py: film.md's example is an edit it takes; cuts keep to whole words with a little air; captions are phrases; wrong edits are refused in words", () => {
@@ -209,6 +210,7 @@ print(json.dumps(P))`], { cwd: dir, encoding: "utf8" });
   });
 
 const ffmpeg = spawnSync("ffmpeg", ["-version"]).status === 0 && spawnSync("ffprobe", ["-version"]).status === 0;
+assert.ok(ffmpeg || !process.env.CI, "CI has no ffmpeg: install it for this group (.github/workflows/checks.yml)");
 if (!numpy || !ffmpeg) console.log("(no numpy or ffmpeg here: late sound and strange file names aren't checked)");
 else
   await test("sound that starts later than the picture stays with it, and check.py hears when it doesn't; a file name never runs", () => {
