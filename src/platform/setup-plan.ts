@@ -35,6 +35,7 @@ import { noStripeIn } from "../capabilities/payments/no-stripe";
 import type { ObjectSetupFacts } from "./source-funnel";
 import { companyDo } from "./company-region";
 import type { Env } from "./types";
+import type { ContextSource } from "./company-context";
 
 /** Items in one plan, at most */
 export const SETUP_MAX = 8;
@@ -256,6 +257,138 @@ export function planLine(rows: readonly PlanRow[]): string {
 /** The first item still open (not started, done or later), or null */
 export const firstOpen = (rows: readonly PlanRow[]): PlanRow | null => rows.find((r) => r.state === "open") ?? null;
 
+// ---------- Stored (migration 0208): on the company's row ----------
+
+/** A company's plan: its own (by the AI) or its type's default, with what the founder clicked away */
+export interface CompanyPlan {
+  items: PlanItem[];
+  by: "ai" | "default";
+  /** Who wrote the AI's last: founder, teammate or routine (company-context.ts ContextSource) */
+  source: string | null;
+  at: string | null;
+  /** "Not for us": item -> when */
+  hidden: Record<string, string>;
+}
+
+/** A query on the columns before migration 0208 is applied */
+export const planMissing = (e: unknown): boolean => /no such column:? (\w+\.)?setup_/i.test(String((e as Error)?.message ?? e));
+const NOT_ON = "The setup plan isn't on yet (a database change still has to be applied): nothing was saved.";
+
+/** A new plan as the AI sends it (updateCompany setup): 1 to SETUP_MAX items
+ *  from the menu, each once, an id or {item, why}; null: back to the
+ *  default. Anything else is refused with what the menu has. */
+export function planChange(v: unknown): { items: PlanItem[] | null } | { error: string } {
+  if (v === null) return { items: null };
+  if (!Array.isArray(v) || !v.length) return { error: `setup: a list of 1 to ${SETUP_MAX} items in priority order (null: back to the default)` };
+  if (v.length > SETUP_MAX) return { error: `setup: at most ${SETUP_MAX} items, the most important first` };
+  const items: PlanItem[] = [];
+  for (const x of v) {
+    const item = typeof x === "string" ? x : x && typeof x === "object" ? (x as { item?: unknown }).item : undefined;
+    if (!isSetupItem(item)) return { error: `setup: ${JSON.stringify(typeof item === "string" ? item.slice(0, 40) : item ?? null)} isn't on the menu. The menu: ${SETUP_ITEM_IDS.join(", ")}` };
+    if (items.some((p) => p.item === item)) return { error: `setup: ${item} twice` };
+    const why = typeof x === "object" && x ? oneLine((x as { why?: unknown }).why, WHY_MAX) : "";
+    items.push(why ? { item, why } : { item });
+  }
+  return { items };
+}
+
+/** A stored plan, as far as it is still the menu's (an item since removed is left out); null: none */
+function storedItems(json: string | null | undefined): PlanItem[] | null {
+  if (!json) return null;
+  try {
+    const v = JSON.parse(json);
+    if (!Array.isArray(v)) return null;
+    const items = v.filter((x) => x && isSetupItem(x.item)).slice(0, SETUP_MAX).map((x) => (x.why ? { item: x.item as SetupItemId, why: oneLine(x.why, WHY_MAX) } : { item: x.item as SetupItemId }));
+    return items.length ? items : null;
+  } catch {
+    return null;
+  }
+}
+function storedHidden(json: string | null | undefined): Record<string, string> {
+  try {
+    const v = json ? JSON.parse(json) : null;
+    return v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter(([k, at]) => isSetupItem(k) && typeof at === "string")) as Record<string, string> : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Save the AI's plan over the whole list (null: the default again) */
+export async function savePlan(db: D1Database, companyId: string, items: PlanItem[] | null, source: ContextSource, now = Date.now()): Promise<{ ok: true } | { error: string }> {
+  try {
+    await db
+      .prepare(`UPDATE "company" SET setup_plan = ?, setup_source = ?, setup_at = ? WHERE id = ?`)
+      .bind(items ? JSON.stringify(items) : null, items ? source : null, items ? new Date(now).toISOString() : null, companyId)
+      .run();
+    return { ok: true };
+  } catch (e) {
+    if (planMissing(e)) return { error: NOT_ON };
+    throw e;
+  }
+}
+
+/** "Not for us" on the dashboard (hide), or undone: one item, the others as they are */
+export async function hideItem(db: D1Database, companyId: string, item: string, hide: boolean, now = Date.now()): Promise<{ ok: true } | { error: string }> {
+  if (!isSetupItem(item)) return { error: "Not an item of the menu." };
+  // (the menu's ids are lowercase letters and hyphens: safe as a JSON path, quoted)
+  const path = `$."${item}"`;
+  try {
+    await db
+      .prepare(hide ? `UPDATE "company" SET setup_hidden = json_set(COALESCE(setup_hidden, '{}'), ?, ?) WHERE id = ?` : `UPDATE "company" SET setup_hidden = NULLIF(json_remove(COALESCE(setup_hidden, '{}'), ?), '{}') WHERE id = ?`)
+      .bind(...(hide ? [path, new Date(now).toISOString(), companyId] : [path, companyId]))
+      .run();
+    return { ok: true };
+  } catch (e) {
+    if (planMissing(e)) return { error: NOT_ON };
+    throw e;
+  }
+}
+
+/** Each company's plan: its own, else its type's default (business_fit;
+ *  where its owner signed up from a country Stripe takes no businesses,
+ *  orders for payments). Before migration 0208: the defaults. A company
+ *  not found isn't in the answer. */
+export async function readPlans(db: D1Database, ids: readonly string[]): Promise<Map<string, CompanyPlan>> {
+  const out = new Map<string, CompanyPlan>();
+  type Row = { id: string; type: string | null; country: string | null; setup_plan?: string | null; setup_source?: string | null; setup_at?: string | null; setup_hidden?: string | null };
+  const q = (cols: string, part: readonly string[]) =>
+    db
+      .prepare(`SELECT c.id, f.type_id AS type, u.country${cols} FROM "company" c LEFT JOIN business_fit f ON f.company_id = c.id LEFT JOIN "user" u ON u.id = c.user_id WHERE c.id IN (SELECT value FROM json_each(?1))`)
+      .bind(JSON.stringify(part))
+      .all<Row>()
+      .then((r) => r.results ?? []);
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const part = ids.slice(i, i + CHUNK);
+    const rows = await q(", c.setup_plan, c.setup_source, c.setup_at, c.setup_hidden", part).catch((e) => (planMissing(e) ? q("", part) : Promise.reject(e)));
+    for (const r of rows) {
+      const own = storedItems(r.setup_plan);
+      out.set(r.id, {
+        items: own ?? defaultPlan(r.type, { noStripe: noStripeIn(r.country) }),
+        by: own ? "ai" : "default",
+        source: own ? (r.setup_source ?? null) : null,
+        at: own ? (r.setup_at ?? null) : null,
+        hidden: storedHidden(r.setup_hidden)
+      });
+    }
+  }
+  return out;
+}
+
+/** One company's plan, where each item stands and its line (object: ask
+ *  the company's own object too, in waitMs); null: no such company */
+export async function planOf(
+  env: Pick<Env, "DB"> & Partial<Pick<Env, "COMPANY_DO">>,
+  company: { id: string; user_id: string },
+  o: { object?: boolean; waitMs?: number } = {}
+): Promise<(CompanyPlan & { rows: PlanRow[]; line: string; facts: SetupFacts }) | null> {
+  const [plans, facts] = await Promise.all([readPlans(env.DB, [company.id]), readSetupFacts(env, [company], o)]);
+  const plan = plans.get(company.id);
+  if (!plan) return null;
+  const f = facts.get(company.id) ?? noFacts();
+  const rows = planRows(plan.items, f, plan.hidden);
+  return { ...plan, rows, line: planLine(rows), facts: f };
+}
+
 // ---------- Reading the facts ----------
 
 type Co = { id: string; user_id: string };
@@ -363,6 +496,9 @@ export interface SetupReportRow {
   name: string;
   owner: string | null;
   type: string;
+  /** The AI's plan or the type's default, and who wrote the AI's */
+  by: "ai" | "default";
+  source: string | null;
   rows: PlanRow[];
 }
 export interface SetupReport {
@@ -379,7 +515,7 @@ export interface SetupReport {
 const REPORT_OBJECTS = 50;
 
 /** Every company used in the last `days` days (not evals, not ours: leaveOut
- *  emails) with its plan (for now each type's default) and where each item stands */
+ *  emails) with its plan (its own, else its type's default) and where each item stands */
 export async function setupReport(env: Pick<Env, "DB"> & Partial<Pick<Env, "COMPANY_DO">>, o: { leaveOut?: string[]; days?: number; limit?: number; now?: number } = {}): Promise<SetupReport> {
   const days = o.days ?? 30;
   const since = new Date((o.now ?? Date.now()) - days * 86400_000).toISOString();
@@ -392,16 +528,18 @@ export async function setupReport(env: Pick<Env, "DB"> & Partial<Pick<Env, "COMP
   const leaveOut = (o.leaveOut ?? []).map((e) => e.toLowerCase());
   const cos = (results ?? []).filter((c) => !leaveOut.includes(String(c.owner || "").toLowerCase()));
   const facts = await readSetupFacts(env, cos, { object: cos.slice(0, REPORT_OBJECTS).map((c) => c.id) });
+  const plans = await readPlans(env.DB, cos.map((c) => c.id));
   const items = Object.fromEntries(SETUP_ITEM_IDS.map((k) => [k, { planned: 0, done: 0, started: 0, later: 0 }])) as SetupReport["items"];
   const companies = cos.map((c) => {
     const f = facts.get(c.id) ?? noFacts();
-    const rows = planRows(defaultPlan(c.type, { noStripe: f.noStripe }), f);
+    const plan = plans.get(c.id);
+    const rows = planRows(plan?.items ?? defaultPlan(c.type, { noStripe: f.noStripe }), f, plan?.hidden);
     for (const r of rows) {
       const n = items[r.item];
       n.planned++;
       if (r.state !== "open") n[r.state]++;
     }
-    return { id: c.id, slug: c.slug, name: c.name, owner: c.owner, type: c.type || OTHER_TYPE, rows };
+    return { id: c.id, slug: c.slug, name: c.name, owner: c.owner, type: c.type || OTHER_TYPE, by: plan?.by ?? "default", source: plan?.source ?? null, rows };
   });
   return { companies, items, days, capped: (results ?? []).length >= (o.limit ?? 500) };
 }
