@@ -175,14 +175,15 @@ async function moveStepOf(d: MoveStepDeps, step: string, a: Record<string, any>)
     }
     // The app's files (R2): its size, one page copied here from the old company (there it is fromApp)
     case "filesSize":
-      return read(await appFilesSize(d.env, d.companyId, s(a.name)));
+      return read(await appFilesSize(d.env, d.companyId, s(a.name), typeof a.before === "string" && a.before ? a.before : undefined));
     // (then the folder's images, fonts, PDFs and audio: company files at
     // their paths, doc-files.ts; a cursor "docs:..." pages those)
     case "filesPage": {
       const cursor = a.cursor ? s(a.cursor) : null;
       const limit = Number(a.limit) > 0 ? { limit: Number(a.limit) } : {};
       if (!cursor?.startsWith("docs:")) {
-        const r = await copyAppFilesPage(d.env, { from: s(a.from), fromApp: s(a.fromApp || a.name), to: d.companyId, app: s(a.name), cursor, onlyChanged: a.onlyChanged === true, ...limit });
+        const since = typeof a.since === "string" && a.since ? { since: a.since, ...(typeof a.until === "string" && a.until ? { until: a.until } : {}) } : {};
+        const r = await copyAppFilesPage(d.env, { from: s(a.from), fromApp: s(a.fromApp || a.name), to: d.companyId, app: s(a.name), cursor, onlyChanged: a.onlyChanged === true, ...limit, ...since });
         return read(r.cursor ? r : { ...r, cursor: "docs:" });
       }
       const folder = inn.p.app(s(a.name))?.folder || `apps/${s(a.name)}`;

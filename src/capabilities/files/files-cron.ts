@@ -5,7 +5,7 @@
 
 import { copyForMove } from "./copy-object";
 import { MAX_LIST, RECONCILE_GRACE_MS, cleanupPrefix, newVer, runFilesCleanup, validCompanyId, type FilesBindings } from "./files";
-import { FileIndex, fileIndex, type FileFix } from "./file-index";
+import { FileIndex, fileIndex, prefixEnd, type FileFix } from "./file-index";
 import { companyDo } from "../../platform/company-region";
 import { within } from "../hosting/app-copies";
 
@@ -208,20 +208,37 @@ export const COPY_PAGE_BYTES = 256 * 1024 * 1024;
  *  (same paths, type and bytes; the usage row counts for the new company).
  *  onlyChanged: a later pass copies only what is missing there or newer
  *  here (written during the copy), and gives a file that is there without
- *  its row its row (a page cut off before its rows were written). The old
+ *  its row its row (a page cut off before its rows were written). since
+ *  (ISO): only the files the old company's index says were written at or
+ *  after it, copied as onlyChanged does (a pass over what an app that
+ *  writes all the time added during the last full pass: a few pages, not
+ *  every file again); with until, only those written before it (a pass
+ *  that ends: what is written while it runs comes in a later one). The old
  *  company's files stay (its trash deletes them after 7 days). Bypasses
  *  the daily limits: a move is one operation of the platform, checked
  *  against the quota before it starts. */
 export async function copyAppFilesPage(
   env: FilesBindings,
-  o: { from: string; fromApp: string; to: string; app: string; cursor?: string | null; onlyChanged?: boolean; limit?: number }
+  o: { from: string; fromApp: string; to: string; app: string; cursor?: string | null; onlyChanged?: boolean; limit?: number; since?: string; until?: string }
 ): Promise<{ copied: number; bytes: number; cursor: string | null }> {
   if (!env.FILES) return { copied: 0, bytes: 0, cursor: null };
   const R2 = env.FILES;
   const fromPrefix = cleanupPrefix(o.from, o.fromApp);
   const toPrefix = cleanupPrefix(o.to, o.app);
   const after = o.cursor?.startsWith("after:") ? o.cursor.slice(6) : null;
-  const list = await R2.list({ prefix: fromPrefix, limit: Math.min(o.limit || 100, 500), ...(after ? { startAfter: after } : o.cursor ? { cursor: o.cursor } : {}) });
+  const limit = Math.min(o.limit || 100, 500);
+  let list: { objects: R2Object[]; truncated: boolean };
+  if (o.since) {
+    // The old company's rows written since, then each file as R2 has it
+    // now (one deleted meanwhile: none; the prune of the last full pass,
+    // or the old copy's trash, has it)
+    const rows = await fileIndex(env, o.from).range(fromPrefix, prefixEnd(fromPrefix), limit, after ?? undefined, o.since, o.until);
+    const found = await Promise.all(rows.map((r) => R2.head(r.key)));
+    const objects = found.filter((h): h is R2Object => !!h);
+    // (a page whose files are all gone goes on after its last row)
+    if (!objects.length && rows.length === limit) return { copied: 0, bytes: 0, cursor: "after:" + rows[rows.length - 1].key };
+    list = { objects, truncated: rows.length === limit };
+  } else list = await R2.list({ prefix: fromPrefix, limit, ...(after ? { startAfter: after } : o.cursor ? { cursor: o.cursor } : {}) });
   // (at most COPY_PAGE_BYTES, at least one file)
   const heads: R2Object[] = [];
   let pageBytes = 0;
@@ -233,7 +250,7 @@ export async function copyAppFilesPage(
   const cut = heads.length < list.objects.length;
   const target = (h: R2Object) => toPrefix + h.key.slice(fromPrefix.length);
   const index = fileIndex(env, o.to);
-  const indexed = o.onlyChanged ? new Set((await index.rows(heads.map(target))).map((r) => r.key)) : null;
+  const indexed = o.onlyChanged || o.since ? new Set((await index.rows(heads.map(target))).map((r) => r.key)) : null;
   // The page's rows in one write to the index, also those copied before a
   // failure: never a file there without its row
   const rows: { key: string; size: number; ver: string }[] = [];

@@ -2198,6 +2198,44 @@ for (const parallel of [0, 1]) {
   });
 }
 
+await smallJobTest("an app that writes files all the time (a crawler: a new one after each page the move reads): the switch isn't undone again and again, the job ends, and every file is there (26 Dec: crawler4 looped for days)", async (w) => {
+  // (no margin: the short pass's end is exact, so what is written during it comes after the switch)
+  MOVE_JOB_LIMITS.sinceMarginMs = 0;
+  for (const t of ["a", "b", "c"]) assert.deepEqual((await w.req("c1", "big", `/file?t=${t}`)).json, { ok: true });
+  const written: string[] = [];
+  let inShort = 0;
+  w.stubs.set("filesPage", async (id, a) => {
+    const r = await realStep(w, id, "filesPage", a);
+    // After each page the job reads, in every pass: one more file (until the old copy is off)
+    if (written.length < 400) {
+      const t = `w${written.length}`;
+      if ((await w.req("c1", "big", `/file?t=${t}`)).json?.ok) {
+        written.push(t);
+        if (a.since) inShort++;
+      }
+    }
+    return r;
+  });
+  const switches: string[] = [];
+  w.stubs.set("inEnable", async (id, a) => {
+    switches.push(id);
+    return realStep(w, id, "inEnable", a);
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  const { job } = await runJob(w, { max: 400 });
+  assert.equal(job.status, "done", job.last_error);
+  assert.ok(written.length > 3 && written.length < 400, `written ${written.length}`);
+  assert.ok(switches.length <= 2, `switched ${switches.length} times`);
+  assert.ok(inShort > 0, "files written during the short pass too");
+  // Every file there: those written during the short pass came with the pass after the switch
+  // (read back slowly: at most 100 file operations a second in an object)
+  const all = ["a", "b", "c", ...written];
+  for (let i = 0; i < all.length; i++) {
+    if (i && i % 60 === 0) await new Promise((r) => setTimeout(r, 1100));
+    assert.deepEqual((await w.req("c2", "big", `/fget?t=${all[i]}`)).json, { file: "file " + all[i] }, all[i]);
+  }
+});
+
 await smallJobTest("a background move writes only to its own copy in the target: another app of the name there (another move's) is refused, untouched", async (w) => {
   const { c2 } = w.companies;
   MOVE_JOB_LIMITS.checkMs = 3_600_000;
