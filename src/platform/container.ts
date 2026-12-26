@@ -16,6 +16,8 @@ export interface Exec {
 }
 export interface Box {
   running: boolean;
+  /** Images of our own, by their name in wrangler.json (containers.images) */
+  images?: Record<string, string>;
   start(o: Record<string, unknown>): void;
   destroy(): Promise<void>;
   setInactivityTimeout(ms: number): Promise<void>;

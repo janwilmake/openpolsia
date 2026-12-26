@@ -1,0 +1,52 @@
+<!doctype html>
+<!-- A title, captions word by word and an end card with CSS and the Web
+     Animations API only: no GSAP, no file from elsewhere (test.sh renders it) -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      body { margin: 0; background: #0e1116; }
+      #root { position: relative; width: 1280px; height: 720px; overflow: hidden; color: #fff; font-family: Inter, sans-serif; background: radial-gradient(circle at 30% 20%, #24324a, #0e1116 70%); }
+      .clip { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+      h1 { font: 700 104px/1.05 Gelasio, serif; margin: 0; overflow: hidden; }
+      h1 span { display: inline-block; animation: rise 0.7s cubic-bezier(0.2, 0.9, 0.2, 1) both; }
+      h1 span:nth-child(2) { animation-delay: 0.12s; }
+      h1 span:nth-child(3) { animation-delay: 0.24s; }
+      .line { width: 420px; height: 8px; margin-top: 28px; background: #ffb454; transform-origin: left; animation: draw 0.6s 0.5s ease-out both; }
+      @keyframes rise { from { transform: translateY(110%); } }
+      @keyframes draw { from { transform: scaleX(0); } }
+      #said { justify-content: flex-end; padding-bottom: 90px; box-sizing: border-box; }
+      #said p { margin: 0; font-size: 64px; font-weight: 800; }
+      #said b { display: inline-block; margin: 0 10px; color: #8b96a8; }
+      #card { background: #ffb454; color: #14181f; }
+      #card h2 { font-size: 80px; margin: 0 0 16px; }
+      #card p { font-size: 36px; margin: 0; }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="root" data-width="1280" data-height="720" data-start="0" data-duration="8">
+      <div id="title" class="clip" data-start="0" data-duration="2.5" data-track-index="0">
+        <h1><span>Made</span> <span>without</span> <span>GSAP</span></h1>
+        <div class="line"></div>
+      </div>
+      <div id="said" class="clip" data-start="2.5" data-duration="3" data-track-index="0"><p></p></div>
+      <div id="card" class="clip" data-start="5.5" data-duration="2.5" data-track-index="0">
+        <h2>That's the end</h2>
+        <p>example.com</p>
+      </div>
+    </div>
+    <script>
+      // As `words` writes them, in seconds of the whole video
+      const words = [["Every", 2.6], ["word", 3.1], ["lights", 3.6], ["up", 4.1], ["on", 4.5], ["time", 4.9]];
+      const line = document.querySelector("#said p");
+      for (const [text, at] of words) {
+        const b = line.appendChild(document.createElement("b"));
+        b.textContent = text;
+        b.animate([{ color: "#8b96a8", transform: "scale(1)" }, { color: "#ffb454", transform: "scale(1.18)", offset: 0.5 }, { color: "#ffffff", transform: "scale(1)" }], { delay: at * 1000, duration: 300, fill: "both", easing: "ease-out" });
+      }
+      const card = document.querySelector("#card");
+      card.animate([{ clipPath: "circle(0% at 50% 50%)" }, { clipPath: "circle(75% at 50% 50%)" }], { delay: 5500, duration: 600, fill: "both", easing: "cubic-bezier(0.6, 0, 0.2, 1)" });
+      card.querySelector("p").animate([{ opacity: 0, transform: "translateY(30px)" }, { opacity: 1, transform: "none" }], { delay: 6100, duration: 500, fill: "both" });
+    </script>
+  </body>
+</html>

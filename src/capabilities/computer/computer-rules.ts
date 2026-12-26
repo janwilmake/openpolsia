@@ -1,3 +1,10 @@
+import files from "./tools/files.txt";
+import hyperframes from "./tools/hyperframes.txt";
+import install from "./tools/install.txt";
+import npmLock from "./tools/package-lock.txt";
+import npm from "./tools/package.txt";
+import words from "./tools/words.txt";
+
 // The cloud computer's numbers and scripts (computer.ts). No Cloudflare
 // imports: tests and the texts read them.
 export const MIN = 60_000;
@@ -81,7 +88,12 @@ export const JOB_ENV = {
   REQUESTS_CA_BUNDLE: BUNDLE,
   CURL_CA_BUNDLE: BUNDLE,
   GIT_SSL_CAINFO: BUNDLE,
-  NODE_EXTRA_CA_CERTS: CA
+  NODE_EXTRA_CA_CERTS: CA,
+  // No tool tells its maker what is done here
+  DO_NOT_TRACK: "1",
+  HYPERFRAMES_NO_TELEMETRY: "1",
+  HYPERFRAMES_NO_UPDATE_CHECK: "1",
+  HF_HUB_DISABLE_TELEMETRY: "1"
 };
 export const TRUST = `mkdir -p ${WORK}/.jobs ${CTL} && if [ -f ${CA} ]; then mkdir -p /usr/local/share/ca-certificates && cp ${CA} /usr/local/share/ca-certificates/way.crt && update-ca-certificates >/dev/null 2>&1; fi; echo 'Acquire::EnableSrvRecords "false";' > /etc/apt/apt.conf.d/90way 2>/dev/null; true`;
 
@@ -144,13 +156,25 @@ else:
     print(json.dumps({"small": sign, "count": len(small), "out": left_out[:20], "outCount": len(left_out)}))
 `;
 
+/** Commands of ours on every computer, first in a job's PATH (tools/), and
+ *  what they install from */
+const BIN = `${CTL}/bin`;
+/** Our scripts onto the computer: one command, `scripts` as its input */
+export const PUT = `python3 -c 'import json, os, sys
+for path, text in json.load(sys.stdin).items():
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path + ".new", "w").write(text)
+    os.chmod(path + ".new", 0o755)
+    os.replace(path + ".new", path)' # ${CTL}/pack.py`;
+export const SCRIPTS = JSON.stringify({ [`${CTL}/pack.py`]: PACK_PY, [`${BIN}/words`]: words, [`${BIN}/hyperframes`]: hyperframes, [`${BIN}/install.sh`]: install, [`${BIN}/files.txt`]: files, [`${BIN}/package.json`]: npm, [`${BIN}/package-lock.json`]: npmLock });
+
 export const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /** Starts a job once, whatever is asked twice (exec may fail after the
  *  command began): its own process group, its output in a log that is kept,
  *  its exit code in a file */
 export const jobStart = (id: string) =>
-  `mkdir ${CTL}/${id}.d 2>/dev/null || exit 0; cd ${WORK} && setsid nohup sh -c 'echo $$ > ${CTL}/${id}.pid; bash ${CTL}/${id}.sh > ${WORK}/.jobs/${id}.log 2>&1 < /dev/null; echo $? > ${CTL}/${id}.exit' >/dev/null 2>&1 </dev/null &`;
+  `mkdir ${CTL}/${id}.d 2>/dev/null || exit 0; cd ${WORK} && setsid nohup sh -c 'echo $$ > ${CTL}/${id}.pid; PATH=${BIN}:$PATH bash ${CTL}/${id}.sh > ${WORK}/.jobs/${id}.log 2>&1 < /dev/null; echo $? > ${CTL}/${id}.exit' >/dev/null 2>&1 </dev/null &`;
 /** One line per job: its id, its exit code ("-": none yet) and whether it still
  *  runs. That first: one that ends in between has written its code */
 export const jobPoll = (ids: string[]) =>

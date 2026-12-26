@@ -1,0 +1,233 @@
+# How a picture or a video on the computer looks, as one JPEG on stdout
+# (../computer-look.ts). Runs within one short call: python3 -c <this> <file> <what>
+# what, JSON: {} 9 frames over the whole video; {"at": [1.5, 12]} those
+# moments; {"from": 10, "to": 20} a film strip: up to 24 frames, under each
+# row the sound and the words said then (<file>.json, which `words` writes).
+import hashlib, io, json, math, os, re, subprocess, sys, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+began = time.time()
+GAP = 6
+# No side over 1900 pixels: a chat shows no larger picture
+TALL = 1900
+WAVE = 46
+LINE = 22
+MOST = 1000 * 1000
+
+def fail(why):
+    print(why, file=sys.stderr)
+    sys.exit(1)
+
+def run(*a):
+    return subprocess.run(a, stdin=subprocess.DEVNULL, capture_output=True)
+
+def font(size):
+    for f in ("DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "Arial.ttf"):
+        try:
+            return ImageFont.truetype(f, size)
+        except OSError:
+            pass
+    return ImageFont.load_default(size)
+
+def clock(s):
+    s = round(s, 2)
+    return "%d:%05.2f" % (s // 60, s % 60)
+
+path, want = sys.argv[1], json.loads(sys.argv[2])
+if not os.path.isfile(path):
+    fail("There is no file " + path)
+probe = run("ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,r_frame_rate", "-of", "json", path)
+info = json.loads(probe.stdout or b"{}")
+video = [s for s in info.get("streams", []) if s.get("codec_type") == "video"]
+if not video:
+    fail("There is no picture in " + path)
+try:
+    length = float(info["format"]["duration"])
+except (KeyError, ValueError):
+    length = 0
+try:
+    a, b = video[0]["r_frame_rate"].split("/")
+    fps = float(a) / float(b)
+except (KeyError, ValueError, ZeroDivisionError):
+    fps = 25
+
+def scaled(w, h):
+    return "scale=w='min(iw,%d)':h='min(ih,%d)':force_original_aspect_ratio=decrease:force_divisible_by=2" % (w, h)
+
+def show(img):
+    for quality in (85, 70, 50, 30):
+        out = io.BytesIO()
+        img.convert("RGB").save(out, "JPEG", quality=quality)
+        if out.tell() < MOST:
+            break
+    sys.stdout.buffer.write(out.getvalue())
+
+def near(t):
+    """The last whole frame at or before t, and when that is: quick in any file, as nothing is read up to t"""
+    r = run("ffmpeg", "-nostdin", "-hide_banner", "-noaccurate_seek", "-skip_frame", "nokey", "-ss", "%.3f" % t, "-i", path, "-an", "-sn", "-dn", "-frames:v", "1", "-vf", scaled(1600, 1400) + ",showinfo", "-fps_mode", "passthrough", "-q:v", "3", "-c:v", "mjpeg", "-f", "image2pipe", "-")
+    at = re.search(rb"pts_time:\s*(-?[\d.]+)", r.stderr)
+    return (max(0, t + float(at[1])), Image.open(io.BytesIO(r.stdout)).convert("RGB")) if r.stdout and at else None
+
+def same(path):
+    """As `words` writes it in "of": which file it heard"""
+    size, h = os.path.getsize(path), hashlib.sha256()
+    with open(path, "rb") as f:
+        for at in (0, size // 2, size - 2**20):
+            f.seek(max(0, at))
+            h.update(f.read(2**20))
+    return [size, h.hexdigest()]
+
+def exact(t):
+    """The first frame from t on, found by reading up to it"""
+    r = run("ffmpeg", "-nostdin", "-v", "error", "-ss", "%.3f" % max(0, t), "-i", path, "-frames:v", "1", "-vf", scaled(1600, 1400), "-q:v", "3", "-c:v", "mjpeg", "-f", "image2pipe", "-")
+    return (max(0, t), Image.open(io.BytesIO(r.stdout)).convert("RGB")) if r.stdout else None
+
+def moment(t):
+    """The frame at t (the last one, when the picture ends before it)"""
+    # (the call ends at 12 seconds: when it takes long, the nearest that is quick)
+    quick = near(t) if time.time() - began > 5 else None
+    return quick or exact(t) or exact(t - max(0.5, 1.5 / fps)) or near(t) or exact(0)
+
+if length < 0.1:
+    one = moment(0)
+    if not one:
+        fail("No picture could be read from " + path)
+    img = one[1]
+    img.thumbnail((1200, 1400))
+    show(img)
+    sys.exit(0)
+
+strip = "from" in want
+last = max(0, length - 0.05)
+if strip:
+    start, end = want["from"], min(want["to"], length)
+    if start >= end:
+        fail("%s ends at %s" % (path, clock(length)))
+    # (a short range: each frame once)
+    n = max(1, min(24, math.ceil((end - start) * fps - 0.001)))
+    step = (end - start) / n
+    times = [start + i * step for i in range(n)]
+elif want.get("at"):
+    times = [min(t, last) for t in want["at"]]
+else:
+    times = [length * (i + 0.5) / 9 for i in range(9)]
+
+def together():
+    """The strip's frames in one pass: seeking for each would read the same piece again and again"""
+    with tempfile.TemporaryDirectory() as d:
+        pick = "select='isnan(prev_selected_t)+gt(floor(t/%.6f+0.001),floor(prev_selected_t/%.6f+0.001))'" % (step, step)
+        r = run("ffmpeg", "-nostdin", "-hide_banner", "-ss", "%.3f" % start, "-t", "%.3f" % (end - start), "-i", path, "-an", "-vf", pick + "," + scaled(800, 700) + ",showinfo", "-fps_mode", "passthrough", "-frames:v", str(n), "-q:v", "3", os.path.join(d, "%03d.jpg"))
+        at = [float(x) for x in re.findall(rb"pts_time:\s*(-?[\d.]+)", r.stderr)]
+        names = sorted(os.listdir(d))
+        return [(start + max(0, t), Image.open(os.path.join(d, f)).convert("RGB")) for t, f in zip(at, names)]
+
+if strip and end - start <= 30:
+    frames = together()
+else:
+    with ThreadPoolExecutor(4) as pool:
+        # (nine over a long video: any frame near will do, unless there are too few of those)
+        frames = [f for f in pool.map(near, times) if f] if length > 600 and not want else []
+        if len({t for t, _ in frames}) < len(times):
+            frames = [(*f, t) for f, t in zip(pool.map(moment, times), want.get("at", times)) if f]
+if not frames:
+    fail("No frame could be read from " + path)
+
+# The columns that show the frames largest
+n = len(frames)
+shape = frames[0][1].height / frames[0][1].width
+wide = 1600 if n > 9 or strip else 1200
+under = WAVE + 2 * LINE + 8 if strip else 0
+top = 26 if strip else 0
+best = None
+for cols in range(1, n + 1):
+    rows = math.ceil(n / cols)
+    w = (wide - (cols - 1) * GAP) / cols
+    h = min(w * shape, (TALL - top - (rows - 1) * GAP) / rows - under, frames[0][1].height)
+    if h > 0 and (best is None or h > best[0] * 1.001):
+        best = (h, cols, rows)
+h, cols, rows = best
+h, w = max(2, int(h)), max(2, int(h / shape))
+# (a strip's words need the width)
+if strip and cols * (w + GAP) < 900 and n > 1:
+    cols = min(n, max(1, wide // (w + GAP)))
+    rows = math.ceil(n / cols)
+    h = min(h, int((TALL - top - (rows - 1) * GAP) / rows - under))
+    w = max(2, int(h / shape))
+sheet = Image.new("RGB", (cols * w + (cols - 1) * GAP, top + rows * (h + under) + (rows - 1) * GAP), (24, 24, 24) if strip else (128, 128, 128))
+draw = ImageDraw.Draw(sheet)
+small, tiny = font(max(12, min(20, w // 9))), font(16)
+for i, (t, img, *asked) in enumerate(frames):
+    x, y = (i % cols) * (w + GAP), top + (i // cols) * (h + under + GAP)
+    sheet.paste(img.resize((w, h)), (x, y))
+    text, f = clock(t), small
+    # (not the moment that was asked: quick, or after the picture's end)
+    if want.get("at") and abs(t - asked[0]) > 0.1:
+        text += "\nnearest whole frame,\nasked " + clock(asked[0])
+        for size in range(16, 7, -1):
+            f = font(size)
+            if draw.textbbox((0, 0), text, font=f)[2] < w - 16:
+                break
+    box = draw.textbbox((x + 6, y + 5), text, font=f)
+    draw.rectangle((box[0] - 4, box[1] - 3, box[2] + 4, box[3] + 3), fill=(0, 0, 0))
+    draw.text((x + 6, y + 5), text, font=f, fill=(255, 255, 255))
+if not strip:
+    show(sheet)
+    sys.exit(0)
+
+# The sound, on the picture's clock: the loudest point in each column of pixels
+sound = np.frombuffer(run("ffmpeg", "-nostdin", "-v", "error", "-ss", "%.3f" % start, "-t", "%.3f" % (end - start), "-i", path, "-vn", "-af", "aresample=8000:async=1:first_pts=0", "-ac", "1", "-f", "s16le", "-").stdout, dtype="<i2")
+loud = np.abs(sound.astype(np.int32))
+most = max(int(loud.max()) if loud.size else 0, 1000)
+
+# The words, when their times are there and of this video
+words, about = [], "no words: run  words %s  for them" % os.path.basename(path)
+try:
+    heard = json.load(open(path + ".json"))
+    if heard["of"] != same(path) if "of" in heard else os.path.getmtime(path + ".json") < os.path.getmtime(path):
+        about = "its words are of another video: run  words %s  again" % os.path.basename(path)
+    else:
+        words = [x for x in heard["words"] if x["end"] > start and x["start"] < end]
+        about = "" if words else "nothing said here"
+        if heard.get("until", end) < end:
+            about = "words up to %s so far: run  words %s  again" % (clock(heard["until"]), os.path.basename(path))
+except (OSError, ValueError, KeyError, TypeError):
+    pass
+
+left_out = 0
+for r in range(rows):
+    y = top + r * (h + under + GAP) + h + 4
+    here = min(cols, n - r * cols)
+    a = start + r * cols * step
+    b = a + here * step
+    wide_row = here * (w + GAP) - GAP
+    per = wide_row / (b - a)
+    middle = y + WAVE // 2
+    for x in range(wide_row):
+        i = int((a - start + x / per) * 8000)
+        j = max(i + 1, int((a - start + (x + 1) / per) * 8000))
+        v = int(loud[i:j].max()) if i < loud.size else 0
+        z = v * (WAVE // 2 - 1) // most
+        draw.line((x, middle - z, x, middle + z), fill=(90, 200, 250))
+    free = [0, 0]
+    for q in words:
+        if not a <= max(q["start"], start) < b:
+            continue
+        said = max(0, int((q["start"] - a) * per))
+        text = str(q["word"]).strip()
+        size = draw.textlength(text, font=tiny)
+        # (on the line where it stands nearest to when it is said; too far from it: left out)
+        x, line = min((max(said, free[k]), k) for k in (0, 1))
+        x = min(x, sheet.width - size)
+        if x < free[line] or x > said + 40:
+            left_out += 1
+            continue
+        draw.line((said, y, said, y + WAVE + line * LINE), fill=(110, 110, 110))
+        draw.text((x + 1, y + WAVE + line * LINE), text, font=tiny, fill=(255, 220, 120))
+        free[line] = x + size + 8
+if left_out:
+    about = "%d words don't fit: take a shorter range" % left_out
+draw.text((6, 4), "%s to %s   %s" % (clock(start), clock(end), about if sound.size else "no sound"), font=tiny, fill=(200, 200, 200))
+show(sheet)
