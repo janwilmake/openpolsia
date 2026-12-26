@@ -4,8 +4,8 @@
 // second part, not with what serves apps.
 
 import { copyForMove } from "./copy-object";
-import { MAX_LIST, cleanupPrefix, newVer, runFilesCleanup, validCompanyId, type FilesBindings } from "./files";
-import { fileIndex, type FileFix } from "./file-index";
+import { MAX_LIST, RECONCILE_GRACE_MS, cleanupPrefix, newVer, runFilesCleanup, validCompanyId, type FilesBindings } from "./files";
+import { FileIndex, fileIndex, type FileFix } from "./file-index";
 import { companyDo } from "../../platform/company-region";
 import { within } from "../hosting/app-copies";
 
@@ -25,15 +25,13 @@ export async function sweepFileCleanups(env: FilesBindings, maxPrefixes = 20): P
 
 // ---------- Reconcile (cron) ----------
 
-/** Rows written in the last minutes are left alone (a put may be running). */
-const RECONCILE_GRACE_MS = 10 * 60_000;
 /** A company too large to check file by file is counted again this often. */
 const RECOUNT_LARGE_MS = 86400_000;
 /** Rows read, and fixes written, per call to the index */
 const RECONCILE_PAGE = 2000;
-/** A company's object gets this long to look at its trash: then the next
- *  company has its turn */
-const TRASH_LOOK_MS = 30_000;
+/** A company's object gets this long for each answer: then the next company
+ *  has its turn */
+const ANSWER_MS = 30_000;
 
 /** Correct the usage rows of a few companies from what R2 really holds
  *  (a put that crashed after its reservation, concurrent replacements):
@@ -81,7 +79,7 @@ export async function reconcileFileUsage(
         cursor = (r as any).cursor;
         if (!cursor) break;
       }
-      const index = fileIndex(env, companyId);
+      const index = new FileIndex((op) => within(fileIndex(env, companyId).run(op), ANSWER_MS));
       if (!tooMany) {
         const rows: { key: string; size: number; updated_at: string }[] = [];
         for (let after: string | undefined; ;) {
@@ -127,7 +125,7 @@ export async function reconcileFileUsage(
     // Trash copies nobody lists, logged (doc-files.ts unlistedTrash): only its object knows
     try {
       const own = env.COMPANY_DO && (companyDo({ DB: env.DB, COMPANY_DO: env.COMPANY_DO }, companyId) as unknown as { unlistedTrash?(c: string): Promise<unknown> });
-      if (own && typeof own.unlistedTrash === "function") await within(own.unlistedTrash(companyId), TRASH_LOOK_MS);
+      if (own && typeof own.unlistedTrash === "function") await within(own.unlistedTrash(companyId), ANSWER_MS);
     } catch (e) {
       console.error("files reconcile: trash not looked at", companyId, String(e).slice(0, 200));
     }

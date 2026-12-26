@@ -630,6 +630,20 @@ await test("a file whose row has a wrong size: rm, mv and a swap work, and so do
   }
 });
 
+await test("an upload to the path is counted and not stored yet: rm and mv leave all as it is, and the upload is counted and seen", async () => {
+  for (const command of ["rm brand/film.bin", "mv brand/film.bin f.bin", "mv apps/shop/preview/book.bin brand/film.bin", "mv apps/shop/production/sold.bin s.bin; mv brand/film.bin t.bin"]) {
+    const c = await mixed();
+    c.miscount("brand/film.bin", 99, 0);
+    const before = c.all();
+    const a = await c.bashWrite(command);
+    assert.match(JSON.stringify(a), /another call changed it/, command);
+    assert.deepEqual(c.all(), before, command);
+    await c.r2.put(c.key("brand/film.bin"), new Uint8Array(99));
+    assert.deepEqual(c.counted(), c.stored(), command);
+    assert.match(JSON.stringify(await c.bash("ls brand")), /film\.bin/);
+  }
+});
+
 await test("a write during the file steps: taken back, whatever step it was", async () => {
   for (const at of [1, 2, 3, 4, 5, 6]) {
     const c = await mixed();

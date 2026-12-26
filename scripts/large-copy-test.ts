@@ -564,6 +564,17 @@ await test("the reconcile: a company whose object never answers about its trash 
   assert.equal((raw.prepare("SELECT COUNT(*) AS n FROM file_reconcile WHERE checked_at IS NOT NULL").get() as any).n, 2);
 });
 
+await test("the reconcile: a company whose index never answers is logged and marked checked, and the next one is checked", async () => {
+  fresh();
+  store("c1", "a.txt", 5);
+  store("c2", "a.txt", 5);
+  raw.exec("DELETE FROM file_reconcile");
+  const ns = { ...index.ns, idFromName: (n: string) => index.ns.idFromName(n), get: (id: any) => ({ fileIndex: (c: any, x: any) => (c === "c1" ? new Promise(() => {}) : (index.ns.get(id) as any).fileIndex(c, x)) }) };
+  const done = await soon(() => reconcileFileUsage({ ...env, COMPANY_DO: ns } as any, { only: ["c1", "c2"] }));
+  assert.deepEqual(done.map((r) => r.company), ["c2"]);
+  assert.equal((raw.prepare("SELECT COUNT(*) AS n FROM file_reconcile WHERE checked_at IS NOT NULL").get() as any).n, 2);
+});
+
 await test("a delete while an upload to the path is counted and not stored yet: the upload keeps its row", async () => {
   fresh();
   store("c1", "a.mp4", GB);

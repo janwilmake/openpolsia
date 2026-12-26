@@ -182,10 +182,11 @@ export function company(o: { apps?: string[]; paid?: boolean } = {}) {
       await r2.put(key(path), b, { httpMetadata: { contentType: "application/octet-stream" } });
       files.rows(id).set({ key: key(path), size: b.byteLength, ver: crypto.randomUUID(), updated_at: new Date().toISOString() });
     },
-    /** Its row says another size than what is stored (until the reconcile) */
-    miscount(path: string, size: number) {
+    /** Its row says another size than what is stored: an old one is wrong
+     *  (until the reconcile), a new one an upload's that isn't stored yet */
+    miscount(path: string, size: number, minutes = 11) {
       const row = files.rows(id).get(key(path))!;
-      files.rows(id).set({ ...row, size });
+      files.rows(id).set({ ...row, size, ver: "v" + size, updated_at: new Date(Date.now() - minutes * 60_000).toISOString() });
     },
     idOf: (title: string) => (sql.exec("SELECT id FROM document WHERE title = ? ORDER BY created_at DESC, rowid DESC", title)[0] as any)?.id as string | undefined,
     sourceOf: (docId: string) => (sql.exec("SELECT host FROM document_source WHERE id = ?", docId)[0] as any)?.host ?? null,
