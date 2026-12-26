@@ -135,6 +135,10 @@ export const MOVE_JOB_LIMITS = {
    *  when each file was a row in the shared D1: 666,000 files took 44
    *  hours.) filesPerSecond is a ceiling: the connections set the pace. */
   filesPage: 200,
+  /** How far back a pass over the files written since (sincePass) looks
+   *  before the moment it starts: a write the index dated a little earlier
+   *  (another object's clock, a write under way) is still in it */
+  sinceMarginMs: 60_000,
   /** Objects frozen, checked, restarted or given their alarm at once */
   batch: 20,
   /** Background rounds over the written objects before the freeze */
@@ -249,6 +253,21 @@ interface JobState {
   secretsDone?: boolean;
   added: { secrets: string[] };
   filesCursor?: string | null;
+  /** The files pass under way covers only the files written since this
+   *  (ISO, the file index's updated_at): the short pass after the full one */
+  filesSince?: string | null;
+  /** ... and written before this (ISO: when it began), so it ends */
+  filesUntil?: string | null;
+  /** When the last full pass over the changed files began (ISO, less
+   *  sinceMarginMs): the short pass after it starts from here */
+  deltaFrom?: string | null;
+  /** When the last short pass began (ISO, less sinceMarginMs): the switch
+   *  counts only the files written before it (those after come with the
+   *  pass after the switch), and that pass looks at these first */
+  sinceFrom?: string | null;
+  /** The pass after the switch: its look at the files written since
+   *  sinceFrom is done, now every file once more */
+  afterSinceDone?: boolean;
   round: number;
   lastDirty?: number;
   cur?: Cur | null;
@@ -1208,11 +1227,29 @@ class Run {
 
   private async filesPass(onlyChanged: boolean): Promise<boolean> {
     const s = this.state;
-    const page = await this.must("dst", "filesPage", { from: this.d.companyId, fromApp: this.params.name, fromFolder: this.params.fromFolder, name: this.there, cursor: s.filesCursor ?? null, onlyChanged, limit: MOVE_JOB_LIMITS.filesPage });
+    const since = onlyChanged && s.filesSince ? s.filesSince : null;
+    // A pass that begins: when (for the short pass after it, and for the switch's count)
+    if (onlyChanged && !s.filesCursor) {
+      const at = new Date(Date.now() - MOVE_JOB_LIMITS.sinceMarginMs).toISOString();
+      if (since) {
+        s.sinceFrom = at;
+        s.filesUntil = new Date().toISOString();
+      } else s.deltaFrom = at;
+    }
+    const page = await this.must("dst", "filesPage", { from: this.d.companyId, fromApp: this.params.name, fromFolder: this.params.fromFolder, name: this.there, cursor: s.filesCursor ?? null, onlyChanged, ...(since ? { since, ...(s.filesUntil ? { until: s.filesUntil } : {}) } : {}), limit: MOVE_JOB_LIMITS.filesPage });
     this.files += Number(page.copied) || 0;
     if (!onlyChanged) this.d.sql.exec("UPDATE app_move_job SET files_done = files_done + ? WHERE id = ?", Number(page.copied) || 0, this.r.id);
     s.filesCursor = page.cursor || null;
-    if (!s.filesCursor) s.phase = onlyChanged ? "prune" : "objects";
+    if (!s.filesCursor) {
+      if (!onlyChanged) s.phase = "objects";
+      else if (!since) s.phase = "prune";
+      else {
+        // The short pass done: the freeze (what it wrote since comes after the switch)
+        s.filesSince = s.filesUntil = null;
+        s.phase = "freeze";
+        s.freezing = null;
+      }
+    }
     this.save();
     // The next page in the same step while there are more, as long as it
     // has time and calls; once they are all there, a step that copied
@@ -1229,8 +1266,11 @@ class Run {
     this.files += r.deleted;
     s.filesCursor = r.cursor;
     if (!s.filesCursor) {
-      s.phase = "freeze";
-      s.freezing = null;
+      // Then the files written during that pass (an app that writes all the
+      // time: a crawler), from the index: a few pages. (A job from before
+      // deltaFrom: all those written since the job began)
+      s.phase = "delta";
+      s.filesSince = s.deltaFrom || new Date((Date.parse(this.r.started_at) || Date.now()) - MOVE_JOB_LIMITS.sinceMarginMs).toISOString();
     }
     this.save();
     return !r.deleted;
@@ -1527,6 +1567,7 @@ class Run {
     } else {
       s.phase = "delta";
       s.filesCursor = null;
+      s.filesSince = null;
     }
     this.save();
     return true;
@@ -1791,11 +1832,15 @@ class Run {
       s.tail = { lo: s.tail!.lo, hi: Number((await this.must("dst", "inSignupsMax", { name: this.there })).max) || 0 };
       this.save();
       // Its files all there (a last pass after the switch copies the rest)
-      const [have, want] = await Promise.all([this.must("dst", "filesSize", { name: this.there }), this.must("src", "filesSize", { name: p.name })]);
+      // (only those written before the last short pass began: what was written
+      // since comes with the pass after the switch; an app that writes all
+      // the time would never have them all here at once)
+      const [have, want] = await Promise.all([this.must("dst", "filesSize", { name: this.there }), this.must("src", "filesSize", { name: p.name, ...(s.sinceFrom ? { before: s.sinceFrom } : {}) })]);
       if (have.files < want.files) {
         await undo();
         s.phase = "delta";
         s.filesCursor = null;
+        s.filesSince = null;
         this.save();
         this.yieldAt = Date.now();
         return false;
@@ -1884,10 +1929,13 @@ class Run {
       this.save();
     }
     if (s.afterStep === 2) {
-      // What the old copy wrote to its files until it stopped
-      const page = await this.call("dst", "filesPage", { from: this.d.companyId, fromApp: p.name, fromFolder: p.fromFolder, name: this.there, cursor: s.filesCursor ?? null, onlyChanged: true, limit: MOVE_JOB_LIMITS.filesPage });
+      // What the old copy wrote to its files until it stopped: first those
+      // the index has as written since the last short pass (a few pages:
+      // there at once), then every file once more (one the index missed)
+      const since = s.sinceFrom && !s.afterSinceDone ? s.sinceFrom : null;
+      const page = await this.call("dst", "filesPage", { from: this.d.companyId, fromApp: p.name, fromFolder: p.fromFolder, name: this.there, cursor: s.filesCursor ?? null, onlyChanged: true, ...(since ? { since } : {}), limit: MOVE_JOB_LIMITS.filesPage });
       if (isErr(page)) {
-        warnings.push(`Files the old copy wrote in its last seconds may not be there: they are with the old copy in its trash for ${TRASH_DAYS} days.`);
+        if (!since) warnings.push(`Files the old copy wrote in its last seconds may not be there: they are with the old copy in its trash for ${TRASH_DAYS} days.`);
         s.filesCursor = null;
       } else {
         this.files += Number(page.copied) || 0;
@@ -1896,6 +1944,11 @@ class Run {
       if (s.filesCursor) {
         this.save();
         return !(page as any).copied;
+      }
+      if (since) {
+        s.afterSinceDone = true;
+        this.save();
+        return true;
       }
       s.afterStep = 3;
       this.save();
@@ -2021,7 +2074,12 @@ class Run {
     }
     // Paused (or on at once): it goes on where it was; from the freeze on,
     // from the background check (what was written since is found again)
-    if (["prepare", "files", "objects", "scan", "delta", "prune"].includes(from)) s.phase = from;
+    if (["prepare", "files", "objects", "scan", "delta", "prune"].includes(from)) {
+      s.phase = from;
+      // In the short pass: it begins again (a new end, a new count's
+      // boundary), so what was written while it stood still is in it
+      if (from === "delta" && s.filesSince) s.filesCursor = null;
+    }
     else {
       s.phase = "scan";
       s.cur = null;

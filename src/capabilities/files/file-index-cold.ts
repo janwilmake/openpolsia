@@ -9,9 +9,11 @@ export function coldLocal(rows: LocalFileRows, op: FileIndexOp): unknown {
   const sql = rows.sql;
   switch (op.op) {
     case "range":
-      return rows.range(op.from, op.to, op.limit, op.after);
+      return rows.range(op.from, op.to, op.limit, op.after, op.since, op.until);
     case "rangeTotal": {
-      const r = one(sql, "SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM file_object WHERE key >= ? AND key < ?", op.from, op.to);
+      const r = op.before
+        ? one(sql, "SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM file_object WHERE key >= ? AND key < ? AND updated_at < ?", op.from, op.to, op.before)
+        : one(sql, "SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM file_object WHERE key >= ? AND key < ?", op.from, op.to);
       return { files: Number(r?.n) || 0, bytes: Number(r?.b) || 0 };
     }
     case "forgetPrefix": {

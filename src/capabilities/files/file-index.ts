@@ -42,8 +42,8 @@ export type FileIndexOp =
   | { op: "rows"; keys: string[] }
   | { op: "put"; rows: { key: string; size: number; ver: string }[]; at: string }
   | { op: "rename"; from: string; to: string; at: string }
-  | { op: "range"; from: string; to: string; after?: string; limit: number }
-  | { op: "rangeTotal"; from: string; to: string }
+  | { op: "range"; from: string; to: string; after?: string; limit: number; since?: string; until?: string }
+  | { op: "rangeTotal"; from: string; to: string; before?: string }
   | { op: "total" }
   | { op: "forgetPrefix"; prefix: string; until: string }
   | { op: "fix"; fixes: FileFix[]; at: string }
@@ -87,13 +87,16 @@ export class FileIndex {
   async rename(from: string, to: string): Promise<void> {
     await this.run({ op: "rename", from, to, at: new Date().toISOString() });
   }
-  /** Rows with from <= key < to (and key > after), by key. */
-  async range(from: string, to: string, limit: number, after?: string): Promise<FileRow[]> {
-    return (await this.run({ op: "range", from, to, limit, ...(after ? { after } : {}) })) as FileRow[];
+  /** Rows with from <= key < to (and key > after), by key; with since,
+   *  only those written at or after it (updated_at, ISO), and with until
+   *  before that */
+  async range(from: string, to: string, limit: number, after?: string, since?: string, until?: string): Promise<FileRow[]> {
+    return (await this.run({ op: "range", from, to, limit, ...(after ? { after } : {}), ...(since ? { since } : {}), ...(since && until ? { until } : {}) })) as FileRow[];
   }
-  /** Files and bytes with from <= key < to. */
-  async rangeTotal(from: string, to: string): Promise<{ files: number; bytes: number }> {
-    return (await this.run({ op: "rangeTotal", from, to })) as { files: number; bytes: number };
+  /** Files and bytes with from <= key < to; with before, only those last
+   *  written before it (updated_at, ISO) */
+  async rangeTotal(from: string, to: string, before?: string): Promise<{ files: number; bytes: number }> {
+    return (await this.run({ op: "rangeTotal", from, to, ...(before ? { before } : {}) })) as { files: number; bytes: number };
   }
   /** The company's bytes. Throws when the index fails. */
   async total(): Promise<number> {
@@ -203,7 +206,9 @@ export class LocalFileRows {
     const r = one(this.sql, "SELECT files, bytes FROM file_sum WHERE id = 1");
     return { files: Number(r?.files) || 0, bytes: Number(r?.bytes) || 0 };
   }
-  range(from: string, to: string, limit: number, after = ""): FileRow[] {
+  range(from: string, to: string, limit: number, after = "", since?: string, until?: string): FileRow[] {
+    if (since && until) return [...this.sql.exec(rangeSql(from, after).replace(" ORDER BY", " AND updated_at >= ?4 AND updated_at < ?5 ORDER BY"), lowerBound(from, after).key, to, limit, since, until)].map(asRow);
+    if (since) return [...this.sql.exec(rangeSql(from, after).replace(" ORDER BY", " AND updated_at >= ?4 ORDER BY"), lowerBound(from, after).key, to, limit, since)].map(asRow);
     return [...this.sql.exec(rangeSql(from, after), lowerBound(from, after).key, to, limit)].map(asRow);
   }
   /** When it was last counted in full (recount) */
