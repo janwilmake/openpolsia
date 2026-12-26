@@ -308,6 +308,8 @@ export function planChange(v: unknown): { items: PlanItem[] | null } | { error: 
     const why = typeof x === "object" && x ? oneLine((x as { why?: unknown }).why, WHY_MAX) : "";
     items.push(why ? { item, why } : { item });
   }
+  // (one way to take money: the eval saw both in a bakery's and a shop's plan)
+  if (items.some((p) => p.item === "payments") && items.some((p) => p.item === "orders")) return { error: "setup: payments or orders, not both. payments: by Stripe; orders: only where Stripe takes no businesses" };
   return { items };
 }
 

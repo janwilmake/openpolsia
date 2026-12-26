@@ -79,7 +79,7 @@ Now work it out with the founder (at most two questions at a time: who pays, and
 - **KPIs**: by default visitors, sign-ups, paying customers, revenue; the founder may choose others.
 - For an existing business also: where customers come from now and what probably holds growth back.
 
-Every fact with its source and date ("founder, 14 Dec"); what isn't known stays "unknown", never a guess. Then save the short version with `updateCompany`: `oneLiner`, `stage` and `kpis` (real values only). Keep both current when something in them changes; a chat that only reads writes nothing. If the name or slug from step 2 doesn't fit any more, change it now with `updateCompany`, while few people have the address.
+Every fact with its source and date ("founder, 14 Dec"); what isn't known stays "unknown", never a guess. Then save the short version with `updateCompany`: `oneLiner`, `stage` and `kpis` (real values only). Then the setup plan: `updateCompany` `setup` (server instructions). Keep them current; a chat that only reads writes nothing. If the name or slug from step 2 doesn't fit any more, change it now with `updateCompany`, while few people have the address.
 
 Then the document "30-Day Growth Plan": for each week, 3 concrete actions of about 15 minutes for the channels above, with ready-to-use texts. Specific to this business and its place. The grow skill picks it up later.
 

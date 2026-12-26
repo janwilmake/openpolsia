@@ -131,13 +131,19 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
   // useApp in place of useAppAsFounder (/mcp keeps that one: LATEST_UNLISTED)
   "start-my-business/SKILL.md": [
     ["An image (with `alt`) or a video of up to 5 GB goes with it as `media` (its path from `listFiles`).", "An image goes with it as `media` (its path from `listFiles` or the drop zone's message) and `alt`."],
-    ["`useApp`", "`useAppAsFounder`"]],
+    ["`useApp`", "`useAppAsFounder`"],
+    // The setup plan (UNRELEASED.updateCompany; the file is at its most: a shorter sentence makes room)
+    [" Then the setup plan: `updateCompany` `setup` (server instructions).", ""],
+    ["Keep them current; a chat that only reads writes nothing.", "Keep both current when something in them changes; a chat that only reads writes nothing."]
+  ],
   "start-my-business/customer-login.md": [["`useApp`", "`useAppAsFounder`"]],
   "start-my-business/apps.md": [
     ["for chats without a shell. Offer it. With path, the one file gets that name.", "for chats without a shell. With path, the one file gets that name."],
     ["changeAppData, useApp\n", "changeAppData, useAppAsFounder\n"],
     ["- `useApp` acts as", "- `useAppAsFounder` acts as"]
   ],
+  // The setup plan (UNRELEASED.updateCompany)
+  "weekly-review/SKILL.md": [[" Then whoami's `setupPlan`: when the week showed the business needs something else (an item that doesn't fit, a new need, the order), write it again with `updateCompany` `setup`, the whole list, and say what changed in one line.", ""]],
   "grow/SKILL.md": [
     ["Pinterest takes one JPEG or PNG or a video (`media`) and links the website.", "Pinterest takes one JPEG or PNG (`media`) and links the website."],
     ["LinkedIn JPEG, PNG or GIF.\n- Video: one per post (`media`), not on Reddit or gbp. Not here yet: open `uploadFiles` (social.md).", "LinkedIn JPEG, PNG or GIF; no video there. An X account connected before images says to connect X again."],
