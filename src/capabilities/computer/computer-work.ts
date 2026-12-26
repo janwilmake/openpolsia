@@ -6,7 +6,6 @@ import { companyDo, companyRegion, inRegion, type CompanyRegion } from "../../pl
 import { BOX_IMAGE, BoxSlow, aptInstall, boxIn, boxOf, boxSh as boxShell, inTime, type Box } from "../../platform/container";
 import { BoxFull, BoxLost, boxFill, boxRead } from "../../platform/container-files";
 import { onPlatformDomain, onSitesDomain } from "../../platform/hosts";
-import { outsideEuRefusal } from "../../platform/outside-eu";
 import { hostBlockReason } from "../../platform/net-guard";
 import { COMPUTER_FOLDER, filesEverywhere } from "../../platform/region-files";
 import { selfFetch } from "../../platform/self-fetch";
@@ -63,12 +62,7 @@ export async function computerCall(env: Env, p: AppComputerProps, who: Who, op: 
     const own = !!mine && mine.id === theirs?.id;
     if (!theirs || (!own && !(p.access === "open" && mayOpen))) return no("no", "This app isn't open to other companies yet.");
     if (!env.COMPUTERS || (env as { LOCAL_DEV?: string }).LOCAL_DEV) return no("no", "There are no computers on this server.");
-    // What the app will send to an AI model (`ai`: the sound for captions) is
-    // the caller's. The hold of the app's env.AI asks the app's own company
-    // (apps.ts aiHold), which can't say yes for another one
     if (allStopped(env)) return no("limit", OUT.halt);
-    const outside = args.ai ? await outsideEuRefusal(env.DB, caller, "ai") : null;
-    if (outside) return no("no", outside);
     const ns = inRegion(env.COMPUTERS, await companyRegion(env, caller));
     const stub = ns.get(ns.idFromName(`${p.companyId}:${p.app}:${p.env}:${caller}`)) as unknown as ComputerWork;
     return { ...(await stub.op(caller, op as Op, args)), own };

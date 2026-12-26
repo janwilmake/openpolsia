@@ -75,7 +75,7 @@ A company in the trash: its computer stops, its files stay for the 7 days, its l
 
 **On every computer** (`TOOLS`): ffmpeg, ImageMagick, Python with numpy and Pillow, sox, fonts. **Two commands of ours**, first in each job's PATH (`src/capabilities/computer/tools/`, written at every start, and before the first job after a release):
 
-- `words in.mp4`: speech to text on the computer itself, each word with its start and end in seconds (`in.mp4.json`), and captions (`in.mp4.srt`). Whisper large-v3-turbo with faster-whisper (both MIT). Nothing goes to a model elsewhere, so an EU company needs no yes for it. A word's start can be up to about 0.3 s early after a pause: for a cut on the frame, look at the sound wave. Times are the picture's: ffmpeg first makes the sound start with it, with silence where there is none. Heard in pieces of 10 minutes (two hours at once took 9 to 10 GB of memory), each ended in the longest pause of its last minute; both files are written after each, and the same command goes on where it stopped, also when the video was copied in again: it knows it by its size and three pieces of it, not by its time.
+- `words in.mp4`: speech to text on the computer itself, each word with its start and end in seconds (`in.mp4.json`), and captions (`in.mp4.srt`). Whisper large-v3-turbo with faster-whisper (both MIT). Nothing goes to a model elsewhere, so an EU company needs no yes for it. A word's start can be 0.3 to 0.6 s early after a pause: for a cut on the frame, look at the sound wave. Times are the picture's: ffmpeg first makes the sound start with it, with silence where there is none. Heard in pieces of 10 minutes (two hours at once took 9 to 10 GB of memory), each ended in the longest pause of its last minute; both files are written after each, and the same command goes on where it stopped, also when the video was copied in again: it knows it by its size and three pieces of it, not by its time.
 - `hyperframes`: HTML and CSS animation to video (HyperFrames, Apache 2.0) with Debian's headless Chromium, and the fonts Inter and Gelasio (OFL). It runs CSS animations, the Web Animations API, anime.js and Lottie. **GSAP is left out**: its licence is not an open one, so we don't hand it out. The same goes for Google's own build of Chrome, which HyperFrames would fetch. What sends to its maker's site or a cloud (`publish`, `share`, `cloud`, `feedback` and more) is refused. Its examples use GSAP: write those with CSS. `containers/computer/test/index.html` has a title, captions word by word and an end card made that way. No tool tells its maker what is done (`JOB_ENV`). Chrome trusts our filter's certificate by its own list (`hyperframes.txt`); the filter stays as it is.
 
 They are too large for every start (words 1.8 GB, animation 0.4 GB), so `install.sh` puts them there at the first use of a start, in this order: our own image has them; else our cache; else their makers. Each file is in `tools/files.txt` with its checksum, npm's in the lock file.
@@ -135,7 +135,7 @@ We don't promise anyone that commands or files are never looked at.
 ## An EU company
 
 - Its object and container run in the EU: a container's place follows its object's jurisdiction (Cloudflare's placement page, 25 Dec 2026). What is kept is in the EU bucket. Cloudflare refuses snapshots there ("Snapshots are not available for containers in the "eu" jurisdiction"), so each start installs the tools again: about a minute. What every start needs belongs in the image.
-- `words` stays on the computer. ComputerPlease's `/captions`, until its version with `words` is deployed, sends the sound to Workers AI, which runs worldwide: only after the yes of **the calling company's** founder (`outside-eu.ts`). The hold of the app's `env.AI` asks the app's own company, which can't say yes for another one, so the app marks such a read with `ai: true` and `computerCall` refuses it, with the page where the founder says yes, before a computer starts. The app's owner doesn't see the setting, only the refusal. Anything new that is sent to a model or a service needs the same mark.
+- Speech is read on the computer itself (`words`, also behind ComputerPlease's `/captions`), so nothing goes to a model elsewhere and no yes is needed. **An app that sends a caller's bytes to a model or a service needs that caller's yes first** (`outside-eu.ts`): the hold of the app's `env.AI` asks the app's own company, which can't say yes for another one.
 - Pictures (`/look`), texts and files go only to the caller's own AI, link or upload link; the app sends nothing to a social network. Commands, output and pictures do pass through the app, which runs where its own company lives and stores none of them.
 
 ## Not proven without Cloudflare
@@ -190,7 +190,7 @@ on() { date; npx wrangler containers info "$ID" --json | jq -c .health.instances
 
 **3. The work**
 - [main] A real vertical 4K HDR video from a phone, into the company's files, with the owner's yes; [agent] `listFiles` with its path gives a link: `call POST /get '{"url": "<link>", "path": "in.mov"}'`.
-- [agent] `call GET /editing`: the blocks "phone" (time it), "keep", "vertical", with `run`; `call POST /captions '{"path": "in.mp4"}'` (an EU company: the owner's yes first), the block "burn"; `call GET "/look?path=out.mp4"`.
+- [agent] `call GET /editing`: the blocks "phone" (time it), "keep", "vertical", with `run`; `call POST /captions '{"path": "in.mp4"}'`, the block "burn"; `call GET "/look?path=out.mp4"`.
 - [agent] `call POST /link '{"path": "out.mp4"}'`; [main] a person plays it on a phone. [agent] `uploadLink` with only a folder, then `call POST /save '{"path": "out.mp4", "to": "<link>"}'`: it is in the files.
 
 **4. Our filter lets the web through**
@@ -265,6 +265,18 @@ Still open:
 - A restore of `/work` that takes more than one alarm.
 - Steps 8 and 9.
 
+### Measured on 26 Dec 2026: the tools
+
+Installed at their first use (the plain image, no image of our own).
+
+| What | Result |
+|---|---|
+| `words`, a video of 33 seconds | 94 seconds with its first install, 38 seconds of processor time |
+| ComputerPlease's `/captions`, a clip of 12 seconds with two sentences | 27 seconds with the install; every word right; the first word after a silence starts 0.34 and 0.64 seconds early; no use of an AI model counted |
+| The same run | 54 seconds to start, 53 on, counted as 60 (the least of a start); 0 containers within 20 seconds of `/off` |
+| `hyperframes`, a film of 4 seconds | 22 seconds the first time, 5 after that |
+| `look` | exact moments and the film strip, in one answer |
+
 ## Before it opens to others
 
 - Cloudflare's written yes, and `COMPUTER_MAY_OPEN` and `"open"` (above).
@@ -275,7 +287,7 @@ Still open:
 
 ## Releasing and going back
 
-ComputerPlease's version with `words` needs this platform version live first.
+ComputerPlease's version with `words` (`8a2e28e`, live since 26 December 2026) needs a platform version with `words`. Don't put the version before it back: it sent the sound to a model elsewhere, and the platform no longer asks an EU company's yes for that.
 
 `v8` adds the class `Computer`: release this alone. `check-release before` can't upload a version with a new class, so its exit 2 is expected here. After the release there is no `wrangler rollback` to before v8: only forward, with the class, the binding and the container kept.
 

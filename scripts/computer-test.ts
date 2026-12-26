@@ -35,7 +35,6 @@ import { UPLOAD_PATH } from "../src/mcp/mcp-upload";
 import { parseAppSettings } from "../src/capabilities/hosting/apps";
 import { setSelfHandler } from "../src/platform/self-fetch";
 import { resetCompanyRegions } from "../src/platform/company-region";
-import { forgetOutsideEu } from "../src/platform/outside-eu";
 
 let passed = 0;
 let failed = 0;
@@ -139,40 +138,26 @@ await test("a job: starts the computer by itself (its container without internet
   adds(w, "shop");
 });
 
-await test("an EU company's bytes for an AI model: only after ITS founder's yes, before a computer starts; the app's own company's yes is no yes; the rest works", async () => {
+await test("an EU company's computer is in the EU, and needs no yes for services outside it", async () => {
   const w = fresh();
-  const set = (id: string, region: string | null, yes: string | null) => (w.main.prepare(`UPDATE company SET region = ?, outside_eu_at = ? WHERE id = ?`).run(region, yes, id), resetCompanyRegions(), forgetOutsideEu());
-  const now = new Date().toISOString();
+  const ns = w.env.COMPUTERS as any;
+  const asked: string[] = [];
+  const real = ns.jurisdiction;
+  ns.jurisdiction = (where: string) => (asked.push(where), real(where));
   try {
-    set("shop", "eu", null);
-    set(SELLER, "eu", now);
-    const shop = as(w, "shop");
-    await shop("grant", { id: "a", minutes: 30, days: 365 });
-    const no = await shop("peek", { cmd: "echo sound", ai: true });
-    assert.deepEqual([no.code, no.bytes], ["no", undefined], JSON.stringify(no));
-    assert.match(no.error, /keeps its data in the EU.*AI models.*Only the founder allows.*\/outside-eu\/shop /);
-    assert.equal(w.of("shop").box.started.length, 0, "nothing started");
-    // (not for a model: as before)
-    const peek = (a: any) => until(() => shop("peek", a), (x: any) => !x.starting);
-    assert.equal(Buffer.from((await peek({ cmd: "echo sound" })).bytes).toString(), "sound\n");
-    set("shop", "eu", now);
-    assert.equal(Buffer.from((await peek({ cmd: "echo sound", ai: true })).bytes).toString(), "sound\n");
-    // A setting that can't be read is no yes
-    set("shop", "eu", now);
-    const db = w.env.DB;
-    w.env.DB = { ...db, prepare: (q: string) => { if (/outside_eu_at/.test(q)) throw new Error("down"); return db.prepare(q); } };
-    const unread = await shop("peek", { cmd: "echo sound", ai: true });
-    w.env.DB = db;
-    assert.deepEqual([unread.code, unread.bytes], ["no", undefined]);
-    assert.match(unread.error, /couldn't be read just now/);
-    // Not in the EU: nothing asked, whatever the app's own company said
-    set(SELLER, "eu", null);
-    const cafe = as(w, "cafe");
-    await cafe("grant", { id: "a", minutes: 30, days: 365 });
-    assert.ok((await until(() => cafe("peek", { cmd: "echo sound", ai: true }), (x: any) => !x.starting)).bytes);
+    w.main.prepare(`UPDATE company SET region = 'eu', outside_eu_at = NULL WHERE id = 'shop'`).run();
+    resetCompanyRegions();
+    const [shop, cafe] = [as(w, "shop"), as(w, "cafe")];
+    for (const c of [shop, cafe]) await c("grant", { id: "a", minutes: 30, days: 365 });
+    assert.ok(asked.length > 0 && asked.every((x) => x === "eu"));
+    asked.length = 0;
+    assert.equal((await shop("run", { cmd: "echo sound", wait: 10 })).job.output, "sound");
+    assert.ok(asked.length > 0);
+    asked.length = 0;
+    await cafe("account");
+    assert.deepEqual(asked, [], "a company outside the EU");
   } finally {
     resetCompanyRegions();
-    forgetOutsideEu();
   }
 });
 
