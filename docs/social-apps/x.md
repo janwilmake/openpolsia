@@ -2,9 +2,32 @@
 
 Posts, replies and mentions on X are live. DMs are built and off. X moved DMs to X Chat (end-to-end encrypted); the old DM endpoints stop on 31 December 2026 and only `/2/chat/*` stays. Code: `src/capabilities/social/inbox-x-dm.ts`, `xchat-kit.ts`, `xchat-config.ts`, X's own encryption kit in `src/vendor/chat-xdk/`. Test: `node scripts/check.mjs xchat`. X's documentation: https://docs.x.com/xchat (Connected apps).
 
+## What X costs, and who pays
+
+X bills every request of our app (https://docs.x.com/x-api/getting-started/pricing, read 26 December 2026). From `X_CHARGED` (`src/capabilities/social/x-price.ts`: 1 February 2027) the company pays X's price + 10% from its wallet (`x-costs.ts`, ledger kind `x_reads`; test: `node scripts/check.mjs x-costs`).
+
+| What | X's price | The company pays | Started by |
+| --- | --- | --- | --- |
+| A post, each of a thread, a first comment | $0.015 | $0.0165 | the founder's approval, or the planned time |
+| ... with a link, or a quote (its link) | $0.20 | $0.22 | the same |
+| A reply to a post that mentions or quotes the account, also from the inbox ("summoned") | $0.010 | $0.011 | the founder's approval |
+| Alt text of an image | $0.005 | $0.0055 | with the post |
+| A DM | $0.015 | $0.0165 | the founder's approval |
+| A post read: numbers, the post a card quotes or answers | $0.005 | $0.0055, once a UTC day | the AI, or the founder |
+| Who liked and reposted | $0.005 the post, $0.001 a person (lower bound) | $0.0055 and $0.0011, already now | the AI |
+| A new mention for the inbox | $0.005 | $0.0055 | our hourly cron |
+| A DM event for the inbox | $0.010 | $0.011 | our hourly cron |
+| The look at a newly connected account; its X Premium, for a long text or a video | $0.010 a profile | nothing | us |
+| Deleting a post | $0.005 or $0.010 (the list has both kinds) | nothing | the founder |
+| Uploading images and video; the authors and the posts X adds to a read | not on the list | nothing | with the post or read |
+
+Check in X's Developer Console after the first weeks: what an added author or post costs, a delete, and a profile of who liked.
+
+Every read uses only credit that is there and never starts a recharge of the card (a post may); an X account in two companies pays a read once a day, by the first that reads. The cron's reads cost at most $3 a month per company (`X_INBOX_MONTH_MICROS`); then the inbox's note says why and they wait: of the mentions waiting the newest 60 are read (`X_BURST`), over as many polls as the credit needs, the older ones never, and the note says so. Until the start date we pay: at most 10 posts with a link a day per person's companies, 200 for the platform.
+
 ## Who liked and reposted a post
 
-`socialMedia engagement` (`postEngagement`, `src/capabilities/social/x-engagement.ts`; test: `node scripts/check.mjs x-engagement`): first the post (`GET /2/tweets/:id`, author_id and counts: one post read), then one page (100) of `GET /2/tweets/:id/liking_users` and of `/retweeted_by` per call, never more (X bills each profile read); a list X counts as empty isn't asked. Likes need the `like.read` scope, asked on connect since this was added, of every account but an invited colleague's (never read); an X connection made before it gets the reposters and a line to connect X again. Only the connection's own posts are read (checked by author_id): another account's post stops after the post read, with neither list asked. Nothing is stored; the follow-up is on X itself (a reply or post the founder approves), never a lookup of these people elsewhere. Limits: 30 calls and 1,000 profiles a day per X account and per owner's companies, 10,000 profiles for the platform (`x_people`). Money: what X returned (the post $0.005; each profile $0.001, the lower bound of X's pay-per-use list, which also has User: Read at $0.010: to check in X's Developer Console after the first real calls) + 10% from the company owner's wallet, one ledger row per call (kind `x_reads`, "X reads" on /billing), a post's reads once per UTC day as X counts them; a wallet that can't pay the most a call can cost gets one line and nothing more is read (`src/capabilities/social/x-reads-price.ts`). No review at X: `like.read` is a standard OAuth 2.0 scope of the app's Read permission.
+`socialMedia engagement` (`postEngagement`, `src/capabilities/social/x-engagement.ts`; test: `node scripts/check.mjs x-engagement`): first the post (`GET /2/tweets/:id`, author_id and counts: one post read), then one page (100) of `GET /2/tweets/:id/liking_users` and of `/retweeted_by` per call, never more (X bills each profile read); a list X counts as empty isn't asked. Likes need the `like.read` scope, asked on connect since this was added, of every account but an invited colleague's (never read); an X connection made before it gets the reposters and a line to connect X again. Only the connection's own posts are read (checked by author_id): another account's post stops after the post read, with neither list asked. Nothing is stored; the follow-up is on X itself (a reply or post the founder approves), never a lookup of these people elsewhere. Limits: 30 calls and 1,000 profiles a day per X account and per owner's companies, 10,000 profiles for the platform (`x_people`). Money: what X returned (the post $0.005; each profile $0.001, the lower bound of X's pay-per-use list, which also has User: Read at $0.010: to check in X's Developer Console after the first real calls) + 10% from the company owner's wallet, one ledger row per call (kind `x_reads`, "X reads" on /billing), a post's reads once per UTC day as X counts them; a wallet that can't pay the most a call can cost gets one line and nothing more is read (`src/capabilities/social/x-price.ts`). No review at X: `like.read` is a standard OAuth 2.0 scope of the app's Read permission.
 
 ## How it works
 

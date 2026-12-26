@@ -19,6 +19,7 @@
 import { escapeHtml } from "../../../platform/types";
 import { page } from "../../../mcp/pages/mcp-secret";
 import { SHARED_ENDS, SHARED_WITH } from "../personal";
+import { xPriceLine } from "../x-price";
 
 /** "Connect X to Acme": the network and the company the account goes to
  *  (null: the person's own) */
@@ -31,15 +32,15 @@ export function whoseHTML(v: { label: string; companyName: string | null; error?
   const own = v.label === "TikTok" ? " But a post goes out on it only when you approve it yourself." : "";
   const mine = (button: string) => `<p class="can" style="margin-top:0">${SHARED_WITH}${own} ${SHARED_ENDS}</p>
 <p><button type="submit" name="whose" value="mine">${button}</button></p>`;
-  const error = v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : "";
-  if (v.companyName === null) return page(connectTitle(v.label, null), `${connectHead(v.label, null)}\n${error}<form method="post" style="margin-top:20px">${mine("Connect")}</form>`);
+  const top = `${v.label === "X" ? `<p class="muted">${xPriceLine()}.</p>` : ""}${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}`;
+  if (v.companyName === null) return page(connectTitle(v.label, null), `${connectHead(v.label, null)}\n${top}<form method="post" style="margin-top:20px">${mine("Connect")}</form>`);
   const name = escapeHtml(v.companyName);
   const h = `Whose ${v.label} account is it?`;
   const card = 'style="border:1px solid var(--line);border-radius:8px;padding:16px 16px 0;margin:16px 0 0"';
   return page(
     h,
     `<h1>${escapeHtml(h)}</h1>
-${error}<form method="post"><div ${card}>${mine("Mine")}</div>
+${top}<form method="post"><div ${card}>${mine("Mine")}</div>
 <div ${card}><p class="can" style="margin-top:0">Only ${name} uses it.</p>
 <p><button type="submit" name="whose" value="company">${name}'s</button></p></div></form>`
   );

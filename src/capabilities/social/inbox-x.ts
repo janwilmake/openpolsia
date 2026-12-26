@@ -1,58 +1,65 @@
 // X in the social inbox (inbox.ts), with the account's own OAuth token
 // (social.ts accessToken: refreshed when it ran out).
 //
-// - What came in: GET /2/users/:id/mentions (owned reads) after the cursor
-//   (since_id; the first poll: the last day), hourly. X bills each post read
-//   (about $0.001) and isn't metered into the company's usage yet: at most
-//   20 a poll, SOCIAL_READS_PER_DAY polls (inbox-caps.ts), and every post read
+// - What came in: GET /2/users/:id/mentions after the cursor (since_id; the
+//   first poll: the last day), hourly, so each mention is read once. X bills
+//   each, and the company pays it from the credit it has, up to a month's
+//   most (x-costs.ts xInboxRoom; then the account's note says so): at most 20
+//   a page, SOCIAL_READS_PER_DAY polls (inbox-caps.ts), and every post read
 //   takes a place of the platform's x_read cap.
 // - Answering: X lets an app reply only to a post that mentions the account
 //   on purpose or quotes it (not the @names a reply carries in front by
 //   itself): canReply says so otherwise. A reply is a post in reply
-//   (social-x.ts xReplyPost), billed (about $0.015): the platform's x_post
-//   cap and SOCIAL_REPLIES_PER_DAY.
+//   (social-x.ts xReplyPost), paid by the company (inbox.ts
+//   sendSocialReply): the platform's x_post cap and SOCIAL_REPLIES_PER_DAY.
 // - DMs: X Chat, in inbox-x-dm.ts, only once its keys are set. The cursor is
 //   then JSON {n: the newest mention, and XDmCursor's}; before, the plain id.
 import { capDay, releaseDailyAmount, reserveDailyAmount, DAILY_CAPS } from "../../platform/caps";
 import type { Env } from "../../platform/types";
 import { InboxError, type InboxProvider } from "./inbox-providers";
-import { readXDms, sendXDm, xDmCursor, X_DM_WAITS, type XDmCursor } from "./inbox-x-dm";
+import { readXDms, sendXDm, xDmCursor, xIdAt, X_DM_WAITS, type XDmCursor } from "./inbox-x-dm";
 import { xchatConfig } from "./xchat-config";
-import { metaOf, setInboxNote, type InboxMessage, type SocialMessage } from "./inbox";
+import { inboxState, metaOf, setInboxNote, type InboxMessage, type SocialMessage } from "./inbox";
 import { X_API, X_HANDLE, accessToken, call, markReconnect, type AccountRow } from "./social";
 import { xReplyPost } from "./social-x";
+import { X_INBOX_MONTH_FULL, X_INBOX_NO_MONEY, bookPostReads, xInboxRoom } from "./x-costs";
+import { X_POST_READ_MICROS } from "./x-price";
 import { mentionsOnPurpose } from "./x-read";
 
 export const X_PER_POLL = 20;
 export const X_REPLY_RULE = "X lets apps reply only to posts that mention this account on purpose or quote it: answer this one in the X app.";
 const ID = /^\d{1,25}$/;
+/** The note that reading stopped for money: gone once it is read again */
+const xUnpaid = (note: string | null | undefined) => !!note && [X_INBOX_NO_MONEY, X_INBOX_MONTH_FULL].some((n) => note.startsWith(n));
 
-export const X_SKIPPED_NOTE = "More X mentions came within the hour than a read takes (60): the oldest of them weren't read (X gives them newest first). Look in the X app for those.";
-/** Pages a poll reads at most (each X_PER_POLL posts). X pages only from
- *  the newest back: a burst past them (60 mentions within the hour) has its
- *  oldest skipped, to keep reads billed and capped */
+export const X_SKIPPED_NOTE = "More X mentions were waiting than we read of them (the newest 60): the older ones weren't read. Look in the X app for those.";
+/** Pages a poll reads at most (each X_PER_POLL posts) */
 export const X_PAGES = 3;
-const mentionsUrl = (id: string, since: string | null, now: number, page?: string) => {
+/** Of the mentions waiting at once (X gives the newest first) the newest
+ *  this many are read, over as many polls as the credit needs; the older
+ *  ones never, to keep the bill small, and the note says so */
+export const X_BURST = X_PAGES * X_PER_POLL;
+const mentionsUrl = (id: string, since: string | null, now: number, size: number, below?: string) => {
   const q = new URLSearchParams({
-    max_results: String(X_PER_POLL),
+    max_results: String(size),
     "tweet.fields": "author_id,created_at,conversation_id,in_reply_to_user_id,referenced_tweets",
     expansions: "author_id,referenced_tweets.id",
     "user.fields": "username,name"
   });
   if (since && ID.test(since)) q.set("since_id", since);
   else q.set("start_time", new Date(now - 86400_000).toISOString().replace(/\.\d{3}Z$/, "Z"));
-  if (page) q.set("pagination_token", page);
+  if (below) q.set("until_id", below);
   return `${X_API.tweets.replace(/\/tweets$/, "")}/users/${encodeURIComponent(id)}/mentions?${q}`;
 };
 
-async function readMentions(env: Env, row: AccountRow, since: string | null, page?: string, retried = false): Promise<any | null> {
+async function readMentions(env: Env, row: AccountRow, since: string | null, size: number, below?: string, retried = false): Promise<any | null> {
   const token = await accessToken(env, row, retried);
   if (typeof token !== "string") {
     await setInboxNote(env, row, token.error);
     return null;
   }
-  const r = await call(mentionsUrl(row.account_id, since, Date.now(), page), { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
-  if (r.status === 401 && !retried) return readMentions(env, row, since, page, true);
+  const r = await call(mentionsUrl(row.account_id, since, Date.now(), size, below), { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
+  if (r.status === 401 && !retried) return readMentions(env, row, since, size, below, true);
   if (r.status === 401) {
     await markReconnect(env.DB, row);
     return null;
@@ -64,14 +71,24 @@ async function readMentions(env: Env, row: AccountRow, since: string | null, pag
   return r.json;
 }
 
-/** The stored cursor: a plain mention id, or with DMs the JSON of both */
-export function xCursor(stored: string | null): { n: string | null; dm: XDmCursor | null } {
-  if (!stored || stored[0] !== "{") return { n: stored, dm: null };
+/** A burst of mentions not read to its end (the credit, the month's or the
+ *  day's most, or X stopped it): the next turns read on below `u`, the
+ *  oldest read, at most `r` more; done, the place is `t`, its newest */
+interface XRest {
+  t: string;
+  u: string;
+  r: number;
+}
+/** The stored cursor: a plain mention id, or JSON of it (n) with the rest of
+ *  a burst and the DMs' place */
+export function xCursor(stored: string | null): { n: string | null; rest: XRest | null; dm: XDmCursor | null } {
+  if (!stored || stored[0] !== "{") return { n: stored, rest: null, dm: null };
   try {
     const c = JSON.parse(stored);
-    return { n: typeof c?.n === "string" && ID.test(c.n) ? c.n : null, dm: xDmCursor(c) };
+    const id = (v: unknown): v is string => typeof v === "string" && ID.test(v);
+    return { n: id(c?.n) ? c.n : null, rest: id(c?.n) && id(c.t) && id(c.u) && c.r > 0 ? { t: c.t, u: c.u, r: Number(c.r) } : null, dm: xDmCursor(c) };
   } catch {
-    return { n: null, dm: null };
+    return { n: null, rest: null, dm: null };
   }
 }
 
@@ -80,41 +97,60 @@ export const xInbox: InboxProvider = {
   pollEveryMs: 60 * 60_000,
   async poll(env, row, stored) {
     if (!ID.test(row.account_id)) return { messages: [], cursor: stored };
-    const { n: since, dm: dmSince } = xCursor(stored);
+    const { n: from, rest: left, dm: dmSince } = xCursor(stored);
+    let since = from;
+    let rest = left;
+    let resumed = !!left;
     // Each post read is billed: the platform's day takes the most a page reads, the rest given back
     const day = capDay();
     const data: any[] = [];
     const users = new Map<string, any>();
     const tweets = new Map<string, any>();
-    let newest: string | null = null;
-    let page: string | undefined;
-    let capped = false;
-    // Newest first, page after page back to the cursor (a first poll: one page)
-    for (let n = 0; n < (since ? X_PAGES : 1); n++) {
-      if (!(await reserveDailyAmount(env.DB, "x_read", X_PER_POLL, DAILY_CAPS.x_read, day))) {
-        capped = true;
+    let unpaid: string | null = null;
+    let skipped: string | null = null;
+    // Newest first, page after page back to the cursor (a first poll: one page of the last day)
+    for (let n = 0; n < (from ? X_PAGES : 1); n++) {
+      const most = rest?.r ?? (from ? X_BURST : X_PER_POLL);
+      // What the company can pay for (5: X's smallest page)
+      const room = await xInboxRoom(env, row.company_id, X_POST_READ_MICROS, [X_PER_POLL, 10, 5].filter((s) => s <= Math.max(5, most)));
+      unpaid = room.note ?? null;
+      if (!room.size) break;
+      if (!(await reserveDailyAmount(env.DB, "x_read", room.size, DAILY_CAPS.x_read, day))) {
+        await room.done(0);
         break;
       }
-      const j = await readMentions(env, row, since, page);
+      const j = await readMentions(env, row, since, room.size, rest?.u);
       const got: any[] = Array.isArray(j?.data) ? j.data : [];
-      await releaseDailyAmount(env.DB, "x_read", X_PER_POLL - Math.min(got.length, X_PER_POLL), day);
+      const ids = got.map((t) => String(t?.id || "")).filter((id) => ID.test(id));
+      await releaseDailyAmount(env.DB, "x_read", room.size - Math.min(got.length, room.size), day);
+      await room.done(await bookPostReads(env, row.company_id, row.account_id, ids, "a mention read for the inbox"));
       if (!j) break;
-      if (n === 0 && ID.test(String(j.meta?.newest_id || ""))) newest = String(j.meta.newest_id);
       data.push(...got);
       for (const u of Array.isArray(j.includes?.users) ? j.includes.users : []) users.set(String(u?.id), u);
       for (const t of Array.isArray(j.includes?.tweets) ? j.includes.tweets : []) tweets.set(String(t?.id), t);
-      page = typeof j.meta?.next_token === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(j.meta.next_token) ? j.meta.next_token : undefined;
-      if (!page) break;
+      const top: string | null = rest?.t ?? (ID.test(String(j.meta?.newest_id || "")) ? String(j.meta.newest_id) : ids[0] ?? null);
+      const more = !!j.meta?.next_token && !!ids.length;
+      if (more && top && most > got.length) {
+        since ??= xIdAt(Date.now() - 86400_000);
+        rest = { t: top, u: ids[ids.length - 1], r: most - got.length };
+        continue;
+      }
+      // Read to its end, or as far back as we go: X_BURST, and the note says so
+      if (more && from) skipped = X_SKIPPED_NOTE;
+      since = top ?? since;
+      rest = null;
+      // An earlier burst done: on with what came after it
+      if (!resumed) break;
+      resumed = false;
     }
-    // Stopped before the cursor (the pages or the day's reads ran out): X
-    // pages only back from the newest, so the older ones of this burst are
-    // skipped, and the note says so
-    const skipped = since && (page || (capped && data.length)) ? X_SKIPPED_NOTE : null;
     const chat = xchatConfig(env);
-    if (newest && !chat) await setInboxNote(env, row, skipped);
+    const money = [unpaid, skipped].filter(Boolean).join(" ") || null;
+    if (!chat && (data.length || money)) await setInboxNote(env, row, money);
+    else if (!chat && xUnpaid((await inboxState(env.DB, row.company_id, row.account_key))?.note)) await setInboxNote(env, row, null);
     const out: InboxMessage[] = [];
-    // Newest first: read oldest first
-    for (const t of [...data].reverse()) {
+    // The oldest first (an id's length, then its digits)
+    const idOf = (t: any) => String(t?.id || "");
+    for (const t of data.sort((a, b) => idOf(a).length - idOf(b).length || (idOf(a) < idOf(b) ? -1 : 1))) {
       const id = String(t?.id || "");
       const author = String(t?.author_id || "");
       if (!ID.test(id) || !ID.test(author) || author === row.account_id || typeof t.text !== "string") continue;
@@ -142,22 +178,23 @@ export const xInbox: InboxProvider = {
         meta: { mentioned: mentionsOnPurpose(t.text, row.handle, !!repliedTo), quoted: quotesUs }
       });
     }
-    // The place read up to: X's newest, also when every post read was left out (never read again)
-    const mentions = newest || since;
-    if (!chat) return { messages: out, cursor: dmSince ? JSON.stringify({ n: mentions, ...dmSince }) : mentions };
+    // The place read up to: X's newest, also when every post read was left out
+    // (never read again), and the rest of a burst that isn't read to its end
+    const place = (dm: XDmCursor | null) => (rest || dm ? JSON.stringify({ n: since, ...rest, ...dm }) : since);
+    if (!chat) return { messages: out, cursor: place(dmSince) };
     // DMs: their trouble never loses the mentions read above
     let dms: Awaited<ReturnType<typeof readXDms>> | null = null;
     try {
       dms = await readXDms(env, row, chat, dmSince);
       // As many whole notes as fit (setInboxNote cuts at 300)
-      await setInboxNote(env, row, [...dms.notes, ...(skipped ? [skipped] : [])].reduce((a, n) => (!a ? n : a.length + n.length < 300 ? `${a} ${n}` : a), "") || null);
+      await setInboxNote(env, row, [...new Set([unpaid, ...dms.notes, skipped].filter((s) => !!s) as string[])].reduce((a, n) => (!a ? n : a.length + n.length < 300 ? `${a} ${n}` : a), "") || null);
     } catch (e) {
       // The connection's own trouble is said by the account (reconnect) already
       console.log("x dms failed", e instanceof InboxError ? "connection" : String((e as Error)?.name || "error").slice(0, 60));
       if (!(e instanceof InboxError)) await setInboxNote(env, row, X_DM_WAITS);
     }
     const cursor = dms?.cursor ?? dmSince;
-    return { messages: [...out, ...(dms?.messages ?? [])], cursor: cursor ? JSON.stringify({ n: mentions, ...cursor }) : mentions, ...(dms?.done ? { done: dms.done } : {}) };
+    return { messages: [...out, ...(dms?.messages ?? [])], cursor: place(cursor), ...(dms?.done ? { done: dms.done } : {}) };
   },
   canReply(msg: SocialMessage) {
     const m = metaOf(msg);

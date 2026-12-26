@@ -114,6 +114,7 @@ export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
     ["On X a post can answer (replyTo) or quote another one, also a card not posted yet: it then goes out after that one. ", ""],
     [" One video per post, on every network but Reddit and Google Business Profile: up to 5 GB, uploaded and made smaller here where the network needs it.", ""],
     [". Not here yet: uploadFiles or uploadLink", ""],
+    ["A post on X can cost money (costs in the answer): say it before their yes. ", ""],
     ["post: its video, a company file (MP4, MOV or WebM); tiktok and youtube need it here", "post on tiktok or youtube: a company file (MP4, MOV or WebM)"]
   ],
   // socialMedia engagement (#869)
@@ -175,6 +176,8 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
     ["(Pins with one image or video and the link)", "(Pins with one image and the link)"],
     ["WebP; 5 MB each) or one video of up to 20 minutes (6 hours with X Premium).", "WebP; 5 MB each), no video."],
     ["WebP; 1 MB each) or one video of up to 10 minutes.", "WebP; 1 MB each), no video."],
+    // What X costs (x-price.ts)
+    ["- X costs money from 1 February 2027, from the wallet: $0.0165 a post (each of a thread), $0.22 with a link or a quote, $0.011 a reply to who mentions the account, $0.0055 to read a post. Say the card's `costs` before their yes.\n", ""],
     ["3,000, JPEG, PNG or GIF images or one video of 3 seconds to 30 minutes.", "3,000, JPEG, PNG or GIF images, no video."],
     ["- Threads 500, JPEG or PNG images, videos of up to 5 minutes.", "- Threads 500, JPEG or PNG images, MP4 or MOV videos."],
     ["one image (JPEG) or video (3 seconds to 15 minutes).", "one image (JPEG) or video (MP4, MOV)."],

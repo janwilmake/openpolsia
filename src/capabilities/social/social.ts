@@ -47,7 +47,8 @@
 //   have an account here. Each
 //   post's site links carry ?ref=<network> (cards.ts postText); the post's
 //   URL is stored on the card. POSTS_PER_DAY per company, network and UTC
-//   day; X also has a platform cap (caps.ts x_post: X bills per post).
+//   day; X also has a platform cap (caps.ts x_post), and its posts are paid
+//   from the company's wallet (x-costs.ts).
 // - A network is off until its app's keys are set (socialAvailable):
 //   LINKEDIN_CLIENT_ID and LINKEDIN_CLIENT_SECRET, X_CLIENT_ID and
 //   X_CLIENT_SECRET, TIKTOK_CLIENT_KEY and TIKTOK_CLIENT_SECRET. Until then every tool answers "Not available yet:
@@ -151,6 +152,8 @@ import { xParents } from "./x-parent";
 import { type VideoState } from "./video-types";
 import { FETCH_MS, call, mediaOf, type Answer } from "./social-http";
 import { tooLongLine, type PostAdapter, type PostCheck } from "./post-adapters";
+import { postKey, xCantPay, xDropped, xPaid } from "./x-costs";
+import { xPartCost, xPriceLine } from "./x-price";
 import { postAdapter } from "./post-adapters-all";
 import { xMediaAllowed } from "./social-x";
 import { creatorInfo } from "./social-tiktok";
@@ -1192,7 +1195,8 @@ export function postTooLong(network: SocialNetwork, text: string, xMax?: number)
   return own ? own(text, xMax) : tooLongLine(NETWORK_LABEL[network], text.length, 3000, "characters");
 }
 
-export type Posted = { url: string; id?: string; ref?: string; note?: string } | { error: string };
+/** linked: X only, whether X made a link of something in the text (left out: not known) */
+export type Posted = { url: string; id?: string; ref?: string; note?: string; linked?: boolean } | { error: string };
 /** Why a post failed, in our own words (never the network's text). */
 export function refused(network: SocialNetwork, status: number): string {
   const n = NETWORK_LABEL[network];
@@ -1348,7 +1352,8 @@ async function publishTo(env: Env, companyId: string, channel: string, text: str
   const limit = await reservePost(env, companyId, row);
   if (limit) return { error: limit };
   if (net.dailyCap && !(await reserveDailyCap(env.DB, net.dailyCap))) return { error: paused(network) };
-  const out = await net.publish(env, row, text, payload, docs);
+  const send = () => net.publish(env, row, text, payload, docs);
+  const out = await (network === "x" ? xPaid(env, companyId, { key: postKey(companyId, card?.id ?? crypto.randomUUID(), channel, 0), ...xPartCost(text, payload), what: "a post" }, send) : send());
   // A person's own account: its owner sees it on their /account (personal.ts)
   if ("url" in out) await recordPersonalPost(env.DB, { scope: row.company_id, network, accountKey: row.account_key, companyId, cardId: card?.id, url: out.url, text, askedBy: card?.proposed_by, approvedBy: card?.decided_by });
   return out;
@@ -1398,9 +1403,9 @@ export async function replyModeOf(env: Env, companyId: string, channel: string, 
 }
 
 /** Post one reply of a post card from the company's account: chain holds
- *  the refs posted so far (the post's first). X bills each one (its daily
- *  cap); they don't count as posts of the day. */
-export async function publishReply(env: Env, companyId: string, channel: string, chain: string[], text: string, by?: string | null, payload?: Record<string, unknown>, docs?: DocLookup): Promise<{ ref: string } | { error: string }> {
+ *  the refs posted so far (the post's first). On X each is paid
+ *  (x-costs.ts) and takes a place of its daily cap; they don't count as posts of the day. */
+export async function publishReply(env: Env, companyId: string, channel: string, chain: string[], text: string, by?: string | null, payload?: Record<string, unknown>, docs?: DocLookup, card?: PostedCard): Promise<{ ref: string } | { error: string }> {
   const network = channelNetwork(channel);
   if (!network || !isSocialNetwork(network)) return { error: "No account here." };
   const viaUnipile = isAccountChannel(channel) ? await unipileByChannel(env.DB, companyId, channel) : null;
@@ -1415,7 +1420,8 @@ export async function publishReply(env: Env, companyId: string, channel: string,
   const net = postAdapter(network);
   if (!net?.reply) return { error: `${NETWORK_LABEL[network]} takes no replies here.` };
   if (net.dailyCap && !(await reserveDailyCap(env.DB, net.dailyCap))) return { error: paused(network) };
-  return net.reply(env, row, chain, text, payload, docs);
+  const send = () => net.reply!(env, row, chain, text, payload, docs);
+  return network === "x" ? xPaid(env, companyId, { key: postKey(companyId, card?.id ?? crypto.randomUUID(), channel, chain.length), ...xPartCost(text, payload), what: "a post of a thread, or a first comment" }, send) : send();
 }
 
 /** What each of a post's media files is now ({path: fingerprint}): a
@@ -1562,7 +1568,7 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
       const id = await companyId();
       const network = netOf(channel);
       if (!id || !network) return { error: "No account here." };
-      return withApproved(id, network, payload, video, (e, own, d) => publishReply(e, id, channel, chain, text, by, own, d));
+      return withApproved(id, network, payload, video, (e, own, d) => publishReply(e, id, channel, chain, text, by, own, d, card));
     },
     cantReply: async (channel, text, payload = {}, uploaded) => {
       const network = netOf(channel);
@@ -1575,6 +1581,14 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
     parents: async (payload, cardOf) => {
       const id = await companyId();
       return id ? xParents(env, id, payload, by, cardOf) : { error: "No company here." };
+    },
+    cantPay: async (parts) => {
+      const id = await companyId();
+      return id ? xCantPay(env, id, parts) : null;
+    },
+    dropped: async (cardId, payload) => {
+      const id = await companyId();
+      if (id) await xDropped(env, id, cardId, payload);
     },
     accountOf: async (channel) => {
       const id = await companyId();
@@ -1713,7 +1727,7 @@ export function socialTools(ctx: ToolContext) {
           ...(add && existing ? { adds: true } : {}),
           note:
             `Give the founder this link: they open it in a browser, signed in to OpenPolsia${mine === undefined ? ", say there whether it is their own account or the company's," : ""} and ${CONNECT_HOW[network] || (isMetaNetwork(network) ? META_CONNECT_HOW[network] : isMoreNetwork(network) ? MORE_CONNECT_HOW[network] : `sign in at ${NETWORK_LABEL[network]} and allow posting`)}. ` +
-            `One use, within ${MINUTES} minutes. socialMedia accounts shows the account once it is connected.${mine ? ` It stays theirs: connected once, every company they are in can use it, now or later, also the other people there (the page says so first).` : ""}${elsewhere}`
+            `One use, within ${MINUTES} minutes. socialMedia accounts shows the account once it is connected.${mine ? ` It stays theirs: connected once, every company they are in can use it, now or later, also the other people there (the page says so first).` : ""}${network === "x" ? ` Tell them first: ${xPriceLine()}.` : ""}${elsewhere}`
         };
       }
     }),

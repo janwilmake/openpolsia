@@ -18,6 +18,8 @@
 //   purpose (X DMs: xchat-test.ts); the founder's approval sends once (each network's
 //   request), the message marked replied; the daily caps; a colleague's
 //   own approval; disconnecting forgets the inbox state and the webhook.
+import { X_INBOX_NO_MONEY } from "../src/capabilities/social/x-costs";
+import { X_CHARGED } from "../src/capabilities/social/x-price";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -53,6 +55,8 @@ import { telegramUpdate } from "../src/capabilities/social/inbox-telegram";
 import { BSKY_CHAT_PROXY, BSKY_DM_NOTE } from "../src/capabilities/social/inbox-bluesky";
 import { GUIDE_PAGES } from "../src/platform/pages/guides";
 
+// What X costs is x-costs-test's; here it stays free, whatever today is
+X_CHARGED.from = "2999-01-01T00:00:00Z";
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
 let failed = 0;
@@ -90,7 +94,7 @@ function d1(db: DatabaseSync): D1Database {
 const main = new DatabaseSync(":memory:");
 main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);`);
-for (const m of ["0013_daily_caps", "0038_mcp", "0041_mcp_secret_link", "0042_mcp_sessions", "0044_routine_triggers", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0141_social_inbox"]) {
+for (const m of ["0013_daily_caps", "0038_mcp", "0041_mcp_secret_link", "0042_mcp_sessions", "0044_routine_triggers", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0141_social_inbox", "0055_wallet"]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
 const DB = d1(main);
@@ -980,10 +984,10 @@ await test("Telegram: our webhook removed since (empty) isn't set again by the p
 await test("X and Bluesky: a burst past what a poll reads leaves a note that the oldest were skipped (they page back from the newest)", async () => {
   resetDay();
   const keep = xMentions;
-  xMentions = { data: [{ id: "900", text: "@acme hi", author_id: "2", created_at: now }], includes: { users: [{ id: "2", username: "fan" }] }, meta: { newest_id: "900", next_token: "more1" } };
+  xMentions = { data: Array.from({ length: 20 }, (_, i) => ({ id: String(920 - i), text: "@acme hi", author_id: "2", created_at: now })), includes: { users: [{ id: "2", username: "fan" }] }, meta: { newest_id: "920", next_token: "more1" } };
   const xr = (await accountByKey(DB, "c1", K.x))!;
   await INBOX_PROVIDERS.x!.poll!(env, xr, "503");
-  assert.equal(sent(`https://api.x.com/2/users/${XID}/mentions`).filter((x) => x.url.includes("pagination_token")).length >= 2, true);
+  assert.equal(sent(`https://api.x.com/2/users/${XID}/mentions`).filter((x) => x.url.includes("until_id")).length >= 2, true);
   assert.equal(q("SELECT note FROM social_inbox WHERE account_key = ?", K.x)[0].note, X_SKIPPED_NOTE);
   xMentions = { ...keep, meta: { newest_id: "503" } };
   await INBOX_PROVIDERS.x!.poll!(env, xr, null);
@@ -1017,6 +1021,53 @@ await test("the public pages promise DMs only on networks whose provider sends t
     }
   }
   assert.ok(lists >= 2, "the inbox lines were found");
+});
+
+await test("X from the date it is charged: each mention read is paid once; no credit: nothing is read, the note says why and goes once it reads again; an answer is paid when X took it, a second one too", async () => {
+  const free = X_CHARGED.from;
+  const keep = xMentions;
+  X_CHARGED.from = "2026-01-01T00:00:00Z";
+  try {
+    resetDay();
+    main.exec("DELETE FROM wallet_ledger");
+    const spent = () => q("SELECT amount_micros FROM wallet_ledger WHERE kind = 'x_reads'").reduce((a, r) => a - r.amount_micros, 0);
+    const note = () => q("SELECT note FROM social_inbox WHERE account_key = ?", K.x)[0]?.note ?? null;
+    const row = async () => (await accountByKey(DB, "c1", K.x))!;
+    xMentions = { data: [{ id: "901", text: "nice @acme", author_id: "2", conversation_id: "901", created_at: now }, { id: "900", text: "hey @acme", author_id: "2", conversation_id: "900", created_at: now }], includes: { users: [{ id: "2", username: "fan" }] }, meta: { newest_id: "901" } };
+    seen.length = 0;
+    const none: any = await INBOX_PROVIDERS.x!.poll!(env, await row(), "503");
+    assert.equal(seen.length, 0, "no credit: X isn't asked");
+    assert.equal(none.cursor, "503", "the place stays: they come once there is credit");
+    assert.equal(note(), X_INBOX_NO_MONEY);
+    main.prepare("INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', 1000000, 'seed', ?)").run(now);
+    const got = listOf(await INBOX_PROVIDERS.x!.poll!(env, await row(), "503"));
+    assert.equal(got.length, 2);
+    assert.equal(note(), null);
+    assert.equal(spent(), 11_000);
+    assert.equal(q("SELECT n FROM daily_cap WHERE kind = 'x_inbox:c1'")[0].n, 11_000);
+    await INBOX_PROVIDERS.x!.poll!(env, await row(), "503");
+    assert.equal(spent(), 11_000, "the same day again: X counts them once");
+    // Answers
+    await ingestSocialMessages(env, "c1", got);
+    const m = msgByExt("901");
+    const c = await tool("replySocial", { messageId: m.id, text: "Thanks!" });
+    assert.equal(c.json.costs, "$0.011 from the wallet (X's price + 10%)");
+    assert.ok(cardView(formatCard(card(c.json.card))).details.some(([k, v]) => k === "Costs" && v.startsWith("$0.011")));
+    const ok = routes["https://api.x.com/2/tweets"];
+    routes["https://api.x.com/2/tweets"] = () => new Response("{}", { status: 403 });
+    await approve(c.json.card);
+    assert.equal(spent(), 11_000, "refused: given back");
+    routes["https://api.x.com/2/tweets"] = ok;
+    for (const [i, text] of ["Thanks!", "And welcome."].entries()) {
+      const d = await tool("replySocial", { messageId: m.id, text });
+      assert.equal((await approve(d.json.card)).status, 200);
+      assert.equal(spent(), 11_000 * (i + 2));
+    }
+  } finally {
+    X_CHARGED.from = free;
+    xMentions = keep;
+    resetDay();
+  }
 });
 
 await test("a deleted company: its social_inbox rows go and our Telegram webhooks are dropped", async () => {
