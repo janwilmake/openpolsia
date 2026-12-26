@@ -237,7 +237,9 @@ if (RENDER) {
       };
       go("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1080x1920:r=30:d=14", "-f", "lavfi", "-i", tone(name.length), "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "in.mp4"]);
       go("python3", ["make.py", "draft"]);
-      assert.match(go("python3", ["check.py", "draft.mp4"]), /All good/);
+      const says = go("python3", ["check.py", "draft.mp4"]);
+      assert.match(says, /moments looked at/);
+      assert.doesNotMatch(says, /WRONG/);
       go("python3", ["check.py", "draft.mp4", "sheet", "beats.jpg", "beats"]);
     });
 }
