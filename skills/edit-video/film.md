@@ -40,17 +40,18 @@ make.py reads it, with the clips and their word files next to it. You give times
 
 Every beat may have words: from its own clip (`clip`, with `from` and `to`, or `parts`: several pieces after each other), or another piece under it (`voice`: `clip`, `from`, `to`, or `parts`; `voiceAt`: seconds later). `seconds` sets a length; left out, it is as long as its words, its picture and the time to read it.
 
-- **hook**: the words large, lit as they are spoken, over the clip's picture under a veil in the brand's colour. Up to 9 words. `text` instead of a voice: words without one. The voice is in a sound file: `clip` for the picture and `voice` for the words. `full`: true, or a clip without a picture: on the full colour.
+- **hook**: the words large, lit as they are spoken, over the clip's picture under a veil in the brand's colour; with a `crop` the screen stands whole on the brand's colour, the words by it. Up to 9 words. `text` instead of a voice: words without one. The voice is in a sound file: `clip` for the picture and `voice` for the words. `full`: true, or a clip without a picture: on the full colour.
 - **title**: `text` and `accent` (in italics). With a clip over its picture, without one (or with `full`) about 1.5 seconds of full colour, once in a film. The voice says the title itself: its words light up as they are said, without captions. Only some of its words are said: they would stand there twice, so take other words. A long compound may be broken where you put its hyphen.
 - **clip**: the picture, large, with captions. Boxes are [x, y, width, height] in parts of the whole picture, 0 to 1.
-  - `crop`: the part that is shown, for screens. It is shown whole, on a quiet ground, with the words beside it (wide) or under it. Without it the picture fills its place and loses an edge: right for a person, wrong for a screen. Its shape in pixels: vertical, about as wide as high; square, 3:2 to 2:1; wide, about 4:3. Of a desktop that is half to two thirds of the width: the window's part that matters, without menu bar and tabs, never the whole desktop. Cut between words and rows, not through them.
+  - `crop`: the part that is shown, for screens. It is shown whole, on a quiet ground, with the words beside it (wide) or under it. Without it the picture fills its place and loses an edge: right for a person, wrong for a screen. The whole screen of a phone is refused: too small to read. Its shape in pixels: vertical, about as wide as high; square, 3:2 to 2:1; wide, about 4:3. Of a desktop that is half to two thirds of the width: the window's part that matters, without menu bar and tabs, never the whole desktop. Cut between words and rows, not through them.
   - `focus`: a box that stays whole and free of words: a head with its hair, with some room for moving. Or a point [x, y] the camera leans to.
-  - `zoom`: a box to move into, at `zoomAt` seconds of the beat.
+  - `zoom`: a box to move into, at `zoomAt` seconds of the beat; at most 0.8 of the picture's (or the crop's) width and height, else there is nothing to come closer to.
   - `mark`: boxes to highlight, at `markAt`; one box around all lines of a headline (boxes that touch become one). Only on a still picture: they don't scroll along.
   - `hide`: boxes to cover for good. Only on what stands still.
   - `speed`: 2 to 8 for scrolling and waiting; it has no sound of its own then. `mute`: true: the picture without its voice.
   - `quote` or `label`: a line in italics, with or without marks, from `sayAt`. A quote is exactly what is on the screen or said then; your own words are a label.
-- **card**: `kicker`, `number`, `title`, `text`; one or two of them are enough. With a `clip` (`mute` it if it talks) the card lies over the picture, below the head in `focus`; with a `crop` it stands beside or under the screen. A card over a person has room for a number and a title, not for `text` too. Without a voice it stays at most 3 seconds.
+- **chat**: a question by voice and its answer in text, from a recording of a chat. First the words large by their bubble, lit as they are said; then the answer under it, line by line; then `quote` (at most 9 words, exactly from the answer) or `label`. It takes `clip`, `from` and `to` (the question as it is said, at most 12 words: of a longer one the part that asks), `at` (a moment when bubble and answer both stand there, still), `bubble` and `answer` (their boxes; the answer at most 6 lines, without the icons under it), and if you like `mark`, `tag`, `hide`. Measure the boxes: look at that moment large (`sheet x.jpg 42`), each box a little wider than the bubble or the letters; `make.py plan` says when one goes through letters. Waiting for the answer is gone by itself. `{ "type": "chat", "clip": "in.mp4", "from": 34.1, "to": 35.2, "at": 42, "bubble": [0.15, 0.14, 0.81, 0.09], "answer": [0.04, 0.25, 0.92, 0.11], "quote": "Two loaves, Saturday" }`
+- **card**: `kicker`, `number`, `title`, `text`; one or two of them are enough. With a `clip` (`mute` it if it talks) the card lies over the picture, below the head in `focus`; with a `crop` it stands beside or under the screen. A card over a person has room for a number and a title, not for `text` too. Without a voice it stays at most 2.6 seconds.
 - **end**: logo, name, slogan, address; at least 3.2 seconds.
 - `tag` on a clip or card: a short word on its edge (above a screen), gone with the beat; the next beat has the same one: it stays.
 
@@ -65,9 +66,11 @@ The picture is shorter than the voice: it holds its last frame. More than half a
 | a face against the edge, or words over it | `focus` as a box around the head |
 | the voice before or after the mouth | the clip didn't go through `make.py take`, or its words are from before that: both again |
 | a hook with small letters | fewer words; the head leaves them little room |
+| a long time with only the chord | the next question sooner, or a voice under it (`voice`) |
 | a cut that clicks or bites | move `from` or `to` a word; make.py keeps to whole words |
 | many beats of one length | cut the weakest sentence, not a bit of each |
 | a screen that is small | a `crop` of the right shape (above), a shorter title |
 | "The font didn't come" | its name as on fontsource.org, once more; else the nearest open font |
 | a card nobody finishes | fewer words; then `seconds` |
 | the wrong word lit | the words file: correct its start in in.mp4.json |
+| a word cut or lit too late or early | a stutter can start too late, and with drums or hiss under it a word up to 0.7 s early: look at the strip, correct its start |

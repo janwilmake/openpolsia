@@ -48,7 +48,7 @@ function words(b, parent, x, w, h, max, y, by, colours, i) {
   css(e, { left: x, width: w, color: colours.after }); if (top) top.style.marginBottom = "34px";
   const ws = setLines(t, b.words, w, h - more, max);
   e.alone = t.alone; const at = by === "foot" ? y - e.offsetHeight : by === "middle" ? y - e.offsetHeight / 2 : y; css(e, { top: at }); b.under = at + e.offsetHeight;
-  item(e, i ? b.t + 0.02 : -1, b.t + b.d + (isFull(b) && !isFull(B[i + 1] || {}) ? 0.3 : 0), { up: 0, d: 0.01, leave: 0.15, hook: ws, colours, parts: top ? [top] : [], step: 0, first: 0.05 });
+  b.big = e; item(e, i ? b.t + 0.02 : -1, b.t + b.d + (isFull(b) && !isFull(B[i + 1] || {}) ? 0.3 : 0), { up: 0, d: 0.01, leave: 0.15, hook: ws, colours, parts: top ? [top] : [], step: 0, first: 0.05 });
   return at;
 }
 
@@ -91,6 +91,8 @@ function build() {
         const A = R.words, room = A.h - under;
         b.box = { x: R.x, y: R.y, w: R.w, h: R.h }; b.split = true; b.round = flush || !b.whole ? 0 : 40; b.lineX = R.aside ? A.x : -20;
         words(b, $("#texts"), R.aside ? A.x : side, R.aside ? A.w : W - 2 * side, room, tall ? S.hook : S.title, tall ? A.y : A.y + room / 2, tall ? "top" : "middle", on, i);
+        const d = tall && b.whole && !flush ? Math.max(0, end - under - b.under) / 2 : 0; // (screen and words as one group in the middle)
+        if (d) { b.box.y += d; b.under += d; css(b.big, { top: parseFloat(b.big.style.top) + d }); }
         b.say.place(R.aside ? A.x : (W - S.talk) / 2, b.under + gap, "full", false, R.aside);
       } else {
         const w = Math.min(W - 2 * side, wide ? 1400 : 1e9);
@@ -117,13 +119,23 @@ function build() {
       let box = { ...S.box }; const card = b.type === "card", say = b.quote || b.label, talks = b.say.h > 0;
       let aside = wide && !b.whole && (card && !b.w ? talks : r > 0.8 && (talks || say)), tw = aside || b.whole || !wide ? S.talk : 1100;
       let sayE = null, sayH = 0, pe = null;
-      if (say) { sayE = el("say", $("#texts")); css(sayE, { width: tw }); sayE.textContent = b.quote ? F.marks[0] + b.quote + F.marks[1] : b.label; fit(sayE, tw, tall ? 330 : 190, S.say); sayH = sayE.offsetHeight; }
+      const drop = b.tag && b.whole ? 50 : 0, a = { ...S.box, y: S.box.y + drop, h: S.foot - S.box.y - drop }, more = talks ? b.say.h + gap : 0;
+      // (under a screen the quote is as large as the screen leaves room for)
+      const least = tall ? 330 : 190, room = b.whole && !card && !wide ? a.h - a.w * r - gap - more : 0, sayMax = [clamp(room, least, tall ? 640 : 330), S.say * (1 + 0.7 * clamp((room - least) / 200))];
+      if (say) { sayE = el("say", $("#texts")); css(sayE, { width: tw }); sayE.textContent = b.quote ? F.marks[0] + b.quote + F.marks[1] : b.label; fit(sayE, tw, ...sayMax); sayH = sayE.offsetHeight; }
       const texts = b.say.h + sayH + (talks && sayH ? gap * 0.6 : 0);
       if (aside) Object.assign(box, card ? { w: 880 } : beside(r));
       // A screen: whole, with room under or beside it for what is said, quoted or on the card
-      const drop = b.tag && b.whole ? 50 : 0, a = { ...S.box, y: S.box.y + drop, h: S.foot - S.box.y - drop }, more = talks ? b.say.h + gap : 0;
-      const R = b.whole ? screen(r, a, !wide ? 0 : card ? (talks ? Math.max(720, S.talk) : 720) : texts && S.talk, card ? (tall ? 460 : 320) + more : texts, gap) : null;
-      if (R) { box = { x: R.x, y: R.y, w: R.w, h: R.h }; aside = !!R.aside; if (!card && !aside) box.y += (a.h - box.h - (texts && texts + gap)) / 2; }
+      const R = b.whole ? screen(r, a, !wide ? 0 : card ? (talks ? Math.max(720, S.talk) : 720) : (texts || b.ask) && S.talk, card ? (tall ? 460 : 320) + more : b.ask ? (tall ? 560 : 330) : texts, gap) : null;
+      if (R) { box = { x: R.x, y: R.y, w: R.w, h: R.h }; aside = !!R.aside; if (!card && !aside && !b.ask) box.y += (a.h - box.h - (texts && texts + gap)) / 2; }
+      if (b.ask) {
+        // A question by voice: its words large, by its bubble
+        // (now and then on the brand's colour, so that four questions aren't four times the same picture)
+        const A = R.words, last = B.slice(0, i).findLast((x) => x.ask); b.split = !!last && !last.split && !isFull(B[i - 1]) && !B[i - 1].split;
+        words(b, $("#texts"), A.x + 20, A.w - 40, A.h, S.title * 1.1, 0, "top", b.split ? on : { soft: T.soft, after: T.ink, em: T.ink }, i);
+        const h = b.under, free = a.h - box.h - gap - h; if (!aside) box.y += free / 2;
+        css(b.big, { top: aside ? H / 2 + 20 - h / 2 : box.y + box.h + gap });
+      }
       // On the picture, but not on a piece of screen: letters over letters
       let over = !aside && !!b.w && !R && (card || texts > 0);
       if (b.w && !aside && !R) {
@@ -175,7 +187,8 @@ function build() {
     if (b.w) {
       const q = B[i - 1]; b.fresh = fresh; b.from = q?.box;
       // (a screen keeps its own shape on the way, else its sides would fall off)
-      if (b.whole && b.from) { const f = b.from, w = Math.min(f.w, f.h / r), h = w * r; b.from = { x: f.x + (f.w - w) / 2, y: f.y + (f.h - h) / 2, w, h }; }
+      if (b.grow && b.from) b.from = { ...b.from, h: b.from.w * r };
+      else if (b.whole && b.from) { const f = b.from, w = Math.min(f.w, f.h / r), h = w * r; b.from = { x: f.x + (f.w - w) / 2, y: f.y + (f.h - h) / 2, w, h }; }
       b.was = q?.round; b.k = Math.max(b.box.w / b.w, b.box.h / b.h); b.free = veil === null ? b.box.h : veil - b.box.y;
       // What focus keeps is under the words: closer by, the picture can go up
       if (b.keep && b.free < b.box.h) b.k = Math.max(b.k, Math.min(b.k * 1.3, (b.box.h - b.free + 24) / Math.max(0.01, 1 - b.keep[1] - b.keep[3]) / b.h, (0.98 * b.box.w) / (b.keep[2] * b.w), (0.98 * b.free) / (b.keep[3] * b.h)));
