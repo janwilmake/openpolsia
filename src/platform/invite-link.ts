@@ -4,7 +4,7 @@
 // (LINK_EMAIL): whoever opens it first and joins, signed in with a verified
 // address, is in. So it gives less and ends sooner than one by email:
 // - one person, always as a member (never admin, owner or paying): the row's
-//   one acceptance (members.ts acceptInvite) is atomic, so of two who press
+//   one acceptance (invite-accept.ts) is atomic, so of two who press
 //   Join at once one is in, and a link in a group chat lets in one;
 // - INVITE_TTL_MS, a seat of the company while it is open, the limits a day
 //   of invites; 32 random bytes, stored only as a hash: it is shown once,
@@ -46,14 +46,15 @@ import { recordAudit } from "./audit";
 import type { Auth } from "./auth";
 import { brandOfHost, companyBrand } from "./brand";
 import { reserveDailyLimit } from "./caps";
-import { isBlocked, isMissing } from "./claude-org";
+import { isBlocked, isMissing } from "./team-block";
 import { companyDo } from "./company-region";
 import { companyPath } from "./company-path";
 import { b64url, sha256Hex, timingSafeEqual } from "./encode";
 import { hmac } from "./hmac";
+import { acceptInvite } from "./invite-accept";
 import { hostCookie, keyPath, readHostCookie } from "./key-path";
 import { companyCard, companyName, emailVerified, personName, saveInviteWhy, whyOfInvite, type InviteWhy } from "./invite-why";
-import { INVITES_PER_DAY, INVITES_PER_USER_DAY, INVITE_TTL_MS, LINK_EMAIL, acceptInvite, atLeast, insertInvite, roleOf } from "./members";
+import { INVITES_PER_DAY, INVITES_PER_USER_DAY, INVITE_TTL_MS, LINK_EMAIL, atLeast, insertInvite, roleOf } from "./members";
 import { inviteClosedHTML, inviteJoinHTML, inviteSayHTML, inviteShareHTML } from "./pages/invite-pages";
 import { signInRedirect } from "./sign-in";
 import { isPhone, newNonce, startForMember, startPage } from "./start-flow";

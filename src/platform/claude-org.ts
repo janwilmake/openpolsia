@@ -38,9 +38,11 @@ import { attestText, customerDataSince } from "./customer-data";
 import { CODE_MS, codeInDns, dropCode, newCode, putCode, type DomainCode } from "./domain-proof";
 import { b64url, sha256Hex } from "./encode";
 import { accessSql, deleteMember, withMembers } from "./members";
+import { blockKeys, hashedKey, isBlocked, isMissing, PERSON_SQL, personKey } from "./team-block";
 import type { Env } from "./types";
 
 export type AutoConnectEnv = Pick<Env, "DB" | "EMA_FROM" | "EMA_COMPANIES">;
+export { blockKeys, isBlocked, isMissing, PERSON_SQL };
 /** The grant's client_id of a connection by auto-connect (mcp/auto-connect.ts) */
 export { AUTO_CLIENT_ID };
 export const isAutoGrant = (grant: { client_id: string }) => grant.client_id === AUTO_CLIENT_ID;
@@ -138,7 +140,6 @@ export interface Trust {
   created_at: string;
   attested_at: string | null;
 }
-export const isMissing = (e: unknown) => /no such (table|column)/i.test(String((e as Error)?.message ?? e));
 
 /** Nobody could say whether the code is still in the domain's DNS: on this
  *  long after the last yes, then suspended */
@@ -429,27 +430,6 @@ export async function usableGrant(env: AutoConnectEnv, grantId: string, companyI
 }
 
 // ---------- Who left or was removed ----------
-
-/** An address as the block knows it: without a +tag, so bob+2@ is bob@ */
-const personKey = (email: string): string => {
-  const e = email.trim().toLowerCase();
-  const at = e.lastIndexOf("@");
-  const plus = e.indexOf("+");
-  return plus > 0 && plus < at ? e.slice(0, plus) + e.slice(at) : e;
-};
-const hashedKey = async (companyId: string, key: string) => "sha256:" + (await sha256Hex(`team-block:${companyId}:${key}`));
-/** personKey in SQL, for "user" u (a handover's batch: handover.ts; the same
- *  as migration 0162's backfill) */
-export const PERSON_SQL = `lower(CASE WHEN instr(u.email, '+') > 1 THEN substr(u.email, 1, instr(u.email, '+') - 1) || substr(u.email, instr(u.email, '@')) ELSE u.email END)`;
-
-/** The two ways a person can be in team_block */
-export async function blockKeys(companyId: string, email: string): Promise<[string, string]> {
-  const key = personKey(email);
-  return [key, await hashedKey(companyId, key)];
-}
-export async function isBlocked(db: D1Database, companyId: string, email: string): Promise<boolean> {
-  return !!(await db.prepare(`SELECT 1 AS x FROM team_block WHERE company_id = ? AND person IN (?, ?)`).bind(companyId, ...(await blockKeys(companyId, email))).first());
-}
 
 /** Take someone out of the team (members.ts deleteMember; everyone who does
  *  it goes through here: members-test): auto-connect doesn't bring them back

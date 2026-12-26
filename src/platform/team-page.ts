@@ -8,7 +8,8 @@
 import type { Auth } from "./auth";
 import type { TeamCardView } from "./pages/account-pages";
 import { companyPath } from "./company-path";
-import { LINK_EMAIL, atLeast, cameByLink, companyMembersMax, companyPeople, companyWithRole, openInvites, type Role } from "./members";
+import { LINK_EMAIL, atLeast, companyMembersMax, companyPeople, companyWithRole, openInvites, type Role } from "./members";
+import { cameByLink } from "./invite-accept";
 import { sharePath } from "./invite-link";
 import { brandOfHost } from "./brand";
 import { inviteLeftHTML } from "./pages/invite-pages";

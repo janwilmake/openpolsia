@@ -84,6 +84,7 @@ import { recordCountry } from "../platform/founder-country";
 import { reserveDailyLimit } from "../platform/caps";
 import { companyBrand, linkSite } from "../platform/brand";
 import { TASK_MAX, WHY_MAX, companyCard, foreignAddress, inviteMail, posesAsUs, oneLine, personName, saveInviteWhy, whyOfInvite, whysOfCompany } from "../platform/invite-why";
+import { acceptInvite, cameByLink } from "../platform/invite-accept";
 import { BACK_PATH, backCookie, waitingPath } from "../platform/key-path";
 import { startForMember } from "../platform/start-flow";
 import { INVITE_PATH, closedLink, emailReadyLink, hashOf, inviteLinkPage, makeInviteLink, mask, newInviteId, randomToken, sharePath, takeInvite, teamNote, userOf } from "../platform/invite-link";
@@ -103,9 +104,7 @@ import {
   MEMBERS_MAX_PAID,
   TRANSFERS_PER_DAY,
   TRANSFER_TTL_MS,
-  acceptInvite,
   atLeast,
-  cameByLink,
   cancelHandover,
   closeLinksOf,
   companyPeople,

@@ -43,7 +43,7 @@
 // questions' own count ("choice") ended on 16 December 2026: older rows
 // are left out.
 import { keyPath, openPath, sealPath } from "./key-path";
-import { joinedByLinkAt } from "./members";
+import { joinedByLinkAt } from "./invite-accept";
 import { late } from "../late";
 import type { Auth } from "./auth";
 import type { Env } from "./types";
