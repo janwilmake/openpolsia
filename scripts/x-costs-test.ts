@@ -21,6 +21,7 @@ import { fakeCompany } from "./app-fakes";
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
 import { listCards, postDueScheduled } from "../src/platform/cards";
 import { freeKey } from "../src/platform/caps";
+import { xIdAt } from "../src/capabilities/social/inbox-x-dm";
 import { xInbox, X_SKIPPED_NOTE } from "../src/capabilities/social/inbox-x";
 import { whoseHTML } from "../src/capabilities/social/pages/social-connect";
 import { ruleText } from "../src/capabilities/social/post-rule";
@@ -532,6 +533,39 @@ await test("X doesn't answer in the middle of a burst: the rest comes with the n
   globalThis.fetch = real;
   assert.deepEqual(a.ids, range(121, 140));
   assert.deepEqual((await inbox(a.cursor)).ids, range(101, 120));
+});
+
+await test("X refuses the place itself (400): the rest of a burst is dropped with the note and newer mentions come; an old plain place moves to a day ago; a 429, a 5xx or no answer keeps it", async () => {
+  const real = globalThis.fetch;
+  const failing = async (cursor: string, answer: () => Response) => {
+    globalThis.fetch = (async (i: any, o: any) => (String(i?.url || i).includes("/mentions") ? answer() : real(i, o))) as typeof fetch;
+    try {
+      return await inbox(cursor);
+    } finally {
+      globalThis.fetch = real;
+    }
+  };
+  const status = (s: number) => () => new Response("{}", { status: s });
+  fresh(55_000);
+  waiting = range(101, 140);
+  const a = await inbox("100");
+  fund(5_000_000);
+  waiting.push(141);
+  for (const keeps of [status(429), status(500), status(503), () => { throw new TypeError("network"); }]) {
+    const r = await failing(a.cursor!, keeps).catch(() => a);
+    assert.equal(r.cursor, a.cursor);
+    assert.notEqual(inboxNote(), X_SKIPPED_NOTE);
+  }
+  const b = await failing(a.cursor!, status(400));
+  assert.deepEqual([b.ids, b.cursor], [[], "140"]);
+  assert.equal(inboxNote(), X_SKIPPED_NOTE);
+  assert.deepEqual((await inbox(b.cursor)).ids, [141]);
+  const old = await failing("100", status(400));
+  assert.equal(old.cursor, xIdAt(Date.now() - DAY));
+  assert.equal(inboxNote(), X_SKIPPED_NOTE);
+  const recent = xIdAt(Date.now() - 3600_000);
+  assert.equal((await failing(recent, status(400))).cursor, recent, "not back over what was read");
+  assert.equal(spent(), 11 * X_POST_READ_MICROS, "a refused read costs nothing");
 });
 
 await test("the difference of a post without a link given back, then a restart before the card knew: rejected or refused, never more back than was taken", async () => {

@@ -66,7 +66,7 @@ async function readMentions(env: Env, row: AccountRow, since: string | null, siz
   }
   if (r.status !== 200) {
     console.log("x mentions failed", r.status);
-    return null;
+    return r.status === 400 ? { refused: true } : null;
   }
   return r.json;
 }
@@ -124,7 +124,13 @@ export const xInbox: InboxProvider = {
       const ids = got.map((t) => String(t?.id || "")).filter((id) => ID.test(id));
       await releaseDailyAmount(env.DB, "x_read", room.size - Math.min(got.length, room.size), day);
       await room.done(await bookPostReads(env, row.company_id, row.account_id, ids, "a mention read for the inbox"));
-      if (!j) break;
+      // X won't take this place, now or later: on from the burst's newest, or
+      // from a day ago (never back over what was read), and the note says so
+      if (j?.refused && since) {
+        const dayAgo = xIdAt(Date.now() - 86400_000);
+        if (rest || BigInt(dayAgo) > BigInt(since)) [since, rest, skipped] = [rest?.t ?? dayAgo, null, X_SKIPPED_NOTE];
+      }
+      if (!j || j.refused) break;
       data.push(...got);
       for (const u of Array.isArray(j.includes?.users) ? j.includes.users : []) users.set(String(u?.id), u);
       for (const t of Array.isArray(j.includes?.tweets) ? j.includes.tweets : []) tweets.set(String(t?.id), t);
