@@ -1107,7 +1107,7 @@ function teamCard(companyId: string, t: TeamCardView): string {
     return pill + (p.may.includes(x.id) ? `${pays ? "" : "· may pay"}${form(pay, { op: "take", user: x.id }, "Take back")}` : form(pay, { op: "give", user: x.id }, "Let them pay"));
   };
   const row = (x: TeamCardView["people"][number]) =>
-    `<li><span class="name">${escapeHtml(x.email)}${x.byLinkFrom ? `<small>by link from ${escapeHtml(x.byLinkFrom)}</small>` : ""}</span><span class="end">${escapeHtml(x.role)} ${payPart(x)}${x.remove ? form(team, { op: "remove", user: x.id }, "Remove", "sec sm", `Remove ${x.email}? Their AI stops here at once.`) : ""}</span></li>`;
+    `<li><span class="name">${escapeHtml(x.email)}${x.byLinkFrom ? `<small>by link from ${escapeHtml(x.byLinkFrom)}</small>` : ""}</span><span class="end">${escapeHtml(x.role)} ${payPart(x)}${x.remove ? form(team, { op: "remove", user: x.id }, "Remove", "sec sm", `Remove ${x.email}? Their AI stops here at once, and so do all open invite links.`) : ""}</span></li>`;
   const open = (i: TeamCardView["invites"][number]) =>
     `<li><span class="name muted">${i.link ? "Invite link" : escapeHtml(i.email)}<small>from ${escapeHtml(i.by)}, until ${new Date(i.until).toISOString().slice(0, 10)}</small></span><span class="end">${i.link ? "" : "invited"}${i.link ? form(team, { op: "withdraw", id: i.id }, "Withdraw") : ""}</span></li>`;
   const note = !choose

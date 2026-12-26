@@ -24,11 +24,11 @@ import { atOpenprovider } from "./openprovider";
 import { b64url, sha256Hex } from "../../platform/encode";
 import { companyPath } from "../../platform/company-path";
 import { releaseDailyAmount, reserveDailyLimit } from "../../platform/caps";
-import { mailName, personName } from "../../platform/invite-why";
+import { mailName, personName, posesAsUs } from "../../platform/invite-why";
 import { alertOwner } from "../../platform/owner-alert";
 import { isReviewAddress } from "../../platform/review-login";
 import { ipPrefix } from "../../platform/sign-in";
-import { ALL_BRANDS, brandOfHost, type Brand } from "../../platform/brand";
+import { brandOfHost, type Brand } from "../../platform/brand";
 import type { Env } from "../../platform/types";
 import { CONSENT_HEADERS, teamPageHTML } from "../../mcp/pages/mcp-consent";
 import { addressHash } from "../email/outreach";
@@ -224,7 +224,7 @@ export function whoOf(name: string): string {
   // (accents off, 0 and 1 as the letters they pass for)
   const read = n.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/0/g, "o").replace(/1/g, "l");
   const squeezed = read.replace(/[^\p{L}\p{N}]/gu, "");
-  if (POSES.test(squeezed) || POSES_WORD.test(read) || ALL_BRANDS.some((b) => squeezed.includes(b.name.toLowerCase()))) return "Someone";
+  if (POSES.test(squeezed) || POSES_WORD.test(read) || posesAsUs(n)) return "Someone";
   return /^[^\s]+\.\p{L}/u.test(n) && !/\s/.test(n) ? n : (personName(n) ?? "Someone");
 }
 

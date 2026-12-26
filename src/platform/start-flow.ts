@@ -42,6 +42,8 @@
 // migration 0138: a computer, a phone, or the browser inside an app). The
 // questions' own count ("choice") ended on 16 December 2026: older rows
 // are left out.
+import { keyPath, openPath, sealPath } from "./key-path";
+import { joinedByLinkAt } from "./members";
 import { late } from "../late";
 import type { Auth } from "./auth";
 import type { Env } from "./types";
@@ -456,6 +458,7 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   const nonce = newNonce();
   const view: StartView = { brand, lang, nonce, phone: isPhone(request), android: isAndroid(request), us: request.cf?.country === "US", inApp: !!inAppOf(request), path: p + (url.searchParams.has("more") ? "?more=1" : "") };
   if (step !== "done") view.joined = await joinedName(env.DB, userId, flow);
+  if (step === "ai" || step === "done") view.joinedAs = await justJoined(env.DB, userId, flow, String(session.user.email || ""));
   if (step === "socials") {
     const socials = view.joined ? await socialsToAdd(env, userId, true) : null;
     if (!socials) return see(await aiStep(env.DB, userId));
@@ -505,6 +508,8 @@ const APP_NAMES: Record<InApp, string | null> = { x: "X", instagram: "Instagram"
 interface Carried {
   s: FirstTouch | null;
   n: string;
+  /** n, when it holds a link's key: sealed with the code (key-path.ts) */
+  k?: string;
   /** The address given in the field (waitlist.ts), when next is a page that keeps it (takesLink) */
   w?: string | null;
 }
@@ -522,7 +527,7 @@ export async function carryToBrowser(request: Request, env: Env, url: URL, next:
   const code = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, "-").replace(/\//g, "_");
   // Where to go after: only where an emailed link may go (a short address; else the dashboard)
   const n = linkNext(next, url.origin);
-  const data: Carried = { s: readFirstTouch(request.headers.get("cookie")) ?? firstTouchOf(request, url), n, w: takesLink(n) ? waitlistGiven(request, url) : null };
+  const data: Carried = { s: readFirstTouch(request.headers.get("cookie")) ?? firstTouchOf(request, url), ...(keyPath(n) ? { n: START_PATH, k: await sealPath(code, n) } : { n }), w: takesLink(n) ? waitlistGiven(request, url) : null };
   const now = Date.now();
   try {
     await env.DB.batch([
@@ -546,8 +551,8 @@ async function carriedBy(db: D1Database, code: string, take: boolean): Promise<C
     .catch(() => null);
   if (!row) return null;
   try {
-    const o = JSON.parse(row.data) as { s?: FirstTouch | null; n?: unknown; w?: unknown };
-    return { s: o.s ? readFirstTouch(firstTouchHeader(o.s)) : null, n: typeof o.n === "string" ? o.n : START_PATH, w: waitlistUrl(o.w) };
+    const o = JSON.parse(row.data) as { s?: FirstTouch | null; n?: unknown; k?: unknown; w?: unknown };
+    return { s: o.s ? readFirstTouch(firstTouchHeader(o.s)) : null, n: (o.k ? await openPath(code, o.k) : null) ?? (typeof o.n === "string" ? o.n : START_PATH), w: waitlistUrl(o.w) };
   } catch {
     return null;
   }
@@ -670,6 +675,16 @@ async function joinedName(db: D1Database, userId: string, flow: StartFlow | null
   if (flow?.method !== INVITED) return null;
   const c = await companyOf(db, userId, flow);
   return c?.how === "join" ? c.name : null;
+}
+
+/** Who came in by a link today, as which account, and the way out again (a
+ *  wrong account picked at the sign-in; team-page.ts leave) */
+const JUST_MS = 86400_000;
+async function justJoined(db: D1Database, userId: string, flow: StartFlow | null, email: string): Promise<StartView["joinedAs"]> {
+  const c = await companyOf(db, userId, flow);
+  if (c?.how !== "join") return null;
+  const at = await joinedByLinkAt(db, c.id, userId);
+  return at && Date.now() - at < JUST_MS ? { email, companyId: c.id, company: c.name } : null;
 }
 
 /** What the install page asks and says, for the signed-in user only. */

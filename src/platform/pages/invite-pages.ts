@@ -38,28 +38,25 @@ const card = (v: StartView, n: InviteNames) =>
     .map(([k, x]) => `\n<meta property="${k}" content="${esc(x)}">`)
     .join("") + `\n<meta name="twitter:card" content="summary">`;
 
-/** The link's own page. signedIn: null, to sign in first (nothing is told
- *  but the names); else the button that joins. */
-export function inviteJoinHTML(v: StartView, o: InviteNames & { signedIn: { email: string; inviter: string; why: string | null } | null }): string {
+/** The link's own page, with the button that joins. signedInAs: null, it
+ *  goes by the sign-in first (then the inviter's address comes masked);
+ *  what they agree to is all here, they may not see it again. */
+export function inviteJoinHTML(v: StartView, o: InviteNames & { inviter: string; why: string | null; signedInAs: string | null }): string {
   const s = stringsOf(v.lang);
   const w = s.invite;
   const x = vars(v, o);
   const title = titleOf(v, o);
   const next = `/sign-in?next=${encodeURIComponent(v.path)}`;
-  const join = esc(fill(w.join, x));
-  const me = o.signedIn;
   return shell(
     v,
     title,
     `<h1>${esc(title)}</h1>
-${me ? `<p class="who">${esc(me.inviter)}</p>${me.why ? `<p class="quote">${esc(me.why)}</p>` : ""}` : `<p>${esc(fill(w.what, x))}</p>`}
+<p class="who">${esc(o.inviter)}</p>${o.why ? `<p class="quote">${esc(o.why)}</p>` : ""}<p>${esc(fill(w.what, x))}</p>
 <ul class="points"><li>${esc(w.sees)}</li><li>${esc(fill(w.socials, x))}</li><li>${esc(w.free)}</li></ul>
-${
-  me
-    ? `<form method="post" action="${esc(v.path)}"><button class="btn full" type="submit">${join}</button></form>
-<p class="foot"><span>${esc(fill(s.signIn.signedInAs, { email: me.email }))}</span><a href="${esc(next)}&amp;switch=1">${esc(w.other)}</a></p>`
-    : `<p><a class="btn full" href="${esc(next)}">${join}</a></p>`
-}`,
+<form method="post" action="${esc(v.path)}"><button class="btn full" type="submit">${esc(fill(w.join, x))}</button></form>${
+      o.signedInAs ? `
+<p class="foot"><span>${esc(fill(s.signIn.signedInAs, { email: o.signedInAs }))}</span><a href="${esc(next)}&amp;switch=1">${esc(w.other)}</a></p>` : ""
+    }`,
     { css: CSS, head: card(v, o) }
   );
 }
@@ -98,11 +95,17 @@ const SHARE_SCRIPT = (text: string, url: string, path: string) => `
 })();
 `;
 
-/** A link that doesn't work (any reason: the same words), or too many of those */
-export function inviteClosedHTML(v: StartView, tries: boolean): string {
-  const s = stringsOf(v.lang);
-  const title = tries ? s.signIn.triesTitle : s.invite.closedTitle;
-  return shell(v, title, `<h1>${esc(title)}</h1><p>${esc(tries ? s.invite.tomorrow : s.invite.closed)}</p>`, { css: CSS, still: true });
+/** A link that doesn't work (any reason: the same words) */
+export function inviteClosedHTML(v: StartView): string {
+  const w = stringsOf(v.lang).invite;
+  return shell(v, w.closedTitle, `<h1>${esc(w.closedTitle)}</h1><p>${esc(w.closed)}</p>`, { css: CSS, still: true });
+}
+
+/** They left again (a wrong account at the sign-in) */
+export function inviteLeftHTML(v: StartView, company: string): string {
+  const w = stringsOf(v.lang).invite;
+  const title = fill(w.left, { company });
+  return shell(v, title, `<h1>${esc(title)}</h1><p>${esc(w.leftNext)}</p>`, { css: CSS, still: true });
 }
 
 /** To the signed-in friend: why they can't join by this link now */

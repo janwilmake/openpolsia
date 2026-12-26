@@ -83,9 +83,10 @@ import { recordAccepted, unacceptedTerms } from "../platform/terms-versions";
 import { recordCountry } from "../platform/founder-country";
 import { reserveDailyLimit } from "../platform/caps";
 import { companyBrand, linkSite } from "../platform/brand";
-import { TASK_MAX, WHY_MAX, companyCard, foreignAddress, inviteMail, oneLine, personName, saveInviteWhy, whyOfInvite, whysOfCompany } from "../platform/invite-why";
+import { TASK_MAX, WHY_MAX, companyCard, foreignAddress, inviteMail, posesAsUs, oneLine, personName, saveInviteWhy, whyOfInvite, whysOfCompany } from "../platform/invite-why";
+import { BACK_PATH, backCookie, waitingPath } from "../platform/key-path";
 import { startForMember } from "../platform/start-flow";
-import { INVITE_PATH, closedLink, emailReadyLink, hashOf, inviteLinkPage, makeInviteLink, newInviteId, randomToken, sharePath, takeInvite, teamNote, tooManyWrong, userOf } from "../platform/invite-link";
+import { INVITE_PATH, closedLink, emailReadyLink, hashOf, inviteLinkPage, makeInviteLink, mask, newInviteId, randomToken, sharePath, takeInvite, teamNote, userOf } from "../platform/invite-link";
 import { sendPlatformEmail as sendMail } from "../capabilities/email/mail";
 import { isEvalGrant } from "./mcp-oauth";
 import { closeCompanyWalletStatement } from "../capabilities/payments/wallet";
@@ -231,7 +232,6 @@ const answer = (v: unknown, isError = false): McpCallAnswer => ({ content: [{ ty
 const fail = (error: string, extra: Record<string, unknown> = {}) => answer({ error, ...extra }, true);
 const article = (r: Role) => (r === "admin" ? "an admin" : r === "owner" ? "the owner" : "a member");
 const NOT_ON = "Teams aren't switched on yet. Try again later.";
-const mask = (email: string) => email.replace(/^(.)[^@]*(@.*)$/, "$1***$2");
 /** An owner invite, in list and in invite's answer */
 const HANDOVER_INVITE = "invited as owner (handover)";
 
@@ -304,6 +304,8 @@ const stubOf = (env: Env, companyId: string) => companyDo(env, companyId) as unk
 function handoverMailOf(v: { to: string; url: string; company: string; by: { email: string; name: string | null; verified?: boolean }; carries: HandoverCarries; origin: string; invite: boolean; days: number }) {
   const name = personName(v.by.name);
   const from = name || v.by.email;
+  // (one that could pass for us isn't said: invite-why.ts)
+  if (posesAsUs(v.company)) v = { ...v, company: "a company" };
   return {
     to: v.to,
     subject: `${from} wants to hand ${v.company} over to you`,
@@ -406,13 +408,14 @@ export async function withdrawLink(env: Env, waitUntil: (p: Promise<unknown>) =>
 }
 
 /** Someone out of the team, with all that stops (the tool; the company's
- *  page). The caller checked who may. by: null, they left themselves. null: not in it any more */
+ *  page), also every open invite link when an admin did it. The caller checked
+ *  who may. by: null, they left themselves. null: not in it any more */
 export async function takeOut(
   env: Env,
   waitUntil: (p: Promise<unknown>) => void,
   v: { companyId: string; person: { id: string; email: string; role: Role }; by: string | null }
 ): Promise<{ passesEnded: boolean; linksEnded: boolean; disconnected: number } | null> {
-  if (!(await removeFromTeam(env.DB, v.companyId, v.person.id))) return null;
+  if (!(await removeFromTeam(env.DB, v.companyId, v.person.id, { thrownOut: v.by !== null }))) return null;
   // Every env.COMPANY pass ends (team-shrank.ts); customers stay signed in
   const passesEnded = await teamShrank(env, v.companyId);
   // Every repo clone and push link and every preview address they knew stop
@@ -817,7 +820,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
         ...(linksEnded ? {} : { repoLinks: LINKS_LATER }),
         note: self
           ? `You left "${c.name}": this connection no longer reaches it.`
-          : `Their agent no longer reaches "${c.name}"${linksEnded ? `, and every repo clone and push link and preview address stopped (the team's too: make new ones with listRepos clone; listApps shows the new preview addresses)` : ""}.${disconnected ? ` ${disconnected} of their social accounts stopped here.` : ""} Files, emails or keys they copied while in the team stay with them: replace secrets they could see.`
+          : `Their agent no longer reaches "${c.name}"${linksEnded ? `, and every repo clone and push link and preview address stopped (the team's too: make new ones with listRepos clone; listApps shows the new preview addresses)` : ""}.${disconnected ? ` ${disconnected} of their social accounts stopped here.` : ""} Open invite links no longer work. Files, emails or keys they copied while in the team stay with them: replace secrets they could see.`
       });
     }
 
@@ -1071,9 +1074,14 @@ export async function handleInviteLink(request: Request, env: Env, ctx: Pick<Exe
   if (!["GET", "HEAD", "POST"].includes(request.method)) return pageOf("Not here", "Open the link in your browser.", 405);
   const key = url.pathname.slice(INVITE_PATH.length);
   if (INVITE_ID.test(key)) return ownInvite(request, env, ctx, url, auth, key);
+  // Back from Google or Microsoft: to the link that waits here (key-path.ts)
+  if (url.pathname === BACK_PATH) {
+    const to = waitingPath(request);
+    if (!to || request.method !== "GET") return closedLink(request, url);
+    return new Response(null, { status: 303, headers: { Location: to, "Set-Cookie": backCookie(url, null), "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
+  }
   const m = key.match(INVITE_TOKEN);
   if (!m) return closedLink(request, url);
-  if (await tooManyWrong(request, env)) return closedLink(request, url, true);
   return invitePage(request, env, ctx, url, auth, await hashOf("invite", m[1]), m[1], undefined, !!m[2]);
 }
 
@@ -1161,6 +1169,8 @@ export async function invitePage(request: Request, env: Env, ctx: Pick<Execution
   // One without an email address (or none at all: the same words): invite-link.ts
   if (token && !chat && (!row || row.email === LINK_EMAIL)) return inviteLinkPage(request, env, ctx, url, auth, row, hash, token, share);
   if (token && share) return closedLink(request, url);
+  // A name that could pass for us isn't said on our own page (invite-why.ts)
+  if (row && posesAsUs(row.name)) row.name = "a company";
   const form = request.method === "POST" ? await request.formData().catch(() => null) : null;
   const intent = String(form?.get("intent") || "");
   if (!row) return pageOf("Unknown link", "This invite doesn't exist, or its company is gone.", 404);

@@ -454,8 +454,9 @@ export async function isBlocked(db: D1Database, companyId: string, email: string
 /** Take someone out of the team (members.ts deleteMember; everyone who does
  *  it goes through here: members-test): auto-connect doesn't bring them back
  *  by themselves, and the connection it gave ends. hidden: their account is
- *  being deleted, so only a hash of the address stays. */
-export async function removeFromTeam(db: D1Database, companyId: string, userId: string, o: { hidden?: boolean } = {}): Promise<boolean> {
+ *  being deleted, so only a hash of the address stays. thrownOut: by an
+ *  admin, so every open invite link goes too (they may have one). */
+export async function removeFromTeam(db: D1Database, companyId: string, userId: string, o: { hidden?: boolean; thrownOut?: boolean } = {}): Promise<boolean> {
   try {
     const u = await db.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(userId).first<{ email: string | null }>();
     if (u?.email) {
@@ -466,7 +467,7 @@ export async function removeFromTeam(db: D1Database, companyId: string, userId: 
   } catch (e) {
     if (!isMissing(e)) throw e;
   }
-  const gone = await deleteMember(db, companyId, userId);
+  const gone = await deleteMember(db, companyId, userId, !!o.thrownOut);
   await endGrants(db, `company_id = ? AND user_id = ?`, companyId, userId).catch((e) => {
     if (!isMissing(e)) console.error("auto-connect: connections of who left not ended", String(e).slice(0, 120));
   });

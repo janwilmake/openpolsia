@@ -1,7 +1,8 @@
 // The Team card on a company's page (pages/account-pages.ts teamCard), for
 // the owner and admins: who is in, who came by a link, the open invites. Its
 // buttons, plain form posts from that page only: make an invite link (on to
-// its share page), withdraw an open one, take someone out. The same
+// its share page), withdraw an open one, take someone out. And for who just
+// came in by a link, from the steps after it: leave. The same
 // functions and rules as the members tool (mcp-members.ts); roles, invites
 // by email and handovers stay there. Who pays is payer-routes.ts's (/pay).
 import type { Auth } from "./auth";
@@ -9,6 +10,10 @@ import type { TeamCardView } from "./pages/account-pages";
 import { companyPath } from "./company-path";
 import { LINK_EMAIL, atLeast, cameByLink, companyMembersMax, companyPeople, companyWithRole, openInvites, type Role } from "./members";
 import { sharePath } from "./invite-link";
+import { brandOfHost } from "./brand";
+import { inviteLeftHTML } from "./pages/invite-pages";
+import { isPhone, newNonce, startPage } from "./start-flow";
+import { langOf } from "./strings";
 import type { Env } from "./types";
 import { newLink, takeOut, withdrawLink } from "../mcp/mcp-members";
 import { CONSENT_HEADERS, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
@@ -50,13 +55,21 @@ export async function handleTeamPage(request: Request, env: Env, ctx: Pick<Execu
   try {
     id = decodeURIComponent(m[1]);
   } catch {}
-  const c = await companyWithRole<{ id: string; name: string; slug: string }>(env.DB, id, session.user.id, "admin", "c.id, c.name, c.slug");
-  if (!c) return page("Not yours", "Only the company's owner and admins change this.", 404);
-  back.href = companyPath(c, "#team");
   const form = new URLSearchParams((await request.text().catch(() => "")).slice(0, 2000));
   const waitUntil = (p: Promise<unknown>) => ctx.waitUntil(p);
   const me = { id: session.user.id, email: session.user.email };
   const op = form.get("op");
+  // Out again, right after joining by a link as the wrong account (start-pages.ts joinedAs)
+  if (op === "leave") {
+    const mine = await companyWithRole<{ id: string; name: string }>(env.DB, id, me.id, "member", "c.id, c.name");
+    if (!mine || mine.role === "owner") return page("Not yours", "You aren't a member of this company.", 404);
+    await takeOut(env, waitUntil, { companyId: mine.id, person: { ...me, role: mine.role }, by: null });
+    const v = { brand: brandOfHost(url.hostname), lang: langOf(request), phone: isPhone(request), nonce: newNonce(), path: "/" };
+    return startPage(inviteLeftHTML(v, mine.name), { nonce: v.nonce });
+  }
+  const c = await companyWithRole<{ id: string; name: string; slug: string }>(env.DB, id, session.user.id, "admin", "c.id, c.name, c.slug");
+  if (!c) return page("Not yours", "Only the company's owner and admins change this.", 404);
+  back.href = companyPath(c, "#team");
   if (op === "link") {
     const made = await newLink(env, { companyId: c.id, by: me, origin: url.origin });
     if ("error" in made) return page("Not today", made.error, 429);

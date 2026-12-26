@@ -82,6 +82,16 @@ export const UNRELEASED_SKILL_FILES: readonly string[] = ["start-my-business/mov
  *  keeps it]. Plain text (quotes and newlines as they read); every place it
  *  is in goes back. "" as the second: /mcp has no such part. Each must be
  *  found where it is said to be (mcp-freeze-test.ts). */
+/** A working tool's schema for the error of a call by its own name (an old
+ *  chat's): without the values above, at every address */
+export function releasedSchema<T extends object>(tool: string, schema: T): T {
+  const properties = { ...((schema as { properties?: Record<string, { enum?: string[] }> }).properties ?? {}) };
+  for (const u of Object.values(UNRELEASED))
+    if (u.tool === tool)
+      for (const [k, values] of Object.entries(u.values ?? {})) if (properties[k]?.enum) properties[k] = { ...properties[k], enum: properties[k].enum!.filter((v) => !values.includes(v)) };
+  return { ...schema, properties };
+}
+
 export type TextEdit = readonly [latest: string, released: string];
 
 /** A listed tool's texts (its description, its inputSchema's and

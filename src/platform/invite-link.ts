@@ -9,31 +9,50 @@
 // - INVITE_TTL_MS, a seat of the company while it is open, the limits a day
 //   of invites; 32 random bytes, stored only as a hash: it is shown once,
 //   when it is made;
-// - opening it changes nothing (link previews, mail scanners); only the
-//   signed-in person's own click on this site joins (fromHere);
+// - opening it changes nothing (link previews, mail scanners): the person's
+//   own click on Join on this site does. Signed out, that click is kept
+//   through the sign-in (the cookie below), so they press once;
 // - it works while who made it is the owner or an admin: a removal, a lower
-//   role and a handover also withdraw it (members.ts closeLinks), so it
+//   role and a handover also withdraw it (members.ts closeLinksOf), so it
 //   doesn't come back with them;
-// - someone who was removed or left (claude-org.ts team_block) doesn't come
-//   back by a link, only by an invite to their address;
+// - an address that was removed or left (claude-org.ts team_block) doesn't
+//   come back by a link, only by an invite to it. The same person with
+//   another address would: so taking someone out withdraws every open link of
+//   the company, and a new one is for whoever its maker gives it to;
 // - who made it hears at once who joined, with the way to remove them.
 // A link that is unknown, used, withdrawn or too old says the same words.
+// No limit on wrong ones: a key of 256 bits isn't guessed, and people share
+// an address. On the way through the sign-in the key stays out of the
+// database too (key-path.ts).
+//
+// Pressed Join, then signed in (JOIN_COOKIE): signed, for this link only,
+// JOIN_MS, one use, set only by a same-origin POST. It joins only when
+// - the session is newer than the press (this sign-in was for it);
+// - Google or Microsoft made that session (their state is bound to this
+//   browser), or a link emailed to the address this browser asked for after
+//   the press (boundTo): so a sign-in link someone else sent can't put their
+//   account in the company;
+// - the account has no social accounts of its own: the company could use
+//   those, so its owner reads that page signed in, and presses there.
+// Else, and in another browser: the page with the button.
 //
 // Two pages (pages/invite-pages.ts, in the visitor's language): the link's
 // own, and /share under it, for who made it: the phone's share sheet,
 // WhatsApp, text, email, copy. We send nothing: the person shares it.
-import { ipLimitKey } from "../capabilities/git/repos-host";
+import { personalSocials } from "../capabilities/social/account-socials";
 import { isSharing } from "../capabilities/payments/stripe-sharing";
 import { sendPlatformEmail as sendMail } from "../capabilities/email/mail";
 import { recordAudit } from "./audit";
 import type { Auth } from "./auth";
 import { brandOfHost, companyBrand } from "./brand";
-import { capDay, reserveDailyLimit } from "./caps";
+import { reserveDailyLimit } from "./caps";
 import { isBlocked, isMissing } from "./claude-org";
 import { companyDo } from "./company-region";
 import { companyPath } from "./company-path";
-import { b64url, sha256Hex } from "./encode";
-import { companyCard, emailVerified, mailName, personName, saveInviteWhy, whyOfInvite, type InviteWhy } from "./invite-why";
+import { b64url, sha256Hex, timingSafeEqual } from "./encode";
+import { hmac } from "./hmac";
+import { hostCookie, keyPath, readHostCookie } from "./key-path";
+import { companyCard, companyName, emailVerified, personName, saveInviteWhy, whyOfInvite, type InviteWhy } from "./invite-why";
 import { INVITES_PER_DAY, INVITES_PER_USER_DAY, INVITE_TTL_MS, LINK_EMAIL, acceptInvite, atLeast, insertInvite, roleOf } from "./members";
 import { inviteClosedHTML, inviteJoinHTML, inviteSayHTML, inviteShareHTML } from "./pages/invite-pages";
 import { signInRedirect } from "./sign-in";
@@ -42,13 +61,13 @@ import { langOf, langSwitch } from "./strings";
 import type { Env } from "./types";
 
 export const INVITE_PATH = "/invite/";
-/** Wrong links one address (an IPv6 one by its /64) may open a day */
-export const WRONG_LINKS_PER_IP_DAY = 100;
 
 // ---------- Shared by every invite and transfer (mcp-members.ts) ----------
 
 export const hashOf = (kind: string, s: string) => sha256Hex(`team-${kind}:` + s);
 export const randomToken = (prefix: string) => prefix + b64url(crypto.getRandomValues(new Uint8Array(32)));
+/** An address as someone else may see it: b***@example.com */
+export const mask = (email: string) => email.replace(/^(.)[^@]*(@.*)$/, "$1***$2");
 export const newInviteId = () => "inv_" + b64url(crypto.getRandomValues(new Uint8Array(9)));
 
 /** A line in the company's log, with who did it (best effort). */
@@ -130,14 +149,6 @@ export interface InviteLinkRow {
   name: string;
 }
 
-const wrongKey = (request: Request) => ipLimitKey(request.headers.get("cf-connecting-ip"), "invite_wrong_ip");
-
-/** Too many wrong links from this address today: no more is looked up */
-export async function tooManyWrong(request: Request, env: Env): Promise<boolean> {
-  const n = await env.DB.prepare(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`).bind(capDay(), await wrongKey(request)).first<{ n: number }>().catch(() => null);
-  return Number(n?.n) >= WRONG_LINKS_PER_IP_DAY;
-}
-
 /** The person's own click on a page of ours: a browser that says so (worker.ts
  *  isCrossSiteWrite lets a post without either header through; Join doesn't) */
 const fromHere = (request: Request, url: URL): boolean => {
@@ -151,41 +162,132 @@ const see = (to: string) => new Response(null, { status: 303, headers: { Locatio
 const viewOf = (request: Request, url: URL, path: string) => ({ brand: brandOfHost(url.hostname), lang: langOf(request), phone: isPhone(request), nonce: newNonce(), path });
 
 /** Unknown, used, withdrawn, too old: the same page, so it tells nothing */
-export const closedLink = (request: Request, url: URL, tries = false): Response => {
+export const closedLink = (request: Request, url: URL): Response => {
   const v = viewOf(request, url, "/");
-  return startPage(inviteClosedHTML(v, tries), { nonce: v.nonce, status: tries ? 429 : 410 });
+  return startPage(inviteClosedHTML(v), { nonce: v.nonce, status: 410 });
 };
 
+/** Still for someone: not used or withdrawn, in time, its maker still an admin or the owner */
+const isOpen = async (db: D1Database, row: InviteLinkRow): Promise<boolean> =>
+  !row.accepted_at && !row.revoked_at && row.expires_at > Date.now() && atLeast(await roleOf(db, row.company_id, row.invited_by), "admin");
+
+/** Names as in the invite's email: no address in them, none that could pass
+ *  for us. A company without one ("Firmkit Security"): the team of who invites */
+async function namesOf(db: D1Database, row: InviteLinkRow) {
+  const by = await userOf(db, row.invited_by);
+  const card = await companyCard(db, row.company_id);
+  const name = personName(by?.name);
+  return { by, slug: card.slug, names: { by: name, company: companyName(row.name, card) ?? (name ? `Team ${name}` : "Team") } };
+}
+
+/** The company of an open link, for the sign-in page on the way to it
+ *  (sign-in.ts). null: any other page, or a link that doesn't work */
+export async function linkCompany(db: D1Database, next: string): Promise<string | null> {
+  const path = keyPath(next);
+  if (!path?.startsWith(INVITE_PATH)) return null;
+  try {
+    const row = await db
+      .prepare(`SELECT i.id, i.company_id, i.invited_by, i.expires_at, i.accepted_at, i.accepted_by, i.revoked_at, c.name FROM company_invite i JOIN "company" c ON c.id = i.company_id WHERE i.token_hash = ? AND i.email = ''`)
+      .bind(await hashOf("invite", path.slice(INVITE_PATH.length)))
+      .first<InviteLinkRow>();
+    return row && (await isOpen(db, row)) ? (await namesOf(db, row)).names.company : null;
+  } catch {
+    return null;
+  }
+}
+
+// ---------- Join, pressed before the sign-in ----------
+
+const JOIN_COOKIE = "op_join";
+export const JOIN_MS = 10 * 60_000;
+interface Press {
+  /** The link's hash */
+  hash: string;
+  at: number;
+  once: string;
+  /** The address a sign-in link was asked for after it, hashed; "" none */
+  to: string;
+}
+const pressMac = async (env: Env, body: string) => b64url(await hmac(env.BETTER_AUTH_SECRET, "invite-join|" + body));
+const addressKey = (email: string) => sha256Hex("invite-join-to:" + email.trim().toLowerCase());
+async function pressCookie(env: Env, url: URL, p: Press): Promise<string> {
+  const body = [p.hash, p.at, p.once, p.to].join(".");
+  return hostCookie(url, JOIN_COOKIE, `${body}.${await pressMac(env, body)}`, Math.max(1, Math.ceil((p.at + JOIN_MS - Date.now()) / 1000)));
+}
+async function pressOf(request: Request, env: Env): Promise<Press | null> {
+  const v = readHostCookie(request, JOIN_COOKIE) ?? "";
+  const i = v.lastIndexOf(".");
+  if (i < 0 || !timingSafeEqual(v.slice(i + 1), await pressMac(env, v.slice(0, i)))) return null;
+  const [hash, at, once, to] = v.slice(0, i).split(".");
+  const age = Date.now() - Number(at);
+  return age >= 0 && age <= JOIN_MS ? { hash, at: Number(at), once, to } : null;
+}
+
+/** A sign-in link was asked for in this browser (sign-in.ts): the press goes
+ *  with that address only. null: nothing pressed here */
+export async function boundTo(request: Request, env: Env, url: URL, email: string): Promise<string | null> {
+  const p = await pressOf(request, env);
+  return p && pressCookie(env, url, { ...p, to: await addressKey(email) });
+}
+
+/** This visit finishes the press (the rules at the top); it is used up by asking */
+async function finishesPress(request: Request, env: Env, hash: string, session: { id: string; createdAt: Date | string }, user: { id: string; email: string }): Promise<boolean> {
+  const p = request.method === "GET" ? await pressOf(request, env) : null;
+  if (!p || p.hash !== hash || !(new Date(session.createdAt).getTime() >= p.at)) return false;
+  try {
+    const how = (await env.DB.prepare(`SELECT sign_in FROM "session" WHERE id = ?`).bind(session.id).first<{ sign_in: string | null }>())?.sign_in;
+    const mine = p.to === (await addressKey(user.email));
+    if (p.to ? !mine : how !== "google" && how !== "microsoft") return false;
+    if ((await personalSocials(env, user.id)).some((n) => n.accounts.length)) return false;
+    // (by the day of the press, so midnight doesn't give a second use)
+    return !!(await env.DB.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, ?, 1) ON CONFLICT(day, kind) DO NOTHING RETURNING n`).bind(new Date(p.at).toISOString().slice(0, 10), `invite_join:${p.once}`).first());
+  } catch (e) {
+    console.error("invite link: the press not read", String(e).slice(0, 120));
+    return false;
+  }
+}
+
 /** /invite/<token> and /invite/<token>/share of a link (row: null, there is
- *  none). GET shows, only the POST joins. */
+ *  none). Any answer to someone signed in ends the press in their cookie. */
 export async function inviteLinkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth, row: InviteLinkRow | null, hash: string, token: string, share: boolean): Promise<Response> {
-  const db = env.DB;
   const switched = langSwitch(request, url);
   if (switched) return switched;
-  if (!row) {
-    await reserveDailyLimit(db, await wrongKey(request), WRONG_LINKS_PER_IP_DAY);
-    return closedLink(request, url);
-  }
+  const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
+  const res = await answerLink(request, env, ctx, url, session, row, hash, token, share);
+  if (session && readHostCookie(request, JOIN_COOKIE) !== null) res.headers.append("Set-Cookie", hostCookie(url, JOIN_COOKIE, "", 0));
+  return res;
+}
+
+type Session = Awaited<ReturnType<Auth["api"]["getSession"]>>;
+/** GET shows, and joins only to finish a press; the POST joins */
+async function answerLink(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, session: Session, row: InviteLinkRow | null, hash: string, token: string, share: boolean): Promise<Response> {
+  const db = env.DB;
+  if (!row) return closedLink(request, url);
   const path = INVITE_PATH + token;
   const view = viewOf(request, url, path);
   const post = request.method === "POST";
   const onward = async (userId: string) => see(await startForMember(env, request, userId, row.company_id, view.brand, { byLink: true }));
-  const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
   const user = session ? { id: session.user.id, email: String(session.user.email || "") } : null;
   const mine = user ? await roleOf(db, row.company_id, user.id) : null;
   // Who came in by it opens it again: on where they were
   if (user && mine && row.accepted_by === user.id) return onward(user.id);
-  const open = !row.accepted_at && !row.revoked_at && row.expires_at > Date.now() && atLeast(await roleOf(db, row.company_id, row.invited_by), "admin");
-  if (!open) return closedLink(request, url);
-  const by = await userOf(db, row.invited_by);
-  const card = await companyCard(db, row.company_id);
-  // Names as in the invite's email: no address in them
-  const names = { by: personName(by?.name), company: mailName(row.name, card.hosts) ?? card.slug ?? "a company" };
+  if (!(await isOpen(db, row))) return closedLink(request, url);
+  const { by, slug, names } = await namesOf(db, row);
   if (share) {
     if (post) return closedLink(request, url);
     return startPage(inviteShareHTML(view, { ...names, url: url.origin + path, until: row.expires_at }), { nonce: view.nonce });
   }
-  if (!user) return post ? signInRedirect(request, path) : startPage(inviteJoinHTML(view, { ...names, signedIn: null }), { nonce: view.nonce });
+  const page = async (signedInAs: string | null) => {
+    const { why } = await whyOfInvite(db, row.id);
+    const inviter = by?.email ?? "";
+    return startPage(inviteJoinHTML(view, { ...names, why, inviter: signedInAs ? inviter : mask(inviter), signedInAs }), { nonce: view.nonce });
+  };
+  if (!user) {
+    if (!post) return page(null);
+    const res = signInRedirect(request, path);
+    if (fromHere(request, url)) res.headers.append("Set-Cookie", await pressCookie(env, url, { hash, at: Date.now(), once: b64url(crypto.getRandomValues(new Uint8Array(12))), to: "" }));
+    return res;
+  }
 
   // --- Signed in ---
   // In already: who manages the team shares it, a member goes on
@@ -197,11 +299,8 @@ export async function inviteLinkPage(request: Request, env: Env, ctx: Pick<Execu
     throw e;
   });
   if (blocked) return say("blocked", 403);
-  if (!post) {
-    const { why } = await whyOfInvite(db, row.id);
-    return startPage(inviteJoinHTML(view, { ...names, signedIn: { email: user.email, inviter: by?.email ?? "", why } }), { nonce: view.nonce });
-  }
-  if (!fromHere(request, url)) return see(path);
+  if (post && !fromHere(request, url)) return see(path);
+  if (!post && !(await finishesPress(request, env, hash, session!.session, user))) return page(user.email);
   if (await isSharing(db, row.company_id)) return say("wait", 409);
   if (!(await acceptInvite(db, hash, user))) {
     const now = await db.prepare(`SELECT accepted_at, accepted_by, revoked_at FROM company_invite WHERE token_hash = ?`).bind(hash).first<Pick<InviteLinkRow, "accepted_at" | "accepted_by" | "revoked_at">>();
@@ -211,7 +310,7 @@ export async function inviteLinkPage(request: Request, env: Env, ctx: Pick<Execu
   }
   ctx.waitUntil(teamNote(env, row.company_id, `${user.email} joined as a member (by ${by?.email || "an admin"}'s invite link).`));
   ctx.waitUntil(recordAudit(db, { companyId: row.company_id, kind: "user", actorId: user.id, label: user.email, via: "link", action: "invite.accept", detail: JSON.stringify({ role: "member", invitedBy: by?.email || null, link: true }) }));
-  if (by) ctx.waitUntil(joinedMail(env, url, { id: row.id, companyId: row.company_id, company: names.company, to: by.email, slug: card.slug, who: { email: user.email, name: personName(session!.user.name) } }));
+  if (by) ctx.waitUntil(joinedMail(env, url, { id: row.id, companyId: row.company_id, company: names.company, to: by.email, slug, who: { email: user.email, name: personName(session!.user.name) } }));
   return onward(user.id);
 }
 

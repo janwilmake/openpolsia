@@ -17,6 +17,7 @@
 // As mcp.ts tools/list makes it, with production's switches (TEAM_PAYER on;
 // UNIPILE_CONNECT and Claude's auto-connect off) and the
 // company tools as a founder without a company gets them (the same list).
+import { argsHelp, type ArgsSchema } from "../src/mcp/arg-help";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -29,7 +30,7 @@ import { editionIds, editionsOf, type EditionTool } from "../src/mcp/editions";
 import { CLAUDE_DIRECTORY_PATH, MCP_LATEST_PATH, MCP_PATH, MCP_PATHS, type McpPath } from "../src/mcp/mcp-paths";
 import { listedTools, resolveCall } from "../src/mcp/tool-surface";
 import { ALL_BRANDS } from "../src/platform/brand";
-import { LATEST_UNLISTED, UNRELEASED, UNRELEASED_INSTRUCTIONS, UNRELEASED_SKILL_FILES, UNRELEASED_SKILL_TEXTS, UNRELEASED_SKILLS, UNRELEASED_TEXTS, UNRELEASED_VIEWS } from "../src/mcp/unreleased";
+import { LATEST_UNLISTED, UNRELEASED, UNRELEASED_INSTRUCTIONS, UNRELEASED_SKILL_FILES, UNRELEASED_SKILL_TEXTS, UNRELEASED_SKILLS, UNRELEASED_TEXTS, UNRELEASED_VIEWS, releasedSchema } from "../src/mcp/unreleased";
 import { servedSkills, SKILL_SOURCES } from "../src/mcp/mcp-skills";
 import { forStable, listedHere, stableEdition, stableHides, stableRefusal, STABLE_EDITION, STABLE_HIDDEN_TOOLS } from "../src/mcp/mcp-stable";
 
@@ -361,6 +362,19 @@ await test("a listed tool's action and a renamed argument: out of /mcp's list, a
   assert.equal(renamed.hides(p.name, p.args), false, "not seen by the working tool");
   assert.equal(refused(renamed, "domainStatus", { action: "price", domain: "example.com" }), `Invalid arguments for domainStatus: "domain" is not one of its arguments. Call domainStatus again without it.`);
   assert.equal(status(listWith(renamed)).inputSchema.properties.domain, undefined);
+});
+
+await test("an action that doesn't exist: at the stable addresses the answer names the released ones only", () => {
+  const working = [...accountTools(false, true, false), ...company];
+  const e = editionsOf(editionIds(MCP_PATH, CLIENTS.other));
+  assert.equal(resolveCall("manageTeam", { action: "nonsense" }, working, e.hidesListed).error, 'Invalid arguments for manageTeam: action is one of "invite", "revoke", "remove", "role", "transfer", "cancelTransfer".');
+  assert.doesNotMatch(resolveCall("socialMedia", { action: "nonsense" }, working, e.hidesListed).error!, /engagement/);
+  // Nor by an argument that is missing or unknown, or by the working tool's own name
+  for (const [name, args] of [["manageTeam", { action: "revoke", nonsense: 1 }], ["manageTeam", { action: "role" }], ["manageTeam", { action: "invite" }], ["members", { action: "nonsense" }], ["members", { nonsense: 1 }]] as const) {
+    const r = resolveCall(name, args, working, e.hidesListed);
+    assert.doesNotMatch(r.error ?? "", /inviteLink/, name);
+  }
+  assert.doesNotMatch(argsHelp("members", releasedSchema("members", working.find((t) => t.name === "members")!.inputSchema as ArgsSchema), { nonsense: 1 }), /inviteLink/);
 });
 
 await test('moveToCompany kind "company": out of /mcp\'s and /claude/mcp\'s list, refused there by the listed name and by the working tool (move), as called; only /mcp/latest lists and takes it; its recipe skill file only there', async () => {
