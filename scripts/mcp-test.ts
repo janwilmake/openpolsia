@@ -121,6 +121,7 @@
 // ref on the grant; a weird ref dropped, other queries and the other brand
 // refused; a grant without one takes the first /mcp?ref=); Glama's
 // /.well-known/glama.json.
+import { X_CHARGED } from "../src/capabilities/social/x-price";
 import { pruneRetention } from "../src/platform/retention-list";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -219,6 +220,8 @@ import { fileObjects } from "./file-index-fakes";
 import { hostFacts } from "../src/capabilities/hosting/host-lookup";
 import { renamedTo } from "../src/platform/slug-hold";
 
+// What X costs is x-costs-test's; here it stays free, whatever today is
+X_CHARGED.from = "2999-01-01T00:00:00Z";
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
 let failed = 0;

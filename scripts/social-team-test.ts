@@ -25,6 +25,7 @@
 //   account (X, Mastodon's client ids, YouTube's shared grant, Pinterest
 //   none); the colleague's own leave link; a deleted company's accounts
 //   and invites go; the daily limits per account and per company.
+import { X_CHARGED } from "../src/capabilities/social/x-price";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -40,6 +41,8 @@ import { forgetSocialAccounts, saveAccount as storeAccount, socialPublisher } fr
 import { claimInviteNetwork, colleagueCards, colleagueDecide, colleaguePost, personHash, releaseInviteNetwork, signLink, APPROVE_PATH } from "../src/capabilities/social/social-team";
 import { seal } from "../src/platform/secrets";
 
+// What X costs is x-costs-test's; here it stays free, whatever today is
+X_CHARGED.from = "2999-01-01T00:00:00Z";
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
 let failed = 0;

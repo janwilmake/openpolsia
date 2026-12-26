@@ -19,6 +19,7 @@ The details behind "Posting" in SKILL.md. A post goes out once it is approved: b
 ## What a post takes per network
 
 - X 280 characters (a link counts 23; with X Premium 25,000), up to 4 images (JPEG, PNG, GIF, WebP; 5 MB each) or one video of up to 20 minutes (6 hours with X Premium).
+- X costs money from 1 February 2027, from the wallet: $0.0165 a post (each of a thread), $0.22 with a link or a quote, $0.011 a reply to who mentions the account, $0.0055 to read a post. Say the card's `costs` before their yes.
 - Bluesky 300, up to 4 images (JPEG, PNG, WebP; 1 MB each) or one video of up to 10 minutes.
 - LinkedIn (profile or page) 3,000, JPEG, PNG or GIF images or one video of 3 seconds to 30 minutes.
 - Threads 500, JPEG or PNG images, videos of up to 5 minutes.

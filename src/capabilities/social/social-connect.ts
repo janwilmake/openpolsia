@@ -128,6 +128,7 @@ import { b64url, sha256, timingSafeEqual } from "../../platform/encode";
 import { NETWORK_FORM_HEADERS, SECRET_PAGE_HEADERS, secretStateHTML } from "../../mcp/pages/mcp-secret";
 import { connectFormHTML, connectSignInHTML, connectedHTML, mastodonFormHTML, pagePickerHTML, whoseHTML } from "./pages/social-connect";
 import { SHARED_ENDS, companiesOf, personalScope, userOfScope, whose } from "./personal";
+import { xPriceLine } from "./x-price";
 import { moreFormHTML } from "./pages/social-more-connect";
 import { isMoreForm, isMoreNetwork, moreAuthorizeUrl, moreFormCheck, moreSignIn, moreUsesPkce } from "./social-more";
 import type { PinterestBoard } from "./social-pinterest";
@@ -693,7 +694,7 @@ async function store(
     if (link.back === "start") ctx.waitUntil(recordFunnel(env.DB, owner.ownerId, "start_socials", { feature: "connected" }));
     return redirect(home, 303);
   }
-  return html(connectedHTML({ label: NETWORK_LABEL[network], companyName: r.companyName, who: r.who, again: r.again, rest: r.rest }));
+  return html(connectedHTML({ label: NETWORK_LABEL[network], companyName: r.companyName, who: r.who, again: r.again, rest: network === "x" && !link.invite_id && !link.social_link_id ? `${r.rest} ${xPriceLine()}.` : r.rest }));
 }
 
 type Stored = { companyName: string | null; who: string; again: boolean; rest: string; key: string } | { error: string; status: number };

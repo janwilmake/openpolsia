@@ -184,6 +184,10 @@ export interface PostPublisher {
   /** The posts it answers and quotes (payload.replyTo, quote), looked up: may
    *  this card's account answer it, whose is it (x-parent.ts); or why not */
   parents?(payload: Record<string, unknown>, cardOf: (id: string) => ParentCard | null): Promise<{ parents: PostParents } | { error: string }>;
+  /** Why these posts, together, can't be paid now (X: social/x-costs.ts), or null */
+  cantPay?(parts: { channel: string; text: string; payload: Record<string, unknown> }[]): Promise<string | null>;
+  /** The card was rejected: a payment for a post of it that was cut off goes back */
+  dropped?(cardId: string, payload: Record<string, unknown>): Promise<void>;
   /** The id of the account a network posts from now (null: none usable):
    *  a scheduled post goes out only from the account it was approved for */
   accountOf?(network: string): Promise<string | null>;
@@ -1009,6 +1013,7 @@ export async function decideCard(
 
   const status = action === "approve" ? "approved" : action === "reject" ? "rejected" : "done";
   if (!move("pending", status, reply || null)) return raced();
+  if (row.kind === "post" && status === "rejected") await post?.publisher.dropped?.(id, next.payload).catch((e) => console.error("rejected post", String(e).slice(0, 120)));
   // Only cards the operator made lead to a follow-up run with full tools
   const followUp =
     (row.kind === "decision" || row.kind === "other") && (row.origin || "operator") === "operator" && (action === "approve" || reply)
@@ -1328,7 +1333,8 @@ async function postPlan(
       if (bad) return { error: `${publisher.label(n)}, a reply: ${bad}` };
     }
   }
-  return { targets, site, parts, modes };
+  const poor = await publisher.cantPay?.(targets.flatMap((n) => openParts(payload, n, parts[n].replies.length).map((o) => ({ channel: n, text: o.reply ? parts[n].replies[o.reply - 1] : parts[n].text, payload: o.payload }))));
+  return poor ? { error: poor } : { targets, site, parts, modes };
 }
 
 /** Post a claimed card (status sending) on its plan's networks: the post,

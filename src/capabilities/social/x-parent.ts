@@ -13,13 +13,14 @@
 //   at the end of the text (social-x.ts quoteLine), an ordinary post with a
 //   link to X.
 // A post of X's own is read once per proposal (caps.ts x_read, and
-// X_READS_PER_DAY per company), one more to see what it quotes; a card of
-// the company costs nothing.
+// X_READS_PER_DAY per company; paid: x-costs.ts), one more to see what it
+// quotes; a card of the company costs nothing.
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import type { Env } from "../../platform/types";
 import { channelNetwork } from "../../platform/cards";
 import { NETWORK_LABEL, X_API, X_HANDLE, accountLabel, call, channelAccount, reconnectLine, type AccountRow } from "./social";
 import { X_READS_PER_DAY, mentionsOnPurpose, withToken, xPeopleProblem } from "./x-read";
+import { bookPostReads, xReadRefusal } from "./x-costs";
 import { PARENT_KEYS, PARENT_VERB, excerpt, parentChannels, parentState, parentsOf, xPostRef, xPostUrl, type ParentCard, type PostParent, type PostParents } from "./post-parent";
 
 const at = (handle: string | null | undefined) => (handle && X_HANDLE.test(handle) ? `@${handle}` : "");
@@ -33,7 +34,9 @@ interface XPost {
   isReply: boolean;
   quoted: string | null;
 }
-async function readPost(env: Env, row: AccountRow, id: string): Promise<XPost | { error: string }> {
+async function readPost(env: Env, companyId: string, row: AccountRow, id: string): Promise<XPost | { error: string }> {
+  const poor = await xReadRefusal(env, companyId, 1);
+  if (poor) return { error: poor };
   if (!(await reserveDailyLimit(env.DB, `x_read:${row.company_id}`, X_READS_PER_DAY))) return { error: `X: ${X_READS_PER_DAY} posts read today, the most a day. Try again tomorrow.` };
   if (!(await reserveDailyCap(env.DB, "x_read"))) return { error: "Reading from X is paused for today on our side. Try again tomorrow." };
   const q = new URLSearchParams({ "tweet.fields": "author_id,text,note_tweet,referenced_tweets", expansions: "author_id", "user.fields": "username" });
@@ -42,6 +45,7 @@ async function readPost(env: Env, row: AccountRow, id: string): Promise<XPost | 
   if (r.status === 402) return { error: "Reading from X is paused on our side for now. Try again later." };
   const why = xPeopleProblem(r, "post", row);
   if (why) return { error: why.error };
+  await bookPostReads(env, companyId, row.account_id, [id], "the post a card quotes or answers");
   const d = r.json?.data || {};
   const refs: any[] = Array.isArray(d.referenced_tweets) ? d.referenced_tweets : [];
   const user = (Array.isArray(r.json?.includes?.users) ? r.json.includes.users : []).find((u: any) => String(u?.id) === String(d.author_id));
@@ -77,14 +81,14 @@ async function fromCard(env: Env, companyId: string, row: AccountRow, key: (type
   return s.at === "posted" ? { ...parent, id: s.id, url: s.url } : parent;
 }
 
-async function fromX(env: Env, row: AccountRow, key: (typeof PARENT_KEYS)[number], ref: { id: string; handle: string | null }): Promise<PostParent | { error: string }> {
-  const post = await readPost(env, row, ref.id);
+async function fromX(env: Env, companyId: string, row: AccountRow, key: (typeof PARENT_KEYS)[number], ref: { id: string; handle: string | null }): Promise<PostParent | { error: string }> {
+  const post = await readPost(env, companyId, row, ref.id);
   if ("error" in post) return post;
   const own = post.author === row.account_id;
   const asked = mentionsOnPurpose(post.text, row.handle, post.isReply);
   if (key === "replyTo" && !own && !asked) {
     // ... or it quotes one of ours: who wrote what it quotes
-    const quoted = post.quoted ? await readPost(env, row, post.quoted) : null;
+    const quoted = post.quoted ? await readPost(env, companyId, row, post.quoted) : null;
     if (!quoted || "error" in quoted || quoted.author !== row.account_id) return { error: `${cantAnswer(post.handle ? `${post.handle}'s` : "someone else's", at(row.handle))} What works: quote it instead (quote in place of replyTo), or reply in the X app.` };
   }
   return { id: ref.id, url: xPostUrl(ref.id, post.handle.slice(1)), by: post.handle, text: excerpt(post.text), account: row.account_id, author: post.author, ...(own ? {} : { outside: true }), ...(key === "replyTo" && own && !asked ? { unsure: true } : {}) };
@@ -108,7 +112,7 @@ export async function xParents(env: Env, companyId: string, payload: Record<stri
       const c = cardOf(String(payload[key]));
       if (!c && was?.id && was.account === row.account_id) found = was;
       else found = c ? await fromCard(env, companyId, row, key, channel, c) : { error: `The post card it ${PARENT_VERB[key]} isn't there (anymore).` };
-    } else found = was?.id === ref.id && was.account === row.account_id ? was : await fromX(env, row, key, ref);
+    } else found = was?.id === ref.id && was.account === row.account_id ? was : await fromX(env, companyId, row, key, ref);
     if ("error" in found) return { error: `${NETWORK_LABEL.x} (${accountLabel(row, false)}): ${found.error}` };
     parents[key] = found;
   }

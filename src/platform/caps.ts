@@ -52,17 +52,16 @@ export const DAILY_CAPS = {
   /** Client ID metadata documents fetched for MCP (see mcp-oauth.ts; also
    *  30 per IP address or IPv6 /64) */
   mcp_cimd_fetch: 20_000,
-  /** Posts to X from founders' accounts (social.ts; X bills each post;
-   *  also POSTS_PER_DAY per company) */
+  /** Posts to X from founders' accounts (social.ts; the company pays
+   *  X's bill, social/x-costs.ts; also POSTS_PER_DAY per company) */
   x_post: 2000,
   /** Videos made smaller for a post (video-press.ts: mostly cents, at most about $0.80: 2 hours of standard-4; also
    *  PRESS_PER_DAY per company) */
   video_press: 200,
-  /** Posts read back from X for their numbers (social-posts.ts; X bills
-   *  each read; cached an hour, also STATS_FETCHES_PER_DAY per company) */
+  /** Posts read back from X for their numbers (social-posts.ts), mentions
+   *  and quoted posts (the company pays X's bill, social/x-costs.ts; also STATS_FETCHES_PER_DAY per company) */
   x_read: 5000,
-  /** DM events read from X (inbox-x-dm.ts; X lists $0.010 each, so at most
-   *  about $30 a day; also X_DM_READS_PER_DAY per company) */
+  /** DM events read from X (inbox-x-dm.ts; paid the same way; also X_DM_READS_PER_DAY per company) */
   x_dm_read: 3000,
   /** Emails to founders whose scheduled post failed (social-posts.ts,
    *  company-do.ts; once per card and failure) */

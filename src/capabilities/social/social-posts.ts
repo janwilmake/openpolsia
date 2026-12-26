@@ -17,7 +17,9 @@
 //   isn't asked) give none. Read only when asked (listPosts), fresh for an
 //   hour in the company's own database (social_post_stats; deleted before
 //   30 days, and with the account: social-retention.ts), STATS_FETCHES_PER_DAY
-//   reads per company and day; X also counts each post read (caps.ts x_read).
+//   reads per company and day; X also counts each post read (caps.ts x_read),
+//   which the company pays (x-costs.ts): so an older post is read again less
+//   often (xStatsDue).
 // - Clicks and sign-ups per network: the website's visits with ?ref=<network>
 //   (analytics.ts src) and its form posts from such a page (fsrc).
 // - Deleting: X, LinkedIn (a profile or a page), Bluesky, Mastodon, a Facebook Page and a Google
@@ -28,7 +30,7 @@
 import { tool } from "ai";
 import { hasParent, parentsState, withParents } from "./post-parent";
 import { z } from "zod/v4";
-import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
+import { capDay, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { POST_CHANNELS, channelNetwork, isAccountChannel, postSchedule, reschedulePost } from "../../platform/cards";
 import { sourceCounts } from "../analytics/analytics-summary";
 import { knownTimeZone, validTimeZone } from "./post-schedule";
@@ -61,6 +63,8 @@ import { mastodonDelete, mastodonStats } from "./social-mastodon";
 import { deleteTelegram } from "./social-telegram";
 import { deleteDiscord } from "./social-discord";
 import { deleteMore } from "./social-more";
+import { bookPostReads, xReadRefusal } from "./x-costs";
+import { xPrice } from "./x-price";
 import { X_READS_PER_DAY, withToken } from "./x-read";
 import { open } from "../../platform/secrets";
 import { emailColleagues } from "./social-team";
@@ -189,7 +193,7 @@ const atUri = (ref: string) => {
 
 /** Numbers of several posts on one network ({ref: stats}; null: the
  *  network gives this connection none), or why not. */
-async function fetchStats(env: Env, row: AccountRow, refs: string[]): Promise<Record<string, PostStats | null> | { error: string }> {
+async function fetchStats(env: Env, companyId: string, row: AccountRow, refs: string[], paid: (micros: number) => void): Promise<Record<string, PostStats | null> | { error: string }> {
   const n = row.network;
   const out: Record<string, PostStats | null> = {};
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
@@ -197,6 +201,8 @@ async function fetchStats(env: Env, row: AccountRow, refs: string[]): Promise<Re
     const ids = refs.filter((r) => /^\d{1,25}$/.test(r)).slice(0, 100);
     for (const r of refs) out[r] = null;
     if (!ids.length) return out;
+    const poor = await xReadRefusal(env, companyId, ids.length);
+    if (poor) return { error: `${poor} The numbers shown may be older.` };
     // X bills each post read: per company, then the platform's day
     for (let i = 0; i < ids.length; i++) {
       if (!(await reserveDailyLimit(env.DB, `x_read:${row.company_id}`, X_READS_PER_DAY))) return { error: `X: ${X_READS_PER_DAY} posts read today, the most a day for a company; the numbers shown may be older.` };
@@ -205,7 +211,9 @@ async function fetchStats(env: Env, row: AccountRow, refs: string[]): Promise<Re
     const r = await withToken(env, row, (token) => call(`${X_API.tweets}?ids=${ids.join(",")}&tweet.fields=public_metrics`, { headers: { Authorization: `Bearer ${token}` } }));
     if ("error" in r) return r;
     if (r.status !== 200) return { error: `X didn't give the numbers (${r.status || "no answer"}).` };
-    for (const t of Array.isArray(r.json?.data) ? r.json.data : []) {
+    const got: any[] = Array.isArray(r.json?.data) ? r.json.data : [];
+    paid(await bookPostReads(env, companyId, row.account_id, got.map((t) => String(t?.id || "")).filter((id) => /^\d{1,25}$/.test(id)), "a post's numbers"));
+    for (const t of got) {
       const m = t?.public_metrics;
       if (typeof t?.id !== "string" || !m) continue;
       out[t.id] = { views: num(m.impression_count), likes: num(m.like_count), comments: num(m.reply_count), shares: num(m.retweet_count) + num(m.quote_count) };
@@ -314,6 +322,16 @@ function cachedStats(sql: any, keys: { card: string; channel: string }[]): Map<s
   return out;
 }
 
+const DAY_MS = 86400_000;
+/** Whether an X post's numbers are read again. X counts a post once a UTC
+ *  day, so again on the same day is free; on a new day it costs: every day
+ *  in its first three, then once a week, after a month once a month. */
+export function xStatsDue(readAt: number, postedAt: number, now: number): boolean {
+  if (capDay(readAt) === capDay(now)) return now - readAt > STATS_TTL_MS;
+  const age = now - postedAt;
+  return now - readAt > (age < 3 * DAY_MS ? STATS_TTL_MS : (age < 30 * DAY_MS ? 7 : 28) * DAY_MS);
+}
+
 /** Numbers for these posted rows: cached ones under an hour old, the rest
  *  read now (one batch per network, within the day's reads). Rows get
  *  stats (null: the network gives none); a note says what couldn't be read. */
@@ -325,7 +343,7 @@ export async function withStats(env: Env, sql: any, companyId: string, rows: Pos
   for (const r of posted) {
     const c = cache.get(`${r.card} ${r.channel}`);
     if (c) r.stats = c.stats;
-    if (!c || now - c.at > STATS_TTL_MS) stale.push(r);
+    if (!c || (r.network === "x" ? xStatsDue(c.at, Date.parse(r.at) || now, now) : now - c.at > STATS_TTL_MS)) stale.push(r);
   }
   const notes: string[] = [];
   if (!refresh || !stale.length || !env?.DB) return notes;
@@ -333,6 +351,7 @@ export async function withStats(env: Env, sql: any, companyId: string, rows: Pos
   // One batch per account (each reads with its own token): its channel, and
   // for a bare network whose card it is (social.ts channelAccount)
   const byChannel = new Map<string, PostRow[]>();
+  let cost = 0;
   for (const r of stale) {
     const k = JSON.stringify([r.channel, isAccountChannel(r.channel) ? "" : cards.get(r.card)?.by || ""]);
     byChannel.set(k, [...(byChannel.get(k) || []), r]);
@@ -355,7 +374,7 @@ export async function withStats(env: Env, sql: any, companyId: string, rows: Pos
       const ref = rootRef(n, String(p._posted?.[ch] || ""), p._refs?.[ch], row);
       if (ref) refOf.set(r, ref);
     }
-    const got = refOf.size ? await fetchStats(env, row, [...new Set(refOf.values())]).catch(() => ({ error: `${NETWORK_LABEL[n]} didn't answer.` })) : {};
+    const got = refOf.size ? await fetchStats(env, companyId, row, [...new Set(refOf.values())], (m) => (cost += m)).catch(() => ({ error: `${NETWORK_LABEL[n]} didn't answer.` })) : {};
     if ("error" in got) {
       notes.push(`${NETWORK_LABEL[n]}: ${got.error}`);
       continue;
@@ -373,6 +392,7 @@ export async function withStats(env: Env, sql: any, companyId: string, rows: Pos
       );
     }
   }
+  if (cost) notes.push(`X: reading these numbers cost ${xPrice(cost)} from the wallet (X's price + 10%).`);
   return notes;
 }
 

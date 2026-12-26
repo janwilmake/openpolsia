@@ -49,6 +49,7 @@
 // Written naming OpenPolsia (brandText renames it on firmkit.ai). Names
 // only, no logos (nominative use); the legal line says so.
 
+import { X_FROM_LABEL, X_LINK_POST_MICROS, X_POST_MICROS, X_POST_READ_MICROS, xPrice } from "../../capabilities/social/x-price";
 import { appLd, claudeAddUrl, esc, faqBlock, faqLd, page } from "./site-kit";
 
 /** Add to Claude, counted as this page's (?ref=capabilities) */
@@ -79,8 +80,8 @@ export const COMPARES: Compare[] = [
   { id: "phone", name: "Phone", what: "A number forwarded to your mobile, voicemail by email, calls from the company number", rival: "Twilio", price: ["Twilio's price + 10%: a US number $1.27 a month", "A US number $1.15 a month, plus minutes"] },
   { id: "booking", name: "Booking", link: "/booking", what: "A booking page from your weekly hours, invites, paid bookings", rival: "Calendly", price: ["Usage at cost + 10%", "Free: 1 event type; $10 per seat a month"] },
   { id: "meetings", name: "Video calls", what: "A room on your own domain, waiting room, notes after", rival: "Zoom", price: ["$0.0022 per person a minute", "Free: 40 minutes; Pro $14.16 a month"] },
-  { id: "social", name: "Social posts", link: "/social", what: "Posts from your own accounts, each after your OK", rival: "Buffer", price: ["No charge per post", "Free: 3 channels; $5 per channel a month"] },
-  { id: "inbox", name: "Social inbox", link: "/social#inbox", what: "Comments, mentions and DMs on Bluesky, Mastodon and Telegram, mentions on X; your AI drafts each answer, you approve", rival: "Buffer", price: ["Included", "Replies to comments on every plan; Free: 3 channels"] },
+  { id: "social", name: "Social posts", link: "/social", what: "Posts from your own accounts, each after your OK", rival: "Buffer", price: [`No charge per post; on X from ${X_FROM_LABEL} ${xPrice(X_POST_MICROS)}, with a link ${xPrice(X_LINK_POST_MICROS)}`, "Free: 3 channels; $5 per channel a month"] },
+  { id: "inbox", name: "Social inbox", link: "/social#inbox", what: "Comments, mentions and DMs on Bluesky, Mastodon and Telegram, mentions on X; your AI drafts each answer, you approve", rival: "Buffer", price: [`Included; on X from ${X_FROM_LABEL} ${xPrice(X_POST_READ_MICROS)} a mention`, "Replies to comments on every plan; Free: 3 channels"] },
   { id: "ads", name: "Ads", tag: "Opening soon", what: "Your AI runs ads on our ad accounts; you approve each campaign", rival: "Google Ads directly", price: ["Network spend + 10%", "No fee: you pay for clicks"] },
   { id: "analytics", name: "Analytics", what: "Cookie-free visitor stats, sign-ups and sales on every site", rival: "Google Analytics", price: ["Included", "Free"] },
   { id: "repos", name: "Files &amp; repos", what: "Documents and Git repos with history and restore", rival: "GitHub", price: ["Included", "Free; Team $4 per user a month"] }

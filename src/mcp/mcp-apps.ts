@@ -80,6 +80,7 @@ import {
 } from "../platform/cards";
 import { PARENT_KEYS, afterParent } from "../capabilities/social/post-parent";
 import { parentGone, parentRows, parentText } from "../capabilities/social/post-parent-view";
+import { xAnswerCostLine, xCostLine } from "../capabilities/social/x-price";
 import { MORE_SETTING_KEYS, YOUTUBE_PRIVACY, moreHold, moreNote, moreRows, moreShort, postsFromAccount } from "../capabilities/social/post-settings";
 import { mediaLink } from "../capabilities/social/social-meta";
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
@@ -846,6 +847,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
     const files = threadFiles(p);
     const about = parentRows(p).map((r) => ({ label: r.label, where: r.where, text: parentText(r) }));
     const firstComment = p.firstComment ? String(p.firstComment) : null;
+    const costs = c.status === "pending" || c.status === "scheduled" ? xCostLine(p, postsTo) : null;
     // The view's short form: no field table, one settings line
     const post: PostView = {
       networks: channels.map((ch) => ({
@@ -913,6 +915,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
         ...shown(["text", "channels", "tiktok", "media", ...MORE_SETTING_KEYS, "scheduledAt", "timeZone", "thread", "firstComment", ...PARENT_KEYS]),
         ...about.map((r) => [r.label, [r.where, r.text].filter(Boolean).join("\n")] as [string, string]),
         ...(when ? ([["Posts", `${when.label}${when.zoneKnown ? "" : " (the founder's time zone isn't known: decideApproval timeZone)"}`]] as [string, string][]) : []),
+        ...(costs ? ([["Costs", costs]] as [string, string][]) : []),
         ...(thread.length ? ([["Thread", thread.map((t, i) => `${i + 2}/ ${t}${files[i].length ? ` (with ${files[i].join(", ")})` : ""}`).join("\n")]] as [string, string][]) : []),
         ...(firstComment ? ([["First comment", firstComment]] as [string, string][]) : []),
         // Threads, Instagram, a Facebook Page: the images and videos posted with it (social-meta.ts)
@@ -947,6 +950,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
             ["On", net],
             ["To", wrapUntrusted(`the handle of someone on ${net}`, String(p.to || ""))],
             ["Their message", wrapUntrusted(`a ${net} message from outside`, String(p.original || ""))],
+            ...(p.network === "x" && c.status === "pending" ? ([["Costs", xAnswerCostLine(p.mode === "dm" || /^DM /.test(c.title))]] as [string, string][]) : []),
             // What goes with it (a WhatsApp template and its variables): the agent's, checked by the network's provider
             ...(p.meta && typeof p.meta === "object" ? ([["With", JSON.stringify(p.meta).slice(0, 600)]] as [string, string][]) : []),
             ...(p.originalUrl ? ([["Link", String(p.originalUrl)]] as [string, string][]) : [])
