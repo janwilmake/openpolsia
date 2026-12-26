@@ -97,7 +97,7 @@ jobs:
           - group: recipes
             sets: booking client-work meetings meet support brand-kit mobile-app edit-video books shop customers pipeline waitlist survey short-links newsletter
           - group: account
-            sets: admin analytics gsc business-fit move members subprocessors company-tree company-context sign-in start founder-step get-paid account confirm-in-chat claude-auto-connect founder-intro trial trust notices email-layout connect-welcome reminder-stop ideas blog removed-pages
+            sets: admin analytics gsc business-fit move members subprocessors company-tree company-context sign-in start founder-step setup-plan get-paid account confirm-in-chat claude-auto-connect founder-intro trial trust notices email-layout connect-welcome reminder-stop ideas blog removed-pages
     name: checks (${{ matrix.group }})
     steps:
       - uses: actions/checkout@v4

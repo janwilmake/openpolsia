@@ -869,6 +869,18 @@ const keptJson = (m: Milestones, leaveOut: readonly Milestone[] = []) => Object.
 /** founder_step.companies: each company's step and its own milestones (the founder's: milestones) */
 const companiesJson = (f: Founder) => JSON.stringify(Object.fromEntries([...f.companies].map(([id, c]) => [id, { step: c.place.step, m: keptJson(c.milestones, OWN) }])));
 
+/** A company's milestones as the hourly row keeps them: the founder's own
+ *  (OWN) with that company's; null when the row can't be read */
+export function keptMilestones(row: { milestones: string | null; companies: string | null }, companyId: string): Milestones | null {
+  try {
+    const own = JSON.parse(row.milestones || "{}") as Milestones;
+    const mine = (row.companies ? (JSON.parse(row.companies) as Record<string, { m?: Milestones } | undefined>)[companyId]?.m : undefined) ?? {};
+    return { ...Object.fromEntries(OWN.filter((k) => own[k]).map((k) => [k, own[k]])), ...mine };
+  } catch {
+    return null;
+  }
+}
+
 /** One person, now: their step and milestones; null: it can't be read */
 export const founderNow = async (env: Pick<Env, "DB" | "WAITLIST">, userId: string, now = Date.now()): Promise<Founder | null> =>
   (await founders(env, { user: userId, now }).catch((e) => (console.error("founder step not read", String(e).slice(0, 120)), null)))?.get(userId) ?? null;
@@ -1007,11 +1019,11 @@ export async function setupOf(env: Pick<Env, "DB" | "WAITLIST">, userId: string,
     // Payments begun (a card that waits, or Stripe's form), for a country they named
     let begun = false;
     try {
-      const own = JSON.parse(row?.milestones || "{}") as Milestones;
       const kept = row?.companies ? (JSON.parse(row.companies)[co.id] as { step?: string | null; m?: Milestones } | undefined) : undefined;
-      const mine = kept?.m;
       begun = kept?.step === "payForm";
-      if (mine) facts = { m: { ...Object.fromEntries(OWN.filter((k) => own[k]).map((k) => [k, own[k]])), ...mine }, confirmOn: !!co.confirm_on, ideasStopped: !!co.stopped };
+      // (a row that can't be read: founderNow, below)
+      const m = kept?.m && row ? keptMilestones(row, co.id) : null;
+      if (m) facts = { m, confirmOn: !!co.confirm_on, ideasStopped: !!co.stopped };
     } catch {}
     if (!facts) {
       const f = await founderNow(env, userId);

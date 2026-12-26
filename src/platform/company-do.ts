@@ -1443,6 +1443,13 @@ export class CompanyDO extends DurableObject<Env> {
     return companyFunnelFacts(this.ctx.storage.sql);
   }
 
+  /** The setup plan's facts only this object knows (setup-plan.ts; source-funnel.ts companySetupFacts), also without apps */
+  async setupFacts(): Promise<import("./source-funnel").ObjectSetupFacts> {
+    await this.regionGate();
+    const { companySetupFacts } = await late();
+    return companySetupFacts(this.ctx.storage.sql);
+  }
+
   /** Someone who was in the team deleted their account (account.ts): the
    *  cards they proposed or decided name "deleted account" instead. */
   async forgetPerson(email: string): Promise<number> {
