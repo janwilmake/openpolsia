@@ -44,7 +44,7 @@ words in.mp4 --language en                           # leave --language out: it 
 
 `words` writes every spoken word with its start and end, in seconds of in.mp4, to in.mp4.json: all times in film.json come from there. It takes a little longer than the speech itself (38 seconds for half a minute), and half a minute more the first time, for its install: give a long clip more `minutes`. It stopped halfway ("until" in the file): the same command goes on from there.
 
-Two things the words get wrong. Names: check each one with FIRM.md or the founder, and put corrections in `spelling`, also for a name heard as two words (film.md). Starts: after a pause a word can be given up to 0.3 seconds early; make.py corrects this from the sound, but look at such cuts.
+Names are often heard wrong: check each one with FIRM.md or the founder, and put corrections in `spelling`, also for a name heard as two words (film.md). Word times start about 0.05 s before the sound, so you can cut on them; with music or loud noise under the voice a start can be up to 0.5 s early: look at the film strip there first.
 
 ## 2. Watch it, then pick the story
 
