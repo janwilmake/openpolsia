@@ -19,20 +19,20 @@ Rules:
 
 ## 1. The computer and the clip
 
-Look at your own tool list. Two ways, the same work:
+See your tool list. Two ways, the same work:
 
 | | tool `computer` | the app ComputerPlease, with `useApp` |
 |---|---|---|
 | run a script | `command` | POST /run {cmd, minutes, order} |
 | a clip in | `files: ["videos/raw.mov"]`, then at /work/videos/raw.mov | the link of `listFiles` (path) in POST /get {url, path: "videos/raw.mov"} |
-| look | `look: "film/draft.mp4"` | GET /look?path=film/draft.mp4 |
+| look | `look: "film/draft.mp4"` with a `command` or `job: "last"` | GET /look?path=film/draft.mp4 |
 | long work | the answer's `job` again | GET /jobs/<id>?wait=10 |
 | a result out | `save: {"film/final.mp4": "videos/name.mp4"}` | `uploadLink` with a folder only, then POST /save {path, to} |
-| off | `off: true` with the last command | POST /off |
+| off | `off: true` with the last `command`, or `job: "last"` | POST /off |
 
-It answers that the computer isn't available for this company: say so and stop; nothing else here can edit video.
+The computer isn't available for this company: say so and stop; nothing else can edit video.
 
-The clip isn't in the company's files yet: open `uploadFiles` for them (on the phone too), or `uploadLink` when you have a shell. Keep the original as it is.
+The clip isn't in the company's files yet: open `uploadFiles` for them (on the phone too), or `uploadLink` when you have a shell. Keep the original.
 
 Put the template there (template.md), then:
 
@@ -42,7 +42,7 @@ python3 make.py take "/work/videos/raw.mov" in.mp4   # upright, normal colours, 
 words in.mp4 --language en                           # leave --language out: it finds the language
 ```
 
-`words` writes every spoken word with its start and end, in seconds of in.mp4, to in.mp4.json: all times in film.json come from there. It takes a little longer than the speech itself, and half a minute more the first time: give a long clip more `minutes`. Stopped halfway ("until" in the file): the same command again.
+`words` writes every spoken word with its start and end, in seconds of in.mp4, to in.mp4.json: all times in film.json come from there. It takes a little longer than the speech, the first time half a minute more: give a long clip more `minutes`. Stopped halfway ("until" in the file): the same command again.
 
 Names are often heard wrong: check each one with FIRM.md or the founder, and put corrections in `spelling`, also for a name heard as two words (film.md). Word times start about 0.05 s before the sound, so you can cut on them; with music or loud noise under the voice a start can be up to 0.7 s early: look at the film strip there first.
 
@@ -52,11 +52,11 @@ Look at all of it (`check.py in.mp4 sheet all.jpg 0 5 10 ...`, a moment every fe
 
 1. **Hook, from the first frame.** The strongest sentence of the clip, wherever it is: a result, a surprise, a question the viewer has, at most 9 words. No greeting, logo or "so, um". Its words run large over the person or the product, or, with a `crop`, by a piece of the screen on the brand's colour (never a whole chat behind words); it is readable without sound. No good picture: the full colour (`full`), and then a picture within 3 seconds.
 2. **What this is.** One title, at most 6 words, with the turn of the sentence in `accent`, either exactly what the voice says there or all other words: over a clip, or, once in the film, about 1.5 seconds of full colour.
-3. **Proof.** 2 to 5 pieces of the clip, each with one point. Show the thing while it is said, large: the hands, the product, the screen. A recording where you ask by voice and the answer is text: `chat` beats, the shortest questions with the strongest answers. **The result** (the live page, the finished thing) gets the longest look. The clip has none: say so to the founder and ask for one, never suggest it in the film.
-4. **2 or 3 cards** at most, for what the picture can't say: a number, a name, a before and after. Give each a `clip`: over a person it lies on the picture, by a screen next to it. Never more than 3 seconds in a row without a picture, nor 2.5 with only the chord: at most 8 words. Only facts from the clip or the company's documents.
+3. **Proof.** 2 to 5 pieces of the clip, each with one point. Show the thing while it is said, large: the hands, the product, the screen. A recording where you ask by voice and the answer is text: `chat` beats, the shortest questions with the strongest answers. **The result** (the live page, the product) gets the longest look. The clip has none: say so to the founder and ask for one, never suggest it in the film.
+4. **2 or 3 cards** at most, for what the picture can't say: a number, a name, a before and after. Give each a `clip`: over a person it lies on the picture, by a screen next to it. Never more than 3 seconds in a row without a picture, nor 2.5 with only the chord (a chat's answer aside): at most 8 words. Only facts from the clip or the company's documents.
 5. **End.** Logo, slogan, address, for at least 3 seconds. One next step, not three.
 
-20 to 40 seconds for a feed; longer only when they ask. Leave out every sentence the film works without.
+20 to 40 seconds for a feed; longer only when they ask. Leave out what the film works without.
 
 ## 3. The edit
 
@@ -70,13 +70,13 @@ Write film.json (film.md has the fields and an example). The template already do
 
 You choose: `focus`, for a person always a box around the head with the hair (it stays whole and no word covers it), `crop` and `zoom` on what is talked about (a whole phone screen or desktop is unreadable; film.md has the shapes), `mark` for one line to read, `speed` for scrolling and waiting, `quote` for what an app or a person answered (letter for letter what is on the screen or said at that moment), `line` (the motif that shows how far the film is) to fit the company.
 
-The brand, in this order: the "Brand" document (its last line has the colours and font) and apps/brand/logo.svg; the website app's own files (the colours and font in its CSS, the headline); a logo anywhere in the company's files; else the name and a colour you choose. Section 6: say what was a guess. Never guess a slogan: the site's headline or none.
+The brand, in this order: the "Brand" document (its last line has the colours and font) and apps/brand/logo.svg (a png: see it on the computer); the website app's own files (the colours and font in its CSS, the headline); a logo anywhere in the company's files; else the name and a colour you choose. Section 6: say what was a guess. Never guess a slogan: the site's headline or none.
 
 ## 4. Privacy, before the first draft
 
 Go through every piece you use, frame by frame where a screen is shown (a moment each half second). Look for: notifications, messages, email addresses, phone numbers, home addresses, names and faces of others, keys and passwords, sign-in and payment screens, bank amounts, other tabs, a map or a street sign near home, and names said aloud.
 
-Choose another moment, `crop` it out, or cover it with `hide` (burned in, so it isn't in the film's file). Something that moves: another moment. A key or password was visible: tell the founder to replace it, also when it isn't in the film. Other people recognisable: ask whether they agreed.
+Choose another moment, `crop` it out, or cover it with `hide` (burned in, so it isn't in the film's file). Something that moves: another moment. A key or password was visible: tell the founder to replace it, even if it isn't in the film. Other people recognisable: ask whether they agreed.
 
 ## 5. Drafts
 
@@ -89,9 +89,9 @@ python3 check.py draft.mp4 sheet cuts.jpg cuts      # just before and after each
 python3 check.py draft.mp4 sheet beats.jpg beats    # each beat at its start, middle and end
 ```
 
-Run them as one command, and look at the three sheets. WRONG is wrong; LOOK is a question for your own eyes. `sheet x.jpg 0:10-0:14` gives that piece in 12 moments; `look` with `at` (or ?at=), "0:10-0:14", a strip with the sound wave and words.
+Run them as one command, look at the three sheets. WRONG is wrong; LOOK is a question for your own eyes. `sheet x.jpg 0:10-0:14` gives that piece in 12 moments; `look` with `at` (or ?at=), "0:10-0:14", a strip with the sound wave and words.
 
-Then judge it as someone who scrolls past. Write the five weakest points, worst first, and fix those:
+Judge it as someone who scrolls past. Write the five weakest points, worst first, and fix those:
 
 - Would I stop in the first 1.5 seconds, with the sound off?
 - Can every text be read in time, on a phone, and does the picture show what is said? Is half of it empty?
@@ -101,13 +101,13 @@ Then judge it as someone who scrolls past. Write the five weakest points, worst 
 - Does one thing at a time move, and something at least every 2.5 seconds?
 - Is any sentence or card there only because it was available?
 
-At most 3 rounds. Stop earlier when check.py finds nothing and your points are matters of taste. Then `python3 make.py stills 1.2 5.6 ...` (one moment of each beat at full size, in stills/): small faults only show there. Then once `python3 make.py final`, check it the same way, `save` it to videos/ with all it takes to make it again (film.json, the words files, the logo), and turn the computer off.
+At most 3 rounds, fewer when check.py finds nothing and your points are matters of taste. Then `python3 make.py stills 1.2 5.6 ...` (a moment of each beat, full size, in stills/): small faults only show there. Then once `python3 make.py final`, check it the same way, `save` it to videos/ with all it takes to make it again (film.json, the words files, the logo), and turn the computer off.
 
 ## 6. Show it
 
-Give the founder the film (the link of `listFiles`), in a few lines: what it says, its length, what it cost. Then what you can't judge, with the times to listen to: "I can't hear whether it is pleasant: listen to 0:05 and 0:14. Is the joke at 0:09 still funny?" Say what you covered or left out for privacy.
+Give the founder the film (the link of `listFiles`), in a few lines: what it says, its length, its cost. Then what you can't judge, with the times to listen to: "I can't hear whether it is pleasant: listen to 0:05 and 0:14. Is the joke at 0:09 still funny?" Say what you left out for privacy.
 
-Changes they ask for: film.json, `plan`, one draft, the final. /work is kept for 7 days.
+Changes: film.json, `plan`, one draft, the final. /work is kept for 7 days.
 
 ## 7. Post it, after their yes
 

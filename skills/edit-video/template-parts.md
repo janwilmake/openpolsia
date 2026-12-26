@@ -79,12 +79,28 @@ function logo(parent, h, max) {
   }
   return e;
 }
+/** Cuts off wide empty margins, transparent or white (white keeps some, for its tile) */
+async function trim(img, w, h) {
+  const n = 200, c = document.createElement("canvas"); c.width = c.height = n;
+  const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(img, 0, 0, n, n);
+  const d = g.getImageData(0, 0, n, n).data, clear = (i) => d[i + 3] < 20, white = (i) => d[i + 3] > 200 && Math.min(d[i], d[i + 1], d[i + 2]) > 238;
+  const corners = [0, n - 1, n * (n - 1), n * n - 1].map((i) => i * 4), empty = corners.every(clear) ? clear : corners.every(white) ? white : null;
+  let x0 = n, y0 = n, x1 = 0, y1 = 0;
+  if (empty) for (let i = 0; i < n * n; i++) if (!empty(i * 4)) { const x = i % n, y = (i - x) / n; x0 = Math.min(x0, x); x1 = Math.max(x1, x + 1); y0 = Math.min(y0, y); y1 = Math.max(y1, y + 1); }
+  if (x1 <= x0) return false;
+  const big = Math.max(1, 1200 / Math.max(w, h)), air = empty === white ? 0.14 * Math.min(((x1 - x0) * w) / n, ((y1 - y0) * h) / n) : 0;
+  const a = Math.max(0, ((x0 - 1) * w) / n - air), b = Math.max(0, ((y0 - 1) * h) / n - air), W1 = Math.min(w, ((x1 + 1) * w) / n + air) - a, H1 = Math.min(h, ((y1 + 1) * h) / n + air) - b;
+  if (W1 > 0.92 * w && H1 > 0.92 * h) return false;
+  c.width = Math.round(W1 * big); c.height = Math.round(H1 * big); c.getContext("2d").drawImage(img, -a * big, -b * big, w * big, h * big);
+  F.logo.src = c.toDataURL(); return true;
+}
 /** What the logo needs on the full colour: one colour is redrawn in the text's; one that would drown gets a tile */
-async function readLogo() {
+async function readLogo(again) {
   if (!F.logo) return;
   const img = new Image(); img.src = F.logo.src;
   try { await img.decode(); } catch { F.logo = null; return; }
   const w = img.naturalWidth || 300, h = img.naturalHeight || 300, c = document.createElement("canvas"); c.width = 96; c.height = 96;
+  if (!again && (await trim(img, w, h))) return readLogo(true);
   F.logo.ratio = w / h;
   const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(img, 0, 0, 96, 96);
   const d = g.getImageData(0, 0, 96, 96).data, lum = (r, gg, b) => [r, gg, b].map((v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
@@ -113,7 +129,7 @@ function draw(t) {
   const q = pointAt(t);
   $("#line").style.strokeDashoffset = len * (1 - along(t)); $("#dot").style.transform = `translate(${q.x - 17}px,${q.y - 17}px)`;
   for (const x of items) {
-    const on = t >= x.a - 0.001 && t < x.b; x.e.style.opacity = 0;
+    const on = t >= x.a - 0.001 && t < x.b - 0.001; x.e.style.opacity = 0;
     if (!on) continue;
     const u = p(t, x.a, x.d, x.ease), go = p(t, x.b - x.leave, x.leave, (v) => v * v);
     x.e.style.opacity = clamp((t - x.a) / Math.min(x.d, 0.2) + 0.001) * (1 - go);
@@ -128,9 +144,9 @@ function draw(t) {
     if (x.stroke) x.stroke.l.style.strokeDashoffset = x.stroke.len * (1 - mix(0.12, 1, p(t, x.from, x.for, io3)));
   }
   // (under a colour that opens or a card that comes up, the last picture stays until it is covered)
-  const b = B.find((x, i) => x.w && t >= x.t - 0.001 && t < x.t + x.d + (B[i + 1]?.w ? 0 : 0.4)), R = Math.hypot(W, H);
-  // The brand's colour beside a picture of another shape: it goes back into the dot
-  const g = B.findLast((x) => x.split && t >= x.t - 0.001 && t < x.t + x.d + 0.3), shutG = g && !B[B.indexOf(g) + 1]?.split ? p(t, g.t + g.d, 0.3, io3) : 0;
+  const b = B.find((x, i) => x.w && t >= x.t - 0.001 && t < x.t + x.d + (B[i + 1]?.w ? -0.001 : 0.4)), R = Math.hypot(W, H);
+  // The brand's colour beside a picture of another shape: it goes back into the dot, or stays until a full colour has covered it
+  const g = B.findLast((x) => x.split && t >= x.t - 0.001 && t < x.t + x.d + 0.38), after = g && B[B.indexOf(g) + 1], shutG = g && !after?.split && !(after && isFull(after)) ? p(t, g.t + g.d, 0.3, io3) : 0;
   css($("#ground"), { visibility: g ? "visible" : "hidden", clipPath: shutG ? `circle(${R * (1 - shutG)}px at ${q.x}px ${q.y}px)` : "none" });
   $("#dot").style.opacity = b?.over && (b.split || !b.place) ? 0 : 1;
   $("#card").style.opacity = 0;
@@ -167,7 +183,8 @@ function draw(t) {
   }
 }
 /** check.py: every text that is fully on at t, where it is (in the film's own pixels) and in which colours */
-window.probe = (times) => times.map((t) => {
+window.probe = async (times) => (await ready, { safe: S.safe, font: drawn(F.fonts.main) && drawn(F.fonts.slant), logo: F.logo && F.logo.how, at: times.map(seen) });
+const seen = (t) => {
   draw(t);
   const full = $("#full").style.visibility === "visible" && $("#full").style.clipPath === "none", found = [];
   const see = (e, name) => {
@@ -180,7 +197,7 @@ window.probe = (times) => times.map((t) => {
   };
   for (const x of items) if (+x.e.style.opacity > 0.9 && !!x.e.closest("#full") === full) see(x.e, x.e.className || x.e.id);
   return { t, full, found, view: full || +$("#card").style.opacity < 0.9 ? null : view };
-});
+};
 /** Is the first of these fonts really there? (else the next one is drawn, and nobody sees why) */
 const drawn = (list) => { const name = list.split(",")[0].replace(/['"]/g, ""); return [...document.fonts].some((f) => f.family.replace(/['"]/g, "") === name && f.status === "loaded"); };
 const root = document.documentElement;
@@ -192,7 +209,6 @@ const ready = (async () => {
   await Promise.all([`700 40px ${F.fonts.main}`, `400 40px ${F.fonts.main}`, `italic 400 40px ${F.fonts.slant}`].map((f) => document.fonts.load(f, text).catch(() => {})));
   await readLogo(); build(); draw(0);
   window.addEventListener("hf-seek", (e) => draw(e.detail.time));
-  if (location.hash.startsWith("#probe=")) { const e = el("", document.body, "pre"); e.id = "probe"; e.textContent = "PROBE" + JSON.stringify({ safe: S.safe, font: drawn(F.fonts.main) && drawn(F.fonts.slant), logo: F.logo && F.logo.how, at: window.probe(JSON.parse(decodeURIComponent(location.hash.slice(7)))) }) + "EBORP"; }
 })();
 ((window.__hf ||= {}).buildReady ||= {}).film = ready;
 ```

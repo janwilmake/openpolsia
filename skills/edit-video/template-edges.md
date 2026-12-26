@@ -1,4 +1,4 @@
-# The template: letters cut by an edge (edges.py)
+# The template: letters cut by an edge (edges.py) and the page (index.html)
 
 ## film/edges.py
 
@@ -78,4 +78,61 @@ def edges(P):
         for side in cut(g, box, .45 if chat else .16, sides):
             (wrong if chat else look).append("beat at %.1f s: the %s edge of %s goes through letters: %s" % (b["t"], side, "bubble or answer" if chat else "crop", "that box a little wider or higher there" if chat else "move it between words and lines"))
     return wrong, look
+```
+
+## film/index.html
+
+```html
+<!doctype html><html><head><meta charset="utf-8"><title>film</title>
+<link rel="stylesheet" href="fonts/fonts.css">
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body,#root{width:@w@px;height:@h@px;overflow:hidden;background:var(--paper)}
+#root{position:relative}
+#stage{position:absolute;left:0;top:0;transform-origin:0 0;font-family:var(--font);color:var(--ink);overflow:hidden;font-weight:700}
+.abs{position:absolute;left:0;top:0}
+#card,.paper{position:absolute;overflow:hidden;background:var(--card);box-shadow:0 0 0 1.5px var(--edge),0 2px 0 rgba(0,0,0,.05),0 36px 84px var(--shadow)}
+#cam{position:absolute;left:0;top:0;transform-origin:0 0}
+#cam video{position:absolute;left:0;top:0;width:100%;height:100%}
+.mark{position:absolute;background:var(--color);opacity:.24;border-radius:10px;transform-origin:0 50%}
+.veil{position:absolute;inset:0;opacity:0}
+.motif{position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible}
+.cap,.say,.hook{position:absolute;opacity:0;letter-spacing:-.015em}
+.cap{line-height:1.22;text-wrap:balance}
+.cap .w{display:inline-block;position:relative;padding:0 .12em;margin:0 .04em;white-space:nowrap}
+.cap .w i{position:absolute;inset:.06em 0 .02em;border-radius:.18em;opacity:0}
+.cap .w b{position:relative}
+.say{font-weight:400;font-style:italic;font-family:var(--slant);line-height:1.18;text-wrap:balance}
+.paper{border-radius:52px;opacity:0;text-align:left}
+.paper .k{display:block;color:var(--accent);font-style:italic;font-weight:400;font-family:var(--slant);margin-bottom:.5em}
+.tag,.paper .n{font-variant-numeric:lining-nums}
+.paper .n{display:block;color:var(--accent);line-height:1;letter-spacing:-.04em;margin-bottom:.1em;white-space:nowrap}
+.paper .h{display:block;letter-spacing:-.025em}
+.paper .p{display:block;font-weight:400;line-height:1.35;margin-top:.7em;opacity:.86;text-wrap:balance}
+.tag{position:absolute;height:66px;padding:0 26px;border-radius:33px;background:var(--color);color:var(--on);font-size:39px;line-height:64px;letter-spacing:-.01em;white-space:nowrap;opacity:0;box-shadow:0 0 0 5px var(--paper)}
+#dot{width:34px;height:34px;border-radius:50%;background:var(--line);border:6px solid var(--paper);box-shadow:0 0 0 5px var(--line)}
+#full,#ground{background:var(--color);color:var(--on);visibility:hidden}
+.hook{letter-spacing:-.035em}
+.l{display:block;white-space:nowrap}
+.w{display:inline-block;transform-origin:0 80%}
+.cap .w{transform-origin:50% 60%}
+.em{font-weight:400;font-style:italic;font-family:var(--slant)}
+.sign{display:flex;align-items:center;gap:.36em;letter-spacing:-.02em;white-space:nowrap;color:inherit}
+.logo{display:block}
+#end{position:absolute;opacity:0;display:flex;flex-direction:column;align-items:center;text-align:center}
+#end .s{letter-spacing:-.03em}
+#end .n{letter-spacing:-.02em;white-space:nowrap}
+#end .a{font-weight:400;font-style:italic;font-family:var(--slant);white-space:nowrap}
+</style></head><body>
+<div id="root" data-composition-id="main" data-start="0" data-duration="@d@" data-width="@w@" data-height="@h@">
+<div id="stage">
+ <svg id="run" class="abs" fill="none"><path id="ghost" stroke-width="7" stroke-linecap="round" stroke-dasharray="1 20"/><path id="line" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+ <div id="ground" class="abs"></div>
+ <div id="card"><div id="cam"><video id="v" src="base.mp4" data-start="0" data-duration="@d@" data-track-index="0" muted playsinline></video></div></div>
+ <div id="texts"></div>
+ <div id="dot" class="abs"></div>
+ <div id="full" class="abs"><svg id="bigs" class="abs" fill="none"><path id="big" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" stroke-opacity=".85"/></svg><div id="fulls"></div><div id="end"></div></div>
+</div>
+</div>
+<script src="data.js"></script><script src="parts.js"></script><script src="film.js"></script><script src="draw.js"></script></body></html>
 ```

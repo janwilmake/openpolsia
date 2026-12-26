@@ -147,7 +147,8 @@ print(json.dumps(P))`], { cwd: dir, encoding: "utf8" });
     assert.deepEqual(P.beats.map((b: any) => b.type), example.beats.map((b: any) => b.type));
     let t = 0;
     for (const b of P.beats) {
-      assert.ok(Math.abs(b.t - t) < 0.05, "beats follow each other");
+      assert.ok(Math.abs(b.t - t) < 1e-6, "beats follow each other");
+      for (const x of [b.t, b.t + b.d, ...(b.cuts ?? []).map((c: number) => b.t + c)]) assert.ok(Math.abs(x * 30 - Math.round(x * 30)) < 1e-6, `on a whole frame, else the page and the picture change in different ones: ${x}`);
       t = b.t + b.d;
       for (const c of b.caps ?? []) {
         assert.ok(c.a >= b.t - 0.001 && c.b <= b.t + b.d + 0.001, "a caption stays in its beat");
@@ -251,10 +252,14 @@ subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "gr
 json.dump({"words": [{"word": w, "start": .3 + i * .3, "end": .5 + i * .3} for i, w in enumerate("Two loaves on Saturday?".split())]}, open("in.mp4.json", "w"))
 chat = {"type": "chat", "clip": "in.mp4", "from": .2, "to": 1.5, "at": 5, "bubble": [.23, .153, .725, .087], "answer": [.07, .27, .7, .083], "quote": "Two loaves"}
 P = M.plan({"beats": [chat, {"type": "clip", "clip": "in.mp4", "from": 2, "to": 10, "crop": [0, .1, 1, .4], "mute": True}, {"type": "end"}]}); ask, answer = P["beats"][:2]
-print("ask", [w[0] for w in ask["words"]], ask["caps"], "lines", len(answer["grow"]) - 1, answer["d"] <= 2.6, len(P["voice"]))
+print("ask", [w[0] for w in ask["words"]], ask["caps"], "lines", len(answer["grow"]) - 1, answer["d"] < 2.6, len(P["voice"]))
 edges = lambda more: edge.edges(M.plan({"beats": [{**chat, **more}, {"type": "end"}]}))
 print("fine", edges({}), "too high a box", edges({"answer": [.07, .27, .7, .4]}), len(M.plan({"beats": [{**chat, "answer": [.07, .27, .7, .4]}]})["beats"][1]["grow"]) - 1)
 for name, more in (("top", {"bubble": [.23, .185, .725, .055]}), ("left", {"bubble": [.5, .153, .455, .087], "answer": [.4, .27, .4, .083]}), ("right", {"bubble": [.23, .153, .3, .087], "answer": [.07, .27, .4, .083]})): print(name, edges(more))
+for words, lines in ((2, 1), (2, 3), (9, 3)):
+    b = M.plan({"beats": [{**chat, "quote": " ".join(["loaf"] * words), "answer": [.07, .27, .7, .083 if lines == 3 else .024]}]})["beats"][1]; print("read", words, lines, b["lines"], round(b["d"], 1), b["read"] <= b["d"])
+f = np.full((20, 48, 48), 240.); f[10:] = 90; f[10:, 10:20, 5:40] = 250; bad = f.copy(); bad[10, 15:20, 5:40] = 24
+print("flash", check.flashes(f.reshape(20, -1), [10]), check.flashes(bad.reshape(20, -1), [10]), check.flashes(bad.reshape(20, -1), [4]))
 P5 = M.plan({"beats": [chat]}); P5["beats"][1]["lines"] = 9; print("long", edge.edges(P5)[1])
 photo = np.random.default_rng(2).normal(0, 1, (240, 108)).cumsum(0).cumsum(1); photo = np.kron(128 + 100 * np.sin(photo / 40), np.ones((10, 10)))
 print("photo", edge.cut(photo, (200, 300, 800, 1700), .16, ("top", "bottom", "left", "right")))
@@ -286,6 +291,10 @@ print("times", [round(t, 1) for t in check.times(["1.5", "1:02.5"])], len(check.
     assert.match(r.stdout, /^fine \(\[\], \[\]\) too high a box \(\[\], \[\]\) 3$/m);
     for (const side of ["top", "left", "right"]) assert.match(r.stdout, new RegExp(`^${side} .*the ${side} edge of bubble or answer goes through letters`, "m"));
     assert.match(r.stdout, /^long .*9 lines are small and quickly gone/m);
+    // (time to read by the quote's words and the lines shown)
+    const read = [...r.stdout.matchAll(/^read (\d) (\d) (\d) ([\d.]+) True$/gm)].map((m) => (assert.equal(m[2], m[3]), +m[4]));
+    assert.ok(read.length === 3 && read[0] < read[1] && read[1] + 1 < read[2] && read[2] < 4.5, String(read));
+    assert.match(r.stdout, /^flash \[\] \[\(10, 11\)\] \[\]$/m);
     assert.match(r.stdout, /^photo \[\]$/m);
     assert.doesNotMatch(r.stdout, /^WIDE/m);
     assert.match(r.stdout, /^two rows left \['bottom'\] \['bottom'\] \[\]$/m);
