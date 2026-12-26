@@ -80,7 +80,9 @@ class Fixed extends TransformStream {
  *  silences is a line of heard.json, its words spread over it. ["pitch"]: each
  *  tone is a word, "n" and its number (200 Hz and 10 more for each), so what
  *  is lost, cut or heard twice shows; with a file "stop" it dies at its third piece,
- *  with a file "early" each begins up to 0.5 s early, as the real one after a silence */
+ *  with a file "early" each begins up to 0.5 s early, as the real one after a silence;
+ *  "tail" in it: 0.15 s before the end of the word before it; "comma": the pause
+ *  counts with the word before it, and a bit of the next one */
 const HEARS = `import json, os, sys
 from types import SimpleNamespace as N
 import numpy as np
@@ -93,7 +95,7 @@ class WhisperModel:
         lines = json.load(open(os.path.join(os.path.dirname(__file__), "heard.json")))
         pitch = lines == ["pitch"]
         if pitch and calls == 3 and os.path.exists("stop"): os.kill(os.getpid(), 9)
-        loud = np.flatnonzero(np.abs(x) > 0.02)
+        loud = np.flatnonzero(np.abs(x) > 0.05)
         cuts = np.flatnonzero(np.diff(loud) > 16000 * (0.04 if pitch else 0.5))
         spoken = [(a / 16000, b / 16000) for a, b in zip(loud[np.r_[0, cuts + 1]], loud[np.r_[cuts, len(loud) - 1]])] if len(loud) else []
         out = []
@@ -102,7 +104,11 @@ class WhisperModel:
                 t = x[int(a * 16000):int(b * 16000)]
                 n = round((np.count_nonzero(np.diff(np.signbit(t))) / 2 / max(b - a, 0.001) - 200) / 10)
                 w = N(word=" n%d" % n if b - a > 0.25 else " half", start=a, end=b)
-                if os.path.exists("early"): w.start = max(a - 0.5, out[-1].words[0].end if out else 0)
+                early = open("early").read() if os.path.exists("early") else None
+                last = out[-1].words[0] if out else None
+                if early == "tail" and last: w.start = last.end = last.end - 0.15
+                elif early == "comma" and last: last.end, last.word = a + 0.1, last.word + ","
+                elif early is not None: w.start = max(a - 0.5, last.end if last else 0)
                 out.append(N(text=w.word, words=[w]))
         for (a, b), line in zip(spoken, [] if pitch else lines):
             w = line.split(" ")

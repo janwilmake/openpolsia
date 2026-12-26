@@ -73,6 +73,9 @@ cp film.mp4 /out/
 python3 -c "$(cat /tmp/.computer/bin/look.py)" film.mp4 '{}' > /out/film.jpg
 python3 -c "$(cat /tmp/.computer/bin/look.py)" film.mp4 '{"at": [0.15, 0.4, 0.8, 2, 3.2, 3.7, 5, 5.7, 6, 7.5]}' > /out/moments.jpg
 python3 -c "$(cat /tmp/.computer/bin/look.py)" talk.mp4 '{"from": 0, "to": 6}' > /out/strip.jpg
+# A picture too: a sheet of frames as a jpg
+ffmpeg -v error -y -i film.mp4 -vf "fps=2,scale=600:-2,tile=3x6" -frames:v 1 sheet.jpg
+python3 -c "$(cat /tmp/.computer/bin/look.py)" sheet.jpg '{}' > /out/sheet.jpg
 
 # Chrome trusts the filter's certificate
 mkdir -p site && echo '<p id=x>trusted</p>' > site/index.html

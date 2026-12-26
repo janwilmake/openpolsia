@@ -80,22 +80,35 @@ def sound(path):
         sys.exit("There is no sound in " + path)
 
 def settle(np, x, words, start):
-    """The model begins a word after a silence up to 0.7 s early: its start is moved to where
-    the sound rises. Left alone where the background is nearly as loud as the speech. Rises
-    are measured, not the sound itself, so that a soft s, f or h counts and a hum doesn't"""
+    """The model begins a word after a pause too early: up to 0.7 s before it, or already at the
+    end of the word before the pause. Its start is moved to where its own sound begins. Left
+    alone where the background is nearly as loud as the speech. Rises are measured, not the
+    sound itself, so that a soft s, f or h counts and a hum doesn't; and also the rises of
+    those, where the voice stands out much more: over a chord"""
     n = RATE // 100
-    d = np.diff(x[:len(x) // n * n], prepend=0).reshape(-1, n)
-    loud = 10 * np.log10((d ** 2).mean(axis=1) + 1e-12)
+    d = np.diff(x[:len(x) // n * n], prepend=0)
+    both = [10 * np.log10((y.reshape(-1, n) ** 2).mean(axis=1) + 1e-12) for y in (d, np.diff(d, prepend=0))]
     for w in words:
         a, b = (max(0, round((w[k] * RATE - start) / n)) for k in ("start", "end"))
-        if b - a < 5 or a >= len(loud):
+        if b - a < 5 or a >= len(both[0]):
             continue
-        low, high = np.percentile(loud[max(0, a - 300):b + 300], [5, 95])
+        (low, high), (low2, high2) = (np.percentile(y[max(0, a - 300):b + 300], [5, 95]) for y in both)
+        loud = both[0]
+        if high2 - low2 > high - low + 12:
+            low, high, loud = low2, high2, both[1]
         # (heard: three hundredths of a second in a row)
         on = loud[a:b] > max(low, high - 50) + 6
         on = np.flatnonzero(on[:-2] & on[1:-1] & on[2:])
-        if high - low > 20 and len(on) and on[0] > 10:
-            w["start"] = round(w["start"] + float(on[0] - 5) / 100, 3)
+        if high - low <= 20 or not len(on):
+            continue
+        first = on[0]
+        # Sound, a pause of 0.2 s, sound again: the word before, then this one. Not with a
+        # comma or a full stop after it: then the pause is the one that follows the word
+        if first <= 10 and not re.search(r"\W$", str(w["word"]).strip()):
+            gaps = np.flatnonzero(np.diff(on) > 22)
+            first = on[gaps[0] + 1] if len(gaps) else first
+        if first > 10:
+            w["start"] = round(w["start"] + float(first - 5) / 100, 3)
 
 def join(np, x, words, start, end):
     """Where a piece ends and the next begins: in the longest pause of its last

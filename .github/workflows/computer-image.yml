@@ -38,7 +38,9 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng > /dev/null
           mkdir -p in out out-plain && node containers/computer/test/scripts.mjs scripts-on-it
           espeak-ng -v en-us -s 140 -w in/speech.wav "Hello there. This is a test of the film strip. We cut out the silence, and then we look at every word, right around the cut."
-          espeak-ng -v en-us -s 140 -w in/count.wav "$(for i in $(seq 21 60); do echo "This is station $i. People get on, and others get off."; done)"
+          # (a different sentence after each: when the same one comes back all the time, the model guesses at random)
+          said=("A man with two dogs gets on." "The doors stay open for a while." "Somebody forgot a red umbrella." "It rains, but the platform is dry." "Three children wave at the driver." "You can buy coffee and bread here." "The old clock is five minutes slow." "Most people change trains now." "A woman reads the morning paper." "Behind the hill you can see the river.")
+          espeak-ng -v en-us -s 140 -w in/count.wav "$(for i in $(seq 21 60); do echo "This is station $i. ${said[i % 10]}"; done)"
           espeak-ng -v en-us -s 140 -w in/first-en.wav "She said that it was fine."
           espeak-ng -v nl -s 140 -w in/first-nl.wav "Hoe vind je deze zin?"
           espeak-ng -v de -s 140 -w in/first-de.wav "Für das zweite Mal klappt es."
