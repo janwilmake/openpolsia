@@ -43,6 +43,7 @@
 // and META_WA_APP_SECRET are set (and phone itself): "Not available yet:
 // WhatsApp onboarding pending".
 import { requireDpa } from "../../platform/subprocessors";
+import { listedNow } from "../../platform/subprocessor-list";
 import { outsideEuRefusal } from "../../platform/outside-eu";
 import type { Env } from "../../platform/types";
 import { capDay, releaseDailyAmount, reserveDailyLimit } from "../../platform/caps";
@@ -104,10 +105,13 @@ export function whatsappAvailable(env: Partial<WaEnv> | undefined): boolean {
  *  company. A sender made before stays as it is: this gates new sign-ups.
  *  open: every company all the same, for a call through /mcp/latest
  *  (atLatest, mcp-stable.ts) or a sign-up link it gave (whatsappOpenProof):
- *  /mcp and /claude/mcp keep the list until the stores (Jan, 26 Dec 2026). */
+ *  /mcp and /claude/mcp keep the list until the stores (Jan, 26 Dec 2026).
+ *  Only once Meta (WhatsApp) is a listed sub-processor (subprocessor-list.ts,
+ *  from 16 January 2027): before, founders' customers' messages may not go
+ *  through it (the 30 days' notice, dpa.html §5). */
 export function whatsappOpenFor(env: Partial<WaEnv> | undefined, companyId: string, open = false): boolean {
   if (!whatsappAvailable(env)) return false;
-  if (open && companyId) return true;
+  if (open && companyId && listedNow("whatsapp")) return true;
   const only = env?.WHATSAPP_TEST_COMPANIES;
   if (only === undefined) return true;
   return !!companyId && only.split(",").some((id) => id.trim() === companyId);
@@ -213,6 +217,8 @@ export async function numberTexts(env: WaEnv, acc: PhoneAccountRow, sid: string)
     const sms = caps.sms ?? caps.SMS;
     if (sms === false) return "calls-only";
     if (sms !== true) return null;
+    // Texts to a TwiML app of its own (we set none): it decides, not sms_url
+    if (typeof n?.sms_application_sid === "string" && /^AP[0-9a-f]{32}$/i.test(n.sms_application_sid)) return "ok";
     const url = typeof n?.sms_url === "string" ? n.sms_url.trim() : "";
     return !url || /\/_none\/live\/sms$/.test(url.split("?")[0]) ? "app-no-texts" : "ok";
   } catch (e) {

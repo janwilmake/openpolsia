@@ -48,6 +48,8 @@ import { WA_OPEN_PARAM, WA_SIGNUP_TTL_MS, WA_UNAVAILABLE, WHATSAPP_PATH, cleanE1
 const html = (body: string, status = 200, headers: Record<string, string> = SECRET_PAGE_HEADERS) => new Response(body, { status, headers });
 const state = (title: string, line: string, status: number) => html(secretStateHTML(title, line), status);
 /** A number nothing answers: Meta's code would reach nobody */
+/** A link from /mcp/latest whose proof no longer opens the page */
+const WA_LINK_OLD = "This link expired (a week) or is another company's. Ask your AI for a new one: “the WhatsApp sign-up link” (phoneStatus whatsapp).";
 const NO_APP = "Meta texts a code to the number, and no app passes its texts on to you yet. Ask your AI: “put our phone app live, with texts by email”. Then open this link again.";
 const json = (o: unknown, status = 200) => Response.json(o, { status, headers: { "Cache-Control": "no-store" } });
 
@@ -120,7 +122,7 @@ export async function handleWhatsAppSignup(request: Request, env: Env, url: URL,
     if (!companyId || !co) return json({ ok: false, error: "Only the company's owner connects its WhatsApp." }, 403);
     // The link's proof that /mcp/latest gave it, as the page hands it on
     const open = await whatsappOpenedBy(wenv, companyId, b?.open);
-    if (!whatsappOpenFor(wenv, companyId, open)) return json({ ok: false, error: WA_UNAVAILABLE }, 503);
+    if (!whatsappOpenFor(wenv, companyId, open)) return json({ ok: false, error: b?.open && whatsappOpenFor(wenv, companyId, true) ? WA_LINK_OLD : WA_UNAVAILABLE }, 503);
     if (sub === "/start") {
       const live = await liveNumbers(env.DB, companyId).catch(() => []);
       const number = cleanE164(b?.number);
@@ -175,6 +177,8 @@ export async function handleWhatsAppSignup(request: Request, env: Env, url: URL,
   const open = await whatsappOpenedBy(wenv, companyId, proof);
   if (!whatsappOpenFor(wenv, companyId, open)) {
     drop();
+    // A proof that no longer opens it (a week old, or another company's), where a fresh one would
+    if (proof && whatsappOpenFor(wenv, companyId, true)) return state("Link expired", WA_LINK_OLD, 403);
     return state("Not available yet", WA_UNAVAILABLE, 503);
   }
   const name = String(co.name || "");
@@ -182,10 +186,6 @@ export async function handleWhatsAppSignup(request: Request, env: Env, url: URL,
   const all = acc && acc.status === "active" ? await liveNumbers(env.DB, companyId) : [];
   // Only a number with an app on it: Meta's code comes by text, and without one nobody gets it
   const withApp = all.filter((n) => n.app);
-  // ... where a text reaches someone: the number receives texts and its app
-  // takes them (not known now: listed, the start asks again)
-  const texts = acc ? await Promise.all(withApp.map((n) => numberTexts(wenv, acc, n.sid))) : [];
-  const numbers = withApp.filter((_, i) => texts[i] === "ok" || texts[i] === null).map((n) => n.number);
   if (!acc || acc.status !== "active") {
     drop();
     return state(`WhatsApp for ${name}`, "WhatsApp runs on the company's phone. Ask your AI: “turn on our phone and buy a number for WhatsApp”. Then open this link again.", 409);
@@ -199,6 +199,10 @@ export async function handleWhatsAppSignup(request: Request, env: Env, url: URL,
     drop();
     return state(`WhatsApp for ${name}`, `WhatsApp is on: ${row.number}${row.display_name ? ` (${row.display_name})` : ""}.`, 200);
   }
+  // ... where a text reaches someone: the number receives texts and its app
+  // takes them (not known now: listed, the start asks again)
+  const texts = await Promise.all(withApp.map((n) => numberTexts(wenv, acc, n.sid)));
+  const numbers = withApp.filter((_, i) => texts[i] === "ok" || texts[i] === null).map((n) => n.number);
   if (!numbers.length) {
     drop();
     return state(`WhatsApp for ${name}`, withApp.length ? withApp.map((n, i) => waTextsProblem(n.number, texts[i])).join(" ") : NO_APP, 409);

@@ -376,7 +376,8 @@ export interface Env {
   GBP_TEST_COMPANIES?: string;
   /** Until the MCP store approvals: the company ids (comma-separated) that
    *  may sign up for WhatsApp through /mcp and /claude/mcp (whatsapp.ts
-   *  whatsappOpenFor; through /mcp/latest every company may). Empty: none.
+   *  whatsappOpenFor; through /mcp/latest every company may, once Meta is a
+   *  listed sub-processor, 16 Jan 2027). Empty: none.
    *  Delete it to open it to every company everywhere. */
   WHATSAPP_TEST_COMPANIES?: string;
   META_APP_SECRET?: string;

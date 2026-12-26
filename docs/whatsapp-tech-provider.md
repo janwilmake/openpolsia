@@ -4,16 +4,16 @@ Each company gets WhatsApp Business on its own Twilio number, in its own Twilio 
 
 Code: `src/capabilities/phone/whatsapp.ts`, `whatsapp-signup.ts`, the `_whatsapp` route in `phone-hook.ts`, migration `0143_whatsapp.sql`. Tests: `node scripts/check.mjs whatsapp`.
 
-Status: live since 26 December 2026 (PR #974). Since 26 December (PR #986) every founder may sign up through `/mcp/latest`; through `/mcp` and `/claude/mcp` only Firmkit's own company, until the MCP store approvals. Without the env vars and the secret below, WhatsApp answers "Not available yet: WhatsApp onboarding pending."
+Status: live since 26 December 2026 (PR #974). PR #986 (26 December) opens it to every founder through `/mcp/latest`, from 16 January 2027: that day Meta (WhatsApp) becomes a listed sub-processor, after the 30 days' notice of the DPA (§5). Through `/mcp` and `/claude/mcp` only Firmkit's own company may sign up, until the MCP store approvals. Without the env vars and the secret below, WhatsApp answers "Not available yet: WhatsApp onboarding pending."
 
 ## Who may sign up: `WHATSAPP_TEST_COMPANIES`
 
 A prod var: company ids, comma-separated. Unset: every company may sign up. Set: only the companies it names; any other company sees "Not available yet". Empty: none. Now it lists only Firmkit's own company. It gates new sign-ups only: a sender made before stays as it is.
 
-**`/mcp/latest` passes it by** (Jan, 26 December 2026): a call through `/mcp/latest` may start the sign-up for any company. `/mcp` and `/claude/mcp` are under store review, so they keep the list, and what they serve (tools, descriptions, schemas, instructions) didn't change: `node scripts/check.mjs mcp-freeze` holds them to their snapshot. How:
+**`/mcp/latest` passes it by** (Jan, 26 December 2026): a call through `/mcp/latest` may start the sign-up for any company, once Meta (WhatsApp) is a listed sub-processor (`subprocessor-list.ts` `listedNow("whatsapp")`, from 16 January 2027). Before that day, founders' customers' messages may not go through Meta (the DPA's 30 days' notice, §5), so `/mcp/latest` is as closed as `/mcp` until then. This switches by itself on that day; opening sooner takes Jan's explicit yes over the notice. `/mcp` and `/claude/mcp` are under store review, so they keep the list, and what they serve (tools, descriptions, schemas, instructions) didn't change: `node scripts/check.mjs mcp-freeze` holds them to their snapshot. How:
 
 - The phone tool knows its address by the connection's editions (`src/mcp/mcp-stable.ts` `atLatest`: no stable edition means `/mcp/latest`). There `phoneStatus whatsapp`, `setupPhone whatsapp` and `phoneStatus templates` open for every company (`whatsappOpenFor(env, company, open)`).
-- The sign-up itself is a web page, which has no MCP address. So the link `/mcp/latest` gives carries a proof: `?company=<id>&open=<proof>`, the company id signed with `BETTER_AUTH_SECRET` (`whatsappOpenProof`), valid for 7 days. The page checks it, hands it to its two calls (`/start`, `/done`), and each checks it again. A link from `/mcp` or `/claude/mcp` has no proof, and a proof works only for the company it names. A company that the list already opens gets the plain link.
+- The sign-up itself is a web page, which has no MCP address. So the link `/mcp/latest` gives carries a proof: `?company=<id>&open=<proof>`, the company id signed with `BETTER_AUTH_SECRET` (`whatsappOpenProof`), valid for 7 days. The page checks it, hands it to its two calls (`/start`, `/done`), and each checks it again. A link from `/mcp` or `/claude/mcp` has no proof, and a proof works only for the company it names. An expired one (or another company's) says so and asks for a new link. A company that the list already opens gets the plain link.
 
 To open WhatsApp to all founders on every address (after the stores): delete the variable from `wrangler.json` (env prod, vars) and deploy. The proof then changes nothing.
 
