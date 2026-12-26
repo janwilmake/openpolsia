@@ -1003,7 +1003,7 @@ await test("WHATSAPP_TEST_COMPANIES: only the companies it names may sign up; un
   assert.equal((await startCall(none, "u1", { company: "c1", number: NUMBER, name: "Acme Bakery" })).status, 503);
 });
 
-/** Date.now at another day for fn (the clock-dated switches: Meta's listing) */
+/** Date.now at another day for fn */
 async function atDay(iso: string, fn: () => Promise<void>) {
   const real = Date.now;
   const offset = Date.parse(iso) - real();
@@ -1014,28 +1014,29 @@ async function atDay(iso: string, fn: () => Promise<void>) {
     Date.now = real;
   }
 }
-/** Meta (WhatsApp) a listed sub-processor from this day (subprocessor-list.ts) */
-const META_LISTED = "2027-01-16T00:00:00.000Z";
 
-await test("/mcp/latest before Meta is a listed sub-processor (16 Jan 2027, the 30 days' notice): as /mcp, closed for a company outside the list", () =>
+await test("/mcp/latest opens before Meta is a listed sub-processor (16 Jan 2027): an unpromoted test address, no DPA notice (Jan, 27 Dec 2026); /mcp stays closed for a company outside the list", () =>
   atDay("2027-01-15T12:00:00.000Z", async () => {
     resetTwilio();
     const { d1 } = await fresh();
     const closed = { ...envOf(d1), WHATSAPP_TEST_COMPANIES: "c9" };
-    const latest = { grantId: "g1", userId: "u1", origin: ORIGIN, editions: editionIds(MCP_LATEST_PATH, { client_id: "x", client_name: "Claude" }) };
-    assert.deepEqual(await (phoneTools({ env: closed, companyId: "c1", mcp: latest } as any) as any).phone.execute({ action: "whatsapp" }), { whatsapp: WA_UNAVAILABLE });
-    const proof = await whatsappOpenProof(closed, "c1");
-    const pg = await page(closed, "/whatsapp/connect?company=acme&open=" + encodeURIComponent(proof), { user: "u1" });
+    const at = (path: typeof MCP_PATH | typeof CLAUDE_DIRECTORY_PATH | typeof MCP_LATEST_PATH) => ({ grantId: "g1", userId: "u1", origin: ORIGIN, editions: editionIds(path, { client_id: "x", client_name: "Claude" }) });
+    const tool = (mcp: any) => (phoneTools({ env: closed, companyId: "c1", mcp } as any) as any).phone;
+    const view: any = await tool(at(MCP_LATEST_PATH)).execute({ action: "whatsapp" });
+    assert.equal(view.whatsapp, "not connected");
+    const proof = new URL(view.connect).searchParams.get("open")!;
+    assert.ok(proof, "the link carries its proof");
+    assert.equal((await page(closed, "/whatsapp/connect?company=acme&open=" + encodeURIComponent(proof), { user: "u1" })).status, 200);
+    // /mcp and /claude/mcp: as before, closed until the stores
+    for (const p of [MCP_PATH, CLAUDE_DIRECTORY_PATH] as const) assert.deepEqual(await tool(at(p)).execute({ action: "whatsapp" }), { whatsapp: WA_UNAVAILABLE }, p);
+    const pg = await page(closed, "/whatsapp/connect?company=acme", { user: "u1" });
     assert.equal(pg.status, 503);
     assert.match(await pg.text(), /WhatsApp onboarding pending/);
-    assert.equal((await startCall(closed, "u1", { company: "c1", open: proof, number: NUMBER, name: "Acme Bakery" })).status, 503);
     assert.equal(await whatsappSender(d1, "c1"), null);
-    // The listed company as before
-    assert.equal(((await (phoneTools({ env: { ...closed, WHATSAPP_TEST_COMPANIES: "c1" }, companyId: "c1", mcp: latest } as any) as any).phone.execute({ action: "whatsapp" })) as any).whatsapp, "not connected");
   })
 );
 
-await test("/mcp/latest: every company may sign up (its link carries the proof, the page hands it on); /mcp, /claude/mcp and calls outside MCP keep WHATSAPP_TEST_COMPANIES", () => atDay(META_LISTED, async () => {
+await test("/mcp/latest: every company may sign up (its link carries the proof, the page hands it on); /mcp, /claude/mcp and calls outside MCP keep WHATSAPP_TEST_COMPANIES", async () => {
   resetTwilio();
   const { db, d1 } = await fresh();
   const closed = { ...envOf(d1), WHATSAPP_TEST_COMPANIES: "c9" };
@@ -1110,7 +1111,7 @@ await test("/mcp/latest: every company may sign up (its link carries the proof, 
   const before = tw.calls.length;
   assert.equal((await page(closed, path, { user: "u1" })).status, 200);
   assert.equal(tw.calls.filter((c, i) => i >= before && c.url.pathname.includes("IncomingPhoneNumbers")).length, 0);
-}));
+});
 
 await test("only a number that receives texts: a calls-only one isn't offered, its start is refused with why, and nothing is stored; Twilio not answering refuses the start too", async () => {
   resetTwilio();
