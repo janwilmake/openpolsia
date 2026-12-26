@@ -79,7 +79,7 @@ def cutsof(P):
     for i, b in enumerate(B):
         full = "w" not in b
         out += [(round(b["t"] * P["fps"]), "w" not in B[i - 1], full)] if i else []
-        out += [(round((b["t"] + c) * P["fps"]), full, full) for c in b.get("cuts", [])]
+        out += [(round((b["t"] + c) * P["fps"]), False, False) for c in b.get("cuts", [])]
     return sorted(set(out))
 def flashes(g, cuts, boxes):
     """Up to three frames at a cut that are wrong: nearly nothing in the whole picture, or a card that is black or empty and a moment further in its own piece isn't.
@@ -95,7 +95,9 @@ def flashes(g, cuts, boxes):
             most = max(ink(near[i]) for i in range(a, b)); black = min(dark(near[i]) for i in range(a, b))
             if most < .05 and min(ink(near[a - 1]), ink(near[b])) > 2.5 * most + .02 or black > .9 and max(dark(near[a - 1]), dark(near[b])) < .5:
                 got = (a, b, "nearly nothing is there"); break
-        for first, ref, step, full in () if got else ((c, c + 3, 1, before), (c - 1, c - 4, -1, after)):
+        for first, ref, step, full, none in () if got else ((c, c + 3, 1, before, after), (c - 1, c - 4, -1, after, before)):
+            if none:
+                continue  # (the full colour has no card: what is left of one is being covered)
             good = [v for v in (card(ref + step * k) for k in range(4)) if v is not None]
             if len(good) < 2:
                 continue
