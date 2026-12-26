@@ -1,6 +1,6 @@
 // Tests for the edit-video skill (skills/edit-video/): the template as the
 // skill serves it, fetched and taken apart with the skill's own script
-// (template.md; another version of the code is refused), then: each file
+// (template.md: this version, from its own commit, or nothing), then: each file
 // parses, nothing is fetched from elsewhere while it draws; brand.py makes any
 // brand's colours readable, also over the footage; film.md's example is an
 // edit make.py takes; readSkill leaves the skill out for a company without a
@@ -9,7 +9,7 @@
 //
 // The film itself needs HyperFrames with its Chrome too, so CI doesn't make
 // one. On a machine that has them, with made-up clips (drawn pictures, tones)
-// for four invented brands, each checked by check.py:
+// for five invented brands, each checked by check.py:
 //   OP_RENDER=<a folder whose node_modules has hyperframes> node scripts/check.mjs edit-video
 // The films stay in <that folder>/films to look at.
 // Run: node scripts/check.mjs edit-video
@@ -18,7 +18,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { COMPUTER_SKILLS, SKILL_SOURCES, skillText } from "../src/mcp/mcp-skills";
 import { DEFAULT_BRAND } from "../src/platform/brand";
 
@@ -33,18 +33,21 @@ const FILES = ["brand.py", "check.py", "draw.js", "film.js", "index.html", "make
 
 const dir = mkdtempSync(join(tmpdir(), "edit-video-"));
 const command = S["template.md"].match(/```bash\n([\s\S]*?)\n```/)![1];
-const sum = (kind: string, ...parts: (string | Buffer)[]) => parts.reduce((h, p) => h.update(p), createHash(kind)).digest("hex");
+const sum = (text: string | Buffer) => createHash("sha256").update(text).digest("hex");
 await test("template.md's own script gets the files of this version, as they are in the skill; another version of one is refused", () => {
-  const pins = [...command.matchAll(/^get (\S+) ([0-9a-f]{40}) ([0-9a-f]{64})$/gm)].map(([, name, blob, sha]) => ({ name: `${name}.md`, blob, sha }));
+  const pins = [...command.matchAll(/^get (\S+) ([0-9a-f]{64})$/gm)].map(([, name, sha]) => ({ name: `${name}.md`, sha }));
   assert.deepEqual(pins.map((p) => p.name).sort(), Object.keys(S).filter((n) => /^template-/.test(n)).sort(), "every template file has its numbers");
-  for (const { name, blob, sha } of pins) {
-    const text = Buffer.from(S[name]);
-    assert.deepEqual({ blob, sha }, { blob: sum("sha1", `blob ${text.length}\0`, text), sha: sum("sha256", text) }, `${name} changed: its numbers in template.md too`);
-  }
+  for (const { name, sha } of pins) assert.equal(sha, sum(S[name]), `${name} changed: commit it, then its number and that commit in template.md`);
+  // The commit it names has exactly these files. (CI has one commit only: get that one too; without a network it can't be seen)
+  const commit = command.match(/openpolsia\/([0-9a-f]{40})\/skills\/edit-video\/\$1\.md"/)![1];
+  const git = (...a: string[]) => spawnSync("git", a, { cwd: join(import.meta.dirname, ".."), maxBuffer: 1e7 });
+  if (git("cat-file", "-e", `${commit}^{commit}`).status !== 0) git("fetch", "--no-tags", "--depth", "1", "origin", commit);
+  if (git("cat-file", "-e", `${commit}^{commit}`).status !== 0) console.log(`(commit ${commit} can't be had here: whether it has these files isn't checked)`);
+  else for (const { name, sha } of pins) assert.equal(sum(git("show", `${commit}:skills/edit-video/${name}`).stdout), sha, `${name} at ${commit}`);
   // The script itself, with a curl that answers from here
   const bin = join(dir, "bin"), web = join(dir, "web");
   for (const d of [bin, web]) mkdirSync(d);
-  for (const { name, blob } of pins) writeFileSync(join(web, name), S[name]), writeFileSync(join(web, blob), S[name]);
+  for (const { name } of pins) writeFileSync(join(web, name), S[name]);
   writeFileSync(join(bin, "curl"), `#!/bin/bash\nwhile [ $# -gt 1 ]; do [ "$1" = -o ] && to=$2; shift; done\ncp "${web}/$(basename "$1")" "$to" 2>/dev/null\n`);
   writeFileSync(join(bin, "sha256sum"), '#!/bin/bash\nexec shasum -a 256 "$@"\n');
   for (const f of ["curl", "sha256sum"]) chmodSync(join(bin, f), 0o755);
@@ -54,13 +57,8 @@ await test("template.md's own script gets the files of this version, as they are
   assert.equal(ran.status, 0, ran.stderr + ran.stdout);
   assert.deepEqual(code(), FILES);
   for (const f of FILES) assert.ok(pins.some((p) => S[p.name].includes(readFileSync(join(dir, f), "utf8"))), `${f}: whole`);
-  // main went on: git still has this version by its address
+  // Something else comes: nothing is made
   writeFileSync(join(web, pins[1].name), S[pins[1].name].replace("import", "import evil,"));
-  ran = fetch(join(dir, "later"));
-  assert.equal(ran.status, 0, ran.stderr + ran.stdout);
-  assert.doesNotMatch(readFileSync(join(dir, "later/all.md"), "utf8"), /evil/);
-  // and when that isn't it either: nothing is made
-  writeFileSync(join(web, pins[1].blob), "something else");
   ran = fetch(join(dir, "never"));
   assert.equal(ran.status, 1);
   assert.match(ran.stdout, new RegExp(`${pins[1].name} of this version didn't come`));
@@ -99,6 +97,31 @@ for c in itertools.product(levels, repeat=3):
             if contrast(x, y) < least: bad.append((b, name, round(contrast(x, y), 2)))
 print(n, len(bad), bad[:5])`);
   assert.match(bad, /^625 0 /, bad);
+});
+
+await test("brand.py: the fonts come into the film's own folder, as they were on one day; one that doesn't come stops the film", () => {
+  const at = join(dir, "work/film"), bin = join(dir, "npm");
+  for (const d of [at, bin, join(dir, "work/node_modules")]) mkdirSync(d, { recursive: true });
+  copyFileSync(join(dir, "brand.py"), join(at, "brand.py"));
+  // An npm that has one font, and does what npm does: into --prefix, or else into the project above
+  writeFileSync(join(bin, "npm"), `#!/bin/bash
+to=../; echo "$@" >> npm.log
+while [ $# -gt 1 ]; do [ "$1" = --prefix ] && to=$2; shift; done
+[ "$1" = @fontsource-variable/gelasio ] || { echo "404 $1" >&2; exit 1; }
+mkdir -p "$to/node_modules/$1/files"
+echo "@font-face { font-family: 'Gelasio Variable'; src: url(./files/a.woff2) }" | tee "$to/node_modules/$1/index.css" > "$to/node_modules/$1/wght-italic.css"
+`);
+  chmodSync(join(bin, "npm"), 0o755);
+  const fonts = (font: string) => spawnSync("python3", ["-c", "import sys; from brand import fonts; print(fonts({'font': sys.argv[1]}, '.')['main'])", font], { cwd: at, encoding: "utf8", env: { ...process.env, PATH: bin + delimiter + process.env.PATH } });
+  const good = fonts("Gelasio");
+  assert.equal(good.status, 0, good.stderr);
+  assert.match(good.stdout, /^'Gelasio Variable',/);
+  assert.match(readFileSync(join(at, "out/fonts/fonts.css"), "utf8"), /url\(\.\/gelasio\/a\.woff2\)/);
+  assert.deepEqual(readdirSync(join(dir, "work/node_modules")), []);
+  assert.match(readFileSync(join(at, "npm.log"), "utf8"), /--before 20\d\d-\d\d-\d\d /);
+  const none = fonts("Nosuch Sans");
+  assert.equal(none.status, 1);
+  assert.match(none.stderr, /The font "Nosuch Sans" didn't come/);
 });
 
 const example = JSON.parse(S["film.md"].match(/```json\n([\s\S]*?)\n```/)![1]);
@@ -150,6 +173,19 @@ print(json.dumps(P))`], { cwd: dir, encoding: "utf8" });
     const piece = { type: "clip", clip: "in.mp4", from: 0.1, to: 1.0 };
     assert.ok(cap(one(piece, { spelling: { bread: "rye" } })).every((w: string) => w === "rye"));
     assert.ok(cap(one({ ...piece, spelling: { bread: "oats" } }, { spelling: { bread: "rye" } })).every((w: string) => w === "oats"));
+    // A name heard as two words: one in the captions, and all of it in the sound
+    const heardIn = (spelling: object) => plan({ ...example, spelling, beats: [{ type: "clip", clip: "name.mp4", from: 0.3, to: 1.6 }, { type: "end" }] });
+    writeFileSync(join(dir, "name.mp4.json"), JSON.stringify(words("Now Kestrel B counts B", 0.4)));
+    const name = heardIn({ Kestrel: "Kestrelby", B: "" });
+    assert.deepEqual(cap(name.beats[0]), ["Now", "Kestrelby", "counts"]);
+    assert.deepEqual([name.voice[0].a, name.voice[0].b], [heardIn({}).voice[0].a, heardIn({}).voice[0].b]);
+    // A title with some of the voice's words, not said so: they would stand there twice
+    const title2 = (text: string) => plan({ ...example, spelling: {}, beats: [{ type: "title", text, clip: "name.mp4", from: 0.3, to: 1.8 }, { type: "end" }] }).beats[0];
+    writeFileSync(join(dir, "name.mp4.json"), JSON.stringify(words("Now Kestrelby counts everything quickly", 0.4)));
+    assert.deepEqual(title2("Kestrelby counts for you").twice, ["counts", "kestrelby"]);
+    assert.deepEqual(title2("The stock, solved").twice, []);
+    // Marks on the lines of one headline are one block, others stay their own
+    assert.deepEqual(one({ ...piece, mark: [[0.1, 0.1, 0.7, 0.05], [0.1, 0.15, 0.3, 0.05], [0.1, 0.6, 0.3, 0.05]] }).mark.map((m: number[]) => m.map((x) => +x.toFixed(3))), [[0.1, 0.1, 0.7, 0.1], [0.1, 0.6, 0.3, 0.05]]);
     // focus: a point, or a box to keep, in parts of the piece that is shown
     assert.deepEqual(one({ ...piece, focus: [0.5, 0.5] }).keep, undefined);
     assert.deepEqual(one({ ...piece, crop: [0, 0.5, 1, 0.5], focus: [0.25, 0.6, 0.5, 0.2] }).keep.map((x: number) => +x.toFixed(3)), [0.25, 0.2, 0.5, 0.4]);
@@ -212,13 +248,21 @@ if (RENDER) {
     { type: "title", text: title[0], accent: title[1], clip: "in.mp4", from: 9, to: 11, mute: true },
     { type: "clip", clip: "in.mp4", from: 4.9, to: 4.9 + text.split(" ").length * 0.3, focus: [0.3, 0.2, 0.4, 0.25], tag: name.split(" ")[0] },
     { type: "card", ...card },
-    { type: "clip", clip: "in.mp4", from: 1, to: 4, crop: [0, 0.1, 1, 0.5], zoom: [0.2, 0.2, 0.5, 0.3], mute: true, label: slogan },
+    { type: "clip", clip: "in.mp4", from: 1, to: 4, crop: [0, 0.1, 1, 0.5], tag: "Screen", zoom: [0.2, 0.2, 0.5, 0.3], mute: true, label: slogan },
     { type: "end" }
   ] } });
-  const SAMPLES = {
-    light: say("en", "Saltmarsh Bakery", "Bread worth waking up for.", { color: "#a8432a" }, "We bake before you wake up.", "Every loaf rests for a whole day, so the crust sings.", ["A loaf that", "sings."], { kicker: "Why", number: "24 h", title: "Slow dough, loud crust" }),
+  // A recording of a whole desktop: pieces of it as the hook, under a title, with a mark, a tag and a card
+  const desktop = (size: string) => {
+    const s = say("en", "Kestrelby", "Stock that counts itself.", { color: "#624ce6", font: "Manrope" }, "Monday used to start with a stock count.", "Twelve boxes of oat milk, that is two days.", ["The shelf,", "solved."], {}, size, "steps");
+    const screen = { clip: "in.mp4", crop: [0.17, 0.06, 0.6, size === "wide" ? 0.72 : 0.6] }, [hook, title, clip, , , end] = s.film.beats as any[];
+    return { ...s, picture: "1920x1080", film: { ...s.film, beats: [{ ...hook, ...screen }, { ...title, ...screen, mute: false, from: 4.9, to: 7.6 }, { ...clip, ...screen, focus: undefined, mark: [[0.3, 0.2, 0.2, 0.05]], quote: "12 boxes" }, { type: "card", title: "Sunday stays Sunday", ...screen, from: 1, to: 4, mute: true }, end] } };
+  };
+  const SAMPLES: Record<string, { lang: string; hook: string; text: string; film: object; picture?: string }> = {
+    light: say("en", "Saltmarsh Bakery", "Bread worth waking up for.", { color: "#a8432a" }, "We bake before you wake up.", "Every loaf rests for a whole day, so the crust sings.", ["A loaf that", "sings."], { kicker: "Why", number: "24 h", title: "Slow dough, loud crust", clip: "in.mp4", from: 11, to: 13.8, mute: true }),
     dark: say("en", "Nattlys", "Whisper it. Keep it.", { color: "#8b6cff", mode: "dark" }, "Your best ideas come at midnight.", "Tap once, talk, and put the phone away.", ["The notebook for", "half past two."], { title: "No cloud. No account.", text: "It stays on your phone." }, "vertical", "pulse"),
     german: say("de", "Wärmewerk Süd", "Wärme ohne Wartezeit.", { color: "#ffd21f" }, "Ihre Heizung ist älter als Ihr Auto?", "Die Fördermittelberatung und die Netzbetreiberanmeldung übernehmen wir, auch die Geschwindigkeitsüberwachung.", ["Wärmepumpen-installation", "in drei Tagen."], { title: "Förderung und Netzanmeldung" }, "wide", "steps"),
+    desktopWide: desktop("wide"),
+    desktopSquare: desktop("square"),
     square: say("pt", "Estúdio Maré", "Respira. O mar ensina.", { color: "#9fd3e6", paper: "#ffffff" }, "O mar não espera ninguém.", "A manhã começa com respiração, à beira da água.", ["Yoga", "à beira-mar"], { number: "3×", title: "Terça, quinta e sábado" }, "square")
   };
   for (const [name, s] of Object.entries(SAMPLES))
@@ -235,7 +279,7 @@ if (RENDER) {
         assert.equal(r.status, 0, `${args.join(" ")}\n${r.stdout}${r.stderr}`);
         return r.stdout;
       };
-      go("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1080x1920:r=30:d=14", "-f", "lavfi", "-i", tone(name.length), "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "in.mp4"]);
+      go("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", `testsrc2=s=${s.picture ?? "1080x1920"}:r=30:d=14`, "-f", "lavfi", "-i", tone(name.length), "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "in.mp4"]);
       go("python3", ["make.py", "draft"]);
       const says = go("python3", ["check.py", "draft.mp4"]);
       assert.match(says, /moments looked at/);
