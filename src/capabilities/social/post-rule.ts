@@ -33,6 +33,7 @@ import { capDay, reserveDailyLimit } from "../../platform/caps";
 import { createCard, networksOf, POST_CHANNELS, type Card, type CardActions, type SiteRef } from "../../platform/cards";
 import { NETWORK_LABEL, accountChannel, usableAccounts, type SocialNetwork } from "./social";
 import type { Env } from "../../platform/types";
+import { xPriceLine } from "./x-price";
 
 export const POST_RULE_ACTION = "post_rule";
 /** The networks a rule can name: all but TikTok */
@@ -88,11 +89,12 @@ export function cleanRuleInput(a: { networks?: unknown; maxPerDay?: unknown }): 
   return { networks: [...new Set(list)], maxPerDay };
 }
 
-/** What a rule lets the AI do, in one line. */
+/** What a rule lets the AI do, and what its posts cost: on its card, its
+ *  confirm page and wherever the rule that is on is shown. */
 export function ruleText(r: { networks: string[]; maxPerDay: number | null }): string {
   // A rule saved before 21 Dec may still name YouTube: ruleGap refuses it, so it isn't shown
   const shown = r.networks.filter((n) => n !== "youtube");
-  return `the owner's own AI may approve its own post cards on ${r.networks.length ? (shown.length ? names(shown) : "no network") : "every network but TikTok and YouTube"}${r.maxPerDay ? `, at most ${r.maxPerDay} a day` : ""}, from the accounts the owner connected and the members' own, until the owner stops it (TikTok, YouTube and any other account still need their own approval)`;
+  return `the owner's own AI may approve its own post cards on ${r.networks.length ? (shown.length ? names(shown) : "no network") : "every network but TikTok and YouTube"}${r.maxPerDay ? `, at most ${r.maxPerDay} a day` : ""}, from the accounts the owner connected and the members' own, until the owner stops it (TikTok, YouTube and any other account still need their own approval)${!r.networks.length || r.networks.includes("x") ? `. ${xPriceLine()}, without asking again` : ""}`;
 }
 
 /** The owner's click on the rule's confirm link (company-do.ts founderCardDeps). */

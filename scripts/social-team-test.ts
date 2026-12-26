@@ -25,6 +25,7 @@
 //   account (X, Mastodon's client ids, YouTube's shared grant, Pinterest
 //   none); the colleague's own leave link; a deleted company's accounts
 //   and invites go; the daily limits per account and per company.
+import { X_CHARGED } from "../src/capabilities/social/x-price";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -40,6 +41,8 @@ import { forgetSocialAccounts, saveAccount as storeAccount, socialPublisher } fr
 import { claimInviteNetwork, colleagueCards, colleagueDecide, colleaguePost, personHash, releaseInviteNetwork, signLink, APPROVE_PATH } from "../src/capabilities/social/social-team";
 import { seal } from "../src/platform/secrets";
 
+// What X costs is x-costs-test's; here it stays free, whatever today is
+X_CHARGED.from = "2999-01-01T00:00:00Z";
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
 let failed = 0;
@@ -575,6 +578,23 @@ await test("an email not confirmed gets nothing of a post; the invite email's li
   assert.ok(q("SELECT email_verified_at FROM social_invite WHERE name = 'Anna b'")[0].email_verified_at > 0);
   assert.ok(q("SELECT email_verified_at FROM social_account WHERE account_id = 'anna-li'")[0].email_verified_at > 0);
   co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", r.json.card.id);
+});
+
+await test("the email says which post theirs quotes, and that it waits for it", async () => {
+  const row: any = { ...q("SELECT * FROM social_account WHERE account_id = 'anna-li'")[0], network: "x", account_id: "77", handle: "annab", account_key: "abcabcabca" };
+  const cols = Object.keys(row);
+  main.prepare(`INSERT INTO social_account (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).run(...cols.map((c) => row[c]));
+  const first = await tool("proposeCard", { kind: "post", title: "First", payload: { text: "The launch", channels: ["x"] } });
+  assert.equal(first.isError, false, first.text);
+  for (const [scheduledAt, waits] of [[undefined, /\nIt goes out right after the post it quotes is out\.\n/], [new Date(Date.now() + 86400_000).toISOString(), /\nIt waits for that post: it never goes out before it\.\n/]] as const) {
+    const r = await tool("proposeCard", { kind: "post", title: "Second", payload: { text: "Proud", quote: first.json.card.id, channels: ["x:abcabcabca"], ...(scheduledAt ? { scheduledAt } : {}) } });
+    assert.deepEqual(r.json.approvalEmailed, ["Anna b"], r.text);
+    assert.match(mails.at(-1).text, /\nQuotes: @\w+ · not approved yet: "The launch"\n/);
+    assert.match(mails.at(-1).text, waits);
+    co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", r.json.card.id);
+  }
+  co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", first.json.card.id);
+  main.exec("DELETE FROM social_account WHERE account_key = 'abcabcabca'");
 });
 
 let mixed = "";

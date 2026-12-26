@@ -111,7 +111,7 @@ setSelfHandler((request, env, ctx) => answer(request, env, ctx));
 export default {
   // The database in trouble: a 503 instead of Cloudflare's error 1101
   // (db-retry.ts). Any other error is a bug and stays one. (Logged without
-  // what follows /mcp/<name>/: that is a one-time link's key)
+  // what follows /mcp/<name>/, /invite/ or /transfer/: that is a link's key)
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     // env.FILES: each key in its company's bucket (region-files.ts), here
     // and in every Durable Object and WorkerEntrypoint's constructor
@@ -122,7 +122,7 @@ export default {
       return asksThis(request, env) ? await withRelease(res, env, seen.companyId) : res;
     } catch (e) {
       if (!isDbTrouble(e)) throw e;
-      console.error("database trouble: answered 503", new URL(request.url).pathname.replace(/^(\/mcp\/[^/]*\/).*/, "$1…").slice(0, 100), String(e).slice(0, 200));
+      console.error("database trouble: answered 503", new URL(request.url).pathname.replace(/^(\/(?:mcp\/[^/]*|invite|transfer)\/).*/, "$1…").slice(0, 100), String(e).slice(0, 200));
       // DB_READ_ONLY (db-read-only.ts): a write refused while D1 is copied
       return isReadOnlyError(e) ? dbTroubleResponse(request, D1_READ_ONLY_MESSAGE, D1_READ_ONLY_MESSAGE) : dbTroubleResponse(request);
     }

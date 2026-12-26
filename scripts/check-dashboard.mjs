@@ -808,7 +808,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   // founder-country.ts: the country only, from the connection
   check("privacy page: says we store the country you signed up from", privacy.includes("The country you signed up from, from your connection."));
   // first-run.ts: the interview's plan, pasted on the plan page (by email until 24 Dec 2026); the account's code keeps its language (plan-code.ts)
-  for (const f of ["privacy.html", "privacy-2027-02-01.html", "privacy-2027-02-01-b.html", "privacy-2027-02-01-c.html", "privacy-2027-02-01-d.html"]) {
+  for (const f of ["privacy.html", "privacy-2027-02-01.html", "privacy-2027-02-01-b.html", "privacy-2027-02-01-c.html", "privacy-2027-02-01-d.html", "privacy-2027-02-01-e.html"]) {
     const p = readFileSync(join(root, "public", f), "utf8");
     check(`${f}: the interview plan, pasted on the plan page; no plan by email`, p.includes("If you paste your AI's plan on the plan page") && p.includes("is kept with the language we write to you in") && !p.includes("plan@"));
   }
@@ -864,7 +864,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   check("docs: the anchors linked from elsewhere stay (#weekly-review, #support)", ['id="weekly-review"', 'id="support"'].every((a) => docs.includes(a)));
   // Served in the site's look (info-pages.ts): the text between the page's own header and footer, word for word
   const text = (h) => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-  for (const f of ["terms", "privacy", "terms-2027-02-01", "privacy-2027-02-01", "terms-2027-02-01-b", "privacy-2027-02-01-b", "terms-2027-02-01-c", "privacy-2027-02-01-c", "terms-2027-02-01-d", "privacy-2027-02-01-d", "security", "dpa", "domain-data", "docs", "docs-google-workspace-mail", "docs-microsoft-365-mail"]) {
+  for (const f of ["terms", "privacy", "terms-2027-02-01", "privacy-2027-02-01", "terms-2027-02-01-b", "privacy-2027-02-01-b", "terms-2027-02-01-c", "privacy-2027-02-01-c", "terms-2027-02-01-d", "privacy-2027-02-01-d", "terms-2027-02-01-e", "privacy-2027-02-01-e", "security", "dpa", "domain-data", "docs", "docs-google-workspace-mail", "docs-microsoft-365-mail"]) {
     const src = readFileSync(join(root, `public/${f}.html`), "utf8");
     const out = m.inSiteLook(src, `/${f.replace(/^docs-/, "docs/")}`, { toc: f === "docs" });
     // Between the site's markers (the hashed terms and privacy: their old header and footer)
@@ -1290,7 +1290,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   // /alternatives (alternatives.ts): Polsia, NanoCorp, Foundable, Cofounder, Lovable and Base44, each with its H1, the table, who should choose them, the FAQ (FAQPage), the trademark line, the date checked, one CTA (Get started); the index lists them; the footer and llms.txt link it
   const altNames = { "/alternatives/polsia": "Polsia", "/alternatives/nanocorp": "NanoCorp", "/alternatives/foundable": "Foundable", "/alternatives/cofounder": "Cofounder", "/alternatives/lovable": "Lovable", "/alternatives/base44": "Base44" };
   const altPaths = Object.keys(altNames);
-  const altChecked = { "/alternatives/polsia": "20 December 2026", "/alternatives/nanocorp": "23 December 2026", "/alternatives/foundable": "23 December 2026", "/alternatives/cofounder": "23 December 2026" };
+  const altChecked = { "/alternatives/polsia": "26 December 2026", "/alternatives/nanocorp": "23 December 2026", "/alternatives/foundable": "23 December 2026", "/alternatives/cofounder": "23 December 2026" };
   check("/alternatives: the index and the six pages exist, in the sitemap", ["/alternatives", ...altPaths].every((p) => paths.includes(p) && m.SITE_PATHS.includes(p)));
   for (const p of altPaths) {
     const html = m.GUIDE_PAGES[p];
@@ -1325,7 +1325,11 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   );
   check(
     "/alternatives/polsia: what changed on 15 December, what we don't know, how to move, and that we aren't Polsia",
-    ["Legacy Sign In", "we found no statement from Polsia on what happens to them", "Export your code and data now", "We are not Polsia.", "<b>With work:</b>"].every((t) => m.GUIDE_PAGES["/alternatives/polsia"].includes(t))
+    ["Legacy Sign In", "We found no statement on how long the company builder stays", "Export your code and data now", "We are not Polsia.", "<b>With work:</b>"].every((t) => m.GUIDE_PAGES["/alternatives/polsia"].includes(t))
+  );
+  check(
+    "/alternatives/polsia: how to log in to, cancel and what Polsia costs, each from Polsia's own help page, and that we aren't Polsia's login",
+    ["log-in-to-polsia", "cancel-and-manage-billing", "standard-pro-and-max-plans"].every((t) => m.GUIDE_PAGES["/alternatives/polsia"].includes(`href="https://help.polsia.com/${t}"`)) && m.GUIDE_PAGES["/alternatives/polsia"].includes("Not here: we are not Polsia.") && m.GUIDE_PAGES["/alternatives/polsia"].includes("Only in your Polsia account: we are not Polsia.")
   );
   check("/alternatives/polsia: says where OpenPolsia comes from", m.GUIDE_PAGES["/alternatives/polsia"].includes("OpenPolsia started as an open-source take on the same idea."));
 

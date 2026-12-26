@@ -1,6 +1,6 @@
 // Who liked and who reposted one X post (socialMedia engagement): the people
 // a founder may want to follow up, read with the account's own OAuth token
-// (social.ts accessToken; renewed once on a 401: social-posts.ts withToken).
+// (social.ts accessToken; renewed once on a 401: x-read.ts withToken).
 //
 // - First the post (GET /2/tweets/:id, author_id and public_metrics: one
 //   post read, counted like the numbers' x_read): a post that isn't there
@@ -30,15 +30,15 @@
 //   company's day), and profiles for the platform (x_people: never the
 //   inbox's or the numbers' x_read). Each list reserves a whole page first
 //   and gives back what X didn't return.
-// - Money (chargeXReads): what X returned, at X's price + 10%
-//   (x-reads-price.ts: $0.0055 the post, $0.0011 a profile: the lower
+// - Money (x-costs.ts chargeXReads): what X returned, at X's price + 10%
+//   (x-price.ts: $0.0055 the post, $0.0011 a profile: the lower
 //   bound of X's price, to check in X's Developer Console), from the
 //   wallet of the company's owner, as every resold service charged to the
 //   ledger (unipile.ts, app-user-domains.ts, phone.ts), kind X_READS_KIND
-//   ("X reads" on /billing). Before anything is read the wallet must hold
-//   the most the call can cost (canPay: first the post, then the post and
-//   a page per list X counts people in; short: one recharge from the saved
-//   card, else one line and nothing more is read) and the account must not
+//   ("X posts and reads" on /billing). Before anything is read the wallet must hold
+//   the most the call can cost (hasCredit: first the post, then the post and
+//   a page per list X counts people in; short: one line and nothing more is
+//   read, never a recharge) and the account must not
 //   be paused (billing-state.ts pausedRefusal, as bulk email). One ledger
 //   row per call, booked after the reads (the usage happened: never more
 //   than X returned). X counts each post and profile once a UTC day, so a
@@ -59,10 +59,10 @@ import type { Env } from "../../platform/types";
 import type { ToolContext } from "../../mcp/tools/context";
 import { personalScope } from "./personal";
 import { X_API, X_HANDLE, accountChannel, accountPerson, channelAccount, emailOf, hasScope, notAvailable, reconnectLine, socialAvailable, call, type AccountRow, type Answer } from "./social";
-import { X_READS_PER_DAY, compactNumber, withToken } from "./social-posts";
-import { X_POST_READ_MICROS, X_PROFILE_READ_MICROS, X_READS_KIND, X_READS_LABEL } from "./x-reads-price";
-import { chargeWallet, money, walletNumbers } from "../payments/wallet";
-import { rechargeNow } from "../payments/wallet-stripe";
+import { compactNumber } from "./social-posts";
+import { X_LIKES_RECONNECT, X_READS_PER_DAY, withToken, xPeopleProblem, type XPeopleProblem } from "./x-read";
+import { xPostRef } from "./post-parent";
+import { NONE, chargeXReads, hasCredit, most, paidToday, readsRef, walletShort, xReadsMicros, type XReads } from "./x-costs";
 import { pausedRefusal } from "../payments/billing-state";
 
 /** Profiles per list and call: X's largest page */
@@ -76,33 +76,11 @@ export const X_ENGAGEMENT_CALLS_PER_DAY = 30;
 /** The profile fields asked (X's documented user.fields) */
 export const X_PEOPLE_FIELDS = "username,name,description,location,url,public_metrics,verified";
 
-/** An X connection made before likes were asked (no like.read): what to do */
-export const X_LIKES_RECONNECT =
-  "Seeing who liked a post needs X's permission to read likes, which this X connection was made without. The founder connects X again once (connectSocial x: the same account, a new sign-in at X); after that, likes show here too. Who reposted it is shown already.";
 /** Another account's post: neither list is read (only the company's own posts, by author_id) */
 const NOT_OWN_POST = (ours: string | null) =>
   `Who liked and reposted a post is read only for this company's own X posts, and this post isn't ${ours ? `@${ours}'s` : "this X account's"}. Nothing was read about its likes or reposts. If another connected X account posted it, give account.`;
 
 const ID = /^\d{1,25}$/;
-const X_HOSTS = new Set(["x.com", "twitter.com", "www.x.com", "www.twitter.com", "mobile.x.com", "mobile.twitter.com"]);
-
-/** An X post's id (and its author's handle, when the link names one) from
- *  an id or a link (x.com/<handle>/status/<id>, twitter.com, /i/web/status/<id>). */
-export function xPostRef(input: string): { id: string; handle: string | null } | null {
-  const s = String(input || "").trim();
-  if (ID.test(s)) return { id: s, handle: null };
-  let u: URL;
-  try {
-    u = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
-  } catch {
-    return null;
-  }
-  if (!X_HOSTS.has(u.hostname.toLowerCase())) return null;
-  const m = u.pathname.match(/^\/([A-Za-z0-9_]{1,15}|i(?:\/web)?)\/status(?:es)?\/(\d{1,25})(?:\/|$)/);
-  if (!m) return null;
-  return { id: m[2], handle: X_HANDLE.test(m[1]) && m[1] !== "i" ? m[1] : null };
-}
-
 /** One person who liked or reposted, as the answer shows them */
 export interface XPerson {
   handle: string;
@@ -163,61 +141,6 @@ export function peopleLines(people: XPerson[]): string {
     .join("\n");
 }
 
-export interface XPeopleProblem {
-  error: string;
-  /** Seconds until X takes these reads again (a rate limit) */
-  retryAfter?: number;
-  /** Likes only: the connection lacks like.read */
-  reconnect?: true;
-  /** Neither list can be read now: don't ask for the other */
-  stop?: boolean;
-}
-
-/** What went wrong with one read (the post, or one list), as one line of
- *  ours; null: it came. X's problem types:
- *  https://docs.x.com/x-api/fundamentals/response-codes-and-errors */
-export function xPeopleProblem(r: Answer, list: "post" | "likes" | "reposts", row: Pick<AccountRow, "scopes">, now = Date.now()): XPeopleProblem | null {
-  const errors: any[] = Array.isArray(r.json?.errors) ? r.json.errors : [];
-  // Only matched against, never shown
-  const kinds = [r.json?.type, r.json?.title, r.json?.detail, ...errors.flatMap((e) => [e?.type, e?.title, e?.detail, e?.message])].map((v) => String(v || "").toLowerCase());
-  const is = (...words: string[]) => kinds.some((k) => words.some((w) => k.includes(w)));
-  if (r.status === 0) return { error: "X didn't answer: try again in a minute.", stop: true };
-  if (r.status === 402 || is("credits", "creditsdepleted")) return { error: "Reading who liked and reposted is paused on our side for now (our X credits ran out). Try again later; nothing is wrong with the founder's account.", stop: true };
-  if (r.status === 429 && is("usage-capped", "usagecapexceeded")) return { error: "Reading from X is paused on our side for now (our monthly X limit is reached). Try again later; nothing is wrong with the founder's account.", stop: true };
-  if (r.status === 429) {
-    const reset = Number(r.headers?.get("x-rate-limit-reset"));
-    const after = Number(r.headers?.get("retry-after"));
-    const secs = Number.isFinite(after) && after > 0 ? Math.ceil(after) : Number.isFinite(reset) && reset > 0 ? Math.max(1, Math.ceil(reset - now / 1000)) : 900;
-    return { error: `X is limiting these reads right now: try again in about ${Math.max(1, Math.round(secs / 60))} minute${secs >= 90 ? "s" : ""}.`, retryAfter: secs, stop: true };
-  }
-  const data = r.json?.data;
-  if (r.status === 404 || ((r.status === 200 || r.status === 400) && !data && is("resource-not-found", "not found"))) return { error: "X has no post with this id: it was deleted, or the link is wrong.", stop: true };
-  if (r.status === 400) return { error: "X didn't take this post id: check the link.", stop: true };
-  if (r.status === 403) {
-    // Our app's own access first, then a protected account: only a refusal left
-    // over on likes, from a connection without like.read, is the missing permission.
-    // Whose post it is was settled by the post's author_id before likes are asked
-    // (no "author" test here: it would match X's "Authorization Error" title).
-    if (is("client-forbidden", "client-not-enrolled")) return { error: "X refused our app this read for now (on our side, not the founder's): try again later.", stop: true };
-    if (list === "likes") {
-      if (!is("protected", "not authorized to see") && (is("scope") || !hasScope(row, "like.read"))) return { error: X_LIKES_RECONNECT, reconnect: true };
-      return { error: "X shows who liked a post only to the account that posted it, and not for a protected account's posts: X refused it for this post (403)." };
-    }
-    return { error: list === "post" ? "X refused to show this post (403): it may be from a protected account." : "X refused to show who reposted this post (403): it may be from a protected account.", stop: list === "post" };
-  }
-  // The post: X answers 200 with only errors[] for a post this account may not
-  // see (a protected account's): without its author, nothing more is asked
-  if (r.status === 200 && list === "post" && !ID.test(String(data?.author_id ?? "")))
-    return {
-      error: is("not-authorized", "authorization", "protected")
-        ? "X didn't show this post to this account (it may be from a protected account): nothing was read."
-        : "X didn't say whose post this is: nothing was read. Try again in a minute.",
-      stop: true,
-    };
-  if (r.status === 200) return null;
-  return { error: `X didn't give them (${r.status}): try again later.`, stop: list === "post" || r.status >= 500 };
-}
-
 /** Our own words for the connection's trouble here (accessToken's are for approving a post) */
 export const plainLine = (s: string) => s.replace(/Approve again in a minute/g, "Try again in a minute").replace(/, then approves again/g, ", then asks again");
 
@@ -273,76 +196,8 @@ export async function engagementKeys(db: D1Database, companyId: string, row: Pic
 
 // ---------- Money ----------
 
-/** What X returned of one post on one UTC day: the post (0 or 1) and the profiles per list */
-export interface XReads {
-  post: number;
-  likes: number;
-  reposts: number;
-}
-const NONE: XReads = { post: 0, likes: 0, reposts: 0 };
-/** What these reads cost the company (micro-dollars, X's price + 10%) */
-export const xReadsMicros = (r: XReads): number => r.post * X_POST_READ_MICROS + (r.likes + r.reposts) * X_PROFILE_READ_MICROS;
-const most = (a: XReads, b: XReads): XReads => ({ post: Math.max(a.post, b.post), likes: Math.max(a.likes, b.likes), reposts: Math.max(a.reposts, b.reposts) });
-/** The ledger refs of one post's reads on one day: x_reads:<company>:<X account>:<post>:<day>:<post>:<likes>:<reposts>, the day's most so far */
-const readsRef = (companyId: string, accountId: string, postId: string, day: string) => `x_reads:${companyId}:${accountId}:${postId}:${day}:`;
-
-/** What the company already paid for this post's reads today (the most of each its rows hold) */
-export async function paidToday(db: D1Database, prefix: string): Promise<XReads> {
-  // A range on the UNIQUE ref (its index), not LIKE
-  const { results } = await db.prepare(`SELECT ref FROM wallet_ledger WHERE ref >= ? AND ref < ?`).bind(prefix, `${prefix}~`).all<{ ref: string }>();
-  let out = NONE;
-  for (const r of results ?? []) {
-    const m = /^(\d+):(\d+):(\d+)$/.exec(r.ref.slice(prefix.length));
-    if (m) out = most(out, { post: Number(m[1]), likes: Number(m[2]), reposts: Number(m[3]) });
-  }
-  return out;
-}
-
-/** Book what X returned (never more), less what this post's reads paid today
- *  already (X counts each once a day), to the owner's wallet: one row. Not
- *  prepaid: the reads happened (canPay checked first). The micro-dollars
- *  charged (0: nothing new, or the ledger didn't take it) and the reads
- *  they paid for. */
-export async function chargeXReads(
-  db: D1Database,
-  o: { ownerId: string; companyId: string; accountId: string; postId: string; day: string; read: XReads; now?: number }
-): Promise<{ micros: number; paid: XReads }> {
-  const prefix = readsRef(o.companyId, o.accountId, o.postId, o.day);
-  const before = await paidToday(db, prefix);
-  const total = most(before, o.read);
-  const paid = { post: total.post - before.post, likes: total.likes - before.likes, reposts: total.reposts - before.reposts };
-  const micros = xReadsMicros(paid);
-  if (micros <= 0) return { micros: 0, paid: NONE };
-  const profiles = paid.likes + paid.reposts;
-  const r = await chargeWallet(db, {
-    userId: o.ownerId,
-    companyId: o.companyId,
-    kind: X_READS_KIND,
-    micros,
-    ref: `${prefix}${total.post}:${total.likes}:${total.reposts}`,
-    note: `${X_READS_LABEL}: who liked and reposted a post (${profiles} profile${profiles === 1 ? "" : "s"}${paid.post ? " and the post" : ""}), ${o.day}`,
-    day: o.day,
-    prepaid: false,
-    now: o.now
-  });
-  return r === "charged" ? { micros, paid } : { micros: 0, paid: NONE };
-}
-
-/** The wallet of the company's owner can pay `micros` now: available, else
- *  after one recharge from the saved card (as unipile.ts and app domains). */
-async function canPay(env: Env, ownerId: string, micros: number): Promise<boolean> {
-  if (micros <= 0) return true;
-  if ((await walletNumbers(env.DB, ownerId)).available >= micros) return true;
-  const rc = await rechargeNow(env, ownerId, Date.now(), { needCents: Math.ceil(micros / 10_000) }).catch(() => "failed" as const);
-  return rc === "charged" && (await walletNumbers(env.DB, ownerId)).available >= micros;
-}
-
 /** Micro-dollars in words: four decimals below a dollar ($0.0825), else to the cent */
 export const xUsd = (micros: number): string => `$${(micros / 1_000_000).toFixed(micros < 1_000_000 ? 4 : 2)}`;
-
-/** The standard line of a wallet that can't pay (as app-user-domains.ts) */
-export const walletShort = (micros: number) =>
-  `The company's usage wallet can't pay for these X reads (up to ${money(Math.max(micros, 10_000) / 1_000_000)}, X's price + 10%): the founder adds credit (walletSettings topUp) or turns on auto-recharge.`;
 
 export function xEngagementTools(ctx: ToolContext) {
   return {
@@ -373,9 +228,9 @@ export function xEngagementTools(ctx: ToolContext) {
         const paused = await pausedRefusal(env, owner.user_id);
         if (paused) return { error: paused };
         // What this post's reads paid today already (X counts each once a day); the post read must be payable
-        const paid = await paidToday(env.DB, readsRef(ctx.companyId, row.account_id, ref.id, day));
+        const paid = await paidToday(env.DB, readsRef(row.account_id, ref.id, day));
         const postNeed = xReadsMicros(most(paid, { ...NONE, post: 1 })) - xReadsMicros(paid);
-        if (!(await canPay(env, owner.user_id, postNeed))) return { error: `${walletShort(postNeed)} Nothing was read.` };
+        if (!(await hasCredit(env.DB, owner.user_id, postNeed))) return { error: `${walletShort(postNeed)} Nothing was read.` };
         // What X returned, charged once at the end (done)
         const returned: XReads = { ...NONE };
         const done = async <T extends object>(out: T): Promise<T | (T & { charged: string })> => {
@@ -437,7 +292,7 @@ export function xEngagementTools(ctx: ToolContext) {
         const ask = (l: "likes" | "reposts") => (lists.includes(l) && !answers[l] ? Math.min(X_PEOPLE_PAGE, counts[l] ?? X_PEOPLE_PAGE) : 0);
         const worst = most(paid, { post: 1, likes: ask("likes"), reposts: ask("reposts") });
         const need = xReadsMicros(worst) - xReadsMicros(paid);
-        if (need > postNeed && !(await canPay(env, owner.user_id, need))) return done({ error: `${walletShort(need)} Only the post was read.` });
+        if (need > postNeed && !(await hasCredit(env.DB, owner.user_id, need))) return done({ error: `${walletShort(need)} Only the post was read.` });
 
         let stopped: XPeopleProblem | null = null;
         for (const list of lists.filter((l) => !answers[l])) {

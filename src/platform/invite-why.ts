@@ -48,13 +48,40 @@ export function foreignAddress(text: string, hosts: string[]): string | null {
   return null;
 }
 
+/** Letters that pass for others: accents off, Cyrillic, Greek and digits as
+ *  the Latin letter they look like, i, l and 1 as one */
+const LOOKS: Record<string, string> = { а: "a", α: "a", е: "e", ε: "e", о: "o", ο: "o", "0": "o", р: "p", ρ: "p", ѕ: "s", "5": "s", к: "k", κ: "k", т: "t", τ: "t", м: "m", п: "n", ո: "n", ӏ: "i", і: "i", ι: "i", ı: "i", l: "i", "1": "i", "3": "e", "4": "a", г: "r" };
+const read = (word: string) => [...word.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "")].map((c) => (c === "|" ? "i" : (LOOKS[c] ?? c))).join("");
+/** Accents and invisible signs don't part a word */
+const wordsOf = (s: string) => s.split(/[^\p{L}\p{N}|]+/u).filter(Boolean).map(read);
+
+/** A text that could pass for us, on our own pages and in our own emails: one
+ *  of its words holds our name ("MyFirmkit", "0penPo1sia"), or whole words in
+ *  a row spell it ("Firm kit", "F i r m k i t"; a capital starts a word too:
+ *  "Firm KitSecurity"). "Firm Kitchen" doesn't. */
+export function posesAsUs(text: string): boolean {
+  const s = text.normalize("NFKD").replace(/[\p{M}\p{Cf}]/gu, "");
+  const names = ALL_BRANDS.map((b) => read(b.name));
+  if (wordsOf(s).some((w) => names.some((n) => w.includes(n)))) return true;
+  const words = wordsOf(s.replace(/(\p{Ll})(?=\p{Lu})/gu, "$1 "));
+  return words.some((_, i) => {
+    let run = "";
+    for (let j = i; j < words.length && names.some((n) => n.startsWith(run)); j++) if (names.includes((run += words[j]))) return true;
+    return false;
+  });
+}
+
 /** A name in the email's own sentences (company, inviter): as it is, or null
- *  when it holds an address. A name that is only a domain ("Booking.com")
- *  is a name. */
+ *  when it holds an address or could pass for us. A name that is only a
+ *  domain ("Booking.com") is a name. */
 export const mailName = (name: string | null, hosts: string[]): string | null => {
   const n = oneLine(name);
-  return n && (/^[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+){1,2}$/u.test(n) || !foreignAddress(n, hosts)) ? n : null;
+  return n && !posesAsUs(n) && (/^[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+){1,2}$/u.test(n) || !foreignAddress(n, hosts)) ? n : null;
 };
+
+/** The company in a stranger's invite: its name, else its slug, else (also
+ *  for a company of our own, by our brand's name) nothing: the caller's words */
+export const companyName = (name: string | null, card: Pick<CompanyCard, "slug" | "hosts">): string | null => mailName(name, card.hosts) ?? (card.slug && !posesAsUs(card.slug) ? card.slug : null);
 
 /** A person's name in a letter sent for them (subject, text, From:
  *  PlatformEmail.sentFor) as words, read as a mail app reads it (NFKC,
@@ -70,9 +97,7 @@ export function personName(name: string | null | undefined): string | null {
     .replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}"<>@,;:\\()[\]=?]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
-  const squeezed = n.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-  const ours = ALL_BRANDS.some((b) => squeezed.includes(b.name.toLowerCase()));
-  return n.length <= 60 && !ours && !/\.\p{L}{2,}|\/\//u.test(n) && /\p{L}/u.test(n) ? n : null;
+  return n.length <= 60 && !posesAsUs(n) && !/\.\p{L}{2,}|\/\//u.test(n) && /\p{L}/u.test(n) ? n : null;
 }
 
 /** This account's address is verified (a letter sent for them, sentFor:
@@ -183,7 +208,7 @@ export async function invitedFor(db: D1Database | undefined, companyId: string, 
  *  sent as given (textIsData), with the brand already in it. */
 export function inviteMail(v: { to: string; url: string; company: string; by: { email: string; name: string | null; verified?: boolean }; why: string | null; card: CompanyCard; brand: Brand; days: number }) {
   const name = personName(v.by.name);
-  const company = mailName(v.company, v.card.hosts) ?? v.card.slug ?? "a company";
+  const company = companyName(v.company, v.card) ?? "a company";
   const who = name ?? v.by.email;
   return {
     to: v.to,

@@ -47,7 +47,8 @@
 //   have an account here. Each
 //   post's site links carry ?ref=<network> (cards.ts postText); the post's
 //   URL is stored on the card. POSTS_PER_DAY per company, network and UTC
-//   day; X also has a platform cap (caps.ts x_post: X bills per post).
+//   day; X also has a platform cap (caps.ts x_post), and its posts are paid
+//   from the company's wallet (x-costs.ts).
 // - A network is off until its app's keys are set (socialAvailable):
 //   LINKEDIN_CLIENT_ID and LINKEDIN_CLIENT_SECRET, X_CLIENT_ID and
 //   X_CLIENT_SECRET, TIKTOK_CLIENT_KEY and TIKTOK_CLIENT_SECRET. Until then every tool answers "Not available yet:
@@ -98,7 +99,7 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { open, seal } from "../../platform/secrets";
 import { capDay, releaseDailyAmount, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
-import { TIKTOK_PRIVACY_LABEL, channelNetwork, isAccountChannel, postNetworksOf, wrapUntrusted, type PostPublisher, type ReplyMode } from "../../platform/cards";
+import { TIKTOK_PRIVACY_LABEL, channelNetwork, isAccountChannel, postNetworksOf, postPaths, threadOf, wrapUntrusted, type PostPublisher, type ReplyMode } from "../../platform/cards";
 import { FilesError, ScopedFiles, parseFilesTarget } from "../files/files";
 import { companyTier } from "../../platform/plan";
 import { siteBrandOf } from "../../platform/brand";
@@ -146,10 +147,13 @@ import { approvedMedia } from "./approved-media";
 import { GBP_NOT_AVAILABLE } from "./social-gbp";
 import { xchatConfig } from "./xchat-config";
 import { X_MEDIA_RECONNECT, imagePostProblem, isImageNetwork } from "./social-images";
-import { payloadFor, planVideo, startVideo, videoStep } from "./social-video";
+import { payloadFor, planVideo, startVideo, videoPath, videoStep } from "./social-video";
+import { xParents } from "./x-parent";
 import { type VideoState } from "./video-types";
 import { FETCH_MS, call, mediaOf, type Answer } from "./social-http";
-import { tooLongLine, type PostCheck } from "./post-adapters";
+import { tooLongLine, type PostAdapter, type PostCheck } from "./post-adapters";
+import { postKey, xCantPay, xDropped, xPaid } from "./x-costs";
+import { xPartCost, xPriceLine } from "./x-price";
 import { postAdapter } from "./post-adapters-all";
 import { xMediaAllowed } from "./social-x";
 import { creatorInfo } from "./social-tiktok";
@@ -1191,7 +1195,8 @@ export function postTooLong(network: SocialNetwork, text: string, xMax?: number)
   return own ? own(text, xMax) : tooLongLine(NETWORK_LABEL[network], text.length, 3000, "characters");
 }
 
-export type Posted = { url: string; id?: string; ref?: string; note?: string } | { error: string };
+/** linked: X only, whether X made a link of something in the text (left out: not known) */
+export type Posted = { url: string; id?: string; ref?: string; note?: string; linked?: boolean } | { error: string };
 /** Why a post failed, in our own words (never the network's text). */
 export function refused(network: SocialNetwork, status: number): string {
   const n = NETWORK_LABEL[network];
@@ -1347,7 +1352,8 @@ async function publishTo(env: Env, companyId: string, channel: string, text: str
   const limit = await reservePost(env, companyId, row);
   if (limit) return { error: limit };
   if (net.dailyCap && !(await reserveDailyCap(env.DB, net.dailyCap))) return { error: paused(network) };
-  const out = await net.publish(env, row, text, payload, docs);
+  const send = () => net.publish(env, row, text, payload, docs);
+  const out = await (network === "x" ? xPaid(env, companyId, { key: postKey(companyId, card?.id ?? crypto.randomUUID(), channel, 0), ...xPartCost(text, payload), what: "a post" }, send) : send());
   // A person's own account: its owner sees it on their /account (personal.ts)
   if ("url" in out) await recordPersonalPost(env.DB, { scope: row.company_id, network, accountKey: row.account_key, companyId, cardId: card?.id, url: out.url, text, askedBy: card?.proposed_by, approvedBy: card?.decided_by });
   return out;
@@ -1397,9 +1403,9 @@ export async function replyModeOf(env: Env, companyId: string, channel: string, 
 }
 
 /** Post one reply of a post card from the company's account: chain holds
- *  the refs posted so far (the post's first). X bills each one (its daily
- *  cap); they don't count as posts of the day. */
-export async function publishReply(env: Env, companyId: string, channel: string, chain: string[], text: string, by?: string | null): Promise<{ ref: string } | { error: string }> {
+ *  the refs posted so far (the post's first). On X each is paid
+ *  (x-costs.ts) and takes a place of its daily cap; they don't count as posts of the day. */
+export async function publishReply(env: Env, companyId: string, channel: string, chain: string[], text: string, by?: string | null, payload?: Record<string, unknown>, docs?: DocLookup, card?: PostedCard): Promise<{ ref: string } | { error: string }> {
   const network = channelNetwork(channel);
   if (!network || !isSocialNetwork(network)) return { error: "No account here." };
   const viaUnipile = isAccountChannel(channel) ? await unipileByChannel(env.DB, companyId, channel) : null;
@@ -1414,7 +1420,8 @@ export async function publishReply(env: Env, companyId: string, channel: string,
   const net = postAdapter(network);
   if (!net?.reply) return { error: `${NETWORK_LABEL[network]} takes no replies here.` };
   if (net.dailyCap && !(await reserveDailyCap(env.DB, net.dailyCap))) return { error: paused(network) };
-  return net.reply(env, row, chain, text);
+  const send = () => net.reply!(env, row, chain, text, payload, docs);
+  return network === "x" ? xPaid(env, companyId, { key: postKey(companyId, card?.id ?? crypto.randomUUID(), channel, chain.length), ...xPartCost(text, payload), what: "a post of a thread, or a first comment" }, send) : send();
 }
 
 /** What each of a post's media files is now ({path: fingerprint}): a
@@ -1451,8 +1458,9 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
   const by = card?.proposed_by;
   /** How each channel reads (filled by connected: accountLabel) */
   const labels: Record<string, string> = {};
-  /** Where each channel's video starts (cantPost planned it) */
+  /** Where each video starts, per channel and file (videoProblem planned it) */
   const starts: Record<string, VideoState | null> = {};
+  const startKey = (channel: string, net: PostAdapter | undefined, payload: Record<string, unknown>) => `${channel} ${(net && videoPath(net, payload)) || ""}`;
   const netOf = (ch: string): SocialNetwork | null => {
     const n = channelNetwork(ch);
     return n && isSocialNetwork(n) ? n : null;
@@ -1468,6 +1476,30 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
     companyId,
     account: (id) => channelAccount(env.DB, id, channel, by).catch(() => null)
   });
+  /** A post's video (the card's, or one of its thread's): as it is, made
+   *  smaller first, or not there at all (why) */
+  const videoProblem = async (network: SocialNetwork, channel: string, net: PostAdapter, payload: Record<string, unknown>): Promise<string | null> => {
+    if (!net.video) return null;
+    const id = await companyId();
+    const row = id ? await channelAccount(env.DB, id, channel, by).catch(() => null) : null;
+    const plan = id && row ? await planVideo(env, id, row, net, NETWORK_LABEL[network], payload, docs) : null;
+    if (plan && "error" in plan) return plan.error;
+    starts[startKey(channel, net, payload)] = row && startVideo(plan, net, row.account_id);
+    return null;
+  };
+  /** Send with only the files as they were approved, whenever this runs (approved-media.ts) */
+  const withApproved = async <T extends object>(id: string, network: SocialNetwork, payload: Record<string, unknown>, video: VideoState | undefined, send: (env: Env, payload: Record<string, unknown>, docs?: DocLookup) => Promise<T | { error: string }>): Promise<T | { error: string }> => {
+    const paths = [...(payload.video ? [String(payload.video)] : []), ...mediaOf(payload)];
+    const m = await approvedMedia(env, id, paths, payload._mediaHash, docs, video?.key ? { [video.path]: video.key } : undefined);
+    if ("error" in m) return m;
+    try {
+      const out = await send(m.env, { ...payloadFor(postAdapter(network) ?? { network }, payload), ...(video ? { _video: video } : {}) }, m.docs);
+      return "error" in out && (await m.changed()) ? { error: mediaChanged(paths) } : out;
+    } catch (e) {
+      if (await m.changed()) return { error: mediaChanged(paths) };
+      throw e;
+    }
+  };
   return {
     for: (c) => socialPublisher(env, companyId, docs, c),
     connected: async (channels) => {
@@ -1505,16 +1537,9 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
       if (!net) return null;
       // The network's own: the text, its settings, the media
       const why = await net.problem(check(network, channel, text, payloadFor(net, payload)));
-      if (why || !net.video || uploaded) return why;
-      // Its video: as it is, made smaller first, or not there at all
-      const id = await companyId();
-      const row = id ? await channelAccount(env.DB, id, channel, by).catch(() => null) : null;
-      const plan = id && row ? await planVideo(env, id, row, net, NETWORK_LABEL[network], payload, docs) : null;
-      if (plan && "error" in plan) return plan.error;
-      starts[channel] = row && startVideo(plan, net, row.account_id);
-      return null;
+      return why || uploaded ? why : videoProblem(network, channel, net, payload);
     },
-    startVideo: async (channel) => starts[channel] ?? null,
+    startVideo: async (channel, payload) => starts[startKey(channel, postAdapter(channelNetwork(channel) || channel), payload)] ?? null,
     videoStep: async (channel, text, payload, state) => {
       const id = await companyId();
       const network = netOf(channel);
@@ -1528,17 +1553,7 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
       const network = netOf(channel);
       if (!id || !network) return { error: "No account here." };
       if (video?.phase === "bad") return { error: video.error || "The video wasn't uploaded. Approve again to retry." };
-      // Only the files as they were approved, whenever this runs (approved-media.ts)
-      const paths = [...(payload.video ? [String(payload.video)] : []), ...mediaOf(payload)];
-      const m = await approvedMedia(env, id, paths, payload._mediaHash, docs, video?.key ? { [video.path]: video.key } : undefined);
-      if ("error" in m) return m;
-      try {
-        const out = await publishPost(m.env, id, channel, text, { ...payloadFor(postAdapter(network) ?? { network }, payload), ...(video ? { _video: video } : {}) }, m.docs, card);
-        return "error" in out && (await m.changed()) ? { error: mediaChanged(paths) } : out;
-      } catch (e) {
-        if (await m.changed()) return { error: mediaChanged(paths) };
-        throw e;
-      }
+      return withApproved(id, network, payload, video, (e, own, d) => publishPost(e, id, channel, text, own, d, card));
     },
     label: (channel) => {
       if (labels[channel]) return labels[channel];
@@ -1549,16 +1564,31 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
       const id = await companyId();
       return id ? replyModeOf(env, id, channel, by) : null;
     },
-    reply: async (channel, chain, text) => {
+    reply: async (channel, chain, text, payload = {}, video) => {
       const id = await companyId();
-      if (!id || !netOf(channel)) return { error: "No account here." };
-      return publishReply(env, id, channel, chain, text, by);
+      const network = netOf(channel);
+      if (!id || !network) return { error: "No account here." };
+      return withApproved(id, network, payload, video, (e, own, d) => publishReply(e, id, channel, chain, text, by, own, d, card));
     },
-    cantReply: async (channel, text) => {
+    cantReply: async (channel, text, payload = {}, uploaded) => {
       const network = netOf(channel);
       if (!network) return null;
-      const own = postAdapter(network)?.replyProblem;
-      return own ? own(check(network, channel, text, {})) : postTooLong(network, text);
+      const net = postAdapter(network);
+      const own = net?.replyProblem;
+      const why = own ? await own(check(network, channel, text, payloadFor(net, payload))) : postTooLong(network, text);
+      return why || uploaded || !net ? why : videoProblem(network, channel, net, payload);
+    },
+    parents: async (payload, cardOf) => {
+      const id = await companyId();
+      return id ? xParents(env, id, payload, by, cardOf) : { error: "No company here." };
+    },
+    cantPay: async (parts) => {
+      const id = await companyId();
+      return id ? xCantPay(env, id, parts) : null;
+    },
+    dropped: async (cardId, payload) => {
+      const id = await companyId();
+      if (id) await xDropped(env, id, cardId, payload);
     },
     accountOf: async (channel) => {
       const id = await companyId();
@@ -1573,7 +1603,7 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
     mediaFingerprint: async (payload) => {
       const id = await companyId();
       if (!id) return { error: "No company here." };
-      return mediaFingerprints(env, id, [...(payload.video ? [String(payload.video)] : []), ...mediaOf(payload)], docs);
+      return mediaFingerprints(env, id, postPaths(payload), docs);
     }
   };
 }
@@ -1584,12 +1614,14 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
  *  isn't made. An X account connected before images (no media.write) is a
  *  note: the founder can connect again before approving. */
 export async function postImagesAtProposal(env: Env | undefined, companyId: string, payload: Record<string, unknown>, docs?: DocLookup): Promise<{ error: string } | { note?: string }> {
-  const media = [...new Set((typeof payload.media === "string" ? [payload.media] : mediaOf(payload)).map((m) => m.trim().replace(/^\/+/, "")).filter(Boolean))];
-  if (!media.length || !env) return {};
+  const each = [payload, ...threadOf(payload)].map((p) => mediaOf((typeof p.media === "string" ? { media: [p.media] } : p) as Record<string, unknown>)).map((list) => [...new Set(list.map((m) => m.trim().replace(/^\/+/, "")).filter(Boolean))]);
+  if (!each.some((m) => m.length) || !env) return {};
   const nets = postNetworksOf(payload).filter(isImageNetwork);
   for (const n of nets) {
-    const why = await imagePostProblem(env, companyId, n, media, docs);
-    if (why) return { error: `Not proposed: ${why}` };
+    for (const [i, media] of each.entries()) {
+      const why = media.length ? await imagePostProblem(env, companyId, n, media, docs) : null;
+      if (why) return { error: `Not proposed: ${i ? `post ${i + 1} of the thread: ` : ""}${why}` };
+    }
   }
   if (!nets.includes("x")) return {};
   const channels = Array.isArray(payload.channels) && payload.channels.length ? payload.channels.map(String).filter((c) => channelNetwork(c) === "x") : ["x"];
@@ -1695,7 +1727,7 @@ export function socialTools(ctx: ToolContext) {
           ...(add && existing ? { adds: true } : {}),
           note:
             `Give the founder this link: they open it in a browser, signed in to OpenPolsia${mine === undefined ? ", say there whether it is their own account or the company's," : ""} and ${CONNECT_HOW[network] || (isMetaNetwork(network) ? META_CONNECT_HOW[network] : isMoreNetwork(network) ? MORE_CONNECT_HOW[network] : `sign in at ${NETWORK_LABEL[network]} and allow posting`)}. ` +
-            `One use, within ${MINUTES} minutes. socialMedia accounts shows the account once it is connected.${mine ? ` It stays theirs: connected once, every company they are in can use it, now or later, also the other people there (the page says so first).` : ""}${elsewhere}`
+            `One use, within ${MINUTES} minutes. socialMedia accounts shows the account once it is connected.${mine ? ` It stays theirs: connected once, every company they are in can use it, now or later, also the other people there (the page says so first).` : ""}${network === "x" ? ` Tell them first: ${xPriceLine()}.` : ""}${elsewhere}`
         };
       }
     }),

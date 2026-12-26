@@ -9,6 +9,7 @@ import { phoneCompliance, COMPLIANCE_ACTIONS } from "./phone-compliance";
 import { formatPhone } from "./phone-format";
 import { waitForAct, type LastingAct } from "../../mcp/confirmed-act";
 import { createTemplate, listTemplates, registerSender, whatsappOff, whatsappView, TEMPLATE_CATEGORIES } from "./whatsapp";
+import { atLatest } from "../../mcp/mcp-stable";
 
 const noEnv = { error: "Phone isn't available here." };
 
@@ -52,21 +53,23 @@ export function phoneTools(ctx: ToolContext) {
       execute: async ({ action, dailyCapUsd, confirm, template }) => {
         const e = env();
         if (!e?.DB) return noEnv;
-        if (action === "whatsapp") return whatsappView(e, ctx.companyId);
+        // WhatsApp's sign-up: every company through /mcp/latest; /mcp and /claude/mcp keep WHATSAPP_TEST_COMPANIES (whatsapp.ts whatsappOpenFor)
+        const wa = { open: atLatest(ctx.mcp) };
+        if (action === "whatsapp") return whatsappView(e, ctx.companyId, wa);
         if (action === "whatsappRegister") {
-          const r = await registerSender(e, ctx.companyId);
+          const r = await registerSender(e, ctx.companyId, Date.now(), wa);
           if (!r.ok) return { error: r.error };
           ctx.onDataChange?.("phone");
-          return whatsappView(e, ctx.companyId);
+          return whatsappView(e, ctx.companyId, wa);
         }
         if (action === "whatsappOff") {
           if (confirm !== true) return { error: "WhatsApp goes off the number at Meta too; signing up again takes Meta's popup. Ask the founder; with their yes, confirm: true." };
           const r = await whatsappOff(e, ctx.companyId);
           if (!r.ok) return { error: r.error };
           ctx.onDataChange?.("phone");
-          return whatsappView(e, ctx.companyId);
+          return whatsappView(e, ctx.companyId, wa);
         }
-        if (action === "templates") return listTemplates(e, ctx.companyId);
+        if (action === "templates") return listTemplates(e, ctx.companyId, wa);
         if (action === "template") {
           if (!template) return { error: "template: {name, body, category, examples}." };
           return createTemplate(e, ctx.companyId, template);
