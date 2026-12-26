@@ -355,6 +355,9 @@ interface PartRow {
 const ADOPT_STALE_MS = 10 * 60_000;
 /** The work of one /done (or cron pass): within a request's time, with room */
 export const DONE_BUDGET_MS = 50_000;
+/** A pass with more files waits this long for a busy path, so a few of them
+ *  don't take the time of the others */
+export const PATH_WAIT_MS = 2000;
 /** The first line of /done's answer while files wait for the next /done
  *  (the shell command asks again on it) */
 export const PENDING_LINE = "Still saving:";
@@ -373,15 +376,14 @@ function companyFiles(d: McpDeps, tier: FilesTier): MovableFiles {
 }
 /** Where a part's link writes: the company's staging, in its region */
 export const stagingKey = (companyId: string, linkHash: string) => `${LARGE_STAGING_FOLDER}/${companyId}/${linkHash.slice(0, 16)}/${crypto.randomUUID()}`;
-const SIGN_BUSY = "Another list of this company's files is still being checked. Try again in a moment.";
-/** One /sign at a time in a company's object: the limits checked and
- *  reserved together (two at once could both pass them). Null: busy */
-const oneSign = <T>(companyId: string, fn: () => Promise<T>): Promise<T | null> => oneAtATime(`sign ${companyId}`, fn);
+const SIGN_BUSY = "This is still being signed for an earlier request. Try again in a moment.";
 
 /** /sign in the company DO: each file checked (see the top), the session
- *  started or continued, the links. */
+ *  started or continued, the links. One list of a link at a time (the
+ *  session's files are read, then changed); links don't wait for each
+ *  other: the day's limits are taken in one step each (caps.ts). */
 export async function signLargeUpload(d: McpDeps, caller: McpCaller, x: { linkHash: string; files: { path: string; size: number }[] }): Promise<SignAnswer> {
-  return (await oneSign(d.companyId, () => signLocked(d, caller, x))) ?? { status: 503, error: SIGN_BUSY, lines: [] };
+  return (await oneAtATime(`sign ${x.linkHash}`, () => signLocked(d, caller, x))) ?? { status: 503, error: SIGN_BUSY, lines: [] };
 }
 async function signLocked(d: McpDeps, caller: McpCaller, x: { linkHash: string; files: { path: string; size: number }[] }): Promise<SignAnswer> {
   const env = d.env;
@@ -900,10 +902,15 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
       if (i > 0 && Date.now() - started >= (x.budgetMs ?? DONE_BUDGET_MS)) return true;
       await adoptPart(p);
       return false;
-    });
-    if (outOfTime === null && x.only !== undefined) throw new FilesError(409, FILE_BUSY);
-    // (busy with another pass: it and the rest next time)
-    if (outOfTime !== false) {
+    }, x.only === undefined ? PATH_WAIT_MS : undefined);
+    if (outOfTime === null) {
+      if (x.only !== undefined) throw new FilesError(409, FILE_BUSY);
+      // (busy with another pass: this one next time, the others now)
+      pending.add(p.title);
+      retry = true;
+      continue;
+    }
+    if (outOfTime) {
       for (const q of todo.slice(i)) pending.add(q.title);
       retry = true;
       break;
@@ -987,9 +994,11 @@ export interface AppUploadUrl {
   expiresAt: string;
 }
 
-/** env.FILES.uploadUrl in the company DO. Throws FilesError when refused. */
+/** env.FILES.uploadUrl in the company DO. Throws FilesError when refused.
+ *  One link at a time per path (the newer one replaces the older one's
+ *  staging file); many visitors' at once don't wait for each other. */
 export async function signAppUpload(d: McpDeps, x: { app: string; env: string; path: string; size: number; contentType?: string }): Promise<AppUploadUrl> {
-  const url = await oneSign(d.companyId, () => signAppLocked(d, x));
+  const url = await oneAtATime(`sign ${d.companyId}/${x.app}/${x.env}/${String(x.path).normalize("NFC")}`, () => signAppLocked(d, x));
   if (!url) throw new FilesError(503, SIGN_BUSY);
   return url;
 }
@@ -1010,25 +1019,31 @@ async function signAppLocked(d: McpDeps, x: { app: string; env: string; path: st
   // checks); open 2 hours, so a link signed at its end still works
   const hour = Math.floor(now / HOUR) * HOUR;
   const hash = await sha256Hex(`app-upload:${d.companyId}:${scope}:${hour}`);
-  const count = await d.db.prepare(`SELECT COUNT(*) AS n FROM mcp_upload_part WHERE token_hash = ?`).bind(hash).first<{ n: number }>();
-  if (Number(count?.n) >= APP_URLS_PER_HOUR) throw new FilesError(429, `An app can hand out at most ${APP_URLS_PER_HOUR} upload links an hour: try again later.`);
   const quota = fileQuotaBytes(tier);
-  if (quota !== null) {
-    // What the company's open app links may still add, each path once (its
-    // latest link; one not used while it could be: nothing)
-    const open = await d.db
-      .prepare(
-        `SELECT COALESCE(SUM(declared), 0) AS n FROM (SELECT p.r2_key, p.declared, ROW_NUMBER() OVER (PARTITION BY p.r2_key ORDER BY p.signed_at DESC) AS k FROM mcp_upload_part p JOIN mcp_upload u ON u.token_hash = p.token_hash
-           WHERE u.company_id = ?1 AND u.scope IS NOT NULL AND u.closed_at IS NULL AND (p.state = 'adopting' OR (p.state = 'signed' AND p.valid_until > ?3)) AND p.r2_key != ?2) WHERE k = 1`
-      )
-      .bind(d.companyId, signed.key, now)
-      .first<{ n: number }>();
-    // (a file the path holds is replaced: only the difference counts)
-    const index = fileIndex({ DB: d.db, COMPANY_DO: env.COMPANY_DO }, d.companyId);
-    const held = Number((await index.rows([signed.key]))[0]?.size || 0);
-    const used = (await index.total()) + Number(open?.n || 0) - held;
-    if (used + x.size > quota) throw new FilesError(507, `The files of this company would be over ${sizeLabel(quota)}: delete files first.`, "storage");
-  }
+  // The two limits that other links count for: looked at first, for the
+  // answer, and again in the INSERT that adds this link (?1 the session, ?2
+  // the hour's limit, ?3 the quota, ?4 the company, ?5 the path's key, ?6
+  // now, ?7 the bytes with this file), so many at once can't pass them together
+  const LINKS = `(SELECT COUNT(*) FROM mcp_upload_part WHERE token_hash = ?1)`;
+  // (what the company's open app links may still add, each path once: its
+  // latest link; one not used while it could be: nothing)
+  const OPEN = `(SELECT COALESCE(SUM(declared), 0) FROM (SELECT p.r2_key, p.declared, ROW_NUMBER() OVER (PARTITION BY p.r2_key ORDER BY p.signed_at DESC) AS k FROM mcp_upload_part p JOIN mcp_upload u ON u.token_hash = p.token_hash
+           WHERE u.company_id = ?4 AND u.scope IS NOT NULL AND u.closed_at IS NULL AND (p.state = 'adopting' OR (p.state = 'signed' AND p.valid_until > ?6)) AND p.r2_key != ?5) WHERE k = 1)`;
+  const limits = async () => {
+    let bytes = 0;
+    if (quota !== null) {
+      // (a file the path holds is replaced: only the difference counts)
+      const index = fileIndex({ DB: d.db, COMPANY_DO: env.COMPANY_DO }, d.companyId);
+      const held = Number((await index.rows([signed.key]))[0]?.size || 0);
+      bytes = (await index.total()) - held + x.size;
+    }
+    const binds = [hash, APP_URLS_PER_HOUR, quota, d.companyId, signed.key, now, bytes];
+    const r = await d.db.prepare(`SELECT ${LINKS} >= ?2 AS links, ?3 IS NOT NULL AND ?7 + ${OPEN} > ?3 AS bytes`).bind(...binds).first<{ links: number; bytes: number }>();
+    if (r?.links) throw new FilesError(429, `An app can hand out at most ${APP_URLS_PER_HOUR} upload links an hour: try again later.`);
+    if (r?.bytes) throw new FilesError(507, `The files of this company would be over ${sizeLabel(quota!)}: delete files first.`, "storage");
+    return binds;
+  };
+  const binds = await limits();
   // Today's write, last (a refused link takes none)
   await files.op("write");
   await d.db
@@ -1040,13 +1055,19 @@ async function signAppLocked(d: McpDeps, x: { app: string; env: string; path: st
   const staging = stagingKey(d.companyId, hash);
   const url = await presignUrl({ method: "PUT", url: objectUrl(env, region, staging), accessKeyId: env.R2_ACCESS_KEY_ID!, secretAccessKey: env.R2_SECRET_ACCESS_KEY!, expires, headers: { "content-type": signed.contentType, "content-length": String(x.size) } });
   const before = await d.db.prepare(`SELECT staging_key, state FROM mcp_upload_part WHERE token_hash = ? AND title = ?`).bind(hash, signed.path).first<{ staging_key: string; state: string }>();
-  await d.db
+  const added = await d.db
     .prepare(
-      `INSERT INTO mcp_upload_part (token_hash, title, rel, r2_key, staging_key, declared, signed_at, valid_until, state) VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6, ?7, 'signed')
-       ON CONFLICT(token_hash, title) DO UPDATE SET staging_key = ?4, declared = ?5, signed_at = ?6, valid_until = ?7, state = 'signed', trash_id = NULL, copy_etag = NULL, claimed_at = NULL, size = NULL, reason = NULL`
+      `INSERT INTO mcp_upload_part (token_hash, title, rel, r2_key, staging_key, declared, signed_at, valid_until, state) SELECT ?1, ?8, ?8, ?5, ?9, ?10, ?6, ?11, 'signed' WHERE ${LINKS} < ?2 AND (?3 IS NULL OR ?7 + ${OPEN} <= ?3)
+       ON CONFLICT(token_hash, title) DO UPDATE SET staging_key = ?9, declared = ?10, signed_at = ?6, valid_until = ?11, state = 'signed', trash_id = NULL, copy_etag = NULL, claimed_at = NULL, size = NULL, reason = NULL
+       RETURNING 1 AS x`
     )
-    .bind(hash, signed.path, signed.key, staging, x.size, now, now + expires * 1000)
-    .run();
+    .bind(...binds, signed.path, staging, x.size, now + expires * 1000)
+    .first();
+  // (others took the last room since the look: which one it was)
+  if (!added) {
+    await limits();
+    throw new FilesError(503, SIGN_BUSY);
+  }
   // (the path's earlier link of this hour: not this file any more)
   if (before?.staging_key && before.state !== "saved") await env.FILES.delete(before.staging_key).catch(() => {});
   return { url, method: "PUT", headers: { "Content-Type": signed.contentType }, path: signed.path, size: x.size, expiresAt: new Date(now + expires * 1000).toISOString() };

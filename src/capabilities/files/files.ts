@@ -60,6 +60,8 @@ export const MB = 1024 * 1024;
 export const FILES_API_PATH = "/api/files";
 /** One file. (Cloudflare's own request limit is also 100 MB per upload.) */
 export const MAX_FILE_BYTES = 100 * MB;
+/** Rows written in the last minutes are left alone (a put may be running). */
+export const RECONCILE_GRACE_MS = 10 * 60_000;
 /** One file of a company with a card (billed per MB-day): R2's largest
  *  single-part upload, 5 GiB less 5 MiB (Cloudflare's R2 limits page);
  *  "5 GB" in sizeLabel */

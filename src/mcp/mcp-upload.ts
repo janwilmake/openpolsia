@@ -606,7 +606,7 @@ export const isMacFile = (rel: string) => /(^|\/)(\._[^/]*|\.DS_Store)$/.test(re
  *  read, kept in the trash and replaced without another upload in between.
  *  The large uploads' /done (mcp-upload-large.ts) takes the same lock.
  *  Null: busy for too long, not done */
-export const onePathAtATime = <T>(companyId: string, title: string, fn: () => Promise<T>): Promise<T | null> => oneAtATime(`path ${companyId}/${title.normalize("NFC")}`, fn);
+export const onePathAtATime = <T>(companyId: string, title: string, fn: () => Promise<T>, waitMs?: number): Promise<T | null> => oneAtATime(`path ${companyId}/${title.normalize("NFC")}`, fn, waitMs);
 
 /** Unpack an upload into the folder (see the top of this file). The worker
  *  checked the link and the grant; this runs in the company DO. body: what

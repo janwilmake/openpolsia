@@ -54,7 +54,7 @@ export type FileIndexRun = (op: FileIndexOp) => Promise<unknown>;
 
 /** The typed face of an index (one company's rows). */
 export class FileIndex {
-  constructor(private run: FileIndexRun) {}
+  constructor(readonly run: FileIndexRun) {}
 
   /** Count `size` bytes for this key (replacing what it counted), if the
    *  company stays within `quota` (null: no limit); a smaller replacement
