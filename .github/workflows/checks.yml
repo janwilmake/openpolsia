@@ -106,8 +106,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      # (the cloud computer's own commands are really run)
-      - if: matrix.group == 'registrar'
+      # (the cloud computer's own commands and the edit-video skill's template are really run)
+      - if: matrix.group == 'registrar' || matrix.group == 'recipes'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg python3-numpy python3-pil > /dev/null
       - name: Check sets
         run: |
