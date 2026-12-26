@@ -2,7 +2,7 @@
 // which re-exports this). Apart from billing-cycle.ts because apps.ts asks
 // it on every server (a paused account's AI), while the notices and the
 // statements load behind late().
-import { LIFECYCLE, WALLET_SPEND_SQL, monthBounds, pricingV3BillingOn } from "../../platform/pricing";
+import { LIFECYCLE, monthBounds, pricingV3BillingOn } from "../../platform/pricing";
 import { MONTH_LIMIT, SPENT, usdText } from "./agent-spend";
 import type { Env } from "../../platform/types";
 
@@ -23,10 +23,6 @@ export interface BillingState {
   /** AI, outgoing calls and texts, bulk sending pause: after the grace, or past the limit + 10% */
   paused: boolean;
   why: string | null;
-  /** In the grace: how far below zero the companies may go (pricing.ts
-   *  OVERDRAFT_SQL, as wallet.ts drawHold: last month's spend, at most
-   *  LIFECYCLE.overdraftMaxUsd), USD; else 0. Asked only then. */
-  overdraftUsd: number;
 }
 
 /** Where the account stands (v3 only: else nothing stops). */
@@ -46,12 +42,6 @@ export async function billingState(env: Pick<Env, "DB" | "PRICING_V3_BILLING_FRO
   const inGrace = graceEnd !== null && now < graceEnd;
   const overLimit = ratio >= 1 + LIFECYCLE.overLimitBps / 10_000;
   const paused = (failedAt !== null && !inGrace) || overLimit;
-  const overdraft = inGrace
-    ? await env.DB.prepare(`SELECT MIN(${WALLET_SPEND_SQL("?1", "?2", "?3")}, ${LIFECYCLE.overdraftMaxUsd * 1_000_000}) AS o`)
-        .bind(userId, b.last, b.month)
-        .first<{ o: number }>()
-        .then((x) => Math.max(0, Number(x?.o) || 0) / 1_000_000, () => 0)
-    : 0;
   return {
     limitCents,
     spentCents,
@@ -65,8 +55,7 @@ export async function billingState(env: Pick<Env, "DB" | "PRICING_V3_BILLING_FRO
       ? failedAt !== null && !inGrace
         ? "the founder's card was declined and the 7 days of grace ended: pay on the billing page"
         : `the monthly spending limit (${usdText(limitCents)}) was passed by 10%: the founder raises it on the billing page`
-      : null,
-    overdraftUsd: overdraft
+      : null
   };
 }
 

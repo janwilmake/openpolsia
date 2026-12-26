@@ -67,7 +67,7 @@ import { releasedSchema } from "./unreleased";
 import { nextSkill } from "./mcp-stage";
 import { NO_SLOTS } from "../platform/plan";
 import { CARD_HOW, autoChargeOf, shownCard } from "../platform/pricing";
-import { WALLET, allowanceOf, expiringView, reservedByCompany, setAutoRecharge, walletNumbers, walletSettings } from "../capabilities/payments/wallet";
+import { WALLET, allowanceOf, expiringView, setAutoRecharge, walletNumbers, walletSettings } from "../capabilities/payments/wallet";
 import { changeMonthly, monthlyLinkCheckout, monthlyOf, setMonthlyByFounder, syncMonthly } from "../capabilities/payments/monthly-topup";
 import { MANDATE_FIELD, mandateAsk, mandateOn, mandateRecord } from "../capabilities/payments/agent-mandate";
 import { MONTHLY } from "../platform/pricing";
@@ -81,9 +81,9 @@ import { financesCsv, financesOf, ownedCompanies, ownedCompany, type FinCompany 
 import { euCompanyIds } from "../platform/pages/eu-mark";
 import { paymentsSummary } from "../capabilities/payments/stripe-connect";
 import { AGENT_SPEND, setSpendLimit, spendLimits } from "../capabilities/payments/agent-spend";
-import { billingState, declinedNow, statementOf } from "../capabilities/payments/billing-cycle";
+import { billingState, declinedNow, declinedStripe, overdraftOf, reservedByCompany, statementOf, type FailedRecharge } from "../capabilities/payments/billing-cycle";
 import { prevMonth } from "../capabilities/payments/builder-share";
-import { walletStripe, type FailedRecharge } from "../capabilities/payments/wallet-stripe";
+import { walletStripe } from "../capabilities/payments/wallet-stripe";
 import { stripeTaxOn } from "../capabilities/payments/stripe-tax";
 import { topUpGivesMain, topUpPage } from "../capabilities/payments/main-card";
 import { cardPageParams, companyCardRow } from "../capabilities/payments/company-card";
@@ -916,7 +916,7 @@ export async function handleBillingPage(request: Request, env: Env, url: URL, au
 }
 
 /** The declined auto-recharge since failedAt as Stripe has it, for /billing's
- *  box (walletStripe.failedRecharge); null when it can't be read: the page
+ *  box (declinedStripe.failedRecharge); null when it can't be read: the page
  *  then names the amount without VAT. */
 const DECLINED_READ_MS = 2500;
 async function declinedCharge(env: Env, userId: string, failedAt: string): Promise<FailedRecharge | null> {
@@ -925,7 +925,7 @@ async function declinedCharge(env: Env, userId: string, failedAt: string): Promi
   if (!b?.customer) return null;
   // (never holding the page up: the founder opens it to pay)
   const slow = new Promise<null>((done) => setTimeout(() => done(null), DECLINED_READ_MS));
-  return Promise.race([walletStripe.failedRecharge(env, b.customer, failedAt), slow]).catch((e) => {
+  return Promise.race([declinedStripe.failedRecharge(env, b.customer, failedAt), slow]).catch((e) => {
     console.error("billing v3: declined charge not read", String((e as Error)?.message || e).slice(0, 200));
     return null;
   });
@@ -1148,7 +1148,7 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
             // after paying, as much is available as the recharge would have added (no second charge at once)
             payUsd: Math.min(WALLET.topUpMax, Math.max(WALLET.topUpMin, (failedCharge ? failedCharge.creditCents / 100 : w.amountCents / 100) + Math.max(0, Math.ceil(-nums.available / 1_000_000)))),
             vat: stripeTaxOn(env),
-            means: declinedNow(state),
+            means: declinedNow({ ...state, overdraftUsd: await overdraftOf(env, user.id, state) }),
             paying: url.searchParams.get("wallet") === "topped-up"
           }
         : null,

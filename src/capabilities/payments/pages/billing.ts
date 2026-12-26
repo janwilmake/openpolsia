@@ -24,8 +24,7 @@ import { moneyText } from "../money";
 import { recurringTotals, usedThisMonth, type FinCompany, type Finances, type Recurring } from "../finances";
 import type { RevenueLine } from "../stripe-connect";
 import type { DailyCharts } from "../daily-costs";
-import type { FailedRecharge } from "../wallet-stripe";
-import { declinedNow, whenText } from "../billing-cycle";
+import { declinedNow, whenText, type FailedRecharge } from "../billing-cycle";
 import { ALLOWANCE, WALLET } from "../wallet";
 import { mandateBox } from "../agent-mandate";
 import { DAILY_CHART_CSS, DAILY_CHART_SCRIPT_HASH, dailyChartsHTML, type ChartLinks } from "./daily-chart";
@@ -249,7 +248,7 @@ export interface BillingV3View {
   availableUsd?: number;
   reserved?: { name: string; usd: number }[];
   /** A declined auto-recharge not paid yet (billing-state.ts). charge: as
-   *  Stripe has it (walletStripe.failedRecharge), null when it couldn't be
+   *  Stripe has it (declinedStripe.failedRecharge), null when it couldn't be
    *  read; payUsd: Pay now's top-up (the declined credit, more when the
    *  grace's overdraft used more); vat: VAT comes on top at Stripe. */
   failed: {

@@ -28,7 +28,7 @@ import { movedNotice } from "../src/platform/pages/account-pages";
 import { financesCsv, financesOf, ownedCompanies, recurringTotals, type Recurring } from "../src/capabilities/payments/finances";
 import { nextRenewalPriceCents, renewalChargeDay, usd } from "../src/capabilities/domains/domain-sales";
 import { moneyLine, statementOf, walletSpendCents } from "../src/capabilities/payments/billing-cycle";
-import { whenText } from "../src/capabilities/payments/billing-cycle";
+import { declinedStripe, whenText } from "../src/capabilities/payments/billing-cycle";
 import { createHash } from "node:crypto";
 import { CHART_SERIES, dailyChartsOf } from "../src/capabilities/payments/daily-costs";
 import { DAILY_CHART_SCRIPT, DAILY_CHART_SCRIPT_HASH, dailyChartsHTML, paidChartHTML, salesChartHTML } from "../src/capabilities/payments/pages/daily-chart";
@@ -1017,7 +1017,7 @@ await test("the main card declined: Change card charges the new one at once and 
   const tried: string[] = [];
   try {
     walletStripe.recharge = async (_e, o) => (tried.push(o.paymentMethod), pi("pi_r", o.paymentMethod, "wallet_recharge"));
-    walletStripe.failedRecharge = async () => null;
+    declinedStripe.failedRecharge = async () => null;
     const a = world();
     assert.match(await text(await open(a.wenv, "/billing")), /<h2>Your card was declined <span class="pill bad">Payment failed<\/span><\/h2>[\s\S]*Pay now/);
     await setMainCard(a.wenv, "u1", { id: "pm_new", label: "Visa •••• 9999" });
@@ -1070,7 +1070,7 @@ await test("a declined auto-recharge on /billing: at the top what failed (VAT in
     INSERT INTO wallet_month (company_id, month, user_id, held_micros, booked_micros, closed, updated_at) VALUES ('c1', '${MONTH}', 'u1', 20000000, 4000000, 0, 'x'), ('c4', '${MONTH}', 'u1', 10200000, 0, 0, 'x'), ('c2', '${MONTH}', 'u1', 200000, 0, 0, 'x'), ('c3', '${MONTH}', 'u2', 5000000, 0, 0, 'x')`);
   const asked: any[] = [];
   try {
-    walletStripe.failedRecharge = async (_e, customer, since) => (asked.push([customer, since]), { cents: 2420, creditCents: 2000, taxCents: 420, card: "Visa •••• 1111", reason: "card_declined" });
+    declinedStripe.failedRecharge = async (_e, customer, since) => (asked.push([customer, since]), { cents: 2420, creditCents: 2000, taxCents: 420, card: "Visa •••• 1111", reason: "card_declined" });
     let html = await text(await open(xenv, "/billing"));
     assert.deepEqual(asked, [["cus_ada", failedAt]]);
     assert.ok(html.indexOf('<section class="card alert" id="pay">') > 0 && html.indexOf('<section class="card alert" id="pay">') < html.indexOf('class="card sum"'), "the box above the balance");
@@ -1095,7 +1095,7 @@ await test("a declined auto-recharge on /billing: at the top what failed (VAT in
     const dash = dashboardHTML({ email: ADA.email, companies: [{ id: "c1", slug: "acme", name: "Acme", role: "owner", domains: [], parked: [], apps: [], repos: [], people: [] } as any], approvals: 0, money: line });
     assert.ok(dash.includes(`<p class="notice warn">Your card was declined. Ads are stopped.`) && dash.includes(`<a href="/billing#pay">Pay now</a></p>`));
     // Stripe can't be read: the page still says it, without the VAT's amount
-    walletStripe.failedRecharge = async () => Promise.reject(new Error("down"));
+    declinedStripe.failedRecharge = async () => Promise.reject(new Error("down"));
     html = await text(await open(xenv, "/billing"));
     assert.ok(html.includes("we tried to charge $20.00 plus VAT to Visa •••• 1111 for your usage wallet"));
     // The grace's overdraft let them hold $30 more: Pay now covers that and the declined $20 (no second charge right after)

@@ -135,16 +135,6 @@ interface Recharge {
   noVat?: boolean;
 }
 
-/** A declined auto-recharge as Stripe has it (walletStripe.failedRecharge):
- *  cents in all (VAT included), of it the credit and the VAT. */
-export interface FailedRecharge {
-  cents: number;
-  creditCents: number;
-  taxCents: number;
-  card: string | null;
-  reason: string | null;
-}
-
 /** A top-up's Checkout; mandate: the box "Agents buying" ticked on our page (agent-mandate.ts) */
 export type TopUpAsk = { customer: string; cents: number; userId: string; saveCard: boolean; returnUrl: string; brand: Brand; mandate?: MandateAsk | null };
 
@@ -191,27 +181,6 @@ export const walletStripe = {
   async payment(env: WalletEnv, id: string): Promise<WalletPayment> {
     const stripe = (await late()).getStripe(env as Env);
     return (await stripe.paymentIntents.retrieve(id, { expand: ["payment_method"] })) as unknown as WalletPayment;
-  },
-  /** The newest auto-recharge of the customer since `since` (ISO) that
-   *  didn't go through, as Stripe has it, for /billing: what it asked (with
-   *  VAT: its invoice's total; credit_cents and tax_cents of its metadata),
-   *  the card and the bank's reason. Read only; null when there is none. */
-  async failedRecharge(env: WalletEnv, customer: string, since: string): Promise<FailedRecharge | null> {
-    const stripe = (await late()).getStripe(env as Env);
-    const gte = Math.floor(Date.parse(since) / 1000) - 3600;
-    const list = await stripe.paymentIntents.list({ customer, created: { gte }, limit: 100, expand: ["data.payment_method"] });
-    const pi = list.data.filter((p) => p.metadata?.op_kind === RECHARGE_KIND && p.status !== "succeeded" && p.status !== "processing").sort((a, b) => b.created - a.created)[0];
-    if (!pi) return null;
-    const credit = Number(pi.metadata?.credit_cents);
-    const tax = Number(pi.metadata?.tax_cents);
-    const err = pi.last_payment_error;
-    return {
-      cents: pi.amount,
-      creditCents: Number.isInteger(credit) && credit > 0 ? credit : pi.amount,
-      taxCents: Number.isInteger(tax) && tax > 0 ? tax : 0,
-      card: cardName(pi.payment_method) ?? cardName(err?.payment_method),
-      reason: String(err?.decline_code || err?.code || "") || null
-    };
   },
   /** The PaymentIntent of a charge (a refund's or dispute's event that
    *  doesn't name it: the webhook endpoint's older API version), or null. */
