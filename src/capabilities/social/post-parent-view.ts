@@ -11,7 +11,7 @@ type Payload = Record<string, any>;
 export function parentRows(payload: Payload): { key: ParentKey; label: string; where: string; text: string; outside: boolean }[] {
   return PARENT_KEYS.filter((k) => !!payload?.[k]).map((key) => {
     const p = parentsOf(payload)[key];
-    const where = [p?.by, p?.url || (p?.card ? "" : String(payload[key])), p?.card ? (p.state && p.state !== "posted" ? p.state : "") : "", p?.files?.length ? `with ${p.files.join(", ")}` : ""].filter(Boolean).join(" · ");
+    const where = [p?.by, p?.url || (p?.card ? "" : String(payload[key])), p?.card ? (p.state && p.state !== "posted" ? p.state : "") : "", p?.files?.length ? `with ${p.files.join(", ")}` : "", p?.unsure ? "X may refuse this reply" : ""].filter(Boolean).join(" · ");
     return { key, label: key === "replyTo" ? "Replies to" : "Quotes", where: where || "a post card of this company", text: p?.text || "", outside: !!p?.outside };
   });
 }

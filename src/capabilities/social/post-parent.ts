@@ -32,6 +32,10 @@ export interface PostParent {
   outside?: boolean;
   /** The account (X's id) this was looked up for */
   account?: string;
+  /** Whose post it is (X's id), when known */
+  author?: string;
+  /** X's docs don't say it takes this reply: it may refuse it (x-parent.ts) */
+  unsure?: true;
   /** A card's: its content as shown (contentKey), and its media's fingerprints */
   seen?: string;
   media?: Record<string, string>;
@@ -104,10 +108,12 @@ export function parentCard(sql: any, id: string): ParentCard | null {
   const r = [...sql.exec("SELECT id, status, payload, proposed_by FROM card WHERE id = ? AND kind = 'post'", String(id))][0] as any;
   return r ? { id: String(r.id), status: String(r.status), proposed_by: r.proposed_by || null, payload: parse(r.payload) } : null;
 }
-/** Which X channel of a parent card counts: the one the answer goes out
- *  from too, else its first; null: it doesn't go to X */
+/** A parent card's X channels */
+export const parentChannels = (p: Payload): string[] => [...new Set([...(Array.isArray(p.channels) ? p.channels : []), ...Object.keys(p._posted || {})].map(String))].filter((c) => channelNetwork(c) === "x");
+/** Which of them counts before x-parent.ts chose one by its account: the
+ *  one the answer goes out from too, else the first; null: not on X */
 export function parentChannel(p: Payload, own?: string): string | null {
-  const list = [...new Set([...(Array.isArray(p.channels) ? p.channels : []), ...Object.keys(p._posted || {})].map(String))].filter((c) => channelNetwork(c) === "x");
+  const list = parentChannels(p);
   return own && list.includes(own) ? own : (list[0] ?? null);
 }
 

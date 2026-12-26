@@ -128,7 +128,7 @@ function replyRefused(json: any): string | null {
   const said = [json?.title, json?.detail, ...(Array.isArray(json?.errors) ? json.errors : []).map((e: any) => e?.message || e?.detail)].map((v) => String(v || "").toLowerCase()).join(" ");
   if (/deleted|not visible|not found|no longer available/.test(said)) return "X: the post this replies to is gone (deleted, or not visible to this account).";
   if (/video/.test(said)) return null;
-  if (/repl(y|ies)|mention|quot|not-authorized-for-resource/.test(said)) return "X refused this reply: apps may answer only the account's own posts, and posts that mention or quote it. Quote it in a new card, or reply in the X app.";
+  if (/repl(y|ies)|mention|quot|not-authorized-for-resource/.test(said)) return "X refused this reply: it lets apps answer only posts that mention the account or quote it. What works: quote the post in a new card, or reply by hand in the X app.";
   return null;
 }
 

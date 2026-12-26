@@ -758,13 +758,13 @@ await clean("reply with a video to an own older post: in_reply_to and the video 
   assert.equal(r.error, "");
   assert.deepEqual(r.card.payload.channels, ["x"], "no channels named: X alone");
   assert.equal(r.card.payload.replyTo, "https://x.com/acme/status/100");
-  assert.deepEqual(r.card.otherPosts, [{ is: "Replies to", post: "@acme · https://x.com/acme/status/100", text: "Our own old post" }]);
+  assert.deepEqual(r.card.otherPosts, [{ is: "Replies to", post: "@acme · https://x.com/acme/status/100 · X may refuse this reply", text: "Our own old post" }]);
   assert.equal(r.card.payload._parents, undefined);
   const reads = tweetReads;
   const view = await postApprovalView(env, { id: "c1", name: "Acme" }, ...(await confirmPage(r.id)));
   const html = postPartHTML(view, "/approvals/x");
   assert.match(html, /Replies to/);
-  assert.match(html, /@acme · https:\/\/x\.com\/acme\/status\/100: &quot;Our own old post&quot;/);
+  assert.match(html, /@acme · https:\/\/x\.com\/acme\/status\/100 · X may refuse this reply: &quot;Our own old post&quot;/);
   await ok(r.id);
   await run();
   assert.equal(row(r.id).status, "done", row(r.id).result);
@@ -778,7 +778,7 @@ await clean("reply with a video to an own older post: in_reply_to and the video 
 await clean("whom X lets an account answer: its own, who mentions it on purpose, who quotes it; anyone else, a deleted post or another network is refused before there is a card", async () => {
   const cards = () => [...co.sql.exec("SELECT COUNT(*) AS n FROM card")][0].n;
   const before = cards();
-  assert.match((await propose({ replyTo: "200" })).error, /^Not proposed: X \(.*X lets apps reply only to the account's own posts.*The post is @bob's.*quote it instead/s);
+  assert.match((await propose({ replyTo: "200" })).error, /^Not proposed: X \(.*X lets apps reply only to posts that mention @acme or quote it\. This post is @bob's.*quote it instead/s);
   assert.match((await propose({ replyTo: "203" })).error, /would refuse/, "the @name X puts before a reply isn't a mention");
   assert.match((await propose({ replyTo: "999" })).error, /no post with this id/);
   assert.match((await propose({ replyTo: "100", channels: ["x", "linkedin"] })).error, /goes only to X: leave out linkedin/);
@@ -787,21 +787,24 @@ await clean("whom X lets an account answer: its own, who mentions it on purpose,
   assert.match((await propose({ replyTo: "https://example.com/post/1" })).error, /payload\.replyTo: the link or id of a post on X/);
   assert.match((await propose({ quote: "nope" })).error, /payload\.quote/);
   assert.equal(cards(), before, "no card made");
-  assert.equal((await propose({ replyTo: "201" })).error, "");
+  assert.doesNotMatch((await propose({ replyTo: "201" })).card.otherPosts[0].post, /may refuse/, "a mention: X's docs say it takes it");
   assert.equal((await propose({ replyTo: "202" })).error, "");
 });
 
 await clean("X refuses the reply after all, or the parent went meanwhile: our own words, nothing posted, the card back", async () => {
   for (const [body, want] of [
     [{ detail: "You attempted to reply to a Tweet that is deleted or not visible to you.", title: "Forbidden" }, /the post this replies to is gone/],
-    [{ detail: "Reply to this conversation is not allowed because you have not been mentioned", title: "Forbidden" }, /X refused this reply/]
+    [{ detail: "Reply to this conversation is not allowed because you have not been mentioned", title: "Forbidden" }, /X refused this reply.*quote the post in a new card, or reply by hand/]
   ] as const) {
     const id = await proposed({ replyTo: "100" });
     const t = tweets.length;
+    const asked = sent("https://api.x.com/2/tweets", "POST").length;
     refuseTweet = () => Response.json(body, { status: 403 });
     await approve(id);
+    await run();
     refuseTweet = () => null;
     assert.equal(tweets.length, t);
+    assert.equal(sent("https://api.x.com/2/tweets", "POST").length, asked + 1, "asked once: no retry by itself, and not without the reply");
     assert.equal(row(id).status, "pending");
     assert.match(row(id).result, want);
     assert.doesNotMatch(row(id).result, /You attempted|have not been mentioned/);
@@ -1028,7 +1031,7 @@ await clean("the first fails at X: the second keeps waiting, and goes after the 
 
 await clean("from another account a reply needs the first to mention it: said before there is a card, with what works; a chain of cards; the parent can't be changed on a card, and no loops", async () => {
   const first = await proposed({ text: "First", channels: ["x"] });
-  assert.match((await propose({ replyTo: first, channels: [SECOND] })).error, /The post is @acme's.*quote it instead.*have that post mention @second/s);
+  assert.match((await propose({ replyTo: first, channels: [SECOND] })).error, /This post is @acme's.*quote it instead.*have that post mention @second in its text \(.*it may still refuse/s);
   const kind = await proposed({ text: "Made with @second", channels: ["x"] });
   const answer = await proposed({ text: "Thanks", replyTo: kind, channels: [SECOND] });
   const chain = await proposed({ text: "And more", quote: answer });
@@ -1046,6 +1049,29 @@ await clean("from another account a reply needs the first to mention it: said be
   const a2 = await proposed({ text: "Hey", replyTo: k2, channels: [SECOND] });
   await edit(k2, { payload: { text: "Hi" } });
   assert.match((await approve(a2)).error, /mention @second/);
+});
+
+await clean("by X's account, not the channel's name: a card on two X accounts is answered from the same one; one of another account that quotes ours may be answered, with the note that X may refuse", async () => {
+  const acme = `x:${(main.prepare("SELECT account_key FROM social_account WHERE handle = 'acme' AND network = 'x'").get() as any).account_key}`;
+  const both = await proposed({ text: "On both", channels: [SECOND, acme] });
+  const answer = await proposed({ text: "More", replyTo: both });
+  assert.deepEqual([pay(answer)._parents.replyTo.channel, pay(answer)._parents.replyTo.by], [acme, "@acme"]);
+  await ok(answer);
+  const t = tweets.length;
+  await ok(both);
+  await run();
+  const own = pay(both)._refs[acme][0];
+  assert.deepEqual([tweets.length, tweets.at(-1).reply.in_reply_to_tweet_id], [t + 3, own]);
+  // @second quotes a card of @acme's, or a post of it on X; @acme answers
+  const first = await proposed({ text: "First", channels: ["x"] });
+  for (const quote of [first, "100"]) {
+    const quoting = await proposed({ text: "Look", quote, channels: [SECOND] });
+    const r = await propose({ text: "Thanks", replyTo: quoting });
+    assert.equal(r.error, "");
+    assert.match(r.card.otherPosts[0].post, /^@second · .*X may refuse this reply$/);
+  }
+  const other = await proposed({ text: "Look", quote: "200", channels: [SECOND] });
+  assert.match((await propose({ replyTo: other })).error, /would refuse/, "it quotes somebody else's");
 });
 
 await clean("a first on several networks: its X post is the one; one that doesn't go to X is refused; a card of another company isn't found", async () => {

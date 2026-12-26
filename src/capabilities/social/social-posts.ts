@@ -26,7 +26,7 @@
 //   the app. A scheduled post is cancelled instead. Only on the founder's
 //   clear word (the tools' descriptions say so).
 import { tool } from "ai";
-import { hasParent, parentsState } from "./post-parent";
+import { hasParent, parentsState, withParents } from "./post-parent";
 import { z } from "zod/v4";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { POST_CHANNELS, channelNetwork, isAccountChannel, postSchedule, reschedulePost } from "../../platform/cards";
@@ -581,7 +581,7 @@ export function socialPostTools(ctx: ToolContext) {
         }
         // A colleague approved the old time: they are asked again (social-team.ts)
         if (out.reapprove) {
-          const sent = await emailColleagues(ctx, out.card).catch(() => ({ emailed: [] as string[] }));
+          const sent = await emailColleagues(ctx, { ...out.card, payload: withParents(ctx.sql, out.card.payload) }).catch(() => ({ emailed: [] as string[] }));
           ctx.onDataChange?.("card");
           return {
             card,

@@ -14,7 +14,7 @@ import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, cardProposer, cleanPost, cre
 import { YOUTUBE_PRIVACY } from "../../capabilities/social/post-settings";
 import { emailColleagues } from "../../capabilities/social/social-team";
 import { nameAccounts, othersTiktok, postImagesAtProposal, socialPublisher } from "../../capabilities/social/social";
-import { hasParent, parentCard, type PostParents } from "../../capabilities/social/post-parent";
+import { hasParent, parentCard, withParents, type PostParents } from "../../capabilities/social/post-parent";
 import { cardForModel } from "../../capabilities/social/post-parent-view";
 import { docImage } from "../../capabilities/social/social-meta";
 import { siteOf, type ToolContext } from "./context";
@@ -161,7 +161,7 @@ export function mailTools(ctx: ToolContext) {
               )
               .optional()
               .describe("post: up to 10 posts after the first (a thread): each a text, or on X {text, media} with its own images or video"),
-            replyTo: z.string().optional().describe("post on X: the post it answers: its link or id, or a post card's id. Only the account's own posts, or ones that mention or quote it"),
+            replyTo: z.string().optional().describe("post on X: the post it answers: its link or id, or a post card's id. X takes replies only to posts that mention the account or quote it; to its own older posts it may refuse"),
             quote: z.string().optional().describe("post on X: any post it quotes: its link or id, or a post card's id"),
             firstComment: z
               .string()
@@ -214,7 +214,7 @@ export function mailTools(ctx: ToolContext) {
         ctx.onDataChange?.("card");
         // Colleagues' accounts on a post: each colleague gets their approval link (social-team.ts)
         if (out.card.kind === "post") {
-          const sent = await emailColleagues(ctx, made.card).catch(() => ({ emailed: [] as string[], notEmailed: [] as string[], unconfirmed: [] as string[], unknown: [] as string[] }));
+          const sent = await emailColleagues(ctx, { ...made.card, payload: withParents(sql, made.card.payload) }).catch(() => ({ emailed: [] as string[], notEmailed: [] as string[], unconfirmed: [] as string[], unknown: [] as string[] }));
           if (sent.emailed.length || sent.notEmailed.length || sent.unconfirmed.length || sent.unknown.length) {
             return {
               ...out,

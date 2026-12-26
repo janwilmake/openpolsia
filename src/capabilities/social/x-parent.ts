@@ -3,10 +3,12 @@
 // and whether X lets this account answer it.
 //
 // X's rules for apps that aren't on its Enterprise plan (docs.x.com):
-// - A reply only to the account's own posts, or to a post whose author
-//   mentioned this account or quoted one of its posts
-//   (x-api/posts/manage-tweets/introduction). Its own other account is
-//   another account.
+// - A reply only to a post whose author mentioned this account or quoted one
+//   of its posts, anything else "will be rejected"
+//   (x-api/posts/manage-tweets/integrate). They name no exception for the
+//   account's own older posts, nor say whether a quote made with a link
+//   counts: those are tried, marked unsure (the founder reads that X may
+//   refuse). Another account's post without either is refused here.
 // - No quote_tweet_id (x-api/posts/create-post): a quote is the post's link
 //   at the end of the text (social-x.ts quoteLine), an ordinary post with a
 //   link to X.
@@ -18,11 +20,11 @@ import type { Env } from "../../platform/types";
 import { channelNetwork } from "../../platform/cards";
 import { NETWORK_LABEL, X_API, X_HANDLE, accountLabel, call, channelAccount, reconnectLine, type AccountRow } from "./social";
 import { X_READS_PER_DAY, mentionsOnPurpose, withToken, xPeopleProblem } from "./x-read";
-import { PARENT_KEYS, PARENT_VERB, excerpt, parentChannel, parentState, parentsOf, xPostRef, xPostUrl, type ParentCard, type PostParent, type PostParents } from "./post-parent";
+import { PARENT_KEYS, PARENT_VERB, excerpt, parentChannels, parentState, parentsOf, xPostRef, xPostUrl, type ParentCard, type PostParent, type PostParents } from "./post-parent";
 
 const at = (handle: string | null | undefined) => (handle && X_HANDLE.test(handle) ? `@${handle}` : "");
 const cantAnswer = (whose: string, us: string) =>
-  `X lets apps reply only to the account's own posts, and to posts that mention ${us || "it"} or quote it. The post is ${whose}, so X would refuse this reply.`;
+  `X lets apps reply only to posts that mention ${us || "the account"} or quote it. This post is ${whose} and does neither, so X would refuse the reply.`;
 
 interface XPost {
   author: string;
@@ -55,17 +57,21 @@ async function readPost(env: Env, row: AccountRow, id: string): Promise<XPost | 
 
 async function fromCard(env: Env, companyId: string, row: AccountRow, key: (typeof PARENT_KEYS)[number], channel: string, c: ParentCard): Promise<PostParent | { error: string }> {
   const p = c.payload;
-  const ch = parentChannel(p, channel);
+  // Its post from the same account first: by X's account, not the channel's name
+  const from = await Promise.all(parentChannels(p).map(async (ch) => ({ ch, acc: await channelAccount(env.DB, companyId, ch, c.proposed_by).catch(() => null) })));
+  const { ch, acc: theirs } = from.find((f) => f.acc?.account_id === row.account_id) ?? from.find((f) => f.ch === channel) ?? from[0] ?? { ch: "", acc: null };
   if (!ch) return { error: `The post card it ${PARENT_VERB[key]} doesn't go to X: only a post on X can be ${key === "quote" ? "quoted" : "answered"}.` };
-  const theirs = await channelAccount(env.DB, companyId, ch, c.proposed_by).catch(() => null);
   if (!theirs && !p._posted?.[ch]) return { error: `The post it ${PARENT_VERB[key]} has no connected X account to go out from: connect it first (connectSocial x).` };
   const handle = at((p._posted?.[ch] && xPostRef(String(p._posted[ch]))?.handle) || theirs?.handle);
   const own = theirs ? theirs.account_id === row.account_id : handle.toLowerCase() === at(row.handle).toLowerCase() && !!handle;
-  if (key === "replyTo" && !own && !mentionsOnPurpose(String(p.text || ""), row.handle, !!p.replyTo)) {
+  const asked = mentionsOnPurpose(String(p.text || ""), row.handle, !!p.replyTo);
+  // It quotes a post of ours: with its link, as our quotes are
+  const quotesUs = !!p.quote && parentsOf(p).quote?.author === row.account_id;
+  if (key === "replyTo" && !own && !asked && !quotesUs) {
     const us = at(row.handle);
-    return { error: `${cantAnswer(handle ? `${handle}'s` : "another account's", us)} What works: quote it instead (quote in place of replyTo)${p._posted?.[ch] ? "" : us ? `, or have that post mention ${us} in its text` : ""}, or reply in the X app once it is out.` };
+    return { error: `${cantAnswer(handle ? `${handle}'s` : "another account's", us)} What works: quote it instead (quote in place of replyTo)${p._posted?.[ch] ? "" : us ? `, or have that post mention ${us} in its text (X limits mentions made by apps too, so it may still refuse)` : ""}, or reply in the X app once it is out.` };
   }
-  const parent: PostParent = { card: c.id, channel: ch, by: handle, text: excerpt(p.text), account: row.account_id };
+  const parent: PostParent = { card: c.id, channel: ch, by: handle, text: excerpt(p.text), account: row.account_id, ...(theirs ? { author: theirs.account_id } : {}), ...(key === "replyTo" && !asked ? { unsure: true as const } : {}) };
   const s = parentState(() => c, parent);
   if (s.at === "gone") return { error: `The post it ${PARENT_VERB[key]} ${s.why}.` };
   return s.at === "posted" ? { ...parent, id: s.id, url: s.url } : parent;
@@ -75,12 +81,13 @@ async function fromX(env: Env, row: AccountRow, key: (typeof PARENT_KEYS)[number
   const post = await readPost(env, row, ref.id);
   if ("error" in post) return post;
   const own = post.author === row.account_id;
-  if (key === "replyTo" && !own && !mentionsOnPurpose(post.text, row.handle, post.isReply)) {
+  const asked = mentionsOnPurpose(post.text, row.handle, post.isReply);
+  if (key === "replyTo" && !own && !asked) {
     // ... or it quotes one of ours: who wrote what it quotes
     const quoted = post.quoted ? await readPost(env, row, post.quoted) : null;
     if (!quoted || "error" in quoted || quoted.author !== row.account_id) return { error: `${cantAnswer(post.handle ? `${post.handle}'s` : "someone else's", at(row.handle))} What works: quote it instead (quote in place of replyTo), or reply in the X app.` };
   }
-  return { id: ref.id, url: xPostUrl(ref.id, post.handle.slice(1)), by: post.handle, text: excerpt(post.text), account: row.account_id, ...(own ? {} : { outside: true }) };
+  return { id: ref.id, url: xPostUrl(ref.id, post.handle.slice(1)), by: post.handle, text: excerpt(post.text), account: row.account_id, author: post.author, ...(own ? {} : { outside: true }), ...(key === "replyTo" && own && !asked ? { unsure: true } : {}) };
 }
 
 /** What a post card answers and quotes, checked for the account it goes out

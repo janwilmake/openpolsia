@@ -9194,6 +9194,17 @@ await test("/mcp/latest: /mcp's tools, createCompany's region, moveToCompany's k
   assert.deepEqual(cc(l).region.enum, ["eu"]);
   assert.equal(cc(m).region, undefined);
   assert.equal(cc(d).region, undefined);
+  // A post's replyTo, quote and a thread's media, called at /mcp by the listed name and the old one: refused, no card
+  const cardsNow = () => ([...companies.c1.sql.exec("SELECT COUNT(*) AS n FROM card")] as any[])[0].n;
+  const cardsBefore = cardsNow();
+  for (const name of ["requestApproval", "proposeCard"]) {
+    for (const [field, value] of [["replyTo", "123"], ["quote", "123"], ["thread", [{ text: "b", media: ["a.jpg"] }]]] as const) {
+      const r = await toolAt(FK_MCP, full, name, { kind: "post", title: "T", payload: { text: "a", channels: ["x"], [field]: value } });
+      assert.equal(r.isError, true, `${name} ${field}`);
+      assert.match(r.content[0].text, new RegExp(`payload\\.${field}" is not one of its arguments`));
+    }
+  }
+  assert.equal(cardsNow(), cardsBefore);
   // moveToCompany's kind "company" (a whole company): only there
   const kinds = (ts: typeof l) => ts.find((t) => t.name === "moveToCompany")!.inputSchema.properties.kind.enum as string[];
   assert.deepEqual(kinds(l), [...kinds(m), "company"]);

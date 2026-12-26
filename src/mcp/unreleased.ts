@@ -64,6 +64,7 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   // A post on X that answers or quotes another one (social/post-parent.ts),
   // and a thread whose posts have their own images or video
   requestApproval: {
+    tool: "proposeCard",
     fields: {
       in: { "payload.replyTo": null, "payload.quote": null, "payload.thread": { description: "post: up to 10 posts after the first (a thread)", type: "array", items: { type: "string" } } },
       only: { kind: "post" }
@@ -170,7 +171,7 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
   // socialMedia engagement (#869)
   "grow/social.md": [
     ["Each fits the network's length. On X each can have its own images or video: {\"text\", \"media\", \"alt\"} in place of the text (such a card goes only to X). When one fails, approving again posts only the rest.", "Each fits the network's length."],
-    ["- `replyTo` (X only): the post it answers, by link or id. X lets apps answer only the account's own posts (old ones too) and posts that mention or quote the account. Any other, also one of the founder's other account: quote it.\n- `quote` (X only): any post, by link or id. It goes at the end of the text as that post's link (25 characters), with your own images or video.\n- Both also take the id of a post card not posted yet, also one for another account: it goes out right after that one, or at its own later time; each is approved apart. If that one is rejected, deleted or changed, this one comes back to the founder. The other post can't be changed on a card: make a new one.\n", ""],
+    ["- `replyTo` (X only): the post it answers, by link or id. X lets apps answer only posts that mention the account or quote it. Its own older posts can be tried: X may refuse, then nothing is posted. Any other: quote it.\n- `quote` (X only): any post, by link or id. It goes at the end of the text as that post's link (25 characters), with your own images or video.\n- Both also take the id of a post card not posted yet, also one for another account: it goes out right after that one, or at its own later time; each is approved apart. If that one is rejected, deleted or changed, this one comes back to the founder. The other post can't be changed on a card: make a new one.\n", ""],
     ["(Pins with one image or video and the link)", "(Pins with one image and the link)"],
     ["WebP; 5 MB each) or one video of up to 20 minutes (6 hours with X Premium).", "WebP; 5 MB each), no video."],
     ["WebP; 1 MB each) or one video of up to 10 minutes.", "WebP; 1 MB each), no video."],

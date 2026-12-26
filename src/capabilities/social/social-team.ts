@@ -317,12 +317,17 @@ export async function emailColleagues(
     // A company that holds customer data: the draft's own text isn't emailed
     // while Resend has no DPA (subprocessors.ts); the link shows it
     const quiet = !!(await requireDpa(ctx.db, ctx.companyId, "resend"));
+    // The post it answers or quotes, and that it waits for it (post-parent.ts)
+    const others = parentRows(p0).map((r) => `${r.label}: ${r.where}${r.text && !quiet ? `: "${r.text}"` : ""}`);
+    const after = afterParent(p0);
     const text = [
       `Hi ${p.name},`,
       "",
       answer
         ? `${ctx.companyName} drafted an answer from your ${where} to ${String(p0.to || "someone")}. It goes out only once you or the company owner approve it.`
         : `${ctx.companyName} drafted a post for your ${where}. It goes out only once you or the company owner approve it${when ? ` (at ${when.label})` : ""}.`,
+      ...(others.length ? ["", ...others] : []),
+      ...(after ? [when ? "It waits for that post: it never goes out before it." : `It goes out ${after}.`] : []),
       "",
       ...(quiet
         ? ["(Its text isn't in this email: this company holds customer data. Open the link to read it.)"]
