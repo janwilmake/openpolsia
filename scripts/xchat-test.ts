@@ -11,6 +11,7 @@
 //   wrong loses nothing, sends nothing twice and stops no other chat.
 // - Nothing of a message, a key or an id in the log.
 // - In workerd with production's module loader the kit starts.
+import { X_CHARGED } from "../src/capabilities/social/x-price";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -28,6 +29,8 @@ import { xCursor } from "../src/capabilities/social/inbox-x";
 import { xchatConfig } from "../src/capabilities/social/xchat-config";
 import { accessToken, forgetSocialAccounts, saveAccount, xScopes } from "../src/capabilities/social/social";
 
+// What X costs is x-costs-test's; here it stays free, whatever today is
+X_CHARGED.from = "2999-01-01T00:00:00Z";
 const ROOT = process.env.OP_ROOT || process.cwd();
 const VENDOR = join(ROOT, "src/vendor/chat-xdk");
 let passed = 0;
@@ -61,7 +64,7 @@ function d1(db: DatabaseSync): D1Database {
 const main = new DatabaseSync(":memory:");
 main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);`);
-for (const m of ["0013_daily_caps", "0038_mcp", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0141_social_inbox", "0183_social_x_chat"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+for (const m of ["0013_daily_caps", "0038_mcp", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0141_social_inbox", "0183_social_x_chat", "0055_wallet"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 
 // ---------- People with X Chat keys ----------
@@ -827,11 +830,11 @@ await test("two runs renew at the same moment: one wins, the account stays conne
 });
 
 await test("cursors: the old plain id, the new one, and nonsense", () => {
-  assert.deepEqual(xCursor("123"), { n: "123", dm: null });
-  assert.deepEqual(xCursor(null), { n: null, dm: null });
-  assert.deepEqual(xCursor('{"n":"1","d":"2"}'), { n: "1", dm: { d: "2" } });
-  assert.deepEqual(xCursor('{"n":"x","d":"y"}'), { n: null, dm: null });
-  assert.deepEqual(xCursor("{broken"), { n: null, dm: null });
+  assert.deepEqual(xCursor("123"), { n: "123", rest: null, dm: null });
+  assert.deepEqual(xCursor(null), { n: null, rest: null, dm: null });
+  assert.deepEqual(xCursor('{"n":"1","d":"2"}'), { n: "1", rest: null, dm: { d: "2" } });
+  assert.deepEqual(xCursor('{"n":"x","d":"y"}'), { n: null, rest: null, dm: null });
+  assert.deepEqual(xCursor("{broken"), { n: null, rest: null, dm: null });
 });
 
 await test("the company goes, or another X account comes in its place: the waiting chats go", async () => {
@@ -848,6 +851,30 @@ await test("the company goes, or another X account comes in its place: the waiti
   assert.deepEqual(waiting().map((w) => w.company_id), ["c2"]);
   main.exec("DELETE FROM social_x_chat");
   await connect();
+});
+
+await test("from the date X is charged: each DM event read is paid once, from credit that is there; without it the chat waits with a note, and comes after a top-up", async () => {
+  const free = X_CHARGED.from;
+  X_CHARGED.from = "2026-01-01T00:00:00Z";
+  try {
+    reset();
+    await connect();
+    start(ann);
+    writes(ann, "Still open?");
+    const spent = () => q("SELECT amount_micros FROM wallet_ledger WHERE kind = 'x_reads'").reduce((a, r) => a - r.amount_micros, 0);
+    const none = await poll();
+    assert.equal(none.messages.length, 0);
+    assert.match(String(note()), /the company's usage wallet has no credit/);
+    main.prepare("INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', 1000000, 'seed', '')").run();
+    const r = await poll(none.cursor);
+    assert.deepEqual(r.messages.map((m) => m.body), ["Still open?"]);
+    assert.equal(spent(), 11_000);
+    assert.equal(taken("x_inbox:c1"), 11_000);
+    assert.equal(note(), null);
+  } finally {
+    X_CHARGED.from = free;
+    reset();
+  }
 });
 
 await test("the log has no text, id, name or key", () => {

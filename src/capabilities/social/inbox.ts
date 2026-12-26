@@ -26,7 +26,7 @@
 //   that colleague from their signed approval link (social-team.ts), like a
 //   post card. Approving sends once (the card is claimed first), within
 //   SOCIAL_REPLIES_PER_DAY (inbox-caps.ts) per account and network; X also within
-//   the platform's x_post cap (X bills each post).
+//   the platform's x_post cap, and paid by the company (x-costs.ts).
 // - A DM goes only to someone who messaged that account first, and only
 //   while the network allows an answer (window_ends_at, when it has one):
 //   checked when drafted and again when approved (dmRefusal).
@@ -53,6 +53,8 @@ import { SOCIAL_READS_PER_DAY, SOCIAL_REPLIES_PER_DAY } from "./inbox-caps";
 import { createCard, formatCard, wrapUntrusted, type CardActionDone, type CardActionFailed, type CardActions, type SiteRef } from "../../platform/cards";
 import { emailColleagues } from "./social-team";
 import { INBOX_PROVIDERS, InboxError, type InboxMetaContext, type InboxProvider } from "./inbox-providers";
+import { answerMicros, xPaid } from "./x-costs";
+import { xAnswerCostLine } from "./x-price";
 import { loadInboxProviders } from "./inbox-all";
 import {
   NETWORK_LABEL,
@@ -743,7 +745,12 @@ export async function sendSocialReply(env: Env, sql: any, companyId: string, pay
   }
   let sent: { url?: string };
   try {
-    sent = await send.call(p, env, account, msg, text, meta ? { meta } : undefined);
+    const go = () => send.call(p, env, account, msg, text, meta ? { meta } : undefined);
+    const dm = mode === "dm" || msg.kind === "dm";
+    // (a second answer to it, after one that went out, is a new one to pay)
+    const out = await (account.network === "x" ? xPaid(env, companyId, { key: `x_answer:${companyId}:${msg.id}:${Date.parse(msg.replied_at || "") || 0}`, micros: answerMicros(dm), what: dm ? "a DM" : "an answer" }, go) : go());
+    if ("error" in out) throw new InboxError(String(out.error));
+    sent = out;
   } catch (e) {
     sql.exec("UPDATE social_message SET sending_at = NULL WHERE id = ?", msg.id);
     await giveBack();
@@ -983,6 +990,7 @@ export function socialInboxTools(ctx: ToolContext) {
         const out: Record<string, unknown> = {
           card: made.card.id,
           status: "pending",
+          ...(m.network === "x" ? { costs: xAnswerCostLine(mode === "dm" || m.kind === "dm") } : {}),
           note: account.owner_kind === "colleague" ? `It waits for ${acc?.label || "the colleague"} (their approval email) or the founder.` : "It waits for the founder: listApprovals, then decideApproval on their word.",
           ...(old ? { replaced: old.id } : {})
         };

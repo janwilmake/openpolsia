@@ -121,6 +121,7 @@
 // ref on the grant; a weird ref dropped, other queries and the other brand
 // refused; a grant without one takes the first /mcp?ref=); Glama's
 // /.well-known/glama.json.
+import { X_CHARGED } from "../src/capabilities/social/x-price";
 import { pruneRetention } from "../src/platform/retention-list";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -219,6 +220,8 @@ import { fileObjects } from "./file-index-fakes";
 import { hostFacts } from "../src/capabilities/hosting/host-lookup";
 import { renamedTo } from "../src/platform/slug-hold";
 
+// What X costs is x-costs-test's; here it stays free, whatever today is
+X_CHARGED.from = "2999-01-01T00:00:00Z";
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
 let failed = 0;
@@ -7167,7 +7170,7 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     // Its row is nobody's: an account deleted after a handover takes no post along
     assert.equal(entryOf(w4).user_id, "");
     // On somebody else's own TikTok: the reason and Reject, no Post (the click is refused too: notTheirs)
-    const held = postPartHTML({ companyName: "Acme", postsOn: ["TikTok (Anna)"], notFromHere: [], markOnly: false, when: null, text: "Hi", thread: [], firstComment: null, link: null, title: null, media: [], settings: [], consent: null, seen: "0", to: "0", note: null }, "/approvals/x", "Only Anna can approve this.");
+    const held = postPartHTML({ companyName: "Acme", postsOn: ["TikTok (Anna)"], notFromHere: [], markOnly: false, when: null, text: "Hi", thread: [], parents: [], firstComment: null, link: null, title: null, media: [], settings: [], consent: null, seen: "0", to: "0", note: null }, "/approvals/x", "Only Anna can approve this.");
     assert.match(held, /Only Anna can approve this\./);
     assert.doesNotMatch(held, /value="approve"/);
     assert.match(held, /value="reject"/);
@@ -7804,7 +7807,7 @@ const prose = (text: string) => text.replace(/```(?!text)[a-z]*\n[\s\S]*?```/g, 
 /** Words that look like tool names (camelCase) and aren't: tool parameters (library methods after a dot are skipped) */
 /** The skills /mcp serves (the checks here connect there): without the unreleased ones */
 const SERVED_NAMES = SKILL_NAMES.filter((n) => !UNRELEASED_SKILLS.includes(n));
-const NOT_TOOLS = new Set(["sayAt", "zoomAt", "markAt", "voiceAt", "setReject", "handleAuth", "verifyHuman", "nextStep", "setupPlan", "setupNext", "fontUrl", "autoCharge", "monthlyTopUp", "getUser", "signOutUsers", "needsReply", "saidNo", "contactedVia", "contentType", "fullPage", "screenshotOf", "printBackground", "weeklyReview", "postalAddress", "phoneRequest", "addressSid", "bundleSid", "customerName", "postalCode", "areaCode", "dailyBudgetUsd", "totalCapUsd", "landingUrl", "notRestricted", "longHeadlines", "inviteUrl", "inviteText", "inviteSubject", "chatPerDay", "salesVatRate", "viewBox", "previewOnly", "liveMode", "setUp", "followUpOf", "founderAsks", "suggestedSkipDays", "dryRun", "withDomains", "withPayments", "saveCard", "paidBy", "firmkitDns", "bareDomain", "wwwAddress", "buyUrl", "dnsHere", "neededFor", "localPart", "makeDefault", "goLive", "idFromName", "firstComment", "emailConfirmed", "timeZone", "scheduledAt", "appApprovals", "supportPhone", "monthMax", "eventId", "ageMin", "oneLiner", "userAgent", "userAgentContains", "customerData", "forwardMail", "fromUrl", "serveFiles", "expiresAt"]);
+const NOT_TOOLS = new Set(["replyTo", "sayAt", "zoomAt", "markAt", "voiceAt", "setReject", "handleAuth", "verifyHuman", "nextStep", "setupPlan", "setupNext", "fontUrl", "autoCharge", "monthlyTopUp", "getUser", "signOutUsers", "needsReply", "saidNo", "contactedVia", "contentType", "fullPage", "screenshotOf", "printBackground", "weeklyReview", "postalAddress", "phoneRequest", "addressSid", "bundleSid", "customerName", "postalCode", "areaCode", "dailyBudgetUsd", "totalCapUsd", "landingUrl", "notRestricted", "longHeadlines", "inviteUrl", "inviteText", "inviteSubject", "chatPerDay", "salesVatRate", "viewBox", "previewOnly", "liveMode", "setUp", "followUpOf", "founderAsks", "suggestedSkipDays", "dryRun", "withDomains", "withPayments", "saveCard", "paidBy", "firmkitDns", "bareDomain", "wwwAddress", "buyUrl", "dnsHere", "neededFor", "localPart", "makeDefault", "goLive", "idFromName", "firstComment", "emailConfirmed", "timeZone", "scheduledAt", "appApprovals", "supportPhone", "monthMax", "eventId", "ageMin", "oneLiner", "userAgent", "userAgentContains", "customerData", "forwardMail", "fromUrl", "serveFiles", "expiresAt"]);
 const modernHeaders = (method: string) => ({ "mcp-protocol-version": "2026-07-28", "mcp-method": method });
 const modernBody = (id: number, method: string, params: Record<string, unknown> = {}) => ({
   jsonrpc: "2.0",
@@ -7866,7 +7869,7 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
     // edit-video's template is copied by a script, read only when that fails
     // start-my-business, grow and launch also hold the tools' details (apps.md, domains-and-email.md, social.md, payments.md; env.COMPANY in customer-login.md;
     // start-my-business's move-company.md, served only at /mcp/latest)
-    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 162_000 : name === "launch" ? 104_000 : name === "start-my-business" ? 128_000 : name === "edit-video" ? 128_000 : 50_000), `${name}: ${total} bytes`);
+    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 163_000 : name === "launch" ? 104_000 : name === "start-my-business" ? 128_000 : name === "edit-video" ? 128_000 : 50_000), `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);
@@ -9194,6 +9197,17 @@ await test("/mcp/latest: /mcp's tools, createCompany's region, moveToCompany's k
   assert.deepEqual(cc(l).region.enum, ["eu"]);
   assert.equal(cc(m).region, undefined);
   assert.equal(cc(d).region, undefined);
+  // A post's replyTo, quote and a thread's media, called at /mcp by the listed name and the old one: refused, no card
+  const cardsNow = () => ([...companies.c1.sql.exec("SELECT COUNT(*) AS n FROM card")] as any[])[0].n;
+  const cardsBefore = cardsNow();
+  for (const name of ["requestApproval", "proposeCard"]) {
+    for (const [field, value] of [["replyTo", "123"], ["quote", "123"], ["thread", [{ text: "b", media: ["a.jpg"] }]]] as const) {
+      const r = await toolAt(FK_MCP, full, name, { kind: "post", title: "T", payload: { text: "a", channels: ["x"], [field]: value } });
+      assert.equal(r.isError, true, `${name} ${field}`);
+      assert.match(r.content[0].text, new RegExp(`payload\\.${field}" is not one of its arguments`));
+    }
+  }
+  assert.equal(cardsNow(), cardsBefore);
   // moveToCompany's kind "company" (a whole company): only there
   const kinds = (ts: typeof l) => ts.find((t) => t.name === "moveToCompany")!.inputSchema.properties.kind.enum as string[];
   assert.deepEqual(kinds(l), [...kinds(m), "company"]);
@@ -9203,7 +9217,10 @@ await test("/mcp/latest: /mcp's tools, createCompany's region, moveToCompany's k
   // socialMedia's action "engagement" (an unreleased action: its line too): only there
   const social = (ts: typeof l) => JSON.stringify(ts.find((t) => t.name === "socialMedia"));
   assert.ok(social(l).includes('"engagement"') && !social(m).includes("engagement"), "socialMedia engagement");
-  const others = (ts: typeof l) => JSON.stringify(ts.filter((t) => t.name !== "createCompany" && t.name !== "moveToCompany" && t.name !== "socialMedia" && !LATEST_ONLY.includes(t.name) && !Object.hasOwn(LATEST_UNLISTED, t.name)));
+  // manageTeam's action "inviteLink" (invite-link.ts): the same
+  const teamOf = (ts: typeof l) => JSON.stringify(ts.find((t) => t.name === "manageTeam"));
+  assert.ok(teamOf(l).includes('"inviteLink"') && !/inviteLink|open link/.test(teamOf(m) + teamOf(d)), "manageTeam inviteLink");
+  const others = (ts: typeof l) => JSON.stringify(ts.filter((t) => !["createCompany", "moveToCompany", "socialMedia", "manageTeam"].includes(t.name) && !LATEST_ONLY.includes(t.name) && !Object.hasOwn(LATEST_UNLISTED, t.name)));
   assert.equal(others(l.map(forStable)), others(m), "nothing else differs, but the texts and views unreleased.ts puts back");
   // Those: the code's at /mcp/latest, the old ones at /mcp
   for (const [name, edits] of Object.entries(UNRELEASED_TEXTS)) {

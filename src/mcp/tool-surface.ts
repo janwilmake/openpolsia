@@ -128,13 +128,15 @@ export const SURFACE: readonly Listed[] = [
     intro: "Invite someone to the company's team, change or remove their access, or hand the company over to a new owner.",
     acts: {
       ...Object.fromEntries(["invite", "revoke", "remove", "role", "transfer", "cancelTransfer"].map((action) => [action, { tool: "members", set: { action }, out: ["did", "done", "before", "claudeOrganisation", "domain"], ...(action === "cancelTransfer" ? {} : { needs: ["email", ...(action === "role" ? ["role"] : [])] }) }])),
+      // An invite without an email address (invite-link.ts)
+      inviteLink: { tool: "members", set: { action: "inviteLink" }, only: ["company", "why", "task"] },
       // Only while the tool has them (EMA_FROM: mcp-members.ts withAutoConnect)
       autoConnect: { tool: "members", set: { action: "autoConnect" }, only: ["company", "claudeOrganisation", "domain"], needs: ["claudeOrganisation", "domain"] },
       autoConnectOff: { tool: "members", set: { action: "autoConnectOff" }, only: ["company", "claudeOrganisation", "domain"] },
       letBackIn: { tool: "members", set: { action: "letBackIn" }, only: ["company", "email"], needs: ["email"] }
     },
     rules: ["members", "rules"],
-    args: { email: "The person's email" }
+    args: { email: "The person's email; revoke: also an open link's id" }
   },
   {
     name: "account",
@@ -687,8 +689,9 @@ export interface Resolved {
 
 /** A call as the tool that does the work. A working tool's own name (an old
  *  list, a skill, a routine) goes through as it is, also where a listed
- *  tool has the same name and the call has no action of its own. */
-export function resolveCall(asked: string, sent: Args, working: McpToolDef[]): Resolved {
+ *  tool has the same name and the call has no action of its own. hidden:
+ *  an action this address doesn't have (editions.ts hidesListed): not named. */
+export function resolveCall(asked: string, sent: Args, working: McpToolDef[], hidden: (listed: string, args: Args) => boolean = () => false): Resolved {
   const asIs = { name: asked, args: sent, shown: asked };
   const l = BY_NAME.get(asked);
   if (!l) return asIs;
@@ -696,12 +699,12 @@ export function resolveCall(asked: string, sent: Args, working: McpToolDef[]): R
   const by = byOf(l);
   const bare = !!l.bare && working.some((t) => t.name === l.acts[l.bare!]?.tool) && Object.entries(sent).every(([k, v]) => k === "company" || !given(v));
   const key = by ? (given(sent[by]) ? String(sent[by]) : bare ? l.bare! : (l.first ?? "")) : l.pick!(sent);
-  if (by && has(l.moved, key) && !has(l.acts, key)) return resolveCall(l.moved![key], Object.fromEntries(Object.entries(sent).filter(([k]) => k !== by)), working);
+  if (by && has(l.moved, key) && !has(l.acts, key)) return resolveCall(l.moved![key], Object.fromEntries(Object.entries(sent).filter(([k]) => k !== by)), working, hidden);
   if (!has(l.acts, key) || (working.some((t) => t.name === l.acts[key].tool) && !offers(l.acts[key], working.find((t) => t.name === l.acts[key].tool)))) {
     // adBalance status, billing portal: the old form of a tool with that name
     if (old) return asIs;
     // Under a tool of ours and without the arguments: the log masks by tool
-    const acts = Object.entries(l.acts).filter(([, a]) => offers(a, working.find((t) => t.name === a.tool)));
+    const acts = Object.entries(l.acts).filter(([k, a]) => offers(a, working.find((t) => t.name === a.tool)) && !(by && hidden(asked, { [by]: k })));
     return { name: (acts[0]?.[1] ?? Object.values(l.acts)[0]).tool, args: {}, shown: asked, error: `Invalid arguments for ${asked}: ${by} is one of ${acts.map(([k]) => `"${k}"`).join(", ")}.` };
   }
   const act = l.acts[key];

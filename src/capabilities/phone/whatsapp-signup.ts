@@ -18,6 +18,15 @@
 //                                              wabaProblem), the sender
 //                                              registered at Twilio
 //
+// Who may sign up (whatsapp.ts whatsappOpenFor): the companies of
+// WHATSAPP_TEST_COMPANIES, and every company whose link came from
+// /mcp/latest: that link carries a proof (?open=, whatsappOpenProof: the
+// company, signed, a week), the page hands it to its two calls, and each
+// checks it again. A link from /mcp or /claude/mcp has none.
+//
+// Only a number a text reaches (whatsapp.ts numberTexts: Twilio's
+// capabilities, and its texts going to its app): Meta texts its code to it.
+//
 // One page, no confirm steps (Jan, 14 Dec: the website only where it must
 // be; status, templates and turning WhatsApp off are tool answers). Every
 // call needs the owner's session (members.ts "owner": the phone's role);
@@ -34,11 +43,13 @@ import { readCapped } from "../../mcp/mcp-secret";
 import { SECRET_PAGE_HEADERS, page, secretStateHTML } from "../../mcp/pages/mcp-secret";
 import { META_API_VERSION } from "../social/social-meta";
 import { phoneAccount, liveNumbers } from "./phone";
-import { WA_SIGNUP_TTL_MS, WA_UNAVAILABLE, WHATSAPP_PATH, cleanE164, finishSignup, startSignup, whatsappAvailable, whatsappOpenFor, whatsappSender, type WaEnv } from "./whatsapp";
+import { WA_OPEN_PARAM, WA_SIGNUP_TTL_MS, WA_UNAVAILABLE, WHATSAPP_PATH, cleanE164, finishSignup, numberTexts, startSignup, waTextsProblem, whatsappAvailable, whatsappOpenedBy, whatsappOpenFor, whatsappSender, type WaEnv } from "./whatsapp";
 
 const html = (body: string, status = 200, headers: Record<string, string> = SECRET_PAGE_HEADERS) => new Response(body, { status, headers });
 const state = (title: string, line: string, status: number) => html(secretStateHTML(title, line), status);
 /** A number nothing answers: Meta's code would reach nobody */
+/** A link from /mcp/latest whose proof no longer opens the page */
+const WA_LINK_OLD = "This link expired (a week) or is another company's. Ask your AI for a new one: “the WhatsApp sign-up link” (phoneStatus whatsapp).";
 const NO_APP = "Meta texts a code to the number, and no app passes its texts on to you yet. Ask your AI: “put our phone app live, with texts by email”. Then open this link again.";
 const json = (o: unknown, status = 200) => Response.json(o, { status, headers: { "Cache-Control": "no-store" } });
 
@@ -109,7 +120,9 @@ export async function handleWhatsAppSignup(request: Request, env: Env, url: URL,
     const companyId = await companyOf(env.DB, typeof b?.company === "string" ? b.company : null);
     const co = companyId ? await companyWithRole<{ name: string }>(env.DB, companyId, session.user.id, "owner", "c.name") : null;
     if (!companyId || !co) return json({ ok: false, error: "Only the company's owner connects its WhatsApp." }, 403);
-    if (!whatsappOpenFor(wenv, companyId)) return json({ ok: false, error: WA_UNAVAILABLE }, 503);
+    // The link's proof that /mcp/latest gave it, as the page hands it on
+    const open = await whatsappOpenedBy(wenv, companyId, b?.open);
+    if (!whatsappOpenFor(wenv, companyId, open)) return json({ ok: false, error: b?.open && whatsappOpenFor(wenv, companyId, true) ? WA_LINK_OLD : WA_UNAVAILABLE }, 503);
     if (sub === "/start") {
       const live = await liveNumbers(env.DB, companyId).catch(() => []);
       const number = cleanE164(b?.number);
@@ -119,7 +132,7 @@ export async function handleWhatsAppSignup(request: Request, env: Env, url: URL,
       const on = (await whatsappSender(env.DB, companyId))?.status.startsWith("ONLINE");
       if (!on && !live.some((n) => n.number === number && n.app)) return json({ ok: false, error: NO_APP }, 409);
       if (displayName.length < 3 || displayName.length > 100 || /[<>]/.test(displayName)) return json({ ok: false, error: "The display name: your business's own name, 3 to 100 characters." }, 400);
-      const s = await startSignup(wenv, companyId, session.user.id, number, displayName);
+      const s = await startSignup(wenv, companyId, session.user.id, number, displayName, { open });
       return "error" in s ? json({ ok: false, error: s.error }, 409) : json({ ok: true, state: s.state });
     }
     const st = typeof b?.state === "string" ? b.state : "";
@@ -160,15 +173,19 @@ export async function handleWhatsAppSignup(request: Request, env: Env, url: URL,
     drop();
     return state("Not your company", "Only the company's owner connects its WhatsApp. Signed in with another account? Sign out and in again.", 403);
   }
-  if (!whatsappOpenFor(wenv, companyId)) {
+  const proof = url.searchParams.get(WA_OPEN_PARAM);
+  const open = await whatsappOpenedBy(wenv, companyId, proof);
+  if (!whatsappOpenFor(wenv, companyId, open)) {
     drop();
+    // A proof that no longer opens it (a week old, or another company's), where a fresh one would
+    if (proof && whatsappOpenFor(wenv, companyId, true)) return state("Link expired", WA_LINK_OLD, 403);
     return state("Not available yet", WA_UNAVAILABLE, 503);
   }
   const name = String(co.name || "");
   const acc = await phoneAccount(env.DB, companyId);
   const all = acc && acc.status === "active" ? await liveNumbers(env.DB, companyId) : [];
   // Only a number with an app on it: Meta's code comes by text, and without one nobody gets it
-  const numbers = all.filter((n) => n.app).map((n) => n.number);
+  const withApp = all.filter((n) => n.app);
   if (!acc || acc.status !== "active") {
     drop();
     return state(`WhatsApp for ${name}`, "WhatsApp runs on the company's phone. Ask your AI: “turn on our phone and buy a number for WhatsApp”. Then open this link again.", 409);
@@ -182,9 +199,13 @@ export async function handleWhatsAppSignup(request: Request, env: Env, url: URL,
     drop();
     return state(`WhatsApp for ${name}`, `WhatsApp is on: ${row.number}${row.display_name ? ` (${row.display_name})` : ""}.`, 200);
   }
+  // ... where a text reaches someone: the number receives texts and its app
+  // takes them (not known now: listed, the start asks again)
+  const texts = await Promise.all(withApp.map((n) => numberTexts(wenv, acc, n.sid)));
+  const numbers = withApp.filter((_, i) => texts[i] === "ok" || texts[i] === null).map((n) => n.number);
   if (!numbers.length) {
     drop();
-    return state(`WhatsApp for ${name}`, NO_APP, 409);
+    return state(`WhatsApp for ${name}`, withApp.length ? withApp.map((n, i) => waTextsProblem(n.number, texts[i])).join(" ") : NO_APP, 409);
   }
   const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
   return html(
@@ -200,6 +221,7 @@ export async function handleWhatsAppSignup(request: Request, env: Env, url: URL,
         solutionId: env.TWILIO_WA_PARTNER_SOLUTION_ID!,
         version: /^v\d{1,3}\.\d$/.test(env.META_API_VERSION || "") ? env.META_API_VERSION! : META_API_VERSION,
         company: companyId,
+        ...(open && proof ? { open: proof } : {}),
         start: `${WHATSAPP_PATH}/start`,
         done: `${WHATSAPP_PATH}/done`,
         ttlMs: WA_SIGNUP_TTL_MS
@@ -224,6 +246,8 @@ interface SignupCfg {
   solutionId: string;
   version: string;
   company: string;
+  /** The link's proof from /mcp/latest (whatsappOpenProof), for the two calls */
+  open?: string;
   start: string;
   done: string;
   ttlMs: number;
@@ -269,13 +293,13 @@ else if(d.event==='CANCEL'){say('Stopped'+(d.data&&d.data.current_step?' at '+d.
 else if(d.event==='ERROR'){say('Meta: '+((d.data&&d.data.error_message)||'an error')+'.');}
 });
 function finish(){if(done||!state||!waba||!called)return;done=true;go.disabled=true;say('Registering your number with WhatsApp…');
-post(cfg.done,{company:cfg.company,state:state,waba_id:waba,code:authCode||''}).then(function(j){say(j.ok?j.line:(j.error||'It stopped.'));}).catch(function(){say('No answer. Ask your AI for the WhatsApp status.');});}
+post(cfg.done,{company:cfg.company,open:cfg.open,state:state,waba_id:waba,code:authCode||''}).then(function(j){say(j.ok?j.line:(j.error||'It stopped.'));}).catch(function(){say('No answer. Ask your AI for the WhatsApp status.');});}
 go.addEventListener('click',function(){
 var picked=document.querySelector('input[name=number]:checked');var name=nameIn.value.trim();
 if(!picked){say('Pick a number.');return;}if(name.length<3){say('The display name: your business\\'s own name.');return;}
 say('');done=false;state=null;waba=null;called=false;authCode=null;
 // Meta's popup first (the click opens it), our state beside it
 FB.login(function(r){called=true;authCode=r&&r.authResponse&&r.authResponse.code||null;finish();},{config_id:cfg.configId,response_type:'code',override_default_response_type:true,extras:{setup:{solutionID:cfg.solutionId},sessionInfoVersion:'3'}});
-post(cfg.start,{company:cfg.company,number:picked.value,name:name}).then(function(j){if(!j.ok){say(j.error||'It stopped.');return;}state=j.state;finish();}).catch(function(){say('No answer. Try again.');});});
+post(cfg.start,{company:cfg.company,open:cfg.open,number:picked.value,name:name}).then(function(j){if(!j.ok){say(j.error||'It stopped.');return;}state=j.state;finish();}).catch(function(){say('No answer. Try again.');});});
 setTimeout(function(){if(!done){go.disabled=true;say('This page expired (60 minutes). Open the link again.');}},cfg.ttlMs);
 })();`;
