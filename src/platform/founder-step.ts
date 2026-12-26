@@ -756,7 +756,8 @@ export async function inTime<T>(read: () => Promise<T>, waitMs = DASHBOARD_WAIT_
  *  founder's words to their AI) or the page to open. How to offer it: the
  *  server instructions (mcp.ts NEXT_STEP_LINE). */
 export interface AiStep {
-  id: StepId;
+  /** setup:<item>: an item of the company's setup plan that is no step here (setup-plan.ts planAiStep, /mcp/latest) */
+  id: StepId | `setup:${string}`;
   /** The dashboard's Next line, to the founder */
   next: string;
   /** Their yes: what they'd ask you, in their words */
@@ -1127,6 +1128,9 @@ export interface StuckRow {
   reason: string | null;
   ai: string | null;
   milestones: Milestones;
+  /** The company of their step (the one used last), and its setup plan's next item (setup-plan.ts; adminStuckResponse adds it) */
+  company?: { id: string; user_id: string } | null;
+  planNext?: string | null;
 }
 export interface StuckReport {
   /** The last hourly run, ISO; null: it never ran */
@@ -1148,7 +1152,7 @@ export async function stuckReport(db: D1Database, leaveOut: string[] = [], now =
       `SELECT s.*, u.email, u.name, (SELECT g.client_name FROM mcp_grant g WHERE g.user_id = s.user_id AND g.revoked_at IS NULL ORDER BY COALESCE(g.last_used_at, g.created_at) DESC LIMIT 1) AS ai
          FROM founder_step s JOIN "user" u ON u.id = s.user_id WHERE ${notEvalUser("s.user_id")}`
     )
-    .all<{ user_id: string; email: string | null; name: string | null; step: string | null; since: string | null; reason: string | null; stuck: number; milestones: string; updated_at: string; ai: string | null }>();
+    .all<{ user_id: string; email: string | null; name: string | null; step: string | null; since: string | null; reason: string | null; stuck: number; milestones: string; updated_at: string; ai: string | null; company_id: string | null }>();
   const totals = Object.fromEntries(MILESTONES.map((k) => [k, { all: 0, recent: 0 }])) as StuckReport["totals"];
   const people = { all: 0, recent: 0 };
   const rows: StuckRow[] = [];
@@ -1164,7 +1168,7 @@ export async function stuckReport(db: D1Database, leaveOut: string[] = [], now =
     people.all++;
     if (recent) people.recent++;
     for (const k of MILESTONES) if (m[k]) totals[k].all++, recent && totals[k].recent++;
-    if (Object.values(m).some((d) => d! >= from)) rows.push({ id: r.user_id, email: r.email, name: r.name, step: stepOfId(r.step) ? (r.step as StepId) : null, since: r.since, stuck: !!r.stuck, reason: r.reason, ai: r.ai, milestones: m });
+    if (Object.values(m).some((d) => d! >= from)) rows.push({ id: r.user_id, email: r.email, name: r.name, step: stepOfId(r.step) ? (r.step as StepId) : null, since: r.since, stuck: !!r.stuck, reason: r.reason, ai: r.ai, milestones: m, company: r.company_id ? { id: r.company_id, user_id: r.user_id } : null });
   }
   rows.sort((a, b) => Number(b.stuck) - Number(a.stuck) || (a.since ?? "9").localeCompare(b.since ?? "9"));
   const help = ((await db.prepare(`SELECT detail AS what, SUM(n) AS n FROM start_count WHERE step = 'stuck' AND day >= ? GROUP BY detail ORDER BY n DESC`).bind(from.slice(0, 10)).all<{ what: string; n: number }>().catch(() => ({ results: [] }))).results ?? []).map((h) => ({ what: h.what, n: Number(h.n) }));

@@ -7,7 +7,10 @@
 // companyOverview have setupPlan, and whoami no setup list; the
 // instructions explain the plan and name the company's. At /mcp: a call
 // with setup is refused, whoami and companyOverview have no setupPlan, the
-// instructions don't name it (the freeze test holds the rest).
+// instructions don't name it (the freeze test holds the rest). Step 6, one
+// source: nextStep at /mcp/latest is the plan's first open item after the
+// guards (today's step when nothing is left), dailyIdeas has each company's
+// setupNext, /admin/stuck the plan's next item.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -275,6 +278,76 @@ await test("the instructions: /mcp/latest explains the plan and names the compan
   const frozen = await init("/mcp");
   assert.ok(!frozen.includes("Setup plan"), "/mcp: nothing of the plan");
   assert.match(frozen, /Setup still open in canal-cuts/, "/mcp: the setup line, as before");
+});
+
+// ---------- Step 6: one source ----------
+
+/** Ada's kept step (founder-step.ts keepStep's row), for c1 */
+const keep = (step: string) => {
+  const m = { signedUp: nowIso, connected: nowIso, used: nowIso, company: nowIso, live: nowIso };
+  run(`DELETE FROM founder_step WHERE user_id = 'u1'`);
+  run(`INSERT INTO founder_step (user_id, step, milestones, company_id, companies, updated_at) VALUES ('u1', ?, ?, 'c1', ?, ?)`, step, JSON.stringify(m), JSON.stringify({ c1: { step, m } }), nowIso);
+};
+const setPlan = (v: string | null) => run(`UPDATE "company" SET setup_plan = ?, setup_hidden = NULL WHERE id = 'c1'`, v);
+
+await test("/mcp/latest nextStep: the plan's first open item; an item that is a step here is that step; a guard stays ahead; /mcp as before", async () => {
+  // (a new connection: ada's ran as a routine above, and a run gets no nextStep)
+  const me = connect("u1");
+  keep("dms");
+  // (no daily ideas offer: nextStep isn't beside it)
+  run(`INSERT INTO ideas_state (user_id, stopped_at) VALUES ('u1', ?)`, nowIso);
+  // A step here: the form
+  setPlan('[{"item":"site"},{"item":"form"},{"item":"booking"}]');
+  let who = await tool(me[LATEST], LATEST, "whoami", { company: "canal-cuts" });
+  assert.equal(who.data.nextStep?.id, "form", "nextStep: " + JSON.stringify(who.data.nextStep) + " keys: " + Object.keys(who.data));
+  // No step here: the item with its skill
+  setPlan('[{"item":"booking","why":"customers book by phone"},{"item":"form"}]');
+  who = await tool(me[LATEST], LATEST, "whoami", { company: "canal-cuts" });
+  assert.equal(who.data.nextStep.id, "setup:booking", who.text);
+  assert.equal(who.data.nextStep.next, "Booking page: customers book by phone");
+  assert.match(who.data.nextStep.yes, /add-booking skill/);
+  assert.ok(!who.data.nextStep.yes.includes("Canal"), "the founder's words, no name");
+  // "Not for us": the next one
+  run(`UPDATE "company" SET setup_hidden = '{"booking":"2026-12-26T00:00:00Z"}' WHERE id = 'c1'`);
+  assert.equal((await tool(me[LATEST], LATEST, "whoami", { company: "canal-cuts" })).data.nextStep.id, "form");
+  // Nothing left in the plan: today's step
+  setPlan('[{"item":"site"}]');
+  assert.equal((await tool(me[LATEST], LATEST, "whoami", { company: "canal-cuts" })).data.nextStep.id, "dms");
+  // A guard: a card that's needed
+  setPlan('[{"item":"booking"}]');
+  keep("card");
+  assert.equal((await tool(me[LATEST], LATEST, "whoami", { company: "canal-cuts" })).data.nextStep.id, "card");
+  // /mcp: today's step, whatever the plan
+  keep("dms");
+  const fresh = connect("u1");
+  assert.equal((await tool(fresh["/mcp"], "/mcp", "whoami", { company: "canal-cuts" })).data.nextStep?.id, "dms");
+  setPlan(null);
+  run(`DELETE FROM ideas_state WHERE user_id = 'u1'`);
+});
+
+await test("/mcp/latest dailyIdeas: each company's next setup item and what it means; /mcp without", async () => {
+  setPlan('[{"item":"booking","why":"customers book by phone"}]');
+  const me = connect("u1");
+  const r = await tool(me[LATEST], LATEST, "dailyIdeas", {});
+  assert.equal(r.isError, false, r.text);
+  const c = r.data.companies?.find((x: any) => x.id === "c1");
+  assert.ok(c, r.text);
+  assert.equal(c.setupNext, "○ booking: customers book by phone");
+  assert.match(r.data.setupNextMeans, /source routine/);
+  const fresh = connect("u1");
+  const old = await tool(fresh["/mcp"], "/mcp", "dailyIdeas", {});
+  assert.ok(!old.text.includes("setupNext"), old.text);
+  setPlan(null);
+});
+
+await test("/admin/stuck: the plan's next item of the company they used last", async () => {
+  const { adminStuckResponse } = await import("../src/platform/pages/admin-stuck");
+  keep("dms");
+  setPlan('[{"item":"site"},{"item":"booking","why":"customers <b>book</b>"}]');
+  const html = await (await adminStuckResponse(env, [])).text();
+  assert.match(html, /<th>Plan next<\/th>/);
+  assert.match(html, /○ booking: customers &lt;b&gt;book&lt;\/b&gt;/);
+  setPlan(null);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

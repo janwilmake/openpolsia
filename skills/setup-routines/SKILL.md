@@ -15,7 +15,7 @@ Write to the founder in their language, in short lines.
 2. Look at your own list of scheduled tasks, when you can see it. One that names `dailyIdeas` is there already: say so, and never make a second. When they stopped the emails earlier, `saveProfile dailyIdeas` turns them on again: asking you to turn them on is their word.
 3. Ask for one yes, like this:
 
-   > Every morning I look at what happened in your companies and email you one to three next steps. Click one and we start on it. I change nothing by myself; I only keep each company's numbers up to date. OK?
+   > Every morning I look at what happened in your companies and email you one to three next steps. Click one and we start on it. I change nothing by myself; I only keep each company's numbers and setup plan up to date. OK?
 
    At 08:07 in their time zone; ask for the zone in the same message only when you don't know it.
 4. On their yes, make the task the way clients.md says. Name "OpenPolsia daily ideas", every day, only the OpenPolsia connector, and this prompt as it is:

@@ -3,6 +3,8 @@
 // the last 30 days' sign-ups; then who is on which step, the longest stuck
 // first (founder-step.ts, kept every hour). Emails are shown: the owner's page.
 import { STEPS, TRACKS, stuckReport, type Milestone, type StepId, type StuckReport, type Track } from "../founder-step";
+import { plansNext, planLine } from "../setup-plan";
+import type { Env } from "../types";
 import { escapeHtml as esc } from "../types";
 
 const ago = (iso: string | null, now: number): string => {
@@ -33,11 +35,11 @@ export function adminStuckHTML(r: StuckReport | null, now = Date.now()): string 
 <p class="steps">${(Object.keys(STEPS) as StepId[]).filter((k) => on.has(k)).map((k) => `<span><b>${on.get(k)!.n}</b> ${esc(STEPS[k].name)}${on.get(k)!.stuck ? ` <small>${on.get(k)!.stuck} stuck</small>` : ""}</span>`).join("")}</p>
 ${r.help.length ? `<h2>&ldquo;Still stuck?&rdquo; on /help</h2><p class="steps">${r.help.map((h) => `<span><b>${h.n}</b> ${esc(h.what)}</span>`).join("")}</p>` : ""}
 <h2>People</h2>
-<p class="note">A sign of life in the last 30 days. Each dot is a milestone: ${(Object.keys(TRACKS) as Track[]).map((t) => TRACKS[t].name.toLowerCase()).join(", ")}.</p>
-<div class="box"><table><thead><tr><th>Who</th><th>Step</th><th>Since</th><th>Why</th><th>AI</th><th>Tracks</th></tr></thead><tbody>${r.rows
+<p class="note">A sign of life in the last 30 days. Plan next: the first open item of the setup plan of the company they used last (its own plan or its type's default; /admin/setup has them all; privacy, installable and newsletter read open here). Each dot is a milestone: ${(Object.keys(TRACKS) as Track[]).map((t) => TRACKS[t].name.toLowerCase()).join(", ")}.</p>
+<div class="box"><table><thead><tr><th>Who</th><th>Step</th><th>Plan next</th><th>Since</th><th>Why</th><th>AI</th><th>Tracks</th></tr></thead><tbody>${r.rows
           .map(
             (x) =>
-              `<tr${x.stuck ? ' class="stuck"' : ""}><td>${esc(x.name || "")}<br><small>${esc(x.email || "")}</small></td><td>${x.step ? esc(STEPS[x.step].name) : "&ndash;"}</td><td title="${esc(x.since ?? "")}">${ago(x.since, now)}</td><td class="w">${esc(x.reason ?? "")}</td><td>${esc(x.ai ?? "")}</td><td>${dots(x.milestones)}</td></tr>`
+              `<tr${x.stuck ? ' class="stuck"' : ""}><td>${esc(x.name || "")}<br><small>${esc(x.email || "")}</small></td><td>${x.step ? esc(STEPS[x.step].name) : "&ndash;"}</td><td class="w">${x.planNext === undefined ? "" : x.planNext === null ? "&ndash;" : esc(x.planNext)}</td><td title="${esc(x.since ?? "")}">${ago(x.since, now)}</td><td class="w">${esc(x.reason ?? "")}</td><td>${esc(x.ai ?? "")}</td><td>${dots(x.milestones)}</td></tr>`
           )
           .join("")}</tbody></table></div>`;
   return `<!doctype html>
@@ -69,7 +71,11 @@ ${body}
 </main></body></html>`;
 }
 
-export async function adminStuckResponse(db: D1Database, leaveOut: string[]): Promise<Response> {
-  const r = await stuckReport(db, leaveOut).catch((e) => (console.error("stuck report failed", String(e).slice(0, 120)), null));
+export async function adminStuckResponse(env: Pick<Env, "DB">, leaveOut: string[]): Promise<Response> {
+  const r = await stuckReport(env.DB, leaveOut).catch((e) => (console.error("stuck report failed", String(e).slice(0, 120)), null));
+  // Each one's next setup item (setup-plan.ts): from D1 only, none when it can't be read
+  const cos = [...new Map((r?.rows ?? []).flatMap((x) => (x.company ? [[x.company.id, x.company] as const] : []))).values()];
+  const next = cos.length ? await plansNext(env, cos).catch((e) => (console.error("plans not read", String(e).slice(0, 120)), null)) : null;
+  if (r && next) for (const x of r.rows) x.planNext = x.company ? (next.has(x.company.id) ? (next.get(x.company.id) ? planLine([next.get(x.company.id)!]) : null) : undefined) : undefined;
   return new Response(adminStuckHTML(r), { headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store" } });
 }
