@@ -136,11 +136,11 @@ summary{cursor:pointer;color:var(--muted);font-size:14.5px}
 `;
 
 /** Also the pages of /oauth/authorize (connect-pages.ts; css and cls: theirs) */
-export function shell(v: StartView, title: string, body: string, o: { script?: string; /** No language menu: the page isn't at an address of its own */ still?: boolean; css?: string; cls?: string } = {}): string {
+export function shell(v: StartView, title: string, body: string, o: { script?: string; /** No language menu: the page isn't at an address of its own */ still?: boolean; css?: string; cls?: string; /** More tags in the head */ head?: string } = {}): string {
   return `<!doctype html>
 <html lang="${langTag(v.lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><meta name="color-scheme" content="light dark"><title>${esc(title)} · ${esc(v.brand.name)}</title>
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">${o.head ?? ""}
 <style>${LOGOS_CSS}${STYLE}${LANG_MENU_CSS}${o.css ?? ""}</style></head><body${o.cls ? ` class="${o.cls}"` : ""}>
 <header><a class="brand" href="/">${MARK}<span>${esc(v.brand.name)}</span></a>${o.still ? "" : langMenu(v.lang, (l) => langHref(v.path, l))}</header>
 <main>

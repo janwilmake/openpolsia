@@ -5,7 +5,7 @@
 // are emphasised. Button and menu names inside Claude, ChatGPT and the
 // other apps are written as the visitor sees them there.
 
-import { ALL_SHARED_WITH, SHARED_ENDS } from "../../capabilities/social/personal";
+import { ALL_SHARED_WITH, JOIN_SHARES, SHARED_ENDS } from "../../capabilities/social/personal";
 
 export const en = {
   landing: {
@@ -177,6 +177,30 @@ export const en = {
     joinLook: "Show me what it is, what's live and where I can start.",
     joinBy: "{by} wrote this message. Read it before you send it.",
     dashboard: "Dashboard"
+  },
+  // An invite by a link (invite-link.ts): its page, its preview card (title, what) and the page to share it. {by}: who invites. message: in the inviter's voice, to a friend
+  invite: {
+    title: "{by} invites you to {company}",
+    titleNoName: "You're invited to {company}",
+    what: "Work on {company} together on {brand}, each with your own AI.",
+    sees: "You and your AI see and change its documents, apps, email and data.",
+    socials: JOIN_SHARES("{company}"),
+    free: "It's free to join.",
+    join: "Join {company}",
+    other: "Use another account",
+    closedTitle: "This link doesn't work any more",
+    closed: "Ask for a new one.",
+    tomorrow: "Try again tomorrow.",
+    notNow: "You can't join {company} yet",
+    blocked: "You were in this team before. Ask them to invite you by your email address.",
+    full: "The team is full. Tell whoever invited you.",
+    wait: "It needs its own Stripe account first. Tell whoever invited you, then open this link again.",
+    shareTitle: "Invite a friend to {company}",
+    shareLine: "For one person, until {date}.",
+    message: "Let's build {company} together! Join me here:",
+    share: "Share",
+    text: "Text",
+    mine: "Is this link for you? Open it"
   },
   signIn: {
     title: "Sign in",

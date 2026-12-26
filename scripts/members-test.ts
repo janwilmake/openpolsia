@@ -468,7 +468,7 @@ await test("invite page: signed out, Google or an emailed link; another account 
   const cross = await call(ORIGIN + path, { method: "POST", headers: { cookie: bobCookie, "sec-fetch-site": "cross-site", "content-type": "application/x-www-form-urlencoded" } });
   assert.equal(cross.status, 403);
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_member`)[0].n, 0);
-  assert.equal((await call(ORIGIN + INVITE_PATH + "opiv_" + "A".repeat(43), { headers: { cookie: bobCookie } })).status, 404, "a forged token");
+  assert.equal((await call(ORIGIN + INVITE_PATH + "opiv_" + "A".repeat(43), { headers: { cookie: bobCookie } })).status, 410, "a forged token: the same page as a link that no longer works");
 });
 
 await test("invite page with Microsoft on: its button too, to Microsoft for the invited address (state, PKCE, nonce); in another account, Microsoft after signing out", async () => {
@@ -3104,6 +3104,304 @@ await test("a page open while the AI asks again with other details: its click ap
   assert.equal(await claimConfirmation(DB, id, "u1", "approved", { title: cfRow(id).title, payload: "{}" }), false);
   const now = /name="seen" value="([a-f0-9]{64})"/.exec(await page())![1];
   assert.equal((await decide(id, await stepCookie(await sessionCookie("u1"), "u1", Date.now(), id), "approve", now)).headers.get("location"), `/approvals?done=${id}`);
+});
+
+// ---------- An invite by a link, without an email address (invite-link.ts) ----------
+// Who was removed (team_block)
+main.exec(readFileSync(join(ROOT, "migrations/0162_claude_org.sql"), "utf8"));
+
+/** A tool at /mcp/latest: the invite link isn't at the stable addresses */
+const latest = async (token: string, args: Record<string, unknown>, name = "manageTeam") => {
+  // (a token is for one address)
+  const at = (path: string) => main.prepare(`UPDATE mcp_token SET resource = ? WHERE token_hash = ?`).run(ORIGIN + path, createHash("sha256").update("mcp:" + token).digest("hex"));
+  at("/mcp/latest");
+  const res = await call(ORIGIN + "/mcp/latest", {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, ...JSON_HEADERS, accept: "application/json", "mcp-protocol-version": "2025-06-18" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "tools/call", params: { name, arguments: args } })
+  });
+  at("/mcp");
+  const r = (await res.json()) as any;
+  assert.ok(r.result, JSON.stringify(r));
+  const text = r.result.content[0].text;
+  try {
+    return { isError: !!r.result.isError, data: JSON.parse(text) };
+  } catch {
+    return { isError: !!r.result.isError, data: { error: text } as any };
+  }
+};
+for (const [id, email, name] of [["f1", "finn@example.com", "Finn"], ["f2", "fay@example.com", "Fay"], ["f3", "fred@example.com", "Fred"], ["f4", "flo@example.com", "Flo"], ["f5", "new@example.com", "New Owner"]])
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`).run(id, name, email, nowIso, nowIso);
+/** A fresh company of this owner's, with nobody else in it and no invites used today */
+let linkCompanies = 0;
+function freshCompany(owner = "u1"): string {
+  const id = `lk${++linkCompanies}`;
+  main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES (?, ?, ?, ?, 'describe', ?)`).run(id, owner, `Link Co ${linkCompanies}`, `link-co-${linkCompanies}`, nowIso);
+  main.exec(`DELETE FROM daily_cap WHERE kind LIKE 'team_invite%' OR kind LIKE '%invite_wrong%'`);
+  return id;
+}
+const newLinkOf = async (company: string, token = owner.token, more: Record<string, unknown> = {}) => {
+  const r = await latest(token, { action: "inviteLink", company, ...more });
+  assert.equal(r.isError, false, JSON.stringify(r.data));
+  return { ...r.data, path: new URL(r.data.url).pathname } as { link: string; url: string; path: string; sharePage: string; expiresAt: string; note: string };
+};
+const inTeam = (company: string) => q(`SELECT user_id, role FROM company_member WHERE company_id = ? ORDER BY user_id`, company).map((r) => `${r.user_id}:${r.role}`);
+const joinBy = async (path: string, userId: string, headers: Record<string, string> = {}) => call(ORIGIN + path, { method: "POST", headers: { ...sameSite(await sessionCookie(userId)), ...headers } });
+/** The words of a link that doesn't work, without its script nonce */
+const closedText = async (path: string, cookie?: string) => {
+  const res = await call(ORIGIN + path, cookie ? { headers: { cookie } } : {});
+  return { status: res.status, text: (await res.text()).replace(/nonce[-="A-Za-z0-9_]+/g, "") };
+};
+let gone = { status: 0, text: "" };
+
+await test("invite link: made without an email, a member's, 7 days, only its hash is kept; not at the stable address; the log has no token", async () => {
+  const c = freshCompany();
+  notes.length = 0;
+  mails.length = 0;
+  const l = await newLinkOf(c, owner.token, { why: "Draw the ships" });
+  const token = l.path.slice(INVITE_PATH.length);
+  assert.match(token, /^opiv_[A-Za-z0-9_-]{43}$/);
+  assert.equal(l.sharePage, l.url + "/share");
+  const row = q(`SELECT * FROM company_invite WHERE id = ?`, l.link)[0];
+  assert.deepEqual([row.email, row.role, row.invited_by], ["", "member", "u1"]);
+  assert.ok(Math.abs(row.expires_at - Date.now() - 7 * 86400_000) < 60_000);
+  assert.equal(mails.length, 0, "we send nothing");
+  assert.ok(notes.some((n) => n.company === c && n.text === "owner@example.com made an invite link for one person, as a member."));
+  // Nowhere in the database, the activity or the log
+  for (const { name } of q(`SELECT name FROM sqlite_master WHERE type = 'table'`)) assert.ok(!JSON.stringify(q(`SELECT * FROM "${name}"`)).includes(token), name);
+  assert.ok(!JSON.stringify(notes).includes(token));
+  // The stable address doesn't know it
+  const stable = await rpc(owner.token, "tools/call", { name: "manageTeam", arguments: { action: "inviteLink", company: c } });
+  assert.ok(stable.error || stable.result.isError, JSON.stringify(stable));
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_invite WHERE company_id = ?`, c)[0].n, 1);
+});
+
+await test("invite link: always a member; a member of the team and a stranger can't make one; an admin can", async () => {
+  const c = freshCompany();
+  for (const role of ["admin", "owner"]) assert.equal((await latest(owner.token, { action: "inviteLink", role, company: c })).isError, true, role);
+  assert.equal(await insertInvite(DB, { id: "inv_x", tokenHash: "x", companyId: c, email: "", role: "admin", invitedBy: "u1" }), false, "nor deeper down");
+  main.prepare(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES (?, 'f1', 'member', 'u1', ?), (?, 'f2', 'admin', 'u1', ?)`).run(c, nowIso, c, nowIso);
+  assert.match((await latest(connect("f1").token, { action: "inviteLink", company: c })).data.error, /admin/);
+  assert.equal((await latest(connect("f3").token, { action: "inviteLink", company: c })).isError, true, "a stranger");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_invite WHERE company_id = ?`, c)[0].n, 0);
+  await newLinkOf(c, connect("f2").token);
+  // An invite row by a link with a higher role (a hand-made one) lets nobody in
+  main.prepare(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES ('inv_bad', 'bad', ?, '', 'admin', 'u1', ?, ?)`).run(c, nowIso, Date.now() + 1e6);
+  assert.equal(await acceptInvite(DB, "bad", { id: "f3" }), false);
+});
+
+await test("invite link: opening it, a preview, a HEAD, a scanner's post: nobody joins and it isn't used up; the card says who and which company only", async () => {
+  const c = freshCompany();
+  const { path } = await newLinkOf(c, owner.token, { why: "Draw the ships" });
+  for (const ua of ["WhatsApp/2.23", "facebookexternalhit/1.1", "Mozilla/5.0 (iPhone)"]) {
+    const res = await call(ORIGIN + path, { headers: { "user-agent": ua } });
+    assert.equal(res.status, 200);
+    const html = await res.text();
+    assert.match(html, /<meta property="og:title" content="Olive Owner invites you to Link Co \d+">/);
+    assert.doesNotMatch(html, /owner@example\.com|Draw the ships/, "no address and no words of the inviter before sign-in");
+    assert.match(html, /name="robots" content="noindex/);
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    assert.equal(res.headers.get("referrer-policy"), "same-origin", "the link never goes to another site");
+    assert.match(res.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
+  }
+  assert.equal((await call(ORIGIN + path, { method: "HEAD" })).status, 200);
+  // A post without a sign-in only leads to signing in
+  const out = await call(ORIGIN + path, { method: "POST", headers: { "sec-fetch-site": "same-origin" } });
+  assert.equal(out.status, 302);
+  assert.equal(new URL(out.headers.get("location")!, ORIGIN).pathname, "/sign-in");
+  // Signed in, a GET shows the button and joins nobody
+  const cookie = await sessionCookie("f1");
+  const html = await (await call(ORIGIN + path, { headers: { cookie } })).text();
+  assert.match(html, /owner@example\.com/);
+  assert.match(html, /Draw the ships/);
+  assert.match(html, new RegExp(`<form method="post" action="${path}">`));
+  assert.deepEqual(inTeam(c), []);
+  assert.equal(q(`SELECT accepted_at FROM company_invite WHERE company_id = ?`, c)[0].accepted_at, null);
+});
+
+await test("invite link, Join: another site's post, a page that hides where it comes from: not joined; one's own click: in, on to their AI; who made it hears it", async () => {
+  const c = freshCompany();
+  const { path } = await newLinkOf(c);
+  const cookie = await sessionCookie("f1");
+  const form = { cookie, "content-type": "application/x-www-form-urlencoded" };
+  for (const h of [{ "sec-fetch-site": "cross-site" }, { "sec-fetch-site": "same-site" }, { "sec-fetch-site": "none" }, { origin: "https://evil.example" }, { origin: "null" }, {}] as Record<string, string>[]) {
+    const res = await call(ORIGIN + path, { method: "POST", headers: { ...form, ...h } });
+    assert.ok([303, 403].includes(res.status), JSON.stringify(h));
+    if (res.status === 303) assert.equal(res.headers.get("location"), path);
+    assert.deepEqual(inTeam(c), [], JSON.stringify(h));
+  }
+  mails.length = 0;
+  // An open redirect: whatever is asked, it goes on to our own steps
+  const res = await call(`${ORIGIN}${path}?next=https://evil.example&to=//evil.example`, { method: "POST", headers: { ...form, origin: ORIGIN } });
+  assert.equal(res.status, 303);
+  assert.match(res.headers.get("location")!, /^\/start\/(ai|done)/);
+  assert.equal(res.headers.get("referrer-policy"), "no-referrer");
+  assert.deepEqual(inTeam(c), ["f1:member"]);
+  assert.equal(q(`SELECT company_id FROM start_flow WHERE user_id = 'f1'`)[0]?.company_id ?? c, c, "their steps are for this company");
+  assert.equal(mails.length, 1);
+  assert.equal(mails[0].to, "owner@example.com");
+  assert.match(mails[0].subject, /^Finn joined Link Co/);
+  assert.match(mails[0].text, /Finn \(finn@example\.com\) joined .* as a member[^]*Remove them here: https:\/\/openpolsia\.com\/dashboard\/link-co-\d+#team/);
+  // Pressed twice: still in, no second mail
+  assert.match((await joinBy(path, "f1")).headers.get("location")!, /^\/start\//);
+  assert.equal(mails.length, 1);
+  const list = await latest(owner.token, { action: "people", company: c }, "team");
+  assert.equal(JSON.stringify(list.data).includes("byLinkFrom"), true, JSON.stringify(list.data));
+});
+
+await test("invite link: in a group chat or forwarded, one person gets in; two at once: one; everyone after sees the same page as for a wrong link", async () => {
+  const c = freshCompany();
+  const { path } = await newLinkOf(c);
+  const all = await Promise.all([joinBy(path, "f1"), joinBy(path, "f2"), joinBy(path, "f3")]);
+  assert.equal(inTeam(c).length, 1, "one");
+  assert.deepEqual(all.map((r) => r.status).sort(), [303, 410, 410]);
+  gone = await closedText(INVITE_PATH + "opiv_" + "B".repeat(43));
+  assert.equal(gone.status, 410);
+  assert.deepEqual(await closedText(path), gone, "used");
+  assert.deepEqual(await closedText(path + "/share"), gone, "its share page too");
+  assert.deepEqual(await closedText(INVITE_PATH + "nonsense"), gone, "malformed");
+  assert.doesNotMatch(gone.text, /Link Co|Olive/);
+});
+
+await test("invite link: withdrawn (by the id list gives) and too old: gone, also for a Join already on screen", async () => {
+  const c = freshCompany();
+  const a = await newLinkOf(c);
+  const b = await newLinkOf(c);
+  const list = JSON.stringify((await latest(owner.token, { action: "people", company: c }, "team")).data);
+  assert.ok(list.includes(a.link) && list.includes(b.link), "two links side by side: " + list);
+  assert.equal((await latest(connect("f3").token, { action: "revoke", email: a.link, company: c })).isError, true, "a stranger");
+  assert.equal((await latest(owner.token, { action: "revoke", email: a.link, company: c })).isError, false);
+  assert.equal((await joinBy(a.path, "f1")).status, 410);
+  assert.deepEqual(await closedText(a.path), gone);
+  assert.equal((await latest(owner.token, { action: "revoke", email: b.link, company: freshCompany() })).isError, true, "another company's link");
+  main.prepare(`UPDATE company_invite SET expires_at = ? WHERE id = ?`).run(Date.now() - 1, b.link);
+  assert.equal((await joinBy(b.path, "f1")).status, 410);
+  assert.deepEqual(await closedText(b.path), gone);
+  assert.deepEqual(inTeam(c), []);
+});
+
+await test("invite link: who made it was removed, left the role of admin, or the company changed hands: dead, and it stays dead when they come back", async () => {
+  const c = freshCompany();
+  main.prepare(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES (?, 'f2', 'admin', 'u1', ?)`).run(c, nowIso);
+  const admin = connect("f2");
+  const one = await newLinkOf(c, admin.token);
+  assert.equal((await latest(owner.token, { action: "role", email: "fay@example.com", role: "member", company: c })).isError, false);
+  assert.equal((await joinBy(one.path, "f1")).status, 410, "a member now");
+  main.prepare(`UPDATE company_member SET role = 'admin' WHERE company_id = ? AND user_id = 'f2'`).run(c);
+  assert.deepEqual(await closedText(one.path), gone, "an admin again: the old link not");
+  const two = await newLinkOf(c, admin.token);
+  assert.equal((await latest(owner.token, { action: "remove", email: "fay@example.com", company: c })).isError, false);
+  assert.equal((await joinBy(two.path, "f1")).status, 410, "removed");
+  main.prepare(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES (?, 'f2', 'admin', 'u1', ?)`).run(c, nowIso);
+  assert.deepEqual(await closedText(two.path), gone, "back in the team: the old link not");
+  // A role taken straight in the database (no withdraw): the page and Join look again
+  const three = await newLinkOf(c, admin.token);
+  main.prepare(`UPDATE company_member SET role = 'member' WHERE company_id = ? AND user_id = 'f2'`).run(c);
+  assert.equal((await joinBy(three.path, "f1")).status, 410);
+  assert.equal(await acceptInvite(DB, q(`SELECT token_hash FROM company_invite WHERE id = ?`, three.link)[0].token_hash, { id: "f1" }), false);
+  // A handover: the old owner's links go, though they stay an admin
+  const h = freshCompany();
+  const old = await newLinkOf(h);
+  main.prepare(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES ('inv_ho', 'ho', ?, 'new@example.com', 'owner', 'u1', ?, ?)`).run(h, nowIso, Date.now() + 1e6);
+  assert.ok(await completeOwnerInvite(DB, "ho", "f5"));
+  assert.equal(q(`SELECT user_id FROM "company" WHERE id = ?`, h)[0].user_id, "f5");
+  assert.ok(q(`SELECT revoked_at FROM company_invite WHERE id = ?`, old.link)[0].revoked_at, "withdrawn");
+  assert.deepEqual(await closedText(old.path), gone);
+});
+
+await test("invite link: someone removed doesn't come back by it, their used one or a new one; by an invite to their email they do", async () => {
+  const c = freshCompany();
+  const { path } = await newLinkOf(c);
+  await joinBy(path, "f1");
+  assert.deepEqual(inTeam(c), ["f1:member"]);
+  assert.equal((await latest(owner.token, { action: "remove", email: "finn@example.com", company: c })).isError, false);
+  assert.equal((await joinBy(path, "f1")).status, 410, "the used one");
+  const again = await newLinkOf(c);
+  const res = await joinBy(again.path, "f1");
+  assert.equal(res.status, 403);
+  assert.match(await res.text(), /invite you by your email address/);
+  assert.deepEqual(inTeam(c), []);
+  assert.equal(q(`SELECT accepted_at FROM company_invite WHERE id = ?`, again.link)[0].accepted_at, null, "still for the friend it is for");
+  const mail = await tool(owner.token, "members", { action: "invite", email: "finn@example.com", company: c });
+  assert.equal(mail.isError, false, JSON.stringify(mail.data));
+  await joinBy(new URL(mail.data.url).pathname, "f1");
+  assert.deepEqual(inTeam(c), ["f1:member"]);
+});
+
+await test("invite link: an address that isn't verified signs in again first; who is in already goes on and uses nothing up", async () => {
+  const c = freshCompany();
+  const { path } = await newLinkOf(c);
+  const res = await joinBy(path, "u5");
+  assert.equal(new URL(res.headers.get("location")!, ORIGIN).pathname, "/sign-in");
+  assert.deepEqual(inTeam(c), []);
+  assert.equal((await joinBy(path, "u1")).headers.get("location"), path + "/share", "who made it: to share it");
+  main.prepare(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES (?, 'f4', 'member', 'u1', ?)`).run(c, nowIso);
+  assert.match((await joinBy(path, "f4")).headers.get("location")!, /^\/start\//);
+  assert.equal(q(`SELECT accepted_at FROM company_invite WHERE company_id = ?`, c)[0].accepted_at, null);
+});
+
+await test("invite link: the seats and the invites a day hold; wrong links stop after a while, for that address only", async () => {
+  const c = freshCompany();
+  for (let i = 0; i < 20; i++) await latest(owner.token, { action: "inviteLink", company: c });
+  const over = await latest(owner.token, { action: "inviteLink", company: c });
+  assert.match(over.data.error, /Limit: 20 invites a day/);
+  // The last seat went between the link and the click
+  const f = freshCompany();
+  const { path } = await newLinkOf(f);
+  for (let i = 0; i < MEMBERS_MAX_PAID; i++) main.prepare(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES (?, ?, 'member', 'u1', ?)`).run(f, `seat${i}`, nowIso);
+  const res = await joinBy(path, "f1");
+  assert.equal(res.status, 409);
+  assert.match(await res.text(), /The team is full/);
+  assert.ok(!inTeam(f).includes("f1:member"));
+  assert.match((await latest(owner.token, { action: "inviteLink", company: f })).data.error, /people/);
+  // Guessing
+  const g = freshCompany();
+  const real = await newLinkOf(g);
+  const from = (ip: string, p: string) => call(ORIGIN + p, { headers: { "cf-connecting-ip": ip } });
+  for (let i = 0; i < 100; i++) await from("198.51.100.7", INVITE_PATH + "opiv_" + String(i).padStart(43, "C"));
+  assert.equal((await from("198.51.100.7", real.path)).status, 429, "no more is looked up");
+  assert.equal((await from("198.51.100.8", real.path)).status, 200, "someone else's still opens");
+});
+
+await test("invite link, the share page: the phone's share sheet, WhatsApp, text, email and copy with the link; nothing else", async () => {
+  const c = freshCompany();
+  const l = await newLinkOf(c);
+  const html = await (await call(l.sharePage)).text();
+  const e = encodeURIComponent(l.url);
+  assert.match(html, /navigator\.share/);
+  assert.ok(html.includes(`https://wa.me/?text=`) && html.includes("sms:?&amp;body=") && html.includes("mailto:?subject="), "the three ways");
+  assert.equal(html.split(e).length - 1, 3, "the link in each");
+  assert.ok(html.includes(l.url));
+  assert.doesNotMatch(html, /owner@example\.com/);
+  assert.equal((await call(l.sharePage, { method: "POST", headers: sameSite(await sessionCookie("f1")) })).status, 410);
+  assert.deepEqual(inTeam(c), []);
+});
+
+await test("the company page's Team card: only the owner and admins, from this site; make a link, withdraw it, take someone out", async () => {
+  const c = freshCompany();
+  main.prepare(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES (?, 'f1', 'member', 'u1', ?), (?, 'f2', 'admin', 'u1', ?), (?, 'f3', 'admin', 'u1', ?)`).run(c, nowIso, c, nowIso, c, nowIso);
+  const post = async (user: string | null, body: string, headers: Record<string, string> = { origin: ORIGIN }) =>
+    call(`${ORIGIN}/api/company/${c}/team`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...(user ? { cookie: await sessionCookie(user) } : {}), ...headers }, body });
+  const links = () => q(`SELECT COUNT(*) AS n FROM company_invite WHERE company_id = ? AND revoked_at IS NULL`, c)[0].n;
+  assert.equal((await post(null, "op=link")).status, 401);
+  assert.equal((await post("f1", "op=link")).status, 404, "a member");
+  assert.equal((await post("f4", "op=link")).status, 404, "a stranger");
+  for (const h of [{}, { origin: "null" }, { origin: "https://evil.example" }] as Record<string, string>[]) assert.equal((await post("u1", "op=link", h)).status, 403, JSON.stringify(h));
+  assert.equal(links(), 0);
+  const made = await post("u1", "op=link");
+  assert.equal(made.status, 303);
+  assert.match(made.headers.get("location")!, /^\/invite\/opiv_[A-Za-z0-9_-]{43}\/share$/);
+  assert.equal(links(), 1);
+  const id = q(`SELECT id FROM company_invite WHERE company_id = ?`, c)[0].id;
+  await post("u1", `op=withdraw&id=${id}`);
+  assert.equal(links(), 0);
+  assert.equal((await post("f2", "op=remove&user=f3")).status, 403, "an admin another admin");
+  await post("f2", "op=remove&user=u1");
+  assert.equal(q(`SELECT user_id FROM "company" WHERE id = ?`, c)[0].user_id, "u1");
+  await post("f2", "op=remove&user=f1");
+  assert.deepEqual(inTeam(c), ["f2:admin", "f3:admin"]);
+  await post("u1", "op=remove&user=f3");
+  assert.deepEqual(inTeam(c), ["f2:admin"]);
 });
 
 await test("a deleted company's team, invites and transfer go", async () => {

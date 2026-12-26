@@ -76,6 +76,8 @@ export const membersMax = (paid: boolean): number => (paid ? MEMBERS_MAX_PAID : 
 export const companyMembersMax = async (db: D1Database, companyId: string): Promise<number> => membersMax(await isPaidCompany(db, companyId));
 export const INVITE_TTL_MS = 7 * 86400_000;
 export const TRANSFER_TTL_MS = 7 * 86400_000;
+/** The email of an invite by a link (invite-link.ts): for whoever opens it */
+export const LINK_EMAIL = "";
 /** Invites (and invite emails) per company and UTC day */
 export const INVITES_PER_DAY = 20;
 /** Invites per inviting person and UTC day, over all their companies (our
@@ -270,23 +272,25 @@ const OPEN_OWNER_INVITE_SQL = (c: string, n: string) =>
  *  its open invite, but a member's or admin's invite never replaces an
  *  owner invite (it fails). An owner invite: only by the owner, and only
  *  while no other handover is open (an owner invite to someone else, a
- *  transfer). false: no seat, or one of those. */
+ *  transfer). By a link (LINK_EMAIL): a member's only; each is its own, none
+ *  replaces another. false: no seat, or one of those. */
 export async function insertInvite(
   db: D1Database,
   v: { id: string; tokenHash: string; companyId: string; email: string; role: InviteRole; invitedBy: string },
   now = Date.now(),
   max?: number
 ): Promise<boolean> {
+  if (v.email === LINK_EMAIL && v.role !== "member") return false;
   const seats = max ?? (await companyMembersMax(db, v.companyId));
   const [, ins] = await db.batch([
     db
-      .prepare(`UPDATE company_invite SET revoked_at = ?1 WHERE company_id = ?2 AND email = ?3 AND accepted_at IS NULL AND revoked_at IS NULL AND (role != 'owner' OR ?4 = 'owner')`)
+      .prepare(`UPDATE company_invite SET revoked_at = ?1 WHERE company_id = ?2 AND email = ?3 AND ?3 != '' AND accepted_at IS NULL AND revoked_at IS NULL AND (role != 'owner' OR ?4 = 'owner')`)
       .bind(now, v.companyId, v.email, v.role),
     db
       .prepare(
         `INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at)
          SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE ${SEATS_SQL("?3", "?9")} < ?10
-           AND NOT EXISTS (SELECT 1 FROM company_invite WHERE company_id = ?3 AND email = ?4 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?9)
+           AND NOT EXISTS (SELECT 1 FROM company_invite WHERE company_id = ?3 AND email = ?4 AND ?4 != '' AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?9)
            AND (?5 != 'owner' OR (EXISTS (SELECT 1 FROM "company" WHERE id = ?3 AND user_id = ?6)
              AND NOT ${OPEN_OWNER_INVITE_SQL("?3", "?9")} AND NOT EXISTS (SELECT 1 FROM company_transfer WHERE company_id = ?3 AND expires_at > ?9)))`
       )
@@ -335,7 +339,7 @@ export async function cancelHandover(db: D1Database, companyId: string, now = Da
 
 /** Accept a member's or an admin's invite (an owner invite is a handover:
  *  completeOwnerInvite), once, for this signed-in user (their email must be
- *  the invite's and verified; the inviter must still be the owner, or an
+ *  verified and the invite's, or it is a member's by a link: anyone's; the inviter must still be the owner, or an
  *  admin for a member's invite; a seat is
  *  counted again without this invite, against companyMembersMax now).
  *  true: they are in now. */
@@ -351,7 +355,8 @@ export async function acceptInvite(db: D1Database, tokenHash: string, user: { id
       .prepare(
         `UPDATE company_invite SET accepted_at = ?3, accepted_by = ?2
           WHERE token_hash = ?1 AND role IN ('admin', 'member') AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?3
-            AND lower(email) = (SELECT lower(email) FROM "user" WHERE id = ?2 AND emailVerified = 1)
+            AND EXISTS (SELECT 1 FROM "user" u WHERE u.id = ?2 AND u.emailVerified = 1
+              AND (lower(u.email) = lower(company_invite.email) OR (company_invite.email = '' AND company_invite.role = 'member')))
             AND EXISTS (SELECT 1 FROM "company" c WHERE c.id = company_invite.company_id AND c.user_id != ?2
               AND (c.user_id = company_invite.invited_by
                 OR (company_invite.role = 'member' AND EXISTS (SELECT 1 FROM company_member m WHERE m.company_id = c.id AND m.user_id = company_invite.invited_by AND m.role = 'admin'))))
@@ -372,12 +377,30 @@ export async function acceptInvite(db: D1Database, tokenHash: string, user: { id
   return Number(took?.meta?.changes) > 0;
 }
 
-/** Remove someone (not the owner). The open transfer to them goes too.
- *  true: they were a member. */
+/** Withdraw the open invite links this person made (a handover
+ *  withdraws everyone's: handover.ts): they no longer manage the team, and a link
+ *  must not work again when they do. */
+export const closeLinksOf = (db: D1Database, companyId: string, userId: string, now = Date.now()): D1PreparedStatement =>
+  db.prepare(`UPDATE company_invite SET revoked_at = ?3 WHERE company_id = ?1 AND invited_by = ?2 AND email = '' AND accepted_at IS NULL AND revoked_at IS NULL`).bind(companyId, userId, now);
+
+/** Who came in by an invite link (their last way in), and who made it */
+export async function cameByLink(db: D1Database, companyId: string): Promise<Map<string, string>> {
+  const rows = await withMembers(
+    async () =>
+      (await db.prepare(`SELECT accepted_by, invited_by, email FROM company_invite WHERE company_id = ? AND accepted_by IS NOT NULL ORDER BY accepted_at`).bind(companyId).all<{ accepted_by: string; invited_by: string; email: string }>()).results ?? [],
+    () => []
+  );
+  const last = new Map(rows.map((r) => [r.accepted_by, r]));
+  return new Map([...last].filter(([, r]) => r.email === LINK_EMAIL).map(([who, r]) => [who, r.invited_by]));
+}
+
+/** Remove someone (not the owner). The open transfer to them and the invite
+ *  links they made go too. true: they were a member. */
 export async function deleteMember(db: D1Database, companyId: string, userId: string): Promise<boolean> {
   const [gone] = await db.batch([
     db.prepare(`DELETE FROM company_member WHERE company_id = ? AND user_id = ?`).bind(companyId, userId),
-    db.prepare(`DELETE FROM company_transfer WHERE company_id = ? AND to_user = ?`).bind(companyId, userId)
+    db.prepare(`DELETE FROM company_transfer WHERE company_id = ? AND to_user = ?`).bind(companyId, userId),
+    closeLinksOf(db, companyId, userId)
   ]);
   return Number(gone?.meta?.changes) > 0;
 }

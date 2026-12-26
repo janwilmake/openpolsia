@@ -51,12 +51,15 @@ const CLIENTS = {
 type Client = keyof typeof CLIENTS;
 
 const company = [...appTools(), ...(await mcpToolListWithoutCompany())].map(withCompanyArg);
-/** tools/list at an address, for a client */
+/** tools/list at an address, for a client. without: these working tools, and
+ *  every unreleased action of a tool (its line in the description is made
+ *  with the list, so no text edit takes it out) */
 function listAt(path: McpPath, client: Client, without: readonly string[] = []): EditionTool[] {
   const e = editionsOf(editionIds(path, CLIENTS[client]));
   const chatgpt = e.ids.includes("chatgpt");
   const working = [...accountTools(chatgpt, true, false), ...company].filter((t) => e.hasTool(t.name) && t.name !== "connectUnipile" && !without.includes(t.name));
-  return listedTools(working, (tool, args, listed) => !e.hides(tool, args) && !e.hidesListed(listed.name, listed.args))
+  const unreleased = (l: { name: string; args: Record<string, unknown> }) => without.length > 0 && Object.entries(UNRELEASED[l.name]?.values ?? {}).some(([k, vs]) => vs.includes(l.args[k] as string));
+  return listedTools(working, (tool, args, listed) => !e.hides(tool, args) && !e.hidesListed(listed.name, listed.args) && !unreleased(listed))
     .filter((t) => listedHere(e.ids, t.name))
     .map(withToolMeta)
     .map((t) => e.forTool(t)) as EditionTool[];

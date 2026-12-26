@@ -320,7 +320,7 @@ await test("off (EMA_FROM empty, not a time, or later): not advertised, not take
   assert.equal(asked.length, 0, "nobody is asked for keys");
   const team = listedTools(accountTools()).find((t) => t.name === "manageTeam")!;
   assert.doesNotMatch(JSON.stringify(team), /autoConnect|letBackIn|claudeOrganisation/);
-  assert.match(String((await tool(owner.token, "manageTeam", { action: "autoConnect", company: "acme-care" })).data.error), /action is one of "invite", "revoke", "remove", "role", "transfer", "cancelTransfer"\./);
+  assert.match(String((await tool(owner.token, "manageTeam", { action: "autoConnect", company: "acme-care" })).data.error), /action is one of "invite", "revoke", "remove", "role", "transfer", "cancelTransfer", "inviteLink"\./);
   assert.match(String((await tool(owner.token, "members", { action: "autoConnect", company: "acme-care" })).data.error), /Invalid arguments|action:/);
   assert.equal((await call(`${ORIGIN}/api/company/c1/auto-connect`, post(await sessionCookie("u1"), `issuer=${ORG}&domain=acme-care.com`))).status, 404);
   assert.doesNotMatch(await (await call(`${ORIGIN}/dashboard/acme-care`, { headers: { cookie: await sessionCookie("u1") } })).text(), /Claude team/);

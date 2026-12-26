@@ -36,6 +36,8 @@ export function composeLink(channel: string, url: string, text: string, title: s
       return `https://news.ycombinator.com/submitlink?u=${enc(url)}&t=${enc(title)}`;
     case "whatsapp":
       return `https://wa.me/?text=${enc(post)}`;
+    case "sms":
+      return `sms:?&body=${enc(post)}`;
     case "email":
       return `mailto:?subject=${enc(title)}&body=${enc(post)}`;
     default:

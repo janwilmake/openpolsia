@@ -84,7 +84,7 @@ export const isOpenPath = (p: string): boolean => OPEN.test(p);
 export const isStartPath = (p: string): boolean => STEP.test(p) || OPEN.test(p) || OLD_STEP.test(p);
 
 /** A page's script nonce (CSP) */
-const newNonce = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(12)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+export const newNonce = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(12)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
 // ---------- The answer of before: a cookie ----------
 
@@ -354,7 +354,8 @@ const see = (to: string, cookies: string[] = []) => {
   return res;
 };
 
-function page(html: string, o: { nonce: string; formTo?: string[]; status?: number; cookie?: string }): Response {
+/** A page of the flow (also an invite link's: invite-link.ts) */
+export function startPage(html: string, o: { nonce: string; formTo?: string[]; status?: number; cookie?: string }): Response {
   const csp = [
     "default-src 'none'",
     "style-src 'unsafe-inline'",
@@ -460,21 +461,21 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
     if (!socials) return see(await aiStep(env.DB, userId));
     if (method === "GET") await recordFunnel(env.DB, userId, "start_socials", { feature: "shown", companyId: flow?.company_id });
     // (its buttons lead on to a network's own sign-in: NETWORK_FORM_ACTION)
-    return page(socialsPageHTML(view, { company: view.joined!, socials }), { nonce, formTo: ["https:"] });
+    return startPage(socialsPageHTML(view, { company: view.joined!, socials }), { nonce, formTo: ["https:"] });
   }
-  if (step === "ai") return page(aiPageHTML(view, { more: url.searchParams.has("more") }), { nonce });
+  if (step === "ai") return startPage(aiPageHTML(view, { more: url.searchParams.has("more") }), { nonce });
   if (step === "connect") {
     const guide = guideOf(m![2]);
     if (!guide || guide.unproven) return see("/start/ai");
     if (connectionFor(grants, guide.ref, guide.ref === ai ? (flow?.ai_at ?? null) : null)) return see("/start/done");
-    return page(connectPageHTML(view, { guide }), { nonce });
+    return startPage(connectPageHTML(view, { guide }), { nonce });
   }
   // done
   const live = connectionFor(grants, ai, flow?.ai_at ?? null) ?? grants[0];
   if (!live) return see(START_PATH);
   const guide = guideOfGrant(live) ?? guideOf(ai);
   const ideas = (await offerIdeasHere(env.DB, userId).catch(() => false)) ? turnOnUrl(brand, lang, guide?.ref ?? null) : null;
-  return page(donePageHTML(view, { guide, name: clientOf(live), ideas, company: await companyOf(env.DB, userId, flow) }), { nonce });
+  return startPage(donePageHTML(view, { guide, name: clientOf(live), ideas, company: await companyOf(env.DB, userId, flow) }), { nonce });
 }
 
 // ---------- Out of an app's browser ----------
@@ -564,7 +565,7 @@ async function openCarried(request: Request, env: Env, ctx: Pick<ExecutionContex
     const view: StartView = { brand: brandOfHost(url.hostname), lang: visitorLang(request, null), nonce, phone: isPhone(request), android: isAndroid(request), inApp: true, path: url.pathname };
     // Gone (used, or too old): this page still, without what it carried
     const here = carry ? url.pathname : START_PATH;
-    return page(inAppPageHTML(view, { app: APP_NAMES[app], link: url.origin + here, next: here, error: url.searchParams.has("e") }), { nonce });
+    return startPage(inAppPageHTML(view, { app: APP_NAMES[app], link: url.origin + here, next: here, error: url.searchParams.has("e") }), { nonce });
   }
   // A link preview or a HEAD uses nothing up
   if (request.method !== "GET" || !humanAgent(request)) return see(START_PATH);
@@ -617,11 +618,13 @@ async function companyOf(db: D1Database, userId: string, flow: StartFlow | null)
 
 /** Someone joined a company by an invite (mcp-members.ts): the same steps
  *  from here, which AI, connect it, then the first message for that
- *  company. Where they go on: the last step when an AI is connected. */
-export async function startForMember(env: Env, request: Request, userId: string, companyId: string, brand: Brand): Promise<string> {
+ *  company. Where they go on: the last step when an AI is connected. byLink
+ *  (invite-link.ts, a friend on a phone): straight to their AI, without the
+ *  socials first (they stay on /account). */
+export async function startForMember(env: Env, request: Request, userId: string, companyId: string, brand: Brand, o: { byLink?: boolean } = {}): Promise<string> {
   const lang = chosenLang(request) ?? browserLang(request.headers.get("accept-language")) ?? DEFAULT_LANG;
   await noteFlow(env.DB, userId, { method: INVITED, companyId, lang, brand });
-  return stepsFor(env, userId);
+  return o.byLink ? aiStep(env.DB, userId) : stepsFor(env, userId);
 }
 
 /** Their own social accounts first, once (socialsToAdd), then their AI */
