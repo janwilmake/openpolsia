@@ -86,12 +86,12 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
       command: z.string().max(60_000).optional().describe(`A shell command or a whole script (bash), run in ${WORK}`),
       files: z.array(z.string()).max(MOST_FILES).optional().describe(`Company files it needs, e.g. ["videos/raw.mov"]: each is put at the same path in ${WORK} first`),
       save: z.record(z.string(), z.string()).optional().describe('Results to keep: file there -> company path, e.g. {"out.mp4":"videos/spring.mp4"}. Saved when the command ends well. In apps/ up to 10 MB a file'),
-      look: z.string().optional().describe('A picture or video there to see, e.g. "out.mp4" (a video: 9 frames)'),
-      at: z.string().max(500).optional().describe(`With look, what of the video: moments "1.5, 0:12" (up to ${LOOK_FRAMES}), or a piece "0:10-0:20" as a film strip with its sound wave and, after \`words\`, the words under it`),
+      look: z.string().optional().describe('A picture or video there to see, e.g. "out.mp4" (a video: 9 frames). Also alone'),
+      at: z.string().max(500).optional().describe(`With look: moments "1.5, 0:12" (up to ${LOOK_FRAMES}), or a piece "0:10-0:20" as a film strip with its sound wave and, after \`words\`, the words under it`),
       minutes: z.number().positive().max(L.jobMostMs / MIN).optional().describe(`The most the command may take (default ${L.jobMs / MIN})`),
       job: z.string().optional().describe('Instead of command: how this earlier job is doing ("last": the newest of this connection, maybe of another chat: check its command)'),
       stop: z.boolean().optional().describe("With job: stop it"),
-      off: z.boolean().optional().describe("Nothing follows: turn it off once this is done well, also when that is after this answer. false with job: leave it on after all"),
+      off: z.boolean().optional().describe("Nothing follows: turn it off once this is done well, also after this answer. Alone: now. false with job: leave it on after all"),
       monthlyLimit: z.number().min(0).max(COMPUTER_MONTH.maxUsd).optional().describe("Alone: USD the computer may cost a month. Lower at once; higher gives a link the founder confirms")
     }),
     execute: async ({ command, files = [], save = {}, look, at: when, minutes, job, stop, off, monthlyLimit }) => {
@@ -103,7 +103,7 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
       };
 
       if (monthlyLimit !== undefined) {
-        if (command || job || look) return { error: "monthlyLimit goes alone, without other arguments." };
+        if (command || job || look || off) return { error: "monthlyLimit goes alone, without other arguments." };
         const cents = Math.round(monthlyLimit * 100);
         const now = apps.usage.computerLimit();
         if (cents <= Math.round(now * 100)) {
@@ -116,13 +116,39 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
         return { thisMonth: month(), asked: usd(cents / 100), url: link.url, note: "Give the founder this link: raising waits for their click (signed in, 15 minutes, once). Nothing changes until then." };
       }
 
-      if (!job === !command) return { error: "Give command, or the job of an earlier one." };
+      const alone = !job && !command;
+      if ((job && command) || (alone && (stop || (look === undefined && when === undefined && !off)))) return { error: "Give command, the job of an earlier one, or only look or off." };
+      if (alone && (files.length || Object.keys(save).length)) return { error: "files and save go with a command." };
       const at = look === undefined ? null : workPath(look);
       if (look !== undefined && !at) return { error: `look is a file in ${WORK}, like "out.mp4".` };
       const what = when === undefined ? {} : lookAt(when);
       if (when !== undefined && (!at || !what)) return { error: `at goes with look: moments like "1.5, 0:12" (up to ${LOOK_FRAMES}), or a piece like "0:10-0:20" (up to ${LOOK_PIECE / 60} minutes).` };
       const looking = at ? lookCommand(at, what!) : undefined;
       const then = off === undefined ? {} : { off, look: looking };
+      const until = Date.now() + waitMs;
+      const show = (seen: any, starting: string): Record<string, unknown> =>
+        seen.bytes?.byteLength > 0
+          ? { look: IMAGE_UNTRUSTED, [MCP_IMAGE]: { data: base64(new Uint8Array(seen.bytes)), mimeType: "image/jpeg" } }
+          : { look: seen.starting ? starting : `It can't be shown: ${theirs(String(seen.error || "nothing came out").slice(0, 300))}` };
+      if (alone) {
+        // The file as it is now, also while a job works (a look is no job)
+        let seen: any = looking ? await ownComputer(env, ctx.companyId, "peek", { cmd: looking }) : null;
+        while (seen?.starting && Date.now() < until) {
+          await new Promise((r) => setTimeout(r, 2000));
+          seen = await ownComputer(env, ctx.companyId, "peek", { cmd: looking, started: seen.computer === "starting" });
+        }
+        // (ours, not the look's: no money, closed, stopped, a start that failed)
+        if (seen?.error && !["command", "large"].includes(seen.code)) return { error: seen.error, thisMonth: month() };
+        // (a look that failed or waits is asked again: it stays on)
+        const gone: any = off && (!seen || seen.bytes?.byteLength > 0) ? await ownComputer(env, ctx.companyId, "off", { unlessBusy: true }) : null;
+        if (gone?.error && !seen) return { error: gone.error, thisMonth: month() };
+        return {
+          ...(gone?.computer ? { computer: gone.computer } : {}),
+          ...(gone?.busy ? { next: `It stays on: job "${gone.busy}" isn't done. Give that job with off: true to turn it off after it, or with stop: true to end it.` } : {}),
+          thisMonth: month(),
+          ...(seen ? show(seen, "The computer starts: ask again in a minute.") : {})
+        };
+      }
       let answer: any;
       if (job) {
         if (files.length || Object.keys(save).length) return { error: "files and save go with a command." };
@@ -151,7 +177,6 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
         const by: OwnBy = { grantId: mcp.grantId, origin: mcp.origin };
         answer = await ownComputer(env, ctx.companyId, "run", { cmd: command, minutes, files: wanted, saves, by, ...then });
       }
-      const until = Date.now() + waitMs;
       while (!answer.error && !stop && ["queued", "running"].includes(answer.job.state) && Date.now() < until) answer = await ownComputer(env, ctx.companyId, "jobs", { id: answer.job.id, wait: 10 });
       if (answer.error) return { error: answer.error, thisMonth: month() };
 
@@ -182,9 +207,8 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
         return out;
       }
       const seen: any = await ownComputer(env, ctx.companyId, "peek", { cmd: looking, job: id });
-      if (!(seen.bytes?.byteLength > 0)) return { ...out, look: seen.starting ? "The computer went to sleep and starts again: ask for this job with look in a minute." : `It can't be shown: ${theirs(String(seen.error || "nothing came out").slice(0, 300))}` };
-      await sleep();
-      return { ...out, look: IMAGE_UNTRUSTED, [MCP_IMAGE]: { data: base64(new Uint8Array(seen.bytes)), mimeType: "image/jpeg" } };
+      if (seen.bytes?.byteLength > 0) await sleep();
+      return { ...out, ...show(seen, "The computer went to sleep and starts again: ask for this job with look in a minute.") };
     }
   });
 }

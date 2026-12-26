@@ -619,7 +619,8 @@ export class ComputerWork {
     if (op === "jobs") return this.jobs(a);
     if (op === "off") {
       for (const end = now + WAIT.short; a.unlessBusy && this.looking && Date.now() < end; s = (await this.state()) ?? s) await new Promise((r) => setTimeout(r, 200));
-      if (s.phase === "off" || (a.unlessBusy && this.rows(`SELECT 1 FROM jobs WHERE state IN ('queued', 'running') LIMIT 1`).length)) return this.account(s, now);
+      const busy = a.unlessBusy && this.rows<{ id: string }>(`SELECT id FROM jobs WHERE state IN ('queued', 'running') ORDER BY state DESC, at LIMIT 1`)[0]?.id;
+      if (s.phase === "off" || busy) return { ...this.account(s, now), ...(busy ? { busy } : {}) };
       // What waits goes too, now: what is asked after this starts it again
       this.endAll("queued", OUT.asked);
       await this.set(s, { want: "asked" });
@@ -641,6 +642,8 @@ export class ComputerWork {
       const seen = (await this.store.get("seen")) as Seen | undefined;
       if (seen && seen.id === a.job && seen.cmd === a.cmd) return seen.answer;
     }
+    // (asked again by one who saw it start: that start failed, or it was turned off. Not started again, but said why)
+    if (op === "peek" && a.started && (s.phase === "off" || s.phase === "closing" || s.want)) return no("off", s.over ?? (s.want ? this.why(s.want) : (s.note ?? OUT.asked)));
     // The rest needs a computer that is on, so time to spend
     await this.topUp();
     if (this.charge() < L.leastMs) return no("credit", this.why("credit"));
