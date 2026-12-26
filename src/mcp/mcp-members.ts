@@ -481,7 +481,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
         ? { customerData: { on: true, aiConfirmed: (await attestations(db, c.id)).map((t) => ({ email: t.email, app: t.client, at: t.at, until: t.until.slice(0, 10) })), note: "Their own word: we can't check an AI account's plan." } }
         : {}),
       seats: {
-        used: seatsUsed(people.length - 1, invites, membersMax(paid)),
+        used: seatsUsed(people, invites),
         max: membersMax(paid),
         price: "free",
         // A free company: how many once its owner pays (not to ChatGPT)

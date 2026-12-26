@@ -3749,7 +3749,7 @@ await test("a link for a few leaves the seats of the other open invites: who has
   const second = await mailed("inv_held2", "gr13@example.com", Date.now() + 86400_000);
   await mailed("inv_held3", "late@example.com", Date.now() - 1000);
   const l = await few(c);
-  const line = async () => (await (await call(`${ORIGIN}${l.path}/share`)).text()).match(/<p class="who">([^<]*)</)![1];
+  const line = async (user: string | null = "u1") => (await (await call(`${ORIGIN}${l.path}/share`, { headers: user ? { cookie: await sessionCookie(user) } : {} })).text()).match(/<p class="who">([^<]*)</)![1];
   assert.match(await line(), /^For up to 4 people, until /);
   assert.equal((await joinBy(l.path, "gr0")).status, 303);
   assert.equal((await joinBy(l.path, "gr1")).status, 303);
@@ -3758,15 +3758,50 @@ await test("a link for a few leaves the seats of the other open invites: who has
   const rest = await Promise.all(["gr3", "gr4", "gr5"].map((g) => joinBy(l.path, g)));
   assert.deepEqual(rest.map((r) => r.status).sort(), [303, 409, 409]);
   assert.match(await line(), /^The team is full now: /);
+  // How full it is: for who manages the team, not for anyone who has the link
+  main.prepare(`UPDATE company_member SET user_id = 'f2' WHERE company_id = ? AND user_id = 'held1'`).run(c);
+  for (const u of [null, "f1", "f2"]) assert.match(await line(u), /^For up to 10 people, until /, String(u));
+  main.prepare(`UPDATE company_member SET role = 'admin' WHERE company_id = ? AND user_id = 'f2'`).run(c);
+  assert.match(await line("f2"), /^The team is full now: /);
+  assert.ok(!(await (await call(ORIGIN + l.path)).text()).includes("team is full"));
   assert.deepEqual([(await seats()).used, inTeam(c).length], [max, max - 2]);
   assert.equal(await acceptInvite(DB, first, { id: "gr12" }), true, "invited by email: in");
   assert.equal(await acceptInvite(DB, second, { id: "gr13" }), true);
   assert.deepEqual([(await seats()).used, inTeam(c).length], [max, max]);
   // Someone out by themselves: the seat is for the link's friends again
   main.prepare(`DELETE FROM company_member WHERE company_id = ? AND user_id = 'held0'`).run(c);
-  assert.equal((await seats()).used, max, "the open link holds it");
+  assert.equal((await seats()).used, max - 1, "an open link for a few holds none");
   assert.equal((await joinBy(l.path, "gr6")).status, 303);
   assert.equal((await seats()).used, max);
+});
+
+await test("the seats, by a link for a few: an email invite of who joined holds none, theirs is for them, two such links don't block each other; list and check agree, and at once it never passes the most", async () => {
+  const c = freshCompany();
+  main.prepare(`UPDATE "company" SET user_id = 'u1' WHERE id = ?`).run(c);
+  const used = async () => (await latest(owner.token, { action: "people", company: c }, "team")).data.seats.used;
+  const max = (await latest(owner.token, { action: "people", company: c }, "team")).data.seats.max;
+  const mailed = (g: string) => main.prepare(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES (?, ?, ?, ?, 'member', 'u1', ?, ?)`).run(`inv_two_${g}`, `two_${g}`, c, `${g[0].toUpperCase()}${g.slice(1)}@example.com`, nowIso, Date.now() + 86400_000);
+  for (let i = 0; i < max - 4; i++) main.prepare(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES (?, ?, 'member', 'u1', ?)`).run(c, `two${i}`, nowIso);
+  const l = await few(c);
+  const other = await few(c);
+  for (const g of ["gr0", "gr1", "gr2"]) mailed(g);
+  assert.equal(await used(), max - 1);
+  for (const g of ["gr0", "gr1"]) assert.equal((await joinBy(l.path, g)).status, 303, g);
+  assert.equal(await used(), max - 1, "their email invites hold nothing more");
+  // The last free seat, at once by both links; the one held for gr2 stays theirs
+  const all = await Promise.all(["gr3", "gr4", "gr5", "gr6"].map((g, i) => joinBy(i % 2 ? l.path : other.path, g)));
+  assert.deepEqual(all.map((r) => r.status).sort(), [303, 409, 409, 409]);
+  assert.deepEqual([await used(), inTeam(c).length], [max, max - 1]);
+  assert.equal((await latest(owner.token, { action: "inviteLink", company: c })).isError, true, "no seat for another invite");
+  // By the link too, on the seat held for them: twice at once, one place
+  const mine = await Promise.all([joinBy(l.path, "gr2"), joinBy(other.path, "gr2"), joinBy(l.path, "gr7")]);
+  assert.deepEqual([mine[0].status, mine[1].status, mine[2].status], [303, 303, 409]);
+  assert.deepEqual([await used(), inTeam(c).length], [max, max]);
+  // A seat free again: another invite can take it, also while links are open
+  main.prepare(`DELETE FROM company_member WHERE company_id = ? AND user_id = 'two0'`).run(c);
+  assert.equal(await used(), max - 1);
+  assert.equal((await latest(owner.token, { action: "inviteLink", company: c })).isError, false);
+  assert.equal((await joinBy(l.path, "gr7")).status, 409, "held by that link for one");
 });
 
 await test("the answer to a join is lost, or the count fails: they are in, and who made the link hears it once; not again long after", async () => {

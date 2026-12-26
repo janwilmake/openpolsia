@@ -7,7 +7,7 @@
 //   or, when its maker chose so, for a few (FEW_MAX): taking the place is one
 //   statement (invite-accept.ts), so of two who press Join at once for the
 //   last place one is in;
-// - INVITE_TTL_MS, a seat of the company while it is open, the limits a day
+// - INVITE_TTL_MS, a seat while it is open (for a few: none), the limits a day
 //   of invites; 32 random bytes, stored only as a hash: it is shown once,
 //   when it is made;
 // - opening it changes nothing (link previews, mail scanners): the person's
@@ -286,7 +286,9 @@ async function answerLink(request: Request, env: Env, ctx: Pick<ExecutionContext
   const { by, names } = await namesOf(db, row);
   if (share) {
     if (post) return closedLink(request, url);
-    return startPage(inviteShareHTML(view, { ...names, url: url.origin + path, until: row.expires_at, few: isFew(row.id) ? await placesLeft(db, row.company_id, row.id) : null }), { nonce: view.nonce });
+    // How full the team is: only for who manages it, not for anyone with the link
+    const left = isFew(row.id) ? (atLeast(mine, "admin") ? await placesLeft(db, row.company_id, row.id) : FEW_MAX) : null;
+    return startPage(inviteShareHTML(view, { ...names, url: url.origin + path, until: row.expires_at, few: left }), { nonce: view.nonce });
   }
   const page = async (signedInAs: string | null) => {
     const { why } = await whyOfInvite(db, row.id);
@@ -323,10 +325,10 @@ async function answerLink(request: Request, env: Env, ctx: Pick<ExecutionContext
   });
   if (!took) {
     const now = await db.prepare(`SELECT accepted_at, accepted_by, revoked_at FROM company_invite WHERE token_hash = ?`).bind(hash).first<Pick<InviteLinkRow, "accepted_at" | "accepted_by" | "revoked_at">>();
-    // Pressed twice: in. Someone else was first, or it was withdrawn just now;
+    // Pressed twice (or two links at once): in. Someone else was first, or it was withdrawn just now;
     // or they were in by it before and aren't any more: once each
     const before = await joinedBy(db, row.id, user.id);
-    if (now?.accepted_by === user.id || (before && (await roleOf(db, row.company_id, user.id)))) return joined(user);
+    if (now?.accepted_by === user.id || (await roleOf(db, row.company_id, user.id))) return joined(user);
     if (lost) throw lost;
     return !now || now.accepted_at || now.revoked_at || before ? closedLink(request, url) : say("full", 409);
   }

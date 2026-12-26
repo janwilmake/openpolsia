@@ -1,7 +1,7 @@
 // Accepting an invite, and who came in by a link. A file of its own, next to
 // members.ts: that one is in what every server starts, this only the site needs.
 import { refusedBySharing } from "../capabilities/payments/stripe-sharing";
-import { LINK_EMAIL, companyMembersMax, withMembers } from "./members";
+import { LINK_EMAIL, SEATS_SQL, companyMembersMax, withMembers } from "./members";
 import { blockKeys, isMissing } from "./team-block";
 
 // ---------- A link for a few friends ----------
@@ -25,24 +25,17 @@ const JOINED_SQL = (company: string, link: string) => `(SELECT COUNT(*) FROM com
 
 /** SQL: open invites `i`, at time `at` */
 const OPEN_SQL = (at: string) => `i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ${at}`;
-/** SQL (one value): the seats taken for who comes by the link for a few with
- *  id `link`: the members, and every other open invite (each holds a seat for
- *  who it is for; the link itself doesn't keep one from its own friends) */
-const TAKEN_SQL = (company: string, link: string, at: string) =>
-  `((SELECT COUNT(*) FROM company_member m WHERE m.company_id = ${company}) + (SELECT COUNT(*) FROM company_invite i WHERE i.company_id = ${company} AND i.id != ${link} AND ${OPEN_SQL(at)}))`;
 
 /** How many can still join by this link for a few: its places left, or the seats when those are fewer */
 export async function placesLeft(db: D1Database, companyId: string, link: string, now = Date.now()): Promise<number> {
-  const r = await db.prepare(`SELECT ${JOINED_SQL("?1", "?2")} AS joined, ${TAKEN_SQL("?1", "?2", "?3")} AS taken`).bind(companyId, link, now).first<{ joined: number; taken: number }>();
+  const r = await db.prepare(`SELECT ${JOINED_SQL("?1", "?2")} AS joined, ${SEATS_SQL("?1", "?3")} AS taken`).bind(companyId, link, now).first<{ joined: number; taken: number }>();
   return Math.max(0, Math.min(FEW_MAX - Number(r?.joined ?? 0), (await companyMembersMax(db, companyId)) - Number(r?.taken ?? 0)));
 }
 
-/** The seats in use, as the team list says it: a link for a few holds one only
- *  while there is one (its friends may take the last), any other invite its own */
-export function seatsUsed(members: number, invites: { id: string }[], max: number): number {
-  const few = invites.filter((i) => isFew(i.id)).length;
-  const held = members + invites.length - few;
-  return held + Math.min(few, Math.max(0, max - held));
+/** The seats in use, as the team list says it (people: the owner too): as SEATS_SQL counts them */
+export function seatsUsed(people: { email: string | null }[], invites: { id: string; email: string }[]): number {
+  const inside = new Set(people.map((p) => p.email?.toLowerCase()));
+  return people.length - 1 + invites.filter((i) => !isFew(i.id) && !inside.has(i.email.toLowerCase())).length;
 }
 
 /** The links for a few of this company, with how many joined; one nobody used isn't in it */
@@ -88,7 +81,7 @@ export async function acceptInvite(db: D1Database, tokenHash: string, user: { id
               AND (c.user_id = company_invite.invited_by
                 OR (company_invite.role = 'member' AND EXISTS (SELECT 1 FROM company_member m WHERE m.company_id = c.id AND m.user_id = company_invite.invited_by AND m.role = 'admin'))))
             AND NOT EXISTS (SELECT 1 FROM company_member m WHERE m.company_id = company_invite.company_id AND m.user_id = ?2)
-            AND ${few ? TAKEN_SQL("company_invite.company_id", "company_invite.id", "?3") : "(SELECT COUNT(*) FROM company_member m WHERE m.company_id = company_invite.company_id)"} < ?4
+            AND ${few ? SEATS_SQL("company_invite.company_id", "?3", "?2") : "(SELECT COUNT(*) FROM company_member m WHERE m.company_id = company_invite.company_id)"} < ?4
             ${blocks ? "AND NOT EXISTS (SELECT 1 FROM team_block b WHERE b.company_id = company_invite.company_id AND b.person IN (?5, ?6))" : ""}`;
   const args = [tokenHash, user.id, now, seats, ...(blocks ? keys! : [])];
   const mine = few ? joinedId(inv.id, user.id) : inv.id;
