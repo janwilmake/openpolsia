@@ -41,7 +41,9 @@ import { recordAudit } from "../../platform/audit";
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { capDay, releaseDailyAmount, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
-import { channelNetwork, decidePostForAccounts, isAccountChannel, networksOf, postContentHash, postParts, postSchedule, type Card, type PostPublisher, type SiteRef } from "../../platform/cards";
+import { afterParent, withParents } from "./post-parent";
+import { parentRows } from "./post-parent-view";
+import { channelNetwork, decidePostForAccounts, isAccountChannel, networksOf, postContentHash, postParts, postPaths, postSchedule, threadFiles, threadOf, type Card, type PostPublisher, type SiteRef } from "../../platform/cards";
 import { companyBrand } from "../../platform/brand";
 import { b64url, fromB64url, sha256Hex, timingSafeEqual } from "../../platform/encode";
 import { sendPlatformEmail, singleAddress } from "../email/mail";
@@ -315,16 +317,21 @@ export async function emailColleagues(
     // A company that holds customer data: the draft's own text isn't emailed
     // while Resend has no DPA (subprocessors.ts); the link shows it
     const quiet = !!(await requireDpa(ctx.db, ctx.companyId, "resend"));
+    // The post it answers or quotes, and that it waits for it (post-parent.ts)
+    const others = parentRows(p0).map((r) => `${r.label}: ${r.where}${r.text && !quiet ? `: "${r.text}"` : ""}`);
+    const after = afterParent(p0);
     const text = [
       `Hi ${p.name},`,
       "",
       answer
         ? `${ctx.companyName} drafted an answer from your ${where} to ${String(p0.to || "someone")}. It goes out only once you or the company owner approve it.`
         : `${ctx.companyName} drafted a post for your ${where}. It goes out only once you or the company owner approve it${when ? ` (at ${when.label})` : ""}.`,
+      ...(others.length ? ["", ...others] : []),
+      ...(after ? [when ? "It waits for that post: it never goes out before it." : `It goes out ${after}.`] : []),
       "",
       ...(quiet
         ? ["(Its text isn't in this email: this company holds customer data. Open the link to read it.)"]
-        : ["---", String(p0.text || ""), ...(Array.isArray(p0.thread) ? (p0.thread as unknown[]).map((t, i) => `\n${i + 2}/ ${String(t)}`) : []), "---"]),
+        : ["---", String(p0.text || ""), ...(Array.isArray(p0.thread) ? threadOf(p0).map((t, i) => `\n${i + 2}/ ${t.text}`) : []), "---"]),
       "",
       `Read it with its images and settings, and approve or reject it: ${approve}`,
       `(works ${APPROVAL_LINK_TTL_MS / 86400_000} days)`,
@@ -414,16 +421,17 @@ export async function colleaguePost(sql: any, site: SiteRef, id: string, channel
   const n = channelNetwork(first) || "x";
   const parts = postParts(p, site, first, n === "x" || n === "bluesky" || n === "threads" || n === "mastodon" ? "chain" : "comment");
   const posted: Record<string, string> = Object.fromEntries(Object.entries((p._posted || {}) as Record<string, string>).filter(([ch]) => channels.includes(ch)));
-  const paths = [...new Set([p.video, ...(Array.isArray(p.media) ? p.media : [])].filter((x) => typeof x === "string" && x).map((x: string) => x.replace(/^\/+/, "")))];
+  if (row.status === "pending") p = withParents(sql, p);
+  const files = threadFiles(p);
   return {
     title: String(row.title),
     status: String(row.status),
     text: parts.text,
-    thread: Array.isArray(p.thread) ? p.thread.map(String) : [],
+    thread: threadOf(p).map((t, i) => `${t.text}${files[i].length ? `\n(with ${files[i].map((f) => f.split("/").pop()).join(", ")})` : ""}`),
     firstComment: p.firstComment ? String(p.firstComment) : null,
-    media: paths.slice(0, 10).map((path) => ({ path, type: /\.(mp4|mov|webm|m4v)$/i.test(path) ? ("video" as const) : ("image" as const) })),
-    settings: moreRows(p, networksOf(mine.length ? mine : channels)),
-    when: postSchedule(p)?.label || null,
+    media: postPaths(p).slice(0, 20).map((path) => ({ path, type: /\.(mp4|mov|webm|m4v)$/i.test(path) ? ("video" as const) : ("image" as const) })),
+    settings: [...parentRows(p).map((r) => [r.label, `${r.where}${r.text ? `: "${r.text}"` : ""}`] as [string, string]), ...moreRows(p, networksOf(mine.length ? mine : channels))],
+    when: postSchedule(p)?.label || (row.status === "pending" ? afterParent(p) : null),
     open: row.status === "pending" ? mine.filter((ch) => !posted[ch]) : [],
     posted,
     result: row.result ? String(row.result) : null,

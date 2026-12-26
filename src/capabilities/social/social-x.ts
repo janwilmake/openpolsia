@@ -10,6 +10,7 @@ import { usedIn } from "./personal";
 import { H264, MOV, MP4, WEBM, part, passing, withToken, type SendContext, type SendStep, type VideoLimits, sentVideo } from "./video-types";
 import { X_MEDIA, X_MEDIA_RECONNECT, postImagesOf, readImages, uploadXImage, type PostImages } from "./social-images";
 import { NETWORK_LABEL, X_API, X_HANDLE, accessToken, call, hasScope, markReconnect, reconnectLine, refused, type AccountRow, type Posted } from "./social";
+import { parentsOf, xPostUrl } from "./post-parent";
 import { replyRef, textAndImages, tooLongLine, type PostAdapter, type PostCheck } from "./post-adapters";
 
 /** X's length: links count 23, most scripts 1 per character, the rest 2. */
@@ -121,6 +122,16 @@ async function sendXVideo(c: SendContext): Promise<SendStep> {
   return r.status >= 200 && r.status < 300 ? (state(r) ?? { data: { ...d, fin: true }, done: true }) : no(r.status, "finalize");
 }
 
+/** Why X refused a reply, when it says so (only matched against, never
+ *  shown): the post it answers went, or X's rule on who may answer it */
+function replyRefused(json: any): string | null {
+  const said = [json?.title, json?.detail, ...(Array.isArray(json?.errors) ? json.errors : []).map((e: any) => e?.message || e?.detail)].map((v) => String(v || "").toLowerCase()).join(" ");
+  if (/deleted|not visible|not found|no longer available/.test(said)) return "X: the post this replies to is gone (deleted, or not visible to this account).";
+  if (/video/.test(said)) return null;
+  if (/repl(y|ies)|mention|quot|not-authorized-for-resource/.test(said)) return "X refused this reply: it lets apps answer only posts that mention the account or quote it. What works: quote the post in a new card, or reply by hand in the X app.";
+  return null;
+}
+
 async function postX(env: Env, row: AccountRow, text: string, retried = false, replyTo?: string, media?: PostImages, video?: string): Promise<Posted> {
   if (media?.paths.length && !xMediaAllowed(row)) return { error: X_MEDIA_RECONNECT };
   const imgs = media?.paths.length && !video ? await readImages(env, usedIn(row), "x", media.paths, media.alt, media.docs) : [];
@@ -156,6 +167,8 @@ async function postX(env: Env, row: AccountRow, text: string, retried = false, r
   const id = r.json?.data?.id;
   if (r.status !== 201 || typeof id !== "string" || !/^\d{1,25}$/.test(id)) {
     console.log("x post failed", r.status);
+    const why = replyTo && [400, 403, 404].includes(r.status) ? replyRefused(r.json) : null;
+    if (why) return { error: why };
     if (video && r.status === 403) return { error: "X refused the post with this video (403): the account may not post a video this long. Use a shorter video, or X Premium, then approve again." };
     return { error: refused("x", r.status === 201 ? 0 : r.status) };
   }
@@ -176,18 +189,34 @@ async function accountTooLong(c: PostCheck): Promise<string | null> {
   return row ? xTooLong(c.text, (await xPremium(c.env, row)) ? X_PREMIUM_MAX : X_MAX) : long;
 }
 
-export const xPost: PostAdapter = {
-  network: "x",
-  // X: a connection from before images (no media.write) can't upload them
-  problem: async (c) => textAndImages({ ...c, network: "x" }, await accountTooLong(c), async (id) => {
+/** The end of a post that quotes one: its link. Not known yet (that post
+ *  isn't out): one of the same length to X, for the checks; publishing
+ *  never gets that far (cards.ts postClaimed). */
+const quoteLine = (payload: Record<string, unknown>): string => (payload.quote ? `\n\n${parentsOf(payload).quote?.url || xPostUrl("0")}` : "");
+/** The X post this one answers, once it is known */
+const replyToId = (payload: Record<string, unknown>): string | undefined => (payload.replyTo ? parentsOf(payload).replyTo?.id : undefined);
+/** The text (with the link of a post it quotes), then its images; a
+ *  connection from before images (no media.write) can't upload them */
+async function xProblem(card: PostCheck): Promise<string | null> {
+  const c = { ...card, text: card.text + quoteLine(card.payload), network: "x" as const };
+  return textAndImages(c, await accountTooLong(c), async (id) => {
     const row = await c.account(id);
     return row && !xMediaAllowed(row) ? X_MEDIA_RECONNECT : null;
-  }),
+  });
+}
+/** One post on X with its own images or video: a card's, one of its thread's,
+ *  or an answer to an earlier post (replyTo: the post right before it) */
+const sendPost = (env: Env, row: AccountRow, text: string, payload: Record<string, unknown>, docs?: PostImages["docs"], replyTo?: string) =>
+  postX(env, row, text + quoteLine(payload), false, replyTo, postImagesOf(payload, docs), sentVideo(payload)?.id);
+
+export const xPost: PostAdapter = {
+  network: "x",
+  problem: xProblem,
   dailyCap: "x_post",
   video: { limits: xVideoLimits, send: sendXVideo },
-  publish: (env, row, text, payload, docs) => postX(env, row, text, false, undefined, postImagesOf(payload, docs), sentVideo(payload)?.id),
+  publish: (env, row, text, payload, docs) => sendPost(env, row, text, payload, docs, replyToId(payload)),
   tooLong: xTooLong,
   replyMode: () => "chain",
-  reply: async (env, row, chain, text) => replyRef(NETWORK_LABEL.x, await postX(env, row, text, false, chain[chain.length - 1])),
-  replyProblem: accountTooLong
+  reply: async (env, row, chain, text, payload, docs) => replyRef(NETWORK_LABEL.x, await sendPost(env, row, text, payload ?? {}, docs, chain[chain.length - 1])),
+  replyProblem: xProblem
 };

@@ -27,6 +27,27 @@ const workingOf = ([name, u]: [string, Unreleased]) => u.tool ?? name;
 const has = (args: Record<string, unknown>, k: string) => Object.prototype.hasOwnProperty.call(args, k);
 const valueIn = (v: unknown, of: readonly string[]): string | undefined => (Array.isArray(v) ? v : [v]).find((x): x is string => typeof x === "string" && of.includes(x.trim()))?.trim();
 
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+/** A field of a property this call gives in a form /mcp doesn't have */
+function fieldIn(u: Unreleased, args: Record<string, unknown>): string | null {
+  if (!u.fields || Object.entries(u.fields.only ?? {}).some(([k, v]) => args[k] !== v)) return null;
+  for (const [path, was] of Object.entries(u.fields.in)) {
+    const [k, field] = path.split(".");
+    const v = isObject(args[k]) && has(args[k], field) ? args[k][field] : undefined;
+    if (v === undefined || v === null) continue;
+    if (!was || (Array.isArray(v) && v.some((x) => isObject(x)))) return path;
+  }
+  return null;
+}
+/** A listed property without its unreleased fields, the changed ones as /mcp has them */
+const fieldsBack = (fields: NonNullable<Unreleased["fields"]>, k: string, p: any) => {
+  if (!isObject(p?.properties)) return p;
+  const mine = Object.entries(fields.in).filter(([path]) => path.startsWith(`${k}.`)).map(([path, was]) => [path.slice(k.length + 1), was] as const);
+  if (!mine.length) return p;
+  const was = new Map(mine);
+  return { ...p, properties: Object.fromEntries(Object.entries(p.properties).filter(([f]) => was.get(f) !== null).map(([f, s]) => [f, was.get(f) ?? s])) };
+};
+
 /** What of this call isn't released: a property or value it sends, or the
  *  tool itself. null: all released. listed: by the name tools/list has and
  *  the arguments as called (an action's key and a renamed argument are
@@ -44,6 +65,8 @@ function unreleasedIn(entries: Entries, tool: string, args: Record<string, unkno
     if (u.whole) return { listed: name };
     const property = (u.properties ?? []).find((k) => has(args, k));
     if (property) return { listed: name, property };
+    const field = fieldIn(u, args);
+    if (field) return { listed: name, property: field };
     for (const [k, values] of Object.entries(u.values ?? {})) {
       const value = has(args, k) ? valueIn(args[k], values) : undefined;
       if (value !== undefined) return { listed: name, property: k, value };
@@ -77,11 +100,12 @@ function stableTool<T extends EditionTool>(list: Readonly<Record<string, Unrelea
   if (!u || u.whole || !schema?.properties) return tool;
   const out = (u.properties ?? []).filter((k) => has(schema.properties, k));
   const vals = Object.entries(u.values ?? {}).filter(([k]) => has(schema.properties, k));
-  if (!out.length && !vals.length) return tool;
+  if (!out.length && !vals.length && !u.fields) return tool;
   const properties = Object.fromEntries(
     Object.entries(schema.properties as Record<string, unknown>)
       .filter(([k]) => !out.includes(k))
       .map(([k, p]) => [k, vals.some(([v]) => v === k) ? without(vals.find(([v]) => v === k)![1])(p) : p])
+      .map(([k, p]) => [k, u.fields ? fieldsBack(u.fields, k as string, p) : p])
   );
   const inputSchema = { ...schema, properties, ...(Array.isArray(schema.required) ? { required: schema.required.filter((k: string) => !out.includes(k)) } : {}) };
   return { ...tool, inputSchema };

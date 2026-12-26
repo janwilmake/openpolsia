@@ -10,10 +10,12 @@ import { companyBrand } from "../../platform/brand";
 const DUPLICATE_MS = 10 * 60_000;
 import { COLD_MAIL_REFUSAL, CONTACTED_VIA_HINT, ELSEWHERE_LIMITS, blockForFounder, markSaidNo } from "../../capabilities/email/outreach";
 import { cardKindOf, editionsOf } from "../editions";
-import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, cardProposer, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../../platform/cards";
+import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, cardProposer, cleanPost, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../../platform/cards";
 import { YOUTUBE_PRIVACY } from "../../capabilities/social/post-settings";
 import { emailColleagues } from "../../capabilities/social/social-team";
-import { nameAccounts, othersTiktok, postImagesAtProposal } from "../../capabilities/social/social";
+import { nameAccounts, othersTiktok, postImagesAtProposal, socialPublisher } from "../../capabilities/social/social";
+import { hasParent, parentCard, withParents, type PostParents } from "../../capabilities/social/post-parent";
+import { cardForModel } from "../../capabilities/social/post-parent-view";
 import { docImage } from "../../capabilities/social/social-meta";
 import { siteOf, type ToolContext } from "./context";
 
@@ -102,7 +104,7 @@ export function mailTools(ctx: ToolContext) {
     proposeCard: tool({
       description:
         "Put something in the founder's approvals as a card: a post to publish, an offer or price, a decision (a reply to a customer email: draftReply). A post is never posted by this call: only the founder's approval (or that colleague's) posts it, or your decideApproval approve when the founder's posting rule covers it. " +
-        "Length: X 280, Bluesky 300, Threads 500, LinkedIn 3,000, Instagram 2,200 and always an image or video. One video per post, on every network but Reddit and Google Business Profile: up to 5 GB, uploaded and made smaller here where the network needs it. Other networks and formats: readSkill grow, social.md.",
+        "On X a post can answer (replyTo) or quote another one, also a card not posted yet: it then goes out after that one. Length: X 280, Bluesky 300, Threads 500, LinkedIn 3,000, Instagram 2,200 and always an image or video. One video per post, on every network but Reddit and Google Business Profile: up to 5 GB, uploaded and made smaller here where the network needs it. Other networks and formats: readSkill grow, social.md.",
       inputSchema: z.object({
         kind: z.enum(CARD_KINDS).describe("post, email_reply, decision or other"),
         title: z.string().describe("Short title (max 120 chars)"),
@@ -147,9 +149,20 @@ export function mailTools(ctx: ToolContext) {
               .describe("post: when it goes out, ISO with offset, at most 90 days ahead. Only a time the founder chose"),
             timeZone: z.string().optional().describe("post: the founder's time zone, e.g. Europe/Amsterdam"),
             thread: z
-              .array(z.string())
+              .array(
+                z.union([
+                  z.string(),
+                  z.object({
+                    text: z.string(),
+                    media: z.array(z.string()).optional().describe("Its own images or one video, as media above"),
+                    alt: z.array(z.string()).optional()
+                  })
+                ])
+              )
               .optional()
-              .describe("post: up to 10 posts after the first (a thread)"),
+              .describe("post: up to 10 posts after the first (a thread): each a text, or on X {text, media} with its own images or video"),
+            replyTo: z.string().optional().describe("post on X: the post it answers: its link or id, or a post card's id. X takes replies only to posts that mention the account or quote it; to its own older posts it may refuse"),
+            quote: z.string().optional().describe("post on X: any post it quotes: its link or id, or a post card's id"),
             firstComment: z
               .string()
               .optional()
@@ -183,15 +196,25 @@ export function mailTools(ctx: ToolContext) {
         // Images for X, Bluesky and LinkedIn: each network's rules, now
         const images = kind === "post" ? await postImagesAtProposal(ctx.env, ctx.companyId, payload as Record<string, unknown>, (p) => docImage(sql, p)) : {};
         if ("error" in images) return images;
-        const made = createCard(sql, site(), { kind, title, body, payload }, ctx.mcp ? "mcp" : "operator");
+        // The X post it answers or quotes: may this account, and whose is it (social/x-parent.ts)
+        let parents: PostParents | undefined;
+        if (kind === "post" && hasParent(payload) && ctx.env) {
+          const clean = cleanPost(sql, payload);
+          if ("error" in clean) return clean;
+          const env = ctx.env;
+          const found = await socialPublisher(env, async () => ctx.companyId, (p) => docImage(sql, p), { proposed_by: cardProposer() }).parents!(clean.payload, (id) => parentCard(sql, id));
+          if ("error" in found) return { error: `Not proposed: ${found.error}` };
+          parents = found.parents;
+        }
+        const made = createCard(sql, site(), { kind, title, body, payload }, ctx.mcp ? "mcp" : "operator", { parents });
         if (!("card" in made)) return made;
         // A member's own TikTok: whose approval it needs, said now
         const theirs = made.card.kind === "post" ? await othersTiktok(ctx.db, ctx.companyId, made.card.payload.channels || [], made.card.proposed_by, ctx.mcp?.role === "member" ? null : ctx.mcp?.userId) : null;
-        const out = { ...made, ...(images.note ? { mediaNote: images.note } : {}), ...(theirs ? { approvalNote: theirs.line } : {}) };
+        const out = { ...made, card: cardForModel(made.card), ...(images.note ? { mediaNote: images.note } : {}), ...(theirs ? { approvalNote: theirs.line } : {}) };
         ctx.onDataChange?.("card");
         // Colleagues' accounts on a post: each colleague gets their approval link (social-team.ts)
         if (out.card.kind === "post") {
-          const sent = await emailColleagues(ctx, out.card).catch(() => ({ emailed: [] as string[], notEmailed: [] as string[], unconfirmed: [] as string[], unknown: [] as string[] }));
+          const sent = await emailColleagues(ctx, { ...made.card, payload: withParents(sql, made.card.payload) }).catch(() => ({ emailed: [] as string[], notEmailed: [] as string[], unconfirmed: [] as string[], unknown: [] as string[] }));
           if (sent.emailed.length || sent.notEmailed.length || sent.unconfirmed.length || sent.unknown.length) {
             return {
               ...out,
@@ -224,7 +247,7 @@ export function mailTools(ctx: ToolContext) {
                   body: wrapUntrusted(`body of ${from}`, String(c.body ?? "")),
                   payload: wrapUntrusted(`payload of ${from}`, JSON.stringify(c.payload ?? {}))
                 }
-              : c
+              : cardForModel(c)
           )
         };
       }

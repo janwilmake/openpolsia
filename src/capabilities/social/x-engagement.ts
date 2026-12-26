@@ -1,6 +1,6 @@
 // Who liked and who reposted one X post (socialMedia engagement): the people
 // a founder may want to follow up, read with the account's own OAuth token
-// (social.ts accessToken; renewed once on a 401: social-posts.ts withToken).
+// (social.ts accessToken; renewed once on a 401: x-read.ts withToken).
 //
 // - First the post (GET /2/tweets/:id, author_id and public_metrics: one
 //   post read, counted like the numbers' x_read): a post that isn't there
@@ -59,7 +59,9 @@ import type { Env } from "../../platform/types";
 import type { ToolContext } from "../../mcp/tools/context";
 import { personalScope } from "./personal";
 import { X_API, X_HANDLE, accountChannel, accountPerson, channelAccount, emailOf, hasScope, notAvailable, reconnectLine, socialAvailable, call, type AccountRow, type Answer } from "./social";
-import { X_READS_PER_DAY, compactNumber, withToken } from "./social-posts";
+import { compactNumber } from "./social-posts";
+import { X_LIKES_RECONNECT, X_READS_PER_DAY, withToken, xPeopleProblem, type XPeopleProblem } from "./x-read";
+import { xPostRef } from "./post-parent";
 import { X_POST_READ_MICROS, X_PROFILE_READ_MICROS, X_READS_KIND, X_READS_LABEL } from "./x-reads-price";
 import { chargeWallet, money, walletNumbers } from "../payments/wallet";
 import { rechargeNow } from "../payments/wallet-stripe";
@@ -76,33 +78,11 @@ export const X_ENGAGEMENT_CALLS_PER_DAY = 30;
 /** The profile fields asked (X's documented user.fields) */
 export const X_PEOPLE_FIELDS = "username,name,description,location,url,public_metrics,verified";
 
-/** An X connection made before likes were asked (no like.read): what to do */
-export const X_LIKES_RECONNECT =
-  "Seeing who liked a post needs X's permission to read likes, which this X connection was made without. The founder connects X again once (connectSocial x: the same account, a new sign-in at X); after that, likes show here too. Who reposted it is shown already.";
 /** Another account's post: neither list is read (only the company's own posts, by author_id) */
 const NOT_OWN_POST = (ours: string | null) =>
   `Who liked and reposted a post is read only for this company's own X posts, and this post isn't ${ours ? `@${ours}'s` : "this X account's"}. Nothing was read about its likes or reposts. If another connected X account posted it, give account.`;
 
 const ID = /^\d{1,25}$/;
-const X_HOSTS = new Set(["x.com", "twitter.com", "www.x.com", "www.twitter.com", "mobile.x.com", "mobile.twitter.com"]);
-
-/** An X post's id (and its author's handle, when the link names one) from
- *  an id or a link (x.com/<handle>/status/<id>, twitter.com, /i/web/status/<id>). */
-export function xPostRef(input: string): { id: string; handle: string | null } | null {
-  const s = String(input || "").trim();
-  if (ID.test(s)) return { id: s, handle: null };
-  let u: URL;
-  try {
-    u = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
-  } catch {
-    return null;
-  }
-  if (!X_HOSTS.has(u.hostname.toLowerCase())) return null;
-  const m = u.pathname.match(/^\/([A-Za-z0-9_]{1,15}|i(?:\/web)?)\/status(?:es)?\/(\d{1,25})(?:\/|$)/);
-  if (!m) return null;
-  return { id: m[2], handle: X_HANDLE.test(m[1]) && m[1] !== "i" ? m[1] : null };
-}
-
 /** One person who liked or reposted, as the answer shows them */
 export interface XPerson {
   handle: string;
@@ -161,61 +141,6 @@ export function peopleLines(people: XPerson[]): string {
       ].join(" · ")
     )
     .join("\n");
-}
-
-export interface XPeopleProblem {
-  error: string;
-  /** Seconds until X takes these reads again (a rate limit) */
-  retryAfter?: number;
-  /** Likes only: the connection lacks like.read */
-  reconnect?: true;
-  /** Neither list can be read now: don't ask for the other */
-  stop?: boolean;
-}
-
-/** What went wrong with one read (the post, or one list), as one line of
- *  ours; null: it came. X's problem types:
- *  https://docs.x.com/x-api/fundamentals/response-codes-and-errors */
-export function xPeopleProblem(r: Answer, list: "post" | "likes" | "reposts", row: Pick<AccountRow, "scopes">, now = Date.now()): XPeopleProblem | null {
-  const errors: any[] = Array.isArray(r.json?.errors) ? r.json.errors : [];
-  // Only matched against, never shown
-  const kinds = [r.json?.type, r.json?.title, r.json?.detail, ...errors.flatMap((e) => [e?.type, e?.title, e?.detail, e?.message])].map((v) => String(v || "").toLowerCase());
-  const is = (...words: string[]) => kinds.some((k) => words.some((w) => k.includes(w)));
-  if (r.status === 0) return { error: "X didn't answer: try again in a minute.", stop: true };
-  if (r.status === 402 || is("credits", "creditsdepleted")) return { error: "Reading who liked and reposted is paused on our side for now (our X credits ran out). Try again later; nothing is wrong with the founder's account.", stop: true };
-  if (r.status === 429 && is("usage-capped", "usagecapexceeded")) return { error: "Reading from X is paused on our side for now (our monthly X limit is reached). Try again later; nothing is wrong with the founder's account.", stop: true };
-  if (r.status === 429) {
-    const reset = Number(r.headers?.get("x-rate-limit-reset"));
-    const after = Number(r.headers?.get("retry-after"));
-    const secs = Number.isFinite(after) && after > 0 ? Math.ceil(after) : Number.isFinite(reset) && reset > 0 ? Math.max(1, Math.ceil(reset - now / 1000)) : 900;
-    return { error: `X is limiting these reads right now: try again in about ${Math.max(1, Math.round(secs / 60))} minute${secs >= 90 ? "s" : ""}.`, retryAfter: secs, stop: true };
-  }
-  const data = r.json?.data;
-  if (r.status === 404 || ((r.status === 200 || r.status === 400) && !data && is("resource-not-found", "not found"))) return { error: "X has no post with this id: it was deleted, or the link is wrong.", stop: true };
-  if (r.status === 400) return { error: "X didn't take this post id: check the link.", stop: true };
-  if (r.status === 403) {
-    // Our app's own access first, then a protected account: only a refusal left
-    // over on likes, from a connection without like.read, is the missing permission.
-    // Whose post it is was settled by the post's author_id before likes are asked
-    // (no "author" test here: it would match X's "Authorization Error" title).
-    if (is("client-forbidden", "client-not-enrolled")) return { error: "X refused our app this read for now (on our side, not the founder's): try again later.", stop: true };
-    if (list === "likes") {
-      if (!is("protected", "not authorized to see") && (is("scope") || !hasScope(row, "like.read"))) return { error: X_LIKES_RECONNECT, reconnect: true };
-      return { error: "X shows who liked a post only to the account that posted it, and not for a protected account's posts: X refused it for this post (403)." };
-    }
-    return { error: list === "post" ? "X refused to show this post (403): it may be from a protected account." : "X refused to show who reposted this post (403): it may be from a protected account.", stop: list === "post" };
-  }
-  // The post: X answers 200 with only errors[] for a post this account may not
-  // see (a protected account's): without its author, nothing more is asked
-  if (r.status === 200 && list === "post" && !ID.test(String(data?.author_id ?? "")))
-    return {
-      error: is("not-authorized", "authorization", "protected")
-        ? "X didn't show this post to this account (it may be from a protected account): nothing was read."
-        : "X didn't say whose post this is: nothing was read. Try again in a minute.",
-      stop: true,
-    };
-  if (r.status === 200) return null;
-  return { error: `X didn't give them (${r.status}): try again later.`, stop: list === "post" || r.status >= 500 };
 }
 
 /** Our own words for the connection's trouble here (accessToken's are for approving a post) */

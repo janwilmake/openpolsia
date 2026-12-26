@@ -330,6 +330,27 @@ await test("the stable edition: /mcp and /claude/mcp have it, /mcp/latest doesn'
   assert.equal(forStable(plain), plain, "a tool with nothing unreleased: the same object");
 });
 
+await test("a field inside an argument (UNRELEASED fields): a post's replyTo, quote and a thread's own media are listed and taken at /mcp/latest only; the old thread, and other cards' own fields, go on everywhere", () => {
+  const card = (p: McpPath, c: Client) => (listAt(p, c).find((t) => t.name === "requestApproval") as any)?.inputSchema.properties.payload.properties;
+  for (const c of Object.keys(CLIENTS) as Client[]) {
+    const latest = card(MCP_LATEST_PATH, c);
+    if (!latest?.thread) continue;
+    assert.ok(latest.replyTo && latest.quote && latest.thread.items.anyOf, c);
+    const was = card(MCP_PATH, c);
+    assert.deepEqual([was.replyTo, was.quote], [undefined, undefined]);
+    assert.deepEqual(was.thread, { description: "post: up to 10 posts after the first (a thread)", type: "array", items: { type: "string" } });
+    assert.deepEqual(Object.keys(was), Object.keys(latest).filter((k) => k !== "replyTo" && k !== "quote"), "the others, in their order");
+  }
+  const at = (p: McpPath) => editionsOf(editionIds(p, CLIENTS.claude));
+  const post = (payload: unknown, kind = "post") => ({ kind, title: "t", payload });
+  for (const [payload, field] of [[{ text: "a", replyTo: "1" }, "replyTo"], [{ text: "a", quote: "1" }, "quote"], [{ text: "a", thread: ["b", { text: "c", media: ["a.jpg"] }] }, "thread"]] as const) {
+    assert.ok(at(MCP_PATH).hides("requestApproval", post(payload)), field);
+    assert.match(String(at(MCP_PATH).refusal(ORIGIN, "requestApproval", post(payload))), new RegExp(`payload\\.${field}`));
+    assert.equal(at(MCP_LATEST_PATH).refusal(ORIGIN, "requestApproval", post(payload)), null);
+  }
+  for (const args of [post({ text: "a", thread: ["b"] }), post({ quote: "€ 100" }, "decision"), post({ replyTo: "x" }, "other")]) assert.equal(at(MCP_PATH).refusal(ORIGIN, "requestApproval", args), null, JSON.stringify(args));
+});
+
 await test("a listed tool's action and a renamed argument: out of /mcp's list, and refused by the name and arguments as called (resolveCall drops the action's key and renames)", () => {
   // As mcp.ts: the list, and a call's refusal by the working tool, else as called
   const working = [...accountTools(false, true, false), ...company].filter((t) => t.name !== "connectUnipile");

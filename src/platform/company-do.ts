@@ -1199,8 +1199,8 @@ export class CompanyDO extends DurableObject<Env> {
       await this.personalApproved(company.id, id, by);
       if (out.body.card.status !== "pending") out.body.card = { ...out.body.card, decided_by: by.slice(0, 320) };
     }
-    // A post just scheduled: the alarm comes for it
-    if (out.body.card?.status === "scheduled") await this.ensureAlarm();
+    // A post just scheduled, or one that waited for this one: the alarm comes for it
+    if (this.nextPostAt() !== null) await this.ensureAlarm();
     this.onTaskData("card");
     return out;
   }
@@ -1269,7 +1269,7 @@ export class CompanyDO extends DurableObject<Env> {
     }, typeof seen === "string" ? seen : "", (i, ch, a) => decideSocialReplyForColleague(this.env, this.ctx.storage.sql, company.id, i, ch, a));
     // Who decided it: the colleague, by name (cards.ts)
     if ("status" in out) markDecidedBy(this.ctx.storage.sql, String(id), String(who).slice(0, 40), "colleague link");
-    if ("status" in out && out.status === "scheduled") await this.ensureAlarm();
+    if (this.nextPostAt() !== null) await this.ensureAlarm();
     this.onTaskData("card");
     return out;
   }
@@ -1288,8 +1288,8 @@ export class CompanyDO extends DurableObject<Env> {
     await this.ensureInit();
     const out = await linkCardDecision({ sql: this.ctx.storage.sql, deps: { ...(await this.founderCardDeps(companyRequest(company))), approver }, id: String(id), decision, by, via, seen, markOnly });
     if (out.status === 200) await this.personalApproved(company.id, id, by);
-    // A post just scheduled: the alarm comes for it
-    if (out.body.card?.status === "scheduled") await this.ensureAlarm();
+    // A post just scheduled, or one that waited for this one: the alarm comes for it
+    if (this.nextPostAt() !== null) await this.ensureAlarm();
     this.onTaskData("card");
     return out;
   }
