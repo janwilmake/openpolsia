@@ -72,6 +72,7 @@ export function trialArgsProblem(name: string, args: unknown): string | null {
     if (other.some((k) => k === "identity" || k === "clearIdentity")) return "Saving the company's details";
     if (other.includes("postalAddress")) return "Setting the postal address";
     if (other.includes("parent")) return "Putting the company under another one";
+    if (other.includes("setup")) return "Saving the company's setup plan";
     if (!other.includes("slug") && other.length && other.every((k) => ["oneLiner", "stage", "kpis", "source"].includes(k))) return "Saving the company's context (one line, stage, KPIs)";
     if (other.length) return "Changing the slug";
   }

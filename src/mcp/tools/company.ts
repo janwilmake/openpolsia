@@ -46,6 +46,7 @@ import { mailNumbers, mailNumbersForAi } from "../../capabilities/email/mail-num
 import { postalAddressOf } from "../../capabilities/email/newsletter";
 import { KPIS_MAX, LINE_MAX, RUN_SOURCES, contextChange, contextShown, readContexts, saveContext, sourceOf } from "../../platform/company-context";
 import { planChange, planFor, savePlan, SETUP_ITEM_IDS, SETUP_MAX, WHY_MAX } from "../../platform/setup-plan";
+import { companySetupFacts } from "../../platform/source-funnel";
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { ROLE_NOTE } from "../../platform/members";
 import { CUSTOMER_DATA_LABEL, PHONE_KEY_NOT_REPLACED, attestLink, setCustomerData } from "../../platform/customer-data";
@@ -400,15 +401,17 @@ export function companyInfoTools(ctx: ToolContext) {
           const context = oneLiner !== undefined || stage !== undefined || kpis !== undefined ? contextChange({ oneLiner, stage, kpis }) : null;
           if (context && "error" in context) return { error: context.error };
           const owner = (ctx.mcp?.role ?? "owner") === "owner";
-          const saved = await savePlan(ctx.db, ctx.companyId, plan.items, sourceOf(source, owner));
-          if ("error" in saved) return saved;
           const out: Record<string, unknown> = { updated: true, companyId: ctx.companyId };
+          // The context first: a refusal there (its caps with what is saved) saves nothing
           if (context) {
             const c = await saveContext(ctx.db, ctx.companyId, context, sourceOf(source, owner));
-            if ("error" in c) out.contextError = c.error;
-            else out.context = contextShown((await readContexts(ctx.db, [ctx.companyId])).get(ctx.companyId));
+            if ("error" in c) return { error: c.error };
+            out.context = contextShown((await readContexts(ctx.db, [ctx.companyId])).get(ctx.companyId));
           }
-          const shown = await planFor({ DB: ctx.db, ...(ctx.env?.COMPANY_DO ? { COMPANY_DO: ctx.env.COMPANY_DO } : {}) }, { companyId: ctx.companyId, waitMs: 1500 });
+          const saved = await savePlan(ctx.db, ctx.companyId, plan.items, sourceOf(source, owner));
+          if ("error" in saved) return saved;
+          // (this runs in the company's own object: its facts read here)
+          const shown = await planFor({ DB: ctx.db }, { companyId: ctx.companyId, own: companySetupFacts(sql), waitMs: 1500 });
           return {
             ...out,
             ...(shown ? { setupPlan: shown.line } : {}),

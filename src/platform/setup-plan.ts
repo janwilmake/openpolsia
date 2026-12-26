@@ -255,13 +255,17 @@ export function planLine(rows: readonly PlanRow[]): string {
     .join(" · ");
 }
 
+/** The plan in short, marks and items only (no why: that is the team's
+ *  text; the server instructions carry this one) */
+export const planMarks = (rows: readonly PlanRow[]): string => rows.map((r) => `${MARK[r.state]} ${r.item}`).join(" · ");
+
 /** The first item still open (not started, done or later), or null */
 export const firstOpen = (rows: readonly PlanRow[]): PlanRow | null => rows.find((r) => r.state === "open") ?? null;
 
 /** The setup plan for the AI, in the server instructions (mcp.ts):
  *  what it is and who writes it. /mcp/latest only (unreleased.ts
  *  UNRELEASED_INSTRUCTIONS) until the stores' verdicts */
-export const SETUP_PLAN_LINE = `Setup plan: each company has one, up to ${SETUP_MAX} items of a fixed menu in priority order, each with a line on why it matters for this business. whoami and companyOverview have it as setupPlan (✓ done, … begun, ○ open, – later: the founder said not for us), as does an answer that just finished an item. Done is read from the company's data: never say an item is done because you think so. Write it with updateCompany setup (the whole list, the most important first) at the end of the interview, once you know the business, and again when you learn more (the weekly review, grow, or when the founder asks); a scheduled run may too (source routine). Leave out what the company has elsewhere (a phone or email it already uses) or doesn't need; [] only for a holding or an internal tool; null brings back its type's default. The menu: ${SETUP_ITEM_IDS.join(", ")}. nextStep stays the one step to offer.`;
+export const SETUP_PLAN_LINE = `Setup plan: each company has one, up to ${SETUP_MAX} items of a fixed menu in priority order, each with a line on why it matters for this business. whoami and companyOverview have it as setupPlan (✓ done, … begun, ○ open, – later: the founder said not for us), as does an answer that just finished an item. Done is read from the company's data: never say an item is done because you think so. Write it with updateCompany setup (the whole list, the most important first) at the end of the interview, once you know the business, and again when you learn more (the weekly review, grow, or when the founder asks); a scheduled run may too (source routine). Leave out what the company has elsewhere (a phone or email it already uses) or doesn't need; [] only for a holding or an internal tool; null brings back its type's default. The menu: ${SETUP_ITEM_IDS.join(", ")} (payments: by Stripe; orders: only where Stripe takes no businesses, never both). nextStep stays the one step to offer.`;
 
 // ---------- Stored (migration 0208): on the company's row ----------
 
@@ -399,12 +403,14 @@ export async function readPlans(db: D1Database, ids: readonly string[]): Promise
 export async function planOf(
   env: Pick<Env, "DB"> & Partial<Pick<Env, "COMPANY_DO">>,
   company: { id: string; user_id: string },
-  o: { object?: boolean; waitMs?: number } = {}
+  o: { object?: boolean; waitMs?: number; own?: ObjectSetupFacts } = {}
 ): Promise<(CompanyPlan & { rows: PlanRow[]; line: string; facts: SetupFacts }) | null> {
-  const [plans, facts] = await Promise.all([readPlans(env.DB, [company.id]), readSetupFacts(env, [company], o)]);
+  const [plans, facts] = await Promise.all([readPlans(env.DB, [company.id]), readSetupFacts(env, [company], o.own ? {} : o)]);
   const plan = plans.get(company.id);
   if (!plan) return null;
   const f = facts.get(company.id) ?? noFacts();
+  // (in the company's own object: its facts as read there)
+  if (o.own) f.object = o.own;
   const rows = planRows(plan.items, f, plan.hidden);
   return { ...plan, rows, line: planLine(rows), facts: f };
 }
@@ -419,8 +425,8 @@ export const planShown = (p: { rows: readonly PlanRow[] }): string => planLine(p
  *  used last if it is theirs. null: none, or not read in time */
 export async function planFor(
   env: Pick<Env, "DB"> & Partial<Pick<Env, "COMPANY_DO">>,
-  o: { companyId?: string | null; userId?: string; object?: boolean; waitMs?: number }
-): Promise<{ company: { id: string; slug: string }; line: string; rows: PlanRow[] } | null> {
+  o: { companyId?: string | null; userId?: string; object?: boolean; waitMs?: number; own?: ObjectSetupFacts }
+): Promise<{ company: { id: string; slug: string }; line: string; marks: string; rows: PlanRow[] } | null> {
   const read = async () => {
     const id = o.companyId ?? (o.userId ? await env.DB.prepare(`SELECT company_id FROM founder_step WHERE user_id = ?`).bind(o.userId).first<string>("company_id") : null);
     if (!id) return null;
@@ -428,8 +434,9 @@ export async function planFor(
       .bind(...(o.companyId ? [id] : [id, o.userId]))
       .first<{ id: string; slug: string; user_id: string }>();
     if (!co) return null;
-    const p = await planOf(env, co, { object: o.object, waitMs: o.waitMs });
-    return p ? { company: { id: co.id, slug: co.slug }, line: planShown(p), rows: p.rows } : null;
+    // (the object's own wait inside the whole one: a slow object leaves its items open, the plan still comes)
+    const p = await planOf(env, co, { object: o.object, own: o.own, waitMs: o.waitMs ? Math.max(200, o.waitMs - 500) : undefined });
+    return p ? { company: { id: co.id, slug: co.slug }, line: planShown(p), marks: planMarks(p.rows) || planShown(p), rows: p.rows } : null;
   };
   return o.waitMs ? inTime(read, o.waitMs) : read().catch((e) => (console.error("setup plan not read", String((e as Error)?.message || e).slice(0, 120)), null));
 }

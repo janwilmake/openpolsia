@@ -254,8 +254,8 @@ export const setupLine = (s: Pick<Setup, "open" | "link" | "company">, used = fa
   `Setup still open in ${s.company.slug}${used ? " (the company used last)" : ""}: ${s.open.map((k) => SETUP_WORDS[k]).join(", ")}. After you've answered the founder's first message in this chat, say once, in one line, what's still open, with this link: ${s.link}. Never instead of the answer, never twice in a chat, not in a scheduled run. It is no question: it goes before nextStep's question and leaves out what that offers. whoami setup has the newest list (none: say nothing).`;
 
 /** The plan of the company, in the instructions (/mcp/latest: setupFor) */
-export const planInstructionLine = (p: { company: { slug: string }; line: string }, used = false): string =>
-  `Setup plan of ${p.company.slug}${used ? " (the company used last)" : ""}: ${p.line}. Say it only when the founder asks what is left, or with the weekly review.`;
+export const planInstructionLine = (p: { company: { slug: string }; marks: string }, used = false): string =>
+  `Setup plan of ${p.company.slug}${used ? " (the company used last)" : ""}: ${p.marks} (when this chat started; whoami has it with each item's why). Say it only when the founder asks what is left, or with the weekly review.`;
 
 /** Posts, in the Access paragraph; without them (an edition: editions.ts) */
 const POSTS_LINE = ` A post (requestApproval kind post, on LinkedIn, X, Bluesky, TikTok, Threads, Instagram or a Facebook Page, from accounts connected with connectSocial; a colleague's own, connectSocial invite, also needs that colleague's yes from their email) goes out only when the founder approves it (or at the scheduledAt they approved). Its images or video go with it (a large video is uploaded, and made smaller where a network needs that, before it posts): never tell them to post on a network themselves when an account there can be connected. Without a posting rule that covers it, ask the founder first: show the text and where it goes; decideApproval approve then only gives them the post's confirm link (signed in, they click Post). With the owner's posting rule (listApprovals shows it; only the owner turns it on, by a confirm link with their passkey after decideApproval postingRule when they ask, never by a yes in the chat) you may approve your own posts on its networks and tell them what went out, only as the owner's own AI and from the accounts the owner connected and the members' own: TikTok and any other account (one a teammate connected for the company, an invited colleague's) always wait for their own yes. socialMedia posts shows what went out, with its numbers, and socialMedia engagement who liked and reposted an X post; TikTok needs the founder's own choices per post (socialMedia accounts: ask, never assume).`;
@@ -287,7 +287,7 @@ export function mcpInstructions(
     alwaysAllow = false,
     auto = false,
     setup = null as Setup | null,
-    plan = null as { company: { slug: string }; line: string } | null,
+    plan = null as { company: { slug: string }; marks: string } | null,
     editions = (chatgpt ? ["chatgpt"] : []) as readonly EditionId[]
   } = {}
 ): string {
@@ -1250,6 +1250,11 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       const madeLinks = ok && ownAI && companyId && dmLinks(name, args) ? messagesMade(env.DB, grant.user_id, companyId, new Date(started).toISOString()) : null;
       if (madeLinks) ctx.waitUntil(madeLinks);
       const stepDone = wentLive || name === "testAppWrite" || !!madeLinks;
+      // /mcp/latest: the company's setup plan (setup-plan.ts), read beside the
+      // rest, for whoever works on it, scheduled runs too (they may revise
+      // it): with whoami and the overview, and after an answer that may have
+      // finished an item (updateCompany setup has it in its own answer)
+      const planRead = latest && ok && companyId && worked && !fromView && (name === "whoami" || name === "overview" || stepDone || newDomainCall(name, args)) ? planFor(env, { companyId, object: true, waitMs: 1500 }) : null;
       if (ownAI && !run && !fromView && !offered && !introHint && companyId && (name === "whoami" || name === "overview" || stepDone)) {
         const userId = grant.user_id;
         const kept = () => dashboardPlace(env, userId, Date.now(), companyId);
@@ -1271,12 +1276,8 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         const setup = await setupOf(env, grant.user_id, { company: companyId, origin: issuer, voice: (CLAUDE_APP_IDS as readonly string[]).includes(grant.client_id), pay: !chatgpt });
         if (setup?.open.length) answer = withLine(answer, "setup", { open: setup.open.map((k) => SETUP_WORDS[k]), link: setup.link });
       }
-      // /mcp/latest: the company's setup plan (setup-plan.ts), for whoever
-      // works on it, scheduled runs too (they may revise it): with whoami and
-      // the overview, and after an answer that may have finished an item
-      // (updateCompany setup has it in its own answer)
-      if (latest && ok && companyId && worked && !fromView && (name === "whoami" || name === "overview" || stepDone || newDomainCall(name, args))) {
-        const p = await planFor(env, { companyId, object: true, waitMs: 1500 });
+      if (planRead) {
+        const p = await planRead;
         if (p) answer = withLine(answer, "setupPlan", p.line);
       }
       ctx.waitUntil(
