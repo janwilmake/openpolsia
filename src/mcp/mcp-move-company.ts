@@ -48,6 +48,7 @@
 // Same rules as the other kinds (mcp-move.ts): the founder owns both, over
 // their own connection; both locked meanwhile (company-lock.ts); a dry run
 // changes nothing.
+import { planMissing } from "../platform/setup-plan";
 import type { Env } from "../platform/types";
 import type { McpCallAnswer } from "./mcp-tools";
 import { findCompany, notFound, type McpCompany } from "./mcp-account";
@@ -385,7 +386,8 @@ const DPA_COLS = ["legal_name", "reg_no", "address", "contact_email", "dpa_versi
  *  move (the recipe makes it, then starts moving at once) */
 export const NEW_TARGET_DAYS = 7;
 /** The legal entity's settings (who the business is: the saved identity and
- *  postal address, the DPA): copied only into a new company */
+ *  postal address, the DPA) and what fits only that business (the setup
+ *  plan): copied only into a new company */
 const ENTITY_SETTINGS = ["the saved identity and postal address", "the DPA accepted", "the setup plan"];
 
 /** The new company was made for this move: made at most NEW_TARGET_DAYS
@@ -404,7 +406,9 @@ async function isNewTarget(c: Ctx): Promise<boolean> {
 const confirmThere = (c: Ctx, label: string) =>
   label === "the DPA accepted"
     ? `the DPA accepted: ${c.to.slug} is older than this move, so maybe another business: accept the DPA there if it is the same one`
-    : `${label}: ${c.to.slug} is older than this move, so maybe another business: save it there if it is the same one`;
+    : label === "the setup plan"
+      ? `the setup plan: ${c.to.slug} is older than this move, so maybe another business: it keeps its own; write the plan there again if it is the same one`
+      : `${label}: ${c.to.slug} is older than this move, so maybe another business: save it there if it is the same one`;
 
 /** Which settings the old company has, and whether the new one has its own */
 async function settingsOf(c: Ctx): Promise<{ carry: string[]; kept: string[]; confirm: string[] }> {
@@ -515,7 +519,12 @@ async function carrySettings(c: Ctx): Promise<{ carried: string[]; already: stri
   });
   // The setup plan (setup-plan.ts): the AI's items and what the founder clicked away, where the new company has neither
   await tryIt("the setup plan", async () => {
-    const r = await db.prepare(`SELECT setup_plan, setup_source, setup_at, setup_hidden FROM "company" WHERE id = ?`).bind(from.id).first<Record<string, string | null>>();
+    // (before migration 0208: none to carry)
+    const r = await db
+      .prepare(`SELECT setup_plan, setup_source, setup_at, setup_hidden FROM "company" WHERE id = ?`)
+      .bind(from.id)
+      .first<Record<string, string | null>>()
+      .catch((e) => (planMissing(e) ? null : Promise.reject(e)));
     if (!r || (r.setup_plan == null && r.setup_hidden == null)) return null;
     const t = await db.prepare(`SELECT setup_plan, setup_hidden FROM "company" WHERE id = ?`).bind(to.id).first<Record<string, string | null>>();
     if (t && (t.setup_plan != null || t.setup_hidden != null)) return same(t, r, ["setup_plan", "setup_hidden"]);

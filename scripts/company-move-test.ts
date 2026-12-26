@@ -3855,5 +3855,26 @@ await test('kind "company": into an older company of the founder\'s, the identit
   }
 });
 
+await test('kind "company": the setup plan\'s clicks alone carry; before migration 0208 the plan is nothing, not an error', async () => {
+  for (const before of [false, true]) {
+    const w = world();
+    try {
+      if (before) for (const col of ["setup_plan", "setup_source", "setup_at", "setup_hidden"]) w.db.exec(`ALTER TABLE "company" DROP COLUMN ${col}`);
+      else w.db.prepare(`UPDATE "company" SET setup_hidden = '{"ads":"2026-12-20T00:00:00.000Z"}' WHERE id = 'c1'`).run();
+      const r = await moveCompany(w, {});
+      assert.equal(r.error, false, r.text);
+      assert.equal(r.body.done, true, r.text);
+      assert.deepEqual(r.body.settings.errors ?? [], [], JSON.stringify(r.body.settings));
+      if (before) assert.ok(!r.body.settings.carried.includes("the setup plan"), JSON.stringify(r.body.settings));
+      else {
+        assert.ok(r.body.settings.carried.includes("the setup plan"), JSON.stringify(r.body.settings));
+        assert.deepEqual(w.q(`SELECT setup_plan, setup_hidden FROM "company" WHERE id = 'c2'`), [{ setup_plan: null, setup_hidden: '{"ads":"2026-12-20T00:00:00.000Z"}' }]);
+      }
+    } finally {
+      w.cleanup();
+    }
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

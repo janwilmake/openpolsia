@@ -242,7 +242,8 @@ export function planRows(items: readonly PlanItem[], f: SetupFacts, hidden: Read
 }
 
 const MARK: Record<ItemState, string> = { done: "✓", started: "…", open: "○", later: "–" };
-const oneLine = (v: unknown, max: number): string => String(v ?? "").replace(/[\u0000-\u001f\u007f\u2028\u2029\s]+/g, " ").trim().slice(0, max);
+/** One line of at most max characters (whole ones: an emoji isn't cut in half); not a string: "" */
+const oneLine = (v: unknown, max: number): string => (typeof v === "string" ? Array.from(v.replace(/[\u0000-\u001f\u007f\u2028\u2029\s]+/g, " ").trim()).slice(0, max).join("").trim() : "");
 
 /** The whole plan in one line, under about 250 tokens: "✓ domain · … whatsapp: Meta reviews it · ○ booking: customers book by phone" */
 export function planLine(rows: readonly PlanRow[]): string {
@@ -272,19 +273,21 @@ export interface CompanyPlan {
 
 /** A query on the columns before migration 0208 is applied */
 export const planMissing = (e: unknown): boolean => /no such column:? (\w+\.)?setup_/i.test(String((e as Error)?.message ?? e));
+const NO_COMPANY = "No such company: nothing was saved.";
 const NOT_ON = "The setup plan isn't on yet (a database change still has to be applied): nothing was saved.";
 
-/** A new plan as the AI sends it (updateCompany setup): 1 to SETUP_MAX items
- *  from the menu, each once, an id or {item, why}; null: back to the
- *  default. Anything else is refused with what the menu has. */
+/** A new plan as the AI sends it (updateCompany setup): up to SETUP_MAX
+ *  items from the menu, each once, an id or {item, why}; [] no plan (a
+ *  holding, an internal tool); null: back to the default. Anything else is
+ *  refused with what the menu has. */
 export function planChange(v: unknown): { items: PlanItem[] | null } | { error: string } {
   if (v === null) return { items: null };
-  if (!Array.isArray(v) || !v.length) return { error: `setup: a list of 1 to ${SETUP_MAX} items in priority order (null: back to the default)` };
+  if (!Array.isArray(v)) return { error: `setup: a list of up to ${SETUP_MAX} items in priority order ([]: no plan, for a holding or an internal tool; null: back to the default)` };
   if (v.length > SETUP_MAX) return { error: `setup: at most ${SETUP_MAX} items, the most important first` };
   const items: PlanItem[] = [];
   for (const x of v) {
     const item = typeof x === "string" ? x : x && typeof x === "object" ? (x as { item?: unknown }).item : undefined;
-    if (!isSetupItem(item)) return { error: `setup: ${JSON.stringify(typeof item === "string" ? item.slice(0, 40) : item ?? null)} isn't on the menu. The menu: ${SETUP_ITEM_IDS.join(", ")}` };
+    if (!isSetupItem(item)) return { error: `setup: ${(JSON.stringify(typeof item === "string" ? item.slice(0, 40) : item ?? null) ?? "null").slice(0, 60)} isn't on the menu. The menu: ${SETUP_ITEM_IDS.join(", ")}` };
     if (items.some((p) => p.item === item)) return { error: `setup: ${item} twice` };
     const why = typeof x === "object" && x ? oneLine((x as { why?: unknown }).why, WHY_MAX) : "";
     items.push(why ? { item, why } : { item });
@@ -292,12 +295,14 @@ export function planChange(v: unknown): { items: PlanItem[] | null } | { error: 
   return { items };
 }
 
-/** A stored plan, as far as it is still the menu's (an item since removed is left out); null: none */
+/** A stored plan, as far as it is still the menu's (an item since removed is
+ *  left out; none left: the default); [] no plan; null: none */
 function storedItems(json: string | null | undefined): PlanItem[] | null {
   if (!json) return null;
   try {
     const v = JSON.parse(json);
     if (!Array.isArray(v)) return null;
+    if (!v.length) return [];
     const items = v.filter((x) => x && isSetupItem(x.item)).slice(0, SETUP_MAX).map((x) => (x.why ? { item: x.item as SetupItemId, why: oneLine(x.why, WHY_MAX) } : { item: x.item as SetupItemId }));
     return items.length ? items : null;
   } catch {
@@ -313,13 +318,17 @@ function storedHidden(json: string | null | undefined): Record<string, string> {
   }
 }
 
-/** Save the AI's plan over the whole list (null: the default again) */
-export async function savePlan(db: D1Database, companyId: string, items: PlanItem[] | null, source: ContextSource, now = Date.now()): Promise<{ ok: true } | { error: string }> {
+/** Save the AI's plan over the whole list (checked again: planChange; null: the default again) */
+export async function savePlan(db: D1Database, companyId: string, plan: unknown, source: ContextSource, now = Date.now()): Promise<{ ok: true } | { error: string }> {
+  const ch = planChange(plan);
+  if ("error" in ch) return ch;
+  const items = ch.items;
   try {
-    await db
+    const r = await db
       .prepare(`UPDATE "company" SET setup_plan = ?, setup_source = ?, setup_at = ? WHERE id = ?`)
       .bind(items ? JSON.stringify(items) : null, items ? source : null, items ? new Date(now).toISOString() : null, companyId)
       .run();
+    if (!r.meta?.changes) return { error: NO_COMPANY };
     return { ok: true };
   } catch (e) {
     if (planMissing(e)) return { error: NOT_ON };
@@ -332,11 +341,14 @@ export async function hideItem(db: D1Database, companyId: string, item: string, 
   if (!isSetupItem(item)) return { error: "Not an item of the menu." };
   // (the menu's ids are lowercase letters and hyphens: safe as a JSON path, quoted)
   const path = `$."${item}"`;
+  // (a value that isn't a JSON object, as storedHidden reads it: none)
+  const was = `CASE WHEN json_valid(setup_hidden) AND json_type(setup_hidden) = 'object' THEN setup_hidden ELSE '{}' END`;
   try {
-    await db
-      .prepare(hide ? `UPDATE "company" SET setup_hidden = json_set(COALESCE(setup_hidden, '{}'), ?, ?) WHERE id = ?` : `UPDATE "company" SET setup_hidden = NULLIF(json_remove(COALESCE(setup_hidden, '{}'), ?), '{}') WHERE id = ?`)
+    const r = await db
+      .prepare(hide ? `UPDATE "company" SET setup_hidden = json_set(${was}, ?, ?) WHERE id = ?` : `UPDATE "company" SET setup_hidden = NULLIF(json_remove(${was}, ?), '{}') WHERE id = ?`)
       .bind(...(hide ? [path, new Date(now).toISOString(), companyId] : [path, companyId]))
       .run();
+    if (!r.meta?.changes) return { error: NO_COMPANY };
     return { ok: true };
   } catch (e) {
     if (planMissing(e)) return { error: NOT_ON };
