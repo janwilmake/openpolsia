@@ -98,6 +98,15 @@ def check(video, E):
             wrong.append("card at %.1f s: %.1f s without a voice (at most 3)" % (b["t"], b["d"]))
         if "w" in b and b["shown"] < b["d"] - .5:
             wrong.append("beat at %.1f s: the picture stands still for %.1f s: give it more" % (b["t"], b["d"] - b["shown"]))
+    # Not over three seconds in a row without a picture (the end counts for itself)
+    since = 0.0
+    for b in B:
+        if "w" in b or b["type"] == "end":
+            if b["t"] - since > 3.3 and P["pics"] and since > 0:
+                wrong.append("no picture from %.1f to %.1f s (at most 3 s in a row): give a card or title there a clip" % (since, b["t"]))
+            since = b["t"] + b["d"]
+        if b.get("twice"):
+            (wrong if b["type"] == "title" else look).append("%s at %.1f s: %s stand there twice, in it and in the captions: the voice's own words, or all others" % (b["type"], b["t"], ", ".join(b["twice"])))
     if len(colour) > 1 or any(b["d"] > 2.4 for b in colour):
         wrong.append("full-colour titles: at most one, of about 1.5 s; put the others over a clip")
     for name, a, b, least in (("text", "ink", "paper", 7), ("text on the card", "ink", "card", 7), ("quotes", "accent", "paper", 4.5), ("quotes on the card", "accent", "card", 4.5), ("on the colour", "on", "color", 4.5), ("over the footage", "lit", "shade", 9)):
@@ -119,6 +128,8 @@ def check(video, E):
     wrong += sync(video, P)
     # Text: inside the safe area, not over another text or a picture that isn't dark there, not too small, no word alone; heads whole
     ts = sorted({round(x, 2) for b in B for x in [b["t"] + b["d"] * k for k in (.35, .6, .85)] + [(c["a"] + c["b"]) / 2 for c in b.get("caps", [])] if x < P["dur"]}); L = layout(ts); x0, y0, x1, y1 = L["safe"]; seen = set()
+    if not L["font"]:
+        wrong.append("the brand's font isn't the one that is drawn: make it again")
     small = 30 if P["H"] > P["W"] else 24; meet = lambda p, q: min(p[2], q[2]) - max(p[0], q[0]) > 4 and min(p[3], q[3]) - max(p[1], q[1]) > 4
     def once(key, where, text):
         if key not in seen:
@@ -128,13 +139,16 @@ def check(video, E):
         for i, f in enumerate(m["found"]):
             a, b, c, d = f["box"]
             says = (["outside the safe area"] if a < x0 - 1 or b < y0 - 1 or c > x1 + 1 or d > y1 + 1 else []) + (["cut off"] if f["over"] else []) + (["too small"] if f["px"] < small else []) + (["one word alone on a line: other words"] if f["alone"] else [])
-            others = [g["box"] for g in m["found"][i + 1:] if "tag" not in (f["name"], g["name"])] + ([V["box"]] if V and not V["over"] and f["name"] != "tag" else [])
+            others = [g["box"] for g in m["found"][i + 1:] if "tag" not in (f["name"], g["name"])] + ([V["box"]] if V and not V["over"] and not V["whole"] and f["name"] != "tag" else [])
+            says += ["on the screen's own letters"] if V and V["whole"] and meet(f["box"], V["box"]) else []
             says += ["over something else"] if any(meet(f["box"], o) for o in others) else []
             says += ["over what focus keeps free"] if V and V["keep"] and meet(f["box"], V["keep"]) else []
             for s in says:
                 once((f["text"], s), wrong, '"%s" at %.1f s: %s' % (f["text"][:40], m["t"], s))
         if V and V["keep"] and any(k * s < v * s - 6 for k, v, s in zip(V["keep"], V["box"], (1, 1, -1, -1))):
             once(("keep", V["beat"]), wrong, "beat at %.1f s: what focus keeps is cut off" % B[V["beat"]]["t"])
+        if V and V["whole"] and any(k * s < v * s - 8 for k, v, s in zip(V["all"], V["box"], (1, 1, -1, -1))):
+            once(("crop", V["beat"]), wrong, "beat at %.1f s: a part of the crop falls off" % B[V["beat"]]["t"])
         elif V and not V["keep"] and not B[V["beat"]]["whole"] and V["box"][1] - V["all"][1] > .06 * (V["all"][3] - V["all"][1]):
             once(("top", V["beat"]), look, "beat at %.1f s: the top of the picture falls off. A person: give focus as a box around the head, then it stays whole" % B[V["beat"]]["t"])
     for b in P["beats"]:

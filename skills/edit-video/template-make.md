@@ -182,28 +182,28 @@ def theme(b):
         "edge": "rgba(255,255,255,.10)" if dark else "rgba(20,19,15,.05)", "shadow": "rgba(0,0,0,.55)" if dark else "rgba(20,19,15,.16)"}
 
 # ---- fonts: open ones only, from Fontsource (npm), with every script they have
+AS_OF = "2026-12-20"  # the packages as they were on this day: the same film next year
 def fonts(b, home):
-    to = os.path.join(home, "out", "fonts"); os.makedirs(to, exist_ok=True); css, got = "", {}
-    for name in dict.fromkeys([b.get("font") or "Gelasio", "Gelasio"]):
-        slug = re.sub("[^a-z0-9]+", "-", name.lower()).strip("-")
+    """The brand's font and the one for italics, in out/fonts. No other font instead: the brand would not see it"""
+    own, to = os.path.join(home, "fonts"), os.path.join(home, "out", "fonts"); os.makedirs(to, exist_ok=True); css, got = "", {}; main = b.get("font") or "Gelasio"
+    for name in dict.fromkeys([main, "Gelasio"]):
+        slug = re.sub("[^a-z0-9]+", "-", name.lower()).strip("-"); why = ""
         for scope in ("@fontsource-variable", "@fontsource"):
-            pack = os.path.join(home, "node_modules", scope, slug)
+            pack = os.path.join(own, "node_modules", scope, slug)
             if not os.path.isdir(pack):
-                subprocess.run(["npm", "i", "--no-audit", "--no-fund", "--ignore-scripts", "--save-exact", scope + "/" + slug], cwd=home, stdin=subprocess.DEVNULL, capture_output=True)
-            if os.path.isdir(pack):
+                # (a folder of its own: without --prefix npm goes to whatever project is above this one)
+                r = subprocess.run(["npm", "i", "--prefix", own, "--before", AS_OF, "--no-audit", "--no-fund", "--ignore-scripts", scope + "/" + slug], cwd=home, stdin=subprocess.DEVNULL, capture_output=True); why = r.stderr.decode("utf-8", "replace")[-400:]
+            files = [f for f in (("index.css", "wght-italic.css") if "variable" in scope else ("400.css", "700.css", "400-italic.css")) if os.path.isfile(os.path.join(pack, f))]
+            if files:
                 break
         else:
-            print('No open font "%s" came from npm: another one instead.' % name); continue
-        files = [f for f in (("index.css", "wght-italic.css") if "variable" in scope else ("400.css", "700.css", "400-italic.css")) if os.path.isfile(os.path.join(pack, f))]
+            sys.exit('The font "%s" didn\'t come. The name is right (fontsource.org)? Then once more; else the nearest open font in brand.font.\n%s' % (name, why))
         text = "".join(open(os.path.join(pack, f), encoding="utf-8").read() for f in files)
         shutil.copytree(os.path.join(pack, "files"), os.path.join(to, slug), dirs_exist_ok=True)
         css += text.replace("./files/", "./" + slug + "/")
         got[name] = ("'%s'" % re.search(r"font-family: '([^']+)'", text).group(1), any("italic" in f for f in files))
     with open(os.path.join(to, "fonts.css"), "w", encoding="utf-8") as f:
         f.write(css)
-    rest = "'Noto Serif','Noto Sans','Noto Color Emoji',serif"
-    got.setdefault("Gelasio", ("'Gelasio'", True))  # (npm is away: the computer's own)
-    main, slanted = got.get(b.get("font") or "Gelasio") or got["Gelasio"]
-    base = got["Gelasio"][0]
-    return {"main": ",".join(dict.fromkeys([main, base])) + "," + rest, "slant": ",".join(dict.fromkeys([main if slanted else base, base])) + "," + rest}
+    rest = "'Noto Serif','Noto Sans','Noto Color Emoji',serif"; (face, slanted), base = got[main], got["Gelasio"][0]
+    return {"main": ",".join(dict.fromkeys([face, base])) + "," + rest, "slant": ",".join(dict.fromkeys([face if slanted else base, base])) + "," + rest}
 ```

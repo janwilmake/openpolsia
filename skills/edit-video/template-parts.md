@@ -136,14 +136,14 @@ function draw(t) {
   $("#card").style.opacity = 0;
   if (b) {
     // From the place of the picture before it to its own: one picture that moves, not a new slide
-    const s = t - b.t, go = b.from ? p(s, 0, 0.5, io3) : 1, u = b.from || !b.t ? 1 : p(s, b.fresh, 0.44, (v) => back(v, 1.1)), part = b.cuts.filter((c) => s >= c - 0.001).length;
+    const s = t - b.t, go = b.from ? p(s, 0, b.whole ? 0.4 : 0.5, b.whole ? out3 : io3) : 1, u = b.from || !b.t ? 1 : p(s, b.fresh, 0.44, (v) => back(v, 1.1)), part = b.cuts.filter((c) => s >= c - 0.001).length;
     const box = Object.fromEntries(["x", "y", "w", "h"].map((k) => [k, mix((b.from || b.box)[k], b.box[k], go)])), round = mix(b.from ? b.was ?? b.round : b.round, b.round, go);
-    css($("#card"), { left: box.x, top: box.y, width: box.w, height: box.h, borderRadius: round, transform: `translateY(${(1 - u) * 90}px) scale(${mix(0.975, 1, u)})` });
+    css($("#card"), { left: box.x, top: box.y, width: box.w, height: box.h, borderRadius: round, transform: `translateY(${(1 - u) * 90}px) scale(${mix(0.975, 1, u) * (b.whole && b.place ? 1 + 0.012 * sine(clamp(s / b.d)) : 1)})` });
     $("#card").style.opacity = b.from || !b.t ? 1 : clamp((s - b.fresh) / 0.12 + 0.001);
     for (const x of B) if (x.veil) x.veil.style.opacity = x === b ? (b.from && !b.dim ? clamp(s / 0.2) : 1) : 0;
-    // The camera: a slow drift, a small punch-in at every second cut (it hides the jump), or a move to what matters
-    const k = Math.max(b.k, box.w / b.w, box.h / b.h), free = Math.min(b.free, box.h);
-    let z = k * (1 + (b.whole ? 0.02 : b.place ? 0.035 : 0.07) * sine(clamp(s / b.d))) * (part % 2 ? 1.1 : 1), [fx, fy] = b.focus;
+    // The camera (a screen stays whole: its card drifts instead): a slow drift, a small punch-in at every second cut (it hides the jump), or a move to what matters
+    const k = Math.max(b.whole ? 0 : b.k, box.w / b.w, box.h / b.h), free = Math.min(b.free, box.h);
+    let z = b.whole ? k * 1.006 : k * (1 + (b.place ? 0.035 : 0.07) * sine(clamp(s / b.d))) * (part % 2 ? 1.1 : 1), [fx, fy] = b.focus;
     if (b.keep) z = Math.max(k, Math.min(z, (0.98 * box.w) / (b.keep[2] * b.w), (0.98 * free) / (b.keep[3] * b.h)));
     let cx = fx * b.w, cy = fy * b.h, my = b.keep || free < box.h * 0.6 ? free / 2 : box.h / 2;
     if (b.zoom) {
@@ -153,7 +153,7 @@ function draw(t) {
     const x = clamp(box.w / 2 - cx * z, box.w - b.w * z, 0), low = b.keep && !b.zoom ? free - 12 - (b.keep[1] + b.keep[3]) * b.h * z : 0, y = clamp(Math.min(my - cy * z, low || 1e9), box.h - b.h * z, 0);
     $("#cam").style.transform = `translate(${x}px,${y}px) scale(${z})`;
     const see = (r) => [r[0] * b.w * z + x, r[1] * b.h * z + y, (r[0] + (r[2] || 0)) * b.w * z + x, (r[1] + (r[3] || 0)) * b.h * z + y].map((v, i) => Math.round(v + (i % 2 ? box.y : box.x)));
-    view = { beat: B.indexOf(b), box: [box.x, box.y, box.x + box.w, box.y + box.h].map(Math.round), all: see([0, 0, 1, 1]), keep: b.keep && !(b.zoom && s > (b.zoomAt ?? 0.7)) ? see(b.keep) : null, over: !!b.over };
+    view = { beat: B.indexOf(b), box: [box.x, box.y, box.x + box.w, box.y + box.h].map(Math.round), all: see([0, 0, 1, 1]), keep: b.keep && !(b.zoom && s > (b.zoomAt ?? 0.7)) ? see(b.keep) : null, over: !!b.over && !b.split, whole: !!b.whole && !(b.zoom && s > (b.zoomAt ?? 0.7)) };
   } else view = null;
   for (const x of B) (x.marks || []).forEach((e, i) => { e.style.visibility = x === b ? "visible" : "hidden"; e.style.transform = `scaleX(${p(t, x.t + (x.markAt ?? 0.7) + i * 0.3, 0.35, io3)})`; });
   const r = runs.find((x) => t >= x.a - 0.12 && t < x.b + 0.34), full = $("#full");
@@ -179,6 +179,8 @@ window.probe = (times) => times.map((t) => {
   for (const x of items) if (+x.e.style.opacity > 0.9 && !!x.e.closest("#full") === full) see(x.e, x.e.className || x.e.id);
   return { t, full, found, view: full || +$("#card").style.opacity < 0.9 ? null : view };
 });
+/** Is the first of these fonts really there? (else the next one is drawn, and nobody sees why) */
+const drawn = (list) => { const name = list.split(",")[0].replace(/['"]/g, ""); return [...document.fonts].some((f) => f.family.replace(/['"]/g, "") === name && f.status === "loaded"); };
 const root = document.documentElement;
 root.lang = F.language;
 for (const k of ["paper", "ink", "color", "on", "accent", "line", "card", "edge", "shadow", "lit"]) root.style.setProperty("--" + k, T[k]);
@@ -188,7 +190,7 @@ const ready = (async () => {
   await Promise.all([`700 40px ${F.fonts.main}`, `400 40px ${F.fonts.main}`, `italic 400 40px ${F.fonts.slant}`].map((f) => document.fonts.load(f, text).catch(() => {})));
   await readLogo(); build(); draw(0);
   window.addEventListener("hf-seek", (e) => draw(e.detail.time));
-  if (location.hash.startsWith("#probe=")) { const e = el("", document.body, "pre"); e.id = "probe"; e.textContent = "PROBE" + JSON.stringify({ safe: S.safe, logo: F.logo && F.logo.how, at: window.probe(JSON.parse(decodeURIComponent(location.hash.slice(7)))) }) + "EBORP"; }
+  if (location.hash.startsWith("#probe=")) { const e = el("", document.body, "pre"); e.id = "probe"; e.textContent = "PROBE" + JSON.stringify({ safe: S.safe, font: drawn(F.fonts.main) && drawn(F.fonts.slant), logo: F.logo && F.logo.how, at: window.probe(JSON.parse(decodeURIComponent(location.hash.slice(7)))) }) + "EBORP"; }
 })();
 ((window.__hf ||= {}).buildReady ||= {}).film = ready;
 ```

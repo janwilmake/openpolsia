@@ -59,10 +59,11 @@ def snap(clip, a, b, fix):
     ws = said(clip, a, b, fix)
     if not ws:
         return a, b, ws
-    every = heard[clip]
-    before = max([w["end"] for w in every if w["end"] <= ws[0][1] + .01 and w["start"] < ws[0][1]] or [0])
-    after = min([w["start"] for w in every if w["start"] >= ws[-1][2] - .01] or [1e9])
-    return max(0, ws[0][1] - .12, min(before + .02, ws[0][1])), min(ws[-1][2] + .15, max(after - .02, ws[-1][2])), ws
+    # (also a word that is left out of the captions: it is heard)
+    every = heard[clip]; mine = said(clip, a, b, {}); first, last = mine[0][1], mine[-1][2]
+    before = max([w["end"] for w in every if w["end"] <= first + .01 and w["start"] < first] or [0])
+    after = min([w["start"] for w in every if w["start"] >= last - .01] or [1e9])
+    return max(0, first - .12, min(before + .02, first)), min(last + .15, max(after - .02, last)), ws
 def phrases(ws, most):
     """Captions: a new one at a pause or the end of a sentence; a long sentence in about equal
     parts, rather after a comma or a breath than after a short word (the, of, und)"""
@@ -94,7 +95,19 @@ def lit(text, em, ws, t):
     for i, w in enumerate(out):
         hit = next((k for k, (p, a) in enumerate(said) if same and p == mine[i] and a >= at - .11), None)
         w[1] = at = round(said[hit][1] if hit is not None else at + (.07 if i else 0), 3)
-    return out, same
+    # (some of its words, but not said so: they would stand there twice)
+    twice = [] if same else sorted({m for m in mine if len(m) > 3} & {p for p, _ in said})
+    return out, same, twice if len(twice) > 1 else []
+def blocks(ms):
+    """Marks that touch (the lines of one headline) are one even block"""
+    out = []
+    for x, y, w, h in sorted(ms, key=lambda m: m[1]):
+        q = out[-1] if out else None
+        if q and y <= q[1] + q[3] + .012 and x < q[0] + q[2] and q[0] < x + w:
+            r, d = max(q[0] + q[2], x + w), max(q[1] + q[3], y + h); q[0] = min(q[0], x); q[2] = r - q[0]; q[3] = d - q[1]
+        else:
+            out.append([x, y, w, h])
+    return out
 
 def plan(E):
     W, H = SIZES.get(E.get("size", "vertical")) or sys.exit("size is vertical, square or wide")
@@ -143,7 +156,7 @@ def plan(E):
             if len(f) == 4:
                 o["keep"] = inside(box(f)); f = [f[0] + f[2] / 2, f[1] + f[3] / 2]
             k = min(1920 / (w * sw), 1920 / (h * sh), 1.5)
-            o.update(w=round(w * sw * k), h=round(h * sh * k), whole=bool(b.get("crop")), focus=inside(f), cuts=[], shown=round(shown, 3), mark=[inside(box(m)) for m in b.get("mark") or []])
+            o.update(w=round(w * sw * k), h=round(h * sh * k), whole=bool(b.get("crop")), focus=inside(f), cuts=[], shown=round(shown, 3), mark=blocks([inside(box(m)) for m in b.get("mark") or []]))
             if b.get("zoom"):
                 o["zoom"] = inside(box(b["zoom"]))
             i = 0
@@ -156,7 +169,7 @@ def plan(E):
             o["words"] = [[p, round(a + (e - a) * i / len(x.split()), 3), 0] for x, a, e in ws for i, p in enumerate(x.split())] or lit(b.get("text") or bad("needs clip, from and to, or text"), "", [], t)[0]
         else:
             # Words that are on the screen already aren't captions too: they light up there
-            words, same = lit(b.get("text"), b.get("accent"), ws, t) if kind == "title" else (None, lit(" ".join(text), "", ws, t)[1] if text else False)
+            words, same, o["twice"] = lit(b.get("text"), b.get("accent"), ws, t) if kind == "title" else (None,) + (lit(" ".join(text), "", ws, t)[1:] if text and kind == "card" else (False, []))
             if words is not None:
                 o["words"] = words or bad("needs text or accent")
             ps = phrases(ws, 26 if W > H else 31) if ws and not same else []

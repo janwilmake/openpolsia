@@ -47,13 +47,19 @@ function words(b, parent, x, w, h, max, y, by, colours, i) {
   const e = el("hook", parent), top = b.type === "title" && !(b.w && b.say.h) ? sign(e, w, tall ? 54 : 44) : null, more = top ? top.offsetHeight + 34 : 0, t = el("t", e);
   css(e, { left: x, width: w, color: colours.after }); if (top) top.style.marginBottom = "34px";
   const ws = setLines(t, b.words, w, h - more, max);
-  e.alone = t.alone; const at = by === "foot" ? y - e.offsetHeight : by === "middle" ? y - e.offsetHeight / 2 : y; css(e, { top: at });
+  e.alone = t.alone; const at = by === "foot" ? y - e.offsetHeight : by === "middle" ? y - e.offsetHeight / 2 : y; css(e, { top: at }); b.under = at + e.offsetHeight;
   item(e, i ? b.t + 0.02 : -1, b.t + b.d + (isFull(b) && !isFull(B[i + 1] || {}) ? 0.3 : 0), { up: 0, d: 0.01, leave: 0.15, hook: ws, colours, parts: top ? [top] : [], step: 0, first: 0.05 });
   return at;
 }
 
-/** In wide: a picture that isn't wide stands at the left, the words beside it */
-const beside = (b, r) => { const w = clamp(S.box.h / r, 620, 880), h = b.whole ? Math.min(S.box.h, w * r) : S.box.h; return { x: S.box.x, y: S.box.y + (S.box.h - h) / 2, w, h }; };
+/** In wide: a person's picture that isn't wide stands at the left, the words beside it */
+const beside = (r) => ({ x: S.box.x, y: S.box.y, w: clamp(S.box.h / r, 620, 880), h: S.box.h });
+/** A screen is always shown whole: as large as it fits in a, with room for words beside it (side) or under it, never over it */
+function screen(r, a, side, under, gap) {
+  const w = side ? Math.min(a.w - side - 80, a.h / r) : 0, h = Math.min(a.h - (under && under + gap), a.w * r);
+  if (w * w * r > (h * h) / r) return { x: a.x, y: a.y + (a.h - w * r) / 2, w, h: w * r, aside: true, words: { x: a.x + w + 80, y: a.y, w: a.w - w - 80, h: a.h } };
+  return { x: a.x + (a.w - h / r) / 2, y: a.y, w: h / r, h, words: { x: a.x, y: a.y + h + gap, w: a.w, h: a.h - h - gap } };
+}
 
 function build() {
   css($("#stage"), { width: W, height: H, transform: `scale(${F.scale})` });
@@ -76,13 +82,16 @@ function build() {
         const h = H * (S.big - (tall ? 0.09 : 0.1)) - S.safe[1] - 40;
         words(b, $("#fulls"), side, W - 2 * side, h, S[b.type], S.safe[1] + 20 + h / 2, "middle", on, i);
         b.say.place((W - S.talk) / 2, S.foot - b.say.h, "full", true);
-      } else if (tall ? r < 1.1 : wide && r > 0.8) {
-        // A picture of another shape than the film: beside or above the words, on the brand's colour
-        const h = tall ? clamp(W * r, 760, 940) : H, half = beside(b, r);
-        b.box = tall ? { x: 0, y: 0, w: W, h } : b.whole ? half : { x: 0, y: 0, w: W * 0.46, h }; b.split = true;
-        const from = tall ? side : b.box.x + b.box.w + 80, w = W - side - from;
-        const room = tall ? foot - h - 70 : 700;
-        words(b, $("#texts"), from, w, room, tall ? S.hook : S.title, tall ? h + 70 : H * 0.46, tall ? "top" : "middle", on, i);
+      } else if (b.whole || (tall ? r < 1.1 : wide && r > 0.8)) {
+        // A screen, or a picture of another shape than the film: beside or above the words, on the brand's colour
+        const h = clamp(W * r, 760, 940), end = foot + under, flush = tall && (!b.whole || (r > 0.7 && r < 0.9)), y = tall ? 170 : wide ? 90 : 60;
+        const R = flush ? { x: 0, y: 0, w: W, h: b.whole ? W * r : h, words: { x: side, y: (b.whole ? W * r : h) + 70, w: W - 2 * side, h: end - (b.whole ? W * r : h) - 70 } }
+          : b.whole ? screen(r, { x: side - 20, y, w: W - 2 * side + 40, h: end - y }, tall ? 0 : under ? wide && S.talk : wide ? 680 : 440, (tall ? 430 : under ? 220 : 300) + under, tall ? 70 : 44)
+          : { x: 0, y: 0, w: W * 0.46, h: H, aside: true, words: { x: W * 0.46 + 80, y: 90, w: W * 0.54 - 80 - side, h: end - 90 } };
+        const A = R.words, room = A.h - under;
+        b.box = { x: R.x, y: R.y, w: R.w, h: R.h }; b.split = true; b.round = flush || !b.whole ? 0 : 40; b.lineX = R.aside ? A.x : -20;
+        words(b, $("#texts"), R.aside ? A.x : side, R.aside ? A.w : W - 2 * side, room, tall ? S.hook : S.title, tall ? A.y : A.y + room / 2, tall ? "top" : "middle", on, i);
+        b.say.place(R.aside ? A.x : (W - S.talk) / 2, b.under + gap, "full", false, R.aside);
       } else {
         const w = Math.min(W - 2 * side, wide ? 1400 : 1e9);
         // (as large as they can be without covering what focus keeps, with the camera a little closer)
@@ -90,9 +99,8 @@ function build() {
         b.box = { x: 0, y: 0, w: W, h: H }; veil = words(b, $("#texts"), side, w, clamp(foot - head, H * 0.13, H * (tall ? 0.4 : 0.5)), S.hook, foot, "foot", lit, i);
       }
       if (b.w) {
-        b.say.place(b.split && wide ? b.box.x + b.box.w + 80 : (W - S.talk) / 2, foot + gap, b.split ? "full" : "lit", true, b.split && wide);
-        b.round = b.split && wide && b.whole ? 40 : 0;
-        const o = stroke($("#texts"), [b.split && wide ? b.box.x + b.box.w + 80 : -20, W + 20, H * (tall ? 0.91 : 0.925), H * (tall ? 0.028 : 0.032)], 2, b.split ? T.on : T.lit, tall ? 11 : 9);
+        if (!b.split) b.say.place((W - S.talk) / 2, foot + gap, "lit", true);
+        const o = stroke($("#texts"), [b.split ? b.lineX : -20, W + 20, H * (tall ? 0.91 : 0.925), H * (tall ? 0.028 : 0.032)], 2, b.split ? T.on : T.lit, tall ? 11 : 9);
         item(o.l.parentNode, i ? b.t : -1, end, { up: 0, d: 0.01, leave: 0.15, stroke: o, from: b.t, for: b.d });
       }
     }
@@ -106,39 +114,52 @@ function build() {
       item(e, b.t + 0.02, 1e9, { up: 0, d: 0.01, parts, step: 0.08, first: 0.06 });
     }
     if (b.type === "clip" || b.type === "card") {
-      const box = { ...S.box }, card = b.type === "card", say = b.quote || b.label, talks = b.say.h > 0;
-      const aside = wide && (card && !b.w ? talks : r > 0.8 && (talks || say)), tw = aside || !wide ? S.talk : 1100;
+      let box = { ...S.box }; const card = b.type === "card", say = b.quote || b.label, talks = b.say.h > 0;
+      let aside = wide && !b.whole && (card && !b.w ? talks : r > 0.8 && (talks || say)), tw = aside || !wide ? S.talk : 1100;
       let sayE = null, sayH = 0, pe = null;
       if (say) { sayE = el("say", $("#texts")); css(sayE, { width: tw }); sayE.textContent = b.quote ? F.marks[0] + b.quote + F.marks[1] : b.label; fit(sayE, tw, tall ? 330 : 190, S.say); sayH = sayE.offsetHeight; }
       const texts = b.say.h + sayH + (talks && sayH ? gap * 0.6 : 0);
-      if (aside) Object.assign(box, card ? { w: 880 } : beside(b, r));
+      if (aside) Object.assign(box, card ? { w: 880 } : beside(r));
+      // A screen: whole, with room under or beside it for what is said, quoted or on the card
+      const drop = b.tag && b.whole ? 50 : 0, a = { ...S.box, y: S.box.y + drop, h: S.foot - S.box.y - drop }, more = talks ? b.say.h + gap : 0;
+      const R = b.whole ? screen(r, a, !wide ? 0 : card ? (talks ? Math.max(720, S.talk) : 720) : texts && S.talk, card ? (tall ? 460 : 320) + more : texts, gap) : null;
+      if (R) { box = { x: R.x, y: R.y, w: R.w, h: R.h }; aside = !!R.aside; if (!card && !aside) box.y += (a.h - box.h - (texts && texts + gap)) / 2; }
       // On the picture, but not on a piece of screen: letters over letters
-      let over = !aside && !!b.w && (card || (texts > 0 && !(b.whole && !wide)));
-      if (b.w && !aside) {
+      let over = !aside && !!b.w && !R && (card || texts > 0);
+      if (b.w && !aside && !R) {
         const ideal = box.w * r, room = S.foot - box.y - texts - gap;
-        if (wide) { if (b.whole || r > 0.7) { box.w = Math.min(box.w, box.h / r); box.x = (W - box.w) / 2; } }
-        else if (!card && texts && (b.whole || ideal <= room)) { over = false; box.h = b.whole ? Math.min(ideal, room) : room; box.y += (S.foot - box.y - box.h - gap - texts) * 0.5; }
-        else if (over && !card && !b.whole && r < 0.9) { over = false; box.h = room; }
-        else box.h = b.whole && !card ? Math.min(box.h, ideal) : box.h;
+        if (wide) { if (r > 0.7) { box.w = Math.min(box.w, box.h / r); box.x = (W - box.w) / 2; } }
+        else if (!card && texts && ideal <= room) { over = false; box.h = room; }
+        else if (over && !card && r < 0.9) { over = false; box.h = room; }
       }
-      const foot = Math.min(S.foot, box.y + box.h - 44), left = aside ? box.x + box.w + 80 : (W - tw) / 2, capX = aside ? left : (W - S.talk) / 2;
+      const foot = Math.min(S.foot, box.y + box.h - 44), left = aside ? box.x + box.w + 80 : (W - tw) / 2, capX = aside && !(R && card) ? left : (W - S.talk) / 2;
       let y = aside ? H * 0.5 + 20 - texts / 2 : over ? foot - texts : card ? foot - texts : box.y + box.h + gap;
       if (over) veil = y;
       const kind = over && !(card && !b.w) ? "lit" : "paper";
       const top = y;
       if (sayE) { css(sayE, { left, top: y, textAlign: aside ? "left" : "center", color: kind === "lit" ? T.lit : T.accent }); y += sayH + gap * 0.6; item(sayE, b.t + (b.sayAt ?? 0.45), end, { up: 56, d: 0.42, ease: back }); }
-      b.say.place(capX, y, kind, over, aside);
+      if (!(R && card)) b.say.place(capX, y, kind, over, aside);
       if (card) {
-        pe = el("paper", $("#texts")); $("#texts").prepend(pe); const on = !!b.w, pad = tall ? 84 : 64, w = on ? Math.min(box.w - 80, wide ? 1000 : 1e9) : box.w, inner = w - 2 * pad, k = tall ? 1 : 0.76;
-        css(pe, { left: on ? box.x + 40 : box.x, width: w, height: on ? "auto" : box.h, padding: pad });
-        const room = (aside ? box.h - pad : (talks ? top - gap : foot) - box.y) - pad, add = (cls, text, size) => { if (!text) return null; const x = el(cls, pe, "span"); x.textContent = text; x.style.fontSize = size * k + "px"; return x; };
+        pe = el("paper", $("#texts")); $("#texts").prepend(pe); const on = !!b.w, pad = on && !R && b.keep ? (tall ? 60 : 40) : R ? (tall ? 60 : 48) : tall ? 84 : 64, w = R ? R.words.w : on ? Math.min(box.w - 80, wide ? 1000 : 1e9) : box.w, inner = w - 2 * pad, k = tall ? 1 : 0.76;
+        css(pe, { left: R ? R.words.x : on ? box.x + 40 : box.x, width: w, height: on ? "auto" : box.h, padding: pad });
+        // (over a person: only as high as leaves the head free, with the camera closer)
+        const head = on && !R && b.keep ? box.y + box.h - (1 - b.keep[1] - b.keep[3]) * b.h * Math.max(box.w / b.w, box.h / b.h) * 1.26 : 0;
+        const room = R ? R.words.h - more - 2 * pad : head ? Math.max(tall ? 260 : 170, (talks ? top - gap : foot) - head - 24 - 2 * pad) : (aside ? box.h - pad : (talks ? top - gap : foot) - box.y) - pad, add = (cls, text, size) => { if (!text) return null; const x = el(cls, pe, "span"); x.textContent = text; x.style.fontSize = size * k + "px"; return x; };
         const group = el("g", pe), kick = add("k", b.kicker, 66), num = add("n", b.number, on ? 230 : 430), h = b.title ? el("h", group, "span") : null, p2 = add("p", b.text, 60);
         for (const x of [kick, num, h, p2]) if (x) group.append(x);
-        if (h) { setLines(h, plain(b.title), inner, room * (num ? 0.42 : 0.6), (on ? 110 : 160) * k, 1.08); pe.alone = h.alone; }
-        for (const x of [kick, num, p2]) if (x) fit(x, inner, 9999, parseFloat(x.style.fontSize));
+        // (a low card: the number beside the title)
+        const low = head && !tall && num && h && !kick && !p2;
+        if (low) css(group, { display: "flex", alignItems: "center", gap: 44 });
+        const row = low ? num.offsetWidth + 44 : 0;
+        if (h) { setLines(h, plain(b.title), inner - row, row ? 150 : Math.max(tall ? 230 : 150, room * (num ? 0.42 : b.text ? 0.6 : 0.75)), (on ? 110 : 160) * k, 1.08); pe.alone = h.alone; }
+        for (const x of [kick, num, p2]) if (x) if (!row) fit(x, inner, 9999, parseFloat(x.style.fontSize));
         const parts = [kick, num, h, p2].filter(Boolean);
         for (let n = 0; n < 16 && group.offsetHeight > room; n++) for (const x of parts) x.style.fontSize = parseFloat(x.style.fontSize) * 0.94 + "px";
-        if (on) { const ph = pe.offsetHeight; css(pe, { top: (talks ? top - gap : foot) - ph }); veil = foot - ph; }
+        if (R) {
+          // (the screen, the card and the captions as one group in the middle)
+          const ph = pe.offsetHeight, y = aside ? a.y + (a.h - ph - more) / 2 : (box.y += (a.h - box.h - gap - ph - more) / 2) + box.h + gap;
+          css(pe, { top: y }); b.say.place(aside ? R.words.x : (W - S.talk) / 2, y + ph + gap, "paper", false, aside);
+        } else if (on) { const ph = pe.offsetHeight; css(pe, { top: (talks ? top - gap : foot) - ph }); veil = foot - ph; }
         else {
           css(pe, { top: box.y }); const free = room - group.offsetHeight;
           css(group, { position: "absolute", left: pad, width: inner, top: pad + free * (tall ? 0.46 : talks ? 0.5 : 0.36) });
@@ -152,7 +173,10 @@ function build() {
       if (b.w) b.box = box;
     }
     if (b.w) {
-      const q = B[i - 1]; b.fresh = fresh; b.from = q?.box; b.was = q?.round; b.k = Math.max(b.box.w / b.w, b.box.h / b.h); b.free = veil === null ? b.box.h : veil - b.box.y;
+      const q = B[i - 1]; b.fresh = fresh; b.from = q?.box;
+      // (a screen keeps its own shape on the way, else its sides would fall off)
+      if (b.whole && b.from) { const f = b.from, w = Math.min(f.w, f.h / r), h = w * r; b.from = { x: f.x + (f.w - w) / 2, y: f.y + (f.h - h) / 2, w, h }; }
+      b.was = q?.round; b.k = Math.max(b.box.w / b.w, b.box.h / b.h); b.free = veil === null ? b.box.h : veil - b.box.y;
       // What focus keeps is under the words: closer by, the picture can go up
       if (b.keep && b.free < b.box.h) b.k = Math.max(b.k, Math.min(b.k * 1.3, (b.box.h - b.free + 24) / Math.max(0.01, 1 - b.keep[1] - b.keep[3]) / b.h, (0.98 * b.box.w) / (b.keep[2] * b.w), (0.98 * b.free) / (b.keep[3] * b.h)));
       b.dim = !!q?.w && q.free < q.box.h; b.over = veil !== null || !!b.split;
@@ -164,7 +188,7 @@ function build() {
       }
     }
     // A tag stands on the edge of what it is about, and goes with it
-    if (b.tag && b.place) { const e = el("tag", $("#texts")); e.textContent = b.tag; css(e, { left: b.place.x + (tall ? 44 : 36), top: b.place.y - (tall ? 52 : 36) }); const q = B[i - 1]?.tag === b.tag; item(e, q ? b.t : b.t + 0.35, end, { up: 30, d: q ? 0.01 : 0.36, ease: (u) => back(u, 1.8), leave: B[i + 1]?.tag === b.tag ? 0.001 : 0.13 }); }
+    if (b.tag && b.place) { const e = el("tag", $("#texts")); e.textContent = b.tag; css(e, { left: b.place.x + (tall ? 44 : 36), top: b.place.y - (b.whole ? 78 : tall ? 52 : 36) }); const q = B[i - 1]?.tag === b.tag; item(e, q ? b.t : b.t + 0.35, end, { up: 30, d: q ? 0.01 : 0.36, ease: (u) => back(u, 1.8), leave: B[i + 1]?.tag === b.tag ? 0.001 : 0.13 }); }
   });
   css($("#cam"), { width: F.base[0], height: F.base[1] });
   // Runs of full-colour screens: each opens from the line's dot and falls back into it
