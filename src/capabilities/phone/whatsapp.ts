@@ -89,13 +89,23 @@ export const WA_PLATFORM_PER_DAY = 20_000;
 const WA_PLATFORM_KEY = "whatsapp_business_initiated";
 const nowIso = (ms = Date.now()) => new Date(ms).toISOString();
 
-export type WaEnv = PhoneEnv & Partial<Pick<Env, "META_WA_APP_ID" | "META_WA_CONFIG_ID" | "TWILIO_WA_PARTNER_SOLUTION_ID" | "META_WA_APP_SECRET" | "META_API_VERSION">>;
+export type WaEnv = PhoneEnv & Partial<Pick<Env, "META_WA_APP_ID" | "META_WA_CONFIG_ID" | "TWILIO_WA_PARTNER_SOLUTION_ID" | "META_WA_APP_SECRET" | "META_API_VERSION" | "WHATSAPP_TEST_COMPANIES">>;
 
 /** WhatsApp is set up on the platform: our Meta app (and its secret, for
  *  proving each sign-up's WABA with Meta), its sign-up configuration,
  *  Twilio's Partner Solution, and phone itself. */
 export function whatsappAvailable(env: Partial<WaEnv> | undefined): boolean {
   return !!env && !!env.META_WA_APP_ID && !!env.META_WA_CONFIG_ID && !!env.TWILIO_WA_PARTNER_SOLUTION_ID && !!env.META_WA_APP_SECRET && !!mainCreds(env as WaEnv);
+}
+
+/** Available, and this company may sign up: while WHATSAPP_TEST_COMPANIES
+ *  is set, only the companies it names (our own live test); unset: every
+ *  company. A sender made before stays as it is: this gates new sign-ups. */
+export function whatsappOpenFor(env: Partial<WaEnv> | undefined, companyId: string): boolean {
+  if (!whatsappAvailable(env)) return false;
+  const only = env?.WHATSAPP_TEST_COMPANIES;
+  if (only === undefined) return true;
+  return !!companyId && only.split(",").some((id) => id.trim() === companyId);
 }
 
 export interface WhatsAppSenderRow {
@@ -206,6 +216,7 @@ async function applySender(db: D1Database, companyId: string, s: any, now: numbe
 export async function registerSender(env: WaEnv, companyId: string, now = Date.now()): Promise<{ ok: true; row: WhatsAppSenderRow } | { ok: false; error: string }> {
   if (!whatsappAvailable(env)) return { ok: false, error: WA_UNAVAILABLE };
   const row = await whatsappSender(env.DB, companyId);
+  if (!row?.waba_id && !whatsappOpenFor(env, companyId)) return { ok: false, error: WA_UNAVAILABLE };
   if (!row?.waba_id) return { ok: false, error: "No WhatsApp Business Account yet: the founder runs the sign-up first (phoneStatus whatsapp gives the link)." };
   if (row.status === "closed") return { ok: false, error: "WhatsApp was closed with the phone: sign up again." };
   const a = await activeCreds(env, companyId);
@@ -551,6 +562,11 @@ export interface TemplateInput {
 /** The company's templates with Meta's approval status. */
 export async function listTemplates(env: WaEnv, companyId: string): Promise<{ templates: any[] } | { error: string }> {
   if (!whatsappAvailable(env)) return { error: WA_UNAVAILABLE };
+  // Not open to this company and no sender of its own: as if WhatsApp were off
+  if (!whatsappOpenFor(env, companyId)) {
+    const row = await whatsappSender(env.DB, companyId);
+    if (!row || row.status === "signup" || row.status === "closed") return { error: WA_UNAVAILABLE };
+  }
   const a = await activeCreds(env, companyId);
   if ("error" in a) return a;
   try {
@@ -620,6 +636,8 @@ export async function createTemplate(env: WaEnv, companyId: string, t: TemplateI
 export async function whatsappView(env: WaEnv, companyId: string, now = Date.now()) {
   if (!whatsappAvailable(env)) return { whatsapp: WA_UNAVAILABLE };
   let row = await whatsappSender(env.DB, companyId);
+  // Not open to this company yet, and nothing of it here: as if WhatsApp were off
+  if (!whatsappOpenFor(env, companyId) && (!row || row.status === "signup" || row.status === "closed")) return { whatsapp: WA_UNAVAILABLE };
   const pricing = `Meta's and Twilio's per-message fees + ${PHONE_MARKUP_BPS / 100}%, in the phone's daily usage (wallet)`;
   if (!row || row.status === "signup" || row.status === "closed") {
     const acc = await phoneAccount(env.DB, companyId);
@@ -660,6 +678,7 @@ export async function whatsappView(env: WaEnv, companyId: string, now = Date.now
 export async function startSignup(env: WaEnv, companyId: string, userId: string, number: string, displayName: string, now = Date.now()): Promise<{ state: string } | { error: string }> {
   const noDpa = (await requireDpa(env.DB, companyId, "twilio")) || (await requireDpa(env.DB, companyId, "whatsapp")) || (await outsideEuRefusal(env.DB, companyId, "phone"));
   if (noDpa) return { error: noDpa };
+  if (!whatsappOpenFor(env, companyId)) return { error: WA_UNAVAILABLE };
   const acc = await phoneAccount(env.DB, companyId);
   if (!acc?.account_sid || acc.status !== "active") return { error: "The company's phone isn't on: ask your AI to turn it on (setupPhone on)." };
   if (!(await ownsNumber(env.DB, companyId, number))) return { error: "Pick one of the company's numbers." };

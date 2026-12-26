@@ -1,0 +1,79 @@
+# The cloud computers' own image (containers/computer/Dockerfile): built, and
+# its tools really used, without a network; then the same tools on the plain
+# image, installed at first use. On a pull request without any secret. Started by hand
+# on main it also goes to Cloudflare (research/cloud-computer.md, "The image").
+name: Computer image
+
+on:
+  pull_request:
+    paths: ['containers/computer/**', 'src/capabilities/computer/tools/**', '.github/workflows/computer-image.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: computer-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        # (with pipefail: a failed push isn't hidden by what follows it)
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Room for it
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet && df -h /
+      - name: Build
+        run: |
+          time docker build --platform linux/amd64 -t computer-tools -f containers/computer/Dockerfile src/capabilities/computer/tools
+          docker run --rm computer-tools du -sxm / | awk '{ printf "== %.1f GB on the disk\n", $1 / 1000 }'
+          docker save computer-tools | gzip -1 | wc -c | awk '{ printf "== %.1f GB to load\n", $1 / 1e9 }'
+      - name: Speech to hear
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng > /dev/null
+          mkdir -p in out out-plain && node containers/computer/test/scripts.mjs scripts-on-it
+          espeak-ng -v en-us -s 140 -w in/speech.wav "Hello there. This is a test of the film strip. We cut out the silence, and then we look at every word, right around the cut."
+          espeak-ng -v en-us -s 140 -w in/count.wav "$(for i in $(seq 21 60); do echo "This is station $i. People get on, and others get off."; done)"
+      - name: Use it, without a network
+        run: docker run --rm --network none --cpus 4 -v "$PWD/containers/computer/test:/t:ro" -v "$PWD/scripts-on-it:/scripts:ro" -v "$PWD/in:/in:ro" -v "$PWD/out:/out" computer-tools bash /t/test.sh
+      - name: A long one, by hand only
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          mkdir -p long && cp in/*.wav long/ && sudo apt-get install -y -qq ffmpeg > /dev/null
+          ffmpeg -v error -stream_loop 20 -i in/count.wav -t 1500 long/long.wav
+          docker run --rm --network none --cpus 4 -v "$PWD/containers/computer/test:/t:ro" -v "$PWD/scripts-on-it:/scripts:ro" -v "$PWD/long:/in:ro" -v "$PWD/out:/out" computer-tools bash /t/test.sh | grep "^=="
+      - name: The plain image, tools at first use
+        run: |
+          tools=$(node -e 'console.log(/TOOLS =\s*"([^"]+)"/.exec(require("fs").readFileSync("src/capabilities/computer/computer-rules.ts", "utf8"))[1])')
+          docker run --rm --cpus 4 -e TOOLS_CACHE= -v "$PWD/containers/computer/test:/t:ro" -v "$PWD/scripts-on-it:/scripts:ro" -v "$PWD/in:/in:ro" -v "$PWD/out-plain:/out" node:24.20.0-trixie-slim@sha256:a747ad80c8a161b650d79a6da9c422005b91148b18b8d2c669eb5a0b7c07e600 bash -c "
+            s=\$(date +%s); export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq --no-install-recommends $tools > /dev/null 2>&1; echo \"== \$((\$(date +%s) - s)) s: the tools of every start\"
+            bash /t/test.sh"
+      - name: What it made
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: made
+          path: |
+            out
+            out-plain
+          retention-days: 7
+      # Only started by hand on main: to Cloudflare's own registry (it takes no
+      # image from another one). With a password that is good for an hour and
+      # for pushing images only
+      - name: To Cloudflare
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        env:
+          PASSWORD: ${{ secrets.COMPUTER_IMAGE_PASSWORD }}
+          ACCOUNT: ${{ secrets.COMPUTER_IMAGE_ACCOUNT }}
+        run: |
+          [ -n "$PASSWORD" ] && [ -n "$ACCOUNT" ] || { echo "Set the two secrets first: research/cloud-computer.md, The image"; exit 1; }
+          to=registry.cloudflare.com/$ACCOUNT/computer-tools:${GITHUB_SHA::12}
+          echo "$PASSWORD" | docker login registry.cloudflare.com --username v1 --password-stdin
+          docker tag computer-tools "$to" && docker push "$to" | tail -1
+          docker logout registry.cloudflare.com
+          echo "For wrangler.json: registry.cloudflare.com/<account>/computer-tools@$(docker image inspect --format '{{join .RepoDigests "\n"}}' "$to" | grep '^registry.cloudflare.com/' | sed 's/.*@//')"

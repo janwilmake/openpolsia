@@ -57,6 +57,7 @@ import { returnPastFees, StripeApiError, updateBusinessUrls } from "../capabilit
 import { adminRebateMonth } from "../capabilities/payments/stripe-fee-rebates";
 import { companyFeeBps, feeText, percentText, validFeeBps, FEE_BPS } from "../capabilities/payments/fee";
 import { sampleReminders, sendOnboardingReminders } from "../capabilities/payments/stripe-onboarding-reminder";
+import { sampleConfirmReminders, sendConfirmReminders } from "../capabilities/payments/stripe-confirm-reminder";
 import { sendPlatformEmail } from "../capabilities/email/mail";
 import { BRANDS, brandOf } from "./brand";
 import { adminPageElsewhere, adminWriteRefusal } from "./admin-guard";
@@ -799,6 +800,29 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       return json({ preview: true, to, sent });
     }
     return json({ dryRun: true, ...(await sendOnboardingReminders(env, Date.now(), { dryRun: true })) });
+  }
+  // POST /admin/api/approvals/reminders {}: the dry run of the daily email
+  // about a live Stripe write still waiting for the founder's OK: who would
+  // get one now (the cards read from the companies' objects; nothing
+  // claimed, closed or sent). {preview: true, brand?: "firmkit"}: a sample of
+  // the texts, made-up values, to the admin's own address only
+  // (stripe-confirm-reminder.ts)
+  if (path === "/admin/api/approvals/reminders" && method === "POST") {
+    await audit(env, actor, request);
+    const b = jsonObject(await request.text()) || {};
+    if (b.preview === true) {
+      const me = await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(actor.userId).first<{ email: string | null }>();
+      const to = (me?.email || "").toLowerCase();
+      if (!to || !adminEmails(env).includes(to)) return json({ error: "Only to an admin's own address" }, 400);
+      const brand = b.brand === "firmkit" ? BRANDS.firmkit : BRANDS.openpolsia;
+      let sent = 0;
+      for (const [i, m] of (await sampleConfirmReminders(env.BETTER_AUTH_SECRET, brand)).entries()) {
+        const ok = await sendPlatformEmail(env.RESEND_API_KEY, { to, subject: `[Preview ${i + 1}] ${m.subject}`, text: m.text, html: m.html, brand, textIsData: true });
+        if (ok) sent++;
+      }
+      return json({ preview: true, to, sent });
+    }
+    return json({ dryRun: true, ...(await sendConfirmReminders(env, Date.now(), { dryRun: true })) });
   }
   if (path === "/admin/api/usage/reconcile" && method === "GET") {
     await audit(env, actor, request);

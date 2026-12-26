@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+# words <video or sound> [--language nl] [--chars 32]
+# The speech in it, on this computer (nothing is sent to a model elsewhere):
+#   <file>.json  {"language", "words": [{"word", "start", "end"}]}, in seconds
+#   <file>.srt   the same as captions: lines of at most --chars letters
+# Long ones in pieces: both files are written after each, with "until" (seconds)
+# as long as there is more; the same command goes on from there, also when the
+# same file was brought in again ("of" says which file was heard).
+# --captions: only the .srt again, from the words in a .json that was corrected.
+# Whisper large-v3-turbo (MIT) with faster-whisper (MIT): install.txt puts them
+# there at the first use, when our image doesn't have them.
+import argparse, hashlib, json, os, re, subprocess, sys, tempfile, types
+
+HOME = "/opt/computer/words"
+RATE = 16000
+# Heard in pieces of this many seconds: two hours at once take 10 GB of memory
+PIECE = int(os.environ.get("WORDS_PIECE", 600))
+
+def captions(words, chars):
+    """Short lines, a new one at a pause or the end of a sentence, on screen while they are said"""
+    said = []
+    for w in words:
+        text = str(w["word"]).strip()
+        if not text:
+            continue
+        last = said[-1][-1] if said else None
+        if not last or w["start"] - last["end"] > 0.6 or re.search(r"[.!?\u2026]$", last["text"]):
+            said.append([])
+        said[-1].append({"start": w["start"], "end": w["end"], "text": text})
+    def lines(part, most):
+        out = []
+        for w in part:
+            if not out or len(out[-1]["text"]) + 1 + len(w["text"]) > most:
+                out.append(dict(w))
+            else:
+                out[-1].update(text=out[-1]["text"] + " " + w["text"], end=w["end"])
+        return out
+    # Lines about equally long: the narrowest that needs no more of them (no single last word)
+    cues = []
+    for part in said:
+        n, most = len(lines(part, chars)), chars
+        while most > 8 and len(lines(part, most - 1)) == n:
+            most -= 1
+        cues += lines(part, most)
+    # (a caption stays a moment, never into the next one)
+    for i, c in enumerate(cues):
+        c["end"] = max(c["end"] + 0.15, c["start"] + 0.7)
+        if i + 1 < len(cues):
+            c["end"] = min(c["end"], cues[i + 1]["start"])
+    return cues
+
+def stamp(s):
+    ms = max(0, round(s * 1000))
+    return "%02d:%02d:%02d,%03d" % (ms // 3600000, ms // 60000 % 60, ms // 1000 % 60, ms % 1000)
+
+def clock(s):
+    return "%d:%02d:%02d" % (s // 3600, s // 60 % 60, s % 60)
+
+def write(path, text):
+    with open(path + ".part", "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(path + ".part", path)
+
+def same(path):
+    """What tells that a file is the same one: its size and three pieces of it. Not
+    its name or time: a file that is brought in again is a new one by those"""
+    size, h = os.path.getsize(path), hashlib.sha256()
+    with open(path, "rb") as f:
+        for at in (0, size // 2, size - 2**20):
+            f.seek(max(0, at))
+            h.update(f.read(2**20))
+    return [size, h.hexdigest()]
+
+def sound(path):
+    """Is there sound in it? (before anything is installed)"""
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_type", "-of", "csv=p=0", path], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(path + " can't be read as a video or sound: " + r.stderr.strip()[-300:])
+    if not r.stdout.strip():
+        sys.exit("There is no sound in " + path)
+
+def join(np, x, words, start, end):
+    """Where a piece ends and the next begins: in the longest pause of its last
+    part, where it is quietest. A pause between words that were heard, so none
+    is cut, also with music under them"""
+    low = end - PIECE * RATE // 10
+    pauses, last = [], low
+    for w in words:
+        if w["end"] * RATE > low:
+            pauses.append((last, w["start"] * RATE))
+            last = max(last, w["end"] * RATE)
+    # (what is said at the very end may be half a word)
+    pauses.append((last, end - min(3, PIECE / 20) * RATE))
+    a, b = max(pauses, key=lambda p: p[1] - p[0])
+    if b - a < RATE // 10:
+        a, b = (a + b) / 2 - RATE // 20, (a + b) / 2 + RATE // 20
+    n = RATE // 50
+    at = np.arange(max(int(a) - start, n), min(int(b) - start, len(x) - n), n // 2)
+    if not len(at):
+        return int((a + b) / 2)
+    loud = np.array([np.abs(x[i - n:i + n]).mean() for i in at])
+    return start + int(at[np.argmin(loud + 0.001 * np.abs(at + start - (a + b) / 2) / (b - a))])
+
+def hear(path, language, chars):
+    sound(path)
+    if subprocess.run(["bash", os.path.join(os.path.dirname(os.path.abspath(__file__)), "install.sh"), "words"]).returncode:
+        sys.exit("The speech model couldn't be installed. Try again in a few minutes.")
+    sys.path.insert(0, HOME + "/lib")
+    # (faster-whisper's own reader of files: not used, as it forgets when the sound starts)
+    sys.modules["av"] = types.ModuleType("av")
+    import numpy as np
+    from faster_whisper import WhisperModel
+    source = same(path)
+    words, at = [], 0
+    try:
+        with open(path + ".json", encoding="utf-8") as f:
+            before = json.load(f)
+        if before["of"] == source and language in (None, before["language"]):
+            words, at, language = before["words"], round(before["until"] * RATE), before["language"]
+            print("Going on at %s, where it stopped." % clock(before["until"]), file=sys.stderr, flush=True)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    # (a file without a name: however this ends, nothing of it stays on the disk)
+    with tempfile.TemporaryFile() as f:
+        # The sound on the picture's clock: silence where there is none, also before it starts
+        r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-vn", "-af", "aresample=%d:async=1:first_pts=0" % RATE, "-ac", "1", "-f", "s16le", "-"], stdout=f, stderr=subprocess.PIPE, text=True)
+        if not os.fstat(f.fileno()).st_size:
+            sys.exit("The sound of " + path + " can't be read: " + r.stderr.strip()[-300:])
+        pcm = np.memmap(f, dtype="<i2", mode="r")
+        total = len(pcm)
+        model = WhisperModel(HOME + "/model", device="cpu", compute_type="int8", local_files_only=True)
+        while at < total:
+            end = at + PIECE * RATE
+            if end + PIECE * RATE // 10 >= total:
+                end = total
+            x = pcm[at:end].astype(np.float32) / 32768
+            parts, info = model.transcribe(x, language=language, word_timestamps=True, vad_filter=True)
+            said = [[{"word": w.word, "start": round(at / RATE + float(w.start), 3), "end": round(at / RATE + float(w.end), 3)} for w in p.words or []] for p in parts]
+            to = total if end == total else max(at + RATE, join(np, x, [w for p in said for w in p], at, end))
+            for p in said:
+                p = [w for w in p if end == total or (w["start"] + w["end"]) / 2 * RATE < to]
+                if p:
+                    print("".join(w["word"] for w in p).strip(), flush=True)
+                    words += [{**w, "word": w["word"].strip()} for w in p]
+            at = to
+            if words:
+                language = language or info.language
+                heard = {"language": language, "of": source, "words": words}
+                keep(path, heard if at == total else {**heard, "until": round(at / RATE, 3)}, chars)
+                if at < total:
+                    print("Written up to %s of %s. If this stops, the same command goes on from there." % (clock(at / RATE), clock(total / RATE)), file=sys.stderr, flush=True)
+    if not words:
+        sys.exit("No speech was heard in " + path)
+
+def keep(path, heard, chars):
+    """Both files; how many captions"""
+    write(path + ".json", json.dumps(heard, ensure_ascii=False))
+    return srt(path, heard, chars)
+
+def srt(path, heard, chars):
+    cues = captions(heard["words"], chars)
+    write(path + ".srt", "\n".join("%d\n%s --> %s\n%s\n" % (i + 1, stamp(c["start"]), stamp(c["end"]), c["text"]) for i, c in enumerate(cues)))
+    return len(cues)
+
+p = argparse.ArgumentParser(prog="words")
+p.add_argument("file")
+p.add_argument("--language")
+p.add_argument("--chars", type=int, default=32)
+p.add_argument("--captions", action="store_true")
+a = p.parse_args()
+if not os.path.isfile(a.file):
+    sys.exit("There is no file " + a.file)
+chars = min(80, max(8, a.chars))
+if not a.captions:
+    hear(a.file, a.language, chars)
+with open(a.file + ".json", encoding="utf-8") as f:
+    heard = json.load(f)
+print("%s.json: %d words with their times. %s.srt: %d captions." % (a.file, len(heard["words"]), a.file, srt(a.file, heard, chars)))

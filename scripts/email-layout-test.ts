@@ -25,6 +25,7 @@ import { addressProblem, SENT_FOR } from "./email-addresses";
 import { sendPlatformEmail, type PlatformEmail } from "../src/capabilities/email/mail";
 import { SENT_FOR_PER_DAY, viaName } from "../src/capabilities/email/platform-email";
 import { sampleReminders } from "../src/capabilities/payments/stripe-onboarding-reminder";
+import { sampleConfirmReminders } from "../src/capabilities/payments/stripe-confirm-reminder";
 import { ownerEmail, restEmail } from "../src/capabilities/email/owner-mail";
 import { alertMail } from "../src/platform/owner-alert";
 import { adminCard, onboardingUrl } from "../src/platform/admin-card";
@@ -55,6 +56,7 @@ async function samples(brand: Brand): Promise<Sample[]> {
   const notice = renderNotice(NOTICE, { userId: "u", email: "sam@example.com", name: "Sam Baker", brand, companies: 1, plan: "free", planCompanies: 0, planUnitCents: null, moves: true });
   if ("error" in notice) throw new Error(notice.error);
   const [founder, client] = await sampleReminders("secret", brand);
+  const [waitingOne, waitingSeveral] = await sampleConfirmReminders("secret", brand);
   const now = Date.parse("2026-12-15T09:00:00Z");
   const numbers = { visitors: 41, visitorsBefore: 30, signups: 2, signupsBefore: 1, revenue: [{ currency: "eur", amount: 4800 }], revenueBefore: [], measuredBefore: true, quiet: false };
   const idea = (name: string, title: string, pitch: string, button: string) => ({ company: { id: name, name }, lastActive: "2026-12-14T09:00:00Z", numbers, status: "Two people asked about delivery.", title, pitch, button, url: `${site}/i/sample` });
@@ -87,6 +89,8 @@ async function samples(brand: Brand): Promise<Sample[]> {
     { name: "daily-ideas", from: "src/platform/ideas/email.ts", ...ideas, link: `${site}/ideas/stop/sample` },
     { name: "payments-reminder-founder", from: "src/capabilities/payments/stripe-onboarding-reminder.ts", ...founder, link: `${site}/payments-reminder/stop/` },
     { name: "payments-reminder-client", from: "src/capabilities/payments/stripe-onboarding-reminder.ts", ...client, link: `${site}/payments-reminder/stop/` },
+    { name: "confirm-reminder-one", from: "src/capabilities/payments/stripe-confirm-reminder.ts", ...waitingOne, link: `${site}/approvals/cf_` },
+    { name: "confirm-reminder-several", from: "src/capabilities/payments/stripe-confirm-reminder.ts", ...waitingSeveral, link: `${site}/approvals` },
     // (sent in OpenPolsia's look only: to the admins)
     { name: "owner-alert", from: "src/platform/owner-alert.ts", ...alertMail("Openprovider balance is low", `<p>12.00 left. Renewals and purchases there fail without it: <a href="${site}/admin/domains">top it up</a>.</p>`, brand), link: `${site}/admin/domains` }
   ];
@@ -111,6 +115,14 @@ for (const [brand, list] of all)
       assert.doesNotMatch(s.html, /undefined|\[object|\{\{/);
       assert.doesNotMatch(s.text, /<[a-z]/i, "the text part is text");
     });
+
+await test("the confirm reminder's footer, one request or several: at most one of these emails a day", async () => {
+  for (const m of await sampleConfirmReminders("secret", ALL_BRANDS[0])) {
+    assert.match(m.text, /\nAt most one of these emails a day\. Stop these reminders: https:\/\//);
+    assert.match(m.html, /At most one of these emails a day\. <a href="[^"]+"[^>]*>Stop these reminders<\/a>/);
+    assert.doesNotMatch(m.text + m.html, /One email per request/);
+  }
+});
 
 // ---------- The layout itself ----------
 

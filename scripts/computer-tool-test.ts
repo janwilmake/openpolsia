@@ -13,12 +13,14 @@
 //
 // Run: node scripts/check.mjs computer-tool
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { lookAt } from "../src/capabilities/computer/computer-look";
 import { SELLER, computerWorld, later } from "./computer-fake";
 import { fakeCompany } from "./app-fakes";
 import { fileObjects } from "./file-index-fakes";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
-import { MIN } from "../src/capabilities/computer/computer-rules";
+import { MIN, WAIT } from "../src/capabilities/computer/computer-rules";
 import { mcpContext, mcpRunTool, type McpCaller, type McpDeps } from "../src/mcp/mcp-tools";
 import { computerDoor, computerTool } from "../src/mcp/tools/computer";
 import { handleMcpFileLink } from "../src/mcp/mcp-files";
@@ -221,6 +223,8 @@ await test("a longer job gets the next block by itself; each block counts once",
   const x = world();
   const run = x.side.call({ command: "sleep 2; echo end" });
   await until(() => x.own("side")?.q("SELECT 1 FROM jobs WHERE state = 'running'").length, "running");
+  // (really: on a busy machine it takes a moment, and after the jump it would count as gone)
+  await until(() => readdirSync(x.own("side").box.path("../ctl")).some((f) => f.endsWith(".pid")), "started");
   later(9 * MIN + 30_000);
   await x.own("side").storage.setAlarm(Date.now());
   await until(() => x.calls.filter((c) => c.op === "hold").length === 2, "a second block");
@@ -494,6 +498,115 @@ await test("off: a one-off call counts one minute, not the idle ones too; not wh
   assert.ok(Math.abs(x.side.used().used - 0.02) < 1e-9, String(x.side.used().used));
 });
 
+await test("off with a start longer than the call waits: it goes off by itself once the job is done well and saved, and a later answer has the look; not when it failed, nor when another job came after", async () => {
+  const x = world();
+  const ffmpeg = (process.env.PATH ?? "").split(":").some((d) => existsSync(d + "/ffmpeg"));
+  const caller = { userId: "u_jan", grantId: "g-side", client: "Claude", origin: ORIGIN, role: "owner" } as McpCaller;
+  const short = (args: any) => (computerTool(mcpContext(x.side.deps, caller), 0) as any).execute(args);
+  const state = async () => (await x.own("side").storage.get("s")).phase;
+  const on = async () => [await state(), x.own("side").box.running];
+  const picture = ffmpeg ? "ffmpeg -v error -f lavfi -i testsrc=s=320x240 -frames:v 1 p.png" : "echo no > p.png";
+  const a = await short({ command: `${picture}; echo done > r.txt; echo ${"long ".repeat(30)}`, save: { "r.txt": "r.txt" }, look: "p.png", off: true });
+  assert.ok(["queued", "running"].includes(a.state), JSON.stringify(a));
+  assert.match(a.next, /goes off by itself soon after it is done well; what look shows is kept/);
+  // No further call: the job ends, is saved, and the computer goes off
+  await until(() => x.own("side").q("SELECT 1 FROM jobs WHERE state = 'done'").length, "done");
+  assert.equal(x.side.doc("r.txt"), "done\n");
+  assert.deepEqual(await on(), ["ready", true], "a moment for one who comes to look");
+  later(WAIT.off + 6000);
+  await until(async () => (await state()) === "off" && !x.side.used().held, "off");
+  const { started } = x.own("side").box;
+  const l = await x.side.raw({ job: a.job, look: "p.png" });
+  const said = JSON.parse(l.content[0].text);
+  assert.deepEqual([said.state, said.computer, started.length], ["done", "off", 1]);
+  assert.match(said.command, /^.{79}…$/);
+  if (ffmpeg) assert.equal(l.content[1]?.mimeType, "image/jpeg", l.content[0].text);
+  assert.equal(started.length, ffmpeg ? 1 : started.length, "the look started nothing");
+  // Failed: it stays on, as when the answer waits for it
+  const after = async (args: object, what: string) => {
+    await short(args);
+    await until(() => !x.own("side").q("SELECT 1 FROM jobs WHERE state IN ('queued', 'running')").length, what);
+    later(WAIT.off + 6000);
+    await new Promise((r) => setTimeout(r, 700));
+    return on();
+  };
+  assert.deepEqual(await after({ command: "sleep 0.5; exit 1", off: true }, "failed"), ["ready", true]);
+  await short({ command: "sleep 0.5; echo one", off: true });
+  assert.deepEqual(await after({ command: "sleep 1.5; echo two" }, "both"), ["ready", true], "another job came after it");
+  assert.equal((await after({ command: "sleep 0.5; echo three", off: true }, "three"))[0] === "ready", false);
+});
+
+await test("off: a look that failed before it isn't kept; off: false takes the wish back; the same command from another chat doesn't bring it", async () => {
+  const x = world();
+  const caller = { userId: "u_jan", grantId: "g-side", client: "Claude", origin: ORIGIN, role: "owner" } as McpCaller;
+  const ask = (args: any, wait = 0) => (computerTool(mcpContext(x.side.deps, caller), wait) as any).execute(args);
+  const phase = async () => (await x.own("side").storage.get("s")).phase;
+  const idle = () => until(() => !x.own("side").q("SELECT 1 FROM jobs WHERE state IN ('queued', 'running')").length, "idle");
+  const later30 = async () => {
+    later(WAIT.off + 6000);
+    await new Promise((r) => setTimeout(r, 700));
+    return phase();
+  };
+  await x.side.call({ command: "true" });
+  const back = await ask({ command: "sleep 0.5; echo back", off: true });
+  assert.match(back.next, /goes off by itself/);
+  assert.doesNotMatch((await ask({ job: back.job, off: false })).next, /goes off/);
+  await idle();
+  assert.equal(await later30(), "ready", "taken back");
+  await ask({ command: "sleep 1; echo same" });
+  const b = await ask({ command: "sleep 1; echo same", off: true }, 10_000);
+  assert.deepEqual([b.state, b.computer], ["done", "on"], "it ended while the second chat waited");
+  assert.equal(await later30(), "ready", "the first chat didn't ask for it");
+  const { box } = x.own("side");
+  const exec = box.exec;
+  box.exec = async (cmd: string[], o: any) => {
+    if (/peek\.err/.test(cmd.join(" "))) throw new Error("blip");
+    return exec(cmd, o);
+  };
+  const a = await ask({ command: "sleep 0.5; echo hi", look: "p.png", off: true });
+  await idle();
+  later(WAIT.off + 6000);
+  await until(async () => (await phase()) === "off", "off");
+  assert.equal(await x.own("side").storage.get("seen"), undefined);
+  box.exec = exec;
+  assert.match((await ask({ job: a.job, look: "p.png" })).look, /starts again/);
+});
+
+await test("a job that ends while it is asked how it does: done, not gone without an exit code", async () => {
+  const x = world();
+  await x.side.call({ command: "true" });
+  const { box } = x.own("side");
+  const exec = box.exec;
+  // (a second after each file that is read)
+  box.exec = async (cmd: string[], o: any) => exec(/\.exit 2>/.test(cmd.join(" ")) ? ["sh", "-c", `cat() { command cat "$@"; r=$?; sleep 1; return $r; }; ${cmd.at(-1)}`] : cmd, o);
+  const run = x.side.call({ command: "sleep 3; echo end" });
+  await until(() => readdirSync(box.path("../ctl")).filter((f) => f.endsWith(".pid")).length === 2, "started");
+  later(6000);
+  const a = await toEnd(x, run);
+  assert.deepEqual([a.state, a.output], ["done", "end"]);
+});
+
+await test("a start that takes long on a busy computer: the job isn't called gone while it starts", async () => {
+  const x = world();
+  await x.side.call({ command: "true" });
+  const { box } = x.own("side");
+  const exec = box.exec;
+  let polls = 0;
+  box.exec = async (cmd: string[], o: any) => {
+    const c = cmd.join(" ");
+    if (/\.exit 2>/.test(c)) polls++;
+    if (/setsid/.test(c)) {
+      later(6000);
+      polls = 0;
+      await new Promise((r) => setTimeout(r, 1200));
+    }
+    return exec(cmd, o);
+  };
+  const a = await toEnd(x, x.side.call({ command: "sleep 0.5; echo there" }));
+  assert.deepEqual([a.state, a.output], ["done", "there"]);
+  assert.ok(polls, "asked meanwhile");
+});
+
 await test("an answer got lost and the job ended: job \"last\" has it, without running again", async () => {
   const x = world();
   assert.match((await x.side.call({ job: "last" })).error, /no earlier job/);
@@ -609,11 +722,51 @@ await test("a slow answer to a command's start: its result is still saved once",
   assert.equal(x.calls.filter((c) => c.op === "save").length, 1);
 });
 
+await test("a company file that comes in only halfway: the one that was there stays, and no half file", async () => {
+  const x = world();
+  await x.side.call({ command: "echo before > i.txt" });
+  const { box } = x.own("side");
+  const exec = box.exec;
+  box.exec = async (cmd: string[], o: any) => exec(/cat >> .*\.part/.test(cmd.join(" ")) ? ["sh", "-c", `${cmd.at(-1)}; exit 1`] : cmd, o);
+  x.side.write("i.txt", "after");
+  const a = await x.side.call({ command: "true", files: ["i.txt"] });
+  assert.match(a.note, /i\.txt couldn't be written/);
+  assert.equal(readFileSync(box.path("i.txt"), "utf8"), "before\n");
+  assert.deepEqual(readdirSync(box.path("")).filter((f) => /i\.txt|\.part$/.test(f)), ["i.txt"]);
+  box.exec = exec;
+  assert.equal((await x.side.call({ command: "cat i.txt", files: ["i.txt"] })).output, "after");
+});
+
+await test("a company file onto what is there: a script stays one, a link is written through, a folder and a link out of /work are refused, a long name works", async () => {
+  const x = world();
+  await x.side.call({ command: `mkdir d dir; printf 'echo old' > s.sh; chmod 750 s.sh; echo t > "dir/the target"; ln -s "dir/the target" l; ln -s dir m; echo keep > ../out; ln -s ../out o; ln -s no/where n; echo f > f` });
+  const { box } = x.own("side");
+  const long = "n".repeat(236) + ".txt";
+  for (const f of ["d", "s.sh", "l", "m/in.txt", "o", "n", "f/x", long, "é".repeat(130)]) x.side.write(f, "echo new");
+  const put = (f: string, command = "true") => x.side.call({ command, files: [f] });
+  assert.equal((await put("s.sh", "./s.sh")).output, "new");
+  assert.equal(statSync(box.path("s.sh")).mode & 0o777, 0o750);
+  assert.equal((await put("l", "cat l")).output, "echo new");
+  assert.ok(lstatSync(box.path("l")).isSymbolicLink());
+  assert.equal(readFileSync(box.path("dir/the target"), "utf8"), "echo new");
+  assert.equal((await put("m/in.txt", "cat dir/in.txt")).output, "echo new");
+  assert.equal((await put(long)).state, "done");
+  assert.equal(readFileSync(box.path(long), "utf8"), "echo new");
+  for (const [f, why] of [["d", /^d: "d" is a folder/], ["o", /outside \/work/], ["n", /leads nowhere/], ["f/x", /one of its folders is a file/], ["é".repeat(130), /too long/]] as const) {
+    const a = await put(f);
+    assert.equal(a.state, "failed", f);
+    assert.match(a.note.split("\n")[1], why);
+  }
+  assert.equal(readFileSync(box.path("../out"), "utf8"), "keep\n");
+  assert.deepEqual([...readdirSync(box.path("d")), ...readdirSync(box.path("")), ...readdirSync(box.path("dir"))].filter((f) => f.endsWith(".part")), []);
+  assert.deepEqual(readdirSync(box.path("d")), []);
+});
+
 await test("a command's file on its way when our server restarted twice: said, and no half file stays", async () => {
   const x = world();
   const { job } = await x.side.call({ command: "true" });
   const { box, storage } = x.own("side");
-  const half = box.path(`in/v.mov.${job}.part`);
+  const half = box.path(`in/.${job}.part`);
   mkdirSync(box.path("in"));
   writeFileSync(half, "half");
   storage.db.prepare("UPDATE jobs SET state = 'running', tries = 2, arg = json_set(arg, '$.step', 'in', '$.files', json('[\"in/v.mov\"]')) WHERE id = ?").run(job);
@@ -640,6 +793,29 @@ await test("look: the result as an image in the answer (with ffmpeg here), or wh
     const a = await x.side.raw({ command: cmd, look: out });
     assert.deepEqual([a.content[1]?.type, a.content[1]?.mimeType, a.content[1]?.data.slice(0, 4)], ["image", "image/jpeg", "/9j/"], a.content[0].text);
   }
+});
+
+await test("look at: moments or a piece of a video; anything else is refused before a computer starts", async () => {
+  assert.deepEqual(["1.5, 0:12", "0:01:02.5", "0:10-0:20", "3-4.5"].map(lookAt), [{ at: [1.5, 12] }, { at: [62.5] }, { from: 10, to: 20 }, { from: 3, to: 4.5 }]);
+  assert.deepEqual(["", "end", "5-3", "1-2-3", "0:00-5:01", "1,,2", "1;rm", Array(25).fill("1").join(",")].map(lookAt), Array(8).fill(null));
+  const x = world();
+  assert.match((await x.side.call({ command: "true", look: "v.mp4", at: "5-3" })).error, /moments like/);
+  assert.match((await x.side.call({ command: "true", at: "1" })).error, /goes with look/);
+  assert.equal(x.own("side").box?.started.length ?? 0, 0);
+  const ready = spawnSync("sh", ["-c", "command -v ffmpeg && python3 -c 'import numpy, PIL'"]).status === 0;
+  if (!ready) return console.log("SKIPPED the pictures: no ffmpeg, numpy or Pillow here");
+  await x.side.call({ command: "ffmpeg -v error -f lavfi -i testsrc=s=320x240:d=3 -f lavfi -i sine=d=3 -pix_fmt yuv420p v.mp4" });
+  const wide = async (at?: string) => {
+    const a = await x.side.raw({ command: `true ${at}`, look: "v.mp4", ...(at ? { at } : {}) });
+    assert.equal(a.content[1]?.mimeType, "image/jpeg", a.content[0].text);
+    const jpg = Buffer.from(a.content[1].data, "base64");
+    // (its size is after the SOF mark)
+    const i = jpg.indexOf(Buffer.from([0xff, 0xc0]));
+    return [jpg.readUInt16BE(i + 7), jpg.readUInt16BE(i + 5)].join("x");
+  };
+  const all = [await wide(), await wide("0.5,2"), await wide("1-2")];
+  assert.equal(new Set(all).size, 3, `three pictures: ${all}`);
+  assert.match(JSON.parse((await x.side.raw({ command: "true", look: "v.mp4", at: "0:20-0:30" })).content[0].text).look, /ends at 0:03/);
 });
 
 for (const w of worlds) await w.stop();

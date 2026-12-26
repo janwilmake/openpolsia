@@ -1,0 +1,24 @@
+#!/bin/bash
+# hyperframes: HTML and CSS animation to video, on this computer (install.txt).
+# What sends a project or a message to its maker's site or a cloud: not from here
+for word in "$@"; do
+  case "$word" in publish | share | cloud | cloudrun | lambda | auth | billing | feedback)
+    echo "hyperframes $word isn't there on this computer: it sends to another company's site. Render here with: hyperframes render <folder> -o film.mp4 (a folder of that name: ./$word)" >&2
+    exit 2 ;;
+  esac
+done
+here=$(cd "$(dirname "$0")" && pwd)
+bash "$here/install.sh" animate || exit 1
+home=/opt/computer/animate
+chrome=/usr/lib/chromium/chromium-headless-shell
+export PRODUCER_HEADLESS_SHELL_PATH=$chrome HYPERFRAMES_BROWSER_PATH=$chrome HYPERFRAMES_NO_AUTO_INSTALL=1 HYPERFRAMES_SKIP_SKILLS=1
+# It refuses to work while / belongs to another account
+chown root:root / 2>/dev/null; chmod 755 / 2>/dev/null
+# Chrome has a list of its own of who it trusts: our filter's certificate is of this machine
+ca=/etc/cloudflare/certs/cloudflare-containers-ca.crt
+if [ -f "$ca" ] && [ ! -f "$HOME/.pki/nssdb/way" ]; then
+  mkdir -p "$HOME/.pki/nssdb"
+  certutil -d "sql:$HOME/.pki/nssdb" -N --empty-password 2>/dev/null
+  certutil -d "sql:$HOME/.pki/nssdb" -A -t C,, -n way -i "$ca" && touch "$HOME/.pki/nssdb/way"
+fi
+exec "$home/node_modules/.bin/hyperframes" "$@"
