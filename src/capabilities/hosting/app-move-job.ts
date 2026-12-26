@@ -281,9 +281,6 @@ interface JobState {
   freezing?: { rid: number; started: number; renewal: boolean; back: Phase; held?: boolean } | null;
   frozenUntil?: number | null;
   frozenAt?: number | null;
-  /** Freezes in a row that found an object busy, and the next not before */
-  freezeFails?: number;
-  freezeAfter?: number | null;
   tries?: number;
   /** The switch's domains, recorded before they switch (a step cut off
    *  after it finds them here: finished, or switched back) */
@@ -328,6 +325,9 @@ interface JobState {
    *  all the time ends in the freeze instead of being copied again forever
    *  while it runs; one written once is simply copied again at once */
   tried?: { round: number; n: Record<string, number> } | null;
+  /** Freezes in a row that found an object busy, and the next not before */
+  freezeFails?: number;
+  freezeAfter?: number | null;
 }
 
 interface JobRow {
@@ -760,7 +760,7 @@ export function moveJobStatus(sql: any, a: { job?: string; name?: string }): Rec
     status: r.status,
     ...(r.cancel && r.status === "running" ? { cancelling: true } : {}),
     phase: state?.phase || "",
-    step: phaseWords(state, r.status) + (r.status === "running" && state?.callCap && Number(r.next_at) > Date.now() && /Subrequest depth/i.test(String(r.last_error || "")) ? ` (resting until ${new Date(Number(r.next_at)).toISOString().slice(11, 19)} UTC: Cloudflare's call depth)` : "") + (r.status === "running" && state?.freezeAfter && state.freezeAfter > Date.now() ? ` (the app was too busy to freeze: writes work, it tries again at ${new Date(state.freezeAfter).toISOString().slice(11, 19)} UTC)` : ""),
+    step: phaseWords(state, r.status) + (r.status === "running" && state?.callCap && Number(r.next_at) > Date.now() && /Subrequest depth/i.test(String(r.last_error || "")) ? ` (resting until ${new Date(Number(r.next_at)).toISOString().slice(11, 19)} UTC: Cloudflare's call depth)` : ""),
     progress: { objects: `${r.objects_done} of ${r.objects}`, dataMB: `${mb(r.bytes_done)} of ${mb(r.bytes)}`, files: `${r.files_done} of ${r.files}` },
     ...(left !== null ? { minutesLeft: left } : {}),
     ...(state?.frozenAt && r.status === "running" && ["freeze", "verify", "restart", "alarms", "final", "switch"].includes(state.phase) ? { readOnlySince: new Date(state.frozenAt).toISOString() } : {}),
@@ -781,6 +781,8 @@ function phaseWords(s: JobState | null, status?: string): string {
     case "objects":
       return `copying its data while it runs (round ${(s.round || 0) + 1})`;
     case "scan":
+      // (Waiting after a freeze that found it busy: tooBusy)
+      if (status === "running" && s.freezeAfter && s.freezeAfter > Date.now()) return `the app was too busy to freeze: writes work, it tries again at ${new Date(s.freezeAfter).toISOString().slice(11, 19)} UTC`;
       return "checking what was written meanwhile";
     case "delta":
     case "prune":
