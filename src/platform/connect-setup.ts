@@ -14,10 +14,17 @@
 // - Voice (a Claude connection only): Always allow (/help#voice) and
 //   Confirm in the chat (/account).
 // Signed in, the company's owner only; no company named: the one used last.
+// With its setup plan read in time (setup-plan.ts planFor): the Setup card
+// (setup-card.ts) in place of the rows, each row's controls under its item
+// (the networks under socials, Get paid under payments, the daily ideas'
+// button, voice's two halves); a row the plan doesn't have stays below it.
+// Not read in time: the rows, as before.
 import { reserveDailyLimit } from "./caps";
 import { usableGrant } from "./claude-org";
 import { founderNow, keepStep, setupFactsOf, setupOpen, SETUP_PATH, STEPS } from "./founder-step";
 import { ideasStatus } from "./ideas/state";
+import { hideItem, planFor } from "./setup-plan";
+import { companyPath } from "./company-path";
 import { nextLine, ROUTINES_LINE, ROUTINES_SCRIPT, type RoutinesButton } from "./pages/routines-button";
 import { connectBody, SETUP_NETWORKS, type Owned } from "./pages/connect-rows";
 import type { Brand } from "./brand";
@@ -34,6 +41,9 @@ async function ownedCompanies(env: Pick<Env, "DB">, userId: string): Promise<Own
   return (results ?? []).filter((c) => !!c.slug);
 }
 
+/** How long a page waits for the setup plan (the company page's too: worker.ts) */
+export const PLAN_WAIT_MS = 800;
+
 export type ConnectPage = { redirect: string } | { body: string; scripts: string[] };
 
 /** GET /connect: the page (signed in; the caller checks) */
@@ -47,6 +57,8 @@ export async function connectPage(
   const company = asked ? owned.find((c) => c.slug === asked || c.id === asked) : owned[0];
   // Not theirs (or someone else's: a member's has no setup here): their own list
   if (!company) return { redirect: SETUP_PATH };
+  // The plan, read meanwhile (its own object too, in a short wait: a slow one leaves the rows)
+  const plan = planFor(env, { companyId: company.id, object: true, waitMs: PLAN_WAIT_MS });
   // Worked out now, and kept: the next chat's list is this one
   const f = await founderNow(env, o.userId);
   if (f && o.waitUntil) o.waitUntil(keepStep(env.DB, f).catch((e) => console.error("founder step not kept", String(e).slice(0, 120))));
@@ -68,7 +80,8 @@ export async function connectPage(
       networks: networksFor({ claude }, SETUP_NETWORKS.filter(isSocialNetwork)).filter((n) => linkConnectable(env, n)).map((n) => ({ id: n, label: NETWORK_LABEL[n] })),
       connected: connected.map((n) => ({ id: n, label: NETWORK_LABEL[n] })),
       routines: { ...o.routines, ideas },
-      error: o.error
+      error: o.error,
+      plan: await plan
     },
     o.brand
   );
@@ -92,4 +105,20 @@ export async function connectPost(env: Env, o: { userId: string; fields: URLSear
   if (!(await reserveDailyLimit(env.DB, `social_connect_links:${grant}`, CONNECT_LINKS_PER_DAY))) return { error: `${CONNECT_LINKS_PER_DAY} connect links today is the most. Try again tomorrow.`, company: back };
   const made = await createConnectLink(env.DB, o.origin, { grantId: grant, companyId: company.id, network });
   return { to: made.path };
+}
+
+/** POST SETUP_HIDE_PATH (company, item, undo): the Setup card's "Not for
+ *  us", or its undo (setup-plan.ts hideItem), by the company's owner only
+ *  (signed in and same origin: the caller, worker.ts isCrossSiteWrite).
+ *  Back to the page it came from: the company's page or /connect. */
+export async function setupHidePost(env: Pick<Env, "DB">, o: { userId: string; fields: URLSearchParams; referer: string | null; origin: string }): Promise<{ to: string } | { error: string; status: number }> {
+  const companyId = String(o.fields.get("company") || "");
+  const item = String(o.fields.get("item") || "");
+  const company = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, o.userId).first<{ id: string; slug: string }>();
+  if (!company) return { error: "Not your company.", status: 404 };
+  const done = await hideItem(env.DB, company.id, item, !o.fields.get("undo"));
+  if ("error" in done) return { error: done.error, status: 400 };
+  const from = o.referer && URL.canParse(o.referer) ? new URL(o.referer) : null;
+  const back = from?.origin === o.origin && (/^\/dashboard\/[^/]+$/.test(from.pathname) || from.pathname === SETUP_PATH) ? from.pathname + from.search : companyPath(company);
+  return { to: back };
 }

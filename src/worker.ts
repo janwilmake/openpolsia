@@ -109,7 +109,9 @@ import { LARGE_UPLOAD, handleLargeUpload, sweepLargeUploads } from "./mcp/mcp-up
 import { handleUploadFiles, UPLOAD_FILES_PATH } from "./mcp/mcp-upload-files";
 import { handleMcpSecretLink, SECRET_LINK_PATH } from "./mcp/mcp-secret";
 import { connectOrigin, handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capabilities/social/social-connect";
-import { connectPage, connectPost, SETUP_PATH } from "./platform/connect-setup";
+import { connectPage, connectPost, PLAN_WAIT_MS, SETUP_PATH, setupHidePost } from "./platform/connect-setup";
+import { SETUP_HIDE_PATH } from "./platform/pages/setup-card";
+import { planFor } from "./platform/setup-plan";
 import { pruneLinkedInPageChoices } from "./capabilities/social/social";
 import { pruneSocialLinkRows, socialLinkDigests } from "./capabilities/social/social-link";
 import { unipileTick } from "./capabilities/social/unipile";
@@ -1359,9 +1361,10 @@ const worker = {
         const dpa = await Promise.all([lastDpa(env.DB, company.id), dpaText(env)])
           .then(([last, now]) => ({ last, changed: dpaChanged(last, now) }))
           .catch(() => null);
-        // Its one next step (founder-step.ts), for the owner: the Next line, in the AI they used last
-        const [step, clients] = company.role === "owner" ? await Promise.all([dashboardStep(env, session.user.id, Date.now(), company.id), connectedClients(env.DB, session.user.id).catch(() => [])]) : [null, []];
-        return html(companyPageHTML({ ...page, notice: movedNotice(url.searchParams), company, step, routines: { clients, lang: langOf(request), phone: isPhone(request) }, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, outsideEu, forward, revenue, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
+        // Its one next step (founder-step.ts) and its setup plan (setup-plan.ts), for the owner: the
+        // Setup card, with the Next line above it for a step that guards the plan, in the AI they used last
+        const [step, clients, setup] = company.role === "owner" ? await Promise.all([dashboardStep(env, session.user.id, Date.now(), company.id), connectedClients(env.DB, session.user.id).catch(() => []), planFor(env, { companyId: company.id, object: true, waitMs: PLAN_WAIT_MS })]) : [null, [], null];
+        return html(companyPageHTML({ ...page, notice: movedNotice(url.searchParams), company, step, setup, routines: { clients, lang: langOf(request), phone: isPhone(request) }, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, outsideEu, forward, revenue, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
       const [companies, loose, clients, ideas, last, founder, country] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),
@@ -1405,6 +1408,20 @@ const worker = {
       // Back to the page it was on (a company's has its own Next line)
       const from = URL.canParse(request.headers.get("referer") || "") ? new URL(request.headers.get("referer")!) : null;
       return new Response(null, { status: 303, headers: { Location: from?.origin === url.origin && /^\/dashboard(\/[^/]+)?$/.test(from.pathname) ? from.pathname : "/dashboard", "Cache-Control": "no-store" } });
+    }
+
+    // --- The Setup card's "Not for us", or its undo (connect-setup.ts
+    // setupHidePost): signed in, same origin (isCrossSiteWrite), the owner ---
+    if (url.pathname === SETUP_HIDE_PATH && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) {
+        request.body?.cancel().catch(() => {});
+        return signInRedirect(request, "/dashboard");
+      }
+      const fields = new URLSearchParams(await request.text().catch(() => ""));
+      const out = await setupHidePost(env, { userId: session.user.id, fields, referer: request.headers.get("referer"), origin: url.origin });
+      if ("error" in out) return new Response(out.error, { status: out.status, headers: { "Content-Type": "text/plain;charset=utf-8", "Cache-Control": "no-store" } });
+      return new Response(null, { status: 303, headers: { Location: out.to, "Cache-Control": "no-store" } });
     }
 
     // --- The Next line's quiet answer: "Always allow is on", which we can't

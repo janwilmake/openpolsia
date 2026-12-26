@@ -17,7 +17,10 @@
 //   daily ideas (routines-button.ts) and Add to ▾. With none: the interview (first-run.ts) for who has nothing yet
 //   (waitlist.ts standing), their open invites, else the signed-in address and Get started; and Use
 //   another account (Log out, then the sign-in page).
-// - /dashboard/<company>: one company (the EU mark in its header, too): its addresses (own domains with
+// - /dashboard/<company>: one company (the EU mark in its header, too):
+//   for the owner its Setup card (setup-card.ts: the setup plan's open
+//   items, one Set up button, the done line, Not for us), with the Next
+//   line above it only for a step that guards the plan; its addresses (own domains with
 //   live or pending, a pending one with where the app runs meanwhile, and
 //   a link to each one's settings, the parked domains, the apps-domain
 //   address, the email address), its live apps (each to its live
@@ -55,6 +58,8 @@ import { CHEVRON, ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, nextLine, prompt
 import { forCompany, stepOfId, type StepId } from "../founder-step";
 import { GET_PAID_BUTTON, GET_PAID_CSS, getPaidLines, type PayCountry } from "./get-paid-button";
 import { CONNECT_CSS } from "./connect-rows";
+import { SETUP_CARD_CSS, isGuard, setupCard } from "./setup-card";
+import type { PlanRow } from "../setup-plan";
 import { GET_PAID_PATH } from "../founder-step";
 import { PERSONAL_SOCIALS_CSS, networkIcon, personalSocialsHTML } from "./personal-socials";
 import { claudeAddUrl } from "./site-kit";
@@ -481,7 +486,7 @@ ${PERSONAL_SOCIALS_CSS}/* a company under another (company-tree.ts): indented, t
   .rows.cos li.d3{margin-left:36px}
   .rows.cos li.d1::before,.rows.cos li.d2::before,.rows.cos li.d3::before{left:-9px;width:5px}
 }
-${ACCOUNT_NAV_CSS}${SITE_CHROME_CSS}${ALSO_CSS}${ROUTINES_CSS}${GET_PAID_CSS}${CONNECT_CSS}${EU_MARK_CSS}.rows .co .eu{margin-left:-2px}`;
+${ACCOUNT_NAV_CSS}${SITE_CHROME_CSS}${ALSO_CSS}${ROUTINES_CSS}${GET_PAID_CSS}${CONNECT_CSS}${SETUP_CARD_CSS}${EU_MARK_CSS}.rows .co .eu{margin-left:-2px}`;
 
 /** A repo (a branch) */
 const REPO_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Repos" role="img"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="7" r="2.2"/><path d="M6 7.2v9.6M18 9.2c0 4.8-12 3-12 7.6"/></svg>`;
@@ -1029,11 +1034,16 @@ const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escape
  *  forward: its email also goes to the owner's own mailbox, for the owner.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** An EU company's services outside the EU (outside-eu.ts) */ outsideEu?: { on: boolean; at: string | null } | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** An EU company's services outside the EU (outside-eu.ts) */ outsideEu?: { on: boolean; at: string | null } | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton; /** Its setup plan (setup-plan.ts planFor), the owner's; null: not read in time */ setup?: { rows: PlanRow[]; hidden: Record<string, string> } | null }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   // (orders without Stripe: the way to Stripe for a business in another country stays, as on the list)
-  const next = (i.step === "order" ? `<div class="gpn"><span class="gpc"><a href="${GET_PAID_PATH}?company=${encodeURIComponent(c.id)}&amp;pick=1">Business in another country?</a></span></div>` : "") + nextLine(forCompany(stepOfId(i.step), c.name), i.routines, brand, i.step);
+  const elsewhere = `<a href="${GET_PAID_PATH}?company=${encodeURIComponent(c.id)}&amp;pick=1">Business in another country?</a>`;
+  // The Setup card (setup-card.ts) takes the Next line's place; a step that
+  // guards the plan stays above it. The plan not read in time: the Next line
+  const plan = c.role === "owner" && i.setup ? i.setup : null;
+  const card = plan ? setupCard({ company: c, rows: plan.rows, hidden: plan.hidden, routines: i.routines, controls: { orders: `<span class="gpc">${elsewhere}</span>` } }, brand) : "";
+  const next = plan && !isGuard(i.step) ? "" : (i.step === "order" ? `<div class="gpn"><span class="gpc">${elsewhere}</span></div>` : "") + nextLine(forCompany(stepOfId(i.step), c.name), i.routines, brand, i.step);
   const admin = c.role === "owner" || c.role === "admin";
   const own = c.domains
     .map(
@@ -1053,7 +1063,7 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
   ].filter(Boolean);
   const body = `${lines(i.notice, i.terms)}<p class="crumb"><a href="/dashboard">Companies</a> /</p>
 <div class="head"><h1>${escapeHtml(c.name)}${euMark(c.eu)}</h1>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</div>
-${next ? ROUTINES_LINE + next : ""}<div class="card"><h2>Addresses</h2><ul class="rows adr">${own}${c.parked
+${next || card ? ROUTINES_LINE + next + card : ""}<div class="card"><h2>Addresses</h2><ul class="rows adr">${own}${c.parked
     .map((p) => `<li><span class="name">${escapeHtml(p.domain)}</span><span class="end">parked${p.ends ? ` · ${parkedWhen(p)}` : ""}</span></li>`)
     .join("")}${c.site?.live ? `<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li>` : ""}<li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li>${
     i.forward ? `<li><label class="sw fwd"><input type="checkbox" role="switch" data-company="${escapeHtml(c.id)}"${i.forward.on ? " checked" : ""} onchange="ownerMail(this)"><span>Forward to ${escapeHtml(i.forward.to)}</span></label></li>` : ""
@@ -1070,7 +1080,7 @@ ${next ? ROUTINES_LINE + next : ""}<div class="card"><h2>Addresses</h2><ul class
   }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.outsideEu ? outsideEuRow(c.id, i.outsideEu, c.role) : ""}${i.dpa ? dpaCard(c, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
-  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", i.forward ? OWNER_MAIL_SCRIPT : "", i.revenue?.owner ? REVENUE_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
+  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", i.forward ? OWNER_MAIL_SCRIPT : "", i.revenue?.owner ? REVENUE_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next || card ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
 }
 
 /** The Team card (the owner's, only where someone else may pay:
