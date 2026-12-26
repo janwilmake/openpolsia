@@ -2,8 +2,9 @@
 // real handleApprovals, the migrations on Node's SQLite as D1, and per company
 // an object that keeps its cards in SQLite and decides them with the real code
 // (linkCardDecision, postSeenOf, postsWaiting); only the network a post goes
-// to is pretend. D1 and the object can take a while per call (lag), as they do
-// away from Node, and each call is counted.
+// to is pretend. D1 and the object can take a while per call (lag; claim: the
+// object, from a decision until its card says "sending"), as they do away from
+// Node, and each call is counted.
 import { readFileSync, readdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -27,7 +28,9 @@ export function approvalsWorld() {
 
   const w = {
     main,
-    lag: { d1: 0, object: 0 },
+    lag: { d1: 0, object: 0, claim: 0 },
+    /** The companies whose object can't be reached now */
+    down: new Set<string>(),
     calls: { d1: 0, object: 0 },
     signedIn: true,
     /** What a network does with a post, by its text */
@@ -86,13 +89,17 @@ export function approvalsWorld() {
     const rpc = <A extends any[], T>(f: (...a: A) => Promise<T> | T) => async (...a: A): Promise<T> => {
       w.calls.object++;
       if (w.lag.object) await sleep(w.lag.object);
+      if (w.down.has(id)) throw new Error("the object can't be reached");
       return f(...a);
     };
     w.objects[id] = {
       sql,
       mcpAppData: rpc(async () => (void postsWaiting(DB, id, sql), { cards: listCards(sql).filter((c) => c.status === "pending" || c.status === "sending") })),
       mcpPostSeen: rpc((_c: any, card: string) => postSeenOf(sql, publisher, card)),
-      mcpLinkCardDecision: rpc(async (_c: any, card: string, decision: any, by?: string, via = "link", seen?: string, markOnly?: boolean, approver?: string) => linkCardDecision({ sql, deps: { ...deps, approver }, id: card, decision, by, via, seen, markOnly }))
+      mcpLinkCardDecision: rpc(async (_c: any, card: string, decision: any, by?: string, via = "link", seen?: string, markOnly?: boolean, approver?: string) => {
+        if (w.lag.claim) await sleep(w.lag.claim);
+        return linkCardDecision({ sql, deps: { ...deps, approver }, id: card, decision, by, via, seen, markOnly });
+      })
     };
   }
   /** A waiting post; its id on /approvals */

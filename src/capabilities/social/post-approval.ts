@@ -18,6 +18,7 @@ import { mediaLink } from "./social-meta";
 import { xShortNote } from "./x-costs";
 import { isX, xCardCost, xCostLine } from "./x-price";
 import { b64url, sha256Hex } from "../../platform/encode";
+import { CLAIM_MS } from "../../platform/confirmations";
 import { escapeHtml, type Env } from "../../platform/types";
 import { consentPage } from "../../mcp/pages/mcp-consent";
 import { NETWORK_LOGOS, tile } from "../../platform/pages/site-kit";
@@ -93,23 +94,39 @@ export async function postSeenOf(sql: any, publisher: Parameters<typeof postSeen
 
 /** The company's waiting posts, as /approvals lists them (confirmations.ts
  *  kind "post"): a new one is added, one that went out, was rejected or
- *  scheduled leaves, one that failed comes back. Run by the company's object
- *  after its cards change (company-do.ts). No end: expires_at is far away. */
+ *  scheduled leaves, one that failed comes back. One claimed just now is on
+ *  its way to its card, which still says pending: left alone (CLAIM_MS).
+ *  Claimed longer ago without a result, its request was cut off: listed again
+ *  when its card waits, else what the card says came of it. Run by the
+ *  company's object after its cards change (company-do.ts). No end:
+ *  expires_at is far away. */
 export async function postsWaiting(db: D1Database, companyId: string, sql: any): Promise<void> {
-  const { results } = await db.prepare(`SELECT card_id FROM confirmation WHERE company_id = ? AND card_id IS NOT NULL AND kind = 'post' AND status = 'pending'`).bind(companyId).all<{ card_id: string }>();
-  const listed = new Set((results ?? []).map((r) => r.card_id));
+  const cut = Date.now() - CLAIM_MS;
+  const { results } = await db
+    .prepare(`SELECT card_id, status FROM confirmation WHERE company_id = ?1 AND card_id IS NOT NULL AND kind = 'post' AND (status = 'pending' OR (status IN ('approved', 'declined') AND result IS NULL AND decided_at < ?2))`)
+    .bind(companyId, cut)
+    .all<{ card_id: string; status: string }>();
+  const listed = new Set((results ?? []).filter((r) => r.status === "pending").map((r) => r.card_id));
   // Read after the list, so an answer meanwhile counts
   const cards = [...sql.exec("SELECT id, created_at FROM card WHERE kind = 'post' AND status = 'pending'")] as { id: string; created_at: string }[];
   const waiting = new Set(cards.map((c) => c.id));
   const add = db.prepare(
     `INSERT INTO confirmation (id, user_id, company_id, kind, card_id, status, created_at, expires_at)
        SELECT ?1, '', c.id, 'post', ?3, 'pending', ?4, ${Number.MAX_SAFE_INTEGER} FROM "company" c WHERE c.id = ?2
-     ON CONFLICT (company_id, card_id) WHERE card_id IS NOT NULL DO UPDATE SET status = 'pending', decided_at = NULL, result = NULL`
+     ON CONFLICT (company_id, card_id) WHERE card_id IS NOT NULL DO UPDATE SET status = 'pending', decided_at = NULL, result = NULL
+       WHERE confirmation.status = 'done' OR (confirmation.status != 'pending' AND (confirmation.result IS NOT NULL OR confirmation.decided_at < ?5))`
   );
   const close = db.prepare(`UPDATE confirmation SET status = 'done', decided_at = ? WHERE company_id = ? AND card_id = ? AND kind = 'post' AND status = 'pending'`);
+  const settle = db.prepare(`UPDATE confirmation SET status = ?, result = ? WHERE company_id = ? AND card_id = ? AND kind = 'post' AND status IN ('approved', 'declined') AND result IS NULL`);
+  const cameOf = (id: string) => {
+    const c = [...sql.exec("SELECT status, result FROM card WHERE id = ?", id)][0] as { status: string; result: string | null } | undefined;
+    if (c?.status === "pending" || c?.status === "sending") return [];
+    return [c?.status === "rejected" ? settle.bind("declined", "declined", companyId, id) : settle.bind(c ? "approved" : "done", (c?.result || (c?.status === "scheduled" ? "Scheduled." : c ? "Done." : "Its card is gone.")).slice(0, 500), companyId, id)];
+  };
   const run = [
-    ...cards.filter((c) => !listed.has(c.id)).map((c) => add.bind("cf_" + b64url(crypto.getRandomValues(new Uint8Array(12))), companyId, c.id, Date.parse(c.created_at) || Date.now())),
-    ...[...listed].filter((id) => !waiting.has(id)).map((id) => close.bind(Date.now(), companyId, id))
+    ...cards.filter((c) => !listed.has(c.id)).map((c) => add.bind("cf_" + b64url(crypto.getRandomValues(new Uint8Array(12))), companyId, c.id, Date.parse(c.created_at) || Date.now(), cut)),
+    ...[...listed].filter((id) => !waiting.has(id)).map((id) => close.bind(Date.now(), companyId, id)),
+    ...(results ?? []).filter((r) => r.status !== "pending").flatMap((r) => cameOf(r.card_id))
   ];
   if (run.length) await db.batch(run);
 }

@@ -169,6 +169,13 @@ export async function closeCardConfirmation(db: D1Database, companyId: string, c
     .catch(() => {});
 }
 
+/** A decision claims its row first (approved or declined, no result yet) and
+ *  settles it after. How long one may take to reach the company's object:
+ *  until then a claimed post isn't listed again; after it, one whose card
+ *  still waits was cut off, and is (post-approval.ts postsWaiting, postRows). */
+export const CLAIM_MS = 40_000;
+const CUT_OFF = "f.status IN ('approved', 'declined') AND f.result IS NULL AND f.decided_at";
+
 /** The companies whose posts user ?1 decides: their own, and those they are an admin of */
 const POSTS_OF = `SELECT id FROM "company" WHERE user_id = ?1 UNION SELECT company_id FROM company_member WHERE user_id = ?1 AND role = 'admin'`;
 
@@ -227,14 +234,15 @@ export async function inboxRows(db: D1Database, userId: string, now = Date.now()
   return results ?? [];
 }
 
-/** The posts that wait for the user, newest first */
+/** The posts that wait for the user, newest first; then the claimed ones
+ *  without a result that may have been cut off (approvals.ts cutOff) */
 export async function postRows(db: D1Database, userId: string): Promise<(ConfirmationRow & { company_name: string; company_slug: string | null })[]> {
   const { results } = await db
     .prepare(
       `SELECT f.*, c.name AS company_name, c.slug AS company_slug FROM confirmation f JOIN "company" c ON c.id = f.company_id
-        WHERE f.company_id IN (${POSTS_OF}) AND f.card_id IS NOT NULL AND f.kind = 'post' AND f.status = 'pending' ORDER BY f.created_at DESC LIMIT 100`
+        WHERE f.company_id IN (${POSTS_OF}) AND f.card_id IS NOT NULL AND f.kind = 'post' AND (f.status = 'pending' OR (${CUT_OFF} < ?2)) ORDER BY f.status = 'pending' DESC, f.created_at DESC LIMIT 100`
     )
-    .bind(userId)
+    .bind(userId, Date.now() - CLAIM_MS)
     .all<ConfirmationRow & { company_name: string; company_slug: string | null }>();
   return results ?? [];
 }
@@ -252,7 +260,7 @@ export async function confirmationOf(db: D1Database, id: string, userId: string)
 
 /** The daily cron: decided or expired a month ago, gone; and a deleted company's posts */
 export async function pruneConfirmations(db: D1Database, now = Date.now()): Promise<void> {
-  await db.prepare(`DELETE FROM confirmation WHERE expires_at < ?1 OR (kind = 'post' AND (decided_at < ?1 OR company_id NOT IN (SELECT id FROM "company")))`).bind(now - 30 * 86400_000).run();
+  await db.prepare(`DELETE FROM confirmation WHERE expires_at < ?1 OR (kind = 'post' AND ((status != 'pending' AND decided_at < ?1) OR company_id NOT IN (SELECT id FROM "company")))`).bind(now - 30 * 86400_000).run();
 }
 
 /** A card's kind of ask, in words, for the inbox */

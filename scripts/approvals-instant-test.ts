@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { approvalsWorld, SECRET } from "./approvals-fakes";
 import { stepupFor } from "./stepup-fake";
+import { postsWaiting } from "../src/capabilities/social/post-approval";
 
 let passed = 0;
 let failed = 0;
@@ -114,7 +115,7 @@ await test("changed since the page: nothing posted, the card as it is now; signe
   assert.equal((await state(w, id)).state, "out");
   w.signedIn = true;
   assert.equal(rowOf(w, id).status, "pending");
-  assert.equal((await state(w, "cf_0000000000000000")).state, "gone");
+  assert.equal((await state(w, "cf_0000000000000000")).state, "unknown");
   w.main.prepare(`UPDATE confirmation SET status = 'done' WHERE id = ?`).run(id);
   assert.deepEqual(await answer(send(w, id, f)), { state: "gone", why: "Already handled elsewhere." });
   const old = w.act("acme", "Close the shop");
@@ -148,21 +149,100 @@ await test("cut off after the browser left: the post's own card knows what came 
   const card = (id: string, status: string) => w.objects.acme.sql.exec("UPDATE card SET status = ? WHERE id = ?", status, rowOf(w, id).card_id);
   const id = await w.post("acme", "Long video");
   ago(id, 60_000);
+  /** Asked twice: the first time the company's object writes down what the card says */
+  const later = async (id: string) => (assert.equal((await state(w, id)).state, "running"), await sleep(5), state(w, id));
   card(id, "sending");
-  assert.equal((await state(w, id)).state, "running");
+  assert.equal((await later(id)).state, "running");
   card(id, "done");
-  assert.deepEqual(await state(w, id), { state: "done", was: "approved", html: "Post: Done." });
+  assert.deepEqual(await later(id), { state: "done", was: "approved", html: "Post: Done." });
+  // Rejected or scheduled meanwhile (in the chat, say): that, not "Done."
+  for (const [status, was, html] of [["rejected", "declined", "Post: declined"], ["scheduled", "approved", "Post: Scheduled."]]) {
+    const x = await w.post("acme", status);
+    ago(x, 60_000);
+    card(x, status);
+    assert.deepEqual(await later(x), { state: "done", was, html });
+  }
   const two = await w.post("acme", "Another");
   ago(two, 60_000);
-  assert.equal((await state(w, two)).state, "running", "the object lists it again first");
-  await sleep(5);
-  assert.equal((await state(w, two)).state, "waiting");
+  assert.equal((await later(two)).state, "waiting");
+  // Never lost: nobody asks, and the next visit lists it again (declined too); one claimed just now isn't
+  const [three, four, five] = [await w.post("acme", "Third"), await w.post("beta", "Fourth"), await w.post("acme", "Fifth")];
+  ago(three, 60_000);
+  ago(five, 5_000);
+  w.main.prepare(`UPDATE confirmation SET status = 'declined', decided_at = ?, result = NULL WHERE id = ?`).run(Date.now() - 60_000, four);
+  const html = await list(w);
+  assert.deepEqual([three, four, five].map((x) => html.includes(`id="${x}"`)), [true, true, false]);
+  assert.deepEqual([three, four, five].map((x) => rowOf(w, x).status), ["pending", "pending", "approved"]);
+  assert.equal((await answer(send(w, three, { decision: "approve", ...fieldsOf(html, three) }))).state, "done");
   // Never forever: something else without an answer
   const act = w.act("acme", "Close the shop");
   ago(act, 60_000);
   assert.equal((await state(w, act)).state, "running");
   ago(act, 16 * 60_000);
   assert.deepEqual([(await state(w, act)).state, rowOf(w, act).status], ["failed", "approved"], "asking writes nothing");
+});
+
+await test("six posts of one company, one after the other, while its object needs a moment before a card says it is going out: each is posted once and says so", async () => {
+  for (const claim of [650, 800]) {
+    const w = world();
+    for (let i = 0; i < 6; i++) await w.post("acme", `P${i}`, i + 1);
+    const html = await list(w);
+    const ids = w.q("SELECT id FROM confirmation ORDER BY created_at DESC").map((r) => r.id as string);
+    w.publish = async (t) => (await sleep(400), { url: `https://x.com/acme/status/${t}` });
+    w.lag = { d1: 5, object: 20, claim };
+    const all: Promise<{ state: string; html?: string; why?: string }>[] = [];
+    for (const id of ids) all.push(answer(send(w, id, { decision: "approve", ...fieldsOf(html, id) }))), await sleep(300);
+    const said = await Promise.all(all);
+    assert.deepEqual(said.map((a) => a.state), Array(6).fill("done"), JSON.stringify(said));
+    said.forEach((a, i) => assert.match(a.html!, new RegExp(`status/P${i}"`)));
+    assert.equal(w.published.length, 6);
+    assert.deepEqual(w.q("SELECT status, COUNT(*) AS n FROM confirmation WHERE result IS NOT NULL GROUP BY status"), [{ status: "approved", n: 6 }]);
+  }
+});
+
+await test("the click's own outcome counts: decided, whatever its row says by then; a row closed by its card shows what came of it; the object stopping halfway is no lost answer", async () => {
+  const w = world();
+  const id = await w.post("acme", "Hello");
+  const f = { decision: "approve", ...fieldsOf(await list(w), id) };
+  w.publish = async () => (setTimeout(() => w.main.prepare(`UPDATE confirmation SET status = 'done' WHERE id = ?`).run(id), 0), await sleep(5), { url: "https://x.com/acme/status/9" });
+  const own = await answer(send(w, id, f));
+  assert.deepEqual([own.state, own.was], ["done", "approved"]);
+  assert.match(own.html!, /status\/9"/);
+  assert.equal(rowOf(w, id).status, "done");
+  assert.match((await state(w, id)).html!, /status\/9"/);
+  const two = await w.post("acme", "Two");
+  const g = { decision: "approve", ...fieldsOf(await list(w), two) };
+  const real = w.objects.acme.mcpLinkCardDecision;
+  w.objects.acme.mcpLinkCardDecision = async () => Promise.reject(new Error("evicted"));
+  const no = await answer(send(w, two, g));
+  assert.deepEqual([no.state, no.why], ["waiting", "That didn't work. Try again."]);
+  // Tried, and when: a browser whose own answer got lost knows from this that it didn't work out
+  assert.ok((await state(w, two) as any).tried < 5000);
+  // (also when the company's object read the list just before it was put back)
+  w.main.prepare(`UPDATE confirmation SET status = 'approved' WHERE id = ?`).run(two);
+  const pass = postsWaiting({ ...w.env.DB, batch: async (l: any) => (w.main.prepare(`UPDATE confirmation SET status = 'pending' WHERE id = ?`).run(two), w.env.DB.batch(l)) }, "acme", w.objects.acme.sql);
+  await pass;
+  assert.ok((await state(w, two) as any).tried < 5000);
+  w.objects.acme.mcpLinkCardDecision = real;
+  assert.equal((await answer(send(w, two, g))).state, "done");
+});
+
+await test("a company that can't be read now: its refund request stays, says so, and is back as it was after", async () => {
+  const w = world();
+  const refund = w.stripe("acme", "Refund 5 euro", 2);
+  const other = w.stripe("beta", "Refund 6 euro", 3);
+  const post = await w.post("acme", "Hello");
+  w.down.add("acme");
+  const html = await list(w);
+  assert.match(html.split(`id="${refund}"`)[1].split("</section>")[0], /Can&#39;t be read right now|Can't be read right now/);
+  assert.match(html.split(`id="${other}"`)[1], /Refund 6 euro/);
+  assert.equal((await state(w, refund)).state, "waiting");
+  // A click then: nothing done, nothing closed
+  assert.equal((await w.ask(`/approvals/${post}`)).status, 503);
+  assert.match((await answer(send(w, post, { decision: "reject" }))).why!, /^Not now\. This can't be read right now\./);
+  assert.deepEqual([refund, post].map((x) => rowOf(w, x).status), ["pending", "pending"]);
+  w.down.clear();
+  assert.match(await list(w), /Refund 5 euro/);
 });
 
 await test("asking changes nothing; live money keeps its own page: only Review, in the list and in the answer; without the script's header everything is a page as before", async () => {
@@ -267,7 +347,8 @@ if (!CHROME) {
     };
     const POST = ".deck-in button.primary";
     const NO = ".deck-in button.no";
-    const PAUSE = 720;
+    // (the script counts 700 ms from when it saw the other card)
+    const PAUSE = 850;
 
     for (const wide of [false, true]) {
       const on = wide ? "desktop" : "phone";
@@ -335,33 +416,159 @@ if (!CHROME) {
     }
     await size(false);
 
-    await test("no answer: it asks until it knows. Lost before the server had it: the card is back; lost after: the result, posted once", async () => {
+    /** The page's clock, ahead */
+    const ahead = (ms: number) => js(`(()=>{const n=Date.now.bind(Date);Date.now=()=>n()+${ms}})()`);
+    await test("no answer: never 'not done' before the server knows. On its way for long and then posted: checking, then 'we don't know' with its card, then the result; never arrived: not done, once it can't arrive any more", async () => {
       const w = world();
-      const a = await w.post("acme", "Never arrives", 1);
-      await w.post("acme", "Answer lost", 2);
-      let how = "";
-      const s = await w.serve(async (method, path) => {
-        if (method !== "POST" && how !== "off") return null;
-        if (method === "POST" && how === "after") await send(w, path.split("/").pop()!, { decision: "approve", ...fieldsOf(await list(w), path.split("/").pop()!) });
-        return how ? "drop" : null;
+      const a = await w.post("acme", "Late one", 1);
+      await w.post("acme", "Never arrives", 2);
+      await w.post("acme", "Third", 3);
+      let how = "off";
+      let arrive = async () => {};
+      const s = await w.serve((method, path) => {
+        if (method === "POST" && how) arrive = async () => void (await send(w, a, { decision: "approve", ...fieldsOf(await list(w), path.split("/").pop()!) }));
+        return method === "POST" && how ? "drop" : null;
+      });
+      const said: string[] = [];
+      try {
+        await open(`${s.origin}/approvals`);
+        await click(POST);
+        await until(`/No answer yet, still checking/.test(document.querySelector('#runs').textContent)`);
+        assert.equal(await js(SHOWN), "Never arrives");
+        await shot("phone-7-no-answer");
+        for (const end = Date.now() + 5000; Date.now() < end; await sleep(100)) said.push(await runs());
+        assert.ok(said.every((x) => x === "No answer yet, still checking…"), said.join("\n"));
+        await ahead(10_000);
+        await until(`document.querySelector('#runs .bad.unsure')`, 6000);
+        assert.equal(await runs(), "Post on X: no answer yet, it may have gone through. Open");
+        await click("#runs .bad a");
+        await until(`${SHOWN}==='Late one'`);
+        assert.equal(await js(`document.querySelector('.c:target .failed.unsure').textContent`), "No answer yet: we don't know if this went through. Still checking.");
+        await shot("phone-9-unsure");
+        await arrive();
+        // It asks less often by now: as after a lost connection
+        await js(`void dispatchEvent(new Event('online'))`);
+        await until(`/x\\.com/.test(document.querySelector('#runs').textContent)`);
+        assert.equal(await js(`[...document.querySelectorAll('.c')].map(c=>c.querySelector('.said').textContent).join('|')`), "Never arrives|Third");
+        assert.deepEqual(w.published, ["Late one"]);
+        await sleep(PAUSE);
+        await click(POST);
+        await sleep(300);
+        await ahead(61_000);
+        await until(`/not done\\. Open/.test(document.querySelector('#runs').textContent)`);
+        how = "";
+        await click("#runs .bad a");
+        await until(`${SHOWN}==='Never arrives'`);
+        assert.equal(await js(`document.querySelector('.c:target .failed').textContent`), "Not done. Try again.");
+        assert.deepEqual(w.published, ["Late one"]);
+        await sleep(PAUSE);
+        await click(POST);
+        await until(`document.querySelectorAll('.past p').length===2`);
+        assert.deepEqual(w.published, ["Late one", "Never arrives"]);
+      } finally {
+        s.close();
+      }
+    });
+
+    await test("left before the decision got through: the next visit doesn't say 'not done' while it can still arrive, then says what came of it", async () => {
+      const w = world();
+      const a = await w.post("acme", "On its way", 1);
+      await w.post("acme", "Next", 2);
+      let held = async () => {};
+      const s = await w.serve((method, path) => {
+        if (method !== "POST") return null;
+        held = async () => void (await send(w, a, { decision: "approve", ...fieldsOf(await list(w), path.split("/").pop()!) }));
+        return "drop";
       });
       try {
         await open(`${s.origin}/approvals`);
-        how = "off";
         await click(POST);
-        await until(`/No answer yet, still checking/.test(document.querySelector('#runs').textContent)`);
-        assert.equal(await js(SHOWN), "Answer lost");
-        await shot("phone-7-no-answer");
+        await open(`${s.origin}/approvals`);
+        assert.equal(await js(SHOWN), "Next", "decided: not shown again as if nothing happened");
+        await sleep(1500);
+        assert.equal(await runs(), "No answer yet, still checking…");
+        await held();
+        await until(`/x\\.com/.test(document.querySelector('#runs').textContent)`);
+        assert.equal(await js(`localStorage.getItem('approvals')`), "[]");
+      } finally {
+        s.close();
+      }
+    });
+
+    await test("a double tap never decides the card that comes under it: Later, See all, Open, back", async () => {
+      const w = world();
+      const long = " word".repeat(900);
+      await w.post("acme", "Long" + long, 1);
+      await w.post("acme", "Not meant" + long, 2);
+      await w.post("acme", "Third" + long, 3);
+      const s = await w.serve();
+      const now = () => js(`${SHOWN}.split(' ')[0]`);
+      /** What is under the finger right after, wherever it is by then */
+      const tapNext = async () => {
+        const at = (await centre(POST)) as [number, number];
+        await press(at[0], at[1]);
+        await sleep(60);
+      };
+      try {
+        await open(`${s.origin}/approvals`);
+        await click(".deck-in a.later");
+        assert.equal(await now(), "Not");
+        await tapNext();
+        assert.equal(await now(), "Not", "Later");
         await sleep(PAUSE);
-        how = "";
-        await until(`document.querySelector('#runs .bad')`, 12000);
-        assert.equal(rowOf(w, a).status, "pending");
-        how = "after";
+        await js("location.hash='#'+document.querySelector('.c').id");
+        await tapNext();
+        assert.equal(await now(), "Long", "Open, a link to a card");
+        await sleep(PAUSE);
+        await click(".top a");
+        await tapNext();
+        await sleep(PAUSE);
+        await js("history.back()");
+        await until(`location.hash!=='#all'`);
+        await tapNext();
+        assert.equal(await js(`document.querySelectorAll('.c').length`), 3);
+        assert.equal(w.q("SELECT COUNT(*) AS n FROM confirmation WHERE status = 'pending'")[0].n, 3);
+        await sleep(PAUSE);
         await click(POST);
-        await until(`${SHOWN}==='Never arrives'`);
-        assert.equal(await js(`document.querySelector('.c .failed').textContent`), "Not done. Try again.");
-        await until(`/Post: .*x\\.com/.test(document.querySelector('#runs').textContent)`);
-        assert.deepEqual(w.published, ["Answer lost"]);
+        assert.equal(await js(`document.querySelectorAll('.c').length`), 2, "after the pause it does");
+      } finally {
+        s.close();
+      }
+    });
+
+    await test("six posts, one tap each 750 ms, a slow object: no 'already handled', and every link stays in reach", async () => {
+      const w = world();
+      for (let i = 0; i < 6; i++) await w.post("acme", "P" + i, i + 1);
+      w.publish = async (t) => (await sleep(1200), { url: `https://x.com/acme/status/${t}` });
+      const s = await w.serve();
+      try {
+        await open(`${s.origin}/approvals`);
+        w.lag = { d1: 10, object: 30, claim: 700 };
+        for (let i = 0; i < 6; i++) await click(POST), await sleep(750);
+        await until(`/all caught up/.test(document.querySelector('.caught h2')?.textContent)`, 15000);
+        assert.equal(await js(`document.querySelectorAll('#runs .bad').length`), 0);
+        assert.equal(w.published.length, 6);
+        assert.equal(await js(`document.querySelector('.past summary').textContent`), "Just decided (6)");
+        assert.equal(await js(`[...document.querySelectorAll('.past a')].map(a=>a.href.slice(-2)).sort().join()`), "P0,P1,P2,P3,P4,P5");
+        await shot("phone-10-six");
+        await click(".past summary");
+        await shot("phone-11-six-open");
+      } finally {
+        s.close();
+      }
+    });
+
+    await test("another account's decisions kept in this browser: nothing said, and forgotten", async () => {
+      const w = world();
+      await w.post("acme", "Mine", 1);
+      const s = await w.serve();
+      try {
+        await open(`${s.origin}/approvals`);
+        await js(`localStorage.setItem('approvals',JSON.stringify([['cf_0000000000000000',false,Date.now()]]))`);
+        await open(`${s.origin}/approvals`);
+        await until(`localStorage.getItem('approvals')==='[]'`);
+        assert.equal(await runs(), "");
+        assert.equal(await js(SHOWN), "Mine");
       } finally {
         s.close();
       }
@@ -371,7 +578,7 @@ if (!CHROME) {
       const w = world();
       await w.post("acme", "Goes out", 1);
       await w.post("acme", "Goes wrong", 2);
-      w.publish = async (t) => (await sleep(900), t === "Goes out" ? { url: "https://x.com/acme/status/3" } : { error: "X is down." });
+      w.publish = async (t) => (await sleep(2000), t === "Goes out" ? { url: "https://x.com/acme/status/3" } : { error: "X is down." });
       const s = await w.serve();
       try {
         await open(`${s.origin}/approvals`);
@@ -379,7 +586,7 @@ if (!CHROME) {
         await sleep(PAUSE);
         await click(POST);
         await open(`${s.origin}/approvals/passkeys`);
-        await sleep(1300);
+        await sleep(2400);
         assert.deepEqual(w.published, ["Goes out"]);
         await open(`${s.origin}/approvals`);
         await until(`/x\\.com\\/acme\\/status\\/3/.test(document.querySelector('#runs').textContent)&&document.querySelector('.c .failed')`);
@@ -458,6 +665,7 @@ if (!CHROME) {
         await open(`${s.origin}/approvals`);
         await click(".top a");
         await until(`${SHOWN}==='One|Two|Three'`);
+        await sleep(PAUSE);
         await click(NO);
         assert.equal(await js(SHOWN), "Two|Three");
         await until(`/declined/.test(document.querySelector('#runs').textContent)`);
@@ -491,6 +699,7 @@ if (!CHROME) {
         assert.equal(await js(SHOWN), "Words only");
         await click(".deck-in a.later");
         await until(`${SHOWN}==='With a picture'`);
+        await sleep(PAUSE);
         await click(POST);
         await until(`/x\\.com/.test(document.querySelector('#runs').textContent)`);
         assert.deepEqual(w.published, ["With a picture"]);

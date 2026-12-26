@@ -30,7 +30,7 @@ import type { Auth } from "./auth";
 import { signInRedirect } from "./sign-in";
 import { recordAudit } from "./audit";
 import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
-import { CARD_ACTION_LABEL, CONFIRM_ID, INBOX_PATH, aiAccessAsk, autoConnectAsk, seenOf, claimConfirmation, closeCardConfirmation, confirmationOf, inboxRows, postRows, isHandover, needsOwnCheck, settleConfirmation, type ConfirmationRow } from "./confirmations";
+import { CARD_ACTION_LABEL, CLAIM_MS, CONFIRM_ID, INBOX_PATH, aiAccessAsk, autoConnectAsk, seenOf, claimConfirmation, closeCardConfirmation, confirmationOf, inboxRows, postRows, isHandover, needsOwnCheck, settleConfirmation, type ConfirmationRow } from "./confirmations";
 import { approvalsMenu, bothSitesOffer, handleStepup, hasStepup, stepupGate, useStepup, verifyHref, withBothSites, withPageScript, PASSKEYS_PATH, STEPUP_MS, VERIFY_PATH } from "./stepup";
 import { INBOX_JS } from "./approvals-client";
 import { approvalPage, approvalView, LINK_ONLY_ACTIONS } from "../capabilities/payments/stripe-approval-link";
@@ -96,6 +96,13 @@ const POSTS_SHOWN = 20;
 
 type Rows = Awaited<ReturnType<typeof inboxRows>>;
 
+/** The open cards of a row's company; null: not read, which says nothing about any of them */
+const openCards = (env: Env, r: { company_id: string; company_slug: string | null; company_name: string | null }): Promise<Card[] | null> =>
+  (companyDo(env, r.company_id) as unknown as CardsStub).mcpAppData({ id: r.company_id, slug: r.company_slug || "", name: r.company_name || "" }, "cards").then(
+    (x) => x.cards,
+    (e) => (console.error("cards not read", String(e).slice(0, 120)), null)
+  );
+
 /** The same read asked once, for one page: the posts of a company share its
  *  accounts, and each is read for several of its lines. Reads only. */
 function readOnce(db: D1Database): D1Database {
@@ -109,6 +116,17 @@ function readOnce(db: D1Database): D1Database {
     return { bind: (...a: unknown[]) => stmt(s.bind(...a), q, a), all: () => once("all", () => s.all()), first: (c?: string) => once(`first ${c ?? ""}`, () => (c ? s.first(c) : s.first())) };
   };
   return { prepare: (q: string) => stmt(db.prepare(q), q, []) } as unknown as D1Database;
+}
+
+/** Of the claimed posts without a result (postRows), those whose card still
+ *  waits: their request was cut off, so they wait again. What came of the
+ *  others the company's object writes down, asked here (postsWaiting). */
+async function cutOff(env: Env, rows: Rows): Promise<Rows> {
+  const companies = [...new Map(rows.map((r) => [r.company_id, r])).values()];
+  const waits = new Set((await Promise.all(companies.map((r) => openCards(env, r)))).flatMap((l) => l ?? []).filter((c) => c.status === "pending").map((c) => c.id));
+  const again = rows.filter((r) => waits.has(String(r.card_id)));
+  await Promise.all(again.map((r) => env.DB.prepare(`UPDATE confirmation SET status = 'pending' WHERE id = ? AND decided_at = ? AND result IS NULL`).bind(r.id, r.decided_at).run()));
+  return again;
 }
 
 /** The waiting posts of the companies they own or are an admin of, each as
@@ -144,14 +162,12 @@ async function posts(env: Env, userId: string, origin: string, rows: Rows): Prom
   return list.filter((x): x is Item => !!x);
 }
 
-/** The rows with a card read from their companies (a card no longer waiting: closed) */
+/** The rows with a card read from their companies (a card no longer waiting:
+ *  closed; one that can't be read now: said so, with Review) */
 async function items(env: Env, rows: Rows): Promise<Item[]> {
-  const byCompany = new Map<string, Promise<Card[]>>();
+  const byCompany = new Map<string, Promise<Card[] | null>>();
   const cardsOf = (r: (typeof rows)[number]) => {
-    if (!byCompany.has(r.company_id)) {
-      const stub = companyDo(env, r.company_id) as unknown as CardsStub;
-      byCompany.set(r.company_id, stub.mcpAppData({ id: r.company_id, slug: r.company_slug || "", name: r.company_name }, "cards").then((x) => x.cards, () => [] as Card[]));
-    }
+    if (!byCompany.has(r.company_id)) byCompany.set(r.company_id, openCards(env, r));
     return byCompany.get(r.company_id)!;
   };
   const list = await Promise.all(rows.map(async (r): Promise<Item | null> => {
@@ -161,7 +177,9 @@ async function items(env: Env, rows: Rows): Promise<Item[]> {
     let facts: string[] | undefined;
     let sells: boolean | undefined;
     if (r.kind === "card") {
-      const card = (await cardsOf(r)).find((c) => c.id === r.card_id);
+      const cards = await cardsOf(r);
+      if (!cards) return { id: r.id, title: "Can't be read right now", company: r.company_name, askedBy, created: r.created_at, expires: r.expires_at, review: true, seen: "" };
+      const card = cards.find((c) => c.id === r.card_id);
       const action = String((card?.payload as any)?._action || "");
       if (!card || card.status !== "pending" || !LINK_ONLY_ACTIONS.includes(action)) {
         if (r.expires_at > Date.now()) await closeCardConfirmation(env.DB, r.company_id, String(r.card_id), "done");
@@ -305,41 +323,39 @@ function saidOf(html: string): string {
   return !m ? "" : m[1] === "It changed" ? "It changed. Read it again." : m[1] === "Not done" ? m[2] : `${m[1]}. ${m[2]}`;
 }
 
-/** An approved post without its result: still going out, or the request that
- *  waited for it was cut off (30 seconds after the browser left; the company's
- *  object goes on). Then the card itself knows: null while it isn't clear. */
-const CUT_OFF_MS = 40_000;
-async function lateResult(env: Env, r: ConfirmationRow & { company_name: string | null; company_slug: string | null }): Promise<{ result: string; failed: boolean } | null> {
+/** Claimed without a result: still running, or the request that waited for it
+ *  was cut off (30 seconds after the browser left; the company's object goes
+ *  on). Then a post's own card knows, and reading the cards writes that down
+ *  for the next time this is asked (postsWaiting). Never forever: true. */
+async function noResult(env: Env, r: ConfirmationRow & { company_name: string | null; company_slug: string | null }): Promise<boolean> {
   const since = Date.now() - (r.decided_at || 0);
-  if (since < CUT_OFF_MS) return null;
-  if (r.kind === "post") {
-    const open = await (companyDo(env, r.company_id) as unknown as CardsStub).mcpAppData({ id: r.company_id, slug: r.company_slug || "", name: r.company_name || "" }, "cards").then((x) => x.cards, () => null);
-    const card = open?.find((c) => c.id === r.card_id);
-    // (one that failed is pending again: that read lists it again, company-do.ts listPosts)
-    if (open && !card) return { result: "Done.", failed: false };
-  }
-  return since > 15 * 60_000 ? { result: "No answer came back: check whether it happened before you ask again.", failed: true } : null;
+  if (since > CLAIM_MS && r.kind === "post") await openCards(env, r);
+  return since > 15 * 60_000;
 }
 
 /** For the list's script (approvals-client.ts): where one confirmation stands,
  *  after its POST (r: what the page would have been) or asked for alone.
- *  waiting: with why, and its card as it is now; running; done (was: approved
- *  or declined); failed or gone: why. All words are HTML, escaped here. */
-async function answerJson(request: Request, env: Env, url: URL, userId: string, id: string, r: Response | null): Promise<Response> {
+ *  waiting: with why, its card as it is now, and how long ago it was last
+ *  tried (tried, ms); running; done (was: approved or declined); failed, gone
+ *  or unknown (not theirs): why. All words are HTML, escaped here. */
+async function answerJson(request: Request, env: Env, url: URL, userId: string, id: string, r: Response | null, sent: string | null): Promise<Response> {
   const row = await confirmationOf(env.DB, id, userId);
-  if (!row?.owned) return noStoreJson({ state: "gone", why: "This doesn't wait for you any more." });
+  if (!row?.owned) return noStoreJson({ state: "unknown", why: "This doesn't wait for you any more." });
+  // This very click decided a card (onePage: 200): that is what came of it, whatever happened to its row since
+  if (r?.status === 200 && (row.kind === "card" || row.kind === "post")) row.status = sent === "reject" ? "declined" : "approved";
+  // ... and a row closed by its card, with what came of it
+  else if (row.status === "done" && row.result) row.status = "approved";
   if (row.status === "pending") {
     const why = r && (r.headers.get("location") || "").startsWith(VERIFY_PATH) ? `Needs your passkey. <a href="${escapeHtml(verifyHref(INBOX_PATH))}">Verify it's you</a>` : r && r.status >= 400 ? saidOf(await r.text()) : "";
     const rows = [row] as Rows;
     const [item] = row.kind === "post" ? await posts(env, userId, url.origin, rows) : await items(env, rows);
     if (!item) return noStoreJson({ state: "gone", why: `Already handled. ${why}` });
     const gate = item.post || item.review || (await hasStepup(request, env, userId)) ? null : await stepupGate(env, userId, url, INBOX_PATH, null, Date.now(), true);
-    return noStoreJson({ state: "waiting", why, card: cardHTML(item, { left: 1, n: 0, next: "", later: id, banner: gate && !gate.script ? gate.banner : "", window: !!gate?.script, now: Date.now() }) });
+    return noStoreJson({ state: "waiting", why, ...(row.decided_at ? { tried: Date.now() - row.decided_at } : {}), card: cardHTML(item, { left: 1, n: 0, next: "", later: id, banner: gate && !gate.script ? gate.banner : "", window: !!gate?.script, now: Date.now() }) });
   }
-  if (row.status === "approved" && row.result === null) {
-    const late = await lateResult(env, row);
-    if (!late) return noStoreJson({ state: "running" });
-    Object.assign(row, { result: late.result, status: late.failed ? "failed" : row.status });
+  if (r?.status !== 200 && row.status === "approved" && row.result === null) {
+    if (!(await noResult(env, row))) return noStoreJson({ state: "running" });
+    Object.assign(row, { result: "No answer came back: check whether it happened before you ask again.", status: "failed" });
   }
   if (row.status === "approved" || row.status === "declined") return noStoreJson({ state: "done", was: row.status, html: doneHTML(row) });
   return noStoreJson({ state: row.status === "failed" ? "failed" : "gone", why: row.status === "failed" ? doneHTML(row) : "Already handled elsewhere." });
@@ -376,7 +392,10 @@ async function approvals(request: Request, env: Env, url: URL, auth: Auth, ctx: 
       doneId ? confirmationOf(env.DB, doneId, user.id) : null,
       hasStepup(request, env, user.id).then((ok) => (ok ? { banner: "", script: null } : stepupGate(env, user.id, url, path, null, Date.now(), true))),
       inboxRows(env.DB, user.id).then((rows) => items(env, rows)),
-      postRows(env.DB, user.id).then((rows) => posts(env, user.id, url.origin, rows)),
+      postRows(env.DB, user.id).then(async (rows) => {
+        const claimed = rows.filter((r) => r.status !== "pending");
+        return posts(env, user.id, url.origin, [...rows.filter((r) => r.status === "pending"), ...(claimed.length ? await cutOff(env, claimed) : [])]);
+      }),
       offer
     ]);
     const doneLine = done && done.status !== "pending" ? doneHTML(done) : null;
@@ -399,7 +418,13 @@ async function approvals(request: Request, env: Env, url: URL, auth: Auth, ctx: 
     if (!row || !org?.code || !cloudflareConnectAvailable(env)) return pageOf("Not here", "Open it from the page of what waits for you.", 404);
     return startTeamConnect(env, user.id, { companyId: row.company_id, domain: org.domain, code: org.code, confirmation: row.id, host: url.searchParams.get("from") || url.hostname });
   }
-  if (json) return answerJson(request, env, url, user.id, id, request.method === "POST" ? await onePage(request, env, url, user, id, ctx) : null);
+  if (json && request.method === "POST") {
+    const sent = await request.clone().formData().then((f) => String(f.get("decision")), () => null);
+    // (stopped halfway: where it stands is read next)
+    const r = await onePage(request, env, url, user, id, ctx).catch((e) => (console.error("decision stopped", String(e).slice(0, 200)), pageOf("Not done", "That didn't work. Try again.", 500)));
+    return answerJson(request, env, url, user.id, id, r, sent);
+  }
+  if (json) return answerJson(request, env, url, user.id, id, null, null);
   return onePage(request, env, url, user, id, ctx);
 }
 

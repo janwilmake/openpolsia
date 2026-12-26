@@ -75,11 +75,15 @@ body.ap{min-height:100vh;min-height:100dvh;background:var(--back) fixed;color:va
 .ap .more .sheet .box:last-child{margin-bottom:6px}
 .ap .done{margin:0 4px 18px;padding:11px 16px;border-radius:16px;background:var(--round);font-size:14px;overflow-wrap:anywhere}
 .ap .done.wait{color:var(--muted)}
+.ap .past{margin:0 10px;font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+.ap .past summary{cursor:pointer;text-align:center}
+.ap .past a{color:inherit}
 .ap #runs{margin-bottom:18px}
 .ap #runs .done{margin-bottom:8px}
 .ap .failed{margin:0 6px 10px;font-weight:600}
 .ap :is(.done.bad,.failed){color:#b3261e}
 @media (prefers-color-scheme:dark){.ap :is(.done.bad,.failed){color:#ffb4a9}}
+.ap :is(.done,.failed).unsure{color:var(--muted)}
 .ap h2:focus{outline:0}
 .ap .caught{position:relative;display:grid;justify-items:center;text-align:center;padding:clamp(90px,20vh,190px) 12px 40px}
 .ap .caught h2{font-size:36px;margin:22px 0 8px}
