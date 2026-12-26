@@ -870,14 +870,14 @@ const keptJson = (m: Milestones, leaveOut: readonly Milestone[] = []) => Object.
 const companiesJson = (f: Founder) => JSON.stringify(Object.fromEntries([...f.companies].map(([id, c]) => [id, { step: c.place.step, m: keptJson(c.milestones, OWN) }])));
 
 /** A company's milestones as the hourly row keeps them: the founder's own
- *  (OWN) with that company's; {} when the row can't be read */
-export function keptMilestones(row: { milestones: string | null; companies: string | null }, companyId: string): Milestones {
+ *  (OWN) with that company's; null when the row can't be read */
+export function keptMilestones(row: { milestones: string | null; companies: string | null }, companyId: string): Milestones | null {
   try {
     const own = JSON.parse(row.milestones || "{}") as Milestones;
     const mine = (row.companies ? (JSON.parse(row.companies) as Record<string, { m?: Milestones } | undefined>)[companyId]?.m : undefined) ?? {};
     return { ...Object.fromEntries(OWN.filter((k) => own[k]).map((k) => [k, own[k]])), ...mine };
   } catch {
-    return {};
+    return null;
   }
 }
 
@@ -1021,7 +1021,9 @@ export async function setupOf(env: Pick<Env, "DB" | "WAITLIST">, userId: string,
     try {
       const kept = row?.companies ? (JSON.parse(row.companies)[co.id] as { step?: string | null; m?: Milestones } | undefined) : undefined;
       begun = kept?.step === "payForm";
-      if (kept?.m && row) facts = { m: keptMilestones(row, co.id), confirmOn: !!co.confirm_on, ideasStopped: !!co.stopped };
+      // (a row that can't be read: founderNow, below)
+      const m = kept?.m && row ? keptMilestones(row, co.id) : null;
+      if (m) facts = { m, confirmOn: !!co.confirm_on, ideasStopped: !!co.stopped };
     } catch {}
     if (!facts) {
       const f = await founderNow(env, userId);

@@ -12,23 +12,27 @@
 // What marks an item done comes from three places, read for many companies
 // at once (readSetupFacts):
 // - the founder's milestones (founder-step.ts, kept per company every hour
-//   and after each step): a form sent, Stripe ready, something to buy, a
-//   post out, 10 visitors, daily ideas on, Always allow seen;
+//   and after each step): a form sent, a first real payment (test ones and
+//   Stripe "ready" are begun), a post out, 10 visitors, daily ideas on,
+//   Always allow seen;
 // - what is true now in D1: the apps live (company_app), the own domain and
 //   its email, the phone number, the WhatsApp sender, Google Business
 //   Profile, an ad campaign, Confirm in the chat;
-// - the company's own object (funnelFacts, optional: one call per
+// - the company's own object (setupFacts, optional: one call per
 //   company): a privacy statement, the site installable on a phone, a
 //   newsletter send.
+// Done means it works, not that it is there: a website is an app live that
+// is more than a redirect, a domain serves a live app, a number has a live
+// app behind it and isn't paused, an ad campaign ran.
 // The apps the add-* skills make go by the name the skill gives them
 // (APP_ITEMS): the booking page is "book", the call room "meet".
 //
 // Pure but for the readers at the bottom: the checks use it as it is.
-import { notEvalCompany } from "./evals";
+import { notEvalCompany, notEvalUser } from "./evals";
 import { typeById, OTHER_TYPE } from "./business-fit";
 import { keptMilestones, type Milestones } from "./founder-step";
 import { noStripeIn } from "../capabilities/payments/no-stripe";
-import type { CompanyFacts } from "./source-funnel";
+import type { ObjectSetupFacts } from "./source-funnel";
 import { companyDo } from "./company-region";
 import type { Env } from "./types";
 
@@ -48,26 +52,26 @@ export interface MenuItem {
 
 /** The menu: what the skills and tools set up. The order is the menu's, not a plan's */
 export const SETUP_MENU = {
-  site: { label: "Website live", skill: "start-my-business", done: "an app live" },
+  site: { label: "Website live", skill: "start-my-business", done: "an app live that is more than a redirect (not one of the add-* apps)" },
   form: { label: "Sign-up form works", skill: "start-my-business", done: "a form sent (a test or a visitor)" },
-  domain: { label: "Own domain", skill: "start-my-business", done: "the domain active" },
+  domain: { label: "Own domain", skill: "start-my-business", done: "the domain active and serving a live app" },
   email: { label: "Email on your domain", skill: "start-my-business", done: "the domain verified for email" },
-  payments: { label: "Take payments", skill: "launch", done: "Stripe takes payments and something to buy is live" },
+  payments: { label: "Take payments", skill: "launch", done: "a first real payment (live mode); checkout live is begun" },
   orders: { label: "Orders without Stripe", skill: "launch", done: "orders live (local-orders.md)" },
-  phone: { label: "Phone number", skill: "add-phone", done: "a number active" },
-  whatsapp: { label: "WhatsApp", skill: "add-phone", done: "the WhatsApp sender online" },
+  phone: { label: "Phone number", skill: "add-phone", done: "a number active, not paused, with a live app answering it" },
+  whatsapp: { label: "WhatsApp", skill: "add-phone", done: "the WhatsApp sender online (ONLINE, ONLINE:UPDATING)" },
   booking: { label: "Booking page", skill: "add-booking", done: "the booking app (book) live" },
   meetings: { label: "Video calls", skill: "add-meetings", done: "the call room (meet) live" },
   support: { label: "Help page", skill: "add-support", done: "the help app (support) live" },
   bookkeeping: { label: "Bookkeeping", skill: "bookkeeping", done: "the books app (books) live" },
   "client-work": { label: "Client portal", skill: "client-work", done: "the proposals app (proposals) live" },
-  "mobile-app": { label: "App on customers' phones", skill: "mobile-app", done: "the live site installable (a web manifest)" },
+  "mobile-app": { label: "App on customers' phones", skill: "mobile-app", done: "a live app installable (a web manifest)" },
   "google-business": { label: "Google Business Profile", skill: "grow", done: "a profile connected" },
   socials: { label: "Social account and first post", skill: "grow", done: "an account connected and a post out" },
   messages: { label: "First 10 visitors", skill: "grow", done: "10 visitors or a sign-up" },
-  ads: { label: "Ads", skill: "run-ads", done: "a campaign launched" },
+  ads: { label: "Ads", skill: "run-ads", done: "a campaign that ran (active, or spent)" },
   newsletter: { label: "Newsletter", skill: "grow", done: "a newsletter send approved" },
-  "daily-ideas": { label: "Daily ideas", skill: "setup-routines", done: "the daily ideas ran by themselves" },
+  "daily-ideas": { label: "Daily ideas", skill: "setup-routines", done: "the daily ideas on (and not turned off)" },
   privacy: { label: "Privacy statement", skill: "compliance-pack", done: "a privacy statement saved or live" },
   voice: { label: "Voice from your phone", skill: null, done: "Always allow seen and Confirm in the chat on" }
 } as const satisfies Record<string, MenuItem>;
@@ -77,6 +81,8 @@ export const isSetupItem = (v: unknown): v is SetupItemId => typeof v === "strin
 
 /** The apps the skills make, by the name they give them */
 export const APP_ITEMS: Partial<Record<SetupItemId, string>> = { booking: "book", meetings: "meet", support: "support", bookkeeping: "books", "client-work": "proposals" };
+/** The add-* skills' apps: not the website */
+const ITEM_APPS = new Set<string>(Object.values(APP_ITEMS));
 
 export type ItemState = "done" | "started" | "open" | "later";
 
@@ -89,20 +95,24 @@ export interface PlanItem {
 export interface SetupFacts {
   /** The founder's own milestones and this company's (founder-step.ts) */
   m: Milestones;
-  /** Its apps live now (company_app) */
+  /** Its apps live now (company_app live 1; turned off ones aren't there) */
   apps: string[];
-  /** An own domain: active, or added and waiting (DNS, the certificate) */
-  domain: "active" | "waiting" | null;
-  /** Email on a domain of its own: verified, or added and waiting */
+  /** One live only as a redirect (company_app live 2: openpolsia.json "redirect") */
+  redirect: boolean;
+  /** An own domain: serving a live app; active, but what it serves isn't
+   *  live (a placeholder); lapsed; added and waiting (DNS, the certificate) */
+  domain: "serving" | "idle" | "lapsed" | "waiting" | null;
+  /** Email on a domain of its own: verified, or added and waiting (a failed one: none) */
   email: "verified" | "waiting" | null;
-  /** A number of its own, not released */
-  phone: boolean;
-  /** The WhatsApp sender's status (ONLINE: done), null: none */
+  /** A number of its own: answered by a live app; paused (the wallet, the
+   *  plan, support) or about to be released; nothing answers it */
+  phone: "works" | "paused" | "idle" | null;
+  /** The WhatsApp sender's status, upper case (whatsapp.ts), null: none */
   whatsapp: string | null;
   /** A Google Business Profile connected */
   gbp: boolean;
-  /** An ad campaign launched, or made and not launched */
-  ads: "launched" | "made" | null;
+  /** An ad campaign that ran (active, or spent), or one made that didn't */
+  ads: "ran" | "made" | null;
   /** "Confirm in the chat" on now */
   confirmOn: boolean;
   /** They turned the daily ideas off: later, not open */
@@ -110,13 +120,15 @@ export interface SetupFacts {
   /** The founder signed up where Stripe takes no businesses: orders, not payments */
   noStripe: boolean;
   /** The company's own object (null: not asked, or not read in time) */
-  object: Pick<CompanyFacts, "privacy" | "installable" | "newsletter"> | null;
+  object: ObjectSetupFacts | null;
 }
 
-export const noFacts = (): SetupFacts => ({ m: {}, apps: [], domain: null, email: null, phone: false, whatsapp: null, gbp: false, ads: null, confirmOn: false, ideasStopped: false, noStripe: false, object: null });
+export const noFacts = (): SetupFacts => ({ m: {}, apps: [], redirect: false, domain: null, email: null, phone: null, whatsapp: null, gbp: false, ads: null, confirmOn: false, ideasStopped: false, noStripe: false, object: null });
 
-/** Meta's and Twilio's words for a sender on its way (whatsapp.ts), as the plan says them */
-const WHATSAPP_WAITING = "Meta reviews it";
+/** A sender that works (whatsapp.ts READY), and one that is gone */
+const WHATSAPP_READY = new Set(["ONLINE", "ONLINE:UPDATING"]);
+const WHATSAPP_GONE = new Set(["CLOSED"]);
+/** The add-* skills' apps: not the website */
 
 /** Where an item stands in a company, and a few words when it is begun */
 export function itemState(item: SetupItemId, f: SetupFacts): { state: Exclude<ItemState, "later">; note?: string } {
@@ -126,21 +138,23 @@ export function itemState(item: SetupItemId, f: SetupFacts): { state: Exclude<It
   if (app) return done(f.apps.includes(app));
   switch (item) {
     case "site":
-      return done(f.apps.length > 0 || !!m.live);
+      return done(f.apps.some((a) => !ITEM_APPS.has(a)), f.redirect, "only a redirect");
     case "form":
       return done(m.form);
     case "domain":
-      return done(f.domain === "active", f.domain === "waiting", "waiting for DNS");
+      return done(f.domain === "serving", f.domain && f.domain !== "serving", f.domain === "idle" ? "serves no live page" : f.domain === "lapsed" ? "lapsed" : "waiting for DNS");
     case "email":
       return done(f.email === "verified", f.email === "waiting", "waiting for DNS");
     case "payments":
-      return done(m.payReady && m.offer, m.payForm || m.payReady || m.offerTest, m.payReady ? "nothing to buy yet" : m.payForm ? "Stripe's form begun" : "in test mode");
+      // Real money only: a test payment, or Stripe "ready" (the account's own Stripe), isn't done
+      return done(m.paid, m.payForm || m.payReady || m.offerTest || m.offer, m.payReady && m.offer ? "no real payment yet" : m.payReady ? "nothing to buy yet" : m.payForm ? "Stripe's form begun" : "in test mode");
     case "orders":
       return done(m.order);
     case "phone":
-      return done(f.phone);
+      return done(f.phone === "works", !!f.phone, f.phone === "paused" ? "paused" : "nothing answers it");
     case "whatsapp":
-      return done(f.whatsapp === "ONLINE", !!f.whatsapp, WHATSAPP_WAITING);
+      if (!f.whatsapp || WHATSAPP_GONE.has(f.whatsapp)) return { state: "open" };
+      return done(WHATSAPP_READY.has(f.whatsapp), true, f.whatsapp === "FAILED" ? "failed" : "Meta reviews it");
     case "google-business":
       return done(f.gbp);
     case "socials":
@@ -148,11 +162,11 @@ export function itemState(item: SetupItemId, f: SetupFacts): { state: Exclude<It
     case "messages":
       return done(m.firstTen, m.dms, "messages sent");
     case "ads":
-      return done(f.ads === "launched", f.ads === "made", "not launched");
+      return done(f.ads === "ran", f.ads === "made", "not running yet");
     case "newsletter":
       return done(f.object?.newsletter === "sent", f.object?.newsletter === "made", "waiting for approval");
     case "daily-ideas":
-      return done(m.ideasOn, m.ideasTried, "tried once");
+      return done(m.ideasOn && !f.ideasStopped, m.ideasTried && !f.ideasStopped, "tried once");
     case "privacy":
       return done(f.object?.privacy);
     case "mobile-app":
@@ -175,7 +189,6 @@ const FROM_FIT: Record<string, SetupItemId> = {
   // gaps the menu has since
   "google-business": "google-business",
   phone: "phone",
-  sms: "whatsapp",
   "social-networks": "socials",
   ads: "ads",
   "video-room": "meetings",
@@ -187,7 +200,8 @@ const FROM_FIT: Record<string, SetupItemId> = {
   "data-rules": "privacy"
 };
 /** After the type's own, up to the default's least */
-const FILL: readonly SetupItemId[] = ["domain", "messages", "payments", "socials", "daily-ideas"];
+// (not daily-ideas: the founder's, one switch for all their companies)
+const FILL: readonly SetupItemId[] = ["domain", "messages", "payments", "socials", "email"];
 /** The type's own items in a default, at most and at least */
 const TYPE_MOST = 5;
 const TYPE_LEAST = 3;
@@ -249,15 +263,21 @@ type Co = { id: string; user_id: string };
 const CHUNK = 100;
 
 /** The facts of each company (its id and owner), from D1; object: also ask
- *  each company's own object (funnelFacts), in parallel, each in waitMs.
+ *  each company's own object (setupFacts), in parallel, each in waitMs.
  *  A source that fails (a table not there yet) reads as nothing. */
-export async function readSetupFacts(env: Pick<Env, "DB"> & Partial<Pick<Env, "COMPANY_DO">>, companies: readonly Co[], o: { object?: boolean; waitMs?: number } = {}): Promise<Map<string, SetupFacts>> {
+export async function readSetupFacts(
+  env: Pick<Env, "DB"> & Partial<Pick<Env, "COMPANY_DO">>,
+  companies: readonly Co[],
+  o: { object?: boolean | readonly string[]; waitMs?: number } = {}
+): Promise<Map<string, SetupFacts>> {
   const out = new Map<string, SetupFacts>(companies.map((c) => [c.id, noFacts()]));
   for (let i = 0; i < companies.length; i += CHUNK) await readChunk(env.DB, companies.slice(i, i + CHUNK), out);
   if (o.object && env.COMPANY_DO) {
+    // object: true, all of them; a list, only those
+    const ask = o.object === true ? companies : companies.filter((c) => (o.object as readonly string[]).includes(c.id));
     await Promise.all(
-      companies.map(async (c) => {
-        const f = await inTime(() => (companyDo({ DB: env.DB, COMPANY_DO: env.COMPANY_DO! }, c.id) as unknown as { funnelFacts(): Promise<CompanyFacts> }).funnelFacts(), o.waitMs ?? 1500);
+      ask.map(async (c) => {
+        const f = await inTime(() => (companyDo({ DB: env.DB, COMPANY_DO: env.COMPANY_DO! }, c.id) as unknown as { setupFacts(): Promise<ObjectSetupFacts> }).setupFacts(), o.waitMs ?? 1500);
         if (f) out.get(c.id)!.object = { privacy: !!f.privacy, installable: !!f.installable, newsletter: f.newsletter ?? null };
       })
     );
@@ -276,14 +296,24 @@ async function readChunk(db: D1Database, cos: readonly Co[], out: Map<string, Se
       .all<T>()
       .then((r) => r.results ?? [])
       .catch((e) => (console.error("setup facts source failed", String((e as Error)?.message || e).slice(0, 120)), [] as T[]));
+  // (a live app of the company's: company_app live 1, by name)
+  const liveApp = (co: string, name: string) => `EXISTS (SELECT 1 FROM company_app a WHERE a.company_id = ${co} AND a.name = ${name} AND a.live = 1)`;
   const [apps, domains, mail, phones, wa, gbp, ads, kept, people] = await Promise.all([
-    q<{ c: string; name: string }>(`SELECT company_id AS c, name FROM company_app WHERE company_id IN ${IN} AND live IN (1, 2)`),
-    q<{ c: string; active: number }>(`SELECT company_id AS c, MAX(active_at IS NOT NULL) AS active FROM custom_domain WHERE company_id IN ${IN} AND added_by IS NULL GROUP BY 1`),
-    q<{ c: string; verified: number }>(`SELECT company_id AS c, MAX(verified_at IS NOT NULL) AS verified FROM mail_domain WHERE company_id IN ${IN} GROUP BY 1`),
-    q<{ c: string }>(`SELECT DISTINCT company_id AS c FROM phone_number WHERE company_id IN ${IN} AND released_at IS NULL`),
+    q<{ c: string; name: string; live: number }>(`SELECT company_id AS c, name, live FROM company_app WHERE company_id IN ${IN} AND live IN (1, 2)`),
+    q<{ c: string; serving: number; active: number; lapsed: number }>(
+      `SELECT d.company_id AS c, MAX(d.active_at IS NOT NULL AND d.lapsed_at IS NULL AND ${liveApp("d.company_id", "COALESCE(d.app_name, 'site')")}) AS serving,
+         MAX(d.active_at IS NOT NULL AND d.lapsed_at IS NULL) AS active, MAX(d.lapsed_at IS NOT NULL) AS lapsed
+       FROM custom_domain d WHERE d.company_id IN ${IN} AND d.added_by IS NULL AND COALESCE(d.env, 'production') = 'production' GROUP BY 1`
+    ),
+    q<{ c: string; verified: number }>(`SELECT company_id AS c, MAX(status = 'verified') AS verified FROM mail_domain WHERE company_id IN ${IN} AND status != 'failed' GROUP BY 1`),
+    q<{ c: string; works: number; paused: number }>(
+      `SELECT n.company_id AS c, MAX(n.release_after IS NULL AND COALESCE(p.status, '') != 'suspended' AND n.app IS NOT NULL AND ${liveApp("n.company_id", "n.app")}) AS works,
+         MAX(n.release_after IS NOT NULL OR p.status = 'suspended') AS paused
+       FROM phone_number n LEFT JOIN phone_account p ON p.company_id = n.company_id WHERE n.company_id IN ${IN} AND n.released_at IS NULL GROUP BY 1`
+    ),
     q<{ c: string; status: string }>(`SELECT company_id AS c, status FROM whatsapp_sender WHERE company_id IN ${IN}`),
     q<{ c: string }>(`SELECT DISTINCT company_id AS c FROM social_account WHERE company_id IN ${IN} AND network = 'gbp'`),
-    q<{ c: string; launched: number }>(`SELECT company_id AS c, MAX(launched_at IS NOT NULL) AS launched FROM ad_campaign WHERE company_id IN ${IN} GROUP BY 1`),
+    q<{ c: string; ran: number }>(`SELECT company_id AS c, MAX(status = 'active' OR spend_day IS NOT NULL OR invoiced_micros > 0) AS ran FROM ad_campaign WHERE company_id IN ${IN} GROUP BY 1`),
     q<{ u: string; milestones: string; companies: string | null }>(`SELECT user_id AS u, milestones, companies FROM founder_step WHERE user_id IN ${IN}`, users),
     q<{ u: string; confirm: number; stopped: number; country: string | null }>(
       `SELECT u.id AS u, EXISTS (SELECT 1 FROM confirm_in_chat s WHERE s.user_id = u.id AND s.off_at IS NULL) AS confirm,
@@ -293,19 +323,25 @@ async function readChunk(db: D1Database, cos: readonly Co[], out: Map<string, Se
     )
   ]);
   const at = (c: string) => out.get(c);
-  for (const r of apps) at(r.c)?.apps.push(r.name);
-  for (const r of domains) if (at(r.c)) at(r.c)!.domain = r.active ? "active" : "waiting";
+  for (const r of apps) if (at(r.c)) r.live === 1 ? at(r.c)!.apps.push(r.name) : (at(r.c)!.redirect = true);
+  for (const r of domains) if (at(r.c)) at(r.c)!.domain = r.serving ? "serving" : r.active ? "idle" : r.lapsed ? "lapsed" : "waiting";
   for (const r of mail) if (at(r.c)) at(r.c)!.email = r.verified ? "verified" : "waiting";
-  for (const r of phones) if (at(r.c)) at(r.c)!.phone = true;
-  for (const r of wa) if (at(r.c)) at(r.c)!.whatsapp = String(r.status || "").toUpperCase() || "PENDING";
+  for (const r of phones) if (at(r.c)) at(r.c)!.phone = r.works ? "works" : r.paused ? "paused" : "idle";
+  // (a sender with more than one row: the one furthest along)
+  for (const r of wa) if (at(r.c)) {
+    const st = String(r.status || "").toUpperCase() || "PENDING";
+    const was = at(r.c)!.whatsapp;
+    const rank = (x: string | null) => (x == null ? -1 : WHATSAPP_READY.has(x) ? 3 : WHATSAPP_GONE.has(x) ? 0 : x === "FAILED" ? 1 : 2);
+    if (rank(st) > rank(was)) at(r.c)!.whatsapp = st;
+  }
   for (const r of gbp) if (at(r.c)) at(r.c)!.gbp = true;
-  for (const r of ads) if (at(r.c)) at(r.c)!.ads = r.launched ? "launched" : "made";
+  for (const r of ads) if (at(r.c)) at(r.c)!.ads = r.ran ? "ran" : "made";
   const row = new Map(kept.map((k) => [k.u, k]));
   const person = new Map(people.map((p) => [p.u, p]));
   for (const c of cos) {
     const f = at(c.id)!;
     const k = row.get(c.user_id);
-    if (k) f.m = keptMilestones(k, c.id);
+    if (k) f.m = keptMilestones(k, c.id) ?? {};
     const p = person.get(c.user_id);
     f.confirmOn = !!p?.confirm;
     f.ideasStopped = !!p?.stopped;
@@ -335,6 +371,8 @@ export interface SetupReport {
   /** Per item: in how many plans, and how many done, started, later */
   items: Record<SetupItemId, { planned: number; done: number; started: number; later: number }>;
   days: number;
+  /** The query stopped at its limit: there are more */
+  capped: boolean;
 }
 
 /** Companies whose own object is asked on the report, at most (the ones used last) */
@@ -347,17 +385,16 @@ export async function setupReport(env: Pick<Env, "DB"> & Partial<Pick<Env, "COMP
   const since = new Date((o.now ?? Date.now()) - days * 86400_000).toISOString();
   const { results } = await env.DB.prepare(
     `SELECT c.id, c.slug, c.name, c.user_id, u.email AS owner, f.type_id AS type FROM "company" c JOIN "user" u ON u.id = c.user_id LEFT JOIN business_fit f ON f.company_id = c.id
-     WHERE COALESCE(c.last_used_at, c.created_at) >= ?1 AND ${notEvalCompany("c.id")} ORDER BY COALESCE(c.last_used_at, c.created_at) DESC LIMIT ?2`
+     WHERE COALESCE(c.last_used_at, c.created_at) >= ?1 AND ${notEvalCompany("c.id")} AND ${notEvalUser("c.user_id")} ORDER BY COALESCE(c.last_used_at, c.created_at) DESC LIMIT ?2`
   )
     .bind(since, o.limit ?? 500)
     .all<{ id: string; slug: string; name: string; user_id: string; owner: string | null; type: string | null }>();
   const leaveOut = (o.leaveOut ?? []).map((e) => e.toLowerCase());
   const cos = (results ?? []).filter((c) => !leaveOut.includes(String(c.owner || "").toLowerCase()));
-  const facts = await readSetupFacts(env, cos, {});
-  const asked = await readSetupFacts(env, cos.slice(0, REPORT_OBJECTS), { object: true });
+  const facts = await readSetupFacts(env, cos, { object: cos.slice(0, REPORT_OBJECTS).map((c) => c.id) });
   const items = Object.fromEntries(SETUP_ITEM_IDS.map((k) => [k, { planned: 0, done: 0, started: 0, later: 0 }])) as SetupReport["items"];
   const companies = cos.map((c) => {
-    const f = asked.get(c.id) ?? facts.get(c.id) ?? noFacts();
+    const f = facts.get(c.id) ?? noFacts();
     const rows = planRows(defaultPlan(c.type, { noStripe: f.noStripe }), f);
     for (const r of rows) {
       const n = items[r.item];
@@ -366,5 +403,5 @@ export async function setupReport(env: Pick<Env, "DB"> & Partial<Pick<Env, "COMP
     }
     return { id: c.id, slug: c.slug, name: c.name, owner: c.owner, type: c.type || OTHER_TYPE, rows };
   });
-  return { companies, items, days };
+  return { companies, items, days, capped: (results ?? []).length >= (o.limit ?? 500) };
 }

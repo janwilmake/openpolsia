@@ -11,7 +11,7 @@ const MARK: Record<ItemState, string> = { done: "✓", started: "…", open: "�
 export function adminSetupHTML(r: SetupReport | null): string {
   const body = !r
     ? '<p class="note">Not available (the query failed).</p>'
-    : `<p class="note">${r.companies.length} companies used in the last ${r.days} days, each with its business type's default plan (businessFit's type, else &ldquo;other&rdquo;). Done is our data's, never the AI's. Not us, evals. The company's own object (privacy, installable, newsletter) is asked only for the 50 used last.</p>
+    : `<p class="note">${r.companies.length} companies used in the last ${r.days} days${r.capped ? " (the ones used last: there are more)" : ""}, each with its business type's default plan (businessFit's type, else &ldquo;other&rdquo;). Done is our data's, never the AI's. Not us, not evals or agent trials. The company's own object (privacy, installable, newsletter) is asked only for the 50 used last.</p>
 <div class="box"><table><thead><tr><th>Item</th><th>Marks it done</th><th class="n">In plans</th><th class="n">Done</th><th class="n">Begun</th><th class="n">Later</th></tr></thead><tbody>${SETUP_ITEM_IDS.map(
         (k) => `<tr><td>${esc(k)}</td><td>${esc(SETUP_MENU[k].done)}</td><td class="n">${r.items[k].planned}</td><td class="n">${r.items[k].done}</td><td class="n">${r.items[k].started}</td><td class="n">${r.items[k].later}</td></tr>`
       ).join("")}</tbody></table></div>
