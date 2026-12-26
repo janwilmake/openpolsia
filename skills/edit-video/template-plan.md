@@ -165,7 +165,7 @@ def plan(E):
         elif kind == "title":
             d = max(at, shown, min(2.2, max(1.5, .55 + .23 * len(text))))
         else:
-            d = max(at, shown, read if spoken or kind == "clip" else min(read, 3), .6 + .24 * len(text) if kind == "hook" and not ws else 1.0)
+            d = max(at, shown, read if spoken or kind == "clip" else min(read, 2.6), .6 + .24 * len(text) if kind == "hook" and not ws else 1.0)
         d = float(b.get("seconds") or d) if kind != "end" else d
         if kind == "clip" and not seen:
             bad("needs clip, from and to (or parts)")

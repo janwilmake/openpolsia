@@ -149,7 +149,7 @@ def check(video, E):
         vs = sorted((v["t"], v["t"] + v["b"] - v["a"]) for v in P["voice"]); since, quiet = 0.0, 0.0
         for a, z in vs + [(end, end)]:
             if a - since > 2.7:
-                look.append("no voice from %.1f to %.1f s, only the chord: questions and answers closer together" % (since, a))
+                look.append("no voice from %.1f to %.1f s, only the chord: shorter, a voice under it, or the next sentence sooner" % (since, a))
             quiet += max(0, a - since); since = max(since, z)
         if quiet > end / 2:
             look.append("no voice in %.0f of the %.0f s before the end: more of what is said, less to read" % (quiet, end))
@@ -181,7 +181,7 @@ def check(video, E):
             once(("small", V["beat"]), look, "beat at %.1f s: the screen is small: a crop about as wide as high" % B[V["beat"]]["t"])
         if V and V["whole"] and not V["grows"] and P["H"] > P["W"] and m["t"] > B[V["beat"]]["t"] + .8 * B[V["beat"]]["d"]:
             ys = [V["box"]] + [f["box"] for f in m["found"]]; used = max(y[3] for y in ys) - min(y[1] for y in ys)
-            if used < .42 * P["H"]:
+            if used < .42 * P["H"] and not B[V["beat"]].get("ask"):
                 once(("empty", V["beat"]), look, "beat at %.1f s: half of the picture is empty: a higher crop, or a quote or label under it" % B[V["beat"]]["t"])
         if V and not V["whole"] and not V["keep"] and V["box"][1] - V["all"][1] > .06 * (V["all"][3] - V["all"][1]):
             once(("top", V["beat"]), look, "beat at %.1f s: the top of the picture falls off. A screen: give crop, then that piece is whole. A person: focus, a box around the head" % B[V["beat"]]["t"])
