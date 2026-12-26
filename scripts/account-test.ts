@@ -665,9 +665,14 @@ await test("links to confirm a registrant's address: in the export without the a
      VALUES ('r9', 'nine.example', 'c9x', 'u9', 1, 'lapsed', 1000, 1000, 1300, '{}', ?, ?, ?, 'third@party.example', ?, 'link')`,
     nowIso, nowIso, nowIso, nowIso
   );
+  // The setup plan (setup-plan.ts, migration 0208): on the company's row, so in the export with it
+  main.exec(readFileSync(join(ROOT, "migrations/0208_setup_plan.sql"), "utf8"));
+  run(`UPDATE "company" SET setup_plan = '[{"item":"booking","why":"by phone"}]', setup_hidden = '{"ads":"x"}' WHERE id = 'c9x'`);
   const out = (await buildExport(env, "u9")) as any;
   const text = JSON.stringify(out);
   assert.match(text, /"domainConfirms":\[\{"domain":"nine\.example"/);
+  const exported = out.companies.find((c: any) => c.company.id === "c9x").company;
+  assert.deepEqual([exported.setup_plan, exported.setup_hidden], ['[{"item":"booking","why":"by phone"}]', '{"ads":"x"}'], "the setup plan in the export");
   assert.ok(!text.includes("third@party") && !text.includes("two.example") && !text.includes("h9"), text);
   const r = await deleteAccount(env, "u9", () => {});
   assert.equal(r.ok, true, JSON.stringify(r));
