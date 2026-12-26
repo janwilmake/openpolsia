@@ -374,9 +374,10 @@ export interface Env {
    *  company ids (comma-separated) that may connect it (social.ts
    *  connectOpen). Empty: none. Delete it to open it to every company. */
   GBP_TEST_COMPANIES?: string;
-  /** Until Firmkit's own live test of WhatsApp is done: the company ids
-   *  (comma-separated) that may sign up for it (whatsapp.ts
-   *  whatsappOpenFor). Empty: none. Delete it to open it to every company. */
+  /** Until the MCP store approvals: the company ids (comma-separated) that
+   *  may sign up for WhatsApp through /mcp and /claude/mcp (whatsapp.ts
+   *  whatsappOpenFor; through /mcp/latest every company may). Empty: none.
+   *  Delete it to open it to every company everywhere. */
   WHATSAPP_TEST_COMPANIES?: string;
   META_APP_SECRET?: string;
   META_LOGIN_CONFIG_ID?: string;

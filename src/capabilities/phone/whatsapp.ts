@@ -52,6 +52,7 @@ import { phoneOrigin } from "./phone-keys";
 import { mainCreds, twilio, twilioList, TwilioError, TWILIO_HOSTS, type TwilioCreds } from "./twilio";
 import { ingestSocialMessages, type InboxMessage } from "../social/inbox";
 import { forgetSocialAccountData } from "../social/social-retention";
+import { sign, unsign } from "../hosting/app-auth";
 
 /** What sendWhatsApp answers; final: it can never go as it is (the inbox closes its card) */
 export type WaSendResult = { ok: true; external_id?: string } | { ok: false; error: string; final?: boolean };
@@ -100,9 +101,13 @@ export function whatsappAvailable(env: Partial<WaEnv> | undefined): boolean {
 
 /** Available, and this company may sign up: while WHATSAPP_TEST_COMPANIES
  *  is set, only the companies it names (our own live test); unset: every
- *  company. A sender made before stays as it is: this gates new sign-ups. */
-export function whatsappOpenFor(env: Partial<WaEnv> | undefined, companyId: string): boolean {
+ *  company. A sender made before stays as it is: this gates new sign-ups.
+ *  open: every company all the same, for a call through /mcp/latest
+ *  (atLatest, mcp-stable.ts) or a sign-up link it gave (whatsappOpenProof):
+ *  /mcp and /claude/mcp keep the list until the stores (Jan, 26 Dec 2026). */
+export function whatsappOpenFor(env: Partial<WaEnv> | undefined, companyId: string, open = false): boolean {
   if (!whatsappAvailable(env)) return false;
+  if (open && companyId) return true;
   const only = env?.WHATSAPP_TEST_COMPANIES;
   if (only === undefined) return true;
   return !!companyId && only.split(",").some((id) => id.trim() === companyId);
@@ -159,10 +164,65 @@ export const cleanE164 = (n: unknown): string | null => {
   return /^\+[1-9]\d{6,14}$/.test(s) ? s : null;
 };
 
-/** The sign-up page's address for a company, on its brand's site. */
-export async function whatsappConnectUrl(env: WaEnv, companyId: string): Promise<string> {
-  return `${await phoneOrigin(env, companyId)}${WHATSAPP_PATH}?company=${encodeURIComponent(companyId)}`;
+/** How a call reaches WhatsApp: open, through /mcp/latest (whatsappOpenFor) */
+export interface WaReach {
+  open?: boolean;
 }
+
+/** The sign-up link's proof that /mcp/latest gave it (whatsappOpenFor's
+ *  open, for the page and its calls): the company, signed, a week */
+const WA_OPEN_PURPOSE = "whatsapp-open";
+export const WA_OPEN_TTL_MS = 7 * 86_400_000;
+export const WA_OPEN_PARAM = "open";
+export async function whatsappOpenProof(env: Pick<WaEnv, "BETTER_AUTH_SECRET">, companyId: string, now = Date.now()): Promise<string> {
+  return sign(env.BETTER_AUTH_SECRET, WA_OPEN_PURPOSE, { c: companyId, exp: now + WA_OPEN_TTL_MS });
+}
+/** Does this proof open the sign-up for this company? */
+export async function whatsappOpenedBy(env: Pick<WaEnv, "BETTER_AUTH_SECRET">, companyId: string, proof: unknown): Promise<boolean> {
+  if (typeof proof !== "string" || !proof || !companyId) return false;
+  const d = await unsign<{ c: string; exp: number }>(env.BETTER_AUTH_SECRET, WA_OPEN_PURPOSE, proof);
+  return d?.c === companyId;
+}
+
+/** The sign-up page's address for a company, on its brand's site. Open
+ *  (/mcp/latest) for a company the list leaves out: with its proof */
+export async function whatsappConnectUrl(env: WaEnv, companyId: string, o: WaReach = {}): Promise<string> {
+  const base = `${await phoneOrigin(env, companyId)}${WHATSAPP_PATH}?company=${encodeURIComponent(companyId)}`;
+  return o.open && !whatsappOpenFor(env, companyId) ? `${base}&${WA_OPEN_PARAM}=${encodeURIComponent(await whatsappOpenProof(env, companyId))}` : base;
+}
+
+/** Meta sends its code to the number by text: a calls-only number never gets it */
+export const waNoSms = (number: string) =>
+  `${number} takes calls only: it can't receive texts, and WhatsApp needs a number that receives texts (Meta sends its code by text). Ask your AI: “buy a phone number that receives texts, for WhatsApp”.`;
+/** ... nor one whose app takes no texts (its "phone" without sms: Twilio sends them to nobody) */
+export const waAppNoTexts = (number: string) =>
+  `The app on ${number} takes calls only, so a text to it reaches nobody, and WhatsApp needs one: Meta sends its code by text. Ask your AI: “let our phone app take texts, with texts by email”. Then open this link again.`;
+
+/** Does a text to this number of the company's reach someone? Twilio's
+ *  IncomingPhoneNumbers (the subaccount's own): "calls-only", the number
+ *  can't receive texts (capabilities.sms); "app-no-texts", its texts go to
+ *  no app (SmsUrl at the _none sink, phone.ts numberUrls, or none); null:
+ *  not known now (Twilio didn't answer) */
+export async function numberTexts(env: WaEnv, acc: PhoneAccountRow, sid: string): Promise<"ok" | "calls-only" | "app-no-texts" | null> {
+  if (!/^PN[0-9a-f]{32}$/i.test(sid)) return null;
+  const creds = await subCreds(env, acc);
+  if (!creds) return null;
+  try {
+    const n = await twilio(creds, "GET", `${TWILIO_HOSTS.api}/Accounts/${creds.user}/IncomingPhoneNumbers/${sid}.json`);
+    const caps = n?.capabilities || {};
+    const sms = caps.sms ?? caps.SMS;
+    if (sms === false) return "calls-only";
+    if (sms !== true) return null;
+    const url = typeof n?.sms_url === "string" ? n.sms_url.trim() : "";
+    return !url || /\/_none\/live\/sms$/.test(url.split("?")[0]) ? "app-no-texts" : "ok";
+  } catch (e) {
+    console.error("whatsapp: number not read", String((e as Error)?.message || e).slice(0, 120));
+    return null;
+  }
+}
+/** Why a text to this number reaches nobody, for the founder; null: it reaches them */
+export const waTextsProblem = (number: string, t: Awaited<ReturnType<typeof numberTexts>>): string | null =>
+  t === "calls-only" ? waNoSms(number) : t === "app-no-texts" ? waAppNoTexts(number) : t === null ? `Twilio didn't say whether ${number} receives texts; try again in a minute.` : null;
 
 /** Where Twilio sends the sender's messages and statuses (phone-hook.ts). */
 export async function whatsappHookBase(env: WaEnv, companyId: string): Promise<string> {
@@ -213,10 +273,10 @@ async function applySender(db: D1Database, companyId: string, s: any, now: numbe
  * API), on the WABA the sign-up gave. Safe to run again: a sender made
  * before (its answer lost) is found by its number, not made twice.
  */
-export async function registerSender(env: WaEnv, companyId: string, now = Date.now()): Promise<{ ok: true; row: WhatsAppSenderRow } | { ok: false; error: string }> {
+export async function registerSender(env: WaEnv, companyId: string, now = Date.now(), o: WaReach = {}): Promise<{ ok: true; row: WhatsAppSenderRow } | { ok: false; error: string }> {
   if (!whatsappAvailable(env)) return { ok: false, error: WA_UNAVAILABLE };
   const row = await whatsappSender(env.DB, companyId);
-  if (!row?.waba_id && !whatsappOpenFor(env, companyId)) return { ok: false, error: WA_UNAVAILABLE };
+  if (!row?.waba_id && !whatsappOpenFor(env, companyId, o.open)) return { ok: false, error: WA_UNAVAILABLE };
   if (!row?.waba_id) return { ok: false, error: "No WhatsApp Business Account yet: the founder runs the sign-up first (phoneStatus whatsapp gives the link)." };
   if (row.status === "closed") return { ok: false, error: "WhatsApp was closed with the phone: sign up again." };
   const a = await activeCreds(env, companyId);
@@ -560,10 +620,10 @@ export interface TemplateInput {
 }
 
 /** The company's templates with Meta's approval status. */
-export async function listTemplates(env: WaEnv, companyId: string): Promise<{ templates: any[] } | { error: string }> {
+export async function listTemplates(env: WaEnv, companyId: string, o: WaReach = {}): Promise<{ templates: any[] } | { error: string }> {
   if (!whatsappAvailable(env)) return { error: WA_UNAVAILABLE };
   // Not open to this company and no sender of its own: as if WhatsApp were off
-  if (!whatsappOpenFor(env, companyId)) {
+  if (!whatsappOpenFor(env, companyId, o.open)) {
     const row = await whatsappSender(env.DB, companyId);
     if (!row || row.status === "signup" || row.status === "closed") return { error: WA_UNAVAILABLE };
   }
@@ -633,11 +693,11 @@ export async function createTemplate(env: WaEnv, companyId: string, t: TemplateI
 
 // ---------- The view (phone tool) ----------
 
-export async function whatsappView(env: WaEnv, companyId: string, now = Date.now()) {
+export async function whatsappView(env: WaEnv, companyId: string, o: WaReach = {}, now = Date.now()) {
   if (!whatsappAvailable(env)) return { whatsapp: WA_UNAVAILABLE };
   let row = await whatsappSender(env.DB, companyId);
   // Not open to this company yet, and nothing of it here: as if WhatsApp were off
-  if (!whatsappOpenFor(env, companyId) && (!row || row.status === "signup" || row.status === "closed")) return { whatsapp: WA_UNAVAILABLE };
+  if (!whatsappOpenFor(env, companyId, o.open) && (!row || row.status === "signup" || row.status === "closed")) return { whatsapp: WA_UNAVAILABLE };
   const pricing = `Meta's and Twilio's per-message fees + ${PHONE_MARKUP_BPS / 100}%, in the phone's daily usage (wallet)`;
   if (!row || row.status === "signup" || row.status === "closed") {
     const acc = await phoneAccount(env.DB, companyId);
@@ -648,8 +708,8 @@ export async function whatsappView(env: WaEnv, companyId: string, now = Date.now
     return {
       whatsapp: "not connected",
       numbers: numbers.map((n) => n.number),
-      connect: await whatsappConnectUrl(env, companyId),
-      how: `${first}${app}the founder opens the connect link signed in (a computer is easiest), picks the number, and in Meta's popup picks or creates their own Meta business, the WhatsApp account and its display name (their business's own name), and types the code Meta texts to the number, which they get by email from the phone app (never ask for it or read it for them). The popup allows 60 minutes. Meta reviews the display name; business verification with Meta lifts the 250-a-day limit.`,
+      connect: await whatsappConnectUrl(env, companyId, o),
+      how: `${first}${app}the founder opens the connect link signed in (a computer is easiest), picks the number (one that receives texts: a calls-only number never gets Meta's code), and in Meta's popup picks or creates their own Meta business, the WhatsApp account and its display name (their business's own name), and types the code Meta texts to the number, which they get by email from the phone app (never ask for it or read it for them). The popup allows 60 minutes. Meta reviews the display name; business verification with Meta lifts the 250-a-day limit.`,
       pricing
     };
   }
@@ -675,15 +735,19 @@ export async function whatsappView(env: WaEnv, companyId: string, now = Date.now
 /** The sign-up's state for one company and founder: a fresh nonce on the
  *  row (its hash; single use, WA_SIGNUP_TTL_MS), the number and display
  *  name chosen. Answers the raw nonce for the page, or an error. */
-export async function startSignup(env: WaEnv, companyId: string, userId: string, number: string, displayName: string, now = Date.now()): Promise<{ state: string } | { error: string }> {
+export async function startSignup(env: WaEnv, companyId: string, userId: string, number: string, displayName: string, o: WaReach = {}, now = Date.now()): Promise<{ state: string } | { error: string }> {
   const noDpa = (await requireDpa(env.DB, companyId, "twilio")) || (await requireDpa(env.DB, companyId, "whatsapp")) || (await outsideEuRefusal(env.DB, companyId, "phone"));
   if (noDpa) return { error: noDpa };
-  if (!whatsappOpenFor(env, companyId)) return { error: WA_UNAVAILABLE };
+  if (!whatsappOpenFor(env, companyId, o.open)) return { error: WA_UNAVAILABLE };
   const acc = await phoneAccount(env.DB, companyId);
   if (!acc?.account_sid || acc.status !== "active") return { error: "The company's phone isn't on: ask your AI to turn it on (setupPhone on)." };
-  if (!(await ownsNumber(env.DB, companyId, number))) return { error: "Pick one of the company's numbers." };
+  const owned = await env.DB.prepare(`SELECT sid FROM phone_number WHERE company_id = ? AND number = ? AND released_at IS NULL`).bind(companyId, number).first<{ sid: string }>();
+  if (!owned) return { error: "Pick one of the company's numbers." };
   const existing = await whatsappSender(env.DB, companyId);
   if (existing && READY.has(existing.status)) return { error: `WhatsApp is on already, on ${existing.number}.` };
+  // Meta texts its code to the number: one that takes calls only (or whose app takes no texts) never gets it
+  const texts = waTextsProblem(number, await numberTexts(env, acc, owned.sid));
+  if (texts) return { error: texts };
   const state = b64url(crypto.getRandomValues(new Uint8Array(32)));
   const at = nowIso(now);
   try {

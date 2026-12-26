@@ -4,11 +4,26 @@ Each company gets WhatsApp Business on its own Twilio number, in its own Twilio 
 
 Code: `src/capabilities/phone/whatsapp.ts`, `whatsapp-signup.ts`, the `_whatsapp` route in `phone-hook.ts`, migration `0143_whatsapp.sql`. Tests: `node scripts/check.mjs whatsapp`.
 
-Status: live since 26 December 2026 (PR #974), for Firmkit's own company only. It opens to all founders after the MCP store approvals. Without the env vars and the secret below, WhatsApp answers "Not available yet: WhatsApp onboarding pending."
+Status: live since 26 December 2026 (PR #974). Since 26 December (PR #PRNUM) every founder may sign up through `/mcp/latest`; through `/mcp` and `/claude/mcp` only Firmkit's own company, until the MCP store approvals. Without the env vars and the secret below, WhatsApp answers "Not available yet: WhatsApp onboarding pending."
 
 ## Who may sign up: `WHATSAPP_TEST_COMPANIES`
 
-A prod var: company ids, comma-separated. Unset: every company may sign up. Set: only the companies it names; any other company sees "Not available yet". Empty: none. Now it lists only Firmkit's own company. To open WhatsApp to all founders, delete the variable from `wrangler.json` (env prod, vars) and deploy. It gates new sign-ups only: a sender made before stays as it is.
+A prod var: company ids, comma-separated. Unset: every company may sign up. Set: only the companies it names; any other company sees "Not available yet". Empty: none. Now it lists only Firmkit's own company. It gates new sign-ups only: a sender made before stays as it is.
+
+**`/mcp/latest` passes it by** (Jan, 26 December 2026): a call through `/mcp/latest` may start the sign-up for any company. `/mcp` and `/claude/mcp` are under store review, so they keep the list, and what they serve (tools, descriptions, schemas, instructions) didn't change: `node scripts/check.mjs mcp-freeze` holds them to their snapshot. How:
+
+- The phone tool knows its address by the connection's editions (`src/mcp/mcp-stable.ts` `atLatest`: no stable edition means `/mcp/latest`). There `phoneStatus whatsapp`, `setupPhone whatsapp` and `phoneStatus templates` open for every company (`whatsappOpenFor(env, company, open)`).
+- The sign-up itself is a web page, which has no MCP address. So the link `/mcp/latest` gives carries a proof: `?company=<id>&open=<proof>`, the company id signed with `BETTER_AUTH_SECRET` (`whatsappOpenProof`), valid for 7 days. The page checks it, hands it to its two calls (`/start`, `/done`), and each checks it again. A link from `/mcp` or `/claude/mcp` has no proof, and a proof works only for the company it names. A company that the list already opens gets the plain link.
+
+To open WhatsApp to all founders on every address (after the stores): delete the variable from `wrangler.json` (env prod, vars) and deploy. The proof then changes nothing.
+
+## Only a number a text reaches
+
+Meta sends its code to the number by text. The page offers, and the start takes, only a number where a text reaches the founder (`numberTexts` in `whatsapp.ts`, Twilio's `IncomingPhoneNumbers/<sid>.json` of the company's subaccount):
+
+- `capabilities.sms` false: the number takes calls only. The founder reads that WhatsApp needs a number that receives texts, and to ask their AI for one.
+- Its `sms_url` goes to no app (the `_none` sink of `phone.ts` `numberUrls`, for example an app whose `"phone"` has no `sms`): the founder reads that the app takes calls only and that their AI can let it take texts.
+- Twilio doesn't answer: the page still lists the number, and the start refuses ("try again in a minute"). Nothing is stored in either case.
 
 ## Set up (done)
 
@@ -30,8 +45,7 @@ A prod var: company ids, comma-separated. Unset: every company may sign up. Set:
 
 ## Still open
 
-- After the MCP store approvals: delete `WHATSAPP_TEST_COMPANIES` and deploy, so every founder can sign up.
-- The sign-up takes any number with an app on it, also an app that takes calls only (`"phone": {"sms": null}`); Meta's code then reaches nobody. Let the page and `phoneStatus whatsapp` check that the app takes texts.
+- After the MCP store approvals: delete `WHATSAPP_TEST_COMPANIES` and deploy, so every founder can sign up on `/mcp` and `/claude/mcp` too.
 
 ## The end-to-end test (26 December 2026)
 
@@ -72,8 +86,8 @@ Reviewer note: "Businesses create message templates in Firmkit for messages outs
 
 Needs: the phone on (`setupPhone on`), one Twilio number (`buyPhoneNumber buy`), the owner signed in.
 
-1. Their AI: `phoneStatus whatsapp` gives `https://<site>/whatsapp/connect?company=<id>`.
-2. One page (the only web page WhatsApp has: Meta's SDK needs our registered domain): they pick the number and a display name (their business's own name; Meta reviews it). In our test Meta took the display name from the portfolio's name (lesson 3), so the portfolio should carry the business's name.
+1. Their AI: `phoneStatus whatsapp` gives `https://<site>/whatsapp/connect?company=<id>` (through `/mcp/latest`, for a company outside `WHATSAPP_TEST_COMPANIES`, with `&open=<proof>`).
+2. One page (the only web page WhatsApp has: Meta's SDK needs our registered domain): they pick the number (only numbers a text reaches, above) and a display name (their business's own name; Meta reviews it). In our test Meta took the display name from the portfolio's name (lesson 3), so the portfolio should carry the business's name.
 3. "Continue with Facebook" opens Meta's popup (60 minutes). They pick or create **their own** Meta business portfolio and WhatsApp Business Account. An agency that is admin of their portfolio can do it for them.
 4. Meta asks for the number and texts it a code. The company's phone app passes the text on to the founder by email like any text to the number (so that app must be live); they type the code in the popup. We read no code and keep none.
 5. Done: our page registers the number at Twilio (Senders API, the company's subaccount). "CREATING", then "ONLINE" within minutes (`phoneStatus whatsapp`).

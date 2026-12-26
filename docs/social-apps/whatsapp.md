@@ -2,7 +2,7 @@
 
 Each company gets WhatsApp Business on its own Twilio number; messages land in the social inbox (network `whatsapp`) and replies go out after approval. We are an Independent Tech Provider; Twilio is our Partner Solution. The full checklist, with the test, its lessons, both video scripts and reviewer notes, is **[docs/whatsapp-tech-provider.md](../whatsapp-tech-provider.md)**. This page is the order and who did what.
 
-Status: live since 26 December 2026 (PR #974), for Firmkit's own company only (`WHATSAPP_TEST_COMPANIES`). Any other company sees "Not available yet". It opens to all founders after the MCP store approvals: delete that variable and deploy.
+Status: live since 26 December 2026 (PR #974). Since 26 December (PR #PRNUM) every founder may sign up through `/mcp/latest`. Through `/mcp` and `/claude/mcp`, which are under store review and unchanged, only Firmkit's own company may (`WHATSAPP_TEST_COMPANIES`); any other company sees "Not available yet" there. After the MCP store approvals: delete that variable and deploy. The sign-up takes only a number that receives texts, with an app that takes them: Meta sends its code by text.
 
 ## Steps
 
@@ -15,7 +15,8 @@ Status: live since 26 December 2026 (PR #974), for Firmkit's own company only (`
 | 5 | Jan | Embedded Signup configuration `3069592336708345` | done |
 | 6 | Claude | Prod vars `META_WA_APP_ID`, `META_WA_CONFIG_ID`, `TWILIO_WA_PARTNER_SOLUTION_ID`, `WHATSAPP_TEST_COMPANIES` (wrangler.json, env prod, vars); the prod secret `META_WA_APP_SECRET`; migration `0143_whatsapp.sql`; PR #974 | 26 Dec 2026 |
 | 7 | Claude + Jan | End-to-end test on Firmkit's US number: sign-up through the popup, an inbound message in the social inbox, a reply through `replySocial` on the phone | 26 Dec 2026 |
-| 8 | Claude | Open to all founders: delete `WHATSAPP_TEST_COMPANIES` | after the store approvals |
+| 8 | Claude | Open to all founders on `/mcp/latest` (its link carries a signed proof for the page); the sign-up refuses a number a text doesn't reach (calls-only, or its app takes no texts); PR #PRNUM | 26 Dec 2026 |
+| 9 | Claude | Open to all founders on `/mcp` and `/claude/mcp`: delete `WHATSAPP_TEST_COMPANIES` | after the store approvals |
 
 In the test the Twilio sender showed OFFLINE, "Something went wrong", for a short while during CREATING, then turned ONLINE by itself within minutes.
 
