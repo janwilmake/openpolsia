@@ -559,7 +559,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   // Where every founder stands: milestones, the step they are on, since when and why (founder-step.ts)
   if (path === "/admin/stuck" && method === "GET") {
     await audit(env, actor, request);
-    return adminStuckResponse(env.DB, await ourEmails(env));
+    return adminStuckResponse(env, await ourEmails(env));
   }
   // Each company's setup plan and where its items stand (setup-plan.ts)
   if (path === "/admin/setup" && method === "GET") {

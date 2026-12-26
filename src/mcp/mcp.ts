@@ -101,7 +101,7 @@ import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal } from "../platform/memb
 import { toolRole } from "../platform/tool-roles";
 import { emailOf, recordAudit } from "../platform/audit";
 import { inRun, introStep, isRunCall, markRun } from "../platform/founder-intro";
-import { planFor, SETUP_PLAN_LINE } from "../platform/setup-plan";
+import { GUARD_STEPS, planAiStep, planFor, planLine, planNext, plansNext, SETUP_NEXT_MEANS, SETUP_PLAN_LINE } from "../platform/setup-plan";
 import { aiStepOf, dashboardPlace, dmLinks, DM_STEPS, firstPostWaits, inTime, localOrdersRead, messagesMade, refreshStep, SEEN_STEPS, setupOf, SETUP_WORDS, stepPastPosts, SOCIAL_ASKS, withMessages, type Setup } from "../platform/founder-step";
 import { CLAUDE_APP_IDS } from "./client-ids";
 import { IDEAS_TOOL_NAMES } from "../platform/ideas/ideas";
@@ -344,7 +344,7 @@ export function mcpInstructions(
     HELP_LINE,
     // OpenAI: a plugin's instructions send the AI to no other plugin or connector
     chatgpt ? "What OpenPolsia covers: OpenPolsia doesn't cover every business. At the start of a business, businessFit (pick its type from the list it gives) says what OpenPolsia covers and what it doesn't: tell the founder in 2-3 lines. Never say OpenPolsia covers a gap, or when it will." : "Other tools: OpenPolsia doesn't cover every business. At the start of a business, businessFit (pick its type from the list it gives) says what OpenPolsia covers and which other MCP servers to add next to it for the rest: tell the founder in 2-3 lines. For something OpenPolsia can't do, businessFit with hit (the gap's id) names the companion to offer. To add one, give the founder its directory link for their AI (claude or grok, one click), its URL as a custom connector only when there is none. Never say OpenPolsia covers a gap, or when it will.",
-    "Daily ideas: a message with a code in brackets, such as (K7F2), comes from the button in the founder's daily ideas email. Call startIdea with that code first: it has the whole idea and its company. dailyIdeas with offer true in an answer, or nextStep \"ideas\": they don't have this email yet. Once what they asked for is done, or you show them a first version (their first post, when nextStep is about it, goes first), offer it in one line (every morning you look at what happened in their companies and email them the next step; you change nothing but each company's numbers) and on a yes make the scheduled task now, the way the setup-routines skill says. Not now: offer one such email for tomorrow morning (sendIdeas with when). No: don't ask again in this chat; saveProfile dailyIdeas with on false only when they say they never want these emails. Otherwise don't bring it up (the setup line's one mention aside, and the last question of OpenPolsia's interview, start.md)."
+    "Daily ideas: a message with a code in brackets, such as (K7F2), comes from the button in the founder's daily ideas email. Call startIdea with that code first: it has the whole idea and its company. dailyIdeas with offer true in an answer, or nextStep \"ideas\": they don't have this email yet. Once what they asked for is done, or you show them a first version (their first post, when nextStep is about it, goes first), offer it in one line (every morning you look at what happened in their companies and email them the next step; you change nothing but each company's numbers and setup plan) and on a yes make the scheduled task now, the way the setup-routines skill says. Not now: offer one such email for tomorrow morning (sendIdeas with when). No: don't ask again in this chat; saveProfile dailyIdeas with on false only when they say they never want these emails. Otherwise don't bring it up (the setup line's one mention aside, and the last question of OpenPolsia's interview, start.md)."
   ].join("\n\n");
   // As released at the address (the stable edition: unreleased.ts), then without posts
   const served = edition.instructions(text);
@@ -1266,7 +1266,13 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         // An edition without posts (editions.ts): the step that comes after them and the share links
         const posts = !editions.lacks("posts");
         const id = now?.step && !posts && [...SEEN_STEPS, ...DM_STEPS].includes(now.step) ? await inTime(() => stepPastPosts(env, userId, companyId)) : (now?.step ?? null);
-        const step = !running && id ? aiStepOf(id, { origin: issuer, chatgpt }) : null;
+        // /mcp/latest: the company's setup plan decides it (setup-plan.ts),
+        // after the steps that stay ahead of it (GUARD_STEPS, the first
+        // day's post while it waits); nothing left in the plan: today's step
+        const guard = async () => !!id && (GUARD_STEPS.includes(id) || ((id === "post" || id === "social") && (await firstPostWaits(env, userId, companyId))));
+        const fromPlan = latest && !running && planRead && !(await guard()) ? await planRead : null;
+        const item = fromPlan && planNext(fromPlan.rows);
+        const step = running ? null : item ? planAiStep(item, { origin: issuer, chatgpt }) : id ? aiStepOf(id, { origin: issuer, chatgpt }) : null;
         // With what their messages to people they know brought so far
         if (step) answer = withLine(answer, "nextStep", posts && now ? await withMessages(env, step, now.milestones, companyId) : step);
       }
@@ -1281,6 +1287,8 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         const p = await planRead;
         if (p) answer = withLine(answer, "setupPlan", p.line);
       }
+      // /mcp/latest: dailyIdeas has each company's next setup item
+      if (latest && ok && name === "dailyIdeas") answer = await withSetupNext(env, answer);
       ctx.waitUntil(
         env.DB.batch([
           env.DB.prepare(`UPDATE mcp_grant SET last_used_at = ? WHERE id = ?`).bind(new Date().toISOString(), grant.id),
@@ -1347,6 +1355,33 @@ export function namedAnswer(answer: McpCallAnswer, c: Pick<McpCompany, "id" | "n
     }
   }
   return { ...answer, content: [...answer.content, { type: "text", text: `Company: ${label}` }], _meta: meta };
+}
+
+/** dailyIdeas with each company's next item of its setup plan (setup-plan.ts
+ *  plansNext; /mcp/latest), as the daily ideas' one source with nextStep;
+ *  as it was when it can't be read in time */
+async function withSetupNext(env: Env, answer: McpCallAnswer): Promise<McpCallAnswer> {
+  if ("unknownTool" in answer || answer.isError || answer.content[0]?.type !== "text") return answer;
+  try {
+    const v = JSON.parse(answer.content[0].text);
+    const listed: { id?: unknown; setupNext?: string }[] = Array.isArray(v?.companies) ? v.companies.filter((c: unknown) => c && typeof (c as { id?: unknown }).id === "string") : [];
+    if (!listed.length) return answer;
+    const ids = listed.map((c) => c.id as string);
+    const read = async () => {
+      const { results } = await env.DB.prepare(`SELECT id, user_id FROM "company" WHERE id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(ids)).all<{ id: string; user_id: string }>();
+      return plansNext(env, results ?? [], { object: ids.slice(0, 10), waitMs: 1000 });
+    };
+    const next = await inTime(read, 1500);
+    if (!next) return answer;
+    for (const c of listed) {
+      const r = next.get(c.id as string);
+      if (r !== undefined) c.setupNext = r ? planLine([r]) : "nothing left in its setup plan";
+    }
+    v.setupNextMeans = SETUP_NEXT_MEANS;
+    return { ...answer, content: [{ type: "text", text: JSON.stringify(v, null, 1) }, ...answer.content.slice(1)] };
+  } catch {
+    return answer;
+  }
 }
 
 /** A worked answer with one more line for the AI: a field of a JSON
