@@ -242,7 +242,8 @@ await test("readSkill: the skill for a company that may have a computer; for oth
 
 const RENDER = process.env.OP_RENDER;
 if (RENDER) {
-  const tone = (n: number) => `sine=f=${180 + n * 40}:d=14,tremolo=f=5:d=0.9`;
+  // Loud and soft without a fixed beat, as speech is: with one, check.py can't tell early from late
+  const tone = (n: number) => `aevalsrc=0.12*sin(${2 * Math.PI * (180 + n * 40)}*t)*(1.1+sin(27*t+5*sin(2.3*t)+4*sin(5.1*t))):s=48000:d=14`;
   const say = (lang: string, name: string, slogan: string, brand: object, hook: string, text: string, title: [string, string], card: object, size = "vertical", line = "wave") => ({ lang, hook, text, film: { size, language: lang, line, sound: "soft", brand: { name, slogan, address: "example.com", ...brand }, beats: [
     { type: "hook", clip: "in.mp4", from: 0.3, to: 0.3 + hook.split(" ").length * 0.3 },
     { type: "title", text: title[0], accent: title[1], clip: "in.mp4", from: 9, to: 11, mute: true },

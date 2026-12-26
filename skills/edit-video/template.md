@@ -6,12 +6,12 @@ One script gets the template from OpenPolsia's public repo into /work/film:
 mkdir -p /work/film && cd /work/film && : > all.md
 # name, sha256: the code of this version, at its own commit, or nothing
 get() {
-  curl -fsSL --retry 3 -o "$1.md" "https://raw.githubusercontent.com/janwilmake/openpolsia/f534e60bed358ec7d1efb2800b25ff677f459231/skills/edit-video/$1.md" && echo "$2  $1.md" | sha256sum -c --status - && cat "$1.md" >> all.md && return
+  curl -fsSL --retry 3 -o "$1.md" "https://raw.githubusercontent.com/janwilmake/openpolsia/3175cf2e164ca8a7ad68484e78eb2af754b84c72/skills/edit-video/$1.md" && echo "$2  $1.md" | sha256sum -c --status - && cat "$1.md" >> all.md && return
   echo "$1.md of this version didn't come"; exit 1
 }
 get template-make 3ea3cb2333c199896132396af1e3737f9998dc3a19e00da77af5a5c664d7d78d
 get template-plan 909dab142f63380b26ad98ea28bc51bd28ee873ac13ae0fef40ec2b87af6aa5d
-get template-film 49cf8d9c5b86e39e4db2b8df2e3e435a699cf1198aaa0966263f48d540cb49ca
+get template-film 4039c810ba38dae85ca0f67d5435060ff5a74c18570c1cdb7daf3e1727f17d08
 get template-parts 246c73c64fbfc7f7ccd7dff9d61e8957ae05d38f477d3b98e863061f2d69c8bd
 get template-check 35f7c4746adc0bbed73e871ddf6bcb1e2e4012fad8eea6931b7193f5c5c7bfdf
 awk '/^## film\//{f=substr($2,6);next} /^\140\140\140/{if(on){close(f);on=0;f=""}else if(f!=""){on=1;printf "" > f} next} on{print > f}' all.md
