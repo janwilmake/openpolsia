@@ -88,7 +88,7 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
       minutes: z.number().positive().max(L.jobMostMs / MIN).optional().describe(`The most the command may take (default ${L.jobMs / MIN})`),
       job: z.string().optional().describe('Instead of command: how this earlier job is doing ("last": the newest of this connection, maybe of another chat: check its command)'),
       stop: z.boolean().optional().describe("With job: stop it"),
-      off: z.boolean().optional().describe("Nothing follows: turn it off once this is done well"),
+      off: z.boolean().optional().describe("Nothing follows: turn it off once this is done well, also when that is after this answer. false with job: leave it on after all"),
       monthlyLimit: z.number().min(0).max(COMPUTER_MONTH.maxUsd).optional().describe("Alone: USD the computer may cost a month. Lower at once; higher gives a link the founder confirms")
     }),
     execute: async ({ command, files = [], save = {}, look, minutes, job, stop, off, monthlyLimit }) => {
@@ -116,6 +116,8 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
       if (!job === !command) return { error: "Give command, or the job of an earlier one." };
       const at = look === undefined ? null : workPath(look);
       if (look !== undefined && !at) return { error: `look is a file in ${WORK}, like "out.mp4".` };
+      const looking = at ? lookCommand(at) : undefined;
+      const then = off === undefined ? {} : { off, look: looking };
       let answer: any;
       if (job) {
         if (files.length || Object.keys(save).length) return { error: "files and save go with a command." };
@@ -124,7 +126,7 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
         if (mine?.error) return { error: mine.error };
         const id = mine ? mine.jobs[0]?.id : job;
         if (!id) return { error: "There is no earlier job of this connection." };
-        answer = await ownComputer(env, ctx.companyId, stop ? "stop" : "jobs", { id });
+        answer = await ownComputer(env, ctx.companyId, stop ? "stop" : "jobs", { id, ...then });
       } else {
         // Refused here, before a computer starts
         const saves = Object.entries(save).map(([from, to]) => ({ from, to: clean(to) }));
@@ -142,13 +144,13 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
           if (found.error) return { error: `files: ${f.slice(0, 100)}: ${found.error}` };
         }
         const by: OwnBy = { grantId: mcp.grantId, origin: mcp.origin };
-        answer = await ownComputer(env, ctx.companyId, "run", { cmd: command, minutes, files: wanted, saves, by });
+        answer = await ownComputer(env, ctx.companyId, "run", { cmd: command, minutes, files: wanted, saves, by, ...then });
       }
       const until = Date.now() + waitMs;
       while (!answer.error && !stop && ["queued", "running"].includes(answer.job.state) && Date.now() < until) answer = await ownComputer(env, ctx.companyId, "jobs", { id: answer.job.id, wait: 10 });
       if (answer.error) return { error: answer.error, thisMonth: month() };
 
-      const { id, name, state, seconds, exit, note, output, cut, log, saved } = answer.job;
+      const { id, name, state, seconds, exit, note, output, cut, log, saved, off: goesOff } = answer.job;
       const busy = ["queued", "running"].includes(state);
       const out: Record<string, unknown> = {
         job: id,
@@ -162,19 +164,19 @@ export function computerTool(ctx: ToolContext, waitMs = WAIT_MS) {
         ...(note ? { note: theirs(note) } : {}),
         ...(saved?.length ? { saved } : {}),
         computer: answer.computer,
-        ...(!busy && answer.note && answer.note !== note ? { computerNote: theirs(answer.note) } : {}),
+        ...(answer.note && answer.note !== note ? { computerNote: theirs(answer.note) } : {}),
         thisMonth: month(),
-        ...(busy ? { next: `Not done yet${answer.computer === "starting" ? " (the computer starts)" : ""}: call computer with job "${id}"${look ? " and look" : ""} in a while.` } : {})
+        ...(busy ? { next: `Not done yet${answer.computer === "starting" ? " (the computer starts)" : ""}: call computer with job "${id}"${look ? " and look" : ""} in a while.${goesOff ? ` The computer goes off by itself soon after it is done well${at ? "; what look shows is kept" : ""}.` : ""}` } : {})
       };
-      // (done, and seen: nothing more is paid for. Not while another chat's job is there)
+      // (done, and seen: nothing more is paid for. Not while another chat's job is there, nor after a run that another chat had asked for without off)
       const sleep = async () => {
-        if (off && state === "done") out.computer = ((await ownComputer(env, ctx.companyId, "off", { unlessBusy: true })) as { computer?: string }).computer ?? out.computer;
+        if (off && (job || goesOff) && state === "done") out.computer = ((await ownComputer(env, ctx.companyId, "off", { unlessBusy: true })) as { computer?: string }).computer ?? out.computer;
       };
       if (busy || !at) {
         await sleep();
         return out;
       }
-      const seen: any = await ownComputer(env, ctx.companyId, "peek", { cmd: lookCommand(at) });
+      const seen: any = await ownComputer(env, ctx.companyId, "peek", { cmd: looking, job: id });
       if (!(seen.bytes?.byteLength > 0)) return { ...out, look: seen.starting ? "The computer went to sleep and starts again: ask for this job with look in a minute." : `It can't be shown: ${theirs(String(seen.error || "nothing came out").slice(0, 300))}` };
       await sleep();
       return { ...out, look: IMAGE_UNTRUSTED, [MCP_IMAGE]: { data: base64(new Uint8Array(seen.bytes)), mimeType: "image/jpeg" } };
