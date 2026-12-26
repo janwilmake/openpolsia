@@ -894,7 +894,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       const working = [...accountTools(chatgpt, payersOn(env), await autoConnectForUser(env, grant.user_id)), ...[...appTools(), ...(await mcpToolListWithoutCompany())].map(withCompanyArg)].filter((t) => editions.hasTool(t.name) && (t.name !== "connectUnipile" || unipileConnectOn(env)));
       // A listed tool with actions, as the tool that does the work
       // (tool-surface.ts): every check and log below goes by that one
-      const { name: asked, args: askedArgs, shown, also, error: wrong } = resolveCall(called, calledArgs, working);
+      const { name: asked, args: askedArgs, shown, also, error: wrong } = resolveCall(called, calledArgs, working, editions.hidesListed);
       // A tool gone from tools/list that a chat's cached list may still call
       // (stripeRequest: stripeRead or stripeWrite; testApp with a write method:
       // testAppWrite); the log keeps the name asked

@@ -63,6 +63,7 @@ import { AUTO_ACCOUNT_TOOLS, autoRefusal, isAutoGrant } from "./auto-connect";
 import { autoConnectForUser } from "../platform/claude-org";
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
 import { argsHelp, type ArgsSchema } from "./arg-help";
+import { releasedSchema } from "./unreleased";
 import { nextSkill } from "./mcp-stage";
 import { NO_SLOTS } from "../platform/plan";
 import { CARD_HOW, autoChargeOf, shownCard } from "../platform/pricing";
@@ -553,7 +554,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
   if (name === "whoami" && !state.company) return whoamiWithoutCompany(env, state);
   if (!ACCOUNT_TOOL_NAMES.includes(name)) return null;
   const argSchema = accountTools(!!state.chatgpt, payersOn(env), await autoConnectForUser(env, userId)).find((t) => t.name === name)!.inputSchema as ArgsSchema;
-  if (Object.keys(a).some((k) => !Object.prototype.hasOwnProperty.call(argSchema.properties || {}, k))) return fail(argsHelp(name, argSchema, a));
+  if (Object.keys(a).some((k) => !Object.prototype.hasOwnProperty.call(argSchema.properties || {}, k))) return fail(argsHelp(name, releasedSchema(name, argSchema), a));
   // A colleague's by their Claude organisation: its one company, nothing of
   // the person's own account (auto-connect.ts)
   if (isAutoGrant(state.grant)) {

@@ -61,6 +61,8 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   // The company's own Linux computer (tools/computer.ts), for now only for
   // companies of the platform's own founder
   computer: { whole: true },
+  // An invite link for a friend, without an email address (invite-link.ts)
+  manageTeam: { tool: "members", values: { action: ["inviteLink"] } },
   // A post on X that answers or quotes another one (social/post-parent.ts),
   // and a thread whose posts have their own images or video
   requestApproval: {
@@ -95,6 +97,16 @@ export const UNRELEASED_SKILL_FILES: readonly string[] = ["start-my-business/mov
  *  keeps it]. Plain text (quotes and newlines as they read); every place it
  *  is in goes back. "" as the second: /mcp has no such part. Each must be
  *  found where it is said to be (mcp-freeze-test.ts). */
+/** A working tool's schema for the error of a call by its own name (an old
+ *  chat's): without the values above, at every address */
+export function releasedSchema<T extends object>(tool: string, schema: T): T {
+  const properties = { ...((schema as { properties?: Record<string, { enum?: string[] }> }).properties ?? {}) };
+  for (const u of Object.values(UNRELEASED))
+    if (u.tool === tool)
+      for (const [k, values] of Object.entries(u.values ?? {})) if (properties[k]?.enum) properties[k] = { ...properties[k], enum: properties[k].enum!.filter((v) => !values.includes(v)) };
+  return { ...schema, properties };
+}
+
 export type TextEdit = readonly [latest: string, released: string];
 
 /** A listed tool's texts (its description, its inputSchema's and
@@ -102,6 +114,8 @@ export type TextEdit = readonly [latest: string, released: string];
 export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
   // A post's confirm link works a day (stripe-approval-link.ts POST_LINK_TTL_MS)
   decideApproval: [["the post's confirm link for the founder (one use, 24 hours)", "the post's confirm link for the founder (one use, 15 minutes)"]],
+  // An invite link (manageTeam inviteLink) is withdrawn by its id
+  manageTeam: [["The person's email; revoke: also an open link's id", "The person's email"]],
   // The skill for the computer
   readSkill: [[", edit-video. Without skill", ". Without skill"]],
   // Large files, and video with a post (social-video.ts)
@@ -137,8 +151,15 @@ export const UNRELEASED_INSTRUCTIONS: readonly TextEdit[] = [
 export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
   // useApp in place of useAppAsFounder (/mcp keeps that one: LATEST_UNLISTED)
   "start-my-business/SKILL.md": [
+    // manageTeam inviteLink
+    [" Starting this with a friend? I'll make a link to add them.\" (`manageTeam inviteLink`) No yes", "\" No yes"],
+    ["(a payment link or a checkout, test mode first).\n", "(a payment link or a checkout, test mode first). A first sale is the strongest proof that the idea works.\n"],
     ["An image (with `alt`) or a video of up to 5 GB goes with it as `media` (its path from `listFiles`).", "An image goes with it as `media` (its path from `listFiles` or the drop zone's message) and `alt`."],
     ["`useApp`", "`useAppAsFounder`"]],
+  "start-my-business/account-and-team.md": [
+    ["- `manageTeam inviteLink`: \"add my friend\" without an email. A link for one person, always a member; the answer's share page has buttons to send it, and the founder does that. No question first; say what the friend will see. They get an email when the friend joins. `revoke` with the link's id (`team` invites) withdraws it.\n", ""],
+    ["- Before an invite by email: not told", "- Before an invite: not told"]
+  ],
   "start-my-business/customer-login.md": [["`useApp`", "`useAppAsFounder`"]],
   "start-my-business/apps.md": [
     ["for chats without a shell. Offer it. With path, the one file gets that name.", "for chats without a shell. With path, the one file gets that name."],
