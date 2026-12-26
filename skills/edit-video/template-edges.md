@@ -70,8 +70,9 @@ def edges(P):
         clip = os.path.join(M.HERE, p["clip"])
         # What hide covers has to stand still: privacy depends on it
         for r in p["hide"] if not b.get("ask") and not b.get("grow") else []:
-            x, y, w, h = r; e = h / 2; part = np.s_[int(max(0, y - e)):int(y + h + e), int(max(0, x - e)):int(x + w + e)]; first = grey(clip, p["a"] + .03)[part]
-            if any(np.abs(first - grey(clip, p["a"] + (p["b"] - p["a"] - .08) * k)[part]).mean() > 6 for k in (.25, .5, .75, 1)):
+            s = M.picture(clip); e = r[3] / 2; x, y = (int(max(0, v - e)) for v in r[:2]); w, h = int(min(int(s["width"]), r[0] + r[2] + e)) - x, int(min(int(s["height"]), r[1] + r[3] + e)) - y
+            f = np.frombuffer(M.run("ffmpeg", "-v", "error", "-ss", "%.3f" % p["a"], "-t", "%.3f" % (p["b"] - p["a"]), "-i", os.path.abspath(clip), "-an", "-vf", "fps=8,format=gray,crop=%d:%d:%d:%d" % (w, h, x, y), "-f", "rawvideo", "-").stdout, np.uint8); f = f[:len(f) // (w * h) * w * h].reshape(-1, w * h).astype(int)
+            if len(f) and max(np.abs(f[0] - v).mean() for v in f) > 6:
                 wrong.append("beat at %.1f s: the picture moves under hide: what it covers may show. Another moment, or a crop without it" % b["t"])
         if b.get("calm") and not b.get("fill"):
             look.append("beat at %.1f s: is this a screen? Its letters go to the edge and the words lie over it: give crop, or fill true when that is meant" % b["t"])

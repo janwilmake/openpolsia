@@ -261,7 +261,7 @@ print("fine", edges({}), "too high a box", edges({"answer": [.07, .27, .7, .4]})
 for name, more in (("top", {"bubble": [.23, .185, .725, .055]}), ("left", {"bubble": [.5, .153, .455, .087], "answer": [.4, .27, .4, .083]}), ("right", {"bubble": [.23, .153, .3, .087], "answer": [.07, .27, .4, .083]})): print(name, edges(more))
 for words, lines in ((2, 1), (2, 3), (9, 3)):
     b = M.plan({"beats": [{**chat, "quote": " ".join(["loaf"] * words), "answer": [.07, .27, .7, .083 if lines == 3 else .024]}]})["beats"][1]; print("read", words, lines, b["lines"], round(b["d"], 1), b["read"] <= b["d"])
-f = np.full((20, 48, 48), 240.); f[10:] = 90; f[10:, 10:20, 5:40] = 250; bad = f.copy(); bad[10, 15:20, 5:40] = 0
+f = np.full((20, 48, 48), 240.); f[:10, 30:40, 5:40] = 100; f[10:] = 90; f[10:, 10:20, 5:40] = 250; bad = f.copy(); bad[10, 15:20, 5:40] = 0
 print("flash", check.flashes(f.reshape(20, -1), [10]), check.flashes(bad.reshape(20, -1), [10]), check.flashes(bad.reshape(20, -1), [4]))
 gone = f.copy(); gone[10:12] = 240; print("empty", check.flashes(gone.reshape(20, -1), [10]))
 # hide: the colour next to it, in a chat too, and only on what stands still
@@ -270,7 +270,7 @@ print("hide lines", H["beats"][1]["lines"], edge.edges(H)); os.makedirs(M.OUT, e
 for p in H["pics"][1:]:
     seen = edge.grey(M.OUT + "/base.mp4", p["t"] + .1); k = p["to"][0] / p["crop"][2]; at = lambda x, y: [int((x - p["crop"][0]) * k), int((y - p["crop"][1]) * k)]; (x0, y0), (x1, y1) = at(230, 704), at(840, 750); part = seen[y0:y1, x0:x1]; print("hidden", int(part.min()) > 245, int(seen[at(300, 660)[1], x0:x1].min()) < 100)
 subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", "in.mp4", "-vf", "scroll=vertical=0.002", "-t", "5", "-an", "-c:v", "libx264", "-preset", "ultrafast", "roll.mp4"], check=True)
-print("rolls", edge.edges(M.plan({"beats": [{"type": "clip", "clip": "roll.mp4", "from": 1, "to": 3, "crop": [0, .1, 1, .4], "hide": [box]}]}))[0])
+print("rolls", edge.edges(M.plan({"beats": [{"type": "clip", "clip": "roll.mp4", "from": 0.1, "to": 3, "crop": [0, .1, 1, .4], "hide": [box]}]}))[0])
 P5 = M.plan({"beats": [chat]}); P5["beats"][1]["lines"] = 9; print("long", edge.edges(P5)[1])
 photo = np.random.default_rng(2).normal(0, 1, (240, 108)).cumsum(0).cumsum(1); photo = np.kron(128 + 100 * np.sin(photo / 40), np.ones((10, 10)))
 print("photo", edge.cut(photo, (200, 300, 800, 1700), .16, ("top", "bottom", "left", "right")))
