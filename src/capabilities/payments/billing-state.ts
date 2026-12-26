@@ -59,6 +59,24 @@ export async function billingState(env: Pick<Env, "DB" | "PRICING_V3_BILLING_FRO
   };
 }
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** A time for the founder: "26 Dec 2026, 06:16 UTC" (date only: "26 Dec 2026"). */
+export function whenText(iso: string, time = true): string {
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return "";
+  const day = `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+  return time ? `${day}, ${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")} UTC` : day;
+}
+
+/** What a declined recharge means now, in the founder's words: the one
+ *  text of the billing page's box and the dashboard's line. */
+export function declinedNow(s: Pick<BillingState, "graceEndsAt" | "inGrace">): string {
+  const end = s.graceEndsAt ? whenText(s.graceEndsAt) : "";
+  return !s.inGrace
+    ? `The ${LIFECYCLE.graceDays} days of grace ended${end ? ` on ${end}` : ""}: AI, outgoing calls and texts and bulk email are paused, and ads are stopped. Your website, sign-ups, incoming email and calls and your customers' payments keep running. Nothing is deleted; it all resumes once you pay.`
+    : `Ads are stopped. Everything else keeps running until ${end || `${LIFECYCLE.graceDays} days after it failed`}; then AI, outgoing calls and texts and bulk email pause until you pay. Nothing is deleted.`;
+}
+
 /** A refusal for what pauses (AI, outgoing calls and texts, bulk sending),
  *  or null when it may run. */
 export async function pausedRefusal(env: Pick<Env, "DB" | "PRICING_V3_BILLING_FROM">, userId: string, origin?: string): Promise<string | null> {
