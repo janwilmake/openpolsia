@@ -48,7 +48,6 @@ import { fakeCompany } from "./app-fakes";
 // The second part first: its modules load in the order the worker needs
 import "../src/late-part";
 import { MOVE_LIMITS, MoveOut } from "../src/capabilities/hosting/app-move";
-import { FREEZE_LIMITS } from "../src/capabilities/hosting/app-host";
 import { MOVE_JOB_LIMITS, MOVE_JOB_TRIED_RETRIES, checksAhead, freezeMovedAlarm, moveJobMinutesLeft, moveJobTick, moveJobView, passingError } from "../src/capabilities/hosting/app-move-job";
 import { MOVE_EXPORT_OP, OP_HEADER } from "../src/capabilities/hosting/runtime-api";
 import { runMoveTool, MOVE_SWITCH } from "../src/mcp/mcp-move";
@@ -68,6 +67,7 @@ import { COMPANY_FILES_PAGE } from "../src/capabilities/files/doc-files";
 import { DOCS_PAGE } from "../src/platform/company-move-steps";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
 import { regionEnv } from "../src/platform/region-files";
+import { FREEZE_LIMITS } from "../src/capabilities/hosting/app-host";
 import { resetCompanyRegions } from "../src/platform/company-region";
 import { open as openSealed } from "../src/platform/secrets";
 
