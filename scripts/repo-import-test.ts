@@ -515,7 +515,7 @@ await test("restoreFromRepo: a small PDF from git becomes a company file at its 
   const t = (ok as any).trashed?.[0]?.id;
   assert.ok(t, JSON.stringify(ok));
   assert.deepEqual(Buffer.from(bucket.objects.get(`${companyId}/trash/${t}/apps/media/guide.pdf`) ?? []), larger, "the larger file it replaced, in the restore's entry");
-  const trash = new CompanyTrash(sql, { document: withDocFiles(DOCUMENT_TRASH(sql), sql, { FILES: bucket as any, DB: ctx.db! }, companyId) });
+  const trash = new CompanyTrash(sql, { document: withDocFiles(DOCUMENT_TRASH(sql), sql, { FILES: bucket as any, DB: ctx.db!, COMPANY_DO: ctx.env!.COMPANY_DO }, companyId) });
   const undone = await trash.restore(t);
   assert.ok(!("error" in undone), JSON.stringify(undone));
   assert.deepEqual(Buffer.from(bucket.objects.get(`${companyId}/files/apps/media/guide.pdf`) ?? []), larger, "the undo puts the larger file back (the restored one into a trash entry of its own)");
