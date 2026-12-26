@@ -115,7 +115,7 @@ function build() {
     }
     if (b.type === "clip" || b.type === "card") {
       let box = { ...S.box }; const card = b.type === "card", say = b.quote || b.label, talks = b.say.h > 0;
-      let aside = wide && !b.whole && (card && !b.w ? talks : r > 0.8 && (talks || say)), tw = aside || !wide ? S.talk : 1100;
+      let aside = wide && !b.whole && (card && !b.w ? talks : r > 0.8 && (talks || say)), tw = aside || b.whole || !wide ? S.talk : 1100;
       let sayE = null, sayH = 0, pe = null;
       if (say) { sayE = el("say", $("#texts")); css(sayE, { width: tw }); sayE.textContent = b.quote ? F.marks[0] + b.quote + F.marks[1] : b.label; fit(sayE, tw, tall ? 330 : 190, S.say); sayH = sayE.offsetHeight; }
       const texts = b.say.h + sayH + (talks && sayH ? gap * 0.6 : 0);
