@@ -101,7 +101,7 @@ import {
   type SandboxExports
 } from "./app-serve";
 import { CALLER_HEADER, DB_BYTES_HEADER, USAGE_HEADER, OP_HEADER, USERS_DOMAIN_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER, OBJECT_MODE_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, QUEUE_CLASS, KV_CLASS, D1_CLASS } from "./runtime-api";
-import { parseLogHeader } from "./app-logs";
+import { decodeHeaderText, parseLogHeader } from "./app-logs";
 import { storeSandbox } from "./app-stores";
 import { codeId, nearCode, nearOn, type BuiltCode } from "./app-copies";
 import { budgetReachedPage, dayOf, usageCost, type UsageAmounts } from "../../platform/usage";
@@ -335,6 +335,22 @@ const busy = () => {
   return res;
 };
 
+/** A write the runtime's guard refused because the object is frozen for a
+ *  move (app-runtime.ts __guard, "moving") that the app didn't catch: its
+ *  wrapper answers 500 with the error in EXC_HEADER. The visitor gets a 503
+ *  to try again in a moment instead (it is no error of the app's). */
+const MOVING_GUARD = "is moving to another company: its data is read-only";
+function movingWait(res: Response): Response | null {
+  const exc = res.status === 500 ? res.headers.get(EXC_HEADER) : null;
+  if (!exc || !decodeHeaderText(exc).includes(MOVING_GUARD)) return null;
+  res.body?.cancel().catch(() => {});
+  const out = page(503, "One moment", "This app is moving: it can't save anything for a few seconds. Please try again in a moment.");
+  out.headers.set("Retry-After", "5");
+  const logs = res.headers.get(LOG_HEADER);
+  if (logs) out.headers.set(LOG_HEADER, logs);
+  return out;
+}
+
 /** An error inside the facet (it didn't load, ran out of CPU, ...) as the
  *  wrapper reports an app's exception: the caller counts it as the app's. */
 function crash(e: unknown): Response {
@@ -433,6 +449,11 @@ export class AppHost extends DurableObject<Env> {
    *  until then (ms) every request, call and cron gets mode "ro" and alarms
    *  wait. Kept in host_freeze too, so an eviction doesn't lift it. */
   private frozenUntil: number | null = null;
+  /** Freezes so far (each call, its own number), and the requests still
+   *  running that began before the last one: the only ones a freeze waits
+   *  for (a later one gets mode "moving": it can't write) */
+  private freezes = 0;
+  private beforeFreeze = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     env = regionEnv(env);
@@ -501,17 +522,28 @@ export class AppHost extends DurableObject<Env> {
    *  object: from now on, for `ms`, it only reads (every request, method
    *  call and cron gets mode "ro"; alarms wait until after), and this
    *  waits until the requests in progress ended (at most drainMs; else an
-   *  error, and the move stops). Only for the incarnation asked (an object
-   *  of a newer app of the same name is never frozen). */
+   *  error, and the move stops: the object as it was before, writing
+   *  again). Only for the incarnation asked (an object of a newer app of
+   *  the same name is never frozen). */
   async freeze(incarnation: string, ms: number): Promise<{ ok: true; waitedMs: number } | { error: string }> {
     const row = [...this.host.storage.sql.exec("SELECT incarnation FROM host_identity WHERE id = 1")][0] as { incarnation: string } | undefined;
     if (row && row.incarnation !== incarnation) return { error: "This object belongs to another app of the same name." };
+    const was = this.frozen() ? this.frozenUntil! : 0;
     const until = Date.now() + Math.min(Math.max(Number(ms) || 0, 1000), FREEZE_LIMITS.maxMs);
     this.host.storage.sql.exec("INSERT OR REPLACE INTO host_freeze (id, until) VALUES (1, ?)", until);
     this.frozenUntil = until;
+    this.freezes++;
+    this.beforeFreeze = this.active;
     const start = Date.now();
-    while (this.active > 0 && Date.now() - start < FREEZE_LIMITS.drainMs) await new Promise((r) => setTimeout(r, 25));
-    if (this.active > 0) return { error: `The object is still busy with ${this.active} request${this.active === 1 ? "" : "s"} after ${FREEZE_LIMITS.drainMs / 1000} seconds.` };
+    while (this.beforeFreeze > 0 && Date.now() - start < FREEZE_LIMITS.drainMs) await new Promise((r) => setTimeout(r, 25));
+    if (this.beforeFreeze > 0) {
+      // Not frozen after all: as before (writing, or a renewal's earlier freeze)
+      if (was) this.host.storage.sql.exec("UPDATE host_freeze SET until = ? WHERE id = 1", was);
+      else this.host.storage.sql.exec("DELETE FROM host_freeze");
+      this.frozenUntil = was;
+      const n = this.beforeFreeze;
+      return { error: `The object is still busy with ${n} request${n === 1 ? "" : "s"} after ${FREEZE_LIMITS.drainMs / 1000} seconds.` };
+    }
     return { ok: true, waitedMs: Date.now() - start };
   }
 
@@ -580,7 +612,7 @@ export class AppHost extends DurableObject<Env> {
     const leased = Date.now();
     if (this.inFlight >= HOST_LIMITS.maxInFlight) throw new Error("This object is busy right now: try again in a moment.");
     this.inFlight++;
-    this.begin(s);
+    const after = this.begin(s);
     try {
       const before = this.startedFrom;
       const facet = await this.start({ ...s, internal: false }, {});
@@ -605,7 +637,7 @@ export class AppHost extends DurableObject<Env> {
       return timed ? { value: out?.value, parts: [Date.now() - began, leased - began, ready - leased, ran - ready, starts ? 1 : 0] } : out?.value;
     } finally {
       this.inFlight--;
-      this.end();
+      this.end(false, after);
     }
   }
 
@@ -621,11 +653,11 @@ export class AppHost extends DurableObject<Env> {
     // doesn't start (one hop deeper than the move's call). Lost when the
     // object is evicted first: a request each (as HOST_LIMITS.keepUsd).
     if ((quiet ||= this.moves > 0)) this.count(s, { do_requests: 1 }, true);
-    this.begin(s, quiet);
+    const after = this.begin(s, quiet);
     try {
       return await this.alarmOpOf(s, op, time);
     } finally {
-      this.end(quiet);
+      this.end(quiet, after);
     }
   }
 
@@ -680,7 +712,7 @@ export class AppHost extends DurableObject<Env> {
     }
     // A facet out of subrequests that couldn't restart yet: now, when idle
     if (this.facetSpent && this.active === 0 && !this.moves) this.restartSpent();
-    this.begin(spec);
+    const after = this.begin(spec);
     try {
       const facet = await this.start({ ...spec, internal: true }, {});
       if (facet instanceof Response) throw new Error(`The object couldn't start for its alarm (${facet.status}).`);
@@ -697,7 +729,7 @@ export class AppHost extends DurableObject<Env> {
       if (typeof out?.bytes === "number") this.noteSize(spec, out.bytes);
       if (out?.ok === false) throw new Error(String(out.error || "The alarm failed."));
     } finally {
-      this.end();
+      this.end(false, after);
     }
   }
 
@@ -893,11 +925,11 @@ export class AppHost extends DurableObject<Env> {
   private async serve(spec: HostSpec, request: Request, opts: HostOpOptions): Promise<Response> {
     // quiet: a move's own operation (HostOpOptions): not metered here (the
     // caller counts it), its size not reported (the caller notes it)
-    this.begin(spec, opts.quiet);
+    const after = this.begin(spec, opts.quiet);
     try {
       return await this.serveOne(spec, request, opts);
     } finally {
-      this.end(opts.quiet);
+      this.end(opts.quiet, after);
     }
   }
 
@@ -937,7 +969,8 @@ export class AppHost extends DurableObject<Env> {
       // how it may write now
       const headers = new Headers(request.headers);
       headers.set(OBJECT_HEADER, spec.name);
-      headers.set(OBJECT_MODE_HEADER, this.modeFor(spec));
+      const mode = this.modeFor(spec);
+      headers.set(OBJECT_MODE_HEADER, mode);
       const inner = new Request(request, { headers });
       const call = async () => {
         try {
@@ -965,7 +998,7 @@ export class AppHost extends DurableObject<Env> {
       const bytes = Number(res.headers.get(DB_BYTES_HEADER));
       if (res.headers.has(DB_BYTES_HEADER) && Number.isFinite(bytes)) this.noteSize(spec, bytes);
       this.count(spec, usageOfAnswer(res.headers.get(USAGE_HEADER)));
-      return res;
+      return (mode === "moving" && movingWait(res)) || res;
     } finally {
       this.inFlight--;
     }
@@ -1031,18 +1064,24 @@ export class AppHost extends DurableObject<Env> {
 
   /** A call into this object starts: one request, and the object is busy
    *  from the first one at a time to the end of the last. */
-  private begin(spec: HostSpec, quiet?: boolean) {
+  private begin(spec: HostSpec, quiet?: boolean): number {
     // A move's own operation (quiet): counted in `moves` (those in
     // progress), not in `active` (freeze doesn't wait for it: a move
     // freezes an object between its own steps), not metered here
-    if (quiet) return void this.moves++;
+    if (quiet) {
+      this.moves++;
+      return -1;
+    }
     // Busy first, so the count waits for the end of the call
     if (this.active++ === 0) this.activeSince = Date.now();
     this.count(spec, { do_requests: 1 });
+    // (Which freeze it came after: end() says whether it began before the last)
+    return this.freezes;
   }
-  private end(quiet?: boolean) {
+  private end(quiet?: boolean, after = -1) {
     // (a facet out of subrequests restarts once nothing runs)
     if (quiet) return void (!--this.moves && !this.active && this.facetSpent && this.restartSpent());
+    if (after >= 0 && after < this.freezes && this.beforeFreeze > 0) this.beforeFreeze--;
     if (--this.active > 0) return;
     this.active = 0;
     // (not under a move's operation: at its end, above)

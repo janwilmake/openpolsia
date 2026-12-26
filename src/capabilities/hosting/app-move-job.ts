@@ -153,6 +153,12 @@ export const MOVE_JOB_LIMITS = {
   renewMs: 7 * 60_000,
   /** Errors in a row before the job stops (paused) */
   retries: 5,
+  /** A freeze that found an object still busy (requests running after
+   *  FREEZE_LIMITS.drainMs): all of it thawed at once, tried again after
+   *  freezeWaitMs (doubled each time) with writes working meanwhile, at
+   *  most freezeTries times; then the job stops (paused): too busy */
+  freezeTries: 3,
+  freezeWaitMs: 60_000,
   /** A check of an object (written, its alarm, a read of its data) that
    *  hit a passing error (TRANSIENT: its AppHost restarted under the call)
    *  is asked again, this often, waitMs apart; and at most `checks` such
@@ -275,6 +281,9 @@ interface JobState {
   freezing?: { rid: number; started: number; renewal: boolean; back: Phase; held?: boolean } | null;
   frozenUntil?: number | null;
   frozenAt?: number | null;
+  /** Freezes in a row that found an object busy, and the next not before */
+  freezeFails?: number;
+  freezeAfter?: number | null;
   tries?: number;
   /** The switch's domains, recorded before they switch (a step cut off
    *  after it finds them here: finished, or switched back) */
@@ -465,7 +474,12 @@ export async function freezeSome(out: MoveOut, name: string, incarnation: string
     })
   );
   const bad = results.find((r) => "error" in r) as Err | undefined;
-  return bad ? err(`Couldn't freeze ${name}'s data for the switch: ${bad.error.slice(0, 200)}`) : { ok: true, alarms: alarms.map((x) => (typeof x === "number" ? x : null)) };
+  if (!bad) return { ok: true, alarms: alarms.map((x) => (typeof x === "number" ? x : null)) };
+  // One still busy (that one as it was): this batch writes again at once,
+  // the job thaws the rest and tries later (MOVE_JOB_LIMITS.freezeTries)
+  const busy = results.some((r) => "error" in r && /still busy with/.test(r.error));
+  if (busy) await Promise.all(objects.map((o) => out.p.host(a, o.env, companyId, o.cls, o.name).unfreeze().catch(() => {})));
+  return { ...err(`Couldn't freeze ${name}'s data for the switch: ${bad.error.slice(0, 200)}`), ...(busy ? { busy: true } : {}) };
 }
 
 /** ... and back: these objects write again; last: the copy's hold goes
@@ -746,7 +760,7 @@ export function moveJobStatus(sql: any, a: { job?: string; name?: string }): Rec
     status: r.status,
     ...(r.cancel && r.status === "running" ? { cancelling: true } : {}),
     phase: state?.phase || "",
-    step: phaseWords(state, r.status) + (r.status === "running" && state?.callCap && Number(r.next_at) > Date.now() && /Subrequest depth/i.test(String(r.last_error || "")) ? ` (resting until ${new Date(Number(r.next_at)).toISOString().slice(11, 19)} UTC: Cloudflare's call depth)` : ""),
+    step: phaseWords(state, r.status) + (r.status === "running" && state?.callCap && Number(r.next_at) > Date.now() && /Subrequest depth/i.test(String(r.last_error || "")) ? ` (resting until ${new Date(Number(r.next_at)).toISOString().slice(11, 19)} UTC: Cloudflare's call depth)` : "") + (r.status === "running" && state?.freezeAfter && state.freezeAfter > Date.now() ? ` (the app was too busy to freeze: writes work, it tries again at ${new Date(state.freezeAfter).toISOString().slice(11, 19)} UTC)` : ""),
     progress: { objects: `${r.objects_done} of ${r.objects}`, dataMB: `${mb(r.bytes_done)} of ${mb(r.bytes)}`, files: `${r.files_done} of ${r.files}` },
     ...(left !== null ? { minutesLeft: left } : {}),
     ...(state?.frozenAt && r.status === "running" && ["freeze", "verify", "restart", "alarms", "final", "switch"].includes(state.phase) ? { readOnlySince: new Date(state.frozenAt).toISOString() } : {}),
@@ -1599,7 +1613,9 @@ class Run {
       // Recorded before it is asked: a batch that stops half-way is thawed whole
       this.d.sql.exec(`UPDATE app_move_job_object SET frozen = 1 WHERE job = ? AND rowid IN (${list.map(() => "?").join(", ")})`, this.r.id, ...list.map((o) => o.rid));
       this.save();
-      const fz = await this.must("src", "outFreezeSome", { name: p.name, incarnation: this.r.incarnation, objects: list.map(objOf), ms }, list.length * 3);
+      const fz = await this.call("src", "outFreezeSome", { name: p.name, incarnation: this.r.incarnation, objects: list.map(objOf), ms }, list.length * 3);
+      if (isErr(fz) && (fz as { busy?: boolean }).busy) return this.tooBusy(fz.error);
+      if (isErr(fz)) throw new Error(fz.error);
       // Their alarms before the freeze (once: a renewal finds the put-off ones)
       if (!f.renewal) list.forEach((o, i) => this.d.sql.exec("UPDATE app_move_job_object SET alarm_pre = ? WHERE job = ? AND rowid = ?", fz.alarms?.[i] ?? null, this.r.id, o.rid));
       f.rid = Number(list[list.length - 1].rid);
@@ -1608,6 +1624,7 @@ class Run {
     }
     s.frozenUntil = f.started + ms;
     s.freezing = null;
+    s.freezeFails = 0;
     if (f.renewal) s.phase = f.back;
     else {
       s.frozenAt ??= f.started;
@@ -1615,6 +1632,29 @@ class Run {
       s.scan = 0;
     }
     this.save();
+    return true;
+  }
+
+  /** An object still busy with requests: writes work again at once (all
+   *  it froze, the hold), then the background check and the freeze again
+   *  after a wait (freezeAfter, while the app writes); freezeTries such
+   *  freezes in a row: it stops (paused), too busy now. */
+  private tooBusy(error: string): boolean {
+    const s = this.state;
+    const L = MOVE_JOB_LIMITS;
+    const n = (s.freezeFails ?? 0) + 1;
+    const last = n >= L.freezeTries;
+    s.freezing = null;
+    s.freezeFails = last ? 0 : n;
+    s.freezeAfter = last ? null : Date.now() + L.freezeWaitMs * 2 ** (n - 1);
+    s.thawFrom = "freeze";
+    s.thawThen = last ? "paused" : "running";
+    s.phase = "thaw";
+    this.save({
+      last_error: last
+        ? `${this.params.name} was too busy to freeze for the switch: ${n} times an object still had requests running after ${FREEZE_LIMITS.drainMs / 1000} seconds (${error.slice(0, 200)}). Writes work as before; the same move call tries again, best at a quieter moment.`
+        : error
+    });
     return true;
   }
 
@@ -2042,6 +2082,11 @@ class Run {
     // A cancel asked while it stopped: cancelled, not paused
     const asked = !!([...sql.exec("SELECT cancel FROM app_move_job WHERE id = ?", this.r.id)][0] as any)?.cancel;
     const then = asked ? "cancelled" : s.thawThen || "paused";
+    // (Stopped: a later resume has all its freezes again)
+    if (then !== "running") {
+      s.freezeFails = 0;
+      s.freezeAfter = null;
+    }
     const from = s.thawFrom || "scan";
     if (then === "cancelled") {
       // The objects' marks as they were before it (an import later asks for replace as before)
@@ -2091,6 +2136,11 @@ class Run {
     s.thawThen = s.thawFrom = null;
     if (then === "running") {
       this.save();
+      // After a freeze that found it busy: on after the wait (tooBusy)
+      if (s.freezeAfter && s.freezeAfter > Date.now()) {
+        this.yieldAt = s.freezeAfter;
+        return false;
+      }
       return true;
     }
     this.end("paused");
