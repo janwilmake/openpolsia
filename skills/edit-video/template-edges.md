@@ -92,6 +92,9 @@ def flashes(g, cuts, boxes):
     for c, before, after in cuts:
         near = {i: g[i].astype(int) for i in range(max(0, c - 4), min(len(g), c + 6))}; got = None
         for a, b in ((a, a + k) for a in range(max(1, c - 3), c + 3) for k in (1, 2, 3) if a + k in near):
+            was = near[a - 1]; was = np.abs(was - np.median(was)) > 40  # (its letters are still there: a card that fades out)
+            if was.any() and min((np.abs(near[i] - np.median(near[i])) > 10)[was].mean() for i in range(a, b)) > .6:
+                continue
             most = max(ink(near[i]) for i in range(a, b)); black = min(dark(near[i]) for i in range(a, b))
             if most < .05 and min(ink(near[a - 1]), ink(near[b])) > 2.5 * most + .02 or black > .9 and max(dark(near[a - 1]), dark(near[b])) < .5:
                 got = (a, b, "nearly nothing is there"); break

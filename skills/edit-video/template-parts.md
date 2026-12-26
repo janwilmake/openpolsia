@@ -170,6 +170,7 @@ function draw(t) {
     }
     const x = clamp(box.w / 2 - cx * z, box.w - b.w * z, 0), low = b.keep && !b.zoom ? free - 12 - (b.keep[1] + b.keep[3]) * b.h * z : 0, y = clamp(Math.min(my - cy * z, low || 1e9), box.h - b.h * z, 0) * (lines ? 0 : 1);
     $("#cam").style.transform = `translate(${x}px,${y}px) scale(${z})`;
+    box.y += (1 - u) * 90; // (as it is drawn: it still comes up)
     const see = (r) => [r[0] * b.w * z + x, r[1] * b.h * z + y, (r[0] + (r[2] || 0)) * b.w * z + x, (r[1] + (r[3] || 0)) * b.h * z + y].map((v, i) => Math.round(v + (i % 2 ? box.y : box.x)));
     view = { beat: B.indexOf(b), box: [box.x, box.y, box.x + box.w, box.y + box.h].map(Math.round), all: see([0, 0, 1, 1]), keep: b.keep && !(b.zoom && s > (b.zoomAt ?? 0.7)) ? see(b.keep) : null, over: !!b.over && !b.split, whole: !!b.whole && !(b.zoom && s > (b.zoomAt ?? 0.7)), grows: !!lines && lines < 0.99 };
   } else view = null;

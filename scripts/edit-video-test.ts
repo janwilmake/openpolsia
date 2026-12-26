@@ -274,6 +274,10 @@ def none(all_, card): all_[:] = 240
 def night(all_, card): all_[:] = 0
 def white(all_, card): card[:] = 252
 print("frames", frames(), [[len(frames(c, at)) for at in (9, 10, 11)] for c in (none, night, white)], len(frames(low, 9)))
+# A card without a picture on a black ground, before a chat (cut at 10): it fades out in its last frames; a frame without it is still found
+n = np.zeros((24, 192, 108), np.uint8); n[:, 6:8, :50] = 90; n[:10, 24:180, 4:104] = 13; n[:10, 60:100, 14:94][:, :, letters2] = 255; n[10:, 60:80, 10:98] = 250
+for i, k in ((8, .8), (9, .45)): n[i, 24:] = n[i, 24:] * k
+gone = n.copy(); gone[9, 24:] = 0; print("fades", edge.flashes(n, [(10, True, False)], {}), [x[:2] for x in edge.flashes(gone, [(10, True, False)], {})])
 print("opens", check.opens([{"t": 0, "w": 1}, {"t": 2.3}, {"t": 3.8, "w": 1}]), check.opens([{"t": 0}, {"t": 2.3}, {"t": 3.8, "w": 1}]))
 # hide: the colour next to it, in a chat too, and only on what stands still
 box = [.2, 703 / 2340, .6, 49 / 2340]; H = M.plan({"beats": [{**chat, "hide": [box]}, {"type": "clip", "clip": "in.mp4", "from": 2, "to": 4, "crop": [0, .1, 1, .4], "hide": [box], "mute": True}]})
@@ -328,6 +332,7 @@ print("times", [round(t, 1) for t in check.times(["1.5", "1:02.5"])], len(check.
     const read = [...r.stdout.matchAll(/^read (\d) (\d) (\d) ([\d.]+) True$/gm)].map((m) => (assert.equal(m[2], m[3]), +m[4]));
     assert.ok(read.length === 3 && read[0] < read[1] && read[1] + 1 < read[2] && read[2] < 4.5, String(read));
     assert.match(r.stdout, /^frames \[\] \[\[1, 1, 1\], \[1, 1, 1\], \[1, 1, 1\]\] 1$/m);
+    assert.match(r.stdout, /^fades \[\] \[\(9, 10\)\]$/m);
     assert.match(r.stdout, /^opens 0 3\.8$/m);
     assert.match(r.stdout, /^hide lines 2 \(\[\], \[\]\)\nhidden True True\nhidden True True$/m);
     assert.deepEqual([...r.stdout.matchAll(/^hide (\w+) (\d)$/gm)].map((m) => m[1] + m[2]), ["still0", "elsewhere0", "pale1", "once1", "below1"]);
