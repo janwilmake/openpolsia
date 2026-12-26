@@ -1290,7 +1290,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   // /alternatives (alternatives.ts): Polsia, NanoCorp, Foundable, Cofounder, Lovable and Base44, each with its H1, the table, who should choose them, the FAQ (FAQPage), the trademark line, the date checked, one CTA (Get started); the index lists them; the footer and llms.txt link it
   const altNames = { "/alternatives/polsia": "Polsia", "/alternatives/nanocorp": "NanoCorp", "/alternatives/foundable": "Foundable", "/alternatives/cofounder": "Cofounder", "/alternatives/lovable": "Lovable", "/alternatives/base44": "Base44" };
   const altPaths = Object.keys(altNames);
-  const altChecked = { "/alternatives/polsia": "20 December 2026", "/alternatives/nanocorp": "23 December 2026", "/alternatives/foundable": "23 December 2026", "/alternatives/cofounder": "23 December 2026" };
+  const altChecked = { "/alternatives/polsia": "26 December 2026", "/alternatives/nanocorp": "23 December 2026", "/alternatives/foundable": "23 December 2026", "/alternatives/cofounder": "23 December 2026" };
   check("/alternatives: the index and the six pages exist, in the sitemap", ["/alternatives", ...altPaths].every((p) => paths.includes(p) && m.SITE_PATHS.includes(p)));
   for (const p of altPaths) {
     const html = m.GUIDE_PAGES[p];
@@ -1325,7 +1325,11 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   );
   check(
     "/alternatives/polsia: what changed on 15 December, what we don't know, how to move, and that we aren't Polsia",
-    ["Legacy Sign In", "we found no statement from Polsia on what happens to them", "Export your code and data now", "We are not Polsia.", "<b>With work:</b>"].every((t) => m.GUIDE_PAGES["/alternatives/polsia"].includes(t))
+    ["Legacy Sign In", "We found no statement on how long the company builder stays", "Export your code and data now", "We are not Polsia.", "<b>With work:</b>"].every((t) => m.GUIDE_PAGES["/alternatives/polsia"].includes(t))
+  );
+  check(
+    "/alternatives/polsia: how to log in to, cancel and what Polsia costs, each from Polsia's own help page, and that we aren't Polsia's login",
+    ["log-in-to-polsia", "cancel-and-manage-billing", "standard-pro-and-max-plans"].every((t) => m.GUIDE_PAGES["/alternatives/polsia"].includes(`href="https://help.polsia.com/${t}"`)) && m.GUIDE_PAGES["/alternatives/polsia"].includes("Not here: we are not Polsia.") && m.GUIDE_PAGES["/alternatives/polsia"].includes("Only in your Polsia account: we are not Polsia.")
   );
   check("/alternatives/polsia: says where OpenPolsia comes from", m.GUIDE_PAGES["/alternatives/polsia"].includes("OpenPolsia started as an open-source take on the same idea."));
 
