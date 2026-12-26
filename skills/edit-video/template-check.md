@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import plan as M
 from brand import contrast, theme
-from edges import cut, edges, grey
+from edges import cut, cutsof, edges, flashes, grey
 STILL = .15  # mean change of a small grey picture in 0.1 s
 
 def chrome():
@@ -112,15 +112,9 @@ def sync(video, P):
             wrong.append("the voice at %.1f s is %.2f s too %s: it isn't with its picture" % (v["t"], abs(best) / 100, "late" if best > 0 else "early"))
     return wrong
 
-def flashes(g, cuts):
-    """Up to three frames within two of a cut with a black part, or with nearly nothing in the picture, and not so just before and after"""
-    out = []; full = (np.abs(g - np.median(g, 1)[:, None]) > 10).mean(1)
-    for c in sorted(set(cuts)):
-        for a, b in ((a, a + k) for a in range(max(1, c - 2), c + 3) for k in (1, 2, 3) if a + k < len(g)):
-            now, most = g[a:b].max(0), full[a:b].max(); black = ((now < 14) & (np.minimum(g[a - 1], g[b]) - now > 60)).sum() > 36
-            if black or most < .05 and min(full[a - 1], full[b]) > 2.5 * most + .02:
-                out.append((a, b, "black" if black else "empty")); break
-    return out
+def opens(B):
+    """When the first picture comes (after it, what counts is how long there is none in a row)"""
+    return next((b["t"] for b in B if "w" in b), 0)
 def check(video, E):
     P, T = M.plan(E), theme(E["brand"]); wrong, look = edges(P)
     v = M.picture(video); size, dur = (int(v["width"]), int(v["height"])), float(M.probe(video)["format"]["duration"])
@@ -131,11 +125,10 @@ def check(video, E):
     B = P["beats"]; first = B[0]; colour = [b for b in B if b["type"] == "title" and "w" not in b]
     if first["type"] == "clip" and not first.get("caps") and not first.get("words") or first["d"] > 4.5:
         wrong.append("the start: nothing to read, or over 4.5 s before something changes")
-    # Video, not slides: the picture from the start, or back within three seconds
+    # Video, not slides: the picture from the start, or within three seconds
+    if P["pics"] and opens(B) > 3.2:
+        wrong.append("no picture until %.1f s (at most 3): a shorter hook or title, or the title over a clip" % opens(B))
     for b in B:
-        if "w" not in b and b["type"] != "end":
-            if b["t"] <= 3 and b["t"] + b["d"] > 3.2 and P["pics"]:
-                wrong.append("no picture until %.1f s (at most 3): a shorter hook or title, or the title over a clip" % (b["t"] + b["d"]))
         if b["type"] == "card" and b["d"] > 3.2 and not any(v["t"] < b["t"] + b["d"] - .3 and v["t"] + v["b"] - v["a"] > b["t"] + .3 for v in P["voice"]):
             wrong.append("card at %.1f s: %.1f s without a voice (at most 3)" % (b["t"], b["d"]))
         if "w" in b and b["shown"] < b["d"] - .54:
@@ -163,13 +156,15 @@ def check(video, E):
         wrong.append("peak %.1f dB (under -1)" % peak)
     # Blank: a frame of nearly one colour. (While a colour opens or closes there is one for a moment, so two in a row count)
     n = 48; raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", video, "-vf", "scale=%d:%d,format=gray" % (n, n), "-f", "rawvideo", "-"], capture_output=True).stdout
-    g = np.frombuffer(raw, np.uint8); g = g[:len(g) // (n * n) * n * n].reshape(-1, n * n).astype(float); every, fps = g, P["fps"]; g = g[fps // 20::fps // 10]; flat = g.std(1) < 2.2
+    g = np.frombuffer(raw, np.uint8); g = g[:len(g) // (n * n) * n * n].reshape(-1, n * n).astype(float); fps = P["fps"]; g = g[fps // 20::fps // 10]; flat = g.std(1) < 2.2
     for i in range(1, len(flat)):
         if flat[i] and flat[i - 1]:
             wrong.append("a blank picture at %.1f s" % (i / 10))
-    dark = min(sum(int(T[k][i:i + 2], 16) * w for i, w in ((1, .3), (3, .59), (5, .11))) for k in ("paper", "color")) < 24  # (there it may be the ground)
-    for a, b, what in flashes(every, [round((b["t"] + x) * fps) for b in B for x in [0] + b.get("cuts", [])]):
-        (look if dark and what == "black" else wrong).append("a flash at %.2f s: for %d frame%s %s: sheet x.jpg %.3f %.3f %.3f" % (a / fps, b - a, "s" * (b - a > 1), "a part of the picture is black" if what == "black" else "nearly nothing is there", (a - 1) / fps, a / fps, b / fps))
+    fine = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", video, "-vf", "scale=%d:%d,format=gray" % (P["W"] // 10, P["H"] // 10), "-f", "rawvideo", "-"], capture_output=True).stdout
+    fine = np.frombuffer(fine, np.uint8); fine = fine[:len(fine) // (P["W"] // 10 * (P["H"] // 10)) * (P["W"] // 10 * (P["H"] // 10))].reshape(-1, P["H"] // 10, P["W"] // 10)
+    around = sorted({i for c, *_ in cutsof(P) for i in range(c - 7, c + 7) if 0 <= i < len(fine)}); boxes = {i: m["view"] and m["view"]["box"] for i, m in zip(around, layout([i / fps for i in around])["at"])} if around else {}
+    for a, b, what in flashes(fine, cutsof(P), boxes):
+        wrong.append("a flash at %.2f s: for %d frame%s %s: sheet x.jpg %.3f %.3f %.3f" % (a / fps, b - a, "s" * (b - a > 1), what, max(0, a - 1) / fps, a / fps, b / fps))
     # Nothing moves, or nobody speaks, for long (the end counts for itself)
     end = B[-1]["t"] if B[-1]["type"] == "end" else P["dur"]; since = 0
     for i in range(1, len(g)):

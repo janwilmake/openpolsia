@@ -1,9 +1,9 @@
-# The template: letters cut by an edge (edges.py) and the page (index.html)
+# The template: letters cut by an edge, what hide covers, a wrong frame (edges.py) and the page (index.html)
 
 ## film/edges.py
 
 ```python
-# edges.py: does the edge of a crop, a chat's box or a zoom go through letters? (make.py plan and check.py ask it)
+# edges.py: does the edge of a crop, a chat's box or a zoom go through letters, does what hide covers stand still, is there a wrong frame at a cut? (make.py and check.py ask it)
 import os
 import numpy as np
 import plan as M
@@ -60,20 +60,67 @@ def cut(g, box, near, sides):
 def grey(clip, t):
     s = M.picture(clip); w, h = int(s["width"]), int(s["height"]); r = M.run("ffmpeg", "-v", "error", "-ss", "%.3f" % t, "-i", os.path.abspath(clip), "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "-").stdout
     return np.frombuffer(r[:w * h], np.uint8).reshape(h, w).astype(int)
+def leaks(P):
+    """What hide covers has to stand still, in every frame, also just beside the box: privacy depends on it"""
+    out = []
+    for p in P["pics"]:
+        clip = os.path.join(M.HERE, p["clip"]); s = M.picture(clip) if p["hide"] else None
+        for r in p["hide"]:
+            # The largest change of any block of 16 pixels: over the whole box a few small or pale letters would drown
+            e = max(24, r[3] / 2); x, y = (int(max(0, v - e)) for v in r[:2]); w, h = (max(1, -(-int(min(int(s[k]), r[i] + r[i + 2] + e) - o) // 16)) * 16 for k, i, o in (("width", 0, x), ("height", 1, y)))
+            f = np.frombuffer(M.run("ffmpeg", "-v", "error", "-ss", "%.3f" % p["a"], "-t", "%.3f" % (p["b"] - p["a"] + .05), "-i", os.path.abspath(clip), "-an", "-vf", "format=gray,pad=iw+16:ih+16,crop=%d:%d:%d:%d:exact=1" % (w, h, x, y), "-f", "rawvideo", "-").stdout, np.uint8); f = f[:len(f) // (w * h) * w * h].reshape(-1, h, w)
+            t = next((i for i, v in enumerate(f) if np.abs(v.astype(int) - f[0]).reshape(h // 16, 16, w // 16, 16).mean((1, 3)).max() > 12), None)
+            if t is not None or not len(f):
+                out.append("beat at %.1f s: the picture moves under or just beside hide [%s], %.2f s into that piece: what it covers may show. Another moment, a shorter piece, or a crop without it" % (max(b["t"] for b in P["beats"] if b["t"] <= p["t"] + .001), ", ".join("%.3f" % (v / int(s[k])) for v, k in zip(r, ("width", "height") * 2)), (t or 0) / 30))
+    return out
+def cutsof(P):
+    """Every cut as a frame, and whether the full colour lies over what is before and after it"""
+    B, out = P["beats"], []
+    for i, b in enumerate(B):
+        full = "w" not in b
+        out += [(round(b["t"] * P["fps"]), "w" not in B[i - 1], full)] if i else []
+        out += [(round((b["t"] + c) * P["fps"]), full, full) for c in b.get("cuts", [])]
+    return sorted(set(out))
+def flashes(g, cuts, boxes):
+    """Up to three frames at a cut that are wrong: nearly nothing in the whole picture, or a card that is black or empty and a moment further in its own piece isn't.
+    (a card against itself: a dark site that slides in is as dark all the way)"""
+    out = []; ink = lambda v: float((np.abs(v - np.median(v)) > 10).mean()) if v.size else 0; dark = lambda v: float((v < 9).mean()) if v.size else 0
+    def card(i):
+        if not boxes.get(i):
+            return None
+        x, y, X, Y = (int(round(v / 10)) for v in boxes[i]); v = g[i][max(0, y) + 1:max(0, Y) - 1, max(0, x) + 1:max(0, X) - 1].astype(int); return v if v.size > 200 else None
+    for c, before, after in cuts:
+        near = {i: g[i].astype(int) for i in range(max(0, c - 4), min(len(g), c + 6))}; got = None
+        for a, b in ((a, a + k) for a in range(max(1, c - 3), c + 3) for k in (1, 2, 3) if a + k in near):
+            most = max(ink(near[i]) for i in range(a, b)); black = min(dark(near[i]) for i in range(a, b))
+            if most < .05 and min(ink(near[a - 1]), ink(near[b])) > 2.5 * most + .02 or black > .9 and max(dark(near[a - 1]), dark(near[b])) < .5:
+                got = (a, b, "nearly nothing is there"); break
+        for first, ref, step, full in () if got else ((c, c + 3, 1, before), (c - 1, c - 4, -1, after)):
+            good = [v for v in (card(ref + step * k) for k in range(4)) if v is not None]
+            if len(good) < 2:
+                continue
+            bad = []
+            for i in range(first, ref, step):
+                v = card(i)
+                if v is None:
+                    continue
+                if dark(v) > max(map(dark, good)) + .12:
+                    bad.append((i, "a part of the card is black"))
+                elif not full and min(map(ink, good)) > .04 and ink(v) < .25 * min(map(ink, good)):
+                    bad.append((i, "the card is empty"))
+            if bad:
+                got = (min(bad)[0], max(bad)[0] + 1, bad[0][1]); break
+        if got:
+            out.append(got)
+    return out
 def edges(P):
     """Letters cut by the edge of a crop or a chat's box, before the film is made"""
-    wrong, look = [], []
+    wrong, look = leaks(P), []
     for p in P["pics"]:
         b = next(b for b in reversed(P["beats"]) if b["t"] <= p["t"] + .001)
         if b.get("lines", 0) > 6:
             look.append("answer at %.1f s: %d lines are small and quickly gone: a lower answer box, around the lines that matter" % (b["t"], b["lines"]))
         clip = os.path.join(M.HERE, p["clip"])
-        # What hide covers has to stand still: privacy depends on it
-        for r in p["hide"] if not b.get("ask") and not b.get("grow") else []:
-            s = M.picture(clip); e = r[3] / 2; x, y = (int(max(0, v - e)) for v in r[:2]); w, h = int(min(int(s["width"]), r[0] + r[2] + e)) - x, int(min(int(s["height"]), r[1] + r[3] + e)) - y
-            f = np.frombuffer(M.run("ffmpeg", "-v", "error", "-ss", "%.3f" % p["a"], "-t", "%.3f" % (p["b"] - p["a"]), "-i", os.path.abspath(clip), "-an", "-vf", "fps=8,format=gray,crop=%d:%d:%d:%d" % (w, h, x, y), "-f", "rawvideo", "-").stdout, np.uint8); f = f[:len(f) // (w * h) * w * h].reshape(-1, w * h).astype(int)
-            if len(f) and max(np.abs(f[0] - v).mean() for v in f) > 6:
-                wrong.append("beat at %.1f s: the picture moves under hide: what it covers may show. Another moment, or a crop without it" % b["t"])
         if b.get("calm") and not b.get("fill"):
             look.append("beat at %.1f s: is this a screen? Its letters go to the edge and the words lie over it: give crop, or fill true when that is meant" % b["t"])
         if not b.get("whole"):

@@ -138,9 +138,14 @@ if __name__ == "__main__":
         E = json.load(open(os.path.join(HERE, "film.json"), encoding="utf-8"))
         P = plan(E)
         if what == "stills":
-            make(E, None, False, more); sys.exit("At full size, in stills/: " + ", ".join(sorted(f for f in os.listdir(os.path.join(HERE, "stills")) if f.endswith((".png", ".jpg")))))
+            from edges import leaks
+            print("".join("WRONG %s\n" % x for x in leaks(P)), end=""); make(E, None, False, more); sys.exit("At full size, in stills/: " + ", ".join(sorted(f for f in os.listdir(os.path.join(HERE, "stills")) if f.endswith((".png", ".jpg")))))
         if what != "plan":
-            to = (more or [what + ".mp4"])[0]; make(E, to, what == "draft"); print(to)
+            from edges import leaks
+            seen = leaks(P)
+            if seen and what == "final":
+                sys.exit("No film: what hide covers may show.\n" + "\n".join("WRONG " + x for x in seen))
+            print("".join("WRONG %s\n" % x for x in seen), end=""); to = (more or [what + ".mp4"])[0]; make(E, to, what == "draft"); print(to)
         for b in P["beats"]:
             print("%6.2f %5.2f s  %-5s %s" % (b["t"], b["d"], b["type"], " ".join(w[0] for c in b.get("caps", []) for w in c["words"]) or " ".join(w[0] for w in b.get("words", [])) or b.get("title") or b.get("text", "")))
         print("%6.2f s in all" % P["dur"])
