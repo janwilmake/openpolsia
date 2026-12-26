@@ -167,8 +167,10 @@ def hear(path, language, chars):
             x = pcm[at:end].astype(np.float32) / 32768
             parts, info = model.transcribe(x, language=language, word_timestamps=True, vad_filter=True)
             said = [[{"word": w.word, "start": round(at / RATE + float(w.start), 3), "end": round(at / RATE + float(w.end), 3)} for w in p.words or []] for p in parts]
-            settle(np, x, [w for p in said for w in p], at)
+            # (the end of a piece by the model's own times: its early starts leave the next piece some
+            # silence before its first word, without which the model can skip sentences)
             to = total if end == total else max(at + RATE, join(np, x, [w for p in said for w in p], at, end))
+            settle(np, x, [w for p in said for w in p], at)
             for p in said:
                 p = [w for w in p if end == total or (w["start"] + w["end"]) / 2 * RATE < to]
                 if p:
