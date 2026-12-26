@@ -2472,7 +2472,7 @@ await smallJobTest("a background move whose freeze finds an object busy (a reque
   }
 });
 
-await smallJobTest("an object's freeze waits only for the requests that began before it (a later one can't write: a busy app still freezes)", async (w) => {
+await smallJobTest("an object's freeze waits only for the requests that began before it (a later one can't write: a busy app still freezes); a renewal waits for none; one the freeze's restart cuts off gets a 503 (review of #998)", async (w) => {
   const { c1 } = w.companies;
   const drain = FREEZE_LIMITS.drainMs;
   FREEZE_LIMITS.drainMs = 3_000;
@@ -2493,9 +2493,15 @@ await smallJobTest("an object's freeze waits only for the requests that began be
     assert.ok(r.ok, JSON.stringify(r));
     assert.ok(r.waitedMs < 2_000, `waited ${r.waitedMs} ms`);
     assert.equal(frozenHosts(c1), 1);
-    holds()[1]();
     assert.deepEqual((await early).json, { ok: true });
-    assert.deepEqual((await later).json, { ok: true });
+    // Renewed while the later one runs: nothing to wait for
+    const renewed = await host.freeze(a.created_at, 60_000);
+    assert.ok(renewed.ok && renewed.waitedMs < 500, JSON.stringify(renewed));
+    // The freeze's restart (freezeSome) cuts the later one off: try again soon, not the app's 500
+    await host.abortApp("This app is moving to another company: connect again in a moment.");
+    const cut = await later;
+    assert.equal(cut.status, 503, cut.text);
+    assert.match(cut.text, /moving/);
     await host.unfreeze();
   } finally {
     holds().forEach((r) => r());

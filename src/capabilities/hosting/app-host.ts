@@ -337,17 +337,24 @@ const busy = () => {
 
 /** A write the runtime's guard refused because the object is frozen for a
  *  move (app-runtime.ts __guard, "moving") that the app didn't catch: its
- *  wrapper answers 500 with the error in EXC_HEADER. The visitor gets a 503
- *  to try again in a moment instead (it is no error of the app's). */
+ *  wrapper answers 500 with the error in EXC_HEADER. The visitor (or the
+ *  object that called it, in plain text) gets a 503 to try again in a
+ *  moment instead: it is no error of the app's. */
 const MOVING_GUARD = "is moving to another company: its data is read-only";
-function movingWait(res: Response): Response | null {
+function movingWait(res: Response, plain?: boolean): Response | null {
   const exc = res.status === 500 ? res.headers.get(EXC_HEADER) : null;
   if (!exc || !decodeHeaderText(exc).includes(MOVING_GUARD)) return null;
   res.body?.cancel().catch(() => {});
-  const out = page(503, "One moment", "This app is moving: it can't save anything for a few seconds. Please try again in a moment.");
-  out.headers.set("Retry-After", "5");
+  const out = moving(plain);
   const logs = res.headers.get(LOG_HEADER);
   if (logs) out.headers.set(LOG_HEADER, logs);
+  return out;
+}
+/** ... and the answer itself (also for a request the freeze's restart cut off) */
+function moving(plain?: boolean): Response {
+  const text = "This app is moving: it can't save anything for a few seconds. Please try again in a moment.";
+  const out = plain ? new Response(text, { status: 503, headers: { "content-type": "text/plain;charset=utf-8" } }) : page(503, "One moment", text);
+  out.headers.set("Retry-After", "5");
   return out;
 }
 
@@ -454,6 +461,11 @@ export class AppHost extends DurableObject<Env> {
    *  for (a later one gets mode "moving": it can't write) */
   private freezes = 0;
   private beforeFreeze = 0;
+  /** The freeze now waited for those (every request running began
+   *  read-only): a renewal has none to wait for */
+  private drained = false;
+  /** abortApp calls so far (a request it cut off while frozen: a 503) */
+  private aborts = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     env = regionEnv(env);
@@ -529,21 +541,29 @@ export class AppHost extends DurableObject<Env> {
     const row = [...this.host.storage.sql.exec("SELECT incarnation FROM host_identity WHERE id = 1")][0] as { incarnation: string } | undefined;
     if (row && row.incarnation !== incarnation) return { error: "This object belongs to another app of the same name." };
     const was = this.frozen() ? this.frozenUntil! : 0;
+    // A renewal of a freeze that waited already (or one from before this
+    // instance began): every request running began read-only
+    const settled = was > 0 && (this.drained || this.freezes === 0);
     const until = Date.now() + Math.min(Math.max(Number(ms) || 0, 1000), FREEZE_LIMITS.maxMs);
     this.host.storage.sql.exec("INSERT OR REPLACE INTO host_freeze (id, until) VALUES (1, ?)", until);
     this.frozenUntil = until;
     this.freezes++;
-    this.beforeFreeze = this.active;
+    if (!settled) this.drained = false;
+    this.beforeFreeze = settled ? 0 : this.active;
     const start = Date.now();
     while (this.beforeFreeze > 0 && Date.now() - start < FREEZE_LIMITS.drainMs) await new Promise((r) => setTimeout(r, 25));
     if (this.beforeFreeze > 0) {
-      // Not frozen after all: as before (writing, or a renewal's earlier freeze)
-      if (was) this.host.storage.sql.exec("UPDATE host_freeze SET until = ? WHERE id = 1", was);
-      else this.host.storage.sql.exec("DELETE FROM host_freeze");
-      this.frozenUntil = was;
+      // Not frozen after all: as before (writing, or a renewal's earlier
+      // freeze), unless another freeze or an unfreeze came meanwhile
+      if (this.frozenUntil === until) {
+        if (was) this.host.storage.sql.exec("UPDATE host_freeze SET until = ? WHERE id = 1", was);
+        else this.host.storage.sql.exec("DELETE FROM host_freeze");
+        this.frozenUntil = was;
+      }
       const n = this.beforeFreeze;
       return { error: `The object is still busy with ${n} request${n === 1 ? "" : "s"} after ${FREEZE_LIMITS.drainMs / 1000} seconds.` };
     }
+    this.drained = this.frozenUntil === until;
     return { ok: true, waitedMs: Date.now() - start };
   }
 
@@ -551,6 +571,7 @@ export class AppHost extends DurableObject<Env> {
   async unfreeze(): Promise<void> {
     this.host.storage.sql.exec("DELETE FROM host_freeze");
     this.frozenUntil = 0;
+    this.drained = false;
   }
 
   private restoring = false;
@@ -778,6 +799,7 @@ export class AppHost extends DurableObject<Env> {
   /** Stop the facet (a script that ran too long, a cron past its time): its
    *  open transaction rolls back, the next request starts it again. */
   async abortApp(reason: string): Promise<void> {
+    this.aborts++;
     this.startedFrom = null;
     this.scriptRun = null;
     try {
@@ -972,10 +994,13 @@ export class AppHost extends DurableObject<Env> {
       const mode = this.modeFor(spec);
       headers.set(OBJECT_MODE_HEADER, mode);
       const inner = new Request(request, { headers });
+      const aborts = this.aborts;
       const call = async () => {
         try {
           return (await inFacet(() => facet.fetch(inner))) as Response;
         } catch (e) {
+          // Read-only, cut off by the freeze's restart (freezeSome): try again soon
+          if (mode === "moving" && this.aborts !== aborts) return moving(spec.capture);
           return crash(plainStop(e, spec));
         } finally {
           if (opts.script && this.scriptRun?.id === spec.loaderId) this.scriptRun = null;
@@ -998,7 +1023,7 @@ export class AppHost extends DurableObject<Env> {
       const bytes = Number(res.headers.get(DB_BYTES_HEADER));
       if (res.headers.has(DB_BYTES_HEADER) && Number.isFinite(bytes)) this.noteSize(spec, bytes);
       this.count(spec, usageOfAnswer(res.headers.get(USAGE_HEADER)));
-      return (mode === "moving" && movingWait(res)) || res;
+      return (mode === "moving" && movingWait(res, spec.capture)) || res;
     } finally {
       this.inFlight--;
     }
