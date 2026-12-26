@@ -81,6 +81,35 @@ export function companyFunnelFacts(sql: Sql): CompanyFacts {
   };
 }
 
+/** What only the company's own object knows for the setup plan (setup-plan.ts) */
+export interface ObjectSetupFacts {
+  /** A privacy statement: a document, or a page of a live app */
+  privacy: boolean;
+  /** A live app with a web manifest */
+  installable: boolean;
+  /** A newsletter card: approved (sent), or waiting for approval (made) */
+  newsletter: "sent" | "made" | null;
+}
+
+/** The setup plan's facts, in the company's object (company-do.ts setupFacts) */
+export function companySetupFacts(sql: Sql): ObjectSetupFacts {
+  const any = (q: string) => {
+    try {
+      return sql.exec(q).toArray().length > 0;
+    } catch {
+      return false; // no such table yet
+    }
+  };
+  // (a live app: its production version, the app not turned off)
+  const live = "FROM app a JOIN app_version v ON v.id = a.production_version WHERE a.disabled_at IS NULL AND";
+  return {
+    // A document's title is its path: privacy-statement.md, Privacyverklaring.md, legal/privacy.md
+    privacy: any("SELECT 1 FROM document WHERE lower(title) LIKE '%privacy%' LIMIT 1") || any(`SELECT 1 ${live} v.files LIKE '%privacy%' LIMIT 1`),
+    installable: any(`SELECT 1 ${live} v.files LIKE '%manifest.webmanifest%' LIMIT 1`),
+    newsletter: any("SELECT 1 FROM card WHERE kind = 'newsletter' AND status NOT IN ('pending', 'rejected') LIMIT 1") ? "sent" : any("SELECT 1 FROM card WHERE kind = 'newsletter' AND status = 'pending' LIMIT 1") ? "made" : null
+  };
+}
+
 /** The source of a founder's first grant. */
 export function sourceOf(g: { ref: string | null; client_id: string; client_name: string | null }): string {
   if (g.ref) return `?ref=${g.ref}`;

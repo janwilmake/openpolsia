@@ -41,6 +41,8 @@ import { googleSignInRedirect, type Auth } from "./auth";
 import { adminMetricsResponse } from "./pages/admin-metrics";
 import { adminContextResponse } from "./pages/admin-context";
 import { adminStuckResponse } from "./pages/admin-stuck";
+import { adminSetupResponse } from "./pages/admin-setup";
+import { setupReport } from "./setup-plan";
 import { founders, stuckReport } from "./founder-step";
 import { allContexts, contextOf, CONTEXT_COLUMNS } from "./company-context";
 import { last30, passBody, passCompanies, runPass, teamOf, type PassStub } from "./context-pass";
@@ -558,6 +560,16 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   if (path === "/admin/stuck" && method === "GET") {
     await audit(env, actor, request);
     return adminStuckResponse(env.DB, await ourEmails(env));
+  }
+  // Each company's setup plan and where its items stand (setup-plan.ts)
+  if (path === "/admin/setup" && method === "GET") {
+    await audit(env, actor, request);
+    return adminSetupResponse(env, await ourEmails(env));
+  }
+  if (path === "/admin/api/setup" && method === "GET") {
+    await audit(env, actor, request);
+    const r = await setupReport(env, { leaveOut: await ourEmails(env) }).catch(() => null);
+    return r ? json(r) : json({ error: "Not available (the query failed)." }, 503);
   }
   if (path === "/admin/api/stuck" && method === "GET") {
     await audit(env, actor, request);
