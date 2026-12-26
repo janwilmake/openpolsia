@@ -7,6 +7,7 @@
 # make.py: one film.json in, one video out.
 #   take <raw> <in.mp4>       any phone video as a normal one (upright, 30 frames, normal colours)
 #   plan                      the beats as the film has them, with their times
+#   stills 1.2 5.6 ...        those moments at full size, without making the film
 #   draft [out.mp4]           small and quick; final [out.mp4]: full size
 # check.py looks at the result.
 import base64, json, os, re, shutil, subprocess, sys
@@ -34,7 +35,7 @@ def film(P, k, cover):
         a, b = round(p["t"] * fps), round(min([P["dur"]] + [q["t"] for q in P["pics"][i + 1:i + 2]] + [b["t"] + b["d"] + .5 for b in P["beats"] if b["t"] <= p["t"] + .001 < b["t"] + b["d"]]) * fps)
         for _ in range(a - at):
             out.stdin.write(empty)
-        x, y, w, h = p["crop"]; tw, th = (max(2, int(v * k) // 2 * 2) for v in p["to"])
+        x, y, w, h = p["crop"]; tw, th = (min(m, int(v * k) // 2 * 2 + 2) for v, m in zip(p["to"], (bw, bh)))
         vf = "".join("drawbox=%d:%d:%d:%d:color=%s:t=fill," % (*r, cover.replace("#", "0x")) for r in p["hide"]) + "crop=%d:%d:%d:%d,scale=%d:%d:out_color_matrix=bt709:out_range=tv,pad=%d:%d:0:0,setpts=(PTS-STARTPTS)/%s,fps=%d,format=yuv420p" % (w, h, x, y, tw, th, bw, bh, p["speed"], fps)
         src = subprocess.Popen(["ffmpeg", "-nostdin", "-v", "quiet", "-ss", "%.3f" % p["a"], "-t", "%.3f" % (p["b"] - p["a"] + .05), "-i", os.path.join(HERE, p["clip"]), "-an", "-vf", vf, "-f", "rawvideo", "-"], stdout=subprocess.PIPE)
         now = empty
@@ -81,14 +82,18 @@ def sound(P, kind):
                 add(ts[k], np.sin(2 * np.pi * f * t + 1.2 * np.exp(-t * 22) * np.sin(4 * np.pi * f * t)) * np.exp(-t * 5.5) * np.minimum(1, t / .004), .08)
         w = np.ones(int(.12 * SR)) / int(.12 * SR); near = lambda x: np.convolve(x, w, "same")
         s = s[:N] * near(1 - .62 * np.clip(near(np.abs(v)) / .03, 0, 1)) * np.minimum(1, (P["dur"] - np.arange(N) / SR) / .6)
-    (v + s[:N]).astype(np.float32).tofile(tmp)
-    r = run("ffmpeg", "-hide_banner", "-nostats", *f32, "-af", "ebur128", "-f", "null", "-").stderr.decode()
-    now = float(re.findall(r"I:\s+(-?[\d.]+|-inf|nan) LUFS", r)[-1].replace("nan", "-inf"))
-    gain = -13.6 - now if now > -60 and P["voice"] else (-20 - now if now > -60 else 0)  # (without a voice: softer)
-    run("ffmpeg", "-v", "error", "-y", *f32, "-af", "volume=%.2fdB,alimiter=limit=0.79:attack=3:release=60:level=0" % gain, "-ar", SR, "-ac", "2", os.path.join(OUT, "mix.wav"))
+    # Two equal sides made here (what ffmpeg does with one side differs per version), then as loud as asked: a limiter takes some off, so measure and try again
+    np.repeat((v + s[:N]).astype(np.float32), 2).tofile(tmp); f32[5] = "2"; want, gain = -13.8 if P["voice"] else -20, 0.0
+    for _ in range(7):
+        af = "volume=%.2fdB,alimiter=limit=0.79:attack=3:release=60:level=0" % gain
+        now = re.findall(r"I:\s+(-?[\d.]+|-inf|nan) LUFS", run("ffmpeg", "-hide_banner", "-nostats", *f32, "-af", af + ",ebur128", "-f", "null", "-").stderr.decode())[-1]
+        if now in ("-inf", "nan") or float(now) < -65 or abs(want - float(now)) < .25:
+            break
+        gain = min(40, gain + want - float(now))
+    run("ffmpeg", "-v", "error", "-y", *f32, "-af", af, "-ar", SR, os.path.join(OUT, "mix.wav"))
     os.remove(tmp)
 
-def make(E, to, small):
+def make(E, to, small, stills=()):
     P = plan(E); k = .5 if small else 1; b = dict(E["brand"]); os.makedirs(OUT, exist_ok=True); T = theme(b); logo = None
     if b.get("logo"):
         path = os.path.join(HERE, b["logo"]); ext = path.rsplit(".", 1)[-1].lower()
@@ -109,25 +114,31 @@ def make(E, to, small):
     for f in ("parts.js", "film.js", "draw.js"):
         shutil.copy(os.path.join(HERE, f), OUT)
     film(P, k, T["cover"]); sound(P, E.get("sound", "soft"))
+    env = dict(os.environ, DO_NOT_TRACK="1", HYPERFRAMES_NO_TELEMETRY="1", HYPERFRAMES_SKIP_SKILLS="1")
     if to:
-        env = dict(os.environ, DO_NOT_TRACK="1", HYPERFRAMES_NO_TELEMETRY="1", HYPERFRAMES_SKIP_SKILLS="1")
-        run("hyperframes", "render", OUT, "-f", P["fps"], "-q", "draft" if small else "delivery", "--video-frame-format", "jpg" if small else "png", "-o", os.path.abspath(to), env=env)
+        mute = os.path.join(OUT, "mute.mp4")
+        run("hyperframes", "render", OUT, "-f", P["fps"], "-q", "draft" if small else "delivery", "--video-frame-format", "jpg" if small else "png", "-o", mute, env=env)
+        run("ffmpeg", "-v", "error", "-y", "-i", mute, "-i", os.path.join(OUT, "mix.wav"), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-t", P["dur"], "-movflags", "+faststart", os.path.abspath(to))
+    elif stills:
+        run("hyperframes", "snapshot", OUT, "--at", ",".join(stills), "--no-end", "-o", os.path.join(HERE, "stills"), env=env)
     return P, data
 
 if __name__ == "__main__":
     what, more = (sys.argv[1:2] or [""])[0], sys.argv[2:]
     if what == "take" and len(more) == 2:
         take(*more)
-    elif what in ("plan", "draft", "final"):
+    elif what in ("plan", "draft", "final", "stills"):
         E = json.load(open(os.path.join(HERE, "film.json"), encoding="utf-8"))
         P = plan(E)
+        if what == "stills":
+            make(E, None, False, more); sys.exit("At full size, in stills/: " + ", ".join(sorted(f for f in os.listdir(os.path.join(HERE, "stills")) if f.endswith((".png", ".jpg")))))
         if what != "plan":
             to = (more or [what + ".mp4"])[0]; make(E, to, what == "draft"); print(to)
         for b in P["beats"]:
             print("%6.2f %5.2f s  %-5s %s" % (b["t"], b["d"], b["type"], " ".join(w[0] for c in b.get("caps", []) for w in c["words"]) or " ".join(w[0] for w in b.get("words", [])) or b.get("title") or b.get("text", "")))
         print("%6.2f s in all" % P["dur"])
     else:
-        sys.exit("make.py take <raw> <in.mp4> | plan | draft [out.mp4] | final [out.mp4]")
+        sys.exit("make.py take <raw> <in.mp4> | plan | stills 1.2 5.6 ... | draft [out.mp4] | final [out.mp4]")
 ```
 
 ## film/brand.py

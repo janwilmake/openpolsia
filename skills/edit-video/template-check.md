@@ -5,12 +5,13 @@
 ```python
 #!/usr/bin/env python3
 # check.py <video>                      measures it and the layout of every beat: what is wrong is listed
-# check.py <video> sheet <out.jpg> [cuts | start | beats | 1.5 2 ...]   one picture with those moments
+# check.py <video> sheet <out.jpg> [cuts | start | beats | 1.5 2 0:10-0:14 ...]   one picture with those moments
 import io, json, os, re, subprocess, sys, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import plan as M
 from brand import contrast, theme
+STILL = .15  # mean change of a small grey picture in 0.1 s
 
 def chrome():
     """The Chrome HyperFrames renders with: it knows where"""
@@ -35,6 +36,16 @@ def moments(P, what):
         if what == "beats":
             ts += [b["t"] + min(.3, b["d"] / 4), b["t"] + b["d"] / 2, b["t"] + b["d"] - .35]
     return sorted({round(min(max(t, 0), end), 2) for t in ts})
+def times(xs):
+    """1.5, 0:12.4 or a piece (0:10-0:14, in 12 moments)"""
+    out, sec = [], lambda s: sum(float(v) * 60 ** i for i, v in enumerate(reversed(s.split(":"))))
+    for x in xs:
+        try:
+            a, *z = [sec(s) for s in x.split("-")]
+        except ValueError:
+            sys.exit("%s isn't a moment: 1.5, 0:12.4, 0:10-0:14, cuts, start or beats" % x)
+        out += [a + (z[0] - a) * i / 11 for i in range(12)] if z else [a]
+    return out
 def frame(video, t, vf):
     return subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-ss", "%.3f" % t, "-i", video, "-frames:v", "1", "-vf", vf, "-f", "image2pipe", "-c:v", "ppm", "-"], capture_output=True).stdout
 def sheet(video, to, ts):
@@ -87,7 +98,7 @@ def check(video, E):
     if abs(dur - P["dur"]) > .1:
         wrong.append("%.2f s long, planned %.2f" % (dur, P["dur"]))
     B = P["beats"]; first = B[0]; colour = [b for b in B if b["type"] == "title" and "w" not in b]
-    if first["type"] == "clip" and not first.get("caps") or first["d"] > 4.5:
+    if first["type"] == "clip" and not first.get("caps") and not first.get("words") or first["d"] > 4.5:
         wrong.append("the start: nothing to read, or over 4.5 s before something changes")
     # Video, not slides: the picture from the start, or back within three seconds
     for b in B:
@@ -125,6 +136,23 @@ def check(video, E):
     for i in range(1, len(flat)):
         if flat[i] and flat[i - 1]:
             wrong.append("a blank picture at %.1f s" % (i / 10))
+    # Nothing moves, or nobody speaks, for long (the end counts for itself)
+    end = B[-1]["t"] if B[-1]["type"] == "end" else P["dur"]; since = 0
+    for i in range(1, len(g)):
+        if np.abs(g[i] - g[i - 1]).mean() > STILL or i / 10 >= end:
+            if min(i / 10, end) - since > 2.5:
+                look.append("hardly anything moves from %.1f to %.1f s (at most 2.5): shorter, a mark, zoom or quote that comes later, or a cut" % (since, min(i / 10, end)))
+            since = i / 10
+            if since >= end:
+                break
+    if P["voice"]:
+        vs = sorted((v["t"], v["t"] + v["b"] - v["a"]) for v in P["voice"]); since, quiet = 0.0, 0.0
+        for a, z in vs + [(end, end)]:
+            if a - since > 2.7:
+                look.append("no voice from %.1f to %.1f s, only the chord: questions and answers closer together" % (since, a))
+            quiet += max(0, a - since); since = max(since, z)
+        if quiet > end / 2:
+            look.append("no voice in %.0f of the %.0f s before the end: more of what is said, less to read" % (quiet, end))
     wrong += sync(video, P)
     # Text: inside the safe area, not over another text or a picture that isn't dark there, not too small, no word alone; heads whole
     ts = sorted({round(x, 2) for b in B for x in [b["t"] + b["d"] * k for k in (.35, .6, .85)] + [(c["a"] + c["b"]) / 2 for c in b.get("caps", [])] if x < P["dur"]}); L = layout(ts); x0, y0, x1, y1 = L["safe"]; seen = set()
@@ -147,10 +175,16 @@ def check(video, E):
                 once((f["text"], s), wrong, '"%s" at %.1f s: %s' % (f["text"][:40], m["t"], s))
         if V and V["keep"] and any(k * s < v * s - 6 for k, v, s in zip(V["keep"], V["box"], (1, 1, -1, -1))):
             once(("keep", V["beat"]), wrong, "beat at %.1f s: what focus keeps is cut off" % B[V["beat"]]["t"])
-        if V and V["whole"] and any(k * s < v * s - 8 for k, v, s in zip(V["all"], V["box"], (1, 1, -1, -1))):
+        if V and V["whole"] and not V["grows"] and any(k * s < v * s - 8 for k, v, s in zip(V["all"], V["box"], (1, 1, -1, -1))):
             once(("crop", V["beat"]), wrong, "beat at %.1f s: a part of the crop falls off" % B[V["beat"]]["t"])
-        elif V and not V["keep"] and not B[V["beat"]]["whole"] and V["box"][1] - V["all"][1] > .06 * (V["all"][3] - V["all"][1]):
-            once(("top", V["beat"]), look, "beat at %.1f s: the top of the picture falls off. A person: give focus as a box around the head, then it stays whole" % B[V["beat"]]["t"])
+        if V and V["whole"] and not V["grows"] and P["H"] > P["W"] and V["box"][2] - V["box"][0] < .7 * P["W"]:
+            once(("small", V["beat"]), look, "beat at %.1f s: the screen is small: a crop about as wide as high" % B[V["beat"]]["t"])
+        if V and V["whole"] and not V["grows"] and P["H"] > P["W"] and m["t"] > B[V["beat"]]["t"] + .8 * B[V["beat"]]["d"]:
+            ys = [V["box"]] + [f["box"] for f in m["found"]]; used = max(y[3] for y in ys) - min(y[1] for y in ys)
+            if used < .42 * P["H"]:
+                once(("empty", V["beat"]), look, "beat at %.1f s: half of the picture is empty: a higher crop, or a quote or label under it" % B[V["beat"]]["t"])
+        if V and not V["whole"] and not V["keep"] and V["box"][1] - V["all"][1] > .06 * (V["all"][3] - V["all"][1]):
+            once(("top", V["beat"]), look, "beat at %.1f s: the top of the picture falls off. A screen: give crop, then that piece is whole. A person: focus, a box around the head" % B[V["beat"]]["t"])
     for b in P["beats"]:
         n = len(" ".join(str(b.get(k, "")) for k in ("quote", "label", "kicker", "title", "text", "accent", "number")).split())
         if n and b["d"] < .5 + .22 * n:
@@ -161,11 +195,11 @@ def check(video, E):
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        sys.exit("check.py <video> [sheet <out.jpg> cuts | start | beats | 1.5 2 ...]")
+        sys.exit("check.py <video> [sheet <out.jpg> cuts | start | beats | 1.5 2 0:10-0:14 ...]")
     film = lambda: json.load(open(os.path.join(M.HERE, "film.json"), encoding="utf-8"))
     if len(sys.argv) > 3 and sys.argv[2] == "sheet":
         a = sys.argv[4:] or ["beats"]
-        sheet(sys.argv[1], sys.argv[3], moments(M.plan(film()), a[0]) if a[0] in ("cuts", "start", "beats") else [float(x) for x in a])
+        sheet(sys.argv[1], sys.argv[3], moments(M.plan(film()), a[0]) if a[0] in ("cuts", "start", "beats") else times(a))
     else:
         sys.exit(1 if check(sys.argv[1], film()) else 0)
 ```

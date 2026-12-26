@@ -132,17 +132,19 @@ function draw(t) {
   // The brand's colour beside a picture of another shape: it goes back into the dot
   const g = B.findLast((x) => x.split && t >= x.t - 0.001 && t < x.t + x.d + 0.3), shutG = g && !B[B.indexOf(g) + 1]?.split ? p(t, g.t + g.d, 0.3, io3) : 0;
   css($("#ground"), { visibility: g ? "visible" : "hidden", clipPath: shutG ? `circle(${R * (1 - shutG)}px at ${q.x}px ${q.y}px)` : "none" });
-  $("#dot").style.opacity = b?.over && !b.place ? 0 : 1;
+  $("#dot").style.opacity = b?.over && (b.split || !b.place) ? 0 : 1;
   $("#card").style.opacity = 0;
   if (b) {
     // From the place of the picture before it to its own: one picture that moves, not a new slide
     const s = t - b.t, go = b.from ? p(s, 0, b.whole ? 0.4 : 0.5, b.whole ? out3 : io3) : 1, u = b.from || !b.t ? 1 : p(s, b.fresh, 0.44, (v) => back(v, 1.1)), part = b.cuts.filter((c) => s >= c - 0.001).length;
-    const box = Object.fromEntries(["x", "y", "w", "h"].map((k) => [k, mix((b.from || b.box)[k], b.box[k], go)])), round = mix(b.from ? b.was ?? b.round : b.round, b.round, go);
-    css($("#card"), { left: box.x, top: box.y, width: box.w, height: box.h, borderRadius: round, transform: `translateY(${(1 - u) * 90}px) scale(${mix(0.975, 1, u) * (b.whole && b.place ? 1 + 0.012 * sine(clamp(s / b.d)) : 1)})` });
+    // (an answer comes in line by line: its card grows)
+    const lines = b.grow && b.grow.slice(1).reduce((h, y, i) => h + (y - b.grow[i]) * p(s, 0.2 + i * b.step, 0.24), b.grow[0]);
+    const box = Object.fromEntries(["x", "y", "w", "h"].map((k) => [k, mix((b.from || b.box)[k], b.box[k], go)])); if (lines) box.h = Math.min(b.box.h, lines * b.box.h * (box.w / b.box.w)); const round = mix(b.from ? b.was ?? b.round : b.round, b.round, go);
+    css($("#card"), { left: box.x, top: box.y, width: box.w, height: box.h, borderRadius: round, transform: `translateY(${(1 - u) * 90}px) scale(${mix(0.975, 1, u) * (b.whole && b.place ? 1 + 0.024 * sine(clamp(s / b.d)) : 1)})` });
     $("#card").style.opacity = b.from || !b.t ? 1 : clamp((s - b.fresh) / 0.12 + 0.001);
     for (const x of B) if (x.veil) x.veil.style.opacity = x === b ? (b.from && !b.dim ? clamp(s / 0.2) : 1) : 0;
     // The camera (a screen stays whole: its card drifts instead): a slow drift, a small punch-in at every second cut (it hides the jump), or a move to what matters
-    const k = Math.max(b.whole ? 0 : b.k, box.w / b.w, box.h / b.h), free = Math.min(b.free, box.h);
+    const k = lines ? box.w / b.w : Math.max(b.whole ? 0 : b.k, box.w / b.w, box.h / b.h), free = Math.min(b.free, box.h);
     let z = b.whole ? k * 1.006 : k * (1 + (b.place ? 0.035 : 0.07) * sine(clamp(s / b.d))) * (part % 2 ? 1.1 : 1), [fx, fy] = b.focus;
     if (b.keep) z = Math.max(k, Math.min(z, (0.98 * box.w) / (b.keep[2] * b.w), (0.98 * free) / (b.keep[3] * b.h)));
     let cx = fx * b.w, cy = fy * b.h, my = b.keep || free < box.h * 0.6 ? free / 2 : box.h / 2;
@@ -150,10 +152,10 @@ function draw(t) {
       const [x, y, w, h] = b.zoom, v = p(s, b.zoomAt ?? 0.7, 0.8, io3), to = clamp(Math.min(box.w / (w * b.w), free / (h * b.h)) * 0.94, k, k * 4);
       z = z * Math.pow(to / z, v); cx = mix(cx, (x + w / 2) * b.w, v); cy = mix(cy, (y + h / 2) * b.h, v); my = mix(my, free / 2, v);
     }
-    const x = clamp(box.w / 2 - cx * z, box.w - b.w * z, 0), low = b.keep && !b.zoom ? free - 12 - (b.keep[1] + b.keep[3]) * b.h * z : 0, y = clamp(Math.min(my - cy * z, low || 1e9), box.h - b.h * z, 0);
+    const x = clamp(box.w / 2 - cx * z, box.w - b.w * z, 0), low = b.keep && !b.zoom ? free - 12 - (b.keep[1] + b.keep[3]) * b.h * z : 0, y = clamp(Math.min(my - cy * z, low || 1e9), box.h - b.h * z, 0) * (lines ? 0 : 1);
     $("#cam").style.transform = `translate(${x}px,${y}px) scale(${z})`;
     const see = (r) => [r[0] * b.w * z + x, r[1] * b.h * z + y, (r[0] + (r[2] || 0)) * b.w * z + x, (r[1] + (r[3] || 0)) * b.h * z + y].map((v, i) => Math.round(v + (i % 2 ? box.y : box.x)));
-    view = { beat: B.indexOf(b), box: [box.x, box.y, box.x + box.w, box.y + box.h].map(Math.round), all: see([0, 0, 1, 1]), keep: b.keep && !(b.zoom && s > (b.zoomAt ?? 0.7)) ? see(b.keep) : null, over: !!b.over && !b.split, whole: !!b.whole && !(b.zoom && s > (b.zoomAt ?? 0.7)) };
+    view = { beat: B.indexOf(b), box: [box.x, box.y, box.x + box.w, box.y + box.h].map(Math.round), all: see([0, 0, 1, 1]), keep: b.keep && !(b.zoom && s > (b.zoomAt ?? 0.7)) ? see(b.keep) : null, over: !!b.over && !b.split, whole: !!b.whole && !(b.zoom && s > (b.zoomAt ?? 0.7)), grows: !!lines && lines < 0.99 };
   } else view = null;
   for (const x of B) (x.marks || []).forEach((e, i) => { e.style.visibility = x === b ? "visible" : "hidden"; e.style.transform = `scaleX(${p(t, x.t + (x.markAt ?? 0.7) + i * 0.3, 0.35, io3)})`; });
   const r = runs.find((x) => t >= x.a - 0.12 && t < x.b + 0.34), full = $("#full");
