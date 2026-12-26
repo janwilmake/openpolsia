@@ -33,18 +33,6 @@ def pcm(path, more="", rate=SR):
     return np.frombuffer(run("ffmpeg", "-v", "error", "-i", os.path.abspath(path), "-vn", "-af", CLOCK % rate + more, "-f", "f32le", "-ac", "1", "-ar", rate, "-").stdout, np.float32)
 
 heard = {}
-def awake(clip, ws):
-    """A speech model puts a word after a pause up to 0.3 s early: it starts where the sound does"""
-    path = os.path.join(HERE, clip)
-    if not os.path.isfile(path) or not has(path, "audio"):
-        return ws
-    x = pcm(path, rate=16000); n = 160; x = x[:len(x) // n * n].reshape(-1, n); x = np.sqrt((x ** 2).mean(1)); end = -1
-    for w in ws:
-        a, b = int(w["start"] * 100), int(w["end"] * 100); part = x[a:b]
-        if w["start"] - end > .2 and len(part) and part.max() > 0:
-            w["start"] = round(min(w["start"] + int(np.argmax(part > part.max() * .06)) / 100, max(w["start"], w["end"] - .08)), 3)
-        end = w["end"]
-    return ws
 def said(clip, a, b, fix):
     """The words of clip between a and b"""
     if clip not in heard:
@@ -52,7 +40,7 @@ def said(clip, a, b, fix):
         got = json.load(open(p, encoding="utf-8")) if os.path.isfile(p) else {"words": []}
         if "until" in got:
             sys.exit("The words of %s aren't finished: run the same words command again." % clip)
-        heard[clip] = awake(clip, got["words"])
+        heard[clip] = got["words"]
     return [(fix.get(w["word"].strip(), w["word"].strip()), w["start"], w["end"]) for w in heard[clip] if a - .02 <= (w["start"] + w["end"]) / 2 <= b + .02 and fix.get(w["word"].strip(), w["word"].strip())]
 def snap(clip, a, b, fix):
     """a to b on whole words, with a little air and never a piece of a neighbour"""
