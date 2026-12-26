@@ -1327,6 +1327,10 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     "/alternatives/polsia: what changed on 15 December, what we don't know, how to move, and that we aren't Polsia",
     ["Legacy Sign In", "we found no statement from Polsia on what happens to them", "Export your code and data now", "We are not Polsia.", "<b>With work:</b>"].every((t) => m.GUIDE_PAGES["/alternatives/polsia"].includes(t))
   );
+  check(
+    "/alternatives/polsia: how to log in to, cancel and what Polsia costs, each from Polsia's own help page, and that we aren't Polsia's login",
+    ["log-in-to-polsia", "cancel-and-manage-billing", "standard-pro-and-max-plans"].every((t) => m.GUIDE_PAGES["/alternatives/polsia"].includes(`href="https://help.polsia.com/${t}"`)) && m.GUIDE_PAGES["/alternatives/polsia"].includes("Not here: we are not Polsia.")
+  );
   check("/alternatives/polsia: says where OpenPolsia comes from", m.GUIDE_PAGES["/alternatives/polsia"].includes("OpenPolsia started as an open-source take on the same idea."));
 
   // The docs (its text links /agents; the site's footer every client page and the comparisons) and the landing page link them
