@@ -15,6 +15,7 @@
     "check:company-context": "node scripts/check.mjs company-context",
     "eval:next-step": "node scripts/check.mjs next-step-eval",
     "eval:setup-reminder": "node scripts/check.mjs setup-reminder-eval",
+    "eval:setup-plan": "node scripts/check.mjs setup-plan-eval",
     "check:analytics": "node scripts/check.mjs analytics",
     "check:domains": "node scripts/check.mjs domains",
     "check:wildcard-claims": "node scripts/check.mjs wildcard-claims",

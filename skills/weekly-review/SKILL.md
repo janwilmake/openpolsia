@@ -21,7 +21,7 @@ Rules:
    - `getAnalytics` (range 7d) for the website and each app with visitors: the top sources and pages, form submissions, which AI crawlers read it, and pages that gave visitors errors (404s worth fixing).
    - New sign-ups and enquiries this week: `queryAppDb` on every table where an app stores form submissions (signups, enquiries, contacts, leads, submissions, or any with an email column; list them with SELECT name FROM sqlite_master WHERE type = 'table').
    - This week's payments: `stripeStatus` (the overview has the month).
-4. What waits, by name: the cards (`listApprovals` with decided: true), the customer emails waiting for a reply (`listMail` with needsReply), and set-up left half done: a website that is only a preview (`whoami` stage previewOnly) or live payments "not finished" (`stripeStatus` liveMode), each with the one step that finishes it.
+4. What waits, by name: the cards (`listApprovals` with decided: true), the customer emails waiting for a reply (`listMail` with needsReply), and set-up left half done: a website that is only a preview (`whoami` stage previewOnly) or live payments "not finished" (`stripeStatus` liveMode), each with the one step that finishes it. Then whoami's `setupPlan`: when the week showed the business needs something else (an item that doesn't fit, a new need, the order), write it again with `updateCompany` `setup`, the whole list, and say what changed in one line.
 
 ## Write
 
