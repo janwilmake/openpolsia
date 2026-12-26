@@ -66,7 +66,7 @@ import { argsHelp, type ArgsSchema } from "./arg-help";
 import { nextSkill } from "./mcp-stage";
 import { NO_SLOTS } from "../platform/plan";
 import { CARD_HOW, autoChargeOf, shownCard } from "../platform/pricing";
-import { WALLET, allowanceOf, expiringView, setAutoRecharge, walletNumbers, walletSettings } from "../capabilities/payments/wallet";
+import { WALLET, allowanceOf, expiringView, reservedByCompany, setAutoRecharge, walletNumbers, walletSettings } from "../capabilities/payments/wallet";
 import { changeMonthly, monthlyLinkCheckout, monthlyOf, setMonthlyByFounder, syncMonthly } from "../capabilities/payments/monthly-topup";
 import { MANDATE_FIELD, mandateAsk, mandateOn, mandateRecord } from "../capabilities/payments/agent-mandate";
 import { MONTHLY } from "../platform/pricing";
@@ -82,7 +82,8 @@ import { paymentsSummary } from "../capabilities/payments/stripe-connect";
 import { AGENT_SPEND, setSpendLimit, spendLimits } from "../capabilities/payments/agent-spend";
 import { billingState, statementOf } from "../capabilities/payments/billing-cycle";
 import { prevMonth } from "../capabilities/payments/builder-share";
-import { walletStripe } from "../capabilities/payments/wallet-stripe";
+import { walletStripe, type FailedRecharge } from "../capabilities/payments/wallet-stripe";
+import { stripeTaxOn } from "../capabilities/payments/stripe-tax";
 import { topUpGivesMain, topUpPage } from "../capabilities/payments/main-card";
 import { cardPageParams, companyCardRow } from "../capabilities/payments/company-card";
 import { companyCustomer, companyStripe, ownCards, removeOwnCard } from "../capabilities/payments/company-stripe";
@@ -913,6 +914,19 @@ export async function handleBillingPage(request: Request, env: Env, url: URL, au
   return billingV3(request, env, url, { id: session.user.id, email: session.user.email, me: { name: session.user.name ?? null, image: session.user.image ?? null } });
 }
 
+/** The declined auto-recharge since failedAt as Stripe has it, for /billing's
+ *  box (walletStripe.failedRecharge); null when it can't be read: the page
+ *  then names the amount without VAT. */
+async function declinedCharge(env: Env, userId: string, failedAt: string): Promise<FailedRecharge | null> {
+  if (!env.STRIPE_SECRET_KEY) return null;
+  const b = await env.DB.prepare(`SELECT stripe_customer_id AS customer FROM user_billing WHERE user_id = ?`).bind(userId).first<{ customer: string | null }>().catch(() => null);
+  if (!b?.customer) return null;
+  return walletStripe.failedRecharge(env, b.customer, failedAt).catch((e) => {
+    console.error("billing v3: declined charge not read", String((e as Error)?.message || e).slice(0, 200));
+    return null;
+  });
+}
+
 /** /billing (billing.ts billingV3HTML). GET: the page.
  *  POST (same-origin only, worker.ts; the founder's own click, signed in):
  *  op topup (Stripe's page; the card saved; auto: auto-recharge on with
@@ -1063,7 +1077,7 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
     } else return billingPage("Billing", "Unknown action.", 400);
   }
   const own = companies ?? (await ownedCompanies(db, user.id));
-  const [w, nums, allowance, limits, state, now, last, monthly, expiring, fin, daily, toppedUp, eu, cards, customers, agents] = await Promise.all([
+  const [w, nums, allowance, limits, state, now, last, monthly, expiring, fin, daily, toppedUp, eu, cards, customers, agents, reserved] = await Promise.all([
     walletSettings(db, user.id),
     walletNumbers(db, user.id),
     allowanceOf(db, user.id),
@@ -1086,9 +1100,14 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
     ownCards(env, user.id),
     // Companies with billing details of their own (company-card.ts)
     db.prepare(`SELECT company_id AS id FROM company_card WHERE user_id = ?`).bind(user.id).all<{ id: string }>().then((r) => new Set(r.results.map((x) => x.id)), () => new Set<string>()),
-    mandateRecord(db, user.id).then(mandateOn)
+    mandateRecord(db, user.id).then(mandateOn),
+    reservedByCompany(db, user.id).catch(() => [])
   ]);
+  // A declined auto-recharge: what it asked, as Stripe has it (VAT included); unread: the page says it without
+  const failedCharge = state?.failedAt ? await declinedCharge(env, user.id, state.failedAt) : null;
   const ask = Number(url.searchParams.get("monthly"));
+  if (!done && url.searchParams.get("wallet") === "topped-up") done = "Paid: Stripe confirms it in a moment, then your balance and this page update.";
+  if (!done && url.searchParams.get("wallet") === "cancelled") done = "Payment cancelled. Nothing was charged.";
   if (!done && url.searchParams.get("card") === "saved") done = "Card saved: it shows below as soon as Stripe confirms it.";
   const msg = url.searchParams.get("monthly");
   if (!done && msg === "started")
@@ -1107,12 +1126,25 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       belowUsd: w.belowCents / 100,
       amountUsd: w.amountCents / 100,
       balanceUsd: nums.balance / 1_000_000,
+      reservedUsd: nums.reserved / 1_000_000,
+      availableUsd: nums.available / 1_000_000,
+      reserved,
       allowance: { usd: allowance.usd, usedUsd: allowance.usedUsd },
       purchaseLimitUsd: limits.purchaseCents / 100,
       monthlyLimitUsd: limits.monthCents / 100,
       spentUsd: limits.spentCents / 100,
       maxLimitUsd: AGENT_SPEND.maxCents / 100,
-      failed: state?.failedAt ? { at: state.failedAt, graceEndsAt: state.graceEndsAt } : null,
+      failed: state?.failedAt
+        ? {
+            at: state.failedAt,
+            graceEndsAt: state.graceEndsAt,
+            inGrace: state.inGrace,
+            charge: failedCharge,
+            // The declined credit, or what brings the available credit back to zero when the grace's overdraft used more
+            payUsd: Math.min(WALLET.topUpMax, Math.max(WALLET.topUpMin, failedCharge ? failedCharge.creditCents / 100 : w.amountCents / 100, Math.ceil(-nums.available / 1_000_000))),
+            vat: stripeTaxOn(env)
+          }
+        : null,
       paused: state?.paused ? state.why : null,
       companies: now.companies,
       statement: last.companies.length || last.earnedUsd ? { month: prevMonth(), costUsd: last.costUsd, earnedUsd: last.earnedUsd, netUsd: last.netUsd } : null,

@@ -336,6 +336,7 @@ await test("a failed recharge under v3: auto-recharge stays on, one email, no re
   assert.ok(w.recharge_failed_at);
   assert.equal(emails.length, 1, "one email at once");
   assert.match(emails[0].text, /keeps running for 7 days/);
+  assert.match(emails[0].text, /and press Pay now: you pay on Stripe.s page/);
   assert.equal(await rechargeNow(env, "u1"), "skipped", "the card isn't tried again until paid");
   // Last month: $80 spent; this month the balance is $0
   const now = Date.now();

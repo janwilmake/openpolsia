@@ -27,7 +27,8 @@ import { monthlyStripe, syncMonthly } from "../src/capabilities/payments/monthly
 import { movedNotice } from "../src/platform/pages/account-pages";
 import { financesCsv, financesOf, ownedCompanies, recurringTotals, type Recurring } from "../src/capabilities/payments/finances";
 import { nextRenewalPriceCents, renewalChargeDay, usd } from "../src/capabilities/domains/domain-sales";
-import { statementOf, walletSpendCents } from "../src/capabilities/payments/billing-cycle";
+import { moneyLine, statementOf, walletSpendCents } from "../src/capabilities/payments/billing-cycle";
+import { whenText } from "../src/capabilities/payments/billing-state";
 import { createHash } from "node:crypto";
 import { CHART_SERIES, dailyChartsOf } from "../src/capabilities/payments/daily-costs";
 import { DAILY_CHART_SCRIPT, DAILY_CHART_SCRIPT_HASH, dailyChartsHTML, paidChartHTML, salesChartHTML } from "../src/capabilities/payments/pages/daily-chart";
@@ -344,9 +345,9 @@ await test("the page's order: menu, head (no email: the menu has it), stats, Cos
 
 await test("Free this month: only for a founder who never topped up (a top-up, auto-recharge or monthly top-up in the ledger)", async () => {
   const ada = await text(await open(env, "/billing"));
-  assert.ok(!ada.includes("Free this month") && ada.includes('<dl class="stats two">'), "Ada topped up");
+  assert.ok(!ada.includes("Free this month") && ada.includes('<dl class="stats auto">'), "Ada topped up");
   const cyd = await text(await open(env, "/billing", { id: "u3", email: "cyd@none.example" }));
-  assert.match(cyd, /<dl class="stats">\n<div><dt>Free this month<\/dt><dd>\$[\d.]+ of \$[\d.]+<\/dd>/);
+  assert.match(cyd, /<dl class="stats auto">\n<div><dt>Balance<\/dt><dd>\$0\.00<\/dd><\/div>\n<div><dt>Reserved<\/dt><dd>\$0\.00<\/dd><\/div>\n<div><dt>Free this month<\/dt><dd>\$[\d.]+ of \$[\d.]+<\/dd>/);
   for (const kind of ["recharge", "monthly"]) {
     const { db: dk, d1: dk1 } = freshDb();
     dk.exec(`DELETE FROM wallet_ledger WHERE user_id = 'u1'`);
@@ -1016,8 +1017,9 @@ await test("the main card declined: Change card charges the new one at once and 
   const tried: string[] = [];
   try {
     walletStripe.recharge = async (_e, o) => (tried.push(o.paymentMethod), pi("pi_r", o.paymentMethod, "wallet_recharge"));
+    walletStripe.failedRecharge = async () => null;
     const a = world();
-    assert.match(await text(await open(a.wenv, "/billing")), /Your card was declined\..*Change the card/);
+    assert.match(await text(await open(a.wenv, "/billing")), /<h2>Your card was declined <span class="pill bad">Payment failed<\/span><\/h2>[\s\S]*Pay now/);
     await setMainCard(a.wenv, "u1", { id: "pm_new", label: "Visa •••• 9999" });
     assert.deepEqual([tried, { ...a.w() }], [["pm_new"], { pm: "pm_new", failed: null }]);
     assert.equal(a.wdb.prepare("SELECT 1 AS x FROM wallet_ledger WHERE kind = 'recharge'").all().length, 1);
@@ -1053,6 +1055,72 @@ await test("the main card declined: Change card charges the new one at once and 
   } finally {
     Object.assign(walletStripe, real);
     Object.assign(monthlyStripe, realMonthly);
+  }
+});
+
+await test("a declined auto-recharge on /billing: at the top what failed (VAT included, when, the card), what it means now, one Pay now (the top-up's Stripe page for the declined credit, more after the grace's overdraft); gone once paid. Balance, reserved and available apart, what each company reserves (largest first, the rest in one line), no credit left said in words; the dashboard's line the same", async () => {
+  const real = { ...walletStripe };
+  const failedAt = iso(NOW - DAY);
+  const { db: xdb, d1: xd1 } = freshDb();
+  const xenv = { ...envOf(xd1), STRIPE_SECRET_KEY: "sk_test_x", STRIPE_TAX: "1", PRICING_V3_BILLING_FROM: "2020-01-01T00:00:00Z", COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ appWalletChanged: async () => ({ ok: true }) }) } } as any;
+  // $26.40 in the wallet, all of it held: Acme $16.00 (of $20 held, $4 booked), =Sum $10.20, Bakery $0.20
+  xdb.exec(`INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_ada'); DELETE FROM wallet_ledger; DELETE FROM monthly_topup; DELETE FROM wallet_month;
+    INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', 26400000, 'pi:pi_old', '${iso(NOW - 9 * DAY)}');
+    INSERT INTO wallet (user_id, auto_on, payment_method_id, card_label, recharge_failed_at, created_at, updated_at) VALUES ('u1', 1, 'pm_dead', 'Visa •••• 1111', '${failedAt}', 'x', 'x');
+    INSERT INTO wallet_month (company_id, month, user_id, held_micros, booked_micros, closed, updated_at) VALUES ('c1', '${MONTH}', 'u1', 20000000, 4000000, 0, 'x'), ('c4', '${MONTH}', 'u1', 10200000, 0, 0, 'x'), ('c2', '${MONTH}', 'u1', 200000, 0, 0, 'x'), ('c3', '${MONTH}', 'u2', 5000000, 0, 0, 'x')`);
+  const asked: any[] = [];
+  try {
+    walletStripe.failedRecharge = async (_e, customer, since) => (asked.push([customer, since]), { cents: 2420, creditCents: 2000, taxCents: 420, card: "Visa •••• 1111", reason: "card_declined" });
+    let html = await text(await open(xenv, "/billing"));
+    assert.deepEqual(asked, [["cus_ada", failedAt]]);
+    assert.ok(html.indexOf('<section class="card alert" id="pay">') > 0 && html.indexOf('<section class="card alert" id="pay">') < html.indexOf('class="card sum"'), "the box above the balance");
+    assert.ok(html.includes(`<p>On ${whenText(failedAt)} we tried to charge $24.20 ($20.00 credit + $4.20 VAT) to Visa •••• 1111 for your usage wallet, and your bank declined it. No credit was added.</p>`), html.slice(html.indexOf('id="pay"'), html.indexOf('id="pay"') + 700));
+    assert.ok(html.includes(`<p>Ads are stopped. Everything else keeps running until ${whenText(iso(Date.parse(failedAt) + 7 * DAY))}; then AI, outgoing calls and texts and bulk email pause until you pay. Nothing is deleted.</p>`));
+    assert.ok(html.includes(`<form method="post" action="/billing" class="row"><input type="hidden" name="op" value="topup"><input type="hidden" name="amount" value="20"><button type="submit">Pay now</button><span class="muted">$20.00 + VAT, on Stripe's page</span></form>`));
+    assert.equal(html.match(/>Pay now</g)?.length, 1, "one Pay now");
+    assert.ok(html.includes(`<span class="k">Available to spend</span><b class="big low">$0.00</b>`) && html.includes(`<div><dt>Balance</dt><dd>$26.40</dd></div>\n<div><dt>Reserved</dt><dd>$26.40</dd></div>`));
+    assert.ok(html.includes(`<p class="msg warn">You have no credit left to spend: all $26.40 of your balance is reserved by your companies. Your card was declined, so it wasn't recharged: Pay now, above.</p>`));
+    assert.ok(html.includes("Reserved: money your companies have set aside for this month's use that isn't booked yet. Each company that may spend from your wallet sets aside at least $0.20"));
+    // Largest first, escaped; Bob's company not
+    assert.ok(html.includes(`<details class="pays res" open><summary>Reserved per company</summary><table class="tight"><tr><td>Acme</td><td>$16.00</td></tr><tr><td>=Sum</td><td>$10.20</td></tr><tr><td>Bakery &lt;b&gt;</td><td>$0.20</td></tr></table></details>`));
+    assert.ok(!html.includes("Bobco"));
+    // The dashboard: one line, the same words, to the box
+    const line = await moneyLine(xenv, "u1");
+    assert.deepEqual(line, { text: `Your card was declined. Ads are stopped. Everything else keeps running until ${whenText(iso(Date.parse(failedAt) + 7 * DAY))}; then AI, outgoing calls and texts and bulk email pause until you pay. Nothing is deleted.`, href: "/billing#pay", label: "Pay now" });
+    const dash = dashboardHTML({ email: ADA.email, companies: [{ id: "c1", slug: "acme", name: "Acme", role: "owner", domains: [], parked: [], apps: [], repos: [], people: [] } as any], approvals: 0, money: line });
+    assert.ok(dash.includes(`<p class="notice warn">Your card was declined. Ads are stopped.`) && dash.includes(`<a href="/billing#pay">Pay now</a></p>`));
+    // Stripe can't be read: the page still says it, without the VAT's amount
+    walletStripe.failedRecharge = async () => Promise.reject(new Error("down"));
+    html = await text(await open(xenv, "/billing"));
+    assert.ok(html.includes("we tried to charge $20.00 plus VAT to Visa •••• 1111 for your usage wallet"));
+    // The grace's overdraft let them hold $30 more: Pay now brings it back to zero
+    xdb.exec(`UPDATE wallet_month SET held_micros = 50000000 WHERE company_id = 'c1'`);
+    html = await text(await open(xenv, "/billing"));
+    assert.ok(html.includes(`name="amount" value="30"`) && html.includes("your companies reserved $56.40, $30.00 more than your balance of $26.40."), html.slice(html.indexOf("msg warn"), html.indexOf("msg warn") + 300));
+    // After the grace
+    xdb.exec(`UPDATE wallet SET recharge_failed_at = '${iso(NOW - 8 * DAY)}'`);
+    html = await text(await open(xenv, "/billing"));
+    assert.ok(html.includes(`<span class="pill bad">Paused</span>`) && html.includes(`The 7 days of grace ended on ${whenText(iso(NOW - DAY))}: AI, outgoing calls and texts and bulk email are paused`));
+    // Many companies: five named, the rest in one line
+    for (let i = 0; i < 6; i++) xdb.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('x${i}', 'u1', 'Idle ${i}', 'idle-${i}', 'manual', 'x'); INSERT INTO wallet_month (company_id, month, user_id, held_micros, booked_micros, closed, updated_at) VALUES ('x${i}', '${MONTH}', 'u1', 200000, 0, 0, 'x')`);
+    html = await text(await open(xenv, "/billing"));
+    const res = html.slice(html.indexOf('<details class="pays res"'), html.indexOf("</details>", html.indexOf('<details class="pays res"')));
+    assert.equal(res.match(/<tr>/g)?.length, 6, res);
+    assert.ok(html.includes("<tr><td>4 other companies</td><td>$0.80</td></tr>"), "Bakery and three idle ones folded");
+    // Paid: the box and the line go; with auto-recharge on, no warning line on the dashboard
+    await settlePayment(xenv, "pi_t", { id: "pi_t", status: "succeeded", currency: "usd", amount_received: 2420, customer: "cus_ada", metadata: { op_kind: "wallet_topup", user_id: "u1", credit_cents: "2000" }, setup_future_usage: null, payment_method: null } as any);
+    html = await text(await open(xenv, "/billing"));
+    assert.ok(!html.includes('id="pay"') && !html.includes("Your card was declined"));
+    assert.equal(await moneyLine(xenv, "u1"), null);
+    // Auto-recharge off and nothing left: the line says so
+    xdb.exec(`UPDATE wallet SET auto_on = 0; UPDATE wallet_month SET held_micros = 40000000 WHERE company_id = 'c1'`);
+    assert.deepEqual(await moneyLine(xenv, "u1"), { text: "You have no credit left to spend: your companies' apps stop once they've used what they reserved.", href: "/billing", label: "Top up" });
+    assert.ok((await text(await open(xenv, "/billing"))).includes("Top up below; until then your companies' apps stop once they've used what they reserved."));
+    // A founder who never had anything: no line, no warning
+    assert.equal(await moneyLine(xenv, "u3"), null);
+    assert.ok(!(await text(await open(xenv, "/billing", { id: "u3", email: "cyd@none.example" }))).includes("no credit left"));
+  } finally {
+    Object.assign(walletStripe, real);
   }
 });
 
