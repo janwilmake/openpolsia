@@ -275,7 +275,7 @@ def night(all_, card): all_[:] = 0
 def white(all_, card): card[:] = 252
 print("frames", frames(), [[len(frames(c, at)) for at in (9, 10, 11)] for c in (none, night, white)], len(frames(low, 9)))
 # A card without a picture on a black ground, before a chat (cut at 10): it fades out in its last frames; a frame without it is still found
-n = np.zeros((24, 192, 108), np.uint8); n[:, 6:8, :50] = 90; n[:10, 24:180, 4:104] = 13; n[:10, 60:100, 14:94][:, :, letters2] = 255; n[10:, 60:80, 10:98] = 250
+n = np.zeros((24, 192, 108), np.uint8); n[:, 6:8, :50] = 90; n[:10, 24:180, 4:104] = 13; n[:10, 60:78, 14:94][:, :, letters2] = 255; n[10:, 60:100, 10:98] = 250
 for i, k in ((8, .8), (9, .45)): n[i, 24:] = n[i, 24:] * k
 gone = n.copy(); gone[9, 24:] = 0; print("fades", edge.flashes(n, [(10, True, False)], {}), [x[:2] for x in edge.flashes(gone, [(10, True, False)], {})])
 print("opens", check.opens([{"t": 0, "w": 1}, {"t": 2.3}, {"t": 3.8, "w": 1}]), check.opens([{"t": 0}, {"t": 2.3}, {"t": 3.8, "w": 1}]))
