@@ -18,17 +18,21 @@
 //   what the page showed (seen), the asking connection still connected), used
 //   once, then run. A handover or an admin needs a passkey check made for it alone.
 // - /approvals/verify, /approvals/passkeys: stepup.ts.
-// The pages have a strict CSP and are never framed (CONSENT_HEADERS). Their one
-// script, by nonce, is the passkey's (passkey-client.ts): without a check,
+// The pages have a strict CSP and are never framed (CONSENT_HEADERS). Their
+// scripts, by nonce: the passkey's (passkey-client.ts): without a check,
 // Confirm asks for it in place, then sends the form (the POST checks as
-// before); after a check with a passkey from before, the "both sites" offer.
-import { escapeHtml, type Env } from "./types";
+// before); after a check with a passkey from before, the "both sites" offer;
+// and the list's (approvals-client.ts): a decision goes on to the next card
+// at once and the same POST runs behind it, answered as JSON (answerJson).
+// A POST goes on when the browser leaves (handleApprovals).
+import { escapeHtml, noStoreJson, type Env } from "./types";
 import type { Auth } from "./auth";
 import { signInRedirect } from "./sign-in";
 import { recordAudit } from "./audit";
 import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
 import { CARD_ACTION_LABEL, CONFIRM_ID, INBOX_PATH, aiAccessAsk, autoConnectAsk, seenOf, claimConfirmation, closeCardConfirmation, confirmationOf, inboxRows, postRows, isHandover, needsOwnCheck, settleConfirmation, type ConfirmationRow } from "./confirmations";
-import { approvalsMenu, handleStepup, hasStepup, stepupGate, useStepup, verifyHref, withBothSites, withPageScript, PASSKEYS_PATH, STEPUP_MS } from "./stepup";
+import { approvalsMenu, bothSitesOffer, handleStepup, hasStepup, stepupGate, useStepup, verifyHref, withBothSites, withPageScript, PASSKEYS_PATH, STEPUP_MS, VERIFY_PATH } from "./stepup";
+import { INBOX_JS } from "./approvals-client";
 import { approvalPage, approvalView, LINK_ONLY_ACTIONS } from "../capabilities/payments/stripe-approval-link";
 import { usableGrant } from "./claude-org";
 import { confirmedAutoConnect, confirmedTeamAction } from "../mcp/mcp-members";
@@ -90,10 +94,27 @@ export interface Item {
 /** Posts shown in full in the list; more than these have Review */
 const POSTS_SHOWN = 20;
 
+type Rows = Awaited<ReturnType<typeof inboxRows>>;
+
+/** The same read asked once, for one page: the posts of a company share its
+ *  accounts, and each is read for several of its lines. Reads only. */
+function readOnce(db: D1Database): D1Database {
+  const had = new Map<string, Promise<unknown>>();
+  const stmt = (s: D1PreparedStatement, q: string, args: unknown[]): unknown => {
+    const once = (how: string, run: () => Promise<unknown>) => {
+      const key = JSON.stringify([how, q, args]);
+      if (!had.has(key)) had.set(key, run());
+      return had.get(key)!;
+    };
+    return { bind: (...a: unknown[]) => stmt(s.bind(...a), q, a), all: () => once("all", () => s.all()), first: (c?: string) => once(`first ${c ?? ""}`, () => (c ? s.first(c) : s.first())) };
+  };
+  return { prepare: (q: string) => stmt(db.prepare(q), q, []) } as unknown as D1Database;
+}
+
 /** The waiting posts of the companies they own or are an admin of, each as
  *  its confirm page shows it. One that can't be read now has Review. */
-async function posts(env: Env, userId: string, origin: string): Promise<Item[]> {
-  const rows = await postRows(env.DB, userId);
+async function posts(env: Env, userId: string, origin: string, rows: Rows): Promise<Item[]> {
+  const reads = { ...env, DB: readOnce(env.DB) };
   const list = await Promise.all(
     rows.map(async (r, i): Promise<Item | null> => {
       const item: Item = { id: r.id, title: "A post", company: r.company_name, askedBy: "", created: r.created_at, expires: r.expires_at, review: true, seen: "" };
@@ -110,8 +131,8 @@ async function posts(env: Env, userId: string, origin: string): Promise<Item[]> 
         const error = "error" in now.shown ? now.shown.error : null;
         if ("error" in now.shown) return { ...item, title: "Post", post: (x) => postRejectHTML(`This post can't go out as it is: ${error}`, `${INBOX_PATH}/${r.id}`, x) };
         const [view, theirs] = await Promise.all([
-          postApprovalView(env, ref, now.card, origin, now.shown),
-          postTargets(env, r.company_id, now.card).then((t) => othersTiktok(env.DB, r.company_id, t.postsTo, now.card.proposed_by, userId))
+          postApprovalView(reads, ref, now.card, origin, now.shown),
+          postTargets(reads, r.company_id, now.card).then((t) => othersTiktok(reads.DB, r.company_id, t.postsTo, now.card.proposed_by, userId))
         ]);
         return { ...item, title: postTitle(view), post: (x) => postPartHTML(view, `${INBOX_PATH}/${r.id}`, theirs?.line ?? null, x) };
       } catch (e) {
@@ -124,8 +145,7 @@ async function posts(env: Env, userId: string, origin: string): Promise<Item[]> 
 }
 
 /** The rows with a card read from their companies (a card no longer waiting: closed) */
-async function items(env: Env, userId: string): Promise<Item[]> {
-  const rows = await inboxRows(env.DB, userId);
+async function items(env: Env, rows: Rows): Promise<Item[]> {
   const byCompany = new Map<string, Promise<Card[]>>();
   const cardsOf = (r: (typeof rows)[number]) => {
     if (!byCompany.has(r.company_id)) {
@@ -134,8 +154,7 @@ async function items(env: Env, userId: string): Promise<Item[]> {
     }
     return byCompany.get(r.company_id)!;
   };
-  const out: Item[] = [];
-  for (const r of rows) {
+  const list = await Promise.all(rows.map(async (r): Promise<Item | null> => {
     let title = r.title;
     let askedBy = r.asked_by || "";
     let review = needsOwnCheck(r);
@@ -146,7 +165,7 @@ async function items(env: Env, userId: string): Promise<Item[]> {
       const action = String((card?.payload as any)?._action || "");
       if (!card || card.status !== "pending" || !LINK_ONLY_ACTIONS.includes(action)) {
         if (r.expires_at > Date.now()) await closeCardConfirmation(env.DB, r.company_id, String(r.card_id), "done");
-        continue;
+        return null;
       }
       title = `${CARD_ACTION_LABEL[action] || "Approve"}: ${card.title}`;
       askedBy = String((card as any).proposed_by || askedBy || "");
@@ -157,9 +176,9 @@ async function items(env: Env, userId: string): Promise<Item[]> {
         sells = v.sells;
       }
     }
-    out.push({ id: r.id, title, company: r.company_name, askedBy, created: r.created_at, expires: r.expires_at, review, seen: await seenOf(r), facts, sells });
-  }
-  return out;
+    return { id: r.id, title, company: r.company_name, askedBy, created: r.created_at, expires: r.expires_at, review, seen: await seenOf(r), facts, sells };
+  }));
+  return list.filter((x): x is Item => !!x);
 }
 
 const seenField = (seen: string) => `<input type="hidden" name="seen" value="${seen}">`;
@@ -167,36 +186,41 @@ const seenField = (seen: string) => `<input type="hidden" name="seen" value="${s
 /** Of one visit: how many were decided before this page (n, at most 99) */
 const countOf = (v: string | null) => (/^\d{1,2}$/.test(v || "") ? Number(v) : 0);
 
-/** banner: what to do before approving (empty: checked). top: the menu. n:
- *  how many were decided just now (the bar). window: Approve asks for the
- *  passkey in place, and that one check approves for STEPUP_MS (said under it) */
-export function inboxPage(top: string, list: Item[], banner: string, done: string | null, n: number, now = Date.now(), window = false): Response {
+/** Where a card stands in the list: how many wait, how many were decided just
+ *  now (n), the one after it (next: "" on the last; later: the first then).
+ *  banner: what to do before approving (empty: checked). window: Approve asks
+ *  for the passkey in place, and that one check approves for STEPUP_MS */
+type Place = { left: number; n: number; next: string; later: string; banner: string; window: boolean; now: number };
+
+function cardHTML(i: Item, p: Place): string {
   const e = escapeHtml;
-  const many = list.length > 1;
-  const card = (i: Item, at: number) => {
-    const expired = i.expires <= now;
-    const meta = [i.company, i.askedBy ? `asked by ${i.askedBy}` : "", ago(i.created, now), i.post || i.expires === Number.MAX_SAFE_INTEGER ? "" : expired ? "expired" : `until ${day(i.expires)}`].filter(Boolean).map(e).join(" · ");
-    const path = `${INBOX_PATH}/${e(i.id)}`;
-    const next = many ? list[(at + 1) % list.length].id : "";
-    const x: Extra = {
-      fields: `<input type="hidden" name="next" value="${at + 1 < list.length ? e(next) : ""}"><input type="hidden" name="n" value="${n}">`,
-      later: many ? `<a class="later" href="#${e(next)}" title="Later">Later</a>` : ""
-    };
-    const acts = i.post
-      ? i.post(x)
-      : expired
-        ? `<p class="can">Expired: ask your AI again if you still want it.</p>${many ? `<div class="actions">${x.later}</div>` : ""}`
-        : `${i.facts?.length ? `<ul class="gone">${i.facts.map((f) => `<li>${e(f)}</li>`).join("")}</ul>` : ""}${
-            i.review
-              ? `${i.sells ? "" : banner}<form method="get" action="${path}"><button type="submit" class="primary">Review</button>${x.later}</form>`
-              : `${banner}<form method="post" action="${path}" data-passkey>${seenField(i.seen)}${x.fields}<div class="actions"><button type="submit" name="decision" value="approve" class="primary">Approve</button><button type="submit" name="decision" value="reject" class="no" title="Decline">Decline</button>${x.later}</div></form><p class="foot">${window ? `<span class="muted">Approves for ${STEPUP_MS / 60_000} minutes</span> · ` : ""}<a href="${path}">Details</a></p>`
-          }`;
-    const left = list.length;
-    return `<section class="c${many ? " more" : ""}" id="${e(i.id)}"><div class="top"><span class="bar"><i style="width:${Math.round((100 * (n + 0.5)) / (n + left))}%"></i></span><span>${left} left</span>${many ? `<a href="#all">See all</a>` : ""}</div>
-<div class="sheet"><h2>${e(i.title)}</h2><p class="muted">${meta}</p>${acts}</div></section>`;
+  const expired = i.expires <= p.now;
+  const meta = [i.company, i.askedBy ? `asked by ${i.askedBy}` : "", ago(i.created, p.now), i.post || i.expires === Number.MAX_SAFE_INTEGER ? "" : expired ? "expired" : `until ${day(i.expires)}`].filter(Boolean).map(e).join(" · ");
+  const path = `${INBOX_PATH}/${e(i.id)}`;
+  const x: Extra = {
+    fields: `<input type="hidden" name="next" value="${e(p.next)}"><input type="hidden" name="n" value="${p.n}">`,
+    later: p.later ? `<a class="later" href="#${e(p.later)}" title="Later">Later</a>` : ""
   };
-  const body = `<h1 class="lbl">Approvals</h1>${done ? `<p class="done" role="status">${done}</p>` : ""}
-${list.length ? `<div class="deck-in" id="all">${list.map(card).join("\n")}</div>` : allDone(n)}
+  const acts = i.post
+    ? i.post(x)
+    : expired
+      ? `<p class="can">Expired: ask your AI again if you still want it.</p>${x.later ? `<div class="actions">${x.later}</div>` : ""}`
+      : `${i.facts?.length ? `<ul class="gone">${i.facts.map((f) => `<li>${e(f)}</li>`).join("")}</ul>` : ""}${
+          i.review
+            ? `${i.sells ? "" : p.banner}<form method="get" action="${path}"><button type="submit" class="primary">Review</button>${x.later}</form>`
+            : `${p.banner}<form method="post" action="${path}" data-passkey>${seenField(i.seen)}${x.fields}<div class="actions"><button type="submit" name="decision" value="approve" class="primary">Approve</button><button type="submit" name="decision" value="reject" class="no" title="Decline">Decline</button>${x.later}</div></form><p class="foot">${p.window ? `<span class="muted">Approves for ${STEPUP_MS / 60_000} minutes</span> · ` : ""}<a href="${path}">Details</a></p>`
+        }`;
+  return `<section class="c${p.later ? " more" : ""}" id="${e(i.id)}"${expired ? " data-old" : ""}><div class="top"><span class="bar"><i style="width:${Math.round((100 * (p.n + 0.5)) / (p.n + p.left))}%"></i></span><span>${p.left} left</span>${p.later ? `<a href="#all">See all</a>` : ""}</div>
+<div class="sheet"><h2>${e(i.title)}</h2><p class="muted">${meta}</p>${acts}</div></section>`;
+}
+
+/** top: the menu. n: how many were decided just now (the bar). banner,
+ *  window: Place. Its script (INBOX_JS) needs #runs, #all and #caught */
+export function inboxPage(top: string, list: Item[], banner: string, done: string | null, n: number, now = Date.now(), window = false): Response {
+  const left = list.length;
+  const card = (i: Item, at: number) => cardHTML(i, { left, n, next: list[at + 1]?.id ?? "", later: left > 1 ? list[(at + 1) % left].id : "", banner, window, now });
+  const body = `<h1 class="lbl">Approvals</h1><div id="runs" data-n="${n}" aria-live="polite">${done ? `<p class="done" role="status">${done}</p>` : ""}</div>
+<div class="deck-in" id="all">${list.map(card).join("\n")}</div>${left ? `<template id="caught">${allDone(n || 1)}</template>` : allDone(n)}
 <p class="foot"><a href="${PASSKEYS_PATH}">Passkeys</a></p>`;
   return new Response(consentPage("Approvals", body, top).replace("<main>", '<main class="deck">'), { headers: CONSENT_HEADERS });
 }
@@ -275,9 +299,58 @@ ${said.length ? `<ul class="gone">${said.map((l) => `<li>${e(l)}</li>`).join("")
   return new Response(consentPage(r.title, body, top), { headers: CONSENT_HEADERS });
 }
 
+/** What a page of ours that did nothing says (its title, why), as HTML */
+function saidOf(html: string): string {
+  const m = html.match(/<h1>([\s\S]*?)<\/h1>\s*<p class="(?:muted|can)">([\s\S]*?)<\/p>/);
+  return !m ? "" : m[1] === "It changed" ? "It changed. Read it again." : m[1] === "Not done" ? m[2] : `${m[1]}. ${m[2]}`;
+}
+
+/** An approved post without its result: still going out, or the request that
+ *  waited for it was cut off (30 seconds after the browser left; the company's
+ *  object goes on). Then the card itself knows: null while it isn't clear. */
+const CUT_OFF_MS = 40_000;
+async function lateResult(env: Env, r: ConfirmationRow & { company_name: string | null; company_slug: string | null }): Promise<{ result: string; failed: boolean } | null> {
+  const since = Date.now() - (r.decided_at || 0);
+  if (since < CUT_OFF_MS) return null;
+  if (r.kind === "post") {
+    const open = await (companyDo(env, r.company_id) as unknown as CardsStub).mcpAppData({ id: r.company_id, slug: r.company_slug || "", name: r.company_name || "" }, "cards").then((x) => x.cards, () => null);
+    const card = open?.find((c) => c.id === r.card_id);
+    // (one that failed is pending again: that read lists it again, company-do.ts listPosts)
+    if (open && !card) return { result: "Done.", failed: false };
+  }
+  return since > 15 * 60_000 ? { result: "No answer came back: check whether it happened before you ask again.", failed: true } : null;
+}
+
+/** For the list's script (approvals-client.ts): where one confirmation stands,
+ *  after its POST (r: what the page would have been) or asked for alone.
+ *  waiting: with why, and its card as it is now; running; done (was: approved
+ *  or declined); failed or gone: why. All words are HTML, escaped here. */
+async function answerJson(request: Request, env: Env, url: URL, userId: string, id: string, r: Response | null): Promise<Response> {
+  const row = await confirmationOf(env.DB, id, userId);
+  if (!row?.owned) return noStoreJson({ state: "gone", why: "This doesn't wait for you any more." });
+  if (row.status === "pending") {
+    const why = r && (r.headers.get("location") || "").startsWith(VERIFY_PATH) ? `Needs your passkey. <a href="${escapeHtml(verifyHref(INBOX_PATH))}">Verify it's you</a>` : r && r.status >= 400 ? saidOf(await r.text()) : "";
+    const rows = [row] as Rows;
+    const [item] = row.kind === "post" ? await posts(env, userId, url.origin, rows) : await items(env, rows);
+    if (!item) return noStoreJson({ state: "gone", why: `Already handled. ${why}` });
+    const gate = item.post || item.review || (await hasStepup(request, env, userId)) ? null : await stepupGate(env, userId, url, INBOX_PATH, null, Date.now(), true);
+    return noStoreJson({ state: "waiting", why, card: cardHTML(item, { left: 1, n: 0, next: "", later: id, banner: gate && !gate.script ? gate.banner : "", window: !!gate?.script, now: Date.now() }) });
+  }
+  if (row.status === "approved" && row.result === null) {
+    const late = await lateResult(env, row);
+    if (!late) return noStoreJson({ state: "running" });
+    Object.assign(row, { result: late.result, status: late.failed ? "failed" : row.status });
+  }
+  if (row.status === "approved" || row.status === "declined") return noStoreJson({ state: "done", was: row.status, html: doneHTML(row) });
+  return noStoreJson({ state: row.status === "failed" ? "failed" : "gone", why: row.status === "failed" ? doneHTML(row) : "Already handled elsewhere." });
+}
+
 /** Everything under /approvals, or null for other paths. */
 export async function handleApprovals(request: Request, env: Env, url: URL, auth: Auth, ctx: ExecutionContext): Promise<Response | null> {
-  const r = await approvals(request, env, url, auth, ctx);
+  const work = approvals(request, env, url, auth, ctx);
+  // Once the browser is gone, a request's code stops where it is: a decision goes on (30 seconds; what is in the company's object, until it is done)
+  if (request.method === "POST") ctx.waitUntil(work.catch(() => {}));
+  const r = await work;
   return r && approvalLook(r);
 }
 
@@ -287,20 +360,33 @@ async function approvals(request: Request, env: Env, url: URL, auth: Auth, ctx: 
   const own = await handleStepup(request, env, url, auth);
   if (own) return own;
   if (request.method !== "GET" && request.method !== "POST") return pageOf("Not here", "Open it in your browser.", 405);
+  const id = path.slice(INBOX_PATH.length + 1);
+  // The list's script asks for JSON (answerJson); never a page's own check of what was done
+  const json = CONFIRM_ID.test(id) && request.headers.get("accept") === "application/json";
   const session = await auth.api.getSession({ headers: request.headers });
+  if (!session && json) return noStoreJson({ state: "out", why: `Signed out. <a href="${INBOX_PATH}">Sign in</a>` });
   if (!session) return request.method === "GET" ? signInRedirect(request, /\/cloudflare$/.test(path) ? path + url.search : path) : pageOf("Signed out", "Sign in, then try again.", 401);
   const user = { id: session.user.id, email: session.user.email as string, name: session.user.name ?? null, image: session.user.image ?? null };
   if (path === INBOX_PATH) {
     if (request.method !== "GET") return pageOf("Not here", "Use the buttons on the list.", 405);
     const doneId = url.searchParams.get("done");
-    const done = doneId ? await confirmationOf(env.DB, doneId, user.id) : null;
+    // All at once: none needs another's answer
+    const offer = bothSitesOffer(request, env, user.id, url);
+    const [done, gate, own, waiting] = await Promise.all([
+      doneId ? confirmationOf(env.DB, doneId, user.id) : null,
+      hasStepup(request, env, user.id).then((ok) => (ok ? { banner: "", script: null } : stepupGate(env, user.id, url, path, null, Date.now(), true))),
+      inboxRows(env.DB, user.id).then((rows) => items(env, rows)),
+      postRows(env.DB, user.id).then((rows) => posts(env, user.id, url.origin, rows)),
+      offer
+    ]);
     const doneLine = done && done.status !== "pending" ? doneHTML(done) : null;
-    const gate = (await hasStepup(request, env, user.id)) ? { banner: "", script: null } : await stepupGate(env, user.id, url, path, null, Date.now(), true);
-    const list = [...(await items(env, user.id)), ...(await posts(env, user.id, url.origin))].sort((a, b) => b.created - a.created);
+    const list = [...own, ...waiting].sort((a, b) => b.created - a.created);
+    const live = list.filter((i) => i.expires > Date.now());
     // Confirm in place only where the list has an Approve that needs the passkey (posts and Review don't)
-    const inPlace = !!gate.script && list.some((i) => !i.post && !i.review && i.expires > Date.now());
-    const page = inboxPage(await approvalsMenu(env, url, user), list, gate.banner, doneLine, countOf(url.searchParams.get("n")), Date.now(), inPlace);
-    return withBothSites(request, env, user.id, url, inPlace ? await withPageScript(page, gate.script!) : page);
+    const inPlace = !!gate.script && live.some((i) => !i.post && !i.review);
+    let page = inboxPage(await approvalsMenu(env, url, user, live.length), list, gate.banner, doneLine, countOf(url.searchParams.get("n")), Date.now(), inPlace);
+    if (inPlace) page = await withPageScript(page, gate.script!);
+    return withBothSites(request, env, user.id, url, await withPageScript(page, INBOX_JS), offer);
   }
 
   // "Add it with Cloudflare" on a Claude organisation's page: to Cloudflare's
@@ -313,7 +399,13 @@ async function approvals(request: Request, env: Env, url: URL, auth: Auth, ctx: 
     if (!row || !org?.code || !cloudflareConnectAvailable(env)) return pageOf("Not here", "Open it from the page of what waits for you.", 404);
     return startTeamConnect(env, user.id, { companyId: row.company_id, domain: org.domain, code: org.code, confirmation: row.id, host: url.searchParams.get("from") || url.hostname });
   }
-  const id = path.slice(INBOX_PATH.length + 1);
+  if (json) return answerJson(request, env, url, user.id, id, request.method === "POST" ? await onePage(request, env, url, user, id, ctx) : null);
+  return onePage(request, env, url, user, id, ctx);
+}
+
+/** One confirmation's page, and its click */
+async function onePage(request: Request, env: Env, url: URL, user: { id: string; email: string; name: string | null; image: string | null }, id: string, ctx: ExecutionContext): Promise<Response> {
+  const path = url.pathname;
   const row = await confirmationOf(env.DB, id, user.id);
   if (!row) return pageOf("Unknown", "This doesn't wait for you, or it is for another account.", 404);
   if (!row.owned) return pageOf("Not yours", "This company was deleted, or it isn't yours any more.", 404);

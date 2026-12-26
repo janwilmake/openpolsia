@@ -69,7 +69,7 @@ import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML, liveApprovalPageHT
 import { adsApprovalPageHTML, adsApprovalView, checkApproval, recordApproval } from "../ads/ads-approval";
 import { snapshotLanding } from "../ads/ads-landing";
 import { selfFetch } from "../../platform/self-fetch";
-import { cardConfirmationId, closeCardConfirmation, inboxLine, indexCard } from "../../platform/confirmations";
+import { cardConfirmationId, closeCardConfirmation, inboxLine, indexCard, settleConfirmation } from "../../platform/confirmations";
 import { hasStepup, stepupGate, useStepup, verifyHref, withBothSites, withPageScript } from "../../platform/stepup";
 import { ADS_CAMPAIGN_ACTION } from "../ads/ads-const";
 import { STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, STRIPE_OWNER_ACCOUNT_ACTION, STRIPE_SHARED_LINK_ACTION, amountShown, refundedId, heldParams, oneLine } from "./stripe-tools";
@@ -234,7 +234,10 @@ async function approvalLink(request: Request, env: Env, url: URL, auth: Auth, ct
     if (request.method === "POST") return pageOf("Signed out", "Sign in, then open the link again.", 401);
     return signInRedirect(request, url.pathname);
   }
-  return approvalPage(request, env, url, { hash: await hashOf(token) }, { id: session.user.id, email: session.user.email, via: "link" }, ctx);
+  const page = approvalPage(request, env, url, { hash: await hashOf(token) }, { id: session.user.id, email: session.user.email, via: "link" }, ctx);
+  // A click goes on when its page is left (as on /approvals)
+  if (request.method === "POST") ctx?.waitUntil(page.catch(() => {}));
+  return page;
 }
 
 /** The page and its click for a link's hash, once it is known who does it:
@@ -432,7 +435,12 @@ async function approvalPageOf(request: Request, env: Env, url: URL, src: Approva
   }
   // Its inbox entry closes (decided by the link, or by the inbox itself)
   const decided = out.status === 200 && !!out.body.card && out.body.card.status !== "pending";
-  if (decided) await closeCardConfirmation(env.DB, company.id, link.card_id, decision === "approve" ? "approved" : "declined", String(out.body.card!.result || "").slice(0, 300) || undefined);
+  if (decided) {
+    const result = String(out.body.card!.result || "");
+    await closeCardConfirmation(env.DB, company.id, link.card_id, decision === "approve" ? "approved" : "declined", result.slice(0, 300) || undefined);
+    // From the inbox its row is claimed already: only what came of it is new (approvals.ts answerJson waits for that)
+    if (inbox && decision === "approve") await settleConfirmation(env.DB, source.confirmation, result || "Done.").catch(() => {});
+  }
   // Not decided (Stripe refused, say): it waits in the inbox again, to try once more
   else await reopen(null);
   // The company's activity (audit.ts): the owner's click, done or not

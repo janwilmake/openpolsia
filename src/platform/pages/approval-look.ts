@@ -2,7 +2,8 @@
 // card at a time) and the confirm pages under it and /mcp/approve (not yet
 // wallet, invite, transfer and secret links). Style only: the pages' words,
 // fields and buttons stay as their files make them (confirm-in-chat.ts reads
-// those), and no script of its own (the passkey's: stepup.ts). The panel in the AI's chat (mcp/mcp-apps/
+// those); the scripts are the passkey's (stepup.ts) and the list's
+// (approvals-client.ts). The panel in the AI's chat (mcp/mcp-apps/
 // approvals.html) has the same look.
 import { LOGOS_CSS, TOKENS_CSS } from "./site-kit";
 
@@ -53,7 +54,7 @@ body.ap{min-height:100vh;min-height:100dvh;background:var(--back) fixed;color:va
 .ap .c{scroll-margin-top:100vh}
 .ap .c{display:none}
 .ap .deck-in:not(:has(.c:target)) .c:first-of-type,.ap .c:target,.ap #all:target .c{display:block}
-.ap #all:target :is(.later,.c+.c .top,.top a){display:none}
+.ap #all:target :is(.later,.c+.c .top,.top a),.ap .c:only-child :is(.later,.top a){display:none}
 }
 .ap .top{display:flex;align-items:center;gap:14px;margin:0 4px 20px;font-size:14px}
 .ap .bar{flex:1;height:4px;border-radius:4px;background:var(--round);overflow:hidden}
@@ -61,8 +62,8 @@ body.ap{min-height:100vh;min-height:100dvh;background:var(--back) fixed;color:va
 .ap .top a{color:inherit;text-underline-offset:3px}
 .ap .sheet{position:relative;border-radius:28px;background:var(--sheet);padding:22px 18px 14px;box-shadow:var(--shadow)}
 .ap .sheet>:is(h2,.muted){padding:0 6px}
-.ap .more .sheet::before,.ap .more .sheet::after{content:"";position:absolute;z-index:-1;left:18px;right:18px;top:-8px;height:60px;border-radius:26px 26px 0 0;background:var(--sheet);opacity:.75}
-.ap .more .sheet::after{left:36px;right:36px;top:-15px;opacity:.45}
+.ap .more:not(:only-child) .sheet::before,.ap .more:not(:only-child) .sheet::after{content:"";position:absolute;z-index:-1;left:18px;right:18px;top:-8px;height:60px;border-radius:26px 26px 0 0;background:var(--sheet);opacity:.75}
+.ap .more:not(:only-child) .sheet::after{left:36px;right:36px;top:-15px;opacity:.45}
 .ap .deck form[method=post]{display:contents}
 .ap .deck form[method=get]{display:flex;align-items:center;gap:10px;margin-top:18px}
 .ap .deck .actions{margin:18px 0 0}
@@ -73,6 +74,13 @@ body.ap{min-height:100vh;min-height:100dvh;background:var(--back) fixed;color:va
 .ap .deck button.primary{min-height:58px}
 .ap .more .sheet .box:last-child{margin-bottom:6px}
 .ap .done{margin:0 4px 18px;padding:11px 16px;border-radius:16px;background:var(--round);font-size:14px;overflow-wrap:anywhere}
+.ap .done.wait{color:var(--muted)}
+.ap #runs{margin-bottom:18px}
+.ap #runs .done{margin-bottom:8px}
+.ap .failed{margin:0 6px 10px;font-weight:600}
+.ap :is(.done.bad,.failed){color:#b3261e}
+@media (prefers-color-scheme:dark){.ap :is(.done.bad,.failed){color:#ffb4a9}}
+.ap h2:focus{outline:0}
 .ap .caught{position:relative;display:grid;justify-items:center;text-align:center;padding:clamp(90px,20vh,190px) 12px 40px}
 .ap .caught h2{font-size:36px;margin:22px 0 8px}
 .ap .caught .face{display:grid;place-items:center;width:104px;height:104px;border-radius:50%;background:var(--sheet);box-shadow:var(--shadow)}

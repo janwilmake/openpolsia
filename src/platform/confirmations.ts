@@ -241,13 +241,13 @@ export async function postRows(db: D1Database, userId: string): Promise<(Confirm
 
 /** One of the user's confirmations (any status), with its company when they
  *  still own it; a post of a company they own or are an admin of */
-export async function confirmationOf(db: D1Database, id: string, userId: string): Promise<(ConfirmationRow & { company_name: string | null; owned: number }) | null> {
+export async function confirmationOf(db: D1Database, id: string, userId: string): Promise<(ConfirmationRow & { company_name: string | null; company_slug: string | null; owned: number }) | null> {
   if (!CONFIRM_ID.test(id)) return null;
   return db
-    .prepare(`SELECT f.*, c.name AS company_name, (c.id IS NOT NULL) AS owned FROM confirmation f LEFT JOIN "company" c ON c.id = f.company_id AND (f.kind = 'post' OR c.user_id = f.user_id)
+    .prepare(`SELECT f.*, c.name AS company_name, c.slug AS company_slug, (c.id IS NOT NULL) AS owned FROM confirmation f LEFT JOIN "company" c ON c.id = f.company_id AND (f.kind = 'post' OR c.user_id = f.user_id)
         WHERE f.id = ?2 AND CASE WHEN f.kind = 'post' THEN c.id IN (${POSTS_OF}) ELSE f.user_id = ?1 END`)
     .bind(userId, id)
-    .first<ConfirmationRow & { company_name: string | null; owned: number }>();
+    .first<ConfirmationRow & { company_name: string | null; company_slug: string | null; owned: number }>();
 }
 
 /** The daily cron: decided or expired a month ago, gone; and a deleted company's posts */
