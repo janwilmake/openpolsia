@@ -5,7 +5,7 @@ description: "Turn on the founder's daily ideas, OpenPolsia's one routine: a sch
 
 # Daily ideas
 
-One scheduled task for all the founder's companies. Once a day it looks, chooses and sends one email. A button in the email opens a chat that starts on that idea. It never works in a company by itself: no changes, no posts, no other email. It only keeps each company's numbers (its KPIs) up to date.
+One scheduled task for all the founder's companies. Once a day it looks, chooses and sends one email. A button in the email opens a chat that starts on that idea. It never works in a company by itself: no changes, no posts, no other email. It only keeps each company's numbers (its KPIs) and setup plan up to date.
 
 Write to the founder in their language, in short lines.
 
@@ -47,7 +47,7 @@ Say you made something only when a tool of yours did it or the founder says they
    - prompt: what the chat behind the button gets, shown there to the founder too: the facts and where they are (file names, pages), what to do first without asking, what to show in the first answer, and what needs the founder's yes (going live, sending, spending). That chat can't see this run.
    The subject is the one thing to know, with the company's name. {signups} counts forms sent (every form a visitor posted, log-ins and spam included), not people who signed up: call it that.
 5. **Send.** `sendIdeas`, once, only to the founder's own address, which has to be confirmed.
-6. **Numbers.** For each company you read numbers of: `updateCompany` with `kpis` (its KPIs from its context, or the defaults: visitors, sign-ups, paying customers, revenue), only the ones you read and only values you read, `source: "routine"`; the others stay as they are. No `companyLog` entry (reading and emailing ideas isn't progress for the company) and never a document.
+6. **Numbers.** For each company you read numbers of: `updateCompany` with `kpis` (its KPIs from its context, or the defaults: visitors, sign-ups, paying customers, revenue), only the ones you read and only values you read, `source: "routine"`; the others stay as they are. A company whose `setupNext` (in `dailyIdeas`) no longer fits what you read: `updateCompany` with `setup` (the whole list), `source: "routine"`. No `companyLog` entry (reading and emailing ideas isn't progress for the company) and never a document.
 
 It knows only what is in OpenPolsia: what was done there, the numbers, each company's context and log, and what the founder answered to these emails.
 

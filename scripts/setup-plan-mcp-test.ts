@@ -98,13 +98,13 @@ run(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES (
 
 type Path = "/mcp" | "/mcp/latest" | "/claude/mcp";
 /** A connection of the user's, with a token for each address */
-function connect(userId: string): Record<Path, string> {
+function connect(userId: string, client: { id: string; name: string } = { id: "cl", name: "Claude" }): Record<Path, string> {
   const grant = "g_" + userId + "_" + crypto.randomUUID().slice(0, 8);
-  run(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES (?, ?, NULL, 'full', 'cl', 'Claude', ?)`, grant, userId, nowIso);
+  run(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES (?, ?, NULL, 'full', ?, ?, ?)`, grant, userId, client.id, client.name, nowIso);
   const out = {} as Record<Path, string>;
   for (const path of ["/mcp", "/mcp/latest", "/claude/mcp"] as const) {
     const token = "opat_" + crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "").slice(0, 11);
-    run(`INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, 'access', ?, 'cl', ?, ?, ?)`, createHash("sha256").update("mcp:" + token).digest("hex"), grant, ORIGIN + path, Date.now() + 3600_000, Date.now());
+    run(`INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, 'access', ?, ?, ?, ?, ?)`, createHash("sha256").update("mcp:" + token).digest("hex"), grant, client.id, ORIGIN + path, Date.now() + 3600_000, Date.now());
     out[path] = token;
   }
   return out;
@@ -137,6 +137,7 @@ const COMPANY_DO = {
     mcpAccountNote: async () => {},
     // The setup plan's facts in the object (company-do.ts setupFacts)
     setupFacts: () => objectFacts(),
+    funnelFacts: async () => ({}),
     accountExport: async () => ({}),
     forgetPerson: async () => 0,
     fetch: async () => Response.json({ ok: true })
@@ -283,10 +284,18 @@ await test("the instructions: /mcp/latest explains the plan and names the compan
 // ---------- Step 6: one source ----------
 
 /** Ada's kept step (founder-step.ts keepStep's row), for c1 */
-const keep = (step: string) => {
-  const m = { signedUp: nowIso, connected: nowIso, used: nowIso, company: nowIso, live: nowIso };
+const keep = (step: string, more: Record<string, string> = {}, later?: string) => {
+  const m = { signedUp: nowIso, connected: nowIso, used: nowIso, company: nowIso, live: nowIso, ...more };
   run(`DELETE FROM founder_step WHERE user_id = 'u1'`);
-  run(`INSERT INTO founder_step (user_id, step, milestones, company_id, companies, updated_at) VALUES ('u1', ?, ?, 'c1', ?, ?)`, step, JSON.stringify(m), JSON.stringify({ c1: { step, m } }), nowIso);
+  run(
+    `INSERT INTO founder_step (user_id, step, milestones, company_id, companies, later_step, later_until, updated_at) VALUES ('u1', ?, ?, 'c1', ?, ?, ?, ?)`,
+    step,
+    JSON.stringify(m),
+    JSON.stringify({ c1: { step, m } }),
+    later ?? null,
+    later ? new Date(Date.now() + 7 * 86400_000).toISOString() : null,
+    nowIso
+  );
 };
 const setPlan = (v: string | null) => run(`UPDATE "company" SET setup_plan = ?, setup_hidden = NULL WHERE id = 'c1'`, v);
 
@@ -325,6 +334,47 @@ await test("/mcp/latest nextStep: the plan's first open item; an item that is a 
   run(`DELETE FROM ideas_state WHERE user_id = 'u1'`);
 });
 
+await test("/mcp/latest nextStep: begun items, waiting ones, later, a client that can't, the object not read", async () => {
+  run(`INSERT INTO ideas_state (user_id, stopped_at) VALUES ('u1', ?)`, nowIso);
+  const me = connect("u1");
+  const next = async (t = me) => (await tool(t[LATEST], LATEST, "whoami", { company: "canal-cuts" })).data.nextStep;
+  try {
+    // Begun: socials connected → the first post; Stripe ready → the offer
+    keep("dms", { social: nowIso });
+    setPlan('[{"item":"socials"}]');
+    assert.equal((await next())?.id, "post");
+    keep("dms", { payReady: nowIso });
+    setPlan('[{"item":"payments"}]');
+    assert.equal((await next())?.id, "offer");
+    // Waiting on someone else (messages sent, no visitors yet): the next item
+    keep("dms", { dms: nowIso });
+    setPlan('[{"item":"messages"},{"item":"booking"}]');
+    assert.equal((await next())?.id, "setup:booking");
+    // "Later" to a guard: still one (no plan item over it); "later" to the form: its item passed over
+    keep("card", {}, "card");
+    setPlan('[{"item":"booking"}]');
+    assert.equal(await next(), undefined, "as /mcp: nothing");
+    keep("form", {}, "form");
+    setPlan('[{"item":"form"},{"item":"booking"}]');
+    assert.equal((await next())?.id, "setup:booking");
+    // The object not read in time: its items aren't known, passed over
+    keep("dms");
+    setPlan('[{"item":"privacy"},{"item":"booking"}]');
+    objectFacts = () => new Promise(() => {});
+    assert.equal((await next())?.id, "setup:booking");
+    objectFacts = async () => ({ privacy: false, installable: false, newsletter: null });
+    // ChatGPT: no payments step there, no voice off a phone app: the next one
+    run(`INSERT OR IGNORE INTO mcp_client (client_id, client_name, redirect_uris, kind, created_at) VALUES ('https://chatgpt.com/oauth/client.json', 'ChatGPT', '["https://chatgpt.com/connector_platform_oauth_redirect"]', 'cimd', ?)`, nowIso);
+    const gpt = connect("u1", { id: "https://chatgpt.com/oauth/client.json", name: "ChatGPT" });
+    setPlan('[{"item":"payments"},{"item":"voice"},{"item":"form"}]');
+    assert.equal((await next(gpt))?.id, "form");
+  } finally {
+    objectFacts = async () => ({ privacy: false, installable: false, newsletter: null });
+    setPlan(null);
+    run(`DELETE FROM ideas_state WHERE user_id = 'u1'`);
+  }
+});
+
 await test("/mcp/latest dailyIdeas: each company's next setup item and what it means; /mcp without", async () => {
   setPlan('[{"item":"booking","why":"customers book by phone"}]');
   const me = connect("u1");
@@ -334,6 +384,8 @@ await test("/mcp/latest dailyIdeas: each company's next setup item and what it m
   assert.ok(c, r.text);
   assert.equal(c.setupNext, "○ booking: customers book by phone");
   assert.match(r.data.setupNextMeans, /source routine/);
+  setPlan("[]");
+  assert.match((await tool(me[LATEST], LATEST, "dailyIdeas", {})).data.companies.find((x: any) => x.id === "c1").setupNext, /^none: no setup/);
   const fresh = connect("u1");
   const old = await tool(fresh["/mcp"], "/mcp", "dailyIdeas", {});
   assert.ok(!old.text.includes("setupNext"), old.text);
@@ -345,6 +397,8 @@ await test("/admin/stuck: the plan's next item of the company they used last", a
   keep("dms");
   setPlan('[{"item":"site"},{"item":"booking","why":"customers <b>book</b>"}]');
   const html = await (await adminStuckResponse(env, [])).text();
+  const { stuckWithPlans } = await import("../src/platform/pages/admin-stuck");
+  assert.equal((await stuckWithPlans(env, []))!.rows.find((x) => x.id === "u1")!.planNext, "○ booking: customers <b>book</b>", "the JSON too");
   assert.match(html, /<th>Plan next<\/th>/);
   assert.match(html, /○ booking: customers &lt;b&gt;book&lt;\/b&gt;/);
   setPlan(null);

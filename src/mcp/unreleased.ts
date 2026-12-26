@@ -133,7 +133,11 @@ export const UNRELEASED_INSTRUCTIONS: readonly TextEdit[] = [
 /** A skill file's text ("<skill>/<path>", as skills/ has it) */
 export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
   // A daily ideas run may write a company's setup plan (setup-plan.ts)
-  "setup-routines/SKILL.md": [["I only keep each company's numbers and setup plan up to date.", "I only keep each company's numbers up to date."]],
+  "setup-routines/SKILL.md": [
+    ["I only keep each company's numbers and setup plan up to date.", "I only keep each company's numbers up to date."],
+    ["It only keeps each company's numbers (its KPIs) and setup plan up to date.", "It only keeps each company's numbers (its KPIs) up to date."],
+    [" A company whose `setupNext` (in `dailyIdeas`) no longer fits what you read: `updateCompany` with `setup` (the whole list), `source: \"routine\"`.", ""]
+  ],
   // useApp in place of useAppAsFounder (/mcp keeps that one: LATEST_UNLISTED)
   "start-my-business/SKILL.md": [
     ["An image (with `alt`) or a video of up to 5 GB goes with it as `media` (its path from `listFiles`).", "An image goes with it as `media` (its path from `listFiles` or the drop zone's message) and `alt`."],

@@ -101,8 +101,8 @@ import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal } from "../platform/memb
 import { toolRole } from "../platform/tool-roles";
 import { emailOf, recordAudit } from "../platform/audit";
 import { inRun, introStep, isRunCall, markRun } from "../platform/founder-intro";
-import { GUARD_STEPS, planAiStep, planFor, planLine, planNext, plansNext, SETUP_MENU_TEXT, SETUP_MENU_TEXT_NO_POSTS, SETUP_NEXT_MEANS, SETUP_PLAN_LINE } from "../platform/setup-plan";
-import { aiStepOf, dashboardPlace, dmLinks, DM_STEPS, firstPostWaits, inTime, localOrdersRead, messagesMade, refreshStep, SEEN_STEPS, setupOf, SETUP_WORDS, stepPastPosts, SOCIAL_ASKS, withMessages, type Setup } from "../platform/founder-step";
+import { GUARD_STEPS, planAiStep, planFor, planLine, planNext, plansNext, SETUP_MENU, SETUP_MENU_TEXT, SETUP_MENU_TEXT_NO_POSTS, SETUP_NEXT_MEANS, SETUP_PLAN_LINE, type PlanRow } from "../platform/setup-plan";
+import { aiStepOf, VOICE_AIS, dashboardPlace, dmLinks, DM_STEPS, firstPostWaits, inTime, localOrdersRead, messagesMade, refreshStep, SEEN_STEPS, setupOf, SETUP_WORDS, stepPastPosts, SOCIAL_ASKS, withMessages, type Setup } from "../platform/founder-step";
 import { CLAUDE_APP_IDS } from "./client-ids";
 import { IDEAS_TOOL_NAMES } from "../platform/ideas/ideas";
 import { FOUNDER_TOOL_NAMES } from "./mcp-founder-intro";
@@ -1271,10 +1271,20 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         // /mcp/latest: the company's setup plan decides it (setup-plan.ts),
         // after the steps that stay ahead of it (GUARD_STEPS, the first
         // day's post while it waits); nothing left in the plan: today's step
-        const guard = async () => !!id && (GUARD_STEPS.includes(id) || ((id === "post" || id === "social") && (await firstPostWaits(env, userId, companyId))));
-        const fromPlan = latest && !running && planRead && !(await guard()) ? await planRead : null;
-        const item = fromPlan && planNext(fromPlan.rows);
-        const step = running ? null : item ? planAiStep(item, { origin: issuer, chatgpt }) : id ? aiStepOf(id, { origin: issuer, chatgpt }) : null;
+        // Only with their step read (none read: as /mcp); a guard they said
+        // "later" to stays one, and its item is passed over
+        const raw = now ? (now.step ?? now.hidden ?? null) : null;
+        const guard = async () => !!raw && (GUARD_STEPS.includes(raw) || ((raw === "post" || raw === "social") && (await firstPostWaits(env, userId, companyId))));
+        const fromPlan = latest && !running && now && planRead && !(await guard()) ? await planRead : null;
+        // An item this client can't take is passed over: no step for it here
+        // (ChatGPT's payments), its skill hidden (run-ads), voice off a phone app
+        const cannot = (r: PlanRow) => {
+          const s = planAiStep(r, { origin: issuer, chatgpt });
+          const skill = SETUP_MENU[r.item].skill;
+          return !s || (!!now?.hidden && s.id === now.hidden) || (r.item === "voice" && !VOICE_AIS.test(grant.client_name ?? "")) || (!!skill && !editions.hasSkill(skill));
+        };
+        const item = fromPlan && planNext(fromPlan.rows, { objectRead: fromPlan.objectRead, skip: cannot });
+        const step = running ? null : ((item && planAiStep(item, { origin: issuer, chatgpt })) ?? (id ? aiStepOf(id, { origin: issuer, chatgpt }) : null));
         // With what their messages to people they know brought so far
         if (step) answer = withLine(answer, "nextStep", posts && now ? await withMessages(env, step, now.milestones, companyId) : step);
       }
@@ -1377,7 +1387,7 @@ async function withSetupNext(env: Env, answer: McpCallAnswer): Promise<McpCallAn
     if (!next) return answer;
     for (const c of listed) {
       const r = next.get(c.id as string);
-      if (r !== undefined) c.setupNext = r ? planLine([r]) : "nothing left in its setup plan";
+      if (r !== undefined) c.setupNext = r.none ? "none: no setup for this company (a holding, an internal tool)" : r.next ? planLine([r.next]) : "nothing left in its setup plan";
     }
     v.setupNextMeans = SETUP_NEXT_MEANS;
     return { ...answer, content: [{ type: "text", text: JSON.stringify(v, null, 1) }, ...answer.content.slice(1)] };

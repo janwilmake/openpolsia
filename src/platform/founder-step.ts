@@ -277,7 +277,7 @@ export interface Place {
 
 /** The AIs voice is offered in, by the name their connection gave (a
  *  false name only gets the offer; "seen" goes by proof: CLAUDE_APP_IDS) */
-const VOICE_AIS = /^(Claude|Grok Bot)$/;
+export const VOICE_AIS = /^(Claude|Grok Bot)$/;
 /** How long after the form the voice step is offered; then the next one comes */
 const VOICE_OFFER_DAYS = 7;
 /** Daily ideas come first for this long once the page is live (or its first
@@ -720,7 +720,7 @@ export async function dashboardStep(env: Pick<Env, "DB" | "WAITLIST">, userId: s
 
 /** The same, with its milestones (Get paid: something to buy yet?) and the
  *  company it is about; null: not read in time */
-export async function dashboardPlace(env: Pick<Env, "DB" | "WAITLIST">, userId: string, now = Date.now(), company?: string): Promise<{ step: StepId | null; milestones: Milestones; company: string | null } | null> {
+export async function dashboardPlace(env: Pick<Env, "DB" | "WAITLIST">, userId: string, now = Date.now(), company?: string): Promise<{ step: StepId | null; milestones: Milestones; company: string | null; hidden?: StepId | null } | null> {
   const read = async () => {
     const row = await env.DB.prepare(`SELECT step, milestones, company_id, companies, later_step, later_until FROM founder_step WHERE user_id = ?`).bind(userId).first<{ step: string | null; milestones: string; company_id: string | null; companies: string | null; later_step: string | null; later_until: string | null }>();
     let kept: { step: string | null; m: Milestones; company: string | null } | undefined;
@@ -732,7 +732,8 @@ export async function dashboardPlace(env: Pick<Env, "DB" | "WAITLIST">, userId: 
     const fresh = company ? f?.companies.get(company) : f;
     const step = kept ? kept.step : fresh?.place.step ?? null;
     const shown = step && stepOfId(step) && !(row?.later_step === step && row.later_until && Date.parse(row.later_until) > now) ? (step as StepId) : null;
-    return { step: shown, milestones: kept?.m ?? fresh?.milestones ?? {}, company: kept ? kept.company : company ? (fresh ? company : null) : f?.company ?? null };
+    // hidden: the step they said "later" to (the setup plan passes it over, and a guard stays one: setup-plan.ts)
+    return { step: shown, milestones: kept?.m ?? fresh?.milestones ?? {}, company: kept ? kept.company : company ? (fresh ? company : null) : f?.company ?? null, hidden: !shown && step && stepOfId(step) ? (step as StepId) : null };
   };
   return inTime(read);
 }
