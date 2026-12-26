@@ -4,7 +4,7 @@ Each company gets WhatsApp Business on its own Twilio number, in its own Twilio 
 
 Code: `src/capabilities/phone/whatsapp.ts`, `whatsapp-signup.ts`, the `_whatsapp` route in `phone-hook.ts`, migration `0143_whatsapp.sql`. Tests: `node scripts/check.mjs whatsapp`.
 
-Status: live since 26 December 2026 (PR #974). Since 26 December (PR #PRNUM) every founder may sign up through `/mcp/latest`; through `/mcp` and `/claude/mcp` only Firmkit's own company, until the MCP store approvals. Without the env vars and the secret below, WhatsApp answers "Not available yet: WhatsApp onboarding pending."
+Status: live since 26 December 2026 (PR #974). Since 26 December (PR #986) every founder may sign up through `/mcp/latest`; through `/mcp` and `/claude/mcp` only Firmkit's own company, until the MCP store approvals. Without the env vars and the secret below, WhatsApp answers "Not available yet: WhatsApp onboarding pending."
 
 ## Who may sign up: `WHATSAPP_TEST_COMPANIES`
 
