@@ -303,7 +303,10 @@ function storedItems(json: string | null | undefined): PlanItem[] | null {
     const v = JSON.parse(json);
     if (!Array.isArray(v)) return null;
     if (!v.length) return [];
-    const items = v.filter((x) => x && isSetupItem(x.item)).slice(0, SETUP_MAX).map((x) => (x.why ? { item: x.item as SetupItemId, why: oneLine(x.why, WHY_MAX) } : { item: x.item as SetupItemId }));
+    const items = v.filter((x) => x && isSetupItem(x.item)).slice(0, SETUP_MAX).map((x) => {
+        const why = oneLine(x.why, WHY_MAX);
+        return why ? { item: x.item as SetupItemId, why } : { item: x.item as SetupItemId };
+      });
     return items.length ? items : null;
   } catch {
     return null;
