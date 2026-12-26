@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import plan as M
 from brand import contrast, theme
+from edges import cut, edges, grey
 STILL = .15  # mean change of a small grey picture in 0.1 s
 
 def chrome():
@@ -91,7 +92,7 @@ def sync(video, P):
     return wrong
 
 def check(video, E):
-    P, T, wrong, look = M.plan(E), theme(E["brand"]), [], []
+    P, T = M.plan(E), theme(E["brand"]); wrong, look = edges(P)
     v = M.picture(video); size, dur = (int(v["width"]), int(v["height"])), float(M.probe(video)["format"]["duration"])
     if size not in ((P["W"], P["H"]), (P["W"] // 2, P["H"] // 2)):
         wrong.append("size %d x %d" % size)
@@ -151,8 +152,9 @@ def check(video, E):
             if a - since > 2.7:
                 look.append("no voice from %.1f to %.1f s, only the chord: shorter, a voice under it, or the next sentence sooner" % (since, a))
             quiet += max(0, a - since); since = max(since, z)
-        if quiet > end / 2:
-            look.append("no voice in %.0f of the %.0f s before the end: more of what is said, less to read" % (quiet, end))
+        quiet -= sum(b["d"] for b in B if b.get("grow"))  # (an answer in text is what they came for)
+        if end > 15 and quiet > end / 2:
+            look.append("no voice (nor a chat's answer) in %.0f of the %.0f s before the end: more of what is said, less to read" % (quiet, end))
     wrong += sync(video, P)
     # Text: inside the safe area, not over another text or a picture that isn't dark there, not too small, no word alone; heads whole
     ts = sorted({round(x, 2) for b in B for x in [b["t"] + b["d"] * k for k in (.35, .6, .85)] + [(c["a"] + c["b"]) / 2 for c in b.get("caps", [])] if x < P["dur"]}); L = layout(ts); x0, y0, x1, y1 = L["safe"]; seen = set()
@@ -185,6 +187,15 @@ def check(video, E):
                 once(("empty", V["beat"]), look, "beat at %.1f s: half of the picture is empty: a higher crop, or a quote or label under it" % B[V["beat"]]["t"])
         if V and not V["whole"] and not V["keep"] and V["box"][1] - V["all"][1] > .06 * (V["all"][3] - V["all"][1]):
             once(("top", V["beat"]), look, "beat at %.1f s: the top of the picture falls off. A screen: give crop, then that piece is whole. A person: focus, a box around the head" % B[V["beat"]]["t"])
+    # A move that ends in the middle of a word
+    zooms = [b for b in B if b.get("zoom")]
+    for b, m in zip(zooms, layout([round(b["t"] + b["d"] - .15, 2) for b in zooms])["at"] if zooms else []):
+        p, V = next(p for p in P["pics"] if abs(p["t"] - b["t"]) < .01), m["view"]
+        if V:
+            (X, Y, X1, Y1), (x, y, w, h) = V["all"], p["crop"]; v = V["box"]; at = lambda i, o, n, l, s: l + (v[i] - o) / (n - o) * s
+            seen = (at(0, X, X1, x, w), at(1, Y, Y1, y, h), at(2, X, X1, x, w), at(3, Y, Y1, y, h)); last = [q for q in P["pics"] if b["t"] - .01 < q["t"] < b["t"] + b["d"] - .01][-1]
+            for side in cut(grey(os.path.join(M.HERE, last["clip"]), max(last["a"], last["b"] - .15)), seen, .16, ("left", "right")):
+                look.append("beat at %.1f s: the zoom ends with the %s edge through a word: a wider box, or one that stops between words" % (b["t"], side))
     for b in P["beats"]:
         n = len(" ".join(str(b.get(k, "")) for k in ("quote", "label", "kicker", "title", "text", "accent", "number")).split())
         if n and b["d"] < .5 + .22 * n:

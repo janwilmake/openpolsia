@@ -5,7 +5,7 @@ description: "Turn the founder's raw clip into a finished video for their OpenPo
 
 # Edit a video
 
-From "here is my clip" to a finished post. You decide like an editor; the template does the rest. film.md has every field of the edit. template.md puts the template on the computer (its code: template-make.md, template-plan.md, template-film.md, template-parts.md, template-check.md; no need to read those).
+From "here is my clip" to a finished post. You decide like an editor; the template does the rest. film.md has every field of the edit. template.md puts the template on the computer (its code: template-make.md, template-plan.md, template-film.md, template-parts.md, template-check.md, template-edges.md; no need to read).
 
 Rules:
 
@@ -48,7 +48,7 @@ Names are often heard wrong: check each one with FIRM.md or the founder, and put
 
 ## 2. Watch it, then pick the story
 
-Look at the whole clip (`check.py in.mp4 sheet all.jpg 0 5 10 ...`, a moment every few seconds) and read all the words. Then write the beat sheet, in this order:
+Look at all of it (`check.py in.mp4 sheet all.jpg 0 5 10 ...`, a moment every few seconds) and read all the words. Then write the beat sheet, in this order:
 
 1. **Hook, from the first frame.** The strongest sentence of the clip, wherever it is: a result, a surprise, a question the viewer has, at most 9 words. No greeting, logo or "so, um". Its words run large over the person or the product, or, with a `crop`, by a piece of the screen on the brand's colour (never a whole chat behind words); it is readable without sound. No good picture: the full colour (`full`), and then a picture within 3 seconds.
 2. **What this is.** One title, at most 6 words, with the turn of the sentence in `accent`, either exactly what the voice says there or all other words: over a clip, or, once in the film, about 1.5 seconds of full colour.
@@ -70,7 +70,7 @@ Write film.json (film.md has the fields and an example). The template already do
 
 You choose: `focus`, for a person always a box around the head with the hair (it stays whole and no word covers it), `crop` and `zoom` on what is talked about (a whole phone screen or desktop is unreadable; film.md has the shapes), `mark` for one line to read, `speed` for scrolling and waiting, `quote` for what an app or a person answered (letter for letter what is on the screen or said at that moment), `line` (the motif that shows how far the film is) to fit the company.
 
-The brand, in this order: the "Brand" document (its last line has the colours and font) and apps/brand/logo.svg; the website app's own files (the colours and font in its CSS, the headline); a logo anywhere in the company's files; else the name and a colour you choose. Say in section 6 which part was a guess. Never guess a slogan: the site's headline or none.
+The brand, in this order: the "Brand" document (its last line has the colours and font) and apps/brand/logo.svg; the website app's own files (the colours and font in its CSS, the headline); a logo anywhere in the company's files; else the name and a colour you choose. Section 6: say what was a guess. Never guess a slogan: the site's headline or none.
 
 ## 4. Privacy, before the first draft
 

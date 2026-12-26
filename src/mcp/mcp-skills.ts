@@ -103,6 +103,7 @@ import videoTemplatePlan from "../../skills/edit-video/template-plan.md";
 import videoTemplateFilm from "../../skills/edit-video/template-film.md";
 import videoTemplateParts from "../../skills/edit-video/template-parts.md";
 import videoTemplateCheck from "../../skills/edit-video/template-check.md";
+import videoTemplateEdges from "../../skills/edit-video/template-edges.md";
 
 export const SKILLS_EXTENSION = "io.modelcontextprotocol/skills";
 /** How long a host may treat a listing or a file as current */
@@ -126,7 +127,7 @@ export const SKILL_SOURCES: Record<SkillName, Record<string, string>> = {
   "client-work": { "SKILL.md": clientSkill, "lib.md": clientLib, "cms.md": clientCms, "review.md": clientReview, "proposal.md": clientProposal, "monthly.md": clientMonthly, "portal.md": clientPortal },
   "compliance-pack": { "SKILL.md": complianceSkill, "templates.md": complianceTemplates },
   "mobile-app": { "SKILL.md": mobileSkill, "installable.md": mobileInstallable, "stores.md": mobileStores, "store-check.md": mobileStoreCheck },
-  "edit-video": { "SKILL.md": videoSkill, "film.md": videoFilm, "template.md": videoTemplate, "template-make.md": videoTemplateMake, "template-plan.md": videoTemplatePlan, "template-film.md": videoTemplateFilm, "template-parts.md": videoTemplateParts, "template-check.md": videoTemplateCheck }
+  "edit-video": { "SKILL.md": videoSkill, "film.md": videoFilm, "template.md": videoTemplate, "template-make.md": videoTemplateMake, "template-plan.md": videoTemplatePlan, "template-film.md": videoTemplateFilm, "template-parts.md": videoTemplateParts, "template-check.md": videoTemplateCheck, "template-edges.md": videoTemplateEdges }
 };
 
 /** Files made from the code, served with a skill's own (in the brand's

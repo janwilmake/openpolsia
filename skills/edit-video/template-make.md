@@ -137,6 +137,10 @@ if __name__ == "__main__":
         for b in P["beats"]:
             print("%6.2f %5.2f s  %-5s %s" % (b["t"], b["d"], b["type"], " ".join(w[0] for c in b.get("caps", []) for w in c["words"]) or " ".join(w[0] for w in b.get("words", [])) or b.get("title") or b.get("text", "")))
         print("%6.2f s in all" % P["dur"])
+        if what == "plan":
+            from edges import edges
+            for kind, them in zip(("WRONG", "LOOK "), edges(P)):
+                print("".join("%s %s\n" % (kind, x) for x in them), end="")
     else:
         sys.exit("make.py take <raw> <in.mp4> | plan | stills 1.2 5.6 ... | draft [out.mp4] | final [out.mp4]")
 ```

@@ -29,7 +29,7 @@ const test = async (name: string, f: () => unknown) => {
   console.log(`ok ${name}`);
 };
 const S = SKILL_SOURCES["edit-video"];
-const FILES = ["brand.py", "check.py", "draw.js", "film.js", "index.html", "make.py", "parts.js", "plan.py"];
+const FILES = ["brand.py", "check.py", "draw.js", "edges.py", "film.js", "index.html", "make.py", "parts.js", "plan.py"];
 
 const dir = mkdtempSync(join(tmpdir(), "edit-video-"));
 const command = S["template.md"].match(/```bash\n([\s\S]*?)\n```/)![1];
@@ -197,6 +197,7 @@ print(json.dumps(P))`], { cwd: dir, encoding: "utf8" });
     assert.match(String(plan({ ...example, beats: [{ type: "intro" }] })), /type is hook, title, clip, chat, card or end/);
     // A move nobody would see, and a phone's screen nobody can read, are refused in words
     const crop = [0, 0.1, 1, 0.5];
+    assert.match(String(plan({ ...example, beats: [{ ...piece, crop, ask: true, to: 6 }] })), /the question has \d+ words: at most 12, so from and to around the part that asks/);
     assert.match(String(plan({ ...example, beats: [{ ...piece, crop, zoom: [0, 0.1, 1, 0.3] }] })), /zoom goes 1\.00 times closer, which nobody sees: a box of at most 0\.8 of the crop's/);
     assert.equal(typeof plan({ ...example, beats: [{ ...piece, crop, zoom: [0.1, 0.2, 0.5, 0.2] }, { type: "end" }] }), "object");
     assert.match(String(plan({ ...example, beats: [{ ...piece, clip: "in.mp4" }] }, 2400)), /a phone's screen is too small to read whole: give crop/);
@@ -239,21 +240,32 @@ if (numpy && ffmpeg)
     mkdirSync(at);
     for (const f of FILES) copyFileSync(join(dir, f), join(at, f));
     const r = spawnSync("python3", ["-c", `
-import json, os, re, subprocess, numpy as np, plan as M, make, check
+import json, os, re, subprocess, numpy as np, plan as M, make, check, edges as edge
 # A white screen with a bubble and an answer of three lines
 g = np.full((2340, 1080), 255, np.uint8); g[360:560, 250:1030] = 225
-for y in (400, 470, 640, 707, 774): g[y:y + 40, 300:800] = np.random.default_rng(y).integers(0, 2, (40, 500)) * 255
+letters = np.arange(500) % 14 < 6  # thin, close together
+for y in (400, 470, 640, 707, 774): g[y:y + 40, 300:800][:, letters] = 0
 g.tofile("g.raw"); n = 16000 * 12; x = np.random.default_rng(1).normal(0, .05, n) * (np.arange(n) < 16000 * 1.6); x.astype("<f4").tofile("x.f32")
 subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "gray", "-s", "1080x2340", "-r", "1", "-stream_loop", "11", "-i", "g.raw", "-f", "f32le", "-ar", "16000", "-ac", "1", "-i", "x.f32", "-vf", "fps=30,format=yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "in.mp4"], check=True)
 json.dump({"words": [{"word": w, "start": .3 + i * .3, "end": .5 + i * .3} for i, w in enumerate("Two loaves on Saturday?".split())]}, open("in.mp4.json", "w"))
 chat = {"type": "chat", "clip": "in.mp4", "from": .2, "to": 1.5, "at": 5, "bubble": [.23, .153, .725, .087], "answer": [.07, .27, .7, .083], "quote": "Two loaves"}
 P = M.plan({"beats": [chat, {"type": "clip", "clip": "in.mp4", "from": 2, "to": 10, "crop": [0, .1, 1, .4], "mute": True}, {"type": "end"}]}); ask, answer = P["beats"][:2]
 print("ask", [w[0] for w in ask["words"]], ask["caps"], "lines", len(answer["grow"]) - 1, answer["d"] <= 2.6, len(P["voice"]))
+edges = lambda more: edge.edges(M.plan({"beats": [{**chat, **more}, {"type": "end"}]}))
+print("fine", edges({}), "too high a box", edges({"answer": [.07, .27, .7, .4]}), len(M.plan({"beats": [{**chat, "answer": [.07, .27, .7, .4]}]})["beats"][1]["grow"]) - 1)
+for name, more in (("top", {"bubble": [.23, .185, .725, .055]}), ("left", {"bubble": [.5, .153, .455, .087], "answer": [.4, .27, .4, .083]}), ("right", {"bubble": [.23, .153, .3, .087], "answer": [.07, .27, .4, .083]})): print(name, edges(more))
+P5 = M.plan({"beats": [chat]}); P5["beats"][1]["lines"] = 9; print("long", edge.edges(P5)[1])
+photo = np.random.default_rng(2).normal(0, 1, (240, 108)).cumsum(0).cumsum(1); photo = np.kron(128 + 100 * np.sin(photo / 40), np.ones((10, 10)))
+print("photo", edge.cut(photo, (200, 300, 800, 1700), .16, ("top", "bottom", "left", "right")))
 os.makedirs(M.OUT); make.sound(P, "soft"); r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", M.OUT + "/mix.wav", "-af", "ebur128", "-f", "null", "-"], capture_output=True).stderr.decode()
 print("loud", -14.6 < float(re.findall(r"I:\\s+(-?[\\d.]+)", r)[-1]) < -13.2, "stereo" in r)
 print("times", [round(t, 1) for t in check.times(["1.5", "1:02.5"])], len(check.times(["0:10-0:22"])), check.times(["0:10-0:22"])[-1])`], { cwd: at, encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /^ask \['Two', 'loaves', 'on', 'Saturday\?'\] \[\] lines 3 True 1$/m);
+    assert.match(r.stdout, /^fine \(\[\], \[\]\) too high a box \(\[\], \[\]\) 3$/m);
+    for (const side of ["top", "left", "right"]) assert.match(r.stdout, new RegExp(`^${side} .*the ${side} edge of bubble or answer goes through letters`, "m"));
+    assert.match(r.stdout, /^long .*9 lines are small and quickly gone/m);
+    assert.match(r.stdout, /^photo \[\]$/m);
     assert.match(r.stdout, /^loud True True$/m);
     assert.match(r.stdout, /^times \[1\.5, 62\.5\] 12 22\.0$/m);
   });
@@ -288,7 +300,7 @@ if (RENDER) {
     const screen = { clip: "in.mp4", crop: [0.17, 0.06, 0.6, size === "wide" ? 0.72 : 0.6] }, [hook, title, clip, , , end] = s.film.beats as any[];
     return { ...s, picture: "1920x1080", film: { ...s.film, beats: [{ ...hook, ...screen }, { ...title, ...screen, mute: false, from: 4.9, to: 7.6 }, { ...clip, ...screen, focus: undefined, mark: [[0.3, 0.2, 0.2, 0.05]], quote: "12 boxes" }, { type: "card", title: "Sunday stays Sunday", ...screen, from: 1, to: 4, mute: true }, end] } };
   };
-  const SAMPLES: Record<string, { lang: string; hook: string; text: string; film: object; picture?: string }> = {
+  const SAMPLES: Record<string, { lang: string; hook: string; text: string; film: object; picture?: string; mute?: boolean }> = {
     light: say("en", "Saltmarsh Bakery", "Bread worth waking up for.", { color: "#a8432a" }, "We bake before you wake up.", "Every loaf rests for a whole day, so the crust sings.", ["A loaf that", "sings."], { kicker: "Why", number: "24 h", title: "Slow dough, loud crust", clip: "in.mp4", from: 11, to: 13.8, mute: true }),
     dark: say("en", "Nattlys", "Whisper it. Keep it.", { color: "#8b6cff", mode: "dark" }, "Your best ideas come at midnight.", "Tap once, talk, and put the phone away.", ["The notebook for", "half past two."], { title: "No cloud. No account.", text: "It stays on your phone." }, "vertical", "pulse"),
     german: say("de", "Wärmewerk Süd", "Wärme ohne Wartezeit.", { color: "#ffd21f" }, "Ihre Heizung ist älter als Ihr Auto?", "Die Fördermittelberatung und die Netzbetreiberanmeldung übernehmen wir, auch die Geschwindigkeitsüberwachung.", ["Wärmepumpen-installation", "in drei Tagen."], { title: "Förderung und Netzanmeldung" }, "wide", "steps"),
@@ -302,7 +314,10 @@ if (RENDER) {
     const q = { type: "chat", clip: "in.mp4", at: 9, bubble: [0.23, 0.153, 0.725, 0.087], answer: [0.07, 0.273, 0.65, 0.085] }, beats = s.film.beats as any[];
     return { ...s, picture: "chat", film: { ...s.film, beats: [{ ...q, from: 0.3, to: 3.4, quote: "Two loaves are waiting for you" }, { ...q, from: 4.9, to: 7, label: "One question, two errands." }, { ...q, from: 4.9, to: 7, quote: "Done." }, beats.at(-1)] } };
   };
-  Object.assign(SAMPLES, { chat: chat("vertical"), chatWide: chat("wide"), chatSquare: chat("square") });
+  // Without any voice: a clip that has no sound
+  const quiet = say("en", "Fernhill Pots", "Made slowly.", { color: "#3c6e57" }, "x", "x", ["Forty pots", "a week."], {});
+  const silent = { ...quiet, mute: true, film: { ...quiet.film, sound: "none", beats: [{ type: "hook", text: "One lump of clay, one hour.", clip: "in.mp4", from: 0.3, to: 2.8 }, { ...(quiet.film.beats[1] as object) }, { type: "clip", clip: "in.mp4", from: 1, to: 3.4, crop: [0, 0.1, 1, 0.5], label: "Made slowly." }, { type: "end" }] } };
+  Object.assign(SAMPLES, { silent, chat: chat("vertical"), chatWide: chat("wide"), chatSquare: chat("square") });
   const drawn = `
 from PIL import Image, ImageDraw, ImageFont
 f = ImageFont.load_default(46); im = Image.new("RGB", (1080, 2340), "#fff"); d = ImageDraw.Draw(im); d.rounded_rectangle((250, 360, 1030, 560), 50, fill="#dfe9f8")
@@ -323,7 +338,7 @@ d.multiline_text((90, 640), "Done. Two loaves are waiting for\\nyou on Saturday 
         return r.stdout;
       };
       if (s.picture === "chat") go("python3", ["-c", drawn]);
-      go("ffmpeg", ["-v", "error", "-y", ...(s.picture === "chat" ? ["-loop", "1", "-framerate", "30", "-t", "14", "-i", "chat.png"] : ["-f", "lavfi", "-i", `testsrc2=s=${s.picture ?? "1080x1920"}:r=30:d=14`]), "-f", "lavfi", "-i", tone(name.length), "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "in.mp4"]);
+      go("ffmpeg", ["-v", "error", "-y", ...(s.picture === "chat" ? ["-loop", "1", "-framerate", "30", "-t", "14", "-i", "chat.png"] : ["-f", "lavfi", "-i", `testsrc2=s=${s.picture ?? "1080x1920"}:r=30:d=14`]), ...(s.mute ? [] : ["-f", "lavfi", "-i", tone(name.length)]), "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "in.mp4"]);
       go("python3", ["make.py", "draft"]);
       const says = go("python3", ["check.py", "draft.mp4"]);
       assert.match(says, /moments looked at/);

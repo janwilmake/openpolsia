@@ -98,7 +98,7 @@ def blocks(ms):
     return out
 
 def rows(path, at, box):
-    """Where the lines of text in this box end, from its top (0 to 1): an answer comes in line by line"""
+    """Where the lines of text in this box end, from its top (0 to 1), and where the last one does: an answer comes in line by line"""
     s = picture(path); w, h = (int(box[i] * int(s[k])) // 2 * 2 for i, k in ((2, "width"), (3, "height")))
     g = np.frombuffer(run("ffmpeg", "-v", "error", "-ss", "%.3f" % at, "-i", os.path.abspath(path), "-frames:v", "1", "-vf", "crop=%d:%d:%d:%d,format=gray" % (w, h, box[0] * int(s["width"]), box[1] * int(s["height"])), "-f", "rawvideo", "-").stdout, np.uint8)[:w * h].reshape(-1, w).astype(int)
     ink = (np.abs(np.diff(g, axis=1)) > 28).sum(1) > 2; out, since = [], None
@@ -110,7 +110,7 @@ def rows(path, at, box):
             if y - since > .012 * w:
                 out.append(y / h)
             since = None
-    return [min(1, (a + min(1, a + .012 * w / h)) / 2) for a in out[:-1]] + [1] if len(out) < 13 else [k / 6 for k in range(1, 7)]
+    return [min(1, a + .006 * w / h) for a in out], len(out)
 def chat(b, bad):
     """A question by voice and its answer in text: first the words large over their bubble, then the answer line by line, then the quote"""
     q, a = b.get("bubble"), b.get("answer")
@@ -119,13 +119,18 @@ def chat(b, bad):
     n = len(str(b.get("quote", "")).split())
     if n > 9:
         bad("a quote of %d words can't be read in 2.5 s: at most 9" % n)
+    ends, lines = rows(os.path.join(HERE, b["clip"]), b["at"], a)
+    if not lines:
+        bad("nothing stands in the answer's box at %s s" % b["at"])
+    # (the box may be too high: what is empty under the last line falls off)
+    a = [a[0], a[1], a[2], a[3] * ends[-1]]; ends = [e / ends[-1] for e in ends] if lines < 13 else [k / 6 for k in range(1, 7)]
     x = max(0, min(q[0], a[0]) - .015); w = min(1, max(q[0] + q[2], a[0] + a[2]) + .015) - x; y = max(0, q[1] - .006); end = min(1, a[1] + a[3] + .012); low = min(a[1], q[1] + q[3] + .006)
     same = {"clip": b["clip"], "from": b["at"], "to": b["at"] + .1, "still": True, "mute": True, **{k: b[k] for k in ("tag", "hide", "spelling") if k in b}}
-    ends = [low - y] + [a[1] - y + r * a[3] for r in rows(os.path.join(HERE, b["clip"]), b["at"], a)]; ends[-1] = end - y
+    ends = [low - y] + [a[1] - y + r * a[3] for r in ends]; ends[-1] = end - y
     step = min(.2, .9 / (len(ends) - 1)); say = round(.3 + .7 * step * (len(ends) - 1), 2)
     more = {k: b[k] for k in ("mark", "quote", "label") if k in b}
     return [dict(same, type="clip", ask=True, crop=[x, y, w, low - y], voice=b.get("voice") or {"clip": b["clip"], "from": b["from"], "to": b["to"]}),
-        dict(same, type="clip", crop=[x, y, w, end - y], grow=[e / (end - y) for e in ends], step=step, sayAt=say, markAt=say, seconds=b.get("seconds") or round(min(2.6, max(1.7, say + .45 + .19 * n)), 2), **more)]
+        dict(same, type="clip", crop=[x, y, w, end - y], grow=[e / (end - y) for e in ends], step=step, lines=lines, sayAt=say, markAt=say, seconds=b.get("seconds") or round(min(2.6, max(1.7, say + .45 + .19 * n)), 2), **more)]
 
 def plan(E):
     W, H = SIZES.get(E.get("size", "vertical")) or sys.exit("size is vertical, square or wide")
@@ -145,7 +150,7 @@ def plan(E):
                 if not 0 <= a < z:
                     bad("from %s to %s isn't a piece of a clip" % (a, z))
             return ps
-        o = {k: b[k] for k in ("kicker", "title", "number", "text", "quote", "label", "tag", "sayAt", "zoomAt", "markAt", "ask", "grow", "step") if k in b}
+        o = {k: b[k] for k in ("kicker", "title", "number", "text", "quote", "label", "tag", "sayAt", "zoomAt", "markAt", "ask", "grow", "step", "lines") if k in b}
         clip, speed, v = b.get("clip"), float(b.get("speed", 1)), b.get("voice")
         talks = speed == 1 and not b.get("mute") and not v
         own = [snap(clip, a, z, fix) if talks else (a, z, []) for a, z in parts(b)] if clip else []
@@ -199,10 +204,11 @@ def plan(E):
             words, same, o["twice"] = lit(b.get("text"), b.get("accent"), ws, t) if kind == "title" else (None,) + (lit(" ".join(text), "", ws, t)[1:] if text and kind == "card" else (False, []))
             if words is not None:
                 o["words"] = words or bad("needs text or accent")
-            o["ask"] = bool(b.get("ask")) and 0 < len(ws) <= 12  # (a question by voice: its words large, lit as they are said)
-            if o["ask"]:
+            if b.get("ask"):  # (a question by voice: its words large, lit as they are said)
+                if not 0 < len(ws) <= 12:
+                    bad("the question has %d words: at most 12, so from and to around the part that asks" % len(ws) if ws else "no words between from and to: has the words command run on this clip?")
                 o["words"] = [[x, round(a, 3), 0] for x, a, _ in ws]
-            ps = phrases(ws, 26 if W > H else 31) if ws and not same and not o["ask"] else []
+            ps = phrases(ws, 26 if W > H else 31) if ws and not same and not b.get("ask") else []
             o["caps"] = [{"a": max(t, p[0][1] - .06), "b": min(t + d, ps[i + 1][0][1] - .06 if i + 1 < len(ps) else 1e9, p[-1][2] + .9), "words": [[x, round(a, 3), round(z, 3)] for x, a, z in p]} for i, p in enumerate(ps)]
         o.update(type=kind, t=round(t, 3), d=round(d, 3)); beats.append(o); t += d
     fps = int(E.get("fps", 30)); dur = round(round(t * fps) / fps, 3)
