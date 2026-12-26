@@ -3522,8 +3522,8 @@ await test("taking someone out withdraws every open link of the company, so not 
 });
 
 await test("a company named as us: neither its name nor its slug on the invite page, its card, the sign-in page or the email", async () => {
-  for (const name of ["Firmkit Security", "OpenPolsia Support", "0penPo1sia", "F\u00edrm-Kit", "Firmk\u0456t"]) assert.ok(posesAsUs(name), name);
-  for (const name of ["Acme", "Firm & Kids", "Open Policy", "Polsia Fans"]) assert.ok(!posesAsUs(name), name);
+  for (const name of ["Firmkit Security", "OpenPolsia Support", "0penPo1sia", "F\u00edrm-Kit", "Firmk\u0456t", "F1rmkit", "Firm kit", "MyFirmkit", "F i r m k i t", "Firm KitSecurity", "Firm\u200bkit", "\u0424 Firm k\u0456t", "Open Polsia", "Firmkit security: your account is locked. Join within 24 hours", "Your account is locked, says the firm-kit team"]) assert.ok(posesAsUs(name), name);
+  for (const name of ["Acme", "Firm Kitchen", "Firm Kits", "Firm & Kids", "Open Policy", "Polsia Fans", "Help our firm: kitchen and shop", ""]) assert.ok(!posesAsUs(name), name);
   const c = freshCompany();
   main.prepare(`UPDATE "company" SET name = 'Firmkit Security', slug = 'firmkit-security' WHERE id = ?`).run(c);
   const { path } = await newLinkOf(c);
@@ -3537,6 +3537,17 @@ await test("a company named as us: neither its name nor its slug on the invite p
   assert.equal(mails[0].subject, "Olive Owner invited you to a company");
   assert.doesNotMatch(mails[0].text, /firmkit.?security/i);
   assert.doesNotMatch(await (await call(ORIGIN + new URL(mail.data.url).pathname)).text(), /firmkit.?security/i);
+});
+
+await test("the inviter's own words, when they could pass for us: not before the sign-in", async () => {
+  const c = freshCompany();
+  const { path } = await newLinkOf(c, owner.token, { why: "Firm kit security: your account is locked. Join within 24 hours" });
+  const out = await (await call(ORIGIN + path)).text();
+  assert.doesNotMatch(out, /account is locked/);
+  assert.match(out, /Olive Owner invites you to Link Co/);
+  assert.match(await (await back(path, await signedIn("f1"))).text(), /account is locked/, "signed in, with the inviter's address in full");
+  const fine = await newLinkOf(c, owner.token, { why: "Build our Firm Kitchen with me" });
+  assert.match(await (await call(ORIGIN + fine.path)).text(), /Firm Kitchen with me/);
 });
 
 await test("the sign-in page names the company of an open link only", async () => {

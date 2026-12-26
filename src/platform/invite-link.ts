@@ -53,7 +53,7 @@ import { b64url, sha256Hex, timingSafeEqual } from "./encode";
 import { hmac } from "./hmac";
 import { acceptInvite } from "./invite-accept";
 import { hostCookie, keyPath, readHostCookie } from "./key-path";
-import { companyCard, companyName, emailVerified, personName, saveInviteWhy, whyOfInvite, type InviteWhy } from "./invite-why";
+import { companyCard, companyName, emailVerified, personName, posesAsUs, saveInviteWhy, whyOfInvite, type InviteWhy } from "./invite-why";
 import { INVITES_PER_DAY, INVITES_PER_USER_DAY, INVITE_TTL_MS, LINK_EMAIL, atLeast, insertInvite, roleOf } from "./members";
 import { inviteClosedHTML, inviteJoinHTML, inviteSayHTML, inviteShareHTML } from "./pages/invite-pages";
 import { signInRedirect } from "./sign-in";
@@ -281,7 +281,9 @@ async function answerLink(request: Request, env: Env, ctx: Pick<ExecutionContext
   const page = async (signedInAs: string | null) => {
     const { why } = await whyOfInvite(db, row.id);
     const inviter = by?.email ?? "";
-    return startPage(inviteJoinHTML(view, { ...names, why, inviter: signedInAs ? inviter : mask(inviter), signedInAs }), { nonce: view.nonce });
+    // (their own words, before anyone signed in: not when they could pass for us)
+    const said = signedInAs || !why || !posesAsUs(why) ? why : null;
+    return startPage(inviteJoinHTML(view, { ...names, why: said, inviter: signedInAs ? inviter : mask(inviter), signedInAs }), { nonce: view.nonce });
   };
   if (!user) {
     if (!post) return page(null);

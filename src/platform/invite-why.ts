@@ -51,15 +51,25 @@ export function foreignAddress(text: string, hosts: string[]): string | null {
 /** Letters that pass for others: accents off, Cyrillic, Greek and digits as
  *  the Latin letter they look like, i, l and 1 as one */
 const LOOKS: Record<string, string> = { а: "a", α: "a", е: "e", ε: "e", о: "o", ο: "o", "0": "o", р: "p", ρ: "p", ѕ: "s", "5": "s", к: "k", κ: "k", т: "t", τ: "t", м: "m", п: "n", ո: "n", ӏ: "i", і: "i", ι: "i", ı: "i", l: "i", "1": "i", "3": "e", "4": "a", г: "r" };
-const read = (s: string) =>
-  [...s.normalize("NFKD").toLowerCase().normalize("NFKD")]
-    .filter((c) => /[\p{L}\p{N}|]/u.test(c))
-    .map((c) => (c === "|" ? "i" : (LOOKS[c] ?? c)))
-    .join("");
+const read = (word: string) => [...word.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "")].map((c) => (c === "|" ? "i" : (LOOKS[c] ?? c))).join("");
+/** Accents and invisible signs don't part a word */
+const wordsOf = (s: string) => s.split(/[^\p{L}\p{N}|]+/u).filter(Boolean).map(read);
 
-/** A name that could pass for us ("Firmkit Security", "0penPo1sia"): on our
- *  own pages and in our own emails it would be believed */
-export const posesAsUs = (name: string): boolean => ALL_BRANDS.some((b) => read(name).includes(read(b.name)));
+/** A text that could pass for us, on our own pages and in our own emails: one
+ *  of its words holds our name ("MyFirmkit", "0penPo1sia"), or whole words in
+ *  a row spell it ("Firm kit", "F i r m k i t"; a capital starts a word too:
+ *  "Firm KitSecurity"). "Firm Kitchen" doesn't. */
+export function posesAsUs(text: string): boolean {
+  const s = text.normalize("NFKD").replace(/[\p{M}\p{Cf}]/gu, "");
+  const names = ALL_BRANDS.map((b) => read(b.name));
+  if (wordsOf(s).some((w) => names.some((n) => w.includes(n)))) return true;
+  const words = wordsOf(s.replace(/(\p{Ll})(?=\p{Lu})/gu, "$1 "));
+  return words.some((_, i) => {
+    let run = "";
+    for (let j = i; j < words.length && names.some((n) => n.startsWith(run)); j++) if (names.includes((run += words[j]))) return true;
+    return false;
+  });
+}
 
 /** A name in the email's own sentences (company, inviter): as it is, or null
  *  when it holds an address or could pass for us. A name that is only a
