@@ -252,7 +252,18 @@ export interface BillingV3View {
    *  Stripe has it (walletStripe.failedRecharge), null when it couldn't be
    *  read; payUsd: Pay now's top-up (the declined credit, more when the
    *  grace's overdraft used more); vat: VAT comes on top at Stripe. */
-  failed: { at: string; graceEndsAt: string | null; inGrace?: boolean; charge?: FailedRecharge | null; payUsd?: number; vat?: boolean } | null;
+  failed: {
+    at: string;
+    graceEndsAt: string | null;
+    inGrace?: boolean;
+    charge?: FailedRecharge | null;
+    payUsd?: number;
+    vat?: boolean;
+    /** What it means now (billing-state.ts declinedNow); unset: said from graceEndsAt alone */
+    means?: string;
+    /** Back from Stripe's page (?wallet=topped-up): no second Pay now while its webhook is on the way */
+    paying?: boolean;
+  } | null;
   paused: string | null;
   companies: { name: string; usd: number }[];
   statement: { month: string; costUsd: number; earnedUsd: number; netUsd: number } | null;
@@ -297,9 +308,9 @@ export function billingV3HTML(v: BillingV3View, brand: Brand = DEFAULT_BRAND): s
   // (a founder with nothing yet, no card, balance or hold: no warning)
   const low = split && available < Math.max(v.belowUsd, 0.01) && (!!v.card || !!v.failed || reservedUsd > 0 || v.balanceUsd !== 0);
   const summary = `<section class="card sum">
-<div><span class="k">${split ? "Available to spend" : "Wallet"}</span><b class="big${low ? " low" : ""}">${m(available)}</b>${v.expiring ? `<small>${m(v.expiring.usd)} expires ${escapeHtml(v.expiring.firstOn)}</small>` : ""}</div>
+<div><span class="k">${split ? "Available to spend" : "Wallet"}</span><b class="big${low ? " low" : ""}">${m(available)}</b>${v.expiring && !split ? `<small>${m(v.expiring.usd)} expires ${escapeHtml(v.expiring.firstOn)}</small>` : ""}</div>
 <dl class="stats auto">
-${split ? `<div><dt>Balance</dt><dd>${m(v.balanceUsd)}</dd></div>\n<div><dt>Reserved</dt><dd>${m(reservedUsd)}</dd></div>\n` : ""}${v.toppedUp ? "" : `<div><dt>Free this month</dt><dd>${m(v.allowance.usedUsd)} of ${m(v.allowance.usd)}</dd>${bar(v.allowance.usedUsd, v.allowance.usd)}</div>\n`}<div><dt>Spent this month</dt><dd>${m(v.spentUsd)} of ${m(v.monthlyLimitUsd)}</dd>${bar(v.spentUsd, v.monthlyLimitUsd)}</div>
+${split ? `<div><dt>Balance</dt><dd>${m(v.balanceUsd)}</dd>${v.expiring ? `<small>${m(v.expiring.usd)} expires ${escapeHtml(v.expiring.firstOn)}</small>` : ""}</div>\n<div><dt>Reserved</dt><dd>${m(reservedUsd)}</dd></div>\n` : ""}${v.toppedUp ? "" : `<div><dt>Free this month</dt><dd>${m(v.allowance.usedUsd)} of ${m(v.allowance.usd)}</dd>${bar(v.allowance.usedUsd, v.allowance.usd)}</div>\n`}<div><dt>Spent this month</dt><dd>${m(v.spentUsd)} of ${m(v.monthlyLimitUsd)}</dd>${bar(v.spentUsd, v.monthlyLimitUsd)}</div>
 <div><dt>Card</dt><dd>${v.card ? escapeHtml(v.card) : "none"}</dd></div>
 </dl>
 ${split ? reservedHTML(v, available, low) : ""}</section>`;
@@ -362,6 +373,10 @@ function declineReason(code: string | null | undefined): string {
     case "stolen_card":
     case "pickup_card":
       return "your bank blocked the card";
+    case undefined:
+    case null:
+    case "":
+      return "it didn't go through";
     default:
       return "your bank declined it";
   }
@@ -378,12 +393,17 @@ function failedHTML(v: BillingV3View): string {
   const amount = c ? (c.taxCents ? `${usd(c.cents / 100)} (${usd(c.creditCents / 100)} credit + ${usd(c.taxCents / 100)} VAT)` : usd(c.cents / 100)) : `${usd(v.amountUsd)}${f.vat ? " plus VAT" : ""}`;
   const pay = f.payUsd ?? (c ? c.creditCents / 100 : v.amountUsd);
   const inGrace = f.inGrace ?? !v.paused;
+  const means = f.means ?? declinedNow({ graceEndsAt: f.graceEndsAt, inGrace, paused: false, limitCents: 0, overdraftUsd: 0 });
   return `<section class="card alert" id="pay">
-<h2>Your card was declined <span class="pill bad">${inGrace ? "Payment failed" : "Paused"}</span></h2>
+<h2>Your card was declined <span class="pill bad">${inGrace && !v.paused ? "Payment failed" : "Paused"}</span></h2>
 <p>On ${escapeHtml(whenText(f.at))} we tried to charge ${escapeHtml(amount)} to ${card ? escapeHtml(card) : "your card"} for your usage wallet, and ${escapeHtml(declineReason(c?.reason))}. No credit was added.</p>
-<p>${escapeHtml(declinedNow({ graceEndsAt: f.graceEndsAt, inGrace }))}</p>
-<form method="post" action="/billing" class="row"><input type="hidden" name="op" value="topup"><input type="hidden" name="amount" value="${pay}"><button type="submit">Pay now</button><span class="muted">${usd(pay)}${f.vat ? " + VAT" : ""}, on Stripe's page</span></form>
-<p class="note">Pay with this card again or another one: the card you pay with becomes your main card. This box goes away once the payment is through.</p>
+<p>${escapeHtml(means)}</p>
+${
+  f.paying
+    ? `<p class="note">We're waiting for Stripe to confirm your payment: this box goes away then. Don't pay again; reload in a minute.</p>`
+    : `<form method="post" action="/billing" class="row"><input type="hidden" name="op" value="topup"><input type="hidden" name="amount" value="${pay}"><button type="submit">Pay now</button><span class="muted">${usd(pay)}${f.vat ? " + VAT" : ""}, on Stripe's page</span></form>
+<p class="note">Pay with this card again or another one: the card you pay with becomes your main card. This box goes away once the payment is through.</p>`
+}
 </section>`;
 }
 
@@ -409,7 +429,7 @@ function reservedHTML(v: BillingV3View, available: number, low: boolean): string
         : " Top up below; until then your companies' apps stop once they've used what they reserved.";
     warn = `<p class="msg warn">${escapeHtml(head + tail)}</p>`;
   }
-  const what = `<p class="note">Reserved: money your companies have set aside for this month's use that isn't booked yet. Each company that may spend from your wallet sets aside at least ${m(ALLOWANCE.chunk / 1e6)}, then a little more at a time (at most ${m(WALLET.chunk)}) as its use grows, never past its monthly cap. What it used is booked once a day; what it didn't use comes back when the month closes, ${WALLET.closeDays} days after it ends.</p>`;
+  const what = `<p class="note">Reserved: money your companies have set aside for this month's use (and last month's, until it closes) that isn't booked yet. Once a company has used its included amount, it sets aside ${m(ALLOWANCE.chunk / 1e6)} at first, then a little more at a time (at most ${m(WALLET.chunk)}) as its use grows, never past its monthly cap or what you have. What it used is booked once a day; what it didn't use comes back when the month closes, ${WALLET.closeDays} days after it ends.</p>`;
   const list = v.reserved ?? [];
   const shown = list.length > RESERVED_ROWS + 1 ? list.slice(0, RESERVED_ROWS) : list;
   const rest = list.slice(shown.length);

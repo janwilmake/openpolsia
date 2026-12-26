@@ -51,7 +51,7 @@ export async function moneyLine(env: Pick<Env, "DB" | "PRICING_V3_BILLING_FROM">
   if (s?.failedAt) return { text: `Your card was declined. ${declinedNow(s)}`, href: "/billing#pay", label: "Pay now" };
   const [n, auto] = await Promise.all([walletNumbers(env.DB, userId), autoChargeOf(env.DB, userId)]);
   if (Math.round(n.available / 10_000) > 0 || (n.reserved <= 0 && n.balance >= 0) || (auto.ready && auto.autoRecharge)) return null;
-  return { text: "You have no credit left to spend: your companies' apps stop once they've used what they reserved.", href: "/billing", label: "Top up" };
+  return { text: "You have no credit left to spend: your companies' apps stop once they've used what they reserved.", href: "/billing#add-card", label: "Top up" };
 }
 
 // ---------- The notices (the daily cron) ----------

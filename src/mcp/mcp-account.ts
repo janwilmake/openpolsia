@@ -82,6 +82,7 @@ import { euCompanyIds } from "../platform/pages/eu-mark";
 import { paymentsSummary } from "../capabilities/payments/stripe-connect";
 import { AGENT_SPEND, setSpendLimit, spendLimits } from "../capabilities/payments/agent-spend";
 import { billingState, statementOf } from "../capabilities/payments/billing-cycle";
+import { declinedNow } from "../capabilities/payments/billing-state";
 import { prevMonth } from "../capabilities/payments/builder-share";
 import { walletStripe, type FailedRecharge } from "../capabilities/payments/wallet-stripe";
 import { stripeTaxOn } from "../capabilities/payments/stripe-tax";
@@ -918,11 +919,14 @@ export async function handleBillingPage(request: Request, env: Env, url: URL, au
 /** The declined auto-recharge since failedAt as Stripe has it, for /billing's
  *  box (walletStripe.failedRecharge); null when it can't be read: the page
  *  then names the amount without VAT. */
+const DECLINED_READ_MS = 2500;
 async function declinedCharge(env: Env, userId: string, failedAt: string): Promise<FailedRecharge | null> {
   if (!env.STRIPE_SECRET_KEY) return null;
   const b = await env.DB.prepare(`SELECT stripe_customer_id AS customer FROM user_billing WHERE user_id = ?`).bind(userId).first<{ customer: string | null }>().catch(() => null);
   if (!b?.customer) return null;
-  return walletStripe.failedRecharge(env, b.customer, failedAt).catch((e) => {
+  // (never holding the page up: the founder opens it to pay)
+  const slow = new Promise<null>((done) => setTimeout(() => done(null), DECLINED_READ_MS));
+  return Promise.race([walletStripe.failedRecharge(env, b.customer, failedAt), slow]).catch((e) => {
     console.error("billing v3: declined charge not read", String((e as Error)?.message || e).slice(0, 200));
     return null;
   });
@@ -1141,9 +1145,12 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
             graceEndsAt: state.graceEndsAt,
             inGrace: state.inGrace,
             charge: failedCharge,
-            // The declined credit, or what brings the available credit back to zero when the grace's overdraft used more
-            payUsd: Math.min(WALLET.topUpMax, Math.max(WALLET.topUpMin, failedCharge ? failedCharge.creditCents / 100 : w.amountCents / 100, Math.ceil(-nums.available / 1_000_000))),
-            vat: stripeTaxOn(env)
+            // The declined credit, plus what the grace's overdraft let the companies hold past the balance:
+            // after paying, as much is available as the recharge would have added (no second charge at once)
+            payUsd: Math.min(WALLET.topUpMax, Math.max(WALLET.topUpMin, (failedCharge ? failedCharge.creditCents / 100 : w.amountCents / 100) + Math.max(0, Math.ceil(-nums.available / 1_000_000)))),
+            vat: stripeTaxOn(env),
+            means: declinedNow(state),
+            paying: url.searchParams.get("wallet") === "topped-up"
           }
         : null,
       paused: state?.paused ? state.why : null,

@@ -199,7 +199,7 @@ export const walletStripe = {
   async failedRecharge(env: WalletEnv, customer: string, since: string): Promise<FailedRecharge | null> {
     const stripe = (await late()).getStripe(env as Env);
     const gte = Math.floor(Date.parse(since) / 1000) - 3600;
-    const list = await stripe.paymentIntents.list({ customer, created: { gte }, limit: 20, expand: ["data.payment_method"] });
+    const list = await stripe.paymentIntents.list({ customer, created: { gte }, limit: 100, expand: ["data.payment_method"] });
     const pi = list.data.filter((p) => p.metadata?.op_kind === RECHARGE_KIND && p.status !== "succeeded" && p.status !== "processing").sort((a, b) => b.created - a.created)[0];
     if (!pi) return null;
     const credit = Number(pi.metadata?.credit_cents);
