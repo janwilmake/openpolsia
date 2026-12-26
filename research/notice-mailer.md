@@ -47,6 +47,16 @@ scripts/opadmin.sh post /admin/api/terms "$(cat /tmp/terms.json)"
 shasum -a 256 public/terms-2027-02-01-d.html public/privacy-2027-02-01-d.html
 ```
 
+- **`2027-02-01-e`** (26 Dec 2026): 2027-02-01-d plus the use of X, paid from the wallet at X's price + 10% (the terms' section 10; the privacy page differs only in its version line). **With a notice**: it was free, and the sections on prices and on changes promise an email at least 30 days before. Its date is `X_CHARGED` in `src/capabilities/social/x-price.ts`, where the charging starts too: the notice must be out by 2 January 2027. Later than that: move the constant to at least 30 days after the send, and the date in the two files' "in force from" line, `public/docs.html` and `skills/grow/social.md` (x-costs-test names the ones that differ). Publish it from the commit that is live, then send the notice "x-2027-02" below:
+
+```
+jq -n --rawfile terms public/terms-2027-02-01-e.html --rawfile privacy public/privacy-2027-02-01-e.html \
+  --arg at "$(grep -o 'X_CHARGED = { from: "[^"]*' src/capabilities/social/x-price.ts | cut -d'"' -f2)" \
+  '{id:"2027-02-01-e",effectiveAt:$at,url:"/terms/2027-02-01-e",note:"2027-02-01-d plus the use of X, paid (with the notice x-2027-02)",texts:{terms:$terms,privacy:$privacy}}' > /tmp/terms.json
+scripts/opadmin.sh post /admin/api/terms "$(cat /tmp/terms.json)"
+shasum -a 256 public/terms-2027-02-01-e.html public/privacy-2027-02-01-e.html
+```
+
 - `GET /admin/api/terms`: the versions, the one in force, and per version how many users accepted, were notified, and kept using the service after the date.
 - `user_terms`, per user and version:
   - **accepted, consent**: Allow on the MCP consent page, right under "By allowing, you agree to the Terms, the Privacy policy and the DPA". The version in force at that moment. Signing in to the dashboard alone records nothing (no agreement is shown there).
@@ -160,4 +170,31 @@ Jan
 {{brand}}
 
 This email is about your contract, so it also goes to you if you turned off our reminders.
+```
+
+## The notice: x-2027-02 (draft of 26 December 2026, not approved, not sent)
+
+For version `2027-02-01-e`. To send by 2 January 2027 at the latest.
+
+Subject: `{{brand}}: posting on X costs a little from 1 February 2027`
+
+```
+Hi {{first_name}},
+
+X charges us for every post and every read. Until now we paid that for you. From 1 February 2027 it comes from your wallet, at X's price + 10%:
+
+- A post on X: $0.0165
+- A post with a link, or a quote: $0.22
+- A reply to someone who mentions you: $0.011
+- Reading a post's numbers, or a new mention: $0.0055. A new DM: $0.011
+
+You see the price on each post before you approve it. A post X refuses costs nothing. Reading your new mentions and DMs costs at most $3 a month per company, and stops when your credit is used up.
+
+The free $2 a month doesn't cover X, so posting there needs credit in your wallet: https://{{site}}/billing. Other networks stay free to post on. Don't use X? Then nothing changes for you.
+
+The new terms: https://{{site}}/terms/2027-02-01-e. Don't agree? You can close your account before 1 February 2027: we refund the credit you paid for and didn't use. Using {{brand}} after that means you accept them.
+
+Questions? Just reply.
+
+Jan
 ```

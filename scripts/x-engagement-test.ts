@@ -30,7 +30,7 @@
 // - A post X answers 200 without its author (only errors[]): one line, no list.
 // - Money: what X returned (the post, each profile; never the reserved page)
 //   at X's price + 10% from the owner's wallet, one ledger row (kind
-//   x_reads, "X reads" on /billing); a post's reads once a UTC day (a later
+//   x_reads, "X posts and reads" on /billing); a post's reads once a UTC day (a later
 //   call pays only for more); a wallet that can't pay: one line, nothing
 //   read (or only the post), nothing charged past what was read.
 import assert from "node:assert/strict";
@@ -40,10 +40,11 @@ import { DatabaseSync } from "node:sqlite";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { SOCIAL_SCOPES, saveAccount, xScopes, type Answer } from "../src/capabilities/social/social";
-import { X_ENGAGEMENT_CALLS_PER_DAY, X_PEOPLE_FIELDS, X_PEOPLE_PAGE, X_PEOPLE_PLATFORM_PER_DAY, X_PEOPLE_READS_PER_DAY, peopleLines, plainLine, xEngagementTools, xPeople, xReadsMicros } from "../src/capabilities/social/x-engagement";
+import { X_ENGAGEMENT_CALLS_PER_DAY, X_PEOPLE_FIELDS, X_PEOPLE_PAGE, X_PEOPLE_PLATFORM_PER_DAY, X_PEOPLE_READS_PER_DAY, peopleLines, plainLine, xEngagementTools, xPeople } from "../src/capabilities/social/x-engagement";
+import { xReadsMicros } from "../src/capabilities/social/x-costs";
 import { X_LIKES_RECONNECT, xPeopleProblem } from "../src/capabilities/social/x-read";
 import { xPostRef } from "../src/capabilities/social/post-parent";
-import { X_POST_READ_MICROS, X_PROFILE_READ_MICROS, X_READ_PRICES, X_READS_KIND, X_READS_LABEL } from "../src/capabilities/social/x-reads-price";
+import { X_POST_READ_MICROS, X_PROFILE_READ_MICROS, X_READ_PRICES, X_READS_KIND, X_READS_LABEL } from "../src/capabilities/social/x-price";
 import { USE_KINDS } from "../src/capabilities/payments/finances";
 import { SHOWN_USE_SQL, SPEND_KINDS_SQL } from "../src/platform/pricing";
 
@@ -532,7 +533,7 @@ await test("X off (no app keys): not available", async () => {
 // ---------- Money ----------
 
 await test("money: X's price + 10% ($0.0055 the post, $0.0011 a profile), X's pay-per-use list ($0.005 a post; a profile at its lower bound, $0.001, never more than cost + 10%)", () => {
-  assert.deepEqual(X_READ_PRICES, { postUsd: 0.005, profileUsd: 0.001 });
+  assert.deepEqual(X_READ_PRICES, { postUsd: 0.005, profileUsd: 0.001, dmUsd: 0.01 });
   assert.equal(X_POST_READ_MICROS, 5500);
   assert.equal(X_PROFILE_READ_MICROS, 1100);
   assert.equal(xReadsMicros({ post: 1, likes: 100, reposts: 100 }), 225_500, "the most a call costs: $0.2255");
@@ -557,7 +558,7 @@ await test("money: what X returned (the post + 2 likers + 1 reposter), not the r
     amount_micros: -want,
     day,
     ref: `x_reads:c1:42:1869999999999999999:${day}:1:2:1`,
-    note: `X reads: who liked and reposted a post (3 profiles and the post), ${day}`
+    note: `X posts and reads: who liked and reposted a post (3 profiles and the post), ${day}`
   });
   assert.equal(r.json.charged, "$0.0088 from the company's wallet (X's price + 10%: the post and 3 profiles)");
   assert.equal(capN("x_people:c1:42"), 3, "the page reserved, 97 given back each");

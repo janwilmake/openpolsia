@@ -13,6 +13,7 @@ import { cardKindOf, editionsOf } from "../editions";
 import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, cardProposer, cleanPost, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../../platform/cards";
 import { YOUTUBE_PRIVACY } from "../../capabilities/social/post-settings";
 import { emailColleagues } from "../../capabilities/social/social-team";
+import { postCostNote } from "../../capabilities/social/post-approval";
 import { nameAccounts, othersTiktok, postImagesAtProposal, socialPublisher } from "../../capabilities/social/social";
 import { hasParent, parentCard, withParents, type PostParents } from "../../capabilities/social/post-parent";
 import { cardForModel } from "../../capabilities/social/post-parent-view";
@@ -104,7 +105,7 @@ export function mailTools(ctx: ToolContext) {
     proposeCard: tool({
       description:
         "Put something in the founder's approvals as a card: a post to publish, an offer or price, a decision (a reply to a customer email: draftReply). A post is never posted by this call: only the founder's approval (or that colleague's) posts it, or your decideApproval approve when the founder's posting rule covers it. " +
-        "On X a post can answer (replyTo) or quote another one, also a card not posted yet: it then goes out after that one. Length: X 280, Bluesky 300, Threads 500, LinkedIn 3,000, Instagram 2,200 and always an image or video. One video per post, on every network but Reddit and Google Business Profile: up to 5 GB, uploaded and made smaller here where the network needs it. Other networks and formats: readSkill grow, social.md.",
+        "On X a post can answer (replyTo) or quote another one, also a card not posted yet: it then goes out after that one. A post on X can cost money (costs in the answer): say it before their yes. Length: X 280, Bluesky 300, Threads 500, LinkedIn 3,000, Instagram 2,200 and always an image or video. One video per post, on every network but Reddit and Google Business Profile: up to 5 GB, uploaded and made smaller here where the network needs it. Other networks and formats: readSkill grow, social.md.",
       inputSchema: z.object({
         kind: z.enum(CARD_KINDS).describe("post, email_reply, decision or other"),
         title: z.string().describe("Short title (max 120 chars)"),
@@ -210,7 +211,7 @@ export function mailTools(ctx: ToolContext) {
         if (!("card" in made)) return made;
         // A member's own TikTok: whose approval it needs, said now
         const theirs = made.card.kind === "post" ? await othersTiktok(ctx.db, ctx.companyId, made.card.payload.channels || [], made.card.proposed_by, ctx.mcp?.role === "member" ? null : ctx.mcp?.userId) : null;
-        const out = { ...made, card: cardForModel(made.card), ...(images.note ? { mediaNote: images.note } : {}), ...(theirs ? { approvalNote: theirs.line } : {}) };
+        const out = { ...made, card: cardForModel(made.card), ...(images.note ? { mediaNote: images.note } : {}), ...(theirs ? { approvalNote: theirs.line } : {}), ...(await postCostNote(ctx.env, ctx.companyId, made.card)) };
         ctx.onDataChange?.("card");
         // Colleagues' accounts on a post: each colleague gets their approval link (social-team.ts)
         if (out.card.kind === "post") {

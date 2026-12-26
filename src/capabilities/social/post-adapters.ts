@@ -74,7 +74,7 @@ export interface PostAdapter {
   /** What videos it takes, and how one is sent ahead of the post (social-video.ts) */
   video?: VideoRoute;
   replyMode?(row: () => Promise<AccountRow | null>): ReplyMode | Promise<ReplyMode>;
-  reply?(env: Env, row: AccountRow, chain: string[], text: string, payload?: Record<string, unknown>, docs?: DocLookup): Promise<{ ref: string } | { error: string }>;
+  reply?(env: Env, row: AccountRow, chain: string[], text: string, payload?: Record<string, unknown>, docs?: DocLookup): Promise<{ ref: string; linked?: boolean } | { error: string }>;
   replyProblem?(c: PostCheck): Promise<string | null>;
 }
 

@@ -15,6 +15,8 @@ import { moreRows, postsFromAccount } from "./post-settings";
 import { accountLabel, accountPerson, channelAccount, cleanLabel, connectedChannels, NETWORK_LABEL, type SocialNetwork } from "./social";
 import { unipileByChannel } from "./unipile";
 import { mediaLink } from "./social-meta";
+import { xShortNote } from "./x-costs";
+import { isX, xCardCost, xCostLine } from "./x-price";
 import { b64url, sha256Hex } from "../../platform/encode";
 import { escapeHtml, type Env } from "../../platform/types";
 import { consentPage } from "../../mcp/pages/mcp-consent";
@@ -40,6 +42,8 @@ export interface PostApprovalView {
   link: string | null;
   title: string | null;
   media: { name: string; url: string | null }[];
+  /** What it costs (X: x-price.ts xCostLine), or null */
+  costs: string | null;
   /** Per network: TikTok's, YouTube's and Reddit's settings */
   settings: [string, string][];
   /** TikTok's consent line, said before the click */
@@ -147,6 +151,18 @@ export async function postTargets(env: Env, companyId: string, card: Pick<Card, 
   return { postsTo, posted, labels, markOnly, to };
 }
 
+/** For the agent that made a card: what approving it costs (X), said to the
+ *  founder with it, and that the wallet can't pay it as it is now */
+export async function postCostNote(env: Env | undefined, companyId: string, card: Pick<Card, "payload"> & { kind: string; proposed_by?: string | null }): Promise<{ costs?: string; costsNote?: string }> {
+  const channels: unknown = card.payload?.channels;
+  if (!env || card.kind !== "post" || !Array.isArray(channels) || !channels.some((c) => isX(String(c)))) return {};
+  const { postsTo } = await postTargets(env, companyId, card);
+  const costs = xCostLine(card.payload, postsTo);
+  if (!costs) return {};
+  const costsNote = await xShortNote(env, companyId, xCardCost(card.payload, postsTo.filter(isX)).micros);
+  return { costs, ...(costsNote ? { costsNote } : {}) };
+}
+
 /** Its planned time passed while it waited (a link works a day, /approvals
  *  longer): approving is refused (cards.ts approvePost), so the page says so
  *  before the click. null: it can go out, or it is only marked as posted. */
@@ -185,6 +201,7 @@ export async function postApprovalView(env: Env, company: { id: string; name: st
     link: typeof p.link === "string" && p.link ? p.link : null,
     title: typeof p.title === "string" && p.title ? p.title : null,
     media,
+    costs: xCostLine(p, postsTo),
     settings: [
       ...(tiktok
         ? ([
@@ -244,6 +261,7 @@ export function postPartHTML(v: PostApprovalView, action: string, notTheirs: str
     row("Posts on", v.postsOn.join(", ") || "nothing yet: no account connected (ask your AI to connect one). Posted already? Mark it"),
     ...(v.notFromHere.length ? [row("Not from here", v.notFromHere.join(", "))] : []),
     row("When", v.when || "at once"),
+    ...(v.costs ? [row("Costs", v.costs)] : []),
     ...v.parents.map((r) => row(r.label, `${r.where}${r.text ? `: "${r.text}"` : ""}`)),
     ...(v.note ? [row("Last time", v.note)] : []),
     ...(v.title ? [row("Title", v.title)] : []),

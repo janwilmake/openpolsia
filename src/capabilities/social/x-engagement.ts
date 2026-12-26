@@ -30,12 +30,12 @@
 //   company's day), and profiles for the platform (x_people: never the
 //   inbox's or the numbers' x_read). Each list reserves a whole page first
 //   and gives back what X didn't return.
-// - Money (chargeXReads): what X returned, at X's price + 10%
-//   (x-reads-price.ts: $0.0055 the post, $0.0011 a profile: the lower
+// - Money (x-costs.ts chargeXReads): what X returned, at X's price + 10%
+//   (x-price.ts: $0.0055 the post, $0.0011 a profile: the lower
 //   bound of X's price, to check in X's Developer Console), from the
 //   wallet of the company's owner, as every resold service charged to the
 //   ledger (unipile.ts, app-user-domains.ts, phone.ts), kind X_READS_KIND
-//   ("X reads" on /billing). Before anything is read the wallet must hold
+//   ("X posts and reads" on /billing). Before anything is read the wallet must hold
 //   the most the call can cost (canPay: first the post, then the post and
 //   a page per list X counts people in; short: one recharge from the saved
 //   card, else one line and nothing more is read) and the account must not
@@ -62,9 +62,7 @@ import { X_API, X_HANDLE, accountChannel, accountPerson, channelAccount, emailOf
 import { compactNumber } from "./social-posts";
 import { X_LIKES_RECONNECT, X_READS_PER_DAY, withToken, xPeopleProblem, type XPeopleProblem } from "./x-read";
 import { xPostRef } from "./post-parent";
-import { X_POST_READ_MICROS, X_PROFILE_READ_MICROS, X_READS_KIND, X_READS_LABEL } from "./x-reads-price";
-import { chargeWallet, money, walletNumbers } from "../payments/wallet";
-import { rechargeNow } from "../payments/wallet-stripe";
+import { NONE, canPay, chargeXReads, most, paidToday, readsRef, walletShort, xReadsMicros, type XReads } from "./x-costs";
 import { pausedRefusal } from "../payments/billing-state";
 
 /** Profiles per list and call: X's largest page */
@@ -198,76 +196,8 @@ export async function engagementKeys(db: D1Database, companyId: string, row: Pic
 
 // ---------- Money ----------
 
-/** What X returned of one post on one UTC day: the post (0 or 1) and the profiles per list */
-export interface XReads {
-  post: number;
-  likes: number;
-  reposts: number;
-}
-const NONE: XReads = { post: 0, likes: 0, reposts: 0 };
-/** What these reads cost the company (micro-dollars, X's price + 10%) */
-export const xReadsMicros = (r: XReads): number => r.post * X_POST_READ_MICROS + (r.likes + r.reposts) * X_PROFILE_READ_MICROS;
-const most = (a: XReads, b: XReads): XReads => ({ post: Math.max(a.post, b.post), likes: Math.max(a.likes, b.likes), reposts: Math.max(a.reposts, b.reposts) });
-/** The ledger refs of one post's reads on one day: x_reads:<company>:<X account>:<post>:<day>:<post>:<likes>:<reposts>, the day's most so far */
-const readsRef = (companyId: string, accountId: string, postId: string, day: string) => `x_reads:${companyId}:${accountId}:${postId}:${day}:`;
-
-/** What the company already paid for this post's reads today (the most of each its rows hold) */
-export async function paidToday(db: D1Database, prefix: string): Promise<XReads> {
-  // A range on the UNIQUE ref (its index), not LIKE
-  const { results } = await db.prepare(`SELECT ref FROM wallet_ledger WHERE ref >= ? AND ref < ?`).bind(prefix, `${prefix}~`).all<{ ref: string }>();
-  let out = NONE;
-  for (const r of results ?? []) {
-    const m = /^(\d+):(\d+):(\d+)$/.exec(r.ref.slice(prefix.length));
-    if (m) out = most(out, { post: Number(m[1]), likes: Number(m[2]), reposts: Number(m[3]) });
-  }
-  return out;
-}
-
-/** Book what X returned (never more), less what this post's reads paid today
- *  already (X counts each once a day), to the owner's wallet: one row. Not
- *  prepaid: the reads happened (canPay checked first). The micro-dollars
- *  charged (0: nothing new, or the ledger didn't take it) and the reads
- *  they paid for. */
-export async function chargeXReads(
-  db: D1Database,
-  o: { ownerId: string; companyId: string; accountId: string; postId: string; day: string; read: XReads; now?: number }
-): Promise<{ micros: number; paid: XReads }> {
-  const prefix = readsRef(o.companyId, o.accountId, o.postId, o.day);
-  const before = await paidToday(db, prefix);
-  const total = most(before, o.read);
-  const paid = { post: total.post - before.post, likes: total.likes - before.likes, reposts: total.reposts - before.reposts };
-  const micros = xReadsMicros(paid);
-  if (micros <= 0) return { micros: 0, paid: NONE };
-  const profiles = paid.likes + paid.reposts;
-  const r = await chargeWallet(db, {
-    userId: o.ownerId,
-    companyId: o.companyId,
-    kind: X_READS_KIND,
-    micros,
-    ref: `${prefix}${total.post}:${total.likes}:${total.reposts}`,
-    note: `${X_READS_LABEL}: who liked and reposted a post (${profiles} profile${profiles === 1 ? "" : "s"}${paid.post ? " and the post" : ""}), ${o.day}`,
-    day: o.day,
-    prepaid: false,
-    now: o.now
-  });
-  return r === "charged" ? { micros, paid } : { micros: 0, paid: NONE };
-}
-
-/** The wallet of the company's owner can pay `micros` now: available, else
- *  after one recharge from the saved card (as unipile.ts and app domains). */
-async function canPay(env: Env, ownerId: string, micros: number): Promise<boolean> {
-  if (micros <= 0) return true;
-  if ((await walletNumbers(env.DB, ownerId)).available >= micros) return true;
-  const rc = await rechargeNow(env, ownerId, Date.now(), { needCents: Math.ceil(micros / 10_000) }).catch(() => "failed" as const);
-  return rc === "charged" && (await walletNumbers(env.DB, ownerId)).available >= micros;
-}
-
 /** Micro-dollars in words: four decimals below a dollar ($0.0825), else to the cent */
 export const xUsd = (micros: number): string => `$${(micros / 1_000_000).toFixed(micros < 1_000_000 ? 4 : 2)}`;
-
-/** The standard line of a wallet that can't pay (as app-user-domains.ts) */
-export const walletShort = (micros: number) =>
-  `The company's usage wallet can't pay for these X reads (up to ${money(Math.max(micros, 10_000) / 1_000_000)}, X's price + 10%): the founder adds credit (walletSettings topUp) or turns on auto-recharge.`;
 
 export function xEngagementTools(ctx: ToolContext) {
   return {

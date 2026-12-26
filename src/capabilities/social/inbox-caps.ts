@@ -5,8 +5,8 @@
 
 /** Polls that read a network, per account and UTC day (one each; the cron
  *  polls every 15 minutes, X hourly, Bluesky every 30 minutes: these leave
- *  room). X bills each post read (about $0.001, owned reads) and isn't
- *  metered into a company's usage yet, so its polls are few and each post
+ *  room). The company pays for each post X returns, up to a
+ *  month's most (x-costs.ts xInboxRoom), so its polls are few and each post
  *  read also takes a place of x_read. Default 96. */
 export const SOCIAL_READS_PER_DAY: Partial<Record<string, number>> = {
   x: 24,
@@ -25,7 +25,7 @@ export const SOCIAL_READS_PER_DAY: Partial<Record<string, number>> = {
 };
 
 /** Answers (replies and DMs) one account sends per UTC day, on approval.
- *  X bills each one (about $0.015) and isn't metered yet: few, and each
+ *  The company pays for each on X (x-costs.ts): few, and each
  *  also takes a place of x_post. Default 20. */
 export const SOCIAL_REPLIES_PER_DAY: Partial<Record<string, number>> = {
   x: 10,

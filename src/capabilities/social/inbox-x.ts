@@ -1,16 +1,17 @@
 // X in the social inbox (inbox.ts), with the account's own OAuth token
 // (social.ts accessToken: refreshed when it ran out).
 //
-// - What came in: GET /2/users/:id/mentions (owned reads) after the cursor
-//   (since_id; the first poll: the last day), hourly. X bills each post read
-//   (about $0.001) and isn't metered into the company's usage yet: at most
-//   20 a poll, SOCIAL_READS_PER_DAY polls (inbox-caps.ts), and every post read
+// - What came in: GET /2/users/:id/mentions after the cursor (since_id; the
+//   first poll: the last day), hourly, so each mention is read once. X bills
+//   each, and the company pays it from the credit it has, up to a month's
+//   most (x-costs.ts xInboxRoom; then the account's note says so): at most 20
+//   a page, SOCIAL_READS_PER_DAY polls (inbox-caps.ts), and every post read
 //   takes a place of the platform's x_read cap.
 // - Answering: X lets an app reply only to a post that mentions the account
 //   on purpose or quotes it (not the @names a reply carries in front by
 //   itself): canReply says so otherwise. A reply is a post in reply
-//   (social-x.ts xReplyPost), billed (about $0.015): the platform's x_post
-//   cap and SOCIAL_REPLIES_PER_DAY.
+//   (social-x.ts xReplyPost), paid by the company (inbox.ts
+//   sendSocialReply): the platform's x_post cap and SOCIAL_REPLIES_PER_DAY.
 // - DMs: X Chat, in inbox-x-dm.ts, only once its keys are set. The cursor is
 //   then JSON {n: the newest mention, and XDmCursor's}; before, the plain id.
 import { capDay, releaseDailyAmount, reserveDailyAmount, DAILY_CAPS } from "../../platform/caps";
@@ -18,23 +19,27 @@ import type { Env } from "../../platform/types";
 import { InboxError, type InboxProvider } from "./inbox-providers";
 import { readXDms, sendXDm, xDmCursor, X_DM_WAITS, type XDmCursor } from "./inbox-x-dm";
 import { xchatConfig } from "./xchat-config";
-import { metaOf, setInboxNote, type InboxMessage, type SocialMessage } from "./inbox";
+import { inboxState, metaOf, setInboxNote, type InboxMessage, type SocialMessage } from "./inbox";
 import { X_API, X_HANDLE, accessToken, call, markReconnect, type AccountRow } from "./social";
 import { xReplyPost } from "./social-x";
+import { X_INBOX_MONTH_FULL, X_INBOX_NO_MONEY, bookPostReads, xInboxRoom } from "./x-costs";
+import { X_POST_READ_MICROS } from "./x-price";
 import { mentionsOnPurpose } from "./x-read";
 
 export const X_PER_POLL = 20;
 export const X_REPLY_RULE = "X lets apps reply only to posts that mention this account on purpose or quote it: answer this one in the X app.";
 const ID = /^\d{1,25}$/;
+/** The note that reading stopped for money: gone once it is read again */
+const xUnpaid = (note: string | null | undefined) => note === X_INBOX_NO_MONEY || note === X_INBOX_MONTH_FULL;
 
 export const X_SKIPPED_NOTE = "More X mentions came within the hour than a read takes (60): the oldest of them weren't read (X gives them newest first). Look in the X app for those.";
 /** Pages a poll reads at most (each X_PER_POLL posts). X pages only from
  *  the newest back: a burst past them (60 mentions within the hour) has its
  *  oldest skipped, to keep reads billed and capped */
 export const X_PAGES = 3;
-const mentionsUrl = (id: string, since: string | null, now: number, page?: string) => {
+const mentionsUrl = (id: string, since: string | null, now: number, size: number, page?: string) => {
   const q = new URLSearchParams({
-    max_results: String(X_PER_POLL),
+    max_results: String(size),
     "tweet.fields": "author_id,created_at,conversation_id,in_reply_to_user_id,referenced_tweets",
     expansions: "author_id,referenced_tweets.id",
     "user.fields": "username,name"
@@ -45,14 +50,14 @@ const mentionsUrl = (id: string, since: string | null, now: number, page?: strin
   return `${X_API.tweets.replace(/\/tweets$/, "")}/users/${encodeURIComponent(id)}/mentions?${q}`;
 };
 
-async function readMentions(env: Env, row: AccountRow, since: string | null, page?: string, retried = false): Promise<any | null> {
+async function readMentions(env: Env, row: AccountRow, since: string | null, size: number, page?: string, retried = false): Promise<any | null> {
   const token = await accessToken(env, row, retried);
   if (typeof token !== "string") {
     await setInboxNote(env, row, token.error);
     return null;
   }
-  const r = await call(mentionsUrl(row.account_id, since, Date.now(), page), { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
-  if (r.status === 401 && !retried) return readMentions(env, row, since, page, true);
+  const r = await call(mentionsUrl(row.account_id, since, Date.now(), size, page), { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
+  if (r.status === 401 && !retried) return readMentions(env, row, since, size, page, true);
   if (r.status === 401) {
     await markReconnect(env.DB, row);
     return null;
@@ -89,15 +94,22 @@ export const xInbox: InboxProvider = {
     let newest: string | null = null;
     let page: string | undefined;
     let capped = false;
+    let unpaid: string | null = null;
     // Newest first, page after page back to the cursor (a first poll: one page)
     for (let n = 0; n < (since ? X_PAGES : 1); n++) {
-      if (!(await reserveDailyAmount(env.DB, "x_read", X_PER_POLL, DAILY_CAPS.x_read, day))) {
+      // What the company can pay for (5: X's smallest page)
+      const room = await xInboxRoom(env, row.company_id, X_POST_READ_MICROS, [X_PER_POLL, 10, 5]);
+      unpaid = room.note ?? null;
+      if (!room.size || !(await reserveDailyAmount(env.DB, "x_read", room.size, DAILY_CAPS.x_read, day))) {
         capped = true;
+        await room.done(0);
         break;
       }
-      const j = await readMentions(env, row, since, page);
+      const j = await readMentions(env, row, since, room.size, page);
       const got: any[] = Array.isArray(j?.data) ? j.data : [];
-      await releaseDailyAmount(env.DB, "x_read", X_PER_POLL - Math.min(got.length, X_PER_POLL), day);
+      await releaseDailyAmount(env.DB, "x_read", room.size - Math.min(got.length, room.size), day);
+      await room.done(got.length);
+      await bookPostReads(env, row.company_id, row.account_id, got.map((t) => String(t?.id || "")).filter((id) => ID.test(id)), "a mention read for the inbox");
       if (!j) break;
       if (n === 0 && ID.test(String(j.meta?.newest_id || ""))) newest = String(j.meta.newest_id);
       data.push(...got);
@@ -111,7 +123,8 @@ export const xInbox: InboxProvider = {
     // skipped, and the note says so
     const skipped = since && (page || (capped && data.length)) ? X_SKIPPED_NOTE : null;
     const chat = xchatConfig(env);
-    if (newest && !chat) await setInboxNote(env, row, skipped);
+    if (!chat && (newest || unpaid)) await setInboxNote(env, row, unpaid ?? skipped);
+    else if (!chat && xUnpaid((await inboxState(env.DB, row.company_id, row.account_key))?.note)) await setInboxNote(env, row, null);
     const out: InboxMessage[] = [];
     // Newest first: read oldest first
     for (const t of [...data].reverse()) {
@@ -150,7 +163,7 @@ export const xInbox: InboxProvider = {
     try {
       dms = await readXDms(env, row, chat, dmSince);
       // As many whole notes as fit (setInboxNote cuts at 300)
-      await setInboxNote(env, row, [...dms.notes, ...(skipped ? [skipped] : [])].reduce((a, n) => (!a ? n : a.length + n.length < 300 ? `${a} ${n}` : a), "") || null);
+      await setInboxNote(env, row, [...new Set([...(unpaid ? [unpaid] : []), ...dms.notes, ...(skipped ? [skipped] : [])])].reduce((a, n) => (!a ? n : a.length + n.length < 300 ? `${a} ${n}` : a), "") || null);
     } catch (e) {
       // The connection's own trouble is said by the account (reconnect) already
       console.log("x dms failed", e instanceof InboxError ? "connection" : String((e as Error)?.name || "error").slice(0, 60));
