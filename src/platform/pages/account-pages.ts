@@ -338,6 +338,8 @@ h2{font:600 12px var(--sans);text-transform:uppercase;letter-spacing:.06em;color
 .crumb{font-size:14px;color:var(--muted);margin-bottom:6px}
 .crumb a{color:var(--muted)}
 .notice,.terms{font-size:14px;border-radius:12px;padding:10px 14px;margin-bottom:16px;border:1px solid var(--leaf-line);background:var(--leaf)}
+.notice.warn{border-color:var(--amber)}
+.notice.warn a{font-weight:600;color:inherit}
 .terms{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .terms span{flex:1;min-width:min(100%,260px)}
 .card{background:var(--card);border:1px solid var(--rule);border-radius:14px;padding:6px 20px;min-width:0}
@@ -514,6 +516,13 @@ ${siteFooter(o.brand)}${scripts.length ? `
 <script>${scripts.join("\n")}</script>` : ""}
 </body>
 </html>`;
+}
+
+/** The account's money when it needs the founder (billing-cycle.ts
+ *  moneyLine: a declined card, or no credit left): one line to /billing. */
+export type MoneyLine = { text: string; href: string; label: string };
+function moneyLineHTML(l: MoneyLine | null | undefined): string {
+  return l ? `<p class="notice warn">${escapeHtml(l.text)} <a href="${escapeHtml(l.href)}">${escapeHtml(l.label)}</a></p>` : "";
 }
 
 function lines(notice: string | null | undefined, terms: TermsNotice | null | undefined): string {
@@ -810,7 +819,7 @@ function passkeyNotice(p: PasskeyLine | undefined): string {
  *  first-run.ts), their open invites, or
  *  nothing to start (passing: told to go back where they came from), else the
  *  signed-in address and Get started; and Use another account. */
-export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: DashboardInvite[]; passing?: boolean; /** Their one next step (founder-step.ts), and the company it is about */ step?: StepId | null; stepCompany?: string | null; /** Get paid (get-paid.ts): the country Stripe's form opens for; head: its button in the head (not when the Next line has it) */ getPaid?: { country: PayCountry | null; head: boolean; /** the form becomes their Stripe for all companies they run alone */ forAll?: boolean } }): string {
+export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; /** A declined card or no credit left (billing-cycle.ts moneyLine) */ money?: MoneyLine | null; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: DashboardInvite[]; passing?: boolean; /** Their one next step (founder-step.ts), and the company it is about */ step?: StepId | null; stepCompany?: string | null; /** Get paid (get-paid.ts): the country Stripe's form opens for; head: its button in the head (not when the Next line has it) */ getPaid?: { country: PayCountry | null; head: boolean; /** the form becomes their Stripe for all companies they run alone */ forAll?: boolean } }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const n = i.companies.length;
   // Bought for a company that was deleted: nowhere else to see
@@ -833,7 +842,7 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
   const toAI = !!next && !!step?.button && "say" in step.button;
   const who = `<span class="muted">Signed in as <strong>${escapeHtml(i.email)}</strong>.</span>${otherAccount}`;
   const body = n
-    ? `${lines(i.notice, i.terms)}${passkey}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.getPaid?.head ? GET_PAID_BUTTON : ""}${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div>${i.getPaid?.head ? getPaidLines(i.getPaid.country, i.getPaid.forAll) : ""}</div>
+    ? `${lines(i.notice, i.terms)}${moneyLineHTML(i.money)}${passkey}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.getPaid?.head ? GET_PAID_BUTTON : ""}${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div>${i.getPaid?.head ? getPaidLines(i.getPaid.country, i.getPaid.forAll) : ""}</div>
 ${ROUTINES_LINE}${next}<div class="card" data-me="${escapeHtml(i.me?.id || "")}">${i.companies.some(depthOf) ? `<script>${TREE_SCRIPT}</script>` : ""}<ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>${loose}`
     : i.waiting
     ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}${interviewCard(i.waiting.lang, brand.name)}

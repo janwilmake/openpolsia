@@ -130,6 +130,22 @@ export async function walletNumbers(db: D1Database, userId: string): Promise<{ b
   return { balance, reserved, available: balance - reserved };
 }
 
+/** What walletNumbers' reserved is made of: each company's open holds less
+ *  what was booked of them (USD), largest first; the ones with less than
+ *  half a cent left out. Companies others own that this user pays for
+ *  (payer.ts) count too: their holds are this wallet's. */
+export async function reservedByCompany(db: D1Database, userId: string): Promise<{ name: string; usd: number }[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT COALESCE(c.name, m.company_id) AS name, SUM(MAX(m.held_micros - m.booked_micros, 0)) AS micros
+         FROM wallet_month m LEFT JOIN "company" c ON c.id = m.company_id
+        WHERE m.user_id = ? AND m.closed = 0 GROUP BY m.company_id HAVING micros >= 5000 ORDER BY micros DESC, name`
+    )
+    .bind(userId)
+    .all<{ name: string; micros: number }>();
+  return (results ?? []).map((r) => ({ name: r.name, usd: usdOf(r.micros) }));
+}
+
 export interface WalletSettings {
   exists: boolean;
   autoOn: boolean;
