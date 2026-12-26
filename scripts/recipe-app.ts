@@ -129,7 +129,7 @@ export function setTeam(d1: { local: DatabaseSync }, email: string, role: TeamRo
 /** env.FILES: an in-memory bucket */
 export function memoryR2() {
   const objects = new Map<string, { bytes: Uint8Array; contentType?: string }>();
-  const meta = (key: string, o: { bytes: Uint8Array; contentType?: string }) => ({ key, size: o.bytes.byteLength, uploaded: new Date(), httpMetadata: { contentType: o.contentType } });
+  const meta = (key: string, o: { bytes: Uint8Array; contentType?: string }) => ({ key, size: o.bytes.byteLength, uploaded: ((o as { at?: Date }).at ??= new Date()), httpMetadata: { contentType: o.contentType } });
   return {
     objects,
     async head(key: string) {

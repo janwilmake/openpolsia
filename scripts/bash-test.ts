@@ -336,8 +336,18 @@ await test("a copy of a stored file doesn't read it here (the server copies it)"
   c.r2.on = (op, key) => op === "get" && reads.push(key);
   const a = ok(await c.bashWrite("cp big.bin big2.bin; mv big.bin old.bin"));
   assert.deepEqual([a.created, a.moved], [["big2.bin"], [{ from: "big.bin", to: "old.bin" }]]);
-  assert.equal(reads.length, 2);
+  // (without R2's S3 keys, as here: in parts, two for each)
+  assert.deepEqual([reads.length, c.r2.largest], [4, 16 * 1024 * 1024]);
   assert.match(ok(await c.bashWrite("cat old.bin | wc -c")).notRead[0].reason, /30 MB/);
+});
+
+await test("one stored file over 200 MB is renamed on its own; not together with another", async () => {
+  const c = company();
+  await c.file("film.bin", new Uint8Array(201 * 1024 * 1024));
+  await c.file("b.bin", new Uint8Array(1024));
+  assert.match(JSON.stringify(await c.bashWrite("mv film.bin film2.bin; mv b.bin b2.bin")), /one command can do 200 MB/);
+  assert.deepEqual(ok(await c.bashWrite("mv film.bin film2.bin")).moved, [{ from: "film.bin", to: "film2.bin" }]);
+  assert.equal(c.r2.objects.get(c.key("film2.bin"))!.bytes.byteLength, 201 * 1024 * 1024);
 });
 
 await test("mkdir: an empty folder isn't kept and the answer says so; mkdir x && cp a x/, and cp a x/ in the next call, work", async () => {

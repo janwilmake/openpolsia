@@ -22,6 +22,7 @@
 
 import { COMPANY_REGIONS, companyRegion, type CompanyRegion, type RegionEnv } from "./company-region";
 import { isReadOnlyDb, readOnlyDb, readOnlyOn } from "./db-read-only";
+import type { R2S3Env } from "./r2-presign";
 
 export interface RegionFilesEnv extends RegionEnv {
   FILES?: R2Bucket;
@@ -59,15 +60,25 @@ const ROUTER = Symbol("region files");
 /** env.FILES after regionEnv: R2's calls, each in its company's bucket. */
 export class RegionFiles {
   readonly [ROUTER] = true;
-  constructor(private env: RegionFilesEnv & { FILES: R2Bucket; FILES_EU: R2Bucket }) {}
+  constructor(private env: RegionFilesEnv & R2S3Env & { FILES: R2Bucket; FILES_EU: R2Bucket }) {}
 
   /** The bucket of a region */
   bucket(region: CompanyRegion | null): R2Bucket {
     return region === "eu" ? this.env.FILES_EU : this.env.FILES;
   }
-  private async of(key: string): Promise<R2Bucket> {
+  private async regionOf(key: string): Promise<CompanyRegion | null> {
     const companyId = companyOfR2Key(key);
-    return this.bucket(companyId ? await companyRegion(this.env, companyId) : null);
+    return companyId ? await companyRegion(this.env, companyId) : null;
+  }
+  private async of(key: string): Promise<R2Bucket> {
+    return this.bucket(await this.regionOf(key));
+  }
+  /** For R2's own copy of an object (copy-object.ts): the region both keys
+   *  are in, with the env its S3 keys are in; null: they are in different
+   *  regions' buckets, between which R2 copies nothing */
+  async sameBucket(a: string, b: string): Promise<{ env: R2S3Env; region: CompanyRegion | null } | null> {
+    const region = await this.regionOf(a);
+    return region === (await this.regionOf(b)) ? { env: this.env, region } : null;
   }
   async head(key: string) {
     return (await this.of(key)).head(key);

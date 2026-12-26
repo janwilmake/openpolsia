@@ -66,7 +66,7 @@ export const MAX_FILE_BYTES = 100 * MB;
 export const R2_PUT_MAX_BYTES = 5 * 1024 * MB - 5 * MB;
 /** The largest file a tier may store */
 export const maxFileBytes = (tier: FilesTier): number => (tier === "paid" ? R2_PUT_MAX_BYTES : MAX_FILE_BYTES);
-const tooLargeError = (max: number) => new FilesError(413, `A file can be at most ${sizeLabel(max)}.`);
+export const tooLargeError = (max: number) => new FilesError(413, `A file can be at most ${sizeLabel(max)}.`);
 /** All files of a company without a card together (company files and its
  *  apps' files). A paid company has no fixed limit (billed per MB-day). */
 export const FILE_FREE_BYTES = 100 * MB;
@@ -427,14 +427,14 @@ export interface ScopedFilesOptions {
  *  checked before it is joined, so nothing can reach another folder. */
 export class ScopedFiles {
   readonly prefix: string;
-  private index: FileIndex;
-  constructor(private o: ScopedFilesOptions) {
+  protected index: FileIndex;
+  constructor(protected o: ScopedFilesOptions) {
     this.prefix = scopePrefix(o.companyId, o.scope);
     this.index = o.index ?? fileIndex({ DB: o.db, COMPANY_DO: o.companies }, o.companyId);
   }
 
   /** The R2 key of a path (NFC, so "é" typed two ways is one file). */
-  private key(raw: unknown): string {
+  protected key(raw: unknown): string {
     const path = typeof raw === "string" ? raw.normalize("NFC") : raw;
     const bad = filePathError(path) || (this.o.scope.kind === "company" ? companyPathError(String(path)) : null);
     if (bad) throw new FilesError(400, bad);
@@ -541,22 +541,30 @@ export class ScopedFiles {
     const b = toBody(body, options?.size, still, max);
     if (b.size > max) throw tooLargeError(max);
     await this.op("write");
+    return this.store(key, b.size, () => this.o.bucket.put(key, b.value as any, { httpMetadata: { contentType } }), () => {
+      if (b.value instanceof ReadableStream) b.value.cancel().catch(() => {});
+    });
+  }
+
+  /** `size` bytes counted at key, then written there; not written: the
+   *  count as it was. noRoom: they don't fit */
+  protected async store(key: string, size: number, write: () => Promise<R2Object>, noRoom?: () => void): Promise<FileInfo> {
     let r: Reservation;
     try {
-      r = await this.reserveFor(key, b.size);
+      r = await this.reserveFor(key, size);
     } catch (e) {
-      if (b.value instanceof ReadableStream) b.value.cancel().catch(() => {});
+      noRoom?.();
       throw e;
     }
     let stored: R2Object;
     try {
-      stored = await this.o.bucket.put(key, b.value as any, { httpMetadata: { contentType } });
+      stored = await write();
     } catch (e) {
       await rollbackObject(this.index, r);
       if (e instanceof FilesError) throw e;
       throw new FilesError(500, `The file couldn't be stored: ${String((e as Error)?.message || e).slice(0, 200)}`);
     }
-    this.sized(b.size - (r.old?.size ?? 0));
+    this.sized(size - (r.old?.size ?? 0));
     return this.info(stored);
   }
 
@@ -748,7 +756,7 @@ export class ScopedFiles {
   }
 
   /** Tell the billing of a size change (never fails the operation). */
-  private sized(delta: number) {
+  protected sized(delta: number) {
     if (!delta || !this.o.onSize) return;
     try {
       this.o.onSize(delta);
@@ -766,56 +774,6 @@ export class ScopedFiles {
     await forgetObjects(this.index, [key]);
     if (old) this.sized(-old.size);
     return !!old;
-  }
-
-  /** A copy of the file under a trash key, the file itself left where it
-   *  is (a large upload then copies its new file over it: the path is never
-   *  empty); nothing counted yet: keepTrashCopy, once the new one is there.
-   *  Null when there is no such file. */
-  async copyToTrash(path: string, id: string, serverCopy?: ServerCopy): Promise<TrashedFile | null> {
-    const key = this.key(path);
-    const to = trashFileKey(this.o.companyId, id);
-    await this.op("write");
-    const big = serverCopy ? await this.o.bucket.head(key) : null;
-    const o = big && big.size >= serverCopy!.minBytes ? big : await this.o.bucket.get(key);
-    if (!o) return null;
-    const contentType = o.httpMetadata?.contentType || guessContentType(key);
-    if (o === big) await serverCopy!.copy(key, to);
-    else await this.o.bucket.put(to, exactly((o as R2ObjectBody).body, o.size), { httpMetadata: { contentType } });
-    return { id, scope: this.o.scope, path: key.slice(this.prefix.length), key: to, size: o.size, contentType };
-  }
-
-  /** copyToTrash's copy counted: its row and its bytes, as a move to the
-   *  trash keeps them (the path's row is the new file's, adopt) */
-  async keepTrashCopy(f: TrashedFile): Promise<void> {
-    await this.index.put([{ key: f.key, size: f.size, ver: newVer() }]);
-    this.sized(f.size);
-  }
-
-  /** Move a file to the trash (trashFileKey): the same bytes, type and
-   *  usage row under the trash key. Null when there is no such file. */
-  async trash(path: string, id: string, serverCopy?: ServerCopy): Promise<TrashedFile | null> {
-    const key = this.key(path);
-    const to = trashFileKey(this.o.companyId, id);
-    await this.op("write");
-    const moved = await moveObject({ FILES: this.o.bucket, DB: this.o.db, COMPANY_DO: this.o.companies }, key, to, { index: this.index, serverCopy });
-    if (!moved || moved === "taken") return null;
-    return {
-      id,
-      scope: this.o.scope,
-      path: key.slice(this.prefix.length),
-      key: to,
-      size: moved.size,
-      contentType: moved.httpMetadata?.contentType || guessContentType(key)
-    };
-  }
-
-  /** Copy a file of the same company (another scope may be the source):
-   *  on the server, so it works for files larger than bash can carry. */
-  async copyFrom(source: ScopedFiles, from: string, to: string): Promise<FileInfo> {
-    const got = await source.get(from);
-    if (!got) throw new FilesError(404, `No file ${from}.`);
-    return this.put(to, got.body, { size: got.size, contentType: got.contentType });
   }
 }
 
@@ -922,56 +880,6 @@ export function trashFileKey(companyId: string, id: string): string {
 /** "reports/q3.pdf", "apps/shop/production/img/a.png" (as the files API names it). */
 export function trashedFileName(f: Pick<TrashedFile, "scope" | "path">): string {
   return (f.scope.kind === "app" ? `apps/${f.scope.app}/${f.scope.env}/` : "") + f.path;
-}
-
-/** A copy R2 makes itself (S3 CopyObject, r2-presign.ts), for objects of
- *  at least minBytes */
-export interface ServerCopy {
-  minBytes: number;
-  copy: (from: string, to: string) => Promise<void>;
-}
-
-/** Move an object to another key of the same company: copy (bytes and
- *  type), the usage row with it (same size, so the quota doesn't change),
- *  then delete the old key. Null when there is nothing at `from`. */
-export async function moveObject(env: FilesBindings, from: string, to: string, opts: { onlyIfAbsent?: boolean; index?: FileIndex; serverCopy?: ServerCopy } = {}): Promise<R2Object | null | "taken"> {
-  if (!env.FILES) throw new FilesError(503, "Files aren't available right now.");
-  const bucket = env.FILES;
-  // A large one is copied by R2 itself (its bytes don't stream through here)
-  const big = opts.serverCopy && !opts.onlyIfAbsent ? await bucket.head(from) : null;
-  const o = big && big.size >= opts.serverCopy!.minBytes ? big : await bucket.get(from);
-  if (!o) return null;
-  const httpMetadata = { contentType: o.httpMetadata?.contentType || guessContentType(from) };
-  let stored: R2Object | null;
-  if (o === big) {
-    await opts.serverCopy!.copy(from, to);
-    stored = await bucket.head(to);
-    if (!stored) throw new FilesError(500, "The file couldn't be moved: the copy isn't there.");
-  } else if (opts.onlyIfAbsent) {
-    // Never over a file written meanwhile: a conditional put (If-None-Match:
-    // *) returns null when the key exists. Should R2 refuse the condition,
-    // the put goes ahead without it (the check before it still holds)
-    try {
-      stored = await bucket.put(to, exactly((o as R2ObjectBody).body, o.size), { httpMetadata, onlyIf: new Headers({ "If-None-Match": "*" }) });
-    } catch (e) {
-      if (e instanceof FilesError) throw e;
-      const again = await bucket.get(from);
-      if (!again) return null;
-      stored = await bucket.put(to, exactly((again as R2ObjectBody).body, again.size), { httpMetadata });
-    }
-    if (!stored) return "taken";
-  } else {
-    stored = await bucket.put(to, exactly((o as R2ObjectBody).body, o.size), { httpMetadata });
-  }
-  try {
-    // What `to` counted goes only when there is a row to take its place
-    await (opts.index ?? fileIndex(env, companyOfKey(from))).rename(from, to);
-  } catch (e) {
-    // The cron's reconcile corrects the row
-    console.error("files: usage row not moved", String(e).slice(0, 200));
-  }
-  await env.FILES.delete(from);
-  return stored;
 }
 
 // ---------- Cleanup ----------

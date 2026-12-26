@@ -19,7 +19,8 @@ import type { ToolContext } from "../../mcp/tools/context";
 import { MCP_DOC_SOURCE, documentSource, type NotSaved } from "../../platform/doc-store";
 import { STILL_RUNNING, oneAtATime } from "./queue";
 import { addTrash, inTrash, newTrashId, trashData, trashRow, type RestoreResult, type TrashHandler, type Trashed } from "../../platform/trash";
-import { FilesError, ScopedFiles, moveObject, scopePrefix, trashFileKey, type FileScope } from "../files/files";
+import { MovableFiles, isCopyOf, moveObject } from "../files/copy-object";
+import { FilesError, scopePrefix, trashFileKey, type FileScope } from "../files/files";
 import { fileTrashHandler } from "../files/files-api";
 import { fileIndex } from "../files/file-index";
 
@@ -143,7 +144,7 @@ export async function savePlan(ctx: StoreCtx, plan: Plan, o: { name: string; by:
     if (!bucket) return { error: "Files aren't available here." };
     const env = { FILES: bucket, DB: ctx.db, COMPANY_DO: ctx.env?.COMPANY_DO };
     const scoped = (scope: FileScope) =>
-      new ScopedFiles({ bucket, db: ctx.db, companies: ctx.env?.COMPANY_DO, companyId: ctx.companyId, tier: ctx.paidSubscriber ? "paid" : "free", scope, onSize: (delta) => ctx.apps?.noteFilesDelta(delta) });
+      new MovableFiles({ bucket, db: ctx.db, companies: ctx.env?.COMPANY_DO, companyId: ctx.companyId, tier: ctx.paidSubscriber ? "paid" : "free", scope, onSize: (delta) => ctx.apps?.noteFilesDelta(delta) });
     const targets = [...files.put.map((p) => p.to), ...files.move.map((m) => m.to)];
     const now = await fileVersions(ctx, [...files.remove, ...targets, ...files.move.map((m) => m.from), ...files.put.flatMap((p) => (p.copy ? [p.copy] : []))].map(key).concat(files.put.flatMap((p) => (p.kept ? [trashFileKey(ctx.companyId, p.kept.id)] : []))));
     if (plan.expect) {
@@ -169,22 +170,23 @@ export async function savePlan(ctx: StoreCtx, plan: Plan, o: { name: string; by:
     /** Where what was at a key at first is now */
     const at = new Map<string, string>();
     const move = async (from: string, to: string, path: string) => {
-      const r = await moveObject(env, from, to, { onlyIfAbsent: true });
-      if (!r || r === "taken") throw new Conflict(path);
       const first = [...at].find(([, now]) => now === from)?.[0] ?? from;
-      at.set(first, to);
+      let done = false;
       back.push(async () => {
-        // Deleted or moved by another call, which has it now (its count went
-        // with it): what is at `to` still is a copy nobody counts
-        const there = await fileVersions(ctx, [to, from]);
-        if (!there.size) {
-          await bucket.delete(to);
-          return;
-        }
+        const [was, copy] = await Promise.all([bucket.head(from), bucket.head(to)]);
+        // Gone since (another call has it), or not moved after all
+        if (!copy || (!done && was && isCopyOf(copy, was))) return;
         const b = await moveObject(env, to, from, { onlyIfAbsent: true });
-        if (!b || b === "taken") throw new Error("its place was taken meanwhile");
+        if (!b || typeof b === "string") throw new Error("its place was taken meanwhile");
         at.set(first, from);
       });
+      const r = await moveObject(env, from, to, { onlyIfAbsent: true });
+      if (!r || typeof r === "string") {
+        back.pop();
+        throw new Conflict(path);
+      }
+      done = true;
+      at.set(first, to);
       return r;
     };
     /** Written or deleted by another call between the look and the move (a
@@ -214,9 +216,7 @@ export async function savePlan(ctx: StoreCtx, plan: Plan, o: { name: string; by:
         if (p.data) await to.put(p.to.path, p.data);
         else {
           const from = key(p.copy!);
-          const o = await bucket.get(at.get(from) ?? from);
-          if (!o) throw new Conflict(shown(p.copy!));
-          await to.put(p.to.path, o.body, { size: o.size, contentType: o.httpMetadata?.contentType });
+          if (!(await to.copyKey(at.get(from) ?? from, p.to.path))) throw new Conflict(shown(p.copy!));
         }
         back.push(() => to.delete(p.to.path));
       }

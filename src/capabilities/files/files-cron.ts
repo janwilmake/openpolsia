@@ -3,8 +3,11 @@
 // the worker's crons and a move use them: they come with the Worker's
 // second part, not with what serves apps.
 
+import { copyForMove } from "./copy-object";
 import { MAX_LIST, cleanupPrefix, newVer, runFilesCleanup, validCompanyId, type FilesBindings } from "./files";
 import { fileIndex, type FileFix } from "./file-index";
+import { companyDo } from "../../platform/company-region";
+import { within } from "../hosting/app-copies";
 
 /** Cron: finish the cleanups that were interrupted (oldest first; one that
  *  failed waits, see cleanupBackoffMs). */
@@ -28,6 +31,9 @@ const RECONCILE_GRACE_MS = 10 * 60_000;
 const RECOUNT_LARGE_MS = 86400_000;
 /** Rows read, and fixes written, per call to the index */
 const RECONCILE_PAGE = 2000;
+/** A company's object gets this long to look at its trash: then the next
+ *  company has its turn */
+const TRASH_LOOK_MS = 30_000;
 
 /** Correct the usage rows of a few companies from what R2 really holds
  *  (a put that crashed after its reservation, concurrent replacements):
@@ -109,6 +115,13 @@ export async function reconcileFileUsage(
       // The files were checked: the company is done, the next ones still
       // get their turn
       console.error("files reconcile: total not counted", companyId, String(e).slice(0, 200));
+    }
+    // Trash copies nobody lists, logged (doc-files.ts unlistedTrash): only its object knows
+    try {
+      const own = env.COMPANY_DO && (companyDo({ DB: env.DB, COMPANY_DO: env.COMPANY_DO }, companyId) as unknown as { unlistedTrash?(c: string): Promise<unknown> });
+      if (own && typeof own.unlistedTrash === "function") await within(own.unlistedTrash(companyId), TRASH_LOOK_MS);
+    } catch (e) {
+      console.error("files reconcile: trash not looked at", companyId, String(e).slice(0, 200));
     }
     await env.DB.prepare("INSERT INTO file_reconcile (company_id, checked_at) VALUES (?, ?) ON CONFLICT(company_id) DO UPDATE SET checked_at = excluded.checked_at").bind(companyId, new Date(now).toISOString()).run();
     if (fixed) console.log(JSON.stringify({ files_reconciled: companyId, fixed }));
@@ -233,9 +246,8 @@ export async function copyAppFilesPage(
         return;
       }
     }
-    const obj = await R2.get(head.key);
+    const obj = await copyForMove(R2, head.key, key);
     if (!obj) return;
-    await R2.put(key, obj.body, { httpMetadata: obj.httpMetadata });
     rows.push({ key, size: obj.size, ver: newVer() });
     copied++;
     bytes += obj.size;

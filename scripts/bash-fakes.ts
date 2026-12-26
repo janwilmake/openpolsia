@@ -2,6 +2,7 @@
 // sibling): Node's SQLite for the company's object and D1, an in-memory R2,
 // and the built shell (shell-worker.txt) run in this process where the
 // Worker Loader would run it.
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,18 +31,27 @@ const shell = (await import(pathToFileURL(join(dir, "shell.mjs")).href)) as { Sh
 rmSync(dir, { recursive: true, force: true });
 
 class R2 {
-  objects = new Map<string, { bytes: Uint8Array; type?: string }>();
+  objects = new Map<string, { bytes: Uint8Array; type?: string; at?: Date }>();
   /** Runs before a call; throwing fails it */
   on: ((op: string, key: string) => unknown) | null = null;
-  private meta = (key: string, o: { bytes: Uint8Array; type?: string }) => ({ key, size: o.bytes.byteLength, uploaded: new Date(), httpMetadata: { contentType: o.type } });
+  private meta = (key: string, o: { bytes: Uint8Array; type?: string; at?: Date }) => ({ key, size: o.bytes.byteLength, etag: createHash("md5").update(o.bytes).digest("hex"), uploaded: (o.at ??= new Date()), httpMetadata: { contentType: o.type } });
   async head(key: string) {
     const o = this.objects.get(key);
     return o ? this.meta(key, o) : null;
   }
-  async get(key: string) {
+  /** The most bytes one get gave */
+  largest = 0;
+  async get(key: string, opts?: { range?: { offset: number; length: number } }) {
     await this.on?.("get", key);
     const o = this.objects.get(key);
-    return o ? { ...this.meta(key, o), body: new Response(o.bytes).body! } : null;
+    if (!o) return null;
+    const bytes = opts?.range ? o.bytes.subarray(opts.range.offset, opts.range.offset + opts.range.length) : o.bytes;
+    this.largest = Math.max(this.largest, bytes.byteLength);
+    return { ...this.meta(key, o), body: new Response(bytes as any).body! };
+  }
+  async createMultipartUpload(key: string, opts?: any) {
+    const parts: ArrayBuffer[] = [];
+    return { uploadPart: async (n: number, b: ArrayBuffer) => ((parts[n - 1] = b), { partNumber: n, etag: "p" + n }), complete: async () => this.put(key, new Uint8Array(await new Blob(parts).arrayBuffer()), opts), abort: async () => {} };
   }
   async put(key: string, value: any, opts?: { httpMetadata?: { contentType?: string }; onlyIf?: unknown }) {
     await this.on?.("put", key);

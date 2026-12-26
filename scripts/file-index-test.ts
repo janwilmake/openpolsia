@@ -20,7 +20,8 @@
 // D1 and the objects' SQLite are Node's SQLite; R2 is in memory.
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
-import { ScopedFiles, FILE_FREE_BYTES, moveObject, trashFileKey, appFilesSize, usedBytes } from "../src/capabilities/files/files";
+import { MovableFiles, moveObject } from "../src/capabilities/files/copy-object";
+import { FILE_FREE_BYTES, trashFileKey, appFilesSize, usedBytes } from "../src/capabilities/files/files";
 import { fileTrashHandler } from "../src/capabilities/files/files-api";
 import { reconcileFileUsage, reconcileFilesPages, copyAppFilesPage, COPY_AT_ONCE, COPY_PAGE_BYTES } from "../src/capabilities/files/files-cron";
 import { fileIndex, prefixEnd, lowerBound, rangeSql } from "../src/capabilities/files/file-index";
@@ -133,7 +134,7 @@ console.log("the object decides (D1's file_object gone)");
   const r2 = new FakeR2();
   const co = fileObjects(db);
   const env = { FILES: r2 as any, DB: db, COMPANY_DO: co.ns };
-  const files = (c = "c1", tier: "free" | "paid" = "paid", scope: any = { kind: "company" }) => new ScopedFiles({ bucket: r2 as any, db, companies: co.ns, companyId: c, tier, scope });
+  const files = (c = "c1", tier: "free" | "paid" = "paid", scope: any = { kind: "company" }) => new MovableFiles({ bucket: r2 as any, db, companies: co.ns, companyId: c, tier, scope });
   const o = co.object("c1");
   await files().put("a.txt", "hello");
   const calls = o.calls;
@@ -159,9 +160,9 @@ console.log("the object decides (D1's file_object gone)");
   // Delete, trash and back
   ok(await files().delete("b.txt"), "delete");
   ok(!co.rows("c1").get("c1/files/b.txt"), "a delete removes the row");
-  const tid = "11111111-2222-4333-8444-555555555555";
+  const tid = (await files().trash("a.txt", () => {}))!.id;
   const tk = trashFileKey("c1", tid);
-  ok((await files().trash("a.txt", tid)) && !!co.rows("c1").get(tk) && !co.rows("c1").get("c1/files/a.txt"), "into the trash: the row moves (still counted)");
+  ok(!!co.rows("c1").get(tk) && !co.rows("c1").get("c1/files/a.txt"), "into the trash: the row moves (still counted)");
   const back = await fileTrashHandler(env, "c1", () => true).restore({ id: tid, data: JSON.stringify({ key: tk, scope: { kind: "company" }, path: "a.txt" }) } as any);
   ok((back as any).restored && !!co.rows("c1").get("c1/files/a.txt") && !co.rows("c1").get(tk), "restored", back);
   r2.objects.set("c1/files/m", { bytes: new Uint8Array(20), uploaded: new Date() });
@@ -174,7 +175,7 @@ console.log("the object decides (D1's file_object gone)");
   ok(held.files.size === 1, "held: read from the object", held);
   ok(same(co.list("c1").map((r) => r.key), [...r2.objects.keys()].filter((k) => k.startsWith("c1/")).sort()), "after all of it: a row for every stored file", [co.list("c1").map((r) => r.key), [...r2.objects.keys()]]);
   // Without the object's door (a binding missing): refused, never D1
-  await new ScopedFiles({ bucket: r2 as any, db, companyId: "c1", tier: "paid", scope: { kind: "company" } }).put("x.txt", "x").then(
+  await new MovableFiles({ bucket: r2 as any, db, companyId: "c1", tier: "paid", scope: { kind: "company" } }).put("x.txt", "x").then(
     () => ok(false, "without COMPANY_DO: refused"),
     (e) => ok(/couldn't be stored/.test(String(e?.message)), "without COMPANY_DO: refused, never D1", String(e))
   );
@@ -186,7 +187,7 @@ console.log("its totals in D1's file_total");
   const db = d1();
   const r2 = new FakeR2();
   const co = fileObjects(db);
-  const files = new ScopedFiles({ bucket: r2 as any, db, companies: co.ns, companyId: "c1", tier: "paid", scope: { kind: "company" } });
+  const files = new MovableFiles({ bucket: r2 as any, db, companies: co.ns, companyId: "c1", tier: "paid", scope: { kind: "company" } });
   const o = co.object("c1");
   const sum = () => ({ ...(o.sql.db.prepare("SELECT files, bytes FROM file_sum WHERE id = 1").get() as any) });
   await files.put("a", "aaa");
@@ -268,7 +269,7 @@ console.log("the same numbers as D1's triggers on file_object (0120)");
     const co = fileObjects(db);
     const companies = ["f1", "f2", "f3"];
     const env = { FILES: b as any, DB: db, COMPANY_DO: co.ns } as any;
-    const of = (c: string, app: number) => new ScopedFiles({ bucket: b as any, db, companies: co.ns, companyId: c, tier: c === "f3" ? "free" : "paid", scope: app ? { kind: "app", app: "shop", env: "production" } : { kind: "company" } });
+    const of = (c: string, app: number) => new MovableFiles({ bucket: b as any, db, companies: co.ns, companyId: c, tier: c === "f3" ? "free" : "paid", scope: app ? { kind: "app", app: "shop", env: "production" } : { kind: "company" } });
     /** The object's rows into the old D1, one plain statement per change
      *  (as D1 got them: never REPLACE), so its triggers count */
     const replay = (c: string) => {
@@ -288,7 +289,7 @@ console.log("the same numbers as D1's triggers on file_object (0120)");
       switch (rnd(9)) {
         case 0: case 1: case 2: return f.put(path, new Uint8Array(size));
         case 3: return f.delete(path);
-        case 4: return f.trash(path, `00000000-0000-4000-8000-${String(rnd(6)).padStart(12, "0")}`);
+        case 4: return f.trash(path, () => {});
         case 5: return f.putMany(Array.from({ length: rnd(5) + 1 }, () => ({ path: `p${rnd(6)}.bin`, body: new Uint8Array(rnd(400)), size: 0 })).map((x) => ({ ...x, size: x.body.byteLength })));
         case 6: return copyAppFilesPage(env, { from: c, fromApp: "shop", to: companies[rnd(3)], app: "shop" });
         case 7: b.failPut = rnd(3) === 0; return;
@@ -344,7 +345,7 @@ console.log("the admin's reconcile");
   // The migration after it (also twice): file_total kept and written
   db.raw.exec(readFileSync("migrations/0153_drop_file_object.sql", "utf8"));
   db.raw.exec(readFileSync("migrations/0153_drop_file_object.sql", "utf8"));
-  await new ScopedFiles({ bucket: r2 as any, db, companies: co.ns, companyId: "c1", tier: "paid", scope: { kind: "company" } }).put("after.txt", "after");
+  await new MovableFiles({ bucket: r2 as any, db, companies: co.ns, companyId: "c1", tier: "paid", scope: { kind: "company" } }).put("after.txt", "after");
   await co.settle();
   ok(same(d1Total(db, "c1"), { files: 4, bytes: 38 }), "0153 (also twice): file_total kept and written", d1Total(db, "c1"));
 }
@@ -437,7 +438,7 @@ console.log("reconcile and a copy to another company");
   const r2 = new FakeR2();
   const co = fileObjects(db);
   const env = { FILES: r2 as any, DB: db, COMPANY_DO: co.ns } as any;
-  const files = new ScopedFiles({ bucket: r2 as any, db, companies: co.ns, companyId: "c1", tier: "paid", scope: { kind: "company" } });
+  const files = new MovableFiles({ bucket: r2 as any, db, companies: co.ns, companyId: "c1", tier: "paid", scope: { kind: "company" } });
   await files.put("a", "aaa");
   await files.put("b", "bb");
   await co.settle();
@@ -483,7 +484,7 @@ console.log("reconcile and a copy to another company");
   await co.settle();
   const halfRows = co.list("c3").filter((r) => r.key.startsWith("c3/apps/half/")).map((r) => r.key);
   const halfR2 = [...r2.objects.keys()].filter((k) => k.startsWith("c3/apps/half/"));
-  ok(/R2 put failed/.test(failed) && halfR2.length > 0 && same(halfRows.sort(), halfR2.sort()), "a put that fails half-way: the error, and a row for each file copied before it (none without)", [halfRows.length, halfR2.length]);
+  ok(/couldn't be copied/.test(failed) && halfR2.length > 0 && same(halfRows.sort(), halfR2.sort()), "a put that fails half-way: the error, and a row for each file copied before it (none without)", [halfRows.length, halfR2.length]);
   const again = await copyAppFilesPage(env, { from: "c1", fromApp: "half", to: "c3", app: "half", limit: 30, onlyChanged: true });
   await co.settle();
   ok(co.list("c3").filter((r) => r.key.startsWith("c3/apps/half/")).length === 30 && again.copied === 30 - halfR2.length, "the page again copies only the rest", again);
