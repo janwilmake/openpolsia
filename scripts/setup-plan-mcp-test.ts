@@ -107,6 +107,9 @@ function connect(userId: string): Record<Path, string> {
   return out;
 }
 
+/** The server instructions a new chat of ada's gets */
+const init = async (path: string) => (await rpc(ada[path as "/mcp"], path, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-ai", version: "1" } })).result.instructions as string;
+
 /** The company object's setup facts: as each test sets them */
 let objectFacts: () => Promise<unknown> = async () => ({ privacy: false, installable: false, newsletter: null });
 const fakes: Record<string, ReturnType<typeof fakeCompany>> = {};
@@ -221,6 +224,7 @@ await test("the company's object: its facts in every answer alike; a slow one le
     const r = await tool(ada[LATEST], LATEST, "updateCompany", { company: "canal-cuts", setup: ["privacy", "booking"] });
     assert.equal(r.data.setupPlan, "✓ privacy · ○ booking", r.text);
     assert.equal((await tool(ada[LATEST], LATEST, "whoami", { company: "canal-cuts" })).data.setupPlan, "✓ privacy · ○ booking");
+    assert.match(await init(LATEST), /Setup plan of canal-cuts: ✓ privacy · ○ booking/, "the instructions alike");
     objectFacts = () => new Promise(() => {});
     const t = Date.now();
     const slow = await tool(ada[LATEST], LATEST, "whoami", { company: "canal-cuts" });
@@ -258,7 +262,6 @@ await test("/mcp and /claude/mcp: a call with setup is refused, whoami and compa
 });
 
 await test("the instructions: /mcp/latest explains the plan and names the company's; /mcp neither", async () => {
-  const init = async (path: string) => (await rpc(ada[path as "/mcp"], path, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-ai", version: "1" } })).result.instructions as string;
   const latest = await init(LATEST);
   assert.ok(latest.includes(SETUP_PLAN_LINE));
   assert.match(latest, /Setup plan of canal-cuts: ✓ site · ○ form · ○ booking/);

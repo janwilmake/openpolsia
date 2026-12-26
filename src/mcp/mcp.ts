@@ -768,7 +768,8 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   // list: the founder's own AI, their company (several: the one used last)
   const planInit = async (company: { id: string; role?: string } | null, choose: boolean, waitMs: number) => {
     if (!latest || trial || auto || isBoundGrant(grant) || (!choose && (!company || (company.role && company.role !== "owner")))) return null;
-    const p = await planFor(env, { companyId: choose ? null : company!.id, userId: grant.user_id, waitMs });
+    // (the object read too, in the time left: else its items read open; whoami has the newest)
+    const p = await planFor(env, { companyId: choose ? null : company!.id, userId: grant.user_id, object: true, waitMs });
     return p && !(await closedHere(p.company)) ? p : null;
   };
   // A company that takes only its own organisation's AI (ai-access.ts), when
