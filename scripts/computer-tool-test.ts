@@ -646,6 +646,56 @@ await test("off, and the answer got lost: \"last\" still has what it printed, ma
   assert.equal(x.own("side").box.running, false);
 });
 
+await test("off alone: off at once; not while a job works, which is named and goes on; one that is off isn't started and costs nothing", async () => {
+  const x = world();
+  const phase = async () => (await x.own("side").storage.get("s"))?.phase;
+  const never = await x.side.call({ off: true });
+  assert.deepEqual([never.error, never.computer, x.own("side").box?.started.length ?? 0, x.calls.length], [undefined, "off", 0, 0]);
+  const busy = x.side.call({ command: "sleep 2; echo long" });
+  await until(() => x.own("side").q("SELECT 1 FROM jobs WHERE state = 'running'").length, "running");
+  const no = await x.side.call({ off: true });
+  const [{ id }] = x.own("side").q("SELECT id FROM jobs WHERE state = 'running'");
+  assert.equal(no.computer, "on");
+  assert.ok(no.next.includes(`job "${id}" isn't done`), no.next);
+  assert.deepEqual([(await busy).state, (await busy).output], ["done", "long"]);
+  assert.equal((await x.side.call({ off: true })).computer, "going off");
+  await until(async () => (await phase()) === "off" && !x.side.used().held, "off and settled");
+  assert.equal((await x.side.call({ off: true })).computer, "off");
+  assert.deepEqual([await phase(), x.own("side").box.started.length], ["off", 1]);
+  for (const args of [{ off: false }, { stop: true, off: true }, { minutes: 5 }]) assert.match((await x.side.call(args)).error, /Give command/);
+  assert.match((await x.side.call({ off: true, save: { a: "a" } })).error, /go with a command/);
+  assert.match((await x.side.call({ off: true, at: "1" })).error, /goes with look/);
+  assert.match((await x.side.call({ off: true, monthlyLimit: 5 })).error, /goes alone/);
+});
+
+await test("look alone: the file as it is now, also while a job works, and with off; it starts one that is off; no money is said as it is", async () => {
+  const x = world();
+  const ready = spawnSync("sh", ["-c", "command -v ffmpeg && python3 -c 'import numpy, PIL'"]).status === 0;
+  if (!ready) return console.log("SKIPPED look alone: no ffmpeg, numpy or Pillow here");
+  const picture = (a: any) => (assert.equal(a.content[1]?.mimeType, "image/jpeg", a.content[0].text), JSON.parse(a.content[0].text));
+  await x.side.call({ command: "ffmpeg -v error -f lavfi -i testsrc=s=320x240:d=3 -pix_fmt yuv420p v.mp4" });
+  const jobs = () => x.own("side").q("SELECT 1 FROM jobs WHERE kind = 'run'").length;
+  const busy = x.side.call({ command: "sleep 4; echo long" });
+  await until(() => x.own("side").q("SELECT 1 FROM jobs WHERE state = 'running'").length, "running");
+  const before = jobs();
+  picture(await x.side.raw({ look: "v.mp4" }));
+  const both = picture(await x.side.raw({ look: "v.mp4", at: "0.5,2", off: true }));
+  assert.equal(both.computer, "on");
+  assert.match(both.next, /isn't done/);
+  assert.deepEqual([(await busy).output, jobs()], ["long", before], "no job was made or ended");
+  const gone = await x.side.call({ look: "none.mp4", off: true });
+  assert.match(gone.look, /can't be shown/);
+  assert.equal((await x.own("side").storage.get("s")).phase, "ready", "not off after a look that failed");
+  assert.equal(picture(await x.side.raw({ look: "v.mp4", off: true })).computer, "going off");
+  await until(async () => (await x.own("side").storage.get("s")).phase === "off" && !x.side.used().held, "off");
+  picture(await x.side.raw({ look: "v.mp4" }));
+  assert.equal(x.own("side").box.started.length, 2);
+  const y = world();
+  await y.side.call({ monthlyLimit: 0 });
+  const none = await y.side.call({ look: "v.mp4" });
+  assert.ok(none.error && !none.look, JSON.stringify(none));
+});
+
 await test("off waits for another chat's look", async () => {
   const x = world();
   await x.side.call({ command: "echo hi > t.txt" });
@@ -780,6 +830,8 @@ await test("the description says the price, the minutes it stays on, the lost an
   assert.match(t.description, /\$0\.02 from the wallet for each minute it is on, also the 3 minutes it stays on/);
   assert.match(t.description, /ask job "last" first/);
   assert.match(t.inputSchema.shape.save.description, /In apps\/ up to 10 MB a file/);
+  assert.match(t.inputSchema.shape.look.description, /Also alone$/);
+  assert.match(t.inputSchema.shape.off.description, /Alone: now/);
 });
 
 await test("look: the result as an image in the answer (with ffmpeg here), or why it can't be shown", async () => {
