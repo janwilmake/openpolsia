@@ -25,6 +25,7 @@
 // there, as an old name does (tool-surface.ts OLD_NAMES), for open chats.
 
 import approvals11HTML from "./mcp-apps/approvals-11.html";
+import { SETUP_PLAN_LINE } from "../platform/setup-plan";
 
 export interface Unreleased {
   /** The working tool, when it isn't the listed name (tool-surface.ts) */
@@ -56,7 +57,12 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   // companies of the platform's own founder
   computer: { whole: true },
   // The skill for it (UNRELEASED_SKILLS)
-  readSkill: { values: { skill: ["edit-video"] } }
+  readSkill: { values: { skill: ["edit-video"] } },
+  // The company's setup plan (platform/setup-plan.ts; Firmkit company files:
+  // plans/setup-plan.md). Its line in whoami, companyOverview and the
+  // answers that finish an item, and the plan in the instructions in place
+  // of the setup line, come only at /mcp/latest too (mcp.ts latest)
+  updateCompany: { properties: ["setup"] }
 };
 
 /** Listed at /mcp (frozen), not at /mcp/latest, where the named tool took
@@ -94,6 +100,8 @@ export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
     [" Offer it yourself when they have a file, photo or video for you, also from a phone.", ""],
     ["; a larger file goes straight to storage, up to 5 GB with a card, 100 MB without", ""]
   ],
+  // The setup plan (UNRELEASED.updateCompany)
+  updateCompany: [[", or its setup plan (setup)", ""]],
   uploadLink: [["; the answer's largeFiles command takes files up to 5 GB with a card, 100 MB without", ""]],
   requestApproval: [
     [" One video per post, on every network but Reddit and Google Business Profile: up to 5 GB, uploaded and made smaller here where the network needs it.", ""],
@@ -113,7 +121,9 @@ export const UNRELEASED_INSTRUCTIONS: readonly TextEdit[] = [
   ["\n\nA photo, video or other file the founder has and the work needs: get it here yourself, without being asked (uploadLink with a shell; else uploadFiles, a drop zone in the chat, also on a phone). Up to 5 GB a file with a card on the account, 100 MB without.", ""],
   [" Its images or video go with it (a large video is uploaded, and made smaller where a network needs that, before it posts): never tell them to post on a network themselves when an account there can be connected.", ""],
   // socialMedia engagement (#869)
-  [", and socialMedia engagement who liked and reposted an X post", ""]
+  [", and socialMedia engagement who liked and reposted an X post", ""],
+  // The setup plan (UNRELEASED.updateCompany)
+  ["\n\n" + SETUP_PLAN_LINE, ""]
 ];
 
 /** A skill file's text ("<skill>/<path>", as skills/ has it) */
