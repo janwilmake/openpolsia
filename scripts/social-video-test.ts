@@ -13,15 +13,21 @@
 //   time starts over; unscheduled or cancelled drops the upload.
 // - One network that fails says why, the others post; a file replaced after
 //   the approval stops; no upload address on the card.
+// - On X: a reply to or quote of a post (also a card that isn't out yet), and
+//   threads with a video per post: who may be answered, what waits for what,
+//   nothing out loose or twice (post-parent.ts, x-parent.ts).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fakeCompany } from "./app-fakes";
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
-import { nextScheduledPostAt, nextUploadAt, postDueScheduled, reschedulePost, stepUploads } from "../src/platform/cards";
+import { listCards, nextScheduledPostAt, nextUploadAt, postDueScheduled, reschedulePost, stepUploads } from "../src/platform/cards";
 import { saveAccount, socialPublisher } from "../src/capabilities/social/social";
 import { META_SCOPES, handleMetaMedia, metaTiming } from "../src/capabilities/social/social-meta";
+import { postApprovalView, postPartHTML, postSeenOf } from "../src/capabilities/social/post-approval";
+import { cardView } from "../src/mcp/mcp-apps";
+import { mailTools } from "../src/mcp/tools/mail";
 import type { PressJob, PressStatus } from "../src/capabilities/social/video-press";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -671,6 +677,409 @@ await test("our database not answering for a moment doesn't end an upload; a cha
   assert.equal(JSON.parse(row(id).payload)._upload, "sent");
   assert.match(row(id).result, /Anna disconnected the account/);
   reschedulePost(co.sql, "acme", id, null);
+});
+
+// ---------- Replies, quotes and threads with their own media (X) ----------
+
+// Posts on X, by id; the tweets we send get 9001...
+const onX = new Map<string, any>([
+  ["100", { author_id: "1", text: "Our own old post" }],
+  ["200", { author_id: "2", text: "Somebody else's post" }],
+  ["201", { author_id: "2", text: "What does @acme think?" }],
+  ["202", { author_id: "2", text: "Look at this", referenced_tweets: [{ type: "quoted", id: "100" }] }],
+  ["203", { author_id: "2", text: "@acme nice", referenced_tweets: [{ type: "replied_to", id: "100" }] }]
+]);
+let tweetReads = 0;
+/** X's answer to the nth tweet of this test, when it isn't a yes */
+let refuseTweet: (body: any) => Response | null = () => null;
+on("https://api.x.com/2/tweets", (s) => {
+  if (s.method === "GET") {
+    tweetReads++;
+    const id = new URL(s.url).pathname.split("/").at(-1)!;
+    const t = onX.get(id);
+    return Response.json(t ? { data: { id, ...t }, includes: { users: [{ id: "1", username: "acme" }, { id: "2", username: "bob" }] } } : { errors: [{ type: "https://api.twitter.com/2/problems/resource-not-found", title: "Not Found Error" }] });
+  }
+  const body = JSON.parse(s.body);
+  const no = refuseTweet(body);
+  if (no) return no;
+  tweets.push(body);
+  return Response.json({ data: { id: String(9000 + tweets.length) } }, { status: 201 });
+});
+/** A second X account the company posts from */
+const cols = (main.prepare(`PRAGMA table_info(social_account)`).all() as any[]).map((c) => c.name);
+{
+  const r = { ...(main.prepare(`SELECT * FROM social_account WHERE network = 'x'`).get() as any), account_id: "5", handle: "second", account_key: "bbbbbbbbbb", owner_kind: "colleague", label: "Second" };
+  main.prepare(`INSERT INTO social_account (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).run(...cols.map((c) => r[c]));
+}
+const SECOND = "x:bbbbbbbbbb";
+const mail = () => mailTools({ sql: co.sql, db: DB, companyId: "c1", companySlug: "acme", companyName: "Acme", resendApiKey: "", env } as any) as any;
+/** A test without the cards of the ones before (at most 10 wait at once) */
+const clean = (name: string, fn: () => Promise<unknown>) =>
+  test(name, () => {
+    co.sql.exec("UPDATE card SET status = 'rejected' WHERE status IN ('pending', 'scheduled')");
+    co.sql.exec("DELETE FROM post_upload");
+    return fn();
+  });
+/** The tool itself: a card, or why not */
+async function propose(payload: Record<string, unknown>): Promise<{ id: string; error: string; card: any }> {
+  main.exec("DELETE FROM daily_cap");
+  const r = await mail().proposeCard.execute({ kind: "post", title: "Post", body: "", payload: { text: "Watch this", ...payload } });
+  return { id: r.card?.id || "", error: r.error || "", card: r.card };
+}
+const proposed = async (payload: Record<string, unknown>) => {
+  const r = await propose(payload);
+  assert.equal(r.error, "");
+  return r.id;
+};
+const confirmPage = async (id: string): Promise<[any, string, any]> => {
+  const s = (await postSeenOf(co.sql, post().publisher, id)) as any;
+  return [s.card, "https://openpolsia.com", s.shown];
+};
+const edit = (id: string, edits: any) => founderCard(deps(), id, "edit", { edits }) as Promise<any>;
+const reject = (id: string) => founderCard(deps(), id, "decide", { action: "reject" });
+const pay = (id: string) => JSON.parse(row(id).payload);
+const ok = async (id: string) => assert.deepEqual(await approve(id), { status: 200, error: "" });
+/** The alarm until nothing is due: uploads, then posts */
+async function run(at?: number) {
+  const failures: any[] = [];
+  for (let i = 0; i < 6; i++) {
+    const open = [...co.sql.exec("SELECT DISTINCT card_id FROM post_upload WHERE next_at IS NOT NULL")] as any[];
+    for (const u of open) await upload(u.card_id);
+    failures.push(...(await fire(at)));
+  }
+  return failures;
+}
+file("videos/two.mp4", 10 * MB, 20);
+file("videos/three.mp4", 12 * MB, 25);
+file("videos/long.mp4", 40 * MB, 1500);
+
+await clean("reply with a video to an own older post: in_reply_to and the video in one post; the card says to which; the parent never counts as posted from the card", async () => {
+  const r = await propose({ replyTo: "https://twitter.com/acme/status/100?s=20", media: ["videos/clip.mp4"] });
+  assert.equal(r.error, "");
+  assert.deepEqual(r.card.payload.channels, ["x"], "no channels named: X alone");
+  assert.equal(r.card.payload.replyTo, "https://x.com/acme/status/100");
+  assert.deepEqual(r.card.otherPosts, [{ is: "Replies to", post: "@acme · https://x.com/acme/status/100", text: "Our own old post" }]);
+  assert.equal(r.card.payload._parents, undefined);
+  const reads = tweetReads;
+  const view = await postApprovalView(env, { id: "c1", name: "Acme" }, ...(await confirmPage(r.id)));
+  const html = postPartHTML(view, "/approvals/x");
+  assert.match(html, /Replies to/);
+  assert.match(html, /@acme · https:\/\/x\.com\/acme\/status\/100: &quot;Our own old post&quot;/);
+  await ok(r.id);
+  await run();
+  assert.equal(row(r.id).status, "done", row(r.id).result);
+  assert.deepEqual(tweets.at(-1).reply, { in_reply_to_tweet_id: "100" });
+  assert.equal(tweets.at(-1).media.media_ids.length, 1);
+  assert.equal(tweets.at(-1).quote_tweet_id, undefined);
+  assert.deepEqual(pay(r.id)._refs.x, [String(9000 + tweets.length)]);
+  assert.equal(tweetReads, reads, "read once, when it was proposed");
+});
+
+await clean("whom X lets an account answer: its own, who mentions it on purpose, who quotes it; anyone else, a deleted post or another network is refused before there is a card", async () => {
+  const cards = () => [...co.sql.exec("SELECT COUNT(*) AS n FROM card")][0].n;
+  const before = cards();
+  assert.match((await propose({ replyTo: "200" })).error, /^Not proposed: X \(.*X lets apps reply only to the account's own posts.*The post is @bob's.*quote it instead/s);
+  assert.match((await propose({ replyTo: "203" })).error, /would refuse/, "the @name X puts before a reply isn't a mention");
+  assert.match((await propose({ replyTo: "999" })).error, /no post with this id/);
+  assert.match((await propose({ replyTo: "100", channels: ["x", "linkedin"] })).error, /goes only to X: leave out linkedin/);
+  assert.match((await propose({ replyTo: "100", channels: ["bluesky"] })).error, /goes only to X/);
+  assert.match((await propose({ quote: "100", channels: ["x", SECOND] })).error, /one X account/);
+  assert.match((await propose({ replyTo: "https://example.com/post/1" })).error, /payload\.replyTo: the link or id of a post on X/);
+  assert.match((await propose({ quote: "nope" })).error, /payload\.quote/);
+  assert.equal(cards(), before, "no card made");
+  assert.equal((await propose({ replyTo: "201" })).error, "");
+  assert.equal((await propose({ replyTo: "202" })).error, "");
+});
+
+await clean("X refuses the reply after all, or the parent went meanwhile: our own words, nothing posted, the card back", async () => {
+  for (const [body, want] of [
+    [{ detail: "You attempted to reply to a Tweet that is deleted or not visible to you.", title: "Forbidden" }, /the post this replies to is gone/],
+    [{ detail: "Reply to this conversation is not allowed because you have not been mentioned", title: "Forbidden" }, /X refused this reply/]
+  ] as const) {
+    const id = await proposed({ replyTo: "100" });
+    const t = tweets.length;
+    refuseTweet = () => Response.json(body, { status: 403 });
+    await approve(id);
+    refuseTweet = () => null;
+    assert.equal(tweets.length, t);
+    assert.equal(row(id).status, "pending");
+    assert.match(row(id).result, want);
+    assert.doesNotMatch(row(id).result, /You attempted|have not been mentioned/);
+  }
+});
+
+await clean("quote anyone's post with a video: its link at the end of the text, never quote_tweet_id; the link counts for the length; reply and quote together", async () => {
+  premium = null;
+  const id = await proposed({ quote: "https://x.com/bob/status/200", media: ["videos/clip.mp4"] });
+  await ok(id);
+  await run();
+  assert.equal(row(id).status, "done", row(id).result);
+  assert.equal(tweets.at(-1).text, "Watch this\n\nhttps://x.com/bob/status/200");
+  assert.equal(tweets.at(-1).quote_tweet_id, undefined);
+  assert.equal(tweets.at(-1).media.media_ids.length, 1);
+  const long = await proposed({ quote: "200", text: "a".repeat(260) });
+  assert.match((await approve(long)).error, /280|too long|characters/i);
+  premium = "Premium";
+  const both = await proposed({ quote: "200", replyTo: "100" });
+  await ok(both);
+  await run();
+  assert.deepEqual([tweets.at(-1).reply.in_reply_to_tweet_id, tweets.at(-1).text], ["100", "Watch this\n\nhttps://x.com/bob/status/200"]);
+});
+
+await clean("somebody else's words reach the model only between the markers", async () => {
+  const r = await propose({ quote: "200" });
+  assert.match(r.card.otherPosts[0].text, /UNTRUSTED INPUT[\s\S]*Somebody else's post/);
+  const listed = (await mail().listCards.execute({})).cards.find((c: any) => c.id === r.id);
+  assert.match(listed.otherPosts[0].text, /UNTRUSTED INPUT/);
+  assert.equal(JSON.stringify(listed.payload).includes("Somebody"), false);
+});
+
+const THREAD = { text: "One", media: ["videos/clip.mp4"], channels: ["x"], thread: [{ text: "Two", media: ["videos/two.mp4"] }, "Three", { text: "Four", media: ["videos/three.mp4"] }] };
+await clean("a thread with a video per post: all uploaded before the first goes out, each on its own post, each a reply to the one before", async () => {
+  xUploads = [];
+  const id = await proposed(THREAD);
+  assert.deepEqual(pay(id).thread, [{ text: "Two", media: ["videos/two.mp4"] }, "Three", { text: "Four", media: ["videos/three.mp4"] }]);
+  await ok(id);
+  assert.deepEqual(uploads(id).map((u) => u.channel).sort(), ["x", "x#1", "x#3"]);
+  const t = tweets.length;
+  assert.deepEqual(await fire(), []);
+  assert.equal(tweets.length, t, "not one before all three are there");
+  await upload(id);
+  assert.match(row(id).result, /X, post 2: the video is ready/);
+  await fire();
+  assert.equal(row(id).status, "done", row(id).result);
+  const sentNow = tweets.slice(t);
+  assert.deepEqual(sentNow.map((x) => x.text), ["One", "Two", "Three", "Four"]);
+  const sizes = sentNow.map((x) => (x.media ? xUploads.find((u) => u.id === x.media.media_ids[0])!.total / MB : 0));
+  assert.deepEqual(sizes, [20, 10, 0, 12]);
+  assert.deepEqual(sentNow.map((x) => x.reply?.in_reply_to_tweet_id), [undefined, ...[1, 2, 3].map((i) => String(9000 + t + i))]);
+});
+
+await clean("halfway a post of the thread is refused: what went out stays and is said, and the next yes sends only the rest, its video again, nothing twice", async () => {
+  const id = await proposed(THREAD);
+  await ok(id);
+  await upload(id);
+  const t = tweets.length;
+  refuseTweet = (b) => (b.text === "Four" ? Response.json({ title: "Service Unavailable" }, { status: 503 }) : null);
+  await fire();
+  refuseTweet = () => null;
+  assert.deepEqual(tweets.slice(t).map((x) => x.text), ["One", "Two", "Three"]);
+  assert.equal(row(id).status, "pending");
+  assert.match(row(id).result, /X/);
+  xUploads = [];
+  await ok(id);
+  assert.deepEqual(uploads(id).map((u) => u.channel), ["x#3"]);
+  await run();
+  assert.equal(row(id).status, "done", row(id).result);
+  assert.deepEqual(tweets.slice(t).map((x) => x.text), ["One", "Two", "Three", "Four"]);
+  assert.equal(tweets.at(-1).reply.in_reply_to_tweet_id, String(9000 + t + 3));
+  assert.equal(xUploads.length, 1);
+});
+
+await clean("the second post's video doesn't get there: nothing of the thread goes out; after a new yes it goes once", async () => {
+  const id = await proposed(THREAD);
+  await ok(id);
+  const t = tweets.length;
+  co.sql.exec(`UPDATE post_upload SET next_at = NULL, state = json_set(state, '$.phase', 'bad', '$.error', 'X did not take the video.') WHERE card_id = ? AND channel = 'x#1'`, id);
+  await upload(id);
+  const failures = await fire();
+  assert.equal(tweets.length, t);
+  assert.equal(failures.length, 1);
+  assert.equal(row(id).status, "pending");
+  assert.match(row(id).result, /post 2 of the thread: X did not take the video/);
+  await ok(id);
+  await run();
+  assert.deepEqual(tweets.slice(t).map((x) => x.text), ["One", "Two", "Three", "Four"]);
+});
+
+await clean("a scheduled thread uploads ahead and posts at its time; a video in it that is too long for the account is refused at the approval, with the post it is in; elsewhere than X refused", async () => {
+  const at = Date.now() + 2 * 3600_000;
+  const id = await proposed({ ...THREAD, scheduledAt: new Date(at).toISOString() });
+  await ok(id);
+  await upload(id);
+  const t = tweets.length;
+  await fire();
+  assert.equal(tweets.length, t);
+  await fire(at + 1000);
+  assert.equal(tweets.length, t + 4);
+  premium = null;
+  const long = await proposed({ channels: ["x"], thread: [{ text: "Long", media: ["videos/long.mp4"] }] });
+  assert.match((await approve(long)).error, /X, a reply: .*20 minutes/);
+  assert.equal(row(long).status, "pending");
+  premium = "Premium";
+  assert.match((await propose({ channels: ["x", "threads"], thread: [{ text: "Two", media: ["videos/two.mp4"] }] })).error, /A thread with its own images or videos goes only to X: leave out threads/);
+  assert.match((await propose({ thread: [{ media: ["videos/two.mp4"] }] })).error, /thread\[0\] needs text/);
+  assert.deepEqual(pay(await proposed({ channels: ["bluesky"], thread: ["Two", { text: "Three" }] })).thread, ["Two", "Three"], "without media: as before, anywhere");
+});
+
+await clean("a file of the thread replaced after the approval stops it: nothing posted", async () => {
+  const id = await proposed({ channels: ["x"], thread: [{ text: "Two", media: ["videos/two.mp4"] }], scheduledAt: new Date(Date.now() + 2 * 3600_000).toISOString() });
+  await ok(id);
+  await upload(id);
+  const t = tweets.length;
+  file("videos/two.mp4", 10 * MB, 20, { etag: "other" });
+  await run(Date.now() + 3 * 3600_000);
+  file("videos/two.mp4", 10 * MB, 20);
+  assert.equal(row(id).status, "pending");
+  assert.ok(tweets.slice(t).every((x) => x.text !== "Two"), "never with another video");
+});
+
+// ---------- ... of a post that isn't out yet ----------
+
+const later = (h: number) => new Date(Date.now() + h * 3600_000).toISOString();
+await clean("another account quotes a post planned for next week, with its own video: approved first, it waits and says for what; right after the first is out it uploads and goes, with the real link", async () => {
+  const first = await proposed({ text: "The launch", channels: ["x"], scheduledAt: later(100) });
+  const second = await proposed({ text: "Proud of this", quote: first, media: ["videos/clip.mp4"], channels: [SECOND] });
+  await ok(second);
+  assert.equal(row(second).status, "scheduled");
+  assert.match(row(second).result, /right after the post it quotes is out[\s\S]*It waits for the post it quotes \(not approved yet\)/);
+  assert.equal(uploads(second).length, 0, "its video goes when it's its turn");
+  assert.equal(nextScheduledPostAt(co.sql), null, "nothing to wake for");
+  await ok(first);
+  const t = tweets.length;
+  assert.deepEqual(await run(), []);
+  assert.equal(tweets.length, t);
+  assert.deepEqual(await run(Date.parse(later(101))), []);
+  assert.deepEqual(tweets.slice(t).map((x) => x.text), ["The launch", `Proud of this\n\nhttps://x.com/acme/status/${9000 + t + 1}`]);
+  assert.equal(tweets.at(-1).media.media_ids.length, 1);
+  assert.deepEqual([row(first).status, row(second).status], ["done", "done"]);
+  await run(Date.parse(later(102)));
+  assert.equal(tweets.length, t + 2, "once");
+});
+
+await clean("a reply to an own card, at its own later time; a time before the first is refused, at the proposal and when it is moved", async () => {
+  const first = await proposed({ text: "First", channels: ["x"], scheduledAt: later(10) });
+  assert.match((await propose({ replyTo: first, scheduledAt: later(5) })).error, /It would go out before the post it replies to/);
+  const second = await proposed({ text: "Second", replyTo: first, scheduledAt: later(20) });
+  await ok(first);
+  await ok(second);
+  assert.match((reschedulePost(co.sql, "acme", second, later(5)) as any).error, /before the post it replies to/);
+  const t = tweets.length;
+  await run(Date.parse(later(11)));
+  assert.deepEqual(tweets.slice(t).map((x) => x.text), ["First"]);
+  await run(Date.parse(later(21)));
+  assert.deepEqual(tweets.slice(t).map((x) => [x.text, x.reply?.in_reply_to_tweet_id]), [["First", undefined], ["Second", String(9000 + t + 1)]]);
+});
+
+await clean("the first moved past the second's time: the second waits for it", async () => {
+  const first = await proposed({ text: "First", channels: ["x"], scheduledAt: later(10) });
+  const second = await proposed({ text: "Second", replyTo: first, scheduledAt: later(20) });
+  await ok(first);
+  await ok(second);
+  assert.ok("card" in reschedulePost(co.sql, "acme", first, later(30)));
+  const t = tweets.length;
+  assert.deepEqual(await run(Date.parse(later(25))), []);
+  assert.equal(tweets.length, t);
+  assert.equal(row(second).status, "scheduled");
+  await run(Date.parse(later(31)));
+  assert.deepEqual(tweets.slice(t).map((x) => x.text), ["First", "Second"]);
+});
+
+await clean("the first rejected, or its text or video changed after the second's yes: the second comes back with the reason, never out loose; a new yes to what it is now sends it", async () => {
+  const pair = async () => {
+    const first = await proposed({ text: "First", channels: ["x"], media: ["videos/two.mp4"] });
+    const second = await proposed({ text: "Second", quote: first, channels: [SECOND] });
+    await ok(second);
+    return { first, second };
+  };
+  const t = tweets.length;
+  const a = await pair();
+  await reject(a.first);
+  assert.equal(nextScheduledPostAt(co.sql), 0, "at once");
+  const failures = await run();
+  assert.deepEqual(failures.map((f) => f.id), [a.second]);
+  assert.match(row(a.second).result, /The post it quotes was rejected or cancelled\. Nothing was posted/);
+  assert.equal(row(a.second).status, "pending");
+  assert.match((await approve(a.second)).error, /was rejected or cancelled/);
+  const b = await pair();
+  assert.equal((await edit(b.first, { payload: { text: "First, but other" } })).status, 200);
+  assert.deepEqual((await run()).map((f) => f.id), [b.second]);
+  assert.match(row(b.second).result, /was changed after this one was approved/);
+  assert.equal(tweets.length, t);
+  await ok(b.second);
+  await ok(b.first);
+  await run();
+  assert.deepEqual(tweets.slice(t).map((x) => x.text), ["First, but other", `Second\n\nhttps://x.com/acme/status/${9000 + t + 1}`]);
+  const c = await pair();
+  file("videos/two.mp4", 10 * MB, 20, { etag: "new" });
+  await ok(c.first);
+  await run();
+  file("videos/two.mp4", 10 * MB, 20);
+  assert.equal(row(c.first).status, "done", row(c.first).result);
+  assert.equal(row(c.second).status, "pending");
+  assert.match(row(c.second).result, /another image or video than when this one was approved/);
+});
+
+await clean("the first fails at X: the second keeps waiting, and goes after the first's retry", async () => {
+  const first = await proposed({ text: "First", channels: ["x"] });
+  const second = await proposed({ text: "Second", replyTo: first });
+  await ok(second);
+  refuseTweet = () => Response.json({}, { status: 503 });
+  await approve(first);
+  refuseTweet = () => null;
+  assert.equal(row(first).status, "pending");
+  const t = tweets.length;
+  await run();
+  assert.deepEqual([tweets.length, row(second).status], [t, "scheduled"]);
+  await ok(first);
+  await run();
+  assert.deepEqual(tweets.slice(t).map((x) => x.text), ["First", "Second"]);
+});
+
+await clean("from another account a reply needs the first to mention it: said before there is a card, with what works; a chain of cards; the parent can't be changed on a card, and no loops", async () => {
+  const first = await proposed({ text: "First", channels: ["x"] });
+  assert.match((await propose({ replyTo: first, channels: [SECOND] })).error, /The post is @acme's.*quote it instead.*have that post mention @second/s);
+  const kind = await proposed({ text: "Made with @second", channels: ["x"] });
+  const answer = await proposed({ text: "Thanks", replyTo: kind, channels: [SECOND] });
+  const chain = await proposed({ text: "And more", quote: answer });
+  assert.match((await edit(answer, { payload: { replyTo: chain } })).body.error, /replyTo can't be changed on a card/);
+  assert.match((await edit(kind, { payload: { quote: chain } })).body.error, /quote can't be changed on a card/);
+  await ok(chain);
+  await ok(answer);
+  const t = tweets.length;
+  await ok(kind);
+  await run();
+  assert.deepEqual(tweets.slice(t).map((x) => x.text), ["Made with @second", "Thanks", `And more\n\nhttps://x.com/second/status/${9000 + t + 2}`]);
+  assert.equal(tweets[t + 1].reply.in_reply_to_tweet_id, String(9000 + t + 1));
+  // The first loses its mention before the second's yes: refused then
+  const k2 = await proposed({ text: "Hi @second", channels: ["x"] });
+  const a2 = await proposed({ text: "Hey", replyTo: k2, channels: [SECOND] });
+  await edit(k2, { payload: { text: "Hi" } });
+  assert.match((await approve(a2)).error, /mention @second/);
+});
+
+await clean("a first on several networks: its X post is the one; one that doesn't go to X is refused; a card of another company isn't found", async () => {
+  const first = await proposed({ text: "Everywhere", channels: ["bluesky", "x"] });
+  const second = await proposed({ text: "More", quote: first });
+  await ok(second);
+  const t = tweets.length;
+  on(`${PDS}/xrpc/`, () => Response.json({ accessJwt: "j", did: DID, uri: `at://${DID}/app.bsky.feed.post/1`, cid: "c" }));
+  await ok(first);
+  await run();
+  assert.equal(tweets.at(-1).text, `More\n\nhttps://x.com/acme/status/${9000 + t + 1}`);
+  const no = await proposed({ text: "Only there", channels: ["linkedin"] });
+  assert.match((await propose({ quote: no })).error, /doesn't go to X/);
+  assert.match((await propose({ quote: "0f0f0f0f-0000-4000-8000-000000000000" })).error, /post card of this company/);
+});
+
+await clean("the founder reads which post, from which account, planned for when, and each thread post's files: on the confirm page and in the approvals card; their yes covers what they read of it", async () => {
+  const first = await proposed({ text: "The launch <b>", channels: ["x"], scheduledAt: later(100) });
+  const second = await proposed({ text: "Proud", quote: first, channels: [SECOND], thread: [{ text: "Two", media: ["videos/two.mp4"] }] });
+  const read = async () => (await postSeenOf(co.sql, post().publisher, second)) as any;
+  const a = await read();
+  const html = postPartHTML(await postApprovalView(env, { id: "c1", name: "Acme" }, a.card, "https://openpolsia.com", a.shown), "/approvals/x");
+  assert.match(html, /Quotes/);
+  assert.match(html, /@acme · not approved yet: &quot;The launch &lt;b&gt;&quot;/);
+  assert.match(html, /right after the post it quotes is out/);
+  assert.match(html, /With 2\/:[\s\S]*two\.mp4/);
+  const view = cardView(listCards(co.sql).find((c) => c.id === second)!, "https://openpolsia.com", [SECOND]);
+  assert.deepEqual(view.post!.about, [{ label: "Quotes", where: "@acme · not approved yet", text: "The launch <b>" }]);
+  assert.deepEqual(view.post!.thread, ["Two"]);
+  await ok(first);
+  assert.match(cardView(listCards(co.sql).find((c) => c.id === second)!, "https://openpolsia.com", [SECOND]).post!.about![0].where, /@acme · planned: /);
+  assert.deepEqual((await read()).shown, a.shown, "its first approved meanwhile: the same post to say yes to");
+  await reject(second);
+  await reject(first);
 });
 
 // The words: what an AI reads never has the founder post or upload themselves

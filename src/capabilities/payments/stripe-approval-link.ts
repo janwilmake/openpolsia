@@ -75,6 +75,7 @@ import { ADS_CAMPAIGN_ACTION } from "../ads/ads-const";
 import { STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, STRIPE_OWNER_ACCOUNT_ACTION, STRIPE_SHARED_LINK_ACTION, amountShown, refundedId, heldParams, oneLine } from "./stripe-tools";
 import { sellsOnly } from "./stripe-sell";
 import { POST_RULE_ACTION, ruleText } from "../social/post-rule";
+import { withParents } from "../social/post-parent";
 import { postApprovalPageHTML, postRejectPageHTML, postApprovalView, postRuleApprovalPageHTML, postSeen, postTargets, timePassed, type postSeenOf } from "../social/post-approval";
 import { othersTiktok } from "../social/social";
 import { companyWithRole } from "../../platform/members";
@@ -125,7 +126,7 @@ export async function linkCardDecision(o: { sql: any; deps: FounderCardDeps; id:
   if (post && o.decision === "approve" && typeof o.seen !== "string") return { status: 400, body: { error: "Open the link again: the post goes out only as its page showed it." } };
   // Checked in cards.ts on the very payload it claims: an edit can't slip in between
   const same = async (payload: string) => {
-    const now = await postSeen(JSON.parse(payload || "{}"), o.deps.publisher);
+    const now = await postSeen(withParents(o.sql, JSON.parse(payload || "{}")), o.deps.publisher);
     return "seen" in now && now.seen === o.seen ? now.media : null;
   };
   const out = await founderCard(post && o.decision === "approve" ? { ...o.deps, same } : o.deps, o.id, "decide", { action: o.decision === "approve" ? (post && o.markOnly ? "done" : "approve") : "reject" });

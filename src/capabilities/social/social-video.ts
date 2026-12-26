@@ -49,7 +49,7 @@ export function payloadFor(net: Pick<PostAdapter, "network" | "video">, payload:
   return { ...payload, media: [String(payload.video)] };
 }
 /** The one file that may be this network's video, or null */
-const videoPath = (net: PostAdapter, payload: Record<string, unknown>): string | null => {
+export const videoPath = (net: PostAdapter, payload: Record<string, unknown>): string | null => {
   if (!net.video) return null;
   if (OWN_FIELD.includes(net.network)) return payload.video ? String(payload.video) : null;
   const media = mediaOf(payloadFor(net, payload));

@@ -31,7 +31,8 @@
 //   (default null: they join the text) is "chain" (each a reply to the one
 //   before) or "comment" (on the post); row reads the channel's account
 //   (Facebook: only with pages_manage_engagement). reply(env, row, chain,
-//   text) posts one (chain: the refs so far, the post's first); it takes a
+//   text, payload, docs) posts one (chain: the refs so far, the post's
+//   first; payload: its own images or video, X only); it takes a
 //   place of dailyCap too, not of the day's posts. replyProblem(c) checks
 //   its text (default: tooLong, X's with the account's own limit in its own).
 // - The account (row) is social.ts's AccountRow: tokens are opened by the
@@ -52,7 +53,7 @@ export interface PostCheck {
   network: SocialNetwork;
   channel: string;
   text: string;
-  /** The card's payload ({} for a reply) */
+  /** The card's payload (a reply: its own images or video, {} without) */
   payload: Record<string, unknown>;
   docs?: DocLookup;
   /** The card's company (null: not known here) */
@@ -73,7 +74,7 @@ export interface PostAdapter {
   /** What videos it takes, and how one is sent ahead of the post (social-video.ts) */
   video?: VideoRoute;
   replyMode?(row: () => Promise<AccountRow | null>): ReplyMode | Promise<ReplyMode>;
-  reply?(env: Env, row: AccountRow, chain: string[], text: string): Promise<{ ref: string } | { error: string }>;
+  reply?(env: Env, row: AccountRow, chain: string[], text: string, payload?: Record<string, unknown>, docs?: DocLookup): Promise<{ ref: string } | { error: string }>;
   replyProblem?(c: PostCheck): Promise<string | null>;
 }
 

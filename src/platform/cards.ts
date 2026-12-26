@@ -11,6 +11,7 @@ import { copyMarker, copyRefusal, repliedCopy } from "../capabilities/email/copi
 import { knownTimeZone, parseScheduledAt, scheduleLabel, validTimeZone } from "../capabilities/social/post-schedule";
 import type { VideoState } from "../capabilities/social/video-types";
 import { NAMED_ONLY, morePostSettings, postsFromAccount } from "../capabilities/social/post-settings";
+import { PARENT_KEYS, hasParent, parentCard, parentRef, parentTimeProblem, parentsOf, parentsState, parentTurn, withParents, type ParentCard, type PostParents } from "../capabilities/social/post-parent";
 
 export const CARD_TABLE_SQL = `CREATE TABLE IF NOT EXISTS card (
   id TEXT PRIMARY KEY,
@@ -29,7 +30,7 @@ export const CARD_TABLE_SQL = `CREATE TABLE IF NOT EXISTS card (
 )`;
 
 /** A post's video on its way to a network before the post (stepUploads): one
- *  row per card and channel. state: social-video.ts VideoState, with upload
+ *  row per card and channel (a thread's own videos: partKey). state: social-video.ts VideoState, with upload
  *  addresses that are secrets, so never on the card, which agents read;
  *  start: the state it began with (a new time starts over); next_at: its
  *  next step (ms), NULL once it is ready or failed. */
@@ -93,6 +94,34 @@ const MAX_ALT_TEXT = 1000;
 /** A post card's thread (payload.thread): the posts after the first, as a
  *  reply chain where the network has one (cards.ts postParts) */
 export const MAX_THREAD_PARTS = 10;
+/** One post of a thread: its text (then the card has a plain string), or
+ *  with its own images or video (X only) */
+export interface ThreadPart {
+  text: string;
+  media?: string[];
+  video?: string;
+  alt?: string[];
+}
+export const threadOf = (payload: any): ThreadPart[] => (Array.isArray(payload?.thread) ? payload.thread : []).map((t: unknown) => (t && typeof t === "object" ? (t as ThreadPart) : { text: String(t) }));
+const ownPaths = (p: any): string[] => [p?.video, ...(Array.isArray(p?.media) ? p.media : [])].filter((x) => typeof x === "string" && x).map((x: string) => x.replace(/^\/+/, ""));
+/** Every file a post card sends: the post's, then its thread's, each once */
+export const postPaths = (payload: any): string[] => [...new Set([...ownPaths(payload), ...threadOf(payload).flatMap(ownPaths)])];
+/** Each post of the thread's files, by name: for who reads the card */
+export const threadFiles = (payload: any): string[][] => threadOf(payload).map((t) => [...new Set(ownPaths(t))]);
+/** The card as one of its replies sends it (i: 0 the first): that post's own
+ *  images or video, as approved. Without any: {}. */
+function replyPayload(payload: Record<string, unknown>, i: number): Record<string, unknown> {
+  const t = threadOf(payload)[i];
+  if (!t || !ownPaths(t).length) return {};
+  const { text: _text, ...own } = t;
+  return { ...own, _mediaHash: payload._mediaHash };
+}
+/** An upload's key: the channel, and for a thread's post which reply ("x#2") */
+const partKey = (channel: string, reply: number) => (reply ? `${channel}#${reply}` : channel);
+const partOf = (key: string): { channel: string; reply: number } => {
+  const [channel, n] = key.split("#");
+  return { channel, reply: Number(n) || 0 };
+};
 type Channel = (typeof POST_CHANNELS)[number];
 /** A post without channels goes to these: TikTok only when named (it
  *  needs a video and the founder's TikTok settings), so are YouTube,
@@ -146,11 +175,15 @@ export interface PostPublisher {
    *  comment on the post; the thread joins the post's text: LinkedIn, a
    *  Facebook Page), or null (both join the text). Without it: null. */
   replyMode?(network: string): ReplyMode | Promise<ReplyMode>;
-  /** Post one reply: chain is the refs posted so far (the post's first) */
-  reply?(network: string, chain: string[], text: string): Promise<{ ref: string } | { error: string }>;
+  /** Post one reply: chain is the refs posted so far (the post's first);
+   *  payload: its own images or video (replyPayload), video: sent ahead */
+  reply?(network: string, chain: string[], text: string, payload?: Record<string, unknown>, video?: VideoState): Promise<{ ref: string } | { error: string }>;
   /** Why this reply can't go as it is (e.g. LinkedIn's 1,250 characters
    *  for a comment), or null. Without it: cantPost. */
-  cantReply?(network: string, text: string): string | null | Promise<string | null>;
+  cantReply?(network: string, text: string, payload?: Record<string, unknown>, uploaded?: VideoState): string | null | Promise<string | null>;
+  /** The posts it answers and quotes (payload.replyTo, quote), looked up: may
+   *  this card's account answer it, whose is it (x-parent.ts); or why not */
+  parents?(payload: Record<string, unknown>, cardOf: (id: string) => ParentCard | null): Promise<{ parents: PostParents } | { error: string }>;
   /** The id of the account a network posts from now (null: none usable):
    *  a scheduled post goes out only from the account it was approved for */
   accountOf?(network: string): Promise<string | null>;
@@ -315,7 +348,7 @@ function frozenMedia(v: unknown): Record<string, string> {
   return Object.fromEntries(
     Object.entries(v as Record<string, unknown>)
       .filter(([k, f]) => k.length <= 400 && typeof f === "string" && f.length <= 200)
-      .slice(0, MAX_POST_MEDIA + 1)
+      .slice(0, (MAX_POST_MEDIA + 1) * (MAX_THREAD_PARTS + 1))
   ) as Record<string, string>;
 }
 const ISO_TIME = (u: string) => /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(u);
@@ -329,20 +362,50 @@ function channelMap(v: unknown, ok: (u: string) => boolean): Record<string, stri
 /** A post card's media: paths of company files or image documents (as
  *  listFiles and the documents name them), checked for shape only; what
  *  they are is checked when the founder approves (social-meta.ts). */
-function postMedia(v: unknown): string[] | { error: string } {
+function postMedia(v: unknown, field = "media"): string[] | { error: string } {
   if (v === undefined || v === null || v === "") return [];
   const list = Array.isArray(v) ? v : [v];
-  if (list.length > MAX_POST_MEDIA) return { error: `post payload.media: at most ${MAX_POST_MEDIA} images or videos.` };
+  if (list.length > MAX_POST_MEDIA) return { error: `post payload.${field}: at most ${MAX_POST_MEDIA} images or videos.` };
   const out: string[] = [];
   for (const raw of list) {
     const path = typeof raw === "string" ? raw.trim().replace(/^\/+/, "") : "";
     if (!path || path.length > 400 || /[\u0000-\u001f\u007f\\]/.test(path) || path.split("/").some((s) => !s || s === "." || s === "..")) {
-      return { error: 'post payload.media: paths of company files or uploaded images, e.g. ["images/launch.jpg"].' };
+      return { error: `post payload.${field}: paths of company files or uploaded images, e.g. ["images/launch.jpg"].` };
     }
     if (!out.includes(path)) out.push(path);
   }
   return out;
 }
+
+const badVideoPath = (video: string) => /(^|\/)\.\.?(\/|$)/.test(video) || /[\u0000-\u001f\\]/.test(video);
+const altTexts = (v: unknown, count: number): string[] => (Array.isArray(v) ? v.slice(0, count).map((a) => String(a).replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, MAX_ALT_TEXT)) : []);
+/** A thread's posts: a text, or {text, media, video, alt}; one without files
+ *  is kept as its text */
+function postThread(v: unknown): (string | ThreadPart)[] | { error: string } {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) return { error: 'post payload.thread: a list of texts, the posts after the first, e.g. ["2/ more", "3/ the end"].' };
+  const out: (string | ThreadPart)[] = [];
+  for (const [i, t] of v.entries()) {
+    const o = t && typeof t === "object" && !Array.isArray(t) ? (t as Record<string, unknown>) : null;
+    const text = str(o ? o.text : t, MAX_POST_TEXT);
+    const field = `thread[${i}].media`;
+    const media = o ? postMedia(o.media, field) : [];
+    if ("error" in media) return media;
+    const video = o ? str(o.video, 400).replace(/^\/+/, "") : "";
+    if (video && badVideoPath(video)) return { error: `post payload.thread[${i}].video is a file path as listFiles gives it, e.g. videos/launch.mp4.` };
+    if (!media.length && !video) {
+      if (text) out.push(text);
+      continue;
+    }
+    if (!text) return { error: `post payload.thread[${i}] needs text next to its media.` };
+    const alt = altTexts(o!.alt, media.length);
+    out.push({ text, ...(media.length ? { media } : {}), ...(video ? { video } : {}), ...(alt.some(Boolean) ? { alt } : {}) });
+  }
+  return out;
+}
+/** On X only: a post that answers or quotes another one, and a thread with
+ *  its own images or videos */
+const onlyOnX = (p: Record<string, unknown>) => hasParent(p) || (Array.isArray(p.thread) && p.thread.some((t) => ownPaths(t).length > 0));
 
 /** Check and clean a card's payload for its kind. keepPosted: a stored
  *  card's own payload (its _posted stays). */
@@ -386,7 +449,7 @@ function normalizePayload(
   }
 
   if (kind === "post") {
-    const tooLong = postTextLong(p.text, "text") || (Array.isArray(p.thread) ? p.thread.map((t) => postTextLong(t, "thread")).find(Boolean) : null) || postTextLong(p.firstComment, "firstComment");
+    const tooLong = postTextLong(p.text, "text") || (Array.isArray(p.thread) ? p.thread.map((t) => postTextLong(t && typeof t === "object" ? (t as ThreadPart).text : t, "thread")).find(Boolean) : null) || postTextLong(p.firstComment, "firstComment");
     if (tooLong) return { error: tooLong };
     const text = str(p.text, MAX_POST_TEXT);
     if (!text) return { error: "post needs payload.text: the exact text to post." };
@@ -407,7 +470,18 @@ function normalizePayload(
     if (p.alt !== undefined && p.alt !== null && !(Array.isArray(p.alt) && p.alt.every((a) => typeof a === "string"))) {
       return { error: 'post payload.alt: a list of texts, one per image in media, e.g. ["The team at the launch"].' };
     }
-    const alt = Array.isArray(p.alt) && media.length ? (p.alt as string[]).slice(0, media.length).map((a) => a.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, MAX_ALT_TEXT)) : [];
+    const alt = altTexts(p.alt, media.length);
+    const thread = postThread(p.thread);
+    if ("error" in thread) return thread;
+    // The X post it answers or quotes (post-parent.ts); a stored one stays as it is
+    const parents: Record<string, string> = {};
+    for (const key of PARENT_KEYS) {
+      if (p[key] === undefined || p[key] === null || p[key] === "") continue;
+      const ref = keepPosted ? { ref: String(p[key]) } : parentRef(key, p[key], (id) => !!parentCard(sql, id));
+      if ("error" in ref) return ref;
+      parents[key] = ref.ref;
+    }
+    const xOnly = onlyOnX({ ...parents, thread });
     // Accounts named one by one ("linkedin:3fa9c2d1e0": a colleague's, or
     // another of the founder's), after the networks (the founder's own)
     const accounts: string[] = [];
@@ -420,20 +494,23 @@ function normalizePayload(
     let channels: string[] = [...POST_CHANNELS.filter((c) => wanted.includes(c)), ...accounts];
     // Instagram only takes posts with an image or video
     if (networksOf(channels).includes("instagram") && !media.length && !p.video) return { error: "instagram needs payload.media: an image (JPEG) or video (MP4/MOV), a path from listFiles or an uploaded image." };
-    if (!channels.length) channels = DEFAULT_CHANNELS.filter((c) => c !== "instagram" || media.length || p.video);
+    if (!channels.length) channels = xOnly ? ["x"] : DEFAULT_CHANNELS.filter((c) => c !== "instagram" || media.length || p.video);
     const nets = networksOf(channels);
+    if (xOnly && nets.some((n) => n !== "x")) {
+      const what = Object.keys(parents).length ? `A post with ${Object.keys(parents).join(" or ")}` : "A thread with its own images or videos";
+      return { error: `${what} goes only to X: leave out ${nets.filter((n) => n !== "x").join(", ")}, or make another card for them.` };
+    }
+    if (Object.keys(parents).length && channels.length > 1) return { error: "A post with replyTo or quote goes out from one X account: name one channel." };
     // TikTok: a video (a company file's path, as listFiles gives it) and the
     // founder's settings (checked again with TikTok before posting)
     const video = str(p.video, 400).replace(/^\/+/, "");
     if (nets.includes("tiktok") && !video) return { error: "A post on tiktok needs payload.video: the path of a company file (listFiles), an MP4, MOV or WebM." };
-    if (video && (/(^|\/)\.\.?(\/|$)/.test(video) || /[\u0000-\u001f\\]/.test(video))) return { error: "payload.video is a file path as listFiles gives it, e.g. videos/launch.mp4." };
+    if (video && badVideoPath(video)) return { error: "payload.video is a file path as listFiles gives it, e.g. videos/launch.mp4." };
     const tiktok = nets.includes("tiktok") ? tiktokSettingsOf(p.tiktok) : null;
     // YouTube's and Reddit's settings; YouTube needs the video, Pinterest an image
     const more = morePostSettings(p, nets, { video, media });
     if ("error" in more) return more;
     // A thread (the posts after the first) and a first comment (postParts)
-    const thread = p.thread === undefined || p.thread === null ? [] : Array.isArray(p.thread) ? p.thread.map((t) => str(t, MAX_POST_TEXT)).filter(Boolean) : null;
-    if (!thread) return { error: 'post payload.thread: a list of texts, the posts after the first, e.g. ["2/ more", "3/ the end"].' };
     if (thread.length > MAX_THREAD_PARTS) return { error: `post payload.thread: at most ${MAX_THREAD_PARTS} more posts.` };
     const firstComment = str(p.firstComment, MAX_POST_TEXT);
     // When it goes out (checked when it is set: scheduleOf)
@@ -457,6 +534,8 @@ function normalizePayload(
     const mediaHash = keepPosted ? frozenMedia(p._mediaHash) : {};
     // Its video goes ahead of it (stepUploads)
     const upload = keepPosted && UPLOAD_MARKS.includes(p._upload as string) ? { _upload: p._upload } : {};
+    // What code knows of the posts it answers or quotes
+    const known = keepPosted && Object.keys(parents).length && p._parents ? { _parents: p._parents } : {};
     return {
       payload: {
         text,
@@ -470,6 +549,7 @@ function normalizePayload(
         ...more.settings,
         ...(thread.length ? { thread } : {}),
         ...(firstComment ? { firstComment } : {}),
+        ...parents,
         ...when.fields,
         ...(Object.keys(posted).length ? { _posted: posted } : {}),
         ...(Object.keys(ids).length ? { _ids: ids } : {}),
@@ -482,7 +562,8 @@ function normalizePayload(
         ...(Object.keys(modes).length ? { _replyMode: modes } : {}),
         ...(Object.keys(targets).length || p._targets ? { _targets: targets } : {}),
         ...(p._mediaHash && typeof p._mediaHash === "object" ? { _mediaHash: mediaHash } : {}),
-        ...upload
+        ...upload,
+        ...known
       }
     };
   }
@@ -492,6 +573,10 @@ function normalizePayload(
   if (json.length > 4000) return { error: "payload is too large; keep cards short." };
   return { payload: p };
 }
+
+/** A post card's payload as createCard would keep it, or why not: for what
+ *  is looked up before the card is made (x-parent.ts) */
+export const cleanPost = (sql: any, raw: unknown) => normalizePayload(sql, "post", raw);
 
 /** A post card's scheduledAt and timeZone, checked. A new time (proposeCard,
  *  an edit that changes it) must be ahead and within MAX_SCHEDULE_DAYS; the
@@ -520,6 +605,7 @@ function scheduleOf(sql: any, p: Record<string, unknown>, storedAt?: string): { 
 export function postSchedule(payload: any, now = Date.now()): { at: string; label: string; timeZone: string; zoneKnown: boolean } | null {
   const at = typeof payload?.scheduledAt === "string" && Number.isFinite(Date.parse(payload.scheduledAt)) ? payload.scheduledAt : "";
   if (at && (payload._upload === "now" || payload._upload === "sent")) return { at, label: "when its video is uploaded", timeZone: "UTC", zoneKnown: true };
+  if (at && payload._after) return { at, label: parentTurn(payload).after || "right after the post it answers", timeZone: "UTC", zoneKnown: true };
   return at ? { at, ...scheduleLabel(at, payload?.timeZone, now) } : null;
 }
 
@@ -575,7 +661,7 @@ export function postText(payload: any, slug: SiteRef, channel: string): string {
 export function postParts(payload: any, slug: SiteRef, channel: string, mode: ReplyMode): { text: string; replies: string[] } {
   const text = postText(payload, slug, channel);
   channel = channelNetwork(channel) || channel;
-  const thread = (Array.isArray(payload?.thread) ? payload.thread : []).map((t: unknown) => tagSiteLinks(String(t), slug, channel)).filter(Boolean);
+  const thread = threadOf(payload).map((t) => tagSiteLinks(t.text, slug, channel)).filter(Boolean);
   const first = payload?.firstComment ? tagSiteLinks(String(payload.firstComment), slug, channel) : "";
   if (mode === "chain") return { text, replies: [...thread, ...(first ? [first] : [])] };
   if (mode === "comment") return { text: [text, ...thread].join("\n\n"), replies: first ? [first] : [] };
@@ -589,6 +675,7 @@ export function postNetworksOf(raw: Record<string, unknown>): Channel[] {
   const wanted = Array.isArray(raw.channels) ? raw.channels.map((c) => String(c).trim().toLowerCase()) : [];
   const named = networksOf(wanted.filter((w) => (POST_CHANNELS as readonly string[]).includes(w) || isAccountChannel(w)));
   if (named.length) return named;
+  if (onlyOnX(raw)) return ["x"];
   const media = Array.isArray(raw.media) ? raw.media.length : raw.media ? 1 : 0;
   return DEFAULT_CHANNELS.filter((c) => c !== "instagram" || media);
 }
@@ -622,7 +709,8 @@ export type Card = ReturnType<typeof formatCard>;
 export function listCards(sql: any): Card[] {
   const open = [...sql.exec(`SELECT * FROM card WHERE ${OPEN} ORDER BY created_at ASC`)];
   const decided = [...sql.exec(`SELECT * FROM card WHERE NOT ${OPEN} ORDER BY decided_at DESC LIMIT 20`)];
-  return [...open, ...decided].map((r) => formatCard(r));
+  // What an open post answers or quotes, as that post is now
+  return [...open.map((r) => formatCard(r)).map((c) => (c.kind === "post" && c.status === "pending" ? { ...c, payload: withParents(sql, c.payload) } : c)), ...decided.map((r) => formatCard(r))];
 }
 
 export function pendingCardCount(sql: any, kind?: CardKind): number {
@@ -642,7 +730,7 @@ export function createCard(
   slug: SiteRef,
   input: { kind: string; title: string; body?: string; payload?: unknown },
   origin: CardOrigin = "operator",
-  opts: { allowAction?: boolean } = {}
+  opts: { allowAction?: boolean; /** What x-parent.ts found out about its replyTo and quote */ parents?: PostParents } = {}
 ): { card: Card } | { error: string } {
   const kind = input.kind as CardKind;
   // payload._action makes approving the card do something (see CardActions):
@@ -666,6 +754,11 @@ export function createCard(
   const checked = normalizePayload(sql, kind, input.payload);
   if ("error" in checked) return checked;
   const p = checked.payload as any;
+  if (kind === "post" && hasParent(p)) {
+    if (opts.parents) p._parents = opts.parents;
+    const early = parentTimeProblem(sql, p);
+    if (early) return { error: early };
+  }
   // A reply to a copy of someone's own mailbox: never from the company (copied-mail.ts)
   if (kind === "email_reply") {
     const copy = repliedCopy(sql, p.to, p.subject, p.inReplyToEmailId);
@@ -713,6 +806,9 @@ function applyEdits(sql: any, row: any, edits?: CardEdits): { body: string; payl
     if (row.origin === "meeting" && allowed.to !== undefined && singleAddress(String(allowed.to)) !== payload.to) {
       return { error: "This email goes only to the guest of the call. Write to someone else with a new email." };
     }
+    // The founder approves an answer to this very post
+    const moved = row.kind === "post" ? PARENT_KEYS.find((k) => allowed[k] !== undefined && String(allowed[k] ?? "") !== String(payload[k] ?? "")) : undefined;
+    if (moved) return { error: `${moved} can't be changed on a card: reject this one and make a new card.` };
     payload = { ...payload, ...allowed };
   }
   let storedAt: string | undefined;
@@ -723,7 +819,7 @@ function applyEdits(sql: any, row: any, edits?: CardEdits): { body: string; payl
   const checked = normalizePayload(sql, row.kind, payload, true, storedAt);
   if ("error" in checked) return checked;
   const body = typeof edits?.body === "string" ? str(edits.body, 2000) : row.body;
-  return { body, payload: checked.payload };
+  return { body, payload: row.kind === "post" ? withParents(sql, checked.payload) : checked.payload };
 }
 
 /** Save edits without deciding (for example a changed post text). */
@@ -961,8 +1057,17 @@ async function approvePost(
   const seen = post.same && (await post.same(row.payload));
   if (seen === null) return { error: POST_CHANGED, card: card() };
   // What a scheduled approval froze before is decided again now
-  const { _targets: _t, _mediaHash: _m, _firedAt: _f, _approver: _a, _upload: _u, ...fresh } = next.payload;
+  const { _targets: _t, _mediaHash: _m, _firedAt: _f, _approver: _a, _upload: _u, _after: _w, ...fresh } = next.payload;
   next = { ...next, payload: fresh };
+  // The post it answers or quotes: still there, and this account may (asked
+  // again here, by the publisher). One that isn't out yet: this waits for it
+  let waits = "";
+  if (hasParent(fresh)) {
+    const held = await approvedParents(sql, fresh, post.publisher);
+    if ("error" in held) return { error: held.error, card: card() };
+    fresh._parents = held.parents;
+    waits = held.waits;
+  }
   const plan = await postPlan(next.payload, post, undefined, colleague?.channels);
   if ("error" in plan) return { error: plan.error, card: card() };
   // How each network takes the replies, frozen now: a permission granted
@@ -980,19 +1085,16 @@ async function approvePost(
   }
   // A video that takes more than one request goes ahead of the post, from
   // the company's alarm: the card waits for it as a scheduled one does
-  const uploads: Record<string, VideoState> = {};
-  for (const n of post.publisher.startVideo ? plan.targets : []) {
-    if ((next.payload._posted as Record<string, string>)?.[n]) continue;
-    const start = await post.publisher.startVideo!(n, next.payload);
-    if (start) uploads[n] = start;
-  }
+  // (one that waits for another post without a time of its own: once that is out, postDueScheduled)
+  const uploads = waits && !timed ? {} : await startsOf(post.publisher, plan, next.payload);
   if (Object.keys(uploads).length) {
     if (colleague && ((next.payload.channels as string[]) || []).some((ch) => !colleague.channels.includes(ch))) {
       return { error: "This post's video is uploaded first, also for other accounts: the company owner approves it.", card: card() };
     }
     next.payload._upload = timed ? "wait" : "now";
-    if (!timed) next.payload.scheduledAt = new Date().toISOString();
   }
+  if (waits && !timed) next.payload._after = true;
+  if (!timed && (waits || Object.keys(uploads).length)) next.payload.scheduledAt = new Date().toISOString();
   const when = postSchedule(next.payload);
   if (when) {
     const held = ([...sql.exec("SELECT COUNT(*) AS n FROM card WHERE kind = 'post' AND status = 'scheduled'")][0] as any).n;
@@ -1008,7 +1110,7 @@ async function approvePost(
     // ... and on somebody's own TikTok or YouTube only when that is who approved it (social.ts OWN_YES_NETWORKS)
     if (post.approver && networksOf(plan.targets).some((n) => n === "tiktok" || n === "youtube")) next.payload._approver = post.approver;
     const names = plan.targets.map((n) => post.publisher.label(n)).join(", ");
-    const result = `Scheduled${colleague ? ` by ${colleague.who}` : ""}: posts ${when.label}${names ? ` on ${names}` : ""}.`;
+    const result = `Scheduled${colleague ? ` by ${colleague.who}` : ""}: posts ${when.label}${names ? ` on ${names}` : ""}.${waits ? `\n${waits}` : ""}`;
     const moved = [...sql.exec(
       // Only the card as it was read: an edit or a colleague's decision
       // meanwhile wins (nothing reverted, no declined account put back)
@@ -1039,6 +1141,51 @@ async function approvePost(
   return "error" in out ? { error: out.error, card: card() } : { card: card() };
 }
 
+/** The videos that go ahead of what is still to post on the plan's networks,
+ *  each where it starts, by partKey */
+async function startsOf(publisher: PostPublisher, plan: PostPlan, payload: Record<string, unknown>, have: Record<string, VideoState> = {}): Promise<Record<string, VideoState>> {
+  const out: Record<string, VideoState> = {};
+  for (const n of publisher.startVideo ? plan.targets : []) {
+    for (const o of openParts(payload, n, plan.parts[n].replies.length)) {
+      const start = have[o.key] ? null : await publisher.startVideo!(n, o.payload);
+      if (start) out[o.key] = start;
+    }
+  }
+  return out;
+}
+/** What of the card isn't on this channel yet: the post (reply 0), then its
+ *  replies, each with its own images or video */
+function openParts(payload: Record<string, unknown>, channel: string, replies: number): { key: string; reply: number; payload: Record<string, unknown> }[] {
+  const from = (payload._posted as Record<string, string>)?.[channel] ? ((payload._refs as Record<string, string[]>)?.[channel]?.length ?? 1) : 0;
+  return Array.from({ length: Math.max(0, replies + 1 - from) }, (_, i) => from + i).map((reply) => ({ key: partKey(channel, reply), reply, payload: reply ? replyPayload(payload, reply - 1) : payload }));
+}
+
+/** The posts a card answers and quotes, for its approval: looked up again,
+ *  with what the founder read of them frozen (their words, and the files of
+ *  one that isn't out yet). waits: for what, when one isn't. */
+async function approvedParents(sql: any, payload: Record<string, unknown>, publisher: PostPublisher): Promise<{ parents: PostParents; waits: string } | { error: string }> {
+  const early = parentTimeProblem(sql, payload);
+  if (early) return { error: early };
+  const found = publisher.parents ? await publisher.parents(payload, (id) => parentCard(sql, id)) : { parents: parentsOf(payload) };
+  if ("error" in found) return found;
+  const parents: PostParents = {};
+  for (const key of PARENT_KEYS) {
+    if (!found.parents[key]) continue;
+    // As it was when this approval read the card, not as it became since
+    const { state: _s, files: _f, gone: _g, ...p } = { ...found.parents[key]!, ...(parentsOf(payload)[key]?.seen ? { seen: parentsOf(payload)[key]!.seen } : {}) };
+    const c = p.card && !p.id ? parentCard(sql, p.card) : null;
+    if (c && postPaths(c.payload).length && publisher.mediaFingerprint) {
+      const media = c.status !== "pending" && c.payload._mediaHash ? (c.payload._mediaHash as Record<string, string>) : await publisher.mediaFingerprint(c.payload);
+      if ("error" in media) return { error: `The post it ${key === "quote" ? "quotes" : "replies to"}: ${media.error}` };
+      p.media = media;
+    }
+    parents[key] = p;
+  }
+  const now = parentsState(sql, { ...payload, _parents: parents });
+  if (now.at === "gone") return { error: `${now.why} Reject this card, or make a new one.` };
+  return now.at === "waits" ? { parents, waits: now.why } : { parents: { ...parents, ...now.parents }, waits: "" };
+}
+
 /** What a post card says, as a hash: its text, thread, first comment,
  *  link, title, media, video, time, channels and per-network settings
  *  (not what code keeps). A colleague's approval form carries the one
@@ -1047,7 +1194,9 @@ export async function postContentHash(payload: Record<string, unknown>): Promise
   const keys = ["text", "thread", "firstComment", "link", "title", "media", "video", "scheduledAt", "timeZone", "channels", "tiktok", "youtube", "reddit"];
   const sorted = (v: unknown): unknown =>
     Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, sorted((v as Record<string, unknown>)[k])])) : v;
-  const body = JSON.stringify(keys.map((k) => [k, sorted(payload[k] ?? null)]));
+  // (only on a card that has them: the hash of any other stays what it was)
+  const parents = PARENT_KEYS.filter((k) => payload[k]).map((k) => [k, payload[k], parentsOf(payload)[k]?.seen ?? null]);
+  const body = JSON.stringify([...keys.map((k) => [k, sorted(payload[k] ?? null)]), ...parents]);
   const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body)));
   return [...d.slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -1172,8 +1321,10 @@ async function postPlan(
   for (const n of targets) {
     const why = posted[n] ? null : await publisher.cantPost(n, parts[n].text, payload, uploads[n]);
     if (why) return { error: why };
-    for (const r of parts[n].replies) {
-      const bad = publisher.cantReply ? await publisher.cantReply(n, r) : await publisher.cantPost(n, r, {});
+    for (const o of openParts(payload, n, parts[n].replies.length)) {
+      if (!o.reply) continue;
+      const r = parts[n].replies[o.reply - 1];
+      const bad = publisher.cantReply ? await publisher.cantReply(n, r, o.payload, uploads[o.key]) : await publisher.cantPost(n, r, o.payload, uploads[o.key]);
       if (bad) return { error: `${publisher.label(n)}, a reply: ${bad}` };
     }
   }
@@ -1193,6 +1344,8 @@ async function postClaimed(
   colleague?: { who: string; others: string[] },
   uploads: Record<string, VideoState> = {}
 ): Promise<{ ok: true } | { error: string }> {
+  // Never as a loose post: what it answers or quotes is out, and known
+  const loose = PARENT_KEYS.find((k) => next.payload[k] && !parentsOf(next.payload)[k]?.id);
   const p = next.payload as { _posted?: Record<string, string>; _ids?: Record<string, string>; _refs?: Record<string, string[]> };
   const posted: Record<string, string> = { ...(p._posted || {}) };
   const ids: Record<string, string> = { ...(p._ids || {}) };
@@ -1224,6 +1377,15 @@ async function postClaimed(
   };
   const postTo = async (n: string) => {
     const { text, replies } = plan.parts[n];
+    // A video of the thread that isn't there holds back all that is left of
+    // it: nothing goes out half
+    const open = openParts(next.payload, n, replies.length);
+    const bad = loose ? `The post it ${loose === "quote" ? "quotes" : "replies to"} isn't out yet: nothing was posted.` : open.filter((o) => o.reply && uploads[o.key]?.phase === "bad").map((o) => `${publisher.label(n)}, post ${o.reply + 1} of the thread: ${uploads[o.key].error || "its video wasn't uploaded. Approve again to retry."}`)[0];
+    if (bad) {
+      errors[n] = bad;
+      failed.push(bad);
+      return;
+    }
     if (!posted[n]) {
       let out: PostOutcome;
       try {
@@ -1250,7 +1412,7 @@ async function postClaimed(
       if (!chain.length || !publisher.reply) out = { error: `${publisher.label(n)} can't take its replies here.` };
       else {
         try {
-          out = await publisher.reply(n, chain, replies[i]);
+          out = await publisher.reply(n, chain, replies[i], replyPayload(next.payload, i), uploads[partKey(n, i + 1)]);
         } catch (e) {
           out = ourSide(n, e);
         }
@@ -1299,6 +1461,8 @@ const UPLOADED = "COALESCE(json_extract(payload, '$._upload'), '') NOT IN ('now'
 /** A scheduled post's video starts this long before its time (X keeps an
  *  upload for a day) */
 const UPLOAD_AHEAD_MS = 4 * 3600_000;
+/** ... and one this long past its time isn't used anymore (a post that waited for another) */
+const UPLOAD_KEEP_MS = 12 * 3600_000;
 /** An alarm's share of uploading (a step ends when it ends) */
 const UPLOAD_SLICE_MS = 20_000;
 /** Steps side by side: each holds a part of its file in memory (X: 8 MB,
@@ -1348,8 +1512,11 @@ export function nextUploadAt(sql: any): number | null {
   }
 }
 /** How far a channel's video is, as the card says it */
-const uploadLine = (label: string, s: VideoState): string =>
-  s.phase === "bad" ? `${label}: ${s.error}` : s.phase === "ok" ? `${label}: the video is ready` : `${label}: ${s.phase === "press" ? "making the video smaller" : "uploading the video"}, ${Math.floor(s.part * 10) * 10}%`;
+const uploadLine = (publisher: PostPublisher, key: string, s: VideoState): string => {
+  const { channel, reply } = partOf(key);
+  const label = `${publisher.label(channel)}${reply ? `, post ${reply + 1}` : ""}`;
+  return s.phase === "bad" ? `${label}: ${s.error}` : s.phase === "ok" ? `${label}: the video is ready` : `${label}: ${s.phase === "press" ? "making the video smaller" : "uploading the video"}, ${Math.floor(s.part * 10) * 10}%`;
+};
 
 /** The company's alarm (company-do.ts): the videos on their way to a network
  *  ahead of their post, a step each (UPLOADS_AT_ONCE side by side) until
@@ -1379,14 +1546,16 @@ async function stepUpload(sql: any, u: { card_id: string; channel: string; state
   }
   const publisher = publisherFor(all, row, payload._approver);
   // Taken off the card meanwhile (deletePost, an account that went): the others don't wait for it
-  if (payload._targets && !Object.prototype.hasOwnProperty.call(payload._targets, u.channel)) {
+  const { channel, reply } = partOf(u.channel);
+  if (payload._targets && !Object.prototype.hasOwnProperty.call(payload._targets, channel)) {
     sql.exec("DELETE FROM post_upload WHERE card_id = ? AND channel = ?", u.card_id, u.channel);
     settleUploads(sql, u.card_id, publisher);
     return;
   }
-  const mode = payload._replyMode?.[u.channel];
-  const { text } = postParts(payload, site, u.channel, mode === "chain" || mode === "comment" ? mode : null);
-  const { state, wait } = await publisher.videoStep!(u.channel, text, payload, JSON.parse(u.state));
+  const mode = payload._replyMode?.[channel];
+  const parts = postParts(payload, site, channel, mode === "chain" || mode === "comment" ? mode : null);
+  const [text, own] = reply ? [parts.replies[reply - 1] ?? "", replyPayload(payload, reply - 1)] : [parts.text, payload];
+  const { state, wait } = await publisher.videoStep!(channel, text, own, JSON.parse(u.state));
   const over = state.phase === "ok" || state.phase === "bad";
   // Only from the state this step began with: a new time meanwhile started over
   const kept = [...sql.exec("UPDATE post_upload SET state = ?, next_at = ? WHERE card_id = ? AND channel = ? AND state = ? RETURNING channel", JSON.stringify(state), over ? null : Date.now() + wait, u.card_id, u.channel, u.state)].length > 0;
@@ -1395,10 +1564,10 @@ async function stepUpload(sql: any, u: { card_id: string; channel: string; state
 /** The card says how far its videos are; all there, or failed for good: it can go out */
 function settleUploads(sql: any, id: string, publisher: PostPublisher): void {
   const now = uploadsOf(sql, id);
-  const lines = Object.entries(now).map(([ch, s]) => uploadLine(publisher.label(ch), s));
+  const lines = Object.entries(now).map(([ch, s]) => uploadLine(publisher, ch, s));
   // Its first line, and what isn't an upload's (an account that went: account-cards.ts)
   const [first, ...old] = String(getCard(sql, id)?.result || "").split("\n");
-  const kept = old.filter((l) => /: it no longer goes out there\.$/.test(l));
+  const kept = old.filter((l) => /: it no longer goes out there\.$|^It waits for the post it /.test(l));
   sql.exec("UPDATE card SET result = ? WHERE id = ? AND status = 'scheduled'", [first, ...kept, ...lines].join("\n").slice(0, 1000), id);
   if (Object.values(now).every((s) => s.phase === "ok" || s.phase === "bad")) {
     sql.exec("UPDATE card SET payload = CASE json_extract(payload, '$._upload') WHEN 'now' THEN json_set(payload, '$._upload', 'sent') ELSE json_remove(payload, '$._upload') END WHERE id = ? AND status = 'scheduled'", id);
@@ -1419,11 +1588,25 @@ export async function postDueScheduled(
   now = Date.now()
 ): Promise<{ id: string; title: string; error: string }[]> {
   const nowIso = new Date(now).toISOString();
-  const due = [...sql.exec(
-    `SELECT id FROM card WHERE kind = 'post' AND status = 'scheduled' AND json_valid(payload) AND json_extract(payload, '$.scheduledAt') <= ? AND ${UPLOADED} ORDER BY json_extract(payload, '$.scheduledAt') ASC LIMIT 20`,
-    nowIso
-  )] as { id: string }[];
   const failures: { id: string; title: string; error: string }[] = [];
+  // One whose parent went (rejected, deleted, changed since): back to the
+  // founder, never out as a loose post
+  const orphans = () => {
+    for (const w of waitingCards(sql)) {
+      if (w.state.at !== "gone") continue;
+      const why = `${w.state.why} Nothing was posted. Read it again: approve it as it is now, or reject it.`;
+      const back = [...sql.exec("UPDATE card SET status = 'pending', decided_at = NULL, payload = json_remove(payload, '$._after', '$._upload', '$._targets'" + (w.payload._after ? ", '$.scheduledAt'" : "") + "), result = ? WHERE id = ? AND status = 'scheduled' AND payload = ? RETURNING title", why, w.id, w.raw)][0] as { title: string } | undefined;
+      if (!back) continue;
+      dropUploads(sql, w.id);
+      failures.push({ id: w.id, title: back.title, error: why });
+    }
+  };
+  orphans();
+  const held = new Set(waitingCards(sql).filter((w) => w.state.at === "waits").map((w) => w.id));
+  const due = ([...sql.exec(
+    `SELECT id FROM card WHERE kind = 'post' AND status = 'scheduled' AND json_valid(payload) AND json_extract(payload, '$.scheduledAt') <= ? AND ${UPLOADED} ORDER BY json_extract(payload, '$.scheduledAt') ASC LIMIT ${MAX_SCHEDULED_POSTS}`,
+    nowIso
+  )] as { id: string }[]).filter((c) => !held.has(c.id)).slice(0, 20);
   const end = Date.now() + POST_SLICE_MS;
   for (const { id } of due) {
     if (Date.now() > end) break;
@@ -1438,14 +1621,21 @@ export async function postDueScheduled(
       continue;
     }
     if (typeof payload.scheduledAt !== "string" || payload.scheduledAt > nowIso || payload._upload === "now" || payload._upload === "wait") continue;
-    const { scheduledAt, _approver, _upload, ...rest } = payload;
+    const { scheduledAt, _approver, _upload, _after, ...rest } = payload;
+    // Its parent as it is at this moment (the next run says why, when it went)
+    if (hasParent(payload)) {
+      const now = parentsState(sql, payload);
+      if (now.at !== "posted") continue;
+      rest._parents = { ...parentsOf(payload), ...now.parents };
+    }
     rest._firedAt = nowIso;
     const next = { body: row.body as string, payload: rest };
     const claimed = [...sql.exec("UPDATE card SET payload = ?, status = 'sending', result = NULL WHERE id = ? AND status = 'scheduled' AND payload = ? RETURNING id", JSON.stringify(rest), id, row.payload)].length > 0;
     if (!claimed) continue;
     // Only what was sent from the files as this approval has them
-    const uploads = Object.fromEntries(Object.entries(uploadsOf(sql, id)).filter(([, s]) => s.version === approvedVersion(rest, s.path)));
-    const at = _upload === "sent" ? "After its video was uploaded" : `Scheduled for ${postSchedule({ scheduledAt, timeZone: rest.timeZone }, now)?.label || String(scheduledAt)}`;
+    // (one that waited long for another post: X lost its video meanwhile, so it goes again)
+    const uploads = hasParent(payload) && now - Date.parse(scheduledAt) > UPLOAD_KEEP_MS ? {} : Object.fromEntries(Object.entries(uploadsOf(sql, id)).filter(([, s]) => s.version === approvedVersion(rest, s.path)));
+    const at = _upload === "sent" ? "After its video was uploaded" : _after ? "Once the other post was out" : `Scheduled for ${postSchedule({ scheduledAt, timeZone: rest.timeZone }, now)?.label || String(scheduledAt)}`;
     let out: { ok: true } | { error: string };
     try {
       const only = rest._targets && typeof rest._targets === "object" ? (rest._targets as Record<string, string>) : undefined;
@@ -1453,13 +1643,9 @@ export async function postDueScheduled(
       const plan = await postPlan(rest, { ...post, publisher }, only, undefined, uploads);
       // A video that should have gone ahead and didn't (scheduled before
       // videos went to this network): it goes now, then the post
-      const missing: Record<string, VideoState> = {};
-      for (const n of "error" in plan || !publisher.startVideo ? [] : plan.targets) {
-        const start = uploads[n] || (rest._posted as Record<string, string>)?.[n] ? null : await publisher.startVideo!(n, rest);
-        if (start) missing[n] = start;
-      }
+      const missing = "error" in plan ? {} : await startsOf(publisher, plan, rest, uploads);
       if (Object.keys(missing).length) {
-        const back = [...sql.exec("UPDATE card SET payload = ?, status = 'scheduled', result = ? WHERE id = ? AND status = 'sending' RETURNING id", JSON.stringify({ ...payload, _upload: "now" }), `${at}: its video is uploaded first.`, id)].length > 0;
+        const back = [...sql.exec("UPDATE card SET payload = ?, status = 'scheduled', result = ? WHERE id = ? AND status = 'sending' RETURNING id", JSON.stringify({ ...payload, ...(hasParent(payload) ? { scheduledAt: nowIso } : {}), _upload: "now" }), `${at}: its video is uploaded first.`, id)].length > 0;
         if (back) setUploads(sql, id, { ...uploads, ...missing }, 0, rest);
         continue;
       }
@@ -1481,10 +1667,23 @@ export async function postDueScheduled(
   return failures;
 }
 
-/** When the next scheduled post is due (ms), or null. */
+/** The scheduled cards that answer or quote a post, and where that one is */
+function waitingCards(sql: any): { id: string; raw: string; payload: Record<string, unknown>; state: ReturnType<typeof parentsState> }[] {
+  const rows = [...sql.exec("SELECT id, payload FROM card WHERE kind = 'post' AND status = 'scheduled' AND json_valid(payload) AND (json_extract(payload, '$.replyTo') IS NOT NULL OR json_extract(payload, '$.quote') IS NOT NULL)")] as { id: string; payload: string }[];
+  return rows.map((r) => {
+    const payload = JSON.parse(r.payload) as Record<string, unknown>;
+    return { id: r.id, raw: r.payload, payload, state: parentsState(sql, payload) };
+  });
+}
+
+/** When the next scheduled post is due (ms), or null. One that waits for
+ *  another post isn't; one whose other post went is at once (it goes back). */
 export function nextScheduledPostAt(sql: any): number | null {
   try {
-    const r = [...sql.exec(`SELECT MIN(json_extract(payload, '$.scheduledAt')) AS at FROM card WHERE kind = 'post' AND status = 'scheduled' AND json_valid(payload) AND ${UPLOADED}`)][0] as { at: string | null } | undefined;
+    const waiting = waitingCards(sql);
+    if (waiting.some((w) => w.state.at === "gone")) return 0;
+    const held = JSON.stringify(waiting.filter((w) => w.state.at === "waits").map((w) => w.id));
+    const r = [...sql.exec(`SELECT MIN(json_extract(payload, '$.scheduledAt')) AS at FROM card WHERE kind = 'post' AND status = 'scheduled' AND json_valid(payload) AND ${UPLOADED} AND id NOT IN (SELECT value FROM json_each(?))`, held)][0] as { at: string | null } | undefined;
     const t = r?.at ? Date.parse(r.at) : NaN;
     return Number.isFinite(t) ? t : null;
   } catch {
@@ -1505,7 +1704,7 @@ export function reschedulePost(sql: any, slug: SiteRef, id: string, at: string |
     payload = JSON.parse(row.payload || "{}");
   } catch {}
   if (at === null) {
-    const { scheduledAt: _s, _approvedBy: _a, _approver: _o, _upload: _u, ...rest } = payload;
+    const { scheduledAt: _s, _approvedBy: _a, _approver: _o, _upload: _u, _after: _w, ...rest } = payload;
     const done = [...sql.exec("UPDATE card SET payload = ?, status = 'pending', decided_at = NULL, result = ? WHERE id = ? AND status = 'scheduled' RETURNING id", JSON.stringify(rest), "Unscheduled: approve it to post it now, or give it a new time.", id)].length > 0;
     if (done) dropUploads(sql, id);
     return done ? { card: formatCard(getCard(sql, id)) } : { error: "This card was just handled by someone else." };
@@ -1515,6 +1714,8 @@ export function reschedulePost(sql: any, slug: SiteRef, id: string, at: string |
   const marked = Object.keys(uploads).length ? { ...payload, _upload: "wait" } : payload;
   const checked = normalizePayload(sql, "post", { ...marked, scheduledAt: at, ...(timeZone !== undefined ? { timeZone } : {}) }, true);
   if ("error" in checked) return checked;
+  const early = parentTimeProblem(sql, checked.payload);
+  if (early) return { error: early };
   const when = postSchedule(checked.payload)!;
   // A colleague approved it for its old time: the new one waits for their
   // approval again (or the founder's), nothing frozen kept
@@ -1531,8 +1732,9 @@ export function reschedulePost(sql: any, slug: SiteRef, id: string, at: string |
     if (done) dropUploads(sql, id);
     return done ? { card: formatCard(getCard(sql, id)), reapprove: who } : { error: "This card was just handled by someone else." };
   }
+  const ahead = hasParent(checked.payload) ? parentsState(sql, checked.payload) : null;
   const on = String(row.result || "").match(/ on ([^\n]+)\.(?:\n|$)/)?.[1];
-  const done = [...sql.exec("UPDATE card SET payload = ?, result = ? WHERE id = ? AND status = 'scheduled' RETURNING id", JSON.stringify(checked.payload), `Scheduled: posts ${when.label}${on ? ` on ${on}` : ""}.`, id)].length > 0;
+  const done = [...sql.exec("UPDATE card SET payload = ?, result = ? WHERE id = ? AND status = 'scheduled' RETURNING id", JSON.stringify(checked.payload), `Scheduled: posts ${when.label}${on ? ` on ${on}` : ""}.${ahead?.at === "waits" ? `\n${ahead.why}` : ""}`, id)].length > 0;
   if (done) setUploads(sql, id, uploads, Date.parse(when.at), checked.payload);
   return done ? { card: formatCard(getCard(sql, id)) } : { error: "This card was just handled by someone else." };
 }

@@ -299,11 +299,12 @@
     return x;
   }
   // The video and images, made once per card (a render doesn't restart the video)
-  function mediaNode(c) {
-    var list = (c.post && c.post.media) || [];
+  // list: those of one post of its thread (at: which)
+  function mediaNode(c, list, at) {
+    list = list || (c.post && c.post.media) || [];
     if (!list.length) return null;
-    var key = list.map(function (m) { return m.url; }).join(" ");
-    var hit = mediaCache[c.id];
+    var key = list.map(function (m) { return m.url; }).join(" "), id = c.id + (at == null ? "" : "#" + at);
+    var hit = mediaCache[id];
     if (hit && hit.key === key) return hit.node;
     var box = el("div", "media");
     function hook(n, ok) {
@@ -332,7 +333,7 @@
       i.src = m.url;
       grid.appendChild(i);
     });
-    mediaCache[c.id] = { key: key, node: box };
+    mediaCache[id] = { key: key, node: box };
     return box;
   }
   // "Tue 9:00 (Europe/Amsterdam)": the server's label, or in the host's zone when the server's is UTC only
@@ -355,6 +356,7 @@
     if (c.from === "customer email" || c.from === "connected agent" || c.from === "a call") head.appendChild(el("span", "from", "from " + c.from));
     card.appendChild(head);
     card = card.appendChild(el("div", "msg"));
+    (c.post.about || []).forEach(function (a) { card.appendChild(el("div", "meta", a.label + " " + a.where + (a.text ? ": \"" + plain(a.text) + "\"" : ""))); });
     if (editing && !networks) textBox(card, c);
     else card.appendChild(el("div", "caption", texts[c.id] != null ? texts[c.id] : editable(c)));
     var m = mediaNode(c);
@@ -363,6 +365,8 @@
       var r = el("div", "reply", t);
       r.setAttribute("aria-label", "Post " + (i + 2));
       card.appendChild(r);
+      var own = mediaNode(c, (c.post.threadMedia || []).filter(function (x) { return x.post === i; }), i);
+      if (own) card.appendChild(own);
     });
     if (c.post.firstComment) {
       var fc = el("div", "reply", c.post.firstComment);

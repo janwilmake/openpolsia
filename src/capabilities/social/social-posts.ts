@@ -26,6 +26,7 @@
 //   the app. A scheduled post is cancelled instead. Only on the founder's
 //   clear word (the tools' descriptions say so).
 import { tool } from "ai";
+import { hasParent, parentsState } from "./post-parent";
 import { z } from "zod/v4";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { POST_CHANNELS, channelNetwork, isAccountChannel, postSchedule, reschedulePost } from "../../platform/cards";
@@ -60,14 +61,13 @@ import { mastodonDelete, mastodonStats } from "./social-mastodon";
 import { deleteTelegram } from "./social-telegram";
 import { deleteDiscord } from "./social-discord";
 import { deleteMore } from "./social-more";
+import { X_READS_PER_DAY, withToken } from "./x-read";
 import { open } from "../../platform/secrets";
 import { emailColleagues } from "./social-team";
 
 export const STATS_TTL_MS = 60 * 60_000;
 /** Reads of numbers at the networks, per company and UTC day (a batch counts once) */
 export const STATS_FETCHES_PER_DAY = 200;
-/** X's posts read for numbers, per company and UTC day (X bills each) */
-export const X_READS_PER_DAY = 500;
 /** Posts deleted at the networks, per company and UTC day */
 export const DELETES_PER_DAY = 50;
 /** The overview's line per network: this many days */
@@ -100,6 +100,8 @@ export interface PostRow {
   at: string;
   /** scheduled: as the founder reads it */
   when?: string;
+  /** scheduled: for which other post it waits (post-parent.ts) */
+  waits?: string;
   url: string | null;
   text: string;
   /** Replies posted after it (a thread, a first comment) */
@@ -138,6 +140,8 @@ export function postRows(sql: any, connected: string[], opts: { card?: string; n
     const channels: string[] = Array.isArray(p.channels) ? p.channels : [];
     const text = excerpt(p.text);
     const when = c.status === "scheduled" ? postSchedule(p) : null;
+    const other = when && hasParent(p) ? parentsState(sql, p) : null;
+    const waits = other && other.at !== "posted" ? other.why : "";
     for (const n of channels) {
       const net = channelNetwork(n) || n;
       if (opts.network && n !== opts.network && net !== opts.network) continue;
@@ -153,7 +157,7 @@ export function postRows(sql: any, connected: string[], opts: { card?: string; n
           ...(replies ? { replies } : {}),
           ...(errors[n] ? { error: errors[n] } : {})
         });
-      } else if (when && (connected.includes(n) || (!isAccountChannel(n) && p._targets?.[n]))) rows.push({ ...base, status: "scheduled", at: when.at, when: when.label, url: null });
+      } else if (when && (connected.includes(n) || (!isAccountChannel(n) && p._targets?.[n]))) rows.push({ ...base, status: "scheduled", at: when.at, when: when.label, ...(waits ? { waits } : {}), url: null });
       else if (errors[n]) rows.push({ ...base, status: "failed", at: c.decided_at || c.created_at, url: null, error: errors[n] });
     }
   }
@@ -178,25 +182,6 @@ export function rootRef(network: string, url: string, refs: string[] | undefined
   }
   return null;
 }
-/** A request with the account's token; on a 401 the token is renewed once
- *  (when it can be) and the request sent again, before the account is
- *  marked to connect again. */
-export async function withToken(env: Env, row: AccountRow, send: (token: string) => Promise<Answer>): Promise<Answer | { error: string }> {
-  let token = await accessToken(env, row);
-  if (typeof token !== "string") return token;
-  let r = await send(token);
-  if (r.status === 401 && row.refresh_enc) {
-    token = await accessToken(env, row, true);
-    if (typeof token !== "string") return token;
-    r = await send(token);
-  }
-  if (r.status === 401) {
-    await markReconnect(env.DB, row);
-    return { error: reconnectLine(row.network) };
-  }
-  return r;
-}
-
 const atUri = (ref: string) => {
   const m = ref.split(" ")[0].match(/^at:\/\/(did:[a-z0-9:._-]{1,200})\/app\.bsky\.feed\.post\/([A-Za-z0-9._~:-]{1,512})$/);
   return m ? { uri: m[0], repo: m[1], rkey: m[2] } : null;

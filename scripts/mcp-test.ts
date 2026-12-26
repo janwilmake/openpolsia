@@ -7167,7 +7167,7 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     // Its row is nobody's: an account deleted after a handover takes no post along
     assert.equal(entryOf(w4).user_id, "");
     // On somebody else's own TikTok: the reason and Reject, no Post (the click is refused too: notTheirs)
-    const held = postPartHTML({ companyName: "Acme", postsOn: ["TikTok (Anna)"], notFromHere: [], markOnly: false, when: null, text: "Hi", thread: [], firstComment: null, link: null, title: null, media: [], settings: [], consent: null, seen: "0", to: "0", note: null }, "/approvals/x", "Only Anna can approve this.");
+    const held = postPartHTML({ companyName: "Acme", postsOn: ["TikTok (Anna)"], notFromHere: [], markOnly: false, when: null, text: "Hi", thread: [], parents: [], firstComment: null, link: null, title: null, media: [], settings: [], consent: null, seen: "0", to: "0", note: null }, "/approvals/x", "Only Anna can approve this.");
     assert.match(held, /Only Anna can approve this\./);
     assert.doesNotMatch(held, /value="approve"/);
     assert.match(held, /value="reject"/);
@@ -7804,7 +7804,7 @@ const prose = (text: string) => text.replace(/```(?!text)[a-z]*\n[\s\S]*?```/g, 
 /** Words that look like tool names (camelCase) and aren't: tool parameters (library methods after a dot are skipped) */
 /** The skills /mcp serves (the checks here connect there): without the unreleased ones */
 const SERVED_NAMES = SKILL_NAMES.filter((n) => !UNRELEASED_SKILLS.includes(n));
-const NOT_TOOLS = new Set(["sayAt", "zoomAt", "markAt", "voiceAt", "setReject", "handleAuth", "verifyHuman", "nextStep", "fontUrl", "autoCharge", "monthlyTopUp", "getUser", "signOutUsers", "needsReply", "saidNo", "contactedVia", "contentType", "fullPage", "screenshotOf", "printBackground", "weeklyReview", "postalAddress", "phoneRequest", "addressSid", "bundleSid", "customerName", "postalCode", "areaCode", "dailyBudgetUsd", "totalCapUsd", "landingUrl", "notRestricted", "longHeadlines", "inviteUrl", "inviteText", "inviteSubject", "chatPerDay", "salesVatRate", "viewBox", "previewOnly", "liveMode", "setUp", "followUpOf", "founderAsks", "suggestedSkipDays", "dryRun", "withDomains", "withPayments", "saveCard", "paidBy", "firmkitDns", "bareDomain", "wwwAddress", "buyUrl", "dnsHere", "neededFor", "localPart", "makeDefault", "goLive", "idFromName", "firstComment", "emailConfirmed", "timeZone", "scheduledAt", "appApprovals", "supportPhone", "monthMax", "eventId", "ageMin", "oneLiner", "userAgent", "userAgentContains", "customerData", "forwardMail", "fromUrl", "serveFiles", "expiresAt"]);
+const NOT_TOOLS = new Set(["replyTo", "sayAt", "zoomAt", "markAt", "voiceAt", "setReject", "handleAuth", "verifyHuman", "nextStep", "fontUrl", "autoCharge", "monthlyTopUp", "getUser", "signOutUsers", "needsReply", "saidNo", "contactedVia", "contentType", "fullPage", "screenshotOf", "printBackground", "weeklyReview", "postalAddress", "phoneRequest", "addressSid", "bundleSid", "customerName", "postalCode", "areaCode", "dailyBudgetUsd", "totalCapUsd", "landingUrl", "notRestricted", "longHeadlines", "inviteUrl", "inviteText", "inviteSubject", "chatPerDay", "salesVatRate", "viewBox", "previewOnly", "liveMode", "setUp", "followUpOf", "founderAsks", "suggestedSkipDays", "dryRun", "withDomains", "withPayments", "saveCard", "paidBy", "firmkitDns", "bareDomain", "wwwAddress", "buyUrl", "dnsHere", "neededFor", "localPart", "makeDefault", "goLive", "idFromName", "firstComment", "emailConfirmed", "timeZone", "scheduledAt", "appApprovals", "supportPhone", "monthMax", "eventId", "ageMin", "oneLiner", "userAgent", "userAgentContains", "customerData", "forwardMail", "fromUrl", "serveFiles", "expiresAt"]);
 const modernHeaders = (method: string) => ({ "mcp-protocol-version": "2026-07-28", "mcp-method": method });
 const modernBody = (id: number, method: string, params: Record<string, unknown> = {}) => ({
   jsonrpc: "2.0",
@@ -7866,7 +7866,7 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
     // edit-video's template is copied by a script, read only when that fails
     // start-my-business, grow and launch also hold the tools' details (apps.md, domains-and-email.md, social.md, payments.md; env.COMPANY in customer-login.md;
     // start-my-business's move-company.md, served only at /mcp/latest)
-    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 162_000 : name === "launch" ? 104_000 : name === "start-my-business" ? 128_000 : name === "edit-video" ? 128_000 : 50_000), `${name}: ${total} bytes`);
+    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 163_000 : name === "launch" ? 104_000 : name === "start-my-business" ? 128_000 : name === "edit-video" ? 128_000 : 50_000), `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);

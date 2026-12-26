@@ -18,7 +18,7 @@
 //
 // Keyed by the tool's name as tools/list has it. tool: the working tool
 // behind it, when tool-surface.ts lists it under another name (moveToCompany
-// is move). Top-level input properties only.
+// is move). A field inside an input property: fields.
 //
 // The other way round (LATEST_UNLISTED): a listed tool /mcp keeps that the
 // code replaced. /mcp/latest doesn't list it; a call to it still answers
@@ -38,7 +38,13 @@ export interface Unreleased {
   /** The working tools behind such a value (an action's, tool-surface.ts)
    *  -> the value: hidden by their own name too */
   tools?: Readonly<Record<string, string>>;
+  /** Fields inside an input property ("payload.quote"), as /mcp has them:
+   *  null (it hasn't it) or its schema there. A call that gives one, or a
+   *  value that schema doesn't take (a list of texts with something else in
+   *  it), is refused; only where the call's own arguments are these. */
+  fields?: { in: Readonly<Record<string, FieldSchema | null>>; only?: Readonly<Record<string, string>> };
 }
+export type FieldSchema = Readonly<{ description: string; type: "array"; items: Readonly<{ type: "string" }> }>;
 
 export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   // An EU company on the owner's choice (research/eu-region.md)
@@ -55,6 +61,14 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   // The company's own Linux computer (tools/computer.ts), for now only for
   // companies of the platform's own founder
   computer: { whole: true },
+  // A post on X that answers or quotes another one (social/post-parent.ts),
+  // and a thread whose posts have their own images or video
+  requestApproval: {
+    fields: {
+      in: { "payload.replyTo": null, "payload.quote": null, "payload.thread": { description: "post: up to 10 posts after the first (a thread)", type: "array", items: { type: "string" } } },
+      only: { kind: "post" }
+    }
+  },
   // The skill for it (UNRELEASED_SKILLS)
   readSkill: { values: { skill: ["edit-video"] } }
 };
@@ -96,6 +110,7 @@ export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
   ],
   uploadLink: [["; the answer's largeFiles command takes files up to 5 GB with a card, 100 MB without", ""]],
   requestApproval: [
+    ["On X a post can answer (replyTo) or quote another one, also a card not posted yet: it then goes out after that one. ", ""],
     [" One video per post, on every network but Reddit and Google Business Profile: up to 5 GB, uploaded and made smaller here where the network needs it.", ""],
     [". Not here yet: uploadFiles or uploadLink", ""],
     ["post: its video, a company file (MP4, MOV or WebM); tiktok and youtube need it here", "post on tiktok or youtube: a company file (MP4, MOV or WebM)"]
@@ -154,6 +169,8 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
   ],
   // socialMedia engagement (#869)
   "grow/social.md": [
+    ["Each fits the network's length. On X each can have its own images or video: {\"text\", \"media\", \"alt\"} in place of the text (such a card goes only to X). When one fails, approving again posts only the rest.", "Each fits the network's length."],
+    ["- `replyTo` (X only): the post it answers, by link or id. X lets apps answer only the account's own posts (old ones too) and posts that mention or quote the account. Any other, also one of the founder's other account: quote it.\n- `quote` (X only): any post, by link or id. It goes at the end of the text as that post's link (25 characters), with your own images or video.\n- Both also take the id of a post card not posted yet, also one for another account: it goes out right after that one, or at its own later time; each is approved apart. If that one is rejected, deleted or changed, this one comes back to the founder. The other post can't be changed on a card: make a new one.\n", ""],
     ["(Pins with one image or video and the link)", "(Pins with one image and the link)"],
     ["WebP; 5 MB each) or one video of up to 20 minutes (6 hours with X Premium).", "WebP; 5 MB each), no video."],
     ["WebP; 1 MB each) or one video of up to 10 minutes.", "WebP; 1 MB each), no video."],
