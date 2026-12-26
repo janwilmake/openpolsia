@@ -11,10 +11,10 @@ import { fileObjects, doSql } from "./file-index-fakes";
 import { openUploads, s3Error, s3Parts } from "./s3-fakes";
 import { regionEnv } from "../src/platform/region-files";
 import { fileTrashHandler, handleFilesApi } from "../src/capabilities/files/files-api";
-import { copyCompanyFilesPage, copyDocFilesPage, sweepTrashCopies, trashDocumentsAndFiles, trashFolder, withDocFiles } from "../src/capabilities/files/doc-files";
+import { copyCompanyFilesPage, copyDocFilesPage, trashDocumentsAndFiles, trashFolder, unlistedTrash, withDocFiles } from "../src/capabilities/files/doc-files";
 import { moveObject } from "../src/capabilities/files/copy-object";
-import { forgetRunning } from "../src/capabilities/shell/queue";
-import { copyAppFilesPage } from "../src/capabilities/files/files-cron";
+import { forgetRunning, oneAtATime } from "../src/capabilities/shell/queue";
+import { copyAppFilesPage, reconcileFileUsage } from "../src/capabilities/files/files-cron";
 import { CompanyTrash, DOCUMENT_TRASH, addTrash, TRASH_SQL, forgetBusy } from "../src/platform/trash";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
 
@@ -344,7 +344,26 @@ const failIndex = (id: string, op: string, times = 1) => {
 };
 const DAYS = 86400_000;
 /** The company's object asked by the reconcile */
-const sweep = (id: string, days: number) => sweepTrashCopies({ sql: sqlOf(id), env, companyId: id }, clock + days * DAYS);
+const unlisted = async (id: string, days: number) => {
+  const lines: any[] = [];
+  const log = console.log;
+  console.log = (x: any) => void lines.push(JSON.parse(x));
+  try {
+    return { ids: await unlistedTrash({ sql: sqlOf(id), env, companyId: id }, clock + days * DAYS), lines };
+  } finally {
+    console.log = log;
+  }
+};
+/** The 20 seconds of a queue, and the 30 of the reconcile, as 20 ms */
+const soon = async <T>(work: () => Promise<T>): Promise<T> => {
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = ((f: any, ms: any, ...a: any[]) => real(f, ms === 20_000 || ms === 30_000 ? 20 : ms, ...a)) as any;
+  try {
+    return await work();
+  } finally {
+    globalThis.setTimeout = real;
+  }
+};
 
 for (const size of [GB, 1000]) {
   await test(`two deletes of one file at once (${size} bytes), its row missing, the index failing: one has it, listed and counted, and it comes back`, async () => {
@@ -373,10 +392,11 @@ await test("a delete that waited while the file went and an older one came back:
   store("c1", "a.mp4", GB);
   // The second delete looks before the first one is done, and has its turn after the restore
   const [first, back, second] = await Promise.all([api("c1", "DELETE", "a.mp4"), trash("c1").restore(old), api("c1", "DELETE", "a.mp4")]);
-  assert.equal(first.status, 200);
   assert.ok(!(back as any).error);
-  assert.ok([200, 404, 409].includes(second.status));
-  assert.equal(def.objects.get(`c1/trash/${first.trashed[0].id}`)!.size, GB);
+  // (either one may be first)
+  assert.ok([first, second].every((d) => [200, 404, 409].includes(d.status)));
+  const has = [first, second].flatMap((d) => d.trashed ?? []).map((t: any) => t.id);
+  assert.ok(has.some((id) => def.objects.get(`c1/trash/${id}`)?.size === GB && entriesOf("c1").includes(id)), def.keys().join());
 });
 
 await test("no row at the trash key, no delete: the file stays, in words anyone understands", async () => {
@@ -439,7 +459,7 @@ await test("onto its own name: refused, nothing deleted", async () => {
   assert.deepEqual(def.keys(), ["c1/files/a.mp4"]);
 });
 
-await test("deleteDocuments with a lost answer: a copy in its entry stays listed; one nobody lists goes after 8 days, with its row; what an entry or an upload has stays", async () => {
+await test("deleteDocuments with a lost answer: a copy in its entry stays listed; one nobody lists is logged after 8 days and stays; what an entry or an upload has isn't logged", async () => {
   fresh();
   store("c1", "m/a.mp4", GB);
   const d = { sql: sqlOf("c1"), env, companyId: "c1" };
@@ -457,11 +477,102 @@ await test("deleteDocuments with a lost answer: a copy in its entry stays listed
     def.set(`c1/trash/${id}`, 5);
   }
   raw.prepare("INSERT INTO mcp_upload_part VALUES (?)").run("!" + upload);
-  assert.equal(await sweep("c1", 7), 0);
-  assert.equal(await sweep("c1", 9), 1);
-  assert.deepEqual(def.keys(), [...kept, `c1/trash/${upload}`].sort());
-  assert.ok(!rows("c1").some(([k]) => k === `c1/trash/${stray}`));
+  // (one in an entry's folder: its path isn't logged)
+  const folder = "33333333-3333-4333-8333-333333333333";
+  def.set(`c1/trash/${folder}/m/secret-name.pdf`, 7);
+  assert.deepEqual(await unlisted("c1", 7), { ids: [], lines: [] });
+  const there = def.keys(), counted = rows("c1");
+  const u = await unlisted("c1", 9);
+  assert.deepEqual(u.ids, [stray, folder]);
+  assert.deepEqual(u.lines, [
+    { trash_unlisted: "c1", key: `c1/trash/${stray}`, files: 1, bytes: 5, days: 9 },
+    { trash_unlisted: "c1", key: `c1/trash/${folder}`, files: 1, bytes: 7, days: 9 },
+    { trash_unlisted_total: "c1", copies: 2, files: 2, bytes: 12, entries: listed.length }
+  ]);
+  sqlOf("c1").exec("DELETE FROM trash");
+  assert.equal((await unlisted("c1", 9)).lines.at(-1).entries, 0);
+  assert.deepEqual([def.keys(), rows("c1")], [there, counted], "nothing deleted");
+  assert.ok(kept.every((k) => there.includes(k)));
   raw.exec("DELETE FROM mcp_upload_part");
+});
+
+await test("R2 never answers a delete: the next ones say busy, none runs beside it, and the path works again once it ends", async () => {
+  fresh();
+  store("c1", "a.mp4", GB);
+  const head = def.head.bind(def);
+  let hung: (() => void) | null = null;
+  def.head = async (k: string) => {
+    // (the move's own first look, not trash()'s)
+    if (k.startsWith("c1/trash/") && !hung) await new Promise<void>((r) => (hung = r));
+    return head(k);
+  };
+  try {
+    const first = api("c1", "DELETE", "a.mp4");
+    while (!hung) await new Promise((r) => setImmediate(r));
+    await soon(async () => {
+      for (let i = 0; i < 3; i++) {
+        const next = await api("c1", "DELETE", "a.mp4");
+        assert.equal(next.status, 409);
+        assert.match(JSON.stringify(next), /busy.*try again/);
+      }
+    });
+    assert.deepEqual([def.keys(), copies], [["c1/files/a.mp4"], 0], "nothing was done");
+    (hung as any)();
+    assert.equal((await first).status, 200);
+    store("c1", "a.mp4", GB + 1);
+    assert.equal((await api("c1", "DELETE", "a.mp4")).status, 200);
+    assert.equal(entriesOf("c1").length, 2);
+  } finally {
+    def.head = head;
+  }
+});
+
+await test("a queue that gave up waiting: the next one still waits for the work that runs", async () => {
+  let go!: () => void;
+  let running = 0, most = 0;
+  const work = (until?: Promise<void>) => async () => {
+    most = Math.max(most, ++running);
+    await until;
+    running--;
+    return true;
+  };
+  const first = oneAtATime("k", work(new Promise<void>((r) => (go = r))));
+  assert.equal(await oneAtATime("k", work(), 5), null);
+  assert.equal(await oneAtATime("k", work(), 5), null);
+  const last = oneAtATime("k", work());
+  go();
+  assert.deepEqual([await first, await last, most], [true, true, 1]);
+});
+
+await test("the reconcile: a company whose object never answers about its trash is checked, and the next one too", async () => {
+  fresh();
+  store("c1", "a.txt", 5);
+  store("c2", "a.txt", 5);
+  raw.exec("DELETE FROM file_reconcile");
+  const asked: string[] = [];
+  const ns = {
+    ...index.ns,
+    idFromName: (n: string) => index.ns.idFromName(n),
+    get: (id: any) => {
+      const stub: any = index.ns.get(id);
+      return { fileIndex: (c: any, x: any) => stub.fileIndex(c, x), unlistedTrash: (c: string) => (asked.push(c), c === "c1" ? new Promise(() => {}) : Promise.resolve([])) };
+    }
+  };
+  const done = await soon(() => reconcileFileUsage({ ...env, COMPANY_DO: ns } as any, { only: ["c1", "c2"] }));
+  assert.deepEqual(done.map((r) => r.company), ["c1", "c2"]);
+  assert.deepEqual(asked, ["c1", "c2"]);
+  assert.equal((raw.prepare("SELECT COUNT(*) AS n FROM file_reconcile WHERE checked_at IS NOT NULL").get() as any).n, 2);
+});
+
+await test("a delete while an upload to the path is counted and not stored yet: the upload keeps its row", async () => {
+  fresh();
+  store("c1", "a.mp4", GB);
+  const row = { key: "c1/files/a.mp4", size: 77, ver: "upload", updated_at: "2026-12-26" };
+  index.rows("c1").set(row);
+  const d = await api("c1", "DELETE", "a.mp4");
+  assert.equal(d.status, 200);
+  def.set(row.key, 77);
+  assert.deepEqual(rows("c1"), [["c1/files/a.mp4", 77], [`c1/trash/${entriesOf("c1")[0]}`, GB]]);
 });
 
 await test("400 random storms (fixed seed): deletes, folder deletes, restores and uploads at once, lost answers, failures, missing rows, restarts: no file lost or unlisted, and every entry comes back", async () => {
@@ -572,10 +683,11 @@ await test("400 random storms (fixed seed): deletes, folder deletes, restores an
       }
       trashedRuns += before.size ? 1 : 0;
       for (const v of before) assert.ok(safe().has(v), `${at}: ${v} lost by a restore`);
-      // What nobody lists goes, and nothing else
-      await sweep("c1", 9);
-      assert.ok(def.keys().filter((x) => x.startsWith("c1/trash/")).every((x) => entriesOf("c1").includes(x.split("/")[2])), at);
-      for (const v of before) assert.ok(safe().has(v), `${at}: ${v} swept`);
+      // What nobody lists is logged, all of it and nothing else, and stays
+      const keys = def.keys();
+      const strays = keys.filter((x) => x.startsWith("c1/trash/")).map((x) => x.split("/")[2]).filter((id) => !entriesOf("c1").includes(id));
+      assert.deepEqual((await unlisted("c1", 9)).ids.sort(), [...new Set(strays)].sort(), at);
+      assert.deepEqual(def.keys(), keys, at);
     }
   } finally {
     Object.assign(def, keep);

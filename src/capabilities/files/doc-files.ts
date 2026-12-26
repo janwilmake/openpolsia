@@ -31,7 +31,6 @@
 import { FilesError, filePathError, forgetObjects, newVer, storageBlocked, type FilesBindings, type FilesTier } from "./files";
 import { MovableFiles, copyForMove, isCopyOf, moveObject } from "./copy-object";
 import { fileIndex } from "./file-index";
-import { inTurn } from "../shell/queue";
 import { BINARY_TYPES, IMAGE_EXTS, base64TypeOf, isBase64Path } from "./image-types";
 import { imageBytes } from "./images";
 import { MAX_IMAGE_BYTES, toBase64 } from "../../platform/doc-store";
@@ -678,41 +677,50 @@ export async function purgeDocFilesOf(env: DocFilesEnv, companyId: string, entry
   }
 }
 
-/** How old a trash copy that nothing lists is before it goes: older than
- *  the trash keeps anything, should it be the only one after all */
+/** How old a copy in the trash folder that nothing lists is before it is
+ *  logged: older than the trash keeps anything */
 const UNLISTED_MS = (TRASH_DAYS + 1) * 86400_000;
-/** Copies in the company's trash folder that no entry has (a move cut off,
- *  or whose file was written meanwhile: copy-object.ts) deleted. In the
- *  company DO (the reconcile asks, files-cron.ts), each with its key's
- *  turn, so no move goes on with it meanwhile. An id any entry mentions, or
- *  a large upload still has (mcp-upload-large.ts "~<id>", "!<id>"), stays. */
-export async function sweepTrashCopies(d: { sql: any; env: DocFilesEnv; companyId: string; onSize?: (delta: number) => void }, now = Date.now()): Promise<number> {
+/** Ids logged one by one per company and run; the total has them all */
+const UNLISTED_LINES = 100;
+/** Copies in the company's trash folder that no entry has: logged, never
+ *  deleted. One can be a file's only copy: before 26 Dec 2026 a delete took
+ *  the original away before it wrote the entry. In the company DO (the
+ *  reconcile asks, files-cron.ts). An id any entry mentions, or a large
+ *  upload still has (mcp-upload-large.ts "~<id>", "!<id>"), is listed. The
+ *  log has the key up to the id (a file's path in an entry stays out). */
+export async function unlistedTrash(d: { sql: any; env: DocFilesEnv; companyId: string }, now = Date.now()): Promise<string[]> {
   const bucket = d.env.FILES;
-  if (!bucket) return 0;
+  if (!bucket) return [];
   const prefix = `${d.companyId}/trash/`;
-  const index = fileIndex(d.env, d.companyId);
-  const listed = (id: string) => [...d.sql.exec("SELECT 1 FROM trash WHERE id = ? OR instr(data, ?) > 0 LIMIT 1", id, id)].length > 0;
-  const old = (o: R2Object | null) => !!o && now - o.uploaded.getTime() > UNLISTED_MS;
-  let n = 0;
+  const listed = async (id: string) =>
+    [...d.sql.exec("SELECT 1 FROM trash WHERE id = ? OR instr(data, ?) > 0 LIMIT 1", id, id)].length > 0 ||
+    !!(await d.env.DB.prepare("SELECT 1 AS x FROM mcp_upload_part WHERE trash_id IN (?1, ?2) LIMIT 1").bind("~" + id, "!" + id).first());
+  /** By id; null: listed */
+  const found = new Map<string, { files: number; bytes: number; days: number } | null>();
   let cursor: string | undefined;
   do {
     const r = await bucket.list({ prefix, limit: 1000, ...(cursor ? { cursor } : {}) });
     for (const o of r.objects) {
       const id = o.key.slice(prefix.length).split("/")[0];
-      if (!id || !old(o) || listed(id)) continue;
-      if (await d.env.DB.prepare("SELECT 1 AS x FROM mcp_upload_part WHERE trash_id IN (?1, ?2) LIMIT 1").bind("~" + id, "!" + id).first()) continue;
-      await inTurn(o.key, async () => {
-        if (!old(await bucket.head(o.key)) || listed(id)) return;
-        await bucket.delete(o.key);
-        const bytes = await forgetObjects(index, [o.key]);
-        if (bytes) d.onSize?.(-bytes);
-        n++;
-      });
+      const age = now - o.uploaded.getTime();
+      if (!id || age <= UNLISTED_MS) continue;
+      if (!found.has(id)) found.set(id, (await listed(id)) ? null : { files: 0, bytes: 0, days: 0 });
+      const f = found.get(id);
+      if (!f) continue;
+      f.files++;
+      f.bytes += o.size;
+      f.days = Math.max(f.days, Math.floor(age / 86400_000));
     }
     cursor = r.truncated ? (r as { cursor?: string }).cursor : undefined;
   } while (cursor);
-  if (n) console.log(JSON.stringify({ trash_copies_swept: d.companyId, n }));
-  return n;
+  const out = [...found].flatMap(([id, f]) => (f ? [{ id, ...f }] : []));
+  for (const { id, ...f } of out.slice(0, UNLISTED_LINES)) console.log(JSON.stringify({ trash_unlisted: d.companyId, key: prefix + id, ...f }));
+  if (out.length) {
+    // (entries 0: the company has old copies and no trash entry at all)
+    const entries = Number(([...d.sql.exec("SELECT COUNT(*) AS n FROM trash")] as { n: number }[])[0]?.n) || 0;
+    console.log(JSON.stringify({ trash_unlisted_total: d.companyId, copies: out.length, files: out.reduce((t, f) => t + f.files, 0), bytes: out.reduce((t, f) => t + f.bytes, 0), entries }));
+  }
+  return out.map((f) => f.id);
 }
 
 /** The document trash (trash.ts DOCUMENT_TRASH) with the binary files of

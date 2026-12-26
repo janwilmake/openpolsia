@@ -4,8 +4,8 @@
 // Behind late(): serving an app needs none of it.
 
 import { FilesError, MB, ScopedFiles, exactly, guessContentType, maxFileBytes, newVer, tooLargeError, trashFileKey, type FileInfo, type FilesBindings, type TrashedFile } from "./files";
-import { fileIndex, type FileIndex } from "./file-index";
-import { inTurn } from "../shell/queue";
+import { fileIndex, type FileIndex, type FileRow } from "./file-index";
+import { FILE_BUSY, oneAtATime } from "../shell/queue";
 import { isRegionFiles } from "../../platform/region-files";
 import { r2CopyUpload, r2S3Ready, type CopyUpload } from "../../platform/r2-presign";
 
@@ -188,23 +188,28 @@ export interface MoveOptions {
  *  stays, with its row ("changed"); what is left is the moment between that
  *  last look and the delete, which R2 has no condition for. Null when
  *  there is nothing at `from` (any more: another call took it). Moves from
- *  or to the same key wait for each other (in the company's object). */
+ *  or to the same key wait for each other (in the company's object), at
+ *  most 20 seconds each: then it is busy, and nothing was done. */
 export async function moveObject(env: FilesBindings, from: string, to: string, opts: MoveOptions = {}): Promise<R2Object | null | "taken" | "changed"> {
   const bucket = env.FILES;
   if (!bucket) throw new FilesError(503, "Files aren't available right now.");
   if (from === to) throw new FilesError(400, "The file has that name already.");
   const [a, b] = [from, to].sort();
   try {
-    return await inTurn(a, () => inTurn(b, () => moveNow(bucket, opts.index ?? fileIndex(env, from.slice(0, from.indexOf("/"))), from, to, opts)));
+    const done = await oneAtATime(a, () => oneAtATime(b, async () => ({ is: await moveNow(bucket, opts.index ?? fileIndex(env, from.slice(0, from.indexOf("/"))), from, to, opts) })));
+    if (!done) throw new FilesError(409, FILE_BUSY);
+    return done.is;
   } catch (e) {
     throw failed(e, "The file couldn't be moved right now. Try again.");
   }
 }
 async function moveNow(bucket: R2Bucket, index: FileIndex, from: string, to: string, opts: MoveOptions): Promise<R2Object | null | "taken" | "changed"> {
   // (a file keeps its version when it moves)
-  const row = (await index.rows([from]))[0];
+  let row: FileRow | undefined = (await index.rows([from]))[0];
   const c = await copyObject(bucket, from, to, opts);
   if (!c || typeof c === "string") return c;
+  // (another size: an upload's, counted and not stored yet; it stays)
+  if (row && row.size !== c.from.size) row = undefined;
   /** `to` is nobody else's: this call made it, at a key only it has */
   const mine = c.made && !opts.resume;
   const early = await bucket.head(from);
@@ -212,7 +217,7 @@ async function moveNow(bucket: R2Bucket, index: FileIndex, from: string, to: str
     // Another call that goes on with this copy counts it before it deletes
     // the original. So: not counted and the original only written since, it
     // is nobody's. With the original gone it may be all there is, and stays
-    // (sweepTrashCopies, once nothing lists it)
+    // (logged by unlistedTrash, once nothing lists it)
     if (mine || (early && c.made && !(await index.rows([to])).length)) await bucket.delete(to);
     return early ? "changed" : null;
   }

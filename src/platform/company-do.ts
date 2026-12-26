@@ -261,12 +261,12 @@ export class CompanyDO extends DurableObject<Env> {
     return (await late()).moveDocFilesHere({ sql: this.ctx.storage.sql, env: this.env, companyId, onSize: (d) => this.apps.noteFilesDelta(d) }, { max: Number(o?.max) || undefined });
   }
 
-  /** Copies in the trash folder that nothing lists (doc-files.ts, asked by reconcileFileUsage). */
-  async sweepTrashCopies(companyId: string): Promise<number> {
+  /** Log the copies in the trash folder that nothing lists (doc-files.ts, asked by reconcileFileUsage). */
+  async unlistedTrash(companyId: string): Promise<string[]> {
     await this.regionGate();
-    if (!this.hasApps() || (await this.ctx.storage.get("companyId")) !== companyId) return 0;
+    if (!this.hasApps() || (await this.ctx.storage.get("companyId")) !== companyId) return [];
     await this.ensureInit();
-    return (await late()).sweepTrashCopies({ sql: this.ctx.storage.sql, env: this.env, companyId, onSize: (d) => this.apps.noteFilesDelta(d) });
+    return (await late()).unlistedTrash({ sql: this.ctx.storage.sql, env: this.env, companyId });
   }
 
   /** An app's preview address now (it holds the preview's token: never in

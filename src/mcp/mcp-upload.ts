@@ -55,7 +55,7 @@ import { FilesError, MAX_FILE_BYTES, ScopedFiles, maxFileBytes, sizeLabel, trash
 import { r2S3Ready } from "../platform/r2-presign";
 import { SESSION_MS, largeUploadCommand } from "./mcp-upload-large";
 import { MovableFiles } from "../capabilities/files/copy-object";
-import { inTurn } from "../capabilities/shell/queue";
+import { FILE_BUSY, oneAtATime } from "../capabilities/shell/queue";
 import { docFilePathError, docFiles, folderDocFileSizes, listDocFiles, moveDocsIntoEntry, noteEntryFiles, trashDocFilesInto, trashFolder } from "../capabilities/files/doc-files";
 import { MAX_TRASH_DOCUMENTS, addTrash, trashReplaced, trashRow, type Trashed } from "../platform/trash";
 import { chatAt, chatNote } from "../platform/chat-note";
@@ -604,8 +604,9 @@ const sameBytes = (a: Uint8Array, b: Uint8Array) => a.byteLength === b.byteLengt
 export const isMacFile = (rel: string) => /(^|\/)(\._[^/]*|\.DS_Store)$/.test(rel);
 /** One after the other per file (company and path): what a path holds is
  *  read, kept in the trash and replaced without another upload in between.
- *  The large uploads' /done (mcp-upload-large.ts) takes the same lock */
-export const onePathAtATime = <T>(companyId: string, title: string, fn: () => Promise<T>): Promise<T> => inTurn(`path ${companyId}/${title.normalize("NFC")}`, fn);
+ *  The large uploads' /done (mcp-upload-large.ts) takes the same lock.
+ *  Null: busy for too long, not done */
+export const onePathAtATime = <T>(companyId: string, title: string, fn: () => Promise<T>): Promise<T | null> => oneAtATime(`path ${companyId}/${title.normalize("NFC")}`, fn);
 
 /** Unpack an upload into the folder (see the top of this file). The worker
  *  checked the link and the grant; this runs in the company DO. body: what
@@ -941,13 +942,14 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   };
   const addedFiles: string[] = [];
   let filesAside = 0;
+  const busy = (p: { rel: string }) => notSaved.push({ path: p.rel, reason: FILE_BUSY });
   for (const p of filePlan) {
     if (!bucket) {
       notSaved.push({ path: p.rel, reason: `${p.why}: such files go to company files, which aren't available here` });
       continue;
     }
     if (p.doc) {
-      await onePathAtATime(d.companyId, p.title, async () => {
+      const done = await onePathAtATime(d.companyId, p.title, async () => {
         let replaced = false;
         try {
           const files = docFiles(d.env!, d.companyId, { tier, onSize: (delta) => d.apps?.noteFilesDelta(delta) });
@@ -985,9 +987,10 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
           notSaved.push({ path: p.rel, reason: `${p.why}, so it goes to company files, but ${msg.charAt(0).toLowerCase() + msg.slice(1)}${replaced ? `. The earlier file is in the trash: restoreFromTrash {id: "${uploadEntry}"} puts it back` : ""}` });
         }
       });
+      if (done === null) busy(p);
       continue;
     }
-    await onePathAtATime(d.companyId, p.title, async () => {
+    const done = await onePathAtATime(d.companyId, p.title, async () => {
       let inTrash: string | null = null;
       try {
         const m = p.title.match(/^apps\/([^/]+)\/(.+)$/);
@@ -1054,6 +1057,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
         });
       }
     });
+    if (done === null) busy(p);
   }
 
   // The documents whose new version is a file now that is stored

@@ -41,7 +41,7 @@ export { beginDropZone, receiveUpload } from "./mcp/mcp-upload";
 export { asRefusal, confirmAppUpload, finishLargeUpload, signAppUpload, signLargeUpload } from "./mcp/mcp-upload-large";
 export { companyTrash } from "./mcp/tools/context";
 export { coldLocal } from "./capabilities/files/file-index-cold";
-export { folderDocFilesBase64, moveDocFilesHere, sweepTrashCopies } from "./capabilities/files/doc-files";
+export { folderDocFilesBase64, moveDocFilesHere, unlistedTrash } from "./capabilities/files/doc-files";
 export { founderCard } from "./platform/founder-cards";
 // The texts of a budget alert (company-do.ts budgetAlert: once a month at most)
 export { budgetAlertText, payerAlertText } from "./platform/budget-alert";

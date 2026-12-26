@@ -79,7 +79,7 @@
 import type { Env } from "../platform/types";
 import { MAX_SAVED_DOC_BYTES, newTitleError } from "../platform/doc-store";
 import { MovableFiles, copyObject, isCopyOf } from "../capabilities/files/copy-object";
-import { inTurn } from "../capabilities/shell/queue";
+import { FILE_BUSY, oneAtATime } from "../capabilities/shell/queue";
 import { FILE_DAILY_OPS, FilesError, MAX_KEY_BYTES, trashFileKey, type TrashedFile, type FilesEnv, blockedText, filePathError, fileQuotaBytes, forgetObjects, guessContentType, maxFileBytes, sizeLabel, storageBlocked, trashedFileName, type FilesTier } from "../capabilities/files/files";
 import { fileIndex } from "../capabilities/files/file-index";
 import { addTrash } from "../platform/trash";
@@ -373,14 +373,15 @@ function companyFiles(d: McpDeps, tier: FilesTier): MovableFiles {
 }
 /** Where a part's link writes: the company's staging, in its region */
 export const stagingKey = (companyId: string, linkHash: string) => `${LARGE_STAGING_FOLDER}/${companyId}/${linkHash.slice(0, 16)}/${crypto.randomUUID()}`;
+const SIGN_BUSY = "Another list of this company's files is still being checked. Try again in a moment.";
 /** One /sign at a time in a company's object: the limits checked and
- *  reserved together (two at once could both pass them) */
-const oneSign = <T>(companyId: string, fn: () => Promise<T>): Promise<T> => inTurn(`sign ${companyId}`, fn);
+ *  reserved together (two at once could both pass them). Null: busy */
+const oneSign = <T>(companyId: string, fn: () => Promise<T>): Promise<T | null> => oneAtATime(`sign ${companyId}`, fn);
 
 /** /sign in the company DO: each file checked (see the top), the session
  *  started or continued, the links. */
-export function signLargeUpload(d: McpDeps, caller: McpCaller, x: { linkHash: string; files: { path: string; size: number }[] }): Promise<SignAnswer> {
-  return oneSign(d.companyId, () => signLocked(d, caller, x));
+export async function signLargeUpload(d: McpDeps, caller: McpCaller, x: { linkHash: string; files: { path: string; size: number }[] }): Promise<SignAnswer> {
+  return (await oneSign(d.companyId, () => signLocked(d, caller, x))) ?? { status: 503, error: SIGN_BUSY, lines: [] };
 }
 async function signLocked(d: McpDeps, caller: McpCaller, x: { linkHash: string; files: { path: string; size: number }[] }): Promise<SignAnswer> {
   const env = d.env;
@@ -900,7 +901,9 @@ export async function finishLargeUpload(d: McpDeps, x: { linkHash: string; final
       await adoptPart(p);
       return false;
     });
-    if (outOfTime) {
+    if (outOfTime === null && x.only !== undefined) throw new FilesError(409, FILE_BUSY);
+    // (busy with another pass: it and the rest next time)
+    if (outOfTime !== false) {
       for (const q of todo.slice(i)) pending.add(q.title);
       retry = true;
       break;
@@ -985,8 +988,10 @@ export interface AppUploadUrl {
 }
 
 /** env.FILES.uploadUrl in the company DO. Throws FilesError when refused. */
-export function signAppUpload(d: McpDeps, x: { app: string; env: string; path: string; size: number; contentType?: string }): Promise<AppUploadUrl> {
-  return oneSign(d.companyId, () => signAppLocked(d, x));
+export async function signAppUpload(d: McpDeps, x: { app: string; env: string; path: string; size: number; contentType?: string }): Promise<AppUploadUrl> {
+  const url = await oneSign(d.companyId, () => signAppLocked(d, x));
+  if (!url) throw new FilesError(503, SIGN_BUSY);
+  return url;
 }
 async function signAppLocked(d: McpDeps, x: { app: string; env: string; path: string; size: number; contentType?: string }): Promise<AppUploadUrl> {
   const env = d.env;
