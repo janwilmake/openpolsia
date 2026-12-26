@@ -200,11 +200,12 @@ export interface Around {
 }
 const noWindow = (): Window => ({ visitors: 0, signups: 0, payments: 0, paid: {} });
 
-/** Items done (after they were planned) at least 14 days ago, not counted
+/** Items done (after they were planned) at least 15 days ago, not counted
  *  yet: their before and after kept (around) */
 async function countAround(db: D1Database, now: number): Promise<number> {
   const due = `WITH due AS (SELECT company_id, item, done_at FROM setup_item WHERE around IS NULL AND was_open = 1 AND done_at IS NOT NULL AND done_at <= ?1 ORDER BY done_at LIMIT ${AROUND_MAX})`;
-  const bind = iso(now - AROUND_DAYS * DAY);
+  // (a day more: the last day after is in company_traffic_day by then)
+  const bind = iso(now - (AROUND_DAYS + 1) * DAY);
   const [list, traffic, pay] = await Promise.all([
     db.prepare(`${due} SELECT company_id, item, done_at FROM due`).bind(bind).all<{ company_id: string; item: string; done_at: string }>(),
     db
@@ -263,7 +264,7 @@ export interface ItemMeasure {
   doneAlready: number;
   /** Median days from planned to done (the ones open when planned); null: none */
   medianDays: number | null;
-  /** Done at least 14 days ago with their before and after counted */
+  /** Done at least 15 days ago with their before and after counted */
   counted: number;
   /** Medians per company of the 14 days */
   visitors: { before: number; after: number } | null;

@@ -250,10 +250,10 @@ await test("the 14 days before and after: kept once they are over, from company_
   charge("ch4", 2, { currency: "usd", captured: 500 });
   charge("ch5", 3, { mode: "test" });
   charge("ch6", 14.1);
-  // Not yet: 13 days after
-  assert.equal((await measureSetup({ DB }, { now: done + 13 * DAY }))!.counted, 0);
+  // Not yet: 14 days after (the last day's visitors may still come in)
+  assert.equal((await measureSetup({ DB }, { now: done + 14 * DAY }))!.counted, 0);
   assert.equal(one("c1", "booking").around, null);
-  const r = (await measureSetup({ DB }, { now: done + 14 * DAY }))!;
+  const r = (await measureSetup({ DB }, { now: done + 15 * DAY }))!;
   assert.equal(r.counted, 1, "booking only: site was done already when it came in");
   const a: Around = JSON.parse(one("c1", "booking").around);
   assert.deepEqual(a, {
