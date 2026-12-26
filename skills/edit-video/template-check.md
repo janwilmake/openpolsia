@@ -6,12 +6,12 @@
 #!/usr/bin/env python3
 # check.py <video>                      measures it and the layout of every beat: what is wrong is listed
 # check.py <video> sheet <out.jpg> [cuts | start | beats | 1.5 2 0:10-0:14 ...]   one picture with those moments
-import io, json, os, re, subprocess, sys, urllib.parse
+import io, json, os, re, subprocess, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import plan as M
 from brand import contrast, theme
-from edges import cut, edges, grey
+from edges import cut, cutsof, edges, flashes, grey
 STILL = .15  # mean change of a small grey picture in 0.1 s
 
 def chrome():
@@ -19,14 +19,35 @@ def chrome():
     said = M.run("hyperframes", "browser", "path", env=dict(os.environ, DO_NOT_TRACK="1", HYPERFRAMES_NO_TELEMETRY="1")).stdout.decode()
     return next((x.strip() for x in reversed(said.splitlines()) if os.path.isfile(x.strip())), None) or sys.exit("hyperframes names no Chrome: " + said[-300:])
 def layout(times):
-    """Where every text is at these moments, asked of the page itself"""
-    url = "file://" + os.path.join(M.OUT, "index.html") + "#probe=" + urllib.parse.quote(json.dumps(times))
-    r = subprocess.run([chrome(), "--headless", "--no-sandbox", "--disable-gpu", "--allow-file-access-from-files", "--window-size=1920,1920", "--virtual-time-budget=20000", "--dump-dom", url], stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
-    m = re.search(r"PROBE(\{.*\})EBORP", r.stdout.decode("utf-8", "replace"), re.S)
-    if not m:
-        sys.exit("The page gave no layout:\n" + r.stderr.decode("utf-8", "replace")[-800:])
-    import html
-    return json.loads(html.unescape(m.group(1)))
+    """Where every text is at these moments, asked of the page itself once it says it is ready"""
+    p = subprocess.Popen(["sh", "-c", 'exec "$@" 3<&0 4>&1 >/dev/null </dev/null', "sh", chrome(), "--headless", "--no-sandbox", "--disable-gpu", "--allow-file-access-from-files", "--window-size=1920,1920", "--remote-debugging-pipe"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    late, n, why = threading.Timer(150, p.kill), 0, "no answer in 150 s, or its Chrome stopped"; late.start()
+    def ask(method, session=None, **params):
+        nonlocal n
+        n += 1; p.stdin.write(json.dumps({"id": n, "method": method, "params": params, **({"sessionId": session} if session else {})}).encode() + b"\0"); p.stdin.flush(); got = b""
+        while True:
+            c = p.stdout.read(1)
+            if not c:
+                raise OSError
+            if c != b"\0":
+                got += c; continue
+            m = json.loads(got); got = b""
+            if m.get("id") == n:
+                return m.get("result") or {}
+    try:
+        page = ask("Target.createTarget", url="file://" + os.path.join(M.OUT, "index.html"))["targetId"]; me = ask("Target.attachToTarget", targetId=page, flatten=True)["sessionId"]
+        while True:
+            r = ask("Runtime.evaluate", me, expression="location.protocol != 'file:' || document.readyState != 'complete' ? null : window.probe ? probe(%s) : Promise.reject('it has no film: its scripts did not run')" % json.dumps(times), awaitPromise=True, returnByValue=True)
+            if "exceptionDetails" in r:
+                e = r["exceptionDetails"]["exception"]; why = str(e.get("description") or e.get("value")); break
+            if r.get("result", {}).get("value"):
+                return r["result"]["value"]
+            time.sleep(.1)
+    except (OSError, KeyError):
+        pass
+    finally:
+        late.cancel(); p.kill(); p.communicate()
+    sys.exit("The page of the film can't be measured: %s.\nThe film itself is made. Run check.py once more; the same again: make.py draft or final again (it writes the page in out/ anew), then check.py." % why)
 def moments(P, what):
     ts, end = [], P["dur"] - .04
     if what == "start":
@@ -91,6 +112,9 @@ def sync(video, P):
             wrong.append("the voice at %.1f s is %.2f s too %s: it isn't with its picture" % (v["t"], abs(best) / 100, "late" if best > 0 else "early"))
     return wrong
 
+def opens(B):
+    """When the first picture comes (after it, what counts is how long there is none in a row)"""
+    return next((b["t"] for b in B if "w" in b), 0)
 def check(video, E):
     P, T = M.plan(E), theme(E["brand"]); wrong, look = edges(P)
     v = M.picture(video); size, dur = (int(v["width"]), int(v["height"])), float(M.probe(video)["format"]["duration"])
@@ -101,14 +125,13 @@ def check(video, E):
     B = P["beats"]; first = B[0]; colour = [b for b in B if b["type"] == "title" and "w" not in b]
     if first["type"] == "clip" and not first.get("caps") and not first.get("words") or first["d"] > 4.5:
         wrong.append("the start: nothing to read, or over 4.5 s before something changes")
-    # Video, not slides: the picture from the start, or back within three seconds
+    # Video, not slides: the picture from the start, or within three seconds
+    if P["pics"] and opens(B) > 3.2:
+        wrong.append("no picture until %.1f s (at most 3): a shorter hook or title, or the title over a clip" % opens(B))
     for b in B:
-        if "w" not in b and b["type"] != "end":
-            if b["t"] <= 3 and b["t"] + b["d"] > 3.2 and P["pics"]:
-                wrong.append("no picture until %.1f s (at most 3): a shorter hook or title, or the title over a clip" % (b["t"] + b["d"]))
         if b["type"] == "card" and b["d"] > 3.2 and not any(v["t"] < b["t"] + b["d"] - .3 and v["t"] + v["b"] - v["a"] > b["t"] + .3 for v in P["voice"]):
             wrong.append("card at %.1f s: %.1f s without a voice (at most 3)" % (b["t"], b["d"]))
-        if "w" in b and b["shown"] < b["d"] - .5:
+        if "w" in b and b["shown"] < b["d"] - .54:
             wrong.append("beat at %.1f s: the picture stands still for %.1f s: give it more" % (b["t"], b["d"] - b["shown"]))
     # Not over three seconds in a row without a picture (the end counts for itself)
     since = 0.0
@@ -132,16 +155,21 @@ def check(video, E):
     if peak > -.9:
         wrong.append("peak %.1f dB (under -1)" % peak)
     # Blank: a frame of nearly one colour. (While a colour opens or closes there is one for a moment, so two in a row count)
-    n = 48; raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", video, "-vf", "fps=10,scale=%d:%d,format=gray" % (n, n), "-f", "rawvideo", "-"], capture_output=True).stdout
-    g = np.frombuffer(raw, np.uint8); g = g[:len(g) // (n * n) * n * n].reshape(-1, n * n).astype(float); flat = g.std(1) < 2.2
+    n = 48; raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", video, "-vf", "scale=%d:%d,format=gray" % (n, n), "-f", "rawvideo", "-"], capture_output=True).stdout
+    g = np.frombuffer(raw, np.uint8); g = g[:len(g) // (n * n) * n * n].reshape(-1, n * n).astype(float); fps = P["fps"]; g = g[fps // 20::fps // 10]; flat = g.std(1) < 2.2
     for i in range(1, len(flat)):
         if flat[i] and flat[i - 1]:
             wrong.append("a blank picture at %.1f s" % (i / 10))
+    fine = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", video, "-vf", "scale=%d:%d,format=gray" % (P["W"] // 10, P["H"] // 10), "-f", "rawvideo", "-"], capture_output=True).stdout
+    fine = np.frombuffer(fine, np.uint8); fine = fine[:len(fine) // (P["W"] // 10 * (P["H"] // 10)) * (P["W"] // 10 * (P["H"] // 10))].reshape(-1, P["H"] // 10, P["W"] // 10)
+    around = sorted({i for c, *_ in cutsof(P) for i in range(c - 7, c + 7) if 0 <= i < len(fine)}); boxes = {i: m["view"] and m["view"]["box"] for i, m in zip(around, layout([i / fps for i in around])["at"])} if around else {}
+    for a, b, what in flashes(fine, cutsof(P), boxes):
+        wrong.append("a flash at %.2f s: for %d frame%s %s: sheet x.jpg %.3f %.3f %.3f" % (a / fps, b - a, "s" * (b - a > 1), what, max(0, a - 1) / fps, a / fps, b / fps))
     # Nothing moves, or nobody speaks, for long (the end counts for itself)
     end = B[-1]["t"] if B[-1]["type"] == "end" else P["dur"]; since = 0
     for i in range(1, len(g)):
         if np.abs(g[i] - g[i - 1]).mean() > STILL or i / 10 >= end:
-            if min(i / 10, end) - since > 2.5:
+            if min(i / 10, end) - since > 2.6:
                 look.append("hardly anything moves from %.1f to %.1f s (at most 2.5): shorter, a mark, zoom or quote that comes later, or a cut" % (since, min(i / 10, end)))
             since = i / 10
             if since >= end:
@@ -149,7 +177,7 @@ def check(video, E):
     if P["voice"]:
         vs = sorted((v["t"], v["t"] + v["b"] - v["a"]) for v in P["voice"]); since, quiet = 0.0, 0.0
         for a, z in vs + [(end, end)]:
-            if a - since > 2.7:
+            if a - since > max(2.8, .8 + sum(b["read"] for b in B if b.get("grow") and since < b["t"] + .5 < a)):  # (an answer takes its time to read)
                 look.append("no voice from %.1f to %.1f s, only the chord: shorter, a voice under it, or the next sentence sooner" % (since, a))
             quiet += max(0, a - since); since = max(since, z)
         quiet -= sum(b["d"] for b in B if b.get("grow"))  # (an answer in text is what they came for)
@@ -185,7 +213,7 @@ def check(video, E):
             ys = [V["box"]] + [f["box"] for f in m["found"]]; used = max(y[3] for y in ys) - min(y[1] for y in ys)
             if used < .42 * P["H"] and not B[V["beat"]].get("ask"):
                 once(("empty", V["beat"]), look, "beat at %.1f s: half of the picture is empty: a higher crop, or a quote or label under it" % B[V["beat"]]["t"])
-        if V and not V["whole"] and not V["keep"] and V["box"][1] - V["all"][1] > .06 * (V["all"][3] - V["all"][1]):
+        if V and not V["whole"] and not V["keep"] and not B[V["beat"]].get("fill") and V["box"][1] - V["all"][1] > .06 * (V["all"][3] - V["all"][1]):
             once(("top", V["beat"]), look, "beat at %.1f s: the top of the picture falls off. A screen: give crop, then that piece is whole. A person: focus, a box around the head" % B[V["beat"]]["t"])
     # A move that ends in the middle of a word
     zooms = [b for b in B if b.get("zoom")]

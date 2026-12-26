@@ -10,10 +10,10 @@
 #   stills 1.2 5.6 ...        those moments at full size, without making the film
 #   draft [out.mp4]           small and quick; final [out.mp4]: full size
 # check.py looks at the result.
-import base64, json, os, re, shutil, subprocess, sys
+import base64, json, math, os, re, shutil, subprocess, sys
 import numpy as np
 from brand import fonts, theme
-from plan import CLOCK, HERE, OUT, SR, has, pcm, picture, plan, probe, run
+from plan import CLOCK, HERE, OUT, SR, around, has, pcm, picture, plan, probe, run
 
 MARKS = {"de": "„“", "cs": "„“", "pl": "„”", "fr": ("« ", " »"), "es": "«»", "it": "«»", "pt": "“”", "ru": "«»", "sv": "””", "fi": "””", "da": "»«"}
 
@@ -26,7 +26,14 @@ def take(raw, to):
     print("%s: %s x %s, %.1f s%s" % (to, v["width"], v["height"], float(probe(to)["format"]["duration"]), "" if has(to, "audio") else ", without sound"))
 
 # ---- the picture: every piece of a clip in its place, private parts covered before anything else sees them
-def film(P, k, cover):
+def shade(p):
+    """The colour next to each box that hide covers, from the first frame of that piece: no bar is seen"""
+    if not p["hide"]:
+        return []
+    path = os.path.join(HERE, p["clip"]); s = picture(path); w, h = int(s["width"]), int(s["height"])
+    g = np.frombuffer(run("ffmpeg", "-v", "error", "-ss", "%.3f" % p["a"], "-i", path, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-").stdout, np.uint8)[:w * h * 3].reshape(h, w, 3)
+    return [([math.floor(r[0]), math.floor(r[1]), math.ceil(r[2]) + 1, math.ceil(r[3]) + 1], "0x%02x%02x%02x" % tuple(int(v) for v in around(g, r))) for r in p["hide"]]
+def film(P, k):
     (bw, bh), fps = P["base"], P["fps"]; bw, bh = int(bw * k) // 2 * 2, int(bh * k) // 2 * 2
     size, total, at = bw * bh * 3 // 2, round(P["dur"] * fps), 0
     empty = bytes([24]) * (bw * bh) + bytes([128]) * (bw * bh // 2)
@@ -36,7 +43,7 @@ def film(P, k, cover):
         for _ in range(a - at):
             out.stdin.write(empty)
         x, y, w, h = p["crop"]; tw, th = (min(m, int(v * k) // 2 * 2 + 2) for v, m in zip(p["to"], (bw, bh)))
-        vf = "".join("drawbox=%d:%d:%d:%d:color=%s:t=fill," % (*r, cover.replace("#", "0x")) for r in p["hide"]) + "crop=%d:%d:%d:%d,scale=%d:%d:out_color_matrix=bt709:out_range=tv,pad=%d:%d:0:0,setpts=(PTS-STARTPTS)/%s,fps=%d,format=yuv420p" % (w, h, x, y, tw, th, bw, bh, p["speed"], fps)
+        vf = ("format=gbrp," if p["hide"] else "") + "".join("drawbox=%d:%d:%d:%d:color=%s:t=fill," % (*r, c) for r, c in shade(p)) + "crop=%d:%d:%d:%d,scale=%d:%d:out_color_matrix=bt709:out_range=tv,pad=%d:%d:0:0,setpts=(PTS-STARTPTS)/%s,fps=%d,format=yuv420p" % (w, h, x, y, tw, th, bw, bh, p["speed"], fps)
         src = subprocess.Popen(["ffmpeg", "-nostdin", "-v", "quiet", "-ss", "%.3f" % p["a"], "-t", "%.3f" % (p["b"] - p["a"] + .05), "-i", os.path.join(HERE, p["clip"]), "-an", "-vf", vf, "-f", "rawvideo", "-"], stdout=subprocess.PIPE)
         now = empty
         for _ in range(b - a):
@@ -113,7 +120,7 @@ def make(E, to, small, stills=()):
         f.write(page)
     for f in ("parts.js", "film.js", "draw.js"):
         shutil.copy(os.path.join(HERE, f), OUT)
-    film(P, k, T["cover"]); sound(P, E.get("sound", "soft"))
+    film(P, k); sound(P, E.get("sound", "soft"))
     env = dict(os.environ, DO_NOT_TRACK="1", HYPERFRAMES_NO_TELEMETRY="1", HYPERFRAMES_SKIP_SKILLS="1")
     if to:
         mute = os.path.join(OUT, "mute.mp4")
@@ -131,9 +138,14 @@ if __name__ == "__main__":
         E = json.load(open(os.path.join(HERE, "film.json"), encoding="utf-8"))
         P = plan(E)
         if what == "stills":
-            make(E, None, False, more); sys.exit("At full size, in stills/: " + ", ".join(sorted(f for f in os.listdir(os.path.join(HERE, "stills")) if f.endswith((".png", ".jpg")))))
+            from edges import leaks
+            print("".join("WRONG %s\n" % x for x in leaks(P)), end=""); make(E, None, False, more); sys.exit("At full size, in stills/: " + ", ".join(sorted(f for f in os.listdir(os.path.join(HERE, "stills")) if f.endswith((".png", ".jpg")))))
         if what != "plan":
-            to = (more or [what + ".mp4"])[0]; make(E, to, what == "draft"); print(to)
+            from edges import leaks
+            seen = leaks(P)
+            if seen and what == "final":
+                sys.exit("No film: what hide covers may show.\n" + "\n".join("WRONG " + x for x in seen))
+            print("".join("WRONG %s\n" % x for x in seen), end=""); to = (more or [what + ".mp4"])[0]; make(E, to, what == "draft"); print(to)
         for b in P["beats"]:
             print("%6.2f %5.2f s  %-5s %s" % (b["t"], b["d"], b["type"], " ".join(w[0] for c in b.get("caps", []) for w in c["words"]) or " ".join(w[0] for w in b.get("words", [])) or b.get("title") or b.get("text", "")))
         print("%6.2f s in all" % P["dur"])
@@ -193,7 +205,7 @@ def theme(b):
         veil += .02
     worst = blend("#ffffff", shade, veil); own = contrast(color, blend("#ffffff", "#14130f", .56)) >= 1.5 and contrast(color, "#14130f") >= 4.5  # (its own colour behind a word there, or white)
     return {"pill": color if own else "#ffffff", "onPill": on if own else color if contrast(color, "#ffffff") >= 4.5 else "#14130f", "night": "#14130f", "dim": .56, "capSoft": blend("#14130f", "#ffffff", .78), "shade": shade, "veil": round(veil, 2), "lit": "#ffffff", "litSoft": blend(shade, "#ffffff", .6), "pick": color if pale and contrast(color, worst) >= 3 else "#ffffff", "paper": paper, "ink": ink, "color": color, "on": on, "accent": accent, "line": color if contrast(color, paper) >= 2 else accent,
-        "soft": blend(paper, ink, .32), "onSoft": blend(color, on, .46), "card": card, "cover": blend(paper, ink, .2),
+        "soft": blend(paper, ink, .32), "onSoft": blend(color, on, .46), "card": card,
         "edge": "rgba(255,255,255,.10)" if dark else "rgba(20,19,15,.05)", "shadow": "rgba(0,0,0,.55)" if dark else "rgba(20,19,15,.16)"}
 
 # ---- fonts: open ones only, from Fontsource (npm), with every script they have

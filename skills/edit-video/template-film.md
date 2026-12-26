@@ -47,8 +47,9 @@ function words(b, parent, x, w, h, max, y, by, colours, i) {
   const e = el("hook", parent), top = b.type === "title" && !(b.w && b.say.h) ? sign(e, w, tall ? 54 : 44) : null, more = top ? top.offsetHeight + 34 : 0, t = el("t", e);
   css(e, { left: x, width: w, color: colours.after }); if (top) top.style.marginBottom = "34px";
   const ws = setLines(t, b.words, w, h - more, max);
+  if (!i) for (const o of ws) if (o.s.parentNode === ws[0].s.parentNode) o.a = -1; // (the film's first frame is its thumbnail: its first line is full)
   e.alone = t.alone; const at = by === "foot" ? y - e.offsetHeight : by === "middle" ? y - e.offsetHeight / 2 : y; css(e, { top: at }); b.under = at + e.offsetHeight;
-  b.big = e; item(e, i ? b.t + 0.02 : -1, b.t + b.d + (isFull(b) && !isFull(B[i + 1] || {}) ? 0.3 : 0), { up: 0, d: 0.01, leave: 0.15, hook: ws, colours, parts: top ? [top] : [], step: 0, first: 0.05 });
+  b.big = e; item(e, i ? b.t : -1, b.t + b.d + (isFull(b) && !isFull(B[i + 1] || {}) ? 0.3 : 0), { up: 0, d: 0.01, leave: 0.15, hook: ws, colours, parts: top ? [top] : [], step: 0, first: 0.05 });
   return at;
 }
 
@@ -126,14 +127,15 @@ function build() {
       const texts = b.say.h + sayH + (talks && sayH ? gap * 0.6 : 0);
       if (aside) Object.assign(box, card ? { w: 880 } : beside(r));
       // A screen: whole, with room under or beside it for what is said, quoted or on the card
-      const R = b.whole ? screen(r, a, !wide ? 0 : card ? (talks ? Math.max(720, S.talk) : 720) : (texts || b.ask) && S.talk, card ? (tall ? 460 : 320) + more : b.ask ? (tall ? 560 : 330) : texts, gap) : null;
-      if (R) { box = { x: R.x, y: R.y, w: R.w, h: R.h }; aside = !!R.aside; if (!card && !aside && !b.ask) box.y += (a.h - box.h - (texts && texts + gap)) / 2; }
+      // (in vertical the line is at the top and the apps' names at the foot: a little under the middle looks like the middle)
+      const low = tall ? 0.66 : 0.5, R = b.whole ? screen(r, a, !wide ? 0 : card ? (talks ? Math.max(720, S.talk) : 720) : (texts || b.ask) && S.talk, card ? (tall ? 460 : 320) + more : b.ask ? (tall ? 560 : 330) : texts, gap) : null;
+      if (R) { box = { x: R.x, y: R.y, w: R.w, h: R.h }; aside = !!R.aside; if (!card && !aside && !b.ask) box.y += (a.h - box.h - (texts && texts + gap)) * low; }
       if (b.ask) {
         // A question by voice: its words large, by its bubble
         // (now and then on the brand's colour, so that four questions aren't four times the same picture)
         const A = R.words, last = B.slice(0, i).findLast((x) => x.ask); b.split = !!last && !last.split && !isFull(B[i - 1]) && !B[i - 1].split;
-        words(b, $("#texts"), A.x + 20, A.w - 40, A.h, S.title * 1.1, 0, "top", b.split ? on : { soft: T.soft, after: T.ink, em: T.ink }, i);
-        const h = b.under, free = a.h - box.h - gap - h; if (!aside) box.y += free / 2;
+        words(b, $("#texts"), A.x + 20, A.w - 40, A.h, S.title * (tall ? 1.2 : 1.1), 0, "top", b.split ? on : { soft: T.soft, after: T.ink, em: T.ink }, i);
+        const h = b.under, free = a.h - box.h - gap - h; if (!aside) box.y += free * low;
         css(b.big, { top: aside ? H / 2 + 20 - h / 2 : box.y + box.h + gap });
       }
       // On the picture, but not on a piece of screen: letters over letters
@@ -186,9 +188,11 @@ function build() {
     }
     if (b.w) {
       const q = B[i - 1]; b.fresh = fresh; b.from = q?.box;
-      // (a screen keeps its own shape on the way, else its sides would fall off)
+      // (between shapes that are too different a cut looks better than a card that changes its shape)
+      if (b.from && !b.ask && !b.grow) { const f = b.from, w = b.whole ? Math.min(f.w, f.h / r) / b.box.w : f.w / b.box.w, h = b.whole ? 1 : f.h / b.box.h; if (Math.min(w, h) < 0.6 || Math.max(w, h) > 1.7) b.from = undefined; }
+      // (a screen keeps its own shape on the way, else its sides would fall off; a question starts where the one before it stood)
       if (b.grow && b.from) b.from = { ...b.from, h: b.from.w * r };
-      else if (b.whole && b.from) { const f = b.from, w = Math.min(f.w, f.h / r), h = w * r; b.from = { x: f.x + (f.w - w) / 2, y: f.y + (f.h - h) / 2, w, h }; }
+      else if (b.whole && b.from) { const f = b.from, w = Math.min(f.w, f.h / r), h = w * r; b.from = { x: f.x + (f.w - w) / 2, y: f.y + (b.ask ? 0 : (f.h - h) / 2), w, h }; }
       b.was = q?.round; b.k = Math.max(b.box.w / b.w, b.box.h / b.h); b.free = veil === null ? b.box.h : veil - b.box.y;
       // What focus keeps is under the words: closer by, the picture can go up
       if (b.keep && b.free < b.box.h) b.k = Math.max(b.k, Math.min(b.k * 1.3, (b.box.h - b.free + 24) / Math.max(0.01, 1 - b.keep[1] - b.keep[3]) / b.h, (0.98 * b.box.w) / (b.keep[2] * b.w), (0.98 * b.free) / (b.keep[3] * b.h)));

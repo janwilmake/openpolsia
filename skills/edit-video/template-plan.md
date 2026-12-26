@@ -1,10 +1,10 @@
-# The template: the times (plan.py) and the page (index.html)
+# The template: the times (plan.py)
 
 ## film/plan.py
 
 ```python
 # plan.py: film.json's times in the clips become times in the film (make.py and check.py use it)
-import json, os, re, subprocess, sys
+import json, math, os, re, subprocess, sys
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -104,11 +104,23 @@ def blocks(ms):
             out.append([x, y, w, h])
     return out
 
-def rows(path, at, box):
+def around(g, box):
+    """The colour next to a box in a picture (rows, columns, colours): what hide covers it with"""
+    x, y, w, h = (int(round(v)) for v in box); e = max(3, g.shape[1] // 200); y0, x0 = max(0, y - e), max(0, x - e); ring = np.ones(g.shape[:2], bool); ring[max(0, y):y + h, max(0, x):x + w] = False
+    part = np.s_[y0:y + h + e, x0:x + w + e]; near = g[part][ring[part]]
+    return np.median(near if len(near) else g.reshape(-1, *g.shape[2:]), axis=0)
+def covered(g, boxes):
+    """The picture as the film has it: without what hide covers"""
+    g = g.copy()
+    for b in boxes:
+        x, y, w, h = b; g[max(0, int(y)):max(0, int(math.ceil(y + h))), max(0, int(x)):max(0, int(math.ceil(x + w)))] = around(g, b)
+    return g
+def rows(path, at, box, hide=()):
     """Where the lines of text in this box end, and the box after a little air, both from its top in parts of the picture's height: an answer comes in line by line"""
     s = picture(path); W, H = int(s["width"]), int(s["height"]); w, own, air = int(box[2] * W) // 2 * 2, int(box[3] * H), int(.012 * H)
     h = min(own + air, H - int(box[1] * H)) // 2 * 2  # (a little more: is a line cut there, or does the next one begin?)
     g = np.frombuffer(run("ffmpeg", "-v", "error", "-ss", "%.3f" % at, "-i", os.path.abspath(path), "-frames:v", "1", "-vf", "crop=%d:%d:%d:%d,format=gray" % (w, h, int(box[0] * W), int(box[1] * H)), "-f", "rawvideo", "-").stdout, np.uint8)[:w * h].reshape(-1, w).astype(int)
+    g = covered(g, [[r[0] * W - int(box[0] * W), r[1] * H - int(box[1] * H), r[2] * W, r[3] * H] for r in hide])
     ink = np.abs(np.diff(g, axis=1)) > 28; ink = ink[:, ink.mean(0) < .85].sum(1) > 1; out, since = [], None  # (without a border that runs along the whole box)
     for y in range(len(ink) + 1):
         if y < len(ink) and ink[y]:
@@ -134,8 +146,8 @@ def chat(b, bad):
         bad("needs clip, from and to (the question as it is said), at (a moment when bubble and answer are both there), bubble and answer (boxes, the answer lower)")
     n = len(str(b.get("quote", "")).split())
     if n > 9:
-        bad("a quote of %d words can't be read in 2.5 s: at most 9" % n)
-    ends, high = rows(os.path.join(HERE, b["clip"]), b["at"], a); lines = len(ends)
+        bad("a quote of %d words is too long to read: at most 9" % n)
+    ends, high = rows(os.path.join(HERE, b["clip"]), b["at"], a, b.get("hide") or []); lines = len(ends)
     if not lines:
         bad("nothing stands in the answer's box at %s s" % b["at"])
     if lines > 12:
@@ -145,13 +157,14 @@ def chat(b, bad):
     same = {"clip": b["clip"], "from": b["at"], "to": b["at"] + .1, "still": True, "mute": True, **{k: b[k] for k in ("tag", "hide", "spelling") if k in b}}
     ends = [low - y] + [a[1] - y + r for r in ends]; ends[-1] = end - y
     step = min(.2, .9 / (len(ends) - 1)); say = round(.3 + .7 * step * (len(ends) - 1), 2)
-    more = {k: b[k] for k in ("mark", "quote", "label") if k in b}
+    more = {k: b[k] for k in ("mark", "quote", "label") if k in b}; n = len(str(b.get("quote") or b.get("label") or "").split())
+    read = round(max(1.7, say + .3 + .22 * n + .2 * (min(lines, 6) - 1)), 2)  # to read the quote and to look over the lines
     return [dict(same, type="clip", ask=True, crop=[x, y, w, low - y], voice=b.get("voice") or {"clip": b["clip"], "from": b["from"], "to": b["to"]}),
-        dict(same, type="clip", crop=[x, y, w, end - y], grow=[e / (end - y) for e in ends], step=step, lines=lines, sayAt=say, markAt=say, seconds=b.get("seconds") or round(min(2.6, max(1.7, say + .45 + .19 * n)), 2), **more)]
+        dict(same, type="clip", crop=[x, y, w, end - y], grow=[e / (end - y) for e in ends], step=step, lines=lines, sayAt=say, markAt=say, read=read, seconds=b.get("seconds") or read, **more)]
 
 def plan(E):
     W, H = SIZES.get(E.get("size", "vertical")) or sys.exit("size is vertical, square or wide")
-    t, beats, voice, pics = 0.0, [], [], []
+    t, beats, voice, pics, fps = 0.0, [], [], [], int(E.get("fps", 30))
     def stop(n, kind):
         def bad(why):
             sys.exit("Beat %d (%s): %s" % (n, kind, why))
@@ -167,7 +180,7 @@ def plan(E):
                 if not 0 <= a < z:
                     bad("from %s to %s isn't a piece of a clip" % (a, z))
             return ps
-        o = {k: b[k] for k in ("kicker", "title", "number", "text", "quote", "label", "tag", "sayAt", "zoomAt", "markAt", "ask", "grow", "step", "lines") if k in b}
+        o = {k: b[k] for k in ("kicker", "title", "number", "text", "quote", "label", "tag", "sayAt", "zoomAt", "markAt", "ask", "grow", "step", "lines", "read", "fill") if k in b}
         clip, speed, v = b.get("clip"), float(b.get("speed", 1)), b.get("voice")
         talks = speed == 1 and not b.get("mute") and not v
         own = [snap(clip, a, z, fix) if talks else (a, z, []) for a, z in parts(b)] if clip else []
@@ -190,6 +203,7 @@ def plan(E):
         else:
             d = max(at, shown, read if spoken or kind == "clip" else min(read, 2.6), .6 + .24 * len(text) if kind == "hook" and not ws else 1.0)
         d = float(b.get("seconds") or d) if kind != "end" else d
+        d = math.ceil(d * fps - .01) / fps  # (every beat and cut is on a whole frame, here only: the picture and the page change in the same one)
         if kind == "clip" and not seen:
             bad("needs clip, from and to (or parts)")
         if seen:
@@ -199,21 +213,26 @@ def plan(E):
             inside = lambda r: [(r[0] - x) / w, (r[1] - y) / h] + ([r[2] / w, r[3] / h] if len(r) == 4 else [])
             if len(f) == 4:
                 o["keep"] = inside(box(f)); f = [f[0] + f[2] / 2, f[1] + f[3] / 2]
-            if not b.get("crop") and not b.get("focus") and sh > 1.9 * sw:
-                bad("a phone's screen is too small to read whole: give crop, the piece it is about (is it a person: focus, a box around the head)")
+            if not b.get("crop") and not b.get("fill") and len(b.get("focus") or []) != 4 and sh > 1.9 * sw:
+                bad("a phone's screen is too small to read whole: give crop, the piece it is about: it stands there whole, the words under it. May a site fill the picture, with its top and foot cut off and the words over it: fill true. (Is it a person: focus, a box around the head)")
             if b.get("still"):
                 shown = d
             k = min(1920 / (w * sw), 1920 / (h * sh), 1.5)
-            o.update(w=round(w * sw * k), h=round(h * sh * k), whole=bool(b.get("crop")), focus=inside(f), cuts=[], shown=round(shown, 3), mark=blocks([inside(box(m)) for m in b.get("mark") or []]))
+            o.update(w=round(w * sw * k), h=round(h * sh * k), whole=bool(b.get("crop")) and not b.get("fill"), focus=inside(f), cuts=[], shown=round(shown, 3), mark=blocks([inside(box(m)) for m in b.get("mark") or []]))
+            if not o["whole"] and "keep" not in o:
+                # A screen that fills the picture: a camera that comes closer would cut its letters at the sides
+                from edges import cut, grey
+                o["calm"] = any(cut(covered(grey(os.path.join(HERE, clip), a + .03), [[r[0] * sw, r[1] * sh, r[2] * sw, r[3] * sh] for r in b.get("hide") or []]), ((x + .05 * w) * sw, y * sh, (x + .95 * w) * sw, (y + h) * sh), .16, ("left", "right")) for a, z, _ in own)
             if b.get("zoom"):
                 o["zoom"] = inside(box(b["zoom"])); near = .94 / max(o["zoom"][2:])
                 if near < 1.15:
                     bad("zoom goes %.2f times closer, which nobody sees: a box of at most 0.8 of the %s's width and height, or leave it out" % (max(1, near), "crop" if b.get("crop") else "picture"))
             i = 0
             for a, z, _ in own:
+                cut = round(i * fps) / fps
                 if i:
-                    o["cuts"].append(round(i, 3))
-                pics.append({"clip": clip, "t": t + i, "a": a, "b": z, "speed": speed, "crop": [x * sw, y * sh, w * sw, h * sh], "to": [o["w"], o["h"]], "hide": [[r[0] * sw, r[1] * sh, r[2] * sw, r[3] * sh] for r in (box(m) for m in b.get("hide") or [])]})
+                    o["cuts"].append(cut)
+                pics.append({"clip": clip, "t": t + cut, "a": a, "b": z, "speed": speed, "crop": [x * sw, y * sh, w * sw, h * sh], "to": [o["w"], o["h"]], "hide": [[r[0] * sw, r[1] * sh, r[2] * sw, r[3] * sh] for r in (box(m) for m in b.get("hide") or [])]})
                 i += (z - a) / speed
         if kind == "hook":
             o["words"] = [[p, round(a + (e - a) * i / len(x.split()), 3), 0] for x, a, e in ws for i, p in enumerate(x.split())] or lit(b.get("text") or bad("needs clip, from and to, or text"), "", [], t)[0]
@@ -228,66 +247,6 @@ def plan(E):
                 o["words"] = [[x, round(a, 3), 0] for x, a, _ in ws]
             ps = phrases(ws, 26 if W > H else 31) if ws and not same and not b.get("ask") else []
             o["caps"] = [{"a": max(t, p[0][1] - .06), "b": min(t + d, ps[i + 1][0][1] - .06 if i + 1 < len(ps) else 1e9, p[-1][2] + .9), "words": [[x, round(a, 3), round(z, 3)] for x, a, z in p]} for i, p in enumerate(ps)]
-        o.update(type=kind, t=round(t, 3), d=round(d, 3)); beats.append(o); t += d
-    fps = int(E.get("fps", 30)); dur = round(round(t * fps) / fps, 3)
-    if beats[-1]["type"] == "end":
-        beats[-1]["d"] = round(dur - beats[-1]["t"], 3)
-    return {"W": W, "H": H, "fps": fps, "dur": dur, "beats": beats, "voice": voice, "pics": pics, "base": [max([p["to"][0] for p in pics] + [320]) // 2 * 2 + 2, max([p["to"][1] for p in pics] + [320]) // 2 * 2 + 2]}
-```
-
-## film/index.html
-
-```html
-<!doctype html><html><head><meta charset="utf-8"><title>film</title>
-<link rel="stylesheet" href="fonts/fonts.css">
-<style>
-*{margin:0;padding:0;box-sizing:border-box}
-html,body,#root{width:@w@px;height:@h@px;overflow:hidden;background:var(--paper)}
-#root{position:relative}
-#stage{position:absolute;left:0;top:0;transform-origin:0 0;font-family:var(--font);color:var(--ink);overflow:hidden;font-weight:700}
-.abs{position:absolute;left:0;top:0}
-#card,.paper{position:absolute;overflow:hidden;background:var(--card);box-shadow:0 0 0 1.5px var(--edge),0 2px 0 rgba(0,0,0,.05),0 36px 84px var(--shadow)}
-#cam{position:absolute;left:0;top:0;transform-origin:0 0}
-#cam video{position:absolute;left:0;top:0;width:100%;height:100%}
-.mark{position:absolute;background:var(--color);opacity:.24;border-radius:10px;transform-origin:0 50%}
-.veil{position:absolute;inset:0;opacity:0}
-.motif{position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible}
-.cap,.say,.hook{position:absolute;opacity:0;letter-spacing:-.015em}
-.cap{line-height:1.22;text-wrap:balance}
-.cap .w{display:inline-block;position:relative;padding:0 .12em;margin:0 .04em;white-space:nowrap}
-.cap .w i{position:absolute;inset:.06em 0 .02em;border-radius:.18em;opacity:0}
-.cap .w b{position:relative}
-.say{font-weight:400;font-style:italic;font-family:var(--slant);line-height:1.18;text-wrap:balance}
-.paper{border-radius:52px;opacity:0;text-align:left}
-.paper .k{display:block;color:var(--accent);font-style:italic;font-weight:400;font-family:var(--slant);margin-bottom:.5em}
-.tag,.paper .n{font-variant-numeric:lining-nums}
-.paper .n{display:block;color:var(--accent);line-height:1;letter-spacing:-.04em;margin-bottom:.1em;white-space:nowrap}
-.paper .h{display:block;letter-spacing:-.025em}
-.paper .p{display:block;font-weight:400;line-height:1.35;margin-top:.7em;opacity:.86;text-wrap:balance}
-.tag{position:absolute;height:66px;padding:0 26px;border-radius:33px;background:var(--color);color:var(--on);font-size:39px;line-height:64px;letter-spacing:-.01em;white-space:nowrap;opacity:0;box-shadow:0 0 0 5px var(--paper)}
-#dot{width:34px;height:34px;border-radius:50%;background:var(--line);border:6px solid var(--paper);box-shadow:0 0 0 5px var(--line)}
-#full,#ground{background:var(--color);color:var(--on);visibility:hidden}
-.hook{letter-spacing:-.035em}
-.l{display:block;white-space:nowrap}
-.w{display:inline-block;transform-origin:0 80%}
-.cap .w{transform-origin:50% 60%}
-.em{font-weight:400;font-style:italic;font-family:var(--slant)}
-.sign{display:flex;align-items:center;gap:.36em;letter-spacing:-.02em;white-space:nowrap;color:inherit}
-.logo{display:block}
-#end{position:absolute;opacity:0;display:flex;flex-direction:column;align-items:center;text-align:center}
-#end .s{letter-spacing:-.03em}
-#end .n{letter-spacing:-.02em;white-space:nowrap}
-#end .a{font-weight:400;font-style:italic;font-family:var(--slant);white-space:nowrap}
-</style></head><body>
-<div id="root" data-composition-id="main" data-start="0" data-duration="@d@" data-width="@w@" data-height="@h@">
-<div id="stage">
- <svg id="run" class="abs" fill="none"><path id="ghost" stroke-width="7" stroke-linecap="round" stroke-dasharray="1 20"/><path id="line" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/></svg>
- <div id="ground" class="abs"></div>
- <div id="card"><div id="cam"><video id="v" src="base.mp4" data-start="0" data-duration="@d@" data-track-index="0" muted playsinline></video></div></div>
- <div id="texts"></div>
- <div id="dot" class="abs"></div>
- <div id="full" class="abs"><svg id="bigs" class="abs" fill="none"><path id="big" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" stroke-opacity=".85"/></svg><div id="fulls"></div><div id="end"></div></div>
-</div>
-</div>
-<script src="data.js"></script><script src="parts.js"></script><script src="film.js"></script><script src="draw.js"></script></body></html>
+        o.update(type=kind, t=t, d=d); beats.append(o); t = round((t + d) * fps) / fps
+    return {"W": W, "H": H, "fps": fps, "dur": round(t, 3), "beats": beats, "voice": voice, "pics": pics, "base": [max([p["to"][0] for p in pics] + [320]) // 2 * 2 + 2, max([p["to"][1] for p in pics] + [320]) // 2 * 2 + 2]}
 ```
