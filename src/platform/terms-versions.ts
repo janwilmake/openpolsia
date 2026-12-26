@@ -57,7 +57,10 @@ import terms20270201cHTML from "../../public/terms-2027-02-01-c.html";
 import privacy20270201cHTML from "../../public/privacy-2027-02-01-c.html";
 import terms20270201dHTML from "../../public/terms-2027-02-01-d.html";
 import privacy20270201dHTML from "../../public/privacy-2027-02-01-d.html";
+import terms20270201eHTML from "../../public/terms-2027-02-01-e.html";
+import privacy20270201eHTML from "../../public/privacy-2027-02-01-e.html";
 import { ORDER_TERMS } from "./order-terms";
+import { X_CHARGED } from "../capabilities/social/x-price";
 import { renderPricePage } from "./pages/price-pages";
 import { sha256Hex } from "./encode";
 import { BV, partyOf } from "./entity";
@@ -92,7 +95,11 @@ export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; ter
   // isn't placed, what is kept. No notice: opt-in, and it takes the new line
   // at the switch (account-pages.ts CONFIRM_RISK). Its date: order-terms.ts;
   // nothing can be ordered before it is in force and published.
-  { ...ORDER_TERMS, terms: terms20270201dHTML, privacy: privacy20270201dHTML }
+  { ...ORDER_TERMS, terms: terms20270201dHTML, privacy: privacy20270201dHTML },
+  // 2027-02-01-d and the use of X: paid from the wallet, was free. Worse for
+  // users, so with a notice at least 30 days before (research/notice-mailer.md);
+  // it starts when the charging does, x-price.ts X_CHARGED.from.
+  { id: "2027-02-01-e", effectiveAt: X_CHARGED.from, terms: terms20270201eHTML, privacy: privacy20270201eHTML }
 ];
 
 /** The page /terms or /privacy serves at `now`: the newest scheduled

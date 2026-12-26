@@ -247,9 +247,10 @@ async function handOver(
         ]),
     bind(`DELETE FROM stripe_account_attempt WHERE company_id = ?2 AND mode = 'live' AND ${here}`),
     ...(revenue ? [bind(`${REVENUE_HANDOVER_SQL} AND ${here}`)] : []),
-    // Any other handover of the company (the old owner's) goes
+    // Any other handover of the company (the old owner's) goes, and every open
+    // invite link (invite-link.ts): the new owner didn't hand those out
     bind(`DELETE FROM company_transfer WHERE company_id = ?2 AND token_hash != ?5 AND ${here}`),
-    bind(`UPDATE company_invite SET revoked_at = ?6 WHERE company_id = ?2 AND role = 'owner' AND token_hash != ?5 AND accepted_at IS NULL AND revoked_at IS NULL AND ${here}`),
+    bind(`UPDATE company_invite SET revoked_at = ?6 WHERE company_id = ?2 AND (role = 'owner' OR email = '') AND token_hash != ?5 AND accepted_at IS NULL AND revoked_at IS NULL AND ${here}`),
     ...(v.audit
       ? [
           db

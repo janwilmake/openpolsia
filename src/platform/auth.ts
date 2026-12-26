@@ -1,3 +1,4 @@
+import { BACK_PATH, backCookie, keyPath } from "./key-path";
 import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { addOAuthServerContext, createAuthMiddleware, getOAuthState } from "better-auth/api";
 import { magicLink } from "better-auth/plugins/magic-link";
@@ -305,10 +306,12 @@ export async function googleSignInRedirect(
   callbackURL: string,
   opts: { loginHint?: string; selectAccount?: boolean; newUserURL?: string } = {}
 ): Promise<Response | null> {
+  const key = keyPath(callbackURL);
   const { headers, response } = await auth.api.signInSocial({
     body: {
       provider: "google",
-      callbackURL,
+      // (a link's key is never stored: key-path.ts)
+      callbackURL: key ? BACK_PATH : callbackURL,
       // Where an account made by this sign-in goes instead
       ...(opts.newUserURL ? { newUserCallbackURL: opts.newUserURL } : {}),
       ...(opts.loginHint ? { loginHint: opts.loginHint } : {}),
@@ -319,12 +322,13 @@ export async function googleSignInRedirect(
     returnHeaders: true
   });
   if (!response?.url) return null;
-  return redirectWithCookies(response.url, headers);
+  return redirectWithCookies(response.url, headers, request, key);
 }
 
-function redirectWithCookies(to: string, headers: Headers): Response {
+function redirectWithCookies(to: string, headers: Headers, request: Request, key: string | null): Response {
   const res = new Response(null, { status: 302, headers: { Location: to, "Cache-Control": "no-store" } });
   for (const cookie of headers.getSetCookie()) res.headers.append("Set-Cookie", cookie);
+  if (key) res.headers.append("Set-Cookie", backCookie(new URL(request.url), key));
   return res;
 }
 
@@ -343,12 +347,14 @@ export async function microsoftSignInRedirect(
   opts: { loginHint?: string; errorCallbackURL?: string; newUserURL?: string } = {}
 ): Promise<Response | null> {
   if (!microsoftOn(env)) return null;
+  const key = keyPath(callbackURL);
+  const keyless = (u: string) => (key ? u.split(encodeURIComponent(key)).join(encodeURIComponent(BACK_PATH)).split(key).join(BACK_PATH) : u);
   const { headers, response } = await auth.api.signInSocial({
     body: {
       provider: "microsoft",
-      callbackURL,
+      callbackURL: key ? BACK_PATH : callbackURL,
       ...(opts.newUserURL ? { newUserCallbackURL: opts.newUserURL } : {}),
-      ...(opts.errorCallbackURL ? { errorCallbackURL: opts.errorCallbackURL } : {}),
+      ...(opts.errorCallbackURL ? { errorCallbackURL: keyless(opts.errorCallbackURL) } : {}),
       ...(opts.loginHint ? { loginHint: opts.loginHint } : {})
     },
     headers: request.headers,
@@ -359,7 +365,7 @@ export async function microsoftSignInRedirect(
   const state = to.searchParams.get("state");
   if (!state) return null;
   to.searchParams.set("nonce", await microsoftNonce(env.BETTER_AUTH_SECRET, state));
-  return redirectWithCookies(to.toString(), headers);
+  return redirectWithCookies(to.toString(), headers, request, key);
 }
 
 /** Microsoft's tenant of personal (consumer) accounts: their tokens' tid */

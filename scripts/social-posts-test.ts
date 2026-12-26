@@ -29,6 +29,7 @@
 //   (the comment as the organization).
 // - deletePost: X and Bluesky (the replies first), LinkedIn, a Facebook
 //   Page; Threads without threads_delete, Instagram and TikTok say so.
+import { X_CHARGED } from "../src/capabilities/social/x-price";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -47,6 +48,8 @@ import { CompanyDO } from "../src/platform/company-do";
 import approvalsHTML from "../src/mcp/mcp-apps/approvals.html";
 import { viewInNode } from "./mcp-app-view";
 
+// What X costs is x-costs-test's; here it stays free, whatever today is
+X_CHARGED.from = "2999-01-01T00:00:00Z";
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
 let failed = 0;
@@ -111,7 +114,7 @@ main.exec(
   `CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);`
 );
 main.exec(`CREATE TABLE eval_company (id TEXT PRIMARY KEY)`);
-for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team"])
+for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0055_wallet"])
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
@@ -1265,6 +1268,32 @@ await test("listPosts reads the numbers once an hour: X's public metrics, Bluesk
   assert.equal(l3.json.posts[0].stats, "2k views · 10 likes · 2 comments · 4 shares");
   assert.match(l3.json.notes[0], /200 reads today, the most a day/);
   main.prepare("DELETE FROM daily_cap WHERE kind = 'social_stats:c1'").run();
+});
+
+await test("from the date X is charged: the numbers cost $0.0055 a post, once a day, said in the answer; without credit the ones kept, and why", async () => {
+  const free = X_CHARGED.from;
+  X_CHARGED.from = "2026-01-01T00:00:00Z";
+  try {
+    const spent = () => q("SELECT amount_micros FROM wallet_ledger WHERE kind = 'x_reads'").reduce((a: number, r: any) => a - r.amount_micros, 0);
+    const again = () => co.sql.exec("UPDATE social_post_stats SET fetched_at = fetched_at - 3700000");
+    const asked = () => sent("https://api.x.com/2/tweets?ids=").length;
+    again();
+    const n0 = asked();
+    const poor = await tool("listPosts", { card: threadId, network: "x" });
+    assert.equal(asked(), n0);
+    assert.match(poor.json.notes.join(" "), /can't pay for these X reads.*The numbers shown may be older/);
+    assert.match(poor.json.posts[0].stats, /views/);
+    main.prepare("INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', 1000000, 'seed', ?)").run(now);
+    const l = await tool("listPosts", { card: threadId, network: "x" });
+    assert.equal(asked(), n0 + 1);
+    assert.equal(spent(), 5_500);
+    assert.match(l.json.notes.join(" "), /reading these numbers cost \$0\.0055 from the wallet/);
+    again();
+    await tool("listPosts", { card: threadId, network: "x" });
+    assert.equal(spent(), 5_500, "the same day: nothing more");
+  } finally {
+    X_CHARGED.from = free;
+  }
 });
 
 const metaCard = "meta-card";
