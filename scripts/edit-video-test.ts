@@ -270,7 +270,7 @@ for W, H, px in ((1920, 1080, 16), (2880, 1620, 24), (2880, 1620, 16)):
         def bottom(low):
             P = M.plan({"size": "wide", "beats": [{**chat, "clip": "wide.mp4", "at": 1, "quote": "", "voice": {"clip": "in.mp4", "from": .2, "to": 1.5}, "bubble": [.5, .2, .2, .1], "answer": [690 / W, 390 / H, 900 / W, (low - 390) / H]}]})
             c = P["pics"][1]["crop"]; return c[1] + c[3] - end, P["beats"][1]["lines"], edge.edges(P)[0]
-        got = [bottom(end + d) for d in (8, 300, -high // 3)]
+        got = [bottom(end + d) for d in (8, 300, -high // 3 if high > 5 else 0)]
         if not all(0 <= d < 25 and n == 3 + (last == "picture") and not w for d, n, w in got): print("WIDE", W, px, last, got)
         # (a box for the lines above it isn't blamed for the next one)
         d, n, w = bottom(y - (px * 3 // 2 + px - high) - px // 4)
