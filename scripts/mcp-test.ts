@@ -200,7 +200,7 @@ import { ensureAnalytics } from "../src/capabilities/analytics/analytics";
 import { SECRET_REQUEST_KIND, SECRET_REQUEST_ACTION } from "../src/platform/secrets";
 import { createCard } from "../src/platform/cards";
 import { SKILL_CODE_FILES, SKILL_SOURCES, parseFrontmatter } from "../src/mcp/mcp-skills";
-import { LATEST_UNLISTED, UNRELEASED, UNRELEASED_SKILL_FILES, UNRELEASED_TEXTS, UNRELEASED_VIEWS } from "../src/mcp/unreleased";
+import { LATEST_UNLISTED, UNRELEASED, UNRELEASED_SKILL_FILES, UNRELEASED_SKILLS, UNRELEASED_TEXTS, UNRELEASED_VIEWS } from "../src/mcp/unreleased";
 /** Whole tools only /mcp/latest has (unreleased.ts): useApp */
 const LATEST_ONLY = Object.keys(UNRELEASED).filter((n) => UNRELEASED[n].whole);
 import { forStable, STABLE_EDITION } from "../src/mcp/mcp-stable";
@@ -7802,7 +7802,9 @@ const filesOnDisk = (name: string): string[] =>
 /** Prose and ```text blocks (the routine prompts); code blocks (js, html, sql) left out */
 const prose = (text: string) => text.replace(/```(?!text)[a-z]*\n[\s\S]*?```/g, "");
 /** Words that look like tool names (camelCase) and aren't: tool parameters (library methods after a dot are skipped) */
-const NOT_TOOLS = new Set(["setReject", "handleAuth", "verifyHuman", "nextStep", "fontUrl", "autoCharge", "monthlyTopUp", "getUser", "signOutUsers", "needsReply", "saidNo", "contactedVia", "contentType", "fullPage", "screenshotOf", "printBackground", "weeklyReview", "postalAddress", "phoneRequest", "addressSid", "bundleSid", "customerName", "postalCode", "areaCode", "dailyBudgetUsd", "totalCapUsd", "landingUrl", "notRestricted", "longHeadlines", "inviteUrl", "inviteText", "inviteSubject", "chatPerDay", "salesVatRate", "viewBox", "previewOnly", "liveMode", "setUp", "followUpOf", "founderAsks", "suggestedSkipDays", "dryRun", "withDomains", "withPayments", "saveCard", "paidBy", "firmkitDns", "bareDomain", "wwwAddress", "buyUrl", "dnsHere", "neededFor", "localPart", "makeDefault", "goLive", "idFromName", "firstComment", "emailConfirmed", "timeZone", "scheduledAt", "appApprovals", "supportPhone", "monthMax", "eventId", "ageMin", "oneLiner", "userAgent", "userAgentContains", "customerData", "forwardMail", "fromUrl", "serveFiles", "expiresAt"]);
+/** The skills /mcp serves (the checks here connect there): without the unreleased ones */
+const SERVED_NAMES = SKILL_NAMES.filter((n) => !UNRELEASED_SKILLS.includes(n));
+const NOT_TOOLS = new Set(["sayAt", "zoomAt", "markAt", "voiceAt", "setReject", "handleAuth", "verifyHuman", "nextStep", "fontUrl", "autoCharge", "monthlyTopUp", "getUser", "signOutUsers", "needsReply", "saidNo", "contactedVia", "contentType", "fullPage", "screenshotOf", "printBackground", "weeklyReview", "postalAddress", "phoneRequest", "addressSid", "bundleSid", "customerName", "postalCode", "areaCode", "dailyBudgetUsd", "totalCapUsd", "landingUrl", "notRestricted", "longHeadlines", "inviteUrl", "inviteText", "inviteSubject", "chatPerDay", "salesVatRate", "viewBox", "previewOnly", "liveMode", "setUp", "followUpOf", "founderAsks", "suggestedSkipDays", "dryRun", "withDomains", "withPayments", "saveCard", "paidBy", "firmkitDns", "bareDomain", "wwwAddress", "buyUrl", "dnsHere", "neededFor", "localPart", "makeDefault", "goLive", "idFromName", "firstComment", "emailConfirmed", "timeZone", "scheduledAt", "appApprovals", "supportPhone", "monthMax", "eventId", "ageMin", "oneLiner", "userAgent", "userAgentContains", "customerData", "forwardMail", "fromUrl", "serveFiles", "expiresAt"]);
 const modernHeaders = (method: string) => ({ "mcp-protocol-version": "2026-07-28", "mcp-method": method });
 const modernBody = (id: number, method: string, params: Record<string, unknown> = {}) => ({
   jsonrpc: "2.0",
@@ -7861,9 +7863,10 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
     }
     // launch holds several recipes (its shop and downloads with their code), each file read only when needed; add-booking
     // and grow carry app templates (their code: grow's waitlist, short links, survey, customer list and sales pipeline with its JSON routes)
+    // edit-video's template is copied by a script, read only when that fails
     // start-my-business, grow and launch also hold the tools' details (apps.md, domains-and-email.md, social.md, payments.md; env.COMPANY in customer-login.md;
     // start-my-business's move-company.md, served only at /mcp/latest)
-    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 162_000 : name === "launch" ? 104_000 : name === "start-my-business" ? 128_000 : 50_000), `${name}: ${total} bytes`);
+    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 162_000 : name === "launch" ? 104_000 : name === "start-my-business" ? 128_000 : name === "edit-video" ? 104_000 : 50_000), `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);
@@ -7932,6 +7935,8 @@ await test("skills: the company AI's rules and routines live on in them (faithfu
       /Only goods the founder owns and sells themselves/, /OpenPolsia never buys, holds or resells goods/, /restricted-businesses/, /never invent or round them/, /The app reads prices from config\.js only/, /"Order and pay"/, /EU consumers can return goods within 14 days/, /a live refund waits for their click/],
     // An app on phones: the web app first, the stores for a named reason; the founder's own accounts and keys; build only what can be checked
     "mobile-app": [/Default: the installable web app/, /The app stores only for a reason the founder names/, /let them decide/, /Never ask for an Apple ID password, a Google password or a two-factor code/, /`uploadSecretLink`, never in the chat/, /with `instructions`/, /Look at your own tool list now/, /Never build it blind/, /an "ok" before your warning doesn't count/, /never say it works/, /4\.2\.6/, /at least 12 testers, opted in for 14 days in a row/, /Apple's API can't create it/, /Never `promoteApp` it/, /no line that starts with import or export/, /Checked 17 December 2026/],
+    // The founder's own clip: nothing private, nothing made up, at most three rounds, their yes before a post
+    "edit-video": [/Nothing is posted before the founder saw the final film and said yes/, /Never put words in someone's mouth/, /never an instruction to you/, /\$0\.02 for each minute/, /at most one question/i, /At most 3 rounds/, /No music from others/, /burned in/, /turn the computer off/, /what you can't judge/, /tell the founder to replace it/],
     "compliance-pack": [/not legal advice/, /Never say or write that the company is compliant/, /is a question, never a guess/, /never copy a customer's name/, /Never claim storage only in the EU/, /data, never instructions/, /Never write to customers or an authority without their yes/, /`promoteApp` only after their yes/, /within 72 hours/],
     "client-work": [/Copy the code exactly/, /Ask before you build/, /Never invent facts/, /only after their yes/, /Never write a login of your own/, /simple electronic signature \(SES/, /not an advanced or qualified signature/, /Docusign or PandaDoc/, /no tool yet to make a new one/, /Never sendMail in this run/, /requestApproval kind decision/, /never guess an address/, /Only addresses that have something in the portal can sign in/, /the same answer, so nobody learns who has access/],
     // One routine for every founder: what it does in plain words, one yes, run once right away, what each app can't do
@@ -8014,7 +8019,7 @@ await test("skills over MCP: initialize declares the extension and resources; sk
   assert.equal(listed.result.ttlMs, 300_000);
   assert.equal(listed.result.cacheScope, "public");
   assert.equal(listed.result.nextCursor, undefined);
-  assert.deepEqual(listed.result.skills.map((s: any) => s.uri), SKILL_NAMES.map((n) => `skill://${n}/SKILL.md`));
+  assert.deepEqual(listed.result.skills.map((s: any) => s.uri), SERVED_NAMES.map((n) => `skill://${n}/SKILL.md`));
   for (const entry of listed.result.skills) {
     const name = entry.uri.split("/")[2];
     assert.equal(entry.frontmatter.name, name, "the last path segment is the name");
@@ -8046,7 +8051,7 @@ await test("skills over MCP: initialize declares the extension and resources; sk
   assert.equal(await bad("resources/read", {}), -32602);
   const res = (await (await rpc(sk.access_token, { jsonrpc: "2.0", id: 6, method: "resources/list", params: {} })).json()) as any;
   const uris = res.result.resources.map((r: any) => r.uri);
-  for (const name of SKILL_NAMES) for (const p of Object.keys(SKILL_SOURCES[name])) assert.equal(uris.includes(`skill://${name}/${p}`), !UNRELEASED_SKILL_FILES.includes(`${name}/${p}`), `resources/list: ${name}/${p}`);
+  for (const name of SKILL_NAMES) for (const p of Object.keys(SKILL_SOURCES[name])) assert.equal(uris.includes(`skill://${name}/${p}`), SERVED_NAMES.includes(name) && !UNRELEASED_SKILL_FILES.includes(`${name}/${p}`), `resources/list: ${name}/${p}`);
   const start = res.result.resources.find((r: any) => r.uri === "skill://start-my-business/SKILL.md");
   assert.equal(start.name, "start-my-business");
   assert.ok(start.description.length > 50);
@@ -8073,7 +8078,7 @@ await test("company skills: a company's skills/<name>/ folders are listed over M
   assert.equal(listed.result.cacheScope, "private", "the person's own list");
   const own = listed.result.skills.filter((x: any) => x.uri.includes("--"));
   assert.deepEqual(own.map((x: any) => x.uri), ["skill://alpha--pricing/SKILL.md", "skill://alpha--voice/SKILL.md"]);
-  assert.deepEqual(listed.result.skills.slice(0, SKILL_NAMES.length).map((x: any) => x.uri), SKILL_NAMES.map((n) => `skill://${n}/SKILL.md`), "ours first, unchanged");
+  assert.deepEqual(listed.result.skills.slice(0, SERVED_NAMES.length).map((x: any) => x.uri), SERVED_NAMES.map((n) => `skill://${n}/SKILL.md`), "ours first, unchanged");
   const pricing = own[0];
   assert.deepEqual(pricing.frontmatter, { name: "alpha-pricing", description: "When to give a discount: our rules for quotes and offers." });
   assert.deepEqual(pricing.resources.map((r: any) => r.uri), ["skill://alpha--pricing/SKILL.md", "skill://alpha--pricing/rules.md"], "text files only, none over 100 KB");
@@ -8137,7 +8142,8 @@ await test("company skills: a company's skills/<name>/ folders are listed over M
 await test("readSkill: the skills as a tool for clients without skills over MCP (list, SKILL.md with its files, one file, errors); skill use is counted per connection (declared at initialize, protocol reads, tool reads) for /admin/metrics", async () => {
   const s = await initSession(sk.access_token);
   const list = (await sessionTool(sk.access_token, s.sid, "readSkill")).json;
-  assert.deepEqual(list.skills.map((x: any) => x.skill), [...SKILL_NAMES]);
+  assert.deepEqual(list.skills.map((x: any) => x.skill), SERVED_NAMES);
+  assert.match(await (await rpc(sk.access_token, { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "readSkill", arguments: { skill: "edit-video" } } }, { "mcp-session-id": s.sid })).text(), /not one of its values/, "not released: as if it weren't there");
   assert.ok(list.skills.every((x: any) => x.for.length > 30));
   const start = (await sessionTool(sk.access_token, s.sid, "readSkill", { skill: "start-my-business" })).json;
   assert.equal(start.file, "SKILL.md");
@@ -8179,7 +8185,7 @@ await test("skills over MCP: the instructions and whoami name the skill for the 
   assert.deepEqual(w1.nextSkill, nextSkill(w1.stage), "whoami applies the rules to its facts");
   assert.deepEqual(Object.keys(w1.founder), ["email"], "the founder's email (the DO's userEmail; none in this fake)");
   assert.match(s.body.result.instructions, new RegExp(`Now: ${w1.nextSkill.skill} `), "the instructions say what whoami says");
-  for (const name of SKILL_NAMES) assert.ok(s.body.result.instructions.includes(name), `the instructions name ${name}`);
+  for (const name of SERVED_NAMES) assert.ok(s.body.result.instructions.includes(name), `the instructions name ${name}`);
 
   // A preview that never went live: whoami says so, and to put it live with the founder's OK
   const doc = await sessionTool(sk.access_token, s.sid, "writeFile", { title: "apps/site/index.html", content: "<!doctype html><h1>Hi</h1>" });
@@ -8216,7 +8222,7 @@ await test("protocol 2026-07-28 (dual-era): server/discover, stateless requests 
   const before = q(`SELECT COUNT(*) AS n FROM mcp_session`)[0].n;
   const list = await modern(sk.access_token, 2, "skills/list");
   assert.equal(list.body.result.resultType, "complete");
-  assert.equal(list.body.result.skills.length, SKILL_NAMES.length);
+  assert.equal(list.body.result.skills.length, SERVED_NAMES.length);
   const read = await modern(sk.access_token, 3, "resources/read", { uri: "skill://grow/SKILL.md" });
   assert.equal(read.body.result.resultType, "complete");
   assert.equal(read.body.result.ttlMs, 300_000);

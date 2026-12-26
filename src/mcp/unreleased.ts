@@ -54,7 +54,9 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   useApp: { whole: true },
   // The company's own Linux computer (tools/computer.ts), for now only for
   // companies of the platform's own founder
-  computer: { whole: true }
+  computer: { whole: true },
+  // The skill for it (UNRELEASED_SKILLS)
+  readSkill: { values: { skill: ["edit-video"] } }
 };
 
 /** Listed at /mcp (frozen), not at /mcp/latest, where the named tool took
@@ -65,6 +67,10 @@ export const LATEST_UNLISTED: Readonly<Record<string, string>> = {
   // useApp does what it did (an own app as the founder)
   useAppAsFounder: "useApp"
 };
+
+/** Whole skills not served at /mcp and /claude/mcp yet: not listed, not read,
+ *  not in the instructions. Each also a value of readSkill's skill, above. */
+export const UNRELEASED_SKILLS: readonly string[] = ["edit-video"];
 
 /** Skill files not served at /mcp and /claude/mcp yet ("<skill>/<path>"):
  *  the recipes of what is above. No released file names them. */
@@ -81,6 +87,8 @@ export type TextEdit = readonly [latest: string, released: string];
 export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
   // A post's confirm link works a day (stripe-approval-link.ts POST_LINK_TTL_MS)
   decideApproval: [["the post's confirm link for the founder (one use, 24 hours)", "the post's confirm link for the founder (one use, 15 minutes)"]],
+  // The skill for the computer
+  readSkill: [[", edit-video. Without skill", ". Without skill"]],
   // Large files, and video with a post (social-video.ts)
   uploadFiles: [
     [" Offer it yourself when they have a file, photo or video for you, also from a phone.", ""],

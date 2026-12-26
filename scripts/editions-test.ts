@@ -16,7 +16,7 @@ import { listedTools, resolveCall, SURFACE } from "../src/mcp/tool-surface";
 import { SKILL_SOURCES, servedSkills, skillText } from "../src/mcp/mcp-skills";
 import { BRANDS } from "../src/platform/brand";
 import { stableEdition, STABLE_EDITION } from "../src/mcp/mcp-stable";
-import { UNRELEASED_INSTRUCTIONS, UNRELEASED_SKILL_TEXTS, UNRELEASED_TEXTS, UNRELEASED_VIEWS } from "../src/mcp/unreleased";
+import { UNRELEASED_INSTRUCTIONS, UNRELEASED_SKILL_TEXTS, UNRELEASED_SKILLS, UNRELEASED_TEXTS, UNRELEASED_VIEWS } from "../src/mcp/unreleased";
 import { CARD_KINDS } from "../src/platform/cards";
 import { CARD_HOW, PAID_THINGS } from "../src/platform/pricing";
 import { SEEN_STEPS } from "../src/platform/founder-step";
@@ -255,8 +255,10 @@ await test("the directory: its instructions", () => {
 
 await test("the directory: its skills name nothing that isn't there, and lose no file but the posts'", async () => {
   const e = editionsOf(DIR);
-  const skills = await servedSkills(BRANDS.firmkit, e);
-  const full = await servedSkills(BRANDS.firmkit);
+  // (a skill that isn't released isn't there anyway: the stable edition holds at the same address)
+  const released = (s: { name: string }) => !UNRELEASED_SKILLS.includes(s.name);
+  const skills = (await servedSkills(BRANDS.firmkit, e)).filter(released);
+  const full = (await servedSkills(BRANDS.firmkit)).filter(released);
   assert.deepEqual(full.map((s) => s.name).filter((n) => !skills.some((s) => s.name === n)), ["run-ads"]);
   for (const s of skills) {
     const was = full.find((x) => x.name === s.name)!;
@@ -294,7 +296,7 @@ await test("the directory: its skills name nothing that isn't there, and lose no
   assert.ok("error" in (await skillText(BRANDS.firmkit, "run-ads", undefined, e)));
   assert.ok("error" in (await skillText(BRANDS.firmkit, "grow", "social.md", e)));
   // Another edition's skills aren't these
-  assert.equal((await servedSkills(BRANDS.firmkit, editionsOf(["claude"]))).length, full.length);
+  assert.equal((await servedSkills(BRANDS.firmkit, editionsOf(["claude"]))).filter(released).length, full.length);
 });
 
 await test("the directory: an answer that names a hidden tool says so; no next step it can't do", () => {

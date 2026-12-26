@@ -1,7 +1,7 @@
 // Skills over MCP (MCP only, step 5: research/mcp-only.md). The company
 // AI's know-how and voice, as skills the founder's own Claude loads from
 // this server: start-my-business, weekly-review, grow, answer-email,
-// launch, add-booking, add-meetings, add-phone, add-support, bookkeeping, run-ads, setup-routines, client-work, compliance-pack, mobile-app. Each is a folder skills/<name>/ in the repo
+// launch, add-booking, add-meetings, add-phone, add-support, bookkeeping, run-ads, setup-routines, client-work, compliance-pack, mobile-app, edit-video (at /mcp/latest only: unreleased.ts). Each is a folder skills/<name>/ in the repo
 // (SKILL.md with YAML frontmatter, plus supporting files), bundled into
 // the worker as text (wrangler.json "rules"; md.d.ts).
 //
@@ -95,6 +95,14 @@ import mobileSkill from "../../skills/mobile-app/SKILL.md";
 import mobileInstallable from "../../skills/mobile-app/installable.md";
 import mobileStores from "../../skills/mobile-app/stores.md";
 import mobileStoreCheck from "../../skills/mobile-app/store-check.md";
+import videoSkill from "../../skills/edit-video/SKILL.md";
+import videoFilm from "../../skills/edit-video/film.md";
+import videoTemplate from "../../skills/edit-video/template.md";
+import videoTemplateMake from "../../skills/edit-video/template-make.md";
+import videoTemplatePlan from "../../skills/edit-video/template-plan.md";
+import videoTemplateFilm from "../../skills/edit-video/template-film.md";
+import videoTemplateParts from "../../skills/edit-video/template-parts.md";
+import videoTemplateCheck from "../../skills/edit-video/template-check.md";
 
 export const SKILLS_EXTENSION = "io.modelcontextprotocol/skills";
 /** How long a host may treat a listing or a file as current */
@@ -117,7 +125,8 @@ export const SKILL_SOURCES: Record<SkillName, Record<string, string>> = {
   "setup-routines": { "SKILL.md": routinesSkill, "clients.md": routinesClients },
   "client-work": { "SKILL.md": clientSkill, "lib.md": clientLib, "cms.md": clientCms, "review.md": clientReview, "proposal.md": clientProposal, "monthly.md": clientMonthly, "portal.md": clientPortal },
   "compliance-pack": { "SKILL.md": complianceSkill, "templates.md": complianceTemplates },
-  "mobile-app": { "SKILL.md": mobileSkill, "installable.md": mobileInstallable, "stores.md": mobileStores, "store-check.md": mobileStoreCheck }
+  "mobile-app": { "SKILL.md": mobileSkill, "installable.md": mobileInstallable, "stores.md": mobileStores, "store-check.md": mobileStoreCheck },
+  "edit-video": { "SKILL.md": videoSkill, "film.md": videoFilm, "template.md": videoTemplate, "template-make.md": videoTemplateMake, "template-plan.md": videoTemplatePlan, "template-film.md": videoTemplateFilm, "template-parts.md": videoTemplateParts, "template-check.md": videoTemplateCheck }
 };
 
 /** Files made from the code, served with a skill's own (in the brand's
@@ -252,10 +261,15 @@ export async function skillResources(brand: Brand = DEFAULT_BRAND, editions: Edi
   );
 }
 
+/** Skills that work only on the company's own computer (tools/computer.ts):
+ *  readSkill leaves them out for a company that can't have one (computerFor) */
+export const COMPUTER_SKILLS: readonly string[] = ["edit-video"];
+
 /** What readSkill answers (tools/skill.ts in the company DO; mcp.ts for a
- *  founder without a company, who needs start-my-business most). */
-export async function skillText(brand: Brand, skill?: string, file?: string, editions: Editions = EVERYTHING): Promise<Record<string, unknown>> {
-  const skills = await servedSkills(brand, editions);
+ *  founder without a company, who needs start-my-business most). computer:
+ *  may this company have a computer of its own? */
+export async function skillText(brand: Brand, skill?: string, file?: string, editions: Editions = EVERYTHING, computer = false): Promise<Record<string, unknown>> {
+  const skills = (await servedSkills(brand, editions)).filter((s) => computer || !COMPUTER_SKILLS.includes(s.name));
   if (!skill) {
     return {
       skills: skills.map((s) => ({ skill: s.name, for: s.frontmatter.description })),
