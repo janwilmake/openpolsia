@@ -321,7 +321,7 @@ if (RENDER) {
   };
   // Without any voice: a clip that has no sound
   const quiet = say("en", "Fernhill Pots", "Made slowly.", { color: "#3c6e57" }, "x", "x", ["Forty pots", "a week."], {});
-  const silent = { ...quiet, mute: true, film: { ...quiet.film, sound: "none", beats: [{ type: "hook", text: "One lump of clay, one hour.", clip: "in.mp4", from: 0.3, to: 2.8 }, { ...(quiet.film.beats[1] as object) }, { type: "clip", clip: "in.mp4", from: 1, to: 3.4, crop: [0, 0.1, 1, 0.5], label: "Made slowly." }, { type: "end" }] } };
+  const silent = { ...quiet, mute: true, film: { ...quiet.film, sound: "none", beats: [{ type: "hook", text: "One lump of clay, one hour.", clip: "in.mp4", from: 0.3, to: 2.8, mute: true }, { ...(quiet.film.beats[1] as object) }, { type: "clip", clip: "in.mp4", from: 1, to: 3.4, crop: [0, 0.1, 1, 0.5], label: "Made slowly.", mute: true }, { type: "end" }] } };
   Object.assign(SAMPLES, { silent, chat: chat("vertical"), chatWide: chat("wide"), chatSquare: chat("square") });
   const drawn = `
 from PIL import Image, ImageDraw, ImageFont
