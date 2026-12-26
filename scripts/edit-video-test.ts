@@ -258,7 +258,7 @@ print("fine", edges({}), "too high a box", edges({"answer": [.07, .27, .7, .4]})
 for name, more in (("top", {"bubble": [.23, .185, .725, .055]}), ("left", {"bubble": [.5, .153, .455, .087], "answer": [.4, .27, .4, .083]}), ("right", {"bubble": [.23, .153, .3, .087], "answer": [.07, .27, .4, .083]})): print(name, edges(more))
 for words, lines in ((2, 1), (2, 3), (9, 3)):
     b = M.plan({"beats": [{**chat, "quote": " ".join(["loaf"] * words), "answer": [.07, .27, .7, .083 if lines == 3 else .024]}]})["beats"][1]; print("read", words, lines, b["lines"], round(b["d"], 1), b["read"] <= b["d"])
-f = np.full((20, 48, 48), 240.); f[10:] = 90; f[10:, 10:20, 5:40] = 250; bad = f.copy(); bad[10, 15:20, 5:40] = 24
+f = np.full((20, 48, 48), 240.); f[10:] = 90; f[10:, 10:20, 5:40] = 250; bad = f.copy(); bad[10, 15:20, 5:40] = 0
 print("flash", check.flashes(f.reshape(20, -1), [10]), check.flashes(bad.reshape(20, -1), [10]), check.flashes(bad.reshape(20, -1), [4]))
 P5 = M.plan({"beats": [chat]}); P5["beats"][1]["lines"] = 9; print("long", edge.edges(P5)[1])
 photo = np.random.default_rng(2).normal(0, 1, (240, 108)).cumsum(0).cumsum(1); photo = np.kron(128 + 100 * np.sin(photo / 40), np.ones((10, 10)))
@@ -294,7 +294,7 @@ print("times", [round(t, 1) for t in check.times(["1.5", "1:02.5"])], len(check.
     // (time to read by the quote's words and the lines shown)
     const read = [...r.stdout.matchAll(/^read (\d) (\d) (\d) ([\d.]+) True$/gm)].map((m) => (assert.equal(m[2], m[3]), +m[4]));
     assert.ok(read.length === 3 && read[0] < read[1] && read[1] + 1 < read[2] && read[2] < 4.5, String(read));
-    assert.match(r.stdout, /^flash \[\] \[\(10, 11, True\)\] \[\]$/m);
+    assert.match(r.stdout, /^flash \[\] \[\(10, 11\)\] \[\]$/m);
     assert.match(r.stdout, /^photo \[\]$/m);
     assert.doesNotMatch(r.stdout, /^WIDE/m);
     assert.match(r.stdout, /^two rows left \['bottom'\] \['bottom'\] \[\]$/m);

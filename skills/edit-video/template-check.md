@@ -12,7 +12,6 @@ import numpy as np
 import plan as M
 from brand import contrast, theme
 from edges import cut, edges, grey
-FLASH = 62  # how much darker or lighter a part is than just before and after, of 255
 STILL = .15  # mean change of a small grey picture in 0.1 s
 
 def chrome():
@@ -114,14 +113,13 @@ def sync(video, P):
     return wrong
 
 def flashes(g, cuts):
-    """One or two frames within two of a cut in which a part of the picture jumps away and back"""
-    out, n = [], int(g.shape[1] ** .5)
+    """One or two frames within two of a cut in which a part of the picture is black, and wasn't, nor stays"""
+    out = []
     for c in sorted(set(cuts)):
         for a, b in ((a, a + k) for a in range(max(1, c - 2), c + 3) for k in (1, 2) if a + k < len(g)):
-            x, y, now = g[a - 1], g[b], g[a:b]; off = np.maximum(np.minimum(x, y) - now.max(0), now.min(0) - np.maximum(x, y))
-            part = off.reshape(n // 6, 6, n // 6, 6).mean((1, 3))
-            if part.max() > FLASH:
-                black = (now.max(0) < 32).reshape(n // 6, 6, n // 6, 6).mean((1, 3)); out.append((a, b, bool((black * (part > FLASH)).max() > .5))); break
+            now = g[a:b].max(0)
+            if ((now < 14) & (np.minimum(g[a - 1], g[b]) - now > 60)).sum() > 36:
+                out.append((a, b)); break
     return out
 def check(video, E):
     P, T = M.plan(E), theme(E["brand"]); wrong, look = edges(P)
@@ -169,8 +167,9 @@ def check(video, E):
     for i in range(1, len(flat)):
         if flat[i] and flat[i - 1]:
             wrong.append("a blank picture at %.1f s" % (i / 10))
-    for a, b, black in flashes(every, [round((b["t"] + x) * fps) for b in B for x in [0] + b.get("cuts", [])]):
-        (wrong if black else look).append("a flash at %.2f s: for %d frame%s a part of the picture is %s: sheet x.jpg %.3f %.3f %.3f" % (a / fps, b - a, "s" * (b - a > 1), "black" if black else "neither what was there nor what comes, is that a jump", (a - 1) / fps, a / fps, b / fps))
+    dark = min(sum(int(T[k][i:i + 2], 16) * w for i, w in ((1, .3), (3, .59), (5, .11))) for k in ("paper", "color")) < 24  # (there it may be the ground)
+    for a, b in flashes(every, [round((b["t"] + x) * fps) for b in B for x in [0] + b.get("cuts", [])]):
+        (look if dark else wrong).append("a flash at %.2f s: for %d frame%s a part of the picture is black: sheet x.jpg %.3f %.3f %.3f" % (a / fps, b - a, "s" * (b - a > 1), (a - 1) / fps, a / fps, b / fps))
     # Nothing moves, or nobody speaks, for long (the end counts for itself)
     end = B[-1]["t"] if B[-1]["type"] == "end" else P["dur"]; since = 0
     for i in range(1, len(g)):
