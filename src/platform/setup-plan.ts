@@ -82,7 +82,7 @@ export const isSetupItem = (v: unknown): v is SetupItemId => typeof v === "strin
 /** The apps the skills make, by the name they give them */
 export const APP_ITEMS: Partial<Record<SetupItemId, string>> = { booking: "book", meetings: "meet", support: "support", bookkeeping: "books", "client-work": "proposals" };
 /** The add-* skills' apps: not the website */
-const ITEM_APPS = new Set<string>(Object.values(APP_ITEMS));
+const ITEM_APPS = new Set<string>([...Object.values(APP_ITEMS), "phone"]);
 
 export type ItemState = "done" | "started" | "open" | "later";
 
@@ -147,14 +147,14 @@ export function itemState(item: SetupItemId, f: SetupFacts): { state: Exclude<It
       return done(f.email === "verified", f.email === "waiting", "waiting for DNS");
     case "payments":
       // Real money only: a test payment, or Stripe "ready" (the account's own Stripe), isn't done
-      return done(m.paid, m.payForm || m.payReady || m.offerTest || m.offer, m.payReady && m.offer ? "no real payment yet" : m.payReady ? "nothing to buy yet" : m.payForm ? "Stripe's form begun" : "in test mode");
+      return done(m.paid, m.payForm || m.payReady || m.offerTest || m.offer, m.offer ? "no real payment yet" : m.payReady ? "nothing to buy yet" : m.payForm ? "Stripe's form begun" : "in test mode");
     case "orders":
       return done(m.order);
     case "phone":
       return done(f.phone === "works", !!f.phone, f.phone === "paused" ? "paused" : "nothing answers it");
     case "whatsapp":
       if (!f.whatsapp || WHATSAPP_GONE.has(f.whatsapp)) return { state: "open" };
-      return done(WHATSAPP_READY.has(f.whatsapp), true, f.whatsapp === "FAILED" ? "failed" : "Meta reviews it");
+      return done(WHATSAPP_READY.has(f.whatsapp), true, f.whatsapp === "FAILED" ? "failed" : f.whatsapp === "SIGNUP" ? "Meta's popup not finished" : f.whatsapp === "OFFLINE" ? "offline at Meta" : "Meta reviews it");
     case "google-business":
       return done(f.gbp);
     case "socials":
@@ -307,13 +307,13 @@ async function readChunk(db: D1Database, cos: readonly Co[], out: Map<string, Se
     ),
     q<{ c: string; verified: number }>(`SELECT company_id AS c, MAX(status = 'verified') AS verified FROM mail_domain WHERE company_id IN ${IN} AND status != 'failed' GROUP BY 1`),
     q<{ c: string; works: number; paused: number }>(
-      `SELECT n.company_id AS c, MAX(n.release_after IS NULL AND COALESCE(p.status, '') != 'suspended' AND n.app IS NOT NULL AND ${liveApp("n.company_id", "n.app")}) AS works,
+      `SELECT n.company_id AS c, MAX(n.release_after IS NULL AND p.status = 'active' AND n.app IS NOT NULL AND ${liveApp("n.company_id", "n.app")}) AS works,
          MAX(n.release_after IS NOT NULL OR p.status = 'suspended') AS paused
        FROM phone_number n LEFT JOIN phone_account p ON p.company_id = n.company_id WHERE n.company_id IN ${IN} AND n.released_at IS NULL GROUP BY 1`
     ),
     q<{ c: string; status: string }>(`SELECT company_id AS c, status FROM whatsapp_sender WHERE company_id IN ${IN}`),
     q<{ c: string }>(`SELECT DISTINCT company_id AS c FROM social_account WHERE company_id IN ${IN} AND network = 'gbp'`),
-    q<{ c: string; ran: number }>(`SELECT company_id AS c, MAX(status = 'active' OR spend_day IS NOT NULL OR invoiced_micros > 0) AS ran FROM ad_campaign WHERE company_id IN ${IN} GROUP BY 1`),
+    q<{ c: string; ran: number }>(`SELECT company_id AS c, MAX(live = 1 OR status = 'active' OR invoiced_micros > 0) AS ran FROM ad_campaign WHERE company_id IN ${IN} GROUP BY 1`),
     q<{ u: string; milestones: string; companies: string | null }>(`SELECT user_id AS u, milestones, companies FROM founder_step WHERE user_id IN ${IN}`, users),
     q<{ u: string; confirm: number; stopped: number; country: string | null }>(
       `SELECT u.id AS u, EXISTS (SELECT 1 FROM confirm_in_chat s WHERE s.user_id = u.id AND s.off_at IS NULL) AS confirm,

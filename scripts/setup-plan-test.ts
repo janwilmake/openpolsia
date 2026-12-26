@@ -75,6 +75,7 @@ await test("done, begun or open: from the milestones and what is there now, neve
   assert.deepEqual(s("site", { apps: ["thinwalls"] }), { state: "done" }, "any live app, not only the one called site");
   assert.deepEqual(s("site", { redirect: true }), { state: "started", note: "only a redirect" }, "a redirect to LinkedIn is no website");
   assert.deepEqual(s("site", { apps: ["book"] }), { state: "open" }, "a booking page alone is no website");
+  assert.deepEqual(s("site", { apps: ["phone"] }), { state: "open" }, "add-phone's app alone is no website");
   assert.deepEqual(s("site", { m: { live: at(9) } }), { state: "open" }, "live once, nothing live now: open");
   assert.deepEqual(s("form", { m: { form: at(1) } }), { state: "done" });
   assert.deepEqual(s("domain", { domain: "waiting" }), { state: "started", note: "waiting for DNS" });
@@ -89,9 +90,12 @@ await test("done, begun or open: from the milestones and what is there now, neve
   assert.deepEqual(s("payments", { m: { payReady: at(1), offer: at(1) } }), { state: "started", note: "no real payment yet" }, "Stripe ready and an offer: checkout live, no money yet");
   assert.deepEqual(s("payments", { m: { payReady: at(1), offer: at(1), paid: at(1) } }), { state: "done" }, "a first real payment");
   assert.deepEqual(s("payments", { m: { offerTest: at(1) } }), { state: "started", note: "in test mode" });
+  assert.deepEqual(s("payments", { m: { offer: at(1) } }), { state: "started", note: "no real payment yet" }, "a live link on the shared Stripe");
   assert.deepEqual(s("orders", { m: { order: at(1) } }).state, "done");
   // whatsapp.ts's statuses (read upper case)
-  for (const st of ["SIGNUP", "CREATING"]) assert.deepEqual(s("whatsapp", { whatsapp: st }), { state: "started", note: "Meta reviews it" }, st);
+  assert.deepEqual(s("whatsapp", { whatsapp: "CREATING" }), { state: "started", note: "Meta reviews it" });
+  assert.deepEqual(s("whatsapp", { whatsapp: "SIGNUP" }), { state: "started", note: "Meta's popup not finished" });
+  assert.deepEqual(s("whatsapp", { whatsapp: "OFFLINE" }), { state: "started", note: "offline at Meta" });
   for (const st of ["ONLINE", "ONLINE:UPDATING"]) assert.deepEqual(s("whatsapp", { whatsapp: st }).state, "done", st);
   assert.deepEqual(s("whatsapp", { whatsapp: "FAILED" }), { state: "started", note: "failed" });
   assert.deepEqual(s("whatsapp", { whatsapp: "CLOSED" }), { state: "open" }, "turned off");
