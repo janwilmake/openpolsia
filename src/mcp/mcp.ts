@@ -1387,7 +1387,7 @@ async function withSetupNext(env: Env, answer: McpCallAnswer): Promise<McpCallAn
     if (!next) return answer;
     for (const c of listed) {
       const r = next.get(c.id as string);
-      if (r !== undefined) c.setupNext = r.none ? "none: no setup for this company (a holding, an internal tool)" : r.next ? planLine([r.next]) : "nothing left in its setup plan";
+      if (r !== undefined) c.setupNext = r.none ? "none: no setup for this company (a holding, an internal tool)" : r.next ? planLine([r.next]) : r.unknown.length ? `not known: ${r.unknown.join(", ")} (not read this time)` : "nothing left in its setup plan";
     }
     v.setupNextMeans = SETUP_NEXT_MEANS;
     return { ...answer, content: [{ type: "text", text: JSON.stringify(v, null, 1) }, ...answer.content.slice(1)] };

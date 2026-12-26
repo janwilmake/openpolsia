@@ -79,7 +79,7 @@ export async function stuckWithPlans(env: Pick<Env, "DB">, leaveOut: string[]): 
   const next = cos.length ? await plansNext(env, cos).catch((e) => (console.error("plans not read", String(e).slice(0, 120)), null)) : null;
   if (r && next) for (const x of r.rows) {
     const p = x.company ? next.get(x.company.id) : undefined;
-    x.planNext = p ? (p.none ? "none (no setup)" : p.next ? planLine([p.next]) : null) : undefined;
+    x.planNext = p ? (p.none ? "none (no setup)" : p.next ? planLine([p.next]) : p.unknown.length ? `not known: ${p.unknown.join(", ")}` : null) : undefined;
   }
   return r;
 }

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { APP_ITEMS, defaultPlan, firstOpen, hideItem, isSetupItem, itemState, noFacts, planChange, planLine, planOf, planRows, readPlans, readSetupFacts, savePlan, setupReport, SETUP_ITEM_IDS, SETUP_MAX, SETUP_MENU, type SetupFacts, type SetupItemId } from "../src/platform/setup-plan";
+import { APP_ITEMS, defaultPlan, firstOpen, hideItem, isSetupItem, itemState, noFacts, planChange, planLine, planOf, planRows, readPlans, readSetupFacts, savePlan, setupReport, SETUP_ITEM_IDS, SETUP_MAX, SETUP_MENU, WAITING_NOTES, type SetupFacts, type SetupItemId } from "../src/platform/setup-plan";
 import { BUSINESS_TYPES } from "../src/platform/business-fit";
 import { keptMilestones } from "../src/platform/founder-step";
 import { companyFunnelFacts, companySetupFacts } from "../src/platform/source-funnel";
@@ -86,6 +86,11 @@ await test("done, begun or open: from the milestones and what is there now, neve
   assert.deepEqual(s("email", { email: "waiting" }).state, "started");
   assert.deepEqual(s("email", { email: "verified" }).state, "done");
   assert.deepEqual(s("payments", { m: { payForm: at(2) } }), { state: "started", note: "Stripe's form begun" });
+  assert.deepEqual(s("payments", { m: { payForm: at(2), payDone: at(1) } }), { state: "started", note: "Stripe checks the details" });
+  // The notes the next step goes by (planNext's WAITING, planAiStep) are notes itemState gives
+  const src = readFileSync(join(ROOT, "src/platform/setup-plan.ts"), "utf8");
+  const body = src.slice(src.indexOf("export function itemState"), src.indexOf("export function planRows"));
+  for (const n of [...WAITING_NOTES, "no post out yet", "nothing to buy yet", "Stripe's form begun", "Confirm in the chat off"]) assert.ok(body.includes(`"${n}"`), `itemState gives "${n}"`);
   assert.deepEqual(s("payments", { m: { payForm: at(2), payReady: at(1) } }), { state: "started", note: "nothing to buy yet" });
   assert.deepEqual(s("payments", { m: { payReady: at(1), offerTest: at(1) } }).state, "started", "a test offer is no live one");
   assert.deepEqual(s("payments", { m: { payReady: at(1), offer: at(1) } }), { state: "started", note: "no real payment yet" }, "Stripe ready and an offer: checkout live, no money yet");

@@ -386,6 +386,14 @@ await test("/mcp/latest dailyIdeas: each company's next setup item and what it m
   assert.match(r.data.setupNextMeans, /source routine/);
   setPlan("[]");
   assert.match((await tool(me[LATEST], LATEST, "dailyIdeas", {})).data.companies.find((x: any) => x.id === "c1").setupNext, /^none: no setup/);
+  // The object not read: its items not known, never "nothing left"
+  setPlan('[{"item":"site"},{"item":"privacy"}]');
+  objectFacts = () => new Promise(() => {});
+  try {
+    assert.equal((await tool(me[LATEST], LATEST, "dailyIdeas", {})).data.companies.find((x: any) => x.id === "c1").setupNext, "not known: privacy (not read this time)");
+  } finally {
+    objectFacts = async () => ({ privacy: false, installable: false, newsletter: null });
+  }
   const fresh = connect("u1");
   const old = await tool(fresh["/mcp"], "/mcp", "dailyIdeas", {});
   assert.ok(!old.text.includes("setupNext"), old.text);

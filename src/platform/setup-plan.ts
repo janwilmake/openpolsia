@@ -148,7 +148,7 @@ export function itemState(item: SetupItemId, f: SetupFacts): { state: Exclude<It
       return done(f.email === "verified", f.email === "waiting", "waiting for DNS");
     case "payments":
       // Real money only: a test payment, or Stripe "ready" (the account's own Stripe), isn't done
-      return done(m.paid, m.payForm || m.payReady || m.offerTest || m.offer, m.offer ? "no real payment yet" : m.payReady ? "nothing to buy yet" : m.payForm ? "Stripe's form begun" : "in test mode");
+      return done(m.paid, m.payForm || m.payReady || m.offerTest || m.offer, m.offer ? "no real payment yet" : m.payReady ? "nothing to buy yet" : m.payForm ? (m.payDone ? "Stripe checks the details" : "Stripe's form begun") : "in test mode");
     case "orders":
       return done(m.order);
     case "phone":
@@ -455,8 +455,10 @@ const WAITING: Partial<Record<SetupItemId, readonly string[]>> = {
   ads: ["not running yet"],
   newsletter: ["waiting for approval"],
   messages: ["messages sent"],
-  payments: ["no real payment yet"]
+  payments: ["no real payment yet", "Stripe checks the details"]
 };
+/** (setup-plan-test: each note here and in ITEM_STEP is one itemState gives) */
+export const WAITING_NOTES: readonly string[] = Object.values(WAITING).flat();
 /** Read in the company's object: without it, not known */
 const OBJECT_ITEMS: readonly SetupItemId[] = ["privacy", "mobile-app", "newsletter"];
 
@@ -495,14 +497,18 @@ export function planAiStep(r: PlanRow, o: { origin: string; chatgpt?: boolean })
  *  next null: nothing left to do (none: it has no setup at all). The
  *  object's facts as readSetupFacts reads them; without them its items are
  *  passed over (not known) */
-export async function plansNext(env: Pick<Env, "DB"> & Partial<Pick<Env, "COMPANY_DO">>, companies: readonly Co[], o: { object?: boolean | readonly string[]; waitMs?: number } = {}): Promise<Map<string, { next: PlanRow | null; none: boolean }>> {
-  const out = new Map<string, { next: PlanRow | null; none: boolean }>();
+export async function plansNext(env: Pick<Env, "DB"> & Partial<Pick<Env, "COMPANY_DO">>, companies: readonly Co[], o: { object?: boolean | readonly string[]; waitMs?: number } = {}): Promise<Map<string, { next: PlanRow | null; none: boolean; unknown: SetupItemId[] }>> {
+  const out = new Map<string, { next: PlanRow | null; none: boolean; unknown: SetupItemId[] }>();
   if (!companies.length) return out;
   const [plans, facts] = await Promise.all([readPlans(env.DB, companies.map((c) => c.id)), readSetupFacts(env, companies, o)]);
   for (const c of companies) {
     const plan = plans.get(c.id);
     const f = facts.get(c.id) ?? noFacts();
-    if (plan) out.set(c.id, { next: planNext(planRows(plan.items, f, plan.hidden), { objectRead: !!f.object }), none: !plan.items.length });
+    if (!plan) continue;
+    const rows = planRows(plan.items, f, plan.hidden);
+    // (the object's items not read: not known, never "nothing left")
+    const unknown = f.object ? [] : rows.filter((r) => OBJECT_ITEMS.includes(r.item) && (r.state === "open" || r.state === "started")).map((r) => r.item);
+    out.set(c.id, { next: planNext(rows, { objectRead: !!f.object }), none: !plan.items.length, unknown });
   }
   return out;
 }
