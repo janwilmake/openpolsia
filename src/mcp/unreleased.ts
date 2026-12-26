@@ -91,6 +91,8 @@ export type TextEdit = readonly [latest: string, released: string];
 /** A listed tool's texts (its description, its inputSchema's and
  *  outputSchema's), by the name tools/list has */
 export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
+  // A daily ideas run may write a company's setup plan (setup-plan.ts, Jan 26 Dec 2026)
+  dailyIdeas: [["it writes only KPI values it read (updateCompany kpis, source routine) and, when what it read shows it, a setup plan (updateCompany setup, source routine)", "it writes only KPI values it read (updateCompany kpis, source routine)"]],
   // A post's confirm link works a day (stripe-approval-link.ts POST_LINK_TTL_MS)
   decideApproval: [["the post's confirm link for the founder (one use, 24 hours)", "the post's confirm link for the founder (one use, 15 minutes)"]],
   // The skill for the computer
@@ -117,6 +119,8 @@ export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
 
 /** The server instructions (mcp.ts mcpInstructions), in every founder state */
 export const UNRELEASED_INSTRUCTIONS: readonly TextEdit[] = [
+  // A daily ideas run may write a company's setup plan (setup-plan.ts)
+  ["you change nothing but each company's numbers and setup plan)", "you change nothing but each company's numbers)"],
   // Files the AI offers to take, and video with a post (social-video.ts)
   ["\n\nA photo, video or other file the founder has and the work needs: get it here yourself, without being asked (uploadLink with a shell; else uploadFiles, a drop zone in the chat, also on a phone). Up to 5 GB a file with a card on the account, 100 MB without.", ""],
   [" Its images or video go with it (a large video is uploaded, and made smaller where a network needs that, before it posts): never tell them to post on a network themselves when an account there can be connected.", ""],
@@ -128,6 +132,8 @@ export const UNRELEASED_INSTRUCTIONS: readonly TextEdit[] = [
 
 /** A skill file's text ("<skill>/<path>", as skills/ has it) */
 export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
+  // A daily ideas run may write a company's setup plan (setup-plan.ts)
+  "setup-routines/SKILL.md": [["I only keep each company's numbers and setup plan up to date.", "I only keep each company's numbers up to date."]],
   // useApp in place of useAppAsFounder (/mcp keeps that one: LATEST_UNLISTED)
   "start-my-business/SKILL.md": [
     ["An image (with `alt`) or a video of up to 5 GB goes with it as `media` (its path from `listFiles`).", "An image goes with it as `media` (its path from `listFiles` or the drop zone's message) and `alt`."],

@@ -30,7 +30,7 @@
 // Pure but for the readers at the bottom: the checks use it as it is.
 import { notEvalCompany, notEvalUser } from "./evals";
 import { typeById, OTHER_TYPE } from "./business-fit";
-import { keptMilestones, type Milestones } from "./founder-step";
+import { aiStepOf, keptMilestones, type AiStep, type Milestones, type StepId } from "./founder-step";
 import { noStripeIn } from "../capabilities/payments/no-stripe";
 import type { ObjectSetupFacts } from "./source-funnel";
 import { companyDo } from "./company-region";
@@ -415,6 +415,63 @@ export async function planOf(
   if (o.own) f.object = o.own;
   const rows = planRows(plan.items, f, plan.hidden);
   return { ...plan, rows, line: planLine(rows), facts: f };
+}
+
+// ---------- One source: the next step from the plan (step 6) ----------
+
+/** The steps that stay ahead of the plan (placeOf): before there is a
+ *  company or a page live, a card that's needed, Stripe's form half done or
+ *  ready without an offer, voice (also "it asks me every time"). Each is
+ *  either no item or one begun. The first post on the first day is one too,
+ *  when it waits (firstPostWaits: the caller asks). */
+export const GUARD_STEPS: readonly StepId[] = ["wait", "invite", "connect", "ask", "company", "live", "card", "payForm", "offer", "voice", "voiceConfirm"];
+
+/** An item that is one of today's steps: that step, with its own button
+ *  and words (founder-step.ts STEPS) */
+const ITEM_STEP: Partial<Record<SetupItemId, (r: PlanRow) => StepId>> = {
+  site: () => "live",
+  form: () => "form",
+  socials: (r) => (r.state === "started" ? "post" : "social"),
+  payments: () => "pay",
+  orders: () => "order",
+  messages: () => "dms",
+  "daily-ideas": () => "ideas",
+  voice: () => "voice"
+};
+
+/** dailyIdeas' setupNext, on /mcp/latest (mcp.ts withSetupNext) */
+export const SETUP_NEXT_MEANS = "setupNext: each company's first item still open in its setup plan (whoami's setupPlan has the whole plan). An unfinished one: one of today's ideas may be it, when the company is ready for it. When what you read shows the business needs something else, a run may write the plan again (updateCompany setup, the whole list, source routine).";
+
+/** The plan's first item still to do: open or begun, not later */
+export const planNext = (rows: readonly PlanRow[]): PlanRow | null => rows.find((r) => r.state === "open" || r.state === "started") ?? null;
+
+/** The next step of a plan's item, as the AI gets it (mcp.ts nextStep, in
+ *  the shape of aiStepOf): today's step where the item is one, else the
+ *  item with its skill */
+export function planAiStep(r: PlanRow, o: { origin: string; chatgpt?: boolean }): AiStep | null {
+  const id = ITEM_STEP[r.item]?.(r);
+  if (id) return aiStepOf(id, o);
+  const m = SETUP_MENU[r.item];
+  const label = m.label.charAt(0).toLowerCase() + m.label.slice(1);
+  return {
+    id: `setup:${r.item}`,
+    next: `${m.label}${r.note ? ` (${r.note})` : ""}${r.why ? `: ${r.why}` : ""}`,
+    yes: `set up the ${label} for my company${m.skill ? `, the way the ${m.skill} skill says` : ""}`
+  };
+}
+
+/** Each company's next item (planNext), its own plan or its type's default;
+ *  null: nothing left to do. The object's facts as readSetupFacts reads them
+ *  (without: privacy, installable and newsletter read open) */
+export async function plansNext(env: Pick<Env, "DB"> & Partial<Pick<Env, "COMPANY_DO">>, companies: readonly Co[], o: { object?: boolean | readonly string[]; waitMs?: number } = {}): Promise<Map<string, PlanRow | null>> {
+  const out = new Map<string, PlanRow | null>();
+  if (!companies.length) return out;
+  const [plans, facts] = await Promise.all([readPlans(env.DB, companies.map((c) => c.id)), readSetupFacts(env, companies, o)]);
+  for (const c of companies) {
+    const plan = plans.get(c.id);
+    if (plan) out.set(c.id, planNext(planRows(plan.items, facts.get(c.id) ?? noFacts(), plan.hidden)));
+  }
+  return out;
 }
 
 /** The plan as the AI gets it (whoami, companyOverview, an answer that
