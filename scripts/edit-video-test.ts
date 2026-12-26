@@ -260,6 +260,23 @@ photo = np.random.default_rng(2).normal(0, 1, (240, 108)).cumsum(0).cumsum(1); p
 print("photo", edge.cut(photo, (200, 300, 800, 1700), .16, ("top", "bottom", "left", "right")))
 os.makedirs(M.OUT); make.sound(P, "soft"); r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", M.OUT + "/mix.wav", "-af", "ebur128", "-f", "null", "-"], capture_output=True).stderr.decode()
 print("loud", -14.6 < float(re.findall(r"I:\\s+(-?[\\d.]+)", r)[-1]) < -13.2, "stereo" in r)
+# A desktop's chat: small letters in a wide box. The last line stays, however low or short it is, also under a picture
+for W, H, px in ((1920, 1080, 16), (2880, 1620, 24), (2880, 1620, 16)):
+    for last, high, long in (("line", px, 300), ("no", px // 2, 24), ("dots", 3, 24), ("picture", px, 300)):
+        g = np.full((H, W), 255, np.uint8); y = 400; stripes = np.arange(600) % 10 < 4
+        if last == "picture": g[y:y + 200, 700:900] = np.arange(200) // 2 + 60; y += 200 + px
+        for h, n in ((px, 600), (px, 600), (high, long)): g[y:y + h, 700:700 + n][:, stripes[:n]] = 0; end = y + h; y += px * 3 // 2 + px - h
+        g.tofile("g.raw"); subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{W}x{H}", "-r", "1", "-stream_loop", "2", "-i", "g.raw", "-vf", "format=yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "wide.mp4"], check=True)
+        def bottom(low):
+            P = M.plan({"size": "wide", "beats": [{**chat, "clip": "wide.mp4", "at": 1, "quote": "", "voice": {"clip": "in.mp4", "from": .2, "to": 1.5}, "bubble": [.5, .2, .2, .1], "answer": [690 / W, 390 / H, 900 / W, (low - 390) / H]}]})
+            c = P["pics"][1]["crop"]; return c[1] + c[3] - end, P["beats"][1]["lines"], edge.edges(P)[0]
+        got = [bottom(end + d) for d in (8, 300, -high // 3)]
+        if not all(0 <= d < 25 and n == 3 + (last == "picture") and not w for d, n, w in got): print("WIDE", W, px, last, got)
+        # (a box for the lines above it isn't blamed for the next one)
+        d, n, w = bottom(y - (px * 3 // 2 + px - high) - px // 4)
+        if last == "line" and (n != 2 or w): print("WIDE two", W, px, d, n, w)
+g = np.full((1080, 1920), 255, np.uint8); g[500:534, 700:1300][:, np.arange(600) % 14 < 6] = 0
+print("two rows left", edge.cut(g.astype(int), (600, 400, 1400, 532), .45, ("bottom",)), edge.cut(g.astype(int), (600, 400, 1400, 502), .45, ("bottom",)), edge.cut(g.astype(int), (600, 400, 1400, 540), .45, ("bottom",)))
 subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", "in.mp4", "-an", "-c", "copy", "mute.mp4"], check=True)
 Q = M.plan({"beats": [{"type": "clip", "clip": "mute.mp4", "from": 1, "to": 9, "crop": [0, .1, 1, .4]}]}); make.sound(Q, "soft"); r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", M.OUT + "/mix.wav", "-af", "ebur128", "-f", "null", "-"], capture_output=True).stderr.decode()
 print("no voice", Q["voice"], float(re.findall(r"I:\\s+(-?[\\d.]+)", r)[-1]) < -18)
@@ -270,6 +287,8 @@ print("times", [round(t, 1) for t in check.times(["1.5", "1:02.5"])], len(check.
     for (const side of ["top", "left", "right"]) assert.match(r.stdout, new RegExp(`^${side} .*the ${side} edge of bubble or answer goes through letters`, "m"));
     assert.match(r.stdout, /^long .*9 lines are small and quickly gone/m);
     assert.match(r.stdout, /^photo \[\]$/m);
+    assert.doesNotMatch(r.stdout, /^WIDE/m);
+    assert.match(r.stdout, /^two rows left \['bottom'\] \['bottom'\] \[\]$/m);
     assert.match(r.stdout, /^loud True True$/m);
     assert.match(r.stdout, /^no voice \[\] True$/m); // (softer, without a voice)
     assert.match(r.stdout, /^times \[1\.5, 62\.5\] 12 22\.0$/m);

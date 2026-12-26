@@ -73,3 +73,4 @@ The picture is shorter than the voice: it holds its last frame. More than half a
 | "The font didn't come" | its name as on fontsource.org, once more; else the nearest open font |
 | a card nobody finishes | fewer words; then `seconds` |
 | the wrong word lit | the words file: correct its start in in.mp4.json |
+| a word cut or lit too late or early | a stutter can start too late, and with drums or hiss under it a word up to 0.7 s early: look at the strip, correct its start |

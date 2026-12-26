@@ -105,19 +105,28 @@ def blocks(ms):
     return out
 
 def rows(path, at, box):
-    """Where the lines of text in this box end, from its top (0 to 1), and where the last one does: an answer comes in line by line"""
-    s = picture(path); w, h = (int(box[i] * int(s[k])) // 2 * 2 for i, k in ((2, "width"), (3, "height")))
-    g = np.frombuffer(run("ffmpeg", "-v", "error", "-ss", "%.3f" % at, "-i", os.path.abspath(path), "-frames:v", "1", "-vf", "crop=%d:%d:%d:%d,format=gray" % (w, h, box[0] * int(s["width"]), box[1] * int(s["height"])), "-f", "rawvideo", "-").stdout, np.uint8)[:w * h].reshape(-1, w).astype(int)
-    ink = (np.abs(np.diff(g, axis=1)) > 28).sum(1) > 2; out, since = [], None
+    """Where the lines of text in this box end, and the box after a little air, both from its top in parts of the picture's height: an answer comes in line by line"""
+    s = picture(path); W, H = int(s["width"]), int(s["height"]); w, own, air = int(box[2] * W) // 2 * 2, int(box[3] * H), int(.012 * H)
+    h = min(own + air, H - int(box[1] * H)) // 2 * 2  # (a little more: is a line cut there, or does the next one begin?)
+    g = np.frombuffer(run("ffmpeg", "-v", "error", "-ss", "%.3f" % at, "-i", os.path.abspath(path), "-frames:v", "1", "-vf", "crop=%d:%d:%d:%d,format=gray" % (w, h, int(box[0] * W), int(box[1] * H)), "-f", "rawvideo", "-").stdout, np.uint8)[:w * h].reshape(-1, w).astype(int)
+    ink = np.abs(np.diff(g, axis=1)) > 28; ink = ink[:, ink.mean(0) < .85].sum(1) > 1; out, since = [], None  # (without a border that runs along the whole box)
     for y in range(len(ink) + 1):
         if y < len(ink) and ink[y]:
             since = y if since is None else since
         elif since is not None:
-            # (a dot or the tail of a letter isn't a line)
-            if y - since > .012 * w:
-                out.append(y / h)
-            since = None
-    return [min(1, a + .006 * w / h) for a in out], len(out)
+            out.append([since, y]); since = None
+    # Only a dot or accent close to its letters belongs to that line; any other piece is one of its own, however low ("...")
+    size = .35 * float(np.median([b - a for a, b in out if b - a > 5] or [0])); lines = []
+    for a, b in out:
+        if lines and a - lines[-1][1] < size and min(b - a, lines[-1][1] - lines[-1][0]) < size:
+            lines[-1][1] = b
+        else:
+            lines.append([a, b])
+    mine = [l for l in lines if l[0] < own - 2]; after = [a for a, _ in lines[len(mine):]]
+    if not mine:
+        return [], 0
+    end = min([mine[-1][1] + air] + [(mine[-1][1] + a) / 2 for a in after])
+    return [min(end, b + .006 * w) / H for _, b in mine], end / H
 def chat(b, bad):
     """A question by voice and its answer in text: first the words large over their bubble, then the answer line by line, then the quote"""
     q, a = b.get("bubble"), b.get("answer")
@@ -126,14 +135,15 @@ def chat(b, bad):
     n = len(str(b.get("quote", "")).split())
     if n > 9:
         bad("a quote of %d words can't be read in 2.5 s: at most 9" % n)
-    ends, lines = rows(os.path.join(HERE, b["clip"]), b["at"], a)
+    ends, high = rows(os.path.join(HERE, b["clip"]), b["at"], a); lines = len(ends)
     if not lines:
         bad("nothing stands in the answer's box at %s s" % b["at"])
-    # (the box may be too high: what is empty under the last line falls off)
-    a = [a[0], a[1], a[2], a[3] * ends[-1]]; ends = [e / ends[-1] for e in ends] if lines < 13 else [k / 6 for k in range(1, 7)]
-    x = max(0, min(q[0], a[0]) - .015); w = min(1, max(q[0] + q[2], a[0] + a[2]) + .015) - x; y = max(0, q[1] - .006); end = min(1, a[1] + a[3] + .012); low = min(a[1], q[1] + q[3] + .006)
+    if lines > 12:
+        ends = [high * k / 6 for k in range(1, 7)]
+    # (what is empty under the last line falls off)
+    x = max(0, min(q[0], a[0]) - .015); w = min(1, max(q[0] + q[2], a[0] + a[2]) + .015) - x; y = max(0, q[1] - .006); end = min(1, a[1] + high); low = min(a[1], q[1] + q[3] + .006)
     same = {"clip": b["clip"], "from": b["at"], "to": b["at"] + .1, "still": True, "mute": True, **{k: b[k] for k in ("tag", "hide", "spelling") if k in b}}
-    ends = [low - y] + [a[1] - y + r * a[3] for r in ends]; ends[-1] = end - y
+    ends = [low - y] + [a[1] - y + r for r in ends]; ends[-1] = end - y
     step = min(.2, .9 / (len(ends) - 1)); say = round(.3 + .7 * step * (len(ends) - 1), 2)
     more = {k: b[k] for k in ("mark", "quote", "label") if k in b}
     return [dict(same, type="clip", ask=True, crop=[x, y, w, low - y], voice=b.get("voice") or {"clip": b["clip"], "from": b["from"], "to": b["to"]}),

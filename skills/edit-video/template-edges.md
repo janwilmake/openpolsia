@@ -33,7 +33,7 @@ def cut(g, box, near, sides):
                 for a, b in zip(s, s[1:]):
                     n = n + 1 if b[0] - a[1] < 2.5 * em else 1; best = max(best, n)
                 return best >= 4
-            if all(text(r) for r in (y - 4, y - 1, y + 2, y + 4)):
+            if all(text(r) for r in (y - 2, y - 1, y, y + 1)):
                 found.append(side)
     for side, x in (("left", x0), ("right", x1)):
         if side not in sides or not 6 < x < W - 6:
@@ -51,7 +51,7 @@ def cut(g, box, near, sides):
             for p, q, _g in same:
                 ink[p:q + 1] = True
             # (letters stand on one ground; a photo doesn't)
-            if not .25 * em < h < 2.5 * em or len(same) < .75 * len(every) or not .15 < ink.mean() < .97:
+            if not .12 * em < h < 2.5 * em or len(same) < .75 * len(every) or not .15 < ink.mean() < .97:
                 continue
             before, after = np.flatnonzero(ink[:x - a]), np.flatnonzero(ink[x - a:])
             if len(before) and len(after) and after[0] + (x - a) - before[-1] - 1 < near * h:
