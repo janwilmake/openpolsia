@@ -188,6 +188,8 @@ function build() {
     }
     if (b.w) {
       const q = B[i - 1]; b.fresh = fresh; b.from = q?.box;
+      // (between shapes that are too different a cut looks better than a card that changes its shape)
+      if (b.from && !b.ask && !b.grow) { const f = b.from, w = b.whole ? Math.min(f.w, f.h / r) / b.box.w : f.w / b.box.w, h = b.whole ? 1 : f.h / b.box.h; if (Math.min(w, h) < 0.6 || Math.max(w, h) > 1.7) b.from = undefined; }
       // (a screen keeps its own shape on the way, else its sides would fall off; a question starts where the one before it stood)
       if (b.grow && b.from) b.from = { ...b.from, h: b.from.w * r };
       else if (b.whole && b.from) { const f = b.from, w = Math.min(f.w, f.h / r), h = w * r; b.from = { x: f.x + (f.w - w) / 2, y: f.y + (b.ask ? 0 : (f.h - h) / 2), w, h }; }

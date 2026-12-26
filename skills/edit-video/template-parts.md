@@ -157,11 +157,11 @@ function draw(t) {
     const lines = b.grow && b.grow.slice(1).reduce((h, y, i) => h + (y - b.grow[i]) * p(s, 0.2 + i * b.step, 0.24), b.grow[0]);
     const box = Object.fromEntries(["x", "y", "w", "h"].map((k) => [k, mix((b.from || b.box)[k], b.box[k], go)])); if (lines) box.h = Math.min(b.box.h, lines * b.box.h * (box.w / b.box.w)); const round = mix(b.from ? b.was ?? b.round : b.round, b.round, go);
     css($("#card"), { left: box.x, top: box.y, width: box.w, height: box.h, borderRadius: round, transform: `translateY(${(1 - u) * 90}px) scale(${mix(0.975, 1, u) * (b.whole && b.place ? 1 + 0.024 * sine(clamp(s / b.d)) : 1)})` });
-    $("#card").style.opacity = b.from || !b.t ? 1 : clamp((s - b.fresh) / 0.12 + 0.001);
+    $("#card").style.opacity = b.from || !b.t ? 1 : s < b.fresh ? 0 : 1; // (there at once: a frame with nothing in it is seen)
     for (const x of B) if (x.veil) x.veil.style.opacity = x === b ? (b.from && !b.dim ? clamp(s / 0.2) : 1) : 0;
     // The camera (a screen stays whole: its card drifts instead): a slow drift, a small punch-in at every second cut (it hides the jump), or a move to what matters
     const k = lines ? box.w / b.w : Math.max(b.whole ? 0 : b.k, box.w / b.w, box.h / b.h), free = Math.min(b.free, box.h);
-    let z = b.whole ? k * 1.006 : k * (1 + (b.place ? 0.035 : 0.07) * sine(clamp(s / b.d))) * (part % 2 ? 1.1 : 1), [fx, fy] = b.focus;
+    let z = b.whole || b.calm || b.fill ? k * 1.006 : k * (1 + (b.place ? 0.035 : 0.07) * sine(clamp(s / b.d))) * (part % 2 ? 1.1 : 1), [fx, fy] = b.focus;
     if (b.keep) z = Math.max(k, Math.min(z, (0.98 * box.w) / (b.keep[2] * b.w), (0.98 * free) / (b.keep[3] * b.h)));
     let cx = fx * b.w, cy = fy * b.h, my = b.keep || free < box.h * 0.6 ? free / 2 : box.h / 2;
     if (b.zoom) {

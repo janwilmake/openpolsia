@@ -134,7 +134,8 @@ else
     writeFileSync(join(dir, "in.mp4.json"), JSON.stringify(words(Array.from({ length: 80 }, (_, i) => (i % 9 === 8 ? "loaf." : "bread")).join(" "), 0.1)));
     const plan = (film: unknown, height = 1920) => {
       writeFileSync(join(dir, "film.json"), JSON.stringify(film));
-      const r = spawnSync("python3", ["-c", `import json, plan as M
+      const r = spawnSync("python3", ["-c", `import json, numpy as np, plan as M, edges
+edges.grey = lambda clip, t: np.full((200, 200), 255)
 M.probe = lambda path: {"streams": [{"codec_type": "video", "width": 1080, "height": ${height}}] if path.endswith(".mp4") else []}
 M.audible = lambda path: True
 M.HERE = "."
@@ -203,6 +204,8 @@ print(json.dumps(P))`], { cwd: dir, encoding: "utf8" });
     assert.match(String(plan({ ...example, beats: [{ ...piece, crop, zoom: [0, 0.1, 1, 0.3] }] })), /zoom goes 1\.00 times closer, which nobody sees: a box of at most 0\.8 of the crop's/);
     assert.equal(typeof plan({ ...example, beats: [{ ...piece, crop, zoom: [0.1, 0.2, 0.5, 0.2] }, { type: "end" }] }), "object");
     assert.match(String(plan({ ...example, beats: [{ ...piece, clip: "in.mp4" }] }, 2400)), /a phone's screen is too small to read whole: give crop/);
+    assert.match(String(plan({ ...example, beats: [{ ...piece, clip: "in.mp4", focus: [0.5, 0.5] }] }, 2400)), /give crop/);
+    assert.equal((plan({ ...example, beats: [{ ...piece, crop, fill: true }, { type: "end" }] }, 2400) as any).beats[0].whole, false);
   });
 
 const ffmpeg = spawnSync("ffmpeg", ["-version"]).status === 0 && spawnSync("ffprobe", ["-version"]).status === 0;
@@ -260,10 +263,18 @@ for words, lines in ((2, 1), (2, 3), (9, 3)):
     b = M.plan({"beats": [{**chat, "quote": " ".join(["loaf"] * words), "answer": [.07, .27, .7, .083 if lines == 3 else .024]}]})["beats"][1]; print("read", words, lines, b["lines"], round(b["d"], 1), b["read"] <= b["d"])
 f = np.full((20, 48, 48), 240.); f[10:] = 90; f[10:, 10:20, 5:40] = 250; bad = f.copy(); bad[10, 15:20, 5:40] = 0
 print("flash", check.flashes(f.reshape(20, -1), [10]), check.flashes(bad.reshape(20, -1), [10]), check.flashes(bad.reshape(20, -1), [4]))
+gone = f.copy(); gone[10:12] = 240; print("empty", check.flashes(gone.reshape(20, -1), [10]))
+# hide: the colour next to it, in a chat too, and only on what stands still
+box = [.2, 703 / 2340, .6, 49 / 2340]; H = M.plan({"beats": [{**chat, "hide": [box]}, {"type": "clip", "clip": "in.mp4", "from": 2, "to": 4, "crop": [0, .1, 1, .4], "hide": [box], "mute": True}]})
+print("hide lines", H["beats"][1]["lines"], edge.edges(H)); os.makedirs(M.OUT, exist_ok=True); make.film(H, 1)
+for p in H["pics"][1:]:
+    seen = edge.grey(M.OUT + "/base.mp4", p["t"] + .1); k = p["to"][0] / p["crop"][2]; at = lambda x, y: [int((x - p["crop"][0]) * k), int((y - p["crop"][1]) * k)]; (x0, y0), (x1, y1) = at(230, 704), at(840, 750); part = seen[y0:y1, x0:x1]; print("hidden", int(part.min()) > 245, int(seen[at(300, 660)[1], x0:x1].min()) < 100)
+subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", "in.mp4", "-vf", "scroll=vertical=0.002", "-t", "5", "-an", "-c:v", "libx264", "-preset", "ultrafast", "roll.mp4"], check=True)
+print("rolls", edge.edges(M.plan({"beats": [{"type": "clip", "clip": "roll.mp4", "from": 1, "to": 3, "crop": [0, .1, 1, .4], "hide": [box]}]}))[0])
 P5 = M.plan({"beats": [chat]}); P5["beats"][1]["lines"] = 9; print("long", edge.edges(P5)[1])
 photo = np.random.default_rng(2).normal(0, 1, (240, 108)).cumsum(0).cumsum(1); photo = np.kron(128 + 100 * np.sin(photo / 40), np.ones((10, 10)))
 print("photo", edge.cut(photo, (200, 300, 800, 1700), .16, ("top", "bottom", "left", "right")))
-os.makedirs(M.OUT); make.sound(P, "soft"); r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", M.OUT + "/mix.wav", "-af", "ebur128", "-f", "null", "-"], capture_output=True).stderr.decode()
+os.makedirs(M.OUT, exist_ok=True); make.sound(P, "soft"); r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", M.OUT + "/mix.wav", "-af", "ebur128", "-f", "null", "-"], capture_output=True).stderr.decode()
 print("loud", -14.6 < float(re.findall(r"I:\\s+(-?[\\d.]+)", r)[-1]) < -13.2, "stereo" in r)
 # A desktop's chat: small letters in a wide box. The last line stays, however low or short it is, also under a picture
 for W, H, px in ((1920, 1080, 16), (2880, 1620, 24), (2880, 1620, 16)):
@@ -294,7 +305,10 @@ print("times", [round(t, 1) for t in check.times(["1.5", "1:02.5"])], len(check.
     // (time to read by the quote's words and the lines shown)
     const read = [...r.stdout.matchAll(/^read (\d) (\d) (\d) ([\d.]+) True$/gm)].map((m) => (assert.equal(m[2], m[3]), +m[4]));
     assert.ok(read.length === 3 && read[0] < read[1] && read[1] + 1 < read[2] && read[2] < 4.5, String(read));
-    assert.match(r.stdout, /^flash \[\] \[\(10, 11\)\] \[\]$/m);
+    assert.match(r.stdout, /^flash \[\] \[\(10, 11, 'black'\)\] \[\]$/m);
+    assert.match(r.stdout, /^empty \[\(10, 12, 'empty'\)\]$/m);
+    assert.match(r.stdout, /^hide lines 2 \(\[\], \[\]\)\nhidden True True\nhidden True True$/m);
+    assert.match(r.stdout, /^rolls \['.*the picture moves under hide/m);
     assert.match(r.stdout, /^photo \[\]$/m);
     assert.doesNotMatch(r.stdout, /^WIDE/m);
     assert.match(r.stdout, /^two rows left \['bottom'\] \['bottom'\] \[\]$/m);

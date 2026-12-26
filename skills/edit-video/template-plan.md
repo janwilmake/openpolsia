@@ -104,11 +104,23 @@ def blocks(ms):
             out.append([x, y, w, h])
     return out
 
-def rows(path, at, box):
+def around(g, box):
+    """The colour next to a box in a picture (rows, columns, colours): what hide covers it with"""
+    x, y, w, h = (int(round(v)) for v in box); e = max(3, g.shape[1] // 200); y0, x0 = max(0, y - e), max(0, x - e); ring = np.ones(g.shape[:2], bool); ring[max(0, y):y + h, max(0, x):x + w] = False
+    part = np.s_[y0:y + h + e, x0:x + w + e]; near = g[part][ring[part]]
+    return np.median(near if len(near) else g.reshape(-1, *g.shape[2:]), axis=0)
+def covered(g, boxes):
+    """The picture as the film has it: without what hide covers"""
+    g = g.copy()
+    for b in boxes:
+        x, y, w, h = b; g[max(0, int(y)):max(0, int(math.ceil(y + h))), max(0, int(x)):max(0, int(math.ceil(x + w)))] = around(g, b)
+    return g
+def rows(path, at, box, hide=()):
     """Where the lines of text in this box end, and the box after a little air, both from its top in parts of the picture's height: an answer comes in line by line"""
     s = picture(path); W, H = int(s["width"]), int(s["height"]); w, own, air = int(box[2] * W) // 2 * 2, int(box[3] * H), int(.012 * H)
     h = min(own + air, H - int(box[1] * H)) // 2 * 2  # (a little more: is a line cut there, or does the next one begin?)
     g = np.frombuffer(run("ffmpeg", "-v", "error", "-ss", "%.3f" % at, "-i", os.path.abspath(path), "-frames:v", "1", "-vf", "crop=%d:%d:%d:%d,format=gray" % (w, h, int(box[0] * W), int(box[1] * H)), "-f", "rawvideo", "-").stdout, np.uint8)[:w * h].reshape(-1, w).astype(int)
+    g = covered(g, [[r[0] * W - int(box[0] * W), r[1] * H - int(box[1] * H), r[2] * W, r[3] * H] for r in hide])
     ink = np.abs(np.diff(g, axis=1)) > 28; ink = ink[:, ink.mean(0) < .85].sum(1) > 1; out, since = [], None  # (without a border that runs along the whole box)
     for y in range(len(ink) + 1):
         if y < len(ink) and ink[y]:
@@ -135,7 +147,7 @@ def chat(b, bad):
     n = len(str(b.get("quote", "")).split())
     if n > 9:
         bad("a quote of %d words is too long to read: at most 9" % n)
-    ends, high = rows(os.path.join(HERE, b["clip"]), b["at"], a); lines = len(ends)
+    ends, high = rows(os.path.join(HERE, b["clip"]), b["at"], a, b.get("hide") or []); lines = len(ends)
     if not lines:
         bad("nothing stands in the answer's box at %s s" % b["at"])
     if lines > 12:
@@ -168,7 +180,7 @@ def plan(E):
                 if not 0 <= a < z:
                     bad("from %s to %s isn't a piece of a clip" % (a, z))
             return ps
-        o = {k: b[k] for k in ("kicker", "title", "number", "text", "quote", "label", "tag", "sayAt", "zoomAt", "markAt", "ask", "grow", "step", "lines", "read") if k in b}
+        o = {k: b[k] for k in ("kicker", "title", "number", "text", "quote", "label", "tag", "sayAt", "zoomAt", "markAt", "ask", "grow", "step", "lines", "read", "fill") if k in b}
         clip, speed, v = b.get("clip"), float(b.get("speed", 1)), b.get("voice")
         talks = speed == 1 and not b.get("mute") and not v
         own = [snap(clip, a, z, fix) if talks else (a, z, []) for a, z in parts(b)] if clip else []
@@ -201,12 +213,16 @@ def plan(E):
             inside = lambda r: [(r[0] - x) / w, (r[1] - y) / h] + ([r[2] / w, r[3] / h] if len(r) == 4 else [])
             if len(f) == 4:
                 o["keep"] = inside(box(f)); f = [f[0] + f[2] / 2, f[1] + f[3] / 2]
-            if not b.get("crop") and not b.get("focus") and sh > 1.9 * sw:
-                bad("a phone's screen is too small to read whole: give crop, the piece it is about (is it a person: focus, a box around the head)")
+            if not b.get("crop") and not b.get("fill") and len(b.get("focus") or []) != 4 and sh > 1.9 * sw:
+                bad("a phone's screen is too small to read whole: give crop, the piece it is about: it stands there whole, the words under it. May a site fill the picture, with its top and foot cut off and the words over it: fill true. (Is it a person: focus, a box around the head)")
             if b.get("still"):
                 shown = d
             k = min(1920 / (w * sw), 1920 / (h * sh), 1.5)
-            o.update(w=round(w * sw * k), h=round(h * sh * k), whole=bool(b.get("crop")), focus=inside(f), cuts=[], shown=round(shown, 3), mark=blocks([inside(box(m)) for m in b.get("mark") or []]))
+            o.update(w=round(w * sw * k), h=round(h * sh * k), whole=bool(b.get("crop")) and not b.get("fill"), focus=inside(f), cuts=[], shown=round(shown, 3), mark=blocks([inside(box(m)) for m in b.get("mark") or []]))
+            if not o["whole"] and "keep" not in o:
+                # A screen that fills the picture: a camera that comes closer would cut its letters at the sides
+                from edges import cut, grey
+                o["calm"] = any(cut(covered(grey(os.path.join(HERE, clip), a + .03), [[r[0] * sw, r[1] * sh, r[2] * sw, r[3] * sh] for r in b.get("hide") or []]), ((x + .05 * w) * sw, y * sh, (x + .95 * w) * sw, (y + h) * sh), .16, ("left", "right")) for a, z, _ in own)
             if b.get("zoom"):
                 o["zoom"] = inside(box(b["zoom"])); near = .94 / max(o["zoom"][2:])
                 if near < 1.15:

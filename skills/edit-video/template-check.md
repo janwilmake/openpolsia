@@ -113,13 +113,13 @@ def sync(video, P):
     return wrong
 
 def flashes(g, cuts):
-    """One or two frames within two of a cut in which a part of the picture is black, and wasn't, nor stays"""
-    out = []
+    """Up to three frames within two of a cut with a black part, or with nearly nothing in the picture, and not so just before and after"""
+    out = []; full = (np.abs(g - np.median(g, 1)[:, None]) > 10).mean(1)
     for c in sorted(set(cuts)):
-        for a, b in ((a, a + k) for a in range(max(1, c - 2), c + 3) for k in (1, 2) if a + k < len(g)):
-            now = g[a:b].max(0)
-            if ((now < 14) & (np.minimum(g[a - 1], g[b]) - now > 60)).sum() > 36:
-                out.append((a, b)); break
+        for a, b in ((a, a + k) for a in range(max(1, c - 2), c + 3) for k in (1, 2, 3) if a + k < len(g)):
+            now, most = g[a:b].max(0), full[a:b].max(); black = ((now < 14) & (np.minimum(g[a - 1], g[b]) - now > 60)).sum() > 36
+            if black or most < .05 and min(full[a - 1], full[b]) > 2.5 * most + .02:
+                out.append((a, b, "black" if black else "empty")); break
     return out
 def check(video, E):
     P, T = M.plan(E), theme(E["brand"]); wrong, look = edges(P)
@@ -168,8 +168,8 @@ def check(video, E):
         if flat[i] and flat[i - 1]:
             wrong.append("a blank picture at %.1f s" % (i / 10))
     dark = min(sum(int(T[k][i:i + 2], 16) * w for i, w in ((1, .3), (3, .59), (5, .11))) for k in ("paper", "color")) < 24  # (there it may be the ground)
-    for a, b in flashes(every, [round((b["t"] + x) * fps) for b in B for x in [0] + b.get("cuts", [])]):
-        (look if dark else wrong).append("a flash at %.2f s: for %d frame%s a part of the picture is black: sheet x.jpg %.3f %.3f %.3f" % (a / fps, b - a, "s" * (b - a > 1), (a - 1) / fps, a / fps, b / fps))
+    for a, b, what in flashes(every, [round((b["t"] + x) * fps) for b in B for x in [0] + b.get("cuts", [])]):
+        (look if dark and what == "black" else wrong).append("a flash at %.2f s: for %d frame%s %s: sheet x.jpg %.3f %.3f %.3f" % (a / fps, b - a, "s" * (b - a > 1), "a part of the picture is black" if what == "black" else "nearly nothing is there", (a - 1) / fps, a / fps, b / fps))
     # Nothing moves, or nobody speaks, for long (the end counts for itself)
     end = B[-1]["t"] if B[-1]["type"] == "end" else P["dur"]; since = 0
     for i in range(1, len(g)):
@@ -218,7 +218,7 @@ def check(video, E):
             ys = [V["box"]] + [f["box"] for f in m["found"]]; used = max(y[3] for y in ys) - min(y[1] for y in ys)
             if used < .42 * P["H"] and not B[V["beat"]].get("ask"):
                 once(("empty", V["beat"]), look, "beat at %.1f s: half of the picture is empty: a higher crop, or a quote or label under it" % B[V["beat"]]["t"])
-        if V and not V["whole"] and not V["keep"] and V["box"][1] - V["all"][1] > .06 * (V["all"][3] - V["all"][1]):
+        if V and not V["whole"] and not V["keep"] and not B[V["beat"]].get("fill") and V["box"][1] - V["all"][1] > .06 * (V["all"][3] - V["all"][1]):
             once(("top", V["beat"]), look, "beat at %.1f s: the top of the picture falls off. A screen: give crop, then that piece is whole. A person: focus, a box around the head" % B[V["beat"]]["t"])
     # A move that ends in the middle of a word
     zooms = [b for b in B if b.get("zoom")]

@@ -67,12 +67,20 @@ def edges(P):
         b = next(b for b in reversed(P["beats"]) if b["t"] <= p["t"] + .001)
         if b.get("lines", 0) > 6:
             look.append("answer at %.1f s: %d lines are small and quickly gone: a lower answer box, around the lines that matter" % (b["t"], b["lines"]))
+        clip = os.path.join(M.HERE, p["clip"])
+        # What hide covers has to stand still: privacy depends on it
+        for r in p["hide"] if not b.get("ask") and not b.get("grow") else []:
+            x, y, w, h = r; e = h / 2; part = np.s_[int(max(0, y - e)):int(y + h + e), int(max(0, x - e)):int(x + w + e)]; first = grey(clip, p["a"] + .03)[part]
+            if any(np.abs(first - grey(clip, p["a"] + (p["b"] - p["a"] - .08) * k)[part]).mean() > 6 for k in (.25, .5, .75, 1)):
+                wrong.append("beat at %.1f s: the picture moves under hide: what it covers may show. Another moment, or a crop without it" % b["t"])
+        if b.get("calm") and not b.get("fill"):
+            look.append("beat at %.1f s: is this a screen? Its letters go to the edge and the words lie over it: give crop, or fill true when that is meant" % b["t"])
         if not b.get("whole"):
             continue
-        clip = os.path.join(M.HERE, p["clip"]); x, y, w, h = p["crop"]; box = (x, y, x + w, y + h); chat = b.get("ask") or b.get("grow")
-        sides = ("top", "bottom", "left", "right"); g = grey(clip, p["a"] + .03)
+        x, y, w, h = p["crop"]; box = (x, y, x + w, y + h); chat = b.get("ask") or b.get("grow")
+        sides = ("top", "bottom", "left", "right"); g = M.covered(grey(clip, p["a"] + .03), p["hide"])
         if not chat:
-            z = grey(clip, max(p["a"] + .03, p["b"] - .1)); part = np.s_[int(y):int(y + h), int(x):int(x + w)]
+            z = M.covered(grey(clip, max(p["a"] + .03, p["b"] - .1)), p["hide"]); part = np.s_[int(y):int(y + h), int(x):int(x + w)]
             if np.abs(g[part] - z[part]).mean() > 2:
                 sides = sides[2:]  # (it scrolls: lines go through the edge anyway)
         for side in cut(g, box, .45 if chat else .16, sides):
