@@ -310,6 +310,7 @@ async function eventsPage(env: Env, row: AccountRow, chat: string, most: number,
       continue;
     }
     let used = 0;
+    let booked = 0;
     try {
       if (!(await reserveDailyAmount(env.DB, "x_dm_read", size, DAILY_CAPS.x_dm_read, day))) continue;
       let all = 0;
@@ -318,14 +319,14 @@ async function eventsPage(env: Env, row: AccountRow, chat: string, most: number,
         const q = new URLSearchParams({ max_results: String(size), "chat_message_event.fields": "id,encoded_event,sender_id,conversation_key_version,created_at", ...(page ? { pagination_token: page } : {}) });
         const r = await xcall(env, row, `/chat/conversations/${chat}/events?${q}`);
         used = all = r.status === 200 && Array.isArray(r.json?.data) ? Math.min(r.json.data.length, size) : 0;
-        if (used) await bookDmReads(env, row.company_id, row.account_id, r.json.data.map((e: any) => String(e?.id ?? "")).filter((id: string) => ID.test(id)), X_DM_READ_MICROS);
+        if (used) booked = await bookDmReads(env, row.company_id, row.account_id, r.json.data.map((e: any) => String(e?.id ?? "")).filter((id: string) => ID.test(id)), X_DM_READ_MICROS);
         return r;
       } finally {
         await releaseDailyAmount(env.DB, "x_dm_read", size - all, day);
       }
     } finally {
       await releaseDailyAmount(env.DB, own, size - used, day);
-      await room.done(used);
+      await room.done(booked);
     }
   }
   return why;

@@ -15,10 +15,13 @@
 // - Reads someone asks for: a post's numbers (social-posts.ts), the post a
 //   card quotes or answers (x-parent.ts), who liked and reposted
 //   (x-engagement.ts, charged since 24 Dec 2026): what X returned, once per
-//   post and UTC day (as X counts), the money checked before.
+//   X account, post and UTC day (as X counts: an account in two companies is
+//   paid by the first that reads), the money checked before.
 // - Reads we start: new mentions and DMs for the inbox (inbox-x.ts,
-//   inbox-x-dm.ts): only from credit that is there (never a recharge), and
-//   at most X_INBOX_MONTH_MICROS a company and month; then they wait.
+//   inbox-x-dm.ts): the same, and at most X_INBOX_MONTH_MICROS a company and
+//   month; then they wait.
+// - No read starts a recharge: only credit that is there. What it uses does
+//   bring the next recharge closer, as all use does (the pages say so).
 // - Carried by us: the look at a newly connected account, whether it has X
 //   Premium (a long text or a video), deleting, the authors X adds to a read.
 import { capDay, freeKey, releaseDailyAmount, reserveDailyAmount, reserveDailyLimit } from "../../platform/caps";
@@ -39,13 +42,13 @@ export const X_INBOX_MONTH_MICROS = 3_000_000;
 const ownerOf = async (db: D1Database, companyId: string): Promise<string | null> =>
   (await db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ user_id: string }>())?.user_id ?? null;
 
-/** The owner's wallet can pay `micros` now: available, else after one
- *  recharge from the saved card */
-export async function canPay(env: Env, ownerId: string, micros: number): Promise<boolean> {
-  if (micros <= 0) return true;
-  if ((await walletNumbers(env.DB, ownerId)).available >= micros) return true;
+/** The owner's credit pays `micros` as it is now (all a read may use) */
+export const hasCredit = async (db: D1Database, ownerId: string, micros: number): Promise<boolean> => micros <= 0 || (await walletNumbers(db, ownerId)).available >= micros;
+/** ... or does after one recharge from the saved card (posts and answers) */
+async function canPay(env: Env, ownerId: string, micros: number): Promise<boolean> {
+  if (await hasCredit(env.DB, ownerId, micros)) return true;
   const rc = await rechargeNow(env, ownerId, Date.now(), { needCents: Math.ceil(micros / 10_000) }).catch(() => "failed" as const);
-  return rc === "charged" && (await walletNumbers(env.DB, ownerId)).available >= micros;
+  return rc === "charged" && (await hasCredit(env.DB, ownerId, micros));
 }
 
 const short = (micros: number) =>
@@ -58,20 +61,23 @@ const OURS_FULL = "Posts with a link on X are paused for today on our side. Appr
 interface Charge {
   ref: string;
   userId: string;
+  /** What the try took, and what of it isn't given back */
   micros: number;
+  left: number;
 }
-/** The charges of one post (refs `<key>:<try>`): the one not given back, and the next try's number */
+/** The charges of one post (refs `<key>:<try>`, what was given back of one
+ *  `<key>:<try>:less` and `:back`): the one still open, and the next try's number */
 async function charges(db: D1Database, key: string): Promise<{ open: Charge | null; next: number }> {
   // A range on the UNIQUE ref (its index), not LIKE
   const { results } = await db.prepare(`SELECT ref, user_id, amount_micros FROM wallet_ledger WHERE ref >= ? AND ref < ?`).bind(`${key}:`, `${key}:~`).all<{ ref: string; user_id: string; amount_micros: number }>();
   const rows = results ?? [];
-  const back = new Set(rows.map((r) => r.ref).filter((r) => r.endsWith(":back")));
-  const tries = rows.filter((r) => /^\d+$/.test(r.ref.slice(key.length + 1)));
-  const open = tries.find((r) => !back.has(`${r.ref}:back`));
-  return { open: open ? { ref: open.ref, userId: open.user_id, micros: -Number(open.amount_micros) } : null, next: tries.length };
+  const tries = rows
+    .filter((r) => /^\d+$/.test(r.ref.slice(key.length + 1)))
+    .map((t) => ({ ref: t.ref, userId: t.user_id, micros: -Number(t.amount_micros), left: rows.reduce((sum, r) => (r.ref === t.ref || r.ref.startsWith(`${t.ref}:`) ? sum - Number(r.amount_micros) : sum), 0) }));
+  return { open: tries.find((t) => t.left > 0) ?? null, next: tries.length };
 }
 const giveBack = async (db: D1Database, companyId: string, c: Charge, why: string) => {
-  await chargeWallet(db, { userId: c.userId, companyId, kind: X_READS_KIND, micros: -c.micros, ref: `${c.ref}:back`, note: `${X_READS_LABEL}: ${why}, given back`, prepaid: false }).catch((e) =>
+  await chargeWallet(db, { userId: c.userId, companyId, kind: X_READS_KIND, micros: -c.left, ref: `${c.ref}:back`, note: `${X_READS_LABEL}: ${why}, given back`, prepaid: false }).catch((e) =>
     // The charge stays open: approving again uses it
     console.error("x cost not given back", companyId, String((e as Error)?.message || e).slice(0, 160))
   );
@@ -99,12 +105,13 @@ export async function xPaid<T extends object>(
       await giveBack(db, companyId, open, "a post that changed");
       open = null;
     }
-    charge = open ?? { ref: `${o.key}:${next}`, userId: owner, micros: o.micros };
+    charge = open ?? { ref: `${o.key}:${next}`, userId: owner, micros: o.micros, left: o.micros };
     if (!open) {
       const take = () => chargeWallet(db, { userId: owner, companyId, kind: X_READS_KIND, micros: o.micros, ref: charge.ref, note: `${X_READS_LABEL}: ${o.what}`, prepaid: true });
       let r = await take();
       if (r === "short" && (await canPay(env, owner, o.micros))) r = await take();
       if (r === "short") return { error: short(o.micros) };
+      if (r === "dup") return { error: "This is being sent to X already." };
     }
   } catch (e) {
     console.error("x cost not taken", companyId, String((e as Error)?.message || e).slice(0, 160));
@@ -118,8 +125,8 @@ export async function xPaid<T extends object>(
     throw e;
   }
   if ("error" in out) await giveBack(db, companyId, charge, "not sent");
-  // A name with a dot X made no link of: an ordinary post
-  else if (o.link === "maybe" && out.linked === false) {
+  // A name with a dot X made no link of, or didn't say so: an ordinary post
+  else if (o.link === "maybe" && !out.linked) {
     const less = xPartCost("https://x.com").micros - X_POST_MICROS;
     await chargeWallet(db, { userId: charge.userId, companyId, kind: X_READS_KIND, micros: -less, ref: `${charge.ref}:less`, note: `${X_READS_LABEL}: no link in the post, the difference given back`, prepaid: false }).catch((e) =>
       console.error("x cost difference not given back", companyId, String((e as Error)?.message || e).slice(0, 160))
@@ -153,9 +160,11 @@ export async function xCantPay(env: Env, companyId: string, parts: { channel: st
   const costs = parts.filter((p) => isX(p.channel)).map((p) => xPartCost(p.text, p.payload));
   if (!costs.length) return null;
   if (!xCharged()) {
-    const links = costs.filter((c) => c.link !== "no").length;
+    // A planned post: the free ones of the day it goes out (counted again then)
+    const at = Math.max(Date.now(), ...parts.map((p) => Date.parse(String(p.payload.scheduledAt)) || 0));
+    const links = xCharged(at) ? 0 : costs.filter((c) => c.link !== "no").length;
     if (!links) return null;
-    const used = await env.DB.prepare(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`).bind(capDay(), await freeKey(env.DB, "x_link_post", companyId)).first<{ n: number }>().catch(() => null);
+    const used = await env.DB.prepare(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`).bind(capDay(at), await freeKey(env.DB, "x_link_post", companyId)).first<{ n: number }>().catch(() => null);
     return (Number(used?.n) || 0) + links > X_FREE_LINK_POSTS ? dayFull(X_FREE_LINK_POSTS) : null;
   }
   const owner = await ownerOf(env.DB, companyId);
@@ -198,10 +207,10 @@ export const NONE: XReads = { post: 0, likes: 0, reposts: 0 };
 /** What these reads cost the company (micro-dollars, X's price + 10%) */
 export const xReadsMicros = (r: XReads): number => r.post * X_POST_READ_MICROS + (r.likes + r.reposts) * X_PROFILE_READ_MICROS;
 export const most = (a: XReads, b: XReads): XReads => ({ post: Math.max(a.post, b.post), likes: Math.max(a.likes, b.likes), reposts: Math.max(a.reposts, b.reposts) });
-/** The ledger refs of one post's reads on one day: x_reads:<company>:<X account>:<post>:<day>:<post>:<likes>:<reposts>, the day's most so far */
-export const readsRef = (companyId: string, accountId: string, postId: string, day: string) => `x_reads:${companyId}:${accountId}:${postId}:${day}:`;
+/** The ledger refs of one post's reads on one day: x_reads:<X account>:<post>:<day>:<post>:<likes>:<reposts>, the day's most so far */
+export const readsRef = (accountId: string, postId: string, day: string) => `x_reads:${accountId}:${postId}:${day}:`;
 
-/** What the company already paid for this post's reads today (the most of each its rows hold) */
+/** What was already paid for this post's reads today (the most of each its rows hold) */
 export async function paidToday(db: D1Database, prefix: string): Promise<XReads> {
   // A range on the UNIQUE ref (its index), not LIKE
   const { results } = await db.prepare(`SELECT ref FROM wallet_ledger WHERE ref >= ? AND ref < ?`).bind(prefix, `${prefix}~`).all<{ ref: string }>();
@@ -215,14 +224,14 @@ export async function paidToday(db: D1Database, prefix: string): Promise<XReads>
 
 /** Book what X returned (never more), less what this post's reads paid today
  *  already (X counts each once a day), to the owner's wallet: one row. Not
- *  prepaid: the reads happened (canPay checked first). what: for a read of
+ *  prepaid: the reads happened (hasCredit checked first). what: for a read of
  *  the post alone. The micro-dollars charged (0: nothing new, or the ledger
  *  didn't take it) and the reads they paid for. */
 export async function chargeXReads(
   db: D1Database,
   o: { ownerId: string; companyId: string; accountId: string; postId: string; day: string; read: XReads; what?: string; now?: number }
 ): Promise<{ micros: number; paid: XReads }> {
-  const prefix = readsRef(o.companyId, o.accountId, o.postId, o.day);
+  const prefix = readsRef(o.accountId, o.postId, o.day);
   const before = await paidToday(db, prefix);
   const total = most(before, o.read);
   const paid = { post: total.post - before.post, likes: total.likes - before.likes, reposts: total.reposts - before.reposts };
@@ -245,7 +254,7 @@ export async function chargeXReads(
 
 /** The standard line of a wallet that can't pay (as app-user-domains.ts) */
 export const walletShort = (micros: number) =>
-  `The company's usage wallet can't pay for these X reads (up to ${money(Math.max(micros, 10_000) / 1_000_000)}, X's price + 10%): the founder adds credit (walletSettings topUp) or turns on auto-recharge.`;
+  `The company's usage wallet can't pay for these X reads (up to ${money(Math.max(micros, 10_000) / 1_000_000)}, X's price + 10%): the founder adds credit (walletSettings topUp). Reads on X never charge the card by themselves.`;
 
 /** Before n posts are read: why they can't be paid, or null. (As if none was
  *  read today yet: a cent more at most.) */
@@ -253,7 +262,7 @@ export async function xReadRefusal(env: Env, companyId: string, n: number): Prom
   if (!xCharged() || !n) return null;
   const owner = await ownerOf(env.DB, companyId);
   if (!owner) return "No such company.";
-  return (await pausedRefusal(env, owner)) ?? ((await canPay(env, owner, n * X_POST_READ_MICROS)) ? null : walletShort(n * X_POST_READ_MICROS));
+  return (await pausedRefusal(env, owner)) ?? ((await hasCredit(env.DB, owner, n * X_POST_READ_MICROS)) ? null : walletShort(n * X_POST_READ_MICROS));
 }
 /** The posts X returned, booked: what they cost (0 before X_CHARGED.from).
  *  The reads happened: the ledger's trouble is logged, never thrown. */
@@ -273,16 +282,16 @@ export async function bookPostReads(env: Env, companyId: string, accountId: stri
 
 // ---------- Reads we start: the inbox ----------
 
-export const X_INBOX_NO_MONEY = "New X mentions and DMs aren't read now: the company's usage wallet has no credit for them. The founder adds credit (walletSettings topUp), and they come within the hour.";
-export const X_INBOX_MONTH_FULL = `New X mentions and DMs aren't read until next month: reading them cost ${money(X_INBOX_MONTH_MICROS / 1_000_000)} this month, the most we let it. Look in the X app until then.`;
+export const X_INBOX_NO_MONEY = "New X mentions and DMs aren't read now: the company's usage wallet has no credit for them. The founder adds credit (walletSettings topUp), and the newest 60 come within the hour.";
+export const X_INBOX_MONTH_FULL = `New X mentions and DMs aren't read until next month: reading them cost ${money(X_INBOX_MONTH_MICROS / 1_000_000)} this month, the most we let it. Then the newest 60 come; look in the X app until then.`;
 /** The month's counter in daily_cap: a day no month ends after, so it is pruned with the month */
 const monthKey = (now = Date.now()) => `${capDay(now).slice(0, 7)}-31`;
 const inboxKey = (companyId: string) => `x_inbox:${companyId}`;
 
 /** Room for the inbox's next read: the largest of `sizes` that this month's
- *  most and the credit there is allow (size 0: none, and why). done: how many
- *  X returned; the rest of the room is given back. */
-export async function xInboxRoom(env: Env, companyId: string, each: number, sizes: readonly number[]): Promise<{ size: number; note?: string; done: (used: number) => Promise<void> }> {
+ *  most and the credit there is allow (size 0: none, and why). done: what
+ *  was booked for it; the rest of the room is given back. */
+export async function xInboxRoom(env: Env, companyId: string, each: number, sizes: readonly number[]): Promise<{ size: number; note?: string; done: (booked: number) => Promise<void> }> {
   const none = async () => {};
   if (!xCharged()) return { size: sizes[0], done: none };
   const owner = await ownerOf(env.DB, companyId);
@@ -292,20 +301,22 @@ export async function xInboxRoom(env: Env, companyId: string, each: number, size
   for (const size of sizes) {
     if (available < size * each) continue;
     if (!(await reserveDailyAmount(env.DB, inboxKey(companyId), size * each, X_INBOX_MONTH_MICROS, month))) continue;
-    return { size, done: (used) => releaseDailyAmount(env.DB, inboxKey(companyId), Math.max(0, size - used) * each, month) };
+    return { size, done: (booked) => releaseDailyAmount(env.DB, inboxKey(companyId), Math.max(0, size * each - booked), month) };
   }
   return { size: 0, note: available < sizes[sizes.length - 1] * each ? X_INBOX_NO_MONEY : X_INBOX_MONTH_FULL, done: none };
 }
 
-/** The DM events X returned, booked: each once a UTC day, as X counts them */
-export async function bookDmReads(env: Env, companyId: string, accountId: string, events: readonly string[], each: number): Promise<void> {
-  if (!xCharged() || !events.length) return;
+/** The DM events X returned, booked: each once a UTC day, as X counts them. What they cost. */
+export async function bookDmReads(env: Env, companyId: string, accountId: string, events: readonly string[], each: number): Promise<number> {
+  if (!xCharged() || !events.length) return 0;
   const day = capDay();
+  let sum = 0;
   try {
     const userId = await ownerOf(env.DB, companyId);
-    if (!userId) return;
-    for (const id of new Set(events)) await chargeWallet(env.DB, { userId, companyId, kind: X_READS_KIND, micros: each, ref: `x_dm:${companyId}:${accountId}:${id}:${day}`, note: `${X_READS_LABEL}: a DM read for the inbox, ${day}`, day, prepaid: false });
+    if (!userId) return 0;
+    for (const id of new Set(events)) if ((await chargeWallet(env.DB, { userId, companyId, kind: X_READS_KIND, micros: each, ref: `x_dm:${accountId}:${id}:${day}`, note: `${X_READS_LABEL}: a DM read for the inbox, ${day}`, day, prepaid: false })) === "charged") sum += each;
   } catch (e) {
     console.error("x dm reads not booked", companyId, String((e as Error)?.message || e).slice(0, 160));
   }
+  return sum;
 }

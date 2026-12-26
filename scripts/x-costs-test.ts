@@ -20,12 +20,16 @@ import { mock } from "node:test";
 import { fakeCompany } from "./app-fakes";
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
 import { listCards, postDueScheduled } from "../src/platform/cards";
-import { saveAccount, socialPublisher } from "../src/capabilities/social/social";
-import { postApprovalView, postPartHTML, postSeenOf } from "../src/capabilities/social/post-approval";
+import { freeKey } from "../src/platform/caps";
+import { xInbox, X_SKIPPED_NOTE } from "../src/capabilities/social/inbox-x";
+import { whoseHTML } from "../src/capabilities/social/pages/social-connect";
+import { ruleText } from "../src/capabilities/social/post-rule";
+import { founderAccount, saveAccount, socialPublisher } from "../src/capabilities/social/social";
+import { postApprovalView, postPartHTML, postRuleApprovalPageHTML, postSeenOf } from "../src/capabilities/social/post-approval";
 import { xStatsDue } from "../src/capabilities/social/social-posts";
 import { mailTools } from "../src/mcp/tools/mail";
 import { cardView } from "../src/mcp/mcp-apps";
-import { X_FREE_LINK_POSTS, X_FREE_LINK_POSTS_PLATFORM, X_INBOX_MONTH_FULL, X_INBOX_MONTH_MICROS, X_INBOX_NO_MONEY, bookDmReads, bookPostReads, postKey, xInboxRoom, xPaid } from "../src/capabilities/social/x-costs";
+import { X_FREE_LINK_POSTS, X_FREE_LINK_POSTS_PLATFORM, X_INBOX_MONTH_FULL, X_INBOX_MONTH_MICROS, X_INBOX_NO_MONEY, bookDmReads, bookPostReads, postKey, xInboxRoom, xPaid, xReadRefusal } from "../src/capabilities/social/x-costs";
 import { X_ALT_MICROS, X_ANSWER_MICROS, X_CHARGED, X_DM_MICROS, X_DM_READ_MICROS, X_FROM_LABEL, X_LINK_POST_MICROS, X_POST_MICROS, X_POST_READ_MICROS, X_PROFILE_READ_MICROS, xAnswerCostLine, xCardCost, xCharged, xCostLine, xLinkIn, xPartCost, xPrice } from "../src/capabilities/social/x-price";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -67,7 +71,7 @@ const migrate = (m: string) => main.exec(readFileSync(join(ROOT, `migrations/${m
 migrate("0001_auth");
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, active INTEGER, created_at TEXT)`);
 main.exec(`CREATE TABLE eval_company (id TEXT PRIMARY KEY)`);
-for (const m of ["0013_daily_caps", "0038_mcp", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0055_wallet"]) migrate(m);
+for (const m of ["0013_daily_caps", "0038_mcp", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0055_wallet", "0141_social_inbox"]) migrate(m);
 const DB = d1(main);
 const iso = () => new Date().toISOString();
 for (const u of ["u1", "u2"]) main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`).run(u, u, `${u}@example.com`, iso(), iso());
@@ -413,7 +417,7 @@ await test("the inbox's reads: only from credit that is there, the size it can p
   fresh(60_000);
   let room = await xInboxRoom(env, "c1", X_POST_READ_MICROS, [20, 10, 5]);
   assert.equal(room.size, 10, "$0.06 pays 10, not 20");
-  await room.done(2);
+  await room.done(2 * X_POST_READ_MICROS);
   assert.equal(cap("x_inbox:c1"), 11_000);
   fresh(10_000);
   room = await xInboxRoom(env, "c1", X_POST_READ_MICROS, [20, 10, 5]);
@@ -425,7 +429,7 @@ await test("the inbox's reads: only from credit that is there, the size it can p
     if (!room.size) break;
     await bookDmReads(env, "c1", "1", Array.from({ length: room.size }, (_, i) => String(read + i)), X_DM_READ_MICROS);
     read += room.size;
-    await room.done(room.size);
+    await room.done(room.size * X_DM_READ_MICROS);
   }
   assert.equal(room.note, X_INBOX_MONTH_FULL);
   assert.equal(read, 272);
@@ -437,6 +441,201 @@ await test("the inbox's reads: only from credit that is there, the size it can p
   fresh(0);
   assert.equal((await xInboxRoom(env, "c1", X_DM_READ_MICROS, [20])).size, 20, "free before the date");
   goto(START + 9 * 3600_000);
+});
+
+// ---------- The review of 26 December 2026 ----------
+
+/** X's mentions of the account: these ids, newest first, as X pages them */
+let waiting: number[] = [];
+const mentionReads: string[] = [];
+const plainFetch = globalThis.fetch;
+globalThis.fetch = (async (input: any, init: any = {}) => {
+  const url = new URL(String(input?.url || input));
+  if (!url.pathname.endsWith("/mentions")) return plainFetch(input, init);
+  mentionReads.push(url.search);
+  const q = url.searchParams;
+  const all = waiting.filter((i) => i > Number(q.get("since_id") || 0) && i < Number(q.get("until_id") || Infinity)).sort((a, b) => b - a);
+  const from = Number(q.get("pagination_token") || 0);
+  const got = all.slice(from, from + Number(q.get("max_results")));
+  return Response.json({
+    data: got.map((i) => ({ id: String(i), text: "@acme hi", author_id: "77", created_at: iso() })),
+    includes: { users: [{ id: "77", username: "bob" }] },
+    meta: { result_count: got.length, ...(got.length ? { newest_id: String(got[0]), oldest_id: String(got.at(-1)) } : {}), ...(all.length > from + got.length ? { next_token: String(from + got.length) } : {}) }
+  });
+}) as typeof fetch;
+const inbox = async (cursor: string | null, c = "c1") => {
+  const got = (await xInbox.poll!(env, (await founderAccount(DB, c, "x"))!, cursor)) as any;
+  return { ids: got.messages.map((m: any) => Number(m.externalId)) as number[], cursor: got.cursor as string | null };
+};
+const inboxNote = () => String((main.prepare(`SELECT note FROM social_inbox WHERE company_id = 'c1'`).get() as any)?.note ?? "");
+const range = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+const sorted = (l: number[]) => [...l].sort((a, b) => a - b);
+
+await test("40 mentions waiting and credit for 10: the newest 10 now, the other 30 after a top-up, each once, new ones too", async () => {
+  fresh(55_000);
+  waiting = range(101, 140);
+  const a = await inbox("100");
+  assert.deepEqual(a.ids, range(131, 140));
+  assert.equal(inboxNote(), X_INBOX_NO_MONEY);
+  const none = await inbox(a.cursor);
+  assert.deepEqual([none.ids, none.cursor], [[], a.cursor], "no credit: the place stays");
+  fund(5_000_000);
+  waiting.push(141, 142);
+  const seen: number[] = [];
+  let at = a.cursor;
+  for (let i = 0; i < 3; i++) {
+    const p = await inbox(at);
+    seen.push(...p.ids);
+    at = p.cursor;
+  }
+  assert.deepEqual(sorted(seen), [...range(101, 130), 141, 142]);
+  assert.equal(at, "142", "caught up: the plain place again");
+  assert.equal(inboxNote(), "");
+  assert.equal(spent(), 42 * X_POST_READ_MICROS);
+});
+
+await test("the month's $3 used up in the middle of a burst: the rest comes the next month", async () => {
+  fresh();
+  waiting = range(101, 140);
+  main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES ('2027-02-31', 'x_inbox:c1', ?)`).run(X_INBOX_MONTH_MICROS - 20 * X_POST_READ_MICROS);
+  const a = await inbox("100");
+  assert.deepEqual(a.ids, range(121, 140));
+  assert.equal(inboxNote(), X_INBOX_MONTH_FULL);
+  goto(Date.parse("2027-03-01T00:00:01Z"));
+  assert.deepEqual((await inbox(a.cursor)).ids, range(101, 120));
+  goto(START + 9 * 3600_000);
+});
+
+await test("more than the newest 60 waiting after a pause: those 60, over as many turns as the credit needs, and the note says the older ones weren't read", async () => {
+  fresh(110_000);
+  waiting = range(1, 200);
+  const a = await inbox("0");
+  assert.deepEqual(a.ids, range(181, 200));
+  assert.equal(inboxNote(), X_INBOX_NO_MONEY);
+  assert.match(X_INBOX_NO_MONEY, /newest 60/);
+  assert.match(X_INBOX_MONTH_FULL, /newest 60/);
+  fund(5_000_000);
+  const b = await inbox(a.cursor);
+  assert.deepEqual(b.ids, range(141, 180));
+  assert.equal(inboxNote(), X_SKIPPED_NOTE);
+  assert.equal(b.cursor, "200");
+  assert.deepEqual((await inbox(b.cursor)).ids, []);
+});
+
+await test("X doesn't answer in the middle of a burst: the rest comes with the next turn", async () => {
+  fresh();
+  waiting = range(101, 140);
+  const real = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (async (i: any, o: any) => (String(i?.url || i).includes("/mentions") && ++calls === 2 ? new Response("{}", { status: 503 }) : real(i, o))) as typeof fetch;
+  const a = await inbox("100");
+  globalThis.fetch = real;
+  assert.deepEqual(a.ids, range(121, 140));
+  assert.deepEqual((await inbox(a.cursor)).ids, range(101, 120));
+});
+
+await test("the difference of a post without a link given back, then a restart before the card knew: rejected or refused, never more back than was taken", async () => {
+  for (const how of ["reject", "refused"]) {
+    fresh();
+    const id = card({ text: "We are acme.com" });
+    const led = (micros: number, ref: string) => main.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, company_id, ref, note, created_at) VALUES ('u1', 'x_reads', ?, 'c1', ?, 'x', ?)`).run(micros, ref, iso());
+    led(-220_000, `${postKey("c1", id, "x", 0)}:0`);
+    led(203_500, `${postKey("c1", id, "x", 0)}:0:less`);
+    if (how === "refused") answers = [() => new Response("{}", { status: 403 })];
+    await decide(id, how === "reject" ? "reject" : "approve");
+    assert.equal(spent(), 0, how);
+    assert.equal(rows().length, 3, how);
+  }
+});
+
+await test("a name with a dot next to an image, X's answer not telling whether it is a link: the ordinary price", async () => {
+  fresh();
+  await xPaid(env, "c1", { key: "x_post:c1:img:x:0", micros: 220_000, link: "maybe", what: "a post" }, async () => ({ url: "u" }));
+  assert.equal(spent(), 16_500);
+  await xPaid(env, "c1", { key: "x_post:c1:img2:x:0", micros: 220_000, link: "maybe", what: "a post" }, async () => ({ url: "u", linked: true }));
+  assert.equal(spent(), 236_500);
+});
+
+await test("the same post sent twice at once: X is asked once", async () => {
+  fresh();
+  let n = 0;
+  const send = async () => (n++, { url: "u" });
+  const o = { key: "x_post:c1:same:x:0", micros: 16_500, what: "a post" };
+  const out = await Promise.all([xPaid(env, "c1", o, send), xPaid(env, "c1", o, send)]);
+  assert.equal(n, 1, JSON.stringify(out));
+  assert.equal(spent(), 16_500);
+});
+
+await test("reads never charge the card, also with auto-recharge on; a post does", async () => {
+  fresh(0);
+  main.exec(`INSERT INTO wallet (user_id, auto_on, payment_method_id, created_at, updated_at) VALUES ('u1', 1, 'pm_1', '${iso()}', '${iso()}')`);
+  const tried = () => (main.prepare(`SELECT recharge_inflight_at FROM wallet WHERE user_id = 'u1'`).get() as any).recharge_inflight_at;
+  assert.match((await decide(card({ quote: "200" }))).error, /can't pay for these X reads/);
+  assert.match(String(await xReadRefusal(env, "c1", 5)), /Reads on X never charge the card/);
+  assert.equal(tried(), null, "no recharge started");
+  await decide(card({ text: "Hello" }));
+  assert.notEqual(tried(), null, "a post may recharge");
+  main.exec("DELETE FROM wallet");
+});
+
+await test("before the date, 10 posts with a link out today: one planned for another day is approved, one for today isn't, and its own day counts", async () => {
+  goto(START - 5 * DAY);
+  fresh(0);
+  const own = await freeKey(DB, "x_link_post", "c1");
+  const full = (day: string) => main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, ?, ?)`).run(day, own, X_FREE_LINK_POSTS);
+  full(iso().slice(0, 10));
+  const at = Date.now() + 2 * DAY;
+  const id = card({ text: "https://acme.com", scheduledAt: new Date(at).toISOString() });
+  assert.equal((await decide(id)).error, "");
+  assert.equal(row(id).status, "scheduled");
+  assert.match((await decide(card({ text: "https://acme.com", scheduledAt: new Date(Date.now() + 3600_000).toISOString() }))).error, /at most 10 posts with a link/);
+  full(new Date(at).toISOString().slice(0, 10));
+  goto(at + 1000);
+  await fire();
+  assert.equal(tweets.length, 0);
+  assert.match(row(id).result, /at most 10 posts with a link/);
+  // For after the date the free posts don't count at all
+  const later = card({ text: "https://acme.com", scheduledAt: new Date(START + DAY).toISOString() });
+  assert.equal((await decide(later)).error, "");
+  goto(START + 9 * 3600_000);
+});
+
+await test("a posting rule says what a post on X costs, on its card, its confirm page and the rule that is on; not one without X", () => {
+  for (const r of [{ networks: [], maxPerDay: null }, { networks: ["x"], maxPerDay: 3 }]) {
+    assert.match(ruleText(r), /Each post on X costs \$0\.0165 from the company's wallet, with a link or a quote \$0\.22 \(X's price \+ 10%\), without asking again/);
+    assert.match(postRuleApprovalPageHTML({ companyName: "Acme", allows: ruleText(r) }, "/x"), /\$0\.0165[\s\S]*\$0\.22/);
+  }
+  assert.doesNotMatch(ruleText({ networks: ["linkedin"], maxPerDay: null }), /\$/);
+  goto(START - DAY);
+  assert.match(ruleText({ networks: ["x"], maxPerDay: null }), /From 1 February 2027 each post on X costs \$0\.0165/);
+  goto(START + 9 * 3600_000);
+});
+
+await test("connecting X shows the price and the date first: the page that asks whose account it is; other networks don't", () => {
+  goto(START - DAY);
+  for (const companyName of [null, "Acme"]) assert.match(whoseHTML({ label: "X", companyName }), /From 1 February 2027 each post on X costs \$0\.0165[\s\S]*\$0\.22/);
+  assert.doesNotMatch(whoseHTML({ label: "Bluesky", companyName: null }), /\$0/);
+  goto(START + 9 * 3600_000);
+});
+
+await test("one X account in two companies: X bills a read once a day, so it is paid once, by the first; the other's month isn't used either", async () => {
+  fresh();
+  await saveAccount(env, "c2", "x", { grantId: "", connectedBy: "u1", profile: { id: "1", handle: "acme" }, tokens: { access: "xat", refresh: "xrt", expiresAt: START + 900 * DAY, scopes: "tweet.read tweet.write users.read offline.access media.write" } } as any);
+  waiting = range(101, 103);
+  assert.equal((await inbox("100", "c1")).ids.length, 3);
+  assert.equal((await inbox("100", "c2")).ids.length, 3);
+  assert.equal(await bookPostReads(env, "c2", "1", ["101"], "a post's numbers"), 0);
+  await bookDmReads(env, "c1", "1", ["7"], X_DM_READ_MICROS);
+  await bookDmReads(env, "c2", "1", ["7"], X_DM_READ_MICROS);
+  assert.equal(spent(), 3 * X_POST_READ_MICROS + X_DM_READ_MICROS);
+  assert.deepEqual([cap("x_inbox:c1"), cap("x_inbox:c2")], [3 * X_POST_READ_MICROS, 0]);
+});
+
+await test("the email about it is due 30 days before the date, and the pages name that day", () => {
+  const due = new Date(START - 31 * DAY).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+  const doc = readFileSync(join(ROOT, "research/notice-mailer.md"), "utf8");
+  assert.equal(doc.split(`by ${due}`).length - 1, 2, `twice "by ${due}"`);
+  assert.ok(readFileSync(join(ROOT, "src/capabilities/social/x-price.ts"), "utf8").includes(`by ${due}`));
 });
 
 // ---------- The texts ----------

@@ -984,10 +984,10 @@ await test("Telegram: our webhook removed since (empty) isn't set again by the p
 await test("X and Bluesky: a burst past what a poll reads leaves a note that the oldest were skipped (they page back from the newest)", async () => {
   resetDay();
   const keep = xMentions;
-  xMentions = { data: [{ id: "900", text: "@acme hi", author_id: "2", created_at: now }], includes: { users: [{ id: "2", username: "fan" }] }, meta: { newest_id: "900", next_token: "more1" } };
+  xMentions = { data: Array.from({ length: 20 }, (_, i) => ({ id: String(920 - i), text: "@acme hi", author_id: "2", created_at: now })), includes: { users: [{ id: "2", username: "fan" }] }, meta: { newest_id: "920", next_token: "more1" } };
   const xr = (await accountByKey(DB, "c1", K.x))!;
   await INBOX_PROVIDERS.x!.poll!(env, xr, "503");
-  assert.equal(sent(`https://api.x.com/2/users/${XID}/mentions`).filter((x) => x.url.includes("pagination_token")).length >= 2, true);
+  assert.equal(sent(`https://api.x.com/2/users/${XID}/mentions`).filter((x) => x.url.includes("until_id")).length >= 2, true);
   assert.equal(q("SELECT note FROM social_inbox WHERE account_key = ?", K.x)[0].note, X_SKIPPED_NOTE);
   xMentions = { ...keep, meta: { newest_id: "503" } };
   await INBOX_PROVIDERS.x!.poll!(env, xr, null);

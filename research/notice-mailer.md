@@ -47,7 +47,7 @@ scripts/opadmin.sh post /admin/api/terms "$(cat /tmp/terms.json)"
 shasum -a 256 public/terms-2027-02-01-d.html public/privacy-2027-02-01-d.html
 ```
 
-- **`2027-02-01-e`** (26 Dec 2026): 2027-02-01-d plus the use of X, paid from the wallet at X's price + 10% (the terms' section 10; the privacy page differs only in its version line). **With a notice**: it was free, and the sections on prices and on changes promise an email at least 30 days before. Its date is `X_CHARGED` in `src/capabilities/social/x-price.ts`, where the charging starts too: the notice must be out by 2 January 2027. Later than that: move the constant to at least 30 days after the send, and the date in the two files' "in force from" line, `public/docs.html` and `skills/grow/social.md` (x-costs-test names the ones that differ). Publish it from the commit that is live, then send the notice "x-2027-02" below:
+- **`2027-02-01-e`** (26 Dec 2026): 2027-02-01-d plus the use of X, paid from the wallet at X's price + 10% (the terms' section 10; the privacy page differs only in its version line). **With a notice**: it was free, and the sections on prices and on changes promise an email at least 30 days before. Its date is `X_CHARGED` in `src/capabilities/social/x-price.ts`, where the charging starts too: the notice must be out by 1 January 2027. Later than that: move the constant to at least 30 days after the send, and the date in the two files' "in force from" line, `public/docs.html` and `skills/grow/social.md` (x-costs-test names the ones that differ). Publish it from the commit that is live, then send the notice "x-2027-02" below:
 
 ```
 jq -n --rawfile terms public/terms-2027-02-01-e.html --rawfile privacy public/privacy-2027-02-01-e.html \
@@ -174,7 +174,7 @@ This email is about your contract, so it also goes to you if you turned off our 
 
 ## The notice: x-2027-02 (draft of 26 December 2026, not approved, not sent)
 
-For version `2027-02-01-e`. To send by 2 January 2027 at the latest.
+For version `2027-02-01-e`. To send by 1 January 2027 at the latest.
 
 Subject: `{{brand}}: posting on X costs a little from 1 February 2027`
 
@@ -188,7 +188,7 @@ X charges us for every post and every read. Until now we paid that for you. From
 - A reply to someone who mentions you: $0.011
 - Reading a post's numbers, or a new mention: $0.0055. A new DM: $0.011
 
-You see the price on each post before you approve it. A post X refuses costs nothing. Reading your new mentions and DMs costs at most $3 a month per company, and stops when your credit is used up.
+You see the price on each post before you approve it. If you let your AI approve its own posts (a posting rule), they go out at these prices without asking you; ask your AI to stop the rule if you don't want that. A post X refuses costs nothing. Reading your new mentions and DMs costs at most $3 a month per company, and stops when your credit is used up. Reading never charges your card by itself.
 
 The free $2 a month doesn't cover X, so posting there needs credit in your wallet: https://{{site}}/billing. Other networks stay free to post on. Don't use X? Then nothing changes for you.
 

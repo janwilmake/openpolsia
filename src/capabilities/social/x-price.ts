@@ -42,8 +42,7 @@ export const X_READS_LABEL = "X posts and reads";
  *  then; who liked and reposted, x-engagement.ts, is charged since 24 Dec
  *  2026). The one place this date is set: the terms version with it
  *  (2027-02-01-e, terms-versions.ts) starts at this moment. The terms ask an
- *  email at least 30 days before ("Changes to these terms"), so the notice goes out by 2 January
- *  2027, or this moves (with the pages: scripts/x-costs-test.ts names them). */
+ *  email at least 30 days before ("Changes to these terms"), so the notice goes out by 1 January 2027, or this moves (with the pages: scripts/x-costs-test.ts names them). */
 export const X_CHARGED = { from: "2027-02-01T00:00:00Z" };
 export const xCharged = (now = Date.now()): boolean => now >= Date.parse(X_CHARGED.from);
 /** "1 February 2027" */
@@ -101,6 +100,12 @@ const said = (m: number, at: number, more = ""): string => {
 export function xCostLine(payload: Payload, channels: readonly string[], now = Date.now()): string | null {
   const { micros: m, posts } = xCardCost(payload, channels.filter(isX));
   return posts ? said(m, Math.max(now, Date.parse(payload.scheduledAt) || 0), posts > 1 ? `; ${posts} posts on X` : "") : null;
+}
+/** What posting on X costs, in one line: where someone allows it once for
+ *  many posts (the posting rule, connecting an account) */
+export function xPriceLine(now = Date.now()): string {
+  const price = `each post on X costs ${xPrice(X_POST_MICROS)} from the company's wallet, with a link or a quote ${xPrice(X_LINK_POST_MICROS)} (X's price + 10%)`;
+  return xCharged(now) ? price.replace("each", "Each") : `From ${X_FROM_LABEL} ${price}`;
 }
 /** ... of an answer to a message on X (inbox.ts) */
 export const xAnswerCostLine = (dm: boolean, now = Date.now()): string => said(dm ? X_DM_MICROS : X_ANSWER_MICROS, now);

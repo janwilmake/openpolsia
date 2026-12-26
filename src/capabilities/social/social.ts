@@ -153,7 +153,7 @@ import { type VideoState } from "./video-types";
 import { FETCH_MS, call, mediaOf, type Answer } from "./social-http";
 import { tooLongLine, type PostAdapter, type PostCheck } from "./post-adapters";
 import { postKey, xCantPay, xDropped, xPaid } from "./x-costs";
-import { xPartCost } from "./x-price";
+import { xPartCost, xPriceLine } from "./x-price";
 import { postAdapter } from "./post-adapters-all";
 import { xMediaAllowed } from "./social-x";
 import { creatorInfo } from "./social-tiktok";
@@ -1727,7 +1727,7 @@ export function socialTools(ctx: ToolContext) {
           ...(add && existing ? { adds: true } : {}),
           note:
             `Give the founder this link: they open it in a browser, signed in to OpenPolsia${mine === undefined ? ", say there whether it is their own account or the company's," : ""} and ${CONNECT_HOW[network] || (isMetaNetwork(network) ? META_CONNECT_HOW[network] : isMoreNetwork(network) ? MORE_CONNECT_HOW[network] : `sign in at ${NETWORK_LABEL[network]} and allow posting`)}. ` +
-            `One use, within ${MINUTES} minutes. socialMedia accounts shows the account once it is connected.${mine ? ` It stays theirs: connected once, every company they are in can use it, now or later, also the other people there (the page says so first).` : ""}${elsewhere}`
+            `One use, within ${MINUTES} minutes. socialMedia accounts shows the account once it is connected.${mine ? ` It stays theirs: connected once, every company they are in can use it, now or later, also the other people there (the page says so first).` : ""}${network === "x" ? ` Tell them first: ${xPriceLine()}.` : ""}${elsewhere}`
         };
       }
     }),

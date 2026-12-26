@@ -23,7 +23,7 @@ X bills every request of our app (https://docs.x.com/x-api/getting-started/prici
 
 Check in X's Developer Console after the first weeks: what an added author or post costs, a delete, and a profile of who liked.
 
-The cron's reads use only credit that is there, never a card, and at most $3 a month per company (`X_INBOX_MONTH_MICROS`); then the inbox's note says why and they wait. Until the start date we pay: at most 10 posts with a link a day per person's companies, 200 for the platform.
+Every read uses only credit that is there and never starts a recharge of the card (a post may); an X account in two companies pays a read once a day, by the first that reads. The cron's reads cost at most $3 a month per company (`X_INBOX_MONTH_MICROS`); then the inbox's note says why and they wait: of the mentions waiting the newest 60 are read (`X_BURST`), over as many polls as the credit needs, the older ones never, and the note says so. Until the start date we pay: at most 10 posts with a link a day per person's companies, 200 for the platform.
 
 ## Who liked and reposted a post
 

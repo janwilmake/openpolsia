@@ -830,11 +830,11 @@ await test("two runs renew at the same moment: one wins, the account stays conne
 });
 
 await test("cursors: the old plain id, the new one, and nonsense", () => {
-  assert.deepEqual(xCursor("123"), { n: "123", dm: null });
-  assert.deepEqual(xCursor(null), { n: null, dm: null });
-  assert.deepEqual(xCursor('{"n":"1","d":"2"}'), { n: "1", dm: { d: "2" } });
-  assert.deepEqual(xCursor('{"n":"x","d":"y"}'), { n: null, dm: null });
-  assert.deepEqual(xCursor("{broken"), { n: null, dm: null });
+  assert.deepEqual(xCursor("123"), { n: "123", rest: null, dm: null });
+  assert.deepEqual(xCursor(null), { n: null, rest: null, dm: null });
+  assert.deepEqual(xCursor('{"n":"1","d":"2"}'), { n: "1", rest: null, dm: { d: "2" } });
+  assert.deepEqual(xCursor('{"n":"x","d":"y"}'), { n: null, rest: null, dm: null });
+  assert.deepEqual(xCursor("{broken"), { n: null, rest: null, dm: null });
 });
 
 await test("the company goes, or another X account comes in its place: the waiting chats go", async () => {

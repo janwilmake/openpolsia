@@ -557,7 +557,7 @@ await test("money: what X returned (the post + 2 likers + 1 reposter), not the r
     kind: "x_reads",
     amount_micros: -want,
     day,
-    ref: `x_reads:c1:42:1869999999999999999:${day}:1:2:1`,
+    ref: `x_reads:42:1869999999999999999:${day}:1:2:1`,
     note: `X posts and reads: who liked and reposted a post (3 profiles and the post), ${day}`
   });
   assert.equal(r.json.charged, "$0.0088 from the company's wallet (X's price + 10%: the post and 3 profiles)");
@@ -619,7 +619,7 @@ await test("money: a wallet that can't pay the post read: the standard line, X n
   main.exec("DELETE FROM wallet_ledger");
   const r = await tool({ post: "1869999999999999999" });
   assert.equal(r.isError, true);
-  assert.equal(r.json.error, "The company's usage wallet can't pay for these X reads (up to $0.01, X's price + 10%): the founder adds credit (walletSettings topUp) or turns on auto-recharge. Nothing was read.");
+  assert.equal(r.json.error, "The company's usage wallet can't pay for these X reads (up to $0.01, X's price + 10%): the founder adds credit (walletSettings topUp). Reads on X never charge the card by themselves. Nothing was read.");
   assert.equal(seen.length, 0, "X not asked");
   assert.equal(xRows().length, 0);
   for (const k of ["x_read:c1", "x_engagement:c1:42", "x_read"]) assert.equal(capN(k), 0, `${k} not taken`);
@@ -630,7 +630,7 @@ await test("money: a wallet that pays the post but not the lists (the most they 
   main.exec("DELETE FROM wallet_ledger");
   fund(0.006);
   const r = await tool({ post: "1869999999999999999" });
-  assert.equal(r.json.error, "The company's usage wallet can't pay for these X reads (up to $0.01, X's price + 10%): the founder adds credit (walletSettings topUp) or turns on auto-recharge. Only the post was read.");
+  assert.equal(r.json.error, "The company's usage wallet can't pay for these X reads (up to $0.01, X's price + 10%): the founder adds credit (walletSettings topUp). Reads on X never charge the card by themselves. Only the post was read.");
   assert.deepEqual(reads(), [], "no list asked");
   assert.equal(charged(), X_POST_READ_MICROS);
   // Enough for the 3 people X counts (not two whole pages): both lists read

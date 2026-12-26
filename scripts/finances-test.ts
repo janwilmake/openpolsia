@@ -598,7 +598,7 @@ await test("Cost per day: the month's total is Spent this month to the cent (app
   // A row of the account (no company)
   led({ kind: "app_domain", usd: -0.2, company: null, ref: "app_domains:x", note: "App users' domains", at: thisMonth(1) });
   // X reads (x-engagement.ts): who liked and reposted a post, its own line
-  led({ kind: "x_reads", usd: -0.0088, day: D(1), ref: `x_reads:c1:42:1869:${D(1)}:1:2:1`, note: `X posts and reads: who liked and reposted a post (3 profiles and the post), ${D(1)}`, at: thisMonth(1) });
+  led({ kind: "x_reads", usd: -0.0088, day: D(1), ref: `x_reads:42:1869:${D(1)}:1:2:1`, note: `X posts and reads: who liked and reposted a post (3 profiles and the post), ${D(1)}`, at: thisMonth(1) });
   // Never: ads, a top-up, Bob's, last month's
   led({ kind: "ads_balance", usd: -55.55, ref: "ads:1", at: thisMonth(1) });
   led({ kind: "ads", usd: -7, ref: "ads:2", at: thisMonth(1) });

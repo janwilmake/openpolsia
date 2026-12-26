@@ -36,9 +36,9 @@
 //   wallet of the company's owner, as every resold service charged to the
 //   ledger (unipile.ts, app-user-domains.ts, phone.ts), kind X_READS_KIND
 //   ("X posts and reads" on /billing). Before anything is read the wallet must hold
-//   the most the call can cost (canPay: first the post, then the post and
-//   a page per list X counts people in; short: one recharge from the saved
-//   card, else one line and nothing more is read) and the account must not
+//   the most the call can cost (hasCredit: first the post, then the post and
+//   a page per list X counts people in; short: one line and nothing more is
+//   read, never a recharge) and the account must not
 //   be paused (billing-state.ts pausedRefusal, as bulk email). One ledger
 //   row per call, booked after the reads (the usage happened: never more
 //   than X returned). X counts each post and profile once a UTC day, so a
@@ -62,7 +62,7 @@ import { X_API, X_HANDLE, accountChannel, accountPerson, channelAccount, emailOf
 import { compactNumber } from "./social-posts";
 import { X_LIKES_RECONNECT, X_READS_PER_DAY, withToken, xPeopleProblem, type XPeopleProblem } from "./x-read";
 import { xPostRef } from "./post-parent";
-import { NONE, canPay, chargeXReads, most, paidToday, readsRef, walletShort, xReadsMicros, type XReads } from "./x-costs";
+import { NONE, chargeXReads, hasCredit, most, paidToday, readsRef, walletShort, xReadsMicros, type XReads } from "./x-costs";
 import { pausedRefusal } from "../payments/billing-state";
 
 /** Profiles per list and call: X's largest page */
@@ -228,9 +228,9 @@ export function xEngagementTools(ctx: ToolContext) {
         const paused = await pausedRefusal(env, owner.user_id);
         if (paused) return { error: paused };
         // What this post's reads paid today already (X counts each once a day); the post read must be payable
-        const paid = await paidToday(env.DB, readsRef(ctx.companyId, row.account_id, ref.id, day));
+        const paid = await paidToday(env.DB, readsRef(row.account_id, ref.id, day));
         const postNeed = xReadsMicros(most(paid, { ...NONE, post: 1 })) - xReadsMicros(paid);
-        if (!(await canPay(env, owner.user_id, postNeed))) return { error: `${walletShort(postNeed)} Nothing was read.` };
+        if (!(await hasCredit(env.DB, owner.user_id, postNeed))) return { error: `${walletShort(postNeed)} Nothing was read.` };
         // What X returned, charged once at the end (done)
         const returned: XReads = { ...NONE };
         const done = async <T extends object>(out: T): Promise<T | (T & { charged: string })> => {
@@ -292,7 +292,7 @@ export function xEngagementTools(ctx: ToolContext) {
         const ask = (l: "likes" | "reposts") => (lists.includes(l) && !answers[l] ? Math.min(X_PEOPLE_PAGE, counts[l] ?? X_PEOPLE_PAGE) : 0);
         const worst = most(paid, { post: 1, likes: ask("likes"), reposts: ask("reposts") });
         const need = xReadsMicros(worst) - xReadsMicros(paid);
-        if (need > postNeed && !(await canPay(env, owner.user_id, need))) return done({ error: `${walletShort(need)} Only the post was read.` });
+        if (need > postNeed && !(await hasCredit(env.DB, owner.user_id, need))) return done({ error: `${walletShort(need)} Only the post was read.` });
 
         let stopped: XPeopleProblem | null = null;
         for (const list of lists.filter((l) => !answers[l])) {
