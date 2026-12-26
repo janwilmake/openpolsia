@@ -147,6 +147,7 @@ const TESTS = {
   "connect-welcome": ["connect-welcome-test"], // the welcome email after a first connection with no call (connect-welcome.ts; with a saved plan: the plan's first message, in their language), the one reminder after an interview with no connection and addLinkFor (connect-reminder.ts)
   "get-paid": ["get-paid-test"], // the dashboard's Get paid: the company, the country said before Stripe's form, back into it, then something to buy (get-paid.ts, stripe-countries.ts)
   "setup-plan": ["setup-plan-test"], // the setup plan (setup-plan.ts): the menu, what marks each item done from our data, the default per business type, the plan's line, the facts from D1 and the company's object, /admin/setup
+  "setup-plan-mcp": ["setup-plan-mcp-test"], // the setup plan over MCP (setup-plan.ts, step 3): at /mcp/latest updateCompany setup, setupPlan in whoami and companyOverview, the instructions; at /mcp none of it; the real worker, every migration
   "founder-step": ["founder-step-test"], // where a founder stands: milestones, the one step, /admin/stuck, the dashboard line (founder-step.ts)
   "reminder-stop": ["reminder-stop-test"], // the founder's stop link for our reminders (reminder-stop.ts): GET asks, POST stops, bad links refused, both brands
   "signup-mail": ["signup-mail-test"], // no sign-up emails to founders (signup-mail.ts, 24 Dec): a live sign-up is saved and sends nothing; the links in the emails sent before (stop: they have ended; next: their AI); updateCompany signupMail a no-op
