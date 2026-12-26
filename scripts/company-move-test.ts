@@ -3024,6 +3024,10 @@ await test("the read-only time: freeze windows added up; a freeze while the last
   readOnlyOpen(s, t + 3_600_000);
   s.frozenUntil = t + 3_600_000 + ms;
   assert.equal(readOnlyMsOf(s, t + 3_630_000), 120_000 + ms + 30_000);
+  // Lapsed again, and the next freeze stops half-way (no frozenUntil of its own yet): it counts until now, not 0
+  readOnlyOpen(s, t + 7_200_000);
+  assert.equal(s.frozenUntil, null);
+  assert.equal(readOnlyMsOf(s, t + 7_260_000), 120_000 + 2 * ms + 60_000);
   // A job from before: since its first freeze, as it said then
   assert.equal(readOnlyMsOf({ frozenAt: t, frozenUntil: t + ms }, t + 60_000), 60_000);
   assert.equal(readOnlyMsOf({}, t), 0);
