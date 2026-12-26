@@ -47,7 +47,7 @@ const FAQ: [string, string][] = [
   ["Who owns the site, the domain and the Stripe account?", "You do. The domain and the Stripe account are in your name, and Stripe pays out to your bank. The code is in a Git repo you can clone."],
   ["When is OpenPolsia the wrong choice?", "When you sell a lot and only want to pay Stripe's fees, when you want a ready-made system for a large shop, or when you already have a host you like."],
   ["What does OpenPolsia cost?", "{{COST_LINE}} On sales: {{FEE_SALES}}. Your Claude plan is separate."],
-  ["Does this work in ChatGPT too?", 'Yes, and on a paid plan ChatGPT also has its own way to put a site online. See <a href="/can-chatgpt-build-a-website">the same question for ChatGPT</a>.']
+  ["Does this work in ChatGPT or Grok too?", 'Yes, and both also have their own way to put a site online (ChatGPT on a paid plan). See the same question for <a href="/can-chatgpt-build-a-website">ChatGPT</a> and for <a href="/can-grok-build-a-website">Grok</a>.']
 ];
 
 /** Also chatgpt-website.ts's */

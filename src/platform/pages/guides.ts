@@ -51,6 +51,7 @@ import { forTeamsPage } from "./for-teams";
 import { cofounderPage } from "./cofounder";
 import { chatgptWebsitePage } from "./chatgpt-website";
 import { claudeWebsitePage } from "./claude-website";
+import { grokWebsitePage } from "./grok-website";
 import { siDomainPage } from "./si-domain";
 import { helpPage } from "./help";
 import { alternativesPages } from "./alternatives";
@@ -412,6 +413,8 @@ export const GUIDE_PAGES: Record<string, string> = {
   "/can-claude-build-a-website": claudeWebsitePage(),
   // The same question for ChatGPT, which has its own host (chatgpt-website.ts)
   "/can-chatgpt-build-a-website": chatgptWebsitePage(),
+  // And for Grok, which hosts too; xAI's pages mention no payments (grok-website.ts)
+  "/can-grok-build-a-website": grokWebsitePage(),
   // Who may have a .si and what it costs here (si-domain.ts)
   "/si-domain": siDomainPage(),
   // What it doesn't do yet, and the MCP servers to add for it (works-with.ts)

@@ -57,7 +57,7 @@ const FAQ: [string, string][] = [
   ["What does ChatGPT Sites cost?", `Hosting is free through 31 January 2027. From 1 February, OpenAI plans to charge for use above a monthly allowance: 125 credits on Plus. An own domain takes about 25 a month, a site with a database about 25, and 100,000 requests about 15. See ${out(COST, "OpenAI's rates")}.`],
   ["When is OpenPolsia the wrong choice?", "When you pay for ChatGPT and only need a site: use Sites. Also when you sell a lot and only want to pay Stripe's fees, or want a ready-made system for a large shop."],
   ["Can I use OpenPolsia inside ChatGPT?", `On Business, Enterprise and Edu, as a ${out(CUSTOM_MCP, "custom MCP server")} that your admin adds. OpenAI doesn't name Plus and Pro for that. See <a href="/chatgpt">the ChatGPT guide</a>.`],
-  ["And Claude?", 'Claude needs a host for your own domain and payments. See <a href="/can-claude-build-a-website">the same question for Claude</a>.']
+  ["And Claude or Grok?", 'Claude needs a host for your own domain and payments. See <a href="/can-claude-build-a-website">the same question for Claude</a>, and <a href="/can-grok-build-a-website">for Grok</a>.']
 ];
 
 export function chatgptWebsitePage(): string {
