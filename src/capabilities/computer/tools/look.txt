@@ -82,7 +82,8 @@ def same(path):
 
 def exact(t):
     """The first frame from t on, found by reading up to it"""
-    r = run("ffmpeg", "-nostdin", "-v", "error", "-ss", "%.3f" % max(0, t), "-i", path, "-frames:v", "1", "-vf", scaled(1600, 1400), "-q:v", "3", "-c:v", "mjpeg", "-f", "image2pipe", "-")
+    # (no seek to 0: before a jpg it loses the one frame there is)
+    r = run("ffmpeg", "-nostdin", "-v", "error", *(["-ss", "%.3f" % t] if t > 0 else []), "-i", path, "-frames:v", "1", "-vf", scaled(1600, 1400), "-q:v", "3", "-c:v", "mjpeg", "-f", "image2pipe", "-")
     return (max(0, t), Image.open(io.BytesIO(r.stdout)).convert("RGB")) if r.stdout else None
 
 def moment(t):
