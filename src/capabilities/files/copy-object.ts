@@ -174,6 +174,8 @@ export interface MoveOptions {
   resume?: boolean;
   /** The version that is meant: another one there by this move's turn stays ("changed") */
   only?: R2Object;
+  /** That version's row, when the caller knows it: it moves whatever size it says */
+  ver?: string;
   index?: FileIndex;
   /** The copy is there and counted, the original not deleted yet: the
    *  place to list it (a trash entry), so it is never the only one unlisted */
@@ -209,7 +211,7 @@ async function moveNow(bucket: R2Bucket, index: FileIndex, from: string, to: str
   const c = await copyObject(bucket, from, to, opts);
   if (!c || typeof c === "string") return c;
   // (another size: an upload's, counted and not stored yet; it stays)
-  if (row && row.size !== c.from.size) row = undefined;
+  if (row && row.size !== c.from.size && row.ver !== opts.ver) row = undefined;
   /** `to` is nobody else's: this call made it, at a key only it has */
   const mine = c.made && !opts.resume;
   const early = await bucket.head(from);

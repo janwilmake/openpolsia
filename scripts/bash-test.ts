@@ -617,6 +617,19 @@ await test("another call changed, deleted or made a file meanwhile: nothing save
   assert.equal(c.all()["notes.md"], "theirs");
 });
 
+await test("a file whose row has a wrong size: rm, mv and a swap work, and so does their undo", async () => {
+  for (const command of ["rm brand/film.bin", "mv brand/film.bin f.bin", "mv apps/shop/preview/book.bin brand/film.bin", "mv brand/film.bin t.bin; mv apps/shop/preview/book.bin brand/film.bin; mv t.bin apps/shop/preview/book.bin"]) {
+    const c = await mixed();
+    c.miscount("brand/film.bin", 5);
+    c.miscount("apps/shop/preview/book.bin", 6);
+    const before = c.all();
+    const a = ok(await c.bashWrite(command));
+    assert.ok(!c.counted().some((r) => / [56]$/.test(r) && command.includes("t.bin")), command);
+    ok(await c.undo(a.trashed[0].id));
+    assert.deepEqual(c.all(), before, `undo of ${command}`);
+  }
+});
+
 await test("a write during the file steps: taken back, whatever step it was", async () => {
   for (const at of [1, 2, 3, 4, 5, 6]) {
     const c = await mixed();

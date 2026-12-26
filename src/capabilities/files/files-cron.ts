@@ -41,7 +41,8 @@ const TRASH_LOOK_MS = 30_000;
  *  longest ago first, or the ones asked for (only). A company
  *  with more than maxObjects files is skipped (and marked checked). Then
  *  the company's kept total is counted again and a difference logged; for
- *  those large ones at most once a day, and one per run. */
+ *  those large ones at most once a day, and one per run. One that fails is
+ *  logged, marked checked, and not in the answer. */
 export async function reconcileFileUsage(
   env: FilesBindings,
   opts: { companies?: number; maxObjects?: number; now?: number; only?: string[] } = {}
@@ -62,59 +63,66 @@ export async function reconcileFileUsage(
   const out: { company: string; fixed: number }[] = [];
   for (const { company_id: companyId } of results || []) {
     if (!validCompanyId(companyId)) continue;
-    const prefix = `${companyId}/`;
-    const inR2 = new Map<string, number>();
-    let cursor: string | undefined;
-    let tooMany = false;
-    for (;;) {
-      const r = await bucket.list({ prefix, limit: MAX_LIST, ...(cursor ? { cursor } : {}) });
-      for (const o of r.objects) inR2.set(o.key, o.size);
-      if (inR2.size > (opts.maxObjects ?? 20_000)) {
-        tooMany = true;
-        break;
-      }
-      if (!r.truncated) break;
-      cursor = (r as any).cursor;
-      if (!cursor) break;
-    }
-    let fixed = 0;
-    const index = fileIndex(env, companyId);
-    if (!tooMany) {
-      const rows: { key: string; size: number; updated_at: string }[] = [];
-      for (let after: string | undefined; ;) {
-        const page = await index.range(prefix, `${companyId}0`, RECONCILE_PAGE, after);
-        rows.push(...page);
-        if (page.length < RECONCILE_PAGE) break;
-        after = page[page.length - 1].key;
-      }
-      const settled = (r: { updated_at: string }) => now - Date.parse(r.updated_at) > RECONCILE_GRACE_MS;
-      const fixes: FileFix[] = [];
-      const seen = new Set<string>();
-      for (const row of rows) {
-        seen.add(row.key);
-        if (!settled(row)) continue;
-        const size = inR2.get(row.key);
-        if (size === undefined) fixes.push({ key: row.key, was: row.updated_at, size: null });
-        else if (size !== Number(row.size)) fixes.push({ key: row.key, was: row.updated_at, size });
-      }
-      for (const [key, size] of inR2) if (!seen.has(key)) fixes.push({ key, add: size });
-      for (let i = 0; i < fixes.length; i += RECONCILE_PAGE) await index.fix(fixes.slice(i, i + RECONCILE_PAGE));
-      fixed = fixes.length;
-    }
+    /** null: not checked */
+    let fixed: number | null = null;
     try {
-      // A large one: once a day (by when whoever decides last counted it),
-      // and one per run
-      if (!tooMany || !large) {
-        const r = await index.recount(tooMany ? RECOUNT_LARGE_MS : 0, now);
-        if (!r.skipped) {
-          if (tooMany) large++;
-          if (r.off) console.error(JSON.stringify({ file_total_off: companyId, files: r.off.files, bytes: r.off.bytes }));
+      const prefix = `${companyId}/`;
+      const inR2 = new Map<string, number>();
+      let cursor: string | undefined;
+      let tooMany = false;
+      for (;;) {
+        const r = await bucket.list({ prefix, limit: MAX_LIST, ...(cursor ? { cursor } : {}) });
+        for (const o of r.objects) inR2.set(o.key, o.size);
+        if (inR2.size > (opts.maxObjects ?? 20_000)) {
+          tooMany = true;
+          break;
         }
+        if (!r.truncated) break;
+        cursor = (r as any).cursor;
+        if (!cursor) break;
       }
+      const index = fileIndex(env, companyId);
+      if (!tooMany) {
+        const rows: { key: string; size: number; updated_at: string }[] = [];
+        for (let after: string | undefined; ;) {
+          const page = await index.range(prefix, `${companyId}0`, RECONCILE_PAGE, after);
+          rows.push(...page);
+          if (page.length < RECONCILE_PAGE) break;
+          after = page[page.length - 1].key;
+        }
+        const settled = (r: { updated_at: string }) => now - Date.parse(r.updated_at) > RECONCILE_GRACE_MS;
+        const fixes: FileFix[] = [];
+        const seen = new Set<string>();
+        for (const row of rows) {
+          seen.add(row.key);
+          if (!settled(row)) continue;
+          const size = inR2.get(row.key);
+          if (size === undefined) fixes.push({ key: row.key, was: row.updated_at, size: null });
+          else if (size !== Number(row.size)) fixes.push({ key: row.key, was: row.updated_at, size });
+        }
+        for (const [key, size] of inR2) if (!seen.has(key)) fixes.push({ key, add: size });
+        for (let i = 0; i < fixes.length; i += RECONCILE_PAGE) await index.fix(fixes.slice(i, i + RECONCILE_PAGE));
+        fixed = fixes.length;
+      }
+      try {
+        // A large one: once a day (by when whoever decides last counted it),
+        // and one per run
+        if (!tooMany || !large) {
+          const r = await index.recount(tooMany ? RECOUNT_LARGE_MS : 0, now);
+          if (!r.skipped) {
+            if (tooMany) large++;
+            if (r.off) console.error(JSON.stringify({ file_total_off: companyId, files: r.off.files, bytes: r.off.bytes }));
+          }
+        }
+      } catch (e) {
+        // The files were checked: the company is done, the next ones still
+        // get their turn
+        console.error("files reconcile: total not counted", companyId, String(e).slice(0, 200));
+      }
+      fixed ??= 0;
     } catch (e) {
-      // The files were checked: the company is done, the next ones still
-      // get their turn
-      console.error("files reconcile: total not counted", companyId, String(e).slice(0, 200));
+      // (this company again at its next turn, the next one now)
+      console.error("files reconcile: company not checked", companyId, String(e).slice(0, 200));
     }
     // Trash copies nobody lists, logged (doc-files.ts unlistedTrash): only its object knows
     try {
@@ -125,7 +133,7 @@ export async function reconcileFileUsage(
     }
     await env.DB.prepare("INSERT INTO file_reconcile (company_id, checked_at) VALUES (?, ?) ON CONFLICT(company_id) DO UPDATE SET checked_at = excluded.checked_at").bind(companyId, new Date(now).toISOString()).run();
     if (fixed) console.log(JSON.stringify({ files_reconciled: companyId, fixed }));
-    out.push({ company: companyId, fixed });
+    if (fixed !== null) out.push({ company: companyId, fixed });
   }
   return out;
 }

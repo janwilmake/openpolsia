@@ -447,6 +447,13 @@ const totalRow = (t: any, c: string) => t.raw.prepare("SELECT files, bytes FROM 
   const all = await reconcileFileUsage({ ...env2, COMPANY_DO: brokenCount }, { companies: 9 });
   const marked = Number((t.raw.prepare("SELECT COUNT(*) AS n FROM file_reconcile").get() as any).n);
   ok(all.length > 1 && marked === all.length && lines.filter((l) => /total not counted/.test(l)).length === 1, "reconcile: a count that fails is logged, the company marked, the next ones handled", { all, marked, lines });
+  // One whose index doesn't answer at all: said and marked, so it isn't first again; the next ones are checked
+  t.raw.exec("DELETE FROM file_reconcile");
+  lines.length = 0;
+  const brokenIndex = { ...tf.ns, get: (id: any) => ({ ...tf.ns.get(id), fileIndex: (c: string, op: any) => (c === "c1" ? Promise.reject(new Error("object overloaded")) : tf.ns.get(id).fileIndex(c, op)) }) };
+  const rest = (await reconcileFileUsage({ ...env2, COMPANY_DO: brokenIndex }, { companies: 9 })).map((r) => r.company);
+  const checked = (t.raw.prepare("SELECT company_id FROM file_reconcile ORDER BY company_id").all() as any[]).map((r) => r.company_id);
+  ok(rest.length > 0 && !rest.includes("c1") && checked.join() === ["c1", ...rest].sort().join() && lines.filter((l) => /not checked c1/.test(l)).length === 1, "reconcile: a company whose index fails is logged and marked, the next ones checked", { rest, checked, lines });
   console.error = realError;
   // Its companies: the ones with files in file_total that exist
   t.raw.exec("INSERT INTO file_total VALUES ('gone', 3, 30, 'x'), ('c2', 0, 0, 'x')");

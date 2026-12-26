@@ -146,6 +146,9 @@ export async function savePlan(ctx: StoreCtx, plan: Plan, o: { name: string; by:
     const scoped = (scope: FileScope) =>
       new MovableFiles({ bucket, db: ctx.db, companies: ctx.env?.COMPANY_DO, companyId: ctx.companyId, tier: ctx.paidSubscriber ? "paid" : "free", scope, onSize: (delta) => ctx.apps?.noteFilesDelta(delta) });
     const targets = [...files.put.map((p) => p.to), ...files.move.map((m) => m.to)];
+    // The files themselves, before their rows: one written after this isn't
+    // the one that is moved below, whatever its row says
+    const seen = new Map(await Promise.all([...new Set([...files.remove, ...targets, ...files.move.map((m) => m.from)].map(key))].map(async (k) => [k, await bucket.head(k)] as const)));
     const now = await fileVersions(ctx, [...files.remove, ...targets, ...files.move.map((m) => m.from), ...files.put.flatMap((p) => (p.copy ? [p.copy] : []))].map(key).concat(files.put.flatMap((p) => (p.kept ? [trashFileKey(ctx.companyId, p.kept.id)] : []))));
     if (plan.expect) {
       const conflicts: NotSaved[] = [];
@@ -180,7 +183,9 @@ export async function savePlan(ctx: StoreCtx, plan: Plan, o: { name: string; by:
         if (!b || typeof b === "string") throw new Error("its place was taken meanwhile");
         at.set(first, from);
       });
-      const r = await moveObject(env, from, to, { onlyIfAbsent: true });
+      // (written or deleted by another call since the look: a conflict)
+      const only = first === from ? seen.get(from) : undefined;
+      const r = await moveObject(env, from, to, { onlyIfAbsent: true, ver: now.get(first), ...(only ? { only } : {}) });
       if (!r || typeof r === "string") {
         back.pop();
         throw new Conflict(path);
@@ -188,15 +193,6 @@ export async function savePlan(ctx: StoreCtx, plan: Plan, o: { name: string; by:
       done = true;
       at.set(first, to);
       return r;
-    };
-    /** Written or deleted by another call between the look and the move (a
-     *  file keeps its version when it moves) */
-    const unseen = async () => {
-      const got = await fileVersions(ctx, [...at.values()]);
-      for (const [first, place] of at) {
-        const was = now.get(first);
-        if (was !== undefined && got.get(place) !== was) throw new Conflict(plan.expect?.files.get(first)?.path ?? first.slice(ctx.companyId.length + 1));
-      }
     };
     try {
       for (const f of data.files.kept) {
@@ -224,7 +220,6 @@ export async function savePlan(ctx: StoreCtx, plan: Plan, o: { name: string; by:
         await scoped(m.to.scope).op("write");
         await move(m.parked ? trashFileKey(ctx.companyId, m.parked) : key(m.from), key(m.to), shown(m.to));
       }
-      await unseen();
     } catch (e) {
       const rest = await takeBack();
       if (e instanceof Conflict && !rest) return { conflicts: [{ path: e.path, reason: CHANGED }] };

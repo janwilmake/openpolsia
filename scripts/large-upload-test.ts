@@ -28,7 +28,7 @@ import { fakeCompany } from "./app-fakes";
 import { fileObjects } from "./file-index-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { beginDropZone, onePathAtATime, pruneMcpUploads, receiveUpload } from "../src/mcp/mcp-upload";
-import { APP_URL_SECONDS, APP_URLS_PER_HOUR, DOC_REASON, MAX_SESSION_FILES, PASS_HEADS, PENDING_LINE, SESSION_MS, SWEEP_AFTER_MS, TAR_MAX_BYTES, asRefusal, confirmAppUpload, doneText, finishLargeUpload, parseFileList, signAppUpload, signLargeUpload, sweepLargeUploads } from "../src/mcp/mcp-upload-large";
+import { APP_URL_SECONDS, APP_URLS_PER_HOUR, DOC_REASON, MAX_SESSION_FILES, PASS_HEADS, PATH_WAIT_MS, PENDING_LINE, SESSION_MS, SWEEP_AFTER_MS, TAR_MAX_BYTES, asRefusal, confirmAppUpload, doneText, finishLargeUpload, parseFileList, signAppUpload, signLargeUpload, sweepLargeUploads } from "../src/mcp/mcp-upload-large";
 import { AppFiles } from "../src/capabilities/hosting/app-files";
 import { R2CopyRefused, R2_COPY_TIMEOUT_MS, objectUrl, presignUrl, r2CopyObject, r2S3Origins } from "../src/platform/r2-presign";
 import { resetCompanyRegions } from "../src/platform/company-region";
@@ -125,10 +125,13 @@ await test("the file list: GNU and BSD wc, the total lines, paths with spaces", 
 // ---------- D1, the worker, R2 and its S3 endpoint ----------
 
 const conv = (a: unknown) => (a === undefined ? null : typeof a === "boolean" ? (a ? 1 : 0) : a);
+/** Each read of one row takes this long */
+let slowMs = 0;
 function d1(db: DatabaseSync): D1Database {
   const stmt = (q: string, args: any[] = []): any => ({
     bind: (...a: unknown[]) => stmt(q, a.map(conv)),
     first: async (col?: string) => {
+      if (slowMs) await new Promise((r) => setTimeout(r, slowMs));
       const r = (db.prepare(q).all(...args) as any[])[0];
       return r ? (col ? r[col] : { ...r }) : null;
     },
@@ -726,6 +729,17 @@ await test("a copy over the path that times out (R2 still makes it later): the p
   assert.equal(contentOf(r2.objects.get(trash[0])!), oldEtag, "it is the old file, restorable");
 });
 
+/** The queue's waits (20 seconds, a pass's 2) as 100 ms */
+const soon = async <T>(work: () => Promise<T>): Promise<T> => {
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = ((f: any, ms: any, ...x: any[]) => real(f, ms === 20_000 || ms === PATH_WAIT_MS ? 100 : ms, ...x)) as any;
+  try {
+    return await work();
+  } finally {
+    globalThis.setTimeout = real;
+  }
+};
+
 await test("one path's lock whatever its Unicode form: an NFD name waits for the NFC one's pass", async () => {
   const nfc = "lock/caf\u00e9.bin";
   const nfd = nfc.normalize("NFD");
@@ -744,6 +758,22 @@ await test("one path's lock whatever its Unicode form: an NFD name waits for the
   open();
   await Promise.all([first, second]);
   assert.deepEqual(order, ["nfc start", "nfc end", "nfd"]);
+});
+
+await test("a busy path doesn't end the pass: the others are saved, it is \"pending\" for the next /done", async () => {
+  fresh();
+  const a = await uploadLink("c2", { folder: "held" });
+  const s = await sign(a.url, `${2 * MB} ./a.bin\n${2 * MB} ./b.bin\n${2 * MB} ./c.bin\n`);
+  for (const l of s.put) await s3Put(l[3], { size: 2 * MB }, l[2]);
+  const hash = linkRow(a.url).token_hash;
+  let go!: () => void;
+  const held = onePathAtATime("c2", "held/a.bin", () => new Promise<void>((r) => (go = r)));
+  const first = await soon(() => finishLargeUpload(depsOf("c2"), { linkHash: hash, final: true }));
+  assert.deepEqual([first.saved.map((p) => p.path), first.pending, first.closed], [["b.bin", "c.bin"], ["a.bin"], undefined], JSON.stringify(first));
+  go();
+  await held;
+  const next = await finishLargeUpload(depsOf("c2"), { linkHash: hash, final: false });
+  assert.equal(next.saved.length, 3);
 });
 
 await test("a pass that copied over the path and then failed, then the link let go (revoked, discarded): the path as it was, no copy left anywhere; a copy that failed on an empty path leaves no mark, so a file put there later goes to the trash", async () => {
@@ -1468,6 +1498,37 @@ await test("env.FILES.uploadUrl: preview and production apart; an EU company's l
   for (let i = 1; i < APP_URLS_PER_HOUR; i++) ins.run(session, `${i}.bin`, `${i}.bin`, `c2/apps/many/production/${i}.bin`, `mcp-large/c2/x/${i}`, Date.now(), Date.now() + 1000, i % 2 ? "saved" : "missing");
   await rejects(appFiles("c2", "many").uploadUrl("late.bin", { size: 1 }), /at most 1000 upload links an hour/);
   assert.ok(h.url);
+  // Room for two, asked for by six at once
+  main.prepare(`DELETE FROM mcp_upload_part WHERE token_hash = ? AND title IN ('5.bin', '6.bin')`).run(session);
+  slowMs = 5;
+  try {
+    const got = await Promise.allSettled(Array.from({ length: 6 }, (_, i) => appFiles("c2", "many").uploadUrl(`more${i}.bin`, { size: 1 })));
+    assert.equal(got.filter((r) => r.status === "fulfilled").length, 2, "exactly the hour's limit");
+    for (const r of got) if (r.status === "rejected") assert.match(String(r.reason.message), /at most 1000 upload links an hour/);
+  } finally {
+    slowMs = 0;
+  }
+});
+
+await test("many links at once: 200 visitors each get theirs, and 20 lists of 20 links; without a card never more than the 100 MB", async () => {
+  fresh();
+  const links = [];
+  for (let i = 0; i < 20; i++) links.push(await uploadLink("c2", { folder: `burst${i}` }));
+  slowMs = 5;
+  try {
+    const urls = await soon(() => Promise.all(Array.from({ length: 200 }, (_, i) => appFiles("c2", "burst").uploadUrl(`v/${i}.bin`, { size: 5 }))));
+    assert.equal(new Set(urls.map((u) => u.url)).size, 200);
+    const lists = await soon(() => Promise.all(links.map((l) => sign(l.url, `${2 * MB} ./a.bin\n`))));
+    assert.ok(lists.every((s) => s.put.length === 1), JSON.stringify(lists.find((s) => s.put.length !== 1)));
+    // The free company: room for three of ten
+    main.prepare(`UPDATE mcp_upload SET closed_at = 1 WHERE company_id = 'c1' AND scope IS NOT NULL`).run();
+    const size = Math.floor((100 * MB - (await total("c1"))) / 3);
+    const got = await Promise.allSettled(Array.from({ length: 10 }, (_, i) => appFiles("c1", "burst").uploadUrl(`v/${i}.bin`, { size })));
+    assert.equal(got.filter((r) => r.status === "fulfilled").length, 3);
+    for (const r of got) if (r.status === "rejected") assert.match(String(r.reason.message), /would be over 100 MB/);
+  } finally {
+    slowMs = 0;
+  }
 });
 
 await test("env.FILES.uploadUrl: a link nobody confirmed is indexed and billed by the cron after its session (the app's hour + margin), then closed; without R2's keys: refused", async () => {
