@@ -25,7 +25,18 @@
 //     17 Dec (x.com/Bencera/status/2133646163219812691: "I killed Polsia",
 //     the new one is free in beta, invite-only, iOS through TestFlight; $20 a
 //     month since June; most work moved to open-source models, so "on
-//     Claude's Agent SDK" went). No statement found on existing companies:
+//     Claude's Agent SDK" went).
+//   Polsia again, 26 Dec 2026, all but the founder's post (X refused us, so
+//     the page gives its date): polsia.com, polsia.com/login, polsia.com/terms
+//     (still version 2026-09-17) and help.polsia.com (needs JavaScript):
+//     /log-in-to-polsia, /cancel-and-manage-billing, /refund-policy,
+//     /standard-pro-and-max-plans ($20, $50, $100 or $200; older subscribers
+//     keep their plan), /your-free-trial (no trial; free accounts get starter
+//     credits), /get-paid-payouts-and-fees, /check-your-company-inbox,
+//     /answer-your-customer-emails, /send-cold-outreach-emails,
+//     /how-to-run-google-search-ads (part of "the new Polsia (V4)"), the
+//     social and domain pages.
+//     No statement found on how long the company builder stays:
 //     the page says so, and repeats no rumours from competitors' blogs.
 //   This page replaced /vs/polsia (GUIDE_REDIRECTS in guides.ts); of its
 //   rows, only ours that are still true and missing here came along
@@ -94,7 +105,7 @@ import { SITE, appLd, faqBlock, faqLd, page } from "./site-kit";
 /** The day their side was read, as the page says it */
 export const ALTERNATIVES_CHECKED = "14 December 2026";
 /** Polsia's side was read again after its launch of 15 December */
-export const POLSIA_CHECKED = "20 December 2026";
+export const POLSIA_CHECKED = "26 December 2026";
 /** NanoCorp, Foundable and Cofounder were read on */
 export const COMPANY_BUILDERS_CHECKED = "23 December 2026";
 
@@ -140,6 +151,7 @@ export interface Alternative {
   moving?: { h2: string; body: string };
 }
 
+const polsiaHelp = (page: string, text: string) => `<a href="https://help.polsia.com/${page}" target="_blank" rel="noopener">${text}</a>`;
 const POLSIA_POST = "https://x.com/Bencera/status/2133646163219812691";
 
 export const ALTERNATIVES: Alternative[] = [
@@ -147,16 +159,16 @@ export const ALTERNATIVES: Alternative[] = [
     slug: "polsia",
     name: "Polsia",
     title: "Polsia alternative: OpenPolsia, open source, in your own AI",
-    description: "Polsia is now a personal assistant; its company builder is behind Legacy Sign In. What changed, what you can take with you, and OpenPolsia side by side.",
+    description: "Polsia's home page now offers a personal assistant. What changed, how to log in to or cancel its company builder, what you can take with you, and OpenPolsia side by side.",
     answer: "Since 15 December, Polsia's home page offers a personal assistant, not a company builder. OpenPolsia still does companies: your own AI builds and runs yours, the code is open, and companies are free.",
     note: "OpenPolsia started as an open-source take on the same idea. We are not Polsia.",
     checked: POLSIA_CHECKED,
     news: {
       h2: "What changed at Polsia",
       body: `<ul>
-        <li><b>The new Polsia is an assistant.</b> It suggests things to do each day, and does them when you say yes. It's free during the beta, by invitation, on iPhone.</li>
-        <li><b>The company builder is now “Legacy Sign In”,</b> at the bottom of <a href="https://polsia.com" target="_blank" rel="noopener">polsia.com</a>. Its founder <a href="${POLSIA_POST}" target="_blank" rel="noopener">wrote on 17 December</a>: “I killed Polsia.”</li>
-        <li><b>Existing companies:</b> we found no statement from Polsia on what happens to them. Its support is support@polsia.com.</li>
+        <li><b>The new Polsia is an assistant.</b> It suggests things to do, and does them when you say yes. Its founder <a href="${POLSIA_POST}" target="_blank" rel="noopener">wrote on 17 December</a> that it's free during the beta, by invitation, on iPhone. Polsia's help pages say it can also do company work, such as ${polsiaHelp("how-to-run-google-search-ads", "Google Search ads")}.</li>
+        <li><b>The company builder is now “Legacy Sign In”,</b> at the bottom of <a href="https://polsia.com" target="_blank" rel="noopener">polsia.com</a>. In the same post, its founder wrote: “I killed Polsia.”</li>
+        <li><b>Existing companies:</b> earlier subscribers ${polsiaHelp("standard-pro-and-max-plans", "keep their plan and price")}, says Polsia. We found no statement on how long the company builder stays. Its support is support@polsia.com.</li>
       </ul>`
     },
     moving: {
@@ -175,16 +187,16 @@ export const ALTERNATIVES: Alternative[] = [
     rows: [
       ["What it is", "A company builder: AI that plans, codes and markets your company. The new Polsia is a personal assistant", "A connector that lets your own AI start and run a company with you"],
       ["How you build", "Polsia's own agents work in daily cycles; ads and outreach run on a schedule you allow once", OURS.build],
-      ["Website", "A yourcompany.polsia.app landing page; it can set up GitHub, Neon, Render and Expo under Polsia's accounts, unless you connect your own", OURS.hosting],
-      ["Email", "Connects your Gmail", OURS.email],
-      ["Outreach", "Emails the people you name for you, with automatic follow-ups", "Your AI finds prospects and writes each email; it goes from your own mailbox (your Google or Microsoft connection), not our servers"],
-      ["Payments", "Payment and subscription links on Stripe; paid out through Stripe Connect Express after a 31-day settlement period", OURS.payments],
-      ["Ads", "Meta ads from its shared ad account; 20% fee on ad spend", OURS.ads],
-      ["Social posts", "Posts for you (X, Instagram)", OURS.social],
+      ["Website", "A site at yourcompany.polsia.app or your own domain; it can set up GitHub, Neon, Render and Expo under Polsia's accounts, unless you connect your own", OURS.hosting],
+      ["Email", "A company address and inbox; it can answer customers and send a weekly newsletter", OURS.email],
+      ["Outreach", "Finds leads or takes your list, and emails them for you on a schedule, by default from its shared sending domain", "Your AI finds prospects and writes each email; it goes from your own mailbox (your Google or Microsoft connection), not our servers"],
+      ["Payments", "One-time and subscription payments into your own Stripe Express account; available for payout after 31 days", OURS.payments],
+      ["Ads", "Meta ads from its shared ad account; Google Search ads in the new Polsia; 20% fee on ad spend", OURS.ads],
+      ["Social posts", "Posts for you (X, Instagram, TikTok, Facebook, LinkedIn, YouTube, Pinterest)", OURS.social],
       ["Images and video", "Made with AI, ad creatives included", "Your own, from the chat or a link, posted with the post; none generated"],
       ["Your input", "Licensed to Polsia, also to train its AI models", "Yours; your AI provider's terms apply to your chats"],
       ["Code", "You own the code and data in the resources it creates", OURS.code],
-      ["Price", "Company builder: $20 a month since June, says its founder; 3% of customer payments plus Stripe's fees; 20% of the ad budget. The new assistant: free during the beta", OUR_PRICE],
+      ["Price", "Company builder: some free credits, then from $20 a month; 3% of customer payments plus Stripe's fees; 20% of the ad budget. The new assistant: free during the beta, said its founder on 17 December", OUR_PRICE],
       ["Pick it if", "You want an assistant for your own day, or your company already runs well on the builder", "You want your own AI to do the work, code you can read, and free companies"]
     ],
     choose: [
@@ -194,7 +206,9 @@ export const ALTERNATIVES: Alternative[] = [
     ],
     faq: [
       ["Is Polsia shutting down?", `We found no announcement that the company builder closes. Polsia launched a new product, a personal assistant, on 15 December 2026. The company builder is still there under “Legacy Sign In”. Checked ${POLSIA_CHECKED}.`],
-      ["How much does Polsia cost?", `The new assistant is free during its beta. The company builder went to $20 a month in June, its founder says; its terms add a 3% fee on customer payments (plus Stripe's fees) and 20% on advertising. Checked ${POLSIA_CHECKED}.`],
+      ["How do I log in to Polsia's company builder?", `Not here: we are not Polsia. Go to <a href="https://polsia.com" target="_blank" rel="noopener">polsia.com</a> and choose “Legacy Sign In” at the bottom. There is no password: you get a sign-in link by email, or you use Google. The link works once, for 24 hours. From ${polsiaHelp("log-in-to-polsia", "Polsia's help page")}, checked ${POLSIA_CHECKED}.`],
+      ["How do I cancel my Polsia subscription?", `Only in your Polsia account: we are not Polsia. Open the menu at the top right of your Polsia dashboard and go to billing. Cancel there, or in Stripe if it sends you there, then confirm and check the end date. You keep access until the end of the period you paid for. Some older plans can't be restored once cancelled. Polsia gives no refunds, and pausing a company doesn't stop the billing. From ${polsiaHelp("cancel-and-manage-billing", "Polsia's help page")}, checked ${POLSIA_CHECKED}. Our tip: export your code and data first.`],
+      ["Is Polsia free, and what does it cost?", `You can try the company builder without paying: ${polsiaHelp("your-free-trial", "free accounts get starter credits")}. After that, ${polsiaHelp("standard-pro-and-max-plans", "Standard is $20 a month, Pro $50 and Max $100 or $200")}. Some accounts are offered a reduced or free first month on Standard; it asks for a card and renews at the normal price. Polsia's <a href="https://polsia.com/terms" target="_blank" rel="noopener">terms</a> add a 3% fee on customer payments (plus Stripe's fees) and 20% on advertising. Checked ${POLSIA_CHECKED}. The new assistant is free during its beta, its founder <a href="${POLSIA_POST}" target="_blank" rel="noopener">wrote on 17 December</a>.`],
       ["Can I move my Polsia company to OpenPolsia?", "A website, your files and a domain you own: yes, your AI does it with you. An app with its own server and database needs to be rewritten in part. Payments start again, in a Stripe account in your name."],
       ["Is OpenPolsia part of Polsia?", "No. OpenPolsia started as an open-source take on the same idea and is not affiliated with Polsia."],
       ["What's different?", "Your own AI does the work, in the app you already use. The code is open source (AGPL-3.0), companies are free, and every live payment change waits for your click."],
