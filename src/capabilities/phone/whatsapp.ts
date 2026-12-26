@@ -43,7 +43,6 @@
 // and META_WA_APP_SECRET are set (and phone itself): "Not available yet:
 // WhatsApp onboarding pending".
 import { requireDpa } from "../../platform/subprocessors";
-import { listedNow } from "../../platform/subprocessor-list";
 import { outsideEuRefusal } from "../../platform/outside-eu";
 import type { Env } from "../../platform/types";
 import { capDay, releaseDailyAmount, reserveDailyLimit } from "../../platform/caps";
@@ -106,12 +105,13 @@ export function whatsappAvailable(env: Partial<WaEnv> | undefined): boolean {
  *  open: every company all the same, for a call through /mcp/latest
  *  (atLatest, mcp-stable.ts) or a sign-up link it gave (whatsappOpenProof):
  *  /mcp and /claude/mcp keep the list until the stores (Jan, 26 Dec 2026).
- *  Only once Meta (WhatsApp) is a listed sub-processor (subprocessor-list.ts,
- *  from 16 January 2027): before, founders' customers' messages may not go
- *  through it (the 30 days' notice, dpa.html §5). */
+ *  /mcp/latest opens now, without waiting for Meta's listing as a
+ *  sub-processor on 16 January 2027: it is Jan's own unpromoted test
+ *  address, so no DPA notice applies there (Jan, 27 Dec 2026: "that
+ *  address never needs to wait for dpa notices and such"). */
 export function whatsappOpenFor(env: Partial<WaEnv> | undefined, companyId: string, open = false): boolean {
   if (!whatsappAvailable(env)) return false;
-  if (open && companyId && listedNow("whatsapp")) return true;
+  if (open && companyId) return true;
   const only = env?.WHATSAPP_TEST_COMPANIES;
   if (only === undefined) return true;
   return !!companyId && only.split(",").some((id) => id.trim() === companyId);
