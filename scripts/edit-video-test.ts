@@ -332,7 +332,7 @@ print("times", [round(t, 1) for t in check.times(["1.5", "1:02.5"])], len(check.
     const read = [...r.stdout.matchAll(/^read (\d) (\d) (\d) ([\d.]+) True$/gm)].map((m) => (assert.equal(m[2], m[3]), +m[4]));
     assert.ok(read.length === 3 && read[0] < read[1] && read[1] + 1 < read[2] && read[2] < 4.5, String(read));
     assert.match(r.stdout, /^frames \[\] \[\[1, 1, 1\], \[1, 1, 1\], \[1, 1, 1\]\] 1$/m);
-    assert.match(r.stdout, /^fades \[\] \[\(9, 10\)\]$/m);
+    assert.match(r.stdout, /^fades \[\] \[\(8, 10\)\]$/m);
     assert.match(r.stdout, /^opens 0 3\.8$/m);
     assert.match(r.stdout, /^hide lines 2 \(\[\], \[\]\)\nhidden True True\nhidden True True$/m);
     assert.deepEqual([...r.stdout.matchAll(/^hide (\w+) (\d)$/gm)].map((m) => m[1] + m[2]), ["still0", "elsewhere0", "pale1", "once1", "below1"]);
