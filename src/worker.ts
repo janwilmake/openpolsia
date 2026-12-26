@@ -44,6 +44,7 @@ import { validTimeZone } from "./capabilities/social/post-schedule";
 import { handleIdeasMail, isIdeasAddress } from "./platform/ideas/replies";
 import { handleReminderStop, STOP_PATH as FOUNDER_STOP_PATH } from "./platform/reminder-stop";
 import { handleOnboardingReminderStop, REMINDER_STOP_PATH, sendOnboardingReminders } from "./capabilities/payments/stripe-onboarding-reminder";
+import { sendConfirmReminders } from "./capabilities/payments/stripe-confirm-reminder";
 import { checkMailDomains, mailDomainGate, sweepMailDomains } from "./capabilities/email/mail-domain";
 import { mailDnsTick } from "./capabilities/email/mail-dns";
 import { mailNumbers, mailNumbersLine } from "./capabilities/email/mail-numbers";
@@ -477,6 +478,8 @@ const worker = {
       );
       // Live Stripe onboarding unfinished after 48 hours, then 7 days: a reminder to whoever must finish it (stripe-onboarding-reminder.ts)
       ctx.waitUntil(sendOnboardingReminders(env).then((r) => r.sent && console.log("stripe onboarding reminders sent", r.sent)).catch((e) => console.log("stripe onboarding reminders failed", String(e).slice(0, 120))));
+      // A live Stripe write still waiting for the founder's OK a day after their AI asked: one email per confirmation (stripe-confirm-reminder.ts)
+      ctx.waitUntil(sendConfirmReminders(env).then((r) => r.sent && console.log("confirm reminders sent", r.sent)).catch((e) => console.log("confirm reminders failed", String(e).slice(0, 120))));
       // "Show revenue publicly" (revenue-public.ts): fresh numbers for the companies that show it, deleted for those that no longer do
       ctx.waitUntil(refreshPublicRevenue(env).then((r) => (r.refreshed || r.cleared || r.failed) && console.log("public revenue", JSON.stringify(r))).catch((e) => console.log("public revenue failed", String(e).slice(0, 120))));
     } else if (controller.cron === DOMAIN_CHECK_CRON) {

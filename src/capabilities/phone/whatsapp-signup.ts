@@ -34,7 +34,7 @@ import { readCapped } from "../../mcp/mcp-secret";
 import { SECRET_PAGE_HEADERS, page, secretStateHTML } from "../../mcp/pages/mcp-secret";
 import { META_API_VERSION } from "../social/social-meta";
 import { phoneAccount, liveNumbers } from "./phone";
-import { WA_SIGNUP_TTL_MS, WA_UNAVAILABLE, WHATSAPP_PATH, cleanE164, finishSignup, startSignup, whatsappAvailable, whatsappSender, type WaEnv } from "./whatsapp";
+import { WA_SIGNUP_TTL_MS, WA_UNAVAILABLE, WHATSAPP_PATH, cleanE164, finishSignup, startSignup, whatsappAvailable, whatsappOpenFor, whatsappSender, type WaEnv } from "./whatsapp";
 
 const html = (body: string, status = 200, headers: Record<string, string> = SECRET_PAGE_HEADERS) => new Response(body, { status, headers });
 const state = (title: string, line: string, status: number) => html(secretStateHTML(title, line), status);
@@ -109,6 +109,7 @@ export async function handleWhatsAppSignup(request: Request, env: Env, url: URL,
     const companyId = await companyOf(env.DB, typeof b?.company === "string" ? b.company : null);
     const co = companyId ? await companyWithRole<{ name: string }>(env.DB, companyId, session.user.id, "owner", "c.name") : null;
     if (!companyId || !co) return json({ ok: false, error: "Only the company's owner connects its WhatsApp." }, 403);
+    if (!whatsappOpenFor(wenv, companyId)) return json({ ok: false, error: WA_UNAVAILABLE }, 503);
     if (sub === "/start") {
       const live = await liveNumbers(env.DB, companyId).catch(() => []);
       const number = cleanE164(b?.number);
@@ -158,6 +159,10 @@ export async function handleWhatsAppSignup(request: Request, env: Env, url: URL,
   if (!companyId || !co) {
     drop();
     return state("Not your company", "Only the company's owner connects its WhatsApp. Signed in with another account? Sign out and in again.", 403);
+  }
+  if (!whatsappOpenFor(wenv, companyId)) {
+    drop();
+    return state("Not available yet", WA_UNAVAILABLE, 503);
   }
   const name = String(co.name || "");
   const acc = await phoneAccount(env.DB, companyId);

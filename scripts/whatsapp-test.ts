@@ -946,6 +946,39 @@ await test("the daily prune reaches WhatsApp-only companies, page by page, and s
   assert.deepEqual(pruned, ["c3"]);
 });
 
+await test("WHATSAPP_TEST_COMPANIES: only the companies it names may sign up; unset, every company", async () => {
+  resetTwilio();
+  const { d1 } = await fresh();
+  // Another company only: c1 sees WhatsApp as off, its page and its start refuse
+  const closed = { ...envOf(d1), WHATSAPP_TEST_COMPANIES: "c9" };
+  assert.deepEqual(await whatsappView(closed, "c1"), { whatsapp: WA_UNAVAILABLE });
+  const pg = await page(closed, "/whatsapp/connect?company=acme", { user: "u1" });
+  assert.equal(pg.status, 503);
+  assert.match(await pg.text(), /WhatsApp onboarding pending/);
+  const r = await startCall(closed, "u1", { company: "c1", number: NUMBER, name: "Acme Bakery" });
+  assert.equal(r.status, 503);
+  assert.equal(await whatsappSender(d1, "c1"), null, "nothing stored");
+  // Empty: none
+  assert.deepEqual(await whatsappView({ ...envOf(d1), WHATSAPP_TEST_COMPANIES: "" }, "c1"), { whatsapp: WA_UNAVAILABLE });
+  // Named (with spaces): open as without the variable
+  const open = { ...envOf(d1), WHATSAPP_TEST_COMPANIES: "c9, c1" };
+  assert.equal(((await whatsappView(open, "c1")) as any).whatsapp, "not connected");
+  const { r: started, cfg } = await startPage(open);
+  assert.equal(started.status, 200);
+  // Started while open, then the list changed: Meta's answer is refused and the sign-up stays unused
+  const d = await done(closed, "u1", { company: "c1", state: cfg!.state, waba_id: "1234567890" });
+  assert.equal(d.status, 503);
+  const row = await whatsappSender(d1, "c1");
+  assert.equal(row?.status, "signup");
+  assert.equal(row?.waba_id ?? null, null, "no WABA stored");
+  // Templates and registering a sender: off too for a company outside the list without a sender
+  assert.deepEqual(await listTemplates(closed, "c1"), { error: WA_UNAVAILABLE });
+  assert.deepEqual(await registerSender(closed, "c1"), { ok: false, error: WA_UNAVAILABLE });
+  const none = { ...envOf(d1), WHATSAPP_TEST_COMPANIES: "" };
+  assert.equal((await page(none, "/whatsapp/connect?company=acme", { user: "u1" })).status, 503);
+  assert.equal((await startCall(none, "u1", { company: "c1", number: NUMBER, name: "Acme Bakery" })).status, 503);
+});
+
 await test("without migration 0143: nothing breaks (no sender, the page refuses to start, hooks answer)", async () => {
   resetTwilio();
   const { d1 } = await fresh({ migrations: false });

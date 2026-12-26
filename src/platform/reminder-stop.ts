@@ -2,7 +2,9 @@
 // (the path is from the older weekly review, whose emails ended on 24 December
 // 2026; the connect reminder, connect-reminder.ts, still sends it). Stopping
 // is for good and for every company of theirs (weekly_review_stop, migration
-// 0052); connect-welcome.ts, connect-reminder.ts and notices.ts read it.
+// 0052); connect-welcome.ts, connect-reminder.ts, notices.ts and
+// stripe-confirm-reminder.ts (a live Stripe write waiting for the founder's
+// OK, which also sends this link) read it.
 import { brandOfHost, type Brand } from "./brand";
 import { b64url, timingSafeEqual } from "./encode";
 import { escapeHtml } from "./types";
