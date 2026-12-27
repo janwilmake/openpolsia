@@ -342,7 +342,7 @@ export class MoveIn {
   /** The numbers or an own domain go to the app here: it is the one in use */
   private async inUse(name: string): Promise<boolean> {
     return !!(await this.p.env.DB.prepare(
-      `SELECT 1 AS x FROM phone_number WHERE company_id = ?1 AND app = ?2 AND released_at IS NULL UNION ALL SELECT 1 FROM custom_domain WHERE company_id = ?1 AND app_name = ?2 LIMIT 1`
+      `SELECT 1 AS x FROM phone_number WHERE company_id = ?1 AND app = ?2 AND released_at IS NULL UNION ALL SELECT 1 FROM custom_domain WHERE company_id = ?1 AND app_name = ?2 UNION ALL SELECT 1 FROM domain_catchall WHERE company_id = ?1 AND app_name = ?2 AND state != 'removing' LIMIT 1`
     )
       .bind(await this.p.companyId(), name)
       .first());

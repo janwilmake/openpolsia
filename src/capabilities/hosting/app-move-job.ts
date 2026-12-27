@@ -99,7 +99,8 @@ import { cleanupPrefix } from "../files/files";
 import { fileIndex } from "../files/file-index";
 import { holdCompany, releaseCompany } from "../../platform/company-lock";
 import { findCompany, type McpCompany } from "../../mcp/mcp-account";
-import { applyDomainMove, planDomainMove, reverseDomainMove, type DomainMovePlan } from "../domains/domain-manage";
+import { appCatchalls } from "../domains/domain-catchall";
+import { applyDomainMove, domainsMoved, planDomainMove, reverseDomainMove, type DomainMovePlan } from "../domains/domain-manage";
 import { MOVE_SWITCH, countsDiffer, recordMove } from "../../mcp/mcp-move";
 import { TRASH_DAYS } from "../../platform/trash";
 import { companyDo } from "../../platform/company-region";
@@ -1858,6 +1859,19 @@ class Run {
     return true;
   }
 
+  /** The app's domains back at the old company, when they switched (a
+   *  switch refused or cut off before it has nothing to put back) */
+  private async domainsBack(domains: DomainMovePlan): Promise<{ ok: true } | { ok: false; error: string }> {
+    const [from, to] = [this.from!, this.to!];
+    try {
+      if (!(await domainsMoved(this.d.env.DB, domains, to))) return { ok: true };
+      const back = await applyDomainMove(this.d.env, reverseDomainMove(domains), to, from);
+      return back.ok ? { ok: true } : back;
+    } catch (e) {
+      return { ok: false, error: words(e) };
+    }
+  }
+
   private async switchOver(): Promise<boolean> {
     const s = this.state;
     const p = this.params;
@@ -1884,7 +1898,7 @@ class Run {
     // A step cut off after its domains switched, before the old app went:
     // they come back first, then the switch from the start
     if (s.switching) {
-      const back = await applyDomainMove(this.d.env, reverseDomainMove(s.switching.domains), to, from).catch((x: unknown) => ({ ok: false as const, error: words(x) }));
+      const back = await this.domainsBack(s.switching.domains);
       if (!back.ok) return await this.half(`a switch was cut off (${back.error})`);
       s.switching = null;
       this.save();
@@ -1893,8 +1907,10 @@ class Run {
     const hosts = ((await this.d.env.DB.prepare(`SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ? AND added_by IS NULL ORDER BY hostname`).bind(from.id, p.name).all<{ hostname: string }>()).results || []) as { hostname: string }[];
     // ... and those it added for its own users (app-user-domains.ts): they always go along
     const userHost = (await this.d.env.DB.prepare(`SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ? AND added_by IS NOT NULL LIMIT 1`).bind(from.id, p.name).first<{ hostname: string }>())?.hostname;
-    if (hosts.length && !p.withDomains) {
-      throw new Pause(`${p.name} serves ${hosts.map((h) => h.hostname).join(", ")} now: move again with the same arguments and withDomains: true (they switch with the app).`);
+    // ... and every subdomain of a zone (domain-catchall.ts)
+    const served = [...hosts.map((h) => h.hostname), ...(await appCatchalls(this.d.env.DB, from.id, p.name)).map((z) => "*." + z)];
+    if (served.length && !p.withDomains) {
+      throw new Pause(`${p.name} serves ${served.join(", ")} now: move again with the same arguments and withDomains: true (they switch with the app).`);
     }
     const plan = await this.must("src", "outPlan", { name: p.name });
     const known = Number(([...sql.exec("SELECT COUNT(*) AS n FROM app_move_job_object WHERE job = ? AND status = 'ok'", this.r.id)][0] as any).n) || 0;
@@ -1906,8 +1922,8 @@ class Run {
       return true;
     }
     let domains: DomainMovePlan | null = null;
-    if (hosts.length || userHost) {
-      const d = await planDomainMove(this.d.env.DB, { userId: p.userId, from, to, name: hosts[0]?.hostname || userHost!, ofApp: p.name, app: p.as.name !== p.name ? p.as.name : undefined, targetApps: async (names) => Object.fromEntries(names.map((n) => [n, "pending" as const])) });
+    if (served.length || userHost) {
+      const d = await planDomainMove(this.d.env.DB, { userId: p.userId, from, to, name: hosts[0]?.hostname || userHost || served[0].slice(2), ofApp: p.name, app: p.as.name !== p.name ? p.as.name : undefined, targetApps: async (names) => Object.fromEntries(names.map((n) => [n, "pending" as const])) });
       if ("error" in d) throw new Pause(d.error);
       domains = d;
     }
@@ -1980,7 +1996,7 @@ class Run {
       if (isErr(fin)) throw new Error(`the old copy couldn't be put away (${fin.error})`);
     } catch (e) {
       if (s.switching) {
-        const back = await applyDomainMove(this.d.env, reverseDomainMove(s.switching.domains), to, from).catch((x: unknown) => ({ ok: false as const, error: words(x) }));
+        const back = await this.domainsBack(s.switching.domains);
         if (!back.ok) return await this.half(words(e));
         s.switching = null;
         this.save();

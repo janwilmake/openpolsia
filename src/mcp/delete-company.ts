@@ -212,7 +212,12 @@ async function othersOn(db: D1Database, companyId: string, domains: string[]): P
       .prepare(`SELECT cd.hostname AS host, c.name AS co FROM custom_domain cd JOIN "company" c ON c.id = cd.company_id WHERE cd.company_id != ?1 AND (cd.hostname = ?2 OR substr(cd.hostname, -length(?3)) = ?3) ORDER BY cd.hostname`)
       .bind(companyId, domain, `.${domain}`) // (no LIKE: D1 refuses patterns over 50 bytes)
       .all<{ host: string; co: string }>();
-    const rows = (results ?? []).filter((r) => r.host === domain || r.host.endsWith("." + domain));
+    // ... and an app there that every subdomain of it goes to (domain-catchall.ts)
+    const { results: all } = await db
+      .prepare(`SELECT '*.' || x.zone AS host, c.name AS co FROM domain_catchall x JOIN "company" c ON c.id = x.company_id WHERE x.company_id != ?1 AND x.state != 'removing' AND (x.zone = ?2 OR substr(x.zone, -length(?3)) = ?3) ORDER BY x.zone`)
+      .bind(companyId, domain, `.${domain}`)
+      .all<{ host: string; co: string }>();
+    const rows = [...(results ?? []), ...(all ?? [])].filter((r) => r.host === domain || r.host.endsWith("." + domain));
     if (rows.length) out.push({ domain, hosts: rows.map((r) => r.host), companies: [...new Set(rows.map((r) => r.co))] });
   }
   return out;

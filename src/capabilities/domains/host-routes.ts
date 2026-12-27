@@ -30,10 +30,18 @@ export async function aliasRedirect(env: Env, hostname: string, url: URL): Promi
   });
 }
 
-/** SQL: the catch-all row `c` still belongs to its company (the same
- *  proof as zoneOwner, read on every request). */
-export const OWNED_SQL = `(EXISTS (SELECT 1 FROM domain_registration r WHERE r.domain = c.zone AND r.company_id = c.company_id AND r.state = 'registered' AND r.sandbox = 0)
-  OR EXISTS (SELECT 1 FROM owned_zone o WHERE o.zone = c.zone AND o.company_id = c.company_id))`;
+/** SQL: this company is the catch-all row `c`'s own, or another one of the
+ *  same owner now (an app that moved took its catch-all along, before the
+ *  domain itself: domain-manage.ts). One of the two handed over or deleted:
+ *  no longer. */
+const SAME_OWNER_SQL = (company: string) =>
+  `(${company} = c.company_id OR EXISTS (SELECT 1 FROM "company" za JOIN "company" zb ON zb.user_id = za.user_id WHERE za.id = ${company} AND zb.id = c.company_id))`;
+
+/** SQL: the catch-all row `c`'s zone still belongs to its company, or to
+ *  another one of the same owner (the same proof as zoneOwner, read on
+ *  every request). */
+export const OWNED_SQL = `(EXISTS (SELECT 1 FROM domain_registration r WHERE r.domain = c.zone AND ${SAME_OWNER_SQL("r.company_id")} AND r.state = 'registered' AND r.sandbox = 0)
+  OR EXISTS (SELECT 1 FROM owned_zone o WHERE o.zone = c.zone AND ${SAME_OWNER_SQL("o.company_id")}))`;
 
 /** Reads before migration 0103 is applied: as if there were no catch-all
  *  (the routing, the domain page and connectDomain keep working) */
@@ -45,7 +53,7 @@ export function beforeMigration<T>(fallback: T) {
 }
 
 /** The app a hostname goes to by its zone's catch-all: one level below a
- *  zone with a catch-all that still belongs to its company (never www, the
+ *  zone with a catch-all whose owner still has the zone (never www, the
  *  zone itself or deeper names). worker.ts asks only after no address was
  *  assigned explicitly. */
 export async function catchallTarget(db: D1Database, hostname: string): Promise<{ companyId: string; app: string; env: "production" } | null> {

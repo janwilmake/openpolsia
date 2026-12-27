@@ -54,6 +54,8 @@ import { runMoveTool, MOVE_SWITCH } from "../src/mcp/mcp-move";
 import { applyHits, ensureAnalytics } from "../src/capabilities/analytics/analytics";
 import { analyticsSummary } from "../src/capabilities/analytics/analytics-summary";
 import { runMoveStep } from "../src/platform/move-steps";
+import { catchallTarget } from "../src/capabilities/domains/host-routes";
+import { planDomainMove } from "../src/capabilities/domains/domain-manage";
 import { appTools } from "../src/capabilities/hosting/apps-tools";
 import { saveSecret } from "../src/platform/secrets";
 import { CompanyTrash } from "../src/platform/trash";
@@ -1063,18 +1065,98 @@ await test("a move under another name that was cut off: after the copy turned on
   }
 });
 
-await test("refused beforehand, also as a dry run: the company's numbers or a catch-all go to the app", async () => {
+/** Every subdomain of a zone registered in acme to an app there (domain-catchall.ts), live at Cloudflare */
+function catchallOf(w: ReturnType<typeof world>, app: string, zone = "example.org", o: { state?: string; registered?: boolean } = {}) {
+  const now = "2026-12-01T00:00:00.000Z";
+  if (o.registered !== false)
+    w.db.prepare(`INSERT INTO domain_registration (id, domain, company_id, user_id, years, state, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, created_at, updated_at) VALUES (?, ?, 'c1', 'u1', 1, 'registered', 1000, 1000, 1300, '{}', ?, ?, ?)`).run(`dr_${zone}`, zone, now, now, now);
+  w.db.prepare(`INSERT INTO domain_catchall (zone, company_id, app_name, account, zone_id, route_id, skip_routes, dns_record_id, state, created_at, updated_at) VALUES (?, 'c1', ?, 'registrar', 'z1', 'route_1', '{"api.example.org":"route_2"}', 'rec_1', ?, ?, ?)`).run(zone, app, o.state ?? "live", now, now);
+}
+const catchalls = (w: ReturnType<typeof world>) => w.q(`SELECT zone, company_id, app_name, route_id, skip_routes, dns_record_id, state FROM domain_catchall ORDER BY zone`) as any[];
+const CATCHALL = { zone: "example.org", route_id: "route_1", skip_routes: '{"api.example.org":"route_2"}', dns_record_id: "rec_1", state: "live" };
+
+await test("refused beforehand, also as a dry run: the company's numbers go to the app", async () => {
   const w = world();
   try {
     await staticSite(w, "c1", "acme");
     const now = new Date().toISOString();
-    w.db.prepare(`INSERT INTO domain_catchall (zone, company_id, app_name, account, zone_id, state, created_at, updated_at) VALUES ('example.org', 'c1', 'site', 'registrar', 'z', 'live', ?, ?)`).run(now, now);
-    for (const a of [{}, { as: "brand" }, { to: "acme", as: "brand" }]) assert.match((await w.move({ name: "site", dryRun: true, ...a })).body.error, /Every subdomain of example\.org goes to site in acme.*setupDomain remove "\*\.example\.org"/);
-    w.db.exec("DELETE FROM domain_catchall");
     w.db.prepare(`INSERT INTO phone_number (sid, company_id, number, country, type, app, monthly_micros, paid_until, created_at, updated_at) VALUES ('PN1', 'c1', '+14155550123', 'US', 'local', 'site', 1, ?, ?, ?)`).run(now, now, now);
     assert.match((await w.move({ name: "site" })).body.error, /site answers \+14155550123 in acme: move the phone/);
     assert.match((await w.move({ name: "site", as: "brand" })).body.error, /in acme: point it at another app first/);
     assert.match((await visit(w, "c1")).text, /acme new/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("a catch-all (every subdomain of a domain to the app): refused without withDomains; with it, it goes to the new company at the switch with its Cloudflare route and records as they were, served there though the domain's registration is still in the old one; a subdomain never has no app", async () => {
+  const w = world();
+  try {
+    await notesApp(w);
+    catchallOf(w, "notes");
+    const at = async (h = "anything.example.org") => {
+      const t = await catchallTarget(w.env.DB, h);
+      return t && `${t.companyId}:${t.app}`;
+    };
+    assert.equal(await at(), "c1:notes");
+    const no = await w.move({ name: "notes" });
+    assert.match(no.body.error, /notes serves \*\.example\.org in acme\. Move it with its domains: the same call with withDomains: true/);
+    assert.deepEqual(no.body.domains, ["*.example.org"]);
+    const dry = await w.move({ name: "notes", withDomains: true, dryRun: true });
+    assert.equal(dry.error, false, dry.text);
+    assert.ok(dry.body.moves.some((m: string) => /^\*\.example\.org: every subdomain \(switches with the app/.test(m)), dry.text);
+    assert.deepEqual(catchalls(w), [{ ...CATCHALL, company_id: "c1", app_name: "notes" }], "a dry run changes nothing");
+    // Asked at every step of the move: always one of the two apps
+    const seen: (string | null)[] = [];
+    for (const step of ["inEnable", "outFinish", "inDone"]) w.stubs.set(step, async (id, a) => (seen.push(await at()), w.real(id, step, a)));
+    const out = await w.move({ name: "notes", withDomains: true });
+    assert.equal(out.error, false, out.text);
+    assert.deepEqual([...new Set(seen)], ["c1:notes", "c2:notes"], seen.join());
+    assert.deepEqual(catchalls(w), [{ ...CATCHALL, company_id: "c2", app_name: "notes" }]);
+    assert.equal(await at(), "c2:notes");
+    assert.equal((w.q(`SELECT company_id FROM domain_registration`)[0] as any).company_id, "c1", "the registration moves by its own step");
+    // The old company handed over to someone else: it stops at once
+    w.db.exec(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`);
+    assert.equal(await at(), null);
+    w.db.exec(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c1'`);
+    // The same back, under another name; then a rename inside one company
+    const back = await w.move({ name: "notes", from: "beta", to: "acme", as: "memo", withDomains: true });
+    assert.equal(back.error, false, back.text);
+    assert.equal(await at(), "c1:memo");
+    const renamed = await w.move({ name: "memo", from: "acme", to: "acme", as: "pad", withDomains: true });
+    assert.equal(renamed.error, false, renamed.text);
+    assert.deepEqual(catchalls(w), [{ ...CATCHALL, company_id: "c1", app_name: "pad" }]);
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("a catch-all with a move that fails at the switch: back at the old app with everything as it was; one being removed stays behind; one that changed meanwhile stops the move with nothing moved", async () => {
+  const w = world();
+  try {
+    await notesApp(w);
+    catchallOf(w, "notes");
+    catchallOf(w, "notes", "gone.example", { state: "removing" });
+    const was = catchalls(w);
+    w.failing.set("outFinish", 1);
+    const failed = await w.move({ name: "notes", withDomains: true });
+    assert.ok(failed.error);
+    assert.deepEqual(catchalls(w), was);
+    assert.equal((await w.req("c1", "notes", "/add?t=after")).status, 200, "the old app writes on");
+    // Sent to another app right before the switch
+    w.stubs.set("inEnable", async (id, a) => {
+      w.db.exec(`UPDATE domain_catchall SET app_name = 'other' WHERE zone = 'example.org'`);
+      return w.real(id, "inEnable", a);
+    });
+    const changed = await w.move({ name: "notes", withDomains: true });
+    assert.ok(changed.error);
+    assert.match(changed.text, /changed meanwhile/);
+    assert.deepEqual(catchalls(w).map((c) => [c.zone, c.company_id, c.app_name]), [["example.org", "c1", "other"], ["gone.example", "c1", "notes"]]);
+    w.stubs.clear();
+    w.db.exec(`UPDATE domain_catchall SET app_name = 'notes' WHERE zone = 'example.org'`);
+    const out = await w.move({ name: "notes", withDomains: true });
+    assert.equal(out.error, false, out.text);
+    assert.deepEqual(catchalls(w).map((c) => [c.zone, c.company_id, c.state]), [["example.org", "c2", "live"], ["gone.example", "c1", "removing"]]);
   } finally {
     w.cleanup();
   }
@@ -2119,6 +2201,33 @@ await smallJobTest("a background move whose switch can't be put back stays half 
   w.db.exec(`DELETE FROM daily_cap WHERE kind = 'delete test'`);
   assert.match(String((await w.move({ name: "big", cancel: true })).body.error), /half done/);
   assert.equal((await w.move({ name: "big" })).body.status, "half");
+});
+
+await smallJobTest("a background move takes the app's catch-all: refused without withDomains; cut off right before its domains switched, or refused by a change meanwhile, nothing is half moved: the old app stays on and it moves on the next try", async (w) => {
+  const { c1 } = w.companies;
+  catchallOf(w, "big");
+  assert.match((await w.move({ name: "big" })).body.error, /big serves \*\.example\.org in acme/);
+  assert.equal((await w.move({ name: "big", withDomains: true })).body.started, true);
+  // At its first switch the zone goes to another app for a moment: applyDomainMove refuses, and has put nothing there
+  let tries = 0;
+  w.stubs.set("inEnable", async (id, a) => {
+    if (++tries === 1) w.db.exec(`UPDATE domain_catchall SET app_name = 'other'`);
+    return realStep(w, id, "inEnable", a);
+  });
+  const at1 = await runJob(w, { stop: () => tries === 1 });
+  assert.equal(at1.job.status, "running", at1.job.last_error);
+  assert.match(at1.job.last_error, /its domains couldn't switch/);
+  assert.equal(([...c1.sql.exec("SELECT disabled_by FROM app WHERE name = 'big'")][0] as any).disabled_by, null, "the old app is on");
+  w.db.exec(`UPDATE domain_catchall SET app_name = 'big'`);
+  // As a step cut off between recording the switch and doing it
+  const s = JSON.parse(jobRow(w).state);
+  const plan = await planDomainMove(w.env.DB, { userId: "u1", from: { id: "c1", slug: "acme" }, to: { id: "c2", slug: "beta" }, name: "example.org", ofApp: "big", targetApps: async (names) => Object.fromEntries(names.map((n) => [n, "pending" as const])) });
+  assert.ok(!("error" in plan));
+  assert.deepEqual(plan.catchalls, [{ zone: "example.org", fromApp: "big", toApp: "big" }]);
+  c1.sql.exec("UPDATE app_move_job SET state = ?", JSON.stringify({ ...s, switching: { domains: plan } }));
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.deepEqual(catchalls(w), [{ ...CATCHALL, company_id: "c2", app_name: "big" }]);
 });
 
 await smallJobTest("a background move cut off after its domains switched, before the old app went: the next step puts them back before it touches the copy, then moves", async (w) => {
@@ -3766,6 +3875,30 @@ await test('kind "company" dryRun: the plan, in order (each app withDomains as n
     assert.match(run.body.error, /still has what moves by its own call/);
     assert.deepEqual(run.body.steps.map((s: any) => s.args.kind), ["app", "phone", "domain", "domain", "repo"]);
     assert.equal(snapshot(w), before, "refused: nothing changed");
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test('kind "company" dryRun: a catch-all goes with its app (withDomains), "*" with its domain, neither a blocker; "*" in both companies is one', async () => {
+  const w = world();
+  try {
+    await notesApp(w);
+    catchallOf(w, "notes");
+    const star = w.db.prepare(`INSERT INTO domain_wildcard (zone, company_id, token, verified_at, proof, created_at, updated_at) VALUES ('example.org', ?, ?, '2026-12-01', 'txt', '2026-12-01', '2026-12-01')`);
+    star.run("c1", "t1");
+    const dry = await moveCompany(w, { dryRun: true });
+    assert.equal(dry.error, false, dry.text);
+    const [app, domain] = dry.body.steps;
+    assert.deepEqual(app.args, { kind: "app", name: "notes", from: "acme", to: "beta", withDomains: true });
+    assert.match(app.what, /with \*\.example\.org/);
+    assert.equal(app.blockers, undefined, dry.text);
+    assert.equal(domain.args.name, "example.org");
+    assert.match(domain.note, /"\*\.example\.org" goes along/);
+    assert.equal(domain.blockers, undefined, dry.text);
+    star.run("c2", "t2");
+    const both = await moveCompany(w, { dryRun: true });
+    assert.match(both.body.steps[1].blockers.join(), /acme and beta both have "\*\.example\.org": remove it in one of them first/);
   } finally {
     w.cleanup();
   }

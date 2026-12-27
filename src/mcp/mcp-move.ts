@@ -28,6 +28,7 @@
 import type { Env } from "../platform/types";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
 import { findCompany, notFound, type McpCompany, type McpState } from "./mcp-account";
+import { appCatchalls } from "../capabilities/domains/domain-catchall";
 import { applyDomainMove, planDomainMove, reverseDomainMove, type DomainMovePlan } from "../capabilities/domains/domain-manage";
 import { mailMoveText, planMailMove } from "../capabilities/email/mail-move";
 import { EDGE_LIMITS } from "../capabilities/hosting/app-edge";
@@ -51,16 +52,14 @@ import { runCompanyMove, type Invite } from "./mcp-move-company";
 const KINDS = ["domain", "app", "repo", "phone", "company"] as const;
 type Kind = (typeof KINDS)[number];
 
-// The description is frozen while the stores review it. At the next
-// release: a domain takes its email along now (mail-move.ts), so
-// "not while the company's email or "*" runs on it" becomes
-// "its email setup goes along; not while "*" runs on it" (the answers say it already).
+// The stores review the description as /mcp has it (unreleased.ts
+// UNRELEASED_TEXTS keeps that text there); this one is /mcp/latest's.
 export const MOVE_TOOL: McpToolDef = {
   name: "move",
   description:
     "Move one thing to another company the founder owns, with its data: a domain (or one address on it), an app, a repo or the phone. One at a time; the answer says what stays behind and the next call. " +
     'It is copied and checked, then the source\'s copy goes to its trash (7 days). dryRun: true first shows what would move and stay; then move on the founder\'s word. ' +
-    'domain: the target\'s app must serve there already; not while the company\'s email or "*" runs on it. app: one with own domains needs withDomains: true; its users sign in again there. ' +
+    'domain: the target\'s app must serve there already; its email setup and "*" go along. app: one with own domains needs withDomains: true; its users sign in again there. ' +
     "withPayments (app): the source's own Stripe account goes along as it is (no app staying there may use it; the target must have none: two can't merge). " +
     'phone: not to a company that has a phone already. ' +
     "A big app (over 200 Durable Objects or 200 MB of data, or 2,000 files) moves in the background: the answer comes at once with a job id; it serves from the old company meanwhile and is read-only only for the last check; the same call again (or job) shows how far it is, goes on after an error, cancel: true stops it. " +
@@ -74,7 +73,7 @@ export const MOVE_TOOL: McpToolDef = {
       to: { type: "string", description: "The company it goes to (slug or id)" },
       app: { type: "string", description: "domain: the target's app it serves (default: same name)" },
       as: { type: "string", description: 'app or repo: its name there ("site": the website)' },
-      withDomains: { type: "boolean", description: "app: its own domains move with it" },
+      withDomains: { type: "boolean", description: "app: its own domains (also a catch-all *.example.com) move with it" },
       withPayments: { type: "boolean", description: "app: the source company's own Stripe account (test and live) moves with it" },
       dryRun: { type: "boolean", description: "Only say what would move and stay" },
       job: { type: "string", description: "app: a background move's id (its progress)" },
@@ -276,6 +275,7 @@ function domainSummary(plan: DomainMovePlan, c: Ctx) {
     domain: plan.name,
     moves: [
       ...(plan.registration ? [`the registration of ${plan.registration.domain} (renewals stay on the founder's card)`] : []),
+      ...(plan.wildcards || []).map((z) => `"*.${z}": apps in ${c.to.slug} get names under it from then on; the addresses already given keep working`),
       ...plan.hostnames.map((h) => `${h.hostname}${h.env === "preview" ? " (preview)" : ""}: ${h.fromApp} in ${c.from.slug} -> ${h.toApp} in ${c.to.slug}${h.live ? "" : " (not live yet: its setup goes on there)"}`),
       ...plan.aliases.map((x) => `${x} (redirects to its address, moves with it)`),
       ...mail.moves
@@ -542,19 +542,21 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
     hostname: string;
     env: string;
   }[];
+  // ... and the zones whose every subdomain goes to it (domain-catchall.ts)
+  const served = [...hosts.map((h) => h.hostname), ...(await appCatchalls(c.env.DB, c.from.id, name)).map((z) => "*." + z)];
   let domains: DomainMovePlan | null = null;
-  if (hosts.length || userHost) {
-    if (hosts.length && !withDomains) {
+  if (served.length || userHost) {
+    if (served.length && !withDomains) {
       return {
         ok: false,
         what,
         answer: fail(
-          `${name} serves ${hosts.map((h) => h.hostname).join(", ")} in ${c.from.slug}. Move it with its domains: the same call with withDomains: true (they switch with the app, no downtime). Or keep them in ${c.from.slug}: setupDomain remove there first (then they stop serving).`,
-          { domains: hosts.map((h) => h.hostname) }
+          `${name} serves ${served.join(", ")} in ${c.from.slug}. Move it with its domains: the same call with withDomains: true (they switch with the app, no downtime). Or keep them in ${c.from.slug}: setupDomain remove there first (then they stop serving).`,
+          { domains: served }
         )
       };
     }
-    const p = await planDomainMove(c.env.DB, { userId: c.state.grant.user_id, from: c.from, to: c.to, name: hosts[0]?.hostname || userHost!, ofApp: name, app: c.as, targetApps: async (names) => Object.fromEntries(names.map((n) => [n, "pending" as const])) });
+    const p = await planDomainMove(c.env.DB, { userId: c.state.grant.user_id, from: c.from, to: c.to, name: hosts[0]?.hostname || userHost || served[0].slice(2), ofApp: name, app: c.as, targetApps: async (names) => Object.fromEntries(names.map((n) => [n, "pending" as const])) });
     if ("error" in p) return { ok: false, answer: fail(p.error), what };
     domains = p;
   }
@@ -608,6 +610,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
     ...(plan.signups ? [`${plan.signups} sign-up${plan.signups === 1 ? "" : "s"}`] : []),
     "its analytics",
     ...(domains ? domains.hostnames.map((h) => `${h.hostname}${h.env === "preview" ? " (preview)" : ""} (switches with the app)`) : []),
+    ...(domains?.catchalls || []).map((x) => `*.${x.zone}: every subdomain (switches with the app; the domain itself moves with kind "domain")`),
     ...(domains?.appUsers ? [`${domains.appUsers.count} domain${domains.appUsers.count === 1 ? "" : "s"} its users connected (switch with the app; billed to ${c.to.slug} from then on)`] : []),
     ...(payText ? [payText.moves] : [])
   ];
@@ -1029,16 +1032,14 @@ function freeName(slug: string, name: string): string {
   return n.length <= MAX_NEW_APP_NAME_LENGTH ? n : `${name}-2`;
 }
 
-/** Why the app can't leave its name: the company's numbers (unless this is
- *  their move) or a catch-all go to it, and would go to nothing. */
+/** Why the app can't leave its name: the company's numbers go to it (unless
+ *  this is their move), and would go to nothing. */
 async function tiedTo(c: Ctx, name: string): Promise<string | null> {
   const all = async (sql: string) => ((await c.env.DB.prepare(sql).bind(c.from.id, name).all<{ x: string }>()).results || []).map((r) => r.x);
   const numbers = c.numbers ? [] : await all(`SELECT number AS x FROM phone_number WHERE company_id = ? AND app = ? AND released_at IS NULL ORDER BY number`);
   if (numbers.length) {
     return `${name} answers ${numbers.join(", ")} in ${c.from.slug}: ${c.as ? "" : 'move the phone (kind "phone"), which takes the app along, or '}point ${numbers.length === 1 ? "it" : "them"} at another app first (setupPhone assign).`;
   }
-  const zones = await all(`SELECT zone AS x FROM domain_catchall WHERE company_id = ? AND app_name = ? AND state != 'removing' ORDER BY zone`);
-  if (zones.length) return `Every subdomain of ${zones.join(", ")} goes to ${name} in ${c.from.slug} (the catch-all), and stays there: send it to another app (setupDomain address "*.${zones[0]}") or stop it (setupDomain remove "*.${zones[0]}") first.`;
   return null;
 }
 

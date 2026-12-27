@@ -13,8 +13,10 @@
 //   an admin (owned_zone; POST /admin/api/domains/zone-grant;
 //   CF_EDGE_PLATFORM_ACCOUNT_ID with CF_EDGE_PLATFORM_TOKEN).
 // That row is the ownership proof: it is stronger than a TXT record, and it
-// is read again on every request (catchallTarget), so a domain that moves
-// to another company or ends stops at once; the cron then removes the rest.
+// is read again on every request (catchallTarget), so a domain that goes to
+// another owner or ends stops at once; the cron then removes the rest. The
+// zone and the app may be in two companies of one owner: a catch-all moves
+// with its app (domain-manage.ts), the domain's registration on its own.
 //
 // Per zone: a route *.<zone>/* to the account's edge worker (EDGE_SCRIPT,
 // edge-forward.ts), which forwards to the platform with a signed host, and
@@ -281,13 +283,19 @@ export async function setCatchall(env: Env, companyId: string, input: unknown, a
   if ((strangers.results || []).length) return { ok: false, error: `Another company still has addresses on ${zone} (${strangers.results.map((r) => r.hostname).join(", ")}). Ask support to release them.`, status: 409 };
 
   const existing = await getCatchall(env.DB, zone);
-  if (existing && existing.company_id !== companyId) {
+  // It runs in another company of the same owner (it moved with its app, or
+  // the domain moved here without it): it switches here, its route stays
+  const sibling =
+    existing && existing.company_id !== companyId && existing.state !== "removing" && existing.account === owner.account && (!owner.zoneId || owner.zoneId === existing.zone_id)
+      ? !!(await env.DB.prepare(`SELECT 1 FROM "company" a JOIN "company" b ON b.user_id = a.user_id WHERE a.id = ? AND b.id = ?`).bind(existing.company_id, companyId).first())
+      : false;
+  if (existing && existing.company_id !== companyId && !sibling) {
     // Left by a company that no longer owns the zone: cleaned up first
     const gone = await cleanupCatchall(env, existing);
     if (!gone.ok) return { ok: false, error: "The domain's previous catch-all is still being removed. Try again in a few minutes.", status: 409 };
   }
-  const mine = existing && existing.company_id === companyId && existing.state !== "removing" ? existing : null;
-  if (mine && mine.app_name === app && mine.state === "live") return { ok: true, zone, app, live: true };
+  const mine = existing && (sibling || existing.company_id === companyId) && existing.state !== "removing" ? existing : null;
+  if (mine && !sibling && mine.app_name === app && mine.state === "live") return { ok: true, zone, app, live: true };
   if (existing && existing.company_id === companyId && existing.state === "removing") {
     const gone = await cleanupCatchall(env, existing);
     if (!gone.ok) return { ok: false, error: "The catch-all is still being removed. Try again in a few minutes.", status: 409 };
@@ -301,7 +309,13 @@ export async function setCatchall(env: Env, companyId: string, input: unknown, a
 
   const now = new Date().toISOString();
   if (mine) {
-    await env.DB.prepare(`UPDATE domain_catchall SET app_name = ?, updated_at = ? WHERE zone = ? AND company_id = ?`).bind(app, now, zone, companyId).run();
+    const r = await env.DB.prepare(
+      `UPDATE domain_catchall SET company_id = ?1, app_name = ?2, updated_at = ?3 WHERE zone = ?4 AND company_id = ?5 AND state != 'removing'
+       AND EXISTS (SELECT 1 FROM "company" a JOIN "company" b ON b.user_id = a.user_id WHERE a.id = ?5 AND b.id = ?1)`
+    )
+      .bind(companyId, app, now, zone, mine.company_id)
+      .run();
+    if (!r.meta.changes) return { ok: false, error: "Another change is in progress. Please try again.", status: 409 };
     const fresh = (await getCatchall(env.DB, zone))!;
     if (fresh.state === "live") return { ok: true, zone, app, live: true };
     return finish(env, fresh, zone, app);
@@ -325,6 +339,16 @@ export async function setCatchall(env: Env, companyId: string, input: unknown, a
     throw e;
   }
   return finish(env, (await getCatchall(env.DB, zone))!, zone, app);
+}
+
+/** The zones whose every subdomain goes to this app (what its move takes along) */
+export async function appCatchalls(db: D1Database, companyId: string, app: string): Promise<string[]> {
+  const { results } = await db
+    .prepare(`SELECT zone FROM domain_catchall WHERE company_id = ? AND app_name = ? AND state != 'removing' ORDER BY zone`)
+    .bind(companyId, app)
+    .all<{ zone: string }>()
+    .catch(beforeMigration({ results: [] as { zone: string }[] } as D1Result<{ zone: string }>));
+  return (results || []).map((r) => r.zone);
 }
 
 async function finish(env: Env, row: CatchallRow, zone: string, app: string): Promise<SetResult> {
@@ -374,7 +398,8 @@ export async function syncCatchall(env: Env, row: CatchallRow): Promise<Sync> {
   // meanwhile (a removal that overlaps: it deletes only what it can read)
   const undo: (() => Promise<unknown>)[] = [];
   const keep = async (column: "route_id" | "skip_routes" | "dns_record_id" | "dns_proxied_id", value: string): Promise<Sync | null> => {
-    const r = await env.DB.prepare(`UPDATE domain_catchall SET ${column} = ? WHERE zone = ? AND company_id = ? AND state != 'removing'`).bind(value, zone, row.company_id).run();
+    // (the setting this run read, also when it moved to another company meanwhile)
+    const r = await env.DB.prepare(`UPDATE domain_catchall SET ${column} = ? WHERE zone = ? AND created_at = ? AND state != 'removing'`).bind(value, zone, row.created_at).run();
     if (r.meta.changes) return null;
     for (const u of undo.reverse()) await u().catch(() => null);
     undo.length = 0;
@@ -458,8 +483,8 @@ export async function syncCatchall(env: Env, row: CatchallRow): Promise<Sync> {
     }
   }
   const now = new Date().toISOString();
-  const live = await env.DB.prepare(`UPDATE domain_catchall SET state = 'live', error = NULL, synced_at = ?, updated_at = ? WHERE zone = ? AND company_id = ? AND state != 'removing'`)
-    .bind(now, now, zone, row.company_id)
+  const live = await env.DB.prepare(`UPDATE domain_catchall SET state = 'live', error = NULL, synced_at = ?, updated_at = ? WHERE zone = ? AND created_at = ? AND state != 'removing'`)
+    .bind(now, now, zone, row.created_at)
     .run();
   if (!live.meta.changes) {
     for (const u of undo.reverse()) await u().catch(() => null);
@@ -545,7 +570,7 @@ export async function removeCompanyCatchalls(env: Env, companyId: string): Promi
 }
 
 /** The cron (every 15 minutes): removals left over, catch-alls whose zone
- *  isn't the company's anymore (or whose company is gone), settings that
+ *  isn't their owner's anymore (or whose company is gone), settings that
  *  didn't reach Cloudflare yet, and live ones about hourly (a proxied
  *  record added or deleted since). A few each run. */
 export async function catchallTick(env: Env, now = Date.now()): Promise<void> {
@@ -553,7 +578,7 @@ export async function catchallTick(env: Env, now = Date.now()): Promise<void> {
     `SELECT c.* FROM domain_catchall c WHERE c.state != 'removing' AND (NOT ${OWNED_SQL} OR NOT EXISTS (SELECT 1 FROM "company" k WHERE k.id = c.company_id)) LIMIT 10`
   ).all<CatchallRow>();
   for (const row of lost || []) {
-    console.log("catch-all removed: the zone isn't the company's anymore");
+    console.log("catch-all removed: the zone isn't its owner's anymore");
     await cleanupCatchall(env, row).catch((e) => console.log("catch-all cleanup failed", String(e).slice(0, 120)));
   }
   const { results: removing } = await env.DB.prepare(`SELECT * FROM domain_catchall WHERE state = 'removing' ORDER BY updated_at LIMIT 10`).all<CatchallRow>();

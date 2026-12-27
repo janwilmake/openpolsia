@@ -738,14 +738,18 @@ await test("the move tool: dryRun says what goes and changes nothing; the move; 
   assert.equal(sent(/POST .*Accounts\/ACa+\.json/).at(-1)!.form.FriendlyName, "OpenPolsia company c2");
 }));
 
-await test("a catch-all goes to the app that answers: the phone's move is refused, also as a dry run, and nothing moved", using(undefined, async (w) => {
+await test("a catch-all goes to the app that answers: the phone's move takes it along with the app (said in the dry run)", using(undefined, async (w) => {
   await w.account("c1", { app: "phone" });
   await w.phoneApp();
   w.run(`INSERT INTO domain_catchall (zone, company_id, app_name, account, zone_id, state, created_at, updated_at) VALUES ('example.org', 'c1', 'phone', 'registrar', 'z', 'live', 'x', 'x')`);
-  for (const dryRun of [true, false]) assert.match((await w.tool({ kind: "phone", name: NUMBER, dryRun })).body.error, /Every subdomain of example\.org goes to phone in acme.*setupDomain remove "\*\.example\.org"\) first\.$/);
-  assert.equal(w.q(`SELECT company_id FROM phone_number`)[0].company_id, "c1");
-  w.run(`DELETE FROM domain_catchall`);
+  const at = () => w.q(`SELECT company_id, app_name, state FROM domain_catchall`);
+  const dry = await w.tool({ kind: "phone", name: NUMBER, dryRun: true });
+  assert.equal(dry.error, false, JSON.stringify(dry.body));
+  assert.match(JSON.stringify(dry.body), /\*\.example\.org: every subdomain/);
+  assert.deepEqual(at(), [{ company_id: "c1", app_name: "phone", state: "live" }]);
   assert.equal((await w.tool({ kind: "phone", name: NUMBER })).error, false);
+  assert.equal(w.q(`SELECT company_id FROM phone_number`)[0].company_id, "c2");
+  assert.deepEqual(at(), [{ company_id: "c2", app_name: "phone", state: "live" }]);
 }));
 
 await test("more than one app answers, or the website does: refused with what to do; no app: the number moves alone", using(undefined, async (w) => {
