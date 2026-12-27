@@ -603,11 +603,13 @@ async function ownerOf(db: D1Database, userId: string): Promise<{ email: string;
   return u?.email ? { email: u.email, brand: brandOf(u.brand) } : null;
 }
 
-export async function emailOwner(env: PhoneEnv, row: PhoneAccountRow, subject: string, lines: string[], key: string, links?: EmailLink[]): Promise<void> {
+/** False: it didn't go out (today's emails are used up, or the sender failed), so another time can. */
+export async function emailOwner(env: PhoneEnv, row: Pick<PhoneAccountRow, "user_id" | "company_id">, subject: string, lines: string[], key: string, links?: EmailLink[]): Promise<boolean> {
   const to = await ownerOf(env.DB, row.user_id);
-  if (!to || !env.RESEND_API_KEY || !(await reserveDailyCap(env.DB, "usage_email"))) return;
+  if (!to || !env.RESEND_API_KEY) return true; // nobody to mail
+  if (!(await reserveDailyCap(env.DB, "usage_email"))) return false;
   const company = await env.DB.prepare(`SELECT name FROM "company" WHERE id = ?`).bind(row.company_id).first<{ name: string }>();
-  await sendPlatformEmail(
+  return sendPlatformEmail(
     env.RESEND_API_KEY,
     { to: to.email, subject: `${subject}${company?.name ? ` (${company.name})` : ""}`, text: ["Hi,", "", ...lines, "", "OpenPolsia"].join("\n"), brand: to.brand, ...(links ? { look: { links } } : {}) },
     key
@@ -1124,6 +1126,8 @@ export async function releaseNumber(env: PhoneEnv, companyId: string, number: un
     if (!(e instanceof TwilioError && e.status === 404)) return { ok: false as const, error: String((e as Error).message).slice(0, 300) };
   }
   await env.DB.prepare(`UPDATE phone_number SET released_at = ?, updated_at = ? WHERE sid = ?`).bind(nowIso(now), nowIso(now), row.sid).run();
+  // The number US texts went out from: the registration sees it at the next tick (texting.ts watch)
+  await env.DB.prepare(`UPDATE phone_texting SET next_at = ? WHERE company_id = ? AND json_extract(data, '$.numberSid') = ?`).bind(nowIso(now), companyId, row.sid).run().catch(() => {});
   return { ok: true as const, released: row.number };
 }
 
@@ -1201,7 +1205,7 @@ export async function chargeDay(env: PhoneEnv, row: PhoneAccountRow, creds: Twil
  *  texting (the carriers' fees): charged as chargeDay does, only what is new.
  *  Two requests for the whole time. */
 async function chargeLate(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, now: number): Promise<number> {
-  const on = await env.DB.prepare(`SELECT 1 AS x FROM phone_texting WHERE company_id = ? AND state != 'draft'`).bind(row.company_id).first().catch(() => null);
+  const on = await env.DB.prepare(`SELECT 1 AS x FROM phone_texting WHERE company_id = ? AND (state != 'draft' OR json_extract(data, '$.paid.campaign') > 0 OR json_extract(data, '$.paid.brand') > 0)`).bind(row.company_id).first().catch(() => null);
   if (!on) return 0;
   const days = new Map<string, number>();
   const range = { StartDate: dayOf(now - PHONE.textingMeterDays * DAY_MS), EndDate: dayOf(now - (PHONE.meterDays + 1) * DAY_MS), PageSize: 1000 };

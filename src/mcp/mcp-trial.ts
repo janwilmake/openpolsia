@@ -32,6 +32,7 @@
 // - The hourly cron deletes trials not claimed in time (expireTrials, within
 //   a time budget); the agent_trial row stays for the numbers (trialMetrics,
 //   /admin/metrics), its client name for 30 days.
+import { NEW_OWNER_SQL } from "../capabilities/phone/texting-line";
 import type { Auth } from "../platform/auth";
 import { signInRedirect } from "../platform/sign-in";
 import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "../platform/caps";
@@ -385,6 +386,8 @@ export async function claimTrial(env: Env, t: TrialRow, founder: { id: string; e
     db.prepare(`DELETE FROM "user" WHERE id = ?4 AND email LIKE ?2 AND ${ours}`).bind(founder.id, `%@${TRIAL_EMAIL_DOMAIN}`, now, t.user_id, t.id)
   ]);
   if (!took?.meta?.changes) return false;
+  // A registration for texting US numbers asks the new owner's own yes (texting.ts checks it before each run too)
+  await db.batch(NEW_OWNER_SQL.map((sql) => db.prepare(sql).bind(founder.id, t.company_id, now))).catch((e) => console.error("trial claim: texting not reset", String(e).slice(0, 120)));
   const stub = companyDo(env, t.company_id);
   await stub
     .fetch(new Request("https://do/owner", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ userEmail: founder.email, userName: founder.name || "" }) }))

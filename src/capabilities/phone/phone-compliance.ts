@@ -205,6 +205,7 @@ export async function refresh(creds: TwilioCreds, r: Rec): Promise<{ status: str
 async function status(env: PhoneEnv, companyId: string, creds: TwilioCreds) {
   const out: Record<string, unknown>[] = [];
   for (const r of await records(env.DB, companyId)) {
+    if (r.kind.startsWith("old_")) continue; // of a registration that ended (texting-line.ts)
     let s: { status: string | null; detail?: unknown } = { status: r.status };
     try {
       s = await refresh(creds, r);

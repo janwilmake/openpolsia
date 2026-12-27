@@ -841,19 +841,19 @@ await test("money guards: the owner now pays (after a transfer); calls still run
 
 function templateFiles(): Record<string, string> {
   const out: Record<string, string> = {};
-  const md = readFileSync(join(ROOT, "skills/add-phone/template.md"), "utf8");
+  const md = ["template.md", "template-texts.md"].map((f) => readFileSync(join(ROOT, "skills/add-phone", f), "utf8")).join("\n");
   for (const m of md.matchAll(/^## apps\/phone\/(\S+)\n\n```[a-z]*\n([\s\S]*?)\n```$/gm)) out[m[1]] = m[2] + "\n";
   return out;
 }
 
 await test("the add-phone template: deployed with \"phone\", only signed requests answered; calls ring the founder in hours with the whisper, voicemail outside, transcript and texts emailed; call me first starts a call with the key", async () => {
   const T = templateFiles();
-  assert.deepEqual(Object.keys(T).sort(), ["config.js", "index.js", "openpolsia.json"]);
+  assert.deepEqual(Object.keys(T).sort(), ["config.js", "index.js", "openpolsia.json", "texts.js"]);
   const settings = parseAppSettings(T["openpolsia.json"]);
   assert.ok(!("error" in settings) && (settings as any).phone && (settings as any).email);
   const c = fakeCompany();
   const always = '{ sun: ["00:00-24:00"], mon: ["00:00-24:00"], tue: ["00:00-24:00"], wed: ["00:00-24:00"], thu: ["00:00-24:00"], fri: ["00:00-24:00"], sat: ["00:00-24:00"] }';
-  const cfg = (hours: string) => T["config.js"].replace(/hours: \{[\s\S]*?\n  \},/, `hours: ${hours},`).replace('ownerEmail: ""', 'ownerEmail: "ada@acme.example"');
+  const cfg = (hours: string) => T["config.js"].replace(/hours: \{[\s\S]*?\n  \},/, `hours: ${hours},`).replace('ownerEmail: ""', 'ownerEmail: "ada@acme.example"').replace("textsPerDay: 50", "textsPerDay: 5");
   for (const [p, content] of Object.entries({ ...T, "config.js": cfg(always) })) c.write(`apps/phone/${p}`, content);
   // The company's key, as phone-keys.ts gives it
   const giveKey = () => ((c.apps as any).phoneKeyCache = { key: { accountSid: SUB, keySid: "SK" + "c".repeat(32), keySecret: "restricted-key-secret-xyz", origin: "https://openpolsia.com", version: "v1" }, at: Date.now() + 1e12 });
@@ -917,15 +917,26 @@ await test("the add-phone template: deployed with \"phone\", only signed request
   tw.calls.length = 0;
   assert.equal((await text("to=%2B14155550199&body=Hi")).response.status, 400, "without the tick");
   assert.equal(tw.calls.length, 0);
-  assert.equal((await text("to=%2B14155550199&body=Your+bike+is+ready&agreed=yes")).response.status, 303);
-  const sms = tw.calls.find((k) => k.url.pathname.endsWith("/Messages.json"))!;
+  assert.match(await (await text("to=%2B14155550199&body=Hi&agreed=yes")).response.text(), /pick how they agreed/);
+  assert.equal(tw.calls.length, 0);
+  assert.equal((await text("to=%2B14155550199&body=Your+bike+is+ready&agreed=yes&how=verbal")).response.status, 303);
+  const sent = () => tw.calls.filter((k) => k.url.pathname.endsWith("/Messages.json"));
+  assert.equal(sent().length, 2);
+  assert.match(sent()[0].form.get("Body")!, /you will get text messages from us.*STOP to opt out/, "a US number: the text that confirms it first");
+  const sms = sent()[1];
+  assert.equal((await text("to=%2B14155550199&body=And+the+helmet&agreed=yes")).response.status, 303);
+  assert.equal(sent().length, 3, "confirmed once");
+  assert.equal((await text("to=%2B31612345679&body=Hoi&agreed=yes&how=web")).response.status, 303);
+  assert.equal(sent().length, 4, "only US numbers");
   assert.deepEqual([sms.form.get("From"), sms.form.get("Body"), sms.form.get("StatusCallback")], ["+15005550006", "Your bike is ready", "https://openpolsia.com/api/phone/c1/phone/preview/phone/text-status"]);
   emails.length = 0;
   for (let i = 0; i < 2; i++) assert.equal((await send("/phone/text-status", { MessageSid: "SM" + "8".repeat(32), MessageStatus: "undelivered", ErrorCode: "30034", To: "+14155550199" })).status, 204);
   assert.equal(emails.length, 1);
   assert.match(emails[0].text, /must be registered first/);
   assert.match(await (await c.apps.serve("phone", "preview", new Request(`https://phone--acme.openpolsia.app/calls/${token}`))).response.text(), /text out<\/b> to \+14155550199 · not delivered: US carriers/);
-  assert.match(await (await text("to=%2B14155550188&body=Hi&agreed=yes")).response.text(), /replied STOP/);
+  assert.match(await (await text("to=%2B14155550188&body=Hi&agreed=yes&how=web")).response.text(), /replied STOP/);
+  assert.equal((await text("to=%2B14155550199&body=Five&agreed=yes")).response.status, 303);
+  assert.equal((await text("to=%2B14155550199&body=Six&agreed=yes")).response.status, 429, "the day's most");
   // Closed: voicemail at once
   for (const [p, content] of Object.entries({ ...T, "config.js": cfg("{}").replace("record: false", "record: true") })) c.write(`apps/phone/${p}`, content);
   assert.equal((await c.apps.deploy({ name: "phone" }, "acme")).error, undefined);

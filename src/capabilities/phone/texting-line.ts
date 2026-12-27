@@ -29,6 +29,30 @@ export async function textingRow(db: D1Database, companyId: string): Promise<Tex
   return db.prepare(`SELECT * FROM phone_texting WHERE company_id = ?`).bind(companyId).first<TextingRow>().catch(() => null);
 }
 
+/** Twilio's records of a registration that ended here: kept under this kind,
+ *  so nothing uses them; the ones with a fee are deleted at Twilio (texting.ts sweep) */
+const retire = (kinds: string) => `UPDATE phone_compliance SET kind = 'old_' || kind, label = 'from before', updated_at = ?3,
+    detail = CASE WHEN kind = 'campaign' THEN json_object('service', json_extract(detail, '$.service')) END
+  WHERE company_id = ?2 AND ${kinds}`;
+const TEXTS = `kind IN ('campaign', 'service', 'tollfree')`;
+const WHO = `(kind IN ('profile', 'a2p_profile', 'brand') OR (kind = 'address' AND label LIKE 'texting, %'))`;
+/** Stopped by the founder: the texts' records go; `who`: the business's too. ?2 company, ?3 now */
+export const retireSql = (who: boolean): string => retire(who ? `(${TEXTS} OR ${WHO})` : TEXTS);
+
+/** The company has another owner (?1; ?2 company, ?3 now): what the one before
+ *  filled in goes, and nothing is paid before the new one says yes. A
+ *  registration that is on stays on; its page offers to make it anew.
+ *  Each statement can take " AND <condition>" after it (handover.ts). */
+export const NEW_OWNER_SQL: readonly string[] = [
+  retire(`(kind = 'profile' OR ((${TEXTS} OR ${WHO}) AND NOT EXISTS (SELECT 1 FROM phone_texting t WHERE t.company_id = ?2 AND t.state = 'live')))`),
+  `UPDATE phone_texting SET user_id = ?1, facts_sealed = NULL, texts = '{}', lease = NULL, lease_until = NULL, updated_at = ?3,
+      problem = CASE WHEN state IN ('live', 'draft') THEN NULL ELSE 'The company has a new owner. Fill in the business and say yes again: nothing goes on, and nothing is paid, before that.' END,
+      step = CASE WHEN state = 'live' THEN 'done' ELSE 'number' END,
+      state = CASE WHEN state IN ('live', 'draft') THEN state ELSE 'fix' END,
+      data = json_set(json_remove(data, '$.agreed', '$.allowed', '$.attempt', '$.again', '$.numberCents', '$.brandUpdates', '$.fails', '$.tell', '$.told'), '$.handed', 1, '$.cut', ?3)
+    WHERE company_id = ?2 AND user_id != ?1`
+];
+
 const WORKING: Record<TextingRoute, Partial<Record<TextingStep, string>>> = {
   local: {
     number: "getting the number, step 1 of 3",
@@ -45,7 +69,7 @@ const WORKING: Record<TextingRoute, Partial<Record<TextingStep, string>>> = {
 export function textingText(t: TextingRow | null): string {
   if (!t || t.state === "draft") return "not registered: the company can receive texts, not send them to US numbers";
   const number = numberOf(t);
-  if (t.state === "live") return `on${number ? `, from ${number}` : ""}`;
+  if (t.state === "live") return `on${number ? `, from ${number}` : ""}${handedOver(t) ? " (registered by the owner before: if the business changed, stop it on the page and register anew)" : ""}`;
   if (t.state === "fix") return `stopped, the founder must change something: ${t.problem ?? ""}`;
   if (t.state === "wallet") return `paused: ${t.problem ?? "not enough credit in the usage wallet"}`;
   return WORKING[t.route][t.step] ?? "under way";
@@ -56,6 +80,16 @@ export function numberOf(t: TextingRow): string | null {
     return (JSON.parse(t.data) as { number?: string }).number ?? null;
   } catch {
     return null;
+  }
+}
+
+/** On since before the company changed hands, and the new owner said no yes of their own yet */
+export function handedOver(t: TextingRow): boolean {
+  try {
+    const d = JSON.parse(t.data) as { handed?: unknown; agreed?: unknown };
+    return !!d.handed && !d.agreed;
+  } catch {
+    return false;
   }
 }
 

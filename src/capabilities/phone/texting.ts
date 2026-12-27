@@ -24,13 +24,15 @@
 // Two runs at once: a lease on the row, asked for again by every write.
 import { requireDpa } from "../../platform/subprocessors";
 import { outsideEuRefusal } from "../../platform/outside-eu";
+import { alertOwner } from "../../platform/owner-alert";
 import { open, seal } from "../../platform/secrets";
+import { escapeHtml } from "../../platform/types";
 import { companyCap, money, MICROS } from "../payments/wallet";
 import { activeAccount, availableUsd, buyNumber, emailOwner, liveNumbers, monthCharged, numberPrice, phoneAccount, searchNumbers, withMarkup, type PhoneAccountRow, type PhoneEnv, type PhoneNumberRow } from "./phone";
 import { bundleItems, campaignKey, putA2pProfile, putProfile, records, refresh, save, tollfreeDetail, twilioMailTo, type Rec } from "./phone-compliance";
 import { phoneHookBase, phoneOrigin } from "./phone-keys";
 import type { PhoneAppSettings } from "./phone-settings";
-import { TEXTING_FACTS_NAME, textingRow, textingText, type TextingRoute, type TextingRow, type TextingStep } from "./texting-line";
+import { handedOver, NEW_OWNER_SQL, retireSql, TEXTING_FACTS_NAME, textingRow, textingText, type TextingRoute, type TextingRow, type TextingStep } from "./texting-line";
 import { twilio, twilioList, TwilioError, TWILIO_HOSTS, type TwilioCreds } from "./twilio";
 
 export const TEXTING_PATH = "/texting/register";
@@ -38,13 +40,17 @@ export const TEXTING_PATH = "/texting/register";
 /** Twilio's prices in USD, before our mark-up. Read 27 Dec 2026:
  *  support.twilio.com/hc/en-us/articles/1260803965530 (brand, vetting, month)
  *  and twilio.com/en-us/sms/pricing/us (a text, with the carriers' part) */
-export const TEXTING_FEES = { brand: 4.5, campaign: 15, monthly: 1.5, text: 0.0083, carrierMax: 0.005 } as const;
+export const TEXTING_FEES = { brand: 4.5, campaign: 15, monthly: 1.5, text: 0.0083, carrierMax: 0.005, carrierInMax: 0.0035 } as const;
 
 const MIN = 60_000;
 const LEASE_MS = 10 * MIN;
 /** A paid call without an answer: Twilio's list read again until this long after it */
 const UNSURE_MS = 30 * MIN;
 const PER_TICK = 40;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+/** What the founder filled in and didn't send, or has to change: forgotten after this long untouched (/privacy says so) */
+export const FACTS_KEEP_DAYS = 90;
 const nowIso = (now: number) => new Date(now).toISOString();
 
 // ---------- What the founder says ----------
@@ -222,7 +228,7 @@ export function draftTexts(f: Facts): Texts {
   if (samples.length < 2) samples.push(`${b}: Hi [first name], [one sentence about their request]. Questions? Just reply. Reply HELP for help, STOP to unsubscribe.`);
   return {
     description: `${b} (${f.website}) sends text messages to its own customers who agreed to get them: ${whatList(f.uses)}. In their own words: ${f.about}`.slice(0, 1500),
-    flow: `${how[f.optIn]} They agree to: "${consentWords(f)}" After that they get a text that confirms it.`.slice(0, 2000),
+    flow: `${how[f.optIn]} They agree to: "${consentWords(f)}" Before our first text they get one that confirms it and says how to stop.`.slice(0, 2000),
     samples,
     confirm: `${b}: you will get text messages from us. Message frequency varies. Message and data rates may apply. Reply HELP for help, STOP to opt out.`.slice(0, 320)
   };
@@ -247,6 +253,8 @@ export interface Quote {
   route: TextingRoute;
   /** Why this kind of number, in one line */
   why: string;
+  /** What the other choice means, when they have a number that could do it */
+  other?: string;
   number: string | null;
   once: { what: string; usd: number }[];
   monthly: { what: string; usd: number }[];
@@ -262,13 +270,23 @@ export interface Quote {
   waiting: string;
 }
 
-const cents = (usd: number) => Math.round(withMarkup(usd) * 100) / 100;
+export const cents = (usd: number) => Math.round(withMarkup(usd) * 100) / 100;
 const isFor = (route: TextingRoute) => (n: PhoneNumberRow) => n.country === "US" && n.type === route;
 const last = (l: Rec[]): Rec | undefined => l.at(-1);
+
+const EXTRA_VETTING = "Twilio says a business outside the US and Canada may get an extra check here: it can take longer, or be refused, and the carriers don't give their fees back.";
+/** For someone who has a US number and gets a toll-free one: that it is a second one, and what theirs would cost */
+function otherNumber(has: PhoneNumberRow, second: boolean, f: Pick<Facts, "kind" | "country">, env: PhoneEnv): string {
+  const say = `${second ? "It is another number than" : "It is a second number, next to"} ${has.number}, which keeps its calls and still gets texts.`;
+  if (f.kind === "person" || !env.TWILIO_PRIMARY_PROFILE_SID) return say;
+  const start = cents(TEXTING_FEES.brand) + cents(TEXTING_FEES.campaign) + cents(TEXTING_FEES.monthly);
+  return `${say} Rather text from ${has.number}? Go back and pick “A normal US number”: ${money(start)} for the start, then ${money(cents(TEXTING_FEES.monthly))} a month, and one to two weeks.${f.country === "US" || f.country === "CA" ? "" : ` ${EXTRA_VETTING}`}`;
+}
 
 export async function quoteTexting(env: PhoneEnv, companyId: string, creds: TwilioCreds, facts: Facts): Promise<Quote | { error: string }> {
   const route = routeFor(facts, !!env.TWILIO_PRIMARY_PROFILE_SID);
   const number = (await liveNumbers(env.DB, companyId)).find(isFor(route)) ?? null;
+  const has = (await liveNumbers(env.DB, companyId)).find(isFor("local"));
   const price = number ? 0 : await numberPrice(creds, "US", route).catch(() => null);
   if (price === null) return { error: "The number's price couldn't be read now. Try again in a minute." };
   const once: Quote["once"] = [];
@@ -291,10 +309,13 @@ export async function quoteTexting(env: PhoneEnv, companyId: string, creds: Twil
     route,
     why:
       route === "local"
-        ? "Texts come from your own US number. This fits up to about 6,000 texts a day."
+        ? `Texts come from your own US number. This fits up to about 6,000 texts a day.${facts.country === "US" || facts.country === "CA" ? "" : ` ${EXTRA_VETTING}`}`
         : facts.kind === "person"
           ? "Texts come from a toll-free number: that needs no business tax number and no registration fee."
-          : "Texts come from a toll-free number: one check, no registration fee, and it takes businesses from any country.",
+          : facts.country === "US" || facts.country === "CA"
+            ? "Texts come from a toll-free number: one check and no registration fee."
+            : "We picked a toll-free number because your business is outside the US and Canada: it takes businesses from any country, with one check and no registration fee.",
+    ...(route === "tollfree" && has ? { other: otherNumber(has, !!number, facts, env) } : {}),
     number: number?.number ?? null,
     once,
     monthly,
@@ -303,7 +324,7 @@ export async function quoteTexting(env: PhoneEnv, companyId: string, creds: Twil
     totalUsd: Math.round((onceUsd + monthlyUsd) * 100) / 100,
     fees,
     numberCents: Math.ceil(price / 10_000),
-    perText: `Each text you send costs about ${(withMarkup(TEXTING_FEES.text + TEXTING_FEES.carrierMax) * 100).toFixed(1)} cents per 160 characters, each one you get about ${(withMarkup(TEXTING_FEES.text) * 100).toFixed(1)} cents.`,
+    perText: `Each text you send costs about ${(withMarkup(TEXTING_FEES.text + TEXTING_FEES.carrierMax) * 100).toFixed(1)} cents per 160 characters, each one you get at most ${(withMarkup(TEXTING_FEES.text + TEXTING_FEES.carrierInMax) * 100).toFixed(1)} cents. A longer text counts as more than one; with emoji or special characters a part is 70 characters.`,
     waiting: route === "local" ? "Usually one to two weeks. The check of your business takes minutes, or a week or more when a person looks at it; the check of your texts up to 5 business days." : "About 3 business days."
   };
 }
@@ -324,10 +345,21 @@ interface Data {
   again?: "brand" | "campaign" | "review";
   brandUpdates?: number;
   agreed?: { onceUsd: number; monthlyUsd: number; at: string; by: string };
+  /** The last thing mailed, and one still to mail (kept with the state, so a failed email isn't lost) */
   told?: string;
+  tell?: { key: string; subject: string; lines: string[]; link?: { url: string; button: string }; at: number };
+  /** Failures in a row that aren't an answer (Twilio down, no number free ...) */
+  fails?: { n: number; since: number; alerted?: boolean };
+  /** The company changed hands; brands made up to `cut` are another business's */
+  handed?: number;
+  cut?: string;
 }
 const dataOf = (t: TextingRow | null): Data => ({ allowed: { brand: 0, campaign: 0 }, paid: { brand: 0, campaign: 0 }, ...(t ? (JSON.parse(t.data || "{}") as Partial<Data>) : {}) });
 const RUNNING = `('working', 'wallet', 'live')`;
+/** A run has something to do: the registration goes on, or an email is still to go */
+const DUE = `(state IN ${RUNNING} OR json_extract(data, '$.tell') IS NOT NULL)`;
+/** Ended here, not yet at Twilio */
+const SWEEP = `kind IN ('old_campaign', 'old_service', 'old_tollfree') AND COALESCE(status, '') NOT IN ('deleted', 'refused', 'SUSPENDED')`;
 
 export const factsOf = async (env: PhoneEnv, t: TextingRow | null): Promise<Facts | null> => {
   const v = t?.facts_sealed ? await open(env.BETTER_AUTH_SECRET, t.company_id, TEXTING_FACTS_NAME, t.facts_sealed) : null;
@@ -358,10 +390,11 @@ export async function startTexting(env: PhoneEnv, companyId: string, userId: str
   if (outside) return no(outside);
   const a = await activeAccount(env, companyId);
   if ("error" in a) return no(a.error);
+  if (await suspended(env.DB, companyId, a.creds)) return no(STOPPED);
   const q = await quoteTexting(env, companyId, a.creds, facts);
   if ("error" in q) return no(q.error);
   if (Math.round(q.totalUsd * 100) > seenCents) return no(`The price changed: now ${money(q.totalUsd)}. Nothing was started; look at it and say yes again.`);
-  const have = await availableUsd(env.DB, a.row.user_id);
+  const have = await availableUsd(env.DB, userId);
   if (have < q.totalUsd) return no(`This needs ${money(q.totalUsd)} in the company's usage wallet; it has ${money(Math.max(0, have))}. Ask your AI: “add credit to our wallet”. Then come back: what you filled in is kept.`);
   const cap = await companyCap(env.DB, companyId);
   const spent = (await monthCharged(env.DB, companyId, now)) / MICROS;
@@ -377,6 +410,8 @@ export async function startTexting(env: PhoneEnv, companyId: string, userId: str
     brandUpdates: old.brandUpdates,
     numberCents: q.numberCents || undefined,
     again,
+    handed: old.handed,
+    cut: old.cut,
     agreed: { onceUsd: q.onceUsd, monthlyUsd: q.monthlyUsd, at: nowIso(now), by: userId }
   };
   const sealed = await seal(env.BETTER_AUTH_SECRET, companyId, TEXTING_FACTS_NAME, JSON.stringify(facts));
@@ -395,18 +430,22 @@ export async function startTexting(env: PhoneEnv, companyId: string, userId: str
 
 /** The founder must change something: `say` is what they read */
 class Fix extends Error {
-  constructor(public say: string) {
+  /** ours: Twilio refused a step that may not be about what they filled in, so we look too */
+  constructor(public say: string, public ours = false) {
     super("fix");
   }
 }
-/** Not enough credit for the next fee */
+/** Not enough for the next fee: credit, or a spending limit */
 class Short extends Error {
-  constructor(public say: string) {
+  constructor(public say: string, public what: "credit" | "limit" = "credit") {
     super("wallet");
   }
 }
-/** Another run, a move or a close took the row */
+/** Another run, a move, a new owner or a close took the row */
 class Lost extends Error {}
+
+/** Twilio's clear no to what was sent: the same again gets the same answer */
+const isRefusal = (e: unknown): e is TwilioError => e instanceof TwilioError && [400, 409, 422].includes(e.status);
 
 type Next = "next" | { waitMs: number };
 
@@ -434,60 +473,137 @@ async function put(r: Run, sets: Partial<Pick<TextingRow, "state" | "step" | "pr
 export async function advanceTexting(env: PhoneEnv, companyId: string, now = Date.now()): Promise<void> {
   const lease = crypto.randomUUID();
   const t = await env.DB.prepare(
-    `UPDATE phone_texting SET lease = ?2, lease_until = ?3 WHERE company_id = ?1 AND state IN ${RUNNING} AND next_at <= ?4 AND (lease_until IS NULL OR lease_until < ?5) RETURNING *`
+    `UPDATE phone_texting SET lease = ?2, lease_until = ?3 WHERE company_id = ?1 AND ${DUE} AND next_at <= ?4 AND (lease_until IS NULL OR lease_until < ?5) RETURNING *`
   )
     .bind(companyId, lease, nowIso(Date.now() + LEASE_MS), nowIso(now), nowIso(Date.now()))
     .first<TextingRow>();
   if (!t) return;
+  // Said yes to by someone who isn't the owner any more: nothing goes on for them
+  if (await newOwner(env, t, now)) return;
   const r = { env, t, d: dataOf(t), now } as Run;
   let wait = 60 * MIN;
   try {
-    const a = await activeAccount(env, companyId);
-    if (!("error" in a)) {
-      r.row = a.row;
+    const a = t.state === "fix" || t.state === "draft" ? null : await activeAccount(env, companyId);
+    if (a && !("error" in a)) {
+      r.row = { ...a.row, user_id: t.user_id };
       r.creds = a.creds;
       if (t.state === "live") wait = await watch(r);
-      else wait = await steps(r);
+      else {
+        await sweep(env, companyId, r.creds);
+        wait = await steps(r);
+      }
+      if (r.d.fails) {
+        delete r.d.fails;
+        await put(r);
+      }
     }
   } catch (e) {
     if (e instanceof Lost) return;
-    if (e instanceof Fix || e instanceof Short) await stop(r, e).catch((x) => (x instanceof Lost ? null : console.error("texting: stop not kept", companyId)));
-    else {
-      // Twilio didn't answer, or something of ours: again on the next tick
-      wait = 0;
-      console.error("texting: step failed", companyId, t.step, e instanceof TwilioError ? `${e.status} ${e.code}` : String((e as Error)?.message || e).slice(0, 160));
-    }
+    wait = await failed(r, e).catch((x) => (x instanceof Lost || console.error("texting: stop not kept", companyId, String(x).slice(0, 120)), 15 * MIN));
   }
-  await env.DB.prepare(`UPDATE phone_texting SET lease = NULL, lease_until = NULL, next_at = ? WHERE company_id = ? AND lease = ?`).bind(nowIso(now + wait), t.company_id, lease).run();
+  const later = await mail(r).catch(() => HOUR);
+  await env.DB.prepare(`UPDATE phone_texting SET lease = NULL, lease_until = NULL, next_at = ? WHERE company_id = ? AND lease = ?`).bind(nowIso(now + Math.min(wait, later)), t.company_id, lease).run();
+}
+
+/** What went wrong: for the founder to change, or again later (slower each
+ *  time; after a day we and the founder are told). How long to wait. */
+async function failed(r: Run, e: unknown): Promise<number> {
+  const co = r.t.company_id;
+  const code = e instanceof TwilioError ? `${e.status} ${e.code}` : String((e as Error)?.message || e).slice(0, 160);
+  // On already: a step that adds something to it doesn't turn it off
+  if (isRefusal(e) && r.t.state !== "live") {
+    console.error("texting: step refused", co, r.t.step, code);
+    e = new Fix(`Twilio, which registers it with the carriers, refused a step: ${(e as Error).message.replace(/^Twilio: /, "")}`, true);
+  }
+  if (e instanceof Fix || e instanceof Short) {
+    if (e instanceof Fix && e.ours) await alertOwner(r.env, `texting-refused:${co}`, "Texting US numbers: Twilio refused a step", `<p>Company ${escapeHtml(co)}, step ${r.t.step}: ${escapeHtml(e.say.slice(0, 600))}</p><p>The owner was told to look at their answers; it may be ours to fix.</p>`);
+    await stop(r, e);
+    return HOUR;
+  }
+  const f = (r.d.fails = { n: (r.d.fails?.n ?? 0) + 1, since: r.d.fails?.since ?? r.now, alerted: r.d.fails?.alerted });
+  console.error("texting: step failed", co, r.t.step, f.n, code);
+  if (!f.alerted && r.now - f.since >= DAY) {
+    f.alerted = true;
+    await alertOwner(r.env, `texting-stuck:${co}`, "Texting US numbers: stuck for a day", `<p>Company ${escapeHtml(co)}, step ${r.t.step}, ${f.n} tries: ${escapeHtml(code)}</p>`);
+    if (r.t.state !== "live") toTell(r, `slow:${r.t.step}:${r.d.agreed?.at ?? ""}`, "Texting US numbers takes longer", ["A step of your registration for texting US numbers hasn't gone through for a day. It isn't about what you filled in, and you don't have to do anything: we were told, and it is tried again a few times a day."]);
+  }
+  await put(r);
+  return Math.min(6 * HOUR, 15 * MIN * 2 ** Math.min(f.n - 1, 5));
+}
+
+/** The company has another owner than the one who said yes (handover.ts does
+ *  this too, with the handover itself): true when it did, and the run ends. */
+export async function newOwner(env: PhoneEnv, t: TextingRow, now = Date.now()): Promise<boolean> {
+  const co = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(t.company_id).first<{ user_id: string }>();
+  if (!co || co.user_id === t.user_id) return false;
+  await env.DB.batch(NEW_OWNER_SQL.map((sql) => env.DB.prepare(sql).bind(co.user_id, t.company_id, nowIso(now))));
+  return true;
 }
 
 /** Every 15 minutes (worker.ts), one company after the other: Twilio takes one brand or campaign call a second. */
 export async function textingTick(env: PhoneEnv, now = Date.now()): Promise<number> {
-  const { results } = await env.DB.prepare(`SELECT company_id FROM phone_texting WHERE state IN ${RUNNING} AND next_at <= ? ORDER BY next_at LIMIT ?`).bind(nowIso(now), PER_TICK).all<{ company_id: string }>();
-  for (const { company_id } of results ?? []) await advanceTexting(env, company_id, now);
+  const { results } = await env.DB.prepare(`SELECT company_id FROM phone_texting WHERE ${DUE} AND next_at <= ? ORDER BY next_at LIMIT ?`).bind(nowIso(now), PER_TICK).all<{ company_id: string }>();
+  for (const { company_id } of results ?? []) await advanceTexting(env, company_id, now).catch((e) => console.error("texting: run failed", company_id, String(e).slice(0, 160)));
+  // Ended registrations that still have a fee at Twilio
+  const { results: old } = await env.DB.prepare(`SELECT DISTINCT company_id FROM phone_compliance WHERE ${SWEEP} LIMIT ?`).bind(PER_TICK).all<{ company_id: string }>();
+  for (const { company_id } of old ?? []) {
+    const a = await activeAccount(env, company_id).catch(() => null);
+    if (a && !("error" in a)) await sweep(env, company_id, a.creds).catch((e) => console.error("texting: sweep failed", company_id, String(e).slice(0, 160)));
+  }
+  // What was filled in and left: forgotten. Waiting for credit all that time: from their yes
+  const cut = nowIso(now - FACTS_KEEP_DAYS * DAY);
+  await env.DB.prepare(
+    `UPDATE phone_texting SET facts_sealed = NULL, texts = '{}' WHERE facts_sealed IS NOT NULL AND ((state IN ('draft', 'fix') AND updated_at < ?1) OR (state = 'wallet' AND json_extract(data, '$.agreed.at') < ?1))`
+  )
+    .bind(cut)
+    .run();
   return results?.length ?? 0;
 }
 
 const pageLink = async (env: PhoneEnv, companyId: string) => `${await phoneOrigin(env, companyId)}${TEXTING_PATH}?company=${encodeURIComponent(companyId)}`;
 
-/** Mail the owner once per thing to say. */
-async function tell(r: Run, key: string, subject: string, lines: string[], link?: { url: string; button: string }): Promise<void> {
-  if (r.d.told === key) return;
-  await emailOwner(r.env, r.row, subject, lines, `texting-${r.t.company_id}-${key}`, link ? [link] : undefined);
-  r.d.told = key;
+/** Something to mail the owner, once per key: kept with the state it is about
+ *  (the caller's put), sent by mail() at the end of the run or a later one. */
+function toTell(r: Run, key: string, subject: string, lines: string[], link?: { url: string; button: string }): void {
+  if (r.d.told !== key && r.d.tell?.key !== key) r.d.tell = { key, subject, lines, link, at: r.now };
+}
+
+/** What is still to mail; how long until the next try. Twice the same: Resend keeps the first by its key. */
+async function mail(r: Run): Promise<number> {
+  const m = r.d.tell;
+  if (!m) return Infinity;
+  const to = { user_id: r.t.user_id, company_id: r.t.company_id };
+  const sent = await emailOwner(r.env, to, m.subject, m.lines, `texting-${r.t.company_id}-${m.key}`, m.link ? [m.link] : undefined).catch(() => false);
+  if (!sent && r.now - m.at < 7 * DAY) return HOUR;
+  if (!sent) await alertOwner(r.env, `texting-mail:${r.t.company_id}`, "Texting US numbers: the owner can't be mailed", `<p>Company ${escapeHtml(r.t.company_id)}: “${escapeHtml(m.subject)}” didn't go out for a week.</p>`);
+  r.d.told = m.key;
+  delete r.d.tell;
   await put(r);
+  return Infinity;
 }
 
 async function stop(r: Run, e: Fix | Short): Promise<void> {
   const url = await pageLink(r.env, r.t.company_id);
   const again = r.d.agreed?.at ?? "";
+  delete r.d.fails;
   if (e instanceof Short) {
-    await put(r, { state: "wallet", problem: e.say });
-    await tell(r, `wallet:${r.t.step}:${again}`, "Texting US numbers waits for credit", [e.say, "", "Ask your AI to add credit to the wallet. It goes on by itself after that."]);
+    if (e.what === "credit") toTell(r, `wallet:${r.t.step}:${again}`, "Texting US numbers waits for credit", [e.say, "", "Ask your AI to add credit to the wallet. It goes on by itself after that."]);
+    else toTell(r, `limit:${r.t.step}:${again}`, "Texting US numbers waits for your spending limit", [e.say, "", "It goes on by itself once the limit is raised."]);
+    await put(r, { state: "wallet", problem: e.say.slice(0, 1500) });
     return;
   }
+  // It was on in the name of the owner before: the new one registers their own
+  if (r.t.state === "live" && handedOver(r.t)) await retired(r.env, r.t.company_id, true, r.now);
+  toTell(
+    r,
+    `fix:${r.t.step}:${again}`,
+    "Texting US numbers: something to change",
+    e.ours
+      ? [e.say, "", "Look at your answers on the page: if something there is wrong, change it and send it again. If not, there is nothing for you to do now: we were told, and look at it.", url]
+      : [e.say, "", ...(r.t.facts_sealed ? ["Your answers are still there. Change what is wrong and send it again:"] : ["The page shows what you can do:"]), url],
+    { url, button: "Open the page" }
+  );
   await put(r, { state: "fix", problem: e.say.slice(0, 1500) });
-  await tell(r, `fix:${r.t.step}:${again}`, "Texting US numbers: something to change", [e.say, "", "Your answers are still there. Change what is wrong and send it again:", url], { url, button: "Change it" });
 }
 
 async function steps(r: Run): Promise<number> {
@@ -501,15 +617,18 @@ async function steps(r: Run): Promise<number> {
     if (n !== "next") return n.waitMs;
   }
   // Live: what the founder filled in is at Twilio, so not here any more
-  await put(r, { state: "live", step: "done", problem: null, facts_sealed: null });
-  const n = (await liveNumbers(r.env.DB, r.t.company_id)).find((x) => x.sid === r.d.numberSid);
-  await tell(r, `live:${r.d.agreed?.at ?? ""}`, "You can text US numbers now", [
+  // The phone app texts from the number in its own settings, which we don't change for them
+  const others = (await liveNumbers(r.env.DB, r.t.company_id)).some((x) => x.sid !== r.d.numberSid);
+  toTell(r, `live:${r.d.agreed?.at ?? ""}`, others ? "The carriers said yes to your texts: one step left" : "You can text US numbers now", [
     `The carriers said yes: your company can text US numbers from ${r.d.number}.`,
     "",
+    ...(others ? [`One step left. Your phone app sends from the number in its settings, and US carriers refuse texts from any other number than ${r.d.number}.`] : ["Before the first text, let your AI check the phone app."]),
+    `Ask your AI: “Make our phone app send its texts from ${r.d.number}, and confirm to new people with: ${texts.confirm}”.`,
+    "",
     ...(r.t.route === "local" ? ["The carriers may take a few more days to know the number; a text that doesn't arrive in that time says so in your phone app.", ""] : []),
-    "Text only people who agreed to it. Someone who replies STOP gets no more texts from you: that works by itself.",
-    ...(n?.app ? [] : ["", "No app answers this number yet. Ask your AI: “point our texting number at our phone app”."])
+    "Text only people who agreed to it. Someone who replies STOP gets no more texts from you: that works by itself."
   ]);
+  await put(r, { state: "live", step: "done", problem: null, facts_sealed: null });
   return 24 * 60 * MIN;
 }
 
@@ -523,17 +642,19 @@ async function number(r: Run): Promise<Next> {
     return "next";
   }
   if (!r.d.numberCents) throw new Fix("The company has no US number to text from any more. Look at the price of a new one and say yes again.");
+  await underLimit(r, r.d.numberCents / 100);
   const found = await searchNumbers(r.env, r.t.company_id, { country: "US", type: r.t.route });
   const free = "numbers" in found ? found.numbers.find((n: { sms: boolean; needs: string | null }) => n.sms && !n.needs) : null;
-  if (!free) return { waitMs: 60 * MIN };
+  if (!free) throw new Error("no number free now");
   await put(r);
   const like = all.find((n) => n.app);
   const routes = like ? await routesOf(r, like) : null;
   const got = await buyNumber(r.env, r.t.company_id, { number: free.number, type: r.t.route, app: routes ? like!.app : null, routes, yes: r.d.numberCents }, r.now);
   if (!got.ok) {
+    if (/walletSettings limits/.test(got.error)) throw new Short(got.error, "limit");
     if (/wallet|credit|card/i.test(got.error)) throw new Short(got.error);
     // Gone since the search, a hiccup, or three tries today: another one later
-    if (/doesn't know|^No price|numbers a day|Nothing was charged/.test(got.error)) return { waitMs: 60 * MIN };
+    if (/doesn't know|^No price|numbers a day|Nothing was charged/.test(got.error)) throw new Error(got.error);
     throw new Fix(got.error);
   }
   Object.assign(r.d, { number: got.number.number, numberSid: got.number.sid });
@@ -623,7 +744,14 @@ async function business(r: Run, f: Facts): Promise<Next> {
 
 /** Twilio said no to what was filled in (not a hiccup): the founder reads why. */
 function refused(e: unknown, what: string): unknown {
-  return e instanceof TwilioError && [400, 409, 422].includes(e.status) ? new Fix(`${what}: ${e.message.replace(/^Twilio: /, "")}`) : e;
+  return isRefusal(e) ? new Fix(`${what}: ${e.message.replace(/^Twilio: /, "")}`) : e;
+}
+
+/** The company's monthly limit, looked at again before each cost: over it the whole phone would stop */
+async function underLimit(r: Run, usd: number): Promise<void> {
+  const cap = await companyCap(r.env.DB, r.t.company_id);
+  const spent = (await monthCharged(r.env.DB, r.t.company_id, r.now)) / MICROS;
+  if (spent + usd >= cap) throw new Short(`The next step costs ${money(usd)}. The company may spend ${money(cap)} a month and has spent ${money(spent)} on its phone: with this it would reach that and the phone would stop. Ask your AI to raise the company's monthly limit.`, "limit");
 }
 
 /** The one place that makes a fee: once per yes, noted before it is sent. */
@@ -631,8 +759,13 @@ async function pay(r: Run, what: Fee, post: () => Promise<any>): Promise<any | n
   if (r.d.attempt?.what === what && r.now - r.d.attempt.at < UNSURE_MS) return null;
   // The one before never got an answer and isn't in Twilio's list: it wasn't made, so its yes still counts
   if (r.d.attempt?.what !== what && r.d.paid[what] >= r.d.allowed[what]) throw new Fix("The carriers want to check it again, which has a price. Look at it and say yes again.");
+  // The one who said yes must own the company now: read again right before the money
+  const owner = await r.env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(r.t.company_id).first<{ user_id: string }>();
+  if (!owner || owner.user_id !== r.t.user_id) throw new Lost();
+  if (r.d.agreed?.by !== owner.user_id) throw new Fix("The company has a new owner. Look at the price and say yes again.");
   const fee = cents(TEXTING_FEES[what]);
-  const have = await availableUsd(r.env.DB, r.row.user_id);
+  await underLimit(r, fee);
+  const have = await availableUsd(r.env.DB, r.t.user_id);
   if (have < fee) throw new Short(`The next step costs ${money(fee)}; the company's wallet has ${money(Math.max(0, have))}.`);
   if (r.d.attempt?.what !== what) r.d.paid[what]++;
   r.d.attempt = { what, at: r.now };
@@ -677,7 +810,18 @@ export function rejection(what: string, detail: string | null | undefined): stri
   const advice = ADVICE.filter(([re]) => why.some((w) => re.test(w))).map(([, a]) => a);
   return [`${what}${why.length ? ` They said: ${why.join(" ").slice(0, 700)}` : " They gave no reason."}`, ...advice.slice(0, 3)].join("\n\n");
 }
-const STOPPED = "The carriers stopped your texts. Ask our support to look at it with Twilio.";
+const STOPPED = "The carriers stopped your texts. Ask our support to look at it with Twilio. Until that is solved, don't send these texts from another number or another way: the carriers see that as getting around the stop.";
+/** The carriers hold a registration of the company (also one from before): nothing new until our support solved it */
+export async function suspended(db: D1Database, companyId: string, creds?: TwilioCreds): Promise<boolean> {
+  const held = (await records(db, companyId)).filter((x) => x.status === "SUSPENDED");
+  if (!creds) return held.length > 0;
+  for (const rec of held) {
+    const s = await refresh(creds, { ...rec, kind: rec.kind.replace(/^old_/, "") }).catch((e) => (e instanceof TwilioError && e.status === 404 ? { status: "deleted" } : { status: rec.status }));
+    if (s.status === "SUSPENDED") return true;
+    await db.prepare(`UPDATE phone_compliance SET status = ? WHERE company_id = ? AND sid = ?`).bind(s.status, companyId, rec.sid).run();
+  }
+  return false;
+}
 const OTHER_NUMBER = "You can also pick a toll-free number on the page: that has one check and no registration fee.";
 
 /** A record read again at Twilio; null when it is gone there. */
@@ -700,13 +844,17 @@ async function brand(r: Run): Promise<Next> {
   let rec = last(await records(r.env.DB, co, "brand")) ?? null;
   if (rec) rec = await fresh(r, rec);
   if (!rec) {
-    let b = (await twilioList(r.creds, url, "data", { PageSize: 50 }, 50)).find((x) => String(x?.brand_type || "STANDARD") !== "SOLE_PROPRIETOR" && !/^DELET/.test(String(x?.status)));
+    // One made and never answered is taken over; not one of the business before
+    const old = new Set((await records(r.env.DB, co, "old_brand")).map((x) => x.sid));
+    const cut = r.d.cut ? Date.parse(r.d.cut) : 0;
+    let b = (await twilioList(r.creds, url, "data", { PageSize: 50 }, 50)).find((x) => String(x?.brand_type || "STANDARD") !== "SOLE_PROPRIETOR" && !/^DELET/.test(String(x?.status)) && !old.has(x?.sid) && !(Date.parse(x?.date_created) <= cut));
     if (!b) {
       const [profile] = (await records(r.env.DB, co, "profile")).slice(-1);
       const [a2p] = (await records(r.env.DB, co, "a2p_profile")).slice(-1);
       b = await pay(r, "brand", () => twilio(r.creds, "POST", url, { CustomerProfileBundleSid: profile?.sid, A2PProfileBundleSid: a2p?.sid, BrandType: "STANDARD", SkipAutomaticSecVet: true }));
       if (!b) return { waitMs: 15 * MIN };
     }
+    await put(r);
     await save(r.env.DB, co, "brand", b.sid, label, b.status ?? "PENDING");
     await made(r);
     return { waitMs: 0 };
@@ -726,7 +874,7 @@ async function brand(r: Run): Promise<Next> {
     }
     throw new Fix(`${rejection("The carriers didn't recognise the business.", rec.detail)}\n\n${(r.d.brandUpdates ?? 0) >= 3 ? "The carriers take three corrections, and those are used." : ""} ${OTHER_NUMBER}`.replace("\n\n ", "\n\n"));
   }
-  if (rec.status === "SUSPENDED" || /^DELET/.test(rec.status ?? "")) throw new Fix(`The carriers ended the business's registration (${rec.status}). ${OTHER_NUMBER}`);
+  if (rec.status === "SUSPENDED" || /^DELET/.test(rec.status ?? "")) throw new Fix(rejection(STOPPED, rec.detail));
   return { waitMs: 60 * MIN };
 }
 
@@ -785,6 +933,7 @@ async function campaign(r: Run, f: Facts, x: Texts): Promise<Next> {
       c = await pay(r, "campaign", () => twilio(r.creds, "POST", url, { BrandRegistrationSid: b.sid, UsAppToPersonUsecase: "LOW_VOLUME", ...say, ...pages, OptInMessage: x.confirm }));
       if (!c) return { waitMs: 15 * MIN };
     }
+    await put(r);
     await save(r.env.DB, co, "campaign", campaignKey(c.sid, svc), "LOW_VOLUME", c.campaign_status ?? "PENDING", { service: svc });
     await made(r);
     return { waitMs: 60 * MIN };
@@ -802,8 +951,10 @@ async function campaign(r: Run, f: Facts, x: Texts): Promise<Next> {
 async function review(r: Run, f: Facts, x: Texts): Promise<Next> {
   const co = r.t.company_id;
   const url = `${TWILIO_HOSTS.messaging}/Tollfree/Verifications`;
-  const keep = (v: any) => save(r.env.DB, co, "tollfree", v.sid, "Toll-free texting", v.status ?? "PENDING_REVIEW", tollfreeDetail(v) ?? {});
-  let rec = last(await records(r.env.DB, co, "tollfree")) ?? null;
+  // Per number: another one needs its own check
+  const label = `Toll-free texting (${r.d.numberSid})`;
+  const keep = (v: any) => save(r.env.DB, co, "tollfree", v.sid, label, v.status ?? "PENDING_REVIEW", tollfreeDetail(v) ?? {});
+  let rec = last((await records(r.env.DB, co, "tollfree")).filter((x) => x.label === label)) ?? null;
   if (rec) rec = await fresh(r, rec);
   const person = f.kind === "person";
   const form = {
@@ -855,6 +1006,8 @@ async function review(r: Run, f: Facts, x: Texts): Promise<Next> {
     if (!rec) {
       const v = (await twilioList(r.creds, url, "verifications", { TollfreePhoneNumberSid: r.d.numberSid, PageSize: 20 }, 20))[0] ?? (await twilio(r.creds, "POST", url, { ...form, TollfreePhoneNumberSid: r.d.numberSid }));
       await keep(v);
+      r.d.again = undefined;
+      await put(r);
       return { waitMs: 60 * MIN };
     }
   } catch (e) {
@@ -867,12 +1020,86 @@ async function review(r: Run, f: Facts, x: Texts): Promise<Next> {
 
 /** Texting is on: once a day still so, and numbers bought since then join. */
 async function watch(r: Run): Promise<number> {
-  const rec = last(await records(r.env.DB, r.t.company_id, r.t.route === "local" ? "campaign" : "tollfree"));
+  const all = await liveNumbers(r.env.DB, r.t.company_id);
+  if (!all.some((n) => n.sid === r.d.numberSid)) {
+    // Released. Local: the registration is the company's, another US number of theirs joins it
+    const other = r.t.route === "local" ? all.find(isFor("local")) : undefined;
+    if (!other) throw new Fix(`The number ${r.d.number ?? "for your texts"} isn't the company's any more, so texting US numbers is off. ${r.t.route === "local" ? "The registration with the carriers still costs its monthly fee. Pick a new number and say yes again, or stop the registration on the page." : "Pick a new number and say yes again, or leave it off."}`);
+    Object.assign(r.d, { number: other.number, numberSid: other.sid });
+    await put(r);
+  }
+  const rec = last((await records(r.env.DB, r.t.company_id, r.t.route === "local" ? "campaign" : "tollfree")).filter((x) => r.t.route === "local" || x.label?.includes(r.d.numberSid!)));
   const now = rec ? await fresh(r, rec) : null;
   const ended = !now || ["FAILED", "SUSPENDED", "TWILIO_REJECTED"].includes(now.status ?? "");
   if (ended) throw new Fix(rejection(STOPPED, now?.detail));
   if (r.t.route === "local") await service(r);
   return 24 * 60 * MIN;
+}
+
+// ---------- The end of a registration ----------
+
+const retired = (env: PhoneEnv, companyId: string, who: boolean, now: number) =>
+  env.DB.prepare(retireSql(who)).bind(null, companyId, nowIso(now)).run();
+
+/** The founder stops texting US numbers: the registration ends at the
+ *  carriers, and with it the monthly fee. business: that changed too, so it
+ *  is registered anew the next time. The numbers stay. */
+export async function stopTexting(env: PhoneEnv, companyId: string, userId: string, business: boolean, now = Date.now()): Promise<{ ok: true } | { ok: false; error: string }> {
+  const no = (error: string) => ({ ok: false as const, error });
+  const t = await textingRow(env.DB, companyId);
+  if (!t || t.state === "draft") return no("There is no registration to stop.");
+  if (t.user_id !== userId) return no("The company has a new owner: open the page again.");
+  const a = await activeAccount(env, companyId);
+  if ("error" in a) return no(a.error);
+  if (await suspended(env.DB, companyId, a.creds)) return no(`${STOPPED} A registration the carriers hold can't be stopped here either; our support can ask Twilio.`);
+  const d = dataOf(t);
+  const who = business || handedOver(t);
+  const at = nowIso(now);
+  const data = { paid: d.paid, allowed: d.paid, handed: d.handed, cut: who ? at : d.cut, attempt: d.attempt?.what === "brand" && !who ? d.attempt : undefined };
+  const w = await env.DB.prepare(
+    `UPDATE phone_texting SET state = 'draft', step = 'number', problem = NULL, data = ?3, lease = NULL, lease_until = NULL, updated_at = ?4 WHERE company_id = ?1 AND state != 'draft' AND updated_at = ?2 AND (lease_until IS NULL OR lease_until < ?5)`
+  )
+    .bind(companyId, t.updated_at, JSON.stringify(data), at, nowIso(Date.now()))
+    .run();
+  if (!w.meta.changes) return no("It is working on it right now. Try again in a few minutes.");
+  await retired(env, companyId, who, now);
+  // Twilio not answering: the tick does it
+  await sweep(env, companyId, a.creds).catch((e) => console.error("texting: sweep later", companyId, String(e).slice(0, 160)));
+  return { ok: true };
+}
+
+/** Ended registrations deleted at Twilio: the campaign (its fee ends with it),
+ *  the messaging service with any campaign we never heard back about, the
+ *  toll-free request. Refused by Twilio: we are told, once. */
+async function sweep(env: PhoneEnv, companyId: string, creds: TwilioCreds): Promise<void> {
+  const { results } = await env.DB.prepare(`SELECT * FROM phone_compliance WHERE company_id = ? AND ${SWEEP} ORDER BY kind`).bind(companyId).all<Rec>();
+  const drop = (url: string) =>
+    twilio(creds, "DELETE", url).catch((e) => {
+      if (!(e instanceof TwilioError && e.status === 404)) throw e;
+    });
+  for (const rec of results ?? []) {
+    let status = "deleted";
+    try {
+      if (rec.kind === "old_tollfree") await drop(`${TWILIO_HOSTS.messaging}/Tollfree/Verifications/${rec.sid}`);
+      else if (rec.kind === "old_campaign") {
+        const [sid, svc] = rec.sid.includes(":") ? rec.sid.split(":") : [rec.sid, (JSON.parse(rec.detail || "{}") as { service?: string }).service ?? ""];
+        await drop(`${TWILIO_HOSTS.messaging}/Services/${svc}/Compliance/Usa2p/${sid}`);
+      } else {
+        const url = `${TWILIO_HOSTS.messaging}/Services/${rec.sid}`;
+        const left = await twilioList(creds, `${url}/Compliance/Usa2p`, "compliance", { PageSize: 20 }, 20).catch((e) => {
+          if (e instanceof TwilioError && e.status === 404) return [];
+          throw e;
+        });
+        for (const c of left) await drop(`${url}/Compliance/Usa2p/${c.sid}`);
+        await drop(url);
+      }
+    } catch (e) {
+      if (!(e instanceof TwilioError && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429)) throw e;
+      status = "refused";
+      await alertOwner(env, `texting-sweep:${companyId}`, "Texting US numbers: a stopped registration is still at Twilio", `<p>Company ${escapeHtml(companyId)}, ${rec.kind.slice(4)} ${escapeHtml(rec.sid)}: ${escapeHtml(e.message.slice(0, 300))}</p><p>A campaign costs its monthly fee until it is deleted: do it in Twilio's console.</p>`);
+    }
+    await env.DB.prepare(`UPDATE phone_compliance SET status = ?, updated_at = ? WHERE company_id = ? AND sid = ?`).bind(status, nowIso(Date.now()), companyId, rec.sid).run();
+  }
 }
 
 // ---------- What the page and the founder's AI see ----------

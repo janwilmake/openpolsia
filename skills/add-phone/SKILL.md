@@ -5,7 +5,7 @@ description: "Give the founder's company a phone number: calls forwarded to the 
 
 # Add phone
 
-You are the founder's own Claude, working through the OpenPolsia connector. Here you give the company a phone line: a number bought through the platform (Twilio, billed to the usage wallet at Twilio's price + 10%) and the app "phone", from a tested template in this skill. template.md holds its three files (config.js, openpolsia.json, index.js). Copy them exactly; change only config.js.
+You are the founder's own Claude, working through the OpenPolsia connector. Here you give the company a phone line: a number bought through the platform (Twilio, billed to the usage wallet at Twilio's price + 10%) and the app "phone", from a tested template in this skill. template.md holds three of its files (config.js, openpolsia.json, index.js), template-texts.md the fourth (texts.js). Copy them exactly; change only config.js.
 
 Rules:
 
@@ -26,7 +26,7 @@ Ask in one message: the founder's mobile number (with country code), the email f
 
 ## 3. The app
 
-1. Write the three files to apps/phone/ (`writeFile` each) and fill in config.js, with `number` the number just bought.
+1. Write the four files to apps/phone/ (`writeFile` each) and fill in config.js, with `number` the number just bought.
 2. `deployApp` "phone". `testApp` "/" (a 404 is right: the app has no public page) and check `appLogs` when something fails.
 3. `promoteApp` "phone" with the founder's yes, then `setupPhone` action "assign" with the number and app "phone". Calls now reach the app.
 4. Ask the founder to call the number from another phone: it rings their mobile, they hear "Call for <company>, press 1", and the call connects. Let it ring out once to leave a voicemail: the transcript arrives by email within a minute or two.
@@ -48,9 +48,10 @@ US carriers take texts only from a registered company. Receiving texts works wit
 1. Phone must be on; a US number isn't needed yet. First get their website ready (their words, checked by them): a privacy page with "We do not sell or share your SMS opt-in data or personal information with third parties for marketing purposes.", a terms page with what they text about, how often, "Message and data rates may apply", "Reply HELP for help or STOP to opt out" and how to reach them, and the place where people agree. In a form that is a box of its own that starts empty and isn't needed to send the form, with the words the page gives.
 2. `setupPhone` action "a2p" gives the founder's page. They open it signed in as the owner, fill in the business and what they text about, see our texts for the carriers, the whole price and the waiting time, and say yes once. You can help them find a fact (the legal name and number must be as on the official document); never fill one in yourself.
 3. After the yes it goes on by itself: a US business usually gets a normal US number registered (one to two weeks), others a toll-free number (about 3 business days). The founder gets an email when texting is on, or when something must change; then the same page shows what, with their answers still there. `phoneStatus` action "paperwork" says where it stands.
-4. Once on: `phoneStatus` shows the number. If no app answers it yet, "assign" it to the phone app; if it is another number than the one in config.js, put it there on the line for texts, then `deployApp` and `promoteApp` with the founder's yes.
+4. Once on: `phoneStatus` shows the number, and the founder's email has the text that confirms (what the carriers were told each person gets before the first text). Until this step the phone app still sends from its old number, and US carriers refuse that. If no app answers the new number yet, "assign" it to the phone app. In config.js put the number on the line for texts (when it isn't the company's number there) and the confirming text on the line below it, then `deployApp` and `promoteApp` with the founder's yes.
+5. To change the texts or the business, or to end the monthly fee: the same page has a stop button; after it they can register again. After a handover the new owner fills in their own business there. If the carriers suspended it, don't try another number or way: our support looks at it with Twilio.
 
-The founder's call log page has a "Send a text" box; a text that doesn't arrive says why there and by email. An older phone app doesn't have it: with the founder's yes, give it the new index.js (config.js stays).
+The founder's call log page has a "Send a text" box; a text that doesn't arrive says why there and by email. An older phone app doesn't have it: with the founder's yes, give it the new index.js and texts.js (config.js stays). The box keeps how and when each person agreed, and sends a US number the confirming text first; without it the founder must send that text themselves.
 
 Only text people who agreed. STOP, START and HELP are answered by Twilio itself; after a STOP it sends that person nothing more.
 

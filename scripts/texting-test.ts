@@ -16,8 +16,9 @@ import { phoneCompliance } from "../src/capabilities/phone/phone-compliance";
 import { PHONE_AUTH_NAME, PHONE_KEY_NAME } from "../src/capabilities/phone/phone-keys";
 import { switchPhone } from "../src/capabilities/phone/phone-move";
 import { handleTextingPage, readPage } from "../src/capabilities/phone/texting-page";
-import { advanceTexting, brandNumber, draftTexts, factsOf, quoteTexting, readFacts, readTexts, rejection, routeFor, startTexting, textingTick, tollfreeAuthority, TEXTING_FEES, type Facts } from "../src/capabilities/phone/texting";
+import { advanceTexting, brandNumber, draftTexts, factsOf, quoteTexting, readFacts, readTexts, rejection, routeFor, startTexting, stopTexting, textingTick, tollfreeAuthority, TEXTING_FEES, type Facts } from "../src/capabilities/phone/texting";
 import { textingLine, textingRow } from "../src/capabilities/phone/texting-line";
+import { completeTransfer } from "../src/platform/handover";
 import { seal } from "../src/platform/secrets";
 import { setSelfHandler } from "../src/platform/self-fetch";
 import { setPaid } from "./paid-fixture";
@@ -75,11 +76,18 @@ interface Tw {
   /** The call that is made at Twilio but never answered */
   hang?: "brand" | "campaign";
   editable: boolean;
+  /** These calls get this answer */
+  refuse?: { at: RegExp; method?: string; status: number };
   gate?: Promise<void>;
 }
 let tw: Tw;
 const emails: any[] = [];
+/** Emails to us (the admins), and Resend out of order */
+const alerts: any[] = [];
+let mailDown = false;
 const reset = () => {
+  alerts.length = 0;
+  mailDown = false;
   tw = { calls: [], n: 100, items: new Map(), assigned: new Map(), brands: [], campaigns: [], tollfree: [], inService: new Set(), bought: 0, usage: [], editable: false };
   emails.length = 0;
 };
@@ -95,7 +103,9 @@ globalThis.fetch = (async (input: any, init?: any) => {
   const req = new Request(input, init);
   const url = new URL(req.url);
   if (url.hostname === "api.resend.com") {
-    emails.push(await req.json());
+    if (mailDown) return Response.json({ message: "no" }, { status: 422 });
+    const m = await req.json();
+    (String(m.to).includes("ops@") ? alerts : emails).push(m);
     return Response.json({ id: "em" });
   }
   if (!url.hostname.endsWith("twilio.com")) return sites[url.href] ? new Response(sites[url.href], { headers: { "content-type": "text/html" } }) : new Response("no", { status: 404 });
@@ -104,6 +114,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
   const path = url.pathname;
   tw.calls.push({ method: req.method, path, form });
   await tw.gate;
+  if (tw.refuse?.at.test(path) && (tw.refuse.method ?? req.method) === req.method) return bad(tw.refuse.status, "not like this");
   const id = (p: string) => sid(p, ++tw.n);
   let m: RegExpExecArray | null;
   if (path.endsWith("/Addresses.json")) return Response.json({ sid: id("AD"), validated: true });
@@ -147,7 +158,8 @@ globalThis.fetch = (async (input: any, init?: any) => {
     }
   }
   if (url.hostname === "messaging.twilio.com") {
-    if (path === "/v1/Services") return Response.json({ sid: sid("MG", 1) });
+    if (path === "/v1/Services") return Response.json({ sid: id("MG") });
+    if (/\/Services\/MG\w+$/.test(path) && req.method === "DELETE") return new Response(null, { status: 204 });
     if (path.endsWith("/PhoneNumbers")) {
       if (!post) return Response.json({ phone_numbers: [...tw.inService].map((s) => ({ sid: s })), meta: { key: "phone_numbers" } });
       tw.inService.add(form.get("PhoneNumberSid")!);
@@ -155,7 +167,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
     }
     if (path === "/v1/a2p/BrandRegistrations") {
       if (!post) return Response.json({ data: tw.brands, meta: { key: "data" } });
-      tw.brands.push({ sid: id("BN"), status: "PENDING", brand_type: form.get("BrandType") });
+      tw.brands.push({ sid: id("BN"), status: "PENDING", brand_type: form.get("BrandType"), date_created: new Date().toISOString() });
       if (tw.hang === "brand") return bad(504, "gateway timeout");
       return Response.json(tw.brands.at(-1));
     }
@@ -280,7 +292,7 @@ await test("the price: Twilio's with our 10%, the whole need from the route, a n
   assert.deepEqual([a.onceUsd, a.monthlyUsd, a.totalUsd, a.number], [21.45, 1.65, 23.1, "+14155550111"]);
   const b: any = await quoteTexting(env, "c1", C, facts(NL));
   assert.deepEqual([b.route, b.onceUsd, b.monthlyUsd, b.numberCents], ["tollfree", 0, 2.37, 237]);
-  assert.match(a.perText, /1\.5 cents.*0\.9 cents/);
+  assert.match(a.perText, /1\.5 cents.*at most 1\.3 cents.*more than one/);
   assert.deepEqual([TEXTING_FEES.brand, TEXTING_FEES.campaign, TEXTING_FEES.monthly], [4.5, 15, 1.5]);
   for (const f of ["texting-page.ts", "phone-compliance.ts", "phone.ts", "texting-line.ts"]) assert.doesNotMatch(readFileSync(join(ROOT, "src/capabilities/phone", f), "utf8"), /minWalletA2p|\$(4\.50|4\.95|16\.50|46)\b/, f);
 });
@@ -624,6 +636,248 @@ await test("moved to another company: the registration goes along, its facts rea
   assert.equal(await textingRow(env.DB, "c1"), null);
   assert.ok(await phone.closePhone(env, "c2", "closed by the founder"));
   assert.deepEqual(q(db, `SELECT * FROM phone_texting`), []);
+});
+
+// ---------- Another owner, refusals, emails, the end ----------
+
+const LOCAL_LIVE = async (o: Parameters<typeof company>[0] = {}) => {
+  const c = await company(o);
+  let now = Date.now();
+  assert.ok((await yes(c.env, facts(), now)).ok);
+  now = await hours(c.env, now, 2);
+  tw.brands[0].status = "APPROVED";
+  now = await hours(c.env, now, 2);
+  tw.campaigns[0].campaign_status = "VERIFIED";
+  now = await hours(c.env, now, 2);
+  assert.equal((await row(c.env)).state, "live");
+  return { ...c, now };
+};
+const handover = async (db: DatabaseSync, env: PhoneEnv) => {
+  db.exec(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES ('c1', 'u2', 'admin', 'u1', 'x')`);
+  db.prepare(`INSERT INTO company_transfer (company_id, token_hash, from_user, to_user, created_at, expires_at) VALUES ('c1', 'h', 'u1', 'u2', 'x', ?)`).run(Date.now() + DAY);
+  assert.ok(await completeTransfer(env.DB, "c1", "h", "u2"), "handed over");
+  setPaid(db, "u2");
+  db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u2', 'topup', 100000000, 'pi:u2', ?)`).run(new Date().toISOString());
+};
+const OLD_OWNER = /Acme Widgets|value="(12-3456789|\+14155550123)|Byron|1 Main St|ada@/;
+
+await test("a new owner: sees nothing the one before filled in (also not from Twilio's profile), nothing is paid on the old yes, and their own yes makes their own registration", async () => {
+  for (const hooked of [true, false]) {
+    const { env, db } = await company();
+    let now = Date.now();
+    await yes(env, facts(), now);
+    now = await hours(env, now, 2);
+    tw.brands[0].status = "APPROVED";
+    if (hooked) await handover(db, env);
+    // The company changed hands some other way: found before the next run
+    else db.exec(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`);
+    now = await hours(env, now, 4);
+    assert.equal(calls(CAMPAIGN).length, 0, "no fee on the old owner's yes");
+    const t = await row(env);
+    assert.deepEqual([t.state, t.user_id, t.facts_sealed, t.texts], ["fix", "u2", null, "{}"]);
+    assert.doesNotMatch(t.data, /agreed|u1/);
+    const p = await page(env, { user: "u2" });
+    assert.equal(p.status, 200);
+    assert.match(p.html, /has a new owner/);
+    assert.doesNotMatch(p.html, OLD_OWNER);
+    assert.doesNotMatch(JSON.stringify(await phoneCompliance(env, "c1", "status", {})), OLD_OWNER);
+    assert.equal((await page(env, { user: "u1" })).status, 403);
+    if (!hooked) continue;
+    const f = { ...facts(), legalName: "Bob Bikes LLC", firstName: "Bob" };
+    const quote: any = await quoteTexting(env, "c1", C, f);
+    assert.deepEqual(quote.fees, ["brand", "campaign"]);
+    assert.deepEqual(await startTexting(env, "c1", "u2", f, draftTexts(f), Math.round(quote.totalUsd * 100), now), { ok: true });
+    now = await hours(env, now, 2);
+    assert.equal(calls(BRAND).length, 2, "not the brand of the business before");
+    assert.notEqual(calls(BRAND)[1].form.get("CustomerProfileBundleSid"), calls(BRAND)[0].form.get("CustomerProfileBundleSid"));
+  }
+});
+
+await test("a new owner of a company that texts already: it stays on, their page says in whose name, with nothing of the owner before; stopped, all is made anew", async () => {
+  const { env, db, now } = await LOCAL_LIVE();
+  await handover(db, env);
+  await textingTick(env, now + 2 * DAY);
+  assert.equal((await row(env)).state, "live");
+  const p = await page(env, { user: "u2" });
+  assert.match(p.html, /registered by the owner before you/);
+  assert.doesNotMatch(p.html, OLD_OWNER);
+  assert.match((await page(env, { user: "u2", form: { go: "stop-yes" } })).html, /has ended/);
+  assert.equal(tw.campaigns.length, 0);
+  assert.deepEqual(((await quoteTexting(env, "c1", C, facts())) as any).fees, ["brand", "campaign"]);
+});
+
+await test("Twilio's clear no in any step: once to the founder, once to us, not tried again; the campaign that can't be deleted too", async () => {
+  for (const [at, method] of [[/\/Services$/, "POST"], [/\/PhoneNumbers$/, "POST"], [/\/PhoneNumbers$/, "GET"], [/\/BrandRegistrations$/, "GET"]] as const) {
+    const { env } = await company();
+    let now = Date.now();
+    tw.refuse = { at, method, status: 409 };
+    await yes(env, facts(), now);
+    now = await hours(env, now, 2);
+    if (tw.brands[0]) tw.brands[0].status = "APPROVED";
+    now = await hours(env, now, 24);
+    assert.equal((await row(env)).state, "fix", String(at));
+    assert.match((await row(env)).problem!, /not like this/);
+    assert.deepEqual([emails.length, alerts.length, tw.calls.filter((c) => at.test(c.path) && c.method === method).length], [1, 1, 1], String(at));
+    assert.match(emails[0].text, /nothing for you to do now/);
+  }
+  const { env } = await company({ wallet: 100 });
+  let now = Date.now();
+  await yes(env, facts(), now);
+  now = await hours(env, now, 2);
+  tw.brands[0].status = "APPROVED";
+  now = await hours(env, now, 2);
+  tw.campaigns[0].campaign_status = "FAILED";
+  now = await hours(env, now, 2);
+  tw.refuse = { at: /\/Usa2p\/QE/, method: "DELETE", status: 400 };
+  assert.ok((await yes(env, facts(), now)).ok);
+  await hours(env, now, 24);
+  assert.equal((await row(env)).state, "fix");
+  assert.equal(calls(/\/Usa2p\/QE/, "DELETE").length, 1);
+});
+
+await test("Twilio down for days: tried slower, we and the founder told once after a day, and it goes on by itself", async () => {
+  const { env } = await company();
+  const from = Date.now();
+  await yes(env, facts(), from);
+  tw.refuse = { at: /trusthub|CustomerProfiles/, status: 503 };
+  for (let i = 0; i < 4 * 48; i++) await textingTick(env, from + i * 15 * MIN);
+  assert.equal((await row(env)).state, "working");
+  assert.ok(calls(/Addresses/).length < 16, `${calls(/Addresses/).length} tries in two days`);
+  assert.deepEqual([emails.length, alerts.length], [1, 1]);
+  assert.match(emails[0].text, /don't have to do anything/);
+  tw.refuse = undefined;
+  await textingTick(env, from + 3 * DAY);
+  assert.equal(calls(BRAND).length, 1);
+  assert.equal(JSON.parse((await row(env)).data).fails, undefined);
+});
+
+await test("a suspended business: ask our support, no other number or way; refused until Twilio lifts it", async () => {
+  const { env } = await company();
+  let now = Date.now();
+  await yes(env, facts(), now);
+  now = await hours(env, now, 2);
+  tw.brands[0].status = "SUSPENDED";
+  now = await hours(env, now, 2);
+  assert.match((await row(env)).problem!, /our support/);
+  assert.doesNotMatch((await row(env)).problem!, /toll-free/);
+  const no = await yes(env, { ...facts(), number: "tollfree" }, now);
+  assert.ok(!no.ok && /stopped your texts/.test(no.error), JSON.stringify(no));
+  const s = await stopTexting(env, "c1", "u1", true, now);
+  assert.ok(!s.ok);
+  tw.brands[0].status = "APPROVED";
+  assert.ok((await yes(env, facts(), now)).ok);
+});
+
+await test("an email that didn't go out (the sender down, or today's emails used up) goes later, once", async () => {
+  for (const how of ["down", "cap"]) {
+    const { env, db } = await company();
+    let now = Date.now();
+    await yes(env, facts(), now);
+    now = await hours(env, now, 2);
+    const today = new Date().toISOString().slice(0, 10);
+    if (how === "down") mailDown = true;
+    else db.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'usage_email', 1000000)`).run(today);
+    tw.brands[0].status = "FAILED";
+    now = await hours(env, now, 3);
+    assert.equal((await row(env)).state, "fix");
+    assert.equal(emails.length, 0);
+    mailDown = false;
+    db.exec(`DELETE FROM daily_cap`);
+    now = await hours(env, now, 5);
+    assert.equal(emails.length, 1, how);
+    assert.match(emails[0].subject, /something to change/);
+  }
+});
+
+await test("the number released: another US number of the company takes over, else the founder is told; not on any more", async () => {
+  const { env, db, now } = await LOCAL_LIVE();
+  db.prepare(`INSERT INTO phone_number (sid, company_id, number, country, type, monthly_micros, paid_until, created_at, updated_at) VALUES (?, 'c1', '+14155550222', 'US', 'local', 1, '2099', 'x', 'x')`).run(sid("PN", 2));
+  assert.ok((await phone.releaseNumber(env, "c1", "+14155550111")).ok);
+  await textingTick(env, now + 15 * MIN);
+  assert.match(await textingLine(env.DB, "c1"), /^on, from \+14155550222/);
+  assert.ok((await phone.releaseNumber(env, "c1", "+14155550222")).ok);
+  await textingTick(env, now + HOUR);
+  const t = await row(env);
+  assert.equal(t.state, "fix");
+  assert.match(t.problem!, /isn't the company's any more.*monthly fee/);
+  assert.match((await page(env)).html, /Stop texting US numbers/);
+});
+
+await test("stopped by the founder: asked first, the campaign deleted at Twilio (also when it is down just then), late fees still charged; the business stays registered unless it changed", async () => {
+  const { env, db, now } = await LOCAL_LIVE({ wallet: 100 });
+  const ask = await page(env, { form: { go: "stop" } });
+  assert.match(plain(ask.html), /\$1\.65 a month.*can't be undone.*\$16\.50/s);
+  assert.equal(tw.campaigns.length, 1);
+  tw.refuse = { at: /Usa2p/, method: "DELETE", status: 503 };
+  assert.match((await page(env, { form: { go: "stop-yes" } })).html, /has ended/);
+  assert.equal(tw.campaigns.length, 1);
+  tw.refuse = undefined;
+  await textingTick(env, now + HOUR);
+  assert.equal(tw.campaigns.length, 0);
+  assert.equal(calls(/Services\/MG\w+$/, "DELETE").length, 1);
+  assert.equal(tw.bought, 0);
+  assert.match(await textingLine(env.DB, "c1"), /^not registered/);
+  assert.deepEqual(((await quoteTexting(env, "c1", C, facts())) as any).fees, ["campaign"]);
+  const n = tw.calls.length;
+  await textingTick(env, now + 2 * HOUR);
+  assert.equal(tw.calls.length, n, "nothing left to do");
+  const day = new Date(Date.now() - 12 * DAY).toISOString().slice(0, 10);
+  tw.usage = [{ day, total: 15, fees: 15 }];
+  await phone.meterPhoneUsage(env);
+  assert.equal(q(db, `SELECT SUM(amount_micros) AS m FROM wallet_ledger WHERE kind = 'phone'`)[0].m, -16500000);
+});
+
+await test("filled in and left for 90 days: forgotten; one that waits for the carriers isn't", async () => {
+  const { env } = await company();
+  await page(env, { form: { ...US, go: "review" } });
+  await textingTick(env, Date.now() + 89 * DAY);
+  assert.ok((await row(env)).facts_sealed);
+  await textingTick(env, Date.now() + 91 * DAY);
+  assert.deepEqual([(await row(env)).facts_sealed, (await row(env)).texts], [null, "{}"]);
+  const b = await company();
+  await yes(b.env, facts());
+  await textingTick(b.env, Date.now() + 91 * DAY);
+  assert.ok((await row(b.env)).facts_sealed);
+  assert.match(readFileSync(join(ROOT, "public/privacy.html"), "utf8"), /Registering to text US numbers.*after 90 days/);
+});
+
+await test("a Dutch company with a US number: why toll-free, that it is a second number, what its own number would cost and risk; live, the email gives the one step left", async () => {
+  const { env } = await company();
+  const site = { ...NL, website: "acme-widgets.com", go: "review" };
+  const rev = plain((await page(env, { form: site })).html);
+  assert.match(rev, /outside the US and Canada.*second number, next to \+14155550111.*\$23\.10 for the start.*extra check/s);
+  assert.match(plain((await page(env, { form: { ...site, number: "local" } })).html), /own US number.*extra check/s);
+  let now = Date.now();
+  assert.ok((await yes(env, facts(NL), now)).ok);
+  now = await hours(env, now, 2);
+  tw.tollfree[0].status = "TWILIO_APPROVED";
+  await hours(env, now, 2);
+  const told = emails.filter((m) => !/^Receipt/.test(m.subject));
+  assert.equal(told.length, 1);
+  assert.match(told[0].subject, /one step left/);
+  assert.match(told[0].text, /send its texts from \+18335550100, and confirm to new people with: Voorbeeld B\.V\./);
+});
+
+await test("the monthly limit is looked at again before a fee, and named as a limit, not as credit", async () => {
+  const { env, db } = await company({ wallet: 200 });
+  let now = Date.now();
+  await yes(env, facts(), now);
+  now = await hours(env, now, 2);
+  db.prepare(`INSERT INTO wallet_ledger (user_id, company_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'c1', 'phone', -40000000, 'p:x', ?)`).run(new Date().toISOString());
+  tw.brands[0].status = "APPROVED";
+  await hours(env, now, 3);
+  assert.equal(calls(CAMPAIGN).length, 0);
+  assert.match((await row(env)).problem!, /monthly limit/);
+  assert.match(emails[0].subject, /spending limit/);
+  // The same for a new number's first month
+  const b = await company({ wallet: 200 });
+  now = Date.now();
+  assert.ok((await yes(b.env, facts(NL), now)).ok);
+  b.db.prepare(`INSERT INTO wallet_ledger (user_id, company_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'c1', 'phone', -49000000, 'p:x', ?)`).run(new Date().toISOString());
+  await hours(b.env, now, 2);
+  assert.equal(tw.bought, 0);
+  assert.equal((await row(b.env)).state, "wallet");
+  assert.match(emails[0].subject, /spending limit/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

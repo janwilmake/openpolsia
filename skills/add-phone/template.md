@@ -11,6 +11,8 @@ export default {
   number: "+15005550006", // the company's number (buyPhoneNumber)
   forwardTo: "+31612345678", // the founder's mobile, with country code
   textFrom: "", // the number texts go out from, if it is another one (a US toll-free number)
+  textConfirm: "", // US numbers get this before their first text: the words the carriers approved (empty: a standard one)
+  textsPerDay: 50, // the most texts the call log page sends in 24 hours
   ownerEmail: "", // voicemails and texts are emailed here
   timeZone: "Europe/Amsterdam", // the founder's time zone (IANA name)
   // When calls ring through, in that time zone; a day left out goes to voicemail
@@ -50,19 +52,8 @@ export default {
 import { DurableObject } from "cloudflare:workers";
 import { phoneRequest } from "./__openpolsia.js";
 import CONFIG from "./config.js";
+import { NOT_SENT, sendText, textForm, textTable } from "./texts.js";
 
-// Why a text didn't arrive, by Twilio's error code
-const NOT_SENT = {
-  30034: "US carriers don't take texts from this number yet: the company must be registered first, or its registration isn't known to every carrier yet. Ask your AI: is texting US numbers on?",
-  30032: "US carriers don't take texts from this toll-free number yet: its check isn't done. Ask your AI: is texting US numbers on?",
-  21610: "This person replied STOP, so they get no texts from you. Only they can undo it, by texting START.",
-  21408: "Texts to this country are off.",
-  21614: "This number can't get texts.",
-  30003: "The phone was off or out of reach.",
-  30005: "This number doesn't exist (any more).",
-  30006: "This number can't get texts (a landline?).",
-  30007: "The carrier took it for spam."
-};
 const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const E164 = /^\+[1-9][0-9]{6,14}$/;
 const x = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -91,6 +82,7 @@ export class App extends DurableObject {
   status TEXT, transcript TEXT, recording_sid TEXT, body TEXT, at_ms INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS event_at ON event (at_ms);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+    this.sql.exec(textTable);
     this.pageToken();
   }
 
@@ -246,24 +238,10 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
     return Response.redirect(url.origin + "/calls/" + token + "?dialed=1", 303);
   }
 
-  // A text to someone who agreed to get them. STOP and HELP are answered by
-  // Twilio itself, and after a STOP it refuses to send (21610)
+  // A text to someone who agreed to get them (texts.js)
   async sendText(request, url, token) {
-    const form = await request.formData();
-    const to = String(form.get("to") || "").replace(/[\s()-]/g, "");
-    const body = String(form.get("body") || "").trim().slice(0, 1000);
-    const back = '</p><p><a href="/calls/' + token + '">Back</a></p>';
-    if (!E164.test(to) || !body) return page("<p>Give the number with its country code, like +14155550123, and a text." + back, 400);
-    if (form.get("agreed") !== "yes") return page("<p>Text only people who agreed to get texts from you: tick the box if they did." + back, 400);
-    if (!this.env.TWILIO_API_KEY) return page("<p>Phone isn't on yet." + back, 503);
-    const from = CONFIG.textFrom || CONFIG.number;
-    const res = await this.twilio("POST", "/Messages.json", { To: to, From: from, Body: body, StatusCallback: this.env.PHONE_URL + "/phone/text-status" });
-    const out = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      console.log("text not sent", res.status, out.code);
-      return page("<p>The text wasn't sent: " + x(NOT_SENT[out.code] || out.message || res.status) + back, 502);
-    }
-    this.log("text out", { MessageSid: out.sid, From: from, To: to }, { status: "sent", body });
+    const no = await sendText(this, await request.formData());
+    if (no) return page("<p>" + x(no.why) + '</p><p><a href="/calls/' + token + '">Back</a></p>', no.status);
     return Response.redirect(url.origin + "/calls/" + token + "?texted=1", 303);
   }
 
@@ -290,7 +268,7 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
         (just.get("dialed") ? "<p><b>Your phone rings now. Pick up, and the customer is called.</b></p>" : "") +
         (just.get("texted") ? "<p><b>Sent. If it doesn't arrive, the list below says why.</b></p>" : "") +
         '<form method="post" action="/calls/' + token + '/dial"><p>Call me first: <input name="to" placeholder="+14155550123" required inputmode="tel"> <button>Call</button></p></form>' +
-        '<form method="post" action="/calls/' + token + '/text"><p>Send a text: <input name="to" placeholder="+14155550123" required inputmode="tel"><br><textarea name="body" required maxlength="1000" rows="3" style="width:100%"></textarea><br><label><input type="checkbox" name="agreed" value="yes" required> This person agreed to get texts from us.</label> <button>Send</button></p></form>' +
+        textForm(token) +
         "<ul style=\"padding-left:18px\">" + (list || "<li>No calls yet.</li>") + "</ul>"
     );
   }

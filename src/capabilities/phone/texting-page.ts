@@ -6,6 +6,7 @@
 //   POST ... go=review   the form checked and kept; then what the carriers
 //                        will read (ours, to change), the price, the waiting time
 //   POST ... go=yes      the one yes: to those texts and that price
+//   POST ... go=stop     what stopping means; go=stop-yes ends the registration
 //
 // Plain forms, no script. What was filled in is read back from where it was
 // kept (encrypted), never from the second form.
@@ -23,10 +24,10 @@ import { money } from "../payments/wallet";
 import { countryName } from "../payments/stripe-countries";
 import { activeAccount, phoneConfigured, type PhoneEnv } from "./phone";
 import { companyOf, sameOrigin } from "./whatsapp-signup";
-import { textingRow, textingText, numberOf, type TextingRow } from "./texting-line";
+import { handedOver, textingRow, textingText, numberOf, type TextingRow } from "./texting-line";
 import {
-  INDUSTRIES, KINDS, OPT_INS, PRIVACY_WORDS, ROLES, TEXTING_PATH, USES, VOLUMES,
-  advanceTexting, consentWords, draftTexts, factsOf, keepDraft, knownFacts, quoteTexting, readFacts, readTexts, startTexting, textsOf,
+  FACTS_KEEP_DAYS, INDUSTRIES, KINDS, OPT_INS, PRIVACY_WORDS, ROLES, TEXTING_PATH, USES, VOLUMES,
+  TEXTING_FEES, advanceTexting, cents, consentWords, draftTexts, factsOf, keepDraft, knownFacts, newOwner, quoteTexting, readFacts, readTexts, startTexting, stopTexting, textsOf,
   type Facts, type Quote, type Texts
 } from "./texting";
 
@@ -70,16 +71,23 @@ export async function handleTextingPage(request: Request, env: Env, ctx: Executi
     drop();
     return state(title, `Texting runs on the company's phone. Ask your AI: “turn on our phone”. Then open this link again. (${a.error})`, 409);
   }
-  const t = await textingRow(env.DB, companyId);
+  let t = await textingRow(env.DB, companyId);
+  // Never what an owner before filled in
+  if (t && (await newOwner(penv, t))) t = await textingRow(env.DB, companyId);
   const running = !!t && (t.state === "working" || t.state === "wallet" || t.state === "live");
   const known = async (): Promise<Partial<Facts>> => (await factsOf(penv, t)) ?? (await knownFacts(penv, companyId, userId));
   if (get) return html(running ? statusHTML(title, t!) : formHTML(title, await known(), {}, t));
 
   const body = await readCapped(request, 64 * 1024, 15_000);
   if ("error" in body) return state("Too much, or too slow", "Open the link again.", 400);
-  if (running) return html(statusHTML(title, t!), 409);
   const form = new URLSearchParams(body.text);
   const field = (k: string) => form.get(k) ?? "";
+  if (field("go") === "stop" && t && t.state !== "draft") return html(stopHTML(t));
+  if (field("go") === "stop-yes") {
+    const r = await stopTexting(penv, companyId, userId, field("business") === "changed");
+    return r.ok ? state("Stopped", "The registration for texting US numbers has ended, and with it the monthly fee. Your number stays and still gets texts and calls. To register again, open this page again.", 200) : state("Not stopped", r.error, 409);
+  }
+  if (running) return html(statusHTML(title, t!), 409);
   const fields = (k: string) => form.getAll(k);
 
   const review = async (facts: Facts, texts: Texts, error: string | null, status = 200): Promise<Response> => {
@@ -193,13 +201,13 @@ function formHTML(title: string, f: Partial<Facts>, errors: Record<string, strin
   return page(
     title,
     `${STYLE}<h1>${e(title)}</h1>
-<p class="muted">US carriers want to know who texts and why. Fill this in once; we do the rest. The next page shows the price and the waiting time, and nothing is paid or sent before your yes there. Receiving texts works without this.</p>
+<p class="muted">US carriers want to know who texts and why. Fill this in once; we do the rest. The next page shows the price and the waiting time, and nothing is paid or sent before your yes there. Receiving texts works without this. What you fill in is kept encrypted, and forgotten once texting is on or after ${FACTS_KEEP_DAYS} days.</p>
 ${problem}${top ? `<div class="box">${e(top)}</div>` : ""}${Object.keys(errors).length ? `<div class="box">Some answers need another look.</div>` : ""}
 <form method="post">
 <h2>The business</h2>
 ${select("kind", "What is it?", Object.entries(KINDS).map(([k, v]) => [k, v.label]))}
 ${text("legalName", "Legal name", "Letter for letter as on the register's or the tax office's document. Just you: your own name.")}
-${text("regNumber", "Tax or registration number", "US: the EIN. Canada: the Business Number. Elsewhere: the VAT number, or the number in the company register. Just you: leave it empty.")}
+${text("regNumber", "Tax or registration number", "US: the EIN. Canada: the Business Number. Elsewhere: the VAT number as the tax office knows it (in the EU: as it shows in VIES), or the number in the company register. Just you: leave it empty.")}
 ${select("industry", "What kind of business?", INDUSTRIES.map((i) => [i, words(i)]))}
 ${text("website", "Website", "It must open for everyone and show this business's name.")}
 <h2>The registered address</h2>
@@ -219,7 +227,7 @@ ${text("privacyUrl", "Your privacy page")}${text("termsUrl", "Your terms page")}
 <h2>The number</h2>
 <fieldset>${err("number")}${([["auto", "Pick what fits best (we say which on the next page)"], ["local", "A normal US number"], ["tollfree", "A US toll-free number, like 833"]] as const).map(([v, l]) => `<label class="pick"><input type="radio" name="number" value="${v}"${(f.number ?? "auto") === v ? " checked" : ""}> ${e(l)}</label>`).join("")}</fieldset>
 <button type="submit" name="go" value="review">Next: the texts and the price</button>
-</form>`
+</form>${t?.state === "fix" ? STOP_FORM : ""}`
   );
 }
 
@@ -245,6 +253,7 @@ ${x.samples.map((s, i) => area("sample", `Example text ${i + 1}`, s, i ? "" : "S
 ${area("confirm", "The text that confirms it", x.confirm)}
 <h2>The number and the price</h2>
 <p class="can">${e(q.why)}${q.number ? ` The number: ${e(q.number)}.` : " We get a new number for you."}</p>
+${q.other ? `<p class="can">${e(q.other)}</p>` : ""}
 <table>${rows(q.once, "once")}${rows(q.monthly, "every month")}<tr><td><b>From your wallet for the start</b><small>${q.onceUsd ? `${money(q.onceUsd)} once and ` : ""}${money(q.monthlyUsd)} for the first month</small></td><td><b>${money(q.totalUsd)}</b></td></tr></table>
 <p class="can">${e(q.perText)} These are Twilio's prices and the carriers' with our 10%.${q.fees.length ? " The carriers don't give a fee back when they say no." : ""}</p>
 <p class="can"><b>Waiting time:</b> ${e(q.waiting)} We mail you when it works, or when something must change.</p>
@@ -261,6 +270,25 @@ function statusHTML(title: string, t: TextingRow): string {
     title,
     `<h1>${e(title)}</h1><p>${e(line.charAt(0).toUpperCase() + line.slice(1))}.</p>
 ${t.state === "live" ? "" : `<p class="can">You don't have to do anything: we mail you when texting works, or when something must change.${number ? ` ${e(number)} can already receive texts.` : ""}</p>`}
-<p class="can">Text only people who agreed to it. Someone who replies STOP gets no more texts from you: that works by itself.</p>`
+<p class="can">Text only people who agreed to it. Someone who replies STOP gets no more texts from you: that works by itself.</p>
+${handedOver(t) ? `<div class="box">This was registered by the owner before you, in the name of their business. If the business changed, stop it and register your own: the carriers want to know who really sends the texts.</div>` : ""}
+<p class="can">To change the texts or the business: stop the registration, then register again.</p>${STOP_FORM}`
+  );
+}
+
+const STOP_FORM = `<form method="post"><p><button type="submit" name="go" value="stop">Stop texting US numbers ...</button></p></form>`;
+
+function stopHTML(t: TextingRow): string {
+  const again = money(cents(TEXTING_FEES.campaign));
+  return page(
+    "Stop texting US numbers?",
+    `${STYLE}<h1>Stop texting US numbers?</h1>
+<p>${t.route === "local" ? `The registration with the carriers ends at once, and so does its ${money(cents(TEXTING_FEES.monthly))} a month (a month that has begun is not given back).` : "The carriers' yes to your texts ends at once."} After that US carriers refuse your texts. This can't be undone: registering again ${t.route === "local" ? `costs the check of your texts again (${again})` : "is free"} and takes the waiting time again.</p>
+<p class="can">Your numbers stay, with their own monthly price, and still get calls and texts. Fees already paid to the carriers aren't given back.</p>
+<form method="post">
+${t.route === "local" && !handedOver(t) ? `<label class="pick"><input type="checkbox" name="business" value="changed"> The business itself changed (its name or tax number): register it anew next time too (${money(cents(TEXTING_FEES.brand))})</label>` : ""}
+<p><button type="submit" name="go" value="stop-yes">Yes, stop it</button></p>
+</form>
+<p class="can"><a href="">No, go back</a></p>`
   );
 }
