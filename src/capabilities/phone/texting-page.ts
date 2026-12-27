@@ -27,7 +27,7 @@ import { companyOf, sameOrigin } from "./whatsapp-signup";
 import { handedOver, textingRow, textingText, numberOf, type TextingRow } from "./texting-line";
 import {
   FACTS_KEEP_DAYS, INDUSTRIES, KINDS, OPT_INS, PRIVACY_WORDS, ROLES, TEXTING_PATH, USES, VOLUMES,
-  TEXTING_FEES, advanceTexting, cents, consentWords, draftTexts, factsOf, keepDraft, knownFacts, newOwner, quoteTexting, readFacts, readTexts, startTexting, stopTexting, textsOf,
+  TEXTING_FEES, advanceTexting, cents, consentLacks, consentWords, draftTexts, factsOf, holdsWords, keepDraft, knownFacts, newOwner, quoteTexting, readFacts, readTexts, startTexting, stopTexting, textsOf,
   type Facts, type Quote, type Texts
 } from "./texting";
 
@@ -102,6 +102,8 @@ export async function handleTextingPage(request: Request, env: Env, ctx: Executi
     if (!facts) return html(formHTML(title, await known(), {}, t, "Please fill this in again."), 409);
     const { texts, error } = readTexts(field, fields);
     if (error) return review(facts, texts, error, 400);
+    // The carriers compare it with the page
+    if (!texts.flow.replace(/\s+/g, " ").includes(consentWords(facts))) return review(facts, texts, "“How people agree” must have the words people agree to exactly as on your page (above). Other words? Go back and put them under “The words people agree to”.", 400);
     // Changed in another window since this page was made: they look again
     if (field("seen") !== t!.updated_at) return review(facts, texts, "What you filled in changed since this page was opened. Check it again.", 409);
     await keepDraft(penv, companyId, userId, facts, texts);
@@ -132,7 +134,7 @@ export async function handleTextingPage(request: Request, env: Env, ctx: Executi
 // ---------- The pages the carriers will open ----------
 
 /** A page as anyone sees it, without a cookie: ours (also our own company's, on the brand's site) served in-process, others over the internet (public hosts only). */
-export async function readPage(env: Env, ctx: ExecutionContext, address: string): Promise<{ text: string } | { why: string }> {
+export async function readPage(env: Env, ctx: ExecutionContext, address: string): Promise<{ text: string; links?: string[] } | { why: string }> {
   let u = new URL(address);
   const self = selfFetch(env, ctx);
   try {
@@ -158,7 +160,9 @@ export async function readPage(env: Env, ctx: ExecutionContext, address: string)
         res.body?.cancel().catch(() => {});
         return { text: "" };
       }
-      return { text: landingText(new TextDecoder().decode(await readBody(res, 2_000_000))) };
+      const body = new TextDecoder().decode(await readBody(res, 2_000_000));
+      const links = [...body.matchAll(/<a\s[^>]{0,2000}?href\s*=\s*["']?([^"'\s>]{1,2000})/gi)].slice(0, 500).map((m) => sameLink(m[1].replace(/&amp;/g, "&"), u));
+      return { text: landingText(body), links };
     }
     return { why: "too many redirects" };
   } catch {
@@ -166,16 +170,33 @@ export async function readPage(env: Env, ctx: ExecutionContext, address: string)
   }
 }
 
+/** A link as compared: without its #part and last slash */
+const sameLink = (to: string, base?: URL): string => {
+  try {
+    const u = new URL(to, base);
+    return (u.host.replace(/^www\./, "") + u.pathname.replace(/\/+$/, "") + u.search).toLowerCase();
+  } catch {
+    return "";
+  }
+};
+
 /** What the carriers look for and we don't see on the pages: said, never a stop (a page can be in another language, or made in the browser). */
 async function wordsMissing(env: Env, ctx: ExecutionContext, f: Facts): Promise<string[]> {
-  const [privacy, terms, agree] = await Promise.all([f.privacyUrl, f.termsUrl, f.optInUrl].map(async (u) => {
+  const [{ text: privacy }, { text: terms }, { text: agree, links }] = await Promise.all([f.privacyUrl, f.termsUrl, f.optInUrl].map(async (u) => {
     const r = await readPage(env, ctx, u);
-    return "text" in r ? r.text : "";
+    return "text" in r ? r : { text: "", links: undefined };
   }));
   const out: string[] = [];
   if (privacy.length > 100 && !/\b(not|never|n['’]t)\b[^.]{0,80}\b(sell|share)/i.test(privacy)) out.push(`Your privacy page: we don't see that phone numbers aren't sold or shared. Add: “${PRIVACY_WORDS}”`);
   if (terms.length > 100 && !(/\bSTOP\b/.test(terms) && /rates may apply/i.test(terms))) out.push("Your terms page: we don't see the part about texts. Add what you text about, how often, “Message and data rates may apply”, “Reply HELP for help or STOP to opt out”, how to reach you, and “Carriers are not liable for any delayed or undelivered messages”.");
-  if (f.optIn === "web" && agree.length > 100 && !/\bSTOP\b/.test(agree)) out.push("Your form: we don't see the words next to the box. Use the ones below. The box starts empty, and the form can be sent without it.");
+  const lacks = consentLacks(f);
+  if (lacks.length) out.push(`The words people agree to: the carriers also want ${lacks.join(", ")}. Change them on your page and here.`);
+  // A page of a few words only is likely made in the browser: nothing to compare
+  if (links && agree.length > 100 && f.optIn !== "text") {
+    if (!holdsWords(agree, consentWords(f))) out.push(`${f.optIn === "web" ? "Your form" : "The page that shows how people agree"}: we don't see the words below on it. The carriers compare: put exactly these on the page${f.optIn === "web" ? " next to the box, which starts empty and isn't needed to send the form" : ""}, or go back and fill in the words the page has now.`);
+    const missing = ([["privacy page", f.privacyUrl], ["terms page", f.termsUrl]] as const).filter(([, to]) => !links.includes(sameLink(to)) && !agree.includes(to));
+    if (missing.length) out.push(`${f.optIn === "web" ? "Your form" : "The page that shows how people agree"}: we don't see a link to the ${missing.map(([what, to]) => `${what} you gave (${to})`).join(" or the ")}. The carriers want the same links there as here, near the words.`);
+  }
   return out;
 }
 
@@ -207,7 +228,7 @@ ${problem}${top ? `<div class="box">${e(top)}</div>` : ""}${Object.keys(errors).
 <h2>The business</h2>
 ${select("kind", "What is it?", Object.entries(KINDS).map(([k, v]) => [k, v.label]))}
 ${text("legalName", "Legal name", "Letter for letter as on the register's or the tax office's document. Just you: your own name.")}
-${text("regNumber", "Tax or registration number", "US: the EIN. Canada: the Business Number. Elsewhere: the VAT number as the tax office knows it (in the EU: as it shows in VIES), or the number in the company register. Just you: leave it empty.")}
+${text("regNumber", "Tax or registration number", "US: the EIN. Canada: the Business Number. Elsewhere: the VAT number as the tax office knows it (in the EU: as it shows in VIES), or the number in the company register. The carriers refuse a business without it. Just you: leave it empty.")}
 ${select("industry", "What kind of business?", INDUSTRIES.map((i) => [i, words(i)]))}
 ${text("website", "Website", "It must open for everyone and show this business's name.")}
 <h2>The registered address</h2>
@@ -222,7 +243,8 @@ ${text("email", "Email", "Best at the business's own domain.")}${text("phone", "
 ${select("volume", "About how many texts a month?", VOLUMES.map((v) => [v, v]))}
 ${select("optIn", "How do people agree to get texts?", Object.entries(OPT_INS).map(([k, o]) => [k, o.label]))}
 ${text("optInUrl", "Where can the carriers see that?", "The page with the form, or the page that shows the number to text. In person or on paper: a public link to the words you say, or a photo of the form.")}
-${text("privacyUrl", "Your privacy page")}${text("termsUrl", "Your terms page")}
+<label>The words people agree to<small>Does that page show them already? Paste them here exactly, with the links written out: the carriers get this text and compare. Not yet: leave it empty, and the next page gives you the words.</small><textarea name="consent" maxlength="900">${e(f.consent ?? "")}</textarea>${err("consent")}</label>
+${text("privacyUrl", "Your privacy page", "The same page your form links to.")}${text("termsUrl", "Your terms page", "The same page your form links to.")}
 <p class="can">No such pages yet? Ask your AI: “make our site ready for texting US numbers”.</p>
 <h2>The number</h2>
 <fieldset>${err("number")}${([["auto", "Pick what fits best (we say which on the next page)"], ["local", "A normal US number"], ["tollfree", "A US toll-free number, like 833"]] as const).map(([v, l]) => `<label class="pick"><input type="radio" name="number" value="${v}"${(f.number ?? "auto") === v ? " checked" : ""}> ${e(l)}</label>`).join("")}</fieldset>
@@ -241,7 +263,7 @@ ${error ? `<div class="box">${e(error)}</div>` : ""}
 <p class="muted">${e(f.legalName)}${f.regNumber ? `, ${e(f.regNumber)}` : ""}, ${e(f.street)}, ${e(f.city)}, ${e(countryName(f.country))}. Represented by ${e(f.firstName)} ${e(f.lastName)}.</p>
 ${missing.length ? `<div class="box"><b>Fix this first, or the carriers will likely say no:</b><ul>${missing.map((m) => `<li>${e(m)}</li>`).join("")}</ul></div>` : ""}
 <h2>What people agree to</h2>
-<p class="can">Put these words ${f.optIn === "web" ? "next to the box in your form" : f.optIn === "paper" ? "on the form" : f.optIn === "text" ? "where you show your number" : "in what you say"}:</p>
+<p class="can">${f.consent ? "Your own words. Keep them exactly like this" : "Put exactly these words"} ${f.optIn === "web" ? "next to the box in your form" : f.optIn === "paper" ? "on the form" : f.optIn === "text" ? "where you show your number" : "in what you say"}:</p>
 <div class="ai">${e(consentWords(f))}</div>
 <form method="post">
 <input type="hidden" name="seen" value="${e(seen)}"><input type="hidden" name="cents" value="${Math.round(q.totalUsd * 100)}">

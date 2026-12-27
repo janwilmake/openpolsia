@@ -96,7 +96,7 @@ const sites: Record<string, string> = {
   "https://acme-widgets.com/": "<h1>Acme</h1>",
   "https://acme-widgets.com/privacy": `<p>${"We keep little. ".repeat(10)} We do not sell or share your SMS opt-in data or personal information with third parties for marketing purposes.</p>`,
   "https://acme-widgets.com/terms": `<p>${"Fair terms. ".repeat(10)} Message and data rates may apply. Reply HELP for help or STOP to opt out.</p>`,
-  "https://acme-widgets.com/contact": `<p>${"Write to us. ".repeat(10)} Reply STOP to opt out.</p>`
+  "https://acme-widgets.com/contact": `<p>${"Write to us. ".repeat(10)}</p><p>I agree to get text messages from Acme Widgets LLC: answers to questions and reminders of appointments and bookings. Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to opt out. <a href="/terms">Terms</a> <a href="/privacy">Privacy</a></p>`
 };
 
 globalThis.fetch = (async (input: any, init?: any) => {
@@ -636,6 +636,41 @@ await test("moved to another company: the registration goes along, its facts rea
   assert.equal(await textingRow(env.DB, "c1"), null);
   assert.ok(await phone.closePhone(env, "c2", "closed by the founder"));
   assert.deepEqual(q(db, `SELECT * FROM phone_texting`), []);
+});
+
+await test("the words people agree to: their own go to the carriers exactly; not on the page, or other links there: said; changed only in the review: refused", async () => {
+  const own = "I agree to get text messages from Acme Widgets LLC (Acmely): reminders of the call I book here and follow-ups on it. Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to opt out. Optional: you can book without it. Terms: https://acme-widgets.com/terms Privacy: https://acme-widgets.com/privacy";
+  const was = sites["https://acme-widgets.com/contact"];
+  const shown = (words: string, privacy = "/privacy") => `<form><label><input type="checkbox"> ${words.replace("Terms: https://acme-widgets.com/terms Privacy: https://acme-widgets.com/privacy", `<a href="https://acme-widgets.com/terms/">Terms</a>, <a class="x" href="${privacy}">Privacy</a>`)}</label></form>`;
+  try {
+    const { env } = await company();
+    sites["https://acme-widgets.com/contact"] = shown(own);
+    const rev = await page(env, { form: { ...US, consent: own, go: "review" } });
+    assert.doesNotMatch(rev.html, /Fix this first/, plain(rev.html).slice(0, 3000));
+    const flow = area(rev.html, "flow")[0];
+    assert.ok(flow.includes(`"${own}"`));
+    const form = { go: "yes", seen: hidden(rev.html, "seen"), cents: hidden(rev.html, "cents"), description: area(rev.html, "description")[0], flow, sample: area(rev.html, "sample"), confirm: area(rev.html, "confirm")[0] };
+    const other = await page(env, { form: { ...form, flow: flow.replace("(Acmely)", "") } });
+    assert.match(plain(other.html), /exactly as on your page/);
+    form.seen = hidden(other.html, "seen");
+    assert.equal((await page(env, { form })).status, 303);
+    await Promise.all(waits);
+    tw.brands[0].status = "APPROVED";
+    await hours(env, Date.now() + HOUR, 2);
+    assert.ok(calls(CAMPAIGN)[0].form.get("MessageFlow")!.includes(own));
+
+    const b = await company();
+    assert.match(plain((await page(b.env, { form: { ...US, go: "review" } })).html), /don't see the words below on it/, "ours aren't on it");
+    sites["https://acme-widgets.com/contact"] = shown(own, "https://acme-widgets.com/old-privacy");
+    const links = plain((await page(b.env, { form: { ...US, consent: own, go: "review" } })).html);
+    assert.match(links, /don't see a link to the privacy page you gave/);
+    assert.doesNotMatch(links, /terms page you gave|don't see the words/);
+    const short = plain((await page(b.env, { form: { ...US, consent: "I agree to get text messages about my repair from the shop.", go: "review" } })).html);
+    assert.match(short, /also want .*STOP.*HELP.*rates.*how often.*terms.*privacy.*Acme Widgets LLC/);
+    assert.match((await page(b.env, { form: { ...US, consent: "x".repeat(950), go: "review" } })).html, /At most 900/);
+  } finally {
+    sites["https://acme-widgets.com/contact"] = was;
+  }
 });
 
 // ---------- Another owner, refusals, emails, the end ----------

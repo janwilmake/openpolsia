@@ -108,6 +108,8 @@ export interface Facts {
   about: string;
   optIn: OptIn;
   optInUrl: string;
+  /** The words people agree to, when they have their own already; empty: ours (consentWords) */
+  consent?: string;
   privacyUrl: string;
   termsUrl: string;
   volume: string;
@@ -161,6 +163,7 @@ export function readFacts(get: (k: string) => string, all: (k: string) => string
     about: t("about", 600),
     optIn: pick("optIn", Object.keys(OPT_INS) as OptIn[], "web"),
     optInUrl: t("optInUrl", 400),
+    consent: t("consent", 900).replace(/\s+/g, " "),
     privacyUrl: t("privacyUrl", 400),
     termsUrl: t("termsUrl", 400),
     volume: pick("volume", VOLUMES, "100"),
@@ -181,6 +184,8 @@ export function readFacts(get: (k: string) => string, all: (k: string) => string
     else errors[k] = "A web address anyone can open, with https.";
   }
   if (!facts.uses.length) errors.uses = "Pick at least one.";
+  if (facts.consent && facts.consent.length < 40) errors.consent = "The whole text, word for word, or leave it empty.";
+  if (get("consent").trim().length > 900) errors.consent = "At most 900 characters: the carriers read it with how people agree.";
   if (facts.about.length < 15) errors.about = "One or two sentences: who you text, and about what.";
   if (facts.kind !== "person") {
     const digits = facts.regNumber.replace(/\D/g, "");
@@ -207,9 +212,9 @@ export function routeFor(f: Pick<Facts, "kind" | "country" | "number">, trustHub
   return f.country === "US" || f.country === "CA" ? "local" : "tollfree";
 }
 
-/** What people agree to: the words to put next to the box, or to say. */
-export const consentWords = (f: Pick<Facts, "legalName" | "uses" | "privacyUrl" | "termsUrl">): string =>
-  `I agree to get text messages from ${f.legalName}: ${whatList(f.uses)}. Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to opt out. Terms: ${f.termsUrl} Privacy: ${f.privacyUrl}`;
+/** What people agree to, the same on their page and at the carriers: their own words, else ours to put next to the box, or to say. */
+export const consentWords = (f: Pick<Facts, "legalName" | "uses" | "privacyUrl" | "termsUrl" | "consent">): string =>
+  f.consent || `I agree to get text messages from ${f.legalName}: ${whatList(f.uses)}. Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to opt out. Terms: ${f.termsUrl} Privacy: ${f.privacyUrl}`;
 /** What the carriers look for in the privacy statement */
 export const PRIVACY_WORDS = "We do not sell or share your SMS opt-in data or personal information with third parties for marketing purposes.";
 
@@ -232,6 +237,16 @@ export function draftTexts(f: Facts): Texts {
     samples,
     confirm: `${b}: you will get text messages from us. Message frequency varies. Message and data rates may apply. Reply HELP for help, STOP to opt out.`.slice(0, 320)
   };
+}
+
+/** The same words, whatever the quotes, spaces, or a link shown as its name */
+const bare = (s: string) => s.toLowerCase().replace(/https?:\/\/\S+/g, " ").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+export const holdsWords = (text: string, words: string): boolean => ` ${bare(text)} `.includes(` ${bare(words)} `);
+/** What the carriers want in the words people agree to and isn't there */
+export function consentLacks(f: Facts): string[] {
+  const w = consentWords(f);
+  const want: [RegExp, string][] = [[/\bSTOP\b/, "“Reply STOP to opt out”"], [/\bHELP\b/, "“Reply HELP for help”"], [/rates (may|might) apply/i, "“Message and data rates may apply”"], [/frequency|\bper (day|week|month|request|booking|order)\b|recurring/i, "how often (“Message frequency varies”)"], [/terms/i, "your terms"], [/privacy/i, "your privacy page"]];
+  return [...want.filter(([re]) => !re.test(w)).map(([, say]) => say), ...(holdsWords(w, f.legalName) ? [] : [`the business's name, ${f.legalName}`])];
 }
 
 export function readTexts(get: (k: string) => string, all: (k: string) => string[]): { texts: Texts; error?: string } {
