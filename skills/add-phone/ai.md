@@ -174,6 +174,11 @@ export const Calls = (Phone) =>
     forget(more, which, value) {
       this.sql.exec("UPDATE ai SET text = '', note = NULL, result = NULL, goal = CASE WHEN goal IS NULL THEN NULL ELSE '' END, may_say = NULL, to_number = NULL, " + more + " WHERE " + which, value);
     }
+    async deleteCall(id) {
+      const sid = this.row(id)?.call_sid;
+      await super.deleteCall(id);
+      if (sid) this.forget("outcome = '', mailed = 1", "call_sid = ?", sid);
+    }
     // The AI's own copy goes with the text (keepTextDays), also of a call
     // that has no text on the log page
     async alarm() {
@@ -187,6 +192,12 @@ export const Calls = (Phone) =>
       const at = Math.max(t + this.keepTextMs(), Date.now() + 100);
       const set = await this.ctx.storage.getAlarm().catch(() => 0);
       if (set === null || set > at) await this.ctx.storage.setAlarm(at).catch(() => {});
+    }
+
+    // A caller who calls on and on
+    tooOften(from) {
+      if (!AI.perCallerPerHour || !from) return false;
+      return this.sql.exec("SELECT COUNT(*) AS n FROM ai JOIN event ON event.call_sid = ai.call_sid AND event.kind = 'call' WHERE from_number = ? AND ai.at_ms > ?", from, Date.now() - 60 * MIN).toArray()[0].n >= AI.perCallerPerHour;
     }
 
     // Someone who doesn't want calls (on), or may be called again

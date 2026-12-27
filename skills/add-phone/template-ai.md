@@ -22,6 +22,7 @@ const clock = (ms) => Math.floor(ms / MIN) + ":" + String(Math.floor((ms % MIN) 
 const equal = (a, b) => a.length === b.length && [...a].reduce((d, c, i) => d | (c.charCodeAt(0) ^ b.charCodeAt(i)), 0) === 0;
 const RESULTS = ["goal reached", "goal not reached", "call back later", "wrong number", "doesn't want calls", "voicemail"];
 const NO_AI = "no AI"; // the call went as without one
+const LONG = 250 * MIN; // Twilio ends a call after 4 hours
 const FAILED = { busy: "busy", "no-answer": "no answer", failed: "the number can't be reached", canceled: "canceled" };
 
 export const Ai = (Phone, isOpen) =>
@@ -29,9 +30,9 @@ export const Ai = (Phone, isOpen) =>
     constructor(ctx, env) {
       super(ctx, env);
       // goal: a call it made; next: the number to put through to; rang: the
-      // founder's phone rang before it
+      // founder's phone rang before it; person: someone took over from it
       this.sql.exec(`CREATE TABLE IF NOT EXISTS ai (id TEXT PRIMARY KEY, call_sid TEXT, to_number TEXT, goal TEXT, may_say TEXT, rang INTEGER NOT NULL DEFAULT 0,
-  next TEXT, note TEXT, result TEXT, outcome TEXT, text TEXT, mailed INTEGER NOT NULL DEFAULT 0, over_ms INTEGER, at_ms INTEGER NOT NULL)`);
+  next TEXT, person INTEGER NOT NULL DEFAULT 0, note TEXT, result TEXT, outcome TEXT, text TEXT, mailed INTEGER NOT NULL DEFAULT 0, over_ms INTEGER, at_ms INTEGER NOT NULL)`);
       this.sql.exec("CREATE INDEX IF NOT EXISTS ai_call ON ai (call_sid)");
       // A call that was never placed (cut off in between) has no line to delete it from
       this.sql.exec("DELETE FROM ai WHERE call_sid IS NULL AND at_ms < ?", Date.now() - 60 * MIN);
@@ -73,7 +74,9 @@ export const Ai = (Phone, isOpen) =>
         // Nobody picked up (not after the AI put them through: voicemail then)
         case "/phone/after-dial": {
           const answered = (p.DialCallStatus === "completed" || p.DialCallStatus === "answered") && p.DialBridged !== "false";
-          if (AI.answer !== "missed" || answered || a || this.tooOften(p.From)) break;
+          if (a) await this.person(a, answered ? 1 : 0, 5 * MIN);
+          // (completed: the caller hung up while it rang)
+          if (AI.answer !== "missed" || answered || a || p.CallStatus === "completed" || this.tooOften(p.From)) break;
           // (their own voicemail may have picked up: Twilio's recording of that isn't this call)
           const r = this.lineOf(p.CallSid);
           this.sql.exec("UPDATE event SET status = 'AI', recording_sid = NULL, seconds = NULL, next_ms = NULL WHERE id = ? AND state IS NULL", r?.id || "");
@@ -85,7 +88,9 @@ export const Ai = (Phone, isOpen) =>
         // the call (ours has ?ai=1), and one that comes when the text is done
         case "/phone/recorded": {
           const r = this.lineOf(p.CallSid);
-          if (p.RecordingSid && r && r.recording_sid !== p.RecordingSid && (url.searchParams.has("ai") ? r.written : a?.rang)) {
+          const own = url.searchParams.has("ai");
+          if (p.RecordingSid && r && r.recording_sid !== p.RecordingSid && (own ? r.written : a?.rang)) {
+            if (own) this.sql.exec("UPDATE event SET status = status || ', recording too late: deleted' WHERE id = ? AND state IS NULL AND status NOT LIKE '%too late%'", r.id);
             await this.unwanted({ RecordingSid: p.RecordingSid });
             return new Response(null, { status: 204 });
           }
@@ -192,8 +197,9 @@ export const Ai = (Phone, isOpen) =>
         this.aiSet(a.call_sid, "note", [words(args.name, 100), words(args.phone, 40), words(args.message, 2000)].filter(Boolean).join("\n"));
         return { result: "Saved. The company gets it." };
       }
-      if (name === "dont_call_again" || (name === "end_call" && args.result === "doesn't want calls")) this.aiNo(a.to_number, true);
-      if (name === "dont_call_again") {
+      const no = a.goal !== null && (name === "dont_call_again" || (name === "end_call" && args.result === "doesn't want calls"));
+      if (no) this.aiNo(a.to_number, true);
+      if (no && name !== "end_call") {
         this.aiSet(a.call_sid, "result", "doesn't want calls");
         return { result: "Noted: they aren't called again. Say so, and end the call." };
       }
@@ -202,6 +208,14 @@ export const Ai = (Phone, isOpen) =>
         return { result: "The call ends after your next sentence. Say only goodbye.", close: true };
       }
       return { result: "Not possible." };
+    }
+
+    // Someone takes over from the AI (on: 1), or nobody did (0). The recording
+    // comes when they are done, so the text waits for it
+    async person(a, on, ms) {
+      this.aiSet(a.call_sid, "person", on);
+      const r = this.lineOf(a.call_sid);
+      if (CONFIG.record && a.text !== null && r?.next_ms && !r.state && !r.written && !r.recording_sid) await this.queue(r.id, ms);
     }
 
     // The founder's phone (or who it is put through to) rings. browser.js adds
@@ -215,7 +229,10 @@ export const Ai = (Phone, isOpen) =>
     async after(a, p) {
       const how = p.AiOutcome;
       if (!a) return this.voicemail(CONFIG.voicemail);
-      if (a.next) return xml(this.ring(a.next, a, p));
+      if (a.next) {
+        await this.person(a, 1, LONG);
+        return xml(this.ring(a.next, a, p));
+      }
       const never = how === "off" || how === "without";
       const broken = how === "failed" || how === "off";
       if (broken) {
@@ -237,7 +254,10 @@ export const Ai = (Phone, isOpen) =>
         this.sql.exec("UPDATE event SET status = ? WHERE call_sid = ? AND kind = 'call'", !isOpen() ? "closed" : a.rang ? "missed" : "ringing", p.CallSid);
       }
       if (!isOpen() || a.rang) return this.voicemail(isOpen() ? CONFIG.voicemail : CONFIG.closed);
-      if (!never) return xml((how === "limit" ? say(AI.tooLong) : "") + this.ring(CONFIG.forwardTo, a, p));
+      if (!never) {
+        await this.person(a, 1, LONG);
+        return xml((how === "limit" ? say(AI.tooLong) : "") + this.ring(CONFIG.forwardTo, a, p));
+      }
       const record = CONFIG.record ? ' record="record-from-answer-dual" recordingStatusCallback="' + this.hook("/phone/recorded") + '"' : "";
       return xml(this.firstWords() + say(CONFIG.greeting) + this.ring(CONFIG.forwardTo, a, p, record));
     }
@@ -253,7 +273,7 @@ export const Ai = (Phone, isOpen) =>
       const r = this.aiDone(a.call_sid, outcome);
       if (r) this.sql.exec("UPDATE event SET seconds = COALESCE(seconds, ?) WHERE id = ?", Number(p.seconds) || 0, r.id);
       // With a recording: when that is there (or without it, if it never comes)
-      if (r && !r.written && (text || a.note || a.goal !== null)) await this.queue(r.id, !CONFIG.record || r.recording_sid ? 0 : a.next ? 180 * MIN : 5 * MIN);
+      if (r && !r.written && (text || a.note || a.goal !== null)) await this.queue(r.id, !CONFIG.record || r.recording_sid ? 0 : a.person ? LONG : 5 * MIN);
     }
 
     // ---------- The log, the files and the email (recordings.js) ----------
@@ -295,17 +315,12 @@ export const Ai = (Phone, isOpen) =>
     // The AI's own text has the right speakers. Not when a person took over: then the recording has more
     async listen(r, mp3) {
       const a = r.kind === "voicemail" ? null : this.aiOf(r.call_sid);
-      return a?.text && !a.next ? [a.text, a.note && "Message:\n" + a.note].filter(Boolean).join("\n\n") : super.listen(r, mp3);
-    }
-    async deleteCall(id) {
-      const sid = this.row(id)?.call_sid;
-      await super.deleteCall(id);
-      if (sid) this.forget("outcome = '', mailed = 1", "call_sid = ?", sid);
-    }
-
-    tooOften(from) {
-      if (!AI.perCallerPerHour || !from) return false;
-      return this.sql.exec("SELECT COUNT(*) AS n FROM ai JOIN event ON event.call_sid = ai.call_sid AND event.kind = 'call' WHERE from_number = ? AND ai.at_ms > ?", from, Date.now() - 60 * MIN).toArray()[0].n >= AI.perCallerPerHour;
+      if (!a) return super.listen(r, mp3);
+      // (in a call it made, Twilio's first channel is the customer)
+      let text = a.person ? "" : a.text;
+      if (!text) text = await super.listen({ ...r, kind: "call" }, mp3);
+      if (a.goal !== null) text = text.replace(/^(\[[\d:]+\] )Caller:/gm, "$1Customer:");
+      return [text, a.note && "Message:\n" + a.note].filter(Boolean).join("\n\n");
     }
   };
 ```
