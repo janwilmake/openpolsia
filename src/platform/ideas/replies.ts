@@ -15,7 +15,7 @@ import { fill, isLang, LANG_CODES, langTag, stringsOf } from "../strings";
 import { adminEmails, escapeHtml, type Env } from "../types";
 import { fromCloudflare, isFromOwner, strictFromAddress, type InboundMail } from "../../capabilities/email/inbound-mail";
 import { sendPlatformEmail } from "../../capabilities/email/mail";
-import { splitQuoted } from "../../capabilities/email/quoted-mail";
+import { saysForward, splitQuoted } from "../../capabilities/email/quoted-mail";
 import { ideasAddress } from "./email";
 import { stopIdeas } from "./ideas";
 import { IDEA_PATH, IDEAS_STOP_PATH } from "./links";
@@ -34,6 +34,11 @@ export const isIdeasAddress = (to: string): boolean => ALL_BRANDS.some((b) => id
 const FOOTERS = LANG_CODES.map((l) => plain(stringsOf(l).ideas.footer.replace("{stop}", stringsOf(l).ideas.stop)));
 const WROTE = /(wrote|schreef|schrieb|a écrit|escribió|escreveu)\s*:$/i;
 const FROM_US = new RegExp(`^(from|van|von|de)\\s*:\\s*"?(${ALL_BRANDS.map((b) => b.name).join("|")})\\b`, "i");
+/** Is our email's sender who a header names: by the address, by the name only without one */
+const fromUs = (from: string): boolean => {
+  const address = [...from.matchAll(/[^\s<>[\]():;,"]+@[^\s<>[\]():;,"]+/g)].at(-1)?.[0].toLowerCase();
+  return address ? ALL_BRANDS.some((b) => ideasAddress(b) === address) : FROM_US.test(`from: ${from}`);
+};
 const stopLink = (line: string) => ALL_BRANDS.some((b) => line.includes(`${b.siteDomain}${IDEAS_STOP_PATH}`));
 /** A line of the quoted email, or the one above it */
 const quoted = (line: string): boolean =>
@@ -67,11 +72,12 @@ function layoutEnd(lines: string[], end: number): number {
  *  address, in any language, or the first quoted one) or a signature, and
  *  below it, when it is sure where the quote ends: after the last marked
  *  line, or our footer */
-export function newParts(body: string): { above: string; below: string } {
-  // Someone else's email, forwarded here: nothing from its header on is the founder's
-  const mail = splitQuoted(body);
-  const other = mail.header && !mail.theirs!.split("\n", 8).some((l) => quoted(l.replace(/^[>\s]+/, "")));
-  const lines = short(other ? mail.own : String(body || "")).split("\n").map((l) => l.trim());
+export function newParts(body: string, forward = false): { above: string; below: string } {
+  // Someone else's email in it: nothing from its header on is the founder's, and nothing at all when where it starts isn't certain
+  const mail = splitQuoted(body, forward, true);
+  const other = (mail.by === "header" || mail.by === "doubt") && !fromUs(mail.from);
+  if (!mail.own && (forward || (other && mail.by === "doubt" && mail.from))) return { above: "", below: "" };
+  const lines = short(other && mail.by === "header" ? mail.own : String(body || "")).split("\n").map((l) => l.trim());
   const found = lines.findIndex((l) => quoted(l) || signature(l));
   const start = found < 0 ? lines.length : found;
   const above = lines.slice(0, start);
@@ -93,8 +99,8 @@ const tidied = (lines: string[]): string =>
     .replace(/[\p{Cf}\p{Co}]|(?!\n)\p{Cc}/gu, "")
     .trim()
     .replace(/^[.>\s]+$/, "");
-export function newText(body: string): string {
-  const { above, below } = newParts(body);
+export function newText(body: string, forward = false): string {
+  const { above, below } = newParts(body, forward);
   return [above, below].filter(Boolean).join("\n").slice(0, REPLY_MAX);
 }
 
@@ -120,10 +126,11 @@ export async function handleIdeasMail(message: ForwardableEmailMessage, env: Env
   if (automated && !message.headers.get("list-unsubscribe") && !message.headers.get("list-id") && !/no[-_.]?reply/i.test(mail.from)) return "dropped";
   const userId = automated ? null : await senderOf(env.DB, mail).catch(() => null);
   // An email of their own with only a subject. The subject of an answer is the AI's, not theirs
-  const answers = !!(mail.references || message.headers.get("in-reply-to")) || /^\s*\p{L}{2,4}\s*:/u.test(mail.subject);
+  const forward = saysForward(mail.subject);
+  const answers = forward || !!(mail.references || message.headers.get("in-reply-to")) || /^\s*\p{L}{2,4}\s*:/u.test(mail.subject);
   const own = read === null || answers ? "" : mail.subject;
-  const text = newText(mail.text) || (isStop(own) ? own : "");
-  const { above, below } = newParts(mail.text);
+  const text = newText(mail.text, forward) || (isStop(own) ? own : "");
+  const { above, below } = newParts(mail.text, forward);
   const stop = !!userId && [above || below ? "" : own, above, below].some((t) => t && isStop(t));
   let turnedOff = false;
   // Not stored: a person reads it (below)

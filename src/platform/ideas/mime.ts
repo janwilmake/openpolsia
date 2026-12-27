@@ -68,7 +68,8 @@ function fileName(disposition: string, type: string): string {
   return decodeMimeWords(param(disposition, "filename") || param(type, "name"));
 }
 
-/** Every text part that isn't an attachment, in order; files: the names of
+/** Every text part that isn't an attachment (a part of a mail with a file's
+ *  name is one, however it is shown), in order; files: the names of
  *  the attachments (not the pictures inside the text) */
 function texts(part: string, depth: number, out: { html: boolean; text: string }[], files: string[] = []): void {
   const end = part.match(/\r?\n\r?\n/);
@@ -79,7 +80,7 @@ function texts(part: string, depth: number, out: { html: boolean; text: string }
   const header = (name: string) => head.replace(/\r?\n[ \t]+/g, " ").match(new RegExp(`^${name}:[ \\t]*(.*)$`, "im"))?.[1].trim() ?? "";
   const type = header("content-type") || "text/plain";
   const disposition = header("content-disposition");
-  if (/^attachment\b/i.test(disposition) || (!/^(text|multipart)\//i.test(type) && !header("content-id"))) {
+  if (/^attachment\b/i.test(disposition) || (!/^(text|multipart)\//i.test(type) && !header("content-id")) || (depth > 0 && /^text\//i.test(type) && fileName(disposition, type))) {
     files.push(fileName(disposition, type) || "a file");
     return;
   }
@@ -104,9 +105,9 @@ const LATIN =
   "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml".split(" ");
 const ENTITIES: Record<string, string> = {
   ...Object.fromEntries(LATIN.map((name, i) => [name, String.fromCharCode(160 + i)])),
-  ...{ nbsp: " ", shy: "", amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”", ndash: "–", mdash: "—", hellip: "…", bull: "•", euro: "€", oelig: "œ", OElig: "Œ", zwnj: "", zwj: "" }
+  ...{ nbsp: " ", shy: "", amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”", ndash: "–", mdash: "—", hellip: "…", bull: "•", euro: "€", oelig: "œ", OElig: "Œ", Scaron: "Š", scaron: "š", Zcaron: "Ž", zcaron: "ž", Ccaron: "Č", ccaron: "č", Yuml: "Ÿ", colon: ":", commat: "@", zwnj: "", zwj: "" }
 };
-const unescaped = (s: string): string =>
+export const unescaped = (s: string): string =>
   s.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z][a-z0-9]{1,7}));/gi, (m, dec, hex, name) => {
     if (name) return ENTITIES[name] ?? m;
     const n = dec ? Number(dec) : parseInt(hex, 16);
@@ -150,6 +151,9 @@ const asBytes = (raw: Uint8Array): string => {
   return bytes;
 };
 
+/** The text of a received email that only has HTML */
+export const textOfHtml = (html: string): string => htmlToText(html, unescaped);
+
 /** All the text of an email to a company (its HTML part as text when there
  *  is no other) and the names of its attachments; null: not to be read */
 export function mailBody(raw: Uint8Array): { text: string; attachments: string[] } | null {
@@ -158,7 +162,7 @@ export function mailBody(raw: Uint8Array): { text: string; attachments: string[]
     const attachments: string[] = [];
     texts(asBytes(raw), 0, out, attachments);
     const written = (html: boolean) => out.find((t) => t.html === html && t.text.trim())?.text;
-    return { text: (written(false) ?? htmlToText(written(true) ?? "")).replace(/\r\n/g, "\n").trim(), attachments };
+    return { text: (written(false) ?? textOfHtml(written(true) ?? "")).replace(/\r\n/g, "\n").trim(), attachments };
   } catch (e) {
     console.error("inbound mail not read", String(e).slice(0, 120));
     return null;

@@ -71,7 +71,6 @@ import { requireDpaStrict } from "../../platform/subprocessors";
 import { withMembers } from "../../platform/members";
 import type { Env, Company } from "../../platform/types";
 import { timingSafeEqual } from "../../platform/encode";
-import { htmlToText } from "./html-text";
 import { isAutomatedEmail } from "../../platform/cards";
 import { reserveDailyLimit } from "../../platform/caps";
 import { addressIn, decodeMimeWords, recordSentFrom, resendSend, resolveFrom, verifiedMailDomains } from "./mail";
@@ -81,7 +80,7 @@ import { APP_MAILS_PER_DAY, FORWARDS_PER_DAY, routeFor } from "./mail-routes";
 import { claimAppMail, deliverToApp, emailKept, endAppMail, mailTestArrived } from "./app-email";
 import { companyAddresses } from "../../platform/hosts";
 import { companyBrand, type Brand } from "../../platform/brand";
-import { mailBody } from "../../platform/ideas/mime";
+import { mailBody, textOfHtml } from "../../platform/ideas/mime";
 import { OUTBOUND_EVENT_TYPES, appMailOff, breakerTripped, handleOutboundEvent } from "./app-mail";
 import { outreachDoor } from "./outreach";
 import { copyOf, copyRecipients, type CopyInfo } from "./copied-mail";
@@ -748,7 +747,7 @@ export function fromResend(e: ResendReceivedEmail, to: string): InboundMail {
   const headers: HeaderGetter = { get: (name) => all.get(name.toLowerCase())?.join(", ") ?? null };
   const fromHeaders = all.get("from") || [];
   const returnPath = all.get("return-path") || [];
-  const text = typeof e.text === "string" && e.text.trim() ? e.text : htmlToText(String(e.html || ""));
+  const text = typeof e.text === "string" && e.text.trim() ? e.text : textOfHtml(String(e.html || ""));
   // (not the pictures inside the text)
   const files = (Array.isArray(e.attachments) ? e.attachments : []).filter((a) => a && !(a.content_id && a.content_disposition !== "attachment")).map((a) => String(a.filename || "a file"));
   return {

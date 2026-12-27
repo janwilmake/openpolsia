@@ -247,5 +247,104 @@ await test("an email forwarded to ideas@: nothing under a header is the founder'
   assert.match(p.above, /200/);
 });
 
+// ---------- The first review (27 Dec 2026) ----------
+
+const below = `On Tue, 1 Dec 2026 at 9:00, Founder <founder@gmail.com> wrote:\n> hi`;
+await whole("a forward whose own header isn't seen: a quote further down is no border", "Fwd: P", `${TEXT}\n\n${below}`);
+await whole("... nor is a header block, under names with empty lines between", "Fwd: P", `${HI}\n\nFrom: Ann\n\nSent: Tuesday\n\nTo: Founder\n\nSubject: P\n\n${TEXT}\n\n-----Original Message-----\nFrom: Founder <founder@gmail.com>\nSent: 1 December 2026 9:00\nTo: Ann\nSubject: P\n\nhi`);
+await whole("... in a language nobody listed", "Fwd: P", `${HI}\n\nSaatjax: Ann\n\nPaevx: teisip\n\nTeemax: P\n\n${TEXT}\n\nFrom: Founder <founder@gmail.com>\nSent: 1 December 2026 9:00\nTo: Ann\nSubject: P\n\nhi`);
+await whole("... or a sender's line above it", "Fwd: P", `${HI}\n\nAnn Buyer <ann@shop.example>\nTuesday\n\n${TEXT}\n\n-----Original Message-----\nFrom: Founder <founder@gmail.com>\nSent: 1 December 2026 9:00\nTo: Ann\nSubject: P\n\nhi`);
+await whole("a reply with such a header", "Re: P", `${HI}\n\nFrom: Ann\n\nSent: Tuesday\n\nSubject: P\n\n${TEXT}\n\n${below}`);
+await split("a forward with a signature above it", "Fwd: P", `${HI}\n\nJan\nPhone: 06 1234 5678\nEmail: founder@gmail.com\nWeb: acme.example\n\n---------- Forwarded message ---------\nFrom: Ann <ann@shop.example>\nDate: Tue, Dec 1, 2026\nSubject: P\nTo: <founder@gmail.com>\n\n${TEXT}`, `${HI}\n\nJan\nPhone: 06 1234 5678\nEmail: founder@gmail.com\nWeb: acme.example`);
+
+const both = async (subject: string, html: string) => [fromResend({ id: "x", from: OWNER, subject, html, headers: { from: OWNER } }, "hello@acme.com").text, (await fromCloudflare(message(["Subject: x", "Content-Type: text/html; charset=utf-8"], html))).text];
+const entity = [
+  ["Swedish", "Fr&aring;n:", "Skickat:", "Till:", "&Auml;mne:"],
+  ["French", "De&nbsp;:", "Envoy&eacute;&nbsp;:", "&Agrave;&nbsp;:", "Objet&nbsp;:"],
+  ["Czech", "Od:", "Odesl&aacute;no:", "Komu:", "P&#345;edm&#283;t:"],
+  ["Russian by number", "&#1054;&#1090;:", "&#1054;&#1090;&#1087;&#1088;&#1072;&#1074;&#1083;&#1077;&#1085;&#1086;:", "&#x41A;&#x43E;&#x43C;&#x443;:", "&#1058;&#1077;&#1084;&#1072;:"],
+  ["a letter by a rare name", "O&dcaron;:", "Dat&ubreve;m:", "K&omacr;mu:", "T&emacr;ma:"]
+];
+for (const [lang, from, sent, to, subject] of entity) {
+  const html = `<div>Please answer this one.</div><hr><div><b>${from}</b> Ann &lt;ann@shop.example&gt;<br><b>${sent}</b> 1 12 2026 10:00<br><b>${to}</b> Founder<br><b>${subject}</b> P</div><p>SECRETWORD</p>`;
+  await test(`HTML only with letters by name or number: ${lang}`, async () => {
+    // (as it was stored before: the letters not decoded)
+    const old = `Please answer this one.\n${from} Ann <ann@shop.example>\n${sent} 1 12 2026 10:00\n${to} Founder\n${subject} P\nSECRETWORD`;
+    for (const text of [...(await both("SV: P", html)), old]) for (const prefix of ["SV: P", "Fwd: P"]) {
+      const r = await read(store(prefix, text));
+      assert.doesNotMatch(r.body.out, /SECRETWORD|Ann/, text);
+      assert.match(r.body.in, /SECRETWORD/);
+    }
+  });
+}
+await test("letters by name are decoded once", async () => {
+  for (const text of await both("x", "<p>Caf&eacute; &amp;lt;b&amp;gt; &#8364;5 &Scaron;</p>")) assert.equal(text, "Café &lt;b&gt; €5 Š");
+});
+await test("an attached text file is not the founder's text, however it is attached", async () => {
+  const file = (head: string) => `--b1\r\n${head}\r\n\r\nSECRETWORD\r\n`;
+  for (const head of ['Content-Type: text/plain; name="note.txt"\r\nContent-Disposition: inline; filename="note.txt"', 'Content-Type: text/plain; name="note.txt"', "Content-Type: text/plain\r\nContent-Disposition: inline; filename*=UTF-8''n%C3%B6te.txt"]) {
+    for (const own of ["--b1\r\nContent-Type: text/html\r\n\r\n<p>My words</p>\r\n", "--b1\r\nContent-Type: text/plain\r\n\r\n\r\n"]) {
+      const m = await fromCloudflare(message(["Subject: File", 'Content-Type: multipart/mixed; boundary="b1"'], own + file(head) + "--b1--\r\n"));
+      assert.doesNotMatch(m.text, /SECRETWORD/, head);
+      assert.equal(m.attachments?.length, 1);
+    }
+  }
+  const only = await fromCloudflare(message(["Subject: x", 'Content-Type: text/plain; name="body.txt"'], "My words"));
+  assert.equal(only.text, "My words", "a mail of one part is its text");
+});
+
+await plain("an instruction with an address and a number", "To do", "Email bob@shop.example with these 2 points:\n- the price\n- the date");
+await plain("an instruction with a date and a time", "To do", "Before 3 Jan 2027 10:00 do the following:\n- the price\n- the date");
+await plain("someone's details", "New customer", "Name: Bob\nEmail: bob@shop.example\nPhone: 06 1234 5678\n\nCall him today.");
+for (const subject of ["Todo: launch", "FYI: launch", "Q1: plan", "Shop: launch"]) await plain(`a subject with a word and a colon: ${subject}`, subject, "Move the launch to Friday.");
+
+await whole("one line that says who wrote, a header of two lines", "P", `${HI}\n\nFrom: Ann\nSubject: P\n\n${TEXT}`);
+await split("who wrote it without an address or a date, nothing marked below", "Re: P", `${HI}\n\nAnn schreef:\n\n${TEXT}`, HI);
+await split("... with a date, by name", "Re: P", `${HI}\n\nOn 1 Dec 2026, at 10:00, Ann wrote:\n\n${TEXT}`, HI);
+await split("a quote marked with |", "Re: P", `${HI}\n\nAnn schreef:\n| ${TEXT.replace(/\n/g, "\n| ")}`, HI);
+await whole("... without who wrote it", "P", `${HI}\n\n| ${TEXT.replace(/\n/g, "\n| ")}`);
+await split("a divider with a hyphen in its words", "WG: P", `${HI}\n\n-------- Weitergeleitete E-Mail --------\nVon: Ann <ann@shop.example>\nDatum: 1. Dezember 2026\n\n${TEXT}`, HI);
+await whole("stored before with the header right after the text", "FW: P", `Please answer this one.From: SECRETWORD <ann@shop.example>\nSent: 1 December 2026 10:00\nTo: Founder\nSubject: P\n\nHello`);
+for (const subject of ["Re: P", "P"]) await whole(`... after a longer text: ${subject}`, subject, `Hello there! Can you please answer this one for me today, thanks?From: SECRETWORD <ann@shop.example>\nSent: 1 December 2026 10:00\nTo: Founder\nSubject: P\n\nHello`);
+await test("a mail made to be slow, with letters that become many", async () => {
+  for (const body of ["\ufdfa".repeat(200_000), ("\ufdfa".repeat(900) + "\n").repeat(200), "a: b 2026\n".repeat(20_000), "Ann <a@b.c\n".repeat(18_000), "&#1054;".repeat(28_000), "-- a ".repeat(40_000), "---- a".repeat(33_000), "wrote ".repeat(33_000) + ":"]) {
+    const id = store("Fwd: x", body);
+    const at = performance.now();
+    await tools.readMail.execute({ id });
+    assert.ok(performance.now() - at < 400, `${JSON.stringify(body.slice(0, 12))}: ${Math.round(performance.now() - at)} ms`);
+  }
+});
+
+await test("a reply card to a founder's forward: its subject comes between markers", async () => {
+  const id = store("Fwd: SECRETWORD", gmail(TEXT));
+  const made = await tools.proposeCard.execute({ kind: "email_reply", title: "Reply", body: "", payload: { inReplyToEmailId: id, to: OWNER, body: "Hi" } });
+  assert.ok(made.card, JSON.stringify(made));
+  const listed = (await tools.listCards.execute({})).cards.find((c: any) => c.id === made.card.id);
+  for (const c of [made.card, listed]) {
+    assert.match(parts(c.payload.subject).in, /SECRETWORD/);
+    assert.equal(parts(c.payload.subject).out, "");
+    assert.equal(c.payload.body, "Hi");
+  }
+});
+
+// ---------- Mail to ideas@ ----------
+
+await test("ideas@: the founder's own list is kept", () => {
+  const list = "First idea: yes, start 4 January 2027\nSecond idea: no\nThird idea: maybe later";
+  assert.equal(newParts(list).above, list);
+});
+await test("ideas@: only the sender's own line says it is our email", () => {
+  for (const [from, subject] of [["Ann <ann@shop.example>", "Re: ideas@openpolsia.com"], ["Firmkit <ann@shop.example>", "P"], ["ideas@openpolsia.com <ann@shop.example>", "P"]]) {
+    const p = newParts(`Mine\n\nFrom: ${from}\nSent: 1 December 2026 10:00\nTo: Founder\nSubject: ${subject}\n\nHello\n> x\nSECRETWORD`);
+    assert.deepEqual(p, { above: "Mine", below: "" }, from + subject);
+  }
+  const ours = newParts(`Mine\n\nFrom: OpenPolsia <ideas@openpolsia.com>\nSent: 1 December 2026 10:00\nTo: Founder\nSubject: ideas\n\nAn idea`);
+  assert.equal(ours.above, "Mine");
+});
+await test("ideas@: a forward without a clear border: nothing is kept", () => {
+  assert.deepEqual(newParts(`${TEXT}\n> x\nSECRETWORD`, true), { above: "", below: "" });
+  assert.deepEqual(newParts(`Hello\nFrom: Ann <ann@shop.example>\n\nSECRETWORD`), { above: "", below: "" });
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

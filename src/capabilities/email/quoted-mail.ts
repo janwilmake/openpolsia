@@ -2,18 +2,20 @@
 // wrote: a forward, or a quote under a reply. The AI gets what is above it
 // as theirs, and the rest between untrusted markers (emailRead).
 //
-// Read by its form, not by its language: mail apps translate the words, so
-// a header block is three or more "Label: value" lines in a row with an
-// address, a year or a time in them; a quote is a ">" line; what introduces
-// one ends with ":" and names an address, or a date with a time. The first of
-// these in the text counts. Everything from there on is the other's, also
-// what looks like a new header, an end or a signature: whoever wrote that
-// part chose those words.
+// Read by its form, as mail apps translate the words: a header block is three
+// or more "Label: value" lines in a row with an address, a year or a time in
+// them; a quote is a ">" line; what introduces one ends with ":" and names an
+// address, or uses a word for "wrote". The first of these in the text counts.
+// Everything from there on is the other's, also what looks like a new header,
+// an end or a signature: whoever wrote that part chose those words.
+//
+// A forward starts with its header, never with a quote's first line, and
+// nothing above it looks like another one: else its own header may be one
+// we didn't see, and what is above the border not the founder's.
 //
 // Not certain (a ">" line or a divider that nothing introduces, one header
-// line alone, a forward by its subject without any of these): `own` is ""
-// and all of it is the other's. What can't be seen is text pasted without a
-// trace.
+// line alone, a forward without a header): `own` is "" and all of it is the
+// other's. What can't be seen is text pasted without a trace.
 //
 // owner-reply.ts ownParts is another question (what of an answer goes out to
 // a customer): it must not leave out the founder's own lists, this may.
@@ -21,43 +23,68 @@
 // Not imported by cards.ts: only what an AI reads needs it, not every server
 // (scripts/app-part-test.ts).
 import { emailForAI, emailMeta, isTrustedEmail, markerLine, wrapUntrusted } from "../../platform/cards";
+import { unescaped } from "../../platform/ideas/mime";
 
 export interface QuotedMail {
   /** What the writer wrote above it, as it was */
   own: string;
   /** The rest, or null: nobody else's text in it */
   theirs: string | null;
-  /** It starts with a forward's or reply's header block, not a quote */
-  header: boolean;
+  /** What it starts with; "quote": ">" lines without a first line, "doubt":
+   *  something else that isn't certain (own is "" for both) */
+  by: "header" | "intro" | "quote" | "doubt" | null;
+  /** Who its header says it is from, "" when that isn't there */
+  from: string;
 }
 
 const LINE_END = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
 const ADDRESS = /[^\s<>@:;,]@[^\s<>@:;,]/;
+/** "<ann@shop.example>", "[mailto:...]", also broken after the "<" */
+const ANGLED = /[<[(]\s?(?:mailto:)?[^\s<>@:;,]+@[^\s<>@:;,]/i;
 const YEAR = /(?<!\p{Nd})\p{Nd}{4}(?!\p{Nd})/u;
 const TIME = /\p{Nd}{1,2}\s?[:.h]\s?\p{Nd}{2}/u;
 const LABEL = /^(\p{L}[\p{L}\p{M} .'’()/-]{0,40}):(?!\/\/)\s*(.*)$/u;
 /** ---- Forwarded message ----, in any language, also in the middle of a line */
-const DIVIDER = /-{4,}\s?\p{L}[^-]{1,80}-{4,}/u;
+const DIVIDER = /(?<!-)-{4,}\s?\p{L}.{1,80}?-{4,}/u;
 const RULE = /^[_=\-–—]{5,}$/;
-/** "From" as mail apps write it: one such line with an address is enough to doubt */
-const FROM = new Set(
-  "from|van|von|de|da|od|от|от кого|від|від кого|från|fra|frá|lähettäjä|saatja|kimden|gönderen|feladó|de la|expeditor|expéditeur|remitente|mittente|remetente|afzender|absender|avsändare|afsender|avsender|odesílatel|nadawca|отправитель|відправник|από|no|nuo|発信元|差出人|送信者|发件人|寄件者|寄件人|보낸 사람|보낸사람|מאת|من|từ|người gửi|dari|pengirim|จาก".split("|")
+/** A word without its accents, as the lists below have it */
+const bare = (s: string): string => s.trim().toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+const words = (list: string): Set<string> => new Set(list.split("|").map(bare));
+/** "From" as mail apps write it: with an address, or another label under it, enough to doubt */
+const FROM = words(
+  "from|van|von|de|da|od|от|от кого|від|від кого|från|fra|frá|lähettäjä|saatja|kimden|gönderen|feladó|de la|expeditor|expéditeur|remitente|mittente|remetente|afzender|absender|avsändare|afsender|avsender|odesílatel|nadawca|отправитель|відправник|από|no|nuo|発信元|差出人|送信者|发件人|寄件者|寄件人|보낸 사람|보낸사람|מאת|من|từ|người gửi|dari|pengirim|จาก"
 );
+/** Someone's details, in a signature or a note: not a header's labels */
+const DETAILS = words("name|naam|nom|nombre|nome|company|bedrijf|firma|phone|tel|telephone|telefoon|telefon|téléphone|teléfono|telefone|mobile|mobiel|mobil|móvil|cell|fax|email|e-mail|mail|web|website|site|www|address|adres|adresse|dirección|endereço|kvk|btw|vat|iban|linkedin|whatsapp|t|m|e|w|p");
+const WROTE = /(?<!\p{L})(?:wrote|writes|schreef|schrieb|a écrit|escribió|escreveu|ha scritto|skrev|kirjoitti|napisał\(?a?\)?|napsal\(?a?\)?|написала?|пише|пишет|yazdı|írta|a scris|έγραψε|menulis|đã viết|写道|寫道|のメール|작성|כתב|كتب)(?!\p{L})/iu;
 
-/** A line as a reader sees it: no invisible characters, one form of each
- *  letter and space, no bold marks. Long lines by their start and end */
+/** A line as a reader sees it: letters written as "&#229;" (mail stored
+ *  before they were read), no invisible characters, one form of each letter
+ *  and space, no bold marks, "|" for a quote as ">" (not a table's row). Long
+ *  lines by their start and end */
+const cut = (s: string): string => (s.length > 1000 ? s.slice(0, 500) + s.slice(-500) : s);
 const plain = (line: string): string =>
-  (line.length > 1000 ? line.slice(0, 500) + line.slice(-500) : line)
-    .normalize("NFKC")
+  cut(
+    unescaped(cut(line))
+      .replace(/&([a-z])[a-z0-9]{1,30};/gi, "$1")
+      .normalize("NFKC")
+  )
     .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}*]/gu, "")
     .replace(/\s+/g, " ")
     .trim()
-    .replace(/ :/g, ":");
+    .replace(/ :/g, ":")
+    .replace(/^\|(?!.*\|$)/, ">");
 const unquoted = (line: string): string => line.replace(/^(?:> ?)+/, "");
+/** The label and value of a header line, or null: none, or someone's details */
+const labelOf = (line: string): { label: string; value: string } | null => {
+  const m = line.match(LABEL);
+  return m && !DETAILS.has(bare(m[1])) ? { label: bare(m[1]), value: m[2] } : null;
+};
 
-/** The text up to where someone else's starts, and the rest. `forward`: the
- *  mail says it is one (saysForward), so without a header all is doubtful */
-export function splitQuoted(text: string, forward = false): QuotedMail {
+/** The text up to where someone else's starts, and the rest. forward: the
+ *  mail says it is one (saysForward). lists: the founder's own lists are in
+ *  it ("First idea: yes"), so a header has a divider above it or a "From" */
+export function splitQuoted(text: string, forward = false, lists = false): QuotedMail {
   const body = String(text || "");
   const lines: string[] = [];
   const starts: number[] = [];
@@ -67,35 +94,50 @@ export function splitQuoted(text: string, forward = false): QuotedMail {
     lines.push(plain(body.slice(at, m.index)));
     at = m.index + m[0].length;
   }
-  const all: QuotedMail = { own: "", theirs: body, header: false };
+  const all = (by: QuotedMail["by"], from = ""): QuotedMail => ({ own: "", theirs: body, by, from });
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (!line) continue;
     const divider = DIVIDER.test(line);
     const quote = line.startsWith(">");
-    const labels = labelsFrom(lines, divider ? i + 1 : i);
-    const header = divider ? labels >= 2 : labels >= 3;
-    if (!header && !introduces(lines, i)) {
-      if (divider || quote || oneFrom(lines, i)) return all;
+    let block = headerAt(lines, divider ? i + 1 : i);
+    let header = divider ? block.n >= 2 : block.n >= 3 && (!lists || !!block.from);
+    const intro = !header && introduces(lines, i);
+    if (intro && forward) {
+      // ("Begin forwarded message:" over a quoted header)
+      const next = lines.findIndex((l, k) => k > i && !!l);
+      block = headerAt(lines, next);
+      header = block.n >= 3 && lines[next].startsWith(">");
+      if (!header) return all("doubt");
+    }
+    if (!header && !intro) {
+      if (oneFrom(lines, i)) return all("doubt", block.from || unquoted(line));
+      if (divider || quote) return all(quote ? "quote" : "doubt");
       continue;
     }
     // A divider after words on the same line: where it starts isn't clear
-    if (divider && !/^(?:> ?)*-/.test(line)) return all;
+    if (divider && !/^(?:> ?)*-/.test(line)) return all("doubt", block.from);
+    if (forward && doubtful(lines.slice(0, i))) return all("doubt", block.from);
+    // Its first line may be the end of the one above (HTML without a line end there)
+    if (header && !divider && !block.from && i && /:\s*\S/.test(lines[i - 1])) return all("doubt");
     let from = i;
     // (Outlook's line above its header)
     for (let p = i - 1; p >= 0 && (!lines[p] || RULE.test(lines[p])); p--) if (lines[p]) from = p;
-    return { own: body.slice(0, starts[from]).trimEnd(), theirs: body.slice(starts[from]), header };
+    return { own: body.slice(0, starts[from]).trimEnd(), theirs: body.slice(starts[from]), by: header ? "header" : "intro", from: block.from };
   }
-  return forward ? all : { own: body, theirs: null, header: false };
+  return forward ? all("doubt") : { own: body, theirs: null, by: null, from: "" };
 }
 
 /** How many "Label: value" lines in a row start here (one that goes on on the
- *  next line counts as one); 0 without an address, a year or a time in them */
-function labelsFrom(lines: string[], start: number): number {
+ *  next line counts as one), 0 without an address, a year or a time in them;
+ *  and who its first "From" names */
+function headerAt(lines: string[], start: number): { n: number; from: string } {
   let n = 0;
   let other = 0;
   let known = false;
-  for (let i = start, seen = 0; i < lines.length && seen < 12; i++) {
+  let from = "";
+  let inFrom = false;
+  for (let i = Math.max(start, 0), seen = 0; i < lines.length && seen < 12; i++) {
     const line = unquoted(lines[i]);
     // (empty lines only before the first, under a divider, or in a quote)
     if (!line) {
@@ -104,40 +146,59 @@ function labelsFrom(lines: string[], start: number): number {
       continue;
     }
     seen++;
-    if (LABEL.test(line)) {
+    const l = labelOf(line);
+    if (l) {
       n++;
       other = 0;
-    } else if (!n || ++other > 2) break;
+      inFrom = !from && FROM.has(l.label);
+      if (inFrom) from = l.value || " ";
+    } else {
+      if (!n || ++other > 2) break;
+      if (inFrom) from += ` ${line}`;
+    }
     known ||= ADDRESS.test(line) || YEAR.test(line) || TIME.test(line);
   }
-  return known ? n : 0;
+  return { n: known ? n : 0, from: from.trim() };
 }
 
 /** Does a quote's first line start here ("On <date>, Ann <address> wrote:"),
  *  over at most three lines? With a ">" line under it anything that ends
- *  with ":" is one */
+ *  with ":" is one; without, not every line with an address or a date and a
+ *  ":" is ("Email bob@shop.example with these 2 points:") */
 function introduces(lines: string[], i: number): boolean {
   if (lines[i].startsWith(">")) return false;
   let text = "";
   for (let j = i; j < i + 3 && j < lines.length && lines[j] && !lines[j].startsWith(">"); j++) {
     text += (text ? " " : "") + lines[j];
-    const names = ADDRESS.test(text) || (YEAR.test(text) && TIME.test(text));
     const ends = text.endsWith(":");
-    if (ends && names && /\p{Nd}/u.test(text)) return true;
+    const digits = /\p{Nd}/u.test(text);
+    const when = YEAR.test(text) && TIME.test(text);
+    if (ends && digits && (ANGLED.test(text) || (when && ADDRESS.test(text)))) return true;
+    if (ends && (j === i || YEAR.test(text)) && WROTE.test(digits ? text : text.slice(-20))) return true;
     const next = [1, 2, 3].map((k) => lines[j + k]).find(Boolean);
-    if (next?.startsWith(">") && (ends || names)) return true;
+    if (next?.startsWith(">") && (ends || when || ADDRESS.test(text))) return true;
   }
   return false;
 }
 
-/** One header line alone: "From: Ann <ann@shop.example>" */
+/** A "From" line that is no header block: with an address ("From: Ann
+ *  <ann@shop.example>"), or another label in the lines under it */
 function oneFrom(lines: string[], i: number): boolean {
-  const m = unquoted(lines[i]).match(LABEL);
-  return !!m && FROM.has(m[1].trim().toLowerCase()) && (ADDRESS.test(m[2]) || ADDRESS.test(lines[i + 1] ?? ""));
+  const l = labelOf(unquoted(lines[i]));
+  if (!l || !FROM.has(l.label)) return false;
+  if (ADDRESS.test(l.value) || ADDRESS.test(lines[i + 1] ?? "")) return true;
+  return lines.slice(i + 1, i + 6).filter(Boolean).slice(0, 3).some((x) => !!labelOf(unquoted(x)));
+}
+
+/** Does the text above a forward's header look like it has one of its own:
+ *  a "From" line, two labels, or someone's name with an address? */
+function doubtful(above: string[]): boolean {
+  const labels = above.map((l) => labelOf(unquoted(l))).filter((l) => l?.value);
+  return labels.length > 1 || labels.some((l) => FROM.has(l!.label)) || above.some((l) => ANGLED.test(l));
 }
 
 const REPLY = "re|aw|antw|antwort|sv|vs|odp|res|rif|ref|ynt|vá|vast|atb|ats|απ|回复|回覆|答复|返信|답장|רד|השב";
-const FORWARDED = "forward|forwarded|doorgestuurd|doorst|weitergeleitet|transféré|reenviado|encaminhada|inoltrato|inoltro|переслано|转发|轉寄|転送|전달|הועבר";
+const FORWARDED = "fwd|fw|fvs|wg|tr|rv|enc|i|pd|vl|vb|vbs|ilt|πρθ|tov|пер|fs|trs|reenv|videresendt|videresend|vidarebefordrat|vidarebefordran|välitetty|přeposláno|przekazano|továbbítva|iletildi|forward|forwarded|doorgestuurd|doorst|weitergeleitet|transféré|reenviado|encaminhada|inoltrato|inoltro|переслано|转发|轉寄|転送|전달|הועבר";
 const prefixes = (subject: string): string[] => {
   const found: string[] = [];
   let s = plain(subject).toLowerCase().slice(0, 300);
@@ -145,17 +206,20 @@ const prefixes = (subject: string): string[] => {
   for (let m; found.length < 10 && (m = s.match(/^[[(\s]*([\p{L}\p{M}]{1,16})\s?(?:[[(]\d+[\])])?:/u)); s = s.slice(m[0].length)) found.push(m[1]);
   return found;
 };
-const isReply = (p: string) => REPLY.split("|").includes(p);
+const REPLIES = words(REPLY);
+const FORWARDS = words(FORWARDED);
 
-/** Does the subject say the mail is a forward: a word for it, or a short
- *  prefix ("WG:", "TR:") that isn't one for a reply. Anywhere in it for the
- *  usual ones ("Re: Fwd: ...", "[ticket 12] Fwd: ...") */
+/** Does the subject say the mail is a forward, in the words mail apps use
+ *  ("WG:", "TR:")? Anywhere in it for the usual ones ("Re: Fwd: ...",
+ *  "[ticket 12] Fwd: ..."). "Todo: launch" is the founder's own */
 export const saysForward = (subject: unknown): boolean => {
   const s = String(subject || "");
-  return prefixes(s).some((p) => !isReply(p) && ([...p].length <= 4 || FORWARDED.split("|").includes(p))) || /(?:^|[^\p{L}])(?:fwd?|fw)\s*:/iu.test(plain(s));
+  return prefixes(s).some((p) => FORWARDS.has(bare(p))) || /(?:^|[^\p{L}])(?:fwd?|fw)\s*:/iu.test(plain(s));
 };
 /** ... or an answer or a forward: then its words can be the other's */
-export const saysThread = (subject: unknown): boolean => saysForward(subject) || prefixes(String(subject || "")).some(isReply);
+export const saysThread = (subject: unknown): boolean => saysForward(subject) || prefixes(String(subject || "")).some((p) => REPLIES.has(bare(p)));
+/** A subject we made or got: an answer's or a forward's between markers */
+export const subjectForAI = (subject: string, of: string): string => (saysThread(subject) ? wrapUntrusted(`subject of ${of}, maybe someone else's words`, subject) : subject);
 
 /** An email as listMail and readMail (`full`) return it. The company's own
  *  and the founder's as it is stored, but what they forwarded or quoted in it
