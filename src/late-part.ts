@@ -92,3 +92,5 @@ export { publishSource, sourceLeakError, sourceFirst, SOURCE_DEPLOY_NOTE, source
 export { indexedProvenance, provenanceIndexKey, writeProvenanceIndex } from "./capabilities/hosting/provenance-index";
 // Cards given on /billing, and a monthly top-up whose card is gone (wallet-stripe.ts and monthly-topup.ts, from Stripe's events)
 export { monthlyCardGone, setMainCard, settleCard } from "./capabilities/payments/main-card";
+// An event booked while its company's payments moved (stripe-connect.ts handleConnectWebhook)
+export { movedMeanwhile } from "./capabilities/payments/stripe-move";

@@ -1148,7 +1148,7 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
         ? await soldNowBy(env.DB, event.account, soldBy)
         : (await env.DB.prepare("SELECT company_id FROM stripe_account WHERE account_id = ? AND mode = ?").bind(event.account, mode).first<{ company_id: string }>())?.company_id;
       const under = (await env.DB.prepare("SELECT company_id FROM stripe_event WHERE id = ?").bind(event.id).first<{ company_id: string }>())?.company_id;
-      if (now && under && now !== under) await movedMeanwhile(env.DB, mode, under, now, event);
+      if (now && under && now !== under) await (await late()).movedMeanwhile(env.DB, mode, under, now, event);
       if (now) company.company_id = now;
     } catch (e) {
       console.error("stripe event not counted for the company it moved to", event.id, String((e as Error)?.message || e).slice(0, 200));
@@ -1257,20 +1257,6 @@ export async function addRevenue(db: D1Database, companyId: string, mode: Stripe
       .bind(o.charge, companyId, mode, currency, o.amount, now, now)
       .run();
   }
-}
-
-/** An event booked under a company whose payments had moved by then: its
- *  charge's rows and the fee months marked due, and the amounts, in the new one. */
-async function movedMeanwhile(db: D1Database, mode: StripeMode, from: string, to: string, event: any): Promise<void> {
-  const o = event?.data?.object;
-  const charge = o?.object === "charge" ? o.id : o?.charge;
-  if (typeof charge === "string")
-    await db.batch(["stripe_charge", "stripe_dispute_lost", "stripe_fee_return_problem"].map((t) => db.prepare(`UPDATE ${t} SET company_id = ? WHERE company_id = ? AND mode = ? AND charge_id = ?`).bind(to, from, mode, charge)));
-  await addRevenue(db, to, mode, event);
-  const { results } = await db.prepare("SELECT month FROM stripe_fee_month WHERE company_id = ? AND mode = ? AND state = 'due'").bind(from, mode).all<{ month: string }>();
-  for (const m of results ?? []) await markFeeMonthDue(db, to, mode, m.month);
-  // (last: until then the event sent again does all of this again)
-  await db.prepare("UPDATE stripe_event SET company_id = ? WHERE id = ? AND company_id = ?").bind(to, event.id, from).run();
 }
 
 /** Did a refund of this charge fail before (an event of the last 7 days)? */

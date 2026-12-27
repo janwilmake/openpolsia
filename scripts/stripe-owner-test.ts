@@ -1789,7 +1789,9 @@ await test("a delivery given up because the app had moved already goes to it whe
   w.targets.c2 = [{ app: "shop", env: "production" }];
   w.targets.c1 = [];
   await movePaymentsHistory(w.env, plan, new Date(Date.now() - 7 * 86400_000).toISOString());
+  // (asked by the cron, delivered by its next run)
   await retryStripeDeliveries(w.env, Date.now() + 3600_000);
+  await retryStripeDeliveries(w.env, Date.now() + 2 * 3600_000);
   const of = (id: string) => w.q("SELECT company_id, app, status FROM stripe_delivery WHERE event_id = ? ORDER BY app", id).map((r) => `${r.company_id} ${r.app} ${r.status}`);
   assert.deepEqual([of("evt_gone"), of("evt_refused")], [["c2 shop delivered"], ["c2 shop failed"]]);
   assert.ok(of("evt_two").includes("c2 shop failed"));

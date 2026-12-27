@@ -657,6 +657,20 @@ export async function movePaymentsHistory(env: Env, p: PaymentsMovePlan, since: 
   }
 }
 
+/** An event booked under a company whose payments had moved by then: its
+ *  charge's rows and the fee months marked due, and the amounts, in the new one. */
+export async function movedMeanwhile(db: D1Database, mode: StripeMode, from: string, to: string, event: any): Promise<void> {
+  const o = event?.data?.object;
+  const charge = o?.object === "charge" ? o.id : o?.charge;
+  if (typeof charge === "string")
+    await db.batch(["stripe_charge", "stripe_dispute_lost", "stripe_fee_return_problem"].map((t) => db.prepare(`UPDATE ${t} SET company_id = ? WHERE company_id = ? AND mode = ? AND charge_id = ?`).bind(to, from, mode, charge)));
+  await addRevenue(db, to, mode, event);
+  const { results } = await db.prepare("SELECT month FROM stripe_fee_month WHERE company_id = ? AND mode = ? AND state = 'due'").bind(from, mode).all<{ month: string }>();
+  for (const m of results ?? []) await markFeeMonthDue(db, to, mode, m.month);
+  // (last: until then the event sent again does all of this again)
+  await db.prepare("UPDATE stripe_event SET company_id = ? WHERE id = ? AND company_id = ?").bind(to, event.id, from).run();
+}
+
 /** Stripe's tag on each moved account names the new company, so the source
  *  never finds it as its own again (stripe-connect.ts findAccountAtStripe).
  *  Returns the accounts it couldn't tag. */
