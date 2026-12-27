@@ -6,7 +6,7 @@
 // and Twilio's copy; an older phone app gets the new version with its data.
 // The app runs as deployed (app-fakes.ts); Twilio, Resend, env.AI and
 // env.FILES are faked, the clock is moved. Any other request fails.
-// Run: node scripts/check.mjs phone-recordings
+// Run: node scripts/check.mjs phone
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
