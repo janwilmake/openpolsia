@@ -991,7 +991,7 @@ await test("the terms of 2027-02-01-e: 2027-02-01-f plus only the use of X, paid
   assert.ok(notice.includes(`From ${X_FROM_LABEL} it comes from your wallet`) && notice.includes("/terms/2027-02-01-e"));
 });
 
-await test("the terms of 2027-02-01-f: 2027-02-01-d (published, locked from its date) plus only what measuring the setup plan keeps and the texts we send people who asked for them, word for word the live page's; its date in one place, the files say the same day", async () => {
+await test("the terms of 2027-02-01-f: 2027-02-01-d (published, locked from its date) plus only what measuring the setup plan keeps, the texts we send people who asked for them (word for word the live page's) and registering to text US numbers; its date in one place, the files say the same day", async () => {
   const at = Date.parse(SETUP_MEASURE_TERMS.effectiveAt);
   const day = new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
   const raw = (f: string) => readFileSync(join(ROOT, `public/${f}.html`), "utf8");
@@ -1016,7 +1016,11 @@ await test("the terms of 2027-02-01-f: 2027-02-01-d (published, locked from its 
   assert.match(raw("privacy-2027-02-01-f"), /when it was planned \(its place, and whether you, a teammate, a routine or our default chose it\), done or dropped, and two 14-day totals around it of the company's visitors, form submissions and payments \(how many, and what they brought per currency\)/);
   assert.match(raw("privacy-2027-02-01-f"), /Nothing about a visitor or customer: no names, emails or ids\. Until the company is deleted\./);
   const twilio = "; and the texts you asked us for (section 2, &ldquo;Texts from us&rdquo;)";
-  assert.equal(added.reduce((h, [r, was]) => h.replace(r, was), back(raw("privacy-2027-02-01-f"))).replace(twilio, ""), raw("privacy-2027-02-01-d"));
+  // Registering to text US numbers: there before it opens, so the version people read then has it
+  const register = /\n {6}<li id="texting-registration"><strong>Registering to text US numbers\.<\/strong> Once we offer this, [^\n]*<\/li>/;
+  assert.ok(register.test(raw("privacy-2027-02-01-f")));
+  assert.equal(raw("privacy-2027-02-01-e").match(register)?.[0], raw("privacy-2027-02-01-f").match(register)?.[0]);
+  assert.equal(added.reduce((h, [r, was]) => h.replace(r, was), back(raw("privacy-2027-02-01-f"))).replace(twilio, "").replace(register, ""), raw("privacy-2027-02-01-d"));
   const texts = / {4}<p id="texts">[\s\S]*?<\/p>\n/;
   assert.equal(raw("terms-2027-02-01-f").match(texts)?.[0], raw("terms").match(texts)?.[0], "the live terms' part on texts");
   assert.equal(back(raw("terms-2027-02-01-f")).replace(texts, "").replace("7. Email and texts<", "7. Email<"), raw("terms-2027-02-01-d"));
