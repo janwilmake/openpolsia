@@ -20,7 +20,9 @@
 //     on credit-based plans),
 //   wix.com/blog/how-to-make-a-website-with-claude-and-wix (its connector
 //     makes and hosts a site from a chat; own domain and payments need a paid
-//     Wix plan; nothing on artifacts).
+//     Wix plan; nothing on artifacts),
+//   claude.com/marketplace/connectors/wix (its connector also publishes a site
+//     you built with code or another AI tool).
 // Read them again before changing a row. Our side: capabilities.ts,
 // clients.ts (/claude) and the price markers (price-pages.ts).
 //
@@ -39,7 +41,7 @@ const GET_STARTED = `<a class="btn btn-ink" href="/start">Get started</a>`;
 const ROWS: [string, string, string, string][] = [
   ["What you get", "One page (an artifact), shared by link; on Claude's Free plan only docs, slides and sheets", "A full website, at a host you choose", "A website and small apps with a database"],
   ["Your own domain", "No: people open it at Claude's link", "Yes: you connect it at your host", "Yes: free for your website; SSL included"],
-  ["Payments", "No checkout of its own", "Yes: with your own Stripe account, built in by Claude", "Yes: a Stripe account in your name, set up from the chat; you approve every live change"],
+  ["Payments", "No checkout of its own", "Yes: with your own Stripe account, built in by Claude", "Yes, with a saved card: a Stripe account in your name, set up from the chat; you approve every live change"],
   ["Email on your domain", "No", "A separate service", "Yes, with a saved card; Claude drafts the replies"],
   ["Accounts you make", "None", "A host, Stripe, email and perhaps a domain seller", "OpenPolsia, and Stripe when you sell"],
   ["Cost next to Claude", "Nothing", "The host, the domain and Stripe's fees", "Free to start; usage above {{FREE_ALLOWANCE_USD}} a month at cost + 10%. On sales: {{FEE_SALES}}"],
@@ -57,12 +59,12 @@ const STEPS: [string, string][] = [
 const ARTIFACT_WAYS: [string, string, string][] = [
   ["Embed it", "Only for an older artifact, made in a chat before 16 September 2026, on Claude's Free, Pro, Max and Ultra plans. Click “Publish”, then “Get embed code”. Paste that into the website you already have and add your site to the allowed domains.", "You have a website and want one older tool or chart on it"],
   ["Upload it to a host", "Ask Claude for the page as one HTML file, upload it to a host such as Netlify and connect your domain there. A contact form needs the host's form service (Netlify's is free on its current plans). For each change you upload the file again, or let Claude do it with the host's connector, if it has one (Netlify does).", "One page that rarely changes"],
-  ["Let Claude put it online", "With a connector that hosts sites. Wix's makes a Wix site from what you describe. With OpenPolsia (ours), ask in the same chat: “Put this page on my website, with a contact form that saves every message.” You see a preview first. Later changes are one more message.", "A page you'll keep changing, or one that needs a form, your own domain or payments"]
+  ["Let Claude put it online", "With a connector that hosts sites. Wix's can make a site from what you describe, or publish one you already built; your own domain there needs a paid Wix plan. With OpenPolsia (ours), ask in the same chat: “Put this page on my website, with a contact form that saves every message.” You see a preview first. Later changes are one more message.", "A page you'll keep changing, or one that needs a form, your own domain or payments"]
 ];
 
 const FAQ: [string, string][] = [
   ["Can Claude build a website without another tool?", "It can write one, and share it as a page with a link. For your own domain, a checkout or email, the site has to run somewhere else: a host you choose, Wix, or OpenPolsia."],
-  ["Can I put a Claude artifact on my own domain?", 'Not with Claude alone: Anthropic\'s pages on artifacts mention no own domain. You can take its code to a host, to Wix or to a connector such as OpenPolsia, or embed an older artifact in a website you have. <a href="#artifact">Three ways</a>.'],
+  ["Can I put a Claude artifact on my own domain?", 'Not with Claude alone: Anthropic\'s pages on artifacts mention no own domain. You can take its code to a host, to Wix (your own domain needs a paid plan there) or to a connector such as OpenPolsia, or embed an older artifact in a website you have. <a href="#artifact">Three ways</a>.'],
   ["Is OpenPolsia the only connector that builds a website?", `No. Wix has one too: Claude builds the site and Wix hosts it in your Wix account. Your own domain and payments need a paid Wix plan. From <a href="${WIX_PAGE}" target="_blank" rel="noopener">Wix's page</a>, read ${CHECKED}.`],
   ["Do I need to know how to code?", "Not with a connector: you ask in a chat. Claude Code with your own host gives you more control, but you look after the accounts and keys yourself."],
   ["Who owns the site, the domain and the Stripe account?", "With OpenPolsia, you do. The domain and the Stripe account are in your name, and Stripe pays out to your bank. The code is in a Git repo you can clone."],
@@ -105,7 +107,7 @@ export function claudeWebsitePage(): string {
     <h2>Already made the page in Claude? Put the artifact on your own domain</h2>
     <p class="sec-sub">An artifact you share opens at Claude's link. Three ways to get it onto your own site:</p>
     <div class="tbl"><div class="tbl-scroll"><table><tr><th>Way</th><th>How</th><th>Good for</th></tr>${ARTIFACT_WAYS.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</table></div></div>
-    <p class="legal">Parts that ask Claude something or save data depend on Claude: at Claude's link, visitors may have to sign in for them or can't use them. If you move the page to another host, ask Claude to rebuild those parts. Don't unpublish an older artifact that has saved data you need: that deletes it. From Anthropic's <a href="https://support.claude.com/en/articles/9547008-share-artifacts" target="_blank" rel="noopener">page on sharing</a> and <a href="https://support.claude.com/en/articles/17153992-what-are-artifacts-and-how-do-i-use-them" target="_blank" rel="noopener">page on artifacts</a>, Netlify's <a href="https://docs.netlify.com/manage/forms/usage-and-billing/" target="_blank" rel="noopener">page on forms</a> and <a href="${WIX_PAGE}" target="_blank" rel="noopener">Wix's page</a>, read ${CHECKED}.</p>
+    <p class="legal">Parts that ask Claude something or save data depend on Claude: at Claude's link, visitors may have to sign in for them or can't use them. If you move the page to another host, ask Claude to rebuild those parts. Don't unpublish an older artifact that has saved data you need: that deletes it. From Anthropic's <a href="https://support.claude.com/en/articles/9547008-share-artifacts" target="_blank" rel="noopener">page on sharing</a> and <a href="https://support.claude.com/en/articles/17153992-what-are-artifacts-and-how-do-i-use-them" target="_blank" rel="noopener">page on artifacts</a>, Netlify's <a href="https://docs.netlify.com/manage/forms/usage-and-billing/" target="_blank" rel="noopener">page on forms</a>, <a href="${WIX_PAGE}" target="_blank" rel="noopener">Wix's page</a> and <a href="https://claude.com/marketplace/connectors/wix" target="_blank" rel="noopener">its connector's page at Claude</a>, read ${CHECKED}.</p>
   </div></section>
   <section class="sec"><div class="wrap">
     <h2>With your own accounts</h2>
