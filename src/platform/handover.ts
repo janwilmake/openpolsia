@@ -149,6 +149,12 @@ const HANDOVER_PLAN_SET = `active = 1, activated_at = COALESCE(activated_at, ?3)
  *   or sandbox) are theirs: renewals and emails go to them, and the old
  *   owner's saved card is cleared, so it is never charged again (the new
  *   owner adds one: domain-sales.ts);
+ * - the wallet's month: a company that held nothing yet (no use, or under a
+ *   cent: usage.ts USAGE_FREE_UNDER) has no row to close afterwards, and its
+ *   next draw would open one in the new owner's name for the whole month. So
+ *   a closed one is put there, in the old owner's: nothing is held, booked or
+ *   given back on it, and the new owner pays from the next month on, as both
+ *   were told. A month with a row is booked and closed by afterTransfer;
  * - the activity says who handed it to whom (audit): the proof that what the
  *   old owner put live was the owner's (app-trust.ts), so never without the
  *   move, and no move without it;
@@ -252,6 +258,7 @@ async function handOver(
           )
         ]),
     bind(`DELETE FROM stripe_account_attempt WHERE company_id = ?2 AND mode = 'live' AND ${here}`),
+    bind(`INSERT OR IGNORE INTO wallet_month (company_id, month, user_id, closed, updated_at) SELECT ?2, substr(?3, 1, 7), ?4, 1, ?3 WHERE ${here}`),
     ...(revenue ? [bind(`${REVENUE_HANDOVER_SQL} AND ${here}`)] : []),
     // What the old owner filled in to text US numbers, and their yes to its price
     ...(texting ? NEW_OWNER_SQL.map((sql) => bind(`${sql} AND ${here}`)) : []),

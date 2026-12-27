@@ -1024,13 +1024,13 @@ await test("coming soon: the networks that wait for an approval come last, named
   tiktokStatus.everyone = tiktokOpen;
   const soon = (html: string) => [...html.matchAll(/<li class="soon">([\s\S]*?)<\/li>/g)].map((m) => m[1]);
   const html = section(await (await get("/account", "bob")).text());
-  assert.deepEqual(soon(html).map((li) => li.match(/aria-label="([^"]+)"/)?.[1]), ["TikTok: coming soon", "Threads: coming soon", "Instagram: coming soon", "Pinterest: coming soon"]);
+  assert.deepEqual(soon(html).map((li) => li.match(/aria-label="([^"]+)"/)?.[1]), ["TikTok: coming soon", "Threads: coming soon", "Instagram: coming soon", "Reddit: coming soon", "Pinterest: coming soon"]);
   assert.ok(soon(html).every((li) => li.includes(">coming soon</small>") && !/<button|<form|class="mk"|--c:/.test(li)), "nothing to click, no plus, no brand colour");
   assert.ok(html.indexOf('class="soon"') > html.lastIndexOf('class="mk"'), "after the ones that work");
   for (const n of ["instagram", "tiktok"]) assert.equal((await post("/api/account/socials", "bob", `network=${n}`)).status, 400, "nor by hand");
   await saveAccount(env, "user:bob", "pinterest", { owner: { kind: "user" }, profile: { id: "pin-bob", handle: "bob", name: "Bob" }, tokens: { access: "a", refresh: "r" }, grantId: "", connectedBy: "bob" } as any);
   const some = section(await (await get("/account", "bob")).text());
-  assert.equal(soon(some).length, 3);
+  assert.equal(soon(some).length, 4);
   main.prepare("UPDATE social_account SET last_error = 'reconnect' WHERE company_id = 'user:bob'").run();
   const again = section(await (await get("/account", "bob")).text());
   assert.match(again, /can't be connected again until Pinterest approves our app/);

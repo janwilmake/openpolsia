@@ -17,7 +17,8 @@
 //   our data says done, and the 14 days before and after once they are over
 //   (around: company_traffic_day keeps about a month, so they are kept).
 //   The facts are D1's only (readSetupFacts without the object): privacy,
-//   installable (mobile-app) and newsletter never get done_at here.
+//   installable (mobile-app), newsletter and the apps' errors (fix) never
+//   get done_at here.
 //
 // An item already done when it came in has was_open 0 (one the job saw
 // first: done when it looked): counted as done, not in the days to done nor
@@ -30,7 +31,7 @@
 // and after are the old company's visitors and payments, and its analytics
 // history stays with it too. The new company's come from its own plan.
 import { measuringOn } from "./measure-terms";
-import { readPlans, readSetupFacts, itemState, isSetupItem, SETUP_ITEM_IDS, type CompanyPlan, type SetupFacts, type SetupItemId } from "./setup-plan";
+import { readPlans, readSetupFacts, itemState, isSetupItem, SETUP_ITEM_IDS, type CompanyPlan, type PlanItem, type SetupFacts, type SetupItemId } from "./setup-plan";
 import { notEvalCompany, notEvalUser } from "./evals";
 import { trafficKeptFrom } from "../capabilities/analytics/analytics";
 import type { ContextSource } from "./company-context";
@@ -85,12 +86,13 @@ function writesFor(db: D1Database, companyId: string, plan: CompanyPlan, rows: r
   const out: D1PreparedStatement[] = [];
   const mine = new Map(rows.filter((r) => r.company_id === companyId).map((r) => [r.item, r]));
   const inPlan = new Set<string>(plan.items.map((p) => p.item));
-  const isDone = (item: SetupItemId) => !!o.facts && itemState(item, o.facts).state === "done";
+  // (with the plan's item: socials is done by its channels, as the founder sees it)
+  const isDone = (p: PlanItem) => !!o.facts && itemState(p.item, o.facts, p).state === "done";
   // (an AI plan savePlan didn't see: when it was written, not after now)
   const plannedAt = o.source !== "default" && plan.at && plan.at < now ? plan.at : now;
   plan.items.forEach((p, i) => {
     const r = mine.get(p.item);
-    const done = isDone(p.item);
+    const done = isDone(p);
     if (!r) {
       n.planned++;
       if (done) n.done++;
@@ -203,7 +205,7 @@ export async function measureSetup(env: Pick<Env, "DB">, o: { now?: number; limi
   for (let i = 0; i < cos.length; i += CHUNK) {
     const part = cos.slice(i, i + CHUNK);
     const ids = part.map((c) => c.id);
-    // (D1 only: the objects' privacy, installable and newsletter aren't asked)
+    // (D1 only: the objects' privacy, installable, newsletter and errors aren't asked)
     const facts = await readSetupFacts({ DB: db }, part, { strict: true }).catch((e) => (console.error("setup measure facts not read", String((e as Error)?.message || e).slice(0, 120)), null));
     if (!facts) {
       skipped++;
