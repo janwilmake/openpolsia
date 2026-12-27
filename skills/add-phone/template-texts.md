@@ -1,6 +1,6 @@
 # Phone app: sending texts
 
-Part of the phone app template (SKILL.md of this skill), beside the files of template.md. Copy it exactly; its settings are in config.js (textFrom, textConfirm, textsPerDay).
+Part of the phone app template (SKILL.md of this skill), beside the files of template.md. Copy it exactly; its settings are the lines about texts in config.js.
 
 ## apps/phone/texts.js
 
