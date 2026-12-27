@@ -382,6 +382,8 @@ await test("/mcp/latest nextStep: begun items, waiting ones, later, a client tha
     assert.equal((await next())?.id, "setup:booking");
     // The two new items: their own words; the object's health read
     setPlan('[{"item":"fix"},{"item":"first-customer"}]');
+    assert.equal((await next())?.id, "setup:first-customer", "the apps' errors not known: passed over");
+    objectFacts = async () => ({ privacy: false, installable: false, newsletter: null, health: "errors" });
     assert.equal((await next())?.id, "setup:fix");
     objectFacts = async () => ({ privacy: false, installable: false, newsletter: null, health: "ok" });
     assert.match((await next())?.yes, /first paying customer/);

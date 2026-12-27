@@ -231,7 +231,7 @@ export const GAPS: Record<string, Gap> = Object.fromEntries(
     g("phone", "Phone calls", "platform", [], { status: "not now" }),
     g("google-business", "Google Business Profile and reviews", "platform", [], { status: "API access applied" }),
     // Each network's real status (Firmkit company files: plans/social-and-ads.md, 18 Dec 2026; the applications: docs/social-apps/)
-    g("social-networks", "Posting on Instagram, Facebook, Threads, TikTok, YouTube, Pinterest, LinkedIn pages", "platform", ["buffer", "metricool"], {
+    g("social-networks", "Posting on Instagram, Facebook, Threads, TikTok, YouTube, Pinterest, Reddit, LinkedIn pages", "platform", ["buffer", "metricool"], {
       status: "built; each network's approval",
       networks: [
         { name: "Instagram", ids: ["instagram"], everyone: false, status: "built (posts, comments, DMs); Meta verifies our company first, then its app review" },
@@ -240,6 +240,7 @@ export const GAPS: Record<string, Gap> = Object.fromEntries(
         { name: "TikTok", ids: ["tiktok"], everyone: false, status: "test accounts only until TikTok's app review; then private posts until its audit" },
         { name: "YouTube", ids: ["youtube"], everyone: true, status: "up to 100 accounts until Google verifies the app; videos private until YouTube's audit" },
         { name: "Pinterest", ids: ["pinterest"], everyone: false, status: "built, tests only until Pinterest's full approval" },
+        { name: "Reddit", ids: ["reddit"], everyone: false, status: "built, off until Reddit grants API access" },
         { name: "LinkedIn pages", ids: ["linkedin_page"], everyone: false, status: "built, LinkedIn's approval pending" }
       ]
     }),

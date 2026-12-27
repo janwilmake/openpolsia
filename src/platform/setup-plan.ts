@@ -224,7 +224,8 @@ export function itemState(item: SetupItemId, f: SetupFacts, p?: PlanItem): { sta
       return done(false, m.dms || f.apps.includes("pipeline"), "no payment yet");
     case "fix": {
       const h = f.object?.health;
-      if (!h) return { state: "open" };
+      // No live app, or its errors couldn't be read: neither fine nor broken
+      if (!h) return { state: "open", note: "not known: no live app, or its errors weren't read" };
       if (h === "quiet") return { state: "open", note: "no visits this week to judge by" };
       return done(h === "ok", true, h === "errors" ? "visitors got server errors this week" : h === "jobs" ? "a scheduled job failed" : "new version live, watching for errors");
     }
@@ -328,12 +329,15 @@ const MARK: Record<ItemState, string> = { done: "✓", started: "…", open: "�
 /** One line of at most max characters (whole ones: an emoji isn't cut in half); not a string: "" */
 const oneLine = (v: unknown, max: number): string => (typeof v === "string" ? Array.from(v.replace(/[\u0000-\u001f\u007f\u2028\u2029\s]+/g, " ").trim()).slice(0, max).join("").trim() : "");
 
+/** The channels' lines in one: each ends its sentence ("YouTube ✓ personal. TikTok: ...") */
+const chLine = (lines: readonly string[]): string => lines.map((l, i) => (i < lines.length - 1 && !l.endsWith(".") ? `${l}.` : l)).join(" ");
+
 /** The whole plan in one line, under about 250 tokens: "✓ domain · … whatsapp: Meta reviews it · ○ booking: customers book by phone" */
 export function planLine(rows: readonly PlanRow[]): string {
   return rows
     .map((r) => {
       // socials with channels: each channel's line in place of the why (done: the same)
-      const ch = r.state !== "later" && r.channelLines?.length ? r.channelLines.join(" ") : "";
+      const ch = r.state !== "later" && r.channelLines?.length ? chLine(r.channelLines) : "";
       const why = ch ? (shownNote(r) ? `${shownNote(r)}. ${ch}` : ch) : r.state === "later" ? "not for us" : r.state === "started" ? r.note : r.state === "open" ? (r.note ?? oneLine(r.why, WHY_MAX)) : "";
       return `${MARK[r.state]} ${r.item}${why ? `: ${why}` : ""}`;
     })
@@ -564,7 +568,7 @@ const WAITING: Partial<Record<SetupItemId, readonly string[]>> = {
   payments: ["no real payment yet", "Stripe checks the details"],
   socials: ["not open to connect yet"],
   "first-customer": ["no payment yet", "can't be seen here without Stripe"],
-  fix: ["new version live, watching for errors", "no visits this week to judge by"]
+  fix: ["new version live, watching for errors", "no visits this week to judge by", "not known: no live app, or its errors weren't read"]
 };
 /** (setup-plan-test: each note here and in ITEM_STEP is one itemState gives) */
 export const WAITING_NOTES: readonly string[] = Object.values(WAITING).flat();
@@ -619,7 +623,8 @@ export async function plansNext(env: Pick<Env, "DB"> & Partial<Pick<Env, "COMPAN
     if (!plan) continue;
     const rows = planRows(plan.items, f, plan.hidden);
     // (the object's items not read: not known, never "nothing left")
-    const unknown = f.object ? [] : rows.filter((r) => OBJECT_ITEMS.includes(r.item) && (r.state === "open" || r.state === "started")).map((r) => r.item);
+    // (fix too when the object was read but not its apps' errors)
+    const unknown = rows.filter((r) => (r.state === "open" || r.state === "started") && (f.object ? r.item === "fix" && !f.object.health : OBJECT_ITEMS.includes(r.item))).map((r) => r.item);
     out.set(c.id, { next: planNext(rows, { objectRead: !!f.object }), none: !plan.items.length, unknown });
   }
   return out;

@@ -40,6 +40,8 @@ const ROOT = process.env.OP_ROOT || process.cwd();
 // TikTok as it will be once its app review passes (business-fit.ts says no today): its sign-in stays tested
 const tiktokStatus = GAPS["social-networks"].networks!.find((n) => n.ids.includes("tiktok"))!;
 tiktokStatus.everyone = true;
+// ... and Reddit once it grants API access
+GAPS["social-networks"].networks!.find((n) => n.ids.includes("reddit"))!.everyone = true;
 
 let passed = 0;
 let failed = 0;
@@ -516,7 +518,7 @@ await test("the founder: one email once everything that can be connected is (com
   // Only Reddit and X can be connected now on openpolsia.com... TikTok too (on firmkit.cc); Instagram is coming
   assert.equal(connectableByAnyone("instagram"), false);
   assert.equal(connectableByAnyone("tiktok"), true);
-  assert.equal(connectableByAnyone("reddit"), true);
+  assert.equal(connectableByAnyone("reddit"), true, "opened at the top");
   const before = mails.length;
   const connect = async (company: string, network: "x" | "reddit" | "tiktok", origin = ORIGIN) => {
     const post = await call(`${origin}${path}`, formPost(`company=${company}&network=${network}`, cookie));
