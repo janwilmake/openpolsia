@@ -683,6 +683,36 @@ await test("a month that ended under a cent is never charged, also one with a ho
   }
 });
 
+await test("stored files that will pass the cent by the month's end hold a first step while the company is still under it, so a month nobody looks at again is paid; tiny files hold nothing", async () => {
+  const real = Date.now;
+  try {
+    const start = Date.parse("2028-03-01T00:00:00Z");
+    for (const [mb, usd, hold, paid] of [[5 * 1024, 20, true, true], [5 * 1024, 0, false, false], [100, 20, false, false]] as const) {
+      Date.now = () => start;
+      const t = await centCompany(usd);
+      try {
+        t.db.exec("UPDATE usage_reconcile_run SET started_at = '2031-01-01T00:00:00.000Z', finished_at = '2031-01-01T00:00:00.000Z'");
+        t.db.prepare("INSERT OR REPLACE INTO allowance_month (user_id, month, used_micros, updated_at) VALUES ('u1', '2028-04', 2000000, '')").run();
+        t.c.apps.usage.noteStorage("r2", "", mb * 1024 ** 2, start);
+        Date.now = () => start + 3600_000;
+        const s = await t.c.apps.usageStatus(true);
+        assert.ok(s.cost > 0 && s.cost < 0.001, String(s.cost));
+        assert.equal(s.reached, false);
+        assert.ok(hold ? Math.abs(t.held() - 0.2) < 0.001 : t.held() === 0, `${mb} MB: held ${t.held()}`);
+        // Nothing until the 2nd of April
+        Date.now = () => Date.parse("2028-04-02T10:00:00Z");
+        await t.book();
+        const march = Number(q(t.db, "SELECT COALESCE(SUM(booked_micros), 0) n FROM wallet_month WHERE month = '2028-03'")[0].n) / M;
+        assert.ok(paid ? march > 0.07 && march < 0.09 : march === 0, `${mb} MB: ${march}`);
+      } finally {
+        t.c.cleanup();
+      }
+    }
+  } finally {
+    Date.now = real;
+  }
+});
+
 await test("sixty AI calls at once on a small wallet: one draw at a time, so all fit and the wallet isn't held for calls that cost cents", async () => {
   const { db, d1 } = freshDb();
   reconciledNow(db);

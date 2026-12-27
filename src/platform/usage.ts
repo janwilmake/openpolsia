@@ -262,7 +262,8 @@ export const USAGE_PRICES: Record<UsageMetric, number> = {
 export const USAGE_MARKUP_BPS = 1000;
 
 /** A paid company whose month cost less than this (USD, at our prices, before
- *  the mark-up) pays nothing and holds nothing of the wallet, and isn't
+ *  the mark-up) pays nothing and holds nothing of the wallet (but when
+ *  what it stores will pass it this month: wallet.ts wants), and isn't
  *  stopped for money, also with an empty wallet (Jan, 27 Dec 2026). From it
  *  on the whole month counts, also its first cent. Only a company with a
  *  wallet behind it (status: `w`): an account without a card can make

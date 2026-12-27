@@ -28,6 +28,7 @@ import { accountStripe, buildExport, deleteAccount } from "../src/platform/accou
 import { deleteCompanyEverything } from "../src/platform/companies";
 import { accountTools } from "../src/mcp/mcp-account";
 import { afterTransfer } from "../src/mcp/mcp-members";
+import { completeTransfer } from "../src/platform/handover";
 import { forgetPaidAccounts, isPaidCompany } from "../src/platform/paid-limits";
 import { monthOf } from "../src/platform/usage";
 import { creditPayment, drawHold, walletNumbers } from "../src/capabilities/payments/wallet";
@@ -1168,6 +1169,50 @@ await test("handed to a new owner: the payer and the right end; a payer who beco
     assert.equal(w.spent("olive"), 0, "the old owner nothing");
     if (to === "mia") near(w.spent("pete"), 2, "Pete nothing more");
     assert.equal(about().filter((m) => m.to === "pete@payer.example").length, to === "mia" ? 1 : 0, "only who no longer pays hears it");
+  }
+});
+
+await test("handed over in a month nothing was held in ($0, or under a cent) or something was: the new owner pays nothing until the next month", async () => {
+  for (const [before, payer] of [[0, false], [0.009, false], [0.05, false], [0.009, true]] as const) {
+    const what = `$${before}${payer ? ", Pete paid" : ""}`;
+    const w = payer ? await paying() : await fresh();
+    if (!payer) await w.card("olive", 50, "visa OWNERCARD");
+    await w.card("mia", 50, "visa MIACARD");
+    const month = monthOf(Date.now());
+    for (const who of ["olive", "pete", "mia"]) w.db.prepare("INSERT OR REPLACE INTO allowance_month (user_id, month, used_micros, updated_at) VALUES (?, ?, 2000000, '')").run(who, month);
+    if (before) await w.use("c1", before);
+    w.db.prepare("INSERT OR IGNORE INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'mia', 'admin', ?)").run(w.at);
+    w.db.prepare("INSERT INTO company_transfer (company_id, token_hash, from_user, to_user, created_at, expires_at) VALUES ('c1', 'th', 'olive', 'mia', ?, ?)").run(w.at, Date.now() + DAY);
+    assert.equal(await completeTransfer(w.env.DB, "c1", "nothing", "mia"), null);
+    assert.equal(w.q("SELECT 1 FROM wallet_month WHERE closed = 1").length, 0, "no handover, no closed month");
+    assert.ok(await completeTransfer(w.env.DB, "c1", "th", "mia"), what);
+    forgetPaidAccounts();
+    // (used before the steps after it are done)
+    await w.use("c1", 0.003);
+    await afterTransfer(w.env, "c1", "Acme", "olive", { id: "mia", email: "mia@new.example", name: "Mia" });
+    await w.settle();
+    await w.company("c1").appPayerChanged();
+    const s = await w.use("c1", 5);
+    assert.equal(s.reached, true, `${what}: the included amount only`);
+    const book = async () => {
+      w.company("c1").apps.usage.setWalletValue("booked_day", null);
+      await w.book("c1");
+    };
+    await book();
+    assert.equal(w.spent("mia"), 0, what);
+    assert.ok(w.spent("olive") + w.spent("pete") <= 0.054, `${what}: the old one, at most until then`);
+    assert.equal(w.q("SELECT 1 FROM wallet_month WHERE closed = 0").length, 0, what);
+    assert.equal((await walletNumbers(w.env.DB, "olive")).reserved, 0);
+    // The next month is the new owner's
+    shift = Date.parse(month + "-01T00:00:00Z") + 33 * DAY - realNow();
+    const next = monthOf(Date.now());
+    w.db.prepare("INSERT OR REPLACE INTO allowance_month (user_id, month, used_micros, updated_at) VALUES ('mia', ?, 2000000, '')").run(next);
+    await w.company("c1").apps.wallet.refresh(next, true);
+    const n = await w.use("c1", 1);
+    assert.equal(n.reached, false, `${what}: ${n.stop}`);
+    await book();
+    near(w.spent("mia"), 1, "from the next month on");
+    shift = 0;
   }
 });
 

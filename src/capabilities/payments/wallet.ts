@@ -284,7 +284,7 @@ export const ALLOWANCE = { chunk: 200_000, lowWater: 50_000 } as const;
  *  it cost so far, from $0.20 up to WALLET.chunk. So a company that used a
  *  cent holds about $0.20, not $2, and an owner with many small companies
  *  doesn't have the whole wallet held while nearly nothing is spent. One
- *  that used under a cent holds nothing (CompanyWallet.wants). */
+ *  that stays under a cent holds nothing (CompanyWallet.wants). */
 export function holdStep(cost: number): { chunk: number; lowWater: number } {
   const chunk = Math.min(WALLET.chunk, Math.max(ALLOWANCE.chunk / 1e6, cost));
   return { chunk, lowWater: (chunk * WALLET.lowWater) / WALLET.chunk };
@@ -878,7 +878,7 @@ export class CompanyWallet {
     // Both at one moment: what is used from here on is the new payer's
     const over = (inc: number) => microsOf(Math.max(0, costOf(month, inc) - inc));
     const noted = u.walletValue(`included:${month}`);
-    // (under a cent the old payer pays nothing; it is in `total`, so the new one doesn't pay it either)
+    // (under a cent the old payer pays nothing; it is in `total`, so the new one doesn't pay it either, but for its mark-up once the month passes a cent: at most $0.001)
     const before = noted === "" ? 0 : monthUse(costOf(month, Number(noted) || 0), Number(noted) || 0) - this.skip(month);
     const total = over(included);
     let booked = s.row?.booked ?? 0;
@@ -979,14 +979,17 @@ export class CompanyWallet {
   }
 
   /** Whether the budget should draw now: the wallet can give more and the
-   *  cost is close to the limit (holdStep). Never while the company used
+   *  cost is close to the limit (holdStep). Never while the company stays
    *  under a cent this month (USAGE_FREE_UNDER): that is free and a limit of
-   *  0 doesn't stop it (usage.ts status). The status that finds the cent
+   *  0 doesn't stop it (usage.ts status). What it stores now counts to the
+   *  month's end: files alone may pass the cent after the month's last look,
+   *  and without a hold nothing could be booked then. The status that finds the cent
    *  reached draws before it is counted against the limit (apps.ts
    *  usageStatus). (Jan, 27 Dec 2026: idle companies, and those with a few
    *  stored files, held $0.20 each until their month closed.) */
   wants(st: UsageStatus, now = Date.now()): boolean {
-    return !!st.wallet?.drawable && !this.unsure(now) && st.cost >= USAGE_FREE_UNDER && st.cost >= st.cap - holdStep(st.cost).lowWater;
+    const paid = () => st.cost >= USAGE_FREE_UNDER || st.cost + this.d.usage.storageRate() * Math.max(0, nextMonthStart(now) - now) >= USAGE_FREE_UNDER;
+    return !!st.wallet?.drawable && !this.unsure(now) && st.cost >= st.cap - holdStep(st.cost).lowWater && paid();
   }
 
   /** Draw a hold: enough to get a step (holdStep) above the cost, within the
