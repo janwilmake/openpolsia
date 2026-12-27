@@ -36,6 +36,7 @@ With the founder's yes on the invite text and how many: set `invite` to the numb
 // The waitlist's settings. Change them with the founder, then deployApp.
 export default {
   business: "Acme",
+  // The emails' sender name is the company's name on the platform
   product: "Acme",
   pitch: "One line: what it is and who it's for.",
   // What being early gets, only what the founder offers; empty: nothing said
@@ -174,7 +175,7 @@ export class App extends DurableObject {
       const link = `${url.origin}/me/${row.token}`;
       const confirmed = !!row.confirmed_at;
       await this.sendEmail({
-        from: `${config.business} <hello@example.com>`,
+        from: "hello@example.com",
         to: row.email,
         subject: confirmed ? `Your place on the ${config.product} waitlist` : `Confirm your place on the ${config.product} waitlist`,
         html: `<p>${confirmed ? "Here is the link to your place in line:" : "Confirm your place in line:"}</p><p><a href="${esc(link)}">${esc(link)}</a></p><p>If you didn't sign up, ignore this email: without a click you're not on the list.</p>`
@@ -226,7 +227,7 @@ export class App extends DurableObject {
     ).toArray();
     for (const row of due) {
       const sent = await this.sendEmail({
-        from: `${config.business} <hello@example.com>`,
+        from: "hello@example.com",
         to: row.email,
         subject: config.inviteSubject,
         html: `<p>${esc(config.inviteText)}</p><p><a href="${esc(config.inviteUrl)}">${esc(config.inviteUrl)}</a></p>`

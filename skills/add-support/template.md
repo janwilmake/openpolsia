@@ -8,6 +8,7 @@ Part of the add-support skill (its SKILL.md). Each block is one file of apps/sup
 // The help page's settings. Change them with the founder, then deployApp.
 export default {
   business: "Acme",
+  // The emails' sender name is the company's name on the platform
   title: "Help and contact",
   // Who gets each message by email (the reply goes to the person who wrote).
   // A topic with its own `to` goes there instead.
@@ -160,7 +161,7 @@ export class App extends DurableObject {
     if (to) {
       const first = values.message.replace(/\s+/g, " ").slice(0, 60);
       const sent = await this.sendEmail({
-        from: `${config.business} <hello@example.com>`,
+        from: "hello@example.com",
         to,
         reply_to: email,
         subject: `[${topic.label}] ${name || email}: ${first}`.replace(/[\r\n]+/g, " "),

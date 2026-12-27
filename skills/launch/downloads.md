@@ -55,7 +55,6 @@ const PRODUCT = {
   currency: "eur",
   licence: false // true: each order gets a licence key
 };
-const SHOP = "Acme"; // the name the email comes from
 const LINK_DAYS = 7; // a download link works this long
 const MAX_DOWNLOADS = 5; // per order, all its links together
 const WAIVER = "You agreed that the download starts right away and that your 14-day right of withdrawal ends when it does.";
@@ -185,7 +184,7 @@ export class App extends DurableObject {
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { Authorization: "Bearer " + this.env.RESEND_KEY, "Content-Type": "application/json", "Idempotency-Key": "download-" + order.id },
-      body: JSON.stringify({ from: `${SHOP} <onboarding@resend.dev>`, to: order.email, subject: "Your download: " + PRODUCT.name, text })
+      body: JSON.stringify({ from: "onboarding@resend.dev", to: order.email, subject: "Your download: " + PRODUCT.name, text })
     });
     if (res.ok) return true;
     console.error("email failed", res.status, (await res.text()).slice(0, 300));
@@ -261,7 +260,7 @@ function page(status, body, refresh) {
 
 ## Email
 
-The thank-you page is always the delivery: the buyer sees the link, the licence key and the waiver line there. Add `"email": true` to openpolsia.json as well: the app then gets env.RESEND_KEY and emails each buyer the link, the key, a link back to the thank-you page and the waiver confirmation, once per order. The preview emails the buyer too (an example.com address is logged, not sent); `appLogs emails` env preview shows it.
+The thank-you page is always the delivery: the buyer sees the link, the licence key and the waiver line there. Add `"email": true` to openpolsia.json: the app gets env.RESEND_KEY and emails each buyer the link, the key, a link back to the thank-you page and the waiver confirmation, once per order. The emails' sender name is the company's name on the platform. The preview emails the buyer too (an example.com address is logged, not sent); `appLogs emails` env preview shows it.
 
 ## After a sale
 
