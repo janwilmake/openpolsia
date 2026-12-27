@@ -15,9 +15,25 @@ import { listDocFiles, trashFolder } from "../files/doc-files";
 import { ensureAnalytics } from "../analytics/analytics";
 import { STATIC_SIGNUP_SQL } from "./static-signups";
 import { b64url } from "../../platform/encode";
+import { companyDo } from "../../platform/company-region";
 import { MOVE_LIMITS, err, type Err, type MoveAppRow, type MoveAs, type MoveIn, type MoveObject, type MoveOut, type MoveOutPlan, type MovePort, type MoveSecret, type MoveVersionRow } from "./app-move";
 import { copyBeat, copyState } from "./app-move-copy";
 import { errorKind } from "../../platform/log-text";
+
+/** Whether an app that came in is the one in use: the numbers or an own
+ *  domain go to it here, or the old copy is gone (its company too). Throws
+ *  when the old company doesn't answer (app-move.ts MoveIn.waits). */
+export async function cameForGood(env: MovePort["env"], companyId: string, name: string, m: { from_company: string; from_app: string | null; from_incarnation: string }): Promise<boolean> {
+  const inUse = await env.DB.prepare(
+    `SELECT 1 AS x FROM phone_number WHERE company_id = ?1 AND app = ?2 AND released_at IS NULL UNION ALL SELECT 1 FROM custom_domain WHERE company_id = ?1 AND app_name = ?2 UNION ALL SELECT 1 FROM domain_catchall WHERE company_id = ?1 AND app_name = ?2 AND state != 'removing' LIMIT 1`
+  )
+    .bind(companyId, name)
+    .first();
+  if (inUse || !(await env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?`).bind(m.from_company).first())) return true;
+  const r = await (companyDo(env, m.from_company) as unknown as { moveStep(c: string, s: string, a: Record<string, unknown>): Promise<any> }).moveStep(m.from_company, "outHas", { name: m.from_app || name, incarnation: m.from_incarnation });
+  if (typeof r?.here !== "boolean") throw new Error(String(r?.error || "no answer"));
+  return !r.here;
+}
 
 /** A short hash of a text (the plan's fingerprint). */
 function hashText(t: string): string {
@@ -320,13 +336,53 @@ export class MoveOutSteps {
     renamed?: { name: string; folder: string },
     /** A background move: its objects are read-only for long enough already */
     frozenAlready = false
-  ): Promise<{ trashId: string; documentsTrashId?: string; lateRows: string } | Err> {
+  ): Promise<Finished | Err> {
+    const ok = await this.finishable(name, incarnation, fingerprint);
+    if (isErr(ok)) return ok;
+    const taken = this.take(ok, to, signupsAfter, renamed);
+    if (!frozenAlready) await this.refreeze(ok.a);
+    return this.finished(taken, to);
+  }
+
+  /** The switch of several apps at once (a group of background moves):
+   *  every check first, then all of them go with nothing waited for in
+   *  between: all or none. rest: those left of one that was cut off (the
+   *  others are in the trash): they go without the checks. */
+  async finishAll(list: { name: string; incarnation: string; to: { slug: string; name: string }; signupsAfter: number; fingerprint: string }[], rest = false): Promise<{ done: Finished[] } | Err> {
+    const all = await Promise.all(list.map((x) => this.finishable(x.name, x.incarnation, rest ? null : x.fingerprint)));
+    const bad = all.find(isErr);
+    if (bad) return bad;
+    const ready = all as { a: MoveAppRow; plan: MoveOutPlan | Err }[];
+    // (Once more, now that all were read: none changed or was let go while another was checked)
+    for (const [i, x] of list.entries()) {
+      if (this.p.app(x.name)?.created_at !== x.incarnation) return err(`${x.name} changed meanwhile.`);
+      if (!rest && !this.o.copying(x.name)) return err(`${x.name}: the copy took longer than the freeze.`);
+      ready[i].a = this.p.app(x.name)!;
+    }
+    const taken = ready.map((r, i) => this.take(r, list[i].to, list[i].signupsAfter));
+    return { done: await Promise.all(taken.map((t, i) => this.finished(t, list[i].to))) };
+  }
+
+  /** Asked right before the switch: whether finish would take it (null: yes) */
+  async refusal(name: string, incarnation: string, fingerprint: string): Promise<Err | { ok: true }> {
+    const r = await this.finishable(name, incarnation, fingerprint);
+    return isErr(r) ? r : { ok: true };
+  }
+
+  /** Whether the app may go now: it is the one that was copied, still held
+   *  and unchanged (fingerprint null: not asked) */
+  private async finishable(name: string, incarnation: string, fingerprint: string | null): Promise<{ a: MoveAppRow; plan: MoveOutPlan | Err } | Err> {
     const a = this.p.app(name);
     if (!a || a.created_at !== incarnation) return err(`${name} changed meanwhile.`);
     // The freeze ended (too long): writes since then aren't in the copy
-    if (!this.o.copying(name)) return err(`the copy took longer than the freeze (${MOVE_LIMITS.freezeMs / 60_000} minutes).`);
-    if ((await this.fingerprint(a)) !== fingerprint) return err(`${name} changed during the copy (a document or a file was changed).`);
-    const plan = await this.plan(name);
+    if (fingerprint !== null && !this.o.copying(name)) return err(`the copy took longer than the freeze (${MOVE_LIMITS.freezeMs / 60_000} minutes).`);
+    if (fingerprint !== null && (await this.fingerprint(a)) !== fingerprint) return err(`${name} changed during the copy (a document or a file was changed).`);
+    return { a, plan: await this.plan(name) };
+  }
+
+  /** The app out, into the trash (nothing waited for in here) */
+  private take({ a, plan }: { a: MoveAppRow; plan: MoveOutPlan | Err }, to: { slug: string; name: string }, signupsAfter: number, renamed?: { name: string; folder: string }): { a: MoveAppRow; plan: MoveOutPlan | Err; trashId: string; late: Record<string, unknown>[] } {
+    const name = a.name;
     this.p.takeOut(a);
     // Its own secrets are the new company's now (kept masked here a while)
     forgetAppSecrets(this.p.sql, name);
@@ -345,16 +401,22 @@ export class MoveOutSteps {
     // visitor here (its cached record of the app), and a write then would
     // be in the old copy only. A restore from the trash unfreezes them.
     this.o.release(name);
-    if (!frozenAlready) await this.refreeze(a);
+    return { a, plan, trashId: item.id, late };
+  }
+
+  /** ... and its folder's documents after it */
+  private async finished({ a, plan, trashId, late }: ReturnType<MoveOutSteps["take"]>, to: { slug: string; name: string }): Promise<Finished> {
     let documentsTrashId: string | undefined;
     if (!("error" in plan) && !plan.folderShared) {
       // (with its images, fonts, PDFs and audio: company files, doc-files.ts)
       const d = await trashFolder({ sql: this.p.sql, env: this.p.env, companyId: await this.p.companyId() }, a.folder, { by: "move", name: `${a.folder}/ (moved to ${to.name})` }).catch(() => null);
       if (d && !("error" in d)) documentsTrashId = d.id;
     }
-    return { trashId: item.id, ...(documentsTrashId ? { documentsTrashId } : {}), lateRows: JSON.stringify({ rows: late.length ? [{ table: "static_signup", rows: late }] : [] }) };
+    return { trashId, ...(documentsTrashId ? { documentsTrashId } : {}), lateRows: JSON.stringify({ rows: late.length ? [{ table: "static_signup", rows: late }] : [] }) };
   }
 }
+
+type Finished = { trashId: string; documentsTrashId?: string; lateRows: string };
 
 /** An object stopped by Cloudflare (its CPU or memory limit, app-serve.ts
  *  plainStop), not an error of the operation itself */

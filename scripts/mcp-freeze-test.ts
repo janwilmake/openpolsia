@@ -411,6 +411,9 @@ await test('moveToCompany kind "company": out of /mcp\'s and /claude/mcp\'s list
       assert.equal(e.hides(r.name, r.args), true, `${path} ${client}: by the working tool`);
       assert.equal(e.hidesListed("moveToCompany", args), true, `${path} ${client}: by the name as called`);
       assert.equal(e.refusal(ORIGIN, "moveToCompany", args), `Invalid arguments for moveToCompany: kind "company" is not one of its values. Call moveToCompany again with one tools/list gives.`);
+      // "payments" the same: the company's Stripe account with its apps
+      if (kinds) assert.ok(!kinds.includes("payments"));
+      assert.equal(e.hides("move", { ...args, kind: "payments" }) && e.hidesListed("moveToCompany", { ...args, kind: "payments" }), true);
       // (another kind goes through)
       assert.equal(e.hidesListed("moveToCompany", { ...args, kind: "app" }) || e.hides("move", { ...args, kind: "app" }), false);
       const files = (await servedSkills(undefined, e)).flatMap((s) => s.files.map((f) => `${s.name}/${f.path}`));
@@ -419,7 +422,7 @@ await test('moveToCompany kind "company": out of /mcp\'s and /claude/mcp\'s list
     }
   }
   const latest = editionsOf(editionIds(MCP_LATEST_PATH, CLIENTS.claude));
-  assert.ok(listAt(MCP_LATEST_PATH, "claude").find((t) => t.name === "moveToCompany")!.inputSchema.properties.kind.enum.includes("company"));
+  for (const k of ["company", "payments"]) assert.ok(listAt(MCP_LATEST_PATH, "claude").find((t) => t.name === "moveToCompany")!.inputSchema.properties.kind.enum.includes(k));
   assert.equal(latest.hides(r.name, r.args) || latest.hidesListed("moveToCompany", args), false);
   const files = (await servedSkills(undefined, latest)).flatMap((s) => s.files.map((f) => `${s.name}/${f.path}`));
   for (const f of UNRELEASED_SKILL_FILES) assert.ok(files.includes(f), `${f} at /mcp/latest`);

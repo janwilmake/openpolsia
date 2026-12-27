@@ -20,6 +20,7 @@
 // Both take the company's lock (company-lock.ts).
 import { endPayer } from "../capabilities/payments/payer";
 import { LOST_COMPANY } from "../mcp/mcp-oauth";
+import { beforeMigration } from "../capabilities/domains/host-routes";
 import { recordAudit } from "./audit";
 import { deleteCompanyEverything, endConnections, endMoney, releaseOutside } from "./companies";
 import { lockCompany } from "./company-lock";
@@ -72,7 +73,7 @@ export async function trashedCompanies(db: D1Database, userId: string, now = Dat
 /** What a restore doesn't bring back, as far as this company has it. */
 export async function notBack(db: D1Database, companyId: string): Promise<string[]> {
   const of = async (sql: string) => ((await db.prepare(sql).bind(companyId).all<{ x: string }>()).results ?? []).map((r) => r.x);
-  const [hosts, mail, social, stripe, ads, repos, payer, users] = await Promise.all([
+  const [hosts, mail, social, stripe, ads, repos, payer, users, catchalls] = await Promise.all([
     of(`SELECT hostname AS x FROM custom_domain WHERE company_id = ? AND added_by IS NULL ORDER BY hostname`),
     of(`SELECT domain AS x FROM mail_domain WHERE company_id = ? ORDER BY domain`),
     of(`SELECT network AS x FROM social_account WHERE company_id = ? LIMIT 1`),
@@ -81,10 +82,12 @@ export async function notBack(db: D1Database, companyId: string): Promise<string
     of(`SELECT name AS x FROM company_repo WHERE company_id = ? LIMIT 1`),
     of(`SELECT user_id AS x FROM company_payer WHERE company_id = ? AND ended_at IS NULL`),
     // The ones its apps added for their users (app-user-domains.ts)
-    of(`SELECT app_name AS x FROM custom_domain WHERE company_id = ? AND added_by IS NOT NULL LIMIT 1`)
+    of(`SELECT app_name AS x FROM custom_domain WHERE company_id = ? AND added_by IS NOT NULL LIMIT 1`),
+    of(`SELECT '*.' || zone AS x FROM domain_catchall WHERE company_id = ? AND state != 'removing' ORDER BY zone`).catch(beforeMigration([] as string[]))
   ]);
   return [
     hosts.length ? `own domains (${hosts.join(", ")}): connect them again` : "",
+    catchalls.length ? `every subdomain to one app (${catchalls.join(", ")}): turn it on again` : "",
     users.length ? "the domains its apps' users connected: they connect them again" : "",
     mail.length ? `email on ${mail.join(", ")}: set it up again` : "",
     stripe.length ? "the Stripe connection: set up payments again (the money and history stay in Stripe)" : "",

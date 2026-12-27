@@ -9213,10 +9213,15 @@ await test("/mcp/latest: /mcp's tools, createCompany's region, moveToCompany's k
   assert.equal(cardsNow(), cardsBefore);
   // moveToCompany's kind "company" (a whole company): only there
   const kinds = (ts: typeof l) => ts.find((t) => t.name === "moveToCompany")!.inputSchema.properties.kind.enum as string[];
-  assert.deepEqual(kinds(l), [...kinds(m), "company"]);
+  assert.deepEqual(kinds(l), [...kinds(m), "company", "payments"]);
   assert.deepEqual(kinds(d), kinds(m));
-  const moveOf = (ts: typeof l) => JSON.stringify(ts.find((t) => t.name === "moveToCompany")).replace(',"company"]', "]");
-  assert.equal(moveOf(l), moveOf(m), "moveToCompany: only the value differs");
+  const moveOf = (ts: typeof l) => JSON.stringify(ts.find((t) => t.name === "moveToCompany")).replace(',"company","payments"]', "]");
+  const asReleased = (UNRELEASED_TEXTS.moveToCompany ?? []).reduce((t, [latest, released]) => {
+    const [a, b] = [latest, released].map((x) => JSON.stringify(x).slice(1, -1));
+    assert.ok(t.includes(a), latest);
+    return t.replace(a, () => b);
+  }, moveOf(l));
+  assert.equal(asReleased, moveOf(m), "moveToCompany: only the value and the texts unreleased.ts lists differ");
   // socialMedia's action "engagement" (an unreleased action: its line too): only there
   const social = (ts: typeof l) => JSON.stringify(ts.find((t) => t.name === "socialMedia"));
   assert.ok(social(l).includes('"engagement"') && !social(m).includes("engagement"), "socialMedia engagement");
