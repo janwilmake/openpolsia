@@ -22,7 +22,7 @@ const BY_JOB: [string, string, string][] = [
   ["Your own domain", "Keep it where you bought it; Claude tells you which records to set", 'OpenPolsia: <a href="/domains">buy one from the chat</a>, with a saved card. Or Wix, for a Wix site'],
   ["Business email", "Gmail or Microsoft 365", 'OpenPolsia: <a href="/email">an address for your company</a>; replies are drafts you approve'],
   ["Taking payments", "Stripe, for the account you have", 'OpenPolsia sets up <a href="/payments">Stripe in your name</a>. Our fee: {{FEE_SALES}}. Or Wix, for a Wix site'],
-  ["Bookkeeping", "Xero (read-only) or QuickBooks (US only)", "The same two. OpenPolsia isn't accounting software; it can make a simple overview of sales and expenses for your accountant, with a saved card"]
+  ["Bookkeeping", "Xero (read-only) or QuickBooks (US only)", "The same two. OpenPolsia isn't accounting software; it can make a simple overview of sales and expenses for your accountant. That needs a saved card with a top-up or auto-recharge"]
 ];
 
 /** Add to Claude, counted as this page's (?ref=works-with) */
@@ -57,7 +57,7 @@ export function worksWithPage(): string {
   <section class="sec"><div class="wrap">
     <h1>Works with your other tools</h1>
     <p class="sec-sub">What OpenPolsia doesn't do yet, and the vendor's own MCP server to add next to it. Running a one-person business from Claude? <a href="#claude">Which connectors you need, job by job</a>.</p>
-    <p><a class="btn btn-ink" href="${WORKS_WITH_ADD}" target="_blank" rel="noopener">Add to Claude</a></p>
+    <p style="margin-top:20px"><a class="btn btn-ink" href="${WORKS_WITH_ADD}" target="_blank" rel="noopener">Add to Claude</a></p>
     <div class="tbl"><div class="tbl-scroll"><table><tr><th>You need</th><th>Add this MCP server</th></tr>${rows}</table></div></div>
     <p class="note">No official server yet for Google Business Profile, or for restaurant delivery and reservations.</p>
   </div></section>
