@@ -95,6 +95,10 @@ Sharing saves [€2 per account in a month with a payout][price]. Without any ve
 - The owner confirms "sold by (name or BV), not for a client" per company, never for all at once.
 - Open: €1,000 in total sales per company; Jan hasn't confirmed the number. It is one constant.
 
+## Update 2026-12-27: what was sold follows a company move
+
+Objects on the founder's account carry the id of the company that sold them, and events are delivered by it. After a move that id is the old company's. Nothing at Stripe is changed for it: `stripe_shared_company.moved_to` names the company its sales moved to (migration 0213), written in the same batch as the rest of the payments switch (`stripe-move.ts`, `founders`), only between two companies of the owner of that Stripe account. Every read resolves through it (`stripe-sharing.ts` `nowOf`): events, refunds, disputes, the fee check, old links. The rows outlive the old company; several moves in a row are followed; an undo clears it.
+
 [multi]: https://docs.stripe.com/get-started/account/multiple-accounts
 [copy]: https://docs.stripe.com/get-started/data-migrations/pan-copy-self-serve?copy-method=full
 [data]: https://support.stripe.com/questions/data-that-can-be-copied-between-stripe-accounts

@@ -137,6 +137,9 @@ d1db.exec(readFileSync(join(ROOT, "migrations/0069_fee_flat.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0065_domain_sales.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0072_members.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0073_client_name.sql"), "utf8"));
+// The founder's own account, and what was sold there following a move
+d1db.exec(readFileSync(join(ROOT, "migrations/0115_stripe_owner_account.sql"), "utf8"));
+d1db.exec(readFileSync(join(ROOT, "migrations/0213_stripe_shared_moved.sql"), "utf8"));
 // (0044 adds a column to the secret links of 0041)
 d1db.exec(readFileSync(join(ROOT, "migrations/0041_mcp_secret_link.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));

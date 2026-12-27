@@ -7,12 +7,13 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { makeOwnerAccount, onlyItsOwner, ownerAccountOf, removeCompanySharing, startSharing } from "../src/capabilities/payments/stripe-owner";
+import { makeOwnerAccount, onlyItsOwner, ownerAccountOf, removeCompanySharing, sharedChargesOf, startSharing } from "../src/capabilities/payments/stripe-owner";
+import { movePaymentsHistory, paymentsSwitch, planPaymentsMove, retagAccounts } from "../src/capabilities/payments/stripe-move";
 import { giveOwnAccounts, settleSharedLinks } from "../src/capabilities/payments/stripe-owner-move";
 import { isSharing, refusedBySharing } from "../src/capabilities/payments/stripe-sharing";
 import { handleApprovalLink, LINK_ONLY_ACTIONS, makeApprovalLink, mcpFounderDeps } from "../src/capabilities/payments/stripe-approval-link";
 import { STRIPE_SHARED_LINK_ACTION, stripeCardActions, stripeReadTool, stripeTools, stripeWriteTool } from "../src/capabilities/payments/stripe-tools";
-import { STRIPE_API_HOST, ensureLiveAccount, handleConnectWebhook, retryStripeDeliveries, stripeSignatureHeader } from "../src/capabilities/payments/stripe-connect";
+import { STRIPE_API_HOST, ensureLiveAccount, handleConnectWebhook, removeCompanyStripe, retryStripeDeliveries, stripeSignatureHeader } from "../src/capabilities/payments/stripe-connect";
 import { CompanyStripe, STRIPE_LOCAL_SQL } from "../src/capabilities/payments/stripe-apps";
 import { handleStripeApi, whyNotLive } from "../src/capabilities/payments/stripe-proxy";
 import { planMonth, rebateMonth, runFeeRebates } from "../src/capabilities/payments/stripe-fee-rebates";
@@ -212,6 +213,8 @@ async function world() {
   };
   const targets: Record<string, { app: string; env: string }[]> = {};
   const delivered: string[] = [];
+  /** What each app read */
+  const payloads: string[] = [];
   const env: any = {
     DB, BETTER_AUTH_SECRET: SECRET, RESEND_API_KEY: "re_test", STRIPE_CONNECT_LIVE_KEY: "sk_live_fake", STRIPE_TEST_SECRET_KEY: "sk_test_fake", SHARED_STRIPE: "on", FEE_RETURNS_FROM: "2026-01-01T00:00:00Z",
     COMPANY_DO: {
@@ -219,7 +222,7 @@ async function world() {
       get: (id: string) => ({
         fetch: async (r: Request) => {
           const path = new URL(r.url).pathname;
-          if (path === "/stripe/deliver") delivered.push(id);
+          if (path === "/stripe/deliver") delivered.push(id), payloads.push(((await r.json()) as any).payload);
           return path === "/stripe/targets" ? Response.json({ targets: targets[id] || [] }) : Response.json({ status: 200 });
         },
         teamNote: async () => null,
@@ -294,7 +297,7 @@ async function world() {
   const put = (account: string, kind: string, o: any) => ((accounts[account].objects[kind] ||= []).push(o), o);
   const owner = async () => assert.deepEqual(await makeOwnerAccount(env, { companyId: "c0", userId: "u1", seller: "Ada Holding B.V.", supportEmail: "ada@owner.example" }), { ok: true, phone: "+31600000000" });
   const share = (id: string, at = Date.now()) => startSharing(DB, { companyId: id, userId: "u1", accountId: "acct_owner" }, at);
-  return { main, DB, q, env, accounts, calls, emails, stripe, doOf, write, readIt, setup, status, members, ownAccount, page, event, owner, now, confirmed, app, put, share, targets, delivered };
+  return { main, DB, q, env, accounts, calls, emails, stripe, doOf, write, readIt, setup, status, members, ownAccount, page, event, owner, now, confirmed, app, put, share, targets, delivered, payloads };
 }
 type World = Awaited<ReturnType<typeof world>>;
 
@@ -1312,6 +1315,287 @@ await test("a payment link whose price can't be read isn't made untagged: a 503,
   w.stripe.fail = null;
   const made = await w.app("c1", "POST", "/v1/payment_links", { "line_items[0][price]": "price_x", "line_items[0][quantity]": "1" });
   assert.equal(made.sent.body.get("subscription_data[metadata][openpolsia_company]"), "c1");
+});
+
+// ---------- What was sold there follows a move (stripe-move.ts) ----------
+
+/** What a subscription sold by c1 there sends later */
+const renewal = (id = "in_r") => ({ id, object: "invoice", parent: { subscription_details: { subscription: "sub_1", metadata: { openpolsia_company: "c1" } } } });
+const got = (w: World) => w.q("SELECT e.type, d.company_id, d.app FROM stripe_delivery d JOIN stripe_event e ON e.id = d.event_id ORDER BY d.rowid").map((r) => `${r.type} ${r.company_id} ${r.app}`);
+
+await test("the problem: an app moved without its sales on the founder's account: Stripe's events follow the tag, so they reach the old company, and nobody once it is deleted", async () => {
+  const w = await world();
+  await w.owner();
+  await w.share("c1");
+  w.targets.c1 = [{ app: "shop", env: "production" }];
+  await w.event("invoice.paid", renewal("in_1"));
+  w.targets.c2 = w.targets.c1;
+  w.targets.c1 = [];
+  await w.event("invoice.paid", renewal("in_2"));
+  assert.deepEqual(got(w), ["invoice.paid c1 shop"], "the second renewal reached no app");
+  assert.equal(w.q("SELECT company_id FROM stripe_event ORDER BY rowid DESC LIMIT 1")[0].company_id, "c1");
+  await removeCompanySharing(w.env, "c1");
+  w.main.exec(`DELETE FROM "company" WHERE id = 'c1'`);
+  const n = w.q("SELECT * FROM stripe_event").length;
+  await w.event("customer.subscription.deleted", { id: "sub_1", object: "subscription", metadata: { openpolsia_company: "c1" } });
+  assert.equal(w.q("SELECT * FROM stripe_event").length, n, "deleted: not even stored");
+});
+
+/** The payments' part of a move between two of Ada's companies: the plan, the switch and what follows it */
+const side = (id: string) => ({ id, slug: id });
+async function planned(w: World, from: string, to: string, owner = "u1"): Promise<any> {
+  return planPaymentsMove(w.env, { from: side(from), to: side(to), owner, apps: [{ app: "shop", as: "shop" }], staying: [], linksStaying: [], uses: true });
+}
+async function moveSold(w: World, from: string, to: string) {
+  const plan = await planned(w, from, to);
+  assert.equal(plan.error, undefined, plan.error);
+  const at = new Date().toISOString();
+  assert.deepEqual(await paymentsSwitch(w.env, plan, at).go(), { ok: true });
+  w.targets[to] = w.targets[from];
+  w.targets[from] = [];
+  await movePaymentsHistory(w.env, plan, at);
+  assert.deepEqual(await retagAccounts(w.env, plan), []);
+  return plan;
+}
+const sub = (more: any = {}) => ({ id: "sub_1", object: "subscription", status: "active", customer: "cus_1", items: { data: [{ quantity: 5 }] }, metadata: { openpolsia_company: "c1" }, ...more });
+/** c1 sold a subscription (its customer tagged), has a payment link and a payment of before */
+async function sold() {
+  const w = await world();
+  await w.owner();
+  await w.share("c1", Date.parse("2026-12-01T00:00:00Z"));
+  w.targets.c1 = [{ app: "shop", env: "production" }];
+  w.put("acct_owner", "subscriptions", sub());
+  w.put("acct_owner", "customers", { id: "cus_1", object: "customer", email: "buyer@x.example", metadata: { openpolsia_company: "c1" } });
+  w.put("acct_owner", "payment_links", { id: "plink_1", object: "payment_link", active: true, url: "https://buy.stripe.com/1", metadata: { openpolsia_company: "c1" } });
+  w.put("acct_owner", "payment_intents", { id: "pi_ch_1", object: "payment_intent", metadata: { openpolsia_company: "c1" } });
+  await w.event("charge.succeeded", charge(null, "ch_1", 1000));
+  return w;
+}
+const posts = (w: World) => w.calls.filter((c) => c.method === "POST").length;
+
+for (const deleted of [false, true])
+  await test(`what c1 sold follows it to c2${deleted ? ", also once c1 is deleted" : ""}: renewal, seat change, cancellation, refund, dispute, a sale through the old link; each once, to c2's app, with c2's id; nothing written at Stripe`, async () => {
+    const w = await sold();
+    const before = posts(w);
+    await moveSold(w, "c1", "c2");
+    assert.equal(posts(w), before, "nothing at Stripe changes, not even a tag");
+    assert.equal(w.accounts.acct_owner.metadata.openpolsia_company, undefined, "the founder's account is no company's");
+    if (deleted) {
+      await removeCompanyStripe(w.env, "c1");
+      w.main.exec(`DELETE FROM "company" WHERE id = 'c1'`);
+      assert.equal(w.accounts.acct_owner.objects.payment_links[0].active, true, "its link sells on");
+    }
+    w.main.exec("DELETE FROM stripe_delivery");
+    const emails = w.emails.length;
+    const refunded = charge(null, "ch_1", 1000, { amount_refunded: 400 });
+    await w.event("invoice.paid", renewal());
+    await w.event("customer.subscription.updated", sub({ items: { data: [{ quantity: 7 }] } }));
+    await w.event("customer.subscription.deleted", sub({ status: "canceled" }));
+    await w.event("charge.refunded", refunded, "acct_owner", "evt_refund");
+    await w.event("charge.refunded", refunded, "acct_owner", "evt_refund");
+    await w.event("charge.dispute.created", { id: "dp_1", object: "dispute", charge: "ch_1", amount: 1000, currency: "eur", status: "needs_response" });
+    await w.event("checkout.session.completed", { id: "cs_l", object: "checkout.session", payment_link: "plink_1", metadata: { openpolsia_company: "c1" }, customer: null });
+    assert.deepEqual(got(w), ["invoice.paid", "customer.subscription.updated", "customer.subscription.deleted", "charge.refunded", "charge.dispute.created", "checkout.session.completed"].map((t) => `${t} c2 shop`));
+    assert.ok(w.payloads.slice(-6).every((p) => !p.includes('"c1"')) && w.payloads.at(-1)!.includes('"openpolsia_company":"c2"'), "the app reads its own company's id");
+    assert.deepEqual(w.q("SELECT charge_id, company_id, refunded FROM stripe_charge"), [{ charge_id: "ch_1", company_id: "c2", refunded: 400 }]);
+    assert.deepEqual(w.q("SELECT DISTINCT company_id, sold_by FROM stripe_event"), [{ company_id: "c2", sold_by: "c1" }]);
+    // The founder hears of the refund and the dispute as c2's, not as a deleted company's
+    const told = w.emails.slice(emails).map((e) => e.subject);
+    assert.ok(told.length === 2 && told.every((x) => !/deleted|no company/.test(x)), JSON.stringify(told));
+  });
+
+await test("after the move c2 works with what c1 sold: the portal, a seat change, a refund, a new checkout with the old price; it reads its own id on it; its payments in the books; c1 can't sell there any more, and says why", async () => {
+  const w = await sold();
+  // (what the founder allowed c1's shop goes along)
+  w.main.exec(`INSERT INTO stripe_app_rule (id, company_id, app, kind, created_at) VALUES ('r1', 'c1', 'shop', 'POST /v1/subscriptions/:id: change, pause or cancel any of your subscriptions (prices, quantities, trials, discounts)', 'x')`);
+  await moveSold(w, "c1", "c2");
+  w.put("acct_owner", "billing_portal", { id: "sessions", object: "billing_portal.session", metadata: {} });
+  w.put("acct_owner", "customers", { id: "cus_9", object: "customer", email: "buyer@x.example", metadata: { openpolsia_company: "c0" } });
+  const list = await w.app("c2", "GET", "/v1/customers?limit=10&email=buyer%40x.example");
+  assert.deepEqual(list.json.data.map((c: any) => c.metadata.openpolsia_company), ["c2", "c0"], "another company's stays another's");
+  assert.equal((await w.app("c2", "GET", "/v1/charges")).json.object, "list");
+  w.put("acct_owner", "charges", charge(null, "ch_1", 1000));
+  assert.equal((await w.app("c2", "GET", "/v1/charges/ch_1")).json.openpolsia_company, "c2", "the bookkeeping app's row");
+  const portal = await w.app("c2", "POST", "/v1/billing_portal/sessions", { customer: "cus_1", configuration: "bpc_old", return_url: "https://x.example" });
+  assert.equal(portal.status, 200);
+  assert.deepEqual([portal.sent.account, portal.sent.body.get("configuration")], ["acct_owner", "bpc_old"]);
+  const seats = await w.app("c2", "POST", "/v1/subscriptions/sub_1", { "items[0][quantity]": "7", "metadata[openpolsia_company]": "c2" });
+  assert.deepEqual([seats.status, seats.json.metadata?.openpolsia_company], [200, "c2"], JSON.stringify(seats.json));
+  assert.equal(w.accounts.acct_owner.objects.subscriptions[0].metadata.openpolsia_company, "c1", "at Stripe the tag stays");
+  const cs = await w.app("c2", "POST", "/v1/checkout/sessions", { mode: "subscription", "line_items[0][price]": "price_x", "line_items[0][quantity]": "1", success_url: "https://x.example" });
+  assert.deepEqual([cs.status, cs.sent.account, cs.sent.body.get("subscription_data[metadata][openpolsia_company]")], [200, "acct_owner", "c2"], "c1's price, c2's sale");
+  // c1: nothing new there
+  const c1 = await w.write("c1", "/v1/products", { name: "x" });
+  assert.match(c1.error, /moved to another company of theirs/);
+  assert.equal(await w.share("c1"), false);
+  assert.match(await whyNotLive(w.env, "c1"), /setupPayments with own/);
+  assert.equal(await isSharing(w.DB, "c1"), false, "people may join it");
+  assert.equal(await isSharing(w.DB, "c2"), true, "nobody joins c2 now");
+});
+
+await test("an app that never sold itself, moved: c2 (no row of its own) uses the old subscription's customer after c2 got its own account too", async () => {
+  const w = await sold();
+  await moveSold(w, "c1", "c2");
+  w.ownAccount("c2");
+  await giveOwnAccounts(w.env);
+  assert.match(w.emails.at(-1).text, /Still running on your own account for it: 1 payment link, 1 subscription/);
+  const r = await w.app("c2", "GET", "/v1/subscriptions/sub_1");
+  assert.deepEqual([r.sent.account, r.json.metadata.openpolsia_company], ["acct_owner", "c2"], "by its id, still on the founder's account");
+  await w.event("invoice.paid", renewal());
+  assert.equal(got(w).at(-1), "invoice.paid c2 shop");
+});
+
+await test("a checkout through the old link opened before the move: paid just before, during or after the switch, it reaches the app where it is, once; its customer keeps the tag of who sold", async () => {
+  const cs = (id: string) => ({ id, object: "checkout.session", payment_link: "plink_1", customer: "cus_" + id, metadata: { openpolsia_company: "c1" } });
+  const w = await sold();
+  for (const id of ["a", "b", "c"]) w.put("acct_owner", "customers", { id: "cus_" + id, object: "customer", metadata: {} });
+  w.main.exec("DELETE FROM stripe_delivery");
+  const plan = await planned(w, "c1", "c2");
+  await w.event("checkout.session.completed", cs("a"), "acct_owner", "evt_a");
+  // Paid as it switches: stored for c1, its apps asked only once the sales are c2's
+  const down = w.env.COMPANY_DO.get;
+  w.env.COMPANY_DO.get = () => { throw new Error("busy"); };
+  await w.event("checkout.session.completed", cs("b"), "acct_owner", "evt_b");
+  w.env.COMPANY_DO.get = down;
+  assert.deepEqual(w.q("SELECT company_id, fanned_out FROM stripe_event WHERE id = 'evt_b'"), [{ company_id: "c1", fanned_out: 0 }]);
+  const at = new Date().toISOString();
+  assert.deepEqual(await paymentsSwitch(w.env, plan, at).go(), { ok: true });
+  w.targets.c2 = w.targets.c1;
+  await w.event("checkout.session.completed", cs("c"), "acct_owner", "evt_c");
+  await retryStripeDeliveries(w.env, Date.now() + 10 * 60_000);
+  await movePaymentsHistory(w.env, plan, at);
+  await retryStripeDeliveries(w.env, Date.now() + 20 * 60_000);
+  const rows = w.q("SELECT event_id, app, status, COUNT(*) AS n FROM stripe_delivery GROUP BY event_id ORDER BY event_id");
+  assert.deepEqual(rows, ["evt_a", "evt_b", "evt_c"].map((event_id) => ({ event_id, app: "shop", status: "delivered", n: 1 })));
+  assert.deepEqual(w.delivered.slice(-3), ["c1", "c2", "c2"], "evt_a before the switch, the others after it");
+  assert.deepEqual(w.accounts.acct_owner.objects.customers.slice(-3).map((c) => c.metadata.openpolsia_company), ["c1", "c1", "c1"]);
+});
+
+await test("the switch while c1's apps are asked for an event: it goes to c2's, never both", async () => {
+  const w = await sold();
+  w.main.exec("DELETE FROM stripe_delivery");
+  const plan = await planned(w, "c1", "c2");
+  w.targets.c2 = [{ app: "shop", env: "production" }];
+  const real = w.env.COMPANY_DO.get;
+  let once = true;
+  w.env.COMPANY_DO.get = (id: string) => {
+    const s = real(id);
+    return { ...s, fetch: async (r: Request) => {
+      const res = await s.fetch(r);
+      if (once && new URL(r.url).pathname === "/stripe/targets") {
+        once = false;
+        assert.deepEqual(await paymentsSwitch(w.env, plan).go(), { ok: true });
+      }
+      return res;
+    } };
+  };
+  await w.event("invoice.paid", renewal());
+  assert.deepEqual(got(w), ["invoice.paid c2 shop"]);
+});
+
+await test("the switch undone: all rows as before; what came meanwhile goes to c1's app again, once; c1 sells on; what c2's copy sold meanwhile is c1's too; then the move again", async () => {
+  for (const had of ["nothing", "ended", "its own sales"]) {
+    const w = await sold();
+    if (had !== "nothing") await w.share("c2");
+    if (had === "ended") w.main.exec("UPDATE stripe_shared_company SET ended_at = '2026-12-10' WHERE company_id = 'c2'");
+    w.targets.c2 = [{ app: "shop", env: "production" }];
+    await w.app("c1", "GET", "/v1/customers");
+    const table = () => JSON.stringify([w.q("SELECT company_id, account_id, ended_at, moved_to, moved_at FROM stripe_shared_company ORDER BY company_id"), w.q("SELECT id, revoked_at FROM stripe_key WHERE company_id = 'c1' ORDER BY id")]);
+    const before = table();
+    const plan = await planned(w, "c1", "c2");
+    const at = new Date().toISOString();
+    const pay = paymentsSwitch(w.env, plan, at);
+    assert.deepEqual(await pay.go(), { ok: true });
+    await w.event("charge.refunded", charge(null, "ch_1", 1000, { amount_refunded: 300 }), "acct_owner", "evt_mean");
+    if (had === "its own sales") await w.event("customer.subscription.created", sub({ id: "sub_own", metadata: { openpolsia_company: "c2" } }), "acct_owner", "evt_own");
+    if (had === "nothing") assert.equal((await w.app("c2", "POST", "/v1/checkout/sessions", { mode: "payment", "line_items[0][price]": "price_y", success_url: "https://x.example" })).status, 200);
+    await new Promise((r) => setTimeout(r, 5));
+    assert.deepEqual(w.q("SELECT company_id FROM stripe_delivery WHERE event_id = 'evt_mean'"), [{ company_id: "c2" }]);
+    assert.deepEqual(await pay.back(), { ok: true });
+    assert.deepEqual(await pay.back(), { ok: true }, "twice changes nothing");
+    if (had !== "nothing") assert.equal(table(), before, had);
+    assert.deepEqual(w.q("SELECT company_id, status, attempts FROM stripe_delivery WHERE event_id = 'evt_mean'"), [{ company_id: "c1", status: "pending", attempts: 0 }]);
+    assert.deepEqual(w.q("SELECT company_id, refunded FROM stripe_charge WHERE charge_id = 'ch_1'"), [{ company_id: "c1", refunded: 300 }]);
+    if (had === "its own sales") assert.deepEqual(w.q("SELECT company_id FROM stripe_event WHERE id = 'evt_own'"), [{ company_id: "c2" }], "c2's own stays c2's");
+    if (had === "nothing") {
+      await w.event("checkout.session.completed", { id: "cs_m", object: "checkout.session", metadata: { openpolsia_company: "c2" } });
+      assert.deepEqual(got(w).at(-1), "checkout.session.completed c1 shop", "sold by the copy that is gone");
+    }
+    assert.equal((await w.app("c1", "POST", "/v1/customers", { email: "n@x.example" })).status, 200, "c1 sells on");
+    await moveSold(w, "c1", "c2");
+    await w.event("invoice.paid", renewal());
+    assert.equal(got(w).at(-1), "invoice.paid c2 shop", had);
+  }
+  // A new company that sold nothing meanwhile: no trace
+  const w = await sold();
+  const pay = paymentsSwitch(w.env, await planned(w, "c1", "c2"));
+  await pay.go();
+  await pay.back();
+  assert.deepEqual(w.q("SELECT company_id, moved_to, ended_at FROM stripe_shared_company"), [{ company_id: "c1", moved_to: null, ended_at: null }]);
+});
+
+await test("two moves in a row, the ones between deleted, and back to the first: always the company that has the app", async () => {
+  const w = await sold();
+  await moveSold(w, "c1", "c2");
+  await moveSold(w, "c2", "c0");
+  for (const id of ["c1", "c2"]) {
+    await removeCompanyStripe(w.env, id);
+  }
+  w.main.exec(`DELETE FROM "company" WHERE id = 'c2'`);
+  await w.event("invoice.paid", renewal());
+  await w.event("charge.refunded", charge(null, "ch_1", 1000, { amount_refunded: 100 }));
+  assert.deepEqual(got(w).slice(-2), ["invoice.paid c0 shop", "charge.refunded c0 shop"]);
+  // Back where it began (c1 is there still)
+  await moveSold(w, "c0", "c1");
+  await w.event("invoice.paid", renewal("in_b"));
+  await w.event("customer.subscription.updated", sub({ id: "sub_0", metadata: { openpolsia_company: "c0" } }));
+  assert.deepEqual(got(w).slice(-2), ["invoice.paid c1 shop", "customer.subscription.updated c1 shop"]);
+  assert.equal((await w.app("c1", "POST", "/v1/customers", { email: "n@x.example" })).status, 200);
+});
+
+await test("never another founder's, nor a company that can't use the account: refused by the plan, and by the switch itself when it changed since", async () => {
+  const w = await sold();
+  assert.match((await planned(w, "c1", "c3")).error, /c3 isn't yours/);
+  assert.equal((await planned(w, "c1", "c2", "u2")).error, "c1 has no Stripe account of its own, so there are no payments to move: move it without withPayments.", "not Bob's to take");
+  const rows = () => JSON.stringify(w.q("SELECT * FROM stripe_shared_company ORDER BY company_id"));
+  const was = rows();
+  const plan = await planned(w, "c1", "c2");
+  const change = async (sql: string, undo: string, why: string) => {
+    w.main.exec(sql);
+    const r = await paymentsSwitch(w.env, plan).go();
+    assert.equal(r.ok, false, why);
+    assert.equal(rows(), was, why);
+    w.main.exec(undo);
+  };
+  await change(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c2'`, `UPDATE "company" SET user_id = 'u1' WHERE id = 'c2'`, "handed over meanwhile");
+  await change(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c2', 'u2', 'member', 'x')`, "DELETE FROM company_member", "someone joined meanwhile");
+  await change(`UPDATE stripe_owner_account SET user_id = 'u2'`, `UPDATE stripe_owner_account SET user_id = 'u1'`, "the Stripe account is another's");
+  await change(`INSERT INTO daily_cap (day, kind, n) VALUES ('lock:c2', 'delete x', ${Date.now()})`, "DELETE FROM daily_cap WHERE day = 'lock:c2'", "being deleted");
+  // A plan that names a foreign company goes nowhere either
+  assert.equal((await paymentsSwitch(w.env, { ...plan, to: side("c3") }).go()).ok, false);
+  assert.equal(rows(), was);
+  w.main.exec(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c2', 'u2', 'member', 'x')`);
+  assert.match((await planned(w, "c1", "c2")).error, /c2 can't use it: someone else is or was in it/);
+  w.main.exec("DELETE FROM company_member");
+  w.ownAccount("c2");
+  assert.match((await planned(w, "c1", "c2")).error, /it has its own live Stripe account \(acct_c2\)/);
+  // An event tagged with a company that never sold there: nobody's, as before
+  await w.event("invoice.paid", { id: "in_f", object: "invoice", metadata: { openpolsia_company: "c3" } });
+  assert.equal(w.q("SELECT * FROM stripe_event WHERE company_id = 'c3'").length, 0);
+});
+
+await test("the monthly fee check counts a moved company's payments once, in the company that has them now; an Open Access top-up for the old company, paid after, goes to a person", async () => {
+  const w = await sold();
+  await moveSold(w, "c1", "c2");
+  const end = Date.now() / 1000 + 1;
+  assert.deepEqual(await sharedChargesOf(w.DB, "c1", end), []);
+  const [src] = await sharedChargesOf(w.DB, "c2", end);
+  assert.deepEqual([src.account, src.its({ id: "ch_1" }), src.its({ id: "x", metadata: { openpolsia_company: "c1" } }), src.its({ id: "x", metadata: { openpolsia_company: "c2" } }), src.its({ id: "x", metadata: { openpolsia_company: "c0" } })], ["acct_owner", true, true, true, false]);
+  const [log, lines] = [console.error, [] as string[]];
+  console.error = (...a: unknown[]) => void lines.push(a.join(" "));
+  await w.event("checkout.session.completed", { id: "cs_o", object: "checkout.session", payment_status: "paid", metadata: { openpolsia_company: "c1", fk_open: "1", fk_company: "c1", fk_app: "api" } });
+  console.error = log;
+  assert.ok(lines.some((l) => /top-up for a company that is gone/.test(l)), lines.join("\n"));
 });
 
 await test("the monthly check over two accounts: each gets back its own part (after a handover they are two people's), to the cent; one account: as before", () => {

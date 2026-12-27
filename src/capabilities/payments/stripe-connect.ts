@@ -51,6 +51,7 @@ import { activeOwnDomains, websiteAddress } from "../hosting/app-address";
 import { companyAddress } from "../../platform/hosts";
 import { outreachDoor, stripeCustomer, stripeLostRefs } from "../email/outreach";
 import { closeSoldOut, ownerAccountById, removeCompanySharing, saveOwnerAccountStatus, sharedChargesOf, sharedEventCompany, tagCheckoutCustomer, tellOwner } from "./stripe-owner";
+import { nowOf, otherTagIn, soldFor, soldNowBy, withTagOf } from "./stripe-sharing";
 import { settledMonth, checkedMonthOver, markFeeMonthDue, feeBrackets, feeTiersFrom, monthOf, tierView, type TierView } from "./fee-tiers";
 import { requestLocalMethods } from "./stripe-local-methods";
 import { companyFeeBps, feeFlatFrom, flatFeeOn, paymentFee } from "./fee";
@@ -1030,12 +1031,14 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
   // refund go on, the rest is the founder's alone
   let former: "former" | "gone" | null = null;
   let soldRef: string | null = null;
+  let soldBy: string | null = null;
   const owner = !acct && mode === "live" ? await ownerAccountById(env.DB, event.account) : null;
   if (owner) {
     try {
       if (event.type === "account.updated" && event.data?.object?.id === event.account) await saveOwnerAccountStatus(env.DB, event.account, event.data.object);
       const of = await sharedEventCompany(env, event.account, event);
       if (of) acct = { company_id: of.company_id, requirements_due: null };
+      soldBy = of?.sold_by ?? null;
       if (of && event.type === "charge.succeeded" && of.ref) soldRef = of.ref;
       if (of && of.whose !== "theirs") former = of.whose;
       if (!of || former) waitUntil(tellOwner(env, owner, event, of).catch((e) => console.log("stripe owner not told", String(e).slice(0, 200))));
@@ -1043,7 +1046,7 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
       // it with nothing). Stripe or the network failing: Stripe sends the
       // event again; a refusal (a customer full of metadata) never blocks the sale
       if (of && former !== "gone" && event.type === "checkout.session.completed")
-        await tagCheckoutCustomer(env, event.account, of.company_id, event.data?.object?.customer).catch((e) => {
+        await tagCheckoutCustomer(env, event.account, of.sold_by, event.data?.object?.customer).catch((e) => {
           if (isTransientStripeError(e)) throw e;
           console.log("stripe checkout customer not tagged", event.id, String((e as Error)?.message || e).slice(0, 200));
         });
@@ -1055,13 +1058,16 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
   // Cards on: iDEAL, Bancontact and the like too (stripe-local-methods.ts)
   if ((acct || owner) && event.type === "account.updated" && event.data?.object?.id === event.account && event.data.object.charges_enabled)
     waitUntil(requestLocalMethods(env, mode, event.account, event.data.object));
-  // An Open Access top-up for a company that is gone (deleted since): no
-  // app to credit and no refund of ours; a person refunds it
-  if ((!acct || former === "gone") && openTopUp(event)) {
+  // An Open Access top-up for a company that is gone (deleted since), or
+  // whose payments moved to another one while its page was open (callers'
+  // credit doesn't move: app-open-pages.ts credits only its own): no app to
+  // credit and no refund of ours; a person refunds it
+  const movedOn = !!acct && !!soldBy && soldBy !== acct.company_id && former !== "gone" && event.data?.object?.metadata?.fk_company === soldBy;
+  if ((!acct || former === "gone" || movedOn) && openTopUp(event)) {
     const o = event.data.object;
     const what = `${event.type} ${String(o.id || "")} (payment ${String(o.payment_intent || o.id || "")}, ${Number(o.amount_total ?? o.amount_received) || 0} ${String(o.currency || "")}) on ${event.account}, for the app ${String(o.metadata.fk_app || "")} of company ${String(o.metadata.fk_company || "")}`;
     console.error("stripe open access top-up for a company that is gone", what);
-    waitUntil(alertOwner(env, null, "Open Access: a top-up for a deleted company", `<p>${what.replace(/[<>&"]/g, "")}. The company is gone, so nothing was credited: refund it on that Stripe account.</p>`));
+    waitUntil(alertOwner(env, null, `Open Access: a top-up for a ${movedOn ? "company whose payments moved" : "deleted company"}`, `<p>${what.replace(/[<>&"]/g, "")}. The company ${movedOn ? "it names doesn't have these payments any more" : "is gone"}, so nothing was credited: refund it on that Stripe account.</p>`));
   }
   // Another product's account on the same Stripe account, or a company that is gone
   if (!acct) return Response.json({ received: true });
@@ -1128,16 +1134,16 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
     }
   }
   const stored = former === "gone" ? null : await env.DB.prepare(
-    "INSERT INTO stripe_event (id, company_id, mode, type, payload, fanned_out, received_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING"
+    "INSERT INTO stripe_event (id, company_id, sold_by, mode, type, payload, fanned_out, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING"
   )
-    .bind(event.id, company.company_id, mode, event.type.slice(0, 100), payload, 0, new Date().toISOString())
+    .bind(event.id, company.company_id, soldBy, mode, event.type.slice(0, 100), payload, 0, new Date().toISOString())
     .run();
   // Seen before (Stripe sends again when an answer was lost): done already
   if (stored?.meta?.changes) {
     // A payment link made the old way that sold its last one goes off
     if (soldRef) {
       const ref = soldRef;
-      waitUntil(closeSoldOut(env, company.company_id, ref).catch((e) => console.log("stripe sold-out link not switched off", String(e).slice(0, 200))));
+      waitUntil(closeSoldOut(env, ref).catch((e) => console.log("stripe sold-out link not switched off", String(e).slice(0, 200))));
     }
     waitUntil(fanOutEvent(env, event.id).catch((e) => console.log("stripe event fan-out failed", String(e).slice(0, 200))));
     // Live refunds and disputes: the founder hears about every one (one
@@ -2318,14 +2324,16 @@ export const FIRST_TRY_GRACE_MS = 5 * 60_000;
  *  never finishes. Run again for an event left half done (cron): rows that
  *  exist aren't made twice. The apps of the company that has the event's
  *  account now: an account that moved with an app (stripe-move.ts) after
- *  the event was stored sends it to where the app is. */
+ *  the event was stored sends it to where the app is; on a founder's own
+ *  account, of the company its object's sales are now (stripe-sharing.ts). */
 export async function createDeliveries(env: Env, eventId: string, now = Date.now()): Promise<EventRow | null> {
-  const ev = await env.DB.prepare("SELECT id, company_id, mode, type, payload FROM stripe_event WHERE id = ?").bind(eventId).first<EventRow>();
+  const ev = await env.DB.prepare("SELECT id, company_id, sold_by, mode, type, payload FROM stripe_event WHERE id = ?").bind(eventId).first<EventRow & { sold_by: string | null }>();
   if (!ev) return null;
   let account: unknown = null;
   try {
     account = JSON.parse(ev.payload)?.account;
   } catch {}
+  const soldBy = ev.sold_by ?? ev.company_id;
   // (The account moved while its company was asked: the other one is)
   for (let i = 0; i < 3; i++) {
     const holder =
@@ -2333,6 +2341,7 @@ export async function createDeliveries(env: Env, eventId: string, now = Date.now
         ? await env.DB.prepare("SELECT company_id FROM stripe_account WHERE account_id = ? AND mode = ?").bind(account, ev.mode).first<{ company_id: string }>()
         : null;
     if (holder?.company_id) ev.company_id = holder.company_id;
+    else if (typeof account === "string") ev.company_id = await soldNowBy(env.DB, account, soldBy);
     const res = await companyStub(env, ev.company_id).fetch(
       new Request("https://do/stripe/targets", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode: ev.mode, type: ev.type }) })
     );
@@ -2341,7 +2350,11 @@ export async function createDeliveries(env: Env, eventId: string, now = Date.now
     const at = new Date(now).toISOString();
     const due = new Date(now + FIRST_TRY_GRACE_MS).toISOString();
     // All rows or none, and only while the account is still that company's
-    const held = holder?.company_id ? { sql: " WHERE EXISTS (SELECT 1 FROM stripe_account WHERE account_id = ? AND company_id = ?)", args: [account as string, ev.company_id] } : { sql: " WHERE true", args: [] };
+    const held = holder?.company_id
+      ? { sql: " WHERE EXISTS (SELECT 1 FROM stripe_account WHERE account_id = ? AND company_id = ?)", args: [account as string, ev.company_id] }
+      : typeof account === "string"
+        ? { sql: ` WHERE ${nowOf("?", "?")} = ?`, args: [soldBy, account, ev.company_id] }
+        : { sql: " WHERE true", args: [] };
     const done = await env.DB.batch([
       ...(targets || []).map((t) =>
         env.DB.prepare(
@@ -2381,6 +2394,9 @@ async function claim(db: D1Database, d: DeliveryRow, now = Date.now()): Promise<
 export async function attemptDelivery(env: Env, d: DeliveryRow, payload: string): Promise<{ status: number; error?: string }> {
   let result: { status: number; error?: string };
   try {
+    // Sold by a company whose sales moved here: with this one's tag, as the
+    // app reads the object at Stripe (stripe-proxy.ts)
+    if (otherTagIn(payload, d.company_id)) payload = withTagOf(payload, d.company_id, await soldFor(env.DB, String(JSON.parse(payload)?.account ?? ""), d.company_id));
     const res = await companyStub(env, d.company_id).fetch(
       new Request("https://do/stripe/deliver", {
         method: "POST",
