@@ -1060,14 +1060,15 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
     waitUntil(requestLocalMethods(env, mode, event.account, event.data.object));
   // An Open Access top-up for a company that is gone (deleted since), or
   // whose payments moved to another one while its page was open (callers'
-  // credit doesn't move: app-open-pages.ts credits only its own): no app to
-  // credit and no refund of ours; a person refunds it
-  const movedOn = !!acct && !!soldBy && soldBy !== acct.company_id && former !== "gone" && event.data?.object?.metadata?.fk_company === soldBy;
-  if ((!acct || former === "gone" || movedOn) && openTopUp(event)) {
-    const o = event.data.object;
-    const what = `${event.type} ${String(o.id || "")} (payment ${String(o.payment_intent || o.id || "")}, ${Number(o.amount_total ?? o.amount_received) || 0} ${String(o.currency || "")}) on ${event.account}, for the app ${String(o.metadata.fk_app || "")} of company ${String(o.metadata.fk_company || "")}`;
-    console.error("stripe open access top-up for a company that is gone", what);
-    waitUntil(alertOwner(env, null, `Open Access: a top-up for a ${movedOn ? "company whose payments moved" : "deleted company"}`, `<p>${what.replace(/[<>&"]/g, "")}. The company ${movedOn ? "it names doesn't have these payments any more" : "is gone"}, so nothing was credited: refund it on that Stripe account.</p>`));
+  // credit doesn't move: only the company it names credits it): kept and
+  // told to the admins, unless it was credited before the move
+  if ((!acct || former === "gone" || event.data?.object?.metadata?.fk_company !== acct.company_id) && openTopUp(event)) {
+    try {
+      await (await late()).uncreditedTopUp(env, event, !!acct && former !== "gone");
+    } catch (e) {
+      console.error("stripe open access top-up not kept for a person", event.id, String((e as Error)?.message || e).slice(0, 200));
+      return Response.json({ error: "Try again" }, { status: 500 });
+    }
   }
   // Another product's account on the same Stripe account, or a company that is gone
   if (!acct) return Response.json({ received: true });
@@ -1138,6 +1139,22 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
   )
     .bind(event.id, company.company_id, soldBy, mode, event.type.slice(0, 100), payload, 0, new Date().toISOString())
     .run();
+  // The whole move ran since the company was looked up: what was written
+  // above under the old one is the new one's (the move's history was first).
+  // By the stored event's company, so it also holds when Stripe sends it again
+  if (former !== "gone") {
+    try {
+      const now = owner && soldBy
+        ? await soldNowBy(env.DB, event.account, soldBy)
+        : (await env.DB.prepare("SELECT company_id FROM stripe_account WHERE account_id = ? AND mode = ?").bind(event.account, mode).first<{ company_id: string }>())?.company_id;
+      const under = (await env.DB.prepare("SELECT company_id FROM stripe_event WHERE id = ?").bind(event.id).first<{ company_id: string }>())?.company_id;
+      if (now && under && now !== under) await movedMeanwhile(env.DB, mode, under, now, event);
+      if (now) company.company_id = now;
+    } catch (e) {
+      console.error("stripe event not counted for the company it moved to", event.id, String((e as Error)?.message || e).slice(0, 200));
+      return Response.json({ error: "Try again" }, { status: 500 });
+    }
+  }
   // Seen before (Stripe sends again when an answer was lost): done already
   if (stored?.meta?.changes) {
     // A payment link made the old way that sold its last one goes off
@@ -1240,6 +1257,20 @@ export async function addRevenue(db: D1Database, companyId: string, mode: Stripe
       .bind(o.charge, companyId, mode, currency, o.amount, now, now)
       .run();
   }
+}
+
+/** An event booked under a company whose payments had moved by then: its
+ *  charge's rows and the fee months marked due, and the amounts, in the new one. */
+async function movedMeanwhile(db: D1Database, mode: StripeMode, from: string, to: string, event: any): Promise<void> {
+  const o = event?.data?.object;
+  const charge = o?.object === "charge" ? o.id : o?.charge;
+  if (typeof charge === "string")
+    await db.batch(["stripe_charge", "stripe_dispute_lost", "stripe_fee_return_problem"].map((t) => db.prepare(`UPDATE ${t} SET company_id = ? WHERE company_id = ? AND mode = ? AND charge_id = ?`).bind(to, from, mode, charge)));
+  await addRevenue(db, to, mode, event);
+  const { results } = await db.prepare("SELECT month FROM stripe_fee_month WHERE company_id = ? AND mode = ? AND state = 'due'").bind(from, mode).all<{ month: string }>();
+  for (const m of results ?? []) await markFeeMonthDue(db, to, mode, m.month);
+  // (last: until then the event sent again does all of this again)
+  await db.prepare("UPDATE stripe_event SET company_id = ? WHERE id = ? AND company_id = ?").bind(to, event.id, from).run();
 }
 
 /** Did a refund of this charge fail before (an event of the last 7 days)? */
@@ -2333,7 +2364,11 @@ export async function createDeliveries(env: Env, eventId: string, now = Date.now
         ? await env.DB.prepare("SELECT company_id FROM stripe_account WHERE account_id = ? AND mode = ?").bind(account, ev.mode).first<{ company_id: string }>()
         : null;
     if (holder?.company_id) ev.company_id = holder.company_id;
-    else if (typeof account === "string") ev.company_id = await soldNowBy(env.DB, account, soldBy);
+    else if (typeof account === "string") {
+      const now = await soldNowBy(env.DB, account, soldBy);
+      if (!now) throw new Error("it can't be told whose its sales are now");
+      ev.company_id = now;
+    }
     const res = await companyStub(env, ev.company_id).fetch(
       new Request("https://do/stripe/targets", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode: ev.mode, type: ev.type }) })
     );

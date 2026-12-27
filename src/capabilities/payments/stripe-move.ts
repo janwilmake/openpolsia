@@ -199,6 +199,18 @@ export async function planPaymentsMove(
     const n = Number((await db.prepare("SELECT COUNT(*) AS n FROM company_member WHERE company_id = ? AND role = 'admin'").bind(to.id).first<{ n: number }>())?.n) || 0;
     if (n) notes.push(`${to.slug} has ${n} admin${n === 1 ? "" : "s"} besides the founder: they work with this live account from the switch (its payments, customers and refunds, by ${to.slug}'s rules).`);
   }
+  if (sold && !srcLive) {
+    const n = Number((await db.prepare("SELECT COUNT(*) AS n FROM company_member WHERE company_id = ? AND role = 'admin'").bind(to.id).first<{ n: number }>())?.n) || 0;
+    if (n) notes.push(`${to.slug} has ${n} admin${n === 1 ? "" : "s"} besides the founder: they see what ${from.slug} sold (its revenue, payments and customers in ${to.slug}'s apps) from the switch.`);
+  }
+  if (srcLive || sold) {
+    const w = await db
+      .prepare(`SELECT (SELECT COUNT(*) FROM company_invite WHERE company_id = ?1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?2) AS invites, (SELECT COUNT(*) FROM company_transfer WHERE company_id = ?1 AND expires_at > ?2) AS handover`)
+      .bind(to.id, Date.now())
+      .first<{ invites: number; handover: number }>();
+    if (w?.invites) notes.push(`${to.slug} has ${w.invites} open invite${w.invites === 1 ? "" : "s"}: who accepts sees these payments too.`);
+    if (w?.handover) notes.push(`${to.slug} is being handed over: its new owner gets what goes along.`);
+  }
   // Open disputes go along (the account is the same): said, not refused
   if (srcLive) {
     try {
@@ -287,6 +299,9 @@ const NOT_SHARED = "charge_id NOT IN (SELECT charge_id FROM stripe_shared_charge
  *  on event_id (automatic ones only); the rest among the two companies' own */
 const NO_APP_GOT = `NOT EXISTS (SELECT 1 FROM stripe_delivery d WHERE d.event_id = stripe_event.id AND d.manual = 0)
   AND NOT EXISTS (SELECT 1 FROM stripe_delivery d WHERE d.company_id IN (?, ?) AND d.event_id = stripe_event.id)`;
+/** A delivery that ended because its app was gone from the old company (it
+ *  moved before its payments did) */
+const APP_GONE = `status = 'failed' AND last_error IN ('The app no longer exists.', 'The app no longer takes Stripe events here.')`;
 /** ... on the founder's own account: payments sold there, by the company
  *  whose sales these are (binds it: soldBy) */
 const sharedOf = (soldBy: string) => `charge_id IN (SELECT h.charge_id FROM stripe_shared_charge h WHERE h.account_id = ? AND ${soldBy} = ?)`;
@@ -349,17 +364,17 @@ export function paymentsSwitch(env: Env, p: PaymentsMovePlan, at = new Date().to
         `UPDATE stripe_shared_company SET moved_to = ?1, moved_at = ?3 WHERE company_id = ?4 AND account_id = ?5 AND moved_to IS NULL
            AND (SELECT user_id FROM "company" WHERE id = ?1) = ?6 AND ${mayMoveSql("?4", "?1")}
            AND EXISTS (SELECT 1 FROM stripe_owner_account WHERE account_id = ?5 AND user_id = ?6)
-           AND COALESCE((SELECT moved_to FROM stripe_shared_company WHERE company_id = ?1), '') = ?7
+           AND COALESCE((SELECT moved_to FROM stripe_shared_company WHERE company_id = ?1 AND account_id = ?5), '') = ?7
            AND ((ended_at IS NULL) = ?8)
-           AND (?8 = 0 OR EXISTS (SELECT 1 FROM stripe_shared_company WHERE company_id = ?1 AND ended_at IS NULL AND moved_to IS NULL) OR EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?1 AND ${MAY_SHARE}))`
+           AND (?8 = 0 OR EXISTS (SELECT 1 FROM stripe_shared_company WHERE company_id = ?1 AND account_id = ?5 AND ended_at IS NULL AND moved_to IS NULL) OR EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?1 AND ${MAY_SHARE}))`
       )
       .bind(p.to.id, Date.now(), at, p.from.id, x.accountId, p.owner, f.had?.moved_to ?? "", f.sells ? 1 : 0),
     db
       .prepare(
         `INSERT INTO stripe_shared_company (company_id, account_id, user_id, confirmed_at, confirmed_text, ended_at, moved_at)
          SELECT s.moved_to, s.account_id, s.user_id, s.confirmed_at, 'moved with its apps', s.ended_at, s.moved_at FROM stripe_shared_company s WHERE s.company_id = ?1 AND s.moved_to = ?2 AND s.moved_at = ?3
-         ON CONFLICT(company_id) DO UPDATE SET confirmed_at = MIN(confirmed_at, excluded.confirmed_at), ended_at = excluded.ended_at, moved_to = NULL, moved_at = excluded.moved_at
-           WHERE stripe_shared_company.ended_at IS NOT NULL OR stripe_shared_company.moved_to IS NOT NULL`
+         ON CONFLICT(company_id) DO UPDATE SET account_id = excluded.account_id, user_id = excluded.user_id, confirmed_at = MIN(confirmed_at, excluded.confirmed_at), ended_at = excluded.ended_at, moved_to = NULL, moved_at = excluded.moved_at
+           WHERE stripe_shared_company.ended_at IS NOT NULL OR stripe_shared_company.moved_to IS NOT NULL OR stripe_shared_company.account_id != excluded.account_id`
       )
       .bind(p.from.id, p.to.id, at),
     // (it sold there already: the monthly check looks back as far as both did)
@@ -367,23 +382,29 @@ export function paymentsSwitch(env: Env, p: PaymentsMovePlan, at = new Date().to
       .prepare(`UPDATE stripe_shared_company SET confirmed_at = MIN(confirmed_at, (SELECT s.confirmed_at FROM stripe_shared_company s WHERE s.company_id = ?1)) WHERE company_id = ?2 AND EXISTS (SELECT 1 FROM stripe_shared_company s WHERE s.company_id = ?1 AND s.moved_to = ?2)`)
       .bind(p.from.id, p.to.id)
   ];
-  /** ... and back. A target that got its row by this switch and sold
-   *  something there since (the moved app did): that is the source's too */
+  /** ... and back. A target that got its row by this switch keeps it while
+   *  another company's sales came to it too, or when it sold there itself (any
+   *  live write not by a moved app: those sales stay its own); only the moved
+   *  apps sold there since: that is the source's too */
   const salesBackward = (x: Account, f: FoundersSales, now: string) => {
     const { holds, at: home } = holdsOf(x, p.from);
     const ours = `company_id = ? AND moved_at = ? AND moved_to IS NULL AND ${holds}`;
     const row = [p.to.id, at, ...home];
+    const others = "EXISTS (SELECT 1 FROM stripe_shared_company o WHERE o.moved_to = ? AND o.company_id != ?";
+    const wrote = "EXISTS (SELECT 1 FROM stripe_api_log WHERE company_id = ? AND mode = 'live' AND method != 'GET' AND status < 300 AND at >= ?";
+    const movedApps = JSON.stringify(p.apps.map((a) => `app:${a.as}:production`));
+    const free = { sql: `NOT ${others}) AND NOT ${wrote} AND holder NOT IN (SELECT value FROM json_each(?)))`, args: [p.to.id, p.from.id, p.to.id, at, movedApps] };
     return [
       db
         .prepare(`UPDATE stripe_shared_company SET moved_to = NULL, moved_at = NULL WHERE company_id = ?1 AND account_id = ?2 AND moved_to = ?3 AND moved_at = ?4 AND (SELECT user_id FROM "company" WHERE id = ?1) = ?5`)
         .bind(p.from.id, x.accountId, p.to.id, at, p.owner),
       ...(f.had
-        ? [db.prepare(`UPDATE stripe_shared_company SET ended_at = ?, moved_to = ?, moved_at = ?, confirmed_at = ? WHERE ${ours}`).bind(f.had.ended_at, f.had.moved_to, f.had.moved_at, f.had.confirmed_at, ...row)]
+        ? [db.prepare(`UPDATE stripe_shared_company SET ended_at = ?, moved_to = ?, moved_at = ?, confirmed_at = ? WHERE ${ours}${f.had.moved_to ? "" : ` AND NOT ${others} AND o.moved_at >= ?)`}`).bind(f.had.ended_at, f.had.moved_to, f.had.moved_at, f.had.confirmed_at, ...row, ...(f.had.moved_to ? [] : [p.to.id, p.from.id, at]))]
         : [
             db
-              .prepare(`UPDATE stripe_shared_company SET ended_at = ?, moved_to = ? WHERE ${ours} AND EXISTS (SELECT 1 FROM stripe_api_log WHERE company_id = ? AND mode = 'live' AND method != 'GET' AND status < 300 AND at >= ?)`)
-              .bind(now, p.from.id, ...row, p.to.id, at),
-            db.prepare(`DELETE FROM stripe_shared_company WHERE ${ours}`).bind(...row)
+              .prepare(`UPDATE stripe_shared_company SET ended_at = ?, moved_to = ? WHERE ${ours} AND ${free.sql} AND ${wrote})`)
+              .bind(now, p.from.id, ...row, ...free.args, p.to.id, at),
+            db.prepare(`DELETE FROM stripe_shared_company WHERE ${ours} AND ${free.sql}`).bind(...row, ...free.args)
           ])
     ];
   };
@@ -580,6 +601,14 @@ export async function movePaymentsHistory(env: Env, p: PaymentsMovePlan, since: 
       return [
       // (sold_by stays: whose tag it has; one from before it was kept gets it)
       db.prepare(`UPDATE stripe_event SET company_id = ?${x.founders ? ", sold_by = COALESCE(sold_by, company_id)" : ""} WHERE company_id = ? AND ${ofAccount}`).bind(t, f, x.mode, x.accountId),
+      // (given up because the app was gone here already, and no other app's
+      // got it: as if none had been asked)
+      db
+        .prepare(
+          `DELETE FROM stripe_delivery WHERE company_id = ? AND manual = 0 AND ${APP_GONE} AND event_id IN (SELECT id FROM stripe_event WHERE company_id = ? AND ${ofAccount} AND received_at >= ?)
+             AND NOT EXISTS (SELECT 1 FROM stripe_delivery d WHERE d.event_id = stripe_delivery.event_id AND NOT (d.${APP_GONE.replace("last_error", "d.last_error")}))`
+        )
+        .bind(f, t, x.mode, x.accountId, since),
       db
         .prepare(`UPDATE stripe_event SET fanned_out = 0 WHERE company_id = ? AND ${ofAccount} AND received_at >= ? AND ${NO_APP_GOT}`)
         .bind(t, x.mode, x.accountId, since, f, t),

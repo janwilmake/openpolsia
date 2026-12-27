@@ -38,12 +38,13 @@ export async function sharingBlocker(db: D1Database, companyId: string): Promise
 // keep the company that sold.
 
 /** SQL: whose what `sold` (SQL) sold on `account` (SQL) is now: that
- *  company, or where it moved. Binds sold, then account. */
+ *  company, or where it moved; NULL past 50 moves (or a loop: never a
+ *  company on the way). Binds sold, then account. */
 export const nowOf = (sold: string, account: string) =>
-  `(WITH RECURSIVE f(id, n) AS (SELECT ${sold}, 0 UNION ALL SELECT s.moved_to, f.n + 1 FROM f JOIN stripe_shared_company s ON s.company_id = f.id WHERE s.moved_to IS NOT NULL AND s.account_id = ${account} AND f.n < 50) SELECT id FROM f ORDER BY n DESC LIMIT 1)`;
+  `(WITH RECURSIVE f(id, n) AS (SELECT ${sold}, 0 UNION ALL SELECT s.moved_to, f.n + 1 FROM f JOIN stripe_shared_company s ON s.company_id = f.id WHERE s.moved_to IS NOT NULL AND s.account_id = ${account} AND f.n < 50) SELECT id FROM f WHERE NOT EXISTS (SELECT 1 FROM f WHERE n = 50) ORDER BY n DESC LIMIT 1)`;
 
-export const soldNowBy = async (db: D1Database, account: string, sold: string): Promise<string> =>
-  (await db.prepare(`SELECT ${nowOf("?1", "?2")} AS id`).bind(sold, account).first<{ id: string }>())?.id ?? sold;
+export const soldNowBy = async (db: D1Database, account: string, sold: string): Promise<string | null> =>
+  (await db.prepare(`SELECT ${nowOf("?1", "?2")} AS id`).bind(sold, account).first<{ id: string | null }>())?.id ?? null;
 
 /** The companies whose sales on that account are this one's now: itself and
  *  those that moved to it; none when its own moved on. */
@@ -51,7 +52,7 @@ export async function soldFor(db: D1Database, account: string, companyId: string
   const { results } = await db
     .prepare(
       `WITH RECURSIVE b(id, n) AS (SELECT ?1, 0 WHERE NOT EXISTS (SELECT 1 FROM stripe_shared_company WHERE company_id = ?1 AND account_id = ?2 AND moved_to IS NOT NULL)
-         UNION ALL SELECT s.company_id, b.n + 1 FROM b JOIN stripe_shared_company s ON s.moved_to = b.id WHERE s.account_id = ?2 AND b.n < 50) SELECT id FROM b`
+         UNION ALL SELECT s.company_id, b.n + 1 FROM b JOIN stripe_shared_company s ON s.moved_to = b.id WHERE s.account_id = ?2 AND b.n < 50) SELECT id FROM b WHERE n < 50`
     )
     .bind(companyId, account)
     .all<{ id: string }>();

@@ -10,7 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { makeOwnerAccount, onlyItsOwner, ownerAccountOf, removeCompanySharing, sharedChargesOf, startSharing } from "../src/capabilities/payments/stripe-owner";
 import { movePaymentsHistory, paymentsSwitch, planPaymentsMove, retagAccounts } from "../src/capabilities/payments/stripe-move";
 import { giveOwnAccounts, settleSharedLinks } from "../src/capabilities/payments/stripe-owner-move";
-import { isSharing, refusedBySharing } from "../src/capabilities/payments/stripe-sharing";
+import { isSharing, refusedBySharing, soldNowBy } from "../src/capabilities/payments/stripe-sharing";
 import { handleApprovalLink, LINK_ONLY_ACTIONS, makeApprovalLink, mcpFounderDeps } from "../src/capabilities/payments/stripe-approval-link";
 import { STRIPE_SHARED_LINK_ACTION, stripeCardActions, stripeReadTool, stripeTools, stripeWriteTool } from "../src/capabilities/payments/stripe-tools";
 import { STRIPE_API_HOST, ensureLiveAccount, handleConnectWebhook, removeCompanyStripe, retryStripeDeliveries, stripeSignatureHeader } from "../src/capabilities/payments/stripe-connect";
@@ -1536,8 +1536,13 @@ await test("the switch undone: all rows as before; what came meanwhile goes to c
 
 /** For a company deleted before its sales could follow (moveToCompany needs
  *  the old one there): run by hand, once, for one founder's own two companies.
+ *  Nobody runs it without Jan's yes, and not before these were looked at: who
+ *  owned the old company last (its row says who sold there, not who had it
+ *  when it was deleted), and who is in the new one (they see these payments).
  *  ?1 old, ?2 new, ?3 now. The new one's row is only made when it has none,
- *  and ended: this gives nobody the right to sell there. */
+ *  and ended: this gives nobody the right to sell there. The old revenue rows
+ *  went with the old company: a later refund or lost dispute of such a payment
+ *  makes the new one's sums negative. */
 const REPAIR_DELETED = [
   `UPDATE stripe_shared_company SET moved_to = ?2, moved_at = ?3, ended_at = COALESCE(ended_at, ?3)
    WHERE company_id = ?1 AND ?1 != ?2 AND moved_to IS NULL AND NOT EXISTS (SELECT 1 FROM "company" WHERE id = ?1)
@@ -1545,26 +1550,300 @@ const REPAIR_DELETED = [
      AND NOT EXISTS (SELECT 1 FROM stripe_shared_company t WHERE t.company_id = ?2 AND (t.moved_to IS NOT NULL OR t.account_id != stripe_shared_company.account_id))`,
   `INSERT INTO stripe_shared_company (company_id, account_id, user_id, confirmed_at, confirmed_text, ended_at)
    SELECT s.moved_to, s.account_id, s.user_id, s.confirmed_at, 'sales of a deleted company', ?3 FROM stripe_shared_company s WHERE s.company_id = ?1 AND s.moved_to = ?2 AND s.moved_at = ?3
-   ON CONFLICT(company_id) DO NOTHING`
+   ON CONFLICT(company_id) DO UPDATE SET confirmed_at = MIN(confirmed_at, excluded.confirmed_at)`,
+  // The months it sold in, that are over: checked (again) in the new one
+  `INSERT INTO stripe_fee_month (company_id, mode, month, state, due_at, marks)
+   SELECT DISTINCT ?2, 'live', substr(c.created_at, 1, 7), 'due', ?3, 1 FROM stripe_shared_charge c JOIN stripe_shared_company s ON s.company_id = ?1 AND s.moved_to = ?2 AND s.moved_at = ?3 AND s.account_id = c.account_id
+   WHERE c.company_id = ?1 AND substr(c.created_at, 1, 7) < substr(?3, 1, 7)
+   ON CONFLICT(company_id, mode, month) DO UPDATE SET state = 'due', due_at = MIN(due_at, excluded.due_at), marks = marks + 1`
 ];
-await test("moved and deleted before this was built: two statements bring its sales to the new company (a later refund, a dispute); not to another founder's", async () => {
+await test("moved and deleted before this was built: three statements bring its sales to the new company (a later refund, a dispute, the fee months); not to another founder's", async () => {
   for (const has of [false, true]) {
     const w = await sold();
-    if (has) await w.share("c2");
+    if (has) await w.share("c2", Date.parse("2026-12-20T00:00:00Z"));
+    w.main.exec("UPDATE stripe_shared_charge SET created_at = '2026-11-05T00:00:00.000Z'");
     await removeCompanyStripe(w.env, "c1");
     w.main.exec(`DELETE FROM "company" WHERE id = 'c1'`);
     w.targets.c2 = [{ app: "shop", env: "production" }];
     const repair = (to: string) => {
-      const now = new Date().toISOString();
-      for (const q of REPAIR_DELETED) w.main.prepare(q).run(...((q.includes("?1") ? ["c1", to, now] : []) as string[]));
+      const now = "2026-12-28T00:00:00.000Z";
+      for (const q of REPAIR_DELETED) w.main.prepare(q).run("c1", to, now);
     };
     repair("c3");
     assert.equal(w.q("SELECT moved_to FROM stripe_shared_company WHERE company_id = 'c1'")[0].moved_to, null, "Bob's company gets nothing");
+    assert.deepEqual(w.q("SELECT * FROM stripe_fee_month"), []);
     repair("c2");
+    assert.match(w.q("SELECT confirmed_at FROM stripe_shared_company WHERE company_id = 'c2'")[0].confirmed_at, /^2026-12-01/);
+    assert.deepEqual(w.q("SELECT company_id, month, state FROM stripe_fee_month"), [{ company_id: "c2", month: "2026-11", state: "due" }]);
     await w.event("charge.refunded", charge(null, "ch_1", 1000, { amount_refunded: 100 }));
     await w.event("charge.dispute.created", { id: "dp_1", object: "dispute", charge: "ch_1", amount: 1000, currency: "eur", status: "needs_response" });
     assert.deepEqual(got(w).slice(-2), ["charge.refunded c2 shop", "charge.dispute.created c2 shop"]);
     assert.equal(await isSharing(w.DB, "c2"), has);
+  }
+});
+
+/** After the first moved sale the code isn't rolled back but fixed forward:
+ *  code from before moves books a moved company's events under the old one and
+ *  no app gets them. Should it have run anyway: once the newer code runs
+ *  again, by hand, never without Jan's yes. ?1 when the older code started
+ *  (ISO). Events of an old company deleted by then were never stored: those
+ *  are sent again from Stripe's dashboard first. */
+const HOPS = `WITH RECURSIVE hop(sold, id, account, n) AS (
+     SELECT company_id, moved_to, account_id, 1 FROM stripe_shared_company WHERE moved_to IS NOT NULL
+     UNION ALL SELECT h.sold, s.moved_to, h.account, h.n + 1 FROM hop h JOIN stripe_shared_company s ON s.company_id = h.id AND s.account_id = h.account WHERE s.moved_to IS NOT NULL AND h.n < 50),
+   home(sold, id, account) AS (SELECT sold, id, account FROM hop h WHERE n < 50 AND n = (SELECT MAX(n) FROM hop x WHERE x.sold = h.sold))`;
+const EVENT_HOME = `(SELECT id FROM home WHERE sold = COALESCE(stripe_event.sold_by, stripe_event.company_id) AND account = json_extract(stripe_event.payload, '$.account'))`;
+const REPAIR_ROLLBACK = [
+  // (the older code may have let the old company share again)
+  `UPDATE stripe_shared_company SET ended_at = ?1 WHERE moved_to IS NOT NULL AND ended_at IS NULL`,
+  // Each event to the company that has the sales now, and to its apps by the cron, unless they got it
+  `${HOPS} UPDATE stripe_event SET sold_by = COALESCE(sold_by, company_id), company_id = ${EVENT_HOME},
+     fanned_out = CASE WHEN EXISTS (SELECT 1 FROM stripe_delivery d WHERE d.event_id = stripe_event.id AND d.company_id = ${EVENT_HOME}) THEN fanned_out ELSE 0 END
+   WHERE mode = 'live' AND received_at >= ?1 AND ${EVENT_HOME} IS NOT NULL`,
+  // Payments booked under the old company, and what was refunded or lost in between
+  `${HOPS} UPDATE stripe_charge SET company_id = (SELECT id FROM home WHERE sold = stripe_charge.company_id)
+   WHERE mode = 'live' AND charge_id IN (SELECT charge_id FROM stripe_shared_charge) AND company_id IN (SELECT sold FROM home)`,
+  `UPDATE stripe_charge SET
+     refunded = MAX(refunded, COALESCE((SELECT MAX(json_extract(e.payload, '$.data.object.amount_refunded')) FROM stripe_event e WHERE e.type = 'charge.refunded' AND e.received_at >= ?1 AND json_extract(e.payload, '$.data.object.id') = stripe_charge.charge_id), 0)),
+     disputed_lost = MAX(disputed_lost, COALESCE((SELECT MAX(json_extract(e.payload, '$.data.object.amount')) FROM stripe_event e WHERE e.type = 'charge.dispute.closed' AND e.received_at >= ?1 AND json_extract(e.payload, '$.data.object.status') = 'lost' AND json_extract(e.payload, '$.data.object.charge') = stripe_charge.charge_id), 0))
+   WHERE mode = 'live' AND charge_id IN (SELECT charge_id FROM stripe_shared_charge)`,
+  // Fee months marked under the old company meanwhile
+  `${HOPS} INSERT INTO stripe_fee_month (company_id, mode, month, state, due_at, marks)
+   SELECT DISTINCT home.id, 'live', m.month, 'due', ?1, 1 FROM stripe_fee_month m JOIN home ON home.sold = m.company_id WHERE m.mode = 'live' AND m.state = 'due'
+   ON CONFLICT(company_id, mode, month) DO UPDATE SET state = 'due', due_at = MIN(due_at, excluded.due_at), marks = marks + 1`
+];
+await test("the code rolled back after a move, against the rule: once forward again, the statements by hand give the new company what the older code left with the old one: a renewal, a payment, a refund; each to its app once, also run twice", async () => {
+  const w = await sold();
+  await w.event("invoice.paid", renewal("in_before"), "acct_owner", "evt_before");
+  await moveSold(w, "c1", "c2");
+  const gap = new Date().toISOString();
+  // What code from before moves writes: under the tag's company, no sold_by, "handled" with no app asked; the refund not on the moved row
+  const old = (id: string, type: string, object: any) =>
+    w.main
+      .prepare(`INSERT INTO stripe_event (id, company_id, mode, type, payload, fanned_out, received_at) VALUES (?, 'c1', 'live', ?, ?, 1, ?)`)
+      .run(id, type, JSON.stringify({ id, object: "event", type, livemode: true, account: "acct_owner", data: { object } }), gap);
+  old("evt_r", "invoice.paid", renewal());
+  old("evt_f", "charge.refunded", charge(null, "ch_1", 1000, { amount_refunded: 400 }));
+  old("evt_c", "charge.succeeded", charge("c1", "ch_2", 700));
+  w.main.exec(`INSERT INTO stripe_shared_charge (charge_id, company_id, account_id, ref, created_at) VALUES ('ch_2', 'c1', 'acct_owner', 'x', 'x');
+    INSERT INTO stripe_charge (charge_id, company_id, mode, currency, captured, created_at, updated_at) VALUES ('ch_2', 'c1', 'live', 'eur', 700, 'x', 'x');
+    INSERT INTO stripe_fee_month (company_id, mode, month, due_at) VALUES ('c1', 'live', '2026-11', 'x');
+    UPDATE stripe_shared_company SET ended_at = NULL WHERE company_id = 'c1'`);
+  const n = got(w).length;
+  for (let i = 0; i < 2; i++) {
+    for (const q of REPAIR_ROLLBACK) w.main.prepare(q).run(...((q.includes("?1") ? [gap] : []) as string[]));
+    await retryStripeDeliveries(w.env, Date.now() + 3600_000);
+    assert.deepEqual(got(w).slice(n).sort(), ["charge.refunded c2 shop", "charge.succeeded c2 shop", "invoice.paid c2 shop"], `run ${i + 1}`);
+  }
+  assert.deepEqual(w.q("SELECT charge_id, company_id, captured, refunded FROM stripe_charge ORDER BY charge_id"), [
+    { charge_id: "ch_1", company_id: "c2", captured: 1000, refunded: 400 },
+    { charge_id: "ch_2", company_id: "c2", captured: 700, refunded: 0 }
+  ]);
+  assert.deepEqual(w.q("SELECT DISTINCT company_id, sold_by FROM stripe_event"), [{ company_id: "c2", sold_by: "c1" }]);
+  assert.equal(w.q("SELECT state FROM stripe_fee_month WHERE company_id = 'c2' AND month = '2026-11'")[0].state, "due");
+  assert.equal(await isSharing(w.DB, "c1"), false);
+});
+
+function newCompany(w: World, id: string) {
+  const row = w.q(`SELECT * FROM "company" WHERE id = 'c2'`)[0];
+  const cols = Object.keys(row);
+  w.main.prepare(`INSERT INTO "company" (${cols.map((c) => `"${c}"`).join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).run(...cols.map((c) => (c === "id" || c === "slug" ? id : row[c])));
+}
+await test("two companies into one new one, the first undone: the other's sales still reach the new one, whatever sold there meanwhile; the second undone too: no trace", async () => {
+  for (const sells of ["nothing", "the moved app", "another app"]) {
+    const w = await sold();
+    await w.share("c0");
+    newCompany(w, "c9");
+    w.targets.c9 = [{ app: "shop", env: "production" }];
+    const a = await planned(w, "c1", "c9");
+    const b = await planned(w, "c0", "c9");
+    const pa = paymentsSwitch(w.env, a, new Date(Date.now() - 5000).toISOString());
+    const pb = paymentsSwitch(w.env, b, new Date(Date.now() - 3000).toISOString());
+    assert.deepEqual([await pa.go(), await pb.go()], [{ ok: true }, { ok: true }]);
+    if (sells !== "nothing")
+      w.main.prepare("INSERT INTO stripe_api_log (company_id, mode, holder, method, path, status, ms, at) VALUES ('c9', 'live', ?, 'POST', '/v1/customers', 200, 1, ?)").run(sells === "the moved app" ? "app:shop:production" : "app:other:production", new Date().toISOString());
+    assert.deepEqual(await pa.back(), { ok: true });
+    assert.deepEqual(w.q("SELECT company_id, moved_to, ended_at FROM stripe_shared_company ORDER BY company_id").map((r) => [r.company_id, r.moved_to]), [["c0", "c9"], ["c1", null], ["c9", null]], sells);
+    await w.event("customer.subscription.updated", sub({ id: "sub_0", metadata: { openpolsia_company: "c0" } }));
+    assert.equal(got(w).at(-1), "customer.subscription.updated c9 shop", sells);
+    assert.equal(await isSharing(w.DB, "c9"), true);
+    assert.deepEqual(await pb.back(), { ok: true });
+    await w.event("customer.subscription.updated", sub({ id: "sub_0", metadata: { openpolsia_company: "c0" } }));
+    assert.equal(w.q("SELECT company_id FROM stripe_event ORDER BY rowid DESC LIMIT 1")[0].company_id, "c0");
+  }
+});
+
+await test("undone after another app of the new company sold there itself: that sale stays the new company's, and it sells on", async () => {
+  const w = await sold();
+  const pay = paymentsSwitch(w.env, await planned(w, "c1", "c2"));
+  await pay.go();
+  w.main.prepare("INSERT INTO stripe_api_log (company_id, mode, holder, method, path, status, ms, at) VALUES ('c2', 'live', 'app:other:production', 'POST', '/v1/customers', 200, 1, ?)").run(new Date(Date.now() + 5).toISOString());
+  assert.deepEqual(await pay.back(), { ok: true });
+  assert.deepEqual([await soldNowBy(w.DB, "acct_owner", "c1"), await soldNowBy(w.DB, "acct_owner", "c2"), await isSharing(w.DB, "c2")], ["c1", "c2", true]);
+});
+
+await test("the new company has an old row of a Stripe account that is gone: the sales come to it all the same", async () => {
+  for (const moved of [null, "cx"]) {
+    const w = await sold();
+    w.main.exec("UPDATE stripe_shared_company SET ended_at = '2026-12-20' WHERE company_id = 'c1'");
+    w.main.prepare(`INSERT INTO stripe_shared_company (company_id, account_id, user_id, confirmed_at, ended_at, moved_to) VALUES ('c2', 'acct_gone', 'u9', '2026-01-01', '2026-02-01', ?)`).run(moved);
+    await moveSold(w, "c1", "c2");
+    await w.event("invoice.paid", renewal());
+    assert.equal(got(w).at(-1), "invoice.paid c2 shop");
+  }
+});
+
+await test("more moves than can be followed, or a loop: nobody's, never a company on the way", async () => {
+  const w = await sold();
+  const row = w.main.prepare(`INSERT OR REPLACE INTO stripe_shared_company (company_id, account_id, user_id, confirmed_at, ended_at, moved_to) VALUES (?, 'acct_owner', 'u1', 'x', 'x', ?)`);
+  for (let i = 0; i < 60; i++) row.run("k" + i, "k" + (i + 1));
+  row.run("k60", null);
+  row.run("l1", "l2");
+  row.run("l2", "l1");
+  assert.deepEqual([await soldNowBy(w.DB, "acct_owner", "k0"), await soldNowBy(w.DB, "acct_owner", "k30"), await soldNowBy(w.DB, "acct_owner", "l1"), await soldNowBy(w.DB, "acct_owner", "nobody")], [null, "k60", null, "nobody"]);
+  row.run("c1", "k0");
+  const n = got(w).length;
+  await w.event("invoice.paid", renewal());
+  assert.equal(got(w).length, n);
+});
+
+await test("who sees the sales in the new company is said: its admins, an open invite, a handover; also when the old one doesn't sell there any more", async () => {
+  const w = await sold();
+  w.main.exec("UPDATE stripe_shared_company SET ended_at = '2026-12-20' WHERE company_id = 'c1'");
+  assert.doesNotMatch((await planned(w, "c1", "c2")).notes.join(" "), /admin|invite|handed over/);
+  w.main.exec(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c2', 'u2', 'admin', 'x');
+    INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES ('i1', 'h1', 'c2', 'a@x.example', 'admin', 'u1', 'x', ${Date.now() + 1e6}), ('i2', 'h2', 'c2', 'b@x.example', 'admin', 'u1', 'x', 1);
+    INSERT INTO company_transfer (company_id, token_hash, from_user, to_user, created_at, expires_at) VALUES ('c2', 'h3', 'u1', 'u2', 'x', ${Date.now() + 1e6})`);
+  const plan = await planned(w, "c1", "c2");
+  assert.equal(plan.error, undefined);
+  const said = plan.notes.join(" ");
+  assert.match(said, /c2 has 1 admin besides the founder: they see what c1 sold/);
+  assert.match(said, /c2 has 1 open invite: /);
+  assert.match(said, /c2 is being handed over/);
+});
+
+/** The env with something happening right before the first statement that matches */
+function before(w: World, re: RegExp, hook: () => Promise<void>) {
+  let once = true;
+  const wrap = (q: string, s: any): any => ({ ...s, bind: (...a: any[]) => wrap(q, s.bind(...a)), run: async () => {
+    if (once && re.test(q)) {
+      once = false;
+      await hook();
+    }
+    return s.run();
+  } });
+  return { ...w.env, DB: { ...w.env.DB, batch: w.env.DB.batch, prepare: (q: string) => wrap(q, w.env.DB.prepare(q)) } };
+}
+async function eventIn(env: any, type: string, object: any, id: string, account = "acct_owner") {
+  const body = JSON.stringify({ id, object: "event", type, livemode: true, account, created: Math.floor(Date.now() / 1000), data: { object } });
+  const waits: Promise<unknown>[] = [];
+  const res = await handleConnectWebhook(new Request("https://firmkit.cc/webhooks/stripe-connect/live", { method: "POST", headers: { "stripe-signature": await stripeSignatureHeader(body, WHSEC) }, body }), env, "live", (p) => void waits.push(p));
+  while (waits.length) await waits.shift();
+  return res.status;
+}
+await test("the whole move runs while an event is being booked: the payment, the refund and the event are the new company's, on the founder's account and on its own; also when that fails first and Stripe sends it again", async () => {
+  for (const own of [false, true])
+    for (const breaks of [false, true]) {
+      const w = own ? await world() : await sold();
+      const account = own ? "acct_c1" : "acct_owner";
+      if (own) {
+        w.ownAccount("c1");
+        w.targets.c1 = [{ app: "shop", env: "production" }];
+        await w.event("charge.succeeded", charge(null, "ch_1", 1000), account);
+      }
+      const tag = own ? null : "c1";
+      const env = before(w, /INSERT INTO stripe_charge/, async () => void (await moveSold(w, "c1", "c2")));
+      if (breaks) {
+        const prepare = env.DB.prepare;
+        env.DB.prepare = (q: string) => {
+          if (/^UPDATE stripe_dispute_lost SET company_id/.test(q)) throw new Error("busy");
+          return prepare(q);
+        };
+      }
+      const log = console.error;
+      if (breaks) console.error = () => {};
+      const status = await eventIn(env, "charge.succeeded", charge(tag, "ch_2", 5000), "evt_race", account);
+      console.error = log;
+      assert.equal(status, breaks ? 500 : 200);
+      if (breaks) assert.equal(await eventIn(w.env, "charge.succeeded", charge(tag, "ch_2", 5000), "evt_race", account), 200);
+      const refund = before(w, /INSERT INTO stripe_charge/, async () => void (await moveSold(w, "c2", "c0")));
+      if (!own) {
+        assert.equal(await eventIn(refund, "charge.refunded", charge(null, "ch_1", 1000, { amount_refunded: 600 }), "evt_race2", account), 200);
+        assert.deepEqual(w.q("SELECT DISTINCT company_id FROM stripe_charge"), [{ company_id: "c0" }]);
+        assert.equal(w.q("SELECT refunded FROM stripe_charge WHERE charge_id = 'ch_1'")[0].refunded, 600);
+        assert.deepEqual(w.q("SELECT DISTINCT company_id FROM stripe_event"), [{ company_id: "c0" }]);
+      } else {
+        assert.deepEqual(w.q("SELECT DISTINCT company_id FROM stripe_charge"), [{ company_id: "c2" }]);
+        assert.deepEqual(w.q("SELECT DISTINCT company_id FROM stripe_event"), [{ company_id: "c2" }]);
+      }
+    }
+});
+
+await test("a delivery given up because the app had moved already goes to it where it is; one its app refused, or another app got, isn't sent again", async () => {
+  const w = await sold();
+  for (const id of ["evt_gone", "evt_refused", "evt_two"]) await w.event("invoice.paid", renewal("in_" + id), "acct_owner", id);
+  w.main.exec(`UPDATE stripe_delivery SET status = 'failed', attempts = 5, next_at = NULL, last_error = CASE event_id WHEN 'evt_refused' THEN 'HTTP 500' ELSE 'The app no longer exists.' END WHERE type = 'invoice.paid';
+    INSERT INTO stripe_delivery (id, event_id, company_id, app, env, type, status, attempts, created_at, updated_at) VALUES ('d2', 'evt_two', 'c1', 'books', 'production', 'invoice.paid', 'delivered', 1, 'x', 'x')`);
+  const plan = await planned(w, "c1", "c2");
+  assert.deepEqual(await paymentsSwitch(w.env, plan).go(), { ok: true });
+  w.targets.c2 = [{ app: "shop", env: "production" }];
+  w.targets.c1 = [];
+  await movePaymentsHistory(w.env, plan, new Date(Date.now() - 7 * 86400_000).toISOString());
+  await retryStripeDeliveries(w.env, Date.now() + 3600_000);
+  const of = (id: string) => w.q("SELECT company_id, app, status FROM stripe_delivery WHERE event_id = ? ORDER BY app", id).map((r) => `${r.company_id} ${r.app} ${r.status}`);
+  assert.deepEqual([of("evt_gone"), of("evt_refused")], [["c2 shop delivered"], ["c2 shop failed"]]);
+  assert.ok(of("evt_two").includes("c2 shop failed"));
+});
+
+await test("a top-up for a company whose payments moved: credited before, nothing is said; not credited, it is kept once for a person and told once; its mail failing or its record failing loses nothing; nothing is refunded by itself", async () => {
+  const pi = "pi_o";
+  const topup = { id: "cs_o", object: "checkout.session", payment_status: "paid", amount_total: 500, currency: "eur", payment_intent: pi, metadata: { openpolsia_company: "c1", fk_open: "1", fk_company: "c1", fk_app: "api", fk_key: "api", fk_env: "production", fk_inc: "i", fk_obj: "o_" + "a".repeat(24) } };
+  for (const own of [false, true]) {
+    const ready = async () => {
+      const w = own ? await world() : await sold();
+      if (own) w.ownAccount("c1");
+      w.env.ADMIN_EMAILS = "admin@x.example";
+      if (own) w.targets.c1 = [{ app: "shop", env: "production" }];
+      await moveSold(w, "c1", "c2");
+      return w;
+    };
+    const account = own ? "acct_c1" : "acct_owner";
+    const quiet = async <T>(fn: () => Promise<T>) => {
+      const log = console.error;
+      console.error = () => {};
+      try {
+        return await fn();
+      } finally {
+        console.error = log;
+      }
+    };
+    const told = (w: World) => w.emails.filter((e: any) => /Open Access: a top-up/.test(e.subject));
+    const credited = (n: number) => `INSERT INTO open_pi (company_id, pi, app_key, env, inc, region, object, cents, refunded, credited) VALUES ('c1', '${pi}', 'api', 'production', 'i', '', 'o_${"a".repeat(24)}', 500, 0, ${n})`;
+    const a = await ready();
+    a.main.exec(credited(1));
+    assert.equal(await a.event("checkout.session.completed", topup, account), 200);
+    assert.deepEqual([told(a).length, a.q("SELECT * FROM open_gone_refund").length], [0, 0], "credited before");
+    const b = await ready();
+    const calls = b.calls.length;
+    await quiet(() => b.event("checkout.session.completed", topup, account));
+    await quiet(() => b.event("checkout.session.completed", topup, account));
+    assert.equal(told(b).length, 1);
+    assert.match(told(b)[0].html, /nothing was credited: refund it/);
+    assert.deepEqual(b.q("SELECT company_id, pi, cents, currency, status, refund FROM open_gone_refund"), [{ company_id: "c1", pi, cents: 500, currency: "eur", status: "person", refund: null }]);
+    assert.ok(!b.calls.slice(calls).some((c) => c.method === "POST" && /refund/.test(c.path)));
+    // Noted by the return page, not known to be credited: a person checks first
+    const c = await ready();
+    c.main.exec(credited(0));
+    await quiet(() => c.event("checkout.session.completed", topup, account));
+    assert.match(told(c)[0].html, /check that first/);
+    // No mail: the record is there. No record: Stripe sends it again
+    const d = await ready();
+    delete d.env.RESEND_API_KEY;
+    assert.equal(await quiet(() => d.event("checkout.session.completed", topup, account)), 200);
+    assert.equal(d.q("SELECT status FROM open_gone_refund")[0].status, "person");
+    const e = await ready();
+    assert.equal(await quiet(() => eventIn({ ...e.env, DB: { ...e.env.DB, prepare: (q: string) => { if (/INSERT INTO open_gone_refund/.test(q)) throw new Error("busy"); return e.env.DB.prepare(q); } } }, "checkout.session.completed", topup, "evt_x", account)), 500);
+    assert.equal(told(e).length, 0);
   }
 });
 

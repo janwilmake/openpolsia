@@ -724,6 +724,7 @@ export async function tagCheckoutCustomer(env: Env, account: string, companyId: 
  *  link made there the old way) counts. */
 async function whoseIs(db: D1Database, accountId: string, soldBy: string, ref: string): Promise<SharedEventCompany | null> {
   const companyId = await soldNowBy(db, accountId, soldBy);
+  if (!companyId) return null;
   return db
     .prepare(
       `SELECT ?2 AS company_id, ?4 AS sold_by, ?3 AS ref,

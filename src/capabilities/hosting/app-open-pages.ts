@@ -711,6 +711,37 @@ async function goneTopUp(env: Env, ref: OpenRef, g: GoneTopUp, seenByObject: boo
   await (companyDo(env, ref.companyId) as unknown as { openLog(did: string): Promise<void> }).openLog(did).catch((e) => console.error("open: not in the log", String(e).slice(0, 160)));
 }
 
+/** A paid top-up for a company that doesn't have these payments (moved: they
+ *  went to another company; else it was deleted): no app here credits it.
+ *  Kept once per payment (open_gone_refund, status person), then told to the
+ *  admins, who decide; one credited before is done. Throws when it can't be
+ *  kept (Stripe sends the event again). */
+export async function uncreditedTopUp(env: Env, event: any, moved: boolean): Promise<void> {
+  const o = event.data.object;
+  const m = o.metadata;
+  const companyId = String(m.fk_company || "");
+  const ref = refOfMeta(companyId, m);
+  const pi = String(o.payment_intent || o.id || "");
+  const none = (e: unknown) => {
+    if (noTable(e)) return null;
+    throw e;
+  };
+  const row = await env.DB.prepare(`SELECT credited FROM open_pi WHERE company_id = ? AND pi = ?`).bind(companyId, pi).first<{ credited: number }>().catch(none);
+  if (Number(row?.credited)) return;
+  const cents = Number(o.amount_total ?? o.amount_received) || 0;
+  const kept = await env.DB.prepare(`INSERT INTO open_gone_refund (company_id, pi, app_key, env, inc, cents, currency, status, at) VALUES (?, ?, ?, ?, ?, ?, ?, 'person', ?) ON CONFLICT(company_id, pi) DO NOTHING`)
+    .bind(companyId, pi, ref.key || "", ref.env || "", ref.inc || "", cents, String(o.currency || ""), new Date().toISOString())
+    .run()
+    .catch(none);
+  if (kept && !kept.meta?.changes) return;
+  const what = `${event.type} ${String(o.id || "")} (payment ${pi}, ${cents} ${String(o.currency || "")}) on ${event.account}, for the app ${String(m.fk_app || "")} of company ${companyId}`;
+  console.error("stripe open access top-up for a company that is gone", what);
+  const why = moved ? "The company it names doesn't have these payments any more" : "The company is gone";
+  // (Noted, but no credit confirmed: its object may have it)
+  const credit = row ? "it isn't sure whether it was credited: check that first, then" : "nothing was credited:";
+  await alertOwner(env, null, `Open Access: a top-up for a ${moved ? "company whose payments moved" : "deleted company"}`, `<p>${escapeHtml(what)}. ${why}, so ${credit} refund it on that Stripe account.</p>`).catch((e) => console.error("open: admins not told", String(e).slice(0, 160)));
+}
+
 /** A top-up in the visits dataset (the owner's overview): never throws */
 function noteTopUp(env: Env, companyId: string, app: string, appEnv: string, how: "buy" | "auto", cents: number, obj: string) {
   try {
