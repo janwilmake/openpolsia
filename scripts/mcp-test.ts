@@ -7060,7 +7060,8 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     assert.deepEqual([...list.matchAll(/class="later" href="#(cf_[\w-]{16})"/g)].map((m) => m[1]), [...order.slice(1), order[0]]);
     assert.match(list, new RegExp(`${order.length} left<`));
     assert.match(list, /<body class="ap">/);
-    assert.doesNotMatch(list, /<script/);
+    // Its only script is the list's own (approvals-client.ts): posts need no passkey
+    assert.deepEqual([...list.matchAll(/<script[^>]*>(.{60})/gs)].map((m) => m[1].includes("getElementById('all')")), [true]);
     const older = await press(w1, founder, { decision: "approve", seen: old, next: "", n: "0" });
     assert.equal(older.status, 409, "not decided: its own page says why, not the list");
     const went = await press(w1, founder, { decision: "approve", seen: seen1 });

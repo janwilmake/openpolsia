@@ -58,11 +58,13 @@ var own=document.getElementById('own');if(own)own.addEventListener('click',funct
  *  verify: the verify page, for when it fails; marked: only forms marked
  *  data-passkey (the inbox, where a post's needs none), else every Confirm;
  *  away: only another site's passkey (the page's hidden .stepup-away says
- *  where it works): shown, and Confirm as before, where the browser can't. */
-export function checkInPlaceJs(p: { purpose: string | null; verify: string; marked: boolean; away?: boolean }): string {
+ *  where it works): shown, and Confirm as before, where the browser can't.
+ *  ms: how long one check lets the page go on (the inbox stays open for more
+ *  than one decision); without it the page is left with the first. */
+export function checkInPlaceJs(p: { purpose: string | null; verify: string; marked: boolean; away?: boolean; ms?: number }): string {
   return `(function(){
 if(${NO_PASSKEYS}||!window.SubmitEvent||!('submitter' in SubmitEvent.prototype))return;
-var purpose=${js(p.purpose)},verify=${js(p.verify)},marked=${p.marked ? "true" : "false"},away=${p.away ? "true" : "false"},done=false,busy=false,off=false;
+var purpose=${js(p.purpose)},verify=${js(p.verify)},marked=${p.marked ? "true" : "false"},away=${p.away ? "true" : "false"},ms=${p.ms ?? 0},done=0,busy=false,off=false;
 ${CEREMONY_JS}
 var there=function(){var w=document.querySelectorAll('.stepup-away');for(var i=0;i<w.length;i++)w[i].hidden=false};
 if(away&&PublicKeyCredential.getClientCapabilities)PublicKeyCredential.getClientCapabilities().then(function(c){if(c&&c.relatedOrigins===false){off=true;there()}},function(){});
@@ -70,9 +72,9 @@ if(away&&PublicKeyCredential.getClientCapabilities)PublicKeyCredential.getClient
 var bs=document.querySelectorAll('.stepup');for(var i=0;i<bs.length;i++)bs[i].remove();
 var say=function(f,t){var m=f.nextElementSibling;if(!m||!m.classList.contains('stepup-say')){m=document.createElement('p');m.className='can stepup-say';m.setAttribute('role','status');f.parentNode.insertBefore(m,f.nextSibling)}m.textContent=t+' ';var a=document.createElement('a');a.href=verify;a.textContent='Use the passkey page';m.appendChild(a);m.appendChild(document.createTextNode('.'))};
 document.addEventListener('submit',function(ev){var f=ev.target,s=ev.submitter;
-if(done||off||!s||s.name!=='decision'||s.value!=='approve'||(marked&&!f.hasAttribute('data-passkey')))return;
+if(Date.now()<done||off||!s||s.name!=='decision'||s.value!=='approve'||(marked&&!f.hasAttribute('data-passkey')))return;
 ev.preventDefault();if(busy)return;busy=true;s.disabled=true;
-check(purpose).then(function(){done=true;s.disabled=false;if(f.requestSubmit)f.requestSubmit(s);else{var h=document.createElement('input');h.type='hidden';h.name=s.name;h.value=s.value;f.appendChild(h);f.submit()}},function(e){busy=false;s.disabled=false;if(away&&e&&e.site)there();say(f,e&&e.name==='NotAllowedError'?'Cancelled, or no passkey was found.':e&&e.ours?String(e.message):'That didn\\'t work.')})});
+check(purpose).then(function(){done=ms?Date.now()+ms:Infinity;busy=false;s.disabled=false;if(f.requestSubmit)f.requestSubmit(s);else{var h=document.createElement('input');h.type='hidden';h.name=s.name;h.value=s.value;f.appendChild(h);f.submit()}},function(e){busy=false;s.disabled=false;if(away&&e&&e.site)there();say(f,e&&e.name==='NotAllowedError'?'Cancelled, or no passkey was found.':e&&e.ours?String(e.message):'That didn\\'t work.')})});
 })();`;
 }
 
