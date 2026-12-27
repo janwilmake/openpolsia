@@ -67,6 +67,7 @@ import { COMPANY_FILES_PAGE } from "../src/capabilities/files/doc-files";
 import { DOCS_PAGE } from "../src/platform/company-move-steps";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
 import { regionEnv } from "../src/platform/region-files";
+import { FREEZE_LIMITS } from "../src/capabilities/hosting/app-host";
 import { resetCompanyRegions } from "../src/platform/company-region";
 import { open as openSealed } from "../src/platform/secrets";
 
@@ -1667,6 +1668,11 @@ export class App extends DurableObject {
   async fetch(request) {
     const url = new URL(request.url);
     const sql = this.ctx.storage.sql;
+    // A write the app doesn't catch (its error is the runtime's 500)
+    if (url.pathname === "/put") {
+      sql.exec("INSERT INTO big (body) VALUES (?)", "put");
+      return Response.json({ ok: true });
+    }
     try {
       if (url.pathname === "/fill") {
         const n = Number(url.searchParams.get("n"));
@@ -1696,7 +1702,7 @@ export class App extends DurableObject {
         return Response.json({ ok: true });
       }
       if (url.pathname === "/getalarm") return Response.json({ at: await this.ctx.storage.getAlarm() });
-      if (url.pathname === "/mk" || url.pathname === "/tables") {
+      if (url.pathname === "/mk" || url.pathname === "/tables" || url.pathname === "/hold") {
         const r = await this.env.OBJECTS.Item.get("i" + url.searchParams.get("k")).fetch("https://x" + url.pathname);
         return new Response(await r.text(), { status: r.status, headers: { "content-type": "application/json" } });
       }
@@ -1727,6 +1733,11 @@ export class Item extends DurableObject {
         return Response.json({ ok: true });
       }
       if (url.pathname === "/list") return Response.json({ rows: sql.exec("SELECT t FROM row ORDER BY id").toArray().map((r) => r.t) });
+      // A request that runs until the test lets it end (globalThis.__testHolds)
+      if (url.pathname === "/hold") {
+        await new Promise((r) => (globalThis.__testHolds ||= []).push(r));
+        return Response.json({ ok: true });
+      }
       // A change of its schema alone (no row written)
       if (url.pathname === "/mk") {
         sql.exec("CREATE TABLE IF NOT EXISTS extra (a TEXT)");
@@ -1965,6 +1976,11 @@ await test("a background move that keeps failing stops (paused): writes work aga
     // Into the freeze, then every step fails
     await runJob(w, { stop: (phase) => phase === "verify" });
     assert.equal((await w.req("c1", "big", "/item?k=3&t=frozen")).status, 500, "read-only in the freeze");
+    // A write the app doesn't catch: a 503 to try again soon, not its 500
+    const put = await c1.apps.serve("big", "production", new Request("https://big--c1.openpolsia.app/put"));
+    assert.equal(put.response.status, 503, await put.response.clone().text());
+    assert.equal(put.response.headers.get("retry-after"), "5");
+    assert.match(await put.response.text(), /moving/);
     w.failing.set("outObject", 1000);
     const { job } = await runJob(w);
     w.failing.clear();
@@ -2441,6 +2457,103 @@ await smallJobTest("a background move whose freeze stops half-way thaws all it f
   assert.equal(job.status, "cancelled", job.last_error);
   assert.equal(frozenHosts(c1), 0, "every object writes again");
   assert.deepEqual((await w.req("c1", "big", "/item?k=0&t=after")).json, { ok: true });
+});
+
+/** Requests of the test app's /hold still running (each one's end) */
+const holds = (): (() => void)[] => ((globalThis as any).__testHolds ||= []);
+async function holding(n: number) {
+  for (let i = 0; i < 400 && holds().length < n; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(holds().length, n, "the request runs");
+}
+
+await smallJobTest("a background move whose freeze finds an object busy (a request still running): writes work again at once, the freeze is tried again after a wait, at most freezeTries times, then it stops (paused): too busy; the same call goes on later (26 Dec: a busy app answered 500 for minutes)", async (w) => {
+  const { c1 } = w.companies;
+  const drain = FREEZE_LIMITS.drainMs;
+  FREEZE_LIMITS.drainMs = 50;
+  (globalThis as any).__testHolds = [];
+  const stuck = w.req("c1", "big", "/hold?k=1");
+  try {
+    await holding(1);
+    let tries = 0;
+    let seen = 0;
+    const waits: number[] = [];
+    w.stubs.set("outFreezeSome", async (id, a) => {
+      const out: any = await realStep(w, id, "outFreezeSome", a);
+      if (a.objects.length && out.error) tries++;
+      return out;
+    });
+    assert.equal((await w.move({ name: "big" })).body.started, true);
+    const { job } = await runJob(w, {
+      between: async () => {
+        if (tries === seen) return;
+        seen = tries;
+        // Right after the failed freeze: nothing read-only, every object writes
+        assert.equal(frozenHosts(c1), 0, `nothing frozen after try ${tries}`);
+        for (const k of [0, 1]) assert.deepEqual((await w.req("c1", "big", `/item?k=${k}&t=busy${tries}`)).json, { ok: true });
+        const j = [...c1.sql.exec("SELECT * FROM app_move_job ORDER BY started_at DESC LIMIT 1")][0] as any;
+        if (j.status === "running") {
+          waits.push(Number(j.next_at) - Date.now());
+          assert.match(String((await w.move({ name: "big", dryRun: true })).body.step), /too busy to freeze: writes work, it tries again at/);
+        }
+      }
+    });
+    w.stubs.clear();
+    assert.equal(job.status, "paused", job.last_error);
+    assert.equal(tries, MOVE_JOB_LIMITS.freezeTries, "tried at most freezeTries times");
+    assert.match(job.last_error, /was too busy to freeze for the switch: 3 times an object still had requests running/);
+    // Waits between the tries (doubling), not back to back
+    assert.equal(waits.length, MOVE_JOB_LIMITS.freezeTries - 1);
+    waits.forEach((ms, i) => assert.ok(ms > MOVE_JOB_LIMITS.freezeWaitMs * 2 ** i - 5_000, `wait ${i + 1}: ${ms} ms`));
+    assert.equal(frozenHosts(c1), 0);
+    assert.deepEqual((await w.req("c1", "big", "/item?k=1&t=after")).json, { ok: true });
+    // Quiet again: the same call goes on and moves it
+    holds().forEach((r) => r());
+    assert.deepEqual((await stuck).json, { ok: true });
+    assert.equal((await w.move({ name: "big" })).body.resumed, true);
+    const end = await runJob(w);
+    assert.equal(end.job.status, "done", end.job.last_error);
+    assert.deepEqual((await w.req("c2", "big", "/all?n=2")).json.items[1].slice(-2), ["busy3", "after"]);
+  } finally {
+    holds().forEach((r) => r());
+    FREEZE_LIMITS.drainMs = drain;
+  }
+});
+
+await smallJobTest("an object's freeze waits only for the requests that began before it (a later one can't write: a busy app still freezes); a renewal waits for none; one the freeze's restart cuts off gets a 503 (review of #998)", async (w) => {
+  const { c1 } = w.companies;
+  const drain = FREEZE_LIMITS.drainMs;
+  FREEZE_LIMITS.drainMs = 3_000;
+  (globalThis as any).__testHolds = [];
+  try {
+    const early = w.req("c1", "big", "/hold?k=1");
+    await holding(1);
+    const p = c1.apps.moveOut.p as any;
+    const a = p.app("big");
+    const host = p.host(a, "production", await p.companyId(), "Item", "i1");
+    const fz = host.freeze(a.created_at, 60_000);
+    await new Promise((r) => setTimeout(r, 30));
+    // Begins during the freeze (read-only), still running when the earlier one ends
+    const later = w.req("c1", "big", "/hold?k=1");
+    await holding(2);
+    holds()[0]();
+    const r = await fz;
+    assert.ok(r.ok, JSON.stringify(r));
+    assert.ok(r.waitedMs < 2_000, `waited ${r.waitedMs} ms`);
+    assert.equal(frozenHosts(c1), 1);
+    assert.deepEqual((await early).json, { ok: true });
+    // Renewed while the later one runs: nothing to wait for
+    const renewed = await host.freeze(a.created_at, 60_000);
+    assert.ok(renewed.ok && renewed.waitedMs < 500, JSON.stringify(renewed));
+    // The freeze's restart (freezeSome) cuts the later one off: try again soon, not the app's 500
+    await host.abortApp("This app is moving to another company: connect again in a moment.");
+    const cut = await later;
+    assert.equal(cut.status, 503, cut.text);
+    assert.match(cut.text, /moving/);
+    await host.unfreeze();
+  } finally {
+    holds().forEach((r) => r());
+    FREEZE_LIMITS.drainMs = drain;
+  }
 });
 
 await smallJobTest("a paused background move is cancelled with only the old company there (the target deleted), and one running is cancelled by itself", async (w) => {
