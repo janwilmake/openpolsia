@@ -161,11 +161,14 @@ export async function startTransferIn(
   const id = `dt_${crypto.randomUUID()}`;
   const at = iso(now);
   try {
-    await env.DB.prepare(
-      `INSERT INTO domain_transfer_in (id, domain, company_id, user_id, state, renewal_cents, cost_cents, agreed_at, agreed_version, agreed_ip, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 'started', ?5, ?9, ?6, ?7, ?8, ?6, ?6)`
+    // (only while its DNS is still this company's: it may have moved to another one meanwhile)
+    const r = await env.DB.prepare(
+      `INSERT INTO domain_transfer_in (id, domain, company_id, user_id, state, renewal_cents, cost_cents, agreed_at, agreed_version, agreed_ip, created_at, updated_at)
+       SELECT ?1, ?2, ?3, ?4, 'started', ?5, ?9, ?6, ?7, ?8, ?6, ?6 WHERE EXISTS (SELECT 1 FROM owned_zone WHERE zone = ?2 AND company_id = ?3 AND account = 'registrar')`
     )
       .bind(id, domain, o.companyId, o.userId, cents, at, TRANSFER_IN_AGREEMENT, (o.ip || "").slice(0, 64) || null, v.costCents!)
       .run();
+    if (!r.meta.changes) return { ok: false, error: `The DNS of ${domain} isn't in this company any more. Nothing was sent.` };
   } catch (e) {
     if (/UNIQUE|constraint/i.test(String(e))) return { ok: false, error: `${domain} is moving already.` };
     throw e;

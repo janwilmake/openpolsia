@@ -465,7 +465,7 @@ async function remindFounder(env: Env, row: TickRow, now: number): Promise<void>
 async function orphan(env: Env, row: TickRow, why: string): Promise<void> {
   await env.DB.batch([
     env.DB.prepare(`DELETE FROM owned_zone WHERE zone = ? AND company_id = ? AND source = 'dns-move'`).bind(row.zone, row.company_id),
-    env.DB.prepare(`UPDATE dns_move SET state = 'orphaned', checked_at = ? WHERE zone = ?`).bind(new Date().toISOString(), row.zone)
+    env.DB.prepare(`UPDATE dns_move SET state = 'orphaned', checked_at = ? WHERE zone = ? AND company_id = ?`).bind(new Date().toISOString(), row.zone, row.company_id)
   ]);
   console.log("dns move orphaned", row.zone_id);
   await alertOwner(
@@ -608,7 +608,8 @@ export async function dnsMoveTick(env: Env, now = Date.now()): Promise<void> {
     if (status === "moved" || status === "deleted") {
       await env.DB.batch([
         env.DB.prepare(`DELETE FROM owned_zone WHERE zone = ? AND company_id = ? AND source = 'dns-move'`).bind(row.zone, row.company_id),
-        env.DB.prepare(`DELETE FROM dns_move WHERE zone = ?`).bind(row.zone)
+        // (moved to another company meanwhile: asked again there)
+        env.DB.prepare(`DELETE FROM dns_move WHERE zone = ? AND company_id = ?`).bind(row.zone, row.company_id)
       ]);
       console.log("dns move ended: the nameservers left");
       continue;

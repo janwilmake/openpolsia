@@ -4739,6 +4739,11 @@ await test("move kind domain, registered elsewhere: refused with nothing changed
   db.exec(`UPDATE dns_move SET state = 'active'`);
   db.exec(`INSERT INTO domain_transfer_in (id, domain, company_id, user_id, state, renewal_cents, cost_cents, agreed_at, agreed_version, created_at, updated_at) VALUES ('t1', 'letter.example', 'c1', 'u1', 'requested', 1000, 900, '2026-12-01', 'v', '2026-12-01', '2026-12-01')`);
   await no(/on its way here from its registrar/);
+  // (one that got no answer may still arrive, for a week)
+  db.exec(`UPDATE domain_transfer_in SET state = 'failed', no_answer = 1, created_at = '${new Date(Date.now() - 6 * DAY).toISOString()}'`);
+  await no(/a week after a transfer that got no answer/);
+  db.exec(`UPDATE domain_transfer_in SET created_at = '${new Date(Date.now() - 8 * DAY).toISOString()}'`);
+  assert.equal((await move("letter.example", { dryRun: true })).error, false);
   db.exec(`DELETE FROM domain_transfer_in`);
   await no(/./, { to: "free" });
   await no(/./, {}, "u2");
@@ -4748,6 +4753,33 @@ await test("move kind domain, registered elsewhere: refused with nothing changed
   db.exec(`DELETE FROM user_billing; DELETE FROM wallet`);
   await no(/can't have email on its own domain yet/);
   assert.equal(await mail("letter.example"), "c1");
+});
+
+await test("move kind domain, a refused switch that can't be put back: the answer says to look at both companies", async () => {
+  const { db, env, move } = await outsideWorld();
+  const batch = env.DB.batch;
+  let cut = false;
+  (env.DB as any).batch = async (list: any[]) => {
+    // The zone is there, its DNS move is gone: what did move goes back
+    if (q(db, `SELECT company_id FROM owned_zone`)[0].company_id === "c3") throw ((cut = true), new Error("D1_ERROR: Network connection lost."));
+    // (the switch itself: the only batch this long)
+    if (list.length > 4) db.exec(`DELETE FROM dns_move`);
+    return batch.call(env.DB, list);
+  };
+  const r = await move("letter.example");
+  assert.ok(cut);
+  assert.match(r.body.error, /part of it may be in the new company now: look at both companies/);
+});
+
+await test("move kind domain, moved in from another registrar: its registration takes its DNS zone here along, and back", async () => {
+  const { db, env, move, sides } = await outsideWorld();
+  db.exec(`INSERT INTO domain_registration (id, domain, company_id, user_id, app_name, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, created_at, updated_at) VALUES ('dr_in', 'letter.example', 'c1', 'u1', 'site', 1, 'registered', 0, 1000, 1000, 1100, '{}', '2026-01-01', '2026-01-01', '2026-01-01')`);
+  const r = await move("letter.example");
+  assert.equal(r.error, false, JSON.stringify(r.body));
+  assert.equal(reg(db, "letter.example")!.company_id, "c3");
+  assert.deepEqual(sides("letter.example"), ["c3"]);
+  assert.equal((await runMoveTool(env, founder(), { kind: "domain", name: "letter.example", from: "side", to: "acme" })).isError, false);
+  assert.deepEqual(sides("letter.example"), ["c1"]);
 });
 
 await test("move kind domain, registered elsewhere, its web address: www.x alone moves only the address; x moves all of it", async () => {
@@ -4769,6 +4801,7 @@ await test("move kind domain, registered elsewhere, its web address: www.x alone
 for (const [what, change] of [
   ["its zone given away", `UPDATE owned_zone SET company_id = 'c2'`],
   ["its DNS move ended", `DELETE FROM dns_move`],
+  ["a transfer in from its registrar begun", `INSERT INTO domain_transfer_in (id, domain, company_id, user_id, state, renewal_cents, cost_cents, agreed_at, agreed_version, created_at, updated_at) VALUES ('t1', 'letter.example', 'c1', 'u1', 'started', 1000, 900, '2026-12-01', 'v', '2026-12-01', '2026-12-01')`],
   ["its email removed", `DELETE FROM mail_domain WHERE domain = 'letter.example'`],
   ["the target handed over", `UPDATE company SET user_id = 'u2' WHERE id = 'c3'`],
   ["the target being deleted", `INSERT INTO daily_cap (day, kind, n) VALUES ('lock:c3', 'delete x', 9e15)`]

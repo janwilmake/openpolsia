@@ -63,7 +63,7 @@ import { emailOf, recordAudit } from "../platform/audit";
 import { DPA_ACTION } from "../platform/company-dpa";
 import { recordMove, type Mover } from "./mcp-move";
 import { planMailMove } from "../capabilities/email/mail-move";
-import { wildcardsToMove } from "../capabilities/domains/domain-manage";
+import { STILL_THEIRS, outsideDomain, wildcardsToMove } from "../capabilities/domains/domain-manage";
 
 const answer = (v: unknown, isError = false): McpCallAnswer => ({ content: [{ type: "text", text: JSON.stringify(v, null, 1) }], isError });
 const fail = (error: string, extra: Record<string, unknown> = {}) => answer({ error, ...extra }, true);
@@ -238,7 +238,7 @@ async function planOf(c: Ctx, dry: boolean): Promise<{ error: string } | Record<
   const wilds = await all<{ zone: string }>(env, `SELECT zone FROM domain_wildcard WHERE company_id = ?`, from.id);
   const under = (host: string, domain: string) => host === domain || host.endsWith("." + domain);
   // Registered elsewhere: with its DNS here, or only its email (domain-manage.ts outsideDomain)
-  const zones = await all<{ domain: string }>(env, `SELECT zone AS domain FROM owned_zone WHERE company_id = ?`, from.id);
+  const zones = await all<{ domain: string }>(env, `SELECT zone AS domain FROM owned_zone o WHERE company_id = ? AND ${STILL_THEIRS}`, from.id);
   const outside: string[] = [];
   for (const { domain } of [...zones, ...mails].sort((a, b) => a.domain.length - b.domain.length || a.domain.localeCompare(b.domain))) {
     if (!regs.some((r) => under(domain, r.domain)) && !outside.some((o) => under(domain, o))) outside.push(domain);
@@ -257,6 +257,8 @@ async function planOf(c: Ctx, dry: boolean): Promise<{ error: string } | Record<
     // Its "*" goes along (domain-manage.ts), unless the new company has one there too
     const star = wild.length ? await wildcardsToMove(env.DB, from, to, r.domain) : null;
     if (star && "error" in star) blockers.push(star.error);
+    const onItsWay = r.here ? null : await outsideDomain(env.DB, from, r.domain);
+    if (onItsWay && "error" in onItsWay) blockers.push(onItsWay.error);
     const on = await all<{ hostname: string }>(env, `SELECT hostname FROM custom_domain WHERE company_id = ? AND (hostname = ? OR hostname LIKE ?)`, from.id, r.domain, "%." + r.domain);
     const notes: string[] = [];
     if (on.length) notes.push(`Its addresses (${on.map((h) => h.hostname).join(", ")}) move with their apps first; then this moves the ${r.here ? "registration" : "rest"}.`);

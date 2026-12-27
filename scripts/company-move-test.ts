@@ -4145,6 +4145,36 @@ await test('kind "company" dryRun: a domain registered elsewhere is a step too (
   }
 });
 
+await test('kind "company": a domain moved in from another registrar (registered here, with its DNS zone here) moves by its one step, and no zone left by an earlier move holds the last one up; one whose DNS is on its way has a blocker', async () => {
+  const w = world();
+  try {
+    const now = new Date().toISOString();
+    const reg = w.db.prepare(`INSERT INTO domain_registration (id, domain, company_id, user_id, years, state, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, created_at, updated_at) VALUES (?, ?, ?, 'u1', 1, 'registered', 1000, 1000, 1300, '{}', ?, ?, ?)`);
+    const zone = w.db.prepare(`INSERT INTO owned_zone (zone, company_id, account, zone_id, source, created_at) VALUES (?, 'c1', 'registrar', ?, 'dns-move', ?)`);
+    const dns = w.db.prepare(`INSERT INTO dns_move (zone, company_id, zone_id, name_servers, state, copied, created_at) VALUES (?, 'c1', ?, '[]', ?, '[]', ?)`);
+    reg.run("dr_1", "movedin.example", "c1", now, now, now);
+    zone.run("movedin.example", "z1", now);
+    dns.run("movedin.example", "z1", "active", now);
+    // Its registration went before zones went along
+    reg.run("dr_2", "earlier.example", "c2", now, now, now);
+    zone.run("earlier.example", "z2", now);
+    const dry = await moveCompany(w, { dryRun: true });
+    assert.deepEqual(dry.body.steps.map((s: any) => [s.args.kind, s.args.name]), [["domain", "movedin.example"], ["company", "acme"]]);
+    const r = await w.move(dry.body.steps[0].args);
+    assert.equal(r.error, false, r.text);
+    assert.deepEqual(w.q("SELECT zone, company_id FROM owned_zone ORDER BY zone"), [{ zone: "earlier.example", company_id: "c1" }, { zone: "movedin.example", company_id: "c2" }]);
+    assert.deepEqual(w.q("SELECT company_id FROM dns_move"), [{ company_id: "c2" }]);
+    assert.deepEqual((await moveCompany(w, { dryRun: true })).body.steps.map((s: any) => s.args.kind), ["company"]);
+    // Email here, its DNS still on its way: the plan says so before anything moves
+    w.db.prepare(`INSERT INTO mail_domain (company_id, domain, status, created_at) VALUES ('c1', 'coming.example', 'verified', ?)`).run(now);
+    dns.run("coming.example", "z3", "pending", now);
+    const wait = await moveCompany(w, { dryRun: true });
+    assert.match(wait.body.steps[0].blockers.join(), /DNS of coming\.example is still on its way here/);
+  } finally {
+    w.cleanup();
+  }
+});
+
 await test('kind "company" dryRun: an email-only domain whose mail goes to an app that an earlier step moves: its email\'s own check, no "isn\'t there" blocker (review of #909)', async () => {
   const w = world();
   try {
