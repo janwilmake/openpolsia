@@ -101,7 +101,7 @@ export const CAPABILITIES: Capability[] = [
       ["Analytics", "Cookie-free visitor stats on every website"]
     ],
     faq: [
-      ["Do I need to know how to code?", 'No. You ask in plain words; your AI writes the site and OpenPolsia hosts it. <a href="/can-claude-build-a-website">What Claude can do by itself</a>, and <a href="/can-chatgpt-build-a-website">what ChatGPT can</a>.'],
+      ["Do I need to know how to code?", 'No. You ask in plain words; your AI writes the site and OpenPolsia hosts it. <a href="/can-claude-build-a-website">What Claude can do by itself</a>, <a href="/can-chatgpt-build-a-website">what ChatGPT can</a>, and <a href="/can-grok-build-a-website">what Grok can</a>.'],
       ["Can I bring a site I already built?", "Yes. From Claude Code, Cursor, Codex and other coding agents, your AI uploads the folder and deploys it."],
       ["What if a change breaks the site?", "Changes go to a preview first, and a rollback to the previous live version is one step."]
     ]
