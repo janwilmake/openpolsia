@@ -91,7 +91,7 @@ Skill add-phone holds the template app. It does the following:
 - Offers "call me first": Twilio calls the founder, then bridges to the customer from the company number.
 - Optional: calls in the browser (below).
 
-Recording is off by default. When it is on, everyone on the call hears a notice first; that is a default the founder can change or turn off (they are responsible for the rules where they call).
+Recording is off by default. When it is on, the caller or customer hears a notice first; that is a default the founder can change or turn off (they are responsible for the rules where they call). The founder's own phone gives no notice: the AI tells them when it turns recording on, and their yes covers their side (Jan, 27 Dec 2026).
 
 Costs: recording is in Twilio's usage (`PHONE_MARKUP_BPS`); writing out is the app's AI use (`USAGE_MARKUP_BPS`). Each carries our 10% once. An AI receptionist comes later.
 

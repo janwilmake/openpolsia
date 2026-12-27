@@ -30,7 +30,7 @@ export default {
   voicemail: "Sorry, we can't take your call right now. Please leave a message after the tone.",
   thanks: "Thank you. We'll call you back. Goodbye.",
   record: false, // record forwarded and "call me first" calls, and write them out
-  // Spoken to everyone on a recorded call before it starts. Recommended: some
+  // The caller or customer hears this before a recorded call. Recommended: some
   // places require everyone's consent. Your choice and responsibility: change
   // the words, or "" for none (say, when they agreed in a form on your site)
   recordNotice: "This call may be recorded and written out by AI.",
@@ -105,12 +105,10 @@ export class App extends Recordings {
     if (!path.startsWith("/phone/")) return page("<p>Not found.</p>", 404);
     const p = await phoneRequest(request, this.env);
     if (!p) return new Response("Forbidden", { status: 403 });
-    // Heard first on a recorded call, unless the founder turned it off: by
-    // the caller or customer (notice) and by whoever answers the founder's
-    // phone (spoken)
+    // What the caller or customer hears first on a recorded call, unless the
+    // founder turned it off. Not on the founder's phone: they know
     const words = CONFIG.record ? String(CONFIG.recordNotice ?? "This call may be recorded.").trim() : "";
     const notice = words ? say(words) : "";
-    const spoken = words ? words + " " : "";
     const record = CONFIG.record ? ' record="record-from-answer-dual" recordingStatusCallback="' + this.hook("/phone/recorded") + '"' : "";
     switch (path) {
       // A call comes in
@@ -124,7 +122,7 @@ export class App extends Recordings {
       }
       // The founder picked up: they take it with 1 (their own voicemail can't)
       case "/phone/whisper":
-        return twiml('<Gather numDigits="1" timeout="6" action="' + this.hook("/phone/whisper-ok") + '">' + say("Call for " + CONFIG.company + ". " + spoken + "Press 1 to answer.") + "</Gather><Hangup/>");
+        return twiml('<Gather numDigits="1" timeout="6" action="' + this.hook("/phone/whisper-ok") + '">' + say("Call for " + CONFIG.company + ". Press 1 to answer.") + "</Gather><Hangup/>");
       case "/phone/whisper-ok":
         return twiml(p.Digits === "1" ? "" : "<Hangup/>");
       // The forwarded call ended or wasn't answered
@@ -168,7 +166,7 @@ export class App extends Recordings {
       case "/phone/bridge": {
         const to = url.searchParams.get("to") || "";
         if (!E164.test(to)) return twiml(say("That number can't be called.") + "<Hangup/>");
-        return twiml('<Gather numDigits="1" timeout="8" action="' + this.hook("/phone/bridge-ok?to=" + encodeURIComponent(to)) + '">' + say(spoken + "Press 1 to call " + to.split("").join(" ") + " for " + CONFIG.company + ".") + "</Gather><Hangup/>");
+        return twiml('<Gather numDigits="1" timeout="8" action="' + this.hook("/phone/bridge-ok?to=" + encodeURIComponent(to)) + '">' + say("Press 1 to call " + to.split("").join(" ") + " for " + CONFIG.company + ".") + "</Gather><Hangup/>");
       }
       case "/phone/bridge-ok": {
         const to = url.searchParams.get("to") || "";

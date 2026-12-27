@@ -38,6 +38,7 @@ The first two lines show a choice question, then a multi, a scale and a text one
 // The form's settings and questions. Change them with the founder, then deployApp.
 export default {
   business: "Acme",
+  // The emails' sender name is the company's name on the platform
   title: "Help us build the right thing",
   intro: "Four questions, about a minute.",
   // What happens with the answers, in the founder's words
@@ -176,7 +177,7 @@ export class App extends DurableObject {
     if (config.notify) {
       const lines = config.questions.map((q) => `<p><b>${esc(q.label)}</b><br>${esc([].concat(answers[q.id] ?? "-").join(", ")).replace(/\n/g, "<br>")}</p>`).join("");
       await this.sendEmail({
-        from: `${config.business} <hello@example.com>`,
+        from: "hello@example.com",
         to: config.notify,
         ...(email ? { reply_to: email } : {}),
         subject: `${config.title}: answer ${id}${ref ? ` (from ${ref})` : ""}`,

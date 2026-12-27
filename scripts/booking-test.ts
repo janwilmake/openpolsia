@@ -590,7 +590,7 @@ await test("paid: the time is held during Checkout, Stripe's event confirms it, 
     const [toVisitor, toFounder] = emails;
     assert.equal(toVisitor.auth, "Bearer re_openpolsia");
     assert.deepEqual(toVisitor.to, ["ada@example.com"]);
-    assert.equal(toVisitor.from, "Acme Studio <onboarding@resend.dev>");
+    assert.equal(toVisitor.from, "onboarding@resend.dev");
     assert.equal(toVisitor.reply_to, "founder@acme.example");
     assert.match(toVisitor.subject, /^Booked: 30-minute intro call, Monday 29 March[^\n]*11:00/);
     assert.ok(toVisitor.text.includes(`Your booking: https://book--acme.openpolsia.app/booking/${id}?t=${b.token}`));
