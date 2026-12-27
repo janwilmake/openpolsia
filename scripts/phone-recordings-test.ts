@@ -25,6 +25,7 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
   }
 }
 const ROOT = process.env.OP_ROOT || process.cwd();
+const SKILL = readFileSync(join(ROOT, "skills/add-phone/SKILL.md"), "utf8");
 const T: Record<string, string> = {};
 for (const m of ["template.md", "template-recordings.md"].map((f) => readFileSync(join(ROOT, "skills/add-phone", f), "utf8")).join("\n").matchAll(/^## apps\/phone\/(\S+)\n\n```[a-z]*\n([\s\S]*?)\n```$/gm)) T[m[1]] = m[2] + "\n";
 
@@ -441,6 +442,13 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)\`);
   await a.visit("/delete/" + "a".repeat(16), { method: "POST" });
   await a.pass(MIN);
   assert.ok(!twilio.recordings.has(RE(1)));
+});
+
+await test("the skill says what the template does", () => {
+  const days = /keepAudioDays: (\d+)/.exec(T["config.js"])![1];
+  assert.match(SKILL, new RegExp(`${days} days`));
+  assert.match(SKILL, /apps\/phone\/production\/calls\//);
+  for (const key of ["recordNotice", "keepAudioDays", "keepTextDays"]) assert.ok(SKILL.includes(key), key);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
