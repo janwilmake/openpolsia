@@ -7869,8 +7869,8 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
     // and grow carry app templates (their code: grow's waitlist, short links, survey, customer list and sales pipeline with its JSON routes)
     // edit-video's template is copied by a script, read only when that fails
     // start-my-business, grow and launch also hold the tools' details (apps.md, domains-and-email.md, social.md, payments.md; env.COMPANY in customer-login.md;
-    // start-my-business's move-company.md, served only at /mcp/latest)
-    assert.ok(total <= (name === "add-booking" || name === "add-phone" ? 60_000 : name === "grow" ? 163_000 : name === "launch" ? 104_000 : name === "start-my-business" ? 128_000 : name === "edit-video" ? 128_000 : 50_000), `${name}: ${total} bytes`);
+    // start-my-business's move-company.md, served only at /mcp/latest; grow's social.md also which kind of account each channel needs, /mcp/latest only)
+    assert.ok(total <= (name === "add-booking" || name === "add-phone" ? 60_000 : name === "grow" ? 164_000 : name === "launch" ? 104_000 : name === "start-my-business" ? 128_000 : name === "edit-video" ? 128_000 : 50_000), `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);

@@ -116,7 +116,12 @@ import { build, type Metafile } from "esbuild";
 // checks, uploads and posts each part (cards.ts, 6 KB); the look at X
 // (x-parent.ts) and what the founder reads (post-parent-view.ts) are behind
 // late(); measured
-const MAX_FIRST_KB = 1386;
+// 1387: a move's freeze that finds an object busy (27 Dec 2026, #998): the
+// object waits only for the requests begun before the freeze, puts itself
+// back when they don't end, and answers a write the freeze refused with a
+// 503 to try again (app-host.ts, AppHost is a class of this part), 1.2 KB;
+// measured 1386.8 on main of 27 Dec (with #996 too: that one adds nothing here)
+const MAX_FIRST_KB = 1387;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 // 381: App Provenance's second review (21 Dec 2026): the app's Link parsed
