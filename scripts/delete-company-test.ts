@@ -41,7 +41,7 @@ import { accountTools, restoreCompanyCall, runAccountTool } from "../src/mcp/mcp
 import { CompanyDO } from "../src/platform/company-do";
 import { companyStripe } from "../src/capabilities/payments/company-stripe";
 import { deleteCompanyEverything } from "../src/platform/companies";
-import { COMPANY_TRASH_PREFIX, sweepCompanyTrash, trashedCompanies } from "../src/platform/company-trash";
+import { notBack, COMPANY_TRASH_PREFIX, sweepCompanyTrash, trashedCompanies } from "../src/platform/company-trash";
 import { dropOwnHold, giveBackHold, holdCurrentSlug, ownDeletedHold, slugHeldByOther, takeOverHold } from "../src/platform/slug-hold";
 import { runMoveTool, MOVE_SWITCH } from "../src/mcp/mcp-move";
 import { MOVE_LIMITS } from "../src/capabilities/hosting/app-move";
@@ -738,14 +738,19 @@ await test("the move tool: dryRun says what goes and changes nothing; the move; 
   assert.equal(sent(/POST .*Accounts\/ACa+\.json/).at(-1)!.form.FriendlyName, "OpenPolsia company c2");
 }));
 
-await test("a catch-all goes to the app that answers: the phone's move is refused, also as a dry run, and nothing moved", using(undefined, async (w) => {
+await test("a catch-all goes to the app that answers: the phone's move takes it along with the app (said in the dry run)", using(undefined, async (w) => {
   await w.account("c1", { app: "phone" });
   await w.phoneApp();
   w.run(`INSERT INTO domain_catchall (zone, company_id, app_name, account, zone_id, state, created_at, updated_at) VALUES ('example.org', 'c1', 'phone', 'registrar', 'z', 'live', 'x', 'x')`);
-  for (const dryRun of [true, false]) assert.match((await w.tool({ kind: "phone", name: NUMBER, dryRun })).body.error, /Every subdomain of example\.org goes to phone in acme.*setupDomain remove "\*\.example\.org"\) first\.$/);
-  assert.equal(w.q(`SELECT company_id FROM phone_number`)[0].company_id, "c1");
-  w.run(`DELETE FROM domain_catchall`);
+  const at = () => w.q(`SELECT company_id, app_name, state FROM domain_catchall`);
+  assert.ok((await notBack(w.env.DB, "c1")).includes("every subdomain to one app (*.example.org): turn it on again"), "a restore says it");
+  const dry = await w.tool({ kind: "phone", name: NUMBER, dryRun: true });
+  assert.equal(dry.error, false, JSON.stringify(dry.body));
+  assert.match(JSON.stringify(dry.body), /\*\.example\.org: every subdomain/);
+  assert.deepEqual(at(), [{ company_id: "c1", app_name: "phone", state: "live" }]);
   assert.equal((await w.tool({ kind: "phone", name: NUMBER })).error, false);
+  assert.equal(w.q(`SELECT company_id FROM phone_number`)[0].company_id, "c2");
+  assert.deepEqual(at(), [{ company_id: "c2", app_name: "phone", state: "live" }]);
 }));
 
 await test("more than one app answers, or the website does: refused with what to do; no app: the number moves alone", using(undefined, async (w) => {
@@ -1409,6 +1414,8 @@ await test("the first call shows what matters: a live app going offline and anot
   w.domain("acme.example.com");
   for (const [host, co] of [["acme.example.com", "c2"], ["news.acme.example.com", "c2"], ["phone.acme.example.com", "c1"], ["notacme.example.com", "c3"]])
     w.run(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, cf_id, created_at, updated_at) VALUES (?, ?, 'phone', 'production', 'active', 't', 'cf', ?, ?)`, host, co, now, now);
+  // An app of Beta that every subdomain goes to: that stops at once, not when the domain ends
+  w.run(`INSERT INTO domain_catchall (zone, company_id, app_name, account, zone_id, state, created_at, updated_at) VALUES ('acme.example.com', 'c2', 'phone', 'registrar', 'z', 'live', 'x', 'x')`);
   w.run(`INSERT INTO file_total (company_id, files, bytes, counted_at) VALUES ('c1', 665673, 5461171324, ?) ON CONFLICT(company_id) DO UPDATE SET files = excluded.files, bytes = excluded.bytes`, now);
   w.run(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'topup', 12500000, 'r1', ?)`, now);
   w.run(`INSERT INTO stripe_account (company_id, mode, account_id, charges_enabled, created_at, updated_at) VALUES ('c1', 'live', 'acct_live1', 1, '', '')`);
@@ -1428,8 +1435,9 @@ await test("the first call shows what matters: a live app going offline and anot
   const first = await hooked(stripe, () => w.del());
   assert.equal(first.error, null);
   const goes: string[] = first.body.goes;
-  assert.deepEqual(goes.slice(0, 2), [
+  assert.deepEqual(goes.slice(0, 3), [
     "Warning: phone is live at phone.acme.example.com with 1 cron: it goes offline and its crons stop.",
+    'Warning: every subdomain of acme.example.com goes to an app in another company (Beta): that stops at once, and restoring this company doesn\'t bring it back; boughtHere "move" keeps it.',
     "Warning: acme.example.com is registered here and Beta serves acme.example.com, news.acme.example.com on it: deleted too, it isn't renewed and those addresses stop when it ends; boughtHere \"move\" keeps them."
   ]);
   for (const line of [

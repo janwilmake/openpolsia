@@ -81,6 +81,11 @@ export async function beingDeleted(db: D1Database): Promise<Set<string>> {
   return new Set((results ?? []).map((r) => r.id));
 }
 
+/** SQL: something moves in or out of the company now (now: ms). It isn't
+ *  handed over meanwhile (handover.ts): a move that is undone would put the
+ *  founder's domains or Stripe account into someone else's company. */
+export const movingSql = (company: string, now: string): string => `EXISTS (SELECT 1 FROM daily_cap WHERE day = 'lock:' || ${company} AND kind LIKE 'move %' AND n > ${now} - ${LOCK_MS})`;
+
 /** SQL: what is in company `from` may go to `to` now: both exist with one
  *  owner (no handover came in between), and `to` isn't being deleted. The
  *  arguments are parameters (?1). back: what just moved returns to where it

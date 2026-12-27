@@ -20,6 +20,7 @@ import { DatabaseSync } from "node:sqlite";
 // The second part first: its modules load in the order the worker needs
 import "../src/late-part";
 import { DNS_MOVES_PER_DAY, alertIfMovedLapse, dnsMoveTick, scanPublicDns, startDnsMove } from "../src/capabilities/domains/domain-dns-move";
+import { ownDns } from "../src/capabilities/domains/domain-own-dns";
 import { grantZone, handleCatchallAdmin, setCatchall } from "../src/capabilities/domains/domain-catchall";
 import { catchallTarget } from "../src/capabilities/domains/host-routes";
 import { EDGE_SCRIPT } from "../src/capabilities/domains/edge-forward";
@@ -461,6 +462,25 @@ await test("the cron: active at Cloudflare -> the company's zone, and the catch-
   assert.equal(await catchallTarget(d1, "alice.example.com"), null);
 });
 
+await test("the daily check while the domain moves to another of the founder's companies: the zone keeps its DNS move there, and the next check ends both", async () => {
+  resetCf();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  db.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c9', 'u1', 'Side', 'side', 'manual', '2026-01-01', 1)`);
+  await startDnsMove(env, "c1", "example.com");
+  const z = zone("example.com")!;
+  z.status = "active";
+  await dnsMoveTick(env, Date.now() + 3_600_000);
+  assert.equal(q(db, `SELECT state FROM dns_move`)[0].state, "active");
+  let moved = false;
+  Object.defineProperty(z, "status", { get: () => (moved || ((moved = true), db.exec(`UPDATE owned_zone SET company_id = 'c9'; UPDATE dns_move SET company_id = 'c9'`)), "moved"), configurable: true });
+  await dnsMoveTick(env, Date.now() + 2 * DAY);
+  assert.ok(moved);
+  assert.deepEqual([q(db, `SELECT company_id FROM owned_zone`), q(db, `SELECT company_id FROM dns_move`)], [[{ company_id: "c9" }], [{ company_id: "c9" }]]);
+  await dnsMoveTick(env, Date.now() + 4 * DAY);
+  assert.deepEqual([q(db, `SELECT 1 FROM owned_zone`).length, q(db, `SELECT 1 FROM dns_move`).length], [0, 0]);
+});
+
 const NS_OURS = () => dns.set("example.com|NS", [{ name: "example.com", type: T.NS, data: "kim.ns.cloudflare.com." }, { name: "example.com", type: T.NS, data: "lou.ns.cloudflare.com." }]);
 const NS_AWAY = () => dns.set("example.com|NS", [{ name: "example.com", type: T.NS, data: "ns1.registrar.example." }]);
 const HOUR = 3_600_000;
@@ -852,6 +872,12 @@ await test("a live version under the catch-all of its domain: no record is made,
   const p = await t.setupDomain.execute({ ...setupArgs, app: "shop", domain: "test.bought.com", env: "preview" });
   assert.match(p.notice, /went to the live version of site \(the catch-all/);
   assert.deepEqual(recs("bought.com"), before);
+  // One still being set up, or that failed, serves nothing: never "works" (review of #1022)
+  for (const state of ["pending", "failed"]) {
+    await env.DB.prepare(`UPDATE domain_catchall SET state = ? WHERE zone = 'bought.com'`).bind(state).run();
+    const own = await ownDns(env, { hostname: "shop.bought.com", zone: "bought.com", company_id: "c2" });
+    assert.notEqual(own?.state, "catchall", state);
+  }
 });
 
 await test("the steps view: a pending move shows the 2 nameservers; once active, setupDomain connect with mail elsewhere (MX) starts no email (theirs, open); nor with email false, nor when the nameservers aren't ours; a failing mail provider doesn't fail the connect; without MX it starts email and its records go in the zone", async () => {

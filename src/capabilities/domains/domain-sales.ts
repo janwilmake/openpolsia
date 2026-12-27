@@ -3499,7 +3499,7 @@ async function platformUse(env: Env, row: Pick<RegRow, "domain" | "company_id">)
     .all<{ records: string | null }>()
     .catch(() => ({ results: [] as { records: string | null }[] }));
   // The catch-all's "*" record (domain-catchall.ts): the one we made or turned proxied
-  const c = await env.DB.prepare(`SELECT dns_record_id, dns_proxied_id FROM domain_catchall WHERE zone = ? AND company_id = ? AND state != 'removing'`)
+  const c = await env.DB.prepare(`SELECT dns_record_id, dns_proxied_id FROM domain_catchall WHERE zone = ?1 AND ${mine.replace("?3", "?2")} AND state != 'removing'`)
     .bind(domain, row.company_id)
     .first<{ dns_record_id: string | null; dns_proxied_id: string | null }>()
     .catch(() => null);

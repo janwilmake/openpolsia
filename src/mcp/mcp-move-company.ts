@@ -7,17 +7,17 @@
 // to make (steps: each one's args, sent as they are): each app (withDomains
 // when it has own domains; withPayments on the last app that uses the old
 // company's own Stripe account, when the new one has none), the phone (it
-// takes the app that answers it, so before the domains), each domain bought
-// here (its addresses went with their apps: the registration), each repo,
+// takes the app that answers it, so before the domains), each domain (its
+// addresses went with their apps: the rest of it, with its DNS here), each repo,
 // and last this kind itself. Each step is dry-run here
 // (its own dryRun), so its blockers are the ones it would answer; a domain
 // whose addresses move with their apps first is checked for what blocks it
 // regardless (its email's own check, "*"): a domain's email setup goes
 // along with it (mail-move.ts). The dry runs go a few at a time within
 // PLAN_LIMITS; one not started in time is marked checked: false. Then what
-// this kind carries, what stays, and what the script can't do (manual).
+// this kind carries and what stays.
 //
-// Without dryRun: the rest, once the apps, domains bought here, repos and
+// Without dryRun: the rest, once the apps, domains, repos and
 // phone are gone from the old company (else refused, with the steps left):
 // - the company's documents (all that are left: no app folder holds an app
 //   anymore) with each one's id, creation time, revision number and source
@@ -63,6 +63,7 @@ import { emailOf, recordAudit } from "../platform/audit";
 import { DPA_ACTION } from "../platform/company-dpa";
 import { recordMove, type Mover } from "./mcp-move";
 import { planMailMove } from "../capabilities/email/mail-move";
+import { STILL_THEIRS, outsideDomain, wildcardsToMove } from "../capabilities/domains/domain-manage";
 
 const answer = (v: unknown, isError = false): McpCallAnswer => ({ content: [{ type: "text", text: JSON.stringify(v, null, 1) }], isError });
 const fail = (error: string, extra: Record<string, unknown> = {}) => answer({ error, ...extra }, true);
@@ -174,7 +175,7 @@ async function planOf(c: Ctx, dry: boolean): Promise<{ error: string } | Record<
   const phoneApp = numbers.find((n) => n.app)?.app ?? null;
 
   // The apps: those that use Stripe last; the old company's own account
-  // (stripe-move.ts) along with the last of them, when the new one has none
+  // (stripe-move.ts) along with them, when the new one has none
   const apps = (left.apps as { name: string }[]).map((x) => x.name).filter((n) => n !== phoneApp);
   const users = (await src("stripeApps").catch(() => null)) as { apps?: string[]; links?: string[] } | null;
   const paying = new Set([...(users?.apps ?? []), ...(users?.links ?? [])]);
@@ -190,26 +191,40 @@ async function planOf(c: Ctx, dry: boolean): Promise<{ error: string } | Record<
   );
   const own = !!(ownLive || ownTest);
   const theirs = !!(theirsLive || theirsTest);
-  const withPaymentsApp = own && !theirs ? (payingHere[payingHere.length - 1] ?? null) : null;
+  // Several apps use it: they move together with it (kind "payments")
+  const together = own && !theirs && payingHere.length > 1 ? payingHere : [];
+  const withPaymentsApp = own && !theirs && payingHere.length === 1 ? payingHere[0] : null;
   const hostsOf = new Map<string, string[]>();
   for (const h of await all<{ hostname: string; app_name: string }>(env, `SELECT hostname, app_name FROM custom_domain WHERE company_id = ? AND added_by IS NULL ORDER BY hostname`, from.id)) {
     hostsOf.set(h.app_name, [...(hostsOf.get(h.app_name) ?? []), h.hostname]);
   }
-  for (const app of ordered) {
+  // Every subdomain of a zone to an app (domain-catchall.ts): with that app
+  for (const z of await all<{ zone: string; app_name: string }>(env, `SELECT zone, app_name FROM domain_catchall WHERE company_id = ? AND state != 'removing' ORDER BY zone`, from.id)) {
+    hostsOf.set(z.app_name, [...(hostsOf.get(z.app_name) ?? []), `*.${z.zone}`]);
+  }
+  for (const app of ordered.filter((n) => !together.includes(n))) {
     const hosts = (hostsOf.get(app) ?? []).map((hostname) => ({ hostname }));
     const args: Record<string, unknown> = { kind: "app", name: app, ...base, ...(hosts.length ? { withDomains: true } : {}), ...(app === withPaymentsApp ? { withPayments: true } : {}) };
     const step: PlanStep = { args, what: `the app ${app}${hosts.length ? ` with ${hosts.map((h) => h.hostname).join(", ")}` : ""}${app === withPaymentsApp ? ` and ${from.slug}'s own Stripe account` : ""}` };
-    // (withPayments is checked by its own dry run once the others are gone: now they still use the account)
     check(step, async () => {
-      const { withPayments: _, ...now } = args;
-      const r = await dryRun(now);
+      const r = await dryRun(args);
       if (r.error) (step.blockers ??= []).unshift(r.error);
       else if (r.d.background) step.background = r.d.background;
     });
-    if (dry) {
-      if (app === withPaymentsApp && payingHere.length > 1) step.note = `The other apps that use ${from.slug}'s Stripe account (${payingHere.slice(0, -1).join(", ")}) move before it, without it: until this one moves, their payments wait for it.`;
-    }
     if (dry && own && theirs && paying.has(app)) (step.blockers ??= []).push(`${app} uses ${from.slug}'s own Stripe account, and ${to.slug} has one too: two Stripe accounts can't merge. Moved without it, its payments run on ${to.slug}'s account; ${from.slug}'s stays and ends with deleteCompany. Say so to the founder, or close one of the accounts first.`);
+    steps.push(step);
+  }
+  if (together.length) {
+    const hosts = together.flatMap((n) => hostsOf.get(n) ?? []);
+    const step: PlanStep = {
+      args: { kind: "payments", name: from.slug, ...base },
+      what: `${from.slug}'s own Stripe account with the ${together.length} apps that use it (${together.join(", ")})${hosts.length ? ` and their domains (${hosts.join(", ")})` : ""}, all at once`
+    };
+    check(step, async () => {
+      const r = await dryRun(step.args);
+      if (r.error) (step.blockers ??= []).unshift(r.error);
+      else if (r.d.background) step.background = r.d.background;
+    });
     steps.push(step);
   }
 
@@ -225,16 +240,21 @@ async function planOf(c: Ctx, dry: boolean): Promise<{ error: string } | Record<
     steps.push(step);
   }
 
-  // The domains bought here: after the apps and the phone (their addresses go with them), then the registration
+  // The domains: after the apps and the phone (their addresses go with them), then the registration
   const regs = await all<{ domain: string; state: string }>(env, `SELECT domain, state FROM domain_registration WHERE company_id = ? AND state IN ('paid', 'registering', 'registered') ORDER BY domain`, from.id);
   const mails = await all<{ domain: string }>(env, `SELECT domain FROM mail_domain WHERE company_id = ? AND status != 'failed'`, from.id);
-  /** The email domains that go with a domain bought here */
+  /** The email domains that go with a domain */
   const movingMail: string[] = [];
   const wilds = await all<{ zone: string }>(env, `SELECT zone FROM domain_wildcard WHERE company_id = ?`, from.id);
   const under = (host: string, domain: string) => host === domain || host.endsWith("." + domain);
-  const manual: string[] = [];
-  for (const r of regs) {
-    const step: PlanStep = { args: { kind: "domain", name: r.domain, ...base }, what: `the domain ${r.domain} (its registration and renewals)` };
+  // Registered elsewhere: with its DNS here, or only its email (domain-manage.ts outsideDomain)
+  const zones = await all<{ domain: string }>(env, `SELECT zone AS domain FROM owned_zone o WHERE company_id = ? AND ${STILL_THEIRS}`, from.id);
+  const outside: string[] = [];
+  for (const { domain } of [...zones, ...mails].sort((a, b) => a.domain.length - b.domain.length || a.domain.localeCompare(b.domain))) {
+    if (!regs.some((r) => under(domain, r.domain)) && !outside.some((o) => under(domain, o))) outside.push(domain);
+  }
+  for (const r of [...regs.map((x) => ({ ...x, here: true })), ...outside.map((domain) => ({ domain, state: "registered", here: false }))]) {
+    const step: PlanStep = { args: { kind: "domain", name: r.domain, ...base }, what: `the domain ${r.domain} (${r.here ? "its registration and renewals" : zones.some((z) => under(z.domain, r.domain)) ? "its DNS here; its registrar stays" : "its email; its registrar and DNS stay"})` };
     const blockers: string[] = [];
     if (r.state !== "registered") blockers.push(`${r.domain} isn't registered yet (${r.state}): move it once it is.`);
     // Its email setup goes along with it (mail-move.ts); what would stop that
@@ -244,11 +264,16 @@ async function planOf(c: Ctx, dry: boolean): Promise<{ error: string } | Record<
     if (mail.length) movingMail.push(...mail.map((m) => m.domain));
     const mailCheck = mail.length && r.state === "registered" ? () => planMailMove(env, { from, to, domains: mail.map((m) => m.domain) }) : null;
     const wild = wilds.filter((w) => under(w.zone, r.domain));
-    if (wild.length) blockers.push(`"*.${wild[0].zone}" runs on ${r.domain} in ${from.slug}: setupDomain remove "*.${wild[0].zone}" there first, move it, then add "*" again in ${to.slug}.`);
+    // Its "*" goes along (domain-manage.ts), unless the new company has one there too
+    const star = wild.length ? await wildcardsToMove(env.DB, from, to, r.domain) : null;
+    if (star && "error" in star) blockers.push(star.error);
+    const onItsWay = r.here ? null : await outsideDomain(env.DB, from, r.domain);
+    if (onItsWay && "error" in onItsWay) blockers.push(onItsWay.error);
     const on = await all<{ hostname: string }>(env, `SELECT hostname FROM custom_domain WHERE company_id = ? AND (hostname = ? OR hostname LIKE ?)`, from.id, r.domain, "%." + r.domain);
     const notes: string[] = [];
-    if (on.length) notes.push(`Its addresses (${on.map((h) => h.hostname).join(", ")}) move with their apps first; then this moves the registration.`);
+    if (on.length) notes.push(`Its addresses (${on.map((h) => h.hostname).join(", ")}) move with their apps first; then this moves the ${r.here ? "registration" : "rest"}.`);
     if (mail.length) notes.push(`Its email setup on ${mail.map((m) => m.domain).join(", ")} goes along (the same sending setup and records, no gap; its mail history stays in ${from.slug}).`);
+    if (wild.length) notes.push(`Its ${wild.map((w) => `"*.${w.zone}"`).join(", ")} goes along (as proven as it is here).`);
     if (notes.length) step.note = notes.join(" ");
     if (blockers.length && dry) step.blockers = blockers;
     if (!blockers.length && r.state === "registered") {
@@ -269,13 +294,6 @@ async function planOf(c: Ctx, dry: boolean): Promise<{ error: string } | Record<
       }
     }
     steps.push(step);
-  }
-  // Email on a domain not bought here: the company's email stays with the old company
-  for (const m of mails) {
-    if (regs.some((r) => under(m.domain, r.domain))) continue;
-    manual.push(
-      `${from.slug}'s email runs on ${m.domain} (not bought here): it doesn't move by a call yet. After the last step and before deleteCompany: setupEmail removeDomain in ${from.slug} (its mail archive stays there and goes with it), then setupEmail domain ${m.domain} in ${to.slug}.`
-    );
   }
 
   // The repos
@@ -303,7 +321,6 @@ async function planOf(c: Ctx, dry: boolean): Promise<{ error: string } | Record<
     ...(unchecked ? { unchecked: `${unchecked} step${unchecked === 1 ? "" : "s"} (checked: false) not dry-run here: the plan's time ran out. Run each one's own dryRun right before you run it, after the steps before it.` } : {}),
     carries,
     stays: await staysOf(c, (await settingsOf(c)).confirm, movingMail),
-    ...(manual.length ? { manual } : {}),
     afterwards: [`deleteCompany {company: "${from.slug}"}: its first call lists what goes, the second (with its code, on the founder's yes) deletes it.`, `Then updateCompany {company: "${to.slug}", slug: "${from.slug}"}: the new company takes the old slug.`],
     recipe: "readSkill start-my-business move-company.md"
   };
@@ -602,7 +619,7 @@ async function runRest(c: Ctx): Promise<McpCallAnswer> {
   if (left.left) {
     const plan = await planOf(c, true);
     const steps = isErr(plan) ? left.steps : plan.steps;
-    return fail(`${from.slug} still has what moves by its own call (apps, domains bought here, repos, the phone): run these steps first, then this one again.`, { steps: (steps as PlanStep[]).filter((s) => s.args.kind !== "company") });
+    return fail(`${from.slug} still has what moves by its own call (apps, domains, repos, the phone): run these steps first, then this one again.`, { steps: (steps as PlanStep[]).filter((s) => s.args.kind !== "company") });
   }
   const locks: CompanyLock[] = [];
   try {

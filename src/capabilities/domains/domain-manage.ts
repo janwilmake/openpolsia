@@ -12,11 +12,13 @@
 // - planDomainMove / applyDomainMove: to another company of the same owner
 //   (the move tool, mcp-move.ts; the card and the registrant stay: they
 //   are the owner's), with the addresses on it and its email setup
-//   (mail-move.ts), no downtime. Not while the old company's "*" runs on
-//   it. Within one company: one address
-//   to another app (onlyAddress), no downtime either.
+//   (mail-move.ts) and its "*" (domain-wildcard.ts), no downtime. An app's
+//   move takes the catch-alls that go to it (domain-catchall.ts). Within
+//   one company: one address to another app (onlyAddress), no downtime
+//   either.
 // Owner only: the caller must own the company the domain is in (and the
 // target company).
+import { NO_NEWER_TRANSFER } from "./transfer-sql";
 import type { Env } from "../../platform/types";
 import { mayMoveSql } from "../../platform/company-lock";
 import { pricingV3BillingOn } from "../../platform/pricing";
@@ -27,6 +29,7 @@ import { companyPath, companySlug } from "../../platform/company-path";
 import { setAutoRenew } from "./registrar";
 import { FOUNDER_ROW, TWIN_SQL, promotePrimary, twinHostname } from "./domains";
 import { ADDED_BY_APP } from "./hostname";
+import { appCatchalls } from "./domain-catchall";
 import { followDomainMove } from "../analytics/gsc";
 import { afterMailMove, mailApps, mailMoveStatements, mapMailApps, type MailMovePlan } from "../email/mail-move";
 
@@ -59,10 +62,10 @@ export async function ownedReg(db: D1Database, userId: string, domain: string): 
   return { row: row as RegRow, company: { id: row.company_id, slug: co_slug, name: co_name || "a deleted company" } };
 }
 
-/** SQL: no other company has this zone's live registration here (an import or
- *  a move of the registration leaves the old owned_zone row): then the DNS
- *  is that company's, not this one's. */
-const STILL_THEIRS = `NOT EXISTS (SELECT 1 FROM domain_registration x WHERE x.domain = o.zone AND x.company_id != o.company_id AND x.state IN ('paid', 'registering', 'registered'))`;
+/** SQL: no other company has this zone's live registration here (an import,
+ *  or a move of the registration before its zone went along, leaves the old
+ *  owned_zone row): then the DNS is that company's, not this one's. */
+export const STILL_THEIRS = `NOT EXISTS (SELECT 1 FROM domain_registration x WHERE x.domain = o.zone AND x.company_id != o.company_id AND x.state IN ('paid', 'registering', 'registered'))`;
 
 /** A domain registered elsewhere whose DNS was moved here (Use Firmkit DNS,
  *  domain-dns-move.ts), in a company the founder owns: only its DNS records
@@ -226,8 +229,9 @@ export async function setDomainAutoRenew(env: Env, row: RegRow, on: boolean, ori
 // goes to must serve already (a live version for a live address): no
 // downtime. A domain bought here moves with every address on it and with
 // its email setup (mail-move.ts: the same Resend domain and DNS records,
-// its rules and forward addresses; the mail history stays); a "*" on it
-// stops that (it is per company), with what to do instead.
+// its rules and forward addresses; the mail history stays) and with its "*"
+// (the claim that lets the company's AI use names under it, as proven as it
+// was). A catch-all (every subdomain to one app) goes with that app.
 
 /** One address (custom_domain) that moves, and the app it goes to. */
 export interface HostnameMove {
@@ -253,8 +257,16 @@ export interface DomainMovePlan {
   twinsBefore?: string[];
   /** Bare domains (or www) that redirect to a moving address (domain_alias) */
   aliases: string[];
+  /** An app's move: the zones whose every subdomain goes to it
+   *  (domain-catchall.ts); the route at Cloudflare stays as it is */
+  catchalls?: { zone: string; fromApp: string; toApp: string }[];
   /** The registration (bought or moved here), when the name is one */
   registration: RegRow | null;
+  /** A domain registered elsewhere, all of it (outsideDomain): its DNS
+   *  zones here (owned_zone), each with its DNS move's row when it has one */
+  zones?: { zone: string; dnsMove: boolean }[];
+  /** With the whole domain: the zones on it with a "*" (domain-wildcard.ts) */
+  wildcards?: string[];
   /** What stays in the old company, said to the founder */
   stays: string[];
   /** A move that can't finish, undone (reverseDomainMove); holder: the
@@ -316,8 +328,12 @@ export async function planDomainMove(
   let rows: { hostname: string; app_name: string | null; env: string | null; status: string | null; move: string | null; is_primary: number | null }[] = [];
   let registration: RegRow | null = null;
   let mailPlan: MailMovePlan | undefined;
+  let wildcards: string[] = [];
+  let catchalls: string[] = [];
+  let zones: NonNullable<DomainMovePlan["zones"]> = [];
 
   if (o.ofApp) {
+    catchalls = await appCatchalls(db, o.from.id, o.ofApp);
     rows = await all(`SELECT hostname, app_name, env, status, move, is_primary FROM custom_domain WHERE company_id = ? AND app_name = ? AND ${FOUNDER_ROW()} ORDER BY hostname`, o.from.id, o.ofApp);
   } else {
     registration = o.onlyAddress
@@ -326,11 +342,15 @@ export async function planDomainMove(
         .prepare(`SELECT * FROM domain_registration WHERE domain = ? AND company_id = ? AND state IN ('paid', 'registering', 'registered') LIMIT 1`)
         .bind(name, o.from.id)
         .first<RegRow>()) || null;
-    if (registration) {
-      if (registration.state !== "registered") return { error: `${name} isn't registered yet (${registration.state}): move it once it is.` };
+    const outside = registration || o.onlyAddress ? null : await outsideDomain(db, o.from, name);
+    if (outside && "error" in outside) return outside;
+    // (moved in from another registrar: it has its zone here too)
+    zones = registration ? await zonesOn(db, o.from.id, name) : (outside?.zones ?? []);
+    if (registration || outside) {
+      if (registration && registration.state !== "registered") return { error: `${name} isn't registered yet (${registration.state}): move it once it is.` };
       // The card and the registrant are the payer's: the same person only
-      if (registration.user_id !== o.userId) return { error: `${name}'s renewals are paid by someone else: it can't move between companies here.` };
-      if (o.onlyRegistration) return { name, hostnames: [], aliases: [], registration, stays: [] };
+      if (registration && registration.user_id !== o.userId) return { error: `${name}'s renewals are paid by someone else: it can't move between companies here.` };
+      if (o.onlyRegistration) return { name, hostnames: [], aliases: [], registration, stays: [], ...(zones.length ? { zones } : {}) };
       const like = "%." + name;
       const mail = await all<{ domain: string }>(`SELECT domain FROM mail_domain WHERE company_id = ? AND (domain = ? OR domain LIKE ?) AND status != 'failed'`, o.from.id, name, like);
       rows = await all(`SELECT hostname, app_name, env, status, move, is_primary FROM custom_domain WHERE company_id = ? AND (hostname = ? OR hostname LIKE ?) AND ${FOUNDER_ROW()} ORDER BY hostname`, o.from.id, name, like);
@@ -341,24 +361,19 @@ export async function planDomainMove(
         .map((r) => (r.hostname === name ? www?.hostname : r.hostname))
         .filter(Boolean)
         .map((h) => `moveToCompany {kind: "domain", name: "${h}", from: "${o.from.slug}", to: "${o.to.slug}"}`);
-      // "*" stays refused: its claim on the zone is proven per company
-      // (domain_wildcard, domain_history "*.<zone>", other companies'
-      // claims) and the catch-all's edge route serves the old company's app
-      const wild = await all<{ zone: string }>(`SELECT zone FROM domain_wildcard WHERE company_id = ? AND (zone = ? OR zone LIKE ?)`, o.from.id, name, like);
-      if (wild.length) {
-        return {
-          error:
-            `"*.${wild[0].zone}" of ${o.from.slug} runs on ${name} (every app address under it): "*" belongs to one company, so ${name} can't move with it. ` +
-            (byAddress.length ? `Move single addresses instead: ${byAddress.join("; ")}. ` : "") +
-            `Or remove *.${wild[0].zone} in ${o.from.slug} first (setupDomain remove), move ${name}, and add "*" again in ${o.to.slug}.`
-        };
-      }
+      // Its "*" goes along: the claim row with its proof and its place in the history
+      const wild = await wildcardsToMove(db, o.from, o.to, name);
+      if ("error" in wild) return wild;
+      wildcards = wild.zones;
+      // A catch-all whose app stays there keeps serving it (one owner: OWNED_SQL)
+      for (const c of await all<{ zone: string; app_name: string }>(`SELECT zone, app_name FROM domain_catchall WHERE company_id = ? AND (zone = ? OR substr(zone, -length(?)) = ?) AND state != 'removing'`, o.from.id, name, "." + name, "." + name))
+        stays.push(`Every subdomain of ${c.zone} keeps going to ${c.app_name} in ${o.from.slug} (the catch-all moves with that app, or setupDomain address "*.${c.zone}" in ${o.to.slug} sends it to an app there).`);
       // Its email goes along (mail-move.ts), when the caller can plan it
       if (mail.length && !o.mail) {
         return {
           error:
             `Email of ${o.from.slug} runs on ${mail.map((m) => m.domain).join(", ")}: the company's email moves with its own setup, so ${name} can't move while it is there. ` +
-            (byAddress.length ? `Keep the registration in ${o.from.slug} and move only its addresses (no downtime): ${byAddress.join("; ")}. ` : "") +
+            (byAddress.length ? `Keep ${registration ? "the registration" : "the domain"} in ${o.from.slug} and move only its addresses (no downtime): ${byAddress.join("; ")}. ` : "") +
             `Or remove the email in ${o.from.slug} first (setupEmail removeDomain), move ${name}, then setupEmail domain in ${o.to.slug}.`
         };
       }
@@ -485,7 +500,55 @@ export async function planDomainMove(
     ? Number((await db.prepare(`SELECT COUNT(*) AS n FROM custom_domain WHERE company_id = ? AND app_name = ? AND added_by = '${ADDED_BY_APP}'`).bind(o.from.id, o.ofApp).first<{ n: number }>().catch(() => null))?.n) || 0
     : 0;
   const appUsers = users ? { appUsers: { fromApp: o.ofApp!, toApp: app || o.ofApp!, count: users } } : {};
-  return { name, hostnames, ...(toTwin.length ? { toTwin } : {}), ...(flagged.size ? { twinsBefore: [...flagged] } : {}), aliases, registration, stays, ...appUsers, ...(mailPlan ? { mail: mailPlan } : {}) };
+  const alls = catchalls.length ? { catchalls: catchalls.map((zone) => ({ zone, fromApp: o.ofApp!, toApp: app || o.ofApp! })) } : {};
+  return { name, hostnames, ...alls, ...(zones.length ? { zones } : {}), ...(wildcards.length ? { wildcards } : {}), ...(toTwin.length ? { toTwin } : {}), ...(flagged.size ? { twinsBefore: [...flagged] } : {}), aliases, registration, stays, ...appUsers, ...(mailPlan ? { mail: mailPlan } : {}) };
+}
+
+/** A domain registered elsewhere that is the company's as a whole: its DNS
+ *  is here (owned_zone: Use Firmkit DNS, or given by an admin) or its email
+ *  runs here. Its zones, null when it is neither (then only its address
+ *  moves), refused while its DNS or registration is on its way in: what
+ *  that finishes is written for the company it began in. */
+export async function outsideDomain(db: D1Database, from: { id: string; slug: string }, name: string): Promise<{ zones: { zone: string; dnsMove: boolean }[] } | { error: string } | null> {
+  const has = async (sql: string) => !!(await db.prepare(`SELECT 1 AS x FROM ${sql} LIMIT 1`).bind(name, from.id).first());
+  const zones = await zonesOn(db, from.id, name);
+  if (!zones.some((z) => z.zone === name) && !(await has(`mail_domain WHERE domain = ? AND company_id = ? AND status != 'failed'`))) return null;
+  if (await has(`dns_move WHERE zone = ? AND company_id = ? AND state = 'pending'`)) {
+    return { error: `The DNS of ${name} is still on its way here (domainStatus in ${from.slug}): move it once that is done.` };
+  }
+  if (await has(`domain_transfer_in t WHERE domain = ? AND company_id = ? AND ${MAY_ARRIVE}`)) {
+    return { error: `${name} is on its way here from its registrar: move it once it is registered here, or a week after a transfer that got no answer (domainStatus in ${from.slug}).` };
+  }
+  return { zones };
+}
+
+/** SQL: a transfer in that may still register its domain, to the company it
+ *  began in (domain-openprovider.ts: one that got no answer, for a week) */
+const MAY_ARRIVE = `(t.state IN ('started', 'requested') OR (t.state = 'failed' AND t.no_answer = 1 AND t.created_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-7 days') AND ${NO_NEWER_TRANSFER}))`;
+
+/** The company's own zones here on a domain (and under it) */
+async function zonesOn(db: D1Database, companyId: string, name: string): Promise<{ zone: string; dnsMove: boolean }[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT o.zone, EXISTS (SELECT 1 FROM dns_move m WHERE m.zone = o.zone AND m.company_id = o.company_id AND m.state = 'active') AS moved FROM owned_zone o
+       WHERE o.company_id = ? AND (o.zone = ? OR substr(o.zone, -length(?)) = ?) AND ${STILL_THEIRS} ORDER BY o.zone`
+    )
+    .bind(companyId, name, "." + name, "." + name)
+    .all<{ zone: string; moved: number }>();
+  return (results || []).map((z) => ({ zone: z.zone, dnsMove: !!z.moved }));
+}
+
+/** The zones on a domain that have a "*" in the old company, to go along
+ *  with its registration; refused while the new one has a "*" of its own
+ *  there (one row a company, each with its own proof). */
+export async function wildcardsToMove(db: D1Database, from: { id: string; slug: string }, to: { id: string; slug: string }, domain: string): Promise<{ zones: string[] } | { error: string }> {
+  const on = async (id: string) =>
+    ((await db.prepare(`SELECT zone FROM domain_wildcard WHERE company_id = ? AND (zone = ? OR substr(zone, -length(?)) = ?) ORDER BY zone`).bind(id, domain, "." + domain, "." + domain).all<{ zone: string }>()).results || []).map((w) => w.zone);
+  const zones = await on(from.id);
+  const there = zones.length ? new Set(await on(to.id)) : null;
+  const both = zones.find((z) => there!.has(z));
+  if (both) return { error: `${from.slug} and ${to.slug} both have "*.${both}": remove it in one of them first (setupDomain remove "*.${both}" with company "${to.slug}"), then move ${domain}.` };
+  return { zones };
 }
 
 /** Which of these addresses send page loads on to their twin by a move's
@@ -533,11 +596,57 @@ export function reverseDomainMove(plan: DomainMovePlan, holder?: string): Domain
     ...plan,
     hostnames: plan.hostnames.map((h) => ({ ...h, fromApp: h.toApp, toApp: h.fromApp })),
     ...(plan.appUsers ? { appUsers: { ...plan.appUsers, fromApp: plan.appUsers.toApp, toApp: plan.appUsers.fromApp } } : {}),
+    ...(plan.catchalls ? { catchalls: plan.catchalls.map((c) => ({ ...c, fromApp: c.toApp, toApp: c.fromApp })) } : {}),
     registration: null,
+    zones: undefined,
+    wildcards: undefined,
     // (Only an app's move is undone this way: its plan has no email)
     mail: undefined,
     back: { holder }
   };
+}
+
+/** Whether any of a plan's addresses is where the plan sends it: a switch
+ *  that never happened (a step cut off just before it, or refused because
+ *  something changed) has nothing to put back. */
+export async function domainsMoved(db: D1Database, plan: DomainMovePlan, to: { id: string }): Promise<boolean> {
+  const at = async (sql: string, ...args: unknown[]) => !!(await db.prepare(`SELECT 1 AS x FROM ${sql} LIMIT 1`).bind(...args).first());
+  for (const h of plan.hostnames) if (await at(`custom_domain WHERE hostname = ? AND company_id = ? AND app_name = ?`, h.hostname, to.id, h.toApp)) return true;
+  for (const c of plan.catchalls || []) if (await at(`domain_catchall WHERE zone = ? AND company_id = ? AND app_name = ? AND state != 'removing'`, c.zone, to.id, c.toApp)) return true;
+  return !!plan.appUsers && (await at(`custom_domain WHERE company_id = ? AND app_name = ? AND added_by = '${ADDED_BY_APP}'`, to.id, plan.appUsers.toApp));
+}
+
+/** domainsMoved is asked again after these (ms) when D1 doesn't answer */
+export const DOMAINS_READ = { waits: [250, 1_000, 3_000] };
+
+/** A switch taken back, by where the addresses are and not by what it said
+ *  (its answer may be lost, and an undo can change nothing): ok only when
+ *  none is at the target any more. unknown: it couldn't be read, so either
+ *  copy may be the one they reach: neither may go. */
+export async function undoDomainMove(
+  env: Env,
+  plan: DomainMovePlan,
+  from: { id: string },
+  to: { id: string },
+  holder?: string
+): Promise<{ ok: true } | { ok: false; error: string; unknown?: true }> {
+  const there = async (): Promise<boolean | null> => {
+    for (const wait of [0, ...DOMAINS_READ.waits]) {
+      if (wait) await new Promise((r) => setTimeout(r, wait));
+      try {
+        return await domainsMoved(env.DB, plan, to);
+      } catch (e) {
+        console.log("domain move: where it is couldn't be read", String(e).slice(0, 200));
+      }
+    }
+    return null;
+  };
+  if ((await there()) === false) return { ok: true };
+  const back = await applyDomainMove(env, reverseDomainMove(plan, holder), to, from).catch((e: unknown) => ({ ok: false as const, error: String((e as Error)?.message || e).slice(0, 200) }));
+  const now = await there();
+  if (now === false) return { ok: true };
+  const error = back.ok ? "they are still at the new company" : back.error;
+  return now === null ? { ok: false, error, unknown: true } : { ok: false, error };
 }
 
 /** The plan carried out: every routing row (address, bare-domain
@@ -559,6 +668,8 @@ export async function applyDomainMove(
   const at = nowIso(now);
   const forward: D1PreparedStatement[] = [];
   const back: D1PreparedStatement[] = [];
+  // A statement with another rule than "changes one row"
+  const checks = new Map<number, (changes: number) => boolean>();
   // Main where it goes when it was main here (or is the only address
   // there), unless that app environment has a main address already: never
   // two (custom_domain_primary). plan.hostnames has the main ones first.
@@ -573,6 +684,14 @@ export async function applyDomainMove(
   for (const a of plan.aliases) {
     forward.push(db.prepare(`UPDATE domain_alias SET company_id = ?1, updated_at = ?2 WHERE hostname = ?3 AND company_id = ?4 AND ${mayMoveSql("?4", "?1", plan.back)}`).bind(to.id, at, a, from.id));
     back.push(db.prepare(`UPDATE domain_alias SET company_id = ?, updated_at = ? WHERE hostname = ? AND company_id = ?`).bind(from.id, at, a, to.id));
+  }
+  // Every subdomain of a zone to the app: the row alone (Cloudflare's route goes to the platform either way)
+  for (const c of plan.catchalls || []) {
+    const row = `UPDATE domain_catchall SET company_id = ?1, app_name = ?2, updated_at = ?3 WHERE zone = ?4 AND company_id = ?5 AND app_name = ?6 AND state != 'removing'`;
+    // (put back: one stopped or set again meanwhile has nothing to put back, and holds nothing up)
+    if (plan.back) checks.set(forward.length, () => true);
+    forward.push(db.prepare(`${row} AND ${may}`).bind(to.id, c.toApp, at, c.zone, from.id, c.fromApp));
+    back.push(db.prepare(row).bind(from.id, c.fromApp, at, c.zone, to.id, c.toApp));
   }
   const reg = plan.registration;
   const regApp = plan.hostnames[0]?.toApp || (connectApp ? String(connectApp).trim().toLowerCase() : MAIN_APP);
@@ -593,10 +712,29 @@ export async function applyDomainMove(
         .bind(from.id, reg.app_name, reg.connected_at ?? null, reg.connect_error ?? null, reg.stripe_customer_id ?? null, at, reg.id, to.id)
     );
   }
+  // Its zone here, with its DNS move: nothing changes at Cloudflare, no
+  // record is touched. Registered elsewhere, not once a transfer in began (it
+  // ends in the company whose zone it is: domain-openprovider.ts)
+  const arrives = reg ? "" : `AND NOT EXISTS (SELECT 1 FROM domain_transfer_in t WHERE t.domain = ?2 AND t.company_id = ?3 AND ${MAY_ARRIVE})`;
+  for (const z of plan.zones || []) {
+    const row = `UPDATE owned_zone SET company_id = ?1 WHERE zone = ?2 AND company_id = ?3`;
+    forward.push(db.prepare(`${row} ${arrives} AND ${mayMoveSql("?3", "?1")}`).bind(to.id, z.zone, from.id));
+    back.push(db.prepare(row).bind(from.id, z.zone, to.id));
+    if (!z.dnsMove) continue;
+    const move = `UPDATE dns_move SET company_id = ?1 WHERE zone = ?2 AND company_id = ?3 AND state = 'active'`;
+    forward.push(db.prepare(`${move} AND ${mayMoveSql("?3", "?1")}`).bind(to.id, z.zone, from.id));
+    back.push(db.prepare(move).bind(from.id, z.zone, to.id));
+  }
+  // Its "*": the claim as it is (its token, proof and when it was seen). One
+  // the target made meanwhile stops the move (a zone has one row a company)
+  for (const zone of plan.wildcards || []) {
+    const row = `UPDATE domain_wildcard SET company_id = ?1, updated_at = ?2 WHERE zone = ?3 AND company_id = ?4 AND NOT EXISTS (SELECT 1 FROM domain_wildcard o WHERE o.zone = ?3 AND o.company_id = ?1)`;
+    forward.push(db.prepare(`${row} AND ${mayMoveSql("?4", "?1")}`).bind(to.id, at, zone, from.id));
+    back.push(db.prepare(row).bind(from.id, at, zone, to.id));
+  }
   // Its email (mail-move.ts): the mail domains, their rules and forward
   // addresses, in the same batch (mail arriving now finds one company or
   // the other, never half of each)
-  const checks = new Map<number, (changes: number) => boolean>();
   if (plan.mail && !plan.back) {
     for (const m of mailMoveStatements(db, plan.mail, from, to, mayMoveSql("?2", "?1"))) {
       checks.set(forward.length, m.ok);
@@ -618,7 +756,8 @@ export async function applyDomainMove(
   if (results.some((r, i) => (i === many ? users!.count > 0 && (r.meta?.changes ?? 1) === 0 : checks.has(i) ? !checks.get(i)!(r.meta?.changes ?? 1) : (r.meta?.changes ?? 1) !== 1))) {
     // Only what this run moved: a row another run moved there stays there
     const mine = back.filter((_, i) => (results[i].meta?.changes ?? 0) >= 1);
-    if (mine.length) await db.batch(mine).catch((e) => console.log("domain move put back failed", String(e).slice(0, 200)));
+    const kept = !mine.length || (await db.batch(mine).then(() => true, (e) => (console.log("domain move put back failed", String(e).slice(0, 200)), false)));
+    if (!kept) return { ok: false, error: `It changed meanwhile, and part of it may be in the new company now: look at both companies (domainStatus, emailSetupStatus), then move it again from the one that has it.` };
     return { ok: false, error: "It changed meanwhile (an address, or one of the companies): nothing moved. Try again." };
   }
   await keepTwins(db, plan, to.id);
@@ -639,6 +778,14 @@ export async function applyDomainMove(
       .run()
       .catch((e) => console.log("domain history not updated", String(e).slice(0, 200)));
   }
+  // Its "*" too, when the old company had it (contested: stays so)
+  for (const zone of plan.wildcards || []) {
+    await db
+      .prepare(`UPDATE domain_history SET last_company_id = ? WHERE hostname = ? AND last_company_id = ?`)
+      .bind(to.id, "*." + zone, from.id)
+      .run()
+      .catch((e) => console.log("domain history not updated", String(e).slice(0, 200)));
+  }
   // The app's users' hostnames: last connected by the new company too
   if (users) {
     await db
@@ -648,13 +795,14 @@ export async function applyDomainMove(
       .catch((e) => console.log("domain history not updated", String(e).slice(0, 200)));
   }
   // Google Search Console (gsc.ts): a domain now all the new company's takes its property and data along
-  if (names.length || reg) await followDomainMove(db, from.id, to.id, [...names, ...(reg ? [reg.domain] : [])]).catch((e) => console.log("domain move: search console not moved", String(e).slice(0, 200)));
+  const whole = reg?.domain ?? (plan.zones?.length || plan.mail ? plan.name : null);
+  if (names.length || whole) await followDomainMove(db, from.id, to.id, [...names, ...(whole ? [whole] : [])]).catch((e) => console.log("domain move: search console not moved", String(e).slice(0, 200)));
   // Nothing on it moved: whatever was on it before is the new company's to
   // connect again, without a TXT proof
-  if (reg && !names.length) {
+  if (whole && !names.length) {
     await db
       .prepare(`UPDATE domain_history SET last_company_id = ?1 WHERE last_company_id = ?2 AND (hostname = ?3 OR substr(hostname, -length(?4)) = ?4)`)
-      .bind(to.id, from.id, reg.domain, "." + reg.domain)
+      .bind(to.id, from.id, whole, "." + whole)
       .run()
       .catch((e) => console.log("domain history not updated", String(e).slice(0, 200)));
   }

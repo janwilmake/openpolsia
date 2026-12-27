@@ -7,6 +7,7 @@ import { forgetCompanyCard } from "../capabilities/payments/company-card";
 import { forgetCompanyIdeas } from "./ideas/forget";
 import { NEW_OWNER_SQL } from "../capabilities/phone/texting-line";
 import { PERSON_SQL } from "./claude-org";
+import { movingSql } from "./company-lock";
 import { companyMembersMax } from "./members";
 
 // What a transfer may take along (the agency model, Jan, 8 Dec 2026:
@@ -80,6 +81,7 @@ export async function transferBlockers(db: D1Database, companyId: string, toUser
       else if (d.registrant !== toEmail) out.push(`${d.domain} is registered in ${d.registrant}'s name: only they can take the company over with it, signed in with Google as ${d.registrant}. Otherwise a registrant change goes through support.`);
     }
     const moving = (await db.prepare(`SELECT domain FROM domain_transfer_in WHERE company_id = ? AND state IN ('started', 'requested') ORDER BY domain`).bind(companyId).all<{ domain: string }>()).results ?? [];
+    if (await db.prepare(`SELECT 1 AS x WHERE ${movingSql("?1", "?2")}`).bind(companyId, Date.now()).first()) out.push("Something is moving to or from the company right now (an app, a domain or its payments): hand over once that is done.");
     for (const d of moving) out.push(`${d.domain} is moving here from another registrar: hand over once it is here.`);
   } catch (e) {
     console.error("transfer blockers not read", String((e as Error)?.message || e).slice(0, 160));
@@ -92,18 +94,30 @@ export async function transferBlockers(db: D1Database, companyId: string, toUser
  *  from day 1): live payments (verified, or a set-up link sent to them) and
  *  registered domains. An owner invite to someone without an account yet:
  *  inviteEmail. Empty before migration 0073, or on a failed read.
+ *  catchalls: zones whose every subdomain goes to an app in another company
+ *  of its owner (or the other way round): that stops with the handover
+ *  (host-routes.ts OWNED_SQL).
  *  phone: it has a number (where calls go is in its app's code); ownKeys: its
  *  owner keeps account secrets, which stop reaching it (secrets.ts). */
-export async function transferCarries(db: D1Database, companyId: string, toUser: string | null, inviteEmail: string | null = null): Promise<{ payments: "live" | "pending" | null; domains: string[]; phone: boolean; ownKeys: boolean }> {
+export async function transferCarries(db: D1Database, companyId: string, toUser: string | null, inviteEmail: string | null = null): Promise<{ payments: "live" | "pending" | null; domains: string[]; catchalls: string[]; phone: boolean; ownKeys: boolean }> {
   const has = (sql: string) => db.prepare(sql).bind(companyId).first().then((r) => !!r, () => false);
-  const [phone, ownKeys] = await Promise.all([
+  const split = db
+    .prepare(
+      `SELECT c.zone FROM domain_catchall c JOIN (SELECT domain AS zone, company_id FROM domain_registration WHERE state = 'registered' AND sandbox = 0 UNION ALL SELECT zone, company_id FROM owned_zone) z ON z.zone = c.zone
+       WHERE c.state != 'removing' AND c.company_id != z.company_id AND ?1 IN (c.company_id, z.company_id) ORDER BY c.zone`
+    )
+    .bind(companyId)
+    .all<{ zone: string }>()
+    .then((r) => [...new Set((r.results ?? []).map((x) => x.zone))], () => [] as string[]);
+  const [catchalls, phone, ownKeys] = await Promise.all([
+    split,
     has(`SELECT 1 AS x FROM phone_number WHERE company_id = ? AND released_at IS NULL LIMIT 1`),
     has(`SELECT 1 AS x FROM account_secret s JOIN "company" c ON c.user_id = s.user_id WHERE c.id = ? LIMIT 1`)
   ]);
   try {
     const to = toUser ? await db.prepare(`SELECT lower(email) AS email FROM "user" WHERE id = ? AND emailVerified = 1`).bind(toUser).first<{ email: string | null }>() : null;
     const email = to?.email || inviteEmail?.toLowerCase() || null;
-    if (!email) return { payments: null, domains: [], phone, ownKeys };
+    if (!email) return { payments: null, domains: [], catchalls, phone, ownKeys };
     const acct = await db
       .prepare(`SELECT lower(onboarded_by_email) AS who, lower(onboarding_for_email) AS sent FROM stripe_account WHERE company_id = ? AND mode = 'live'`)
       .bind(companyId)
@@ -112,9 +126,9 @@ export async function transferCarries(db: D1Database, companyId: string, toUser:
       .prepare(`SELECT domain FROM domain_registration WHERE company_id = ? AND state = 'registered' AND sandbox = 0 AND lower(registrant_email) = ? ORDER BY domain`)
       .bind(companyId, email)
       .all<{ domain: string }>();
-    return { payments: acct?.who === email ? "live" : !acct?.who && acct?.sent === email ? "pending" : null, domains: (results ?? []).map((r) => r.domain), phone, ownKeys };
+    return { payments: acct?.who === email ? "live" : !acct?.who && acct?.sent === email ? "pending" : null, domains: (results ?? []).map((r) => r.domain), catchalls, phone, ownKeys };
   } catch {
-    return { payments: null, domains: [], phone, ownKeys };
+    return { payments: null, domains: [], catchalls, phone, ownKeys };
   }
 }
 
@@ -134,8 +148,8 @@ const HANDOVER_PLAN_SET = `active = 1, activated_at = COALESCE(activated_at, ?3)
  * transaction), each step only where this very handover happened:
  * - the company's owner becomes the new one, only while nothing blocks it
  *   (no live payments or real domain bought here in anyone's name but the
- *   new owner's verified email: the same as transferBlockers, checked in the
- *   same statement);
+ *   new owner's verified email, nothing moving in or out of it now: the same
+ *   as transferBlockers, checked in the same statement);
  * - the new owner's member row goes (if any); the old owner becomes an admin
  *   when the new one ticked it (stays), else they are out of the team at once,
  *   and auto-connect doesn't bring them back (team_block: claude-org.ts);
@@ -238,7 +252,8 @@ async function handOver(
     bind(
       `UPDATE "company" SET user_id = ?1, ${HANDOVER_PLAN_SET}
         WHERE id = ?2 AND user_id = ?4 AND ${way.pending} AND ${way.gate}
-          AND NOT ${legacy ? LEGACY_LIVE_STRIPE_SQL : LIVE_STRIPE_SQL} AND NOT ${legacy ? LEGACY_BOUGHT_DOMAIN_SQL : BOUGHT_DOMAIN_SQL} AND NOT ${MOVING_IN_SQL}`
+          AND NOT ${legacy ? LEGACY_LIVE_STRIPE_SQL : LIVE_STRIPE_SQL} AND NOT ${legacy ? LEGACY_BOUGHT_DOMAIN_SQL : BOUGHT_DOMAIN_SQL} AND NOT ${MOVING_IN_SQL}
+          AND NOT ${movingSql("?2", "?6")}`
     ),
     bind(`DELETE FROM company_member WHERE company_id = ?2 AND user_id = ?1 AND ${here}`),
     v.stays

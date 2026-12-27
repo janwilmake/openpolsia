@@ -21,14 +21,15 @@
 // An app's withPayments: the source's own Stripe account switches with the
 // app, as it is (stripe-move.ts). An app moves in the background
 // (app-move-job.ts: the answer comes at once with its job), whatever its
-// size; only one that switches with the phone or its payments, or that the
+// size; only one that switches with the phone, or that the
 // job refuses (an import runs, the free plan), still moves in the call
 // (MOVE_LIMITS.inOneCall). A copy in the target that a stopped move left
 // is replaced by the next move (copyState in app-move-copy.ts), never after a fixed hour.
 import type { Env } from "../platform/types";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
 import { findCompany, notFound, type McpCompany, type McpState } from "./mcp-account";
-import { applyDomainMove, planDomainMove, reverseDomainMove, type DomainMovePlan } from "../capabilities/domains/domain-manage";
+import { appServes } from "../capabilities/domains/domain-catchall";
+import { applyDomainMove, planDomainMove, undoDomainMove, type DomainMovePlan } from "../capabilities/domains/domain-manage";
 import { mailMoveText, planMailMove } from "../capabilities/email/mail-move";
 import { EDGE_LIMITS } from "../capabilities/hosting/app-edge";
 import { lockCompany, type CompanyLock } from "../platform/company-lock";
@@ -47,21 +48,26 @@ import { getAccount } from "../capabilities/payments/stripe-connect";
 import { companyDo } from "../platform/company-region";
 import { runCompanyMove, type Invite } from "./mcp-move-company";
 
-// "company": a whole company, by a script (mcp-move-company.ts; only at /mcp/latest: unreleased.ts)
-const KINDS = ["domain", "app", "repo", "phone", "company"] as const;
+// "company": a whole company, by a script (mcp-move-company.ts). "payments":
+// the company's own Stripe account with every app that uses it, together.
+// Both only at /mcp/latest (unreleased.ts)
+const KINDS = ["domain", "app", "repo", "phone", "company", "payments"] as const;
 type Kind = (typeof KINDS)[number];
+/** The kinds an error may name (it is read at /mcp too) */
+const NAMED_KINDS = KINDS.filter((k) => k !== "company" && k !== "payments");
+/** The most apps that move together with an account */
+const MAX_TOGETHER = 25;
 
-// The description is frozen while the stores review it. At the next
-// release: a domain takes its email along now (mail-move.ts), so
-// "not while the company's email or "*" runs on it" becomes
-// "its email setup goes along; not while "*" runs on it" (the answers say it already).
+// The stores review the description as /mcp has it (unreleased.ts
+// UNRELEASED_TEXTS keeps that text there); this one is /mcp/latest's.
 export const MOVE_TOOL: McpToolDef = {
   name: "move",
   description:
     "Move one thing to another company the founder owns, with its data: a domain (or one address on it), an app, a repo or the phone. One at a time; the answer says what stays behind and the next call. " +
     'It is copied and checked, then the source\'s copy goes to its trash (7 days). dryRun: true first shows what would move and stay; then move on the founder\'s word. ' +
-    'domain: the target\'s app must serve there already; not while the company\'s email or "*" runs on it. app: one with own domains needs withDomains: true; its users sign in again there. ' +
+    'domain: the target\'s app must serve there already; its email setup and "*" go along. app: one with own domains needs withDomains: true; its users sign in again there. ' +
     "withPayments (app): the source's own Stripe account goes along as it is (no app staying there may use it; the target must have none: two can't merge). " +
+    'Several apps use it: kind "payments" (name: the company) moves it with all of them at once. ' +
     'phone: not to a company that has a phone already. ' +
     "A big app (over 200 Durable Objects or 200 MB of data, or 2,000 files) moves in the background: the answer comes at once with a job id; it serves from the old company meanwhile and is read-only only for the last check; the same call again (or job) shows how far it is, goes on after an error, cancel: true stops it. " +
     "What moves with each kind: readSkill start-my-business account-and-team.md.",
@@ -74,7 +80,7 @@ export const MOVE_TOOL: McpToolDef = {
       to: { type: "string", description: "The company it goes to (slug or id)" },
       app: { type: "string", description: "domain: the target's app it serves (default: same name)" },
       as: { type: "string", description: 'app or repo: its name there ("site": the website)' },
-      withDomains: { type: "boolean", description: "app: its own domains move with it" },
+      withDomains: { type: "boolean", description: "app: its own domains (also a catch-all *.example.com) move with it" },
       withPayments: { type: "boolean", description: "app: the source company's own Stripe account (test and live) moves with it" },
       dryRun: { type: "boolean", description: "Only say what would move and stay" },
       job: { type: "string", description: "app: a background move's id (its progress)" },
@@ -147,7 +153,7 @@ export type Mover = Pick<McpState, "origin"> & { grant: Pick<McpState["grant"], 
  *  lock: the source's, held by the delete it runs for. */
 export async function runMoveTool(env: Env, state: Mover, a: Record<string, any>, o: { onlyRegistration?: boolean; lock?: CompanyLock; invite?: Invite } = {}): Promise<McpCallAnswer> {
   const userId = state.grant.user_id;
-  if (!KINDS.includes(a.kind)) return fail(`kind: ${KINDS.filter((k) => k !== "company").map((k) => `"${k}"`).join(", ")}`);
+  if (!KINDS.includes(a.kind)) return fail(`kind: ${NAMED_KINDS.map((k) => `"${k}"`).join(", ")}`);
   const kind = a.kind as Kind;
   // A whole company: its plan (dryRun), then the rest after each step (never for deleteCompany's move)
   if (kind === "company") return o.onlyRegistration || o.lock ? fail('kind "company" is the founder\'s own call.') : runCompanyMove(env, state, a, { move: (e, s, x) => runMoveTool(e, s, x), invite: o.invite });
@@ -157,16 +163,16 @@ export async function runMoveTool(env: Env, state: Mover, a: Record<string, any>
   if (a.withDomains !== undefined && kind !== "app") return fail('withDomains is for kind "app" only.');
   if (a.withPayments !== undefined && kind !== "app") return fail('withPayments is for kind "app" only.');
   if (a.as !== undefined && ((kind !== "app" && kind !== "repo") || typeof a.as !== "string")) return fail('as is for kinds "app" and "repo" only (its new name).');
-  if ((a.job !== undefined || a.cancel !== undefined) && kind !== "app") return fail('job and cancel are for kind "app" only (its background move).');
+  if ((a.job !== undefined || a.cancel !== undefined) && kind !== "app" && kind !== "payments") return fail('job and cancel are for kind "app" only (its background move).');
   const [from, to] = await Promise.all([findCompany(env.DB, userId, a.from), findCompany(env.DB, userId, a.to)]);
   if (!from) return notFound(a.from);
   // A background move's progress or its cancel needs only the old company
   // (the target may be gone, or not the founder's anymore)
-  if (kind === "app" && (a.cancel === true || a.job) && from.role === "owner" && (!to || to.role !== "owner")) {
+  if ((kind === "app" || kind === "payments") && (a.cancel === true || a.job) && from.role === "owner" && (!to || to.role !== "owner")) {
     const there = { id: String(a.to), slug: String(a.to), name: String(a.to) } as McpCompany;
     const c: Ctx = { env, state, from, to: there, name: a.name.trim(), dryRun: a.dryRun === true, ...(typeof a.job === "string" && a.job ? { job: a.job.trim() } : {}), ...(a.cancel === true ? { cancel: true } : {}) };
     // (Never going on: that needs the target to be the founder's)
-    return (await jobCall(c, false, true)) ?? fail(`No background move of ${c.name} in ${from.slug}.`);
+    return (await (kind === "app" ? jobCall(c, false, true) : groupCall(c, true))) ?? fail(`No background move of ${c.name} in ${from.slug}.`);
   }
   if (!to) return notFound(a.to);
   for (const c of [from, to]) if (c.role !== "owner") return fail(`Only between companies the founder owns: they are ${c.role === "admin" ? "an admin" : "a member"} of ${c.name}.`);
@@ -203,14 +209,14 @@ export async function runMoveTool(env: Env, state: Mover, a: Record<string, any>
   let out: { ok: boolean; answer: McpCallAnswer; what: string; later?: true };
   try {
     // A background move's progress, resume or cancel: its own steps (the job takes the locks)
-    const job = kind === "app" ? await jobCall(c, a.withDomains === true) : null;
+    const job = kind === "app" ? await jobCall(c, a.withDomains === true) : kind === "payments" ? await groupCall(c) : null;
     if (job) return job;
     for (const co of c.dryRun ? [] : new Set([...(o.lock ? [] : [from.id]), to.id])) {
       const l = await lockCompany(env.DB, co, "move");
       if ("busy" in l) return fail(`${(co === to.id ? to : from).name} is being deleted: nothing moved.`);
       locks.push(l);
     }
-    out = kind === "domain" ? await moveDomainKind(c, a.app, o.onlyRegistration) : kind === "repo" ? await moveRepoKind(c) : kind === "phone" ? await movePhoneKind(c) : await moveAppKind(c, a.withDomains === true);
+    out = kind === "domain" ? await moveDomainKind(c, a.app, o.onlyRegistration) : kind === "repo" ? await moveRepoKind(c) : kind === "phone" ? await movePhoneKind(c) : kind === "payments" ? await movePaymentsKind(c) : await moveAppKind(c, a.withDomains === true);
   } catch (e) {
     console.error("move failed", kind, String((e as Error)?.stack || e).slice(0, 500));
     out = { ok: false, answer: fail(`The move stopped on an unexpected error: ${String((e as Error)?.message || e).slice(0, 200)}. Check both companies (listApps, listRepos, domainStatus list) before trying again.`), what: `${kind} ${c.name}` };
@@ -276,6 +282,8 @@ function domainSummary(plan: DomainMovePlan, c: Ctx) {
     domain: plan.name,
     moves: [
       ...(plan.registration ? [`the registration of ${plan.registration.domain} (renewals stay on the founder's card)`] : []),
+      ...(plan.zones || []).map((z) => `the DNS of ${z.zone} (the same zone, records and nameservers: nothing changes at the registrar)`),
+      ...(plan.wildcards || []).map((z) => `"*.${z}": apps in ${c.to.slug} get names under it from then on; the addresses already given keep working`),
       ...plan.hostnames.map((h) => `${h.hostname}${h.env === "preview" ? " (preview)" : ""}: ${h.fromApp} in ${c.from.slug} -> ${h.toApp} in ${c.to.slug}${h.live ? "" : " (not live yet: its setup goes on there)"}`),
       ...plan.aliases.map((x) => `${x} (redirects to its address, moves with it)`),
       ...mail.moves
@@ -490,9 +498,19 @@ async function movePhoneKind(c: Ctx): Promise<{ ok: boolean; answer: McpCallAnsw
 export const MOVE_SWITCH: { waitMs: number | null } = { waitMs: null };
 
 /** also: something that switches in the same moment (the phone it answers) */
-type Also = Record<"go" | "back", () => Promise<{ ok: true } | { ok: false; error: string }>>;
+type Also = Record<"go" | "back", () => Promise<{ ok: true } | { ok: false; error: string; stuck?: true; unknown?: true }>>;
 
-async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{ ok: boolean; answer: McpCallAnswer; what: string; later?: true }> {
+/** What a background move starts with (jobStart) */
+interface Prepared {
+  name: string;
+  incarnation: string;
+  params: MoveJobParams;
+  files: number;
+}
+
+/** together: it moves with others (movePaymentsKind): checked and prepared
+ *  only, for a background move whatever its size. */
+async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = false): Promise<{ ok: boolean; answer: McpCallAnswer; what: string; later?: true; prepared?: Prepared }> {
   const src = stepsOf(c.env, c.from.id);
   const dst = stepsOf(c.env, c.to.id);
   const name = c.name.toLowerCase();
@@ -509,17 +527,17 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   const files = await src("filesSize", { name });
   // In the background (app-move-job.ts), up to a limit: a big app always,
   // and every other one too (MOVE_LIMITS.inOneCall), unless it switches
-  // with the phone or its payments (those switch in one call), or the job
+  // with the phone (that switches in one call), or the job
   // refuses it here (an import runs, the free plan): then in this call
   const fileCount = Number(files?.files) || 0;
   const fileBytes = Number(files?.bytes) || 0;
   const big = plan.objects.length > MOVE_LIMITS.objects || plan.objectBytes > MOVE_LIMITS.objectBytes || fileCount > MOVE_LIMITS.files;
-  let background = big;
-  if (!big && !MOVE_LIMITS.inOneCall && !also && !c.numbers && !c.withPayments) {
+  let background = big || inGroup;
+  if (!background && !MOVE_LIMITS.inOneCall && !also && !c.numbers) {
     const refused = await src("jobCheck", { name }).catch((e: unknown) => ({ error: String((e as Error)?.message || e) }));
     background = !isErr(refused);
   }
-  if (big) {
+  if (big || inGroup) {
     const size = `${(plan.objectBytes / 1048576).toFixed(0)} MB in ${plan.objects.length} Durable Object${plan.objects.length === 1 ? "" : "s"}${fileCount ? `, ${fileCount} files (${(fileBytes / 1048576).toFixed(0)} MB)` : ""}`;
     if (plan.objects.length > MOVE_LIMITS.jobObjects || plan.objectBytes > MOVE_LIMITS.jobBytes || fileCount > MOVE_LIMITS.jobFiles || fileBytes > MOVE_LIMITS.jobFileBytes) {
       const L = MOVE_LIMITS;
@@ -538,23 +556,20 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   // Its own domains: move with it (withDomains), else the exact next calls
   // (not those it added for its own users, app-user-domains.ts: they always go along)
   const userHost = (await c.env.DB.prepare(`SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ? AND added_by IS NOT NULL LIMIT 1`).bind(c.from.id, name).first<{ hostname: string }>())?.hostname;
-  const hosts = ((await c.env.DB.prepare(`SELECT hostname, env FROM custom_domain WHERE company_id = ? AND app_name = ? AND added_by IS NULL ORDER BY hostname`).bind(c.from.id, name).all<{ hostname: string; env: string }>()).results || []) as {
-    hostname: string;
-    env: string;
-  }[];
+  const { hosts, served } = await appServes(c.env.DB, c.from.id, name);
   let domains: DomainMovePlan | null = null;
-  if (hosts.length || userHost) {
-    if (hosts.length && !withDomains) {
+  if (served.length || userHost) {
+    if (served.length && !withDomains) {
       return {
         ok: false,
         what,
         answer: fail(
-          `${name} serves ${hosts.map((h) => h.hostname).join(", ")} in ${c.from.slug}. Move it with its domains: the same call with withDomains: true (they switch with the app, no downtime). Or keep them in ${c.from.slug}: setupDomain remove there first (then they stop serving).`,
-          { domains: hosts.map((h) => h.hostname) }
+          `${name} serves ${served.join(", ")} in ${c.from.slug}. Move it with its domains: the same call with withDomains: true (they switch with the app, no downtime). Or keep them in ${c.from.slug}: setupDomain remove there first (then they stop serving).`,
+          { domains: served }
         )
       };
     }
-    const p = await planDomainMove(c.env.DB, { userId: c.state.grant.user_id, from: c.from, to: c.to, name: hosts[0]?.hostname || userHost!, ofApp: name, app: c.as, targetApps: async (names) => Object.fromEntries(names.map((n) => [n, "pending" as const])) });
+    const p = await planDomainMove(c.env.DB, { userId: c.state.grant.user_id, from: c.from, to: c.to, name: hosts[0]?.hostname || userHost || served[0].slice(2), ofApp: name, app: c.as, targetApps: async (names) => Object.fromEntries(names.map((n) => [n, "pending" as const])) });
     if ("error" in p) return { ok: false, answer: fail(p.error), what };
     domains = p;
   }
@@ -562,7 +577,11 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   if (isErr(sec)) return { ok: false, answer: fail(sec.error), what };
   const check = await dst("inCheck", { plan: { ...plan, name: there, folder }, sealed: sec.sealed, renamed: same });
   if (isErr(check)) {
-    const more = !(check as { taken?: true }).taken ? "" : c.numbers ? ` ${c.numbers} in ${c.from.name}.` : ` Or give it another name there: the same call with as, e.g. as: "${freeName(c.from.slug, name)}".`;
+    const more = !(check as { taken?: true }).taken
+      ? ""
+      : inGroup
+        ? ` Give it another name first, here: moveToCompany {kind: "app", name: "${name}", from: "${c.from.slug}", to: "${c.from.slug}", as: "${freeName(c.from.slug, name)}"}${served.length ? " with withDomains: true" : ""}.`
+        : c.numbers ? ` ${c.numbers} in ${c.from.name}.` : ` Or give it another name there: the same call with as, e.g. as: "${freeName(c.from.slug, name)}".`;
     return { ok: false, answer: fail(check.error + more), what };
   }
   // The source's own Stripe account along (withPayments): checked now, switched with the app
@@ -577,16 +596,13 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
       from: c.from,
       to: c.to,
       owner: c.state.grant.user_id,
-      app: name,
-      as: there,
+      apps: [{ app: name, as: there }],
       staying: apps.filter((n) => n !== name),
       linksStaying: links.filter((n) => n !== name && !apps.includes(n)),
       uses: plan.payments || links.includes(name)
     });
     if (isErr(p)) return { ok: false, answer: fail(p.error), what };
     pay = p;
-    // (Its account switches with the app in the move in one call: not yet in the background)
-    if (background) return { ok: false, what, answer: fail(`withPayments isn't for an app this big yet (it moves in the background). Move it without withPayments: payments then run on ${c.to.slug}'s Stripe setup; or write to support to move both.`) };
   }
   const payText = pay ? paymentsMoveText(pay) : null;
   // Without it: the source's own account stays (said, with the way to take it along)
@@ -608,6 +624,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
     ...(plan.signups ? [`${plan.signups} sign-up${plan.signups === 1 ? "" : "s"}`] : []),
     "its analytics",
     ...(domains ? domains.hostnames.map((h) => `${h.hostname}${h.env === "preview" ? " (preview)" : ""} (switches with the app)`) : []),
+    ...(domains?.catchalls || []).map((x) => `*.${x.zone}: every subdomain (switches with the app; the domain itself moves with kind "domain")`),
     ...(domains?.appUsers ? [`${domains.appUsers.count} domain${domains.appUsers.count === 1 ? "" : "s"} its users connected (switch with the app; billed to ${c.to.slug} from then on)`] : []),
     ...(payText ? [payText.moves] : [])
   ];
@@ -687,7 +704,11 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
       stays,
       after
     };
-    const started = await src("jobStart", { name, incarnation: plan.incarnation, to: c.to.id, params, files: fileCount });
+    const prepared: Prepared = { name, incarnation: plan.incarnation, params, files: fileCount };
+    if (inGroup) return { ok: true, what, answer: answer({}), prepared };
+    // (Its payments switch with it: a group of one)
+    const started = pay ? await src("jobStartAll", { apps: [prepared], to: c.to.id, pay }) : await src("jobStart", { ...prepared, to: c.to.id });
+    if (pay && !isErr(started)) started.job = started.jobs[0].job;
     if (isErr(started)) return { ok: false, what, answer: fail(`Not moved: ${started.error}`) };
     return {
       ok: true,
@@ -704,6 +725,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
         ...replaces,
         ...(stays.length ? { stays } : {}),
         ...(after.length ? { after } : {}),
+        ...paymentsField(pay),
         ...bg,
         next: `The same call again (or with job "${started.job}") says how far it is; listApps in ${c.from.slug} shows it too. cancel: true stops it. Tell the founder in one line it runs, and about how long.`
       })
@@ -712,7 +734,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
 
   // What switches with the app: the phone (also), its payments
   const payments = pay ? paymentsSwitch(c.env, pay) : null;
-  const together = chain([also, payments ?? undefined]);
+  const together: Also | undefined = also ?? payments ?? undefined;
   if (pay) {
     c.also = payText!.detail;
     what += " with its payments";
@@ -819,15 +841,19 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
 
   // ----- The switch: its domains point here, then the old copy goes -----
   const warnings: string[] = [];
-  let switched = false;
   let alsoSwitched = false;
   let why = "the old copy couldn't be put away";
   let fin: any;
   try {
+    // The copy takes minutes: an address given to it meanwhile isn't in the plan, and would stay behind
+    const now = (await appServes(c.env.DB, c.from.id, name)).served;
+    if (now.join() !== served.join()) return abort(`its domains changed meanwhile (${now.join(", ") || "none"} now): move it again.`);
     if (together) {
       const p = await together.go();
-      if (!p.ok) return abort(p.error);
+      // (stuck: it may have switched and isn't back: tried again below, the copy there kept until it is)
+      if (!p.ok && !p.stuck) return abort(p.error);
       alsoSwitched = true;
+      if (!p.ok) throw new Error(p.error);
     }
     // Its payments came: the app's keys and signing secret there now, before Stripe's next event
     if (pay) {
@@ -841,7 +867,6 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
         why = "its domains couldn't switch";
         throw new Error(d.error);
       }
-      switched = true;
       // The edge keeps a hostname's company for a few seconds: the old copy
       // answers until every isolate asks again (else a visitor gets a 404)
       const wait = MOVE_SWITCH.waitMs ?? EDGE_LIMITS.hostMs + EDGE_LIMITS.freshMs + 1_000;
@@ -854,12 +879,22 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   if (isErr(fin)) {
     // Back as it was: the domains (and the phone) to the old copy (it still runs), the new one away
     const lost = (e: unknown) => ({ ok: false as const, error: String(e) });
-    if (switched || alsoSwitched) {
+    // (undoDomainMove goes by where the domains are: a switch may have
+    // happened with its answer lost, or not at all)
+    if (domains || alsoSwitched) {
       const pointing = also ? "numbers" : domains ? "domains" : "payments";
-      let back: { ok: boolean; error?: string } = alsoSwitched ? await together!.back().catch(lost) : { ok: true };
-      if (back.ok && switched) back = await applyDomainMove(c.env, reverseDomainMove(domains!, c.holder), c.to, c.from).catch(lost);
+      let back: { ok: boolean; error?: string; unknown?: true } = alsoSwitched ? await together!.back().catch(lost) : { ok: true };
+      if (back.ok && domains) back = await undoDomainMove(c.env, domains, c.from, c.to, c.holder);
       if (!back.ok) {
         console.error("move: not switched back", back.error);
+        if (back.unknown)
+          return {
+            ok: false,
+            what,
+            answer: fail(
+              `Not known where ${name}'s ${pointing} point now: ${why} (${fin.error}), and which company they are in couldn't be read. Both copies are kept (${name} in ${c.from.slug}, ${there} in ${c.to.slug}): turn off or delete neither, and don't move it again yet. ${pointing === "domains" ? "domainStatus" : "stripeStatus"} in both companies says which one has them once it answers; then write to support with that.`
+            )
+          };
         await dst("inDone", { name: there }).catch(() => {});
         return {
           ok: false,
@@ -946,30 +981,21 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
 /** The accounts withPayments moves (or would), per mode */
 const paymentsField = (p: PaymentsMovePlan | null) => (p ? { payments: Object.fromEntries(p.accounts.map((x) => [x.mode, x.accountId])) } : {});
 
-/** Switches that go together, in order: one that fails takes back the ones before it. */
-function chain(list: (Also | undefined)[]): Also | undefined {
-  const all = list.filter((x): x is Also => !!x);
-  if (all.length < 2) return all[0];
-  return {
-    go: async () => {
-      for (let i = 0; i < all.length; i++) {
-        const r = await all[i].go();
-        if (!r.ok) {
-          for (let j = i - 1; j >= 0; j--) await all[j].back().catch(() => {});
-          return r;
-        }
-      }
-      return { ok: true };
-    },
-    back: async () => {
-      let out: { ok: true } | { ok: false; error: string } = { ok: true };
-      for (const x of [...all].reverse()) {
-        const r = await x.back().catch((e: unknown) => ({ ok: false as const, error: String(e) }));
-        if (!r.ok) out = r;
-      }
-      return out;
-    }
-  };
+/** Whether the caller began this move (an older job doesn't say) */
+const byUs = (c: Ctx, j: Record<string, any>) => !j.by || j.by === c.state.grant.user_id;
+
+/** A background move that isn't this call's: one an earlier owner began (its
+ *  accounts and companies aren't the caller's to see: ended, it is as if it
+ *  weren't there; stopped, only its cancel is theirs), or one to another
+ *  company than the call names, which never goes on by it. undefined: it is. */
+function notOurs(c: Ctx, j: Record<string, any>, holds: boolean, statusOnly: boolean): McpCallAnswer | null | undefined {
+  if (!byUs(c, j)) {
+    if (!holds) return c.job || c.cancel ? fail(`No background move of ${c.name} in ${c.from.slug}.`) : null;
+    return c.cancel ? undefined : fail(`${c.name} is held by a move an earlier owner of ${c.from.slug} began: cancel: true takes it away.`);
+  }
+  // (Asked for its progress alone: to may be a name we can't look up any more)
+  if (holds && j.to !== c.to.id && !c.cancel && !statusOnly) return fail(`${c.name} is being moved to another company already, not to ${c.to.slug}: the same call with that company says how far it is and goes on; cancel: true stops it.`, { job: j.job, to: j.to, status: j.status });
+  return undefined;
 }
 
 /** An app's background move (app-move-job.ts) in from: its progress; goes
@@ -982,6 +1008,8 @@ async function jobCall(c: Ctx, withDomains: boolean, statusOnly = false): Promis
   if (isErr(j)) return c.job || c.cancel ? fail(j.error) : null;
   if (!j) return c.job ? fail(`No background move ${c.job} in ${c.from.slug}.`) : c.cancel ? fail(`No background move of ${c.name} in ${c.from.slug}.`) : null;
   const holds = j.status === "running" || j.status === "paused";
+  const other = notOurs(c, j, holds, statusOnly);
+  if (other !== undefined) return other;
   // An earlier one, ended: a new move, unless it was asked for or it moved the app away
   if (!holds && !c.job) {
     if (c.cancel) return fail(`The background move of ${c.name} ${j.status === "done" ? "is done" : j.status === "half" ? "is half done (see the same call without cancel)" : "was cancelled"} already.`);
@@ -990,7 +1018,8 @@ async function jobCall(c: Ctx, withDomains: boolean, statusOnly = false): Promis
     const here = !!(await src("appsState", { names: [c.name.toLowerCase()] }))?.[c.name.toLowerCase()];
     if (j.status === "half" ? !here : here) return null;
   }
-  const base = { job: j.job, kind: "app", app: j.there, from: c.from.slug, to: j.to === c.to.id ? c.to.slug : j.to };
+  // (With others: they stop, go on and switch together)
+  const base = !byUs(c, j) ? { kind: "app", app: c.name, from: c.from.slug } : { ...(j.group ? { group: j.group } : {}), job: j.job, kind: "app", app: j.there, from: c.from.slug, to: j.to === c.to.id ? c.to.slug : j.to };
   if (c.cancel) {
     if (c.dryRun) return answer({ dryRun: true, ...base, status: j.status, next: "Call again without dryRun to stop it: the copy in the target goes, the app writes as before." });
     const r = await src("jobCancel", { job: j.job });
@@ -998,7 +1027,8 @@ async function jobCall(c: Ctx, withDomains: boolean, statusOnly = false): Promis
     return answer({ ...base, status: "cancelling", note: `It stops within a minute: the copy in the target goes, ${j.app} in ${c.from.slug} runs as before. Tell the founder in one line.` });
   }
   if (j.status === "paused" && !c.dryRun && !statusOnly) {
-    if (c.withPayments) return fail("withPayments isn't for a move in the background: call again without it to go on (payments then run on the target's Stripe setup), or cancel: true.", base);
+    if (j.withPayments && !c.withPayments) return fail(`This move takes ${c.from.slug}'s own Stripe account to ${c.to.slug} with it: call again with withPayments: true to go on, or cancel: true.`, base);
+    if (c.withPayments && !j.withPayments) return fail("withPayments isn't for this move, which began without it: call again without it to go on (payments then run on the target's Stripe setup), or cancel: true.", base);
     const r = await src("jobResume", { job: j.job, withDomains });
     if (isErr(r)) return fail(r.error, base);
     return answer({ ...base, status: "running", resumed: true, progress: j.progress, stoppedOn: j.lastError, note: "It goes on where it stopped. The same call again says how far it is." });
@@ -1023,22 +1053,135 @@ async function jobCall(c: Ctx, withDomains: boolean, statusOnly = false): Promis
   });
 }
 
+/** Of a group (kind "payments"), as jobCall: its progress, going on, its
+ *  cancel. null: none here that is under way, or asked for. */
+async function groupCall(c: Ctx, statusOnly = false): Promise<McpCallAnswer | null> {
+  const src = stepsOf(c.env, c.from.id);
+  const g = await src("jobGroup", c.job ? { group: c.job } : {}).catch((e: unknown) => ({ error: String((e as Error)?.message || e) }));
+  if (isErr(g)) return fail(/^Unknown move step/.test(g.error) ? "The platform is being updated: try again in a few minutes." : g.error);
+  const none = `No move of ${c.from.slug}'s Stripe account with its apps${c.job ? ` ${c.job}` : ""} in ${c.from.slug}.`;
+  // (An app that moves alone with the account: its own call is kind "app")
+  if (!g) return c.job || c.cancel ? fail(none) : null;
+  const holds = g.status === "running" || g.status === "paused";
+  const other = notOurs(c, g, holds, statusOnly);
+  if (other !== undefined) return other;
+  if (!holds && !c.job) {
+    if (c.cancel) return fail(`${none} The last one ${g.status === "done" ? "is done" : g.status === "half" ? "is half done" : "was cancelled"}.`);
+    // Ended: a new one, unless it moved the account away
+    if (g.status === "cancelled" || (await getAccount(c.env.DB, c.from.id, "live")) || (await getAccount(c.env.DB, c.from.id, "test"))) return null;
+  }
+  const apps = g.apps as Record<string, any>[];
+  const base = !byUs(c, g) ? { kind: "payments", from: c.from.slug } : { group: g.group, kind: "payments", from: c.from.slug, to: g.to === c.to.id ? c.to.slug : g.to, payments: g.payments };
+  if (c.cancel) {
+    if (c.dryRun) return answer({ dryRun: true, ...base, status: g.status, next: "Call again without dryRun to stop it: the copies in the target go, the apps and payments run as before." });
+    const r = await src("jobCancel", { job: g.job });
+    if (isErr(r)) return fail(r.error, base);
+    return answer({ ...base, status: "cancelling", note: `It stops within minutes: the copies in the target go, the apps in ${c.from.slug} and its payments run as before. Tell the founder in one line.` });
+  }
+  if (g.status === "paused" && !c.dryRun && !statusOnly) {
+    const r = await src("jobResume", { job: g.job, withDomains: true });
+    if (isErr(r)) return fail(r.error, base);
+    return answer({ ...base, status: "running", resumed: true, stoppedOn: apps.map((x) => x.lastError).find((e) => e && !/^[^ ]+, which moves together with it, stopped/.test(e)), note: "All of them go on where they stopped. The same call again says how far they are." });
+  }
+  if (g.status === "done") return answer({ ...base, moved: true, apps: apps.map((x) => x.result ?? { app: x.there }) });
+  const left = apps.map((x) => Number(x.minutesLeft) || 0);
+  return answer({
+    ...base,
+    status: g.status,
+    apps: apps.map((x) => ({ app: x.there, job: x.job, status: x.status, step: x.step, progress: x.progress, ...(x.lastError ? { lastError: x.lastError } : {}) })),
+    ...(left.some(Boolean) ? { minutesLeft: left.reduce((n, x) => n + x, 0) } : {}),
+    next:
+      g.status === "paused"
+        ? "They stopped on the error above; the apps and payments run as before in the old company. The same call again (not dryRun) goes on; cancel: true takes the copies away."
+        : g.status === "cancelled"
+          ? "Cancelled: nothing moved."
+          : g.status === "half"
+            ? "Half moved (lastError says what to do): nothing more happens by itself. Tell the founder."
+            : "The same call again later says how far they are."
+  });
+}
+
+/** kind "payments": the company's own Stripe account (test and live) with
+ *  every app that uses it, their own domains too. Each is a background
+ *  move; they are read-only and switch together, in one step with the
+ *  account (app-move-job.ts groups): all of them, or none. */
+async function movePaymentsKind(c: Ctx): Promise<{ ok: boolean; answer: McpCallAnswer; what: string; later?: true }> {
+  const src = stepsOf(c.env, c.from.id);
+  const no = (error: string, extra: Record<string, unknown> = {}) => ({ ok: false, what: "its Stripe account", answer: fail(error, extra) });
+  const said = c.name.toLowerCase();
+  if (![c.from.slug, c.from.id.toLowerCase(), "stripe", "payments"].includes(said)) return no(`name: the company whose Stripe account moves, the same as from ("${c.from.slug}").`);
+  const users = await src("stripeApps");
+  if (isErr(users)) return no(users.error);
+  const names = [...new Set([...(users.apps as string[]), ...(users.links as string[])])].sort();
+  if (!names.length) return no(`No app in ${c.from.slug} uses its Stripe account: move any app with withPayments: true to take the account along.`);
+  if (names.length > MAX_TOGETHER) return no(`${names.length} apps use ${c.from.slug}'s Stripe account; at most ${MAX_TOGETHER} move together. Write to support.`);
+  const pay = await planPaymentsMove(c.env, { from: c.from, to: c.to, owner: c.state.grant.user_id, apps: names.map((n) => ({ app: n, as: n })), staying: [], linksStaying: [], uses: true });
+  if (isErr(pay)) return no(pay.error);
+  const what = `its Stripe account with ${names.join(", ")}`;
+  // Each app as its own move, checked (a few at a time)
+  const apps: { name: string; error?: string; d: Record<string, any>; prepared?: Prepared }[] = [];
+  for (let i = 0; i < names.length; i += 4) {
+    apps.push(
+      ...(await Promise.all(
+        names.slice(i, i + 4).map(async (name) => {
+          const r = await moveAppKind({ ...c, name, as: undefined, withPayments: false }, true, undefined, true);
+          const d = answered(r.answer);
+          return { name, d, ...(r.ok ? {} : { error: String(d.error) }), prepared: r.prepared };
+        })
+      ))
+    );
+  }
+  const refused = apps.filter((x) => x.error);
+  if (refused.length) return { ...no(`Not moved: ${refused.map((x) => `${x.name}: ${x.error}`).join(" ")} (${names.join(", ")} use ${c.from.slug}'s Stripe account, so they move together.)`, { apps: names }), what };
+  const text = paymentsMoveText(pay);
+  const head = { kind: "payments", from: c.from.slug, to: c.to.slug, ...paymentsField(pay), moves: [text.moves, ...names.map((n) => `the app ${n}, with its data and own domains`)], ...(text.stays.length ? { stays: text.stays } : {}), ...(text.after.length ? { after: text.after } : {}) };
+  // (Payments go on with the account: the app's own line about the target's Stripe setup isn't so here)
+  const own = (list: unknown) => ((list as string[] | undefined) ?? []).filter((x) => !/^Payments run on /.test(x));
+  if (c.dryRun) {
+    const minutes = apps.reduce((n, x) => n + (Number(x.d.background?.minutes) || 0), 0);
+    return {
+      ok: true,
+      what,
+      answer: answer({
+        dryRun: true,
+        ...head,
+        apps: apps.map((x) => ({ app: x.name, moves: x.d.moves, ...(x.d.replaces ? { replaces: x.d.replaces } : {}), ...(x.d.stays ? { stays: x.d.stays } : {}), ...(own(x.d.after).length ? { after: own(x.d.after) } : {}), background: x.d.background })),
+        background: { minutes, how: `They copy in the background while they serve from ${c.from.slug} (deploys wait); all are read-only together for the last check, then switch at once with the Stripe account: all of them, or none.` },
+        next: "Call again without dryRun: it starts in the background and answers at once with its group."
+      })
+    };
+  }
+  const list = apps.map((x) => ({ ...x.prepared!, params: { ...x.prepared!.params, after: own(x.prepared!.params.after) } }));
+  const started = await src("jobStartAll", { apps: list, to: c.to.id, pay });
+  if (isErr(started)) return { ...no(`Not moved: ${started.error}`), what };
+  return {
+    ok: true,
+    later: true,
+    what,
+    answer: answer({
+      started: true,
+      group: started.group,
+      ...head,
+      apps: started.jobs,
+      next: `The same call again (or with job "${started.group}") says how far they are; cancel: true stops all of them. Tell the founder in one line it runs, and about how long.`
+    })
+  };
+}
+
 /** A name to offer where its own is taken. */
 function freeName(slug: string, name: string): string {
   const n = `${slug}-${name}`;
   return n.length <= MAX_NEW_APP_NAME_LENGTH ? n : `${name}-2`;
 }
 
-/** Why the app can't leave its name: the company's numbers (unless this is
- *  their move) or a catch-all go to it, and would go to nothing. */
+/** Why the app can't leave its name: the company's numbers go to it (unless
+ *  this is their move), and would go to nothing. */
 async function tiedTo(c: Ctx, name: string): Promise<string | null> {
   const all = async (sql: string) => ((await c.env.DB.prepare(sql).bind(c.from.id, name).all<{ x: string }>()).results || []).map((r) => r.x);
   const numbers = c.numbers ? [] : await all(`SELECT number AS x FROM phone_number WHERE company_id = ? AND app = ? AND released_at IS NULL ORDER BY number`);
   if (numbers.length) {
     return `${name} answers ${numbers.join(", ")} in ${c.from.slug}: ${c.as ? "" : 'move the phone (kind "phone"), which takes the app along, or '}point ${numbers.length === 1 ? "it" : "them"} at another app first (setupPhone assign).`;
   }
-  const zones = await all(`SELECT zone AS x FROM domain_catchall WHERE company_id = ? AND app_name = ? AND state != 'removing' ORDER BY zone`);
-  if (zones.length) return `Every subdomain of ${zones.join(", ")} goes to ${name} in ${c.from.slug} (the catch-all), and stays there: send it to another app (setupDomain address "*.${zones[0]}") or stop it (setupDomain remove "*.${zones[0]}") first.`;
   return null;
 }
 
