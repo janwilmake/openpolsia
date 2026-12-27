@@ -1,6 +1,6 @@
 # Phone app: the files
 
-Part of the phone app template (SKILL.md of this skill). Each block is one file of apps/phone/, copied exactly; recordings.js is in template-recordings.md. config.js holds the founder's facts; change only that file.
+Part of the phone app template (SKILL.md of this skill). Each block is one file of apps/phone/, copied exactly; recordings.js is in template-recordings.md, log.js in template-log.md. config.js holds the founder's facts; change only that file.
 
 ## apps/phone/config.js
 
@@ -32,14 +32,14 @@ export default {
   // the words, or "" for none (say, when they agreed in a form on your site)
   recordNotice: "This call may be recorded and written out by AI.",
   keepAudioDays: 30, // the sound of calls and voicemails is deleted after so many days; 0: never
-  keepTextDays: 0 // the written text too; 0: never (you can delete each call on the call page)
+  keepTextDays: 0 // the written text too; 0: never (you can delete each call on the call log page)
 };
 ```
 
 ## apps/phone/openpolsia.json
 
 ```json
-{ "phone": true, "email": true, "ai": true }
+{ "phone": true, "email": true, "ai": true, "limits": { "cpu_ms": 5000 } }
 ```
 
 ## apps/phone/index.js
@@ -48,21 +48,19 @@ export default {
 // A phone line: calls ring the founder's mobile in opening hours ("Call for
 // <company>, press 1"), otherwise or unanswered voicemail, written out and
 // emailed; recorded calls (config.js record) and voicemails saved as files
-// (recordings.js); texts emailed; a private call log with "call me first"
+// (recordings.js); texts emailed; a private call log (log.js) with "call me first"
 // (the founder's phone rings, then the customer is called from the company
 // number). Every request from Twilio comes through the platform and is
 // checked with phoneRequest.
 import { phoneRequest } from "./__openpolsia.js";
 import CONFIG from "./config.js";
+import { page, x } from "./log.js";
 import { Recordings } from "./recordings.js";
 
 const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const E164 = /^\+[1-9][0-9]{6,14}$/;
-const x = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const twiml = (body) => new Response('<?xml version="1.0" encoding="UTF-8"?><Response>' + body + "</Response>", { headers: { "content-type": "text/xml; charset=utf-8" } });
 const say = (text) => '<Say language="' + x(CONFIG.language) + '">' + x(text) + "</Say>";
-const page = (body, status = 200) => new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Calls</title><body style="font-family:system-ui,sans-serif;max-width:640px;margin:32px auto;padding:0 16px;line-height:1.5">' + body + "</body>", { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" } });
-const newId = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"[b % 62]).join("");
 const same = (a, b) => typeof a === "string" && a.length === b.length && [...a].reduce((d, c, i) => d | (c.charCodeAt(0) ^ b.charCodeAt(i)), 0) === 0;
 
 // Open now? The weekly hours in the founder's time zone
@@ -77,42 +75,6 @@ export function isOpen(now = Date.now(), cfg = CONFIG) {
 }
 
 export class App extends Recordings {
-  constructor(ctx, env) {
-    super(ctx, env);
-    this.sql = ctx.storage.sql;
-    this.sql.exec(`CREATE TABLE IF NOT EXISTS event (id TEXT PRIMARY KEY, kind TEXT NOT NULL, call_sid TEXT, from_number TEXT, to_number TEXT,
-  status TEXT, transcript TEXT, recording_sid TEXT, body TEXT, at_ms INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS event_at ON event (at_ms);
-CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
-    this.columns();
-    this.pageToken();
-  }
-
-  meta(key, value) {
-    if (value !== undefined) this.sql.exec("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value);
-    return this.sql.exec("SELECT value FROM meta WHERE key = ?", key).toArray()[0]?.value;
-  }
-
-  // The founder's private call log: /calls/<token> (lower and upper case
-  // and digits, so the analytics never keep it)
-  pageToken() {
-    let t = this.meta("page_token");
-    while (!t) {
-      const n = newId(32);
-      if (/[a-z]/.test(n) && /[A-Z]/.test(n) && /[0-9]/.test(n)) t = this.meta("page_token", n);
-    }
-    return t;
-  }
-
-  log(kind, p, extra = {}) {
-    const id = newId(16);
-    this.sql.exec(
-      "INSERT INTO event (id, kind, call_sid, from_number, to_number, status, transcript, recording_sid, body, at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      id, kind, p.CallSid || p.MessageSid || null, p.From || null, p.To || null, extra.status || null, extra.transcript || null, extra.recording || null, extra.body || null, Date.now()
-    );
-    return id;
-  }
-
   async fetch(request) {
     await this.arm();
     const url = new URL(request.url);
@@ -132,7 +94,8 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
     if (m) {
       if (!same(m[1], this.pageToken())) return page("<p>Not found.</p>", 404);
       if (m[2] === "/dial" && request.method === "POST") return this.callMeFirst(request, url, m[1]);
-      return this.callLog(m[1], url.searchParams.get("dialed"), url.searchParams.get("deleted"));
+      const number = request.method === "POST" ? String((await request.formData().catch(() => null))?.get("number") || "") : "";
+      return this.callLog(m[1], { ...Object.fromEntries(url.searchParams), number });
     }
     if (!path.startsWith("/phone/")) return page("<p>Not found.</p>", 404);
     const p = await phoneRequest(request, this.env);
@@ -189,8 +152,8 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
       }
       // A text comes in: emailed to the founder
       case "/phone/sms":
-        this.log("text", p, { body: p.Body || "" });
-        await this.mail("Text from " + (p.From || "an unknown number"), "From: " + (p.From || "unknown") + "\n\n" + (p.Body || ""));
+        this.tell(this.log("text", p, { body: p.Body || "" }));
+        await this.arm();
         return twiml("");
       // Call me first: the founder answered; with 1 (their own voicemail
       // can't) the customer is called from the company number
@@ -253,42 +216,5 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
     this.log("outbound", { CallSid: out.sid, From: CONFIG.number, To: to }, { status: "calling you" });
     return Response.redirect(url.origin + "/calls/" + token + "?dialed=1", 303);
   }
-
-  callLog(token, dialed, deleted) {
-    const rows = this.sql.exec("SELECT * FROM event WHERE state IS NOT 'delete' ORDER BY at_ms DESC LIMIT 100").toArray();
-    const when = (ms) => new Intl.DateTimeFormat("en-GB", { timeZone: CONFIG.timeZone, dateStyle: "medium", timeStyle: "short" }).format(ms);
-    const list = rows
-      .map((r) => {
-        const audio = r.audio || r.recording_sid ? '<br><audio controls preload="none" src="/calls/' + token + "/audio/" + r.id + '"></audio>' : "";
-        const words = r.transcript || r.body || "";
-        const long = words.length > 600;
-        const text = (r.summary ? '<br><span style="white-space:pre-line">' + x(r.summary) + "</span>" : "") + (long ? "<details><summary>The text</summary>" : words ? "<br>" : "") + (words ? '<span style="color:#444;white-space:pre-line">' + x(words) + "</span>" : "") + (long ? "</details>" : "");
-        const remove = r.kind.startsWith("text") ? "" : '<form method="post" action="/calls/' + token + "/delete/" + r.id + '" onsubmit="return confirm(\'Delete this call, its recording and its text for good?\')"><button>Delete</button></form>';
-        const who = r.kind === "outbound" ? "to " + x(r.to_number) : "from " + x(r.from_number);
-        return "<li><b>" + x(r.kind) + "</b> " + who + " · " + x(r.status || "") + ' · <span style="color:#888">' + when(r.at_ms) + "</span>" + text + audio + remove + "</li>";
-      })
-      .join("");
-    return page(
-      "<h1>" + x(CONFIG.company) + ": calls</h1>" +
-        (dialed ? "<p><b>Your phone rings now. Pick up, and the customer is called.</b></p>" : "") +
-        (deleted ? "<p><b>Deleted. The recording, its text and Twilio's copy go within a minute; if Twilio doesn't answer, it is tried again.</b></p>" : "") +
-        '<form method="post" action="/calls/' + token + '/dial"><p>Call me first: <input name="to" placeholder="+14155550123" required inputmode="tel"> <button>Call</button></p></form>' +
-        "<ul style=\"padding-left:18px\">" + (list || "<li>No calls yet.</li>") + "</ul>"
-    );
-  }
-
-  // true: sent, or there is nobody to send it to. key: one email, also
-  // when it is tried again
-  async mail(subject, text, key) {
-    if (!this.env.RESEND_KEY || !CONFIG.ownerEmail) return true;
-    const res = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { authorization: "Bearer " + this.env.RESEND_KEY, "content-type": "application/json", ...(key ? { "idempotency-key": key } : {}) },
-      body: JSON.stringify({ from: CONFIG.company + " <calls@example.com>", to: [CONFIG.ownerEmail], subject, text })
-    });
-    if (!res.ok) console.log("email not sent", res.status);
-    return res.ok;
-  }
 }
-
 ```

@@ -27,7 +27,7 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
 const ROOT = process.env.OP_ROOT || process.cwd();
 const SKILL = readFileSync(join(ROOT, "skills/add-phone/SKILL.md"), "utf8");
 const T: Record<string, string> = {};
-for (const m of ["template.md", "template-recordings.md"].map((f) => readFileSync(join(ROOT, "skills/add-phone", f), "utf8")).join("\n").matchAll(/^## apps\/phone\/(\S+)\n\n```[a-z]*\n([\s\S]*?)\n```$/gm)) T[m[1]] = m[2] + "\n";
+for (const m of ["template.md", "template-recordings.md", "template-log.md"].map((f) => readFileSync(join(ROOT, "skills/add-phone", f), "utf8")).join("\n").matchAll(/^## apps\/phone\/(\S+)\n\n```[a-z]*\n([\s\S]*?)\n```$/gm)) T[m[1]] = m[2] + "\n";
 
 // ---------- The clock, Twilio, Resend, the AI ----------
 
@@ -41,13 +41,22 @@ const RE = (n: number) => "RE" + String(n).padStart(32, "0");
 const SUB = "AC" + "a".repeat(32);
 /** Recordings at Twilio: their bytes; "late": not ready yet */
 const twilio = { recordings: new Map<string, Uint8Array | "late">(), deletes: [] as string[], gets: [] as string[], deleteStatus: 204 };
-const mail = { sent: [] as { to: string[]; subject: string; text: string; key: string | null }[], down: false };
+/** As app-mail.ts: at most 3 an hour and 10 a day to one address when
+ *  limited, others: what the company's other apps sent it; one email a key */
+const mail = { sent: [] as { to: string[]; subject: string; text: string; key: string | null; at: number }[], down: false, limited: false, full: false, refused: 0 };
 globalThis.fetch = (async (input: any, init?: any) => {
   const req = new Request(input, init);
   const url = new URL(req.url);
   if (url.hostname === "api.resend.com") {
     if (mail.down) return Response.json({ message: "down" }, { status: 503 });
-    mail.sent.push({ ...((await req.json()) as any), key: req.headers.get("idempotency-key") });
+    const key = req.headers.get("idempotency-key");
+    if (key && mail.sent.some((m) => m.key === key)) return Response.json({ id: "em" });
+    const since = (ms: number) => mail.sent.filter((m) => m.at > Date.now() - ms).length;
+    if (mail.full || (mail.limited && (since(60 * MIN) >= 3 || since(DAY) >= 10))) {
+      mail.refused++;
+      return Response.json({ message: "ada@acme.example already got 10 emails in the last day <b>" }, { status: 429 });
+    }
+    mail.sent.push({ ...((await req.json()) as any), key, at: Date.now() });
     return Response.json({ id: "em" });
   }
   if (url.pathname.endsWith("/Calls.json")) return Response.json({ sid: "CA9", status: "queued" });
@@ -69,7 +78,7 @@ const nova = (...sides: [number, string][][]) => ({ results: { channels: sides.m
 /** The template deployed for a company, with what it reaches */
 async function phoneApp(o: { config?: (s: string) => string; files?: Record<string, string>; ai?: boolean } = {}) {
   Object.assign(twilio, { recordings: new Map(), deletes: [], gets: [], deleteStatus: 204 });
-  Object.assign(mail, { sent: [], down: false });
+  Object.assign(mail, { sent: [], down: false, limited: false, full: false, refused: 0 });
   const c = fakeCompany();
   const files = new Map<string, Uint8Array>();
   const runs: { model: string; inputs: any }[] = [];
@@ -95,7 +104,9 @@ async function phoneApp(o: { config?: (s: string) => string; files?: Record<stri
       if (ai.down) throw new Error("AI: the model failed (3040). Try again, or try another model.");
       if (model.includes("whisper")) return { text: ai.heard, segments: [{ start: 1, text: ai.heard }], transcription_info: { language: ai.language, duration: 60 } };
       if (model.includes("nova-3")) return ai.nova;
-      return { response: "The caller asked about an order. It can be collected today." };
+      // (app-ai.ts AI_MAX_TOKENS)
+      if (inputs.max_tokens > 4096) throw new Error("max_tokens must be a whole number from 1 to 4,096.");
+      return { choices: [{ message: { content: "The caller asked about an order. It can be collected today." } }] };
     }
   });
   // (env.FILES is only bound with a bucket: app-serve.ts)
@@ -108,21 +119,22 @@ async function phoneApp(o: { config?: (s: string) => string; files?: Record<stri
     assert.equal(out.error, undefined, String(out.error));
     (c.apps as any).phoneKeyCache = { key: { accountSid: SUB, keySid: "SK" + "c".repeat(32), keySecret: "s", origin: "https://openpolsia.com", version: "v1" }, at: Date.now() + 1e12 };
   };
-  await deploy({ "config.js": config, "index.js": T["index.js"], "recordings.js": T["recordings.js"], "openpolsia.json": T["openpolsia.json"], ...o.files });
+  await deploy({ ...T, "config.js": config, ...o.files });
   const hook = (path: string, params: Record<string, string>, query = "") => c.apps.deliverPhone("phone", "preview", { method: "POST", path, query, contentType: "application/x-www-form-urlencoded", body: new URLSearchParams(params).toString() }, "acme");
   const rows = async (sql = "SELECT * FROM event ORDER BY at_ms") => ((await c.apps.queryDb({ name: "phone", env: "preview", sql })) as any).rows as any[];
   const storage = () => [...c.hosts.storages.entries()].find(([k]: any) => /:phone:preview:App:main$/.test(k))![1];
   /** The alarms that are due after so many ms more, as Cloudflare fires them */
-  const pass = async (ms = 0) => {
+  const pass = async (ms = 0, cut?: () => Promise<unknown>) => {
     const until = Date.now() + ms;
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 3000; i++) {
       const at = await storage().getAlarm();
       if (at === null || at > until + 200) break;
       if (at > Date.now()) skew += at - Date.now();
       await storage().deleteAlarm();
       const [, host] = [...c.hosts.hosts.entries()].find(([k]: any) => /:phone:preview:App:main$/.test(k))!;
-      await (host as any).alarm();
-      if (i === 59) throw new Error("the alarm keeps firing");
+      await (cut ? Promise.race([(host as any).alarm(), new Promise((r) => setTimeout(r, 20))]) : (host as any).alarm());
+      if (cut) await cut();
+      if (i === 2999) throw new Error("the alarm keeps firing");
     }
     if (until > Date.now()) skew += until - Date.now();
   };
@@ -166,7 +178,7 @@ await test("a voicemail of two minutes: written out, emailed once, saved as file
   assert.deepEqual(mail.sent[0].to, ["ada@acme.example"]);
   assert.equal(mail.sent[0].subject, "Voicemail from " + FROM);
   assert.match(mail.sent[0].text, /Bel me terug over de bestelling/);
-  assert.match(mail.sent[0].key!, /^voicemail-/);
+  assert.match(mail.sent[0].key!, /^phone-/);
   const [md] = a.text(".md");
   assert.match(md.path, /^calls\/\d{4}-\d\d-\d\d-\d{4}-\w{8}\.md$/, "no phone number in the name");
   assert.match(md.text, new RegExp(`^# Voicemail from \\${FROM}\\n`));
@@ -329,16 +341,170 @@ await test("nobody pressed 1: voicemail for the caller, and no file of the empty
 await test("a call that can't be written out: five tries, then saved without its text and one email", async () => {
   const a = await phoneApp({ config: RECORD });
   a.ai.down = true;
+  mail.down = true;
   await recordedCall(a);
   await a.pass(3 * DAY);
   assert.equal(a.runs.length, 5);
+  assert.equal(mail.sent.length, 0);
+  mail.down = false;
+  await a.pass(DAY);
   assert.equal(mail.sent.length, 1);
   assert.match(mail.sent[0].subject, /couldn't be written out/);
   assert.match(a.text(".md")[0].text, /Not written out/);
   assert.equal(a.text(".mp3").length, 1);
 });
 
+// ---------- Emails under the platform's limit ----------
+
+await test("15 voicemails a day for two weeks, at most 3 emails an hour and 10 a day: each is emailed, once, with its date, and none waits past the day", async () => {
+  const a = await phoneApp();
+  mail.limited = true;
+  const left = new Map<string, number>();
+  for (let day = 0; day < 14; day++) {
+    for (let i = 0; i < 15; i++) {
+      const n = day * 15 + i + 1;
+      const from = "+3161" + String(n).padStart(7, "0");
+      left.set(from, Date.now());
+      await a.hook("/phone/voice", { CallSid: "CA" + n, From: from });
+      twilio.recordings.set(RE(n), new Uint8Array(1000));
+      await a.hook("/phone/voicemail-done", { CallSid: "CA" + n, From: from, RecordingSid: RE(n), RecordingDuration: "30" });
+      await a.pass(30 * MIN);
+    }
+    await a.pass(16.5 * 60 * MIN);
+  }
+  await a.pass(DAY);
+  assert.equal(left.size, 210);
+  for (const [from, at] of left) {
+    const got = mail.sent.filter((m) => m.text.includes("From: " + from + "\n"));
+    assert.equal(got.length, 1, from);
+    assert.ok(got[0].at - at < 5 * 60 * MIN, `${from} waited ${Math.round((got[0].at - at) / MIN)} minutes`);
+  }
+  assert.match(mail.sent.at(-1)!.text, /When: \d+ \w+ \d{4}, \d\d:\d\d \(Europe\/Amsterdam\)/);
+  assert.ok(mail.sent.some((m) => /^Acme Studio: \d+ voicemails$/.test(m.subject)));
+});
+
+await test("the company's other apps use the limit up for days: nothing is dropped, the page says what waits and why; then one email with all of it, texts too", async () => {
+  const a = await phoneApp();
+  mail.full = true;
+  await a.hook("/phone/sms", { MessageSid: "SM1", From: FROM, Body: "Your WhatsApp code is 123-456" });
+  await voicemail(a);
+  await a.pass(20 * DAY);
+  assert.equal(mail.sent.length, 0);
+  assert.match(await (await a.visit()).text(), /Not emailed to you yet: 2\.[^<]*already got 10 emails in the last day &lt;b&gt;/);
+  mail.full = false;
+  await a.pass(61 * MIN);
+  assert.equal(mail.sent.length, 1);
+  assert.equal(mail.sent[0].subject, "Acme Studio: 1 voicemail, 1 text");
+  assert.match(mail.sent[0].text, /code is 123-456/);
+  assert.match(mail.sent[0].text, /call me back about the order/);
+  assert.doesNotMatch(await (await a.visit()).text(), /Not emailed/);
+});
+
+await test("no email for a recording of a few seconds without words: it is on the page", async () => {
+  const a = await phoneApp();
+  a.ai.heard = "";
+  await a.hook("/phone/voice", { CallSid: "CA1", From: FROM });
+  twilio.recordings.set(RE(1), new Uint8Array(100));
+  await a.hook("/phone/voicemail-done", { CallSid: "CA1", From: FROM, RecordingSid: RE(1), RecordingDuration: "2" });
+  await a.pass(DAY);
+  assert.equal(mail.sent.length, 0);
+  assert.match(await (await a.visit()).text(), /No words heard/);
+});
+
+// ---------- Cut off, slow ----------
+
+await test("every run is cut off (the CPU limit): at most five are paid for, then saved without its text, the founder is told, and the sound goes after 30 days, at Twilio too", async () => {
+  const a = await phoneApp({ config: RECORD });
+  a.ai.during = () => new Promise(() => {});
+  await recordedCall(a);
+  let n = 0;
+  await a.pass(36 * DAY, () => a.deploy({ "run.txt": String(n++) }));
+  assert.ok(a.runs.length >= 2 && a.runs.length <= 5, a.runs.length + " AI runs");
+  assert.equal(mail.sent.length, 1);
+  assert.match(mail.sent[0].subject, /couldn't be written out/);
+  assert.match(a.text(".md")[0].text, /Not written out/);
+  assert.equal(a.text(".mp3").length, 0);
+  assert.equal(twilio.recordings.size, 0);
+});
+
+await test("the AI is slower than a try waits: the next try waits for the same run, and pays for no second one", async () => {
+  const a = await phoneApp();
+  await voicemail(a);
+  const real = globalThis.setTimeout;
+  (globalThis as any).setTimeout = (f: any, ms: number, ...r: any[]) => real(f, ms >= 60_000 ? 10 : ms, ...r);
+  let done = () => {};
+  a.ai.during = () => new Promise<void>((r) => (done = r));
+  try {
+    await a.pass(30_000);
+    done();
+    await new Promise((r) => real(r, 20));
+    await a.pass(5 * MIN);
+  } finally {
+    globalThis.setTimeout = real;
+  }
+  assert.equal(a.runs.length, 1);
+  assert.match(mail.sent[0].text, /call me back/);
+});
+
+await test("the recording never came from Twilio: the file doesn't say its sound is there", async () => {
+  const a = await phoneApp({ config: RECORD });
+  await recordedCall(a);
+  twilio.recordings.set(RE(1), "late");
+  await a.pass(3 * DAY);
+  assert.match(a.text(".md")[0].text, /its sound isn't saved here/);
+  assert.doesNotMatch(a.text(".md")[0].text, /next to this file/);
+});
+
 // ---------- Kept, deleted ----------
+
+await test("past its days while Twilio's delete fails: our sound and text go all the same, Twilio's copy when it answers", async () => {
+  const a = await phoneApp({ config: (s) => RECORD(s).replace("keepAudioDays: 30", "keepAudioDays: 7").replace("keepTextDays: 0", "keepTextDays: 7") });
+  await recordedCall(a);
+  twilio.deleteStatus = 500;
+  await a.pass(8 * DAY);
+  assert.equal(a.files.size, 0);
+  assert.equal((await a.rows())[0].transcript, null);
+  assert.equal(twilio.recordings.size, 1);
+  twilio.deleteStatus = 204;
+  await a.pass(2 * DAY);
+  assert.equal(twilio.recordings.size, 0);
+  assert.equal(await a.storage().getAlarm(), null);
+});
+
+await test("keepAudioDays that is no number: 30 days, and the page says so", async () => {
+  const a = await phoneApp({ config: (s) => RECORD(s).replace("keepAudioDays: 30", 'keepAudioDays: "a month"') });
+  await recordedCall(a);
+  await a.pass(31 * DAY);
+  assert.equal(a.text(".mp3").length, 0);
+  assert.match(await (await a.visit()).text(), /keepAudioDays isn't a number of days, so 30 days is used/);
+});
+
+await test("the page reaches every call: older ones page by page, or by number; each can be deleted there", async () => {
+  const a = await phoneApp();
+  for (let n = 1; n <= 250; n++) {
+    await a.hook("/phone/voice", { CallSid: "CA" + n, From: "+3161" + String(n).padStart(7, "0") });
+    if (n % 3) skew += 1000; // (some in the same moment)
+  }
+  const seen = new Set<string>();
+  let at = "";
+  for (let i = 0; i < 5; i++) {
+    const html = await (await a.visit(at)).text();
+    for (const m of html.matchAll(/from (\+\d+)/g)) seen.add(m[1]);
+    const older = /calls\/\w{32}(\?before=[\w-]+)">Older/.exec(html);
+    if (!older) break;
+    at = older[1];
+  }
+  assert.equal(seen.size, 250);
+  const find = async () => (await a.visit("", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "number=" + encodeURIComponent("06 9999 9999") })).text();
+  assert.doesNotMatch(await find(), /from \+/, "another number's not");
+  const html = await (await a.visit("", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "number=" + encodeURIComponent("0610000001") })).text();
+  assert.deepEqual([...html.matchAll(/from (\+\d+)/g)].map((m) => m[1]), ["+31610000001"]);
+  const id = /delete\/(\w{16})/.exec(html)![1];
+  assert.equal((await a.visit("/delete/" + id, { method: "POST" })).status, 303);
+  await a.pass(MIN);
+  assert.equal((await a.rows("SELECT COUNT(*) AS n FROM event"))[0].n, 249);
+});
+
 
 await test("the sound goes after 30 days, the text stays; the founder's own days count; 0 keeps the sound", async () => {
   const a = await phoneApp({ config: RECORD });
@@ -375,7 +541,7 @@ await test("Delete on the page: the call and its voicemail, files, text, line an
   assert.equal(left.length, 1, "kept until Twilio deleted it");
   assert.equal(left[0].from_number, null);
   assert.equal(left[0].transcript, null);
-  await a.pass(DAY);
+  await a.pass(2 * DAY);
   assert.ok(mail.sent.some((m) => /still at Twilio/.test(m.subject)));
   twilio.deleteStatus = 204;
   await a.pass(2 * DAY);
@@ -419,7 +585,7 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)\`);
   async fetch() {
     const add = (id, text, sid, at) => this.ctx.storage.sql.exec("INSERT INTO event (id, kind, call_sid, from_number, status, transcript, recording_sid, at_ms) VALUES (?, 'voicemail', ?, '+31600000009', 'recorded', ?, ?, ?)", id, "CA" + id, text, sid, at);
     add("a".repeat(16), "Mailed before", "${RE(1)}", Date.now() - 60 * 86400000);
-    add("b".repeat(16), null, "${RE(2)}", Date.now() - 86400000);
+    for (const [i, c] of [..."bcdefghijklm"].entries()) add(c.repeat(16), null, "RE" + String(i + 2).padStart(32, "0"), Date.now() - 86400000 - i * 3600000);
     return new Response("ok");
   }
 }`;
@@ -427,14 +593,20 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)\`);
   const a = await phoneApp({ config: oldConfig, files: { "index.js": old, "openpolsia.json": '{ "phone": true, "email": true }' } });
   assert.doesNotMatch(a.config, /keepAudioDays/);
   twilio.recordings.set(RE(1), new Uint8Array(10));
-  twilio.recordings.set(RE(2), new Uint8Array(10));
+  for (let n = 2; n < 14; n++) twilio.recordings.set(RE(n), new Uint8Array(10));
+  mail.limited = true;
   assert.equal((await a.c.apps.serve("phone", "preview", new Request("https://phone--acme.openpolsia.app/"))).response.status, 200);
-  await a.deploy({ "index.js": T["index.js"], "recordings.js": T["recordings.js"] });
+  await a.deploy({ ...T, "config.js": a.config, "openpolsia.json": '{ "phone": true, "email": true }' });
   const late = await a.hook("/phone/transcript", { CallSid: "CAx", TranscriptionStatus: "completed" });
   assert.equal(late.status, 204, late.error);
+  await a.hook("/phone/sms", { MessageSid: "SM1", From: FROM, Body: "A code" });
+  await a.pass(MIN);
+  assert.deepEqual(mail.sent.map((m) => m.subject), ["Text from " + FROM], "a new text doesn't wait for the old ones");
   await a.pass(40 * DAY);
-  assert.equal(mail.sent.length, 1, "only the one never mailed");
-  assert.match(mail.sent[0].text, /Not written out/);
+  assert.equal(mail.sent.length, 2, "one email for all that were never mailed");
+  assert.equal(mail.sent[1].subject, "Acme Studio: 12 voicemails");
+  assert.equal(mail.sent[1].text.match(/When: \d/g)!.length, 12);
+  assert.match(mail.sent[1].text, /Not written out/);
   const html = await (await a.visit()).text();
   assert.match(html, /Mailed before/);
   assert.ok(twilio.recordings.has(RE(1)), "an old recording stays until the founder deletes it");
@@ -448,6 +620,7 @@ await test("the skill says what the template does", () => {
   const days = /keepAudioDays: (\d+)/.exec(T["config.js"])![1];
   assert.match(SKILL, new RegExp(`${days} days`));
   assert.match(SKILL, /apps\/phone\/production\/calls\//);
+  for (const file of Object.keys(T)) assert.ok(SKILL.includes(file), file);
   for (const key of ["recordNotice", "keepAudioDays", "keepTextDays"]) assert.ok(SKILL.includes(key), key);
 });
 

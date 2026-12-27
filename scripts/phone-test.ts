@@ -839,14 +839,14 @@ await test("money guards: the owner now pays (after a transfer); calls still run
 
 function templateFiles(): Record<string, string> {
   const out: Record<string, string> = {};
-  const md = ["template.md", "template-recordings.md"].map((f) => readFileSync(join(ROOT, "skills/add-phone", f), "utf8")).join("\n");
+  const md = ["template.md", "template-recordings.md", "template-log.md"].map((f) => readFileSync(join(ROOT, "skills/add-phone", f), "utf8")).join("\n");
   for (const m of md.matchAll(/^## apps\/phone\/(\S+)\n\n```[a-z]*\n([\s\S]*?)\n```$/gm)) out[m[1]] = m[2] + "\n";
   return out;
 }
 
 await test("the add-phone template: deployed with \"phone\", only signed requests answered; calls ring the founder in hours with the whisper, voicemail outside, texts emailed; call me first starts a call with the key", async () => {
   const T = templateFiles();
-  assert.deepEqual(Object.keys(T).sort(), ["config.js", "index.js", "openpolsia.json", "recordings.js"]);
+  assert.deepEqual(Object.keys(T).sort(), ["config.js", "index.js", "log.js", "openpolsia.json", "recordings.js"]);
   const settings = parseAppSettings(T["openpolsia.json"]);
   assert.ok(!("error" in settings) && (settings as any).phone && (settings as any).email);
   const c = fakeCompany();
@@ -879,6 +879,8 @@ await test("the add-phone template: deployed with \"phone\", only signed request
   assert.match(vm.body, /<Record [^>]*recordingStatusCallback="https:\/\/openpolsia\.com\/api\/phone\/c1\/phone\/preview\/phone\/voicemail-recorded"/);
   emails.length = 0;
   await send("/phone/sms", { MessageSid: "SM1", From: "+31600000002", Body: "Are you open today?" });
+  // (the app's alarm sends it: at once)
+  await [...c.hosts.hosts.entries()].find(([k]: any) => /:phone:preview:App:main$/.test(k))![1].alarm();
   assert.match(emails[0].text, /Are you open today\?/);
   // The call log and call me first
   const rows = (await c.apps.queryDb({ name: "phone", env: "preview", sql: "SELECT value FROM meta WHERE key = 'page_token'" })) as any;
