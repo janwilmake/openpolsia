@@ -193,6 +193,8 @@ await test("socials per channel: the network's facts, the AI's choice, where eac
   assert.equal(accountOf(row({ last_error: "reconnect" }))!.broken, true);
   assert.equal(accountOf(row({ expires_at: NOW - 1 }), NOW)!.broken, true, "expired, no refresh");
   assert.equal(accountOf(row({ expires_at: NOW - 1, refresh: 1 }), NOW)!.broken, false, "expired, renewed when used");
+  assert.equal(accountOf(row({ expires_at: NOW - 1, refresh: 1, refresh_expires_at: NOW - 1 }), NOW)!.broken, true, "the refresh token ran out too (LinkedIn's 60 days)");
+  assert.equal(accountOf(row({ expires_at: NOW + 1000, refresh: 1, refresh_expires_at: NOW - 1 }), NOW)!.broken, false, "its token still works");
   // Where each stands, and done for each choice
   const P = (channel: ChannelId, broken = false): ChannelAccount => ({ channel, kind: "personal", broken });
   const C = (channel: ChannelId, broken = false): ChannelAccount => ({ channel, kind: "company", broken });
@@ -213,6 +215,7 @@ await test("socials per channel: the network's facts, the AI's choice, where eac
   assert.equal(line({ channel: "x", need: "personal" }, [P("x", true)]), "X: personal is fine. Login expired. Next: connect it again.");
   assert.equal(line({ channel: "x", need: "company" }, [P("x"), C("x", true)]), "X: company profile needed. Login expired. Next: connect it again.");
   assert.equal(line({ channel: "tiktok", need: "no" }, [P("tiktok")]), "TikTok: not for us.");
+  assert.equal(line({ channel: "x", need: "company" }, [P("x", true)]), "X: company profile needed. Only personal connected, its login expired. Next: make an X account for the business, then connect it.");
   // The item: every chosen channel, and a post
   const salon = { item: "socials" as const, channels: [{ channel: "instagram" as const, need: "company" as const, why: "customers look there" }, { channel: "facebook" as const, need: "company" as const }, { channel: "tiktok" as const, need: "no" as const }] };
   const st = (o: Partial<SetupFacts>, p: PlanItem = salon) => itemState("socials", f(o), p);

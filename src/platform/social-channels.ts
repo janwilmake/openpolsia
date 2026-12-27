@@ -95,6 +95,8 @@ export interface AccountRow {
   expires_at: number | null;
   /** It has a refresh token */
   refresh: number | boolean | null;
+  /** ms: when that refresh token runs out (LinkedIn's 60 days), null: not said */
+  refresh_expires_at?: number | null;
 }
 
 /** Whose it is: a person's own scope, a LinkedIn profile and an invited
@@ -105,8 +107,8 @@ export function accountOf(r: AccountRow, now = Date.now()): ChannelAccount | nul
   if (!channel) return null;
   const companyOnly = !CHANNEL_FACTS[channel].kinds.includes("personal") || r.network === "linkedin_page";
   const kind: Kind = companyOnly ? "company" : r.scope.startsWith("user:") || r.network === "linkedin" || r.owner_kind === "colleague" ? "personal" : "company";
-  // (as the account's page says "connect again": account-socials.ts)
-  const broken = r.last_error === "reconnect" || (!!r.expires_at && Number(r.expires_at) <= now && !r.refresh);
+  // (as social.ts accessToken renews it, and the account's page says "connect again": account-socials.ts)
+  const broken = r.last_error === "reconnect" || (!!r.expires_at && Number(r.expires_at) <= now && (!r.refresh || (!!r.refresh_expires_at && Number(r.refresh_expires_at) <= now)));
   return { channel, kind, broken };
 }
 
@@ -145,7 +147,7 @@ export function channelLine(c: ChannelChoice, s: ChannelStanding): string {
   }
   const head = `${f.label}: ${NEED_TEXT[need]}${c.why ? ` (${c.why})` : ""}.`;
   if (s.companyBroken || (s.state === "broken" && need !== "company")) return `${head} Login expired. Next: connect it again.`;
-  if (need === "company") return `${head} ${s.state === "none" ? "None connected." : "Only personal connected."} Next: ${f.make}, then connect it.`;
+  if (need === "company") return `${head} ${s.state === "none" ? "None connected." : s.state === "broken" ? "Only personal connected, its login expired." : "Only personal connected."} Next: ${f.make}, then connect it.`;
   return `${head} None connected. Next: connect it.`;
 }
 
