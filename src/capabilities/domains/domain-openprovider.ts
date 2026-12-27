@@ -24,7 +24,7 @@ import { alertOwner } from "../../platform/owner-alert";
 import { recordAudit } from "../../platform/audit";
 import { reserveDailyLimit } from "../../platform/caps";
 import { importRegistration } from "./domain-admin";
-import { NO_NEWER_TRANSFER } from "./domain-manage";
+import { NO_NEWER_TRANSFER } from "./transfer-sql";
 import { cleanBuyName, emailFounder, isoOf, liveReg, RENEWED_DAYS, runDomainRenewals, transferringOut, usd, withMargin, DOMAIN_SALES, type RegRow } from "./domain-sales";
 import { ENDINGS, OP_AGREEMENT, endingOf, OP_ENDINGS, OP_NO_BALANCE, OP_NO_CONTRACT, OP_NOT_SENT, OP_TOO_EARLY, SIGN_CONTRACT, atOpenprovider, opBalance, openproviderConfigured, openproviderOpen, opRenew, opTransferIn } from "./openprovider";
 import { domainRenewalFee, getRegistrarDomain, getRegistration, registrarConfigured } from "./registrar";

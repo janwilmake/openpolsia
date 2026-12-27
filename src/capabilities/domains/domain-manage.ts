@@ -18,6 +18,7 @@
 //   either.
 // Owner only: the caller must own the company the domain is in (and the
 // target company).
+import { NO_NEWER_TRANSFER } from "./transfer-sql";
 import type { Env } from "../../platform/types";
 import { mayMoveSql } from "../../platform/company-lock";
 import { pricingV3BillingOn } from "../../platform/pricing";
@@ -520,11 +521,6 @@ export async function outsideDomain(db: D1Database, from: { id: string; slug: st
   }
   return { zones };
 }
-
-/** SQL: no newer transfer in (of t's domain) that may have brought it. A newer
- *  one that was refused changes nothing: refused because the first one is
- *  under way, maybe */
-export const NO_NEWER_TRANSFER = `NOT EXISTS (SELECT 1 FROM domain_transfer_in n WHERE n.domain = t.domain AND n.rowid > t.rowid AND (n.state != 'failed' OR n.no_answer = 1))`;
 
 /** SQL: a transfer in that may still register its domain, to the company it
  *  began in (domain-openprovider.ts: one that got no answer, for a week) */
