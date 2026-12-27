@@ -2318,28 +2318,35 @@ export async function createDeliveries(env: Env, eventId: string, now = Date.now
   try {
     account = JSON.parse(ev.payload)?.account;
   } catch {}
-  const holder =
-    typeof account === "string"
-      ? await env.DB.prepare("SELECT company_id FROM stripe_account WHERE account_id = ? AND mode = ?").bind(account, ev.mode).first<{ company_id: string }>()
-      : null;
-  if (holder?.company_id) ev.company_id = holder.company_id;
-  const res = await companyStub(env, ev.company_id).fetch(
-    new Request("https://do/stripe/targets", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode: ev.mode, type: ev.type }) })
-  );
-  if (!res.ok) throw new Error(`company answered ${res.status}`);
-  const { targets } = (await res.json()) as { targets: { app: string; env: string }[] };
-  const at = new Date(now).toISOString();
-  const due = new Date(now + FIRST_TRY_GRACE_MS).toISOString();
-  for (const t of targets || []) {
-    await env.DB.prepare(
-      `INSERT INTO stripe_delivery (id, event_id, company_id, app, env, type, manual, status, attempts, next_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 0, 'pending', 0, ?, ?, ?) ON CONFLICT DO NOTHING`
-    )
-      .bind(crypto.randomUUID(), ev.id, ev.company_id, t.app, t.env, ev.type, due, at, at)
-      .run();
+  // (The account moved while its company was asked: the other one is)
+  for (let i = 0; i < 3; i++) {
+    const holder =
+      typeof account === "string"
+        ? await env.DB.prepare("SELECT company_id FROM stripe_account WHERE account_id = ? AND mode = ?").bind(account, ev.mode).first<{ company_id: string }>()
+        : null;
+    if (holder?.company_id) ev.company_id = holder.company_id;
+    const res = await companyStub(env, ev.company_id).fetch(
+      new Request("https://do/stripe/targets", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode: ev.mode, type: ev.type }) })
+    );
+    if (!res.ok) throw new Error(`company answered ${res.status}`);
+    const { targets } = (await res.json()) as { targets: { app: string; env: string }[] };
+    const at = new Date(now).toISOString();
+    const due = new Date(now + FIRST_TRY_GRACE_MS).toISOString();
+    // All rows or none, and only while the account is still that company's
+    const held = holder?.company_id ? { sql: " WHERE EXISTS (SELECT 1 FROM stripe_account WHERE account_id = ? AND company_id = ?)", args: [account as string, ev.company_id] } : { sql: " WHERE true", args: [] };
+    const done = await env.DB.batch([
+      ...(targets || []).map((t) =>
+        env.DB.prepare(
+          `INSERT INTO stripe_delivery (id, event_id, company_id, app, env, type, manual, status, attempts, next_at, created_at, updated_at)
+           SELECT ?, ?, ?, ?, ?, ?, 0, 'pending', 0, ?, ?, ?${held.sql} ON CONFLICT DO NOTHING`
+        ).bind(crypto.randomUUID(), ev.id, ev.company_id, t.app, t.env, ev.type, due, at, at, ...held.args)
+      ),
+      env.DB.prepare(`UPDATE stripe_event SET fanned_out = 1${held.sql} AND id = ?`).bind(...held.args, ev.id)
+    ]);
+    if (done[done.length - 1].meta?.changes) return ev;
   }
-  await env.DB.prepare("UPDATE stripe_event SET fanned_out = 1 WHERE id = ?").bind(ev.id).run();
-  return ev;
+  // (The cron asks again: fanned_out is still 0)
+  throw new Error("its Stripe account is moving to another company");
 }
 
 /** createDeliveries, then a first try of each new row. */
@@ -2383,15 +2390,16 @@ export async function attemptDelivery(env: Env, d: DeliveryRow, payload: string)
 
 /** A try's outcome: delivered (2xx), or tried again later (RETRY_DELAYS_MS),
  *  or failed for good after MAX_DELIVERY_ATTEMPTS. A test re-send is tried
- *  once. */
+ *  once. Not for a delivery whose app moved to another company, or back,
+ *  during the try (stripe-move.ts): that one is still to be sent there. */
 export async function recordAttempt(db: D1Database, d: DeliveryRow, result: { status: number; error?: string }, now = Date.now()): Promise<void> {
   const attempts = d.attempts + 1;
   const ok = result.status >= 200 && result.status < 300;
   const status = ok ? "delivered" : d.manual || attempts >= MAX_DELIVERY_ATTEMPTS ? "failed" : "pending";
   const nextAt = status === "pending" ? new Date(now + RETRY_DELAYS_MS[attempts - 1]).toISOString() : null;
   await db
-    .prepare("UPDATE stripe_delivery SET status = ?, attempts = ?, last_status = ?, last_error = ?, next_at = ?, updated_at = ? WHERE id = ?")
-    .bind(status, attempts, result.status || 0, ok ? null : String(result.error || `HTTP ${result.status}`).slice(0, 300), nextAt, new Date(now).toISOString(), d.id)
+    .prepare("UPDATE stripe_delivery SET status = ?, attempts = ?, last_status = ?, last_error = ?, next_at = ?, updated_at = ? WHERE id = ? AND company_id = ?")
+    .bind(status, attempts, result.status || 0, ok ? null : String(result.error || `HTTP ${result.status}`).slice(0, 300), nextAt, new Date(now).toISOString(), d.id, d.company_id)
     .run();
 }
 
