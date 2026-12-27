@@ -69,7 +69,7 @@ export const DIRECTORY_TEXTS: Record<string, TextEdit[]> = {
   // ... and socials' channels (social-channels.ts)
   updateCompany: [
     [/"(?:socials|whatsapp|ads)",/g, ""],
-    [/,"channels":\{"description":"socials only:[^"]*","maxItems":\d+,"type":"array","items":\{"type":"object","properties":\{[\s\S]*?\},"required":\["channel","need"\],"additionalProperties":false\}\}/, ""]
+    [/,"channels":\{"description":"socials only[^"]*","type":"array","items":\{"type":"object","properties":\{[\s\S]*?\},"required":\["channel","need"\],"additionalProperties":false\}\}/, ""]
   ],
   readSkill: [[" run-ads,", ""]],
   requestApproval: [

@@ -225,10 +225,18 @@ await test("/mcp/latest updateCompany setup with socials' channels: saved in the
   assert.equal(r.isError, false, r.text);
   assert.equal(r.data.setupPlan, "○ socials: Instagram: company profile needed (salon: customers look there). None connected. Next: make a business account (Instagram: Add account, then Account type and tools), then connect it. Facebook: company profile needed. None connected. Next: make a Facebook Page, then connect it. TikTok: not for us.");
   assert.equal(stored().setup_plan, '[{"item":"socials","why":"photos bring clients","channels":[{"channel":"instagram","need":"company","why":"salon: customers look there"},{"channel":"facebook","need":"company"},{"channel":"tiktok","need":"no"}]}]', "a Page is only ever the company's");
-  // Refused: a channel off the list (the schema's enum), channels on another item, gbp
-  for (const setup of [[{ item: "socials", channels: [{ channel: "myspace", need: "company" }] }], [{ item: "booking", channels: [{ channel: "x", need: "personal" }] }], [{ item: "socials", channels: [{ channel: "x", need: "maybe" }] }]]) {
+  // Refused, each saying what is wrong: a channel off the list, gbp (its own item), channels on another item, a need off the list, too many
+  const refusals: [unknown, RegExp][] = [
+    [[{ item: "socials", channels: [{ channel: "myspace", need: "company" }] }], /channel \W{1,2}myspace\W{1,2} isn't one of instagram, facebook/],
+    [[{ item: "socials", channels: [{ channel: "gbp", need: "company" }] }], /google-business is an item of its own/],
+    [[{ item: "booking", channels: [{ channel: "x", need: "personal" }] }], /channels only on socials/],
+    [[{ item: "socials", channels: [{ channel: "x", need: "maybe" }] }], /need is one of personal, company-later, company, no/],
+    [[{ item: "socials", channels: ["instagram", "facebook", "linkedin", "x", "tiktok", "youtube", "threads"].map((channel) => ({ channel, need: "personal" })) }], /at most 6/]
+  ];
+  for (const [setup, says] of refusals) {
     const no = await tool(ada[LATEST], LATEST, "updateCompany", { company: "canal-cuts", setup });
     assert.equal(no.isError, true, JSON.stringify(setup) + " " + no.text);
+    assert.match(no.text, says);
   }
   // The tool's schema and the instructions at /mcp/latest; neither at /mcp
   const latest = await init(LATEST);

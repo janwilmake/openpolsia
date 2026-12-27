@@ -392,12 +392,12 @@ export function companyInfoTools(ctx: ToolContext) {
               z.object({
                 item: z.enum(SETUP_ITEM_IDS as [string, ...string[]]),
                 why: z.string().optional().describe(`Why it matters for this business, one line (max ${WHY_MAX})`),
-                // Socials per channel (social-channels.ts; /mcp/latest only, with setup)
+                // Socials per channel (social-channels.ts; /mcp/latest only, with setup).
+                // Plain strings: planChange says which value is wrong (an enum here gives the AI only "invalid input")
                 channels: z
-                  .array(z.object({ channel: z.enum(CHANNELS), need: z.enum(NEEDS), why: z.string().optional().describe(`One line (max ${CHANNEL_WHY_MAX})`) }))
-                  .max(CHANNELS_MAX)
+                  .array(z.object({ channel: z.string().describe(CHANNELS.join(", ")), need: z.string().describe(NEEDS.join(", ")), why: z.string().optional().describe(`One line (max ${CHANNEL_WHY_MAX})`) }))
                   .optional()
-                  .describe("socials only: whose account each channel needs here. personal: personal is fine; company-later: personal counts for now, a company profile once there are customers or ads; company: only the company's own counts; no: not for us")
+                  .describe(`socials only, up to ${CHANNELS_MAX}: whose account each channel needs here. personal: personal is fine; company-later: personal counts for now, a company profile once there are customers or ads; company: only the company's own counts; no: not for us`)
               })
             ])
           )
