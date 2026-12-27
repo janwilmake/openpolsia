@@ -637,7 +637,7 @@ async function readChunk(db: D1Database, cos: readonly Co[], out: Map<string, Se
     q<{ c: string }>(`SELECT DISTINCT company_id AS c FROM social_account WHERE company_id IN ${IN} AND network = 'gbp'`),
     // The accounts usable in each now: its own and its people's personal ones (personal.ts); Unipile's are off (none on prod)
     q<AccountRow & { c: string }>(
-      `SELECT c.id AS c, s.network, s.company_id AS scope, s.owner_kind, s.last_error, s.expires_at, s.refresh_enc IS NOT NULL AS refresh
+      `SELECT c.id AS c, s.network, s.company_id AS scope, s.owner_kind, s.last_error, s.expires_at, s.refresh_enc IS NOT NULL AS refresh, s.refresh_expires_at
        FROM "company" c JOIN social_account s ON s.company_id IN ${USABLE_SCOPES("c.id")} WHERE c.id IN ${IN} AND s.network != 'gbp'`
     ),
     q<{ c: string; ran: number }>(`SELECT company_id AS c, MAX(live = 1 OR status = 'active' OR invoiced_micros > 0) AS ran FROM ad_campaign WHERE company_id IN ${IN} GROUP BY 1`),

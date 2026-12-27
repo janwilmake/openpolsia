@@ -353,6 +353,21 @@ await test("/mcp/latest nextStep: begun items, waiting ones, later, a client tha
     const who = await tool(me[LATEST], LATEST, "whoami", { company: "canal-cuts" });
     assert.match(who.data.setupPlan, /^… socials: Instagram: company profile needed .* X ✓ personal$/, who.data.setupPlan);
     // The company's own Instagram: the channels are done, the first post is next
+    // A "later" to today's social step (past the first days): socials with channels passed over too, the next item instead
+    const old = new Date(Date.now() - 20 * 86400_000).toISOString();
+    setPlan('[{"item":"socials","channels":[{"channel":"instagram","need":"company"}]},{"item":"booking"}]');
+    const was = { co: main.prepare(`SELECT id, created_at FROM "company" WHERE user_id = 'u1'`).all() as any[], gr: main.prepare(`SELECT id, created_at FROM mcp_grant WHERE user_id = 'u1'`).all() as any[] };
+    run(`UPDATE "company" SET created_at = ? WHERE user_id = 'u1'`, old);
+    run(`UPDATE mcp_grant SET created_at = ? WHERE user_id = 'u1'`, old);
+    try {
+      keep("social", { company: old, live: old }, "social");
+      assert.equal((await next())?.id, "setup:booking");
+    } finally {
+      for (const r of was.co) run(`UPDATE "company" SET created_at = ? WHERE id = ?`, r.created_at, r.id);
+      for (const r of was.gr) run(`UPDATE mcp_grant SET created_at = ? WHERE id = ?`, r.created_at, r.id);
+    }
+    keep("dms", { social: nowIso });
+    setPlan('[{"item":"socials","channels":[{"channel":"x","need":"personal"},{"channel":"instagram","need":"company","why":"customers look there"}]}]');
     run(`INSERT INTO social_account (company_id, network, account_id, token_enc, connected_at, updated_at) VALUES ('c1', 'instagram', 'ig1', 't', ?, ?)`, nowIso, nowIso);
     assert.equal((await next())?.id, "post");
     run(`DELETE FROM social_account WHERE account_id IN ('x1', 'ig1')`);

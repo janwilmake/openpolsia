@@ -1281,7 +1281,8 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         const cannot = (r: PlanRow) => {
           const s = planAiStep(r, { origin: issuer, chatgpt });
           const skill = SETUP_MENU[r.item].skill;
-          return !s || (!!now?.hidden && s.id === now.hidden) || (r.item === "voice" && !VOICE_AIS.test(grant.client_name ?? "")) || (!!skill && !editions.hasSkill(skill));
+          // (socials with channels has its own id: a "later" to today's social or post step is a later to it too)
+          return !s || (!!now?.hidden && (s.id === now.hidden || (r.item === "socials" && SEEN_STEPS.includes(now.hidden)))) || (r.item === "voice" && !VOICE_AIS.test(grant.client_name ?? "")) || (!!skill && !editions.hasSkill(skill));
         };
         const item = fromPlan && planNext(fromPlan.rows, { objectRead: fromPlan.objectRead, skip: cannot });
         const step = running ? null : ((item && planAiStep(item, { origin: issuer, chatgpt })) ?? (id ? aiStepOf(id, { origin: issuer, chatgpt }) : null));
