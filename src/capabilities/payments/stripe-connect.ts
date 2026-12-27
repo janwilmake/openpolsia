@@ -1237,7 +1237,7 @@ export async function addRevenue(db: D1Database, companyId: string, mode: Stripe
 }
 
 /** Did a refund of this charge fail before (an event of the last 7 days)? */
-const hadFailedRefund = async (db: D1Database, companyId: string, mode: StripeMode, chargeId: string): Promise<boolean> =>
+export const hadFailedRefund = async (db: D1Database, companyId: string, mode: StripeMode, chargeId: string): Promise<boolean> =>
   !!(await db
     .prepare("SELECT 1 AS x FROM stripe_event WHERE company_id = ? AND mode = ? AND type = 'refund.failed' AND instr(payload, ?) > 0 LIMIT 1")
     .bind(companyId, mode, JSON.stringify(chargeId))
@@ -1252,14 +1252,6 @@ async function refundFailed(env: Env, mode: StripeMode, companyId: string, accou
   await env.DB.prepare("UPDATE stripe_charge SET refunded = ?, updated_at = ? WHERE charge_id = ? AND company_id = ? AND refunded > ?")
     .bind(ch.amount_refunded, new Date().toISOString(), chargeId, companyId, ch.amount_refunded)
     .run();
-}
-
-/** A charge's event counted again (stripe-move.ts): as its webhook, with a
- *  refund that failed since taken off again */
-export async function revenueOf(env: Env, companyId: string, mode: StripeMode, account: string, event: any): Promise<void> {
-  await addRevenue(env.DB, companyId, mode, event);
-  const o = event?.data?.object;
-  if (o?.object === "charge" && typeof o.id === "string" && (await hadFailedRefund(env.DB, companyId, mode, o.id))) await refundFailed(env, mode, companyId, account, o.id);
 }
 
 /** What a charge counts for: captured, refunded, OpenPolsia's fee. */
