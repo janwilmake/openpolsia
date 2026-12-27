@@ -124,7 +124,10 @@ import { build, type Metafile } from "esbuild";
 // 1388: the phone app's emails to the owner or a member have a higher cap
 // (27 Dec 2026, app-mail.ts phoneOwnAddress): it is asked before a send's
 // places are taken, about 1 KB
-const MAX_FIRST_KB = 1388;
+// 1390: a move's last files (27 Dec 2026, files-cron.ts, copy-object.ts,
+// trash.ts): an older version its own copy left there is copied again, and
+// what the old copy deleted late goes, asked of its trash first; 1 KB
+const MAX_FIRST_KB = 1390;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 // 381: App Provenance's second review (21 Dec 2026): the app's Link parsed
