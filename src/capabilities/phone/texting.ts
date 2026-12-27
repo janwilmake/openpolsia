@@ -50,9 +50,9 @@ const nowIso = (now: number) => new Date(now).toISOString();
 // ---------- What the founder says ----------
 
 export const USES = {
-  replies: { label: "Answers to people who write to us", category: "CUSTOMER_CARE", what: "answers to their questions", sample: (b: string) => `${b}: Hi [first name], thanks for your message. [Our answer]. Reply STOP to unsubscribe.` },
-  reminders: { label: "Reminders of appointments and bookings", category: "ACCOUNT_NOTIFICATIONS", what: "reminders of their appointments and bookings", sample: (b: string) => `${b}: Hi [first name], a reminder of your appointment on [date] at [time]. Reply STOP to unsubscribe.` },
-  orders: { label: "News about an order or a job", category: "DELIVERY_NOTIFICATIONS", what: "updates about their order or job", sample: (b: string) => `${b}: Hi [first name], your order [number] is ready. We expect it to arrive on [date]. Reply STOP to unsubscribe.` },
+  replies: { label: "Answers to people who write to us", category: "CUSTOMER_CARE", what: "answers to questions", sample: (b: string) => `${b}: Hi [first name], thanks for your message. [Our answer]. Reply STOP to unsubscribe.` },
+  reminders: { label: "Reminders of appointments and bookings", category: "ACCOUNT_NOTIFICATIONS", what: "reminders of appointments and bookings", sample: (b: string) => `${b}: Hi [first name], a reminder of your appointment on [date] at [time]. Reply STOP to unsubscribe.` },
+  orders: { label: "News about an order or a job", category: "DELIVERY_NOTIFICATIONS", what: "updates about orders and jobs", sample: (b: string) => `${b}: Hi [first name], your order [number] is ready. We expect it to arrive on [date]. Reply STOP to unsubscribe.` },
   offers: { label: "Offers and news", category: "MARKETING", what: "offers and news", sample: (b: string) => `${b}: Hi [first name], this week you get [discount] on [product]. Reply STOP to unsubscribe.` }
 } as const;
 export type Use = keyof typeof USES;
