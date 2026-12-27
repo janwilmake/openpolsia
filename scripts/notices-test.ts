@@ -14,7 +14,7 @@ import { ORDER_TERMS } from "../src/platform/order-terms";
 import { SETUP_MEASURE_TERMS } from "../src/platform/measure-terms";
 import { X_CHARGED, X_FROM_LABEL } from "../src/capabilities/social/x-price";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { dryRun, firstName, handleNoticesAdmin, markdownToMail, noticeHash, moveProblem, noticeRecipients, renderNotice, saveNotice, sendNotice, stopReason, type Recipient } from "../src/platform/notices";
@@ -991,7 +991,7 @@ await test("the terms of 2027-02-01-e: 2027-02-01-f plus only the use of X, paid
   assert.ok(notice.includes(`From ${X_FROM_LABEL} it comes from your wallet`) && notice.includes("/terms/2027-02-01-e"));
 });
 
-await test("the terms of 2027-02-01-f: 2027-02-01-d (published, locked from its date) plus only what measuring the setup plan keeps, the texts we send people who asked for them (word for word the live page's), registering to text US numbers, and the cookie of a connect that waits for its sign-in; its date in one place, the files say the same day", async () => {
+await test("the terms of 2027-02-01-f: 2027-02-01-d (published, locked from its date) plus only what measuring the setup plan keeps, the texts we send people who asked for them (word for word the live page's), registering to text US numbers, and every cookie named; its date in one place, the files say the same day", async () => {
   const at = Date.parse(SETUP_MEASURE_TERMS.effectiveAt);
   const day = new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
   const raw = (f: string) => readFileSync(join(ROOT, `public/${f}.html`), "utf8");
@@ -1010,19 +1010,21 @@ await test("the terms of 2027-02-01-f: 2027-02-01-d (published, locked from its 
     [line, ""],
     [/ The totals are deleted after 90 days; only two 14-day totals per setup item stay longer \(see How long we keep it\)\./, " The totals are deleted after 90 days."],
     [/\n {6}<li id="texts"><strong>Texts from us\.<\/strong>[^\n]*<\/li>/, ""],
-    [/ to count the fee and to measure the setup plan \(see How long we keep it\)\./, " to count the fee."],
-    // The cookies: op_start isn't set since 16 December 2026; op_connect (a connect that waits for its sign-in) is named before it is set
-    [/If you have to sign in\n {6}on the way to connecting an AI app, one cookie \(op_connect, at most 30 minutes\) may remember that connection, only to bring you back to it\./, "If you click Get started,\n      one cookie (op_start, at most 7 days) keeps your answer until you sign in."]
+    [/ to count the fee and to measure the setup plan \(see How long we keep it\)\./, " to count the fee."]
   ];
   for (const [r] of added) assert.equal(raw("privacy-2027-02-01-f").match(r)?.[0], raw("privacy").match(r)?.[0], `the live page's: ${r}`);
   assert.match(raw("privacy-2027-02-01-f"), /when it was planned \(its place, and whether you, a teammate, a routine or our default chose it\), done or dropped, and two 14-day totals around it of the company's visitors, form submissions and payments \(how many, and what they brought per currency\)/);
   assert.match(raw("privacy-2027-02-01-f"), /Nothing about a visitor or customer: no names, emails or ids\. Until the company is deleted\./);
   const twilio = "; and the texts you asked us for (section 2, &ldquo;Texts from us&rdquo;)";
   // Registering to text US numbers: there before it opens, so the version people read then has it
+  // The cookies: every one named, op_start gone (the test below looks for them in the code)
+  const cookies = /<h3>\d+\. Cookies<\/h3>\n[\s\S]*?(?=\n {4}<h3>)/;
+  const cookiesOf = (f: string) => raw(f).match(cookies)![0].replace(/<h3>.*<\/h3>/, "");
+  for (const f of ["privacy-2027-02-01-e", "privacy"]) assert.equal(cookiesOf(f), cookiesOf("privacy-2027-02-01-f"), `the same cookies: ${f}`);
   const register = /\n {6}<li id="texting-registration"><strong>Registering to text US numbers\.<\/strong> Once we offer this, [^\n]*<\/li>/;
   assert.ok(register.test(raw("privacy-2027-02-01-f")));
   assert.equal(raw("privacy-2027-02-01-e").match(register)?.[0], raw("privacy-2027-02-01-f").match(register)?.[0]);
-  assert.equal(added.reduce((h, [r, was]) => h.replace(r, was), back(raw("privacy-2027-02-01-f"))).replace(twilio, "").replace(register, ""), raw("privacy-2027-02-01-d"));
+  assert.equal(added.reduce((h, [r, was]) => h.replace(r, was), back(raw("privacy-2027-02-01-f"))).replace(twilio, "").replace(register, "").replace(cookies, () => raw("privacy-2027-02-01-d").match(cookies)![0]), raw("privacy-2027-02-01-d"));
   const texts = / {4}<p id="texts">[\s\S]*?<\/p>\n/;
   assert.equal(raw("terms-2027-02-01-f").match(texts)?.[0], raw("terms").match(texts)?.[0], "the live terms' part on texts");
   assert.equal(back(raw("terms-2027-02-01-f")).replace(texts, "").replace("7. Email and texts<", "7. Email<"), raw("terms-2027-02-01-d"));
@@ -1033,6 +1035,31 @@ await test("the terms of 2027-02-01-f: 2027-02-01-d (published, locked from its 
     assert.ok(flat(raw("privacy" + v)).includes("We don't sell or share your mobile number or your consent to get texts (SMS opt-in data) with third parties for marketing purposes"), `privacy${v}`);
   }
   assert.doesNotMatch(raw("privacy-2027-02-01-d"), line, "-d stays as published");
+});
+
+await test("every cookie our code sets is named in the newest privacy pages, with none that is gone", async () => {
+  const named = new Set<string>();
+  const files = (readdirSync(join(ROOT, "src"), { recursive: true }) as string[]).filter((f) => f.endsWith(".ts"));
+  for (const f of files) {
+    const code = readFileSync(join(ROOT, "src", f), "utf8").replace(/^\s*(?:\/\/|\*|\/\*).*$/gm, "");
+    // Its name: a constant or function called ...COOKIE or cookie..., with "op_..." or "fk_..."
+    const here = [...code.matchAll(/cookie\w*\b[^\n;]*?["'`]((?:__Host-)?(?:op|fk)_[a-z_]+)["'`]/gi)].map((m) => m[1]);
+    here.forEach((n) => named.add(n));
+    // One written here has its name here, or comes from a file that is looked at
+    const writes = /; ?Path=\/|hostCookie\(url, /.test(code);
+    const imported = /import \{[^}]*\w*COOKIE\w*[^}]*\}/.test(code);
+    if (writes) assert.ok(here.length || imported || /better-auth\.session_token/.test(code), `${f} sets a cookie whose name this test can't find: call its constant ...COOKIE`);
+  }
+  // op_start: only ended now (start-flow.ts dropStartAnswer)
+  const gone = ["__Host-op_start", "op_start"];
+  const bare = [...named].filter((n) => !gone.includes(n));
+  assert.ok(bare.length >= 15, `found only ${bare.join(", ")}`);
+  for (const f of ["privacy-2027-02-01-f", "privacy-2027-02-01-e", "privacy"]) {
+    const text = readFileSync(join(ROOT, `public/${f}.html`), "utf8");
+    for (const n of [...bare, "better-auth.session_token", "better-auth.session_data", "better-auth.state"]) assert.ok(new RegExp(`(?<![a-z_])${n.replace(/^__Host-(?=op_waitlist)/, "").replace(/\./g, "\\.")}(?![a-z_])`).test(text), `${f}: the cookie ${n} isn't named (section Cookies: what it is for, how long it stays)`);
+    assert.ok(!text.includes("op_start"), `${f}: op_start isn't set any more`);
+  }
+  console.log("     " + bare.sort().join(", "));
 });
 
 await test("the terms of 2027-02-01-d: 2027-02-01-c (published, locked from its date) plus only orders in other companies' apps; -b and -c don't have them; the limits are the code's; its hashes as the admin publishes them", async () => {

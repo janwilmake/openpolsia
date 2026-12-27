@@ -115,6 +115,9 @@ export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; ter
   // accepted. No notice: opt-in. And registering to text US numbers (privacy
   // section 2, the same day): what its page asks, sends to Twilio, keeps and
   // forgets (texting.ts), there before it opens. No notice: opt-in.
+  // And the Cookies section, the same day: every cookie our code sets, by name
+  // (op_connect before it is set; op_start is gone). No notice: it says what
+  // is there already. notices-test fails when code sets one it doesn't name.
   { ...SETUP_MEASURE_TERMS, terms: terms20270201fHTML, privacy: privacy20270201fHTML },
   // 2027-02-01-f and the use of X: paid from the wallet, was free. Worse for
   // users, so with a notice at least 30 days before (research/notice-mailer.md);
