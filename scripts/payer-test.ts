@@ -30,7 +30,7 @@ import { accountTools } from "../src/mcp/mcp-account";
 import { afterTransfer } from "../src/mcp/mcp-members";
 import { forgetPaidAccounts, isPaidCompany } from "../src/platform/paid-limits";
 import { monthOf } from "../src/platform/usage";
-import { creditPayment, walletNumbers } from "../src/capabilities/payments/wallet";
+import { creditPayment, drawHold, walletNumbers } from "../src/capabilities/payments/wallet";
 import { rechargeFailed, walletStripe } from "../src/capabilities/payments/wallet-stripe";
 import { forgetPayerTables, payerOf } from "../src/capabilities/payments/payer-of";
 import { acceptPayer, payerSweep, priceWords } from "../src/capabilities/payments/payer";
@@ -655,6 +655,25 @@ await test("what was used under a plan is set aside once, only where one was not
   m = "2020-02";
   look(60);
   assert.equal(look(0), 0, "never had one");
+});
+
+await test("under a cent when someone else takes over: the owner pays nothing for it, also with a hold; nor does the new payer once the month passes a cent", async () => {
+  const w = await fresh();
+  await w.card("olive", 50, "visa OWNERCARD");
+  await w.card("pete", 50, "visa PAYERCARD");
+  for (const who of ["olive", "pete"]) w.db.prepare("INSERT OR REPLACE INTO allowance_month (user_id, month, used_micros, updated_at) VALUES (?, ?, 2000000, '')").run(who, monthOf(Date.now()));
+  await w.use("c1", 0.006);
+  // (a hold from before a cent a month was free)
+  await drawHold(w.env.DB, "c1", monthOf(Date.now()), 200_000);
+  await w.company("c1").apps.walletChanged();
+  await w.give("pete");
+  await w.accept("pete", "20");
+  const s = await w.use("c1", 0.5);
+  assert.equal(s.reached, false);
+  w.company("c1").apps.usage.setWalletValue("booked_day", null);
+  await w.book("c1");
+  assert.equal(w.spent("olive"), 0);
+  near(w.spent("pete"), 0.5, "only what was used after they took over", 0.001);
 });
 
 // ---------- The owner's own old plan ended; nobody else pays (TEAM_PAYER off) ----------

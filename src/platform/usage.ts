@@ -261,6 +261,14 @@ export const USAGE_PRICES: Record<UsageMetric, number> = {
  *  billed outside these metrics. Change it here only. */
 export const USAGE_MARKUP_BPS = 1000;
 
+/** A paid company whose month cost less than this (USD, at our prices, before
+ *  the mark-up) pays nothing and holds nothing of the wallet, and isn't
+ *  stopped for money, also with an empty wallet (Jan, 27 Dec 2026). From it
+ *  on the whole month counts, also its first cent. Only a company with a
+ *  wallet behind it (status: `w`): an account without a card can make
+ *  companies for nothing, so its free allowance stays its limit. */
+export const USAGE_FREE_UNDER = 0.01;
+
 /** Metrics whose price already holds a mark-up of its own (no second one). */
 const OWN_MARKUP: ReadonlySet<string> = new Set([...Object.keys(MEET_LIST_PRICES), "places_micros", "computer_ms"]);
 
@@ -294,10 +302,11 @@ export const monthMarkedUp = (month: string, from: number): boolean => Date.pars
 /** The mark-up on a month's cost (USD, rounded to the micro-dollar, the
  *  wallet's unit): USAGE_MARKUP_BPS of the part above the included amount,
  *  in proportion to the metrics without a mark-up of their own (calls carry
- *  theirs in their price). 0 when `on` is false or the cost is within the
- *  included amount. */
+ *  theirs in their price). 0 when `on` is false, the cost is within the
+ *  included amount, or the month is free (USAGE_FREE_UNDER: so a cost with
+ *  its mark-up is under it exactly when the cost itself is). */
 export function markupOf(cost: { total: number; byMetric: Record<string, number> }, included: number, on: boolean): number {
-  if (!on || !(cost.total > 0)) return 0;
+  if (!on || !(cost.total >= USAGE_FREE_UNDER)) return 0;
   const over = cost.total - Math.max(0, Number(included) || 0);
   if (!(over > 0)) return 0;
   let own = 0;
@@ -1218,15 +1227,17 @@ export class CompanyUsage {
     // frozen (balance below zero), only what was used already
     const w = tier === "paid" && wallet ? wallet : null;
     const over = Math.max(0, billed - included - free);
+    // Under a cent (USAGE_FREE_UNDER): nobody pays, whatever the wallet says
+    const underCent = !!w && billed < USAGE_FREE_UNDER;
     const usable = w && w.allowed ? Math.max(0, Math.min(w.held, w.cap)) : 0;
     const limit = w && w.frozen ? Math.min(usable, over) : usable;
     const cap = included + free + limit;
     const metrics = METRIC_NAMES.filter((k) => (amounts[k] || 0) > 0)
       .map((k) => ({ metric: k, label: USAGE_METRICS[k], amount: amounts[k] || 0, usd: cost.byMetric[k] || 0 }))
       .sort((a, b) => b.usd - a.usd);
-    // A limit of 0 (pricing v3: nothing drawn yet) stops only once something was used
+    // A limit of 0 (pricing v3: nothing drawn yet) stops only once something is to be paid
     // (what nobody is charged for is in neither)
-    const charged = free > 0 ? (billed - free < 1e-6 ? 0 : billed - free) : billed;
+    const charged = underCent && !(included > 0) ? 0 : free > 0 ? (billed - free < 1e-6 ? 0 : billed - free) : billed;
     const ratio = included + limit > 0 ? charged / (included + limit) : charged > 0 ? 1 : 0;
     const reached = ratio >= 1;
     const stop: BudgetStop | null = !reached
@@ -1261,7 +1272,7 @@ export class CompanyUsage {
             // What the wallet pays as it is booked: the use above the
             // included amount, within the hold (a cap lowered later
             // doesn't erase what was used before)
-            used: Math.min(over, Math.max(0, w.held)),
+            used: underCent ? 0 : Math.min(over, Math.max(0, w.held)),
             limit,
             held: w.held,
             cap: w.cap,
