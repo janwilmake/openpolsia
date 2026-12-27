@@ -73,6 +73,9 @@ function authOptions(env: Env, url?: URL | null, via?: SignInMethod) {
     },
     baseURL,
     secret: env.BETTER_AUTH_SECRET,
+    // A callback whose state is gone (finished after its 10 minutes) knows no
+    // way back: the sign-in page, which says so, not Better Auth's bare one
+    onAPIError: { errorURL: `${baseURL}/sign-in?failed=${url?.pathname.endsWith("/callback/microsoft") ? "microsoft" : "google"}` },
     // The name and picture come from Google only (user.image is shown to
     // the people one shares a company with): nobody sets them by hand
     disabledPaths: ["/update-user"],
@@ -304,7 +307,7 @@ export async function googleSignInRedirect(
   auth: Auth,
   request: Request,
   callbackURL: string,
-  opts: { loginHint?: string; selectAccount?: boolean; newUserURL?: string } = {}
+  opts: { loginHint?: string; selectAccount?: boolean; errorCallbackURL?: string; newUserURL?: string } = {}
 ): Promise<Response | null> {
   const key = keyPath(callbackURL);
   const { headers, response } = await auth.api.signInSocial({
@@ -314,6 +317,7 @@ export async function googleSignInRedirect(
       callbackURL: key ? BACK_PATH : callbackURL,
       // Where an account made by this sign-in goes instead
       ...(opts.newUserURL ? { newUserCallbackURL: opts.newUserURL } : {}),
+      ...(opts.errorCallbackURL ? { errorCallbackURL: keyless(opts.errorCallbackURL, key) } : {}),
       ...(opts.loginHint ? { loginHint: opts.loginHint } : {}),
       // Google's account chooser, also when one account is signed in there
       ...(opts.selectAccount ? { additionalParams: { prompt: "select_account" } } : {})
@@ -324,6 +328,9 @@ export async function googleSignInRedirect(
   if (!response?.url) return null;
   return redirectWithCookies(response.url, headers, request, key);
 }
+
+/** Where a sign-in that failed goes, a link's key left out (key-path.ts) */
+const keyless = (u: string, key: string | null) => (key ? u.split(encodeURIComponent(key)).join(encodeURIComponent(BACK_PATH)).split(key).join(BACK_PATH) : u);
 
 function redirectWithCookies(to: string, headers: Headers, request: Request, key: string | null): Response {
   const res = new Response(null, { status: 302, headers: { Location: to, "Cache-Control": "no-store" } });
@@ -348,13 +355,12 @@ export async function microsoftSignInRedirect(
 ): Promise<Response | null> {
   if (!microsoftOn(env)) return null;
   const key = keyPath(callbackURL);
-  const keyless = (u: string) => (key ? u.split(encodeURIComponent(key)).join(encodeURIComponent(BACK_PATH)).split(key).join(BACK_PATH) : u);
   const { headers, response } = await auth.api.signInSocial({
     body: {
       provider: "microsoft",
       callbackURL: key ? BACK_PATH : callbackURL,
       ...(opts.newUserURL ? { newUserCallbackURL: opts.newUserURL } : {}),
-      ...(opts.errorCallbackURL ? { errorCallbackURL: keyless(opts.errorCallbackURL) } : {}),
+      ...(opts.errorCallbackURL ? { errorCallbackURL: keyless(opts.errorCallbackURL, key) } : {}),
       ...(opts.loginHint ? { loginHint: opts.loginHint } : {})
     },
     headers: request.headers,

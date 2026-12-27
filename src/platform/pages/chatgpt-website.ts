@@ -36,7 +36,7 @@ const ROWS: [string, string, string, string][] = [
   ["Which plan", "ChatGPT Plus, Pro, Business or Enterprise. Not Free or Go", "Any: ChatGPT writes the code, you put it online", "In ChatGPT: Business, Enterprise or Edu for now. On another plan, use it from Claude or Grok"],
   ["What you get", "A website or a small app with a database", "Anything your host can run", "A website and small apps with a database"],
   ["Your own domain", "Yes, one you already own. You set the records where you bought it", "Yes: you connect it at your host", "Yes: free for your website; SSL included"],
-  ["Payments", "Yes, through a payment company such as Stripe. You connect it and look after it", "Yes: with your own Stripe account", "Yes: a Stripe account in your name, set up from the chat. Refunds and price changes: from Claude or in Stripe, not from ChatGPT"],
+  ["Payments", "Yes, through a payment company such as Stripe. You connect it and look after it", "Yes: with your own Stripe account", "Yes, with a saved card and auto-recharge or a monthly top-up: a Stripe account in your name, set up from the chat. Refunds and price changes: from Claude or in Stripe, not from ChatGPT"],
   ["Email on your domain", "Not mentioned on OpenAI's page about Sites", "A separate service", "Yes, with a saved card; your AI drafts the replies"],
   ["Use another AI later", "ChatGPT can export the code. Sites has no built-in backup of your data and files together", "Yes: it's your code, at your host", "Yes: Claude, ChatGPT, Grok and others work on the same company"],
   ["Cost next to your AI plan", "Hosting is free through 31 January 2027. After that, use above your plan's monthly allowance costs extra", "The host, the domain and Stripe's fees", "Free to start; usage above {{FREE_ALLOWANCE_USD}} a month at cost + 10%. On sales: {{FEE_SALES}}"],
@@ -57,7 +57,7 @@ const FAQ: [string, string][] = [
   ["What does ChatGPT Sites cost?", `Hosting is free through 31 January 2027. From 1 February, OpenAI plans to charge for use above a monthly allowance: 125 credits on Plus. An own domain takes about 25 a month, a site with a database about 25, and 100,000 requests about 15. See ${out(COST, "OpenAI's rates")}.`],
   ["When is OpenPolsia the wrong choice?", "When you pay for ChatGPT and only need a site: use Sites. Also when you sell a lot and only want to pay Stripe's fees, or want a ready-made system for a large shop."],
   ["Can I use OpenPolsia inside ChatGPT?", `On Business, Enterprise and Edu, as a ${out(CUSTOM_MCP, "custom MCP server")} that your admin adds. OpenAI doesn't name Plus and Pro for that. See <a href="/chatgpt">the ChatGPT guide</a>.`],
-  ["And Claude?", 'Claude needs a host for your own domain and payments. See <a href="/can-claude-build-a-website">the same question for Claude</a>.']
+  ["And Claude or Grok?", 'Claude needs a host for your own domain and payments. See <a href="/can-claude-build-a-website">the same question for Claude</a>, and <a href="/can-grok-build-a-website">for Grok</a>.']
 ];
 
 export function chatgptWebsitePage(): string {

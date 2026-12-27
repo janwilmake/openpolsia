@@ -33,8 +33,12 @@
 //   link someone else asked for;
 // - where it goes after: only a few pages (linkNext: the dashboard, the
 //   account, an invite, a transfer, /start), never an OAuth consent or any other
-//   page a link someone else asked for could carry you to; an OAuth
-//   connection starts again from the AI app, signed in.
+//   page a link someone else asked for could carry you to. The browser that
+//   started an OAuth connection, and asked for the link, goes back to it by
+//   its own cookie (connect-back.ts); any other starts it again from the AI
+//   app, signed in.
+// Every sign-in without a place of its own to go (goesHome) ends at a
+// connection that waits in this browser, when there is one (openConnect).
 // The way in (signup-source.ts entry): each button here (Google, Microsoft,
 // an emailed link) puts one word for how the visitor got here into the
 // first-visit cookie (entryOf), and the account it makes keeps the last one.
@@ -69,13 +73,14 @@
 import { EMAIL_LINK_MINUTES, EMAIL_LINK_TOKEN, authBaseURL, emailLinkAddress, emailLinkAuth, googleSignInRedirect, microsoftOn, microsoftSignInRedirect, providerWords, signInPageAuth, signsInWithGoogle, type Auth } from "./auth";
 import { DAILY_CAPS, capDay, reserveDailyLimit } from "./caps";
 import { boundTo, linkCompany } from "./invite-link";
+import { endOthers, isConnect, keepConnect, openConnect } from "./connect-back";
 import { BACK_PATH, waitingPath } from "./key-path";
 import { D1ReadOnlyError, isReadOnlyDb } from "./db-read-only";
 import { alertOwner } from "./owner-alert";
 import { sha256Hex } from "./encode";
 import { isReviewAddress, reviewLoginOn, reviewPage, reviewSignIn } from "./review-login";
 import { recordCountry } from "./founder-country";
-import { FOR_INTERVIEW, START_PATH, carryToBrowser, countField, countStart, dropStartAnswer, firstVisit, inAppOf, isOpenPath, isStartPath } from "./start-flow";
+import { FOR_INTERVIEW, START_PATH, carryToBrowser, countField, countStart, firstVisit, inAppOf, isOpenPath, isStartPath } from "./start-flow";
 import { signInMessageHTML, signInStepHTML } from "./pages/start-pages";
 import { FROM_FIELD, WAY_FIELD } from "./pages/sign-in-choices";
 import { entryName, readFirstTouch, recordEntry, withEntry } from "./signup-source";
@@ -142,6 +147,9 @@ export function linkNext(raw: string | null | undefined, origin: string): string
 const OWN = /^(?:1|page)$/;
 const ownOf = (next: string): string => (next.split("?")[0] === HOME ? "" : next.startsWith("/oauth/") ? "1" : "page");
 const firstStop = (env: Env, next: string): string | undefined => (next.split("?")[0] === HOME && waitlistOn(env) ? FIRST_RUN_PATH : undefined);
+
+/** No place of its own to go: a connect that waits in this browser may have it (connect-back.ts) */
+const goesHome = (next: string): boolean => next === HOME || next === FIRST_RUN_PATH;
 
 /** The page's own word (WAY_FIELD): the nav's Sign in, a door page's form */
 const PAGE_WAY = /^(?:nav-signin|door-[a-z0-9-]{1,40})$/;
@@ -232,21 +240,27 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
   const form = m === "POST" ? await readForm(request) : null;
   const asked = safeNext(form ? form.get("next") : url.searchParams.get("next"), url.origin);
   // (a sign-in that failed at Microsoft comes back without the link's key: key-path.ts)
-  const next = asked === BACK_PATH ? (waitingPath(request) ?? asked) : asked;
+  // (... or without any next, its state gone: a connect this browser has open, connect-back.ts)
+  const lost = m !== "POST" && p === SIGN_IN_PATH && url.searchParams.has("failed") && !url.searchParams.has("next");
+  // (... only for who is signed out: a session that came meanwhile may not be who started it)
+  const session = m === "POST" || p !== SIGN_IN_PATH ? null : await auth.api.getSession({ headers: request.headers }).catch(() => null);
+  const next = (asked === BACK_PATH ? waitingPath(request) : lost && !session ? await openConnect(request, env, url) : null) ?? asked;
   const at: At = { lang, url, next, joining: p === SIGN_IN_PATH ? await linkCompany(env.DB, next) : null };
   const again = { label: s.title, action: SIGN_IN_PATH, fields: { next } };
   if (p === SIGN_IN_LINK_PATH) return emailLinkPage(request, env, ctx, url, auth, form, linkNext(next, url.origin), again, lang);
 
   // --- The page ---
   if (m !== "POST") {
-    const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
     if (session && url.searchParams.get("switch") !== "1") return see(url.origin + next);
     // Inside X, Instagram ...: Google refuses there; out to the phone's own
     // browser, with what this one had (start-flow.ts carryToBrowser)
     const out = session ? null : await carryToBrowser(request, env, url, next);
     if (out) return see(out);
-    // Microsoft came back without a sign-in (microsoftUserInfo: no verified email)
-    const error = url.searchParams.get("failed") === "microsoft" ? s.microsoftFailed : undefined;
+    // Google or Microsoft came back without a sign-in: Microsoft confirmed no
+    // email (microsoftUserInfo), else it was cancelled or took too long
+    const failed = url.searchParams.get("failed");
+    const why = url.searchParams.get("error");
+    const error = failed === "microsoft" && (!why || why === "unable_to_get_user_info") ? s.microsoftFailed : failed === "google" || failed === "microsoft" ? fill(s.notFinished, { provider: failed === "google" ? "Google" : "Microsoft" }) : undefined;
     // switch=1 (another account asked for): Google's account chooser too
     const html = signInPage(request, env, at, { error, signedInAs: session ? String(session.user.email || "") : undefined, chooseAccount: url.searchParams.get("switch") === "1", way: pageWay(url.searchParams.get(WAY_FIELD)) });
     return firstVisit(request, env, ctx, url, new Response(html, { status: 200, headers: CONSENT_HEADERS }));
@@ -273,12 +287,18 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
   if (form?.get(AGREED) === "1" && (via === "google" || via === "microsoft")) auth = signInPageAuth(env, url);
   // The way in, with the button's answer (an account it makes keeps it)
   const entry = entryOf(next, { way, fromField, givenLink: !!waitlistGiven(request, url), client: readFirstTouch(request.headers.get("cookie"))?.c });
-  const mark = (res: Response) => withEntry(request, url, res, entry);
-  if (via === "google") return mark((await googleSignInRedirect(auth, request, next, { selectAccount: form?.get("switch") === "1", newUserURL: firstStop(env, next) }).catch(() => null)) || say(at, "cant", "cantUse", 503, { provider: "Google" }, again));
-  if (via === "microsoft") {
-    const failed = `${SIGN_IN_PATH}?next=${encodeURIComponent(next)}&failed=microsoft`;
-    return mark((await microsoftSignInRedirect(auth, env, request, next, { errorCallbackURL: failed, newUserURL: firstStop(env, next) }).catch(() => null)) || say(at, "cant", "cantUse", 503, { provider: "Microsoft" }, again));
-  }
+  // Where it ends: without a place of its own to go, at the connect this
+  // browser has open (the counts and the way in above stay the page's)
+  const to = (goesHome(next) && (await openConnect(request, env, url))) || next;
+  const kept = isConnect(to) ? await keepConnect(request, env, url, to, via === "email" ? String(form?.get("email") || "").trim().toLowerCase() : undefined) : null;
+  const mark = (res: Response) => {
+    const out = withEntry(request, url, res, entry);
+    if (kept) out.headers.append("Set-Cookie", kept);
+    return out;
+  };
+  const failed = (provider: string) => ({ errorCallbackURL: `${SIGN_IN_PATH}?next=${encodeURIComponent(to)}&failed=${provider}`, newUserURL: firstStop(env, to) });
+  if (via === "google") return mark((await googleSignInRedirect(auth, request, to, { selectAccount: form?.get("switch") === "1", ...failed("google") }).catch(() => null)) || say(at, "cant", "cantUse", 503, { provider: "Google" }, again));
+  if (via === "microsoft") return mark((await microsoftSignInRedirect(auth, env, request, to, failed("microsoft")).catch(() => null)) || say(at, "cant", "cantUse", 503, { provider: "Microsoft" }, again));
   if (via === "email") {
     const email = String(form?.get("email") || "").trim().toLowerCase();
     // (the page in an app's browser shows it: start-flow.ts)
@@ -287,13 +307,13 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
     // The app stores' reviewers: a password instead of an email (review-login.ts)
     if (isReviewAddress(env, email)) return reviewPage(SIGN_IN_PATH, next, email);
     if (fromField) ctx.waitUntil(countField(env.DB, request, brandOfHost(url.hostname), lang, ["email-signin"]));
-    const sent = mark(await sendSignInEmail(request, env, ctx, url, email, next, lang, entry));
+    const sent = mark(await sendSignInEmail(request, env, ctx, url, email, next, lang, entry, !!kept));
     // Join pressed before (invite-link.ts): for this address only from now on
     const bound = await boundTo(request, env, url, email);
     if (bound) sent.headers.append("Set-Cookie", bound);
     return sent;
   }
-  if (via === "review" && reviewLoginOn(env)) return reviewSignIn(request, env, url, auth, form!, next, SIGN_IN_PATH, await ipKeyOf(request));
+  if (via === "review" && reviewLoginOn(env)) return reviewSignIn(request, env, url, auth, form!, to, SIGN_IN_PATH, await ipKeyOf(request));
   return see(`${SIGN_IN_PATH}?next=${encodeURIComponent(next)}`);
 }
 
@@ -311,7 +331,7 @@ async function readForm(request: Request): Promise<URLSearchParams> {
 /** "Email me a link": the asker's limits, then the same page at once; the
  *  email (a sign-in link, or, when its account signs in with Google or
  *  Microsoft, which to use) goes out after the answer (waitUntil). */
-async function sendSignInEmail(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, email: string, next: string, lang: Lang, entry: string): Promise<Response> {
+async function sendSignInEmail(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, email: string, next: string, lang: Lang, entry: string, connecting: boolean): Promise<Response> {
   const at: At = { lang, url, next };
   const ip = ipPrefix(request.headers.get("cf-connecting-ip") || "unknown");
   const hash = async (s: string) => (await sha256Hex(s)).slice(0, 32);
@@ -342,7 +362,7 @@ async function sendSignInEmail(request: Request, env: Env, ctx: Pick<ExecutionCo
   }
   ctx.waitUntil(emailSignIn(env, url, email, toKey, linkNext(next, url.origin), lang, request, ownOf(next), entry).catch((e) => console.log("sign-in email failed", String((e as Error)?.message || e).slice(0, 120))));
   const s = stringsOf(lang).signIn;
-  return say(at, "sentTitle", "sent", 200, { email, ...minutes }, undefined, next === START_PATH ? s.sameBrowser : isOpenPath(next) ? s.inAppSent : "");
+  return say(at, "sentTitle", "sent", 200, { email, ...minutes }, undefined, next === START_PATH || connecting ? s.sameBrowser : isOpenPath(next) ? s.inAppSent : "");
 }
 
 /** After the answer: the address's own daily limit (over it: nothing
@@ -405,12 +425,14 @@ async function emailLinkPage(
 ): Promise<Response> {
   const at: At = { lang, url, next };
   const token = String((form ? form.get("token") : url.searchParams.get("token")) || "");
-  const expired = () => say(at, "expiredTitle", "expired", 410, minutes, again);
+  // On the way to an AI app's consent: Sign in here goes back there, in the browser it began in
+  const own = (next === HOME && OWN.exec((form ? form.get("own") : url.searchParams.get("own")) || "")?.[0]) || "";
+  const retry = async () => ({ ...again, fields: { next: (own === "1" && (await openConnect(request, env, url))) || again.fields.next } });
+  const expired = async () => say(at, "expiredTitle", "expired", 410, minutes, await retry());
   const now = await auth.api.getSession({ headers: request.headers }).catch(() => null);
   // Opened again by someone signed in (the email as their way in: 17 Dec
   // 2026, four times in a quarter of an hour): on to the page, as /sign-in
   // itself does. The link signs no one in
-  const own = (next === HOME && OWN.exec(url.searchParams.get("own") || "")?.[0]) || "";
   const onward = url.origin + next + (own ? `?own=${own}` : "");
   const dead = () => (now && request.method !== "POST" ? see(onward) : expired());
   if (!EMAIL_LINK_TOKEN.test(token)) return dead();
@@ -419,12 +441,14 @@ async function emailLinkPage(
   // Never into an account that signs in with Google or Microsoft (checked before it is used up)
   if (await signsInWithGoogle(env.DB, email)) {
     const words = (await providerWords(env.DB, email, stringsOf(lang).signIn.or)) || "Google";
-    return say(at, "useTitle", "use", 403, { email, provider: words }, again);
+    return say(at, "useTitle", "use", 403, { email, provider: words }, await retry());
   }
+  // The connect this browser asked this very link for (connect-back.ts)
+  const connect = goesHome(next) ? await openConnect(request, env, url, email) : null;
   const current = now ? String(now.user.email || "").toLowerCase() : "";
   if (request.method !== "POST") {
     // Signed in as that address already: on, the link left unused
-    if (current === email) return see(onward);
+    if (current === email) return see(connect ? url.origin + connect : onward);
     const s = stringsOf(lang).signIn;
     const other = now ? fill(s.signsOut, { email: String(now.user.email || "") }) : "";
     return say(at, "confirmTitle", "confirm", 200, { email }, { label: s.title, action: SIGN_IN_LINK_PATH, fields: { token, next, ...(own ? { own } : {}) } }, other, agreeHTML(lang, s.agree));
@@ -451,10 +475,9 @@ async function emailLinkPage(
   // A new account in a browser that didn't ask for the link (no way in
   // came with it): said so
   if (!known && !readFirstTouch(request.headers.get("cookie"))?.w) await recordEntry(env.DB, u.id, "email-link-other-browser");
-  const back = next === HOME ? OWN.exec(form!.get("own") || "")?.[0] : undefined;
-  const out = see(url.origin + (back ? `${HOME}?own=${back}` : (!known && firstStop(env, next)) || next));
+  const out = see(connect ? url.origin + connect : own ? onward : url.origin + ((!known && firstStop(env, next)) || next));
   for (const c of r!.headers.getSetCookie()) out.headers.append("Set-Cookie", c);
-  // Another account was signed in here: what it left isn't this one's
-  if (now) for (const c of dropStartAnswer(request, url)) out.headers.append("Set-Cookie", c);
+  // A connect that didn't wait for this address isn't this account's
+  for (const c of await endOthers(request, env, url, email)) out.headers.append("Set-Cookie", c);
   return out;
 }

@@ -106,13 +106,16 @@ button.si{cursor:pointer}
 .soon .si svg{opacity:.6}
 @media (prefers-color-scheme:dark){.si{--k:color-mix(in srgb,var(--c,var(--ink)) 72%,#fff)}}
 `;
-export const PERSONAL_SOCIALS_CSS = `${SOCIAL_ICONS_CSS}
-#socials{padding-bottom:18px}
-#socials-h{margin-bottom:10px}
+/** A window over the page (the browser's popover, no script): also
+ *  /billing's limits (payments/pages/billing.ts) */
+export const POPUP_CSS = `
 .sop{margin:auto;width:min(400px,calc(100vw - 32px));max-height:min(560px,calc(100vh - 48px));overflow:auto;background:var(--card);color:var(--ink);border:1px solid var(--rule);border-radius:14px;padding:14px 18px 18px;box-shadow:0 12px 40px rgba(0,0,0,.22)}
 .sop::backdrop{background:rgba(0,0,0,.28)}
 .soh{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
-.card .soh h2{margin:0}
+.card .soh h2{margin:0}`;
+export const PERSONAL_SOCIALS_CSS = `${SOCIAL_ICONS_CSS}${POPUP_CSS}
+#socials{padding-bottom:18px}
+#socials-h{margin-bottom:10px}
 .pa{padding:12px 0;border-top:1px solid var(--rule);overflow-wrap:anywhere}
 .pa ul{list-style:none;margin:8px 0 12px;font-size:14px}
 .pa li+li{margin-top:8px}

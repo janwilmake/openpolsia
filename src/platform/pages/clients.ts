@@ -175,9 +175,10 @@ export const CLIENTS: ClientGuide[] = [
     usesSub: "Ask in plain words, in a chat or in the Code tab. Approvals and the overview show as views.",
     faq: [
       ["Which Claude plans can add it?", "Every plan can add a custom connector; the Free plan allows one. On Team and Enterprise an Owner adds it for the organization first."],
+      ["Which other connectors do I need for my business?", 'The ones of tools you already use, such as Gmail, Stripe or Xero. <a href="/works-with#claude">Which connectors, job by job</a>.'],
       ["Does it work on my phone?", "Yes. A connector you add on claude.ai is there in the desktop and mobile apps too."],
       ["Can Claude spend money or post without me?", "A live Stripe write waits for your click on a confirmation link. Only if you turn on Confirm in the chat (your Account page, off by default) does your yes in the chat count instead; Claude can then also order in other companies' apps with your saved card, each order after your yes. With a saved card and auto-recharge or a monthly top-up, Claude can buy a domain or a phone number within your limits. A post waits as a card, and Claude is told to approve it only when you say so."],
-      ["Can Claude build a website without OpenPolsia?", 'It can write one and share it as a page with a link. Your own domain and payments need a host and Stripe. <a href="/can-claude-build-a-website">Three ways, side by side</a>.'],
+      ["Can Claude build a website without OpenPolsia?", 'It can write one and share it as a page with a link. Your own domain and payments need a host and Stripe, or a connector that brings both: Wix has one, and OpenPolsia is ours. <a href="/can-claude-build-a-website">Three ways, side by side</a>. Already have the page as an artifact? <a href="/can-claude-build-a-website#artifact">Put it on your own domain</a>.'],
       ["What does it cost?", 'Free to start. {{COST_LINE}} See <a href="/pricing">pricing</a>.']
     ]
   },
@@ -338,7 +339,8 @@ export const CLIENTS: ClientGuide[] = [
       ["Does it work on Grok's free plan?", "xAI says connectors are for all Grok users. It doesn't say whether that includes custom ones."],
       ["My workspace is on Grok Business", "An admin adds the connector (<strong>+ Add Connector → Other</strong>); then you connect your own account."],
       ["Is this the same as Grok Bot?", 'No. Grok Bot is xAI\'s always-on agent, with its own app: <a href="/grok-bot">Grok Bot guide</a>.'],
-      ["What about Grok Build?", 'Grok Build is the new name of Cursor: <a href="/cursor">Cursor guide</a>.']
+      ["Can Grok build a website without OpenPolsia?", 'Yes, with Grok Build, also on a domain you own. xAI\'s announcement doesn\'t mention payments or email on your domain. <a href="/can-grok-build-a-website">Three ways, side by side</a>.'],
+      ["What about Grok Build?", 'On grok.com and in the Grok app it\'s what makes sites and apps. For coding, Grok Build is the new name of Cursor: <a href="/cursor">Cursor guide</a>.']
     ]
   },
   // --------------------------------------------------------------- Grok Bot

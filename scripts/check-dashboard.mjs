@@ -931,7 +931,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/gemini-cli", "/grok-bot", "/dots", "/vscode",
       "/claude-cowork", "/copilot", "/windsurf", "/cline", "/zed", "/goose", "/lm-studio", "/raycast", "/perplexity", "/grok", "/le-chat", "/kimi",
       "/website", "/email", "/newsletter", "/domains", "/payments", "/social", "/booking",
-      "/agents", "/features", "/alternatives/polsia", "/works-with", "/capabilities", "/cloudflare", "/for/ai-agencies", "/for/teams", "/cofounder", "/help", "/can-claude-build-a-website", "/can-chatgpt-build-a-website", "/si-domain"
+      "/agents", "/features", "/alternatives/polsia", "/works-with", "/capabilities", "/cloudflare", "/for/ai-agencies", "/for/teams", "/cofounder", "/help", "/can-claude-build-a-website", "/can-chatgpt-build-a-website", "/can-grok-build-a-website", "/si-domain"
     ].every((p) => paths.includes(p)),
     paths.join(", ")
   );
@@ -1061,6 +1061,12 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     "/works-with: the social networks' row says where each network stands; no content calendar gap (scheduled posts cover it)",
     m.GAPS["social-networks"].networks.every((n) => ww.includes(`${n.name}: ${n.status.replace(/&/g, "&amp;")}`)) && !ww.includes("content calendar")
   );
+  check(
+    "/works-with: which connectors a one-person business needs in Claude: also without us, says what is ours and when not to add it, links Anthropic's pages; linked from /claude",
+    ["Which connectors does a one-person business need in Claude?", "OpenPolsia or Wix", "OpenPolsia is ours.", "When do I not need OpenPolsia?", "https://support.claude.com/en/articles/11175166-"].every((t) => ww.includes(t)) &&
+      m.GUIDE_PAGES["/claude"].includes('href="/works-with#claude">Which connectors') &&
+      ww.includes('<h2 id="claude">Which connectors')
+  );
   check("/works-with: one CTA, Add to Claude with its own ref; no capability grid or step cards", (ww.match(/class="btn /g) || []).length === 1 && ww.includes("connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dworks-with") && !ww.includes('class="caps"') && !ww.includes('class="card step"'));
   check("/works-with: every guide's footer and the docs link it; not the landing page", Object.values(m.GUIDE_PAGES).every((h) => h.includes('<a href="/works-with">Works with</a>')) && m.inSiteLook(readFileSync(join(root, "public/docs.html"), "utf8"), "/docs").includes('<a href="/works-with">Works with</a>') && !readFileSync(join(root, "public/mcp.html"), "utf8").includes("/works-with"));
 
@@ -1179,8 +1185,8 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   // /can-claude-build-a-website (claude-website.ts): also the ways without us, whose page it is, when we're the wrong choice, its sources
   const cw = m.GUIDE_PAGES["/can-claude-build-a-website"];
   check(
-    "/can-claude-build-a-website: the two ways without us, says it's ours and when not to choose it, links Anthropic's pages; in the sitemap; linked from /claude and /website",
-    ["Claude alone", "Claude + your own host and Stripe", "OpenPolsia is ours.", "When is OpenPolsia the wrong choice?", "not affiliated with or endorsed by Anthropic", "https://support.claude.com/en/articles/9547008-share-artifacts"].every((t) => cw.includes(t)) &&
+    "/can-claude-build-a-website: the two ways without us, Wix's connector, an artifact on your own domain, says it's ours and when not to choose it, links Anthropic's pages; in the sitemap; linked from /claude and /website",
+    ["Claude alone", "Claude + your own host and Stripe", "OpenPolsia is ours.", "When is OpenPolsia the wrong choice?", "not affiliated with or endorsed by Anthropic", "https://support.claude.com/en/articles/9547008-share-artifacts", 'id="artifact"', "Can I put a Claude artifact on my own domain?", "Is OpenPolsia the only connector that builds a website?"].every((t) => cw.includes(t)) &&
       m.SITE_PATHS.includes("/can-claude-build-a-website") &&
       ["/claude", "/website"].every((p) => m.GUIDE_PAGES[p].includes('href="/can-claude-build-a-website"'))
   );
@@ -1191,6 +1197,14 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     ["ChatGPT Sites", "ChatGPT + your own host and Stripe", "OpenPolsia is ours.", "When is OpenPolsia the wrong choice?", "not affiliated with or endorsed by OpenAI", "https://help.openai.com/en/articles/20001339-creating-and-using-chatgpt-sites"].every((t) => gw.includes(t)) &&
       m.SITE_PATHS.includes("/can-chatgpt-build-a-website") &&
       ["/chatgpt", "/website", "/can-claude-build-a-website"].every((p) => m.GUIDE_PAGES[p].includes('href="/can-chatgpt-build-a-website"'))
+  );
+  // /can-grok-build-a-website (grok-website.ts): the same, and that Grok hosts a site without us, also on an own domain
+  const xw = m.GUIDE_PAGES["/can-grok-build-a-website"];
+  check(
+    "/can-grok-build-a-website: Grok Build first, says what is ours and when not to choose it, links xAI's pages; in the sitemap; linked from /grok, /website and the Claude and ChatGPT pages",
+    ["Grok Build", "Grok + your own host and Stripe", "OpenPolsia is ours.", "When is OpenPolsia the wrong choice?", "not affiliated with or endorsed by SpaceXSI", "https://grok.com/news/grok-build-for-everyone"].every((t) => xw.includes(t)) &&
+      m.SITE_PATHS.includes("/can-grok-build-a-website") &&
+      ["/grok", "/website", "/can-claude-build-a-website", "/can-chatgpt-build-a-website"].every((p) => m.GUIDE_PAGES[p].includes('href="/can-grok-build-a-website"'))
   );
   // /si-domain (si-domain.ts): the registry's rules with its own links, our price from one constant, when not to pick it
   const si = m.GUIDE_PAGES["/si-domain"];

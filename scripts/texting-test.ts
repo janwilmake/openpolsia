@@ -16,7 +16,7 @@ import { phoneCompliance } from "../src/capabilities/phone/phone-compliance";
 import { PHONE_AUTH_NAME, PHONE_KEY_NAME } from "../src/capabilities/phone/phone-keys";
 import { switchPhone } from "../src/capabilities/phone/phone-move";
 import { handleTextingPage, readPage } from "../src/capabilities/phone/texting-page";
-import { advanceTexting, brandNumber, draftTexts, factsOf, quoteTexting, readFacts, readTexts, rejection, routeFor, startTexting, stopTexting, textingTick, tollfreeAuthority, TEXTING_FEES, type Facts } from "../src/capabilities/phone/texting";
+import { advanceTexting, brandNumber, draftTexts, factsOf, quoteTexting, readFacts, readTexts, rejection, routeFor, startTexting, stopTexting, textingTick, tollfreeAuthority, TEXTING_FEES, unquoted, type Facts } from "../src/capabilities/phone/texting";
 import { textingLine, textingRow } from "../src/capabilities/phone/texting-line";
 import { completeTransfer } from "../src/platform/handover";
 import { seal } from "../src/platform/secrets";
@@ -637,7 +637,7 @@ await test("our texts pass our own check for every kind of text and way to agree
       assert.equal(r.error, undefined, optIn + uses);
       assert.match(x.flow, /Reply HELP for help or STOP/);
     }
-  assert.match(rejection("No.", null), /gave no reason/);
+  assert.match(rejection("No.", null, undefined), /gave no reason/);
 });
 
 await test("moved to another company: the registration goes along, its facts readable there; phone closed: gone", async () => {
@@ -1408,6 +1408,113 @@ await test("a stopped campaign that the carriers suspend: said as it is, looked 
     assert.equal(JSON.parse((await row(env)).data).ending, undefined);
     assert.equal(tw.campaigns.length, 0);
   }
+});
+
+await test("a refusal that names the founder's pages: what page it is in words, never half an address; also in the email", async () => {
+  for (const how of ["brand", "form"]) {
+    const { env } = await company();
+    let now = Date.now();
+    const say = "We couldn't open https://acme-widgets.com/privacy. Also see http://www.acme-widgets.com/terms?x=1, https://acme-widgets.com/contact and acme-widgets.com/about/us; https://shop.acme-widgets.com/ and info@acme-widgets.com.";
+    if (how === "form") tw.refuse = { at: BRAND, method: "POST", status: 400, say };
+    await yes(env, facts(), now);
+    now = await hours(env, now, 2);
+    if (how === "brand") Object.assign(tw.brands[0], { status: "FAILED", failure_reason: say });
+    await hours(env, now, 3);
+    const want = "We couldn't open your privacy page. Also see your terms page, your opt-in page and your website; your website and [email address].";
+    for (const text of [(await row(env)).problem!, emails[0].text, plain((await page(env)).html)]) {
+      assert.ok(text.includes(want), `${how}: ${text.slice(0, 600)}`);
+      assert.doesNotMatch(text, /\/\[|\]\/|https?:\/\/(\[|your)/);
+    }
+  }
+  const hide = unquoted(facts({ ...US, privacyUrl: "https://docs.example.org/d/abc123/view?tab=1" }));
+  assert.equal(hide("https://docs.example.org/d/abc123/view?tab=2 is closed, https://docs.example.org/other isn't"), "your privacy page is closed, https://docs.example.org/other isn't");
+  assert.equal(hide("https://facebook.com/acme-widgets is private"), "a link of yours is private");
+  assert.equal(hide("See https://www.twilio.com/docs/errors/30796."), "See https://www.twilio.com/docs/errors/30796.", "not theirs");
+});
+
+await test("only the carriers' words are masked: a trade name like On leaves our own sentences as they are", async () => {
+  const say = "The name On does not match the one on the register";
+  for (const how of ["brand", "form"]) {
+    const { env } = await company();
+    let now = Date.now();
+    // Our own sentences have these words: The, business, register, Look
+    const f = facts({ ...US, tradeName: "On", firstName: "The", lastName: "Carriers", city: "They" });
+    if (how === "form") tw.refuse = { at: BRAND, method: "POST", status: 400, say };
+    await yes(env, f, now);
+    now = await hours(env, now, 2);
+    if (how === "brand") Object.assign(tw.brands[0], { status: "FAILED", failure_reason: say });
+    await hours(env, now, 3);
+    const t = (await row(env)).problem!;
+    assert.match(t, how === "brand" ? /^The carriers didn't recognise the business\. They said: / : /^The carriers' form didn't take it: /);
+    assert.match(t, /name \[trade name\] does not match the one on the register/);
+    if (how === "brand") assert.match(t, /The legal name and the number must be letter for letter as on the register's/);
+    assert.equal(t.match(/\[trade name\]/g)!.length, 1);
+  }
+});
+
+await test("the legal name without its form, in capitals or with a comma is masked too; ordinary words aren't, also when the name is short or common", () => {
+  const as = (legalName: string, tradeName = "") => unquoted(facts({ ...US, legalName, tradeName, website: "example.org" }));
+  const acme = as("Acme Widgets LLC");
+  for (const n of ["Acme Widgets LLC", "Acme Widgets", "ACME WIDGETS, LLC", "acme widgets, L.L.C.", "Acme-Widgets", "Acme Widgets Inc."]) assert.equal(acme(`Name: ${n} has no match`), "Name: [legal name] has no match", n);
+  assert.equal(acme("Widgets by Acme"), "Widgets by Acme", "not the words apart");
+  const bv = as("Voorbeeld & Zonen B.V.");
+  for (const n of ["Voorbeeld & Zonen", "VOORBEELD & ZONEN BV", "Voorbeeld & Zonen, B.V."]) assert.equal(bv(`${n} is unknown`), "[legal name] is unknown", n);
+  assert.equal(as("Kiwi Tools Pty Ltd")("Kiwi Tools and KIWI TOOLS PTY. LTD."), "[legal name] and [legal name]");
+  // Short or common: only where it is the name
+  const on = as("On LLC");
+  for (const s of ["The number is not on file. On the site it differs.", "Go on"]) assert.equal(on(s), s);
+  assert.equal(on("The name On, or ON, LLC, or \"on\" is not on file"), "The name [legal name], or [legal name], or \"[legal name]\" is not on file");
+  const brand = as("Business Text LLC");
+  for (const s of ["The business text is empty", "Business Text is required"]) assert.equal(brand(s), s);
+  assert.equal(brand("BUSINESS TEXT, LLC is unknown"), "[legal name] is unknown");
+  const good = as("Good Company Inc.");
+  assert.equal(good("A good company shows a good sample"), "A good company shows a good sample");
+  assert.equal(good("The name Good Company is taken"), "The name [legal name] is taken");
+  const text = as("Text Limited");
+  assert.equal(text("The text limited to 160 characters by Text Limited"), "The text limited to 160 characters by [legal name]");
+  for (const n of ["Muster GmbH & Co. KG", "MUSTER GMBH & CO KG", "Muster GmbH", "Muster"]) assert.equal(as("Muster GmbH & Co. KG")(`${n} is unknown`), "[legal name] is unknown", n);
+  assert.equal(as("Joy LLC")("Joy isn't found; enjoy"), "[legal name] isn't found; enjoy");
+  const from = Date.now();
+  for (const s of ["a.", "a-", "https://", "1 ", "Acme ", "x@"]) acme(s.repeat(10_000));
+  assert.ok(Date.now() - from < 2000, "a long answer doesn't make it slow");
+});
+
+await test("a name with signs or a digit in it is masked as it was filled in, and other than that too", () => {
+  const as = (legalName: string) => unquoted(facts({ ...US, legalName, website: "example.org" }));
+  for (const n of ["Smith Bros. & Sons LLC", "J.P. & Partners Inc.", "Yes! & More LLC", "Yahoo!", "Acme ---*--- Widgets LLC"]) {
+    assert.equal(as(n)(`Name: ${n} has no match`), "Name: [legal name] has no match", n);
+    assert.equal(as(n)(`Name "${n}" has no match`), 'Name "[legal name]" has no match', n);
+  }
+  assert.equal(as("Smith Bros. & Sons LLC")("SMITH BROS & SONS is unknown"), "[legal name] is unknown");
+  const m = as("3M LLC");
+  assert.equal(m("3M is unknown, 3M LLC too; within 3m or 3 months"), "[legal name] is unknown, [legal name] too; within 3m or 3 months");
+  assert.equal(as("360 LLC")("After 360 days 360 LLC ends"), "After 360 days [legal name] ends");
+  assert.equal(as("Yes! & More LLC")("Yes, and more is needed"), "Yes, and more is needed");
+});
+
+await test("a very long answer is cut before it is masked: fast, and nothing filled in is left in half at the cut", () => {
+  const f = facts();
+  const hide = unquoted(f, draftTexts(f));
+  const from = Date.now();
+  for (const s of ["a-", "a.", "Acme ", "https://"]) hide(s.repeat(50_000));
+  assert.ok(Date.now() - from < 2000, `${Date.now() - from} ms`);
+  const long = ["Acme Widgets LLC", "1 Main St", "https://acme-widgets.com/privacy", f.about, draftTexts(f).description];
+  for (const v of long)
+    for (let k = 1; k < v.length; k += 3) {
+      const out = hide("It is wrong. ".repeat(500).slice(0, 5000 - k - 1) + " " + v + " and so on. ".repeat(50));
+      assert.match(out, /^It is wrong\. .*…$/s);
+      assert.doesNotMatch(out, /Acme|Main|acme|People who/, `${v} ${k}`);
+      assert.ok(out.length <= 5002);
+    }
+  assert.match(rejection("No.", JSON.stringify({ failure: "The website is closed. ".repeat(1000) }), hide), /They said: The website is closed\..*Your website must open/s);
+});
+
+await test("\"and\" for \"&\", a name without its accents, a US number without +1; Facebook's own pages when the site is a page there", () => {
+  const as = (o: Form) => unquoted(facts({ ...US, website: "example.org", ...o }));
+  for (const [filled, back] of [["Smith & Sons LLC", "Smith and Sons"], ["Smith and Sons LLC", "SMITH & SONS, LLC"], ["Café Zoë LLC", "CAFE ZOE"], ["Café Zoë LLC", "Café Zoë".normalize("NFD")]]) assert.equal(as({ legalName: filled })(`${back} is unknown`), "[legal name] is unknown", back);
+  for (const n of ["(415) 555-0123", "415-555-0123", "4155550123", "+1 (415) 555-0123", "1-415-555-0123"]) assert.equal(as({})(`Call ${n} failed`), "Call [phone number] failed", n);
+  const fb = as({ website: "https://www.facebook.com/acmewidgets" });
+  assert.equal(fb("https://www.facebook.com/acmewidgets/about is closed. See https://www.facebook.com/policies/ads."), "your website is closed. See https://www.facebook.com/policies/ads.");
 });
 
 await test("a Dutch company with a US number: why toll-free, that it is a second number, what its own number would cost and risk; live, the email gives the one step left", async () => {

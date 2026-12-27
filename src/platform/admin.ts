@@ -38,6 +38,7 @@ import { ourEmails } from "./our-emails";
 import { adminEmails, escapeHtml, noStoreJson as json, type Env } from "./types";
 import { b64url, fromB64url, sha256Hex } from "./encode";
 import { googleSignInRedirect, type Auth } from "./auth";
+import { CONSENT_HEADERS, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
 import { adminMetricsResponse } from "./pages/admin-metrics";
 import { adminContextResponse } from "./pages/admin-context";
 import { adminStuckResponse, stuckWithPlans } from "./pages/admin-stuck";
@@ -336,7 +337,12 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const g = await googleAdmin(request, env, auth);
     if (!g) {
       if (path === "/admin/access" && method === "GET") {
-        const res = await googleSignInRedirect(auth, request, url.pathname + url.search);
+        // Google cancelled: a page with a button, not Google again by itself
+        const back = new URL(url);
+        for (const k of ["error", "error_description"]) back.searchParams.delete(k);
+        const here = back.pathname + back.search;
+        if (url.searchParams.has("error")) return new Response(deleteMessagePageHTML("Admin sign-in", "Sign-in with Google didn't finish.", { label: "Continue with Google", href: here }), { status: 401, headers: CONSENT_HEADERS });
+        const res = await googleSignInRedirect(auth, request, here, { errorCallbackURL: here });
         if (res) return res;
       }
       return notFound();
