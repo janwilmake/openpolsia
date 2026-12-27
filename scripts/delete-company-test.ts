@@ -41,7 +41,7 @@ import { accountTools, restoreCompanyCall, runAccountTool } from "../src/mcp/mcp
 import { CompanyDO } from "../src/platform/company-do";
 import { companyStripe } from "../src/capabilities/payments/company-stripe";
 import { deleteCompanyEverything } from "../src/platform/companies";
-import { COMPANY_TRASH_PREFIX, sweepCompanyTrash, trashedCompanies } from "../src/platform/company-trash";
+import { notBack, COMPANY_TRASH_PREFIX, sweepCompanyTrash, trashedCompanies } from "../src/platform/company-trash";
 import { dropOwnHold, giveBackHold, holdCurrentSlug, ownDeletedHold, slugHeldByOther, takeOverHold } from "../src/platform/slug-hold";
 import { runMoveTool, MOVE_SWITCH } from "../src/mcp/mcp-move";
 import { MOVE_LIMITS } from "../src/capabilities/hosting/app-move";
@@ -743,6 +743,7 @@ await test("a catch-all goes to the app that answers: the phone's move takes it 
   await w.phoneApp();
   w.run(`INSERT INTO domain_catchall (zone, company_id, app_name, account, zone_id, state, created_at, updated_at) VALUES ('example.org', 'c1', 'phone', 'registrar', 'z', 'live', 'x', 'x')`);
   const at = () => w.q(`SELECT company_id, app_name, state FROM domain_catchall`);
+  assert.ok((await notBack(w.env.DB, "c1")).includes("every subdomain to one app (*.example.org): turn it on again"), "a restore says it");
   const dry = await w.tool({ kind: "phone", name: NUMBER, dryRun: true });
   assert.equal(dry.error, false, JSON.stringify(dry.body));
   assert.match(JSON.stringify(dry.body), /\*\.example\.org: every subdomain/);

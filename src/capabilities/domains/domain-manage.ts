@@ -572,6 +572,39 @@ export async function domainsMoved(db: D1Database, plan: DomainMovePlan, to: { i
   return !!plan.appUsers && (await at(`custom_domain WHERE company_id = ? AND app_name = ? AND added_by = '${ADDED_BY_APP}'`, to.id, plan.appUsers.toApp));
 }
 
+/** domainsMoved is asked again after these (ms) when D1 doesn't answer */
+export const DOMAINS_READ = { waits: [250, 1_000, 3_000] };
+
+/** A switch taken back, by where the addresses are and not by what it said
+ *  (its answer may be lost, and an undo can change nothing): ok only when
+ *  none is at the target any more. unknown: it couldn't be read, so either
+ *  copy may be the one they reach: neither may go. */
+export async function undoDomainMove(
+  env: Env,
+  plan: DomainMovePlan,
+  from: { id: string },
+  to: { id: string },
+  holder?: string
+): Promise<{ ok: true } | { ok: false; error: string; unknown?: true }> {
+  const there = async (): Promise<boolean | null> => {
+    for (const wait of [0, ...DOMAINS_READ.waits]) {
+      if (wait) await new Promise((r) => setTimeout(r, wait));
+      try {
+        return await domainsMoved(env.DB, plan, to);
+      } catch (e) {
+        console.log("domain move: where it is couldn't be read", String(e).slice(0, 200));
+      }
+    }
+    return null;
+  };
+  if ((await there()) === false) return { ok: true };
+  const back = await applyDomainMove(env, reverseDomainMove(plan, holder), to, from).catch((e: unknown) => ({ ok: false as const, error: String((e as Error)?.message || e).slice(0, 200) }));
+  const now = await there();
+  if (now === false) return { ok: true };
+  const error = back.ok ? "they are still at the new company" : back.error;
+  return now === null ? { ok: false, error, unknown: true } : { ok: false, error };
+}
+
 /** The plan carried out: every routing row (address, bare-domain
  *  redirect, history, registration) points at the new company in one D1
  *  batch, checked; put back when one of them changed meanwhile. Each only

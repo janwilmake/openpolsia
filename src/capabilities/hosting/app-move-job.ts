@@ -100,7 +100,7 @@ import { fileIndex } from "../files/file-index";
 import { holdCompany, releaseCompany } from "../../platform/company-lock";
 import { findCompany, type McpCompany } from "../../mcp/mcp-account";
 import { appServes } from "../domains/domain-catchall";
-import { applyDomainMove, domainsMoved, planDomainMove, reverseDomainMove, type DomainMovePlan } from "../domains/domain-manage";
+import { applyDomainMove, planDomainMove, undoDomainMove, type DomainMovePlan } from "../domains/domain-manage";
 import { MOVE_SWITCH, countsDiffer, recordMove } from "../../mcp/mcp-move";
 import { TRASH_DAYS } from "../../platform/trash";
 import { companyDo } from "../../platform/company-region";
@@ -1056,6 +1056,9 @@ class Run {
     // Where it was (a step that ends on DEPTH but moved on is no rest in a row)
     const from = { phase: this.state.phase, scan: this.state.scan ?? 0, cur: JSON.stringify(this.state.cur?.cursor ?? null) };
     try {
+      // A switch cut off is settled first, whatever is asked: until then
+      // either copy may be the live one
+      if (this.state.switching) await this.settle("a switch was cut off");
       this.cancelAsked();
       // Once a minute: both companies locked while it runs (let go when it
       // ends), the target still there (deleted: the job is cancelled, writes
@@ -1124,10 +1127,10 @@ class Run {
         const L = MOVE_JOB_LIMITS;
         this.state.callCap = Math.max(L.depthMinCalls, Math.floor(Math.min(this.calls, this.budget()) / 2));
         this.save({ errors_in_row: Number(this.r.errors_in_row) || 0, last_error: msg, next_at: Date.now() + L.depthWaitMs });
-      } else if (this.state.phase === "after" || this.state.phase === "unmark" || this.state.unmarkThen || this.state.phase === "thaw") {
+      } else if (this.state.phase === "after" || this.state.phase === "unmark" || this.state.unmarkThen || this.state.phase === "thaw" || this.state.switching) {
         // It moved or is half moved (only its last steps are left: never
-        // thawed, never copied again), or it is stopping: tried again,
-        // never stopped
+        // thawed, never copied again), it is stopping, or where its domains
+        // are isn't known yet (settle): tried again, never stopped
         this.save({ errors_in_row: n, last_error: msg, next_at: Date.now() + wait });
       } else if (e instanceof Pause || n >= MOVE_JOB_LIMITS.retries) {
         // Stopped: writes work again first, then it waits for the founder
@@ -1859,17 +1862,37 @@ class Run {
     return true;
   }
 
-  /** The app's domains back at the old company, when they switched (a
-   *  switch refused or cut off before it has nothing to put back) */
-  private async domainsBack(domains: DomainMovePlan): Promise<{ ok: true } | { ok: false; error: string }> {
-    const [from, to] = [this.from!, this.to!];
-    try {
-      if (!(await domainsMoved(this.d.env.DB, domains, to))) return { ok: true };
-      const back = await applyDomainMove(this.d.env, reverseDomainMove(domains), to, from);
-      return back.ok ? { ok: true } : back;
-    } catch (e) {
-      return { ok: false, error: words(e) };
+  /** The old app is in the trash: it switched, on to its last steps */
+  private async switchedAlready(): Promise<boolean> {
+    const s = this.state;
+    const here = await this.must("src", "outHas", { name: this.params.name, incarnation: this.r.incarnation });
+    if (here.here) return false;
+    const t = [...this.d.sql.exec("SELECT id FROM trash WHERE kind = 'app' AND name = ? ORDER BY deleted_at DESC LIMIT 1", this.params.name)][0] as { id: string } | undefined;
+    s.fin = { trashId: t?.id || "", readOnlySeconds: readOnlySecondsOf(s) };
+    s.switching = null;
+    s.phase = "after";
+    s.afterStep = 0;
+    this.save();
+    return true;
+  }
+
+  /** A switch that began and didn't end well: it happened after all (on to
+   *  its last steps), or its domains are back at the old company ("back"),
+   *  or they can't be (half moved). Where they are not known: an error,
+   *  tried again until it is (step). */
+  private async settle(why: string): Promise<"back" | "moved" | "half"> {
+    const s = this.state;
+    if (await this.switchedAlready()) return "moved";
+    const back = await undoDomainMove(this.d.env, s.switching!.domains, { id: this.d.companyId }, { id: this.r.to_company });
+    if (!back.ok) {
+      if (back.unknown) throw new Error(`${why}, and where its domains point couldn't be read (${back.error}): asked again`);
+      await this.companies().catch(() => {});
+      await this.half(`${why} (${back.error})`);
+      return "half";
     }
+    s.switching = null;
+    this.save();
+    return "back";
   }
 
   private async switchOver(): Promise<boolean> {
@@ -1885,24 +1908,7 @@ class Run {
     const from = this.from!;
     const to = this.to!;
     // It switched already (a step cut off after it): on to the rest
-    const here = await this.must("src", "outHas", { name: p.name, incarnation: this.r.incarnation });
-    if (!here.here) {
-      const t = [...sql.exec("SELECT id FROM trash WHERE kind = 'app' AND name = ? ORDER BY deleted_at DESC LIMIT 1", p.name)][0] as { id: string } | undefined;
-      s.fin = { trashId: t?.id || "", readOnlySeconds: readOnlySecondsOf(s) };
-      s.switching = null;
-      s.phase = "after";
-      s.afterStep = 0;
-      this.save();
-      return true;
-    }
-    // A step cut off after its domains switched, before the old app went:
-    // they come back first, then the switch from the start
-    if (s.switching) {
-      const back = await this.domainsBack(s.switching.domains);
-      if (!back.ok) return await this.half(`a switch was cut off (${back.error})`);
-      s.switching = null;
-      this.save();
-    }
+    if (await this.switchedAlready()) return true;
     // Its own domains: they switch with it (withDomains), else it waits for that
     const { hosts, served } = await appServes(this.d.env.DB, from.id, p.name);
     // ... and those it added for its own users (app-user-domains.ts): they always go along
@@ -1971,8 +1977,11 @@ class Run {
     }
     let fin: any;
     try {
+      // An address given to it while its rows were copied isn't in the plan: from the start again, with it
+      const now = (await appServes(this.d.env.DB, from.id, p.name)).served;
+      if (now.join() !== served.join()) throw new Error(`its domains changed meanwhile (${now.join(", ") || "none"} now)`);
       if (domains) {
-        // Recorded before they switch: a step cut off after it puts them back first (above)
+        // Recorded before they switch: a step cut off after it puts them back first (settle)
         s.switching = { domains };
         this.save();
         const d = await applyDomainMove(this.d.env, domains, from, to);
@@ -1993,12 +2002,7 @@ class Run {
       });
       if (isErr(fin)) throw new Error(`the old copy couldn't be put away (${fin.error})`);
     } catch (e) {
-      if (s.switching) {
-        const back = await this.domainsBack(s.switching.domains);
-        if (!back.ok) return await this.half(words(e));
-        s.switching = null;
-        this.save();
-      }
+      if (s.switching && (await this.settle(words(e))) !== "back") return true;
       await undo();
       throw e;
     }

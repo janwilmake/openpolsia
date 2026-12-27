@@ -80,7 +80,9 @@ export async function ownDns(env: Env, row: Row): Promise<OwnDns | null> {
   const here = z.host === z.zone ? all.filter((r) => ["A", "AAAA", "CNAME"].includes(r.type)) : all;
   if (here.length) return { ...base, state: "taken", at: here.slice(0, 5).map((r) => `${r.type} ${clean(r.content).slice(0, 100)}`) };
   // One level below a domain with a live catch-all: an address given to an app wins there (worker.ts)
-  if (z.host.slice(z.host.indexOf(".") + 1) === z.zone && (await catchallTarget(env.DB, z.host).catch(() => null))) return { ...base, state: "catchall" };
+  // (one still being set up, or that failed, serves nothing yet)
+  const live = () => env.DB.prepare(`SELECT 1 AS x FROM domain_catchall WHERE zone = ? AND state = 'live'`).bind(z.zone).first();
+  if (z.host.slice(z.host.indexOf(".") + 1) === z.zone && (await catchallTarget(env.DB, z.host).catch(() => null)) && (await live().catch(() => null))) return { ...base, state: "catchall" };
   return { ...base, state: "missing" };
 }
 

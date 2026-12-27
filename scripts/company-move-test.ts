@@ -55,7 +55,7 @@ import { applyHits, ensureAnalytics } from "../src/capabilities/analytics/analyt
 import { analyticsSummary } from "../src/capabilities/analytics/analytics-summary";
 import { runMoveStep } from "../src/platform/move-steps";
 import { catchallTarget } from "../src/capabilities/domains/host-routes";
-import { planDomainMove } from "../src/capabilities/domains/domain-manage";
+import { DOMAINS_READ, planDomainMove } from "../src/capabilities/domains/domain-manage";
 import { appTools } from "../src/capabilities/hosting/apps-tools";
 import { saveSecret } from "../src/platform/secrets";
 import { CompanyTrash } from "../src/platform/trash";
@@ -2203,39 +2203,56 @@ await smallJobTest("a background move whose switch can't be put back stays half 
   assert.equal((await w.move({ name: "big" })).body.status, "half");
 });
 
-await test("the switch happened but its answer was lost: the domains go back and the old app serves on; not readable and not put back: half moved is said, and the new copy stays", async () => {
-  for (const unreadable of [false, true]) {
+DOMAINS_READ.waits = [1, 1];
+await test("the switch and a lost answer: what is said goes by where the domains are, never by what the switch answered (review of #1022)", async () => {
+  // committed: it happened, its answer lost. reads: D1 doesn't say where they are, this often. back: the undo is refused
+  const cases = [
+    { committed: true, reads: 0, says: /^Not moved/, at: "c1", copy: 0 },
+    // One read that fails is asked again: nothing switched, so nothing is half moved
+    { committed: false, reads: 1, says: /^Not moved/, at: "c1", copy: 0 },
+    { committed: true, reads: 1, says: /^Not moved/, at: "c1", copy: 0 },
+    // Never readable: both copies stay, and none is said to be turned off
+    { committed: true, reads: 1e9, says: /^Not known where notes's domains point now/, at: "c2", copy: 1 },
+    { committed: false, reads: 1e9, says: /^Not known where notes's domains point now/, at: "c1", copy: 1 },
+    // Readable, the undo refused (a delete's lock on the old company): the undo's "ok" isn't enough
+    { committed: true, reads: 0, refused: true, says: /^Half moved: notes runs in beta/, at: "c2", copy: 1 }
+  ];
+  for (const x of cases) {
     const w = world();
     try {
       await notesApp(w);
       catchallOf(w, "notes");
       const { batch, prepare } = w.env.DB;
       let lost = false;
+      let reads = x.reads;
       w.env.DB.batch = async (l: any) => {
-        if (lost && unreadable) throw new Error("D1_ERROR: Network connection lost.");
-        const r = await batch.call(w.env.DB, l);
-        if (!lost && catchalls(w)[0].company_id === "c2") {
-          lost = true;
+        if (lost && (x.reads > 1 || x.refused)) {
+          if (x.refused) return l.map(() => ({ success: true, results: [], meta: { changes: 0 } }));
           throw new Error("D1_ERROR: Network connection lost.");
         }
-        return r;
+        const before = catchalls(w)[0].company_id;
+        if (lost || !l.length) return batch.call(w.env.DB, l);
+        w.db.exec("SAVEPOINT t");
+        const r = l.map((s: any) => s.runNow());
+        const isSwitch = catchalls(w)[0].company_id !== before;
+        if (!isSwitch || x.committed) w.db.exec("RELEASE t");
+        else w.db.exec("ROLLBACK TO t; RELEASE t");
+        if (!isSwitch) return r;
+        lost = true;
+        throw new Error("D1_ERROR: Network connection lost.");
       };
       w.env.DB.prepare = (sql: string) => {
-        if (lost && unreadable && /FROM domain_catchall/.test(sql)) throw new Error("D1_ERROR: Network connection lost.");
+        if (lost && /^SELECT 1 AS x FROM domain_catchall/.test(sql) && reads-- > 0) throw new Error("D1_ERROR: Network connection lost.");
         return prepare.call(w.env.DB, sql);
       };
       const out = await w.move({ name: "notes", withDomains: true });
-      assert.ok(lost && out.error);
-      const there = [...w.companies.c2.sql.exec("SELECT name FROM app WHERE name = 'notes'")].length;
-      if (unreadable) {
-        assert.match(out.body.error, /^Half moved: notes runs in beta/);
-        assert.equal(there, 1, "the only copy its domains reach stays");
-      } else {
-        assert.match(out.body.error, /^Not moved/);
-        assert.deepEqual(catchalls(w), [{ ...CATCHALL, company_id: "c1", app_name: "notes" }]);
-        assert.equal(there, 0);
-        assert.equal((await w.req("c1", "notes", "/add?t=after")).status, 200);
-      }
+      assert.ok(lost && out.error, JSON.stringify(x));
+      assert.match(out.body.error, x.says);
+      if (/Not known/.test(String(x.says))) assert.doesNotMatch(out.body.error, /setAppEnabled|deleteApp/);
+      assert.equal(catchalls(w)[0].company_id, x.at);
+      assert.equal([...w.companies.c2.sql.exec("SELECT name FROM app WHERE name = 'notes'")].length, x.copy, JSON.stringify(x));
+      assert.equal([...w.companies.c1.sql.exec("SELECT name FROM app WHERE name = 'notes'")].length, 1);
+      if (!x.copy) assert.equal((await w.req("c1", "notes", "/add?t=after")).status, 200);
     } finally {
       w.cleanup();
     }
@@ -2269,10 +2286,13 @@ await smallJobTest("a background move takes the app's catch-all: refused without
   assert.equal((await w.move({ name: "big", withDomains: true })).body.started, true);
   // At its first switch the zone goes to another app for a moment: applyDomainMove refuses, and has put nothing there
   let tries = 0;
-  w.stubs.set("inEnable", async (id, a) => {
-    if (++tries === 1) w.db.exec(`UPDATE domain_catchall SET app_name = 'other'`);
-    return realStep(w, id, "inEnable", a);
-  });
+  let enabled = false;
+  w.stubs.set("inEnable", async (id, a) => ((enabled = true), realStep(w, id, "inEnable", a)));
+  const { batch } = w.env.DB;
+  w.env.DB.batch = async (l: any) => {
+    if (enabled && ++tries === 1) w.db.exec(`UPDATE domain_catchall SET app_name = 'other'`);
+    return batch.call(w.env.DB, l);
+  };
   const at1 = await runJob(w, { stop: () => tries === 1 });
   assert.equal(at1.job.status, "running", at1.job.last_error);
   assert.match(at1.job.last_error, /its domains couldn't switch/);
@@ -2287,6 +2307,47 @@ await smallJobTest("a background move takes the app's catch-all: refused without
   const { job } = await runJob(w);
   assert.equal(job.status, "done", job.last_error);
   assert.deepEqual(catchalls(w), [{ ...CATCHALL, company_id: "c2", app_name: "big" }]);
+});
+
+await smallJobTest("a background move whose catch-all switched, then nothing could be read: it neither stops, thaws nor cancels until it knows; then the old app has it again. A catch-all given to it while its rows were copied goes along (review of #1022)", async (w) => {
+  const { c1, c2 } = w.companies;
+  const { prepare } = w.env.DB;
+  let given = false;
+  w.stubs.set("inEnable", async (id, a) => {
+    if (!given) catchallOf(w, "big");
+    given = true;
+    return realStep(w, id, "inEnable", a);
+  });
+  assert.equal((await w.move({ name: "big", withDomains: true })).body.started, true);
+  const first = await runJob(w, { stop: () => given });
+  assert.match(first.job.last_error, /its domains changed meanwhile \(\*\.example\.org now\)/);
+  assert.equal(catchalls(w)[0].company_id, "c1");
+  // The next switch: the old app can't be put away, and D1 doesn't say where the zone is
+  let blind = false;
+  w.stubs.set("outFinish", async () => ((blind = true), { error: "busy" }));
+  w.env.DB.prepare = (sql: string) => {
+    if (blind && /^SELECT 1 AS x FROM domain_catchall|^UPDATE domain_catchall/.test(sql)) throw new Error("D1_ERROR: Network connection lost.");
+    return prepare.call(w.env.DB, sql);
+  };
+  await runJob(w, { stop: () => blind });
+  assert.equal(catchalls(w)[0].company_id, "c2");
+  const deps = { env: w.env, sql: c1.sql, companyId: "c1", src: (step: string, a: any = {}) => w.env.COMPANY_DO.get("c1").moveStep("c1", step, a) };
+  assert.equal((await w.move({ name: "big", cancel: true })).error, false);
+  for (let i = 0; i < MOVE_JOB_LIMITS.retries + 3; i++) {
+    c1.sql.exec("UPDATE app_move_job SET next_at = 0");
+    await moveJobTick(deps as any);
+  }
+  assert.equal(jobRow(w).status, "running", "not stopped, not cancelled");
+  assert.ok(JSON.parse(jobRow(w).state).switching);
+  assert.match(jobRow(w).last_error, /where its domains point couldn't be read/);
+  assert.equal([...c2.sql.exec("SELECT name FROM app WHERE name = 'big'")].length, 1, "the copy they reach stays");
+  // Readable again: back at the old app, then the cancel
+  blind = false;
+  w.stubs.delete("outFinish");
+  const { job } = await runJob(w);
+  assert.equal(job.status, "cancelled", job.last_error);
+  assert.equal(catchalls(w)[0].company_id, "c1");
+  assert.equal([...c2.sql.exec("SELECT name FROM app WHERE name = 'big'")].length, 0);
 });
 
 await smallJobTest("a background move cut off after its domains switched, before the old app went: the next step puts them back before it touches the copy, then moves", async (w) => {

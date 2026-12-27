@@ -29,7 +29,7 @@ import type { Env } from "../platform/types";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
 import { findCompany, notFound, type McpCompany, type McpState } from "./mcp-account";
 import { appServes } from "../capabilities/domains/domain-catchall";
-import { applyDomainMove, domainsMoved, planDomainMove, reverseDomainMove, type DomainMovePlan } from "../capabilities/domains/domain-manage";
+import { applyDomainMove, planDomainMove, undoDomainMove, type DomainMovePlan } from "../capabilities/domains/domain-manage";
 import { mailMoveText, planMailMove } from "../capabilities/email/mail-move";
 import { EDGE_LIMITS } from "../capabilities/hosting/app-edge";
 import { lockCompany, type CompanyLock } from "../platform/company-lock";
@@ -817,7 +817,6 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
 
   // ----- The switch: its domains point here, then the old copy goes -----
   const warnings: string[] = [];
-  let switched = false;
   let alsoSwitched = false;
   let why = "the old copy couldn't be put away";
   let fin: any;
@@ -842,7 +841,6 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
         why = "its domains couldn't switch";
         throw new Error(d.error);
       }
-      switched = true;
       // The edge keeps a hostname's company for a few seconds: the old copy
       // answers until every isolate asks again (else a visitor gets a 404)
       const wait = MOVE_SWITCH.waitMs ?? EDGE_LIMITS.hostMs + EDGE_LIMITS.freshMs + 1_000;
@@ -855,16 +853,22 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   if (isErr(fin)) {
     // Back as it was: the domains (and the phone) to the old copy (it still runs), the new one away
     const lost = (e: unknown) => ({ ok: false as const, error: String(e) });
-    // The switch may have happened with its answer lost: asked, and when
-    // that can't be read, put back (which says when it couldn't): never the
-    // new copy away while the domains point at it
-    if (domains && !switched) switched = await domainsMoved(c.env.DB, domains, c.to).catch(() => true);
-    if (switched || alsoSwitched) {
+    // (undoDomainMove goes by where the domains are: a switch may have
+    // happened with its answer lost, or not at all)
+    if (domains || alsoSwitched) {
       const pointing = also ? "numbers" : domains ? "domains" : "payments";
-      let back: { ok: boolean; error?: string } = alsoSwitched ? await together!.back().catch(lost) : { ok: true };
-      if (back.ok && switched) back = await applyDomainMove(c.env, reverseDomainMove(domains!, c.holder), c.to, c.from).catch(lost);
+      let back: { ok: boolean; error?: string; unknown?: true } = alsoSwitched ? await together!.back().catch(lost) : { ok: true };
+      if (back.ok && domains) back = await undoDomainMove(c.env, domains, c.from, c.to, c.holder);
       if (!back.ok) {
         console.error("move: not switched back", back.error);
+        if (back.unknown)
+          return {
+            ok: false,
+            what,
+            answer: fail(
+              `Not known where ${name}'s domains point now: ${why} (${fin.error}), and which company they are in couldn't be read. Both copies are kept (${name} in ${c.from.slug}, ${there} in ${c.to.slug}): turn off or delete neither, and don't move it again yet. domainStatus in both companies says which one has them once it answers; then write to support with that.`
+            )
+          };
         await dst("inDone", { name: there }).catch(() => {});
         return {
           ok: false,
