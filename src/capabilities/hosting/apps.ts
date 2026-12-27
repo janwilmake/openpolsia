@@ -1007,7 +1007,7 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     const blocked = read ? null : platformRead(request.url, "GET") ? "only GET and HEAD requests reach OpenPolsia's own addresses" : outboundBlockReason(request.url);
     if (blocked) {
       // The phone app asks if an AI could take a call (phone-ai.ts aiReady)
-      if (props.companyId && props.tier === "paid" && /\/_ai\/ready(\?|$)/.test(request.url) && !(await this.takeFetch(props))) return (await late()).aiReady(request.url, this.env, props.companyId);
+      if (request.url.includes("/_ai/ready")) return (await late()).aiReady(request.url, this.env, props);
       log("blocked");
       return new Response(`Blocked by OpenPolsia: ${blocked}.`, { status: 403 });
     }

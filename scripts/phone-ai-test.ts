@@ -604,7 +604,7 @@ await test("a slow database doesn't keep the caller waiting at the end: Twilio g
 });
 
 await test("before an app calls someone: could an AI take it? The same answer as for a call, and nothing is opened", async () => {
-  const ask = async (p: any, n = 2) => (await aiReady("https://openpolsia.com/api/phone/c1/phone/live/_ai/ready?atOnce=" + n, p.env, "c1")).json();
+  const ask = async (p: any, n = 2) => (await aiReady("https://openpolsia.com/api/phone/c1/phone/live/_ai/ready?atOnce=" + n, p.env, { companyId: "c1", tier: "paid" })).json();
   const p = await platform();
   assert.deepEqual(await ask(p), { ok: true });
   assert.equal(p.row().id, undefined);
@@ -612,6 +612,10 @@ await test("before an app calls someone: could an AI take it? The same answer as
   await p.voice(1);
   assert.deepEqual(await ask(p, 1), { ok: false, why: "other AI calls are running" });
   for (const [o, why] of [[{ companies: "" }, /not available/], [{ wallet: 0.5 }, /wallet/], [{ cap: 5 }, /cap/]] as const) assert.match((await ask(await platform(o as any))).why, why);
+  const much = await platform();
+  for (let i = 0; i < PHONE_AI.readyPerDay; i += 100) await Promise.all(Array.from({ length: 100 }, () => ask(much)));
+  assert.deepEqual(await ask(much), { ok: false, why: "it was asked too often today" });
+  assert.deepEqual(await (await aiReady("https://openpolsia.com/_ai/ready", (await platform()).env, { companyId: "c1", tier: "free" })).json(), { ok: false, why: "it needs a saved card" });
   const none = await platform();
   none.db.exec("DELETE FROM phone_account");
   assert.match((await ask(none)).why, /phone isn't on/);
