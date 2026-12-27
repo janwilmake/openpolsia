@@ -1803,8 +1803,10 @@ async function decideActionCard(
 
 // ---------- Inbound email ----------
 
-/** Emails whose content a full-tool run may read: what the company sent and
- *  what the founder wrote. Everything else is from outside (untrusted). */
+/** Is this the company's own mail or the founder's, by who sent it (nobody
+ *  answers it with a reply card)? Not that every word in it is theirs: they
+ *  forward and quote what others wrote. What the AI gets is emailRead
+ *  (quoted-mail.ts). */
 export function isTrustedEmail(row: any, founderEmail?: string): boolean {
   if (row.origin === "sent" || row.origin === "founder") return true;
   if (row.origin) return false;
@@ -1832,6 +1834,8 @@ const folded = (line: string) =>
 const plainForm = (text: string) => text.normalize("NFKC").replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "");
 /** Does a line (in its plain form) read as one of our markers? */
 const isMarker = (line: string) => folded(line).includes("untrustedinput");
+/** ... or a line as it was written */
+export const markerLine = (line: string): boolean => isMarker(plainForm(line));
 
 /** Outside text made safe to put between markers: Unicode tricks removed
  *  (compatibility forms, invisible characters), every line that reads as
