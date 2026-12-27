@@ -663,7 +663,12 @@ export async function movedMeanwhile(db: D1Database, mode: StripeMode, from: str
   const o = event?.data?.object;
   const charge = o?.object === "charge" ? o.id : o?.charge;
   if (typeof charge === "string")
-    await db.batch(["stripe_charge", "stripe_dispute_lost", "stripe_fee_return_problem"].map((t) => db.prepare(`UPDATE ${t} SET company_id = ? WHERE company_id = ? AND mode = ? AND charge_id = ?`).bind(to, from, mode, charge)));
+    // (the tables by name, as above)
+    await db.batch([
+      db.prepare("UPDATE stripe_charge SET company_id = ? WHERE company_id = ? AND mode = ? AND charge_id = ?").bind(to, from, mode, charge),
+      db.prepare("UPDATE stripe_dispute_lost SET company_id = ? WHERE company_id = ? AND mode = ? AND charge_id = ?").bind(to, from, mode, charge),
+      db.prepare("UPDATE stripe_fee_return_problem SET company_id = ? WHERE company_id = ? AND mode = ? AND charge_id = ?").bind(to, from, mode, charge)
+    ]);
   await addRevenue(db, to, mode, event);
   const { results } = await db.prepare("SELECT month FROM stripe_fee_month WHERE company_id = ? AND mode = ? AND state = 'due'").bind(from, mode).all<{ month: string }>();
   for (const m of results ?? []) await markFeeMonthDue(db, to, mode, m.month);
