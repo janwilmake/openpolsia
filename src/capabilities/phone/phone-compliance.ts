@@ -380,12 +380,12 @@ async function sendBundle(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCred
 }
 
 /** The company's Trust Hub profile with these facts: made, or the one it has
- *  changed (a rejected one is sent again). f.address_sid: an address of its. */
-export async function putProfile(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, f: Record<string, string | string[]>, draft = false): Promise<PutBundle> {
-  const label = String(f.business_name);
+ *  changed (a rejected one is sent again). f.address_sid: an address of its.
+ *  label: what our record of it is called. */
+export async function putProfile(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, f: Record<string, string | string[]>, draft = false, label = String(f.business_name)): Promise<PutBundle> {
   let sid = (await records(env.DB, row.company_id, "profile")).at(-1)?.sid;
   if (!sid) {
-    const p = await twilio(creds, "POST", `${TWILIO_HOSTS.trusthub}/CustomerProfiles`, { FriendlyName: label.slice(0, 64), Email: await twilioMailTo(env, row), PolicySid: TRUST_POLICIES.secondaryProfile });
+    const p = await twilio(creds, "POST", `${TWILIO_HOSTS.trusthub}/CustomerProfiles`, { FriendlyName: String(f.business_name).slice(0, 64), Email: await twilioMailTo(env, row), PolicySid: TRUST_POLICIES.secondaryProfile });
     sid = p.sid as string;
     await save(env.DB, row.company_id, "profile", sid, label, p.status ?? "draft");
   }

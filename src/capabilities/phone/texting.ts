@@ -486,8 +486,8 @@ interface Run {
 }
 
 /** Every write of a run: only while the lease is still its own (which it makes longer). */
-async function put(r: Run, sets: Partial<Pick<TextingRow, "state" | "step" | "problem" | "facts_sealed" | "next_at">> = {}): Promise<void> {
-  const all = { ...sets, data: JSON.stringify(r.d), lease_until: nowIso(Date.now() + LEASE_MS), updated_at: nowIso(r.now) };
+async function put(r: Run, sets: Partial<Pick<TextingRow, "state" | "step" | "problem" | "facts_sealed" | "next_at" | "updated_at">> = {}): Promise<void> {
+  const all = { updated_at: nowIso(r.now), ...sets, data: JSON.stringify(r.d), lease_until: nowIso(Date.now() + LEASE_MS) };
   const keys = Object.keys(all);
   const w = await r.env.DB.prepare(`UPDATE phone_texting SET ${keys.map((k) => `${k} = ?`).join(", ")} WHERE company_id = ? AND lease = ?`)
     .bind(...Object.values(all), r.t.company_id, r.t.lease)
@@ -625,7 +625,8 @@ async function mail(r: Run): Promise<number> {
   // Only now: another email can take the place of one that waits
   if (r.d.ending && m.key === `ended:${r.d.ending.at}`) delete r.d.ending;
   else if (r.d.ending && m.key === `ending:${r.d.ending.at}`) r.d.ending.told = true;
-  await put(r);
+  // Our email isn't a change of theirs: the 90 days of what they filled in go on (/privacy)
+  await put(r, { updated_at: r.t.updated_at });
   return Infinity;
 }
 
@@ -809,7 +810,8 @@ async function business(r: Run, f: Facts): Promise<Next> {
       rep_business_title: f.role,
       rep_job_position: f.role,
       address_sid: a.sid
-    });
+      // Our record without the name: what they filled in is forgotten after 90 days (/privacy)
+    }, false, "texting, business");
     // Non-profit is a US thing at the carriers
     const m = p.problems ? p : await putA2pProfile(r.env, r.row, r.creds, p.sid, f.kind === "nonprofit" && f.country === "US" ? "non-profit" : "private");
     if (m.problems) throw notTaken("The business details aren't complete for the carriers.", evaluationSays(m.problems), "founder");

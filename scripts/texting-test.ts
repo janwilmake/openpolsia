@@ -1194,6 +1194,42 @@ await test("filled in and left for 90 days: forgotten; one that waits for the ca
   assert.match(readFileSync(join(ROOT, "public/privacy.html"), "utf8"), /Registering to text US numbers.*after 90 days/);
 });
 
+await test("waiting for credit: what was filled in is forgotten 90 days after the yes, however often it was tried since", async () => {
+  const { env, db } = await company({ wallet: 24 });
+  const from = Date.now();
+  await yes(env, facts(), from);
+  await textingTick(env, from);
+  db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'phone', -20000000, 'p:1', ?)`).run(new Date().toISOString());
+  tw.brands[0].status = "APPROVED";
+  for (let d = 1; d < 90; d++) await textingTick(env, from + d * DAY);
+  const t = await row(env);
+  assert.deepEqual([t.state, !!t.facts_sealed], ["wallet", true]);
+  assert.ok(t.updated_at > new Date(from + 80 * DAY).toISOString(), "tried since");
+  await textingTick(env, from + 90 * DAY + MIN);
+  assert.deepEqual([(await row(env)).facts_sealed, (await row(env)).texts], [null, "{}"]);
+});
+
+await test("refused and not sent again: forgotten 90 days after that; an email of ours in between doesn't make it longer", async () => {
+  const { env, db } = await company();
+  const from = Date.now();
+  await yes(env, facts(), from);
+  let now = await hours(env, from, 2);
+  tw.brands[0].status = "FAILED";
+  mailDown = true;
+  now = await hours(env, now, 3);
+  assert.equal((await row(env)).state, "fix");
+  // The email goes out days later
+  mailDown = false;
+  await textingTick(env, now + 5 * DAY);
+  assert.equal(emails.length, 1);
+  await textingTick(env, from + 89 * DAY);
+  assert.ok((await row(env)).facts_sealed);
+  await textingTick(env, from + 90 * DAY + 6 * HOUR);
+  assert.deepEqual([(await row(env)).facts_sealed, (await row(env)).texts], [null, "{}"]);
+  // Nor in our records of what is at Twilio
+  assert.doesNotMatch(JSON.stringify(q(db, "SELECT * FROM phone_texting")) + JSON.stringify(q(db, "SELECT * FROM phone_compliance")), OLD_OWNER);
+});
+
 await test("a Dutch company with a US number: why toll-free, that it is a second number, what its own number would cost and risk; live, the email gives the one step left", async () => {
   const { env } = await company();
   const site = { ...NL, website: "acme-widgets.com", go: "review" };
