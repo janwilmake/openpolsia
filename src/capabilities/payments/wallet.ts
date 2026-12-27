@@ -281,8 +281,9 @@ export const ALLOWANCE = { chunk: 200_000, lowWater: 50_000 } as const;
 /** One hold of the wallet (USD) and how close the cost may come to the limit
  *  before the next, for a company that cost this much this month: as much as
  *  it cost so far, from $0.20 up to WALLET.chunk. So a company that used a
- *  cent holds cents, and an owner with many small companies doesn't have the
- *  whole wallet held ($2 each) while nearly nothing is spent. */
+ *  cent holds about $0.20, not $2, and an owner with many small companies
+ *  doesn't have the whole wallet held while nearly nothing is spent. One
+ *  that used nothing holds nothing (CompanyWallet.wants). */
 export function holdStep(cost: number): { chunk: number; lowWater: number } {
   const chunk = Math.min(WALLET.chunk, Math.max(ALLOWANCE.chunk / 1e6, cost));
   return { chunk, lowWater: (chunk * WALLET.lowWater) / WALLET.chunk };
@@ -971,9 +972,15 @@ export class CompanyWallet {
   }
 
   /** Whether the budget should draw now: the wallet can give more and the
-   *  cost is close to the limit (holdStep). */
+   *  cost is close to the limit (holdStep). Never while the company used
+   *  nothing this month: a limit of 0 doesn't stop it then (usage.ts
+   *  status), and its first use draws before it is counted against the
+   *  limit (apps.ts usageStatus), so a company that used nothing holds
+   *  nothing (Jan, 27 Dec 2026: idle companies held $0.20 each until their
+   *  month closed). Stored files cost from the month's first second: a
+   *  company with any holds the first step, as one that used a cent. */
   wants(st: UsageStatus, now = Date.now()): boolean {
-    return !!st.wallet?.drawable && !this.unsure(now) && st.cost >= st.cap - holdStep(st.cost).lowWater;
+    return !!st.wallet?.drawable && !this.unsure(now) && st.cost > 0 && st.cost >= st.cap - holdStep(st.cost).lowWater;
   }
 
   /** Draw a hold: enough to get a step (holdStep) above the cost, within the

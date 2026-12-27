@@ -381,6 +381,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       // (the older weekly review, ended 24 Dec 2026: what is still stored)
       weeklyReview: await by("weekly_review"),
       businessFit: await by("business_fit"),
+      // How its setup plan went: each item, when planned, done or dropped (setup-measure.ts)
+      setupItems: await by("setup_item", "ORDER BY planned_at"),
       walletCap: await by("wallet_company"),
       // (a month someone in the team paid: what it was, not whose account)
       walletMonths: (await by("wallet_month")).map((m) => (m.user_id === userId ? m : { ...m, user_id: null })),
@@ -396,6 +398,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
         account: await by("phone_account"),
         numbers: await by("phone_number"),
         days: await by("phone_usage_day"),
+        // Registered for US texting (texting.ts); the facts themselves are at Twilio
+        texting: await by("phone_texting", "", ["facts_sealed", "lease", "data"]),
         // WhatsApp (whatsapp.ts): the sender, and when each contact last wrote
         whatsapp: await by("whatsapp_sender", "", ["signup_nonce", "otp_sealed"]),
         whatsappContacts: await by("whatsapp_window", "ORDER BY last_inbound_at")

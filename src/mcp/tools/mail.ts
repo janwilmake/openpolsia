@@ -1,6 +1,6 @@
 // Mail and cards: sendMail, readMail, listMail, proposeCard, listCards,
-// draftReply and markNoReply. Mail from outside comes between untrusted
-// markers (cards.ts).
+// draftReply and markNoReply. Mail from outside, and what the founder
+// forwards or quotes, comes between untrusted markers (quoted-mail.ts emailRead).
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { replyFromFor, resolveFrom, sendCompanyEmail, shortHash, singleAddress, verifiedMailDomains } from "../../capabilities/email/mail";
@@ -10,7 +10,8 @@ import { companyBrand } from "../../platform/brand";
 const DUPLICATE_MS = 10 * 60_000;
 import { COLD_MAIL_REFUSAL, CONTACTED_VIA_HINT, ELSEWHERE_LIMITS, blockForFounder, markSaidNo } from "../../capabilities/email/outreach";
 import { cardKindOf, editionsOf } from "../editions";
-import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, cardProposer, cleanPost, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../../platform/cards";
+import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, cardProposer, cleanPost, createCard, draftReply, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../../platform/cards";
+import { emailRead } from "../../capabilities/email/quoted-mail";
 import { YOUTUBE_PRIVACY } from "../../capabilities/social/post-settings";
 import { emailColleagues } from "../../capabilities/social/social-team";
 import { postCostNote } from "../../capabilities/social/post-approval";
@@ -82,8 +83,8 @@ export function mailTools(ctx: ToolContext) {
         const short = /^[0-9a-f]{8}$/i.test(id.trim()) ? [...sql.exec("SELECT * FROM email WHERE id LIKE ? LIMIT 2", `${id.trim().toLowerCase()}-%`)] : [];
         const email = short.length === 1 ? short[0] : [...sql.exec("SELECT * FROM email WHERE id = ?", id)][0];
         if (!email) return { error: "Email not found" };
-        // Mail from outside the company: its text inside untrusted markers
-        return isTrustedEmail(email, ctx.userEmail) ? email : emailForAI(email);
+        // Text from outside the company, also what the founder forwarded: inside untrusted markers
+        return emailRead(email, ctx.userEmail, true);
       }
     }),
 
@@ -98,7 +99,7 @@ export function mailTools(ctx: ToolContext) {
         const rows = needsReply
           ? waitingReplyEmails(sql, limit)
           : [...sql.exec("SELECT * FROM email ORDER BY created_at DESC LIMIT ?", limit)];
-        return { emails: rows.map((e: any) => (isTrustedEmail(e, ctx.userEmail) ? e : emailMeta(e))) };
+        return { emails: rows.map((e: any) => emailRead(e, ctx.userEmail, false)) };
       }
     }),
 
