@@ -1013,7 +1013,7 @@ await test("the terms of 2027-02-01-f: 2027-02-01-d (published, locked from its 
     // Calls with our own number (the Firmkit company's phone app, which records them)
     [/\n {6}<li id="calls"><strong>Calls with us\.<\/strong>[^\n]*<\/li>/, ""],
     [/\n {6}<li>Calls with us \(Firmkit\): the sound 30 days; [^\n]*<\/li>/, ""],
-    [/the AI models apps use, and those that write out our calls with you \(Workers AI\)/, "the AI models apps use (Workers AI)"],
+    [/the AI models apps use, and those that write out and sum up our calls with you \(Workers AI\)/, "the AI models apps use (Workers AI)"],
     [/, and the text of our calls with you when we use it there \(&ldquo;Calls with us&rdquo;\)/, ""],
     [/ to count the fee and to measure the setup plan \(see How long we keep it\)\./, " to count the fee."]
   ];
@@ -1022,6 +1022,7 @@ await test("the terms of 2027-02-01-f: 2027-02-01-d (published, locked from its 
   assert.match(raw("privacy-2027-02-01-f"), /when it was planned \(its place, and whether you, a teammate, a routine or our default chose it\), done or dropped, and two 14-day totals around it of the company's visitors, form submissions and payments \(how many, and what they brought per currency\)/);
   assert.match(raw("privacy-2027-02-01-f"), /Nothing about a visitor or customer: no names, emails or ids\. Until the company is deleted\./);
   const twilio = "; and the texts you asked us for (section 2, &ldquo;Texts from us&rdquo;), and our calls with you (&ldquo;Calls with us&rdquo;)";
+  for (const f of ["privacy-2027-02-01-f", "privacy-2027-02-01-e"]) assert.ok(raw(f).includes(twilio), `${f}: the Twilio line`);
   // Registering to text US numbers: there before it opens, so the version people read then has it
   // The cookies: every one named, op_start gone (the test below looks for them in the code)
   const cookies = /<h3>\d+\. Cookies<\/h3>\n[\s\S]*?(?=\n {4}<h3>)/;
