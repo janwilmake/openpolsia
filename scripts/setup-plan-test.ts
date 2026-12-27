@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { APP_ITEMS, defaultPlan, firstOpen, isSetupItem, itemState, noFacts, planLine, planRows, readSetupFacts, setupReport, SETUP_ITEM_IDS, SETUP_MAX, SETUP_MENU, type SetupFacts, type SetupItemId } from "../src/platform/setup-plan";
+import { APP_ITEMS, defaultPlan, firstOpen, hideItem, isSetupItem, itemState, noFacts, planChange, planLine, planOf, planRows, readPlans, readSetupFacts, savePlan, setupReport, SETUP_ITEM_IDS, SETUP_MAX, SETUP_MENU, type SetupFacts, type SetupItemId } from "../src/platform/setup-plan";
 import { BUSINESS_TYPES } from "../src/platform/business-fit";
 import { keptMilestones } from "../src/platform/founder-step";
 import { companyFunnelFacts, companySetupFacts } from "../src/platform/source-funnel";
@@ -51,6 +51,7 @@ function put(table: string, row: Record<string, unknown>) {
 const NOW = Date.parse("2026-12-26T12:00:00Z");
 const at = (days: number) => new Date(NOW - days * 86400_000).toISOString();
 const f = (o: Partial<SetupFacts> = {}): SetupFacts => ({ ...noFacts(), ...o });
+const q1 = (sql: string) => ({ ...(main.prepare(sql).all() as any[])[0] });
 
 await test("the menu: 22 items, each with its words, what marks it done and a skill that exists (voice: a setting, no skill)", () => {
   assert.equal(SETUP_ITEM_IDS.length, 22);
@@ -313,6 +314,81 @@ await test("/admin/setup: companies used in the last 30 days with their type's d
   assert.ok(html.includes("&lt;b&gt;x&lt;/b&gt;") && !html.includes("<b>x</b>"));
   assert.ok(html.includes("○ booking"));
   assert.match(adminSetupHTML(null), /Not available/);
+});
+
+// ---------- Stored (migration 0208) ----------
+
+await test("planChange: 1 to 8 items of the menu, each once, an id or {item, why}; the why one line and cut; null is the default again", () => {
+  assert.deepEqual(planChange(["site", { item: "booking", why: "  customers\nbook by phone " }, { item: "phone" }]), { items: [{ item: "site" }, { item: "booking", why: "customers book by phone" }, { item: "phone" }] });
+  assert.deepEqual(planChange(null), { items: null });
+  assert.deepEqual(planChange([]), { items: [] }, "no plan: a holding, an internal tool");
+  assert.match((planChange("site") as any).error, /up to 8/);
+  assert.match((planChange(SETUP_ITEM_IDS.slice(0, 9)) as any).error, /at most 8/);
+  assert.match((planChange(["site", "tiktok-shop"]) as any).error, /"tiktok-shop" isn't on the menu\. The menu: site, form, /);
+  assert.match((planChange([{ item: "__proto__" }]) as any).error, /isn't on the menu/);
+  assert.match((planChange([{ why: "x" }]) as any).error, /null isn't on the menu/);
+  assert.match((planChange(["site", { item: "site", why: "again" }]) as any).error, /site twice/);
+  assert.equal(((planChange([{ item: "ads", why: "w".repeat(500) }]) as any).items[0].why as string).length, 120);
+  assert.deepEqual(planChange([{ item: "ads", why: { a: 1 } }]), { items: [{ item: "ads" }] }, "a why that isn't text: none");
+  assert.equal(Array.from((planChange([{ item: "ads", why: "😀".repeat(200) }]) as any).items[0].why as string).length, 120, "whole emoji");
+  assert.ok((planChange([{ item: { deep: "x".repeat(10_000) } }]) as any).error.length < 600, "a huge item isn't echoed");
+});
+
+await test("savePlan, hideItem, readPlans, planOf: the AI's plan over the whole list, a click per item and its undo, the default otherwise; a company not found isn't there", async () => {
+  main.exec(`UPDATE "company" SET name = 'Canal Cuts' WHERE id = 'c1'`);
+  let plans = await readPlans(DB, ["c1", "c3", "nope"]);
+  assert.deepEqual([...plans.keys()].sort(), ["c1", "c3"]);
+  assert.deepEqual(plans.get("c1"), { items: defaultPlan("salon"), by: "default", source: null, at: null, hidden: {} });
+  assert.ok(plans.get("c3")!.items.some((p) => p.item === "orders"), "the default where Stripe takes no businesses");
+  assert.deepEqual(await savePlan(DB, "c1", [{ item: "booking", why: "customers book by phone" }, { item: "whatsapp" }], "routine", NOW), { ok: true });
+  plans = await readPlans(DB, ["c1"]);
+  assert.deepEqual(plans.get("c1"), { items: [{ item: "booking", why: "customers book by phone" }, { item: "whatsapp" }], by: "ai", source: "routine", at: new Date(NOW).toISOString(), hidden: {} });
+  assert.deepEqual(await hideItem(DB, "c1", "whatsapp", true, NOW), { ok: true });
+  assert.deepEqual(await hideItem(DB, "c1", "ads", true, NOW), { ok: true });
+  assert.deepEqual((await readPlans(DB, ["c1"])).get("c1")!.hidden, { whatsapp: new Date(NOW).toISOString(), ads: new Date(NOW).toISOString() });
+  assert.deepEqual(await hideItem(DB, "c1", "ads", false), { ok: true });
+  assert.deepEqual(await hideItem(DB, "c1", "nope\"]", true), { error: "Not an item of the menu." });
+  assert.match((await hideItem(DB, "nope", "ads", true) as any).error, /No such company/);
+  assert.match((await savePlan(DB, "nope", ["site"], "founder") as any).error, /No such company/);
+  assert.match((await savePlan(DB, "c1", ["site", "site"], "founder") as any).error, /site twice/, "savePlan checks again");
+  const one = (await planOf({ DB }, { id: "c1", user_id: "u1" }))!;
+  assert.equal(one.line, "○ booking: customers book by phone · – whatsapp: not for us");
+  assert.deepEqual([one.by, one.source], ["ai", "routine"]);
+  assert.equal(await planOf({ DB }, { id: "nope", user_id: "u1" }), null);
+  // The whole undone: back to the default, the clicks kept
+  await hideItem(DB, "c1", "whatsapp", false);
+  assert.equal(q1("SELECT setup_hidden AS h FROM company WHERE id = 'c1'").h, null, "nothing hidden: no JSON left");
+  await savePlan(DB, "c1", null, "founder");
+  assert.deepEqual(q1("SELECT setup_plan, setup_source, setup_at FROM company WHERE id = 'c1'"), { setup_plan: null, setup_source: null, setup_at: null });
+  assert.equal((await readPlans(DB, ["c1"])).get("c1")!.by, "default");
+  // A stored item the menu no longer has is left out; a broken row is the default
+  main.exec(`UPDATE "company" SET setup_plan = '[{"item":"fax"},{"item":"phone","why":"x"}]', setup_hidden = '{"fax":"x","phone":1}' WHERE id = 'c1'`);
+  assert.deepEqual((await readPlans(DB, ["c1"])).get("c1")!.items, [{ item: "phone", why: "x" }]);
+  assert.deepEqual((await readPlans(DB, ["c1"])).get("c1")!.hidden, {});
+  main.exec(`UPDATE "company" SET setup_plan = '{', setup_hidden = NULL WHERE id = 'c1'`);
+  assert.equal((await readPlans(DB, ["c1"])).get("c1")!.by, "default");
+  // A broken click list: read as none, and the next click starts it again
+  for (const bad of ["{", "[1]"]) {
+    main.prepare(`UPDATE "company" SET setup_hidden = ? WHERE id = 'c1'`).run(bad);
+    assert.deepEqual(await hideItem(DB, "c1", "ads", true, NOW), { ok: true }, bad);
+    assert.deepEqual((await readPlans(DB, ["c1"])).get("c1")!.hidden, { ads: new Date(NOW).toISOString() }, bad);
+  }
+  // No plan (a holding): its own, empty
+  assert.deepEqual(await savePlan(DB, "c1", [], "founder", NOW), { ok: true });
+  const none = (await planOf({ DB }, { id: "c1", user_id: "u1" }))!;
+  assert.deepEqual([none.items, none.by, none.line], [[], "ai", ""]);
+  main.exec(`UPDATE "company" SET setup_plan = NULL, setup_source = NULL, setup_at = NULL, setup_hidden = NULL WHERE id = 'c1'`);
+});
+
+await test("before migration 0208: every company its default, a write says it isn't on yet", async () => {
+  const old = new DatabaseSync(":memory:");
+  for (const f of readdirSync(join(ROOT, "migrations")).filter((f) => f.endsWith(".sql") && f < "0208").sort()) old.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
+  old.exec(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u', 'U', 'u@example.com', 1, '', ''); INSERT INTO "company" (id, user_id, name, method, slug, created_at) VALUES ('c', 'u', 'C', 'describe', 'c', '')`);
+  const OLD = { prepare: (q: string) => ({ bind: (...a: any[]) => ({ all: async () => ({ results: old.prepare(q).all(...a.map(conv)) }), run: async () => ({ meta: { changes: Number(old.prepare(q).run(...a.map(conv)).changes) } }) }) }) } as unknown as D1Database;
+  assert.equal((await readPlans(OLD, ["c"])).get("c")!.by, "default");
+  assert.match((await savePlan(OLD, "c", [{ item: "site" }], "founder") as any).error, /isn't on yet/);
+  assert.deepEqual(await savePlan(OLD, "c", "nope", "founder"), planChange("nope"), "refused before it is tried");
+  assert.match((await hideItem(OLD, "c", "site", true) as any).error, /isn't on yet/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
