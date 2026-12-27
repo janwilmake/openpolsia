@@ -298,7 +298,9 @@ export const SETUP_MENU_TEXT = `The menu: ${SETUP_ITEM_IDS.join(", ")}`;
 export const POSTS_ITEMS: readonly SetupItemId[] = ["socials", "whatsapp", "ads"];
 export const SETUP_MENU_TEXT_NO_POSTS = `The menu: ${SETUP_ITEM_IDS.filter((i) => !POSTS_ITEMS.includes(i)).join(", ")}`;
 
-export const SETUP_PLAN_LINE = `Setup plan: each company has one, up to ${SETUP_MAX} items of a fixed menu in priority order, each with a line on why it matters for this business. whoami and companyOverview have it as setupPlan (✓ done, … begun, ○ open, – later: the founder said not for us), as does an answer that just finished an item. Done is read from the company's data: never say an item is done because you think so. Write it with updateCompany setup (the whole list, the most important first) at the end of the interview, once you know the business, and again when you learn more (the weekly review, grow, or when the founder asks); a scheduled run may too (source routine). Leave out what the company has elsewhere (a phone or email it already uses) or doesn't need; [] only for a holding or an internal tool; null brings back its type's default. ${SETUP_MENU_TEXT} (payments: by Stripe; orders: only where Stripe takes no businesses, never both). nextStep stays the one step to offer.`;
+/** Socials per channel (social-channels.ts), in SETUP_PLAN_LINE; an edition without posts leaves it out (mcp.ts IN_PASSING) */
+export const SETUP_SOCIALS_TEXT = ` For socials give channels, each with need and why: personal (the founder's own account is fine), company-later (personal counts for now; the company's own once there are customers or ads), company (only the company's own counts, e.g. a salon's Instagram, a Facebook Page) or no; setupPlan then says per channel what is connected and the next step. Accounts are never made for the founder: walk them through it.`;
+export const SETUP_PLAN_LINE = `Setup plan: each company has one, up to ${SETUP_MAX} items of a fixed menu in priority order, each with a line on why it matters for this business. whoami and companyOverview have it as setupPlan (✓ done, … begun, ○ open, – later: the founder said not for us), as does an answer that just finished an item. Done is read from the company's data: never say an item is done because you think so. Write it with updateCompany setup (the whole list, the most important first) at the end of the interview, once you know the business, and again when you learn more (the weekly review, grow, or when the founder asks); a scheduled run may too (source routine). Leave out what the company has elsewhere (a phone or email it already uses) or doesn't need; [] only for a holding or an internal tool; null brings back its type's default. ${SETUP_MENU_TEXT} (payments: by Stripe; orders: only where Stripe takes no businesses, never both).${SETUP_SOCIALS_TEXT} nextStep stays the one step to offer.`;
 
 // ---------- Stored (migration 0208): on the company's row ----------
 
@@ -341,12 +343,17 @@ export function planChange(v: unknown): { items: PlanItem[] | null } | { error: 
       if ("error" in ch) return ch;
       if (ch.channels.length) channels = ch.channels;
     }
+    // (socials is whose account per channel: the eval saw a shop's plan without them)
+    if (item === "socials" && !channels) return { error: SOCIALS_NEED_CHANNELS };
     items.push({ item, ...(why ? { why } : {}), ...(channels ? { channels } : {}) });
   }
   // (one way to take money: the eval saw both in a bakery's and a shop's plan)
   if (items.some((p) => p.item === "payments") && items.some((p) => p.item === "orders")) return { error: "setup: payments or orders, not both. payments: by Stripe; orders: only where Stripe takes no businesses" };
   return { items };
 }
+
+/** socials without its channels: refused (a stored one without them still reads, as one working account) */
+export const SOCIALS_NEED_CHANNELS = 'setup: socials needs its channels: {item: "socials", why, channels: [{channel, need, why}]}, need: personal, company-later, company or no (e.g. a salon\'s instagram: company; a SaaS founder\'s x: personal)';
 
 /** A stored plan, as far as it is still the menu's (an item since removed is
  *  left out; none left: the default); [] no plan; null: none */
