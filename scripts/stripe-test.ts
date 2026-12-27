@@ -125,6 +125,7 @@ d1db.exec(`
   CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, app_name TEXT, env TEXT NOT NULL DEFAULT 'production', status TEXT, ssl_status TEXT, active_at TEXT, verified_at TEXT, cf_id TEXT, created_at TEXT, is_primary INTEGER, added_by TEXT);
 `);
 d1db.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
+d1db.exec(readFileSync(join(ROOT, "migrations/0010_alert_log.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0028_stripe_revenue.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0029_stripe_app_rules.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0032_stripe_webhook_problem.sql"), "utf8"));
