@@ -4,7 +4,7 @@
 // the forest green, Georgia headings, rounded cards; light or dark with
 // the system) in a stylesheet of its own; the secret link pages' headers
 // (pages/mcp-secret.ts): no script (but on /billing itself the chart's
-// tooltip and the company picker, by their hashes: BILLING_CHART_HEADERS), nothing from elsewhere, never framed or
+// tooltip, the company picker and #limits, by their hashes: BILLING_CHART_HEADERS), nothing from elsewhere, never framed or
 // cached, no referrer; the form may go on to Stripe only.
 // The founder's money (finances.ts) on the same page: every company they
 // own (/billing), or one (/billing?company=<slug>), with ?month= for the
@@ -25,11 +25,11 @@ import { recurringTotals, usedThisMonth, type FinCompany, type Finances, type Re
 import type { RevenueLine } from "../stripe-connect";
 import type { DailyCharts } from "../daily-costs";
 import { declinedNow, whenText, type FailedRecharge } from "../billing-cycle";
-import { ALLOWANCE, WALLET } from "../wallet";
 import { mandateBox } from "../agent-mandate";
 import { DAILY_CHART_CSS, DAILY_CHART_SCRIPT_HASH, dailyChartsHTML, type ChartLinks } from "./daily-chart";
 import { PICTURE_IMG_SRC } from "../../../platform/picture";
 import { CHEVRON, PROMPT_MENU_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, promptMenu } from "../../../platform/pages/routines-button";
+import { POPUP_CSS } from "../../../platform/pages/personal-socials";
 import { EU_MARK_CSS, euMark } from "../../../platform/pages/eu-mark";
 
 /** The page's headers: the form posts here, and goes on to Stripe's
@@ -51,12 +51,18 @@ export const COMPANY_PICK_SCRIPT_HASH = "sha256-Fm2Ua9SlyGbjlwDUeiqJo/DbKjKr8y9m
  *  with AI copies its prompt and closes; finances-test.ts checks it). */
 export const PROMPT_MENU_SCRIPT_HASH = "sha256-LmwGixtOR0o5jOkxaQ3fCLoT/0VA+qiI5pfcv0jZz2c=";
 
-/** /billing and one company's: the charts' tooltip, the company picker
+/** /billing#limits (the emails about the limit): the limits open at once.
+ *  Without script or popover: Change limit is on the page. */
+export const LIMITS_SCRIPT = `(function(){var l=document.getElementById("limits");function o(){if(l&&l.showPopover&&location.hash==="#limits"&&!l.matches(":popover-open"))l.showPopover()}o();addEventListener("hashchange",o)})();`;
+/** CSP's hash of LIMITS_SCRIPT (finances-test.ts checks it). */
+export const LIMITS_SCRIPT_HASH = "sha256-LPsKGequm1si8nfViYkzQzMY+QLB7FecYybql4V+JEU=";
+
+/** /billing and one company's: the charts' tooltip, the company picker, #limits
  *  and Edit with AI's menu, by their hashes (pages/daily-chart.ts, above);
  *  every other billing page runs none. */
 export const BILLING_CHART_HEADERS: Record<string, string> = {
   ...BILLING_PAGE_HEADERS,
-  "Content-Security-Policy": BILLING_PAGE_HEADERS["Content-Security-Policy"].replace("default-src 'none';", `default-src 'none'; script-src '${DAILY_CHART_SCRIPT_HASH}' '${COMPANY_PICK_SCRIPT_HASH}' '${PROMPT_MENU_SCRIPT_HASH}';`)
+  "Content-Security-Policy": BILLING_PAGE_HEADERS["Content-Security-Policy"].replace("default-src 'none';", `default-src 'none'; script-src '${DAILY_CHART_SCRIPT_HASH}' '${COMPANY_PICK_SCRIPT_HASH}' '${LIMITS_SCRIPT_HASH}' '${PROMPT_MENU_SCRIPT_HASH}';`)
 };
 
 const STYLE = `
@@ -96,16 +102,18 @@ h3 small{font-family:var(--sans);font-weight:400;font-size:13px;color:var(--mute
 .sum{display:grid;grid-template-columns:auto 1fr;gap:28px;align-items:center}
 .k{display:block;font-size:13px;color:var(--muted)}
 .big{display:block;font-family:var(--serif);font-size:40px;font-weight:700;letter-spacing:-.8px;line-height:1.1;font-variant-numeric:tabular-nums}
-.sum small{display:block;font-size:12.5px;color:var(--amber);margin-top:2px}
 .stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
-.stats.two{grid-template-columns:repeat(2,minmax(0,1fr))}
 .stats.four{grid-template-columns:repeat(4,minmax(0,1fr))}
-.stats.auto{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
-.stats.auto dd{white-space:normal}
 .big.low{color:var(--amber)}
 .sum{row-gap:12px}
-.sum>.msg,.sum>.note,.sum>.res{grid-column:1/-1;margin:0}
-.res table{margin-top:6px}
+/* Available to spend: the number, the rest in its tooltip */
+.av-n{display:inline-block;cursor:help;border-radius:8px}
+.av-n:focus-visible{outline:2px solid var(--forest);outline-offset:4px}
+.av-n .k svg{width:13px;height:13px;margin-left:5px;vertical-align:-2px}
+.avail>small{display:block;font-size:12.5px;color:var(--amber);margin-top:2px}
+.avail>.msg{margin:12px 0 0}
+.avail .dc-tip>span{margin-top:6px}
+#limits .row{margin-top:14px}
 .card.alert{border-color:var(--amber);background:var(--warn);margin-bottom:16px}
 .card.alert p+p,.card.alert p+form{margin-top:10px}
 .stats dt{font-size:13px;color:var(--muted)}
@@ -191,13 +199,13 @@ h3 small a{color:var(--forest)}
 @media (max-width:680px){
   .wrap{padding:0 18px}
   .sum{grid-template-columns:1fr;gap:16px}
-  .stats,.stats.four,.stats.auto{grid-template-columns:1fr 1fr}
+  .stats,.stats.four{grid-template-columns:1fr 1fr}
   .grid{grid-template-columns:1fr}
   .card{padding:18px}
   td.w{white-space:normal}
   table.co td:nth-child(2),table.co th:nth-child(2){display:none}
 }
-@media (max-width:380px){.stats,.stats.two,.stats.four{grid-template-columns:1fr}}${DAILY_CHART_CSS}${EU_MARK_CSS}
+@media (max-width:380px){.stats,.stats.four{grid-template-columns:1fr}}${DAILY_CHART_CSS}${POPUP_CSS}${EU_MARK_CSS}
 ${PROMPT_MENU_CSS}`;
 
 /** A page in the site's look: the menu (account-nav.ts; brand none: the mark
@@ -243,9 +251,9 @@ export interface BillingV3View {
   maxLimitUsd: number;
   /** Of the balance: what companies' open holds keep (wallet.ts
    *  walletNumbers), what is left to spend, and the holds per company
-   *  (reservedByCompany). Unset: the balance alone (older callers). */
-  reservedUsd?: number;
-  availableUsd?: number;
+   *  (reservedByCompany; unset: not read). */
+  reservedUsd: number;
+  availableUsd: number;
   reserved?: { name: string; usd: number }[];
   /** A declined auto-recharge not paid yet (billing-state.ts). charge: as
    *  Stripe has it (declinedStripe.failedRecharge), null when it couldn't be
@@ -301,18 +309,6 @@ export function billingV3HTML(v: BillingV3View, brand: Brand = DEFAULT_BRAND): s
   const m = usd;
   const row = (k: string, val: string, cls = "") => `<tr${cls ? ` class="${cls}"` : ""}><td>${escapeHtml(k)}</td><td>${val}</td></tr>`;
   const bad = v.failed ? failedHTML(v) : v.paused ? `<p class="msg warn">${escapeHtml(v.paused)}</p>` : "";
-  const split = v.availableUsd !== undefined;
-  const reservedUsd = v.reservedUsd ?? 0;
-  const available = v.availableUsd ?? v.balanceUsd;
-  // (a founder with nothing yet, no card, balance or hold: no warning)
-  const low = split && available < Math.max(v.belowUsd, 0.01) && (!!v.card || !!v.failed || reservedUsd > 0 || v.balanceUsd !== 0);
-  const summary = `<section class="card sum">
-<div><span class="k">${split ? "Available to spend" : "Wallet"}</span><b class="big${low ? " low" : ""}">${m(available)}</b>${v.expiring && !split ? `<small>${m(v.expiring.usd)} expires ${escapeHtml(v.expiring.firstOn)}</small>` : ""}</div>
-<dl class="stats auto">
-${split ? `<div><dt>Balance</dt><dd>${m(v.balanceUsd)}</dd>${v.expiring ? `<small>${m(v.expiring.usd)} expires ${escapeHtml(v.expiring.firstOn)}</small>` : ""}</div>\n<div><dt>Reserved</dt><dd>${m(reservedUsd)}</dd></div>\n` : ""}${v.toppedUp ? "" : `<div><dt>Free this month</dt><dd>${m(v.allowance.usedUsd)} of ${m(v.allowance.usd)}</dd>${bar(v.allowance.usedUsd, v.allowance.usd)}</div>\n`}<div><dt>Spent this month</dt><dd>${m(v.spentUsd)} of ${m(v.monthlyLimitUsd)}</dd>${bar(v.spentUsd, v.monthlyLimitUsd)}</div>
-<div><dt>Card</dt><dd>${v.card ? escapeHtml(v.card) : "none"}</dd></div>
-</dl>
-${split ? reservedHTML(v, available, low) : ""}</section>`;
   const card = `<section class="card" id="add-card">
 <h3>${v.card ? "Top up and auto-recharge" : "Add a card"}</h3>
 <form method="post" action="/billing"><input type="hidden" name="op" value="topup">
@@ -321,13 +317,6 @@ ${split ? reservedHTML(v, available, low) : ""}</section>`;
 ${v.card ? "" : `<div class="row">${mandateBox(brand)}</div>\n`}${v.card && v.failed ? `<p class="note">The card you pay with becomes your main card.</p>\n` : ""}<div class="row"><button type="submit"${v.card ? ` class="sec"` : ""}>${v.card ? "Pay" : "Add card"}</button></div>
 </form>
 ${v.card ? `<div class="row"><span class="muted">Auto-recharge ${v.autoOn ? `on: below ${m(v.belowUsd)}, add ${m(v.amountUsd)}` : "off"}</span><span class="acts"><form method="post" action="/billing"><input type="hidden" name="op" value="auto"><input type="hidden" name="on" value="${v.autoOn ? "0" : "1"}"><button type="submit" class="sec sm">${v.autoOn ? "Turn off" : "Turn on"}</button></form></span></div>` : ""}
-</section>`;
-  const limits = `<section class="card">
-<h3>Limits</h3>
-<form method="post" action="/billing"><input type="hidden" name="op" value="limits">
-<div class="kv"><span>Monthly limit</span>${moneyInput("Monthly limit (USD)", `name="monthly" type="number" min="0" max="${v.maxLimitUsd}" value="${v.monthlyLimitUsd}"`)}</div>
-<div class="kv"><span>One purchase by your AI</span>${moneyInput("One purchase by your AI (USD)", `name="purchase" type="number" min="0" max="${v.maxLimitUsd}" value="${v.purchaseLimitUsd}"`)}</div>
-<div class="row"><button type="submit" class="sec">Save limits</button></div></form>
 </section>`;
   const companies = v.fin
     ? paidForHTML(v.fin)
@@ -344,12 +333,12 @@ ${v.card ? `<div class="row"><span class="muted">Auto-recharge ${v.autoOn ? `on:
     `<div class="head"><h1>Billing</h1></div>
 ${v.fin ? companyBar(v.fin, v.eu) : ""}
 ${v.done ? `<p class="msg">${escapeHtml(v.done)}</p>` : ""}${bad}${v.fin ? alertsHTML(v.fin) : ""}
-${summary}
+${availableHTML(v)}
 ${cardsHTML(v)}
-${dailyChartsHTML(v.daily, chartLinks(null))}
+${dailyChartsHTML(v.daily, chartLinks(null), monthOfLimitHTML(v))}
 ${v.fin ? companies : ""}
-${monthlyHTML(v, brand)}
-<div class="grid">${card}${limits}</div>
+<div class="grid">${monthlyHTML(v, brand)}
+${card}</div>
 ${v.fin ? historyHTML(v.fin) + recurringHTML(v.fin) + usage : usage}`,
     brand,
     links,
@@ -406,13 +395,18 @@ ${
 </section>`;
 }
 
-/** Under the balance: what "reserved" is, a warning when little or nothing
- *  is left to spend, and what each company keeps (largest first, the rest
- *  in one line). */
-function reservedHTML(v: BillingV3View, available: number, low: boolean): string {
+/** The first card: what is left to spend. Its tooltip (the charts': hover,
+ *  tap or focus) has the rest: the balance, what is reserved and by which
+ *  companies (largest first, the rest in one line), in a few words why. On
+ *  the card itself only what needs the founder: credit about to expire,
+ *  little or nothing left. */
+function availableHTML(v: BillingV3View): string {
   const m = usd;
-  const r = v.reservedUsd ?? 0;
+  const available = v.availableUsd;
+  const r = v.reservedUsd;
   const cents = (n: number) => Math.round(n * 100);
+  // (a founder with nothing yet, no card, balance or hold: no warning)
+  const low = available < Math.max(v.belowUsd, 0.01) && (!!v.card || !!v.failed || r > 0 || v.balanceUsd !== 0);
   let warn = "";
   if (low) {
     const head =
@@ -428,16 +422,33 @@ function reservedHTML(v: BillingV3View, available: number, low: boolean): string
         : " Top up below; until then your companies' apps stop once they've used what they reserved.";
     warn = `<p class="msg warn">${escapeHtml(head + tail)}</p>`;
   }
-  const what = `<p class="note">Reserved: money your companies have set aside for this month's use (and last month's, until it closes) that isn't booked yet. Once a company has used its included amount, it sets aside ${m(ALLOWANCE.chunk / 1e6)} at first, then a little more at a time (at most ${m(WALLET.chunk)}) as its use grows, never past its monthly cap or what you have. What it used is booked once a day; what it didn't use comes back when the month closes, ${WALLET.closeDays} days after it ends.</p>`;
   const list = v.reserved ?? [];
   const shown = list.length > RESERVED_ROWS + 1 ? list.slice(0, RESERVED_ROWS) : list;
   const rest = list.slice(shown.length);
-  const rows = shown.map((c) => `<tr><td>${escapeHtml(c.name)}</td><td>${m(c.usd)}</td></tr>`).join("") + (rest.length ? `<tr><td>${rest.length} other companies</td><td>${m(rest.reduce((s, c) => s + c.usd, 0))}</td></tr>` : "");
-  const table = list.length ? `<details class="pays res"${low ? " open" : ""}><summary>Reserved per company</summary><table class="tight">${rows}</table></details>` : "";
-  return `${warn}${what}${table}`;
+  const li = (k: string, val: string, sub = "") => `<li><span>${escapeHtml(k)}</span><span>${val}</span>${sub}</li>`;
+  const per = shown.map((c) => li(c.name, m(c.usd))).join("") + (rest.length ? li(`${rest.length} other companies`, m(rest.reduce((s, c) => s + c.usd, 0))) : "");
+  return `<section class="card dc avail">
+<div class="av-n" tabindex="0" role="button" aria-label="Available to spend: ${m(available)}" aria-describedby="avail" data-tip="avail"><span class="k">Available to spend${INFO}</span><b class="big${low ? " low" : ""}">${m(available)}</b></div>
+${v.expiring ? `<small>${m(v.expiring.usd)} expires ${escapeHtml(v.expiring.firstOn)}</small>\n` : ""}${warn}<div class="dc-tip" id="avail" role="tooltip" hidden><ul>${li("Balance", m(v.balanceUsd))}${li("Reserved", m(r), per ? `<ul class="sub">${per}</ul>` : "")}${v.toppedUp ? "" : li("Free this month", `${m(v.allowance.usedUsd)} of ${m(v.allowance.usd)}`)}</ul><span>Reserved: set aside for your companies' use, not booked yet. What they don't use comes back.</span></div>
+</section>`;
 }
-/** Companies named in Reserved per company; the rest in one line */
+/** Companies named under Reserved; the rest in one line */
 const RESERVED_ROWS = 5;
+const INFO = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.5v3.5M8 5v.01"/></svg>`;
+
+/** In Cost per day: this month's cost of the monthly limit (one sum:
+ *  agent-spend.ts SPENT, which the chart adds up to), Change limit after
+ *  it, and the window that opens: both limits (op limits). */
+function monthOfLimitHTML(v: BillingV3View): string {
+  const whole = (n: number) => (n % 1 ? usd(n) : `$${n}`);
+  return `<p class="dc-sum">This month: <b>${usd(v.spentUsd)}</b> of ${whole(v.monthlyLimitUsd)} <button type="button" class="link" popovertarget="limits">Change limit</button></p>${bar(v.spentUsd, v.monthlyLimitUsd)}
+<div popover class="sop" id="limits" role="dialog" aria-labelledby="limits-h"><div class="soh"><h2 id="limits-h">Limits</h2><button type="button" class="sec sm" popovertarget="limits" popovertargetaction="hide">Close</button></div>
+<form method="post" action="/billing"><input type="hidden" name="op" value="limits">
+<div class="kv"><span>Monthly limit</span>${moneyInput("Monthly limit (USD)", `name="monthly" type="number" min="0" max="${v.maxLimitUsd}" value="${v.monthlyLimitUsd}" autofocus`)}</div>
+<div class="kv"><span>One purchase by your AI</span>${moneyInput("One purchase by your AI (USD)", `name="purchase" type="number" min="0" max="${v.maxLimitUsd}" value="${v.purchaseLimitUsd}"`)}</div>
+<div class="row"><button type="submit">Save limits</button></div></form></div>
+<script>${LIMITS_SCRIPT}</script>`;
+}
 
 /** The one place for cards and billing details: which card pays for what,
  *  each with its change. */

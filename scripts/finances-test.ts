@@ -32,7 +32,7 @@ import { declinedStripe, whenText } from "../src/capabilities/payments/billing-c
 import { createHash } from "node:crypto";
 import { CHART_SERIES, dailyChartsOf } from "../src/capabilities/payments/daily-costs";
 import { DAILY_CHART_SCRIPT, DAILY_CHART_SCRIPT_HASH, dailyChartsHTML, paidChartHTML, salesChartHTML } from "../src/capabilities/payments/pages/daily-chart";
-import { COMPANY_PICK_SCRIPT, COMPANY_PICK_SCRIPT_HASH, PROMPT_MENU_SCRIPT_HASH, billingCompanyHTML, billingV3HTML } from "../src/capabilities/payments/pages/billing";
+import { COMPANY_PICK_SCRIPT, COMPANY_PICK_SCRIPT_HASH, LIMITS_SCRIPT, LIMITS_SCRIPT_HASH, PROMPT_MENU_SCRIPT_HASH, BILLING_CHART_HEADERS, billingCompanyHTML, billingV3HTML } from "../src/capabilities/payments/pages/billing";
 import { accountPageHTML, companyPageHTML, dashboardHTML } from "../src/platform/pages/account-pages";
 import { spendLimits } from "../src/capabilities/payments/agent-spend";
 import { ROUTINES_SCRIPT } from "../src/platform/pages/routines-button";
@@ -228,8 +228,7 @@ await test("the overview: a company picker (all, then Ada's companies by name), 
   new Function(COMPANY_PICK_SCRIPT);
   for (const not of ['class="cos" aria-label="Companies"', "<h3>Companies", "<h3>Wallet use", "Bobco", "bobco.test", "+15550100004", "$99.00", "$9.00", "$70.00", "$44.00", "$777.00", "sandbox.test", "gone.test", "+15550100003"]) assert.ok(!html.includes(not), `not shown: ${not}`);
   // The month: Acme's apps and phone, =Sum's apps, a former company's (unnamed)
-  assert.match(html, /<dt>Spent this month<\/dt><dd>\$5\.32 of/);
-  assert.match(html, /<p class="dc-sum"><b>\$5\.32<\/b> this month<\/p>/);
+  assert.match(html, /<p class="dc-sum">This month: <b>\$5\.32<\/b> of \$100 <button type="button" class="link" popovertarget="limits">Change limit<\/button><\/p>/);
   assert.match(html, /<i style="background:var\(--s0\)"><\/i>Acme<b>\$4\.47<\/b>/);
   assert.match(html, /<\/i>Former companies<b>\$0\.75<\/b>/);
 });
@@ -259,7 +258,7 @@ await test("the menu: the same markup on /dashboard, a company's page, /billing,
   const brand = brandOfHost("openpolsia.com");
   const company = { id: "c1", slug: "acme", name: "Acme <b>", role: "owner", domains: [], parked: [], apps: [], repos: [], people: [] } as any;
   const fin = { companies: [{ id: "c1", slug: "acme", name: "Acme <b>" }], company: { id: "c1", slug: "acme", name: "Acme <b>" }, recurring: [], payments: [], uses: [], sales: [], alerts: [] };
-  const billing = { email, me, approvals: 2, card: null, autoOn: false, belowUsd: 5, amountUsd: 20, balanceUsd: 0, allowance: { usd: 2, usedUsd: 0 }, purchaseLimitUsd: 50, monthlyLimitUsd: 100, spentUsd: 0, maxLimitUsd: 1000, failed: null, paused: null, companies: [], statement: null };
+  const billing = { email, me, approvals: 2, card: null, autoOn: false, belowUsd: 5, amountUsd: 20, balanceUsd: 0, reservedUsd: 0, availableUsd: 0, allowance: { usd: 2, usedUsd: 0 }, purchaseLimitUsd: 50, monthlyLimitUsd: 100, spentUsd: 0, maxLimitUsd: 1000, failed: null, paused: null, companies: [], statement: null };
   const pages: [string, string][] = [
     ["/dashboard", dashboardHTML({ email, me, brand, companies: [company], approvals: 2 })],
     ["/dashboard/<company>", companyPageHTML({ email, me, brand, company, approvals: 2 })],
@@ -294,8 +293,8 @@ await test("recurring: domains at the renewal's own price (nextRenewalPriceCents
   // the domain about to end, the renewal not paid on its day and the paused phone inside Recurring, folded, its line counting them
   const day = (n: number) => iso(NOW + n * DAY).slice(0, 10);
   assert.ok(html.includes(`<div class="msg warn"><ul><li><b>Acme</b> Stripe paused live payments</li></ul></div>`), html.slice(html.indexOf("msg warn"), html.indexOf("msg warn") + 300));
-  assert.ok(html.indexOf("msg warn") < html.indexOf('class="card sum"'), "alerts before the summary");
-  assert.ok(!html.slice(0, html.indexOf('class="card sum"')).includes("auto-renew off"), "no domain at the top");
+  assert.ok(html.indexOf("msg warn") < html.indexOf('class="card dc avail"'), "alerts before the summary");
+  assert.ok(!html.slice(0, html.indexOf('class="card dc avail"')).includes("auto-renew off"), "no domain at the top");
   assert.ok(
     html.includes(
       `<section class="card rec"><details class="pays"><summary>Recurring · $3.47/mo · $${year}/yr <span class="pill bad">3 warnings</span></summary><div class="msg warn"><ul><li><b>Bakery &lt;b&gt;</b> bakery.test ends ${day(20)}: auto-renew off</li><li><b>=Sum</b> late.test: renewal not paid yet, ends ${day(25)}</li><li><b>Bakery &lt;b&gt;</b> Phone paused: wallet empty</li></ul></div><div class="tw"><table`
@@ -303,7 +302,7 @@ await test("recurring: domains at the renewal's own price (nextRenewalPriceCents
     html.slice(html.indexOf('class="card rec"'), html.indexOf('class="card rec"') + 700)
   );
   assert.ok(!/<details class="pays" open/.test(html), "folded");
-  assert.ok(html.indexOf("Cost per day") < html.indexOf("Monthly top-up") && html.indexOf("Cost per day") > html.indexOf('class="card sum"'), "the charts under the summary");
+  assert.ok(html.indexOf("Cost per day") < html.indexOf("Monthly top-up") && html.indexOf("Cost per day") > html.indexOf('class="card dc avail"'), "the charts under the summary");
 });
 
 await test("Recurring's Edit with AI: the dashboard's Delete menu (Open in Claude, Open in Grok Bot, Copy prompt) asking to change what is listed, by company name and slug; its script by its hash", async () => {
@@ -332,11 +331,11 @@ await test("Recurring's Edit with AI: the dashboard's Delete menu (Open in Claud
   assert.ok(acme.includes(`<summary>Recurring · $1.27/mo · $`) && !acme.includes("warnings</span>") && !acme.includes("1 warning"), "no warning of Acme's");
 });
 
-await test("the page's order: menu, head (no email: the menu has it), stats, Cost per day, Sales per day, Card payments, Recurring (both folded), last month", async () => {
+await test("the page's order: menu, head (no email: the menu has it), Available to spend, Cards, Cost per day, Sales per day, Monthly top-up next to Top up, Card payments, Recurring (both folded), last month", async () => {
   const html = await text(await open(env, "/billing"));
   assert.ok(html.includes(`<div class="head"><h1>Billing</h1></div>`), "no email in the head");
   assert.ok(!html.slice(html.indexOf("</header>")).includes("ada@acme.example"), "the email only in the menu");
-  const at = ['<header class="opn">', '<div class="head">', 'class="card sum"', "<h3>Cost per day", "<h3>Sales per day", "<summary>Card payments", "<summary>Recurring", "<h3>Last month"].map((x) => [x, html.indexOf(x)] as const);
+  const at = ['<header class="opn">', '<div class="head">', 'class="card dc avail"', 'id="cards"', "<h3>Cost per day", "<h3>Sales per day", '<div class="grid"><section class="card feat">', 'id="add-card"', "<summary>Card payments", "<summary>Recurring", "<h3>Last month"].map((x) => [x, html.indexOf(x)] as const);
   for (const [x, i] of at) assert.ok(i >= 0, `on the page: ${x}`);
   for (let i = 1; i < at.length; i++) assert.ok(at[i - 1][1] < at[i][1], `${at[i - 1][0]} before ${at[i][0]}`);
   const acme = await text(await open(env, "/billing?company=acme"));
@@ -345,9 +344,9 @@ await test("the page's order: menu, head (no email: the menu has it), stats, Cos
 
 await test("Free this month: only for a founder who never topped up (a top-up, auto-recharge or monthly top-up in the ledger)", async () => {
   const ada = await text(await open(env, "/billing"));
-  assert.ok(!ada.includes("Free this month") && ada.includes('<dl class="stats auto">'), "Ada topped up");
+  assert.ok(!ada.includes("Free this month") && ada.includes('id="avail" role="tooltip"'), "Ada topped up");
   const cyd = await text(await open(env, "/billing", { id: "u3", email: "cyd@none.example" }));
-  assert.match(cyd, /<dl class="stats auto">\n<div><dt>Balance<\/dt><dd>\$0\.00<\/dd><\/div>\n<div><dt>Reserved<\/dt><dd>\$0\.00<\/dd><\/div>\n<div><dt>Free this month<\/dt><dd>\$[\d.]+ of \$[\d.]+<\/dd>/);
+  assert.match(cyd, /<div class="dc-tip" id="avail" role="tooltip" hidden><ul><li><span>Balance<\/span><span>\$0\.00<\/span><\/li><li><span>Reserved<\/span><span>\$0\.00<\/span><\/li><li><span>Free this month<\/span><span>\$[\d.]+ of \$[\d.]+<\/span><\/li><\/ul>/);
   for (const kind of ["recharge", "monthly"]) {
     const { db: dk, d1: dk1 } = freshDb();
     dk.exec(`DELETE FROM wallet_ledger WHERE user_id = 'u1'`);
@@ -612,9 +611,9 @@ await test("Cost per day: the month's total is Spent this month to the cent (app
   assert.equal(spent, Math.ceil((1.234567 + 0.5 + 78.9 + 4.97 + 0.33 - 3 + 0.7 + 0.2 + 0.0088) * 100) + 3054 + 1200);
   const html = await text(await open(envOf(d1c), "/billing"));
   const money = `\\$${(spent / 100).toFixed(2)}`;
-  assert.match(html, new RegExp(`<dt>Spent this month</dt><dd>${money} of`));
+  assert.match(html, new RegExp(`<p class="dc-sum">This month: <b>${money}</b> of \\$100 <button [^>]*>Change limit</button></p><span class="bar`));
   assert.match(html, new RegExp(`<section class="card dc"><h3>Cost per day<small>(<a href="/billing\\?month=${LAST}">‹ \\w{3} \\d{4}</a> · )?\\w+ \\d{4} · <a href="/billing\\?csv=1">CSV</a></small></h3>`));
-  assert.match(html, new RegExp(`<p class="dc-sum"><b>${money}</b> this month</p><p class="dc-note">Today's app usage is charged tomorrow\\.</p>`));
+  assert.match(html, /<\/script><p class="dc-note">Today's app usage is charged tomorrow\.<\/p>/);
   const charts = html.slice(html.indexOf('<section class="card dc">'), html.indexOf(`<script>${DAILY_CHART_SCRIPT}`));
   for (const not of ["at cost", "10%", "free $2", "$55.55", "$7.00", "$9.99", "$99.99", "$88.88", "$6.00", "Bobco", "dr_", "ap_", "spend:", "pi:"]) assert.ok(!charts.includes(not), `not in the chart: ${not}`);
   assert.ok(!html.includes("Bobco") && !html.includes("$55.55"), "nor on the page");
@@ -750,11 +749,12 @@ await test("the charts step by month (?month=, with ?company=): back as far as t
   const last = await text(await open(envOf(d1c), `/billing?month=${LAST}`));
   const LAST_WORDS = `${new Date(lastMonthStart).toLocaleString("en", { month: "long", timeZone: "UTC" })} ${LAST.slice(0, 4)}`;
   assert.ok(last.includes(`<p class="dc-sum"><b>$2.00</b> in ${LAST_WORDS}</p>`), "a past month: in that month");
+  assert.ok(!last.includes("Change limit") && !last.includes('id="limits"'), "the limit is this month's: not next to another month's cost");
   const lastChart = last.slice(last.indexOf('<section class="card dc">'), last.indexOf("</section>", last.indexOf('<section class="card dc">')));
   assert.ok(!lastChart.includes("charged tomorrow") && !lastChart.includes("today"), "a past month: no today");
   assert.ok(last.includes(`<a href="/billing?month=${MONTH}">`) && !last.includes("‹"), "on to this month; nothing before the ledger");
   // Past this month, or nonsense: this month
-  assert.ok((await text(await open(envOf(d1c), "/billing?month=2999-01"))).includes("<b>$1.00</b> this month"));
+  assert.ok((await text(await open(envOf(d1c), "/billing?month=2999-01"))).includes("This month: <b>$1.00</b> of $100 "));
   // One company: its own, the links keep it; a month it paid nothing in
   const r = await open(envOf(d1c), `/billing?company=acme&month=${MONTH}`);
   const acme = await text(r);
@@ -791,15 +791,16 @@ await test("App usage's measured parts: only the days this user was booked for (
 await test("the charts: nothing without spend or sales, or for a founder with none (the page still opens); no day table: the paid lines alone", async () => {
   const { d1c, led } = chartDb();
   const none = await text(await open(envOf(d1c), "/billing"));
-  assert.ok(!none.includes('class="card dc"') && !none.includes(DAILY_CHART_SCRIPT), "nothing paid, ever: no chart");
+  assert.ok(!none.includes('class="dc-plot"') && none.includes(`This month: <b>$0.00</b> of $100 <button`) && none.includes(DAILY_CHART_SCRIPT), "nothing paid, ever: no chart, the limit and the tooltip there");
   const cyd = await text(await open(env, "/billing", { id: "u3", email: "cyd@none.example" }));
-  assert.ok(!cyd.includes('class="card dc"'), "Cyd: nothing");
+  assert.ok(!cyd.includes('class="dc-plot"') && !cyd.includes("Sales per day") && cyd.includes("Change limit"), "Cyd: no charts, a limit to change");
   const { dbc: d0, d1c: d1n, led: led0 } = chartDb();
   led0({ kind: "spend", usd: -1, day: D(1), ref: "x", at: thisMonth(2) });
   d0.exec("DROP TABLE company_usage_day");
   const html = await text(await open(envOf(d1n), "/billing"));
   assert.match(html, /<li><span>App usage<\/span><span>\$1\.00<\/span><\/li>/);
   assert.equal(dailyChartsHTML(null, { month: () => "" }), "");
+  assert.ok(dailyChartsHTML(null, { month: () => "" }, "<p>limit</p>").includes("Reload in a minute.</p><p>limit</p></section><script>"), "the charts couldn't be read: the limit still there");
   assert.equal(paidChartHTML({ month: MONTH, prev: null, next: null, companyId: null, paid: null, sales: null, rates: [], unconverted: [] }, { month: () => "" }), "");
   void led;
 });
@@ -1058,6 +1059,49 @@ await test("the main card declined: Change card charges the new one at once and 
   }
 });
 
+/** Available to spend's tooltip */
+const tipIn = (html: string) => html.slice(html.indexOf('<div class="dc-tip" id="avail"'), html.indexOf("</section>", html.indexOf('id="avail"')));
+
+await test("the cards: Available to spend is one number (balance, reserved, per company and why only in its tooltip), the limits in a window behind Change limit and #limits, no Limits card", () => {
+  const base = { email: "a@acme.example", approvals: 0, toppedUp: true, card: "Visa •••• 4242", autoOn: true, belowUsd: 5, amountUsd: 20, balanceUsd: 80, reservedUsd: 30, availableUsd: 50, reserved: [{ name: "Acme <b>", usd: 30 }], allowance: { usd: 2, usedUsd: 0 }, purchaseLimitUsd: 50, monthlyLimitUsd: 300, spentUsd: 230.14, maxLimitUsd: 1000, failed: null, paused: null, companies: [], statement: null };
+  const page = (o: object = {}) => billingV3HTML({ ...base, ...o } as any);
+  const first = (html: string) => html.slice(html.indexOf('<section class="card dc avail">'), html.indexOf("</section>", html.indexOf('<section class="card dc avail">')));
+  const html = page();
+  const seen = first(html).replace(tipIn(html), "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  assert.equal(seen, "Available to spend $50.00", "nothing else in the card");
+  for (const x of ["$80.00", "$30.00", "Acme &lt;b&gt;", "comes back"]) assert.ok(tipIn(html).includes(x), `in the tooltip: ${x}`);
+  assert.equal(html.match(/Balance|Reserved<|comes back/g)?.length, 3, "said once");
+  // Nothing reserved; below zero; what needs the founder stays on the card
+  assert.ok(!tipIn(page({ reservedUsd: 0, availableUsd: 80, reserved: [] })).includes('class="sub"'));
+  const below = page({ balanceUsd: -3, reservedUsd: 0, availableUsd: -3, reserved: [], autoOn: false });
+  assert.ok(first(below).includes(`<b class="big low">-$3.00</b>`) && first(below).replace(tipIn(below), "").includes("You have no credit left to spend: your balance is -$3.00."));
+  const soon = page({ expiring: { usd: 5, firstOn: "2027-01-09" } });
+  assert.ok(first(soon).replace(tipIn(soon), "").includes("<small>$5.00 expires 2027-01-09</small>"));
+  // The limit: near, past it and none left
+  const month = (o: object = {}) => page(o).match(/<p class="dc-sum">(This month.*?)<\/p>(<span class="bar.*?<\/i><\/span>)/)!.slice(1);
+  assert.equal(month()[0].replace(/<[^>]+>/g, ""), "This month: $230.14 of $300 Change limit");
+  assert.ok(month()[1].includes('class="bar"') && month({ spentUsd: 320 })[1].includes('class="bar hi"><i style="width:100%"') && month({ monthlyLimitUsd: 0 })[0].includes("of $0 "));
+  // The window: both limits, as the card had them; closed by its button, opened by #limits
+  assert.ok(!html.includes("<h3>Limits"), "no Limits card");
+  const win = html.slice(html.indexOf('<div popover class="sop" id="limits"'), html.indexOf(`<script>${LIMITS_SCRIPT}</script>`));
+  for (const x of ['role="dialog" aria-labelledby="limits-h"', 'popovertargetaction="hide">Close', '<form method="post" action="/billing"><input type="hidden" name="op" value="limits">', 'name="monthly" type="number" min="0" max="1000" value="300"', 'name="purchase" type="number" min="0" max="1000" value="50"', "Save limits"]) assert.ok(win.includes(x), `in the window: ${x}`);
+  assert.equal(html.match(/value="limits"/g)?.length, 1, "one form");
+  assert.equal(LIMITS_SCRIPT_HASH, "sha256-" + createHash("sha256").update(LIMITS_SCRIPT, "utf8").digest("base64"), "the hash in the CSP is the script's");
+  new Function(LIMITS_SCRIPT);
+  assert.ok(BILLING_CHART_HEADERS["Content-Security-Policy"].includes(`'${LIMITS_SCRIPT_HASH}'`));
+});
+
+await test("the limits window's form saves both limits; the page then says the new one", async () => {
+  const { d1: ld1 } = freshDb();
+  const url = "https://openpolsia.com/billing";
+  const post = (monthly: string, purchase: string) => handleBillingPage(new Request(url, { method: "POST", body: new URLSearchParams({ op: "limits", monthly, purchase }), headers: { "content-type": "application/x-www-form-urlencoded", origin: "https://openpolsia.com" } }), envOf(ld1), new URL(url), auth(ADA));
+  const html = await text(await post("250", "40"));
+  assert.ok(html.includes(`<p class="msg">Limits saved.</p>`) && html.includes("</b> of $250 <button"), html.slice(html.indexOf("dc-sum\">"), html.indexOf("dc-sum\">") + 200));
+  const l = await spendLimits(ld1, "u1", NOW);
+  assert.deepEqual([l.monthCents, l.purchaseCents], [25000, 4000]);
+  assert.equal((await post("-1", "40")).status, 400);
+});
+
 await test("a declined auto-recharge on /billing: at the top what failed (VAT included, when, the card), what it means now, one Pay now (the top-up's Stripe page for the declined credit, more after the grace's overdraft); gone once paid. Balance, reserved and available apart, what each company reserves (largest first, the rest in one line), no credit left said in words; the dashboard's line the same", async () => {
   const real = { ...walletStripe };
   const failedAt = iso(NOW - DAY);
@@ -1073,18 +1117,18 @@ await test("a declined auto-recharge on /billing: at the top what failed (VAT in
     declinedStripe.failedRecharge = async (_e, customer, since) => (asked.push([customer, since]), { cents: 2420, creditCents: 2000, taxCents: 420, card: "Visa •••• 1111", reason: "card_declined" });
     let html = await text(await open(xenv, "/billing"));
     assert.deepEqual(asked, [["cus_ada", failedAt]]);
-    assert.ok(html.indexOf('<section class="card alert" id="pay">') > 0 && html.indexOf('<section class="card alert" id="pay">') < html.indexOf('class="card sum"'), "the box above the balance");
+    assert.ok(html.indexOf('<section class="card alert" id="pay">') > 0 && html.indexOf('<section class="card alert" id="pay">') < html.indexOf('class="card dc avail"'), "the box above the balance");
     assert.ok(html.includes(`<p>On ${whenText(failedAt)} we tried to charge $24.20 ($20.00 credit + $4.20 VAT) to Visa •••• 1111 for your usage wallet, and your bank declined it. No credit was added.</p>`), html.slice(html.indexOf('id="pay"'), html.indexOf('id="pay"') + 700));
     const graceEnd = whenText(iso(Date.parse(failedAt) + 7 * DAY));
     const means = `Ads are stopped. Until ${graceEnd} your companies may go up to $5.00 below zero (last month's use, at most $50.00), so the rest keeps running; after that AI, outgoing calls and texts and bulk email pause until you pay. Nothing is deleted.`;
     assert.ok(html.includes(`<p>${means}</p>`), html.slice(html.indexOf('id="pay"'), html.indexOf('id="pay"') + 1200));
     assert.ok(html.includes(`<form method="post" action="/billing" class="row"><input type="hidden" name="op" value="topup"><input type="hidden" name="amount" value="20"><button type="submit">Pay now</button><span class="muted">$20.00 + VAT, on Stripe's page</span></form>`));
     assert.equal(html.match(/>Pay now</g)?.length, 1, "one Pay now");
-    assert.ok(html.includes(`<span class="k">Available to spend</span><b class="big low">$0.00</b>`) && html.includes(`<div><dt>Balance</dt><dd>$26.40</dd></div>\n<div><dt>Reserved</dt><dd>$26.40</dd></div>`));
+    assert.ok(html.includes(`aria-label="Available to spend: $0.00" aria-describedby="avail" data-tip="avail"><span class="k">Available to spend<svg`) && html.includes(`<b class="big low">$0.00</b>`));
     assert.ok(html.includes(`<p class="msg warn">You have no credit left to spend: all $26.40 of your balance is reserved by your companies. Your card was declined, so it wasn't recharged: Pay now, above.</p>`));
-    assert.ok(html.includes("Reserved: money your companies have set aside for this month's use (and last month's, until it closes) that isn't booked yet. Once a company has used its included amount, it sets aside $0.20 at first"));
+    assert.ok(html.includes("<span>Reserved: set aside for your companies' use, not booked yet. What they don't use comes back.</span>"));
     // Largest first, escaped; Bob's company not
-    assert.ok(html.includes(`<details class="pays res" open><summary>Reserved per company</summary><table class="tight"><tr><td>Acme</td><td>$16.00</td></tr><tr><td>=Sum</td><td>$10.20</td></tr><tr><td>Bakery &lt;b&gt;</td><td>$0.20</td></tr></table></details>`));
+    assert.ok(html.includes(`<ul><li><span>Balance</span><span>$26.40</span></li><li><span>Reserved</span><span>$26.40</span><ul class="sub"><li><span>Acme</span><span>$16.00</span></li><li><span>=Sum</span><span>$10.20</span></li><li><span>Bakery &lt;b&gt;</span><span>$0.20</span></li></ul></li></ul>`), html.slice(html.indexOf('id="avail"'), html.indexOf('id="avail"') + 700));
     assert.ok(!html.includes("Bobco"));
     // The dashboard: one line, the same words, to the box
     const line = await moneyLine(xenv, "u1");
@@ -1117,9 +1161,9 @@ await test("a declined auto-recharge on /billing: at the top what failed (VAT in
     // Many companies: five named, the rest in one line
     for (let i = 0; i < 6; i++) xdb.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('x${i}', 'u1', 'Idle ${i}', 'idle-${i}', 'manual', 'x'); INSERT INTO wallet_month (company_id, month, user_id, held_micros, booked_micros, closed, updated_at) VALUES ('x${i}', '${MONTH}', 'u1', 200000, 0, 0, 'x')`);
     html = await text(await open(xenv, "/billing"));
-    const res = html.slice(html.indexOf('<details class="pays res"'), html.indexOf("</details>", html.indexOf('<details class="pays res"')));
-    assert.equal(res.match(/<tr>/g)?.length, 6, res);
-    assert.ok(html.includes("<tr><td>4 other companies</td><td>$0.80</td></tr>"), "Bakery and three idle ones folded");
+    const res = tipIn(html).match(/<ul class="sub">(.*?)<\/ul>/)![1];
+    assert.equal(res.match(/<li>/g)?.length, 6, res);
+    assert.ok(res.includes("<li><span>4 other companies</span><span>$0.80</span></li>"), "Bakery and three idle ones folded");
     // Paid: the box and the line go; with auto-recharge on, no warning line on the dashboard
     await settlePayment(xenv, "pi_t", { id: "pi_t", status: "succeeded", currency: "usd", amount_received: 2420, customer: "cus_ada", metadata: { op_kind: "wallet_topup", user_id: "u1", credit_cents: "2000" }, setup_future_usage: null, payment_method: null } as any);
     html = await text(await open(xenv, "/billing"));
