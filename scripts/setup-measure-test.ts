@@ -349,7 +349,7 @@ await test("the account export has the rows; the company's delete for good remov
   assert.ok(rowsOf("c1").length > 0, "another company's stay");
   assert.deepEqual(await forgetSetupItemsWith(fakeD1(migrated("0209")).DB, "c6"), [], "before 0209: nothing in the batch, the delete goes on");
   const companies = readFileSync(join(ROOT, "src/platform/companies.ts"), "utf8");
-  assert.match(companies, /const setupItems = await forgetSetupItemsWith\(env\.DB, companyId\)[^\n]*\n\s+await env\.DB\.batch\(\[\n\s+\.\.\.setupItems,\n\s+env\.DB\.prepare\(`DELETE FROM "company" WHERE id = \? AND user_id = \?`\)/);
+  assert.match(companies, /const setupItems = await forgetSetupItemsWith\(env\.DB, companyId\)[^]*?await env\.DB\.batch\(\[\n\s+env\.DB\.prepare\(`DELETE FROM "company" WHERE id = \? AND user_id = \?`\)[^\]]*?\.\.\.setupItems\n\s+\]\);/);
   // The eval companies' deletes (admin.ts): the undo of a failed eval-init and DELETE /admin/api/eval/company/<id>
   const admin = readFileSync(join(ROOT, "src/platform/admin.ts"), "utf8");
   assert.match(admin, /await forgetSetupItems\(env\.DB, id\)\.catch\(\(\) => \{\}\);\n\s+await env\.DB\.batch\(\[\n\s+env\.DB\.prepare\(`DELETE FROM "company" WHERE id = \? AND user_id IN/);

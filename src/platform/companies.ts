@@ -252,18 +252,18 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   // ... and its saved identity (company-identity.ts)
   // Its slug stays its own for a year (slug-hold.ts): deleted at once (an
   // account's delete), not from the trash, where it was held already
+  // ... and how its setup plan went (setup-measure.ts): in the batch with the row, so no run or save writes one in between
+  const setupItems = await forgetSetupItemsWith(env.DB, companyId).catch((e) => (console.log("setup items forget on company delete failed", String(e).slice(0, 120)), []));
   await holdCurrentSlug(env.DB, companyId, "deleted");
   await clearIdentity(env.DB, companyId);
-  // ... and how its setup plan went (setup-measure.ts): with the row, so no run or save writes one in between
-  const setupItems = await forgetSetupItemsWith(env.DB, companyId).catch((e) => (console.log("setup items forget on company delete failed", String(e).slice(0, 120)), []));
   await env.DB.batch([
-    ...setupItems,
     env.DB.prepare(`DELETE FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, userId),
     env.DB.prepare(`DELETE FROM company_trash WHERE company_id = ? AND user_id = ?`).bind(companyId, userId),
     // Its files in R2 go too, only once the company row is gone: queued in
     // the same batch as the row's delete, so a run cut off after it still
     // leaves them to the cron (files.ts runFilesCleanup); started below
-    env.DB.prepare(`INSERT OR IGNORE INTO file_cleanup (prefix, company_id, created_at) VALUES (?, ?, ?)`).bind(cleanupPrefix(companyId), companyId, now)
+    env.DB.prepare(`INSERT OR IGNORE INTO file_cleanup (prefix, company_id, created_at) VALUES (?, ?, ?)`).bind(cleanupPrefix(companyId), companyId, now),
+    ...setupItems
   ]);
   waitUntil(cleanupFiles(env, cleanupPrefix(companyId)));
 }
