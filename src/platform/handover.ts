@@ -7,6 +7,7 @@ import { forgetCompanyCard } from "../capabilities/payments/company-card";
 import { forgetCompanyIdeas } from "./ideas/forget";
 import { NEW_OWNER_SQL } from "../capabilities/phone/texting-line";
 import { PERSON_SQL } from "./claude-org";
+import { movingSql } from "./company-lock";
 import { companyMembersMax } from "./members";
 
 // What a transfer may take along (the agency model, Jan, 8 Dec 2026:
@@ -80,6 +81,7 @@ export async function transferBlockers(db: D1Database, companyId: string, toUser
       else if (d.registrant !== toEmail) out.push(`${d.domain} is registered in ${d.registrant}'s name: only they can take the company over with it, signed in with Google as ${d.registrant}. Otherwise a registrant change goes through support.`);
     }
     const moving = (await db.prepare(`SELECT domain FROM domain_transfer_in WHERE company_id = ? AND state IN ('started', 'requested') ORDER BY domain`).bind(companyId).all<{ domain: string }>()).results ?? [];
+    if (await db.prepare(`SELECT 1 AS x WHERE ${movingSql("?1", "?2")}`).bind(companyId, Date.now()).first()) out.push("Something is moving to or from the company right now (an app, a domain or its payments): hand over once that is done.");
     for (const d of moving) out.push(`${d.domain} is moving here from another registrar: hand over once it is here.`);
   } catch (e) {
     console.error("transfer blockers not read", String((e as Error)?.message || e).slice(0, 160));
@@ -146,8 +148,8 @@ const HANDOVER_PLAN_SET = `active = 1, activated_at = COALESCE(activated_at, ?3)
  * transaction), each step only where this very handover happened:
  * - the company's owner becomes the new one, only while nothing blocks it
  *   (no live payments or real domain bought here in anyone's name but the
- *   new owner's verified email: the same as transferBlockers, checked in the
- *   same statement);
+ *   new owner's verified email, nothing moving in or out of it now: the same
+ *   as transferBlockers, checked in the same statement);
  * - the new owner's member row goes (if any); the old owner becomes an admin
  *   when the new one ticked it (stays), else they are out of the team at once,
  *   and auto-connect doesn't bring them back (team_block: claude-org.ts);
@@ -244,7 +246,8 @@ async function handOver(
     bind(
       `UPDATE "company" SET user_id = ?1, ${HANDOVER_PLAN_SET}
         WHERE id = ?2 AND user_id = ?4 AND ${way.pending} AND ${way.gate}
-          AND NOT ${legacy ? LEGACY_LIVE_STRIPE_SQL : LIVE_STRIPE_SQL} AND NOT ${legacy ? LEGACY_BOUGHT_DOMAIN_SQL : BOUGHT_DOMAIN_SQL} AND NOT ${MOVING_IN_SQL}`
+          AND NOT ${legacy ? LEGACY_LIVE_STRIPE_SQL : LIVE_STRIPE_SQL} AND NOT ${legacy ? LEGACY_BOUGHT_DOMAIN_SQL : BOUGHT_DOMAIN_SQL} AND NOT ${MOVING_IN_SQL}
+          AND NOT ${movingSql("?2", "?6")}`
     ),
     bind(`DELETE FROM company_member WHERE company_id = ?2 AND user_id = ?1 AND ${here}`),
     v.stays

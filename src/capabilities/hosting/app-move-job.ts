@@ -355,6 +355,8 @@ const isErr = (v: unknown): v is { error: string } => !!v && typeof v === "objec
 class Pause extends Error {}
 /** An error that passes: the call didn't reach the object or its answer
  *  didn't come back (its AppHost or its sandbox restarted under it) */
+/** The target's copy isn't there any more (deleted, another app of the name) */
+const COPY_GONE = /isn't being moved here|isn't this move's copy/;
 const TRANSIENT = /Network connection lost|Durable Object (was )?reset|object reset|code (was|has been) updated|internal error|Connection (reset|closed)|disconnected|timed? ?out|HTTP 503 [\s\S]*This app is busy/i;
 /** Cloudflare's subrequest depth limit. An object's AppHost called the
  *  company DO back around each call the job made: its registration, its
@@ -1053,6 +1055,20 @@ class Run {
     this.save();
   }
 
+  /** Both companies' locks, renewed; false: one is being deleted */
+  private async keepLocks(): Promise<boolean> {
+    const s = this.state;
+    const locks = (s.locks ??= {});
+    let all = true;
+    for (const co of new Set([this.d.companyId, ...(s.targetGone ? [] : [this.r.to_company])])) {
+      const h = await holdCompany(this.d.env.DB, co, locks[co]);
+      if (h) locks[co] = h;
+      else all = false;
+    }
+    if (all) s.locksAt = Date.now();
+    return all;
+  }
+
   async step(): Promise<void> {
     let next = Date.now() + MOVE_JOB_LIMITS.gapMs;
     // Where it was (a step that ends on DEPTH but moved on is no rest in a row)
@@ -1060,6 +1076,8 @@ class Run {
     try {
       // A switch cut off is settled first, whatever is asked: until then
       // either copy may be the live one
+      // (the two companies stay locked meanwhile: no delete, no handover)
+      if (this.state.switching) await this.keepLocks().catch(() => {});
       if (this.state.switching)
         await this.settle("a switch was cut off").catch(async (e) => {
           await this.holdFrozen().catch(() => {});
@@ -1070,7 +1088,6 @@ class Run {
       // ends), the target still there (deleted: the job is cancelled, writes
       // work again here, nothing is left there to take away), both still
       // the founder's (else it stops)
-      const locks = (this.state.locks ??= {});
       if (!this.state.locksAt || Date.now() - this.state.locksAt >= MOVE_JOB_LIMITS.lockMs) {
         const moved = this.state.phase === "after" || this.state.phase === "unmark" || !!this.state.fin;
         if (!this.state.targetGone && !(await this.d.env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?`).bind(this.r.to_company).first())) {
@@ -1083,13 +1100,8 @@ class Run {
           }
         }
         if (!this.state.targetGone && !moved && this.state.phase !== "thaw") await this.companies();
-        for (const co of new Set([this.d.companyId, ...(this.state.targetGone ? [] : [this.r.to_company])])) {
-          const h = await holdCompany(this.d.env.DB, co, locks[co]);
-          // (Stopping needs none: writes work again in any case)
-          if (!h && this.state.phase !== "thaw") throw new Pause("one of the two companies is being deleted.");
-          if (h) locks[co] = h;
-        }
-        this.state.locksAt = Date.now();
+        // (Stopping needs none: writes work again in any case)
+        if (!(await this.keepLocks()) && this.state.phase !== "thaw") throw new Pause("one of the two companies is being deleted.");
       }
       await this.keepTarget();
       while (this.left() && !this.ended) {
@@ -1136,8 +1148,9 @@ class Run {
       } else if (this.state.phase === "after" || this.state.phase === "unmark" || this.state.unmarkThen || this.state.phase === "thaw" || this.state.switching) {
         // It moved or is half moved (only its last steps are left: never
         // thawed, never copied again), it is stopping, or where its domains
-        // are isn't known yet (settle): tried again, never stopped
-        this.save({ errors_in_row: n, last_error: msg, next_at: Date.now() + wait });
+        // are isn't known yet (settle): tried again, never stopped (at once
+        // while its freeze is being renewed: holdFrozen)
+        this.save({ errors_in_row: n, last_error: msg, next_at: Date.now() + (this.state.switching && this.state.holding ? MOVE_JOB_LIMITS.gapMs : wait) });
       } else if (e instanceof Pause || n >= MOVE_JOB_LIMITS.retries) {
         // Stopped: writes work again first, then it waits for the founder
         this.state.thawFrom = this.state.phase;
@@ -1165,7 +1178,7 @@ class Run {
     if (s.keptAt && Date.now() - s.keptAt < MOVE_JOB_LIMITS.checkMs) return;
     const k = await this.call("dst", "inKeep", { name: this.there, incarnation: this.params.targetIncarnation });
     if (isErr(k)) {
-      if (!/isn't being moved here|isn't this move's copy/.test(k.error)) throw new Error(k.error);
+      if (!COPY_GONE.test(k.error)) throw new Error(k.error);
       // Its copy there is gone: from the start (writes work again first)
       const frozen = [...this.d.sql.exec("SELECT 1 FROM app_move_job_object WHERE job = ? AND frozen = 1 LIMIT 1", this.r.id)].length > 0;
       this.state = { phase: frozen ? "thaw" : "prepare", thawThen: "running", thawFrom: "prepare", added: s.added, round: 0, locks: s.locks, locksAt: s.locksAt };
@@ -1900,7 +1913,12 @@ class Run {
     // never two live copies. Not there (its copy or its company went): fine
     if (await this.d.env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?`).bind(this.r.to_company).first()) {
       const off = await this.call("dst", "inUndoSwitch", { name: this.there, incarnation: this.params.targetIncarnation, tail: s.tail ?? null });
-      if (isErr(off) && !/isn't being moved here/.test(off.error)) throw new Error(`${why}, and the new copy couldn't be turned off (${off.error}): asked again`);
+      if (isErr(off) && !COPY_GONE.test(off.error)) throw new Error(`${why}, and the new copy couldn't be turned off (${off.error}): asked again`);
+      // (its copy there is gone: keepTarget begins a new one)
+      if (isErr(off)) {
+        s.phase = "final";
+        s.keptAt = 0;
+      }
     }
     s.switching = null;
     s.holding = null;

@@ -56,6 +56,8 @@ import { analyticsSummary } from "../src/capabilities/analytics/analytics-summar
 import { runMoveStep } from "../src/platform/move-steps";
 import { catchallTarget } from "../src/capabilities/domains/host-routes";
 import { DOMAINS_READ, planDomainMove } from "../src/capabilities/domains/domain-manage";
+import { lockCompany } from "../src/platform/company-lock";
+import { completeTransfer, transferBlockers } from "../src/platform/handover";
 import { appTools } from "../src/capabilities/hosting/apps-tools";
 import { saveSecret } from "../src/platform/secrets";
 import { CompanyTrash } from "../src/platform/trash";
@@ -2352,7 +2354,7 @@ await smallJobTest("a background move whose catch-all switched, then nothing cou
   assert.equal([...c2.sql.exec("SELECT name FROM app WHERE name = 'big'")].length, 0);
 });
 
-for (const then of ["its freeze ended", "the target handed over, then back", "the target deleted"]) {
+for (const then of ["its freeze ended", "the target handed over, then back", "the target deleted", "its copy there deleted", "its copy there deleted, and cancelled"]) {
   await smallJobTest(`a background move whose switch couldn't be read back, then ${then}: the new copy is off once the domains are back (never two live copies), and it goes on (review of #1022)`, async (w) => {
     const { c1, c2 } = w.companies;
     const { prepare } = w.env.DB;
@@ -2370,6 +2372,18 @@ for (const then of ["its freeze ended", "the target handed over, then back", "th
     assert.equal((await w.move({ name: "big", withDomains: true })).body.started, true);
     await runJob(w, { stop: () => blind });
     assert.equal(disabled(c2), null, "live there");
+    // Neither company is handed over or deleted meanwhile, however long it takes
+    w.db.exec("UPDATE daily_cap SET n = n - 600000 WHERE day LIKE 'lock:%'");
+    patch({});
+    await moveJobTick(deps as any);
+    for (const co of ["c1", "c2"]) {
+      assert.deepEqual(await lockCompany(w.env.DB, co, "delete"), { busy: "move" });
+      const no = await transferBlockers(w.env.DB, co, "u2");
+      assert.ok(no.some((x) => /^Something is moving to or from the company right now/.test(x)), no.join());
+    }
+    w.db.prepare("INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES ('c1', 'u2', 'member', 'u1', '')").run();
+    w.db.prepare("INSERT INTO company_transfer (company_id, token_hash, from_user, to_user, created_at, expires_at) VALUES ('c1', 'th', 'u1', 'u2', ?1, 9e15)").run(new Date().toISOString());
+    assert.equal(await completeTransfer(w.env.DB, "c1", "th", "u2"), null, "not while its domains may come back to it");
     // Not known for long: the old app's freeze is renewed, all its objects
     patch({ frozenUntil: Date.now() + 60_000 });
     const frozen = new Set<string>();
@@ -2385,6 +2399,10 @@ for (const then of ["its freeze ended", "the target handed over, then back", "th
       patch({ frozenUntil: Date.now() - 1 });
       await moveJobTick(deps as any);
       assert.ok(JSON.parse(jobRow(w).state).frozenUntil < Date.now(), "it ended: what was written since is looked for again");
+    } else if (then.startsWith("its copy there")) {
+      // (Allowed: it runs in the target as any app)
+      assert.equal(((await c2.apps.deleteApp("big", "founder")) as any).error, undefined);
+      if (then.endsWith("cancelled")) assert.equal((await w.move({ name: "big", cancel: true })).error, false);
     } else {
       patch({ locksAt: 0 });
       w.db.exec("PRAGMA foreign_keys = OFF");
@@ -2405,8 +2423,12 @@ for (const then of ["its freeze ended", "the target handed over, then back", "th
       assert.equal(disabled(c1), null);
       return;
     }
-    assert.deepEqual(at, { new: "move", zone: "c1" });
-    if (then !== "its freeze ended") {
+    if (then.endsWith("cancelled")) {
+      assert.deepEqual([job.status, disabled(c1), catchalls(w)[0].company_id], ["cancelled", null, "c1"], job.last_error);
+      return;
+    }
+    if (!then.startsWith("its copy there")) assert.deepEqual(at, { new: "move", zone: "c1" });
+    if (then.startsWith("the target")) {
       assert.equal(job.status, "paused", job.last_error);
       assert.deepEqual([disabled(c1), disabled(c2)], [null, "move"], "only the old one runs");
       w.db.exec("UPDATE company SET user_id = 'u1' WHERE id = 'c2'");
