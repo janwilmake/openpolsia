@@ -96,6 +96,9 @@ let failed = 0;
 // (OP_ONLY=<regex>: only those, while writing one)
 async function test(name: string, fn: () => unknown | Promise<unknown>) {
   if (process.env.OP_ONLY && !new RegExp(process.env.OP_ONLY).test(name)) return;
+  // The one with 11 apps in a process of its own (company-move-many-test.ts): each start of
+  // an app imports its code again (app-fakes.ts), and Node has room for so much compiled code
+  if (name.startsWith("payments with 11 apps") !== (process.env.OP_PART === "many")) return;
   try {
     await fn();
     passed++;

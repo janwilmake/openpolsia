@@ -38,7 +38,7 @@
 // the same builder. A test account where the target has one stays behind
 // (test objects are made again there). The owner check is the move's own.
 import type { Env } from "../../platform/types";
-import { getAccount, platformCall, revenueOf, type StripeMode } from "./stripe-connect";
+import { addRevenue, getAccount, hadFailedRefund, platformCall, type StripeMode } from "./stripe-connect";
 import { isSharing } from "./stripe-sharing";
 import { companyFeeBps, percentText } from "./fee";
 import { moneyText } from "./money";
@@ -377,6 +377,19 @@ export function paymentsSwitch(env: Env, p: PaymentsMovePlan, at = new Date().to
     accountBack,
     eventsBack
   };
+}
+
+/** A charge's event counted again: as its webhook. A refund
+ *  of it failed: by what Stripe says now, never the event's own amount (not
+ *  counted when Stripe doesn't say) */
+async function revenueOf(env: Env, companyId: string, mode: StripeMode, account: string, event: any): Promise<void> {
+  let o = event?.data?.object;
+  if (o?.object === "charge" && typeof o.id === "string" && (await hadFailedRefund(env.DB, companyId, mode, o.id))) {
+    const ch = await platformCall(env, mode, "GET", `/v1/charges/${o.id}`, undefined, { account });
+    if (ch?.id !== o.id || !Number.isInteger(ch.amount_refunded)) throw new Error("Stripe didn't say what was refunded");
+    o = { ...o, amount_refunded: ch.amount_refunded };
+  }
+  await addRevenue(env.DB, companyId, mode, { ...event, data: { ...event?.data, object: o } });
 }
 
 /** A refund or lost dispute that came while its payment's row was the other
