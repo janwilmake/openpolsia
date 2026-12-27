@@ -127,7 +127,7 @@ export const Ai = (Phone, isOpen) =>
         maxMinutes: AI.maxMinutes,
         atOnce: AI.atOnce,
         wrapUp: "This call has to end in a minute. Say so kindly, and round off: put the caller through if you may, or take a message.",
-        before: this.firstWords() + start,
+        before: (a.rang ? "" : this.firstWords()) + start, // (heard when the phone rang)
         hook: "/phone/ai",
         after: "/phone/ai-after",
         ...more

@@ -852,6 +852,59 @@ await test("the AI is off: the caller hears the notice and the greeting and is r
   assert.equal((await c.hook("/phone/ai-after", { ...IN, AiOutcome: "off" })).body, (await plain.hook("/phone/after-dial", { ...IN, DialCallStatus: "no-answer" })).body.replace(/<Say [^>]*>[^<]*<\/Say><Record/, /<Say [^>]*>[^<]*<\/Say><Record/.exec((await c.hook("/phone/ai-after", { ...IN, AiOutcome: "off" })).body)![0]));
 });
 
+await test("recorded: on every path the caller hears the notice once and is recorded once, and the <Dial> stays as browser.js needs it", async () => {
+  const set = (answer: string) => (s: string) => s.replace('answer: "never"', `answer: "${answer}"`);
+  const NOBODY = { ...IN, DialCallStatus: "no-answer" };
+  for (const [path, answer, outcome, rings] of [
+    ["never", "never", "", true],
+    ["always", "always", "app", false],
+    ["missed", "missed", "app", false],
+    ["off", "always", "off", true],
+    ["off after ringing", "missed", "off", false],
+    ["failed", "always", "failed", true],
+    ["failed after ringing", "missed", "failed", false],
+    ["limit", "always", "limit", true],
+    ["put through", "always", "put", true],
+    ["missed, then put through", "missed", "put", true]
+  ] as const) {
+    const a = await recipe(set(answer), REC);
+    // What Twilio is told in this call, an AI's "before" in place of the asking
+    const told: string[] = [];
+    const hear = (v: any) => {
+      const ask = aiAsked(v);
+      // (no AI for this call: the platform never says "before")
+      told.push(ask === null ? v.body : outcome === "off" ? "" : askOf(v).before);
+      return ask !== null;
+    };
+    if (!hear(await a.hook("/phone/voice", IN)) && answer === "missed") {
+      told[0] = told[0].replace(/ record="[^"]*"/, ""); // nobody picked up: Twilio records from the answer
+      assert.ok(hear(await a.hook("/phone/after-dial", NOBODY)), path);
+    }
+    let after = "";
+    if (outcome) {
+      if (outcome === "put") await a.event({ event: "tool", name: "put_through", args: { who: "the owner", why: "x" } });
+      const v = await a.hook("/phone/ai-after", { ...IN, AiOutcome: outcome === "put" ? "app" : outcome, AiReason: "x" });
+      assert.match(v.contentType, /^text\/xml/, path);
+      told.push((after = v.body));
+    } else after = told[0];
+    const all = told.join("\n");
+    assert.equal(all.match(/may be recorded/g)?.length, 1, path + ": the notice\n" + all);
+    // (off after ringing: nobody was spoken to, so only the voicemail records)
+    assert.equal((all.match(/<Start><Recording |<Dial [^>]* record="record-from-answer-dual"/g) || []).length, path === "off after ringing" ? 0 : 1, path + ": recorded\n" + all);
+    // What browser.js looks for, to let the open pages ring too
+    assert.equal(after.includes("<Dial"), rings, path);
+    if (!rings) continue;
+    assert.equal(after.match(/<Dial/g)!.length, 1, path);
+    const dial = /<Dial((?: [a-zA-Z]+="[^"<>]*")+)>(?:<Number(?: [a-zA-Z]+="[^"<>]*")*>\+31612345678<\/Number>)<\/Dial>/.exec(after);
+    assert.ok(dial, path + "\n" + after);
+    assert.match(dial![1], / action="[^"]*\/phone\/after-dial"/, path);
+    if (answer === "never" || outcome === "off") {
+      assert.match(dial![1], / record="record-from-answer-dual" recordingStatusCallback="[^"]*\/phone\/recorded"/, path);
+      assert.ok(after.indexOf("may be recorded") < after.indexOf("<Dial"), path);
+    }
+  }
+});
+
 await test("an AI call: nobody is rung when no AI can take it; older code that doesn't know the question counts as no", async () => {
   const a = await recipe((s) => s);
   for (const [ready, says] of [[{ ok: false, why: "the wallet is too low" }, /wallet is too low/], [null, /not available here/]] as const) {
