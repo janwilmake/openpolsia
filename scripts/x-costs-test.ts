@@ -665,11 +665,10 @@ await test("one X account in two companies: X bills a read once a day, so it is 
   assert.deepEqual([cap("x_inbox:c1"), cap("x_inbox:c2")], [3 * X_POST_READ_MICROS, 0]);
 });
 
-await test("the email about it is due 30 days before the date, and the pages name that day", () => {
-  const due = new Date(START - 31 * DAY).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+await test("no email about it (only the owner's X accounts are connected): the notes say so, with when to look again", () => {
   const doc = readFileSync(join(ROOT, "research/notice-mailer.md"), "utf8");
-  assert.equal(doc.split(`by ${due}`).length - 1, 2, `twice "by ${due}"`);
-  assert.ok(readFileSync(join(ROOT, "src/capabilities/social/x-price.ts"), "utf8").includes(`by ${due}`));
+  assert.ok(doc.includes("**Without an email** (Jan, 27 Dec 2026)") && doc.includes("If another user connects X before it starts, look at this again"));
+  assert.match(readFileSync(join(ROOT, "src/capabilities/social/x-price.ts"), "utf8"), /No email goes out \(Jan/);
 });
 
 // ---------- The texts ----------

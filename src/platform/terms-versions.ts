@@ -61,6 +61,9 @@ import terms20270201eHTML from "../../public/terms-2027-02-01-e.html";
 import privacy20270201eHTML from "../../public/privacy-2027-02-01-e.html";
 import terms20270201fHTML from "../../public/terms-2027-02-01-f.html";
 import privacy20270201fHTML from "../../public/privacy-2027-02-01-f.html";
+import terms20270201gHTML from "../../public/terms-2027-02-01-g.html";
+import privacy20270201gHTML from "../../public/privacy-2027-02-01-g.html";
+import { PHONE_AI_TERMS } from "./phone-ai-terms";
 import { ORDER_TERMS } from "./order-terms";
 import { SETUP_MEASURE_TERMS } from "./measure-terms";
 import { X_CHARGED } from "../capabilities/social/x-price";
@@ -123,10 +126,15 @@ export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; ter
   // also says what an AI on that number does, before we use one there (our own
   // calls only; other companies' need the sub-processor notice first).
   { ...SETUP_MEASURE_TERMS, terms: terms20270201fHTML, privacy: privacy20270201fHTML },
-  // 2027-02-01-f and the use of X: paid from the wallet, was free. Worse for
-  // users, so with a notice at least 30 days before (research/notice-mailer.md);
+  // 2027-02-01-f and the use of X: paid from the wallet, was free. No email
+  // (Jan, 27 Dec 2026): only his own X accounts are connected;
   // it starts when the charging does, x-price.ts X_CHARGED.from.
-  { id: "2027-02-01-e", effectiveAt: X_CHARGED.from, terms: terms20270201eHTML, privacy: privacy20270201eHTML }
+  { id: "2027-02-01-e", effectiveAt: X_CHARGED.from, terms: terms20270201eHTML, privacy: privacy20270201eHTML },
+  // 2027-02-01-e and an AI on companies' phones (OpenAI, our sub-processor for
+  // it): what OpenAI gets, and that the founder answers for consent, for saying
+  // that it is an AI and for the calling rules. With the notice phone-ai-openai
+  // (research/notice-mailer.md); its date: phone-ai-terms.ts.
+  { ...PHONE_AI_TERMS, terms: terms20270201gHTML, privacy: privacy20270201gHTML }
 ];
 
 /** The page /terms or /privacy serves at `now`: the newest scheduled

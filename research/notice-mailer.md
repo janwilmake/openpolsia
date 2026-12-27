@@ -57,16 +57,17 @@ scripts/opadmin.sh post /admin/api/terms "$(cat /tmp/terms.json)"
 shasum -a 256 public/terms-2027-02-01-f.html public/privacy-2027-02-01-f.html
 ```
 
-- **`2027-02-01-e`** (26 Dec 2026, its privacy page given -f's line on 27 Dec, before it was published): 2027-02-01-f plus the use of X, paid from the wallet at X's price + 10% (the terms' section 10; the privacy page differs only in its version line). **With a notice**: it was free, and the sections on prices and on changes promise an email at least 30 days before. Its date is `X_CHARGED` in `src/capabilities/social/x-price.ts`, where the charging starts too: the notice must be out by 1 January 2027. Later than that: move the constant to at least 30 days after the send, and the date in the two files' "in force from" line, `public/docs.html` and `skills/grow/social.md` (x-costs-test names the ones that differ). Publish it from the commit that is live, then send the notice "x-2027-02" below:
+- **`2027-02-01-e`** (26 Dec 2026, its privacy page given -f's line on 27 Dec, before it was published): 2027-02-01-f plus the use of X, paid from the wallet at X's price + 10% (the terms' section 10; the privacy page differs only in its version line). **Without an email** (Jan, 27 Dec 2026): only his own X accounts are connected, so the price changes for nobody else. If another user connects X before it starts, look at this again: the sections on prices and on changes promise an email at least 30 days before. Its date is `X_CHARGED` in `src/capabilities/social/x-price.ts`, where the charging starts too. Moved: there, and the date in the two files' "in force from" line, `public/docs.html` and `skills/grow/social.md` (x-costs-test names the ones that differ). Publish it from the commit that is live:
 
 ```
 jq -n --rawfile terms public/terms-2027-02-01-e.html --rawfile privacy public/privacy-2027-02-01-e.html \
   --arg at "$(grep -o 'X_CHARGED = { from: "[^"]*' src/capabilities/social/x-price.ts | cut -d'"' -f2)" \
-  '{id:"2027-02-01-e",effectiveAt:$at,url:"/terms/2027-02-01-e",note:"2027-02-01-f plus the use of X, paid (with the notice x-2027-02)",texts:{terms:$terms,privacy:$privacy}}' > /tmp/terms.json
+  '{id:"2027-02-01-e",effectiveAt:$at,url:"/terms/2027-02-01-e",note:"2027-02-01-f plus the use of X, paid (no notice: only the owner has X connected)",texts:{terms:$terms,privacy:$privacy}}' > /tmp/terms.json
 scripts/opadmin.sh post /admin/api/terms "$(cat /tmp/terms.json)"
 shasum -a 256 public/terms-2027-02-01-e.html public/privacy-2027-02-01-e.html
 ```
 
+- **`2027-02-01-g`** (27 Dec 2026, its date a placeholder): 2027-02-01-e plus an AI on companies' phones: OpenAI as our own sub-processor (the privacy page's "Phone" item and OpenAI line) and what the founder answers for (the terms' section 7, and "no AI of our own" in section 2). **With the notice** "phone-ai-openai" below. Its date: `PHONE_AI_TERMS` in `src/platform/phone-ai-terms.ts`, also the day OpenAI's row comes on /security and in the DPA's Annex 3. `/dpa` has its lines already, worded "once Annex 3 lists it".
 - `GET /admin/api/terms`: the versions, the one in force, and per version how many users accepted, were notified, and kept using the service after the date.
 - `user_terms`, per user and version:
   - **accepted, consent**: Allow on the MCP consent page, right under "By allowing, you agree to the Terms, the Privacy policy and the DPA". The version in force at that moment. Signing in to the dashboard alone records nothing (no agreement is shown there).
@@ -182,9 +183,44 @@ Jan
 This email is about your contract, so it also goes to you if you turned off our reminders.
 ```
 
-## The notice: x-2027-02 (draft of 26 December 2026, not approved, not sent)
+## The notice: phone-ai-openai (draft of 27 December 2026, not approved, not sent)
 
-For version `2027-02-01-e`. To send by 1 January 2027 at the latest.
+OpenAI as our sub-processor for an AI on companies' phones (#1025, #1026), and version `2027-02-01-g` of the terms and the privacy page. To every account, as the notice of 16 December: dpa.html section 5 promises each customer an email at least 30 days before. Every `[date]` is `PHONE_AI_TERMS` (`src/platform/phone-ai-terms.ts`, now a placeholder): at least 31 days after the last email is sent (30, and one of margin).
+
+**Its own version, not -e.** The first send locks the version it names. -e starts on 1 February with the X prices, so with -e the notice must be out by 1 January, and -e could no longer be corrected. -g is -e plus the phone AI, so it starts after -e.
+
+**Must be true before the send:** Jan's yes on the text; OpenAI's DPA signed in Wilmake B.V.'s name (then `dpa: true` for `openai-voice`); a good test on our own number; OpenAI's answer on what it stores of the tools' model (`research/phone-ai.md`, "What OpenAI keeps"); the text checked again against #1025 and #1026 as they went live. **After it:** `PHONE_AI_COMPANIES` names other companies only from the date.
+
+**Order:** set the date in `phone-ai-terms.ts` and in the two files' "in force from" line; ship; publish `2027-02-01-g` (as above); fill `[date]`; draft, dry run, send. If the send slips, move the date first: both pages and the list row start by themselves on it.
+
+Subject: `{{brand}}: AI on your company's phone from [date]`
+
+```
+Hi {{first_name}},
+
+From [date], a company on {{brand}} can let an AI answer or make its phone calls. For this we add one sub-processor: **OpenAI** (US).
+
+**Only for companies that turn it on.** It is off unless you switch it on. If you don't, nothing changes for you, and OpenAI gets nothing from your company's phone.
+
+**What OpenAI gets if you do:** the sound of the calls the AI is on, what is said in them, and what your company tells the AI for the call. OpenAI doesn't train its models on it, and keeps it up to 30 days (longer if the law requires it, or to prevent harm). This goes through our own account at OpenAI.
+
+**What you answer for if you do:** that people agreed to be called by an AI where the law asks for that, that the AI says it is an AI, and that your calls follow the calling rules of the country you call. This is new in section 7 of the terms.
+
+**Do you object?** If you have reasonable data protection grounds, reply before [date]. If we can't solve it, you can end the service before that day, and we refund what you paid in advance for the time after it (https://{{site}}/dpa, section 5).
+
+The new texts, from [date]: https://{{site}}/terms/2027-02-01-g and https://{{site}}/privacy/2027-02-01-g. If you keep using {{brand}} after that, you accept them.
+
+Questions? Just reply.
+
+Jan
+{{brand}}
+
+This email is about your contract, so it also goes to you if you turned off our reminders.
+```
+
+## The notice: x-2027-02 (draft of 26 December 2026, not sent)
+
+**Not going to be sent** (Jan, 27 Dec 2026: only his own X accounts are connected). Kept in case another user connects X before 1 February 2027. For version `2027-02-01-e`.
 
 Subject: `{{brand}}: posting on X costs a little from 1 February 2027`
 
