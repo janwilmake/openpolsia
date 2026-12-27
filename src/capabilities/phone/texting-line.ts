@@ -67,7 +67,7 @@ const WORKING: Record<TextingRoute, Partial<Record<TextingStep, string>>> = {
 };
 
 export function textingText(t: TextingRow | null): string {
-  if (!t || t.state === "draft") return `not registered: the company can receive texts, not send them to US numbers${t && /"ending":/.test(t.data) ? " (the registration that was stopped isn't deleted at Twilio yet; it is tried again by itself)" : ""}`;
+  if (!t || t.state === "draft") return `not registered: the company can receive texts, not send them to US numbers${t && /"ending":/.test(t.data) ? " (ending the stopped registration at Twilio goes on by itself)" : ""}`;
   const number = numberOf(t);
   if (t.state === "live") return `on${number ? `, from ${number}` : ""}${handedOver(t) ? " (registered by the owner before: if the business changed, stop it on the page and register anew)" : ""}`;
   if (t.state === "fix") return `stopped, the founder must change something: ${t.problem ?? ""}`;

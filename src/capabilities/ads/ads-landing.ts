@@ -58,7 +58,7 @@ function hiddenAttrs(attrs: string): boolean {
 
 /** A page's visible text: tags, scripts, styles, comments and hidden elements out, entities decoded, spaces collapsed.
  *  One pass over the page (linear: no pattern that rescans the rest of it per tag).
- *  all: hidden elements, templates and noscript too (what a script may show later); max: characters kept. */
+ *  all: hidden elements and templates too (what a script may show later); max: characters kept. */
 export function landingText(html: string, o: { all?: boolean; max?: number } = {}): string {
   const max = o.max ?? LANDING.maxText;
   const out: string[] = [];
@@ -114,7 +114,7 @@ export function landingText(html: string, o: { all?: boolean; max?: number } = {
       if (hidden === name && --depth === 0) hidden = null;
       continue;
     }
-    if (RAW.has(name) && !(o.all && (name === "template" || name === "noscript"))) {
+    if (RAW.has(name) && !(o.all && name === "template")) {
       // To its closing tag, any case (none: the rest of the page)
       const close = new RegExp(`</${name}(?=[\\s/>])`, "ig");
       close.lastIndex = i;

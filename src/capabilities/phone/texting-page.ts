@@ -147,8 +147,8 @@ function linksOf(html: string, base: URL): string[] {
   return out;
 }
 
-/** A page as anyone gets it, without a cookie, with the text that shows only after a click (a form in a popup): ours (also our own company's, on the brand's site) served in-process, others over the internet (public hosts only). */
-export async function readPage(env: Env, ctx: ExecutionContext, address: string): Promise<{ text: string; links?: string[] } | { why: string }> {
+/** A page as anyone gets it, without a cookie, `all` with the text that is hidden at first too (a form in a popup): ours (also our own company's, on the brand's site) served in-process, others over the internet (public hosts only). */
+export async function readPage(env: Env, ctx: ExecutionContext, address: string): Promise<{ text: string; all?: string; links?: string[] } | { why: string }> {
   let u = new URL(address);
   const self = selfFetch(env, ctx);
   try {
@@ -175,7 +175,7 @@ export async function readPage(env: Env, ctx: ExecutionContext, address: string)
         return { text: "" };
       }
       const body = new TextDecoder().decode(await readBody(res, 2_000_000));
-      return { text: landingText(body, { all: true, max: 400_000 }), links: linksOf(body, u) };
+      return { text: landingText(body, { max: 400_000 }), all: landingText(body, { all: true, max: 400_000 }), links: linksOf(body, u) };
     }
     return { why: "too many redirects" };
   } catch {
@@ -194,23 +194,31 @@ const sameLink = (to: string, base?: URL): string => {
 };
 
 /** What the carriers look for and we don't see on the pages: said, never a stop (a page can be in another language, or made in the browser). */
-async function wordsMissing(env: Env, ctx: ExecutionContext, f: Facts): Promise<string[]> {
-  const [{ text: privacy }, { text: terms }, { text: agree, links }] = await Promise.all([f.privacyUrl, f.termsUrl, f.optInUrl].map(async (u) => {
+async function wordsMissing(env: Env, ctx: ExecutionContext, f: Facts): Promise<{ fix: string[]; check: string[] }> {
+  const [privacy, terms, { links, ...agree }] = await Promise.all([f.privacyUrl, f.termsUrl, f.optInUrl].map(async (u) => {
     const r = await readPage(env, ctx, u);
-    return "text" in r ? r : { text: "", links: undefined };
+    return "text" in r ? { ...r, all: r.all ?? r.text } : { text: "", all: "", links: undefined };
   }));
   const out: string[] = [];
-  if (privacy.length > 100 && !/\b(not|never|n['’]t)\b[^.]{0,80}\b(sell|share)/i.test(privacy)) out.push(`Your privacy page: we don't see that phone numbers aren't sold or shared. Add: “${PRIVACY_WORDS}”`);
-  if (terms.length > 100 && !(/\bSTOP\b/.test(terms) && /rates may apply/i.test(terms))) out.push("Your terms page: we don't see the part about texts. Add what you text about, how often, “Message and data rates may apply”, “Reply HELP for help or STOP to opt out”, how to reach you, and “Carriers are not liable for any delayed or undelivered messages”.");
+  const check: string[] = [];
+  /** On the page as it opens: fine. Only in a hidden part: to check. Nowhere: say what to do */
+  const look = (p: { text: string; all: string }, where: string, holds: (t: string) => boolean, say: string) => {
+    if (p.all.length <= 100 || holds(p.text)) return;
+    if (holds(p.all)) check.push(`${where}: we see the words only in a part that is hidden at first. Check that they show when someone uses the page.`);
+    else out.push(`${where}: ${say}`);
+  };
+  look(privacy, "Your privacy page", (t) => /\b(not|never|n['’]t)\b[^.]{0,80}\b(sell|share)/i.test(t), `we don't see that phone numbers aren't sold or shared. Add: “${PRIVACY_WORDS}”`);
+  look(terms, "Your terms page", (t) => /\bSTOP\b/.test(t) && /rates may apply/i.test(t), "we don't see the part about texts. Add what you text about, how often, “Message and data rates may apply”, “Reply HELP for help or STOP to opt out”, how to reach you, and “Carriers are not liable for any delayed or undelivered messages”.");
   const lacks = consentLacks(f);
   if (lacks.length) out.push(`The words people agree to: the carriers also want ${lacks.join(", ")}. Change them on your page and here.`);
   // A page of a few words only is likely made in the browser: nothing to compare
-  if (links && agree.length > 100 && f.optIn !== "text") {
-    if (!holdsWords(agree, consentWords(f))) out.push(`${f.optIn === "web" ? "Your form" : "The page that shows how people agree"}: we don't see the words below on it. The carriers compare: put exactly these on the page${f.optIn === "web" ? " next to the box, which starts empty and isn't needed to send the form" : ""}, or go back and fill in the words the page has now.`);
-    const missing = ([["privacy page", f.privacyUrl], ["terms page", f.termsUrl]] as const).filter(([, to]) => !links.includes(sameLink(to)) && !agree.includes(to));
-    if (missing.length) out.push(`${f.optIn === "web" ? "Your form" : "The page that shows how people agree"}: we don't see a link to the ${missing.map(([what, to]) => `${what} you gave (${to})`).join(" or the ")}. The carriers want the same links there as here, near the words.`);
+  if (links && agree.all.length > 100 && f.optIn !== "text") {
+    const where = f.optIn === "web" ? "Your form" : "The page that shows how people agree";
+    look(agree, where, (t) => holdsWords(t, consentWords(f)), `we don't see the words below on it. The carriers compare: put exactly these on the page${f.optIn === "web" ? " next to the box, which starts empty and isn't needed to send the form" : ""}, or go back and fill in the words the page has now.`);
+    const missing = ([["privacy page", f.privacyUrl], ["terms page", f.termsUrl]] as const).filter(([, to]) => !links.includes(sameLink(to)) && !agree.all.includes(to));
+    if (missing.length) out.push(`${where}: we don't see a link to the ${missing.map(([what, to]) => `${what} you gave (${to})`).join(" or the ")}. The carriers want the same links there as here, near the words.`);
   }
-  return out;
+  return { fix: out, check };
 }
 
 // ---------- The HTML ----------
@@ -267,7 +275,7 @@ ${text("privacyUrl", "Your privacy page", "The same page your form links to.")}$
   );
 }
 
-function reviewHTML(title: string, f: Facts, x: Texts, q: Quote, seen: string, missing: string[], error: string | null): string {
+function reviewHTML(title: string, f: Facts, x: Texts, q: Quote, seen: string, missing: { fix: string[]; check: string[] }, error: string | null): string {
   const rows = (l: Quote["once"], when: string) => l.map((r) => `<tr><td>${e(r.what)}<small>${when}</small></td><td>${money(r.usd)}</td></tr>`).join("");
   const area = (k: string, label: string, v: string, hint = "") => `<label>${e(label)}${hint ? `<small>${e(hint)}</small>` : ""}<textarea name="${k}">${e(v)}</textarea></label>`;
   return page(
@@ -275,7 +283,8 @@ function reviewHTML(title: string, f: Facts, x: Texts, q: Quote, seen: string, m
     `${STYLE}<h1>Check and say yes</h1>
 ${error ? `<div class="box">${e(error)}</div>` : ""}
 <p class="muted">${e(f.legalName)}${f.tradeName ? `, known as ${e(f.tradeName)}` : ""}${f.regNumber ? `, ${e(f.regNumber)}` : ""}, ${e(f.street)}, ${e(f.city)}, ${e(countryName(f.country))}. Represented by ${e(f.firstName)} ${e(f.lastName)}.</p>
-${missing.length ? `<div class="box"><b>Fix this first, or the carriers will likely say no:</b><ul>${missing.map((m) => `<li>${e(m)}</li>`).join("")}</ul></div>` : ""}
+${missing.fix.length ? `<div class="box"><b>Fix this first, or the carriers will likely say no:</b><ul>${missing.fix.map((m) => `<li>${e(m)}</li>`).join("")}</ul></div>` : ""}
+${missing.check.length ? `<div class="box"><b>Check this:</b><ul>${missing.check.map((m) => `<li>${e(m)}</li>`).join("")}</ul></div>` : ""}
 <h2>What people agree to</h2>
 <p class="can">${f.consent ? "Your own words. Keep them exactly like this" : "Put exactly these words"} ${f.optIn === "web" ? "next to the box in your form" : f.optIn === "paper" ? "on the form" : f.optIn === "text" ? "where you show your number" : "in what you say"}:</p>
 <div class="ai">${e(consentWords(f))}</div>
