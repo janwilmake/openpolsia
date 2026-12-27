@@ -1,6 +1,6 @@
 # Phone app: the files
 
-Part of the phone app template (SKILL.md of this skill). Each block is one file of apps/phone/, copied exactly; recordings.js is in template-recordings.md, log.js in template-log.md. config.js holds the founder's facts; change only that file.
+Part of the phone app template (SKILL.md of this skill). Each block is one file of apps/phone/, copied exactly; recordings.js is in template-recordings.md, log.js in template-log.md, texts.js in template-texts.md. config.js holds the founder's facts; change only that file.
 
 ## apps/phone/config.js
 
