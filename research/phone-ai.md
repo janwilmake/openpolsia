@@ -51,6 +51,13 @@ The recipe files are only at /mcp/latest until then (`UNRELEASED_SKILL_FILES`), 
 
 Before anyone but our own companies: OpenAI as a sub-processor announced 30 days ahead (`subprocessor-list.ts`, row `openai-voice`), its DPA signed (then `dpa: true`), and the privacy text and terms changed. Until the DPA, a company with the customer-data switch on gets no AI.
 
+## What OpenAI keeps (docs read 27 December 2026)
+
+- **The voice** (`/v1/live/sessions`): `store: false` is sent with every session, so no recording is stored. Abuse monitoring logs: up to 30 days ("Data controls in the OpenAI platform").
+- **The model that uses the tools** (gpt-6-luna, inside the session): there is no `store` setting. The API reference and OpenAI's own SDK type (`ResponsesDelegationConfig`) don't have it, and the data residency page says only that "Delegated backend models and tools have their own data controls". The Responses API itself stores a response 30 days when `store` is left out. So the docs don't say whether these are stored.
+- To ask OpenAI: "In a /v1/live/sessions session with store: false and Responses delegation, are the delegated responses stored as application state (as /v1/responses does by default), and if so, how do we turn that off?"
+- Until they answer: Zero Data Retention for this project settles it for both (it needs OpenAI's approval). The other way is client delegation, where our Worker calls /v1/responses itself with `store: false`: more code, and slower tools.
+
 ## When a call ends by itself
 
 By the AI's tool, by its longest time, after 70 seconds without anyone speaking, or 5 seconds after a goodbye that both sides said and that isn't a question. The list of goodbyes is short on purpose: one it doesn't know only makes the call end by the tool or the silence, and hanging up on someone who thinks is worse.
