@@ -169,7 +169,7 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
     ["An image (with `alt`) or a video of up to 5 GB goes with it as `media` (its path from `listFiles`).", "An image goes with it as `media` (its path from `listFiles` or the drop zone's message) and `alt`."],
     ["`useApp`", "`useAppAsFounder`"]],
   "start-my-business/account-and-team.md": [
-    ["- `manageTeam inviteLink`: \"add my friend\" without an email. A link for one person, or with `several` true for a few (up to 10), always members; the answer's share page has buttons to send it, and the founder does that. No question first; say what the friend will see. They get an email when someone joins. `revoke` with the link's id (`team` invites) withdraws it.\n", ""],
+    ["- `manageTeam inviteLink`: \"add my friend\" without an email. For one person, or a few (`several` true, at most 10), always members; the founder sends it from the answer's share page. No question first; say what friends will see. The founder gets an email when someone joins. `revoke` with the link's id (`team` invites) withdraws it.\n", ""],
     ["- Before an invite by email: not told", "- Before an invite: not told"]
   ],
   "start-my-business/customer-login.md": [["`useApp`", "`useAppAsFounder`"]],
