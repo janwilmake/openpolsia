@@ -165,7 +165,10 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
     [" Starting this with a friend? I'll make a link to add them.\" (`manageTeam inviteLink`) No yes", "\" No yes"],
     ["(a payment link or a checkout, test mode first).\n", "(a payment link or a checkout, test mode first). A first sale is the strongest proof that the idea works.\n"],
     ["An image (with `alt`) or a video of up to 5 GB goes with it as `media` (its path from `listFiles`).", "An image goes with it as `media` (its path from `listFiles` or the drop zone's message) and `alt`."],
-    ["`useApp`", "`useAppAsFounder`"]],
+    ["`useApp`", "`useAppAsFounder`"],
+    // The setup plan (UNRELEASED.updateCompany; the file is at its most: a shorter sentence makes room)
+    ["(real values only), then `setup` (the setup plan). Keep them current; a chat that only reads writes nothing.", "(real values only). Keep both current when something in them changes; a chat that only reads writes nothing."]
+  ],
   "start-my-business/account-and-team.md": [
     ["- `manageTeam inviteLink`: \"add my friend\" without an email. A link for one person, always a member; the answer's share page has buttons to send it, and the founder does that. No question first; say what the friend will see. They get an email when the friend joins. `revoke` with the link's id (`team` invites) withdraws it.\n", ""],
     ["- Before an invite by email: not told", "- Before an invite: not told"]
@@ -176,6 +179,8 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
     ["changeAppData, useApp\n", "changeAppData, useAppAsFounder\n"],
     ["- `useApp` acts as", "- `useAppAsFounder` acts as"]
   ],
+  // The setup plan (UNRELEASED.updateCompany)
+  "weekly-review/SKILL.md": [[" Then whoami's `setupPlan`: when the week showed the business needs something else (an item that doesn't fit, a new need, the order), write it again with `updateCompany` `setup`, the whole list, and say what changed in one line.", ""]],
   "grow/SKILL.md": [
     ["Pinterest takes one JPEG or PNG or a video (`media`) and links the website.", "Pinterest takes one JPEG or PNG (`media`) and links the website."],
     ["LinkedIn JPEG, PNG or GIF.\n- Video: one per post (`media`), not on Reddit or gbp. Not here yet: open `uploadFiles` (social.md).", "LinkedIn JPEG, PNG or GIF; no video there. An X account connected before images says to connect X again."],

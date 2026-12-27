@@ -328,6 +328,7 @@ await test("planChange: 1 to 8 items of the menu, each once, an id or {item, why
   assert.match((planChange([{ item: "__proto__" }]) as any).error, /isn't on the menu/);
   assert.match((planChange([{ why: "x" }]) as any).error, /null isn't on the menu/);
   assert.match((planChange(["site", { item: "site", why: "again" }]) as any).error, /site twice/);
+  assert.match((planChange(["site", "payments", "orders"]) as any).error, /payments or orders, not both/);
   assert.equal(((planChange([{ item: "ads", why: "w".repeat(500) }]) as any).items[0].why as string).length, 120);
   assert.deepEqual(planChange([{ item: "ads", why: { a: 1 } }]), { items: [{ item: "ads" }] }, "a why that isn't text: none");
   assert.equal(Array.from((planChange([{ item: "ads", why: "😀".repeat(200) }]) as any).items[0].why as string).length, 120, "whole emoji");
