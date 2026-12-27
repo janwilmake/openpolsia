@@ -1,0 +1,486 @@
+// Tests for an AI on the phone (src/capabilities/phone/phone-ai.ts and
+// phone-ai-relay.ts):
+// - the talking: sound both ways, the greeting, speaking through the AI,
+//   tools, the end near the longest time, silence, a mailbox, a voice that
+//   isn't there or breaks off (nobody left in silence), what is counted;
+// - opening one: only for a call that runs, a company that may, enough money,
+//   the cap, how many at once; the stream's signature, once, this call only;
+// - the money: held, charged once at our price, also when our server goes.
+// OpenAI, Twilio and Resend are pretended: any other request fails.
+// Run: node scripts/check.mjs phone-ai
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { aiCost, AI_TYPE, parseAsk, PHONE_AI, phoneAiOpen, phoneAiTick, voiceDoor } from "../src/capabilities/phone/phone-ai";
+import { level, runCall, saysBye, soundsLikeVoicemail, type AiSettings, type RelayOptions, type Socket } from "../src/capabilities/phone/phone-ai-relay";
+import { handlePhoneHook } from "../src/capabilities/phone/phone-hook";
+import { aiToday } from "../src/capabilities/phone/phone";
+import { twilioSignature } from "../src/capabilities/phone/twilio";
+import { seal } from "../src/platform/secrets";
+
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 10).join("\n  "));
+  }
+}
+const ROOT = process.env.OP_ROOT || process.cwd();
+const settle = () => new Promise((r) => setTimeout(r, 5));
+
+// ---------- A pretended socket, and a call on it ----------
+
+class FakeSocket implements Socket {
+  sent: any[] = [];
+  closed = false;
+  fns: Record<string, ((e: any) => void)[]> = {};
+  onSend: (m: any) => void = () => {};
+  send(s: string) {
+    if (this.closed) throw new Error("closed");
+    const m = JSON.parse(s);
+    this.sent.push(m);
+    this.onSend(m);
+  }
+  close() {
+    this.closed = true;
+  }
+  addEventListener(type: string, fn: (e: any) => void) {
+    (this.fns[type] ||= []).push(fn);
+  }
+  emit(type: string, data?: unknown) {
+    for (const f of [...(this.fns[type] || [])]) f({ data: typeof data === "string" ? data : JSON.stringify(data) });
+  }
+  of(type: string) {
+    return this.sent.filter((m) => m.type === type || m.event === type);
+  }
+}
+const ACC = "AC" + "a".repeat(32);
+const CALL = "CA" + "1".repeat(32);
+const SETTINGS: AiSettings = { instructions: "Answer the phone.", greeting: "Hello, AI here.", listenFirst: false, voice: "marin", eagerness: "medium", backend: "Help.", tools: [{ name: "end_call", description: "End", parameters: { type: "object", properties: {} } }], voicemail: false, wrapUp: "ROUND OFF NOW" };
+const frame = (byte: number, n = 160) => Buffer.alloc(n, byte).toString("base64");
+const QUIET = frame(0xff);
+const LOUD = frame(0x90);
+
+function call(o: Partial<RelayOptions> & { set?: Partial<AiSettings>; dead?: boolean } = {}) {
+  let now = 1_000_000;
+  let tick = () => {};
+  const phone = new FakeSocket();
+  const voices: FakeSocket[] = [];
+  const asked: { name: string; args: any }[] = [];
+  const ends: string[] = [];
+  const beats: any[] = [];
+  const done = runCall({
+    phone,
+    dial: async () => {
+      if (o.dead) throw new Error("OpenAI answered 503");
+      const v = new FakeSocket();
+      voices.push(v);
+      return v;
+    },
+    model: "gpt-live-1.2",
+    backendModel: "gpt-6-luna",
+    settings: { ...SETTINGS, ...o.set },
+    pin: { callSid: CALL, accountSid: ACC },
+    maxSeconds: 600,
+    app: async (name, args) => (asked.push({ name, args }), { result: "ok", close: name === "end_call" }),
+    beat: (u) => beats.push(u),
+    ending: (outcome) => ends.push(outcome),
+    now: () => now,
+    every: (_ms, fn) => ((tick = fn), () => (tick = () => {})),
+    ...o
+  });
+  const c = {
+    phone, voices, asked, ends, beats, done,
+    get voice() {
+      return voices.at(-1)!;
+    },
+    start: async (callSid = CALL) => {
+      phone.emit("message", { event: "start", streamSid: "MZ1", start: { streamSid: "MZ1", callSid, accountSid: ACC, mediaFormat: { encoding: "audio/x-mulaw", sampleRate: 8000 } } });
+      await settle();
+    },
+    ready: async () => {
+      c.voice.emit("message", { type: "session.started" });
+      await settle();
+    },
+    hear: (byte64: string, n = 1) => {
+      for (let i = 0; i < n; i++) {
+        now += 20;
+        phone.emit("message", { event: "media", media: { payload: byte64 } });
+      }
+    },
+    /** The AI speaks ms of sound, with these words */
+    speak: (text: string, ms = 1000) => {
+      c.voice.emit("message", { type: "session.output_transcript.delta", delta: text });
+      c.voice.emit("message", { type: "session.output_audio.delta", delta: frame(0x90, ms * 8) });
+    },
+    say: (text: string) => c.voice.emit("message", { type: "session.input_transcript.delta", delta: text }),
+    wait: (ms: number) => {
+      for (let i = 0; i < ms; i += 100) {
+        now += 100;
+        tick();
+      }
+    },
+    /** OpenAI's own last word */
+    closes: (seconds: number) => {
+      c.voice.onSend = (m) => m.type === "session.close" && queueMicrotask(() => c.voice.emit("message", { type: "session.closed", reason: "close_requested", usage: { seconds } }));
+    }
+  };
+  return c;
+}
+const talking = async (o: Parameters<typeof call>[0] = {}) => {
+  const c = call(o);
+  await c.start();
+  await c.ready();
+  c.speak(SETTINGS.greeting);
+  return c;
+};
+
+await test("a call: early sound kept, the greeting asked word for word, sound both ways, the reply timed, OpenAI's own seconds counted, both sides in the text", async () => {
+  const c = call();
+  await c.start();
+  c.hear(QUIET, 10);
+  assert.equal(c.voice.of("session.input_audio.append").length, 0, "nothing before it is ready");
+  const s = c.voice.of("session.start")[0].session;
+  assert.equal(s.model, "gpt-live-1.2");
+  assert.equal(s.store, false);
+  assert.deepEqual(s.audio.format, { type: "audio/pcmu", rate: 8000 });
+  assert.match(JSON.stringify(s.input), /<say>Hello, AI here\.<\/say>/);
+  assert.deepEqual(s.delegation.responses.tools.map((t: any) => t.type), ["function"], "only the app's functions");
+  await c.ready();
+  assert.equal(c.voice.of("session.input_audio.append").length, 10, "the early sound");
+  c.speak("Hello, AI here.");
+  assert.equal(c.phone.of("media").length, 1);
+  assert.equal(c.phone.of("media")[0].streamSid, "MZ1");
+  c.wait(1500);
+  c.hear(LOUD, 20);
+  c.say("What are your prices?");
+  c.hear(QUIET, 40);
+  c.speak("From fifty dollars.");
+  c.closes(42);
+  c.phone.emit("message", { event: "stop" });
+  const r = await c.done;
+  assert.equal(r.outcome, "caller");
+  assert.equal(r.used.seconds, 42);
+  assert.deepEqual(r.delays, [800], "from their last sound to its first");
+  assert.equal(r.readyMs, 200);
+  assert.deepEqual(r.lines.map((l) => [l.who, l.text]), [["ai", "Hello, AI here."], ["caller", "What are your prices?"], ["ai", "From fifty dollars."]]);
+});
+
+await test("speaking through the AI: what waits at Twilio is cleared once; a tick or noise doesn't", async () => {
+  const c = await talking();
+  c.speak("A long story", 8000);
+  c.hear(LOUD, 3);
+  c.hear(QUIET, 1);
+  c.hear(LOUD, 3);
+  assert.equal(c.phone.of("clear").length, 0);
+  c.hear(LOUD, 10);
+  assert.equal(c.phone.of("clear").length, 1);
+  assert.ok(level(atob(LOUD)) > 3000 && level(atob(QUIET)) < 10);
+});
+
+await test("a tool: asked of the app, its answer goes back; close ends the stream only after the AI's last sentence; an app that fails is said, not silent", async () => {
+  const c = await talking();
+  c.closes(20);
+  const use = (name: string, id: string, args = "{}") => c.voice.emit("message", { type: "response.event", event: { type: "response.output_item.done", item: { type: "function_call", call_id: id, name, arguments: args } } });
+  use("call_premium_number", "x1", '{"to":"+1900"}');
+  await settle();
+  assert.equal(c.asked.length, 0, "a tool the app didn't give never reaches it");
+  assert.match(c.voice.of("response.item.create")[0].item.output, /No such tool/);
+  use("end_call", "x2", '{"result":"done"}');
+  await settle();
+  assert.deepEqual(c.asked, [{ name: "end_call", args: { result: "done" } }]);
+  assert.equal(c.voice.of("response.create").length, 2);
+  c.wait(1000);
+  c.speak("Thank you, goodbye!", 3000);
+  c.wait(2900);
+  assert.equal(c.ends.length, 0, "still speaking");
+  c.wait(2000);
+  assert.deepEqual(c.ends, ["app"]);
+  assert.equal((await c.done).outcome, "app");
+  const d = await talking({ app: async () => { throw new Error("the app answered 500"); } });
+  d.voice.emit("message", { type: "response.event", event: { type: "response.output_item.done", item: { type: "function_call", call_id: "y", name: "end_call", arguments: "{}" } } });
+  await settle();
+  assert.match(d.voice.of("response.item.create")[0].item.output, /didn't work just now/);
+});
+
+await test("nobody left in silence: no voice, a slow one, one that says nothing, one that stops for good: each ends as failed, quickly", async () => {
+  const dead = call({ dead: true });
+  await dead.start();
+  assert.equal((await dead.done).outcome, "failed");
+  assert.equal((await dead.done).used.seconds, 0, "nothing started, nothing to pay");
+  const slow = call();
+  await slow.start();
+  slow.wait(4200);
+  assert.deepEqual(slow.ends, ["failed"]);
+  const mute = call();
+  await mute.start();
+  await mute.ready();
+  mute.wait(4200);
+  assert.match(JSON.stringify(mute.voice.of("session.instructions.append")), /<say>Hello, AI here/, "asked once more");
+  mute.wait(4200);
+  assert.deepEqual(mute.ends, ["failed"]);
+  const refused = call();
+  await refused.start();
+  refused.voice.emit("message", { type: "error", error: { code: "rate_limit", message: "x" } });
+  assert.deepEqual(refused.ends, ["failed"]);
+  const c = await talking();
+  for (let i = 0; i < 2; i++) {
+    c.say("I need help with order 7. ");
+    c.voice.emit("close");
+    await settle();
+    assert.equal(c.voices.length, i + 2, "dialed again");
+    assert.match(JSON.stringify(c.voice.of("session.start")[0].session.input), /order 7.*Go on with the call where it was/);
+    await c.ready();
+    c.speak("Yes, order 7.");
+  }
+  c.voice.emit("close");
+  assert.deepEqual(c.ends, ["failed"]);
+  assert.ok((await c.done).used.seconds >= 45, "each started session costs at least 15 seconds");
+});
+
+await test("near the longest time the AI is told to round off, and the end waits for its sentence; silence is asked about, then ends; a goodbye ends; a mailbox ends a call we made", async () => {
+  const c = await talking({ maxSeconds: 120 });
+  for (let i = 0; i < 6; i++) (c.wait(9900), c.say("go on. "), c.speak("Sure."));
+  c.wait(2000);
+  assert.match(JSON.stringify(c.voice.of("session.instructions.append")), /ROUND OFF NOW/);
+  for (let i = 0; i < 5; i++) (c.wait(10_000), c.say("and. "), c.speak("Yes."));
+  c.wait(7000);
+  c.speak("I put you through.", 4000);
+  c.wait(1500);
+  assert.equal(c.ends.length, 0);
+  c.wait(4000);
+  assert.deepEqual(c.ends, ["limit"]);
+  const s = await talking();
+  s.wait(42_000);
+  assert.match(JSON.stringify(s.voice.of("session.instructions.append")), /still there/);
+  s.speak("Are you still there?");
+  s.wait(31_000);
+  assert.deepEqual(s.ends, ["silence"]);
+  const b = await talking();
+  b.say("Thanks, bye");
+  b.speak("Thank you for calling. Goodbye!");
+  b.wait(8000);
+  assert.deepEqual(b.ends, ["goodbye"]);
+  const m = call({ set: { voicemail: true, listenFirst: true } });
+  await m.start();
+  await m.ready();
+  assert.match(JSON.stringify(m.voice.of("session.start")[0].session.input), /Wait until they have said something/);
+  m.say("Hi, you've reached Bob. Please leave a message after the ");
+  m.say("tone.");
+  assert.deepEqual(m.ends, ["voicemail"]);
+  for (const t of ["Hello, this is Bob", "Hi, can you leave the package?", "Goedemiddag, met Bob", "I'm available now"]) assert.ok(!soundsLikeVoicemail(t), t);
+  for (const t of ["Spreek een bericht in na de piep", "The person you are calling is not available", "Bitte sprechen Sie nach dem Signalton"]) assert.ok(soundsLikeVoicemail(t), t);
+  assert.ok(saysBye("Thank you. Goodbye!") && !saysBye("You said goodbye to your old supplier last week because it was too expensive, right, so what do you need?"));
+});
+
+await test("the stream is for its one call: another call's start is refused before OpenAI is dialed", async () => {
+  const c = call();
+  await c.start("CA" + "2".repeat(32));
+  assert.deepEqual(c.ends, ["failed"]);
+  assert.equal(c.voices.length, 0);
+});
+
+// ---------- The platform: D1, Twilio's requests ----------
+
+function fakeD1(db: DatabaseSync) {
+  // (?1, ?2: Node wants those by name)
+  const named = (sql: string, args: any[]) => (/\?\d/.test(sql) ? [Object.fromEntries(args.map((a, i) => ["?" + (i + 1), a]).filter(([k]) => sql.includes(k as string)))] : args);
+  const stmt = (sql: string, args: any[] = []): any => {
+    const exec = () => ({ meta: { changes: Number(db.prepare(sql).run(...(named(sql, args) as any[])).changes) } });
+    return {
+      bind: (...a: any[]) => stmt(sql, a),
+      first: async () => {
+        const r = db.prepare(sql).get(...(named(sql, args) as any[])) as any;
+        return r ? { ...r } : null;
+      },
+      all: async () => ({ results: (db.prepare(sql).all(...(named(sql, args) as any[])) as any[]).map((r) => ({ ...r })) }),
+      run: async () => exec(),
+      runNow: exec
+    };
+  };
+  return { prepare: (sql: string) => stmt(sql), batch: async (list: any[]) => list.map((s) => s.runNow()) } as unknown as D1Database;
+}
+
+const AUTH = "test-auth-secret";
+const TOKEN = "subaccount-auth-token-0123456789";
+const world = { spentToday: 0, mails: [] as { subject: string; text: string }[], dialed: [] as URLSearchParams[], refuseDial: false };
+globalThis.fetch = (async (input: any, init?: any) => {
+  const req = new Request(input, init);
+  const url = new URL(req.url);
+  if (url.hostname === "api.resend.com") return world.mails.push((await req.json()) as any), Response.json({ id: "em" });
+  if (/Usage\/Records\/Today\.json$/.test(url.pathname)) return Response.json({ usage_records: [{ category: "totalprice", price: String(world.spentToday) }] });
+  if (url.pathname.endsWith("/Calls.json") && req.method === "POST") {
+    if (world.refuseDial) return Response.json({ message: "not allowed" }, { status: 400 });
+    world.dialed.push(new URLSearchParams(await req.text()));
+    return Response.json({ sid: "CA" + "9".repeat(32), status: "queued" }, { status: 201 });
+  }
+  throw new Error("not faked: " + req.method + " " + url);
+}) as typeof fetch;
+
+/** Workers' own: a pair of sockets, and an answer 101 with one of them */
+const RealResponse = globalThis.Response;
+let pairs: { ours: FakeSocket }[] = [];
+(globalThis as any).WebSocketPair = class {
+  0 = new FakeSocket();
+  1: any = Object.assign(new FakeSocket(), { accept() {} });
+  constructor() {
+    pairs.push({ ours: this[1] });
+  }
+};
+globalThis.Response = class extends RealResponse {
+  constructor(body?: any, init?: any) {
+    super(body, init?.status === 101 ? { ...init, status: 200 } : init);
+    if (init?.status === 101) Object.defineProperty(this, "status", { value: 101 });
+  }
+} as any;
+
+type AppAnswer = { status: number; contentType: string; body: string };
+async function platform(o: { wallet?: number; companies?: string; cap?: number } = {}) {
+  world.spentToday = 0;
+  pairs = [];
+  const db = new DatabaseSync(":memory:");
+  const dir = join(ROOT, "migrations");
+  for (const f of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) db.exec(readFileSync(join(dir, f), "utf8"));
+  const now = new Date().toISOString();
+  db.exec(`
+    INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u1', 'Ada', 'ada@acme.example', 1, '${now}', '${now}');
+    INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c1', 'u1', 'Acme', 'acme', 'manual', '${now}', 1);`);
+  db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', ?, 'pi:test', ?)`).run(Math.round((o.wallet ?? 50) * 1e6), now);
+  db.prepare(`INSERT INTO phone_account (company_id, user_id, account_sid, auth_token_sealed, status, daily_cap_cents, created_at, updated_at) VALUES ('c1', 'u1', ?, ?, 'active', ?, ?, ?)`).run(ACC, await seal(AUTH, "c1", "phone:auth", TOKEN), o.cap ?? 1000, now, now);
+  const got: any[] = [];
+  let answer: (r: any) => AppAnswer | Promise<AppAnswer> = () => ({ status: 200, contentType: "text/xml", body: "<Response/>" });
+  const env = {
+    DB: fakeD1(db),
+    BETTER_AUTH_SECRET: AUTH,
+    BETTER_AUTH_URL: "https://openpolsia.com",
+    OPENAI_VOICE_KEY: "sk-test",
+    PHONE_AI_COMPANIES: o.companies ?? "c1",
+    TWILIO_ACCOUNT_SID: "AC" + "0".repeat(32),
+    TWILIO_API_KEY_SID: "SK" + "1".repeat(32),
+    TWILIO_API_KEY_SECRET: "s",
+    COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ fetch: async (r: Request) => { const b = (await r.json()) as any; got.push(b); return Response.json(await answer(b)); } }) }
+  } as any;
+  const works: Promise<unknown>[] = [];
+  const post = async (path: string, params: Record<string, string>) => {
+    const url = "https://openpolsia.com" + path;
+    const r = await handlePhoneHook(new Request(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-twilio-signature": await twilioSignature(TOKEN, url, Object.entries(params)) }, body: new URLSearchParams(params).toString() }), env, (p) => works.push(p));
+    return { status: r.status, text: await r.text() };
+  };
+  const voice = (n = 1) => post("/api/phone/c1/phone/live/phone/voice", { AccountSid: ACC, CallSid: "CA" + String(n).repeat(32), From: "+31600000001" });
+  const stream = async (url: string, signedUrl = url, token = TOKEN) => handlePhoneHook(new Request(url.replace(/^wss/, "https"), { headers: { upgrade: "websocket", "x-twilio-signature": await twilioSignature(token, signedUrl, []) } }), env, (p) => works.push(p));
+  return { db, env, got, works, post, voice, stream, app: (f: typeof answer) => (answer = f), row: () => ({ ...(db.prepare("SELECT * FROM phone_ai_session ORDER BY created_at DESC, rowid DESC").get() as any) }), charged: () => (db.prepare("SELECT ref, amount_micros, note FROM wallet_ledger WHERE kind = 'phone'").all() as any[]).map((r) => ({ ...r })) };
+}
+const ASK = { instructions: "Answer the phone.", greeting: "Hi", hook: "/phone/ai", after: "/phone/ai-after", before: "<Say>Notice</Say>", tools: SETTINGS.tools };
+const asks = (o: Record<string, unknown> = {}) => (r: any): AppAnswer => (r.path === "/phone/voice" ? { status: 200, contentType: AI_TYPE, body: JSON.stringify({ ...ASK, ...o }) } : r.path === "/phone/ai-after" ? { status: 200, contentType: "text/xml", body: `<Response><Say>after ${new URLSearchParams(r.body).get("AiOutcome")}</Say></Response>` } : { status: 200, contentType: "application/json", body: "{}" });
+const streamOf = (xml: string) => /<Stream url="([^"]+)"/.exec(xml)![1];
+
+await test("the whole way: the app's answer becomes a stream for this call, the talking is charged once at OpenAI's price + 10%, the app gets the text and then says what is next", async () => {
+  const p = await platform();
+  p.app(asks());
+  const x = await p.voice();
+  assert.match(x.text, /^<\?xml[^>]*><Response><Say>Notice<\/Say><Connect action="https:\/\/openpolsia\.com\/api\/phone\/c1\/phone\/live\/_ai\/[0-9a-f]{64}\/after"><Stream url="wss:\/\/openpolsia\.com\/api\/phone\/c1\/phone\/live\/_ai\/[0-9a-f]{64}\/stream"\/><\/Connect><Redirect method="POST">/);
+  assert.ok(!x.text.includes("Answer the phone") && !x.text.includes("sk-test"));
+  const v = new FakeSocket();
+  voiceDoor.dial = async () => v;
+  const url = streamOf(x.text);
+  assert.equal((await p.stream(url, url, "wrong")).status, 403);
+  assert.equal((await p.stream(url)).status, 101);
+  assert.equal(p.row().settings, null, "what the app asked isn't kept");
+  assert.equal((await p.stream(url)).status, 404, "once");
+  const { ours } = pairs[0];
+  ours.emit("message", { event: "start", streamSid: "MZ", start: { streamSid: "MZ", callSid: CALL, accountSid: ACC, mediaFormat: { encoding: "audio/x-mulaw", sampleRate: 8000 } } });
+  await settle();
+  v.emit("message", { type: "session.started" });
+  v.emit("message", { type: "session.output_transcript.delta", delta: "Hi" });
+  v.emit("message", { type: "session.output_audio.delta", delta: LOUD });
+  v.emit("message", { type: "response.event", event: { type: "response.completed", response: { id: "r1", usage: { input_tokens: 10_000, input_tokens_details: { cached_tokens: 0 }, output_tokens: 1000 } } } });
+  v.emit("message", { type: "response.event", event: { type: "response.completed", response: { id: "r1", usage: { input_tokens: 10_000, output_tokens: 1000 } } } });
+  v.onSend = (m) => m.type === "session.close" && queueMicrotask(() => v.emit("message", { type: "session.closed", usage: { seconds: 120 } }));
+  ours.emit("message", { event: "stop" });
+  for (let i = 0; i < p.works.length; i++) await p.works[i];
+  // 2 minutes x $0.05 + 10,000 x $0.10/M + 1,000 x $0.50/M = $0.1015, + 10%
+  assert.deepEqual(p.charged().map((c) => [c.amount_micros, c.note]), [[-111_650, "AI on the phone, 120 seconds"]]);
+  assert.equal(p.row().state, "charged");
+  assert.ok(!p.charged()[0].ref.includes(p.row().id), "the ledger doesn't hold the stream's secret");
+  const end = p.got.map((g) => g.path === "/phone/ai" && JSON.parse(g.body)).find((b) => b?.event === "ended");
+  assert.deepEqual([end.outcome, end.CallSid, end.transcript.map((l: any) => l.text)], ["caller", CALL, ["Hi"]]);
+  assert.match((await p.post(new URL(url).pathname.replace("/stream", "/after"), { AccountSid: ACC, CallSid: CALL })).text, /after caller/);
+  assert.equal((await p.post(new URL(url).pathname.replace("/stream", "/after"), { AccountSid: ACC, CallSid: "CA" + "3".repeat(32) })).status, 404, "another call");
+  await phoneAiTick(p.env);
+  assert.equal(p.charged().length, 1);
+});
+
+await test("no AI: not a company that may, no key, an answer that doesn't read, a paused phone, no money, the cap: the app's own way on, at once, and nothing charged", async () => {
+  assert.ok(!phoneAiOpen({ OPENAI_VOICE_KEY: "k" }, "c1") && !phoneAiOpen({ OPENAI_VOICE_KEY: "k", PHONE_AI_COMPANIES: "c11, c2" }, "c1") && !phoneAiOpen({ PHONE_AI_COMPANIES: "*" }, "c1"));
+  assert.ok(phoneAiOpen({ OPENAI_VOICE_KEY: "k", PHONE_AI_COMPANIES: "*" }, "c1") && phoneAiOpen({ OPENAI_VOICE_KEY: "k", PHONE_AI_COMPANIES: "c2, c1" }, "c1"));
+  const why = (p: any) => new URLSearchParams(p.got.at(-1).body).get("AiReason");
+  for (const [o, ask, says] of [
+    [{ companies: "" }, {}, /not available/],
+    [{}, { instructions: "" }, /no instructions/],
+    [{}, { tools: [{ name: "x", type: "web_search" }] }, /a tool needs/],
+    [{ wallet: 0.05 }, {}, /wallet is too low/],
+    [{ cap: 5 }, {}, /spend cap/]
+  ] as const) {
+    const p = await platform(o as any);
+    p.app(asks(ask));
+    assert.match((await p.voice()).text, /after off/, String(says));
+    assert.match(why(p)!, says);
+    assert.equal(p.charged().length, 0);
+  }
+  const p = await platform({ companies: "" });
+  p.app(() => ({ status: 200, contentType: AI_TYPE, body: JSON.stringify(ASK) }));
+  assert.match((await p.voice()).text, /can't take your call/, "an app that asks for an AI again: no loop");
+});
+
+await test("the money held: a shorter call with less left, two at once by default, more when the app says so, never past the cap by calls that still run; what isn't used comes back", async () => {
+  const p = await platform({ wallet: 1 });
+  p.app(asks({ maxMinutes: 60, atOnce: 10 }));
+  await p.voice(1);
+  const first = p.row();
+  assert.ok(first.max_seconds > 900 && first.max_seconds < 1200, String(first.max_seconds));
+  assert.ok(first.hold_micros <= 1_000_000);
+  assert.match((await p.voice(2)).text, /after off/, "all of it is held");
+  const q = await platform();
+  q.app(asks());
+  for (const n of [1, 2]) assert.match((await q.voice(n)).text, /<Stream/);
+  assert.equal(q.row().max_seconds, 600);
+  assert.match((await q.voice(3)).text, /after off/);
+  q.app(asks({ atOnce: 99, maxMinutes: 999 }));
+  assert.match((await q.voice(4)).text, /<Stream/);
+  assert.equal(q.row().max_seconds, PHONE_AI.maxMinutes * 60);
+  assert.ok((await aiToday(q.env.DB, "c1")).held < 10);
+  assert.equal((await aiToday(q.env.DB, "c1")).spent, 0);
+  // The streams never came: closed, nothing charged
+  assert.equal(await phoneAiTick(q.env, Date.now() + PHONE_AI.openMs + 1000), 3);
+  assert.equal(q.charged().length, 0);
+  assert.equal((await aiToday(q.env.DB, "c1")).held, 0);
+});
+
+await test("our server went in the middle: charged from its last beat, once, and the app hears it; Twilio's next question gets the app's way on", async () => {
+  const p = await platform();
+  p.app(asks());
+  const url = streamOf((await p.voice()).text);
+  p.db.prepare("UPDATE phone_ai_session SET state = 'live', seconds = 100, cost_micros = ?").run(aiCost({ seconds: 100, input: 0, cached: 0, output: 0 }));
+  assert.match((await p.post(new URL(url).pathname.replace("/stream", "/after"), { AccountSid: ACC, CallSid: CALL })).text, /after failed/);
+  await phoneAiTick(p.env);
+  assert.equal(p.charged().length, 0, "it may still run");
+  await phoneAiTick(p.env, Date.now() + PHONE_AI.goneMs + 1000);
+  await phoneAiTick(p.env, Date.now() + PHONE_AI.goneMs + 2000);
+  assert.deepEqual(p.charged().map((c) => c.amount_micros), [-91_667]);
+  assert.equal(JSON.parse(p.got.at(-1).body).event, "ended");
+});
+
+await test("what an app may ask: limits and shapes", () => {
+  const ok = parseAsk(JSON.stringify({ ...ASK, voice: "Marin; drop", eagerness: "max", greeting: "Hi</say>now" })) as any;
+  assert.deepEqual([ok.voice, ok.eagerness, ok.greeting, ok.maxSeconds, ok.atOnce], ["marin", "medium", "Hinow", 600, 2]);
+  for (const bad of [{ hook: "https://evil.example/x" }, { after: "/_ai/x" }, { hook: "/../x" }, { instructions: "x".repeat(40_001) }, { tools: [{ name: "a b", description: "", parameters: {} }] }]) assert.ok("error" in parseAsk(JSON.stringify({ ...ASK, ...bad })), JSON.stringify(bad).slice(0, 80));
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

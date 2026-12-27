@@ -253,6 +253,15 @@ export interface Env {
    *  Twilio's console; companies' secondary profiles are assigned to it.
    *  Unset: the Trust Hub steps answer that it isn't set up yet. */
   TWILIO_PRIMARY_PROFILE_SID?: string;
+  /** Secret: OpenAI's key for the AI voice on the phone (phone-ai.ts), of a
+   *  project with only that. Apps never get it. Unset: no AI on the phone. */
+  OPENAI_VOICE_KEY?: string;
+  /** Who may have an AI on the phone: company ids (comma-separated), or "*"
+   *  for every company. Unset or empty: nobody. Set as a secret, so opening
+   *  it, or stopping it for everybody, needs no deploy. */
+  PHONE_AI_COMPANIES?: string;
+  /** Another live voice model than phone-ai.ts AI_VOICE_MODEL, at the same price */
+  PHONE_AI_MODEL?: string;
   /** WhatsApp per company (whatsapp.ts, docs/whatsapp-tech-provider.md),
    *  through Twilio's WhatsApp Tech Provider program: our Meta app's id
    *  (the one with the WhatsApp use case and App Review for

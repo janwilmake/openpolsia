@@ -7,6 +7,8 @@
 //   /api/phone/<company>/_trigger                       the daily spend cap's trigger
 //   /api/phone/<company>/_whatsapp/live/<inbound|status> the company's WhatsApp sender
 //                                                       (whatsapp.ts: into the inbox)
+//   /api/phone/<company>/<app>/<live|preview>/_ai/<id>/<stream|after>   an AI has the
+//                                                       call (phone-ai.ts)
 //
 // Twilio signs each request with the subaccount's auth token
 // (X-Twilio-Signature). Apps never get that token (it is the account's
@@ -29,7 +31,10 @@ import { validAppName } from "../hosting/apps";
 import { phoneAccount, phoneAccountBySid, subAuthToken, capReached, type PhoneAccountRow, type PhoneEnv } from "./phone";
 import { validTwilioRequest } from "./twilio";
 import { WA_HOOK_APP, whatsappInbound, whatsappStatus } from "./whatsapp";
-import { companyDo } from "../../platform/company-region";
+import { AI_PATH, AI_TYPE, aiAfter, aiStream, answerWithAi } from "./phone-ai";
+import { deliverPhoneRequest } from "./phone-deliver";
+
+export { PHONE_RETRY } from "./phone-deliver";
 
 export const PHONE_HOOK_PREFIX = "/api/phone/";
 const MAX_BODY = 64 * 1024;
@@ -87,6 +92,8 @@ export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p:
     if (row) waitUntil(capReached(env as PhoneEnv, row.company_id).catch((e) => console.error("phone: cap check failed", String(e).slice(0, 200))));
     return new Response(null, { status: 204 });
   }
+  // The sound of a call an AI has (phone-ai.ts): checks Twilio's signature itself
+  if (request.headers.get("upgrade")?.toLowerCase() === "websocket") return aiStream(request, env, waitUntil);
   // No signature: refused before any work
   const signature = request.headers.get("x-twilio-signature");
   if (!signature) return new Response("Bad signature", { status: 403 });
@@ -141,37 +148,13 @@ export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p:
   const query = new URLSearchParams(url.search);
   query.delete("bodySHA256");
   const q = query.toString();
-  const deliver = (to: string) => deliverTo(env, to, { app, env: envPart === "live" ? "production" : "preview", method: request.method, path: "/" + rest, query: q, contentType, body });
-  let out = await deliver(companyId);
-  // The app moves to another company with its number right now (its data only
-  // reads for some seconds, or it is there already): Twilio waits 15
-  // seconds, so asked again, where the account is by then
-  for (let i = 0, at = companyId; i < PHONE_RETRY.times && (out.moving || out.status === 404); i++) {
-    const now = await phoneAccountBySid(env.DB, row.account_sid!);
-    if (!now || (now.company_id === at && !out.moving)) break;
-    if (now.company_id === at) await new Promise((r) => setTimeout(r, PHONE_RETRY.waitMs));
-    out = await deliver((at = now.company_id));
-  }
-  if (out.error) console.log("phone: delivery", companyId, app, out.status, out.error.slice(0, 200));
+  const phoneApp = { app, env: envPart === "live" ? "production" : "preview" } as const;
+  // Twilio asks what comes after an AI's part of the call (phone-ai.ts): the app's own path, with how it ended
+  const ai = rest.startsWith(AI_PATH) ? await aiAfter(env, row, phoneApp, rest, form) : null;
+  if (ai === false) return new Response("Not found", { status: 404 });
+  let out = await deliverPhoneRequest(env, companyId, row.account_sid!, ai || { ...phoneApp, method: request.method, path: "/" + rest, query: q, contentType, body });
+  // The app gives the call to an AI: the platform opens it, for this call only
+  if (out.status === 200 && out.contentType.startsWith(AI_TYPE)) out = await answerWithAi(env, row, phoneApp, form, out, url.origin);
   const status = out.status >= 200 && out.status < 600 ? out.status : 502;
   return new Response(status === 204 || status === 304 ? null : out.body, { status, headers: { "content-type": out.contentType || "text/xml; charset=utf-8", "cache-control": "no-store" } });
-}
-
-/** A request again while its app moves (tests set waitMs 0) */
-export const PHONE_RETRY = { times: 5, waitMs: 1500 };
-
-type Delivered = { status: number; contentType: string; body: string; error?: string; moving?: boolean };
-async function deliverTo(env: Env, companyId: string, request: Record<string, unknown>): Promise<Delivered> {
-  try {
-    const res = await companyDo(env, companyId).fetch(
-      new Request("https://do/phone/deliver", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(request)
-      })
-    );
-    return res.ok ? await res.json() : { status: 502, contentType: "text/plain", body: "", error: `company answered ${res.status}` };
-  } catch (e) {
-    return { status: 502, contentType: "text/plain", body: "", error: String((e as Error)?.message || e).slice(0, 200) };
-  }
 }

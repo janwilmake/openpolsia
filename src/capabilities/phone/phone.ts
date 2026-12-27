@@ -1172,6 +1172,26 @@ export async function todaySpend(creds: TwilioCreds, accountSid = creds.user): P
   return { usd: withMarkup(total), fees: withMarkup(Math.min(total, Math.max(0, price(REGISTRATION_FEES)))) };
 }
 
+/** What the AI on the phone cost today (phone-ai.ts; USD, our price): it is
+ *  in the wallet's ledger already, but not in Twilio's usage, and the daily
+ *  cap counts both. spent: so far; held: with the most that calls running
+ *  now may still cost. */
+export async function aiToday(db: D1Database, companyId: string, now = Date.now()): Promise<{ spent: number; held: number }> {
+  const r = await db
+    .prepare(
+      `SELECT COALESCE(SUM(cost_micros), 0) AS spent, COALESCE(SUM(CASE WHEN state IN ('open', 'live') THEN MAX(hold_micros, cost_micros) ELSE cost_micros END), 0) AS held
+         FROM phone_ai_session WHERE company_id = ? AND (created_at >= ? OR state IN ('open', 'live'))`
+    )
+    .bind(companyId, Date.parse(`${dayOf(now)}T00:00:00Z`))
+    .first<{ spent: number; held: number }>()
+    .catch((e) => {
+      // Before migration 0211: no AI on the phone
+      if (/no such table/i.test(String((e as Error)?.message ?? e))) return null;
+      throw e;
+    });
+  return { spent: (Number(r?.spent) || 0) / MICROS, held: (Number(r?.held) || 0) / MICROS };
+}
+
 /** Charge one company's day: what Twilio counts now, less what was charged
  *  for it before (compare-and-set, with its ledger row). */
 export async function chargeDay(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, day: string, now = Date.now(), known?: number): Promise<number> {
@@ -1362,7 +1382,7 @@ async function checkAccount(env: PhoneEnv, row: PhoneAccountRow, now: number): P
     };
     const today = await todaySpend(creds);
     // The cap counts calls and texts; the month and the wallet the registration fees too
-    const rated = today.usd - today.fees;
+    const rated = today.usd - today.fees + (await aiToday(env.DB, row.company_id, now)).spent;
     const legs = running.filter((c) => String(c?.direction || "").startsWith("outbound")).sort((a, b) => minutes(b) - minutes(a));
     const end = new Set(running.filter((c) => minutes(c) > PHONE.maxCallMinutes).map((c) => c.sid));
     let inFlight = 0;
@@ -1439,11 +1459,12 @@ export async function resumeForEu(env: PhoneEnv, companyId: string, now = Date.n
     return false; // the 15-minute check tries again
   }
   const spent = today.usd;
+  const ai = await aiToday(env.DB, companyId, now);
   const available = await availableUsd(env.DB, row.user_id);
   const why =
     available < PHONE.minWalletUsd || available - spent < 0
       ? "wallet"
-      : (spent - today.fees) * 100 >= row.daily_cap_cents
+      : (spent - today.fees + ai.spent) * 100 >= row.daily_cap_cents
         ? "cap"
         : (await monthCharged(env.DB, companyId, now)) / MICROS + spent >= (await companyCap(env.DB, companyId))
           ? "month"
@@ -1470,8 +1491,8 @@ export async function capReached(env: PhoneEnv, companyId: string, now = Date.no
   if (!(await reserveDailyLimit(env.DB, `phone_trigger:${companyId}:${Math.floor(now / 300_000)}`, 1))) return;
   const creds = await subCreds(env, row);
   if (!creds) return;
-  const spent = await todaySpend(creds);
-  if ((spent.usd - spent.fees) * 100 >= row.daily_cap_cents) await suspendPhone(env, companyId, "cap", now);
+  const [spent, ai] = await Promise.all([todaySpend(creds), aiToday(env.DB, companyId, now)]);
+  if ((spent.usd - spent.fees + ai.spent) * 100 >= row.daily_cap_cents) await suspendPhone(env, companyId, "cap", now);
 }
 
 // ---------- The view ----------

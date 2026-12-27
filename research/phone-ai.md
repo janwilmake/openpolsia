@@ -1,0 +1,50 @@
+# An AI on the phone: how it is built
+
+"AI answers" and "AI calls" of the add-phone recipe (`skills/add-phone/ai.md`, `template-ai.md`). Prices and docs read on 27 December 2026.
+
+## The parts
+
+- **The app** decides everything a founder may want to change: when the AI answers, its words, voice, tools and limits, and what a call does before, during and after it.
+- **The platform** has only what needs our OpenAI key: `src/capabilities/phone/phone-ai.ts` (may this call have an AI, the money, the stream's door) and `phone-ai-relay.ts` (the talking). Both load with the second part of the Worker, so serving an app loads none of it.
+
+A session is opened by the app's answer to Twilio, not by an API: the app answers a voice request with content type `application/x-phone-ai+json`. That request carried Twilio's signature, so there is always a real call on the company's own account behind a session, and the app holds nothing that could open one elsewhere.
+
+## Sound through our Worker, not SIP to OpenAI
+
+Twilio's stream goes to our Worker and on to OpenAI, both μ-law at 8 kHz, so nothing is converted. With SIP, Twilio would call OpenAI directly: about 0.8 seconds faster per reply in Jan's Screenless (0.87 against 1.65 seconds), but each call then needs a webhook, a second socket for tools and usage, and a SIP address that anyone who learns it can call. The contract with the app names no stream, so SIP can replace the relay later without changing apps. Decide it on the first real calls' numbers.
+
+The relay runs in the plain Worker, not in a Durable Object: an open WebSocket keeps the request alive without a time limit, and an object's outgoing socket keeps it awake for 15 minutes only. A runtime update gives a running call up to 20 minutes; after that Twilio asks `after`, which puts the call through or takes a message.
+
+## Speed
+
+Per reply: from the caller's last loud frame to the AI's first sound, at our Worker. The phone network's part (about 0.2 to 0.4 seconds) isn't in it. The log line `phone ai: call {...}` has every reply; `phone_ai_session` keeps `ready_ms`, `reply_ms` (median) and `reply_max_ms`; the app gets the same as `speed`.
+
+## Limits
+
+| What | Default (the app's) | Most (the platform's) | Why that most |
+| --- | --- | --- | --- |
+| Minutes a call | 10 | 60 | an hour is longer than any call an AI should have |
+| AI calls at once, a company | 2 | 10 | ten of an hour cost about $33: the daily cap ($10) stops it before |
+| AI calls at once, all companies | - | 50 | one key; raise it with OpenAI's own limit |
+| AI again in one call | - | 3 | an app that hands the call back and forth |
+
+The daily cap, the month's cap and the wallet are the brake. A call holds the most it can cost while it runs; with less left it is shorter (at least a minute), and near its longest time the AI is told to round off a minute ahead. The app then says what comes next, so nothing is cut in a sentence.
+
+## Money
+
+gpt-live-1.2 is $0.05 a minute by the second, at least 15 seconds a session; gpt-6-luna, which uses the tools, about $0.002 a minute. Charged once, at the end, as phone use (`phone:ai:<half the id>`), + 10%. A call that broke off with our server is charged from its last beat (every 20 seconds) by the 15-minute tick. `aiToday` (phone.ts) adds it to Twilio's usage wherever the daily cap is checked.
+
+## Who may use it
+
+Two Worker secrets, both needed, effective at once and without a deploy:
+
+- `OPENAI_VOICE_KEY`: a key of an OpenAI project of its own, with a budget and only the Live and Responses models. Piped, never shown: `op read "op://<vault>/Firmkit OpenAI live voice/credential" | npx wrangler secret put OPENAI_VOICE_KEY`.
+- `PHONE_AI_COMPANIES`: company ids with commas, or `*` for everyone. Taking it away stops the AI for all; calls then ring or go to voicemail.
+
+The recipe files are only at /mcp/latest until then (`UNRELEASED_SKILL_FILES`), and SKILL.md does not name them yet.
+
+Before anyone but our own companies: OpenAI as a sub-processor announced 30 days ahead (`subprocessor-list.ts`, row `openai-voice`), its DPA signed (then `dpa: true`), and the privacy text and terms changed. Until the DPA, a company with the customer-data switch on gets no AI.
+
+## What a caller can't do
+
+The AI has no number: `put_through` takes a name from a list, and the app looks the number up. It has only the app's own functions, no web or code tools. Whatever a caller says, the most they reach is a message, a call to the founder, or the end of the call. The instructions can be talked out of an AI, which the recipe says: nothing secret goes in.
