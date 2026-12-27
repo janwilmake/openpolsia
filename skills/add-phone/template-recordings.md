@@ -11,7 +11,7 @@ Part of the phone app template (SKILL.md of this skill): one more file of apps/p
 // it can't be written out), and deletes Twilio's copy. The days in config.js
 // and the Delete button on the call log page take them away again.
 import CONFIG from "./config.js";
-import { Log, when } from "./log.js";
+import { Log, secondsOf, when } from "./log.js";
 
 const DAY = 86400000;
 const SOUND = "state IS NULL AND (audio = 1 OR (written >= 1 AND recording_sid IS NOT NULL))";
@@ -68,7 +68,7 @@ export class Recordings extends Log {
       r = this.row(this.log("voicemail", { CallSid: p.CallSid, From: p.From || call?.from_number, To: p.To || call?.to_number }, { status: "recorded" }));
     }
     if (r.written) return;
-    this.sql.exec("UPDATE event SET recording_sid = ?, seconds = COALESCE(?, seconds) WHERE id = ?", p.RecordingSid, Number(p.RecordingDuration) || null, r.id);
+    this.sql.exec("UPDATE event SET recording_sid = ?, seconds = COALESCE(?, seconds) WHERE id = ?", p.RecordingSid, secondsOf(p), r.id);
     await this.queue(r.id, ms);
   }
 
@@ -102,8 +102,7 @@ export class Recordings extends Log {
   // work, so a run that is cut off is tried again too
   async alarm() {
     const now = Date.now();
-    const due = this.mailAt();
-    if (due !== null && due <= now) await this.sendMail().catch((e) => console.log("email not sent: " + (e?.message || e)));
+    await this.sendDue();
     const r = this.sql.exec("SELECT * FROM event WHERE next_ms <= ? ORDER BY kind = 'voicemail' DESC, next_ms LIMIT 1", now).toArray()[0];
     if (r) {
       r.tries += 1;

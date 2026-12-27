@@ -54,7 +54,7 @@ export default {
 // checked with phoneRequest.
 import { phoneRequest } from "./__openpolsia.js";
 import CONFIG from "./config.js";
-import { page, x } from "./log.js";
+import { page, secondsOf, x } from "./log.js";
 import { Recordings } from "./recordings.js";
 
 const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
@@ -94,8 +94,8 @@ export class App extends Recordings {
     if (m) {
       if (!same(m[1], this.pageToken())) return page("<p>Not found.</p>", 404);
       if (m[2] === "/dial" && request.method === "POST") return this.callMeFirst(request, url, m[1]);
-      const number = request.method === "POST" ? String((await request.formData().catch(() => null))?.get("number") || "") : "";
-      return this.callLog(m[1], { ...Object.fromEntries(url.searchParams), number });
+      const form = request.method === "POST" ? await request.formData().catch(() => null) : null;
+      return this.callLog(m[1], { ...Object.fromEntries(url.searchParams), number: "", ...Object.fromEntries(form || []) });
     }
     if (!path.startsWith("/phone/")) return page("<p>Not found.</p>", 404);
     const p = await phoneRequest(request, this.env);
@@ -145,7 +145,7 @@ export class App extends Recordings {
       // A recorded call ended (a moment later its status is known too)
       case "/phone/recorded": {
         if (!p.RecordingSid) return new Response(null, { status: 204 });
-        const ids = this.sql.exec("UPDATE event SET recording_sid = ?, seconds = ? WHERE call_sid = ? AND kind IN ('call', 'outbound') AND written = 0 RETURNING id", p.RecordingSid, Number(p.RecordingDuration) || null, p.CallSid || "").toArray();
+        const ids = this.sql.exec("UPDATE event SET recording_sid = ?, seconds = ? WHERE call_sid = ? AND kind IN ('call', 'outbound') AND written = 0 RETURNING id", p.RecordingSid, secondsOf(p), p.CallSid || "").toArray();
         if (ids.length) await this.queue(ids[0].id, 10000);
         else await this.unwanted(p);
         return new Response(null, { status: 204 });
@@ -153,6 +153,8 @@ export class App extends Recordings {
       // A text comes in: emailed to the founder
       case "/phone/sms":
         this.tell(this.log("text", p, { body: p.Body || "" }));
+        await this.arm();
+        await this.sendDue();
         await this.arm();
         return twiml("");
       // Call me first: the founder answered; with 1 (their own voicemail

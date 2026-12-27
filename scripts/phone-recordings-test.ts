@@ -41,23 +41,29 @@ const RE = (n: number) => "RE" + String(n).padStart(32, "0");
 const SUB = "AC" + "a".repeat(32);
 /** Recordings at Twilio: their bytes; "late": not ready yet */
 const twilio = { recordings: new Map<string, Uint8Array | "late">(), deletes: [] as string[], gets: [] as string[], deleteStatus: 204 };
-/** As app-mail.ts: at most 3 an hour and 10 a day to one address when
- *  limited, others: what the company's other apps sent it; one email a key */
-const mail = { sent: [] as { to: string[]; subject: string; text: string; key: string | null; at: number }[], down: false, limited: false, full: false, refused: 0 };
+/** As app-mail.ts: at most limit an hour and a day to one address when
+ *  limited (says: the answer names it); one email a key; conflict: so many
+ *  answers get lost while the email goes out, then 409 */
+const mail = { sent: [] as { to: string[]; subject: string; text: string; key: string | null; at: number }[], down: false, limited: false, full: false, refused: 0, limit: [3, 10] as [number, number], says: false, conflict: 0 };
 globalThis.fetch = (async (input: any, init?: any) => {
   const req = new Request(input, init);
   const url = new URL(req.url);
   if (url.hostname === "api.resend.com") {
     if (mail.down) return Response.json({ message: "down" }, { status: 503 });
     const key = req.headers.get("idempotency-key");
-    if (key && mail.sent.some((m) => m.key === key)) return Response.json({ id: "em" });
+    const headers: Record<string, string> = mail.says ? { "openpolsia-recipient-limit": `${mail.limit[0]} an hour, ${mail.limit[1]} a day` } : {};
+    if (key && mail.sent.some((m) => m.key === key)) {
+      if (mail.conflict-- > 0) return Response.json({ message: "still being sent" }, { status: 409 });
+      return Response.json({ id: "em" }, { headers });
+    }
     const since = (ms: number) => mail.sent.filter((m) => m.at > Date.now() - ms).length;
-    if (mail.full || (mail.limited && (since(60 * MIN) >= 3 || since(DAY) >= 10))) {
+    if (mail.full || (mail.limited && (since(60 * MIN) >= mail.limit[0] || since(DAY) >= mail.limit[1]))) {
       mail.refused++;
-      return Response.json({ message: "ada@acme.example already got 10 emails in the last day <b>" }, { status: 429 });
+      return Response.json({ message: "ada@acme.example already got 10 emails in the last day <b>" }, { status: 429, headers });
     }
     mail.sent.push({ ...((await req.json()) as any), key, at: Date.now() });
-    return Response.json({ id: "em" });
+    if (mail.conflict > 0) throw new Error("the answer got lost");
+    return Response.json({ id: "em" }, { headers });
   }
   if (url.pathname.endsWith("/Calls.json")) return Response.json({ sid: "CA9", status: "queued" });
   const rec = /^\/2010-04-01\/Accounts\/AC\w+\/Recordings\/(RE\w+)\.(mp3|json)$/.exec(url.pathname);
@@ -78,7 +84,7 @@ const nova = (...sides: [number, string][][]) => ({ results: { channels: sides.m
 /** The template deployed for a company, with what it reaches */
 async function phoneApp(o: { config?: (s: string) => string; files?: Record<string, string>; ai?: boolean } = {}) {
   Object.assign(twilio, { recordings: new Map(), deletes: [], gets: [], deleteStatus: 204 });
-  Object.assign(mail, { sent: [], down: false, limited: false, full: false, refused: 0 });
+  Object.assign(mail, { sent: [], down: false, limited: false, full: false, refused: 0, limit: [3, 10], says: false, conflict: 0 });
   const c = fakeCompany();
   const files = new Map<string, Uint8Array>();
   const runs: { model: string; inputs: any }[] = [];
@@ -383,6 +389,93 @@ await test("15 voicemails a day for two weeks, at most 3 emails an hour and 10 a
   assert.ok(mail.sent.some((m) => /^Acme Studio: \d+ voicemails$/.test(m.subject)));
 });
 
+// What a founder waits (minutes) at a load of voicemails and texts a day,
+// spread at random over 9:00 to 18:00, for 14 days
+async function waits(limit: [number, number], voicemails: number, texts: number) {
+  const a = await phoneApp();
+  Object.assign(mail, { limited: true, limit, says: limit[1] !== 10 });
+  let s = 7;
+  const random = () => (s = (s * 48271) % 2147483647) / 2147483647;
+  const start = Date.now();
+  const all: { at: number; text: boolean; from: string }[] = [];
+  for (let d = 0; d < 14; d++) for (let i = 0; i < voicemails + texts; i++) all.push({ at: start + d * DAY + Math.round(random() * 9 * 60 * MIN), text: i >= voicemails, from: "" });
+  all.sort((x, y) => x.at - y.at);
+  for (const [i, e] of all.entries()) {
+    if (e.at > Date.now()) await a.pass(e.at - Date.now());
+    e.from = "+3161" + String(i + 1).padStart(7, "0");
+    e.at = Date.now();
+    if (e.text) await a.hook("/phone/sms", { MessageSid: "SM" + i, From: e.from, Body: "Hello" });
+    else {
+      await a.hook("/phone/voice", { CallSid: "CA" + i, From: e.from });
+      twilio.recordings.set(RE(i), new Uint8Array(1000));
+      await a.hook("/phone/voicemail-done", { CallSid: "CA" + i, From: e.from, RecordingSid: RE(i), RecordingDuration: "30" });
+    }
+  }
+  await a.pass(DAY);
+  const of = (text: boolean) => {
+    const w = all.filter((e) => e.text === text).map((e) => {
+      const got = mail.sent.filter((m) => m.text.includes("From: " + e.from + "\n"));
+      assert.equal(got.length, 1, e.from);
+      return Math.round((got[0].at - e.at) / MIN);
+    }).sort((x, y) => x - y);
+    return { half: w[w.length >> 1], nine: w[Math.floor(w.length * 0.9)], most: w.at(-1)! };
+  };
+  const out = { voicemail: of(false), text: of(true), refused: mail.refused };
+  console.log(`     ${limit.join("/")}, ${voicemails} voicemails + ${texts} texts a day, minutes (half, 9 in 10, most): voicemail ${Object.values(out.voicemail).join(", ")}; text ${Object.values(out.text).join(", ")}; refused ${out.refused}`);
+  return out;
+}
+
+await test("how long an email waits: with the owner's limit (10 an hour, 30 a day) hardly ever; with 3 and 10, not on a normal day, and texts before voicemails on a busy one", async () => {
+  for (const [v, t] of [[3, 1], [3, 3], [15, 4], [5, 12]]) {
+    const own = await waits([10, 30], v, t);
+    assert.ok(own.voicemail.nine <= 1 && own.voicemail.most <= 2 * 60 && own.text.nine <= 1, JSON.stringify(own));
+    const other = await waits([3, 10], v, t);
+    assert.ok(other.text.half <= 1 && other.text.nine <= other.voicemail.nine && other.voicemail.most <= 5 * 60, JSON.stringify(other));
+    if (v + t <= 6) assert.ok(other.voicemail.nine <= 1 && other.text.most <= 1, JSON.stringify(other));
+  }
+});
+
+await test("a text is emailed at once while a long call is being written out, and after four voicemails", async () => {
+  const a = await phoneApp({ config: RECORD });
+  mail.limited = true;
+  for (let n = 1; n <= 4; n++) {
+    await voicemail(a, n);
+    await a.pass(65 * MIN);
+  }
+  let done = () => {};
+  a.ai.during = () => new Promise<void>((r) => (done = r));
+  await recordedCall(a, 9);
+  const working = a.pass(MIN);
+  await new Promise((r) => setTimeout(r, 30));
+  await a.hook("/phone/sms", { MessageSid: "SM1", From: FROM, Body: "Your code is 123-456" });
+  assert.match(mail.sent.at(-1)!.text, /123-456/);
+  a.ai.during = null;
+  done();
+  await working;
+  assert.equal(mail.sent.length, 5);
+});
+
+await test("the answer to an email got lost and the next try gets 409 (it is still going out): not emailed twice", async () => {
+  const a = await phoneApp();
+  mail.conflict = 2;
+  await a.hook("/phone/sms", { MessageSid: "SM1", From: FROM, Body: "One" });
+  await a.pass(3 * 60 * MIN);
+  await a.hook("/phone/sms", { MessageSid: "SM2", From: FROM, Body: "Two" });
+  await a.pass(3 * 60 * MIN);
+  assert.deepEqual(mail.sent.map((m) => /\n\n(One|Two)\n/.exec(m.text)?.[1]), ["One", "Two"]);
+});
+
+await test("the page always says what waits and when the next email goes, also when none was refused", async () => {
+  const a = await phoneApp();
+  mail.limited = true;
+  for (let n = 1; n <= 4; n++) await a.hook("/phone/sms", { MessageSid: "SM" + n, From: FROM, Body: "Text " + n });
+  assert.equal(mail.sent.length, 3);
+  assert.equal(mail.refused, 0);
+  assert.match(await (await a.visit()).text(), /Not emailed to you yet: 1\. The next email goes around \d+ \w+ \d{4}, \d\d:\d\d\.</);
+  await a.pass(61 * MIN);
+  assert.equal(mail.sent.length, 4);
+});
+
 await test("the company's other apps use the limit up for days: nothing is dropped, the page says what waits and why; then one email with all of it, texts too", async () => {
   const a = await phoneApp();
   mail.full = true;
@@ -390,11 +483,11 @@ await test("the company's other apps use the limit up for days: nothing is dropp
   await voicemail(a);
   await a.pass(20 * DAY);
   assert.equal(mail.sent.length, 0);
-  assert.match(await (await a.visit()).text(), /Not emailed to you yet: 2\.[^<]*already got 10 emails in the last day &lt;b&gt;/);
+  assert.match(await (await a.visit()).text(), /Not emailed to you yet: 2\. The next email goes [^<]*refused: ada@acme\.example already got 10 emails in the last day &lt;b&gt;/);
   mail.full = false;
   await a.pass(61 * MIN);
   assert.equal(mail.sent.length, 1);
-  assert.equal(mail.sent[0].subject, "Acme Studio: 1 voicemail, 1 text");
+  assert.equal(mail.sent[0].subject, "Acme Studio: 1 text, 1 voicemail");
   assert.match(mail.sent[0].text, /code is 123-456/);
   assert.match(mail.sent[0].text, /call me back about the order/);
   assert.doesNotMatch(await (await a.visit()).text(), /Not emailed/);
@@ -405,7 +498,7 @@ await test("no email for a recording of a few seconds without words: it is on th
   a.ai.heard = "";
   await a.hook("/phone/voice", { CallSid: "CA1", From: FROM });
   twilio.recordings.set(RE(1), new Uint8Array(100));
-  await a.hook("/phone/voicemail-done", { CallSid: "CA1", From: FROM, RecordingSid: RE(1), RecordingDuration: "2" });
+  await a.hook("/phone/voicemail-done", { CallSid: "CA1", From: FROM, RecordingSid: RE(1), RecordingDuration: "0" });
   await a.pass(DAY);
   assert.equal(mail.sent.length, 0);
   assert.match(await (await a.visit()).text(), /No words heard/);
@@ -500,6 +593,12 @@ await test("the page reaches every call: older ones page by page, or by number; 
   const html = await (await a.visit("", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "number=" + encodeURIComponent("0610000001") })).text();
   assert.deepEqual([...html.matchAll(/from (\+\d+)/g)].map((m) => m[1]), ["+31610000001"]);
   const id = /delete\/(\w{16})/.exec(html)![1];
+  const some = async (body: string) => (await a.visit("", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body })).text();
+  const first = await some("number=3161");
+  const before = /name="before" value="([\w-]+)"/.exec(first)![1];
+  assert.doesNotMatch(first, /\?[^"]*3161/, "no number in an address");
+  const nums = (h: string) => [...h.matchAll(/from (\+\d+)/g)].map((m) => m[1]);
+  assert.equal(new Set([...nums(first), ...nums(await some("number=3161&before=" + before))]).size, 200, "the search page by page");
   assert.equal((await a.visit("/delete/" + id, { method: "POST" })).status, 303);
   await a.pass(MIN);
   assert.equal((await a.rows("SELECT COUNT(*) AS n FROM event"))[0].n, 249);
