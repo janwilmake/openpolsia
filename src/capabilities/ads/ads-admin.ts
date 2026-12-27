@@ -8,7 +8,8 @@
 //        read (the network's numbers, nothing saved), sync, close,
 //        purge {id}; forget-account {company, network}; suspended {company, network, reason};
 //        end-service {company, reason: stopped|error} (campaigns stop, what they didn't use goes back to the founder's balance);
-//        probe (Microsoft: the signed-in user, its roles and accounts); month-end {company, period}; balance-adjust {company, usd, reason, ref};
+//        probe (Microsoft: the signed-in user, its roles and accounts);
+//        google-account-check (would Google let our manager make a client account: validateOnly, nothing made or saved); month-end {company, period}; balance-adjust {company, usd, reason, ref};
 //        sanctions-load; sanctions-decide {hit, decision: cleared|confirmed}; kyc-decide {user, decision: verified|failed|reset};
 //        sanctions-upload {source: ofac|ofac_alt, text}: OFAC's file pushed from outside Workers (scripts/ofac-push.mjs), then everyone screened;
 //        stripe-webhook-events;
@@ -55,6 +56,7 @@ import { acceptLanding } from "./ads-landing";
 import { ADS_STRIPE_EVENTS } from "./ads-stripe-hook";
 import { banPerson, bannedReason, founderStanding, holdOf, linkedUsers } from "./ads-risk";
 import { snapAuthorizeUrl, snapExchangeCode } from "./ads-snap";
+import { googleAccountCheck } from "./ads-google";
 import { msAuthorizeUrl, msExchangeCode, msProbe } from "./ads-microsoft";
 import { bvStripe, closeMonth } from "./ads-balance";
 import { loadSanctionLists, loadSanctionText, ofacState, redactKyc, screenAll } from "./ads-kyc";
@@ -237,6 +239,11 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
     if (action === "probe") {
       // Microsoft: who the signed-in user is and what it may use (nothing changed)
       return json(await msProbe(e));
+    }
+    if (action === "google-account-check") {
+      // Google: whether our manager may make client accounts (always validateOnly: nothing made, nothing saved)
+      const why = NETWORKS.google.unavailable(e);
+      return why ? json({ error: `Google Ads isn't available: ${why}` }, 400) : json(await googleAccountCheck(e));
     }
     if (action === "balance-adjust") {
       // An admin's correction of what a company's ads hold (our error, a test): booked once per call, with its reason; it pays for the next campaign, never goes to the founder's balance

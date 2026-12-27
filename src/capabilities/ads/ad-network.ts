@@ -271,7 +271,9 @@ export class AdNetworkError extends Error {
   constructor(
     public network: string,
     public status: number,
-    message: string
+    message: string,
+    /** Google Ads' error codes ("customerError.CREATION_DENIED_INELIGIBLE_MCC"), when it gave any */
+    public codes: string[] = []
   ) {
     super(`${network}: ${message}`.slice(0, 600));
   }
@@ -296,7 +298,9 @@ export async function adFetch(network: string, url: string, init: RequestInit & 
       j?.message ||
       text.slice(0, 300) ||
       String(res.status);
-    throw new AdNetworkError(network, res.status, String(msg));
+    const details: any[] = Array.isArray(j?.error?.details) ? j.error.details : [];
+    const codes = details.flatMap((d) => (Array.isArray(d?.errors) ? d.errors : [])).flatMap((x: any) => Object.entries(x?.errorCode || {}).map(([k, v]) => `${k}.${v}`));
+    throw new AdNetworkError(network, res.status, String(msg), codes);
   }
   return j;
 }

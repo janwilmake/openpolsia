@@ -100,6 +100,27 @@ async function gads(env: AdsEnv, path: string, body: unknown): Promise<any> {
   });
 }
 
+/** The request that makes a company's client account: account() sends it, googleAccountCheck() has Google only check it. */
+const createClientPath = (env: AdsEnv) => `customers/${manager(env)}:createCustomerClient`;
+const createClientBody = (company: { advertiser: string; slug: string }) => ({
+  customerClient: { descriptiveName: `${company.advertiser} (fk:${company.slug})`.slice(0, 100), currencyCode: "USD", timeZone: "Europe/Amsterdam" }
+});
+
+/** For the admin: would Google let our manager make a client account? The same request as account(), always with
+ *  validateOnly (Google checks the request and the manager, and makes nothing). Takes no input and touches no
+ *  database; the hour's pause after a refusal (explorerUntil) stays as it is. */
+export async function googleAccountCheck(env: AdsEnv): Promise<Record<string, unknown>> {
+  const asked = { validateOnly: true, manager: manager(env) };
+  try {
+    const answer = await gads(env, createClientPath(env), { ...createClientBody({ advertiser: "Account check", slug: "account-check" }), validateOnly: true });
+    return { ...asked, allowed: true, answer };
+  } catch (e) {
+    const known = e instanceof AdNetworkError ? { status: e.status, codes: e.codes } : { codes: [] };
+    // Only Google's own refusal is a no; anything else (sign-in, a time-out, a bad request) says nothing about it
+    return { ...asked, allowed: known.codes.some((c) => c.startsWith("customerError.CREATION_DENIED_")) ? false : null, ...known, error: String((e as Error)?.message || e).slice(0, 500) };
+  }
+}
+
 const customerOf = (ext: AdExt, account: { external_id: string }) => {
   const id = String(ext.account || account.external_id).replace(/-/g, "");
   if (!/^\d{6,12}$/.test(id)) throw new Error("Google Ads: no account id");
@@ -259,9 +280,7 @@ export const googleAds: AdNetwork = {
     let refused = "";
     if (perCompany(env) && !(explorerUntil > Date.now() && shared)) {
       try {
-        const r = await gads(env, `customers/${manager(env)}:createCustomerClient`, {
-          customerClient: { descriptiveName: `${company.advertiser} (fk:${company.slug})`.slice(0, 100), currencyCode: "USD", timeZone: "Europe/Amsterdam" }
-        });
+        const r = await gads(env, createClientPath(env), createClientBody(company));
         const id = String(r?.resourceName || "").split("/")[1];
         if (!/^\d+$/.test(id)) throw new Error("Google Ads: no account id came back");
         return { externalId: id, shared: false, currency: "USD" };
