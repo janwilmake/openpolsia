@@ -11,6 +11,10 @@
 //     visitors in),
 //   academy.claude.com/use-cases/create-a-custom-webpage (Claude puts the
 //     page online through the Netlify connector).
+// The artifact section, read 27 Dec 2026: the first of those pages again
+// (publish, embed code with allowed domains; still no own domain), and
+// docs.netlify.com/manage/forms/usage-and-billing (forms free and unlimited
+// on credit-based plans).
 // Read them again before changing a row. Our side: capabilities.ts,
 // clients.ts (/claude) and the price markers (price-pages.ts).
 //
@@ -20,6 +24,8 @@ import { appLd, faqBlock, faqLd, page } from "./site-kit";
 const PATH = "/can-claude-build-a-website";
 /** The day Anthropic's pages were read, as the page says it */
 export const CLAUDE_WEBSITE_CHECKED = "20 December 2026";
+/** The day the artifact section's pages were read */
+const ARTIFACT_CHECKED = "27 December 2026";
 
 const GET_STARTED = `<a class="btn btn-ink" href="/start">Get started</a>`;
 
@@ -41,8 +47,16 @@ const STEPS: [string, string][] = [
   ["Take payments", "“Sell my 2027 planner as a download for $12.” It starts in test mode. Going live needs a saved card with auto-recharge, your details at Stripe, and your click."]
 ];
 
+/** The page is already there, as an artifact: [the way, how, good for] */
+const ARTIFACT_WAYS: [string, string, string][] = [
+  ["Embed it", "If the artifact has a Publish button (on Claude's Free, Pro, Max and Ultra plans): publish it, click “Get embed code”, paste that into the website you already have and add your site to the allowed domains.", "You have a website and want one tool or chart on it"],
+  ["Upload it to a host", "Ask Claude for the page as one HTML file, upload it to a host such as Netlify and connect your domain there. A contact form needs the host's form service (Netlify's is free on its current plans). For each change you upload the file again.", "One page that rarely changes"],
+  ["Let Claude put it online", "With OpenPolsia added to Claude, ask in the same chat: “Put this page on my website, with a contact form that saves every message.” You see a preview first. Later changes are one more message.", "A page you'll keep changing, or want a form, a domain and payments with"]
+];
+
 const FAQ: [string, string][] = [
   ["Can Claude build a website without another tool?", "It can write one, and share it as a page with a link. For your own domain, a checkout or email, the site has to run somewhere else: a host you choose, or OpenPolsia."],
+  ["Can I put a Claude artifact on my own domain?", 'Not the artifact itself: Anthropic\'s page on sharing mentions no own domain. You can embed it in a website you have, or take its code to a host or to OpenPolsia. <a href="#artifact">Three ways</a>.'],
   ["Do I need to know how to code?", "Not with a connector: you ask in a chat. Claude Code with your own host gives you more control, but you look after the accounts and keys yourself."],
   ["Who owns the site, the domain and the Stripe account?", "You do. The domain and the Stripe account are in your name, and Stripe pays out to your bank. The code is in a Git repo you can clone."],
   ["When is OpenPolsia the wrong choice?", "When you sell a lot and only want to pay Stripe's fees, when you want a ready-made system for a large shop, or when you already have a host you like."],
@@ -64,7 +78,7 @@ export const AI_WEBSITE_CSS = `
 `;
 
 export function claudeWebsitePage(): string {
-  const description = "Claude can write your website. Your own domain and payments need a host and Stripe, or one connector. Three ways side by side, with what each costs.";
+  const description = "Claude can write your website. Your own domain and payments need a host and Stripe, or one connector. Three ways, and how to put an artifact on your domain.";
   const body = `
   <section class="cw-top"><div class="wrap">
     <h1>Can Claude build my website, put it on my domain and take payments?</h1>
@@ -79,6 +93,12 @@ export function claudeWebsitePage(): string {
   <section class="sec"><div class="wrap">
     <h2>With OpenPolsia, step by step</h2>
     <ol class="cw-steps">${STEPS.map(([h, p]) => `<li><b>${h}</b><p>${p}</p></li>`).join("")}</ol>
+  </div></section>
+  <section class="sec cw" id="artifact"><div class="wrap">
+    <h2>Already made the page in Claude? Put the artifact on your own domain</h2>
+    <p class="sec-sub">An artifact you share opens at Claude's link. These are the ways to get it onto your own site.</p>
+    <div class="tbl"><div class="tbl-scroll"><table><tr><th>Way</th><th>How</th><th>Good for</th></tr>${ARTIFACT_WAYS.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</table></div></div>
+    <p class="legal">If the artifact asks Claude something or saves data, that part works inside Claude only: ask Claude to rebuild it for your site. Don't unpublish an artifact that has saved data you need: that deletes it. From Anthropic's <a href="https://support.claude.com/en/articles/9547008-share-artifacts" target="_blank" rel="noopener">page on sharing</a> and Netlify's <a href="https://docs.netlify.com/manage/forms/usage-and-billing/" target="_blank" rel="noopener">page on forms</a>, read ${ARTIFACT_CHECKED}.</p>
   </div></section>
   <section class="sec"><div class="wrap">
     <h2>With your own accounts</h2>
