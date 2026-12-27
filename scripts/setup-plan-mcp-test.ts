@@ -179,7 +179,7 @@ const stored = () => q(`SELECT setup_plan, setup_source FROM "company" WHERE id 
 await test("/mcp/latest: whoami and companyOverview have the plan (the type's default), whoami no setup list", async () => {
   const who = await tool(ada[LATEST], LATEST, "whoami", { company: "canal-cuts" });
   assert.equal(who.isError, false, who.text);
-  assert.equal(who.data.setupPlan, "✓ site · ○ form · ○ booking · ○ google-business · ○ socials", who.text);
+  assert.equal(who.data.setupPlan, "✓ site · ○ form · ○ booking · ○ google-business · ○ socials: Instagram: company profile needed (customers look at photos there first). None connected. Next: make a business account (Instagram: Add account, then Account type and tools); connecting it here isn't open yet. Facebook: company profile needed (locals look up hours and reviews there). None connected. Next: make a Facebook Page; connecting it here isn't open yet.", who.text);
   assert.ok(!("setup" in who.data), "the old list is /mcp's");
   const over = await tool(ada[LATEST], LATEST, "companyOverview", { company: "canal-cuts" });
   assert.equal(over.isError, false, over.text);
@@ -223,7 +223,7 @@ await test("/mcp/latest updateCompany setup: the whole plan, its line back; the 
 await test("/mcp/latest updateCompany setup with socials' channels: saved in the plan, each channel's line back; refusals; the instructions say it", async () => {
   const r = await tool(ada[LATEST], LATEST, "updateCompany", { company: "canal-cuts", setup: [{ item: "socials", why: "photos bring clients", channels: [{ channel: "instagram", need: "company", why: "salon: customers look there" }, { channel: "facebook", need: "personal" }, { channel: "tiktok", need: "no" }] }] });
   assert.equal(r.isError, false, r.text);
-  assert.equal(r.data.setupPlan, "○ socials: Instagram: company profile needed (salon: customers look there). None connected. Next: make a business account (Instagram: Add account, then Account type and tools), then connect it. Facebook: company profile needed. None connected. Next: make a Facebook Page, then connect it. TikTok: not for us.");
+  assert.equal(r.data.setupPlan, "○ socials: Instagram: company profile needed (salon: customers look there). None connected. Next: make a business account (Instagram: Add account, then Account type and tools); connecting it here isn't open yet. Facebook: company profile needed. None connected. Next: make a Facebook Page; connecting it here isn't open yet. TikTok: not for us.");
   assert.equal(stored().setup_plan, '[{"item":"socials","why":"photos bring clients","channels":[{"channel":"instagram","need":"company","why":"salon: customers look there"},{"channel":"facebook","need":"company"},{"channel":"tiktok","need":"no"}]}]', "a Page is only ever the company's");
   // Refused, each saying what is wrong: a channel off the list, gbp (its own item), channels on another item, a need off the list, too many
   const refusals: [unknown, RegExp][] = [
@@ -370,17 +370,26 @@ await test("/mcp/latest nextStep: begun items, waiting ones, later, a client tha
     assert.equal((await next())?.id, "social", "the milestone alone: nothing connected now");
     run(`INSERT INTO social_account (company_id, network, account_id, token_enc, owner_kind, connected_at, updated_at) VALUES ('user:u1', 'x', 'x1', 't', 'user', ?, ?)`, nowIso, nowIso);
     assert.equal((await next())?.id, "post");
-    // Channels chosen (socials per channel): the company's own Instagram needed, the personal X is fine
-    setPlan('[{"item":"socials","channels":[{"channel":"x","need":"personal"},{"channel":"instagram","need":"company","why":"customers look there"}]}]');
+    // Channels chosen (socials per channel): the company's own Bluesky needed, the personal X is fine
+    setPlan('[{"item":"socials","channels":[{"channel":"x","need":"personal"},{"channel":"bluesky","need":"company","why":"customers look there"}]}]');
     let step = await next();
     assert.equal(step?.id, "setup:socials", JSON.stringify(step));
-    assert.equal(step.next, "Social account and first post: Instagram: company profile needed (customers look there). None connected. Next: make a business account (Instagram: Add account, then Account type and tools), then connect it.");
+    assert.equal(step.next, "Social account and first post: Bluesky: company profile needed (customers look there). None connected. Next: make a Bluesky account for the business, then connect it.");
     const who = await tool(me[LATEST], LATEST, "whoami", { company: "canal-cuts" });
-    assert.match(who.data.setupPlan, /^… socials: Instagram: company profile needed .* X ✓ personal$/, who.data.setupPlan);
-    // The company's own Instagram: the channels are done, the first post is next
+    assert.match(who.data.setupPlan, /^… socials: Bluesky: company profile needed .* X ✓ personal$/, who.data.setupPlan);
+    // An Instagram of the company's own can't be connected by everyone yet (Meta reviews us): the plan's next item, not that
+    setPlan('[{"item":"socials","channels":[{"channel":"instagram","need":"company"}]},{"item":"booking"}]');
+    assert.equal((await next())?.id, "setup:booking");
+    // The two new items: their own words; the object's health read
+    setPlan('[{"item":"fix"},{"item":"first-customer"}]');
+    assert.equal((await next())?.id, "setup:fix");
+    objectFacts = async () => ({ privacy: false, installable: false, newsletter: null, health: "ok" });
+    assert.match((await next())?.yes, /first paying customer/);
+    assert.equal((await tool(me[LATEST], LATEST, "whoami", { company: "canal-cuts" })).data.setupPlan, "✓ fix · ○ first-customer");
+    objectFacts = async () => ({ privacy: false, installable: false, newsletter: null });
     // A "later" to today's social step (past the first days): socials with channels passed over too, the next item instead
     const old = new Date(Date.now() - 20 * 86400_000).toISOString();
-    setPlan('[{"item":"socials","channels":[{"channel":"instagram","need":"company"}]},{"item":"booking"}]');
+    setPlan('[{"item":"socials","channels":[{"channel":"bluesky","need":"company"}]},{"item":"booking"}]');
     const was = { co: main.prepare(`SELECT id, created_at FROM "company" WHERE user_id = 'u1'`).all() as any[], gr: main.prepare(`SELECT id, created_at FROM mcp_grant WHERE user_id = 'u1'`).all() as any[] };
     run(`UPDATE "company" SET created_at = ? WHERE user_id = 'u1'`, old);
     run(`UPDATE mcp_grant SET created_at = ? WHERE user_id = 'u1'`, old);
@@ -392,8 +401,9 @@ await test("/mcp/latest nextStep: begun items, waiting ones, later, a client tha
       for (const r of was.gr) run(`UPDATE mcp_grant SET created_at = ? WHERE id = ?`, r.created_at, r.id);
     }
     keep("dms", { social: nowIso });
-    setPlan('[{"item":"socials","channels":[{"channel":"x","need":"personal"},{"channel":"instagram","need":"company","why":"customers look there"}]}]');
-    run(`INSERT INTO social_account (company_id, network, account_id, token_enc, connected_at, updated_at) VALUES ('c1', 'instagram', 'ig1', 't', ?, ?)`, nowIso, nowIso);
+    // The company's own there: the channels are done, the first post is next
+    setPlan('[{"item":"socials","channels":[{"channel":"x","need":"personal"},{"channel":"bluesky","need":"company","why":"customers look there"}]}]');
+    run(`INSERT INTO social_account (company_id, network, account_id, token_enc, connected_at, updated_at) VALUES ('c1', 'bluesky', 'ig1', 't', ?, ?)`, nowIso, nowIso);
     assert.equal((await next())?.id, "post");
     run(`DELETE FROM social_account WHERE account_id IN ('x1', 'ig1')`);
     keep("dms", { payReady: nowIso });

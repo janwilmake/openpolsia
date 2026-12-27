@@ -7,7 +7,8 @@
 //
 // With no plan of its own a company has the default of its business type
 // (businessFit's, business_fit; else "other"): site and form, then 3 to 5 of
-// what the type needs (defaultPlan).
+// what the type needs (defaultPlan), its socials with the channels that are
+// obvious for the type (social-channels.ts DEFAULT_CHANNELS).
 //
 // What marks an item done comes from three places, read for many companies
 // at once (readSetupFacts):
@@ -19,10 +20,11 @@
 //   its email, the phone number, the WhatsApp sender, Google Business
 //   Profile, an ad campaign, Confirm in the chat, the social accounts
 //   usable in it now (its own and its people's personal ones: per channel,
-//   social-channels.ts);
+//   social-channels.ts), a live payment kept (not refunded, no dispute lost);
 // - the company's own object (setupFacts, optional: one call per
 //   company): a privacy statement, the site installable on a phone, a
-//   newsletter send.
+//   newsletter send, how its live apps do (server errors visitors got, scheduled
+//   jobs that failed, in the last days).
 // Done means it works, not that it is there: a website is an app live that
 // is more than a redirect, a domain serves a live app, a number has a live
 // app behind it and isn't paused, an ad campaign ran.
@@ -39,7 +41,7 @@ import { companyDo } from "./company-region";
 import { recordPlan } from "./setup-measure";
 import type { Env } from "./types";
 import type { ContextSource } from "./company-context";
-import { accountOf, channelsChange, channelsShown, storedChannels, type AccountRow, type ChannelAccount, type ChannelChoice } from "./social-channels";
+import { accountOf, channelsChange, channelsShown, DEFAULT_CHANNELS, storedChannels, type AccountRow, type ChannelAccount, type ChannelChoice } from "./social-channels";
 import { USABLE_SCOPES } from "../capabilities/social/personal";
 
 /** Items in one plan, at most */
@@ -54,6 +56,8 @@ export interface MenuItem {
   skill: string | null;
   /** What marks it done, as our code checks it */
   done: string;
+  /** What the founder's yes to it asks their AI, when "set up" isn't it */
+  yes?: string;
 }
 
 /** The menu: what the skills and tools set up. The order is the menu's, not a plan's */
@@ -76,12 +80,25 @@ export const SETUP_MENU = {
   socials: { label: "Social account and first post", skill: "grow", done: "each channel chosen has the account it needs, working (none chosen: one working account), and a post out" },
   messages: { label: "First 10 visitors", skill: "grow", done: "10 visitors or a sign-up" },
   ads: { label: "Ads", skill: "run-ads", done: "a campaign that ran (active, or spent)" },
+  "first-customer": {
+    label: "First paying customer",
+    skill: "grow",
+    done: "a live payment kept (not refunded, no dispute lost); messages sent or the pipeline app live is begun",
+    yes: "help me win my first paying customer, the way the grow skill says (Outreach): find a few businesses or people my offer fits and draft a message to each. I send them myself"
+  },
   newsletter: { label: "Newsletter", skill: "grow", done: "a newsletter send approved" },
   "daily-ideas": { label: "Daily ideas", skill: "setup-routines", done: "the daily ideas on (and not turned off)" },
   privacy: { label: "Privacy statement", skill: "compliance-pack", done: "a privacy statement saved or live" },
+  fix: {
+    label: "Fix errors in your site and apps",
+    skill: null,
+    done: "in the last 7 days a live app was visited, no visitor got a server error, and no scheduled job's last run failed",
+    yes: "find what fails in my live site and apps (getAnalytics, appLogs), fix it on the preview, test it, and ask me before it goes live"
+  },
   voice: { label: "Voice from your phone", skill: null, done: "Always allow seen and Confirm in the chat on" }
 } as const satisfies Record<string, MenuItem>;
 export type SetupItemId = keyof typeof SETUP_MENU;
+const menu = (item: SetupItemId): MenuItem => SETUP_MENU[item];
 export const SETUP_ITEM_IDS = Object.keys(SETUP_MENU) as SetupItemId[];
 export const isSetupItem = (v: unknown): v is SetupItemId => typeof v === "string" && Object.hasOwn(SETUP_MENU, v);
 
@@ -123,6 +140,10 @@ export interface SetupFacts {
   social: ChannelAccount[];
   /** An ad campaign that ran (active, or spent), or one made that didn't */
   ads: "ran" | "made" | null;
+  /** Live payments: one kept (captured, not all of it refunded or lost in a
+   *  dispute); or there were, and none was kept. Not the milestone "paid":
+   *  that one stays when the money went back */
+  sale: "kept" | "returned" | null;
   /** "Confirm in the chat" on now */
   confirmOn: boolean;
   /** They turned the daily ideas off: later, not open */
@@ -133,7 +154,7 @@ export interface SetupFacts {
   object: ObjectSetupFacts | null;
 }
 
-export const noFacts = (): SetupFacts => ({ m: {}, apps: [], redirect: false, domain: null, email: null, phone: null, whatsapp: null, gbp: false, social: [], ads: null, confirmOn: false, ideasStopped: false, noStripe: false, object: null });
+export const noFacts = (): SetupFacts => ({ m: {}, apps: [], redirect: false, domain: null, email: null, phone: null, whatsapp: null, gbp: false, social: [], ads: null, sale: null, confirmOn: false, ideasStopped: false, noStripe: false, object: null });
 
 /** A sender that works (whatsapp.ts READY), and one that is gone */
 const WHATSAPP_READY = new Set(["ONLINE", "ONLINE:UPDATING"]);
@@ -175,13 +196,28 @@ export function itemState(item: SetupItemId, f: SetupFacts, p?: PlanItem): { sta
       const chosen = p?.channels?.filter((c) => c.need !== "no") ?? [];
       if (!chosen.length) return done(working && m.posted, working || f.social.length || m.socialOpened, working ? "no post out yet" : f.social.length ? "login expired" : "link opened");
       const c = channelsShown(p!.channels!, f.social);
-      if (c.done) return m.posted ? { state: "done", channels: c.lines } : { state: "started", note: "no post out yet", channels: c.lines };
+      // Only channels not open to everyone here yet are left: post from the ones that work, else wait
+      if (c.waits && !(c.some && !m.posted)) return { state: c.some ? "started" : "open", note: "not open to connect yet", channels: c.lines };
+      if (c.done || c.waits) return m.posted ? { state: "done", channels: c.lines } : { state: "started", note: "no post out yet", channels: c.lines };
       return c.some || m.socialOpened ? { state: "started", note: CHANNELS_TODO, channels: c.lines } : { state: "open", channels: c.lines };
     }
     case "messages":
       return done(m.firstTen, m.dms, "messages sent");
     case "ads":
       return done(f.ads === "ran", f.ads === "made", "not running yet");
+    case "first-customer":
+      // Money, never what was said: outreach goes from the founder's own mailbox, where nothing here sees it
+      if (f.sale === "kept") return { state: "done" };
+      if (f.sale === "returned") return { state: "started", note: "the payment went back" };
+      // (orders without Stripe are paid outside: nothing here says whether one was)
+      if (f.noStripe) return { state: "open", note: "can't be seen here without Stripe" };
+      return done(false, m.dms || f.apps.includes("pipeline"), "no payment yet");
+    case "fix": {
+      const h = f.object?.health;
+      if (!h) return { state: "open" };
+      if (h === "quiet") return { state: "open", note: "no visits this week to judge by" };
+      return done(h === "ok", true, h === "errors" ? "visitors got server errors this week" : h === "jobs" ? "a scheduled job failed" : "new version live, watching for errors");
+    }
     case "newsletter":
       return done(f.object?.newsletter === "sent", f.object?.newsletter === "made", "waiting for approval");
     case "daily-ideas":
@@ -230,7 +266,8 @@ const TYPE_LEAST = 3;
 
 /** The plan of a company that has none of its own: site and form, then
  *  3 to 5 of what its type needs (its covers, then its gaps the menu has),
- *  topped up from FILL. Payments become orders where Stripe takes no
+ *  topped up from FILL; its socials with the type's channels, where they
+ *  are obvious (an AI's plan has its own). Payments become orders where Stripe takes no
  *  businesses. typeId: businessFit's, null or unknown: "other" */
 export function defaultPlan(typeId: string | null | undefined, o: { noStripe?: boolean } = {}): PlanItem[] {
   const type = typeId && typeId !== OTHER_TYPE ? typeById(typeId) : undefined;
@@ -241,7 +278,8 @@ export function defaultPlan(typeId: string | null | undefined, o: { noStripe?: b
   };
   for (const id of [...(type?.covers ?? []), ...(type?.gaps ?? [])]) add(FROM_FIT[id]);
   for (const id of FILL) if (own.length < TYPE_LEAST || (!type && own.length < TYPE_MOST - 1)) add(id);
-  return (["site", "form", ...own] as SetupItemId[]).map((item) => ({ item }));
+  const channels = type && DEFAULT_CHANNELS[type.id];
+  return (["site", "form", ...own] as SetupItemId[]).map((item) => (item === "socials" && channels ? { item, channels: channels.map((c) => ({ ...c })) } : { item }));
 }
 
 /** An item as shown: its plan line, where it stands */
@@ -276,7 +314,7 @@ export function planLine(rows: readonly PlanRow[]): string {
     .map((r) => {
       // socials with channels: each channel's line in place of the why (done: the same)
       const ch = r.state !== "later" && r.channelLines?.length ? r.channelLines.join(" ") : "";
-      const why = ch ? (r.note && r.note !== CHANNELS_TODO ? `${r.note}. ${ch}` : ch) : r.state === "later" ? "not for us" : r.state === "started" ? r.note : r.state === "open" ? oneLine(r.why, WHY_MAX) : "";
+      const why = ch ? (r.note === "no post out yet" ? `${r.note}. ${ch}` : ch) : r.state === "later" ? "not for us" : r.state === "started" ? r.note : r.state === "open" ? (r.note ?? oneLine(r.why, WHY_MAX)) : "";
       return `${MARK[r.state]} ${r.item}${why ? `: ${why}` : ""}`;
     })
     .join(" · ");
@@ -301,7 +339,7 @@ export const SETUP_MENU_TEXT_NO_POSTS = `The menu: ${SETUP_ITEM_IDS.filter((i) =
 
 /** Socials per channel (social-channels.ts), in SETUP_PLAN_LINE; an edition without posts leaves it out (mcp.ts IN_PASSING) */
 export const SETUP_SOCIALS_TEXT = ` For socials give channels, each with need and why: personal (the founder's own account is fine), company-later (personal counts for now; the company's own once there are customers or ads), company (only the company's own counts, e.g. a salon's Instagram, a Facebook Page) or no; setupPlan then says per channel what is connected and the next step. Accounts are never made for the founder: walk them through it.`;
-export const SETUP_PLAN_LINE = `Setup plan: each company has one, up to ${SETUP_MAX} items of a fixed menu in priority order, each with a line on why it matters for this business. whoami and companyOverview have it as setupPlan (✓ done, … begun, ○ open, – later: the founder said not for us), as does an answer that just finished an item. Done is read from the company's data: never say an item is done because you think so. Write it with updateCompany setup (the whole list, the most important first) at the end of the interview, once you know the business, and again when you learn more (the weekly review, grow, or when the founder asks); a scheduled run may too (source routine). Leave out what the company has elsewhere (a phone or email it already uses) or doesn't need; [] only for a holding or an internal tool; null brings back its type's default. ${SETUP_MENU_TEXT} (payments: by Stripe; orders: only where Stripe takes no businesses, never both).${SETUP_SOCIALS_TEXT} nextStep stays the one step to offer.`;
+export const SETUP_PLAN_LINE = `Setup plan: each company has one, up to ${SETUP_MAX} items of a fixed menu in priority order, each with a line on why it matters for this business. whoami and companyOverview have it as setupPlan (✓ done, … begun, ○ open, – later: the founder said not for us), as does an answer that just finished an item. Done is read from the company's data: never say an item is done because you think so. Write it with updateCompany setup (the whole list, the most important first) at the end of the interview, once you know the business, and again when you learn more (the weekly review, grow, or when the founder asks); a scheduled run may too (source routine). Leave out what the company has elsewhere (a phone or email it already uses) or doesn't need; [] only for a holding or an internal tool; null brings back its type's default. ${SETUP_MENU_TEXT} (payments: by Stripe; orders: only where Stripe takes no businesses, never both; first-customer: outreach, done at a first live Stripe payment kept, so after payments and not without Stripe; fix: server errors visitors got and scheduled jobs that failed; anything else broken you fix now, it is no item).${SETUP_SOCIALS_TEXT} nextStep stays the one step to offer.`;
 
 // ---------- Stored (migration 0208): on the company's row ----------
 
@@ -493,8 +531,9 @@ const ITEM_STEP: Partial<Record<SetupItemId, (r: PlanRow) => StepId | null>> = {
   voice: (r) => (r.note === "Confirm in the chat off" ? "voiceConfirm" : "voice")
 };
 
-/** Begun, and now it waits on someone else (DNS, Meta, a reviewer, the
- *  founder's card, customers): no step to offer, the next item is */
+/** Begun or open, and now it waits on someone else (DNS, Meta, a network's
+ *  review of us, a reviewer, the founder's card, customers, visitors): no
+ *  step to offer, the next item is */
 const WAITING: Partial<Record<SetupItemId, readonly string[]>> = {
   domain: ["waiting for DNS"],
   email: ["waiting for DNS"],
@@ -502,12 +541,15 @@ const WAITING: Partial<Record<SetupItemId, readonly string[]>> = {
   ads: ["not running yet"],
   newsletter: ["waiting for approval"],
   messages: ["messages sent"],
-  payments: ["no real payment yet", "Stripe checks the details"]
+  payments: ["no real payment yet", "Stripe checks the details"],
+  socials: ["not open to connect yet"],
+  "first-customer": ["no payment yet", "can't be seen here without Stripe"],
+  fix: ["new version live, watching for errors", "no visits this week to judge by"]
 };
 /** (setup-plan-test: each note here and in ITEM_STEP is one itemState gives) */
 export const WAITING_NOTES: readonly string[] = Object.values(WAITING).flat();
 /** Read in the company's object: without it, not known */
-const OBJECT_ITEMS: readonly SetupItemId[] = ["privacy", "mobile-app", "newsletter"];
+const OBJECT_ITEMS: readonly SetupItemId[] = ["privacy", "mobile-app", "newsletter", "fix"];
 
 /** dailyIdeas' setupNext, on /mcp/latest (mcp.ts withSetupNext) */
 export const SETUP_NEXT_MEANS = "setupNext: each company's first item still open in its setup plan (whoami's setupPlan has the whole plan). An unfinished one: one of today's ideas may be it, when the company is ready for it. When what you read shows the business needs something else, a run may write the plan again (updateCompany setup, the whole list, source routine).";
@@ -519,7 +561,8 @@ export function planNext(rows: readonly PlanRow[], o: { objectRead?: boolean; sk
   return (
     rows.find(
       (r) =>
-        (r.state === "open" || (r.state === "started" && !(r.note && WAITING[r.item]?.includes(r.note)))) &&
+        (r.state === "open" || r.state === "started") &&
+        !(r.note && WAITING[r.item]?.includes(r.note)) &&
         !(o.objectRead === false && OBJECT_ITEMS.includes(r.item)) &&
         !o.skip?.(r)
     ) ?? null
@@ -532,13 +575,13 @@ export function planNext(rows: readonly PlanRow[], o: { objectRead?: boolean; sk
 export function planAiStep(r: PlanRow, o: { origin: string; chatgpt?: boolean }): AiStep | null {
   const id = ITEM_STEP[r.item]?.(r);
   if (id) return aiStepOf(id, o);
-  const m = SETUP_MENU[r.item];
+  const m = menu(r.item);
   // (socials: the first channel still to do, its line says what and why)
   const ch = r.channelLines?.[0];
   return {
     id: `setup:${r.item}`,
     next: ch ? `${m.label}: ${ch}` : `${m.label}${r.note ? ` (${r.note})` : ""}${r.why ? `: ${r.why}` : ""}`,
-    yes: `set up "${m.label}" from my company's setup plan${m.skill ? `, the way the ${m.skill} skill says` : ""}`
+    yes: m.yes ?? `set up "${m.label}" from my company's setup plan${m.skill ? `, the way the ${m.skill} skill says` : ""}`
   };
 }
 
@@ -611,7 +654,7 @@ export async function readSetupFacts(
     await Promise.all(
       ask.map(async (c) => {
         const f = await inTime(() => (companyDo({ DB: env.DB, COMPANY_DO: env.COMPANY_DO! }, c.id) as unknown as { setupFacts(): Promise<ObjectSetupFacts> }).setupFacts(), o.waitMs ?? 1500);
-        if (f) out.get(c.id)!.object = { privacy: !!f.privacy, installable: !!f.installable, newsletter: f.newsletter ?? null };
+        if (f) out.get(c.id)!.object = { privacy: !!f.privacy, installable: !!f.installable, newsletter: f.newsletter ?? null, health: f.health ?? null };
       })
     );
   }
@@ -636,7 +679,7 @@ async function readChunk(db: D1Database, cos: readonly Co[], out: Map<string, Se
       });
   // (a live app of the company's: company_app live 1, by name)
   const liveApp = (co: string, name: string) => `EXISTS (SELECT 1 FROM company_app a WHERE a.company_id = ${co} AND a.name = ${name} AND a.live = 1)`;
-  const [apps, domains, mail, phones, wa, gbp, social, ads, kept, people] = await Promise.all([
+  const [apps, domains, mail, phones, wa, gbp, social, ads, sales, kept, people] = await Promise.all([
     q<{ c: string; name: string; live: number }>(`SELECT company_id AS c, name, live FROM company_app WHERE company_id IN ${IN} AND live IN (1, 2)`),
     q<{ c: string; serving: number; active: number; lapsed: number }>(
       `SELECT d.company_id AS c, MAX(d.active_at IS NOT NULL AND d.lapsed_at IS NULL AND ${liveApp("d.company_id", "COALESCE(d.app_name, 'site')")}) AS serving,
@@ -657,6 +700,8 @@ async function readChunk(db: D1Database, cos: readonly Co[], out: Map<string, Se
        FROM "company" c JOIN social_account s ON s.company_id IN ${USABLE_SCOPES("c.id")} WHERE c.id IN ${IN} AND s.network != 'gbp'`
     ),
     q<{ c: string; ran: number }>(`SELECT company_id AS c, MAX(live = 1 OR status = 'active' OR invoiced_micros > 0) AS ran FROM ad_campaign WHERE company_id IN ${IN} GROUP BY 1`),
+    // Live payments, also on the founder's shared account; not who paid
+    q<{ c: string; kept: number }>(`SELECT company_id AS c, MAX(captured - refunded - disputed_lost > 0) AS kept FROM stripe_charge WHERE company_id IN ${IN} AND mode = 'live' AND captured > 0 GROUP BY 1`),
     q<{ u: string; milestones: string; companies: string | null }>(`SELECT user_id AS u, milestones, companies FROM founder_step WHERE user_id IN ${IN}`, users),
     q<{ u: string; confirm: number; stopped: number; country: string | null }>(
       `SELECT u.id AS u, EXISTS (SELECT 1 FROM confirm_in_chat s WHERE s.user_id = u.id AND s.off_at IS NULL) AS confirm,
@@ -684,6 +729,7 @@ async function readChunk(db: D1Database, cos: readonly Co[], out: Map<string, Se
     if (a) at(r.c)!.social.push(a);
   }
   for (const r of ads) if (at(r.c)) at(r.c)!.ads = r.ran ? "ran" : "made";
+  for (const r of sales) if (at(r.c)) at(r.c)!.sale = r.kept ? "kept" : "returned";
   const row = new Map(kept.map((k) => [k.u, k]));
   const person = new Map(people.map((p) => [p.u, p]));
   for (const c of cos) {

@@ -2,7 +2,7 @@
 // company's setup plan (setup-plan.ts planFor) as a short checklist, on its
 // page (/dashboard/<company>, the owner's) and on /connect?company=.
 // - The open and begun items are the list: the menu's words and the plan's
-//   why (a begun one: where it stands, "Meta reviews it"; socials with
+//   why (a begun one, or one that waits: where it stands, "Meta reviews it"; socials with
 //   channels chosen: a line per channel, social-channels.ts). Each open one has
 //   a small "Not for us" (POST SETUP_HIDE_PATH: setup-plan.ts hideItem),
 //   and a page may put its own controls under an item (/connect: the
@@ -66,7 +66,7 @@ export function setupCard(v: SetupCardView, brand: Brand): string {
   const item = (r: PlanRow) => {
     const begun = r.state === "started";
     // (socials with channels chosen: a line per channel, the ones to do first)
-    const lines = r.channelLines?.length ? r.channelLines : [begun ? r.note : r.why].filter((x): x is string => !!x);
+    const lines = r.channelLines?.length ? r.channelLines : [begun ? r.note : (r.note ?? r.why)].filter((x): x is string => !!x);
     const own = v.controls?.[r.item] ?? "";
     const hide = begun ? "" : hideForm(v.company.id, r.item, false, "Not for us", label(r));
     return `<li class="${begun ? "begun" : "todo"}" data-item="${escapeHtml(r.item)}"><span class="ck">${begun ? BEGUN : DOT}</span><span class="what"><span class="name">${escapeHtml(label(r))}</span>${lines.map((l) => `<small>${escapeHtml(l)}</small>`).join("")}</span><span class="end">${own}${hide}</span></li>`;

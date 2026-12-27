@@ -87,6 +87,9 @@ await test("socials with channels chosen: a line per channel under it, escaped, 
   const html = setupCard({ company: COMPANY, rows, hidden: {}, routines: claude }, brand);
   assert.ok(html.includes('<span class="name">Social account and first post</span><small>Instagram: company profile needed (&lt;salon&gt;). Only personal connected.</small><small>X ✓ personal</small>'), html);
   assert.ok(!html.includes("<small>w</small>") && !html.includes("a channel still to do"));
+  // An open item that waits says what for; its "Not for us" stays
+  const waits = setupCard({ company: COMPANY, rows: [{ item: "fix", why: "w", state: "open", note: "no visits this week to judge by" }], hidden: {}, routines: claude }, brand);
+  assert.ok(waits.includes("<small>no visits this week to judge by</small>") && !waits.includes("<small>w</small>") && waits.includes(">Not for us<"));
 });
 
 await test("one Set up button: Claude's link fills the menu's words in, ChatGPT's too and copied, none connected: /start/ai; never the company's name or slug", () => {
