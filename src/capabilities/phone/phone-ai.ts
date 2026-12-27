@@ -33,6 +33,7 @@ import { chargeWallet, companyCap, MICROS, walletNumbers } from "../payments/wal
 import { aiToday, capReached, monthCharged, phoneAccount, phoneAccountBySid, priceMicros, subAuthToken, subCreds, todaySpend, type PhoneAccountRow, type PhoneEnv } from "./phone";
 import { MIN_BILLED_SECONDS, runCall, type AiSettings, type AiTool, type Outcome, type Socket, type Used } from "./phone-ai-relay";
 import { deliverPhoneRequest, type Delivered, type PhoneDelivery } from "./phone-deliver";
+import { reserveDailyLimit } from "../../platform/caps";
 import { same, twilioSignature } from "./twilio";
 
 /** An app gives the call to an AI with TwiML that begins with what it asks for
@@ -83,6 +84,8 @@ export const PHONE_AI = {
   keepUsd: 1,
   /** Twilio's spend of today is asked while the caller waits: at most this long */
   spendMs: 1_000,
+  /** Times a day a company's apps may ask if an AI could take a call */
+  readyPerDay: 1_000,
   /** With less money left than for this, the AI isn't started */
   minSeconds: 60,
   /** Held for the backend's tokens (they cost about $0.002 a minute) */
@@ -273,12 +276,16 @@ async function openSession(env: Env, row: PhoneAccountRow, to: PhoneApp, callSid
  *  that isn't there. It never leaves the platform: the app's outgoing requests
  *  go through AppGateway (apps.ts), which says whose app asks. It opens and
  *  holds nothing. */
-export async function aiReady(url: string, env: Env, companyId: string, now = Date.now()): Promise<Response> {
+export async function aiReady(url: string, env: Env, props: { companyId?: string; tier?: string }, now = Date.now()): Promise<Response> {
+  const companyId = String(props.companyId || "");
   let why = "";
   try {
     const atOnce = Math.max(1, Math.min(PHONE_AI.maxAtOnce, Number(new URL(url).searchParams.get("atOnce")) || PHONE_AI.atOnce));
     const row = await phoneAccount(env.DB, companyId);
-    const may = row?.account_sid ? await room(env, row, PHONE_AI.minSeconds, now) : { why: "the phone isn't on" };
+    // (each time asks Twilio and the database: a count of its own)
+    const card = props.tier === "paid" && !!companyId;
+    const often = card && !(await reserveDailyLimit(env.DB, `phone_ai_ready:${companyId}`, PHONE_AI.readyPerDay));
+    const may = !card ? { why: "it needs a saved card" } : often ? { why: "it was asked too often today" } : row?.account_sid ? await room(env, row, PHONE_AI.minSeconds, now) : { why: "the phone isn't on" };
     if ("why" in may) why = may.why;
     else {
       const n = await env.DB.prepare(`SELECT COUNT(*) AS every, COALESCE(SUM(company_id = ?), 0) AS own FROM phone_ai_session WHERE ${OPEN}`).bind(companyId).first<{ every: number; own: number }>();
