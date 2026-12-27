@@ -366,12 +366,15 @@ function fakeD1(db: DatabaseSync) {
 
 const AUTH = "test-auth-secret";
 const TOKEN = "subaccount-auth-token-0123456789";
-const world = { ready: { ok: true } as any, asked: 0, spentToday: 0, usageHangs: false, suspended: 0, mails: [] as { subject: string; text: string }[], dialed: [] as URLSearchParams[], refuseDial: false };
+const world = { dropped: [] as string[], ready: { ok: true } as any, asked: 0, spentToday: 0, usageHangs: false, suspended: 0, mails: [] as { subject: string; text: string }[], dialed: [] as URLSearchParams[], refuseDial: false };
 globalThis.fetch = (async (input: any, init?: any) => {
   const req = new Request(input, init);
   const url = new URL(req.url);
   // (in the platform AppGateway answers this one itself: app-gateway-test)
   if (url.pathname.endsWith("/_ai/ready")) return world.asked++, world.ready ? Response.json(world.ready) : new RealResponse("Blocked by OpenPolsia", { status: 403 });
+  const rec = /\/Recordings\/(RE\w+)\.(mp3|json)$/.exec(url.pathname);
+  if (rec && req.method === "DELETE") return world.dropped.push(rec[1]), new RealResponse(null, { status: 204 });
+  if (rec) return new RealResponse("sound of " + rec[1], { headers: { "content-type": "audio/mpeg" } });
   if (url.hostname === "api.resend.com") return world.mails.push((await req.json()) as any), Response.json({ id: "em" });
   if (/Usage\/Records\/Today\.json$/.test(url.pathname) && world.usageHangs) return new Promise(() => {});
   if (/\/Accounts\/AC[0-9a-f]{32}\.json$/.test(url.pathname) && req.method === "POST") return world.suspended++, Response.json({ status: "suspended" });
@@ -664,13 +667,14 @@ for (const f of ["template.md", "template-recordings.md", "template-log.md", "te
 
 async function recipe(ai: (s: string) => string, config = (s: string) => s) {
   world.mails = [];
+  world.dropped = [];
   world.dialed = [];
   world.refuseDial = false;
   world.ready = { ok: true };
   const c = fakeCompany();
   const files = new Map<string, string>();
-  (c.hosts.exports as any).AppFiles = () => ({ put: async (path: string, body: any) => (files.set(path, await new RealResponse(body).text()), { path }), get: async () => null, head: async () => null, delete: async (path: string) => files.delete(path) });
-  (c.hosts.exports as any).AppAI = () => ({ run: async () => ({ choices: [{ message: { content: "They asked about a website." } }] }) });
+  (c.hosts.exports as any).AppFiles = () => ({ put: async (path: string, body: any) => (files.set(path, await new RealResponse(body).text()), { path }), get: async (path: string) => (files.has(path) ? new RealResponse(files.get(path)) : null), head: async (path: string) => (files.has(path) ? { size: files.get(path)!.length } : null), delete: async (path: string) => files.delete(path) });
+  (c.hosts.exports as any).AppAI = () => ({ run: async (model: string) => (/nova/.test(model) ? { results: { channels: [{ alternatives: [{ transcript: "as heard in the recording" }] }] } } : /whisper/.test(model) ? { text: "as heard", transcription_info: { language: "en" } } : { choices: [{ message: { content: "They asked about a website." } }] }) });
   c.workerEnv.FILES = { list: async () => ({ objects: [], truncated: false }), head: async () => null, get: async () => null };
   // The three changes ai.md names
   const guide = readFileSync(join(ROOT, "skills/add-phone/ai.md"), "utf8");
@@ -911,6 +915,109 @@ await test("recorded: on every path the caller hears the notice once and is reco
       assert.ok(after.indexOf("may be recorded") < after.indexOf("<Dial"), path);
     }
   }
+});
+
+await test("missed, recorded: the founder's own voicemail picks up first. Its recording is deleted, in either order; the log, the email and the recording are the AI's", async () => {
+  const missed = (s: string) => s.replace('answer: "never"', 'answer: "missed"');
+  const OWN = { ...IN, DialCallStatus: "completed", DialBridged: "false" };
+  const EMPTY = { CallSid: CALL, RecordingSid: "RE" + "e".repeat(32), RecordingDuration: "9" };
+  const REAL = { CallSid: CALL, RecordingSid: "RE" + "a".repeat(32), RecordingDuration: "42" };
+  const END = { event: "ended", outcome: "app", seconds: 40, transcript: [{ at: 0, who: "caller", text: "I need a website" }] };
+  for (const order of ["before", "during", "alarm first", "text last"] as const) {
+    const a = await recipe(missed, REC);
+    await a.hook("/phone/voice", IN);
+    if (order === "before" || order === "alarm first") await a.hook("/phone/recorded", EMPTY);
+    if (order === "alarm first") await later(a, 1), await a.alarm();
+    const ask = askOf(await a.hook("/phone/after-dial", OWN));
+    // (where the AI's own recording is told, as the app asked)
+    const own = /recordingStatusCallback="[^"]*\/phone\/recorded\??([^"]*)"/.exec(ask.before)![1];
+    if (order === "during" || order === "text last") await a.hook("/phone/recorded", EMPTY);
+    await later(a, 1);
+    await a.alarm(); // while the AI talks
+    assert.deepEqual(world.dropped, [EMPTY.RecordingSid], order);
+    assert.equal(world.mails.length, 0, order);
+    const [mid] = await a.rows("SELECT * FROM event WHERE kind = 'call'");
+    assert.deepEqual([mid.recording_sid, mid.written, mid.status], [null, 0, "AI"], order);
+    const say = () => a.event(END);
+    if (order !== "text last") await say();
+    await a.hook("/phone/recorded", REAL, own);
+    await later(a, 1);
+    await a.alarm();
+    if (order === "text last") {
+      assert.equal(world.mails.length, 0, "the text may still come");
+      await say();
+      await later(a, 1);
+      await a.alarm();
+    }
+    assert.equal(world.mails.length, 1, order);
+    assert.match(world.mails[0].text, /How it went: done[\s\S]*I need a website/, order);
+    assert.ok(!world.mails[0].text.includes("null"));
+    const lines = await a.rows("SELECT * FROM event");
+    assert.deepEqual(lines.map((l) => [l.kind, l.audio, l.written, l.status]), [["call", 1, 1, "AI: done"]], order);
+    assert.ok([...a.files.values()].includes("sound of " + REAL.RecordingSid), order);
+    assert.deepEqual(world.dropped, [EMPTY.RecordingSid, REAL.RecordingSid], order + ": nothing stays at Twilio");
+  }
+  // Deleted while the AI talks: both recordings go, also the one that comes later
+  const d = await recipe(missed, REC);
+  await d.hook("/phone/voice", IN);
+  await d.hook("/phone/after-dial", OWN);
+  await d.hook("/phone/recorded", EMPTY);
+  await deleted(d, (await d.rows("SELECT id FROM event WHERE state IS NULL"))[0].id);
+  await d.hook("/phone/recorded", REAL, "ai=1");
+  await later(d, 1);
+  await d.alarm();
+  assert.deepEqual(world.dropped.sort(), [REAL.RecordingSid, EMPTY.RecordingSid].sort());
+  assert.deepEqual(await d.rows("SELECT * FROM event"), []);
+  // The founder did take it (1): kept as any call
+  const f = await recipe(missed, REC);
+  await f.hook("/phone/voice", IN);
+  await f.hook("/phone/recorded", REAL);
+  assert.match((await f.hook("/phone/after-dial", { ...IN, DialCallStatus: "completed", DialBridged: "true" })).body, /<Hangup/);
+  await later(f, 3);
+  await f.alarm();
+  assert.deepEqual((await f.rows("SELECT status, audio, written FROM event")).map((l) => [l.status, l.audio, l.written]), [["answered", 1, 1]]);
+});
+
+await test("recorded, but the AI was off or its last word never came: the call is kept, and no email says null", async () => {
+  const REAL = { CallSid: CALL, RecordingSid: "RE" + "a".repeat(32), RecordingDuration: "42" };
+  const off = await recipe(always, REC);
+  await off.hook("/phone/voice", IN);
+  await off.hook("/phone/ai-after", { ...IN, AiOutcome: "off", AiReason: "x" });
+  await off.hook("/phone/after-dial", { ...IN, DialCallStatus: "completed", DialBridged: "true" });
+  await off.hook("/phone/recorded", REAL);
+  await later(off, 1);
+  await off.alarm();
+  assert.deepEqual((await off.rows("SELECT status, audio, written FROM event")).map((l) => [l.status, l.audio, l.written]), [["answered", 1, 1]]);
+  assert.equal(world.mails.length, 0, "a call as any other");
+  const gone = await recipe(always, REC);
+  await gone.hook("/phone/voice", IN);
+  await gone.hook("/phone/recorded", REAL, "ai=1");
+  for (let i = 0; i < 3; i++) await later(gone, 3), await gone.alarm();
+  assert.equal(world.mails.length, 1);
+  assert.match(world.mails[0].text, /How it went: the AI broke off/);
+});
+
+await test("the list of who doesn't want calls: noted during the call, also when they hang up first; shown on the page, with remove and add", async () => {
+  const c = await called();
+  const ask = askOf(await c.open());
+  assert.ok(ask.tools.some((t: any) => t.name === "dont_call_again"));
+  assert.ok(!askOf(await (await recipe(always)).hook("/phone/voice", IN)).tools.some((t: any) => t.name === "dont_call_again"), "only in calls it makes");
+  const d = await called();
+  await d.open();
+  await d.a.event({ CallSid: CALLED.CallSid, event: "tool", name: "dont_call_again", args: {} });
+  await d.a.event({ CallSid: CALLED.CallSid, event: "ended", outcome: "caller", seconds: 9, transcript: [{ at: 0, who: "caller", text: "Stop calling me" }] });
+  await d.a.alarm();
+  assert.match(world.mails[0].text, /How it went: doesn't want calls/);
+  assert.match((await d.a.dial({ to: CALLED.To, goal: "g" })).error, /asked not to be called again/);
+  const form = async (body: Record<string, string>) => (await d.a.page("", { method: "POST", body: new URLSearchParams(body), headers: { "content-type": "application/x-www-form-urlencoded" } })).text();
+  assert.match(await (await d.a.page("")).text(), /\+31699999999[\s\S]*name="unblock" value="\+31699999999"[\s\S]*Remove/);
+  assert.ok(!(await form({ unblock: CALLED.To })).includes('value="+31699999999"'));
+  assert.equal(world.dialed.length, 1, "nobody is called by it");
+  assert.match(await form({ block: "+31 6 8888 8888" }), /value="\+31688888888"/);
+  assert.match((await d.a.dial({ to: "+31688888888", goal: "g" })).error, /asked not to be called again/);
+  assert.equal((await d.a.dial({ unblock: "+31688888888" })).ok, true);
+  assert.match((await d.a.dial({ block: "<b>" })).error, /country code/);
+  assert.equal((await d.a.rows("SELECT * FROM ai_no")).length, 0);
 });
 
 await test("an AI call: nobody is rung when no AI can take it; older code that doesn't know the question counts as no", async () => {
