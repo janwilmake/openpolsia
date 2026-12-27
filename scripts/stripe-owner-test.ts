@@ -1534,6 +1534,40 @@ await test("the switch undone: all rows as before; what came meanwhile goes to c
   assert.deepEqual(w.q("SELECT company_id, moved_to, ended_at FROM stripe_shared_company"), [{ company_id: "c1", moved_to: null, ended_at: null }]);
 });
 
+/** For a company deleted before its sales could follow (moveToCompany needs
+ *  the old one there): run by hand, once, for one founder's own two companies.
+ *  ?1 old, ?2 new, ?3 now. The new one's row is only made when it has none,
+ *  and ended: this gives nobody the right to sell there. */
+const REPAIR_DELETED = [
+  `UPDATE stripe_shared_company SET moved_to = ?2, moved_at = ?3, ended_at = COALESCE(ended_at, ?3)
+   WHERE company_id = ?1 AND ?1 != ?2 AND moved_to IS NULL AND NOT EXISTS (SELECT 1 FROM "company" WHERE id = ?1)
+     AND EXISTS (SELECT 1 FROM "company" c JOIN stripe_owner_account a ON a.user_id = c.user_id WHERE c.id = ?2 AND a.account_id = stripe_shared_company.account_id AND a.user_id = stripe_shared_company.user_id)
+     AND NOT EXISTS (SELECT 1 FROM stripe_shared_company t WHERE t.company_id = ?2 AND (t.moved_to IS NOT NULL OR t.account_id != stripe_shared_company.account_id))`,
+  `INSERT INTO stripe_shared_company (company_id, account_id, user_id, confirmed_at, confirmed_text, ended_at)
+   SELECT s.moved_to, s.account_id, s.user_id, s.confirmed_at, 'sales of a deleted company', ?3 FROM stripe_shared_company s WHERE s.company_id = ?1 AND s.moved_to = ?2 AND s.moved_at = ?3
+   ON CONFLICT(company_id) DO NOTHING`
+];
+await test("moved and deleted before this was built: two statements bring its sales to the new company (a later refund, a dispute); not to another founder's", async () => {
+  for (const has of [false, true]) {
+    const w = await sold();
+    if (has) await w.share("c2");
+    await removeCompanyStripe(w.env, "c1");
+    w.main.exec(`DELETE FROM "company" WHERE id = 'c1'`);
+    w.targets.c2 = [{ app: "shop", env: "production" }];
+    const repair = (to: string) => {
+      const now = new Date().toISOString();
+      for (const q of REPAIR_DELETED) w.main.prepare(q).run(...((q.includes("?1") ? ["c1", to, now] : []) as string[]));
+    };
+    repair("c3");
+    assert.equal(w.q("SELECT moved_to FROM stripe_shared_company WHERE company_id = 'c1'")[0].moved_to, null, "Bob's company gets nothing");
+    repair("c2");
+    await w.event("charge.refunded", charge(null, "ch_1", 1000, { amount_refunded: 100 }));
+    await w.event("charge.dispute.created", { id: "dp_1", object: "dispute", charge: "ch_1", amount: 1000, currency: "eur", status: "needs_response" });
+    assert.deepEqual(got(w).slice(-2), ["charge.refunded c2 shop", "charge.dispute.created c2 shop"]);
+    assert.equal(await isSharing(w.DB, "c2"), has);
+  }
+});
+
 await test("two moves in a row, the ones between deleted, and back to the first: always the company that has the app", async () => {
   const w = await sold();
   await moveSold(w, "c1", "c2");
