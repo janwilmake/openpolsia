@@ -101,12 +101,13 @@ export async function browserToken(request: Request, env: Env, caller: { company
     const mine = await loadPhoneKey(env, companyId);
     if (!mine || !same(request.headers.get("authorization") || "", "Basic " + btoa(`${mine.keySid}:${mine.keySecret}`))) return json(403, { error: "This version of the app doesn't have the company's phone key: the owner or an admin deploys it." });
     if (!(await env.DB.prepare(`SELECT 1 AS x FROM phone_number WHERE company_id = ? AND number = ? AND app = ? AND released_at IS NULL`).bind(companyId, number, app).first())) return json(403, { error: "The number in config.js isn't a number of this company that this app answers (setupPhone assign)." });
-    if (!(await reserveDailyLimit(env.DB, `phone_browser_person:${companyId}:${identityOf(app, appEnv, person)}:${hour(Date.now())}`, BROWSER.personTokensPerHour))) return json(429, { error: "You opened this page too often this hour. Try again later." });
-    if (!(await reserveDailyLimit(env.DB, `phone_browser_token:${companyId}:${hour(Date.now())}`, BROWSER.tokensPerHour))) return json(429, { error: "Too many phone pages opened this hour. Try again later." });
     const creds = await subCreds(env as PhoneEnv, row);
     if (!creds) return json(503, { error: "Phone's credentials couldn't be read." });
     const key = await browserKey(env, creds, `${await phoneOrigin(env, companyId)}/api/phone/${encodeURIComponent(companyId)}/${BROWSER_HOOK_APP}/live/voice`);
     const identity = identityOf(app, appEnv, person);
+    // Counted once there is a key: tries while Twilio is away have their own limit (browserKey)
+    if (!(await reserveDailyLimit(env.DB, `phone_browser_person:${companyId}:${identity}:${hour(Date.now())}`, BROWSER.personTokensPerHour))) return json(429, { error: "You opened this page too often this hour. Try again later." });
+    if (!(await reserveDailyLimit(env.DB, `phone_browser_token:${companyId}:${hour(Date.now())}`, BROWSER.tokensPerHour))) return json(429, { error: "Too many phone pages opened this hour. Try again later." });
     return json(200, { identity, ...(await signToken(key, creds.user, identity, b?.incoming === true)) });
   } catch (e) {
     console.error("phone: no browser token", companyId, String((e as Error)?.message || e).slice(0, 200));

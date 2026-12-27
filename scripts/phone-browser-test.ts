@@ -18,6 +18,7 @@ import { DatabaseSync } from "node:sqlite";
 import { AppGateway } from "../src/capabilities/hosting/apps";
 import { phoneAccount, rotateAppKey } from "../src/capabilities/phone/phone";
 import { BROWSER, browserToken, identityOf, whoIs } from "../src/capabilities/phone/phone-browser";
+import { KEY_TRIES_PER_MINUTE } from "../src/capabilities/phone/phone-browser-key";
 import { handlePhoneHook } from "../src/capabilities/phone/phone-hook";
 import { PHONE_AUTH_NAME, PHONE_KEY_NAME } from "../src/capabilities/phone/phone-keys";
 import { twilioSignature } from "../src/capabilities/phone/twilio";
@@ -60,7 +61,7 @@ export const Ai = (Phone, isOpen) => class extends Phone {
     if (!p) return new Response("Forbidden", { status: 403 });
     if (path === "/phone/voice") {
       this.log("call", p, { status: "AI" });
-      return new Response('{"instructions":"<Dial>x</Dial>"}', { headers: { "content-type": "application/x-phone-ai+json" } });
+      return new Response('{"instructions":"Say <Dial>x</Dial>","hook":"/phone/ai","after":"/phone/ai-after"}', { headers: { "content-type": "application/x-phone-ai+json" } });
     }
     if (p.AiOutcome === "goodbye") return xml("<Hangup/>");
     const to = p.AiOutcome === "app" ? "+14155550199" : CONFIG.forwardTo;
@@ -403,12 +404,14 @@ await test("at most so many tokens an hour; Twilio failing, or the migration not
   assert.equal(down.status, 503);
   assert.equal(tw.apps.size, 0, "the TwiML app is taken away again");
   tw.noKeys = false;
+  assert.equal((await ask(w)).status, 200);
   w.db.prepare("UPDATE daily_cap SET n = ? WHERE kind LIKE 'phone_browser_token:c1:%'").run(BROWSER.tokensPerHour);
   assert.equal((await ask(w)).status, 429);
   w.db.exec("DELETE FROM daily_cap; DROP TABLE phone_browser");
+  const had = tw.apps.size + tw.keys.size;
   const res = await ask(w);
   assert.equal(res.status, 503);
-  assert.equal(tw.apps.size + tw.keys.size, 1);
+  assert.equal(tw.apps.size + tw.keys.size, had);
 });
 
 await test("at most 30 tokens an hour for one person; the others go on", async () => {
@@ -450,7 +453,8 @@ await test("Twilio doesn't delete the key at a rotate: its secret is gone here, 
   const w = await world();
   const old = claims(((await (await ask(w)).json()) as any).token).iss;
   tw.noDelete = true;
-  assert.equal((await rotateAppKey(w.env, "c1")).ok, true);
+  const r = await rotateAppKey(w.env, "c1");
+  assert.match((r as any).error, /new phone key, but the key for calls in the browser couldn't be ended[\s\S]*Rotate again/);
   const kept = w.db.prepare("SELECT key_sid, key_secret_sealed FROM phone_browser").get() as any;
   assert.deepEqual([kept.key_sid, kept.key_secret_sealed], [old, ""]);
   const row = (await phoneAccount(w.env.DB, "c1"))!;
@@ -463,6 +467,34 @@ await test("Twilio doesn't delete the key at a rotate: its secret is gone here, 
   assert.notEqual(t.iss, old);
   assert.ok(!tw.keys.has(old));
   assert.equal(tw.apps.size, 1);
+});
+
+await test("trouble at Twilio uses up nobody's tokens, and Twilio is asked at most 5 times a minute; it works again within a minute after", async () => {
+  const w = await world();
+  tw.noKeys = true;
+  const made = tw.made;
+  for (let i = 0; i < BROWSER.personTokensPerHour + 10; i++) assert.equal((await ask(w)).status, 503);
+  // (a minute may pass meanwhile)
+  assert.ok(tw.made - made <= 2 * KEY_TRIES_PER_MINUTE, `${tw.made - made} tries`);
+  assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM daily_cap WHERE kind LIKE 'phone_browser_person:%' OR kind LIKE 'phone_browser_token:%'").get()!.n, 0);
+  tw.noKeys = false;
+  skew += 60_000;
+  for (let i = 0; i < BROWSER.personTokensPerHour; i++) assert.equal((await ask(w)).status, 200, "a key that is there isn't limited by the tries");
+  assert.equal((await ask(w)).status, 429);
+});
+
+await test("our database fails at a rotate: it says that the browser key still works; before migration 0212 there is none, so that is fine", async () => {
+  const w = await world();
+  const token = ((await (await ask(w)).json()) as any).token;
+  const db = w.env.DB;
+  w.env.DB = { ...db, prepare: (sql: string) => (/^UPDATE phone_browser/.test(sql) ? { bind: () => ({ first: async () => { throw new Error("D1 is away"); } }) } : db.prepare(sql)) };
+  assert.match(((await rotateAppKey(w.env, "c1")) as any).error, /couldn't be ended: pages that are open on \/call may still call/);
+  claims(token);
+  w.env.DB = db;
+  assert.equal((await rotateAppKey(w.env, "c1")).ok, true, "again: ended");
+  assert.throws(() => claims(token), /no such key/);
+  w.db.exec("DROP TABLE phone_browser");
+  assert.equal((await rotateAppKey(w.env, "c1")).ok, true);
 });
 
 await test("two pages at once make one key; a new apps' key ends every token (a closed phone too: phone-test)", async () => {
@@ -709,8 +741,9 @@ for (const ring of ["together", "first"]) await test(`an AI that answers, ring "
   const w = await world({ ai: true, ring });
   const p = await w.open("owner@acme.example");
   const client = `<Client>${p.identity}</Client>`;
-  // (the hook here knows no AI yet: it passes the app's answer on)
-  assert.equal(await w.call("/phone/voice", { CallSid: "CA1", From: FROM, To: NUMBER }), '{"instructions":"<Dial>x</Dial>"}', "the AI's call as it was");
+  // The app's own answer, before the platform does something with it (phone-ai.ts, once it is there)
+  const said = await (w.c.apps as any).deliverPhone("phone", "preview", { method: "POST", path: "/phone/voice", query: "", contentType: "application/x-www-form-urlencoded", body: new URLSearchParams({ AccountSid: SUB, CallSid: "CA1", From: FROM, To: NUMBER }).toString() }, "acme");
+  assert.deepEqual([said.contentType, said.body], ["application/x-phone-ai+json", '{"instructions":"Say <Dial>x</Dial>","hook":"/phone/ai","after":"/phone/ai-after"}'], "the AI's call as it was");
   assert.equal((await w.rows()).length, 1, "logged once");
   const off = await w.call("/phone/ai-after", { CallSid: "CA1", From: FROM, AiOutcome: "off" });
   assert.ok(off.includes(client), off);
@@ -795,13 +828,14 @@ async function openPage(o: { mic?: Error; token?: () => Response; recent?: any[]
   const document = { title: "Call", hidden: false, seen: null as any, getElementById: (id: string) => (ids[id] ||= element()), querySelectorAll: () => keys, createElement: element, addEventListener(_: string, f: any) { this.seen = f; } };
   const fetch = async (path: string) => (path === "/call/token" ? (o.token ? o.token() : Response.json({ token: "t" + ++made, expires: Date.now() + 900_000 })) : Response.json({ calls: o.recent || [] }));
   const later: (() => void)[] = [];
+  const waits: number[] = [];
   const navigator = { mediaDevices: { getUserMedia: async () => { if (o.mic) throw o.mic; return { getTracks: () => [] }; } } };
-  new Function("document", "window", "navigator", "fetch", "Twilio", "setTimeout", "clearTimeout", "setInterval", "clearInterval", code)(document, { Twilio: {} }, navigator, fetch, { Device }, (f: () => void) => later.push(f), () => {}, () => 1, () => {});
+  new Function("document", "window", "navigator", "fetch", "Twilio", "setTimeout", "clearTimeout", "setInterval", "clearInterval", code)(document, { Twilio: {} }, navigator, fetch, { Device }, (f: () => void, ms: number) => (waits.push(ms), later.push(f)), () => {}, () => 1, () => {});
   const settle = () => new Promise((r) => setTimeout(r, 5));
   const press = async (id: string) => { ids[id].onclick(); await settle(); };
   for (const id of ["to", "live", "call", "mute", "ring", "who", "known", "state", "on"]) document.getElementById(id);
   await settle();
-  return { ids, keys, document, devices, press, settle, Call, later, dial: async (to: string) => { ids.to.value = to; ids.dial.onsubmit({ preventDefault() {} }); await settle(); } };
+  return { ids, keys, document, devices, press, settle, Call, later, waits, dial: async (to: string) => { ids.to.value = to; ids.dial.onsubmit({ preventDefault() {} }); await settle(); } };
 }
 
 await test("the page: microphone refused or missing says what to do, and no token is asked; a paused phone says why", async () => {
@@ -885,6 +919,25 @@ await test("the page: a new token in time and after sleep; no access any more: o
   assert.deepEqual([c.status(), d.state], ["open", "registered"]);
   await a.press("hang");
   assert.deepEqual([d.state, a.ids.call.disabled, a.ids.on.hidden], ["destroyed", true, false]);
+});
+
+await test("the page: no answer for a new token: it waits longer each time, and starts again at 30 seconds after one that worked", async () => {
+  let down = false;
+  const a = await openPage({ token: () => (down ? Response.json({ error: "Try again in a minute." }, { status: 503 }) : Response.json({ token: "t", expires: Date.now() + 900_000 })) });
+  await a.press("on");
+  const again = async () => { a.later.pop()!(); await a.settle(); };
+  down = true;
+  a.devices[0].emit("tokenWillExpire");
+  await a.settle();
+  for (let i = 0; i < 3; i++) await again();
+  assert.deepEqual(a.waits.slice(-4), [30_000, 60_000, 120_000, 120_000]);
+  down = false;
+  await again();
+  assert.match(a.ids.state.textContent, /^Ready/);
+  down = true;
+  a.devices[0].emit("tokenWillExpire");
+  await a.settle();
+  assert.equal(a.waits.at(-1), 30_000);
 });
 
 await test("the documented steps need nothing else: without them the phone app is as before", () => {

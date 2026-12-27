@@ -500,7 +500,8 @@ export async function createAppKey(creds: TwilioCreds, companyId: string): Promi
 /** A new restricted key for the apps (a leaked one): the new one made and
  *  given to the apps first, then the old one deleted at Twilio. Sealed for
  *  the company the account is in when it is saved; not saved: the new one
- *  is deleted and the old one stays. */
+ *  is deleted and the old one stays. The key for calls in the browser
+ *  ends with it; not ok when that failed, though the apps' key is new. */
 export async function rotateAppKey(env: PhoneEnv, companyId: string, now = Date.now()): Promise<{ ok: true } | { ok: false; error: string }> {
   const row = await phoneAccount(env.DB, companyId);
   if (!row || row.status !== "active" || !row.key_sid) return { ok: false, error: "Phone isn't on (and active) for this company." };
@@ -524,7 +525,7 @@ export async function rotateAppKey(env: PhoneEnv, companyId: string, now = Date.
     await notifyPhoneChanged(env, at);
     await twilio(creds, "DELETE", `${TWILIO_HOSTS.iam}/Keys/${row.key_sid}`).catch((e) => console.error("phone: old key not deleted", String(e).slice(0, 200)));
     // Calls in the browser: their tokens end too
-    await dropBrowserKey(env, creds);
+    if (!(await dropBrowserKey(env, creds))) return { ok: false, error: "The apps have a new phone key, but the key for calls in the browser couldn't be ended: pages that are open on /call may still call. Rotate again in a minute." };
   } catch (e) {
     return { ok: false, error: String((e as Error)?.message || e).slice(0, 300) };
   }

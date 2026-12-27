@@ -37,7 +37,7 @@ function client() {
   const $ = (id) => document.getElementById(id);
   const title = document.title;
   const NO_MIC = "This page may not use the microphone. Allow it in your browser's settings for this site, then press Turn on calls.";
-  let device, call, ringing, expires = 0, clock, log = [], wait = 0;
+  let device, call, ringing, expires = 0, clock, log = [], wait = 0, failed = 0;
   const state = (text) => ($("state").textContent = text);
   const ready = () => state(RING ? "Ready. Keep this page open: incoming calls ring here." : "Ready to call.");
   const why = (e) => (e && (e.name === "NotAllowedError" || [31401, 31208].includes(e.code)) ? NO_MIC : e && (e.name === "NotFoundError" || e.code === 31402) ? "No microphone found." : "");
@@ -49,17 +49,18 @@ function client() {
     expires = out.expires;
     return out.token;
   }
-  // A new token in time; without an answer again and again, but not when it is a no
+  // A new token in time; without an answer again after 30 seconds, then 1 and 2 minutes, but not when it is a no
   async function renew() {
     clearTimeout(wait);
     try {
       device.updateToken(await token());
+      failed = 0;
       if (RING && device.state === "unregistered") await device.register();
       if (!call && !ringing) ready();
     } catch (e) {
       if (!call) state(e.message);
       if (e.stop) off();
-      else wait = setTimeout(renew, 30000);
+      else wait = setTimeout(renew, Math.min(30000 * 2 ** failed++, 120000));
     }
   }
   function off() {

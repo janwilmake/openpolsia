@@ -267,7 +267,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
       return Response.json({ update_count: ups.length });
     }
   }
-  if (url.hostname === "iam.twilio.com" && /^\/v1\/Keys\/SK\w+$/.test(p) && req.method === "DELETE") return new Response(null, { status: 204 });
+  if (url.hostname === "iam.twilio.com" && /^\/v1\/Keys\/SK\w+$/.test(p) && req.method === "DELETE") return (tw as any).keepsKeys ? bad(500, "try later") : new Response(null, { status: 204 });
   // A policy with a name Twilio doesn't take (tw.badPerms): refused, the key made anyway (as live)
   const badPolicy = () => (tw.badPerms || []).some((b) => (JSON.parse(form.get("Policy") || "{}").allow || []).some((x: string) => x.startsWith(b)));
   if (url.hostname === "iam.twilio.com" && /^\/v1\/Keys\/SK\w+$/.test(p) && req.method === "POST") {
@@ -961,6 +961,21 @@ await test("the add-phone template: deployed with \"phone\", only signed request
   const rec = await send("/phone/bridge", { CallSid: "CA4" });
   assert.match(rec.body, /can't be called/);
   c.cleanup?.();
+});
+
+await test("a close while Twilio doesn't delete the key for calls in the browser: its row goes all the same, the closed account ends the key", async () => {
+  resetTwilio();
+  const { db, d1 } = freshDb(50);
+  const env = envOf(d1);
+  assert.ok((await enablePhone(env, "c1")).ok);
+  db.prepare(`INSERT INTO phone_browser VALUES (?, ?, 'v1.x.y', ?, '2026-12-27')`).run(SUB, "SK" + "9".repeat(32), "AP" + "9".repeat(32));
+  db.prepare(`INSERT INTO phone_browser VALUES (?, ?, 'v1.x.y', ?, '2026-12-27')`).run("AC" + "8".repeat(32), "SK" + "8".repeat(32), "AP" + "8".repeat(32));
+  (tw as any).keepsKeys = true;
+  const { closePhone } = await import("../src/capabilities/phone/phone");
+  assert.ok(await closePhone(env, "c1", "closed by the founder"));
+  assert.equal(callsTo(/v1\/Keys\/SK9{32}$/, "DELETE").length, 2, "asked twice");
+  assert.equal(tw.accountStatus, "closed");
+  assert.deepEqual(q(db, "SELECT account_sid FROM phone_browser").map((r: any) => r.account_sid), ["AC" + "8".repeat(32)], "only its own");
 });
 
 await test("phone on again after a close: a new subaccount from the start (the wallet checked again), its day charged from zero, not against the old one's", async () => {

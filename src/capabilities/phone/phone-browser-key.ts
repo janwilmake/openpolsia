@@ -6,11 +6,16 @@
 // The row is the account's, not the company's, and sealed for the account's
 // SID: a phone that moves to another company (phone-move.ts) keeps it, and
 // one opened again after a close is another account, with its own.
+import { reserveDailyLimit } from "../../platform/caps";
 import { open, seal } from "../../platform/secrets";
 import type { Env } from "../../platform/types";
 import { TWILIO_HOSTS, TwilioError, twilio, type TwilioCreds } from "./twilio";
 
 const KEY_NAME = "phone:browser-key";
+/** Per account: how often a minute a key may be made (or an ended one
+ *  deleted) at Twilio. When that keeps failing, the pages' tries stop here,
+ *  and it works again within a minute after Twilio does */
+export const KEY_TRIES_PER_MINUTE = 5;
 type KeyEnv = Pick<Env, "DB" | "BETTER_AUTH_SECRET">;
 
 export interface BrowserKey {
@@ -23,16 +28,23 @@ export interface BrowserKey {
 /** The account's key and TwiML app, made when there are none. creds: the
  *  subaccount's own. voiceUrl: phone-hook.ts, BROWSER_HOOK_APP. */
 export async function browserKey(env: KeyEnv, creds: TwilioCreds, voiceUrl: string): Promise<BrowserKey> {
+  let may = false;
+  const mayTry = async () => {
+    may ||= await reserveDailyLimit(env.DB, `phone_browser_key:${creds.user}:${Math.floor(Date.now() / 60_000)}`, KEY_TRIES_PER_MINUTE);
+    if (!may) throw new Error("too many tries to make the key this minute.");
+  };
   // Throws when the table isn't there yet: before anything is made at Twilio
   const read = async (): Promise<BrowserKey | null> => {
     const r = await env.DB.prepare(`SELECT key_sid, key_secret_sealed, app_sid FROM phone_browser WHERE account_sid = ?`).bind(creds.user).first<{ key_sid: string; key_secret_sealed: string; app_sid: string }>();
     const secret = r && (await open(env.BETTER_AUTH_SECRET, creds.user, KEY_NAME, r.key_secret_sealed));
     // (ended, but Twilio didn't delete it yet; or sealed with an older platform secret: made again)
+    if (r && !secret) await mayTry();
     if (r && !secret && !(await dropBrowserKey(env, creds))) throw new Error("the old key isn't deleted yet.");
     return r && secret ? { keySid: r.key_sid, secret, appSid: r.app_sid } : null;
   };
   const had = await read();
   if (had) return had;
+  await mayTry();
   const app = await twilio(creds, "POST", `${TWILIO_HOSTS.api}/Accounts/${creds.user}/Applications.json`, { FriendlyName: "calls in the browser", VoiceUrl: voiceUrl, VoiceMethod: "POST" });
   if (!/^AP[0-9a-f]{32}$/.test(String(app?.sid))) throw new Error("Twilio made no TwiML app.");
   let key: any;
@@ -62,14 +74,16 @@ export async function browserKey(env: KeyEnv, creds: TwilioCreds, voiceUrl: stri
  *  replaced the apps' key, or phone closed. The next token makes a new one.
  *  Its secret goes first, so nothing is signed with it any more. Twilio
  *  doesn't delete it: the row keeps its SID, and the next token tries again
- *  (browserKey's read) before a new key is made. */
+ *  (browserKey's read) before a new key is made. False: a token it
+ *  signed may still work (Twilio still has it, or our database failed). */
 export async function dropBrowserKey(env: KeyEnv, creds: TwilioCreds): Promise<boolean> {
   const r = await env.DB.prepare(`UPDATE phone_browser SET key_secret_sealed = '' WHERE account_sid = ? RETURNING key_sid, app_sid`).bind(creds.user).first<{ key_sid: string; app_sid: string }>().catch((e) => {
-    // (also before migration 0212: then there is no key)
-    if (!/no such table/i.test(String(e))) console.error("phone: browser key not ended", String(e).slice(0, 200));
-    return null;
+    // (before migration 0212 there is no key)
+    if (/no such table/i.test(String(e))) return null;
+    console.error("phone: browser key not ended", String(e).slice(0, 200));
+    return false as const;
   });
-  if (!r) return true;
+  if (!r) return r === null;
   if (!(await undo(creds, r.key_sid, r.app_sid))) return false;
   await env.DB.prepare(`DELETE FROM phone_browser WHERE account_sid = ? AND key_sid = ?`).bind(creds.user, r.key_sid).run().catch((e) => console.error("phone: browser key's row not deleted", String(e).slice(0, 200)));
   return true;
