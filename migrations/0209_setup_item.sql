@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS setup_item (
   done_at TEXT,                        -- ISO: first time our data said done (the daily job); NULL: not yet
   removed_at TEXT,                     -- ISO: left the plan before it was done; NULL: in it (or done)
   was_open INTEGER NOT NULL DEFAULT 0, -- 1: our data saw it not done while planned (0 and done: done already when it came in)
-  around TEXT,                         -- JSON: visitors, sign-ups and live payments in the 14 days before done_at and the 14 after, kept once they are over (company_traffic_day keeps about a month)
+  around TEXT,                         -- JSON: visitors, sign-ups and live payments (how many, and the amounts per currency) in the 14 days before done_at and the 14 after, kept once they are over (company_traffic_day keeps about a month)
   PRIMARY KEY (company_id, item)
 );
 -- The admin table: per item

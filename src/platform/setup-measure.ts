@@ -2,7 +2,7 @@
 // "Measure"; migration 0209, setup_item): for each company and item it ever
 // had in its plan, when it came in (its place, who chose it), when our data
 // first said it was done, when it left before that, and the company's
-// visitors, sign-ups and live payments in the 14 days before it was done and
+// visitors, sign-ups and live payments (how many, and the amounts per currency) in the 14 days before it was done and
 // the 14 after. Read only by /admin/setup: nothing in MCP answers.
 //
 // Written by

@@ -101,8 +101,9 @@ export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; ter
   // nothing can be ordered before it is in force and published.
   { ...ORDER_TERMS, terms: terms20270201dHTML, privacy: privacy20270201dHTML },
   // 2027-02-01-d (locked from its date) and measuring the setup plan: for
-  // each item when it was planned and done, and two 14-day totals of the
-  // company's visitors, form submissions and payments around it, kept until
+  // each item when it was planned (its place, who chose it), done or dropped,
+  // and two 14-day totals of the company's visitors, form submissions and
+  // payments around it (how many, and the amounts per currency), kept until
   // the company is deleted (privacy only; the terms differ in their line
   // under the title and their privacy link). No notice (Jan's yes, 27 Dec
   // 2026): totals made from data we keep already, for the purpose the page
