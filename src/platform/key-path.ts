@@ -27,7 +27,8 @@ export const hostCookie = (url: URL, name: string, value: string, seconds: numbe
 };
 export const readHostCookie = (request: Request, name: string): string | null => {
   const full = `${new URL(request.url).protocol === "https:" ? "__Host-" : ""}${name}=`;
-  const part = (request.headers.get("cookie") || "").split(";").map((x) => x.trim()).find((x) => x.startsWith(full));
+  // (only the spaces and tabs a cookie header has: trim() would also take a Unicode space off another cookie's name, and make it ours)
+  const part = (request.headers.get("cookie") || "").split(";").map((x) => x.replace(/^[ \t]+|[ \t]+$/g, "")).find((x) => x.startsWith(full));
   return part ? part.slice(full.length) : null;
 };
 

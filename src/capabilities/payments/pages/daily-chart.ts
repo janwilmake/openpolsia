@@ -1,13 +1,14 @@
 // /billing's "Cost per day" (daily-costs.ts): a bar per UTC day of the
 // month, stacked by company (the dearest CHART_SERIES with a color each,
 // the rest "Other"), today's bar marked as not complete; the month's total
-// is "Spent this month". Hovering (or tapping, or focusing) a bar's part,
+// is what the monthly limit counts. Hovering (or tapping, or focusing) a bar's part,
 // a day or a company in the legend shows one tooltip: per kind what was
 // paid, with its parts (App usage: what the apps used, measured). Inline
 // SVG; the axis labels, the legend and the tooltip are HTML, so text keeps
 // its size on a phone while the bars stretch. Each tooltip is a <template>
 // (escaped here); the one script (cloning it in, placing it) is allowed by
-// its hash (BILLING_CHART_HEADERS), nothing else.
+// its hash (BILLING_CHART_HEADERS), nothing else. "Available to spend"
+// (billing.ts) uses the same tooltip, its text in the .dc-tip itself.
 import { escapeHtml } from "../../../platform/types";
 import type { DailyCharts, DayChart, PaidLine } from "../daily-costs";
 import { moneyText } from "../money";
@@ -28,12 +29,12 @@ export const DAILY_CHART_CSS = `
 .dc-y{position:absolute;right:100%;margin-right:8px;transform:translateY(50%);font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 .dc-x{position:relative;height:18px;margin-left:44px;font-size:12px;color:var(--muted)}
 .dc-x span{position:absolute;transform:translateX(-50%);white-space:nowrap}
-.dc-tip{position:absolute;z-index:2;pointer-events:none;background:var(--ink);color:var(--paper);border-radius:8px;padding:6px 10px;font-size:12.5px;line-height:1.4;max-width:300px;width:max-content}
+.dc-tip{position:absolute;z-index:2;pointer-events:none;background:var(--ink);color:var(--paper);border-radius:8px;padding:6px 10px;font-size:12.5px;line-height:1.4;max-width:min(300px,100%);width:max-content;overflow-wrap:anywhere}
 .dc-tip>b,.dc-tip>span{display:block}
 .dc-tip>span{opacity:.8}
 .dc-tip ul{list-style:none;margin-top:4px}
-.dc-tip li{display:grid;grid-template-columns:1fr auto;column-gap:12px}
-.dc-tip li>span+span{text-align:right;font-variant-numeric:tabular-nums}
+.dc-tip li{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px}
+.dc-tip li>span+span{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .dc-tip ul.sub{grid-column:1/-1;margin:0 0 2px 10px;font-size:12px;opacity:.8}
 .dc-tip li.m{display:block;font-style:italic}
 .dc+.dc{margin-top:16px}
@@ -43,22 +44,31 @@ export const DAILY_CHART_CSS = `
 .dc h3 small a{color:var(--forest);text-decoration:none}
 .dc h3 small a:hover{text-decoration:underline}
 .dc-legend{list-style:none;display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:8px;font-size:13px;color:var(--muted)}
+.dc-legend li{min-width:0;overflow-wrap:anywhere}
 .dc-legend li:focus{outline:1px dotted var(--muted);outline-offset:2px}
 .dc-legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
 .dc-legend b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums;margin-left:4px}`;
 
-/** The tooltips: in each chart, the hovered (or tapped, or focused)
- *  element's template (data-tip: its id), cloned in, above it (below when
- *  there's no room). */
-export const DAILY_CHART_SCRIPT = `document.querySelectorAll(".dc").forEach(function(c){var t=c.querySelector(".dc-tip");if(!t)return;function hide(){t.hidden=true}
-function show(e){var r=e.target&&e.target.closest?e.target.closest("[data-tip]"):null,g=r&&document.getElementById(r.getAttribute("data-tip"));if(!g||!g.content){hide();return}
-t.replaceChildren(g.content.cloneNode(true));t.hidden=false;
+/** The tooltips: in each .dc, the hovered (or tapped, or focused)
+ *  element's template (data-tip: its id), cloned in, or the .dc-tip itself
+ *  when that is what data-tip names; above it (below when there's no
+ *  room). A finger: each tap on it opens or closes it (a click, not the
+ *  press: lifting the finger is a pointerleave), a tap elsewhere closes it.
+ *  Keys: focus, Enter or Space opens it, Escape closes it. */
+export const DAILY_CHART_SCRIPT = `document.querySelectorAll(".dc").forEach(function(c){var t=c.querySelector(".dc-tip"),on,p;if(!t)return;function hide(){t.hidden=true}
+function show(e){var r=e.target&&e.target.closest?e.target.closest("[data-tip]"):null,g=r&&document.getElementById(r.getAttribute("data-tip"));if(!g||g!==t&&!g.content){hide();return}
+if(g!==t)t.replaceChildren(g.content.cloneNode(true));t.hidden=false;on=r;
 var b=c.getBoundingClientRect(),q=r.getBoundingClientRect(),x=q.left+q.width/2-b.left-t.offsetWidth/2,y=q.top-b.top-t.offsetHeight-8;
 t.style.left=Math.max(0,Math.min(b.width-t.offsetWidth,x))+"px";t.style.top=(y<0?q.bottom-b.top+8:y)+"px"}
-c.addEventListener("pointermove",show);c.addEventListener("pointerdown",show);c.addEventListener("focusin",show);c.addEventListener("pointerleave",hide);c.addEventListener("focusout",hide)});`;
+function mouse(e){return e.pointerType!=="touch"}
+c.addEventListener("pointermove",function(e){if(mouse(e))show(e)});c.addEventListener("pointerleave",function(e){if(mouse(e))hide()});
+document.addEventListener("pointerdown",function(e){p=e.pointerType;if(!c.contains(e.target))hide()});
+c.addEventListener("click",function(e){if(p==="touch"&&!t.hidden&&on.contains(e.target))hide();else show(e)});
+c.addEventListener("focusin",function(e){if(e.target.matches(":focus-visible"))show(e)});c.addEventListener("focusout",hide);
+c.addEventListener("keydown",function(e){if(e.key==="Escape")hide();else if((e.key==="Enter"||e.key===" ")&&e.target.hasAttribute("data-tip")){e.preventDefault();show(e)}})});`;
 
 /** CSP's hash of DAILY_CHART_SCRIPT (finances-test.ts checks it). */
-export const DAILY_CHART_SCRIPT_HASH = "sha256-/Lzv2EnH2YURDGfIh+y6RS0AtRuwD7peKPoHIfQx+pc=";
+export const DAILY_CHART_SCRIPT_HASH = "sha256-fIIqhckTjGdWWUG3TYx9S1xOtmdJrraAiJsyF2C4Hbs=";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const dayName = (day: string) => `${Number(day.slice(8))} ${MONTHS[Number(day.slice(5, 7)) - 1].slice(0, 3)}`;
@@ -79,13 +89,13 @@ const r2 = (n: number) => Math.round(n * 100) / 100;
 const monthWords = (d: DayChart) => (d.days.includes(d.today) ? "this month" : `in ${MONTHS[Number(d.month.slice(5, 7)) - 1]} ${d.month.slice(0, 4)}`);
 
 /** A chart's card ("" when nothing in it was paid or sold). id: unique on
- *  the page (its tooltips' ids). */
-export function dayChartHTML(d: DayChart | null | undefined, o: { id: string; title: string; note?: string; head?: string; empty?: { text: string } }): string {
+ *  the page (its tooltips' ids). sum: HTML in place of the month's total. */
+export function dayChartHTML(d: DayChart | null | undefined, o: { id: string; title: string; note?: string; head?: string; empty?: { text: string }; sum?: string }): string {
   if (!d || !Object.values(d.cells).some((cs) => cs.some((c) => c.amount > 0))) {
     // Nothing that month: the card with its steps, one line
     // (only credits that month: their total, below zero)
-    const line = d && d.total !== 0 ? `<p class="dc-sum"><b>${escapeHtml(d.currency ? moneyText(d.total, d.currency) : money(d.total))}</b> ${monthWords(d)}</p>` : o.empty ? `<p class="dc-note">${escapeHtml(o.empty.text)}</p>` : "";
-    return line && (o.empty || d) ? `<section class="card dc"><h3>${escapeHtml(o.title)}${o.head ?? ""}</h3>${line}</section>` : "";
+    const line = o.sum ? o.sum : d && d.total !== 0 ? `<p class="dc-sum"><b>${escapeHtml(d.currency ? moneyText(d.total, d.currency) : money(d.total))}</b> ${monthWords(d)}</p>` : o.empty ? `<p class="dc-note">${escapeHtml(o.empty.text)}</p>` : "";
+    return line ? `<section class="card dc"><h3>${escapeHtml(o.title)}${o.head ?? ""}</h3>${line}</section>` : "";
   }
   const cur = d.currency;
   const fmt = cur ? (n: number) => moneyText(n, cur) : money;
@@ -155,7 +165,7 @@ export function dayChartHTML(d: DayChart | null | undefined, o: { id: string; ti
   return `<section class="card dc"><h3>${escapeHtml(o.title)}${o.head ?? `<small>${month}</small>`}</h3>
 <div class="dc-plot"><svg viewBox="0 0 ${W} 100" preserveAspectRatio="none" role="img" aria-label="${escapeHtml(o.title)} per company in ${month}">${grid}${bars}</svg>${yLabels}</div>
 <div class="dc-x" aria-hidden="true">${xLabels}</div>
-<p class="dc-sum"><b>${escapeHtml(fmt(d.total))}</b> ${monthWords(d)}</p>${o.note ? `<p class="dc-note">${escapeHtml(o.note)}</p>` : ""}
+${o.sum ?? `<p class="dc-sum"><b>${escapeHtml(fmt(d.total))}</b> ${monthWords(d)}</p>`}${o.note ? `<p class="dc-note">${escapeHtml(o.note)}</p>` : ""}
 <ul class="dc-legend">${legend}</ul>
 <div class="dc-tip" hidden></div>${tips.join("")}
 </section>`;
@@ -174,14 +184,15 @@ const headOf = (c: DailyCharts, l: ChartLinks, csv: boolean) =>
 /** "Cost per day" of the account or of its company (c.companyId): its card
  *  ("" with nothing to show, ever). Its script: DAILY_CHART_SCRIPT, once a
  *  page (CSP: DAILY_CHART_SCRIPT_HASH). */
-export function paidChartHTML(c: DailyCharts, l: ChartLinks): string {
+export function paidChartHTML(c: DailyCharts, l: ChartLinks, sum?: string): string {
   const any = !!(c.paid || c.sales || c.prev || c.next);
   return dayChartHTML(c.paid, {
     id: "dcp",
     title: "Cost per day",
     head: headOf(c, l, true),
     ...(c.paid?.usage ? { note: "Today's app usage is charged tomorrow." } : {}),
-    ...(any ? { empty: { text: "Nothing paid." } } : {})
+    ...(any ? { empty: { text: "Nothing paid." } } : {}),
+    ...(sum ? { sum } : {})
   });
 }
 
@@ -198,9 +209,11 @@ export function salesChartHTML(c: DailyCharts, l: ChartLinks): string {
   return dayChartHTML(c.sales, { id: "dcs", title: "Sales per day", head: headOf(c, l, false), ...(note ? { note } : {}) });
 }
 
-/** Both, and the script once */
-export function dailyChartsHTML(c: DailyCharts | null | undefined, l: ChartLinks): string {
-  if (!c) return "";
-  const html = paidChartHTML(c, l) + salesChartHTML(c, l);
+/** Both, and the script once. sum (/billing): this month's cost of its
+ *  limit, in place of Cost per day's total: that card is then always there,
+ *  also before anything is paid and when the charts couldn't be read (c
+ *  null). Not on an older month: the limit is this month's. */
+export function dailyChartsHTML(c: DailyCharts | null | undefined, l: ChartLinks, sum?: string): string {
+  const html = c ? paidChartHTML(c, l, c.next ? undefined : sum) + salesChartHTML(c, l) : sum ? `<section class="card dc"><h3>Cost per day</h3><p class="dc-note">The charts can't be shown right now. Reload in a minute.</p>${sum}</section>` : "";
   return html ? `${html}<script>${DAILY_CHART_SCRIPT}</script>` : "";
 }

@@ -88,21 +88,6 @@ export const isStartPath = (p: string): boolean => STEP.test(p) || OPEN.test(p) 
 /** A page's script nonce (CSP) */
 export const newNonce = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(12)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
-// ---------- The answer of before: a cookie ----------
-
-const cookieName = (url: URL) => (url.protocol === "https:" ? "__Host-op_start" : "op_start");
-
-/** Until 16 December 2026 the questions' answer waited in this cookie for the
- *  sign-in (7 days). Nothing reads it now; signing out or /start signed in
- *  ends one still there (someone's idea, on a shared computer). From 24
- *  December 2026 none is left: then this can go, with its two callers
- *  (sign-in.ts, worker.ts). */
-export const dropStartAnswer = (request: Request, url: URL): string[] => {
-  const name = cookieName(url);
-  const has = (request.headers.get("cookie") || "").split(";").some((part) => part.split("=")[0].trim() === name);
-  return has ? [`${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${url.protocol === "https:" ? "; Secure" : ""}`] : [];
-};
-
 // ---------- Where someone is ----------
 
 export interface StartFlow {
@@ -421,13 +406,12 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   // The first page of the flow signed in (no row yet): by browser
   if (!flow && humanAgent(request)) ctx.waitUntil(countDevice(env.DB, "in", request, brand));
   const lang = visitorLang(request, flow?.lang);
-  const drop = dropStartAnswer(request, url);
   // Without a company, a team or an AI (waitlist.ts standing): /start is the
   // interview with their own AI (first-run.ts); its steps stay, for the
   // connector after it. With an open invite: the dashboard shows it
   const stands = (await hasNoCompany(env.DB, userId)) ? await standing(env, userId) : "in";
-  if (stands === "invited") return see("/dashboard", drop);
-  if (stands === "waiting" && !step) return see(FIRST_RUN_PATH, drop);
+  if (stands === "invited") return see("/dashboard");
+  if (stands === "waiting" && !step) return see(FIRST_RUN_PATH);
   // New here, or another language from the menu (the reminders use it)
   if (!flow || flow.lang !== lang) {
     await noteFlow(env.DB, userId, { lang, brand });
@@ -448,12 +432,12 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
     await recordFunnel(env.DB, userId, "start_socials", { feature: some ? "continued" : "skipped" });
     return see(await aiStep(env.DB, userId));
   }
-  if (form) return see(START_PATH, drop);
+  if (form) return see(START_PATH);
 
   const grants = await liveGrants(env.DB, userId);
   const ai = flow?.ai ?? null;
   // Where they are: connected, else the AI they chose, else the choice of one
-  if (!step) return see(connectionFor(grants, ai, flow?.ai_at ?? null) ? "/start/done" : ai ? `/start/connect/${ai}` : "/start/ai", drop);
+  if (!step) return see(connectionFor(grants, ai, flow?.ai_at ?? null) ? "/start/done" : ai ? `/start/connect/${ai}` : "/start/ai");
 
   const nonce = newNonce();
   const view: StartView = { brand, lang, nonce, phone: isPhone(request), android: isAndroid(request), us: request.cf?.country === "US", inApp: !!inAppOf(request), path: p + (url.searchParams.has("more") ? "?more=1" : "") };
