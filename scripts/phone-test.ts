@@ -972,8 +972,12 @@ await test("phone on again after a close: a new subaccount from the start (the w
   const today = new Date().toISOString().slice(0, 10);
   tw.dayUsage[today] = { total: 2, numbers: 0 };
   assert.equal((await meterPhoneUsage(env, Date.now(), { companyId: "c1", today: true })).micros, 2_200_000);
+  // Calls in the browser were used: what signs their tokens goes too (phone-browser-key.ts)
+  db.prepare(`INSERT INTO phone_browser VALUES (?, ?, 'v1.x.y', ?, '2026-12-27')`).run(SUB, "SK" + "9".repeat(32), "AP" + "9".repeat(32));
   assert.ok(await mod.closePhone(env, "c1", "closed by the founder"));
   assert.equal(tw.accountStatus, "closed");
+  assert.equal(q(db, "SELECT 1 FROM phone_browser").length, 0);
+  assert.equal(callsTo(/v1\/Keys\/SK9{32}$/, "DELETE").length, 1);
   assert.match(String((await mod.phoneView(env, "c1")).how), /setupPhone on starts phone afresh/);
   // Too little in the wallet: refused, still closed
   db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'adjustment', ?, 'adj:drain', ?)`).run(-40_000_000, new Date().toISOString());

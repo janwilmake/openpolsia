@@ -44,6 +44,7 @@ import { chargeWallet, companyCap, walletNumbers, MICROS, money } from "../payme
 import { rechargeNow, walletCheck } from "../payments/wallet-stripe";
 import { reservePurchase, sendReceipt, settleAgentPurchase } from "../payments/agent-spend";
 import { accountsCreds, mainCreds, twilio, twilioList, TwilioError, TWILIO_HOSTS, type TwilioCreds } from "./twilio";
+import { dropBrowserKey } from "./phone-browser-key";
 import { PHONE_AUTH_NAME, PHONE_KEY_NAME, phoneHookBase, phoneOrigin } from "./phone-keys";
 import type { PhoneAppSettings } from "./phone-settings";
 import { forgetSocialAccountData } from "../social/social-retention";
@@ -522,6 +523,8 @@ export async function rotateAppKey(env: PhoneEnv, companyId: string, now = Date.
     }
     await notifyPhoneChanged(env, at);
     await twilio(creds, "DELETE", `${TWILIO_HOSTS.iam}/Keys/${row.key_sid}`).catch((e) => console.error("phone: old key not deleted", String(e).slice(0, 200)));
+    // Calls in the browser: their tokens end too
+    await dropBrowserKey(env, creds);
   } catch (e) {
     return { ok: false, error: String((e as Error)?.message || e).slice(0, 300) };
   }
@@ -784,6 +787,7 @@ export async function closePhone(env: PhoneEnv, companyId: string, why: string, 
         console.error("phone: last usage not charged", companyId, String((e as Error)?.message || e).slice(0, 200));
       }
     }
+    if (creds) await dropBrowserKey(env, creds);
     try {
       await twilio(accountsCreds(env) || main, "POST", `${acct(row.account_sid)}.json`, { Status: "closed" });
     } catch (e) {

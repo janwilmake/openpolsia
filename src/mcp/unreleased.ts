@@ -97,7 +97,7 @@ export const UNRELEASED_SKILLS: readonly string[] = ["edit-video"];
 
 /** Skill files not served at /mcp and /claude/mcp yet ("<skill>/<path>"):
  *  the recipes of what is above. No released file names them. */
-export const UNRELEASED_SKILL_FILES: readonly string[] = ["start-my-business/move-company.md"];
+export const UNRELEASED_SKILL_FILES: readonly string[] = ["start-my-business/move-company.md", "add-phone/template-browser.md", "add-phone/template-browser-page.md"];
 
 /** A text the code has and /mcp doesn't yet: [as the code has it, as /mcp
  *  keeps it]. Plain text (quotes and newlines as they read); every place it

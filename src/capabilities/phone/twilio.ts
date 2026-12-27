@@ -14,6 +14,9 @@
 // Twilio's code and message only.
 import type { Env } from "../../platform/types";
 import { hmac } from "../../platform/hmac";
+import { hex } from "./phone-sign";
+
+export { appPhoneSecret, hex, phoneHookSignature } from "./phone-sign";
 
 export const TWILIO_HOSTS = {
   api: "https://api.twilio.com/2010-04-01",
@@ -135,7 +138,6 @@ export async function twilioList(creds: TwilioCreds, url: string, key: string, p
 // ---------- Webhook signatures (X-Twilio-Signature) ----------
 
 const b64bytes = (b: Uint8Array) => btoa(String.fromCharCode(...b));
-export const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
 
 /** Constant-time comparison of two strings. */
 export function same(a: string, b: string): boolean {
@@ -186,18 +188,4 @@ export async function validTwilioRequest(authToken: string, url: string, signatu
     if (same(await twilioSignature(authToken, v, params), signature)) return true;
   }
   return false;
-}
-
-// ---------- Our own signature on what we forward to an app ----------
-
-/** The per-app secret an app checks forwarded requests with (env.PHONE_SECRET):
- *  derived from the platform secret, so nothing is stored. */
-export async function appPhoneSecret(authSecret: string, companyId: string, app: string, env: string): Promise<string> {
-  return hex(await hmac(authSecret, `phone-hook\u0000${companyId}\u0000${app}\u0000${env}`));
-}
-
-/** The x-phone-signature header: t=<unix seconds>,v1=<hex HMAC-SHA256 of
- *  "<t>.<METHOD> <path and query>.<body>">. */
-export async function phoneHookSignature(secret: string, method: string, pathAndQuery: string, body: string, t = Math.floor(Date.now() / 1000)): Promise<string> {
-  return `t=${t},v1=${hex(await hmac(secret, `${t}.${method.toUpperCase()} ${pathAndQuery}.${body}`))}`;
 }

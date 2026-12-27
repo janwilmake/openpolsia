@@ -7,7 +7,7 @@
 import type { Env } from "../../platform/types";
 import { open } from "../../platform/secrets";
 import { companyBrand } from "../../platform/brand";
-import { appPhoneSecret } from "./twilio";
+import { appPhoneSecret } from "./phone-sign";
 
 export const PHONE_AUTH_NAME = "phone:auth";
 export const PHONE_KEY_NAME = "phone:key";

@@ -89,10 +89,24 @@ Skill add-phone holds the template app. It does the following:
 - Sends a text to someone who agreed, and says why one didn't arrive.
 - Keeps a private call log page with recordings.
 - Offers "call me first": Twilio calls the founder, then bridges to the customer from the company number.
+- Optional: calls in the browser (below).
 
 Recording is off by default. When it is on, everyone on the call hears a notice first; that is a default the founder can change or turn off (they are responsible for the rules where they call).
 
 Costs: recording is in Twilio's usage (`PHONE_MARKUP_BPS`); writing out is the app's AI use (`USAGE_MARKUP_BPS`). Each carries our 10% once. An AI receptionist comes later.
+
+## Calls in the browser
+
+27 December 2026; not released: the recipe's two files are only at /mcp/latest (`unreleased.ts`). Sources: Twilio's docs for access tokens, the Voice JavaScript SDK, `<Client>` and `<Dial>`, read that day.
+
+- **Split.** The app has the page `/call`, who may open it, and what a call does (template-browser.md, template-browser-page.md). The platform has what an app can't do itself: sign the token (`phone-browser.ts`), and hold the key for it (`phone-browser-key.ts`).
+- **The key.** Twilio takes no token signed by a restricted key, and the apps' key is one. So per subaccount there is one standard key and one TwiML app, made over the API with the subaccount's own credentials at the first token. No console step. The key is sealed in `phone_browser` (by account SID, so it goes along when the phone moves) and no app gets it. "rotate" and "close" delete it, which ends every token.
+- **Who gets a token.** The app asks `PHONE_URL/_browser`; the request never leaves the platform (`AppGateway`), which knows company, app and environment itself. The app must also show the company's phone key, which only a version of the owner or an admin has, and the number must be one this app answers. In the app: someone signed in as owner or admin, or named in config.js; never the call log's secret link, never an AI signed in for the founder. Someone taken off the team loses the token, calls and ringing at once (asked live at each).
+- **What a token can do.** For 15 minutes: ring as that person, and start calls that ask our hook what to do. It names no number: the app checks and dials (E.164 only, the company's number as caller ID).
+- **Limits.** One call at a time per person, 60 calls and 240 tokens an hour per company, plus what holds for every call: dialing permissions, the daily cap, the wallet, two hours. Twilio's app leg ($0.004 a minute) is in `totalprice`, so metering books it with our 10%.
+- **Sound sides.** A call from the page is the parent call, so channel 1 is the company, as in "call me first"; incoming calls are as before.
+- **The SDK** isn't on Twilio's CDN since 2.0: the page loads one fixed version from jsDelivr, checked by its hash.
+- **Not in the docs, so only a real call tells:** what happens to the ringing pages when the founder's own voicemail picks up their mobile before "press 1", and how long a `<Client>` leg without an open page takes to fail.
 
 ## One-time setup (ours, not per company)
 

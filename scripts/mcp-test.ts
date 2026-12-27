@@ -7860,7 +7860,8 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
     let total = 0;
     for (const [path, text] of Object.entries(served)) {
       const size = Buffer.byteLength(text, "utf8");
-      total += size;
+      // add-phone's parts for one wish of the founder's (calls in the browser), read only then: 20 KB each, not in its total
+      if (!(name === "add-phone" && path.startsWith("template-browser"))) total += size;
       // Claude Code's scanned limits: 100 KB a file, 400 KB a skill; ours far under
       assert.ok(size <= 20_000, `${name}/${path}: ${size} bytes`);
       assert.ok(!text.includes("\r") && !text.startsWith("\ufeff"), `${name}/${path}: plain UTF-8, LF`);
