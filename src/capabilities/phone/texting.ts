@@ -402,24 +402,76 @@ export const textsOf = async (env: PhoneEnv, t: TextingRow | null): Promise<Text
   return x.description ? (x as Texts) : ((await filled(env, t))?.texts ?? null);
 };
 
-/** Twilio's answer can quote what was filled in. That is kept sealed, so what we keep, mail or log of the answer names the field instead */
+/** Legal forms, as letters only (B.V. is bv), as they end a legal name */
+const FORMS = new Set("llc inc incorporated corp corporation co company ltd limited lp llp lllp pllc pc plc bv nv vof cv gmbh ug ag kg ohg gbr ek sa sas sarl srl spa sl slu se ab as aps oy oyj pty pvt private ulc ltda lda eirl eurl kft zrt sro doo spzoo cokg gmbhcokg ptyltd pvtltd privatelimited coltd coinc".split(" "));
+/** Also put behind a name that was filled in without it, or with another one; none of them is an ordinary word */
+const ANY_FORM = ["llc", "inc", "ltd", "corp", "llp", "bv", "gmbh"];
+/** Forms that are ordinary words too ("text limited to ...") */
+const WORD_FORMS = ["as", "co", "company", "corporation", "incorporated", "limited", "private", "se"];
+/** What Twilio's own sentences are made of: never taken for a name by itself */
+const CARRIER_WORDS = new Set("address api brand business campaign carrier carriers company contact customer description ein email error first id last legal link links message messages messaging mobile name number opt page phone policy primary privacy profile provided registration required sample samples secondary service services site sms mms street tax terms text texting texts twilio url us usa web website your".split(" "));
+/** Everyday words: a name only when written like one */
+const EVERYDAY_WORDS = new Set("a about all an and any are art as at be best better by can care city day do does first for free fresh from get go good great green had happy has have help here home how if in is it its just life like live local look love made make me more most my new next no not now of off on one only open or our out over people place plus real red right see shop simple small smart so start store team that the their them then there these they this time to today together up us use was we well were what when which who will with work world yes you".split(" "));
+
+/** How a business's name can come back: in capitals, with a comma, without its legal form or with another one */
+function nameLike(name: string, esc: (v: string) => string): RegExp[] {
+  const words = name.match(/[\p{L}\p{N}]+/gu) ?? [];
+  if (!words.length) return [];
+  const spelled = (form: string) => form.split("").map(esc).join("[^\\p{L}\\p{N}]{0,3}") + "(?![\\p{L}\\p{N}])\\.?";
+  const re = (body: string, flags = "giu") => new RegExp(`(?<![\\p{L}\\p{N}])${body}(?![\\p{L}\\p{N}])`, flags);
+  const gap = "[^\\p{L}\\p{N}]{1,3}";
+  // Up to three words are one form (Sp. z o.o., GmbH & Co. KG)
+  const n = [3, 2, 1].find((k) => words.length > k && FORMS.has(words.slice(-k).join("").toLowerCase())) ?? 0;
+  const core = words.slice(0, words.length - n);
+  const own = words.slice(core.length).join("").toLowerCase();
+  const forms = `(?:[\\s,]{1,3}(?:${[...(own && !WORD_FORMS.includes(own) ? [own] : []), ...ANY_FORM].map(spelled).join("|")}))`;
+  const plain = core.map(esc).join(gap);
+  const low = core.map((w) => w.toLowerCase());
+  const carrier = low.every((w) => CARRIER_WORDS.has(w));
+  const everyday = !carrier && low.every((w) => CARRIER_WORDS.has(w) || EVERYDAY_WORDS.has(w));
+  const full = words.map(esc).join(gap);
+  if (!carrier && !everyday && core.join("").length > 3) return [...(WORD_FORMS.includes(own) ? [re(full)] : []), re(`${plain}${forms}?`)];
+  // As a name is written, so not in small letters
+  const written = (l: string[]) => [...new Set([l, l.map((w) => w[0].toUpperCase() + w.slice(1).toLowerCase()), l.map((w) => w.toUpperCase())].map((x) => x.map(esc).join(gap)))].filter((x) => /^\p{Lu}/u.test(x));
+  const either = (l: string[]) => `(?:${written(l).join("|")})`;
+  // Short, or made of ordinary words: with its legal form or in quotes; by itself only written like a name
+  const out = [re(`${plain}${forms}`), new RegExp(`(?<=["'“”‘«])${plain}(?=["'’”»])`, "giu")];
+  if (WORD_FORMS.includes(own)) out.unshift(written(words).length ? re(either(words), "gu") : re(full));
+  if (carrier || core.join("").length < 2) return out;
+  // An ordinary word has a capital at the start of a sentence
+  if (written(core).length) out.push(re(`${everyday ? "(?<=[^\\s.!?:][ ])" : ""}${either(core)}`, "gu"));
+  return out;
+}
+
+/** Twilio's answer can quote what was filled in. That is kept sealed, so what we keep, mail or log of the answer names the field instead. Only for Twilio's words, never for our own sentences around them */
 export function unquoted(f: Facts, x?: Texts | null): (s: string) => string {
   const esc = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const host = /^https:\/\/([^/]+)/.exec(f.website)?.[1].replace(/^www\./, "");
   const digits = f.regNumber.replace(/[^A-Za-z0-9]/g, "");
-  const parts: [string, string, string][] = [
-    [f.legalName, "legal name", "gi"], [f.tradeName ?? "", "trade name", "gi"], [f.email, "email address", "gi"], [f.street, "street", "gi"], [host ?? "", "website", "gi"],
-    [`${f.firstName} ${f.lastName}`, "name", "gi"], [f.firstName, "first name", "g"], [f.lastName, "last name", "g"], [f.city, "city", "g"], [f.postal, "postal code", "gi"],
-    ...[f.about, f.consent ?? "", x?.description ?? "", x?.flow ?? "", x?.confirm ?? "", ...(x?.samples ?? [])].filter((v) => v.length >= 8).map((v): [string, string, string] => [v, "your text", "gi"])
-  ];
+  const longest = <T>(l: T[], by: (x: T) => string) => l.filter((v) => by(v).trim().length >= 2).sort((a, b) => by(b).length - by(a).length);
+  const word = ([v, what, flags]: [string, string, string]): [RegExp, string] => [new RegExp(`(?<![\\p{L}\\p{N}])${esc(v.trim())}(?![\\p{L}\\p{N}])`, flags + "u"), what];
+  // A page by what it is, with all of its address: half of one looks like a broken link
+  const bare = (url: string) => url.replace(/^https?:\/\/(www\.)?/i, "").replace(/[?#].*$/, "").replace(/\/+$/, "");
+  const site = "(?:[\\p{L}\\p{N}-]+\\.){0,5}";
+  const tail = "(?::\\d+)?(?:[/?#](?:[^\\s\"'<>]*[^\\s\"'<>.,;:!?)\\]])?)?";
+  const pages = longest<[string, string]>([[bare(f.website), "your website"], [bare(f.website).split("/")[0], "your website"], [bare(f.privacyUrl), "your privacy page"], [bare(f.termsUrl), "your terms page"], [bare(f.optInUrl), "your opt-in page"]], ([v]) => v);
+  const host = bare(f.website).split("/")[0];
   // Numbers as anyone writes them: with other separators or none, the tax number also without its country
   const number = (v: string) => v.split("").map(esc).join("[\\s().-]*");
-  const all: [RegExp, string][] = [
+  const first: [RegExp, string][] = [
+    ...longest([f.about, f.consent ?? "", x?.description ?? "", x?.flow ?? "", x?.confirm ?? "", ...(x?.samples ?? [])].filter((v) => v.length >= 8), (v) => v).map((v) => word([v, "[your text]", "gi"])),
+    word([f.email, "[email address]", "gi"]),
+    ...(host ? [[new RegExp(`[\\p{L}\\p{N}._%+-]{1,64}@${site}${esc(host)}(?![\\p{L}\\p{N}-])`, "giu"), "[email address]"] as [RegExp, string]] : []),
+    ...pages.map(([v, what]): [RegExp, string] => [new RegExp(`(?<![\\p{L}\\p{N}])(?:https?://)?${site}${esc(v)}(?![\\p{L}\\p{N}-])${tail}`, "giu"), what])
+  ];
+  const rest: [RegExp, string][] = [
     ...[digits, digits.replace(/^[A-Za-z]+/, "")].filter((v) => v.length >= 4).map((v): [RegExp, string] => [new RegExp(number(v), "gi"), "[registration number]"]),
     ...[f.phone, f.phone.slice(1)].filter((v) => v.length >= 6).map((v): [RegExp, string] => [new RegExp(number(v), "g"), "[phone number]"]),
-    ...parts.filter(([v]) => v.trim().length >= 2).sort((a, b) => b[0].length - a[0].length).map(([v, what, flags]): [RegExp, string] => [new RegExp(`(?<![\\p{L}\\p{N}])${esc(v.trim())}(?![\\p{L}\\p{N}])`, flags + "u"), `[${what}]`])
+    ...longest<[string, string]>([[f.legalName, "[legal name]"], [f.tradeName ?? "", "[trade name]"]], ([v]) => v).flatMap(([v, what]) => nameLike(v, esc).map((re): [RegExp, string] => [re, what])),
+    ...longest<[string, string, string]>([[f.street, "[street]", "gi"], [`${f.firstName} ${f.lastName}`, "[name]", "gi"], [f.firstName, "[first name]", "g"], [f.lastName, "[last name]", "g"], [f.city, "[city]", "g"], [f.postal, "[postal code]", "gi"]], ([v]) => v).map(word)
   ];
-  return (s) => all.reduce((x, [re, by]) => x.replace(re, by), s);
+  const all = (l: [RegExp, string][], s: string) => l.reduce((v, [re, by]) => v.replace(re, by), s);
+  // Another address with something of theirs in it (their page on a social network) goes whole too
+  return (s) => all(rest, all(first, s).replace(/https?:\/\/[^\s"'<>]*[^\s"'<>.,;:!?)\]]/gi, (u) => (all(rest, u.replace(/[-_+]|%20/g, " ")) === u.replace(/[-_+]|%20/g, " ") ? u : "a link of yours")));
 }
 /** An error for our own log: Twilio's by its numbers, never its words */
 export const brief = (e: unknown): string => (e instanceof TwilioError ? `Twilio ${e.status} ${e.code}` : String((e as Error)?.message || e).slice(0, 160));
@@ -568,9 +620,8 @@ async function failed(r: Run, e: unknown): Promise<number> {
   // On already: a step that adds something to it doesn't turn it off
   if (isRefusal(e) && r.t.state !== "live") {
     console.error("texting: step refused", co, r.t.step, code);
-    e = refused(e, "Twilio, which registers it with the carriers, refused a step");
+    e = refused(r, e, "Twilio, which registers it with the carriers, refused a step");
   }
-  if (e instanceof Fix && r.hide) e = new Fix(r.hide(e.say), e.whose, r.hide(e.detail));
   if (e instanceof Fix || e instanceof Short) {
     if (e instanceof Fix && e.whose !== "founder")
       await alertOwner(r.env, `texting-refused:${co}`, "Texting US numbers: Twilio refused a step", `<p>Company ${escapeHtml(co)}, step ${r.t.step}: ${escapeHtml(e.detail.slice(0, 600))}</p><p>${e.whose === "ours" ? "This is ours to fix. The owner was told that it isn't about their answers and that they hear from us." : "The owner was told to look at their answers; it may be ours to fix."}</p>`);
@@ -855,21 +906,21 @@ async function business(r: Run, f: Facts): Promise<Next> {
     }, false, true);
     // Non-profit is a US thing at the carriers
     const m = p.problems ? p : await putA2pProfile(r.env, r.row, r.creds, p.sid, f.kind === "nonprofit" && f.country === "US" ? "non-profit" : "private");
-    if (m.problems) throw notTaken("The business details aren't complete for the carriers.", evaluationSays(m.problems), "founder");
+    if (m.problems) throw notTaken(r, "The business details aren't complete for the carriers.", evaluationSays(m.problems), "founder");
   } catch (e) {
-    throw refused(e, "The carriers' form didn't take the business details");
+    throw refused(r, e, "The carriers' form didn't take the business details");
   }
   return "next";
 }
 
 const NOT_YOU = "It isn't about your answers.";
 /** Twilio said no to what was sent (not a hiccup): the founder reads why, and we hear it too. */
-function refused(e: unknown, what: string): unknown {
-  return isRefusal(e) ? notTaken(`${what}:`, e.message.replace(/^Twilio: /, ""), "maybe", undefined, brief(e)) : e;
+function refused(r: Run, e: unknown, what: string): unknown {
+  return isRefusal(e) ? notTaken(r, `${what}:`, e.message.replace(/^Twilio: /, ""), "maybe", undefined, brief(e)) : e;
 }
 /** A no about our primary profile, or the profile's id we send, is ours to solve; the company's own customer profile holds what the founder filled in */
 const OUR_SIDE = /primary[ _-](customer[ _-]|business[ _-])?(profile|bundle)|CustomerProfile(Bundle)?Sid\b/i;
-function notTaken(what: string, why: string, whose: "founder" | "maybe", say = `${what} ${why}`.trim(), code = ""): Fix {
+function notTaken(r: Run, what: string, why: string, whose: "founder" | "maybe", say = `${what} ${r.hide?.(why) ?? why}`.trim(), code = ""): Fix {
   // For us without Twilio's words: they can quote what was filled in
   const ref = [what.replace(/:$/, "."), code && `${code}.`].filter(Boolean).join(" ");
   return OUR_SIDE.test(why) ? new Fix(`Twilio can't take your registration right now, because of something in our account there. ${NOT_YOU}`, "ours", `${ref} It is about our own profile in Twilio's console. Write to the owner when it is solved, so they say yes again on the page.`) : new Fix(say, whose, `${ref} Twilio's words went to the owner; its console has them too.`);
@@ -910,7 +961,7 @@ async function pay(r: Run, what: Fee, post: () => Promise<any>): Promise<any | n
       await put(r);
       if (e.status === 429) return null;
     }
-    throw refused(e, "The carriers' form didn't take it");
+    throw refused(r, e, "The carriers' form didn't take it");
   }
 }
 async function made(r: Run): Promise<void> {
@@ -933,13 +984,14 @@ const ADVICE: [RegExp, string][] = [
   [/tax|EIN|registration.number|legal.name|business.name|not.*match|mismatch|identity/i, "The legal name and the number must be letter for letter as on the register's or the tax office's own document. A new number can take 30 to 90 days to be known."],
   [/SHAFT|alcohol|cannabis|gambl|lending|disallow|prohibit/i, "The carriers don't allow this kind of business or text at all; changing the words won't help."]
 ];
-export function rejection(what: string, detail: string | null | undefined): string {
+/** hide: only over their words; the advice is found in them as they came */
+export function rejection(what: string, detail: string | null | undefined, hide: Run["hide"]): string {
   const why = errorsIn(detail);
   const advice = ADVICE.filter(([re]) => why.some((w) => re.test(w))).map(([, a]) => a);
-  return [`${what}${why.length ? ` They said: ${why.join(" ").slice(0, 700)}` : " They gave no reason."}`, ...advice.slice(0, 3)].join("\n\n");
+  return [`${what}${why.length ? ` They said: ${(hide?.(why.join(" ")) ?? why.join(" ")).slice(0, 700)}` : " They gave no reason."}`, ...advice.slice(0, 3)].join("\n\n");
 }
 /** Refused by the carriers: for the founder, unless it is about our side */
-const rejected = (what: string, detail: string | null | undefined): Fix => notTaken(what, errorsIn(detail).join(" "), "founder", rejection(what, detail));
+const rejected = (r: Run, what: string, detail: string | null | undefined): Fix => notTaken(r, what, errorsIn(detail).join(" "), "founder", rejection(what, detail, r.hide));
 const STOPPED = "The carriers stopped your texts. Ask our support to look at it with Twilio. Until that is solved, don't send these texts from another number or another way: the carriers see that as getting around the stop.";
 /** The carriers hold a registration of the company (also one from before): nothing new until our support solved it */
 export async function suspended(db: D1Database, companyId: string, creds?: TwilioCreds): Promise<boolean> {
@@ -995,7 +1047,7 @@ async function brand(r: Run): Promise<Next> {
     // Corrected by the founder: the business details went to Twilio in the step before, now looked at again. Free, three times
     if (r.d.again === "brand" && (r.d.brandUpdates ?? 0) < 3) {
       const b = await twilio(r.creds, "POST", `${url}/${rec.sid}`).catch((e) => {
-        throw refused(e, "The carriers didn't take the change");
+        throw refused(r, e, "The carriers didn't take the change");
       });
       r.d.again = undefined;
       r.d.brandUpdates = (r.d.brandUpdates ?? 0) + 1;
@@ -1003,11 +1055,11 @@ async function brand(r: Run): Promise<Next> {
       await put(r);
       return { waitMs: 15 * MIN };
     }
-    const no = rejected("The carriers didn't recognise the business.", rec.detail);
+    const no = rejected(r, "The carriers didn't recognise the business.", rec.detail);
     if (no.whose === "ours") throw no;
     throw new Fix(`${no.say}\n\n${(r.d.brandUpdates ?? 0) >= 3 ? "The carriers take three corrections, and those are used." : ""} ${OTHER_NUMBER}`.replace("\n\n ", "\n\n"));
   }
-  if (rec.status === "SUSPENDED" || /^DELET/.test(rec.status ?? "")) throw new Fix(rejection(STOPPED, rec.detail));
+  if (rec.status === "SUSPENDED" || /^DELET/.test(rec.status ?? "")) throw new Fix(rejection(STOPPED, rec.detail, r.hide));
   return { waitMs: 60 * MIN };
 }
 
@@ -1090,8 +1142,8 @@ async function campaign(r: Run, f: Facts, x: Texts): Promise<Next> {
     await service(r);
     return "next";
   }
-  if (rec.status === "FAILED") throw rejected("The carriers didn't accept the texts.", rec.detail);
-  if (rec.status === "SUSPENDED") throw new Fix(rejection(STOPPED, rec.detail));
+  if (rec.status === "FAILED") throw rejected(r, "The carriers didn't accept the texts.", rec.detail);
+  if (rec.status === "SUSPENDED") throw new Fix(rejection(STOPPED, rec.detail, r.hide));
   return { waitMs: 60 * MIN };
 }
 
@@ -1167,10 +1219,10 @@ async function review(r: Run, f: Facts, x: Texts): Promise<Next> {
       return { waitMs: 60 * MIN };
     }
   } catch (e) {
-    throw refused(e, "The carriers' form didn't take it");
+    throw refused(r, e, "The carriers' form didn't take it");
   }
   if (rec.status === "TWILIO_APPROVED") return "next";
-  if (rec.status === "TWILIO_REJECTED") throw rejected("The carriers didn't accept the request.", rec.detail);
+  if (rec.status === "TWILIO_REJECTED") throw rejected(r, "The carriers didn't accept the request.", rec.detail);
   return { waitMs: 60 * MIN };
 }
 
@@ -1190,7 +1242,7 @@ async function watch(r: Run): Promise<number> {
   const now = rec ? await fresh(r, rec) : null;
   const ended = !now || ["FAILED", "SUSPENDED", "TWILIO_REJECTED"].includes(now.status ?? "");
   // Of the owner before: their words aren't for the new one
-  if (ended) throw new Fix(handedOver(r.t) ? `${STOPPED} It was registered by the owner before you.` : rejection(STOPPED, now?.detail));
+  if (ended) throw new Fix(handedOver(r.t) ? `${STOPPED} It was registered by the owner before you.` : rejection(STOPPED, now?.detail, r.hide));
   if (r.t.route === "local") await service(r);
   return 24 * 60 * MIN;
 }
