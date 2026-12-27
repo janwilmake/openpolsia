@@ -18,9 +18,9 @@
 // - The website, sign-ups, inbound email and calls and the founder's
 //   customers' Stripe payments never pause here.
 // Only while pricing v3 is on: before it nothing here runs.
-import { LIFECYCLE, SHOWN_USE_SQL, SPEND_KINDS_SQL, WALLET_SPEND_SQL, monthBounds, pricingV3BillingOn } from "../../platform/pricing";
+import { LIFECYCLE, SHOWN_USE_SQL, SPEND_KINDS_SQL, WALLET_SPEND_SQL, cardName, monthBounds, pricingV3BillingOn } from "../../platform/pricing";
 import { MONTH_LIMIT, SPENT, spendLimits, usdText } from "./agent-spend";
-import { allowanceOf, expiringView } from "./wallet";
+import { allowanceOf, expiringView, walletNumbers } from "./wallet";
 import { monthlyView } from "./monthly-topup";
 import { walletCard } from "./main-card";
 import { expiringSoon, expiryCandidates, expiryRule, lotsOf } from "./credit-lots";
@@ -30,13 +30,126 @@ import { reserveDailyCap } from "../../platform/caps";
 import { brandOf } from "../../platform/brand";
 import { sendPlatformEmail } from "../email/mail";
 import type { Env } from "../../platform/types";
+import { late } from "../../late";
+import { RECHARGE_KIND } from "./wallet-stripe";
 
 const DAY = 86400_000;
 
 // Where an account stands (billing-state.ts: apart, so what every server
 // starts, which asks it, doesn't load the notices and statements)
-export { billingState, billingView, pausedRefusal, type BillingState } from "./billing-state";
-import { billingState, billingView } from "./billing-state";
+export { billingState, billingView, pausedRefusal } from "./billing-state";
+export type { BillingState } from "./billing-state";
+import { billingState, billingView, type BillingState } from "./billing-state";
+import type { MoneyLine } from "../../platform/pages/account-pages";
+
+// ---------- For /billing (here, not in wallet.ts or wallet-stripe.ts: those are in what every server starts) ----------
+
+/** What walletNumbers' reserved is made of: each company's open holds less
+ *  what was booked of them (USD), largest first; the ones with less than
+ *  half a cent left out. Companies others own that this user pays for
+ *  (payer.ts) count too: their holds are this wallet's. */
+export async function reservedByCompany(db: D1Database, userId: string): Promise<{ name: string; usd: number }[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT COALESCE(c.name, m.company_id) AS name, SUM(MAX(m.held_micros - m.booked_micros, 0)) AS micros
+         FROM wallet_month m LEFT JOIN "company" c ON c.id = m.company_id
+        WHERE m.user_id = ? AND m.closed = 0 GROUP BY m.company_id HAVING micros >= 5000 ORDER BY micros DESC, name`
+    )
+    .bind(userId)
+    .all<{ name: string; micros: number }>();
+  return (results ?? []).map((r) => ({ name: r.name, usd: r.micros / 1_000_000 }));
+}
+
+/** A declined auto-recharge as Stripe has it (declinedStripe.failedRecharge):
+ *  cents in all (VAT included), of it the credit and the VAT. */
+export interface FailedRecharge {
+  cents: number;
+  creditCents: number;
+  taxCents: number;
+  card: string | null;
+  reason: string | null;
+}
+
+export const declinedStripe = {
+  /** The newest auto-recharge of the customer since `since` (ISO) that
+   *  didn't go through, as Stripe has it, for /billing: what it asked (with
+   *  VAT: its invoice's total; credit_cents and tax_cents of its metadata),
+   *  the card and the bank's reason. Read only; null when there is none. */
+  async failedRecharge(env: Env, customer: string, since: string): Promise<FailedRecharge | null> {
+    const stripe = (await late()).getStripe(env);
+    const gte = Math.floor(Date.parse(since) / 1000) - 3600;
+    const list = await stripe.paymentIntents.list({ customer, created: { gte }, limit: 100, expand: ["data.payment_method"] });
+    const pi = list.data.filter((p) => p.metadata?.op_kind === RECHARGE_KIND && p.status !== "succeeded" && p.status !== "processing").sort((a, b) => b.created - a.created)[0];
+    if (!pi) return null;
+    const credit = Number(pi.metadata?.credit_cents);
+    const tax = Number(pi.metadata?.tax_cents);
+    const err = pi.last_payment_error;
+    return {
+      cents: pi.amount,
+      creditCents: Number.isInteger(credit) && credit > 0 ? credit : pi.amount,
+      taxCents: Number.isInteger(tax) && tax > 0 ? tax : 0,
+      card: cardName(pi.payment_method) ?? cardName(err?.payment_method),
+      reason: String(err?.decline_code || err?.code || "") || null
+    };
+  },
+};
+
+// ---------- What a declined recharge means (the box on /billing, the dashboard, the daily email) ----------
+// Here, not in billing-state.ts: that one is in what every server starts (app-part's budget).
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** A time for the founder: "26 Dec 2026, 06:16 UTC" (date only: "26 Dec 2026"). */
+export function whenText(iso: string, time = true): string {
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return "";
+  const day = `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+  return time ? `${day}, ${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")} UTC` : day;
+}
+
+/** What a declined recharge means now, in the founder's words: the one
+ *  text of the billing page's box, the dashboard's line and the daily
+ *  email. In the grace the apps run on as far as the overdraft goes (none
+ *  without last month's spend); past the monthly limit + 10% they pause
+ *  in the grace too. */
+export function declinedNow(s: Pick<BillingState, "graceEndsAt" | "inGrace" | "paused" | "limitCents"> & { overdraftUsd: number }): string {
+  const end = s.graceEndsAt ? whenText(s.graceEndsAt) : `${LIFECYCLE.graceDays} days after it failed`;
+  if (!s.inGrace)
+    return `The ${LIFECYCLE.graceDays} days of grace ended${s.graceEndsAt ? ` on ${end}` : ""}: AI, outgoing calls and texts and bulk email are paused, and ads are stopped. Your website, sign-ups, incoming email and calls and your customers' payments keep running. Nothing is deleted; it all resumes once you pay.`;
+  if (s.paused)
+    return `Ads are stopped, and AI, outgoing calls and texts and bulk email are paused: your monthly spending limit (${usdText(s.limitCents)}) was passed by 10%. Raise it on the billing page, and pay before ${end}. Nothing is deleted.`;
+  return s.overdraftUsd >= 0.01
+    ? `Ads are stopped. Until ${end} your companies may go up to ${usdText(Math.round(s.overdraftUsd * 100))} below zero (last month's use, at most ${usdText(LIFECYCLE.overdraftMaxUsd * 100)}), so the rest keeps running; after that AI, outgoing calls and texts and bulk email pause until you pay. Nothing is deleted.`
+    : `Ads are stopped. Your companies' apps stop once they've used what they reserved; from ${end} AI, outgoing calls and texts and bulk email pause too, until you pay. Nothing is deleted.`;
+}
+
+/** In the grace after a declined recharge: how far below zero the
+ *  companies may go (pricing.ts OVERDRAFT_SQL, as wallet.ts drawHold: last
+ *  month's spend, at most LIFECYCLE.overdraftMaxUsd), USD; 0 otherwise or
+ *  when D1 can't say. */
+export async function overdraftOf(env: Pick<Env, "DB">, userId: string, s: Pick<BillingState, "inGrace"> | null, now = Date.now()): Promise<number> {
+  if (!s?.inGrace) return 0;
+  const b = monthBounds(now);
+  const r = await env.DB.prepare(`SELECT MIN(${WALLET_SPEND_SQL("?1", "?2", "?3")}, ${LIFECYCLE.overdraftMaxUsd * 1_000_000}) AS o`)
+    .bind(userId, b.last, b.month)
+    .first<{ o: number }>()
+    .catch(() => null);
+  return Math.max(0, Number(r?.o) || 0) / 1_000_000;
+}
+
+// ---------- The dashboard's line ----------
+
+/** One line for /dashboard when the account's money needs the founder (or
+ *  null): a declined auto-recharge not paid yet (what it means now, as
+ *  /billing's box says it: declinedNow), else no credit left to spend
+ *  without auto-recharge to add more. Never for an account that never had
+ *  a balance or a hold. */
+export async function moneyLine(env: Pick<Env, "DB" | "PRICING_V3_BILLING_FROM">, userId: string, now = Date.now()): Promise<MoneyLine | null> {
+  const s = await billingState(env, userId, now);
+  if (s?.failedAt) return { text: `Your card was declined. ${declinedNow({ ...s, overdraftUsd: await overdraftOf(env, userId, s, now) })}`, href: "/billing#pay", label: "Pay now" };
+  const [n, auto] = await Promise.all([walletNumbers(env.DB, userId), autoChargeOf(env.DB, userId)]);
+  if (Math.round(n.available / 10_000) > 0 || (n.reserved <= 0 && n.balance >= 0) || (auto.ready && auto.autoRecharge)) return null;
+  return { text: "You have no credit left to spend: your companies' apps stop once they've used what they reserved.", href: "/billing#add-card", label: "Top up" };
+}
 
 // ---------- The notices (the daily cron) ----------
 
@@ -75,9 +188,11 @@ export async function billingNotices(env: NoticeEnv, now = Date.now(), limit = 3
     if (!s?.failedAt || !(await claim(db, f.user_id, "failed", day, now))) continue;
     // The first day's email went with the failure itself (wallet-stripe.ts)
     if (day === s.failedAt.slice(0, 10)) continue;
+    // (what it means now: the words of /billing's box and the dashboard's line, declinedNow)
+    const means = declinedNow({ ...s, overdraftUsd: await overdraftOf(env, f.user_id, s, now) });
     const lines = s.inGrace
-      ? [`Your card was declined, so your usage wallet couldn't be recharged. Change the card, or top up with another one, which then becomes your main card: ${pay}`, `Everything keeps running until ${s.graceEndsAt!.slice(0, 10)}; ads are stopped. After that, AI, outgoing calls and texts and bulk email pause until it is paid. Nothing is deleted.`]
-      : [`Your card was declined and the 7 days of grace ended: AI, outgoing calls and texts and bulk email are paused. Your website, sign-ups, incoming email and calls and your customers' payments keep running; nothing is deleted.`, `Change the card, or top up with another one, and it all resumes: ${pay}`];
+      ? [`Your card was declined, so your usage wallet couldn't be recharged. Press Pay now on your billing page (with this card again or another one, which then becomes your main card), or change the card there: ${pay}`, means]
+      : [`Your card was declined. ${means}`, `Press Pay now on your billing page, or change the card there: ${pay}`];
     if (await mail(env, f.user_id, "Please pay: your card was declined", lines, `billing-failed-${f.user_id}-${day}`)) sent++;
   }
   // 80% and the limit, for accounts that spent this month
