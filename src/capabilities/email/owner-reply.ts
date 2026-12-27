@@ -19,7 +19,7 @@
 // first ">" line, "... wrote:", a header block "From:", our forward's own
 // first line), so the forward and the customer's text are never sent back.
 // The reply itself is not kept in the inbox as the founder's mail (it quotes
-// a stranger's text, and mail from the founder is trusted): the sent answer
+// a stranger's text, which is there already): the sent answer
 // is (sendCompanyEmail), and the customer's email no longer waits for one.
 import { brandOf } from "../../platform/brand";
 import { reserveDailyLimit } from "../../platform/caps";

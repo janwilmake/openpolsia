@@ -58,7 +58,7 @@ Only for a company you just made with `createCompany` in this conversation, befo
 4. Send the files: `writeFile` per document, or `uploadLink` for apps/site/ and your shell (`tar czf - -C <folder> . | curl -sS -T - '<url>'`).
 5. `deployApp` "site" (a preview), then `testApp` the home page and `testAppWrite` a POST to /signup. Fix until both work (`appLogs` when something fails).
 6. The visual check (landing-page.md), always: `screenshotPage` of the preview on desktop and phone, fix what looks wrong, at most 3 rounds.
-7. `promoteApp` "site" and give the founder the live address, in one line: "Your page is live: <address>. It's a first version: tell me what to change." No yes: show the preview (its address is secret) and stop.
+7. `promoteApp` "site" and give the founder the live address, in one line: "Your page is live: <address>. It's a first version: tell me what to change. Starting this with a friend? I'll make a link to add them." (`manageTeam inviteLink`) No yes: show the preview (its address is secret) and stop.
 8. Money, once, in this same session, when `whoami` autoCharge isn't ready: ask in one short message what they want done (only the website, apps, a phone number, ads, emails) and what they can spend a month. Then propose a monthly top-up that fits, in one line with its link (`walletSettings monthlyTopUp` with step "propose" and amount): the website and an app about $10; with a phone number about $10 more; with more apps, AI or email more. Ads come from the same balance (the ad budget + 10%): add that to the amount and say both. No view on a budget: $50. The link goes straight to Stripe's checkout: they confirm there, the card is saved ($5 bonus on the first card) and the first charge comes as the tool's note says; they can change, pause or stop it any time. No: go on with step 3, with what works without a card.
 9. Link preview: `writeFile` title "apps/site/og.png" screenshotOf "site", then the og:image line (https://<live address>/og.png), `deployApp`, `promoteApp` (the same yes); with a card, brand-kit.md does a nicer one.
 
@@ -79,7 +79,7 @@ Now work it out with the founder (at most two questions at a time: who pays, and
 - **KPIs**: by default visitors, sign-ups, paying customers, revenue; the founder may choose others.
 - For an existing business also: where customers come from now and what probably holds growth back.
 
-Every fact with its source and date ("founder, 14 Dec"); what isn't known stays "unknown", never a guess. Then save the short version with `updateCompany`: `oneLiner`, `stage` and `kpis` (real values only). Keep both current when something in them changes; a chat that only reads writes nothing. If the name or slug from step 2 doesn't fit any more, change it now with `updateCompany`, while few people have the address.
+Every fact with its source and date ("founder, 14 Dec"); what isn't known stays "unknown", never a guess. Then save the short version with `updateCompany`: `oneLiner`, `stage` and `kpis` (real values only), then `setup` (the setup plan). Keep them current; a chat that only reads writes nothing. If the name or slug from step 2 doesn't fit any more, change it now with `updateCompany`, while few people have the address.
 
 Then the document "30-Day Growth Plan": for each week, 3 concrete actions of about 15 minutes for the channels above, with ready-to-use texts. Specific to this business and its place. The grow skill picks it up later.
 
@@ -107,7 +107,7 @@ The grow skill runs the weekly experiments from here.
 
 ## 7. Payments
 
-Once there are sign-ups or clear interest, make a concrete pre-order offer: what the buyer gets, when, for how much. The launch skill builds it (a payment link or a checkout, test mode first). A first sale is the strongest proof that the idea works.
+Once there are sign-ups or clear interest, make a concrete pre-order offer: what the buyer gets, when, for how much. The launch skill builds it (a payment link or a checkout, test mode first).
 
 ## A brand kit
 

@@ -3,8 +3,8 @@
 // (inbox-x.ts), and how long a post may be (X Premium's own). A video goes
 // to X in parts before the post (sendXVideo: /2/media/upload/initialize,
 // append, finalize, then its status until X processed it). Each post and
-// reply takes a place of the platform's cap (caps.ts x_post: X bills per
-// post). Its adapter: post-adapters.ts.
+// reply takes a place of the platform's cap (caps.ts x_post), and is paid by
+// the company (x-costs.ts). Its adapter: post-adapters.ts.
 import type { Env } from "../../platform/types";
 import { usedIn } from "./personal";
 import { H264, MOV, MP4, WEBM, part, passing, withToken, type SendContext, type SendStep, type VideoLimits, sentVideo } from "./video-types";
@@ -172,7 +172,11 @@ async function postX(env: Env, row: AccountRow, text: string, retried = false, r
     if (video && r.status === 403) return { error: "X refused the post with this video (403): the account may not post a video this long. Use a shorter video, or X Premium, then approve again." };
     return { error: refused("x", r.status === 201 ? 0 : r.status) };
   }
-  return { url: row.handle && X_HANDLE.test(row.handle) ? `https://x.com/${row.handle}/status/${id}` : `https://x.com/i/status/${id}`, ref: id };
+  const said = r.json.data.text;
+  const links = typeof said === "string" ? said.split("https://t.co/").length - 1 : null;
+  // (its images or video may be one of them)
+  const linked = links === null || (links === 1 && ids.length) ? undefined : links > 0;
+  return { url: row.handle && X_HANDLE.test(row.handle) ? `https://x.com/${row.handle}/status/${id}` : `https://x.com/i/status/${id}`, ref: id, ...(linked === undefined ? {} : { linked }) };
 }
 
 /** A reply on X from the account (the social inbox: inbox-x.ts). The
@@ -217,6 +221,9 @@ export const xPost: PostAdapter = {
   publish: (env, row, text, payload, docs) => sendPost(env, row, text, payload, docs, replyToId(payload)),
   tooLong: xTooLong,
   replyMode: () => "chain",
-  reply: async (env, row, chain, text, payload, docs) => replyRef(NETWORK_LABEL.x, await sendPost(env, row, text, payload ?? {}, docs, chain[chain.length - 1])),
+  reply: async (env, row, chain, text, payload, docs) => {
+    const p = await sendPost(env, row, text, payload ?? {}, docs, chain[chain.length - 1]);
+    return { ...replyRef(NETWORK_LABEL.x, p), ...("linked" in p ? { linked: p.linked } : {}) };
+  },
   replyProblem: xProblem
 };

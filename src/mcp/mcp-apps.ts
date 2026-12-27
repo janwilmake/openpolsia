@@ -80,6 +80,7 @@ import {
 } from "../platform/cards";
 import { PARENT_KEYS, afterParent } from "../capabilities/social/post-parent";
 import { parentGone, parentRows, parentText } from "../capabilities/social/post-parent-view";
+import { xAnswerCostLine, xCostLine } from "../capabilities/social/x-price";
 import { MORE_SETTING_KEYS, YOUTUBE_PRIVACY, moreHold, moreNote, moreRows, moreShort, postsFromAccount } from "../capabilities/social/post-settings";
 import { mediaLink } from "../capabilities/social/social-meta";
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
@@ -104,6 +105,7 @@ import { linkSite } from "../platform/brand";
 import { connectedChannels, forProposer, NETWORK_LABEL, othersTiktok, type SocialNetwork } from "../capabilities/social/social";
 import { networkSummary } from "../capabilities/social/social-posts";
 import { NEWSLETTER_SEND_ACTION } from "../capabilities/email/newsletter";
+import { subjectForAI } from "../capabilities/email/quoted-mail";
 import { MAX_PER_DAY_LIMIT, POST_RULE_ACTION, RULE_NETWORKS, cleanRuleInput, ruleChannels, postRuleOf, postRuleUsedToday, revokePostRule, ruleGap, ruleText, usePostRule } from "../capabilities/social/post-rule";
 import { LOG_SHOWN, contextDocs, listEntries, type LogEntry } from "../platform/company-log";
 import { contextShown, readContexts, type Kpi } from "../platform/company-context";
@@ -797,7 +799,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
       reject: noSend,
       text: { label: "Email", value: w("email body", String(p.body || "")) },
       confirm: true,
-      details: [["To", w("to", String(p.to || ""))], ["Subject", w("subject", String(p.subject || ""))]]
+      details: [["To", w("to", String(p.to || ""))], ["Subject", untrusted ? w("subject", String(p.subject || "")) : subjectForAI(String(p.subject || ""), "an email reply")]]
     };
   }
   if (c.kind === "post") {
@@ -846,6 +848,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
     const files = threadFiles(p);
     const about = parentRows(p).map((r) => ({ label: r.label, where: r.where, text: parentText(r) }));
     const firstComment = p.firstComment ? String(p.firstComment) : null;
+    const costs = c.status === "pending" || c.status === "scheduled" ? xCostLine(p, postsTo) : null;
     // The view's short form: no field table, one settings line
     const post: PostView = {
       networks: channels.map((ch) => ({
@@ -913,6 +916,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
         ...shown(["text", "channels", "tiktok", "media", ...MORE_SETTING_KEYS, "scheduledAt", "timeZone", "thread", "firstComment", ...PARENT_KEYS]),
         ...about.map((r) => [r.label, [r.where, r.text].filter(Boolean).join("\n")] as [string, string]),
         ...(when ? ([["Posts", `${when.label}${when.zoneKnown ? "" : " (the founder's time zone isn't known: decideApproval timeZone)"}`]] as [string, string][]) : []),
+        ...(costs ? ([["Costs", costs]] as [string, string][]) : []),
         ...(thread.length ? ([["Thread", thread.map((t, i) => `${i + 2}/ ${t}${files[i].length ? ` (with ${files[i].join(", ")})` : ""}`).join("\n")]] as [string, string][]) : []),
         ...(firstComment ? ([["First comment", firstComment]] as [string, string][]) : []),
         // Threads, Instagram, a Facebook Page: the images and videos posted with it (social-meta.ts)
@@ -947,6 +951,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
             ["On", net],
             ["To", wrapUntrusted(`the handle of someone on ${net}`, String(p.to || ""))],
             ["Their message", wrapUntrusted(`a ${net} message from outside`, String(p.original || ""))],
+            ...(p.network === "x" && c.status === "pending" ? ([["Costs", xAnswerCostLine(p.mode === "dm" || /^DM /.test(c.title))]] as [string, string][]) : []),
             // What goes with it (a WhatsApp template and its variables): the agent's, checked by the network's provider
             ...(p.meta && typeof p.meta === "object" ? ([["With", JSON.stringify(p.meta).slice(0, 600)]] as [string, string][]) : []),
             ...(p.originalUrl ? ([["Link", String(p.originalUrl)]] as [string, string][]) : [])
@@ -1387,7 +1392,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   const view = heldFor(cardView(out.body.card, x.origin, connected, conn.labels), out.body.card.status === "pending" ? theirs : null);
   await withMediaLinks(x, company.id, [[out.body.card, view]]);
   // A link-only card rejected here: its inbox entry closes too
-  if (decision === "reject" && LINK_ONLY_ACTIONS.includes(action)) await closeCardConfirmation(x.env.DB, company.id, id, "declined");
+  if (decision === "reject" && LINK_ONLY_ACTIONS.includes(action)) await closeCardConfirmation(x.env.DB, company.id, id, "declined", "declined");
   const scheduled = out.body.card.status === "scheduled";
   const verb = decision === "edit" ? "edited" : decision === "reject" ? "rejected" : card.kind === "post" ? (scheduled ? "scheduled" : posts ? "posted" : "marked as posted") : "approved";
   x.waitUntil(x.stub.mcpAccountNote(`${verb} the card ${noteValue(card.origin === "customer_email" ? "a reply drafted from a customer email" : card.origin === "meeting" ? "a follow-up drafted from a call" : card.title)}${underRule ? " under your posting rule" : ""}`, x.actor).catch(() => {}));

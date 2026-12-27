@@ -3,6 +3,7 @@ import { sendConnectReminders } from "./platform/connect-reminder";
 import { CatalogShrunk, refreshAiCatalog } from "./capabilities/hosting/app-ai-catalog";
 import { countryOf, recordCountry } from "./platform/founder-country";
 import { dashboardPlace, dashboardStep, founderStepTick, PAID_STEPS, refreshStep, stepLater } from "./platform/founder-step";
+import { measureSetup } from "./platform/setup-measure";
 import { STEP_LATER_PATH, STEP_SAID_PATH } from "./platform/pages/routines-button";
 import { recordFunnel } from "./platform/paywall";
 import { GET_PAID_OWNER_API, OWNER_ACCOUNT_REFUSAL, aloneIn, formIsForAll, getPaid, GET_PAID_PATH, sellsThroughOwner, stripeCountryFor } from "./platform/get-paid";
@@ -11,7 +12,7 @@ import { FOR_OWNER_ACCOUNT, STEPUP_CLEAR, useStepup, verifyHref } from "./platfo
 import { stripeCountryRefusal } from "./capabilities/payments/stripe-countries";
 import { noStripeIn } from "./capabilities/payments/no-stripe";
 import { creditBuilderShares } from "./capabilities/payments/builder-share";
-import { billingNotices } from "./capabilities/payments/billing-cycle";
+import { billingNotices, moneyLine } from "./capabilities/payments/billing-cycle";
 import { PAYER_PATH, payerSweep, rightHolders } from "./capabilities/payments/payer";
 import { payerOf, payersReady } from "./capabilities/payments/payer-of";
 import { handlePayerPage } from "./capabilities/payments/payer-routes";
@@ -109,7 +110,9 @@ import { LARGE_UPLOAD, handleLargeUpload, sweepLargeUploads } from "./mcp/mcp-up
 import { handleUploadFiles, UPLOAD_FILES_PATH } from "./mcp/mcp-upload-files";
 import { handleMcpSecretLink, SECRET_LINK_PATH } from "./mcp/mcp-secret";
 import { connectOrigin, handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capabilities/social/social-connect";
-import { connectPage, connectPost, SETUP_PATH } from "./platform/connect-setup";
+import { connectPage, connectPost, PLAN_WAIT_MS, SETUP_PATH, setupHidePost } from "./platform/connect-setup";
+import { SETUP_HIDE_PATH } from "./platform/pages/setup-card";
+import { planFor } from "./platform/setup-plan";
 import { pruneLinkedInPageChoices } from "./capabilities/social/social";
 import { pruneSocialLinkRows, socialLinkDigests } from "./capabilities/social/social-link";
 import { unipileTick } from "./capabilities/social/unipile";
@@ -129,7 +132,7 @@ import { acceptDpa, dpaChanged, dpaCopyHTML, dpaInput, dpaPath, dpaText, lastDpa
 import { handleBillingPage, handleTokenLink, TOKEN_LINK_PATH } from "./mcp/mcp-account";
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
 import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink, sendHeldInvites } from "./mcp/mcp-members";
-import { companyPeople, companyWithRole, roleOf } from "./platform/members";
+import { companyWithRole, roleOf } from "./platform/members";
 import { BILLING_PATH } from "./platform/billing-urls";
 import { handleApprovalLink, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
 import { handleApprovals } from "./platform/approvals";
@@ -141,6 +144,8 @@ import { handleWalletLink, WALLET_LINK_PATH } from "./capabilities/payments/wall
 import { expireCredits } from "./capabilities/payments/wallet";
 import { handlePhoneHook, PHONE_HOOK_PREFIX } from "./capabilities/phone/phone-hook";
 import { handleWhatsAppSignup } from "./capabilities/phone/whatsapp-signup";
+import { handleTextingPage } from "./capabilities/phone/texting-page";
+import { TEXTING_PATH, textingTick } from "./capabilities/phone/texting";
 import { WHATSAPP_PATH, whatsappTick } from "./capabilities/phone/whatsapp";
 import { meterPhoneUsage, phoneConfigured, phoneOffForCustomerData, phoneTick } from "./capabilities/phone/phone";
 import { adsTick, reportMonth } from "./capabilities/ads/ads";
@@ -170,6 +175,7 @@ import domainDataPageHTML from "../public/domain-data.html";
 import pricingPageHTML from "../public/pricing.html";
 import docsPageHTML from "../public/docs.html";
 import { handleAutoConnectPage, pageWithAutoConnect } from "./platform/auto-connect-page";
+import { handleTeamPage, teamView } from "./platform/team-page";
 import { aiManaged } from "./platform/ai-access";
 import { autoConnectFor, autoConnectForAll, autoConnectView, checkTrusts, pruneAutoConnect } from "./platform/claude-org";
 import googleMailDocHTML from "../public/docs-google-workspace-mail.html";
@@ -236,7 +242,7 @@ export type { Env } from "./platform/types";
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p === INBOX_PATH || p.startsWith(INBOX_PATH + "/") || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === SETUP_PATH || p === WHATSAPP_PATH || p.startsWith(WHATSAPP_PATH + "/") || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith(REGISTRANT_CONFIRM_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/") || p === WAITLIST_PATH || p.startsWith(WAITLIST_PATH + "/") || p.startsWith(ATTEST_PATH + "/") || p.startsWith(OUTSIDE_EU_PATH + "/"))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p === INBOX_PATH || p.startsWith(INBOX_PATH + "/") || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === SETUP_PATH || p === WHATSAPP_PATH || p === TEXTING_PATH || p.startsWith(WHATSAPP_PATH + "/") || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith(REGISTRANT_CONFIRM_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/") || p === WAITLIST_PATH || p.startsWith(WAITLIST_PATH + "/") || p.startsWith(ATTEST_PATH + "/") || p.startsWith(OUTSIDE_EU_PATH + "/"))) return false;
   if (p === "/api/webhooks/stripe") return false;
   // The BV's Stripe webhook for ads (ads-stripe-hook.ts): server to server, signature checked
   if (p === ADS_STRIPE_HOOK_PATH) return false;
@@ -551,6 +557,8 @@ const worker = {
       ctx.waitUntil(missingFees(env).catch((e) => console.log("missing fee check failed", String(e).slice(0, 120))));
       // Phone (phone.ts): numbers' months, today's spend against the caps and wallets, stops lifted, grace ended
       if (phoneConfigured(env)) ctx.waitUntil(phoneTick(env).catch((e) => console.log("phone tick failed", String(e).slice(0, 120))));
+      // Registrations for texting US numbers: each step as the one before is approved (texting.ts)
+      if (phoneConfigured(env)) ctx.waitUntil(textingTick(env).catch((e) => console.log("texting tick failed", String(e).slice(0, 120))));
       // WhatsApp senders still registering, and the others' quality (whatsapp.ts)
       if (phoneConfigured(env)) ctx.waitUntil(whatsappTick(env).catch((e) => console.log("whatsapp tick failed", String(e).slice(0, 120))));
       // ... and the usage rows of a few companies checked against R2
@@ -583,6 +591,8 @@ const worker = {
       ctx.waitUntil(sendTastes(env).then((n) => n && console.log("ideas for this morning sent", n)).catch((e) => console.log("ideas for this morning failed", String(e).slice(0, 120))));
       // Where every founder stands, for /admin/stuck (founder-step.ts)
       ctx.waitUntil(founderStepTick(env).then((r) => (r.written || r.dropped) && console.log("founder steps", JSON.stringify(r))).catch((e) => console.log("founder steps failed", String(e).slice(0, 120))));
+      // How the setup plans go, once a day (setup-measure.ts): in its own run, not the crowded 07:00 one
+      if (new Date(controller.scheduledTime).getUTCHours() === 6) ctx.waitUntil(measureSetup(env).then((r) => r && console.log("setup measured", JSON.stringify(r))).catch((e) => console.log("setup measure failed", String(e).slice(0, 120))));
       // A first connection with no call after an hour: one welcome email (connect-welcome.ts)
       ctx.waitUntil(sendConnectWelcomes(env).then((n) => n && console.log("connect welcomes sent", n)).catch((e) => console.log("connect welcome failed", String(e).slice(0, 120))));
       // The interview done a day ago and no connection: one reminder (connect-reminder.ts)
@@ -830,6 +840,12 @@ const worker = {
       const wa = await handleWhatsAppSignup(request, env, url, auth);
       if (wa) return wa;
     }
+    // ... the registration for texting US numbers, one page for the
+    // company's owner, signed in (texting-page.ts)
+    if (url.pathname === TEXTING_PATH) {
+      const texting = await handleTextingPage(request, env, ctx, url, auth);
+      if (texting) return texting;
+    }
 
     // --- ... and its OAuth server with the consent page (mcp-oauth.ts) ---
     const mcpAuth = await handleMcpOAuth(request, env, url, auth, ctx);
@@ -935,6 +951,10 @@ const worker = {
     // --- The company page's card "Let your Claude team in automatically" (auto-connect-page.ts) ---
     const autoConnectRes = await handleAutoConnectPage(request, env, url, auth);
     if (autoConnectRes) return autoConnectRes;
+
+    // --- Its Team card: an invite link, withdraw one, take someone out (team-page.ts) ---
+    const teamRes = await handleTeamPage(request, env, ctx, url, auth);
+    if (teamRes) return teamRes;
 
     // --- The company page's switch "This company holds customer data"
     // (customer-data.ts): admins and the owner; in the company's activity.
@@ -1321,19 +1341,14 @@ const worker = {
                 .then(() => (companyDo(env, company.id) as unknown as { secretsCard(userId: string): Promise<SecretsCardView> }).secretsCard(session.user.id))
                 .catch(() => null)
             : null;
-        // Who pays (payer-of.ts): the owner's Team card; someone in the team who may: the link
-        let team: TeamCardView | null = null;
+        // Its team, for the owner and admins (team-page.ts), and who pays (payer-of.ts): the
+        // owner's part of that card; someone in the team who may: the link
+        const team: TeamCardView | null = company.role === "member" ? null : await teamView(env.DB, company.id, company.role);
         let pay: "may" | "pays" | null = null;
         if (await payersReady(env).catch(() => false)) {
           const [who, may] = await Promise.all([payerOf(env, company.id), rightHolders(env.DB, company.id)]);
-          if (company.role === "owner") {
-            // (alone in the team: nothing to choose, unless the days after a payer run)
-            const people = await companyPeople(env.DB, company.id);
-            if (people.length > 1 || who?.grace) team = {
-              people: people.map((p) => ({ id: p.user_id, email: p.email, name: p.name, role: p.role, may: may.has(p.user_id), pays: p.user_id === who?.userId })),
-              grace: who?.grace ? { until: who.grace.endsAt, paused: who.grace.paused } : null
-            };
-          } else if (may.has(session.user.id)) pay = who?.arrangement ? (who.userId === session.user.id ? "pays" : null) : "may";
+          if (company.role === "owner") team!.pay = { may: [...may], pays: who?.userId ?? null, grace: who?.grace ? { until: who.grace.endsAt, paused: who.grace.paused } : null };
+          else if (may.has(session.user.id)) pay = who?.arrangement ? (who.userId === session.user.id ? "pays" : null) : "may";
         }
         // The switch "This company holds customer data" (customer-data.ts): admins and the owner
         const customerData = company.role === "owner" || company.role === "admin" ? await customerDataCard(env.DB, company.id).catch(() => null) : null;
@@ -1359,11 +1374,12 @@ const worker = {
         const dpa = await Promise.all([lastDpa(env.DB, company.id), dpaText(env)])
           .then(([last, now]) => ({ last, changed: dpaChanged(last, now) }))
           .catch(() => null);
-        // Its one next step (founder-step.ts), for the owner: the Next line, in the AI they used last
-        const [step, clients] = company.role === "owner" ? await Promise.all([dashboardStep(env, session.user.id, Date.now(), company.id), connectedClients(env.DB, session.user.id).catch(() => [])]) : [null, []];
-        return html(companyPageHTML({ ...page, notice: movedNotice(url.searchParams), company, step, routines: { clients, lang: langOf(request), phone: isPhone(request) }, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, outsideEu, forward, revenue, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
+        // Its one next step (founder-step.ts) and its setup plan (setup-plan.ts), for the owner: the
+        // Setup card, with the Next line above it for a step that guards the plan, in the AI they used last
+        const [step, clients, setup] = company.role === "owner" ? await Promise.all([dashboardStep(env, session.user.id, Date.now(), company.id), connectedClients(env.DB, session.user.id).catch(() => []), planFor(env, { companyId: company.id, object: true, waitMs: PLAN_WAIT_MS })]) : [null, [], null];
+        return html(companyPageHTML({ ...page, notice: movedNotice(url.searchParams), company, step, setup, routines: { clients, lang: langOf(request), phone: isPhone(request) }, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, outsideEu, forward, revenue, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
-      const [companies, loose, clients, ideas, last, founder, country] = await Promise.all([
+      const [companies, loose, clients, ideas, last, founder, country, money] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),
         looseDomains(env.DB, session.user.id),
         connectedClients(env.DB, session.user.id).catch((e) => {
@@ -1373,7 +1389,9 @@ const worker = {
         ideasStatus(env.DB, session.user.id).catch(() => null),
         lastIdeas(env.DB, session.user.id).catch(() => null),
         dashboardPlace(env, session.user.id),
-        stripeCountryFor(env.DB, session.user.id, countryOf(request))
+        stripeCountryFor(env.DB, session.user.id, countryOf(request)),
+        // A declined card or no credit left: one line to /billing (billing-cycle.ts)
+        moneyLine(env, session.user.id).catch(() => null)
       ]);
       // Get paid (get-paid.ts): an owner with nothing to buy yet; in the head unless the Next line has it
       const getPaidOn = companies.some((c) => c.role === "owner") && !founder?.milestones.offer;
@@ -1391,7 +1409,7 @@ const worker = {
       const waits = stands === "waiting" && !passing;
       if (waits) ctx.waitUntil(seenWaiting(env, session.user, page.brand, Date.now(), langOf(request)));
       const waiting = waits ? { ...(await waitingView(env.DB, session.user.id)), lang: langOf(request) } : null;
-      return html(dashboardHTML({ ...page, companies, loose, passkey, waiting, invites, passing, step: founder?.step ?? null, stepCompany: founder?.company, getPaid: getPaidHere, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
+      return html(dashboardHTML({ ...page, money, companies, loose, passkey, waiting, invites, passing, step: founder?.step ?? null, stepCompany: founder?.company, getPaid: getPaidHere, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
     }
 
     // --- "later" on the dashboard's Next line: that step hidden a few weeks (founder-step.ts) ---
@@ -1405,6 +1423,20 @@ const worker = {
       // Back to the page it was on (a company's has its own Next line)
       const from = URL.canParse(request.headers.get("referer") || "") ? new URL(request.headers.get("referer")!) : null;
       return new Response(null, { status: 303, headers: { Location: from?.origin === url.origin && /^\/dashboard(\/[^/]+)?$/.test(from.pathname) ? from.pathname : "/dashboard", "Cache-Control": "no-store" } });
+    }
+
+    // --- The Setup card's "Not for us", or its undo (connect-setup.ts
+    // setupHidePost): signed in, same origin (isCrossSiteWrite), the owner ---
+    if (url.pathname === SETUP_HIDE_PATH && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) {
+        request.body?.cancel().catch(() => {});
+        return signInRedirect(request, "/dashboard");
+      }
+      const fields = new URLSearchParams(await request.text().catch(() => ""));
+      const out = await setupHidePost(env, { userId: session.user.id, fields, referer: request.headers.get("referer"), origin: url.origin });
+      if ("error" in out) return new Response(out.error, { status: out.status, headers: { "Content-Type": "text/plain;charset=utf-8", "Cache-Control": "no-store" } });
+      return new Response(null, { status: 303, headers: { Location: out.to, "Cache-Control": "no-store" } });
     }
 
     // --- The Next line's quiet answer: "Always allow is on", which we can't

@@ -207,6 +207,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
     const rest = p.slice(`/2010-04-01/Accounts/${SUB}`.length);
     if (isKey && /^\/(Calls|Recordings|Messages)/.test(rest)) {
       if (rest === "/Calls.json" && req.method === "POST") return Response.json({ sid: "CA" + "8".repeat(32), status: "queued" });
+      if (rest === "/Messages.json" && req.method === "POST") return form.get("To") === "+14155550188" ? bad(400, "Attempt to send to unsubscribed recipient", 21610) : Response.json({ sid: "SM" + "8".repeat(32), status: "queued" });
       return bad(404, "fake: " + rest);
     }
     if (rest === "/Usage/Triggers.json") {
@@ -719,7 +720,8 @@ await test("compliance: requirements, address, a bundle made, filled and submitt
   const env2 = envOf(d1, { TWILIO_PRIMARY_PROFILE_SID: "BU" + "9".repeat(32) });
   assert.match(((await phoneCompliance(env2, "c1", "profile", { fields: {} })) as any).error, /fields needs business_name/);
   assert.match(((await phoneCompliance(env2, "c1", "shaken", {})) as any).error, /profile approved first/);
-  assert.match(((await phoneCompliance(env2, "c1", "a2p", {})) as any).error, /profile approved first/);
+  // Texting US numbers: the founder's page, nothing done by hand (texting-test.ts)
+  for (const step of ["a2p", "campaign"] as const) assert.match(((await phoneCompliance(env2, "c1", step, {})) as any).page, /\/texting\/register\?company=c1$/);
 });
 
 await test("the tools' roles: looking is for members, everything that buys, turns on or files paperwork is the owner's", () => {
@@ -839,19 +841,19 @@ await test("money guards: the owner now pays (after a transfer); calls still run
 
 function templateFiles(): Record<string, string> {
   const out: Record<string, string> = {};
-  const md = readFileSync(join(ROOT, "skills/add-phone/template.md"), "utf8");
+  const md = ["template.md", "template-texts.md"].map((f) => readFileSync(join(ROOT, "skills/add-phone", f), "utf8")).join("\n");
   for (const m of md.matchAll(/^## apps\/phone\/(\S+)\n\n```[a-z]*\n([\s\S]*?)\n```$/gm)) out[m[1]] = m[2] + "\n";
   return out;
 }
 
 await test("the add-phone template: deployed with \"phone\", only signed requests answered; calls ring the founder in hours with the whisper, voicemail outside, transcript and texts emailed; call me first starts a call with the key", async () => {
   const T = templateFiles();
-  assert.deepEqual(Object.keys(T).sort(), ["config.js", "index.js", "openpolsia.json"]);
+  assert.deepEqual(Object.keys(T).sort(), ["config.js", "index.js", "openpolsia.json", "texts.js"]);
   const settings = parseAppSettings(T["openpolsia.json"]);
   assert.ok(!("error" in settings) && (settings as any).phone && (settings as any).email);
   const c = fakeCompany();
   const always = '{ sun: ["00:00-24:00"], mon: ["00:00-24:00"], tue: ["00:00-24:00"], wed: ["00:00-24:00"], thu: ["00:00-24:00"], fri: ["00:00-24:00"], sat: ["00:00-24:00"] }';
-  const cfg = (hours: string) => T["config.js"].replace(/hours: \{[\s\S]*?\n  \},/, `hours: ${hours},`).replace('ownerEmail: ""', 'ownerEmail: "ada@acme.example"');
+  const cfg = (hours: string) => T["config.js"].replace(/hours: \{[\s\S]*?\n  \},/, `hours: ${hours},`).replace('ownerEmail: ""', 'ownerEmail: "ada@acme.example"').replace("textsPerDay: 50", "textsPerDay: 9");
   for (const [p, content] of Object.entries({ ...T, "config.js": cfg(always) })) c.write(`apps/phone/${p}`, content);
   // The company's key, as phone-keys.ts gives it
   const giveKey = () => ((c.apps as any).phoneKeyCache = { key: { accountSid: SUB, keySid: "SK" + "c".repeat(32), keySecret: "restricted-key-secret-xyz", origin: "https://openpolsia.com", version: "v1" }, at: Date.now() + 1e12 });
@@ -910,6 +912,45 @@ await test("the add-phone template: deployed with \"phone\", only signed request
   assert.match(vmail.body, /<Hangup\/>/);
   assert.match(token, /[A-Z]/);
   assert.doesNotMatch(emails[0].text, new RegExp(token), "no token in emails");
+  // Send a text: only with the tick; what became of it is in the log, and a failure says why, by email once
+  const text = (body: string) => c.apps.serve("phone", "preview", new Request(`https://phone--acme.openpolsia.app/calls/${token}/text`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body, redirect: "manual" }));
+  tw.calls.length = 0;
+  assert.equal((await text("to=%2B14155550199&body=Hi")).response.status, 400, "without the tick");
+  assert.equal(tw.calls.length, 0);
+  assert.match(await (await text("to=%2B14155550199&body=Hi&agreed=yes")).response.text(), /pick how they agreed/);
+  assert.equal(tw.calls.length, 0);
+  assert.equal((await text("to=%2B14155550199&body=Your+bike+is+ready&agreed=yes&how=verbal")).response.status, 303);
+  const sent = () => tw.calls.filter((k) => k.url.pathname.endsWith("/Messages.json"));
+  assert.equal(sent().length, 2);
+  assert.match(sent()[0].form.get("Body")!, /you will get text messages from us.*STOP to opt out/, "a US number: the text that confirms it first");
+  const sms = sent()[1];
+  assert.equal((await text("to=%2B14155550199&body=And+the+helmet&agreed=yes")).response.status, 303);
+  assert.equal(sent().length, 3, "confirmed once");
+  assert.equal((await text("to=%2B31612345679&body=Hoi&agreed=yes&how=web")).response.status, 303);
+  assert.equal(sent().length, 4, "only US numbers");
+  assert.deepEqual([sms.form.get("From"), sms.form.get("Body"), sms.form.get("StatusCallback")], ["+15005550006", "Your bike is ready", "https://openpolsia.com/api/phone/c1/phone/preview/phone/text-status"]);
+  const confirmed = async (n: string) => ((await c.apps.queryDb({ name: "phone", env: "preview", sql: `SELECT confirmed_ms FROM agreed WHERE number = '${n}'` })) as any).rows[0]?.confirmed_ms ?? null;
+  assert.ok((await confirmed("+14155550199")) > 0);
+  emails.length = 0;
+  for (let i = 0; i < 2; i++) assert.equal((await send("/phone/text-status", { MessageSid: "SM" + "8".repeat(32), MessageStatus: "undelivered", ErrorCode: "30034", To: "+14155550199" })).status, 204);
+  assert.equal(emails.length, 1);
+  assert.match(emails[0].text, /must be registered first/);
+  assert.match(await (await c.apps.serve("phone", "preview", new Request(`https://phone--acme.openpolsia.app/calls/${token}`))).response.text(), /text out<\/b> to \+14155550199 · not delivered: US carriers/);
+  assert.match(await (await text("to=%2B14155550188&body=Hi&agreed=yes&how=web")).response.text(), /replied STOP/);
+  assert.equal(await confirmed("+14155550188"), null, "the confirming text didn't go: not confirmed");
+  // Two quick submits: confirmed once
+  await Promise.all([1, 2].map((i) => text(`to=%2B14155550177&body=Twice${i}&agreed=yes&how=web`)));
+  assert.equal(sent().filter((k) => k.form.get("To") === "+14155550177" && /you will get text messages/.test(k.form.get("Body")!)).length, 1);
+  assert.ok((await confirmed("+14155550177")) > 0);
+  const today = async () => ((await c.apps.queryDb({ name: "phone", env: "preview", sql: "SELECT COUNT(*) AS n FROM event WHERE kind = 'text out'" })) as any).rows[0].n;
+  while ((await today()) < 8) assert.equal((await text("to=%2B31612345679&body=Hoi&agreed=yes")).response.status, 303);
+  // The carriers refused it later (30034): the next text confirms again. That makes two, and one is left today
+  assert.equal(await confirmed("+14155550199"), null);
+  const had = sent().length;
+  assert.equal((await text("to=%2B14155550199&body=Five&agreed=yes")).response.status, 429, "two texts, one left");
+  assert.equal(sent().length, had);
+  assert.equal((await text("to=%2B31612345679&body=Vijf&agreed=yes")).response.status, 303);
+  assert.equal((await text("to=%2B31612345679&body=Zes&agreed=yes")).response.status, 429, "the day's most");
   // Closed: voicemail at once
   for (const [p, content] of Object.entries({ ...T, "config.js": cfg("{}").replace("record: false", "record: true") })) c.write(`apps/phone/${p}`, content);
   assert.equal((await c.apps.deploy({ name: "phone" }, "acme")).error, undefined);

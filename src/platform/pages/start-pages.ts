@@ -29,6 +29,8 @@ export interface StartView {
   path: string;
   /** The company they just joined by an invite */
   joined?: string | null;
+  /** They came in by an invite link just now: as which account, and the way out */
+  joinedAs?: { email: string; companyId: string; company: string; /** Their link still lets another account in */ open: boolean } | null;
 }
 
 /** The company someone came in by an invite: join, someone else's; grow:
@@ -127,6 +129,7 @@ summary{cursor:pointer;color:var(--muted);font-size:14.5px}
 .allow p:last-child{margin-bottom:0}
 .foot{display:flex;flex-wrap:wrap;gap:8px 20px;margin-top:18px;font-size:15px;color:var(--muted)}
 .foot a{color:var(--muted)}
+.as{margin-top:22px;font-size:15px;color:var(--muted);overflow-wrap:anywhere}
 .ok{display:inline-grid;place-items:center;width:52px;height:52px;border-radius:50%;background:var(--forest);color:var(--paper);margin-bottom:16px}
 .ok .ico{width:28px;height:28px}
 [hidden]{display:none!important}
@@ -136,11 +139,11 @@ summary{cursor:pointer;color:var(--muted);font-size:14.5px}
 `;
 
 /** Also the pages of /oauth/authorize (connect-pages.ts; css and cls: theirs) */
-export function shell(v: StartView, title: string, body: string, o: { script?: string; /** No language menu: the page isn't at an address of its own */ still?: boolean; css?: string; cls?: string } = {}): string {
+export function shell(v: StartView, title: string, body: string, o: { script?: string; /** No language menu: the page isn't at an address of its own */ still?: boolean; css?: string; cls?: string; /** More tags in the head */ head?: string } = {}): string {
   return `<!doctype html>
 <html lang="${langTag(v.lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><meta name="color-scheme" content="light dark"><title>${esc(title)} · ${esc(v.brand.name)}</title>
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">${o.head ?? ""}
 <style>${LOGOS_CSS}${STYLE}${LANG_MENU_CSS}${o.css ?? ""}</style></head><body${o.cls ? ` class="${o.cls}"` : ""}>
 <header><a class="brand" href="/">${MARK}<span>${esc(v.brand.name)}</span></a>${o.still ? "" : langMenu(v.lang, (l) => langHref(v.path, l))}</header>
 <main>
@@ -212,6 +215,14 @@ export function signInMessageHTML(v: Pick<StartView, "brand" | "lang" | "path">,
   );
 }
 
+/** "Joined as ada@example.com", with the way out for a wrong account */
+const joinedAs = (v: StartView, s: Strings) => {
+  const j = v.joinedAs;
+  if (!j) return "";
+  const x = { company: j.company, email: j.email };
+  return `<details class="as"><summary>${esc(fill(s.invite.joinedAs, x))}</summary><p>${esc(j.open ? s.invite.wrongAccountOpen : s.invite.wrongAccount)}</p><form method="post" action="/api/company/${encodeURIComponent(j.companyId)}/team"><button class="btn plain" name="op" value="leave">${esc(fill(s.invite.leave, x))}</button></form></details>`;
+};
+
 /** "You're in Acme", above the steps of someone who joined it */
 const joined = (v: StartView, s: Strings) => (v.joined ? `<p class="in">${icon("check")}<span>${esc(fill(s.done.joined, { company: v.joined }))}</span></p>` : "");
 
@@ -246,7 +257,7 @@ export function aiPageHTML(v: StartView, o: { more?: boolean }): string {
         v.phone ? `<p class="note">${rich(s.ai.onComputer, { url: `${v.brand.siteDomain}/start` })}</p>` : ""
       }`
     : `<ul class="opts">${first.map((ref) => opt(CLIENTS.find((x) => x.ref === ref)!, hints[ref])).join("")}<li><a class="opt" href="/start/ai?more=1">${esc(s.ai.other)}${icon("arrow")}</a></li></ul>`;
-  return shell(v, s.ai.title, `${joined(v, s)}<h1>${esc(s.ai.title)}</h1><form method="post" action="/start/ai">${list}</form>${o.more ? back(s, "/start/ai") : ""}`);
+  return shell(v, s.ai.title, `${joined(v, s)}<h1>${esc(s.ai.title)}</h1><form method="post" action="/start/ai">${list}</form>${joinedAs(v, s)}${o.more ? back(s, "/start/ai") : ""}`);
 }
 
 export const copyBox = (s: Strings, text: string, o: { say?: boolean; install?: boolean; /** On one line, cut off: a long link */ one?: boolean } = {}) =>
@@ -357,7 +368,7 @@ ${c?.task && theirs ? `<p class="note">${esc(fill(s.done.joinBy, { by: c.by || c
 ${o.guide?.ref === "claude" || o.guide?.ref === "claude-cowork" ? allowHTML(v, s, vars) : ""}<p>${esc(fill(s.done.paste, vars))}</p>${copyBox(s, message ?? own, { say: true })}
 ${open ? `<p><a class="btn" href="${esc(open)}" target="_blank" rel="noopener">${esc(fill(s.done.open, vars))}</a></p>` : ""}
 ${note ? `<p class="note">${rich(note, vars)}</p>` : ""}${o.ideas ? `<p><a class="btn plain less" href="${esc(o.ideas)}" target="_blank" rel="noopener">${esc(s.ideas.turnOn)}</a></p>` : ""}
-<p class="foot"><a href="${c ? esc(companyPath(c)) : "/dashboard"}">${esc(s.done.dashboard)}</a><a href="/start/ai">${esc(s.connect.another)}</a>${help(s, o.guide?.ref, "nothing")}</p>`,
+<p class="foot"><a href="${c ? esc(companyPath(c)) : "/dashboard"}">${esc(s.done.dashboard)}</a><a href="/start/ai">${esc(s.connect.another)}</a>${help(s, o.guide?.ref, "nothing")}</p>${joinedAs(v, s)}`,
     { script: copyScript(s) }
   );
 }

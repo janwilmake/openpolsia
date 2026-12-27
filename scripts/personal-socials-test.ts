@@ -18,6 +18,7 @@
 // - The posting rule covers them, never TikTok; the inbox doesn't read them.
 // - A post on somebody's own TikTok: only they approve it, on every path, and
 //   checked again on the account it goes out on (social.ts tiktokOwnYes).
+import { X_CHARGED } from "../src/capabilities/social/x-price";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -44,6 +45,8 @@ import { socialsInChat, startForMember } from "../src/platform/start-flow";
 import { brandOfHost } from "../src/platform/brand";
 import { GAPS } from "../src/platform/business-fit";
 
+// What X costs is x-costs-test's; here it stays free, whatever today is
+X_CHARGED.from = "2999-01-01T00:00:00Z";
 const ROOT = process.env.OP_ROOT || process.cwd();
 // TikTok as it will be once its app review passes (business-fit.ts says no today): its sign-in stays tested
 const tiktokStatus = GAPS["social-networks"].networks!.find((n) => n.ids.includes("tiktok"))!;

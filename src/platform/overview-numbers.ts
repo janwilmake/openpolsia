@@ -46,7 +46,7 @@
 import { SPEND_KINDS_SQL } from "./pricing";
 import { accessSql, withMembers } from "./members";
 import { formatPhone } from "../capabilities/phone/phone-format";
-import { X_READS_KIND, X_READS_LABEL } from "../capabilities/social/x-reads-price";
+import { X_READS_KIND, X_READS_LABEL } from "../capabilities/social/x-price";
 
 export interface OverviewPhone {
   /** E.164 */

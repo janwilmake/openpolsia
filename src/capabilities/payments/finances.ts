@@ -21,7 +21,7 @@ import { SHOWN_USE_SQL } from "../../platform/pricing";
 import { failedRenewalOpen, nextRenewalPriceCents, renewalChargeDay, transferringOut, type RegRow } from "../domains/domain-sales";
 import { MICROS } from "./wallet";
 import { UNIPILE_LABEL, UNIPILE_MONTH_MICROS, type UnipileNetwork } from "../social/unipile-price";
-import { X_READS_KIND, X_READS_LABEL } from "../social/x-reads-price";
+import { X_READS_KIND, X_READS_LABEL } from "../social/x-price";
 import { decimalsOf } from "./money";
 
 export interface FinCompany {

@@ -15,7 +15,10 @@ import { moreRows, postsFromAccount } from "./post-settings";
 import { accountLabel, accountPerson, channelAccount, cleanLabel, connectedChannels, NETWORK_LABEL, type SocialNetwork } from "./social";
 import { unipileByChannel } from "./unipile";
 import { mediaLink } from "./social-meta";
+import { xShortNote } from "./x-costs";
+import { isX, xCardCost, xCostLine } from "./x-price";
 import { b64url, sha256Hex } from "../../platform/encode";
+import { CLAIM_MS } from "../../platform/confirmations";
 import { escapeHtml, type Env } from "../../platform/types";
 import { consentPage } from "../../mcp/pages/mcp-consent";
 import { NETWORK_LOGOS, tile } from "../../platform/pages/site-kit";
@@ -40,6 +43,8 @@ export interface PostApprovalView {
   link: string | null;
   title: string | null;
   media: { name: string; url: string | null }[];
+  /** What it costs (X: x-price.ts xCostLine), or null */
+  costs: string | null;
   /** Per network: TikTok's, YouTube's and Reddit's settings */
   settings: [string, string][];
   /** TikTok's consent line, said before the click */
@@ -89,23 +94,40 @@ export async function postSeenOf(sql: any, publisher: Parameters<typeof postSeen
 
 /** The company's waiting posts, as /approvals lists them (confirmations.ts
  *  kind "post"): a new one is added, one that went out, was rejected or
- *  scheduled leaves, one that failed comes back. Run by the company's object
- *  after its cards change (company-do.ts). No end: expires_at is far away. */
+ *  scheduled leaves, one that failed comes back. One claimed just now is on
+ *  its way to its card, which still says pending: left alone (CLAIM_MS).
+ *  Claimed longer ago without a result, its request was cut off: listed again
+ *  when its card waits, else what the card says came of it. Run by the
+ *  company's object after its cards change (company-do.ts). No end:
+ *  expires_at is far away. */
 export async function postsWaiting(db: D1Database, companyId: string, sql: any): Promise<void> {
-  const { results } = await db.prepare(`SELECT card_id FROM confirmation WHERE company_id = ? AND card_id IS NOT NULL AND kind = 'post' AND status = 'pending'`).bind(companyId).all<{ card_id: string }>();
-  const listed = new Set((results ?? []).map((r) => r.card_id));
+  const cut = Date.now() - CLAIM_MS;
+  const { results } = await db
+    .prepare(`SELECT card_id, status FROM confirmation WHERE company_id = ?1 AND card_id IS NOT NULL AND kind = 'post' AND (status = 'pending' OR (status IN ('approved', 'declined') AND result IS NULL AND decided_at < ?2))`)
+    .bind(companyId, cut)
+    .all<{ card_id: string; status: string }>();
+  const listed = new Set((results ?? []).filter((r) => r.status === "pending").map((r) => r.card_id));
   // Read after the list, so an answer meanwhile counts
   const cards = [...sql.exec("SELECT id, created_at FROM card WHERE kind = 'post' AND status = 'pending'")] as { id: string; created_at: string }[];
   const waiting = new Set(cards.map((c) => c.id));
   const add = db.prepare(
     `INSERT INTO confirmation (id, user_id, company_id, kind, card_id, status, created_at, expires_at)
        SELECT ?1, '', c.id, 'post', ?3, 'pending', ?4, ${Number.MAX_SAFE_INTEGER} FROM "company" c WHERE c.id = ?2
-     ON CONFLICT (company_id, card_id) WHERE card_id IS NOT NULL DO UPDATE SET status = 'pending', decided_at = NULL, result = NULL`
+     ON CONFLICT (company_id, card_id) WHERE card_id IS NOT NULL DO UPDATE SET status = 'pending', decided_at = NULL, result = NULL
+       WHERE confirmation.status = 'done' OR (confirmation.status != 'pending' AND (confirmation.result IS NOT NULL OR confirmation.decided_at < ?5))`
   );
   const close = db.prepare(`UPDATE confirmation SET status = 'done', decided_at = ? WHERE company_id = ? AND card_id = ? AND kind = 'post' AND status = 'pending'`);
+  const settle = db.prepare(`UPDATE confirmation SET status = ?, result = ? WHERE company_id = ? AND card_id = ? AND kind = 'post' AND status IN ('approved', 'declined') AND result IS NULL`);
+  const cameOf = (id: string) => {
+    const c = [...sql.exec("SELECT status, result FROM card WHERE id = ?", id)][0] as { status: string; result: string | null } | undefined;
+    if (c?.status === "pending" || c?.status === "sending") return [];
+    if (!c) return [settle.bind("done", null, companyId, id)];
+    return [c.status === "rejected" ? settle.bind("declined", "declined", companyId, id) : settle.bind("approved", (c.result || (c.status === "scheduled" ? "Scheduled." : "Done.")).slice(0, 500), companyId, id)];
+  };
   const run = [
-    ...cards.filter((c) => !listed.has(c.id)).map((c) => add.bind("cf_" + b64url(crypto.getRandomValues(new Uint8Array(12))), companyId, c.id, Date.parse(c.created_at) || Date.now())),
-    ...[...listed].filter((id) => !waiting.has(id)).map((id) => close.bind(Date.now(), companyId, id))
+    ...cards.filter((c) => !listed.has(c.id)).map((c) => add.bind("cf_" + b64url(crypto.getRandomValues(new Uint8Array(12))), companyId, c.id, Date.parse(c.created_at) || Date.now(), cut)),
+    ...[...listed].filter((id) => !waiting.has(id)).map((id) => close.bind(Date.now(), companyId, id)),
+    ...(results ?? []).filter((r) => r.status !== "pending").flatMap((r) => cameOf(r.card_id))
   ];
   if (run.length) await db.batch(run);
 }
@@ -147,6 +169,18 @@ export async function postTargets(env: Env, companyId: string, card: Pick<Card, 
   return { postsTo, posted, labels, markOnly, to };
 }
 
+/** For the agent that made a card: what approving it costs (X), said to the
+ *  founder with it, and that the wallet can't pay it as it is now */
+export async function postCostNote(env: Env | undefined, companyId: string, card: Pick<Card, "payload"> & { kind: string; proposed_by?: string | null }): Promise<{ costs?: string; costsNote?: string }> {
+  const channels: unknown = card.payload?.channels;
+  if (!env || card.kind !== "post" || !Array.isArray(channels) || !channels.some((c) => isX(String(c)))) return {};
+  const { postsTo } = await postTargets(env, companyId, card);
+  const costs = xCostLine(card.payload, postsTo);
+  if (!costs) return {};
+  const costsNote = await xShortNote(env, companyId, xCardCost(card.payload, postsTo.filter(isX)).micros);
+  return { costs, ...(costsNote ? { costsNote } : {}) };
+}
+
 /** Its planned time passed while it waited (a link works a day, /approvals
  *  longer): approving is refused (cards.ts approvePost), so the page says so
  *  before the click. null: it can go out, or it is only marked as posted. */
@@ -185,6 +219,7 @@ export async function postApprovalView(env: Env, company: { id: string; name: st
     link: typeof p.link === "string" && p.link ? p.link : null,
     title: typeof p.title === "string" && p.title ? p.title : null,
     media,
+    costs: xCostLine(p, postsTo),
     settings: [
       ...(tiktok
         ? ([
@@ -244,6 +279,7 @@ export function postPartHTML(v: PostApprovalView, action: string, notTheirs: str
     row("Posts on", v.postsOn.join(", ") || "nothing yet: no account connected (ask your AI to connect one). Posted already? Mark it"),
     ...(v.notFromHere.length ? [row("Not from here", v.notFromHere.join(", "))] : []),
     row("When", v.when || "at once"),
+    ...(v.costs ? [row("Costs", v.costs)] : []),
     ...v.parents.map((r) => row(r.label, `${r.where}${r.text ? `: "${r.text}"` : ""}`)),
     ...(v.note ? [row("Last time", v.note)] : []),
     ...(v.title ? [row("Title", v.title)] : []),

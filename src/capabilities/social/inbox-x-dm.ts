@@ -24,7 +24,9 @@
 // - Answering: only on the founder's approval and only who wrote first
 //   (inbox.ts). A chat whose key we can't open gets a new one with that
 //   answer, once.
-// - Costs: X lists a DM read at $0.010. Each event takes a place of the
+// - Costs: X lists a DM read at $0.010; the company pays it from the credit
+//   it has, within the month's most it shares with mentions (x-costs.ts
+//   xInboxRoom), and a send (inbox.ts). Each event takes a place of the
 //   platform's own x_dm_read cap (never x_read's: DMs can't stop everyone's
 //   mentions), and a company reads X_DM_READS_PER_DAY a day. A send takes
 //   x_post's place like any answer.
@@ -35,6 +37,8 @@ import { InboxError } from "./inbox-providers";
 import type { InboxMessage, SocialMessage } from "./inbox";
 import { X_HANDLE, accessToken, call, hasScope, markReconnect, type AccountRow } from "./social";
 import { xchatConfig, type XChatConfig } from "./xchat-config";
+import { bookDmReads, xInboxRoom } from "./x-costs";
+import { X_DM_READ_MICROS } from "./x-price";
 import type { XChatLookups, XChatSession } from "./xchat-kit";
 
 export const X_CHAT_API = "https://api.x.com/2";
@@ -239,7 +243,7 @@ export async function readXDms(env: Env, row: AccountRow, cfg: XChatConfig, sinc
           continue;
         }
         const got = await readChat(env, row, s, c, peer);
-        stop = got.stop === "capped" ? X_DM_CAPPED : got.stop === "all" ? X_DM_WAITS : null;
+        stop = got.stop === "capped" ? (got.why ?? X_DM_CAPPED) : got.stop === "all" ? X_DM_WAITS : null;
         const add = (id: string, body: string, closed?: boolean) =>
           out.push({
             network: "x",
@@ -291,14 +295,22 @@ export async function readXDms(env: Env, row: AccountRow, cfg: XChatConfig, sinc
 
 const token = (v: unknown) => (typeof v === "string" && v && v.length <= 500 ? v : undefined);
 
-/** A page of a chat's events, its places taken first (fewer when the day has
- *  fewer left) and what wasn't given back */
-async function eventsPage(env: Env, row: AccountRow, chat: string, most: number, page: string | undefined): Promise<{ status: number; json: any } | "capped"> {
+/** A page of a chat's events, its places and money taken first (fewer when
+ *  there is less left), what wasn't used given back; a text: why none */
+async function eventsPage(env: Env, row: AccountRow, chat: string, most: number, page: string | undefined): Promise<{ status: number; json: any } | string> {
   const day = capDay();
   const own = `x_dm_read:${row.company_id}`;
+  let why = X_DM_CAPPED;
   for (const size of [most, 10, 5, 1].filter((n, i) => i === 0 || n < most)) {
-    if (!(await reserveDailyAmount(env.DB, own, size, X_DM_READS_PER_DAY, day))) continue;
+    const room = await xInboxRoom(env, row.company_id, X_DM_READ_MICROS, [size]);
+    why = room.note ?? X_DM_CAPPED;
+    if (!room.size) continue;
+    if (!(await reserveDailyAmount(env.DB, own, size, X_DM_READS_PER_DAY, day))) {
+      await room.done(0);
+      continue;
+    }
     let used = 0;
+    let booked = 0;
     try {
       if (!(await reserveDailyAmount(env.DB, "x_dm_read", size, DAILY_CAPS.x_dm_read, day))) continue;
       let all = 0;
@@ -307,15 +319,17 @@ async function eventsPage(env: Env, row: AccountRow, chat: string, most: number,
         const q = new URLSearchParams({ max_results: String(size), "chat_message_event.fields": "id,encoded_event,sender_id,conversation_key_version,created_at", ...(page ? { pagination_token: page } : {}) });
         const r = await xcall(env, row, `/chat/conversations/${chat}/events?${q}`);
         used = all = r.status === 200 && Array.isArray(r.json?.data) ? Math.min(r.json.data.length, size) : 0;
+        if (used) booked = await bookDmReads(env, row.company_id, row.account_id, r.json.data.map((e: any) => String(e?.id ?? "")).filter((id: string) => ID.test(id)), X_DM_READ_MICROS);
         return r;
       } finally {
         await releaseDailyAmount(env.DB, "x_dm_read", size - all, day);
       }
     } finally {
       await releaseDailyAmount(env.DB, own, size - used, day);
+      await room.done(booked);
     }
   }
-  return "capped";
+  return why;
 }
 
 interface ReadChat {
@@ -327,6 +341,8 @@ interface ReadChat {
   top: string | null;
   /** Why it ended early: the day's reads, X as a whole, or this chat */
   stop?: "capped" | "all" | "chat";
+  /** capped: the account's note */
+  why?: string;
 }
 /** What the other person wrote in a chat since its place */
 async function readChat(env: Env, row: AccountRow, s: XChatSession, c: Chat, peer: string): Promise<ReadChat> {
@@ -336,14 +352,16 @@ async function readChat(env: Env, row: AccountRow, s: XChatSession, c: Chat, pee
   const keys: string[] = [];
   let read = false;
   let stop: ReadChat["stop"];
+  let why: string | undefined;
   let page = c.page || undefined;
   try {
     // The people's keys before the events: those are billed
     await s.people([me, peer]);
     for (const size of X_DM_PAGES) {
       const r = await eventsPage(env, row, c.chat, size, page);
-      if (r === "capped") {
+      if (typeof r === "string") {
         stop = "capped";
+        why = r;
         break;
       }
       if (r.status !== 200) {
@@ -365,7 +383,7 @@ async function readChat(env: Env, row: AccountRow, s: XChatSession, c: Chat, pee
   }
   // Newest first from X: the kit reads them oldest first, the keys before them
   const events = rows.filter((e) => ID.test(String(e?.id ?? "")) && typeof e?.encoded_event === "string").reverse();
-  if (!events.length && !read) return { ...none, stop, page: stop ? null : (page ?? null), top: c.top };
+  if (!events.length && !read) return { ...none, stop, why, page: stop ? null : (page ?? null), top: c.top };
   const byEvent = new Map<string, any>(events.filter((e) => newer(String(e.id), c.read_to)).map((e) => [e.encoded_event, e]));
   let opened: Awaited<ReturnType<XChatSession["read"]>>;
   try {
@@ -397,7 +415,7 @@ async function readChat(env: Env, row: AccountRow, s: XChatSession, c: Chat, pee
   const last = closed.reduce((m: any, e: any) => (!m || newer(String(e.id), String(m.id)) ? e : m), null);
   if (last) messages.push({ id: String(last.id), body: X_DM_CLOSED, closed: true });
   const top = c.top || (events.length ? String(events.at(-1).id) : null);
-  return { messages, read, page: page ?? null, top, stop };
+  return { messages, read, page: page ?? null, top, stop, why };
 }
 
 // ---------- Answering ----------

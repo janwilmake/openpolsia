@@ -16,6 +16,7 @@
 // - On X: a reply to or quote of a post (also a card that isn't out yet), and
 //   threads with a video per post: who may be answered, what waits for what,
 //   nothing out loose or twice (post-parent.ts, x-parent.ts).
+import { X_CHARGED } from "../src/capabilities/social/x-price";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -30,6 +31,8 @@ import { cardView } from "../src/mcp/mcp-apps";
 import { mailTools } from "../src/mcp/tools/mail";
 import type { PressJob, PressStatus } from "../src/capabilities/social/video-press";
 
+// What X costs is x-costs-test's; here it stays free, whatever today is
+X_CHARGED.from = "2999-01-01T00:00:00Z";
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
 let failed = 0;

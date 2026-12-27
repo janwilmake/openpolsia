@@ -57,13 +57,20 @@ import terms20270201cHTML from "../../public/terms-2027-02-01-c.html";
 import privacy20270201cHTML from "../../public/privacy-2027-02-01-c.html";
 import terms20270201dHTML from "../../public/terms-2027-02-01-d.html";
 import privacy20270201dHTML from "../../public/privacy-2027-02-01-d.html";
+import terms20270201eHTML from "../../public/terms-2027-02-01-e.html";
+import privacy20270201eHTML from "../../public/privacy-2027-02-01-e.html";
+import terms20270201fHTML from "../../public/terms-2027-02-01-f.html";
+import privacy20270201fHTML from "../../public/privacy-2027-02-01-f.html";
 import { ORDER_TERMS } from "./order-terms";
+import { SETUP_MEASURE_TERMS } from "./measure-terms";
+import { X_CHARGED } from "../capabilities/social/x-price";
 import { renderPricePage } from "./pages/price-pages";
 import { sha256Hex } from "./encode";
 import { BV, partyOf } from "./entity";
 import type { Env } from "./types";
 
 export type LegalPage = "terms" | "privacy";
+
 
 /** Versions written before they take effect (research/notice-mailer.md):
  *  readable at /terms/<id> and /privacy/<id> from now on, and served as
@@ -92,7 +99,27 @@ export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; ter
   // isn't placed, what is kept. No notice: opt-in, and it takes the new line
   // at the switch (account-pages.ts CONFIRM_RISK). Its date: order-terms.ts;
   // nothing can be ordered before it is in force and published.
-  { ...ORDER_TERMS, terms: terms20270201dHTML, privacy: privacy20270201dHTML }
+  { ...ORDER_TERMS, terms: terms20270201dHTML, privacy: privacy20270201dHTML },
+  // 2027-02-01-d (locked from its date) and measuring the setup plan: for
+  // each item when it was planned (its place, who chose it), done or dropped,
+  // and two 14-day totals of the company's visitors, form submissions and
+  // payments around it (how many, and the amounts per currency), kept until
+  // the company is deleted (privacy only; the terms differ in their line
+  // under the title and their privacy link). No notice (Jan's yes, 27 Dec
+  // 2026): totals made from data we keep already, for the purpose the page
+  // names already (improving the product), seen only as totals across
+  // companies; nothing about a visitor or customer. Its date: measure-terms.ts,
+  // where measuring starts too; publish it before then. Also the texts we send
+  // people who booked a call with us and ticked the box ("Texts from us", in
+  // both pages): added in place on 27 Dec 2026, before it was in force or
+  // accepted. No notice: opt-in. And registering to text US numbers (privacy
+  // section 2, the same day): what its page asks, sends to Twilio, keeps and
+  // forgets (texting.ts), there before it opens. No notice: opt-in.
+  { ...SETUP_MEASURE_TERMS, terms: terms20270201fHTML, privacy: privacy20270201fHTML },
+  // 2027-02-01-f and the use of X: paid from the wallet, was free. Worse for
+  // users, so with a notice at least 30 days before (research/notice-mailer.md);
+  // it starts when the charging does, x-price.ts X_CHARGED.from.
+  { id: "2027-02-01-e", effectiveAt: X_CHARGED.from, terms: terms20270201eHTML, privacy: privacy20270201eHTML }
 ];
 
 /** The page /terms or /privacy serves at `now`: the newest scheduled

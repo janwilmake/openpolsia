@@ -25,6 +25,7 @@
 // there, as an old name does (tool-surface.ts OLD_NAMES), for open chats.
 
 import approvals11HTML from "./mcp-apps/approvals-11.html";
+import { SETUP_PLAN_LINE } from "../platform/setup-plan";
 
 export interface Unreleased {
   /** The working tool, when it isn't the listed name (tool-surface.ts) */
@@ -61,6 +62,8 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   // The company's own Linux computer (tools/computer.ts), for now only for
   // companies of the platform's own founder
   computer: { whole: true },
+  // An invite link for a friend, without an email address (invite-link.ts)
+  manageTeam: { tool: "members", properties: ["several"], values: { action: ["inviteLink"] } },
   // A post on X that answers or quotes another one (social/post-parent.ts),
   // and a thread whose posts have their own images or video
   requestApproval: {
@@ -71,7 +74,12 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
     }
   },
   // The skill for it (UNRELEASED_SKILLS)
-  readSkill: { values: { skill: ["edit-video"] } }
+  readSkill: { values: { skill: ["edit-video"] } },
+  // The company's setup plan (platform/setup-plan.ts; Firmkit company files:
+  // plans/setup-plan.md). Its line in whoami, companyOverview and the
+  // answers that finish an item, and the plan in the instructions in place
+  // of the setup line, come only at /mcp/latest too (mcp.ts latest)
+  updateCompany: { properties: ["setup"] }
 };
 
 /** Listed at /mcp (frozen), not at /mcp/latest, where the named tool took
@@ -95,13 +103,29 @@ export const UNRELEASED_SKILL_FILES: readonly string[] = ["start-my-business/mov
  *  keeps it]. Plain text (quotes and newlines as they read); every place it
  *  is in goes back. "" as the second: /mcp has no such part. Each must be
  *  found where it is said to be (mcp-freeze-test.ts). */
+/** A working tool's schema for the error of a call by its own name (an old
+ *  chat's): without the arguments and values above, at every address */
+export function releasedSchema<T extends object>(tool: string, schema: T): T {
+  const properties = { ...((schema as { properties?: Record<string, { enum?: string[] }> }).properties ?? {}) };
+  for (const u of Object.values(UNRELEASED))
+    if (u.tool === tool) {
+      for (const k of u.properties ?? []) delete properties[k];
+      for (const [k, values] of Object.entries(u.values ?? {})) if (properties[k]?.enum) properties[k] = { ...properties[k], enum: properties[k].enum!.filter((v) => !values.includes(v)) };
+    }
+  return { ...schema, properties };
+}
+
 export type TextEdit = readonly [latest: string, released: string];
 
 /** A listed tool's texts (its description, its inputSchema's and
  *  outputSchema's), by the name tools/list has */
 export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
+  // A daily ideas run may write a company's setup plan (setup-plan.ts, Jan 26 Dec 2026)
+  dailyIdeas: [["it writes only KPI values it read (updateCompany kpis, source routine) and, when what it read shows it, a setup plan (updateCompany setup, source routine)", "it writes only KPI values it read (updateCompany kpis, source routine)"]],
   // A post's confirm link works a day (stripe-approval-link.ts POST_LINK_TTL_MS)
   decideApproval: [["the post's confirm link for the founder (one use, 24 hours)", "the post's confirm link for the founder (one use, 15 minutes)"]],
+  // An invite link (manageTeam inviteLink) is withdrawn by its id
+  manageTeam: [["The person's email; revoke: also an open link's id", "The person's email"]],
   // The skill for the computer
   readSkill: [[", edit-video. Without skill", ". Without skill"]],
   // Large files, and video with a post (social-video.ts)
@@ -109,11 +133,14 @@ export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
     [" Offer it yourself when they have a file, photo or video for you, also from a phone.", ""],
     ["; a larger file goes straight to storage, up to 5 GB with a card, 100 MB without", ""]
   ],
+  // The setup plan (UNRELEASED.updateCompany)
+  updateCompany: [[", or its setup plan (setup)", ""]],
   uploadLink: [["; the answer's largeFiles command takes files up to 5 GB with a card, 100 MB without", ""]],
   requestApproval: [
     ["On X a post can answer (replyTo) or quote another one, also a card not posted yet: it then goes out after that one. ", ""],
     [" One video per post, on every network but Reddit and Google Business Profile: up to 5 GB, uploaded and made smaller here where the network needs it.", ""],
     [". Not here yet: uploadFiles or uploadLink", ""],
+    ["A post on X can cost money (costs in the answer): say it before their yes. ", ""],
     ["post: its video, a company file (MP4, MOV or WebM); tiktok and youtube need it here", "post on tiktok or youtube: a company file (MP4, MOV or WebM)"]
   ],
   // socialMedia engagement (#869)
@@ -125,25 +152,47 @@ export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
 
 /** The server instructions (mcp.ts mcpInstructions), in every founder state */
 export const UNRELEASED_INSTRUCTIONS: readonly TextEdit[] = [
+  // A daily ideas run may write a company's setup plan (setup-plan.ts)
+  ["you change nothing but each company's numbers and setup plan)", "you change nothing but each company's numbers)"],
   // Files the AI offers to take, and video with a post (social-video.ts)
   ["\n\nA photo, video or other file the founder has and the work needs: get it here yourself, without being asked (uploadLink with a shell; else uploadFiles, a drop zone in the chat, also on a phone). Up to 5 GB a file with a card on the account, 100 MB without.", ""],
   [" Its images or video go with it (a large video is uploaded, and made smaller where a network needs that, before it posts): never tell them to post on a network themselves when an account there can be connected.", ""],
   // socialMedia engagement (#869)
-  [", and socialMedia engagement who liked and reposted an X post", ""]
+  [", and socialMedia engagement who liked and reposted an X post", ""],
+  // The setup plan (UNRELEASED.updateCompany)
+  ["\n\n" + SETUP_PLAN_LINE, ""]
 ];
 
 /** A skill file's text ("<skill>/<path>", as skills/ has it) */
 export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
+  // A daily ideas run may write a company's setup plan (setup-plan.ts)
+  "setup-routines/SKILL.md": [
+    ["I only keep each company's numbers and setup plan up to date.", "I only keep each company's numbers up to date."],
+    ["It only keeps each company's numbers (its KPIs) and setup plan up to date.", "It only keeps each company's numbers (its KPIs) up to date."],
+    [" A company whose `setupNext` (in `dailyIdeas`) no longer fits what you read: `updateCompany` with `setup` (the whole list), `source: \"routine\"`.", ""]
+  ],
   // useApp in place of useAppAsFounder (/mcp keeps that one: LATEST_UNLISTED)
   "start-my-business/SKILL.md": [
+    // manageTeam inviteLink
+    [" Starting this with a friend? I'll make a link to add them.\" (`manageTeam inviteLink`) No yes", "\" No yes"],
+    ["(a payment link or a checkout, test mode first).\n", "(a payment link or a checkout, test mode first). A first sale is the strongest proof that the idea works.\n"],
     ["An image (with `alt`) or a video of up to 5 GB goes with it as `media` (its path from `listFiles`).", "An image goes with it as `media` (its path from `listFiles` or the drop zone's message) and `alt`."],
-    ["`useApp`", "`useAppAsFounder`"]],
+    ["`useApp`", "`useAppAsFounder`"],
+    // The setup plan (UNRELEASED.updateCompany; the file is at its most: a shorter sentence makes room)
+    ["(real values only), then `setup` (the setup plan). Keep them current; a chat that only reads writes nothing.", "(real values only). Keep both current when something in them changes; a chat that only reads writes nothing."]
+  ],
+  "start-my-business/account-and-team.md": [
+    ["- `manageTeam inviteLink`: \"add my friend\" without an email. For one person, or a few (`several` true, at most 10), always members; the founder sends it from the answer's share page. No question first; say what friends will see. The founder gets an email when someone joins. `revoke` with the link's id (`team` invites) withdraws it.\n", ""],
+    ["- Before an invite by email: not told", "- Before an invite: not told"]
+  ],
   "start-my-business/customer-login.md": [["`useApp`", "`useAppAsFounder`"]],
   "start-my-business/apps.md": [
     ["for chats without a shell. Offer it. With path, the one file gets that name.", "for chats without a shell. With path, the one file gets that name."],
     ["changeAppData, useApp\n", "changeAppData, useAppAsFounder\n"],
     ["- `useApp` acts as", "- `useAppAsFounder` acts as"]
   ],
+  // The setup plan (UNRELEASED.updateCompany)
+  "weekly-review/SKILL.md": [[" Then whoami's `setupPlan`: when the week showed the business needs something else (an item that doesn't fit, a new need, the order, a channel: first paying customers turn socials' company-later into company), write it again with `updateCompany` `setup`, the whole list, and say what changed in one line.", ""]],
   "grow/SKILL.md": [
     ["Pinterest takes one JPEG or PNG or a video (`media`) and links the website.", "Pinterest takes one JPEG or PNG (`media`) and links the website."],
     ["LinkedIn JPEG, PNG or GIF.\n- Video: one per post (`media`), not on Reddit or gbp. Not here yet: open `uploadFiles` (social.md).", "LinkedIn JPEG, PNG or GIF; no video there. An X account connected before images says to connect X again."],
@@ -170,11 +219,15 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
   ],
   // socialMedia engagement (#869)
   "grow/social.md": [
+    // Socials per channel (social-channels.ts; the setup plan's socials channels)
+    ["- Which kind each channel needs is the setup plan's choice (socials' `channels` in `setupPlan`): `personal`, `company-later` (personal for now) or `company` (only the company's own counts). Connect that kind (`personal` true or false). Once there are paying customers or ads, make company-later company (`updateCompany setup`). Never make an account for the founder: walk them through the line's Next, then give the link.\n", ""],
     ["Each fits the network's length. On X each can have its own images or video: {\"text\", \"media\", \"alt\"} in place of the text (such a card goes only to X). When one fails, approving again posts only the rest.", "Each fits the network's length."],
     ["- `replyTo` (X only): the post it answers, by link or id. X lets apps answer only posts that mention the account or quote it. Its own older posts can be tried: X may refuse, then nothing is posted. Any other: quote it.\n- `quote` (X only): any post, by link or id. It goes at the end of the text as that post's link (25 characters), with your own images or video.\n- Both also take the id of a post card not posted yet, also one for another account: it goes out right after that one, or at its own later time; each is approved apart. If that one is rejected, deleted or changed, this one comes back to the founder. The other post can't be changed on a card: make a new one.\n", ""],
     ["(Pins with one image or video and the link)", "(Pins with one image and the link)"],
     ["WebP; 5 MB each) or one video of up to 20 minutes (6 hours with X Premium).", "WebP; 5 MB each), no video."],
     ["WebP; 1 MB each) or one video of up to 10 minutes.", "WebP; 1 MB each), no video."],
+    // What X costs (x-price.ts)
+    ["- X costs money from 1 February 2027, from the wallet: $0.0165 a post (each of a thread), $0.22 with a link or a quote, $0.011 a reply to who mentions the account, $0.0055 to read a post. Say the card's `costs` before their yes.\n", ""],
     ["3,000, JPEG, PNG or GIF images or one video of 3 seconds to 30 minutes.", "3,000, JPEG, PNG or GIF images, no video."],
     ["- Threads 500, JPEG or PNG images, videos of up to 5 minutes.", "- Threads 500, JPEG or PNG images, MP4 or MOV videos."],
     ["one image (JPEG) or video (3 seconds to 15 minutes).", "one image (JPEG) or video (MP4, MOV)."],
