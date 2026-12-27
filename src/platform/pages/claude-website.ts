@@ -41,7 +41,7 @@ const GET_STARTED = `<a class="btn btn-ink" href="/start">Get started</a>`;
 const ROWS: [string, string, string, string][] = [
   ["What you get", "One page (an artifact), shared by link; on Claude's Free plan only docs, slides and sheets", "A full website, at a host you choose", "A website and small apps with a database"],
   ["Your own domain", "No: people open it at Claude's link", "Yes: you connect it at your host", "Yes: free for your website; SSL included"],
-  ["Payments", "No checkout of its own", "Yes: with your own Stripe account, built in by Claude", "Yes, with a saved card: a Stripe account in your name, set up from the chat; you approve every live change"],
+  ["Payments", "No checkout of its own", "Yes: with your own Stripe account, built in by Claude", "Yes, with a saved card and auto-recharge or a monthly top-up: a Stripe account in your name, set up from the chat; you approve every live change"],
   ["Email on your domain", "No", "A separate service", "Yes, with a saved card; Claude drafts the replies"],
   ["Accounts you make", "None", "A host, Stripe, email and perhaps a domain seller", "OpenPolsia, and Stripe when you sell"],
   ["Cost next to Claude", "Nothing", "The host, the domain and Stripe's fees", "Free to start; usage above {{FREE_ALLOWANCE_USD}} a month at cost + 10%. On sales: {{FEE_SALES}}"],
@@ -52,7 +52,7 @@ const STEPS: [string, string][] = [
   ['<a href="/claude">Add OpenPolsia to Claude</a>', "About a minute, no code. Claude's Free plan allows one connector of your own."],
   ["Ask for the site", "“I make printable planners. Make me a website with a page per planner, and show it to me first.”"],
   ["Put it on your domain", "“Put it on myplanners.com.” Claude tells you which records to set where you bought the domain, and checks them."],
-  ["Take payments", "“Sell my 2027 planner as a download for $12.” It starts in test mode. Going live needs a saved card with auto-recharge, your details at Stripe, and your click."]
+  ["Take payments", "“Sell my 2027 planner as a download for $12.” It starts in test mode. Going live needs a saved card with auto-recharge or a monthly top-up, your details at Stripe, and your click."]
 ];
 
 /** The page is already there, as an artifact: [the way, how, good for] */
