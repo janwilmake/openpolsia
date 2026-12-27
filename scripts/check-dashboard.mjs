@@ -807,10 +807,13 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   );
   // founder-country.ts: the country only, from the connection
   check("privacy page: says we store the country you signed up from", privacy.includes("The country you signed up from, from your connection."));
-  // setup-measure.ts: two 14-day totals per setup item, kept with the company (the dated versions: Jan's call)
-  check("privacy page: says what measuring the setup plan keeps", privacy.includes("two 14-day totals of the company's visitors, form submissions and payments around it") && privacy.includes("until the company is deleted"));
+  // setup-measure.ts: two 14-day totals per setup item, kept with the company (from version 2027-02-01-f, Jan's yes 27 Dec 2026)
+  for (const f of ["privacy.html", "privacy-2027-02-01-f.html", "privacy-2027-02-01-e.html"]) {
+    const p = f === "privacy.html" ? privacy : readFileSync(join(root, "public", f), "utf8");
+    check(`${f}: says what measuring the setup plan keeps`, p.includes("two 14-day totals of the company's visitors, form submissions and payments around it (counts only, nothing about a person)") && p.includes("until the company is deleted"));
+  }
   // first-run.ts: the interview's plan, pasted on the plan page (by email until 24 Dec 2026); the account's code keeps its language (plan-code.ts)
-  for (const f of ["privacy.html", "privacy-2027-02-01.html", "privacy-2027-02-01-b.html", "privacy-2027-02-01-c.html", "privacy-2027-02-01-d.html", "privacy-2027-02-01-e.html"]) {
+  for (const f of ["privacy.html", "privacy-2027-02-01.html", "privacy-2027-02-01-b.html", "privacy-2027-02-01-c.html", "privacy-2027-02-01-d.html", "privacy-2027-02-01-f.html", "privacy-2027-02-01-e.html"]) {
     const p = readFileSync(join(root, "public", f), "utf8");
     check(`${f}: the interview plan, pasted on the plan page; no plan by email`, p.includes("If you paste your AI's plan on the plan page") && p.includes("is kept with the language we write to you in") && !p.includes("plan@"));
   }

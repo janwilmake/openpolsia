@@ -59,6 +59,8 @@ import terms20270201dHTML from "../../public/terms-2027-02-01-d.html";
 import privacy20270201dHTML from "../../public/privacy-2027-02-01-d.html";
 import terms20270201eHTML from "../../public/terms-2027-02-01-e.html";
 import privacy20270201eHTML from "../../public/privacy-2027-02-01-e.html";
+import terms20270201fHTML from "../../public/terms-2027-02-01-f.html";
+import privacy20270201fHTML from "../../public/privacy-2027-02-01-f.html";
 import { ORDER_TERMS } from "./order-terms";
 import { X_CHARGED } from "../capabilities/social/x-price";
 import { renderPricePage } from "./pages/price-pages";
@@ -67,6 +69,11 @@ import { BV, partyOf } from "./entity";
 import type { Env } from "./types";
 
 export type LegalPage = "terms" | "privacy";
+
+/** 2027-02-01-f: 2027-02-01-d plus what measuring the setup plan keeps
+ *  (setup-measure.ts), privacy only. Its date: set to just after #1002 ships,
+ *  then published (research/notice-mailer.md). */
+export const SETUP_MEASURE_TERMS = { id: "2027-02-01-f", effectiveAt: "2026-12-28T00:00:00Z" };
 
 /** Versions written before they take effect (research/notice-mailer.md):
  *  readable at /terms/<id> and /privacy/<id> from now on, and served as
@@ -96,7 +103,15 @@ export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; ter
   // at the switch (account-pages.ts CONFIRM_RISK). Its date: order-terms.ts;
   // nothing can be ordered before it is in force and published.
   { ...ORDER_TERMS, terms: terms20270201dHTML, privacy: privacy20270201dHTML },
-  // 2027-02-01-d and the use of X: paid from the wallet, was free. Worse for
+  // 2027-02-01-d (locked from its date) and measuring the setup plan: for
+  // each item when it was planned and done, and two 14-day totals of the
+  // company's visitors, form submissions and payments around it, kept until
+  // the company is deleted (privacy only; the terms differ in their line
+  // under the title and their privacy link). No notice: counts about the
+  // company, nothing about a person, for the purpose the page names already
+  // (improving the product); Jan's yes, 27 Dec 2026.
+  { ...SETUP_MEASURE_TERMS, terms: terms20270201fHTML, privacy: privacy20270201fHTML },
+  // 2027-02-01-f and the use of X: paid from the wallet, was free. Worse for
   // users, so with a notice at least 30 days before (research/notice-mailer.md);
   // it starts when the charging does, x-price.ts X_CHARGED.from.
   { id: "2027-02-01-e", effectiveAt: X_CHARGED.from, terms: terms20270201eHTML, privacy: privacy20270201eHTML }
