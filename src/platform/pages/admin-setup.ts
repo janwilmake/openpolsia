@@ -2,13 +2,40 @@
 // (setup-plan.ts: the one its AI wrote, else its business type's default)
 // and where each item stands, from our data. On top, per item of the menu:
 // in how many plans, done, begun, clicked away. Emails are shown: the
-// owner's page.
+// owner's page. Below, how the plans went (setup-measure.ts; JSON:
+// /admin/api/setup/measure): per item, planned, done, the days between, and
+// the 14 days before and after it was done.
 import { SETUP_ITEM_IDS, SETUP_MENU, setupReport, type ItemState, type SetupReport } from "../setup-plan";
+import { AROUND_DAYS, measureReport, type MeasureReport } from "../setup-measure";
+import { moneyText } from "../../capabilities/payments/money";
 import { escapeHtml as esc } from "../types";
 
 const MARK: Record<ItemState, string> = { done: "✓", started: "…", open: "○", later: "–" };
 
-export function adminSetupHTML(r: SetupReport | null): string {
+/** What the money came to, per currency ("–": nothing) */
+const paidText = (m: Record<string, number>) =>
+  Object.entries(m)
+    .filter(([, v]) => v)
+    .map(([c, v]) => moneyText(v, c))
+    .join(" + ") || "–";
+const two = (b: number | string, a: number | string) => `${b} → ${a}`;
+
+/** How the plans went (setup-measure.ts); undefined: not asked */
+export function measureHTML(m: MeasureReport | null | undefined): string {
+  if (m === undefined) return "";
+  const head = "<h2>Measured</h2>";
+  if (!m) return `${head}<p class="note">Not available (the query failed).</p>`;
+  if (!m.on) return `${head}<p class="note">Not on yet: migration 0209 (setup_item) isn't applied.</p>`;
+  const rows = SETUP_ITEM_IDS.filter((k) => m.items[k].planned).map((k) => {
+    const x = m.items[k];
+    return `<tr><td>${esc(k)}</td><td class="n">${x.planned}</td><td class="n">${x.byAi}</td><td class="n">${x.byDefault}</td><td class="n">${x.removed}</td><td class="n">${x.replaced}</td><td class="n">${x.done}</td><td class="n">${x.doneAlready}</td><td class="n">${x.medianDays ?? "–"}</td><td class="n">${x.counted}</td><td class="n">${x.visitors ? two(x.visitors.before, x.visitors.after) : "–"}</td><td class="n">${x.signups ? two(x.signups.before, x.signups.after) : "–"}</td><td class="n">${x.counted ? two(x.payments.before, x.payments.after) : "–"}</td><td class="n">${x.counted ? esc(two(paidText(x.paid.before), paidText(x.paid.after))) : "–"}</td></tr>`;
+  });
+  return `${head}
+<p class="note">Every company's items since ${m.since ? esc(m.since.slice(0, 10)) : "(none yet)"}: when each came into the plan, who chose it (the AI: founder, teammate or a routine; or the type's default; one of the default's that the AI's plan kept counts as the AI's), when our data first said done (when the plan was saved, else the daily job: up to a day late), and the ${AROUND_DAYS} days before and after. Dropped: the AI's items that left the plan before they were done. Replaced: the default's that left (the AI wrote a plan, or the business type changed). Done already: done when it came into the plan (one the daily job saw first: when it looked); not in the days or the before and after. Visitors and forms sent: the median company's ${AROUND_DAYS} days before → after. Payments: live ones, summed over the companies, with what they brought less refunds. Counted: done at least ${AROUND_DAYS + 1} days ago (a day for the last one to come in). Privacy, mobile-app and newsletter are never done here (the company's own object isn't asked). Not us, not evals or agent trials. <b>The numbers are small: read them, don't chase them.</b></p>
+${rows.length ? `<div class="box"><table><thead><tr><th>Item</th><th class="n">Planned</th><th class="n">By AI</th><th class="n">Default</th><th class="n">Dropped</th><th class="n">Replaced</th><th class="n">Done</th><th class="n">Done already</th><th class="n">Days to done (median)</th><th class="n">Counted</th><th class="n">Visitors</th><th class="n">Forms sent</th><th class="n">Payments</th><th class="n">Paid</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>` : '<p class="note">Nothing recorded yet.</p>'}`;
+}
+
+export function adminSetupHTML(r: SetupReport | null, m?: MeasureReport | null): string {
   const body = !r
     ? '<p class="note">Not available (the query failed).</p>'
     : `<p class="note">${r.companies.length} companies used in the last ${r.days} days${r.capped ? " (the ones used last: there are more)" : ""}, each with the plan its AI wrote, else its business type's default (businessFit's type, else &ldquo;other&rdquo;). Done is our data's, never the AI's. Not us, not evals or agent trials. The company's own object (privacy, installable, newsletter) is asked only for the 50 used last.</p>
@@ -24,6 +51,7 @@ export function adminSetupHTML(r: SetupReport | null): string {
               .join("")}</td></tr>`
         )
         .join("")}</tbody></table></div>`;
+  const measured = measureHTML(m);
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Setup plans — Admin</title>
@@ -45,10 +73,14 @@ small{color:#777}
 </style></head><body><main>
 <h1>Setup plans</h1>
 ${body}
+${measured}
 </main></body></html>`;
 }
 
 export async function adminSetupResponse(env: Parameters<typeof setupReport>[0], leaveOut: string[]): Promise<Response> {
-  const r = await setupReport(env, { leaveOut }).catch((e) => (console.error("setup report failed", String(e).slice(0, 120)), null));
-  return new Response(adminSetupHTML(r), { headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store" } });
+  const [r, m] = await Promise.all([
+    setupReport(env, { leaveOut }).catch((e) => (console.error("setup report failed", String(e).slice(0, 120)), null)),
+    measureReport(env.DB, { leaveOut }).catch((e) => (console.error("setup measure report failed", String(e).slice(0, 120)), null))
+  ]);
+  return new Response(adminSetupHTML(r, m), { headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store" } });
 }

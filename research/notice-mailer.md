@@ -47,12 +47,22 @@ scripts/opadmin.sh post /admin/api/terms "$(cat /tmp/terms.json)"
 shasum -a 256 public/terms-2027-02-01-d.html public/privacy-2027-02-01-d.html
 ```
 
-- **`2027-02-01-e`** (26 Dec 2026): 2027-02-01-d plus the use of X, paid from the wallet at X's price + 10% (the terms' section 10; the privacy page differs only in its version line). **With a notice**: it was free, and the sections on prices and on changes promise an email at least 30 days before. Its date is `X_CHARGED` in `src/capabilities/social/x-price.ts`, where the charging starts too: the notice must be out by 1 January 2027. Later than that: move the constant to at least 30 days after the send, and the date in the two files' "in force from" line, `public/docs.html` and `skills/grow/social.md` (x-costs-test names the ones that differ). Publish it from the commit that is live, then send the notice "x-2027-02" below:
+- **`2027-02-01-f`** (27 Dec 2026): 2027-02-01-d (published, locked from its date) plus what measuring the setup plan keeps (`setup-measure.ts`): one line in "How long we keep it" (for each item ever in a company's setup plan, when it was planned, with its place and who chose it, done or dropped, and two 14-day totals around it of the company's visitors, form submissions and payments, how many and what they brought per currency; nothing about a visitor or customer; until the company is deleted), and where the page said otherwise (visitor totals: 90 days; per-payment data: to count the fee). Also "Texts from us" (added in place on 27 Dec, before it was in force or accepted; no notice: opt-in): the texts to founders who booked a call with us and ticked the box, in the privacy page's section 2 and its Twilio line, and in the terms' section 7. The terms differ further only in their line under the title and their privacy link. **No notice** (Jan's yes, 27 Dec 2026): totals made from data we keep already, for the purpose the page names already (improving the product), seen only as totals across companies. Its date is `SETUP_MEASURE_TERMS` in `src/platform/measure-terms.ts`, where measuring starts too (nothing is written before it); moved: there and in the two files' "in force from" line (notices-test fails when they differ). Publish it from the commit that is live, before that date:
+
+```
+jq -n --rawfile terms public/terms-2027-02-01-f.html --rawfile privacy public/privacy-2027-02-01-f.html \
+  --arg at "$(grep -o 'effectiveAt: "[^"]*' src/platform/measure-terms.ts | cut -d'"' -f2)" \
+  '{id:"2027-02-01-f",effectiveAt:$at,url:"/terms/2027-02-01-f",note:"2027-02-01-d plus what measuring the setup plan keeps (no notice: totals from data kept already, to improve the product) and the texts we send people who ticked the box (no notice: opt-in)",texts:{terms:$terms,privacy:$privacy}}' > /tmp/terms.json
+scripts/opadmin.sh post /admin/api/terms "$(cat /tmp/terms.json)"
+shasum -a 256 public/terms-2027-02-01-f.html public/privacy-2027-02-01-f.html
+```
+
+- **`2027-02-01-e`** (26 Dec 2026, its privacy page given -f's line on 27 Dec, before it was published): 2027-02-01-f plus the use of X, paid from the wallet at X's price + 10% (the terms' section 10; the privacy page differs only in its version line). **With a notice**: it was free, and the sections on prices and on changes promise an email at least 30 days before. Its date is `X_CHARGED` in `src/capabilities/social/x-price.ts`, where the charging starts too: the notice must be out by 1 January 2027. Later than that: move the constant to at least 30 days after the send, and the date in the two files' "in force from" line, `public/docs.html` and `skills/grow/social.md` (x-costs-test names the ones that differ). Publish it from the commit that is live, then send the notice "x-2027-02" below:
 
 ```
 jq -n --rawfile terms public/terms-2027-02-01-e.html --rawfile privacy public/privacy-2027-02-01-e.html \
   --arg at "$(grep -o 'X_CHARGED = { from: "[^"]*' src/capabilities/social/x-price.ts | cut -d'"' -f2)" \
-  '{id:"2027-02-01-e",effectiveAt:$at,url:"/terms/2027-02-01-e",note:"2027-02-01-d plus the use of X, paid (with the notice x-2027-02)",texts:{terms:$terms,privacy:$privacy}}' > /tmp/terms.json
+  '{id:"2027-02-01-e",effectiveAt:$at,url:"/terms/2027-02-01-e",note:"2027-02-01-f plus the use of X, paid (with the notice x-2027-02)",texts:{terms:$terms,privacy:$privacy}}' > /tmp/terms.json
 scripts/opadmin.sh post /admin/api/terms "$(cat /tmp/terms.json)"
 shasum -a 256 public/terms-2027-02-01-e.html public/privacy-2027-02-01-e.html
 ```
