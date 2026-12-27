@@ -163,7 +163,7 @@ type NoticeEnv = Pick<Env, "DB" | "PRICING_V3_BILLING_FROM" | "RESEND_API_KEY" |
 async function mail(env: NoticeEnv, userId: string, subject: string, lines: string[], key: string): Promise<boolean> {
   const u = await env.DB.prepare(`SELECT email, brand FROM "user" WHERE id = ?`).bind(userId).first<{ email: string | null; brand: string | null }>();
   if (!u?.email || !env.RESEND_API_KEY || !(await reserveDailyCap(env.DB, "usage_email"))) return false;
-  return sendPlatformEmail(env.RESEND_API_KEY, { to: u.email, subject, text: ["Hi,", "", ...lines, "", "OpenPolsia"].join("\n"), look: { links: [{ url: `${(env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "")}/billing`, button: "Open billing" }, { url: `${(env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "")}/billing#limits`, button: "Change limit" }] }, brand: brandOf(u.brand) }, key);
+  return sendPlatformEmail(env.RESEND_API_KEY, { to: u.email, subject, text: ["Hi,", "", ...lines, "", "OpenPolsia"].join("\n"), look: { links: [{ url: `${(env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "")}/billing`, button: "Open billing" }, { url: `${(env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "")}/billing?limits=1`, button: "Change limit" }] }, brand: brandOf(u.brand) }, key);
 }
 
 /**
@@ -211,11 +211,11 @@ export async function billingNotices(env: NoticeEnv, now = Date.now(), limit = 3
     if (s.ratio >= 1 && (await claim(db, u.user_id, "limit", month, now))) {
       const lines = [
         `You reached your monthly spending limit of ${usdText(s.limitCents)}. Ads are stopped; other usage may go 10% over, then AI, outgoing calls and texts and bulk email pause until next month.`,
-        `To raise the limit (your own click): ${pay}#limits`
+        `To raise the limit (your own click): ${pay}?limits=1`
       ];
       if (await mail(env, u.user_id, "Monthly spending limit reached", lines, `billing-limit-${u.user_id}-${month}`)) sent++;
     } else if (s.ratio >= LIFECYCLE.warnAt && s.ratio < 1 && (await claim(db, u.user_id, "warn80", month, now))) {
-      const lines = [`You used ${Math.round(s.ratio * 100)}% of your monthly spending limit (${usdText(s.spentCents)} of ${usdText(s.limitCents)}).`, `At the limit ads stop; at 10% over it, AI, outgoing calls and texts and bulk email pause. To raise it (your own click): ${pay}#limits`];
+      const lines = [`You used ${Math.round(s.ratio * 100)}% of your monthly spending limit (${usdText(s.spentCents)} of ${usdText(s.limitCents)}).`, `At the limit ads stop; at 10% over it, AI, outgoing calls and texts and bulk email pause. To raise it (your own click): ${pay}?limits=1`];
       if (await mail(env, u.user_id, "80% of your monthly spending limit", lines, `billing-warn-${u.user_id}-${month}`)) sent++;
     }
   }

@@ -1,7 +1,7 @@
 // /billing's "Cost per day" (daily-costs.ts): a bar per UTC day of the
 // month, stacked by company (the dearest CHART_SERIES with a color each,
 // the rest "Other"), today's bar marked as not complete; the month's total
-// is "Spent this month". Hovering (or tapping, or focusing) a bar's part,
+// is what the monthly limit counts. Hovering (or tapping, or focusing) a bar's part,
 // a day or a company in the legend shows one tooltip: per kind what was
 // paid, with its parts (App usage: what the apps used, measured). Inline
 // SVG; the axis labels, the legend and the tooltip are HTML, so text keeps
@@ -29,12 +29,12 @@ export const DAILY_CHART_CSS = `
 .dc-y{position:absolute;right:100%;margin-right:8px;transform:translateY(50%);font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 .dc-x{position:relative;height:18px;margin-left:44px;font-size:12px;color:var(--muted)}
 .dc-x span{position:absolute;transform:translateX(-50%);white-space:nowrap}
-.dc-tip{position:absolute;z-index:2;pointer-events:none;background:var(--ink);color:var(--paper);border-radius:8px;padding:6px 10px;font-size:12.5px;line-height:1.4;max-width:300px;width:max-content}
+.dc-tip{position:absolute;z-index:2;pointer-events:none;background:var(--ink);color:var(--paper);border-radius:8px;padding:6px 10px;font-size:12.5px;line-height:1.4;max-width:min(300px,100%);width:max-content;overflow-wrap:anywhere}
 .dc-tip>b,.dc-tip>span{display:block}
 .dc-tip>span{opacity:.8}
 .dc-tip ul{list-style:none;margin-top:4px}
-.dc-tip li{display:grid;grid-template-columns:1fr auto;column-gap:12px}
-.dc-tip li>span+span{text-align:right;font-variant-numeric:tabular-nums}
+.dc-tip li{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px}
+.dc-tip li>span+span{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .dc-tip ul.sub{grid-column:1/-1;margin:0 0 2px 10px;font-size:12px;opacity:.8}
 .dc-tip li.m{display:block;font-style:italic}
 .dc+.dc{margin-top:16px}
@@ -44,6 +44,7 @@ export const DAILY_CHART_CSS = `
 .dc h3 small a{color:var(--forest);text-decoration:none}
 .dc h3 small a:hover{text-decoration:underline}
 .dc-legend{list-style:none;display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:8px;font-size:13px;color:var(--muted)}
+.dc-legend li{min-width:0;overflow-wrap:anywhere}
 .dc-legend li:focus{outline:1px dotted var(--muted);outline-offset:2px}
 .dc-legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
 .dc-legend b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums;margin-left:4px}`;
@@ -51,16 +52,23 @@ export const DAILY_CHART_CSS = `
 /** The tooltips: in each .dc, the hovered (or tapped, or focused)
  *  element's template (data-tip: its id), cloned in, or the .dc-tip itself
  *  when that is what data-tip names; above it (below when there's no
- *  room). Escape closes it. */
-export const DAILY_CHART_SCRIPT = `document.querySelectorAll(".dc").forEach(function(c){var t=c.querySelector(".dc-tip");if(!t)return;function hide(){t.hidden=true}
+ *  room). A finger: each tap on it opens or closes it (a click, not the
+ *  press: lifting the finger is a pointerleave), a tap elsewhere closes it.
+ *  Keys: focus, Enter or Space opens it, Escape closes it. */
+export const DAILY_CHART_SCRIPT = `document.querySelectorAll(".dc").forEach(function(c){var t=c.querySelector(".dc-tip"),on,p;if(!t)return;function hide(){t.hidden=true}
 function show(e){var r=e.target&&e.target.closest?e.target.closest("[data-tip]"):null,g=r&&document.getElementById(r.getAttribute("data-tip"));if(!g||g!==t&&!g.content){hide();return}
-if(g!==t)t.replaceChildren(g.content.cloneNode(true));t.hidden=false;
+if(g!==t)t.replaceChildren(g.content.cloneNode(true));t.hidden=false;on=r;
 var b=c.getBoundingClientRect(),q=r.getBoundingClientRect(),x=q.left+q.width/2-b.left-t.offsetWidth/2,y=q.top-b.top-t.offsetHeight-8;
 t.style.left=Math.max(0,Math.min(b.width-t.offsetWidth,x))+"px";t.style.top=(y<0?q.bottom-b.top+8:y)+"px"}
-c.addEventListener("pointermove",show);c.addEventListener("pointerdown",show);c.addEventListener("focusin",show);c.addEventListener("pointerleave",hide);c.addEventListener("focusout",hide);c.addEventListener("keydown",function(e){if(e.key==="Escape")hide()})});`;
+function mouse(e){return e.pointerType!=="touch"}
+c.addEventListener("pointermove",function(e){if(mouse(e))show(e)});c.addEventListener("pointerleave",function(e){if(mouse(e))hide()});
+document.addEventListener("pointerdown",function(e){p=e.pointerType;if(!c.contains(e.target))hide()});
+c.addEventListener("click",function(e){if(p==="touch"&&!t.hidden&&on.contains(e.target))hide();else show(e)});
+c.addEventListener("focusin",function(e){if(e.target.matches(":focus-visible"))show(e)});c.addEventListener("focusout",hide);
+c.addEventListener("keydown",function(e){if(e.key==="Escape")hide();else if((e.key==="Enter"||e.key===" ")&&e.target.hasAttribute("data-tip")){e.preventDefault();show(e)}})});`;
 
 /** CSP's hash of DAILY_CHART_SCRIPT (finances-test.ts checks it). */
-export const DAILY_CHART_SCRIPT_HASH = "sha256-encRjvf/XjnDWdIfbFXyQnVHwm8AL2BMWEKiZvnG9Lc=";
+export const DAILY_CHART_SCRIPT_HASH = "sha256-fIIqhckTjGdWWUG3TYx9S1xOtmdJrraAiJsyF2C4Hbs=";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const dayName = (day: string) => `${Number(day.slice(8))} ${MONTHS[Number(day.slice(5, 7)) - 1].slice(0, 3)}`;

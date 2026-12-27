@@ -31,7 +31,7 @@ import { moneyLine, statementOf, walletSpendCents } from "../src/capabilities/pa
 import { declinedStripe, whenText } from "../src/capabilities/payments/billing-cycle";
 import { createHash } from "node:crypto";
 import { CHART_SERIES, dailyChartsOf } from "../src/capabilities/payments/daily-costs";
-import { DAILY_CHART_SCRIPT, DAILY_CHART_SCRIPT_HASH, dailyChartsHTML, paidChartHTML, salesChartHTML } from "../src/capabilities/payments/pages/daily-chart";
+import { DAILY_CHART_CSS, DAILY_CHART_SCRIPT, DAILY_CHART_SCRIPT_HASH, dailyChartsHTML, paidChartHTML, salesChartHTML } from "../src/capabilities/payments/pages/daily-chart";
 import { COMPANY_PICK_SCRIPT, COMPANY_PICK_SCRIPT_HASH, LIMITS_SCRIPT, LIMITS_SCRIPT_HASH, PROMPT_MENU_SCRIPT_HASH, BILLING_CHART_HEADERS, billingCompanyHTML, billingV3HTML } from "../src/capabilities/payments/pages/billing";
 import { accountPageHTML, companyPageHTML, dashboardHTML } from "../src/platform/pages/account-pages";
 import { spendLimits } from "../src/capabilities/payments/agent-spend";
@@ -212,7 +212,7 @@ const env = envOf(d1);
 const acme = (await import("../src/capabilities/domains/domain-sales")).getReg;
 const priceOf = async (id: string) => usd(nextRenewalPriceCents((await acme(d1, id))!, NOW));
 
-await test("the overview: a company picker (all, then Ada's companies by name), no table per company; the paid chart's month is Spent this month; never another founder's", async () => {
+await test("the overview: a company picker (all, then Ada's companies by name), no table per company; the paid chart's month is this month's cost of the limit; never another founder's", async () => {
   const r = await open(env, "/billing");
   const csp = r.headers.get("content-security-policy")!;
   const html = await text(r);
@@ -503,6 +503,8 @@ await test("signed out: the sign-in page, back to the same company", async () =>
   assert.equal(nextOf(r), "/billing?company=acme");
   assert.equal(nextOf(await open(env, "/billing?monthly=50&company=acme", null)), "/billing?monthly=50&company=acme");
   assert.equal(nextOf(await open(env, "/billing?company=%3Cx%3E", null)), "/billing");
+  assert.equal(nextOf(await open(env, "/billing?limits=1", null)), "/billing?limits=1", "an email's link to the limits");
+  assert.ok((await text(await open(env, "/billing?limits=1"))).includes(`<script>${LIMITS_SCRIPT}</script>`));
 });
 
 await test("migration domain_payment_payer: the payer of each domain payment from before (the owner before a handover for what was paid before it; a refund its charge's payer)", () => {
@@ -572,7 +574,7 @@ const tipOf = (html: string, id: string) => {
   return t!;
 };
 
-await test("Cost per day: the month's total is Spent this month to the cent (app usage, a domain from the wallet and by card, a phone number, calls, a refund, last month's usage booked on the 1st); ads, top-ups, Bob's and a wallet-paid purchase not counted", async () => {
+await test("Cost per day: the month's total is what the monthly limit counts, to the cent (app usage, a domain from the wallet and by card, a phone number, calls, a refund, last month's usage booked on the 1st); ads, top-ups, Bob's and a wallet-paid purchase not counted", async () => {
   const { dbc, d1c, led, bought, used } = chartDb();
   // Acme's apps: booked for the 1st and the 2nd (the reconcile books through yesterday); what they used each day
   led({ kind: "spend", usd: -1.234567, day: D(1), ref: "spend:c1:m:0", note: "apps", at: thisMonth(2) });
@@ -613,7 +615,7 @@ await test("Cost per day: the month's total is Spent this month to the cent (app
   const money = `\\$${(spent / 100).toFixed(2)}`;
   assert.match(html, new RegExp(`<p class="dc-sum">This month: <b>${money}</b> of \\$100 <button [^>]*>Change limit</button></p><span class="bar`));
   assert.match(html, new RegExp(`<section class="card dc"><h3>Cost per day<small>(<a href="/billing\\?month=${LAST}">‹ \\w{3} \\d{4}</a> · )?\\w+ \\d{4} · <a href="/billing\\?csv=1">CSV</a></small></h3>`));
-  assert.match(html, /<\/script><p class="dc-note">Today's app usage is charged tomorrow\.<\/p>/);
+  assert.match(html, /<\/form><\/div><p class="dc-note">Today's app usage is charged tomorrow\.<\/p>/);
   const charts = html.slice(html.indexOf('<section class="card dc">'), html.indexOf(`<script>${DAILY_CHART_SCRIPT}`));
   for (const not of ["at cost", "10%", "free $2", "$55.55", "$7.00", "$9.99", "$99.99", "$88.88", "$6.00", "Bobco", "dr_", "ap_", "spend:", "pi:"]) assert.ok(!charts.includes(not), `not in the chart: ${not}`);
   assert.ok(!html.includes("Bobco") && !html.includes("$55.55"), "nor on the page");
@@ -1062,7 +1064,50 @@ await test("the main card declined: Change card charges the new one at once and 
 /** Available to spend's tooltip */
 const tipIn = (html: string) => html.slice(html.indexOf('<div class="dc-tip" id="avail"'), html.indexOf("</section>", html.indexOf('id="avail"')));
 
-await test("the cards: Available to spend is one number (balance, reserved, per company and why only in its tooltip), the limits in a window behind Change limit and #limits, no Limits card", () => {
+await test("the tooltips' script: each tap opens or closes it, a tap elsewhere closes it, a mouse hovers, Enter and Space open it, Escape closes it; a long name wraps", () => {
+  // Just enough of a page: one card, two things with a tooltip
+  const on: Record<string, ((e: any) => void)[]> = {};
+  const listen = (where: string) => (type: string, f: (e: any) => void) => (on[`${where} ${type}`] ??= []).push(f);
+  const rect = () => ({ left: 0, top: 0, bottom: 20, width: 300 });
+  const tip: any = { hidden: true, offsetWidth: 100, offsetHeight: 50, style: {}, replaceChildren() {} };
+  const thing = (id: string) => {
+    const el: any = { focused: false, closest: () => el, contains: (x: any) => x === el, getAttribute: () => id, hasAttribute: () => true, matches: () => el.focused, getBoundingClientRect: rect };
+    return el;
+  };
+  const a = thing("a"), b = thing("b"), plain: any = { closest: () => null, matches: () => false, hasAttribute: () => false }, outside: any = {};
+  const card = { querySelector: () => tip, getBoundingClientRect: rect, contains: (x: any) => x !== outside, addEventListener: listen("card") };
+  const doc = { querySelectorAll: () => [card], getElementById: (id: string) => (id === "a" ? tip : { content: { cloneNode() {} } }), addEventListener: listen("doc") };
+  new Function("document", DAILY_CHART_SCRIPT)(doc);
+  const fire = (where: string, type: string, target: any, more: object = {}) => on[`${where} ${type}`]?.forEach((f) => f({ target, preventDefault() {}, ...more }));
+  const tap = (x: any) => {
+    const touch = { pointerType: "touch" };
+    for (const [w, t] of [["doc", "pointerdown"], ["card", "pointerleave"], ["card", "focusin"], ["card", "click"]]) if (w === "doc" || x !== outside) fire(w, t, x, t === "click" || t === "focusin" ? {} : touch);
+    return !tip.hidden;
+  };
+  assert.deepEqual([tap(a), tap(a), tap(a), tap(a)], [true, false, true, false]);
+  assert.deepEqual([tap(a), tap(b), tap(b), tap(a), tap(outside)], [true, true, false, true, false], "another one: its own; outside the card: closed");
+  assert.deepEqual([tap(a), tap(plain)], [true, false], "elsewhere in the card");
+  const mouse = { pointerType: "mouse" };
+  fire("card", "pointermove", a, mouse);
+  fire("doc", "pointerdown", a, mouse);
+  fire("card", "click", a);
+  assert.ok(!tip.hidden, "a mouse's click leaves it open");
+  fire("card", "pointerleave", card, mouse);
+  assert.ok(tip.hidden);
+  a.focused = true;
+  fire("card", "focusin", a);
+  assert.ok(!tip.hidden, "keyboard focus");
+  for (const key of ["Enter", " "]) {
+    fire("card", "keydown", a, { key: "Escape" });
+    assert.ok(tip.hidden);
+    fire("card", "keydown", a, { key });
+    assert.ok(!tip.hidden, `"${key}" opens it`);
+  }
+  assert.match(DAILY_CHART_CSS, /\.dc-tip\{[^}]*max-width:min\(300px,100%\);[^}]*overflow-wrap:anywhere\}/);
+  assert.match(DAILY_CHART_CSS, /\.dc-tip li\{display:grid;grid-template-columns:minmax\(0,1fr\) auto/);
+});
+
+await test("the cards: Available to spend is one number (balance, reserved, per company and why only in its tooltip), the limits in a window behind Change limit, no Limits card", () => {
   const base = { email: "a@acme.example", approvals: 0, toppedUp: true, card: "Visa •••• 4242", autoOn: true, belowUsd: 5, amountUsd: 20, balanceUsd: 80, reservedUsd: 30, availableUsd: 50, reserved: [{ name: "Acme <b>", usd: 30 }], allowance: { usd: 2, usedUsd: 0 }, purchaseLimitUsd: 50, monthlyLimitUsd: 300, spentUsd: 230.14, maxLimitUsd: 1000, failed: null, paused: null, companies: [], statement: null };
   const page = (o: object = {}) => billingV3HTML({ ...base, ...o } as any);
   const first = (html: string) => html.slice(html.indexOf('<section class="card dc avail">'), html.indexOf("</section>", html.indexOf('<section class="card dc avail">')));
@@ -1081,9 +1126,10 @@ await test("the cards: Available to spend is one number (balance, reserved, per 
   const month = (o: object = {}) => page(o).match(/<p class="dc-sum">(This month.*?)<\/p>(<span class="bar.*?<\/i><\/span>)/)!.slice(1);
   assert.equal(month()[0].replace(/<[^>]+>/g, ""), "This month: $230.14 of $300 Change limit");
   assert.ok(month()[1].includes('class="bar"') && month({ spentUsd: 320 })[1].includes('class="bar hi"><i style="width:100%"') && month({ monthlyLimitUsd: 0 })[0].includes("of $0 "));
-  // The window: both limits, as the card had them; closed by its button, opened by #limits
+  // The window: both limits, as the card had them; closed by its button, open at once with ?limits=1
   assert.ok(!html.includes("<h3>Limits"), "no Limits card");
-  const win = html.slice(html.indexOf('<div popover class="sop" id="limits"'), html.indexOf(`<script>${LIMITS_SCRIPT}</script>`));
+  const win = html.slice(html.indexOf('<div popover class="sop" id="limits"'), html.indexOf("</section>", html.indexOf('id="limits"')));
+  assert.ok(!html.includes(LIMITS_SCRIPT) && page({ openLimits: true }).includes(`</form></div>\n<script>${LIMITS_SCRIPT}</script>`));
   for (const x of ['role="dialog" aria-labelledby="limits-h"', 'popovertargetaction="hide">Close', '<form method="post" action="/billing"><input type="hidden" name="op" value="limits">', 'name="monthly" type="number" min="0" max="1000" value="300"', 'name="purchase" type="number" min="0" max="1000" value="50"', "Save limits"]) assert.ok(win.includes(x), `in the window: ${x}`);
   assert.equal(html.match(/value="limits"/g)?.length, 1, "one form");
   assert.equal(LIMITS_SCRIPT_HASH, "sha256-" + createHash("sha256").update(LIMITS_SCRIPT, "utf8").digest("base64"), "the hash in the CSP is the script's");

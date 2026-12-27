@@ -2539,7 +2539,7 @@ async function walletRenewalNotice(env: Env, row: RegRow, why: "short" | "limit"
       ? [
           `Renewing ${row.domain} (${usd(cents)} for a year) is above your spending limits, so we didn't take it from your wallet by ourselves.`,
           `Pay it with one click on the domain page: ${pay}`,
-          `Or raise your limits on your billing page: ${base}/billing#limits. Not paid by ${by}: we turn auto-renew off, and ${row.domain} ends on ${day(row.expires_at)}.`
+          `Or raise your limits on your billing page: ${base}/billing?limits=1. Not paid by ${by}: we turn auto-renew off, and ${row.domain} ends on ${day(row.expires_at)}.`
         ]
       : [
           `We couldn't take ${usd(cents)} from your usage wallet to renew ${row.domain}: the wallet is short and your card couldn't top it up.`,
@@ -3692,7 +3692,7 @@ export async function emailFounder(env: Env, row: Pick<RegRow, "domain" | "compa
     renew = `${page}?renew=${encodeURIComponent(row.domain)}`;
   const links = [
     { url: billingUrl(env), button: "Open billing" },
-    { url: `${billingUrl(env)}#limits`, button: "Change limits", words: "raise your limits on your billing page" },
+    { url: `${billingUrl(env)}?limits=1`, button: "Change limits", words: "raise your limits on your billing page" },
     { url: renew, button: "Open the domain page", words: "pay on the domain page" },
     { url: page, button: "The domain page" }
   ];

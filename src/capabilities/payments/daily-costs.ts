@@ -1,7 +1,7 @@
 // The billing page's two daily charts (pages/daily-chart.ts). "Cost per
 // day": what the account
-// paid each UTC day this month, per company, from the same rows as "Spent
-// this month" (agent-spend.ts SPENT: the wallet's spend kinds, what came
+// paid each UTC day this month, per company, from the same rows as the
+// monthly limit counts (agent-spend.ts SPENT: the wallet's spend kinds, what came
 // back of them taken off, and the agent's purchases by card or under way),
 // in one D1 statement. Its month total is SPENT, to the cent. A second
 // reads what the apps used (company_usage_day, at cost) for App usage's
@@ -64,7 +64,7 @@ export interface DayChart {
   series: { id: string | null; name: string; amount: number; count?: number; color: number | null; lines: PaidLine[] }[];
   /** Per day: a cell per series, in series order */
   cells: Record<string, DailyCell[]>;
-  /** The month so far (Cost per day: "Spent this month") */
+  /** The month so far (Cost per day: as the monthly limit counts it) */
   total: number;
   /** Any app usage this month: today's comes tomorrow */
   usage?: boolean;
@@ -133,7 +133,7 @@ const chargeRefOf = (ref: string) => (/:(back|less)$/.test(ref) ? ref.slice(0, -
 // the next's (ISO), ?3 and ?4 its first and last day, ?6 one company or
 // null, ?7 the others' companies the user pays for (JSON: named too)
 const ONE = (col: string) => `AND (?6 IS NULL OR ${col} = ?6)`;
-/** The rows of "Spent this month" (of that month): the wallet's and the
+/** The rows the monthly limit counts (SPENT, of that month): the wallet's and the
  *  card's, the company's name with them while it is the user's (or one
  *  they pay for): a former company's is never named. */
 const ROWS_SQL = `SELECT x.*, c.name AS name FROM (
@@ -324,7 +324,7 @@ async function rateWithin(usdPer: (currency: string) => Promise<number>, currenc
   }
 }
 
-/** "Cost per day": the rows of "Spent this month". null: nothing paid. */
+/** "Cost per day": the rows the monthly limit counts. null: nothing paid. */
 function paidChart(rows: Row[], used: { company: string; day: string; items: string }[], at: number, current: boolean): DayChart | null {
   if (!rows.length) return null;
   // The total exactly as SPENT counts it

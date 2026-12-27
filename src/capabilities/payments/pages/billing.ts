@@ -4,7 +4,7 @@
 // the forest green, Georgia headings, rounded cards; light or dark with
 // the system) in a stylesheet of its own; the secret link pages' headers
 // (pages/mcp-secret.ts): no script (but on /billing itself the chart's
-// tooltip, the company picker and #limits, by their hashes: BILLING_CHART_HEADERS), nothing from elsewhere, never framed or
+// tooltip, the company picker and ?limits=1, by their hashes: BILLING_CHART_HEADERS), nothing from elsewhere, never framed or
 // cached, no referrer; the form may go on to Stripe only.
 // The founder's money (finances.ts) on the same page: every company they
 // own (/billing), or one (/billing?company=<slug>), with ?month= for the
@@ -51,13 +51,13 @@ export const COMPANY_PICK_SCRIPT_HASH = "sha256-Fm2Ua9SlyGbjlwDUeiqJo/DbKjKr8y9m
  *  with AI copies its prompt and closes; finances-test.ts checks it). */
 export const PROMPT_MENU_SCRIPT_HASH = "sha256-LmwGixtOR0o5jOkxaQ3fCLoT/0VA+qiI5pfcv0jZz2c=";
 
-/** /billing#limits (the emails about the limit): the limits open at once.
- *  Without script or popover: Change limit is on the page. */
-export const LIMITS_SCRIPT = `(function(){var l=document.getElementById("limits");function o(){if(l&&l.showPopover&&location.hash==="#limits"&&!l.matches(":popover-open"))l.showPopover()}o();addEventListener("hashchange",o)})();`;
+/** /billing?limits=1 (the emails about the limits; kept through the
+ *  sign-in): the limits open at once. Without it: Change limit. */
+export const LIMITS_SCRIPT = `(function(){var l=document.getElementById("limits");if(l&&l.showPopover)l.showPopover()})();`;
 /** CSP's hash of LIMITS_SCRIPT (finances-test.ts checks it). */
-export const LIMITS_SCRIPT_HASH = "sha256-LPsKGequm1si8nfViYkzQzMY+QLB7FecYybql4V+JEU=";
+export const LIMITS_SCRIPT_HASH = "sha256-88oGXHxj592cTcxZiLrymL0VF88D4ZFepd7Oe39hRUU=";
 
-/** /billing and one company's: the charts' tooltip, the company picker, #limits
+/** /billing and one company's: the charts' tooltip, the company picker, ?limits=1
  *  and Edit with AI's menu, by their hashes (pages/daily-chart.ts, above);
  *  every other billing page runs none. */
 export const BILLING_CHART_HEADERS: Record<string, string> = {
@@ -105,7 +105,6 @@ h3 small{font-family:var(--sans);font-weight:400;font-size:13px;color:var(--mute
 .stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
 .stats.four{grid-template-columns:repeat(4,minmax(0,1fr))}
 .big.low{color:var(--amber)}
-.sum{row-gap:12px}
 /* Available to spend: the number, the rest in its tooltip */
 .av-n{display:inline-block;cursor:help;border-radius:8px}
 .av-n:focus-visible{outline:2px solid var(--forest);outline-offset:4px}
@@ -249,6 +248,8 @@ export interface BillingV3View {
   monthlyLimitUsd: number;
   spentUsd: number;
   maxLimitUsd: number;
+  /** Come for the limits (?limits=1): their window open */
+  openLimits?: boolean;
   /** Of the balance: what companies' open holds keep (wallet.ts
    *  walletNumbers), what is left to spend, and the holds per company
    *  (reservedByCompany; unset: not read). */
@@ -446,8 +447,8 @@ function monthOfLimitHTML(v: BillingV3View): string {
 <form method="post" action="/billing"><input type="hidden" name="op" value="limits">
 <div class="kv"><span>Monthly limit</span>${moneyInput("Monthly limit (USD)", `name="monthly" type="number" min="0" max="${v.maxLimitUsd}" value="${v.monthlyLimitUsd}" autofocus`)}</div>
 <div class="kv"><span>One purchase by your AI</span>${moneyInput("One purchase by your AI (USD)", `name="purchase" type="number" min="0" max="${v.maxLimitUsd}" value="${v.purchaseLimitUsd}"`)}</div>
-<div class="row"><button type="submit">Save limits</button></div></form></div>
-<script>${LIMITS_SCRIPT}</script>`;
+<div class="row"><button type="submit">Save limits</button></div></form></div>${v.openLimits ? `
+<script>${LIMITS_SCRIPT}</script>` : ""}`;
 }
 
 /** The one place for cards and billing details: which card pays for what,
