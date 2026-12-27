@@ -175,7 +175,7 @@ async function planOf(c: Ctx, dry: boolean): Promise<{ error: string } | Record<
   const phoneApp = numbers.find((n) => n.app)?.app ?? null;
 
   // The apps: those that use Stripe last; the old company's own account
-  // (stripe-move.ts) along with the last of them, when the new one has none
+  // (stripe-move.ts) along with them, when the new one has none
   const apps = (left.apps as { name: string }[]).map((x) => x.name).filter((n) => n !== phoneApp);
   const users = (await src("stripeApps").catch(() => null)) as { apps?: string[]; links?: string[] } | null;
   const paying = new Set([...(users?.apps ?? []), ...(users?.links ?? [])]);
@@ -191,7 +191,9 @@ async function planOf(c: Ctx, dry: boolean): Promise<{ error: string } | Record<
   );
   const own = !!(ownLive || ownTest);
   const theirs = !!(theirsLive || theirsTest);
-  const withPaymentsApp = own && !theirs ? (payingHere[payingHere.length - 1] ?? null) : null;
+  // Several apps use it: they move together with it (kind "payments")
+  const together = own && !theirs && payingHere.length > 1 ? payingHere : [];
+  const withPaymentsApp = own && !theirs && payingHere.length === 1 ? payingHere[0] : null;
   const hostsOf = new Map<string, string[]>();
   for (const h of await all<{ hostname: string; app_name: string }>(env, `SELECT hostname, app_name FROM custom_domain WHERE company_id = ? AND added_by IS NULL ORDER BY hostname`, from.id)) {
     hostsOf.set(h.app_name, [...(hostsOf.get(h.app_name) ?? []), h.hostname]);
@@ -200,21 +202,29 @@ async function planOf(c: Ctx, dry: boolean): Promise<{ error: string } | Record<
   for (const z of await all<{ zone: string; app_name: string }>(env, `SELECT zone, app_name FROM domain_catchall WHERE company_id = ? AND state != 'removing' ORDER BY zone`, from.id)) {
     hostsOf.set(z.app_name, [...(hostsOf.get(z.app_name) ?? []), `*.${z.zone}`]);
   }
-  for (const app of ordered) {
+  for (const app of ordered.filter((n) => !together.includes(n))) {
     const hosts = (hostsOf.get(app) ?? []).map((hostname) => ({ hostname }));
     const args: Record<string, unknown> = { kind: "app", name: app, ...base, ...(hosts.length ? { withDomains: true } : {}), ...(app === withPaymentsApp ? { withPayments: true } : {}) };
     const step: PlanStep = { args, what: `the app ${app}${hosts.length ? ` with ${hosts.map((h) => h.hostname).join(", ")}` : ""}${app === withPaymentsApp ? ` and ${from.slug}'s own Stripe account` : ""}` };
-    // (withPayments is checked by its own dry run once the others are gone: now they still use the account)
     check(step, async () => {
-      const { withPayments: _, ...now } = args;
-      const r = await dryRun(now);
+      const r = await dryRun(args);
       if (r.error) (step.blockers ??= []).unshift(r.error);
       else if (r.d.background) step.background = r.d.background;
     });
-    if (dry) {
-      if (app === withPaymentsApp && payingHere.length > 1) step.note = `The other apps that use ${from.slug}'s Stripe account (${payingHere.slice(0, -1).join(", ")}) move before it, without it: until this one moves, their payments wait for it.`;
-    }
     if (dry && own && theirs && paying.has(app)) (step.blockers ??= []).push(`${app} uses ${from.slug}'s own Stripe account, and ${to.slug} has one too: two Stripe accounts can't merge. Moved without it, its payments run on ${to.slug}'s account; ${from.slug}'s stays and ends with deleteCompany. Say so to the founder, or close one of the accounts first.`);
+    steps.push(step);
+  }
+  if (together.length) {
+    const hosts = together.flatMap((n) => hostsOf.get(n) ?? []);
+    const step: PlanStep = {
+      args: { kind: "payments", name: from.slug, ...base },
+      what: `${from.slug}'s own Stripe account with the ${together.length} apps that use it (${together.join(", ")})${hosts.length ? ` and their domains (${hosts.join(", ")})` : ""}, all at once`
+    };
+    check(step, async () => {
+      const r = await dryRun(step.args);
+      if (r.error) (step.blockers ??= []).unshift(r.error);
+      else if (r.d.background) step.background = r.d.background;
+    });
     steps.push(step);
   }
 

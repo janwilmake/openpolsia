@@ -100,7 +100,8 @@ import { fileIndex } from "../files/file-index";
 import { holdCompany, LOCK_MS, releaseCompany } from "../../platform/company-lock";
 import { findCompany, type McpCompany } from "../../mcp/mcp-account";
 import { appServes } from "../domains/domain-catchall";
-import { applyDomainMove, planDomainMove, undoDomainMove, type DomainMovePlan } from "../domains/domain-manage";
+import { movePaymentsHistory, paymentsAllAt, paymentsSwitch, paymentsThere, planPaymentsMove, retagAccounts, type PaymentsMovePlan } from "../payments/stripe-move";
+import { applyDomainMove, domainsMoved, planDomainMove, undoDomainMove, type DomainMovePlan } from "../domains/domain-manage";
 import { MOVE_SWITCH, countsDiffer, recordMove } from "../../mcp/mcp-move";
 import { TRASH_DAYS } from "../../platform/trash";
 import { companyDo } from "../../platform/company-region";
@@ -190,6 +191,18 @@ export const MOVE_JOB_LIMITS = {
   finalPasses: 4,
   /** How often it checks that its copy in the target is still there */
   checkMs: 60_000,
+  /** A group (params.group): how often one looks whether the others are
+   *  there; what was written in a longer wait is copied again before the
+   *  freeze; a last check older than this is done again (twice at most) */
+  groupWaitMs: 5_000,
+  gatherFreshMs: 60_000,
+  finalFreshMs: 5 * 60_000,
+  /** Switches undone after they happened, before it stops (paused) */
+  undoTries: 2,
+  /** How often a switch is put back before it stays half moved */
+  backTries: 3,
+  /** ... the switch begins only with this much of each one's freeze left */
+  switchLeftMs: 4 * 60_000,
   /** Its locks on the two companies renewed this often (company-lock.ts
    *  LOCK_MS: they lapse after 5 minutes without) */
   lockMs: 60_000
@@ -234,6 +247,18 @@ export interface MoveJobParams {
   moves: string[];
   stays: string[];
   after: string[];
+  /** It switches together with others (kind "payments": the company's own
+   *  Stripe account with every app that uses it), all of them or none. The
+   *  lead's job switches them all; pay: what goes along (stripe-move.ts) */
+  group?: { id: string; lead: boolean; pay?: PaymentsMovePlan };
+}
+
+/** What an app's switch needs, once its copy is on (Run.ready) */
+interface Ready {
+  domains: DomainMovePlan | null;
+  served: string[];
+  signupsAfter: number;
+  fingerprint: string;
 }
 
 interface Cur extends Obj {
@@ -292,9 +317,33 @@ interface JobState {
   tries?: number;
   /** The switch's domains, recorded before they switch (a step cut off
    *  after it finds them here: finished, or switched back) */
-  switching?: { domains: DomainMovePlan } | null;
+  switching?: {
+    domains: DomainMovePlan | null;
+    others?: DomainMovePlan[];
+    paidAt?: string;
+    /** It really was at the new company (recorded before it is put back) */
+    was?: true;
+    /** How often it couldn't be put back; then it stays: half, because of this */
+    tries?: number;
+    half?: string;
+    /** ... and the account stays with the old company: it couldn't follow */
+    stays?: string;
+  } | null;
   /** The freeze renewed while that isn't known (holdFrozen) */
   holding?: { rid: number; started: number } | null;
+  /** The payments switched then (ISO); their history moved with it */
+  paidAt?: string;
+  payDone?: boolean;
+  /** Switches undone after they happened (each copies its objects again) */
+  undone?: number;
+  /** In a group: 1, all copied and waiting for the others; 2, caught up
+   *  with what was written while it waited: ready to be read-only */
+  gather?: number;
+  gatherAt?: number;
+  /** When its last check before the switch ended, and how often it was
+   *  done again because the others weren't there yet */
+  finalAt?: number;
+  finalAgain?: number;
   fin?: { trashId: string; documentsTrashId?: string; lateRows?: string; readOnlySeconds: number } | null;
   /** The sign-ups the switch's step copied there (ids after lo, up to hi):
    *  only those go when it is undone (new ones made there stay) */
@@ -565,6 +614,9 @@ function readOnlyNow(s: JobState, now: number): boolean {
   return ["verify", "restart", "alarms", "final", "switch"].includes(s.phase) || (["delta", "prune"].includes(s.phase) && holds);
 }
 
+/** From its freeze on: read-only until it switched, or thaws */
+const FROZEN: Phase[] = ["freeze", "verify", "restart", "alarms", "final", "switch"];
+
 const readOnlySecondsOf = (s: JobState) => Math.round(readOnlyMsOf(s, Date.now()) / 100) / 10;
 
 /** A short hash of a text (an object's schema) */
@@ -760,32 +812,73 @@ export function moveJobView(sql: any, name: string): Record<string, unknown> | n
 
 // ---------- In the old company (move-steps.ts: jobStart, jobStatus, ...) ----------
 
+interface NewJob {
+  name: string;
+  incarnation: string;
+  to: string;
+  params: MoveJobParams;
+  objects: MoveObject[];
+  files: number;
+}
+
 /** A new job: the app held from now on. */
-export function startMoveJob(sql: any, a: { name: string; incarnation: string; to: string; params: MoveJobParams; objects: MoveObject[]; files: number }, held: (name: string) => boolean): { job: string } | { error: string } {
+export function startMoveJob(sql: any, a: NewJob, held: (name: string) => boolean): { job: string } | { error: string } {
+  const r = startMoveJobs(sql, [a], held);
+  return "error" in r ? r : { job: r.jobs[0].job };
+}
+
+/** New jobs, all or none; pay: they switch together, with the company's
+ *  own Stripe account (the first one's job leads: params.group). */
+export function startMoveJobs(sql: any, list: NewJob[], held: (name: string) => boolean, pay?: PaymentsMovePlan): { jobs: { job: string; app: string }[]; group?: string } | { error: string } {
   ensureMoveJobTables(sql);
-  if (held(a.name)) return { error: `${a.name} is being moved already: move with the same arguments says how far it is.` };
-  const id = `mv_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  const busy = list.find((a) => held(a.name));
+  if (busy) return { error: `${busy.name} is being moved already: move with the same arguments says how far it is.` };
+  const newId = (p: string) => `${p}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  const group = pay ? newId("mg") : undefined;
   const now = new Date().toISOString();
-  const state: JobState = { phase: "prepare", added: { secrets: [] }, round: 0 };
-  const bytes = a.objects.reduce((n, o) => n + (Number(o.bytes) || 0), 0);
-  sql.exec(
-    `INSERT INTO app_move_job (id, app, incarnation, to_company, params, state, status, objects, bytes, files, next_at, started_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, 0, ?, ?)`,
-    id,
-    a.name,
-    a.incarnation,
-    a.to,
-    JSON.stringify(a.params),
-    JSON.stringify(state),
-    a.objects.length,
-    bytes,
-    a.files,
-    now,
-    now
-  );
-  for (const o of a.objects) {
-    sql.exec("INSERT OR IGNORE INTO app_move_job_object (job, env, cls, name, bytes, status) VALUES (?, ?, ?, ?, ?, 'todo')", id, o.env, o.cls, o.name, Number(o.bytes) || 0);
-  }
-  return { job: id };
+  const jobs = list.map((a, i) => {
+    const id = newId("mv");
+    const state: JobState = { phase: "prepare", added: { secrets: [] }, round: 0 };
+    const params: MoveJobParams = group ? { ...a.params, group: { id: group, lead: i === 0, ...(i === 0 ? { pay } : {}) } } : a.params;
+    const bytes = a.objects.reduce((n, o) => n + (Number(o.bytes) || 0), 0);
+    sql.exec(
+      `INSERT INTO app_move_job (id, app, incarnation, to_company, params, state, status, objects, bytes, files, next_at, started_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, 0, ?, ?)`,
+      id,
+      a.name,
+      a.incarnation,
+      a.to,
+      JSON.stringify(params),
+      JSON.stringify(state),
+      a.objects.length,
+      bytes,
+      a.files,
+      now,
+      now
+    );
+    for (const o of a.objects) {
+      sql.exec("INSERT OR IGNORE INTO app_move_job_object (job, env, cls, name, bytes, status) VALUES (?, ?, ?, ?, ?, 'todo')", id, o.env, o.cls, o.name, Number(o.bytes) || 0);
+    }
+    return { job: id, app: a.name };
+  });
+  return { jobs, ...(group ? { group } : {}) };
+}
+
+/** The jobs of a group, its lead first */
+function groupRows(sql: any, group: string): JobRow[] {
+  return ([...sql.exec("SELECT * FROM app_move_job WHERE json_extract(params, '$.group.id') = ? ORDER BY json_extract(params, '$.group.lead') DESC, app", group)] as unknown) as JobRow[];
+}
+
+/** A group as the move tool reports it: by its id, or the latest one here.
+ *  Its status is its jobs' together (they stop, go on and switch as one). */
+export function moveGroupStatus(sql: any, group?: string): Record<string, unknown> | null {
+  if (![...sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'app_move_job'")].length) return null;
+  const id = group || ([...sql.exec("SELECT json_extract(params, '$.group.id') AS g FROM app_move_job WHERE json_extract(params, '$.group.id') IS NOT NULL ORDER BY started_at DESC LIMIT 1")][0] as { g?: string } | undefined)?.g;
+  const rows = id ? groupRows(sql, id) : [];
+  if (!rows.length) return null;
+  const apps = rows.map((r) => moveJobStatus(sql, { job: r.id })!);
+  const status = ["half", "running", "paused", "cancelled"].find((x) => apps.some((a) => a.status === x)) ?? "done";
+  const pay = (JSON.parse(rows[0].params) as MoveJobParams).group?.pay;
+  return { group: id, job: rows[0].id, by: (JSON.parse(rows[0].params) as MoveJobParams).userId, to: rows[0].to_company, status, apps, payments: Object.fromEntries((pay?.accounts ?? []).map((x) => [x.mode, x.accountId])) };
 }
 
 /** The job, as the move tool reports it: by id, or the latest of the app. */
@@ -813,6 +906,7 @@ export function moveJobStatus(sql: any, a: { job?: string; name?: string }): Rec
   const left = r.status === "running" ? moveJobMinutesLeft({ objects: Math.max(0, r.objects - r.objects_done), bytes: Math.max(0, r.bytes - r.bytes_done), files: Math.max(0, r.files - r.files_done), checks: checksAhead(state?.phase, Number(r.objects) || 0, after) }, state?.pace) : null;
   return {
     job: r.id,
+    by: params?.userId,
     app: r.app,
     there: params?.as.name || r.app,
     to: r.to_company,
@@ -824,6 +918,7 @@ export function moveJobStatus(sql: any, a: { job?: string; name?: string }): Rec
     ...(left !== null ? { minutesLeft: left } : {}),
     ...(r.status === "running" && state && readOnlyNow(state, Date.now()) ? { readOnlySince: new Date(readOnlyStart(state)!).toISOString() } : {}),
     ...(r.last_error ? { lastError: String(r.last_error) } : {}),
+    ...(params?.group ? { group: params.group.id, ...(params.group.pay ? { withPayments: true } : {}) } : {}),
     startedAt: r.started_at,
     ...(r.finished_at ? { finishedAt: r.finished_at } : {}),
     ...(r.result ? { result: JSON.parse(r.result) } : {})
@@ -847,6 +942,9 @@ function phaseWords(s: JobState | null, status?: string): string {
     case "prune":
       return "copying the files changed meanwhile";
     case "freeze":
+      // (In a group: the others still copy; writes work)
+      if (!s.freezing && s.gather) return "copied: waiting for the other apps that move with it";
+    // falls through
     case "verify":
       return s.redo?.length ? `read-only: copying again what the last check found (${s.redo.length})` : "read-only for the last check: copying what changed since";
     case "final":
@@ -868,23 +966,33 @@ function phaseWords(s: JobState | null, status?: string): string {
  *  goes, the old app writes again; its next step does it: never written
  *  over by a step in progress). withDomains: its own domains may move now. */
 export function controlMoveJob(sql: any, id: string, what: "resume" | "cancel", o: { withDomains?: boolean } = {}): { ok: true; status: string } | { error: string } {
-  const r = [...sql.exec("SELECT * FROM app_move_job WHERE id = ?", id)][0] as any;
-  if (!r) return { error: "No such move job here." };
-  const state = JSON.parse(r.state) as JobState;
-  const params = JSON.parse(r.params) as MoveJobParams;
+  const asked = [...sql.exec("SELECT * FROM app_move_job WHERE id = ?", id)][0] as any;
+  if (!asked) return { error: "No such move job here." };
+  const group = (JSON.parse(asked.params) as MoveJobParams).group;
+  // (A group stops and goes on as one)
+  const all = (group ? groupRows(sql, group.id) : [asked]).map((r: any) => ({ r, state: JSON.parse(r.state) as JobState, params: JSON.parse(r.params) as MoveJobParams }));
   const now = new Date().toISOString();
-  if (r.status === "half") return { error: `It is half moved and stays so: ${String(r.last_error || "")}` };
+  const half = all.find((x) => x.r.status === "half");
+  if (half) return { error: `It is half moved and stays so: ${String(half.r.last_error || "")}` };
   if (what === "resume") {
-    if (r.status !== "paused") return { ok: true, status: r.status };
-    if (o.withDomains) params.withDomains = true;
-    // Its pace measured anew (not over the pause)
-    state.pace = null;
-    sql.exec("UPDATE app_move_job SET status = 'running', errors_in_row = 0, next_at = 0, params = ?, state = ?, updated_at = ? WHERE id = ?", JSON.stringify(params), JSON.stringify(state), now, id);
-    return { ok: true, status: "running" };
+    let resumed = false;
+    for (const { r, state, params } of all) {
+      // (One still stopping because another stopped: on again once its writes work)
+      const stopping = !!group && r.status === "running" && state.phase === "thaw" && state.thawThen === "paused";
+      if (r.status !== "paused" && !stopping) continue;
+      if (o.withDomains) params.withDomains = true;
+      // Its pace measured anew (not over the pause)
+      state.pace = null;
+      if (stopping) state.thawThen = "running";
+      sql.exec("UPDATE app_move_job SET status = 'running', errors_in_row = 0, next_at = 0, params = ?, state = ?, updated_at = ? WHERE id = ?", JSON.stringify(params), JSON.stringify(state), now, r.id);
+      resumed = true;
+    }
+    return { ok: true, status: resumed ? "running" : asked.status };
   }
-  if (r.status === "done" || r.status === "cancelled") return { error: `It ${r.status === "done" ? "moved already" : "was cancelled already"}.` };
-  if (state.phase === "after" || state.phase === "unmark" || state.fin || state.unmarkThen) return { error: state.unmarkThen?.status === "half" ? "It is half moved and stays so." : "It moved already: only its last steps are left." };
-  sql.exec("UPDATE app_move_job SET cancel = 1, status = 'running', next_at = 0, updated_at = ? WHERE id = ?", now, id);
+  if (asked.status === "done" || asked.status === "cancelled") return { error: `It ${asked.status === "done" ? "moved already" : "was cancelled already"}.` };
+  const over = all.find(({ r, state }) => r.status === "done" || state.phase === "after" || state.phase === "unmark" || state.fin || state.unmarkThen);
+  if (over) return { error: over.state.unmarkThen?.status === "half" ? "It is half moved and stays so." : "It moved already: only its last steps are left." };
+  for (const { r } of all) if (r.status !== "cancelled") sql.exec("UPDATE app_move_job SET cancel = 1, status = 'running', next_at = 0, updated_at = ? WHERE id = ?", now, r.id);
   return { ok: true, status: "cancelling" };
 }
 
@@ -1086,7 +1194,14 @@ class Run {
           more = await this.holdFrozen().catch(() => false);
           throw e;
         });
+      // (in a group by its lead: the others hold still until it is)
+      if (this.others().some((x) => x.state.switching)) {
+        await this.holdFrozen().catch(() => {});
+        this.save({ next_at: Date.now() + MOVE_JOB_LIMITS.groupWaitMs });
+        return;
+      }
       this.cancelAsked();
+      this.groupCheck();
       // Once a minute: both companies locked while it runs (let go when it
       // ends), the target still there (deleted: the job is cancelled, writes
       // work again here, nothing is left there to take away), both still
@@ -1198,6 +1313,89 @@ class Run {
     this.params.targetIncarnation = new Date().toISOString();
     this.params.as = { ...this.params.as, tag: Date.now().toString(36) };
     this.save({ params: JSON.stringify(this.params) });
+  }
+
+  // ----- A group: its jobs stop, freeze and switch as one -----
+
+  /** The other jobs of its group, as they are now */
+  private others(): Run[] {
+    const g = this.params.group;
+    return g ? groupRows(this.d.sql, g.id).filter((r) => r.id !== this.r.id).map((r) => new Run(this.d, r)) : [];
+  }
+
+  /** One of the group stopped: this one too. One that writes again (too
+   *  busy to freeze, its copy started over) while this one is read-only:
+   *  this one writes again too, and they gather again. */
+  private groupCheck(): void {
+    const s = this.state;
+    if (!this.params.group || s.fin || ["after", "unmark", "thaw"].includes(s.phase)) return;
+    const others = this.others();
+    const by = (status: string) => others.find((x) => x.r.status === status);
+    if (by("cancelled")) {
+      this.d.sql.exec("UPDATE app_move_job SET cancel = 1 WHERE id = ?", this.r.id);
+      this.cancelAsked();
+      return;
+    }
+    const stopped = by("paused");
+    if (stopped) throw new Pause(`${stopped.params.name}, which moves together with it, stopped: ${String((stopped.r as any).last_error || "").slice(0, 300)}`);
+    const now = Date.now();
+    const frozen = s.phase === "freeze" ? !!s.freezing : FROZEN.includes(s.phase);
+    const writes = (x: Run) => !FROZEN.includes(x.state.phase) && !((x.state.frozenUntil ?? 0) > now) && !x.state.fin;
+    if (!frozen || !others.some(writes)) return;
+    s.thawFrom = "freeze";
+    s.thawThen = "running";
+    s.phase = "thaw";
+    s.freezing = null;
+    this.save();
+  }
+
+  /** Before its freeze: until all of the group are copied, and each has
+   *  caught up with what was written while it waited. true: freeze now */
+  private gathered(): boolean {
+    const s = this.state;
+    const others = this.others();
+    if (!s.gather) {
+      s.gather = 1;
+      s.gatherAt = Date.now();
+    }
+    if (others.every((x) => !!x.state.gather)) {
+      if (s.gather === 1) {
+        s.gather = 2;
+        if (Date.now() - (s.gatherAt ?? 0) > MOVE_JOB_LIMITS.gatherFreshMs) {
+          s.phase = "scan";
+          s.scan = 0;
+          s.round = Math.max(s.round, MOVE_JOB_LIMITS.rounds - 1);
+          this.save();
+          return false;
+        }
+      }
+      if (others.every((x) => x.state.gather === 2 && (FROZEN.includes(x.state.phase) || (x.state.frozenUntil ?? 0) > Date.now()))) return true;
+    }
+    this.save();
+    this.yieldAt = Date.now() + MOVE_JOB_LIMITS.groupWaitMs;
+    return false;
+  }
+
+  /** Before the switch: until all of the group are read-only and checked,
+   *  with enough of their freeze left; only the lead goes on */
+  private togetherNow(): boolean {
+    const L = MOVE_JOB_LIMITS;
+    const now = Date.now();
+    const wait = () => {
+      this.yieldAt = Date.now() + L.groupWaitMs;
+      return false;
+    };
+    if (!this.params.group!.lead) return wait();
+    const all = [this as Run, ...this.others()];
+    if (!all.every((x) => x.state.phase === "switch" && (x.state.frozenUntil ?? 0) - now > L.switchLeftMs)) return wait();
+    const old = all.filter((x) => now - (x.state.finalAt ?? 0) > L.finalFreshMs && (x.state.finalAgain ?? 0) < 2);
+    for (const x of old) {
+      x.state.finalAgain = (x.state.finalAgain ?? 0) + 1;
+      x.state.phase = "final";
+      x.state.scan = 0;
+      x.save();
+    }
+    return old.length ? wait() : true;
   }
 
   /** One piece of the current phase; false: nothing more in this step. */
@@ -1676,6 +1874,7 @@ class Run {
     const p = this.params;
     const ms = MOVE_JOB_LIMITS.freezeMs;
     if (!s.freezing) {
+      if (this.params.group && !this.gathered()) return (s.phase as Phase) !== "freeze";
       s.freezing = { rid: 0, started: Date.now(), renewal: false, back: "verify" };
       readOnlyOpen(s, s.freezing.started);
     }
@@ -1837,6 +2036,7 @@ class Run {
     const dirty = [...this.d.sql.exec("SELECT rowid AS rid FROM app_move_job_object WHERE job = ? AND status = 'dirty' ORDER BY rowid", this.r.id)].map((o: any) => Number(o.rid));
     if (!dirty.length) {
       s.phase = "switch";
+      s.finalAt = Date.now();
       s.redo = s.redoWhy = null;
       this.save();
       return true;
@@ -1863,80 +2063,203 @@ class Run {
     this.to = to;
   }
 
-  /** Half moved: the domains point at the new copy and couldn't be put
-   *  back. It stays so (nothing undone, nothing copied again): the
-   *  founder turns the old one off. */
-  private async half(why: string): Promise<boolean> {
-    const p = this.params;
+  /** Half moved: the domains (or the payments) point at the new copy and
+   *  couldn't be put back. It stays so (nothing undone, nothing copied
+   *  again): the founder turns the old one off. In a group all of it is
+   *  sent there again (as far as it goes): the account and every app that
+   *  uses it stay on one side. */
+  private async half(why: string): Promise<void> {
     const s = this.state;
-    // The old one off at once (it would write again once the freeze ends)
-    const off = await this.call("src", "outOff", { name: p.name, incarnation: this.r.incarnation, reason: `Half moved to ${this.to?.slug ?? "another company"}: the copy there serves its domains.` });
-    const msg = `Half moved: ${this.there} runs in ${this.to?.slug ?? "the target company"} and its domains point there, but ${why}, and the domains couldn't be switched back. ${
-      isErr(off) ? `Turn the old one off: setAppEnabled {name: "${p.name}", enabled: false, company: "${this.from?.slug ?? this.d.companyId}"} (it couldn't be: ${off.error}).` : `The old one in ${this.from?.slug ?? this.d.companyId} is turned off; delete it there once the new one is checked.`
-    }`;
-    console.error("move job: half moved", this.r.id, why.slice(0, 200));
-    // Its objects' marks back first, then it ends (nothing else happens)
-    s.switching = null;
-    s.phase = "unmark";
-    s.scan = 0;
-    s.unmarkThen = { status: "half", extra: { last_error: msg } };
-    this.save({ last_error: msg });
+    const all = [this as Run, ...this.others()];
+    const paid = !!s.switching?.paidAt;
+    const from = this.from?.slug ?? this.d.companyId;
+    const to = this.to?.slug ?? "the target company";
+    const missing: string[] = [];
+    const notes: string[] = [];
+    let paidThere = paid;
+    if (paid) {
+      const w = s.switching!;
+      const pay = this.params.group!.pay!;
+      const payments = paymentsSwitch(this.d.env, pay, w.paidAt);
+      const db = this.d.env.DB;
+      const g = w.stays ? { ok: false as const, error: w.stays } : await payments.go(true);
+      // (by what is there now, never by an answer that may be lost)
+      paidThere = g.ok || (await paymentsAllAt(db, pay, { id: this.r.to_company }).catch(() => false));
+      if (g.ok || paidThere) await this.paymentsAfter(pay, notes).catch((e: unknown) => missing.push(`the payments' history: ${words(e)}`));
+      else {
+        const there = await paymentsThere(db, pay).catch(() => null);
+        missing.push(`the Stripe account (${there === null ? `where it is couldn't be read` : there ? `not all of it` : `still ${from}'s`}): ${g.error}`);
+        // It stays in the old company, from now on (recorded first: the
+        // events that came meanwhile go to its apps again)
+        if (there === false && !w.stays && (w.tries || 0) + 1 >= 2 * MOVE_JOB_LIMITS.backTries) {
+          w.stays = g.error;
+          this.save();
+        }
+        if (w.stays) await payments.eventsBack().then((r) => !r.ok && missing.push(r.error));
+      }
+      for (const d of [w.domains, ...(w.others ?? [])]) {
+        if (!d || (await domainsMoved(this.d.env.DB, d, { id: this.r.to_company }).catch(() => false))) continue;
+        const r = await applyDomainMove(this.d.env, d, { id: this.d.companyId }, { id: this.r.to_company }).catch((e: unknown) => ({ ok: false as const, error: words(e) }));
+        if (!r.ok) missing.push(`${d.hostnames.map((h) => h.hostname).join(", ") || "its domains"}: ${r.error}`);
+      }
+      // (as with putting it back: a passing error must not leave the account behind)
+      w.tries = (w.tries || 0) + 1;
+      if (missing.length && w.tries < 2 * MOVE_JOB_LIMITS.backTries) {
+        this.save();
+        throw new Error(`${why}, and not all of it could follow to ${to} yet (${missing.join("; ")}): asked again`);
+      }
+    }
+    // The old ones off at once (they would write again once the freeze ends);
+    // all of them before any is written down as half: one cut off here is
+    // done again (switching.half), never some of them half and others not
+    const offs: Awaited<ReturnType<Run["call"]>>[] = [];
+    for (const x of all) offs.push(await x.call("src", "outOff", { name: x.params.name, incarnation: x.r.incarnation, reason: `Half moved to ${this.to?.slug ?? "another company"}: the copy there serves its domains.` }));
+    for (const [i, x] of all.entries()) {
+      const p = x.params;
+      const off = offs[i];
+      const what = paidThere ? "the company's Stripe account and the domains" : "its domains";
+      const text = `Half moved: ${x.there} runs in ${to} and ${what} point there, but ${why}, and ${paid ? "they" : "the domains"} couldn't be switched back. ${
+        isErr(off) ? `Turn the old one off: setAppEnabled {name: "${p.name}", enabled: false, company: "${from}"} (it couldn't be: ${off.error}).` : `The old one in ${from} is turned off; delete it there once the new one is checked.`
+      }${missing.length ? ` Not there: ${missing.join("; ")}.` : ""}${notes.length ? ` ${notes.join(" ")}` : ""}`.slice(0, 1_500);
+      console.error("move job: half moved", x.r.id, why.slice(0, 200));
+      // Its objects' marks back first, then it ends (nothing else happens)
+      x.state.switching = null;
+      x.state.phase = "unmark";
+      x.state.scan = 0;
+      x.state.unmarkThen = { status: "half", extra: { last_error: text } };
+      x.save({ last_error: text, next_at: 0 });
+    }
+  }
+
+  /** The old apps are in the trash (a step cut off after it; in a group
+   *  they go together): it switched, each on to its last steps */
+  private async switchedAlready(all: Run[] = [this]): Promise<boolean> {
+    const here = await Promise.all(all.map(async (x) => !!(await x.must("src", "outHas", { name: x.params.name, incarnation: x.r.incarnation })).here));
+    if (here.every(Boolean)) return false;
+    // (outFinishAll takes all or none; cut off in between, the rest goes now)
+    const left = all.filter((_, i) => here[i]);
+    if (left.length) {
+      if (!this.from || !this.to) await this.companies();
+      for (const x of left) [x.from, x.to] = [this.from, this.to];
+      await this.must("src", "outFinishAll", { apps: left.map((x) => x.finishArgs({ domains: null, served: [], signupsAfter: x.state.tail?.hi ?? 0, fingerprint: "" })), rest: true });
+    }
+    for (const x of all) {
+      const t = [...this.d.sql.exec("SELECT id FROM trash WHERE kind = 'app' AND name = ? ORDER BY deleted_at DESC LIMIT 1", x.params.name)][0] as { id: string } | undefined;
+      x.moved({ trashId: t?.id || "" }, this.state.switching?.paidAt);
+    }
     return true;
   }
 
-  /** The old app is in the trash: it switched, on to its last steps */
-  private async switchedAlready(): Promise<boolean> {
+  /** It switched: on to its last steps */
+  private moved(fin: { trashId: string; documentsTrashId?: string; lateRows?: string }, paidAt?: string) {
     const s = this.state;
-    const here = await this.must("src", "outHas", { name: this.params.name, incarnation: this.r.incarnation });
-    if (here.here) return false;
-    const t = [...this.d.sql.exec("SELECT id FROM trash WHERE kind = 'app' AND name = ? ORDER BY deleted_at DESC LIMIT 1", this.params.name)][0] as { id: string } | undefined;
-    s.fin = { trashId: t?.id || "", readOnlySeconds: readOnlySecondsOf(s) };
+    if (paidAt) s.paidAt = paidAt;
     s.switching = null;
+    s.tail = null;
+    s.fin = {
+      trashId: String(fin.trashId),
+      ...(fin.documentsTrashId ? { documentsTrashId: String(fin.documentsTrashId) } : {}),
+      ...(fin.lateRows ? { lateRows: String(fin.lateRows) } : {}),
+      readOnlySeconds: readOnlySecondsOf(s)
+    };
     s.phase = "after";
     s.afterStep = 0;
-    this.save();
-    return true;
+    s.scan = 0;
+    this.save({ next_at: 0 });
   }
 
   /** A switch that began and didn't end well: it happened after all (on to
-   *  its last steps), or its domains are back at the old company ("back"),
-   *  or they can't be (half moved). Where they are not known: an error,
-   *  tried again until it is (step). */
+   *  its last steps), or its domains and payments are back at the old
+   *  company ("back"), or they can't be (half moved). Where they are not
+   *  known: an error, tried again until it is (step). */
   private async settle(why: string): Promise<"back" | "moved" | "half"> {
     const s = this.state;
-    if (await this.switchedAlready()) return "moved";
-    const back = await undoDomainMove(this.d.env, s.switching!.domains, { id: this.d.companyId }, { id: this.r.to_company });
-    if (!back.ok) {
-      if (back.unknown) throw new Error(`${why}, and where its domains point couldn't be read (${back.error}): asked again`);
+    const w = s.switching!;
+    const all = [this as Run, ...this.others()];
+    if (await this.switchedAlready(all)) return "moved";
+    // It stays there (decided before a step was cut off): the rest of that
+    if (w.half) {
       await this.companies().catch(() => {});
-      await this.half(`${why} (${back.error})`);
+      await this.half(w.half);
+      return "half";
+    }
+    const db = this.d.env.DB;
+    const [from, to] = [{ id: this.d.companyId }, { id: this.r.to_company }];
+    const plans = [w.domains, ...(w.others ?? [])].filter((d): d is DomainMovePlan => !!d);
+    const pay = w.paidAt ? this.params.group!.pay! : null;
+    // Whether any of it got there at all, recorded before it goes back: the
+    // new copies were live then, so all is copied again (copyAgain)
+    if (!w.was) {
+      try {
+        const there = [...(await Promise.all(plans.map((d) => domainsMoved(db, d, to)))), pay ? await paymentsThere(db, pay) : false];
+        if (there.some(Boolean)) {
+          w.was = true;
+          this.save();
+        }
+      } catch (e) {
+        throw new Error(`${why}, and where its domains${pay ? " or payments" : ""} point couldn't be read (${words(e)}): asked again`);
+      }
+    }
+    let bad = "";
+    let unknown = false;
+    const note = (r: { ok: true } | { ok: false; error: string; unknown?: true }) => {
+      if (r.ok) return;
+      bad ||= r.error;
+      unknown ||= !!r.unknown;
+    };
+    // (The payments first: while they can't go back, the domains stay with them)
+    const payments = pay ? paymentsSwitch(this.d.env, pay, w.paidAt) : null;
+    if (payments) note(await payments.accountBack());
+    if (!bad) for (const d of plans) note(await undoDomainMove(this.d.env, d, from, to));
+    // (What came meanwhile, sent again to the apps here: only once all is
+    // back. A half move sends the account there again, its events as they are)
+    if (!bad && payments) note(await payments.eventsBack());
+    if (unknown) throw new Error(`${why}, and where its domains${pay ? " or payments" : ""} point couldn't be read (${bad}): asked again`);
+    if (bad) {
+      // Asked a few times: a passing error must not leave it half
+      w.tries = (w.tries || 0) + 1;
+      if (w.tries < MOVE_JOB_LIMITS.backTries) {
+        this.save();
+        throw new Error(`${why}, and it couldn't be put back yet (${bad}): asked again`);
+      }
+      // (recorded first: from here it is never put back)
+      w.half = `${why} (${bad})`.slice(0, 600);
+      this.save();
+      await this.companies().catch(() => {});
+      await this.half(w.half);
       return "half";
     }
     // Off there again, whatever comes next (a pause, a freeze that ended):
     // never two live copies. Not there (its copy or its company went): fine
-    if (await this.d.env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?`).bind(this.r.to_company).first()) {
-      const off = await this.call("dst", "inUndoSwitch", { name: this.there, incarnation: this.params.targetIncarnation, tail: s.tail ?? null });
-      if (isErr(off) && !COPY_GONE.test(off.error)) throw new Error(`${why}, and the new copy couldn't be turned off (${off.error}): asked again`);
-      // (its copy there is gone: keepTarget begins a new one)
-      if (isErr(off)) {
-        s.phase = "final";
-        s.keptAt = 0;
+    if (await this.d.env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?`).bind(this.r.to_company).first())
+      for (const x of all) {
+        const off = await x.unready();
+        if (isErr(off) && !COPY_GONE.test(off.error)) throw new Error(`${why}, and the new copy couldn't be turned off (${off.error}): asked again`);
+        // (its copy there is gone: keepTarget begins a new one)
+        if (isErr(off)) {
+          x.state.phase = "final";
+          x.state.keptAt = 0;
+        }
       }
+    for (const x of all) {
+      x.state.holding = null;
+      x.save();
     }
     s.switching = null;
-    s.holding = null;
     this.save();
+    if (w.was) for (const x of all) x.copyAgain(why);
     return "back";
   }
 
-  /** While where a switch ended isn't known, the old app stays read-only:
+  /** While where a switch ended isn't known, the old app stays read-only (in a
+   *  group each of them, in its own step):
    *  its freeze renewed before it ends, a batch at a time. (One that ended
    *  all the same: frozenUntil stays past, so all is checked again.)
    *  true: there is more to renew. */
   private async holdFrozen(): Promise<boolean> {
     const s = this.state;
     const L = MOVE_JOB_LIMITS;
-    if (!s.switching || !s.frozenUntil || (!s.holding && s.frozenUntil - Date.now() >= L.renewMs)) return false;
+    if (!s.frozenUntil || (!s.holding && s.frozenUntil - Date.now() >= L.renewMs)) return false;
     s.holding ??= { rid: 0, started: Date.now() };
     for (;;) {
       const list = this.batch("1 = 1", s.holding.rid);
@@ -1951,20 +2274,52 @@ class Run {
     return false;
   }
 
-  private async switchOver(): Promise<boolean> {
+  /** The new copy was live for a moment: a visitor or one of Stripe's
+   *  events may have written there, and the old app gets that event again.
+   *  All its objects are copied from the start, in the background (writes
+   *  work again meanwhile); the second time it stops instead. */
+  private copyAgain(why: string) {
+    const s = this.state;
+    s.undone = (s.undone || 0) + 1;
+    this.d.sql.exec("UPDATE app_move_job_object SET status = 'dirty' WHERE job = ? AND status IN ('ok', 'copied')", this.r.id);
+    s.thawFrom = "objects";
+    s.thawThen = s.undone >= MOVE_JOB_LIMITS.undoTries ? "paused" : "running";
+    s.phase = "thaw";
+    s.freezing = s.cur = s.tried = s.holding = null;
+    s.lastDirty = undefined;
+    s.round = 0;
+    this.save({ last_error: `the switch was undone: ${why}`.slice(0, 500), next_at: 0 });
+  }
+
+  private finishArgs(r: Ready): Record<string, unknown> {
+    const p = this.params;
+    return {
+      name: p.name,
+      incarnation: this.r.incarnation,
+      toSlug: this.to!.slug + (p.as.name !== p.name ? ` as ${p.as.name}` : ""),
+      toName: this.to!.name,
+      signupsAfter: r.signupsAfter,
+      fingerprint: r.fingerprint,
+      as: p.as,
+      renamed: p.renamed,
+      frozenAlready: true
+    };
+  }
+
+  /** What its switch put there goes; the copy waits again */
+  private unready() {
+    return this.call("dst", "inUndoSwitch", { name: this.there, incarnation: this.params.targetIncarnation, tail: this.state.tail ?? null });
+  }
+
+  /** Right before the switch: its domains' plan, the rest of its rows
+   *  there, its files counted, the copy turned on. null: back to an
+   *  earlier phase (something new); an error leaves nothing there. */
+  private async ready(): Promise<Ready | null> {
     const s = this.state;
     const p = this.params;
     const sql = this.d.sql;
-    if (!this.left() || Date.now() - this.started > MOVE_JOB_LIMITS.stepMs / 3) {
-      // A step of its own (it needs its time)
-      this.yieldAt = Date.now();
-      return false;
-    }
-    await this.companies();
     const from = this.from!;
     const to = this.to!;
-    // It switched already (a step cut off after it): on to the rest
-    if (await this.switchedAlready()) return true;
     // Its own domains: they switch with it (withDomains), else it waits for that
     const { hosts, served } = await appServes(this.d.env.DB, from.id, p.name);
     // ... and those it added for its own users (app-user-domains.ts): they always go along
@@ -1979,7 +2334,7 @@ class Run {
       s.phase = "freeze";
       s.freezing = null;
       this.save();
-      return true;
+      return null;
     }
     let domains: DomainMovePlan | null = null;
     if (served.length || userHost) {
@@ -1991,39 +2346,164 @@ class Run {
     await this.must("dst", "inUndoSwitch", { name: this.there, incarnation: p.targetIncarnation, tail: s.tail ?? null });
     s.tail = { lo: Number((await this.must("dst", "inSignupsMax", { name: this.there })).max) || 0 };
     this.save();
-    const undo = () => this.call("dst", "inUndoSwitch", { name: this.there, incarnation: p.targetIncarnation, tail: s.tail ?? null });
     // The rest of its rows: documents, sign-ups, visits
     let cursor: unknown = [MOVE_ROWS_FIRST, 0];
     let signupsAfter = 0;
-    try {
-      for (let i = 0; cursor; i++) {
-        if (i >= 20_000) throw new Error(`${p.name} has more rows than a move copies.`);
-        const text = await this.must("src", "outRows", { name: p.name, incarnation: this.r.incarnation, cursor, as: p.as });
-        const page = JSON.parse(text as string) as { rows: { table: string; rows: { id?: number }[] }[]; cursor: unknown };
-        for (const g of page.rows) if (g.table === "static_signup") for (const r of g.rows) signupsAfter = Math.max(signupsAfter, Number(r.id) || 0);
-        await this.must("dst", "inRows", { name: this.there, text });
-        cursor = page.cursor;
-      }
-      s.tail = { lo: s.tail!.lo, hi: Number((await this.must("dst", "inSignupsMax", { name: this.there })).max) || 0 };
+    for (let i = 0; cursor; i++) {
+      if (i >= 20_000) throw new Error(`${p.name} has more rows than a move copies.`);
+      const text = await this.must("src", "outRows", { name: p.name, incarnation: this.r.incarnation, cursor, as: p.as });
+      const page = JSON.parse(text as string) as { rows: { table: string; rows: { id?: number }[] }[]; cursor: unknown };
+      for (const g of page.rows) if (g.table === "static_signup") for (const r of g.rows) signupsAfter = Math.max(signupsAfter, Number(r.id) || 0);
+      await this.must("dst", "inRows", { name: this.there, text });
+      cursor = page.cursor;
+    }
+    s.tail = { lo: s.tail!.lo, hi: Number((await this.must("dst", "inSignupsMax", { name: this.there })).max) || 0 };
+    this.save();
+    // Its files all there (a last pass after the switch copies the rest)
+    // (only those written before the last short pass began: what was written
+    // since comes with the pass after the switch; an app that writes all
+    // the time would never have them all here at once)
+    const [have, want] = await Promise.all([this.must("dst", "filesSize", { name: this.there }), this.must("src", "filesSize", { name: p.name, ...(s.sinceFrom ? { before: s.sinceFrom } : {}) })]);
+    if (have.files < want.files) {
+      s.phase = "delta";
+      s.filesCursor = null;
+      s.filesSince = null;
       this.save();
-      // Its files all there (a last pass after the switch copies the rest)
-      // (only those written before the last short pass began: what was written
-      // since comes with the pass after the switch; an app that writes all
-      // the time would never have them all here at once)
-      const [have, want] = await Promise.all([this.must("dst", "filesSize", { name: this.there }), this.must("src", "filesSize", { name: p.name, ...(s.sinceFrom ? { before: s.sinceFrom } : {}) })]);
-      if (have.files < want.files) {
+      return null;
+    }
+    await this.must("dst", "inEnable", { name: this.there, off: p.off, alarms: [], from: this.d.companyId, fromApp: p.name, source: this.r.incarnation, restarted: true });
+    return { domains, served, signupsAfter, fingerprint: plan.fingerprint };
+  }
+
+  /** The payments' plan as it is right before the switch: nothing that
+   *  would have refused it came meanwhile, and no app here uses the account
+   *  that doesn't go along */
+  private async paymentsReady(all: Run[]): Promise<PaymentsMovePlan> {
+    const users = await this.must("src", "stripeApps");
+    const goes = new Set(all.map((x) => x.params.name));
+    const plan = await planPaymentsMove(this.d.env, {
+      from: this.from!,
+      to: this.to!,
+      owner: this.params.userId,
+      apps: all.map((x) => ({ app: x.params.name, as: x.there })),
+      staying: (users.apps as string[]).filter((n) => !goes.has(n)),
+      linksStaying: [],
+      uses: true
+    });
+    if ("error" in plan) throw new Pause(`its payments can't go along now: ${plan.error}`);
+    // What the founder agreed to: these accounts, not others linked since
+    const ids = (x: PaymentsMovePlan) => x.accounts.map((a) => `${a.mode} ${a.accountId}`).sort().join();
+    if (ids(plan) !== ids(this.params.group!.pay!)) throw new Pause(`the company's Stripe accounts changed since the move began: cancel it and move again.`);
+    this.params.group!.pay = plan;
+    this.save({ params: JSON.stringify(this.params) });
+    return plan;
+  }
+
+  /** After the switch: the account's history under the new company (Stripe's
+   *  events still due go by it: an error is tried again), the old company's
+   *  keys forgotten (revoked at the switch), Stripe's tag */
+  private async paymentsAfter(pay: PaymentsMovePlan, warnings: string[]): Promise<void> {
+    // (Since a little before it: an event of that moment that no app got)
+    const at = Date.parse(this.state.paidAt ?? this.state.switching?.paidAt ?? this.r.started_at);
+    await movePaymentsHistory(this.d.env, pay, new Date(at - 10 * 60_000).toISOString());
+    const users = await this.call("src", "stripeApps");
+    // (Not the moved ones: half moved, their old copies are still there)
+    const began = isErr(users) ? [] : (users.apps as string[]).filter((n) => !pay.apps.some((a) => a.app === n));
+    if (began.length) warnings.push(`${began.join(", ")} in ${pay.from.slug} began to use its Stripe account as it moved, and stayed: move ${began.length === 1 ? "it" : "them"} to ${pay.to.slug} too, or set up payments again in ${pay.from.slug} (setupPayments).`);
+    const gone = await this.call("src", "stripeMoved", { modes: pay.accounts.map((x) => x.mode), gone: true });
+    if (isErr(gone)) warnings.push(`${pay.from.slug} still keeps its old payment keys (they no longer work): its own new Stripe setup may fail until support clears them.`);
+    const untagged = await retagAccounts(this.d.env, pay);
+    if (untagged.length) warnings.push(`Stripe still tags ${untagged.join(", ")} with ${pay.from.slug} (it works as it is; a new Stripe setup in ${pay.from.slug} may find it again: write to support then).`);
+  }
+
+  private async switchOver(): Promise<boolean> {
+    const s = this.state;
+    const sql = this.d.sql;
+    const group = this.params.group;
+    if (!this.left() || Date.now() - this.started > MOVE_JOB_LIMITS.stepMs / 3) {
+      // A step of its own (it needs its time)
+      this.yieldAt = Date.now();
+      return false;
+    }
+    await this.companies();
+    const from = this.from!;
+    const to = this.to!;
+    // It switched already (a step cut off after it): on to the rest
+    // (a group's switch is always recorded first: settle)
+    if (!group && (await this.switchedAlready())) return true;
+    if (group && !this.togetherNow()) return false;
+    const all = [this as Run, ...this.others()];
+    for (const x of all) [x.from, x.to] = [from, to];
+    const undo = () => Promise.all(all.map((x) => x.unready()));
+    const ready: Ready[] = [];
+    let pay: PaymentsMovePlan | null = null;
+    let fins: { trashId: string; documentsTrashId?: string; lateRows?: string }[];
+    try {
+      if (group) pay = await this.paymentsReady(all);
+      let again = false;
+      for (let i = 0; i < all.length && !again; i += 3) {
+        // (Each one's outcome waited for: none still puts things there while they are undone)
+        const got = await Promise.allSettled(all.slice(i, i + 3).map((x) => x.ready()));
+        const bad = got.findIndex((g) => g.status === "rejected");
+        if (bad >= 0) {
+          const e = (got[bad] as PromiseRejectedResult).reason;
+          const app = all[i + bad].params.name;
+          throw all.length === 1 ? e : e instanceof Pause ? new Pause(`${app}: ${e.message}`) : new Error(`${app}: ${words(e)}`);
+        }
+        for (const g of got) {
+          const v = (g as PromiseFulfilledResult<Ready | null>).value;
+          if (v) ready.push(v);
+          else again = true;
+        }
+      }
+      if (again) {
         await undo();
-        s.phase = "delta";
-        s.filesCursor = null;
-        s.filesSince = null;
-        this.save();
+        if (s.phase === "freeze") return true;
         this.yieldAt = Date.now();
         return false;
       }
-      await this.must("dst", "inEnable", { name: this.there, off: p.off, alarms: [], from: this.d.companyId, fromApp: p.name, source: this.r.incarnation, restarted: true });
+      // An address given to one while its rows were copied isn't in the plan: from the start again, with it
+      for (const [i, x] of all.entries()) {
+        const now = (await appServes(this.d.env.DB, from.id, x.params.name)).served;
+        if (now.join() !== ready[i].served.join()) throw new Error(`${all.length > 1 ? `${x.params.name}: ` : ""}its domains changed meanwhile (${now.join(", ") || "none"} now)`);
+        // What would refuse the old copy's end is asked before anything switches, not after
+        await x.must("src", "outReady", { name: x.params.name, incarnation: x.r.incarnation, fingerprint: ready[i].fingerprint });
+      }
+      // Another app may have begun to use the account while they got ready
+      if (group) pay = await this.paymentsReady(all);
       // A cancel asked meanwhile: it stops here, before anything switches
-      if (([...sql.exec("SELECT cancel FROM app_move_job WHERE id = ?", this.r.id)][0] as any)?.cancel) throw new Error("cancelled");
+      if (all.some((x) => ([...sql.exec("SELECT cancel FROM app_move_job WHERE id = ?", x.r.id)][0] as any)?.cancel)) throw new Error("cancelled");
+      const domains = ready.map((r) => r.domains);
+      if (pay || domains.some(Boolean)) {
+        // Recorded before they switch: a step cut off after it puts them back first (settle)
+        const others = domains.slice(1).filter((d): d is DomainMovePlan => !!d);
+        s.switching = { domains: domains[0], ...(others.length ? { others } : {}), ...(pay ? { paidAt: new Date().toISOString() } : {}) };
+        this.save();
+      }
+      if (pay) {
+        const g = await paymentsSwitch(this.d.env, pay, s.switching!.paidAt).go(true);
+        if (!g.ok) throw new Error(g.error);
+        // The apps' keys and signing secrets there now, before Stripe's next event
+        const modes = pay.accounts.map((x) => x.mode);
+        for (const x of all) {
+          const r = await x.call("dst", "stripeMoved", { modes, name: x.there });
+          const missing = isErr(r) ? [r.error] : ((r?.errors ?? []) as string[]);
+          if (missing.length) (x.state.warnings ??= []).push(`Its payment keys in ${to.slug} aren't made yet (${missing.join("; ").slice(0, 200)}): its next request makes them.`);
+        }
+      }
+      for (const d of domains) {
+        const r = d ? await applyDomainMove(this.d.env, d, from, to) : { ok: true as const };
+        if (!r.ok) throw new Error(`its domains couldn't switch (${r.error})`);
+      }
+      if (domains.some(Boolean)) {
+        const wait = MOVE_SWITCH.waitMs ?? EDGE_LIMITS.hostMs + EDGE_LIMITS.freshMs + 1_000;
+        if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      }
+      const fin = all.length > 1 ? await this.call("src", "outFinishAll", { apps: all.map((x, i) => x.finishArgs(ready[i])) }) : await this.call("src", "outFinish", this.finishArgs(ready[0]));
+      if (isErr(fin)) throw new Error(`the old cop${all.length > 1 ? "ies" : "y"} couldn't be put away (${fin.error})`);
+      fins = all.length > 1 ? fin.done : [fin];
     } catch (e) {
+      if (s.switching && (await this.settle(words(e))) !== "back") return true;
       await undo();
       if (words(e) === "cancelled") {
         this.cancelAsked();
@@ -2031,49 +2511,8 @@ class Run {
       }
       throw e;
     }
-    let fin: any;
-    try {
-      // An address given to it while its rows were copied isn't in the plan: from the start again, with it
-      const now = (await appServes(this.d.env.DB, from.id, p.name)).served;
-      if (now.join() !== served.join()) throw new Error(`its domains changed meanwhile (${now.join(", ") || "none"} now)`);
-      if (domains) {
-        // Recorded before they switch: a step cut off after it puts them back first (settle)
-        s.switching = { domains };
-        this.save();
-        const d = await applyDomainMove(this.d.env, domains, from, to);
-        if (!d.ok) throw new Error(`its domains couldn't switch (${d.error})`);
-        const wait = MOVE_SWITCH.waitMs ?? EDGE_LIMITS.hostMs + EDGE_LIMITS.freshMs + 1_000;
-        if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-      }
-      fin = await this.call("src", "outFinish", {
-        name: p.name,
-        incarnation: this.r.incarnation,
-        toSlug: to.slug + (p.as.name !== p.name ? ` as ${p.as.name}` : ""),
-        toName: to.name,
-        signupsAfter,
-        fingerprint: plan.fingerprint,
-        as: p.as,
-        renamed: p.renamed,
-        frozenAlready: true
-      });
-      if (isErr(fin)) throw new Error(`the old copy couldn't be put away (${fin.error})`);
-    } catch (e) {
-      if (s.switching && (await this.settle(words(e))) !== "back") return true;
-      await undo();
-      throw e;
-    }
-    s.switching = null;
-    s.tail = null;
-    s.fin = {
-      trashId: String(fin.trashId),
-      ...(fin.documentsTrashId ? { documentsTrashId: String(fin.documentsTrashId) } : {}),
-      ...(fin.lateRows ? { lateRows: String(fin.lateRows) } : {}),
-      readOnlySeconds: readOnlySecondsOf(s)
-    };
-    s.phase = "after";
-    s.afterStep = 0;
-    s.scan = 0;
-    this.save();
+    const paidAt = s.switching?.paidAt;
+    all.forEach((x, i) => x.moved(fins[i], paidAt));
     return true;
   }
 
@@ -2083,6 +2522,12 @@ class Run {
     const s = this.state;
     const p = this.params;
     const warnings = (s.warnings ??= []);
+    // Its payments' history first: Stripe's events still due go by it
+    if (p.group?.pay && !s.payDone) {
+      await this.paymentsAfter(p.group.pay, warnings);
+      s.payDone = true;
+      this.save();
+    }
     if ((s.afterStep || 0) === 0) {
       await this.must("dst", "inDone", { name: this.there });
       if (p.renamed) {
@@ -2139,6 +2584,7 @@ class Run {
       moves: p.moves,
       ...(p.stays.length ? { stays: p.stays } : {}),
       ...(p.after.length ? { after: p.after } : {}),
+      ...(p.group?.pay ? { payments: Object.fromEntries(p.group.pay.accounts.map((x) => [x.mode, x.accountId])) } : {}),
       readOnlySeconds: s.fin?.readOnlySeconds ?? 0,
       ...(warnings.length ? { warnings } : {}),
       oldCopy: `In ${from?.slug ?? "the old company"}'s trash for ${TRASH_DAYS} days (trash id ${s.fin?.trashId}${s.fin?.documentsTrashId ? `, its documents ${s.fin.documentsTrashId}` : ""}): restoreFromTrash there brings the old copy back, turned off.`,
@@ -2213,6 +2659,7 @@ class Run {
     if (s.cur?.frozen) s.cur = null;
     s.redo = s.redoWhy = null;
     s.finalPasses = 0;
+    s.gather = s.finalAgain = 0;
     // A cancel asked while it stopped: cancelled, not paused
     const asked = !!([...sql.exec("SELECT cancel FROM app_move_job WHERE id = ?", this.r.id)][0] as any)?.cancel;
     const then = asked ? "cancelled" : s.thawThen || "paused";

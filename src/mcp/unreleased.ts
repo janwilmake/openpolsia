@@ -52,7 +52,7 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   createCompany: { properties: ["region"] },
   // A whole company into another one, by a script (mcp-move-company.ts;
   // skills/start-my-business/move-company.md)
-  moveToCompany: { tool: "move", values: { kind: ["company"] } },
+  moveToCompany: { tool: "move", values: { kind: ["company", "payments"] } },
   // Who liked and reposted an X post (x-engagement.ts; #869). Released: the
   // /social page says it too (pages/capabilities.ts: X's note, "Numbers per post")
   socialMedia: { values: { action: ["engagement"] }, tools: { postEngagement: "engagement" } },
@@ -129,7 +129,9 @@ export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
   // A domain takes its email and "*" along, an app its catch-all (domain-manage.ts)
   moveToCompany: [
     ['its email setup and "*" go along. app', "not while the company's email or \"*\" runs on it. app"],
-    ["its own domains (also a catch-all *.example.com) move with it", "its own domains move with it"]
+    ["its own domains (also a catch-all *.example.com) move with it", "its own domains move with it"],
+    // The Stripe account with every app that uses it
+    [' Several apps use it: kind "payments" (name: the company) moves it with all of them at once. ', " "]
   ],
   // The skill for the computer
   readSkill: [[", edit-video. Without skill", ". Without skill"]],
@@ -189,6 +191,8 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
   "start-my-business/account-and-team.md": [
     // A domain takes its "*" along, an app its catch-all (domain-manage.ts)
     ["and its email setup and \"*\" (no new verification; mail history stays).", "and its email setup (no new verification; mail history stays), not while \"*\" runs on it (the answer says what to do instead)."],
+    // A background move takes the Stripe account along (app-move-job.ts)
+    ["With the phone it moves in the call.", "With the phone or Stripe payments it moves in the call."],
     ["needs withDomains: true: they all move at the switch (a catch-all too), and", "needs withDomains: true: they all move at the switch, and"],
     ["- `manageTeam inviteLink`: \"add my friend\" without an email. For one person, or a few (`several` true, at most 10), always members; the founder sends it from the answer's share page. No question first; say what friends will see. The founder gets an email when someone joins. `revoke` with the link's id (`team` invites) withdraws it.\n", ""],
     ["- Before an invite by email: not told", "- Before an invite: not told"]

@@ -11,7 +11,7 @@ import { companyLeft, companySecretsIn, companySecretsOut, docsIn, docsOut, move
 import { MoveInSteps, MoveOutSteps, moveUsageReport } from "../capabilities/hosting/app-move-steps";
 import { copyBeat } from "../capabilities/hosting/app-move-copy";
 import { REPLY_COPY_SQL } from "../capabilities/email/mail";
-import { controlMoveJob, freezeSome, intoError, keepCopy, moveJobStatus, objectWatch, pruneFilesPage, restartCopy, signupsMax, startMoveJob, thawSome, undoSwitch } from "../capabilities/hosting/app-move-job";
+import { controlMoveJob, freezeSome, intoError, keepCopy, moveGroupStatus, moveJobStatus, objectWatch, pruneFilesPage, restartCopy, signupsMax, startMoveJob, startMoveJobs, thawSome, undoSwitch } from "../capabilities/hosting/app-move-job";
 
 export interface MoveStepDeps {
   apps: CompanyApps;
@@ -80,6 +80,16 @@ async function moveStepOf(d: MoveStepDeps, step: string, a: Record<string, any>)
       return wrote(
         await out.finish(s(a.name), s(a.incarnation), { slug: s(a.toSlug), name: s(a.toName) }, Number(a.signupsAfter) || 0, s(a.fingerprint), a.renamed === true ? as : undefined, a.frozenAlready === true)
       );
+    case "outReady":
+      return read(await out.refusal(s(a.name), s(a.incarnation), s(a.fingerprint)));
+    // A group of background moves: all their old copies, or none
+    case "outFinishAll":
+      return wrote(
+        await out.finishAll(
+          (Array.isArray(a.apps) ? a.apps : []).map((x: any) => ({ name: s(x.name), incarnation: s(x.incarnation), to: { slug: s(x.toSlug), name: s(x.toName) }, signupsAfter: Number(x.signupsAfter) || 0, fingerprint: s(x.fingerprint) })),
+          a.rest === true
+        )
+      );
     // A half moved app's old copy, turned off (the founder may turn it on or delete it)
     case "outOff": {
       if (!apps.moveOut.has(s(a.name), s(a.incarnation))) return read({ error: `${s(a.name)} isn't here.` });
@@ -98,17 +108,26 @@ async function moveStepOf(d: MoveStepDeps, step: string, a: Record<string, any>)
     case "outThawSome":
       return read(await thawSome(apps.moveOut, s(a.name), objectsOf(a.objects), a.last === true));
     // A background move (app-move-job.ts) starts, goes on or stops: then the alarm runs its steps
-    case "jobStart": {
-      const plan = await out.plan(s(a.name));
-      if ("error" in plan) return read(plan);
-      if (plan.incarnation !== s(a.incarnation)) return read({ error: `${s(a.name)} changed meanwhile: try again.` });
-      const why = await jobRefusal(apps, plan.name, plan.objects.length);
-      if (why) return read({ error: why });
+    // (jobStartAll: several that switch together with the company's own Stripe account, all started or none)
+    case "jobStart":
+    case "jobStartAll": {
+      const jobs = [];
+      for (const x of step === "jobStart" ? [a] : (a.apps as Record<string, any>[])) {
+        const plan = await out.plan(s(x.name));
+        if ("error" in plan) return read(plan);
+        if (plan.incarnation !== s(x.incarnation)) return read({ error: `${s(x.name)} changed meanwhile: try again.` });
+        const why = await jobRefusal(apps, plan.name, plan.objects.length);
+        if (why) return read({ error: why });
+        jobs.push({ name: plan.name, incarnation: plan.incarnation, to: s(a.to), params: x.params, objects: plan.objects, files: Number(x.files) || 0 });
+      }
       apps.moveOut.jobs = true;
-      const started = startMoveJob(apps.moveOut.p.sql, { name: plan.name, incarnation: plan.incarnation, to: s(a.to), params: a.params, objects: plan.objects, files: Number(a.files) || 0 }, (n) => apps.moveOut.isMoving(n));
+      const held = (n: string) => apps.moveOut.isMoving(n);
+      const started = step === "jobStart" ? startMoveJob(apps.moveOut.p.sql, jobs[0], held) : startMoveJobs(apps.moveOut.p.sql, jobs, held, a.pay);
       apps.moveOut.p.wake?.();
       return wrote(started);
     }
+    case "jobGroup":
+      return read(moveGroupStatus(apps.moveOut.p.sql, a.group ? s(a.group) : undefined));
     case "jobStatus":
       return read(moveJobStatus(apps.moveOut.p.sql, { job: a.job ? s(a.job) : undefined, name: s(a.name) }));
     case "jobResume":
