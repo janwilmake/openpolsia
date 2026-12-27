@@ -5109,8 +5109,10 @@ await groupTest("payments with several apps, half moved and the account can't fo
     w.db.exec("CREATE TRIGGER IF NOT EXISTS no_go BEFORE UPDATE OF company_id ON stripe_account WHEN OLD.company_id = 'c1' BEGIN SELECT RAISE(ABORT, 'locked'); END");
     return { error: "busy" };
   });
+  eventThere(w, "evt_meanwhile");
   const g = await runGroup(w, { stop: isHalf });
   assert.equal(sides(w).accounts, "c1");
+  assert.deepEqual([...new Set(statusOf(w, "evt_meanwhile").map((x: any) => x.company_id))], ["c1"], "its events stay with it");
   for (const x of g.apps) {
     assert.match(x.lastError, /runs in beta and its domains point there/);
     assert.match(x.lastError, /Not there: the Stripe account \(still acme's\)/);
@@ -5141,6 +5143,22 @@ await groupTest("payments with several apps, refunds around the switch: counted 
   const done = await runGroup(w);
   assert.equal(done.status, "done", JSON.stringify(done));
   assert.deepEqual(refundedOf(w), { company_id: "c2", refunded: 499 });
+});
+
+await groupTest("payments with several apps, a refund that failed since and Stripe doesn't answer about: the move ends all the same", async (w) => {
+  oldCharge(w);
+  chargeEvent(w, "evt_z", 499);
+  w.db.prepare("INSERT INTO stripe_event (id, mode, type, company_id, payload, received_at, fanned_out) VALUES ('evt_failed', 'live', 'refund.failed', 'c1', ?, ?, 1)").run(JSON.stringify({ id: "evt_failed", type: "refund.failed", account: "acct_live1", data: { object: { object: "refund", charge: "ch_old" } } }), new Date().toISOString());
+  const real = globalThis.fetch;
+  let asked = 0;
+  globalThis.fetch = (async (u: any, i: any) => (/\/v1\/charges\/ch_old/.test(String(u?.url ?? u)) ? (asked++, new Response(JSON.stringify({ error: { message: "No such charge" } }), { status: 404 })) : real(u, i))) as typeof fetch;
+  try {
+    const done = await runGroup(w);
+    assert.equal(done.status, "done", JSON.stringify(done));
+    assert.ok(asked > 0 && asked < 5, String(asked));
+  } finally {
+    globalThis.fetch = real;
+  }
 });
 
 await groupTest("payments with several apps, a stopped move an earlier owner began: the new owner's cancel names none of its companies or accounts", async (w) => {

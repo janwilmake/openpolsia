@@ -340,7 +340,6 @@ export function paymentsSwitch(env: Env, p: PaymentsMovePlan, at = new Date().to
   const eventsBack = async (): Promise<Undone> => {
     try {
       await db.batch(eventsBackward());
-      // (Only what the dashboard counts: never a reason not to go back)
       await revenueAgain(env, p, p.from, at).catch((e) => console.error("stripe move: a refund meanwhile not counted", msg(e)));
       return { ok: true };
     } catch (e) {
@@ -379,15 +378,16 @@ export function paymentsSwitch(env: Env, p: PaymentsMovePlan, at = new Date().to
 /** A refund or lost dispute that came while its payment's row was the other
  *  company's (addRevenue only takes its own company's): once more, for the
  *  company that has both now. As the webhook does it, also for a refund
- *  that failed since. since: from when its events count. */
+ *  that failed since. since: from when its events count. Only what the
+ *  dashboard counts: an error never holds a move up, nor very many events. */
 async function revenueAgain(env: Env, p: PaymentsMovePlan, side: Side, since: string): Promise<void> {
   for (const x of p.accounts) {
-    for (let after = ""; ; ) {
+    for (let after = "", page = 0; page < 5; page++) {
       const { results } = await env.DB
-        .prepare(`SELECT id, payload FROM stripe_event WHERE company_id = ? AND ${ofAccount} AND received_at >= ? AND type LIKE 'charge.%' AND id > ? ORDER BY id LIMIT 200`)
+        .prepare(`SELECT id, payload FROM stripe_event WHERE company_id = ? AND ${ofAccount} AND received_at >= ? AND type IN ('charge.captured', 'charge.refunded', 'charge.dispute.closed') AND id > ? ORDER BY id LIMIT 200`)
         .bind(side.id, x.mode, x.accountId, since, after)
         .all<{ id: string; payload: string }>();
-      for (const e of results ?? []) await revenueOf(env, side.id, x.mode, x.accountId, JSON.parse(e.payload));
+      for (const e of results ?? []) await revenueOf(env, side.id, x.mode, x.accountId, JSON.parse(e.payload)).catch((err) => console.error("stripe move: a payment not counted again", e.id, msg(err)));
       if ((results ?? []).length < 200) break;
       after = results![results!.length - 1].id;
     }
@@ -438,7 +438,7 @@ export async function movePaymentsHistory(env: Env, p: PaymentsMovePlan, since: 
       db.prepare("DELETE FROM stripe_account_attempt WHERE company_id = ? AND mode = ?").bind(f, x.mode)
     ])
   );
-  await revenueAgain(env, p, p.to, since);
+  await revenueAgain(env, p, p.to, since).catch((e) => console.error("stripe move: payments not counted again", msg(e)));
   // The monthly fee check: the months checked for the source, again for the
   // target (it reads the account's payments from Stripe; what went back
   // already counts, so nothing is refunded twice)

@@ -2078,10 +2078,17 @@ class Run {
     if (paid) {
       const w = s.switching!;
       const pay = this.params.group!.pay!;
-      const g = await paymentsSwitch(this.d.env, pay, w.paidAt).go(true);
+      const payments = paymentsSwitch(this.d.env, pay, w.paidAt);
+      const g = await payments.go(true);
       paidThere = g.ok;
       if (g.ok) await this.paymentsAfter(pay, notes).catch((e: unknown) => missing.push(`the payments' history: ${words(e)}`));
-      else missing.push(`the Stripe account (still ${from}'s): ${g.error}`);
+      else {
+        // (by what is there now, never by an answer that may be lost)
+        const there = await paymentsThere(this.d.env.DB, pay).catch(() => null);
+        missing.push(`the Stripe account (${there === null ? `where it is couldn't be read` : there ? `not all of it` : `still ${from}'s`}): ${g.error}`);
+        // It stays in the old company: so do the events that came meanwhile
+        if (there === false && (w.tries || 0) + 1 >= 2 * MOVE_JOB_LIMITS.backTries) await payments.eventsBack().then((r) => !r.ok && missing.push(r.error));
+      }
       for (const d of [w.domains, ...(w.others ?? [])]) {
         if (!d || (await domainsMoved(this.d.env.DB, d, { id: this.r.to_company }).catch(() => false))) continue;
         const r = await applyDomainMove(this.d.env, d, { id: this.d.companyId }, { id: this.r.to_company }).catch((e: unknown) => ({ ok: false as const, error: words(e) }));
