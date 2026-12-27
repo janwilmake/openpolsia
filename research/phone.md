@@ -90,9 +90,32 @@ Skill add-phone holds the template app. It does the following:
 - Keeps a private call log page with recordings.
 - Offers "call me first": Twilio calls the founder, then bridges to the customer from the company number.
 
-Recording is off by default. When it is on, everyone on the call hears a notice first; that is a default the founder can change or turn off (they are responsible for the rules where they call).
+Recording is off by default. When it is on, the caller or customer hears a notice first; that is a default the founder can change or turn off (they are responsible for the rules where they call). The founder's own phone gives no notice: the AI tells them when it turns recording on, and their yes covers their side (Jan, 27 Dec 2026).
 
 Costs: recording is in Twilio's usage (`PHONE_MARKUP_BPS`); writing out is the app's AI use (`USAGE_MARKUP_BPS`). Each carries our 10% once. An AI receptionist comes later.
+
+## The AI: release, switch on, go back
+
+How it works: `phone-ai.md`. The order matters, because a call's next step is asked of whatever code runs then.
+
+Release (nothing changes for callers):
+
+1. Migration 0211. The 15-minute check and the daily cap read its table, so it comes before the code.
+2. The platform's code, with `PHONE_AI_COMPANIES` empty: no AI for anyone.
+3. The recipe. Its files are only at /mcp/latest.
+
+Switch on, one company at a time:
+
+1. `OPENAI_VOICE_KEY` (once), then the company's id in `PHONE_AI_COMPANIES`.
+2. The company's app with ai.js, on the preview first, then live with `answer` as wanted.
+3. Real calls: the AI answers, puts through, takes a message; an AI call out; the log and the email.
+
+Go back:
+
+1. Empty `PHONE_AI_COMPANIES`. New calls go on without AI at once; calls an AI has go on to their end.
+2. Wait until `SELECT COUNT(*) FROM phone_ai_session WHERE state != 'charged'` is 0 (at most the longest call, plus 15 minutes for the check that charges what broke off). Older code knows neither the stream nor the step after it: a call that is with the AI then would drop, and its AI time would not be charged.
+3. Only then the older code. The apps can stay as they are: their answer is TwiML that forwards the call, with the question for an AI in a comment that Twilio skips. An AI call out says "sorry" and hangs up; but the app asks before it dials, older code refuses that question, and nobody is called.
+4. Migration 0211 stays: it only adds a table.
 
 ## One-time setup (ours, not per company)
 

@@ -991,7 +991,7 @@ await test("the terms of 2027-02-01-e: 2027-02-01-f plus only the use of X, paid
   assert.ok(notice.includes(`From ${X_FROM_LABEL} it comes from your wallet`) && notice.includes("/terms/2027-02-01-e"));
 });
 
-await test("the terms of 2027-02-01-f: 2027-02-01-d (published, locked from its date) plus only what measuring the setup plan keeps, the texts we send people who asked for them (word for word the live page's), registering to text US numbers, and every cookie named; its date in one place, the files say the same day", async () => {
+await test("the terms of 2027-02-01-f: 2027-02-01-d (published, locked from its date) plus only what measuring the setup plan keeps, the texts we send people who asked for them (word for word the live page's), our own recorded calls, registering to text US numbers, and every cookie named; its date in one place, the files say the same day", async () => {
   const at = Date.parse(SETUP_MEASURE_TERMS.effectiveAt);
   const day = new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
   const raw = (f: string) => readFileSync(join(ROOT, `public/${f}.html`), "utf8");
@@ -1010,12 +1010,19 @@ await test("the terms of 2027-02-01-f: 2027-02-01-d (published, locked from its 
     [line, ""],
     [/ The totals are deleted after 90 days; only two 14-day totals per setup item stay longer \(see How long we keep it\)\./, " The totals are deleted after 90 days."],
     [/\n {6}<li id="texts"><strong>Texts from us\.<\/strong>[^\n]*<\/li>/, ""],
+    // Calls with our own number (the Firmkit company's phone app, which records them)
+    [/\n {6}<li id="calls"><strong>Calls with us\.<\/strong>[^\n]*<\/li>/, ""],
+    [/\n {6}<li>Calls with us \(Firmkit\): the sound 30 days; [^\n]*<\/li>/, ""],
+    [/the AI models apps use, and those that write out and sum up our calls with you \(Workers AI\)/, "the AI models apps use (Workers AI)"],
+    [/, and the text of our calls with you when we use it there \(&ldquo;Calls with us&rdquo;\)/, ""],
     [/ to count the fee and to measure the setup plan \(see How long we keep it\)\./, " to count the fee."]
   ];
+  for (const [r] of added) assert.ok(r.test(raw("privacy-2027-02-01-f")), `in -f: ${r}`);
   for (const [r] of added) assert.equal(raw("privacy-2027-02-01-f").match(r)?.[0], raw("privacy").match(r)?.[0], `the live page's: ${r}`);
   assert.match(raw("privacy-2027-02-01-f"), /when it was planned \(its place, and whether you, a teammate, a routine or our default chose it\), done or dropped, and two 14-day totals around it of the company's visitors, form submissions and payments \(how many, and what they brought per currency\)/);
   assert.match(raw("privacy-2027-02-01-f"), /Nothing about a visitor or customer: no names, emails or ids\. Until the company is deleted\./);
-  const twilio = "; and the texts you asked us for (section 2, &ldquo;Texts from us&rdquo;)";
+  const twilio = "; and the texts you asked us for (section 2, &ldquo;Texts from us&rdquo;), and our calls with you (&ldquo;Calls with us&rdquo;)";
+  for (const f of ["privacy-2027-02-01-f", "privacy-2027-02-01-e"]) assert.ok(raw(f).includes(twilio), `${f}: the Twilio line`);
   // Registering to text US numbers: there before it opens, so the version people read then has it
   // The cookies: every one named, op_start gone (the test below looks for them in the code)
   const cookies = /<h3>\d+\. Cookies<\/h3>\n[\s\S]*?(?=\n {4}<h3>)/;

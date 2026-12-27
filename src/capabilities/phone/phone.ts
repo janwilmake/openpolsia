@@ -1484,11 +1484,12 @@ export async function monthCharged(db: D1Database, companyId: string, now: numbe
 
 /** The usage trigger's callback (phone-hook.ts): today's spend read from
  *  Twilio itself (the callback's own numbers aren't trusted), at most once
- *  in 5 minutes per company. */
-export async function capReached(env: PhoneEnv, companyId: string, now = Date.now()): Promise<void> {
+ *  in 5 minutes per company and slot (the AI's calls have their own, so they
+ *  never use up the trigger's). */
+export async function capReached(env: PhoneEnv, companyId: string, now = Date.now(), slot: "phone_trigger" | "phone_ai" = "phone_trigger"): Promise<void> {
   const row = await phoneAccount(env.DB, companyId);
   if (!row || row.status !== "active") return;
-  if (!(await reserveDailyLimit(env.DB, `phone_trigger:${companyId}:${Math.floor(now / 300_000)}`, 1))) return;
+  if (!(await reserveDailyLimit(env.DB, `${slot}:${companyId}:${Math.floor(now / 300_000)}`, 1))) return;
   const creds = await subCreds(env, row);
   if (!creds) return;
   const [spent, ai] = await Promise.all([todaySpend(creds), aiToday(env.DB, companyId, now)]);

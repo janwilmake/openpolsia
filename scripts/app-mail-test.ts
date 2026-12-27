@@ -223,6 +223,32 @@ const json = async (r: Response) => (await r.json()) as any;
 
 // ---------- The request ----------
 
+await test("the recipes' emails name no sender: the platform puts the company's own name there, also one with our brand's name in it, which it refuses in from", async () => {
+  reset();
+  const t = await withMailApp({ live: true });
+  try {
+    t.db.prepare(`UPDATE company SET name = 'Firmkit Test' WHERE id = 'c1'`).run();
+    const gw = t.gateway("site", "production");
+    assert.equal((await t.send(gw, email({ from: "Firmkit Test <hello@example.com>" }))).status, 422);
+    const froms: [string, number][] = [["add-phone/template-log.md", 1], ["add-booking/template-server.md", 1], ["add-support/template.md", 1], ["grow/survey.md", 1], ["grow/waitlist.md", 2], ["launch/downloads.md", 1]];
+    for (const [file, n] of froms) {
+      const md = readFileSync(join(ROOT, "skills", file), "utf8");
+      // Each recipe says so (add-booking beside `business`, in its settings)
+      assert.match(file.startsWith("add-booking") ? readFileSync(join(ROOT, "skills/add-booking/template.md"), "utf8") : md, /sender('s)? name(:| is) the company's name on the platform/, file);
+      const found = [...md.matchAll(/\bfrom: (["`][^"`]*@(?:example\.com|resend\.dev)>?["`])/g)].map((m) => m[1]);
+      assert.equal(found.length, n, file);
+      for (const f of found) {
+        assert.match(f, /^"[a-z]+@[a-z.]+"$/, `${file}: no name`);
+        t.c.sql.exec("DELETE FROM app_mail_rcpt");
+        assert.equal((await t.send(gw, email({ from: JSON.parse(f) }))).status, 200, file);
+        assert.match(lastCall().body.from, /^"Firmkit Test" </, file);
+      }
+    }
+  } finally {
+    t.c.cleanup();
+  }
+});
+
 await test("parseAppEmail: one recipient, no cc/bcc, attachments or scheduling; sizes; no header injection", () => {
   const ok = parseAppEmail(email());
   assert.ok("email" in ok);

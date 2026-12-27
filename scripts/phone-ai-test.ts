@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { aiCost, AI_TYPE, parseAsk, PHONE_AI, phoneAiOpen, phoneAiTick, voiceDoor } from "../src/capabilities/phone/phone-ai";
+import { aiAsked, aiCost, aiReady, parseAsk, PHONE_AI, phoneAiOpen, phoneAiTick, voiceDoor } from "../src/capabilities/phone/phone-ai";
 import { level, runCall, saysBye, soundsLikeVoicemail, type AiSettings, type RelayOptions, type Socket } from "../src/capabilities/phone/phone-ai-relay";
 import { handlePhoneHook } from "../src/capabilities/phone/phone-hook";
 import { aiToday } from "../src/capabilities/phone/phone";
@@ -281,6 +281,59 @@ await test("near the longest time the AI is told to round off, and the end waits
   assert.ok(saysBye("Thank you. Goodbye!") && !saysBye("You said goodbye to your old supplier last week because it was too expensive, right, so what do you need?"));
 });
 
+await test("someone who thinks isn't hung up on: a question is no goodbye, in any language; both have to say it; a caller who just started speaking is heard", async () => {
+  for (const said of ["Welke dag schikt u?", "Dag, u spreekt met Firmkit. Waarmee kan ik u helpen?", "Did you say goodbye to them?", "Dag, u spreekt met Firmkit.", "Ciao, sono l'assistente di Firmkit.", "Bye the way, which size do you need?", "さようならと言いましたか？"]) {
+    const c = await talking();
+    c.say("Thanks, bye");
+    c.speak(said);
+    c.wait(9000);
+    assert.deepEqual(c.ends, [], said);
+  }
+  const one = await talking();
+  one.say("Let me look that up for a moment.");
+  one.speak("Thank you for calling. Goodbye!");
+  one.wait(9000);
+  assert.deepEqual(one.ends, [], "only the AI said it");
+  const starts = await talking();
+  starts.say("Thanks, bye");
+  starts.speak("Thank you. Goodbye!", 200);
+  starts.wait(3000);
+  starts.hear(LOUD, 20); // (no words of it yet)
+  starts.wait(3000);
+  assert.deepEqual(starts.ends, [], "they speak again");
+  for (const [a, b] of [["Oké, dank je wel, doei", "Fijne dag nog, tot ziens!"], ["No, that's all. Bye bye", "Goodbye!"], ["Danke, tschüss", "Auf Wiederhören."]]) {
+    const c = await talking();
+    c.say(a);
+    c.speak(b);
+    c.wait(8000);
+    assert.deepEqual(c.ends, ["goodbye"], b);
+  }
+});
+
+await test("without a greeting: a call in which nobody speaks ends too, and isn't told to read an empty one", async () => {
+  const c = call({ set: { greeting: "" } });
+  await c.start();
+  await c.ready();
+  c.wait(20_000);
+  assert.deepEqual(c.ends, []);
+  assert.ok(!JSON.stringify(c.voice.of("session.instructions.append")).includes("<say>"));
+  c.wait(60_000);
+  assert.equal(c.ends.length, 1, "not to the longest time");
+});
+
+await test("the tools' model isn't asked again after the most rounds; OpenAI's own error stays in our log", async () => {
+  const c = await talking();
+  for (let i = 0; i < 45; i++) {
+    c.voice.emit("message", { type: "response.event", event: { type: "response.output_item.done", item: { type: "function_call", call_id: "r" + i, name: "end_call_not", arguments: "{}" } } });
+    await settle();
+  }
+  assert.equal(c.voice.of("response.item.create").length, 45, "each is answered");
+  assert.equal(c.voice.of("response.create").length, 40);
+  const d = call({ dead: true });
+  await d.start();
+  assert.ok(!(await d.done).reason.includes("503"), (await d.done).reason);
+});
+
 await test("the stream is for its one call: another call's start is refused before OpenAI is dialed", async () => {
   const c = call();
   await c.start("CA" + "2".repeat(32));
@@ -311,11 +364,14 @@ function fakeD1(db: DatabaseSync) {
 
 const AUTH = "test-auth-secret";
 const TOKEN = "subaccount-auth-token-0123456789";
-const world = { spentToday: 0, mails: [] as { subject: string; text: string }[], dialed: [] as URLSearchParams[], refuseDial: false };
+const world = { spentToday: 0, usageHangs: false, suspended: 0, mails: [] as { subject: string; text: string }[], dialed: [] as URLSearchParams[], refuseDial: false };
 globalThis.fetch = (async (input: any, init?: any) => {
   const req = new Request(input, init);
   const url = new URL(req.url);
   if (url.hostname === "api.resend.com") return world.mails.push((await req.json()) as any), Response.json({ id: "em" });
+  if (/Usage\/Records\/Today\.json$/.test(url.pathname) && world.usageHangs) return new Promise(() => {});
+  if (/\/Accounts\/AC[0-9a-f]{32}\.json$/.test(url.pathname) && req.method === "POST") return world.suspended++, Response.json({ status: "suspended" });
+  if (url.pathname.endsWith("/Calls.json") && req.method === "GET") return Response.json({ calls: [] });
   if (/Usage\/Records\/Today\.json$/.test(url.pathname)) return Response.json({ usage_records: [{ category: "totalprice", price: String(world.spentToday) }] });
   if (url.pathname.endsWith("/Calls.json") && req.method === "POST") {
     if (world.refuseDial) return Response.json({ message: "not allowed" }, { status: 400 });
@@ -344,7 +400,7 @@ globalThis.Response = class extends RealResponse {
 
 type AppAnswer = { status: number; contentType: string; body: string };
 async function platform(o: { wallet?: number; companies?: string; cap?: number } = {}) {
-  world.spentToday = 0;
+  Object.assign(world, { spentToday: 0, usageHangs: false, suspended: 0 });
   pairs = [];
   const db = new DatabaseSync(":memory:");
   const dir = join(ROOT, "migrations");
@@ -379,7 +435,9 @@ async function platform(o: { wallet?: number; companies?: string; cap?: number }
   return { db, env, got, works, post, voice, stream, app: (f: typeof answer) => (answer = f), row: () => ({ ...(db.prepare("SELECT * FROM phone_ai_session ORDER BY created_at DESC, rowid DESC").get() as any) }), charged: () => (db.prepare("SELECT ref, amount_micros, note FROM wallet_ledger WHERE kind = 'phone'").all() as any[]).map((r) => ({ ...r })) };
 }
 const ASK = { instructions: "Answer the phone.", greeting: "Hi", hook: "/phone/ai", after: "/phone/ai-after", before: "<Say>Notice</Say>", tools: SETTINGS.tools };
-const asks = (o: Record<string, unknown> = {}) => (r: any): AppAnswer => (r.path === "/phone/voice" ? { status: 200, contentType: AI_TYPE, body: JSON.stringify({ ...ASK, ...o }) } : r.path === "/phone/ai-after" ? { status: 200, contentType: "text/xml", body: `<Response><Say>after ${new URLSearchParams(r.body).get("AiOutcome")}</Say></Response>` } : { status: 200, contentType: "application/json", body: "{}" });
+/** What an app answers to give the call to an AI; after it, its way on for a platform that doesn't know this */
+const wants = (ask: unknown): AppAnswer => ({ status: 200, contentType: "text/xml; charset=utf-8", body: `<?xml version="1.0" encoding="UTF-8"?><Response><!--phone-ai ${Buffer.from(JSON.stringify(ask)).toString("base64")}--><Say>without AI</Say></Response>` });
+const asks = (o: Record<string, unknown> = {}) => (r: any): AppAnswer => (r.path === "/phone/voice" ? wants({ ...ASK, ...o }) : r.path === "/phone/ai-after" ? { status: 200, contentType: "text/xml", body: `<Response><Say>after ${new URLSearchParams(r.body).get("AiOutcome")}</Say></Response>` } : { status: 200, contentType: "application/json", body: "{}" });
 const streamOf = (xml: string) => /<Stream url="([^"]+)"/.exec(xml)![1];
 
 await test("the whole way: the app's answer becomes a stream for this call, the talking is charged once at OpenAI's price + 10%, the app gets the text and then says what is next", async () => {
@@ -436,12 +494,12 @@ await test("no AI: not a company that may, no key, an answer that doesn't read, 
     assert.equal(p.charged().length, 0);
   }
   const p = await platform({ companies: "" });
-  p.app(() => ({ status: 200, contentType: AI_TYPE, body: JSON.stringify(ASK) }));
+  p.app(() => (wants(ASK)));
   assert.match((await p.voice()).text, /can't take your call/, "an app that asks for an AI again: no loop");
 });
 
 await test("the money held: a shorter call with less left, two at once by default, more when the app says so, never past the cap by calls that still run; what isn't used comes back", async () => {
-  const p = await platform({ wallet: 1 });
+  const p = await platform({ wallet: 2 });
   p.app(asks({ maxMinutes: 60, atOnce: 10 }));
   await p.voice(1);
   const first = p.row();
@@ -462,6 +520,108 @@ await test("the money held: a shorter call with less left, two at once by defaul
   assert.equal(await phoneAiTick(q.env, Date.now() + PHONE_AI.openMs + 1000), 3);
   assert.equal(q.charged().length, 0);
   assert.equal((await aiToday(q.env.DB, "c1")).held, 0);
+});
+
+/** A call the AI has, talked for some seconds and ended by the caller (or by the app's tool) */
+async function talked(p: Awaited<ReturnType<typeof platform>>, how: "caller" | "app") {
+  const v = new FakeSocket();
+  voiceDoor.dial = async () => v;
+  assert.equal((await p.stream(streamOf((await p.voice()).text))).status, 101);
+  const { ours } = pairs.at(-1)!;
+  ours.emit("message", { event: "start", streamSid: "MZ", start: { streamSid: "MZ", callSid: CALL, accountSid: ACC, mediaFormat: { encoding: "audio/x-mulaw", sampleRate: 8000 } } });
+  await settle();
+  v.emit("message", { type: "session.started" });
+  v.onSend = (m) => m.type === "session.close" && queueMicrotask(() => v.emit("message", { type: "session.closed", usage: { seconds: 60 } }));
+  return {
+    v, ours,
+    end: async () => {
+      if (how === "caller") ours.emit("message", { event: "stop" });
+      else {
+        p.app((r) => (r.path === "/phone/ai" ? { status: 200, contentType: "application/json", body: JSON.stringify({ result: "ok", close: true }) } : asks()(r)));
+        v.emit("message", { type: "response.event", event: { type: "response.output_item.done", item: { type: "function_call", call_id: "x", name: "end_call", arguments: "{}" } } });
+        await new Promise((r) => setTimeout(r, 2700));
+        v.emit("message", { type: "session.output_audio.delta", delta: LOUD });
+      }
+      for (let i = 0; i < p.works.length; i++) await p.works[i];
+    }
+  };
+}
+
+await test("the daily cap is never used up by the AI: none starts past 80% of it, Twilio's calls of today counted; a slow Twilio holds the caller up a second at most", async () => {
+  const p = await platform();
+  p.app(asks());
+  world.spentToday = 7.5; // + 10% = $8.25 of $10
+  assert.match((await p.voice()).text, /after off/);
+  assert.match(new URLSearchParams(p.got.at(-1).body).get("AiReason")!, /cap is nearly reached/);
+  world.spentToday = 7; // $7.70: 30 cents left for it
+  assert.match((await p.voice()).text, /<Stream/);
+  assert.ok(p.row().hold_micros <= 300_000 && p.row().max_seconds < 600, String(p.row().max_seconds));
+  const q = await platform();
+  q.app(asks());
+  world.usageHangs = true;
+  const began = Date.now();
+  assert.match((await q.voice()).text, /<Stream/);
+  assert.ok(Date.now() - began < 1500, String(Date.now() - began));
+});
+
+await test("the AI's own charge stops the phone only after a call that is over, and in its own slot; never the call it puts through", async () => {
+  const over = await platform();
+  over.app(asks());
+  const a = await talked(over, "caller");
+  // The trigger looked a moment ago
+  assert.equal((await over.post("/api/phone/c1/_trigger", { AccountSid: ACC })).status, 204);
+  await settle();
+  world.spentToday = 20;
+  await a.end();
+  assert.equal(world.suspended, 1, "the cap is reached, and the trigger's look doesn't count for ours");
+  const p = await platform();
+  p.app(asks());
+  const b = await talked(p, "app");
+  world.spentToday = 20;
+  await b.end();
+  assert.equal(p.row().outcome, "app");
+  assert.equal(p.charged().length, 1);
+  assert.equal(world.suspended, 0, "it rings the founder now");
+});
+
+await test("a slow database doesn't keep the caller waiting at the end: Twilio goes on after a second", async () => {
+  const p = await platform();
+  p.app(asks());
+  const c = await talked(p, "caller");
+  const real = p.env.DB.prepare.bind(p.env.DB);
+  p.env.DB.prepare = (sql: string) => (/SET outcome = \?, reason/.test(sql) ? { bind: () => ({ run: () => new Promise(() => {}) }) } : real(sql));
+  c.ours.emit("message", { event: "stop" });
+  await new Promise((r) => setTimeout(r, 1300));
+  assert.ok(c.ours.closed);
+});
+
+await test("before an app calls someone: could an AI take it? The same answer as for a call, and nothing is opened", async () => {
+  const ask = async (p: any, n = 2) => (await aiReady("https://openpolsia.com/api/phone/c1/phone/live/_ai/ready?atOnce=" + n, p.env, "c1")).json();
+  const p = await platform();
+  assert.deepEqual(await ask(p), { ok: true });
+  assert.equal(p.row().id, undefined);
+  p.app(asks());
+  await p.voice(1);
+  assert.deepEqual(await ask(p, 1), { ok: false, why: "other AI calls are running" });
+  for (const [o, why] of [[{ companies: "" }, /not available/], [{ wallet: 0.5 }, /wallet/], [{ cap: 5 }, /cap/]] as const) assert.match((await ask(await platform(o as any))).why, why);
+  const none = await platform();
+  none.db.exec("DELETE FROM phone_account");
+  assert.match((await ask(none)).why, /phone isn't on/);
+  none.env.DB = { prepare: () => { throw new Error("secret detail"); } };
+  assert.deepEqual(await ask(none), { ok: false, why: "it couldn't be checked now" });
+});
+
+await test("an app asks for an AI only at the very start of its TwiML: words further on never do, and what it asks stays harmless TwiML for a platform that doesn't know it", async () => {
+  const b64 = Buffer.from(JSON.stringify(ASK)).toString("base64");
+  const of = (body: string, status = 200) => aiAsked({ status, contentType: "text/xml", body });
+  assert.equal(of(`<Response><!--phone-ai ${b64}--><Dial/></Response>`), JSON.stringify(ASK));
+  assert.equal(of(`<Response><Say>x</Say><!--phone-ai ${b64}--></Response>`), null);
+  assert.equal(of(`<Response><!--phone-ai ${b64}--></Response>`, 500), null);
+  assert.equal(of("<Response><!--phone-ai a--></Response>"), "");
+  const p = await platform();
+  p.app(() => ({ status: 200, contentType: "text/xml", body: `<Response><Say>&lt;!--phone-ai ${b64}--&gt;</Say><!--phone-ai ${b64}--></Response>` }));
+  assert.ok(!(await p.voice()).text.includes("<Stream"));
+  assert.equal(p.row().id, undefined);
 });
 
 await test("our server went in the middle: charged from its last beat, once, and the app hears it; Twilio's next question gets the app's way on", async () => {

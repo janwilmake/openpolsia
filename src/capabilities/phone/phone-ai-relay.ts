@@ -129,11 +129,16 @@ const VOICEMAIL = [
   /\bnach dem (signalton|ton|piepton)\b|\bnicht erreichbar\b|\bapr[eè]s le (bip|signal)\b|\bdespu[eé]s de la señal\b|\bbuz[oó]n de voz\b/
 ];
 export const soundsLikeVoicemail = (text: string): boolean => VOICEMAIL.some((r) => r.test(norm(text)));
-const BYE = /(^|\s)(good ?bye|bye|doei|dag|tot (ziens|later|straks|morgen)|fijne dag|auf wiederh[oö]ren|tsch[uü]ss?|au revoir|bonne journ[eé]e|adi[oó]s|hasta luego)(\s|$)/;
-/** A short last line, not an answer that has the word in it */
+const BYES = "good ?bye|bye|doei|tot (?:ziens|horens)|auf wiederh[oö]ren|tsch[uü]ss?|au revoir|adi[oó]s|hasta luego";
+const BYE = new RegExp(`^(?:${BYES})(?:\\s|$)|\\s(?:${BYES})$`);
+/** Is the last sentence a goodbye? Only a short one that begins or ends with
+ *  it and asks nothing. The list is short on purpose: a goodbye it doesn't know
+ *  (any other language) only means that the AI ends the call with its tool, or
+ *  the silence does. Hanging up on someone who thinks is the mistake to avoid */
 export const saysBye = (text: string): boolean => {
-  const last = norm(text.split(/[.!?]\s+/).slice(-2).join(" "));
-  return last.split(" ").length <= 14 && BYE.test(last);
+  if (/[?？؟;]\s*$/.test(text)) return false;
+  const last = norm(text.split(/[.!?…]+\s+/).filter((s) => norm(s)).pop() ?? "");
+  return last === "dag" || last === "ciao" || (last.split(" ").length <= 10 && BYE.test(last));
 };
 
 /** Loudness of μ-law sound: the mean of its samples' sizes (0 to 32124) */
@@ -285,7 +290,12 @@ class Call {
         ws.addEventListener("error", () => !old() && this.dropped("the voice's connection broke"));
         this.toVoice({ type: "session.start", session: this.session() });
       },
-      (e) => !this.over && mine === this.dials && this.dropped(String((e as Error)?.message || e).slice(0, 200))
+      (e) => {
+        if (this.over || mine !== this.dials) return;
+        // The reason goes to the app and the founder: never the error's own text
+        console.log("phone ai: no voice", String((e as Error)?.message || e).slice(0, 200));
+        this.dropped("the voice couldn't be reached");
+      }
     );
   }
 
@@ -460,7 +470,8 @@ class Call {
     if (this.over || voice !== this.voice) return;
     this.pending = Math.max(0, this.pending - 1);
     this.toVoice({ type: "response.item.create", item: { type: "function_call_output", call_id: item.call_id, output: JSON.stringify(answer.result ?? null).slice(0, 8000) } });
-    if (!this.pending) this.toVoice({ type: "response.create" });
+    // (past the most rounds the tools' model isn't asked again: it would go on and on)
+    if (!this.pending && this.rounds <= BACKEND_ROUNDS) this.toVoice({ type: "response.create" });
     if (answer.close && !this.closeAt) this.closeAt = this.now();
   }
 
@@ -497,10 +508,11 @@ class Call {
     }
     if (speaking || this.pending) return;
     const lastAi = this.lastOf("ai");
-    if (lastAi && this.heardAt <= this.spokeAt && quiet > BYE_MS && saysBye(lastAi.text)) return this.end("goodbye", "both done");
-    if (!lastAi && this.spokeAt === this.liveAt) {
+    // Both said it, and the caller made no sound since the AI's last words came in
+    const lastCaller = this.lastOf("caller");
+    if (lastAi && lastCaller && this.heardAt <= this.spokeAt && this.loudAt <= this.spokeAt && quiet > BYE_MS && saysBye(lastAi.text) && saysBye(lastCaller.text)) return this.end("goodbye", "both done");
+    if (!lastAi && this.spokeAt === this.liveAt && this.o.settings.greeting) {
       // Not a word yet: asked once more, then given up
-      if (!this.o.settings.greeting) return;
       const patience = this.o.settings.listenFirst ? GREET_MS * 1.5 : GREET_MS;
       if (now - (this.nudgedAt || this.liveAt) <= patience) return;
       if (this.nudgedAt) return this.end("failed", "the voice said nothing");

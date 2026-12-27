@@ -91,3 +91,5 @@ export { publishSource, sourceLeakError, sourceFirst, SOURCE_DEPLOY_NOTE, source
 export { indexedProvenance, provenanceIndexKey, writeProvenanceIndex } from "./capabilities/hosting/provenance-index";
 // Cards given on /billing, and a monthly top-up whose card is gone (wallet-stripe.ts and monthly-topup.ts, from Stripe's events)
 export { monthlyCardGone, setMainCard, settleCard } from "./capabilities/payments/main-card";
+// Could an AI take a call of the company's phone now? (AppGateway asks for it)
+export { aiReady } from "./capabilities/phone/phone-ai";
