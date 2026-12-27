@@ -77,7 +77,9 @@ function fakeD1(db: DatabaseSync) {
 function platformDb() {
   const db = new DatabaseSync(":memory:");
   db.exec(`
-    CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT);
+    CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT, emailVerified INTEGER NOT NULL DEFAULT 1);
+    CREATE TABLE company_member (company_id TEXT, user_id TEXT);
+    CREATE TABLE phone_number (sid TEXT PRIMARY KEY, company_id TEXT, app TEXT, released_at TEXT);
     CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT, slug TEXT, created_at TEXT, brand TEXT);
     CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
     CREATE TABLE alert_log (kind TEXT PRIMARY KEY, last_sent TEXT NOT NULL);
@@ -621,6 +623,74 @@ await test("appMailRows, mailDomainOfHost: the most specific verified domain a h
 });
 
 // ---------- Limits ----------
+
+await test("per recipient: 10 an hour and 30 a day only from the live app with the company's phone number, to its owner or a member", async () => {
+  reset();
+  const t = await withMailApp({ live: true });
+  try {
+    t.db.exec(`INSERT INTO company_member VALUES ('c1', 'u2')`);
+    const owner = "jan@acme-founder.com"; // (a preview only logs mail to .example)
+    t.db.prepare(`UPDATE "user" SET email = ? WHERE id = 'u1'`).run(owner);
+    const live = t.gateway("site", "production");
+    const clear = () => t.c.sql.exec("DELETE FROM app_mail_rcpt");
+    const add = (to: string, n: number, minutes: number, env = "production") => {
+      for (let i = 0; i < n; i++) t.c.sql.exec("INSERT INTO app_mail_rcpt (address, at, env) VALUES (?, ?, ?)", to, Date.now() - minutes * 60_000, env);
+    };
+    const status = async (to: string, gw = live) => (await t.send(gw, email({ to }))).status;
+    // The ordinary cap in every case that isn't exactly this one
+    const ordinary = async (why: string, to = owner, gw = live) => {
+      clear();
+      add(to, 3, 30, "production");
+      const r = await t.send(gw, email({ to }));
+      assert.equal(r.status, 429, why);
+      assert.match((await json(r)).message, /at most 3 an hour and 10 a day/, why);
+      assert.equal(r.headers.get("openpolsia-recipient-limit"), null, why);
+    };
+    await ordinary("no phone number");
+    t.db.exec(`INSERT INTO phone_number VALUES ('PN1', 'c2', 'site', NULL)`);
+    await ordinary("another company's number");
+    t.db.exec(`INSERT INTO phone_number VALUES ('PN2', 'c1', 'other', NULL)`);
+    await ordinary("the number goes to another app");
+    t.db.exec(`INSERT INTO phone_number VALUES ('PN3', 'c1', 'site', '2026-12-01')`);
+    await ordinary("a number given back");
+    t.db.exec(`INSERT INTO phone_number VALUES ('PN4', 'c1', 'site', NULL)`);
+    await ordinary("an address somebody typed", "visitor@example.com");
+    await ordinary("a preview", owner, t.gateway("site", "preview"));
+    t.db.exec(`UPDATE "user" SET emailVerified = 0 WHERE id = 'u1'`);
+    await ordinary("the owner's address isn't verified");
+    t.db.exec(`UPDATE "user" SET emailVerified = 1 WHERE id = 'u1'`);
+
+    for (const to of [owner, "other@beta.example"]) {
+      clear();
+      add(to, 9, 30, "phone");
+      const tenth = await t.send(live, email({ to }));
+      assert.equal(tenth.status, 200, to);
+      assert.equal(tenth.headers.get("openpolsia-recipient-limit"), "10 an hour, 30 a day");
+      const next = await t.send(live, email({ to }));
+      assert.equal(next.status, 429);
+      assert.match((await json(next)).message, /10 emails in the last hour.*at most 10 an hour and 30 a day/);
+      assert.equal(next.headers.get("openpolsia-recipient-limit"), "10 an hour, 30 a day");
+      clear();
+      add(to, 30, 120, "phone");
+      assert.equal(await status(to), 429, "30 a day");
+    }
+    // The phone app's don't use up the other apps' places; what those sent counts for it
+    clear();
+    add(owner, 12, 30, "phone");
+    t.db.exec(`UPDATE phone_number SET app = 'other' WHERE sid = 'PN4'`);
+    assert.equal(await status(owner), 200, "another app's sign-in link");
+    t.db.exec(`UPDATE phone_number SET app = 'site' WHERE sid = 'PN4'`);
+    clear();
+    add(owner, 10, 30, "production");
+    assert.equal(await status(owner), 429);
+    // The company's own cap a minute counts them all
+    clear();
+    add("a@example.net", APP_MAIL_LIMITS.companyPerMinute, 0, "phone");
+    assert.match((await json(await t.send(live, email({ to: owner })))).message, /in the last minute/);
+  } finally {
+    t.c.cleanup();
+  }
+});
 
 await test("per recipient: 3 an hour and 10 a day from one company's apps (live); places come back when Resend fails", async () => {
   reset();
