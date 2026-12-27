@@ -38,7 +38,7 @@ import { normalizeRepoName, repoPageUrl } from "../capabilities/git/repos";
 import { brandOfHost } from "../platform/brand";
 import { APP_DAILY_REQUESTS, MAIN_APP, MAX_APP_BYTES, MAX_FREE_SITE_BYTES, validAppName } from "../capabilities/hosting/apps";
 import { MOVE_LIMITS, type MoveAs, type MoveOutPlan } from "../capabilities/hosting/app-move";
-import { moveJobEstimate, type MoveJobParams } from "../capabilities/hosting/app-move-job";
+import { FILES_GONE_WARNING, again, moveJobEstimate, pruneAfterPage, type MoveJobParams } from "../capabilities/hosting/app-move-job";
 import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, previewLabelLength } from "../platform/slugs";
 import { TRASH_DAYS } from "../platform/trash";
 import { chargeBeforeMove, finishPhoneMove, planPhoneMove, switchPhone } from "../capabilities/phone/phone-move";
@@ -754,12 +754,13 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
     return { ok: false, what, answer: fail(`Not moved: ${why} ${c.from.slug}'s ${name} is as it was${frozenAt ? " (writes work again)" : ""}, and nothing of it is left in ${c.to.slug}.`) };
   };
   /** Every page of the files (R2) copied here; a cut-short copy throws */
-  const copyFiles = async (onlyChanged: boolean, whose: { exact?: true; before?: string } = {}) => {
+  const copyFiles = async (onlyChanged: boolean, whose: { before?: string } = {}) => {
     let n = 0;
     let cur: string | null = null;
     for (let i = 0; ; i++) {
       if (i >= 5000) throw new Error(`${name} has more files than a move copies (500,000). Write to support to move it.`);
-      const p = await dst("filesPage", { from: c.from.id, fromApp: name, fromFolder: plan.folder, name: there, cursor: cur, onlyChanged, ...whose });
+      const page = () => dst("filesPage", { from: c.from.id, fromApp: name, fromFolder: plan.folder, name: there, cursor: cur, onlyChanged, ...whose });
+      const p = await (whose.before ? again(page) : page());
       if (isErr(p)) throw new Error(p.error);
       n += p.copied;
       cur = p.cursor;
@@ -831,7 +832,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
       }
     }
     // What was written to its files meanwhile (writes through env.FILES don't freeze)
-    await copyFiles(true, { exact: true });
+    await copyFiles(true);
     // ... and what it deleted since the first pass
     for (let cur: string | null = null; ; ) {
       const p: any = await dst("filesPrune", { from: c.from.id, fromApp: name, name: there, cursor: cur, limit: 100, into: incarnation });
@@ -957,11 +958,26 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
     }
   }
   // A last pass over the files: what the old copy wrote until it stopped
+  let allThere = false;
   try {
     await copyFiles(true, { before: new Date(enabledAt).toISOString() });
+    allThere = true;
   } catch (e) {
     console.error("move: last files pass", String(e).slice(0, 200));
     warnings.push(`Files the old copy wrote in its last seconds may not be here: they are with the old copy in ${c.from.slug} (its trash) for ${TRASH_DAYS} days.`);
+  }
+  // ... and what it deleted since the prune (only with every file it wrote
+  // there: one it renamed is under one of its names)
+  try {
+    if (!allThere) throw new Error("the last files pass failed");
+    for (let cur: string | null = null; ; ) {
+      const p = await pruneAfterPage(dst, src, { from: c.from.id, fromApp: name, name: there, before: new Date(enabledAt).toISOString(), into: incarnation }, String(fin.trashId), cur);
+      if (isErr(p)) throw new Error(p.error);
+      if (!(cur = p.cursor)) break;
+    }
+  } catch (e) {
+    console.error("move: files deleted meanwhile not looked up", String(e).slice(0, 200));
+    warnings.push(FILES_GONE_WARNING);
   }
   return {
     ok: true,

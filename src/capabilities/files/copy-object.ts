@@ -26,14 +26,18 @@ const COPY_OF = "copyof";
 export const isCopy = (o: R2Object): boolean => !!o.customMetadata?.[COPY_OF];
 /** The same bytes: `copy` is what a copy of `o` makes */
 export const isCopyOf = (copy: R2Object, o: R2Object): boolean => copy.size === o.size && !!o.etag && (copy.etag === o.etag || copy.customMetadata?.[COPY_OF] === o.etag);
-/** A move's later pass: what is there needs no copy of `o`. It was written
- *  there after `o`, and it isn't an older version the move put there itself
- *  (the old app wrote `o` while that copy was on its way: the copy is newer
- *  than what it lacks). exact: only the move writes there; before (ISO):
- *  only it did until then (the switch), and what is newer is the new copy's
- *  own, never written over (nor is what has no copy's mark) */
-export const thereForMove = (there: R2Object, o: R2Object, x: { exact?: boolean; before?: string }): boolean =>
-  there.uploaded.getTime() >= o.uploaded.getTime() && (isCopyOf(there, o) || !(x.exact || (!!x.before && isCopy(there) && there.uploaded.getTime() < Date.parse(x.before))));
+/** A move's pass: what is there needs no copy of `o`.
+ *  A copy the move put there does only as a copy of this version of `o`: the
+ *  old app can write `o` while a copy is on its way, which is then newer
+ *  than what it lacks. What has no copy's mark is somebody's own (an upload
+ *  during the move, the new app): it stays when it is newer than `o`.
+ *  After the switch (before: its time, ISO) everything but the move's
+ *  copies from before it is the new company's and stays, also when a
+ *  request still running in the old app wrote `o` later. */
+export const thereForMove = (there: R2Object, o: R2Object, before?: string): boolean => {
+  if (before && !(isCopy(there) && there.uploaded.getTime() < Date.parse(before))) return true;
+  return there.uploaded.getTime() >= o.uploaded.getTime() && (isCopyOf(there, o) || !isCopy(there));
+};
 /** Not written since (also not with the same bytes) */
 const sameVersion = (a: R2Object | null, b: R2Object): a is R2Object => !!a && a.etag === b.etag && a.size === b.size && a.uploaded.getTime() === b.uploaded.getTime();
 

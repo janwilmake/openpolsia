@@ -176,7 +176,7 @@ async function moveStepOf(d: MoveStepDeps, step: string, a: Record<string, any>)
     // The same after the switch, where the new copy has files of its own. (A
     // step of its own: a version from before it refuses, and deletes nothing)
     case "filesGone":
-      if (typeof a.into !== "string" || typeof a.before !== "string" || !a.before) return read({ error: "filesGone is for a background move's copy (into, before)." });
+      if (typeof a.into !== "string" || typeof a.before !== "string" || !a.before) return read({ error: "filesGone is for a move's copy after its switch (into, before)." });
       return read(await pruneFilesPage(d.env, { from: s(a.from), fromApp: s(a.fromApp), to: d.companyId, app: s(a.name), cursor: a.cursor ? s(a.cursor) : null, limit: 100, before: a.before, ...(Array.isArray(a.keys) ? { keys: a.keys.map(s) } : {}) }));
     // The old copy, in the trash since the switch: all of it still there
     case "outWhole":
@@ -209,7 +209,7 @@ async function moveStepOf(d: MoveStepDeps, step: string, a: Record<string, any>)
     case "filesPage": {
       const cursor = a.cursor ? s(a.cursor) : null;
       const limit = Number(a.limit) > 0 ? { limit: Number(a.limit) } : {};
-      const whose = { exact: a.exact === true, ...(typeof a.before === "string" && a.before ? { before: a.before } : {}) };
+      const whose = typeof a.before === "string" && a.before ? { before: a.before } : {};
       if (!cursor?.startsWith("docs:")) {
         const since = typeof a.since === "string" && a.since ? { since: a.since, ...(typeof a.until === "string" && a.until ? { until: a.until } : {}) } : {};
         const r = await copyAppFilesPage(d.env, { from: s(a.from), fromApp: s(a.fromApp || a.name), to: d.companyId, app: s(a.name), cursor, onlyChanged: a.onlyChanged === true, ...whose, ...limit, ...since });
@@ -222,7 +222,6 @@ async function moveStepOf(d: MoveStepDeps, step: string, a: Record<string, any>)
         to: d.companyId,
         folder,
         cursor: cursor.slice(5) || null,
-        onlyChanged: a.onlyChanged === true,
         ...whose,
         ...limit
       });

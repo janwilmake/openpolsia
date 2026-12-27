@@ -96,12 +96,15 @@ const frozenHosts = (c: any) =>
   }).length;
 let passed = 0;
 let failed = 0;
+/** "late": the tests from here on run in a process of their own too
+ *  (company-move-late-test.ts), for the same reason */
+let part = "";
 // (OP_ONLY=<regex>: only those, while writing one)
 async function test(name: string, fn: () => unknown | Promise<unknown>) {
   if (process.env.OP_ONLY && !new RegExp(process.env.OP_ONLY).test(name)) return;
   // The one with 11 apps in a process of its own (company-move-many-test.ts): each start of
   // an app imports its code again (app-fakes.ts), and Node has room for so much compiled code
-  if (name.startsWith("payments with 11 apps") !== (process.env.OP_PART === "many")) return;
+  if ((name.startsWith("payments with 11 apps") ? "many" : part) !== (process.env.OP_PART ?? "")) return;
   try {
     await fn();
     passed++;
@@ -182,7 +185,9 @@ function memoryR2() {
       const there = objects.get(key);
       const only = opts?.onlyIf;
       if (only instanceof Headers ? only.get("if-none-match") === "*" && there : only?.etagMatches && (!there || md5(there.bytes) !== only.etagMatches)) return null;
-      last = Math.max(Date.now(), last + 1);
+      // (never the same ms twice, and never ahead of the clock)
+      while (Date.now() <= last);
+      last = Date.now();
       objects.set(key, { bytes, contentType: opts?.httpMetadata?.contentType, custom: opts?.customMetadata, uploaded: new Date(last) });
       return meta(key, objects.get(key)!);
     },
@@ -3324,6 +3329,7 @@ await test("a background move: its files have a limit of their own, not the obje
 });
 
 // ----- Files deleted or overwritten late in a move (review of #1033) -----
+part = "late";
 
 const FA = "c1/apps/big/production/f/";
 const FB = "c2/apps/big/production/f/";
@@ -3392,8 +3398,13 @@ await lateFiles("after the switch the prune leaves the new copy's own files alon
   const at = (iso: string, custom = {}) => ({ size: 1, etag: iso, uploaded: new Date(iso), customMetadata: custom }) as unknown as R2Object;
   const [old, there] = ["2026-12-27T10:00:00Z", "2026-12-27T10:00:01Z"];
   const before = "2026-12-27T10:00:02Z";
-  assert.equal(thereForMove(at(there), at(old), { before }), true);
-  assert.equal(thereForMove(at(there, { copyof: "x" }), at(old), { before }), false);
+  assert.equal(thereForMove(at(there), at(old), before), true);
+  assert.equal(thereForMove(at(there, { copyof: "x" }), at(old), before), false);
+  // Before the switch: the move's older version goes, a newer one of somebody's stays, an older one goes
+  assert.equal(thereForMove(at(there, { copyof: "x" }), at(old)), false);
+  assert.equal(thereForMove(at(there, { copyof: old }), at(old)), true);
+  assert.equal(thereForMove(at(there), at(old)), true);
+  assert.equal(thereForMove(at(old), at(there)), false);
 });
 
 for (const how of ["purged", "purging", "purge failed half-way", "the target runs the version before"])
@@ -3514,6 +3525,192 @@ await lateFiles("after the switch: a file of the move's that the new copy writes
   assert.ok(n >= 1);
   assert.equal(textOf(w, FB + "b.txt"), "its own");
 });
+
+await lateFiles("the prune after the switch: a file the new copy writes while the old company is asked about it stays", async (w) => {
+  await begin(w);
+  w.stubs.set("inDone", async (id, a) => {
+    for (const k of ["a", "b"]) await w.r2.delete(`${FA}${k}.txt`);
+    return realStep(w, id, "inDone", a);
+  });
+  let n = 0;
+  let deleting = false;
+  const head = w.r2.head.bind(w.r2);
+  w.r2.head = async (k: string) => {
+    const r = await head(k);
+    if (deleting && k === FA + "b.txt" && !n++) await w.r2.put(FB + "b.txt", "its own b");
+    return r;
+  };
+  w.stubs.set("filesGone", async (id, a) => {
+    deleting = !!a.keys;
+    try {
+      return await realStep(w, id, "filesGone", a);
+    } finally {
+      deleting = false;
+    }
+  });
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.equal(n, 1);
+  assert.deepEqual(["a", "b", "c"].map((k) => textOf(w, `${FB}${k}.txt`)), [null, "its own b", "file c"]);
+  assert.deepEqual((await fileIndex(w.env as any, "c2").rows([FB + "a.txt", FB + "c.txt"])).map((r) => r.key), [FB + "c.txt"]);
+});
+
+for (const when of ["the first pass", "a later pass", "a later pass's copy", "after the switch"])
+  await lateFiles(`an image saved in the new company's app folder during ${when} isn't written over; one the old app changed meanwhile comes along`, async (w) => {
+    const [A, B] = ["c1/files/apps/big/", "c2/files/apps/big/"];
+    for (const k of ["logo", "photo"]) await w.r2.put(`${A}${k}.png`, `old ${k}`);
+    await begin(w);
+    let n = 0;
+    const save = async () => {
+      if (n++) return;
+      await new Promise((r) => setTimeout(r, 20));
+      if (when === "a later pass" || when === "a later pass's copy") await w.r2.put(A + "photo.png", "newer photo");
+      await w.r2.put(B + "logo.png", "their new logo");
+    };
+    let later = false;
+    w.stubs.set("filesPage", async (id, a) => {
+      later = !!a.onlyChanged && !a.before;
+      if (when === "the first pass" ? !a.onlyChanged : when === "a later pass" ? later : when === "after the switch" && a.before) await save();
+      return realStep(w, id, "filesPage", a);
+    });
+    if (when === "a later pass's copy") {
+      // The old one changed too, so it is on its way when they save theirs
+      w.stubs.set("filesPrune", async (id, a) => realStep(w, id, "filesPrune", a));
+      w.r2.hooks.put = async (key) => {
+        if (later && key === B + "logo.png") await save();
+      };
+      const page = w.stubs.get("filesPage")!;
+      let first = true;
+      w.stubs.set("filesPage", async (id, a) => {
+        if (first && a.onlyChanged) {
+          first = false;
+          await new Promise((r) => setTimeout(r, 20));
+          await w.r2.put(A + "logo.png", "old logo 2");
+        }
+        return page(id, a);
+      });
+    }
+    const { job } = await runJob(w);
+    assert.equal(job.status, "done", job.last_error);
+    assert.ok(n >= 1);
+    assert.equal(textOf(w, B + "logo.png"), "their new logo");
+    assert.equal(textOf(w, B + "photo.png"), textOf(w, A + "photo.png") ?? (when.startsWith("a later") ? "newer photo" : "old photo"));
+  });
+
+await lateFiles("after the switch: what the new copy wrote stays, also when a request still running in the old app writes the same file later", async (w) => {
+  await begin(w);
+  w.stubs.set("inDone", async (id, a) => {
+    await w.r2.put(FB + "b.txt", "its own b");
+    await new Promise((r) => setTimeout(r, 20));
+    for (const k of ["a", "b"]) await w.r2.put(`${FA}${k}.txt`, `late ${k}`);
+    return realStep(w, id, "inDone", a);
+  });
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.deepEqual(["a", "b", "c"].map((k) => textOf(w, `${FB}${k}.txt`)), ["late a", "its own b", "file c"]);
+});
+
+for (const when of ["inEnable", "outFinish", "purged"])
+  await test(`a move within the call: a file deleted at its switch ${when === "purged" ? "is left, with a warning, when the old copy may not be whole" : `(${when}) doesn't come back`}`, async () => {
+    const w = world();
+    const objects = MOVE_LIMITS.objects;
+    try {
+      await smallApp(w);
+      MOVE_LIMITS.objects = 100;
+      for (const t of ["a", "b"]) assert.deepEqual((await w.req("c1", "big", `/file?t=${t}`)).json, { ok: true });
+      const at = when === "purged" ? "inEnable" : when;
+      w.stubs.set(at, async (id, a) => (await new Promise((r) => setTimeout(r, 20)), await w.r2.delete(FA + "a.txt"), realStep(w, id, at, a)));
+      if (when === "purged") w.stubs.set("outWhole", async () => ({ whole: false }));
+      const out = await w.move({ name: "big" });
+      assert.equal(out.body.moved, true, out.text);
+      assert.deepEqual(["a", "b"].map((k) => textOf(w, `${FB}${k}.txt`)), [when === "purged" ? "file a" : null, "file b"]);
+      assert.equal(/last minutes/.test(JSON.stringify(out.body.warnings ?? [])), when === "purged");
+    } finally {
+      MOVE_LIMITS.objects = objects;
+      w.cleanup();
+    }
+  });
+
+for (const [errors, what] of [[2, "two errors"], [1000, "only errors"]] as const)
+  for (const inCall of [false, true])
+    await lateFiles(`a file the old app renames at the switch, then ${what} in the last pass (${inCall ? "within the call" : "background"}): there under one of its names, a warning when it isn't the new one`, async (w) => {
+      const objects = MOVE_LIMITS.objects;
+      const wait = MOVE_JOB_LIMITS.checkWaitMs;
+      MOVE_JOB_LIMITS.checkWaitMs = 1;
+      if (inCall) MOVE_LIMITS.objects = 100;
+      try {
+        let switched = false;
+        let n = 0;
+        w.stubs.set("outFinish", async (id, a) => {
+          await w.r2.put(FA + "a-new.txt", "file a");
+          await w.r2.delete(FA + "a.txt");
+          const r = await realStep(w, id, "outFinish", a);
+          switched = true;
+          return r;
+        });
+        w.stubs.set("filesPage", async (id, a) => (switched && n++ < errors ? { error: "R2 is away (test)" } : realStep(w, id, "filesPage", a)));
+        const out = await w.move({ name: "big" });
+        assert.equal(out.error, false, out.text);
+        let result = out.body;
+        if (!inCall) {
+          const { job } = await runJob(w);
+          assert.equal(job.status, "done", job.last_error);
+          result = JSON.parse(job.result);
+        } else assert.equal(out.body.moved, true);
+        const lost = errors > 2;
+        assert.deepEqual(["a", "a-new"].map((k) => textOf(w, `${FB}${k}.txt`)), lost ? ["file a", null] : [null, "file a"]);
+        assert.equal((result.warnings ?? []).length, lost ? 2 : 0, JSON.stringify(result.warnings));
+      } finally {
+        MOVE_LIMITS.objects = objects;
+        MOVE_JOB_LIMITS.checkWaitMs = wait;
+      }
+    });
+
+await lateFiles("the prune after the switch goes on after an error that passes, and leaves the row of a write under way", async (w) => {
+  await begin(w);
+  const wait = MOVE_JOB_LIMITS.checkWaitMs;
+  MOVE_JOB_LIMITS.checkWaitMs = 1;
+  try {
+    const index = fileIndex(w.env as any, "c2");
+    const n: Record<string, number> = {};
+    w.stubs.set("inDone", async (id, a) => (await w.r2.delete(FA + "a.txt"), await w.r2.delete(FA + "b.txt"), realStep(w, id, "inDone", a)));
+    w.stubs.set("outWhole", async (id, a) => ((n.whole = (n.whole || 0) + 1) === 1 ? { error: "Network connection lost." } : realStep(w, id, "outWhole", a)));
+    w.stubs.set("filesGone", async (id, a) => {
+      const k = a.keys ? "keys" : "page";
+      if ((n[k] = (n[k] || 0) + 1) === 1) return { error: "Network connection lost." };
+      if (!a.keys) return realStep(w, id, "filesGone", a);
+      // The new app writes b: its row is there, its file only after the delete
+      await index.put([{ key: FB + "b.txt", size: 5, ver: "own" }]);
+      const r = await realStep(w, id, "filesGone", a);
+      await w.r2.put(FB + "b.txt", "own b");
+      return r;
+    });
+    const { job } = await runJob(w);
+    assert.equal(job.status, "done", job.last_error);
+    assert.equal(JSON.parse(job.result).warnings, undefined);
+    assert.deepEqual(["a", "b", "c"].map((k) => textOf(w, `${FB}${k}.txt`)), [null, "own b", "file c"]);
+    assert.deepEqual((await index.rows([FB + "a.txt", FB + "b.txt"])).map((r) => [r.key, r.ver]), [[FB + "b.txt", "own"]]);
+  } finally {
+    MOVE_JOB_LIMITS.checkWaitMs = wait;
+  }
+});
+
+await lateFiles("a file somebody uploads into the app's files in the new company during the move isn't written over", async (w) => {
+  await begin(w);
+  let n = 0;
+  w.stubs.set("filesPage", async (id, a) => {
+    if (a.onlyChanged && !n++) {
+      await new Promise((r) => setTimeout(r, 20));
+      await w.r2.put(FB + "b.txt", "uploaded b");
+    }
+    return realStep(w, id, "filesPage", a);
+  });
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.deepEqual(["a", "b"].map((k) => textOf(w, `${FB}${k}.txt`)), ["file a", "uploaded b"]);
+});
+
+part = "";
 
 // ----- The move's object path: the import's sandbox, errors as they were, the last check -----
 

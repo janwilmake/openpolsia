@@ -216,13 +216,13 @@ export const COPY_PAGE_BYTES = 256 * 1024 * 1024;
  *  writes all the time added during the last full pass: a few pages, not
  *  every file again); with until, only those written before it (a pass
  *  that ends: what is written while it runs comes in a later one).
- *  exact, before: whose files are there (thereForMove). The old
+ *  before: the switch's time, in the passes after it (thereForMove). The old
  *  company's files stay (its trash deletes them after 7 days). Bypasses
  *  the daily limits: a move is one operation of the platform, checked
  *  against the quota before it starts. */
 export async function copyAppFilesPage(
   env: FilesBindings,
-  o: { from: string; fromApp: string; to: string; app: string; cursor?: string | null; onlyChanged?: boolean; limit?: number; since?: string; until?: string; exact?: boolean; before?: string }
+  o: { from: string; fromApp: string; to: string; app: string; cursor?: string | null; onlyChanged?: boolean; limit?: number; since?: string; until?: string; before?: string }
 ): Promise<{ copied: number; bytes: number; cursor: string | null }> {
   if (!env.FILES) return { copied: 0, bytes: 0, cursor: null };
   const R2 = env.FILES;
@@ -270,7 +270,7 @@ export async function copyAppFilesPage(
     if (indexed) {
       there = await R2.head(key);
       // Copied already, or written there since (never overwritten by an older one)
-      if (there && thereForMove(there, head, o)) {
+      if (there && thereForMove(there, head, o.before)) {
         if (!indexed.has(key)) adds.push({ key, add: there.size });
         return;
       }
