@@ -115,7 +115,7 @@ await test("the map: 57 types in 11 categories; every gap, companion and covered
   assert.ok(!GAPS["content-calendar"] && /scheduled \(a content calendar across networks\)/.test(COVERED.posting));
   assert.deepEqual(typeById("agency-social")!.gaps, ["social-networks", "media-generation"]);
   // Social: each network that waits for an approval, with its own status (TODO.md "Social")
-  assert.deepEqual(GAPS["social-networks"].networks!.map((n) => n.name), ["Instagram", "Facebook Pages", "Threads", "TikTok", "YouTube", "Pinterest", "LinkedIn pages"]);
+  assert.deepEqual(GAPS["social-networks"].networks!.map((n) => n.name), ["Instagram", "Facebook Pages", "Threads", "TikTok", "YouTube", "Pinterest", "Reddit", "LinkedIn pages"]);
   assert.ok(GAPS["social-networks"].networks!.every((n) => n.status.length > 10 && !/OpenPolsia|Firmkit/.test(n.status)));
   assert.ok(!/Threads/.test(COVERED.posting), "Threads: test accounts only, so a gap");
 });

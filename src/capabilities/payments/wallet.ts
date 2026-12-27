@@ -33,7 +33,8 @@
 // two at once never book twice. The amount booked is the month's cost as
 // the budget counts it (the higher of ours and Cloudflare's once
 // RECONCILE_ENFORCE is on, usage.ts costOf) above the included amount,
-// never more than the hold.
+// never more than the hold. A month that cost under a cent books nothing
+// and draws nothing (usage.ts USAGE_FREE_UNDER, monthUse).
 //
 // The ledger (wallet_ledger, migration 0055) is append-only; the balance is
 // its sum. Top-ups and recharges are credited only from Stripe's verified
@@ -42,7 +43,7 @@
 // and the ones that hold stop at what they used).
 import { isDbTrouble } from "../../platform/db-retry";
 import type { CompanyUsage, UsageStatus, WalletLimit } from "../../platform/usage";
-import { dayOf, monthOf, monthStart, nextMonthStart, USAGE_CAPS } from "../../platform/usage";
+import { dayOf, monthOf, monthStart, nextMonthStart, USAGE_CAPS, USAGE_FREE_UNDER } from "../../platform/usage";
 import { FREE_ALLOWANCE_USD, OVERDRAFT_SQL, autoChargeOf, monthBounds, shownCard } from "../../platform/pricing";
 import { ARRANGEMENT_SQL, PAYER_SQL } from "./payer-of";
 import { CREDIT_KINDS, CREDIT_VALID, expiredLeft, expiringSoon, expiryCandidates, expiryRule, lotsOf } from "./credit-lots";
@@ -283,7 +284,7 @@ export const ALLOWANCE = { chunk: 200_000, lowWater: 50_000 } as const;
  *  it cost so far, from $0.20 up to WALLET.chunk. So a company that used a
  *  cent holds about $0.20, not $2, and an owner with many small companies
  *  doesn't have the whole wallet held while nearly nothing is spent. One
- *  that used nothing holds nothing (CompanyWallet.wants). */
+ *  that stays under a cent holds nothing (CompanyWallet.wants). */
 export function holdStep(cost: number): { chunk: number; lowWater: number } {
   const chunk = Math.min(WALLET.chunk, Math.max(ALLOWANCE.chunk / 1e6, cost));
   return { chunk, lowWater: (chunk * WALLET.lowWater) / WALLET.chunk };
@@ -339,6 +340,11 @@ export async function allowanceOf(db: D1Database, userId: string, now = Date.now
   const used = usdOf(Number(r?.used_micros) || 0);
   return { usd: FREE_ALLOWANCE_USD, usedUsd: Math.round(used * 100) / 100, leftUsd: Math.round(Math.max(0, FREE_ALLOWANCE_USD - used) * 100) / 100 };
 }
+
+/** What a month's `cost` (USD, with the mark-up: usage.ts costOf) takes from
+ *  the wallet (micro-dollars): the part above the included amount; nothing
+ *  while the whole month is under a cent (USAGE_FREE_UNDER). */
+export const monthUse = (cost: number, included: number): number => (cost < USAGE_FREE_UNDER ? 0 : microsOf(Math.max(0, cost - included)));
 
 /**
  * Book what the company used of its month's hold (`used`: the month's
@@ -872,7 +878,8 @@ export class CompanyWallet {
     // Both at one moment: what is used from here on is the new payer's
     const over = (inc: number) => microsOf(Math.max(0, costOf(month, inc) - inc));
     const noted = u.walletValue(`included:${month}`);
-    const before = noted === "" ? 0 : over(Number(noted) || 0) - this.skip(month);
+    // (under a cent the old payer pays nothing; it is in `total`, so the new one doesn't pay it either, but for its mark-up once the month passes a cent: at most $0.001)
+    const before = noted === "" ? 0 : monthUse(costOf(month, Number(noted) || 0), Number(noted) || 0) - this.skip(month);
     const total = over(included);
     let booked = s.row?.booked ?? 0;
     if (s.row && s.row.userId !== s.payer) {
@@ -972,15 +979,17 @@ export class CompanyWallet {
   }
 
   /** Whether the budget should draw now: the wallet can give more and the
-   *  cost is close to the limit (holdStep). Never while the company used
-   *  nothing this month: a limit of 0 doesn't stop it then (usage.ts
-   *  status), and its first use draws before it is counted against the
-   *  limit (apps.ts usageStatus), so a company that used nothing holds
-   *  nothing (Jan, 27 Dec 2026: idle companies held $0.20 each until their
-   *  month closed). Stored files cost from the month's first second: a
-   *  company with any holds the first step, as one that used a cent. */
+   *  cost is close to the limit (holdStep). Never while the company stays
+   *  under a cent this month (USAGE_FREE_UNDER): that is free and a limit of
+   *  0 doesn't stop it (usage.ts status). What it stores now counts to the
+   *  month's end: files alone may pass the cent after the month's last look,
+   *  and without a hold nothing could be booked then. The status that finds the cent
+   *  reached draws before it is counted against the limit (apps.ts
+   *  usageStatus). (Jan, 27 Dec 2026: idle companies, and those with a few
+   *  stored files, held $0.20 each until their month closed.) */
   wants(st: UsageStatus, now = Date.now()): boolean {
-    return !!st.wallet?.drawable && !this.unsure(now) && st.cost > 0 && st.cost >= st.cap - holdStep(st.cost).lowWater;
+    const paid = () => st.cost >= USAGE_FREE_UNDER || st.cost + this.d.usage.storageRate() * Math.max(0, nextMonthStart(now) - now) >= USAGE_FREE_UNDER;
+    return !!st.wallet?.drawable && !this.unsure(now) && st.cost >= st.cap - holdStep(st.cost).lowWater && paid();
   }
 
   /** Draw a hold: enough to get a step (holdStep) above the cost, within the
@@ -1073,7 +1082,7 @@ export class CompanyWallet {
         const ended = month < current;
         const end = nextMonthStart(Date.parse(month + "-01T00:00:00Z"));
         const day = ended ? dayOf(end - 1) : dayOf(now - 86400_000) < `${month}-01` ? `${month}-01` : dayOf(now - 86400_000);
-        await bookSpend(db, { companyId, month, day, used: microsOf(Math.max(0, costOf(month, included) - included)) - this.skip(month), now });
+        await bookSpend(db, { companyId, month, day, used: monthUse(costOf(month, included), included) - this.skip(month), now });
         if (final || (ended && now >= end + WALLET.closeDays * 86400_000)) {
           if (keepNotes) continue;
           await closeMonth(db, companyId, month);

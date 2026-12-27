@@ -506,7 +506,7 @@ await test("Meta's code to the Twilio number during the sign-up: we read and kee
   const stub = { fetch: async (r: Request) => (got.push(`${new URL(r.url).pathname} ${await r.text()}`), new Response("<Response/>", { headers: { "content-type": "text/xml" } })) };
   await hook({ ...env, COMPANY_DO: { idFromName: (n: string) => n, get: () => stub } }, "/api/phone/c1/phone/live/sms", sms);
   assert.ok(got.some((x) => x.includes("482-913")), JSON.stringify(got));
-  assert.ok(!JSON.stringify(q(db, `SELECT * FROM whatsapp_sender`)).includes("482"));
+  assert.doesNotMatch(JSON.stringify(q(db, `SELECT * FROM whatsapp_sender`)), /482-?913/); // (its ids and times are random: not a part of the code)
   assert.equal(q(db, `SELECT otp_sealed FROM whatsapp_sender`)[0].otp_sealed, null);
   assert.equal((await page(env, "/whatsapp/connect/code", { method: "POST", user: "u1", body: JSON.stringify({ company: "c1", state: cfg.state }), type: "application/json", site: "same-origin" })).status, 404);
   // No app on the number: the code would reach nobody

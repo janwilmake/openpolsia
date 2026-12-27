@@ -149,6 +149,7 @@ import {
   mirrorUsage,
   sendReport,
   usageCost,
+  USAGE_FREE_UNDER,
   companySink,
   CPU_CHARGE_MAX_MS,
   monthOf,
@@ -2583,7 +2584,8 @@ export class CompanyApps {
       if (no) return no;
       const st = this.usage.status(tier, now, raise, cloudEnforced(this.o.env), tier === "paid" ? this.wallet.limit(month, raise, now) : null, this.wallet.skipUsd(month));
       const cost = st.cost + this.heldCost(st, most, metric !== "ai_neurons");
-      if (cost <= st.cap) {
+      // (under a cent with every call running now: free, no wallet asked; usage.ts USAGE_FREE_UNDER)
+      if (cost <= st.cap || (st.wallet && st.cost + this.usage.heldUsd() + most < USAGE_FREE_UNDER)) {
         this.usage.addHold(id, name, amount, now, metric);
         return null;
       }
@@ -6664,9 +6666,11 @@ export class CompanyApps {
     const c = this.usageCache?.status;
     // (with the mark-up, cost + 10% above the included amount)
     const next = c ? c.cost + (c.markup > 0 || c.cost + extra > c.included ? extra * (1 + USAGE_MARKUP_BPS / 10_000) : extra) : 0;
-    // ... or may need a new hold from the wallet (close to the limit: wallet.ts holdStep)
+    // ... or may need a new hold from the wallet (close to the limit: wallet.ts holdStep).
+    // Still under a cent with it: free, no limit to cross (usage.ts USAGE_FREE_UNDER)
+    const free = !!c?.wallet && c.cost + extra < USAGE_FREE_UNDER;
     const crosses =
-      !!c && extra > 0 && (next >= USAGE_CAPS.warnAt * c.included !== c.warn || next >= c.cap !== c.reached || (!!c.wallet?.drawable && next >= c.cap - holdStep(next).lowWater));
+      !!c && extra > 0 && (next >= USAGE_CAPS.warnAt * c.included !== c.warn || (!free && next >= c.cap) !== c.reached || (!free && !!c.wallet?.drawable && next >= c.cap - holdStep(next).lowWater));
     const st = await this.usageStatus(crosses ? true : metered.length > 0 || grew ? "report" : false);
     this.mirrorLater();
     const overLimit = n >= APP_DAILY_REQUESTS[tier] || (tier !== "paid" && this.acctOver());

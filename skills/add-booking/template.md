@@ -8,6 +8,7 @@ Part of the booking app template (SKILL.md of this skill). Each block is one fil
 // The booking page's settings. Change them with the founder, then deployApp.
 export default {
   business: "Acme Studio", // shown on the page, in emails and invites
+  // The emails' sender name is the company's name on the platform
   // The company's "Brand" document: its colors (hex), font stack and logo (https:// or /file); fontUrl: a web font's stylesheet, or ""
   brand: { ink: "#1d1d1f", paper: "#ffffff", primary: "#1d1d1f", accent: "#e8b04a", font: "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif", logo: "", fontUrl: "" },
   title: "30-minute intro call",
