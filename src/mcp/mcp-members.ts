@@ -272,6 +272,7 @@ function movesForOwner(c: HandoverCarries, origin: string) {
     ...(c.domains.length
       ? { domains: `${c.domains.join(", ")}: registered in their name, so they come along. Renewals come from their usage wallet from now on (they keep a card with auto-recharge); yours is no longer charged.` }
       : {}),
+    ...(c.catchalls.length ? { subdomains: `Every subdomain of ${c.catchalls.join(", ")} goes to an app in another company than the domain: that stops when they accept. To keep it, move the app or the domain first (moveToCompany).` } : {}),
     ...(c.ownKeys ? { secrets: "Secrets on your account (not the company's) stop reaching its apps." } : {}),
     you: "The new owner chooses on that page whether you stay as an admin. If not, you leave the team when they accept, and your social accounts stop here."
   };
@@ -288,6 +289,7 @@ function movesForNew(c: HandoverCarries, from: string, origin: string): string[]
     planLine("new", origin),
     `Usage so far is paid from ${from}'s wallet; the rest of this month runs on the included amount only. From next month your wallet pays its phone and app usage above what's included.`,
     paymentsLine(c, "new"),
+    ...(c.catchalls.length ? [`The subdomains of ${c.catchalls.join(", ")} stop going to its app: the domain and the app are in different companies.`] : []),
     ...(c.domains.length ? [`${c.domains.join(", ")}: registered in your name. Renewals come from your usage wallet: keep a card with auto-recharge on your billing page.`] : [])
   ];
 }
@@ -593,14 +595,14 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
   };
 
   /** Before a handover waits for the founder: what would refuse it anyway
-   *  (one at a time, something in someone else's name), checked again at the confirm. */
+   *  (one at a time, a move under way, something in someone else's name), checked again at the confirm. */
   const handoverRefusal = async (p: MemberRow | undefined): Promise<McpCallAnswer | null> => {
     if (p?.role === "owner") return fail(p.user_id === userId ? "You own it already." : "They own it already.");
     const busy = await otherHandover();
     if (busy) return fail(busy);
     const known = p ? null : await db.prepare(`SELECT id FROM "user" WHERE lower(email) = ? AND emailVerified = 1`).bind(email).first<{ id: string }>().catch(() => null);
     const blockers = p ? await transferBlockers(db, c.id, p.user_id) : await transferBlockers(db, c.id, known?.id ?? null, email);
-    if (blockers.length) return fail(`Not yet: something here is in someone else's name than ${p?.email ?? email}'s.`, { blockers });
+    if (blockers.length) return fail(`Not yet: the company can't go to ${p?.email ?? email} until this is settled.`, { blockers });
     return null;
   };
 
@@ -619,7 +621,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     const busy = await otherHandover();
     if (busy) return fail(busy);
     const blockers = await transferBlockers(db, c.id, p.user_id);
-    if (blockers.length) return fail(`Not yet: something here is in someone else's name than ${p.email}'s.`, { blockers });
+    if (blockers.length) return fail(`Not yet: the company can't go to ${p.email} until this is settled.`, { blockers });
     const carries = await transferCarries(db, c.id, p.user_id);
     if (!(await reserveDailyLimit(db, `team_transfer:${c.id}`, TRANSFERS_PER_DAY))) return fail(`Limit: ${TRANSFERS_PER_DAY} transfer proposals a day. Try again tomorrow (UTC).`);
     const token = randomToken("opxf_");
@@ -648,7 +650,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     // Someone with an account already: their plan, and their verified email
     const known = await db.prepare(`SELECT id FROM "user" WHERE lower(email) = ? AND emailVerified = 1`).bind(email).first<{ id: string }>().catch(() => null);
     const blockers = await transferBlockers(db, c.id, known?.id ?? null, email);
-    if (blockers.length) return fail(`Not yet: something here is in someone else's name than ${email}'s.`, { blockers });
+    if (blockers.length) return fail(`Not yet: the company can't go to ${email} until this is settled.`, { blockers });
     const carries = await transferCarries(db, c.id, known?.id ?? null, email);
     const limit = await takeInvite(db, c.id, userId);
     if (limit) return fail(limit);
@@ -1446,7 +1448,7 @@ async function handoverPage(
   const { companyId, name, from, user } = v;
   const chat = v.via === "chat";
   const blockers = await transferBlockers(env.DB, companyId, user.id);
-  if (blockers.length) return pageOf("Not yet", "Something here is in someone else's name. They sort it out first:", 409, { points: blockers });
+  if (blockers.length) return pageOf("Not yet", "The company can't be handed over until this is settled:", 409, { points: blockers });
   const carries = await transferCarries(env.DB, companyId, user.id);
   // A company that uses paid things asks the new owner for a card with
   // auto-recharge first (they pay from then on); until they accept, the

@@ -212,7 +212,12 @@ async function othersOn(db: D1Database, companyId: string, domains: string[]): P
       .prepare(`SELECT cd.hostname AS host, c.name AS co FROM custom_domain cd JOIN "company" c ON c.id = cd.company_id WHERE cd.company_id != ?1 AND (cd.hostname = ?2 OR substr(cd.hostname, -length(?3)) = ?3) ORDER BY cd.hostname`)
       .bind(companyId, domain, `.${domain}`) // (no LIKE: D1 refuses patterns over 50 bytes)
       .all<{ host: string; co: string }>();
-    const rows = (results ?? []).filter((r) => r.host === domain || r.host.endsWith("." + domain));
+    // ... and an app there that every subdomain of it goes to (domain-catchall.ts)
+    const { results: all } = await db
+      .prepare(`SELECT '*.' || x.zone AS host, c.name AS co FROM domain_catchall x JOIN "company" c ON c.id = x.company_id WHERE x.company_id != ?1 AND x.state != 'removing' AND (x.zone = ?2 OR substr(x.zone, -length(?3)) = ?3) ORDER BY x.zone`)
+      .bind(companyId, domain, `.${domain}`)
+      .all<{ host: string; co: string }>();
+    const rows = [...(results ?? []), ...(all ?? [])].filter((r) => r.host === domain || r.host.endsWith("." + domain));
     if (rows.length) out.push({ domain, hosts: rows.map((r) => r.host), companies: [...new Set(rows.map((r) => r.co))] });
   }
   return out;
@@ -272,7 +277,8 @@ async function whatGoes(env: Env, c: Co, userId: string): Promise<{ goes: string
         const at = served.filter((h) => h.app === a.name).map((h) => h.hostname);
         return `Warning: ${a.name} is live${at.length ? ` at ${at.slice(0, 5).join(", ")}${at.length > 5 ? ` and ${at.length - 5} more` : ""}` : ""}${a.crons ? ` with ${many(a.crons, "cron")}` : ""}: it goes offline${a.crons ? " and its crons stop" : ""}.`;
       }),
-    ...breaks.map(
+    ...breaks.flatMap((b) => b.hosts.filter((h) => h.startsWith("*.")).map((h) => `Warning: every subdomain of ${h.slice(2)} goes to an app in another company (${b.companies.join(", ")}): that stops at once, and restoring this company doesn't bring it back; boughtHere "move" keeps it.`)),
+    ...breaks.map((b) => ({ ...b, hosts: b.hosts.filter((h) => !h.startsWith("*.")) })).filter((b) => b.hosts.length).map(
       (b) =>
         `Warning: ${b.domain} is registered here and ${b.companies.join(", ")} serve${b.companies.length === 1 ? "s" : ""} ${b.hosts.slice(0, 5).join(", ")}${b.hosts.length > 5 ? ` and ${b.hosts.length - 5} more` : ""} on it: deleted too, it isn't renewed and ${b.hosts.length === 1 ? "that address stops" : "those addresses stop"} when it ends; boughtHere "move" keeps them.`
     ),

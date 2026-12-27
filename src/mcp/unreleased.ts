@@ -126,6 +126,11 @@ export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
   decideApproval: [["the post's confirm link for the founder (one use, 24 hours)", "the post's confirm link for the founder (one use, 15 minutes)"]],
   // An invite link (manageTeam inviteLink) is withdrawn by its id
   manageTeam: [["The person's email; revoke: also an open link's id", "The person's email"]],
+  // A domain takes its email and "*" along, an app its catch-all (domain-manage.ts)
+  moveToCompany: [
+    ['its email setup and "*" go along. app', "not while the company's email or \"*\" runs on it. app"],
+    ["its own domains (also a catch-all *.example.com) move with it", "its own domains move with it"]
+  ],
   // The skill for the computer
   readSkill: [[", edit-video. Without skill", ". Without skill"]],
   // Large files, and video with a post (social-video.ts)
@@ -182,6 +187,9 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
     ["(real values only), then `setup` (the setup plan). Keep them current; a chat that only reads writes nothing.", "(real values only). Keep both current when something in them changes; a chat that only reads writes nothing."]
   ],
   "start-my-business/account-and-team.md": [
+    // A domain takes its "*" along, an app its catch-all (domain-manage.ts)
+    ["and its email setup and \"*\" (no new verification; mail history stays).", "and its email setup (no new verification; mail history stays), not while \"*\" runs on it (the answer says what to do instead)."],
+    ["needs withDomains: true: they all move at the switch (a catch-all too), and", "needs withDomains: true: they all move at the switch, and"],
     ["- `manageTeam inviteLink`: \"add my friend\" without an email. For one person, or a few (`several` true, at most 10), always members; the founder sends it from the answer's share page. No question first; say what friends will see. The founder gets an email when someone joins. `revoke` with the link's id (`team` invites) withdraws it.\n", ""],
     ["- Before an invite by email: not told", "- Before an invite: not told"]
   ],

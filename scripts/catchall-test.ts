@@ -39,6 +39,7 @@ import {
 import { catchallTarget } from "../src/capabilities/domains/host-routes";
 import { connectDomain } from "../src/capabilities/domains/domains";
 import { handleDomainRoutes } from "../src/capabilities/domains/domain-routes";
+import { transferCarries } from "../src/platform/handover";
 import { dnsOf, removeRecord, type RegRow } from "../src/capabilities/domains/domain-sales";
 import { domainPageHTML } from "../src/capabilities/domains/pages/domain-page";
 import { companyInfoTools } from "../src/mcp/tools/company";
@@ -481,6 +482,10 @@ await test("taking back a stale grant leaves the catch-all of the zone's registr
   assert.deepEqual(await catchallTarget(d1, "b2b.example.com"), { companyId: "c1", app: "hub", env: "production" });
   assert.equal(zone("example.com").routes.length, 1, "the route stays");
   assert.equal(cf.calls.filter((c) => c.method !== "GET").length, 0, "no change at Cloudflare");
+  // ... also while its app is in the owner's other company
+  db.exec(`INSERT INTO owned_zone (zone, company_id, account, zone_id, source, created_at) VALUES ('example.com', 'c1', 'platform', 'z_old', 'admin', 'x'); UPDATE domain_catchall SET company_id = 'c1b'`);
+  assert.equal(((await grantZone(env, { zone: "example.com", remove: true })) as any).catchallRemoved, false);
+  assert.equal((await catchallTarget(d1, "b2b.example.com"))?.companyId, "c1b");
   // A grant that the catch-all stood on still takes it along
   assert.equal((await grantZone(env, { zone: "example.net", company: "acme" })).ok, true);
   assert.equal((await setCatchall(env, "c1", "example.net", "hub")).ok, true);
@@ -636,6 +641,11 @@ await test("the domains tool protects the * record the catch-all uses, not anoth
   const shown = (await dnsOf(env, row)) as any;
   assert.match(shown.records.find((r: any) => r.id === "mine").neededFor, /catch-all/);
   assert.ok(!shown.records.find((r: any) => r.id === "sub").neededFor);
+  // The app in the owner's other company (moved with its catch-all): still protected
+  db.exec(`UPDATE domain_catchall SET company_id = 'c1b'`);
+  const moved = (await dnsOf(env, row)) as any;
+  assert.match(moved.records.find((r: any) => r.id === "mine").neededFor, /catch-all/);
+  assert.equal((await removeRecord(env, row, "mine")).ok, false);
 });
 
 await test("a DNS-only * CNAME to us is turned proxied, and back on removal; a proxied * of the founder's is used and left", async () => {
@@ -691,7 +701,7 @@ await test("a proxied record of its own keeps its origin (a route without a work
 
 // ---------- Routing ----------
 
-await test("routing: one level below the zone, never www, the zone itself or deeper; stops when the domain leaves the company", async () => {
+await test("routing: one level below the zone, never www, the zone itself or deeper; stops when the domain goes to another owner", async () => {
   resetCf();
   const { db, d1 } = freshDb();
   const env = envOf(d1);
@@ -701,13 +711,72 @@ await test("routing: one level below the zone, never www, the zone itself or dee
   assert.deepEqual(await catchallTarget(d1, "team--blog.example.com"), { companyId: "c1", app: "hub", env: "production" });
   for (const h of ["janwilmake_openpolsia.example.com", "x__at__y.example.com"]) assert.deepEqual(await catchallTarget(d1, h), { companyId: "c1", app: "hub", env: "production" }, h);
   for (const h of ["www.example.com", "example.com", "a.b.example.com", "alice.example.org", "com"]) assert.equal(await catchallTarget(d1, h), null, h);
-  // The domain moves to another company: no longer served at once; the cron removes the rest
+  // The domain goes to another owner's company: no longer served at once; the cron removes the rest
   db.prepare(`UPDATE domain_registration SET company_id = 'c2', user_id = 'u2' WHERE id = 'dr_1'`).run();
   assert.equal(await catchallTarget(d1, "alice.example.com"), null);
   await catchallTick(env);
   assert.equal(await getCatchall(d1, "example.com"), null);
   assert.equal(zone("example.com").routes.length, 0);
   assert.equal(zone("example.com").dns.length, 0);
+});
+
+await test("the zone and the app in two companies of one owner (an app moved with its catch-all, the domain later): served, kept by the cron and its sync; either company handed over: stopped; set again by the zone's company: switched there, nothing changed at Cloudflare", async () => {
+  resetCf();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  await deployed(env);
+  await setCatchall(env, "c1", "example.com", "hub");
+  const at = () => catchallTarget(d1, "alice.example.com");
+  db.exec(`UPDATE domain_catchall SET company_id = 'c1b', app_name = 'moved'`);
+  assert.deepEqual(await at(), { companyId: "c1b", app: "moved", env: "production" });
+  const routes = structuredClone(zone("example.com").routes);
+  const dns = structuredClone(zone("example.com").dns);
+  await catchallTick(env, Date.now() + 2 * 3_600_000);
+  assert.deepEqual(await at(), { companyId: "c1b", app: "moved", env: "production" });
+  // Moved while a sync runs: what it makes stays (the same setting), a removal still undoes it
+  zone("example.com").dns.push({ id: "api", type: "A", name: "api.example.com", content: "198.51.100.1", proxied: true });
+  cf.before = async (method, path, body) => {
+    if (method !== "POST" || body?.pattern !== "api.example.com/*") return false;
+    db.exec(`UPDATE domain_catchall SET company_id = 'c1', app_name = 'hub'`);
+    return true;
+  };
+  await catchallTick(env, Date.now() + 4 * 3_600_000);
+  assert.ok(zone("example.com").routes.some((r) => r.pattern === "api.example.com/*"), "the skip route of the sync stays");
+  assert.match((await getCatchall(d1, "example.com"))!.skip_routes!, /api\.example\.com/);
+  zone("example.com").dns = dns;
+  await catchallTick(env, Date.now() + 6 * 3_600_000);
+  assert.deepEqual(zone("example.com").routes, routes);
+  db.exec(`UPDATE domain_catchall SET company_id = 'c1b', app_name = 'moved'`);
+  // Only the zone's company sets it; the other one of the owner can't
+  assert.match((await setCatchall(env, "c1b", "example.com", "x") as any).error, /connected to another company/);
+  const calls = cf.calls.length;
+  assert.deepEqual(await setCatchall(env, "c1", "example.com", "hub"), { ok: true, zone: "example.com", app: "hub", live: true });
+  assert.deepEqual(await at(), { companyId: "c1", app: "hub", env: "production" });
+  assert.ok(!cf.calls.slice(calls).some((c) => c.method !== "GET"), "nothing changed at Cloudflare");
+  // A handover of either says it stops; of a third company, nothing
+  db.exec(`UPDATE domain_catchall SET company_id = 'c1b'`);
+  for (const [id, zones] of [["c1", ["example.com"]], ["c1b", ["example.com"]], ["c2", []]] as const) assert.deepEqual((await transferCarries(d1, id, null)).catchalls, zones, id);
+  // Handed over, either of them: nothing served, the cron removes the rest
+  db.exec(`UPDATE domain_catchall SET company_id = 'c1b'; UPDATE "company" SET user_id = 'u2' WHERE id = 'c1b'`);
+  assert.equal(await at(), null);
+  db.exec(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c1b'; UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`);
+  assert.equal(await at(), null);
+  await catchallTick(env);
+  assert.equal(await getCatchall(d1, "example.com"), null);
+  assert.deepEqual(zone("example.com").routes, []);
+});
+
+await test("a grant (owned_zone) in the owner's other company serves too; a company without an owner row, or a deleted one, doesn't", async () => {
+  resetCf();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  await deployed(env);
+  db.exec(`UPDATE domain_registration SET state = 'expired' WHERE domain = 'example.com'; INSERT INTO owned_zone (zone, company_id, account, zone_id, source, created_at) VALUES ('example.com', 'c1', 'registrar', 'z_example_com', 'dns-move', '2026-12-01')`);
+  assert.equal((await setCatchall(env, "c1", "example.com", "hub")).ok, true);
+  db.exec(`UPDATE domain_catchall SET company_id = 'c1b'`);
+  assert.equal((await catchallTarget(d1, "a.example.com"))?.companyId, "c1b");
+  db.exec(`UPDATE owned_zone SET company_id = 'nobody'`);
+  assert.equal(await catchallTarget(d1, "a.example.com"), null);
 });
 
 await test("another account's company can't connect an address in a zone with a catch-all; the same owner's company can try", async () => {

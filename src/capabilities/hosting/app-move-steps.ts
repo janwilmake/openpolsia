@@ -15,9 +15,25 @@ import { listDocFiles, trashFolder } from "../files/doc-files";
 import { ensureAnalytics } from "../analytics/analytics";
 import { STATIC_SIGNUP_SQL } from "./static-signups";
 import { b64url } from "../../platform/encode";
+import { companyDo } from "../../platform/company-region";
 import { MOVE_LIMITS, err, type Err, type MoveAppRow, type MoveAs, type MoveIn, type MoveObject, type MoveOut, type MoveOutPlan, type MovePort, type MoveSecret, type MoveVersionRow } from "./app-move";
 import { copyBeat, copyState } from "./app-move-copy";
 import { errorKind } from "../../platform/log-text";
+
+/** Whether an app that came in is the one in use: the numbers or an own
+ *  domain go to it here, or the old copy is gone (its company too). Throws
+ *  when the old company doesn't answer (app-move.ts MoveIn.waits). */
+export async function cameForGood(env: MovePort["env"], companyId: string, name: string, m: { from_company: string; from_app: string | null; from_incarnation: string }): Promise<boolean> {
+  const inUse = await env.DB.prepare(
+    `SELECT 1 AS x FROM phone_number WHERE company_id = ?1 AND app = ?2 AND released_at IS NULL UNION ALL SELECT 1 FROM custom_domain WHERE company_id = ?1 AND app_name = ?2 UNION ALL SELECT 1 FROM domain_catchall WHERE company_id = ?1 AND app_name = ?2 AND state != 'removing' LIMIT 1`
+  )
+    .bind(companyId, name)
+    .first();
+  if (inUse || !(await env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?`).bind(m.from_company).first())) return true;
+  const r = await (companyDo(env, m.from_company) as unknown as { moveStep(c: string, s: string, a: Record<string, unknown>): Promise<any> }).moveStep(m.from_company, "outHas", { name: m.from_app || name, incarnation: m.from_incarnation });
+  if (typeof r?.here !== "boolean") throw new Error(String(r?.error || "no answer"));
+  return !r.here;
+}
 
 /** A short hash of a text (the plan's fingerprint). */
 function hashText(t: string): string {

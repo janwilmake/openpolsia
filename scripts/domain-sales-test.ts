@@ -4402,7 +4402,7 @@ function boughtBefore(db: DatabaseSync, domain: string) {
 }
 
 for (const [address, other] of [["mybakery.com", "www.mybakery.com"], ["www.mybakery.com", "mybakery.com"]])
-await test(`move kind domain (${address}, with ${other} sent on to it): every address on a bought domain points at the other company's app at once (same Cloudflare hostname: no downtime), with its redirect, history and registration; the app there must serve; its email only to a company that may have it, "*" on it refuses, each with what to do; dryRun; owner only; recorded in both`, async () => {
+await test(`move kind domain (${address}, with ${other} sent on to it): every address on a bought domain points at the other company's app at once (same Cloudflare hostname: no downtime), with its redirect, history and registration; the app there must serve; its email only to a company that may have it, "*" on it goes along as proven as it was (refused while both companies have one); dryRun; owner only; recorded in both`, async () => {
   resetCf();
   const { db, d1 } = freshDb();
   db.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c3', 'u1', 'Side', 'side', 'manual', '2026-01-01', 1)`);
@@ -4438,10 +4438,12 @@ await test(`move kind domain (${address}, with ${other} sent on to it): every ad
   assert.equal(main().company_id, "c1");
   assert.equal((db.prepare(`SELECT company_id FROM mail_domain`).get() as any).company_id, "c1");
   db.exec(`DELETE FROM mail_domain`);
-  // "*" on it: refused too
-  db.prepare(`INSERT INTO domain_wildcard (zone, company_id, token, created_at, updated_at) VALUES ('mybakery.com', 'c1', 't', '2026-01-01', '2026-01-01')`).run();
-  assert.match((await move({})).body.error, /"\*\.mybakery\.com" of acme runs on mybakery\.com/);
-  db.exec(`DELETE FROM domain_wildcard`);
+  // "*" in both companies: refused, nothing changed
+  const star = db.prepare(`INSERT INTO domain_wildcard (zone, company_id, token, verified_at, proof, dns_ok_at, seen_at, created_at, updated_at) VALUES ('mybakery.com', ?, ?, '2026-01-02', 'txt', '2026-01-03', '2026-01-03', '2026-01-01', '2026-01-01')`);
+  star.run("c1", "t1");
+  star.run("c3", "t3");
+  assert.match((await move({})).body.error, /acme and side both have "\*\.mybakery\.com": remove it in one of them first/);
+  db.exec(`DELETE FROM domain_wildcard WHERE company_id = 'c3'; INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES ('*.mybakery.com', 'c1', '2026-01-01')`);
   assert.equal(main().company_id, "c1");
   // dryRun: what moves, nothing changed, nothing recorded
   const dry = await move({ dryRun: true });
@@ -4449,6 +4451,8 @@ await test(`move kind domain (${address}, with ${other} sent on to it): every ad
   assert.equal(dry.body.dryRun, true);
   assert.ok(dry.body.moves.some((m: string) => /^the registration of mybakery\.com/.test(m)));
   assert.ok(dry.body.moves.some((m: string) => m === `${address}: site in acme -> site in side`), JSON.stringify(dry.body.moves));
+  assert.ok(dry.body.moves.some((m: string) => /^"\*\.mybakery\.com": apps in side get names under it/.test(m)));
+  assert.equal(q(db, `SELECT company_id FROM domain_wildcard`)[0].company_id, "c1");
   assert.equal(main().company_id, "c1");
   assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM company_audit WHERE ok = 1`).get() as any).n, 0, "a dry run is not recorded");
   assert.ok(q(db, `SELECT detail FROM company_audit WHERE ok = 0`).every((r) => /\(failed\)$/.test(r.detail)), "refusals are, as failed");
@@ -4461,6 +4465,12 @@ await test(`move kind domain (${address}, with ${other} sent on to it): every ad
   assert.equal(after.cf_id, before.cf_id, "the same Cloudflare hostname and certificate");
   assert.ok(!cf.calls.slice(cfBefore).some((c) => c.path.includes("custom_hostnames") && c.method !== "GET"), "nothing made or deleted at Cloudflare");
   assert.deepEqual(q(db, `SELECT hostname, primary_hostname, company_id FROM domain_alias`), [{ hostname: other, primary_hostname: address, company_id: "c3" }], "the redirect too");
+  assert.deepEqual(
+    q(db, `SELECT company_id, token, verified_at, proof, dns_ok_at, seen_at FROM domain_wildcard`),
+    [{ company_id: "c3", token: "t1", verified_at: "2026-01-02", proof: "txt", dns_ok_at: "2026-01-03", seen_at: "2026-01-03" }],
+    'its "*" as proven as it was'
+  );
+  assert.equal(q(db, `SELECT last_company_id FROM domain_history WHERE hostname = '*.mybakery.com'`)[0].last_company_id, "c3");
   const row = reg(db, "mybakery.com")!;
   assert.equal(row.company_id, "c3");
   assert.equal(row.user_id, "u1");

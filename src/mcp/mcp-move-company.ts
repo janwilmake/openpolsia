@@ -63,6 +63,7 @@ import { emailOf, recordAudit } from "../platform/audit";
 import { DPA_ACTION } from "../platform/company-dpa";
 import { recordMove, type Mover } from "./mcp-move";
 import { planMailMove } from "../capabilities/email/mail-move";
+import { wildcardsToMove } from "../capabilities/domains/domain-manage";
 
 const answer = (v: unknown, isError = false): McpCallAnswer => ({ content: [{ type: "text", text: JSON.stringify(v, null, 1) }], isError });
 const fail = (error: string, extra: Record<string, unknown> = {}) => answer({ error, ...extra }, true);
@@ -195,6 +196,10 @@ async function planOf(c: Ctx, dry: boolean): Promise<{ error: string } | Record<
   for (const h of await all<{ hostname: string; app_name: string }>(env, `SELECT hostname, app_name FROM custom_domain WHERE company_id = ? AND added_by IS NULL ORDER BY hostname`, from.id)) {
     hostsOf.set(h.app_name, [...(hostsOf.get(h.app_name) ?? []), h.hostname]);
   }
+  // Every subdomain of a zone to an app (domain-catchall.ts): with that app
+  for (const z of await all<{ zone: string; app_name: string }>(env, `SELECT zone, app_name FROM domain_catchall WHERE company_id = ? AND state != 'removing' ORDER BY zone`, from.id)) {
+    hostsOf.set(z.app_name, [...(hostsOf.get(z.app_name) ?? []), `*.${z.zone}`]);
+  }
   for (const app of ordered) {
     const hosts = (hostsOf.get(app) ?? []).map((hostname) => ({ hostname }));
     const args: Record<string, unknown> = { kind: "app", name: app, ...base, ...(hosts.length ? { withDomains: true } : {}), ...(app === withPaymentsApp ? { withPayments: true } : {}) };
@@ -244,11 +249,14 @@ async function planOf(c: Ctx, dry: boolean): Promise<{ error: string } | Record<
     if (mail.length) movingMail.push(...mail.map((m) => m.domain));
     const mailCheck = mail.length && r.state === "registered" ? () => planMailMove(env, { from, to, domains: mail.map((m) => m.domain) }) : null;
     const wild = wilds.filter((w) => under(w.zone, r.domain));
-    if (wild.length) blockers.push(`"*.${wild[0].zone}" runs on ${r.domain} in ${from.slug}: setupDomain remove "*.${wild[0].zone}" there first, move it, then add "*" again in ${to.slug}.`);
+    // Its "*" goes along (domain-manage.ts), unless the new company has one there too
+    const star = wild.length ? await wildcardsToMove(env.DB, from, to, r.domain) : null;
+    if (star && "error" in star) blockers.push(star.error);
     const on = await all<{ hostname: string }>(env, `SELECT hostname FROM custom_domain WHERE company_id = ? AND (hostname = ? OR hostname LIKE ?)`, from.id, r.domain, "%." + r.domain);
     const notes: string[] = [];
     if (on.length) notes.push(`Its addresses (${on.map((h) => h.hostname).join(", ")}) move with their apps first; then this moves the registration.`);
     if (mail.length) notes.push(`Its email setup on ${mail.map((m) => m.domain).join(", ")} goes along (the same sending setup and records, no gap; its mail history stays in ${from.slug}).`);
+    if (wild.length) notes.push(`Its ${wild.map((w) => `"*.${w.zone}"`).join(", ")} goes along (as proven as it is here).`);
     if (notes.length) step.note = notes.join(" ");
     if (blockers.length && dry) step.blockers = blockers;
     if (!blockers.length && r.state === "registered") {

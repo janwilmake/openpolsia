@@ -20,6 +20,7 @@ import { DatabaseSync } from "node:sqlite";
 // The second part first: its modules load in the order the worker needs
 import "../src/late-part";
 import { DNS_MOVES_PER_DAY, alertIfMovedLapse, dnsMoveTick, scanPublicDns, startDnsMove } from "../src/capabilities/domains/domain-dns-move";
+import { ownDns } from "../src/capabilities/domains/domain-own-dns";
 import { grantZone, handleCatchallAdmin, setCatchall } from "../src/capabilities/domains/domain-catchall";
 import { catchallTarget } from "../src/capabilities/domains/host-routes";
 import { EDGE_SCRIPT } from "../src/capabilities/domains/edge-forward";
@@ -852,6 +853,12 @@ await test("a live version under the catch-all of its domain: no record is made,
   const p = await t.setupDomain.execute({ ...setupArgs, app: "shop", domain: "test.bought.com", env: "preview" });
   assert.match(p.notice, /went to the live version of site \(the catch-all/);
   assert.deepEqual(recs("bought.com"), before);
+  // One still being set up, or that failed, serves nothing: never "works" (review of #1022)
+  for (const state of ["pending", "failed"]) {
+    await env.DB.prepare(`UPDATE domain_catchall SET state = ? WHERE zone = 'bought.com'`).bind(state).run();
+    const own = await ownDns(env, { hostname: "shop.bought.com", zone: "bought.com", company_id: "c2" });
+    assert.notEqual(own?.state, "catchall", state);
+  }
 });
 
 await test("the steps view: a pending move shows the 2 nameservers; once active, setupDomain connect with mail elsewhere (MX) starts no email (theirs, open); nor with email false, nor when the nameservers aren't ours; a failing mail provider doesn't fail the connect; without MX it starts email and its records go in the zone", async () => {
