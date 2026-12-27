@@ -1406,7 +1406,7 @@ const LATER = () => new Date(Date.now() + 60_000).toISOString();
  *  takes payments (otherShop: a second one; linkSite: a static site with a
  *  payment link); its AI's keys for both modes; a past charge and event of
  *  the live account. beta can make keys (OpenPolsia's test key is set). */
-async function shopWorld(o: { otherShop?: boolean; linkSite?: boolean } = {}) {
+async function shopWorld(o: { otherShop?: boolean; more?: string[]; linkSite?: boolean } = {}) {
   const w = world();
   const now = new Date().toISOString();
   w.db
@@ -1414,7 +1414,7 @@ async function shopWorld(o: { otherShop?: boolean; linkSite?: boolean } = {}) {
       "INSERT INTO stripe_account (company_id, mode, account_id, charges_enabled, payouts_enabled, details_submitted, created_at, updated_at) VALUES ('c1', 'test', 'acct_test1', 1, 1, 1, ?1, ?1), ('c1', 'live', 'acct_live1', 1, 1, 1, ?1, ?1)"
     )
     .run(now);
-  for (const name of ["shop", ...(o.otherShop ? ["shop2"] : [])]) {
+  for (const name of ["shop", ...(o.otherShop ? ["shop2"] : []), ...(o.more ?? [])]) {
     w.companies.c1.write(`apps/${name}/openpolsia.json`, JSON.stringify({ stripe: SHOP_STRIPE }));
     w.companies.c1.write(`apps/${name}/index.js`, SHOP_JS);
     const d = await w.companies.c1.apps.deploy({ name, goLive: true }, "acme");
@@ -4422,9 +4422,10 @@ const sides = (w: ReturnType<typeof world>) => ({
 
 /** shopWorld with two shops, an own address on the one and a catch-all on
  *  the other, and Stripe's endpoint; the jobs fast. o.start: moving */
-async function groupTest(name: string, fn: (w: ReturnType<typeof world>, keys: any) => Promise<void>, o: { start?: boolean } = { start: true }) {
+async function groupTest(name: string, fn: (w: ReturnType<typeof world>, keys: any) => Promise<void>, o: { start?: boolean; more?: string[] } = { start: true }) {
   await test(name, async () => {
-    const { w, keys } = await shopWorld({ otherShop: true });
+    const { w, keys } = await shopWorld({ otherShop: true, more: o.more });
+    const all = [...SHOPS, ...(o.more ?? [])];
     const restore = fastJobs();
     const keep = { groupWaitMs: MOVE_JOB_LIMITS.groupWaitMs };
     MOVE_JOB_LIMITS.groupWaitMs = 0;
@@ -4435,15 +4436,15 @@ async function groupTest(name: string, fn: (w: ReturnType<typeof world>, keys: a
       w.db.prepare("INSERT INTO stripe_app_rule (id, company_id, app, kind, created_at) VALUES ('r1', 'c1', 'shop', 'POST /v1/refunds', ?1), ('r2', 'c1', 'shop2', 'POST /v1/refunds', ?1)").run(new Date().toISOString());
       // Both shops have data: this event's
       w.companies.c1.workerEnv.STRIPE_TEST_SECRET_KEY = "sk_test_platform";
-      for (const app of SHOPS) await realStep(w, "c1", "stripeMoved", { modes: ["test", "live"], name: app });
+      for (const app of all) await realStep(w, "c1", "stripeMoved", { modes: ["test", "live"], name: app });
       await stripeEvent(w, "evt_first");
-      assert.deepEqual(w.q("SELECT status, last_error FROM stripe_delivery"), [{ status: "delivered", last_error: null }, { status: "delivered", last_error: null }]);
-      for (const app of SHOPS) assert.deepEqual(await seenBy(w, "c1", app), ["evt_first"]);
+      assert.deepEqual(w.q("SELECT status, last_error FROM stripe_delivery"), all.map(() => ({ status: "delivered", last_error: null })));
+      for (const app of all) assert.deepEqual(await seenBy(w, "c1", app), ["evt_first"]);
       if (o.start) {
         const out = await groupMove(w);
         assert.equal(out.error, false, out.text);
         assert.equal(out.body.started, true);
-        assert.deepEqual(out.body.apps.map((x: any) => x.app), SHOPS);
+        assert.deepEqual(out.body.apps.map((x: any) => x.app).sort(), [...all].sort());
       }
       await fn(w, keys);
     } finally {
@@ -5166,8 +5167,46 @@ await groupTest("payments with several apps, half moved and the account can't fo
   for (const x of g.apps) {
     assert.match(x.lastError, /runs in beta and its domains point there/);
     assert.match(x.lastError, /Not there: the Stripe account \(still acme's\)/);
+    assert.match(x.lastError, /handled again once one of them is on/);
   }
 });
+
+await groupTest("payments with several apps, half moved and where the account is can't be read for a while after it went: asked until it can, all in the new company", async (w) => {
+  let blind = -1;
+  const prepare = w.env.DB.prepare;
+  w.env.DB.prepare = (sql: string) => {
+    if (blind >= 0 && blind < 60 && /^\s*SELECT[^]*FROM stripe_account\b/i.test(sql)) throw (blind++, new Error("D1_ERROR: Network connection lost."));
+    return prepare.call(w.env.DB, sql);
+  };
+  w.stubs.set("outFinishAll", async () => {
+    noWayBack(w, "custom_domain");
+    w.db.exec("CREATE TRIGGER IF NOT EXISTS no_back BEFORE UPDATE OF company_id ON stripe_account WHEN OLD.company_id = 'c2' BEGIN SELECT RAISE(ABORT, 'locked'); END");
+    if (blind < 0) blind = 0;
+    return { error: "busy" };
+  });
+  const g = await runGroup(w, { stop: isHalf });
+  assert.equal(blind, 60);
+  assert.deepEqual(g.apps.map((x: any) => x.status), ["half", "half"]);
+  assert.equal(sides(w).accounts, "c2");
+  for (const x of g.apps) assert.doesNotMatch(x.lastError, /the Stripe account \(/);
+  assert.deepEqual(w.q("SELECT DISTINCT company_id FROM stripe_charge"), [{ company_id: "c2" }], "its history too");
+});
+
+const NINE = Array.from({ length: 9 }, (_, i) => `more${i + 3}`);
+const placesOf = (w: ReturnType<typeof world>) => [...new Set([...SHOPS, ...NINE].map((n) => (w.companies.c1.apps.list("acme").some((x: any) => x.name === n) ? "c1" : "c2")))];
+await groupTest("payments with 11 apps, refused once at the switch: all of it goes back, then all switch together; each app handles each of Stripe's events once", async (w) => {
+  eventThere(w, "evt_meanwhile");
+  let once = false;
+  w.stubs.set("outFinishAll", async (id, a) => (once ? realStep(w, id, "outFinishAll", a) : ((once = true), { error: "busy" })));
+  await runGroup(w, { stop: () => once && accountsOf(w).every((r) => r.company_id === "c1") });
+  assert.deepEqual(placesOf(w), ["c1"]);
+  const done = await runGroup(w);
+  assert.equal(done.status, "done", JSON.stringify(done).slice(0, 600));
+  assert.deepEqual(placesOf(w), ["c2"]);
+  assert.equal(sides(w).accounts, "c2");
+  await dueNow(w);
+  for (const app of [...SHOPS, ...NINE]) assert.deepEqual(await seenBy(w, "c2", app), ["evt_first", "evt_meanwhile"], app);
+}, { start: true, more: NINE });
 
 /** A charge.* event, as Stripe's webhook stores and counts it */
 const chargeEvent = (w: ReturnType<typeof world>, id: string, refunded: number, at = new Date().toISOString(), charge = "ch_old") => {
@@ -5206,6 +5245,7 @@ await groupTest("payments with several apps, a refund that failed since and Stri
     const done = await runGroup(w);
     assert.equal(done.status, "done", JSON.stringify(done));
     assert.ok(asked > 0 && asked < 5, String(asked));
+    assert.deepEqual(refundedOf(w), { company_id: "c2", refunded: 0 }, "not counted: that refund failed");
   } finally {
     globalThis.fetch = real;
   }

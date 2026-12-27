@@ -201,6 +201,8 @@ export const MOVE_JOB_LIMITS = {
   undoTries: 2,
   /** How often a switch is put back before it stays half moved */
   backTries: 3,
+  /** ... and at most these to learn where the account is, before a group ends half */
+  whereTries: 30,
   /** ... the switch begins only with this much of each one's freeze left */
   switchLeftMs: 4 * 60_000,
   /** Its locks on the two companies renewed this often (company-lock.ts
@@ -2077,6 +2079,7 @@ class Run {
     const missing: string[] = [];
     const notes: string[] = [];
     let paidThere = paid;
+    let limit = 2 * MOVE_JOB_LIMITS.backTries;
     if (paid) {
       const w = s.switching!;
       const pay = this.params.group!.pay!;
@@ -2088,14 +2091,19 @@ class Run {
       if (g.ok || paidThere) await this.paymentsAfter(pay, notes).catch((e: unknown) => missing.push(`the payments' history: ${words(e)}`));
       else {
         const there = await paymentsThere(db, pay).catch(() => null);
+        // Maybe it is all there: the next try reads it (never ended as if it weren't)
+        if (there !== false && !w.stays) limit = MOVE_JOB_LIMITS.whereTries;
         missing.push(`the Stripe account (${there === null ? `where it is couldn't be read` : there ? `not all of it` : `still ${from}'s`}): ${g.error}`);
         // It stays in the old company, from now on (recorded first: the
         // events that came meanwhile go to its apps again)
-        if (there === false && !w.stays && (w.tries || 0) + 1 >= 2 * MOVE_JOB_LIMITS.backTries) {
+        if (there === false && !w.stays && (w.tries || 0) + 1 >= limit) {
           w.stays = g.error;
           this.save();
         }
-        if (w.stays) await payments.eventsBack().then((r) => !r.ok && missing.push(r.error));
+        if (w.stays) {
+          await payments.eventsBack().then((r) => !r.ok && missing.push(r.error));
+          notes.push(`${from}'s apps that take its payments are off: Stripe's events for the account are handled again once one of them is on.`);
+        }
       }
       for (const d of [w.domains, ...(w.others ?? [])]) {
         if (!d || (await domainsMoved(this.d.env.DB, d, { id: this.r.to_company }).catch(() => false))) continue;
@@ -2104,7 +2112,7 @@ class Run {
       }
       // (as with putting it back: a passing error must not leave the account behind)
       w.tries = (w.tries || 0) + 1;
-      if (missing.length && w.tries < 2 * MOVE_JOB_LIMITS.backTries) {
+      if (missing.length && w.tries < limit) {
         this.save();
         throw new Error(`${why}, and not all of it could follow to ${to} yet (${missing.join("; ")}): asked again`);
       }

@@ -395,11 +395,12 @@ async function revenueAgain(env: Env, p: PaymentsMovePlan, side: Side, since: st
          WHERE e.company_id = ? AND e.mode = ? AND json_extract(e.payload, '$.account') = ? AND e.received_at >= ?
            AND ((e.type IN ('charge.captured', 'charge.refunded') AND (c.refunded < ${of("amount_refunded")} OR c.captured < ${of("amount_captured")}))
              OR (e.type = 'charge.dispute.closed' AND json_extract(e.payload, '$.data.object.status') = 'lost' AND c.disputed_lost < ${of("amount")}))
-         ORDER BY e.received_at DESC LIMIT 100`
+         ORDER BY e.received_at DESC LIMIT 101`
       )
       .bind(side.id, x.mode, x.accountId, since)
       .all<{ id: string; payload: string }>();
-    for (const e of results ?? []) await revenueOf(env, side.id, x.mode, x.accountId, JSON.parse(e.payload)).catch((err) => console.error("stripe move: a payment not counted again", e.id, msg(err)));
+    if ((results ?? []).length > 100) console.error("stripe move: more than 100 payments to count again, the oldest are left out", side.id, x.mode);
+    for (const e of (results ?? []).slice(0, 100)) await revenueOf(env, side.id, x.mode, x.accountId, JSON.parse(e.payload)).catch((err) => console.error("stripe move: a payment not counted again", e.id, msg(err)));
   }
 }
 
