@@ -284,7 +284,7 @@ await test("near the longest time the AI is told to round off, and the end waits
 });
 
 await test("someone who thinks isn't hung up on: a question is no goodbye, in any language; both have to say it; a caller who just started speaking is heard", async () => {
-  for (const said of ["Welke dag schikt u?", "Dag, u spreekt met Firmkit. Waarmee kan ik u helpen?", "Did you say goodbye to them?", "So did they say goodbye?", "Dag, u spreekt met Firmkit.", "Fijne dag, u spreekt met Firmkit.", "Welke dag is voor u een fijne dag?", "Dag mevrouw, ik zoek het even op.", "Ciao, sono l'assistente di Firmkit.", "Bye the way, which size do you need?", "さようならと言いましたか？"]) {
+  for (const said of ["Welke dag schikt u?", "Dag, u spreekt met Firmkit. Waarmee kan ik u helpen?", "Did you say goodbye to them?", "So did they say goodbye?", "Dag, u spreekt met Firmkit.", "Fijne dag, u spreekt met Firmkit.", "Welke dag is voor u een fijne dag?", "Dag mevrouw, ik zoek het even op.", "Ik zoek iets voor een fijn weekend.", "Dat was geen fijne dag.", "Ciao, sono l'assistente di Firmkit.", "Bye the way, which size do you need?", "さようならと言いましたか？"]) {
     const c = await talking();
     c.say("Thanks, bye");
     c.speak(said);
@@ -623,6 +623,8 @@ await test("before an app calls someone: could an AI take it? The same answer as
   for (let i = 0; i < PHONE_AI.readyPerDay; i += 100) await Promise.all(Array.from({ length: 100 }, () => ask(much)));
   assert.deepEqual(await ask(much), { ok: false, why: "it was asked too often today" });
   assert.deepEqual(await (await aiReady("https://openpolsia.com/_ai/ready", (await platform()).env, { companyId: "c1", tier: "free" })).json(), { ok: false, why: "it needs a saved card" });
+  // (nothing is looked up without a card)
+  assert.deepEqual(await (await aiReady("https://openpolsia.com/_ai/ready", { DB: { prepare: () => { throw new Error("asked"); } } } as any, { companyId: "c1", tier: "free" })).json(), { ok: false, why: "it needs a saved card" });
   const none = await platform();
   none.db.exec("DELETE FROM phone_account");
   assert.match((await ask(none)).why, /phone isn't on/);

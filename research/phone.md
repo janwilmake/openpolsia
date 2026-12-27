@@ -111,6 +111,7 @@ Switch on, one company at a time:
    - config.js: `recordNotice` filled in while `record: true`; `keepAudioDays: 30` (0 would keep the sound for good).
    - ai-config.js: `greeting` and `opening` say that it is an AI; `putThrough` "open" or "always", not "never"; `tasks` keeps the line about whoever asks for a person; `mail: true`.
    - ai.js: the tool `take_message` stays.
+   - AI calls of our own never use `anyway: true`: the privacy text says that who doesn't want calls from our AI isn't called by it again. If we stop making AI calls, that list (table `ai_no` in the app) is emptied: it is kept only for this.
 3. Real calls: the AI answers, puts through, takes a message; an AI call out; the log and the email.
 
 Go back:

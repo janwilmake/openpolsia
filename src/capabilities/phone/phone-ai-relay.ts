@@ -131,8 +131,8 @@ const VOICEMAIL = [
 export const soundsLikeVoicemail = (text: string): boolean => VOICEMAIL.some((r) => r.test(norm(text)));
 const BYES = "good ?bye|bye|doei|tot (?:ziens|horens)|auf wiederh[oö]ren|tsch[uü]ss?|au revoir|adi[oó]s|hasta luego";
 const BYE = new RegExp(`^(?:${BYES})(?:\\s|$)|\\s(?:${BYES})$`);
-/** "Fijne dag", "nog een fijne avond verder", "fijne dag, dag": only as the end of the sentence, since "dag" also begins calls */
-const FIJN = /(?:^|\s)fijne? (?:dag|middag|avond|weekend)(?: nog| verder| gewenst| dag| hoor)*$/;
+/** "Fijne dag", "nog een fijne avond verder", "fijne dag, dag": only as the end of the sentence, since "dag" also begins calls, and not what someone is looking for ("iets voor een fijn weekend") */
+const FIJN = /(?:^|\s)(?<!(?:^|\s)(?:voor (?:een|'n)|geen) )fijne? (?:dag|middag|avond|weekend)(?: nog| verder| gewenst| dag| hoor)*$/;
 /** Is the last sentence a goodbye? Only a short one that begins or ends with
  *  it and asks nothing. The list is short on purpose: a goodbye it doesn't know
  *  (any other language) only means that the AI ends the call with its tool, or

@@ -281,9 +281,9 @@ export async function aiReady(url: string, env: Env, props: { companyId?: string
   let why = "";
   try {
     const atOnce = Math.max(1, Math.min(PHONE_AI.maxAtOnce, Number(new URL(url).searchParams.get("atOnce")) || PHONE_AI.atOnce));
-    const row = await phoneAccount(env.DB, companyId);
-    // (each time asks Twilio and the database: a count of its own)
     const card = props.tier === "paid" && !!companyId;
+    const row = card ? await phoneAccount(env.DB, companyId) : null;
+    // (each time asks Twilio and the database: a count of its own)
     const often = card && !(await reserveDailyLimit(env.DB, `phone_ai_ready:${companyId}`, PHONE_AI.readyPerDay));
     const may = !card ? { why: "it needs a saved card" } : often ? { why: "it was asked too often today" } : row?.account_sid ? await room(env, row, PHONE_AI.minSeconds, now) : { why: "the phone isn't on" };
     if ("why" in may) why = may.why;
