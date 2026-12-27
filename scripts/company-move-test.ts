@@ -4119,6 +4119,32 @@ await test('kind "company" dryRun: a catch-all goes with its app (withDomains), 
   }
 });
 
+await test('kind "company" dryRun: a domain registered elsewhere is a step too (its DNS here, or only its email), one for a domain and the mail under it; refused without them moved', async () => {
+  const w = world();
+  try {
+    const now = new Date().toISOString();
+    const mail = w.db.prepare(`INSERT INTO mail_domain (company_id, domain, status, created_at) VALUES ('c1', ?, 'verified', ?)`);
+    for (const d of ["news.letter.example", "letter.example", "post.example"]) mail.run(d, now);
+    w.db.prepare(`INSERT INTO owned_zone (zone, company_id, account, zone_id, source, created_at) VALUES ('letter.example', 'c1', 'registrar', 'z1', 'dns-move', ?)`).run(now);
+    w.db.prepare(`INSERT INTO wallet (user_id, auto_on, payment_method_id, created_at, updated_at) VALUES ('u1', 1, 'pm_test', ?, ?) ON CONFLICT(user_id) DO UPDATE SET auto_on = 1, payment_method_id = 'pm_test'`).run(now, now);
+    const dry = await moveCompany(w, { dryRun: true });
+    assert.equal(dry.error, false, dry.text);
+    assert.equal(dry.body.manual, undefined);
+    const domains = dry.body.steps.filter((s: any) => s.args.kind === "domain");
+    assert.deepEqual(domains.map((s: any) => [s.args.name, s.what]), [
+      ["post.example", "the domain post.example (its email; its registrar and DNS stay)"],
+      ["letter.example", "the domain letter.example (its DNS here; its registrar stays)"]
+    ]);
+    assert.match(domains[1].note, /email setup on (letter\.example, news\.letter\.example|news\.letter\.example, letter\.example) goes along/);
+    assert.equal((await moveCompany(w, {})).error, true);
+    for (const s of domains) assert.equal((await w.move(s.args)).error, false);
+    assert.deepEqual(w.q("SELECT DISTINCT company_id FROM mail_domain"), [{ company_id: "c2" }]);
+    assert.deepEqual((await moveCompany(w, { dryRun: true })).body.steps.map((s: any) => s.args.kind), ["company"]);
+  } finally {
+    w.cleanup();
+  }
+});
+
 await test('kind "company" dryRun: an email-only domain whose mail goes to an app that an earlier step moves: its email\'s own check, no "isn\'t there" blocker (review of #909)', async () => {
   const w = world();
   try {
