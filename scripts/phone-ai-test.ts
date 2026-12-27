@@ -7,7 +7,7 @@
 //   the cap, how many at once; the stream's signature, once, this call only;
 // - the money: held, charged once at our price, also when our server goes.
 // OpenAI, Twilio and Resend are pretended: any other request fails.
-// Run: node scripts/check.mjs phone-ai
+// Run: node scripts/check.mjs phone
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
