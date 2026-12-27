@@ -1,6 +1,6 @@
 # Phone app: the files
 
-Part of the phone app template (SKILL.md of this skill). Each block is one file of apps/phone/, copied exactly. config.js holds the founder's facts; change only that file.
+Part of the phone app template (SKILL.md of this skill). Each block is one file of apps/phone/, copied exactly; recordings.js is in template-recordings.md. config.js holds the founder's facts; change only that file.
 
 ## apps/phone/config.js
 
@@ -26,15 +26,20 @@ export default {
   closed: "Thanks for calling Acme Studio. We are closed right now. Please leave a message after the tone.",
   voicemail: "Sorry, we can't take your call right now. Please leave a message after the tone.",
   thanks: "Thank you. We'll call you back. Goodbye.",
-  record: false, // record forwarded and "call me first" calls; every caller hears recordNotice first
-  recordNotice: "This call may be recorded."
+  record: false, // record forwarded and "call me first" calls, and write them out
+  // Spoken to everyone on a recorded call before it starts. Recommended: some
+  // places require everyone's consent. Your choice and responsibility: change
+  // the words, or "" for none (say, when they agreed in a form on your site)
+  recordNotice: "This call may be recorded and written out by AI.",
+  keepAudioDays: 30, // the sound of calls and voicemails is deleted after so many days; 0: never
+  keepTextDays: 0 // the written text too; 0: never (you can delete each call on the call page)
 };
 ```
 
 ## apps/phone/openpolsia.json
 
 ```json
-{ "phone": true, "email": true }
+{ "phone": true, "email": true, "ai": true }
 ```
 
 ## apps/phone/index.js
@@ -42,13 +47,14 @@ export default {
 ```js
 // A phone line: calls ring the founder's mobile in opening hours ("Call for
 // <company>, press 1"), otherwise or unanswered voicemail, written out and
-// emailed; texts emailed; a private call log with "call me first" (the
-// founder's phone rings, then the customer is called from the company
+// emailed; recorded calls (config.js record) and voicemails saved as files
+// (recordings.js); texts emailed; a private call log with "call me first"
+// (the founder's phone rings, then the customer is called from the company
 // number). Every request from Twilio comes through the platform and is
 // checked with phoneRequest.
-import { DurableObject } from "cloudflare:workers";
 import { phoneRequest } from "./__openpolsia.js";
 import CONFIG from "./config.js";
+import { Recordings } from "./recordings.js";
 
 const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const E164 = /^\+[1-9][0-9]{6,14}$/;
@@ -70,7 +76,7 @@ export function isOpen(now = Date.now(), cfg = CONFIG) {
   });
 }
 
-export class App extends DurableObject {
+export class App extends Recordings {
   constructor(ctx, env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
@@ -78,6 +84,7 @@ export class App extends DurableObject {
   status TEXT, transcript TEXT, recording_sid TEXT, body TEXT, at_ms INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS event_at ON event (at_ms);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+    this.columns();
     this.pageToken();
   }
 
@@ -107,19 +114,35 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
   }
 
   async fetch(request) {
+    await this.arm();
     const url = new URL(request.url);
     const path = url.pathname;
-    let m = /^\/calls\/([A-Za-z0-9]{32})(\/dial|\/recording\/(RE[0-9a-f]{32}))?$/.exec(path);
+    let m = /^\/calls\/([A-Za-z0-9]{32})\/(audio|delete)\/([A-Za-z0-9]{16})$/.exec(path);
+    if (m) {
+      if (!same(m[1], this.pageToken())) return page("<p>Not found.</p>", 404);
+      if (m[2] === "audio") {
+        const sound = await this.audio(m[3]);
+        return sound ? new Response(sound, { headers: { "content-type": "audio/mpeg", "cache-control": "private, no-store" } }) : page("<p>No such recording.</p>", 404);
+      }
+      if (request.method !== "POST") return page("<p>Not found.</p>", 404);
+      await this.deleteCall(m[3]);
+      return Response.redirect(url.origin + "/calls/" + m[1] + "?deleted=1", 303);
+    }
+    m = /^\/calls\/([A-Za-z0-9]{32})(\/dial)?$/.exec(path);
     if (m) {
       if (!same(m[1], this.pageToken())) return page("<p>Not found.</p>", 404);
       if (m[2] === "/dial" && request.method === "POST") return this.callMeFirst(request, url, m[1]);
-      if (m[3]) return this.recording(m[3]);
-      return this.callLog(m[1], url.searchParams.get("dialed"));
+      return this.callLog(m[1], url.searchParams.get("dialed"), url.searchParams.get("deleted"));
     }
     if (!path.startsWith("/phone/")) return page("<p>Not found.</p>", 404);
     const p = await phoneRequest(request, this.env);
     if (!p) return new Response("Forbidden", { status: 403 });
-    const notice = CONFIG.record ? say(CONFIG.recordNotice) : "";
+    // Heard first on a recorded call, unless the founder turned it off: by
+    // the caller or customer (notice) and by whoever answers the founder's
+    // phone (spoken)
+    const words = CONFIG.record ? String(CONFIG.recordNotice ?? "This call may be recorded.").trim() : "";
+    const notice = words ? say(words) : "";
+    const spoken = words ? words + " " : "";
     const record = CONFIG.record ? ' record="record-from-answer-dual" recordingStatusCallback="' + this.hook("/phone/recorded") + '"' : "";
     switch (path) {
       // A call comes in
@@ -133,28 +156,37 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
       }
       // The founder picked up: they take it with 1 (their own voicemail can't)
       case "/phone/whisper":
-        return twiml('<Gather numDigits="1" timeout="6" action="' + this.hook("/phone/whisper-ok") + '">' + say("Call for " + CONFIG.company + ". Press 1 to answer.") + "</Gather><Hangup/>");
+        return twiml('<Gather numDigits="1" timeout="6" action="' + this.hook("/phone/whisper-ok") + '">' + say("Call for " + CONFIG.company + ". " + spoken + "Press 1 to answer.") + "</Gather><Hangup/>");
       case "/phone/whisper-ok":
         return twiml(p.Digits === "1" ? "" : "<Hangup/>");
       // The forwarded call ended or wasn't answered
       case "/phone/after-dial": {
-        const answered = p.DialCallStatus === "completed" || p.DialCallStatus === "answered";
+        // (not when nobody pressed 1: Twilio then never connected the two)
+        const answered = (p.DialCallStatus === "completed" || p.DialCallStatus === "answered") && p.DialBridged !== "false";
         this.sql.exec("UPDATE event SET status = ? WHERE call_sid = ? AND kind = 'call'", answered ? "answered" : "missed", p.CallSid || "");
         return answered ? twiml("<Hangup/>") : this.voicemail(CONFIG.voicemail);
       }
+      // A voicemail was left. Its recording can take a moment: Twilio says
+      // when it is there (voicemail-recorded), and the alarm tries anyway,
+      // so it is emailed also when that word never comes
       case "/phone/voicemail-done":
-        this.log("voicemail", p, { status: "recorded", recording: p.RecordingSid });
+        await this.voicemailLeft(p, 5000);
         return twiml(say(CONFIG.thanks) + "<Hangup/>");
-      // Twilio's transcript of a voicemail
-      case "/phone/transcript": {
-        const text = p.TranscriptionStatus === "completed" ? p.TranscriptionText || "" : "(no transcript)";
-        this.sql.exec("UPDATE event SET transcript = ?, recording_sid = COALESCE(recording_sid, ?) WHERE call_sid = ? AND kind = 'voicemail'", text, p.RecordingSid || null, p.CallSid || "");
-        await this.mail("Voicemail from " + (p.From || "an unknown number"), "From: " + (p.From || "unknown") + "\n\n" + text + "\n\nThe recording is on your call log page.");
+      case "/phone/voicemail-recorded":
+        await this.voicemailLeft(p, 0);
+        return new Response(null, { status: 204 });
+      // Twilio's own transcript, asked for by an older version of this app
+      // just before it was updated: the voicemail is in the alarm's work
+      case "/phone/transcript":
+        return new Response(null, { status: 204 });
+      // A recorded call ended (a moment later its status is known too)
+      case "/phone/recorded": {
+        if (!p.RecordingSid) return new Response(null, { status: 204 });
+        const ids = this.sql.exec("UPDATE event SET recording_sid = ?, seconds = ? WHERE call_sid = ? AND kind IN ('call', 'outbound') AND written = 0 RETURNING id", p.RecordingSid, Number(p.RecordingDuration) || null, p.CallSid || "").toArray();
+        if (ids.length) await this.queue(ids[0].id, 10000);
+        else await this.unwanted(p);
         return new Response(null, { status: 204 });
       }
-      case "/phone/recorded":
-        this.sql.exec("UPDATE event SET recording_sid = ? WHERE call_sid = ? AND kind IN ('call', 'outbound')", p.RecordingSid || null, p.CallSid || "");
-        return new Response(null, { status: 204 });
       // A text comes in: emailed to the founder
       case "/phone/sms":
         this.log("text", p, { body: p.Body || "" });
@@ -165,12 +197,12 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
       case "/phone/bridge": {
         const to = url.searchParams.get("to") || "";
         if (!E164.test(to)) return twiml(say("That number can't be called.") + "<Hangup/>");
-        return twiml('<Gather numDigits="1" timeout="8" action="' + this.hook("/phone/bridge-ok?to=" + encodeURIComponent(to)) + '">' + say("Press 1 to call " + to.split("").join(" ") + " for " + CONFIG.company + ".") + "</Gather><Hangup/>");
+        return twiml('<Gather numDigits="1" timeout="8" action="' + this.hook("/phone/bridge-ok?to=" + encodeURIComponent(to)) + '">' + say(spoken + "Press 1 to call " + to.split("").join(" ") + " for " + CONFIG.company + ".") + "</Gather><Hangup/>");
       }
       case "/phone/bridge-ok": {
         const to = url.searchParams.get("to") || "";
         if (p.Digits !== "1" || !E164.test(to)) return twiml("<Hangup/>");
-        return twiml('<Dial callerId="' + x(CONFIG.number) + '"' + record + ">" + (CONFIG.record ? '<Number url="' + this.hook("/phone/notice") + '">' : "<Number>") + x(to) + "</Number></Dial>");
+        return twiml('<Dial callerId="' + x(CONFIG.number) + '"' + record + ">" + (notice ? '<Number url="' + this.hook("/phone/notice") + '">' : "<Number>") + x(to) + "</Number></Dial>");
       }
       // The customer picked up: the recording notice first
       case "/phone/notice":
@@ -188,7 +220,7 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
   }
 
   voicemail(text) {
-    return twiml(say(text) + '<Record maxLength="120" playBeep="true" transcribe="true" transcribeCallback="' + this.hook("/phone/transcript") + '" action="' + this.hook("/phone/voicemail-done") + '"/>' + say(CONFIG.thanks) + "<Hangup/>");
+    return twiml(say(text) + '<Record maxLength="120" playBeep="true" recordingStatusCallback="' + this.hook("/phone/voicemail-recorded") + '" action="' + this.hook("/phone/voicemail-done") + '"/>' + say(CONFIG.thanks) + "<Hangup/>");
   }
 
   // Twilio's REST API with the company's key
@@ -222,40 +254,40 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
     return Response.redirect(url.origin + "/calls/" + token + "?dialed=1", 303);
   }
 
-  // A recording, fetched with the company's key (Twilio's own link needs it)
-  async recording(sid) {
-    const res = await this.twilio("GET", "/Recordings/" + sid + ".mp3");
-    if (!res.ok) return page("<p>No such recording.</p>", 404);
-    return new Response(res.body, { headers: { "content-type": "audio/mpeg", "cache-control": "private, max-age=3600" } });
-  }
-
-  callLog(token, dialed) {
-    const rows = this.sql.exec("SELECT * FROM event ORDER BY at_ms DESC LIMIT 100").toArray();
+  callLog(token, dialed, deleted) {
+    const rows = this.sql.exec("SELECT * FROM event WHERE state IS NOT 'delete' ORDER BY at_ms DESC LIMIT 100").toArray();
     const when = (ms) => new Intl.DateTimeFormat("en-GB", { timeZone: CONFIG.timeZone, dateStyle: "medium", timeStyle: "short" }).format(ms);
     const list = rows
       .map((r) => {
-        const audio = r.recording_sid ? '<br><audio controls preload="none" src="/calls/' + token + "/recording/" + x(r.recording_sid) + '"></audio>' : "";
-        const text = r.transcript || r.body ? '<br><span style="color:#444">' + x(r.transcript || r.body) + "</span>" : "";
+        const audio = r.audio || r.recording_sid ? '<br><audio controls preload="none" src="/calls/' + token + "/audio/" + r.id + '"></audio>' : "";
+        const words = r.transcript || r.body || "";
+        const long = words.length > 600;
+        const text = (r.summary ? '<br><span style="white-space:pre-line">' + x(r.summary) + "</span>" : "") + (long ? "<details><summary>The text</summary>" : words ? "<br>" : "") + (words ? '<span style="color:#444;white-space:pre-line">' + x(words) + "</span>" : "") + (long ? "</details>" : "");
+        const remove = r.kind.startsWith("text") ? "" : '<form method="post" action="/calls/' + token + "/delete/" + r.id + '" onsubmit="return confirm(\'Delete this call, its recording and its text for good?\')"><button>Delete</button></form>';
         const who = r.kind === "outbound" ? "to " + x(r.to_number) : "from " + x(r.from_number);
-        return "<li><b>" + x(r.kind) + "</b> " + who + " · " + x(r.status || "") + ' · <span style="color:#888">' + when(r.at_ms) + "</span>" + text + audio + "</li>";
+        return "<li><b>" + x(r.kind) + "</b> " + who + " · " + x(r.status || "") + ' · <span style="color:#888">' + when(r.at_ms) + "</span>" + text + audio + remove + "</li>";
       })
       .join("");
     return page(
       "<h1>" + x(CONFIG.company) + ": calls</h1>" +
         (dialed ? "<p><b>Your phone rings now. Pick up, and the customer is called.</b></p>" : "") +
+        (deleted ? "<p><b>Deleted. The recording, its text and Twilio's copy go within a minute; if Twilio doesn't answer, it is tried again.</b></p>" : "") +
         '<form method="post" action="/calls/' + token + '/dial"><p>Call me first: <input name="to" placeholder="+14155550123" required inputmode="tel"> <button>Call</button></p></form>' +
         "<ul style=\"padding-left:18px\">" + (list || "<li>No calls yet.</li>") + "</ul>"
     );
   }
 
-  async mail(subject, text) {
-    if (!this.env.RESEND_KEY || !CONFIG.ownerEmail) return;
+  // true: sent, or there is nobody to send it to. key: one email, also
+  // when it is tried again
+  async mail(subject, text, key) {
+    if (!this.env.RESEND_KEY || !CONFIG.ownerEmail) return true;
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
-      headers: { authorization: "Bearer " + this.env.RESEND_KEY, "content-type": "application/json" },
+      headers: { authorization: "Bearer " + this.env.RESEND_KEY, "content-type": "application/json", ...(key ? { "idempotency-key": key } : {}) },
       body: JSON.stringify({ from: CONFIG.company + " <calls@example.com>", to: [CONFIG.ownerEmail], subject, text })
     });
     if (!res.ok) console.log("email not sent", res.status);
+    return res.ok;
   }
 }
 

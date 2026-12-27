@@ -839,14 +839,14 @@ await test("money guards: the owner now pays (after a transfer); calls still run
 
 function templateFiles(): Record<string, string> {
   const out: Record<string, string> = {};
-  const md = readFileSync(join(ROOT, "skills/add-phone/template.md"), "utf8");
+  const md = ["template.md", "template-recordings.md"].map((f) => readFileSync(join(ROOT, "skills/add-phone", f), "utf8")).join("\n");
   for (const m of md.matchAll(/^## apps\/phone\/(\S+)\n\n```[a-z]*\n([\s\S]*?)\n```$/gm)) out[m[1]] = m[2] + "\n";
   return out;
 }
 
-await test("the add-phone template: deployed with \"phone\", only signed requests answered; calls ring the founder in hours with the whisper, voicemail outside, transcript and texts emailed; call me first starts a call with the key", async () => {
+await test("the add-phone template: deployed with \"phone\", only signed requests answered; calls ring the founder in hours with the whisper, voicemail outside, texts emailed; call me first starts a call with the key", async () => {
   const T = templateFiles();
-  assert.deepEqual(Object.keys(T).sort(), ["config.js", "index.js", "openpolsia.json"]);
+  assert.deepEqual(Object.keys(T).sort(), ["config.js", "index.js", "openpolsia.json", "recordings.js"]);
   const settings = parseAppSettings(T["openpolsia.json"]);
   assert.ok(!("error" in settings) && (settings as any).phone && (settings as any).email);
   const c = fakeCompany();
@@ -874,24 +874,17 @@ await test("the add-phone template: deployed with \"phone\", only signed request
   assert.match((await send("/phone/whisper", { CallSid: "CA2" })).body, /Call for Acme Studio\. Press 1/);
   assert.equal((await send("/phone/whisper-ok", { Digits: "1" })).body.includes("<Hangup/>"), false);
   assert.match((await send("/phone/whisper-ok", { Digits: "" })).body, /<Hangup\/>/);
-  // Not answered: voicemail with a transcript
+  // Not answered: voicemail (written out and emailed: phone-recordings-test)
   const vm = await send("/phone/after-dial", { CallSid: "CA1", DialCallStatus: "no-answer" });
-  assert.match(vm.body, /<Record [^>]*transcribe="true" transcribeCallback="https:\/\/openpolsia\.com\/api\/phone\/c1\/phone\/preview\/phone\/transcript"/);
-  await send("/phone/voicemail-done", { CallSid: "CA1", From: "+31600000001", RecordingSid: "RE" + "1".repeat(32) });
+  assert.match(vm.body, /<Record [^>]*recordingStatusCallback="https:\/\/openpolsia\.com\/api\/phone\/c1\/phone\/preview\/phone\/voicemail-recorded"/);
   emails.length = 0;
-  const tr = await send("/phone/transcript", { CallSid: "CA1", From: "+31600000001", TranscriptionStatus: "completed", TranscriptionText: "Please call me back about the order", RecordingSid: "RE" + "1".repeat(32) });
-  assert.equal(tr.status, 204, tr.error);
-  assert.equal(emails[0].to[0], "ada@acme.example");
-  assert.match(emails[0].subject, /Voicemail from \+31600000001/);
-  assert.match(emails[0].text, /call me back about the order/);
   await send("/phone/sms", { MessageSid: "SM1", From: "+31600000002", Body: "Are you open today?" });
-  assert.match(emails[1].text, /Are you open today\?/);
+  assert.match(emails[0].text, /Are you open today\?/);
   // The call log and call me first
   const rows = (await c.apps.queryDb({ name: "phone", env: "preview", sql: "SELECT value FROM meta WHERE key = 'page_token'" })) as any;
   const token = rows.rows[0].value;
   const page = await c.apps.serve("phone", "preview", new Request(`https://phone--acme.openpolsia.app/calls/${token}`));
   const html = await page.response.text();
-  assert.match(html, /call me back about the order/);
   assert.match(html, /Are you open today/);
   assert.equal((await c.apps.serve("phone", "preview", new Request(`https://phone--acme.openpolsia.app/calls/${"x".repeat(32)}`))).response.status, 404);
   tw.calls.length = 0;

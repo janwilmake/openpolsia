@@ -60,12 +60,16 @@ Three tools, the same on both brands:
 Skill add-phone holds the template app. It does the following:
 
 - Forwards calls in opening hours to the founder's mobile. The founder hears "Call for <company>, press 1", so their own voicemail can't take the call.
-- Takes voicemail otherwise, and emails the transcript.
+- Takes voicemail otherwise. A voicemail is always emailed: with its text, or without it when it can't be written out within a few tries (about three minutes).
+- Saves recordings as files: when a recording is there, the app's alarm fetches it from Twilio, writes it out with env.AI (Whisper; calls in the languages Nova-3 knows with Nova-3, each side apart), and saves `calls/<date>-<time>-<id>.mp3` and `.md` in env.FILES. Then it deletes Twilio's copy. readFile gives these files between untrusted markers, as every company file. A failure is tried five times.
+- Keeps the sound 30 days and the text until it is deleted; both are settings in config.js. Delete on the call log page removes the files, the text, the line and Twilio's copy (tried again until Twilio did it).
 - Emails incoming texts.
 - Keeps a private call log page with recordings.
 - Offers "call me first": Twilio calls the founder, then bridges to the customer from the company number.
 
-Recording is off by default. When it is on, callers hear a notice. An AI receptionist comes later.
+Recording is off by default. When it is on, everyone on the call hears a notice first; that is a default the founder can change or turn off (they are responsible for the rules where they call).
+
+Costs: recording is in Twilio's usage (`PHONE_MARKUP_BPS`); writing out is the app's AI use (`USAGE_MARKUP_BPS`). Each carries our 10% once. An AI receptionist comes later.
 
 ## One-time setup (ours, not per company)
 

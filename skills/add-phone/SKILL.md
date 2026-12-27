@@ -5,7 +5,7 @@ description: "Give the founder's company a phone number: calls forwarded to the 
 
 # Add phone
 
-You are the founder's own Claude, working through the OpenPolsia connector. Here you give the company a phone line: a number bought through the platform (Twilio, billed to the usage wallet at Twilio's price + 10%) and the app "phone", from a tested template in this skill. template.md holds its three files (config.js, openpolsia.json, index.js). Copy them exactly; change only config.js.
+You are the founder's own Claude, working through the OpenPolsia connector. Here you give the company a phone line: a number bought through the platform (Twilio, billed to the usage wallet at Twilio's price + 10%) and the app "phone", from a tested template in this skill. template.md holds config.js, openpolsia.json and index.js, template-recordings.md holds recordings.js. Copy them exactly; change only config.js.
 
 Rules:
 
@@ -26,7 +26,7 @@ Ask in one message: the founder's mobile number (with country code), the email f
 
 ## 3. The app
 
-1. Write the three files to apps/phone/ (`writeFile` each) and fill in config.js, with `number` the number just bought.
+1. Write the four files to apps/phone/ (`writeFile` each) and fill in config.js, with `number` the number just bought.
 2. `deployApp` "phone". `testApp` "/" (a 404 is right: the app has no public page) and check `appLogs` when something fails.
 3. `promoteApp` "phone" with the founder's yes, then `setupPhone` action "assign" with the number and app "phone". Calls now reach the app.
 4. Ask the founder to call the number from another phone: it rings their mobile, they hear "Call for <company>, press 1", and the call connects. Let it ring out once to leave a voicemail: the transcript arrives by email within a minute or two.
