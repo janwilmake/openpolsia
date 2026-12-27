@@ -27,7 +27,7 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
 const ROOT = process.env.OP_ROOT || process.cwd();
 const SKILL = readFileSync(join(ROOT, "skills/add-phone/SKILL.md"), "utf8");
 const T: Record<string, string> = {};
-for (const m of ["template.md", "template-recordings.md", "template-log.md"].map((f) => readFileSync(join(ROOT, "skills/add-phone", f), "utf8")).join("\n").matchAll(/^## apps\/phone\/(\S+)\n\n```[a-z]*\n([\s\S]*?)\n```$/gm)) T[m[1]] = m[2] + "\n";
+for (const m of ["template.md", "template-recordings.md", "template-log.md", "template-texts.md"].map((f) => readFileSync(join(ROOT, "skills/add-phone", f), "utf8")).join("\n").matchAll(/^## apps\/phone\/(\S+)\n\n```[a-z]*\n([\s\S]*?)\n```$/gm)) T[m[1]] = m[2] + "\n";
 
 // ---------- The clock, Twilio, Resend, the AI ----------
 
@@ -40,7 +40,7 @@ Date.now = () => realNow() + skew;
 const RE = (n: number) => "RE" + String(n).padStart(32, "0");
 const SUB = "AC" + "a".repeat(32);
 /** Recordings at Twilio: their bytes; "late": not ready yet */
-const twilio = { recordings: new Map<string, Uint8Array | "late">(), deletes: [] as string[], gets: [] as string[], deleteStatus: 204 };
+const twilio = { recordings: new Map<string, Uint8Array | "late">(), deletes: [] as string[], gets: [] as string[], deleteStatus: 204, texts: [] as { sid: string; to: string; body: string }[] };
 /** As app-mail.ts: at most limit an hour and a day to one address when
  *  limited (the answer names it, but not on a repeated key, nor when unread:
  *  its D1 failed); one email a key; hang: no answer ever; conflict: so many
@@ -68,6 +68,12 @@ globalThis.fetch = (async (input: any, init?: any) => {
     return Response.json({ id: "em" }, { headers });
   }
   if (url.pathname.endsWith("/Calls.json")) return Response.json({ sid: "CA9", status: "queued" });
+  if (url.pathname.endsWith("/Messages.json")) {
+    const f = new URLSearchParams(await req.text());
+    const sid = "SM" + String(twilio.texts.length + 1).padStart(32, "0");
+    twilio.texts.push({ sid, to: f.get("To")!, body: f.get("Body")! });
+    return Response.json({ sid }, { status: 201 });
+  }
   const rec = /^\/2010-04-01\/Accounts\/AC\w+\/Recordings\/(RE\w+)\.(mp3|json)$/.exec(url.pathname);
   if (url.hostname !== "api.twilio.com" || !rec) throw new Error("not faked: " + req.method + " " + url);
   if (req.method === "DELETE") {
@@ -85,7 +91,7 @@ const nova = (...sides: [number, string][][]) => ({ results: { channels: sides.m
 
 /** The template deployed for a company, with what it reaches */
 async function phoneApp(o: { config?: (s: string) => string; files?: Record<string, string>; ai?: boolean } = {}) {
-  Object.assign(twilio, { recordings: new Map(), deletes: [], gets: [], deleteStatus: 204 });
+  Object.assign(twilio, { recordings: new Map(), deletes: [], gets: [], deleteStatus: 204, texts: [] });
   Object.assign(mail, { sent: [], down: false, limited: false, full: false, refused: 0, limit: [3, 10], unread: false, hang: false, conflict: 0 });
   const c = fakeCompany();
   const files = new Map<string, Uint8Array>();
@@ -723,9 +729,74 @@ await test("deleted while it is written out, or while the call still runs: nothi
   assert.deepEqual(await a.rows(), []);
 });
 
+// ---------- Texting and recording together ----------
+
+const US = "+14155550199";
+const textOut = async (a: Phone, body: string, how = "") => (await a.visit("/text", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ to: US, body, agreed: "yes", how }).toString() })).status;
+
+await test("one busy hour: a voicemail, a recorded call, a confirming text, a text out that fails and a text in: each saved, logged and emailed once, at both limits", async () => {
+  for (const limit of [[10, 30], [3, 10]] as [number, number][]) {
+    const a = await phoneApp({ config: RECORD });
+    Object.assign(mail, { limited: true, limit });
+    await voicemail(a, 1);
+    await recordedCall(a, 2);
+    assert.equal(await textOut(a, "Your bike is ready", "verbal"), 303);
+    assert.equal(twilio.texts.length, 2);
+    assert.match(twilio.texts[0].body, /you will get text messages from us/);
+    await a.pass(5 * MIN);
+    const failed = () => a.hook("/phone/text-status", { MessageSid: twilio.texts[1].sid, MessageStatus: "undelivered", ErrorCode: "30034", To: US });
+    assert.equal((await failed()).status, 204);
+    await failed(); // (Twilio says it twice)
+    await a.hook("/phone/sms", { MessageSid: "SMin", From: US, To: "+15005550006", Body: "Is it ready?" });
+    await a.pass(10 * MIN);
+    // The carriers refused it: the next text confirms again
+    assert.equal(await textOut(a, "It is"), 303);
+    assert.equal(twilio.texts.length, 4);
+    assert.match(twilio.texts[2].body, /you will get text messages from us/);
+    for (const t of twilio.texts.slice(2)) await a.hook("/phone/text-status", { MessageSid: t.sid, MessageStatus: "delivered", To: US });
+    await a.pass(45 * MIN);
+    const all = mail.sent.map((m) => m.subject + "\n" + m.text).join("\n");
+    for (const once of [/Voicemail from \+31600000001/g, /Your text to \+14155550199 didn't arrive/g, /must be registered first/g, /Is it ready\?/g]) assert.equal(all.match(once)?.length, 1, `${limit}: ${once}`);
+    assert.equal(mail.sent.length, 2, "the failed text and the text in, a moment later, go in one");
+    assert.equal(mail.refused, 0);
+    assert.deepEqual(await a.rows("SELECT * FROM outbox"), []);
+    assert.equal(a.text(".md").length, 2);
+    assert.equal(a.text(".mp3").length, 2);
+    assert.equal(twilio.recordings.size, 0, "Twilio's copies are gone");
+    const log = await a.rows("SELECT kind, status FROM event WHERE kind LIKE 'text%' ORDER BY at_ms, rowid");
+    assert.deepEqual(log.map((r) => r.kind + ": " + String(r.status).slice(0, 13)), ["text out: sent", "text out: not delivered", "text: null", "text out: delivered", "text out: delivered"]);
+    const html = await (await a.visit()).text();
+    assert.equal(html.match(/<b>text out<\/b> to \+14155550199/g)!.length, 4);
+    assert.match(html, /Send a text:/);
+    const found = await (await a.visit("", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "number=4155550199" })).text();
+    assert.equal(found.match(/<li><b>/g)!.length, 5, "all texts with one person");
+    assert.match(await (await a.visit("?texted=1")).text(), /Sent\. If it doesn't arrive/);
+    // Deleting the call leaves the texts and who agreed
+    const call = (await a.rows("SELECT id FROM event WHERE kind = 'call' AND status = 'answered'"))[0].id;
+    await a.visit("/delete/" + call, { method: "POST" });
+    await a.pass(MIN);
+    assert.equal((await a.rows("SELECT COUNT(*) AS n FROM event WHERE kind LIKE 'text%'"))[0].n, 5);
+    assert.ok((await a.rows("SELECT confirmed_ms FROM agreed"))[0].confirmed_ms > 0);
+  }
+});
+
+await test("a text out fails while email is down: the founder hears it later, once", async () => {
+  const a = await phoneApp();
+  assert.equal(await textOut(a, "Hi", "web"), 303);
+  mail.down = true;
+  await a.hook("/phone/text-status", { MessageSid: twilio.texts[1].sid, MessageStatus: "failed", ErrorCode: "30006", To: US });
+  await a.pass(3 * 60 * MIN);
+  assert.equal(mail.sent.length, 0);
+  assert.match(await (await a.visit()).text(), /Not emailed to you yet: 1\./);
+  mail.down = false;
+  await a.pass(DAY);
+  assert.deepEqual(mail.sent.map((m) => m.subject), ["Your text to " + US + " didn't arrive"]);
+  assert.match(mail.sent[0].text, /^Not delivered: This number can't get texts/);
+});
+
 // ---------- An older phone app ----------
 
-await test("an older app gets the new index.js: its calls stay, a voicemail that was never emailed is, old config.js and openpolsia.json work", async () => {
+for (const texts of [false, true]) await test(`an older app ${texts ? "with" : "without"} texts gets the new files: its calls stay, a voicemail that was never emailed is, old config.js and openpolsia.json work, who agreed and the settings stay`, async () => {
   const old = `import { DurableObject } from "cloudflare:workers";
 export class App extends DurableObject {
   constructor(ctx, env) {
@@ -733,15 +804,19 @@ export class App extends DurableObject {
     ctx.storage.sql.exec(\`CREATE TABLE IF NOT EXISTS event (id TEXT PRIMARY KEY, kind TEXT NOT NULL, call_sid TEXT, from_number TEXT, to_number TEXT,
   status TEXT, transcript TEXT, recording_sid TEXT, body TEXT, at_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)\`);
+    ctx.storage.sql.exec("INSERT OR IGNORE INTO meta VALUES ('page_token', '${"aB3".repeat(11).slice(0, 32)}')");
+    ${texts ? 'ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS agreed (number TEXT PRIMARY KEY, how TEXT NOT NULL, at_ms INTEGER NOT NULL, confirmed_ms INTEGER)");' : ""}
   }
   async fetch() {
     const add = (id, text, sid, at) => this.ctx.storage.sql.exec("INSERT INTO event (id, kind, call_sid, from_number, status, transcript, recording_sid, at_ms) VALUES (?, 'voicemail', ?, '+31600000009', 'recorded', ?, ?, ?)", id, "CA" + id, text, sid, at);
     add("a".repeat(16), "Mailed before", "${RE(1)}", Date.now() - 60 * 86400000);
     for (const [i, c] of [..."bcdefghijklm"].entries()) add(c.repeat(16), null, "RE" + String(i + 2).padStart(32, "0"), Date.now() - 86400000 - i * 3600000);
+    ${texts ? `this.ctx.storage.sql.exec("INSERT INTO agreed VALUES ('${US}', 'on paper', 1, 2)");
+    this.ctx.storage.sql.exec("INSERT INTO event (id, kind, call_sid, to_number, status, body, at_ms) VALUES ('t', 'text out', 'SMold', '${US}', 'sent', 'Hello', ?)", Date.now());` : ""}
     return new Response("ok");
   }
 }`;
-  const oldConfig = (s: string) => s.replace(/  \/\/ Spoken to everyone[^]*?recordNotice: "[^"]*",[^]*?\n\};/, '  recordNotice: "This call may be recorded."\n};');
+  const oldConfig = (s: string) => s.replace(/  \/\/ Spoken to everyone[^]*?recordNotice: "[^"]*",[^]*?\n\};/, '  recordNotice: "This call may be recorded."\n};').replace(/  text(From|Confirm|sPerDay): .*\n/g, (l) => (!texts ? "" : l.includes("PerDay") ? "  textsPerDay: 2,\n" : l));
   const a = await phoneApp({ config: oldConfig, files: { "index.js": old, "openpolsia.json": '{ "phone": true, "email": true }' } });
   assert.doesNotMatch(a.config, /keepAudioDays/);
   twilio.recordings.set(RE(1), new Uint8Array(10));
@@ -761,6 +836,12 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)\`);
   assert.match(mail.sent[1].text, /Not written out/);
   const html = await (await a.visit()).text();
   assert.match(html, /Mailed before/);
+  assert.equal((await a.rows("SELECT value FROM meta WHERE key = 'page_token'"))[0].value, "aB3".repeat(11).slice(0, 32), "the page's link stays");
+  if (texts) assert.match(html, /text out<\/b> to \+14155550199/);
+  assert.equal(await textOut(a, "New"), texts ? 303 : 400, "known already: no question how they agreed");
+  if (!texts) assert.equal(await textOut(a, "New", "web"), 303);
+  assert.equal(twilio.texts.length, texts ? 1 : 2, "confirmed already: not again");
+  if (texts) assert.deepEqual([await textOut(a, "Two"), await textOut(a, "Three")], [303, 429], "their own textsPerDay");
   assert.ok(twilio.recordings.has(RE(1)), "an old recording stays until the founder deletes it");
   assert.equal((await a.visit("/audio/" + "a".repeat(16))).status, 200);
   await a.visit("/delete/" + "a".repeat(16), { method: "POST" });
@@ -773,7 +854,7 @@ await test("the skill says what the template does", () => {
   assert.match(SKILL, new RegExp(`${days} days`));
   assert.match(SKILL, /apps\/phone\/production\/calls\//);
   for (const file of Object.keys(T)) assert.ok(SKILL.includes(file), file);
-  for (const key of ["recordNotice", "keepAudioDays", "keepTextDays"]) assert.ok(SKILL.includes(key), key);
+  for (const key of ["textsPerDay", "recordNotice", "keepAudioDays", "keepTextDays"]) assert.ok(SKILL.includes(key), key);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

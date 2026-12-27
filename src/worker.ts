@@ -144,6 +144,8 @@ import { handleWalletLink, WALLET_LINK_PATH } from "./capabilities/payments/wall
 import { expireCredits } from "./capabilities/payments/wallet";
 import { handlePhoneHook, PHONE_HOOK_PREFIX } from "./capabilities/phone/phone-hook";
 import { handleWhatsAppSignup } from "./capabilities/phone/whatsapp-signup";
+import { handleTextingPage } from "./capabilities/phone/texting-page";
+import { TEXTING_PATH, textingTick } from "./capabilities/phone/texting";
 import { WHATSAPP_PATH, whatsappTick } from "./capabilities/phone/whatsapp";
 import { meterPhoneUsage, phoneConfigured, phoneOffForCustomerData, phoneTick } from "./capabilities/phone/phone";
 import { adsTick, reportMonth } from "./capabilities/ads/ads";
@@ -240,7 +242,7 @@ export type { Env } from "./platform/types";
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p === INBOX_PATH || p.startsWith(INBOX_PATH + "/") || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === SETUP_PATH || p === WHATSAPP_PATH || p.startsWith(WHATSAPP_PATH + "/") || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith(REGISTRANT_CONFIRM_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/") || p === WAITLIST_PATH || p.startsWith(WAITLIST_PATH + "/") || p.startsWith(ATTEST_PATH + "/") || p.startsWith(OUTSIDE_EU_PATH + "/"))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p === INBOX_PATH || p.startsWith(INBOX_PATH + "/") || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === SETUP_PATH || p === WHATSAPP_PATH || p === TEXTING_PATH || p.startsWith(WHATSAPP_PATH + "/") || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith(REGISTRANT_CONFIRM_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/") || p === WAITLIST_PATH || p.startsWith(WAITLIST_PATH + "/") || p.startsWith(ATTEST_PATH + "/") || p.startsWith(OUTSIDE_EU_PATH + "/"))) return false;
   if (p === "/api/webhooks/stripe") return false;
   // The BV's Stripe webhook for ads (ads-stripe-hook.ts): server to server, signature checked
   if (p === ADS_STRIPE_HOOK_PATH) return false;
@@ -555,6 +557,8 @@ const worker = {
       ctx.waitUntil(missingFees(env).catch((e) => console.log("missing fee check failed", String(e).slice(0, 120))));
       // Phone (phone.ts): numbers' months, today's spend against the caps and wallets, stops lifted, grace ended
       if (phoneConfigured(env)) ctx.waitUntil(phoneTick(env).catch((e) => console.log("phone tick failed", String(e).slice(0, 120))));
+      // Registrations for texting US numbers: each step as the one before is approved (texting.ts)
+      if (phoneConfigured(env)) ctx.waitUntil(textingTick(env).catch((e) => console.log("texting tick failed", String(e).slice(0, 120))));
       // WhatsApp senders still registering, and the others' quality (whatsapp.ts)
       if (phoneConfigured(env)) ctx.waitUntil(whatsappTick(env).catch((e) => console.log("whatsapp tick failed", String(e).slice(0, 120))));
       // ... and the usage rows of a few companies checked against R2
@@ -835,6 +839,12 @@ const worker = {
     if (url.pathname === WHATSAPP_PATH || url.pathname.startsWith(WHATSAPP_PATH + "/")) {
       const wa = await handleWhatsAppSignup(request, env, url, auth);
       if (wa) return wa;
+    }
+    // ... the registration for texting US numbers, one page for the
+    // company's owner, signed in (texting-page.ts)
+    if (url.pathname === TEXTING_PATH) {
+      const texting = await handleTextingPage(request, env, ctx, url, auth);
+      if (texting) return texting;
     }
 
     // --- ... and its OAuth server with the consent page (mcp-oauth.ts) ---

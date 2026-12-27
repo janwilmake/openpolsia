@@ -5,7 +5,7 @@ description: "Give the founder's company a phone number: calls forwarded to the 
 
 # Add phone
 
-You are the founder's own Claude, working through the OpenPolsia connector. Here you give the company a phone line: a number bought through the platform (Twilio, billed to the usage wallet at Twilio's price + 10%) and the app "phone", from a tested template in this skill. template.md holds config.js, openpolsia.json and index.js, template-recordings.md holds recordings.js, template-log.md holds log.js. Copy them exactly; change only config.js.
+You are the founder's own Claude, working through the OpenPolsia connector. Here you give the company a phone line: a number bought through the platform (Twilio, billed to the usage wallet at Twilio's price + 10%) and the app "phone", from a tested template in this skill. Its six files: config.js, openpolsia.json and index.js in template.md, recordings.js in template-recordings.md, log.js in template-log.md, texts.js in template-texts.md. Copy them exactly; change only config.js.
 
 Rules:
 
@@ -26,7 +26,7 @@ Ask in one message: the founder's mobile number (with country code), the email f
 
 ## 3. The app
 
-1. Write the five files to apps/phone/ (`writeFile` each) and fill in config.js, with `number` the number just bought.
+1. Write the six files to apps/phone/ (`writeFile` each) and fill in config.js, with `number` the number just bought.
 2. `deployApp` "phone". `testApp` "/" (a 404 is right: the app has no public page) and check `appLogs` when something fails.
 3. `promoteApp` "phone" with the founder's yes, then `setupPhone` action "assign" with the number and app "phone". Calls now reach the app.
 4. Ask the founder to call the number from another phone: it rings their mobile, they hear "Call for <company>, press 1", and the call connects. Let it ring out once to leave a voicemail: it arrives by email within a minute or two, written out in the caller's language. When writing it out fails, the email comes without the text. This app may email the founder or a team member (the address they sign in with) 10 times an hour and 30 times a day, any other address 3 and 10 times. So with their own address in config.js nothing waits on nearly every day; with another one, or on a very busy day, several come together, texts first, up to about four hours later. The call log page has everything at once, and says what waits and when it goes. Waiting for a code by text? Look on the call log page. A recording of a few seconds without words isn't emailed.
@@ -51,7 +51,23 @@ With `record: true` in config.js (then `deployApp`, and `promoteApp` with the fo
 - Cost: calls and recording at Twilio's price + 10%, writing out about half a cent a minute + 10% as the app's AI use. It counts for the company's daily AI limit; a call over it is tried again the next day.
 - Add a line to the privacy text (the launch skill's legal pages): calls go through Twilio; voicemails, and calls when they are recorded, are written out by AI and kept as long as config.js says.
 
-A phone app whose index.js has `transcribeCallback` is the older version: voicemails written out in US English only, sometimes never emailed, no files. With the founder's yes: replace index.js and openpolsia.json by the template's, add recordings.js and log.js, keep their config.js and add its new lines (recordNotice's words, `keepAudioDays`, `keepTextDays`), `deployApp`, `promoteApp`. Calls, texts and the page's link stay; recordings from before stay at Twilio until the founder deletes them on the page; last week's voicemails that were never emailed come in one email.
+## Texting US numbers
+
+US carriers take texts only from a registered company. Receiving texts works without it. The founder does it on one page; nothing is done by hand here.
+
+1. Phone must be on; a US number isn't needed yet. First get their website ready (their words, checked by them): a privacy page with "We do not sell or share your SMS opt-in data or personal information with third parties for marketing purposes.", a terms page with what they text about, how often, "Message and data rates may apply", "Reply HELP for help or STOP to opt out" and how to reach them, and the place where people agree. In a form that is a box of its own that starts empty and isn't needed to send the form, with the words the page gives. Their page has such words already: they paste them in the registration page exactly, since the carriers compare the two. The privacy and terms links must be the same in both places.
+2. `setupPhone` action "a2p" gives the founder's page. They open it signed in as the owner, fill in the business and what they text about, see our texts for the carriers, the whole price and the waiting time, and say yes once. You can help them find a fact (the legal name and number must be as on the official document); never fill one in yourself.
+3. After the yes it goes on by itself: a US business usually gets a normal US number registered (one to two weeks), others a toll-free number (about 3 business days). The founder gets an email when texting is on, or when something must change; then the same page shows what, with their answers still there. `phoneStatus` action "paperwork" says where it stands.
+4. Once on: `phoneStatus` shows the number, and the founder's email has the text that confirms (what the carriers were told each person gets before the first text). Until this step the phone app still sends from its old number, and US carriers refuse that. If no app answers the new number yet, "assign" it to the phone app. In config.js put the number on the line for texts (when it isn't the company's number there) and the confirming text on the line below it, then `deployApp` and `promoteApp` with the founder's yes.
+5. To change the texts or the business, or to end the monthly fee: the same page has a stop button; after it they can register again. The page says when Twilio hasn't ended it yet; the founder is mailed once it has. After a handover the new owner fills in their own business there. If the carriers suspended it, don't try another number or way: our support looks at it with Twilio.
+
+The founder's call log page has a "Send a text" box; a text that doesn't arrive says why there and by email. The box keeps how and when each person agreed, and sends a US number the confirming text first; without it the founder must send that text themselves.
+
+Only text people who agreed. STOP, START and HELP are answered by Twilio itself; after a STOP it sends that person nothing more.
+
+## An older phone app
+
+A phone app without log.js is an older one: voicemails written out in US English only and sometimes never emailed, no files, maybe no "Send a text" box. With the founder's yes, whichever of the files it has now: replace index.js and openpolsia.json, add recordings.js, log.js and texts.js (replace a texts.js that is there), and keep their config.js. It works as it is; add the lines it misses with their words (`textsPerDay` and the two lines for texts above it, `keepAudioDays`, `keepTextDays`, and AI in the words of recordNotice). Then `deployApp`, `promoteApp`. Calls, texts, who agreed to get texts and the page's link stay; recordings from before stay at Twilio until the founder deletes them on the page; last week's voicemails that were never emailed come in one email.
 
 ## Paperwork
 
@@ -59,7 +75,6 @@ A phone app whose index.js has `transcribeCallback` is the older version: voicem
 
 - A number outside the US: "requirements" (country, type), then "address" (fields customerName, street, city, region, postalCode, country), "document" for each required document (fields.type from the requirements, fields.attributes; file: a PDF or photo the founder put in the company's files with `uploadLink`), then "bundle" (country, type, fields: the business's details, documents: the SIDs). Once approved, buy with bundleSid (and addressSid when asked).
 - Trusted caller ID on US calls: "profile" (the business and the person who represents it, with an address), then once approved "shaken".
-- Texting US numbers: after the approved profile, "a2p", then once the brand is approved "campaign" (what the texts are for, how people opt in, two to five sample texts).
 - "bundle" sends the address and documents together for review. With draft: true a bundle, profile or shaken is made and checked but not sent; "submit" (sid) sends a draft for review later. "remove" (sid) deletes one record. The error of a step names the facts it misses.
 
 ## WhatsApp

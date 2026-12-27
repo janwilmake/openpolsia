@@ -11,6 +11,7 @@ Part of the phone app template (SKILL.md of this skill): one more file of apps/p
 // many (LIMIT), so on a busy day several go in one, texts first.
 import { DurableObject } from "cloudflare:workers";
 import CONFIG from "./config.js";
+import { textForm, textTable } from "./texts.js";
 
 const HOUR = 3600000;
 const DAY = 24 * HOUR;
@@ -42,6 +43,7 @@ export class Log extends DurableObject {
 CREATE INDEX IF NOT EXISTS event_at ON event (at_ms);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT, subject TEXT, notice TEXT, from_ms INTEGER NOT NULL)`);
+    this.sql.exec(textTable);
     this.columns();
     this.pageToken();
   }
@@ -244,7 +246,7 @@ CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, event_i
   // ---------- The founder's page ----------
 
   // o: number (only calls and texts with it), before (older than this line),
-  // dialed, deleted. A number only comes in a form, never in an address
+  // dialed, texted, deleted. A number only comes in a form, never in an address
   callLog(token, o = {}) {
     const digits = String(o.number || "").replace(/\D/g, "").replace(/^0+/, "");
     const [ms, id] = /^\d+-\w+$/.test(o.before || "") ? o.before.split("-") : [Number.MAX_SAFE_INTEGER, ""];
@@ -260,7 +262,7 @@ CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, event_i
         const long = words.length > 600;
         const text = (r.summary ? '<br><span style="white-space:pre-line">' + x(r.summary) + "</span>" : "") + (long ? "<details><summary>The text</summary>" : words ? "<br>" : "") + (words ? '<span style="color:#444;white-space:pre-line">' + x(words) + "</span>" : "") + (long ? "</details>" : "");
         const remove = r.kind.startsWith("text") ? "" : '<form method="post" action="/calls/' + token + "/delete/" + r.id + '" onsubmit="return confirm(\'Delete this call, its recording and its text for good?\')"><button>Delete</button></form>';
-        const who = r.kind === "outbound" ? "to " + x(r.to_number) : "from " + x(r.from_number);
+        const who = r.kind === "outbound" || r.kind === "text out" ? "to " + x(r.to_number) : "from " + x(r.from_number);
         return "<li><b>" + x(r.kind) + "</b> " + who + " · " + x(r.status || "") + ' · <span style="color:#888">' + when(r.at_ms) + "</span>" + text + audio + remove + "</li>";
       })
       .join("");
@@ -269,10 +271,12 @@ CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, event_i
     return page(
       "<h1>" + x(CONFIG.company) + ": calls</h1>" +
         (o.dialed ? "<p><b>Your phone rings now. Pick up, and the customer is called.</b></p>" : "") +
+        (o.texted ? "<p><b>Sent. If it doesn't arrive, the list below says why.</b></p>" : "") +
         (o.deleted ? "<p><b>Deleted. The recording, its text and Twilio's copy go within a minute; if Twilio doesn't answer, it is tried again.</b></p>" : "") +
         (waiting ? "<p><b>Not emailed to you yet: " + waiting + ". The next email goes " + (this.mailAt() > Date.now() + 60000 ? "around " + when(this.mailAt()) : "within a minute or so") + "." + (this.meta("mail_error") ? " The last try was refused: " + x(this.meta("mail_error")) : "") + "</b></p>" : "") +
         this.settingErrors().map((e) => "<p><b>" + x(e) + "</b></p>").join("") +
         '<form method="post" action="/calls/' + token + '/dial"><p>Call me first: <input name="to" placeholder="+14155550123" required inputmode="tel"> <button>Call</button></p></form>' +
+        textForm(token) +
         '<form method="post" action="/calls/' + token + '"><p>Find a number: <input name="number" value="' + x(digits) + '" inputmode="tel"> <button>Find</button></p></form>' +
         '<ul style="padding-left:18px">' + (list || "<li>No calls" + (digits ? " with that number" : " yet") + ".</li>") + "</ul>" +
         (!last ? "" : digits ? '<form method="post" action="/calls/' + token + '"><input type="hidden" name="number" value="' + digits + '"><input type="hidden" name="before" value="' + older + '"><button>Older</button></form>' : '<p><a href="/calls/' + token + "?before=" + older + '">Older</a></p>') +

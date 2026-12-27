@@ -5,6 +5,7 @@
 import { refusedBySharing, sharingBlocker } from "../capabilities/payments/stripe-sharing";
 import { forgetCompanyCard } from "../capabilities/payments/company-card";
 import { forgetCompanyIdeas } from "./ideas/forget";
+import { NEW_OWNER_SQL } from "../capabilities/phone/texting-line";
 import { PERSON_SQL } from "./claude-org";
 import { companyMembersMax } from "./members";
 
@@ -222,6 +223,11 @@ async function handOver(
     if (/no such table/i.test(String((e as Error)?.message ?? e))) return false;
     throw e;
   });
+  // Before migration 0210 there is no registration for texting US numbers
+  const texting = await db.prepare(`SELECT 1 AS x FROM phone_texting LIMIT 1`).first().then(() => true, (e) => {
+    if (/no such table/i.test(String((e as Error)?.message ?? e))) return false;
+    throw e;
+  });
   const [took] = await db.batch([
     bind(
       `UPDATE "company" SET user_id = ?1, ${HANDOVER_PLAN_SET}
@@ -247,6 +253,8 @@ async function handOver(
         ]),
     bind(`DELETE FROM stripe_account_attempt WHERE company_id = ?2 AND mode = 'live' AND ${here}`),
     ...(revenue ? [bind(`${REVENUE_HANDOVER_SQL} AND ${here}`)] : []),
+    // What the old owner filled in to text US numbers, and their yes to its price
+    ...(texting ? NEW_OWNER_SQL.map((sql) => bind(`${sql} AND ${here}`)) : []),
     // Any other handover of the company (the old owner's) goes, and every open
     // invite link (invite-link.ts): the new owner didn't hand those out
     bind(`DELETE FROM company_transfer WHERE company_id = ?2 AND token_hash != ?5 AND ${here}`),
