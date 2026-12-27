@@ -26,7 +26,7 @@ const CSS = `
 .to{overflow-wrap:anywhere}
 .can{padding-left:20px;margin-bottom:12px}
 .can li{margin-bottom:4px}
-.as{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;border-top:1px solid var(--rule);margin:20px 0 0;padding-top:16px}
+.connect .as{color:var(--ink);font-size:16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;border-top:1px solid var(--rule);margin:20px 0 4px;padding-top:16px}
 .as span{min-width:0;overflow-wrap:anywhere}
 .as a{flex:none;padding:7px 16px;border:1px solid var(--rule);border-radius:999px;color:inherit;font-size:15px;text-decoration:none}
 .as a:hover{border-color:var(--muted)}
