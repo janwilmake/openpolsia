@@ -47,12 +47,12 @@ scripts/opadmin.sh post /admin/api/terms "$(cat /tmp/terms.json)"
 shasum -a 256 public/terms-2027-02-01-d.html public/privacy-2027-02-01-d.html
 ```
 
-- **`2027-02-01-f`** (27 Dec 2026): 2027-02-01-d (published, locked from its date) plus one line in the privacy page's retention list: what measuring the setup plan keeps (for each item in a company's plan, when it was planned and done, and two 14-day totals of the company's visitors, form submissions and payments around it, counts only, kept until the company is deleted; `setup-measure.ts`). The terms differ only in their line under the title and their privacy link. **No notice** (Jan's yes, 27 Dec 2026): counts about a company, nothing about a person, for the purpose the page already names (improving the product). Its date is `SETUP_MEASURE_TERMS` in `terms-versions.ts`, set to just after #1002 ships; moved: there and in the two files' "in force from" line (notices-test fails when they differ). Publish it from the commit that is live, before that date:
+- **`2027-02-01-f`** (27 Dec 2026): 2027-02-01-d (published, locked from its date) plus what measuring the setup plan keeps (`setup-measure.ts`): one line in "How long we keep it" (for each item ever in a company's setup plan, when it was planned, with its place and who chose it, done or dropped, and two 14-day totals around it of the company's visitors, form submissions and payments, how many and what they brought per currency; nothing about a visitor or customer; until the company is deleted), and where the page said otherwise (visitor totals: 90 days; per-payment data: to count the fee). The terms differ only in their line under the title and their privacy link. **No notice** (Jan's yes, 27 Dec 2026): totals made from data we keep already, for the purpose the page names already (improving the product), seen only as totals across companies. Its date is `SETUP_MEASURE_TERMS` in `src/platform/measure-terms.ts`, where measuring starts too (nothing is written before it); moved: there and in the two files' "in force from" line (notices-test fails when they differ). Publish it from the commit that is live, before that date:
 
 ```
 jq -n --rawfile terms public/terms-2027-02-01-f.html --rawfile privacy public/privacy-2027-02-01-f.html \
-  --arg at "$(grep -o 'SETUP_MEASURE_TERMS = { id: "2027-02-01-f", effectiveAt: "[^"]*' src/platform/terms-versions.ts | sed 's/.*effectiveAt: "//')" \
-  '{id:"2027-02-01-f",effectiveAt:$at,url:"/terms/2027-02-01-f",note:"2027-02-01-d plus what measuring the setup plan keeps (no notice: counts about a company, nothing about a person)",texts:{terms:$terms,privacy:$privacy}}' > /tmp/terms.json
+  --arg at "$(grep -o 'effectiveAt: "[^"]*' src/platform/measure-terms.ts | cut -d'"' -f2)" \
+  '{id:"2027-02-01-f",effectiveAt:$at,url:"/terms/2027-02-01-f",note:"2027-02-01-d plus what measuring the setup plan keeps (no notice: totals from data kept already, to improve the product)",texts:{terms:$terms,privacy:$privacy}}' > /tmp/terms.json
 scripts/opadmin.sh post /admin/api/terms "$(cat /tmp/terms.json)"
 shasum -a 256 public/terms-2027-02-01-f.html public/privacy-2027-02-01-f.html
 ```

@@ -62,6 +62,7 @@ import privacy20270201eHTML from "../../public/privacy-2027-02-01-e.html";
 import terms20270201fHTML from "../../public/terms-2027-02-01-f.html";
 import privacy20270201fHTML from "../../public/privacy-2027-02-01-f.html";
 import { ORDER_TERMS } from "./order-terms";
+import { SETUP_MEASURE_TERMS } from "./measure-terms";
 import { X_CHARGED } from "../capabilities/social/x-price";
 import { renderPricePage } from "./pages/price-pages";
 import { sha256Hex } from "./encode";
@@ -70,10 +71,6 @@ import type { Env } from "./types";
 
 export type LegalPage = "terms" | "privacy";
 
-/** 2027-02-01-f: 2027-02-01-d plus what measuring the setup plan keeps
- *  (setup-measure.ts), privacy only. Its date: set to just after #1002 ships,
- *  then published (research/notice-mailer.md). */
-export const SETUP_MEASURE_TERMS = { id: "2027-02-01-f", effectiveAt: "2026-12-28T00:00:00Z" };
 
 /** Versions written before they take effect (research/notice-mailer.md):
  *  readable at /terms/<id> and /privacy/<id> from now on, and served as
@@ -107,9 +104,11 @@ export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; ter
   // each item when it was planned and done, and two 14-day totals of the
   // company's visitors, form submissions and payments around it, kept until
   // the company is deleted (privacy only; the terms differ in their line
-  // under the title and their privacy link). No notice: counts about the
-  // company, nothing about a person, for the purpose the page names already
-  // (improving the product); Jan's yes, 27 Dec 2026.
+  // under the title and their privacy link). No notice (Jan's yes, 27 Dec
+  // 2026): totals made from data we keep already, for the purpose the page
+  // names already (improving the product), seen only as totals across
+  // companies; nothing about a visitor or customer. Its date: measure-terms.ts,
+  // where measuring starts too; publish it before then.
   { ...SETUP_MEASURE_TERMS, terms: terms20270201fHTML, privacy: privacy20270201fHTML },
   // 2027-02-01-f and the use of X: paid from the wallet, was free. Worse for
   // users, so with a notice at least 30 days before (research/notice-mailer.md);

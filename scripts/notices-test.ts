@@ -11,6 +11,7 @@ import { ORDERS_PER_DAY, ORDER_CENTS_PER_DAY } from "../src/mcp/confirm-in-chat"
 import { orderBounds } from "../src/capabilities/hosting/app-open-pages";
 import { CONFIRM_RISK } from "../src/platform/pages/account-pages";
 import { ORDER_TERMS } from "../src/platform/order-terms";
+import { SETUP_MEASURE_TERMS } from "../src/platform/measure-terms";
 import { X_CHARGED, X_FROM_LABEL } from "../src/capabilities/social/x-price";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -28,7 +29,6 @@ import {
   recordNotified,
   renderLegalPage,
   SCHEDULED_VERSIONS,
-  SETUP_MEASURE_TERMS,
   termsReport,
   versionInForce,
   versionPage
@@ -991,7 +991,7 @@ await test("the terms of 2027-02-01-e: 2027-02-01-f plus only the use of X, paid
   assert.ok(notice.includes(`From ${X_FROM_LABEL} it comes from your wallet`) && notice.includes("/terms/2027-02-01-e"));
 });
 
-await test("the terms of 2027-02-01-f: 2027-02-01-d (published, locked from its date) plus only the line on measuring the setup plan, word for word the live page's; its date in one place, the files say the same day", async () => {
+await test("the terms of 2027-02-01-f: 2027-02-01-d (published, locked from its date) plus only what measuring the setup plan keeps, word for word the live page's; its date in one place, the files say the same day", async () => {
   const at = Date.parse(SETUP_MEASURE_TERMS.effectiveAt);
   const day = new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
   const raw = (f: string) => readFileSync(join(ROOT, `public/${f}.html`), "utf8");
@@ -1005,9 +1005,16 @@ await test("the terms of 2027-02-01-f: 2027-02-01-d (published, locked from its 
   const head = (id: string, eff: string, changed: string) => `<p class="updated">Version ${id}, in force from ${eff}. Last changed: ${changed}</p>`;
   const back = (h: string) => h.replace(head("2027-02-01-f", day, "27 December 2026"), head("2027-02-01-d", dDay, "25 December 2026")).replace('<a href="/privacy/2027-02-01-f">', '<a href="/privacy/2027-02-01-d">');
   const line = /\n {6}<li>To measure the setup plan [^\n]*<\/li>/;
-  assert.equal(raw("privacy-2027-02-01-f").match(line)?.[0], raw("privacy").match(line)?.[0], "the live page's line");
-  assert.match(raw("privacy-2027-02-01-f"), /two 14-day totals of the company's visitors, form submissions and payments around it \(counts only, nothing about a person\): until the company is deleted\./);
-  assert.equal(back(raw("privacy-2027-02-01-f")).replace(line, ""), raw("privacy-2027-02-01-d"));
+  // What it adds, each word for word the live page's: the retention line, and where the page said otherwise before
+  const added: [RegExp, string][] = [
+    [line, ""],
+    [/ The totals are deleted after 90 days; only two 14-day totals per setup item stay longer \(see How long we keep it\)\./, " The totals are deleted after 90 days."],
+    [/ to count the fee and to measure the setup plan \(see How long we keep it\)\./, " to count the fee."]
+  ];
+  for (const [r] of added) assert.equal(raw("privacy-2027-02-01-f").match(r)?.[0], raw("privacy").match(r)?.[0], `the live page's: ${r}`);
+  assert.match(raw("privacy-2027-02-01-f"), /when it was planned \(its place, and whether you, a teammate, a routine or our default chose it\), done or dropped, and two 14-day totals around it of the company's visitors, form submissions and payments \(how many, and what they brought per currency\)/);
+  assert.match(raw("privacy-2027-02-01-f"), /Nothing about a visitor or customer: no names, emails or ids\. Until the company is deleted\./);
+  assert.equal(added.reduce((h, [r, was]) => h.replace(r, was), back(raw("privacy-2027-02-01-f"))), raw("privacy-2027-02-01-d"));
   assert.equal(back(raw("terms-2027-02-01-f")), raw("terms-2027-02-01-d"));
   assert.doesNotMatch(raw("privacy-2027-02-01-d"), line, "-d stays as published");
 });

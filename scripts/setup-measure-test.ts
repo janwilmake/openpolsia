@@ -14,6 +14,8 @@ import { defaultPlan, savePlan } from "../src/platform/setup-plan";
 import { AROUND_DAYS, forgetSetupItems, forgetSetupItemsWith, measureReport, measureSetup, median, recordPlan, type Around } from "../src/platform/setup-measure";
 import { adminSetupHTML, measureHTML } from "../src/platform/pages/admin-setup";
 import { buildExport } from "../src/platform/account";
+import { SETUP_MEASURE_TERMS, measuringOn } from "../src/platform/measure-terms";
+import { SCHEDULED_VERSIONS } from "../src/platform/terms-versions";
 import { fileObjects } from "./file-index-fakes";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -91,7 +93,8 @@ function put(table: string, row: Record<string, unknown>, db = main) {
   db.prepare(`INSERT INTO "${table}" (${Object.keys(all).map((k) => `"${k}"`).join(", ")}) VALUES (${Object.keys(all).map(() => "?").join(", ")})`).run(...(Object.values(all) as any[]));
 }
 const DAY = 86400_000;
-const NOW = Date.parse("2026-12-26T12:00:00Z");
+// (after measuring started: measure-terms.ts)
+const NOW = Date.parse("2027-01-06T12:00:00Z");
 const at = (days: number, from = NOW) => new Date(from - days * DAY).toISOString();
 const rowsOf = (company: string) => (main.prepare(`SELECT item, planned_at, position, source, done_at, removed_at, was_open, around FROM setup_item WHERE company_id = ? ORDER BY position, item`).all(company) as any[]).map((r) => ({ ...r }));
 const one = (company: string, item: string) => rowsOf(company).find((r) => r.item === item);
@@ -113,6 +116,18 @@ await test("migration 0209: one of that number; the table, its key and indexes",
   // The job's query on the done rows uses its index
   const plan = (main.prepare(`EXPLAIN QUERY PLAN SELECT company_id FROM setup_item WHERE around IS NULL AND was_open = 1 AND done_at IS NOT NULL AND done_at <= '2026' ORDER BY done_at LIMIT 5`).all() as any[]).map((r) => r.detail).join(" ");
   assert.match(plan, /setup_item_due/);
+});
+
+await test("nothing is measured before the privacy version that names it is in force (measure-terms.ts): no row from a save, no job run", async () => {
+  founder("u0", "c0", { type: "salon" });
+  const before = Date.parse(SETUP_MEASURE_TERMS.effectiveAt) - 1;
+  assert.deepEqual(await savePlan(DB, "c0", ["site", "booking"], "founder", before), { ok: true }, "the plan is saved");
+  assert.deepEqual(rowsOf("c0"), []);
+  assert.equal(await measureSetup({ DB }, { now: before }), null);
+  assert.deepEqual(rowsOf("c0"), []);
+  assert.ok(measuringOn(Date.parse(SETUP_MEASURE_TERMS.effectiveAt)) && !measuringOn(before));
+  assert.equal(SCHEDULED_VERSIONS.find((v) => v.id === SETUP_MEASURE_TERMS.id)?.effectiveAt, SETUP_MEASURE_TERMS.effectiveAt, "the version that names it, on the same date");
+  main.exec(`DELETE FROM business_fit WHERE company_id = 'c0'; DELETE FROM "company" WHERE id = 'c0'; DELETE FROM "user" WHERE id = 'u0'`);
 });
 
 await test("savePlan records: each new item with now, its place and who; one that left before it was done gets removed_at, back again clears it; done ones stay", async () => {

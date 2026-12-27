@@ -29,6 +29,7 @@
 // are in the account export, and don't move with moveToCompany: the before
 // and after are the old company's visitors and payments, and its analytics
 // history stays with it too. The new company's come from its own plan.
+import { measuringOn } from "./measure-terms";
 import { readPlans, readSetupFacts, itemState, isSetupItem, SETUP_ITEM_IDS, type CompanyPlan, type SetupFacts, type SetupItemId } from "./setup-plan";
 import { notEvalCompany, notEvalUser } from "./evals";
 import { trafficKeptFrom } from "../capabilities/analytics/analytics";
@@ -147,6 +148,8 @@ const sourceOfPlan = (plan: CompanyPlan, saved?: ContextSource): MeasureSource =
  *  it does nothing, anything else is logged; facts that can't be read: the
  *  plan alone. */
 export async function recordPlan(db: D1Database, companyId: string, source: ContextSource, now = Date.now()): Promise<void> {
+  // (nothing before the privacy version that names it: measure-terms.ts)
+  if (!measuringOn(now)) return;
   try {
     const co = await db.prepare(`SELECT id, user_id FROM "company" WHERE id = ? AND ${notEvalCompany("id")}`).bind(companyId).first<{ id: string; user_id: string }>();
     if (!co) return;
@@ -174,11 +177,13 @@ export interface MeasureRun extends Changed {
   capped: boolean;
 }
 
-/** The daily job (see the top). null: migration 0209 isn't applied */
+/** The daily job (see the top). null: migration 0209 isn't applied, or measuring hasn't started (measure-terms.ts) */
 export async function measureSetup(env: Pick<Env, "DB">, o: { now?: number; limit?: number } = {}): Promise<MeasureRun | null> {
   const db = env.DB;
   const now = o.now ?? Date.now();
   const limit = o.limit ?? JOB_MAX;
+  // (nothing before the privacy version that names it: measure-terms.ts)
+  if (!measuringOn(now)) return null;
   try {
     await db.prepare(`SELECT 1 FROM setup_item LIMIT 1`).all();
   } catch (e) {
