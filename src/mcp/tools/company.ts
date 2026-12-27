@@ -45,6 +45,8 @@ import { knownTimeZone } from "../../capabilities/social/post-schedule";
 import { mailNumbers, mailNumbersForAi } from "../../capabilities/email/mail-numbers";
 import { postalAddressOf } from "../../capabilities/email/newsletter";
 import { KPIS_MAX, LINE_MAX, RUN_SOURCES, contextChange, contextShown, readContexts, saveContext, sourceOf } from "../../platform/company-context";
+import { planChange, planFor, savePlan, SETUP_ITEM_IDS, SETUP_MAX, WHY_MAX } from "../../platform/setup-plan";
+import { companySetupFacts } from "../../platform/source-funnel";
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { ROLE_NOTE } from "../../platform/members";
 import { CUSTOMER_DATA_LABEL, PHONE_KEY_NOT_REPLACED, attestLink, setCustomerData } from "../../platform/customer-data";
@@ -316,7 +318,7 @@ export function companyInfoTools(ctx: ToolContext) {
 
     updateCompany: tool({
       description:
-        "Change the company's name, slug, description or postal address (every newsletter's footer shows it), its details (identity, the registrant of domains bought here), where it shows in the founder's list (parent), or its context: oneLiner, stage, kpis. " +
+        "Change the company's name, slug, description or postal address (every newsletter's footer shows it), its details (identity, the registrant of domains bought here), where it shows in the founder's list (parent), or its context: oneLiner, stage, kpis, or its setup plan (setup). " +
         "A new slug changes the website's and email address at once; the old ones stop working (kept a year for this company only). identity only from what the founder told you. " +
         "Context: only what the founder said or what was changed in this chat, never a guess.",
       inputSchema: z.object({
@@ -382,9 +384,40 @@ export function companyInfoTools(ctx: ToolContext) {
           .array(z.object({ name: z.string(), value: z.union([z.number(), z.string()]).optional(), period: z.string().optional(), asOf: z.string().optional().describe("YYYY-MM-DD, default today"), remove: z.boolean().optional() }))
           .optional()
           .describe(`Only the KPIs named change ({name, remove: true} drops one; max ${KPIS_MAX}). Default: visitors, sign-ups, paying customers, revenue, or the founder's own. Values only from real numbers`),
+        setup: z
+          .array(z.union([z.enum(SETUP_ITEM_IDS as [string, ...string[]]), z.object({ item: z.enum(SETUP_ITEM_IDS as [string, ...string[]]), why: z.string().optional().describe(`Why it matters for this business, one line (max ${WHY_MAX})`) })]))
+          .max(SETUP_MAX)
+          .nullable()
+          .optional()
+          .describe(`The setup plan: up to ${SETUP_MAX} items of the menu, the most important first, each with why; replaces the whole plan. Leave out what it has elsewhere or doesn't need; []: no setup (a holding, an internal tool); null: back to its type's default. Done is read from the company's data, never set here`),
         source: z.enum(RUN_SOURCES).optional().describe("routine: no person in this chat (the owner's connection only). Default chat")
       }),
-      execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear, accountSecrets, customerData, forwardMail, signupMail, dpa, oldForms, parent, oneLiner, stage, kpis, source }) => {
+      execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear, accountSecrets, customerData, forwardMail, signupMail, dpa, oldForms, parent, oneLiner, stage, kpis, setup, source }) => {
+        // The setup plan (setup-plan.ts): alone, or with the context
+        if (setup !== undefined) {
+          if ([name, slug, description, postalAddress, identity, clear, accountSecrets, customerData, forwardMail, signupMail, dpa, oldForms, parent].some((v) => v !== undefined)) return { error: "Give setup alone, or with oneLiner, stage and kpis." };
+          const plan = planChange(setup);
+          if ("error" in plan) return plan;
+          const context = oneLiner !== undefined || stage !== undefined || kpis !== undefined ? contextChange({ oneLiner, stage, kpis }) : null;
+          if (context && "error" in context) return { error: context.error };
+          const owner = (ctx.mcp?.role ?? "owner") === "owner";
+          const out: Record<string, unknown> = { updated: true, companyId: ctx.companyId };
+          // The context first: a refusal there (its caps with what is saved) saves nothing
+          if (context) {
+            const c = await saveContext(ctx.db, ctx.companyId, context, sourceOf(source, owner));
+            if ("error" in c) return { error: c.error };
+            out.context = contextShown((await readContexts(ctx.db, [ctx.companyId])).get(ctx.companyId));
+          }
+          const saved = await savePlan(ctx.db, ctx.companyId, plan.items, sourceOf(source, owner));
+          if ("error" in saved) return saved;
+          // (this runs in the company's own object: its facts read here)
+          const shown = await planFor({ DB: ctx.db }, { companyId: ctx.companyId, own: companySetupFacts(sql), waitMs: 1500 });
+          return {
+            ...out,
+            ...(shown ? { setupPlan: shown.line } : {}),
+            note: plan.items === null ? "Back to its business type's default plan." : "Saved. Our data marks each item done; nextStep stays the one step to offer."
+          };
+        }
         // Saving what the website's old sign-up forms send ended for every
         // company on 24 Dec 2026 (static-signups.ts): nothing to switch. The
         // parameter stays in the schema until the store freeze ends
