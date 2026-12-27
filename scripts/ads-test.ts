@@ -284,6 +284,8 @@ let net: {
   failMutate: boolean;
   snapRefresh: string;
   clientAccounts: boolean;
+  /** Google's error code for a client account under a manager that may not make any */
+  clientDenied?: string;
   googleApproval?: string;
   googleCampaignPaused?: boolean;
   msEditorial?: string;
@@ -339,8 +341,11 @@ globalThis.fetch = (async (input: any, init?: any) => {
     assert.equal(req.headers.get("developer-token"), null, "no developer token (retired)");
     const j = body ? JSON.parse(body) : {};
     if (url.pathname === "/v26/customers/6346555786:createCustomerClient") {
+      if (net.clientDenied) return Response.json({ error: { code: 400, status: "INVALID_ARGUMENT", message: "Request contains an invalid argument.", details: [{ errors: [{ errorCode: { customerError: net.clientDenied }, message: "Manager account is ineligible to create new accounts." }] }] } }, { status: 400 });
       if (!net.clientAccounts) return Response.json({ error: { code: 403, status: "PERMISSION_DENIED", message: "The caller does not have permission", details: [{ errors: [{ message: "The Google Cloud project's API access level doesn't allow this operation (Explorer)." }] }] } }, { status: 403 });
       assert.equal(j.customerClient.currencyCode, "USD");
+      // A check: Google answers without a result
+      if (j.validateOnly === true) return Response.json({});
       assert.match(j.customerClient.descriptiveName, /^(Acme B\.V\. \(fk:acme\)|Beta B\.V\. \(fk:beta\))$/);
       return Response.json({ resourceName: "customers/7777777777" });
     }
@@ -625,6 +630,50 @@ await test("Google: a client account per company under our manager when the acce
   await approveCampaign(e2, "c1", r2.id, r2.spec_hash);
   assert.ok(!calls.some((x) => x.url.pathname.endsWith(":createCustomerClient")));
   assert.equal(JSON.parse((await getCampaign(e2.DB, "c1", r2.id))!.ext).account, "6154542647");
+  net.clientAccounts = false;
+});
+
+await test("Google: the admin's account check sends the adapter's request with validateOnly always on, gives Google's answer or error code, and never touches the database", async () => {
+  reset();
+  net.clientAccounts = true;
+  const d = fresh(500);
+  const e = env(d);
+  const row = await approved(e);
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  const real = JSON.parse(calls.find((x) => x.url.pathname.endsWith(":createCustomerClient"))!.body);
+  assert.ok(!("validateOnly" in real), "a launch makes the account");
+  // Any use of the database fails the check
+  const noDb = { ...e, DB: new Proxy({}, { get: () => assert.fail("the check used the database") }) };
+  const url = new URL("https://openpolsia.com/admin/api/ads/campaign");
+  const check = async (more: Record<string, unknown> = {}, on: any = noDb) => {
+    calls = [];
+    const res = (await handleAdsAdmin(new Request(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "google-account-check", ...more }) }), on, url, { userId: "u1", label: "token:t1" }))!;
+    const text = await res.text();
+    assert.doesNotMatch(text, /g-token|PRIVATE KEY|client_email/, "no secrets in the answer");
+    return { status: res.status, body: JSON.parse(text), sent: calls.filter((x) => x.url.hostname === "googleads.googleapis.com") };
+  };
+  // Also when the caller asks otherwise: nothing of the body is used
+  for (const more of [{}, { validateOnly: false, validate_only: false, company: "acme", customerClient: { descriptiveName: "x" } }]) {
+    const ok = await check(more);
+    assert.deepEqual(ok.body, { validateOnly: true, manager: "6346555786", allowed: true, answer: {} });
+    assert.equal(ok.sent.length, 1);
+    assert.equal(ok.sent[0].url.pathname, "/v26/customers/6346555786:createCustomerClient");
+    const { validateOnly, ...sent } = JSON.parse(ok.sent[0].body);
+    assert.equal(validateOnly, true);
+    assert.deepEqual(sent, { customerClient: { ...real.customerClient, descriptiveName: "Account check (fk:account-check)" } }, "the adapter's request");
+  }
+  net.clientDenied = "CREATION_DENIED_INELIGIBLE_MCC";
+  const no = await check();
+  assert.deepEqual(no.body, { validateOnly: true, manager: "6346555786", allowed: false, status: 400, codes: ["customerError.CREATION_DENIED_INELIGIBLE_MCC"], error: "Google Ads: Manager account is ineligible to create new accounts." });
+  assert.equal(no.sent.length, 1);
+  // Another error says nothing about it: neither yes nor no
+  net.clientDenied = "INTERNAL_ERROR";
+  assert.equal((await check()).body.allowed, null);
+  net.clientDenied = undefined;
+  // Without the keys: nothing sent
+  const off = await check({}, { ...noDb, GOOGLE_ADS_SA_JSON: "" });
+  assert.equal(off.status, 400);
+  assert.equal(off.sent.length, 0);
   net.clientAccounts = false;
 });
 
