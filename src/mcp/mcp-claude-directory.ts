@@ -65,6 +65,8 @@ type TextEdit = [from: string | RegExp, to: string];
 /** Each must be found in the tool's texts (editions-test.ts): a changed text
  *  can't leave one behind unseen */
 export const DIRECTORY_TEXTS: Record<string, TextEdit[]> = {
+  // The setup plan's menu without posts and ads (setup-plan.ts POSTS_ITEMS; /mcp/latest only)
+  updateCompany: [[/"(?:socials|whatsapp|ads)",/g, ""]],
   readSkill: [[" run-ads,", ""]],
   requestApproval: [
     [": a post to publish, an offer", ": an offer"],
