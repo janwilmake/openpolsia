@@ -258,7 +258,8 @@ export interface Env {
   OPENAI_VOICE_KEY?: string;
   /** Who may have an AI on the phone: company ids (comma-separated), or "*"
    *  for every company. Unset or empty: nobody. Set as a secret, so opening
-   *  it, or stopping it for everybody, needs no deploy. */
+   *  it, or stopping it for everybody, needs no deploy (calls that an AI
+   *  has then go on to their end). */
   PHONE_AI_COMPANIES?: string;
   /** Another live voice model than phone-ai.ts AI_VOICE_MODEL, at the same price */
   PHONE_AI_MODEL?: string;

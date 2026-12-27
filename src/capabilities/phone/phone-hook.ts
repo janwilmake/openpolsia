@@ -31,7 +31,7 @@ import { validAppName } from "../hosting/apps";
 import { phoneAccount, phoneAccountBySid, subAuthToken, capReached, type PhoneAccountRow, type PhoneEnv } from "./phone";
 import { validTwilioRequest } from "./twilio";
 import { WA_HOOK_APP, whatsappInbound, whatsappStatus } from "./whatsapp";
-import { AI_PATH, AI_TYPE, aiAfter, aiStream, answerWithAi } from "./phone-ai";
+import { AI_PATH, aiAfter, aiAsked, aiStream, answerWithAi } from "./phone-ai";
 import { deliverPhoneRequest } from "./phone-deliver";
 
 export { PHONE_RETRY } from "./phone-deliver";
@@ -154,7 +154,8 @@ export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p:
   if (ai === false) return new Response("Not found", { status: 404 });
   let out = await deliverPhoneRequest(env, companyId, row.account_sid!, ai || { ...phoneApp, method: request.method, path: "/" + rest, query: q, contentType, body });
   // The app gives the call to an AI: the platform opens it, for this call only
-  if (out.status === 200 && out.contentType.startsWith(AI_TYPE)) out = await answerWithAi(env, row, phoneApp, form, out, url.origin);
+  const asked = aiAsked(out);
+  if (asked !== null) out = await answerWithAi(env, row, phoneApp, form, asked, url.origin);
   const status = out.status >= 200 && out.status < 600 ? out.status : 502;
   return new Response(status === 204 || status === 304 ? null : out.body, { status, headers: { "content-type": out.contentType || "text/xml; charset=utf-8", "cache-control": "no-store" } });
 }

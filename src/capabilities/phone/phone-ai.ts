@@ -3,7 +3,7 @@
 // answers, what it knows and may do, what happens after) is the app's.
 //
 // How a call gets an AI: Twilio asks the app what to do (phone-hook.ts, its
-// signature checked), and the app answers with AI_TYPE instead of TwiML. So a
+// signature checked), and the app's TwiML asks for an AI (aiAsked). So a
 // session is only ever opened for a call that runs now on the company's own
 // phone, and an app has nothing to open one with. Then:
 //   open     one row (phone_ai_session): the call, the longest time, the hold;
@@ -19,22 +19,38 @@
 // Money: OpenAI's price + PHONE_MARKUP_BPS, booked as phone use, once per
 // session (its ref). The most a session may cost is held in its row against
 // the wallet and the daily cap (aiToday, phone.ts), so the cap can't be
-// passed by calls that still run; with less left the call is shorter. One
+// passed by calls that still run; with less left the call is shorter. The AI
+// stops at a part of the caps (PHONE_AI.capShare): calls without it go on. One
 // that broke off with our server is charged by phoneAiTick from its last beat.
 //
 // Who may: PHONE_AI_COMPANIES (types.ts), one setting: nobody without it,
-// the companies it names, or "*". Taking it or the key away stops it for all.
+// the companies it names, or "*". Taking it or the key away starts no new
+// ones; calls an AI has then go on to their end (at most their longest time).
 import { requireDpaStrict } from "../../platform/subprocessors";
 import { outsideEuRefusalStrict } from "../../platform/outside-eu";
 import type { Env } from "../../platform/types";
 import { chargeWallet, companyCap, MICROS, walletNumbers } from "../payments/wallet";
-import { aiToday, capReached, monthCharged, phoneAccountBySid, priceMicros, subAuthToken, type PhoneAccountRow, type PhoneEnv } from "./phone";
+import { aiToday, capReached, monthCharged, phoneAccount, phoneAccountBySid, priceMicros, subAuthToken, subCreds, todaySpend, type PhoneAccountRow, type PhoneEnv } from "./phone";
 import { MIN_BILLED_SECONDS, runCall, type AiSettings, type AiTool, type Outcome, type Socket, type Used } from "./phone-ai-relay";
 import { deliverPhoneRequest, type Delivered, type PhoneDelivery } from "./phone-deliver";
 import { same, twilioSignature } from "./twilio";
 
-/** An app's answer with this content type (JSON) gives the call to an AI */
-export const AI_TYPE = "application/x-phone-ai+json";
+/** An app gives the call to an AI with TwiML that begins with what it asks for
+ *  (JSON, base64) in a comment: <Response><!--phone-ai eyJ...-->. A platform
+ *  that doesn't know it (before this, or rolled back) hands the TwiML to Twilio
+ *  as it is, which skips the comment: what the app wrote after it runs (its way
+ *  on without AI). Only at the very start, so nothing said or typed by a caller
+ *  that ends up further on can ask for one. null: no AI asked */
+export function aiAsked(out: Delivered): string | null {
+  if (out.status !== 200) return null;
+  const m = /^\s*(?:<\?xml[^>]*\?>\s*)?<Response>\s*<!--phone-ai ([A-Za-z0-9+/=]*)-->/.exec(out.body);
+  if (!m) return null;
+  try {
+    return new TextDecoder().decode(Uint8Array.from(atob(m[1]), (c) => c.charCodeAt(0)));
+  } catch {
+    return ""; // (parseAsk says it doesn't read)
+  }
+}
 /** Under an app's phone address; an app can't use it itself */
 export const AI_PATH = "_ai/";
 
@@ -59,6 +75,14 @@ export const PHONE_AI = {
   maxEverywhere: 50,
   /** An AI again in the same call (after a put-through that failed, say) */
   perCall: 3,
+  /** The part of the daily and the month's cap an AI may be started in. The
+   *  rest is for the calls themselves: a cap that is reached stops the whole
+   *  phone (phone.ts suspendPhone), and the AI must not be what does it */
+  capShare: 0.8,
+  /** Left in the wallet for the calls, for the same reason */
+  keepUsd: 1,
+  /** Twilio's spend of today is asked while the caller waits: at most this long */
+  spendMs: 1_000,
   /** With less money left than for this, the AI isn't started */
   minSeconds: 60,
   /** Held for the backend's tokens (they cost about $0.002 a minute) */
@@ -175,30 +199,57 @@ const x = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(
 const twiml = (xml: string): Delivered => ({ status: 200, contentType: "text/xml; charset=utf-8", body: `<?xml version="1.0" encoding="UTF-8"?><Response>${xml}</Response>` });
 const newId = () => [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
-/** A session for this call, or why not */
-async function openSession(env: Env, row: PhoneAccountRow, to: PhoneApp, callSid: string, ask: AiAsk, now = Date.now()): Promise<{ id: string } | { why: string }> {
+/** Twilio's spend of today that isn't charged yet, in micro-dollars; not
+ *  known within spendMs: 0 (the caller waits, and capShare leaves room) */
+async function twilioToday(env: Env, row: PhoneAccountRow): Promise<{ all: number; rated: number }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const read = (async () => {
+    const creds = await subCreds(env as PhoneEnv, row);
+    const t = creds && (await todaySpend(creds));
+    return t ? { all: Math.round(t.usd * MICROS), rated: Math.round((t.usd - t.fees) * MICROS) } : null;
+  })().catch(() => null);
+  const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), PHONE_AI.spendMs)));
+  const got = await Promise.race([read, late]).finally(() => clearTimeout(timer));
+  if (!got) console.log("phone ai: today's spend not known in time", row.company_id);
+  return got ?? { all: 0, rated: 0 };
+}
+
+/** What an AI call of this company may cost now, or why there is none */
+async function room(env: Env, row: PhoneAccountRow, maxSeconds: number, now: number): Promise<{ seconds: number; hold: number; walletMost: number; dayMost: number } | { why: string }> {
   const companyId = row.company_id;
   if (!phoneAiOpen(env, companyId)) return { why: "not available for this company" };
   if (row.status !== "active") return { why: "the phone is paused" };
-  const [noDpa, eu, wallet, held, today, month, cap] = await Promise.all([
+  const [noDpa, eu, wallet, held, today, month, cap, twilio] = await Promise.all([
     requireDpaStrict(env.DB, companyId, "openai-voice"),
     outsideEuRefusalStrict(env.DB, companyId, "ai"),
     walletNumbers(env.DB, row.user_id),
     env.DB.prepare(`SELECT COALESCE(SUM(MAX(hold_micros, cost_micros)), 0) AS n FROM phone_ai_session WHERE user_id = ? AND ${OPEN}`).bind(row.user_id).first<{ n: number }>(),
     aiToday(env.DB, companyId, now),
     monthCharged(env.DB, companyId, now),
-    companyCap(env.DB, companyId)
+    companyCap(env.DB, companyId),
+    twilioToday(env, row)
   ]);
   if (noDpa) return { why: "this company holds customer data, and there is no DPA with OpenAI yet" };
   if (eu) return { why: "services outside the EU are off for this company" };
   // What may still be spent on it: the wallet, today's cap and the month's,
-  // each less what other AI calls hold. With less than asked: a shorter call
+  // each less what Twilio's calls of today cost, what other AI calls hold, and
+  // what stays for the calls themselves. With less than asked: a shorter call
   const holds = Number(held?.n) || 0;
-  const left = Math.min(wallet.available - holds, row.daily_cap_cents * (MICROS / 100) - today.held * MICROS, cap * MICROS - month - holds);
+  const walletMost = wallet.available - twilio.all - PHONE_AI.keepUsd * MICROS;
+  const dayMost = row.daily_cap_cents * (MICROS / 100) * PHONE_AI.capShare - twilio.rated;
+  const left = Math.min(walletMost - holds, dayMost - today.held * MICROS, cap * MICROS * PHONE_AI.capShare - month - twilio.all - holds);
   const perSecond = holdFor(3600) / 3600 - holdFor(0) / 3600;
-  const seconds = Math.min(ask.maxSeconds, Math.floor((left - holdFor(0)) / perSecond));
-  if (seconds < PHONE_AI.minSeconds) return { why: wallet.available - holds <= left ? "the wallet is too low" : "the phone's spend cap is reached" };
-  const hold = holdFor(seconds);
+  const seconds = Math.min(maxSeconds, Math.floor((left - holdFor(0)) / perSecond));
+  if (seconds < PHONE_AI.minSeconds) return { why: walletMost - holds <= left ? "the wallet is too low" : "the phone's spend cap is nearly reached; the rest is for calls without AI" };
+  return { seconds, hold: holdFor(seconds), walletMost, dayMost };
+}
+
+/** A session for this call, or why not */
+async function openSession(env: Env, row: PhoneAccountRow, to: PhoneApp, callSid: string, ask: AiAsk, now = Date.now()): Promise<{ id: string } | { why: string }> {
+  const companyId = row.company_id;
+  const may = await room(env, row, ask.maxSeconds, now);
+  if ("why" in may) return may;
+  const { seconds, hold } = may;
   const id = newId();
   const { maxSeconds: _m, atOnce: _a, before: _b, hook, after, ...settings } = ask;
   // Checked again where it is written: two calls at the same moment can't both take the last place or the last money
@@ -212,16 +263,39 @@ async function openSession(env: Env, row: PhoneAccountRow, to: PhoneApp, callSid
         AND (SELECT COALESCE(SUM(MAX(hold_micros, cost_micros)), 0) FROM phone_ai_session WHERE user_id = ?3 AND ${OPEN}) <= ?17
         AND (SELECT COALESCE(SUM(CASE WHEN ${OPEN} THEN MAX(hold_micros, cost_micros) ELSE cost_micros END), 0) FROM phone_ai_session WHERE company_id = ?2 AND (created_at >= ?18 OR ${OPEN})) <= ?19`
   )
-    .bind(id, companyId, row.user_id, row.account_sid, callSid, to.app, to.env === "production" ? "live" : "preview", JSON.stringify(settings), hook, after, seconds, hold, now, ask.atOnce, PHONE_AI.maxEverywhere, PHONE_AI.perCall, wallet.available - hold, now - (now % 86_400_000), row.daily_cap_cents * (MICROS / 100) - hold)
+    .bind(id, companyId, row.user_id, row.account_sid, callSid, to.app, to.env === "production" ? "live" : "preview", JSON.stringify(settings), hook, after, seconds, hold, now, ask.atOnce, PHONE_AI.maxEverywhere, PHONE_AI.perCall, may.walletMost - hold, now - (now % 86_400_000), may.dayMost - hold)
     .run();
   return r.meta?.changes ? { id } : { why: "other AI calls are running" };
 }
 
+/** An app asks env.PHONE_URL + "/_ai/ready?atOnce=2": could an AI take a call
+ *  now? For one that is about to call someone, so nobody is rung for an AI
+ *  that isn't there. It never leaves the platform: the app's outgoing requests
+ *  go through AppGateway (apps.ts), which says whose app asks. It opens and
+ *  holds nothing. */
+export async function aiReady(url: string, env: Env, companyId: string, now = Date.now()): Promise<Response> {
+  let why = "";
+  try {
+    const atOnce = Math.max(1, Math.min(PHONE_AI.maxAtOnce, Number(new URL(url).searchParams.get("atOnce")) || PHONE_AI.atOnce));
+    const row = await phoneAccount(env.DB, companyId);
+    const may = row?.account_sid ? await room(env, row, PHONE_AI.minSeconds, now) : { why: "the phone isn't on" };
+    if ("why" in may) why = may.why;
+    else {
+      const n = await env.DB.prepare(`SELECT COUNT(*) AS every, COALESCE(SUM(company_id = ?), 0) AS own FROM phone_ai_session WHERE ${OPEN}`).bind(companyId).first<{ every: number; own: number }>();
+      if (!n || n.own >= atOnce || n.every >= PHONE_AI.maxEverywhere) why = "other AI calls are running";
+    }
+  } catch (e) {
+    console.error("phone ai: ready", companyId, String((e as Error)?.message || e).slice(0, 200));
+    why = "it couldn't be checked now";
+  }
+  return Response.json(why ? { ok: false, why } : { ok: true });
+}
+
 /** The app gave the call to an AI (phone-hook.ts): Twilio's answer for it.
  *  When it can't be: what the app wants then, at once. */
-export async function answerWithAi(env: Env, row: PhoneAccountRow, to: PhoneApp, form: URLSearchParams | null, answer: Delivered, origin: string): Promise<Delivered> {
+export async function answerWithAi(env: Env, row: PhoneAccountRow, to: PhoneApp, form: URLSearchParams | null, asked: string, origin: string): Promise<Delivered> {
   const callSid = form?.get("CallSid") || "";
-  const ask = parseAsk(answer.body);
+  const ask = parseAsk(asked);
   let why = "error" in ask ? `the app's answer: ${ask.error}` : !/^CA[0-9a-f]{32}$/i.test(callSid) || form?.get("AccountSid") !== row.account_sid ? "not a call" : "";
   if (!why && !("error" in ask)) {
     try {
@@ -243,7 +317,7 @@ export async function answerWithAi(env: Env, row: PhoneAccountRow, to: PhoneApp,
     // Where the app wants its call back isn't known for sure: only a path that reads right
     let after = "";
     try {
-      after = String(JSON.parse(answer.body)?.after || "");
+      after = String(JSON.parse(asked)?.after || "");
     } catch {
       // not JSON
     }
@@ -255,7 +329,7 @@ export async function answerWithAi(env: Env, row: PhoneAccountRow, to: PhoneApp,
 
 const sorry = () => twiml("<Say>Sorry, we can't take your call right now. Please try again later.</Say><Hangup/>");
 /** No AI again straight after one that couldn't be: a call would go round */
-const withoutAi = (out: Delivered): Delivered => (out.contentType.startsWith(AI_TYPE) ? sorry() : out);
+const withoutAi = (out: Delivered): Delivered => (aiAsked(out) === null ? out : sorry());
 
 function afterRequest(to: PhoneApp, path: string, form: URLSearchParams | null, outcome: Outcome, reason: string): PhoneDelivery {
   const f = new URLSearchParams(form ?? "");
@@ -324,6 +398,10 @@ export async function aiStream(request: Request, env: Env, waitUntil: (p: Promis
   return new Response(null, { status: 101, webSocket: pair[0] });
 }
 
+const ENDING_MS = 1_000;
+/** After these the call is over; after any other it goes on (put through, voicemail) */
+const CALL_OVER: readonly Outcome[] = ["caller", "goodbye", "silence", "voicemail"];
+
 /** Exported for the tests */
 export async function talk(env: Env, s: SessionRow, phone: Socket, waitUntil: (p: Promise<unknown>) => void): Promise<void> {
   const to: PhoneApp = { app: s.app, env: s.env === "live" ? "production" : "preview" };
@@ -351,13 +429,16 @@ export async function talk(env: Env, s: SessionRow, phone: Socket, waitUntil: (p
           .catch((e) => console.error("phone ai: beat", String(e).slice(0, 120)))
       ),
     // How it ended is written down first: Twilio asks for it as soon as the stream closes
+    // (a slow database: the caller waits a second for it, not longer)
     ending: (outcome, reason) =>
       waitUntil(
-        env.DB.prepare(`UPDATE phone_ai_session SET outcome = ?, reason = ? WHERE id = ? AND state = 'live'`)
-          .bind(outcome, reason, s.id)
-          .run()
-          .catch((e) => console.error("phone ai: outcome", String(e).slice(0, 120)))
-          .finally(() => {
+        Promise.race([
+          env.DB.prepare(`UPDATE phone_ai_session SET outcome = ?, reason = ? WHERE id = ? AND state = 'live'`)
+            .bind(outcome, reason, s.id)
+            .run()
+            .catch((e) => console.error("phone ai: outcome", String(e).slice(0, 120))),
+          new Promise((r) => setTimeout(r, ENDING_MS))
+        ]).finally(() => {
             try {
               phone.close(1000, "done");
             } catch {
@@ -409,8 +490,10 @@ async function settle(env: Env, s: SessionRow, used: Used, outcome: Outcome, rea
     .run();
   if (!r.meta?.changes) return false;
   await charge(env, { ...s, cost_micros: cost, seconds: used.seconds }, now);
-  // The cap counts both: Twilio's part is read now, not at the next check
-  if (cost) await capReached(env as PhoneEnv, s.company_id, now).catch(() => {});
+  // The cap counts both: Twilio's part is read now, not at the next check.
+  // Not when the call goes on: it would end while it is put through (the
+  // 15-minute check comes soon enough)
+  if (cost && CALL_OVER.includes(outcome)) await capReached(env as PhoneEnv, s.company_id, now, "phone_ai").catch(() => {});
   return true;
 }
 

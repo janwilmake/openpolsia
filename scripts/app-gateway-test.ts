@@ -743,6 +743,10 @@ await test("what stays refused: a write to our own addresses, the trials' domain
     assert.equal(res.status, 403, url);
     assert.match(await res.text(), said, url);
   }
+  // The one question to us that is answered here (phone-ai.ts aiReady): by whose app asks, whatever company the address names
+  const ready = await call("https://openpolsia.com/api/phone/someone-else/phone/live/_ai/ready?atOnce=2", { method: "POST" });
+  assert.equal(ready.status, 200);
+  assert.equal(((await ready.json()) as any).ok, false);
   for (const url of ["https://shop--preview-tok12345--co-1.firmkit.dev/", "https://fallback.openpolsia.com/", "https://acme-repos.openpolsia.com/", "https://a.b.openpolsia.app/", "https://www.firmkit.ai/", "https://firmkit.ai/mcp", "https://firmkit.ai/dashboard", "https://firmkit.ai/api/companies", "https://firmkit.ai/provenance/%2e%2e/oauth/authorize"]) {
     const res = await call(url);
     assert.equal(res.status, 403, url);
