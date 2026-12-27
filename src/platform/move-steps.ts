@@ -12,7 +12,7 @@ import { companyLeft, companySecretsIn, companySecretsOut, docsIn, docsOut, move
 import { MoveInSteps, MoveOutSteps, moveUsageReport } from "../capabilities/hosting/app-move-steps";
 import { copyBeat } from "../capabilities/hosting/app-move-copy";
 import { REPLY_COPY_SQL } from "../capabilities/email/mail";
-import { controlMoveJob, freezeSome, intoError, keepCopy, moveGroupStatus, moveJobStatus, objectWatch, pruneFilesPage, restartCopy, signupsMax, startMoveJob, startMoveJobs, thawSome, undoSwitch } from "../capabilities/hosting/app-move-job";
+import { controlMoveJob, freezeSome, restedSome, settleSome, intoError, keepCopy, moveGroupStatus, moveJobStatus, objectWatch, pruneFilesPage, restartCopy, signupsMax, startMoveJob, startMoveJobs, thawSome, undoSwitch } from "../capabilities/hosting/app-move-job";
 
 export interface MoveStepDeps {
   apps: CompanyApps;
@@ -105,7 +105,11 @@ async function moveStepOf(d: MoveStepDeps, step: string, a: Record<string, any>)
     }
     // A background move (app-move-job.ts): its freeze in batches, and the job itself
     case "outFreezeSome":
-      return read(await freezeSome(apps.moveOut, s(a.name), s(a.incarnation), objectsOf(a.objects), Math.min(Math.max(Number(a.ms) || 0, 1000), 15 * 60_000)));
+      return read(await freezeSome(apps.moveOut, s(a.name), s(a.incarnation), objectsOf(a.objects), Math.min(Math.max(Number(a.ms) || 0, 1000), 15 * 60_000), Array.isArray(a.rest) ? a.rest.map(s) : undefined));
+    case "outSettleSome":
+      return read(await settleSome(apps.moveOut, s(a.name), s(a.incarnation), (Array.isArray(a.objects) ? a.objects : []).map((x: any) => ({ ...objectOf(x), epoch: s(x?.epoch), schema: s(x?.schema) }))));
+    case "outRested":
+      return read(await restedSome(apps.moveOut, s(a.name), s(a.incarnation), objectsOf(a.objects), (Array.isArray(a.rest) ? a.rest : []).map(s), a.writing === true));
     case "outThawSome":
       return read(await thawSome(apps.moveOut, s(a.name), objectsOf(a.objects), a.last === true));
     // A background move (app-move-job.ts) starts, goes on or stops: then the alarm runs its steps
@@ -150,6 +154,9 @@ async function moveStepOf(d: MoveStepDeps, step: string, a: Record<string, any>)
       return read(await inn.objectOp(s(a.name), objectOf(a.object), a.body && typeof a.body === "object" ? a.body : {}));
     case "inAlarm":
       return read(await inn.alarm(s(a.name), objectOf(a.object), Number(a.at)));
+    // (none any more: a step of its own, a version from before it would set one)
+    case "inAlarmOff":
+      return read(await inn.alarm(s(a.name), objectOf(a.object), null));
     case "inEnable":
       return wrote(
         await inn.enable(

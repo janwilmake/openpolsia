@@ -813,13 +813,15 @@ export class MoveInSteps {
    *  each in a step of its own (every object's in the switch's one request
    *  hit Cloudflare's subrequest depth limit). The same time set again
    *  changes nothing: a retry is harmless. Until the switch the app is
-   *  off, so an alarm that fires meanwhile comes back later (AppHost.alarm). */
-  async alarm(name: string, o: { env: AppEnv; cls: string; name: string }, at: number): Promise<{ ok: true } | Err> {
+   *  off, so an alarm that fires meanwhile comes back later (AppHost.alarm).
+   *  null: none any more (one an earlier try set). */
+  async alarm(name: string, o: { env: AppEnv; cls: string; name: string }, at: number | null): Promise<{ ok: true } | Err> {
     const a = this.p.app(name);
     if (!a || a.disabled_by !== "move") return err(`${name} isn't being moved here.`);
     const v = this.p.version(o.env === "preview" ? a.preview_version : a.production_version);
     try {
-      if (v && Number.isFinite(at)) await this.p.host(a, o.env, await this.p.companyId(), o.cls, o.name).alarmOp(await this.p.specFor(a, o.env, v, o.cls, o.name), "set", at, true);
+      if (v && at === null) await this.p.host(a, o.env, await this.p.companyId(), o.cls, o.name).alarmOp(await this.p.specFor(a, o.env, v, o.cls, o.name), "delete", null, true);
+      else if (v && Number.isFinite(at)) await this.p.host(a, o.env, await this.p.companyId(), o.cls, o.name).alarmOp(await this.p.specFor(a, o.env, v, o.cls, o.name), "set", at, true);
       return { ok: true };
     } catch (e) {
       return err(`The alarm of ${o.cls} "${o.name}" couldn't be set here (${String((e as Error)?.message || e).slice(0, 160)}).`);
