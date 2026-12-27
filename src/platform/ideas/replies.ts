@@ -15,6 +15,7 @@ import { fill, isLang, LANG_CODES, langTag, stringsOf } from "../strings";
 import { adminEmails, escapeHtml, type Env } from "../types";
 import { fromCloudflare, isFromOwner, strictFromAddress, type InboundMail } from "../../capabilities/email/inbound-mail";
 import { sendPlatformEmail } from "../../capabilities/email/mail";
+import { splitQuoted } from "../../capabilities/email/quoted-mail";
 import { ideasAddress } from "./email";
 import { stopIdeas } from "./ideas";
 import { IDEA_PATH, IDEAS_STOP_PATH } from "./links";
@@ -67,7 +68,10 @@ function layoutEnd(lines: string[], end: number): number {
  *  below it, when it is sure where the quote ends: after the last marked
  *  line, or our footer */
 export function newParts(body: string): { above: string; below: string } {
-  const lines = short(String(body || "")).split("\n").map((l) => l.trim());
+  // Someone else's email, forwarded here: nothing from its header on is the founder's
+  const mail = splitQuoted(body);
+  const other = mail.header && !mail.theirs!.split("\n", 8).some((l) => quoted(l.replace(/^[>\s]+/, "")));
+  const lines = short(other ? mail.own : String(body || "")).split("\n").map((l) => l.trim());
   const found = lines.findIndex((l) => quoted(l) || signature(l));
   const start = found < 0 ? lines.length : found;
   const above = lines.slice(0, start);

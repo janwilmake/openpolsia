@@ -9,7 +9,9 @@
 // 1. The email is stored in the company's inbox (the AI sees mail from
 //    outside only inside untrusted markers).
 // 2. An email from the founder (isFromOwner) is stored as the founder's
-//    (origin "founder"; it stays in the inbox like any other). Strict, and
+//    (origin "founder"; it stays in the inbox like any other). What they
+//    forward or quote is still someone else's: the AI gets it between
+//    untrusted markers (quoted-mail.ts emailRead). Strict, and
 //    when in doubt it's not the founder:
 //    exactly one From header that is exactly "addr" or "Name <addr>" (no
 //    address, quote, comment, group or list in the name), the envelope

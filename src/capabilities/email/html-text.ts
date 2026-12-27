@@ -25,14 +25,22 @@ export function cutTags(html: string, tags: string[], put = ""): string {
 }
 
 /** Plain text from an email's HTML: lines kept at block ends and <br>,
- *  quoted parts (<blockquote>) left out, the common entities decoded. */
+ *  quoted parts (<blockquote>) left out, the common entities decoded. What
+ *  is left of a quote with a quote in it, or one that never closes, gets a
+ *  ">" line, so it still reads as one (quoted-mail.ts). */
 export function htmlToText(html: string): string {
-  const s = cutTags(cutTags(String(html || "").slice(0, 400_000), ["script", "style", "head"]), ["blockquote"], "\n")
+  const s = cutTags(cutTags(String(html || "").slice(0, 400_000).replace(/[\u0001\u0002]/g, ""), ["script", "style", "head"]), ["blockquote"], "\n")
+    .replace(/<\/?blockquote\b(?:[^<>]*>)?/gi, "\u0002$&\u0002")
+    // (a block starts on a line of its own, also right after text: below)
+    .replace(/<(?=(?:div|p|table|hr|h[1-6])\b)/gi, "\u0001<")
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<\/(p|div|li|tr|h[1-6])\s*>/gi, "\n");
   // (after the last ">" there is no tag to look for: each "<" there would search to the end)
   const tagged = s.lastIndexOf(">") + 1;
   return (s.slice(0, tagged).replace(/<[^>]+>/g, "") + s.slice(tagged))
+    .replace(/([^\s\u0001][ \t]*)\u0001/g, "$1\n")
+    .replace(/\u0001/g, "")
+    .replace(/\u0002+/g, "\n>\n")
     .replace(/&nbsp;/gi, " ")
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
