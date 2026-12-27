@@ -806,6 +806,8 @@ export async function closePhone(env: PhoneEnv, companyId: string, why: string, 
     env.DB.prepare(`UPDATE whatsapp_sender SET status = 'closed', signup_nonce = NULL, otp_sealed = NULL, updated_at = ? WHERE company_id = ?`).bind(nowIso(now), at),
     env.DB.prepare(`DELETE FROM whatsapp_window WHERE company_id = ?`).bind(at)
   ]).catch(() => {});
+  // What signed for calls in the browser went with the account (phone-browser-key.ts)
+  if (row.account_sid) await env.DB.prepare(`DELETE FROM phone_browser WHERE account_sid = ?`).bind(row.account_sid).run().catch(() => {});
   // Its registration for US texting went with the account, and the founder's facts with it (texting.ts)
   await env.DB.prepare(`DELETE FROM phone_texting WHERE company_id = ?`).bind(at).run().catch(() => {});
   // ... and its WhatsApp messages leave the social inbox within 24 hours (social-retention.ts)

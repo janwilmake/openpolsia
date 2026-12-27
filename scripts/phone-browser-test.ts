@@ -42,20 +42,43 @@ const read = (f: string) => readFileSync(join(ROOT, "skills/add-phone", f), "utf
 const T: Record<string, string> = {};
 for (const m of ["template.md", "template-recordings.md", "template-log.md", "template-texts.md", "template-browser.md", "template-browser-page.md"].map(read).join("\n").matchAll(/^## apps\/phone\/(\S+)\n\n```[a-z]*\n([\s\S]*?)\n```$/gm)) T[m[1]] = m[2] + "\n";
 // What an AI adds by template-browser.md's steps 3 and 4
-const [CONFIG_PART, IMPORT_PART, FETCH_PART] = [...read("template-browser.md").split("## apps/phone/browser.js")[0].matchAll(/```js\n([\s\S]*?)\n```/g)].map((m) => m[1]);
+const [CONFIG_PART, IMPORT_PART, FETCH_PART, WITH_AI] = [...read("template-browser.md").split("## apps/phone/browser.js")[0].matchAll(/```js\n([\s\S]*?)\n```/g)].map((m) => m[1]);
 const once = (text: string, from: string, to: string) => {
   assert.equal(text.split(from).length, 2, "once in the template: " + from);
   return text.replace(from, () => to);
 };
-function appFiles(o: { ring?: string; people?: string; record?: boolean; hours?: string; config?: (s: string) => string } = {}) {
+/** What browser.js meets of an AI that answers (ai.js): a class around the
+ *  app's, whose own paths never reach index.js */
+const AI_STANDIN = `import { phoneRequest } from "./__openpolsia.js";
+import CONFIG from "./config.js";
+const xml = (b) => new Response("<Response>" + b + "</Response>", { headers: { "content-type": "text/xml" } });
+export const Ai = (Phone, isOpen) => class extends Phone {
+  async fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (path !== "/phone/voice" && path !== "/phone/ai-after") return super.fetch(request);
+    const p = await phoneRequest(request, this.env);
+    if (!p) return new Response("Forbidden", { status: 403 });
+    if (path === "/phone/voice") {
+      this.log("call", p, { status: "AI" });
+      return new Response('{"instructions":"<Dial>x</Dial>"}', { headers: { "content-type": "application/x-phone-ai+json" } });
+    }
+    if (p.AiOutcome === "goodbye") return xml("<Hangup/>");
+    const to = p.AiOutcome === "app" ? "+14155550199" : CONFIG.forwardTo;
+    return xml('<Dial timeout="20" callerId="' + p.From + '" action="' + this.hook("/phone/after-dial") + '"><Number url="' + this.hook("/phone/whisper") + '">' + to + "</Number></Dial>");
+  }
+};
+`;
+function appFiles(o: { ai?: boolean; ring?: string; people?: string; record?: boolean; hours?: string; config?: (s: string) => string } = {}) {
   let config = once(T["config.js"], "  keepAudioDays: 30,", CONFIG_PART + "\n  keepAudioDays: 30,");
   config = config.replace(/hours: \{[\s\S]*?\n  \},/, `hours: { ${["sun", "mon", "tue", "wed", "thu", "fri", "sat"].map((d) => `${d}: [${o.hours ?? '"00:00-24:00"'}]`).join(", ")} },`);
-  if (o.ring) config = once(config, 'ring: "together"', `ring: "${o.ring}"`);
+  // (never the recipe's own default: that may change without these tests)
+  config = config.replace(/ring: "\w+"/, `ring: "${o.ring ?? "together"}"`);
   if (o.people) config = once(config, "people: []", `people: ${o.people}`);
   if (o.record) config = once(config, "record: false", "record: true");
   let index = once(T["index.js"], 'import { sendText, textStatus } from "./texts.js";\n', 'import { sendText, textStatus } from "./texts.js";\n' + IMPORT_PART + "\n");
   index = once(index, "  async fetch(request) {\n", "  async fetch(request) {\n" + FETCH_PART + "\n");
-  return { ...T, "config.js": (o.config || ((s) => s))(config), "index.js": index, "openpolsia.json": JSON.stringify({ ...JSON.parse(T["openpolsia.json"]), auth: true }) };
+  if (o.ai) index = once(index, "export class App extends Recordings {", 'import { Ai } from "./ai.js";\nclass Phone extends Recordings {') + "\n" + WITH_AI + "\n";
+  return { ...T, ...(o.ai ? { "ai.js": AI_STANDIN } : {}), "config.js": (o.config || ((s) => s))(config), "index.js": index, "openpolsia.json": JSON.stringify({ ...JSON.parse(T["openpolsia.json"]), auth: true }) };
 }
 
 // The clock, moved by the tests
@@ -101,10 +124,11 @@ const tw = {
   made: 0,
   noKeys: false,
   noList: false,
+  noDelete: false,
   recordings: new Set<string>(),
   other: [] as string[]
 };
-const reset = () => Object.assign(tw, { keys: new Map([[APP_KEY.sid, APP_KEY.secret]]), apps: new Map(), running: [], noKeys: false, noList: false, recordings: new Set(), other: [] });
+const reset = () => Object.assign(tw, { keys: new Map([[APP_KEY.sid, APP_KEY.secret]]), apps: new Map(), running: [], noKeys: false, noList: false, noDelete: false, recordings: new Set(), other: [] });
 const emails: any[] = [];
 let gateway: AppGateway | null = null;
 const realFetch = globalThis.fetch;
@@ -141,6 +165,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
     return Response.json({ sid: "SK" + "d".repeat(32), secret: "new-restricted" }, { status: 201 });
   }
   const key = /^\/v1\/Keys\/(SK\w+)$/.exec(url.pathname);
+  if (key && req.method === "DELETE" && tw.noDelete) return no(500);
   if (key && req.method === "DELETE") return own && tw.keys.delete(key[1]) ? new Response(null, { status: 204 }) : no(404);
   if (p === "/Applications.json" && req.method === "POST") {
     if (!own) return no(401);
@@ -246,10 +271,10 @@ async function world(o: Parameters<typeof appFiles>[0] = {}) {
   };
   const token = (cookie: string, headers: Record<string, string> = {}) => post("/call/token", {}, { cookie, ...headers });
   /** Twilio asks the platform, signed */
-  const hook = async (path: string, params: Record<string, string>, sign = SUB_TOKEN) => {
+  const hook = async (path: string, params: Record<string, string>, sign = SUB_TOKEN, more: [string, string][] = []) => {
     const url = "https://openpolsia.com/api/phone/c1/" + path;
-    const all = { AccountSid: SUB, ...params };
-    return handlePhoneHook(new Request(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-twilio-signature": await twilioSignature(sign, url, Object.entries(all)) }, body: new URLSearchParams(all).toString() }), env, () => {});
+    const all = [...Object.entries({ AccountSid: SUB, ...params }), ...more];
+    return handlePhoneHook(new Request(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-twilio-signature": await twilioSignature(sign, url, all) }, body: new URLSearchParams(all).toString() }), env, () => {});
   };
   const call = async (path: string, params: Record<string, string>) => (await hook("phone/preview" + path, params)).text();
   const rows = async (sql = "SELECT * FROM event ORDER BY at_ms") => ((await c.apps.queryDb({ name: "phone", env: "preview", sql })) as any).rows as any[];
@@ -269,7 +294,7 @@ async function world(o: Parameters<typeof appFiles>[0] = {}) {
     assert.equal(res.status, 200, JSON.stringify(j));
     return { cookie, token: j.token as string, identity: claims(j.token).grants.identity as string };
   };
-  return { db, c, env, gate, serve, post, signIn, token, hook, call, rows, page, alarm, open, files, delivered, setKey };
+  return { db, c, write: c.write, env, gate, serve, post, signIn, token, hook, call, rows, page, alarm, open, files, delivered, setKey };
 }
 type World = Awaited<ReturnType<typeof world>>;
 const ask = (w: World, o: { props?: any; path?: string; auth?: string; body?: any } = {}) =>
@@ -386,6 +411,60 @@ await test("at most so many tokens an hour; Twilio failing, or the migration not
   assert.equal(tw.apps.size + tw.keys.size, 1);
 });
 
+await test("at most 30 tokens an hour for one person; the others go on", async () => {
+  const w = await world();
+  for (let i = 0; i < BROWSER.personTokensPerHour; i++) assert.equal((await ask(w)).status, 200);
+  const res = await ask(w);
+  assert.equal(res.status, 429);
+  assert.match(((await res.json()) as any).error, /opened this page too often/);
+  assert.equal((await ask(w, { body: { person: "second0000" } })).status, 200);
+});
+
+await test("the key was saved and reading it back failed: its row goes with it, so the next token has a key that works", async () => {
+  const w = await world();
+  const db = w.env.DB;
+  let reads = 0;
+  let deletes = true;
+  const failing = {
+    ...db,
+    prepare: (sql: string) => {
+      if ((/^SELECT key_sid/.test(sql) && ++reads === 2) || (!deletes && /^DELETE FROM phone_browser/.test(sql))) return { bind: () => ({ first: async () => { throw new Error("D1 is away"); }, run: async () => { throw new Error("D1 is away"); } }) };
+      return db.prepare(sql);
+    }
+  };
+  w.env.DB = failing;
+  assert.equal((await ask(w)).status, 503);
+  assert.equal(reads, 2);
+  assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM phone_browser").get()!.n, 0);
+  assert.deepEqual([tw.apps.size, tw.keys.size], [0, 1]);
+  claims(((await (await ask(w)).json()) as any).token);
+  // The row can't be deleted either: then its key stays too
+  w.db.exec("DELETE FROM phone_browser");
+  reads = 0;
+  deletes = false;
+  assert.equal((await ask(w)).status, 503);
+  claims(((await (await ask(w)).json()) as any).token);
+});
+
+await test("Twilio doesn't delete the key at a rotate: its secret is gone here, its SID is kept, and the next token deletes it first", async () => {
+  const w = await world();
+  const old = claims(((await (await ask(w)).json()) as any).token).iss;
+  tw.noDelete = true;
+  assert.equal((await rotateAppKey(w.env, "c1")).ok, true);
+  const kept = w.db.prepare("SELECT key_sid, key_secret_sealed FROM phone_browser").get() as any;
+  assert.deepEqual([kept.key_sid, kept.key_secret_sealed], [old, ""]);
+  const row = (await phoneAccount(w.env.DB, "c1"))!;
+  const next = () => ask(w, { auth: `${row.key_sid}:new-restricted` });
+  const made = tw.made;
+  assert.equal((await next()).status, 503);
+  assert.equal(tw.made, made, "no new one while the old one is there");
+  tw.noDelete = false;
+  const t = claims(((await (await next()).json()) as any).token);
+  assert.notEqual(t.iss, old);
+  assert.ok(!tw.keys.has(old));
+  assert.equal(tw.apps.size, 1);
+});
+
 await test("two pages at once make one key; a new apps' key ends every token (a closed phone too: phone-test)", async () => {
   const w = await world();
   const both = await Promise.all([ask(w), ask(w, { body: { person: "second0000" } })]);
@@ -420,7 +499,8 @@ await test("the page: the owner and admins; not a member, another company's foun
     assert.equal(res.status, 200);
     const html = await res.text();
     assert.match(html, /integrity="sha384-/);
-    assert.ok(html.includes("/calls/" + (await w.page())), "with a link to the call log");
+    assert.equal(html.includes("/calls/"), who === "owner", "the call log's link, which keeps working: the owner only");
+    assert.equal(html.includes(await w.page()), who === "owner");
     assert.match(res.headers.get("content-security-policy")!, /frame-ancestors 'none'/);
     assert.equal((await w.token(cookie)).status, 200);
   }
@@ -462,7 +542,8 @@ await test("someone taken off the team: no token, no calls and no ringing at onc
 
 // ---------- Calling out ----------
 
-const out = async (w: World, identity: string, To: string, CallSid = "CA100") => (await w.hook("_browser/live/voice", { CallSid, From: "client:" + identity, To })).text();
+/** Some seconds after the one before */
+const out = async (w: World, identity: string, To: string, CallSid = "CA100") => ((skew += BROWSER.startMs + 1000), (await w.hook("_browser/live/voice", { CallSid, From: "client:" + identity, To })).text());
 
 await test("calling out: the customer sees the company's number, only they hear the notice, both sides are recorded", async () => {
   const w = await world({ record: true });
@@ -543,6 +624,25 @@ await test("one call at a time per person, also from two pages; at most 60 an ho
   assert.match(await out(w, p.identity, "+14155550123", "CA5"), /more than 60 calls this hour/);
 });
 
+await test("two calls started at the same moment: one goes through; the page can't add a second CallSid, To or From", async () => {
+  const w = await world();
+  const p = await w.open("owner@acme.example");
+  const start = (CallSid: string, more: [string, string][] = []) => w.hook("_browser/live/voice", { CallSid, From: "client:" + p.identity, To: "+14155550123" }, SUB_TOKEN, more);
+  const both = await Promise.all(["CA1", "CA2"].map(async (sid) => (await start(sid)).text()));
+  assert.equal(both.filter((t) => t.includes("<Dial")).length, 1);
+  assert.equal(both.filter((t) => /started another call just now/.test(t)).length, 1);
+  // It runs: its own SID added by the page doesn't make the next one pass
+  tw.running = [{ sid: "CA1", from: "client:" + p.identity, status: "in-progress" }];
+  for (const more of [["CallSid", "CA1"], ["To", "+14155550124"], ["From", "client:" + p.identity]] as [string, string][]) {
+    skew += 60_000;
+    const res = await start("CA3", [more]);
+    assert.equal(res.status, 200, "signed by Twilio");
+    assert.match(await res.text(), /this call can(&apos;|')t be made/, more[0]);
+  }
+  tw.running = [];
+  assert.match(await (await start("CA4")).text(), /<Dial/, "without it, it goes through");
+});
+
 // ---------- Incoming calls ----------
 
 await test("an incoming call rings the open pages together with the mobile; nobody there: the mobile alone, as before", async () => {
@@ -598,6 +698,50 @@ await test('ring "first": the pages first, recorded; answered there it ends; oth
   await w.call("/phone/voice", { CallSid: "CA3", From: FROM, To: NUMBER });
   await w.call("/phone/browser-first", { CallSid: "CA3", DialCallStatus: "canceled", CallStatus: "completed" });
   assert.deepEqual((await w.rows()).map((r) => [r.call_sid, r.status]), [["CA1", "answered"], ["CA2", "missed"], ["CA3", "missed"]]);
+});
+
+await test("which one is the default stands in one place: the recipe's config.js block", () => {
+  assert.equal(CONFIG_PART.match(/ring: "(together|first|off)"/g)!.length, 1);
+  assert.equal(read("template-browser.md").split('ring: "').length, 2);
+});
+
+for (const ring of ["together", "first"]) await test(`an AI that answers, ring "${ring}": the pages ring when it hands the call to the founder, not when it puts it through to someone else or ends it`, async () => {
+  const w = await world({ ai: true, ring });
+  const p = await w.open("owner@acme.example");
+  const client = `<Client>${p.identity}</Client>`;
+  // (the hook here knows no AI yet: it passes the app's answer on)
+  assert.equal(await w.call("/phone/voice", { CallSid: "CA1", From: FROM, To: NUMBER }), '{"instructions":"<Dial>x</Dial>"}', "the AI's call as it was");
+  assert.equal((await w.rows()).length, 1, "logged once");
+  const off = await w.call("/phone/ai-after", { CallSid: "CA1", From: FROM, AiOutcome: "off" });
+  assert.ok(off.includes(client), off);
+  assert.equal(off.includes("<Number"), ring === "together");
+  if (ring === "first") assert.match(await w.call("/phone/browser-first", { CallSid: "CA1", DialCallStatus: "no-answer", CallStatus: "in-progress" }), /<Dial timeout="20"[^>]*after-dial[^>]*><Number url="[^"]*whisper">/);
+  for (const AiOutcome of ["app", "goodbye"]) assert.ok(!(await w.call("/phone/ai-after", { CallSid: "CA1", From: FROM, AiOutcome })).includes("<Client>"), AiOutcome);
+  assert.equal((await w.serve("/calls/" + (await w.page()))).status, 200);
+  assert.equal((await w.serve("/call", { headers: { cookie: p.cookie } })).status, 200);
+  assert.match(await out(w, p.identity, "+14155550123"), /<Dial/);
+});
+
+await test("a new link to the call log, as the recipe says: the old one stops, the owner's page has the new one; who hasn't opened the page for 30 days is forgotten", async () => {
+  const w = await world();
+  const p = await w.open("owner@acme.example");
+  await w.open("admin@acme.example");
+  const old = await w.page();
+  const sql = /new-log-link\.sql with `([^`]+)`/.exec(read("template-browser.md"))![1];
+  w.write("apps/phone/scripts/new-log-link.sql", sql);
+  const ran = await w.c.apps.runScript({ app: "phone", env: "preview", script: "scripts/new-log-link.sql" }, "test", "acme");
+  assert.equal((ran as any).error, undefined, JSON.stringify(ran));
+  assert.equal((await w.serve("/calls/" + old)).status, 404);
+  const html = await (await w.serve("/call", { headers: { cookie: p.cookie } })).text();
+  assert.notEqual(await w.page(), old);
+  assert.ok(html.includes("/calls/" + (await w.page())));
+  assert.equal((await w.rows("SELECT email FROM person")).length, 2);
+  skew += 29 * 86400_000;
+  await w.call("/phone/voice", { CallSid: "CA1", From: FROM, To: NUMBER });
+  assert.equal((await w.rows("SELECT email FROM person")).length, 2);
+  skew += 2 * 86400_000;
+  await w.call("/phone/voice", { CallSid: "CA2", From: FROM, To: NUMBER });
+  assert.equal((await w.rows("SELECT email FROM person")).length, 0);
 });
 
 await test('ring "off": only calling out', async () => {

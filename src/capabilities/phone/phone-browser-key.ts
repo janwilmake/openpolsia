@@ -8,7 +8,7 @@
 // one opened again after a close is another account, with its own.
 import { open, seal } from "../../platform/secrets";
 import type { Env } from "../../platform/types";
-import { TWILIO_HOSTS, twilio, type TwilioCreds } from "./twilio";
+import { TWILIO_HOSTS, TwilioError, twilio, type TwilioCreds } from "./twilio";
 
 const KEY_NAME = "phone:browser-key";
 type KeyEnv = Pick<Env, "DB" | "BETTER_AUTH_SECRET">;
@@ -27,8 +27,8 @@ export async function browserKey(env: KeyEnv, creds: TwilioCreds, voiceUrl: stri
   const read = async (): Promise<BrowserKey | null> => {
     const r = await env.DB.prepare(`SELECT key_sid, key_secret_sealed, app_sid FROM phone_browser WHERE account_sid = ?`).bind(creds.user).first<{ key_sid: string; key_secret_sealed: string; app_sid: string }>();
     const secret = r && (await open(env.BETTER_AUTH_SECRET, creds.user, KEY_NAME, r.key_secret_sealed));
-    // (sealed with an older platform secret: made again)
-    if (r && !secret) await dropBrowserKey(env, creds);
+    // (ended, but Twilio didn't delete it yet; or sealed with an older platform secret: made again)
+    if (r && !secret && !(await dropBrowserKey(env, creds))) throw new Error("the old key isn't deleted yet.");
     return r && secret ? { keySid: r.key_sid, secret, appSid: r.app_sid } : null;
   };
   const had = await read();
@@ -48,20 +48,46 @@ export async function browserKey(env: KeyEnv, creds: TwilioCreds, voiceUrl: stri
     if (now.keySid !== key.sid) await undo(creds, key.sid, app.sid);
     return now;
   } catch (e) {
-    await undo(creds, key?.sid, app.sid);
+    // Saved, but reading it back failed: its row goes first, or every later
+    // token would be signed with a key that is gone. The row can't be
+    // reached: the key stays too, so a saved one keeps working
+    const kept = key?.sid && !(await env.DB.prepare(`DELETE FROM phone_browser WHERE account_sid = ? AND key_sid = ?`).bind(creds.user, key.sid).run().catch(() => null));
+    if (kept) console.error("phone: browser key kept, its row couldn't be checked", key.sid, app.sid);
+    else await undo(creds, key?.sid, app.sid);
     throw e;
   }
 }
 
 /** The key ends, and with it at once every token it signed: the founder
- *  replaced the apps' key, or phone closed. The next token makes a new one. */
-export async function dropBrowserKey(env: KeyEnv, creds: TwilioCreds): Promise<void> {
-  const r = await env.DB.prepare(`DELETE FROM phone_browser WHERE account_sid = ? RETURNING key_sid, app_sid`).bind(creds.user).first<{ key_sid: string; app_sid: string }>().catch(() => null);
-  if (r) await undo(creds, r.key_sid, r.app_sid);
+ *  replaced the apps' key, or phone closed. The next token makes a new one.
+ *  Its secret goes first, so nothing is signed with it any more. Twilio
+ *  doesn't delete it: the row keeps its SID, and the next token tries again
+ *  (browserKey's read) before a new key is made. */
+export async function dropBrowserKey(env: KeyEnv, creds: TwilioCreds): Promise<boolean> {
+  const r = await env.DB.prepare(`UPDATE phone_browser SET key_secret_sealed = '' WHERE account_sid = ? RETURNING key_sid, app_sid`).bind(creds.user).first<{ key_sid: string; app_sid: string }>().catch((e) => {
+    // (also before migration 0212: then there is no key)
+    if (!/no such table/i.test(String(e))) console.error("phone: browser key not ended", String(e).slice(0, 200));
+    return null;
+  });
+  if (!r) return true;
+  if (!(await undo(creds, r.key_sid, r.app_sid))) return false;
+  await env.DB.prepare(`DELETE FROM phone_browser WHERE account_sid = ? AND key_sid = ?`).bind(creds.user, r.key_sid).run().catch((e) => console.error("phone: browser key's row not deleted", String(e).slice(0, 200)));
+  return true;
 }
 
-async function undo(creds: TwilioCreds, keySid: string | undefined, appSid: string): Promise<void> {
-  const gone = (url: string) => twilio(creds, "DELETE", url).catch((e) => console.error("phone: browser key or app not deleted", String((e as Error)?.message || e).slice(0, 200)));
-  if (keySid) await gone(`${TWILIO_HOSTS.iam}/Keys/${keySid}`);
-  await gone(`${TWILIO_HOSTS.api}/Accounts/${creds.user}/Applications/${appSid}.json`);
+/** Both gone at Twilio (asked twice; not there any more is fine too)? */
+async function undo(creds: TwilioCreds, keySid: string | undefined, appSid: string): Promise<boolean> {
+  const gone = async (url: string, times = 2): Promise<boolean> => {
+    try {
+      await twilio(creds, "DELETE", url);
+      return true;
+    } catch (e) {
+      if (e instanceof TwilioError && e.status === 404) return true;
+      if (times > 1) return gone(url, times - 1);
+      console.error("phone: browser key or app not deleted", url.split("/").pop(), String((e as Error)?.message || e).slice(0, 200));
+      return false;
+    }
+  };
+  const key = !keySid || (await gone(`${TWILIO_HOSTS.iam}/Keys/${keySid}`));
+  return (await gone(`${TWILIO_HOSTS.api}/Accounts/${creds.user}/Applications/${appSid}.json`)) && key;
 }

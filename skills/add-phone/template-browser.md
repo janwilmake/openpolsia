@@ -2,9 +2,11 @@
 
 Optional, only when the founder wants it: call and pick up on the company's number from a laptop or phone browser, without their own mobile. The founder's phone app gets a page, /call: a keypad, who is calling, Answer, Mute, Hang up. Customers see the company's number. Opening hours, voicemail, recordings, their text, the call log and its Delete button work as for every other call.
 
-It costs what other calls cost, plus the browser's own side: Twilio's $0.004 a minute, +10%, from the wallet. One call at a time per person, at most 60 calls an hour, and the daily cap and the countries of the number hold.
+It costs what other calls cost, plus the browser's own side: Twilio's $0.004 a minute, +10%, from the wallet. One call at a time per person, at most 60 calls an hour for the company, and the daily cap and the countries of the number hold.
 
-**Who can call:** whoever signs in (Google, Microsoft or an email link) as owner or admin of the company; others only when config.js names them. The secret call log link is not enough. Calls cost money: add someone only when the founder says so.
+**Who can call:** whoever signs in (Google, Microsoft or an email link) as owner or admin of the company; others only when config.js names them. The secret call log link is not enough. Calls cost money: add someone only when the founder says so, and tell them that everyone who can call also sees the numbers of the last 30 calls on the page (with "team": every member).
+
+The page links to the call log for the owner only: that secret link works for whoever has it, also after they left the team. Did someone leave who had it? Replace it: apps/phone/scripts/new-log-link.sql with `DELETE FROM meta WHERE key = 'page_token';`, `changeAppData script` (preview first, then production, with the founder's yes). The old link stops at once, and the owner's /call page has the new one.
 
 ## Add it to the phone app
 
@@ -15,7 +17,9 @@ It costs what other calls cost, plus the browser's own side: Twilio's $0.004 a m
 ```js
   // Calls in the browser (/call)
   browser: {
-    ring: "together", // an incoming call rings the open pages together with forwardTo; "first": the pages first, then forwardTo; "off": only calling out
+    // An incoming call: "together" rings the open pages and forwardTo at once, "first" the pages
+    // and then forwardTo, "off" no pages: only calling out
+    ring: "together",
     firstSeconds: 15, // with "first"
     people: [] // who else may call and pick up: emails, or "team" for every member of the company
   },
@@ -32,7 +36,17 @@ import { browser } from "./browser.js";
     if (inBrowser) return inBrowser;
 ```
 
-5. deployApp, promoteApp (the owner or an admin; a member's version gets no calls). Then the founder opens /call on the phone app's address, signs in, presses "Turn on calls" and allows the microphone. Test both ways with them: they call their own mobile from the page, and call the company's number from their mobile.
+5. Only when an AI answers the phone too (ai.js, in either order): the last line of index.js becomes this, so that the pages also ring when the AI puts a caller through or isn't available:
+
+```js
+export class App extends Ai(Phone, isOpen) {
+  async fetch(request) {
+    return (await browser(this, request)) || super.fetch(request);
+  }
+}
+```
+
+6. deployApp, promoteApp (the owner or an admin; a member's version gets no calls). Then the founder opens /call on the phone app's address, signs in, presses "Turn on calls" and allows the microphone. Test both ways with them: they call their own mobile from the page, and call the company's number from their mobile.
 
 Tell them: the page must stay open to ring, and on a phone also on the screen (a browser in the background stops). So keep their mobile in config.js: it rings when no page is open.
 
@@ -48,7 +62,7 @@ import CONFIG from "./config.js";
 import { page, when, x } from "./log.js";
 import { callPage } from "./browser-page.js";
 
-const SET = { ring: "together", firstSeconds: 15, people: [], ...CONFIG.browser };
+const SET = { people: [], ...CONFIG.browser };
 const E164 = /^\+[1-9][0-9]{6,14}$/;
 const passed = new WeakSet(); // requests index.js answers itself
 const twiml = (body) => new Response('<?xml version="1.0" encoding="UTF-8"?><Response>' + body + "</Response>", { headers: { "content-type": "text/xml; charset=utf-8" } });
@@ -67,7 +81,7 @@ const stillAllowed = async (app, email) => allowed(email, null) || allowed(email
 export async function browser(app, request) {
   const path = new URL(request.url).pathname;
   if (passed.has(request)) return null;
-  if (path === "/phone/voice" && SET.ring !== "off") return incoming(app, request);
+  if ((path === "/phone/voice" || path === "/phone/ai-after") && SET.ring !== "off") return incoming(app, request, path);
   if (path.startsWith("/phone/browser")) return fromTwilio(app, request, path);
   if (path !== "/call" && !path.startsWith("/call/") && !path.startsWith("/auth/")) return null;
   const auth = await handleAuth(request, app.env, { name: CONFIG.company + " calls", allowed: async (email, { team }) => allowed(email, team) });
@@ -76,7 +90,7 @@ export async function browser(app, request) {
   if (path === "/call" && !user) return Response.redirect(new URL("/auth/login?next=/call", request.url).href, 302);
   // (an AI signed in for the founder can't hold a call)
   if (!user || user.via === "agent" || !allowed(user.email, user.team)) return path === "/call" ? page("<p>" + x(user?.email) + ' can\'t call for this company.</p><form method="post" action="/auth/logout"><button>Use another account</button></form>', 403) : json({ error: "Please sign in again." }, 401);
-  if (path === "/call") return callPage(app, user, SET, ["owner", "admin"].includes(user.team) ? "/calls/" + app.pageToken() : "");
+  if (path === "/call") return callPage(app, user, SET, user.team === "owner" ? "/calls/" + app.pageToken() : "");
   if (path === "/call/recent") return json({ calls: recent(app) });
   if (path === "/call/token" && request.method === "POST") return token(app, user);
   return page("<p>Not found.</p>", 404);
@@ -87,7 +101,9 @@ export async function browser(app, request) {
 // One line per person; until_ms: their page's token ends then. waiting: an
 // incoming call that rings the pages first, and what index.js wants after
 function tables(app) {
-  app.sql.exec("CREATE TABLE IF NOT EXISTS person (email TEXT PRIMARY KEY, id TEXT NOT NULL, identity TEXT, until_ms INTEGER NOT NULL DEFAULT 0); CREATE TABLE IF NOT EXISTS waiting (call_sid TEXT PRIMARY KEY, dial TEXT NOT NULL, at_ms INTEGER NOT NULL)");
+  app.sql.exec("CREATE TABLE IF NOT EXISTS person (email TEXT PRIMARY KEY, id TEXT NOT NULL, identity TEXT, until_ms INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS waiting (call_sid TEXT PRIMARY KEY, dial TEXT NOT NULL, at_ms INTEGER NOT NULL)");
+  // Forgotten 30 days after their page was last open
+  app.sql.exec("DELETE FROM person WHERE until_ms < ?", Date.now() - 30 * 86400000);
 }
 
 // The platform signs it (this app never has the key that can), for this
@@ -95,7 +111,7 @@ function tables(app) {
 async function token(app, user) {
   tables(app);
   const email = user.email.toLowerCase();
-  app.sql.exec("INSERT INTO person (email, id) VALUES (?, ?) ON CONFLICT(email) DO NOTHING", email, crypto.randomUUID().replace(/-/g, ""));
+  app.sql.exec("INSERT INTO person (email, id, until_ms) VALUES (?, ?, ?) ON CONFLICT(email) DO NOTHING", email, crypto.randomUUID().replace(/-/g, ""), Date.now());
   const { id } = app.sql.exec("SELECT id FROM person WHERE email = ?", email).toArray()[0];
   if (!app.env.TWILIO_API_KEY) return json({ error: "Phone isn't on for this version of the app: the owner or an admin deploys it." }, 503);
   let res, out;
@@ -134,16 +150,18 @@ async function pages(app) {
   return open.filter((_, i) => ok[i]).map((p) => "<Client>" + x(p.identity) + "</Client>").join("");
 }
 
-// index.js decides what an incoming call hears; where it dials forwardTo,
-// the pages ring too, or first
-async function incoming(app, request) {
+// index.js (or ai.js, once the AI is done) decides what an incoming call
+// hears; where it dials forwardTo, the pages ring too, or first. Not where
+// the AI talks (no TwiML), or puts them through to someone else
+async function incoming(app, request, path) {
   const same = request.clone();
   passed.add(same);
   const p = await phoneRequest(request, app.env);
   const res = await app.fetch(same);
-  const body = p && res.ok ? (await res.clone().text()).replace(/^[\s\S]*?<Response>|<\/Response>\s*$/g, "") : "";
+  const body = p && res.ok && /xml/.test(res.headers.get("content-type")) ? (await res.clone().text()).replace(/^[\s\S]*?<Response>|<\/Response>\s*$/g, "") : "";
   const at = body.indexOf("<Dial");
-  const clients = at >= 0 && body.includes("</Dial>") ? await pages(app) : "";
+  const mine = path === "/phone/voice" || body.includes(">" + x(CONFIG.forwardTo) + "</Number>");
+  const clients = at >= 0 && mine && body.includes("</Dial>") ? await pages(app) : "";
   if (!clients) return res;
   if (SET.ring !== "first") return twiml(body.replace("</Dial>", () => clients + "</Dial>"));
   app.sql.exec("DELETE FROM waiting WHERE at_ms < ?", Date.now() - 3600000);

@@ -20,7 +20,7 @@
 //    number, so a token alone dials nothing the app doesn't allow. Dialing
 //    permissions, the daily cap, the wallet and the 2 hours are the
 //    account's (phone.ts), and count these calls too.
-import { reserveDailyLimit } from "../../platform/caps";
+import { lockFor, reserveDailyLimit } from "../../platform/caps";
 import { outsideEuRefusalStrict } from "../../platform/outside-eu";
 import { requireDpaStrict } from "../../platform/subprocessors";
 import type { Env } from "../../platform/types";
@@ -36,9 +36,13 @@ export const BROWSER_HOOK_APP = "_browser";
 export const BROWSER = {
   /** The page asks again before it ends; a call that runs goes on */
   tokenSeconds: 15 * 60,
+  /** Per person: a page open all day asks 4 to 5, the rest is opening it again */
+  personTokensPerHour: 30,
   /** Per company */
   tokensPerHour: 240,
-  callsPerHour: 60
+  callsPerHour: 60,
+  /** Per person, from start to start: by then Twilio's list has the first */
+  startMs: 5_000
 } as const;
 
 type AppEnv = "production" | "preview";
@@ -97,6 +101,7 @@ export async function browserToken(request: Request, env: Env, caller: { company
     const mine = await loadPhoneKey(env, companyId);
     if (!mine || !same(request.headers.get("authorization") || "", "Basic " + btoa(`${mine.keySid}:${mine.keySecret}`))) return json(403, { error: "This version of the app doesn't have the company's phone key: the owner or an admin deploys it." });
     if (!(await env.DB.prepare(`SELECT 1 AS x FROM phone_number WHERE company_id = ? AND number = ? AND app = ? AND released_at IS NULL`).bind(companyId, number, app).first())) return json(403, { error: "The number in config.js isn't a number of this company that this app answers (setupPhone assign)." });
+    if (!(await reserveDailyLimit(env.DB, `phone_browser_person:${companyId}:${identityOf(app, appEnv, person)}:${hour(Date.now())}`, BROWSER.personTokensPerHour))) return json(429, { error: "You opened this page too often this hour. Try again later." });
     if (!(await reserveDailyLimit(env.DB, `phone_browser_token:${companyId}:${hour(Date.now())}`, BROWSER.tokensPerHour))) return json(429, { error: "Too many phone pages opened this hour. Try again later." });
     const creds = await subCreds(env as PhoneEnv, row);
     if (!creds) return json(503, { error: "Phone's credentials couldn't be read." });
@@ -114,11 +119,15 @@ export async function browserToken(request: Request, env: Env, caller: { company
 export async function browserCall(env: Env, row: PhoneAccountRow, form: URLSearchParams): Promise<{ app: string; env: AppEnv } | { say: string }> {
   // (paused a moment ago: Twilio refuses it too once it knows)
   if (row.status !== "active") return { say: "Phone is paused for this company, so this call can't be made." };
-  // The page chooses the call's other parameters: one more From isn't Twilio's
-  const who = form.getAll("From").length === 1 ? whoIs(form.get("From")) : null;
+  // The page chooses the call's other parameters: one more From or CallSid isn't Twilio's
+  const who = ["From", "CallSid", "To"].every((k) => form.getAll(k).length === 1) ? whoIs(form.get("From")) : null;
   if (!who) return { say: "Sorry, this call can't be made." };
   if (!(await env.DB.prepare(`SELECT 1 AS x FROM phone_number WHERE company_id = ? AND app = ? AND released_at IS NULL`).bind(row.company_id, who.app).first())) return { say: "Sorry, this app has no phone number any more." };
-  // One call at a time per person, also from two pages. Twilio not reached: the other limits hold
+  // One call at a time per person, also from two pages. Two started at the
+  // same moment aren't in Twilio's list yet: the first to come holds the
+  // place for some seconds (never given back, it ends by itself).
+  // Twilio not reached: the other limits hold
+  if (!(await lockFor(env.DB, `phone_browser:${row.company_id}:${form.get("From")}`, BROWSER.startMs))) return { say: "You started another call just now. Wait a few seconds and try again." };
   const creds = await subCreds(env as PhoneEnv, row);
   const busy = async (Status: string) => (await twilioList(creds!, `${TWILIO_HOSTS.api}/Accounts/${row.account_sid}/Calls.json`, "calls", { From: form.get("From"), Status, PageSize: 20 }, 20)).some((c) => c?.sid && c.sid !== form.get("CallSid"));
   if (creds && (await Promise.all([busy("in-progress"), busy("ringing")]).catch(() => [false])).some(Boolean)) return { say: "You already have a call in another window. End that one first." };
