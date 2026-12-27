@@ -349,7 +349,7 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
         method: "POST",
         headers: { authorization: `Bearer ${this.env.RESEND_KEY}`, "content-type": "application/json" },
         body: JSON.stringify({
-          from: `${CONFIG.business} <onboarding@resend.dev>`,
+          from: "onboarding@resend.dev",
           to: [to],
           subject,
           text,

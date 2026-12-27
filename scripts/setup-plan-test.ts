@@ -6,11 +6,13 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { accountOf, channelDone, channelLine, channelOf, CHANNEL_FACTS, CHANNELS, needOn, standing, type AccountRow, type ChannelAccount, type ChannelChoice, type ChannelId } from "../src/platform/social-channels";
-import { APP_ITEMS, CHANNELS_TODO, planAiStep, type PlanItem, defaultPlan, firstOpen, hideItem, isSetupItem, itemState, noFacts, planChange, planLine, planOf, planRows, readPlans, readSetupFacts, savePlan, setupReport, SETUP_ITEM_IDS, SETUP_MAX, SETUP_MENU, WAITING_NOTES, type SetupFacts, type SetupItemId } from "../src/platform/setup-plan";
-import { BUSINESS_TYPES } from "../src/platform/business-fit";
+import { accountOf, channelDone, channelLine, channelOf, CHANNEL_FACTS, CHANNELS, channelsShown, DEFAULT_CHANNELS, needOn, standing, type AccountRow, type ChannelAccount, type ChannelChoice, type ChannelId } from "../src/platform/social-channels";
+import { APP_ITEMS, CHANNELS_TODO, planAiStep, type PlanItem, defaultPlan, firstOpen, hideItem, isSetupItem, itemState, noFacts, planChange, planLine, planNext, planOf, planRows, plansNext, readPlans, readSetupFacts, savePlan, setupReport, SETUP_ITEM_IDS, SETUP_MAX, SETUP_MENU, WAITING_NOTES, type SetupFacts, type SetupItemId } from "../src/platform/setup-plan";
+import { BUSINESS_TYPES, connectableByAnyone, GAPS } from "../src/platform/business-fit";
 import { keptMilestones } from "../src/platform/founder-step";
 import { companyFunnelFacts, companySetupFacts } from "../src/platform/source-funnel";
+import { ensureAnalytics } from "../src/capabilities/analytics/analytics";
+import { APP_CRON_SQL } from "../src/capabilities/hosting/app-crons";
 import { adminSetupHTML } from "../src/platform/pages/admin-setup";
 import { SKILL_NAMES } from "../src/mcp/mcp-stage";
 
@@ -54,12 +56,12 @@ const at = (days: number) => new Date(NOW - days * 86400_000).toISOString();
 const f = (o: Partial<SetupFacts> = {}): SetupFacts => ({ ...noFacts(), ...o });
 const q1 = (sql: string) => ({ ...(main.prepare(sql).all() as any[])[0] });
 
-await test("the menu: 22 items, each with its words, what marks it done and a skill that exists (voice: a setting, no skill)", () => {
-  assert.equal(SETUP_ITEM_IDS.length, 22);
+await test("the menu: 24 items, each with its words, what marks it done and a skill that exists (voice: a setting, fix: its own words, no skill)", () => {
+  assert.equal(SETUP_ITEM_IDS.length, 24);
   for (const id of SETUP_ITEM_IDS) {
     const m = SETUP_MENU[id];
     assert.ok(/^[a-z-]+$/.test(id) && m.label.length >= 3 && m.label.length <= 32 && m.done.length > 5, id);
-    assert.ok(m.skill === null ? id === "voice" : (SKILL_NAMES as readonly string[]).includes(m.skill), `${id}: ${m.skill}`);
+    assert.ok(m.skill === null ? id === "voice" || id === "fix" : (SKILL_NAMES as readonly string[]).includes(m.skill), `${id}: ${m.skill}`);
   }
   assert.ok(isSetupItem("booking") && !isSetupItem("toString") && !isSetupItem("Booking") && !isSetupItem(null));
   // The apps the skills make, by the name each skill gives them
@@ -135,6 +137,21 @@ await test("done, begun or open: from the milestones and what is there now, neve
   assert.deepEqual(s("voice", { m: { allowSaid: at(1) } }), { state: "started", note: "Confirm in the chat off" });
   assert.deepEqual(s("voice", { m: { allowSaid: at(1) }, confirmOn: true }).state, "started", "said is no proof");
   assert.deepEqual(s("voice", { m: { allowSeen: at(1) }, confirmOn: true }).state, "done");
+  // first-customer: a live payment kept, never the milestone "paid" nor what was sent; refunded: not done any more
+  assert.deepEqual(s("first-customer", { sale: "kept" }), { state: "done" });
+  assert.deepEqual(s("first-customer", { m: { paid: at(1) }, sale: "returned" }), { state: "started", note: "the payment went back" });
+  assert.deepEqual(s("first-customer", { m: { paid: at(1) } }), { state: "open" }, "the milestone alone");
+  assert.deepEqual(s("first-customer", { m: { dms: at(1) } }), { state: "started", note: "no payment yet" });
+  assert.deepEqual(s("first-customer", { apps: ["pipeline"] }), { state: "started", note: "no payment yet" });
+  assert.deepEqual(s("first-customer", { noStripe: true, m: { order: at(1), dms: at(1) } }), { state: "open", note: "can't be seen here without Stripe" }, "an orders page is no customer");
+  // fix: from the company's object only
+  const health = (h: unknown) => s("fix", { object: { health: h } as any });
+  assert.deepEqual(health("ok"), { state: "done" });
+  assert.deepEqual(health("errors"), { state: "started", note: "visitors got server errors this week" });
+  assert.deepEqual(health("jobs"), { state: "started", note: "a scheduled job failed" });
+  assert.deepEqual(health("new"), { state: "started", note: "new version live, watching for errors" });
+  assert.deepEqual(health("quiet"), { state: "open", note: "no visits this week to judge by" }, "no visitors: no errors proves nothing");
+  for (const r of [health(null), health(undefined), s("fix", { object: null })]) assert.deepEqual(r, { state: "open", note: "not known: no live app, or its errors weren't read" }, "never done, never broken");
   // Every item answers, and with nothing known each is open
   for (const id of SETUP_ITEM_IDS) assert.equal(itemState(id, noFacts()).state, "open", id);
 });
@@ -156,7 +173,73 @@ await test("the default: site and form, then 3 to 5 of what the type needs; paym
     assert.deepEqual(p.slice(0, 2), ["site", "form"], t.id);
     assert.equal(new Set(p).size, p.length, `${t.id}: no item twice`);
     assert.ok(!p.includes("daily-ideas"), `${t.id}: daily ideas are the founder's, for all their companies`);
+    assert.ok(!p.includes("fix") && !p.includes("first-customer"), `${t.id}: only in a plan an AI wrote (/mcp/latest)`);
   }
+});
+
+await test("the default's channels: only types where one is obvious, each valid as an AI's would be; the others and 'other' none", () => {
+  const socials = (t: string | null) => defaultPlan(t).find((p) => p.item === "socials");
+  const of = (t: string) => socials(t)?.channels?.map((c) => `${c.channel}: ${c.need}`);
+  assert.deepEqual(of("salon"), ["instagram: company", "facebook: company"]);
+  assert.deepEqual(of("coach"), ["linkedin: personal"]);
+  assert.deepEqual(of("video-creator"), ["youtube: personal", "tiktok: personal"]);
+  // Every type whose default has socials: channels, or one of these (none is obvious)
+  const without = BUSINESS_TYPES.filter((t) => socials(t.id) && !socials(t.id)!.channels).map((t) => t.id);
+  assert.deepEqual(without.sort(), ["content-site", "downloads", "podcast", "sponsorships"]);
+  assert.deepEqual([socials("other"), socials(null)], [{ item: "socials" }, { item: "socials" }]);
+  for (const [t, channels] of Object.entries(DEFAULT_CHANNELS)) {
+    assert.ok(BUSINESS_TYPES.some((b) => b.id === t) && socials(t), `${t}: a type whose default has socials`);
+    // (as an AI sends it: nothing cut, no need the network can't have)
+    assert.deepEqual(planChange([{ item: "socials", channels }]), { items: [{ item: "socials", channels }] }, t);
+    assert.ok(planLine(planRows(defaultPlan(t), noFacts())).length / 4 < 250, `${t}: under 250 tokens`);
+  }
+  // A copy each time: a plan changed by its reader doesn't change the next company's
+  socials("salon")!.channels!.pop();
+  assert.equal(of("salon")!.length, 2);
+});
+
+await test("a type's default channels never hold a founder back: one not everyone can connect yet is a later step; from the day it opens it counts, not for who posted before", () => {
+  const LATER = "Instagram: company profile, once connecting opens here. Facebook: company profile, once connecting opens here.";
+  const P = (channel: ChannelId, broken = false): ChannelAccount => ({ channel, kind: "personal", broken });
+  const C = (channel: ChannelId): ChannelAccount => ({ channel, kind: "company", broken: false });
+  const row = (type: string, o: Partial<SetupFacts>) => planRows(defaultPlan(type).filter((p) => p.item === "socials"), f(o))[0];
+  const step = (r: ReturnType<typeof row>) => { const n = planNext([r]); return n && planAiStep(n, { origin: "https://firmkit.ai" })!.id; };
+  const done = { social: [P("linkedin")], m: { posted: "2027-01-10T10:00:00.000Z" } };
+  // The salon with the owner's LinkedIn and one post: done, as before there were default channels
+  const was = row("salon", done);
+  assert.deepEqual([was.state, planLine([was]), step(was)], ["done", `✓ socials: ${LATER}`, null]);
+  // An AI that chose the same channels: not done
+  const { byType: _, ...chosen } = defaultPlan("salon").find((p) => p.item === "socials")!;
+  assert.equal(planRows([chosen], f(done))[0].state, "open");
+  // A new salon: any account will do; today's step, then the first post
+  const fresh = row("salon", {});
+  assert.deepEqual([fresh.state, planLine([fresh]), step(fresh)], ["open", `○ socials: Any account that works counts until the company's own is here. ${LATER}`, "social"]);
+  const one = row("salon", { social: [P("linkedin")] });
+  assert.deepEqual([one.state, one.note, step(one)], ["started", "no post out yet", "post"]);
+  const expired = row("salon", { social: [P("linkedin", true)], m: { posted: at(1) } });
+  assert.deepEqual([expired.state, planLine([expired]), step(expired)], ["started", `… socials: login expired. Any account that works counts until the company's own is here. ${LATER}`, "social"]);
+  // Some that count, some later: those that count decide
+  const video = row("video-creator", { social: [P("youtube")], m: { posted: at(1) } });
+  assert.deepEqual([video.state, planLine([video])], ["done", "✓ socials: YouTube ✓ personal. TikTok: once connecting opens here."]);
+  assert.match(planLine([row("video-creator", {})]), /^○ socials: YouTube: personal is fine .* TikTok: once connecting opens here\.$/);
+  // Instagram opens to everyone on 20 January
+  const ig = GAPS["social-networks"].networks!.find((n) => n.ids.includes("instagram"))!;
+  try {
+    Object.assign(ig, { everyone: true, since: "2027-01-20" });
+    const still = row("salon", done);
+    assert.deepEqual([still.state, planLine([still])], ["done", "✓ socials: Instagram: company profile, later. Facebook: company profile, once connecting opens here."], "posted before: still done");
+    const next = row("salon", {});
+    assert.deepEqual([next.state, step(next)], ["open", "setup:socials"]);
+    assert.match(planLine([next]), /^○ socials: Instagram: company profile needed .*, then connect it\. Facebook: company profile, once connecting opens here\.$/);
+    const after = { posted: "2027-01-21T10:00:00.000Z" };
+    assert.equal(row("salon", { social: [P("linkedin")], m: after }).state, "started", "posted since: Instagram counts");
+    assert.equal(row("salon", { social: [C("instagram")], m: after }).state, "done", "Facebook still doesn't");
+  } finally {
+    ig.everyone = false;
+    delete ig.since;
+  }
+  // Turning a network on takes its day (YouTube was open before there were default channels)
+  for (const n of GAPS["social-networks"].networks!) if (n.everyone && !n.ids.includes("youtube")) assert.match(n.since ?? "", /^\d{4}-\d\d-\d\d$/, `${n.name}: everyone needs since, the day it opened`);
 });
 
 await test("the plan's rows and its line: done over a click, 'Not for us' and ideas turned off are later, the first open one; under 250 tokens for 8 items", () => {
@@ -206,8 +289,12 @@ await test("socials per channel: the network's facts, the AI's choice, where eac
   assert.ok(!channelDone("company", standing("x", [P("x")])) && channelDone("company", standing("x", [C("x")])));
   // The lines
   const line = (c: ChannelChoice, a: ChannelAccount[]) => channelLine(c, standing(c.channel, a));
-  assert.equal(line({ channel: "instagram", need: "company", why: "salon: customers look there" }, [P("instagram")]), "Instagram: company profile needed (salon: customers look there). Only personal connected. Next: make a business account (Instagram: Add account, then Account type and tools), then connect it.");
-  assert.equal(line({ channel: "facebook", need: "company" }, []), "Facebook: company profile needed. None connected. Next: make a Facebook Page, then connect it.");
+  assert.equal(line({ channel: "instagram", need: "company", why: "salon: customers look there" }, [P("instagram")]), "Instagram: company profile needed (salon: customers look there). Only personal connected. Next: make a business account (Instagram: Add account, then Account type and tools); connecting it here isn't open yet.");
+  assert.equal(line({ channel: "facebook", need: "company" }, []), "Facebook: company profile needed. None connected. Next: make a Facebook Page; connecting it here isn't open yet.", "Meta still reviews us");
+  assert.equal(line({ channel: "linkedin", need: "company" }, [P("linkedin")]), "LinkedIn: company profile needed. Only personal connected. Next: make a LinkedIn company page; connecting it here isn't open yet.", "the page is a network of its own");
+  assert.equal(line({ channel: "linkedin", need: "personal" }, []), "LinkedIn: personal is fine. None connected. Next: connect it.");
+  assert.equal(line({ channel: "reddit", need: "personal" }, []), "Reddit: personal is fine. None connected; connecting it here isn't open yet.", "no API access yet");
+  assert.equal(line({ channel: "tiktok", need: "personal" }, []), "TikTok: personal is fine. None connected; connecting it here isn't open yet.");
   assert.equal(line({ channel: "linkedin", need: "company-later" }, [P("linkedin")]), "LinkedIn ✓ personal; company page later (customers or ads).");
   assert.equal(line({ channel: "x", need: "personal" }, [P("x")]), "X ✓ personal");
   assert.equal(line({ channel: "x", need: "company" }, [C("x")]), "X ✓");
@@ -221,20 +308,50 @@ await test("socials per channel: the network's facts, the AI's choice, where eac
   const st = (o: Partial<SetupFacts>, p: PlanItem = salon) => itemState("socials", f(o), p);
   assert.equal(st({}).state, "open");
   assert.deepEqual(st({ social: [P("instagram")], m: { posted: at(1) } }).state, "started", "personal where the company's is needed: not enough yet");
-  assert.equal(st({ social: [P("instagram")] }).note, CHANNELS_TODO);
+  assert.equal(st({ social: [P("instagram")], m: { posted: at(1) } }).note, "not open to connect yet", "what is left can't be connected here yet");
+  assert.equal(itemState("socials", f({ social: [P("x")] }), { item: "socials", channels: [{ channel: "x", need: "company" }] }).note, CHANNELS_TODO);
   assert.equal(st({ social: [C("instagram"), C("facebook")] }).note, "no post out yet");
   assert.equal(st({ social: [C("instagram"), C("facebook")], m: { posted: at(1) } }).state, "done");
   assert.equal(st({ social: [C("instagram"), C("facebook", true)], m: { posted: at(1) } }).state, "started", "broken never counts");
-  assert.equal(st({ m: { socialOpened: at(1) } }).state, "started");
+  assert.equal(st({ m: { socialOpened: at(1) } }).state, "open", "a link opened, but these can't be connected here yet: not begun");
+  assert.equal(st({ m: { socialOpened: at(1) } }, { item: "socials", channels: [{ channel: "x", need: "personal" }] }).state, "started");
   // The plan's line: each channel, the ones to do first; every channel not for us: later
   const rows = planRows([{ item: "site" }, salon], f({ apps: ["site"], social: [P("instagram")] }));
-  assert.equal(planLine(rows), "✓ site · … socials: Instagram: company profile needed (customers look there). Only personal connected. Next: make a business account (Instagram: Add account, then Account type and tools), then connect it. Facebook: company profile needed. None connected. Next: make a Facebook Page, then connect it. TikTok: not for us.");
+  assert.equal(planLine(rows), "✓ site · … socials: no post out yet. Instagram: company profile needed (customers look there). Only personal connected. Next: make a business account (Instagram: Add account, then Account type and tools); connecting it here isn't open yet. Facebook: company profile needed. None connected. Next: make a Facebook Page; connecting it here isn't open yet. TikTok: not for us.");
   assert.equal(planRows([{ item: "socials", channels: [{ channel: "x", need: "no" }] }], f())[0].state, "later");
   assert.equal(planLine(planRows([{ item: "socials", channels: [{ channel: "linkedin", need: "company-later" }] }], f({ social: [P("linkedin")] }))), "… socials: no post out yet. LinkedIn ✓ personal; company page later (customers or ads).");
   // nextStep: the first channel to do, not today's "connect LinkedIn"; channels done, no post: the first post
-  const next = planAiStep(rows[1], { origin: "https://firmkit.ai" })!;
+  assert.equal(planAiStep(rows[1], { origin: "https://firmkit.ai" })!.id, "post", "one works, the rest can't be connected yet: post from it");
+  const xy = { item: "socials" as const, channels: [{ channel: "instagram" as const, need: "company" as const }, { channel: "bluesky" as const, need: "company" as const, why: "w" }] };
+  const mixed = planRows([xy, { item: "booking" }], f());
+  const next = planAiStep(planNext(mixed)!, { origin: "https://firmkit.ai" })!;
   assert.equal(next.id, "setup:socials");
-  assert.match(next.next, /^Social account and first post: Instagram: company profile needed/);
+  assert.match(next.next, /^Social account and first post: Bluesky: company profile needed \(w\)/, "the one that can be connected now first");
+  // Nothing left but networks that aren't open here yet: on the line, but no step to offer; the next item is
+  const waits = planRows([salon, { item: "booking" }], f());
+  assert.deepEqual([waits[0].state, waits[0].note, planNext(waits)?.item], ["open", "not open to connect yet", "booking"]);
+  assert.match(planLine(waits), /^○ socials: Instagram: company profile needed .* isn't open yet\. TikTok: not for us\. · ○ booking$/);
+  assert.equal(planNext(planRows([salon], f({ social: [C("instagram"), P("x")], m: { posted: at(1) } }))), null);
+  assert.equal(planNext(planRows([salon], f({ social: [C("instagram", true)] })))?.item, "socials", "a login that expired: they can connect it again");
+  // Open to everyone (the review done: business-fit.ts everyone): "then connect it", and a step again
+  const nets = GAPS["social-networks"].networks!;
+  const kept = nets.map((n) => n.everyone);
+  try {
+    for (const n of nets) n.everyone = true;
+    assert.ok(connectableByAnyone("instagram"));
+    assert.equal(line({ channel: "facebook", need: "company" }, []), "Facebook: company profile needed. None connected. Next: make a Facebook Page, then connect it.");
+    assert.equal(channelsShown(salon.channels, []).waits, false);
+    assert.equal(planNext(planRows([salon, { item: "booking" }], f()))?.item, "socials");
+  } finally {
+    nets.forEach((n, i) => (n.everyone = kept[i]));
+  }
+  // The two new items' next step: their own words
+  const step = (item: SetupItemId, o: Partial<SetupFacts>) => planAiStep(planRows([{ item }], f(o))[0], { origin: "https://firmkit.ai" })!;
+  assert.match(step("fix", { object: { health: "errors" } as any }).next, /^Fix errors in your site and apps \(visitors got server errors this week\)$/);
+  assert.match(step("fix", { object: { health: "jobs" } as any }).yes!, /fix it on the preview, test it, and ask me before it goes live$/);
+  assert.match(step("first-customer", {}).yes!, /the way the grow skill says .*I send them myself$/);
+  for (const [item, o] of [["fix", { object: { health: "new" } }], ["fix", { object: { health: "quiet" } }], ["fix", { object: { health: null } }], ["first-customer", { m: { dms: at(1) } }], ["first-customer", { noStripe: true }]] as const) assert.equal(planNext(planRows([{ item }], f(o as any))), null, `${item}: waits`);
+  assert.equal(planNext(planRows([{ item: "fix" }], f()), { objectRead: false }), null, "the object not read: not known");
   assert.equal(planAiStep(planRows([salon], f({ social: [C("instagram"), C("facebook")] }))[0], { origin: "https://firmkit.ai" })!.id, "post");
   assert.equal(planAiStep(planRows([{ item: "socials" }], f())[0], { origin: "https://firmkit.ai" })!.id, "social", "no channels: today's step");
   // planChange: channels on socials only, from the list, each once; personal where none exists reads as company
@@ -340,10 +457,10 @@ await test("readSetupFacts: each company's own rows only; an app's users' domain
   // The salon's choice: Instagram the company's own (broken now), LinkedIn personal is fine
   const choice = { item: "socials" as const, channels: [{ channel: "instagram" as const, need: "company" as const }, { channel: "linkedin" as const, need: "personal" as const }] };
   assert.equal(planLine(planRows([choice], c1)), "… socials: Instagram: company profile needed. Login expired. Next: connect it again. LinkedIn ✓ personal");
-  assert.equal(planLine(planRows([choice], c2)), "… socials: Instagram: company profile needed. None connected. Next: make a business account (Instagram: Add account, then Account type and tools), then connect it. LinkedIn ✓ personal", "the other company: the personal one there too, the company's not");
+  assert.equal(planLine(planRows([choice], c2)), "… socials: no post out yet. Instagram: company profile needed. None connected. Next: make a business account (Instagram: Add account, then Account type and tools); connecting it here isn't open yet. LinkedIn ✓ personal", "the other company: the personal one there too, the company's not");
   // Rows as the plan shows them
   const rows = planRows(defaultPlan("salon"), c1);
-  assert.equal(planLine(rows), "✓ site · ✓ form · ○ booking · ○ google-business · … socials: no post out yet", "the default: the owner's personal LinkedIn works, no post from here yet");
+  assert.equal(planLine(rows), "✓ site · ✓ form · ○ booking · ○ google-business · … socials: no post out yet. Instagram: company profile needed (customers look at photos there first). Login expired. Next: connect it again. Facebook: company profile, once connecting opens here.", "the default: the owner's personal LinkedIn is enough for now, no post from here yet");
   assert.equal(planLine(planRows([{ item: "whatsapp" }, { item: "phone" }], c1)), "… whatsapp: Meta reviews it · ✓ phone");
   // A table that isn't there: nothing, no throw
   const bare = new DatabaseSync(":memory:");
@@ -360,7 +477,7 @@ await test("readSetupFacts with the object: its setupFacts; an object that doesn
   };
   const COMPANY_DO = { idFromName: (id: string) => id, get: (id: string) => ({ setupFacts: () => (asked.push(id), objects[id]()) }) } as any;
   const all = await readSetupFacts({ DB, COMPANY_DO }, [{ id: "c1", user_id: "u1" }, { id: "c2", user_id: "u1" }], { object: true, waitMs: 50 });
-  assert.deepEqual(all.get("c1")!.object, { privacy: true, installable: false, newsletter: "made" });
+  assert.deepEqual(all.get("c1")!.object, { privacy: true, installable: false, newsletter: "made", health: null }, "an object of an older release: no health, not known");
   assert.equal(all.get("c2")!.object, null);
   asked.length = 0;
   const some = await readSetupFacts({ DB, COMPANY_DO }, [{ id: "c1", user_id: "u1" }, { id: "c3", user_id: "u2" }], { object: ["c3"] });
@@ -368,11 +485,26 @@ await test("readSetupFacts with the object: its setupFacts; an object that doesn
   assert.deepEqual([some.get("c1")!.object, some.get("c3")!.object?.installable, some.get("c1")!.domain], [null, true, "serving"]);
 });
 
+await test("plansNext: the apps' errors not read (or no live app) is not known: fix isn't the next item, and says so", async () => {
+  main.exec(`UPDATE "company" SET setup_plan = '[{"item":"fix"}]' WHERE id = 'c1'`);
+  try {
+    const of = async (health: unknown) => (await plansNext({ DB, COMPANY_DO: { idFromName: (id: string) => id, get: () => ({ setupFacts: async () => ({ privacy: false, installable: false, newsletter: null, health }) }) } as any }, [{ id: "c1", user_id: "u1" }], { object: true })).get("c1")!;
+    assert.deepEqual(await of(null), { next: null, none: false, unknown: ["fix"] });
+    assert.deepEqual(await of(undefined), { next: null, none: false, unknown: ["fix"] }, "an object of an older release");
+    const bad = await of("errors");
+    assert.deepEqual([bad.next?.item, bad.unknown], ["fix", []]);
+    assert.deepEqual(await of("ok"), { next: null, none: false, unknown: [] });
+    assert.deepEqual((await plansNext({ DB }, [{ id: "c1", user_id: "u1" }])).get("c1"), { next: null, none: false, unknown: ["fix"] }, "the object not asked");
+  } finally {
+    main.exec(`UPDATE "company" SET setup_plan = NULL WHERE id = 'c1'`);
+  }
+});
+
 await test("setupFacts in the object: a privacy statement (a document or a live page), a live app's web manifest, a newsletter card; nothing of a preview or a turned-off app; funnelFacts as before", () => {
   const db = new DatabaseSync(":memory:");
   const sql = { exec: (q: string, ...b: unknown[]) => ({ toArray: () => (db.prepare(q).all(...(b as any[])) as any[]).map((r) => ({ ...r })) }) };
   const facts = () => companySetupFacts(sql);
-  assert.deepEqual(facts(), { privacy: false, installable: false, newsletter: null }, "no tables: none");
+  assert.deepEqual(facts(), { privacy: false, installable: false, newsletter: null, health: null }, "no tables: none");
   db.exec(`CREATE TABLE app (name TEXT PRIMARY KEY, folder TEXT, kind TEXT, created_at TEXT, preview_version TEXT, production_version TEXT, disabled_at TEXT);
     CREATE TABLE app_version (id TEXT PRIMARY KEY, app TEXT, env TEXT, kind TEXT, hash TEXT, files TEXT, created_at TEXT);
     CREATE TABLE document (id TEXT PRIMARY KEY, title TEXT, content TEXT, created_at TEXT);
@@ -399,6 +531,73 @@ await test("setupFacts in the object: a privacy statement (a document or a live 
   assert.equal(facts().newsletter, "made");
   db.exec(`INSERT INTO card VALUES ('k3', 'newsletter', 't', 'approved', '{}', '', NULL)`);
   assert.equal(facts().newsletter, "sent");
+});
+
+await test("how the live apps do (fix): people's server errors and failed jobs, live apps only; a newer version is watched, no visitors proves nothing, a failed read is not known", () => {
+  const db = new DatabaseSync(":memory:");
+  const sql = { exec: (q: string, ...b: unknown[]) => ({ toArray: () => (db.prepare(q).all(...(b as any[])) as any[]).map((r) => ({ ...r })) }) } as any;
+  const now = Date.parse("2026-12-27T12:00:00Z");
+  const health = () => companySetupFacts(sql, now).health;
+  db.exec(`CREATE TABLE app (name TEXT PRIMARY KEY, production_version TEXT, disabled_at TEXT); CREATE TABLE app_version (id TEXT PRIMARY KEY, app TEXT, files TEXT, created_at TEXT)`);
+  assert.equal(health(), null, "no app");
+  db.exec(`INSERT INTO app VALUES ('site', 'v1', NULL), ('draft', NULL, NULL), ('off', 'v2', 'x'); INSERT INTO app_version VALUES ('v1', 'site', '{}', '2026-12-01T10:00:00Z'), ('v2', 'off', '{}', '2026-12-01T10:00:00Z')`);
+  assert.equal(health(), "quiet", "no analytics table yet");
+  // The real tables (analytics.ts, app-crons.ts)
+  ensureAnalytics({ exec: (q: string, ...b: unknown[]) => { const rows = b.length || /^\s*(SELECT|PRAGMA)/i.test(q) ? db.prepare(q).all(...(b as any[])) : (db.exec(q), []); return Object.assign(rows, { toArray: () => rows }); } } as any);
+  db.exec(APP_CRON_SQL);
+  const day = (app: string, d: string, o: { views?: number; e4?: number; e5?: number; berr?: number; exc?: number; env?: string }) =>
+    db.prepare(`INSERT INTO an_day (app, env, day, views, e4, e5, berr, exc) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(app, o.env ?? "production", d, o.views ?? 0, o.e4 ?? 0, o.e5 ?? 0, o.berr ?? 0, o.exc ?? 0);
+  day("site", "2026-12-20", { views: 50, e5: 9 });
+  assert.equal(health(), "quiet", "8 days ago: past, and nobody since");
+  day("site", "2026-12-26", { views: 5, e4: 3, berr: 4, exc: 2 });
+  day("site", "2026-12-25", { env: "preview", e5: 4 });
+  day("off", "2026-12-26", { e5: 4 });
+  assert.equal(health(), "ok", "missing pages, bots' errors, a preview's and a turned-off app's don't count");
+  day("site", "2026-12-21", { views: 3, e5: 1 });
+  assert.equal(health(), "errors", "the 7th day back");
+  db.exec(`UPDATE app_version SET created_at = '2026-12-21T09:00:00Z' WHERE id = 'v1'`);
+  assert.equal(health(), "new", "a version put live that day or later");
+  day("site", "2026-12-27", { views: 1, e5: 1 });
+  assert.equal(health(), "errors", "an error since");
+  db.exec(`DELETE FROM an_day WHERE e5 > 0`);
+  assert.equal(health(), "ok");
+  // Scheduled jobs: the last finished run of each that is still scheduled
+  const ran = (id: string, name: string, at: number, ok: number | null, env = "production", app = "site") => db.prepare(`INSERT INTO app_cron_run (id, app, env, name, cron, scheduled_at, started_at, ok) VALUES (?, ?, ?, ?, '* * * * *', ?, ?, ?)`).run(id, app, env, name, at, at, ok);
+  db.exec(`INSERT INTO app_cron (app, name, schedule, next_at) VALUES ('site', 'daily', '0 6 * * *', 1), ('off', 'daily', '0 6 * * *', 1)`);
+  ran("r0", "gone", 9, 0);
+  ran("r1", "daily", 1, 0);
+  ran("r2", "daily", 2, 1);
+  ran("r3", "daily", 3, 0, "preview");
+  ran("r4", "daily", 4, null);
+  ran("r5", "daily", 5, 0, "production", "off");
+  assert.equal(health(), "ok", "failed once, worked since; a job taken out, a preview's, one running and a turned-off app's don't count");
+  ran("r6", "daily", 6, 0);
+  assert.equal(health(), "jobs");
+  // A read that fails: not known, never ok
+  const broken = { exec: (q: string, ...b: unknown[]) => { if (/app_cron/.test(q)) throw new Error("disk I/O error"); return sql.exec(q, ...b); } } as any;
+  const err = console.error;
+  console.error = () => {};
+  try {
+    assert.equal(companySetupFacts(broken, now).health, null);
+  } finally {
+    console.error = err;
+  }
+});
+
+await test("a live payment kept: captured, in part refunded still counts; test mode, all refunded or lost doesn't", async () => {
+  const sale = async (id: string) => (await readSetupFacts({ DB }, [{ id, user_id: "u1" }])).get(id)!.sale;
+  const charge = (id: string, o: Record<string, unknown>) => put("stripe_charge", { charge_id: id, company_id: "c2", mode: "live", currency: "eur", captured: 1000, created_at: at(1), updated_at: at(1), ...o });
+  assert.equal(await sale("c2"), null);
+  charge("ch1", { mode: "test" });
+  charge("ch2", { captured: 0 });
+  assert.equal(await sale("c2"), null, "a test, and one not captured");
+  charge("ch3", { refunded: 1000 });
+  charge("ch4", { disputed_lost: 1000 });
+  assert.equal(await sale("c2"), "returned");
+  charge("ch5", { refunded: 400 });
+  assert.equal(await sale("c2"), "kept");
+  assert.equal(await sale("c1"), null, "another company's");
+  main.exec(`DELETE FROM stripe_charge`);
 });
 
 await test("/admin/setup: companies used in the last 30 days with their type's default and its states, not ours; per item counts; escaped", async () => {
@@ -465,6 +664,11 @@ await test("savePlan, hideItem, readPlans, planOf: the AI's plan over the whole 
   assert.equal(one.line, "○ booking: customers book by phone · – whatsapp: not for us");
   assert.deepEqual([one.by, one.source], ["ai", "routine"]);
   assert.equal(await planOf({ DB }, { id: "nope", user_id: "u1" }), null);
+  // The type's default channels never touch an AI's plan: its socials without channels (stored before they were asked), or with its own
+  for (const own of [[{ item: "socials" }], [{ item: "socials", why: "w", channels: [{ channel: "x", need: "personal" }] }]]) {
+    main.prepare(`UPDATE "company" SET setup_plan = ? WHERE id = 'c1'`).run(JSON.stringify(own));
+    assert.deepEqual((await readPlans(DB, ["c1"])).get("c1")!.items, own);
+  }
   // The whole undone: back to the default, the clicks kept
   await hideItem(DB, "c1", "whatsapp", false);
   assert.equal(q1("SELECT setup_hidden AS h FROM company WHERE id = 'c1'").h, null, "nothing hidden: no JSON left");

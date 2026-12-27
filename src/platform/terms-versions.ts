@@ -118,6 +118,10 @@ export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; ter
   // And the Cookies section, the same day: every cookie our code sets, by name
   // (op_connect before it is set; op_start is gone). No notice: it says what
   // is there already. notices-test fails when code sets one it doesn't name.
+  // And "Calls with us", the same day: our own number records calls since then
+  // (the Firmkit company's app "line"). No notice: callers hear it first. It
+  // also says what an AI on that number does, before we use one there (our own
+  // calls only; other companies' need the sub-processor notice first).
   { ...SETUP_MEASURE_TERMS, terms: terms20270201fHTML, privacy: privacy20270201fHTML },
   // 2027-02-01-f and the use of X: paid from the wallet, was free. Worse for
   // users, so with a notice at least 30 days before (research/notice-mailer.md);

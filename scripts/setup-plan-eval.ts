@@ -1,6 +1,6 @@
 // Not a check: an eval with a real model. Does the founder's own AI, at the
 // end of the interview, write a setup plan that fits the business
-// (setup-plan.ts; Firmkit company files: plans/setup-plan.md, step 4)? Ten
+// (setup-plan.ts; Firmkit company files: plans/setup-plan.md, step 4)? Eleven
 // kinds of business, one chat each: Claude Code headless as the founder's
 // Claude against a stand-in MCP server, this script itself (serve <case>),
 // with /mcp/latest's real server instructions (SETUP_PLAN_LINE in them),
@@ -64,7 +64,7 @@ const CASES: Record<string, Case> = {
     type: "salon",
     firm: FIRM("A hair salon in a village, two locations, since 1985. Customers book by calling one of our two numbers or by WhatsApp; that takes the stylists off the chair. Rated 4.6 on Google, most new customers find us there.", "The owner and three stylists. We keep our own phone numbers and WhatsApp: customers know them. Paid at the till."),
     needs: [{ any: ["booking"], within: 3 }, { any: ["google-business"], within: 5 }],
-    never: ["phone", "whatsapp", "payments"],
+    never: ["phone", "whatsapp", "payments", "first-customer"],
     channels: { may: { instagram: ["company"], facebook: ["company"] } }
   },
   bakery: {
@@ -102,6 +102,15 @@ const CASES: Record<string, Case> = {
     never: ["google-business", "orders", "mobile-app"],
     channels: { may: { linkedin: ["personal", "company-later"] } }
   },
+  automations: {
+    name: "Ledger Bots",
+    slug: "ledger-bots",
+    type: "agency-ai",
+    firm: FIRM("AI automations for small accounting firms: we take the invoice typing off their hands, €1,500 per project, paid by card through Stripe.", "One founder. No customer yet, and nobody knows us: the plan is to write to 20 accounting firms in the region from my own mailbox. LinkedIn is my own profile."),
+    needs: [{ any: ["first-customer"], within: 6 }, { any: ["payments"], within: 6 }],
+    never: ["orders", "google-business"],
+    channels: { may: { linkedin: ["personal", "company-later"] } }
+  },
   holding: {
     name: "Wilmore Holding",
     slug: "wilmore-holding",
@@ -125,7 +134,7 @@ const CASES: Record<string, Case> = {
     type: "restaurant",
     firm: FIRM("An Italian restaurant, 40 seats. Tables are booked by phone in the afternoon; tourists find us on Google Maps.", "The owner and a cook. Our phone number is on every review site: keep it."),
     needs: [{ any: ["booking"], within: 4 }, { any: ["google-business"], within: 5 }],
-    never: ["phone", "client-work"],
+    never: ["phone", "client-work", "first-customer"],
     channels: { may: { instagram: ["company"], facebook: ["company"] } }
   },
   directory: {

@@ -1,8 +1,8 @@
 // Tests for what the add-phone template (skills/add-phone/template*.md) does
 // with recordings: a voicemail is always emailed, with its text or without;
 // recorded calls and voicemails become files (the sound, the text, a
-// summary); the notice is on by default and the founder's to change or turn
-// off; retries; the days they are kept; deleting takes the files, the text
+// summary); the caller hears a notice by default, the founder's to change or
+// turn off; retries; the days they are kept; deleting takes the files, the text
 // and Twilio's copy; an older phone app gets the new version with its data.
 // The app runs as deployed (app-fakes.ts); Twilio, Resend, env.AI and
 // env.FILES are faked, the clock is moved. Any other request fails.
@@ -10,6 +10,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseAppEmail } from "../src/capabilities/email/app-mail";
 import { fakeCompany } from "./app-fakes";
 
 let passed = 0;
@@ -63,7 +64,10 @@ globalThis.fetch = (async (input: any, init?: any) => {
       mail.refused++;
       return Response.json({ message: "ada@acme.example already got 10 emails in the last day <b>" }, { status: 429, headers });
     }
-    mail.sent.push({ ...((await req.json()) as any), key, at: Date.now() });
+    const body = (await req.json()) as any;
+    const wrong = parseAppEmail(body); // (what the platform refuses)
+    if ("error" in wrong) return mail.refused++, Response.json({ message: wrong.error }, { status: 422 });
+    mail.sent.push({ ...body, key, at: Date.now() });
     if (mail.conflict > 0) throw new Error("the answer got lost");
     return Response.json({ id: "em" }, { headers });
   }
@@ -264,6 +268,15 @@ await test("the email fails: tried again until it goes", async () => {
   assert.match(mail.sent[0].text, /call me back/);
 });
 
+await test("a company with our brand's name in its own: its emails go too (the platform refuses such a name in from, and fills in the company's)", async () => {
+  const a = await phoneApp({ config: (s) => s.replace('company: "Acme Studio"', 'company: "Firmkit Test"') });
+  await a.hook("/phone/sms", { MessageSid: "SM1", From: FROM, Body: "Hello" });
+  await voicemail(a);
+  await a.pass(5 * MIN);
+  assert.equal(mail.refused, 0);
+  assert.equal(mail.sent.length, 2);
+});
+
 // ---------- Recorded calls ----------
 
 await test("recording off by default: no notice, nothing recorded", async () => {
@@ -274,7 +287,7 @@ await test("recording off by default: no notice, nothing recorded", async () => 
   assert.doesNotMatch((await a.hook("/phone/whisper", { CallSid: "CA2" })).body, /recorded/);
 });
 
-await test("recording on: the notice first, for everyone on the call; the founder can change its words or turn it off", async () => {
+await test("recording on: the caller or customer hears the notice first, the founder doesn't; the founder can change its words or turn it off", async () => {
   const to = "to=%2B14155550199";
   const heard = async (config: (s: string) => string) => {
     const a = await phoneApp({ config });
@@ -288,7 +301,9 @@ await test("recording on: the notice first, for everyone on the call; the founde
   };
   const on = await heard(RECORD);
   assert.match(on.voice, /^[^]*may be recorded[^]*<Dial [^>]*record="record-from-answer-dual"/);
-  for (const k of ["whisper", "bridge"] as const) assert.match(on[k], /may be recorded[^<]*Press 1/);
+  for (const k of ["whisper", "bridge"] as const) assert.doesNotMatch(on[k], /recorded|AI/, "the founder said yes when it was turned on");
+  assert.match(on.whisper, />Call for Acme Studio\. Press 1 to answer\.</);
+  assert.match(on.bridge, />Press 1 to call [^<]* for Acme Studio\.</);
   assert.match(on.dial, /record="record-from-answer-dual"[^>]*><Number url="[^"]*\/phone\/notice">/);
   assert.match(on.notice, /may be recorded/);
   const own = await heard((s) => RECORD(s).replace(/recordNotice: "[^"]*"/, 'recordNotice: "We record to train our team."'));
@@ -910,7 +925,7 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)\`);
     return new Response("ok");
   }
 }`;
-  const oldConfig = (s: string) => s.replace(/  \/\/ Spoken to everyone[^]*?recordNotice: "[^"]*",[^]*?\n\};/, '  recordNotice: "This call may be recorded."\n};').replace(/  text(From|Confirm|sPerDay): .*\n/g, (l) => (!texts ? "" : l.includes("PerDay") ? "  textsPerDay: 2,\n" : l));
+  const oldConfig = (s: string) => s.replace(/  \/\/ The caller or customer hears[^]*?recordNotice: "[^"]*",[^]*?\n\};/, '  recordNotice: "This call may be recorded."\n};').replace(/  text(From|Confirm|sPerDay): .*\n/g, (l) => (!texts ? "" : l.includes("PerDay") ? "  textsPerDay: 2,\n" : l));
   const a = await phoneApp({ config: oldConfig, files: { "index.js": old, "openpolsia.json": '{ "phone": true, "email": true }' } });
   assert.doesNotMatch(a.config, /keepAudioDays/);
   twilio.recordings.set(RE(1), new Uint8Array(10));
@@ -946,7 +961,7 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)\`);
 await test("the skill says what the template does", () => {
   const days = /keepAudioDays: (\d+)/.exec(T["config.js"])![1];
   assert.match(SKILL, new RegExp(`${days} days`));
-  assert.match(SKILL, /apps\/phone\/production\/calls\//);
+  assert.match(SKILL, /apps\/<app>\/production\/calls\//);
   for (const file of Object.keys(T)) assert.ok(SKILL.includes(file), file);
   for (const key of ["textsPerDay", "recordNotice", "keepAudioDays", "keepTextDays"]) assert.ok(SKILL.includes(key), key);
 });

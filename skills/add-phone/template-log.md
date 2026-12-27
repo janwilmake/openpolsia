@@ -223,7 +223,8 @@ CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, event_i
       res = await fetch("https://api.resend.com/emails", {
         method: "POST",
         headers: { authorization: "Bearer " + this.env.RESEND_KEY, "content-type": "application/json", ...(key ? { "idempotency-key": key } : {}) },
-        body: JSON.stringify({ from: CONFIG.company + " <calls@example.com>", to: [CONFIG.ownerEmail], subject, text }),
+        // (the sender's name: the company's name on the platform)
+        body: JSON.stringify({ from: "calls@example.com", to: [CONFIG.ownerEmail], subject, text }),
         signal: AbortSignal.timeout(10000) // (Twilio waits 15 seconds for a text's answer)
       });
     } catch (e) {

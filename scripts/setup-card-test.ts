@@ -87,6 +87,19 @@ await test("socials with channels chosen: a line per channel under it, escaped, 
   const html = setupCard({ company: COMPANY, rows, hidden: {}, routines: claude }, brand);
   assert.ok(html.includes('<span class="name">Social account and first post</span><small>Instagram: company profile needed (&lt;salon&gt;). Only personal connected.</small><small>X ✓ personal</small>'), html);
   assert.ok(!html.includes("<small>w</small>") && !html.includes("a channel still to do"));
+  // Only channels that can't be connected here yet are left: on the list, not in what Set up asks; nothing else to do: no button
+  const wait = { item: "socials" as const, state: "open" as const, note: "not open to connect yet", channelLines: ["Instagram: company profile needed. None connected."] };
+  assert.ok(!setupPrompt([wait, { item: "booking", state: "open" }], brand).includes("Social account") && setupPrompt([wait, { item: "booking", state: "open" }], brand).includes("Booking page"));
+  const alone = setupCard({ company: COMPANY, rows: [wait], hidden: {}, routines: claude }, brand);
+  assert.ok(alone.includes('data-item="socials"') && !alone.includes(">Set up<") && !alone.includes("not open to connect yet"));
+  // A type's default channels: begun says where it stands and the lines; done has the later step under the list
+  const LATER = "Instagram: company profile, once connecting opens here.";
+  const own = { item: "socials" as const, channelLines: [LATER], laterLines: [LATER] };
+  assert.ok(setupCard({ company: COMPANY, rows: [{ ...own, state: "started", note: "no post out yet" }], hidden: {}, routines: claude }, brand).includes(`<small>no post out yet</small><small>${LATER}</small>`));
+  assert.ok(setupCard({ company: COMPANY, rows: [{ ...own, state: "done" }], hidden: {}, routines: claude }, brand).includes(`Done: Social account and first post</span> · <span>Later: ${LATER}</span>`));
+  // An open item that waits says what for; its "Not for us" stays
+  const waits = setupCard({ company: COMPANY, rows: [{ item: "fix", why: "w", state: "open", note: "no visits this week to judge by" }], hidden: {}, routines: claude }, brand);
+  assert.ok(waits.includes("<small>no visits this week to judge by</small>") && !waits.includes("<small>w</small>") && waits.includes(">Not for us<"));
 });
 
 await test("one Set up button: Claude's link fills the menu's words in, ChatGPT's too and copied, none connected: /start/ai; never the company's name or slug", () => {
