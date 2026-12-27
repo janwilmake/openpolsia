@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import Stripe from "stripe";
 import { fakeCompany, sqlShim } from "./app-fakes";
-import { CompanyUsage, USAGE_CAPS, USAGE_FREE_UNDER, USAGE_PRICES, monthOf, dayOf, nextMonthStart } from "../src/platform/usage";
+import { CompanyUsage, USAGE_CAPS, USAGE_PRICES, monthOf, dayOf, nextMonthStart } from "../src/platform/usage";
 import { ScopedFiles, forgetBlocked } from "../src/capabilities/files/files";
 import {
   WALLET,
@@ -668,7 +668,7 @@ await test("a month that ended under a cent is never charged, also one with a ho
       apps.wallet.noteIncluded(month, 0);
       const costOf = (m: string, inc?: number) => apps.usage.costOf(m, false, now, inc);
       const end = nextMonthStart(now);
-      const want = usd < USAGE_FREE_UNDER ? 0 : costOf(month, 0);
+      const want = usd < 0.01 ? 0 : costOf(month, 0);
       await apps.wallet.book(end + 86400_000, costOf, 0);
       assert.ok(Math.abs(t.spent() - want) < 2e-6, `${t.spent()} for ${want}`);
       assert.ok(Math.abs(t.held() - (0.2 - want)) < 2e-6, "open for 3 days more");
