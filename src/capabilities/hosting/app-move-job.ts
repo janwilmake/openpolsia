@@ -195,6 +195,9 @@ export const MOVE_JOB_LIMITS = {
   lockMs: 60_000
 };
 
+/** The target's copy isn't there any more (deleted, another app of the name) */
+const COPY_GONE = /isn't being moved here|isn't this move's copy/;
+
 type Step = (step: string, a?: Record<string, unknown>) => Promise<any>;
 type Obj = { env: "preview" | "production"; cls: string; name: string };
 type Phase = "prepare" | "files" | "objects" | "scan" | "delta" | "prune" | "freeze" | "verify" | "restart" | "alarms" | "final" | "switch" | "after" | "unmark" | "thaw";
@@ -355,8 +358,6 @@ const isErr = (v: unknown): v is { error: string } => !!v && typeof v === "objec
 class Pause extends Error {}
 /** An error that passes: the call didn't reach the object or its answer
  *  didn't come back (its AppHost or its sandbox restarted under it) */
-/** The target's copy isn't there any more (deleted, another app of the name) */
-const COPY_GONE = /isn't being moved here|isn't this move's copy/;
 const TRANSIENT = /Network connection lost|Durable Object (was )?reset|object reset|code (was|has been) updated|internal error|Connection (reset|closed)|disconnected|timed? ?out|HTTP 503 [\s\S]*This app is busy/i;
 /** Cloudflare's subrequest depth limit. An object's AppHost called the
  *  company DO back around each call the job made: its registration, its
@@ -1073,6 +1074,8 @@ class Run {
     let next = Date.now() + MOVE_JOB_LIMITS.gapMs;
     // Where it was (a step that ends on DEPTH but moved on is no rest in a row)
     const from = { phase: this.state.phase, scan: this.state.scan ?? 0, cur: JSON.stringify(this.state.cur?.cursor ?? null) };
+    // More of the old app's freeze to renew at once (holdFrozen)
+    let more = false;
     try {
       // A switch cut off is settled first, whatever is asked: until then
       // either copy may be the live one
@@ -1080,7 +1083,7 @@ class Run {
       if (this.state.switching) await this.keepLocks().catch(() => {});
       if (this.state.switching)
         await this.settle("a switch was cut off").catch(async (e) => {
-          await this.holdFrozen().catch(() => {});
+          more = await this.holdFrozen().catch(() => false);
           throw e;
         });
       this.cancelAsked();
@@ -1150,7 +1153,7 @@ class Run {
         // thawed, never copied again), it is stopping, or where its domains
         // are isn't known yet (settle): tried again, never stopped (at once
         // while its freeze is being renewed: holdFrozen)
-        this.save({ errors_in_row: n, last_error: msg, next_at: Date.now() + (!this.state.switching ? wait : this.state.holding ? MOVE_JOB_LIMITS.gapMs : Math.min(wait, LOCK_MS / 3)) });
+        this.save({ errors_in_row: n, last_error: msg, next_at: Date.now() + (!this.state.switching ? wait : more ? MOVE_JOB_LIMITS.gapMs : Math.min(wait, LOCK_MS / 5)) });
       } else if (e instanceof Pause || n >= MOVE_JOB_LIMITS.retries) {
         // Stopped: writes work again first, then it waits for the founder
         this.state.thawFrom = this.state.phase;
@@ -1928,11 +1931,12 @@ class Run {
 
   /** While where a switch ended isn't known, the old app stays read-only:
    *  its freeze renewed before it ends, a batch at a time. (One that ended
-   *  all the same: frozenUntil stays past, so all is checked again.) */
-  private async holdFrozen(): Promise<void> {
+   *  all the same: frozenUntil stays past, so all is checked again.)
+   *  true: there is more to renew. */
+  private async holdFrozen(): Promise<boolean> {
     const s = this.state;
     const L = MOVE_JOB_LIMITS;
-    if (!s.switching || !s.frozenUntil || (!s.holding && s.frozenUntil - Date.now() >= L.renewMs)) return;
+    if (!s.switching || !s.frozenUntil || (!s.holding && s.frozenUntil - Date.now() >= L.renewMs)) return false;
     s.holding ??= { rid: 0, started: Date.now() };
     for (;;) {
       const list = this.batch("1 = 1", s.holding.rid);
@@ -1940,10 +1944,11 @@ class Run {
       if (isErr(fz)) throw new Error(fz.error);
       if (!list.length) break;
       s.holding.rid = Number(list[list.length - 1].rid);
-      if (!this.left()) return;
+      if (!this.left()) return true;
     }
     if (Date.now() < s.frozenUntil) s.frozenUntil = s.holding.started + L.freezeMs;
     s.holding = null;
+    return false;
   }
 
   private async switchOver(): Promise<boolean> {

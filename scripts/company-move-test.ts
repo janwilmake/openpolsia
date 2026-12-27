@@ -2381,6 +2381,8 @@ for (const then of ["its freeze ended", "the target handed over, then back", "th
       const no = await transferBlockers(w.env.DB, co, "u2");
       assert.ok(no.some((x) => /^Something is moving to or from the company right now/.test(x)), no.join());
     }
+    // (A domain bought in c1 would refuse it by itself)
+    w.db.exec("UPDATE domain_registration SET company_id = 'c2'");
     w.db.prepare("INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES ('c1', 'u2', 'member', 'u1', '')").run();
     w.db.prepare("INSERT INTO company_transfer (company_id, token_hash, from_user, to_user, created_at, expires_at) VALUES ('c1', 'th', 'u1', 'u2', ?1, 9e15)").run(new Date().toISOString());
     assert.equal(await completeTransfer(w.env.DB, "c1", "th", "u2"), null, "not while its domains may come back to it");

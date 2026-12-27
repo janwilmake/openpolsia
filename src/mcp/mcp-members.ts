@@ -602,7 +602,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     if (busy) return fail(busy);
     const known = p ? null : await db.prepare(`SELECT id FROM "user" WHERE lower(email) = ? AND emailVerified = 1`).bind(email).first<{ id: string }>().catch(() => null);
     const blockers = p ? await transferBlockers(db, c.id, p.user_id) : await transferBlockers(db, c.id, known?.id ?? null, email);
-    if (blockers.length) return fail(`Not yet: something here is in someone else's name than ${p?.email ?? email}'s.`, { blockers });
+    if (blockers.length) return fail(`Not yet: the company can't go to ${p?.email ?? email} until this is settled.`, { blockers });
     return null;
   };
 
@@ -621,7 +621,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     const busy = await otherHandover();
     if (busy) return fail(busy);
     const blockers = await transferBlockers(db, c.id, p.user_id);
-    if (blockers.length) return fail(`Not yet: something here is in someone else's name than ${p.email}'s.`, { blockers });
+    if (blockers.length) return fail(`Not yet: the company can't go to ${p.email} until this is settled.`, { blockers });
     const carries = await transferCarries(db, c.id, p.user_id);
     if (!(await reserveDailyLimit(db, `team_transfer:${c.id}`, TRANSFERS_PER_DAY))) return fail(`Limit: ${TRANSFERS_PER_DAY} transfer proposals a day. Try again tomorrow (UTC).`);
     const token = randomToken("opxf_");
@@ -650,7 +650,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     // Someone with an account already: their plan, and their verified email
     const known = await db.prepare(`SELECT id FROM "user" WHERE lower(email) = ? AND emailVerified = 1`).bind(email).first<{ id: string }>().catch(() => null);
     const blockers = await transferBlockers(db, c.id, known?.id ?? null, email);
-    if (blockers.length) return fail(`Not yet: something here is in someone else's name than ${email}'s.`, { blockers });
+    if (blockers.length) return fail(`Not yet: the company can't go to ${email} until this is settled.`, { blockers });
     const carries = await transferCarries(db, c.id, known?.id ?? null, email);
     const limit = await takeInvite(db, c.id, userId);
     if (limit) return fail(limit);
@@ -1448,7 +1448,7 @@ async function handoverPage(
   const { companyId, name, from, user } = v;
   const chat = v.via === "chat";
   const blockers = await transferBlockers(env.DB, companyId, user.id);
-  if (blockers.length) return pageOf("Not yet", "Something here is in someone else's name. They sort it out first:", 409, { points: blockers });
+  if (blockers.length) return pageOf("Not yet", "The company can't be handed over until this is settled:", 409, { points: blockers });
   const carries = await transferCarries(env.DB, companyId, user.id);
   // A company that uses paid things asks the new owner for a card with
   // auto-recharge first (they pay from then on); until they accept, the
