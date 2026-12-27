@@ -463,7 +463,7 @@ export async function rechargeFailed(env: WalletEnv, userId: string, ref: string
 export function failedLines(cents: number, reason: string): string[] {
   return [
     `We couldn't charge your saved card ${money(cents / 100)} for your usage wallet (${String(reason).slice(0, 60)}).`,
-    `Everything keeps running for ${LIFECYCLE.graceDays} days; ads stop now. Go to your billing page (${BILLING_HINT}). Under Cards, Change card: we charge the new card at once, and all goes on as before. Or top up there: the card you pay with becomes your main card.`,
+    `Everything keeps running for ${LIFECYCLE.graceDays} days; ads stop now. Go to your billing page (${BILLING_HINT}) and press Pay now: you pay on Stripe's page, with this card again or another one, which then becomes your main card. Or change the card there under Cards: we charge the new one at once. Either way all goes on as before.`,
     `After ${LIFECYCLE.graceDays} days, AI, outgoing calls and texts and bulk email pause until it is paid. Your website, sign-ups, incoming email and calls and your customers' payments keep running. Nothing is deleted.`
   ];
 }

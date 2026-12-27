@@ -1391,7 +1391,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   const view = heldFor(cardView(out.body.card, x.origin, connected, conn.labels), out.body.card.status === "pending" ? theirs : null);
   await withMediaLinks(x, company.id, [[out.body.card, view]]);
   // A link-only card rejected here: its inbox entry closes too
-  if (decision === "reject" && LINK_ONLY_ACTIONS.includes(action)) await closeCardConfirmation(x.env.DB, company.id, id, "declined");
+  if (decision === "reject" && LINK_ONLY_ACTIONS.includes(action)) await closeCardConfirmation(x.env.DB, company.id, id, "declined", "declined");
   const scheduled = out.body.card.status === "scheduled";
   const verb = decision === "edit" ? "edited" : decision === "reject" ? "rejected" : card.kind === "post" ? (scheduled ? "scheduled" : posts ? "posted" : "marked as posted") : "approved";
   x.waitUntil(x.stub.mcpAccountNote(`${verb} the card ${noteValue(card.origin === "customer_email" ? "a reply drafted from a customer email" : card.origin === "meeting" ? "a follow-up drafted from a call" : card.title)}${underRule ? " under your posting rule" : ""}`, x.actor).catch(() => {}));

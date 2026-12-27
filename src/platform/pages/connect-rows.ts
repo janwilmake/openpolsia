@@ -1,7 +1,11 @@
 // The rows of /connect (connect-setup.ts) and their CSS, apart so the
-// dashboard's page code stays light (as get-paid-button.ts).
-import { GET_PAID_PATH, SETUP_PATH, type SetupItem } from "../founder-step";
+// dashboard's page code stays light (as get-paid-button.ts). With the
+// company's setup plan: the Setup card (setup-card.ts), the rows' controls
+// under their items, and below it only the open rows the plan doesn't have.
+import { GET_PAID_PATH, SETUP_ITEMS, SETUP_PATH, type SetupItem } from "../founder-step";
 import { routinesButton, ROUTINES_LINE, type RoutinesButton } from "./routines-button";
+import { setupCard } from "./setup-card";
+import type { PlanRow, SetupItemId } from "../setup-plan";
 import type { Brand } from "../brand";
 import { escapeHtml } from "../types";
 
@@ -34,7 +38,12 @@ export interface ConnectView {
   routines: RoutinesButton;
   /** Why the last click didn't work (a fixed text) */
   error?: string | null;
+  /** Its setup plan (setup-plan.ts planFor); none: not read in time, the rows as before */
+  plan?: { rows: PlanRow[]; hidden: Record<string, string> } | null;
 }
+
+/** The plan's items a row is (payments: also orders, without Stripe) */
+const PLAN_ITEMS: Record<SetupItem, readonly SetupItemId[]> = { pay: ["payments", "orders"], social: ["socials"], ideas: ["daily-ideas"], voice: ["voice"] };
 
 /** The page's body (pure: the checks render it too) */
 export function connectBody(v: ConnectView, brand: Brand): string {
@@ -44,28 +53,39 @@ export function connectBody(v: ConnectView, brand: Brand): string {
     const done = !v.open.includes(item);
     return `<li class="${done ? "done" : "todo"}"><span class="ck">${done ? CHECK : DOT}</span><span class="name">${label}</span><span class="end">${end}</span></li>`;
   };
-  const pay = row("pay", "Payments", v.open.includes("pay") ? `<a class="cta sec" href="${GET_PAID_PATH}?company=${id}">Get paid</a>` : "takes payments");
+  const getPaid = v.open.includes("pay") ? `<a class="cta sec" href="${GET_PAID_PATH}?company=${id}">Get paid</a>` : "";
+  const pay = row("pay", "Payments", getPaid || "takes payments");
   const on = new Set(v.connected.map((n) => n.id));
   const chip = (n: Net) => (on.has(n.id) ? `<span class="on">${CHECK}${escapeHtml(n.label)}</span>` : `<button class="chip" type="submit" name="network" value="${escapeHtml(n.id)}">${escapeHtml(n.label)}</button>`);
   const shown = [...new Map([...v.connected, ...v.networks].map((n) => [n.id, n])).values()].filter((n) => SETUP_NETWORKS.includes(n.id)).sort((a, b) => SETUP_NETWORKS.indexOf(a.id) - SETUP_NETWORKS.indexOf(b.id));
-  const socials = row(
-    "social",
-    "Socials",
-    shown.length ? `<form method="post" action="${SETUP_PATH}" class="chips"><input type="hidden" name="company" value="${escapeHtml(v.company.id)}">${shown.map(chip).join("")}</form>` : v.open.includes("social") ? "" : "connected"
-  );
-  const ideas = row("ideas", "Daily ideas", v.open.includes("ideas") ? routinesButton(v.routines, brand) : "on");
+  const chips = shown.length ? `<form method="post" action="${SETUP_PATH}" class="chips"><input type="hidden" name="company" value="${escapeHtml(v.company.id)}">${shown.map(chip).join("")}</form>` : "";
+  const socials = row("social", "Socials", chips || (v.open.includes("social") ? "" : "connected"));
+  const ideasButton = v.open.includes("ideas") ? routinesButton(v.routines, brand) : "";
+  const ideas = row("ideas", "Daily ideas", ideasButton || "on");
   const half = (on: boolean, label: string, href: string) => (on ? `<span class="on">${CHECK}${label}</span>` : `<a class="cta sec" href="${href}">${label}</a>`);
   const ai = v.routines.clients[0]?.ref === "claude" ? "?ai=claude" : "";
-  const voice = v.voice ? row("voice", "Voice", `${half(v.allowSeen, "Always allow", `/help${ai}#voice`)}${half(v.confirmOn, "Confirm in the chat", "/account")}`) : "";
+  const halves = `${half(v.allowSeen, "Always allow", `/help${ai}#voice`)}${half(v.confirmOn, "Confirm in the chat", "/account")}`;
+  const voice = v.voice ? row("voice", "Voice", halves) : "";
   const switcher = v.others.length
     ? `<p class="others">${v.others.map((c) => `<a href="${SETUP_PATH}?company=${encodeURIComponent(c.slug)}">${escapeHtml(c.name || c.slug)}</a>`).join(" · ")}</p>`
     : "";
   const error = v.error ? `<p class="notice">${escapeHtml(v.error)}</p>` : "";
-  return `<h1 class="su-h">Set up ${name}</h1>${ROUTINES_LINE}${error}<div class="card su-card"><ul class="rows su">${pay}${socials}${ideas}${voice}</ul></div>${switcher}`;
+  const head = `<h1 class="su-h">Set up ${name}</h1>${ROUTINES_LINE}${error}`;
+  if (!v.plan) return `${head}<div class="card su-card"><ul class="rows su">${pay}${socials}${ideas}${voice}</ul></div>${switcher}`;
+  // The Setup card, each row's controls under its item (inside the card: su, the rows' look)
+  const elsewhere = `<span class="gpc"><a href="${GET_PAID_PATH}?company=${id}&amp;pick=1">Business in another country?</a></span>`;
+  const card = setupCard({ company: v.company, rows: v.plan.rows, hidden: v.plan.hidden, routines: v.routines, controls: { payments: getPaid, orders: elsewhere, socials: chips, "daily-ideas": ideasButton, voice: halves } }, brand);
+  // A row whose item isn't in the plan at all, still open: below it, as before
+  const planned = new Set(v.plan.rows.map((r) => r.item));
+  const rows: Record<SetupItem, string> = { pay, social: socials, ideas, voice };
+  const rest = SETUP_ITEMS.filter((k) => v.open.includes(k) && !PLAN_ITEMS[k].some((i) => planned.has(i))).map((k) => rows[k]).join("");
+  return `${head}<div class="su su-plan">${card}</div>${rest ? `<div class="card su-card"><ul class="rows su">${rest}</ul></div>` : ""}${switcher}`;
 }
 
 export const CONNECT_CSS = `
 h1.su-h{overflow-wrap:anywhere;min-width:0}
+.su-plan{margin-top:18px}
+.su-plan .sc{margin:0}
 .su-card{margin-top:18px;box-sizing:border-box;max-width:100%;min-width:0}
 .rows.su li>*{min-width:0}
 .su .name{white-space:normal;overflow-wrap:anywhere}

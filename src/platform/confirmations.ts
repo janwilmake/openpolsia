@@ -159,6 +159,17 @@ export async function settleConfirmation(db: D1Database, id: string, result: str
   await db.prepare(`UPDATE confirmation SET result = ?, status = CASE WHEN ? THEN 'failed' ELSE status END WHERE id = ?`).bind(result.slice(0, 500), failed ? 1 : 0, id).run();
 }
 
+/** A card was decided, and this is what came of it: the truth for its entry,
+ *  also over another click's claim that didn't get through (no result), or
+ *  id's own */
+export async function settleCard(db: D1Database, companyId: string, cardId: string, status: "approved" | "declined", result: string, id: string | null): Promise<void> {
+  await db
+    .prepare(`UPDATE confirmation SET status = ?1, result = ?2, decided_at = CASE WHEN status = 'pending' THEN ?3 ELSE decided_at END WHERE company_id = ?4 AND card_id = ?5 AND (status = 'pending' OR result IS NULL OR id = ?6)`)
+    .bind(status, result.slice(0, 500), Date.now(), companyId, cardId, id)
+    .run()
+    .catch(() => {});
+}
+
 /** A card decided elsewhere (its confirm link, a reject in the chat): its
  *  inbox entry closes. */
 export async function closeCardConfirmation(db: D1Database, companyId: string, cardId: string, status: "approved" | "declined" | "done", result?: string): Promise<void> {
@@ -168,6 +179,13 @@ export async function closeCardConfirmation(db: D1Database, companyId: string, c
     .run()
     .catch(() => {});
 }
+
+/** A decision claims its row first (approved or declined, no result yet) and
+ *  settles it after. How long one may take to reach the company's object:
+ *  until then a claimed post isn't listed again; after it, one whose card
+ *  still waits was cut off, and is (post-approval.ts postsWaiting, postRows). */
+export const CLAIM_MS = 40_000;
+const CUT_OFF = "f.status IN ('approved', 'declined') AND f.result IS NULL AND f.decided_at";
 
 /** The companies whose posts user ?1 decides: their own, and those they are an admin of */
 const POSTS_OF = `SELECT id FROM "company" WHERE user_id = ?1 UNION SELECT company_id FROM company_member WHERE user_id = ?1 AND role = 'admin'`;
@@ -227,32 +245,33 @@ export async function inboxRows(db: D1Database, userId: string, now = Date.now()
   return results ?? [];
 }
 
-/** The posts that wait for the user, newest first */
+/** The posts that wait for the user, newest first; then the claimed ones
+ *  without a result that may have been cut off (approvals.ts cutOff) */
 export async function postRows(db: D1Database, userId: string): Promise<(ConfirmationRow & { company_name: string; company_slug: string | null })[]> {
   const { results } = await db
     .prepare(
       `SELECT f.*, c.name AS company_name, c.slug AS company_slug FROM confirmation f JOIN "company" c ON c.id = f.company_id
-        WHERE f.company_id IN (${POSTS_OF}) AND f.card_id IS NOT NULL AND f.kind = 'post' AND f.status = 'pending' ORDER BY f.created_at DESC LIMIT 100`
+        WHERE f.company_id IN (${POSTS_OF}) AND f.card_id IS NOT NULL AND f.kind = 'post' AND (f.status = 'pending' OR (${CUT_OFF} < ?2)) ORDER BY f.status = 'pending' DESC, f.created_at DESC LIMIT 100`
     )
-    .bind(userId)
+    .bind(userId, Date.now() - CLAIM_MS)
     .all<ConfirmationRow & { company_name: string; company_slug: string | null }>();
   return results ?? [];
 }
 
 /** One of the user's confirmations (any status), with its company when they
  *  still own it; a post of a company they own or are an admin of */
-export async function confirmationOf(db: D1Database, id: string, userId: string): Promise<(ConfirmationRow & { company_name: string | null; owned: number }) | null> {
+export async function confirmationOf(db: D1Database, id: string, userId: string): Promise<(ConfirmationRow & { company_name: string | null; company_slug: string | null; owned: number }) | null> {
   if (!CONFIRM_ID.test(id)) return null;
   return db
-    .prepare(`SELECT f.*, c.name AS company_name, (c.id IS NOT NULL) AS owned FROM confirmation f LEFT JOIN "company" c ON c.id = f.company_id AND (f.kind = 'post' OR c.user_id = f.user_id)
+    .prepare(`SELECT f.*, c.name AS company_name, c.slug AS company_slug, (c.id IS NOT NULL) AS owned FROM confirmation f LEFT JOIN "company" c ON c.id = f.company_id AND (f.kind = 'post' OR c.user_id = f.user_id)
         WHERE f.id = ?2 AND CASE WHEN f.kind = 'post' THEN c.id IN (${POSTS_OF}) ELSE f.user_id = ?1 END`)
     .bind(userId, id)
-    .first<ConfirmationRow & { company_name: string | null; owned: number }>();
+    .first<ConfirmationRow & { company_name: string | null; company_slug: string | null; owned: number }>();
 }
 
 /** The daily cron: decided or expired a month ago, gone; and a deleted company's posts */
 export async function pruneConfirmations(db: D1Database, now = Date.now()): Promise<void> {
-  await db.prepare(`DELETE FROM confirmation WHERE expires_at < ?1 OR (kind = 'post' AND (decided_at < ?1 OR company_id NOT IN (SELECT id FROM "company")))`).bind(now - 30 * 86400_000).run();
+  await db.prepare(`DELETE FROM confirmation WHERE expires_at < ?1 OR (kind = 'post' AND ((status != 'pending' AND decided_at < ?1) OR company_id NOT IN (SELECT id FROM "company")))`).bind(now - 30 * 86400_000).run();
 }
 
 /** A card's kind of ask, in words, for the inbox */

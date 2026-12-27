@@ -35,7 +35,7 @@ import { reserveDailyLimit } from "../platform/caps";
 import { attestText, customerDataSince } from "../platform/customer-data";
 import { sha256Hex } from "../platform/encode";
 import { JOIN_SHARES, personalScope } from "../capabilities/social/personal";
-import { companyMembersMax, roleOf } from "../platform/members";
+import { SEATS_SQL, companyMembersMax, roleOf } from "../platform/members";
 import { readCapped } from "../platform/net-guard";
 import type { Env } from "../platform/types";
 import { MCP_SCOPE } from "./grants";
@@ -265,10 +265,6 @@ type Company = TrustOf;
 const userByEmail = async (db: D1Database, email: string): Promise<{ id: string } | null> =>
   (await db.prepare(`SELECT id FROM "user" WHERE email = ?`).bind(email).first<{ id: string }>()) ?? (await db.prepare(`SELECT id FROM "user" WHERE lower(email) = ? LIMIT 1`).bind(email).first<{ id: string }>());
 
-/** SQL: people besides the owner and open invites of company ?1, but not an
- *  invite to this same address (?7), at time ?8 (members.ts SEATS_SQL) */
-const SEATS = `((SELECT COUNT(*) FROM company_member WHERE company_id = ?1) + (SELECT COUNT(*) FROM company_invite WHERE company_id = ?1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?8 AND lower(email) != ?7))`;
-
 /** In the team already, with the role they have; else a new member now. The
  *  account: the one of this address, or a new one that nobody can sign in to
  *  but by proving the address (no password, session, provider or passkey; the
@@ -300,10 +296,10 @@ async function personIn(env: Env, t: Company, email: string, brandId: string): P
       `INSERT OR IGNORE INTO company_member (company_id, user_id, role, invited_by, created_at)
        SELECT ?1, ?2, 'member', ?3, ?4
         WHERE EXISTS (SELECT 1 FROM claude_org_trust t JOIN "company" c ON c.id = t.company_id WHERE t.id = ?5 AND t.off_at IS NULL AND c.user_id = t.set_by AND c.user_id != ?2)
-          AND NOT EXISTS (SELECT 1 FROM team_block WHERE company_id = ?1 AND person IN (?9, ?10))
-          AND ${SEATS} < ?6`
+          AND NOT EXISTS (SELECT 1 FROM team_block WHERE company_id = ?1 AND person IN (?8, ?9))
+          AND ${SEATS_SQL("?1", "?7", "?2")} < ?6`
     )
-    .bind(t.company_id, userId, t.set_by, now, t.id, await companyMembersMax(db, t.company_id), email, Date.now(), ...(await blockKeys(t.company_id, email)))
+    .bind(t.company_id, userId, t.set_by, now, t.id, await companyMembersMax(db, t.company_id), Date.now(), ...(await blockKeys(t.company_id, email)))
     .run()
     .then((r) => Number(r.meta?.changes) > 0)
     .catch((e) => {
