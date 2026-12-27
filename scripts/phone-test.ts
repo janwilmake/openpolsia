@@ -853,7 +853,7 @@ await test("the add-phone template: deployed with \"phone\", only signed request
   assert.ok(!("error" in settings) && (settings as any).phone && (settings as any).email);
   const c = fakeCompany();
   const always = '{ sun: ["00:00-24:00"], mon: ["00:00-24:00"], tue: ["00:00-24:00"], wed: ["00:00-24:00"], thu: ["00:00-24:00"], fri: ["00:00-24:00"], sat: ["00:00-24:00"] }';
-  const cfg = (hours: string) => T["config.js"].replace(/hours: \{[\s\S]*?\n  \},/, `hours: ${hours},`).replace('ownerEmail: ""', 'ownerEmail: "ada@acme.example"').replace("textsPerDay: 50", "textsPerDay: 5");
+  const cfg = (hours: string) => T["config.js"].replace(/hours: \{[\s\S]*?\n  \},/, `hours: ${hours},`).replace('ownerEmail: ""', 'ownerEmail: "ada@acme.example"').replace("textsPerDay: 50", "textsPerDay: 9");
   for (const [p, content] of Object.entries({ ...T, "config.js": cfg(always) })) c.write(`apps/phone/${p}`, content);
   // The company's key, as phone-keys.ts gives it
   const giveKey = () => ((c.apps as any).phoneKeyCache = { key: { accountSid: SUB, keySid: "SK" + "c".repeat(32), keySecret: "restricted-key-secret-xyz", origin: "https://openpolsia.com", version: "v1" }, at: Date.now() + 1e12 });
@@ -929,14 +929,28 @@ await test("the add-phone template: deployed with \"phone\", only signed request
   assert.equal((await text("to=%2B31612345679&body=Hoi&agreed=yes&how=web")).response.status, 303);
   assert.equal(sent().length, 4, "only US numbers");
   assert.deepEqual([sms.form.get("From"), sms.form.get("Body"), sms.form.get("StatusCallback")], ["+15005550006", "Your bike is ready", "https://openpolsia.com/api/phone/c1/phone/preview/phone/text-status"]);
+  const confirmed = async (n: string) => ((await c.apps.queryDb({ name: "phone", env: "preview", sql: `SELECT confirmed_ms FROM agreed WHERE number = '${n}'` })) as any).rows[0]?.confirmed_ms ?? null;
+  assert.ok((await confirmed("+14155550199")) > 0);
   emails.length = 0;
   for (let i = 0; i < 2; i++) assert.equal((await send("/phone/text-status", { MessageSid: "SM" + "8".repeat(32), MessageStatus: "undelivered", ErrorCode: "30034", To: "+14155550199" })).status, 204);
   assert.equal(emails.length, 1);
   assert.match(emails[0].text, /must be registered first/);
   assert.match(await (await c.apps.serve("phone", "preview", new Request(`https://phone--acme.openpolsia.app/calls/${token}`))).response.text(), /text out<\/b> to \+14155550199 · not delivered: US carriers/);
   assert.match(await (await text("to=%2B14155550188&body=Hi&agreed=yes&how=web")).response.text(), /replied STOP/);
-  assert.equal((await text("to=%2B14155550199&body=Five&agreed=yes")).response.status, 303);
-  assert.equal((await text("to=%2B14155550199&body=Six&agreed=yes")).response.status, 429, "the day's most");
+  assert.equal(await confirmed("+14155550188"), null, "the confirming text didn't go: not confirmed");
+  // Two quick submits: confirmed once
+  await Promise.all([1, 2].map((i) => text(`to=%2B14155550177&body=Twice${i}&agreed=yes&how=web`)));
+  assert.equal(sent().filter((k) => k.form.get("To") === "+14155550177" && /you will get text messages/.test(k.form.get("Body")!)).length, 1);
+  assert.ok((await confirmed("+14155550177")) > 0);
+  const today = async () => ((await c.apps.queryDb({ name: "phone", env: "preview", sql: "SELECT COUNT(*) AS n FROM event WHERE kind = 'text out'" })) as any).rows[0].n;
+  while ((await today()) < 8) assert.equal((await text("to=%2B31612345679&body=Hoi&agreed=yes")).response.status, 303);
+  // The carriers refused it later (30034): the next text confirms again. That makes two, and one is left today
+  assert.equal(await confirmed("+14155550199"), null);
+  const had = sent().length;
+  assert.equal((await text("to=%2B14155550199&body=Five&agreed=yes")).response.status, 429, "two texts, one left");
+  assert.equal(sent().length, had);
+  assert.equal((await text("to=%2B31612345679&body=Vijf&agreed=yes")).response.status, 303);
+  assert.equal((await text("to=%2B31612345679&body=Zes&agreed=yes")).response.status, 429, "the day's most");
   // Closed: voicemail at once
   for (const [p, content] of Object.entries({ ...T, "config.js": cfg("{}").replace("record: false", "record: true") })) c.write(`apps/phone/${p}`, content);
   assert.equal((await c.apps.deploy({ name: "phone" }, "acme")).error, undefined);

@@ -43,20 +43,34 @@ export async function sendText(app, form) {
   if (!E164.test(to) || !body) return no(400, "Give the number with its country code, like +14155550123, and a text.");
   if (form.get("agreed") !== "yes") return no(400, "Text only people who agreed to get texts from you: tick the box if they did.");
   if (!app.env.TWILIO_API_KEY) return no(503, "Phone isn't on yet.");
-  const known = app.sql.exec("SELECT confirmed_ms FROM agreed WHERE number = ?", to).toArray()[0];
+  const known = app.sql.exec("SELECT number FROM agreed WHERE number = ?", to).toArray()[0];
   const how = AGREED[String(form.get("how") || "")];
   if (!known && !how) return no(400, "The first text to this number: pick how they agreed.");
   // Who has the page's secret link can send: so many a day, no more
   const today = app.sql.exec("SELECT COUNT(*) AS n FROM event WHERE kind = 'text out' AND at_ms > ?", Date.now() - 86400000).toArray()[0].n;
-  if (today >= Number(CONFIG.textsPerDay || 50)) return no(429, "That's the most texts for 24 hours. Ask your AI to raise textsPerDay in the phone app's settings.");
+  // A US number that has no confirming text yet gets that one too: two texts
+  const first = to.startsWith("+1") && !app.sql.exec("SELECT 1 FROM agreed WHERE number = ? AND confirmed_ms IS NOT NULL", to).toArray().length;
+  if (today + (first ? 2 : 1) > Number(CONFIG.textsPerDay || 50)) return no(429, "That's the most texts for 24 hours. Ask your AI to raise textsPerDay in the phone app's settings.");
   if (!known) app.sql.exec("INSERT INTO agreed (number, how, at_ms) VALUES (?, ?, ?)", to, how, Date.now());
-  if (to.startsWith("+1") && !known?.confirmed_ms) {
-    const why = await textOut(app, to, CONFIG.textConfirm || CONFIG.company + ": you will get text messages from us. Message frequency varies. Message and data rates may apply. Reply HELP for help, STOP to opt out.");
-    if (why) return no(502, "The text wasn't sent: " + why);
-    app.sql.exec("UPDATE agreed SET confirmed_ms = ? WHERE number = ?", Date.now(), to);
+  if (to.startsWith("+1")) {
+    // Claimed before it is sent, as minus the time: two at once send it once. A claim older than a minute died
+    const now = Date.now();
+    const mine = app.sql.exec("UPDATE agreed SET confirmed_ms = ? WHERE number = ? AND (confirmed_ms IS NULL OR (confirmed_ms < 0 AND confirmed_ms > ?)) RETURNING number", -now, to, 60000 - now).toArray().length;
+    if (mine) {
+      const why = await textOut(app, to, confirmText()).catch(() => "no answer from Twilio.");
+      app.sql.exec("UPDATE agreed SET confirmed_ms = ? WHERE number = ?", why ? null : now, to);
+      if (why) return no(502, "The text wasn't sent: " + why);
+    } else if (app.sql.exec("SELECT 1 FROM agreed WHERE number = ? AND confirmed_ms < 0", to).toArray().length) return no(409, "The first text to this number is going out right now. Look at the call log before you send it again.");
   }
   const why = await textOut(app, to, body);
   return why ? no(502, "The text wasn't sent: " + why) : null;
+}
+
+const confirmText = () => CONFIG.textConfirm || CONFIG.company + ": you will get text messages from us. Message frequency varies. Message and data rates may apply. Reply HELP for help, STOP to opt out.";
+
+// Twilio says later that a text didn't arrive: the one that confirms goes again with the next text
+export function textFailed(app, sid, code) {
+  app.sql.exec("UPDATE agreed SET confirmed_ms = NULL WHERE number IN (SELECT to_number FROM event WHERE kind = 'text out' AND call_sid = ? AND (body = ? OR ?))", sid, confirmText(), code === "30034" || code === "30032" ? 1 : 0);
 }
 
 // One text through Twilio, in the log; why it wasn't sent, or null

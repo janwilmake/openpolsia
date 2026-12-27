@@ -52,7 +52,7 @@ export default {
 import { DurableObject } from "cloudflare:workers";
 import { phoneRequest } from "./__openpolsia.js";
 import CONFIG from "./config.js";
-import { NOT_SENT, sendText, textForm, textTable } from "./texts.js";
+import { NOT_SENT, sendText, textFailed, textForm, textTable } from "./texts.js";
 
 const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const E164 = /^\+[1-9][0-9]{6,14}$/;
@@ -191,6 +191,7 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
         const why = failed ? "not delivered: " + (NOT_SENT[p.ErrorCode] || "error " + (p.ErrorCode || "unknown")) : p.MessageStatus === "delivered" ? "delivered" : null;
         if (!why) return new Response(null, { status: 204 });
         const changed = this.sql.exec("UPDATE event SET status = ? WHERE call_sid = ? AND kind = 'text out' AND status IS NOT ? RETURNING id", why, p.MessageSid || "", why).toArray().length;
+        if (failed && changed) textFailed(this, p.MessageSid || "", p.ErrorCode);
         if (failed && changed) await this.mail("Your text to " + (p.To || "a customer") + " didn't arrive", why.charAt(0).toUpperCase() + why.slice(1));
         return new Response(null, { status: 204 });
       }

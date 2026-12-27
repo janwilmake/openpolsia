@@ -85,7 +85,10 @@ export async function handleTextingPage(request: Request, env: Env, ctx: Executi
   if (field("go") === "stop" && t && t.state !== "draft") return html(stopHTML(t));
   if (field("go") === "stop-yes") {
     const r = await stopTexting(penv, companyId, userId, field("business") === "changed");
-    return r.ok ? state("Stopped", "The registration for texting US numbers has ended, and with it the monthly fee. Your number stays and still gets texts and calls. To register again, open this page again.", 200) : state("Not stopped", r.error, 409);
+    if (!r.ok) return state("Not stopped", r.error, 409);
+    const rest = "Your number stays and still gets texts and calls. To register again, open this page again.";
+    if (r.gone) return state("Stopped", `The registration for texting US numbers has ended${r.fee ? ", and with it the monthly fee" : ""}. ${rest}`, 200);
+    return state("Stopped here, not yet at Twilio", `Twilio hasn't deleted the registration yet${r.fee ? `, so its ${money(cents(TEXTING_FEES.monthly))} a month goes on until it does` : ""}. We keep trying, and mail you when it has ended: you don't have to do anything. ${rest}`, 200);
   }
   if (running) return html(statusHTML(title, t!), 409);
   const fields = (k: string) => form.getAll(k);
@@ -133,7 +136,18 @@ export async function handleTextingPage(request: Request, env: Env, ctx: Executi
 
 // ---------- The pages the carriers will open ----------
 
-/** A page as anyone sees it, without a cookie: ours (also our own company's, on the brand's site) served in-process, others over the internet (public hosts only). */
+/** Where a page's links go. A bounded piece of a bounded number of tags, so a page can't make it slow. */
+function linksOf(html: string, base: URL): string[] {
+  const out: string[] = [];
+  const tag = /<a\s/gi;
+  for (let n = 0; n < 3000 && tag.exec(html); n++) {
+    const m = /^[^>]*?[\s"']href\s{0,20}=\s{0,20}["']?([^"'\s>]{1,1000})/i.exec(html.slice(tag.lastIndex - 1, tag.lastIndex + 2000));
+    if (m) out.push(sameLink(m[1].replace(/&amp;/g, "&"), base));
+  }
+  return out;
+}
+
+/** A page as anyone gets it, without a cookie, with the text that shows only after a click (a form in a popup): ours (also our own company's, on the brand's site) served in-process, others over the internet (public hosts only). */
 export async function readPage(env: Env, ctx: ExecutionContext, address: string): Promise<{ text: string; links?: string[] } | { why: string }> {
   let u = new URL(address);
   const self = selfFetch(env, ctx);
@@ -161,8 +175,7 @@ export async function readPage(env: Env, ctx: ExecutionContext, address: string)
         return { text: "" };
       }
       const body = new TextDecoder().decode(await readBody(res, 2_000_000));
-      const links = [...body.matchAll(/<a\s[^>]{0,2000}?href\s*=\s*["']?([^"'\s>]{1,2000})/gi)].slice(0, 500).map((m) => sameLink(m[1].replace(/&amp;/g, "&"), u));
-      return { text: landingText(body), links };
+      return { text: landingText(body, { all: true, max: 400_000 }), links: linksOf(body, u) };
     }
     return { why: "too many redirects" };
   } catch {
@@ -229,6 +242,7 @@ ${problem}${top ? `<div class="box">${e(top)}</div>` : ""}${Object.keys(errors).
 ${select("kind", "What is it?", Object.entries(KINDS).map(([k, v]) => [k, v.label]))}
 ${text("legalName", "Legal name", "Letter for letter as on the register's or the tax office's document. Just you: your own name.")}
 ${text("regNumber", "Tax or registration number", "US: the EIN. Canada: the Business Number. Elsewhere: the VAT number as the tax office knows it (in the EU: as it shows in VIES), or the number in the company register. The carriers refuse a business without it. Just you: leave it empty.")}
+${text("tradeName", "Trade name", "Only if your customers know you by another name than the legal one.")}
 ${select("industry", "What kind of business?", INDUSTRIES.map((i) => [i, words(i)]))}
 ${text("website", "Website", "It must open for everyone and show this business's name.")}
 <h2>The registered address</h2>
@@ -260,7 +274,7 @@ function reviewHTML(title: string, f: Facts, x: Texts, q: Quote, seen: string, m
     title,
     `${STYLE}<h1>Check and say yes</h1>
 ${error ? `<div class="box">${e(error)}</div>` : ""}
-<p class="muted">${e(f.legalName)}${f.regNumber ? `, ${e(f.regNumber)}` : ""}, ${e(f.street)}, ${e(f.city)}, ${e(countryName(f.country))}. Represented by ${e(f.firstName)} ${e(f.lastName)}.</p>
+<p class="muted">${e(f.legalName)}${f.tradeName ? `, known as ${e(f.tradeName)}` : ""}${f.regNumber ? `, ${e(f.regNumber)}` : ""}, ${e(f.street)}, ${e(f.city)}, ${e(countryName(f.country))}. Represented by ${e(f.firstName)} ${e(f.lastName)}.</p>
 ${missing.length ? `<div class="box"><b>Fix this first, or the carriers will likely say no:</b><ul>${missing.map((m) => `<li>${e(m)}</li>`).join("")}</ul></div>` : ""}
 <h2>What people agree to</h2>
 <p class="can">${f.consent ? "Your own words. Keep them exactly like this" : "Put exactly these words"} ${f.optIn === "web" ? "next to the box in your form" : f.optIn === "paper" ? "on the form" : f.optIn === "text" ? "where you show your number" : "in what you say"}:</p>

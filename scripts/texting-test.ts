@@ -77,7 +77,7 @@ interface Tw {
   hang?: "brand" | "campaign";
   editable: boolean;
   /** These calls get this answer */
-  refuse?: { at: RegExp; method?: string; status: number };
+  refuse?: { at: RegExp; method?: string; status: number; say?: string };
   gate?: Promise<void>;
 }
 let tw: Tw;
@@ -114,7 +114,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
   const path = url.pathname;
   tw.calls.push({ method: req.method, path, form });
   await tw.gate;
-  if (tw.refuse?.at.test(path) && (tw.refuse.method ?? req.method) === req.method) return bad(tw.refuse.status, "not like this");
+  if (tw.refuse?.at.test(path) && (tw.refuse.method ?? req.method) === req.method) return bad(tw.refuse.status, tw.refuse.say ?? "not like this");
   const id = (p: string) => sid(p, ++tw.n);
   let m: RegExpExecArray | null;
   if (path.endsWith("/Addresses.json")) return Response.json({ sid: id("AD"), validated: true });
@@ -167,7 +167,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
     }
     if (path === "/v1/a2p/BrandRegistrations") {
       if (!post) return Response.json({ data: tw.brands, meta: { key: "data" } });
-      tw.brands.push({ sid: id("BN"), status: "PENDING", brand_type: form.get("BrandType"), date_created: new Date().toISOString() });
+      tw.brands.push({ sid: id("BN"), status: "PENDING", brand_type: form.get("BrandType"), customer_profile_bundle_sid: form.get("CustomerProfileBundleSid"), date_created: new Date().toISOString() });
       if (tw.hang === "brand") return bad(504, "gateway timeout");
       return Response.json(tw.brands.at(-1));
     }
@@ -202,12 +202,17 @@ globalThis.fetch = (async (input: any, init?: any) => {
     if ((m = /\/Tollfree\/Verifications\/(HH\w+)$/.exec(path))) {
       const v = tw.tollfree.find((x) => x.sid === m![1]);
       if (!v) return bad(404, "none", 20404);
+      if (req.method === "DELETE") {
+        tw.tollfree.splice(tw.tollfree.indexOf(v), 1);
+        return new Response(null, { status: 204 });
+      }
       if (post) v.status = "PENDING_REVIEW";
       return Response.json(v);
     }
   }
   return bad(404, "fake: " + url.hostname + path);
 }) as typeof fetch;
+const subjects = () => emails.map((m) => m.subject.replace(" (Acme)", ""));
 const calls = (re: RegExp, method = "POST") => tw.calls.filter((c) => c.method === method && re.test(c.path));
 const BRAND = /\/BrandRegistrations$/;
 const CAMPAIGN = /\/Usa2p$/;
@@ -828,10 +833,13 @@ await test("the number released: another US number of the company takes over, el
   const { env, db, now } = await LOCAL_LIVE();
   db.prepare(`INSERT INTO phone_number (sid, company_id, number, country, type, monthly_micros, paid_until, created_at, updated_at) VALUES (?, 'c1', '+14155550222', 'US', 'local', 1, '2099', 'x', 'x')`).run(sid("PN", 2));
   assert.ok((await phone.releaseNumber(env, "c1", "+14155550111")).ok);
-  await textingTick(env, now + 15 * MIN);
+  emails.length = 0;
+  await hours(env, now + 15 * MIN, 30);
   assert.match(await textingLine(env.DB, "c1"), /^on, from \+14155550222/);
+  assert.deepEqual(subjects(), ["Your texts to US numbers need another number: one step left"]);
+  assert.match(emails[0].text, /\+14155550111 isn't the company's any more.*send its texts from \+14155550222, and confirm to new people with: Acme Widgets LLC: you will get/s);
   assert.ok((await phone.releaseNumber(env, "c1", "+14155550222")).ok);
-  await textingTick(env, now + HOUR);
+  await textingTick(env, now + 2 * DAY);
   const t = await row(env);
   assert.equal(t.state, "fix");
   assert.match(t.problem!, /isn't the company's any more.*monthly fee/);
@@ -844,9 +852,12 @@ await test("stopped by the founder: asked first, the campaign deleted at Twilio 
   assert.match(plain(ask.html), /\$1\.65 a month.*can't be undone.*\$16\.50/s);
   assert.equal(tw.campaigns.length, 1);
   tw.refuse = { at: /Usa2p/, method: "DELETE", status: 503 };
-  assert.match((await page(env, { form: { go: "stop-yes" } })).html, /has ended/);
+  const later = plain((await page(env, { form: { go: "stop-yes" } })).html);
+  assert.match(later, /hasn't deleted the registration yet, so its \$1\.65 a month goes on/);
+  assert.doesNotMatch(later, /has ended,/);
   assert.equal(tw.campaigns.length, 1);
   tw.refuse = undefined;
+  emails.length = 0;
   await textingTick(env, now + HOUR);
   assert.equal(tw.campaigns.length, 0);
   assert.equal(calls(/Services\/MG\w+$/, "DELETE").length, 1);
@@ -854,12 +865,177 @@ await test("stopped by the founder: asked first, the campaign deleted at Twilio 
   assert.match(await textingLine(env.DB, "c1"), /^not registered/);
   assert.deepEqual(((await quoteTexting(env, "c1", C, facts())) as any).fees, ["campaign"]);
   const n = tw.calls.length;
-  await textingTick(env, now + 2 * HOUR);
+  await hours(env, now + 2 * HOUR, 3);
+  assert.deepEqual(subjects(), ["Texting US numbers: the old registration has ended"]);
+  assert.match(emails[0].text, /its \$1\.65 a month has ended/);
   assert.equal(tw.calls.length, n, "nothing left to do");
   const day = new Date(Date.now() - 12 * DAY).toISOString().slice(0, 10);
   tw.usage = [{ day, total: 15, fees: 15 }];
   await phone.meterPhoneUsage(env);
   assert.equal(q(db, `SELECT SUM(amount_micros) AS m FROM wallet_ledger WHERE kind = 'phone'`)[0].m, -16500000);
+});
+
+await test("the stop refused by Twilio (also 401 or 403): the page says the fee goes on, tried once a day, the owner mailed once after three days and when it is really gone", async () => {
+  for (const status of [400, 401, 403]) {
+    const { env, now } = await LOCAL_LIVE({ wallet: 100 });
+    tw.refuse = { at: /Usa2p/, method: "DELETE", status };
+    const p = plain((await page(env, { form: { go: "stop-yes" } })).html);
+    assert.match(p, /Twilio hasn't deleted the registration yet, so its \$1\.65 a month goes on/, String(status));
+    assert.match(await textingLine(env.DB, "c1"), /^not registered.*isn't deleted at Twilio yet/);
+    emails.length = 0;
+    const before = calls(/Usa2p\/QE/, "DELETE").length;
+    await hours(env, now + HOUR, 10 * 24);
+    const tries = calls(/Usa2p\/QE/, "DELETE").length - before;
+    assert.ok(tries >= 9 && tries <= 24, `${tries} tries in ten days`); // the campaign, and once more with its service
+    assert.deepEqual(subjects(), ["Texting US numbers: the old registration hasn't ended yet"]);
+    assert.match(emails[0].text, /its \$1\.65 a month goes on.*tried again every day/s);
+    assert.ok(alerts.length >= 1);
+    // Registered again meanwhile: the news about the old one still comes
+    assert.ok((await yes(env, facts(), now + 11 * DAY)).ok);
+    tw.refuse = undefined;
+    emails.length = 0;
+    await hours(env, now + 12 * DAY, 30);
+    assert.deepEqual(subjects(), ["Texting US numbers: the old registration has ended"]);
+    assert.doesNotMatch((await row(env)).data, /ending/);
+  }
+});
+
+const TOLLFREE_LIVE = async () => {
+  const c = await company({ wallet: 100 });
+  let now = Date.now();
+  assert.ok((await yes(c.env, facts(NL), now)).ok);
+  now = await hours(c.env, now, 3);
+  tw.tollfree[0].status = "TWILIO_APPROVED";
+  now = await hours(c.env, now, 2);
+  assert.equal((await row(c.env)).state, "live");
+  return { ...c, now };
+};
+
+await test("a stopped toll-free request that Twilio doesn't delete is never taken over: it stops, says it isn't about the answers, tells us, and mails when it is gone; also for a new owner", async () => {
+  for (const other of [false, true]) {
+    const { env, db, now } = await TOLLFREE_LIVE();
+    tw.refuse = { at: /Verifications\/HH/, method: "DELETE", status: 400 };
+    if (other) await handover(db, env);
+    const who = other ? "u2" : "u1";
+    assert.match(plain((await page(env, { user: who, form: { go: "stop-yes" } })).html), /hasn't deleted the registration yet\. We keep trying/);
+    const again = async (at: number) => startTexting(env, "c1", who, facts(NL), draftTexts(facts(NL)), 10_000, at);
+    assert.ok((await again(now)).ok);
+    emails.length = 0;
+    alerts.length = 0;
+    await hours(env, now, 24);
+    const t = await row(env);
+    assert.equal(t.state, "fix", String(other));
+    assert.match(t.problem!, /stopped before.*isn't about your answers/);
+    assert.deepEqual([subjects(), alerts.length > 0], [["Texting US numbers waits for us"], true]);
+    assert.ok(calls(/Verifications\/HH/, "DELETE").length < 6);
+    assert.equal(calls(/Tollfree\/Verifications$/).length, 1, "nothing new sent");
+    tw.refuse = undefined;
+    emails.length = 0;
+    await hours(env, now + DAY, 30);
+    assert.deepEqual(subjects(), ["Texting US numbers: the old registration has ended"]);
+    assert.ok((await again(now + 4 * DAY)).ok);
+    await hours(env, now + 4 * DAY, 2);
+    assert.deepEqual([(await row(env)).step, calls(/Tollfree\/Verifications$/).length], ["review", 2]);
+  }
+});
+
+await test("a refusal about our own profile at Twilio: not the founder's mistake, and we are told; any other refusal of the form: we are told too", async () => {
+  const run = async (say: string, at = /Tollfree\/Verifications$/, f = facts(NL)) => {
+    const { env } = await company({ wallet: 100 });
+    const now = Date.now();
+    tw.refuse = { at, method: "POST", status: 400, say };
+    await yes(env, f, now);
+    let t = await hours(env, now, 2);
+    if (tw.brands[0]) tw.brands[0].status = "APPROVED";
+    await hours(env, t, 3);
+    return { t: await row(env), text: emails.map((m) => m.text).join() };
+  };
+  for (const [at, f] of [[/Tollfree\/Verifications$/, facts(NL)], [CAMPAIGN, facts()], [/CustomerProfiles$/, facts()]] as const) {
+    const a = await run("Primary Customer Profile is not approved", at, f);
+    assert.equal(a.t.state, "fix");
+    assert.match(a.t.problem!, /something in our account there\. It isn't about your answers/);
+    assert.doesNotMatch(a.t.problem! + a.text, /Primary|Change what is wrong|Look at your answers/);
+    assert.equal(alerts.length, 1, String(at));
+    assert.match(alerts[0].text, /Primary Customer Profile is not approved/);
+    const b = await run("BusinessWebsite is not valid", at, f);
+    assert.match(b.t.problem!, /BusinessWebsite is not valid/);
+    assert.equal(alerts.length, 1, String(at));
+  }
+  const c = await company();
+  await yes(c.env, facts(NL));
+  let now = await hours(c.env, Date.now(), 3);
+  Object.assign(tw.tollfree[0], { status: "TWILIO_REJECTED", rejection_reason: "The primary customer profile isn't approved" });
+  await hours(c.env, now, 2);
+  assert.match((await row(c.env)).problem!, /isn't about your answers/);
+  assert.equal(alerts.length, 1);
+});
+
+await test("the company changes hands while the brand is being made: the new owner's registration doesn't take that brand over", async () => {
+  const { env, db } = await company();
+  let now = Date.now();
+  await yes(env, facts(), now);
+  let open = () => {};
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (i: any, init?: any) => {
+    const req = new Request(i, init);
+    const r = await real(req.clone());
+    if (req.method === "POST" && BRAND.test(new URL(req.url).pathname) && tw.brands.length === 1) await new Promise<void>((ok) => (open = ok));
+    return r;
+  }) as typeof fetch;
+  try {
+    const run = textingTick(env, now);
+    for (let i = 0; i < 200 && !tw.brands.length; i++) await new Promise((ok) => setTimeout(ok, 5));
+    assert.equal(tw.brands.length, 1);
+    await handover(db, env);
+    // Twilio's clock says after the handover
+    tw.brands[0].date_created = new Date(Date.now() + MIN).toISOString();
+    await new Promise((ok) => setTimeout(ok, 5));
+    open();
+    await run;
+  } finally {
+    globalThis.fetch = real;
+  }
+  tw.brands[0].status = "APPROVED";
+  const f = { ...facts(), legalName: "Bob Bikes LLC" };
+  assert.ok((await startTexting(env, "c1", "u2", f, draftTexts(f), 10_000, now + HOUR)).ok);
+  await hours(env, now + HOUR, 3);
+  assert.equal(tw.brands.length, 2, "their own brand");
+  assert.equal(q(db, `SELECT sid FROM phone_compliance WHERE kind = 'brand'`)[0].sid, tw.brands[1].sid);
+});
+
+await test("the trade name: optional, kept, shown, and sent with the toll-free request; none: not sent", async () => {
+  for (const tradeName of ["Acmely", ""]) {
+    const { env } = await company();
+    const p = await page(env, { form: { ...NL, tradeName, go: "review" } });
+    assert.equal(/known as Acmely/.test(p.html), !!tradeName);
+    assert.match((await page(env)).html, new RegExp(`name="tradeName" value="${tradeName}"`));
+    await yes(env, facts({ ...NL, tradeName }));
+    await hours(env, Date.now(), 3);
+    assert.equal(calls(/Tollfree\/Verifications$/)[0].form.get("DoingBusinessAs"), tradeName || null);
+  }
+});
+
+await test("the opt-in page: a form that a script opens (hidden, a template, far down) counts; a hostile page doesn't make it slow", async () => {
+  const at = "https://acme-widgets.com/contact";
+  const was = sites[at];
+  try {
+    for (const wrap of [(x: string) => `<div hidden>${x}</div>`, (x: string) => `<div style="display:none">${x}</div>`, (x: string) => `<template>${x}</template>`, (x: string) => "<p>Long. </p>".repeat(9000) + x]) {
+      const { env } = await company();
+      sites[at] = `<p>${"Book a visit. ".repeat(20)}</p>${wrap(was)}`;
+      const r = await page(env, { form: { ...US, go: "review" } });
+      assert.doesNotMatch(r.html, /Fix this first/, plain(r.html).slice(0, 2500));
+    }
+    const { env } = await company();
+    for (const evil of ["<a ".repeat(660_000), `<a ${"x".repeat(1900)}`.repeat(1000), `<a ${"href ".repeat(400)}`.repeat(990)]) {
+      sites[at] = evil;
+      const t0 = performance.now();
+      await readPage(env as any, ctx, at);
+      const ms = performance.now() - t0;
+      assert.ok(ms < 700, `${Math.round(ms)} ms`);
+    }
+  } finally {
+    sites[at] = was;
+  }
 });
 
 await test("filled in and left for 90 days: forgotten; one that waits for the carriers isn't", async () => {
