@@ -199,7 +199,7 @@ await test("/mcp/latest updateCompany setup: the whole plan, its line back; the 
   // A teammate (also when it says routine: only the owner's connection runs one); a scheduled run of the owner's
   assert.equal((await tool(bob[LATEST], LATEST, "updateCompany", { company: "canal-cuts", setup: ["booking"], source: "routine" })).isError, false);
   assert.equal(stored().setup_source, "teammate");
-  const team = await tool(bob[LATEST], LATEST, "updateCompany", { company: "canal-cuts", setup: ["booking", "socials"] });
+  const team = await tool(bob[LATEST], LATEST, "updateCompany", { company: "canal-cuts", setup: ["booking", { item: "socials", channels: [{ channel: "x", need: "personal" }] }] });
   assert.equal(team.isError, false, team.text);
   assert.equal(stored().setup_source, "teammate");
   const routine = await tool(ada[LATEST], LATEST, "updateCompany", { company: "canal-cuts", setup: ["booking", "ads"], source: "routine" });

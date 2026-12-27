@@ -343,12 +343,17 @@ export function planChange(v: unknown): { items: PlanItem[] | null } | { error: 
       if ("error" in ch) return ch;
       if (ch.channels.length) channels = ch.channels;
     }
+    // (socials is whose account per channel: the eval saw a shop's plan without them)
+    if (item === "socials" && !channels) return { error: SOCIALS_NEED_CHANNELS };
     items.push({ item, ...(why ? { why } : {}), ...(channels ? { channels } : {}) });
   }
   // (one way to take money: the eval saw both in a bakery's and a shop's plan)
   if (items.some((p) => p.item === "payments") && items.some((p) => p.item === "orders")) return { error: "setup: payments or orders, not both. payments: by Stripe; orders: only where Stripe takes no businesses" };
   return { items };
 }
+
+/** socials without its channels: refused (a stored one without them still reads, as one working account) */
+export const SOCIALS_NEED_CHANNELS = 'setup: socials needs its channels: {item: "socials", why, channels: [{channel, need, why}]}, need: personal, company-later, company or no (e.g. a salon\'s instagram: company; a SaaS founder\'s x: personal)';
 
 /** A stored plan, as far as it is still the menu's (an item since removed is
  *  left out; none left: the default); [] no plan; null: none */

@@ -240,7 +240,8 @@ await test("socials per channel: the network's facts, the AI's choice, where eac
   // planChange: channels on socials only, from the list, each once; personal where none exists reads as company
   const ok = planChange([{ item: "socials", why: "w", channels: [{ channel: "facebook", need: "personal", why: "a\nb" }, { channel: "x", need: "company-later" }] }]);
   assert.deepEqual(ok, { items: [{ item: "socials", why: "w", channels: [{ channel: "facebook", need: "company", why: "a b" }, { channel: "x", need: "company-later" }] }] });
-  assert.deepEqual(planChange([{ item: "socials", channels: [] }]), { items: [{ item: "socials" }] });
+  // socials without its channels: refused (a stored plan without them still reads)
+  for (const no of [["socials"], [{ item: "socials", why: "w" }], [{ item: "socials", channels: [] }], [{ item: "socials", channels: null }]]) assert.match((planChange(no) as any).error, /socials needs its channels/, JSON.stringify(no));
   assert.match((planChange([{ item: "booking", channels: [{ channel: "x", need: "personal" }] }]) as any).error, /only on socials/);
   assert.match((planChange([{ item: "socials", channels: [{ channel: "gbp", need: "company" }] }]) as any).error, /google-business is an item of its own/);
   assert.match((planChange([{ item: "socials", channels: [{ channel: "x", need: "personal" }, { channel: "x", need: "company" }] }]) as any).error, /x twice/);
