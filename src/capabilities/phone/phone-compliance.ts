@@ -19,6 +19,7 @@ import { twilio, twilioList, TwilioError, TWILIO_HOSTS, type TwilioCreds } from 
 import { ScopedFiles } from "../files/files";
 import { reserveDailyLimit } from "../../platform/caps";
 import { textingHelp } from "./texting";
+import { handedOver, NO_WORDS, textingRow } from "./texting-line";
 
 /** Trust Hub policies (Twilio's guides; the same in every account). */
 export const TRUST_POLICIES = {
@@ -44,13 +45,49 @@ export interface Rec {
   updated_at: string;
 }
 
+/** Kinds of a registration for US texting: Twilio's words about them can quote the business or its representative, so they
+ *  are read at Twilio when needed and not kept (/privacy); only the campaign's messaging service is */
+const TEXTING_KINDS = ["a2p_profile", "brand", "campaign", "service", "tollfree"];
+const APPROVED = ["APPROVED", "VERIFIED", "TWILIO_APPROVED", "twilio-approved"];
+
+/** A record's detail read back; one that was cut in the middle: what is left of use */
+export function detailOf(detail: string | null | undefined): Record<string, any> {
+  try {
+    const d = JSON.parse(detail || "{}");
+    return d && typeof d === "object" ? d : {};
+  } catch {
+    const service = /"service":"(MG[0-9a-f]{32})"/.exec(detail || "")?.[1];
+    return service ? { service } : {};
+  }
+}
+
+const MAX_DETAIL = 4000;
+/** The detail as JSON that fits: fewer errors, then shorter ones; never cut in the middle */
+export function fitDetail(detail: unknown): string {
+  let s = JSON.stringify(detail);
+  if (s.length <= MAX_DETAIL || !detail || typeof detail !== "object") return s.length <= MAX_DETAIL ? s : "{}";
+  const d = { ...(detail as Record<string, unknown>) };
+  for (const k of ["errors", "evaluation"]) {
+    while (s.length > MAX_DETAIL && Array.isArray(d[k]) && (d[k] as unknown[]).length > 1) {
+      d[k] = (d[k] as unknown[]).slice(0, -1);
+      s = JSON.stringify(d);
+    }
+  }
+  for (const max of [500, 100]) if (s.length > MAX_DETAIL) s = JSON.stringify(d, (_, v) => (typeof v === "string" ? v.slice(0, max) : v));
+  return s.length <= MAX_DETAIL ? s : JSON.stringify(typeof d.service === "string" ? { service: d.service } : {});
+}
+
 export async function save(db: D1Database, companyId: string, kind: string, sid: string, label: string, status: string | null, detail?: unknown): Promise<void> {
+  const ours = TEXTING_KINDS.includes(kind);
+  const service = (detail as { service?: unknown } | undefined)?.service;
+  const keep = ours ? (typeof service === "string" ? { service } : undefined) : detail;
+  // Nothing new: the detail stays, without Twilio's words of before once it is approved
   await db
     .prepare(
       `INSERT INTO phone_compliance (sid, company_id, kind, label, status, detail, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
-       ON CONFLICT(sid) DO UPDATE SET status = excluded.status, detail = COALESCE(excluded.detail, phone_compliance.detail), updated_at = excluded.updated_at`
+       ON CONFLICT(sid) DO UPDATE SET status = excluded.status, detail = COALESCE(excluded.detail, CASE WHEN ?8 THEN ${NO_WORDS.replace(/\bdetail\b/g, "phone_compliance.detail")} ELSE phone_compliance.detail END), updated_at = excluded.updated_at`
     )
-    .bind(sid, companyId, kind, label.slice(0, 120), status, detail === undefined ? null : JSON.stringify(detail).slice(0, 4000), nowIso())
+    .bind(sid, companyId, kind, label.slice(0, 120), status, keep === undefined ? null : fitDetail(keep), nowIso(), ours || APPROVED.includes(status ?? "") ? 1 : 0)
     .run();
 }
 
@@ -188,7 +225,7 @@ export async function refresh(creds: TwilioCreds, r: Rec): Promise<{ status: str
       return { status: x.status ?? null, detail: x.failure_reason || x.errors ? { failure: x.failure_reason, errors: x.errors } : undefined };
     }
     case "campaign": {
-      const service = (JSON.parse(r.detail || "{}") as { service?: string }).service;
+      const service: string | undefined = detailOf(r.detail).service ?? r.sid.split(":")[1];
       if (!service) return { status: r.status };
       const x = await twilio(creds, "GET", `${TWILIO_HOSTS.messaging}/Services/${service}/Compliance/Usa2p/${campaignSid(r.sid)}`);
       return { status: x.campaign_status ?? null, detail: { service, ...(x.errors?.length ? { errors: x.errors } : {}) } };
@@ -204,16 +241,22 @@ export async function refresh(creds: TwilioCreds, r: Rec): Promise<{ status: str
 
 async function status(env: PhoneEnv, companyId: string, creds: TwilioCreds) {
   const out: Record<string, unknown>[] = [];
+  const t = await textingRow(env.DB, companyId);
+  // Registered by the owner before: Twilio's words about it can quote them
+  const theirs = !!t && handedOver(t);
   for (const r of await records(env.DB, companyId)) {
     if (r.kind.startsWith("old_")) continue; // of a registration that ended (texting-line.ts)
     let s: { status: string | null; detail?: unknown } = { status: r.status };
     try {
       s = await refresh(creds, r);
-      await save(env.DB, companyId, r.kind, r.sid, r.label || r.kind, s.status, s.detail);
+      // The profile too: what Twilio says of it is shown, not kept
+      await save(env.DB, companyId, r.kind, r.sid, r.label || r.kind, s.status, r.kind === "profile" ? undefined : s.detail);
     } catch {
       // Twilio didn't answer: the last status seen
     }
-    out.push({ kind: r.kind, sid: r.sid, label: r.label, status: s.status, ...(s.detail ? { detail: s.detail } : r.detail ? { detail: JSON.parse(r.detail) } : {}), since: r.created_at.slice(0, 10) });
+    const before = TEXTING_KINDS.includes(r.kind) || APPROVED.includes(s.status ?? "") ? {} : detailOf(r.detail);
+    if (theirs && TEXTING_KINDS.includes(r.kind)) s = { status: s.status };
+    out.push({ kind: r.kind, sid: r.sid, label: r.label, status: s.status, ...(s.detail ? { detail: s.detail } : Object.keys(before).length ? { detail: before } : {}), since: r.created_at.slice(0, 10) });
   }
   return {
     texting: (await textingHelp(env, companyId)).texting,
@@ -367,10 +410,10 @@ export interface PutBundle {
 }
 
 /** Twilio's check of a bundle, then sent for review unless it was, or is a draft to keep. */
-async function sendBundle(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, kind: string, label: string, sid: string, url: string, policy: string, draft: boolean): Promise<PutBundle> {
+async function sendBundle(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, kind: string, label: string, sid: string, url: string, policy: string, draft: boolean, keep = true): Promise<PutBundle> {
   const ev = await twilio(creds, "POST", `${url}/Evaluations`, { PolicySid: policy });
   if (ev?.status && ev.status !== "compliant") {
-    await save(env.DB, row.company_id, kind, sid, label, "draft", { evaluation: ev.results });
+    await save(env.DB, row.company_id, kind, sid, label, "draft", keep ? { evaluation: ev.results } : undefined);
     return { sid, status: "draft", problems: ev.results ?? [] };
   }
   let status = (await twilio(creds, "GET", url)).status ?? null;
@@ -381,8 +424,9 @@ async function sendBundle(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCred
 
 /** The company's Trust Hub profile with these facts: made, or the one it has
  *  changed (a rejected one is sent again). f.address_sid: an address of its.
- *  label: what our record of it is called. */
-export async function putProfile(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, f: Record<string, string | string[]>, draft = false, label = String(f.business_name)): Promise<PutBundle> {
+ *  texting: for US texting, so our record has nothing of the business in it. */
+export async function putProfile(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, f: Record<string, string | string[]>, draft = false, texting = false): Promise<PutBundle> {
+  const label = texting ? "texting, business" : String(f.business_name);
   let sid = (await records(env.DB, row.company_id, "profile")).at(-1)?.sid;
   if (!sid) {
     const p = await twilio(creds, "POST", `${TWILIO_HOSTS.trusthub}/CustomerProfiles`, { FriendlyName: String(f.business_name).slice(0, 64), Email: await twilioMailTo(env, row), PolicySid: TRUST_POLICIES.secondaryProfile });
@@ -420,7 +464,7 @@ export async function putProfile(env: PhoneEnv, row: PhoneAccountRow, creds: Twi
     ],
     env.TWILIO_PRIMARY_PROFILE_SID ? [env.TWILIO_PRIMARY_PROFILE_SID] : []
   );
-  return sendBundle(env, row, creds, "profile", label, sid, url, TRUST_POLICIES.secondaryProfile, draft);
+  return sendBundle(env, row, creds, "profile", label, sid, url, TRUST_POLICIES.secondaryProfile, draft, !texting);
 }
 
 /** The A2P messaging profile on it (US texting: texting.ts). */

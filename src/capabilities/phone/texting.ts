@@ -29,10 +29,10 @@ import { open, seal } from "../../platform/secrets";
 import { escapeHtml } from "../../platform/types";
 import { companyCap, money, MICROS } from "../payments/wallet";
 import { activeAccount, availableUsd, buyNumber, emailOwner, liveNumbers, monthCharged, numberPrice, phoneAccount, searchNumbers, withMarkup, type PhoneAccountRow, type PhoneEnv, type PhoneNumberRow } from "./phone";
-import { bundleItems, campaignKey, putA2pProfile, putProfile, records, refresh, save, tollfreeDetail, twilioMailTo, type Rec } from "./phone-compliance";
+import { bundleItems, campaignKey, detailOf, putA2pProfile, putProfile, records, refresh, save, tollfreeDetail, twilioMailTo, type Rec } from "./phone-compliance";
 import { phoneHookBase, phoneOrigin } from "./phone-keys";
 import type { PhoneAppSettings } from "./phone-settings";
-import { handedOver, NEW_OWNER_SQL, retireSql, TEXTING_FACTS_NAME, textingRow, textingText, type TextingRoute, type TextingRow, type TextingStep } from "./texting-line";
+import { handedOver, NO_WORDS, NEW_OWNER_SQL, retireSql, TEXTING_FACTS_NAME, textingRow, textingText, type TextingRoute, type TextingRow, type TextingStep } from "./texting-line";
 import { twilio, twilioList, TwilioError, TWILIO_HOSTS, type TwilioCreds } from "./twilio";
 
 export const TEXTING_PATH = "/texting/register";
@@ -381,29 +381,56 @@ const DUE = `(state IN ${RUNNING} OR json_extract(data, '$.tell') IS NOT NULL)`;
 /** Ended here, not yet at Twilio */
 const LEFT = `kind IN ('old_campaign', 'old_service', 'old_tollfree') AND COALESCE(status, '') != 'deleted'`;
 /** ... and to delete there now (?1): after a try that failed, not before its next one (detail.next) */
-const SWEEP = `${LEFT} AND COALESCE(status, '') != 'SUSPENDED' AND COALESCE(json_extract(detail, '$.next'), '') <= ?1`;
+const SWEEP = `${LEFT} AND COALESCE(CASE WHEN json_valid(detail) THEN json_extract(detail, '$.next') END, '') <= ?1`;
+/** Stopped, but its records weren't set aside (textingTick does it again): what is there isn't a new registration's */
+const NOT_ASIDE = (t: string) => `(${t}.state = 'draft' AND EXISTS (SELECT 1 FROM phone_compliance c WHERE c.company_id = ${t}.company_id AND c.kind IN ('campaign', 'service', 'tollfree')))`;
 /** Tries without an answer (over a day) before it counts as refused */
 const SWEEP_TRIES = 9;
 /** Still not deleted after this long: the owner hears it */
 const ENDING_LONG_MS = 3 * DAY;
 
-export const factsOf = async (env: PhoneEnv, t: TextingRow | null): Promise<Facts | null> => {
+/** What the founder filled in and the texts made from it: sealed together until texting is on */
+const sealFilled = (env: PhoneEnv, companyId: string, facts: Facts, texts: Texts | null) => seal(env.BETTER_AUTH_SECRET, companyId, TEXTING_FACTS_NAME, JSON.stringify({ facts, texts }));
+const filled = async (env: PhoneEnv, t: TextingRow | null): Promise<{ facts: Facts; texts: Texts | null } | null> => {
   const v = t?.facts_sealed ? await open(env.BETTER_AUTH_SECRET, t.company_id, TEXTING_FACTS_NAME, t.facts_sealed) : null;
-  return v ? (JSON.parse(v) as Facts) : null;
+  return v ? JSON.parse(v) : null;
 };
-export const textsOf = (t: TextingRow | null): Texts | null => {
+export const factsOf = async (env: PhoneEnv, t: TextingRow | null): Promise<Facts | null> => (await filled(env, t))?.facts ?? null;
+/** Once texting is on the carriers have read them: not sealed any more */
+export const textsOf = async (env: PhoneEnv, t: TextingRow | null): Promise<Texts | null> => {
   const x = t ? (JSON.parse(t.texts || "{}") as Partial<Texts>) : {};
-  return x.description ? (x as Texts) : null;
+  return x.description ? (x as Texts) : ((await filled(env, t))?.texts ?? null);
 };
+
+/** Twilio's answer can quote what was filled in. That is kept sealed, so what we keep, mail or log of the answer names the field instead */
+export function unquoted(f: Facts, x?: Texts | null): (s: string) => string {
+  const esc = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const host = /^https:\/\/([^/]+)/.exec(f.website)?.[1].replace(/^www\./, "");
+  const digits = f.regNumber.replace(/[^A-Za-z0-9]/g, "");
+  const parts: [string, string, string][] = [
+    [f.legalName, "legal name", "gi"], [f.tradeName ?? "", "trade name", "gi"], [f.email, "email address", "gi"], [f.street, "street", "gi"], [host ?? "", "website", "gi"],
+    [`${f.firstName} ${f.lastName}`, "name", "gi"], [f.firstName, "first name", "g"], [f.lastName, "last name", "g"], [f.city, "city", "g"], [f.postal, "postal code", "gi"],
+    ...[f.about, f.consent ?? "", x?.description ?? "", x?.flow ?? "", x?.confirm ?? "", ...(x?.samples ?? [])].filter((v) => v.length >= 8).map((v): [string, string, string] => [v, "your text", "gi"])
+  ];
+  // Numbers as anyone writes them: with other separators or none, the tax number also without its country
+  const number = (v: string) => v.split("").map(esc).join("[\\s().-]*");
+  const all: [RegExp, string][] = [
+    ...[digits, digits.replace(/^[A-Za-z]+/, "")].filter((v) => v.length >= 4).map((v): [RegExp, string] => [new RegExp(number(v), "gi"), "[registration number]"]),
+    ...[f.phone, f.phone.slice(1)].filter((v) => v.length >= 6).map((v): [RegExp, string] => [new RegExp(number(v), "g"), "[phone number]"]),
+    ...parts.filter(([v]) => v.trim().length >= 2).sort((a, b) => b[0].length - a[0].length).map(([v, what, flags]): [RegExp, string] => [new RegExp(`(?<![\\p{L}\\p{N}])${esc(v.trim())}(?![\\p{L}\\p{N}])`, flags + "u"), `[${what}]`])
+  ];
+  return (s) => all.reduce((x, [re, by]) => x.replace(re, by), s);
+}
+/** An error for our own log: Twilio's by its numbers, never its words */
+export const brief = (e: unknown): string => (e instanceof TwilioError ? `Twilio ${e.status} ${e.code}` : String((e as Error)?.message || e).slice(0, 160));
 
 /** Keep what the founder typed (encrypted), so a closed page loses nothing. A registration under way is left as it is. */
 export async function keepDraft(env: PhoneEnv, companyId: string, userId: string, facts: Facts, texts: Texts | null, now = Date.now()): Promise<void> {
-  const sealed = await seal(env.BETTER_AUTH_SECRET, companyId, TEXTING_FACTS_NAME, JSON.stringify(facts));
   await env.DB.prepare(
-    `INSERT INTO phone_texting (company_id, user_id, route, state, step, facts_sealed, texts, next_at, created_at, updated_at) VALUES (?1, ?2, ?3, 'draft', 'number', ?4, ?5, ?6, ?6, ?6)
-     ON CONFLICT(company_id) DO UPDATE SET facts_sealed = excluded.facts_sealed, texts = excluded.texts, updated_at = excluded.updated_at WHERE phone_texting.state NOT IN ${RUNNING}`
+    `INSERT INTO phone_texting (company_id, user_id, route, state, step, facts_sealed, texts, next_at, created_at, updated_at) VALUES (?1, ?2, ?3, 'draft', 'number', ?4, '{}', ?5, ?5, ?5)
+     ON CONFLICT(company_id) DO UPDATE SET facts_sealed = excluded.facts_sealed, texts = '{}', updated_at = excluded.updated_at WHERE phone_texting.state NOT IN ${RUNNING}`
   )
-    .bind(companyId, userId, routeFor(facts, !!env.TWILIO_PRIMARY_PROFILE_SID), sealed, JSON.stringify(texts ?? {}), nowIso(now))
+    .bind(companyId, userId, routeFor(facts, !!env.TWILIO_PRIMARY_PROFILE_SID), await sealFilled(env, companyId, facts, texts), nowIso(now))
     .run();
 }
 
@@ -441,14 +468,13 @@ export async function startTexting(env: PhoneEnv, companyId: string, userId: str
     ending: old.ending,
     agreed: { onceUsd: q.onceUsd, monthlyUsd: q.monthlyUsd, at: nowIso(now), by: userId }
   };
-  const sealed = await seal(env.BETTER_AUTH_SECRET, companyId, TEXTING_FACTS_NAME, JSON.stringify(facts));
   const r = await env.DB.prepare(
-    `INSERT INTO phone_texting (company_id, user_id, route, state, step, facts_sealed, texts, data, next_at, created_at, updated_at) VALUES (?1, ?2, ?3, 'working', 'number', ?4, ?5, ?6, ?7, ?7, ?7)
-     ON CONFLICT(company_id) DO UPDATE SET user_id = excluded.user_id, route = excluded.route, state = 'working', step = 'number', problem = NULL, facts_sealed = excluded.facts_sealed, texts = excluded.texts,
+    `INSERT INTO phone_texting (company_id, user_id, route, state, step, facts_sealed, texts, data, next_at, created_at, updated_at) VALUES (?1, ?2, ?3, 'working', 'number', ?4, '{}', ?5, ?6, ?6, ?6)
+     ON CONFLICT(company_id) DO UPDATE SET user_id = excluded.user_id, route = excluded.route, state = 'working', step = 'number', problem = NULL, facts_sealed = excluded.facts_sealed, texts = '{}',
        data = excluded.data, next_at = excluded.next_at, lease = NULL, lease_until = NULL, updated_at = excluded.updated_at
-     WHERE phone_texting.state NOT IN ${RUNNING} AND (phone_texting.lease_until IS NULL OR phone_texting.lease_until < ?7)`
+     WHERE phone_texting.state NOT IN ${RUNNING} AND (phone_texting.lease_until IS NULL OR phone_texting.lease_until < ?6)`
   )
-    .bind(companyId, userId, q.route, sealed, JSON.stringify(texts), JSON.stringify(d), nowIso(now))
+    .bind(companyId, userId, q.route, await sealFilled(env, companyId, facts, texts), JSON.stringify(d), nowIso(now))
     .run();
   return r.meta.changes ? { ok: true } : no("It is under way already.");
 }
@@ -483,10 +509,12 @@ interface Run {
   row: PhoneAccountRow;
   creds: TwilioCreds;
   now: number;
+  /** Takes what was filled in out of Twilio's words */
+  hide?: (s: string) => string;
 }
 
 /** Every write of a run: only while the lease is still its own (which it makes longer). */
-async function put(r: Run, sets: Partial<Pick<TextingRow, "state" | "step" | "problem" | "facts_sealed" | "next_at" | "updated_at">> = {}): Promise<void> {
+async function put(r: Run, sets: Partial<Pick<TextingRow, "state" | "step" | "problem" | "facts_sealed" | "texts" | "next_at" | "updated_at">> = {}): Promise<void> {
   const all = { updated_at: nowIso(r.now), ...sets, data: JSON.stringify(r.d), lease_until: nowIso(Date.now() + LEASE_MS) };
   const keys = Object.keys(all);
   const w = await r.env.DB.prepare(`UPDATE phone_texting SET ${keys.map((k) => `${k} = ?`).join(", ")} WHERE company_id = ? AND lease = ?`)
@@ -526,7 +554,7 @@ export async function advanceTexting(env: PhoneEnv, companyId: string, now = Dat
     }
   } catch (e) {
     if (e instanceof Lost) return;
-    wait = await failed(r, e).catch((x) => (x instanceof Lost || console.error("texting: stop not kept", companyId, String(x).slice(0, 120)), 15 * MIN));
+    wait = await failed(r, e).catch((x) => (x instanceof Lost || console.error("texting: stop not kept", companyId, brief(x)), 15 * MIN));
   }
   const later = await mail(r).catch(() => HOUR);
   await env.DB.prepare(`UPDATE phone_texting SET lease = NULL, lease_until = NULL, next_at = ? WHERE company_id = ? AND lease = ?`).bind(nowIso(now + Math.min(wait, later)), t.company_id, lease).run();
@@ -536,12 +564,13 @@ export async function advanceTexting(env: PhoneEnv, companyId: string, now = Dat
  *  time; after a day we and the founder are told). How long to wait. */
 async function failed(r: Run, e: unknown): Promise<number> {
   const co = r.t.company_id;
-  const code = e instanceof TwilioError ? `${e.status} ${e.code}` : String((e as Error)?.message || e).slice(0, 160);
+  const code = brief(e);
   // On already: a step that adds something to it doesn't turn it off
   if (isRefusal(e) && r.t.state !== "live") {
     console.error("texting: step refused", co, r.t.step, code);
     e = refused(e, "Twilio, which registers it with the carriers, refused a step");
   }
+  if (e instanceof Fix && r.hide) e = new Fix(r.hide(e.say), e.whose, r.hide(e.detail));
   if (e instanceof Fix || e instanceof Short) {
     if (e instanceof Fix && e.whose !== "founder")
       await alertOwner(r.env, `texting-refused:${co}`, "Texting US numbers: Twilio refused a step", `<p>Company ${escapeHtml(co)}, step ${r.t.step}: ${escapeHtml(e.detail.slice(0, 600))}</p><p>${e.whose === "ours" ? "This is ours to fix. The owner was told that it isn't about their answers and that they hear from us." : "The owner was told to look at their answers; it may be ours to fix."}</p>`);
@@ -571,33 +600,38 @@ export async function newOwner(env: PhoneEnv, t: TextingRow, now = Date.now()): 
 /** Every 15 minutes (worker.ts), one company after the other: Twilio takes one brand or campaign call a second. */
 export async function textingTick(env: PhoneEnv, now = Date.now()): Promise<number> {
   const { results } = await env.DB.prepare(`SELECT company_id FROM phone_texting WHERE ${DUE} AND next_at <= ? ORDER BY next_at LIMIT ?`).bind(nowIso(now), PER_TICK).all<{ company_id: string }>();
-  for (const { company_id } of results ?? []) await advanceTexting(env, company_id, now).catch((e) => console.error("texting: run failed", company_id, String(e).slice(0, 160)));
+  for (const { company_id } of results ?? []) await advanceTexting(env, company_id, now).catch((e) => console.error("texting: run failed", company_id, brief(e)));
   // Ended registrations that still have a fee at Twilio
   const { results: old } = await env.DB.prepare(
     `SELECT company_id FROM phone_compliance WHERE ${SWEEP}
-     UNION SELECT t.company_id FROM phone_texting t WHERE json_extract(t.data, '$.ending.at') IS NOT NULL AND json_extract(t.data, '$.tell') IS NULL
-       AND (NOT EXISTS (SELECT 1 FROM phone_compliance c WHERE c.company_id = t.company_id AND ${LEFT}) OR (json_extract(t.data, '$.ending.at') < ?2 AND json_extract(t.data, '$.ending.told') IS NULL)) LIMIT ?3`
+     UNION SELECT t.company_id FROM phone_texting t WHERE json_extract(t.data, '$.ending.at') IS NOT NULL AND (json_extract(t.data, '$.tell') IS NULL OR ${NOT_ASIDE("t")})
+       AND (${NOT_ASIDE("t")} OR NOT EXISTS (SELECT 1 FROM phone_compliance c WHERE c.company_id = t.company_id AND ${LEFT}) OR (json_extract(t.data, '$.ending.at') < ?2 AND json_extract(t.data, '$.ending.told') IS NULL)) LIMIT ?3`
   )
     .bind(nowIso(now), now - ENDING_LONG_MS, PER_TICK)
     .all<{ company_id: string }>();
   for (const { company_id } of old ?? []) {
     const a = await activeAccount(env, company_id).catch(() => null);
     if (!a || "error" in a) continue;
-    const gone = await sweep(env, company_id, a.creds, now).catch((e) => (console.error("texting: sweep failed", company_id, String(e).slice(0, 160)), false));
+    // Set aside first what a stop that broke off left behind
+    await env.DB.prepare(`${retireSql(false)} AND EXISTS (SELECT 1 FROM phone_texting t WHERE t.company_id = ?2 AND t.state = 'draft' AND json_extract(t.data, '$.ending.at') IS NOT NULL)`).bind(null, company_id, nowIso(now)).run().catch((e) => console.error("texting: not set aside", company_id, brief(e)));
+    const gone = await sweep(env, company_id, a.creds, now).catch((e) => (console.error("texting: sweep failed", company_id, brief(e)), false));
     await (async () => {
       // Not stopped by this owner (a handover): they hear about its fee too
       const stuck = gone ? undefined : await stuckAt(env, company_id, now);
       if (stuck) await env.DB.prepare(`UPDATE phone_texting SET data = json_set(data, '$.ending', json(?2)) WHERE company_id = ?1 AND json_extract(data, '$.ending') IS NULL AND (lease_until IS NULL OR lease_until < ?3)`).bind(company_id, JSON.stringify(stuck), nowIso(Date.now())).run();
       await tellEnding(env, company_id, gone, now);
-    })().catch((e) => console.error("texting: ending not kept", company_id, String(e).slice(0, 160)));
+    })().catch((e) => console.error("texting: ending not kept", company_id, brief(e)));
   }
   // What was filled in and left: forgotten. Waiting for credit all that time: from their yes
   const cut = nowIso(now - FACTS_KEEP_DAYS * DAY);
-  await env.DB.prepare(
-    `UPDATE phone_texting SET facts_sealed = NULL, texts = '{}' WHERE facts_sealed IS NOT NULL AND ((state IN ('draft', 'fix') AND updated_at < ?1) OR (state = 'wallet' AND json_extract(data, '$.agreed.at') < ?1))`
-  )
-    .bind(cut)
-    .run();
+  const left = `facts_sealed IS NOT NULL AND ((state IN ('draft', 'fix') AND updated_at < ?1) OR (state = 'wallet' AND json_extract(data, '$.agreed.at') < ?1))`;
+  // With what Twilio and we said about it; its records keep what stopping needs
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE phone_compliance SET detail = ${NO_WORDS} WHERE detail IS NOT NULL AND ${OF_TEXTING} AND company_id IN (SELECT company_id FROM phone_texting WHERE ${left})`).bind(cut),
+    env.DB.prepare(`UPDATE phone_texting SET facts_sealed = NULL, texts = '{}', problem = CASE WHEN state = 'draft' THEN NULL ELSE ?2 END, data = json_remove(data, '$.tell') WHERE ${left}`).bind(cut, `What you filled in was forgotten after ${FACTS_KEEP_DAYS} days. Fill in the page again.`),
+    // It was on and the carriers stopped it: nothing filled in is here any more, only their words
+    env.DB.prepare(`UPDATE phone_texting SET problem = substr(problem, 1, instr(problem, ' They said: ') - 1), data = json_remove(data, '$.tell') WHERE state = 'fix' AND updated_at < ?1 AND instr(problem, ' They said: ') > 0`).bind(cut)
+  ]);
   return results?.length ?? 0;
 }
 
@@ -632,7 +666,7 @@ async function mail(r: Run): Promise<number> {
 
 /** What Twilio doesn't delete, since now, and whether a monthly fee goes on with it; undefined when it is only tried again soon */
 async function stuckAt(env: PhoneEnv, companyId: string, now: number): Promise<Data["ending"]> {
-  const x = await env.DB.prepare(`SELECT COUNT(*) AS n, MAX(kind = 'old_campaign') AS fee FROM phone_compliance WHERE company_id = ? AND ${LEFT} AND status = 'refused'`).bind(companyId).first<{ n: number; fee: number | null }>();
+  const x = await env.DB.prepare(`SELECT COUNT(*) AS n, MAX(kind = 'old_campaign') AS fee FROM phone_compliance WHERE company_id = ? AND ${LEFT} AND status IN ('refused', 'SUSPENDED')`).bind(companyId).first<{ n: number; fee: number | null }>();
   return x?.n ? { at: now, fee: !!x.fee } : undefined;
 }
 
@@ -643,9 +677,10 @@ async function tellEnding(env: PhoneEnv, companyId: string, gone: boolean, now: 
   const x = dataOf(await textingRow(env.DB, companyId)).ending;
   if (!x || (!gone && (x.told || now - x.at < ENDING_LONG_MS))) return;
   const fee = money(cents(TEXTING_FEES.monthly));
+  const held = !gone && !!(await env.DB.prepare(`SELECT 1 AS x FROM phone_compliance WHERE company_id = ? AND ${LEFT} AND status = 'SUSPENDED' LIMIT 1`).bind(companyId).first());
   const tell: Data["tell"] = gone
     ? { key: `ended:${x.at}`, subject: "Texting US numbers: the old registration has ended", lines: [`The registration that was stopped is now deleted at Twilio${x.fee ? `, and with it its ${fee} a month has ended` : ""}.`], at: now }
-    : { key: `ending:${x.at}`, subject: "Texting US numbers: the old registration hasn't ended yet", lines: [`Twilio still hasn't deleted the registration that was stopped on ${nowIso(x.at).slice(0, 10)}${x.fee ? `, so its ${fee} a month goes on` : ""}.`, "", "You don't have to do anything: we were told, it is tried again every day, and we mail you when it has ended."], at: now };
+    : { key: `ending:${x.at}`, subject: "Texting US numbers: the old registration hasn't ended yet", lines: held ? [`The carriers suspended the registration that was stopped on ${nowIso(x.at).slice(0, 10)}, so it can't be deleted at Twilio${x.fee ? `, and its ${fee} a month goes on` : ""}.`, "", "Our support was told and can ask Twilio about it. We look every day, and mail you when it has ended."] : [`Twilio still hasn't deleted the registration that was stopped on ${nowIso(x.at).slice(0, 10)}${x.fee ? `, so its ${fee} a month goes on` : ""}.`, "", "You don't have to do anything: we were told, it is tried again every day, and we mail you when it has ended."], at: now };
   await env.DB.prepare(
     `UPDATE phone_texting SET data = json_set(data, '$.tell', json(?2)), next_at = ?3
      WHERE company_id = ?1 AND json_extract(data, '$.ending.at') = ?4 AND json_extract(data, '$.tell') IS NULL AND (lease_until IS NULL OR lease_until < ?5)`
@@ -681,9 +716,10 @@ async function stop(r: Run, e: Fix | Short): Promise<void> {
 }
 
 async function steps(r: Run): Promise<number> {
-  const facts = await factsOf(r.env, r.t);
-  if (!facts) throw new Fix("What you filled in can't be read any more. Please fill in the page again.");
-  const texts = textsOf(r.t)!;
+  const mine = await filled(r.env, r.t);
+  if (!mine?.texts) throw new Fix("What you filled in isn't here any more. Please fill in the page again.");
+  const { facts, texts } = mine;
+  r.hide = unquoted(facts, texts);
   const order: TextingStep[] = r.t.route === "local" ? ["number", "business", "brand", "campaign"] : ["number", "review"];
   for (let i = Math.max(0, order.indexOf(r.t.step)); i < order.length; i++) {
     if (r.t.step !== order[i] || r.t.state !== "working") await put(r, { step: order[i], state: "working", problem: null });
@@ -691,16 +727,16 @@ async function steps(r: Run): Promise<number> {
     if (n !== "next") return n.waitMs;
   }
   const others = (await liveNumbers(r.env.DB, r.t.company_id)).some((x) => x.sid !== r.d.numberSid);
-  toTell(r, `live:${r.d.agreed?.at ?? ""}`, others ? "The carriers said yes to your texts: one step left" : "You can text US numbers now", [`The carriers said yes: your company can text US numbers from ${r.d.number}.`, "", ...appStep(r, others)]);
-  // Live: what the founder filled in is at Twilio, so not here any more
-  await put(r, { state: "live", step: "done", problem: null, facts_sealed: null });
+  toTell(r, `live:${r.d.agreed?.at ?? ""}`, others ? "The carriers said yes to your texts: one step left" : "You can text US numbers now", [`The carriers said yes: your company can text US numbers from ${r.d.number}.`, "", ...appStep(r, others, texts)]);
+  // Live: what the founder filled in is at Twilio, so not here any more; the texts the carriers read stay
+  await put(r, { state: "live", step: "done", problem: null, facts_sealed: null, texts: JSON.stringify(texts) });
   return 24 * 60 * MIN;
 }
 
 /** What is left to do once the carriers know the number: the phone app texts
  *  from the number in its own settings, which we don't change for them */
-function appStep(r: Run, others: boolean): string[] {
-  const confirm = textsOf(r.t)?.confirm;
+function appStep(r: Run, others: boolean, texts: Texts | null): string[] {
+  const confirm = texts?.confirm;
   return [
     others ? `One step left. Your phone app sends from the number in its settings, and US carriers refuse texts from any other number than ${r.d.number}.` : "Before the first text, let your AI check the phone app.",
     `Ask your AI: “Make our phone app send its texts from ${r.d.number}${confirm ? `, and confirm to new people with: ${confirm}` : ""}”.`,
@@ -788,10 +824,15 @@ function evaluationSays(results: unknown): string {
 /** The business and who represents it, at Twilio. Free. */
 async function business(r: Run, f: Facts): Promise<Next> {
   const at = { CustomerName: f.legalName, Street: f.street, City: f.city, Region: f.region, PostalCode: f.postal };
-  const label = `texting, ${f.country}`;
-  const old = (await records(r.env.DB, r.t.company_id, "address")).find((x) => x.label === label);
+  const label = "texting, address";
+  let old = last((await records(r.env.DB, r.t.company_id, "address")).filter((x) => x.label === label));
   const url = `${TWILIO_HOSTS.api}/Accounts/${r.creds.user}/Addresses`;
   try {
+    // An address can't move to another country: then a new one
+    const at0 = old && (await twilio(r.creds, "GET", `${url}/${old.sid}.json`).catch((e) => {
+      if (!(e instanceof TwilioError && e.status === 404)) throw e;
+    }));
+    if (at0?.iso_country !== f.country) old = undefined;
     const a = await twilio(r.creds, "POST", old ? `${url}/${old.sid}.json` : `${url}.json`, old ? at : { ...at, IsoCountry: f.country, FriendlyName: f.legalName.slice(0, 64) });
     await save(r.env.DB, r.t.company_id, "address", a.sid, label, a.validated ? "validated" : "not validated");
     const n = brandNumber(f);
@@ -811,7 +852,7 @@ async function business(r: Run, f: Facts): Promise<Next> {
       rep_job_position: f.role,
       address_sid: a.sid
       // Our record without the name: what they filled in is forgotten after 90 days (/privacy)
-    }, false, "texting, business");
+    }, false, true);
     // Non-profit is a US thing at the carriers
     const m = p.problems ? p : await putA2pProfile(r.env, r.row, r.creds, p.sid, f.kind === "nonprofit" && f.country === "US" ? "non-profit" : "private");
     if (m.problems) throw notTaken("The business details aren't complete for the carriers.", evaluationSays(m.problems), "founder");
@@ -824,12 +865,14 @@ async function business(r: Run, f: Facts): Promise<Next> {
 const NOT_YOU = "It isn't about your answers.";
 /** Twilio said no to what was sent (not a hiccup): the founder reads why, and we hear it too. */
 function refused(e: unknown, what: string): unknown {
-  return isRefusal(e) ? notTaken(`${what}:`, e.message.replace(/^Twilio: /, ""), "maybe") : e;
+  return isRefusal(e) ? notTaken(`${what}:`, e.message.replace(/^Twilio: /, ""), "maybe", undefined, brief(e)) : e;
 }
 /** A no about our primary profile, or the profile's id we send, is ours to solve; the company's own customer profile holds what the founder filled in */
 const OUR_SIDE = /primary[ _-](customer[ _-]|business[ _-])?(profile|bundle)|CustomerProfile(Bundle)?Sid\b/i;
-function notTaken(what: string, why: string, whose: "founder" | "maybe", say = `${what} ${why}`.trim()): Fix {
-  return OUR_SIDE.test(why) ? new Fix(`Twilio can't take your registration right now, because of something in our account there. ${NOT_YOU}`, "ours", `${what} ${why} Write to the owner when it is solved, so they say yes again on the page.`) : new Fix(say, whose);
+function notTaken(what: string, why: string, whose: "founder" | "maybe", say = `${what} ${why}`.trim(), code = ""): Fix {
+  // For us without Twilio's words: they can quote what was filled in
+  const ref = [what.replace(/:$/, "."), code && `${code}.`].filter(Boolean).join(" ");
+  return OUR_SIDE.test(why) ? new Fix(`Twilio can't take your registration right now, because of something in our account there. ${NOT_YOU}`, "ours", `${ref} It is about our own profile in Twilio's console. Write to the owner when it is solved, so they say yes again on the page.`) : new Fix(say, whose, `${ref} Twilio's words went to the owner; its console has them too.`);
 }
 
 /** The company's monthly limit, looked at again before each cost: over it the whole phone would stop */
@@ -876,7 +919,7 @@ async function made(r: Run): Promise<void> {
 }
 
 const errorsIn = (detail: string | null | undefined): string[] => {
-  const d = JSON.parse(detail || "{}") as { failure?: unknown; errors?: any[]; edit?: boolean };
+  const d = detailOf(detail) as { failure?: unknown; errors?: any[]; edit?: boolean };
   const list = [...(Array.isArray(d.errors) ? d.errors : []).map((e) => (typeof e === "string" ? e : e?.description || e?.reason || e?.message || (e?.fields?.length ? `Check: ${e.fields.join(", ")}` : ""))), ...(typeof d.failure === "string" ? [d.failure] : [])];
   return [...new Set(list.map((x) => String(x || "").trim()).filter(Boolean))].slice(0, 5);
 };
@@ -916,7 +959,8 @@ async function fresh(r: Run, rec: Rec): Promise<Rec | null> {
   try {
     const s = await refresh(r.creds, rec);
     await save(r.env.DB, r.t.company_id, rec.kind, rec.sid, rec.label || rec.kind, s.status, s.detail);
-    return { ...rec, status: s.status, detail: s.detail === undefined ? rec.detail : JSON.stringify(s.detail) };
+    // Twilio's words for this run only: save() doesn't keep them
+    return { ...rec, status: s.status, detail: s.detail === undefined ? null : JSON.stringify(s.detail) };
   } catch (e) {
     if (!(e instanceof TwilioError && e.status === 404)) throw e;
     await r.env.DB.prepare(`DELETE FROM phone_compliance WHERE company_id = ? AND sid = ?`).bind(r.t.company_id, rec.sid).run();
@@ -1005,7 +1049,7 @@ async function campaign(r: Run, f: Facts, x: Texts): Promise<Next> {
   const say = { Description: x.description, MessageFlow: x.flow, MessageSamples: x.samples, HasEmbeddedLinks: links, HasEmbeddedPhone: x.samples.some((s) => /\+?\d[\d\s().-]{8,}\d/.test(s)) };
   const pages = { PrivacyPolicyUrl: f.privacyUrl, TermsAndConditionsUrl: f.termsUrl };
   if (rec?.status === "FAILED" && r.d.again === "campaign") {
-    const [sid, svc] = rec.sid.includes(":") ? rec.sid.split(":") : [rec.sid, (JSON.parse(rec.detail || "{}") as { service?: string }).service ?? ""];
+    const [sid, svc] = rec.sid.includes(":") ? rec.sid.split(":") : [rec.sid, (detailOf(rec.detail)).service ?? ""];
     const url = `${TWILIO_HOSTS.messaging}/Services/${svc}/Compliance/Usa2p/${sid}`;
     try {
       // Changed in place: no new fee. Twilio opens this per account (a private beta, 27 Dec 2026)
@@ -1092,7 +1136,7 @@ async function review(r: Run, f: Facts, x: Texts): Promise<Next> {
   };
   try {
     if (rec?.status === "TWILIO_REJECTED" && r.d.again === "review") {
-      if ((JSON.parse(rec.detail || "{}") as { edit?: boolean }).edit) {
+      if (detailOf(rec.detail).edit) {
         const v = await twilio(r.creds, "POST", `${url}/${rec.sid}`, { ...form, EditReason: "Corrected by the business" });
         await keep({ ...v, sid: rec.sid, status: v.status === "TWILIO_REJECTED" ? "PENDING_REVIEW" : v.status });
         r.d.again = undefined;
@@ -1139,19 +1183,21 @@ async function watch(r: Run): Promise<number> {
     if (!other) throw new Fix(`The number ${r.d.number ?? "for your texts"} isn't the company's any more, so texting US numbers is off. ${r.t.route === "local" ? "The registration with the carriers still costs its monthly fee. Pick a new number and say yes again, or stop the registration on the page." : "Pick a new number and say yes again, or leave it off."}`);
     const was = r.d.number;
     Object.assign(r.d, { number: other.number, numberSid: other.sid });
-    toTell(r, `live:${r.d.agreed?.at ?? ""}:${other.sid}`, "Your texts to US numbers need another number: one step left", [`The number ${was ?? "for your texts"} isn't the company's any more. ${other.number} takes over: the carriers' yes counts for it too.`, "", ...appStep(r, true)]);
+    toTell(r, `live:${r.d.agreed?.at ?? ""}:${other.sid}`, "Your texts to US numbers need another number: one step left", [`The number ${was ?? "for your texts"} isn't the company's any more. ${other.number} takes over: the carriers' yes counts for it too.`, "", ...appStep(r, true, await textsOf(r.env, r.t))]);
     await put(r);
   }
   const rec = last((await records(r.env.DB, r.t.company_id, r.t.route === "local" ? "campaign" : "tollfree")).filter((x) => r.t.route === "local" || x.label?.includes(r.d.numberSid!)));
   const now = rec ? await fresh(r, rec) : null;
   const ended = !now || ["FAILED", "SUSPENDED", "TWILIO_REJECTED"].includes(now.status ?? "");
-  if (ended) throw new Fix(rejection(STOPPED, now?.detail));
+  // Of the owner before: their words aren't for the new one
+  if (ended) throw new Fix(handedOver(r.t) ? `${STOPPED} It was registered by the owner before you.` : rejection(STOPPED, now?.detail));
   if (r.t.route === "local") await service(r);
   return 24 * 60 * MIN;
 }
 
 // ---------- The end of a registration ----------
 
+const OF_TEXTING = `(kind IN ('profile', 'a2p_profile', 'brand', 'campaign', 'service', 'tollfree') OR (kind = 'address' AND label LIKE 'texting, %'))`;
 const retired = (env: PhoneEnv, companyId: string, who: boolean, now: number) =>
   env.DB.prepare(retireSql(who)).bind(null, companyId, nowIso(now)).run();
 
@@ -1174,15 +1220,15 @@ export async function stopTexting(env: PhoneEnv, companyId: string, userId: stri
   const fee = !!d.ending?.fee || d.attempt?.what === "campaign" || (await records(env.DB, companyId, "campaign")).length > 0;
   const ending: Data["ending"] = { at: d.ending?.at ?? now, fee };
   const data = { ending, paid: d.paid, allowed: d.paid, handed: d.handed, cut: who ? at : d.cut, attempt: d.attempt?.what === "brand" && !who ? d.attempt : undefined };
-  const w = await env.DB.prepare(
-    `UPDATE phone_texting SET state = 'draft', step = 'number', problem = NULL, data = ?3, lease = NULL, lease_until = NULL, updated_at = ?4 WHERE company_id = ?1 AND state != 'draft' AND updated_at = ?2 AND (lease_until IS NULL OR lease_until < ?5)`
-  )
-    .bind(companyId, t.updated_at, JSON.stringify(data), at, nowIso(Date.now()))
-    .run();
+  // Both or neither: a registration that is off here with its records in use would never end at Twilio
+  const free = `t.company_id = ?2 AND t.state != 'draft' AND t.updated_at = ?4 AND (t.lease_until IS NULL OR t.lease_until < ?5)`;
+  const [, w] = await env.DB.batch([
+    env.DB.prepare(`${retireSql(who)} AND EXISTS (SELECT 1 FROM phone_texting t WHERE ${free})`).bind(null, companyId, at, t.updated_at, nowIso(Date.now())),
+    env.DB.prepare(`UPDATE phone_texting AS t SET state = 'draft', step = 'number', problem = NULL, data = ?1, lease = NULL, lease_until = NULL, updated_at = ?3 WHERE ${free}`).bind(JSON.stringify(data), companyId, at, t.updated_at, nowIso(Date.now()))
+  ]);
   if (!w.meta.changes) return no("It is working on it right now. Try again in a few minutes.");
-  await retired(env, companyId, who, now);
   // Twilio not answering, or saying no: the tick goes on, and mails the owner when it is gone
-  const gone = await sweep(env, companyId, a.creds, now).catch((e) => (console.error("texting: sweep later", companyId, String(e).slice(0, 160)), false));
+  const gone = await sweep(env, companyId, a.creds, now).catch((e) => (console.error("texting: sweep later", companyId, brief(e)), false));
   if (gone) await env.DB.prepare(`UPDATE phone_texting SET data = json_remove(data, '$.ending') WHERE company_id = ? AND json_extract(data, '$.ending.at') = ?`).bind(companyId, ending.at).run();
   return { ok: true, gone, fee };
 }
@@ -1200,11 +1246,26 @@ async function sweep(env: PhoneEnv, companyId: string, creds: TwilioCreds, now: 
     });
   for (const rec of results ?? []) {
     let status: string | null = "deleted";
-    const d = JSON.parse(rec.detail || "{}") as { service?: string; tries?: number; next?: string };
+    const d = detailOf(rec.detail) as { service?: string; tries?: number; next?: string };
+    // The carriers hold it: not deletable. Looked at once a day, and deleted once they let it go
+    if (rec.status === "SUSPENDED") {
+      const s = await refresh(creds, { ...rec, kind: rec.kind.slice(4) }).catch((e) => ({ status: e instanceof TwilioError && e.status === 404 ? "deleted" : "SUSPENDED" }));
+      if (s.status === "SUSPENDED" || s.status === "deleted") {
+        if (s.status === "SUSPENDED") {
+          d.next = nowIso(now + DAY);
+          await alertOwner(env, `texting-sweep:${companyId}`, "Texting US numbers: a stopped registration is suspended at Twilio", `<p>Company ${escapeHtml(companyId)}, ${rec.kind.slice(4)} ${escapeHtml(rec.sid)}: it can't be deleted while the carriers hold it, and a campaign costs its monthly fee until then. Ask Twilio's support.</p>`, 7 * DAY);
+        }
+        await env.DB.prepare(`UPDATE phone_compliance SET status = ?, detail = ?, updated_at = ? WHERE company_id = ? AND sid = ?`).bind(s.status, JSON.stringify(d), nowIso(now), companyId, rec.sid).run();
+        continue;
+      }
+      rec.status = s.status;
+    }
     try {
       if (rec.kind === "old_tollfree") await drop(`${TWILIO_HOSTS.messaging}/Tollfree/Verifications/${rec.sid}`);
       else if (rec.kind === "old_campaign") {
-        const [sid, svc] = rec.sid.includes(":") ? rec.sid.split(":") : [rec.sid, d.service ?? ""];
+        const [sid, svc] = rec.sid.includes(":") ? rec.sid.split(":") : [rec.sid, d.service];
+        // Else Twilio's 404 on a wrong address would look like "gone"
+        if (!svc) throw new Error("its messaging service isn't known");
         await drop(`${TWILIO_HOSTS.messaging}/Services/${svc}/Compliance/Usa2p/${sid}`);
       } else {
         const url = `${TWILIO_HOSTS.messaging}/Services/${rec.sid}`;
@@ -1220,12 +1281,12 @@ async function sweep(env: PhoneEnv, companyId: string, creds: TwilioCreds, now: 
       const no = e instanceof TwilioError && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429;
       status = no || d.tries >= SWEEP_TRIES ? "refused" : rec.status;
       d.next = nowIso(now + (status === "refused" ? DAY : Math.min(6 * HOUR, 15 * MIN * 2 ** (d.tries - 1))));
-      console.error("texting: not deleted", companyId, rec.kind, d.tries, String(e).slice(0, 160));
-      if (status === "refused") await alertOwner(env, `texting-sweep:${companyId}`, "Texting US numbers: a stopped registration is still at Twilio", `<p>Company ${escapeHtml(companyId)}, ${rec.kind.slice(4)} ${escapeHtml(rec.sid)}: ${escapeHtml(String((e as Error)?.message || e).slice(0, 300))}</p><p>A campaign costs its monthly fee until it is deleted. It is tried again every day; if that keeps failing, do it in Twilio's console.</p>`, 7 * DAY);
+      console.error("texting: not deleted", companyId, rec.kind, d.tries, brief(e));
+      if (status === "refused") await alertOwner(env, `texting-sweep:${companyId}`, "Texting US numbers: a stopped registration is still at Twilio", `<p>Company ${escapeHtml(companyId)}, ${rec.kind.slice(4)} ${escapeHtml(rec.sid)}: ${escapeHtml(brief(e))}</p><p>A campaign costs its monthly fee until it is deleted. It is tried again every day; if that keeps failing, do it in Twilio's console.</p>`, 7 * DAY);
     }
     await env.DB.prepare(`UPDATE phone_compliance SET status = ?, detail = ?, updated_at = ? WHERE company_id = ? AND sid = ?`).bind(status, JSON.stringify(d), nowIso(now), companyId, rec.sid).run();
   }
-  return !(await env.DB.prepare(`SELECT 1 AS x FROM phone_compliance WHERE company_id = ? AND ${LEFT} LIMIT 1`).bind(companyId).first());
+  return !(await env.DB.prepare(`SELECT 1 AS x WHERE EXISTS (SELECT 1 FROM phone_compliance WHERE company_id = ?1 AND ${LEFT}) OR EXISTS (SELECT 1 FROM phone_texting t WHERE t.company_id = ?1 AND ${NOT_ASIDE("t")})`).bind(companyId).first());
 }
 
 // ---------- What the page and the founder's AI see ----------

@@ -27,7 +27,7 @@ import { companyOf, sameOrigin } from "./whatsapp-signup";
 import { handedOver, textingRow, textingText, numberOf, type TextingRow } from "./texting-line";
 import {
   FACTS_KEEP_DAYS, INDUSTRIES, KINDS, OPT_INS, PRIVACY_WORDS, ROLES, TEXTING_PATH, USES, VOLUMES,
-  TEXTING_FEES, advanceTexting, cents, consentLacks, consentWords, draftTexts, factsOf, holdsWords, keepDraft, knownFacts, newOwner, quoteTexting, readFacts, readTexts, startTexting, stopTexting, textsOf,
+  TEXTING_FEES, advanceTexting, brief, cents, consentLacks, consentWords, draftTexts, factsOf, holdsWords, keepDraft, knownFacts, newOwner, quoteTexting, readFacts, readTexts, startTexting, stopTexting, textsOf,
   type Facts, type Quote, type Texts
 } from "./texting";
 
@@ -112,7 +112,7 @@ export async function handleTextingPage(request: Request, env: Env, ctx: Executi
     await keepDraft(penv, companyId, userId, facts, texts);
     const r = await startTexting(penv, companyId, userId, facts, texts, Number(field("cents")) || 0);
     if (!r.ok) return review(facts, texts, r.error, 409);
-    ctx.waitUntil(advanceTexting(penv, companyId).catch((e) => console.error("texting: first run failed", companyId, String(e).slice(0, 120))));
+    ctx.waitUntil(advanceTexting(penv, companyId).catch((e) => console.error("texting: first run failed", companyId, brief(e))));
     return new Response(null, { status: 303, headers: { Location: `${TEXTING_PATH}?company=${encodeURIComponent(companyId)}`, "Cache-Control": "no-store" } });
   }
 
@@ -128,7 +128,7 @@ export async function handleTextingPage(request: Request, env: Env, ctx: Executi
   if (Object.keys(errors).length) return html(formHTML(title, facts, errors, t), 400);
   // Their own words from before stay, unless what they are about changed
   const old = await factsOf(penv, t);
-  const mine = textsOf(t);
+  const mine = await textsOf(penv, t);
   const texts = mine && old && JSON.stringify(old) === JSON.stringify(facts) ? mine : draftTexts(facts);
   await keepDraft(penv, companyId, userId, facts, texts);
   return review(facts, texts, null);

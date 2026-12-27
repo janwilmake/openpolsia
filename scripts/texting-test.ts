@@ -1082,7 +1082,7 @@ await test("a refusal about our own profile at Twilio: not the founder's mistake
     assert.match(a.t.problem!, /something in our account there\. It isn't about your answers/);
     assert.doesNotMatch(a.t.problem! + a.text, /Primary|Change what is wrong|Look at your answers/);
     assert.equal(alerts.length, 1, String(at));
-    assert.match(alerts[0].text, /Primary Customer Profile is not approved/);
+    assert.match(alerts[0].text, /Twilio 400 20001\. It is about our own profile/);
     const b = await run("Customer profile: the business name is not valid", at, f);
     assert.match(b.t.problem!, /Customer profile: the business name is not valid/, "the company's own profile holds what the founder filled in");
     assert.equal(alerts.length, 1, String(at));
@@ -1228,6 +1228,186 @@ await test("refused and not sent again: forgotten 90 days after that; an email o
   assert.deepEqual([(await row(env)).facts_sealed, (await row(env)).texts], [null, "{}"]);
   // Nor in our records of what is at Twilio
   assert.doesNotMatch(JSON.stringify(q(db, "SELECT * FROM phone_texting")) + JSON.stringify(q(db, "SELECT * FROM phone_compliance")), OLD_OWNER);
+});
+
+// ---------- What was filled in, everywhere it can end up (/privacy) ----------
+
+const QUOTE = "Acme Widgets LLC (EIN 123456789, 12-3456789), represented by Ada Byron, ada@acme.example, +1 415-555-0123, 1 Main St, does not match the register";
+const FILLED = /Acme Widgets|acme-widgets|12-?3456789|Byron|ada@acme|415.?555.?0123|Main St|book a repair/i;
+/** Everything we keep of the registration, as it is in the database */
+const stored = (db: DatabaseSync) => JSON.stringify([q(db, "SELECT * FROM phone_texting"), q(db, "SELECT * FROM phone_compliance")]);
+/** What fn writes to our own log */
+async function logged(fn: () => Promise<unknown>): Promise<string> {
+  const was = console.error;
+  const out: string[] = [];
+  console.error = (...a: unknown[]) => void out.push(a.map(String).join(" "));
+  try {
+    await fn();
+  } finally {
+    console.error = was;
+  }
+  return out.join("\n");
+}
+/** A row as save() on main left it: cut in the middle, so not JSON */
+const CUT = (service: string) => JSON.stringify({ service, errors: Array.from({ length: 40 }, () => ({ code: 30796, description: QUOTE })) }).slice(0, 4000);
+
+await test("until texting is on nothing filled in is readable in the database, from the draft on; then the texts the carriers read are", async () => {
+  const { env, db } = await company();
+  await page(env, { form: { ...US, go: "review" } });
+  assert.ok((await row(env)).facts_sealed);
+  assert.doesNotMatch(stored(db), FILLED, "a draft");
+  assert.match((await page(env)).html, /Acme Widgets LLC/, "the owner still sees it");
+  let now = Date.now();
+  await yes(env, facts(), now);
+  assert.doesNotMatch(stored(db), FILLED, "the yes");
+  now = await hours(env, now, 2);
+  tw.brands[0].status = "APPROVED";
+  now = await hours(env, now, 2);
+  assert.equal(calls(CAMPAIGN)[0].form.get("Description"), draftTexts(facts()).description, "the texts as approved");
+  assert.doesNotMatch(stored(db), FILLED, "at the carriers");
+  tw.campaigns[0].campaign_status = "VERIFIED";
+  await hours(env, now, 2);
+  const t = await row(env);
+  assert.deepEqual([t.state, t.facts_sealed, JSON.parse(t.texts)], ["live", null, draftTexts(facts())]);
+});
+
+await test("a refusal that quotes what was filled in: not in the database, our log or our own emails; after 90 days the reason goes too, and the SIDs stay", async () => {
+  for (const how of ["brand", "form"]) {
+    const { env, db } = await company();
+    let now = Date.now();
+    if (how === "form") tw.refuse = { at: BRAND, method: "POST", status: 400, say: QUOTE };
+    await yes(env, facts(), now);
+    const log = await logged(async () => {
+      now = await hours(env, now, 2);
+      if (how === "brand") Object.assign(tw.brands[0], { status: "FAILED", failure_reason: QUOTE, errors: [{ code: 30796, description: QUOTE }] });
+      now = await hours(env, now, 3);
+      await phoneCompliance(env, "c1", "status", {});
+    });
+    const t = await row(env);
+    assert.equal(t.state, "fix", how);
+    assert.match(t.problem!, /does not match the register/, "the reason itself is there");
+    assert.match(t.problem!, /\[legal name\]/);
+    assert.doesNotMatch(stored(db), FILLED, how);
+    assert.doesNotMatch(log, FILLED, how);
+    assert.doesNotMatch(JSON.stringify(alerts), FILLED, how);
+    if (how === "form") assert.match(JSON.stringify(alerts), /Twilio 400 20001/);
+    const sids = q(db, "SELECT sid, status FROM phone_compliance ORDER BY sid");
+    // As a row from before could be
+    if (how === "brand") db.prepare("UPDATE phone_compliance SET detail = ? WHERE kind = 'brand'").run(JSON.stringify({ failure: QUOTE }));
+    db.prepare("UPDATE phone_texting SET problem = ?").run(QUOTE);
+    await textingTick(env, now + 91 * DAY);
+    const later = await row(env);
+    assert.deepEqual([later.state, later.facts_sealed, later.texts], ["fix", null, "{}"]);
+    assert.match(later.problem!, /forgotten after 90 days/);
+    assert.doesNotMatch(stored(db), FILLED, how);
+    assert.deepEqual(q(db, "SELECT sid, status FROM phone_compliance ORDER BY sid"), sids);
+  }
+});
+
+await test("refused with a quote, corrected, on and handed over: the new owner's paperwork and page have none of the old words, also when the carriers stop it later", async () => {
+  const { env, db } = await company({ wallet: 100 });
+  let now = Date.now();
+  await yes(env, facts(), now);
+  now = await hours(env, now, 2);
+  Object.assign(tw.brands[0], { status: "FAILED", failure_reason: QUOTE });
+  now = await hours(env, now, 2);
+  await phoneCompliance(env, "c1", "status", {});
+  assert.ok((await yes(env, facts(), now)).ok);
+  now = await hours(env, now, 1);
+  Object.assign(tw.brands[0], { status: "APPROVED", failure_reason: null });
+  now = await hours(env, now, 3);
+  tw.campaigns[0].campaign_status = "VERIFIED";
+  now = await hours(env, now, 2);
+  assert.equal((await row(env)).state, "live");
+  assert.doesNotMatch(JSON.stringify(q(db, "SELECT * FROM phone_compliance")), FILLED, "approved: the old words are gone");
+  // A record that still had them
+  db.prepare("UPDATE phone_compliance SET detail = ? WHERE kind = 'brand'").run(JSON.stringify({ failure: QUOTE }));
+  await handover(db, env);
+  assert.doesNotMatch(stored(db), FILLED);
+  emails.length = 0;
+  Object.assign(tw.brands[0], { failure_reason: QUOTE });
+  Object.assign(tw.campaigns[0], { campaign_status: "SUSPENDED", errors: [{ description: QUOTE }] });
+  const EXAMPLE = "like +14155550123"; // the form's own
+  const seen = async () => JSON.stringify([await phoneCompliance(env, "c1", "status", {}), plain((await page(env, { user: "u2" })).html), emails]);
+  assert.equal(FILLED.exec((await seen()).replaceAll(EXAMPLE, ""))?.[0], undefined);
+  await hours(env, now + 2 * DAY, 2);
+  assert.equal((await row(env)).state, "fix");
+  assert.equal(FILLED.exec((await seen()).replaceAll(EXAMPLE, ""))?.[0], undefined);
+  assert.doesNotMatch(stored(db), FILLED);
+});
+
+await test("many errors from Twilio: what is kept stays JSON with its service; a row that was cut before doesn't stop a stop, a correction or a real handover", async () => {
+  for (const what of ["save", "stop", "correct", "handover", "handover live"]) {
+    const { env, db } = await company({ wallet: 100 });
+    let now = Date.now();
+    await yes(env, facts(), now);
+    now = await hours(env, now, 2);
+    tw.brands[0].status = "APPROVED";
+    now = await hours(env, now, 2);
+    const errors = Array.from({ length: 40 }, () => ({ code: 30796, description: QUOTE }));
+    Object.assign(tw.campaigns[0], what === "handover live" ? { campaign_status: "VERIFIED" } : { campaign_status: "FAILED", errors });
+    now = await hours(env, now, 2);
+    const svc = q(db, "SELECT sid FROM phone_compliance WHERE kind = 'service'")[0].sid;
+    assert.equal(JSON.parse(q(db, "SELECT detail FROM phone_compliance WHERE kind = 'campaign'")[0].detail).service, svc, what);
+    if (what === "save") continue;
+    // As main made it, with the campaign's SID alone
+    db.prepare("UPDATE phone_compliance SET detail = ?, sid = ? WHERE kind = 'campaign'").run(CUT(svc), sid("QE", 2));
+    assert.equal(q(db, "SELECT json_valid(detail) AS ok FROM phone_compliance WHERE kind = 'campaign'")[0].ok, 0);
+    emails.length = 0;
+    if (what === "stop") {
+      assert.deepEqual(await stopTexting(env, "c1", "u1", false, now), { ok: true, gone: true, fee: true });
+      assert.equal(tw.campaigns.length, 0, "deleted at Twilio, so the fee ended");
+    } else if (what === "correct") {
+      assert.ok((await yes(env, facts(), now)).ok);
+      await hours(env, now, 3);
+      assert.deepEqual([calls(CAMPAIGN).length, tw.campaigns.length, (await row(env)).step], [2, 1, "campaign"]);
+      assert.equal(tw.campaigns[0].campaign_status, "PENDING");
+    } else {
+      await handover(db, env);
+      assert.equal(q(db, "SELECT user_id FROM company WHERE id = 'c1'")[0].user_id, "u2");
+      assert.equal((await row(env)).user_id, "u2");
+      assert.doesNotMatch(stored(db), FILLED);
+      if (what === "handover") {
+        await hours(env, now, 2);
+        assert.equal(tw.campaigns.length, 0);
+      } else assert.equal(JSON.parse(q(db, "SELECT detail FROM phone_compliance WHERE kind = 'campaign'")[0].detail).service, svc);
+    }
+  }
+});
+
+await test("stopped, but its records weren't set aside: never told that it ended while the campaign is there; set aside later, deleted, then told", async () => {
+  const { env, db, now } = await LOCAL_LIVE();
+  emails.length = 0;
+  db.prepare("UPDATE phone_texting SET state = 'draft', step = 'number', data = json_set(data, '$.ending', json(?))").run(JSON.stringify({ at: now, fee: true }));
+  tw.refuse = { at: /Usa2p\/QE/, method: "DELETE", status: 403 };
+  await hours(env, now, 3);
+  assert.equal(tw.campaigns.length, 1);
+  assert.deepEqual(subjects(), []);
+  tw.refuse = undefined;
+  await hours(env, now + 2 * DAY, 3);
+  assert.deepEqual([tw.campaigns.length, subjects()], [0, ["Texting US numbers: the old registration has ended"]]);
+});
+
+await test("a stopped campaign that the carriers suspend: said as it is, looked at every day, and ended once they let it go or it is gone", async () => {
+  for (const lifted of [true, false]) {
+    const { env, now, db } = await LOCAL_LIVE();
+    tw.refuse = { at: /Usa2p\/QE/, method: "DELETE", status: 403 };
+    assert.ok((await stopTexting(env, "c1", "u1", false, now)).ok);
+    tw.campaigns[0].campaign_status = "SUSPENDED";
+    db.exec("UPDATE phone_compliance SET status = 'SUSPENDED' WHERE kind = 'old_campaign'");
+    emails.length = 0;
+    await hours(env, now, 5 * 24);
+    assert.deepEqual(subjects(), ["Texting US numbers: the old registration hasn't ended yet"]);
+    assert.match(emails[0].text, /carriers suspended.*\$1\.65 a month goes on/s);
+    assert.ok(calls(/Usa2p\/QE/, "GET").length <= 10, "once a day");
+    tw.refuse = undefined;
+    if (lifted) tw.campaigns[0].campaign_status = "VERIFIED";
+    else tw.campaigns.length = 0;
+    await hours(env, now + 6 * DAY, 30);
+    assert.deepEqual(subjects().slice(1), ["Texting US numbers: the old registration has ended"]);
+    assert.equal(JSON.parse((await row(env)).data).ending, undefined);
+    assert.equal(tw.campaigns.length, 0);
+  }
 });
 
 await test("a Dutch company with a US number: why toll-free, that it is a second number, what its own number would cost and risk; live, the email gives the one step left", async () => {

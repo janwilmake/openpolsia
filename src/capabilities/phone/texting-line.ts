@@ -29,10 +29,15 @@ export async function textingRow(db: D1Database, companyId: string): Promise<Tex
   return db.prepare(`SELECT * FROM phone_texting WHERE company_id = ?`).bind(companyId).first<TextingRow>().catch(() => null);
 }
 
+/** phone_compliance.detail without Twilio's words (they can quote what was filled in); what we need stays, like the campaign's
+ *  service. Also from a row that was cut in the middle (save() did, until 27 Dec 2026): that isn't JSON, and json_extract would stop the statement */
+export const NO_WORDS = `CASE WHEN json_valid(detail) THEN NULLIF(json_remove(detail, '$.errors', '$.failure', '$.evaluation', '$.edit'), '{}')
+    WHEN instr(detail, '"service":"') > 0 THEN json_object('service', substr(detail, instr(detail, '"service":"') + 11, 34)) END`;
+
 /** Twilio's records of a registration that ended here: kept under this kind,
  *  so nothing uses them; the ones with a fee are deleted at Twilio (texting.ts sweep) */
 const retire = (kinds: string) => `UPDATE phone_compliance SET kind = 'old_' || kind, label = 'from before', updated_at = ?3,
-    detail = CASE WHEN kind = 'campaign' THEN json_object('service', json_extract(detail, '$.service')) END
+    detail = CASE WHEN kind = 'campaign' THEN ${NO_WORDS} END
   WHERE company_id = ?2 AND ${kinds}`;
 const TEXTS = `kind IN ('campaign', 'service', 'tollfree')`;
 const WHO = `(kind IN ('profile', 'a2p_profile', 'brand') OR (kind = 'address' AND label LIKE 'texting, %'))`;
@@ -45,6 +50,8 @@ export const retireSql = (who: boolean): string => retire(who ? `(${TEXTS} OR ${
  *  Each statement can take " AND <condition>" after it (handover.ts). */
 export const NEW_OWNER_SQL: readonly string[] = [
   retire(`(kind = 'profile' OR ((${TEXTS} OR ${WHO}) AND NOT EXISTS (SELECT 1 FROM phone_texting t WHERE t.company_id = ?2 AND t.state = 'live')))`),
+  // One that is on stays: without Twilio's words from the time before
+  `UPDATE phone_compliance SET detail = ${NO_WORDS}, updated_at = ?3 WHERE company_id = ?2 AND detail IS NOT NULL AND (${TEXTS} OR ${WHO})`,
   `UPDATE phone_texting SET user_id = ?1, facts_sealed = NULL, texts = '{}', lease = NULL, lease_until = NULL, updated_at = ?3,
       problem = CASE WHEN state IN ('live', 'draft') THEN NULL ELSE 'The company has a new owner. Fill in the business and say yes again: nothing goes on, and nothing is paid, before that.' END,
       step = CASE WHEN state = 'live' THEN 'done' ELSE 'number' END,

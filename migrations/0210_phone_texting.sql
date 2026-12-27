@@ -1,10 +1,11 @@
 -- Texting US numbers: one registration per company, moved on by itself
 -- (src/capabilities/phone/texting.ts, page /texting/register).
 -- - facts_sealed: what the founder filled in (legal name, tax number,
---   address, representative), encrypted for the company (secrets.ts);
---   cleared once texting is live. From then on only Twilio has it.
--- - texts: what the carriers read (description, opt-in, samples), as the
---   founder approved them.
+--   address, representative) and the texts made from it, encrypted for the
+--   company (secrets.ts); cleared once texting is live, from then on only
+--   Twilio has it, or 90 days after the founder's last change.
+-- - texts: once live, what the carriers read (description, opt-in, samples),
+--   as the founder approved them. Empty before that.
 -- - data: JSON for the run: the number, the fees agreed and paid, a paid call
 --   that is under way (so a retry looks at Twilio first), what was told.
 -- - lease, lease_until: the run that has it now; every write of a run asks for
