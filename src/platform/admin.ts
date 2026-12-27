@@ -40,10 +40,10 @@ import { b64url, fromB64url, sha256Hex } from "./encode";
 import { googleSignInRedirect, type Auth } from "./auth";
 import { adminMetricsResponse } from "./pages/admin-metrics";
 import { adminContextResponse } from "./pages/admin-context";
-import { adminStuckResponse } from "./pages/admin-stuck";
+import { adminStuckResponse, stuckWithPlans } from "./pages/admin-stuck";
 import { adminSetupResponse } from "./pages/admin-setup";
 import { setupReport } from "./setup-plan";
-import { founders, stuckReport } from "./founder-step";
+import { founders } from "./founder-step";
 import { allContexts, contextOf, CONTEXT_COLUMNS } from "./company-context";
 import { last30, passBody, passCompanies, runPass, teamOf, type PassStub } from "./context-pass";
 import { reconcileUsage, reconcileReport } from "./usage-reconcile";
@@ -559,7 +559,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   // Where every founder stands: milestones, the step they are on, since when and why (founder-step.ts)
   if (path === "/admin/stuck" && method === "GET") {
     await audit(env, actor, request);
-    return adminStuckResponse(env.DB, await ourEmails(env));
+    return adminStuckResponse(env, await ourEmails(env));
   }
   // Each company's setup plan and where its items stand (setup-plan.ts)
   if (path === "/admin/setup" && method === "GET") {
@@ -573,7 +573,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   }
   if (path === "/admin/api/stuck" && method === "GET") {
     await audit(env, actor, request);
-    const r = await stuckReport(env.DB, await ourEmails(env)).catch(() => null);
+    const r = await stuckWithPlans(env, await ourEmails(env));
     return r ? json(r) : json({ error: "Not available (migration 0164 not applied, or the query failed)." }, 503);
   }
   // Who signs up and what we found out about them (pages/admin-onboarding.ts):

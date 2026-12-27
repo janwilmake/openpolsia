@@ -30,7 +30,7 @@
 // Pure but for the readers at the bottom: the checks use it as it is.
 import { notEvalCompany, notEvalUser } from "./evals";
 import { typeById, OTHER_TYPE } from "./business-fit";
-import { keptMilestones, type Milestones } from "./founder-step";
+import { aiStepOf, keptMilestones, type AiStep, type Milestones, type StepId } from "./founder-step";
 import { noStripeIn } from "../capabilities/payments/no-stripe";
 import type { ObjectSetupFacts } from "./source-funnel";
 import { companyDo } from "./company-region";
@@ -148,7 +148,7 @@ export function itemState(item: SetupItemId, f: SetupFacts): { state: Exclude<It
       return done(f.email === "verified", f.email === "waiting", "waiting for DNS");
     case "payments":
       // Real money only: a test payment, or Stripe "ready" (the account's own Stripe), isn't done
-      return done(m.paid, m.payForm || m.payReady || m.offerTest || m.offer, m.offer ? "no real payment yet" : m.payReady ? "nothing to buy yet" : m.payForm ? "Stripe's form begun" : "in test mode");
+      return done(m.paid, m.payForm || m.payReady || m.offerTest || m.offer, m.offer ? "no real payment yet" : m.payReady ? "nothing to buy yet" : m.payForm ? (m.payDone ? "Stripe checks the details" : "Stripe's form begun") : "in test mode");
     case "orders":
       return done(m.order);
     case "phone":
@@ -424,6 +424,95 @@ export async function planOf(
   return { ...plan, rows, line: planLine(rows), facts: f };
 }
 
+// ---------- One source: the next step from the plan (step 6) ----------
+
+/** The steps that stay ahead of the plan (placeOf): before there is a
+ *  company or a page live, a card that's needed, Stripe's form half done or
+ *  ready without an offer, voice (also "it asks me every time"). Each is
+ *  either no item or one begun. The first post on the first day is one too,
+ *  when it waits (firstPostWaits: the caller asks). */
+export const GUARD_STEPS: readonly StepId[] = ["wait", "invite", "connect", "ask", "company", "live", "card", "payForm", "offer", "voice", "voiceConfirm"];
+
+/** An item that is one of today's steps: that step, with its own button
+ *  and words (founder-step.ts STEPS) */
+const ITEM_STEP: Partial<Record<SetupItemId, (r: PlanRow) => StepId>> = {
+  site: () => "live",
+  form: () => "form",
+  socials: (r) => (r.note === "no post out yet" ? "post" : "social"),
+  payments: (r) => (r.note === "nothing to buy yet" ? "offer" : r.note === "Stripe's form begun" ? "payForm" : "pay"),
+  orders: () => "order",
+  messages: () => "dms",
+  "daily-ideas": () => "ideas",
+  voice: (r) => (r.note === "Confirm in the chat off" ? "voiceConfirm" : "voice")
+};
+
+/** Begun, and now it waits on someone else (DNS, Meta, a reviewer, the
+ *  founder's card, customers): no step to offer, the next item is */
+const WAITING: Partial<Record<SetupItemId, readonly string[]>> = {
+  domain: ["waiting for DNS"],
+  email: ["waiting for DNS"],
+  whatsapp: ["Meta reviews it", "offline at Meta"],
+  ads: ["not running yet"],
+  newsletter: ["waiting for approval"],
+  messages: ["messages sent"],
+  payments: ["no real payment yet", "Stripe checks the details"]
+};
+/** (setup-plan-test: each note here and in ITEM_STEP is one itemState gives) */
+export const WAITING_NOTES: readonly string[] = Object.values(WAITING).flat();
+/** Read in the company's object: without it, not known */
+const OBJECT_ITEMS: readonly SetupItemId[] = ["privacy", "mobile-app", "newsletter"];
+
+/** dailyIdeas' setupNext, on /mcp/latest (mcp.ts withSetupNext) */
+export const SETUP_NEXT_MEANS = "setupNext: each company's first item still open in its setup plan (whoami's setupPlan has the whole plan). An unfinished one: one of today's ideas may be it, when the company is ready for it. When what you read shows the business needs something else, a run may write the plan again (updateCompany setup, the whole list, source routine).";
+
+/** The plan's first item still to do: open or begun, not later, not one
+ *  that waits on someone else; objectRead false: none of the object's
+ *  items (they read open, not known); skip: one the caller can't offer */
+export function planNext(rows: readonly PlanRow[], o: { objectRead?: boolean; skip?: (r: PlanRow) => boolean } = {}): PlanRow | null {
+  return (
+    rows.find(
+      (r) =>
+        (r.state === "open" || (r.state === "started" && !(r.note && WAITING[r.item]?.includes(r.note)))) &&
+        !(o.objectRead === false && OBJECT_ITEMS.includes(r.item)) &&
+        !o.skip?.(r)
+    ) ?? null
+  );
+}
+
+/** The next step of a plan's item, as the AI gets it (mcp.ts nextStep, in
+ *  the shape of aiStepOf): today's step where the item is one, else the
+ *  item with its skill */
+export function planAiStep(r: PlanRow, o: { origin: string; chatgpt?: boolean }): AiStep | null {
+  const id = ITEM_STEP[r.item]?.(r);
+  if (id) return aiStepOf(id, o);
+  const m = SETUP_MENU[r.item];
+  return {
+    id: `setup:${r.item}`,
+    next: `${m.label}${r.note ? ` (${r.note})` : ""}${r.why ? `: ${r.why}` : ""}`,
+    yes: `set up "${m.label}" from my company's setup plan${m.skill ? `, the way the ${m.skill} skill says` : ""}`
+  };
+}
+
+/** Each company's next item (planNext), its own plan or its type's default;
+ *  next null: nothing left to do (none: it has no setup at all). The
+ *  object's facts as readSetupFacts reads them; without them its items are
+ *  passed over (not known) */
+export async function plansNext(env: Pick<Env, "DB"> & Partial<Pick<Env, "COMPANY_DO">>, companies: readonly Co[], o: { object?: boolean | readonly string[]; waitMs?: number } = {}): Promise<Map<string, { next: PlanRow | null; none: boolean; unknown: SetupItemId[] }>> {
+  const out = new Map<string, { next: PlanRow | null; none: boolean; unknown: SetupItemId[] }>();
+  if (!companies.length) return out;
+  const [plans, facts] = await Promise.all([readPlans(env.DB, companies.map((c) => c.id)), readSetupFacts(env, companies, o)]);
+  for (const c of companies) {
+    const plan = plans.get(c.id);
+    const f = facts.get(c.id) ?? noFacts();
+    if (!plan) continue;
+    const rows = planRows(plan.items, f, plan.hidden);
+    // (the object's items not read: not known, never "nothing left")
+    const unknown = f.object ? [] : rows.filter((r) => OBJECT_ITEMS.includes(r.item) && (r.state === "open" || r.state === "started")).map((r) => r.item);
+    out.set(c.id, { next: planNext(rows, { objectRead: !!f.object }), none: !plan.items.length, unknown });
+  }
+  return out;
+}
+
 /** The plan as the AI gets it (whoami, companyOverview, an answer that
  *  finished an item, /mcp/latest's instructions): one line; no plan ([]):
  *  says so */
@@ -435,7 +524,7 @@ export const planShown = (p: { rows: readonly PlanRow[] }): string => planLine(p
 export async function planFor(
   env: Pick<Env, "DB"> & Partial<Pick<Env, "COMPANY_DO">>,
   o: { companyId?: string | null; userId?: string; object?: boolean; waitMs?: number; own?: ObjectSetupFacts }
-): Promise<{ company: { id: string; slug: string }; line: string; marks: string; rows: PlanRow[]; hidden: Record<string, string> } | null> {
+): Promise<{ company: { id: string; slug: string }; line: string; marks: string; rows: PlanRow[]; objectRead: boolean; hidden: Record<string, string> } | null> {
   const read = async () => {
     const id = o.companyId ?? (o.userId ? await env.DB.prepare(`SELECT company_id FROM founder_step WHERE user_id = ?`).bind(o.userId).first<string>("company_id") : null);
     if (!id) return null;
@@ -445,7 +534,7 @@ export async function planFor(
     if (!co) return null;
     // (the object's own wait inside the whole one: a slow object leaves its items open, the plan still comes)
     const p = await planOf(env, co, { object: o.object, own: o.own, waitMs: o.waitMs ? Math.max(200, o.waitMs - 500) : undefined });
-    return p ? { company: { id: co.id, slug: co.slug }, line: planShown(p), marks: planMarks(p.rows) || planShown(p), rows: p.rows, hidden: p.hidden } : null;
+    return p ? { company: { id: co.id, slug: co.slug }, line: planShown(p), marks: planMarks(p.rows) || planShown(p), rows: p.rows, objectRead: !!p.facts.object, hidden: p.hidden } : null;
   };
   return o.waitMs ? inTime(read, o.waitMs) : read().catch((e) => (console.error("setup plan not read", String((e as Error)?.message || e).slice(0, 120)), null));
 }

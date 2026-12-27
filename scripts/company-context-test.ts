@@ -595,7 +595,8 @@ await test("dailyIdeas: each company's context, its log and context documents; t
   const text = IDEAS_TOOLS.find((t) => t.name === "dailyIdeas")!.description;
   assert.match(text, /A why only when the log or a company document says it; else say what happened/);
   assert.match(text, /never the founder's/);
-  assert.match(text, /writes only KPI values it read \(updateCompany kpis, source routine\)\. No companyLog entry/);
+  // (/mcp/latest: and the setup plan, setup-plan.ts; /mcp keeps the KPIs alone, unreleased.ts and the freeze test)
+  assert.match(text, /writes only KPI values it read \(updateCompany kpis, source routine\) and, when what it read shows it, a setup plan \(updateCompany setup, source routine\)\. No companyLog entry/);
 });
 
 await test("the server's instructions: keep the context current when something in it changes, never a guess", () => {

@@ -277,7 +277,7 @@ export interface Place {
 
 /** The AIs voice is offered in, by the name their connection gave (a
  *  false name only gets the offer; "seen" goes by proof: CLAUDE_APP_IDS) */
-const VOICE_AIS = /^(Claude|Grok Bot)$/;
+export const VOICE_AIS = /^(Claude|Grok Bot)$/;
 /** How long after the form the voice step is offered; then the next one comes */
 const VOICE_OFFER_DAYS = 7;
 /** Daily ideas come first for this long once the page is live (or its first
@@ -720,7 +720,7 @@ export async function dashboardStep(env: Pick<Env, "DB" | "WAITLIST">, userId: s
 
 /** The same, with its milestones (Get paid: something to buy yet?) and the
  *  company it is about; null: not read in time */
-export async function dashboardPlace(env: Pick<Env, "DB" | "WAITLIST">, userId: string, now = Date.now(), company?: string): Promise<{ step: StepId | null; milestones: Milestones; company: string | null } | null> {
+export async function dashboardPlace(env: Pick<Env, "DB" | "WAITLIST">, userId: string, now = Date.now(), company?: string): Promise<{ step: StepId | null; milestones: Milestones; company: string | null; hidden?: StepId | null } | null> {
   const read = async () => {
     const row = await env.DB.prepare(`SELECT step, milestones, company_id, companies, later_step, later_until FROM founder_step WHERE user_id = ?`).bind(userId).first<{ step: string | null; milestones: string; company_id: string | null; companies: string | null; later_step: string | null; later_until: string | null }>();
     let kept: { step: string | null; m: Milestones; company: string | null } | undefined;
@@ -732,7 +732,8 @@ export async function dashboardPlace(env: Pick<Env, "DB" | "WAITLIST">, userId: 
     const fresh = company ? f?.companies.get(company) : f;
     const step = kept ? kept.step : fresh?.place.step ?? null;
     const shown = step && stepOfId(step) && !(row?.later_step === step && row.later_until && Date.parse(row.later_until) > now) ? (step as StepId) : null;
-    return { step: shown, milestones: kept?.m ?? fresh?.milestones ?? {}, company: kept ? kept.company : company ? (fresh ? company : null) : f?.company ?? null };
+    // hidden: the step they said "later" to (the setup plan passes it over, and a guard stays one: setup-plan.ts)
+    return { step: shown, milestones: kept?.m ?? fresh?.milestones ?? {}, company: kept ? kept.company : company ? (fresh ? company : null) : f?.company ?? null, hidden: !shown && step && stepOfId(step) ? (step as StepId) : null };
   };
   return inTime(read);
 }
@@ -756,7 +757,8 @@ export async function inTime<T>(read: () => Promise<T>, waitMs = DASHBOARD_WAIT_
  *  founder's words to their AI) or the page to open. How to offer it: the
  *  server instructions (mcp.ts NEXT_STEP_LINE). */
 export interface AiStep {
-  id: StepId;
+  /** setup:<item>: an item of the company's setup plan that is no step here (setup-plan.ts planAiStep, /mcp/latest) */
+  id: StepId | `setup:${string}`;
   /** The dashboard's Next line, to the founder */
   next: string;
   /** Their yes: what they'd ask you, in their words */
@@ -1127,6 +1129,9 @@ export interface StuckRow {
   reason: string | null;
   ai: string | null;
   milestones: Milestones;
+  /** The company of their step (the one used last), and its setup plan's next item (setup-plan.ts; adminStuckResponse adds it) */
+  company?: { id: string; user_id: string } | null;
+  planNext?: string | null;
 }
 export interface StuckReport {
   /** The last hourly run, ISO; null: it never ran */
@@ -1148,7 +1153,7 @@ export async function stuckReport(db: D1Database, leaveOut: string[] = [], now =
       `SELECT s.*, u.email, u.name, (SELECT g.client_name FROM mcp_grant g WHERE g.user_id = s.user_id AND g.revoked_at IS NULL ORDER BY COALESCE(g.last_used_at, g.created_at) DESC LIMIT 1) AS ai
          FROM founder_step s JOIN "user" u ON u.id = s.user_id WHERE ${notEvalUser("s.user_id")}`
     )
-    .all<{ user_id: string; email: string | null; name: string | null; step: string | null; since: string | null; reason: string | null; stuck: number; milestones: string; updated_at: string; ai: string | null }>();
+    .all<{ user_id: string; email: string | null; name: string | null; step: string | null; since: string | null; reason: string | null; stuck: number; milestones: string; updated_at: string; ai: string | null; company_id: string | null }>();
   const totals = Object.fromEntries(MILESTONES.map((k) => [k, { all: 0, recent: 0 }])) as StuckReport["totals"];
   const people = { all: 0, recent: 0 };
   const rows: StuckRow[] = [];
@@ -1164,7 +1169,7 @@ export async function stuckReport(db: D1Database, leaveOut: string[] = [], now =
     people.all++;
     if (recent) people.recent++;
     for (const k of MILESTONES) if (m[k]) totals[k].all++, recent && totals[k].recent++;
-    if (Object.values(m).some((d) => d! >= from)) rows.push({ id: r.user_id, email: r.email, name: r.name, step: stepOfId(r.step) ? (r.step as StepId) : null, since: r.since, stuck: !!r.stuck, reason: r.reason, ai: r.ai, milestones: m });
+    if (Object.values(m).some((d) => d! >= from)) rows.push({ id: r.user_id, email: r.email, name: r.name, step: stepOfId(r.step) ? (r.step as StepId) : null, since: r.since, stuck: !!r.stuck, reason: r.reason, ai: r.ai, milestones: m, company: r.company_id ? { id: r.company_id, user_id: r.user_id } : null });
   }
   rows.sort((a, b) => Number(b.stuck) - Number(a.stuck) || (a.since ?? "9").localeCompare(b.since ?? "9"));
   const help = ((await db.prepare(`SELECT detail AS what, SUM(n) AS n FROM start_count WHERE step = 'stuck' AND day >= ? GROUP BY detail ORDER BY n DESC`).bind(from.slice(0, 10)).all<{ what: string; n: number }>().catch(() => ({ results: [] }))).results ?? []).map((h) => ({ what: h.what, n: Number(h.n) }));
