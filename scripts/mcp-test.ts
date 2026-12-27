@@ -7808,7 +7808,7 @@ const prose = (text: string) => text.replace(/```(?!text)[a-z]*\n[\s\S]*?```/g, 
 /** Words that look like tool names (camelCase) and aren't: tool parameters (library methods after a dot are skipped) */
 /** The skills /mcp serves (the checks here connect there): without the unreleased ones */
 const SERVED_NAMES = SKILL_NAMES.filter((n) => !UNRELEASED_SKILLS.includes(n));
-const NOT_TOOLS = new Set(["recordNotice", "keepAudioDays", "keepTextDays", "textsPerDay", "transcribeCallback", "replyTo", "sayAt", "zoomAt", "markAt", "voiceAt", "setReject", "handleAuth", "verifyHuman", "nextStep", "setupPlan", "setupNext", "fontUrl", "autoCharge", "monthlyTopUp", "getUser", "signOutUsers", "needsReply", "saidNo", "contactedVia", "contentType", "fullPage", "screenshotOf", "printBackground", "weeklyReview", "postalAddress", "phoneRequest", "addressSid", "bundleSid", "customerName", "postalCode", "areaCode", "dailyBudgetUsd", "totalCapUsd", "landingUrl", "notRestricted", "longHeadlines", "inviteUrl", "inviteText", "inviteSubject", "chatPerDay", "salesVatRate", "viewBox", "previewOnly", "liveMode", "setUp", "followUpOf", "founderAsks", "suggestedSkipDays", "dryRun", "withDomains", "withPayments", "saveCard", "paidBy", "firmkitDns", "bareDomain", "wwwAddress", "buyUrl", "dnsHere", "neededFor", "localPart", "makeDefault", "goLive", "idFromName", "firstComment", "emailConfirmed", "timeZone", "scheduledAt", "appApprovals", "supportPhone", "monthMax", "eventId", "ageMin", "oneLiner", "userAgent", "userAgentContains", "customerData", "forwardMail", "fromUrl", "serveFiles", "expiresAt"]);
+const NOT_TOOLS = new Set(["recordNotice", "isOpen", "listenFirst", "maxMinutes", "atOnce", "wrapUp", "keepAudioDays", "keepTextDays", "textsPerDay", "transcribeCallback", "replyTo", "sayAt", "zoomAt", "markAt", "voiceAt", "setReject", "handleAuth", "verifyHuman", "nextStep", "setupPlan", "setupNext", "fontUrl", "autoCharge", "monthlyTopUp", "getUser", "signOutUsers", "needsReply", "saidNo", "contactedVia", "contentType", "fullPage", "screenshotOf", "printBackground", "weeklyReview", "postalAddress", "phoneRequest", "addressSid", "bundleSid", "customerName", "postalCode", "areaCode", "dailyBudgetUsd", "totalCapUsd", "landingUrl", "notRestricted", "longHeadlines", "inviteUrl", "inviteText", "inviteSubject", "chatPerDay", "salesVatRate", "viewBox", "previewOnly", "liveMode", "setUp", "followUpOf", "founderAsks", "suggestedSkipDays", "dryRun", "withDomains", "withPayments", "saveCard", "paidBy", "firmkitDns", "bareDomain", "wwwAddress", "buyUrl", "dnsHere", "neededFor", "localPart", "makeDefault", "goLive", "idFromName", "firstComment", "emailConfirmed", "timeZone", "scheduledAt", "appApprovals", "supportPhone", "monthMax", "eventId", "ageMin", "oneLiner", "userAgent", "userAgentContains", "customerData", "forwardMail", "fromUrl", "serveFiles", "expiresAt"]);
 const modernHeaders = (method: string) => ({ "mcp-protocol-version": "2026-07-28", "mcp-method": method });
 const modernBody = (id: number, method: string, params: Record<string, unknown> = {}) => ({
   jsonrpc: "2.0",
@@ -7841,6 +7841,7 @@ await test("uploadFiles on 2026-07-28 (claude.ai web): the token reaches the vie
   assert.deepEqual(Object.keys(plain.body.result._meta), ["io.modelcontextprotocol/serverInfo"]);
 });
 
+const OPTIONAL_FILES = new Set(["add-phone/ai.md", "add-phone/template-ai.md"]);
 await test("skills: every skill folder is served, each SKILL.md parses (the same as a YAML parser), names follow the Agent Skills rules, and sizes stay far under the limits", () => {
   assert.deepEqual(readdirSync(SKILLS_DIR).filter((f) => !f.startsWith(".")).sort(), [...SKILL_NAMES].sort(), "a folder per skill, no other");
   for (const name of SKILL_NAMES) {
@@ -7860,7 +7861,8 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
     let total = 0;
     for (const [path, text] of Object.entries(served)) {
       const size = Buffer.byteLength(text, "utf8");
-      total += size;
+      // Read only when the founder asks for that part: its own limit a file, not in the skill's total
+      if (!OPTIONAL_FILES.has(`${name}/${path}`)) total += size;
       // Claude Code's scanned limits: 100 KB a file, 400 KB a skill; ours far under
       assert.ok(size <= 20_000, `${name}/${path}: ${size} bytes`);
       assert.ok(!text.includes("\r") && !text.startsWith("\ufeff"), `${name}/${path}: plain UTF-8, LF`);

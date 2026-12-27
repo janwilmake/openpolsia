@@ -1,11 +1,12 @@
 // Tests for an AI on the phone (src/capabilities/phone/phone-ai.ts and
-// phone-ai-relay.ts):
+// phone-ai-relay.ts, and the recipe's ai.js in skills/add-phone):
 // - the talking: sound both ways, the greeting, speaking through the AI,
 //   tools, the end near the longest time, silence, a mailbox, a voice that
 //   isn't there or breaks off (nobody left in silence), what is counted;
 // - opening one: only for a call that runs, a company that may, enough money,
 //   the cap, how many at once; the stream's signature, once, this call only;
-// - the money: held, charged once at our price, also when our server goes.
+// - the money: held, charged once at our price, also when our server goes;
+// - the recipe, deployed: answers, falls back, calls out, the log, the email.
 // OpenAI, Twilio and Resend are pretended: any other request fails.
 // Run: node scripts/check.mjs phone-ai
 import assert from "node:assert/strict";
@@ -18,6 +19,7 @@ import { handlePhoneHook } from "../src/capabilities/phone/phone-hook";
 import { aiToday } from "../src/capabilities/phone/phone";
 import { twilioSignature } from "../src/capabilities/phone/twilio";
 import { seal } from "../src/platform/secrets";
+import { fakeCompany } from "./app-fakes";
 
 let passed = 0;
 let failed = 0;
@@ -480,6 +482,143 @@ await test("what an app may ask: limits and shapes", () => {
   const ok = parseAsk(JSON.stringify({ ...ASK, voice: "Marin; drop", eagerness: "max", greeting: "Hi</say>now" })) as any;
   assert.deepEqual([ok.voice, ok.eagerness, ok.greeting, ok.maxSeconds, ok.atOnce], ["marin", "medium", "Hinow", 600, 2]);
   for (const bad of [{ hook: "https://evil.example/x" }, { after: "/_ai/x" }, { hook: "/../x" }, { instructions: "x".repeat(40_001) }, { tools: [{ name: "a b", description: "", parameters: {} }] }]) assert.ok("error" in parseAsk(JSON.stringify({ ...ASK, ...bad })), JSON.stringify(bad).slice(0, 80));
+});
+
+// ---------- The recipe ----------
+
+const T: Record<string, string> = {};
+for (const f of ["template.md", "template-recordings.md", "template-log.md", "template-texts.md", "template-ai.md", "ai.md"])
+  for (const m of readFileSync(join(ROOT, "skills/add-phone", f), "utf8").matchAll(/^## apps\/phone\/(\S+)\n\n```[a-z]*\n([\s\S]*?)\n```$/gm)) T[m[1]] = m[2] + "\n";
+
+async function recipe(ai: (s: string) => string, config = (s: string) => s) {
+  world.mails = [];
+  world.dialed = [];
+  world.refuseDial = false;
+  const c = fakeCompany();
+  const files = new Map<string, string>();
+  (c.hosts.exports as any).AppFiles = () => ({ put: async (path: string, body: any) => (files.set(path, await new RealResponse(body).text()), { path }), get: async () => null, head: async () => null, delete: async (path: string) => files.delete(path) });
+  (c.hosts.exports as any).AppAI = () => ({ run: async () => ({ choices: [{ message: { content: "They asked about a website." } }] }) });
+  c.workerEnv.FILES = { list: async () => ({ objects: [], truncated: false }), head: async () => null, get: async () => null };
+  // The three changes ai.md names
+  const guide = readFileSync(join(ROOT, "skills/add-phone/ai.md"), "utf8");
+  const [imports, was, becomes, last] = ['import { Ai } from "./ai.js";', "export class App extends Recordings {", "class Phone extends Recordings {", "export class App extends Ai(Phone, isOpen) {}"];
+  for (const line of [imports, was, becomes, last]) assert.ok(guide.includes("`" + line + "`"), line);
+  assert.ok(T["index.js"].includes(was));
+  const index = T["index.js"].replace('import { sendText', imports + "\nimport { sendText").replace(was, becomes) + last + "\n";
+  const always = 'hours: { sun: ["00:00-24:00"], mon: ["00:00-24:00"], tue: ["00:00-24:00"], wed: ["00:00-24:00"], thu: ["00:00-24:00"], fri: ["00:00-24:00"], sat: ["00:00-24:00"] },';
+  const all: Record<string, string> = { ...T, "index.js": index, "ai-config.js": ai(T["ai-config.js"].replace('["09:00", "20:00"]', "null")), "openpolsia.json": T["openpolsia.json"].replace("{ ", '{ "auth": true, '), "config.js": config(T["config.js"].replace(/hours: \{[\s\S]*?\n  \},/, always).replace('ownerEmail: ""', 'ownerEmail: "ada@acme.example"')) };
+  for (const [p, text] of Object.entries(all)) c.write(`apps/phone/${p}`, text);
+  const out = await c.apps.deploy({ name: "phone" }, "acme");
+  assert.equal(out.error, undefined, String(out.error));
+  (c.apps as any).phoneKeyCache = { key: { accountSid: ACC, keySid: "SK" + "c".repeat(32), keySecret: "s", origin: "https://openpolsia.com", version: "v1" }, at: Date.now() + 1e12 };
+  const send = (path: string, body: string, contentType: string, query = "") => c.apps.deliverPhone("phone", "preview", { method: "POST", path, query, contentType, body }, "acme");
+  const hook = (path: string, params: Record<string, string>, query = "") => send(path, new URLSearchParams(params).toString(), "application/x-www-form-urlencoded", query);
+  const event = async (e: Record<string, unknown>) => JSON.parse((await send("/phone/ai", JSON.stringify({ CallSid: CALL, AccountSid: ACC, ...e }), "application/json")).body);
+  const rows = async (sql: string) => ((await c.apps.queryDb({ name: "phone", env: "preview", sql })) as any).rows as any[];
+  const alarm = async () => {
+    for (let i = 0; i < 6; i++) await [...c.hosts.hosts.entries()].find(([k]: any) => /:phone:preview:App:main$/.test(k))![1].alarm();
+  };
+  const page = async (path: string, init?: RequestInit) => {
+    const token = (await rows("SELECT value FROM meta WHERE key = 'page_token'"))[0].value;
+    return (await c.apps.serve("phone", "preview", new Request(`https://phone--acme.openpolsia.app/calls/${token}/ai${path}`, init))).response;
+  };
+  const dial = (body: Record<string, string>) => page("", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json() as any);
+  return { c, files, hook, event, rows, alarm, page, dial };
+}
+const IN = { CallSid: CALL, From: "+31600000001", To: "+15005550006" };
+const always = (s: string) => s.replace('answer: "never"', 'answer: "always"');
+
+await test("the recipe answers: what the AI gets reads for the platform and holds no number; it puts through only to the founder's own; message, text, summary and one email", async () => {
+  const a = await recipe(always);
+  const v = await a.hook("/phone/voice", IN);
+  assert.equal(v.contentType, AI_TYPE);
+  const ask = parseAsk(v.body) as any;
+  assert.equal(ask.error, undefined);
+  assert.ok(!v.body.includes("+31612345678"), "the founder's number isn't told to the AI");
+  assert.match(ask.instructions, /Acme Studio makes websites/);
+  assert.deepEqual(ask.tools.map((t: any) => t.name), ["put_through", "take_message", "end_call"]);
+  assert.deepEqual([ask.maxSeconds, ask.atOnce], [600, 2]);
+  assert.match((await a.event({ event: "tool", name: "put_through", args: { who: "+19005550000", why: "x" } })).result, /Not possible/);
+  assert.match((await a.event({ event: "tool", name: "put_through", args: { who: "constructor" } })).result, /Not possible/);
+  await a.event({ event: "tool", name: "take_message", args: { name: "Bob", message: "Call me about a site" } });
+  assert.equal((await a.event({ event: "tool", name: "end_call", args: { result: "message taken" } })).close, true);
+  await a.event({ event: "ended", outcome: "app", seconds: 61, transcript: [{ at: 0, who: "ai", text: "Hello" }, { at: 2000, who: "caller", text: "A site please" }] });
+  assert.match((await a.hook("/phone/ai-after", { ...IN, AiOutcome: "app" })).body, /<Response><Hangup\/>/);
+  await a.alarm();
+  assert.equal(world.mails.length, 1);
+  assert.match(world.mails[0].text, /Call me about a site[\s\S]*Acme Studio \(AI\): Hello\n\[0:02\] Caller: A site please/);
+  const [e] = await a.rows("SELECT status, seconds, transcript FROM event");
+  assert.deepEqual([e.status, e.seconds], ["AI: message taken", 61]);
+  assert.equal([...a.files.keys()].filter((f) => f.endsWith(".md")).length, 1);
+});
+
+await test("the recipe falls back: no AI in opening hours rings the founder, and nobody there is voicemail; put through rings the founder; the longest time does too", async () => {
+  const a = await recipe(always);
+  await a.hook("/phone/voice", IN);
+  assert.match((await a.hook("/phone/ai-after", { ...IN, AiOutcome: "off", AiReason: "the wallet is too low" })).body, /<Dial [^>]*callerId="\+31600000001"[^>]*><Number [^>]*>\+31612345678</);
+  assert.match((await a.hook("/phone/after-dial", { ...IN, DialCallStatus: "no-answer" })).body, /<Record /);
+  const b = await recipe(always);
+  await b.hook("/phone/voice", IN);
+  assert.equal((await b.event({ event: "tool", name: "put_through", args: { who: "the owner", why: "an order" } })).close, true);
+  assert.match((await b.hook("/phone/ai-after", { ...IN, AiOutcome: "app" })).body, /<Dial .*\+31612345678/);
+  const l = await recipe(always);
+  await l.hook("/phone/voice", IN);
+  assert.match((await l.hook("/phone/ai-after", { ...IN, AiOutcome: "limit" })).body, /I have to hand you over now\..*<Dial/);
+});
+
+await test("the recipe's other ways: never leaves the calls as they were; missed only after the founder's phone rang, then voicemail when the AI fails; closed only outside the hours; a caller who calls on and on", async () => {
+  const n = await recipe((s) => s);
+  assert.match((await n.hook("/phone/voice", IN)).body, /<Dial/);
+  const m = await recipe((s) => s.replace('answer: "never"', 'answer: "missed"'));
+  assert.match((await m.hook("/phone/voice", IN)).body, /<Dial/);
+  assert.equal((await m.hook("/phone/after-dial", { ...IN, DialCallStatus: "no-answer" })).contentType, AI_TYPE);
+  assert.match((await m.hook("/phone/ai-after", { ...IN, AiOutcome: "failed" })).body, /<Record /, "not ringing them again");
+  const c = await recipe((s) => s.replace('answer: "never"', 'answer: "closed"'));
+  assert.match((await c.hook("/phone/voice", IN)).body, /<Dial/);
+  const shut = await recipe((s) => s.replace('answer: "never"', 'answer: "closed"'), (s) => s.replace(/hours: \{.*\},/, "hours: {},"));
+  const v = await shut.hook("/phone/voice", IN);
+  assert.equal(v.contentType, AI_TYPE);
+  assert.ok(!v.body.includes("put_through"), "nobody to put through to");
+  const o = await recipe(always);
+  for (let i = 1; i <= 5; i++) assert.equal((await o.hook("/phone/voice", { ...IN, CallSid: "CA" + i })).contentType, AI_TYPE);
+  assert.match((await o.hook("/phone/voice", { ...IN, CallSid: "CA6" })).body, /<Dial/);
+});
+
+await test("the recipe calls: the goal and what it may say, from the company's number; the result by id and by email; no answer; a mailbox; nobody called when the AI just failed", async () => {
+  const a = await recipe((s) => s);
+  assert.match((await a.dial({ to: "0612", goal: "x" })).error, /country code/);
+  const { id, ok } = await a.dial({ to: "+31 6 9999 9999", goal: "Ask if Thursday 10:00 suits", say: "The visit takes an hour" });
+  assert.equal(ok, true);
+  assert.deepEqual([world.dialed[0].get("To"), world.dialed[0].get("From")], ["+31699999999", "+15005550006"]);
+  assert.match((await a.dial({ to: "+31699999999", goal: "again" })).error, /already/);
+  const OUT = { CallSid: "CA" + "9".repeat(32), To: "+31699999999", From: "+15005550006" };
+  const url = new URL(world.dialed[0].get("Url")!);
+  const v = await a.hook("/phone/ai-out", OUT, url.search.slice(1));
+  const ask = parseAsk(v.body) as any;
+  assert.match(ask.instructions, /Ask if Thursday 10:00 suits[\s\S]*The visit takes an hour/);
+  assert.deepEqual([ask.listenFirst, ask.voicemail], [true, true]);
+  await a.event({ CallSid: OUT.CallSid, event: "tool", name: "end_call", args: { result: "goal reached" } });
+  await a.event({ CallSid: OUT.CallSid, event: "ended", outcome: "app", seconds: 40, transcript: [{ at: 0, who: "caller", text: "Yes, Thursday is fine" }] });
+  await a.alarm();
+  const got = (await (await a.page("?id=" + id)).json()) as any;
+  assert.deepEqual([got.done, got.outcome], [true, "goal reached"]);
+  assert.match(got.text, /Customer: Yes, Thursday is fine/);
+  assert.match(world.mails[0].subject + world.mails[0].text, /goal reached[\s\S]*Ask if Thursday/);
+  // Used once: the same address again has no AI
+  assert.match((await a.hook("/phone/ai-out", OUT, url.search.slice(1))).body, /<Hangup\/>/);
+  const b = await recipe((s) => s);
+  await b.dial({ to: "+31699999999", goal: "g" });
+  await b.hook("/phone/status", { ...OUT, CallStatus: "no-answer" });
+  await b.alarm();
+  assert.match(world.mails[0].subject, /no answer/);
+  const c = await recipe((s) => s);
+  await c.dial({ to: "+31699999999", goal: "g" });
+  await c.hook("/phone/ai-out", OUT, new URL(world.dialed[0].get("Url")!).search.slice(1));
+  assert.match((await c.hook("/phone/ai-after", { ...OUT, AiOutcome: "failed", AiReason: "x" })).body, /something went wrong on our side.*<Hangup/);
+  assert.match((await c.dial({ to: "+31688888888", goal: "g" })).error, /didn't work a moment ago/);
+  assert.equal(world.dialed.length, 1);
+  const form = await (await a.page("")).text();
+  assert.match(form, /let the AI call/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
