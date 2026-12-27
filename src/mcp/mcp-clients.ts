@@ -117,6 +117,10 @@ export async function connectedClients(db: D1Database, userId: string): Promise<
   });
 }
 
+/** Whether they connected an app since then (ms), and it still is */
+export const connectedSince = async (db: D1Database, userId: string, since: number): Promise<boolean> =>
+  !!(await db.prepare(`SELECT 1 AS x FROM mcp_grant WHERE user_id = ? AND revoked_at IS NULL AND created_at > ? LIMIT 1`).bind(userId, new Date(since).toISOString()).first().catch(() => null));
+
 /** The tip about Always allow (mcp.ts) is for a connection this young */
 export const CLAUDE_TIP_DAYS = 7;
 

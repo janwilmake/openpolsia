@@ -909,6 +909,8 @@ export async function handleBillingPage(request: Request, env: Env, url: URL, au
     if (Number.isFinite(monthly) && monthly > 0) keep.set("monthly", String(Math.round(monthly)));
     const co = url.searchParams.get("company");
     if (co && /^[a-z0-9-]{1,100}$/i.test(co)) keep.set("company", co);
+    // (and the limits, from an email about them)
+    if (url.searchParams.get("limits") === "1") keep.set("limits", "1");
     return signInRedirect(request, BILLING_PATH + (keep.toString() ? `?${keep}` : ""));
   }
   // The card, auto-recharge and limits (pricing v3: no plan)
@@ -1093,7 +1095,7 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
     monthlyOf(db, user.id).then((r) => (r?.subscription_id && r.payment_method_id === null && env.STRIPE_SECRET_KEY && ["trialing", "active", "paused", "past_due"].includes(r.status) ? syncMonthly(env, r.subscription_id).catch(() => r) : r)),
     expiringView(db, user.id, env),
     financesOf(db, user.id, { companies: own, paidFor: [...paidFor] }),
-    // Cost per day (as "Spent this month") and Sales per day (in USD: other currencies at the ECB's rate)
+    // Cost per day (what the monthly limit counts) and Sales per day (in USD: other currencies at the ECB's rate)
     dailyChartsOf(db, user.id, { month: chartMonth(url.searchParams.get("month")), paysFor: paidFor.map((c) => c.id) }).catch((e) => {
       console.error("billing v3: daily charts not read", String((e as Error)?.message || e).slice(0, 200));
       return null;
@@ -1138,6 +1140,7 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       monthlyLimitUsd: limits.monthCents / 100,
       spentUsd: limits.spentCents / 100,
       maxLimitUsd: AGENT_SPEND.maxCents / 100,
+      openLimits: url.searchParams.get("limits") === "1",
       failed: state?.failedAt
         ? {
             at: state.failedAt,

@@ -2,7 +2,8 @@
 // (Claude Code, claude.ai, ...) asks to use the founder's companies, in the
 // look of the start flow (start-pages.ts): Allow, for everyone, with who
 // asks, where the access goes and what it can do. In English: it is what
-// people agree to. Nothing is asked before it (16 December 2026): the
+// people agree to; only whose account it is for, right above Allow, is in
+// their own language. Nothing is asked before it (16 December 2026): the
 // founder's AI asks about their first company in the chat (onboarding.ts).
 //
 // Shown only to the signed-in founder. No company is picked here (each MCP
@@ -15,7 +16,7 @@
 import type { Brand } from "../../platform/brand";
 import { shell } from "../../platform/pages/start-pages";
 import { esc } from "../../platform/pages/site-kit";
-import { DEFAULT_LANG, agreeEnglish } from "../../platform/strings";
+import { DEFAULT_LANG, agreeEnglish, fill, langTag, stringsOf, type Lang } from "../../platform/strings";
 
 const CSS = `
 .connect h1{font-size:clamp(28px,5vw,38px);margin-bottom:20px}
@@ -25,6 +26,10 @@ const CSS = `
 .to{overflow-wrap:anywhere}
 .can{padding-left:20px;margin-bottom:12px}
 .can li{margin-bottom:4px}
+.connect .as{color:var(--ink);font-size:16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;border-top:1px solid var(--rule);margin:20px 0 4px;padding-top:16px}
+.as span{min-width:0;overflow-wrap:anywhere}
+.as a{flex:none;padding:7px 16px;border:1px solid var(--rule);border-radius:999px;color:inherit;font-size:15px;text-decoration:none}
+.as a:hover{border-color:var(--muted)}
 details .can{margin:10px 0 0;color:var(--muted);font-size:15px}
 `;
 
@@ -90,6 +95,9 @@ export interface ConsentView {
   known?: boolean;
   /** It sends the founder back to a website (https, not this computer) */
   webRedirect?: boolean;
+  /** Who is signed in, their language, and where another account signs in
+   *  (back to this page) */
+  account: { email: string; lang: Lang; other: string };
   /** Signed for Allow */
   hidden: Hidden;
   error?: string;
@@ -110,6 +118,8 @@ export function consentPageHTML(v: ConsentView, brand: Brand): string {
   const list = (items: string[]) => `<ul class="can">${items.map((i) => `<li>${esc(i)}</li>`).join("")}</ul>`;
   const access = v.chatgpt ? CHATGPT_ACCESS : { short: ACCESS_SHORT, items: ACCESS_ITEMS, note: ACCESS_NOTE };
   const title = `Connect ${v.clientName}`;
+  const s = stringsOf(v.account.lang);
+  const as = `<p class="as" lang="${langTag(v.account.lang)}"><span>${esc(fill(s.signIn.signedInAs, { email: v.account.email }))}</span><a href="${esc(v.account.other)}">${esc(s.invite.other)}</a></p>`;
   return shell(
     view(brand),
     title,
@@ -123,7 +133,7 @@ ${v.error ? `<div class="box" role="alert">${esc(v.error)}</div>` : ""}
 <p class="note">${access.note.map(esc).join("<br>")}</p>
 ${formHTML(v.hidden, `${v.attest?.length ? `<div class="box"><p>Your companies that hold customer data work with this app only if you tick their box (you can do it later):</p>${v.attest
       .map((t) => `<p><label><input type="checkbox" name="attest" value="${esc(t.id)}"> ${esc(t.text)}</label></p>`)
-      .join("")}<p class="note">${esc(v.attestNote || "")}</p></div>` : ""}<button type="submit" name="decision" value="allow" class="btn full">Allow</button><button type="submit" name="decision" value="deny" class="btn plain less full">Cancel</button>`)}
+      .join("")}<p class="note">${esc(v.attestNote || "")}</p></div>` : ""}${as}<button type="submit" name="decision" value="allow" class="btn full">Allow</button><button type="submit" name="decision" value="deny" class="btn plain less full">Cancel</button>`)}
 <p class="agree">${CONSENT_AGREE_HTML}</p>`,
     { still: true, css: CSS, cls: "connect" }
   );

@@ -219,7 +219,7 @@ await test("a place of their own to go stays theirs, also for a new account: an 
 });
 
 await test("connecting an AI by an emailed link: the dashboard says to go back to the AI app, without the waiting list, a note or a welcome; also a page of their own, and for who signed in before", async () => {
-  for (const [next, own, line] of [["/oauth/authorize?client_id=c&state=s", "1", "You're signed in. Go back to your AI app."], ["/billing", "page", "You're signed in. Go back to the page you came from."]]) {
+  for (const [next, own, line] of [["/oauth/authorize?client_id=c&state=s", "1", "You're signed in. Now connect again from your AI app, on this device."], ["/billing", "page", "You're signed in. Go back to the page you came from."]]) {
     for (const way of ["email", "email elsewhere"] as Way[]) {
       const email = `via-${own}-${way.replace(" ", "-")}@example.com`;
       const m = mails.length;
