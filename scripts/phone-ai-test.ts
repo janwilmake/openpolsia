@@ -148,7 +148,9 @@ await test("a call: early sound kept, the greeting asked word for word, sound bo
   assert.equal(c.voice.of("session.input_audio.append").length, 0, "nothing before it is ready");
   const s = c.voice.of("session.start")[0].session;
   assert.equal(s.model, "gpt-live-1.2");
-  assert.equal(s.store, false);
+  assert.equal(s.store, false, "said, not left to the default");
+  // OpenAI has no such setting for the model that uses the tools (research/phone-ai.md): an unknown field would be refused
+  assert.ok(!("store" in s.delegation.responses));
   assert.deepEqual(s.audio.format, { type: "audio/pcmu", rate: 8000 });
   assert.match(JSON.stringify(s.input), /<say>Hello, AI here\.<\/say>/);
   assert.deepEqual(s.delegation.responses.tools.map((t: any) => t.type), ["function"], "only the app's functions");
@@ -280,7 +282,7 @@ await test("near the longest time the AI is told to round off, and the end waits
 });
 
 await test("someone who thinks isn't hung up on: a question is no goodbye, in any language; both have to say it; a caller who just started speaking is heard", async () => {
-  for (const said of ["Welke dag schikt u?", "Dag, u spreekt met Firmkit. Waarmee kan ik u helpen?", "Did you say goodbye to them?", "Dag, u spreekt met Firmkit.", "Ciao, sono l'assistente di Firmkit.", "Bye the way, which size do you need?", "さようならと言いましたか？"]) {
+  for (const said of ["Welke dag schikt u?", "Dag, u spreekt met Firmkit. Waarmee kan ik u helpen?", "Did you say goodbye to them?", "So did they say goodbye?", "Dag, u spreekt met Firmkit.", "Ciao, sono l'assistente di Firmkit.", "Bye the way, which size do you need?", "さようならと言いましたか？"]) {
     const c = await talking();
     c.say("Thanks, bye");
     c.speak(said);
