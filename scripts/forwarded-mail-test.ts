@@ -346,5 +346,57 @@ await test("ideas@: a forward without a clear border: nothing is kept", () => {
   assert.deepEqual(newParts(`Hello\nFrom: Ann <ann@shop.example>\n\nSECRETWORD`), { above: "", below: "" });
 });
 
+// ---------- The second review (27 Dec 2026) ----------
+
+const mixed = (kind: string, ...list: string[]) => message(["Subject: x", `Content-Type: multipart/${kind}; boundary="b1"`], list.map((p) => `--b1\r\n${p}\r\n`).join("") + "--b1--\r\n");
+const PDF = 'Content-Type: application/pdf; name="offer.pdf"\r\nContent-Disposition: attachment; filename="offer.pdf"\r\n\r\nx';
+const NAMED = 'Content-Type: text/plain; name="message.txt"\r\n\r\nReal words';
+const NAMED_HTML = 'Content-Type: text/html; name="message.html"\r\n\r\n<p>Real words</p>';
+for (const [what, mail, files] of [
+  ["two versions of one text", mixed("alternative", NAMED, NAMED_HTML), 0],
+  ["... shown inline", mixed("alternative", NAMED.replace("\r\n\r\n", '\r\nContent-Disposition: inline; filename="message.txt"\r\n\r\n'), NAMED_HTML), 0],
+  ["... an empty one, and one with its pictures", mixed("alternative", "Content-Type: text/plain\r\n\r\n", `Content-Type: multipart/related; boundary="b2"\r\n\r\n--b2\r\n${NAMED_HTML}\r\n--b2--`), 0],
+  ["a text and a PDF", mixed("mixed", NAMED, PDF), 1],
+  ["an HTML text and a PDF", mixed("mixed", NAMED_HTML, PDF), 1],
+  ["a text and a text file", mixed("mixed", NAMED, 'Content-Type: text/plain; name="b.txt"\r\n\r\nSECRETWORD'), 1]
+] as const) await test(`a mail whose own text has a file's name: ${what}`, async () => {
+  const m = await fromCloudflare(mail);
+  assert.equal(m.text, "Real words");
+  assert.equal(m.attachments?.length ?? 0, files);
+});
+await test("a text sent as an attachment, alone in the mail, is not its text", async () => {
+  const m = await fromCloudflare(mixed("mixed", 'Content-Type: text/plain; name="a.txt"\r\nContent-Disposition: attachment; filename="a.txt"\r\n\r\nSECRETWORD'));
+  assert.doesNotMatch(m.text, /SECRETWORD/);
+  assert.equal(m.attachments?.length, 1);
+});
+
+await test("a long forward is cut, and says so; also with letters that become many", async () => {
+  for (const [long, max] of [["word ".repeat(40_000), 60_000], ["\ufdfa".repeat(100_000), 60_000]] as const) {
+    const r = await read(store("Fwd: P", gmail(long)));
+    const all = r.body.in + r.body.out;
+    assert.ok(all.length < max, `${all.length} characters`);
+    assert.match(r.body.out, /left out/);
+    assert.match(r.body.out, new RegExp(HI.slice(0, 12)));
+  }
+  assert.doesNotMatch((await read(store("Fwd: P", gmail(TEXT)))).body.out, /left out/);
+});
+
+for (const list of ["Yes: the first\nNo: the second\nMaybe: the third", "Van: maandag\nTot: vrijdag", "From: next week on\nTone: shorter", "Yes: the first\nNo: not before 4 January 2027\nMaybe: the third"])
+  await test(`ideas@: an answer as a list is kept: ${list.split("\n")[0]}`, () => assert.equal(newParts(list).above, list));
+await test("ideas@: someone else's header without an address is still one", () => {
+  assert.deepEqual(newParts(`Mine\n\nFrom: Ann\nSent: 1 December 2026 10:00\nTo: Founder\nSubject: P\n\nSECRETWORD`), { above: "Mine", below: "" });
+});
+await plain("yes, no and maybe", "Plan", "Yes: the first\nNo: the second\nMaybe: the third");
+
+await test("letters by name: only real names, also in capitals; none that can't be shown", async () => {
+  for (const text of await both("x", "<p>&toString; &LT;b&GT; &AMP; a&#0;b&#xD800;c</p>")) assert.equal(text, "&toString; <b> & abc");
+});
+
+for (const p of ["VS", "Továbbítás", "Chuyển tiếp", "轉發", "Preposlané", "PO", "Proslijeđeno"]) await whole(`a forward by its prefix, no header: ${p}`, `${p}: P`, TEXT);
+await split("a reply with a Finnish prefix and a header", "VS: P", `${HI}\n\nLähettäjä: Ann <ann@shop.example>\nLähetetty: 1. joulukuuta 2026 10:00\nVastaanottaja: Founder\nAihe: P\n\n${TEXT}`, HI);
+
+await plain("an instruction with an address in brackets and a number", "To do", "Email Bob <bob@shop.example> with these 2 points:\n- the price\n- the date");
+for (const mine of ["Here is the text I wrote:", "Dit is de tekst die ik schreef:"]) await plain(`the founder's own text: ${mine}`, "To do", `${mine}\n\nWe open on Friday.`);
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

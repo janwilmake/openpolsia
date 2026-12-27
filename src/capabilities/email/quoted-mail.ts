@@ -52,11 +52,15 @@ const bare = (s: string): string => s.trim().toLowerCase().normalize("NFD").repl
 const words = (list: string): Set<string> => new Set(list.split("|").map(bare));
 /** "From" as mail apps write it: with an address, or another label under it, enough to doubt */
 const FROM = words(
-  "from|van|von|de|da|od|от|от кого|від|від кого|från|fra|frá|lähettäjä|saatja|kimden|gönderen|feladó|de la|expeditor|expéditeur|remitente|mittente|remetente|afzender|absender|avsändare|afsender|avsender|odesílatel|nadawca|отправитель|відправник|από|no|nuo|発信元|差出人|送信者|发件人|寄件者|寄件人|보낸 사람|보낸사람|מאת|من|từ|người gửi|dari|pengirim|จาก"
+  "from|van|von|de|da|od|от|от кого|від|від кого|från|fra|frá|lähettäjä|saatja|kimden|gönderen|feladó|de la|expeditor|expéditeur|remitente|mittente|remetente|afzender|absender|avsändare|afsender|avsender|odesílatel|nadawca|отправитель|відправник|από|nuo|発信元|差出人|送信者|发件人|寄件者|寄件人|보낸 사람|보낸사람|מאת|من|từ|người gửi|dari|pengirim|จาก"
 );
+/** ("No", Latvian: only with an address, else it is an answer) */
+const isFrom = (l: { label: string; value: string } | null): boolean => !!l && (FROM.has(l.label) || (l.label === "no" && ADDRESS.test(l.value)));
 /** Someone's details, in a signature or a note: not a header's labels */
 const DETAILS = words("name|naam|nom|nombre|nome|company|bedrijf|firma|phone|tel|telephone|telefoon|telefon|téléphone|teléfono|telefone|mobile|mobiel|mobil|móvil|cell|fax|email|e-mail|mail|web|website|site|www|address|adres|adresse|dirección|endereço|kvk|btw|vat|iban|linkedin|whatsapp|t|m|e|w|p");
 const WROTE = /(?<!\p{L})(?:wrote|writes|schreef|schrieb|a écrit|escribió|escreveu|ha scritto|skrev|kirjoitti|napisał\(?a?\)?|napsal\(?a?\)?|написала?|пише|пишет|yazdı|írta|a scris|έγραψε|menulis|đã viết|写道|寫道|のメール|작성|כתב|كتب)(?!\p{L})/iu;
+/** "Here is the text I wrote:" */
+const I_WROTE = /(?<!\p{L})(?:i|we|ik|wij|ich|wir)\s+(?:wrote|schreef|schrieb)(?!\p{L})/iu;
 
 /** A line as a reader sees it: letters written as "&#229;" (mail stored
  *  before they were read), no invisible characters, one form of each letter
@@ -83,7 +87,8 @@ const labelOf = (line: string): { label: string; value: string } | null => {
 
 /** The text up to where someone else's starts, and the rest. forward: the
  *  mail says it is one (saysForward). lists: the founder's own lists are in
- *  it ("First idea: yes"), so a header has a divider above it or a "From" */
+ *  it ("First idea: yes", "Van: maandag"), so a header has a divider above
+ *  it, or a "From" with an address or three other labels */
 export function splitQuoted(text: string, forward = false, lists = false): QuotedMail {
   const body = String(text || "");
   const lines: string[] = [];
@@ -101,7 +106,7 @@ export function splitQuoted(text: string, forward = false, lists = false): Quote
     const divider = DIVIDER.test(line);
     const quote = line.startsWith(">");
     let block = headerAt(lines, divider ? i + 1 : i);
-    let header = divider ? block.n >= 2 : block.n >= 3 && (!lists || !!block.from);
+    let header = divider ? block.n >= 2 : block.n >= 3 && (!lists || ADDRESS.test(block.from) || (!!block.from && block.n >= 4));
     const intro = !header && introduces(lines, i);
     if (intro && forward) {
       // ("Begin forwarded message:" over a quoted header)
@@ -111,7 +116,7 @@ export function splitQuoted(text: string, forward = false, lists = false): Quote
       if (!header) return all("doubt");
     }
     if (!header && !intro) {
-      if (oneFrom(lines, i)) return all("doubt", block.from || unquoted(line));
+      if (oneFrom(lines, i, lists)) return all("doubt", block.from || unquoted(line));
       if (divider || quote) return all(quote ? "quote" : "doubt");
       continue;
     }
@@ -150,7 +155,7 @@ function headerAt(lines: string[], start: number): { n: number; from: string } {
     if (l) {
       n++;
       other = 0;
-      inFrom = !from && FROM.has(l.label);
+      inFrom = !from && isFrom(l);
       if (inFrom) from = l.value || " ";
     } else {
       if (!n || ++other > 2) break;
@@ -173,8 +178,8 @@ function introduces(lines: string[], i: number): boolean {
     const ends = text.endsWith(":");
     const digits = /\p{Nd}/u.test(text);
     const when = YEAR.test(text) && TIME.test(text);
-    if (ends && digits && (ANGLED.test(text) || (when && ADDRESS.test(text)))) return true;
-    if (ends && (j === i || YEAR.test(text)) && WROTE.test(digits ? text : text.slice(-20))) return true;
+    if (ends && (YEAR.test(text) || TIME.test(text)) && (ANGLED.test(text) || (when && ADDRESS.test(text)))) return true;
+    if (ends && (j === i || YEAR.test(text)) && WROTE.test(digits ? text : text.slice(-20)) && (digits || !I_WROTE.test(text))) return true;
     const next = [1, 2, 3].map((k) => lines[j + k]).find(Boolean);
     if (next?.startsWith(">") && (ends || when || ADDRESS.test(text))) return true;
   }
@@ -182,10 +187,11 @@ function introduces(lines: string[], i: number): boolean {
 }
 
 /** A "From" line that is no header block: with an address ("From: Ann
- *  <ann@shop.example>"), or another label in the lines under it */
-function oneFrom(lines: string[], i: number): boolean {
+ *  <ann@shop.example>"), or another label in the lines under it (not with lists) */
+function oneFrom(lines: string[], i: number, lists: boolean): boolean {
   const l = labelOf(unquoted(lines[i]));
-  if (!l || !FROM.has(l.label)) return false;
+  if (!l || !isFrom(l)) return false;
+  if (lists) return ADDRESS.test(l.value) || ANGLED.test(lines[i + 1] ?? "");
   if (ADDRESS.test(l.value) || ADDRESS.test(lines[i + 1] ?? "")) return true;
   return lines.slice(i + 1, i + 6).filter(Boolean).slice(0, 3).some((x) => !!labelOf(unquoted(x)));
 }
@@ -194,16 +200,17 @@ function oneFrom(lines: string[], i: number): boolean {
  *  a "From" line, two labels, or someone's name with an address? */
 function doubtful(above: string[]): boolean {
   const labels = above.map((l) => labelOf(unquoted(l))).filter((l) => l?.value);
-  return labels.length > 1 || labels.some((l) => FROM.has(l!.label)) || above.some((l) => ANGLED.test(l));
+  return labels.length > 1 || labels.some(isFrom) || above.some((l) => ANGLED.test(l));
 }
 
-const REPLY = "re|aw|antw|antwort|sv|vs|odp|res|rif|ref|ynt|vá|vast|atb|ats|απ|回复|回覆|答复|返信|답장|רד|השב";
-const FORWARDED = "fwd|fw|fvs|wg|tr|rv|enc|i|pd|vl|vb|vbs|ilt|πρθ|tov|пер|fs|trs|reenv|videresendt|videresend|vidarebefordrat|vidarebefordran|välitetty|přeposláno|przekazano|továbbítva|iletildi|forward|forwarded|doorgestuurd|doorst|weitergeleitet|transféré|reenviado|encaminhada|inoltrato|inoltro|переслано|转发|轉寄|転送|전달|הועבר";
+const REPLY = "re|aw|antw|antwort|sv|odp|res|rif|ref|ynt|vá|vast|atb|ats|απ|回复|回覆|答复|返信|답장|רד|השב";
+// ("VS" is Danish and Norwegian for a forward, Finnish for a reply; "PO" Slovak: when in doubt a forward)
+const FORWARDED = "vs|po|továbbítás|chuyển tiếp|轉發|preposlané|proslijeđeno|fwd|fw|fvs|wg|tr|rv|enc|i|pd|vl|vb|vbs|ilt|πρθ|tov|пер|fs|trs|reenv|videresendt|videresend|vidarebefordrat|vidarebefordran|välitetty|přeposláno|przekazano|továbbítva|iletildi|forward|forwarded|doorgestuurd|doorst|weitergeleitet|transféré|reenviado|encaminhada|inoltrato|inoltro|переслано|转发|轉寄|転送|전달|הועבר";
 const prefixes = (subject: string): string[] => {
   const found: string[] = [];
   let s = plain(subject).toLowerCase().slice(0, 300);
   // (also "[Fwd: ...", "Re[2]: ...")
-  for (let m; found.length < 10 && (m = s.match(/^[[(\s]*([\p{L}\p{M}]{1,16})\s?(?:[[(]\d+[\])])?:/u)); s = s.slice(m[0].length)) found.push(m[1]);
+  for (let m; found.length < 10 && (m = s.match(/^[[(\s]*([\p{L}\p{M}]{1,16}(?: [\p{L}\p{M}]{1,16})?)\s?(?:[[(]\d+[\])])?:/u)); s = s.slice(m[0].length)) found.push(m[1]);
   return found;
 };
 const REPLIES = words(REPLY);
@@ -221,6 +228,10 @@ export const saysThread = (subject: unknown): boolean => saysForward(subject) ||
 /** A subject we made or got: an answer's or a forward's between markers */
 export const subjectForAI = (subject: string, of: string): string => (saysThread(subject) ? wrapUntrusted(`subject of ${of}, maybe someone else's words`, subject) : subject);
 
+/** As much of someone else's text as an AI gets in one email, also counted
+ *  after letters that become many (cleanUntrusted) */
+const THEIRS_MAX = 50_000;
+
 /** An email as listMail and readMail (`full`) return it. The company's own
  *  and the founder's as it is stored, but what they forwarded or quoted in it
  *  (splitQuoted), and a subject that comes with it, between untrusted
@@ -235,10 +246,12 @@ export function emailRead(row: any, founderEmail: string | undefined, full: bool
   const odd = [subject, ...mail.own.split(LINE_END)].some(markerLine);
   const { own, theirs } = odd ? { own: "", theirs: body } : mail;
   if (theirs === null && !saysThread(subject)) return row;
+  const start = (theirs ?? "").slice(0, THEIRS_MAX).normalize("NFKC");
+  const cutOff = (theirs ?? "").length > THEIRS_MAX || start.length > THEIRS_MAX;
   const who = row.origin === "sent" ? "the company" : "the founder";
   return {
     ...row,
     subject: wrapUntrusted(`subject of an email from ${who}, maybe someone else's words`, subject),
-    ...(theirs === null ? {} : { body: `${own ? `${own}\n\n` : ""}${wrapUntrusted(`text in an email from ${who} that someone else wrote or may have written (a forward or a quote)`, theirs)}` })
+    ...(theirs === null ? {} : { body: `${own ? `${own}\n\n` : ""}${wrapUntrusted(`text in an email from ${who} that someone else wrote or may have written (a forward or a quote)`, start.slice(0, THEIRS_MAX))}${cutOff ? "\n[The rest of this email is left out here: it is too long]" : ""}` })
   };
 }
