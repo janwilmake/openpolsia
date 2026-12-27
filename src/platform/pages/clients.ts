@@ -175,6 +175,7 @@ export const CLIENTS: ClientGuide[] = [
     usesSub: "Ask in plain words, in a chat or in the Code tab. Approvals and the overview show as views.",
     faq: [
       ["Which Claude plans can add it?", "Every plan can add a custom connector; the Free plan allows one. On Team and Enterprise an Owner adds it for the organization first."],
+      ["Which other connectors do I need for my business?", 'The ones of tools you already use, such as Gmail, Stripe or Xero. <a href="/works-with">Which connectors, job by job</a>.'],
       ["Does it work on my phone?", "Yes. A connector you add on claude.ai is there in the desktop and mobile apps too."],
       ["Can Claude spend money or post without me?", "A live Stripe write waits for your click on a confirmation link. Only if you turn on Confirm in the chat (your Account page, off by default) does your yes in the chat count instead; Claude can then also order in other companies' apps with your saved card, each order after your yes. With a saved card and auto-recharge or a monthly top-up, Claude can buy a domain or a phone number within your limits. A post waits as a card, and Claude is told to approve it only when you say so."],
       ["Can Claude build a website without OpenPolsia?", 'It can write one and share it as a page with a link. Your own domain and payments need a host and Stripe. <a href="/can-claude-build-a-website">Three ways, side by side</a>.'],

@@ -1056,6 +1056,11 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     "/works-with: the social networks' row says where each network stands; no content calendar gap (scheduled posts cover it)",
     m.GAPS["social-networks"].networks.every((n) => ww.includes(`${n.name}: ${n.status.replace(/&/g, "&amp;")}`)) && !ww.includes("content calendar")
   );
+  check(
+    "/works-with: which connectors a one-person business needs in Claude: also without us, says what is ours and when not to add it, links Anthropic's pages; linked from /claude",
+    ["Which connectors does a one-person business need in Claude?", "OpenPolsia or Wix", "OpenPolsia is ours.", "When do I not need OpenPolsia?", "https://support.claude.com/en/articles/11175166-"].every((t) => ww.includes(t)) &&
+      m.GUIDE_PAGES["/claude"].includes('href="/works-with">Which connectors')
+  );
   check("/works-with: one CTA, Add to Claude with its own ref; no capability grid or step cards", (ww.match(/class="btn /g) || []).length === 1 && ww.includes("connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dworks-with") && !ww.includes('class="caps"') && !ww.includes('class="card step"'));
   check("/works-with: every guide's footer and the docs link it; not the landing page", Object.values(m.GUIDE_PAGES).every((h) => h.includes('<a href="/works-with">Works with</a>')) && m.inSiteLook(readFileSync(join(root, "public/docs.html"), "utf8"), "/docs").includes('<a href="/works-with">Works with</a>') && !readFileSync(join(root, "public/mcp.html"), "utf8").includes("/works-with"));
 
