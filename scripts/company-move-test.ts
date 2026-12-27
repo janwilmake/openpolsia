@@ -1923,7 +1923,7 @@ async function runJob(w: ReturnType<typeof world>, o: { max?: number; stop?: (ph
 
 function fastJobs() {
   const keep = { ...MOVE_JOB_LIMITS, pageBytes: MOVE_LIMITS.pageBytes };
-  Object.assign(MOVE_JOB_LIMITS, { gapMs: 0, settleMs: 0, socketLagMs: 0, bytesPerSecond: 1e12, objectsPerSecond: 1e9, filesPerSecond: 1e9, stepCalls: 60, filesPage: 1 });
+  Object.assign(MOVE_JOB_LIMITS, { gapMs: 0, settleMs: 0, socketLagMs: 0, bytesPerSecond: 1e12, objectsPerSecond: 1e9, filesPerSecond: 1e9, tryMs: 0, stepCalls: 60, filesPage: 1 });
   // A page of an object's export at its smallest (10 KB): App "main" is many pages
   MOVE_LIMITS.pageBytes = 10_000;
   return () => {
@@ -5164,19 +5164,38 @@ await groupTest("payments with several apps, half moved and the account can't fo
     return { error: "busy" };
   });
   eventThere(w, "evt_meanwhile");
+  // The way back of its events fails the first time after that is decided
+  const batch = w.env.DB.batch;
+  let failed = 0;
+  w.env.DB.batch = async (list: any[]) => {
+    const there = () => w.q("SELECT 1 FROM stripe_event WHERE id = 'evt_meanwhile' AND company_id = 'c2'").length;
+    if (failed || !there() || accountsOf(w)[0].company_id !== "c1" || !/stays/.test(JSON.stringify([...w.companies.c1.sql.exec("SELECT * FROM app_move_job")]))) return batch.call(w.env.DB, list);
+    failed++;
+    throw new Error("D1_ERROR: Network connection lost.");
+  };
   const g = await runGroup(w, { stop: isHalf });
   assert.equal(sides(w).accounts, "c1");
+  assert.equal(failed, 1);
   assert.deepEqual([...new Set(statusOf(w, "evt_meanwhile").map((x: any) => x.company_id))], ["c1"], "its events stay with it");
   for (const x of g.apps) {
     assert.match(x.lastError, /runs in beta and its domains point there/);
     assert.match(x.lastError, /Not there: the Stripe account \(still acme's\)/);
-    assert.match(x.lastError, /handled again once one of them is on/);
+    assert.match(x.lastError, /new events from Stripe are handled again once one of them is on/);
+    assert.match(x.lastError, /don't delete it while the account is there/);
   }
 });
 
 await groupTest("payments with several apps, half moved and where the account is can't be read for a while after it went: asked until it can, all in the new company", async (w) => {
   let blind = -1;
   const prepare = w.env.DB.prepare;
+  // ... and once it can be read, the history's batch fails once: asked again too
+  const batch = w.env.DB.batch;
+  let failed = false;
+  w.env.DB.batch = async (list: any[]) => {
+    if (blind < 60 || failed || w.q("SELECT company_id FROM stripe_charge WHERE charge_id = 'ch_old'")[0].company_id !== "c1" || accountsOf(w)[0].company_id !== "c2") return batch.call(w.env.DB, list);
+    failed = true;
+    throw new Error("D1_ERROR: Network connection lost.");
+  };
   w.env.DB.prepare = (sql: string) => {
     if (blind >= 0 && blind < 60 && /^\s*SELECT[^]*FROM stripe_account\b/i.test(sql)) throw (blind++, new Error("D1_ERROR: Network connection lost."));
     return prepare.call(w.env.DB, sql);
@@ -5189,6 +5208,7 @@ await groupTest("payments with several apps, half moved and where the account is
   });
   const g = await runGroup(w, { stop: isHalf });
   assert.equal(blind, 60);
+  assert.ok(failed, "the history failed once after it");
   assert.deepEqual(g.apps.map((x: any) => x.status), ["half", "half"]);
   assert.equal(sides(w).accounts, "c2");
   for (const x of g.apps) assert.doesNotMatch(x.lastError, /the Stripe account \(/);
