@@ -211,6 +211,7 @@ export const nl: Strings = {
     agree: "Door in te loggen accepteer je onze {terms} en bevestig je dat je 18+ bent.",
     back: "Terug",
     signedInAs: "Je bent ingelogd als {email}.",
+    connectAgain: "Je bent ingelogd. Maak nu opnieuw verbinding vanuit je AI-app, op dit apparaat.",
     sameBrowser: "Open de link in deze browser om verder te gaan waar je was.",
     badEmail: "Dat is geen e-mailadres.",
     microsoftFailed: "Microsoft heeft voor dat account geen e-mailadres bevestigd. Gebruik Google of een link per e-mail.",

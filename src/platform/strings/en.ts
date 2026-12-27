@@ -227,6 +227,8 @@ export const en = {
     agree: "By signing in you accept our {terms} and confirm you're 18+.",
     back: "Back",
     signedInAs: "You're signed in as {email}.",
+    // On the dashboard, after an emailed link opened in another browser than the connect began in
+    connectAgain: "You're signed in. Now connect again from your AI app, on this device.",
     sameBrowser: "Open it in this browser to go on where you are.",
     badEmail: "That isn't an email address.",
     microsoftFailed: "Microsoft didn't confirm an email address for that account. Use Google or an email link.",

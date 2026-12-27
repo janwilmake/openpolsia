@@ -17,7 +17,7 @@ import { PAYER_PATH, payerSweep, rightHolders } from "./capabilities/payments/pa
 import { payerOf, payersReady } from "./capabilities/payments/payer-of";
 import { handlePayerPage } from "./capabilities/payments/payer-routes";
 import { createAuth, microsoftOn, signOutResponse, type Auth } from "./platform/auth";
-import { endConnect, hasConnect } from "./platform/connect-back";
+import { CONNECT_BACK_SECONDS, endConnect, hasConnect } from "./platform/connect-back";
 import { SIGN_IN_LINK_PATH, SIGN_IN_PATH, handleSignIn, signInRedirect } from "./platform/sign-in";
 import type { Env, Company } from "./platform/types";
 import { accountPageHTML, companyPageHTML, dashboardHTML, movedNotice, signedInPage, type SecretsCardView, type TeamCardView } from "./platform/pages/account-pages";
@@ -122,7 +122,7 @@ import { handleUnipileHook } from "./capabilities/social/unipile-connect";
 import { pollUnipileInboxes } from "./capabilities/social/inbox-unipile";
 import { META_PATH, metaCron } from "./capabilities/social/social-meta";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp/mcp-files";
-import { connectedClients } from "./mcp/mcp-clients";
+import { connectedClients, connectedSince } from "./mcp/mcp-clients";
 import { handleMcpOAuth, listUserGrants, MAX_GRANTS_PER_USER, revokeGrant, pruneMcpAuth } from "./mcp/mcp-oauth";
 import { isMcpPath, MCP_LATEST_PATH } from "./mcp/mcp-paths";
 import { handleAttest } from "./mcp/attest";
@@ -1331,7 +1331,8 @@ const worker = {
       const terms = never ? { id: never, agree: true as const } : await pendingTerms(env.DB, session.user.id);
       // In the host's brand (brand.ts): the page's own text only
       // What waits for their passkey, across their companies (confirmations.ts): the header's Approvals badge
-      const page = { email: session.user.email, me: session.user, notice: movedNotice(url.searchParams), brand: brandOfHost(hostname), terms, approvals: await pendingCount(env.DB, session.user.id) };
+      const connected = url.searchParams.get("own") === "1" && (await connectedSince(env.DB, session.user.id, Date.now() - CONNECT_BACK_SECONDS * 1000));
+      const page = { email: session.user.email, me: session.user, notice: movedNotice(url.searchParams, { lang: langOf(request), connected }), brand: brandOfHost(hostname), terms, approvals: await pendingCount(env.DB, session.user.id) };
       const html = (s: string) => new Response(s, { headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" } });
       // /dashboard/<company>: one company of theirs (any role), else the list
       if (dashboardMatch[1]) {

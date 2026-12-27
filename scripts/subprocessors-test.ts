@@ -515,18 +515,18 @@ await test("updateCompany customerData: the owner's or an admin's AI, alone; a m
 
 await test("the Allow page: one box per company of theirs that holds customer data, the sentence and that it is their word", () => {
   const html = consentPageHTML(
-    { clientName: "Claude", redirectHost: "claude.ai", hidden: {}, attest: [{ id: "c1", text: attestText("Acme Care") }], attestNote: "We can't check which plan your AI account is on: this is your word." },
+    { clientName: "Claude", redirectHost: "claude.ai", hidden: {}, account: { email: "kim@example.com", lang: "en", other: "/sign-in" }, attest: [{ id: "c1", text: attestText("Acme Care") }], attestNote: "We can't check which plan your AI account is on: this is your word." },
     DEFAULT_BRAND
   );
   assert.ok(html.includes('type="checkbox" name="attest" value="c1"'));
   assert.ok(html.includes("covered by a data processing agreement with Acme Care"));
   assert.ok(html.includes("this is your word"));
-  const none = consentPageHTML({ clientName: "Claude", redirectHost: "claude.ai", hidden: {} }, DEFAULT_BRAND);
+  const none = consentPageHTML({ clientName: "Claude", redirectHost: "claude.ai", hidden: {}, account: { email: "kim@example.com", lang: "en", other: "/sign-in" } }, DEFAULT_BRAND);
   assert.ok(!none.includes('name="attest"'));
 });
 
 await test("the Allow page for ChatGPT: no refunds, adding of keys or buying named as something it can do; every other app's page as it was", () => {
-  const page = (chatgpt?: boolean) => consentPageHTML({ clientName: "ChatGPT", redirectHost: "chatgpt.com", hidden: {}, chatgpt }, DEFAULT_BRAND);
+  const page = (chatgpt?: boolean) => consentPageHTML({ clientName: "ChatGPT", redirectHost: "chatgpt.com", hidden: {}, account: { email: "kim@example.com", lang: "en", other: "/sign-in" }, chatgpt }, DEFAULT_BRAND);
   const items = (html: string) => [...html.matchAll(/<li>([^<]+)<\/li>/g)].map((m) => m[1]).join("\n");
   assert.doesNotMatch(items(page(true)), /refund|take payments|store keys|files and keys/i);
   assert.match(page(true), /can't charge or refund in your Stripe account itself, add keys, or buy domains, phone numbers or ads/);

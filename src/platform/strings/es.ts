@@ -211,6 +211,7 @@ export const es: Strings = {
     agree: "Al iniciar sesión aceptas nuestras {terms} y confirmas tener 18 años o más.",
     back: "Volver",
     signedInAs: "Has iniciado sesión como {email}.",
+    connectAgain: "Has iniciado sesión. Ahora vuelve a conectar desde tu app de IA, en este dispositivo.",
     sameBrowser: "Abre el enlace en este navegador para seguir donde estabas.",
     badEmail: "Eso no es una dirección de correo.",
     microsoftFailed: "Microsoft no ha confirmado un correo para esa cuenta. Usa Google o un enlace por correo.",

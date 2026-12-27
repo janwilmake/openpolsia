@@ -53,7 +53,7 @@ import { ACCOUNT_NAV_CSS, SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN, accountNav, avat
 import { ALSO_CSS, type WaitlistView } from "./landing";
 import { startAiAddPath, startAiOptions } from "./start-ais";
 import { interviewCard } from "./interview-card";
-import { agreeEnglish, type Lang } from "../strings";
+import { DEFAULT_LANG, agreeEnglish, stringsOf, type Lang } from "../strings";
 import { CHEVRON, ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, nextLine, promptMenu, routinesButton, type RoutinesButton } from "./routines-button";
 import { forCompany, stepOfId, type StepId } from "../founder-step";
 import { GET_PAID_BUTTON, GET_PAID_CSS, getPaidLines, type PayCountry } from "./get-paid-button";
@@ -88,13 +88,14 @@ const NOTICES: [string, string, string][] = [
   ["payments", "error", "Stripe's verification didn't open. Ask Claude to run setupPayments again."],
   ["deleted", "1", "Company deleted."],
   // After an emailed sign-in link on the way to another page (sign-in.ts OWN)
-  ["own", "1", "You're signed in. Now connect again from your AI app, on this device."],
   ["own", "page", "You're signed in. Go back to the page you came from."],
   ["domain_cf", "expired", "That Cloudflare link expired. Ask Claude for a new one."],
   ["domain_cf", "*", "Connect with Cloudflare didn't finish. Ask Claude for a new link."]
 ];
 
-export function movedNotice(params: URLSearchParams): string | null {
+/** connected: an AI app was connected just now (own=1: nothing left to do) */
+export function movedNotice(params: URLSearchParams, o: { lang?: Lang; connected?: boolean } = {}): string | null {
+  if (params.get("own") === "1") return o.connected ? null : stringsOf(o.lang ?? DEFAULT_LANG).signIn.connectAgain;
   for (const [key, value, text] of NOTICES) {
     const v = params.get(key);
     if (v !== null && (value === "*" || v === value)) return text;

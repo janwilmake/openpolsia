@@ -76,6 +76,7 @@ import { attestations, customerDataSince } from "../platform/customer-data";
 import { PAID_THINGS, autoChargeOf, usesPaidThings } from "../platform/pricing";
 import { shownAction, workingTools } from "./tool-surface";
 import { ACTIVITY_MAX, readActivity, recordAudit } from "../platform/audit";
+import { endOthers } from "../platform/connect-back";
 import { EMAIL_LINK_MINUTES, EMAIL_LINK_TOKEN, authBaseURL, emailLinkAddress, emailLinkAuth, googleSignInRedirect, microsoftOn, microsoftSignInRedirect, providerWords, signOutThen, signsInWithGoogle, switchGoogleAccount, type Auth } from "../platform/auth";
 import { signInRedirect } from "../platform/sign-in";
 import { agreeEnglish, stringsOf } from "../platform/strings";
@@ -1239,7 +1240,7 @@ export async function invitePage(request: Request, env: Env, ctx: Pick<Execution
     // An owner invite: on to its page (what moves, then Take over);
     // else join now (the button said so)
     const res = owner ? new Response(null, { status: 303, headers: { Location: url.pathname, "Cache-Control": "no-store" } }) : await proceed(signed.user, true, "email-link");
-    for (const c of signed.cookies) res.headers.append("Set-Cookie", c);
+    for (const c of [...signed.cookies, ...(await endOthers(request, env, url, row.email.toLowerCase()))]) res.headers.append("Set-Cookie", c);
     return res;
   }
 

@@ -211,6 +211,7 @@ export const ptBr: Strings = {
     agree: "Ao entrar, você aceita nossos {terms} e confirma ter 18 anos ou mais.",
     back: "Voltar",
     signedInAs: "Você entrou como {email}.",
+    connectAgain: "Você entrou. Agora conecte de novo pelo seu app de IA, neste dispositivo.",
     sameBrowser: "Abra o link neste navegador para continuar de onde parou.",
     badEmail: "Isso não é um endereço de e-mail.",
     microsoftFailed: "A Microsoft não confirmou um e-mail para essa conta. Use o Google ou um link por e-mail.",

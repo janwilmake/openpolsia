@@ -57,8 +57,8 @@ export { MCP_SCOPE, liveGrant, revokeGrant, type Grant } from "./grants";
 
 import type { Auth } from "../platform/auth";
 import { ATTEST_NOTE, attestText, recordAttestation, switchedOnCompanies } from "../platform/customer-data";
-import { signInRedirect } from "../platform/sign-in";
-import { endConnect, keepConnect } from "../platform/connect-back";
+import { SIGN_IN_PATH, signInRedirect } from "../platform/sign-in";
+import { connectPath, endConnect, keepConnect } from "../platform/connect-back";
 import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "../platform/caps";
 import { b64url, fromB64url, sha256, sha256Hex, timingSafeEqual } from "../platform/encode";
 import { PLATFORM_DOMAIN } from "../platform/hosts";
@@ -80,6 +80,7 @@ import { withOAuthTouch } from "../platform/signup-source";
 import { recordCountry } from "../platform/founder-country";
 import { readStanding, takeGiven, waitlistGiven } from "../platform/waitlist";
 import { hmac } from "../platform/hmac";
+import { langOf } from "../platform/strings";
 
 export const ACCESS_TTL_MS = 3600_000;
 /** A refresh token lives 90 days without use (texting assistants like Pally
@@ -1022,10 +1023,11 @@ export const authRequestOk = async (request: Request, env: Env, url: URL, p: URL
   !("page" in (await checkAuthRequest(env.DB, issuerOf(env, url), p, request.headers.get("cf-connecting-ip"))));
 
 /** Its code can't reach a stranger: an app proven to be what it says, or one
- *  on this computer */
+ *  at this computer's own address. Not an app's own scheme (evil-app:, tel:,
+ *  web+x:): any app or site may have claimed that */
 function safeBack(r: AuthRequest): boolean {
   const back = new URL(r.redirect_uri);
-  return back.protocol !== "https:" || !!appOf({ ...r.client, redirect_uris: JSON.stringify(r.client.redirect_uris) });
+  return (back.protocol === "http:" && isLoopback(back.hostname)) || !!appOf({ ...r.client, redirect_uris: JSON.stringify(r.client.redirect_uris) });
 }
 
 function redirectWith(uri: string, params: Record<string, string>): Response {
@@ -1065,7 +1067,7 @@ async function signedFields(env: Env, userId: string, r: AuthRequest): Promise<R
 const brandOfRequest = (r: AuthRequest) => brandOfHost(new URL(r.resource).hostname);
 
 /** The Allow page */
-async function consentPage(env: Env, userId: string, r: AuthRequest, o: { error?: string } = {}): Promise<Response> {
+async function consentPage(request: Request, env: Env, user: { id: string; email?: string | null }, r: AuthRequest, p: URLSearchParams, o: { error?: string } = {}): Promise<Response> {
   const back = new URL(r.redirect_uri);
   const web = back.protocol === "https:" && !isLoopback(back.hostname);
   const html = consentPageHTML(
@@ -1076,10 +1078,12 @@ async function consentPage(env: Env, userId: string, r: AuthRequest, o: { error?
       known: web && KNOWN_REDIRECT_URIS.has(back.origin + back.pathname) && !back.search,
       webRedirect: web,
       chatgpt: allowPageIsChatGpt(r.client),
-      hidden: await signedFields(env, userId, r),
+      hidden: await signedFields(env, user.id, r),
+      // Whose companies: another account may be signed in here than they think
+      account: { email: String(user.email || ""), lang: langOf(request), other: `${SIGN_IN_PATH}?next=${encodeURIComponent(connectPath(p))}&switch=1` },
       error: o.error,
       // Companies that hold customer data (customer-data.ts): one box each
-      attest: (await switchedOnCompanies(env.DB, userId)).map((c) => ({ id: c.id, text: attestText(c.name) })),
+      attest: (await switchedOnCompanies(env.DB, user.id)).map((c) => ({ id: c.id, text: attestText(c.name) })),
       attestNote: ATTEST_NOTE
     },
     brandOfRequest(r)
@@ -1107,7 +1111,7 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
   // form may still send is ignored, as is an answer an Allow page from
   // before 16 December 2026 still carries: the AI asks it in the chat)
   if ((await activeGrantCount(env.DB, session.user.id)) >= MAX_GRANTS_PER_USER) {
-    return consentPage(env, session.user.id, r, { error: `You have ${MAX_GRANTS_PER_USER} connected agents. Revoke one under Connected agents (/account#agents) first.` });
+    return consentPage(request, env, session.user, r, p, { error: `You have ${MAX_GRANTS_PER_USER} connected agents. Revoke one under Connected agents (/account#agents) first.` });
   }
   if (r.client.kind === "cimd") await storeCimd(env.DB, r.client);
   // Allow sits under "you accept our Terms": the
@@ -1142,12 +1146,13 @@ async function authorize(request: Request, env: Env, url: URL, auth: Auth, issue
     // A sign-up may start here, without the landing page: the client is
     // its source (signup-source.ts)
     const out = withOAuthTouch(request, url, signIn, { name: r.client.client_name, redirectHost: redirectHostOf(r.redirect_uri) });
-    // However they sign in, this browser finds the way back here (connect-back.ts)
-    if (safeBack(r)) out.headers.append("Set-Cookie", await keepConnect(env, url, url.pathname + url.search));
+    // However they sign in, this browser finds the way back here
+    // (connect-back.ts); a page they went to, not an image or a frame
+    if (safeBack(r) && (request.headers.get("sec-fetch-dest") ?? "document") === "document") out.headers.append("Set-Cookie", await keepConnect(request, env, url, url.pathname + url.search));
     return out;
   }
   // The Allow page: nothing left to come back for, whatever they press
-  const page = await consentPage(env, session.user.id, r);
+  const page = await consentPage(request, env, session.user, r, url.searchParams);
   for (const c of endConnect(request, url)) page.headers.append("Set-Cookie", c);
   // The website a new founder gave on the home page: kept here as the
   // interview keeps it (first-run.ts), which they pass on the way to their AI

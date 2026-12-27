@@ -14,6 +14,8 @@ import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { MICROSOFT_CONSUMER_TENANT } from "../src/platform/auth";
 import { stringsOf } from "../src/platform/strings";
+import { DEFAULT_BRAND } from "../src/platform/brand";
+import { consentPageHTML } from "../src/mcp/pages/connect-pages";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -153,6 +155,7 @@ async function isAllowPage(b: Browser, path: string | null, state: string, email
   assert.equal(res.status, 200);
   const html = await res.text();
   assert.ok(html.includes(`<h1>Connect ${app.name}</h1>`) && html.includes('value="allow"'));
+  assert.ok(html.indexOf(email) > 0 && html.indexOf(email) < html.indexOf('value="allow"'), "says whose account, above Allow");
   const fields = fieldsOf(html);
   assert.equal(fields.state, state);
   assert.equal(fields.redirect_uri, app.back);
@@ -311,6 +314,9 @@ await test("a link into another account (login CSRF) never meets the connect thi
   for (const l of [link, onTheWay]) {
     const to = await openLink(b, l);
     assert.ok(!to!.startsWith("/oauth/"), to!);
+    // It signed someone else in: this connect is over, also for a sign-in that "failed" next
+    assert.ok(!b.waits(), "ended, signed out before or not");
+    assert.equal(at(b, await b.get("/sign-in?failed=google")), "/dashboard");
     await b.post("/sign-out", {});
     await b.get(c.path);
     await askLink(b, mine, c.next);
@@ -453,6 +459,138 @@ await test("the website given on the home page before the connect took over: kep
   await b.get(to!);
   assert.deepEqual(JSON.parse(q(`SELECT links FROM founder_intro f JOIN "user" u ON u.id = f.user_id WHERE u.email = ?`, email)[0]?.links ?? "[]"), ["https://shop.example/"]);
   assert.equal(source(email).entry, "home-field-link");
+});
+
+await test("/sign-in?failed goes to a waiting connect only for who is signed out; signed in, to the dashboard", async () => {
+  for (const origin of [AI, OP]) {
+    const b = new Browser(origin);
+    await connect(b);
+    assert.equal(fieldsOf(await (await b.get("/sign-in?failed=google")).text()).next.split("?")[0], "/oauth/authorize");
+    const kept = { ...b.jar().get("__Host-op_connect")! };
+    await withGoogle(b, someone(), "/account");
+    b.jar().set("__Host-op_connect", kept);
+    assert.equal(at(b, await b.get("/sign-in?failed=google")), "/dashboard");
+  }
+});
+
+await test("an invite's emailed link signs in its own address: a connect that didn't wait for it ends", async () => {
+  const b = new Browser(AI);
+  await connect(b);
+  const email = someone();
+  const { hashOf } = await import("../src/platform/invite-link");
+  const token = "opiv_" + "b".repeat(43);
+  await withGoogle(new Browser(AI), "inviter@example.com", "/dashboard");
+  const owner = q(`SELECT id FROM "user" WHERE email = 'inviter@example.com'`)[0].id;
+  run(`INSERT INTO company (id, user_id, name, slug, method, created_at) VALUES ('c1', ?, 'Acme', 'acme', 'x', '2026-12-01T00:00:00.000Z')`, owner);
+  run(`INSERT INTO company_invite (id, company_id, email, role, token_hash, invited_by, created_at, expires_at) VALUES ('i1', 'c1', ?, 'member', ?, ?, ?, ?)`, email, await hashOf("invite", token), owner, Date.now(), Date.now() + 86400_000);
+  const asked = await b.post("/invite/" + token, { intent: "email-link" });
+  assert.equal(asked.status, 200);
+  const link = mails.filter((m) => m.to === email).at(-1)!.text.match(/[?&]link=([A-Za-z]+)/)![1];
+  const res = await b.post("/invite/" + token, { intent: "email-signin", link });
+  assert.ok(res.headers.getSetCookie().some((c) => c.includes("session_token=")), "signed in");
+  assert.ok(!b.waits());
+});
+
+await test("the Allow page names the account, escaped, in all six languages; Use another account goes on to the same connect as the other one", async () => {
+  const email = someone();
+  const second = someone();
+  const b = new Browser(AI);
+  const c = await connect(b);
+  const to = (await withGoogle(b, email, c.next))!;
+  for (const lang of ["en", "nl", "de", "es", "fr", "pt-br"] as const) {
+    const html = await (await b.req(to, { headers: { "accept-language": lang === "pt-br" ? "pt-BR" : lang } })).text();
+    const s = stringsOf(lang);
+    assert.ok(plain(html).includes(s.signIn.signedInAs.replace("{email}", email)), lang);
+    assert.ok(html.includes(`>${s.invite.other}</a>`), lang);
+  }
+  const link = async () => plain((await (await b.get(to)).text()).match(/<a href="(\/sign-in\?[^"]*)"/)![1]);
+  // By Google, and by an emailed link
+  const page = await b.get(await link());
+  assert.equal(page.status, 200, "the sign-in page, though signed in");
+  const next = fieldsOf(await page.text()).next;
+  await isAllowPage(b, await withGoogle(b, second, next, { switch: "1" }), c.state, second);
+  const third = someone();
+  await isAllowPage(b, await openLink(b, (await askLink(b, third, fieldsOf(await (await b.get(await link())).text()).next)).link), c.state, third);
+  // Escaped, whatever the address
+  const odd = consentPageHTML({ clientName: "Claude", redirectHost: "claude.ai", hidden: {}, account: { email: '"<img src=x>"@example.com', lang: "en", other: '/sign-in?next="><b>' } }, DEFAULT_BRAND);
+  assert.ok(!odd.includes("<img src=x>") && !odd.includes('"><b>'));
+  assert.ok(odd.includes("&lt;img src=x&gt;"), "shown as text");
+});
+
+/** Whether opening a connect's address, and nothing more, is remembered */
+const kept = async (back: string, headers: Record<string, string> = {}) => {
+  const b = new Browser(AI);
+  await b.req((await connectUrl(AI, { name: "Claude", back })).path, { headers });
+  return b.waits();
+};
+await test("only a page they went to is kept: not an image, a frame or a script's request", async () => {
+  assert.ok(await kept(CLAUDE.back, { "sec-fetch-dest": "document" }));
+  assert.ok(await kept(CLAUDE.back), "a browser that doesn't say");
+  for (const dest of ["image", "iframe", "empty", "script"]) assert.ok(!(await kept(CLAUDE.back, { "sec-fetch-dest": dest })), dest);
+});
+
+await test("only a proven app or this computer's own address is kept at once: not an app's own scheme", async () => {
+  for (const back of ["http://localhost:5/cb", "http://127.0.0.1:5/cb", "http://[::1]:5/cb", CLAUDE.back]) assert.ok(await kept(back), back);
+  for (const back of ["evil-app://cb", "web+evil:cb", "tel:123", "intent://evil.example/", "https://localhost/cb", STRANGER.back]) assert.ok(!(await kept(back)), back);
+  // After a button of the sign-in page: kept
+  const app = { name: "Some app", back: "some-app://cb" };
+  const b = new Browser(AI);
+  const c = await connect(b, app);
+  await press(b, "google", c.next);
+  assert.ok(b.waits());
+});
+
+await test("an emailed link keeps its way back when the connect is opened again, Google is tried and cancelled, or Connect is pressed again; not for another app's", async () => {
+  for (const how of ["again", "google", "connect", "other app"]) {
+    const b = new Browser(AI);
+    const email = someone();
+    let c: { path: string; state: string } = await connect(b);
+    const { link } = await askLink(b, email, "/oauth/authorize?" + c.path.split("?")[1]);
+    if (how === "again") await b.get(c.path);
+    if (how === "google") {
+      const u = await press(b, "google", c.path);
+      await b.get(`/api/auth/callback/google?error=access_denied&state=${encodeURIComponent(u.searchParams.get("state")!)}`);
+    }
+    if (how === "connect") c = await connect(b);
+    if (how === "other app") await connect(b, CODE);
+    const to = await openLink(b, link);
+    if (how === "other app") assert.equal(to, "/dashboard?own=1");
+    else await isAllowPage(b, to, c.state, email);
+    assert.ok(!b.waits());
+  }
+});
+
+await test("the dashboard's line to connect again: in their language, and not when an app was connected just now", async () => {
+  const b = new Browser(AI);
+  const email = someone();
+  await withGoogle(b, email, "/account");
+  const page = async (lang: string) => plain(await (await b.req("/dashboard?own=1", { headers: { "accept-language": lang } })).text());
+  for (const lang of ["en", "nl", "de", "es", "fr", "pt-br"] as const) assert.ok((await page(lang === "pt-br" ? "pt-BR" : lang)).includes(stringsOf(lang).signIn.connectAgain), lang);
+  const id = q(`SELECT id FROM "user" WHERE email = ?`, email)[0].id;
+  const grant = (gid: string, at: number) => run(`INSERT INTO mcp_grant (id, user_id, preset, client_id, client_name, created_at) VALUES (?, ?, 'full', 'x', 'Claude', ?)`, gid, id, new Date(at).toISOString());
+  grant("g-old", Date.now() - 86400_000);
+  assert.ok((await page("en")).includes(en.connectAgain), "one from before says nothing about this connect");
+  grant("g-new", Date.now() - 60_000);
+  assert.ok(!(await page("en")).includes(en.connectAgain));
+});
+
+await test("an admin who cancels Google is back at the admin sign-in, with a button; not sent to Google again by itself", async () => {
+  const b = new Browser(OP);
+  const u = new URL((await b.get("/admin/access?code=ABCD-2345")).headers.get("location")!);
+  assert.equal(u.host, "accounts.google.com");
+  const to = at(b, await b.get(`/api/auth/callback/google?error=access_denied&state=${encodeURIComponent(u.searchParams.get("state")!)}`))!;
+  assert.ok(to.startsWith("/admin/access?code=ABCD-2345"), to);
+  const res = await b.get(to);
+  assert.equal(res.status, 401);
+  assert.ok((await res.text()).includes('href="/admin/access?code=ABCD-2345"'));
+});
+
+await test("a cookie whose name only looks like ours (a Unicode space before it) is not ours", async () => {
+  const c = await connectUrl(AI);
+  const { readHostCookie } = await import("../src/platform/key-path");
+  const read = (cookie: string) => readHostCookie({ url: AI + "/", headers: { get: () => cookie } } as unknown as Request, "op_connect");
+  for (const sp of ["\u2000", "\u00a0", "\ufeff"]) assert.equal(read(`a=1; ${sp}__Host-op_connect=.${c.path}`), null);
+  assert.equal(read("a=1; \t__Host-op_connect=.x"), ".x");
 });
 
 await test("nobody connecting: every new account still gets the interview first, every later sign-in the dashboard", async () => {

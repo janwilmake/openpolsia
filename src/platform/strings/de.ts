@@ -211,6 +211,7 @@ export const de: Strings = {
     agree: "Mit der Anmeldung akzeptierst du unsere {terms} und bestätigst, dass du 18+ bist.",
     back: "Zurück",
     signedInAs: "Du bist als {email} angemeldet.",
+    connectAgain: "Du bist angemeldet. Verbinde dich jetzt noch einmal in deiner KI-App, auf diesem Gerät.",
     sameBrowser: "Öffne den Link in diesem Browser, dann geht es hier weiter.",
     badEmail: "Das ist keine E-Mail-Adresse.",
     microsoftFailed: "Microsoft hat für dieses Konto keine E-Mail-Adresse bestätigt. Nimm Google oder einen Link per E-Mail.",

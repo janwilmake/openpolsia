@@ -73,7 +73,7 @@
 import { EMAIL_LINK_MINUTES, EMAIL_LINK_TOKEN, authBaseURL, emailLinkAddress, emailLinkAuth, googleSignInRedirect, microsoftOn, microsoftSignInRedirect, providerWords, signInPageAuth, signsInWithGoogle, type Auth } from "./auth";
 import { DAILY_CAPS, capDay, reserveDailyLimit } from "./caps";
 import { boundTo, linkCompany } from "./invite-link";
-import { endConnect, isConnect, keepConnect, openConnect } from "./connect-back";
+import { endOthers, isConnect, keepConnect, openConnect } from "./connect-back";
 import { BACK_PATH, waitingPath } from "./key-path";
 import { D1ReadOnlyError, isReadOnlyDb } from "./db-read-only";
 import { alertOwner } from "./owner-alert";
@@ -242,14 +242,15 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
   // (a sign-in that failed at Microsoft comes back without the link's key: key-path.ts)
   // (... or without any next, its state gone: a connect this browser has open, connect-back.ts)
   const lost = m !== "POST" && p === SIGN_IN_PATH && url.searchParams.has("failed") && !url.searchParams.has("next");
-  const next = (asked === BACK_PATH ? waitingPath(request) : lost ? await openConnect(request, env, url) : null) ?? asked;
+  // (... only for who is signed out: a session that came meanwhile may not be who started it)
+  const session = m === "POST" || p !== SIGN_IN_PATH ? null : await auth.api.getSession({ headers: request.headers }).catch(() => null);
+  const next = (asked === BACK_PATH ? waitingPath(request) : lost && !session ? await openConnect(request, env, url) : null) ?? asked;
   const at: At = { lang, url, next, joining: p === SIGN_IN_PATH ? await linkCompany(env.DB, next) : null };
   const again = { label: s.title, action: SIGN_IN_PATH, fields: { next } };
   if (p === SIGN_IN_LINK_PATH) return emailLinkPage(request, env, ctx, url, auth, form, linkNext(next, url.origin), again, lang);
 
   // --- The page ---
   if (m !== "POST") {
-    const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
     if (session && url.searchParams.get("switch") !== "1") return see(url.origin + next);
     // Inside X, Instagram ...: Google refuses there; out to the phone's own
     // browser, with what this one had (start-flow.ts carryToBrowser)
@@ -289,7 +290,7 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
   // Where it ends: without a place of its own to go, at the connect this
   // browser has open (the counts and the way in above stay the page's)
   const to = (goesHome(next) && (await openConnect(request, env, url))) || next;
-  const kept = isConnect(to) ? await keepConnect(env, url, to, via === "email" ? String(form?.get("email") || "").trim().toLowerCase() : undefined) : null;
+  const kept = isConnect(to) ? await keepConnect(request, env, url, to, via === "email" ? String(form?.get("email") || "").trim().toLowerCase() : undefined) : null;
   const mark = (res: Response) => {
     const out = withEntry(request, url, res, entry);
     if (kept) out.headers.append("Set-Cookie", kept);
@@ -476,7 +477,7 @@ async function emailLinkPage(
   if (!known && !readFirstTouch(request.headers.get("cookie"))?.w) await recordEntry(env.DB, u.id, "email-link-other-browser");
   const out = see(connect ? url.origin + connect : own ? onward : url.origin + ((!known && firstStop(env, next)) || next));
   for (const c of r!.headers.getSetCookie()) out.headers.append("Set-Cookie", c);
-  // Another account was signed in here: what it left isn't this one's
-  if (now && !connect) for (const c of endConnect(request, url)) out.headers.append("Set-Cookie", c);
+  // A connect that didn't wait for this address isn't this account's
+  for (const c of await endOthers(request, env, url, email)) out.headers.append("Set-Cookie", c);
   return out;
 }
