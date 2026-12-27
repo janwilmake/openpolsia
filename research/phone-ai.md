@@ -62,6 +62,10 @@ Before anyone but our own companies: OpenAI as a sub-processor announced 30 days
 
 By the AI's tool, by its longest time, after 70 seconds without anyone speaking, or 5 seconds after a goodbye that both sides said and that isn't a question. The list of goodbyes is short on purpose: one it doesn't know only makes the call end by the tool or the silence, and hanging up on someone who thinks is worse.
 
+## Recorded twice
+
+With `record: true` the recording of an AI call runs until the call ends. A voicemail in that same call is then in it too, and is also saved as a voicemail of its own. That happens when the AI breaks off and nobody picks up, and when the AI puts someone through and nobody answers. Both have the same retention and the same Delete.
+
 ## What a caller can't do
 
 The AI has no number: `put_through` takes a name from a list, and the app looks the number up. It has only the app's own functions, no web or code tools. Whatever a caller says, the most they reach is a message, a call to the founder, or the end of the call. The instructions can be talked out of an AI, which the recipe says: nothing secret goes in.

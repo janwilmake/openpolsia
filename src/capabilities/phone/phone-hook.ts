@@ -155,7 +155,7 @@ export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p:
   let out = await deliverPhoneRequest(env, companyId, row.account_sid!, ai || { ...phoneApp, method: request.method, path: "/" + rest, query: q, contentType, body });
   // The app gives the call to an AI: the platform opens it, for this call only
   const asked = aiAsked(out);
-  if (asked !== null) out = await answerWithAi(env, row, phoneApp, form, asked, url.origin);
+  if (asked !== null) out = await answerWithAi(env, row, phoneApp, form, out, asked, url.origin);
   const status = out.status >= 200 && out.status < 600 ? out.status : 502;
   return new Response(status === 204 || status === 304 ? null : out.body, { status, headers: { "content-type": out.contentType || "text/xml; charset=utf-8", "cache-control": "no-store" } });
 }

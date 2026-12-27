@@ -282,7 +282,7 @@ await test("near the longest time the AI is told to round off, and the end waits
 });
 
 await test("someone who thinks isn't hung up on: a question is no goodbye, in any language; both have to say it; a caller who just started speaking is heard", async () => {
-  for (const said of ["Welke dag schikt u?", "Dag, u spreekt met Firmkit. Waarmee kan ik u helpen?", "Did you say goodbye to them?", "So did they say goodbye?", "Dag, u spreekt met Firmkit.", "Ciao, sono l'assistente di Firmkit.", "Bye the way, which size do you need?", "さようならと言いましたか？"]) {
+  for (const said of ["Welke dag schikt u?", "Dag, u spreekt met Firmkit. Waarmee kan ik u helpen?", "Did you say goodbye to them?", "So did they say goodbye?", "Dag, u spreekt met Firmkit.", "Fijne dag, u spreekt met Firmkit.", "Welke dag is voor u een fijne dag?", "Dag mevrouw, ik zoek het even op.", "Ciao, sono l'assistente di Firmkit.", "Bye the way, which size do you need?", "さようならと言いましたか？"]) {
     const c = await talking();
     c.say("Thanks, bye");
     c.speak(said);
@@ -301,7 +301,7 @@ await test("someone who thinks isn't hung up on: a question is no goodbye, in an
   starts.hear(LOUD, 20); // (no words of it yet)
   starts.wait(3000);
   assert.deepEqual(starts.ends, [], "they speak again");
-  for (const [a, b] of [["Oké, dank je wel, doei", "Fijne dag nog, tot ziens!"], ["No, that's all. Bye bye", "Goodbye!"], ["Danke, tschüss", "Auf Wiederhören."]]) {
+  for (const [a, b] of [["Oké, dank je wel, doei", "Fijne dag nog, tot ziens!"], ["No, that's all. Bye bye", "Goodbye!"], ["Danke, tschüss", "Auf Wiederhören."], ["Doei doei", "Fijne dag!"], ["Fijne dag, dag!", "Dag hoor!"], ["Oké, fijne avond nog", "Bedankt voor het bellen. Nog een fijne avond verder."]]) {
     const c = await talking();
     c.say(a);
     c.speak(b);
@@ -495,7 +495,15 @@ await test("no AI: not a company that may, no key, an answer that doesn't read, 
   }
   const p = await platform({ companies: "" });
   p.app(() => (wants(ASK)));
-  assert.match((await p.voice()).text, /can't take your call/, "an app that asks for an AI again: no loop");
+  assert.match((await p.voice()).text, /<Response><Say>without AI<\/Say>/, "an app that asks for an AI again: no loop, its own way on");
+  // A question that can't be read: the caller isn't hung up on, the app's own TwiML runs
+  const q = await platform();
+  for (const b64 of ["a", "", Buffer.from("not json").toString("base64"), Buffer.from("[1]").toString("base64")]) {
+    q.app(() => ({ status: 200, contentType: "text/html", body: `<Response><!--phone-ai ${b64}--><Say>without AI</Say></Response>` }));
+    assert.equal((await q.voice()).text, "<Response><Say>without AI</Say></Response>", b64);
+    q.app(() => ({ status: 200, contentType: "text/html", body: `<Response><!--phone-ai ${b64}--></Response>` }));
+    assert.match((await q.voice()).text, /can't take your call/, "nothing left to do: said, not silent");
+  }
 });
 
 await test("the money held: a shorter call with less left, two at once by default, more when the app says so, never past the cap by calls that still run; what isn't used comes back", async () => {
