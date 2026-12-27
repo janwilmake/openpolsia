@@ -538,6 +538,181 @@ await test("the account's free allowance used up: a company that used nothing ho
   }
 });
 
+// ---------- Under a cent a month: free, and nothing held (usage.ts USAGE_FREE_UNDER) ----------
+
+/** A company whose account used its free $2 up, on `usd` of credit */
+async function centCompany(usd: number, env: Record<string, unknown> = {}) {
+  const { db, d1 } = freshDb();
+  reconciledNow(db);
+  if (usd) await credit(d1, usd);
+  db.exec("CREATE TABLE IF NOT EXISTS allowance_month (user_id TEXT NOT NULL, month TEXT NOT NULL, used_micros INTEGER NOT NULL, updated_at TEXT, PRIMARY KEY (user_id, month))");
+  for (const at of [Date.now(), nextMonthStart(Date.now())]) db.prepare("INSERT INTO allowance_month (user_id, month, used_micros, updated_at) VALUES ('u1', ?, ?, '')").run(monthOf(at), 2 * M);
+  const c = fakeCompany({ companyId: "c1" });
+  Object.assign(c.workerEnv, { DB: d1, RECONCILE_OK: "true", ...env });
+  (c.apps as any).o.allowanceMode = async () => true;
+  c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
+  c.write("apps/shop/openpolsia.json", '{"ai": true}');
+  assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
+  const rows = (usd: number) => ({ rows_written: usd / USAGE_PRICES.rows_written });
+  return {
+    db,
+    d1,
+    c,
+    use: (usd: number) => (c.apps.usage.add("shop", rows(usd)), c.apps.usageStatus(true)),
+    report: (usd: number) => c.apps.edgeReport({ requests: 0, logs: [], errors: [], hits: [], usage: [{ app: "shop", m: rows(usd) }] } as any),
+    held: () => Number(q(db, "SELECT COALESCE(SUM(held_micros - booked_micros), 0) n FROM wallet_month WHERE closed = 0")[0].n) / M,
+    spent: () => Number(q(db, "SELECT COALESCE(SUM(-amount_micros), 0) n FROM wallet_ledger WHERE kind = 'spend'")[0].n) / M,
+    book: async () => {
+      c.apps.usage.setWalletValue("booked_day", null);
+      await c.apps.mirrorUsageNow(true);
+    }
+  };
+}
+
+await test("under a cent: the budget's arithmetic. Nothing to pay and no stop, whatever the wallet says; from a cent on as ever; an account without a wallet stops as ever", () => {
+  const w = { held: 0, cap: 50, allowed: true, frozen: false, empty: false };
+  const at = (usd: number, wallet: any, tier: "paid" | "free" = "paid") => {
+    const u = new CompanyUsage(sqlShim(new DatabaseSync(":memory:")));
+    u.allowanceMode = true;
+    u.markupFrom = 0;
+    u.add("shop", { rows_written: usd / USAGE_PRICES.rows_written });
+    return u.status(tier, Date.now(), true, false, wallet);
+  };
+  for (const x of [w, { ...w, empty: true }, { ...w, frozen: true }, { ...w, frozen: true, held: 0.2 }, { ...w, allowed: false }, { ...w, cap: 0 }, { ...w, held: 0.2 }]) {
+    const s = at(0.0099, x);
+    assert.deepEqual([s.reached, s.stop, s.wallet!.used, s.markup], [false, null, 0, 0], JSON.stringify(x));
+    assert.ok(Math.abs(s.cost - 0.0099) < 1e-9, "shown as it is, without a mark-up nobody pays");
+    const over = at(0.0101, x);
+    assert.equal(over.reached, !(x.held && !x.frozen), JSON.stringify(x));
+    assert.ok(over.markup > 0 && over.cost > 0.011, "the whole month counts, with its mark-up");
+  }
+  assert.equal(at(0.0001, null, "free").reached, true, "no card: the free allowance is its limit");
+  assert.equal(at(0.0001, w, "free").reached, true);
+});
+
+await test("under a cent with an empty wallet: it runs, holds and books nothing; crossing the cent stops it in the same report; a top-up lifts it", async () => {
+  const t = await centCompany(0);
+  try {
+    for (let i = 0; i < 4; i++) {
+      const r = await t.report(0.002);
+      assert.equal(r.budget, undefined, `report ${i}`);
+      const s = await t.c.apps.usageStatus(true);
+      assert.deepEqual([s.reached, s.stop, s.wallet!.used], [false, null, 0]);
+    }
+    assert.equal(q(t.db, "SELECT COUNT(*) n FROM wallet_month")[0].n, 0, "never asked");
+    await t.book();
+    assert.equal(t.spent(), 0);
+    const r = await t.report(0.003);
+    assert.ok(r.budget, "a cent, and no money: stopped at once");
+    assert.equal((await t.c.apps.usageStatus()).stop, "empty");
+    await credit(t.d1, 10);
+    const s = await t.c.apps.walletChanged();
+    assert.equal(s.reached, false);
+    assert.ok(t.held() >= 0.2, String(t.held()));
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("crossing the cent, in reports at once: its hold is there before anything stops, and the whole month is paid, also the first cent, with the mark-up", async () => {
+  const t = await centCompany(10, { USAGE_MARKUP_FROM: "2020-01-01T00:00:00Z" });
+  try {
+    await t.use(0.006);
+    await t.book();
+    assert.deepEqual([t.held(), t.spent()], [0, 0]);
+    const rs = await Promise.all([0.0015, 0.0015, 0.0015, 0.0015].map((x) => t.report(x)));
+    assert.deepEqual(rs.map((r) => r.budget), [undefined, undefined, undefined, undefined]);
+    const s = await t.c.apps.usageStatus(true);
+    assert.equal(s.reached, false);
+    assert.ok(t.held() >= 0.2 && t.held() < 0.25, `one step: ${t.held()}`);
+    await t.book();
+    assert.ok(Math.abs(t.spent() - 0.0132) < 1e-5, String(t.spent()));
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("under a cent, AI calls: free while all running now fit in it together; the next asks the wallet (a hold; refused when it is empty)", async () => {
+  for (const usd of [0, 10]) {
+    const t = await centCompany(usd);
+    try {
+      const ask = (id: string, most: number) => t.c.apps.aiHold("shop", "production", id, most / USAGE_PRICES.ai_neurons);
+      const all = await Promise.all([...Array(8)].map((_, i) => ask(`h${i}`, 0.002)));
+      const ok = all.filter((x) => x === null).length;
+      if (usd) assert.ok(ok === 8 && t.held() >= 0.2, `${ok}, held ${t.held()}`);
+      else {
+        assert.equal(ok, 4, "four of $0.002 are under a cent");
+        assert.match(String(all.find((x) => x)), /can't cover this call/);
+        assert.equal(t.held(), 0);
+        // They cost next to nothing in the end: room for more
+        for (let i = 0; i < 8; i++) await t.c.apps.aiSettle(`h${i}`, 0.0001 / USAGE_PRICES.ai_neurons);
+        assert.equal(await ask("again", 0.002), null);
+        assert.match(String(await ask("big", 0.05)), /can't cover this call/);
+      }
+    } finally {
+      t.c.cleanup();
+    }
+  }
+});
+
+await test("a month that ended under a cent is never charged, also one with a hold from before: its hold goes back when the month closes, not sooner", async () => {
+  for (const usd of [0.004, 0.02]) {
+    const t = await centCompany(10);
+    try {
+      const { apps } = t.c;
+      const now = Date.now();
+      const month = monthOf(now);
+      apps.usage.add("shop", { rows_written: usd / USAGE_PRICES.rows_written }, now);
+      await drawHold(t.d1, "c1", month, 0.2 * M);
+      await apps.wallet.refresh(month, true);
+      apps.wallet.noteIncluded(month, 0);
+      const costOf = (m: string, inc?: number) => apps.usage.costOf(m, false, now, inc);
+      const end = nextMonthStart(now);
+      const want = usd < 0.01 ? 0 : costOf(month, 0);
+      await apps.wallet.book(end + 86400_000, costOf, 0);
+      assert.ok(Math.abs(t.spent() - want) < 2e-6, `${t.spent()} for ${want}`);
+      assert.ok(Math.abs(t.held() - (0.2 - want)) < 2e-6, "open for 3 days more");
+      await apps.wallet.book(end + WALLET.closeDays * 86400_000, costOf, 0);
+      assert.equal(t.held(), 0);
+      assert.ok(Math.abs(t.spent() - want) < 2e-6);
+      // The next month starts without it
+      assert.equal(apps.wallet.limit(monthOf(end), true, end).held, 0);
+    } finally {
+      t.c.cleanup();
+    }
+  }
+});
+
+await test("stored files that will pass the cent by the month's end hold a first step while the company is still under it, so a month nobody looks at again is paid; tiny files hold nothing", async () => {
+  const real = Date.now;
+  try {
+    const start = Date.parse("2028-03-01T00:00:00Z");
+    for (const [mb, usd, hold, paid] of [[5 * 1024, 20, true, true], [5 * 1024, 0, false, false], [100, 20, false, false]] as const) {
+      Date.now = () => start;
+      const t = await centCompany(usd);
+      try {
+        t.db.exec("UPDATE usage_reconcile_run SET started_at = '2031-01-01T00:00:00.000Z', finished_at = '2031-01-01T00:00:00.000Z'");
+        t.db.prepare("INSERT OR REPLACE INTO allowance_month (user_id, month, used_micros, updated_at) VALUES ('u1', '2028-04', 2000000, '')").run();
+        t.c.apps.usage.noteStorage("r2", "", mb * 1024 ** 2, start);
+        Date.now = () => start + 3600_000;
+        const s = await t.c.apps.usageStatus(true);
+        assert.ok(s.cost > 0 && s.cost < 0.001, String(s.cost));
+        assert.equal(s.reached, false);
+        assert.ok(hold ? Math.abs(t.held() - 0.2) < 0.001 : t.held() === 0, `${mb} MB: held ${t.held()}`);
+        // Nothing until the 2nd of April
+        Date.now = () => Date.parse("2028-04-02T10:00:00Z");
+        await t.book();
+        const march = Number(q(t.db, "SELECT COALESCE(SUM(booked_micros), 0) n FROM wallet_month WHERE month = '2028-03'")[0].n) / M;
+        assert.ok(paid ? march > 0.07 && march < 0.09 : march === 0, `${mb} MB: ${march}`);
+      } finally {
+        t.c.cleanup();
+      }
+    }
+  } finally {
+    Date.now = real;
+  }
+});
+
 await test("sixty AI calls at once on a small wallet: one draw at a time, so all fit and the wallet isn't held for calls that cost cents", async () => {
   const { db, d1 } = freshDb();
   reconciledNow(db);
