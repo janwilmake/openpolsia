@@ -2134,7 +2134,7 @@ class Run {
     // done again (switching.half), never some of them half and others not
     const offs: Awaited<ReturnType<Run["call"]>>[] = [];
     for (const x of all) offs.push(await x.call("src", "outOff", { name: x.params.name, incarnation: x.r.incarnation, reason: `Half moved to ${this.to?.slug ?? "another company"}: the copy there serves its domains.` }));
-    const stays = !!s.switching?.stays;
+    const stays = paid && !paidThere;
     for (const [i, x] of all.entries()) {
       const p = x.params;
       const off = offs[i];
