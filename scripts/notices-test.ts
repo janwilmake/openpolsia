@@ -991,7 +991,7 @@ await test("the terms of 2027-02-01-e: 2027-02-01-f plus only the use of X, paid
   assert.ok(notice.includes(`From ${X_FROM_LABEL} it comes from your wallet`) && notice.includes("/terms/2027-02-01-e"));
 });
 
-await test("the terms of 2027-02-01-f: 2027-02-01-d (published, locked from its date) plus only what measuring the setup plan keeps, the texts we send people who asked for them (word for word the live page's) and registering to text US numbers; its date in one place, the files say the same day", async () => {
+await test("the terms of 2027-02-01-f: 2027-02-01-d (published, locked from its date) plus only what measuring the setup plan keeps, the texts we send people who asked for them (word for word the live page's), registering to text US numbers, and the cookie of a connect that waits for its sign-in; its date in one place, the files say the same day", async () => {
   const at = Date.parse(SETUP_MEASURE_TERMS.effectiveAt);
   const day = new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
   const raw = (f: string) => readFileSync(join(ROOT, `public/${f}.html`), "utf8");
@@ -1010,7 +1010,9 @@ await test("the terms of 2027-02-01-f: 2027-02-01-d (published, locked from its 
     [line, ""],
     [/ The totals are deleted after 90 days; only two 14-day totals per setup item stay longer \(see How long we keep it\)\./, " The totals are deleted after 90 days."],
     [/\n {6}<li id="texts"><strong>Texts from us\.<\/strong>[^\n]*<\/li>/, ""],
-    [/ to count the fee and to measure the setup plan \(see How long we keep it\)\./, " to count the fee."]
+    [/ to count the fee and to measure the setup plan \(see How long we keep it\)\./, " to count the fee."],
+    // The cookies: op_start isn't set since 16 December 2026; op_connect (a connect that waits for its sign-in) is named before it is set
+    [/If you have to sign in\n {6}on the way to connecting an AI app, one cookie \(op_connect, at most 30 minutes\) may remember that connection, only to bring you back to it\./, "If you click Get started,\n      one cookie (op_start, at most 7 days) keeps your answer until you sign in."]
   ];
   for (const [r] of added) assert.equal(raw("privacy-2027-02-01-f").match(r)?.[0], raw("privacy").match(r)?.[0], `the live page's: ${r}`);
   assert.match(raw("privacy-2027-02-01-f"), /when it was planned \(its place, and whether you, a teammate, a routine or our default chose it\), done or dropped, and two 14-day totals around it of the company's visitors, form submissions and payments \(how many, and what they brought per currency\)/);
