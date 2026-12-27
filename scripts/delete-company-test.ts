@@ -1413,6 +1413,8 @@ await test("the first call shows what matters: a live app going offline and anot
   w.domain("acme.example.com");
   for (const [host, co] of [["acme.example.com", "c2"], ["news.acme.example.com", "c2"], ["phone.acme.example.com", "c1"], ["notacme.example.com", "c3"]])
     w.run(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, cf_id, created_at, updated_at) VALUES (?, ?, 'phone', 'production', 'active', 't', 'cf', ?, ?)`, host, co, now, now);
+  // An app of Beta that every subdomain goes to: that stops at once, not when the domain ends
+  w.run(`INSERT INTO domain_catchall (zone, company_id, app_name, account, zone_id, state, created_at, updated_at) VALUES ('acme.example.com', 'c2', 'phone', 'registrar', 'z', 'live', 'x', 'x')`);
   w.run(`INSERT INTO file_total (company_id, files, bytes, counted_at) VALUES ('c1', 665673, 5461171324, ?) ON CONFLICT(company_id) DO UPDATE SET files = excluded.files, bytes = excluded.bytes`, now);
   w.run(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'topup', 12500000, 'r1', ?)`, now);
   w.run(`INSERT INTO stripe_account (company_id, mode, account_id, charges_enabled, created_at, updated_at) VALUES ('c1', 'live', 'acct_live1', 1, '', '')`);
@@ -1432,8 +1434,9 @@ await test("the first call shows what matters: a live app going offline and anot
   const first = await hooked(stripe, () => w.del());
   assert.equal(first.error, null);
   const goes: string[] = first.body.goes;
-  assert.deepEqual(goes.slice(0, 2), [
+  assert.deepEqual(goes.slice(0, 3), [
     "Warning: phone is live at phone.acme.example.com with 1 cron: it goes offline and its crons stop.",
+    'Warning: every subdomain of acme.example.com goes to an app in another company (Beta): that stops at once, and restoring this company doesn\'t bring it back; boughtHere "move" keeps it.',
     "Warning: acme.example.com is registered here and Beta serves acme.example.com, news.acme.example.com on it: deleted too, it isn't renewed and those addresses stop when it ends; boughtHere \"move\" keeps them."
   ]);
   for (const line of [

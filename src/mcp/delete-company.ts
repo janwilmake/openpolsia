@@ -277,7 +277,8 @@ async function whatGoes(env: Env, c: Co, userId: string): Promise<{ goes: string
         const at = served.filter((h) => h.app === a.name).map((h) => h.hostname);
         return `Warning: ${a.name} is live${at.length ? ` at ${at.slice(0, 5).join(", ")}${at.length > 5 ? ` and ${at.length - 5} more` : ""}` : ""}${a.crons ? ` with ${many(a.crons, "cron")}` : ""}: it goes offline${a.crons ? " and its crons stop" : ""}.`;
       }),
-    ...breaks.map(
+    ...breaks.flatMap((b) => b.hosts.filter((h) => h.startsWith("*.")).map((h) => `Warning: every subdomain of ${h.slice(2)} goes to an app in another company (${b.companies.join(", ")}): that stops at once, and restoring this company doesn't bring it back; boughtHere "move" keeps it.`)),
+    ...breaks.map((b) => ({ ...b, hosts: b.hosts.filter((h) => !h.startsWith("*.")) })).filter((b) => b.hosts.length).map(
       (b) =>
         `Warning: ${b.domain} is registered here and ${b.companies.join(", ")} serve${b.companies.length === 1 ? "s" : ""} ${b.hosts.slice(0, 5).join(", ")}${b.hosts.length > 5 ? ` and ${b.hosts.length - 5} more` : ""} on it: deleted too, it isn't renewed and ${b.hosts.length === 1 ? "that address stops" : "those addresses stop"} when it ends; boughtHere "move" keeps them.`
     ),

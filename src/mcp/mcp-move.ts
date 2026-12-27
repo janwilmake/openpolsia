@@ -28,8 +28,8 @@
 import type { Env } from "../platform/types";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
 import { findCompany, notFound, type McpCompany, type McpState } from "./mcp-account";
-import { appCatchalls } from "../capabilities/domains/domain-catchall";
-import { applyDomainMove, planDomainMove, reverseDomainMove, type DomainMovePlan } from "../capabilities/domains/domain-manage";
+import { appServes } from "../capabilities/domains/domain-catchall";
+import { applyDomainMove, domainsMoved, planDomainMove, reverseDomainMove, type DomainMovePlan } from "../capabilities/domains/domain-manage";
 import { mailMoveText, planMailMove } from "../capabilities/email/mail-move";
 import { EDGE_LIMITS } from "../capabilities/hosting/app-edge";
 import { lockCompany, type CompanyLock } from "../platform/company-lock";
@@ -538,12 +538,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   // Its own domains: move with it (withDomains), else the exact next calls
   // (not those it added for its own users, app-user-domains.ts: they always go along)
   const userHost = (await c.env.DB.prepare(`SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ? AND added_by IS NOT NULL LIMIT 1`).bind(c.from.id, name).first<{ hostname: string }>())?.hostname;
-  const hosts = ((await c.env.DB.prepare(`SELECT hostname, env FROM custom_domain WHERE company_id = ? AND app_name = ? AND added_by IS NULL ORDER BY hostname`).bind(c.from.id, name).all<{ hostname: string; env: string }>()).results || []) as {
-    hostname: string;
-    env: string;
-  }[];
-  // ... and the zones whose every subdomain goes to it (domain-catchall.ts)
-  const served = [...hosts.map((h) => h.hostname), ...(await appCatchalls(c.env.DB, c.from.id, name)).map((z) => "*." + z)];
+  const { hosts, served } = await appServes(c.env.DB, c.from.id, name);
   let domains: DomainMovePlan | null = null;
   if (served.length || userHost) {
     if (served.length && !withDomains) {
@@ -827,6 +822,9 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   let why = "the old copy couldn't be put away";
   let fin: any;
   try {
+    // The copy takes minutes: an address given to it meanwhile isn't in the plan, and would stay behind
+    const now = (await appServes(c.env.DB, c.from.id, name)).served;
+    if (now.join() !== served.join()) return abort(`its domains changed meanwhile (${now.join(", ") || "none"} now): move it again.`);
     if (together) {
       const p = await together.go();
       if (!p.ok) return abort(p.error);
@@ -857,6 +855,10 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   if (isErr(fin)) {
     // Back as it was: the domains (and the phone) to the old copy (it still runs), the new one away
     const lost = (e: unknown) => ({ ok: false as const, error: String(e) });
+    // The switch may have happened with its answer lost: asked, and when
+    // that can't be read, put back (which says when it couldn't): never the
+    // new copy away while the domains point at it
+    if (domains && !switched) switched = await domainsMoved(c.env.DB, domains, c.to).catch(() => true);
     if (switched || alsoSwitched) {
       const pointing = also ? "numbers" : domains ? "domains" : "payments";
       let back: { ok: boolean; error?: string } = alsoSwitched ? await together!.back().catch(lost) : { ok: true };

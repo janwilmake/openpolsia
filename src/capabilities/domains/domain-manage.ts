@@ -568,7 +568,7 @@ export function reverseDomainMove(plan: DomainMovePlan, holder?: string): Domain
 export async function domainsMoved(db: D1Database, plan: DomainMovePlan, to: { id: string }): Promise<boolean> {
   const at = async (sql: string, ...args: unknown[]) => !!(await db.prepare(`SELECT 1 AS x FROM ${sql} LIMIT 1`).bind(...args).first());
   for (const h of plan.hostnames) if (await at(`custom_domain WHERE hostname = ? AND company_id = ? AND app_name = ?`, h.hostname, to.id, h.toApp)) return true;
-  for (const c of plan.catchalls || []) if (await at(`domain_catchall WHERE zone = ? AND company_id = ? AND app_name = ?`, c.zone, to.id, c.toApp)) return true;
+  for (const c of plan.catchalls || []) if (await at(`domain_catchall WHERE zone = ? AND company_id = ? AND app_name = ? AND state != 'removing'`, c.zone, to.id, c.toApp)) return true;
   return !!plan.appUsers && (await at(`custom_domain WHERE company_id = ? AND app_name = ? AND added_by = '${ADDED_BY_APP}'`, to.id, plan.appUsers.toApp));
 }
 
@@ -591,6 +591,8 @@ export async function applyDomainMove(
   const at = nowIso(now);
   const forward: D1PreparedStatement[] = [];
   const back: D1PreparedStatement[] = [];
+  // A statement with another rule than "changes one row"
+  const checks = new Map<number, (changes: number) => boolean>();
   // Main where it goes when it was main here (or is the only address
   // there), unless that app environment has a main address already: never
   // two (custom_domain_primary). plan.hostnames has the main ones first.
@@ -609,6 +611,8 @@ export async function applyDomainMove(
   // Every subdomain of a zone to the app: the row alone (Cloudflare's route goes to the platform either way)
   for (const c of plan.catchalls || []) {
     const row = `UPDATE domain_catchall SET company_id = ?1, app_name = ?2, updated_at = ?3 WHERE zone = ?4 AND company_id = ?5 AND app_name = ?6 AND state != 'removing'`;
+    // (put back: one stopped or set again meanwhile has nothing to put back, and holds nothing up)
+    if (plan.back) checks.set(forward.length, () => true);
     forward.push(db.prepare(`${row} AND ${may}`).bind(to.id, c.toApp, at, c.zone, from.id, c.fromApp));
     back.push(db.prepare(row).bind(from.id, c.fromApp, at, c.zone, to.id, c.toApp));
   }
@@ -641,7 +645,6 @@ export async function applyDomainMove(
   // Its email (mail-move.ts): the mail domains, their rules and forward
   // addresses, in the same batch (mail arriving now finds one company or
   // the other, never half of each)
-  const checks = new Map<number, (changes: number) => boolean>();
   if (plan.mail && !plan.back) {
     for (const m of mailMoveStatements(db, plan.mail, from, to, mayMoveSql("?2", "?1"))) {
       checks.set(forward.length, m.ok);

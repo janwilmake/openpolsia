@@ -341,7 +341,16 @@ export async function setCatchall(env: Env, companyId: string, input: unknown, a
   return finish(env, (await getCatchall(env.DB, zone))!, zone, app);
 }
 
-/** The zones whose every subdomain goes to this app (what its move takes along) */
+/** What an app serves on the founder's own domains: its addresses, and
+ *  "*.<zone>" for a zone whose every subdomain goes to it. A move takes
+ *  them along (withDomains); not those it added for its own users
+ *  (app-user-domains.ts), which always go along. */
+export async function appServes(db: D1Database, companyId: string, app: string): Promise<{ hosts: { hostname: string; env: string }[]; served: string[] }> {
+  const hosts = (await db.prepare(`SELECT hostname, env FROM custom_domain WHERE company_id = ? AND app_name = ? AND added_by IS NULL ORDER BY hostname`).bind(companyId, app).all<{ hostname: string; env: string }>()).results || [];
+  return { hosts, served: [...hosts.map((h) => h.hostname), ...(await appCatchalls(db, companyId, app)).map((z) => "*." + z)] };
+}
+
+/** The zones whose every subdomain goes to this app */
 export async function appCatchalls(db: D1Database, companyId: string, app: string): Promise<string[]> {
   const { results } = await db
     .prepare(`SELECT zone FROM domain_catchall WHERE company_id = ? AND app_name = ? AND state != 'removing' ORDER BY zone`)
@@ -682,7 +691,8 @@ export async function grantZone(env: Env, b: Record<string, unknown>): Promise<O
     // zone to the registrar account) stays live
     const c = await getCatchall(env.DB, zone);
     const owner = c ? await zoneOwner(env.DB, zone) : null;
-    const orphaned = !!c && !(owner && owner.companyId === c.company_id && owner.account === c.account);
+    const owned = owner?.account === c?.account && !!(await env.DB.prepare(`SELECT 1 AS x FROM domain_catchall c WHERE c.zone = ? AND ${OWNED_SQL}`).bind(zone).first());
+    const orphaned = !!c && !owned;
     if (c && orphaned) await cleanupCatchall(env, c);
     return r ? { ok: true, removed: zone, catchallRemoved: orphaned } : { ok: false, error: `${zone} isn't granted`, status: 404 };
   }

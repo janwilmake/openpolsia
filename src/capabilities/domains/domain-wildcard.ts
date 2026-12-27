@@ -319,10 +319,15 @@ async function recordWildcardConnected(db: D1Database, zone: string, companyId: 
 export async function markWildcardProven(env: Env, zone: string, companyId: string, kind: "txt" | "cloudflare") {
   const db = env.DB;
   const now = new Date().toISOString();
-  await db
+  // Its claim may have moved with the domain while the proof was read
+  // (domain-manage.ts): then this proves nothing for this company, and
+  // nobody's claim or address goes
+  const mine = `EXISTS (SELECT 1 FROM domain_wildcard mine WHERE mine.zone = ?1 AND mine.company_id = ?3)`;
+  const proven = await db
     .prepare(`UPDATE domain_wildcard SET verified_at = COALESCE(verified_at, ?), proof = ?, updated_at = ? WHERE zone = ? AND company_id = ?`)
     .bind(now, kind, now, zone, companyId)
     .run();
+  if ((proven.meta?.changes ?? 1) === 0) return;
   await recordWildcardConnected(db, zone, companyId);
   // Its own names under the zone that waited for their TXT proof (asked
   // while another company claimed "*" here): the zone's proof covers them
@@ -333,11 +338,11 @@ export async function markWildcardProven(env: Env, zone: string, companyId: stri
     db.prepare(`UPDATE domain_alias SET verified_at = ?1, updated_at = ?1 WHERE company_id = ?2 AND hostname LIKE ?3 AND verified_at IS NULL`).bind(now, companyId, under)
   ]);
   // The newest proof of control wins: every other company's claim goes
-  await db.prepare(`DELETE FROM domain_wildcard WHERE zone = ? AND company_id != ?`).bind(zone, companyId).run();
+  await db.prepare(`DELETE FROM domain_wildcard WHERE zone = ?1 AND company_id != ?2 AND ${mine.replace("?3", "?2")}`).bind(zone, companyId).run();
   const { results: unproven } = await db
     .prepare(
       `SELECT * FROM custom_domain WHERE (hostname = ?1 OR hostname LIKE ?2) AND company_id != ?3
-       AND (setup_method = 'wildcard' OR verified_at IS NULL OR verified_at = created_at)`
+       AND (setup_method = 'wildcard' OR verified_at IS NULL OR verified_at = created_at) AND ${mine}`
     )
     .bind(zone, "%." + zone, companyId)
     .all<CustomDomainRow>();
@@ -351,7 +356,7 @@ export async function markWildcardProven(env: Env, zone: string, companyId: stri
   const { results: aliases } = await db
     .prepare(
       `SELECT hostname, company_id, cf_id FROM domain_alias WHERE (hostname = ?1 OR hostname LIKE ?2) AND company_id != ?3
-       AND (verified_at IS NULL OR verified_at = created_at)`
+       AND (verified_at IS NULL OR verified_at = created_at) AND ${mine}`
     )
     .bind(zone, "%." + zone, companyId)
     .all<{ hostname: string; company_id: string; cf_id: string | null }>();
@@ -455,11 +460,11 @@ export async function checkWildcard(env: Env, row: WildcardRow, force = false): 
   const held = await heldByOther(db, row.zone, row.company_id);
   const dnsOk = row.verified_at && !held && (await cnamesToUs(probeName(row.zone))) ? now : null;
   if (dnsOk && !row.seen_at) await noteFirstSeen(env, row.zone, row.company_id, now);
-  await db
+  const seen = await db
     .prepare(`UPDATE domain_wildcard SET dns_ok_at = ?, seen_at = COALESCE(seen_at, ?), checked_at = ?, updated_at = ? WHERE zone = ? AND company_id = ?`)
     .bind(dnsOk, dnsOk, now, now, row.zone, row.company_id)
     .run();
-  if (dnsOk) await recordWildcardConnected(db, row.zone, row.company_id);
+  if (dnsOk && (seen.meta?.changes ?? 1) > 0) await recordWildcardConnected(db, row.zone, row.company_id);
   return { ...row, dns_ok_at: dnsOk, seen_at: row.seen_at || dnsOk, checked_at: now, updated_at: now };
 }
 
@@ -468,11 +473,11 @@ export async function markWildcardDone(env: Env, zone: string, companyId: string
   await markWildcardProven(env, zone, companyId, "cloudflare");
   const now = new Date().toISOString();
   await noteFirstSeen(env, zone, companyId, now);
-  await env.DB
+  const done = await env.DB
     .prepare(`UPDATE domain_wildcard SET dns_ok_at = ?, seen_at = COALESCE(seen_at, ?), setup_method = 'cloudflare', checked_at = ?, updated_at = ? WHERE zone = ? AND company_id = ?`)
     .bind(now, now, now, now, zone, companyId)
     .run();
-  await recordWildcardConnected(env.DB, zone, companyId);
+  if ((done.meta?.changes ?? 1) > 0) await recordWildcardConnected(env.DB, zone, companyId);
 }
 
 /** Stop using "*" (the founder, or the cleanup): its history stays, so the

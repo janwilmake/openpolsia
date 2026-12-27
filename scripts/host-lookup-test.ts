@@ -163,7 +163,7 @@ const ADDRESSES: Record<string, [Record<string, unknown> | null, number]> = {
   "https://any.alltrial.example/": [{ status: 404 }, 4],
   // The zone is another owner's company's: not served; another company's of the same owner: served
   "https://any.notmine.example/": [{ status: 404 }, 3],
-  "https://any.sibling.example/": [{ companyId: "c1", app: "hub" }, 3]
+  "https://any.sibling.example/": [{ companyId: "c1", app: "hub" }, 4]
 };
 
 const has = (got: any, want: Record<string, unknown> | null, what: string) => {

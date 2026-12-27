@@ -99,7 +99,7 @@ import { cleanupPrefix } from "../files/files";
 import { fileIndex } from "../files/file-index";
 import { holdCompany, releaseCompany } from "../../platform/company-lock";
 import { findCompany, type McpCompany } from "../../mcp/mcp-account";
-import { appCatchalls } from "../domains/domain-catchall";
+import { appServes } from "../domains/domain-catchall";
 import { applyDomainMove, domainsMoved, planDomainMove, reverseDomainMove, type DomainMovePlan } from "../domains/domain-manage";
 import { MOVE_SWITCH, countsDiffer, recordMove } from "../../mcp/mcp-move";
 import { TRASH_DAYS } from "../../platform/trash";
@@ -1904,11 +1904,9 @@ class Run {
       this.save();
     }
     // Its own domains: they switch with it (withDomains), else it waits for that
-    const hosts = ((await this.d.env.DB.prepare(`SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ? AND added_by IS NULL ORDER BY hostname`).bind(from.id, p.name).all<{ hostname: string }>()).results || []) as { hostname: string }[];
+    const { hosts, served } = await appServes(this.d.env.DB, from.id, p.name);
     // ... and those it added for its own users (app-user-domains.ts): they always go along
     const userHost = (await this.d.env.DB.prepare(`SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ? AND added_by IS NOT NULL LIMIT 1`).bind(from.id, p.name).first<{ hostname: string }>())?.hostname;
-    // ... and every subdomain of a zone (domain-catchall.ts)
-    const served = [...hosts.map((h) => h.hostname), ...(await appCatchalls(this.d.env.DB, from.id, p.name)).map((z) => "*." + z)];
     if (served.length && !p.withDomains) {
       throw new Pause(`${p.name} serves ${served.join(", ")} now: move again with the same arguments and withDomains: true (they switch with the app).`);
     }

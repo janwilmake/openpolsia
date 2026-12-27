@@ -304,5 +304,28 @@ await test("V proves the zone with TXT: A's names in it connected with only the 
   assert.ok(w.row("www.victim.com").verified_at, "V's www waited for its own TXT: the zone's proof covers it");
 });
 
+await test("the claim moves with its domain while its TXT proof is read: the old company's check takes nothing from the new one (claim, addresses, history)", async () => {
+  const w = world();
+  const now = new Date().toISOString();
+  w.db.exec(`
+    INSERT INTO domain_wildcard (zone, company_id, token, created_at, updated_at) VALUES ('victim.com', 'cV', 'tokV', '${now}', '${now}');
+    INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, cf_id, created_at, updated_at) VALUES ('shop.victim.com', 'cA', 'site', 'production', 'tk1', '${now}', 'cf-shop', '${now}', '${now}');
+    INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES ('*.victim.com', 'cA', '${now}');
+  `);
+  txt.set("_openpolsia.victim.com", "openpolsia-verify=tokV");
+  const row = (await getWildcard(w.DB, "victim.com", "cV"))!;
+  cfCalls.length = 0;
+  // The move, after the check read its row
+  w.db.exec(`UPDATE domain_wildcard SET company_id = 'cA'`);
+  await checkWildcard(w.env, row, true);
+  assert.equal((await getWildcard(w.DB, "victim.com", "cA"))?.token, "tokV", "the claim is there");
+  assert.ok(w.row("shop.victim.com"), "its address too");
+  assert.deepEqual(cfCalls.filter((c) => c.startsWith("DELETE")), []);
+  assert.equal(w.q(`SELECT last_company_id FROM domain_history WHERE hostname = '*.victim.com'`)[0].last_company_id, "cA");
+  // The new company's own check proves it
+  await checkWildcard(w.env, (await getWildcard(w.DB, "victim.com", "cA"))!, true);
+  assert.equal((await getWildcard(w.DB, "victim.com", "cA"))!.proof, "txt");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

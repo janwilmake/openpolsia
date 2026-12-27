@@ -272,6 +272,7 @@ function movesForOwner(c: HandoverCarries, origin: string) {
     ...(c.domains.length
       ? { domains: `${c.domains.join(", ")}: registered in their name, so they come along. Renewals come from their usage wallet from now on (they keep a card with auto-recharge); yours is no longer charged.` }
       : {}),
+    ...(c.catchalls.length ? { subdomains: `Every subdomain of ${c.catchalls.join(", ")} goes to an app in another company than the domain: that stops when they accept. To keep it, move the app or the domain first (moveToCompany).` } : {}),
     ...(c.ownKeys ? { secrets: "Secrets on your account (not the company's) stop reaching its apps." } : {}),
     you: "The new owner chooses on that page whether you stay as an admin. If not, you leave the team when they accept, and your social accounts stop here."
   };
@@ -288,6 +289,7 @@ function movesForNew(c: HandoverCarries, from: string, origin: string): string[]
     planLine("new", origin),
     `Usage so far is paid from ${from}'s wallet; the rest of this month runs on the included amount only. From next month your wallet pays its phone and app usage above what's included.`,
     paymentsLine(c, "new"),
+    ...(c.catchalls.length ? [`The subdomains of ${c.catchalls.join(", ")} stop going to its app: the domain and the app are in different companies.`] : []),
     ...(c.domains.length ? [`${c.domains.join(", ")}: registered in your name. Renewals come from your usage wallet: keep a card with auto-recharge on your billing page.`] : [])
   ];
 }

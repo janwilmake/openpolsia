@@ -2203,6 +2203,65 @@ await smallJobTest("a background move whose switch can't be put back stays half 
   assert.equal((await w.move({ name: "big" })).body.status, "half");
 });
 
+await test("the switch happened but its answer was lost: the domains go back and the old app serves on; not readable and not put back: half moved is said, and the new copy stays", async () => {
+  for (const unreadable of [false, true]) {
+    const w = world();
+    try {
+      await notesApp(w);
+      catchallOf(w, "notes");
+      const { batch, prepare } = w.env.DB;
+      let lost = false;
+      w.env.DB.batch = async (l: any) => {
+        if (lost && unreadable) throw new Error("D1_ERROR: Network connection lost.");
+        const r = await batch.call(w.env.DB, l);
+        if (!lost && catchalls(w)[0].company_id === "c2") {
+          lost = true;
+          throw new Error("D1_ERROR: Network connection lost.");
+        }
+        return r;
+      };
+      w.env.DB.prepare = (sql: string) => {
+        if (lost && unreadable && /FROM domain_catchall/.test(sql)) throw new Error("D1_ERROR: Network connection lost.");
+        return prepare.call(w.env.DB, sql);
+      };
+      const out = await w.move({ name: "notes", withDomains: true });
+      assert.ok(lost && out.error);
+      const there = [...w.companies.c2.sql.exec("SELECT name FROM app WHERE name = 'notes'")].length;
+      if (unreadable) {
+        assert.match(out.body.error, /^Half moved: notes runs in beta/);
+        assert.equal(there, 1, "the only copy its domains reach stays");
+      } else {
+        assert.match(out.body.error, /^Not moved/);
+        assert.deepEqual(catchalls(w), [{ ...CATCHALL, company_id: "c1", app_name: "notes" }]);
+        assert.equal(there, 0);
+        assert.equal((await w.req("c1", "notes", "/add?t=after")).status, 200);
+      }
+    } finally {
+      w.cleanup();
+    }
+  }
+});
+
+await test("a catch-all given to the app while it is copied: not moved, said; one stopped between the switch and its undo doesn't hold the undo of the addresses up", async () => {
+  const w = world();
+  try {
+    await notesApp(w);
+    w.stubs.set("inEnable", async (id, a) => (catchallOf(w, "notes"), w.real(id, "inEnable", a)));
+    const out = await w.move({ name: "notes" });
+    assert.match(out.body.error, /its domains changed meanwhile \(\*\.example\.org now\)/);
+    assert.equal((await w.req("c1", "notes", "/add?t=after")).status, 200);
+    w.stubs.clear();
+    const now = new Date().toISOString();
+    w.db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, status, created_at, updated_at) VALUES ('own.example.net', 'c1', 'notes', 'production', 't', ?, 'active', ?, ?)`).run(now, now, now);
+    w.stubs.set("outFinish", async () => (w.db.exec(`DELETE FROM domain_catchall`), { error: "busy" }));
+    const undone = await w.move({ name: "notes", withDomains: true });
+    assert.match(undone.body.error, /^Not moved/);
+    assert.deepEqual(w.q(`SELECT company_id FROM custom_domain WHERE hostname = 'own.example.net'`).map((r: any) => r.company_id), ["c1"]);
+  } finally {
+    w.cleanup();
+  }
+});
+
 await smallJobTest("a background move takes the app's catch-all: refused without withDomains; cut off right before its domains switched, or refused by a change meanwhile, nothing is half moved: the old app stays on and it moves on the next try", async (w) => {
   const { c1 } = w.companies;
   catchallOf(w, "big");

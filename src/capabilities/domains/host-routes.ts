@@ -39,8 +39,9 @@ const SAME_OWNER_SQL = (company: string) =>
 
 /** SQL: the catch-all row `c`'s zone still belongs to its company, or to
  *  another one of the same owner (the same proof as zoneOwner, read on
- *  every request). */
-export const OWNED_SQL = `(EXISTS (SELECT 1 FROM domain_registration r WHERE r.domain = c.zone AND ${SAME_OWNER_SQL("r.company_id")} AND r.state = 'registered' AND r.sandbox = 0)
+ *  every request). The IN is domain_registration_live's own: with it
+ *  SQLite finds the domain in that index, not among all registered ones. */
+export const OWNED_SQL = `(EXISTS (SELECT 1 FROM domain_registration r WHERE r.domain = c.zone AND ${SAME_OWNER_SQL("r.company_id")} AND r.state = 'registered' AND r.state IN ('checkout', 'paid', 'registering', 'registered') AND r.sandbox = 0)
   OR EXISTS (SELECT 1 FROM owned_zone o WHERE o.zone = c.zone AND ${SAME_OWNER_SQL("o.company_id")}))`;
 
 /** Reads before migration 0103 is applied: as if there were no catch-all
