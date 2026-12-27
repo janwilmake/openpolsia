@@ -393,6 +393,7 @@ await test("the monthly limit: 80% warns once, at the limit ads stop, at +10% th
   assert.equal(s.paused, false, "$105 of $100: within +10%");
   await billingNotices(env, now);
   assert.equal(emails.filter((e) => /limit reached/.test(e.subject)).length, 1);
+  for (const e of emails.filter((e) => /80%|limit reached/.test(e.subject))) assert.match(e.text, /\/billing\?limits=1$/m, "its link opens the limits");
   spend(6, "c");
   s = (await billingState(env, "u1", now))!;
   assert.equal(s.paused, true, "$111: past +10%");
