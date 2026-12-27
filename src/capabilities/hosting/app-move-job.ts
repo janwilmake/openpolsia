@@ -201,6 +201,10 @@ export const MOVE_JOB_LIMITS = {
   undoTries: 2,
   /** How often a switch is put back before it stays half moved */
   backTries: 3,
+  /** ... and at most these to learn where the account is, before a group ends half */
+  whereTries: 30,
+  /** ... a try sooner than this after the last one isn't counted */
+  tryMs: 10_000,
   /** ... the switch begins only with this much of each one's freeze left */
   switchLeftMs: 4 * 60_000,
   /** Its locks on the two companies renewed this often (company-lock.ts
@@ -328,6 +332,9 @@ interface JobState {
     half?: string;
     /** ... and the account stays with the old company: it couldn't follow */
     stays?: string;
+    /** ... the tries that couldn't read where the account is, and when the last one was */
+    blind?: number;
+    triedAt?: number;
   } | null;
   /** The freeze renewed while that isn't known (holdFrozen) */
   holding?: { rid: number; started: number } | null;
@@ -2078,6 +2085,7 @@ class Run {
     const notes: string[] = [];
     let paidThere = paid;
     if (paid) {
+      let unsure = false;
       const w = s.switching!;
       const pay = this.params.group!.pay!;
       const payments = paymentsSwitch(this.d.env, pay, w.paidAt);
@@ -2088,6 +2096,8 @@ class Run {
       if (g.ok || paidThere) await this.paymentsAfter(pay, notes).catch((e: unknown) => missing.push(`the payments' history: ${words(e)}`));
       else {
         const there = await paymentsThere(db, pay).catch(() => null);
+        // Maybe it is all there: the next try reads it (never ended as if it weren't)
+        unsure = there !== false && !w.stays;
         missing.push(`the Stripe account (${there === null ? `where it is couldn't be read` : there ? `not all of it` : `still ${from}'s`}): ${g.error}`);
         // It stays in the old company, from now on (recorded first: the
         // events that came meanwhile go to its apps again)
@@ -2095,7 +2105,10 @@ class Run {
           w.stays = g.error;
           this.save();
         }
-        if (w.stays) await payments.eventsBack().then((r) => !r.ok && missing.push(r.error));
+        if (w.stays) {
+          await payments.eventsBack().then((r) => !r.ok && missing.push(r.error));
+          notes.push(`${from}'s apps that take its payments are off: new events from Stripe are handled again once one of them is on.`);
+        }
       }
       for (const d of [w.domains, ...(w.others ?? [])]) {
         if (!d || (await domainsMoved(this.d.env.DB, d, { id: this.r.to_company }).catch(() => false))) continue;
@@ -2103,8 +2116,15 @@ class Run {
         if (!r.ok) missing.push(`${d.hostnames.map((h) => h.hostname).join(", ") || "its domains"}: ${r.error}`);
       }
       // (as with putting it back: a passing error must not leave the account behind)
-      w.tries = (w.tries || 0) + 1;
-      if (missing.length && w.tries < 2 * MOVE_JOB_LIMITS.backTries) {
+      // Tries that couldn't read where the account is are counted apart; once it
+      // is decided that it stays, a few more for the events and the domains
+      if (Date.now() - (w.triedAt || 0) >= MOVE_JOB_LIMITS.tryMs) {
+        w.triedAt = Date.now();
+        if (unsure) w.blind = (w.blind || 0) + 1;
+        else w.tries = (w.tries || 0) + 1;
+      }
+      const again = unsure ? (w.blind || 0) < MOVE_JOB_LIMITS.whereTries : (w.tries || 0) < (w.stays ? 3 : 2) * MOVE_JOB_LIMITS.backTries;
+      if (missing.length > (w.stays ? 1 : 0) && again) {
         this.save();
         throw new Error(`${why}, and not all of it could follow to ${to} yet (${missing.join("; ")}): asked again`);
       }
@@ -2114,12 +2134,13 @@ class Run {
     // done again (switching.half), never some of them half and others not
     const offs: Awaited<ReturnType<Run["call"]>>[] = [];
     for (const x of all) offs.push(await x.call("src", "outOff", { name: x.params.name, incarnation: x.r.incarnation, reason: `Half moved to ${this.to?.slug ?? "another company"}: the copy there serves its domains.` }));
+    const stays = paid && !paidThere;
     for (const [i, x] of all.entries()) {
       const p = x.params;
       const off = offs[i];
       const what = paidThere ? "the company's Stripe account and the domains" : "its domains";
       const text = `Half moved: ${x.there} runs in ${to} and ${what} point there, but ${why}, and ${paid ? "they" : "the domains"} couldn't be switched back. ${
-        isErr(off) ? `Turn the old one off: setAppEnabled {name: "${p.name}", enabled: false, company: "${from}"} (it couldn't be: ${off.error}).` : `The old one in ${from} is turned off; delete it there once the new one is checked.`
+        isErr(off) ? `Turn the old one off: setAppEnabled {name: "${p.name}", enabled: false, company: "${from}"} (it couldn't be: ${off.error}).` : `The old one in ${from} is turned off; ${stays ? `don't delete it while the account is there` : `delete it there once the new one is checked`}.`
       }${missing.length ? ` Not there: ${missing.join("; ")}.` : ""}${notes.length ? ` ${notes.join(" ")}` : ""}`.slice(0, 1_500);
       console.error("move job: half moved", x.r.id, why.slice(0, 200));
       // Its objects' marks back first, then it ends (nothing else happens)

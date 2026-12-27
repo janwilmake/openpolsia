@@ -124,7 +124,11 @@ import { build, type Metafile } from "esbuild";
 // 1388: the phone app's emails to the owner or a member have a higher cap
 // (27 Dec 2026, app-mail.ts phoneOwnAddress): it is asked before a send's
 // places are taken, about 1 KB
-const MAX_FIRST_KB = 1388;
+// 1391: what a company sold on the founder's own Stripe account follows a move
+// (27 Dec 2026, stripe-sharing.ts): each event and each live answer there
+// looks up whose it is now, in the open webhook and proxy, about 2.5 KB; the
+// move's own part (stripe-move.ts) isn't in it
+const MAX_FIRST_KB = 1391;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 // 381: App Provenance's second review (21 Dec 2026): the app's Link parsed

@@ -4650,6 +4650,190 @@ await test("move kind domain with email: the mail domain and its rules go to the
   assert.equal((await routeFor(d1, "c3", "info@side.example"))?.confirmed, false, "another address's consent is its own");
 });
 
+// ---------- A domain registered elsewhere (domain-manage.ts outsideDomain) ----------
+
+/** Acme's two domains registered elsewhere: letter.example with its DNS here
+ *  (Use Firmkit DNS), post.example with only its email here; Side may have email */
+async function outsideWorld() {
+  resetCf();
+  const { db, d1 } = freshDb();
+  db.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c3', 'u1', 'Side', 'side', 'manual', '2026-01-01', 1)`);
+  setPaid(db, "u1");
+  const apps: Record<string, any> = { c1: { site: LIVE }, c3: { site: LIVE } };
+  const env = envOf(d1, { COMPANY_DO: moveDOs(apps) });
+  companySql.clear();
+  db.exec(`
+    INSERT INTO owned_zone (zone, company_id, account, zone_id, source, created_at) VALUES ('letter.example', 'c1', 'registrar', 'z_letter', 'dns-move', '2026-01-01');
+    INSERT INTO dns_move (zone, company_id, zone_id, name_servers, state, copied, created_at, activated_at) VALUES ('letter.example', 'c1', 'z_letter', '["a.ns","b.ns"]', 'active', '[]', '2026-01-01', '2026-01-01');
+    INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, records, created_at, verified_at, dmarc_set_at)
+      VALUES ('c1', 'letter.example', 're_letter', 'hello', 1, 'verified', 1, '[{"purpose":"DKIM"}]', '2026-01-01', '2026-01-02', '2026-01-03');
+    INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at, verified_at)
+      VALUES ('c1', 'post.example', 're_post', 'hi', 0, 'verified', 1, '2026-01-01', '2026-01-02');
+    INSERT INTO mail_route (domain, local_part, company_id, action, app, created_at) VALUES ('letter.example', 'bot', 'c1', 'app', 'site', '2026-01-01'), ('post.example', 'bot', 'c1', 'app', 'site', '2026-01-01');
+    INSERT INTO domain_wildcard (zone, company_id, token, verified_at, proof, created_at, updated_at) VALUES ('letter.example', 'c1', 't1', '2026-01-02', 'txt', '2026-01-01', '2026-01-01');
+    INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES ('letter.example', 'c1', '2026-01-01'), ('*.letter.example', 'c1', '2026-01-01');
+  `);
+  const move = (name: string, a: Record<string, unknown> = {}, user = "u1") =>
+    runMoveTool(env, founder(user), { kind: "domain", name, from: "acme", to: "side", ...a }).then((r) => ({ error: !!r.isError, body: JSON.parse((r as any).content[0].text) }));
+  const holder = (table: string, col: string, v: string) => (db.prepare(`SELECT company_id FROM ${table} WHERE ${col} = ?`).get(v) as any)?.company_id;
+  /** Everything of the domain, by company: never of two at once */
+  const sides = (d: string) => [...new Set([holder("mail_domain", "domain", d), holder("mail_route", "domain", d), ...(d === "letter.example" ? [holder("owned_zone", "zone", d), holder("dns_move", "zone", d), holder("domain_wildcard", "zone", d)] : [])])];
+  /** Mail to and from the domain now: who gets it, by which rule, who may send as it */
+  const mail = async (d: string) => {
+    const got = (await companiesForRecipients(d1, [`bot@${d}`])).map((t) => t.company_id);
+    assert.equal(got.length, 1, "always one company gets it");
+    assert.equal((await routeFor(d1, got[0], `bot@${d}`))?.app, "site", "by its rule");
+    const row = db.prepare(`SELECT resend_domain_id, status, receiving FROM mail_domain WHERE domain = ?`).get(d) as any;
+    assert.deepEqual({ ...row }, { resend_domain_id: d === "letter.example" ? "re_letter" : "re_post", status: "verified", receiving: 1 });
+    return got[0];
+  };
+  return { db, d1, env, apps, move, sides, mail };
+}
+
+await test("move kind domain, registered elsewhere: its DNS zone here and its email go in one switch (same zone, same Resend domain, DKIM as it is; nothing asked of Cloudflare or Resend), its \"*\" too; the company's other domain stays until it moves itself; then its records are the new company's to change", async () => {
+  const { db, d1, env, move, sides, mail } = await outsideWorld();
+  const [cfBefore, deleted] = [cf.calls.length, cf.resendDeleted.length];
+  const dry = await move("letter.example", { dryRun: true });
+  assert.equal(dry.error, false, JSON.stringify(dry.body));
+  assert.match(dry.body.moves.join("\n"), /the DNS of letter\.example \(the same zone, records and nameservers: nothing changes at the registrar\)/);
+  assert.match(dry.body.moves.join("\n"), /email on letter\.example \(verified, receiving here\): the same sending setup at Resend and the same DKIM, SPF and MX records/);
+  assert.deepEqual(sides("letter.example"), ["c1"]);
+  const moved = await move("letter.example");
+  assert.equal(moved.error, false, JSON.stringify(moved.body));
+  assert.match(moved.body.note, /Its email is side's now/);
+  assert.deepEqual(sides("letter.example"), ["c3"]);
+  assert.equal(await mail("letter.example"), "c3");
+  assert.equal(await mail("post.example"), "c1");
+  assert.deepEqual({ ...(db.prepare(`SELECT records, dmarc_set_at, is_default FROM mail_domain WHERE domain = 'letter.example'`).get() as any) }, { records: '[{"purpose":"DKIM"}]', dmarc_set_at: "2026-01-03", is_default: 1 });
+  assert.equal((db.prepare(`SELECT is_default FROM mail_domain WHERE domain = 'post.example'`).get() as any).is_default, 1, "acme's other one is its default now");
+  assert.deepEqual(q(db, `SELECT DISTINCT last_company_id AS c FROM domain_history`), [{ c: "c3" }]);
+  const { ownedDnsZone } = await import("../src/capabilities/domains/domain-manage");
+  assert.equal((await ownedDnsZone(d1, "u1", "letter.example"))?.company.id, "c3");
+  assert.equal(await ownedDnsZone(d1, "u2", "letter.example"), null);
+  // The other one: only its email is here
+  const post = await move("post.example");
+  assert.equal(post.error, false, JSON.stringify(post.body));
+  assert.ok(!post.body.moves.some((m: string) => /the DNS of/.test(m)), JSON.stringify(post.body.moves));
+  assert.equal(await mail("post.example"), "c3");
+  assert.equal((db.prepare(`SELECT is_default FROM mail_domain WHERE domain = 'letter.example'`).get() as any).is_default, 1, "side's default stays");
+  assert.equal(cf.calls.slice(cfBefore).filter((c) => c.method !== "GET").length, 0, "no record changed");
+  assert.equal(cf.resendDeleted.length, deleted, "nothing deleted at Resend");
+  // And back
+  assert.equal((await runMoveTool(env, founder(), { kind: "domain", name: "letter.example", from: "side", to: "acme" })).isError, false);
+  assert.deepEqual(sides("letter.example"), ["c1"]);
+  assert.match((await move("nothing.example")).body.error, /isn't a domain or an app address of acme/);
+});
+
+await test("move kind domain, registered elsewhere: refused with nothing changed while its DNS or its registration is on its way here, for someone else's company, when the target can't have email or lacks the app its mail goes to", async () => {
+  const { db, move, sides, mail, apps } = await outsideWorld();
+  const no = async (re: RegExp, a: Record<string, unknown> = {}, user = "u1") => {
+    for (const dryRun of [true, false]) {
+      const r = await move("letter.example", { ...a, dryRun }, user);
+      assert.ok(r.error, JSON.stringify(r.body));
+      assert.match(r.body.error, re);
+      assert.deepEqual(sides("letter.example"), ["c1"]);
+    }
+  };
+  db.exec(`UPDATE dns_move SET state = 'pending'`);
+  await no(/DNS of letter\.example is still on its way here/);
+  db.exec(`UPDATE dns_move SET state = 'active'`);
+  db.exec(`INSERT INTO domain_transfer_in (id, domain, company_id, user_id, state, renewal_cents, cost_cents, agreed_at, agreed_version, created_at, updated_at) VALUES ('t1', 'letter.example', 'c1', 'u1', 'requested', 1000, 900, '2026-12-01', 'v', '2026-12-01', '2026-12-01')`);
+  await no(/on its way here from its registrar/);
+  // (one that got no answer may still arrive, for a week)
+  db.exec(`UPDATE domain_transfer_in SET state = 'failed', no_answer = 1, created_at = '${new Date(Date.now() - 6 * DAY).toISOString()}'`);
+  await no(/a week after a transfer that got no answer/);
+  db.exec(`UPDATE domain_transfer_in SET created_at = '${new Date(Date.now() - 8 * DAY).toISOString()}'`);
+  assert.equal((await move("letter.example", { dryRun: true })).error, false);
+  db.exec(`DELETE FROM domain_transfer_in`);
+  await no(/./, { to: "free" });
+  await no(/./, {}, "u2");
+  apps.c3 = {};
+  await no(/Mail to bot@letter\.example goes to the app site in acme/);
+  apps.c3 = { site: LIVE };
+  db.exec(`DELETE FROM user_billing; DELETE FROM wallet`);
+  await no(/can't have email on its own domain yet/);
+  assert.equal(await mail("letter.example"), "c1");
+});
+
+await test("move kind domain, a refused switch that can't be put back: the answer says to look at both companies", async () => {
+  const { db, env, move } = await outsideWorld();
+  const batch = env.DB.batch;
+  let cut = false;
+  (env.DB as any).batch = async (list: any[]) => {
+    // The zone is there, its DNS move is gone: what did move goes back
+    if (q(db, `SELECT company_id FROM owned_zone`)[0].company_id === "c3") throw ((cut = true), new Error("D1_ERROR: Network connection lost."));
+    // (the switch itself: the only batch this long)
+    if (list.length > 4) db.exec(`DELETE FROM dns_move`);
+    return batch.call(env.DB, list);
+  };
+  const r = await move("letter.example");
+  assert.ok(cut);
+  assert.match(r.body.error, /part of it may be in the new company now: look at both companies/);
+});
+
+await test("move kind domain, moved in from another registrar: its registration takes its DNS zone here along, and back", async () => {
+  const { db, env, move, sides } = await outsideWorld();
+  db.exec(`INSERT INTO domain_registration (id, domain, company_id, user_id, app_name, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, created_at, updated_at) VALUES ('dr_in', 'letter.example', 'c1', 'u1', 'site', 1, 'registered', 0, 1000, 1000, 1100, '{}', '2026-01-01', '2026-01-01', '2026-01-01')`);
+  // (it came by a second transfer in: the first got no answer)
+  const at = new Date(Date.now() - DAY).toISOString();
+  for (const [id, state, none] of [["t1", "failed", 1], ["t2", "done", 0]] as const)
+    db.prepare(`INSERT INTO domain_transfer_in (id, domain, company_id, user_id, state, no_answer, renewal_cents, cost_cents, agreed_at, agreed_version, created_at, updated_at) VALUES (?, 'letter.example', 'c1', 'u1', ?, ?, 1000, 900, ?4, 'v', ?4, ?4)`.replaceAll("?4", `'${at}'`)).run(id, state, none);
+  const { planDomainMove, applyDomainMove } = await import("../src/capabilities/domains/domain-manage");
+  // As deleteCompany moves it: the registration, with its zone
+  const [a, b] = [{ id: "c1", slug: "acme" }, { id: "c3", slug: "side" }];
+  const only = (await planDomainMove(env.DB, { userId: "u1", from: a, to: b, name: "letter.example", targetApps: async () => ({}), onlyRegistration: true } as any)) as any;
+  assert.deepEqual((await applyDomainMove(env, only, a, b)).ok, true);
+  assert.deepEqual([reg(db, "letter.example")!.company_id, q(db, `SELECT company_id FROM owned_zone`)[0].company_id], ["c3", "c3"]);
+  db.exec(`UPDATE domain_registration SET company_id = 'c1' WHERE id = 'dr_in'; UPDATE owned_zone SET company_id = 'c1'; UPDATE dns_move SET company_id = 'c1'; UPDATE domain_wildcard SET company_id = 'c1'`);
+  const r = await move("letter.example");
+  assert.equal(r.error, false, JSON.stringify(r.body));
+  assert.equal(reg(db, "letter.example")!.company_id, "c3");
+  assert.deepEqual(sides("letter.example"), ["c3"]);
+  assert.equal((await runMoveTool(env, founder(), { kind: "domain", name: "letter.example", from: "side", to: "acme" })).isError, false);
+  assert.deepEqual(sides("letter.example"), ["c1"]);
+});
+
+await test("move kind domain, registered elsewhere, its web address: www.x alone moves only the address; x moves all of it", async () => {
+  const { db, move, sides } = await outsideWorld();
+  const now = new Date().toISOString();
+  const add = db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, cf_id, created_at, updated_at) VALUES (?, 'c1', 'site', 'production', 'active', 't', ?, ?, ?)`);
+  add.run("letter.example", "cf_1", now, now);
+  add.run("www.letter.example", "cf_2", now, now);
+  add.run("app.letter.example", "cf_3", now, now);
+  const at = () => Object.fromEntries(q(db, `SELECT hostname, company_id FROM custom_domain`).map((r) => [r.hostname, r.company_id]));
+  assert.equal((await move("www.letter.example")).error, false);
+  assert.deepEqual(at(), { "letter.example": "c1", "www.letter.example": "c3", "app.letter.example": "c1" });
+  assert.deepEqual(sides("letter.example"), ["c1"]);
+  assert.equal((await move("letter.example")).error, false);
+  assert.deepEqual(new Set(Object.values(at())), new Set(["c3"]));
+  assert.deepEqual(sides("letter.example"), ["c3"]);
+});
+
+for (const [what, change] of [
+  ["its zone given away", `UPDATE owned_zone SET company_id = 'c2'`],
+  ["its DNS move ended", `DELETE FROM dns_move`],
+  ["a transfer in from its registrar begun", `INSERT INTO domain_transfer_in (id, domain, company_id, user_id, state, renewal_cents, cost_cents, agreed_at, agreed_version, created_at, updated_at) VALUES ('t1', 'letter.example', 'c1', 'u1', 'started', 1000, 900, '2026-12-01', 'v', '2026-12-01', '2026-12-01')`],
+  ["its email removed", `DELETE FROM mail_domain WHERE domain = 'letter.example'`],
+  ["the target handed over", `UPDATE company SET user_id = 'u2' WHERE id = 'c3'`],
+  ["the target being deleted", `INSERT INTO daily_cap (day, kind, n) VALUES ('lock:c3', 'delete x', 9e15)`]
+] as const) {
+  await test(`move kind domain, registered elsewhere, ${what} between the plan and the switch: nothing moves, what did is put back, mail keeps coming in`, async () => {
+    const { db, env, sides, mail } = await outsideWorld();
+    const { planDomainMove, applyDomainMove } = await import("../src/capabilities/domains/domain-manage");
+    const [from, to] = [{ id: "c1", slug: "acme" }, { id: "c3", slug: "side" }];
+    const plan = await planDomainMove(env.DB, { userId: "u1", from, to, name: "letter.example", targetApps: async () => ({ site: LIVE }), mail: (domains) => planMailMove(env, { from, to, domains }) });
+    assert.ok(!("error" in plan), JSON.stringify(plan));
+    assert.deepEqual(plan.zones, [{ zone: "letter.example", dnsMove: true }]);
+    db.exec(change);
+    const before = JSON.stringify([q(db, `SELECT * FROM owned_zone`), q(db, `SELECT * FROM dns_move`), q(db, `SELECT * FROM mail_domain ORDER BY domain`), q(db, `SELECT * FROM mail_route ORDER BY domain`), q(db, `SELECT zone, company_id FROM domain_wildcard`)]);
+    const r = await applyDomainMove(env, plan as any, from, to);
+    assert.equal(r.ok, false);
+    assert.equal(JSON.stringify([q(db, `SELECT * FROM owned_zone`), q(db, `SELECT * FROM dns_move`), q(db, `SELECT * FROM mail_domain ORDER BY domain`), q(db, `SELECT * FROM mail_route ORDER BY domain`), q(db, `SELECT zone, company_id FROM domain_wildcard`)]), before);
+    if (what !== "its email removed") assert.equal(await mail("letter.example"), "c1");
+    assert.ok(!sides("letter.example").includes("c3"));
+  });
+}
+
 await test("email in a domain's move: mail to an app follows the move's app, refusals for a full target and a forward into the target's own domain, and a forward the target has waiting stays waiting", async () => {
   const { db, d1 } = freshDb();
   db.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c3', 'u1', 'Side', 'side', 'manual', '2026-01-01', 1)`);

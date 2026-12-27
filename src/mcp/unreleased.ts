@@ -189,6 +189,8 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
     ["(real values only), then `setup` (the setup plan). Keep them current; a chat that only reads writes nothing.", "(real values only). Keep both current when something in them changes; a chat that only reads writes nothing."]
   ],
   "start-my-business/account-and-team.md": [
+    // One registered elsewhere moves as a whole too (domain-manage.ts outsideDomain)
+    ["A domain registered here, or with its DNS or email here, moves with", "A domain registered here (bought or moved in) moves with"],
     // A domain takes its "*" along, an app its catch-all (domain-manage.ts)
     ["and its email setup and \"*\" (no new verification; mail history stays).", "and its email setup (no new verification; mail history stays), not while \"*\" runs on it (the answer says what to do instead)."],
     // A background move takes the Stripe account along (app-move-job.ts)

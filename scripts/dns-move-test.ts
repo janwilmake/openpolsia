@@ -462,6 +462,25 @@ await test("the cron: active at Cloudflare -> the company's zone, and the catch-
   assert.equal(await catchallTarget(d1, "alice.example.com"), null);
 });
 
+await test("the daily check while the domain moves to another of the founder's companies: the zone keeps its DNS move there, and the next check ends both", async () => {
+  resetCf();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  db.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c9', 'u1', 'Side', 'side', 'manual', '2026-01-01', 1)`);
+  await startDnsMove(env, "c1", "example.com");
+  const z = zone("example.com")!;
+  z.status = "active";
+  await dnsMoveTick(env, Date.now() + 3_600_000);
+  assert.equal(q(db, `SELECT state FROM dns_move`)[0].state, "active");
+  let moved = false;
+  Object.defineProperty(z, "status", { get: () => (moved || ((moved = true), db.exec(`UPDATE owned_zone SET company_id = 'c9'; UPDATE dns_move SET company_id = 'c9'`)), "moved"), configurable: true });
+  await dnsMoveTick(env, Date.now() + 2 * DAY);
+  assert.ok(moved);
+  assert.deepEqual([q(db, `SELECT company_id FROM owned_zone`), q(db, `SELECT company_id FROM dns_move`)], [[{ company_id: "c9" }], [{ company_id: "c9" }]]);
+  await dnsMoveTick(env, Date.now() + 4 * DAY);
+  assert.deepEqual([q(db, `SELECT 1 FROM owned_zone`).length, q(db, `SELECT 1 FROM dns_move`).length], [0, 0]);
+});
+
 const NS_OURS = () => dns.set("example.com|NS", [{ name: "example.com", type: T.NS, data: "kim.ns.cloudflare.com." }, { name: "example.com", type: T.NS, data: "lou.ns.cloudflare.com." }]);
 const NS_AWAY = () => dns.set("example.com|NS", [{ name: "example.com", type: T.NS, data: "ns1.registrar.example." }]);
 const HOUR = 3_600_000;
