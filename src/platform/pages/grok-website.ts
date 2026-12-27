@@ -14,6 +14,9 @@
 //   docs.grok.com/grok-bot/apps (apps a Grok Bot makes: built by Cloud
 //     Agents, on Grok Build's hosting; paid plans with those, a Postgres
 //     database; nothing on domains or payments).
+// The company is SpaceXSI now (spacexsi.com/legal/terms-of-service, and
+// spacexsi.com/company for its xAI years); the intro and the last
+// line say so, the rest says xAI.
 // What a page doesn't mention is written as "doesn't mention", not as "no".
 // Read them again before changing a row. Our side: capabilities.ts,
 // clients.ts (/grok, /grok-bot) and the price markers (price-pages.ts).
@@ -39,7 +42,7 @@ const ROWS: [string, string, string, string][] = [
   ["Which plan", "Every plan, says xAI. Free has limited usage", "Any: Grok writes the code, you put it online", "Any plan that lets you add a custom connector. xAI doesn't say whether Free does"],
   ["What you get", "A website or app, hosted by xAI", "Anything your host can run", "A website and small apps with a database"],
   ["Your own domain", "Yes, one you already own. Without one: a grok.me address", "Yes: you connect it at your host", "Yes: free for your website; SSL included"],
-  ["Payments", "xAI's announcement doesn't mention them. It has a place to keep keys of other services", "Yes: with your own Stripe account", "Yes, with a saved card: a Stripe account in your name, set up from the chat; you approve every live change"],
+  ["Payments", "xAI's announcement doesn't mention them. It has a place to keep keys of other services", "Yes: with your own Stripe account", "Yes, with a saved card and auto-recharge or a monthly top-up: a Stripe account in your name, set up from the chat; you approve every live change"],
   ["Email on your domain", "Not mentioned", "A separate service", "Yes, with a saved card; Grok drafts the replies"],
   ["Use another AI later", "You can push the whole project to GitHub", "Yes: it's your code, at your host", "Yes: Claude, ChatGPT, Grok and others work on the same company"],
   ["Cost next to your Grok plan", "The announcement names no separate price for hosting. xAI's pricing page lists app hosting from Premium, $30 a month, so check what your plan includes", "The host, the domain and Stripe's fees", "Free to start; usage above {{FREE_ALLOWANCE_USD}} a month at cost + 10%. On sales: {{FEE_SALES}}"],
@@ -54,9 +57,9 @@ const STEPS: [string, string][] = [
 ];
 
 const FAQ: [string, string][] = [
-  ["Can Grok build a website for free?", `xAI says Grok Build is on every plan, and that Free has limited usage. Its ${out(PRICING, "pricing page")} lists app hosting from Premium, so check that you can publish on your plan. See also ${out(PLANS, "xAI's plans")}.`],
+  ["Can Grok build a website for free?", `You can try: xAI says Grok Build is on every plan, with limited usage on Free. Whether Free can also put the site online isn't clear: the ${out(PRICING, "pricing page")} lists app hosting from Premium, $30 a month. Check that before you start. See also ${out(PLANS, "xAI's plans")}.`],
   ["Can I use my own domain with Grok?", "Yes: xAI says you can point a domain you own at your app. Its announcement doesn't say whether that works on every plan, so check it before you buy a domain for it."],
-  ["Can I sell on a site made with Grok?", "xAI's announcement doesn't mention a checkout. You can ask Grok to connect your own Stripe account; keep the key in the app's Secrets, never in the code. We haven't tried that ourselves. With OpenPolsia, Stripe is set up from the chat; taking real payments needs a saved card with us."],
+  ["Can I sell on a site made with Grok?", "xAI's announcement doesn't mention a checkout. You can ask Grok to connect your own Stripe account; keep the key in the app's Secrets, never in the code. We haven't tried that ourselves. With OpenPolsia, Stripe is set up from the chat; taking real payments needs a saved card with us, with auto-recharge or a monthly top-up."],
   ["Is an app from Grok Bot the same?", `Not quite. ${out(BOT_APPS, "Grok Bot's apps")} also run on Grok Build's hosting, but a cloud agent makes them. They need a paid plan with Cloud Agents, and can have a database. xAI's page about them doesn't mention your own domain or payments.`],
   ["When is OpenPolsia the wrong choice?", "When you only need a site or a small app: use Grok Build. Also when you sell a lot and only want to pay Stripe's fees, or want a ready-made system for a large shop."],
   ["How do I use OpenPolsia in Grok?", 'As a custom connector, about a minute, no code. See <a href="/grok">the Grok guide</a>, or <a href="/grok-bot">the one for Grok Bot</a>.'],
@@ -68,7 +71,7 @@ export function grokWebsitePage(): string {
   const body = `
   <section class="cw-top"><div class="wrap">
     <h1>Can Grok build my website, put it on my domain and take payments?</h1>
-    <p class="sec-sub">The first two, yes. Grok Build makes the site, hosts it, and lets you point a domain you own at it. xAI's announcement doesn't mention payments or email on your domain: for those you connect other services, or add one connector to Grok.</p>
+    <p class="sec-sub">The first two, yes. Grok Build makes the site, hosts it, and lets you point a domain you own at it. The announcement from its maker, SpaceXSI (formerly xAI), doesn't mention payments or email on your domain: for those you connect other services, or add one connector to Grok.</p>
   </div></section>
   <section class="sec cw"><div class="wrap">
     <h2>Three ways to do it</h2>
@@ -90,7 +93,7 @@ export function grokWebsitePage(): string {
   </div></section>
   <section class="sec"><div class="wrap"><h2>Questions</h2>${faqBlock(FAQ)}<p class="note">More: <a href="/website">websites</a>, <a href="/domains">domains</a>, <a href="/payments">payments</a>, <a href="/pricing">pricing</a>.</p></div></section>
   <section class="band"><div class="wrap"><div><h2>Try it in your Grok</h2><p>Free to start, no card.</p></div><div class="ctas">${GET_STARTED}</div></div></section>
-  <div class="wrap"><p class="legal">Grok is a product of xAI. OpenPolsia is not affiliated with or endorsed by xAI.</p></div>`;
+  <div class="wrap"><p class="legal">Grok is a product of SpaceXSI, formerly xAI. OpenPolsia is not affiliated with or endorsed by SpaceXSI.</p></div>`;
   return page({
     path: PATH,
     title: "Can Grok build my website and take payments? | OpenPolsia",

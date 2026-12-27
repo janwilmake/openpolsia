@@ -1196,7 +1196,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   const xw = m.GUIDE_PAGES["/can-grok-build-a-website"];
   check(
     "/can-grok-build-a-website: Grok Build first, says what is ours and when not to choose it, links xAI's pages; in the sitemap; linked from /grok, /website and the Claude and ChatGPT pages",
-    ["Grok Build", "Grok + your own host and Stripe", "OpenPolsia is ours.", "When is OpenPolsia the wrong choice?", "not affiliated with or endorsed by xAI", "https://grok.com/news/grok-build-for-everyone"].every((t) => xw.includes(t)) &&
+    ["Grok Build", "Grok + your own host and Stripe", "OpenPolsia is ours.", "When is OpenPolsia the wrong choice?", "not affiliated with or endorsed by SpaceXSI", "https://grok.com/news/grok-build-for-everyone"].every((t) => xw.includes(t)) &&
       m.SITE_PATHS.includes("/can-grok-build-a-website") &&
       ["/grok", "/website", "/can-claude-build-a-website", "/can-chatgpt-build-a-website"].every((p) => m.GUIDE_PAGES[p].includes('href="/can-grok-build-a-website"'))
   );
