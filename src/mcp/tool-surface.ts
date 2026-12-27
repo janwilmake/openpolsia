@@ -127,9 +127,9 @@ export const SURFACE: readonly Listed[] = [
     title: "Invite and Manage the Team",
     intro: "Invite someone to the company's team, change or remove their access, or hand the company over to a new owner.",
     acts: {
-      ...Object.fromEntries(["invite", "revoke", "remove", "role", "transfer", "cancelTransfer"].map((action) => [action, { tool: "members", set: { action }, out: ["did", "done", "before", "claudeOrganisation", "domain"], ...(action === "cancelTransfer" ? {} : { needs: ["email", ...(action === "role" ? ["role"] : [])] }) }])),
+      ...Object.fromEntries(["invite", "revoke", "remove", "role", "transfer", "cancelTransfer"].map((action) => [action, { tool: "members", set: { action }, out: ["did", "done", "before", "claudeOrganisation", "domain", "several"], ...(action === "cancelTransfer" ? {} : { needs: ["email", ...(action === "role" ? ["role"] : [])] }) }])),
       // An invite without an email address (invite-link.ts)
-      inviteLink: { tool: "members", set: { action: "inviteLink" }, only: ["company", "why", "task"] },
+      inviteLink: { tool: "members", set: { action: "inviteLink" }, only: ["company", "why", "task", "several"] },
       // Only while the tool has them (EMA_FROM: mcp-members.ts withAutoConnect)
       autoConnect: { tool: "members", set: { action: "autoConnect" }, only: ["company", "claudeOrganisation", "domain"], needs: ["claudeOrganisation", "domain"] },
       autoConnectOff: { tool: "members", set: { action: "autoConnectOff" }, only: ["company", "claudeOrganisation", "domain"] },

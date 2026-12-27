@@ -30,7 +30,7 @@ export interface StartView {
   /** The company they just joined by an invite */
   joined?: string | null;
   /** They came in by an invite link just now: as which account, and the way out */
-  joinedAs?: { email: string; companyId: string; company: string } | null;
+  joinedAs?: { email: string; companyId: string; company: string; /** Their link still lets another account in */ open: boolean } | null;
 }
 
 /** The company someone came in by an invite: join, someone else's; grow:
@@ -220,7 +220,7 @@ const joinedAs = (v: StartView, s: Strings) => {
   const j = v.joinedAs;
   if (!j) return "";
   const x = { company: j.company, email: j.email };
-  return `<details class="as"><summary>${esc(fill(s.invite.joinedAs, x))}</summary><p>${esc(s.invite.wrongAccount)}</p><form method="post" action="/api/company/${encodeURIComponent(j.companyId)}/team"><button class="btn plain" name="op" value="leave">${esc(fill(s.invite.leave, x))}</button></form></details>`;
+  return `<details class="as"><summary>${esc(fill(s.invite.joinedAs, x))}</summary><p>${esc(j.open ? s.invite.wrongAccountOpen : s.invite.wrongAccount)}</p><form method="post" action="/api/company/${encodeURIComponent(j.companyId)}/team"><button class="btn plain" name="op" value="leave">${esc(fill(s.invite.leave, x))}</button></form></details>`;
 };
 
 /** "You're in Acme", above the steps of someone who joined it */

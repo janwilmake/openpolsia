@@ -257,9 +257,14 @@ export async function openInvites(db: D1Database, companyId: string, now = Date.
   );
 }
 
-/** SQL (one value): people besides the owner and open invites of company ?C, at time ?N. */
-const SEATS_SQL = (c: string, n: string) =>
-  `((SELECT COUNT(*) FROM company_member WHERE company_id = ${c}) + (SELECT COUNT(*) FROM company_invite WHERE company_id = ${c} AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ${n}))`;
+/** SQL (one value): the seats taken in company ?C at time ?N: people besides
+ *  the owner, and the open invites that hold one. Not a link for a few
+ *  (invite-accept.ts isFew: a seat is taken when someone joins by it), nor one
+ *  to the address of who is in already, or of user ?WHO, who comes in now.
+ *  The team list counts the same: seatsUsed there. */
+export const SEATS_SQL = (c: string, n: string, who = "NULL") =>
+  `((SELECT COUNT(*) FROM company_member WHERE company_id = ${c}) + (SELECT COUNT(*) FROM company_invite i WHERE i.company_id = ${c} AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ${n}
+    AND i.id NOT GLOB 'inv_few_????????????' AND lower(i.email) NOT IN (SELECT lower(email) FROM "user" WHERE id IN (SELECT ${who} UNION ALL SELECT user_id FROM company_member WHERE company_id = ${c} UNION ALL SELECT user_id FROM "company" WHERE id = ${c}))))`;
 
 /** SQL: an open owner invite (a handover) of company ?C at time ?N */
 const OPEN_OWNER_INVITE_SQL = (c: string, n: string) =>

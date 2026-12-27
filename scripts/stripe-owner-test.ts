@@ -626,6 +626,33 @@ await test("an invite link while the company shares the founder's account: no li
   assert.equal(await acceptInvite(w.DB, w.q("SELECT token_hash FROM company_invite WHERE email = ''")[0].token_hash, { id: "u2" }), true);
 });
 
+await test("a link for a few friends while the company shares the founder's account: the same, it lets several in, and the email says for how many: the seats left when those are fewer", async () => {
+  for (const [members, says] of [[0, "It is for up to 10 people and works"], [7, "It is for up to 3 people and works"], [9, "It is for one person and works"]] as const) {
+    const w = await world();
+    await w.owner();
+    await w.confirmed("c1", "/v1/checkout/sessions", { mode: "subscription", line_items: [{ price: "price_x", quantity: 1 }], success_url: "https://acme.example/t" });
+    const l = await w.members("c1", { action: "inviteLink", several: true });
+    assert.match(l.text, /No link yet/);
+    assert.match(l.text, /Before someone joins, this company needs its own Stripe account/);
+    assert.ok(!/opiv_/.test(l.text), "no link to hand out");
+    assert.equal(await sendHeldInvites(w.env), 0);
+    await giveOwnAccounts(w.env);
+    w.ownAccount("c1");
+    await giveOwnAccounts(w.env);
+    for (let i = 0; i < members; i++) w.main.prepare(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES ('c1', ?, 'member', 'u1', ?)`).run(`seat${i}`, new Date().toISOString());
+    const before = w.emails.length;
+    assert.equal(await sendHeldInvites(w.env), 1);
+    assert.equal(await sendHeldInvites(w.env), 0);
+    assert.equal(w.emails.length, before + 1);
+    const owner = w.q(`SELECT email FROM "user" WHERE id = 'u1'`)[0].email;
+    assert.equal(String(w.emails.at(-1).to), owner);
+    assert.match(w.emails.at(-1).text, /https:\/\/[a-z.]+\/invite\/opiv_[A-Za-z0-9_-]{43}\/share/);
+    assert.equal(await acceptInvite(w.DB, w.q("SELECT token_hash FROM company_invite WHERE email = ''")[0].token_hash, { id: "u2" }), true);
+    assert.match(w.emails.at(-1).text, /your friends can join/);
+    assert.ok(w.emails.at(-1).text.includes(says), w.emails.at(-1).text);
+  }
+});
+
 await test("invite and sharing at the same moment: one of them wins, either way; the database refuses a member or a new owner while it shares", async () => {
   const w = await world();
   await w.owner();

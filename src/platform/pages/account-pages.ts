@@ -17,7 +17,10 @@
 //   daily ideas (routines-button.ts) and Add to ▾. With none: the interview (first-run.ts) for who has nothing yet
 //   (waitlist.ts standing), their open invites, else the signed-in address and Get started; and Use
 //   another account (Log out, then the sign-in page).
-// - /dashboard/<company>: one company (the EU mark in its header, too): its addresses (own domains with
+// - /dashboard/<company>: one company (the EU mark in its header, too):
+//   for the owner its Setup card (setup-card.ts: the setup plan's open
+//   items, one Set up button, the done line, Not for us), with the Next
+//   line above it only for a step that guards the plan; its addresses (own domains with
 //   live or pending, a pending one with where the app runs meanwhile, and
 //   a link to each one's settings, the parked domains, the apps-domain
 //   address, the email address), its live apps (each to its live
@@ -55,6 +58,8 @@ import { CHEVRON, ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, nextLine, prompt
 import { forCompany, stepOfId, type StepId } from "../founder-step";
 import { GET_PAID_BUTTON, GET_PAID_CSS, getPaidLines, type PayCountry } from "./get-paid-button";
 import { CONNECT_CSS } from "./connect-rows";
+import { SETUP_CARD_CSS, isGuard, setupCard } from "./setup-card";
+import type { PlanRow } from "../setup-plan";
 import { GET_PAID_PATH } from "../founder-step";
 import { PERSONAL_SOCIALS_CSS, networkIcon, personalSocialsHTML } from "./personal-socials";
 import { claudeAddUrl } from "./site-kit";
@@ -338,6 +343,8 @@ h2{font:600 12px var(--sans);text-transform:uppercase;letter-spacing:.06em;color
 .crumb{font-size:14px;color:var(--muted);margin-bottom:6px}
 .crumb a{color:var(--muted)}
 .notice,.terms{font-size:14px;border-radius:12px;padding:10px 14px;margin-bottom:16px;border:1px solid var(--leaf-line);background:var(--leaf)}
+.notice.warn{border-color:var(--amber)}
+.notice.warn a{font-weight:600;color:inherit}
 .terms{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .terms span{flex:1;min-width:min(100%,260px)}
 .card{background:var(--card);border:1px solid var(--rule);border-radius:14px;padding:6px 20px;min-width:0}
@@ -483,7 +490,7 @@ ${PERSONAL_SOCIALS_CSS}/* a company under another (company-tree.ts): indented, t
   .rows.cos li.d3{margin-left:36px}
   .rows.cos li.d1::before,.rows.cos li.d2::before,.rows.cos li.d3::before{left:-9px;width:5px}
 }
-${ACCOUNT_NAV_CSS}${SITE_CHROME_CSS}${ALSO_CSS}${ROUTINES_CSS}${GET_PAID_CSS}${CONNECT_CSS}${EU_MARK_CSS}.rows .co .eu{margin-left:-2px}`;
+${ACCOUNT_NAV_CSS}${SITE_CHROME_CSS}${ALSO_CSS}${ROUTINES_CSS}${GET_PAID_CSS}${CONNECT_CSS}${SETUP_CARD_CSS}${EU_MARK_CSS}.rows .co .eu{margin-left:-2px}`;
 
 /** A repo (a branch) */
 const REPO_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Repos" role="img"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="7" r="2.2"/><path d="M6 7.2v9.6M18 9.2c0 4.8-12 3-12 7.6"/></svg>`;
@@ -516,6 +523,13 @@ ${siteFooter(o.brand)}${scripts.length ? `
 <script>${scripts.join("\n")}</script>` : ""}
 </body>
 </html>`;
+}
+
+/** The account's money when it needs the founder (billing-cycle.ts
+ *  moneyLine: a declined card, or no credit left): one line to /billing. */
+export type MoneyLine = { text: string; href: string; label: string };
+function moneyLineHTML(l: MoneyLine | null | undefined): string {
+  return l ? `<p class="notice warn">${escapeHtml(l.text)} <a href="${escapeHtml(l.href)}">${escapeHtml(l.label)}</a></p>` : "";
 }
 
 function lines(notice: string | null | undefined, terms: TermsNotice | null | undefined): string {
@@ -812,7 +826,7 @@ function passkeyNotice(p: PasskeyLine | undefined): string {
  *  first-run.ts), their open invites, or
  *  nothing to start (passing: told to go back where they came from), else the
  *  signed-in address and Get started; and Use another account. */
-export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: DashboardInvite[]; passing?: boolean; /** Their one next step (founder-step.ts), and the company it is about */ step?: StepId | null; stepCompany?: string | null; /** Get paid (get-paid.ts): the country Stripe's form opens for; head: its button in the head (not when the Next line has it) */ getPaid?: { country: PayCountry | null; head: boolean; /** the form becomes their Stripe for all companies they run alone */ forAll?: boolean } }): string {
+export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; /** A declined card or no credit left (billing-cycle.ts moneyLine) */ money?: MoneyLine | null; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: DashboardInvite[]; passing?: boolean; /** Their one next step (founder-step.ts), and the company it is about */ step?: StepId | null; stepCompany?: string | null; /** Get paid (get-paid.ts): the country Stripe's form opens for; head: its button in the head (not when the Next line has it) */ getPaid?: { country: PayCountry | null; head: boolean; /** the form becomes their Stripe for all companies they run alone */ forAll?: boolean } }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const n = i.companies.length;
   // Bought for a company that was deleted: nowhere else to see
@@ -835,7 +849,7 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
   const toAI = !!next && !!step?.button && "say" in step.button;
   const who = `<span class="muted">Signed in as <strong>${escapeHtml(i.email)}</strong>.</span>${otherAccount}`;
   const body = n
-    ? `${lines(i.notice, i.terms)}${passkey}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.getPaid?.head ? GET_PAID_BUTTON : ""}${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div>${i.getPaid?.head ? getPaidLines(i.getPaid.country, i.getPaid.forAll) : ""}</div>
+    ? `${lines(i.notice, i.terms)}${moneyLineHTML(i.money)}${passkey}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.getPaid?.head ? GET_PAID_BUTTON : ""}${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div>${i.getPaid?.head ? getPaidLines(i.getPaid.country, i.getPaid.forAll) : ""}</div>
 ${ROUTINES_LINE}${next}<div class="card" data-me="${escapeHtml(i.me?.id || "")}">${i.companies.some(depthOf) ? `<script>${TREE_SCRIPT}</script>` : ""}<ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>${loose}`
     : i.waiting
     ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}${interviewCard(i.waiting.lang, brand.name)}
@@ -1031,11 +1045,16 @@ const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escape
  *  forward: its email also goes to the owner's own mailbox, for the owner.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** An EU company's services outside the EU (outside-eu.ts) */ outsideEu?: { on: boolean; at: string | null } | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** An EU company's services outside the EU (outside-eu.ts) */ outsideEu?: { on: boolean; at: string | null } | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton; /** Its setup plan (setup-plan.ts planFor), the owner's; null: not read in time */ setup?: { rows: PlanRow[]; hidden: Record<string, string> } | null }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   // (orders without Stripe: the way to Stripe for a business in another country stays, as on the list)
-  const next = (i.step === "order" ? `<div class="gpn"><span class="gpc"><a href="${GET_PAID_PATH}?company=${encodeURIComponent(c.id)}&amp;pick=1">Business in another country?</a></span></div>` : "") + nextLine(forCompany(stepOfId(i.step), c.name), i.routines, brand, i.step);
+  const elsewhere = `<a href="${GET_PAID_PATH}?company=${encodeURIComponent(c.id)}&amp;pick=1">Business in another country?</a>`;
+  // The Setup card (setup-card.ts) takes the Next line's place; a step that
+  // guards the plan stays above it. The plan not read in time: the Next line
+  const plan = c.role === "owner" && i.setup ? i.setup : null;
+  const card = plan ? setupCard({ company: c, rows: plan.rows, hidden: plan.hidden, routines: i.routines, controls: { orders: `<span class="gpc">${elsewhere}</span>` } }, brand) : "";
+  const next = plan && !isGuard(i.step) ? "" : (i.step === "order" ? `<div class="gpn"><span class="gpc">${elsewhere}</span></div>` : "") + nextLine(forCompany(stepOfId(i.step), c.name), i.routines, brand, i.step);
   const admin = c.role === "owner" || c.role === "admin";
   const own = c.domains
     .map(
@@ -1055,7 +1074,7 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
   ].filter(Boolean);
   const body = `${lines(i.notice, i.terms)}<p class="crumb"><a href="/dashboard">Companies</a> /</p>
 <div class="head"><h1>${escapeHtml(c.name)}${euMark(c.eu)}</h1>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</div>
-${next ? ROUTINES_LINE + next : ""}<div class="card"><h2>Addresses</h2><ul class="rows adr">${own}${c.parked
+${next || card ? ROUTINES_LINE + next + card : ""}<div class="card"><h2>Addresses</h2><ul class="rows adr">${own}${c.parked
     .map((p) => `<li><span class="name">${escapeHtml(p.domain)}</span><span class="end">parked${p.ends ? ` · ${parkedWhen(p)}` : ""}</span></li>`)
     .join("")}${c.site?.live ? `<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li>` : ""}<li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li>${
     i.forward ? `<li><label class="sw fwd"><input type="checkbox" role="switch" data-company="${escapeHtml(c.id)}"${i.forward.on ? " checked" : ""} onchange="ownerMail(this)"><span>Forward to ${escapeHtml(i.forward.to)}</span></label></li>` : ""
@@ -1072,7 +1091,7 @@ ${next ? ROUTINES_LINE + next : ""}<div class="card"><h2>Addresses</h2><ul class
   }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${admin && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.outsideEu ? outsideEuRow(c.id, i.outsideEu, c.role) : ""}${i.dpa ? dpaCard(c, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
-  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", i.forward ? OWNER_MAIL_SCRIPT : "", i.revenue?.owner ? REVENUE_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
+  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", i.forward ? OWNER_MAIL_SCRIPT : "", i.revenue?.owner ? REVENUE_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next || card ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
 }
 
 /** The Team card, for the owner and admins: who is in and the open invites
@@ -1080,7 +1099,7 @@ ${next ? ROUTINES_LINE + next : ""}<div class="card"><h2>Addresses</h2><ul class
  *  (payer-of.ts payersReady), who pays, one button per person. */
 export interface TeamCardView {
   people: { id: string; email: string; name: string | null; role: string; /** Who made the link they came in by */ byLinkFrom: string | null; /** The viewer may take them out */ remove: boolean }[];
-  invites: { id: string; email: string; link: boolean; /** Who made it */ by: string; until: number }[];
+  invites: { id: string; email: string; link: boolean; /** A link for a few: "2 of 10 joined" */ joined: string | null; /** Who made it */ by: string; until: number }[];
   pay?: {
     may: string[];
     pays: string | null;
@@ -1109,7 +1128,7 @@ function teamCard(companyId: string, t: TeamCardView): string {
   const row = (x: TeamCardView["people"][number]) =>
     `<li><span class="name">${escapeHtml(x.email)}${x.byLinkFrom ? `<small>by link from ${escapeHtml(x.byLinkFrom)}</small>` : ""}</span><span class="end">${escapeHtml(x.role)} ${payPart(x)}${x.remove ? form(team, { op: "remove", user: x.id }, "Remove", "sec sm", `Remove ${x.email}? Their AI stops here at once, and so do all open invite links.`) : ""}</span></li>`;
   const open = (i: TeamCardView["invites"][number]) =>
-    `<li><span class="name muted">${i.link ? "Invite link" : escapeHtml(i.email)}<small>from ${escapeHtml(i.by)}, until ${new Date(i.until).toISOString().slice(0, 10)}</small></span><span class="end">${i.link ? "" : "invited"}${i.link ? form(team, { op: "withdraw", id: i.id }, "Withdraw") : ""}</span></li>`;
+    `<li><span class="name muted">${i.link ? `Invite link${i.joined ? ` · ${escapeHtml(i.joined)}` : ""}` : escapeHtml(i.email)}<small>from ${escapeHtml(i.by)}, until ${new Date(i.until).toISOString().slice(0, 10)}</small></span><span class="end">${i.link ? "" : "invited"}${i.link ? form(team, { op: "withdraw", id: i.id }, "Withdraw") : ""}</span></li>`;
   const note = !choose
     ? ""
     : p!.grace
@@ -1117,7 +1136,7 @@ function teamCard(companyId: string, t: TeamCardView): string {
       : other
         ? `<p class="hint">They pay what its apps use. Its domains, phone and ads stay yours.</p>`
         : `<p class="hint">Someone you let pay accepts it themselves, with their own card. Until then you pay.</p>`;
-  return `<div class="card" id="team"><h2>Team</h2><ul class="rows team">${t.people.map(row).join("")}${t.invites.map(open).join("")}<li>${form(team, { op: "link" }, "Invite with a link", "sm")}</li></ul>${note}</div>`;
+  return `<div class="card" id="team"><h2>Team</h2><ul class="rows team">${t.people.map(row).join("")}${t.invites.map(open).join("")}<li><span class="name">Invite with a link</span><span class="end">${form(team, { op: "link" }, "One person", "sm")}${form(team, { op: "link", for: "few" }, "A few friends")}</span></li></ul>${note}</div>`;
 }
 
 const revokeButton = (g: GrantListItem) => `<button type="button" data-grant="${escapeHtml(g.id)}" onclick="revoke(this)">Revoke</button>`;

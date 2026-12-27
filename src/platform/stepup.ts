@@ -287,7 +287,7 @@ export async function stepupGate(env: Pick<Env, "DB">, userId: string, url: URL,
   if (s.is !== "ready") return { banner: `<div class="box">${text}</div>`, script: null };
   // Only another site's passkey: where the browser says it can't use that here, the script shows where it can
   const away = s.away ? `<div class="box stepup-away" hidden>${awayLine(s.away, stepupNext(next))}</div>` : "";
-  return { banner: `<div class="box stepup">${text}</div>${away}`, script: checkInPlaceJs({ purpose: only || null, verify: verifyHref(next, only), marked, away: !!s.away }) };
+  return { banner: `<div class="box stepup">${text}</div>${away}`, script: checkInPlaceJs({ purpose: only || null, verify: verifyHref(next, only), marked, away: !!s.away, ...(marked ? { ms: STEPUP_MS - 60_000 } : {}) }) };
 }
 
 /** A passkey from before (one site's own rp_id) to make for both sites, on
@@ -328,10 +328,11 @@ export async function withPageScript(r: Response, script: string, html?: string)
   return new Response(text.includes("</body>") ? text.replace("</body>", () => tag + "</body>") : text + tag, { status: r.status, headers });
 }
 
-/** An approval page (200, HTML) with the "both sites" offer at its end, when it fits */
-export async function withBothSites(request: Request, env: Pick<Env, "BETTER_AUTH_SECRET" | "DB">, userId: string, url: URL, r: Response): Promise<Response> {
+/** An approval page (200, HTML) with the "both sites" offer at its end, when
+ *  it fits (made: read already, next to the page) */
+export async function withBothSites(request: Request, env: Pick<Env, "BETTER_AUTH_SECRET" | "DB">, userId: string, url: URL, r: Response, made?: Promise<string>): Promise<Response> {
   if (r.status !== 200 || !/^text\/html/i.test(r.headers.get("content-type") || "")) return r;
-  const offer = await bothSitesOffer(request, env, userId, url);
+  const offer = await (made ?? bothSitesOffer(request, env, userId, url));
   if (!offer) return r;
   const html = await r.text();
   return withPageScript(r, BOTH_SITES_JS, html.includes("</main>") ? html.replace("</main>", () => offer + "</main>") : html + offer);
@@ -537,9 +538,10 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
   return json({ error: "Not found" }, 404);
 }
 
-/** The site's menu on the approvals inbox and the passkeys page */
-export async function approvalsMenu(env: Env, url: URL, user: { id: string; email: string; name?: string | null; image?: string | null }): Promise<string> {
-  const approvals = await pendingCount(env.DB, user.id);
+/** The site's menu on the approvals inbox (waiting: what it lists) and the
+ *  passkeys page */
+export async function approvalsMenu(env: Env, url: URL, user: { id: string; email: string; name?: string | null; image?: string | null }, waiting?: number): Promise<string> {
+  const approvals = waiting ?? (await pendingCount(env.DB, user.id));
   return `<style>${ACCOUNT_NAV_CSS}</style>${accountNav({ current: "approvals", email: user.email, me: { name: user.name ?? null, image: user.image ?? null }, brand: brandOfHost(url.hostname), approvals })}`;
 }
 
