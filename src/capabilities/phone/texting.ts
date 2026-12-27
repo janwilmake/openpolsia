@@ -413,35 +413,50 @@ const CARRIER_WORDS = new Set("address api brand business campaign carrier carri
 /** Everyday words: a name only when written like one */
 const EVERYDAY_WORDS = new Set("a about all an and any are art as at be best better by can care city day do does first for free fresh from get go good great green had happy has have help here home how if in is it its just life like live local look love made make me more most my new next no not now of off on one only open or our out over people place plus real red right see shop simple small smart so start store team that the their them then there these they this time to today together up us use was we well were what when which who will with work world yes you".split(" "));
 
-/** How a business's name can come back: in capitals, with a comma, without its legal form or with another one */
+/** How a business's name can come back: in capitals, with a comma, "and" for "&", without its accents, without its legal form or with another one */
 function nameLike(name: string, esc: (v: string) => string): RegExp[] {
-  const words = name.match(/[\p{L}\p{N}]+/gu) ?? [];
-  if (!words.length) return [];
-  const spelled = (form: string) => form.split("").map(esc).join("[^\\p{L}\\p{N}]{0,3}") + "(?![\\p{L}\\p{N}])\\.?";
+  const said = name.normalize("NFC").trim().replace(/(?<=\s)and(?=\s)/gi, "&");
+  const found = [...said.matchAll(/[\p{L}\p{N}]+/gu)];
+  const words = found.map((m) => m[0]);
   const re = (body: string, flags = "giu") => new RegExp(`(?<![\\p{L}\\p{N}])${body}(?![\\p{L}\\p{N}])`, flags);
-  const gap = "[^\\p{L}\\p{N}]{1,3}";
+  if (!words.length) return said ? [new RegExp(esc(said), "g")] : [];
+  // é: also as e, or as e with its accent apart
+  const soft = (w: string) => [...w].map((c) => (c.normalize("NFD")[0] === c ? esc(c) : `(?:${esc(c)}|${esc(c.normalize("NFD")[0])}\\p{M}?)`)).join("");
+  const and = words.map((w, i) => i > 0 && /[&+]/.test(said.slice(found[i - 1].index! + found[i - 1][0].length, found[i].index)));
+  const joined = (l: string[]) => l.map((w, i) => (i ? `[^\\p{L}\\p{N}]{1,6}${and[i] ? "(?:and[^\\p{L}\\p{N}]{1,3})?" : ""}` : "") + soft(w)).join("");
+  const spelled = (form: string) => form.split("").map(esc).join("[^\\p{L}\\p{N}]{0,3}") + "(?![\\p{L}\\p{N}])\\.?";
   // Up to three words are one form (Sp. z o.o., GmbH & Co. KG)
   const n = [3, 2, 1].find((k) => words.length > k && FORMS.has(words.slice(-k).join("").toLowerCase())) ?? 0;
   const core = words.slice(0, words.length - n);
   const own = words.slice(core.length).join("").toLowerCase();
-  const forms = `(?:[\\s,]{1,3}(?:${[...(own && !WORD_FORMS.includes(own) ? [own] : []), ...ANY_FORM].map(spelled).join("|")}))`;
-  const plain = core.map(esc).join(gap);
+  const wordForm = WORD_FORMS.includes(own);
+  const forms = `(?:[\\s,]{1,3}(?:${[...(own && !wordForm ? [own] : []), ...ANY_FORM].map(spelled).join("|")}))`;
+  const plain = joined(core);
+  // Letter for letter as filled in, whatever signs are in it
+  const exact = esc(name.trim());
   const low = core.map((w) => w.toLowerCase());
   const carrier = low.every((w) => CARRIER_WORDS.has(w));
   const everyday = !carrier && low.every((w) => CARRIER_WORDS.has(w) || EVERYDAY_WORDS.has(w));
-  const full = words.map(esc).join(gap);
-  if (!carrier && !everyday && core.join("").length > 3) return [...(WORD_FORMS.includes(own) ? [re(full)] : []), re(`${plain}${forms}?`)];
-  // As a name is written, so not in small letters
-  const written = (l: string[]) => [...new Set([l, l.map((w) => w[0].toUpperCase() + w.slice(1).toLowerCase()), l.map((w) => w.toUpperCase())].map((x) => x.map(esc).join(gap)))].filter((x) => /^\p{Lu}/u.test(x));
-  const either = (l: string[]) => `(?:${written(l).join("|")})`;
-  // Short, or made of ordinary words: with its legal form or in quotes; by itself only written like a name
-  const out = [re(`${plain}${forms}`), new RegExp(`(?<=["'“”‘«])${plain}(?=["'’”»])`, "giu")];
-  if (WORD_FORMS.includes(own)) out.unshift(written(words).length ? re(either(words), "gu") : re(full));
-  if (carrier || core.join("").length < 2) return out;
+  if (!carrier && !everyday && core.join("").length > 3) return [re(exact), ...(wordForm ? [re(joined(words))] : []), re(`${plain}${forms}?`)];
+  // Short, or made of ordinary words: with its legal form or in quotes; by itself only as a name is written, so not in small letters
+  const likeName = (l: string[]) => /^[\p{Lu}\p{Lo}\p{N}]/u.test(l[0]) && /[\p{Lu}\p{Lo}]/u.test(l.join(""));
+  const written = (l: string[]) => [...new Set([l, l.map((w) => w[0].toUpperCase() + w.slice(1).toLowerCase()), l.map((w) => w.toUpperCase())].filter(likeName).map(joined))];
+  const quoted = (body: string) => new RegExp(`(?<=["'“”‘«])${body}(?=["'’”»])`, "giu");
   // An ordinary word has a capital at the start of a sentence
-  if (written(core).length) out.push(re(`${everyday ? "(?<=[^\\s.!?:][ ])" : ""}${either(core)}`, "gu"));
+  const inside = everyday ? "(?<=[^\\s.!?:][ ])" : "";
+  const out = [quoted(exact), quoted(plain), re(`${plain}${forms}`)];
+  if (own && !wordForm) out.unshift(re(exact));
+  else if (likeName(words) && (own || !carrier)) out.unshift(re(`${own ? "" : inside}${exact}`, "gu"));
+  if (wordForm && written(words).length) out.push(re(`(?:${written(words).join("|")})`, "gu"));
+  if (carrier || core.join("").length < 2) return out;
+  if (written(core).length) out.push(re(`${inside}(?:${written(core).join("|")})`, "gu"));
   return out;
 }
+
+/** Sites with everyone's pages: such an address alone isn't the founder's */
+const SHARED_HOSTS = new Set("facebook.com fb.com instagram.com linkedin.com x.com twitter.com tiktok.com youtube.com threads.net pinterest.com yelp.com etsy.com linktr.ee google.com sites.google.com docs.google.com g.page".split(" "));
+/** Longer than any answer the founder can use; masking a very long one would take seconds */
+const MAX_WORDS = 5000;
 
 /** Twilio's answer can quote what was filled in. That is kept sealed, so what we keep, mail or log of the answer names the field instead. Only for Twilio's words, never for our own sentences around them */
 export function unquoted(f: Facts, x?: Texts | null): (s: string) => string {
@@ -453,12 +468,14 @@ export function unquoted(f: Facts, x?: Texts | null): (s: string) => string {
   const bare = (url: string) => url.replace(/^https?:\/\/(www\.)?/i, "").replace(/[?#].*$/, "").replace(/\/+$/, "");
   const site = "(?:[\\p{L}\\p{N}-]+\\.){0,5}";
   const tail = "(?::\\d+)?(?:[/?#](?:[^\\s\"'<>]*[^\\s\"'<>.,;:!?)\\]])?)?";
-  const pages = longest<[string, string]>([[bare(f.website), "your website"], [bare(f.website).split("/")[0], "your website"], [bare(f.privacyUrl), "your privacy page"], [bare(f.termsUrl), "your terms page"], [bare(f.optInUrl), "your opt-in page"]], ([v]) => v);
-  const host = bare(f.website).split("/")[0];
+  const at = bare(f.website).split("/")[0];
+  const host = SHARED_HOSTS.has(at.toLowerCase()) ? "" : at;
+  const pages = longest<[string, string]>([[bare(f.website), "your website"], [host, "your website"], [bare(f.privacyUrl), "your privacy page"], [bare(f.termsUrl), "your terms page"], [bare(f.optInUrl), "your opt-in page"]], ([v]) => v).filter(([v]) => !SHARED_HOSTS.has(v.toLowerCase()));
   // Numbers as anyone writes them: with other separators or none, the tax number also without its country
   const number = (v: string) => v.split("").map(esc).join("[\\s().-]*");
+  const texts = [f.about, f.consent ?? "", x?.description ?? "", x?.flow ?? "", x?.confirm ?? "", ...(x?.samples ?? [])].filter((v) => v.length >= 8);
   const first: [RegExp, string][] = [
-    ...longest([f.about, f.consent ?? "", x?.description ?? "", x?.flow ?? "", x?.confirm ?? "", ...(x?.samples ?? [])].filter((v) => v.length >= 8), (v) => v).map((v) => word([v, "[your text]", "gi"])),
+    ...longest(texts, (v) => v).map((v) => word([v, "[your text]", "gi"])),
     word([f.email, "[email address]", "gi"]),
     ...(host ? [[new RegExp(`[\\p{L}\\p{N}._%+-]{1,64}@${site}${esc(host)}(?![\\p{L}\\p{N}-])`, "giu"), "[email address]"] as [RegExp, string]] : []),
     ...pages.map(([v, what]): [RegExp, string] => [new RegExp(`(?<![\\p{L}\\p{N}])(?:https?://)?${site}${esc(v)}(?![\\p{L}\\p{N}-])${tail}`, "giu"), what])
@@ -466,12 +483,27 @@ export function unquoted(f: Facts, x?: Texts | null): (s: string) => string {
   const rest: [RegExp, string][] = [
     ...[digits, digits.replace(/^[A-Za-z]+/, "")].filter((v) => v.length >= 4).map((v): [RegExp, string] => [new RegExp(number(v), "gi"), "[registration number]"]),
     ...[f.phone, f.phone.slice(1)].filter((v) => v.length >= 6).map((v): [RegExp, string] => [new RegExp(number(v), "g"), "[phone number]"]),
+    // The US and Canada: also without the 1
+    ...(f.phone.startsWith("+1") ? [[new RegExp(`(?<!\\d)\\(?${number(f.phone.slice(2))}(?!\\d)`, "g"), "[phone number]"] as [RegExp, string]] : []),
     ...longest<[string, string]>([[f.legalName, "[legal name]"], [f.tradeName ?? "", "[trade name]"]], ([v]) => v).flatMap(([v, what]) => nameLike(v, esc).map((re): [RegExp, string] => [re, what])),
     ...longest<[string, string, string]>([[f.street, "[street]", "gi"], [`${f.firstName} ${f.lastName}`, "[name]", "gi"], [f.firstName, "[first name]", "g"], [f.lastName, "[last name]", "g"], [f.city, "[city]", "g"], [f.postal, "[postal code]", "gi"]], ([v]) => v).map(word)
   ];
   const all = (l: [RegExp, string][], s: string) => l.reduce((v, [re, by]) => v.replace(re, by), s);
   // Another address with something of theirs in it (their page on a social network) goes whole too
-  return (s) => all(rest, all(first, s).replace(/https?:\/\/[^\s"'<>]*[^\s"'<>.,;:!?)\]]/gi, (u) => (all(rest, u.replace(/[-_+]|%20/g, " ")) === u.replace(/[-_+]|%20/g, " ") ? u : "a link of yours")));
+  const mask = (s: string) => all(rest, all(first, s).replace(/https?:\/\/[^\s"'<>]*[^\s"'<>.,;:!?)\]]/gi, (u) => (all(rest, u.replace(/[-_+]|%20/g, " ")) === u.replace(/[-_+]|%20/g, " ") ? u : "a link of yours")));
+  // What can be cut in half at the end of a long answer: their texts, or anything shorter (with room for other signs)
+  const room = 2 * Math.max(...[f.legalName, f.tradeName ?? "", f.street, f.email, f.website, f.privacyUrl, f.termsUrl, f.optInUrl, f.phone, f.regNumber, `${f.firstName} ${f.lastName}`, f.city].map((v) => v.length)) + 20;
+  return (s) => {
+    if (s.length <= MAX_WORDS) return mask(s);
+    const cut = s.slice(0, MAX_WORDS);
+    const low = cut.toLowerCase();
+    const half = (v: string) => {
+      for (let k = Math.min(v.length, cut.length); k > 0; k--) if (low.endsWith(v.slice(0, k).toLowerCase())) return k;
+      return 0;
+    };
+    const out = mask(cut.slice(0, cut.length - Math.max(0, ...texts.map(half))));
+    return `${out.slice(0, Math.max(0, out.length - room)).replace(/\S*$/, "").trim()} …`;
+  };
 }
 /** An error for our own log: Twilio's by its numbers, never its words */
 export const brief = (e: unknown): string => (e instanceof TwilioError ? `Twilio ${e.status} ${e.code}` : String((e as Error)?.message || e).slice(0, 160));
@@ -987,7 +1019,7 @@ const ADVICE: [RegExp, string][] = [
 /** hide: only over their words; the advice is found in them as they came */
 export function rejection(what: string, detail: string | null | undefined, hide: Run["hide"]): string {
   const why = errorsIn(detail);
-  const advice = ADVICE.filter(([re]) => why.some((w) => re.test(w))).map(([, a]) => a);
+  const advice = ADVICE.filter(([re]) => why.some((w) => re.test(w.slice(0, MAX_WORDS)))).map(([, a]) => a);
   return [`${what}${why.length ? ` They said: ${(hide?.(why.join(" ")) ?? why.join(" ")).slice(0, 700)}` : " They gave no reason."}`, ...advice.slice(0, 3)].join("\n\n");
 }
 /** Refused by the carriers: for the founder, unless it is about our side */

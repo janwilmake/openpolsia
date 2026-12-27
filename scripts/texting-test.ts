@@ -1479,6 +1479,44 @@ await test("the legal name without its form, in capitals or with a comma is mask
   assert.ok(Date.now() - from < 2000, "a long answer doesn't make it slow");
 });
 
+await test("a name with signs or a digit in it is masked as it was filled in, and other than that too", () => {
+  const as = (legalName: string) => unquoted(facts({ ...US, legalName, website: "example.org" }));
+  for (const n of ["Smith Bros. & Sons LLC", "J.P. & Partners Inc.", "Yes! & More LLC", "Yahoo!", "Acme ---*--- Widgets LLC"]) {
+    assert.equal(as(n)(`Name: ${n} has no match`), "Name: [legal name] has no match", n);
+    assert.equal(as(n)(`Name "${n}" has no match`), 'Name "[legal name]" has no match', n);
+  }
+  assert.equal(as("Smith Bros. & Sons LLC")("SMITH BROS & SONS is unknown"), "[legal name] is unknown");
+  const m = as("3M LLC");
+  assert.equal(m("3M is unknown, 3M LLC too; within 3m or 3 months"), "[legal name] is unknown, [legal name] too; within 3m or 3 months");
+  assert.equal(as("360 LLC")("After 360 days 360 LLC ends"), "After 360 days [legal name] ends");
+  assert.equal(as("Yes! & More LLC")("Yes, and more is needed"), "Yes, and more is needed");
+});
+
+await test("a very long answer is cut before it is masked: fast, and nothing filled in is left in half at the cut", () => {
+  const f = facts();
+  const hide = unquoted(f, draftTexts(f));
+  const from = Date.now();
+  for (const s of ["a-", "a.", "Acme ", "https://"]) hide(s.repeat(50_000));
+  assert.ok(Date.now() - from < 2000, `${Date.now() - from} ms`);
+  const long = ["Acme Widgets LLC", "1 Main St", "https://acme-widgets.com/privacy", f.about, draftTexts(f).description];
+  for (const v of long)
+    for (let k = 1; k < v.length; k += 3) {
+      const out = hide("It is wrong. ".repeat(500).slice(0, 5000 - k - 1) + " " + v + " and so on. ".repeat(50));
+      assert.match(out, /^It is wrong\. .*…$/s);
+      assert.doesNotMatch(out, /Acme|Main|acme|People who/, `${v} ${k}`);
+      assert.ok(out.length <= 5002);
+    }
+  assert.match(rejection("No.", JSON.stringify({ failure: "The website is closed. ".repeat(1000) }), hide), /They said: The website is closed\..*Your website must open/s);
+});
+
+await test("\"and\" for \"&\", a name without its accents, a US number without +1; Facebook's own pages when the site is a page there", () => {
+  const as = (o: Form) => unquoted(facts({ ...US, website: "example.org", ...o }));
+  for (const [filled, back] of [["Smith & Sons LLC", "Smith and Sons"], ["Smith and Sons LLC", "SMITH & SONS, LLC"], ["Café Zoë LLC", "CAFE ZOE"], ["Café Zoë LLC", "Café Zoë".normalize("NFD")]]) assert.equal(as({ legalName: filled })(`${back} is unknown`), "[legal name] is unknown", back);
+  for (const n of ["(415) 555-0123", "415-555-0123", "4155550123", "+1 (415) 555-0123", "1-415-555-0123"]) assert.equal(as({})(`Call ${n} failed`), "Call [phone number] failed", n);
+  const fb = as({ website: "https://www.facebook.com/acmewidgets" });
+  assert.equal(fb("https://www.facebook.com/acmewidgets/about is closed. See https://www.facebook.com/policies/ads."), "your website is closed. See https://www.facebook.com/policies/ads.");
+});
+
 await test("a Dutch company with a US number: why toll-free, that it is a second number, what its own number would cost and risk; live, the email gives the one step left", async () => {
   const { env } = await company();
   const site = { ...NL, website: "acme-widgets.com", go: "review" };
