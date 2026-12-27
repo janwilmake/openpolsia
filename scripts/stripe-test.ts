@@ -4947,7 +4947,7 @@ await test("the downloads recipe, end to end in a preview: the waiver box, Check
     assert.equal(emails.length, mails + 1, "one email per order, also when the event comes twice");
     const mail = emails.at(-1);
     assert.equal(mail.to, "test@example.com");
-    assert.match(mail.from, /^Acme </);
+    assert.equal(mail.from, "onboarding@resend.dev"); // (the platform adds the company's name)
     assert.match(mail.subject, /The Freelance Pricing Guide/);
     assert.match(mail.idempotencyKey, /^download-[a-f0-9]{32}$/);
     assert.match(mail.text, new RegExp(`${ORIGIN}/download/[a-f0-9]{32}\\.\\d{10}\\.[A-Za-z0-9_-]{43}`));

@@ -160,7 +160,7 @@ export class App extends DurableObject {
     if (to) {
       const first = values.message.replace(/\s+/g, " ").slice(0, 60);
       const sent = await this.sendEmail({
-        from: `${config.business} <hello@example.com>`,
+        from: "hello@example.com",
         to,
         reply_to: email,
         subject: `[${topic.label}] ${name || email}: ${first}`.replace(/[\r\n]+/g, " "),

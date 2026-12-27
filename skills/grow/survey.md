@@ -176,7 +176,7 @@ export class App extends DurableObject {
     if (config.notify) {
       const lines = config.questions.map((q) => `<p><b>${esc(q.label)}</b><br>${esc([].concat(answers[q.id] ?? "-").join(", ")).replace(/\n/g, "<br>")}</p>`).join("");
       await this.sendEmail({
-        from: `${config.business} <hello@example.com>`,
+        from: "hello@example.com",
         to: config.notify,
         ...(email ? { reply_to: email } : {}),
         subject: `${config.title}: answer ${id}${ref ? ` (from ${ref})` : ""}`,
