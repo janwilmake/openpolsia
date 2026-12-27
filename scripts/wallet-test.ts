@@ -485,6 +485,54 @@ await test("many small companies on one wallet: each holds about what it uses, n
   }
 });
 
+await test("the account's free allowance used up: a company that used nothing holds nothing (and runs); its first cent draws $0.20 above it, not $2; real use still draws up to $2 at a time", async () => {
+  const { db, d1 } = freshDb();
+  reconciledNow(db);
+  await credit(d1, 50);
+  db.exec("CREATE TABLE IF NOT EXISTS allowance_month (user_id TEXT NOT NULL, month TEXT NOT NULL, used_micros INTEGER NOT NULL, updated_at TEXT, PRIMARY KEY (user_id, month))");
+  // The account's free $2 is used up by its other companies
+  db.prepare("INSERT INTO allowance_month (user_id, month, used_micros, updated_at) VALUES ('u1', ?, ?, '')").run(monthOf(Date.now()), 2 * M);
+  const c = fakeCompany({ companyId: "c1" });
+  const log = console.error;
+  console.error = () => {};
+  try {
+    c.workerEnv.DB = d1;
+    c.workerEnv.RECONCILE_OK = "true";
+    (c.apps as any).o.allowanceMode = async () => true;
+    c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
+    assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
+    const held = async () => (await walletNumbers(d1, "u1")).reserved / M;
+    // Idle, checked again and again (the daily alarm, every report): no hold, no stop
+    for (let i = 0; i < 3; i++) {
+      const s = await c.apps.usageStatus(true);
+      assert.equal(s.cost, 0, JSON.stringify(s));
+      assert.equal(s.included, 0);
+      assert.equal(s.reached, false, JSON.stringify(s));
+      assert.equal(s.stop, null);
+    }
+    assert.equal(await held(), 0);
+    assert.equal(db.prepare("SELECT COUNT(*) n FROM wallet_month WHERE company_id = 'c1' AND held_micros > 0").get()!.n, 0);
+    // A cent: the first step, $0.20 above what it used, and it keeps running
+    c.apps.usage.add("shop", { rows_written: 0.01 / USAGE_PRICES.rows_written });
+    let s = await c.apps.usageStatus(true);
+    assert.equal(s.reached, false, JSON.stringify(s));
+    assert.ok(s.cost >= 0.01 && s.cost < 0.012, `cost ${s.cost}`);
+    assert.ok(Math.abs((await held()) - (s.cost + holdStep(s.cost).chunk)) < 1e-4, `held ${await held()} for ${s.cost}`);
+    assert.ok((await held()) < 0.25, `held ${await held()}`);
+    // Real use ($3): steps of up to $2 above the cost, as before
+    for (let i = 0; i < 6; i++) {
+      c.apps.usage.add("shop", { rows_written: 0.5 / USAGE_PRICES.rows_written });
+      s = await c.apps.usageStatus(true);
+      assert.equal(s.reached, false, JSON.stringify(s));
+    }
+    assert.ok(s.cost > 3, `cost ${s.cost}`);
+    assert.ok((await held()) > s.cost && (await held()) <= s.cost + WALLET.chunk + WALLET.lowWater, `held ${await held()} for ${s.cost}`);
+  } finally {
+    console.error = log;
+    c.cleanup();
+  }
+});
+
 await test("sixty AI calls at once on a small wallet: one draw at a time, so all fit and the wallet isn't held for calls that cost cents", async () => {
   const { db, d1 } = freshDb();
   reconciledNow(db);
