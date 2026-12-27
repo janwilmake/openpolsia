@@ -4774,6 +4774,17 @@ await test("move kind domain, a refused switch that can't be put back: the answe
 await test("move kind domain, moved in from another registrar: its registration takes its DNS zone here along, and back", async () => {
   const { db, env, move, sides } = await outsideWorld();
   db.exec(`INSERT INTO domain_registration (id, domain, company_id, user_id, app_name, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, created_at, updated_at) VALUES ('dr_in', 'letter.example', 'c1', 'u1', 'site', 1, 'registered', 0, 1000, 1000, 1100, '{}', '2026-01-01', '2026-01-01', '2026-01-01')`);
+  // (it came by a second transfer in: the first got no answer)
+  const at = new Date(Date.now() - DAY).toISOString();
+  for (const [id, state, none] of [["t1", "failed", 1], ["t2", "done", 0]] as const)
+    db.prepare(`INSERT INTO domain_transfer_in (id, domain, company_id, user_id, state, no_answer, renewal_cents, cost_cents, agreed_at, agreed_version, created_at, updated_at) VALUES (?, 'letter.example', 'c1', 'u1', ?, ?, 1000, 900, ?4, 'v', ?4, ?4)`.replaceAll("?4", `'${at}'`)).run(id, state, none);
+  const { planDomainMove, applyDomainMove } = await import("../src/capabilities/domains/domain-manage");
+  // As deleteCompany moves it: the registration, with its zone
+  const [a, b] = [{ id: "c1", slug: "acme" }, { id: "c3", slug: "side" }];
+  const only = (await planDomainMove(env.DB, { userId: "u1", from: a, to: b, name: "letter.example", targetApps: async () => ({}), onlyRegistration: true } as any)) as any;
+  assert.deepEqual((await applyDomainMove(env, only, a, b)).ok, true);
+  assert.deepEqual([reg(db, "letter.example")!.company_id, q(db, `SELECT company_id FROM owned_zone`)[0].company_id], ["c3", "c3"]);
+  db.exec(`UPDATE domain_registration SET company_id = 'c1' WHERE id = 'dr_in'; UPDATE owned_zone SET company_id = 'c1'; UPDATE dns_move SET company_id = 'c1'; UPDATE domain_wildcard SET company_id = 'c1'`);
   const r = await move("letter.example");
   assert.equal(r.error, false, JSON.stringify(r.body));
   assert.equal(reg(db, "letter.example")!.company_id, "c3");

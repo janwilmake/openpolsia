@@ -24,6 +24,7 @@ import { alertOwner } from "../../platform/owner-alert";
 import { recordAudit } from "../../platform/audit";
 import { reserveDailyLimit } from "../../platform/caps";
 import { importRegistration } from "./domain-admin";
+import { NO_NEWER_TRANSFER } from "./domain-manage";
 import { cleanBuyName, emailFounder, isoOf, liveReg, RENEWED_DAYS, runDomainRenewals, transferringOut, usd, withMargin, DOMAIN_SALES, type RegRow } from "./domain-sales";
 import { ENDINGS, OP_AGREEMENT, endingOf, OP_ENDINGS, OP_NO_BALANCE, OP_NO_CONTRACT, OP_NOT_SENT, OP_TOO_EARLY, SIGN_CONTRACT, atOpenprovider, opBalance, openproviderConfigured, openproviderOpen, opRenew, opTransferIn } from "./openprovider";
 import { domainRenewalFee, getRegistrarDomain, getRegistration, registrarConfigured } from "./registrar";
@@ -201,9 +202,8 @@ export async function startTransferIn(
 /** SQL: the domain's DNS here is still that company's (given to another one since: the owner decides) */
 const ZONE_STILL_THEIRS = `EXISTS (SELECT 1 FROM owned_zone z WHERE z.zone = t.domain AND z.company_id = t.company_id AND z.account = 'registrar')`;
 /** SQL: failed only because nothing was heard, lately, and no newer request
- *  that may have brought it (?1: since). A newer one that was refused
- *  changes nothing: refused because the first one is under way, maybe */
-const LATE_SQL = `state = 'failed' AND no_answer = 1 AND created_at > ?1 AND NOT EXISTS (SELECT 1 FROM domain_transfer_in n WHERE n.domain = t.domain AND n.rowid > t.rowid AND (n.state != 'failed' OR n.no_answer = 1))`;
+ *  that may have brought it (?1: since) */
+const LATE_SQL = `state = 'failed' AND no_answer = 1 AND created_at > ?1 AND ${NO_NEWER_TRANSFER}`;
 const lateRow = (db: D1Database, domain: string, companyId: string, now: number) =>
   db.prepare(`SELECT 1 AS x FROM domain_transfer_in t WHERE ${LATE_SQL} AND domain = ?2 AND company_id = ?3`).bind(iso(now - LATE_MS), domain, companyId).first();
 

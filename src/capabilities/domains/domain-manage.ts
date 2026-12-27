@@ -515,15 +515,20 @@ export async function outsideDomain(db: D1Database, from: { id: string; slug: st
   if (await has(`dns_move WHERE zone = ? AND company_id = ? AND state = 'pending'`)) {
     return { error: `The DNS of ${name} is still on its way here (domainStatus in ${from.slug}): move it once that is done.` };
   }
-  if (await has(`domain_transfer_in WHERE domain = ? AND company_id = ? AND ${MAY_ARRIVE}`)) {
+  if (await has(`domain_transfer_in t WHERE domain = ? AND company_id = ? AND ${MAY_ARRIVE}`)) {
     return { error: `${name} is on its way here from its registrar: move it once it is registered here, or a week after a transfer that got no answer (domainStatus in ${from.slug}).` };
   }
   return { zones };
 }
 
+/** SQL: no newer transfer in (of t's domain) that may have brought it. A newer
+ *  one that was refused changes nothing: refused because the first one is
+ *  under way, maybe */
+export const NO_NEWER_TRANSFER = `NOT EXISTS (SELECT 1 FROM domain_transfer_in n WHERE n.domain = t.domain AND n.rowid > t.rowid AND (n.state != 'failed' OR n.no_answer = 1))`;
+
 /** SQL: a transfer in that may still register its domain, to the company it
  *  began in (domain-openprovider.ts: one that got no answer, for a week) */
-const MAY_ARRIVE = `(state IN ('started', 'requested') OR (state = 'failed' AND no_answer = 1 AND created_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-7 days')))`;
+const MAY_ARRIVE = `(t.state IN ('started', 'requested') OR (t.state = 'failed' AND t.no_answer = 1 AND t.created_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-7 days') AND ${NO_NEWER_TRANSFER}))`;
 
 /** The company's own zones here on a domain (and under it) */
 async function zonesOn(db: D1Database, companyId: string, name: string): Promise<{ zone: string; dnsMove: boolean }[]> {
@@ -712,11 +717,12 @@ export async function applyDomainMove(
     );
   }
   // Its zone here, with its DNS move: nothing changes at Cloudflare, no
-  // record is touched. Not once a transfer in began (it ends in the company
-  // whose zone it is: domain-openprovider.ts)
+  // record is touched. Registered elsewhere, not once a transfer in began (it
+  // ends in the company whose zone it is: domain-openprovider.ts)
+  const arrives = reg ? "" : `AND NOT EXISTS (SELECT 1 FROM domain_transfer_in t WHERE t.domain = ?2 AND t.company_id = ?3 AND ${MAY_ARRIVE})`;
   for (const z of plan.zones || []) {
     const row = `UPDATE owned_zone SET company_id = ?1 WHERE zone = ?2 AND company_id = ?3`;
-    forward.push(db.prepare(`${row} AND NOT EXISTS (SELECT 1 FROM domain_transfer_in WHERE domain = ?2 AND company_id = ?3 AND ${MAY_ARRIVE}) AND ${mayMoveSql("?3", "?1")}`).bind(to.id, z.zone, from.id));
+    forward.push(db.prepare(`${row} ${arrives} AND ${mayMoveSql("?3", "?1")}`).bind(to.id, z.zone, from.id));
     back.push(db.prepare(row).bind(from.id, z.zone, to.id));
     if (!z.dnsMove) continue;
     const move = `UPDATE dns_move SET company_id = ?1 WHERE zone = ?2 AND company_id = ?3 AND state = 'active'`;
