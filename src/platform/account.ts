@@ -381,6 +381,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       // (the older weekly review, ended 24 Dec 2026: what is still stored)
       weeklyReview: await by("weekly_review"),
       businessFit: await by("business_fit"),
+      // How its setup plan went: each item, when planned, done or dropped (setup-measure.ts)
+      setupItems: await by("setup_item", "ORDER BY planned_at"),
       walletCap: await by("wallet_company"),
       // (a month someone in the team paid: what it was, not whose account)
       walletMonths: (await by("wallet_month")).map((m) => (m.user_id === userId ? m : { ...m, user_id: null })),
