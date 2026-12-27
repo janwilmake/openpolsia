@@ -338,7 +338,7 @@ export const CLIENTS: ClientGuide[] = [
       ["Does it work on Grok's free plan?", "xAI says connectors are for all Grok users. It doesn't say whether that includes custom ones."],
       ["My workspace is on Grok Business", "An admin adds the connector (<strong>+ Add Connector → Other</strong>); then you connect your own account."],
       ["Is this the same as Grok Bot?", 'No. Grok Bot is xAI\'s always-on agent, with its own app: <a href="/grok-bot">Grok Bot guide</a>.'],
-      ["Can Grok build a website without OpenPolsia?", 'Yes, with Grok Build, also on a domain you own. xAI doesn\'t mention payments or email on your domain. <a href="/can-grok-build-a-website">Three ways, side by side</a>.'],
+      ["Can Grok build a website without OpenPolsia?", 'Yes, with Grok Build, also on a domain you own. xAI\'s announcement doesn\'t mention payments or email on your domain. <a href="/can-grok-build-a-website">Three ways, side by side</a>.'],
       ["What about Grok Build?", 'On grok.com and in the Grok app it\'s what makes sites and apps. For coding, Grok Build is the new name of Cursor: <a href="/cursor">Cursor guide</a>.']
     ]
   },

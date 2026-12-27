@@ -413,7 +413,7 @@ export const GUIDE_PAGES: Record<string, string> = {
   "/can-claude-build-a-website": claudeWebsitePage(),
   // The same question for ChatGPT, which has its own host (chatgpt-website.ts)
   "/can-chatgpt-build-a-website": chatgptWebsitePage(),
-  // And for Grok, which hosts too; xAI's pages mention no payments (grok-website.ts)
+  // And for Grok, which hosts too; xAI's announcement mentions no payments (grok-website.ts)
   "/can-grok-build-a-website": grokWebsitePage(),
   // Who may have a .si and what it costs here (si-domain.ts)
   "/si-domain": siDomainPage(),
