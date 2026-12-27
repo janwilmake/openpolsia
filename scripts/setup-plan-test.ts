@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { APP_ITEMS, defaultPlan, firstOpen, hideItem, isSetupItem, itemState, noFacts, planChange, planLine, planOf, planRows, readPlans, readSetupFacts, savePlan, setupReport, SETUP_ITEM_IDS, SETUP_MAX, SETUP_MENU, WAITING_NOTES, type SetupFacts, type SetupItemId } from "../src/platform/setup-plan";
+import { accountOf, channelDone, channelLine, channelOf, CHANNEL_FACTS, CHANNELS, needOn, standing, type AccountRow, type ChannelAccount, type ChannelChoice, type ChannelId } from "../src/platform/social-channels";
+import { APP_ITEMS, CHANNELS_TODO, planAiStep, type PlanItem, defaultPlan, firstOpen, hideItem, isSetupItem, itemState, noFacts, planChange, planLine, planOf, planRows, readPlans, readSetupFacts, savePlan, setupReport, SETUP_ITEM_IDS, SETUP_MAX, SETUP_MENU, WAITING_NOTES, type SetupFacts, type SetupItemId } from "../src/platform/setup-plan";
 import { BUSINESS_TYPES } from "../src/platform/business-fit";
 import { keptMilestones } from "../src/platform/founder-step";
 import { companyFunnelFacts, companySetupFacts } from "../src/platform/source-funnel";
@@ -112,8 +113,13 @@ await test("done, begun or open: from the milestones and what is there now, neve
   assert.deepEqual(s("booking", { apps: ["site", "booking"] }).state, "open", "only the skill's own name");
   assert.deepEqual(s("meetings", { apps: ["meet"] }).state, "done");
   assert.deepEqual(s("google-business", { gbp: true }).state, "done");
-  assert.deepEqual(s("socials", { m: { social: at(1) } }), { state: "started", note: "no post out yet" });
-  assert.deepEqual(s("socials", { m: { social: at(2), posted: at(1) } }).state, "done");
+  // socials: the accounts usable now, not the milestone (social-channels.ts)
+  const xs = [{ channel: "x" as const, kind: "personal" as const, broken: false }];
+  assert.deepEqual(s("socials", { m: { social: at(1) } }), { state: "open" }, "connected once, nothing there now");
+  assert.deepEqual(s("socials", { social: xs }), { state: "started", note: "no post out yet" });
+  assert.deepEqual(s("socials", { social: xs, m: { posted: at(1) } }).state, "done", "no channels chosen: any working account");
+  assert.deepEqual(s("socials", { social: [{ ...xs[0], broken: true }], m: { posted: at(1) } }), { state: "started", note: "login expired" }, "a broken one never counts");
+  assert.deepEqual(s("socials", { m: { socialOpened: at(1) } }), { state: "started", note: "link opened" });
   assert.deepEqual(s("messages", { m: { dms: at(1) } }).state, "started");
   assert.deepEqual(s("messages", { m: { firstTen: at(1) } }).state, "done");
   assert.deepEqual(s("ads", { ads: "made" }).state, "started");
@@ -167,6 +173,86 @@ await test("the plan's rows and its line: done over a click, 'Not for us' and id
   assert.ok(planLine(planRows(eight, noFacts())).length / 4 < 250);
 });
 
+await test("socials per channel: the network's facts, the AI's choice, where each stands; personal counts only where the choice takes it", () => {
+  // The facts: no personal Page; LinkedIn's two networks one channel; gbp is its own item
+  assert.equal(needOn("facebook", "personal"), "company");
+  assert.equal(needOn("facebook", "company-later"), "company");
+  assert.equal(needOn("x", "personal"), "personal");
+  assert.equal(channelOf("linkedin_page"), "linkedin");
+  assert.equal(channelOf("gbp"), null);
+  for (const c of CHANNELS) assert.ok(CHANNEL_FACTS[c].kinds.includes("company") && CHANNEL_FACTS[c].make.startsWith("make "), c);
+  // Whose an account is
+  const row = (o: Partial<AccountRow>): AccountRow => ({ network: "x", scope: "c1", owner_kind: "founder", last_error: null, expires_at: null, refresh: 0, ...o });
+  assert.deepEqual(accountOf(row({})), { channel: "x", kind: "company", broken: false }, "the company's own row");
+  assert.equal(accountOf(row({ scope: "user:u1" }))!.kind, "personal", "a person's own scope");
+  assert.equal(accountOf(row({ network: "linkedin" }))!.kind, "personal", "a LinkedIn profile is a person's");
+  assert.equal(accountOf(row({ network: "linkedin_page", scope: "user:u1" }))!.kind, "company", "a page is the company's");
+  assert.equal(accountOf(row({ owner_kind: "colleague" }))!.kind, "personal", "an invited colleague's own");
+  assert.equal(accountOf(row({ network: "facebook", owner_kind: "colleague" }))!.kind, "company", "a Page, whoever connected it");
+  assert.equal(accountOf(row({ network: "gbp" })), null);
+  assert.equal(accountOf(row({ last_error: "reconnect" }))!.broken, true);
+  assert.equal(accountOf(row({ expires_at: NOW - 1 }), NOW)!.broken, true, "expired, no refresh");
+  assert.equal(accountOf(row({ expires_at: NOW - 1, refresh: 1 }), NOW)!.broken, false, "expired, renewed when used");
+  // Where each stands, and done for each choice
+  const P = (channel: ChannelId, broken = false): ChannelAccount => ({ channel, kind: "personal", broken });
+  const C = (channel: ChannelId, broken = false): ChannelAccount => ({ channel, kind: "company", broken });
+  assert.deepEqual(standing("instagram", [P("instagram"), C("x")]), { state: "personal", companyBroken: false });
+  assert.deepEqual(standing("instagram", [P("instagram"), C("instagram", true)]), { state: "personal", companyBroken: true });
+  assert.deepEqual(standing("instagram", [P("instagram", true)]), { state: "broken", companyBroken: false });
+  assert.deepEqual(standing("instagram", []), { state: "none", companyBroken: false });
+  for (const need of ["personal", "company-later"] as const) assert.ok(channelDone(need, standing("x", [P("x")])) && channelDone(need, standing("x", [C("x")])) && !channelDone(need, standing("x", [P("x", true)])), need);
+  assert.ok(!channelDone("company", standing("x", [P("x")])) && channelDone("company", standing("x", [C("x")])));
+  // The lines
+  const line = (c: ChannelChoice, a: ChannelAccount[]) => channelLine(c, standing(c.channel, a));
+  assert.equal(line({ channel: "instagram", need: "company", why: "salon: customers look there" }, [P("instagram")]), "Instagram: company profile needed (salon: customers look there). Only personal connected. Next: make a business account (Instagram: Add account, then Account type and tools), then connect it.");
+  assert.equal(line({ channel: "facebook", need: "company" }, []), "Facebook: company profile needed. None connected. Next: make a Facebook Page, then connect it.");
+  assert.equal(line({ channel: "linkedin", need: "company-later" }, [P("linkedin")]), "LinkedIn ✓ personal; company page later (customers or ads).");
+  assert.equal(line({ channel: "x", need: "personal" }, [P("x")]), "X ✓ personal");
+  assert.equal(line({ channel: "x", need: "company" }, [C("x")]), "X ✓");
+  assert.equal(line({ channel: "x", need: "personal", why: "the founder's voice" }, []), "X: personal is fine (the founder's voice). None connected. Next: connect it.");
+  assert.equal(line({ channel: "x", need: "personal" }, [P("x", true)]), "X: personal is fine. Login expired. Next: connect it again.");
+  assert.equal(line({ channel: "x", need: "company" }, [P("x"), C("x", true)]), "X: company profile needed. Login expired. Next: connect it again.");
+  assert.equal(line({ channel: "tiktok", need: "no" }, [P("tiktok")]), "TikTok: not for us.");
+  // The item: every chosen channel, and a post
+  const salon = { item: "socials" as const, channels: [{ channel: "instagram" as const, need: "company" as const, why: "customers look there" }, { channel: "facebook" as const, need: "company" as const }, { channel: "tiktok" as const, need: "no" as const }] };
+  const st = (o: Partial<SetupFacts>, p: PlanItem = salon) => itemState("socials", f(o), p);
+  assert.equal(st({}).state, "open");
+  assert.deepEqual(st({ social: [P("instagram")], m: { posted: at(1) } }).state, "started", "personal where the company's is needed: not enough yet");
+  assert.equal(st({ social: [P("instagram")] }).note, CHANNELS_TODO);
+  assert.equal(st({ social: [C("instagram"), C("facebook")] }).note, "no post out yet");
+  assert.equal(st({ social: [C("instagram"), C("facebook")], m: { posted: at(1) } }).state, "done");
+  assert.equal(st({ social: [C("instagram"), C("facebook", true)], m: { posted: at(1) } }).state, "started", "broken never counts");
+  assert.equal(st({ m: { socialOpened: at(1) } }).state, "started");
+  // The plan's line: each channel, the ones to do first; every channel not for us: later
+  const rows = planRows([{ item: "site" }, salon], f({ apps: ["site"], social: [P("instagram")] }));
+  assert.equal(planLine(rows), "✓ site · … socials: Instagram: company profile needed (customers look there). Only personal connected. Next: make a business account (Instagram: Add account, then Account type and tools), then connect it. Facebook: company profile needed. None connected. Next: make a Facebook Page, then connect it. TikTok: not for us.");
+  assert.equal(planRows([{ item: "socials", channels: [{ channel: "x", need: "no" }] }], f())[0].state, "later");
+  assert.equal(planLine(planRows([{ item: "socials", channels: [{ channel: "linkedin", need: "company-later" }] }], f({ social: [P("linkedin")] }))), "… socials: no post out yet. LinkedIn ✓ personal; company page later (customers or ads).");
+  // nextStep: the first channel to do, not today's "connect LinkedIn"; channels done, no post: the first post
+  const next = planAiStep(rows[1], { origin: "https://firmkit.ai" })!;
+  assert.equal(next.id, "setup:socials");
+  assert.match(next.next, /^Social account and first post: Instagram: company profile needed/);
+  assert.equal(planAiStep(planRows([salon], f({ social: [C("instagram"), C("facebook")] }))[0], { origin: "https://firmkit.ai" })!.id, "post");
+  assert.equal(planAiStep(planRows([{ item: "socials" }], f())[0], { origin: "https://firmkit.ai" })!.id, "social", "no channels: today's step");
+  // planChange: channels on socials only, from the list, each once; personal where none exists reads as company
+  const ok = planChange([{ item: "socials", why: "w", channels: [{ channel: "facebook", need: "personal", why: "a\nb" }, { channel: "x", need: "company-later" }] }]);
+  assert.deepEqual(ok, { items: [{ item: "socials", why: "w", channels: [{ channel: "facebook", need: "company", why: "a b" }, { channel: "x", need: "company-later" }] }] });
+  assert.deepEqual(planChange([{ item: "socials", channels: [] }]), { items: [{ item: "socials" }] });
+  assert.match((planChange([{ item: "booking", channels: [{ channel: "x", need: "personal" }] }]) as any).error, /only on socials/);
+  assert.match((planChange([{ item: "socials", channels: [{ channel: "gbp", need: "company" }] }]) as any).error, /google-business is an item of its own/);
+  assert.match((planChange([{ item: "socials", channels: [{ channel: "x", need: "personal" }, { channel: "x", need: "company" }] }]) as any).error, /x twice/);
+  assert.match((planChange([{ item: "socials", channels: [{ channel: "x", need: "maybe" }] }]) as any).error, /need is one of personal, company-later, company, no/);
+  assert.match((planChange([{ item: "socials", channels: CHANNELS.slice(0, 7).map((channel) => ({ channel, need: "personal" })) }]) as any).error, /at most 6/);
+  // Under about 250 tokens: eight items with long whys, socials with six channels each to do
+  const long = SETUP_ITEM_IDS.filter((i) => i !== "socials").slice(0, 7).map((item) => ({ item, why: "w".repeat(60) }));
+  const six = { item: "socials" as const, channels: (["instagram", "facebook", "linkedin", "x", "tiktok", "youtube"] as const).map((channel) => ({ channel, need: "company" as const, why: "w".repeat(40) })) };
+  const tokens = planLine(planRows([...long, six], f())).length / 4;
+  assert.ok(tokens < 450, `the worst case: ${tokens}`);
+  const three = { item: "socials" as const, channels: (["instagram", "facebook", "x"] as const).map((channel, i) => ({ channel, need: i < 2 ? ("company" as const) : ("personal" as const), why: "w".repeat(30) })) };
+  const usual = planLine(planRows([...long.slice(0, 5), three], f())).length / 4;
+  assert.ok(usual < 280, `six items, three channels: ${usual}`);
+});
+
 // ---------- From the data ----------
 
 put("user", { id: "u1", name: "U", email: "u1@example.com", createdAt: at(10), updatedAt: at(10), country: "NL" });
@@ -197,6 +283,12 @@ put("phone_number", { sid: "PN2", company_id: "c2", number: "+31201234568", coun
 put("whatsapp_sender", { company_id: "c1", number: "+31201234567", status: "CREATING", created_at: at(2), updated_at: at(2) });
 put("whatsapp_sender", { company_id: "c3", number: "+2341234567", status: "closed", created_at: at(2), updated_at: at(2) });
 put("social_account", { company_id: "c3", network: "gbp", account_id: "a", account_key: "k", connected_at: at(2), updated_at: at(2) });
+// Socials: c1's own Instagram, broken; u1's personal LinkedIn (in c1 and c2); a member's personal X in c3; nobody's in c4
+put("social_account", { company_id: "c1", network: "instagram", account_id: "ig", account_key: "k1", last_error: "reconnect", connected_at: at(2), updated_at: at(2) });
+put("social_account", { company_id: "user:u1", network: "linkedin", account_id: "li", account_key: "k2", owner_kind: "user", connected_at: at(2), updated_at: at(2) });
+put("user", { id: "u3", name: "W", email: "u3@example.com", createdAt: at(10), updatedAt: at(10) });
+put("company_member", { company_id: "c3", user_id: "u3", role: "member", created_at: at(2) });
+put("social_account", { company_id: "user:u3", network: "x", account_id: "xx", account_key: "k3", owner_kind: "user", expires_at: Date.parse(at(1)), refresh_enc: "r", connected_at: at(2), updated_at: at(2) });
 put("ad_campaign", { id: "ad1", company_id: "c2", user_id: "u1", network: "google", name: "n", status: "draft", created_at: at(2), updated_at: at(2) });
 put("ad_campaign", { id: "ad2", company_id: "c3", user_id: "u2", network: "google", name: "n", status: "active", launched_at: at(1), created_at: at(2), updated_at: at(1) });
 // Launched and left paused, never spent: made, not ran
@@ -237,9 +329,17 @@ await test("readSetupFacts: each company's own rows only; an app's users' domain
   const c3 = all.get("c3")!;
   assert.deepEqual([c3.domain, c3.email, c3.phone, c3.whatsapp, c3.gbp, c3.ads, c3.ideasStopped, c3.noStripe, c3.confirmOn], ["idle", "verified", "paused", "CLOSED", true, "ran", true, true, false], "the app's users' domain doesn't count, the placeholder one serves nothing live");
   assert.deepEqual(all.get("nope"), noFacts());
+  // The social accounts usable in each now: its own, its owner's and its members' personal ones (gbp: its own item)
+  assert.deepEqual(c1.social.slice().sort((a, b) => a.channel.localeCompare(b.channel)), [{ channel: "instagram", kind: "company", broken: true }, { channel: "linkedin", kind: "personal", broken: false }]);
+  assert.deepEqual(c2.social, [{ channel: "linkedin", kind: "personal", broken: false }], "the owner's personal one in each of their companies");
+  assert.deepEqual(c3.social, [{ channel: "x", kind: "personal", broken: false }], "a member's personal one; expired but renewable");
+  // The salon's choice: Instagram the company's own (broken now), LinkedIn personal is fine
+  const choice = { item: "socials" as const, channels: [{ channel: "instagram" as const, need: "company" as const }, { channel: "linkedin" as const, need: "personal" as const }] };
+  assert.equal(planLine(planRows([choice], c1)), "… socials: Instagram: company profile needed. Login expired. Next: connect it again. LinkedIn ✓ personal");
+  assert.equal(planLine(planRows([choice], c2)), "… socials: Instagram: company profile needed. None connected. Next: make a business account (Instagram: Add account, then Account type and tools), then connect it. LinkedIn ✓ personal", "the other company: the personal one there too, the company's not");
   // Rows as the plan shows them
   const rows = planRows(defaultPlan("salon"), c1);
-  assert.equal(planLine(rows), "✓ site · ✓ form · ○ booking · ○ google-business · ○ socials");
+  assert.equal(planLine(rows), "✓ site · ✓ form · ○ booking · ○ google-business · … socials: no post out yet", "the default: the owner's personal LinkedIn works, no post from here yet");
   assert.equal(planLine(planRows([{ item: "whatsapp" }, { item: "phone" }], c1)), "… whatsapp: Meta reviews it · ✓ phone");
   // A table that isn't there: nothing, no throw
   const bare = new DatabaseSync(":memory:");

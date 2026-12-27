@@ -82,6 +82,13 @@ await test("the card: open items with the menu's words and the why escaped, a be
   assert.ok(line.includes("Turned off: Daily ideas") && !line.includes('value="daily-ideas"'), "turned off, not clicked away: no undo here");
 });
 
+await test("socials with channels chosen: a line per channel under it, escaped, in place of the why", () => {
+  const rows = [{ item: "socials" as const, why: "w", state: "started" as const, note: "a channel still to do", channelLines: ["Instagram: company profile needed (<salon>). Only personal connected.", "X ✓ personal"] }];
+  const html = setupCard({ company: COMPANY, rows, hidden: {}, routines: claude }, brand);
+  assert.ok(html.includes('<span class="name">Social account and first post</span><small>Instagram: company profile needed (&lt;salon&gt;). Only personal connected.</small><small>X ✓ personal</small>'), html);
+  assert.ok(!html.includes("<small>w</small>") && !html.includes("a channel still to do"));
+});
+
 await test("one Set up button: Claude's link fills the menu's words in, ChatGPT's too and copied, none connected: /start/ai; never the company's name or slug", () => {
   const html = setupCard({ company: COMPANY, rows: ROWS, hidden: HIDDEN, routines: claude }, brand);
   assert.equal((html.match(/>Set up</g) || []).length, 1);

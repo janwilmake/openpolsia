@@ -339,10 +339,23 @@ await test("/mcp/latest nextStep: begun items, waiting ones, later, a client tha
   const me = connect("u1");
   const next = async (t = me) => (await tool(t[LATEST], LATEST, "whoami", { company: "canal-cuts" })).data.nextStep;
   try {
-    // Begun: socials connected → the first post; Stripe ready → the offer
+    // Begun: socials connected (an account usable now: the owner's personal X) → the first post; Stripe ready → the offer
     keep("dms", { social: nowIso });
     setPlan('[{"item":"socials"}]');
+    assert.equal((await next())?.id, "social", "the milestone alone: nothing connected now");
+    run(`INSERT INTO social_account (company_id, network, account_id, token_enc, owner_kind, connected_at, updated_at) VALUES ('user:u1', 'x', 'x1', 't', 'user', ?, ?)`, nowIso, nowIso);
     assert.equal((await next())?.id, "post");
+    // Channels chosen (socials per channel): the company's own Instagram needed, the personal X is fine
+    setPlan('[{"item":"socials","channels":[{"channel":"x","need":"personal"},{"channel":"instagram","need":"company","why":"customers look there"}]}]');
+    let step = await next();
+    assert.equal(step?.id, "setup:socials", JSON.stringify(step));
+    assert.equal(step.next, "Social account and first post: Instagram: company profile needed (customers look there). None connected. Next: make a business account (Instagram: Add account, then Account type and tools), then connect it.");
+    const who = await tool(me[LATEST], LATEST, "whoami", { company: "canal-cuts" });
+    assert.match(who.data.setupPlan, /^… socials: Instagram: company profile needed .* X ✓ personal$/, who.data.setupPlan);
+    // The company's own Instagram: the channels are done, the first post is next
+    run(`INSERT INTO social_account (company_id, network, account_id, token_enc, connected_at, updated_at) VALUES ('c1', 'instagram', 'ig1', 't', ?, ?)`, nowIso, nowIso);
+    assert.equal((await next())?.id, "post");
+    run(`DELETE FROM social_account WHERE account_id IN ('x1', 'ig1')`);
     keep("dms", { payReady: nowIso });
     setPlan('[{"item":"payments"}]');
     assert.equal((await next())?.id, "offer");
