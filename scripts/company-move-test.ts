@@ -4113,6 +4113,49 @@ await restTest("the platform rolled back and forward again while objects are at 
   assert.deepEqual((await w.req("c2", "big", "/all?n=1")).json.items[0], ["v0", "underold"]);
 });
 
+for (const where of ["freeze", "final"])
+  await restTest(`a release of the platform when at ${where}: over jobBusyObjects without a mark, they are put at rest again while the app runs, not read again read-only`, async (w, { got, rows }) => {
+    const most = MOVE_LIMITS.jobBusyObjects;
+    try {
+      const release = (id: string) => {
+        (w.env as any).RELEASE = { id };
+        for (const host of (w.companies.c1.hosts as any).hosts.values()) {
+          host.bindings = { ...host.bindings, RELEASE: { id } };
+          host.restToken = undefined; // (a new instance)
+        }
+      };
+      // (one at a time: the release comes while the last check asks them)
+      MOVE_JOB_LIMITS.restBatch = 1;
+      await start(w);
+      release("release-1");
+      await runJob(w, { stop: (phase) => phase === where });
+      assert.ok(rows().filter((o) => o.rest === 1).length >= 4, JSON.stringify(rows().map((o) => [o.name, o.rest, o.status])));
+      release("release-2");
+      MOVE_LIMITS.jobBusyObjects = 3;
+      got.length = 0;
+      const errors = new Set<string>();
+      let thawed = false;
+      let reads = 0;
+      const { job } = await runJob(w, {
+        between: async () => {
+          const j = [...w.companies.c1.sql.exec("SELECT state, last_error FROM app_move_job")][0] as any;
+          if (j.last_error) errors.add(j.last_error);
+          if (JSON.parse(j.state).phase === "thaw" && !thawed) {
+            thawed = true;
+            reads = got.filter((x) => x.step === "outObject").length;
+          }
+        }
+      });
+      assert.equal(job.status, "done", job.last_error);
+      assert.ok(thawed, "writes work again");
+      assert.equal(reads, 0, "none read again before writes worked again");
+      assert.ok([...errors].some((e) => /release of the platform/.test(e)) && ![...errors].some((e) => /are in use/.test(e)), [...errors].join(" | "));
+      assert.deepEqual((await w.req("c2", "big", "/all?n=4")).json.items.map((x: string[]) => x[0]), ["v0", "v1", "v2", "v3"]);
+    } finally {
+      MOVE_LIMITS.jobBusyObjects = most;
+    }
+  });
+
 await restTest("an object too busy to freeze: those at rest weren't read-only for it; one used since its rest is frozen after them", async (w, { got, rows }) => {
   await start(w);
   await runJob(w, { stop: (phase) => phase === "freeze" });

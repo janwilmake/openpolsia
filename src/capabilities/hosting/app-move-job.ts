@@ -345,6 +345,8 @@ interface JobState {
   /** The background check after a stop, and the last check: asked the
    *  objects at rest up to this rowid (-1: all) */
   restAt?: number;
+  /** ... the platform's release their marks are of (toRest): another one takes them all away */
+  restOf?: string;
   frozenUntil?: number | null;
   frozenAt?: number | null;
   /** The read-only time (readOnlyMsOf): the freeze windows closed so far
@@ -2080,6 +2082,7 @@ class Run {
   private async toRest(): Promise<boolean> {
     const s = this.state;
     const job = this.r.id;
+    if (!s.scan) s.restOf = this.release();
     const list = [...this.d.sql.exec("SELECT rowid AS rid, * FROM app_move_job_object WHERE job = ? AND status = 'copied' AND rowid > ? ORDER BY rowid LIMIT ?", job, s.scan || 0, this.room(8, MOVE_JOB_LIMITS.batch))] as any[];
     if (list.length) {
       const r = await this.must("src", "outSettleSome", { name: this.params.name, incarnation: this.r.incarnation, objects: list.map((o) => ({ ...objOf(o), epoch: o.epoch, schema: o.schema })) }, list.length * 5);
@@ -2136,7 +2139,7 @@ class Run {
     const ms = MOVE_JOB_LIMITS.freezeMs;
     if (!s.freezing) {
       if (this.params.group && !this.gathered()) return (s.phase as Phase) !== "freeze";
-      this.notTooMany();
+      if (this.tooMany()) return true;
       s.freezing = { rid: 0, started: Date.now(), renewal: false, back: "verify" };
       // (the last check asks all those at rest, also after one that lapsed half-way)
       s.restAt = 0;
@@ -2193,7 +2196,7 @@ class Run {
       f.others = false;
       f.rid = 0;
       this.save();
-      if (!f.renewal) this.notTooMany();
+      if (!f.renewal) this.tooMany();
       return true;
     }
     s.frozenUntil = f.started + ms;
@@ -2211,12 +2214,29 @@ class Run {
 
   /** Those not at rest are each read again in the freeze: not over
    *  jobBusyObjects of them (it stops before, writes work again). (Without
-   *  BIG_MOVES an app starts with no more than that, and may grow) */
-  private notTooMany(): void {
-    if (!this.params.big) return;
+   *  BIG_MOVES an app starts with no more than that, and may grow.)
+   *  After a release of the platform none is at rest any more: writes work
+   *  again, and from the background check on they are put at rest anew
+   *  (true). Once for each release: toRest notes the new one. */
+  private tooMany(): boolean {
+    if (!this.params.big) return false;
+    const s = this.state;
     const n = Number(([...this.d.sql.exec("SELECT COUNT(*) AS n FROM app_move_job_object WHERE job = ? AND rest <> 1", this.r.id)][0] as any).n) || 0;
     const most = MOVE_LIMITS.jobBusyObjects;
-    if (n > most) throw new Pause(`${n.toLocaleString("en-US")} of its Durable Objects are in use; a move takes at most ${most.toLocaleString("en-US")} of those (the app would be read-only too long). Resume at a quieter moment.`);
+    if (n <= most) return false;
+    if (s.restOf !== undefined && s.restOf !== this.release()) {
+      s.freezing = null;
+      s.thawFrom = "freeze";
+      s.thawThen = "running";
+      s.phase = "thaw";
+      this.save({ last_error: "A release of the platform came during the move: its objects not in use are checked once more, while the app runs." });
+      return true;
+    }
+    throw new Pause(`${n.toLocaleString("en-US")} of its Durable Objects are in use; a move takes at most ${most.toLocaleString("en-US")} of those (the app would be read-only too long). Resume at a quieter moment.`);
+  }
+
+  private release(): string {
+    return (this.d.env as { RELEASE?: { id?: string } }).RELEASE?.id ?? "";
   }
 
   /** An object still busy with requests: writes work again at once (all
@@ -2320,7 +2340,10 @@ class Run {
     const s = this.state;
     // Those at rest: nothing started them since, or they are asked as the others
     if (await this.askRested("ok")) return true;
-    if (!s.scan) s.redoWhy = [];
+    if (!s.scan) {
+      if (this.tooMany()) return true;
+      s.redoWhy = [];
+    }
     const list = this.batch("status = 'ok' AND rest = 0", s.scan || 0);
     if (list.length) {
       const p = this.params;
