@@ -40,7 +40,7 @@ Date.now = () => realNow() + skew;
 const RE = (n: number) => "RE" + String(n).padStart(32, "0");
 const SUB = "AC" + "a".repeat(32);
 /** Recordings at Twilio: their bytes; "late": not ready yet */
-const twilio = { recordings: new Map<string, Uint8Array | "late">(), deletes: [] as string[], gets: [] as string[], deleteStatus: 204, texts: [] as { sid: string; to: string; body: string }[] };
+const twilio = { recordings: new Map<string, Uint8Array | "late">(), deletes: [] as string[], gets: [] as string[], deleteStatus: 204, texts: [] as { sid: string; to: string; body: string; id: string }[], text: null as null | ((sid: string, id: string) => Promise<Response | void>) };
 /** As app-mail.ts: at most limit an hour and a day to one address when
  *  limited (the answer names it, but not on a repeated key, nor when unread:
  *  its D1 failed); one email a key; hang: no answer ever; conflict: so many
@@ -71,7 +71,9 @@ globalThis.fetch = (async (input: any, init?: any) => {
   if (url.pathname.endsWith("/Messages.json")) {
     const f = new URLSearchParams(await req.text());
     const sid = "SM" + String(twilio.texts.length + 1).padStart(32, "0");
-    twilio.texts.push({ sid, to: f.get("To")!, body: f.get("Body")! });
+    twilio.texts.push({ sid, to: f.get("To")!, body: f.get("Body")!, id: new URL(f.get("StatusCallback")!).searchParams.get("id")! });
+    const other = await twilio.text?.(sid, twilio.texts.at(-1)!.id);
+    if (other) return other;
     return Response.json({ sid }, { status: 201 });
   }
   const rec = /^\/2010-04-01\/Accounts\/AC\w+\/Recordings\/(RE\w+)\.(mp3|json)$/.exec(url.pathname);
@@ -91,7 +93,7 @@ const nova = (...sides: [number, string][][]) => ({ results: { channels: sides.m
 
 /** The template deployed for a company, with what it reaches */
 async function phoneApp(o: { config?: (s: string) => string; files?: Record<string, string>; ai?: boolean } = {}) {
-  Object.assign(twilio, { recordings: new Map(), deletes: [], gets: [], deleteStatus: 204, texts: [] });
+  Object.assign(twilio, { recordings: new Map(), deletes: [], gets: [], deleteStatus: 204, texts: [], text: null });
   Object.assign(mail, { sent: [], down: false, limited: false, full: false, refused: 0, limit: [3, 10], unread: false, hang: false, conflict: 0 });
   const c = fakeCompany();
   const files = new Map<string, Uint8Array>();
@@ -792,6 +794,98 @@ await test("a text out fails while email is down: the founder hears it later, on
   await a.pass(DAY);
   assert.deepEqual(mail.sent.map((m) => m.subject), ["Your text to " + US + " didn't arrive"]);
   assert.match(mail.sent[0].text, /^Not delivered: This number can't get texts/);
+});
+
+const NL = "+31612345679";
+const textNL = async (a: Phone, body: string) => (await a.visit("/text", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ to: NL, body, agreed: "yes", how: "web" }).toString() }));
+const report = (a: Phone, sid: string, status: string, id: string, code = "") => a.hook("/phone/text-status", { MessageSid: sid, MessageStatus: status, ErrorCode: code, To: NL }, "id=" + id);
+const outs = async (a: Phone) => (await a.rows("SELECT status FROM event WHERE kind = 'text out' ORDER BY at_ms, rowid")).map((r) => r.status);
+
+await test("a text whose answer got lost (or Twilio's own error): logged, counted, and the page says we don't know; Twilio's word on it settles it", async () => {
+  for (const lost of [async () => { throw new Error("connection lost"); }, async () => new Response("oops", { status: 502 })]) {
+    const a = await phoneApp({ config: (s) => s.replace("textsPerDay: 50", "textsPerDay: 2") });
+    twilio.text = lost;
+    const res = await textNL(a, "Hi");
+    assert.equal(res.status, 502);
+    const said = await res.text();
+    assert.match(said, /We don't know if your text went out.*Don't send it again yet/);
+    assert.doesNotMatch(said, /wasn't sent/);
+    twilio.text = null;
+    assert.match((await outs(a))[0], /^maybe sent: Twilio gave no answer\. Ask them before/);
+    assert.match(await (await a.visit()).text(), /maybe sent: Twilio gave no answer/);
+    await a.pass(5 * MIN);
+    await report(a, twilio.texts[0].sid, "sent", twilio.texts[0].id);
+    assert.deepEqual(await outs(a), ["sent"]);
+    await report(a, twilio.texts[0].sid, "delivered", twilio.texts[0].id);
+    await report(a, twilio.texts[0].sid, "sent", twilio.texts[0].id); // (late: changes nothing)
+    assert.deepEqual(await outs(a), ["delivered"]);
+    assert.equal((await textNL(a, "Two")).status, 303);
+    assert.equal((await textNL(a, "Three")).status, 429, "the lost one counted");
+  }
+});
+
+await test("the failure report comes before Twilio's answer: kept and emailed once; also when that answer never comes", async () => {
+  for (const answer of [true, false]) {
+    const a = await phoneApp();
+    twilio.text = async (sid, id) => {
+      await report(a, sid, "undelivered", id, "30003");
+      if (!answer) throw new Error("connection lost");
+    };
+    const res = await textNL(a, "Hi");
+    twilio.text = null;
+    if (!answer) assert.match(await res.text(), /The text wasn't sent: not delivered: The phone was off/);
+    await report(a, twilio.texts[0].sid, "undelivered", twilio.texts[0].id, "30003");
+    await a.pass(MIN);
+    assert.deepEqual(await outs(a), ["not delivered: The phone was off or out of reach."]);
+    assert.deepEqual(mail.sent.map((m) => m.subject), ["Your text to " + NL + " didn't arrive"]);
+  }
+});
+
+await test("a report with an unknown id, or with another text's, changes nothing of others", async () => {
+  const a = await phoneApp();
+  await textNL(a, "One");
+  await textNL(a, "Two");
+  const [one, two] = twilio.texts;
+  for (const id of ["nosuchid", "", one.id]) assert.equal((await report(a, "SM" + "9".repeat(32), "failed", id, "30003")).status, 204);
+  assert.deepEqual(await outs(a), ["sent", "sent"]);
+  await report(a, two.sid, "failed", one.id, "30003");
+  assert.deepEqual((await outs(a)).map((s) => s.slice(0, 13)), ["sent", "not delivered"], "Twilio's id says which");
+  await a.hook("/phone/text-status", { MessageSid: one.sid, MessageStatus: "delivered", To: NL });
+  assert.equal((await outs(a))[0], "delivered", "one sent before the update: no id in its address");
+  await a.pass(MIN);
+  assert.equal(mail.sent.length, 1);
+});
+
+await test("cut off while a text goes out: the line doesn't stay \"sending\"", async () => {
+  const a = await phoneApp();
+  twilio.text = () => new Promise(() => {});
+  void textNL(a, "Hi");
+  await new Promise((r) => setTimeout(r, 50));
+  twilio.text = null;
+  assert.deepEqual(await outs(a), ["sending"]);
+  await a.pass(2 * MIN);
+  assert.match((await outs(a))[0], /^maybe sent/);
+});
+
+await test("the confirming text's answer got lost: the founder's own isn't sent and the page says so; once Twilio says it went out it isn't sent again; one refused doesn't count", async () => {
+  const a = await phoneApp({ config: (s) => s.replace("textsPerDay: 50", "textsPerDay: 2") });
+  twilio.text = async () => Response.json({ code: 21610 }, { status: 400 });
+  assert.equal(await textOut(a, "Hi", "web"), 502);
+  assert.match((await outs(a))[0], /^not sent: This person replied STOP/);
+  twilio.text = async () => { throw new Error("connection lost"); };
+  const res = await a.visit("/text", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ to: US, body: "Hi", agreed: "yes" }).toString() });
+  twilio.text = null;
+  assert.match(await res.text(), /Your text wasn't sent\. We don't know if the one that goes before it/);
+  assert.equal(twilio.texts.length, 2);
+  await report(a, twilio.texts[1].sid, "delivered", twilio.texts[1].id);
+  assert.equal(await textOut(a, "Hi"), 303);
+  assert.deepEqual(twilio.texts.slice(2).map((t) => t.body), ["Hi"], "only their own now");
+  // It fails before the answer: their own text isn't sent after it
+  const b = await phoneApp();
+  twilio.text = async (sid, id) => void (await report(b, sid, "undelivered", id, "30034"));
+  assert.equal(await textOut(b, "Hi", "web"), 502);
+  assert.equal(twilio.texts.length, 1);
+  assert.equal((await b.rows("SELECT confirmed_ms FROM agreed"))[0].confirmed_ms, null);
 });
 
 // ---------- An older phone app ----------

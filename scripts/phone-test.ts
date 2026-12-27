@@ -924,7 +924,9 @@ await test("the add-phone template: deployed with \"phone\", only signed request
   assert.equal(sent().length, 3, "confirmed once");
   assert.equal((await text("to=%2B31612345679&body=Hoi&agreed=yes&how=web")).response.status, 303);
   assert.equal(sent().length, 4, "only US numbers");
-  assert.deepEqual([sms.form.get("From"), sms.form.get("Body"), sms.form.get("StatusCallback")], ["+15005550006", "Your bike is ready", "https://openpolsia.com/api/phone/c1/phone/preview/phone/text-status"]);
+  assert.deepEqual([sms.form.get("From"), sms.form.get("Body")], ["+15005550006", "Your bike is ready"]);
+  const line = ((await c.apps.queryDb({ name: "phone", env: "preview", sql: "SELECT id FROM event WHERE body = 'Your bike is ready'" })) as any).rows[0].id;
+  assert.equal(sms.form.get("StatusCallback"), "https://openpolsia.com/api/phone/c1/phone/preview/phone/text-status?id=" + line, "with the line's own id");
   const confirmed = async (n: string) => ((await c.apps.queryDb({ name: "phone", env: "preview", sql: `SELECT confirmed_ms FROM agreed WHERE number = '${n}'` })) as any).rows[0]?.confirmed_ms ?? null;
   assert.ok((await confirmed("+14155550199")) > 0);
   emails.length = 0;
@@ -940,7 +942,7 @@ await test("the add-phone template: deployed with \"phone\", only signed request
   await Promise.all([1, 2].map((i) => text(`to=%2B14155550177&body=Twice${i}&agreed=yes&how=web`)));
   assert.equal(sent().filter((k) => k.form.get("To") === "+14155550177" && /you will get text messages/.test(k.form.get("Body")!)).length, 1);
   assert.ok((await confirmed("+14155550177")) > 0);
-  const today = async () => ((await c.apps.queryDb({ name: "phone", env: "preview", sql: "SELECT COUNT(*) AS n FROM event WHERE kind = 'text out'" })) as any).rows[0].n;
+  const today = async () => ((await c.apps.queryDb({ name: "phone", env: "preview", sql: "SELECT COUNT(*) AS n FROM event WHERE kind = 'text out' AND status NOT LIKE 'not sent:%'" })) as any).rows[0].n;
   while ((await today()) < 8) assert.equal((await text("to=%2B31612345679&body=Hoi&agreed=yes")).response.status, 303);
   // The carriers refused it later (30034): the next text confirms again. That makes two, and one is left today
   assert.equal(await confirmed("+14155550199"), null);

@@ -12,6 +12,7 @@ Part of the phone app template (SKILL.md of this skill): one more file of apps/p
 // and the Delete button on the call log page take them away again.
 import CONFIG from "./config.js";
 import { Log, secondsOf, when } from "./log.js";
+import { UNSURE } from "./texts.js";
 
 const DAY = 86400000;
 const SOUND = "state IS NULL AND (audio = 1 OR (written >= 1 AND recording_sid IS NOT NULL))";
@@ -87,7 +88,7 @@ export class Recordings extends Log {
     const first = (q) => this.sql.exec(q).toArray()[0].t;
     const audio = this.keepAudioMs() ? first("SELECT MIN(at_ms) AS t FROM event WHERE " + SOUND) : null;
     const text = this.keepTextMs() ? first("SELECT MIN(at_ms) AS t FROM event WHERE state IS NULL AND written = 1") : null;
-    const times = [this.mailAt(), first("SELECT MIN(next_ms) AS t FROM event"), audio === null ? null : audio + this.keepAudioMs(), text === null ? null : text + this.keepTextMs()].filter((t) => t !== null);
+    const times = [this.mailAt(), first("SELECT MIN(at_ms) + 60000 AS t FROM event WHERE status = 'sending'"), first("SELECT MIN(next_ms) AS t FROM event"), audio === null ? null : audio + this.keepAudioMs(), text === null ? null : text + this.keepTextMs()].filter((t) => t !== null);
     if (!times.length) return;
     const at = Math.max(Math.min(...times), Date.now() + 100);
     try {
@@ -102,6 +103,7 @@ export class Recordings extends Log {
   // work, so a run that is cut off is tried again too
   async alarm() {
     const now = Date.now();
+    this.sql.exec("UPDATE event SET status = ? WHERE status = 'sending' AND at_ms <= ?", UNSURE, now - 60000);
     await this.sendDue();
     const r = this.sql.exec("SELECT * FROM event WHERE next_ms <= ? ORDER BY kind = 'voicemail' DESC, next_ms LIMIT 1", now).toArray()[0];
     if (r) {

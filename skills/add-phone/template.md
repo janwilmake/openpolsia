@@ -59,7 +59,7 @@ import { phoneRequest } from "./__openpolsia.js";
 import CONFIG from "./config.js";
 import { page, secondsOf, x } from "./log.js";
 import { Recordings } from "./recordings.js";
-import { NOT_SENT, sendText, textFailed } from "./texts.js";
+import { sendText, textStatus } from "./texts.js";
 
 const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const E164 = /^\+[1-9][0-9]{6,14}$/;
@@ -181,19 +181,10 @@ export class App extends Recordings {
       case "/phone/status":
         this.sql.exec("UPDATE event SET status = ? WHERE call_sid = ? AND kind = 'outbound'", p.CallStatus || null, p.CallSid || "");
         return new Response(null, { status: 204 });
-      // How a text we sent fared; one that didn't arrive is emailed, once
-      case "/phone/text-status": {
-        const failed = p.MessageStatus === "failed" || p.MessageStatus === "undelivered";
-        const why = failed ? "not delivered: " + (NOT_SENT[p.ErrorCode] || "error " + (p.ErrorCode || "unknown")) : p.MessageStatus === "delivered" ? "delivered" : null;
-        if (!why) return new Response(null, { status: 204 });
-        const changed = this.sql.exec("UPDATE event SET status = ? WHERE call_sid = ? AND kind = 'text out' AND status IS NOT ? RETURNING id", why, p.MessageSid || "", why).toArray()[0];
-        if (failed && changed) {
-          textFailed(this, p.MessageSid || "", p.ErrorCode);
-          this.notice("Your text to " + (p.To || "a customer") + " didn't arrive", why.charAt(0).toUpperCase() + why.slice(1), changed.id);
-          await this.arm();
-        }
+      // How a text we sent fared (texts.js)
+      case "/phone/text-status":
+        await textStatus(this, p, url.searchParams.get("id"));
         return new Response(null, { status: 204 });
-      }
     }
     return new Response("Not found", { status: 404 });
   }
@@ -208,10 +199,11 @@ export class App extends Recordings {
   }
 
   // Twilio's REST API with the company's key
-  twilio(method, path, form) {
+  twilio(method, path, form, signal) {
     const auth = "Basic " + btoa(this.env.TWILIO_API_KEY + ":" + this.env.TWILIO_API_SECRET);
     return fetch("https://api.twilio.com/2010-04-01/Accounts/" + this.env.TWILIO_ACCOUNT_SID + path, {
       method,
+      signal,
       headers: { authorization: auth, ...(form ? { "content-type": "application/x-www-form-urlencoded" } : {}) },
       body: form ? new URLSearchParams(form) : undefined
     });
