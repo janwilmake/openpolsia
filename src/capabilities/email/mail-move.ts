@@ -1,4 +1,4 @@
-// A bought domain's move to another company of the same owner (the move
+// A domain's move (bought here or elsewhere) to another company of the same owner (the move
 // tool, mcp-move.ts; domain-manage.ts planDomainMove and applyDomainMove)
 // takes the domain's email setup along, instead of refusing:
 //

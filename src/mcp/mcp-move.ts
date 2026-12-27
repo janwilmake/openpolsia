@@ -282,6 +282,7 @@ function domainSummary(plan: DomainMovePlan, c: Ctx) {
     domain: plan.name,
     moves: [
       ...(plan.registration ? [`the registration of ${plan.registration.domain} (renewals stay on the founder's card)`] : []),
+      ...(plan.zones || []).map((z) => `the DNS of ${z.zone} (the same zone, records and nameservers: nothing changes at the registrar)`),
       ...(plan.wildcards || []).map((z) => `"*.${z}": apps in ${c.to.slug} get names under it from then on; the addresses already given keep working`),
       ...plan.hostnames.map((h) => `${h.hostname}${h.env === "preview" ? " (preview)" : ""}: ${h.fromApp} in ${c.from.slug} -> ${h.toApp} in ${c.to.slug}${h.live ? "" : " (not live yet: its setup goes on there)"}`),
       ...plan.aliases.map((x) => `${x} (redirects to its address, moves with it)`),

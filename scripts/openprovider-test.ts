@@ -229,6 +229,31 @@ await test("the registrar goes by the ending", async () => {
   assert.equal(opDate("0000-00-00 00:00:00"), undefined);
 });
 
+await test("its DNS moved to another company while the registrar is asked: nothing is sent, nothing kept", async () => {
+  const real = globalThis.fetch;
+  let hit = false;
+  globalThis.fetch = (async (...a: Parameters<typeof fetch>) => {
+    if (!hit && op.calls.length) {
+      hit = true;
+      db.exec(`UPDATE owned_zone SET company_id = 'c2' WHERE zone = 'bakker.nl'`);
+    }
+    return real(...a);
+  }) as typeof fetch;
+  const caps = JSON.stringify(q(`SELECT * FROM daily_cap`));
+  try {
+    const r = await ask();
+    assert.ok(hit);
+    assert.match((r as any).error, /isn't in this company any more\. Nothing was sent/);
+    assert.equal(count("POST", /transfer/), 0);
+    assert.equal(q(`SELECT * FROM domain_transfer_in`).length, 0);
+  } finally {
+    globalThis.fetch = real;
+    db.exec(`UPDATE owned_zone SET company_id = 'c1' WHERE zone = 'bakker.nl'`);
+    if (caps === "[]") db.exec(`DELETE FROM daily_cap`);
+    op.calls.length = 0;
+  }
+});
+
 await test("a move in: holder and nameservers from the registry, a domain of the company, the code kept nowhere", async () => {
   const v = await transferInView(env, "c1", "https://www.Bakker.nl/");
   assert.deepEqual(v, { domain: "bakker.nl", problem: null, renewalCents: 542, costCents: 492 });
