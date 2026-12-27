@@ -1061,10 +1061,12 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
   // An Open Access top-up for a company that is gone (deleted since), or
   // whose payments moved to another one while its page was open (callers'
   // credit doesn't move: only the company it names credits it): kept and
-  // told to the admins, unless it was credited before the move
-  if ((!acct || former === "gone" || event.data?.object?.metadata?.fk_company !== acct.company_id) && openTopUp(event)) {
+  // told to the admins, unless it was credited before the move. An app can
+  // write any fk_company: uncreditedTopUp believes only one we know of
+  const has = former === "gone" ? null : (acct?.company_id ?? null);
+  if (mode === "live" && event.data?.object?.metadata?.fk_company !== has && openTopUp(event)) {
     try {
-      await (await late()).uncreditedTopUp(env, event, !!acct && former !== "gone");
+      await (await late()).uncreditedTopUp(env, event, { has, owner: !!owner, soldBy });
     } catch (e) {
       console.error("stripe open access top-up not kept for a person", event.id, String((e as Error)?.message || e).slice(0, 200));
       return Response.json({ error: "Try again" }, { status: 500 });
@@ -1141,18 +1143,21 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
     .run();
   // The whole move ran since the company was looked up: what was written
   // above under the old one is the new one's (the move's history was first).
-  // By the stored event's company, so it also holds when Stripe sends it again
+  // By the stored event's company, so it also holds when Stripe sends it again;
+  // that is read first: a move between the two reads is then still seen
+  let again = false;
   if (former !== "gone") {
     try {
+      const under = (await env.DB.prepare("SELECT company_id FROM stripe_event WHERE id = ?").bind(event.id).first<{ company_id: string }>())?.company_id;
       const now = owner && soldBy
         ? await soldNowBy(env.DB, event.account, soldBy)
         : (await env.DB.prepare("SELECT company_id FROM stripe_account WHERE account_id = ? AND mode = ?").bind(event.account, mode).first<{ company_id: string }>())?.company_id;
-      const under = (await env.DB.prepare("SELECT company_id FROM stripe_event WHERE id = ?").bind(event.id).first<{ company_id: string }>())?.company_id;
       if (now && under && now !== under) await (await late()).movedMeanwhile(env.DB, mode, under, now, event);
       if (now) company.company_id = now;
     } catch (e) {
+      // (sent again below, after what is only done for a new event)
       console.error("stripe event not counted for the company it moved to", event.id, String((e as Error)?.message || e).slice(0, 200));
-      return Response.json({ error: "Try again" }, { status: 500 });
+      again = true;
     }
   }
   // Seen before (Stripe sends again when an answer was lost): done already
@@ -1178,6 +1183,7 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
     const lost = mode === "live" ? stripeLostRefs(event) : [];
     if (lost.length) waitUntil(Promise.resolve().then(() => outreachDoor(env, company.company_id).outreachForgetPayments(lost)).catch((e) => console.log("stripe contact not forgotten", String(e).slice(0, 120))));
   }
+  if (again) return Response.json({ error: "Try again" }, { status: 500 });
   // A refund: OpenPolsia's fee on it goes back (also for an event seen
   // before: what went back is read from Stripe first). When Stripe or the
   // network fails, Stripe sends the event again; a refusal or a bug here is

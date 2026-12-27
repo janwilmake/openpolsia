@@ -11,3 +11,7 @@ CREATE INDEX IF NOT EXISTS stripe_shared_company_moved ON stripe_shared_company 
 -- (company_id: the one it belongs to). NULL: an event from before this, or
 -- one of a company's own account.
 ALTER TABLE stripe_event ADD COLUMN sold_by TEXT;
+
+-- The companies a company's own account moved from (JSON list of ids, by
+-- the same switch): a payment opened before that names one of them.
+ALTER TABLE stripe_account ADD COLUMN moved_from TEXT;

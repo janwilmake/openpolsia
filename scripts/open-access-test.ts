@@ -2934,12 +2934,15 @@ await test("focused (5): a company's delete leaves no gone mark of its own and c
   await funded(w, id, 100);
   await openStub(w.env, ref, id).refund({ ref, pi: "pi_fund_" + id, refunded: 100 });
   w.main.prepare(`UPDATE open_pi SET refunded = 100`).run();
+  // (what waits for a person stays, or nobody would refund it)
+  for (const status of ["person", "done"]) w.main.prepare(`INSERT INTO open_gone_refund (company_id, pi, app_key, env, inc, cents, currency, status, at) VALUES ('co1', ?, 'api', 'production', 'i', 5, 'eur', ?, 'x')`).run("pi_" + status, status);
   assert.equal(await openWipe(w.env, "co1"), null);
   assert.equal(w.q("SELECT COUNT(*) AS n FROM open_gone")[0].n, 0);
   assert.equal(w.q("SELECT COUNT(*) AS n FROM open_pi")[0].n, 0);
+  assert.deepEqual(w.q("SELECT status FROM open_gone_refund"), [{ status: "person" }]);
   const src = readFileSync(join(ROOT, "src/capabilities/hosting/app-open-pages.ts"), "utf8");
   assert.doesNotMatch(src, /app_key = '\*'/);
-  assert.match(readFileSync(join(ROOT, "src/capabilities/payments/stripe-connect.ts"), "utf8"), /if \(\(!acct \|\| former === "gone" \|\| event\.data\?\.object\?\.metadata\?\.fk_company !== acct\.company_id\) && openTopUp\(event\)\)/);
+  assert.match(readFileSync(join(ROOT, "src/capabilities/payments/stripe-connect.ts"), "utf8"), /if \(mode === "live" && event\.data\?\.object\?\.metadata\?\.fk_company !== has && openTopUp\(event\)\)/);
 });
 
 await test("focused (6): a gone refund that Stripe calls already refunded or disputed is done: answered, recorded, not tried again", async () => {

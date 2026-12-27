@@ -714,12 +714,23 @@ async function goneTopUp(env: Env, ref: OpenRef, g: GoneTopUp, seenByObject: boo
 /** A paid top-up for a company that doesn't have these payments (moved: they
  *  went to another company; else it was deleted): no app here credits it.
  *  Kept once per payment (open_gone_refund, status person), then told to the
- *  admins, who decide; one credited before is done. Throws when it can't be
- *  kept (Stripe sends the event again). */
-export async function uncreditedTopUp(env: Env, event: any, moved: boolean): Promise<void> {
+ *  admins (one email per Stripe account a day), who decide; one credited
+ *  before is done. Throws when it can't be kept (Stripe sends the event
+ *  again). Apps set metadata freely, so the company it names must be the one
+ *  that sold it (from.soldBy: a founder's account, by our own tag), one this
+ *  account moved from (stripe_account.moved_from), or, on an account nobody
+ *  has now, a company that is gone. */
+export async function uncreditedTopUp(env: Env, event: any, from: { has: string | null; owner: boolean; soldBy: string | null }): Promise<void> {
   const o = event.data.object;
   const m = o.metadata;
   const companyId = String(m.fk_company || "");
+  const known = from.owner
+    ? companyId === from.soldBy
+    : from.has
+      ? await env.DB.prepare(`SELECT 1 AS x FROM stripe_account a, json_each(a.moved_from) f WHERE a.account_id = ? AND f.value = ?`).bind(event.account, companyId).first()
+      : companyId && !(await env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?`).bind(companyId).first());
+  if (!known) return;
+  const moved = !!from.has;
   const ref = refOfMeta(companyId, m);
   const pi = String(o.payment_intent || o.id || "");
   const none = (e: unknown) => {
@@ -739,7 +750,7 @@ export async function uncreditedTopUp(env: Env, event: any, moved: boolean): Pro
   const why = moved ? "The company it names doesn't have these payments any more" : "The company is gone";
   // (Noted, but no credit confirmed: its object may have it)
   const credit = row ? "it isn't sure whether it was credited: check that first, then" : "nothing was credited:";
-  await alertOwner(env, null, `Open Access: a top-up for a ${moved ? "company whose payments moved" : "deleted company"}`, `<p>${escapeHtml(what)}. ${why}, so ${credit} refund it on that Stripe account.</p>`).catch((e) => console.error("open: admins not told", String(e).slice(0, 160)));
+  await alertOwner(env, `open-topup:${event.account}`, `Open Access: a top-up for a ${moved ? "company whose payments moved" : "deleted company"}`, `<p>${escapeHtml(what)}. ${why}, so ${credit} refund it on that Stripe account. More of them on this account within a day come without an email: all are in open_gone_refund, status person.</p>`, 24 * 3600 * 1000).catch((e) => console.error("open: admins not told", String(e).slice(0, 160)));
 }
 
 /** A top-up in the visits dataset (the owner's overview): never throws */
@@ -1494,10 +1505,10 @@ export async function openWipe(env: Env, companyId: string, appKey?: string, inc
   // The IP counters of each place
   for (const ref of places.values()) for (let i = 0; i < OPEN_IP_SHARDS; i++) await openStub(env, ref, `ip-${i}`).wipe();
   // An app's payments stay (a late one is refunded only when it was never
-  // credited); a company's go with it
+  // credited); a company's go with it, but not what waits for a person
   if (appKey === undefined)
     await soft(
-      env.DB.batch(["open_pi_dispute", "open_pi", "open_gone", "open_gone_refund"].map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE company_id = ?`).bind(companyId)))
+      env.DB.batch(["open_pi_dispute", "open_pi", "open_gone", "open_gone_refund"].map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE company_id = ?${t === "open_gone_refund" ? " AND status != 'person'" : ""}`).bind(companyId)))
     );
   return null;
 }

@@ -299,6 +299,8 @@ const NOT_SHARED = "charge_id NOT IN (SELECT charge_id FROM stripe_shared_charge
  *  on event_id (automatic ones only); the rest among the two companies' own */
 const NO_APP_GOT = `NOT EXISTS (SELECT 1 FROM stripe_delivery d WHERE d.event_id = stripe_event.id AND d.manual = 0)
   AND NOT EXISTS (SELECT 1 FROM stripe_delivery d WHERE d.company_id IN (?, ?) AND d.event_id = stripe_event.id)`;
+/** The account remembers which company it leaves (?4), there and back */
+const MOVED_FROM = `moved_from = CASE WHEN EXISTS (SELECT 1 FROM json_each(stripe_account.moved_from) WHERE value = ?4) THEN moved_from ELSE json_insert(COALESCE(moved_from, '[]'), '$[#]', ?4) END`;
 /** A delivery that ended because its app was gone from the old company (it
  *  moved before its payments did) */
 const APP_GONE = `status = 'failed' AND last_error IN ('The app no longer exists.', 'The app no longer takes Stripe events here.')`;
@@ -385,7 +387,9 @@ export function paymentsSwitch(env: Env, p: PaymentsMovePlan, at = new Date().to
   /** ... and back. A target that got its row by this switch keeps it while
    *  another company's sales came to it too, or when it sold there itself (any
    *  live write not by a moved app: those sales stay its own); only the moved
-   *  apps sold there since: that is the source's too */
+   *  apps sold there since: that is the source's too. While another's sales
+   *  stay and nothing was written there, that other switch gets the row's
+   *  mark (moved_at), so its undo clears the row */
   const salesBackward = (x: Account, f: FoundersSales, now: string) => {
     const { holds, at: home } = holdsOf(x, p.from);
     const ours = `company_id = ? AND moved_at = ? AND moved_to IS NULL AND ${holds}`;
@@ -394,18 +398,26 @@ export function paymentsSwitch(env: Env, p: PaymentsMovePlan, at = new Date().to
     const wrote = "EXISTS (SELECT 1 FROM stripe_api_log WHERE company_id = ? AND mode = 'live' AND method != 'GET' AND status < 300 AND at >= ?";
     const movedApps = JSON.stringify(p.apps.map((a) => `app:${a.as}:production`));
     const free = { sql: `NOT ${others}) AND NOT ${wrote} AND holder NOT IN (SELECT value FROM json_each(?)))`, args: [p.to.id, p.from.id, p.to.id, at, movedApps] };
+    // It could sell only by a switch before this one, undone since (else the
+    // row still had that one's mark): that goes too
+    const lent = f.had && !f.had.ended_at && !f.had.moved_to && f.had.moved_at;
+    const made = lent ? " AND confirmed_text = 'moved with its apps'" : "";
     return [
       db
         .prepare(`UPDATE stripe_shared_company SET moved_to = NULL, moved_at = NULL WHERE company_id = ?1 AND account_id = ?2 AND moved_to = ?3 AND moved_at = ?4 AND (SELECT user_id FROM "company" WHERE id = ?1) = ?5`)
         .bind(p.from.id, x.accountId, p.to.id, at, p.owner),
-      ...(f.had
+      ...(f.had && !lent
         ? [db.prepare(`UPDATE stripe_shared_company SET ended_at = ?, moved_to = ?, moved_at = ?, confirmed_at = ? WHERE ${ours}${f.had.moved_to ? "" : ` AND NOT ${others} AND o.moved_at >= ?)`}`).bind(f.had.ended_at, f.had.moved_to, f.had.moved_at, f.had.confirmed_at, ...row, ...(f.had.moved_to ? [] : [p.to.id, p.from.id, at]))]
         : [
             db
-              .prepare(`UPDATE stripe_shared_company SET ended_at = ?, moved_to = ? WHERE ${ours} AND ${free.sql} AND ${wrote})`)
+              .prepare(`UPDATE stripe_shared_company SET ended_at = ?, moved_to = ? WHERE ${ours}${made} AND ${free.sql} AND ${wrote})`)
               .bind(now, p.from.id, ...row, ...free.args, p.to.id, at),
-            db.prepare(`DELETE FROM stripe_shared_company WHERE ${ours} AND ${free.sql}`).bind(...row, ...free.args)
-          ])
+            db.prepare(`DELETE FROM stripe_shared_company WHERE ${ours}${made} AND ${free.sql}`).bind(...row, ...free.args),
+            ...(lent ? [db.prepare(`UPDATE stripe_shared_company SET ended_at = ? WHERE ${ours} AND ${free.sql}`).bind(now, ...row, ...free.args)] : [])
+          ]),
+      db
+        .prepare(`UPDATE stripe_shared_company SET moved_at = (SELECT MIN(o.moved_at) FROM stripe_shared_company o WHERE o.moved_to = ? AND o.company_id != ?) WHERE ${ours} AND ${others}) AND NOT ${wrote})`)
+        .bind(p.to.id, p.from.id, ...row, p.to.id, p.from.id, p.to.id, at)
     ];
   };
   /** The source's keys of that mode: they stop (it can't act on the account any more) */
@@ -419,7 +431,7 @@ export function paymentsSwitch(env: Env, p: PaymentsMovePlan, at = new Date().to
       // meanwhile: nothing switches), and the new one isn't being deleted
       db
         .prepare(
-          `UPDATE stripe_account SET company_id = ?1, updated_at = ?2 WHERE account_id = ?3 AND company_id = ?4 AND mode = ?5
+          `UPDATE stripe_account SET company_id = ?1, updated_at = ?2, ${MOVED_FROM} WHERE account_id = ?3 AND company_id = ?4 AND mode = ?5
              AND (SELECT user_id FROM "company" WHERE id = ?1) = ?6 AND ${mayMoveSql("?4", "?1")}`
         )
         .bind(p.to.id, at, x.accountId, p.from.id, x.mode, p.owner),
@@ -437,7 +449,7 @@ export function paymentsSwitch(env: Env, p: PaymentsMovePlan, at = new Date().to
       ...p.accounts.flatMap((x) =>
         x.founders
           ? salesBackward(x, x.founders, now)
-          : [db.prepare(`UPDATE stripe_account SET company_id = ?1, updated_at = ?2 WHERE account_id = ?3 AND company_id = ?4 AND mode = ?5 AND (SELECT user_id FROM "company" WHERE id = ?1) = ?6`).bind(p.from.id, now, x.accountId, p.to.id, x.mode, p.owner)]
+          : [db.prepare(`UPDATE stripe_account SET company_id = ?1, updated_at = ?2, ${MOVED_FROM} WHERE account_id = ?3 AND company_id = ?4 AND mode = ?5 AND (SELECT user_id FROM "company" WHERE id = ?1) = ?6`).bind(p.from.id, now, x.accountId, p.to.id, x.mode, p.owner)]
       ),
       ...rules(p.to, p.from, p.from, here),
       ...p.accounts.flatMap((x) => {
