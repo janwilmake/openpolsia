@@ -320,6 +320,12 @@ async function coupon(c = ada) {
 
 // ---------- The switch itself ----------
 
+// The terms with orders (ORDER_TERMS) took effect on 27 Dec 2026 at 12:00
+// UTC, and these checks run on the real clock: they are written for the days
+// before it, and the parts about "since then" move it into the past
+// themselves (S3, L5). So it stays a month ahead here, whatever the date.
+ORDER_TERMS.effectiveAt = new Date(Date.now() + 30 * 86400_000).toISOString();
+
 await test("off by default: the answers are as today, no code is made, confirmAction refuses in one line that says where the switch is", async () => {
   for (const [name, args] of [["stripeWrite", COUPON], ["setWalletCap", { company: "acme", amount: 400 }], ["uploadSecretLink", { name: "A_KEY" }], ["topUpLink", { amount: 20 }], ["wallet", { monthlyTopUp: "propose", amount: 25 }]] as const) {
     const r = await tool(ada, name, args);
