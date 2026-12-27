@@ -207,6 +207,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
     const rest = p.slice(`/2010-04-01/Accounts/${SUB}`.length);
     if (isKey && /^\/(Calls|Recordings|Messages)/.test(rest)) {
       if (rest === "/Calls.json" && req.method === "POST") return Response.json({ sid: "CA" + "8".repeat(32), status: "queued" });
+      if (rest === "/Messages.json" && req.method === "POST") return form.get("To") === "+14155550188" ? bad(400, "Attempt to send to unsubscribed recipient", 21610) : Response.json({ sid: "SM" + "8".repeat(32), status: "queued" });
       return bad(404, "fake: " + rest);
     }
     if (rest === "/Usage/Triggers.json") {
@@ -719,7 +720,8 @@ await test("compliance: requirements, address, a bundle made, filled and submitt
   const env2 = envOf(d1, { TWILIO_PRIMARY_PROFILE_SID: "BU" + "9".repeat(32) });
   assert.match(((await phoneCompliance(env2, "c1", "profile", { fields: {} })) as any).error, /fields needs business_name/);
   assert.match(((await phoneCompliance(env2, "c1", "shaken", {})) as any).error, /profile approved first/);
-  assert.match(((await phoneCompliance(env2, "c1", "a2p", {})) as any).error, /profile approved first/);
+  // Texting US numbers: the founder's page, nothing done by hand (texting-test.ts)
+  for (const step of ["a2p", "campaign"] as const) assert.match(((await phoneCompliance(env2, "c1", step, {})) as any).page, /\/texting\/register\?company=c1$/);
 });
 
 await test("the tools' roles: looking is for members, everything that buys, turns on or files paperwork is the owner's", () => {
@@ -910,6 +912,20 @@ await test("the add-phone template: deployed with \"phone\", only signed request
   assert.match(vmail.body, /<Hangup\/>/);
   assert.match(token, /[A-Z]/);
   assert.doesNotMatch(emails[0].text, new RegExp(token), "no token in emails");
+  // Send a text: only with the tick; what became of it is in the log, and a failure says why, by email once
+  const text = (body: string) => c.apps.serve("phone", "preview", new Request(`https://phone--acme.openpolsia.app/calls/${token}/text`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body, redirect: "manual" }));
+  tw.calls.length = 0;
+  assert.equal((await text("to=%2B14155550199&body=Hi")).response.status, 400, "without the tick");
+  assert.equal(tw.calls.length, 0);
+  assert.equal((await text("to=%2B14155550199&body=Your+bike+is+ready&agreed=yes")).response.status, 303);
+  const sms = tw.calls.find((k) => k.url.pathname.endsWith("/Messages.json"))!;
+  assert.deepEqual([sms.form.get("From"), sms.form.get("Body"), sms.form.get("StatusCallback")], ["+15005550006", "Your bike is ready", "https://openpolsia.com/api/phone/c1/phone/preview/phone/text-status"]);
+  emails.length = 0;
+  for (let i = 0; i < 2; i++) assert.equal((await send("/phone/text-status", { MessageSid: "SM" + "8".repeat(32), MessageStatus: "undelivered", ErrorCode: "30034", To: "+14155550199" })).status, 204);
+  assert.equal(emails.length, 1);
+  assert.match(emails[0].text, /must be registered first/);
+  assert.match(await (await c.apps.serve("phone", "preview", new Request(`https://phone--acme.openpolsia.app/calls/${token}`))).response.text(), /text out<\/b> to \+14155550199 · not delivered: US carriers/);
+  assert.match(await (await text("to=%2B14155550188&body=Hi&agreed=yes")).response.text(), /replied STOP/);
   // Closed: voicemail at once
   for (const [p, content] of Object.entries({ ...T, "config.js": cfg("{}").replace("record: false", "record: true") })) c.write(`apps/phone/${p}`, content);
   assert.equal((await c.apps.deploy({ name: "phone" }, "acme")).error, undefined);

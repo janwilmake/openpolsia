@@ -1,0 +1,67 @@
+// Where a company's registration for texting US numbers stands, in one plain
+// line (texting.ts does the work). Its own file: phone.ts shows the line.
+
+/** The name phone_texting.facts_sealed is encrypted under (secrets.ts) */
+export const TEXTING_FACTS_NAME = "phone:texting-facts";
+
+export type TextingRoute = "local" | "tollfree";
+export type TextingStep = "number" | "business" | "brand" | "campaign" | "review" | "done";
+
+export interface TextingRow {
+  company_id: string;
+  user_id: string;
+  route: TextingRoute;
+  state: "draft" | "working" | "wallet" | "fix" | "live";
+  step: TextingStep;
+  problem: string | null;
+  facts_sealed: string | null;
+  texts: string;
+  data: string;
+  next_at: string;
+  lease: string | null;
+  lease_until: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** The company's registration, or null (none, or migration 0210 not run) */
+export async function textingRow(db: D1Database, companyId: string): Promise<TextingRow | null> {
+  return db.prepare(`SELECT * FROM phone_texting WHERE company_id = ?`).bind(companyId).first<TextingRow>().catch(() => null);
+}
+
+const WORKING: Record<TextingRoute, Partial<Record<TextingStep, string>>> = {
+  local: {
+    number: "getting the number, step 1 of 3",
+    business: "sending the business details, step 1 of 3",
+    brand: "waiting for the carriers to check the business, step 2 of 3 (usually minutes, sometimes a week or more)",
+    campaign: "waiting for the carriers to check the texts, step 3 of 3 (up to 5 business days, sometimes longer)"
+  },
+  tollfree: {
+    number: "getting the number, step 1 of 2",
+    review: "waiting for the carriers to check the business and the texts, step 2 of 2 (about 3 business days)"
+  }
+};
+
+export function textingText(t: TextingRow | null): string {
+  if (!t || t.state === "draft") return "not registered: the company can receive texts, not send them to US numbers";
+  const number = numberOf(t);
+  if (t.state === "live") return `on${number ? `, from ${number}` : ""}`;
+  if (t.state === "fix") return `stopped, the founder must change something: ${t.problem ?? ""}`;
+  if (t.state === "wallet") return `paused: ${t.problem ?? "not enough credit in the usage wallet"}`;
+  return WORKING[t.route][t.step] ?? "under way";
+}
+
+export function numberOf(t: TextingRow): string | null {
+  try {
+    return (JSON.parse(t.data) as { number?: string }).number ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** For everyone in the team (phoneStatus): the carriers' own words can name the
+ *  person who represents the business, so those are the owner's (paperwork) */
+export async function textingLine(db: D1Database, companyId: string): Promise<string> {
+  const t = await textingRow(db, companyId);
+  return t?.state === "fix" ? "stopped: the owner must change something (phoneStatus paperwork says what)" : textingText(t);
+}

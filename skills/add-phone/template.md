@@ -10,6 +10,7 @@ export default {
   company: "Acme Studio", // the founder hears "Call for Acme Studio" when they pick up
   number: "+15005550006", // the company's number (buyPhoneNumber)
   forwardTo: "+31612345678", // the founder's mobile, with country code
+  textFrom: "", // the number texts go out from, if it is another one (a US toll-free number)
   ownerEmail: "", // voicemails and texts are emailed here
   timeZone: "Europe/Amsterdam", // the founder's time zone (IANA name)
   // When calls ring through, in that time zone; a day left out goes to voicemail
@@ -44,12 +45,24 @@ export default {
 // <company>, press 1"), otherwise or unanswered voicemail, written out and
 // emailed; texts emailed; a private call log with "call me first" (the
 // founder's phone rings, then the customer is called from the company
-// number). Every request from Twilio comes through the platform and is
+// number) and "send a text" (only to people who agreed). Every request from Twilio comes through the platform and is
 // checked with phoneRequest.
 import { DurableObject } from "cloudflare:workers";
 import { phoneRequest } from "./__openpolsia.js";
 import CONFIG from "./config.js";
 
+// Why a text didn't arrive, by Twilio's error code
+const NOT_SENT = {
+  30034: "US carriers don't take texts from this number yet: the company must be registered first, or its registration isn't known to every carrier yet. Ask your AI: is texting US numbers on?",
+  30032: "US carriers don't take texts from this toll-free number yet: its check isn't done. Ask your AI: is texting US numbers on?",
+  21610: "This person replied STOP, so they get no texts from you. Only they can undo it, by texting START.",
+  21408: "Texts to this country are off.",
+  21614: "This number can't get texts.",
+  30003: "The phone was off or out of reach.",
+  30005: "This number doesn't exist (any more).",
+  30006: "This number can't get texts (a landline?).",
+  30007: "The carrier took it for spam."
+};
 const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const E164 = /^\+[1-9][0-9]{6,14}$/;
 const x = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -114,8 +127,10 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
       if (!same(m[1], this.pageToken())) return page("<p>Not found.</p>", 404);
       if (m[2] === "/dial" && request.method === "POST") return this.callMeFirst(request, url, m[1]);
       if (m[3]) return this.recording(m[3]);
-      return this.callLog(m[1], url.searchParams.get("dialed"));
+      return this.callLog(m[1], url.searchParams);
     }
+    m = /^\/calls\/([A-Za-z0-9]{32})\/text$/.exec(path);
+    if (m && request.method === "POST" && same(m[1], this.pageToken())) return this.sendText(request, url, m[1]);
     if (!path.startsWith("/phone/")) return page("<p>Not found.</p>", 404);
     const p = await phoneRequest(request, this.env);
     if (!p) return new Response("Forbidden", { status: 403 });
@@ -178,6 +193,15 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
       case "/phone/status":
         this.sql.exec("UPDATE event SET status = ? WHERE call_sid = ? AND kind = 'outbound'", p.CallStatus || null, p.CallSid || "");
         return new Response(null, { status: 204 });
+      // How a text we sent fared; one that didn't arrive is emailed, once
+      case "/phone/text-status": {
+        const failed = p.MessageStatus === "failed" || p.MessageStatus === "undelivered";
+        const why = failed ? "not delivered: " + (NOT_SENT[p.ErrorCode] || "error " + (p.ErrorCode || "unknown")) : p.MessageStatus === "delivered" ? "delivered" : null;
+        if (!why) return new Response(null, { status: 204 });
+        const changed = this.sql.exec("UPDATE event SET status = ? WHERE call_sid = ? AND kind = 'text out' AND status IS NOT ? RETURNING id", why, p.MessageSid || "", why).toArray().length;
+        if (failed && changed) await this.mail("Your text to " + (p.To || "a customer") + " didn't arrive", why.charAt(0).toUpperCase() + why.slice(1));
+        return new Response(null, { status: 204 });
+      }
     }
     return new Response("Not found", { status: 404 });
   }
@@ -222,6 +246,27 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
     return Response.redirect(url.origin + "/calls/" + token + "?dialed=1", 303);
   }
 
+  // A text to someone who agreed to get them. STOP and HELP are answered by
+  // Twilio itself, and after a STOP it refuses to send (21610)
+  async sendText(request, url, token) {
+    const form = await request.formData();
+    const to = String(form.get("to") || "").replace(/[\s()-]/g, "");
+    const body = String(form.get("body") || "").trim().slice(0, 1000);
+    const back = '</p><p><a href="/calls/' + token + '">Back</a></p>';
+    if (!E164.test(to) || !body) return page("<p>Give the number with its country code, like +14155550123, and a text." + back, 400);
+    if (form.get("agreed") !== "yes") return page("<p>Text only people who agreed to get texts from you: tick the box if they did." + back, 400);
+    if (!this.env.TWILIO_API_KEY) return page("<p>Phone isn't on yet." + back, 503);
+    const from = CONFIG.textFrom || CONFIG.number;
+    const res = await this.twilio("POST", "/Messages.json", { To: to, From: from, Body: body, StatusCallback: this.env.PHONE_URL + "/phone/text-status" });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      console.log("text not sent", res.status, out.code);
+      return page("<p>The text wasn't sent: " + x(NOT_SENT[out.code] || out.message || res.status) + back, 502);
+    }
+    this.log("text out", { MessageSid: out.sid, From: from, To: to }, { status: "sent", body });
+    return Response.redirect(url.origin + "/calls/" + token + "?texted=1", 303);
+  }
+
   // A recording, fetched with the company's key (Twilio's own link needs it)
   async recording(sid) {
     const res = await this.twilio("GET", "/Recordings/" + sid + ".mp3");
@@ -229,21 +274,23 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
     return new Response(res.body, { headers: { "content-type": "audio/mpeg", "cache-control": "private, max-age=3600" } });
   }
 
-  callLog(token, dialed) {
+  callLog(token, just) {
     const rows = this.sql.exec("SELECT * FROM event ORDER BY at_ms DESC LIMIT 100").toArray();
     const when = (ms) => new Intl.DateTimeFormat("en-GB", { timeZone: CONFIG.timeZone, dateStyle: "medium", timeStyle: "short" }).format(ms);
     const list = rows
       .map((r) => {
         const audio = r.recording_sid ? '<br><audio controls preload="none" src="/calls/' + token + "/recording/" + x(r.recording_sid) + '"></audio>' : "";
         const text = r.transcript || r.body ? '<br><span style="color:#444">' + x(r.transcript || r.body) + "</span>" : "";
-        const who = r.kind === "outbound" ? "to " + x(r.to_number) : "from " + x(r.from_number);
+        const who = r.kind === "outbound" || r.kind === "text out" ? "to " + x(r.to_number) : "from " + x(r.from_number);
         return "<li><b>" + x(r.kind) + "</b> " + who + " · " + x(r.status || "") + ' · <span style="color:#888">' + when(r.at_ms) + "</span>" + text + audio + "</li>";
       })
       .join("");
     return page(
       "<h1>" + x(CONFIG.company) + ": calls</h1>" +
-        (dialed ? "<p><b>Your phone rings now. Pick up, and the customer is called.</b></p>" : "") +
+        (just.get("dialed") ? "<p><b>Your phone rings now. Pick up, and the customer is called.</b></p>" : "") +
+        (just.get("texted") ? "<p><b>Sent. If it doesn't arrive, the list below says why.</b></p>" : "") +
         '<form method="post" action="/calls/' + token + '/dial"><p>Call me first: <input name="to" placeholder="+14155550123" required inputmode="tel"> <button>Call</button></p></form>' +
+        '<form method="post" action="/calls/' + token + '/text"><p>Send a text: <input name="to" placeholder="+14155550123" required inputmode="tel"><br><textarea name="body" required maxlength="1000" rows="3" style="width:100%"></textarea><br><label><input type="checkbox" name="agreed" value="yes" required> This person agreed to get texts from us.</label> <button>Send</button></p></form>' +
         "<ul style=\"padding-left:18px\">" + (list || "<li>No calls yet.</li>") + "</ul>"
     );
   }

@@ -41,13 +41,25 @@ Calls, voicemails and texts (`queryAppDb`, env production):
 SELECT kind, from_number, to_number, status, transcript, datetime(at_ms / 1000, 'unixepoch') AS at_utc FROM event ORDER BY at_ms DESC LIMIT 50
 ```
 
+## Texting US numbers
+
+US carriers take texts only from a registered company. Receiving texts works without it. The founder does it on one page; nothing is done by hand here.
+
+1. Phone must be on; a US number isn't needed yet. First get their website ready (their words, checked by them): a privacy page with "We do not sell or share your SMS opt-in data or personal information with third parties for marketing purposes.", a terms page with what they text about, how often, "Message and data rates may apply", "Reply HELP for help or STOP to opt out" and how to reach them, and the place where people agree. In a form that is a box of its own that starts empty and isn't needed to send the form, with the words the page gives.
+2. `setupPhone` action "a2p" gives the founder's page. They open it signed in as the owner, fill in the business and what they text about, see our texts for the carriers, the whole price and the waiting time, and say yes once. You can help them find a fact (the legal name and number must be as on the official document); never fill one in yourself.
+3. After the yes it goes on by itself: a US business usually gets a normal US number registered (one to two weeks), others a toll-free number (about 3 business days). The founder gets an email when texting is on, or when something must change; then the same page shows what, with their answers still there. `phoneStatus` action "paperwork" says where it stands.
+4. Once on: `phoneStatus` shows the number. If no app answers it yet, "assign" it to the phone app; if it is another number than `number` in config.js, put it in `textFrom`, then `deployApp` and `promoteApp` with the founder's yes.
+
+The founder's call log page has a "Send a text" box; a text that doesn't arrive says why there and by email. An older phone app doesn't have it: with the founder's yes, give it the new index.js (config.js stays).
+
+Only text people who agreed. STOP, START and HELP are answered by Twilio itself; after a STOP it sends that person nothing more.
+
 ## Paperwork
 
 `setupPhone` does it through Twilio; Twilio reviews in 1 to 3 days, and `phoneStatus` action "paperwork" shows where each step is. Ask the founder for every fact; never fill one in yourself.
 
 - A number outside the US: "requirements" (country, type), then "address" (fields customerName, street, city, region, postalCode, country), "document" for each required document (fields.type from the requirements, fields.attributes; file: a PDF or photo the founder put in the company's files with `uploadLink`), then "bundle" (country, type, fields: the business's details, documents: the SIDs). Once approved, buy with bundleSid (and addressSid when asked).
 - Trusted caller ID on US calls: "profile" (the business and the person who represents it, with an address), then once approved "shaken".
-- Texting US numbers: after the approved profile, "a2p", then once the brand is approved "campaign" (what the texts are for, how people opt in, two to five sample texts).
 - "bundle" sends the address and documents together for review. With draft: true a bundle, profile or shaken is made and checked but not sent; "submit" (sid) sends a draft for review later. "remove" (sid) deletes one record. The error of a step names the facts it misses.
 
 ## WhatsApp

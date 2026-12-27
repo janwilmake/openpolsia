@@ -1,0 +1,615 @@
+// Tests for texting US numbers (src/capabilities/phone/texting*.ts): the
+// page (owner only, same origin, what is on record, what the carriers read,
+// the price with our 10%, one yes), both routes from the yes to live, a
+// refusal corrected and sent again, no fee without the yes or twice (two runs
+// at once, an answer that never came), credit short, registration fees and the
+// day's cap, fees that settle late, the emails, the move and the close.
+// Twilio and Resend are faked with state; any other request fails.
+// Run: node scripts/check.mjs phone
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import * as phone from "../src/capabilities/phone/phone";
+import type { PhoneEnv } from "../src/capabilities/phone/phone";
+import { phoneCompliance } from "../src/capabilities/phone/phone-compliance";
+import { PHONE_AUTH_NAME, PHONE_KEY_NAME } from "../src/capabilities/phone/phone-keys";
+import { switchPhone } from "../src/capabilities/phone/phone-move";
+import { handleTextingPage } from "../src/capabilities/phone/texting-page";
+import { advanceTexting, brandNumber, draftTexts, factsOf, quoteTexting, readFacts, readTexts, rejection, routeFor, startTexting, textingTick, tollfreeAuthority, TEXTING_FEES, type Facts } from "../src/capabilities/phone/texting";
+import { textingLine, textingRow } from "../src/capabilities/phone/texting-line";
+import { seal } from "../src/platform/secrets";
+import { setPaid } from "./paid-fixture";
+
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 10).join("\n  "));
+  }
+}
+const ROOT = process.env.OP_ROOT || process.cwd();
+const AUTH = "test-auth-secret";
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+
+function fakeD1(db: DatabaseSync) {
+  const exec = (sql: string, args: any[]) => ({ meta: { changes: Number(db.prepare(sql).run(...args).changes) } });
+  const stmt = (sql: string, args: any[] = []): any => ({
+    bind: (...a: any[]) => stmt(sql, a),
+    first: async () => {
+      const r = db.prepare(sql).get(...args) as any;
+      return r ? { ...r } : null;
+    },
+    all: async () => ({ results: (db.prepare(sql).all(...args) as any[]).map((r) => ({ ...r })) }),
+    run: async () => exec(sql, args),
+    runNow: () => exec(sql, args)
+  });
+  return { prepare: (sql: string) => stmt(sql), batch: async (l: any[]) => l.map((s) => s.runNow()) } as unknown as D1Database;
+}
+const q = (db: DatabaseSync, sql: string, ...a: any[]) => (db.prepare(sql).all(...a) as any[]).map((r) => ({ ...r }));
+
+// ---------- Twilio with state ----------
+
+const sid = (p: string, n: number | string) => p + String(n).padStart(32, "0");
+const SUB = sid("AC", 1);
+const PRIMARY = sid("BU", 9);
+interface Tw {
+  calls: { method: string; path: string; form: URLSearchParams }[];
+  n: number;
+  items: Map<string, any>;
+  assigned: Map<string, string[]>;
+  brands: any[];
+  campaigns: any[];
+  tollfree: any[];
+  inService: Set<string>;
+  bought: number;
+  usage: { day: string; total: number; fees: number }[];
+  /** The call that is made at Twilio but never answered */
+  hang?: "brand" | "campaign";
+  editable: boolean;
+  gate?: Promise<void>;
+}
+let tw: Tw;
+const emails: any[] = [];
+const reset = () => {
+  tw = { calls: [], n: 100, items: new Map(), assigned: new Map(), brands: [], campaigns: [], tollfree: [], inService: new Set(), bought: 0, usage: [], editable: false };
+  emails.length = 0;
+};
+const bad = (status: number, message: string, code = 20001) => Response.json({ code, message, status }, { status });
+const sites: Record<string, string> = {
+  "https://acme-widgets.com/": "<h1>Acme</h1>",
+  "https://acme-widgets.com/privacy": `<p>${"We keep little. ".repeat(10)} We do not sell or share your SMS opt-in data or personal information with third parties for marketing purposes.</p>`,
+  "https://acme-widgets.com/terms": `<p>${"Fair terms. ".repeat(10)} Message and data rates may apply. Reply HELP for help or STOP to opt out.</p>`,
+  "https://acme-widgets.com/contact": `<p>${"Write to us. ".repeat(10)} Reply STOP to opt out.</p>`
+};
+
+globalThis.fetch = (async (input: any, init?: any) => {
+  const req = new Request(input, init);
+  const url = new URL(req.url);
+  if (url.hostname === "api.resend.com") {
+    emails.push(await req.json());
+    return Response.json({ id: "em" });
+  }
+  if (!url.hostname.endsWith("twilio.com")) return sites[url.href] ? new Response(sites[url.href], { headers: { "content-type": "text/html" } }) : new Response("no", { status: 404 });
+  const post = req.method === "POST";
+  const form = post ? new URLSearchParams(await req.text()) : url.searchParams;
+  const path = url.pathname;
+  tw.calls.push({ method: req.method, path, form });
+  await tw.gate;
+  const id = (p: string) => sid(p, ++tw.n);
+  let m: RegExpExecArray | null;
+  if (path.endsWith("/Addresses.json")) return Response.json({ sid: id("AD"), validated: true });
+  if ((m = /\/Addresses\/(AD\w+)\.json$/.exec(path))) return Response.json({ sid: m[1], validated: true, street: "1 Main St", city: "Austin", region: "TX", postal_code: "78701", iso_country: "US" });
+  if (path.includes("/AvailablePhoneNumbers/US/")) return Response.json({ available_phone_numbers: [{ phone_number: path.includes("TollFree") ? "+18335550100" : "+14155550100", iso_country: "US", address_requirements: "none", capabilities: { voice: true, SMS: true } }] });
+  if (path.endsWith("/IncomingPhoneNumbers.json")) {
+    if (!post) return Response.json({ incoming_phone_numbers: [] });
+    tw.bought++;
+    return Response.json({ sid: id("PN"), phone_number: form.get("PhoneNumber") });
+  }
+  if (path.includes("/IncomingPhoneNumbers/")) return Response.json({ sid: "x" });
+  if (path.endsWith("/Usage/Records/Daily.json")) {
+    const c = form.get("Category");
+    const days = tw.usage.filter((u) => u.day >= form.get("StartDate")! && u.day <= form.get("EndDate")!);
+    const rec = (day: string, category: string, price: number) => ({ category, price: String(price), price_unit: "usd", start_date: day, end_date: day });
+    return Response.json({ usage_records: days.flatMap((u) => [rec(u.day, "totalprice", u.total), rec(u.day, "phonenumbers", 0), rec(u.day, "a2p-registration-fees", u.fees)]).filter((r) => !c || r.category === c) });
+  }
+  if (path.endsWith("/Usage/Records/Today.json")) {
+    const u = tw.usage.find((x) => x.day === "today") ?? { total: 0, fees: 0 };
+    return Response.json({ usage_records: [{ category: "totalprice", price: String(u.total), price_unit: "usd" }, { category: "a2p-registration-fees", price: String(u.fees), price_unit: "usd" }] });
+  }
+  if (path.endsWith("/Calls.json")) return Response.json({ calls: [] });
+  if (/\/Accounts\/AC\w+\.json$/.test(path)) return Response.json({ sid: SUB, status: form.get("Status") || "active" });
+  if (url.hostname === "lookups.twilio.com") return Response.json({ country_code: "US" });
+  if (url.hostname === "pricing.twilio.com") return Response.json({ price_unit: "USD", phone_number_prices: [{ number_type: "local", current_price: "1.15" }, { number_type: "toll free", current_price: "2.15" }] });
+  if (url.hostname === "trusthub.twilio.com") {
+    if ((m = /\/(CustomerProfiles|TrustProducts)\/(BU\w+)\/EntityAssignments$/.exec(path))) {
+      if (!tw.assigned.has(m[2])) tw.assigned.set(m[2], []);
+      const l = tw.assigned.get(m[2])!;
+      if (!post) return Response.json({ results: l.map((s) => ({ object_sid: s })), meta: { key: "results" } });
+      l.push(form.get("ObjectSid")!);
+      return Response.json({ sid: id("BV") });
+    }
+    if (path.endsWith("/Evaluations")) return Response.json({ status: "compliant", results: [] });
+    if ((m = /\/(CustomerProfiles|TrustProducts|EndUsers|SupportingDocuments)(?:\/(\w+))?$/.exec(path))) {
+      const s = m[2] ?? id(m[1] === "EndUsers" ? "IT" : m[1] === "SupportingDocuments" ? "RD" : "BU");
+      const o = tw.items.get(s) ?? { sid: s, status: "draft" };
+      if (post) Object.assign(o, { type: form.get("Type") ?? o.type, attributes: form.get("Attributes") ? JSON.parse(form.get("Attributes")!) : o.attributes, status: form.get("Status") ?? o.status });
+      tw.items.set(s, o);
+      return Response.json(o);
+    }
+  }
+  if (url.hostname === "messaging.twilio.com") {
+    if (path === "/v1/Services") return Response.json({ sid: sid("MG", 1) });
+    if (path.endsWith("/PhoneNumbers")) {
+      if (!post) return Response.json({ phone_numbers: [...tw.inService].map((s) => ({ sid: s })), meta: { key: "phone_numbers" } });
+      tw.inService.add(form.get("PhoneNumberSid")!);
+      return Response.json({ sid: form.get("PhoneNumberSid") });
+    }
+    if (path === "/v1/a2p/BrandRegistrations") {
+      if (!post) return Response.json({ data: tw.brands, meta: { key: "data" } });
+      tw.brands.push({ sid: id("BN"), status: "PENDING", brand_type: form.get("BrandType") });
+      if (tw.hang === "brand") return bad(504, "gateway timeout");
+      return Response.json(tw.brands.at(-1));
+    }
+    if ((m = /\/a2p\/BrandRegistrations\/(BN\w+)$/.exec(path))) {
+      const b = tw.brands.find((x) => x.sid === m![1])!;
+      if (post) b.status = "PENDING";
+      return Response.json(b);
+    }
+    if (/\/Compliance\/Usa2p$/.test(path)) {
+      if (!post) return Response.json({ compliance: tw.campaigns, meta: { key: "compliance" } });
+      // As Twilio live: the same SID for every account
+      tw.campaigns.push({ sid: sid("QE", 2), campaign_status: "PENDING" });
+      if (tw.hang === "campaign") return bad(504, "gateway timeout");
+      return Response.json(tw.campaigns.at(-1));
+    }
+    if (/\/Compliance\/Usa2p\/QE\w+$/.test(path)) {
+      if (req.method === "DELETE") {
+        tw.campaigns.length = 0;
+        return new Response(null, { status: 204 });
+      }
+      if (post) {
+        if (!tw.editable) return bad(403, "not in the beta");
+        tw.campaigns[0].campaign_status = "PENDING";
+      }
+      return tw.campaigns[0] ? Response.json(tw.campaigns[0]) : bad(404, "none", 20404);
+    }
+    if (path === "/v1/Tollfree/Verifications") {
+      if (!post) return Response.json({ verifications: tw.tollfree, meta: { key: "verifications" } });
+      tw.tollfree.push({ sid: id("HH"), status: "PENDING_REVIEW" });
+      return Response.json(tw.tollfree.at(-1));
+    }
+    if ((m = /\/Tollfree\/Verifications\/(HH\w+)$/.exec(path))) {
+      const v = tw.tollfree.find((x) => x.sid === m![1]);
+      if (!v) return bad(404, "none", 20404);
+      if (post) v.status = "PENDING_REVIEW";
+      return Response.json(v);
+    }
+  }
+  return bad(404, "fake: " + url.hostname + path);
+}) as typeof fetch;
+const calls = (re: RegExp, method = "POST") => tw.calls.filter((c) => c.method === method && re.test(c.path));
+const BRAND = /\/BrandRegistrations$/;
+const CAMPAIGN = /\/Usa2p$/;
+
+// ---------- A company with phone on ----------
+
+async function company(o: { wallet?: number; capCents?: number } = {}) {
+  reset();
+  const db = new DatabaseSync(":memory:");
+  for (const f of readdirSync(join(ROOT, "migrations")).filter((f) => f.endsWith(".sql")).sort()) db.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
+  const now = new Date().toISOString();
+  db.exec(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u1', 'Ada Byron', 'ada@acme.example', 1, '${now}', '${now}'), ('u2', 'Bob', 'bob@b.example', 1, '${now}', '${now}');
+    INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c1', 'u1', 'Acme', 'acme', 'manual', '${now}', 1), ('c2', 'u1', 'Other', 'other', 'manual', '${now}', 1);
+    INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_ada');`);
+  setPaid(db, "u1");
+  const credit = (usd: number, ref: string) => db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', ?, ?, ?)`).run(usd * 1e6, ref, now);
+  credit(o.wallet ?? 50, "pi:1");
+  const token = await seal(AUTH, "c1", PHONE_AUTH_NAME, "sub-token");
+  db.prepare(`INSERT INTO phone_account (company_id, user_id, account_sid, auth_token_sealed, key_sid, key_secret_sealed, dialing_set, status, daily_cap_cents, created_at, updated_at) VALUES ('c1', 'u1', ?, ?, ?, ?, 1, 'active', ?, ?, ?)`).run(SUB, token, sid("SK", 1), await seal(AUTH, "c1", PHONE_KEY_NAME, "key-secret"), o.capCents ?? 1000, now, now);
+  db.prepare(`INSERT INTO phone_number (sid, company_id, number, country, type, app, monthly_micros, paid_until, created_at, updated_at) VALUES (?, 'c1', '+14155550111', 'US', 'local', 'phone', 1270000, ?, ?, ?)`).run(sid("PN", 1), new Date(Date.now() + 90 * DAY).toISOString(), now, now);
+  const env = {
+    DB: fakeD1(db), BETTER_AUTH_SECRET: AUTH, BETTER_AUTH_URL: "https://openpolsia.com", RESEND_API_KEY: "re", ADMIN_EMAILS: "ops@example.com",
+    COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ fetch: async () => Response.json({ ok: true }) }) },
+    TWILIO_ACCOUNT_SID: sid("AC", 0), TWILIO_API_KEY_SID: sid("SK", 0), TWILIO_API_KEY_SECRET: "s", TWILIO_AUTH_TOKEN: "t", TWILIO_PRIMARY_PROFILE_SID: PRIMARY
+  } as unknown as PhoneEnv;
+  return { db, env, credit };
+}
+type Form = Record<string, string | string[]>;
+const US: Form = {
+  legalName: "Acme Widgets LLC", kind: "company", regNumber: "123456789", industry: "RETAIL", website: "acme-widgets.com", street: "1 Main St", city: "Austin", region: "tx", postal: "78701", country: "US",
+  firstName: "Ada", lastName: "Byron", role: "CEO", email: "ada@acme.example", phone: "+1 (415) 555-0123", uses: ["replies", "reminders"], about: "People who book a repair with us get a reminder.", optIn: "web",
+  optInUrl: "https://acme-widgets.com/contact", privacyUrl: "https://acme-widgets.com/privacy", termsUrl: "https://acme-widgets.com/terms", volume: "100", number: "auto"
+};
+const NL: Form = { ...US, legalName: "Voorbeeld B.V.", regNumber: "NL001234567B01", country: "NL", region: "Utrecht", postal: "3511 AA", phone: "+31612345678" };
+const read = (o: Form) => {
+  const all = (k: string) => ([] as string[]).concat(o[k] ?? []);
+  return readFacts((k) => all(k)[0] ?? "", all);
+};
+const facts = (o: Form = US): Facts => {
+  const r = read(o);
+  assert.deepEqual(r.errors, {});
+  return r.facts;
+};
+const C = { user: SUB, pass: "sub-token" };
+const yes = async (env: PhoneEnv, f: Facts, now = Date.now()) => startTexting(env, "c1", "u1", f, draftTexts(f), Math.round(((await quoteTexting(env, "c1", C, f)) as any).totalUsd * 100), now);
+const row = async (env: PhoneEnv) => (await textingRow(env.DB, "c1"))!;
+/** A tick an hour, n times; the time after */
+async function hours(env: PhoneEnv, from: number, n: number): Promise<number> {
+  for (let i = 0; i < n; i++) await textingTick(env, from + i * HOUR);
+  return from + n * HOUR;
+}
+
+// =====================================================================
+
+await test("the route for the founder: a US or Canadian tax number local, everyone else toll-free; their own wish; no platform profile: toll-free", () => {
+  assert.equal(routeFor(facts(), true), "local");
+  assert.equal(routeFor(facts(NL), true), "tollfree");
+  assert.equal(routeFor(facts({ ...NL, number: "local" }), true), "local");
+  assert.equal(routeFor(facts({ ...US, kind: "person", regNumber: "" }), true), "tollfree");
+  assert.equal(routeFor(facts({ ...US, number: "tollfree" }), true), "tollfree");
+  assert.equal(routeFor(facts(), false), "tollfree");
+});
+
+await test("the fields: cleaned, each wrong one named, nothing made up; how the number goes to Twilio per country", () => {
+  const f = facts();
+  assert.deepEqual([f.regNumber, f.region, f.phone, f.website], ["12-3456789", "TX", "+14155550123", "https://acme-widgets.com/"]);
+  const empty = read({});
+  for (const k of ["legalName", "kind", "regNumber", "street", "country", "firstName", "role", "email", "phone", "uses", "about", "optIn", "optInUrl", "privacyUrl", "termsUrl", "volume"]) assert.ok(empty.errors[k], k);
+  assert.match(read({ ...US, regNumber: "12345" }).errors.regNumber, /nine digits/);
+  assert.match(read({ ...US, privacyUrl: "http://acme-widgets.com/p" }).errors.privacyUrl, /https/);
+  assert.match(read({ ...US, kind: "person", number: "local" }).errors.number, /toll-free/);
+  assert.deepEqual(brandNumber({ country: "NL", regNumber: "NL001234567B01" }), { identifier: "EIN", number: "00123456701" });
+  assert.deepEqual(brandNumber({ country: "CA", regNumber: "123456789" }), { identifier: "CBN", number: "123456789" });
+  const auth = (country: string, regNumber: string) => tollfreeAuthority({ country, regNumber });
+  assert.deepEqual([auth("NL", "NL001234567B01"), auth("NL", "12345678"), auth("US", "12-3456789"), auth("GB", "01234567"), auth("DE", "DE123456789")], ["VAT", "OTHER", "EIN", "CRN", "USt-IdNr"]);
+});
+
+await test("the price: Twilio's with our 10%, the whole need from the route, a new number only when there is none; the fees written in one place", async () => {
+  const { env } = await company();
+  const a: any = await quoteTexting(env, "c1", C, facts());
+  assert.deepEqual(a.once.map((x: any) => x.usd), [4.95, 16.5]);
+  assert.deepEqual([a.onceUsd, a.monthlyUsd, a.totalUsd, a.number], [21.45, 1.65, 23.1, "+14155550111"]);
+  const b: any = await quoteTexting(env, "c1", C, facts(NL));
+  assert.deepEqual([b.route, b.onceUsd, b.monthlyUsd, b.numberCents], ["tollfree", 0, 2.37, 237]);
+  assert.match(a.perText, /1\.5 cents.*0\.9 cents/);
+  assert.deepEqual([TEXTING_FEES.brand, TEXTING_FEES.campaign, TEXTING_FEES.monthly], [4.5, 15, 1.5]);
+  for (const f of ["texting-page.ts", "phone-compliance.ts", "phone.ts", "texting-line.ts"]) assert.doesNotMatch(readFileSync(join(ROOT, "src/capabilities/phone", f), "utf8"), /minWalletA2p|\$(4\.50|4\.95|16\.50|46)\b/, f);
+});
+
+await test("the yes: refused without enough credit, over the monthly limit, or at a price higher than the one seen; then nothing is at Twilio", async () => {
+  const a = await company({ wallet: 20 });
+  const r = await yes(a.env, facts());
+  assert.ok(!r.ok && /needs \$23\.10.*has \$20\.00/.test(r.error), JSON.stringify(r));
+  assert.deepEqual(q(a.db, `SELECT * FROM phone_texting`), []);
+  const b = await company();
+  const low = await startTexting(b.env, "c1", "u1", facts(), draftTexts(facts()), 2000);
+  assert.ok(!low.ok && /price changed/.test(low.error));
+  b.db.prepare(`INSERT INTO wallet_ledger (user_id, company_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'c1', 'phone', -30000000, 'p:x', ?)`).run(new Date().toISOString());
+  b.credit(100, "pi:2");
+  const cap = await yes(b.env, facts());
+  assert.ok(!cap.ok && /monthly limit/.test(cap.error), JSON.stringify(cap));
+  assert.deepEqual(q(b.db, `SELECT * FROM phone_texting`), []);
+  assert.equal(calls(/./).length, 0);
+});
+
+await test("local, from the yes to live by itself: a low-volume brand, one campaign with the terms and privacy pages, the number in the service before it; one email; the facts forgotten", async () => {
+  const { env, db } = await company();
+  let now = Date.now();
+  assert.deepEqual(await yes(env, facts(), now), { ok: true });
+  assert.ok(!(await yes(env, facts(), now)).ok, "a second yes while it runs");
+  assert.doesNotMatch((await row(env)).facts_sealed!, /Acme|3456789/);
+  now = await hours(env, now, 2);
+  const brand = calls(BRAND);
+  assert.equal(brand.length, 1);
+  assert.deepEqual([brand[0].form.get("BrandType"), brand[0].form.get("SkipAutomaticSecVet")], ["STANDARD", "true"]);
+  assert.match(await textingLine(env.DB, "c1"), /step 2 of 3/);
+  assert.equal([...tw.items.values()].find((i) => i.type === "customer_profile_business_information").attributes.business_registration_number, "12-3456789");
+  assert.equal(emails.length, 0);
+  tw.brands[0].status = "APPROVED";
+  now = await hours(env, now, 2);
+  const camp = calls(CAMPAIGN);
+  assert.equal(camp.length, 1);
+  assert.deepEqual(["UsAppToPersonUsecase", "PrivacyPolicyUrl", "TermsAndConditionsUrl"].map((k) => camp[0].form.get(k)), ["LOW_VOLUME", "https://acme-widgets.com/privacy", "https://acme-widgets.com/terms"]);
+  assert.equal(camp[0].form.getAll("MessageSamples").length, 2);
+  assert.ok(tw.calls.findIndex((c) => c.method === "POST" && c.path.endsWith("/PhoneNumbers")) < tw.calls.findIndex((c) => c.method === "POST" && CAMPAIGN.test(c.path)));
+  assert.match(await textingLine(env.DB, "c1"), /step 3 of 3/);
+  now = await hours(env, now, 5); // waiting: no second fee
+  tw.campaigns[0].campaign_status = "VERIFIED";
+  now = await hours(env, now, 2);
+  assert.match(await textingLine(env.DB, "c1"), /^on, from \+14155550111/);
+  assert.equal(emails.length, 1);
+  assert.match(emails[0].subject, /can text US numbers/);
+  assert.equal((await row(env)).facts_sealed, null);
+  assert.deepEqual([calls(BRAND).length, calls(CAMPAIGN).length, tw.bought], [1, 1, 0]);
+  // Twilio's campaign SID is the same for every account: kept per company
+  assert.match(q(db, `SELECT sid FROM phone_compliance WHERE kind = 'campaign'`)[0].sid, /^QE\w+:MG\w+$/);
+  // A number bought later joins; a suspension is told
+  db.prepare(`INSERT INTO phone_number (sid, company_id, number, country, type, monthly_micros, paid_until, created_at, updated_at) VALUES (?, 'c1', '+14155550222', 'US', 'local', 1, '2099', 'x', 'x')`).run(sid("PN", 2));
+  await textingTick(env, now + 2 * DAY);
+  assert.ok(tw.inService.has(sid("PN", 2)));
+  tw.campaigns[0].campaign_status = "SUSPENDED";
+  await textingTick(env, now + 4 * DAY);
+  assert.equal((await row(env)).state, "fix");
+  assert.equal(emails.length, 2);
+});
+
+await test("two runs at once: one works, one fee; a run that died: the next waits for its lease to end", async () => {
+  const { env } = await company();
+  const now = Date.now();
+  await yes(env, facts(), now);
+  let open = () => {};
+  tw.gate = new Promise((r) => (open = r));
+  const all = Promise.all([1, 2, 3, 4].map(() => advanceTexting(env, "c1", now)));
+  setTimeout(open, 20);
+  await all;
+  assert.equal(calls(BRAND).length, 1);
+  await env.DB.prepare(`UPDATE phone_texting SET lease = 'dead', lease_until = ?, next_at = ?`).bind(new Date(Date.now() + 5 * MIN).toISOString(), new Date(0).toISOString()).run();
+  const before = tw.calls.length;
+  await advanceTexting(env, "c1", now + HOUR);
+  assert.equal(tw.calls.length, before);
+});
+
+await test("an answer that never came: Twilio's list is read first and what was made is taken over; not in the list: made again after half an hour under the same yes", async () => {
+  const { env } = await company();
+  const now = Date.now();
+  await yes(env, facts(), now);
+  tw.hang = "brand";
+  await textingTick(env, now);
+  assert.equal(calls(BRAND).length, 1);
+  tw.hang = undefined;
+  await textingTick(env, now + HOUR);
+  assert.equal(calls(BRAND).length, 1, "taken over from the list");
+  tw.brands[0].status = "APPROVED";
+  tw.hang = "campaign";
+  await textingTick(env, now + 3 * HOUR);
+  assert.equal(calls(CAMPAIGN).length, 1);
+  tw.campaigns.length = 0; // it wasn't made after all
+  tw.hang = undefined;
+  await textingTick(env, now + 3 * HOUR + 15 * MIN);
+  assert.equal(calls(CAMPAIGN).length, 1, "too soon to be sure");
+  await textingTick(env, now + 4 * HOUR);
+  assert.equal(calls(CAMPAIGN).length, 2);
+  assert.equal(JSON.parse((await row(env)).data).paid.campaign, 1);
+});
+
+await test("the business not recognised: the reason with what to do, one email; corrected and sent again without a fee; or on to a toll-free number", async () => {
+  const { env } = await company();
+  let now = Date.now();
+  await yes(env, facts(), now);
+  now = await hours(env, now, 2);
+  Object.assign(tw.brands[0], { status: "FAILED", errors: [{ code: 30796, description: "The tax number does not match the legal name" }] });
+  now = await hours(env, now, 3);
+  const r = await row(env);
+  assert.equal(r.state, "fix");
+  assert.match(r.problem!, /does not match.*letter for letter/s);
+  assert.equal(emails.length, 1);
+  assert.match(emails[0].text, /\/texting\/register\?company=c1/);
+  assert.doesNotMatch(await textingLine(env.DB, "c1"), /legal name/, "the reason is the owner's");
+  const f = { ...facts(), legalName: "Acme Widgets, LLC" };
+  assert.deepEqual(((await quoteTexting(env, "c1", C, f)) as any).fees, ["campaign"], "no second brand fee");
+  assert.ok((await yes(env, f, now)).ok);
+  now = await hours(env, now, 2);
+  assert.equal(calls(BRAND).length, 1);
+  assert.equal(calls(/BrandRegistrations\/BN/).length, 1);
+  assert.equal([...tw.items.values()].find((i) => i.type === "customer_profile_business_information").attributes.business_name, "Acme Widgets, LLC");
+  tw.brands[0].status = "FAILED";
+  now = await hours(env, now, 2);
+  assert.equal(emails.length, 2);
+  assert.ok((await yes(env, { ...f, number: "tollfree" }, now)).ok);
+  await hours(env, now, 2);
+  assert.equal(tw.tollfree.length, 1);
+  assert.equal(calls(CAMPAIGN).length, 0);
+});
+
+await test("the texts refused: the page names the second $16.50; changed in place without a fee where Twilio lets us, else made again once", async () => {
+  for (const editable of [true, false]) {
+    const { env } = await company({ wallet: 100 });
+    let now = Date.now();
+    await yes(env, facts(), now);
+    await textingTick(env, now);
+    tw.brands[0].status = "APPROVED";
+    now = await hours(env, now + HOUR, 2);
+    Object.assign(tw.campaigns[0], { campaign_status: "FAILED", errors: [{ description: "Privacy policy missing", fields: ["PRIVACY_POLICY_URL"] }] });
+    now = await hours(env, now, 2);
+    assert.match((await row(env)).problem!, /We do not sell or share/);
+    assert.match(((await quoteTexting(env, "c1", C, facts())) as any).once[0].what, /only if they charge it again/);
+    tw.editable = editable;
+    assert.ok((await yes(env, facts(), now)).ok);
+    now = await hours(env, now, 3);
+    assert.equal(calls(CAMPAIGN).length, editable ? 1 : 2);
+    tw.campaigns[0].campaign_status = "FAILED"; // once more: only after a new yes
+    await hours(env, now, 4);
+    assert.equal(calls(CAMPAIGN).length, editable ? 1 : 2);
+    assert.equal((await row(env)).state, "fix");
+  }
+});
+
+await test("toll-free for a Dutch company: a number bought at the price seen, its own registration number, one request; refused, changed, live; no registration fee", async () => {
+  const { env, db } = await company();
+  let now = Date.now();
+  assert.ok((await yes(env, facts(NL), now)).ok);
+  now = await hours(env, now, 3);
+  assert.equal(tw.bought, 1, JSON.stringify(await row(env)));
+  const f = calls(/Tollfree\/Verifications$/);
+  assert.equal(f.length, 1);
+  assert.deepEqual(["BusinessRegistrationNumber", "BusinessRegistrationAuthority", "BusinessRegistrationCountry", "BusinessType", "OptInType"].map((k) => f[0].form.get(k)), ["NL001234567B01", "VAT", "NL", "PRIVATE_PROFIT", "WEB_FORM"]);
+  assert.deepEqual(f[0].form.getAll("UseCaseCategories"), ["CUSTOMER_CARE", "ACCOUNT_NOTIFICATIONS"]);
+  assert.equal(q(db, `SELECT number FROM phone_number WHERE type = 'tollfree'`)[0].number, "+18335550100");
+  Object.assign(tw.tollfree[0], { status: "TWILIO_REJECTED", rejection_reason: "Opt-in not shown", edit_allowed: true });
+  now = await hours(env, now, 2);
+  assert.match((await row(env)).problem!, /Opt-in not shown.*box starts empty/s);
+  assert.ok((await yes(env, facts(NL), now)).ok);
+  now = await hours(env, now, 2);
+  assert.equal(calls(/Verifications\/HH/).length, 1);
+  assert.equal(calls(/Verifications\/HH/)[0].form.get("EditReason"), "Corrected by the business");
+  Object.assign(tw.tollfree[0], { status: "TWILIO_REJECTED", edit_allowed: false }); // past the days it can be changed
+  now = await hours(env, now, 2);
+  tw.tollfree.length = 0;
+  assert.ok((await yes(env, facts(NL), now)).ok);
+  now = await hours(env, now, 2);
+  assert.equal(tw.tollfree.length, 1);
+  tw.tollfree[0].status = "TWILIO_APPROVED";
+  await hours(env, now, 2);
+  assert.match(await textingLine(env.DB, "c1"), /^on, from \+18335550100/);
+  assert.deepEqual([tw.bought, calls(BRAND).length, calls(CAMPAIGN).length], [1, 0, 0]);
+});
+
+await test("credit gone before the next fee: it waits, one email, and goes on by itself after a top-up", async () => {
+  const { env, db, credit } = await company({ wallet: 24 });
+  let now = Date.now();
+  await yes(env, facts(), now);
+  await textingTick(env, now);
+  db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'phone', -20000000, 'p:1', ?)`).run(new Date().toISOString());
+  tw.brands[0].status = "APPROVED";
+  now = await hours(env, now + HOUR, 4);
+  assert.equal((await row(env)).state, "wallet");
+  assert.match(await textingLine(env.DB, "c1"), /costs \$16\.50.*has \$4\.00/);
+  assert.equal(emails.length, 1);
+  assert.equal(calls(CAMPAIGN).length, 0);
+  credit(40, "pi:3");
+  await hours(env, now, 2);
+  assert.equal(calls(CAMPAIGN).length, 1);
+  assert.equal((await row(env)).state, "working");
+});
+
+await test("a registration fee doesn't reach the day's cap; calls and texts still do", async () => {
+  const { env, db } = await company({ capCents: 500 });
+  const recheck = async () => {
+    db.exec(`UPDATE phone_account SET checked_at = NULL`);
+    await phone.phoneTick(env);
+    return q(db, `SELECT status, suspend_reason FROM phone_account`)[0];
+  };
+  tw.usage = [{ day: "today", total: 20, fees: 19.5 }];
+  assert.deepEqual(await recheck(), { status: "active", suspend_reason: null });
+  tw.usage = [{ day: "today", total: 24.5, fees: 19.5 }];
+  assert.deepEqual(await recheck(), { status: "suspended", suspend_reason: "cap" });
+});
+
+await test("fees that settle late are charged once, with the 10%, for a registered company", async () => {
+  const { env, db } = await company();
+  const day = new Date(Date.now() - 12 * DAY).toISOString().slice(0, 10);
+  tw.usage = [{ day, total: 15, fees: 15 }];
+  const charged = async () => {
+    await phone.meterPhoneUsage(env);
+    return Math.round(0 - q(db, `SELECT COALESCE(SUM(amount_micros), 0) AS m FROM wallet_ledger WHERE kind = 'phone'`)[0].m / 1e4);
+  };
+  assert.equal(await charged(), 0, "not registered: the last days only");
+  assert.ok((await yes(env, facts())).ok);
+  assert.equal(await charged(), 1650);
+  assert.equal(await charged(), 1650);
+  tw.usage[0].total = 16;
+  assert.equal(await charged(), 1760);
+});
+
+// ---------- The page ----------
+
+const ORIGIN = "https://openpolsia.com";
+const auth: any = { api: { getSession: async ({ headers }: { headers: Headers }) => {
+  const m = /s=(u\d)/.exec(headers.get("cookie") || "");
+  return m ? { user: { id: m[1] } } : null;
+} } };
+const waits: Promise<unknown>[] = [];
+const ctx: any = { waitUntil: (p: Promise<unknown>) => waits.push(p), exports: {} };
+const page = async (env: any, o: { user?: string; form?: Form; site?: string; co?: string } = {}) => {
+  const url = new URL(`${ORIGIN}/texting/register?company=${o.co ?? "c1"}`);
+  const headers: Record<string, string> = { "sec-fetch-site": o.site ?? "same-origin", origin: ORIGIN };
+  if (o.user !== "") headers.cookie = `s=${o.user ?? "u1"}`;
+  const body = o.form ? new URLSearchParams(Object.entries(o.form).flatMap(([k, v]) => ([] as string[]).concat(v).map((x) => [k, x]))).toString() : undefined;
+  if (body) headers["content-type"] = "application/x-www-form-urlencoded";
+  const r = (await handleTextingPage(new Request(url, { method: body ? "POST" : "GET", headers, body }), env, ctx, url, auth))!;
+  return { status: r.status, html: await r.text() };
+};
+const hidden = (html: string, k: string) => new RegExp(`name="${k}" value="([^"]*)"`).exec(html)![1];
+const plain = (s: string) => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+const area = (html: string, k: string) => [...html.matchAll(new RegExp(`<textarea name="${k}"[^>]*>([^<]*)</textarea>`, "g"))].map((m) => plain(m[1]));
+
+await test("the page: only the signed-in owner, only our own form; what is on record is filled in, the rest empty", async () => {
+  const { env } = await company();
+  assert.equal((await page(env, { user: "" })).status, 401);
+  assert.equal((await page(env, { user: "u2" })).status, 403);
+  assert.equal((await page(env, { form: { go: "yes" }, site: "cross-site" })).status, 403);
+  const p = await page(env);
+  assert.equal(p.status, 200);
+  assert.match(p.html, /name="firstName" value="Ada"/);
+  assert.match(p.html, /name="email" value="ada@acme\.example"/);
+  assert.match(p.html, /name="legalName" value=""/, "the company's name here isn't its legal name");
+  assert.equal((await page(env, { co: "c2" })).status, 409, "phone isn't on");
+});
+
+await test("the page, from the form to the yes: wrong answers named and kept, pages that don't open, the price, our texts changed, one yes; then the status", async () => {
+  const { env, db } = await company();
+  const wrong = await page(env, { form: { ...US, legalName: "", privacyUrl: "https://acme-widgets.com/gone", go: "review" } });
+  assert.equal(wrong.status, 400);
+  assert.match(wrong.html, /The name as it is registered/);
+  assert.match(plain(wrong.html), /didn't open for us \(it answers 404\)/);
+  assert.match(wrong.html, /name="street" value="1 Main St"/);
+  assert.match(plain((await page(env, { form: { ...US, website: "https://127.0.0.1/", go: "review" } })).html), /didn't open for us \(not a public website\)/);
+  const rev = await page(env, { form: { ...US, go: "review" } });
+  assert.equal(rev.status, 200, rev.html.slice(-600));
+  for (const re of [/Yes, register us for \$23\.10/, /\$4\.95/, /\$16\.50/, /5 business days/]) assert.match(rev.html, re);
+  assert.doesNotMatch(rev.html, /Fix this first/);
+  assert.equal(calls(/./).length, 0, "nothing sent before the yes");
+  assert.equal(q(db, `SELECT state FROM phone_texting`)[0].state, "draft");
+  assert.match((await page(env)).html, /name="legalName" value="Acme Widgets LLC"/, "closed and opened again: still filled in");
+  const form = { go: "yes", seen: hidden(rev.html, "seen"), cents: hidden(rev.html, "cents"), description: "We remind our customers of the repairs they booked with us.", flow: area(rev.html, "flow")[0], sample: area(rev.html, "sample"), confirm: area(rev.html, "confirm")[0] };
+  assert.match((await page(env, { form: { ...form, seen: "older" } })).html, /changed since this page was opened/);
+  assert.match((await page(env, { form: { ...form, sample: ["Hello there, this is a text", "And here is a second one"] } })).html, /how to stop/);
+  const ok = await page(env, { form });
+  assert.equal(ok.status, 303, ok.html.slice(0, 2000));
+  await Promise.all(waits);
+  assert.equal(calls(BRAND).length, 1, "the first steps at once");
+  assert.match((await page(env)).html, /step 2 of 3/);
+  assert.equal((await page(env, { form })).status, 409, "sent twice: nothing more");
+  assert.equal(calls(BRAND).length, 1);
+  tw.brands[0].status = "APPROVED";
+  await hours(env, Date.now() + HOUR, 2);
+  assert.equal(calls(CAMPAIGN)[0].form.get("Description"), form.description);
+  // The founder's AI: the state and the page, no step to do by hand
+  const ai: any = await phoneCompliance(env, "c1", "a2p", {});
+  assert.match(ai.page, /\/texting\/register\?company=c1$/);
+  assert.match(ai.texting, /step 3 of 3/);
+  assert.match(((await phoneCompliance(env, "c1", "status", {})) as any).texting, /step 3 of 3/);
+});
+
+await test("a privacy page without the words: said, not refused", async () => {
+  const { env } = await company();
+  const was = sites["https://acme-widgets.com/privacy"];
+  sites["https://acme-widgets.com/privacy"] = `<p>${"We like privacy. ".repeat(10)}</p>`;
+  const r = await page(env, { form: { ...US, go: "review" } });
+  sites["https://acme-widgets.com/privacy"] = was;
+  assert.equal(r.status, 200);
+  assert.match(r.html, /Fix this first/);
+});
+
+await test("our texts pass our own check for every kind of text and way to agree; a refusal without reasons is said", () => {
+  for (const optIn of ["web", "text", "verbal", "paper"])
+    for (const uses of [["replies"], ["offers"], ["replies", "reminders", "orders", "offers"]]) {
+      const x = draftTexts(facts({ ...US, optIn, uses }));
+      const r = readTexts((k) => (k === "description" ? x.description : k === "flow" ? x.flow : x.confirm), () => x.samples);
+      assert.equal(r.error, undefined, optIn + uses);
+      assert.match(x.flow, /Reply HELP for help or STOP/);
+    }
+  assert.match(rejection("No.", null), /gave no reason/);
+});
+
+await test("moved to another company: the registration goes along, its facts readable there; phone closed: gone", async () => {
+  const { env, db } = await company();
+  await yes(env, facts());
+  const r = await switchPhone(env, SUB, { id: "c1" }, { id: "c2" });
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal((await factsOf(env, await textingRow(env.DB, "c2")))?.legalName, "Acme Widgets LLC");
+  assert.equal(await textingRow(env.DB, "c1"), null);
+  assert.ok(await phone.closePhone(env, "c2", "closed by the founder"));
+  assert.deepEqual(q(db, `SELECT * FROM phone_texting`), []);
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed) process.exit(1);
