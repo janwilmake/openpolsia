@@ -112,7 +112,9 @@ export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; ter
   // where measuring starts too; publish it before then. Also the texts we send
   // people who booked a call with us and ticked the box ("Texts from us", in
   // both pages): added in place on 27 Dec 2026, before it was in force or
-  // accepted. No notice: opt-in.
+  // accepted. No notice: opt-in. And registering to text US numbers (privacy
+  // section 2, the same day): what its page asks, sends to Twilio, keeps and
+  // forgets (texting.ts), there before it opens. No notice: opt-in.
   { ...SETUP_MEASURE_TERMS, terms: terms20270201fHTML, privacy: privacy20270201fHTML },
   // 2027-02-01-f and the use of X: paid from the wallet, was free. Worse for
   // users, so with a notice at least 30 days before (research/notice-mailer.md);
