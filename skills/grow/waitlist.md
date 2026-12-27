@@ -36,6 +36,7 @@ With the founder's yes on the invite text and how many: set `invite` to the numb
 // The waitlist's settings. Change them with the founder, then deployApp.
 export default {
   business: "Acme",
+  // The emails' sender name is the company's name on the platform
   product: "Acme",
   pitch: "One line: what it is and who it's for.",
   // What being early gets, only what the founder offers; empty: nothing said

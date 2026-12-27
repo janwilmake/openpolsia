@@ -233,6 +233,8 @@ await test("the recipes' emails name no sender: the platform puts the company's 
     const froms: [string, number][] = [["add-phone/template-log.md", 1], ["add-booking/template-server.md", 1], ["add-support/template.md", 1], ["grow/survey.md", 1], ["grow/waitlist.md", 2], ["launch/downloads.md", 1]];
     for (const [file, n] of froms) {
       const md = readFileSync(join(ROOT, "skills", file), "utf8");
+      // Each recipe says so (add-booking beside `business`, in its settings)
+      assert.match(file.startsWith("add-booking") ? readFileSync(join(ROOT, "skills/add-booking/template.md"), "utf8") : md, /sender('s)? name(:| is) the company's name on the platform/, file);
       const found = [...md.matchAll(/\bfrom: (["`][^"`]*@(?:example\.com|resend\.dev)>?["`])/g)].map((m) => m[1]);
       assert.equal(found.length, n, file);
       for (const f of found) {
