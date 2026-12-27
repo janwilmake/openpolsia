@@ -91,7 +91,9 @@ const frozenHosts = (c: any) =>
   }).length;
 let passed = 0;
 let failed = 0;
+// (OP_ONLY=<regex>: only those, while writing one)
 async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  if (process.env.OP_ONLY && !new RegExp(process.env.OP_ONLY).test(name)) return;
   try {
     await fn();
     passed++;
@@ -2350,6 +2352,72 @@ await smallJobTest("a background move whose catch-all switched, then nothing cou
   assert.equal([...c2.sql.exec("SELECT name FROM app WHERE name = 'big'")].length, 0);
 });
 
+for (const then of ["its freeze ended", "the target handed over, then back", "the target deleted"]) {
+  await smallJobTest(`a background move whose switch couldn't be read back, then ${then}: the new copy is off once the domains are back (never two live copies), and it goes on (review of #1022)`, async (w) => {
+    const { c1, c2 } = w.companies;
+    const { prepare } = w.env.DB;
+    DOMAINS_READ.waits = [1];
+    catchallOf(w, "big");
+    let blind = false;
+    w.stubs.set("outFinish", async () => ((blind = true), { error: "busy" }));
+    w.env.DB.prepare = (sql: string) => {
+      if (blind && /^SELECT 1 AS x FROM domain_catchall|^UPDATE domain_catchall/.test(sql)) throw new Error("D1_ERROR: Network connection lost.");
+      return prepare.call(w.env.DB, sql);
+    };
+    const disabled = (c: any) => ([...c.sql.exec("SELECT disabled_by FROM app WHERE name = 'big'")][0] as any)?.disabled_by;
+    const patch = (x: any) => c1.sql.exec("UPDATE app_move_job SET next_at = 0, state = ?", JSON.stringify({ ...JSON.parse(jobRow(w).state), ...x }));
+    const deps = { env: w.env, sql: c1.sql, companyId: "c1", src: (step: string, a: any = {}) => w.env.COMPANY_DO.get("c1").moveStep("c1", step, a) };
+    assert.equal((await w.move({ name: "big", withDomains: true })).body.started, true);
+    await runJob(w, { stop: () => blind });
+    assert.equal(disabled(c2), null, "live there");
+    // Not known for long: the old app's freeze is renewed, all its objects
+    patch({ frozenUntil: Date.now() + 60_000 });
+    const frozen = new Set<string>();
+    w.stubs.set("outFreezeSome", async (id, a) => {
+      for (const o of a.objects) frozen.add(o.name);
+      return realStep(w, id, "outFreezeSome", a);
+    });
+    await moveJobTick(deps as any);
+    const s = JSON.parse(jobRow(w).state);
+    assert.ok(s.switching && s.frozenUntil > Date.now() + 10 * 60_000, "read-only for longer");
+    assert.equal(frozen.size, ([...c1.sql.exec("SELECT COUNT(*) AS n FROM app_move_job_object")][0] as any).n);
+    if (then === "its freeze ended") {
+      patch({ frozenUntil: Date.now() - 1 });
+      await moveJobTick(deps as any);
+      assert.ok(JSON.parse(jobRow(w).state).frozenUntil < Date.now(), "it ended: what was written since is looked for again");
+    } else {
+      patch({ locksAt: 0 });
+      w.db.exec("PRAGMA foreign_keys = OFF");
+      w.db.exec(then === "the target deleted" ? "DELETE FROM company WHERE id = 'c2'" : "UPDATE company SET user_id = 'u9' WHERE id = 'c2'");
+      if (then === "the target deleted") w.db.exec("DELETE FROM domain_catchall");
+    }
+    blind = false;
+    w.stubs.delete("outFinish");
+    let at: any;
+    w.stubs.set("inUndoSwitch", async (id, a) => {
+      const r = await realStep(w, id, "inUndoSwitch", a);
+      at ??= { new: disabled(c2), zone: catchalls(w)[0]?.company_id };
+      return r;
+    });
+    let { job } = await runJob(w);
+    if (then === "the target deleted") {
+      assert.equal(job.status, "cancelled", job.last_error);
+      assert.equal(disabled(c1), null);
+      return;
+    }
+    assert.deepEqual(at, { new: "move", zone: "c1" });
+    if (then !== "its freeze ended") {
+      assert.equal(job.status, "paused", job.last_error);
+      assert.deepEqual([disabled(c1), disabled(c2)], [null, "move"], "only the old one runs");
+      w.db.exec("UPDATE company SET user_id = 'u1' WHERE id = 'c2'");
+      assert.equal((await w.move({ name: "big", withDomains: true })).error, false);
+      job = (await runJob(w)).job;
+    }
+    assert.equal(job.status, "done", job.last_error);
+    assert.deepEqual([catchalls(w)[0].company_id, disabled(c2)], ["c2", null]);
+  });
+}
+
 await smallJobTest("a background move cut off after its domains switched, before the old app went: the next step puts them back before it touches the copy, then moves", async (w) => {
   const { c1, c2 } = w.companies;
   const now = new Date().toISOString();
@@ -2539,6 +2607,9 @@ await smallJobTest("a move paused in its short pass begins that pass again when 
   assert.equal(paused.job.status, "paused", paused.job.last_error);
   // Written while it stood still
   for (const t of ["p1", "p2"]) await write(t);
+  // (The pass ends at the millisecond it begins: one written in that very
+  // millisecond comes with the pass after the switch)
+  await new Promise((r) => setTimeout(r, 5));
   let there: boolean | null = null;
   w.stubs.set("inEnable", async (id, a) => {
     there ??= ["p1", "p2"].every((t) => !!w.files.rows("c2").get(`c2/apps/big/production/f/${t}.txt`));

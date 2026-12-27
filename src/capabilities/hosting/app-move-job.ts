@@ -290,6 +290,8 @@ interface JobState {
   /** The switch's domains, recorded before they switch (a step cut off
    *  after it finds them here: finished, or switched back) */
   switching?: { domains: DomainMovePlan } | null;
+  /** The freeze renewed while that isn't known (holdFrozen) */
+  holding?: { rid: number; started: number } | null;
   fin?: { trashId: string; documentsTrashId?: string; lateRows?: string; readOnlySeconds: number } | null;
   /** The sign-ups the switch's step copied there (ids after lo, up to hi):
    *  only those go when it is undone (new ones made there stay) */
@@ -1058,7 +1060,11 @@ class Run {
     try {
       // A switch cut off is settled first, whatever is asked: until then
       // either copy may be the live one
-      if (this.state.switching) await this.settle("a switch was cut off");
+      if (this.state.switching)
+        await this.settle("a switch was cut off").catch(async (e) => {
+          await this.holdFrozen().catch(() => {});
+          throw e;
+        });
       this.cancelAsked();
       // Once a minute: both companies locked while it runs (let go when it
       // ends), the target still there (deleted: the job is cancelled, writes
@@ -1890,9 +1896,36 @@ class Run {
       await this.half(`${why} (${back.error})`);
       return "half";
     }
+    // Off there again, whatever comes next (a pause, a freeze that ended):
+    // never two live copies. Not there (its copy or its company went): fine
+    if (await this.d.env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?`).bind(this.r.to_company).first()) {
+      const off = await this.call("dst", "inUndoSwitch", { name: this.there, incarnation: this.params.targetIncarnation, tail: s.tail ?? null });
+      if (isErr(off) && !/isn't being moved here/.test(off.error)) throw new Error(`${why}, and the new copy couldn't be turned off (${off.error}): asked again`);
+    }
     s.switching = null;
+    s.holding = null;
     this.save();
     return "back";
+  }
+
+  /** While where a switch ended isn't known, the old app stays read-only:
+   *  its freeze renewed before it ends, a batch at a time. (One that ended
+   *  all the same: frozenUntil stays past, so all is checked again.) */
+  private async holdFrozen(): Promise<void> {
+    const s = this.state;
+    const L = MOVE_JOB_LIMITS;
+    if (!s.switching || !s.frozenUntil || (!s.holding && s.frozenUntil - Date.now() >= L.renewMs)) return;
+    s.holding ??= { rid: 0, started: Date.now() };
+    for (;;) {
+      const list = this.batch("1 = 1", s.holding.rid);
+      const fz = await this.call("src", "outFreezeSome", { name: this.params.name, incarnation: this.r.incarnation, objects: list.map(objOf), ms: L.freezeMs }, list.length * 3 + 1);
+      if (isErr(fz)) throw new Error(fz.error);
+      if (!list.length) break;
+      s.holding.rid = Number(list[list.length - 1].rid);
+      if (!this.left()) return;
+    }
+    if (Date.now() < s.frozenUntil) s.frozenUntil = s.holding.started + L.freezeMs;
+    s.holding = null;
   }
 
   private async switchOver(): Promise<boolean> {
