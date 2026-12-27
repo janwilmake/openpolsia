@@ -68,7 +68,7 @@ A bundle, profile or SHAKEN/STIR can be made as a draft (`draft: true`): checked
 - **A registration number is a must for toll-free** since 17 February 2026 (article 38266268244507), with the country and the register's name; only a `SOLE_PROPRIETOR` goes without. An optional trade name goes along as `DoingBusinessAs`.
 - **`OptInImageUrls`** takes the direct link to a public sign-up page too, not only an image (article 13264118705051; error 30476).
 - **The daily cap on the day of a fee.** Twilio's own trigger counts the whole `totalprice`, so a $15 fee can fire it; it fires once a day and we then see that it was a fee and don't stop the phone. For the rest of that day (UTC) only our check every 15 minutes guards the cap.
-- **STOP, START, HELP** are Twilio's own (its default opt-out handling). Consent: the page gives the words to agree to, the phone app's "Send a text" keeps how and when the person agreed, and sends a US number the confirming text first (the carriers are told so). The confirming text is claimed before it is sent, and goes again when it didn't arrive. It sends at most `textsPerDay` in 24 hours: who has the call log's secret link can send.
+- **STOP, START, HELP** are Twilio's own (its default opt-out handling). Consent: the page gives the words to agree to, the phone app's "Send a text" keeps how and when the person agreed, and sends a US number the confirming text first (the carriers are told so). The confirming text is claimed before it is sent, and goes again when it didn't arrive. A text is logged before it is sent, with the line's id in the address Twilio reports to, so a report that comes before the answer is kept; without an answer the log says "maybe sent", until Twilio's report settles it. It sends at most `textsPerDay` in 24 hours: who has the call log's secret link can send.
 - **Before approval** a text to a US number fails later, with code 30034 (local) or 30032 (toll-free); the phone app says why and emails the founder.
 
 ## Tools and recipe
@@ -82,13 +82,17 @@ Three tools, the same on both brands:
 Skill add-phone holds the template app. It does the following:
 
 - Forwards calls in opening hours to the founder's mobile. The founder hears "Call for <company>, press 1", so their own voicemail can't take the call.
-- Takes voicemail otherwise, and emails the transcript.
+- Takes voicemail otherwise. A voicemail is always emailed: with its text, or without it when it can't be written out within a few tries (about three minutes). Emails wait in an outbox (log.js) that is emptied only by a sent email: tried again every hour, several in one email, texts first. App email allows 10 an hour and 30 a day from this app to the company's owner or a member, 3 and 10 to any other address (`APP_MAIL_LIMITS`), so once a day's emails reach 8 in 10 (texts 9 in 10) of that, the next ones wait (80 minutes apart, or four hours with 3 and 10). A text is sent from Twilio's request itself, so it doesn't wait for a call that is being written out. A recording of 5 seconds or less without words isn't emailed.
+- Saves recordings as files: when a recording is there, the app's alarm fetches it from Twilio, writes it out with env.AI (Whisper; calls in the languages Nova-3 knows with Nova-3, each side apart), and saves `calls/<date>-<time>-<id>.mp3` and `.md` in env.FILES. Then it deletes Twilio's copy. readFile gives these files between untrusted markers, as every company file. A failure is tried five times, the last a day later (the daily AI limit is over then); a run that was cut off counts as a try.
+- Keeps the sound 30 days and the text until it is deleted; both are settings in config.js. Delete on the call log page removes the files, the text, the line and Twilio's copy (tried again until Twilio did it).
 - Emails incoming texts.
 - Sends a text to someone who agreed, and says why one didn't arrive.
 - Keeps a private call log page with recordings.
 - Offers "call me first": Twilio calls the founder, then bridges to the customer from the company number.
 
-Recording is off by default. When it is on, callers hear a notice. An AI receptionist comes later.
+Recording is off by default. When it is on, everyone on the call hears a notice first; that is a default the founder can change or turn off (they are responsible for the rules where they call).
+
+Costs: recording is in Twilio's usage (`PHONE_MARKUP_BPS`); writing out is the app's AI use (`USAGE_MARKUP_BPS`). Each carries our 10% once. An AI receptionist comes later.
 
 ## One-time setup (ours, not per company)
 

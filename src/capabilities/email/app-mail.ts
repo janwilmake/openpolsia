@@ -41,7 +41,8 @@
 //   company's first 7 days; over unpaidDaily only once money was received),
 //   per recipient (3 an hour, 10 a day: sign-up
 //   bombing; addresses compared by addressKey: no +tag, Gmail without
-//   dots), per company per minute, one company's share of the account's
+//   dots; 10 an hour and 30 a day only from the live app that answers the
+//   company's phone number to its owner or a member, phoneOwnAddress), per company per minute, one company's share of the account's
 //   daily volume, and 6 app emails a second for all companies (Resend's
 //   rate limit is the account's).
 //   Places are taken before the send and given back when it fails.
@@ -121,6 +122,10 @@ export const APP_MAIL_LIMITS = {
   /** Live email to one address from one company's apps */
   perRecipientHour: 3,
   perRecipientDay: 10,
+  /** ... from the app that answers the company's phone number, to the
+   *  company's owner or a member (phoneOwnAddress): their voicemails and texts */
+  ownPhoneHour: 10,
+  ownPhoneDay: 30,
   /** All companies' app email together, per second (a slot in D1; a send
    *  waits up to slotWaitMs for one). Resend's rate limit is per account
    *  (10 requests a second): the rest stays for sign-in and other platform
@@ -1182,6 +1187,30 @@ const SUPPRESS_TEXT: Record<string, string> = {
   unsubscribed: "the recipient unsubscribed"
 };
 
+/** Whether a live app's email to this address has the higher cap (ownPhoneHour,
+ *  ownPhoneDay): a phone number the company rents now goes to this app, and
+ *  the address is the verified one of the company's owner or of a member.
+ *  Such an address can be typed into a form of that app too: then that owner
+ *  or member gets at most ownPhoneDay from it. Nobody else ever gets more
+ *  than the ordinary cap. null: D1 couldn't be read (the ordinary cap). */
+async function phoneOwnAddress(db: D1Database, companyId: string, app: string, address: string): Promise<boolean | null> {
+  try {
+    const number = await db.prepare(`SELECT 1 AS x FROM phone_number WHERE company_id = ? AND app = ? AND released_at IS NULL LIMIT 1`).bind(companyId, app).first();
+    if (!number) return false;
+    const { results } = await db
+      .prepare(
+        `SELECT u.email FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?1 AND u.emailVerified = 1
+         UNION SELECT u.email FROM company_member m JOIN "user" u ON u.id = m.user_id WHERE m.company_id = ?1 AND u.emailVerified = 1 LIMIT 200`
+      )
+      .bind(companyId)
+      .all<{ email: string | null }>();
+    const key = addressKey(address);
+    return (results || []).some((r) => !!r.email && addressKey(singleAddress(r.email) || "") === key);
+  } catch {
+    return null;
+  }
+}
+
 /** What the company DO gives the app email (CompanyApps). */
 export interface AppMailHost {
   sql: any;
@@ -1525,6 +1554,7 @@ export class CompanyAppMail {
     }
     if (!facts) return refuse(fail(503, "application_error", "App email is unavailable right now. Try again in a minute."), "failed");
     const tier = await this.h.tier();
+    const ownPhone = env === "production" && (await phoneOwnAddress(this.h.env.DB, await this.h.companyId(), app, email.to));
 
     // Places, each taken synchronously and given back when the send fails
     const undo: (() => void)[] = [];
@@ -1553,8 +1583,15 @@ export class CompanyAppMail {
     // The per-minute and per-recipient caps (app_mail_rcpt: a row per send,
     // with its environment). Live counts live sends only, so testing a
     // preview never uses up live's places; a preview counts all, so nobody
-    // gets more than the caps from previews and live together
-    const scope = env === "preview" ? "" : " AND env = 'production'";
+    // gets more than the caps from previews and live together. A phone app's
+    // to the owner or a member are kept as 'phone': they count for that app's
+    // own higher cap, and don't use up the other apps' (a sign-in link)
+    const scope = env === "preview" ? "" : " AND env != 'preview'";
+    const scopeTo = env === "preview" || ownPhone ? scope : " AND env = 'production'";
+    const [perHour, perDay] = ownPhone ? [APP_MAIL_LIMITS.ownPhoneHour, APP_MAIL_LIMITS.ownPhoneDay] : [APP_MAIL_LIMITS.perRecipientHour, APP_MAIL_LIMITS.perRecipientDay];
+    // (The phone app paces its emails by it, and keeps the one it knows when it
+    // isn't there: skills/add-phone/template-log.md)
+    const limitHeader: Record<string, string> = ownPhone === null ? {} : { "OpenPolsia-Recipient-Limit": `${perHour} an hour, ${perDay} a day` };
     // One company's email per minute
     const perMinute = young ? APP_MAIL_LIMITS.companyPerMinuteYoung : APP_MAIL_LIMITS.companyPerMinute;
     const lastMinute = Number(([...this.sql.exec(`SELECT COUNT(*) AS n FROM app_mail_rcpt WHERE at > ?${scope}`, now - 60_000)][0] as any)?.n) || 0;
@@ -1563,13 +1600,13 @@ export class CompanyAppMail {
       return refuse(fail(429, "rate_limit_exceeded", `This company's apps sent ${lastMinute} emails in the last minute: at most ${perMinute} a minute. Try again in a minute.`, { "retry-after": "60" }));
     }
     const key = addressKey(email.to);
-    const count = (since: number) => Number(([...this.sql.exec(`SELECT COUNT(*) AS n FROM app_mail_rcpt WHERE address = ? AND at > ?${scope}`, key, since)][0] as any)?.n) || 0;
+    const count = (since: number) => Number(([...this.sql.exec(`SELECT COUNT(*) AS n FROM app_mail_rcpt WHERE address = ? AND at > ?${scopeTo}`, key, since)][0] as any)?.n) || 0;
     const hour = count(now - 3600_000);
     const day = count(now - DAY_MS);
-    if (hour >= APP_MAIL_LIMITS.perRecipientHour || day >= APP_MAIL_LIMITS.perRecipientDay) {
+    if (hour >= perHour || day >= perDay) {
       giveBack();
       return refuse(
-        fail(429, "rate_limit_exceeded", `${email.to} already got ${hour >= APP_MAIL_LIMITS.perRecipientHour ? `${hour} emails in the last hour` : `${day} emails in the last day`} from this company's apps: at most ${APP_MAIL_LIMITS.perRecipientHour} an hour and ${APP_MAIL_LIMITS.perRecipientDay} a day per recipient.`)
+        fail(429, "rate_limit_exceeded", `${email.to} already got ${hour >= perHour ? `${hour} emails in the last hour` : `${day} emails in the last day`} from this company's apps: at most ${perHour} an hour and ${perDay} a day per recipient.`, limitHeader)
       );
     }
     // Who was mailed, for the bounce and complaint rates
@@ -1579,7 +1616,7 @@ export class CompanyAppMail {
       if (was === undefined) this.sql.exec("DELETE FROM app_mail_person WHERE address = ? AND at = ?", key, now);
       else this.sql.exec("UPDATE app_mail_person SET at = ? WHERE address = ? AND at = ?", was, key, now);
     });
-    const rid = ([...this.sql.exec("INSERT INTO app_mail_rcpt (address, at, env) VALUES (?, ?, ?) RETURNING rowid AS r", key, now, env)][0] as { r: number }).r;
+    const rid = ([...this.sql.exec("INSERT INTO app_mail_rcpt (address, at, env) VALUES (?, ?, ?) RETURNING rowid AS r", key, now, ownPhone ? "phone" : env)][0] as { r: number }).r;
     undo.push(() => this.sql.exec("DELETE FROM app_mail_rcpt WHERE rowid = ?", rid));
 
     const companyId = await this.h.companyId();
@@ -1665,7 +1702,8 @@ export class CompanyAppMail {
       body: { id: r.id },
       headers: {
         ...(rewritten.length ? { "OpenPolsia-Rewritten": rewritten.join(", ") } : {}),
-        "OpenPolsia-From": identity.address
+        "OpenPolsia-From": identity.address,
+        ...limitHeader
       }
     };
   }

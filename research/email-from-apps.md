@@ -65,7 +65,7 @@ Safety, limits, from-address, suppression, logs and test mode are the same work 
 
 **Limits** (reserved before the send, given back on failure, like `reserveMailQuota`):
 - Per company per day, app mail separate from the AI's 20: free 50, paid 500 (`mail_quota` kind `app_mail`).
-- Per recipient per company: 3 an hour, 10 a day. Stops sign-up bombing (a bot typing someone else's address into a sign-up form).
+- Per recipient per company: 3 an hour, 10 a day. Stops sign-up bombing (a bot typing someone else's address into a sign-up form). The one exception: 10 an hour, 30 a day from the live app that a phone number of the company goes to, to the verified address of its owner or a member (their voicemails and texts). Such an address can also be typed into a form of that app, if it has one: then that owner or member gets at most 30 a day from it instead of 10. Nobody else ever gets more than 3 and 10. The answer names the limit that counted (`OpenPolsia-Recipient-Limit`), except on a repeated Idempotency-Key and when D1 couldn't be read.
 - New companies: half the daily limit for the first 7 days.
 - Billing: new metric `emails` in `USAGE_METRICS`/`USAGE_PRICES` (src/usage.ts), $1 per 1,000, via `usageBuffer` in the gateway; the $20 cap is 20,000 emails, far above the daily limit.
 
@@ -94,7 +94,7 @@ As designed above, with Jan's decisions. Code: src/app-mail.ts (all of it, with 
 |---|---|---|
 | Per company, live, per UTC day | 500 paid, 50 free; half in the company's first 7 days; at most 100 until money was received (a saved card or a trial isn't enough) | 429 `daily_quota_exceeded` |
 | One company's share | at most 25% of the account's average daily volume over 7 days, but always 500 a day | 429 `daily_quota_exceeded` |
-| Per recipient (per company) | 3 an hour, 10 a day; addresses compared lowercase, without `+tag`, Gmail without dots (googlemail.com = gmail.com) | 429 `rate_limit_exceeded` |
+| Per recipient (per company) | 3 an hour, 10 a day (the phone app to the owner or a member: 10 and 30, counted apart from the other apps'); addresses compared lowercase, without `+tag`, Gmail without dots (googlemail.com = gmail.com) | 429 `rate_limit_exceeded` |
 | Per company per minute | 6 (3 in the company's first 7 days) | 429 `rate_limit_exceeded` |
 | All companies' app email | 6 a second (D1 slots; a send waits up to 5 s for one), so platform mail keeps the rest of Resend's 10/s | 429, Retry-After 5; a 429 from Resend is tried once more after 1 s (platform mail too) |
 | Outgoing requests | every app-mail call counts toward the app's daily fetch cap | 429 |
