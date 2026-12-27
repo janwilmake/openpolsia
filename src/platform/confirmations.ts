@@ -159,6 +159,17 @@ export async function settleConfirmation(db: D1Database, id: string, result: str
   await db.prepare(`UPDATE confirmation SET result = ?, status = CASE WHEN ? THEN 'failed' ELSE status END WHERE id = ?`).bind(result.slice(0, 500), failed ? 1 : 0, id).run();
 }
 
+/** A card was decided, and this is what came of it: the truth for its entry,
+ *  also over another click's claim that didn't get through (no result), or
+ *  id's own */
+export async function settleCard(db: D1Database, companyId: string, cardId: string, status: "approved" | "declined", result: string, id: string | null): Promise<void> {
+  await db
+    .prepare(`UPDATE confirmation SET status = ?1, result = ?2, decided_at = CASE WHEN status = 'pending' THEN ?3 ELSE decided_at END WHERE company_id = ?4 AND card_id = ?5 AND (status = 'pending' OR result IS NULL OR id = ?6)`)
+    .bind(status, result.slice(0, 500), Date.now(), companyId, cardId, id)
+    .run()
+    .catch(() => {});
+}
+
 /** A card decided elsewhere (its confirm link, a reject in the chat): its
  *  inbox entry closes. */
 export async function closeCardConfirmation(db: D1Database, companyId: string, cardId: string, status: "approved" | "declined" | "done", result?: string): Promise<void> {

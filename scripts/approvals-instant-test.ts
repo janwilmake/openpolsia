@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { approvalsWorld, SECRET } from "./approvals-fakes";
 import { stepupFor } from "./stepup-fake";
+import { settleCard } from "../src/platform/confirmations";
 import { postsWaiting } from "../src/capabilities/social/post-approval";
 
 let passed = 0;
@@ -208,7 +209,8 @@ await test("the click's own outcome counts: decided, whatever its row says by th
   const own = await answer(send(w, id, f));
   assert.deepEqual([own.state, own.was], ["done", "approved"]);
   assert.match(own.html!, /status\/9"/);
-  assert.equal(rowOf(w, id).status, "done");
+  assert.equal(rowOf(w, id).status, "approved", "its true status");
+  w.main.prepare(`UPDATE confirmation SET status = 'done' WHERE id = ?`).run(id);
   assert.match((await state(w, id)).html!, /status\/9"/);
   const two = await w.post("acme", "Two");
   const g = { decision: "approve", ...fieldsOf(await list(w), two) };
@@ -243,6 +245,60 @@ await test("a company that can't be read now: its refund request stays, says so,
   assert.deepEqual([refund, post].map((x) => rowOf(w, x).status), ["pending", "pending"]);
   w.down.clear();
   assert.match(await list(w), /Refund 5 euro/);
+});
+
+await test("declined here while a yes from elsewhere is posting it: running, never 'declined'; the row ends as what happened", async () => {
+  const w = world();
+  const id = await w.post("acme", "Both");
+  const f = fieldsOf(await list(w), id);
+  w.publish = async () => (await sleep(400), { url: "https://x.com/acme/status/4" });
+  const [real, card] = [w.objects.acme.mcpLinkCardDecision, rowOf(w, id).card_id];
+  // The card still waits when the ✕ is taken up; the yes gets to it first
+  let yes: any;
+  w.objects.acme.mcpLinkCardDecision = async (...a: any[]) => {
+    yes = real({}, card, "approve", "owner@example.com", "chat", f.seen, false, "u1");
+    while (w.objects.acme.sql.exec("SELECT status FROM card WHERE id = ?", card)[0].status !== "sending") await sleep(5);
+    return real(...a);
+  };
+  assert.deepEqual(await answer(send(w, id, { decision: "reject" })), { state: "running" });
+  assert.deepEqual([rowOf(w, id).status, rowOf(w, id).result], ["declined", null]);
+  assert.equal((await yes).status, 200);
+  await settleCard(w.env.DB, "acme", card, "approved", "Posted on X: https://x.com/acme/status/4", null);
+  const now = await state(w, id);
+  assert.deepEqual([now.state, now.was], ["done", "approved"]);
+  assert.match(now.html!, /status\/4"/);
+  // Two clicks on /approvals, the first one listed again after it took long: the one that posts writes its own status
+  w.objects.acme.mcpLinkCardDecision = real;
+  const two = await w.post("acme", "Slow");
+  const g = fieldsOf(await list(w), two);
+  w.lag.claim = 100;
+  const first = answer(send(w, two, { decision: "approve", ...g }));
+  await sleep(150);
+  w.main.prepare(`UPDATE confirmation SET status = 'declined' WHERE id = ?`).run(two);
+  assert.equal((await first).was, "approved");
+  assert.equal(rowOf(w, two).status, "approved");
+  // Its card is gone: nothing was decided
+  const three = await w.post("acme", "Gone");
+  w.objects.acme.sql.exec("DELETE FROM card WHERE id = ?", rowOf(w, three).card_id);
+  w.main.prepare(`UPDATE confirmation SET status = 'approved', decided_at = ? WHERE id = ?`).run(Date.now() - 60_000, three);
+  await state(w, three);
+  await sleep(5);
+  assert.equal((await state(w, three)).state, "gone");
+});
+
+await test("a company whose object never answers holds nothing up: the others show after a few seconds, its own request stays, also when it only has an old claim", async () => {
+  const w = world();
+  w.company("gamma", "Gamma");
+  const refund = w.stripe("acme", "Refund 5 euro", 2);
+  const post = await w.post("acme", "Hello");
+  await w.post("beta", "Fine");
+  const old = await w.post("gamma", "Old claim");
+  w.main.prepare(`UPDATE confirmation SET status = 'approved', decided_at = ? WHERE id = ?`).run(Date.now() - 60_000, old);
+  w.silent.add("acme").add("gamma");
+  const html = await Promise.race([list(w), sleep(6000).then(() => "never")]);
+  assert.match(html, /Fine/);
+  for (const id of [refund, post]) assert.ok(html.includes(`id="${id}"`));
+  assert.deepEqual([refund, post, old].map((x) => rowOf(w, x).status), ["pending", "pending", "approved"]);
 });
 
 await test("asking changes nothing; live money keeps its own page: only Review, in the list and in the answer; without the script's header everything is a page as before", async () => {
@@ -569,6 +625,11 @@ if (!CHROME) {
         await until(`localStorage.getItem('approvals')==='[]'`);
         assert.equal(await runs(), "");
         assert.equal(await js(SHOWN), "Mine");
+        // Kept for days, and it still waits: known at once
+        await js(`localStorage.setItem('approvals',JSON.stringify([[document.querySelector('.c').id,false,Date.now()-864e5]]))`);
+        await open(`${s.origin}/approvals`);
+        await until(`document.querySelector('.c .failed')`);
+        assert.equal(await js(`document.querySelector('.c .failed').textContent`), "Not done. Try again.");
       } finally {
         s.close();
       }

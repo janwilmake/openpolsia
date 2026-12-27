@@ -130,7 +130,7 @@ if(of(now)===of(c)){c.querySelector('.msg').replaceWith(now.querySelector('.msg'
 // Still running when the page was left: what came of it
 saved().forEach(function(x){if(!x||typeof x[0]!=='string')return;
 var c=document.getElementById(x[0]),now=Date.now(),j=jobs[x[0]]={id:x[0],no:!!x[1],old:true,sent:+x[2]||now,title:c?c.querySelector('h2').textContent:'The last one'};
-// (it may have left just before the page did)
-j.at=Math.max(j.sent,now-OVER/2);if(c&&deck.contains(c)){j.card=c;leave(c)}read(j)});
+// (it may have left just before the page did; not one of long ago)
+j.at=now-j.sent>10*OVER?j.sent:Math.max(j.sent,now-OVER/2);if(c&&deck.contains(c)){j.card=c;leave(c)}read(j)});
 paint();
 })();`;

@@ -31,6 +31,8 @@ export function approvalsWorld() {
     lag: { d1: 0, object: 0, claim: 0 },
     /** The companies whose object can't be reached now */
     down: new Set<string>(),
+    /** ... and those whose object never answers */
+    silent: new Set<string>(),
     calls: { d1: 0, object: 0 },
     signedIn: true,
     /** What a network does with a post, by its text */
@@ -89,6 +91,7 @@ export function approvalsWorld() {
     const rpc = <A extends any[], T>(f: (...a: A) => Promise<T> | T) => async (...a: A): Promise<T> => {
       w.calls.object++;
       if (w.lag.object) await sleep(w.lag.object);
+      if (w.silent.has(id)) await new Promise(() => {});
       if (w.down.has(id)) throw new Error("the object can't be reached");
       return f(...a);
     };

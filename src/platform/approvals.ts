@@ -96,9 +96,16 @@ const POSTS_SHOWN = 20;
 
 type Rows = Awaited<ReturnType<typeof inboxRows>>;
 
+/** A read of a company's object, READ_MS at most: one that never answers doesn't hold up the list */
+const READ_MS = 4000;
+function soon<T>(read: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  return Promise.race([read, new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error("no answer in time")), READ_MS)))]).finally(() => clearTimeout(timer));
+}
+
 /** The open cards of a row's company; null: not read, which says nothing about any of them */
 const openCards = (env: Env, r: { company_id: string; company_slug: string | null; company_name: string | null }): Promise<Card[] | null> =>
-  (companyDo(env, r.company_id) as unknown as CardsStub).mcpAppData({ id: r.company_id, slug: r.company_slug || "", name: r.company_name || "" }, "cards").then(
+  soon((companyDo(env, r.company_id) as unknown as CardsStub).mcpAppData({ id: r.company_id, slug: r.company_slug || "", name: r.company_name || "" }, "cards")).then(
     (x) => x.cards,
     (e) => (console.error("cards not read", String(e).slice(0, 120)), null)
   );
@@ -140,7 +147,7 @@ async function posts(env: Env, userId: string, origin: string, rows: Rows): Prom
       try {
         const ref = { id: r.company_id, slug: r.company_slug || "", name: r.company_name };
         const stub = companyDo(env, r.company_id) as unknown as CardsStub;
-        const now = await stub.mcpPostSeen(ref, String(r.card_id));
+        const now = await soon(stub.mcpPostSeen(ref, String(r.card_id)));
         if (!now) {
           await closeCardConfirmation(env.DB, r.company_id, String(r.card_id), "done");
           return null;
@@ -353,7 +360,8 @@ async function answerJson(request: Request, env: Env, url: URL, userId: string, 
     const gate = item.post || item.review || (await hasStepup(request, env, userId)) ? null : await stepupGate(env, userId, url, INBOX_PATH, null, Date.now(), true);
     return noStoreJson({ state: "waiting", why, ...(row.decided_at ? { tried: Date.now() - row.decided_at } : {}), card: cardHTML(item, { left: 1, n: 0, next: "", later: id, banner: gate && !gate.script ? gate.banner : "", window: !!gate?.script, now: Date.now() }) });
   }
-  if (r?.status !== 200 && row.status === "approved" && row.result === null) {
+  // (declined too: the claim says what was asked, not that the card let it)
+  if (r?.status !== 200 && (row.status === "approved" || row.status === "declined") && row.result === null) {
     if (!(await noResult(env, row))) return noStoreJson({ state: "running" });
     Object.assign(row, { result: "No answer came back: check whether it happened before you ask again.", status: "failed" });
   }
@@ -394,7 +402,8 @@ async function approvals(request: Request, env: Env, url: URL, auth: Auth, ctx: 
       inboxRows(env.DB, user.id).then((rows) => items(env, rows)),
       postRows(env.DB, user.id).then(async (rows) => {
         const claimed = rows.filter((r) => r.status !== "pending");
-        return posts(env, user.id, url.origin, [...rows.filter((r) => r.status === "pending"), ...(claimed.length ? await cutOff(env, claimed) : [])]);
+        const show = (l: Rows) => posts(env, user.id, url.origin, l);
+        return (await Promise.all([show(rows.filter((r) => r.status === "pending")), claimed.length ? cutOff(env, claimed).then(show) : []])).flat();
       }),
       offer
     ]);

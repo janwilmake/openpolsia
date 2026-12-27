@@ -121,7 +121,8 @@ export async function postsWaiting(db: D1Database, companyId: string, sql: any):
   const cameOf = (id: string) => {
     const c = [...sql.exec("SELECT status, result FROM card WHERE id = ?", id)][0] as { status: string; result: string | null } | undefined;
     if (c?.status === "pending" || c?.status === "sending") return [];
-    return [c?.status === "rejected" ? settle.bind("declined", "declined", companyId, id) : settle.bind(c ? "approved" : "done", (c?.result || (c?.status === "scheduled" ? "Scheduled." : c ? "Done." : "Its card is gone.")).slice(0, 500), companyId, id)];
+    if (!c) return [settle.bind("done", null, companyId, id)];
+    return [c.status === "rejected" ? settle.bind("declined", "declined", companyId, id) : settle.bind("approved", (c.result || (c.status === "scheduled" ? "Scheduled." : "Done.")).slice(0, 500), companyId, id)];
   };
   const run = [
     ...cards.filter((c) => !listed.has(c.id)).map((c) => add.bind("cf_" + b64url(crypto.getRandomValues(new Uint8Array(12))), companyId, c.id, Date.parse(c.created_at) || Date.now(), cut)),

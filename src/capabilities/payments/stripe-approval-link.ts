@@ -69,7 +69,7 @@ import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML, liveApprovalPageHT
 import { adsApprovalPageHTML, adsApprovalView, checkApproval, recordApproval } from "../ads/ads-approval";
 import { snapshotLanding } from "../ads/ads-landing";
 import { selfFetch } from "../../platform/self-fetch";
-import { cardConfirmationId, closeCardConfirmation, inboxLine, indexCard, settleConfirmation } from "../../platform/confirmations";
+import { cardConfirmationId, closeCardConfirmation, inboxLine, indexCard, settleCard } from "../../platform/confirmations";
 import { hasStepup, stepupGate, useStepup, verifyHref, withBothSites, withPageScript } from "../../platform/stepup";
 import { ADS_CAMPAIGN_ACTION } from "../ads/ads-const";
 import { STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, STRIPE_OWNER_ACCOUNT_ACTION, STRIPE_SHARED_LINK_ACTION, amountShown, refundedId, heldParams, oneLine } from "./stripe-tools";
@@ -442,9 +442,7 @@ async function approvalPageOf(request: Request, env: Env, url: URL, src: Approva
   if (decided) {
     // (always a result: a decided row without one is still running, confirmations.ts CLAIM_MS)
     const [as, result] = decision === "approve" ? (["approved", String(out.body.card!.result || "Done.")] as const) : (["declined", "declined"] as const);
-    await closeCardConfirmation(env.DB, company.id, link.card_id, as, result.slice(0, 300));
-    // From the inbox its row is claimed already: only what came of it is new (approvals.ts answerJson waits for that)
-    if (inbox) await settleConfirmation(env.DB, source.confirmation, result).catch(() => {});
+    await settleCard(env.DB, company.id, link.card_id, as, result, "confirmation" in source ? source.confirmation : null);
   }
   // Not decided (Stripe refused, say): it waits in the inbox again, to try once more
   else await reopen(null);
