@@ -8,7 +8,7 @@
 // - the money: held, charged once at our price, also when our server goes;
 // - the recipe, deployed: answers, falls back, calls out, the log, the email.
 // OpenAI, Twilio and Resend are pretended: any other request fails.
-// Run: node scripts/check.mjs phone-ai
+// Run: node scripts/check.mjs phone
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
