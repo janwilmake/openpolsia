@@ -13,7 +13,7 @@ import { escapeHtml, type Env } from "../../platform/types";
 import type { Auth } from "../../platform/auth";
 import { companyWithRole } from "../../platform/members";
 import { hostBlockReason, readCapped as readBody } from "../../platform/net-guard";
-import { onPlatformDomain, onSitesDomain } from "../../platform/hosts";
+import { isPlatformApex, onSitesDomain } from "../../platform/hosts";
 import { selfFetch } from "../../platform/self-fetch";
 import { signInRedirect } from "../../platform/sign-in";
 import { readCapped } from "../../mcp/mcp-secret";
@@ -123,7 +123,7 @@ export async function handleTextingPage(request: Request, env: Env, ctx: Executi
 
 // ---------- The pages the carriers will open ----------
 
-/** A page as anyone sees it: ours served in-process, others over the internet (public hosts only). */
+/** A page as anyone sees it, without a cookie: ours (also our own company's, on the brand's site) served in-process, others over the internet (public hosts only). */
 export async function readPage(env: Env, ctx: ExecutionContext, address: string): Promise<{ text: string } | { why: string }> {
   let u = new URL(address);
   const self = selfFetch(env, ctx);
@@ -131,8 +131,8 @@ export async function readPage(env: Env, ctx: ExecutionContext, address: string)
     for (let hop = 0; hop < 4; hop++) {
       const host = u.hostname.toLowerCase();
       if (u.protocol !== "https:" || u.port) return { why: "no https" };
-      const own = onSitesDomain(host) || !!(await env.DB.prepare(`SELECT 1 AS x FROM custom_domain WHERE hostname = ? AND verified_at IS NOT NULL LIMIT 1`).bind(host).first().catch(() => null));
-      if (onPlatformDomain(host) || (!own && hostBlockReason(host))) return { why: "not a public website" };
+      const own = onSitesDomain(host) || isPlatformApex(host) || !!(await env.DB.prepare(`SELECT 1 AS x FROM custom_domain WHERE hostname = ? AND verified_at IS NOT NULL LIMIT 1`).bind(host).first().catch(() => null));
+      if (!own && hostBlockReason(host)) return { why: "not a public website" };
       if (own && !self) return { text: "" };
       const req = new Request(u.toString(), { headers: { accept: "text/html,*/*" }, redirect: "manual", signal: AbortSignal.timeout(10_000) });
       const res = own ? await self!(req) : await fetch(req);

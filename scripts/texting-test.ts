@@ -15,10 +15,11 @@ import type { PhoneEnv } from "../src/capabilities/phone/phone";
 import { phoneCompliance } from "../src/capabilities/phone/phone-compliance";
 import { PHONE_AUTH_NAME, PHONE_KEY_NAME } from "../src/capabilities/phone/phone-keys";
 import { switchPhone } from "../src/capabilities/phone/phone-move";
-import { handleTextingPage } from "../src/capabilities/phone/texting-page";
+import { handleTextingPage, readPage } from "../src/capabilities/phone/texting-page";
 import { advanceTexting, brandNumber, draftTexts, factsOf, quoteTexting, readFacts, readTexts, rejection, routeFor, startTexting, textingTick, tollfreeAuthority, TEXTING_FEES, type Facts } from "../src/capabilities/phone/texting";
 import { textingLine, textingRow } from "../src/capabilities/phone/texting-line";
 import { seal } from "../src/platform/secrets";
+import { setSelfHandler } from "../src/platform/self-fetch";
 import { setPaid } from "./paid-fixture";
 
 let passed = 0;
@@ -577,6 +578,20 @@ await test("the page, from the form to the yes: wrong answers named and kept, pa
   assert.match(ai.page, /\/texting\/register\?company=c1$/);
   assert.match(ai.texting, /step 3 of 3/);
   assert.match(((await phoneCompliance(env, "c1", "status", {})) as any).texting, /step 3 of 3/);
+});
+
+await test("the pages are read as anyone sees them: our own hosts in-process and without a cookie, never a private address, also after a redirect", async () => {
+  const { env } = await company();
+  const got: Request[] = [];
+  setSelfHandler(async (r) => {
+    got.push(r);
+    return new URL(r.url).pathname === "/to" ? new Response(null, { status: 302, headers: { location: "https://169.254.169.254/x" } }) : new Response("<p>Privacy</p>", { headers: { "content-type": "text/html" } });
+  });
+  assert.ok("text" in (await readPage(env as any, ctx, "https://firmkit.ai/privacy")), "our own company's pages");
+  assert.equal(got[0].headers.get("cookie"), null);
+  assert.deepEqual(await readPage(env as any, ctx, "https://firmkit.ai/to"), { why: "not a public website" });
+  assert.deepEqual(await readPage(env as any, ctx, "https://admin.firmkit.ai/"), { why: "not a public website" });
+  assert.equal(got.length, 2);
 });
 
 await test("a privacy page without the words: said, not refused", async () => {
