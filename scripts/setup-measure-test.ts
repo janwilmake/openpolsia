@@ -254,9 +254,20 @@ await test("the daily job: the type's default recorded as 'default', done_at onc
   assert.deepEqual([one("c2", "phone").source, one("c2", "phone").planned_at, one("c2", "phone").position], ["routine", at(1), 1]);
   assert.deepEqual([one("c2", "booking").source, one("c2", "booking").planned_at, one("c2", "booking").removed_at], ["routine", at(0), null]);
   assert.ok(rowsOf("c2").filter((r) => r.item !== "phone" && r.item !== "booking").every((r) => r.removed_at === at(-3) && r.source === "default"), "the default's other items left the plan");
+  // socials: done by its channels, as the plan's line says (not by any account that works); first-customer: a live payment kept
+  main.exec(`UPDATE "company" SET setup_plan = '[{"item":"socials","channels":[{"channel":"instagram","need":"company"}]},{"item":"first-customer"}]' WHERE id = 'c2'`);
+  put("founder_step", { user_id: "u2", milestones: "{}", companies: JSON.stringify({ c2: { m: { posted: at(1) } } }), updated_at: at(0) });
+  put("social_account", { company_id: "user:u2", network: "x", account_id: "x2", account_key: "k", owner_kind: "user", connected_at: at(2), updated_at: at(2) });
+  await measureSetup({ DB }, { now: NOW + 3 * DAY });
+  assert.deepEqual([one("c2", "socials").done_at, one("c2", "first-customer").done_at], [null, null], "a personal X is no Instagram of the salon's");
+  put("social_account", { company_id: "c2", network: "instagram", account_id: "ig2", account_key: "k2", connected_at: at(2), updated_at: at(2) });
+  put("stripe_charge", { charge_id: "chc2", company_id: "c2", mode: "live", currency: "eur", captured: 500, created_at: at(1), updated_at: at(1) });
+  await measureSetup({ DB }, { now: NOW + 3 * DAY });
+  assert.deepEqual([one("c2", "socials").done_at, one("c2", "first-customer").done_at], [at(-3), at(-3)]);
+  main.exec(`DELETE FROM stripe_charge; DELETE FROM social_account; DELETE FROM founder_step; DELETE FROM setup_item WHERE company_id = 'c2' AND item = 'first-customer'; UPDATE "company" SET setup_plan = '[{"item":"phone"},{"item":"booking"}]' WHERE id = 'c2'; UPDATE setup_item SET done_at = NULL, removed_at = '${at(-3)}' WHERE company_id = 'c2' AND item = 'socials'; UPDATE setup_item SET removed_at = NULL WHERE company_id = 'c2' AND item IN ('phone', 'booking')`);
   // At most limit companies a run, the ones used last
   assert.equal((await measureSetup({ DB }, { now: NOW + 3 * DAY, limit: 1 }))!.capped, true);
-  // The facts are D1's only: privacy, mobile-app and newsletter never done here
+  // The facts are D1's only: privacy, mobile-app, newsletter and fix never done here
   assert.ok(!readFileSync(join(ROOT, "src/platform/setup-measure.ts"), "utf8").match(/readSetupFacts\([^)]*object/), "readSetupFacts without the object");
 });
 

@@ -89,10 +89,12 @@ export interface ObjectSetupFacts {
   installable: boolean;
   /** A newsletter card: approved (sent), or waiting for approval (made) */
   newsletter: "sent" | "made" | null;
+  /** How its live apps did these HEALTH_DAYS days (appHealth); null: no live app, or not read */
+  health: "ok" | "errors" | "jobs" | "new" | "quiet" | null;
 }
 
 /** The setup plan's facts, in the company's object (company-do.ts setupFacts) */
-export function companySetupFacts(sql: Sql): ObjectSetupFacts {
+export function companySetupFacts(sql: Sql, now = Date.now()): ObjectSetupFacts {
   const any = (q: string) => {
     try {
       return sql.exec(q).toArray().length > 0;
@@ -106,8 +108,53 @@ export function companySetupFacts(sql: Sql): ObjectSetupFacts {
     // A document's title is its path: privacy-statement.md, Privacyverklaring.md, legal/privacy.md
     privacy: any("SELECT 1 FROM document WHERE lower(title) LIKE '%privacy%' LIMIT 1") || any(`SELECT 1 ${live} v.files LIKE '%privacy%' LIMIT 1`),
     installable: any(`SELECT 1 ${live} v.files LIKE '%manifest.webmanifest%' LIMIT 1`),
-    newsletter: any("SELECT 1 FROM card WHERE kind = 'newsletter' AND status NOT IN ('pending', 'rejected') LIMIT 1") ? "sent" : any("SELECT 1 FROM card WHERE kind = 'newsletter' AND status = 'pending' LIMIT 1") ? "made" : null
+    newsletter: any("SELECT 1 FROM card WHERE kind = 'newsletter' AND status NOT IN ('pending', 'rejected') LIMIT 1") ? "sent" : any("SELECT 1 FROM card WHERE kind = 'newsletter' AND status = 'pending' LIMIT 1") ? "made" : null,
+    health: appHealth(sql, now)
   };
+}
+
+/** The days a server error counts, today included */
+const HEALTH_DAYS = 7;
+
+/** Whether something is broken for visitors now, from what is counted
+ *  already (analytics.ts an_day per app and day; app-crons.ts's runs), for
+ *  the live apps not turned off, production only:
+ *  - errors: a person got a server error (e5; crawlers' and scanners' don't
+ *    count) and no newer version went live since that day;
+ *  - jobs: a scheduled job's last finished run failed;
+ *  - new: errors, then a version put live that day or later: too early to say;
+ *  - quiet: nobody came, so no errors says nothing;
+ *  - ok: people came, and none of these.
+ *  A read that fails is null (not known), never ok. */
+function appHealth(sql: Sql, now: number): ObjectSetupFacts["health"] {
+  const live = "app a JOIN app_version v ON v.id = a.production_version WHERE a.disabled_at IS NULL";
+  const rows = (q: string, ...b: unknown[]) => {
+    try {
+      return sql.exec(q, ...b).toArray() as Record<string, unknown>[];
+    } catch (e) {
+      if (/no such table/i.test(String((e as Error)?.message ?? e))) return [];
+      throw e;
+    }
+  };
+  try {
+    if (!rows(`SELECT 1 FROM ${live} LIMIT 1`).length) return null;
+    const since = new Date(now - (HEALTH_DAYS - 1) * 86400_000).toISOString().slice(0, 10);
+    const days = rows(
+      `SELECT MAX(d.views + d.forms + d.api > 0) AS came, MAX(d.e5 > 0) AS failed, MAX(d.e5 > 0 AND substr(v.created_at, 1, 10) < d.day) AS still
+       FROM an_day d JOIN app a ON a.name = d.app JOIN app_version v ON v.id = a.production_version WHERE a.disabled_at IS NULL AND d.env = 'production' AND d.day >= ?`,
+      since
+    )[0];
+    if (days?.still) return "errors";
+    const jobs = rows(
+      `SELECT 1 FROM app_cron c JOIN app a ON a.name = c.app WHERE a.disabled_at IS NULL AND a.production_version IS NOT NULL
+         AND (SELECT r.ok FROM app_cron_run r WHERE r.app = c.app AND r.name = c.name AND r.env = 'production' AND r.ok IS NOT NULL ORDER BY r.started_at DESC LIMIT 1) = 0 LIMIT 1`
+    );
+    if (jobs.length) return "jobs";
+    return days?.failed ? "new" : days?.came ? "ok" : "quiet";
+  } catch (e) {
+    console.error("setup facts: the apps' errors not read", String((e as Error)?.message || e).slice(0, 120));
+    return null;
+  }
 }
 
 /** The source of a founder's first grant. */
