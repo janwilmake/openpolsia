@@ -49,7 +49,7 @@ import type { AppEnv, HostSpec, SandboxCode, Tier } from "./app-serve";
 import type { CompanyApps } from "./apps";
 import type { AppHostStub } from "./app-host";
 import type { AccountSecrets } from "../../platform/secrets";
-import { companyDo } from "../../platform/company-region";
+import { late } from "../../late";
 
 /** What a move may take at once: the objects' data (their last reported
  *  sizes), objects, a page between the DOs, the freeze. */
@@ -339,15 +339,6 @@ export class MoveIn {
     return [...this.p.sql.exec("SELECT * FROM app_move_in WHERE app = ? AND incarnation = ?", a.name, a.created_at)][0] as any;
   }
 
-  /** The numbers or an own domain go to the app here: it is the one in use */
-  private async inUse(name: string): Promise<boolean> {
-    return !!(await this.p.env.DB.prepare(
-      `SELECT 1 AS x FROM phone_number WHERE company_id = ?1 AND app = ?2 AND released_at IS NULL UNION ALL SELECT 1 FROM custom_domain WHERE company_id = ?1 AND app_name = ?2 UNION ALL SELECT 1 FROM domain_catchall WHERE company_id = ?1 AND app_name = ?2 AND state != 'removing' LIMIT 1`
-    )
-      .bind(await this.p.companyId(), name)
-      .first());
-  }
-
   /** Whether the app's crons and alarms wait: it came in, and the old copy
    *  isn't put away as far as we know. After staleMs the old company is
    *  asked (a move that was cut off): gone there, or in use here, it is
@@ -360,14 +351,7 @@ export class MoveIn {
     const age = Date.now() - Number(m.at);
     if (age < MOVE_LIMITS.staleMs) return age < 5 * 60_000 ? 60_000 : MOVE_LIMITS.staleMs;
     try {
-      const { DB } = this.p.env;
-      const there = async () => {
-        if (!(await DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?`).bind(m.from_company).first())) return false;
-        const r = await (companyDo(this.p.env, m.from_company) as unknown as { moveStep(c: string, s: string, a: Record<string, unknown>): Promise<any> }).moveStep(m.from_company, "outHas", { name: m.from_app || name, incarnation: m.from_incarnation });
-        if (typeof r?.here !== "boolean") throw new Error(String(r?.error || "no answer"));
-        return r.here as boolean;
-      };
-      if ((await this.inUse(name)) || !(await there())) {
+      if (await (await late()).cameForGood(this.p.env, await this.p.companyId(), name, m)) {
         this.done(name);
         return 0;
       }

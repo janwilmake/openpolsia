@@ -595,7 +595,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
   };
 
   /** Before a handover waits for the founder: what would refuse it anyway
-   *  (one at a time, something in someone else's name), checked again at the confirm. */
+   *  (one at a time, a move under way, something in someone else's name), checked again at the confirm. */
   const handoverRefusal = async (p: MemberRow | undefined): Promise<McpCallAnswer | null> => {
     if (p?.role === "owner") return fail(p.user_id === userId ? "You own it already." : "They own it already.");
     const busy = await otherHandover();
