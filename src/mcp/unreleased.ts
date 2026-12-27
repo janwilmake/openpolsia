@@ -63,7 +63,7 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   // companies of the platform's own founder
   computer: { whole: true },
   // An invite link for a friend, without an email address (invite-link.ts)
-  manageTeam: { tool: "members", values: { action: ["inviteLink"] } },
+  manageTeam: { tool: "members", properties: ["several"], values: { action: ["inviteLink"] } },
   // A post on X that answers or quotes another one (social/post-parent.ts),
   // and a thread whose posts have their own images or video
   requestApproval: {
@@ -104,12 +104,14 @@ export const UNRELEASED_SKILL_FILES: readonly string[] = ["start-my-business/mov
  *  is in goes back. "" as the second: /mcp has no such part. Each must be
  *  found where it is said to be (mcp-freeze-test.ts). */
 /** A working tool's schema for the error of a call by its own name (an old
- *  chat's): without the values above, at every address */
+ *  chat's): without the arguments and values above, at every address */
 export function releasedSchema<T extends object>(tool: string, schema: T): T {
   const properties = { ...((schema as { properties?: Record<string, { enum?: string[] }> }).properties ?? {}) };
   for (const u of Object.values(UNRELEASED))
-    if (u.tool === tool)
+    if (u.tool === tool) {
+      for (const k of u.properties ?? []) delete properties[k];
       for (const [k, values] of Object.entries(u.values ?? {})) if (properties[k]?.enum) properties[k] = { ...properties[k], enum: properties[k].enum!.filter((v) => !values.includes(v)) };
+    }
   return { ...schema, properties };
 }
 
@@ -170,7 +172,7 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
     ["(real values only), then `setup` (the setup plan). Keep them current; a chat that only reads writes nothing.", "(real values only). Keep both current when something in them changes; a chat that only reads writes nothing."]
   ],
   "start-my-business/account-and-team.md": [
-    ["- `manageTeam inviteLink`: \"add my friend\" without an email. A link for one person, always a member; the answer's share page has buttons to send it, and the founder does that. No question first; say what the friend will see. They get an email when the friend joins. `revoke` with the link's id (`team` invites) withdraws it.\n", ""],
+    ["- `manageTeam inviteLink`: \"add my friend\" without an email. For one person, or a few (`several` true, at most 10), always members; the founder sends it from the answer's share page. No question first; say what friends will see. The founder gets an email when someone joins. `revoke` with the link's id (`team` invites) withdraws it.\n", ""],
     ["- Before an invite by email: not told", "- Before an invite: not told"]
   ],
   "start-my-business/customer-login.md": [["`useApp`", "`useAppAsFounder`"]],

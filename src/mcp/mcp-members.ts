@@ -84,7 +84,7 @@ import { recordCountry } from "../platform/founder-country";
 import { reserveDailyLimit } from "../platform/caps";
 import { companyBrand, linkSite } from "../platform/brand";
 import { TASK_MAX, WHY_MAX, companyCard, foreignAddress, inviteMail, posesAsUs, oneLine, personName, saveInviteWhy, whyOfInvite, whysOfCompany } from "../platform/invite-why";
-import { acceptInvite, cameByLink } from "../platform/invite-accept";
+import { FEW_MAX, acceptInvite, cameByLink, isFew, joinedByFew, seatsUsed } from "../platform/invite-accept";
 import { BACK_PATH, backCookie, waitingPath } from "../platform/key-path";
 import { startForMember } from "../platform/start-flow";
 import { INVITE_PATH, closedLink, emailReadyLink, hashOf, inviteLinkPage, makeInviteLink, mask, newInviteId, randomToken, sharePath, takeInvite, teamNote, userOf } from "../platform/invite-link";
@@ -201,7 +201,7 @@ export const MEMBERS_TOOL: McpToolDef = {
     `[list] The people and their roles, open invites, a handover waiting, and the seats left.\n` +
     `[activity] Who changed what, newest first, for a year (a member sees only their own). email, did, done: filters; before: the next page.\n` +
     `[invite] We email them a link (${INVITE_TTL_MS / 86400_000} days); only that email can join. First ask the founder what this person should do; never make it up (why: their words; task: a first message for that person's AI, by you). Show the founder both and say this person will see the company's documents, email and app data. Role member unless the work is an admin's; role "owner" (the owner only): the handover in one step. Role admin or owner, a transfer, and role admin for a member wait for the founder's own confirm in their browser, with their passkey: the answer gives a confirm link for the founder, never the invite link; you can't confirm it.\n` +
-    `[inviteLink] Without an email: a link for one friend, as a member (${INVITE_TTL_MS / 86400_000} days, one use; several friends: one each). Only when the founder asks to add someone; say that person will see the company's documents, email and app data. Give the founder the answer's share page: they send it to their friend themselves. why, task: optional.\n` +
+    `[inviteLink] Without an email: a link for one friend, as a member (${INVITE_TTL_MS / 86400_000} days, one use), or with several true one link for a few (up to ${FEW_MAX}). Only when the founder asks to add someone; say that person will see the company's documents, email and app data. Give the founder the answer's share page: they send it themselves. why, task: optional.\n` +
     `[revoke] Withdraws an open invite or handover.\n` +
     `[remove] Takes someone out (your own email: leave); their social accounts stop there. Removing someone or giving a lower role ends every sign-in to the company's own data in its apps (env.COMPANY; customers stay signed in). Someone who could deploy may have kept an app's AUTH_SECRET: redeploy its apps from reviewed code, or setAppEnabled signOutUsers.\n` +
     `[role] Member or admin (the owner only).\n` +
@@ -218,6 +218,7 @@ export const MEMBERS_TOOL: McpToolDef = {
       role: { type: "string", enum: ["member", "admin", "owner"], description: "invite: default member, owner hands over; role: member or admin" },
       why: { type: "string", description: `invite: what they should do, in the founder's words (max ${WHY_MAX})` },
       task: { type: "string", description: `invite: a first message for their AI, by you (max ${TASK_MAX})` },
+      several: { type: "boolean", description: "inviteLink: one link for a few friends (default: for one person)" },
       did: { type: "string", description: "activity: only this tool or event, e.g. deployApp" },
       done: { type: "boolean", description: "activity: only what went through" },
       before: { type: "number", description: "activity: the last answer's next" },
@@ -395,7 +396,7 @@ export async function sendHeldInvites(env: Env, now = Date.now()): Promise<numbe
 
 /** A new invite link, held while the company's payments run on its owner's own
  *  Stripe account (the tool; the company's page: team-page.ts). */
-export const newLink = (env: Env, v: { companyId: string; by: { id: string; email: string }; why?: { why: string | null; task: string | null }; origin: string; /** false: an evaluation's never goes out */ held?: boolean }) =>
+export const newLink = (env: Env, v: { companyId: string; by: { id: string; email: string }; why?: { why: string | null; task: string | null }; few?: boolean; origin: string; /** false: an evaluation's never goes out */ held?: boolean }) =>
   makeInviteLink(env, { ...v, hold: async (id) => (v.held === false ? undefined : holdInvite(env.DB, { id, companyId: v.companyId, origin: v.origin })) });
 
 /** Withdraw an open invite link (the caller checked: an admin or the owner). false: none open */
@@ -465,13 +466,14 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     const may = payers ? await rightHolders(db, c.id) : new Set<string>();
     // Who came in by a link, and who made it
     const links = await cameByLink(db, c.id);
+    const joined = await joinedByFew(db, c.id);
     const emailOf = (id: string | undefined) => people.find((p) => p.user_id === id)?.email ?? "someone who left";
     const pays = payers ? await payerOf(env, c.id) : null;
     return answer({
       company: view,
       you: role,
       people: people.map((p) => ({ email: p.email, name: p.name, role: p.role, since: p.since.slice(0, 10), ...(p.role !== "owner" && links.has(p.user_id) ? { byLinkFrom: emailOf(links.get(p.user_id)) } : {}), ...whyIn(p.role === "owner" ? undefined : whys.find((w) => w.accepted_by === p.user_id)) })),
-      ...(invites.length ? { invites: invites.map((i) => ({ ...(i.email === LINK_EMAIL ? { link: i.id, by: emailOf(i.invited_by) } : { email: i.email }), role: i.role === "owner" ? HANDOVER_INVITE : i.role, expiresAt: new Date(i.expires_at).toISOString(), ...whyIn(whys.find((w) => w.id === i.id)) })) } : {}),
+      ...(invites.length ? { invites: invites.map((i) => ({ ...(i.email === LINK_EMAIL ? { link: i.id, by: emailOf(i.invited_by), ...(isFew(i.id) ? { joined: joined.get(i.id) ?? 0, atMost: FEW_MAX } : {}) } : { email: i.email }), role: i.role === "owner" ? HANDOVER_INVITE : i.role, expiresAt: new Date(i.expires_at).toISOString(), ...whyIn(whys.find((w) => w.id === i.id)) })) } : {}),
       ...(transfer ? { transfer: { to: people.find((p) => p.user_id === transfer.to_user)?.email ?? null, expiresAt: new Date(transfer.expires_at).toISOString() } } : {}),
       // A company that holds customer data (customer-data.ts): for the owner
       // and admins, who confirmed their AI account is covered by a DPA, and when
@@ -479,7 +481,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
         ? { customerData: { on: true, aiConfirmed: (await attestations(db, c.id)).map((t) => ({ email: t.email, app: t.client, at: t.at, until: t.until.slice(0, 10) })), note: "Their own word: we can't check an AI account's plan." } }
         : {}),
       seats: {
-        used: people.length - 1 + invites.length,
+        used: seatsUsed(people, invites),
         max: membersMax(paid),
         price: "free",
         // A free company: how many once its owner pays (not to ChatGPT)
@@ -690,9 +692,10 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     case "inviteLink": {
       if (!atLeast(role, "admin")) return fail(`Only an admin or the owner can invite people to "${c.name}": you are ${article(role)}.`);
       if (wantRole !== undefined && wantRole !== "member") return fail(`A link is for a member. An admin or a new owner: action "invite" with their email.`);
+      const few = a.several === true;
       const said = await whyOf();
       if ("error" in said) return fail(said.error);
-      const made = await newLink(env, { companyId: c.id, by: me, why: said, origin: state.origin, held: !isEvalGrant(state.grant) });
+      const made = await newLink(env, { companyId: c.id, by: me, few, why: said, origin: state.origin, held: !isEvalGrant(state.grant) });
       if ("error" in made) return fail(made.error);
       if ("full" in made) return fail(full());
       if ("waiting" in made)
@@ -705,10 +708,11 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       return answer({
         link: made.id,
         role: "member",
+        ...(few ? { atMost: FEW_MAX } : {}),
         sharePage: state.origin + sharePath(made.token),
         url: state.origin + INVITE_PATH + made.token,
         expiresAt: new Date(made.expiresAt).toISOString(),
-        note: `Give the founder sharePage: its buttons send the link in the app they choose. url is the link itself, for that one friend: whoever opens it first and joins is in, as a member. Send it to nobody yourself. The founder gets an email when they join. It isn't shown again; revoke with email "${made.id}" withdraws it.`
+        note: `Give the founder sharePage: its buttons send the link in the app they choose. url is the link itself, ${few ? `for the first ${FEW_MAX} who join by it, while the team has seats` : "for that one friend: whoever opens it first and joins is in"}, as ${few ? "members" : "a member"}. Send it to nobody yourself. The founder gets an email when ${few ? "someone joins" : "they join"}. It isn't shown again; revoke with email "${made.id}" withdraws it.`
       });
     }
 
