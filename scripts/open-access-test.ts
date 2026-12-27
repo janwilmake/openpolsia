@@ -2939,7 +2939,7 @@ await test("focused (5): a company's delete leaves no gone mark of its own and c
   assert.equal(w.q("SELECT COUNT(*) AS n FROM open_pi")[0].n, 0);
   const src = readFileSync(join(ROOT, "src/capabilities/hosting/app-open-pages.ts"), "utf8");
   assert.doesNotMatch(src, /app_key = '\*'/);
-  assert.match(readFileSync(join(ROOT, "src/capabilities/payments/stripe-connect.ts"), "utf8"), /if \(\(!acct \|\| former === "gone"\) && openTopUp\(event\)\)/);
+  assert.match(readFileSync(join(ROOT, "src/capabilities/payments/stripe-connect.ts"), "utf8"), /if \(\(!acct \|\| former === "gone" \|\| movedOn\) && openTopUp\(event\)\)/);
 });
 
 await test("focused (6): a gone refund that Stripe calls already refunded or disputed is done: answered, recorded, not tried again", async () => {

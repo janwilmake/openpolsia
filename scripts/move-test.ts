@@ -112,7 +112,7 @@ main.exec(`
 `);
 for (const m of [
   "0008_usage_metrics", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0041_mcp_secret_link", "0042_mcp_sessions", "0022_files", "0027_stripe_connect",
-  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0146_app_user_domains", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding", "0065_domain_sales", "0093_domain_import", "0096_company_repo", "0106_company_app", "0107_dashboard_links", "0110_domain_hostnames", "0112_company_traffic", "0113_mcp_call_company", "0120_file_total", "0150_company_documents", "0072_members", "0073_client_name", "0115_stripe_owner_account", "0070_company_identity", "0068_user_country"
+  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0146_app_user_domains", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding", "0065_domain_sales", "0093_domain_import", "0096_company_repo", "0106_company_app", "0107_dashboard_links", "0110_domain_hostnames", "0112_company_traffic", "0113_mcp_call_company", "0120_file_total", "0150_company_documents", "0072_members", "0073_client_name", "0115_stripe_owner_account", "0213_stripe_shared_moved", "0070_company_identity", "0068_user_country"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }

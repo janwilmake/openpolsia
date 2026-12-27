@@ -78,7 +78,7 @@ import { open as openSealed } from "../src/platform/secrets";
 
 // So many worlds' regexes, compiled, fill V8's code space on an arm Mac (an
 // "out of memory" with the heap half empty): read them instead
-setFlagsFromString("--regexp-interpret-all");
+if (process.arch === "arm64") setFlagsFromString("--regexp-interpret-all");
 const ROOT = process.env.OP_ROOT || process.cwd();
 // No wait for the edge's host cache after a domain switch here
 MOVE_SWITCH.waitMs = 0;
