@@ -21,10 +21,13 @@
 //    runs: business-fit.ts connectableByAnyone) says so in its line, never
 //    "connect it": the founder can only make the account.
 // 5. A business type with an obvious channel has it as its default
-//    (DEFAULT_CHANNELS), for a company whose AI hasn't written a plan.
+//    (DEFAULT_CHANNELS), for a company whose AI hasn't written a plan. Ours,
+//    not theirs, so it never holds a founder back: a channel not everyone
+//    can connect yet doesn't count, it is a later step; none that counts:
+//    any working account does.
 //
 // Pure: setup-plan.ts reads the accounts; the checks use it as it is.
-import { connectableByAnyone } from "./business-fit";
+import { connectableByAnyone, openSince } from "./business-fit";
 
 /** The channels a plan can name, in the order the AI most often needs them */
 export const CHANNELS = ["instagram", "facebook", "linkedin", "x", "tiktok", "youtube", "threads", "bluesky", "pinterest", "mastodon", "reddit", "telegram", "discord"] as const;
@@ -164,7 +167,8 @@ export const channelDone = (need: Need, s: ChannelStanding): boolean => (need ==
 
 /** Whether a founder can connect what this choice still needs, here and now
  *  (LinkedIn's company page is a network of its own) */
-const canConnect = (channel: ChannelId, need: Need): boolean => connectableByAnyone(channel === "linkedin" && need === "company" ? "linkedin_page" : channel);
+const networkOf = (channel: ChannelId, need: Need): string => (channel === "linkedin" && need === "company" ? "linkedin_page" : channel);
+const canConnect = (channel: ChannelId, need: Need): boolean => connectableByAnyone(networkOf(channel, need));
 /** A login that expired: connected before, so it can be connected again */
 const loginExpired = (need: Need, s: ChannelStanding): boolean => s.companyBroken || (s.state === "broken" && need !== "company");
 
@@ -205,6 +209,31 @@ export function channelsShown(choices: readonly ChannelChoice[], accounts: reado
     done: !todo.length && !waiting.length,
     some: rows.some((r) => r.some && !r.no),
     waits: !todo.length && waiting.length > 0
+  };
+}
+
+/** Where a business type's default channels stand (DEFAULT_CHANNELS). One
+ *  counts only while everyone can connect it, and not for a company whose
+ *  first post (postedAt) was out before that day: it was done with what
+ *  there was. The others are later steps. counts: how many count (0: any
+ *  working account does); done: those that count are there */
+export function defaultChannelsShown(choices: readonly ChannelChoice[], accounts: readonly ChannelAccount[], postedAt?: string | null): { counts: number; done: boolean; lines: string[]; later: string[] } {
+  const rows = choices.map((c) => {
+    const s = standing(c.channel, accounts);
+    const open = canConnect(c.channel, c.need);
+    const since = openSince(networkOf(c.channel, c.need));
+    const counts = open && !(since && postedAt && postedAt < since);
+    const done = channelDone(c.need, s);
+    const later = !counts && !done && !loginExpired(c.need, s);
+    const line = later ? `${CHANNEL_FACTS[c.channel].label}: ${[c.need === "company" ? "company profile" : "", open ? "later" : "once connecting opens here"].filter(Boolean).join(", ")}.` : channelLine(c, s);
+    return { counts, done, later, line };
+  });
+  const later = rows.filter((r) => r.later).map((r) => r.line);
+  return {
+    counts: rows.filter((r) => r.counts).length,
+    done: rows.every((r) => r.done || !r.counts),
+    lines: [...rows.filter((r) => !r.done && !r.later).map((r) => r.line), ...rows.filter((r) => r.done).map((r) => r.line), ...later],
+    later
   };
 }
 

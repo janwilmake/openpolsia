@@ -41,7 +41,7 @@ import { companyDo } from "./company-region";
 import { recordPlan } from "./setup-measure";
 import type { Env } from "./types";
 import type { ContextSource } from "./company-context";
-import { accountOf, channelsChange, channelsShown, DEFAULT_CHANNELS, storedChannels, type AccountRow, type ChannelAccount, type ChannelChoice } from "./social-channels";
+import { accountOf, channelsChange, channelsShown, DEFAULT_CHANNELS, defaultChannelsShown, storedChannels, type AccountRow, type ChannelAccount, type ChannelChoice } from "./social-channels";
 import { USABLE_SCOPES } from "../capabilities/social/personal";
 
 /** Items in one plan, at most */
@@ -115,6 +115,8 @@ export interface PlanItem {
   why?: string | null;
   /** socials only: whose account each channel needs (social-channels.ts) */
   channels?: ChannelChoice[];
+  /** The channels are its type's default, not chosen for it (never stored): defaultChannelsShown */
+  byType?: true;
 }
 
 export interface SetupFacts {
@@ -163,7 +165,7 @@ const WHATSAPP_GONE = new Set(["CLOSED"]);
 
 /** Where an item stands in a company, and a few words when it is begun;
  *  socials with channels chosen (p): each channel's line too */
-export function itemState(item: SetupItemId, f: SetupFacts, p?: PlanItem): { state: Exclude<ItemState, "later">; note?: string; channels?: string[] } {
+export function itemState(item: SetupItemId, f: SetupFacts, p?: PlanItem): { state: Exclude<ItemState, "later">; note?: string; channels?: string[]; later?: string[] } {
   const m = f.m;
   const done = (yes: unknown, begun?: unknown, note?: string) => (yes ? { state: "done" as const } : begun ? { state: "started" as const, ...(note ? { note } : {}) } : { state: "open" as const });
   const app = APP_ITEMS[item];
@@ -194,7 +196,15 @@ export function itemState(item: SetupItemId, f: SetupFacts, p?: PlanItem): { sta
       // counts only where the plan's choice takes it; a broken one never
       const working = f.social.some((a) => !a.broken);
       const chosen = p?.channels?.filter((c) => c.need !== "no") ?? [];
-      if (!chosen.length) return done(working && m.posted, working || f.social.length || m.socialOpened, working ? "no post out yet" : f.social.length ? "login expired" : "link opened");
+      const any = done(working && m.posted, working || f.social.length || m.socialOpened, working ? "no post out yet" : f.social.length ? "login expired" : "link opened");
+      if (!chosen.length) return any;
+      if (p!.byType) {
+        const d = defaultChannelsShown(p!.channels!, f.social, m.posted);
+        // None that counts: as with no channels, any working account; the type's are later steps
+        if (!d.counts) return { ...any, channels: working ? d.lines : [ANY_ACCOUNT, ...d.lines], later: d.later };
+        if (d.done) return { ...(m.posted ? { state: "done" as const } : { state: "started" as const, note: "no post out yet" }), channels: d.lines, later: d.later };
+        return { ...(working || m.socialOpened ? { state: "started" as const, note: CHANNELS_TODO } : { state: "open" as const }), channels: d.lines, later: d.later };
+      }
       const c = channelsShown(p!.channels!, f.social);
       // Only channels not open to everyone here yet are left: post from the ones that work, else wait
       if (c.waits && !(c.some && !m.posted)) return { state: c.some ? "started" : "open", note: "not open to connect yet", channels: c.lines };
@@ -234,6 +244,14 @@ export function itemState(item: SetupItemId, f: SetupFacts, p?: PlanItem): { sta
 
 /** socials begun, a chosen channel not there yet: its lines say what (PlanRow.channels) */
 export const CHANNELS_TODO = "a channel still to do";
+/** ... or the ones left aren't open to everyone here yet: their lines say so */
+const CHANNELS_WAIT = "not open to connect yet";
+/** The first line of a type's default channels while none of them counts */
+export const ANY_ACCOUNT = "Any account that works counts until the company's own is here.";
+/** A row's note, unless its channels' lines say it */
+export const shownNote = (r: { note?: string }): string | undefined => (r.note === CHANNELS_TODO || r.note === CHANNELS_WAIT ? undefined : r.note);
+/** Only channels that can't be connected here yet are left: nothing to set up now */
+export const channelsWait = (r: { item: SetupItemId; note?: string }): boolean => r.item === "socials" && r.note === CHANNELS_WAIT;
 
 /** What a business type's covers and gaps (business-fit.ts) need from the menu, in its order */
 const FROM_FIT: Record<string, SetupItemId> = {
@@ -279,7 +297,7 @@ export function defaultPlan(typeId: string | null | undefined, o: { noStripe?: b
   for (const id of [...(type?.covers ?? []), ...(type?.gaps ?? [])]) add(FROM_FIT[id]);
   for (const id of FILL) if (own.length < TYPE_LEAST || (!type && own.length < TYPE_MOST - 1)) add(id);
   const channels = type && DEFAULT_CHANNELS[type.id];
-  return (["site", "form", ...own] as SetupItemId[]).map((item) => (item === "socials" && channels ? { item, channels: channels.map((c) => ({ ...c })) } : { item }));
+  return (["site", "form", ...own] as SetupItemId[]).map((item) => (item === "socials" && channels ? { item, channels: channels.map((c) => ({ ...c })), byType: true as const } : { item }));
 }
 
 /** An item as shown: its plan line, where it stands */
@@ -288,19 +306,21 @@ export interface PlanRow extends PlanItem {
   note?: string;
   /** socials with channels chosen: one line each, the ones to do first (social-channels.ts channelLine) */
   channelLines?: string[];
+  /** Those of them that are for later (a type's default channels) */
+  laterLines?: string[];
 }
 
 /** The plan with where each item stands; hidden: "Not for us" (item -> when), later */
 export function planRows(items: readonly PlanItem[], f: SetupFacts, hidden: Readonly<Record<string, string>> = {}): PlanRow[] {
   return items.map((p) => {
-    const { channels: lines, ...s } = itemState(p.item, f, p);
+    const { channels: lines, later, ...s } = itemState(p.item, f, p);
     // Done counts over a click: what is there is there
     if (s.state !== "done" && Object.hasOwn(hidden, p.item)) return { ...p, state: "later" as const };
     // Every channel not for us: the item too
     if (p.item === "socials" && p.channels?.length && p.channels.every((c) => c.need === "no") && s.state !== "done") return { ...p, state: "later" as const };
     // Daily ideas turned off: their no
     if (p.item === "daily-ideas" && s.state !== "done" && f.ideasStopped) return { ...p, state: "later" as const };
-    return { ...p, ...s, ...(lines ? { channelLines: lines } : {}) };
+    return { ...p, ...s, ...(lines ? { channelLines: lines } : {}), ...(later?.length ? { laterLines: later } : {}) };
   });
 }
 
@@ -314,7 +334,7 @@ export function planLine(rows: readonly PlanRow[]): string {
     .map((r) => {
       // socials with channels: each channel's line in place of the why (done: the same)
       const ch = r.state !== "later" && r.channelLines?.length ? r.channelLines.join(" ") : "";
-      const why = ch ? (r.note === "no post out yet" ? `${r.note}. ${ch}` : ch) : r.state === "later" ? "not for us" : r.state === "started" ? r.note : r.state === "open" ? (r.note ?? oneLine(r.why, WHY_MAX)) : "";
+      const why = ch ? (shownNote(r) ? `${shownNote(r)}. ${ch}` : ch) : r.state === "later" ? "not for us" : r.state === "started" ? r.note : r.state === "open" ? (r.note ?? oneLine(r.why, WHY_MAX)) : "";
       return `${MARK[r.state]} ${r.item}${why ? `: ${why}` : ""}`;
     })
     .join(" · ");
@@ -523,7 +543,7 @@ const ITEM_STEP: Partial<Record<SetupItemId, (r: PlanRow) => StepId | null>> = {
   site: () => "live",
   form: () => "form",
   // (channels chosen and one still to do: the item with its channel's line, not today's "connect LinkedIn")
-  socials: (r) => (r.note === "no post out yet" ? "post" : r.channelLines?.length ? null : "social"),
+  socials: (r) => (r.note === "no post out yet" ? "post" : r.channelLines?.length && r.channelLines[0] !== ANY_ACCOUNT ? null : "social"),
   payments: (r) => (r.note === "nothing to buy yet" ? "offer" : r.note === "Stripe's form begun" ? "payForm" : "pay"),
   orders: () => "order",
   messages: () => "dms",

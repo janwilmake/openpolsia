@@ -175,8 +175,10 @@ export interface Gap {
   /** Per network, where it stands (social-networks: TODO.md "Social");
    *  ids: social.ts's network ids it covers; everyone: anyone can connect
    *  an account now (not only test accounts while a review runs): the
-   *  social link's page (social-link.ts) shows the others as "coming" */
-  networks?: { name: string; status: string; ids: string[]; everyone: boolean }[];
+   *  social link's page (social-link.ts) shows the others as "coming";
+   *  since: the day everyone turned true (YYYY-MM-DD), set with it: a
+   *  company that posted before it isn't asked again (social-channels.ts) */
+  networks?: { name: string; status: string; ids: string[]; everyone: boolean; since?: string }[];
   /** Companion ids, best first; none when the research found none */
   use: string[];
   /** What works meanwhile without another account, when there is something */
@@ -187,6 +189,9 @@ export interface Gap {
  *  statuses above (a network not in them: yes, once its app's keys are set:
  *  social.ts socialAvailable). */
 export const connectableByAnyone = (network: string): boolean => !GAPS["social-networks"]?.networks?.some((n) => n.ids.includes(network) && !n.everyone);
+
+/** The day a network opened to everyone here, where one is kept */
+export const openSince = (network: string): string | undefined => GAPS["social-networks"]?.networks?.find((n) => n.ids.includes(network) && n.everyone)?.since;
 
 const g = (id: string, label: string, kind: GapKind, use: string[] = [], more: { status?: string; meanwhile?: string; networks?: Gap["networks"] } = {}): Gap => ({ id, label, kind, use, ...more });
 

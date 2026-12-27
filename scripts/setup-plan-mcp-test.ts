@@ -179,7 +179,7 @@ const stored = () => q(`SELECT setup_plan, setup_source FROM "company" WHERE id 
 await test("/mcp/latest: whoami and companyOverview have the plan (the type's default), whoami no setup list", async () => {
   const who = await tool(ada[LATEST], LATEST, "whoami", { company: "canal-cuts" });
   assert.equal(who.isError, false, who.text);
-  assert.equal(who.data.setupPlan, "✓ site · ○ form · ○ booking · ○ google-business · ○ socials: Instagram: company profile needed (customers look at photos there first). None connected. Next: make a business account (Instagram: Add account, then Account type and tools); connecting it here isn't open yet. Facebook: company profile needed (locals look up hours and reviews there). None connected. Next: make a Facebook Page; connecting it here isn't open yet.", who.text);
+  assert.equal(who.data.setupPlan, "✓ site · ○ form · ○ booking · ○ google-business · ○ socials: Any account that works counts until the company's own is here. Instagram: company profile, once connecting opens here. Facebook: company profile, once connecting opens here.", who.text);
   assert.ok(!("setup" in who.data), "the old list is /mcp's");
   const over = await tool(ada[LATEST], LATEST, "companyOverview", { company: "canal-cuts" });
   assert.equal(over.isError, false, over.text);

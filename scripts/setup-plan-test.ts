@@ -198,6 +198,50 @@ await test("the default's channels: only types where one is obvious, each valid 
   assert.equal(of("salon")!.length, 2);
 });
 
+await test("a type's default channels never hold a founder back: one not everyone can connect yet is a later step; from the day it opens it counts, not for who posted before", () => {
+  const LATER = "Instagram: company profile, once connecting opens here. Facebook: company profile, once connecting opens here.";
+  const P = (channel: ChannelId, broken = false): ChannelAccount => ({ channel, kind: "personal", broken });
+  const C = (channel: ChannelId): ChannelAccount => ({ channel, kind: "company", broken: false });
+  const row = (type: string, o: Partial<SetupFacts>) => planRows(defaultPlan(type).filter((p) => p.item === "socials"), f(o))[0];
+  const step = (r: ReturnType<typeof row>) => { const n = planNext([r]); return n && planAiStep(n, { origin: "https://firmkit.ai" })!.id; };
+  const done = { social: [P("linkedin")], m: { posted: "2027-01-10T10:00:00.000Z" } };
+  // The salon with the owner's LinkedIn and one post: done, as before there were default channels
+  const was = row("salon", done);
+  assert.deepEqual([was.state, planLine([was]), step(was)], ["done", `✓ socials: ${LATER}`, null]);
+  // An AI that chose the same channels: not done
+  const { byType: _, ...chosen } = defaultPlan("salon").find((p) => p.item === "socials")!;
+  assert.equal(planRows([chosen], f(done))[0].state, "open");
+  // A new salon: any account will do; today's step, then the first post
+  const fresh = row("salon", {});
+  assert.deepEqual([fresh.state, planLine([fresh]), step(fresh)], ["open", `○ socials: Any account that works counts until the company's own is here. ${LATER}`, "social"]);
+  const one = row("salon", { social: [P("linkedin")] });
+  assert.deepEqual([one.state, one.note, step(one)], ["started", "no post out yet", "post"]);
+  const expired = row("salon", { social: [P("linkedin", true)], m: { posted: at(1) } });
+  assert.deepEqual([expired.state, planLine([expired]), step(expired)], ["started", `… socials: login expired. Any account that works counts until the company's own is here. ${LATER}`, "social"]);
+  // Some that count, some later: those that count decide
+  const video = row("video-creator", { social: [P("youtube")], m: { posted: at(1) } });
+  assert.deepEqual([video.state, planLine([video])], ["done", "✓ socials: YouTube ✓ personal TikTok: once connecting opens here."]);
+  assert.match(planLine([row("video-creator", {})]), /^○ socials: YouTube: personal is fine .* TikTok: once connecting opens here\.$/);
+  // Instagram opens to everyone on 20 January
+  const ig = GAPS["social-networks"].networks!.find((n) => n.ids.includes("instagram"))!;
+  try {
+    Object.assign(ig, { everyone: true, since: "2027-01-20" });
+    const still = row("salon", done);
+    assert.deepEqual([still.state, planLine([still])], ["done", "✓ socials: Instagram: company profile, later. Facebook: company profile, once connecting opens here."], "posted before: still done");
+    const next = row("salon", {});
+    assert.deepEqual([next.state, step(next)], ["open", "setup:socials"]);
+    assert.match(planLine([next]), /^○ socials: Instagram: company profile needed .*, then connect it\. Facebook: company profile, once connecting opens here\.$/);
+    const after = { posted: "2027-01-21T10:00:00.000Z" };
+    assert.equal(row("salon", { social: [P("linkedin")], m: after }).state, "started", "posted since: Instagram counts");
+    assert.equal(row("salon", { social: [C("instagram")], m: after }).state, "done", "Facebook still doesn't");
+  } finally {
+    ig.everyone = false;
+    delete ig.since;
+  }
+  // Turning a network on takes its day (YouTube was open before there were default channels)
+  for (const n of GAPS["social-networks"].networks!) if (n.everyone && !n.ids.includes("youtube")) assert.match(n.since ?? "", /^\d{4}-\d\d-\d\d$/, `${n.name}: everyone needs since, the day it opened`);
+});
+
 await test("the plan's rows and its line: done over a click, 'Not for us' and ideas turned off are later, the first open one; under 250 tokens for 8 items", () => {
   const items = [{ item: "site" as const }, { item: "whatsapp" as const, why: "customers ask by WhatsApp" }, { item: "booking" as const, why: "customers book a haircut by phone today" }, { item: "ads" as const, why: "x" }, { item: "daily-ideas" as const }];
   const rows = planRows(items, f({ apps: ["site"], whatsapp: "CREATING", ads: null, ideasStopped: true, m: { ideasOn: at(3) } }), { ads: at(1), site: at(1) });
@@ -415,7 +459,7 @@ await test("readSetupFacts: each company's own rows only; an app's users' domain
   assert.equal(planLine(planRows([choice], c2)), "… socials: no post out yet. Instagram: company profile needed. None connected. Next: make a business account (Instagram: Add account, then Account type and tools); connecting it here isn't open yet. LinkedIn ✓ personal", "the other company: the personal one there too, the company's not");
   // Rows as the plan shows them
   const rows = planRows(defaultPlan("salon"), c1);
-  assert.equal(planLine(rows), "✓ site · ✓ form · ○ booking · ○ google-business · ○ socials: Instagram: company profile needed (customers look at photos there first). Login expired. Next: connect it again. Facebook: company profile needed (locals look up hours and reviews there). None connected. Next: make a Facebook Page; connecting it here isn't open yet.", "the default: a salon's own Instagram and Facebook, the owner's LinkedIn doesn't count");
+  assert.equal(planLine(rows), "✓ site · ✓ form · ○ booking · ○ google-business · … socials: no post out yet. Instagram: company profile needed (customers look at photos there first). Login expired. Next: connect it again. Facebook: company profile, once connecting opens here.", "the default: the owner's personal LinkedIn is enough for now, no post from here yet");
   assert.equal(planLine(planRows([{ item: "whatsapp" }, { item: "phone" }], c1)), "… whatsapp: Meta reviews it · ✓ phone");
   // A table that isn't there: nothing, no throw
   const bare = new DatabaseSync(":memory:");

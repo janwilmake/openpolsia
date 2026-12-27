@@ -17,7 +17,7 @@
 //   guards the plan (CARD_GUARDS): that one stays above it, as today.
 // (The line is a div: a form inside a p would close the p.)
 // Pure: the checks render it (scripts/setup-card-test.ts).
-import { SETUP_MENU, type PlanRow, type SetupItemId } from "../setup-plan";
+import { channelsWait, SETUP_MENU, shownNote, type PlanRow, type SetupItemId } from "../setup-plan";
 import type { StepId } from "../founder-step";
 import type { Brand } from "../brand";
 import { escapeHtml } from "../types";
@@ -47,10 +47,13 @@ const label = (r: { item: SetupItemId }) => SETUP_MENU[r.item].label;
 /** The rows still to do, in the plan's order */
 export const todoRows = (rows: readonly PlanRow[]): PlanRow[] => rows.filter((r) => r.state === "open" || r.state === "started");
 
+/** ... that can be set up now: not socials while the channels left can't be connected here yet */
+const settable = (rows: readonly PlanRow[]): PlanRow[] => todoRows(rows).filter((r) => !channelsWait(r));
+
 /** What the Set up button hands to their AI: the menu's words only, never a
  *  company's name, slug or the why (the team's AI wrote that) */
 export const setupPrompt = (rows: readonly PlanRow[], brand: Brand): string =>
-  `Use ${brand.name}: set up the next items of my company's setup plan: ${todoRows(rows).map(label).join(", ")}. One at a time; show me the price and ask before anything that costs money.`;
+  `Use ${brand.name}: set up the next items of my company's setup plan: ${settable(rows).map(label).join(", ")}. One at a time; show me the price and ask before anything that costs money.`;
 
 const DOT = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-label="open" role="img"><circle cx="12" cy="12" r="7"/></svg>`;
 const BEGUN = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-label="begun" role="img"><circle cx="12" cy="12" r="7"/><path d="M12 5a7 7 0 0 1 0 14z" fill="currentColor"/></svg>`;
@@ -66,7 +69,7 @@ export function setupCard(v: SetupCardView, brand: Brand): string {
   const item = (r: PlanRow) => {
     const begun = r.state === "started";
     // (socials with channels chosen: a line per channel, the ones to do first)
-    const lines = r.channelLines?.length ? r.channelLines : [begun ? r.note : (r.note ?? r.why)].filter((x): x is string => !!x);
+    const lines = r.channelLines?.length ? [shownNote(r), ...r.channelLines].filter((x): x is string => !!x) : [begun ? r.note : (r.note ?? r.why)].filter((x): x is string => !!x);
     const own = v.controls?.[r.item] ?? "";
     const hide = begun ? "" : hideForm(v.company.id, r.item, false, "Not for us", label(r));
     return `<li class="${begun ? "begun" : "todo"}" data-item="${escapeHtml(r.item)}"><span class="ck">${begun ? BEGUN : DOT}</span><span class="what"><span class="name">${escapeHtml(label(r))}</span>${lines.map((l) => `<small>${escapeHtml(l)}</small>`).join("")}</span><span class="end">${own}${hide}</span></li>`;
@@ -74,13 +77,16 @@ export function setupCard(v: SetupCardView, brand: Brand): string {
   // Their AI as the Next line opens it; none connected: connect one first; not known: copied
   const b = v.routines;
   const client = b ? stepClient(b.clients) : YOUR_AI;
-  const button = !todo.length ? "" : client ? opener(client, b ?? { phone: false }, setupPrompt(v.rows, brand), "cta", "Set up") : `<a class="cta" href="/start/ai">Set up</a>`;
+  const button = !settable(todo).length ? "" : client ? opener(client, b ?? { phone: false }, setupPrompt(v.rows, brand), "cta", "Set up") : `<a class="cta" href="/start/ai">Set up</a>`;
   const done = v.rows.filter((r) => r.state === "done").map(label);
   const notForUs = v.rows.filter((r) => r.state === "later" && Object.hasOwn(v.hidden, r.item));
   // (later, not clicked away: the daily ideas they turned off)
   const off = v.rows.filter((r) => r.state === "later" && !Object.hasOwn(v.hidden, r.item)).map(label);
+  // (done, and a channel of its type for later)
+  const later = v.rows.filter((r) => r.state === "done").flatMap((r) => r.laterLines ?? []);
   const parts = [
     done.length ? `<span>Done: ${escapeHtml(done.join(", "))}</span>` : "",
+    later.length ? `<span>Later: ${escapeHtml(later.join(" "))}</span>` : "",
     notForUs.length ? `<span>Not for us: ${notForUs.map((r) => `${escapeHtml(label(r))} ${hideForm(v.company.id, r.item, true, "undo", label(r))}`).join(", ")}</span>` : "",
     off.length ? `<span>Turned off: ${escapeHtml(off.join(", "))}</span>` : ""
   ].filter(Boolean);
