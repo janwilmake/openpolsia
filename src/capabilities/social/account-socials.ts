@@ -96,7 +96,8 @@ export async function personalSocials(env: Env, userId: string): Promise<Persona
         key: r.account_key,
         who: whoOf(r),
         url: accountProfile(r).profileUrl,
-        again: r.last_error === "reconnect" || (!!r.expires_at && Number(r.expires_at) <= Date.now() && !r.refresh_enc),
+        // (as social.ts accessToken: a refresh token that ran out too)
+        again: r.last_error === "reconnect" || (!!r.expires_at && Number(r.expires_at) <= Date.now() && (!r.refresh_enc || (!!r.refresh_expires_at && Number(r.refresh_expires_at) <= Date.now()))),
         posted: postedFrom(network, r.account_key)
       }))
   }));

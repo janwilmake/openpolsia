@@ -17,6 +17,7 @@ import { newCompanySlug, plainCompanySlug } from "./slugs";
 import { forgetMcpCompany } from "../mcp/mcp-oauth";
 import { forgetCompanyIdeas } from "./ideas/forget";
 import { forgetBusinessFit } from "./business-fit";
+import { forgetSetupItemsWith } from "./setup-measure";
 import { forgetSocialAccounts } from "../capabilities/social/social";
 import { removeCompanyDomains } from "../capabilities/domains/domains";
 import { removeMailDomain } from "../capabilities/email/mail-domain";
@@ -195,7 +196,7 @@ export async function endMoney(env: Env, companyId: string, toTrash = false): Pr
 //   done: delete-retry.ts); repos deleted at Artifacts (a failure: the same
 //   queue); the D1 rows (members,
 //   invites, activity, attestations, identity, tree, payer, social, meet,
-//   Stripe rows) and the row; R2's folder queued with the row's delete and
+//   Stripe rows, the setup plan's measures) and the row; R2's folder queued with the row's delete and
 //   finished by the 15-minute cron (files.ts).
 // - Kept on purpose: mcp_call 30 days, mail_record_* 90 days (counts), billing,
 //   ad and domain records (law), usage counts without personal data.
@@ -251,6 +252,8 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   // ... and its saved identity (company-identity.ts)
   // Its slug stays its own for a year (slug-hold.ts): deleted at once (an
   // account's delete), not from the trash, where it was held already
+  // ... and how its setup plan went (setup-measure.ts): in the batch with the row, so no run or save writes one in between
+  const setupItems = await forgetSetupItemsWith(env.DB, companyId).catch((e) => (console.log("setup items forget on company delete failed", String(e).slice(0, 120)), []));
   await holdCurrentSlug(env.DB, companyId, "deleted");
   await clearIdentity(env.DB, companyId);
   await env.DB.batch([
@@ -259,7 +262,8 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
     // Its files in R2 go too, only once the company row is gone: queued in
     // the same batch as the row's delete, so a run cut off after it still
     // leaves them to the cron (files.ts runFilesCleanup); started below
-    env.DB.prepare(`INSERT OR IGNORE INTO file_cleanup (prefix, company_id, created_at) VALUES (?, ?, ?)`).bind(cleanupPrefix(companyId), companyId, now)
+    env.DB.prepare(`INSERT OR IGNORE INTO file_cleanup (prefix, company_id, created_at) VALUES (?, ?, ?)`).bind(cleanupPrefix(companyId), companyId, now),
+    ...setupItems
   ]);
   waitUntil(cleanupFiles(env, cleanupPrefix(companyId)));
 }

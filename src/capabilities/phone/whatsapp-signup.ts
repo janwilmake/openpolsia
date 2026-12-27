@@ -74,14 +74,16 @@ function signupHeaders(nonce: string): Record<string, string> {
   };
 }
 
-async function companyOf(db: D1Database, ref: string | null): Promise<string | null> {
+/** The company a page's link names (id or slug), or null */
+export async function companyOf(db: D1Database, ref: string | null): Promise<string | null> {
   const r = String(ref || "").trim();
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(r)) return null;
   const row = await db.prepare(`SELECT id FROM "company" WHERE id = ?1 OR slug = ?1 LIMIT 1`).bind(r).first<{ id: string }>();
   return row?.id ?? null;
 }
 
-const sameOrigin = (request: Request, url: URL) => {
+/** Sent by our own page (also texting-page.ts) */
+export const sameOrigin = (request: Request, url: URL) => {
   const site = request.headers.get("sec-fetch-site");
   if (site) return site === "same-origin";
   const origin = request.headers.get("origin");

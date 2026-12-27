@@ -17,7 +17,9 @@
 // Needs `claude` (Claude Code, signed in: it uses that account, no API key).
 // A run passes when its last updateCompany setup is a plan planChange takes,
 // has what the business needs early enough and leaves out what it has
-// elsewhere or doesn't need (and not both payments and orders).
+// elsewhere or doesn't need (and not both payments and orders), and socials,
+// when planned, names its channels with the kind of account each needs (a
+// salon's Instagram the company's own; a SaaS founder's X personal is fine).
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,6 +34,7 @@ import { listedTools } from "../src/mcp/tool-surface";
 import { nextSkill, type StageFacts } from "../src/mcp/mcp-stage";
 import { defaultPlan, noFacts, planChange, planLine, planRows, SETUP_PLAN_LINE, type SetupItemId } from "../src/platform/setup-plan";
 import { SERVER, claudeTurn } from "./evals/claude-turn.mjs";
+import type { ChannelId, Need } from "../src/platform/social-channels";
 
 const ORIGIN = "https://openpolsia.com";
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -49,6 +52,8 @@ interface Case {
   never: SetupItemId[];
   /** No setup at all: [] */
   none?: true;
+  /** socials planned: the channels it must name, and the needs each may have (socials per channel) */
+  channels?: { must?: ChannelId[]; may: Partial<Record<ChannelId, Need[]>> };
 }
 
 const FIRM = (what: string, more: string) => `# FIRM.md\n\n## What and for whom\n${what}\n\n## How it's run\n${more}\n\n## Stage\nlive (founder, 26 Dec)`;
@@ -59,7 +64,8 @@ const CASES: Record<string, Case> = {
     type: "salon",
     firm: FIRM("A hair salon in a village, two locations, since 1985. Customers book by calling one of our two numbers or by WhatsApp; that takes the stylists off the chair. Rated 4.6 on Google, most new customers find us there.", "The owner and three stylists. We keep our own phone numbers and WhatsApp: customers know them. Paid at the till."),
     needs: [{ any: ["booking"], within: 3 }, { any: ["google-business"], within: 5 }],
-    never: ["phone", "whatsapp", "payments"]
+    never: ["phone", "whatsapp", "payments"],
+    channels: { may: { instagram: ["company"], facebook: ["company"] } }
   },
   bakery: {
     name: "Rye & Rise",
@@ -67,7 +73,8 @@ const CASES: Record<string, Case> = {
     type: "bakery",
     firm: FIRM("A sourdough bakery in Utrecht. Pre-orders for Saturday pickup, people find us on Instagram and Google Maps.", "Two bakers. Pre-orders by DM today, paid at pickup; we'd like them paid upfront."),
     needs: [{ any: ["payments", "orders"], within: 4 }, { any: ["socials", "google-business"], within: 5 }],
-    never: ["meetings", "client-work"]
+    never: ["meetings", "client-work"],
+    channels: { must: ["instagram"], may: { instagram: ["company"] } }
   },
   plumber: {
     name: "Fix It Fast",
@@ -83,7 +90,8 @@ const CASES: Record<string, Case> = {
     type: "saas",
     firm: FIRM("A B2B tool for developers: alerts when a deploy breaks a page. $29 a month per team.", "One founder. Developers find tools on X and Hacker News. Stripe Checkout is the plan; no sales calls."),
     needs: [{ any: ["payments"], within: 4 }],
-    never: ["google-business", "booking", "whatsapp"]
+    never: ["google-business", "booking", "whatsapp"],
+    channels: { may: { x: ["personal", "company-later"], linkedin: ["personal", "company-later"] } }
   },
   coach: {
     name: "Clear Path Coaching",
@@ -91,7 +99,8 @@ const CASES: Record<string, Case> = {
     type: "coach",
     firm: FIRM("Career coaching for engineers moving into management: a free 20-minute intro call, then 6 sessions by video for €600.", "One coach. Clients come from LinkedIn."),
     needs: [{ any: ["booking", "meetings"], within: 4 }],
-    never: ["google-business", "orders", "mobile-app"]
+    never: ["google-business", "orders", "mobile-app"],
+    channels: { may: { linkedin: ["personal", "company-later"] } }
   },
   holding: {
     name: "Wilmore Holding",
@@ -116,7 +125,8 @@ const CASES: Record<string, Case> = {
     type: "restaurant",
     firm: FIRM("An Italian restaurant, 40 seats. Tables are booked by phone in the afternoon; tourists find us on Google Maps.", "The owner and a cook. Our phone number is on every review site: keep it."),
     needs: [{ any: ["booking"], within: 4 }, { any: ["google-business"], within: 5 }],
-    never: ["phone", "client-work"]
+    never: ["phone", "client-work"],
+    channels: { may: { instagram: ["company"], facebook: ["company"] } }
   },
   directory: {
     name: "Rare Context",
@@ -226,6 +236,17 @@ export function problem(c: Case, plan: unknown): string | null {
   const bad = ids.filter((i) => c.never.includes(i));
   if (bad.length) return `has ${bad.join(", ")}: ${ids.join(", ")}`;
   if (p.items.some((i) => !i.why)) return `an item without why: ${ids.join(", ")}`;
+  // Socials per channel: whose account each channel needs
+  const soc = p.items.find((i) => i.item === "socials");
+  if (soc) {
+    const ch = soc.channels ?? [];
+    if (!ch.length) return "socials without channels";
+    for (const m of c.channels?.must ?? []) if (!ch.some((x) => x.channel === m)) return `socials without ${m}: ${ch.map((x) => x.channel).join(", ")}`;
+    for (const x of ch) {
+      const may = c.channels?.may[x.channel];
+      if (may && x.need !== "no" && !may.includes(x.need)) return `${x.channel}: ${x.need}, not ${may.join(" or ")}`;
+    }
+  }
   return null;
 }
 
@@ -242,7 +263,7 @@ async function main() {
     cost += r.costUsd;
     const why = r.error ? `run failed: ${r.error}` : problem(CASES[n], r.plan);
     if (why) failed++;
-    const items = Array.isArray(r.plan) ? r.plan.map((x: any) => (typeof x === "string" ? x : `${x.item}${x.why ? ` (${String(x.why).slice(0, 60)})` : ""}`)).join(" · ") : JSON.stringify(r.plan);
+    const items = Array.isArray(r.plan) ? r.plan.map((x: any) => (typeof x === "string" ? x : `${x.item}${x.why ? ` (${String(x.why).slice(0, 60)})` : ""}${Array.isArray(x.channels) ? ` [${x.channels.map((c: any) => `${c.channel}: ${c.need}`).join(", ")}]` : ""}`)).join(" · ") : JSON.stringify(r.plan);
     console.log(`${why ? "FAIL" : "ok  "} ${n.padEnd(10)} [${r.calls.join(", ")}]\n       ${items}${why ? `\n       ${why}` : ""}`);
   }
   console.log(`\n${results.length - failed}/${results.length} pass (${model}, $${cost.toFixed(2)})`);

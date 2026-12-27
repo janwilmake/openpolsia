@@ -105,6 +105,7 @@ import { linkSite } from "../platform/brand";
 import { connectedChannels, forProposer, NETWORK_LABEL, othersTiktok, type SocialNetwork } from "../capabilities/social/social";
 import { networkSummary } from "../capabilities/social/social-posts";
 import { NEWSLETTER_SEND_ACTION } from "../capabilities/email/newsletter";
+import { subjectForAI } from "../capabilities/email/quoted-mail";
 import { MAX_PER_DAY_LIMIT, POST_RULE_ACTION, RULE_NETWORKS, cleanRuleInput, ruleChannels, postRuleOf, postRuleUsedToday, revokePostRule, ruleGap, ruleText, usePostRule } from "../capabilities/social/post-rule";
 import { LOG_SHOWN, contextDocs, listEntries, type LogEntry } from "../platform/company-log";
 import { contextShown, readContexts, type Kpi } from "../platform/company-context";
@@ -798,7 +799,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
       reject: noSend,
       text: { label: "Email", value: w("email body", String(p.body || "")) },
       confirm: true,
-      details: [["To", w("to", String(p.to || ""))], ["Subject", w("subject", String(p.subject || ""))]]
+      details: [["To", w("to", String(p.to || ""))], ["Subject", untrusted ? w("subject", String(p.subject || "")) : subjectForAI(String(p.subject || ""), "an email reply")]]
     };
   }
   if (c.kind === "post") {

@@ -20,6 +20,7 @@
 //   nothing lost.
 import { mayMoveSql } from "../../platform/company-lock";
 import { open, seal } from "../../platform/secrets";
+import { TEXTING_FACTS_NAME } from "./texting-line";
 import { PHONE_AUTH_NAME, PHONE_KEY_NAME } from "./phone-keys";
 import { DAY_MS, PHONE, chargeDay, liveNumbers, nameSubaccount, notifyPhoneChanged, phoneAccount, pointAtCompany, subCreds, type PhoneEnv } from "./phone";
 import type { PhoneAppSettings } from "./phone-settings";
@@ -139,6 +140,19 @@ export async function switchPhone(env: PhoneEnv, accountSid: string, from: { id:
     bind(`UPDATE phone_compliance SET company_id = ?2 WHERE company_id = ?1 AND ${moved}`)
   ]);
   if (!done[2]?.meta?.changes) return { ok: false, error: "The phone, or one of the two companies, changed meanwhile: try again." };
+  // Its registration for US texting goes along (texting.ts), outside the
+  // batch: migration 0210 may not have run. A run under way stops by itself
+  // (its row is gone from the old company); the lease goes, so the next goes on
+  const reg = await db.prepare(`SELECT facts_sealed FROM phone_texting WHERE company_id = ?`).bind(from.id).first<{ facts_sealed: string | null }>().catch(() => null);
+  if (reg) {
+    const facts = await again(TEXTING_FACTS_NAME, reg.facts_sealed);
+    await db
+      .batch([
+        db.prepare(`DELETE FROM phone_texting WHERE company_id = ?`).bind(to.id),
+        db.prepare(`UPDATE phone_texting SET company_id = ?2, facts_sealed = ?3, lease = NULL, lease_until = NULL WHERE company_id = ?1`).bind(from.id, to.id, facts)
+      ])
+      .catch((e) => console.error("phone move: texting not moved", String(e).slice(0, 120)));
+  }
   // Its WhatsApp sender and windows go along (whatsapp.ts), outside the
   // batch: migration 0143 may not have run. The target had no phone, so
   // what it has of WhatsApp is dead (a closed sender, old windows): gone

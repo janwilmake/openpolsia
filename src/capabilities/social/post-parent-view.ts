@@ -2,6 +2,7 @@
 // (post-parent.ts): the confirm page, the approvals view, the colleague's
 // page and the tools. Apart, so the company's object loads without it.
 import { wrapUntrusted } from "../../platform/cards";
+import { subjectForAI } from "../email/quoted-mail";
 import { PARENT_KEYS, PARENT_VERB, hasParent, parentTimeProblem, parentsOf, parentsState, type ParentKey } from "./post-parent";
 
 type Payload = Record<string, any>;
@@ -24,8 +25,10 @@ export function parentGone(payload: Payload): string | null {
 /** A parent's text for a model: someone else's words between the markers */
 export const parentText = (r: { text: string; outside: boolean }): string => (r.outside && r.text ? wrapUntrusted("the text of someone else's post on X", r.text) : r.text);
 /** A card as a tool gives it to a model: what code keeps of the other post
- *  as rows, in place of payload._parents */
-export function cardForModel<T extends { payload: any }>(c: T): T {
+ *  as rows, in place of payload._parents; an email reply's subject, which can
+ *  be someone else's, between markers */
+export function cardForModel<T extends { kind?: string; payload: any }>(c: T): T {
+  if (c.kind === "email_reply" && typeof c.payload?.subject === "string") return { ...c, payload: { ...c.payload, subject: subjectForAI(c.payload.subject, "an email reply") } };
   if (!c.payload?._parents) return c;
   const { _parents: _p, ...payload } = c.payload;
   return { ...c, payload, otherPosts: parentRows(c.payload).map((r) => ({ is: r.label, post: r.where, text: parentText(r) })) };

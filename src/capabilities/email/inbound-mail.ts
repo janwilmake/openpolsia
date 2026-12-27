@@ -9,7 +9,9 @@
 // 1. The email is stored in the company's inbox (the AI sees mail from
 //    outside only inside untrusted markers).
 // 2. An email from the founder (isFromOwner) is stored as the founder's
-//    (origin "founder"; it stays in the inbox like any other). Strict, and
+//    (origin "founder"; it stays in the inbox like any other). What they
+//    forward or quote is still someone else's: the AI gets it between
+//    untrusted markers (quoted-mail.ts emailRead). Strict, and
 //    when in doubt it's not the founder:
 //    exactly one From header that is exactly "addr" or "Name <addr>" (no
 //    address, quote, comment, group or list in the name), the envelope
@@ -69,7 +71,6 @@ import { requireDpaStrict } from "../../platform/subprocessors";
 import { withMembers } from "../../platform/members";
 import type { Env, Company } from "../../platform/types";
 import { timingSafeEqual } from "../../platform/encode";
-import { htmlToText } from "./html-text";
 import { isAutomatedEmail } from "../../platform/cards";
 import { reserveDailyLimit } from "../../platform/caps";
 import { addressIn, decodeMimeWords, recordSentFrom, resendSend, resolveFrom, verifiedMailDomains } from "./mail";
@@ -79,7 +80,7 @@ import { APP_MAILS_PER_DAY, FORWARDS_PER_DAY, routeFor } from "./mail-routes";
 import { claimAppMail, deliverToApp, emailKept, endAppMail, mailTestArrived } from "./app-email";
 import { companyAddresses } from "../../platform/hosts";
 import { companyBrand, type Brand } from "../../platform/brand";
-import { mailBody } from "../../platform/ideas/mime";
+import { mailBody, textOfHtml } from "../../platform/ideas/mime";
 import { OUTBOUND_EVENT_TYPES, appMailOff, breakerTripped, handleOutboundEvent } from "./app-mail";
 import { outreachDoor } from "./outreach";
 import { copyOf, copyRecipients, type CopyInfo } from "./copied-mail";
@@ -746,7 +747,7 @@ export function fromResend(e: ResendReceivedEmail, to: string): InboundMail {
   const headers: HeaderGetter = { get: (name) => all.get(name.toLowerCase())?.join(", ") ?? null };
   const fromHeaders = all.get("from") || [];
   const returnPath = all.get("return-path") || [];
-  const text = typeof e.text === "string" && e.text.trim() ? e.text : htmlToText(String(e.html || ""));
+  const text = typeof e.text === "string" && e.text.trim() ? e.text : textOfHtml(String(e.html || ""));
   // (not the pictures inside the text)
   const files = (Array.isArray(e.attachments) ? e.attachments : []).filter((a) => a && !(a.content_id && a.content_disposition !== "attachment")).map((a) => String(a.filename || "a file"));
   return {
