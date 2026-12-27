@@ -975,8 +975,10 @@ export class CompanyWallet {
    *  cost is close to the limit (holdStep). Never while the company used
    *  nothing this month: a limit of 0 doesn't stop it then (usage.ts
    *  status), and its first use draws before it is counted against the
-   *  limit (apps.ts usageStatus), so an idle company holds nothing (Jan, 27
-   *  Dec 2026: idle companies held $0.20 each until their month closed). */
+   *  limit (apps.ts usageStatus), so a company that used nothing holds
+   *  nothing (Jan, 27 Dec 2026: idle companies held $0.20 each until their
+   *  month closed). Stored files cost from the month's first second: a
+   *  company with any holds the first step, as one that used a cent. */
   wants(st: UsageStatus, now = Date.now()): boolean {
     return !!st.wallet?.drawable && !this.unsure(now) && st.cost > 0 && st.cost >= st.cap - holdStep(st.cost).lowWater;
   }

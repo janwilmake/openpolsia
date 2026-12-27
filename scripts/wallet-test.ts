@@ -519,14 +519,19 @@ await test("the account's free allowance used up: a company that used nothing ho
     assert.ok(s.cost >= 0.01 && s.cost < 0.012, `cost ${s.cost}`);
     assert.ok(Math.abs((await held()) - (s.cost + holdStep(s.cost).chunk)) < 1e-4, `held ${await held()} for ${s.cost}`);
     assert.ok((await held()) < 0.25, `held ${await held()}`);
-    // Real use ($3): steps of up to $2 above the cost, as before
+    // Real use ($3): each draw a step (at most $2) on top of the limit it was near, as before
+    let steps = 0;
     for (let i = 0; i < 6; i++) {
+      const before = await held();
       c.apps.usage.add("shop", { rows_written: 0.5 / USAGE_PRICES.rows_written });
       s = await c.apps.usageStatus(true);
       assert.equal(s.reached, false, JSON.stringify(s));
+      if ((await held()) > before) steps++;
+      assert.ok((await held()) > s.cost && (await held()) - s.cost <= holdStep(s.cost).chunk + holdStep(s.cost).lowWater + 1e-6, `held ${await held()} for ${s.cost}`);
     }
     assert.ok(s.cost > 3, `cost ${s.cost}`);
-    assert.ok((await held()) > s.cost && (await held()) <= s.cost + WALLET.chunk + WALLET.lowWater, `held ${await held()} for ${s.cost}`);
+    assert.ok((await held()) >= 4.5, `held ${await held()}: the steps grew to $2`);
+    assert.ok(steps >= 2 && steps < 6, `${steps} draws`);
   } finally {
     console.error = log;
     c.cleanup();
