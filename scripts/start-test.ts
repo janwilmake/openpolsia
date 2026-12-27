@@ -841,27 +841,6 @@ await test("signed in: straight to which AI; noindex, no-store, a strict CSP; no
   for (const p of ["/start/new", "/start/grow", "/start"]) assert.equal((await b.go(p)).path, "/start/ai", p);
 });
 
-await test("an answer an old page left in a browser (until 16 December 2026): never read; /start, signing out or another account ends it", async () => {
-  const key = "__Host-op_start";
-  const old = Buffer.from(JSON.stringify({ method: "idea", text: "The first person's idea", at: new Date().toISOString() })).toString("base64url");
-  const b = new Browser();
-  b.jar.set(key, old);
-  assert.equal((await signIn(b, "first1@example.com")).path, "/start/ai");
-  assert.equal(onboardingOf("first1@example.com"), null);
-  assert.ok(!b.jar.has(key), "/start ended it");
-  const c = new Browser();
-  c.jar.set(key, old);
-  assert.equal((await openLink(c, await emailLink(c, "first2@example.com", "/account"))).path, "/account");
-  await c.post("/sign-out", {});
-  assert.ok(!c.jar.has(key), "signing out ended it");
-  const d = new Browser();
-  await openLink(d, await emailLink(d, "first3@example.com", "/account"));
-  d.jar.set(key, old);
-  await openLink(d, await emailLink(d, "second3@example.com", "/account"));
-  assert.ok(!d.jar.has(key), "another account ended it");
-  assert.equal(onboardingOf("second3@example.com"), null);
-});
-
 await test("they have a company: /start goes on to connect, or the first message; nothing is made", async () => {
   const made = () => q(`SELECT * FROM company WHERE user_id = ? AND id != 'c1' ORDER BY rowid`, userId("olive@example.com"));
   const b = new Browser();

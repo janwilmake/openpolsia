@@ -88,7 +88,7 @@ const NOTICES: [string, string, string][] = [
   ["payments", "error", "Stripe's verification didn't open. Ask Claude to run setupPayments again."],
   ["deleted", "1", "Company deleted."],
   // After an emailed sign-in link on the way to another page (sign-in.ts OWN)
-  ["own", "1", "You're signed in. Go back to your AI app."],
+  ["own", "1", "You're signed in. Now connect again from your AI app, on this device."],
   ["own", "page", "You're signed in. Go back to the page you came from."],
   ["domain_cf", "expired", "That Cloudflare link expired. Ask Claude for a new one."],
   ["domain_cf", "*", "Connect with Cloudflare didn't finish. Ask Claude for a new link."]

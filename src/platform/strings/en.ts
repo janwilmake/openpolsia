@@ -230,6 +230,7 @@ export const en = {
     sameBrowser: "Open it in this browser to go on where you are.",
     badEmail: "That isn't an email address.",
     microsoftFailed: "Microsoft didn't confirm an email address for that account. Use Google or an email link.",
+    notFinished: "Sign-in with {provider} didn't finish. Try again, or pick another way.",
     cant: "Can't sign in",
     cantUse: "{provider} sign-in isn't available right now.",
     triesTitle: "Too many tries",

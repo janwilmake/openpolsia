@@ -58,6 +58,7 @@ export { MCP_SCOPE, liveGrant, revokeGrant, type Grant } from "./grants";
 import type { Auth } from "../platform/auth";
 import { ATTEST_NOTE, attestText, recordAttestation, switchedOnCompanies } from "../platform/customer-data";
 import { signInRedirect } from "../platform/sign-in";
+import { endConnect, keepConnect } from "../platform/connect-back";
 import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "../platform/caps";
 import { b64url, fromB64url, sha256, sha256Hex, timingSafeEqual } from "../platform/encode";
 import { PLATFORM_DOMAIN } from "../platform/hosts";
@@ -68,6 +69,7 @@ import { alertOwner } from "../platform/owner-alert";
 import { aiConnectedNote } from "../platform/admin-notes";
 import { escapeHtml } from "../platform/types";
 import { allowPageIsChatGpt } from "./mcp-chatgpt";
+import { appOf } from "./mcp-clients";
 import { MCP_PATH, MCP_PATHS, type McpPath } from "./mcp-paths";
 import { consentPageHTML } from "./pages/connect-pages";
 import { oauthErrorPageHTML, CONSENT_HEADERS } from "./pages/mcp-consent";
@@ -76,6 +78,7 @@ import { AUTO_CLIENT_ID, ID_JAG_PROFILE, JWT_BEARER, autoConnect, autoConnectOn,
 import type { Env } from "../platform/types";
 import { withOAuthTouch } from "../platform/signup-source";
 import { recordCountry } from "../platform/founder-country";
+import { readStanding, takeGiven, waitlistGiven } from "../platform/waitlist";
 import { hmac } from "../platform/hmac";
 
 export const ACCESS_TTL_MS = 3600_000;
@@ -1013,6 +1016,18 @@ async function checkAuthRequest(db: D1Database, issuer: string, p: URLSearchPara
   return { client, redirect_uri: redirectUri, code_challenge: challenge, state, resource: ours?.resource ?? resourceOf(issuer), ref: ours?.ref ?? null };
 }
 
+/** Whether these are an authorization request this host would show the Allow
+ *  page for (platform/connect-back.ts asks before it goes back to one) */
+export const authRequestOk = async (request: Request, env: Env, url: URL, p: URLSearchParams): Promise<boolean> =>
+  !("page" in (await checkAuthRequest(env.DB, issuerOf(env, url), p, request.headers.get("cf-connecting-ip"))));
+
+/** Its code can't reach a stranger: an app proven to be what it says, or one
+ *  on this computer */
+function safeBack(r: AuthRequest): boolean {
+  const back = new URL(r.redirect_uri);
+  return back.protocol !== "https:" || !!appOf({ ...r.client, redirect_uris: JSON.stringify(r.client.redirect_uris) });
+}
+
 function redirectWith(uri: string, params: Record<string, string>): Response {
   const u = new URL(uri);
   for (const [k, v] of Object.entries(params)) if (v) u.searchParams.set(k, v);
@@ -1126,9 +1141,22 @@ async function authorize(request: Request, env: Env, url: URL, auth: Auth, issue
     const signIn = signInRedirect(request, url.pathname + url.search);
     // A sign-up may start here, without the landing page: the client is
     // its source (signup-source.ts)
-    return withOAuthTouch(request, url, signIn, { name: r.client.client_name, redirectHost: redirectHostOf(r.redirect_uri) });
+    const out = withOAuthTouch(request, url, signIn, { name: r.client.client_name, redirectHost: redirectHostOf(r.redirect_uri) });
+    // However they sign in, this browser finds the way back here (connect-back.ts)
+    if (safeBack(r)) out.headers.append("Set-Cookie", await keepConnect(env, url, url.pathname + url.search));
+    return out;
   }
-  return consentPage(env, session.user.id, r);
+  // The Allow page: nothing left to come back for, whatever they press
+  const page = await consentPage(env, session.user.id, r);
+  for (const c of endConnect(request, url)) page.headers.append("Set-Cookie", c);
+  // The website a new founder gave on the home page: kept here as the
+  // interview keeps it (first-run.ts), which they pass on the way to their AI
+  if (waitlistGiven(request, url)) {
+    const stands = await readStanding(env.DB, session.user.id);
+    const taken = stands && (await takeGiven(request, env, url, session.user.id, stands === "waiting"));
+    if (taken) page.headers.append("Set-Cookie", taken);
+  }
+  return page;
 }
 
 /** The OAuth routes on the platform host, or null for any other path. */

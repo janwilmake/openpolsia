@@ -214,6 +214,7 @@ export const ptBr: Strings = {
     sameBrowser: "Abra o link neste navegador para continuar de onde parou.",
     badEmail: "Isso não é um endereço de e-mail.",
     microsoftFailed: "A Microsoft não confirmou um e-mail para essa conta. Use o Google ou um link por e-mail.",
+    notFinished: "O login com {provider} não foi concluído. Tente de novo ou escolha outra forma.",
     cant: "Não foi possível entrar",
     cantUse: "O login com {provider} não está disponível agora.",
     triesTitle: "Muitas tentativas",

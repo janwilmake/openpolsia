@@ -214,6 +214,7 @@ export const es: Strings = {
     sameBrowser: "Abre el enlace en este navegador para seguir donde estabas.",
     badEmail: "Eso no es una dirección de correo.",
     microsoftFailed: "Microsoft no ha confirmado un correo para esa cuenta. Usa Google o un enlace por correo.",
+    notFinished: "El inicio de sesión con {provider} no se completó. Inténtalo de nuevo o elige otra forma.",
     cant: "No se puede iniciar sesión",
     cantUse: "El inicio de sesión con {provider} no está disponible ahora.",
     triesTitle: "Demasiados intentos",

@@ -214,6 +214,7 @@ export const de: Strings = {
     sameBrowser: "Öffne den Link in diesem Browser, dann geht es hier weiter.",
     badEmail: "Das ist keine E-Mail-Adresse.",
     microsoftFailed: "Microsoft hat für dieses Konto keine E-Mail-Adresse bestätigt. Nimm Google oder einen Link per E-Mail.",
+    notFinished: "Die Anmeldung mit {provider} wurde nicht abgeschlossen. Versuch es noch einmal oder wähle einen anderen Weg.",
     cant: "Anmelden geht nicht",
     cantUse: "Die Anmeldung mit {provider} geht gerade nicht.",
     triesTitle: "Zu viele Versuche",

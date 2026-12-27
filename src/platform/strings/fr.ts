@@ -214,6 +214,7 @@ export const fr: Strings = {
     sameBrowser: "Ouvrez le lien dans ce navigateur pour continuer où vous en êtes.",
     badEmail: "Ce n'est pas une adresse e-mail.",
     microsoftFailed: "Microsoft n'a pas confirmé d'adresse e-mail pour ce compte. Utilisez Google ou un lien par e-mail.",
+    notFinished: "La connexion avec {provider} n'est pas allée au bout. Réessayez ou choisissez un autre moyen.",
     cant: "Connexion impossible",
     cantUse: "La connexion avec {provider} n'est pas disponible pour le moment.",
     triesTitle: "Trop de tentatives",

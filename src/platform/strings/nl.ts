@@ -214,6 +214,7 @@ export const nl: Strings = {
     sameBrowser: "Open de link in deze browser om verder te gaan waar je was.",
     badEmail: "Dat is geen e-mailadres.",
     microsoftFailed: "Microsoft heeft voor dat account geen e-mailadres bevestigd. Gebruik Google of een link per e-mail.",
+    notFinished: "Inloggen met {provider} is niet afgerond. Probeer het opnieuw of kies een andere manier.",
     cant: "Inloggen lukt niet",
     cantUse: "Inloggen met {provider} werkt nu even niet.",
     triesTitle: "Te veel pogingen",
