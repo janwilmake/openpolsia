@@ -131,14 +131,17 @@ const VOICEMAIL = [
 export const soundsLikeVoicemail = (text: string): boolean => VOICEMAIL.some((r) => r.test(norm(text)));
 const BYES = "good ?bye|bye|doei|tot (?:ziens|horens)|auf wiederh[oö]ren|tsch[uü]ss?|au revoir|adi[oó]s|hasta luego";
 const BYE = new RegExp(`^(?:${BYES})(?:\\s|$)|\\s(?:${BYES})$`);
+/** "Fijne dag", "nog een fijne avond verder", "fijne dag, dag": only as the end of the sentence, since "dag" also begins calls */
+const FIJN = /(?:^|\s)fijne? (?:dag|middag|avond|weekend)(?: nog| verder| gewenst| dag| hoor)*$/;
 /** Is the last sentence a goodbye? Only a short one that begins or ends with
  *  it and asks nothing. The list is short on purpose: a goodbye it doesn't know
  *  (any other language) only means that the AI ends the call with its tool, or
  *  the silence does. Hanging up on someone who thinks is the mistake to avoid */
 export const saysBye = (text: string): boolean => {
   if (/[?？؟;]\s*$/.test(text)) return false;
-  const last = norm(text.split(/[.!?…]+\s+/).filter((s) => norm(s)).pop() ?? "");
-  return last === "dag" || last === "ciao" || (last.split(" ").length <= 10 && BYE.test(last));
+  const last = norm(text.split(/[.!?…]+\s*(?=\p{L}|$)/u).filter((s) => norm(s)).pop() ?? "");
+  const words = last.split(" ").length;
+  return /^(?:dag|ciao)(?: dag| hoor| ciao)*$/.test(last) || (words <= 10 && BYE.test(last)) || (words <= 8 && FIJN.test(last));
 };
 
 /** Loudness of μ-law sound: the mean of its samples' sizes (0 to 32124) */

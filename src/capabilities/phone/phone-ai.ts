@@ -293,7 +293,7 @@ export async function aiReady(url: string, env: Env, companyId: string, now = Da
 
 /** The app gave the call to an AI (phone-hook.ts): Twilio's answer for it.
  *  When it can't be: what the app wants then, at once. */
-export async function answerWithAi(env: Env, row: PhoneAccountRow, to: PhoneApp, form: URLSearchParams | null, asked: string, origin: string): Promise<Delivered> {
+export async function answerWithAi(env: Env, row: PhoneAccountRow, to: PhoneApp, form: URLSearchParams | null, answer: Delivered, asked: string, origin: string): Promise<Delivered> {
   const callSid = form?.get("CallSid") || "";
   const ask = parseAsk(asked);
   let why = "error" in ask ? `the app's answer: ${ask.error}` : !/^CA[0-9a-f]{32}$/i.test(callSid) || form?.get("AccountSid") !== row.account_sid ? "not a call" : "";
@@ -321,15 +321,20 @@ export async function answerWithAi(env: Env, row: PhoneAccountRow, to: PhoneApp,
     } catch {
       // not JSON
     }
-    if (!/^\/[\w/-]{1,100}$/.test(after) || after.startsWith("/_ai")) return sorry();
+    if (!/^\/[\w/-]{1,100}$/.test(after) || after.startsWith("/_ai")) return plain(answer);
     return withoutAi(await deliverPhoneRequest(env, row.company_id, row.account_sid!, afterRequest(to, after, form, "off", why)));
   }
   return withoutAi(await deliverPhoneRequest(env, row.company_id, row.account_sid!, afterRequest(to, ask.after, form, "off", why)));
 }
 
 const sorry = () => twiml("<Say>Sorry, we can't take your call right now. Please try again later.</Say><Hangup/>");
+/** The app's TwiML without its question for an AI: the call's own way on */
+const plain = (out: Delivered): Delivered => {
+  const body = out.body.replace(/<!--phone-ai [A-Za-z0-9+/=]*-->/, "");
+  return /<Response>\s*<[A-Za-z]/.test(body) ? { ...out, contentType: "text/xml; charset=utf-8", body } : sorry();
+};
 /** No AI again straight after one that couldn't be: a call would go round */
-const withoutAi = (out: Delivered): Delivered => (aiAsked(out) === null ? out : sorry());
+const withoutAi = (out: Delivered): Delivered => (aiAsked(out) === null ? out : plain(out));
 
 function afterRequest(to: PhoneApp, path: string, form: URLSearchParams | null, outcome: Outcome, reason: string): PhoneDelivery {
   const f = new URLSearchParams(form ?? "");

@@ -107,7 +107,10 @@ Release (nothing changes for callers):
 Switch on, one company at a time:
 
 1. `OPENAI_VOICE_KEY` (once), then the company's id in `PHONE_AI_COMPANIES`.
-2. The company's app with ai.js, on the preview first, then live with `answer` as wanted.
+2. The company's app with ai.js, on the preview first, then live with `answer` as wanted. **For Firmkit's own number** its settings must match our privacy text ("Calls with us"):
+   - config.js: `recordNotice` filled in while `record: true`; `keepAudioDays: 30` (0 would keep the sound for good).
+   - ai-config.js: `greeting` and `opening` say that it is an AI; `putThrough` "open" or "always", not "never"; `tasks` keeps the line about whoever asks for a person; `mail: true`.
+   - ai.js: the tool `take_message` stays.
 3. Real calls: the AI answers, puts through, takes a message; an AI call out; the log and the email.
 
 Go back:
