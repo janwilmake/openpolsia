@@ -224,6 +224,11 @@ export async function paymentsThere(db: D1Database, p: PaymentsMovePlan): Promis
   for (const x of p.accounts) if ((await getAccount(db, p.to.id, x.mode))?.account_id === x.accountId) return true;
   return false;
 }
+/** Whether all of them are at that company. Throws when it can't be read. */
+export async function paymentsAllAt(db: D1Database, p: PaymentsMovePlan, side: { id: string }): Promise<boolean> {
+  for (const x of p.accounts) if ((await getAccount(db, side.id, x.mode))?.account_id !== x.accountId) return false;
+  return true;
+}
 /** SQL: a delivery's app under its other name (from -> to), and its values */
 function appNames(pairs: { was: string; now: string }[]): { sql: string; args: string[] } {
   const named = pairs.filter((x) => x.was !== x.now);
@@ -321,10 +326,6 @@ export function paymentsSwitch(env: Env, p: PaymentsMovePlan, at = new Date().to
       })
     ];
   };
-  const landed = async (side: Side) => {
-    for (const x of p.accounts) if ((await getAccount(db, side.id, x.mode))?.account_id !== x.accountId) return false;
-    return true;
-  };
   // By where the account is, never by an answer that may be lost.
   // unknown: it couldn't be read, so either company may have it
   const accountBack = async (): Promise<Undone> => {
@@ -339,7 +340,10 @@ export function paymentsSwitch(env: Env, p: PaymentsMovePlan, at = new Date().to
   };
   const eventsBack = async (): Promise<Undone> => {
     try {
-      await db.batch(eventsBackward());
+      await db.batch(eventsBackward()).catch(async (e) => {
+        // (its answer may be lost: by whether any of them is still there)
+        for (const x of p.accounts) if (await db.prepare(`SELECT 1 AS x FROM stripe_event WHERE company_id = ? AND ${ofAccount} LIMIT 1`).bind(p.to.id, x.mode, x.accountId).first()) throw e;
+      });
       await revenueAgain(env, p, p.from, at).catch((e) => console.error("stripe move: a refund meanwhile not counted", msg(e)));
       return { ok: true };
     } catch (e) {
@@ -358,7 +362,7 @@ export function paymentsSwitch(env: Env, p: PaymentsMovePlan, at = new Date().to
       } catch (e) {
         failed = msg(e);
       }
-      if (await landed(p.to).catch(() => false)) return { ok: true };
+      if (await paymentsAllAt(db, p, p.to).catch(() => false)) return { ok: true };
       // Not switched, or not known: what did change goes back (nothing, when nothing did)
       const undone = keep ? { ok: true } : await back();
       const error = /UNIQUE|constraint/i.test(failed)
@@ -378,19 +382,24 @@ export function paymentsSwitch(env: Env, p: PaymentsMovePlan, at = new Date().to
 /** A refund or lost dispute that came while its payment's row was the other
  *  company's (addRevenue only takes its own company's): once more, for the
  *  company that has both now. As the webhook does it, also for a refund
- *  that failed since. since: from when its events count. Only what the
- *  dashboard counts: an error never holds a move up, nor very many events. */
+ *  that failed since. since: from when its events count. Only payments whose
+ *  row is behind (a step's calls are limited), and only what the dashboard
+ *  counts: an error never holds a move up. */
 async function revenueAgain(env: Env, p: PaymentsMovePlan, side: Side, since: string): Promise<void> {
+  const of = (field: string) => `COALESCE(json_extract(e.payload, '$.data.object.${field}'), 0)`;
   for (const x of p.accounts) {
-    for (let after = "", page = 0; page < 5; page++) {
-      const { results } = await env.DB
-        .prepare(`SELECT id, payload FROM stripe_event WHERE company_id = ? AND ${ofAccount} AND received_at >= ? AND type IN ('charge.captured', 'charge.refunded', 'charge.dispute.closed') AND id > ? ORDER BY id LIMIT 200`)
-        .bind(side.id, x.mode, x.accountId, since, after)
-        .all<{ id: string; payload: string }>();
-      for (const e of results ?? []) await revenueOf(env, side.id, x.mode, x.accountId, JSON.parse(e.payload)).catch((err) => console.error("stripe move: a payment not counted again", e.id, msg(err)));
-      if ((results ?? []).length < 200) break;
-      after = results![results!.length - 1].id;
-    }
+    const { results } = await env.DB
+      .prepare(
+        `SELECT e.id, e.payload FROM stripe_event e
+         JOIN stripe_charge c ON c.charge_id = COALESCE(json_extract(e.payload, '$.data.object.charge'), json_extract(e.payload, '$.data.object.id')) AND c.company_id = e.company_id
+         WHERE e.company_id = ? AND e.mode = ? AND json_extract(e.payload, '$.account') = ? AND e.received_at >= ?
+           AND ((e.type IN ('charge.captured', 'charge.refunded') AND (c.refunded < ${of("amount_refunded")} OR c.captured < ${of("amount_captured")}))
+             OR (e.type = 'charge.dispute.closed' AND json_extract(e.payload, '$.data.object.status') = 'lost' AND c.disputed_lost < ${of("amount")}))
+         ORDER BY e.received_at DESC LIMIT 100`
+      )
+      .bind(side.id, x.mode, x.accountId, since)
+      .all<{ id: string; payload: string }>();
+    for (const e of results ?? []) await revenueOf(env, side.id, x.mode, x.accountId, JSON.parse(e.payload)).catch((err) => console.error("stripe move: a payment not counted again", e.id, msg(err)));
   }
 }
 

@@ -100,7 +100,7 @@ import { fileIndex } from "../files/file-index";
 import { holdCompany, LOCK_MS, releaseCompany } from "../../platform/company-lock";
 import { findCompany, type McpCompany } from "../../mcp/mcp-account";
 import { appServes } from "../domains/domain-catchall";
-import { movePaymentsHistory, paymentsSwitch, paymentsThere, planPaymentsMove, retagAccounts, type PaymentsMovePlan } from "../payments/stripe-move";
+import { movePaymentsHistory, paymentsAllAt, paymentsSwitch, paymentsThere, planPaymentsMove, retagAccounts, type PaymentsMovePlan } from "../payments/stripe-move";
 import { applyDomainMove, domainsMoved, planDomainMove, undoDomainMove, type DomainMovePlan } from "../domains/domain-manage";
 import { MOVE_SWITCH, countsDiffer, recordMove } from "../../mcp/mcp-move";
 import { TRASH_DAYS } from "../../platform/trash";
@@ -326,6 +326,8 @@ interface JobState {
     /** How often it couldn't be put back; then it stays: half, because of this */
     tries?: number;
     half?: string;
+    /** ... and the account stays with the old company: it couldn't follow */
+    stays?: string;
   } | null;
   /** The freeze renewed while that isn't known (holdFrozen) */
   holding?: { rid: number; started: number } | null;
@@ -2079,15 +2081,21 @@ class Run {
       const w = s.switching!;
       const pay = this.params.group!.pay!;
       const payments = paymentsSwitch(this.d.env, pay, w.paidAt);
-      const g = await payments.go(true);
-      paidThere = g.ok;
-      if (g.ok) await this.paymentsAfter(pay, notes).catch((e: unknown) => missing.push(`the payments' history: ${words(e)}`));
+      const db = this.d.env.DB;
+      const g = w.stays ? { ok: false as const, error: w.stays } : await payments.go(true);
+      // (by what is there now, never by an answer that may be lost)
+      paidThere = g.ok || (await paymentsAllAt(db, pay, { id: this.r.to_company }).catch(() => false));
+      if (g.ok || paidThere) await this.paymentsAfter(pay, notes).catch((e: unknown) => missing.push(`the payments' history: ${words(e)}`));
       else {
-        // (by what is there now, never by an answer that may be lost)
-        const there = await paymentsThere(this.d.env.DB, pay).catch(() => null);
+        const there = await paymentsThere(db, pay).catch(() => null);
         missing.push(`the Stripe account (${there === null ? `where it is couldn't be read` : there ? `not all of it` : `still ${from}'s`}): ${g.error}`);
-        // It stays in the old company: so do the events that came meanwhile
-        if (there === false && (w.tries || 0) + 1 >= 2 * MOVE_JOB_LIMITS.backTries) await payments.eventsBack().then((r) => !r.ok && missing.push(r.error));
+        // It stays in the old company, from now on (recorded first: the
+        // events that came meanwhile go to its apps again)
+        if (there === false && !w.stays && (w.tries || 0) + 1 >= 2 * MOVE_JOB_LIMITS.backTries) {
+          w.stays = g.error;
+          this.save();
+        }
+        if (w.stays) await payments.eventsBack().then((r) => !r.ok && missing.push(r.error));
       }
       for (const d of [w.domains, ...(w.others ?? [])]) {
         if (!d || (await domainsMoved(this.d.env.DB, d, { id: this.r.to_company }).catch(() => false))) continue;

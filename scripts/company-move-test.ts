@@ -5083,6 +5083,33 @@ await groupTest("payments with several apps, the account can go back but the dom
   for (const app of SHOPS) assert.deepEqual(await seenBy(w, "c2", app), ["evt_first", "evt_meanwhile"], app);
 });
 
+await groupTest("payments with several apps, put back while the answers about its events get lost: they are back all the same, each handled once", async (w, keys) => {
+  eventThere(w, "evt_meanwhile");
+  onceBusy(w, "outFinishAll");
+  const batch = w.env.DB.batch;
+  let lost = 0;
+  w.env.DB.batch = async (list: any[]) => {
+    const there = () => w.q("SELECT 1 FROM stripe_event WHERE company_id = 'c2'").length;
+    const before = there();
+    const r = await batch.call(w.env.DB, list);
+    if (before && !there()) throw (lost++, new Error("D1_ERROR: Network connection lost."));
+    return r;
+  };
+  const done = await runGroup(w);
+  assert.ok(lost);
+  assert.equal(done.status, "done", JSON.stringify(done));
+  await dueNow(w);
+  for (const app of SHOPS) assert.deepEqual(await seenBy(w, "c2", app), ["evt_first", "evt_meanwhile"], app);
+  await allThere(w, keys);
+});
+
+await groupTest("payments with several apps, a lost dispute of an older payment around the switch counts in the new company", async (w) => {
+  const o = { id: "du_1", object: "dispute", charge: "ch_old", currency: "eur", status: "lost", amount: 499 };
+  w.db.prepare("INSERT INTO stripe_event (id, mode, type, company_id, payload, received_at, fanned_out) VALUES ('evt_du', 'live', 'charge.dispute.closed', 'c1', ?, ?, 1)").run(JSON.stringify({ id: "evt_du", type: "charge.dispute.closed", account: "acct_live1", data: { object: o } }), new Date().toISOString());
+  assert.equal((await runGroup(w)).status, "done");
+  assert.deepEqual(w.q("SELECT company_id, disputed_lost FROM stripe_charge WHERE charge_id = 'ch_old'"), [{ company_id: "c2", disputed_lost: 499 }]);
+});
+
 await groupTest("payments with several apps, half moved while the database fails for a moment: asked again, the account is never pulled back to apps that are off", async (w) => {
   let cut = false;
   w.stubs.set("outFinishAll", async () => (noWayBack(w, "custom_domain"), { error: "busy" }));
@@ -5101,6 +5128,29 @@ await groupTest("payments with several apps, half moved while the database fails
   assert.deepEqual(g.apps.map((x: any) => x.status), ["half", "half"]);
   assert.deepEqual(sides(w), { accounts: "c2", domains: "c2", apps: "c1,c1" });
   for (const x of g.apps) assert.doesNotMatch(x.lastError, /Not there/);
+});
+
+await groupTest("payments with several apps, half moved, the account couldn't follow and the step is cut off as that is written down: it stays there, an event handled once more at most by its own apps", async (w) => {
+  eventThere(w, "evt_meanwhile");
+  w.stubs.set("outFinishAll", async () => {
+    noWayBack(w, "custom_domain");
+    w.db.exec("CREATE TRIGGER IF NOT EXISTS no_go BEFORE UPDATE OF company_id ON stripe_account WHEN OLD.company_id = 'c1' BEGIN SELECT RAISE(ABORT, 'locked'); END");
+    return { error: "busy" };
+  });
+  let hung = false;
+  w.stubs.set("outOff", async (id, a) => {
+    if (hung) return realStep(w, id, "outOff", a);
+    hung = true;
+    w.db.exec("DROP TRIGGER no_go");
+    return new Promise(() => {});
+  });
+  await untilHung(w, () => hung);
+  const g = await runGroup(w, { stop: isHalf });
+  assert.deepEqual(g.apps.map((x: any) => x.status), ["half", "half"]);
+  assert.equal(sides(w).accounts, "c1");
+  assert.deepEqual([...new Set(statusOf(w, "evt_meanwhile").map((x: any) => x.company_id))], ["c1"]);
+  await dueNow(w);
+  for (const app of SHOPS) assert.deepEqual(await seenBy(w, "c2", app), ["evt_first", "evt_meanwhile"], app);
 });
 
 await groupTest("payments with several apps, half moved and the account can't follow at all: tried a few times, then the answer says it is still the old company's", async (w) => {
