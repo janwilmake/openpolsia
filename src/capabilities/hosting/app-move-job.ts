@@ -97,7 +97,7 @@ import { EDGE_LIMITS } from "./app-edge";
 import { IMPORT_MARK_TABLE, MOVE_IMPORT_OP, SCRIPT_OP } from "./runtime-api";
 import { cleanupPrefix } from "../files/files";
 import { fileIndex } from "../files/file-index";
-import { holdCompany, releaseCompany } from "../../platform/company-lock";
+import { holdCompany, LOCK_MS, releaseCompany } from "../../platform/company-lock";
 import { findCompany, type McpCompany } from "../../mcp/mcp-account";
 import { appServes } from "../domains/domain-catchall";
 import { applyDomainMove, planDomainMove, undoDomainMove, type DomainMovePlan } from "../domains/domain-manage";
@@ -1150,7 +1150,7 @@ class Run {
         // thawed, never copied again), it is stopping, or where its domains
         // are isn't known yet (settle): tried again, never stopped (at once
         // while its freeze is being renewed: holdFrozen)
-        this.save({ errors_in_row: n, last_error: msg, next_at: Date.now() + (this.state.switching && this.state.holding ? MOVE_JOB_LIMITS.gapMs : wait) });
+        this.save({ errors_in_row: n, last_error: msg, next_at: Date.now() + (!this.state.switching ? wait : this.state.holding ? MOVE_JOB_LIMITS.gapMs : Math.min(wait, LOCK_MS / 3)) });
       } else if (e instanceof Pause || n >= MOVE_JOB_LIMITS.retries) {
         // Stopped: writes work again first, then it waits for the founder
         this.state.thawFrom = this.state.phase;
