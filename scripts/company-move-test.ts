@@ -41,6 +41,9 @@
 // during the move.
 import { MoveInSteps, MoveOutSteps } from "../src/capabilities/hosting/app-move-steps";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { thereForMove } from "../src/capabilities/files/copy-object";
+import { fileIndex } from "../src/capabilities/files/file-index";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -142,22 +145,27 @@ function fakeD1(db: DatabaseSync) {
   return { prepare: (sql: string) => stmt(sql), batch, exec: async (q: string) => db.exec(q) } as unknown as D1Database;
 }
 
+const md5 = (b: Uint8Array) => createHash("md5").update(b).digest("hex");
 function memoryR2() {
-  const objects = new Map<string, { bytes: Uint8Array; contentType?: string; uploaded: Date }>();
-  const meta = (key: string, o: { bytes: Uint8Array; contentType?: string; uploaded: Date }) => ({
+  const objects = new Map<string, { bytes: Uint8Array; contentType?: string; uploaded: Date; custom?: Record<string, string> }>();
+  const meta = (key: string, o: { bytes: Uint8Array; contentType?: string; uploaded: Date; custom?: Record<string, string> }) => ({
     key,
     size: o.bytes.byteLength,
     uploaded: o.uploaded,
-    etag: String(o.bytes.byteLength),
-    httpEtag: `"${o.bytes.byteLength}"`,
+    etag: md5(o.bytes),
+    httpEtag: `"${md5(o.bytes)}"`,
     version: "v",
     httpMetadata: { contentType: o.contentType },
-    customMetadata: {},
+    customMetadata: { ...o.custom },
     writeHttpMetadata: (h: Headers) => o.contentType && h.set("content-type", o.contentType)
   });
-  let tick = 0;
+  // (each write later than the one before, never ahead of the clock by more than its own ms)
+  let last = 0;
+  /** Runs between a put's body being read and stored */
+  const hooks: { put?: (key: string) => Promise<void> } = {};
   return {
     objects,
+    hooks,
     async head(key: string) {
       const o = objects.get(key);
       return o ? meta(key, o) : null;
@@ -168,9 +176,14 @@ function memoryR2() {
       const bytes = o.bytes.slice();
       return { ...meta(key, o), body: new Response(bytes).body, text: async () => new TextDecoder().decode(bytes), arrayBuffer: async () => bytes.buffer };
     },
-    async put(key: string, value: any, opts?: { httpMetadata?: { contentType?: string } }) {
+    async put(key: string, value: any, opts?: { httpMetadata?: { contentType?: string }; customMetadata?: Record<string, string>; onlyIf?: Headers | { etagMatches?: string } }) {
       const bytes = value instanceof Uint8Array ? value.slice() : typeof value === "string" ? new TextEncoder().encode(value) : new Uint8Array(await new Response(value).arrayBuffer());
-      objects.set(key, { bytes, contentType: opts?.httpMetadata?.contentType, uploaded: new Date(Date.now() + ++tick) });
+      await hooks.put?.(key);
+      const there = objects.get(key);
+      const only = opts?.onlyIf;
+      if (only instanceof Headers ? only.get("if-none-match") === "*" && there : only?.etagMatches && (!there || md5(there.bytes) !== only.etagMatches)) return null;
+      last = Math.max(Date.now(), last + 1);
+      objects.set(key, { bytes, contentType: opts?.httpMetadata?.contentType, custom: opts?.customMetadata, uploaded: new Date(last) });
       return meta(key, objects.get(key)!);
     },
     async list(o: { prefix?: string; cursor?: string; startAfter?: string; limit?: number; delimiter?: string } = {}) {
@@ -3308,6 +3321,198 @@ await test("a background move: its files have a limit of their own, not the obje
     Object.assign(MOVE_LIMITS, keep);
     w.cleanup();
   }
+});
+
+// ----- Files deleted or overwritten late in a move (review of #1033) -----
+
+const FA = "c1/apps/big/production/f/";
+const FB = "c2/apps/big/production/f/";
+const textOf = (w: ReturnType<typeof world>, key: string) => {
+  const o = w.r2.objects.get(key);
+  return o ? new TextDecoder().decode(o.bytes) : null;
+};
+/** smallJobTest with files a, b and c, the move begun */
+const lateFiles = (name: string, fn: (w: ReturnType<typeof world>) => Promise<void>) =>
+  smallJobTest(name, async (w) => {
+    for (const t of ["a", "b", "c"]) assert.deepEqual((await w.req("c1", "big", `/file?t=${t}`)).json, { ok: true });
+    // (the bucket's clock runs a few ms ahead here; the freeze takes longer than that)
+    w.stubs.set("outFreezeSome", async (id, a) => (await new Promise((r) => setTimeout(r, 20)), realStep(w, id, "outFreezeSome", a)));
+    await fn(w);
+  });
+const begin = async (w: ReturnType<typeof world>) => {
+  const out = await w.move({ name: "big" });
+  assert.equal(out.error, false, out.text);
+};
+
+for (const when of ["filesPage", "outFreezeSome", "outFinish"])
+  await lateFiles(`a file the app deletes after the prune (at ${when}) doesn't come back in the new company; what stays, stays`, async (w) => {
+    await begin(w);
+    let pruned = false;
+    let done = false;
+    w.stubs.set("filesPrune", async (id, a) => ((pruned = true), realStep(w, id, "filesPrune", a)));
+    w.stubs.set(when, async (id, a) => {
+      if (pruned && !done) {
+        done = true;
+        await w.r2.delete(FA + "b.txt");
+      }
+      return realStep(w, id, when, a);
+    });
+    const { job } = await runJob(w);
+    assert.ok(done);
+    assert.equal(job.status, "done", job.last_error);
+    assert.equal(textOf(w, FB + "b.txt"), null, "gone there too");
+    assert.equal(textOf(w, FB + "a.txt"), "file a");
+    assert.equal(textOf(w, FB + "c.txt"), "file c");
+    assert.equal(JSON.parse(job.result).warnings, undefined);
+  });
+
+await lateFiles("after the switch the prune leaves the new copy's own files alone, new or written over one of the move's, and one written while it looks", async (w) => {
+  await begin(w);
+  let live = false;
+  w.stubs.set("inDone", async (id, a) => {
+    // The new copy writes at once, the old one's last deletes
+    live = true;
+    await w.r2.put(FB + "own.txt", "its own");
+    // (one it copied or renamed itself has a mark too)
+    await w.r2.put(FB + "renamed.txt", "its own too", { customMetadata: { copyof: "x" } });
+    await w.r2.put(FB + "b.txt", "its b", { customMetadata: { copyof: "x" } });
+    for (const k of ["a", "c"]) await w.r2.delete(`${FA}${k}.txt`);
+    return realStep(w, id, "inDone", a);
+  });
+  w.stubs.set("filesGone", async (id, a) => {
+    // c: written there between the look and the delete
+    if (a.keys) await w.r2.put(FB + "c.txt", "its c");
+    return realStep(w, id, "filesGone", a);
+  });
+  const { job } = await runJob(w);
+  assert.ok(live);
+  assert.equal(job.status, "done", job.last_error);
+  assert.deepEqual(["a", "b", "c", "own", "renamed"].map((k) => textOf(w, `${FB}${k}.txt`)), [null, "its b", "its c", "its own", "its own too"]);
+  // Without a move's mark it isn't the move's, whatever the clocks say
+  const at = (iso: string, custom = {}) => ({ size: 1, etag: iso, uploaded: new Date(iso), customMetadata: custom }) as unknown as R2Object;
+  const [old, there] = ["2026-12-27T10:00:00Z", "2026-12-27T10:00:01Z"];
+  const before = "2026-12-27T10:00:02Z";
+  assert.equal(thereForMove(at(there), at(old), { before }), true);
+  assert.equal(thereForMove(at(there, { copyof: "x" }), at(old), { before }), false);
+});
+
+for (const how of ["purged", "purging", "purge failed half-way", "the target runs the version before"])
+  await lateFiles(`the prune after the switch deletes nothing when the old copy may not be whole: ${how}`, async (w) => {
+    await begin(w);
+    const sql = w.companies.c1.sql;
+    let end: (() => void) | null = null;
+    w.stubs.set("filesGone", async (id, a) => {
+      if (how === "the target runs the version before") return { error: "Unknown step filesGone" };
+      const trash = [...sql.exec("SELECT id FROM trash WHERE kind = 'app'")][0] as any;
+      if (!a.keys && trash && !end) {
+        const files = async () => { for (const k of ["a", "b", "c"]) await w.r2.delete(`${FA}${k}.txt`); };
+        const t = new CompanyTrash(sql, { app: { restore: async () => ({ error: "no" }), purge: async () => {
+          await files();
+          if (how === "purging") await new Promise<void>((r) => (end = r));
+          if (how === "purge failed half-way") throw new Error("half (test)");
+        } } } as any);
+        const p = t.purge(trash.id);
+        end ??= () => {};
+        if (how !== "purging") await p;
+        else await new Promise((r) => setTimeout(r, 5));
+      }
+      return realStep(w, id, "filesGone", a);
+    });
+    const { job } = await runJob(w);
+    (end as (() => void) | null)?.();
+    assert.equal(job.status, "done", job.last_error);
+    assert.deepEqual(["a", "b", "c"].map((k) => textOf(w, `${FB}${k}.txt`)), ["file a", "file b", "file c"], "all still there");
+    assert.match(JSON.stringify(JSON.parse(job.result).warnings), /deleted in the move's last minutes may still be there/);
+  });
+
+for (const last of ["before the switch", "in the last pass before the freeze"])
+  await lateFiles(`a file overwritten while its copy is on its way (${last}) isn't left old there; the new copy's own write is never replaced`, async (w) => {
+    await begin(w);
+    let short = false;
+    let n = 0;
+    w.stubs.set("filesPage", async (id, a) => ((short = !!a.since), realStep(w, id, "filesPage", a)));
+    if (last !== "before the switch") {
+      // b is written again after the full pass: the short pass copies it
+      let once = false;
+      w.stubs.set("filesPrune", async (id, a) => {
+        if (!once) {
+          once = true;
+          assert.deepEqual((await w.req("c1", "big", "/file?t=b")).json, { ok: true });
+          // (the short pass takes what was written before its own ms)
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        return realStep(w, id, "filesPrune", a);
+      });
+    }
+    w.r2.hooks.put = async (key) => {
+      if (key === FB + "b.txt" && !n && (last === "before the switch" || short)) {
+        n++;
+        // The app writes it while the old bytes are on their way
+        await w.r2.put(FA + "b.txt", "newer");
+      }
+    };
+    w.stubs.set("inDone", async (id, a) => {
+      await w.r2.put(FB + "a.txt", "its own a");
+      return realStep(w, id, "inDone", a);
+    });
+    const { job } = await runJob(w);
+    assert.equal(n, 1);
+    assert.equal(job.status, "done", job.last_error);
+    assert.equal(textOf(w, FB + "b.txt"), "newer");
+    assert.equal(textOf(w, FB + "a.txt"), "its own a");
+  });
+
+await test("a move within the call: a file deleted or overwritten while it copies is so in the new company too", async () => {
+  const w = world();
+  const objects = MOVE_LIMITS.objects;
+  try {
+    await smallApp(w);
+    // (small enough for the call)
+    MOVE_LIMITS.objects = 100;
+    for (const t of ["a", "b", "c", "d"]) assert.deepEqual((await w.req("c1", "big", `/file?t=${t}`)).json, { ok: true });
+    let [b, d] = [0, 0];
+    w.stubs.set("outFreeze", async (id, a) => (await w.r2.delete(FA + "a.txt"), await fileIndex(w.env as any, "c1").forget([FA + "a.txt"]), realStep(w, id, "outFreeze", a)));
+    w.stubs.set("inEnable", async (id, a) => {
+      // The old copy's last write; the new copy's own
+      await w.r2.put(FA + "c.txt", "last");
+      return realStep(w, id, "inEnable", a);
+    });
+    // (never in the ms of the copy before it)
+    w.stubs.set("filesPrune", async (id, a) => (await new Promise((r) => setTimeout(r, 20)), realStep(w, id, "filesPrune", a)));
+    w.r2.hooks.put = async (key) => {
+      if (key === FB + "b.txt" && !b++) await w.r2.put(FA + "b.txt", "newer");
+      // d: overwritten in its own first copy, and again in the read-only pass
+      if (key === FB + "d.txt" && d++ < 2) {
+        await w.r2.put(FA + "d.txt", `newer ${d}`);
+      }
+    };
+    const out = await w.move({ name: "big" });
+    assert.equal(out.error, false, out.text);
+    assert.equal(out.body.moved, true);
+    assert.deepEqual(["a", "b", "c", "d"].map((k) => textOf(w, `${FB}${k}.txt`)), [null, "newer", "last", "newer 2"]);
+  } finally {
+    MOVE_LIMITS.objects = objects;
+    w.cleanup();
+  }
+});
+
+await lateFiles("after the switch: a file of the move's that the new copy writes while the newer version is on its way stays the new copy's", async (w) => {
+  await begin(w);
+  let live = false;
+  w.stubs.set("inDone", async (id, a) => {
+    live = true;
+    // The old copy's very last write
+    await w.r2.put(FA + "b.txt", "late");
+    return realStep(w, id, "inDone", a);
+  });
+  let n = 0;
+  w.r2.hooks.put = async (key) => {
+    if (live && key === FB + "b.txt" && !n++) await w.r2.put(FB + "b.txt", "its own");
+  };
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.ok(n >= 1);
+  assert.equal(textOf(w, FB + "b.txt"), "its own");
 });
 
 // ----- The move's object path: the import's sandbox, errors as they were, the last check -----

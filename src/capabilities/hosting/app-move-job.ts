@@ -104,6 +104,8 @@ import { movePaymentsHistory, paymentsAllAt, paymentsSwitch, paymentsThere, plan
 import { applyDomainMove, domainsMoved, planDomainMove, undoDomainMove, type DomainMovePlan } from "../domains/domain-manage";
 import { MOVE_SWITCH, countsDiffer, recordMove } from "../../mcp/mcp-move";
 import { TRASH_DAYS } from "../../platform/trash";
+import { SINCE_HEADS_AT_ONCE } from "../files/files-cron";
+import { isCopy } from "../files/copy-object";
 import { companyDo } from "../../platform/company-region";
 
 /** The app's rows before this table (app-move-steps.ts ROW_TABLES:
@@ -780,15 +782,31 @@ export function intoError(inn: MoveIn, step: string, a: Record<string, any>): Er
 
 /** The new company: the files there that its old copy deleted since (one
  *  page of the target's, each looked up in the old company): deleted there
- *  too (a step there, with its incarnation: into). */
-export async function pruneFilesPage(env: Env, o: { from: string; fromApp: string; to: string; app: string; cursor: string | null; limit: number }): Promise<{ deleted: number; cursor: string | null }> {
+ *  too (a step there, with its incarnation: into). After the switch
+ *  (before: its time) the new copy has files of its own: only what was put
+ *  there before it, by the move (its mark), and in two calls: a page says which are gone, and once
+ *  the old copy is known to be whole still (outWhole: it wasn't being
+ *  deleted for good while this looked), keys deletes those. */
+export async function pruneFilesPage(
+  env: Env,
+  o: { from: string; fromApp: string; to: string; app: string; cursor: string | null; limit: number; before?: string; keys?: string[] }
+): Promise<{ deleted: number; cursor: string | null; gone?: string[] }> {
   const files = (env as any).FILES as R2Bucket | undefined;
   if (!files) return { deleted: 0, cursor: null };
   const fromPrefix = cleanupPrefix(o.from, o.fromApp);
   const toPrefix = cleanupPrefix(o.to, o.app);
-  const list = await files.list({ prefix: toPrefix, limit: o.limit, ...(o.cursor ? { cursor: o.cursor } : {}) });
-  const gone: string[] = [];
-  for (const head of list.objects) if (!(await files.head(fromPrefix + head.key.slice(toPrefix.length)))) gone.push(head.key);
+  const old = (h: R2Object | null): h is R2Object => !!h && (!o.before || h.uploaded.getTime() < Date.parse(o.before));
+  /** (a few at a time, as every R2 call of a move) */
+  const heads = async (keys: string[]) => {
+    const out: (R2Object | null)[] = [];
+    for (let i = 0; i < keys.length; i += SINCE_HEADS_AT_ONCE) out.push(...(await Promise.all(keys.slice(i, i + SINCE_HEADS_AT_ONCE).map((k) => files.head(k)))));
+    return out;
+  };
+  const list = o.keys ? { objects: (await heads(o.keys.filter((k) => k.startsWith(toPrefix)))).filter((h) => old(h) && isCopy(h)) as R2Object[], truncated: false as const } : await files.list({ prefix: toPrefix, limit: o.limit, ...(o.cursor ? { cursor: o.cursor } : {}) });
+  const there = list.objects.filter(old).map((h) => h.key);
+  const from = await heads(there.map((k) => fromPrefix + k.slice(toPrefix.length)));
+  const gone = there.filter((_, i) => !from[i]);
+  if (o.before && !o.keys) return { deleted: 0, gone, cursor: list.truncated ? list.cursor : null };
   if (gone.length) {
     await files.delete(gone);
     await fileIndex(env, o.to).forget(gone);
@@ -1537,7 +1555,7 @@ class Run {
         s.filesUntil = new Date().toISOString();
       } else s.deltaFrom = at;
     }
-    const page = await this.must("dst", "filesPage", { from: this.d.companyId, fromApp: this.params.name, fromFolder: this.params.fromFolder, name: this.there, cursor: s.filesCursor ?? null, onlyChanged, ...(since ? { since, ...(s.filesUntil ? { until: s.filesUntil } : {}) } : {}), limit: MOVE_JOB_LIMITS.filesPage });
+    const page = await this.must("dst", "filesPage", { from: this.d.companyId, fromApp: this.params.name, fromFolder: this.params.fromFolder, name: this.there, cursor: s.filesCursor ?? null, onlyChanged, exact: onlyChanged, ...(since ? { since, ...(s.filesUntil ? { until: s.filesUntil } : {}) } : {}), limit: MOVE_JOB_LIMITS.filesPage });
     this.files += Number(page.copied) || 0;
     if (!onlyChanged) this.d.sql.exec("UPDATE app_move_job SET files_done = files_done + ? WHERE id = ?", Number(page.copied) || 0, this.r.id);
     s.filesCursor = page.cursor || null;
@@ -2572,7 +2590,9 @@ class Run {
       // the index has as written since the last short pass (a few pages:
       // there at once), then every file once more (one the index missed)
       const since = s.sinceFrom && !s.afterSinceDone ? s.sinceFrom : null;
-      const page = await this.call("dst", "filesPage", { from: this.d.companyId, fromApp: p.name, fromFolder: p.fromFolder, name: this.there, cursor: s.filesCursor ?? null, onlyChanged: true, ...(since ? { since } : {}), limit: MOVE_JOB_LIMITS.filesPage });
+      // (until the switch only the move wrote there)
+      const before = s.finalAt ? { before: new Date(s.finalAt).toISOString() } : {};
+      const page = await this.call("dst", "filesPage", { from: this.d.companyId, fromApp: p.name, fromFolder: p.fromFolder, name: this.there, cursor: s.filesCursor ?? null, onlyChanged: true, ...before, ...(since ? { since } : {}), limit: MOVE_JOB_LIMITS.filesPage });
       if (isErr(page)) {
         if (!since) warnings.push(`Files the old copy wrote in its last seconds may not be there: they are with the old copy in its trash for ${TRASH_DAYS} days.`);
         s.filesCursor = null;
@@ -2590,6 +2610,15 @@ class Run {
         return true;
       }
       s.afterStep = 3;
+      s.filesCursor = null;
+      this.save();
+    }
+    // What the old copy deleted since the prune (its files go on while it is
+    // read-only) goes there too
+    if (s.afterStep === 3) {
+      if (s.finalAt && s.fin?.trashId && (await this.pruneAfter(new Date(s.finalAt).toISOString(), s.fin.trashId, warnings))) return true;
+      s.afterStep = 4;
+      s.filesCursor = null;
       this.save();
     }
     await this.companies().catch(() => {});
@@ -2620,6 +2649,30 @@ class Run {
     s.unmarkThen = { status: "done", extra: { result: JSON.stringify(result) } };
     this.save();
     return true;
+  }
+
+  /** A page of that; true while there are more. Whatever is in the way: a
+   *  warning, never a file deleted that the old copy may still have had */
+  private async pruneAfter(before: string, trashId: string, warnings: string[]): Promise<boolean> {
+    const s = this.state;
+    const a = { from: this.d.companyId, fromApp: this.params.name, name: this.there, before };
+    const stop = (why: string) => {
+      console.error("move job: files deleted meanwhile not looked up", why.slice(0, 200));
+      warnings.push("Files the app deleted in the move's last minutes may still be there.");
+      return false;
+    };
+    const page = await this.call("dst", "filesGone", { ...a, cursor: s.filesCursor ?? null });
+    if (isErr(page)) return stop(page.error);
+    if (page.gone.length) {
+      const w = await this.call("src", "outWhole", { trashId });
+      if (isErr(w) || w.whole !== true) return stop(isErr(w) ? w.error : "the old copy isn't whole");
+      const r = await this.call("dst", "filesGone", { ...a, keys: page.gone });
+      if (isErr(r)) return stop(r.error);
+      this.files += Number(r.deleted) || 0;
+    }
+    s.filesCursor = page.cursor || null;
+    this.save();
+    return !!s.filesCursor;
   }
 
   /** Each object's mark from before the job back (unmark), a batch at a

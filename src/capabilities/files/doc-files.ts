@@ -29,7 +29,7 @@
 // late(), never with what serves apps.
 
 import { FilesError, filePathError, forgetObjects, newVer, storageBlocked, type FilesBindings, type FilesTier } from "./files";
-import { MovableFiles, copyForMove, isCopyOf, moveObject } from "./copy-object";
+import { MovableFiles, copyForMove, isCopyOf, moveObject, thereForMove } from "./copy-object";
 import { fileIndex } from "./file-index";
 import { BINARY_TYPES, IMAGE_EXTS, base64TypeOf, isBase64Path } from "./image-types";
 import { imageBytes } from "./images";
@@ -770,7 +770,7 @@ export function withDocFiles(h: TrashHandler, sql: any, env: DocFilesEnv | undef
  *  copyAppFilesPage does for an app's files. */
 export async function copyDocFilesPage(
   env: DocFilesEnv,
-  o: { from: string; fromFolder: string; to: string; folder: string; cursor?: string | null; onlyChanged?: boolean; limit?: number }
+  o: { from: string; fromFolder: string; to: string; folder: string; cursor?: string | null; onlyChanged?: boolean; limit?: number; exact?: boolean; before?: string }
 ): Promise<{ copied: number; bytes: number; cursor: string | null }> {
   if (!env.FILES) return { copied: 0, bytes: 0, cursor: null };
   const fromPrefix = filesPrefix(o.from) + o.fromFolder.replace(/\/+$/, "") + "/";
@@ -782,11 +782,12 @@ export async function copyDocFilesPage(
   for (const head of list.objects) {
     if (!isDocFilePath(head.key)) continue;
     const key = toPrefix + head.key.slice(fromPrefix.length);
+    let there: R2Object | null = null;
     if (o.onlyChanged) {
-      const there = await env.FILES.head(key);
-      if (there && there.uploaded.getTime() >= head.uploaded.getTime()) continue;
+      there = await env.FILES.head(key);
+      if (there && thereForMove(there, head, o)) continue;
     }
-    const obj = await copyForMove(env.FILES, head.key, key);
+    const obj = await copyForMove(env.FILES, head.key, key, o.before ? there : undefined);
     if (!obj) continue;
     await index.put([{ key, size: obj.size, ver: newVer() }]);
     copied++;

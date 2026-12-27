@@ -746,6 +746,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
   let began = false;
   let held = false;
   let frozenAt = 0;
+  let enabledAt = 0;
   let signupsAfter = 0;
   const abort = async (why: string) => {
     if (began) await dst("inAbort", { name: there, incarnation, documents: added.documents, secrets: added.secrets, files: true }).catch((e: unknown) => console.error("move abort failed", String(e).slice(0, 200)));
@@ -753,12 +754,12 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
     return { ok: false, what, answer: fail(`Not moved: ${why} ${c.from.slug}'s ${name} is as it was${frozenAt ? " (writes work again)" : ""}, and nothing of it is left in ${c.to.slug}.`) };
   };
   /** Every page of the files (R2) copied here; a cut-short copy throws */
-  const copyFiles = async (onlyChanged: boolean) => {
+  const copyFiles = async (onlyChanged: boolean, whose: { exact?: true; before?: string } = {}) => {
     let n = 0;
     let cur: string | null = null;
     for (let i = 0; ; i++) {
       if (i >= 5000) throw new Error(`${name} has more files than a move copies (500,000). Write to support to move it.`);
-      const p = await dst("filesPage", { from: c.from.id, fromApp: name, fromFolder: plan.folder, name: there, cursor: cur, onlyChanged });
+      const p = await dst("filesPage", { from: c.from.id, fromApp: name, fromFolder: plan.folder, name: there, cursor: cur, onlyChanged, ...whose });
       if (isErr(p)) throw new Error(p.error);
       n += p.copied;
       cur = p.cursor;
@@ -830,9 +831,16 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
       }
     }
     // What was written to its files meanwhile (writes through env.FILES don't freeze)
-    await copyFiles(true);
+    await copyFiles(true, { exact: true });
+    // ... and what it deleted since the first pass
+    for (let cur: string | null = null; ; ) {
+      const p: any = await dst("filesPrune", { from: c.from.id, fromApp: name, name: there, cursor: cur, limit: 100, into: incarnation });
+      if (isErr(p)) return abort(p.error);
+      if (!(cur = p.cursor || null)) break;
+    }
     const [have, want] = await Promise.all([dst("filesSize", { name: there }), src("filesSize", { name })]);
     if (!isErr(have) && !isErr(want) && have.files < want.files) return abort(`its files didn't all copy (${have.files} of ${want.files}).`);
+    enabledAt = Date.now();
     const en = await dst("inEnable", { name: there, off: plan.off, from: c.from.id, fromApp: name, source: plan.incarnation });
     if (isErr(en)) return abort(en.error);
   } catch (e) {
@@ -950,7 +958,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
   }
   // A last pass over the files: what the old copy wrote until it stopped
   try {
-    await copyFiles(true);
+    await copyFiles(true, { before: new Date(enabledAt).toISOString() });
   } catch (e) {
     console.error("move: last files pass", String(e).slice(0, 200));
     warnings.push(`Files the old copy wrote in its last seconds may not be here: they are with the old copy in ${c.from.slug} (its trash) for ${TRASH_DAYS} days.`);
