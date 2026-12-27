@@ -275,6 +275,10 @@ interface JobState {
   freezing?: { rid: number; started: number; renewal: boolean; back: Phase; held?: boolean } | null;
   frozenUntil?: number | null;
   frozenAt?: number | null;
+  /** The read-only time (readOnlyMsOf): the freeze windows closed so far
+   *  (ms), and when the open one began */
+  readOnlyMs?: number;
+  readOnlyFrom?: number | null;
   tries?: number;
   /** The switch's domains, recorded before they switch (a step cut off
    *  after it finds them here: finished, or switched back) */
@@ -493,6 +497,55 @@ export function freezeMovedAlarm(at: number | null, pre: number | null, frozenAt
   const slack = 120_000;
   return at >= frozenAt + ms + 1000 - slack && at <= now + ms + 1000 + slack;
 }
+
+/** When the app's current read-only window began (a job from before
+ *  readOnlyFrom: its first freeze) */
+function readOnlyStart(s: Pick<JobState, "readOnlyFrom" | "frozenAt">): number | null {
+  return (s.readOnlyFrom === undefined ? s.frozenAt : s.readOnlyFrom) ?? null;
+}
+
+/** How long the app has been read-only in this job (readOnlySeconds), in
+ *  ms: its freeze windows added up. A window opens with a freeze and
+ *  closes when it ends by itself (frozenUntil: each object's freeze ends
+ *  after its limit), at a thaw or at the switch. A switch whose count of
+ *  files fails goes back to the short pass and freezes again: the time
+ *  between, writes working, doesn't count. (Measured from the first
+ *  freeze, a move with a few short freezes said 9 hours read-only.) */
+export function readOnlyMsOf(s: Pick<JobState, "readOnlyMs" | "readOnlyFrom" | "frozenAt" | "frozenUntil">, now: number): number {
+  const from = readOnlyStart(s);
+  return (s.readOnlyMs || 0) + (from ? Math.max(0, Math.min(now, s.frozenUntil ?? now) - from) : 0);
+}
+
+/** A freeze begins at at: a window of its own, unless the last one still
+ *  holds then (its objects read-only until frozenUntil). The last one's
+ *  end no longer caps it (frozenUntil is set again once this freeze is
+ *  done): a freeze stopped half-way counts until its thaw. */
+export function readOnlyOpen(s: Pick<JobState, "readOnlyMs" | "readOnlyFrom" | "frozenAt" | "frozenUntil">, at: number): void {
+  const from = readOnlyStart(s);
+  if (from && s.frozenUntil && s.frozenUntil <= at) {
+    s.readOnlyMs = (s.readOnlyMs || 0) + Math.max(0, s.frozenUntil - from);
+    s.readOnlyFrom = at;
+  } else s.readOnlyFrom = from || at;
+  s.frozenUntil = null;
+}
+
+/** Writes work again (a thaw, its freeze ended): the window closes */
+function readOnlyClose(s: Pick<JobState, "readOnlyMs" | "readOnlyFrom" | "frozenAt" | "frozenUntil">, now: number): void {
+  s.readOnlyMs = readOnlyMsOf(s, now);
+  s.readOnlyFrom = null;
+}
+
+/** Whether the app is read-only now (the status's readOnlySince): under a
+ *  freeze, or in the short pass after a failed switch while the last
+ *  freeze still holds */
+function readOnlyNow(s: JobState, now: number): boolean {
+  if (!readOnlyStart(s)) return false;
+  const holds = (s.frozenUntil ?? 0) > now;
+  if (s.phase === "freeze") return !!s.freezing || holds;
+  return ["verify", "restart", "alarms", "final", "switch"].includes(s.phase) || (["delta", "prune"].includes(s.phase) && holds);
+}
+
+const readOnlySecondsOf = (s: JobState) => Math.round(readOnlyMsOf(s, Date.now()) / 100) / 10;
 
 /** A short hash of a text (an object's schema) */
 function hashOf(t: string): string {
@@ -749,7 +802,7 @@ export function moveJobStatus(sql: any, a: { job?: string; name?: string }): Rec
     step: phaseWords(state, r.status) + (r.status === "running" && state?.callCap && Number(r.next_at) > Date.now() && /Subrequest depth/i.test(String(r.last_error || "")) ? ` (resting until ${new Date(Number(r.next_at)).toISOString().slice(11, 19)} UTC: Cloudflare's call depth)` : ""),
     progress: { objects: `${r.objects_done} of ${r.objects}`, dataMB: `${mb(r.bytes_done)} of ${mb(r.bytes)}`, files: `${r.files_done} of ${r.files}` },
     ...(left !== null ? { minutesLeft: left } : {}),
-    ...(state?.frozenAt && r.status === "running" && ["freeze", "verify", "restart", "alarms", "final", "switch"].includes(state.phase) ? { readOnlySince: new Date(state.frozenAt).toISOString() } : {}),
+    ...(r.status === "running" && state && readOnlyNow(state, Date.now()) ? { readOnlySince: new Date(readOnlyStart(state)!).toISOString() } : {}),
     ...(r.last_error ? { lastError: String(r.last_error) } : {}),
     startedAt: r.started_at,
     ...(r.finished_at ? { finishedAt: r.finished_at } : {}),
@@ -1112,6 +1165,7 @@ class Run {
     if (s.frozenUntil && ["verify", "restart", "alarms", "final", "switch"].includes(s.phase) && !s.freezing && !s.switching) {
       if (Date.now() >= s.frozenUntil) {
         // It ended: what was written since is found again
+        readOnlyClose(s, Date.now());
         s.freezing = null;
         s.frozenUntil = null;
         s.phase = "freeze";
@@ -1579,7 +1633,10 @@ class Run {
     const s = this.state;
     const p = this.params;
     const ms = MOVE_JOB_LIMITS.freezeMs;
-    if (!s.freezing) s.freezing = { rid: 0, started: Date.now(), renewal: false, back: "verify" };
+    if (!s.freezing) {
+      s.freezing = { rid: 0, started: Date.now(), renewal: false, back: "verify" };
+      readOnlyOpen(s, s.freezing.started);
+    }
     const f = s.freezing;
     if (!f.held) {
       // The hold first (no new objects from here), then the list once more
@@ -1775,7 +1832,7 @@ class Run {
     const here = await this.must("src", "outHas", { name: p.name, incarnation: this.r.incarnation });
     if (!here.here) {
       const t = [...sql.exec("SELECT id FROM trash WHERE kind = 'app' AND name = ? ORDER BY deleted_at DESC LIMIT 1", p.name)][0] as { id: string } | undefined;
-      s.fin = { trashId: t?.id || "", readOnlySeconds: s.frozenAt ? Math.round((Date.now() - s.frozenAt) / 100) / 10 : 0 };
+      s.fin = { trashId: t?.id || "", readOnlySeconds: readOnlySecondsOf(s) };
       s.switching = null;
       s.phase = "after";
       s.afterStep = 0;
@@ -1895,7 +1952,7 @@ class Run {
       trashId: String(fin.trashId),
       ...(fin.documentsTrashId ? { documentsTrashId: String(fin.documentsTrashId) } : {}),
       ...(fin.lateRows ? { lateRows: String(fin.lateRows) } : {}),
-      readOnlySeconds: s.frozenAt ? Math.round((Date.now() - s.frozenAt) / 100) / 10 : 0
+      readOnlySeconds: readOnlySecondsOf(s)
     };
     s.phase = "after";
     s.afterStep = 0;
@@ -2032,6 +2089,7 @@ class Run {
     await this.must("src", "outThawSome", { name: p.name, objects: [], last: true });
     // On again later: what was checked read-only is checked once more
     sql.exec("UPDATE app_move_job_object SET status = 'copied' WHERE job = ? AND status = 'ok'", this.r.id);
+    readOnlyClose(s, Date.now());
     s.freezing = null;
     s.frozenUntil = null;
     s.frozenAt = null;
