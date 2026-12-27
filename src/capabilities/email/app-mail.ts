@@ -1190,9 +1190,10 @@ const SUPPRESS_TEXT: Record<string, string> = {
 /** Whether a live app's email to this address has the higher cap (ownPhoneHour,
  *  ownPhoneDay): a phone number the company rents now goes to this app, and
  *  the address is the verified one of the company's owner or of a member.
- *  Never an address somebody typed, so nobody else can be flooded; when D1
- *  can't be read, the ordinary cap. */
-async function phoneOwnAddress(db: D1Database, companyId: string, app: string, address: string): Promise<boolean> {
+ *  Such an address can be typed into a form of that app too: then that owner
+ *  or member gets at most ownPhoneDay from it. Nobody else ever gets more
+ *  than the ordinary cap. null: D1 couldn't be read (the ordinary cap). */
+async function phoneOwnAddress(db: D1Database, companyId: string, app: string, address: string): Promise<boolean | null> {
   try {
     const number = await db.prepare(`SELECT 1 AS x FROM phone_number WHERE company_id = ? AND app = ? AND released_at IS NULL LIMIT 1`).bind(companyId, app).first();
     if (!number) return false;
@@ -1206,7 +1207,7 @@ async function phoneOwnAddress(db: D1Database, companyId: string, app: string, a
     const key = addressKey(address);
     return (results || []).some((r) => !!r.email && addressKey(singleAddress(r.email) || "") === key);
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -1588,8 +1589,9 @@ export class CompanyAppMail {
     const scope = env === "preview" ? "" : " AND env != 'preview'";
     const scopeTo = env === "preview" || ownPhone ? scope : " AND env = 'production'";
     const [perHour, perDay] = ownPhone ? [APP_MAIL_LIMITS.ownPhoneHour, APP_MAIL_LIMITS.ownPhoneDay] : [APP_MAIL_LIMITS.perRecipientHour, APP_MAIL_LIMITS.perRecipientDay];
-    // (The app paces its emails by it: skills/add-phone/template-log.md)
-    const limitHeader: Record<string, string> = ownPhone ? { "OpenPolsia-Recipient-Limit": `${perHour} an hour, ${perDay} a day` } : {};
+    // (The phone app paces its emails by it, and keeps the one it knows when it
+    // isn't there: skills/add-phone/template-log.md)
+    const limitHeader: Record<string, string> = ownPhone === null ? {} : { "OpenPolsia-Recipient-Limit": `${perHour} an hour, ${perDay} a day` };
     // One company's email per minute
     const perMinute = young ? APP_MAIL_LIMITS.companyPerMinuteYoung : APP_MAIL_LIMITS.companyPerMinute;
     const lastMinute = Number(([...this.sql.exec(`SELECT COUNT(*) AS n FROM app_mail_rcpt WHERE at > ?${scope}`, now - 60_000)][0] as any)?.n) || 0;

@@ -42,19 +42,21 @@ const SUB = "AC" + "a".repeat(32);
 /** Recordings at Twilio: their bytes; "late": not ready yet */
 const twilio = { recordings: new Map<string, Uint8Array | "late">(), deletes: [] as string[], gets: [] as string[], deleteStatus: 204 };
 /** As app-mail.ts: at most limit an hour and a day to one address when
- *  limited (says: the answer names it); one email a key; conflict: so many
+ *  limited (the answer names it, but not on a repeated key, nor when unread:
+ *  its D1 failed); one email a key; hang: no answer ever; conflict: so many
  *  answers get lost while the email goes out, then 409 */
-const mail = { sent: [] as { to: string[]; subject: string; text: string; key: string | null; at: number }[], down: false, limited: false, full: false, refused: 0, limit: [3, 10] as [number, number], says: false, conflict: 0 };
+const mail = { sent: [] as { to: string[]; subject: string; text: string; key: string | null; at: number }[], down: false, limited: false, full: false, refused: 0, limit: [3, 10] as [number, number], unread: false, hang: false, conflict: 0 };
 globalThis.fetch = (async (input: any, init?: any) => {
   const req = new Request(input, init);
   const url = new URL(req.url);
   if (url.hostname === "api.resend.com") {
     if (mail.down) return Response.json({ message: "down" }, { status: 503 });
     const key = req.headers.get("idempotency-key");
-    const headers: Record<string, string> = mail.says ? { "openpolsia-recipient-limit": `${mail.limit[0]} an hour, ${mail.limit[1]} a day` } : {};
+    if (mail.hang) return new Promise<Response>(() => {});
+    const headers: Record<string, string> = !mail.unread ? { "openpolsia-recipient-limit": `${mail.limit[0]} an hour, ${mail.limit[1]} a day` } : {};
     if (key && mail.sent.some((m) => m.key === key)) {
       if (mail.conflict-- > 0) return Response.json({ message: "still being sent" }, { status: 409 });
-      return Response.json({ id: "em" }, { headers });
+      return Response.json({ id: "em" });
     }
     const since = (ms: number) => mail.sent.filter((m) => m.at > Date.now() - ms).length;
     if (mail.full || (mail.limited && (since(60 * MIN) >= mail.limit[0] || since(DAY) >= mail.limit[1]))) {
@@ -84,7 +86,7 @@ const nova = (...sides: [number, string][][]) => ({ results: { channels: sides.m
 /** The template deployed for a company, with what it reaches */
 async function phoneApp(o: { config?: (s: string) => string; files?: Record<string, string>; ai?: boolean } = {}) {
   Object.assign(twilio, { recordings: new Map(), deletes: [], gets: [], deleteStatus: 204 });
-  Object.assign(mail, { sent: [], down: false, limited: false, full: false, refused: 0, limit: [3, 10], says: false, conflict: 0 });
+  Object.assign(mail, { sent: [], down: false, limited: false, full: false, refused: 0, limit: [3, 10], unread: false, hang: false, conflict: 0 });
   const c = fakeCompany();
   const files = new Map<string, Uint8Array>();
   const runs: { model: string; inputs: any }[] = [];
@@ -393,7 +395,7 @@ await test("15 voicemails a day for two weeks, at most 3 emails an hour and 10 a
 // spread at random over 9:00 to 18:00, for 14 days
 async function waits(limit: [number, number], voicemails: number, texts: number) {
   const a = await phoneApp();
-  Object.assign(mail, { limited: true, limit, says: limit[1] !== 10 });
+  Object.assign(mail, { limited: true, limit });
   let s = 7;
   const random = () => (s = (s * 48271) % 2147483647) / 2147483647;
   const start = Date.now();
@@ -463,6 +465,57 @@ await test("the answer to an email got lost and the next try gets 409 (it is sti
   await a.hook("/phone/sms", { MessageSid: "SM2", From: FROM, Body: "Two" });
   await a.pass(3 * 60 * MIN);
   assert.deepEqual(mail.sent.map((m) => /\n\n(One|Two)\n/.exec(m.text)?.[1]), ["One", "Two"]);
+});
+
+await test("an answer without the limit (a repeated key, or the platform couldn't read it) leaves the limit as it was: the next text goes at once", async () => {
+  const a = await phoneApp();
+  Object.assign(mail, { limited: true, limit: [10, 30] });
+  for (let n = 1; n <= 11; n++) {
+    await a.hook("/phone/sms", { MessageSid: "SM" + n, From: FROM, Body: "Text " + n });
+    await a.pass(20 * MIN);
+  }
+  mail.conflict = 1; // the answer to the 12th gets lost, its repeat gets 200
+  await a.hook("/phone/sms", { MessageSid: "SM12", From: FROM, Body: "Text 12" });
+  mail.conflict = 0;
+  await a.pass(20 * MIN);
+  await a.hook("/phone/sms", { MessageSid: "SM13", From: FROM, Body: "Text 13" });
+  assert.equal(mail.sent.length, 13, "after a repeat");
+  mail.unread = true;
+  await a.pass(20 * MIN);
+  await a.hook("/phone/sms", { MessageSid: "SM14", From: FROM, Body: "Text 14" });
+  await a.pass(20 * MIN);
+  await a.hook("/phone/sms", { MessageSid: "SM15", From: FROM, Body: "Text 15" });
+  assert.equal(mail.sent.length, 15, "after one that named no limit");
+  // An answer that names the ordinary one counts
+  Object.assign(mail, { unread: false, limit: [3, 10] });
+  await a.pass(20 * MIN);
+  await a.hook("/phone/sms", { MessageSid: "SM16", From: FROM, Body: "Text 16" });
+  assert.match(await (await a.visit()).text(), /Not emailed to you yet: 1\./);
+  assert.deepEqual(JSON.parse((await a.rows("SELECT value FROM meta WHERE key = 'mail_limit'"))[0].value), [3, 10]);
+});
+
+await test("Twilio sends the same text again, also at the same moment: stored and emailed once", async () => {
+  const a = await phoneApp();
+  const text = () => a.hook("/phone/sms", { MessageSid: "SM1", From: FROM, Body: "Hello" });
+  await Promise.all([text(), text()]);
+  await text();
+  await a.hook("/phone/sms", { MessageSid: "SM2", From: FROM, Body: "Hello" });
+  await a.pass(MIN);
+  assert.equal((await a.rows("SELECT COUNT(*) AS n FROM event"))[0].n, 2);
+  assert.equal(mail.sent.reduce((n, m) => n + m.text.split("Hello").length - 1, 0), 2, "the same words in another text are another text");
+});
+
+await test("an email that never gets an answer holds the next ones a minute, not for good", async () => {
+  const a = await phoneApp();
+  mail.hang = true;
+  void a.hook("/phone/sms", { MessageSid: "SM1", From: FROM, Body: "One" });
+  await new Promise((r) => setTimeout(r, 50));
+  mail.hang = false;
+  await a.hook("/phone/sms", { MessageSid: "SM2", From: FROM, Body: "Two" });
+  assert.equal(mail.sent.length, 0, "one at a time");
+  await a.pass(2 * MIN);
+  const all = mail.sent.map((m) => m.text).join();
+  assert.ok(all.includes("One") && all.includes("Two"));
 });
 
 await test("the page always says what waits and when the next email goes, also when none was refused", async () => {

@@ -638,13 +638,13 @@ await test("per recipient: 10 an hour and 30 a day only from the live app with t
     };
     const status = async (to: string, gw = live) => (await t.send(gw, email({ to }))).status;
     // The ordinary cap in every case that isn't exactly this one
-    const ordinary = async (why: string, to = owner, gw = live) => {
+    const ordinary = async (why: string, to = owner, gw = live, limit: string | null = "3 an hour, 10 a day") => {
       clear();
       add(to, 3, 30, "production");
       const r = await t.send(gw, email({ to }));
       assert.equal(r.status, 429, why);
       assert.match((await json(r)).message, /at most 3 an hour and 10 a day/, why);
-      assert.equal(r.headers.get("openpolsia-recipient-limit"), null, why);
+      assert.equal(r.headers.get("openpolsia-recipient-limit"), limit, why);
     };
     await ordinary("no phone number");
     t.db.exec(`INSERT INTO phone_number VALUES ('PN1', 'c2', 'site', NULL)`);
@@ -683,10 +683,17 @@ await test("per recipient: 10 an hour and 30 a day only from the live app with t
     clear();
     add(owner, 10, 30, "production");
     assert.equal(await status(owner), 429);
+    // The same email again: its first answer, which names no limit
+    clear();
+    const again = [await t.send(live, email({ to: owner }), { "idempotency-key": "k1" }), await t.send(live, email({ to: owner }), { "idempotency-key": "k1" })];
+    assert.deepEqual(again.map((r) => [r.status, r.headers.get("openpolsia-recipient-limit")]), [[200, "10 an hour, 30 a day"], [200, null]]);
     // The company's own cap a minute counts them all
     clear();
     add("a@example.net", APP_MAIL_LIMITS.companyPerMinute, 0, "phone");
     assert.match((await json(await t.send(live, email({ to: owner })))).message, /in the last minute/);
+    // D1 can't say whose address it is: the ordinary cap, not named
+    t.db.exec("ALTER TABLE phone_number RENAME TO gone");
+    await ordinary("the number can't be read", owner, live, null);
   } finally {
     t.c.cleanup();
   }

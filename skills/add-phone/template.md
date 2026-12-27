@@ -150,9 +150,10 @@ export class App extends Recordings {
         else await this.unwanted(p);
         return new Response(null, { status: 204 });
       }
-      // A text comes in: emailed to the founder
+      // A text comes in: emailed to the founder, once, also when Twilio asks
+      // again (nothing else runs between the look and the insert)
       case "/phone/sms":
-        this.tell(this.log("text", p, { body: p.Body || "" }));
+        if (!this.sql.exec("SELECT 1 FROM event WHERE call_sid = ? AND kind = 'text' AND at_ms > ?", p.MessageSid || "", Date.now() - 86400000).toArray().length) this.tell(this.log("text", p, { body: p.Body || "" }));
         await this.arm();
         await this.sendDue();
         await this.arm();

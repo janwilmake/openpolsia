@@ -17,8 +17,8 @@ const DAY = 24 * HOUR;
 const DAYS = { keepAudioDays: 30, keepTextDays: 0 }; // when config.js has none
 // Minutes until a refused email is tried again, then every hour
 const MAIL_WAIT = [1, 5, 20];
-// Emails to one address an hour and a day (app email's limit; an answer that
-// names a higher one for this address counts). Of a day's emails the first go
+// Emails to one address an hour and a day (app email's limit, until an
+// answer names the one for this address). Of a day's emails the first go
 // at once, as long as voicemails take no more than 8 in 10 and texts no more
 // than 9 in 10; the next ones wait a while after the last one
 const LIMIT = [3, 10];
@@ -151,17 +151,21 @@ CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, event_i
 
   // The outbox, when it is due. A text asks for it itself (index.js), so it
   // doesn't wait for a long call that the alarm writes out; one at a time
+  // (a send counts as busy for a minute, so nothing can stay stuck)
   async sendDue() {
-    if (this.sending) return;
-    this.sending = true;
+    if (this.sending > Date.now() - 60000) return;
+    let mine;
     const due = () => this.mailAt() !== null && this.mailAt() <= Date.now();
     try {
       // (again for what came in meanwhile; a refused one isn't due any more)
-      while (due()) await this.sendMail();
+      while (due()) {
+        mine = this.sending = Date.now();
+        await this.sendMail();
+      }
     } catch (e) {
       console.log("email not sent: " + (e?.message || e));
     } finally {
-      this.sending = false;
+      if (this.sending === mine) this.sending = 0;
     }
   }
 
@@ -225,7 +229,8 @@ CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, event_i
       return false;
     }
     const limit = /^(\d+) an hour, (\d+) a day$/.exec(res.headers.get("openpolsia-recipient-limit") || "");
-    if (limit || res.ok) this.meta("mail_limit", JSON.stringify(limit ? [Number(limit[1]), Number(limit[2])] : LIMIT));
+    // (Not every answer names it, e.g. not a repeated key's: then it stays)
+    if (limit) this.meta("mail_limit", JSON.stringify([Number(limit[1]), Number(limit[2])]));
     if (res.ok) return true;
     const why = String((await res.json().catch(() => ({}))).message || res.status);
     console.log("email not sent", res.status, why);
