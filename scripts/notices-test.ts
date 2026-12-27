@@ -1014,6 +1014,7 @@ await test("the terms of 2027-02-01-f: 2027-02-01-d (published, locked from its 
     [/\n {6}<li id="calls"><strong>Calls with us\.<\/strong>[^\n]*<\/li>/, ""],
     [/\n {6}<li>Calls with us \(Firmkit\): the sound 30 days; [^\n]*<\/li>/, ""],
     [/the AI models apps use, and those that write out and sum up our calls with you \(Workers AI\)/, "the AI models apps use (Workers AI)"],
+    [/\n {6}<li><strong>OpenAI<\/strong>, directly: once an AI answers or makes our own calls with you [^\n]*<\/li>/, ""],
     [/, and the text of our calls with you when we use it there \(&ldquo;Calls with us&rdquo;\)/, ""],
     [/ to count the fee and to measure the setup plan \(see How long we keep it\)\./, " to count the fee."]
   ];

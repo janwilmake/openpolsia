@@ -97,9 +97,10 @@ import { EDGE_LIMITS } from "./app-edge";
 import { IMPORT_MARK_TABLE, MOVE_IMPORT_OP, SCRIPT_OP } from "./runtime-api";
 import { cleanupPrefix } from "../files/files";
 import { fileIndex } from "../files/file-index";
-import { holdCompany, releaseCompany } from "../../platform/company-lock";
+import { holdCompany, LOCK_MS, releaseCompany } from "../../platform/company-lock";
 import { findCompany, type McpCompany } from "../../mcp/mcp-account";
-import { applyDomainMove, planDomainMove, reverseDomainMove, type DomainMovePlan } from "../domains/domain-manage";
+import { appServes } from "../domains/domain-catchall";
+import { applyDomainMove, planDomainMove, undoDomainMove, type DomainMovePlan } from "../domains/domain-manage";
 import { MOVE_SWITCH, countsDiffer, recordMove } from "../../mcp/mcp-move";
 import { TRASH_DAYS } from "../../platform/trash";
 import { companyDo } from "../../platform/company-region";
@@ -193,6 +194,9 @@ export const MOVE_JOB_LIMITS = {
    *  LOCK_MS: they lapse after 5 minutes without) */
   lockMs: 60_000
 };
+
+/** The target's copy isn't there any more (deleted, another app of the name) */
+const COPY_GONE = /isn't being moved here|isn't this move's copy/;
 
 type Step = (step: string, a?: Record<string, unknown>) => Promise<any>;
 type Obj = { env: "preview" | "production"; cls: string; name: string };
@@ -289,6 +293,8 @@ interface JobState {
   /** The switch's domains, recorded before they switch (a step cut off
    *  after it finds them here: finished, or switched back) */
   switching?: { domains: DomainMovePlan } | null;
+  /** The freeze renewed while that isn't known (holdFrozen) */
+  holding?: { rid: number; started: number } | null;
   fin?: { trashId: string; documentsTrashId?: string; lateRows?: string; readOnlySeconds: number } | null;
   /** The sign-ups the switch's step copied there (ids after lo, up to hi):
    *  only those go when it is undone (new ones made there stay) */
@@ -1050,17 +1056,41 @@ class Run {
     this.save();
   }
 
+  /** Both companies' locks, renewed; false: one is being deleted */
+  private async keepLocks(): Promise<boolean> {
+    const s = this.state;
+    const locks = (s.locks ??= {});
+    let all = true;
+    for (const co of new Set([this.d.companyId, ...(s.targetGone ? [] : [this.r.to_company])])) {
+      const h = await holdCompany(this.d.env.DB, co, locks[co]);
+      if (h) locks[co] = h;
+      else all = false;
+    }
+    if (all) s.locksAt = Date.now();
+    return all;
+  }
+
   async step(): Promise<void> {
     let next = Date.now() + MOVE_JOB_LIMITS.gapMs;
     // Where it was (a step that ends on DEPTH but moved on is no rest in a row)
     const from = { phase: this.state.phase, scan: this.state.scan ?? 0, cur: JSON.stringify(this.state.cur?.cursor ?? null) };
+    // More of the old app's freeze to renew at once (holdFrozen)
+    let more = false;
     try {
+      // A switch cut off is settled first, whatever is asked: until then
+      // either copy may be the live one
+      // (the two companies stay locked meanwhile: no delete, no handover)
+      if (this.state.switching) await this.keepLocks().catch(() => {});
+      if (this.state.switching)
+        await this.settle("a switch was cut off").catch(async (e) => {
+          more = await this.holdFrozen().catch(() => false);
+          throw e;
+        });
       this.cancelAsked();
       // Once a minute: both companies locked while it runs (let go when it
       // ends), the target still there (deleted: the job is cancelled, writes
       // work again here, nothing is left there to take away), both still
       // the founder's (else it stops)
-      const locks = (this.state.locks ??= {});
       if (!this.state.locksAt || Date.now() - this.state.locksAt >= MOVE_JOB_LIMITS.lockMs) {
         const moved = this.state.phase === "after" || this.state.phase === "unmark" || !!this.state.fin;
         if (!this.state.targetGone && !(await this.d.env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?`).bind(this.r.to_company).first())) {
@@ -1073,13 +1103,8 @@ class Run {
           }
         }
         if (!this.state.targetGone && !moved && this.state.phase !== "thaw") await this.companies();
-        for (const co of new Set([this.d.companyId, ...(this.state.targetGone ? [] : [this.r.to_company])])) {
-          const h = await holdCompany(this.d.env.DB, co, locks[co]);
-          // (Stopping needs none: writes work again in any case)
-          if (!h && this.state.phase !== "thaw") throw new Pause("one of the two companies is being deleted.");
-          if (h) locks[co] = h;
-        }
-        this.state.locksAt = Date.now();
+        // (Stopping needs none: writes work again in any case)
+        if (!(await this.keepLocks()) && this.state.phase !== "thaw") throw new Pause("one of the two companies is being deleted.");
       }
       await this.keepTarget();
       while (this.left() && !this.ended) {
@@ -1123,11 +1148,12 @@ class Run {
         const L = MOVE_JOB_LIMITS;
         this.state.callCap = Math.max(L.depthMinCalls, Math.floor(Math.min(this.calls, this.budget()) / 2));
         this.save({ errors_in_row: Number(this.r.errors_in_row) || 0, last_error: msg, next_at: Date.now() + L.depthWaitMs });
-      } else if (this.state.phase === "after" || this.state.phase === "unmark" || this.state.unmarkThen || this.state.phase === "thaw") {
+      } else if (this.state.phase === "after" || this.state.phase === "unmark" || this.state.unmarkThen || this.state.phase === "thaw" || this.state.switching) {
         // It moved or is half moved (only its last steps are left: never
-        // thawed, never copied again), or it is stopping: tried again,
-        // never stopped
-        this.save({ errors_in_row: n, last_error: msg, next_at: Date.now() + wait });
+        // thawed, never copied again), it is stopping, or where its domains
+        // are isn't known yet (settle): tried again, never stopped (at once
+        // while its freeze is being renewed: holdFrozen)
+        this.save({ errors_in_row: n, last_error: msg, next_at: Date.now() + (!this.state.switching ? wait : more ? MOVE_JOB_LIMITS.gapMs : Math.min(wait, LOCK_MS / 5)) });
       } else if (e instanceof Pause || n >= MOVE_JOB_LIMITS.retries) {
         // Stopped: writes work again first, then it waits for the founder
         this.state.thawFrom = this.state.phase;
@@ -1155,7 +1181,7 @@ class Run {
     if (s.keptAt && Date.now() - s.keptAt < MOVE_JOB_LIMITS.checkMs) return;
     const k = await this.call("dst", "inKeep", { name: this.there, incarnation: this.params.targetIncarnation });
     if (isErr(k)) {
-      if (!/isn't being moved here|isn't this move's copy/.test(k.error)) throw new Error(k.error);
+      if (!COPY_GONE.test(k.error)) throw new Error(k.error);
       // Its copy there is gone: from the start (writes work again first)
       const frozen = [...this.d.sql.exec("SELECT 1 FROM app_move_job_object WHERE job = ? AND frozen = 1 LIMIT 1", this.r.id)].length > 0;
       this.state = { phase: frozen ? "thaw" : "prepare", thawThen: "running", thawFrom: "prepare", added: s.added, round: 0, locks: s.locks, locksAt: s.locksAt };
@@ -1858,6 +1884,73 @@ class Run {
     return true;
   }
 
+  /** The old app is in the trash: it switched, on to its last steps */
+  private async switchedAlready(): Promise<boolean> {
+    const s = this.state;
+    const here = await this.must("src", "outHas", { name: this.params.name, incarnation: this.r.incarnation });
+    if (here.here) return false;
+    const t = [...this.d.sql.exec("SELECT id FROM trash WHERE kind = 'app' AND name = ? ORDER BY deleted_at DESC LIMIT 1", this.params.name)][0] as { id: string } | undefined;
+    s.fin = { trashId: t?.id || "", readOnlySeconds: readOnlySecondsOf(s) };
+    s.switching = null;
+    s.phase = "after";
+    s.afterStep = 0;
+    this.save();
+    return true;
+  }
+
+  /** A switch that began and didn't end well: it happened after all (on to
+   *  its last steps), or its domains are back at the old company ("back"),
+   *  or they can't be (half moved). Where they are not known: an error,
+   *  tried again until it is (step). */
+  private async settle(why: string): Promise<"back" | "moved" | "half"> {
+    const s = this.state;
+    if (await this.switchedAlready()) return "moved";
+    const back = await undoDomainMove(this.d.env, s.switching!.domains, { id: this.d.companyId }, { id: this.r.to_company });
+    if (!back.ok) {
+      if (back.unknown) throw new Error(`${why}, and where its domains point couldn't be read (${back.error}): asked again`);
+      await this.companies().catch(() => {});
+      await this.half(`${why} (${back.error})`);
+      return "half";
+    }
+    // Off there again, whatever comes next (a pause, a freeze that ended):
+    // never two live copies. Not there (its copy or its company went): fine
+    if (await this.d.env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?`).bind(this.r.to_company).first()) {
+      const off = await this.call("dst", "inUndoSwitch", { name: this.there, incarnation: this.params.targetIncarnation, tail: s.tail ?? null });
+      if (isErr(off) && !COPY_GONE.test(off.error)) throw new Error(`${why}, and the new copy couldn't be turned off (${off.error}): asked again`);
+      // (its copy there is gone: keepTarget begins a new one)
+      if (isErr(off)) {
+        s.phase = "final";
+        s.keptAt = 0;
+      }
+    }
+    s.switching = null;
+    s.holding = null;
+    this.save();
+    return "back";
+  }
+
+  /** While where a switch ended isn't known, the old app stays read-only:
+   *  its freeze renewed before it ends, a batch at a time. (One that ended
+   *  all the same: frozenUntil stays past, so all is checked again.)
+   *  true: there is more to renew. */
+  private async holdFrozen(): Promise<boolean> {
+    const s = this.state;
+    const L = MOVE_JOB_LIMITS;
+    if (!s.switching || !s.frozenUntil || (!s.holding && s.frozenUntil - Date.now() >= L.renewMs)) return false;
+    s.holding ??= { rid: 0, started: Date.now() };
+    for (;;) {
+      const list = this.batch("1 = 1", s.holding.rid);
+      const fz = await this.call("src", "outFreezeSome", { name: this.params.name, incarnation: this.r.incarnation, objects: list.map(objOf), ms: L.freezeMs }, list.length * 3 + 1);
+      if (isErr(fz)) throw new Error(fz.error);
+      if (!list.length) break;
+      s.holding.rid = Number(list[list.length - 1].rid);
+      if (!this.left()) return true;
+    }
+    if (Date.now() < s.frozenUntil) s.frozenUntil = s.holding.started + L.freezeMs;
+    s.holding = null;
+    return false;
+  }
+
   private async switchOver(): Promise<boolean> {
     const s = this.state;
     const p = this.params;
@@ -1871,30 +1964,13 @@ class Run {
     const from = this.from!;
     const to = this.to!;
     // It switched already (a step cut off after it): on to the rest
-    const here = await this.must("src", "outHas", { name: p.name, incarnation: this.r.incarnation });
-    if (!here.here) {
-      const t = [...sql.exec("SELECT id FROM trash WHERE kind = 'app' AND name = ? ORDER BY deleted_at DESC LIMIT 1", p.name)][0] as { id: string } | undefined;
-      s.fin = { trashId: t?.id || "", readOnlySeconds: readOnlySecondsOf(s) };
-      s.switching = null;
-      s.phase = "after";
-      s.afterStep = 0;
-      this.save();
-      return true;
-    }
-    // A step cut off after its domains switched, before the old app went:
-    // they come back first, then the switch from the start
-    if (s.switching) {
-      const back = await applyDomainMove(this.d.env, reverseDomainMove(s.switching.domains), to, from).catch((x: unknown) => ({ ok: false as const, error: words(x) }));
-      if (!back.ok) return await this.half(`a switch was cut off (${back.error})`);
-      s.switching = null;
-      this.save();
-    }
+    if (await this.switchedAlready()) return true;
     // Its own domains: they switch with it (withDomains), else it waits for that
-    const hosts = ((await this.d.env.DB.prepare(`SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ? AND added_by IS NULL ORDER BY hostname`).bind(from.id, p.name).all<{ hostname: string }>()).results || []) as { hostname: string }[];
+    const { hosts, served } = await appServes(this.d.env.DB, from.id, p.name);
     // ... and those it added for its own users (app-user-domains.ts): they always go along
     const userHost = (await this.d.env.DB.prepare(`SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ? AND added_by IS NOT NULL LIMIT 1`).bind(from.id, p.name).first<{ hostname: string }>())?.hostname;
-    if (hosts.length && !p.withDomains) {
-      throw new Pause(`${p.name} serves ${hosts.map((h) => h.hostname).join(", ")} now: move again with the same arguments and withDomains: true (they switch with the app).`);
+    if (served.length && !p.withDomains) {
+      throw new Pause(`${p.name} serves ${served.join(", ")} now: move again with the same arguments and withDomains: true (they switch with the app).`);
     }
     const plan = await this.must("src", "outPlan", { name: p.name });
     const known = Number(([...sql.exec("SELECT COUNT(*) AS n FROM app_move_job_object WHERE job = ? AND status = 'ok'", this.r.id)][0] as any).n) || 0;
@@ -1906,8 +1982,8 @@ class Run {
       return true;
     }
     let domains: DomainMovePlan | null = null;
-    if (hosts.length || userHost) {
-      const d = await planDomainMove(this.d.env.DB, { userId: p.userId, from, to, name: hosts[0]?.hostname || userHost!, ofApp: p.name, app: p.as.name !== p.name ? p.as.name : undefined, targetApps: async (names) => Object.fromEntries(names.map((n) => [n, "pending" as const])) });
+    if (served.length || userHost) {
+      const d = await planDomainMove(this.d.env.DB, { userId: p.userId, from, to, name: hosts[0]?.hostname || userHost || served[0].slice(2), ofApp: p.name, app: p.as.name !== p.name ? p.as.name : undefined, targetApps: async (names) => Object.fromEntries(names.map((n) => [n, "pending" as const])) });
       if ("error" in d) throw new Pause(d.error);
       domains = d;
     }
@@ -1957,8 +2033,11 @@ class Run {
     }
     let fin: any;
     try {
+      // An address given to it while its rows were copied isn't in the plan: from the start again, with it
+      const now = (await appServes(this.d.env.DB, from.id, p.name)).served;
+      if (now.join() !== served.join()) throw new Error(`its domains changed meanwhile (${now.join(", ") || "none"} now)`);
       if (domains) {
-        // Recorded before they switch: a step cut off after it puts them back first (above)
+        // Recorded before they switch: a step cut off after it puts them back first (settle)
         s.switching = { domains };
         this.save();
         const d = await applyDomainMove(this.d.env, domains, from, to);
@@ -1979,12 +2058,7 @@ class Run {
       });
       if (isErr(fin)) throw new Error(`the old copy couldn't be put away (${fin.error})`);
     } catch (e) {
-      if (s.switching) {
-        const back = await applyDomainMove(this.d.env, reverseDomainMove(s.switching.domains), to, from).catch((x: unknown) => ({ ok: false as const, error: words(x) }));
-        if (!back.ok) return await this.half(words(e));
-        s.switching = null;
-        this.save();
-      }
+      if (s.switching && (await this.settle(words(e))) !== "back") return true;
       await undo();
       throw e;
     }

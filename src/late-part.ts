@@ -49,6 +49,7 @@ export { budgetAlertText, payerAlertText } from "./platform/budget-alert";
 export { mirrorDays } from "./platform/usage-days";
 export { runMoveStep } from "./platform/move-steps";
 export { moveJobOf } from "./capabilities/hosting/app-move-job";
+export { cameForGood } from "./capabilities/hosting/app-move-steps";
 export { createCompanyRecord, mayMakeCompany } from "./platform/companies";
 export { noticeEvent, noticeTag } from "./platform/notices";
 // A forward to an owner that bounced or was marked as spam (app-mail.ts)

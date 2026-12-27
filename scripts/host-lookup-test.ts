@@ -60,9 +60,10 @@ function freshDb() {
   domain("orphan.example", "gone", "site");
   for (const [hostname, primary, verified] of [["bare.example", "www.acme.example", now], ["bare-unproven.example", "second.example", null], ["bare-orphan.example", "www.gone.example", now]] as const)
     db.prepare(`INSERT INTO domain_alias (hostname, primary_hostname, company_id, verified_at, cf_id, status, ssl_status, created_at, updated_at) VALUES (?, ?, 'c1', ?, 'cf', 'active', 'active', ?, ?)`).run(hostname, primary, verified, now, now);
-  for (const [zone, company] of [["all.example", "c1"], ["alltrial.example", "t1"], ["notmine.example", "c1"]] as const) {
+  db.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('x1', 'u_other', 'elsewhere', 'elsewhere', 'manual', ?, 1)`).run(now);
+  for (const [zone, company] of [["all.example", "c1"], ["alltrial.example", "t1"], ["notmine.example", "c1"], ["sibling.example", "c1"]] as const) {
     db.prepare(`INSERT INTO domain_catchall (zone, company_id, app_name, account, zone_id, state, created_at, updated_at) VALUES (?, ?, 'hub', 'platform', 'z', 'live', ?, ?)`).run(zone, company, now, now);
-    db.prepare(`INSERT INTO owned_zone (zone, company_id, account, zone_id, source, created_at) VALUES (?, ?, 'platform', 'z', 'admin', ?)`).run(zone, zone === "notmine.example" ? "c2" : company, now);
+    db.prepare(`INSERT INTO owned_zone (zone, company_id, account, zone_id, source, created_at) VALUES (?, ?, 'platform', 'z', 'admin', ?)`).run(zone, zone === "notmine.example" ? "x1" : zone === "sibling.example" ? "c2" : company, now);
   }
   return db;
 }
@@ -160,7 +161,9 @@ const ADDRESSES: Record<string, [Record<string, unknown> | null, number]> = {
   // The catch-all of a domain
   "https://any.all.example/": [{ companyId: "c1", app: "hub", env: "production", via: "custom-domain" }, 4],
   "https://any.alltrial.example/": [{ status: 404 }, 4],
-  "https://any.notmine.example/": [{ status: 404 }, 3]
+  // The zone is another owner's company's: not served; another company's of the same owner: served
+  "https://any.notmine.example/": [{ status: 404 }, 3],
+  "https://any.sibling.example/": [{ companyId: "c1", app: "hub" }, 4]
 };
 
 const has = (got: any, want: Record<string, unknown> | null, what: string) => {
