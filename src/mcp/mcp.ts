@@ -101,7 +101,7 @@ import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal } from "../platform/memb
 import { toolRole } from "../platform/tool-roles";
 import { emailOf, recordAudit } from "../platform/audit";
 import { inRun, introStep, isRunCall, markRun } from "../platform/founder-intro";
-import { GUARD_STEPS, planAiStep, planFor, planLine, planNext, plansNext, SETUP_MENU, SETUP_MENU_TEXT, SETUP_MENU_TEXT_NO_POSTS, SETUP_NEXT_MEANS, SETUP_PLAN_LINE, type PlanRow } from "../platform/setup-plan";
+import { GUARD_STEPS, planAiStep, planFor, planLine, planNext, plansNext, SETUP_MENU, SETUP_MENU_TEXT, SETUP_MENU_TEXT_NO_POSTS, SETUP_NEXT_MEANS, SETUP_PLAN_LINE, SETUP_SOCIALS_TEXT, type PlanRow } from "../platform/setup-plan";
 import { aiStepOf, VOICE_AIS, dashboardPlace, dmLinks, DM_STEPS, firstPostWaits, inTime, localOrdersRead, messagesMade, refreshStep, SEEN_STEPS, setupOf, SETUP_WORDS, stepPastPosts, SOCIAL_ASKS, withMessages, type Setup } from "../platform/founder-step";
 import { CLAUDE_APP_IDS } from "./client-ids";
 import { IDEAS_TOOL_NAMES } from "../platform/ideas/ideas";
@@ -357,6 +357,7 @@ const IN_PASSING: [from: string, to: string][] = [
   [" or ends live payments or ads waits", " or ends live payments waits"],
   // The setup plan's menu (/mcp/latest only: unreleased.ts)
   [SETUP_MENU_TEXT, SETUP_MENU_TEXT_NO_POSTS],
+  [SETUP_SOCIALS_TEXT, ""],
   ["a phone number, ads, buying a domain", "a phone number, buying a domain"],
   ["(a posting rule and an app's live Stripe rule never have it)", "(an app's live Stripe rule never has it)"],
   ["a post without their posting rule, a live Stripe request", "a live Stripe request"]

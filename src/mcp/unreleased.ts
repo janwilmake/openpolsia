@@ -192,7 +192,7 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
     ["- `useApp` acts as", "- `useAppAsFounder` acts as"]
   ],
   // The setup plan (UNRELEASED.updateCompany)
-  "weekly-review/SKILL.md": [[" Then whoami's `setupPlan`: when the week showed the business needs something else (an item that doesn't fit, a new need, the order), write it again with `updateCompany` `setup`, the whole list, and say what changed in one line.", ""]],
+  "weekly-review/SKILL.md": [[" Then whoami's `setupPlan`: when the week showed the business needs something else (an item that doesn't fit, a new need, the order, a channel: first paying customers turn socials' company-later into company), write it again with `updateCompany` `setup`, the whole list, and say what changed in one line.", ""]],
   "grow/SKILL.md": [
     ["Pinterest takes one JPEG or PNG or a video (`media`) and links the website.", "Pinterest takes one JPEG or PNG (`media`) and links the website."],
     ["LinkedIn JPEG, PNG or GIF.\n- Video: one per post (`media`), not on Reddit or gbp. Not here yet: open `uploadFiles` (social.md).", "LinkedIn JPEG, PNG or GIF; no video there. An X account connected before images says to connect X again."],
@@ -219,6 +219,8 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
   ],
   // socialMedia engagement (#869)
   "grow/social.md": [
+    // Socials per channel (social-channels.ts; the setup plan's socials channels)
+    ["- Which kind each channel needs is the setup plan's choice (socials' `channels` in `setupPlan`): `personal`, `company-later` (personal for now) or `company` (only the company's own counts). Connect that kind (`personal` true or false). Once there are paying customers or ads, make company-later company (`updateCompany setup`). Never make an account for the founder: walk them through the line's Next, then give the link.\n", ""],
     ["Each fits the network's length. On X each can have its own images or video: {\"text\", \"media\", \"alt\"} in place of the text (such a card goes only to X). When one fails, approving again posts only the rest.", "Each fits the network's length."],
     ["- `replyTo` (X only): the post it answers, by link or id. X lets apps answer only posts that mention the account or quote it. Its own older posts can be tried: X may refuse, then nothing is posted. Any other: quote it.\n- `quote` (X only): any post, by link or id. It goes at the end of the text as that post's link (25 characters), with your own images or video.\n- Both also take the id of a post card not posted yet, also one for another account: it goes out right after that one, or at its own later time; each is approved apart. If that one is rejected, deleted or changed, this one comes back to the founder. The other post can't be changed on a card: make a new one.\n", ""],
     ["(Pins with one image or video and the link)", "(Pins with one image and the link)"],

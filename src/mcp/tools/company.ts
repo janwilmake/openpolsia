@@ -46,6 +46,7 @@ import { mailNumbers, mailNumbersForAi } from "../../capabilities/email/mail-num
 import { postalAddressOf } from "../../capabilities/email/newsletter";
 import { KPIS_MAX, LINE_MAX, RUN_SOURCES, contextChange, contextShown, readContexts, saveContext, sourceOf } from "../../platform/company-context";
 import { planChange, planFor, savePlan, SETUP_ITEM_IDS, SETUP_MAX, WHY_MAX } from "../../platform/setup-plan";
+import { CHANNEL_WHY_MAX, CHANNELS, CHANNELS_MAX, NEEDS } from "../../platform/social-channels";
 import { companySetupFacts } from "../../platform/source-funnel";
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { ROLE_NOTE } from "../../platform/members";
@@ -385,7 +386,21 @@ export function companyInfoTools(ctx: ToolContext) {
           .optional()
           .describe(`Only the KPIs named change ({name, remove: true} drops one; max ${KPIS_MAX}). Default: visitors, sign-ups, paying customers, revenue, or the founder's own. Values only from real numbers`),
         setup: z
-          .array(z.union([z.enum(SETUP_ITEM_IDS as [string, ...string[]]), z.object({ item: z.enum(SETUP_ITEM_IDS as [string, ...string[]]), why: z.string().optional().describe(`Why it matters for this business, one line (max ${WHY_MAX})`) })]))
+          .array(
+            z.union([
+              z.enum(SETUP_ITEM_IDS as [string, ...string[]]),
+              z.object({
+                item: z.enum(SETUP_ITEM_IDS as [string, ...string[]]),
+                why: z.string().optional().describe(`Why it matters for this business, one line (max ${WHY_MAX})`),
+                // Socials per channel (social-channels.ts; /mcp/latest only, with setup)
+                channels: z
+                  .array(z.object({ channel: z.enum(CHANNELS), need: z.enum(NEEDS), why: z.string().optional().describe(`One line (max ${CHANNEL_WHY_MAX})`) }))
+                  .max(CHANNELS_MAX)
+                  .optional()
+                  .describe("socials only: whose account each channel needs here. personal: personal is fine; company-later: personal counts for now, a company profile once there are customers or ads; company: only the company's own counts; no: not for us")
+              })
+            ])
+          )
           .max(SETUP_MAX)
           .nullable()
           .optional()

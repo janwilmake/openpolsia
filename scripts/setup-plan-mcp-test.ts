@@ -21,7 +21,7 @@ import worker from "../src/worker";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { appDataInDo } from "../src/mcp/mcp-apps";
-import { SETUP_PLAN_LINE } from "../src/platform/setup-plan";
+import { SETUP_PLAN_LINE, SETUP_SOCIALS_TEXT } from "../src/platform/setup-plan";
 import { fileObjects } from "./file-index-fakes";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -218,6 +218,23 @@ await test("/mcp/latest updateCompany setup: the whole plan, its line back; the 
   assert.equal(back.isError, false, back.text);
   assert.equal(stored().setup_plan, null);
   assert.match(back.data.note, /default/);
+});
+
+await test("/mcp/latest updateCompany setup with socials' channels: saved in the plan, each channel's line back; refusals; the instructions say it", async () => {
+  const r = await tool(ada[LATEST], LATEST, "updateCompany", { company: "canal-cuts", setup: [{ item: "socials", why: "photos bring clients", channels: [{ channel: "instagram", need: "company", why: "salon: customers look there" }, { channel: "facebook", need: "personal" }, { channel: "tiktok", need: "no" }] }] });
+  assert.equal(r.isError, false, r.text);
+  assert.equal(r.data.setupPlan, "○ socials: Instagram: company profile needed (salon: customers look there). None connected. Next: make a business account (Instagram: Add account, then Account type and tools), then connect it. Facebook: company profile needed. None connected. Next: make a Facebook Page, then connect it. TikTok: not for us.");
+  assert.equal(stored().setup_plan, '[{"item":"socials","why":"photos bring clients","channels":[{"channel":"instagram","need":"company","why":"salon: customers look there"},{"channel":"facebook","need":"company"},{"channel":"tiktok","need":"no"}]}]', "a Page is only ever the company's");
+  // Refused: a channel off the list (the schema's enum), channels on another item, gbp
+  for (const setup of [[{ item: "socials", channels: [{ channel: "myspace", need: "company" }] }], [{ item: "booking", channels: [{ channel: "x", need: "personal" }] }], [{ item: "socials", channels: [{ channel: "x", need: "maybe" }] }]]) {
+    const no = await tool(ada[LATEST], LATEST, "updateCompany", { company: "canal-cuts", setup });
+    assert.equal(no.isError, true, JSON.stringify(setup) + " " + no.text);
+  }
+  // The tool's schema and the instructions at /mcp/latest; neither at /mcp
+  const latest = await init(LATEST);
+  assert.ok(latest.includes(SETUP_SOCIALS_TEXT), "the instructions say what channels are");
+  assert.ok(!(await init("/mcp")).includes("company-later"));
+  run(`UPDATE "company" SET setup_plan = NULL, setup_source = NULL, setup_at = NULL WHERE id = 'c1'`);
 });
 
 await test("the company's object: its facts in every answer alike; a slow one leaves its items open, the plan still comes", async () => {

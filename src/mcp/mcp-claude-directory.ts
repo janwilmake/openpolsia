@@ -66,7 +66,11 @@ type TextEdit = [from: string | RegExp, to: string];
  *  can't leave one behind unseen */
 export const DIRECTORY_TEXTS: Record<string, TextEdit[]> = {
   // The setup plan's menu without posts and ads (setup-plan.ts POSTS_ITEMS; /mcp/latest only)
-  updateCompany: [[/"(?:socials|whatsapp|ads)",/g, ""]],
+  // ... and socials' channels (social-channels.ts)
+  updateCompany: [
+    [/"(?:socials|whatsapp|ads)",/g, ""],
+    [/,"channels":\{"description":"socials only:[^"]*","maxItems":\d+,"type":"array","items":\{"type":"object","properties":\{[\s\S]*?\},"required":\["channel","need"\],"additionalProperties":false\}\}/, ""]
+  ],
   readSkill: [[" run-ads,", ""]],
   requestApproval: [
     [": a post to publish, an offer", ": an offer"],
