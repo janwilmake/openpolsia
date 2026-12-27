@@ -980,16 +980,20 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
 /** The accounts withPayments moves (or would), per mode */
 const paymentsField = (p: PaymentsMovePlan | null) => (p ? { payments: Object.fromEntries(p.accounts.map((x) => [x.mode, x.accountId])) } : {});
 
+/** Whether the caller began this move (an older job doesn't say) */
+const byUs = (c: Ctx, j: Record<string, any>) => !j.by || j.by === c.state.grant.user_id;
+
 /** A background move that isn't this call's: one an earlier owner began (its
  *  accounts and companies aren't the caller's to see: ended, it is as if it
  *  weren't there; stopped, only its cancel is theirs), or one to another
  *  company than the call names, which never goes on by it. undefined: it is. */
-function notOurs(c: Ctx, j: Record<string, any>, holds: boolean): McpCallAnswer | null | undefined {
-  if (j.by && j.by !== c.state.grant.user_id) {
+function notOurs(c: Ctx, j: Record<string, any>, holds: boolean, statusOnly: boolean): McpCallAnswer | null | undefined {
+  if (!byUs(c, j)) {
     if (!holds) return c.job || c.cancel ? fail(`No background move of ${c.name} in ${c.from.slug}.`) : null;
     return c.cancel ? undefined : fail(`${c.name} is held by a move an earlier owner of ${c.from.slug} began: cancel: true takes it away.`);
   }
-  if (holds && j.to !== c.to.id && !c.cancel) return fail(`${c.name} is being moved to another company already, not to ${c.to.slug}: the same call with that company says how far it is and goes on; cancel: true stops it.`, { job: j.job, to: j.to, status: j.status });
+  // (Asked for its progress alone: to may be a name we can't look up any more)
+  if (holds && j.to !== c.to.id && !c.cancel && !statusOnly) return fail(`${c.name} is being moved to another company already, not to ${c.to.slug}: the same call with that company says how far it is and goes on; cancel: true stops it.`, { job: j.job, to: j.to, status: j.status });
   return undefined;
 }
 
@@ -1003,7 +1007,7 @@ async function jobCall(c: Ctx, withDomains: boolean, statusOnly = false): Promis
   if (isErr(j)) return c.job || c.cancel ? fail(j.error) : null;
   if (!j) return c.job ? fail(`No background move ${c.job} in ${c.from.slug}.`) : c.cancel ? fail(`No background move of ${c.name} in ${c.from.slug}.`) : null;
   const holds = j.status === "running" || j.status === "paused";
-  const other = notOurs(c, j, holds);
+  const other = notOurs(c, j, holds, statusOnly);
   if (other !== undefined) return other;
   // An earlier one, ended: a new move, unless it was asked for or it moved the app away
   if (!holds && !c.job) {
@@ -1014,7 +1018,7 @@ async function jobCall(c: Ctx, withDomains: boolean, statusOnly = false): Promis
     if (j.status === "half" ? !here : here) return null;
   }
   // (With others: they stop, go on and switch together)
-  const base = { ...(j.group ? { group: j.group } : {}), job: j.job, kind: "app", app: j.there, from: c.from.slug, to: j.to === c.to.id ? c.to.slug : j.to };
+  const base = !byUs(c, j) ? { kind: "app", app: c.name, from: c.from.slug } : { ...(j.group ? { group: j.group } : {}), job: j.job, kind: "app", app: j.there, from: c.from.slug, to: j.to === c.to.id ? c.to.slug : j.to };
   if (c.cancel) {
     if (c.dryRun) return answer({ dryRun: true, ...base, status: j.status, next: "Call again without dryRun to stop it: the copy in the target goes, the app writes as before." });
     const r = await src("jobCancel", { job: j.job });
@@ -1058,7 +1062,7 @@ async function groupCall(c: Ctx, statusOnly = false): Promise<McpCallAnswer | nu
   // (An app that moves alone with the account: its own call is kind "app")
   if (!g) return c.job || c.cancel ? fail(none) : null;
   const holds = g.status === "running" || g.status === "paused";
-  const other = notOurs(c, g, holds);
+  const other = notOurs(c, g, holds, statusOnly);
   if (other !== undefined) return other;
   if (!holds && !c.job) {
     if (c.cancel) return fail(`${none} The last one ${g.status === "done" ? "is done" : g.status === "half" ? "is half done" : "was cancelled"}.`);
@@ -1066,7 +1070,7 @@ async function groupCall(c: Ctx, statusOnly = false): Promise<McpCallAnswer | nu
     if (g.status === "cancelled" || (await getAccount(c.env.DB, c.from.id, "live")) || (await getAccount(c.env.DB, c.from.id, "test"))) return null;
   }
   const apps = g.apps as Record<string, any>[];
-  const base = { group: g.group, kind: "payments", from: c.from.slug, to: g.to === c.to.id ? c.to.slug : g.to, payments: g.payments };
+  const base = !byUs(c, g) ? { kind: "payments", from: c.from.slug } : { group: g.group, kind: "payments", from: c.from.slug, to: g.to === c.to.id ? c.to.slug : g.to, payments: g.payments };
   if (c.cancel) {
     if (c.dryRun) return answer({ dryRun: true, ...base, status: g.status, next: "Call again without dryRun to stop it: the copies in the target go, the apps and payments run as before." });
     const r = await src("jobCancel", { job: g.job });

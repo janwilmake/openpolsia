@@ -5043,7 +5043,119 @@ await groupTest("payments with several apps, the old company can't be handed ove
   for (const a of [{}, { dryRun: true }, { job: groupOf(w).job }]) {
     const r = await w.move({ kind: "payments", name: "acme", to: "other", ...a }, "u2");
     assert.ok(r.error, r.text);
-    assert.ok(!/acct_|beta|c2|shop\.example/.test(r.text), r.text);
+    assert.ok(!/acct_|beta|"c2"|shop\.example/.test(r.text), r.text);
+  }
+});
+
+// ---------- What the re-reviews of #1029 found ----------
+
+const noWayBack = (w: ReturnType<typeof world>, table: string) =>
+  w.db.exec(`CREATE TRIGGER IF NOT EXISTS no_back_${table} BEFORE UPDATE OF company_id ON ${table} WHEN NEW.company_id = 'c1' BEGIN SELECT RAISE(ABORT, 'locked'); END`);
+const isHalf = (g: any) => g.apps.every((x: any) => x.status === "half");
+const appsOff = (w: ReturnType<typeof world>, c: "c1" | "c2") => [...w.companies[c].sql.exec("SELECT disabled_by FROM app ORDER BY name")].map((r: any) => !!r.disabled_by);
+
+for (const [n, when] of [[1, "before"], [1, "after"], [2, "before"], [2, "after"]] as const)
+  await groupTest(`payments with several apps, half moved, cut off ${when} old app ${n} is turned off: every app ends half, every old one off`, async (w) => {
+    w.stubs.set("outFinishAll", async () => (noWayBack(w, "stripe_account"), { error: "busy" }));
+    let calls = 0;
+    let hung = false;
+    w.stubs.set("outOff", async (id, a) => {
+      if (hung || ++calls < n) return realStep(w, id, "outOff", a);
+      if (when === "after") await realStep(w, id, "outOff", a);
+      hung = true;
+      return new Promise(() => {});
+    });
+    await untilHung(w, () => hung);
+    const g = await runGroup(w, { stop: isHalf });
+    assert.deepEqual(g.apps.map((x: any) => x.status), ["half", "half"]);
+    assert.deepEqual(appsOff(w, "c1"), [true, true]);
+    assert.deepEqual(appsOff(w, "c2"), [false, false]);
+    for (const x of g.apps) assert.doesNotMatch(x.lastError, /began to use its Stripe account/, "its own old copies aren't left behind");
+  });
+
+await groupTest("payments with several apps, the account can go back but the domains can't: half moved with all of it there, an event the new copies had isn't sent again", async (w) => {
+  eventThere(w, "evt_meanwhile");
+  w.stubs.set("outFinishAll", async () => (noWayBack(w, "custom_domain"), { error: "busy" }));
+  const g = await runGroup(w, { stop: isHalf });
+  assert.deepEqual(g.apps.map((x: any) => x.status), ["half", "half"]);
+  assert.deepEqual(sides(w), { accounts: "c2", domains: "c2", apps: "c1,c1" });
+  await dueNow(w);
+  for (const app of SHOPS) assert.deepEqual(await seenBy(w, "c2", app), ["evt_first", "evt_meanwhile"], app);
+});
+
+await groupTest("payments with several apps, half moved while the database fails for a moment: asked again, the account is never pulled back to apps that are off", async (w) => {
+  let cut = false;
+  w.stubs.set("outFinishAll", async () => (noWayBack(w, "custom_domain"), { error: "busy" }));
+  const go = w.env.DB.batch;
+  w.env.DB.batch = async (list: any[]) => {
+    // The account is back, the domains can't be: its way there again fails once
+    const job = [...w.companies.c1.sql.exec("SELECT state FROM app_move_job WHERE state LIKE '%\"half\":%'")][0];
+    if (job && !cut) {
+      cut = true;
+      throw new Error("D1_ERROR: Network connection lost.");
+    }
+    return go.call(w.env.DB, list);
+  };
+  const g = await runGroup(w, { stop: isHalf });
+  assert.ok(cut);
+  assert.deepEqual(g.apps.map((x: any) => x.status), ["half", "half"]);
+  assert.deepEqual(sides(w), { accounts: "c2", domains: "c2", apps: "c1,c1" });
+  for (const x of g.apps) assert.doesNotMatch(x.lastError, /Not there/);
+});
+
+await groupTest("payments with several apps, half moved and the account can't follow at all: tried a few times, then the answer says it is still the old company's", async (w) => {
+  w.stubs.set("outFinishAll", async () => {
+    noWayBack(w, "custom_domain");
+    w.db.exec("CREATE TRIGGER IF NOT EXISTS no_go BEFORE UPDATE OF company_id ON stripe_account WHEN OLD.company_id = 'c1' BEGIN SELECT RAISE(ABORT, 'locked'); END");
+    return { error: "busy" };
+  });
+  const g = await runGroup(w, { stop: isHalf });
+  assert.equal(sides(w).accounts, "c1");
+  for (const x of g.apps) {
+    assert.match(x.lastError, /runs in beta and its domains point there/);
+    assert.match(x.lastError, /Not there: the Stripe account \(still acme's\)/);
+  }
+});
+
+/** A charge.* event, as Stripe's webhook stores and counts it */
+const chargeEvent = (w: ReturnType<typeof world>, id: string, refunded: number, at = new Date().toISOString(), charge = "ch_old") => {
+  const o = { id: charge, object: "charge", currency: "eur", status: "succeeded", paid: true, captured: true, amount: 499, amount_captured: 499, amount_refunded: refunded, created: 1_700_000_000 };
+  const who = accountsOf(w)[0].company_id;
+  w.db.prepare("INSERT INTO stripe_event (id, mode, type, company_id, payload, received_at, fanned_out) VALUES (?, 'live', 'charge.refunded', ?, ?, ?, 1)").run(id, who, JSON.stringify({ id, type: "charge.refunded", account: "acct_live1", data: { object: o } }), at);
+};
+const oldCharge = (w: ReturnType<typeof world>) =>
+  w.db.exec("UPDATE stripe_charge SET refunded = 0, updated_at = '2026-01-01' WHERE charge_id = 'ch_old'");
+const refundedOf = (w: ReturnType<typeof world>) => ({ ...(w.db.prepare("SELECT company_id, refunded FROM stripe_charge WHERE charge_id = 'ch_old'").get() as any) });
+
+await groupTest("payments with several apps, a refund of an older payment while the account is there, then put back and cancelled: it counts in the old company", async (w) => {
+  oldCharge(w);
+  w.stubs.set("outFinishAll", async () => (w.q("SELECT 1 FROM stripe_event WHERE id = 'evt_refund'").length || chargeEvent(w, "evt_refund", 499), { error: "busy" }));
+  await runGroup(w, { stop: () => accountsOf(w)[0].company_id === "c1" && w.q("SELECT company_id FROM stripe_event WHERE id = 'evt_refund'")[0]?.company_id === "c1" });
+  assert.deepEqual(refundedOf(w), { company_id: "c1", refunded: 499 });
+});
+
+await groupTest("payments with several apps, refunds around the switch: counted also after many other events", async (w) => {
+  oldCharge(w);
+  for (let i = 0; i < 520; i++) chargeEvent(w, `evt_a${String(i).padStart(4, "0")}`, 0, undefined, `ch_n${i}`);
+  chargeEvent(w, "evt_z", 499);
+  const done = await runGroup(w);
+  assert.equal(done.status, "done", JSON.stringify(done));
+  assert.deepEqual(refundedOf(w), { company_id: "c2", refunded: 499 });
+});
+
+await groupTest("payments with several apps, a stopped move an earlier owner began: the new owner's cancel names none of its companies or accounts", async (w) => {
+  w.stubs.set("inRestart", async () => ({ error: "no" }));
+  await runGroup(w, { stop: (g) => g.apps.every((x: any) => x.status === "paused") });
+  const job = groupOf(w).job;
+  // Its progress by the job id, once the target can't be looked up by the founder any more
+  w.db.exec("UPDATE company SET user_id = 'u2' WHERE id = 'c2'");
+  const st = await w.move({ kind: "payments", name: "acme", to: "beta", job });
+  assert.doesNotMatch(st.text, /to another company already/);
+  w.db.exec("UPDATE company SET user_id = 'u2' WHERE id = 'c1'");
+  for (const a of [{ cancel: true, dryRun: true }, { cancel: true }]) {
+    const r = await w.move({ kind: "payments", name: "acme", to: "other", ...a }, "u2");
+    assert.equal(r.error, false, r.text);
+    assert.ok(!/acct_|"c2"|beta|"job"|"group"/.test(r.text), r.text);
   }
 });
 

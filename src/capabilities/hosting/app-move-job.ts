@@ -2073,26 +2073,39 @@ class Run {
     const from = this.from?.slug ?? this.d.companyId;
     const to = this.to?.slug ?? "the target company";
     const missing: string[] = [];
+    const notes: string[] = [];
+    let paidThere = paid;
     if (paid) {
       const w = s.switching!;
       const pay = this.params.group!.pay!;
-      const g = await paymentsSwitch(this.d.env, pay, w.paidAt).go();
-      if (g.ok) await this.paymentsAfter(pay, missing).catch((e: unknown) => missing.push(`the payments' history: ${words(e)}`));
-      else missing.push(`the Stripe account: ${g.error}`);
+      const g = await paymentsSwitch(this.d.env, pay, w.paidAt).go(true);
+      paidThere = g.ok;
+      if (g.ok) await this.paymentsAfter(pay, notes).catch((e: unknown) => missing.push(`the payments' history: ${words(e)}`));
+      else missing.push(`the Stripe account (still ${from}'s): ${g.error}`);
       for (const d of [w.domains, ...(w.others ?? [])]) {
         if (!d || (await domainsMoved(this.d.env.DB, d, { id: this.r.to_company }).catch(() => false))) continue;
         const r = await applyDomainMove(this.d.env, d, { id: this.d.companyId }, { id: this.r.to_company }).catch((e: unknown) => ({ ok: false as const, error: words(e) }));
         if (!r.ok) missing.push(`${d.hostnames.map((h) => h.hostname).join(", ") || "its domains"}: ${r.error}`);
       }
+      // (as with putting it back: a passing error must not leave the account behind)
+      w.tries = (w.tries || 0) + 1;
+      if (missing.length && w.tries < 2 * MOVE_JOB_LIMITS.backTries) {
+        this.save();
+        throw new Error(`${why}, and not all of it could follow to ${to} yet (${missing.join("; ")}): asked again`);
+      }
     }
-    for (const x of all) {
+    // The old ones off at once (they would write again once the freeze ends);
+    // all of them before any is written down as half: one cut off here is
+    // done again (switching.half), never some of them half and others not
+    const offs: Awaited<ReturnType<Run["call"]>>[] = [];
+    for (const x of all) offs.push(await x.call("src", "outOff", { name: x.params.name, incarnation: x.r.incarnation, reason: `Half moved to ${this.to?.slug ?? "another company"}: the copy there serves its domains.` }));
+    for (const [i, x] of all.entries()) {
       const p = x.params;
-      // The old one off at once (it would write again once the freeze ends)
-      const off = await x.call("src", "outOff", { name: p.name, incarnation: x.r.incarnation, reason: `Half moved to ${this.to?.slug ?? "another company"}: the copy there serves its domains.` });
-      const what = paid ? "the company's Stripe account and the domains" : "its domains";
+      const off = offs[i];
+      const what = paidThere ? "the company's Stripe account and the domains" : "its domains";
       const text = `Half moved: ${x.there} runs in ${to} and ${what} point there, but ${why}, and ${paid ? "they" : "the domains"} couldn't be switched back. ${
         isErr(off) ? `Turn the old one off: setAppEnabled {name: "${p.name}", enabled: false, company: "${from}"} (it couldn't be: ${off.error}).` : `The old one in ${from} is turned off; delete it there once the new one is checked.`
-      }${missing.length ? ` Not there: ${missing.join("; ")}.` : ""}`.slice(0, 1_500);
+      }${missing.length ? ` Not there: ${missing.join("; ")}.` : ""}${notes.length ? ` ${notes.join(" ")}` : ""}`.slice(0, 1_500);
       console.error("move job: half moved", x.r.id, why.slice(0, 200));
       // Its objects' marks back first, then it ends (nothing else happens)
       x.state.switching = null;
@@ -2180,8 +2193,12 @@ class Run {
       unknown ||= !!r.unknown;
     };
     // (The payments first: while they can't go back, the domains stay with them)
-    if (pay) note(await paymentsSwitch(this.d.env, pay, w.paidAt).back());
+    const payments = pay ? paymentsSwitch(this.d.env, pay, w.paidAt) : null;
+    if (payments) note(await payments.accountBack());
     if (!bad) for (const d of plans) note(await undoDomainMove(this.d.env, d, from, to));
+    // (What came meanwhile, sent again to the apps here: only once all is
+    // back. A half move sends the account there again, its events as they are)
+    if (!bad && payments) note(await payments.eventsBack());
     if (unknown) throw new Error(`${why}, and where its domains${pay ? " or payments" : ""} point couldn't be read (${bad}): asked again`);
     if (bad) {
       // Asked a few times: a passing error must not leave it half
@@ -2375,7 +2392,9 @@ class Run {
     const at = Date.parse(this.state.paidAt ?? this.state.switching?.paidAt ?? this.r.started_at);
     await movePaymentsHistory(this.d.env, pay, new Date(at - 10 * 60_000).toISOString());
     const users = await this.call("src", "stripeApps");
-    if (!isErr(users) && (users.apps as string[]).length) warnings.push(`${(users.apps as string[]).join(", ")} in ${pay.from.slug} began to use its Stripe account as it moved, and stayed: move ${(users.apps as string[]).length === 1 ? "it" : "them"} to ${pay.to.slug} too, or set up payments again in ${pay.from.slug} (setupPayments).`);
+    // (Not the moved ones: half moved, their old copies are still there)
+    const began = isErr(users) ? [] : (users.apps as string[]).filter((n) => !pay.apps.some((a) => a.app === n));
+    if (began.length) warnings.push(`${began.join(", ")} in ${pay.from.slug} began to use its Stripe account as it moved, and stayed: move ${began.length === 1 ? "it" : "them"} to ${pay.to.slug} too, or set up payments again in ${pay.from.slug} (setupPayments).`);
     const gone = await this.call("src", "stripeMoved", { modes: pay.accounts.map((x) => x.mode), gone: true });
     if (isErr(gone)) warnings.push(`${pay.from.slug} still keeps its old payment keys (they no longer work): its own new Stripe setup may fail until support clears them.`);
     const untagged = await retagAccounts(this.d.env, pay);

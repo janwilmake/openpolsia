@@ -1254,6 +1254,14 @@ async function refundFailed(env: Env, mode: StripeMode, companyId: string, accou
     .run();
 }
 
+/** A charge's event counted again (stripe-move.ts): as its webhook, with a
+ *  refund that failed since taken off again */
+export async function revenueOf(env: Env, companyId: string, mode: StripeMode, account: string, event: any): Promise<void> {
+  await addRevenue(env.DB, companyId, mode, event);
+  const o = event?.data?.object;
+  if (o?.object === "charge" && typeof o.id === "string" && (await hadFailedRefund(env.DB, companyId, mode, o.id))) await refundFailed(env, mode, companyId, account, o.id);
+}
+
 /** What a charge counts for: captured, refunded, OpenPolsia's fee. */
 function chargeAmounts(o: any): { captured: number; refunded: number; fee: number | null } {
   return {

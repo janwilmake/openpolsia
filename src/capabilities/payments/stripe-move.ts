@@ -38,7 +38,7 @@
 // the same builder. A test account where the target has one stays behind
 // (test objects are made again there). The owner check is the move's own.
 import type { Env } from "../../platform/types";
-import { addRevenue, getAccount, platformCall, type StripeMode } from "./stripe-connect";
+import { getAccount, platformCall, revenueOf, type StripeMode } from "./stripe-connect";
 import { isSharing } from "./stripe-sharing";
 import { companyFeeBps, percentText } from "./fee";
 import { moneyText } from "./money";
@@ -215,6 +215,10 @@ type Undone = { ok: true } | { ok: false; error: string; unknown?: true };
 const msg = (e: unknown) => String((e as Error)?.message || e).slice(0, 200);
 const ofAccount = "mode = ? AND json_extract(payload, '$.account') = ?";
 const NOT_SHARED = "charge_id NOT IN (SELECT charge_id FROM stripe_shared_charge)";
+/** SQL (binds both companies): no app got this event. The first by the index
+ *  on event_id (automatic ones only); the rest among the two companies' own */
+const NO_APP_GOT = `NOT EXISTS (SELECT 1 FROM stripe_delivery d WHERE d.event_id = stripe_event.id AND d.manual = 0)
+  AND NOT EXISTS (SELECT 1 FROM stripe_delivery d WHERE d.company_id IN (?, ?) AND d.event_id = stripe_event.id)`;
 /** Whether any of its accounts is at the target now. Throws when it can't be read. */
 export async function paymentsThere(db: D1Database, p: PaymentsMovePlan): Promise<boolean> {
   for (const x of p.accounts) if ((await getAccount(db, p.to.id, x.mode))?.account_id === x.accountId) return true;
@@ -230,8 +234,10 @@ function appNames(pairs: { was: string; now: string }[]): { sql: string; args: s
  *  rules: to the target (go), and exactly back (back), with the events
  *  that came meanwhile. at: when it switches (a background move records it
  *  first, so a step cut off after it can put it back). go(true): what
- *  didn't switch is left to the caller to put back (the job: settle). */
-export function paymentsSwitch(env: Env, p: PaymentsMovePlan, at = new Date().toISOString()): { go: (keep?: boolean) => Promise<Switched>; back: () => Promise<Undone> } {
+ *  didn't switch is left to the caller to put back (the job: settle).
+ *  back is accountBack, then eventsBack: apart for a caller that may still
+ *  send the account there again (then no event is handled twice). */
+export function paymentsSwitch(env: Env, p: PaymentsMovePlan, at = new Date().toISOString()): { go: (keep?: boolean) => Promise<Switched>; back: () => Promise<Undone>; accountBack: () => Promise<Undone>; eventsBack: () => Promise<Undone> } {
   const db = env.DB;
   /** Only while the account is there (each statement of a switch holds with the others, or none) */
   const holds = "EXISTS (SELECT 1 FROM stripe_account WHERE account_id = ? AND company_id = ?)";
@@ -263,9 +269,7 @@ export function paymentsSwitch(env: Env, p: PaymentsMovePlan, at = new Date().to
     ...rules(p.from, p.to, p.to, there)
   ];
   const backward = () => {
-    const app = appNames(here);
     const now = new Date().toISOString();
-    const events = `event_id IN (SELECT id FROM stripe_event WHERE company_id IN (?, ?) AND ${ofAccount})`;
     return [
       // Each account first, only to the founder it was taken from (the old
       // company handed over meanwhile: it stays at the founder's); the rest
@@ -274,11 +278,21 @@ export function paymentsSwitch(env: Env, p: PaymentsMovePlan, at = new Date().to
         db.prepare(`UPDATE stripe_account SET company_id = ?1, updated_at = ?2 WHERE account_id = ?3 AND company_id = ?4 AND mode = ?5 AND (SELECT user_id FROM "company" WHERE id = ?1) = ?6`).bind(p.from.id, now, x.accountId, p.to.id, x.mode, p.owner)
       ),
       ...rules(p.to, p.from, p.from, here),
+      ...p.accounts.flatMap((x) => [
+        db.prepare(`UPDATE stripe_key SET revoked_at = NULL WHERE company_id = ? AND mode = ? AND revoked_at = ? AND ${holds}`).bind(p.from.id, x.mode, at, x.accountId, p.from.id),
+        db.prepare(`UPDATE stripe_onboarding_reminder SET company_id = ? WHERE account_id = ? AND ${holds}`).bind(p.from.id, x.accountId, x.accountId, p.from.id)
+      ])
+    ];
+  };
+  const eventsBackward = () => {
+    const app = appNames(here);
+    const now = new Date().toISOString();
+    const events = `event_id IN (SELECT id FROM stripe_event WHERE company_id IN (?, ?) AND ${ofAccount})`;
+    return [
       ...p.accounts.flatMap((x) => {
         const mine = [p.from.id, p.to.id, x.mode, x.accountId];
         const home = [x.accountId, p.from.id];
         return [
-          db.prepare(`UPDATE stripe_key SET revoked_at = NULL WHERE company_id = ? AND mode = ? AND revoked_at = ? AND ${holds}`).bind(p.from.id, x.mode, at, ...home),
           // Its events that came meanwhile, and their deliveries: to the app
           // here, each once more (the copy there that got them goes). Those
           // for the target's own apps go: the account was never theirs
@@ -299,11 +313,10 @@ export function paymentsSwitch(env: Env, p: PaymentsMovePlan, at = new Date().to
             )
             .bind(p.from.id, ...app.args, now, now, p.to.id, ...mine, ...home),
           // (one no app there got: the apps here are asked again, by the cron)
-          db.prepare(`UPDATE stripe_event SET fanned_out = 0 WHERE company_id = ? AND ${ofAccount} AND ${holds} AND NOT EXISTS (SELECT 1 FROM stripe_delivery d WHERE d.event_id = stripe_event.id)`).bind(p.to.id, x.mode, x.accountId, ...home),
+          db.prepare(`UPDATE stripe_event SET fanned_out = 0 WHERE company_id = ? AND ${ofAccount} AND ${holds} AND ${NO_APP_GOT}`).bind(p.to.id, x.mode, x.accountId, ...home, p.from.id, p.to.id),
           db.prepare(`UPDATE stripe_event SET company_id = ? WHERE company_id = ? AND ${ofAccount} AND ${holds}`).bind(p.from.id, p.to.id, x.mode, x.accountId, ...home),
           db.prepare(`UPDATE stripe_charge SET company_id = ? WHERE company_id = ? AND mode = ? AND updated_at >= ? AND ${NOT_SHARED} AND ${holds}`).bind(p.from.id, p.to.id, x.mode, at, ...home),
-          db.prepare(`UPDATE stripe_dispute_lost SET company_id = ? WHERE company_id = ? AND mode = ? AND lost_at >= ? AND ${NOT_SHARED} AND ${holds}`).bind(p.from.id, p.to.id, x.mode, at, ...home),
-          db.prepare(`UPDATE stripe_onboarding_reminder SET company_id = ? WHERE account_id = ? AND ${holds}`).bind(p.from.id, x.accountId, ...home)
+          db.prepare(`UPDATE stripe_dispute_lost SET company_id = ? WHERE company_id = ? AND mode = ? AND lost_at >= ? AND ${NOT_SHARED} AND ${holds}`).bind(p.from.id, p.to.id, x.mode, at, ...home)
         ];
       })
     ];
@@ -314,15 +327,29 @@ export function paymentsSwitch(env: Env, p: PaymentsMovePlan, at = new Date().to
   };
   // By where the account is, never by an answer that may be lost.
   // unknown: it couldn't be read, so either company may have it
-  const back = async (): Promise<Undone> => {
+  const accountBack = async (): Promise<Undone> => {
     let failed = "";
-    await db.batch(backward()).catch((e: unknown) => (failed = msg(e)));
+    await db.batch(backward()).catch((e: unknown) => (failed = /UNIQUE/i.test(msg(e)) ? `${p.from.slug} got a Stripe account of its own meanwhile, and two can't be merged` : msg(e)));
     try {
       if (await paymentsThere(db, p)) return { ok: false, error: failed || "the Stripe account isn't back in the old company" };
       return { ok: true };
     } catch (e) {
       return { ok: false, error: failed || msg(e), unknown: true };
     }
+  };
+  const eventsBack = async (): Promise<Undone> => {
+    try {
+      await db.batch(eventsBackward());
+      // (Only what the dashboard counts: never a reason not to go back)
+      await revenueAgain(env, p, p.from, at).catch((e) => console.error("stripe move: a refund meanwhile not counted", msg(e)));
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: `the Stripe events that came meanwhile: ${msg(e)}` };
+    }
+  };
+  const back = async (): Promise<Undone> => {
+    const r = await accountBack();
+    return r.ok ? await eventsBack() : r;
   };
   return {
     go: async (keep) => {
@@ -343,8 +370,28 @@ export function paymentsSwitch(env: Env, p: PaymentsMovePlan, at = new Date().to
           : `${p.from.slug}'s Stripe account, or whose the companies are, changed during the move`;
       return { ok: false, error, ...(undone.ok ? {} : { stuck: true as const }) };
     },
-    back
+    back,
+    accountBack,
+    eventsBack
   };
+}
+
+/** A refund or lost dispute that came while its payment's row was the other
+ *  company's (addRevenue only takes its own company's): once more, for the
+ *  company that has both now. As the webhook does it, also for a refund
+ *  that failed since. since: from when its events count. */
+async function revenueAgain(env: Env, p: PaymentsMovePlan, side: Side, since: string): Promise<void> {
+  for (const x of p.accounts) {
+    for (let after = ""; ; ) {
+      const { results } = await env.DB
+        .prepare(`SELECT id, payload FROM stripe_event WHERE company_id = ? AND ${ofAccount} AND received_at >= ? AND type LIKE 'charge.%' AND id > ? ORDER BY id LIMIT 200`)
+        .bind(side.id, x.mode, x.accountId, since, after)
+        .all<{ id: string; payload: string }>();
+      for (const e of results ?? []) await revenueOf(env, side.id, x.mode, x.accountId, JSON.parse(e.payload));
+      if ((results ?? []).length < 200) break;
+      after = results![results!.length - 1].id;
+    }
+  }
 }
 
 /** After the move: the account's history under the new company too (the
@@ -362,8 +409,8 @@ export async function movePaymentsHistory(env: Env, p: PaymentsMovePlan, since: 
     p.accounts.flatMap((x) => [
       db.prepare(`UPDATE stripe_event SET company_id = ? WHERE company_id = ? AND ${ofAccount}`).bind(t, f, x.mode, x.accountId),
       db
-        .prepare(`UPDATE stripe_event SET fanned_out = 0 WHERE company_id = ? AND ${ofAccount} AND received_at >= ? AND NOT EXISTS (SELECT 1 FROM stripe_delivery d WHERE d.event_id = stripe_event.id)`)
-        .bind(t, x.mode, x.accountId, since),
+        .prepare(`UPDATE stripe_event SET fanned_out = 0 WHERE company_id = ? AND ${ofAccount} AND received_at >= ? AND ${NO_APP_GOT}`)
+        .bind(t, x.mode, x.accountId, since, f, t),
       // Renamed: two rows can't be one event's for one app. The old
       // company's own app of that name (gone, or without payments) loses its
       // row; the moved app's two become one, delivered when either was
@@ -391,12 +438,7 @@ export async function movePaymentsHistory(env: Env, p: PaymentsMovePlan, since: 
       db.prepare("DELETE FROM stripe_account_attempt WHERE company_id = ? AND mode = ?").bind(f, x.mode)
     ])
   );
-  // A refund or lost dispute of an older payment that came before its row
-  // was here (addRevenue only takes its own company's): once more
-  for (const x of p.accounts) {
-    const { results } = await db.prepare(`SELECT payload FROM stripe_event WHERE company_id = ? AND ${ofAccount} AND received_at >= ? AND type LIKE 'charge.%' ORDER BY received_at LIMIT 500`).bind(t, x.mode, x.accountId, since).all<{ payload: string }>();
-    for (const e of results ?? []) await addRevenue(db, t, x.mode, JSON.parse(e.payload));
-  }
+  await revenueAgain(env, p, p.to, since);
   // The monthly fee check: the months checked for the source, again for the
   // target (it reads the account's payments from Stripe; what went back
   // already counts, so nothing is refunded twice)
