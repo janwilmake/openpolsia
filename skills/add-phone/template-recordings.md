@@ -75,7 +75,7 @@ export class Recordings extends Log {
 
   // A recording of a call that was deleted while it ran
   async unwanted(p) {
-    if (this.sql.exec("SELECT 1 FROM event WHERE recording_sid = ? OR (call_sid = ? AND written > 0 AND state IS NOT 'delete')", p.RecordingSid, p.CallSid || "").toArray().length) return;
+    if (this.sql.exec("SELECT 1 FROM event WHERE recording_sid = ? OR (call_sid = ? AND written > 0 AND kind != 'voicemail')", p.RecordingSid, p.CallSid || "").toArray().length) return;
     const id = this.log("call", { CallSid: p.CallSid }, { recording: p.RecordingSid });
     this.sql.exec("UPDATE event SET state = 'delete' WHERE id = ?", id);
     await this.queue(id, 0);
