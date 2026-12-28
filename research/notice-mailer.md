@@ -59,9 +59,11 @@ shasum -a 256 public/terms-2027-02-01-f.html public/privacy-2027-02-01-f.html
 
 - **`2027-02-01-h`** (28 Dec 2026, for PR 1044; -g is the OpenAI notice of PR 1031): 2027-02-01-f, which is locked (in force and accepted), plus the texting form that opens filled in (privacy page only: "Company details" and "Registering to text US numbers"; both titles lose their old date): what the saved details hold more, that an owner's other companies use them, how long they stay, and the AI's draft the team can read and change. Whether users get an email about it is Jan's decision, open on 28 Dec 2026. The older versions for opt-in features had none. **Only in one release with #1044.** Its date, `PREFILL_TERMS` in `terms-versions.ts`, is a placeholder; notices-test fails until it is set and #1044's code is in the branch. At the release:
 
-  1. Merge #1044's head into this branch.
-  2. Set `PREFILL_TERMS.effectiveAt` to now, in UTC, and the day in the "in force from" line of the two `-h` files. Push, and ship both at once. Not live on that same UTC day: set it again first, so the page never names a day it wasn't served.
-  3. Once live, from the commit that is live: publish -h, then -e again in place (its text changed too; commands below).
+  1. Merge #1044's head into this branch (PR 1045), and main if it moved.
+  2. Set `PREFILL_TERMS.effectiveAt` to now, in UTC, and the day in the "in force from" line of the two `-h` files. Push, wait for green. The day is in UTC: not live before 01:00 Dutch time (02:00 in summer), then set it again first, so the page never names a day it wasn't served.
+  3. After Jan's yes to both: `ship.sh unhold 1044` and `ship.sh unhold 1045`, then `ship.sh "1045:merge"` alone. This branch has #1044's head, so it is one merge. Not `"1044:merge 1045"`: that can stop halfway, with #1044 on main without this text. A merge commit, not a squash: only then does GitHub mark #1044 as merged. Check that it does. Both must be unheld: ship.sh also looks at the PRs whose commits came along, after the merge.
+  4. The way out, if it stops after the merge or #1044 gets on main without this text: `ship.sh hold 1044`. Nothing is released over it then, until `unhold`.
+  5. Once live, from the commit that is live: publish -h, then -e again in place (its text changed too; commands below).
 
 ```
 jq -n --rawfile terms public/terms-2027-02-01-h.html --rawfile privacy public/privacy-2027-02-01-h.html \
