@@ -127,7 +127,7 @@ export class App extends Recordings {
         return twiml(p.Digits === "1" ? "" : "<Hangup/>");
       // The forwarded call ended or wasn't answered
       case "/phone/after-dial": {
-        // (not when nobody pressed 1: Twilio then never connected the two)
+        // (nobody pressed 1: Twilio never connected them)
         const answered = (p.DialCallStatus === "completed" || p.DialCallStatus === "answered") && p.DialBridged !== "false";
         this.sql.exec("UPDATE event SET status = ? WHERE call_sid = ? AND kind = 'call'", answered ? "answered" : "missed", p.CallSid || "");
         return answered ? twiml("<Hangup/>") : this.voicemail(CONFIG.voicemail);
@@ -148,7 +148,7 @@ export class App extends Recordings {
       // A recorded call ended (a moment later its status is known too)
       case "/phone/recorded": {
         if (!p.RecordingSid) return new Response(null, { status: 204 });
-        const ids = this.sql.exec("UPDATE event SET recording_sid = ?, seconds = ? WHERE call_sid = ? AND kind IN ('call', 'outbound') AND written = 0 RETURNING id", p.RecordingSid, secondsOf(p), p.CallSid || "").toArray();
+        const ids = this.sql.exec("UPDATE event SET recording_sid = ?, seconds = ? WHERE call_sid = ? AND kind IN ('call', 'outbound') AND written = 0 AND state IS NOT 'delete' RETURNING id", p.RecordingSid, secondsOf(p), p.CallSid || "").toArray();
         if (ids.length) await this.queue(ids[0].id, 10000);
         else await this.unwanted(p);
         return new Response(null, { status: 204 });

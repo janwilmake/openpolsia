@@ -746,6 +746,78 @@ await test("deleted while it is written out, or while the call still runs: nothi
   assert.deepEqual(await a.rows(), []);
 });
 
+const TOLD_VM = { CallSid: "CA1", RecordingSid: RE(1) }; // (no From in what Twilio tells of a recording)
+const TOLD_CALL = { CallSid: "CA1", RecordingSid: RE(2) };
+const runningCall = async () => {
+  const a = await phoneApp({ config: RECORD });
+  await a.hook("/phone/voice", { CallSid: "CA1", From: FROM });
+  for (const n of [1, 2]) twilio.recordings.set(RE(n), new Uint8Array(10));
+  return a;
+};
+const nothingLeft = async (a: Phone, why: string) => {
+  await a.pass(MIN);
+  assert.deepEqual([...twilio.recordings.keys()], [], why);
+  assert.deepEqual([a.files.size, (await a.rows()).length, mail.sent.length], [0, 0, 0], why);
+};
+await test("deleted while the call runs, then a voicemail: both recordings are deleted at Twilio, in either order, also when both are told before the clean-up", async () => {
+  for (const first of ["voicemail", "call"]) {
+    const a = await runningCall();
+    await a.visit("/delete/" + (await a.rows())[0].id, { method: "POST" });
+    const told = [() => a.hook("/phone/voicemail-recorded", TOLD_VM), () => a.hook("/phone/recorded", TOLD_CALL)];
+    for (const tell of first === "voicemail" ? told : told.reverse()) await tell();
+    await nothingLeft(a, first + " first");
+  }
+});
+
+await test("deleted when its voicemail is written out already, and the call's own recording comes only then: that is deleted at Twilio too", async () => {
+  const w = await runningCall();
+  await w.hook("/phone/voicemail-done", { ...TOLD_VM, From: FROM });
+  await w.pass(MIN);
+  mail.sent = [];
+  const call = (await w.rows("SELECT id FROM event WHERE kind = 'call'"))[0].id;
+  await w.visit("/delete/" + call, { method: "POST" });
+  await w.hook("/phone/recorded", TOLD_CALL);
+  await nothingLeft(w, "written out before");
+});
+
+await test("deleted while the call runs, then a voicemail that is kept: the call's own recording is deleted at Twilio, also when it is told after the voicemail is written out; the voicemail stays", async () => {
+  for (const written of [false, true]) {
+    const a = await runningCall();
+    await a.visit("/delete/" + (await a.rows())[0].id, { method: "POST" });
+    await a.hook("/phone/voicemail-done", { ...TOLD_VM, From: FROM });
+    if (written) await a.pass(MIN);
+    for (let i = 0; i < 2; i++) await a.hook("/phone/recorded", TOLD_CALL), await a.pass(MIN);
+    assert.deepEqual([...twilio.recordings.keys()], [], "written out: " + written);
+    assert.deepEqual((await a.rows()).map((r) => [r.kind, r.state, r.audio, r.written]), [["voicemail", null, 1, 1]]);
+    assert.deepEqual([a.files.size, mail.sent.length], [2, 1]);
+  }
+});
+
+await test("nothing deleted by the founder: a call and its voicemail are both kept, whatever order Twilio tells in, and told again", async () => {
+  const sizes = { vm: 11, call: 22 };
+  const tell: Record<string, (a: Phone) => Promise<unknown>> = {
+    done: (a) => a.hook("/phone/voicemail-done", { ...TOLD_VM, From: FROM }),
+    vm: (a) => a.hook("/phone/voicemail-recorded", TOLD_VM),
+    call: (a) => a.hook("/phone/recorded", TOLD_CALL)
+  };
+  for (const order of ["done vm call", "done call vm", "vm done call", "vm call done", "call done vm", "call vm done"])
+    for (const between of [0, MIN]) {
+      const why = order + (between ? ", a minute apart" : ", at once");
+      const a = await runningCall();
+      twilio.recordings.set(RE(1), new Uint8Array(sizes.vm));
+      twilio.recordings.set(RE(2), new Uint8Array(sizes.call));
+      for (const again of [false, true]) for (const what of order.split(" ")) {
+        await tell[what](a);
+        if (between || again) await a.pass(MIN);
+      }
+      await a.pass(MIN);
+      const rows = (await a.rows()).map((r) => [r.kind, r.state, r.audio, r.written, a.files.get(r.file + ".mp3")?.length]).sort();
+      assert.deepEqual(rows, [["call", null, 1, 1, sizes.call], ["voicemail", null, 1, 1, sizes.vm]], why);
+      assert.equal(mail.sent.length, 1, why);
+      assert.deepEqual([...twilio.recordings.keys()], [], why + ": Twilio's copies go once ours are saved");
+    }
+});
+
 // ---------- Texting and recording together ----------
 
 const US = "+14155550199";
