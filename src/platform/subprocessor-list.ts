@@ -14,6 +14,7 @@
 // connects with its own accounts (subprocessors.ts).
 import { PHONE_AI_TERMS } from "./phone-ai-terms";
 import { AI_MAKERS_FROM, PROCESSORS, type SubprocessorId } from "./subprocessors";
+import type { Env } from "./types";
 
 interface Detail {
   id: SubprocessorId;
@@ -26,6 +27,10 @@ interface Detail {
   listedFrom: string | null;
   /** What the switch turns off while there is no DPA (the company page says it), or null: never switched off, see `stays` */
   off: string | null;
+  /** Said together with the others of this group, in one line (OFF_TOGETHER); `off` is then only its name there */
+  offWith?: keyof typeof OFF_TOGETHER;
+  /** Can anyone use it now? Not given: yes. While not, the switch turns nothing off, so it isn't said */
+  open?: (env: Partial<Env> | undefined, now: number) => boolean;
   /** Why a processor without a DPA stays on with the switch */
   stays?: string;
   /** A separate controller, not our sub-processor: it decides on the data under its own terms (listed apart, after the sub-processors) */
@@ -46,6 +51,14 @@ const NOTICED = "2027-01-16";
  *  §5 (sub-processors); named before founders can buy one (OPENPROVIDER_OPEN; Jan, 20 Dec 2026) */
 const OPENPROVIDER_LISTED = "2026-12-20";
 
+const either = (names: string[], word: string) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} ${word} ${names.at(-1)}`);
+/** What goes off together, as one line made from the names that are off */
+const OFF_TOGETHER = {
+  ads: (names: string[]) => `New ads on ${either(names, "and")}`,
+  // With one of the two on, people can sign in with it and the app reads the files (app-company.ts)
+  signin: (names: string[]) => `Sign-in with ${either(names, "or")} in its apps (email links still work)${names.length > 1 ? ". So apps in the browser can't read this company's files either; your AI can still use them for you" : ""}`
+};
+
 const DETAILS: readonly Detail[] = [
   // ----- Our sub-processors (dpa.html §5): they process the data only for us -----
   { id: "cloudflare", row: "cloudflare", uses: "Hosting, databases, files, Git repos, email to <em>name</em>@openpolsia.app, own domains, calls in apps, AI models in apps (Workers AI, AI Gateway; also partner models such as Deepgram's speech models, hosted by Cloudflare on its own infrastructure; Cloudflare keeps the data only as long as needed to run the model), browser rendering, bot checks. Everything stored on the service", region: "Global network; D1 in the EU (the old one a backup in Western Europe until 24 January 2027); EU companies' databases and files in the EU, the others' files (R2) in Western Europe", listedFrom: LISTED, off: null },
@@ -54,16 +67,16 @@ const DETAILS: readonly Detail[] = [
   { id: "anthropic", row: "ai-models", uses: "Only when an app uses one of their AI models, through Cloudflare AI Gateway: what the app sends to the model, and its answer. Cloudflare's sub-processors for AI Gateway, under Cloudflare's data processing agreement (Cloudflare holds the accounts with them); the gateway's log keeps no prompts or answers", region: "US", listedFrom: LISTED, off: "Anthropic's models in apps" },
   { id: "openai", row: "ai-models", listedFrom: LISTED, off: "OpenAI's models in apps" },
   { id: "google-ai", row: "ai-models", listedFrom: LISTED, off: "Google's models in apps" },
-  { id: "ai-makers", row: "ai-makers", uses: "Only when an app uses a model of another maker in Cloudflare's catalog (such as xAI, Black Forest Labs, Alibaba, ByteDance, MiniMax, ElevenLabs), through Cloudflare AI Gateway: what the app sends to the model, and its answer. Cloudflare holds the accounts with them; the gateway's log keeps no prompts or answers", region: "Mostly the US, also China and elsewhere: each maker's own", listedFrom: AI_MAKERS_FROM, off: "AI models in apps of makers other than Cloudflare, Anthropic, OpenAI and Google" },
+  { id: "ai-makers", row: "ai-makers", uses: "Only when an app uses a model of another maker in Cloudflare's catalog (such as xAI, Black Forest Labs, Alibaba, ByteDance, MiniMax, ElevenLabs), through Cloudflare AI Gateway: what the app sends to the model, and its answer. Cloudflare holds the accounts with them; the gateway's log keeps no prompts or answers", region: "Mostly the US, also China and elsewhere: each maker's own", listedFrom: AI_MAKERS_FROM, open: (_, now) => !!AI_MAKERS_FROM && Date.parse(AI_MAKERS_FROM) <= now, off: "AI models in apps of makers other than Cloudflare, Anthropic, OpenAI and Google" },
   { id: "stripe", row: "stripe", uses: "The plan, wallet and domain payments; companies' payments (Stripe Connect); the ID check before a first ad (Stripe Identity)", region: "US, Ireland", listedFrom: LISTED, off: null, stays: "payments: the company's own Stripe account, under Stripe's own terms" },
-  { id: "resend", row: "resend", uses: "Sending email; email to your own domain", region: "US", listedFrom: LISTED, off: "Email from the company and its apps (only sign-in links still go out)" },
-  { id: "twilio", row: "twilio", uses: "Phone numbers, calls and texts, when a company turns phone on", region: "US", listedFrom: LISTED, off: "Phone: numbers, calls and texts" },
+  { id: "resend", row: "resend", uses: "Sending email; email to your own domain", region: "US", listedFrom: LISTED, off: "Email from the company and its apps, and forwarding its email to you (sign-in links still go out)" },
+  { id: "twilio", row: "twilio", uses: "Phone numbers, calls and texts, when a company turns phone on", region: "US", listedFrom: LISTED, off: "Phone: numbers, calls and texts, so also AI on the phone" },
   // Wilmake's own Claude isn't here (Jan, 20 Dec 2026): we don't use it on what is in a customer's company. Before that
   // changes (building a founder's first version, or support): a row here, the lines in /dpa, /privacy and /security, 30 days' notice
   // On the public page from 16 January 2027 (NOTICED)
   // Unipile: off since 18 Dec 2026 (UNIPILE_CONNECT) and no account uses it, so not listed, though the notice named it.
   // Before it is on again: the DPA signed, a day here, 30 days' notice. It connects through proxy providers, also outside the EU
-  { id: "unipile", row: "unipile", uses: "Only for LinkedIn and Instagram accounts connected through it: the account's session, its messages, comments and posts. Unipile connects through proxy providers, also outside the EU", region: "France; proxies also outside the EU", listedFrom: null, off: "LinkedIn and Instagram through Unipile: inbox, messages, comments, posts" },
+  { id: "unipile", row: "unipile", uses: "Only for LinkedIn and Instagram accounts connected through it: the account's session, its messages, comments and posts. Unipile connects through proxy providers, also outside the EU", region: "France; proxies also outside the EU", listedFrom: null, open: (env) => env?.UNIPILE_CONNECT === "on", off: "LinkedIn and Instagram through Unipile: inbox, messages, comments, posts" },
   { id: "whatsapp", row: "whatsapp", uses: "WhatsApp messages, when a company turns WhatsApp on", region: "US", listedFrom: NOTICED, off: "WhatsApp" },
   // No 30 days' notice: only for companies whose owner turned it on (phone-ai-optin.ts), which is their permission (dpa.html section 5)
   { id: "openai-voice", row: "openai-voice", uses: "Only after your yes, for AI on the phone: the sound of the calls an AI answers or makes, what is said, and what the company's phone app tells the AI. Through our own account at OpenAI, which doesn't train its models with it. OpenAI may keep it for a while. Logs to look into abuse it keeps generally up to 30 days, it says, with exceptions, so it can be longer", region: "Ireland (our contract is with OpenAI Ireland Ltd.); also processed in the US", listedFrom: PHONE_AI_TERMS.effectiveAt.slice(0, 10), off: "An AI that answers or makes phone calls" },
@@ -71,15 +84,15 @@ const DETAILS: readonly Detail[] = [
   // terms. Listed apart on the page. The switch still turns off those with an `off` (unchanged) -----
   { id: "cloudflare-registrar", row: "cloudflare-registrar", controller: true, uses: "Domains bought here: the registrant's contact details, under the registrar's and the registry's own terms", region: "US; the registry's country", listedFrom: LISTED, off: null, stays: "the registrant's own details, not its customers' data" },
   { id: "openprovider", row: "openprovider", controller: true, uses: "Domains bought or moved here with an ending Cloudflare doesn't have (such as .nl or .eu): the registrant's contact details and, where the registry asks for it, the company's number, under the registrar's and the registry's own terms", region: "Netherlands; the registry's country", listedFrom: OPENPROVIDER_LISTED, off: null, stays: "the registrant's own details, not its customers' data" },
-  { id: "google-signin", row: "google-signin", controller: true, uses: "Sign-in with Google, yours and your apps' customers', under Google's own terms", region: "US", listedFrom: LISTED, off: "Sign-in with Google in its apps (email links still work)" },
-  { id: "google-ads", row: "ads", controller: true, uses: "Only when a company runs ads: the approved ads (text, images, landing page, audience, budget) and the advertiser's name, under each network's advertiser terms. A customer list uploaded for an audience would make the network our sub-processor; we don't offer that", region: "US", listedFrom: LISTED, off: "New ads on Google" },
-  { id: "meta-ads", row: "ads", controller: true, listedFrom: LISTED, off: "New ads on Meta" },
-  { id: "snap-ads", row: "ads", controller: true, listedFrom: LISTED, off: "New ads on Snapchat" },
-  { id: "microsoft-ads", row: "ads", controller: true, listedFrom: LISTED, off: "New ads on Microsoft" },
+  { id: "google-signin", row: "google-signin", controller: true, uses: "Sign-in with Google, yours and your apps' customers', under Google's own terms", region: "US", listedFrom: LISTED, offWith: "signin", off: "Google" },
+  { id: "google-ads", row: "ads", controller: true, uses: "Only when a company runs ads: the approved ads (text, images, landing page, audience, budget) and the advertiser's name, under each network's advertiser terms. A customer list uploaded for an audience would make the network our sub-processor; we don't offer that", region: "US", listedFrom: LISTED, offWith: "ads", off: "Google" },
+  { id: "meta-ads", row: "ads", controller: true, listedFrom: LISTED, offWith: "ads", off: "Meta" },
+  { id: "snap-ads", row: "ads", controller: true, listedFrom: LISTED, offWith: "ads", off: "Snapchat" },
+  { id: "microsoft-ads", row: "ads", controller: true, listedFrom: LISTED, offWith: "ads", off: "Microsoft" },
   // On the public page from 16 January 2027 (NOTICED)
-  { id: "microsoft-signin", row: "microsoft-signin", controller: true, uses: "Sign-in with a Microsoft account (personal or work), yours and your apps' customers', under Microsoft's own terms", region: "US", listedFrom: NOTICED, off: "Sign-in with Microsoft in its apps (email links still work)" },
-  { id: "google-apis", row: "google-apis", controller: true, uses: "Places and PageSpeed Insights for apps, Search Console for own domains: the places searched, the pages measured, the domain's search data, under Google's own terms (Google Maps Platform's controller terms for the EEA)", region: "US", listedFrom: NOTICED, off: "Google Places and PageSpeed in its apps; Search Console" },
-  { id: "tiktok-ads", row: "tiktok-ads", controller: true, uses: "Only when a company runs ads there: the approved ads (text, images, landing page, audience, budget) and the advertiser's name, under TikTok's advertiser terms", region: "US, Singapore", listedFrom: NOTICED, off: "New ads on TikTok" }
+  { id: "microsoft-signin", row: "microsoft-signin", controller: true, uses: "Sign-in with a Microsoft account (personal or work), yours and your apps' customers', under Microsoft's own terms", region: "US", listedFrom: NOTICED, offWith: "signin", off: "Microsoft" },
+  { id: "google-apis", row: "google-apis", controller: true, uses: "Places and PageSpeed Insights for apps, Search Console for own domains: the places searched, the pages measured, the domain's search data, under Google's own terms (Google Maps Platform's controller terms for the EEA)", region: "US", listedFrom: NOTICED, off: "Google Places and PageSpeed in its apps, and Search Console" },
+  { id: "tiktok-ads", row: "tiktok-ads", controller: true, uses: "Only when a company runs ads there: the approved ads (text, images, landing page, audience, budget) and the advertiser's name, under TikTok's advertiser terms", region: "US, Singapore", listedFrom: NOTICED, open: () => false /* ads-stubs.ts: not made yet */, offWith: "ads", off: "TikTok" }
 ];
 
 /** Every sub-processor, in the page's order, with its name and dpa as subprocessors.ts says (read live) */
@@ -93,8 +106,16 @@ export const SUBPROCESSORS: readonly Subprocessor[] = DETAILS.map((d) => ({
   }
 }));
 
-/** What the switch turns off now (the company page and the MCP answer). */
-export const switchedOff = (): string[] => SUBPROCESSORS.filter((s) => !s.dpa && s.off).map((s) => s.off!);
+/** What the switch turns off now, a line each (the company page and the MCP
+ *  answer): of what people can use now, what has no DPA. */
+export function switchedOff(env?: Partial<Env>, now = Date.now()): string[] {
+  const off = SUBPROCESSORS.filter((s) => !s.dpa && s.off && (!s.open || s.open(env, now)));
+  return off.flatMap((s) => {
+    if (!s.offWith) return [s.off!];
+    const group = off.filter((x) => x.offWith === s.offWith);
+    return group[0] === s ? [OFF_TOGETHER[s.offWith](group.map((x) => x.off!))] : [];
+  });
+}
 
 // ---------- The public list (/security) ----------
 

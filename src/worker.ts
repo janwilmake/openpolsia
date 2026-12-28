@@ -1369,7 +1369,7 @@ const worker = {
           else if (may.has(session.user.id)) pay = who?.arrangement ? (who.userId === session.user.id ? "pays" : null) : "may";
         }
         // The switch "This company holds customer data" (customer-data.ts): admins and the owner
-        const customerData = company.role === "owner" || company.role === "admin" ? await customerDataCard(env.DB, company.id).catch(() => null) : null;
+        const customerData = company.role === "owner" || company.role === "admin" ? await customerDataCard(env, company.id).catch(() => null) : null;
         // An EU company: its services outside the EU, off until the founder's yes (outside-eu.ts)
         const outsideEu = await outsideEuState(env.DB, company.id)
           .then((s) => (s.eu ? { on: s.on, at: s.at } : null))
