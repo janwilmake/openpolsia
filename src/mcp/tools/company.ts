@@ -490,7 +490,7 @@ export function companyInfoTools(ctx: ToolContext) {
             customerData: out.on,
             ...(out.on
               ? {
-                  off: switchedOff(),
+                  off: switchedOff(ctx.env),
                   ...(phone?.error ? { phoneKeyNotReplaced: PHONE_KEY_NOT_REPLACED } : {}),
                   note: "Every AI connection, this one too, now needs its user to confirm once for this company that their AI account is covered by a DPA with it. Give the founder attestUrl (signed in), then go on.",
                   ...(ctx.mcp?.grantId ? { attestUrl: attestLink(platformOrigin(ctx), ctx.companyId, ctx.mcp.grantId) } : {})

@@ -29,7 +29,7 @@ import worker from "../src/worker";
 import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
 import { PROCESSORS, dpaRefusal, dpaRefuses, forgetSwitch, holdsCustomerData, requireDpa, subprocessor, type SubprocessorId } from "../src/platform/subprocessors";
 import { CONTROLLERS_HEADING, SUBPROCESSORS, subprocessorRows, switchedOff } from "../src/platform/subprocessor-list";
-import { ATTEST_DAYS, PHONE_KEY_NOT_REPLACED, attestAnswer, attestText, attestValid, attestationMissing, recordAttestation, setCustomerData } from "../src/platform/customer-data";
+import { ATTEST_DAYS, CUSTOMER_DATA_HINT, PHONE_KEY_NOT_REPLACED, attestAnswer, attestText, attestValid, attestationMissing, recordAttestation, setCustomerData } from "../src/platform/customer-data";
 import { SwitchUnreadable, requireDpaStrict } from "../src/platform/subprocessors";
 import { forgetTrouble } from "../src/platform/db-retry";
 import { forwardInbound } from "../src/capabilities/email/inbound-mail";
@@ -41,6 +41,7 @@ import { sendCompanyEmail } from "../src/capabilities/email/mail";
 import { handleAppPlacesApi } from "../src/capabilities/hosting/app-places-api";
 import { appAuthEnv } from "../src/capabilities/hosting/app-auth";
 import { AD_PROCESSOR } from "../src/capabilities/ads/ads";
+import { tiktokAds } from "../src/capabilities/ads/ads-stubs";
 import { consentPageHTML } from "../src/mcp/pages/connect-pages";
 import { companyInfoTools } from "../src/mcp/tools/company";
 import { DEFAULT_BRAND } from "../src/platform/brand";
@@ -364,7 +365,6 @@ await test("requireDpa: refuses with the switch on and no DPA, in Jan's words; o
   (subprocessor("unipile") as { dpa: boolean }).dpa = true;
   assert.equal(await requireDpa(DB, "c1", "unipile"), null);
   (subprocessor("unipile") as { dpa: boolean }).dpa = false;
-  assert.ok(switchedOff().some((t) => /Unipile/.test(t)));
   await setCustomerData(DB, "c1", false, { kind: "user", userId: "u1" });
   assert.equal(await requireDpa(DB, "c1", "unipile"), null);
   // Another worker's copy: within SWITCH_CACHE_MS
@@ -407,6 +407,26 @@ await test("at the call sites: app AI by the model's maker (Cloudflare's own mod
 
 // ---------- The switch ----------
 
+await test("what goes off, a line each: the ad networks and the sign-ins together, nothing that nobody can use yet, and every processor without a DPA that people can use", () => {
+  const off = switchedOff();
+  assert.ok(off.includes("New ads on Google, Meta, Snapchat and Microsoft"), off.join("\n"));
+  assert.equal(off.filter((l) => /^Sign-in with Google or Microsoft in its apps/.test(l)).length, 1);
+  // Not open yet: other AI makers (AI_MAKERS_FROM), Unipile (UNIPILE_CONNECT), TikTok (ads-stubs.ts). When one opens, its line comes back
+  assert.ok(!off.some((l) => /makers other than|Unipile|TikTok/.test(l)), off.join("\n"));
+  assert.ok(switchedOff({ UNIPILE_CONNECT: "on" }).some((l) => /Unipile/.test(l)));
+  assert.ok(tiktokAds.unavailable({} as any), "TikTok's ads are made: take `open` off its row");
+  for (const s of SUBPROCESSORS) if (!s.dpa && s.off && (!s.open || s.open({}, Date.now()))) assert.ok(off.some((l) => l.includes(s.off!)), s.id);
+  // One of the two with a DPA: only the other's name, and apps read the files again
+  (subprocessor("google-signin") as { dpa: boolean }).dpa = true;
+  try {
+    assert.ok(switchedOff().includes("Sign-in with Microsoft in its apps (email links still work)"));
+  } finally {
+    (subprocessor("google-signin") as { dpa: boolean }).dpa = false;
+  }
+  // The card says payments stay on: true while Stripe has no DPA in the list and no `off`
+  assert.ok(SUBPROCESSORS.find((s) => s.id === "stripe")!.stays && /Payments stay on/.test(CUSTOMER_DATA_HINT));
+});
+
 await test("the switch on the company page: the owner and admins, not a member; in the activity; the card lists what goes off", async () => {
   const member = await call(`${ORIGIN}/api/company/c1/customer-data`, jsonPost(await sessionCookie("u3"), { on: true }));
   assert.equal(member.status, 404);
@@ -422,7 +442,8 @@ await test("the switch on the company page: the owner and admins, not a member; 
   assert.deepEqual(audit.at(-1), { actor_id: "u2", action: "company.customerData", detail: "on", via: "page" });
   const page = await (await call(`${ORIGIN}/dashboard/acme`, { headers: { cookie: await sessionCookie("u1") } })).text();
   assert.ok(page.includes('id="customer-data"') && page.includes("This company holds customer data") && / checked onchange="customerData/.test(page));
-  assert.ok(page.includes("Unipile") && page.includes("No AI confirmed yet"));
+  assert.ok(page.includes("Turned off now:") && page.includes("No AI can work here yet"));
+  for (const line of switchedOff(env)) assert.ok(page.includes(`<li>${line}</li>`), line);
   const memberPage = await (await call(`${ORIGIN}/dashboard/acme`, { headers: { cookie: await sessionCookie("u3") } })).text();
   assert.ok(!memberPage.includes('id="customer-data"'), "not for a member");
   assert.equal((await call(`${ORIGIN}/api/company/c1/customer-data`, jsonPost(await sessionCookie("u2"), { on: "yes" }))).status, 400);

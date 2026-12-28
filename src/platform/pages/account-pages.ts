@@ -372,7 +372,7 @@ button:disabled{opacity:.5;cursor:default}
 ul.rows{list-style:none}
 .rows li{display:flex;align-items:center;gap:10px 14px;padding:9px 0;border-top:1px solid var(--rule);min-width:0}
 .rows li:first-child{border-top:0}
-.rows .name{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rows .name{font-weight:600;min-width:0;overflow-wrap:anywhere}
 .rows a.name{text-decoration:none}
 .rows a.name:hover{text-decoration:underline}
 .rows .end{margin-left:auto;display:flex;align-items:center;gap:10px;flex:none;color:var(--muted);font-size:13.5px;white-space:nowrap}
@@ -414,12 +414,13 @@ ul.rows{list-style:none}
 .soc .down{color:var(--amber)}
 .soc .spark svg{width:60px;height:16px;color:var(--forest)}
 .soc .stage{color:var(--ink);font-weight:600}
-.soc .line{display:inline-block;max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.soc .line{overflow-wrap:anywhere}
 .doms.sum,.tg[aria-expanded=false]~.doms{display:none}
 .tg[aria-expanded=false]~.doms.sum{display:flex}
-.rows.adr li,.rows.team li,#secrets .rows li{flex-wrap:wrap}
+.rows.adr li,.rows.team li,#secrets .rows li,#customer-data .rows li{flex-wrap:wrap}
+.offs{padding:4px 0 14px 20px;display:grid;gap:3px}
 .rows.team .name{max-width:100%}
-.rows.team .name small{display:block;font-weight:400;font-size:13.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis}
+.rows.team .name small{display:block;font-weight:400;font-size:13.5px;color:var(--muted)}
 .rows .end.mail,#secrets .rows .end{flex:0 1 auto;white-space:normal}
 .rows .co{display:flex;align-items:center;gap:8px;min-width:0}
 .ppl{display:inline-flex;align-items:center;flex:none}
@@ -499,6 +500,8 @@ ${PERSONAL_SOCIALS_CSS}/* a company under another (company-tree.ts): indented, t
 @media (max-width:640px){
   .wrap{padding:0 18px}
   .card{padding:4px 16px}
+  .rows li{flex-wrap:wrap}
+  .rows .end{flex:0 1 auto;white-space:normal;overflow-wrap:anywhere}
   .rows.cos li{grid-template-columns:1fr;gap:4px}
   .bin{top:0;right:-14px;width:44px;height:44px}
   .tg{top:0;left:-16px;width:35px;height:44px;padding-left:11px}
@@ -735,7 +738,7 @@ export function contextItems(x: OverviewCompany["context"]): string[] {
   if (!x) return [];
   const items: string[] = [];
   if (x.stage) items.push(`<span class="stage" title="Stage">${escapeHtml(x.stage)}</span>`);
-  if (x.oneLiner) items.push(`<span class="line" title="${escapeHtml(x.oneLiner)}">${escapeHtml(x.oneLiner)}</span>`);
+  if (x.oneLiner) items.push(`<span class="line">${escapeHtml(x.oneLiner)}</span>`);
   if (x.team) items.push(`<span title="Done this week by you and your team">${DONE_ICON}${x.team}</span>`);
   if (x.engine) items.push(`<span title="Done this week by routines">${ENGINE_ICON}${x.engine}</span>`);
   return items;
@@ -910,13 +913,13 @@ function secretsCard(companyId: string, v: SecretsCardView): string {
 /** The switch "This company holds customer data" (customer-data.ts), for
  *  the owner and admins: on or off, what it turns off, who confirmed their AI. */
 function customerDataCard(companyId: string, v: CustomerDataCardView): string {
-  const off = v.off.length ? `<li><span class="name muted">Off while on: ${escapeHtml(v.off.join("; "))}.</span></li>` : "";
+  const off = v.off.length ? `<p class="hint">${v.on ? "Turned off now" : "Turning this on turns off"}:</p><ul class="hint offs">${v.off.map((o) => `<li>${escapeHtml(o)}</li>`).join("")}</ul>` : "";
   const who = v.on
     ? v.attested.length
       ? v.attested.map((a) => `<li><span class="name">${escapeHtml(a.email || "someone who left")}</span><span class="end">${escapeHtml(a.client || "AI app")} · ${escapeHtml(a.at.slice(0, 10))}, until ${escapeHtml(a.until.slice(0, 10))}</span></li>`).join("")
-      : `<li><span class="muted">No AI confirmed yet: every AI is refused here until its user confirms.</span></li>`
+      : `<li><span class="muted">No AI can work here yet. The first time yours tries, it gives you a link where you confirm that your AI account has a DPA with the company.</span></li>`
     : "";
-  return `<div class="card" id="customer-data" data-company="${escapeHtml(companyId)}"><h2>Customer data</h2><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="customer-data-line"${v.on ? " checked" : ""} onchange="customerData(this)">${escapeHtml(CUSTOMER_DATA_LABEL)}</label><span class="hint" id="customer-data-line">${escapeHtml(CUSTOMER_DATA_HINT)}</span></div><ul class="rows">${off}${who}</ul></div>`;
+  return `<div class="card" id="customer-data" data-company="${escapeHtml(companyId)}"><h2>Customer data</h2><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="customer-data-line"${v.on ? " checked" : ""} onchange="customerData(this)">${escapeHtml(CUSTOMER_DATA_LABEL)}</label><span class="hint" id="customer-data-line">${escapeHtml(CUSTOMER_DATA_HINT)}</span></div>${off}${who ? `<ul class="rows">${who}</ul>` : ""}</div>`;
 }
 
 /** "Let your Claude team in automatically" (claude-org.ts), for the owner and
