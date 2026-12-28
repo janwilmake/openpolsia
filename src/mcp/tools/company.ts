@@ -54,7 +54,7 @@ import { companySetupFacts } from "../../platform/source-funnel";
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { ROLE_NOTE } from "../../platform/members";
 import { CUSTOMER_DATA_WAS, STRICTER_PRIVACY } from "../../platform/subprocessors";
-import { CUSTOMER_DATA_LABEL, PHONE_KEY_NOT_REPLACED, attestLink, setCustomerData } from "../../platform/customer-data";
+import { CUSTOMER_DATA_LABEL, FORWARD_WAITS_OFF, forwardWaits, PHONE_KEY_NOT_REPLACED, attestLink, setCustomerData } from "../../platform/customer-data";
 import { outsideEuLink, outsideEuState } from "../../platform/outside-eu";
 
 /** whoami in an EU company: its AI and phone services outside the EU, and
@@ -493,7 +493,7 @@ export function companyInfoTools(ctx: ToolContext) {
             switch: `${STRICTER_PRIVACY}: "${CUSTOMER_DATA_LABEL}" (${CUSTOMER_DATA_WAS})`,
             ...(out.on
               ? {
-                  off: switchedOff(ctx.env),
+                  off: [...switchedOff(ctx.env), ...((await forwardWaits(ctx.db, ctx.companyId).catch(() => false)) ? [FORWARD_WAITS_OFF] : [])],
                   ...(phone?.error ? { phoneKeyNotReplaced: PHONE_KEY_NOT_REPLACED } : {}),
                   note: "Every AI connection, this one too, now needs its user to confirm once for this company that their AI account is covered by a DPA with it. Give the founder attestUrl (signed in), then go on.",
                   ...(ctx.mcp?.grantId ? { attestUrl: attestLink(platformOrigin(ctx), ctx.companyId, ctx.mcp.grantId) } : {})

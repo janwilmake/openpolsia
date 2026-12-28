@@ -28,13 +28,15 @@
 //   answer (a few a day); an auto-reply is dropped;
 // - a second try of an email the inbox has already (its first answer was
 //   lost): the copy goes out then, once.
+import { FORWARD_WAITS_OFF, customerDataCard } from "../src/platform/customer-data";
+import { listMailRoutes } from "../src/capabilities/email/mail-routes";
 import { PROCESSORS } from "../src/platform/subprocessors";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
-import { fromResend, handleInboundMail, type ResendReceivedEmail } from "../src/capabilities/email/inbound-mail";
+import { forwardInbound, fromResend, handleInboundMail, type ResendReceivedEmail } from "../src/capabilities/email/inbound-mail";
 import { handleOutboundEvent } from "../src/capabilities/email/app-mail";
 import { FORWARD_HEADER, OWNER_MAILS_PER_DAY, SAME_SENDER_PER_DAY, SENDER_COMPANIES_PER_DAY, emailCode, followUrl, forwardToOwner, ownerMail, ownerMailRefused, replyAddress, replyTagOf, setOwnerMail, stopUrl } from "../src/capabilities/email/owner-mail";
 import { TOLD_PER_DAY, ownWords, ownerReplyInDo } from "../src/capabilities/email/owner-reply";
@@ -94,6 +96,7 @@ main.exec("PRAGMA foreign_keys = OFF");
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 const run = (sql: string, ...args: any[]) => main.prepare(sql).run(...args);
+const q1 = (sql: string, ...args: any[]) => q(sql, ...args)[0];
 
 const SECRET = "test-better-auth-secret-0123456789abcdef";
 const ORIGIN = "https://openpolsia.com";
@@ -378,6 +381,31 @@ await notSent("a routing rule sends the address elsewhere", "acme", received("an
 PROCESSORS.resend.dpa = false;
 await notSent("a company holding customer data, while Resend has no DPA", "dataco", received("ann@shop.example", "dataco@openpolsia.app"), "no DPA");
 PROCESSORS.resend.dpa = true;
+await test("a company that had the switch on when Resend's DPA came: no forward, to the owner or by rule to another address, until the owner turns it on; the switch off: as before", async () => {
+  // As migration 0220 marks it
+  run(`UPDATE "company" SET forward_waits_at = ? WHERE customer_data_at IS NOT NULL`, NOW);
+  assert.equal(q1(`SELECT COUNT(*) AS n FROM "company" WHERE forward_waits_at IS NOT NULL`).n, 1, "only a company with the switch on");
+  const mail = received("ann@shop.example", "dataco@openpolsia.app");
+  const byRule = () => forwardInbound(env, { id: "dataco", slug: "dataco" }, mail, "colleague@else.example", "rule-" + crypto.randomUUID());
+  const waits = "waits for the owner's yes";
+  reset();
+  assert.equal((await arrive("dataco", mail)).length, 0);
+  assert.equal(stored.length, 1, "in the inbox");
+  assert.equal(await forwardToOwner(env, "dataco", mail, stored[0].id), waits);
+  assert.deepEqual(await byRule(), { forwarded: false, why: waits });
+  assert.deepEqual(await ownerMail(DB, "dataco"), { on: false, to: "ann@owner.example", waits: true });
+  assert.match((await listMailRoutes(DB, "dataco")).forwardingPaused || "", /until the owner turns on/);
+  assert.ok((await customerDataCard(env, "dataco"))!.off.includes(FORWARD_WAITS_OFF));
+  // Turned off by hand meanwhile: the rules still wait
+  const who = { kind: "user", userId: "ann", via: "page", signedIn: "website" } as const;
+  await setOwnerMail(DB, "dataco", false, who);
+  assert.deepEqual(await byRule(), { forwarded: false, why: waits });
+  await setOwnerMail(DB, "dataco", true, who);
+  assert.deepEqual(await ownerMail(DB, "dataco"), { on: true, to: "ann@owner.example" });
+  assert.equal((await byRule()).forwarded, true);
+  assert.ok(!(await customerDataCard(env, "dataco"))!.off.includes(FORWARD_WAITS_OFF));
+  assert.equal(q1(`SELECT detail FROM company_audit WHERE company_id = 'dataco' AND action = 'company.forwardMail' ORDER BY id DESC LIMIT 1`).detail, "on");
+});
 await test("a company holding customer data: sent on, now that Resend has a DPA", async () => {
   reset();
   assert.equal((await arrive("dataco", received("ann@shop.example", "dataco@openpolsia.app"))).length, 1);

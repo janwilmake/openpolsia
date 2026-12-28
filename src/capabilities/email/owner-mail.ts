@@ -11,7 +11,7 @@
 // - what forwards by rule don't send either (inbound-mail.ts forwardable):
 //   automated mail, mail whose sender wasn't authenticated, mail from the
 //   company's own domains, a company that holds customer data while Resend
-//   has no DPA, and everything while the account's breaker is tripped;
+//   has no DPA or until its owner turned forwarding on again (forwardWaits), and everything while the account's breaker is tripped;
 // - mail from the owner, the team (also when it can't be proven) or another
 //   company of the owner's, copies of someone's own mailbox, mail the owner
 //   got too (they are in To or Cc), and mail to an address a routing rule
@@ -58,6 +58,7 @@ import { recordAudit, type AuditActorKind, type SignIn } from "../../platform/au
 import { brandOf, brandOfHost, type Brand } from "../../platform/brand";
 import { releaseDailyAmount, capDay, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { clientLabel } from "../../platform/connect-welcome";
+import { forwardWaits } from "../../platform/customer-data";
 import { emailLayout, MUTED_STYLE, type LaidOutHtml } from "../../platform/email-layout";
 import { timingSafeEqual } from "../../platform/encode";
 import { oneLine, unlinked } from "../../platform/ideas/email";
@@ -137,17 +138,22 @@ async function owned(db: D1Database, companyId: string): Promise<Owned | null> {
   }
 }
 
-/** The switch, and the mailbox it is about; null: not there yet */
-export async function ownerMail(db: D1Database, companyId: string): Promise<{ on: boolean; to: string } | null> {
+/** The switch, and the mailbox it is about (waits: customer-data.ts forwardWaits); null: not there yet */
+export async function ownerMail(db: D1Database, companyId: string): Promise<{ on: boolean; to: string; waits?: true } | null> {
   const c = await owned(db, companyId);
-  return c?.email ? { on: c.off !== c.user_id, to: c.email } : null;
+  if (!c?.email) return null;
+  const waits = await forwardWaits(db, companyId);
+  return { on: c.off !== c.user_id && !waits, to: c.email, ...(waits ? { waits } : {}) };
 }
 
 /** Turn it on or off for the company's owner (the caller checked that it is them) */
 export async function setOwnerMail(db: D1Database, companyId: string, on: boolean, who: { kind: AuditActorKind; userId: string | null; label?: string | null; via: string; signedIn: SignIn | null }): Promise<{ on: boolean; to: string } | { error: string }> {
   const c = await owned(db, companyId);
   if (!c?.email) return { error: "This setting isn't available yet. Try again later." };
-  if ((c.off !== c.user_id) !== on) {
+  // On is also the yes for every forward that waits (the rules' to other addresses too)
+  const waits = await forwardWaits(db, companyId);
+  if (on && waits) await db.prepare(`UPDATE "company" SET forward_waits_at = NULL WHERE id = ?`).bind(companyId).run();
+  if ((c.off !== c.user_id) !== on || (on && waits)) {
     await db.prepare(`UPDATE "company" SET owner_mail_off = ? WHERE id = ?`).bind(on ? null : c.user_id, companyId).run();
     await recordAudit(db, { companyId, kind: who.kind, actorId: who.userId, label: who.label ?? null, via: who.via, signedIn: who.signedIn, action: "company.forwardMail", detail: on ? "on" : "off" });
   }

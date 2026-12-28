@@ -68,6 +68,7 @@
 // (mail-move.ts seedInboundSeen).
 
 import { requireDpaStrict } from "../../platform/subprocessors";
+import { forwardWaits } from "../../platform/customer-data";
 import { withMembers } from "../../platform/members";
 import type { Env, Company } from "../../platform/types";
 import { timingSafeEqual } from "../../platform/encode";
@@ -430,6 +431,8 @@ export async function forwardable(
   // A company that holds customer data: not out again through Resend without a DPA (subprocessors.ts); it stays in the inbox
   // (a switch that can't be read throws: the inbound mail is tried again, not put in the inbox on a guess)
   if (await requireDpaStrict(env.DB, company.id, "resend")) return { why: "no DPA" };
+  // ... nor before its owner turned forwarding on again (customer-data.ts forwardWaits)
+  if (await forwardWaits(env.DB, company.id)) return { why: "waits for the owner's yes" };
   if (isAutomatedEmail(mail.headers, mail.envelopeFrom ?? sender, await ownAddresses(env.DB, company), mail.subject)) return { why: "automated" };
   const senderDomain = sender.slice(sender.lastIndexOf("@") + 1);
   const domains = await listMailDomains(env.DB, company.id).catch(() => []);
