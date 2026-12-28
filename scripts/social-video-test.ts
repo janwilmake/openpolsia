@@ -693,11 +693,14 @@ const onX = new Map<string, any>([
   ["203", { author_id: "2", text: "@acme nice", referenced_tweets: [{ type: "replied_to", id: "100" }] }]
 ]);
 let tweetReads = 0;
+/** The objects each read asked X to add (X bills each) */
+const added: (string | null)[] = [];
 /** X's answer to the nth tweet of this test, when it isn't a yes */
 let refuseTweet: (body: any) => Response | null = () => null;
 on("https://api.x.com/2/tweets", (s) => {
   if (s.method === "GET") {
     tweetReads++;
+    added.push(new URL(s.url).searchParams.get("expansions"));
     const id = new URL(s.url).pathname.split("/").at(-1)!;
     const t = onX.get(id);
     return Response.json(t ? { data: { id, ...t }, includes: { users: [{ id: "1", username: "acme" }, { id: "2", username: "bob" }] } } : { errors: [{ type: "https://api.twitter.com/2/problems/resource-not-found", title: "Not Found Error" }] });
@@ -791,7 +794,9 @@ await clean("whom X lets an account answer: its own, who mentions it on purpose,
   assert.match((await propose({ quote: "nope" })).error, /payload\.quote/);
   assert.equal(cards(), before, "no card made");
   assert.doesNotMatch((await propose({ replyTo: "201" })).card.otherPosts[0].post, /may refuse/, "a mention: X's docs say it takes it");
+  added.length = 0;
   assert.equal((await propose({ replyTo: "202" })).error, "");
+  assert.deepEqual(added, ["author_id", null], "the author's profile only of the post the card names, not of the one it quotes");
 });
 
 await clean("X refuses the reply after all, or the parent went meanwhile: our own words, nothing posted, the card back", async () => {
