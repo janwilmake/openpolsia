@@ -376,13 +376,15 @@ async function endGrants(db: D1Database, where: string, ...args: string[]): Prom
 
 export type TrustOf = Trust & { name: string; slug: string; suspended: boolean };
 /** The trusts of this issuer, of companies that may use it (none: nobody here
- *  knows it). suspended: nobody comes in by it now. */
-export async function trustsOf(env: AutoConnectEnv, issuer: string): Promise<TrustOf[]> {
+ *  knows it). suspended: nobody comes in by it now. domain: what the assertion
+ *  says, not checked yet; its trust comes first, so however many others name
+ *  this issuer (it isn't secret), the 500 always have the one that counts. */
+export async function trustsOf(env: AutoConnectEnv, issuer: string, domain: string): Promise<TrustOf[]> {
   const { results } = await env.DB.prepare(
     `SELECT t.id, t.company_id, t.issuer, t.domain, t.set_by, t.created_at, t.attested_at, c.name, c.slug, (${FRESH}) AS good
-       FROM claude_org_trust t JOIN "company" c ON c.id = t.company_id WHERE t.issuer = ? AND ${HELD} LIMIT 500`
+       FROM claude_org_trust t JOIN "company" c ON c.id = t.company_id WHERE t.issuer = ?1 AND ${HELD} ORDER BY t.domain = ?2 DESC, t.created_at LIMIT 500`
   )
-    .bind(issuer)
+    .bind(issuer, domain)
     .all<Trust & { name: string; slug: string; good: number }>();
   return (results ?? []).filter((t) => autoConnectFor(env, t.company_id)).map(({ good, ...t }) => ({ ...t, suspended: !good || !!domainProblem(t.domain) }));
 }
@@ -493,30 +495,35 @@ export interface AutoConnectView {
 /** null: before migration 0162 */
 export async function autoConnectView(db: D1Database, companyId: string): Promise<AutoConnectView | null> {
   try {
-    const trusts = await db
-      .prepare(`SELECT t.id, t.issuer, t.domain, t.created_at AS since, (${FRESH}) AS proven FROM claude_org_trust t JOIN "company" c ON c.id = t.company_id WHERE t.company_id = ? AND ${HELD} ORDER BY t.created_at`)
-      .bind(companyId)
-      .all<{ id: string; issuer: string; domain: string; since: string; proven: number }>();
-    const joined = await withMembers(
-      async () =>
-        (
-          await db
-            .prepare(`SELECT u.email, MIN(p.first_at) AS since FROM claude_org_person p JOIN company_member m ON m.company_id = p.company_id AND m.user_id = p.user_id JOIN "user" u ON u.id = p.user_id WHERE p.company_id = ? AND p.joined = 1 GROUP BY u.id ORDER BY since DESC LIMIT 200`)
-            .bind(companyId)
-            .all<{ email: string; since: string }>()
-        ).results ?? [],
-      () => []
-    );
-    const blocked = await db
-      .prepare(`SELECT person FROM team_block WHERE company_id = ?1 AND person NOT LIKE 'sha256:%' AND person NOT IN (SELECT lower(u.email) FROM company_member m JOIN "user" u ON u.id = m.user_id WHERE m.company_id = ?1) ORDER BY at DESC LIMIT 100`)
-      .bind(companyId)
-      .all<{ person: string }>();
-    const managed = await db
-      .prepare(`SELECT ai_access FROM "company" WHERE id = ?`)
-      .bind(companyId)
-      .first<{ ai_access: string | null }>()
-      .then((r) => r?.ai_access === "managed", (e) => (isMissing(e) ? false : Promise.reject(e)));
-    return { trusts: (trusts.results ?? []).map((t) => ({ ...t, proven: !!t.proven })), joined, blocked: (blocked.results ?? []).map((b) => b.person), domains: await knownDomains(db, companyId), managed, sharing: await isSharing(db, companyId) };
+    // At once: every owner's company page asks this
+    const [trusts, joined, blocked, managed, domains, sharing] = await Promise.all([
+      db
+        .prepare(`SELECT t.id, t.issuer, t.domain, t.created_at AS since, (${FRESH}) AS proven FROM claude_org_trust t JOIN "company" c ON c.id = t.company_id WHERE t.company_id = ? AND ${HELD} ORDER BY t.created_at`)
+        .bind(companyId)
+        .all<{ id: string; issuer: string; domain: string; since: string; proven: number }>(),
+      withMembers(
+        async () =>
+          (
+            await db
+              .prepare(`SELECT u.email, MIN(p.first_at) AS since FROM claude_org_person p JOIN company_member m ON m.company_id = p.company_id AND m.user_id = p.user_id JOIN "user" u ON u.id = p.user_id WHERE p.company_id = ? AND p.joined = 1 GROUP BY u.id ORDER BY since DESC LIMIT 200`)
+              .bind(companyId)
+              .all<{ email: string; since: string }>()
+          ).results ?? [],
+        () => []
+      ),
+      db
+        .prepare(`SELECT person FROM team_block WHERE company_id = ?1 AND person NOT LIKE 'sha256:%' AND person NOT IN (SELECT lower(u.email) FROM company_member m JOIN "user" u ON u.id = m.user_id WHERE m.company_id = ?1) ORDER BY at DESC LIMIT 100`)
+        .bind(companyId)
+        .all<{ person: string }>(),
+      db
+        .prepare(`SELECT ai_access FROM "company" WHERE id = ?`)
+        .bind(companyId)
+        .first<{ ai_access: string | null }>()
+        .then((r) => r?.ai_access === "managed", (e) => (isMissing(e) ? false : Promise.reject(e))),
+      knownDomains(db, companyId),
+      isSharing(db, companyId)
+    ]);
+    return { trusts: (trusts.results ?? []).map((t) => ({ ...t, proven: !!t.proven })), joined, blocked: (blocked.results ?? []).map((b) => b.person), domains, managed, sharing };
   } catch (e) {
     if (isMissing(e)) return null;
     throw e;
@@ -539,26 +546,25 @@ export async function forgetAutoConnect(db: D1Database, companyId: string): Prom
 
 /** A connection nobody used for this long ends (Claude makes a new one) */
 const IDLE_MS = 30 * 86400_000;
-/** Is its trust on and its person in the company, whatever the domain says now */
-const stillTheirs = async (db: D1Database, g: { id: string; user_id: string; company_id: string | null }): Promise<boolean> =>
-  !!(await db
-    .prepare(
-      `SELECT 1 AS x FROM claude_org_person p JOIN claude_org_trust t ON t.id = p.trust_id JOIN "company" c ON c.id = t.company_id WHERE p.grant_id = ?1 AND t.company_id = ?3 AND ${HELD}
-         AND (c.user_id = ?2 OR EXISTS (SELECT 1 FROM company_member m WHERE m.company_id = c.id AND m.user_id = ?2))`
-    )
-    .bind(g.id, g.user_id, g.company_id)
-    .first());
+/** SQL: the trust of connection g (person row p) is on and its person in the company, whatever the domain says now */
+const STILL_THEIRS = `EXISTS (SELECT 1 FROM claude_org_trust t JOIN "company" c ON c.id = t.company_id WHERE t.id = p.trust_id AND t.company_id = g.company_id AND ${HELD}
+  AND (c.user_id = g.user_id OR EXISTS (SELECT 1 FROM company_member m WHERE m.company_id = c.id AND m.user_id = g.user_id)))`;
 /** The daily cron: expired assertion ids, and the connections that no longer
- *  hold (their calls are refused already) or weren't used for 30 days. */
+ *  hold (their calls are refused already) or weren't used for 30 days. One
+ *  query finds them, however many connections there are; at most 500 end a day. */
 export async function pruneAutoConnect(env: AutoConnectEnv, now = Date.now()): Promise<void> {
   const db = env.DB;
   try {
     await db.prepare(`DELETE FROM claude_org_jti WHERE expires_at < ?`).bind(now).run();
     const { results } = await db
-      .prepare(`SELECT g.id, g.user_id, g.company_id, p.last_at FROM claude_org_person p JOIN mcp_grant g ON g.id = p.grant_id AND g.revoked_at IS NULL ORDER BY p.last_at LIMIT 2000`)
-      .all<{ id: string; user_id: string; company_id: string | null; last_at: string }>();
+      .prepare(
+        `SELECT g.id, g.company_id, (p.last_at < ?1) AS idle FROM claude_org_person p JOIN mcp_grant g ON g.id = p.grant_id AND g.revoked_at IS NULL
+          WHERE p.last_at < ?1 OR (g.company_id IS NOT NULL AND NOT ${STILL_THEIRS}) ORDER BY p.last_at LIMIT 500`
+      )
+      .bind(new Date(now - IDLE_MS).toISOString())
+      .all<{ id: string; company_id: string | null; idle: number }>();
     // (while it is off, or only suspended, they wait: every call is refused)
-    for (const g of results ?? []) if (Date.parse(g.last_at) < now - IDLE_MS || (g.company_id && autoConnectFor(env, g.company_id) && !(await stillTheirs(db, g)))) await revokeGrant(db, g.id);
+    for (const g of results ?? []) if (g.idle || autoConnectFor(env, g.company_id!)) await revokeGrant(db, g.id);
   } catch (e) {
     if (!isMissing(e)) throw e;
   }

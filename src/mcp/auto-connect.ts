@@ -218,7 +218,7 @@ async function checkAssertion(env: Env, request: Request, jwt: string, o: { issu
   const minute = new Date().toISOString().slice(11, 16);
   const ip = request.headers.get("cf-connecting-ip");
   if (!(await reserveDailyLimit(db, `${await ipLimitKey(ip, "ema_ip")}:${minute}`, PER_IP))) refuse("too many from this address", "slow_down");
-  const trusts = await trustsOf(env, iss);
+  const trusts = await trustsOf(env, iss, typeof said.email === "string" ? said.email.slice(said.email.lastIndexOf("@") + 1).trim().toLowerCase().slice(0, 200) : "");
   if (!trusts.length) refuse("iss: no company trusts it");
   if (!(await reserveDailyLimit(db, `${await ipLimitKey(`${ip}|${iss}`, "ema_iss_ip")}:${minute}`, PER_ISSUER_IP))) refuse("too many for this issuer from this address", "slow_down");
 

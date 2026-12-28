@@ -154,7 +154,7 @@ export const CLIENTS: ClientGuide[] = [
       </ol>`,
     more: `<p><strong>With Always allow</strong>: live payments and refunds and ad campaigns still wait for your click, unless you turned on Confirm in the chat. Before it deletes a company or posts, Claude is told to ask you. Email goes out at once.</p>
       <p><strong>With Confirm in the chat on</strong> (your Account page): leave <code>confirmAction</code> on ask, that is safer. Always allow is for voice: your yes in the chat is then the only confirmation, also for orders in other companies' apps with your saved card. <a href="/help#voice">Voice: the two settings</a>.</p>
-      <p>Team and Enterprise: an Owner adds it under <strong>Organization settings → Connectors</strong>; members then <strong>Connect</strong> it under Customize → Connectors. Claude keeps asking? The Owner sets the tools to <strong>Always allow</strong> there, under <strong>Tools</strong>; then you do the same for yourself. <a href="/help#admin">A text for your admin</a>.</p>
+      <p>Team and Enterprise: an Owner adds it under <strong>Organization settings → Connectors</strong>; members then <strong>Connect</strong> it under Customize → Connectors. Your colleagues can also join your company here by themselves, without signing in: <a href="/docs#claude-team">how</a>. Claude keeps asking? The Owner sets the tools to <strong>Always allow</strong> there, under <strong>Tools</strong>; then you do the same for yourself. <a href="/help#admin">A text for your admin</a>.</p>
       <p class="note">The Free plan allows one custom connector. Claude Cowork uses the same connector: <a href="/claude-cowork">Cowork guide</a>.</p>
       <p><strong>On your phone</strong>: add it once in the phone's browser. It then shows in the Claude app on iOS and Android. On Android, does the button open the Claude app? Copy its link and paste it in your browser. More: <a href="/phone">your phone</a>.</p>
       <p class="note">Voice mode uses your connectors too. Some people report that custom ones are missing there on an iPhone; typing works.</p>`,
@@ -719,7 +719,7 @@ export const CLIENTS: ClientGuide[] = [
         <li>${ALWAYS_ALLOW}</li>
         <li>Pick <strong>Cowork</strong> in the message box. The connector is there; it syncs at the start of each session.</li>
       </ol>`,
-    more: `<p>Team and Enterprise: an Owner adds it under <strong>Organization settings → Connectors</strong>; members <strong>Connect</strong> it.</p>
+    more: `<p>Team and Enterprise: an Owner adds it under <strong>Organization settings → Connectors</strong>; members <strong>Connect</strong> it. Your colleagues can also join your company here by themselves, without signing in: <a href="/docs#claude-team">how</a>.</p>
       <p class="note">On Team and Enterprise, Cowork asks before each change until an Owner turns on <strong>Allow "Always allow" for connector tools</strong> (Organization settings → Cowork → Permissions). <a href="/help#admin">A text for your admin</a>.</p>`,
     works: [
       ["Plans", "Cowork is on paid plans: Pro, Max, Ultra, Team and Enterprise", "part"],

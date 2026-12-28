@@ -9,7 +9,7 @@
 // - one memory: the company's files, read by every connected AI (clients.ts)
 // - internal apps: a real address, sign-in and a database (hosting/, app-auth.ts)
 // - installed once: Claude auto-connect (mcp/auto-connect.ts, claude-org.ts),
-//   switched on per organisation (EMA_COMPANIES)
+//   which the owner turns on; for every company (EMA_COMPANIES "*")
 // - only the AI you approve: the switch "Only our organisation's AI" (ai-access.ts)
 // - leaving: removing someone ends their access (members.ts, team_block)
 // - EU storage for new companies of founders in Europe (security.html#eu)
@@ -41,7 +41,7 @@ const BRAIN: Card[] = [
   ["bolt", "Work the same way", "Write down once how your team does a task. Every colleague's AI follows it."],
   ["chat", "One memory", "The company's files and decisions, read by every connected AI. New colleagues start where the others are."],
   ["site", "Internal apps, built in chat", "A tool one colleague's AI builds gets its own address, your team's sign-in and its own database."],
-  ["plug", "Installed once", "Your Claude admin adds it for the organisation, and we switch it on for yours. Colleagues are in, without signing up."],
+  ["plug", "Installed once", "Your Claude admin adds it for the organisation, and you turn it on. Colleagues are in, without signing up."],
   ["key", "Only the AI you approve", "One switch, and only your organisation's Claude reaches the company. Personal AI accounts get nothing."],
   ["lock", "It stays when people leave", "The skills, files and apps belong to the company. Remove someone and they're out."]
 ];
@@ -63,7 +63,7 @@ const COMPLY: Card[] = [
 
 const FAQ: [string, string][] = [
   ["Is OpenPolsia ISO 27001 certified today?", "Not yet. For organisations we onboard, we set it up with you; ask on the call."],
-  ["Which AIs?", 'Claude first: installing once and the approved-AI switch work with Claude Team and Enterprise, and we switch them on per organisation. Other AIs with MCP, such as ChatGPT, Gemini and Grok Bot, connect by each person\'s own sign-in. <a href="/agents">All AIs</a>'],
+  ["Which AIs?", 'Claude first: installing once and the approved-AI switch work with Claude Team and Enterprise. You turn them on yourself: <a href="/docs#claude-team">how</a>. Other AIs with MCP, such as ChatGPT, Gemini and Grok Bot, connect by each person\'s own sign-in. <a href="/agents">All AIs</a>'],
   ["Single sign-on or rights per person?", "Not yet. Colleagues come in through Claude, or sign in with Google, Microsoft or a link by email. Roles are per company: owner, admins and members."],
   ["Where is our data?", 'For a new company of a team in Europe: its database, its apps\' data and its files only in the EU. Where everything runs: <a href="/security">Security</a>'],
   ["Do we replace our tools?", 'No. Your AI uses your other tools through their own connectors, next to ours. <a href="/works-with">Works with</a>']

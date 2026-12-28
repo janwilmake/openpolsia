@@ -488,7 +488,7 @@ export function sitemapXml(lastmod: Record<string, string> = {}): string {
  *  us up. The server's address on this brand's site and how to connect; the
  *  pages on SEO_HOME, like every page's canonical (site-seo.ts). The front
  *  page has few words, and few agents try /mcp by themselves. */
-export function llmsTxt(origin: string): string {
+export function llmsTxt(origin: string, claudeTeams = false): string {
   const brand = brandOfHost(new URL(origin).hostname);
   const connect = brandText(
     `# OpenPolsia
@@ -510,7 +510,7 @@ export function llmsTxt(origin: string): string {
 
 - Prices: ${SEO_HOME}/pricing
 - Docs: ${SEO_HOME}/docs
-- Stuck, or an admin has to allow it: ${SEO_HOME}/help
+${claudeTeams ? `- Claude Team or Enterprise: let your colleagues into your company without a sign-in: ${SEO_HOME}/docs#claude-team\n` : ""}- Stuck, or an admin has to allow it: ${SEO_HOME}/help
 - Compared with Polsia, NanoCorp, Foundable, Cofounder, Lovable and Base44: ${SEO_HOME}/alternatives
 - Security: ${SEO_HOME}/security
 - Moving from Cloudflare: ${SEO_HOME}/cloudflare

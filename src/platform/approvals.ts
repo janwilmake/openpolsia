@@ -269,7 +269,7 @@ const MEANS: Record<string, string> = {
   team: "Admins also change settings, domains, social accounts and the team.",
   less: "They lose an admin's rights here.",
   aiAccess: "From then on an AI reaches this company only through your Claude organisation: everyone's own AI connection, yours too, is refused here and no longer sees it in its list. You or an admin turn it off on the company's page.",
-  autoConnect: "It stays on until you turn it off. Everyone this Claude organisation has, now or later, with an address at that domain joins as a member and sees the documents, email and app data. Admins, and you, keep an admin's rights through it: whoever runs that Claude organisation can act here as any of you. Compare the address with the Issuer URL in Claude's own settings."
+  autoConnect: "It stays on until you turn it off. Everyone this Claude organisation has, now or later, with an address at that domain joins as a member and sees the documents, email and app data. Admins, and you, keep an admin's rights through it: whoever runs that Claude organisation can act here as any of you. Compare the address with the Issuer URL in Claude's own settings. One company for each Claude organisation and domain: is this pair on for another company, then it stops there."
 };
 
 /** The record that shows the domain is theirs: made by us, or to add (with one

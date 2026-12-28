@@ -271,15 +271,24 @@ async function token(email: string, claims: Record<string, unknown> = {}): Promi
 }
 
 let rpcId = 1;
-async function rpc(tok: string, method: string, params: Record<string, unknown> = {}) {
-  return call(RESOURCE, {
+async function rpc(tok: string, method: string, params: Record<string, unknown> = {}, at = RESOURCE) {
+  return call(at, {
     method: "POST",
     headers: { authorization: `Bearer ${tok}`, "content-type": "application/json", accept: "application/json", "mcp-protocol-version": "2025-06-18" },
     body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method, params })
   });
 }
-async function tool(tok: string, name: string, args: Record<string, unknown> = {}) {
-  const res = await rpc(tok, "tools/call", { name, arguments: args });
+/** The AI's own actions for it are at /mcp/latest only (unreleased.ts): the same connection there */
+const LATEST = ORIGIN + "/mcp/latest";
+const AI_ACTIONS = ["autoConnect", "autoConnectOff", "letBackIn"];
+function atLatest(tok: string): string {
+  const hash = (t: string) => createHash("sha256").update("mcp:" + t).digest("hex");
+  const t = "opat_latest" + createHash("sha256").update(tok).digest("hex");
+  run(`INSERT OR IGNORE INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) SELECT ?, kind, grant_id, client_id, ?, expires_at, created_at FROM mcp_token WHERE token_hash = ?`, hash(t), LATEST, hash(tok));
+  return t;
+}
+async function tool(tok: string, name: string, args: Record<string, unknown> = {}, latest = name === "manageTeam" && AI_ACTIONS.includes(String(args.action))) {
+  const res = await rpc(latest ? atLatest(tok) : tok, "tools/call", { name, arguments: args }, latest ? LATEST : RESOURCE);
   const r: any = await res.json();
   assert.ok(r.result, `${res.status} ${JSON.stringify(r)}`);
   let data: any = r.result.content[0].text;
@@ -323,14 +332,14 @@ await test("off (EMA_FROM empty, not a time, or later): not advertised, not take
   assert.equal(asked.length, 0, "nobody is asked for keys");
   const team = listedTools(accountTools()).find((t) => t.name === "manageTeam")!;
   assert.doesNotMatch(JSON.stringify(team), /autoConnect|letBackIn|claudeOrganisation/);
-  assert.match(String((await tool(owner.token, "manageTeam", { action: "autoConnect", company: "acme-care" })).data.error), /action is one of "invite", "revoke", "remove", "role", "transfer", "cancelTransfer"\./);
-  assert.match(String((await tool(owner.token, "members", { action: "autoConnect", company: "acme-care" })).data.error), /Invalid arguments|action:/);
+  for (const latest of [false, true]) assert.match((await tool(owner.token, "manageTeam", { action: "autoConnect", company: "acme-care" }, latest)).text, /Invalid arguments for manageTeam: action/, String(latest));
+  assert.match((await tool(owner.token, "members", { action: "autoConnect", company: "acme-care" })).text, /Invalid arguments|action:/);
   assert.equal((await call(`${ORIGIN}/api/company/c1/auto-connect`, post(await sessionCookie("u1"), `issuer=${ORG}&domain=acme-care.com`))).status, 404);
   assert.doesNotMatch(await (await call(`${ORIGIN}/dashboard/acme-care`, { headers: { cookie: await sessionCookie("u1") } })).text(), /Claude team/);
   assert.doesNotMatch(await (await call(`${ORIGIN}/docs`)).text(), /claude-team/);
   const vars = JSON.parse(readFileSync(join(ROOT, "wrangler.json"), "utf8")).env.prod.vars;
-  // Live for one company only (Hyre, 21 Dec 2026): never "*" without a decision
-  assert.deepEqual([vars.EMA_FROM, vars.EMA_COMPANIES], ["2026-12-21T00:00:00Z", "5ca2b6bc-3a8b-42d0-ad47-a7cbecdcc9f5"], "a deploy turns it on for no one else");
+  // For every company (Jan, 28 Dec 2026)
+  assert.deepEqual([vars.EMA_FROM, vars.EMA_COMPANIES], ["2026-12-21T00:00:00Z", "*"]);
 });
 
 await test("on: the metadata has the grant type and the ID-JAG profile; the rest as it was", async () => {
@@ -1225,7 +1234,7 @@ await test("review 1: EMA_COMPANIES: only the companies named, in the tool, on t
   const [g] = q(`SELECT id FROM mcp_grant WHERE client_id = ? AND revoked_at IS NULL LIMIT 1`, AUTO_CLIENT_ID);
   await pruneAutoConnect(env);
   assert.equal(q(`SELECT revoked_at FROM mcp_grant WHERE id = ?`, g.id)[0].revoked_at, null, "it waits");
-  const team = async (t: string) => ((await (await rpc(t, "tools/list")).json()) as any).result.tools.find((x: any) => x.name === "manageTeam");
+  const team = async (t: string) => ((await (await rpc(atLatest(t), "tools/list", {}, LATEST)).json()) as any).result.tools.find((x: any) => x.name === "manageTeam");
   assert.doesNotMatch(JSON.stringify(await team(owner.token)), /autoConnect/);
   assert.match(JSON.stringify(await team(connect("u4").token)), /autoConnect/);
   assert.ok((await tool(owner.token, "manageTeam", { action: "autoConnect", claudeOrganisation: ORG, domain: "acme-care.com", company: "acme-care" })).isError);
@@ -1484,6 +1493,63 @@ await test("review 7: every tool is decided: open to such a connection or closed
     if (UNRELEASED[n]?.whole) assert.equal(autoRefusesCall(n), true, n);
     else assert.match((await tool(tok, n, {})).text, /Not with this connection/, n);
   }
+});
+
+await test("on for everyone: any owner's page has the card, their /docs, /security and llms.txt say how, on both brands, all gone when it is off; at /mcp the AI's own actions are neither listed nor taken, at /mcp/latest they are", async () => {
+  uncap();
+  const page = async (path: string, origin = ORIGIN) => (await call(origin + path)).text();
+  const cookie = await sessionCookie("u4");
+  const slug = q(`SELECT slug FROM "company" WHERE id = 'c4'`)[0].slug;
+  const card = async () => (await call(`${ORIGIN}/dashboard/${slug}`, { headers: { cookie } })).text();
+  const lines = [["/docs", /id="claude-team"[\s\S]*There is room for 10 people besides you, and for 100 once you have paid\./], ["/security", /<td>Your Claude team<\/td>[\s\S]*<td>Which AI<\/td>/], ["/llms.txt", /Claude Team or Enterprise: .*\/docs#claude-team/]] as const;
+  assert.match(await card(), /Let your Claude team in automatically[\s\S]*href="\/docs#claude-team"/);
+  for (const [path, re] of lines) for (const o of [ORIGIN, "https://firmkit.ai"]) assert.match(await page(path, o), re, o + path);
+  const firmkit = (await page("/docs", "https://firmkit.ai")).split('id="claude-team"')[1].split("</ol>")[0];
+  assert.match(firmkit, /https:\/\/firmkit\.ai\/mcp/);
+  assert.doesNotMatch(firmkit, /openpolsia/i);
+  const o4 = connect("u4").token;
+  const team = async (at?: string) => JSON.stringify((((await (await rpc(at ? atLatest(o4) : o4, "tools/list", {}, at)).json()) as any).result.tools as any[]).find((t) => t.name === "manageTeam"));
+  assert.doesNotMatch(await team(), /autoConnect|letBackIn|claudeOrganisation|Claude organisation/);
+  assert.match(await team(LATEST), /autoConnect[\s\S]*letBackIn[\s\S]*claudeOrganisation/);
+  for (const action of AI_ACTIONS) assert.match((await tool(o4, "manageTeam", { action, email: "x@y.com", claudeOrganisation: ORG, domain: "z.com" }, false)).text, /Invalid arguments for manageTeam/, action);
+  // Nothing on and nobody in by it: the team's answer is as it was
+  run(`UPDATE claude_org_trust SET off_at = ? WHERE company_id = 'c4' AND off_at IS NULL`, nowIso);
+  if (!q(`SELECT 1 FROM claude_org_person p JOIN company_member m ON m.company_id = p.company_id AND m.user_id = p.user_id WHERE p.company_id = 'c4' AND p.joined = 1`).length) assert.ok(!("autoConnect" in (await tool(o4, "team", { company: slug })).data));
+  env.EMA_COMPANIES = "";
+  assert.doesNotMatch(await card(), /Let your Claude team/);
+  for (const [path, re] of lines) assert.doesNotMatch(await page(path), re, path);
+  env.EMA_COMPANIES = "*";
+});
+
+await test("a stranger names a victim's organisation for hundreds of domains of their own: the victim's people still come in", async () => {
+  uncap();
+  const iss = "https://identity.anthropic.com/issuers/iss_crowded";
+  const row = `INSERT INTO claude_org_trust (id, company_id, issuer, domain, set_by, created_at, code_name, code_value, code_at, proof_ok_at, proof_checked_at)`;
+  run(`${row} SELECT 'x' || n, 'c4', ?, 'free' || n || '.example', 'u4', '2026-01-01T00:00:00Z', 'n', 'v', 1, ?, ? FROM (WITH RECURSIVE k(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM k WHERE n < 600) SELECT n FROM k)`, iss, nowIso, nowIso);
+  run(`${row} VALUES ('victim', 'c1', ?, 'crowded.com', 'u1', ?, 'n', 'v', 1, ?, ?)`, iss, nowIso, nowIso, nowIso);
+  const r = await exchange(await assertion({ claims: { iss, email: "someone@crowded.com" } }));
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  run(`DELETE FROM claude_org_trust WHERE issuer = ? AND company_id = 'c4'`, iss);
+});
+
+await test("the daily clean-up: a connection whose trust is off or whose person left ends, an idle one too, a live one stays; one query for all of them", async () => {
+  const live = q(`SELECT p.grant_id AS id FROM claude_org_person p JOIN mcp_grant g ON g.id = p.grant_id AND g.revoked_at IS NULL WHERE p.trust_id = 'victim'`)[0].id;
+  const revoked = () => q(`SELECT revoked_at FROM mcp_grant WHERE id = ?`, live)[0].revoked_at;
+  const counted = { n: 0 };
+  const DB2 = new Proxy(DB as any, { get: (t, k) => (k === "prepare" ? (s: string) => (/FROM claude_org_person p JOIN mcp_grant/.test(s) && counted.n++, t.prepare(s)) : typeof t[k] === "function" ? t[k].bind(t) : t[k]) });
+  await pruneAutoConnect({ ...env, DB: DB2 });
+  assert.equal(revoked(), null);
+  assert.equal(counted.n, 1);
+  await pruneAutoConnect(env, Date.now() + 31 * 86400_000);
+  assert.ok(revoked(), "idle for 30 days");
+  run(`UPDATE mcp_grant SET revoked_at = NULL WHERE id = ?`, live);
+  run(`UPDATE claude_org_trust SET off_at = ? WHERE id = 'victim'`, nowIso);
+  env.EMA_COMPANIES = "c4";
+  await pruneAutoConnect(env);
+  assert.equal(revoked(), null, "off for this company meanwhile: it waits");
+  env.EMA_COMPANIES = "*";
+  await pruneAutoConnect(env);
+  assert.ok(revoked(), "its trust is off");
 });
 
 // What a connection sees of Acme Care's and Secret Beta's own skills (company-skills.ts)
