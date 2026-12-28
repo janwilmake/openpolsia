@@ -136,6 +136,7 @@ export const TOOL_ROLES: Record<string, Need> = {
   decideCard: "admin",
   deleteSecret: "admin",
   moveSecret: "admin",
+  cancelSecretLink: "admin",
   assignDomain: "admin",
   updateCompany: "admin",
   setAppEnabled: "admin",
@@ -220,6 +221,8 @@ export function toolRole(name: string, args: Record<string, unknown> = {}): Need
   // reach this company
   const account = (v: unknown) => String(v ?? "").trim().toLowerCase() === "account";
   if ((name === "uploadSecretLink" || name === "deleteSecret") && account(args.level)) return "owner";
+  // A link that works without signing in (mcp-secret.ts)
+  if (name === "uploadSecretLink" && args.open !== undefined && args.open !== false) return "admin";
   if (name === "moveSecret" && (account(args.from) || account(args.to))) return "owner";
   if (name === "updateCompany" && args.accountSecrets !== undefined) return "owner";
   // Whether its email also goes to the owner's own mailbox (email/owner-mail.ts)

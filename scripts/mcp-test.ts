@@ -773,7 +773,7 @@ await test("the company tools are exactly the one access level: the old Build to
       "screenshotPage",
       "commitFolder", "createRepo", "deleteApp", "deleteSignups", "deleteDocuments", "deployApp", "promoteApp", "proposeCard", "restoreFromRepo",
       "restoreFromTrash", "rollbackApp", "runAppCron", "runAppScript", "setupPayments", "stripeTestEvent", "uploadLink", "writeFile", "editFile", "bash", "bashWrite",
-      "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "uploadSecretLink", "deleteSecret", "moveSecret",
+      "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "uploadSecretLink", "deleteSecret", "moveSecret", "cancelSecretLink",
       "checkDomain", "assignDomain", "updateCompany", "stripeRead", "stripeWrite", "stripeBranding",
       // MCP only, step 7: the company AI's last tools, and what the dashboard did
       "restoreAppDb", "deleteRepo", ...STEP7_TOOLS,
@@ -3278,7 +3278,7 @@ await test("uploadSecretLink instructions: the AI's steps above the paste field,
   const plainHtml = await answerText(await openPage(plain.url));
   assert.doesNotMatch(plainHtml, /class="ai"|From your AI|class="ours"/);
   assert.match(plainHtml, /<p class="muted">A secret for Acme \(founder@example\.com\)<\/p>\n\n<form method="post">/);
-  const view = { name: "PLAIN_KEY", companyName: "Acme", ownerEmail: "founder@example.com", replaces: false, minutesLeft: 15 };
+  const view = { name: "PLAIN_KEY", companyName: "Acme", email: "founder@example.com", replaces: false, minutesLeft: 15 };
   assert.equal(secretFormHTML({ ...view, instructions: "" }), secretFormHTML(view));
   assert.equal(secretFormHTML({ ...view, instructions: " \n " }), secretFormHTML(view));
   // The account level names the account in our line
@@ -3290,7 +3290,7 @@ await test("uploadSecretLink instructions: the AI's steps above the paste field,
   assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_secret_link_instructions`)[0].n, 0);
 });
 
-await test("the page only for the owner, signed in: not signed in or another user gets no form and the link stays unused; curl needs only the link", async () => {
+await test("the page only for who made it, the owner or an admin, signed in: not signed in or another user gets no form and the link stays unused; curl needs only the link", async () => {
   const link = await secretLink(build.access_token, "OWNER_KEY");
   const unused = () => q(`SELECT used_at FROM mcp_secret_link WHERE name = 'OWNER_KEY' ORDER BY created_at DESC LIMIT 1`)[0].used_at;
   // Not signed in
@@ -3298,7 +3298,7 @@ await test("the page only for the owner, signed in: not signed in or another use
   assert.equal(anon.status, 401);
   assert.equal(anon.headers.get("cache-control"), "no-store");
   const anonHtml = await answerText(anon);
-  assert.match(anonHtml, /Sign in as the owner of Acme to add this secret\./);
+  assert.match(anonHtml, /Sign in as the owner or an admin of Acme to add this secret\./);
   assert.match(anonHtml, /<a href="\?signin=1">Sign in<\/a>/);
   assert.doesNotMatch(anonHtml, /<form|<input type="password"|founder@example\.com/, "no form, no owner address");
   const signIn = await call(link.url + "?signin=1");
@@ -3312,7 +3312,7 @@ await test("the page only for the owner, signed in: not signed in or another use
   const otherPage = await call(link.url, { headers: { cookie: other } });
   assert.equal(otherPage.status, 403);
   const otherHtml = await answerText(otherPage);
-  assert.match(otherHtml, /Sign in as the owner of Acme.*You're signed in as other@example\.com\./s);
+  assert.match(otherHtml, /Sign in as the owner or an admin of Acme.*You're signed in as other@example\.com\./s);
   assert.doesNotMatch(otherHtml, /<form|<input type="password"/);
   assert.equal((await postForm(link.url, SECRET_VALUE, { cookie: other })).status, 403);
   assert.equal(unused(), null, "the link isn't used");
@@ -9358,7 +9358,10 @@ await test("/mcp/latest: /mcp's tools, createCompany's region, moveToCompany's k
   // manageTeam's action "inviteLink" (invite-link.ts): the same
   const teamOf = (ts: typeof l) => JSON.stringify(ts.find((t) => t.name === "manageTeam"));
   assert.ok(teamOf(l).includes('"inviteLink"') && !/inviteLink|open link/.test(teamOf(m) + teamOf(d)), "manageTeam inviteLink");
-  const others = (ts: typeof l) => JSON.stringify(ts.filter((t) => !["createCompany", "moveToCompany", "socialMedia", "manageTeam"].includes(t.name) && !LATEST_ONLY.includes(t.name) && !Object.hasOwn(LATEST_UNLISTED, t.name)));
+  // Open secret links and their cancelling (mcp-secret.ts): the same
+  const secretOf = (ts: typeof l) => JSON.stringify(ts.filter((t) => t.name === "uploadSecretLink" || t.name === "manageSecret"));
+  assert.ok(/"open":.*"hours":/.test(secretOf(l)) && secretOf(l).includes('"cancelLink"') && !/"open"|"hours"|cancelLink|open: true/.test(secretOf(m) + secretOf(d)), "open secret links");
+  const others = (ts: typeof l) => JSON.stringify(ts.filter((t) => !["createCompany", "moveToCompany", "socialMedia", "manageTeam", "uploadSecretLink", "manageSecret"].includes(t.name) && !LATEST_ONLY.includes(t.name) && !Object.hasOwn(LATEST_UNLISTED, t.name)));
   assert.equal(others(l.map(forStable)), others(m), "nothing else differs, but the texts and views unreleased.ts puts back");
   // Those: the code's at /mcp/latest, the old ones at /mcp
   for (const [name, edits] of Object.entries(UNRELEASED_TEXTS)) {

@@ -5,11 +5,14 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import {
   appSecretLevels,
+  cancelOpenLinks,
   deleteAccountSecret,
   deleteSecret,
   levelText,
   listSecrets,
   moveSecret,
+  noOpenLink,
+  openLinksWaiting,
   parseLevel,
   setAccountSecretsFor,
   NO_ACCOUNT_SECRETS,
@@ -118,7 +121,7 @@ export function companyInfoTools(ctx: ToolContext) {
     listSecrets: tool({
       description:
         "See which API keys (secrets) the apps can use, never a value: each with its level (account: the owner's, for all their companies; company; app:<name>), its date and the apps that get it, and per app where each name it lists comes from (missing: none). " +
-        "An app gets only the names its openpolsia.json lists; the most specific level wins (app > company > account). uploadSecretLink adds one.",
+        "An app gets only the names its openpolsia.json lists; the most specific level wins (app > company > account). openLinks: open links nobody used yet. uploadSecretLink adds one.",
       inputSchema: z.object({}),
       execute: async () => {
         const account = await accountOf(ctx);
@@ -129,8 +132,10 @@ export function companyInfoTools(ctx: ToolContext) {
           secrets = listSecrets(sql, account, owner);
           apps = appSecretLevels(sql, account);
         } catch {}
+        const waiting = await openLinksWaiting(ctx.db, ctx.companyId);
         return {
-          secrets: secrets.map((s) => ({ name: s.name, level: s.level, setAt: s.setAt, ...(s.apps.length ? { apps: s.apps } : {}) })),
+          secrets: secrets.map((s) => ({ name: s.name, level: s.level, setAt: s.setAt, ...(s.apps.length ? { apps: s.apps } : {}), ...(s.openLink ? { setBy: "open link, nobody signed in" } : {}) })),
+          ...(waiting.length ? { openLinks: waiting } : {}),
           ...(apps.length ? { apps: apps.map((a) => ({ app: a.app, secrets: Object.fromEntries(Object.entries(a.secrets).map(([n, l]) => [n, l ?? "missing"])) })) } : {}),
           accountSecrets: account.on
             ? `on: the owner's account secrets reach this company's apps${account.shared ? " (the owner turned them on here)" : " (the owner made it and nobody else was ever in it)"}`
@@ -863,6 +868,23 @@ export function deleteSecretTool(ctx: ToolContext) {
       }
       ctx.onDataChange?.("secrets");
       return { deleted: true, name: n, ...(level === "company" ? {} : { level }) };
+    }
+  });
+}
+
+/** cancelSecretLink: an open link (uploadSecretLink open) nobody used yet,
+ *  by the secret's name; the link itself is never needed. */
+export function cancelSecretLinkTool(ctx: ToolContext) {
+  return tool({
+    description: "Cancel an open link (uploadSecretLink open) before it is used: listSecrets has those that wait (openLinks).",
+    inputSchema: z.object({ name: z.string().describe("The secret's name, e.g. RESEND_KEY"), level: z.string().optional().describe('"company" (default) or "app" (with app)'), app: levelInput.app }),
+    execute: async ({ name, level: rawLevel, app }) => {
+      const level = parseLevel(rawLevel, app);
+      if (typeof level !== "string") return level;
+      const n = String(name).trim().toUpperCase().slice(0, 64);
+      const out = await cancelOpenLinks(ctx.db, ctx.companyId, n, level);
+      if (!out.cancelled) return { error: noOpenLink(n, out.used) };
+      return { cancelled: true, name: n, ...(level === "company" ? {} : { level }), ...(out.used ? { note: noOpenLink(n, out.used) } : {}) };
     }
   });
 }

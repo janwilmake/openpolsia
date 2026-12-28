@@ -60,7 +60,7 @@ import { REPO_TABLE_SQL, REPO_COLUMN_MIGRATIONS, REPO_PROXY_TOKEN_TABLE_SQL } fr
 import type { RepoCtx } from "../capabilities/git/repos";
 import type { SourceView } from "../capabilities/hosting/app-provenance";
 import { indexedApps, indexedDocuments, indexedRepos, indexedSite, repoIndexKey, writeRepoIndex } from "../capabilities/git/repo-index";
-import { SECRET_TABLE_SQL, SECRET_COLUMN_MIGRATIONS, listSecrets, closeSecretRequests, accountSecretsChanged, setAccountSecretsFor } from "./secrets";
+import { SECRET_TABLE_SQL, SECRET_COLUMN_MIGRATIONS, listSecrets, cancelOpenLinks, closeSecretRequests, accountSecretsChanged, noOpenLink, openLinksWaiting, parseLevel, setAccountSecretsFor } from "./secrets";
 import type { SecretsCardView } from "./pages/account-pages";
 import type { postSeenOf } from "../capabilities/social/post-approval";
 import type { ColleaguePost } from "../capabilities/social/social-team";
@@ -1122,7 +1122,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** The company page's Secrets card (account-pages.ts), after the worker
    *  checked the session is an admin or the owner here: names, levels and
    *  the apps that use each, never a value; the owner's account secrets for
-   *  the owner. */
+   *  the owner; the open links that wait (mcp-secret.ts). */
   async secretsCard(userId: string): Promise<SecretsCardView> {
     await this.regionGate();
     await this.ensureInit();
@@ -1130,19 +1130,26 @@ export class CompanyDO extends DurableObject<Env> {
     const account = await this.apps.accountSecrets(true);
     const owner = !!account.ownerId && account.ownerId === String(userId);
     return {
-      secrets: listSecrets(sql, account, owner).map((s) => ({ name: s.name, level: s.level, apps: s.apps })),
+      secrets: listSecrets(sql, account, owner).map((s) => ({ name: s.name, level: s.level, apps: s.apps, ...(s.openLink ? { byLink: s.setAt } : {}) })),
+      openLinks: await openLinksWaiting(this.env.DB, await this.companyIdNow()),
       owner,
       accountOn: account.on,
       shared: account.shared
     };
   }
 
-  /** The owner's switch for their account secrets here (the card's only
-   *  action; moving a secret is the MCP's moveSecret), after the worker
-   *  checked the session is an admin or the owner. */
-  async secretsCardAction(userId: string, input: { op?: unknown; on?: unknown }): Promise<{ ok: true } | { error: string }> {
+  /** The card's actions (moving a secret is the MCP's moveSecret), after the
+   *  worker checked the session is an admin or the owner: cancel an open
+   *  link, and the owner's switch for their account secrets here. */
+  async secretsCardAction(userId: string, input: { op?: unknown; on?: unknown; name?: unknown; level?: unknown }): Promise<{ ok: true } | { error: string }> {
     await this.regionGate();
     await this.ensureInit();
+    if (input?.op === "cancelLink") {
+      const level = parseLevel(input.level);
+      if (typeof level !== "string") return level;
+      const out = await cancelOpenLinks(this.env.DB, await this.companyIdNow(), String(input.name ?? ""), level);
+      return out.cancelled ? { ok: true } : { error: noOpenLink(String(input.name ?? "").slice(0, 64), out.used) };
+    }
     const sql = this.ctx.storage.sql;
     const account = await this.apps.accountSecrets(true);
     const owner = !!account.ownerId && account.ownerId === String(userId);
@@ -1713,12 +1720,20 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** A secret's value by one-time link (mcp-secret.ts), after the worker
    *  checked the link and its grant: stored as the dashboard stores it. */
-  async mcpSecret(name: string, value: string, onlyNew?: boolean, level?: string, userId?: string): Promise<SecretSaveAnswer> {
+  async mcpSecret(name: string, value: string, onlyNew?: boolean, level?: string, userId?: string, open?: boolean): Promise<SecretSaveAnswer> {
     await this.regionGate();
     const { receiveSecret } = await late();
-    const out = await receiveSecret(await this.mcpDeps(), String(name), String(value), onlyNew === true, level ? String(level) : undefined, userId ? String(userId) : undefined);
+    const out = await receiveSecret(await this.mcpDeps(), String(name), String(value), onlyNew === true, level ? String(level) : undefined, userId ? String(userId) : undefined, open === true);
     const visitors = out.ok ? await this.apps.near.told() : null;
     return visitors && out.ok ? { ...out, visitors } : out;
+  }
+
+  /** Whether an open secret link can still add this name (mcp-secret.ts):
+   *  null when that can't be told now. */
+  async mcpSecretFree(name: string, level?: string): Promise<boolean | null> {
+    await this.regionGate();
+    const { secretNameFree } = await late();
+    return secretNameFree(await this.mcpDeps(), String(name), level ? String(level) : undefined);
   }
 
   private analyticsReady = false;

@@ -182,8 +182,8 @@ function confirmInChat(box, retried) {
     .catch(back);
 }`;
 
-// The Secrets card: the owner's switch for their account secrets here (POST
-// /api/company/<id>/secrets/account, worker.ts; never a value)
+// The Secrets card: the owner's switch for their account secrets here, and an
+// open link cancelled (POST /api/company/<id>/secrets/..., worker.ts; never a value)
 const SECRETS_SCRIPT = `function secretsPost(path, body, el) {
   var id = document.getElementById('secrets').getAttribute('data-company');
   el.disabled = true;
@@ -194,6 +194,9 @@ const SECRETS_SCRIPT = `function secretsPost(path, body, el) {
 }
 function accountSecrets(btn) {
   secretsPost('account', { on: btn.getAttribute('data-on') === '1' }, btn);
+}
+function cancelSecretLink(btn) {
+  secretsPost('cancelLink', { name: btn.getAttribute('data-name'), level: btn.getAttribute('data-level') }, btn);
 }`;
 
 // The company page's switch "This company holds customer data" (POST
@@ -413,7 +416,7 @@ ul.rows{list-style:none}
 .soc .line{display:inline-block;max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .doms.sum,.tg[aria-expanded=false]~.doms{display:none}
 .tg[aria-expanded=false]~.doms.sum{display:flex}
-.rows.adr li,.rows.team li{flex-wrap:wrap}
+.rows.adr li,.rows.team li,#secrets .rows li{flex-wrap:wrap}
 .rows.team .name{max-width:100%}
 .rows.team .name small{display:block;font-weight:400;font-size:13.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis}
 .rows .end.mail{flex:0 1 auto;white-space:normal}
@@ -875,19 +878,22 @@ ${ROUTINES_LINE}${next}<div class="card" data-me="${escapeHtml(i.me?.id || "")}"
 
 /** The company page's Secrets card (CompanyDO.secretsCard): names and
  *  levels ("account", "company", "app:<name>"), never a value */
-export type SecretsCardView = { secrets: { name: string; level: string; apps: string[] }[]; owner: boolean; accountOn: boolean; shared: boolean };
+export type SecretsCardView = { secrets: { name: string; level: string; apps: string[]; /** When it was set through an open link (mcp-secret.ts) */ byLink?: string }[]; /** Open links that wait */ openLinks?: { name: string; level: string; expiresAt: string }[]; owner: boolean; accountOn: boolean; shared: boolean };
 
 const levelLabel = (l: string) => (l.startsWith("app:") ? `App ${l.slice(4)}` : l === "account" ? "Account" : "Company");
 
 function secretsCard(companyId: string, v: SecretsCardView): string {
   const rows = v.secrets
-    .map((s) => `<li><span class="name">${escapeHtml(s.name)}</span><span class="end">${s.apps.length ? escapeHtml(s.apps.join(", ")) : ""}<span class="pill off">${escapeHtml(levelLabel(s.level))}</span></span></li>`)
+    .map((s) => `<li><span class="name">${escapeHtml(s.name)}</span><span class="end">${s.byLink ? `By open link ${escapeHtml(s.byLink.slice(0, 10))}${s.apps.length ? " · " : ""}` : ""}${s.apps.length ? escapeHtml(s.apps.join(", ")) : ""}<span class="pill off">${escapeHtml(levelLabel(s.level))}</span></span></li>`)
+    .join("");
+  const waiting = (v.openLinks ?? [])
+    .map((l) => `<li><span class="name">${escapeHtml(l.name)}</span><span class="end">Open link until ${escapeHtml(l.expiresAt.slice(5, 16).replace("T", " "))} UTC<button type="button" data-name="${escapeHtml(l.name)}" data-level="${escapeHtml(l.level)}" onclick="cancelSecretLink(this)">Cancel</button></span></li>`)
     .join("");
   const account =
     v.owner && v.shared
       ? `<li><span class="name">Account secrets here</span><span class="end"><span class="pill${v.accountOn ? "" : " off"}">${v.accountOn ? "On" : "Off"}</span><button type="button" data-on="${v.accountOn ? "" : "1"}" onclick="accountSecrets(this)">${v.accountOn ? "Turn off" : "Turn on"}</button></span></li>`
       : "";
-  return `<div class="card" id="secrets" data-company="${escapeHtml(companyId)}"><h2>Secrets</h2><ul class="rows">${rows || `<li><span class="muted">None yet.</span></li>`}${account}</ul></div>`;
+  return `<div class="card" id="secrets" data-company="${escapeHtml(companyId)}"><h2>Secrets</h2><ul class="rows">${rows + waiting || `<li><span class="muted">None yet.</span></li>`}${account}</ul></div>`;
 }
 
 /** The switch "This company holds customer data" (customer-data.ts), for

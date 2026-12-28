@@ -484,7 +484,7 @@ await test("the worker on Firmkit's hosts: firmkit.cloud serves the companies li
 await test("the former site firmkit.cc: a browser's pages 301 to firmkit.ai (path and query kept); what clients hold stays (MCP, OAuth and its issuer, sign-in callbacks, API, webhooks, admin, connect links); never a POST", async () => {
   const env = envWith(fakeDb([]));
   const html = { accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" };
-  for (const path of ["/", "/pricing?x=1&y=2", "/dashboard", "/dashboard/c1?payments=connected", "/blog/a-post", "/docs", "/repo/acme/site", "/sign-in?next=%2Fdashboard", "/sign-in", "/invite/opiv_x", "/mcp-not-really"]) {
+  for (const path of ["/", "/pricing?x=1&y=2", "/dashboard", "/dashboard/c1?payments=connected", "/blog/a-post", "/docs", "/repo/acme/site", "/sign-in?next=%2Fdashboard", "/sign-in", "/invite/opiv_x", "/mcp-not-really", "/mcp/secret/opsl_x", "/mcp/secret/opsl_x?signin=1", "/sign-in?next=%2Fmcp%2Fsecret%2Fopsl_x"]) {
     const r = await get(env, `https://firmkit.cc${path}`, { headers: html });
     assert.equal(r.status, 301, path);
     assert.equal(r.headers.get("location"), `https://firmkit.ai${path}`, path);
@@ -501,7 +501,6 @@ await test("the former site firmkit.cc: a browser's pages 301 to firmkit.ai (pat
     "/mcp",
     "/mcp?ref=mcp-so",
     "/mcp/approve/opap_x",
-    "/mcp/secret/opsl_x",
     "/.well-known/oauth-authorization-server",
     "/.well-known/oauth-protected-resource/mcp",
     "/oauth/authorize?client_id=x",

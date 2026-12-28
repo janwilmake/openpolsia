@@ -1,6 +1,7 @@
 // The page of a one-time secret link (/mcp/secret/<token>, mcp-secret.ts):
 // the founder opens the link their agent gave them and pastes the value of
-// one secret. One
+// one secret; an open link's page (openSecretFormHTML) is for someone
+// without an account. One
 // password field and Save; the form posts to the same URL.
 // No script, nothing from elsewhere; never framed, never cached, no
 // referrer. The value is never put back into the page (also not after an
@@ -67,8 +68,8 @@ export function page(title: string, body: string): string {
 export interface SecretFormView {
   name: string;
   companyName: string;
-  /** The owner's address (the one signed in) */
-  ownerEmail: string;
+  /** The address of who is signed in */
+  email: string;
   /** The secret exists: saving replaces its value */
   replaces: boolean;
   minutesLeft: number;
@@ -76,8 +77,21 @@ export interface SecretFormView {
   level?: string;
   /** Markdown the founder's AI wrote to help get the key (uploadSecretLink instructions) */
   instructions?: string;
+  /** Whose AI wrote them, when that isn't the one signed in */
+  stepsBy?: string;
   error?: string;
 }
+
+/** The field and Save; the form posts to the page's own address */
+const field = (name: string) => `<form method="post">
+<input type="password" name="value" aria-label="Value of ${name}" placeholder="Value" autocomplete="off" autocapitalize="off" spellcheck="false" required autofocus>
+<button type="submit">Save</button>
+</form>`;
+const stepsBox = (from: string, steps: string) => `<div class="ai" role="note" aria-label="${escapeHtml(from)}">
+<p class="from">${escapeHtml(from)}:</p>
+${steps}
+</div>`;
+const errorBox = (error?: string) => (error ? `<div class="box">${escapeHtml(error)}</div>` : "");
 
 export function secretFormHTML(v: SecretFormView): string {
   const name = escapeHtml(v.name);
@@ -89,33 +103,56 @@ export function secretFormHTML(v: SecretFormView): string {
     `Secret ${v.name}`,
     `<h1 class="name">${name}</h1>
 <p class="muted">${
-      v.level === "account" ? `A secret of your account (${escapeHtml(v.ownerEmail)}), for every company you own` : `A secret for ${v.level ? `${escapeHtml(v.level)} of ` : ""}${escapeHtml(v.companyName)} (${escapeHtml(v.ownerEmail)})`
+      v.level === "account" ? `A secret of your account (${escapeHtml(v.email)}), for every company you own` : `A secret for ${v.level ? `${escapeHtml(v.level)} of ` : ""}${escapeHtml(v.companyName)} (${escapeHtml(v.email)})`
     }${v.replaces ? ". Saving replaces its current value" : ""}</p>
 ${
   steps
-    ? `<div class="ai" role="note" aria-label="From your AI">
-<p class="from">From your AI:</p>
-${steps}
-</div>
-<p class="ours">What you paste below goes only to the secret ${name} of ${where} and is never shown again, also not to your AI.</p>
+    ? `${stepsBox(v.stepsBy ? `From the AI of ${v.stepsBy}` : "From your AI", steps)}
+<p class="ours">What you paste below goes only to the secret ${name} of ${where} and is never shown again, also not to ${v.stepsBy ? "an" : "your"} AI.</p>
 `
     : ""
-}${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
-<form method="post">
-<input type="password" name="value" aria-label="Value of ${name}" placeholder="Value" autocomplete="off" autocapitalize="off" spellcheck="false" required autofocus>
-<button type="submit">Save</button>
-</form>
+}${errorBox(v.error)}
+${field(name)}
 <p class="can">Works once, for ${left} more minute${left === 1 ? "" : "s"}. Nobody can read it back: apps and agents use it by name.</p>`
   );
 }
 
-/** Not signed in, or not as the owner: no form, a sign-in link that comes
- *  back here (?signin=1 starts Google's sign-in). */
-export function secretSignInHTML(v: { companyName: string; signedInAs?: string }): string {
+/** Characters that aren't seen or turn the text around, out of a name that a
+ *  stranger reads (as cleanInstructions does for the steps) */
+const plainName = (s: string) => s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").replace(/\s+/g, " ").trim().slice(0, 100);
+
+/** An open link's page: whoever has it needn't have an account, and we can't
+ *  vouch for who sent it. So: where the key goes, who can use it then, and
+ *  only when they know the sender. Nobody's address, nothing about other
+ *  secrets or whether one exists. */
+export function openSecretFormHTML(v: { name: string; companyName: string; level?: string; minutesLeft: number; instructions?: string; error?: string }): string {
+  const name = escapeHtml(v.name);
+  const company = escapeHtml(plainName(v.companyName) || "a company");
+  const left = Math.max(1, v.minutesLeft);
+  const time = left >= 120 ? `${Math.floor(left / 60)} more hours` : `${left} more minute${left === 1 ? "" : "s"}`;
+  const steps = v.instructions ? instructionsHTML(v.instructions) : "";
+  return page(
+    `Secret ${v.name}`,
+    `<h1 class="name">${name}</h1>
+<p class="muted">A secret for ${v.level ? `${escapeHtml(v.level)} of ` : ""}<strong>${company}</strong></p>
+<div class="box">The key you paste goes to <strong>${company}</strong>: its team and apps can then use it. Continue only if you know who sent you this link.</div>
+${steps ? stepsBox("From whoever made this link", steps) + "\n" : ""}${errorBox(v.error)}
+${field(name)}
+<p class="can">Works once, for ${time}. Nobody can read the key back here.</p>`
+  );
+}
+
+/** Not signed in, or not as someone who may use the link: no form, a
+ *  sign-in link that comes back here (?signin=1 starts Google's sign-in).
+ *  who: whom it takes: the owner (an account secret), the owner and admins,
+ *  or also the member who made it. */
+export function secretSignInHTML(v: { companyName: string; who: "owner" | "admin" | "member"; signedInAs?: string }): string {
+  const company = escapeHtml(v.companyName);
+  const as = v.who === "owner" ? `as the owner of ${company}` : `as the owner or an admin of ${company}${v.who === "member" ? ", or with the account whose AI made this link," : ""}`;
   return page(
     "Sign in",
     `<h1>Sign in</h1>
-<p class="can">Sign in as the owner of ${escapeHtml(v.companyName)} to add this secret.${v.signedInAs ? ` You're signed in as ${escapeHtml(v.signedInAs)}.` : ""}</p>
+<p class="can">Sign in ${as} to add this secret.${v.signedInAs ? ` You're signed in as ${escapeHtml(v.signedInAs)}.` : ""}</p>
 <p class="can"><a href="?signin=1">Sign in</a></p>`
   );
 }
