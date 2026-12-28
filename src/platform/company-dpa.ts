@@ -27,6 +27,7 @@
 // cron), without the privacy contact. An account deleted: its acceptances
 // stay with the company, without who (account.ts). Not in audit.ts: that
 // one is in the Worker's first part (app-part).
+import { getIdentity } from "./company-identity";
 import dpaPageHTML from "../../public/dpa.html";
 import { DPA_LABEL, dpaVersionOf, type DpaAcceptance, type DpaDetails } from "./company-dpa-text";
 import { recordAudit, type AuditActorKind } from "./audit";
@@ -104,6 +105,15 @@ export async function lastDpa(db: D1Database, companyId: string): Promise<DpaAcc
     if (isMissing(e)) return null;
     throw e;
   }
+}
+
+/** What the form asks, from the company's own saved details (company-identity.ts);
+ *  null: none. Never another company's: this is accepted for this business. */
+export async function savedDetails(db: D1Database, companyId: string): Promise<DpaDetails | null> {
+  const i = await getIdentity(db, companyId);
+  if (!i || i.sameAs) return null;
+  const address = [i.street, [i.postalCode, i.city].filter(Boolean).join(" "), i.state, i.country].filter(Boolean).join(", ");
+  return { legalName: i.organization || i.name || "", regNo: i.registrationNumber || "", address, contactEmail: null };
 }
 
 /** Accept the DPA for the company (the caller checked: the owner or an

@@ -18,6 +18,7 @@
 // deleted, without the privacy contact, then pruned.
 // The real worker (src/worker.ts) with D1 on Node's SQLite and a fake
 // company DO, as in subprocessors-test.ts.
+import { saveIdentity } from "../src/platform/company-identity";
 import { pruneRetention } from "../src/platform/retention-list";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -186,6 +187,20 @@ await test("before migration 0156: not available, nothing written; the company p
 });
 
 main.exec(readFileSync(join(ROOT, "migrations/0156_company_dpa.sql"), "utf8"));
+
+await test("the saved details fill the form in for the owner only, and only this company's own; nothing is accepted by that", async () => {
+  const pageOf = async (who: string, slug: string) => (await call(`${ORIGIN}/dashboard/${slug}`, { headers: { cookie: await sessionCookie(who) } })).text();
+  for (const f of readdirSync(MIGRATIONS).filter((f) => f.startsWith("0214"))) main.exec(readFileSync(join(MIGRATIONS, f), "utf8"));
+  assert.ok(await saveIdentity(DB, "c1", { name: "Ada Example", organization: "Acme Care B.V.", email: "owner@example.com", phone: "+31612345678", street: "Damrak 1", city: "Amsterdam", postalCode: "1012 LG", state: "Noord-Holland", country: "NL", registrationNumber: "12345678" }, "page"));
+  const owner = await pageOf("u1", "acme");
+  for (const s of ['name="legalName" value="Acme Care B.V."', 'name="regNo" value="12345678"', 'name="address" value="Damrak 1, 1012 LG Amsterdam, Noord-Holland, NL"', '<input type="checkbox" name="accept" required>']) assert.ok(owner.includes(s), s);
+  const admin = await pageOf("u2", "acme");
+  assert.ok(admin.includes('name="legalName" value=""') && !admin.includes("Damrak"), "an admin: an empty form, as before");
+  const other = await pageOf("u1", "beta");
+  assert.ok(other.includes('name="legalName" value=""') && !other.includes("Damrak"), "their other company: not Acme's details");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_dpa`)[0].n, 0, "nothing accepted");
+  main.exec(`DELETE FROM company_identity`);
+});
 
 await test("the card: a member, a stranger and a cross-site post can't accept; the tick and the fields are checked", async () => {
   assert.equal((await accept("u3")).status, 404, "a member");

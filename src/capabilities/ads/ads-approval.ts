@@ -9,6 +9,7 @@
 // card's action refuses an approval without that record; the confirmation
 // email goes to the owner at approval (a durable medium with the
 // withdrawal information and the model form).
+import { FORM_COLORS, FORM_CSS } from "../../mcp/pages/form-page";
 import type { Env } from "../../platform/types";
 import type { Look } from "../../platform/email-layout";
 import { escapeHtml } from "../../platform/types";
@@ -179,32 +180,34 @@ export async function sendApprovalEmail(env: Pick<Env, "DB"> & { RESEND_API_KEY?
 
 /** The confirm page (CSP allows no script: the browser's own `required` keeps Confirm until the boxes are ticked; the server checks again). */
 export function adsApprovalPageHTML(page: (title: string, body: string) => string, v: AdsApprovalView, action: string): string {
-  const row = (k: string, val: string) => `<li><strong>${escapeHtml(k)}:</strong> ${escapeHtml(val)}</li>`;
+  const row = (k: string, val: string) => `<dt>${escapeHtml(k)}:</dt> <dd>${escapeHtml(val)}</dd>`;
+  const look = (title: string, body: string) => page(title, `<style>${FORM_COLORS}${FORM_CSS}
+.form section>p:last-child{margin-bottom:0}.form section>ul{margin:4px 0 12px}</style><div class="form">${body}</div>`);
   const decl = declarationLines(v.advertiser || v.companyName, v)
     .map((d) => `<li>${escapeHtml(d)}</li>`)
     .join("");
-  if (v.refused) return page("Not available", `<h1>Not available</h1><p class="muted">${escapeHtml(v.refused)}</p>`);
-  return page(
+  if (v.refused) return look("Not available", `<h1>Not available</h1><p class="lead">${escapeHtml(v.refused)}</p>`);
+  return look(
     "Approve this ad campaign",
     `<h1>Approve this ad campaign</h1>
-<p class="muted">Made by your AI for ${escapeHtml(v.companyName)}. Check every line: you approve exactly this.</p>
-<p><strong>${escapeHtml(v.title)}</strong></p>
-<ul class="gone">${v.rows.map(([k, val]) => row(k, val)).join("")}</ul>
-<div class="box"><p><strong>Seller:</strong> ${escapeHtml(ADS_SELLER.name)} (KvK ${escapeHtml(ADS_SELLER.kvk)}), the Netherlands. We buy the ads from ${escapeHtml(v.network)} in our own name and run them on our own ad account.</p>
+<p class="lead">Made by your AI for ${escapeHtml(v.companyName)}. Check every line: you approve exactly this.</p>
+<section><div class="top"><h2>${escapeHtml(v.title)}</h2></div>
+<dl>${v.rows.map(([k, val]) => row(k, val)).join("")}</dl></section>
+<div class="say"><p><strong>Seller:</strong> ${escapeHtml(ADS_SELLER.name)} (KvK ${escapeHtml(ADS_SELLER.kvk)}), the Netherlands. We buy the ads from ${escapeHtml(v.network)} in our own name and run them on our own ad account.</p>
 <p><strong>Price:</strong> what ${escapeHtml(v.network)} charges us + ${ADS_FEE_BPS / 100}%, at most <strong>${escapeHtml(v.capUsd)} in total</strong>. Nothing is added for VAT: where it applies, you paid it when you bought the credit. We set ${escapeHtml(v.capUsd)} aside from your balance now. What the campaign doesn't use comes back to your balance after it ends. With auto-recharge on, your card is charged as usual when your balance gets low. You can pause or stop it at any time.</p>
 <p><strong>Shown on each ad:</strong> for <strong>${escapeHtml(v.advertiser)}</strong> · paid for by <strong>${escapeHtml(ADS_SELLER.name)}</strong>. The ad, these names and its targeting are published in the network's public ad library until at least a year after the ad last runs.</p></div>
 <form method="post" action="${escapeHtml(action)}">
 <input type="hidden" name="status" value="${escapeHtml(statusKey(v))}">
-<p><label><input type="checkbox" name="declare" value="yes" required> <strong>I declare that:</strong></label></p>
+<section><label class="yes"><input type="checkbox" name="declare" value="yes" required> <strong>I declare that:</strong></label>
 <ul>${decl}</ul>
-<p class="muted">The <a href="/terms">Ads terms</a> apply.</p>
+<p class="note">The <a href="/terms">Ads terms</a> apply.</p></section>
 ${
   v.consumer
-    ? `<p><label><input type="checkbox" name="start_now" value="yes" required> ${escapeHtml(consumerText())}</label> <a href="/terms">How to withdraw</a></p>`
+    ? `<section><label class="yes"><input type="checkbox" name="start_now" value="yes" required> ${escapeHtml(consumerText())}</label> <p class="note after"><a href="/terms">How to withdraw</a></p></section>`
     : ""
 }
-<div class="actions"><button type="submit" name="decision" value="approve" class="primary">Confirm and pay up to ${escapeHtml(v.capUsd)}</button><button type="submit" name="decision" value="reject" formnovalidate>Reject</button></div>
-${v.consumer ? "" : `<p class="muted">Confirming says that you act for your business. Working with a third party on Google Ads: <a href="${GOOGLE_THIRD_PARTY_GUIDE}">Google's guide</a>.</p>`}
+<div class="acts"><button type="submit" name="decision" value="approve">Confirm and pay up to ${escapeHtml(v.capUsd)}</button><button type="submit" class="quiet" name="decision" value="reject" formnovalidate>Reject</button></div>
+${v.consumer ? "" : `<p class="note">Confirming says that you act for your business. Working with a third party on Google Ads: <a href="${GOOGLE_THIRD_PARTY_GUIDE}">Google's guide</a>.</p>`}
 </form>`
   );
 }

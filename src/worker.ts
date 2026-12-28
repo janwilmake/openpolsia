@@ -129,7 +129,7 @@ import { handleAttest } from "./mcp/attest";
 import { handleOutsideEu } from "./platform/outside-eu-page";
 import { OUTSIDE_EU_PATH, outsideEuState } from "./platform/outside-eu";
 import { ATTEST_PATH, PHONE_KEY_NOT_REPLACED, customerDataCard, setCustomerData } from "./platform/customer-data";
-import { acceptDpa, dpaChanged, dpaCopyHTML, dpaInput, dpaPath, dpaText, lastDpa } from "./platform/company-dpa";
+import { acceptDpa, dpaChanged, dpaCopyHTML, dpaInput, dpaPath, dpaText, lastDpa, savedDetails } from "./platform/company-dpa";
 import { handleBillingPage, handleTokenLink, TOKEN_LINK_PATH } from "./mcp/mcp-account";
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
 import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink, sendHeldInvites } from "./mcp/mcp-members";
@@ -1374,9 +1374,10 @@ const worker = {
         // Their Claude team, in by itself (claude-org.ts): admins and the owner;
         // also while it is off, when "Only our organisation's AI" (ai-access.ts) is on: its switch is there
         const autoConnect = company.role !== "member" && (autoConnectFor(env, company.id) || (await aiManaged(env.DB, company.id).catch(() => false))) ? await autoConnectView(env.DB, company.id).catch(() => null) : null;
-        // The DPA accepted for it (company-dpa.ts): the form for admins and the owner, the state for everyone
-        const dpa = await Promise.all([lastDpa(env.DB, company.id), dpaText(env)])
-          .then(([last, now]) => ({ last, changed: dpaChanged(last, now) }))
+        // The DPA accepted for it (company-dpa.ts): the form for admins and the owner, the state for
+        // everyone. The saved details fill it in for the owner only: they can be a person's home address
+        const dpa = await Promise.all([lastDpa(env.DB, company.id), dpaText(env), company.role === "owner" ? savedDetails(env.DB, company.id) : null])
+          .then(([last, now, saved]) => ({ last, changed: dpaChanged(last, now), saved }))
           .catch(() => null);
         // Its one next step (founder-step.ts) and its setup plan (setup-plan.ts), for the owner: the
         // Setup card, with the Next line above it for a step that guards the plan, in the AI they used last
