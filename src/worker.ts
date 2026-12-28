@@ -126,6 +126,7 @@ import { connectedClients, connectedSince } from "./mcp/mcp-clients";
 import { handleMcpOAuth, listUserGrants, MAX_GRANTS_PER_USER, revokeGrant, pruneMcpAuth } from "./mcp/mcp-oauth";
 import { isMcpPath, MCP_LATEST_PATH } from "./mcp/mcp-paths";
 import { handleAttest } from "./mcp/attest";
+import { toAsk, toConfirmOr } from "./platform/ai-confirm";
 import { handleOutsideEu } from "./platform/outside-eu-page";
 import { OUTSIDE_EU_PATH, outsideEuState } from "./platform/outside-eu";
 import { ATTEST_PATH, PHONE_KEY_NOT_REPLACED, customerDataCard, setCustomerData } from "./platform/customer-data";
@@ -1370,6 +1371,8 @@ const worker = {
         }
         // The switch "This company holds customer data" (customer-data.ts): admins and the owner
         const customerData = company.role === "owner" || company.role === "admin" ? await customerDataCard(env.DB, company.id).catch(() => null) : null;
+        // Their own AI connections still to confirm for it (ai-confirm.ts)
+        const [confirmAI] = await toConfirmOr(env, session.user.id, company.id);
         // An EU company: its services outside the EU, off until the founder's yes (outside-eu.ts)
         const outsideEu = await outsideEuState(env.DB, company.id)
           .then((s) => (s.eu ? { on: s.on, at: s.at } : null))
@@ -1396,9 +1399,9 @@ const worker = {
         // Its one next step (founder-step.ts) and its setup plan (setup-plan.ts), for the owner: the
         // Setup card, with the Next line above it for a step that guards the plan, in the AI they used last
         const [step, clients, setup] = company.role === "owner" ? await Promise.all([dashboardStep(env, session.user.id, Date.now(), company.id), connectedClients(env.DB, session.user.id).catch(() => []), planFor(env, { companyId: company.id, object: true, waitMs: PLAN_WAIT_MS })]) : [null, [], null];
-        return html(companyPageHTML({ ...page, notice: movedNotice(url.searchParams), company, step, setup, routines: { clients, lang: langOf(request), phone: isPhone(request) }, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, outsideEu, forward, revenue, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
+        return html(companyPageHTML({ ...page, notice: movedNotice(url.searchParams), company, step, setup, routines: { clients, lang: langOf(request), phone: isPhone(request) }, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, confirmAI, outsideEu, forward, revenue, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
-      const [companies, loose, clients, ideas, last, founder, country, money] = await Promise.all([
+      const [companies, loose, clients, ideas, last, founder, country, money, confirmAI] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),
         looseDomains(env.DB, session.user.id),
         connectedClients(env.DB, session.user.id).catch((e) => {
@@ -1410,7 +1413,9 @@ const worker = {
         dashboardPlace(env, session.user.id),
         stripeCountryFor(env.DB, session.user.id, countryOf(request)),
         // A declined card or no credit left: one line to /billing (billing-cycle.ts)
-        moneyLine(env, session.user.id).catch(() => null)
+        moneyLine(env, session.user.id).catch(() => null),
+        // Companies that wait for their word about their AI (ai-confirm.ts)
+        toConfirmOr(env, session.user.id).then(toAsk)
       ]);
       // Get paid (get-paid.ts): an owner with nothing to buy yet; in the head unless the Next line has it
       const getPaidOn = companies.some((c) => c.role === "owner") && !founder?.milestones.offer;
@@ -1428,7 +1433,7 @@ const worker = {
       const waits = stands === "waiting" && !passing;
       if (waits) ctx.waitUntil(seenWaiting(env, session.user, page.brand, Date.now(), langOf(request)));
       const waiting = waits ? { ...(await waitingView(env.DB, session.user.id)), lang: langOf(request) } : null;
-      return html(dashboardHTML({ ...page, money, companies, loose, passkey, waiting, invites, passing, step: founder?.step ?? null, stepCompany: founder?.company, getPaid: getPaidHere, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
+      return html(dashboardHTML({ ...page, money, confirmAI, companies, loose, passkey, waiting, invites, passing, step: founder?.step ?? null, stepCompany: founder?.company, getPaid: getPaidHere, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
     }
 
     // --- "later" on the dashboard's Next line: that step hidden a few weeks (founder-step.ts) ---

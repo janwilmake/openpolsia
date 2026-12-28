@@ -70,6 +70,8 @@ import { moneyText } from "../../capabilities/payments/money";
 import { AI_ACCESS_LABEL, SHARING_FIRST } from "../ai-access-text";
 import type { AutoConnectView } from "../claude-org";
 import { CUSTOMER_DATA_HINT, CUSTOMER_DATA_LABEL, type CustomerDataCardView } from "../customer-data";
+import type { ToConfirm } from "../ai-confirm";
+import { CONFIRM_CSS, confirmForm, confirmLines } from "./ai-confirm-parts";
 import { OUTSIDE_EU_LABEL, outsideEuPath } from "../outside-eu";
 import { companyPath } from "../company-path";
 import { AGENTS_BUYING_PATH, MANDATE, eurText, mandateText } from "../../capabilities/payments/agent-mandate";
@@ -838,7 +840,7 @@ function passkeyNotice(p: PasskeyLine | undefined): string {
  *  first-run.ts), their open invites, or
  *  nothing to start (passing: told to go back where they came from), else the
  *  signed-in address and Get started; and Use another account. */
-export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; /** A declined card or no credit left (billing-cycle.ts moneyLine) */ money?: MoneyLine | null; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: DashboardInvite[]; passing?: boolean; /** Their one next step (founder-step.ts), and the company it is about */ step?: StepId | null; stepCompany?: string | null; /** Get paid (get-paid.ts): the country Stripe's form opens for; head: its button in the head (not when the Next line has it) */ getPaid?: { country: PayCountry | null; head: boolean; /** the form becomes their Stripe for all companies they run alone */ forAll?: boolean } }): string {
+export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; /** Companies that wait for the person's word about their AI (ai-confirm.ts toAsk) */ confirmAI?: ToConfirm[]; /** A declined card or no credit left (billing-cycle.ts moneyLine) */ money?: MoneyLine | null; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: DashboardInvite[]; passing?: boolean; /** Their one next step (founder-step.ts), and the company it is about */ step?: StepId | null; stepCompany?: string | null; /** Get paid (get-paid.ts): the country Stripe's form opens for; head: its button in the head (not when the Next line has it) */ getPaid?: { country: PayCountry | null; head: boolean; /** the form becomes their Stripe for all companies they run alone */ forAll?: boolean } }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const n = i.companies.length;
   // Bought for a company that was deleted: nowhere else to see
@@ -861,7 +863,7 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
   const toAI = !!next && !!step?.button && "say" in step.button;
   const who = `<span class="muted">Signed in as <strong>${escapeHtml(i.email)}</strong>.</span>${otherAccount}`;
   const body = n
-    ? `${lines(i.notice, i.terms)}${moneyLineHTML(i.money)}${passkey}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.getPaid?.head ? GET_PAID_BUTTON : ""}${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div>${i.getPaid?.head ? getPaidLines(i.getPaid.country, i.getPaid.forAll) : ""}</div>
+    ? `${lines(i.notice, i.terms)}${confirmLines(i.confirmAI ?? [])}${moneyLineHTML(i.money)}${passkey}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.getPaid?.head ? GET_PAID_BUTTON : ""}${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div>${i.getPaid?.head ? getPaidLines(i.getPaid.country, i.getPaid.forAll) : ""}</div>
 ${ROUTINES_LINE}${next}<div class="card" data-me="${escapeHtml(i.me?.id || "")}">${i.companies.some(depthOf) ? `<script>${TREE_SCRIPT}</script>` : ""}<ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>${loose}`
     : i.waiting
     ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}${interviewCard(i.waiting.lang, brand.name)}
@@ -902,15 +904,16 @@ function secretsCard(companyId: string, v: SecretsCardView): string {
 }
 
 /** The switch "This company holds customer data" (customer-data.ts), for
- *  the owner and admins: on or off, what it turns off, who confirmed their AI. */
-function customerDataCard(companyId: string, v: CustomerDataCardView): string {
+ *  the owner and admins: on or off, what it turns off, who confirmed their AI.
+ *  confirm: the viewer's own connections still to confirm (ai-confirm.ts). */
+function customerDataCard(companyId: string, v: CustomerDataCardView, confirm = ""): string {
   const off = v.off.length ? `<li><span class="name muted">Off while on: ${escapeHtml(v.off.join("; "))}.</span></li>` : "";
   const who = v.on
     ? v.attested.length
       ? v.attested.map((a) => `<li><span class="name">${escapeHtml(a.email || "someone who left")}</span><span class="end">${escapeHtml(a.client || "AI app")} · ${escapeHtml(a.at.slice(0, 10))}, until ${escapeHtml(a.until.slice(0, 10))}</span></li>`).join("")
       : `<li><span class="muted">No AI confirmed yet: every AI is refused here until its user confirms.</span></li>`
     : "";
-  return `<div class="card" id="customer-data" data-company="${escapeHtml(companyId)}"><h2>Customer data</h2><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="customer-data-line"${v.on ? " checked" : ""} onchange="customerData(this)">${escapeHtml(CUSTOMER_DATA_LABEL)}</label><span class="hint" id="customer-data-line">${escapeHtml(CUSTOMER_DATA_HINT)}</span></div><ul class="rows">${off}${who}</ul></div>`;
+  return `<div class="card" id="customer-data" data-company="${escapeHtml(companyId)}"><h2>Customer data</h2><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="customer-data-line"${v.on ? " checked" : ""} onchange="customerData(this)">${escapeHtml(CUSTOMER_DATA_LABEL)}</label><span class="hint" id="customer-data-line">${escapeHtml(CUSTOMER_DATA_HINT)}</span></div>${confirm}<ul class="rows">${off}${who}</ul></div>`;
 }
 
 /** "Let your Claude team in automatically" (claude-org.ts), for the owner and
@@ -1069,7 +1072,7 @@ const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escape
  *  forward: its email also goes to the owner's own mailbox, for the owner.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** An EU company's services outside the EU (outside-eu.ts) */ outsideEu?: { on: boolean; at: string | null } | null; dpa?: { last: DpaAcceptance | null; changed: boolean; /** The company's own saved details, for the owner only: fill in the form */ saved?: DpaDetails | null } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton; /** Its setup plan (setup-plan.ts planFor), the owner's; null: not read in time */ setup?: { rows: PlanRow[]; hidden: Record<string, string> } | null }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** The viewer's AI connections still to confirm here (ai-confirm.ts) */ confirmAI?: ToConfirm | null; /** An EU company's services outside the EU (outside-eu.ts) */ outsideEu?: { on: boolean; at: string | null } | null; dpa?: { last: DpaAcceptance | null; changed: boolean; /** The company's own saved details, for the owner only: fill in the form */ saved?: DpaDetails | null } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton; /** Its setup plan (setup-plan.ts planFor), the owner's; null: not read in time */ setup?: { rows: PlanRow[]; hidden: Record<string, string> } | null }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   // (orders without Stripe: the way to Stripe for a business in another country stays, as on the list)
@@ -1096,9 +1099,11 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
     // Someone in the team who may pay for it, or does (/pay: payer-routes.ts)
     i.pay ? `<a href="/pay/${encodeURIComponent(c.id)}">${i.pay === "pays" ? "You pay for it" : "Pay for it"}</a>` : ""
   ].filter(Boolean);
+  // Their own AI still to confirm for a company that holds customer data: in that card; a member, who doesn't see it: a card
+  const confirm = i.confirmAI ? `<h2>Confirm your AI</h2>${confirmForm(i.confirmAI, { back: "company" })}` : "";
   const body = `${lines(i.notice, i.terms)}<p class="crumb"><a href="/dashboard">Companies</a> /</p>
 <div class="head"><h1>${escapeHtml(c.name)}${euMark(c.eu)}</h1>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</div>
-${next || card ? ROUTINES_LINE + next + card : ""}<div class="card"><h2>Addresses</h2><ul class="rows adr">${own}${c.parked
+${confirm && !(admin && i.customerData) ? `<div class="card" id="confirm-ai">${confirm}</div>` : ""}${next || card ? ROUTINES_LINE + next + card : ""}<div class="card"><h2>Addresses</h2><ul class="rows adr">${own}${c.parked
     .map((p) => `<li><span class="name">${escapeHtml(p.domain)}</span><span class="end">parked${p.ends ? ` · ${parkedWhen(p)}` : ""}</span></li>`)
     .join("")}${c.site?.live ? `<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li>` : ""}<li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li>${
     i.forward ? `<li><label class="sw fwd"><input type="checkbox" role="switch" data-company="${escapeHtml(c.id)}"${i.forward.on ? " checked" : ""} onchange="ownerMail(this)"><span>Forward to ${escapeHtml(i.forward.to)}</span></label></li>` : ""
@@ -1112,10 +1117,10 @@ ${next || card ? ROUTINES_LINE + next + card : ""}<div class="card"><h2>Addresse
       : ""
   }${
     c.repos.length ? `<div class="card"><h2>Repos</h2><ul class="rows">${c.repos.map((r) => `<li><span class="name">${extUrl(r.url)}</span></li>`).join("")}</ul></div>` : ""
-  }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${admin && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.outsideEu ? outsideEuRow(c.id, i.outsideEu, c.role) : ""}${i.dpa ? dpaCard(c, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null, i.dpa.saved ?? null) : ""}${
+  }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${admin && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData, confirm) : ""}${i.outsideEu ? outsideEuRow(c.id, i.outsideEu, c.role) : ""}${i.dpa ? dpaCard(c, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null, i.dpa.saved ?? null) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
-  return shell({ title: c.name, css: !i.dpa ? "" : admin ? FORM_DASHBOARD + FORM_CSS + DPA_CSS : DPA_CSS, brand, current: "companies", email: i.email, me: i.me, body, scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", i.forward ? OWNER_MAIL_SCRIPT : "", i.revenue?.owner ? REVENUE_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next || card ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
+  return shell({ title: c.name, css: (!i.dpa ? "" : admin ? FORM_DASHBOARD + FORM_CSS + DPA_CSS : DPA_CSS) + (confirm ? CONFIRM_CSS : ""), brand, current: "companies", email: i.email, me: i.me, body, scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", i.forward ? OWNER_MAIL_SCRIPT : "", i.revenue?.owner ? REVENUE_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next || card ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
 }
 
 /** The Team card, for the owner and admins: who is in and the open invites

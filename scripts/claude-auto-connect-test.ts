@@ -874,8 +874,25 @@ await test("a company that holds customer data: the owner ticks the DPA sentence
   await new Promise((r) => setTimeout(r, 10));
   const stopped = await tool(await token("new.person@acme-care.com"), "whoami");
   assert.match(stopped.data.attestUrl, /\/attest\/c1\?grant=/);
-  await turnOn(true);
-  assert.equal((await tool(await token("new.person@acme-care.com"), "whoami")).isError, false);
+  // The owner's one tick for everyone, where the sign-in lies in the past (ai-confirm.ts): on their page, theirs only
+  const tok2 = await token("new.person@acme-care.com");
+  const tid = q(`SELECT id FROM claude_org_trust WHERE off_at IS NULL AND company_id = 'c1'`)[0].id;
+  const attest = async (user: string, body?: string) => call(`${ORIGIN}/attest/c1`, body === undefined ? { headers: { cookie: await sessionCookie(user) } } : post(await sessionCookie(user), body));
+  assert.ok(!(await (await attest("u2")).text()).includes(tid), "not an admin's to give");
+  await attest("u2", `trust=${tid}`);
+  assert.equal((await tool(tok2, "whoami")).isError, true);
+  const asked = await (await attest("u1")).text();
+  assert.ok(asked.includes(`name="trust" value="${tid}"`) && asked.includes("Everyone in your Claude organisation at acme-care.com"));
+  assert.match(await (await call(`${ORIGIN}/dashboard`, { headers: { cookie: await sessionCookie("u1") } })).text(), /href="\/attest\/c1">Confirm yours/);
+  assert.match(await (await attest("u1", `trust=${tid}`)).text(), /<h1>Confirmed<\/h1>/);
+  assert.equal((await tool(tok2, "whoami")).isError, false, "works at once, without a new sign-in");
+  assert.equal((await tool(await token("new.person@acme-care.com"), "whoami")).isError, false, "and with the next token");
+  assert.ok(q(`SELECT 1 FROM company_audit WHERE company_id = 'c1' AND action = 'ai.attest' AND actor_id = 'u1' AND detail LIKE 'Claude organisation at acme-care.com%'`).length);
+  // A company that takes only its organisation's AI is asked this too
+  run(`UPDATE claude_org_trust SET attested_at = NULL WHERE id = ?`, tid);
+  run(`UPDATE "company" SET ai_access = 'managed' WHERE id = 'c1'`);
+  assert.ok((await (await attest("u1")).text()).includes(tid));
+  run(`UPDATE "company" SET ai_access = NULL WHERE id = 'c1'`);
   await setCustomerData(DB, "c1", false, { kind: "user", userId: "u1" });
 });
 

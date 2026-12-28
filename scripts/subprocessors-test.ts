@@ -12,7 +12,7 @@
 // activity); the attestation: a connection refused on that company until
 // its person ticks the sentence on the link (theirs only, in the team,
 // signed in), other companies untouched, 180 days, again after the switch
-// is turned on anew; the Allow page's boxes; who confirmed, for admins.
+// is turned on anew; who confirmed, for admins.
 // The review of #654: account tools naming such a company (move, delete,
 // activate, switch, restore), daily ideas and startIdea,
 // inbound forwarding, the phone key, the sign-in link checked against the
@@ -437,7 +437,7 @@ await test("a connection is refused on that company, every call, until its perso
   const before = doCalls.length;
   const r = await tool(owner.token, "whoami", { company: "acme" });
   assert.equal(r.isError, true);
-  assert.match(r.data.error, /Acme Care holds customer data/);
+  assert.match(r.data.error, /^Nothing was done: Acme Care only works with AI accounts covered by a data processing agreement/);
   assert.equal(r.data.attestUrl, `${ORIGIN}/attest/c1?grant=${owner.grant}`);
   assert.equal(doCalls.length, before, "nothing reached the company");
   assert.equal((await tool(owner.token, "listFiles", { company: "acme" })).isError, true, "reads too");
@@ -520,17 +520,7 @@ await test("updateCompany customerData: the owner's or an admin's AI, alone; a m
   assert.equal(await requireDpa(DB, "c1", "twilio"), null);
 });
 
-await test("the Allow page: one box per company of theirs that holds customer data, the sentence and that it is their word", () => {
-  const html = consentPageHTML(
-    { clientName: "Claude", redirectHost: "claude.ai", hidden: {}, account: { email: "kim@example.com", lang: "en", other: "/sign-in" }, attest: [{ id: "c1", text: attestText("Acme Care") }], attestNote: "We can't check which plan your AI account is on: this is your word." },
-    DEFAULT_BRAND
-  );
-  assert.ok(html.includes('type="checkbox" name="attest" value="c1"'));
-  assert.ok(html.includes("covered by a data processing agreement with Acme Care"));
-  assert.ok(html.includes("this is your word"));
-  const none = consentPageHTML({ clientName: "Claude", redirectHost: "claude.ai", hidden: {}, account: { email: "kim@example.com", lang: "en", other: "/sign-in" } }, DEFAULT_BRAND);
-  assert.ok(!none.includes('name="attest"'));
-});
+// The Allow page's question, and every way to confirm after the sign-in: ai-confirm-test.ts
 
 await test("the Allow page for ChatGPT: no refunds, adding of keys or buying named as something it can do; every other app's page as it was", () => {
   const page = (chatgpt?: boolean) => consentPageHTML({ clientName: "ChatGPT", redirectHost: "chatgpt.com", hidden: {}, account: { email: "kim@example.com", lang: "en", other: "/sign-in" }, chatgpt }, DEFAULT_BRAND);

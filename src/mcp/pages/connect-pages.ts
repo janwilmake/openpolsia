@@ -103,11 +103,40 @@ export interface ConsentView {
   error?: string;
   /** ChatGPT (allowPageIsChatGpt): what it can do is less */
   chatgpt?: boolean;
-  /** Their companies that hold customer data (customer-data.ts): one box
-   *  each, the sentence to tick; unticked, this AI is refused there */
-  attest?: { id: string; text: string }[];
-  /** Under the boxes: it is their word */
+  /** Their companies that hold customer data (customer-data.ts): for each a
+   *  choice, nothing chosen beforehand: confirm the sentence, or leave it
+   *  out (this AI is refused there). None: the page is without any of it */
+  attest?: { id: string; name: string; text: string }[];
+  /** Under them: it is their word */
   attestNote?: string;
+}
+
+/** The choice's field on the form, with the company's id behind it: "yes" or "no" */
+export const DPA_FIELD = "dpa:";
+const DPA_CSS = `.dpa{border:2px solid var(--forest);border-radius:16px;padding:16px 18px;margin:20px 0}
+.dpa h2{font:700 20px/1.25 var(--serif);margin-bottom:6px;overflow-wrap:anywhere}
+.dpa fieldset{border:0;padding:0;margin:14px 0 0;min-width:0}
+.dpa legend{font-weight:600;padding:0 0 8px;overflow-wrap:anywhere}
+.dpa label{display:flex;gap:12px;align-items:flex-start;border:1px solid var(--rule);border-radius:12px;background:var(--card);color:var(--ink);padding:12px 14px;margin-bottom:8px;cursor:pointer;overflow-wrap:anywhere}
+.dpa label:hover,.dpa label:has(:checked){border-color:var(--forest)}
+.dpa label:has(:checked){background:var(--leaf)}
+.dpa label span{min-width:0}
+.dpa input{width:20px;height:20px;margin:1px 0 0;flex:none;accent-color:var(--forest)}
+.dpa small{display:block;font-size:14px;color:var(--muted)}
+.dpa .note{margin:12px 0 0}
+`;
+
+/** For each company that holds customer data: confirm, or leave it out */
+function dpaHTML(list: NonNullable<ConsentView["attest"]>, note: string): string {
+  const one = list.length === 1;
+  const choice = (id: string, value: "yes" | "no", title: string, text: string) =>
+    `<label><input type="radio" name="${esc(DPA_FIELD + id)}" value="${value}" required><span><b>${title}</b><small>${esc(text)}</small></span></label>`;
+  return `<div class="dpa"><h2>${one ? `Use this app with ${esc(list[0].name)}?` : "Use this app with these companies?"}</h2>
+<p>${one ? "It only works" : "They only work"} with AI accounts covered by a data processing agreement (DPA).</p>${list
+    .map(
+      (c) => `<fieldset${one ? ` aria-label="${esc(c.name)}"` : ""}>${one ? "" : `<legend>${esc(c.name)}</legend>`}${choice(c.id, "yes", "Confirm", c.text)}${choice(c.id, "no", "Leave it out", `This app gets no data of ${c.name}. The rest works, and you can confirm later.`)}</fieldset>`
+    )
+    .join("")}<p class="note">${esc(note)} It counts 180 days.</p></div>`;
 }
 
 /** brand: the host's (brand.ts), for the name at the top; the
@@ -118,6 +147,7 @@ export function consentPageHTML(v: ConsentView, brand: Brand): string {
   const list = (items: string[]) => `<ul class="can">${items.map((i) => `<li>${esc(i)}</li>`).join("")}</ul>`;
   const access = v.chatgpt ? CHATGPT_ACCESS : { short: ACCESS_SHORT, items: ACCESS_ITEMS, note: ACCESS_NOTE };
   const title = `Connect ${v.clientName}`;
+  const asks = v.attest?.length ? v.attest : null;
   const s = stringsOf(v.account.lang);
   const as = `<p class="as" lang="${langTag(v.account.lang)}"><span>${esc(fill(s.signIn.signedInAs, { email: v.account.email }))}</span><a href="${esc(v.account.other)}">${esc(s.invite.other)}</a></p>`;
   return shell(
@@ -131,10 +161,8 @@ ${v.error ? `<div class="box" role="alert">${esc(v.error)}</div>` : ""}
 <p>${esc(ACCESS_INTRO)}</p>${list(access.short)}
 <details><summary>Everything it can do</summary>${list(access.items)}</details>
 <p class="note">${access.note.map(esc).join("<br>")}</p>
-${formHTML(v.hidden, `${v.attest?.length ? `<div class="box"><p>Your companies that hold customer data work with this app only if you tick their box (you can do it later):</p>${v.attest
-      .map((t) => `<p><label><input type="checkbox" name="attest" value="${esc(t.id)}"> ${esc(t.text)}</label></p>`)
-      .join("")}<p class="note">${esc(v.attestNote || "")}</p></div>` : ""}${as}<button type="submit" name="decision" value="allow" class="btn full">Allow</button><button type="submit" name="decision" value="deny" class="btn plain less full">Cancel</button>`)}
+${formHTML(v.hidden, `${asks ? dpaHTML(asks, v.attestNote || "") : ""}${as}<button type="submit" name="decision" value="allow" class="btn full">Allow</button><button type="submit" name="decision" value="deny" class="btn plain less full"${asks ? " formnovalidate" : ""}>Cancel</button>`)}
 <p class="agree">${CONSENT_AGREE_HTML}</p>`,
-    { still: true, css: CSS, cls: "connect" }
+    { still: true, css: asks ? CSS + DPA_CSS : CSS, cls: "connect" }
   );
 }

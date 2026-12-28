@@ -49,6 +49,7 @@ import { revenueSwitch, revenueUrl } from "../platform/revenue-public";
 import { payersOn } from "../capabilities/payments/payer-of";
 import { reserveDailyLimit } from "../platform/caps";
 import { attestAnswer, attestationMissing } from "../platform/customer-data";
+import { confirmEndsSoon, confirmPath } from "../platform/ai-confirm";
 import { MANAGED_REFUSAL, closedFor, closedTo } from "../platform/ai-access";
 import { burstLimit, isPaidAccount, paidCeiling, payLifts, withinMinute, withoutPayLines } from "../platform/paid-limits";
 import { microsoftOn } from "../platform/types";
@@ -782,11 +783,12 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
     return p && !(await closedHere(p.company)) ? p : null;
   };
   // A company that takes only its own organisation's AI (ai-access.ts), when
-  // this connection isn't one (or that can't be read now): nothing of it in
-  // the instructions (its stage, its setup); its calls are refused below
+  // this connection isn't one, one that holds customer data without this
+  // connection's tick (customer-data.ts), or that can't be read now: nothing
+  // of it in the instructions (its stage, its setup) or the skills lists; its
+  // calls are refused below
   const closedHere = async (company: { id: string } | null): Promise<boolean> => {
-    const no = company ? await attestationMissing(env.DB, grant.id, company.id) : null;
-    return !!no && !("since" in no);
+    return !!company && !!(await attestationMissing(env.DB, grant.id, company.id));
   };
   /** They have companies, all closed to it: never "no company yet" */
   const closedOnly = async (company: { id: string } | null) => !company && (await closedFor(env.DB, grant)).ids.size > 0;
@@ -1199,6 +1201,12 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
           answer = withLine(answer, "yourSocials", sharedLine(state.company.name, shared, issuer));
           await recordFunnel(env.DB, grant.user_id, "socials_shared", { feature: companyId, companyId });
         }
+      }
+      // The tick for a company that holds customer data ends in days: said
+      // before, with the link, not by a refused call then (ai-confirm.ts)
+      if (ok && name === "whoami" && companyId && worked && !auto && !run && !fromView) {
+        const until = await confirmEndsSoon(env.DB, grant.id, companyId);
+        if (until && !(await inRun(env.DB, grant.id))) answer = withLine(answer, "aiConfirmation", `Tell the person in one sentence: their word that this AI account has a data processing agreement with "${worked.name}" counts until ${until}; they give it again, signed in, at ${issuer}${confirmPath(companyId)}`);
       }
       let introHint = false;
       if (ownAI && !run && !fromView && !offered && companyId && !NO_INTRO_HINT.includes(name)) {

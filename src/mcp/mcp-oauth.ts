@@ -72,7 +72,7 @@ import { allowPageIsChatGpt } from "./mcp-chatgpt";
 import { EVAL_CLIENT_ID, STATIC_CLIENT_ID } from "./client-ids";
 import { appOf } from "./mcp-clients";
 import { MCP_PATH, MCP_PATHS, type McpPath } from "./mcp-paths";
-import { consentPageHTML } from "./pages/connect-pages";
+import { DPA_FIELD, consentPageHTML } from "./pages/connect-pages";
 import { oauthErrorPageHTML, CONSENT_HEADERS } from "./pages/mcp-consent";
 import { recordAccepted } from "../platform/terms-versions";
 import { AUTO_CLIENT_ID, ID_JAG_PROFILE, JWT_BEARER, autoConnect, autoConnectOn, isAutoGrant } from "./auto-connect";
@@ -798,11 +798,11 @@ async function pkceMatches(verifier: string | null, challenge: string): Promise<
   return timingSafeEqual(b64url(await sha256(verifier)), challenge);
 }
 
-/** The boxes ticked on the Allow page, stored for the new grant: each one
- *  only while its person is still in that company. */
+/** What was confirmed on the Allow page, stored for the new grant with the
+ *  time of that click: each one only while its person is still in that company. */
 async function storeConsentTicks(db: D1Database, grantId: string, row: { user_id: string; client_name: string; attest?: string | null }): Promise<void> {
   if (!row.attest) return;
-  let list: { c?: unknown; t?: unknown }[];
+  let list: { c?: unknown; t?: unknown; a?: unknown }[];
   try {
     list = JSON.parse(row.attest);
   } catch {
@@ -813,7 +813,7 @@ async function storeConsentTicks(db: D1Database, grantId: string, row: { user_id
   const theirs = new Set((await switchedOnCompanies(db, row.user_id)).map((c) => c.id));
   for (const a of list.slice(0, 50)) {
     if (typeof a?.c !== "string" || typeof a?.t !== "string" || !theirs.has(a.c)) continue;
-    await recordAttestation(db, { companyId: a.c, grantId, userId: row.user_id, email, clientName: row.client_name, text: a.t, via: "consent" });
+    await recordAttestation(db, { companyId: a.c, grantId, userId: row.user_id, email, clientName: row.client_name, text: a.t, via: "consent" }, Number(a.a) || Date.now());
   }
 }
 
@@ -1078,8 +1078,8 @@ async function consentPage(request: Request, env: Env, user: { id: string; email
       // Whose companies: another account may be signed in here than they think
       account: { email: String(user.email || ""), lang: langOf(request), other: `${SIGN_IN_PATH}?next=${encodeURIComponent(connectPath(p))}&switch=1` },
       error: o.error,
-      // Companies that hold customer data (customer-data.ts): one box each
-      attest: (await switchedOnCompanies(env.DB, user.id)).map((c) => ({ id: c.id, text: attestText(c.name) })),
+      // Companies that hold customer data (customer-data.ts): confirm or leave out, for each
+      attest: (await switchedOnCompanies(env.DB, user.id)).map((c) => ({ id: c.id, name: c.name, text: attestText(c.name) })),
       attestNote: ATTEST_NOTE
     },
     brandOfRequest(r)
@@ -1109,6 +1109,12 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
   if ((await activeGrantCount(env.DB, session.user.id)) >= MAX_GRANTS_PER_USER) {
     return consentPage(request, env, session.user, r, p, { error: `You have ${MAX_GRANTS_PER_USER} connected agents. Revoke one under Connected agents (/account#agents) first.` });
   }
+  // Each company that holds customer data needs its answer, confirm or leave
+  // it out (the browser asks it too: required). None for one whose switch went
+  // on while this page was open: the page again, with it
+  const asked = await switchedOnCompanies(env.DB, session.user.id);
+  const answerOf = (id: string) => p.get(DPA_FIELD + id);
+  if (asked.some((c) => !["yes", "no"].includes(answerOf(c.id) ?? ""))) return consentPage(request, env, session.user, r, p, { error: "Choose for each company below: confirm it, or leave it out." });
   if (r.client.kind === "cimd") await storeCimd(env.DB, r.client);
   // Allow sits under "you accept our Terms": the
   // version in force is accepted (terms-versions.ts); never in the way
@@ -1117,12 +1123,10 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
   // (founder-country.ts; the token exchange may come from the client's servers)
   await recordCountry(env.DB, session.user.id, request);
   const code = randomToken("opac_");
-  // The boxes ticked for companies that hold customer data (customer-data.ts),
-  // only theirs with the switch on, with the sentence as shown: stored with
-  // the grant once the code becomes one (token). None ticked: no column
-  // (before migration 0154 too)
-  const ticked = new Set(p.getAll("attest"));
-  const attest = ticked.size ? (await switchedOnCompanies(env.DB, session.user.id)).filter((c) => ticked.has(c.id)).map((c) => ({ c: c.id, t: attestText(c.name) })) : [];
+  // What they confirmed (customer-data.ts), only for theirs with the switch
+  // on, with the sentence as shown and the time: stored with the grant once
+  // the code becomes one (token). Nothing: no column (before migration 0154 too)
+  const attest = asked.filter((c) => answerOf(c.id) === "yes").map((c) => ({ c: c.id, t: attestText(c.name), a: Date.now() }));
   await env.DB.prepare(
     `INSERT INTO mcp_code (code_hash, user_id, company_id, preset, client_id, client_name, redirect_uri, code_challenge, resource, ref, expires_at${attest.length ? ", attest" : ""})
      VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?${attest.length ? ", ?" : ""})`

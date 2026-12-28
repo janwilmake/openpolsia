@@ -5,11 +5,14 @@
 //    (subprocessors.ts requireDpa, at each processor's call site).
 // 2. An AI reads or writes the company only from an account covered by a
 //    DPA with it: each connection (MCP grant) works on the company after
-//    its person ticked, once per company, ATTEST_TEXT. On the Allow page
-//    (one box per such company they are in) or on the link a refused call
-//    gives. Asked again after ATTEST_DAYS, and when the switch is turned on
-//    (ticks from before don't count). We can't check the AI's plan: it is
-//    their word, stored with who, when, the sentence and the client.
+//    its person ticked, once per company, ATTEST_TEXT. At the sign-in: the
+//    Allow page makes them choose for each such company they are in, confirm
+//    or leave it out. Where the sign-in lies in the past: ai-confirm.ts (the
+//    switch's card, the dashboard, after joining, before it runs out). A
+//    refused call's link is only the safety net. Asked again after
+//    ATTEST_DAYS, and when the switch is turned on (ticks from before don't
+//    count). We can't check the AI's plan: it is their word, stored with who,
+//    when, the sentence and the client.
 // 3. Apps with sign-in still read the company's files for the person signed
 //    in (env.COMPANY, app-company.ts): the team deploys them, and its members
 //    attested through the MCP (decided 15 Dec 2026). The hint says so.
@@ -84,9 +87,10 @@ export const attestLink = (origin: string, companyId: string, grantId: string) =
 
 /** A refused call's answer (mcp.ts): what to tell the person, and the link */
 export function attestRefusal(origin: string, company: { id: string; name: string }, grantId: string): { error: string; attestUrl: string } {
+  const attestUrl = attestLink(origin, company.id, grantId);
   return {
-    error: `${company.name} holds customer data: it works only with AI accounts covered by a data processing agreement with it. The person whose connection this is confirms that once for this company, at attestUrl (signed in), then this call works. Nothing was done.`,
-    attestUrl: attestLink(origin, company.id, grantId)
+    error: `Nothing was done: ${company.name} only works with AI accounts covered by a data processing agreement with it, which the person whose connection this is confirms once, signed in, at ${attestUrl}`,
+    attestUrl
   };
 }
 
@@ -112,12 +116,14 @@ export async function recordAttestation(
   await recordAudit(db, { companyId: a.companyId, kind: "user", actorId: a.userId, label: a.email ?? null, via: a.via === "consent" ? "page" : "link", signedIn: "website", action: ATTEST_ACTION, detail: `${a.clientName || "an AI app"}: ${a.text}`.slice(0, 400) });
 }
 
-/** The companies of this user with the switch on: one box each on the Allow page. */
+/** The companies of this user with the switch on: the Allow page asks for
+ *  each. Not one that takes only its own organisation's AI (ai-access.ts): a
+ *  sign-in never reaches it, ticked or not. */
 export async function switchedOnCompanies(db: D1Database, userId: string): Promise<{ id: string; name: string }[]> {
   try {
     const { results } = await db
       .prepare(
-        `SELECT c.id, c.name FROM "company" c WHERE c.customer_data_at IS NOT NULL
+        `SELECT c.id, c.name FROM "company" c WHERE c.customer_data_at IS NOT NULL AND c.ai_access IS NOT 'managed'
            AND (c.user_id = ?1 OR c.id IN (SELECT m.company_id FROM company_member m WHERE m.user_id = ?1)) ORDER BY c.name LIMIT 50`
       )
       .bind(userId)
@@ -125,7 +131,7 @@ export async function switchedOnCompanies(db: D1Database, userId: string): Promi
     return results ?? [];
   } catch (e) {
     if (!isMissing(e)) console.error("switched-on companies not read", String(e).slice(0, 120));
-    // (no company_member before 0072: the owner's own)
+    // (no company_member before 0072, no ai_access before 0187: the owner's own)
     try {
       const { results } = await db.prepare(`SELECT c.id, c.name FROM "company" c WHERE c.customer_data_at IS NOT NULL AND c.user_id = ? ORDER BY c.name LIMIT 50`).bind(userId).all<{ id: string; name: string }>();
       return results ?? [];
