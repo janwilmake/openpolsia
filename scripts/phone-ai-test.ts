@@ -366,7 +366,7 @@ function fakeD1(db: DatabaseSync) {
 
 const AUTH = "test-auth-secret";
 const TOKEN = "subaccount-auth-token-0123456789";
-const world = { heard: ["as heard in the recording"], dropped: [] as string[], ready: { ok: true } as any, asked: 0, spentToday: 0, usageHangs: false, suspended: 0, mails: [] as { subject: string; text: string }[], dialed: [] as URLSearchParams[], refuseDial: false };
+const world = { ran: 0, heard: ["as heard in the recording"], dropped: [] as string[], ready: { ok: true } as any, asked: 0, spentToday: 0, usageHangs: false, suspended: 0, mails: [] as { subject: string; text: string }[], dialed: [] as URLSearchParams[], refuseDial: false };
 globalThis.fetch = (async (input: any, init?: any) => {
   const req = new Request(input, init);
   const url = new URL(req.url);
@@ -680,7 +680,7 @@ async function recipe(ai: (s: string) => string, config = (s: string) => s) {
   const c = fakeCompany();
   const files = new Map<string, string>();
   (c.hosts.exports as any).AppFiles = () => ({ put: async (path: string, body: any) => (files.set(path, await new RealResponse(body).text()), { path }), get: async (path: string) => (files.has(path) ? new RealResponse(files.get(path)) : null), head: async (path: string) => (files.has(path) ? { size: files.get(path)!.length } : null), delete: async (path: string) => files.delete(path) });
-  (c.hosts.exports as any).AppAI = () => ({ run: async (model: string) => (/nova/.test(model) ? { results: { channels: world.heard.map((transcript) => ({ alternatives: [{ transcript }] })) } } : /whisper/.test(model) ? { text: "as heard", transcription_info: { language: "en" } } : { choices: [{ message: { content: "They asked about a website." } }] }) });
+  (c.hosts.exports as any).AppAI = () => ({ run: async (model: string) => (world.ran++, /nova/.test(model) ? { results: { channels: world.heard.map((transcript) => ({ alternatives: [{ transcript }] })) } } : /whisper/.test(model) ? { text: "as heard", transcription_info: { language: "en" } } : { choices: [{ message: { content: "They asked about a website." } }] }) });
   c.workerEnv.FILES = { list: async () => ({ objects: [], truncated: false }), head: async () => null, get: async () => null };
   // The three changes ai.md names
   const guide = readFileSync(join(ROOT, "skills/add-phone/ai.md"), "utf8");
@@ -1058,6 +1058,71 @@ await test("missed: a caller who hangs up while the founder's phone rings is a m
   assert.deepEqual((await a.rows("SELECT status FROM event")).map((r) => r.status), ["missed"]);
   assert.deepEqual(await a.rows("SELECT * FROM ai"), []);
   assert.equal(askOf(await a.hook("/phone/after-dial", { ...IN, CallStatus: "in-progress", DialCallStatus: "no-answer" })).error, undefined, "who stays on the line gets it");
+});
+
+await test("a call the AI made, put through to nobody: the voicemail is from the customer, and its sound is kept, also when Twilio tells of the recording first; deleted, it all goes", async () => {
+  const VM = "RE" + "b".repeat(32);
+  const LEFT = { ...CALLED, RecordingSid: VM, RecordingDuration: "12" };
+  const TOLD = { CallSid: CALLED.CallSid, RecordingSid: VM, RecordingDuration: "12" }; // (no From in this one)
+  const start = async () => {
+    const o = await called();
+    await o.open();
+    await o.a.event({ CallSid: CALLED.CallSid, event: "tool", name: "put_through", args: { who: "the owner", why: "x" } });
+    await o.a.event({ CallSid: CALLED.CallSid, event: "ended", outcome: "app", seconds: 20, transcript: [{ at: 0, who: "caller", text: "A person please" }] });
+    await o.a.hook("/phone/ai-after", { ...CALLED, AiOutcome: "app" });
+    assert.match((await o.a.hook("/phone/after-dial", { ...CALLED, DialCallStatus: "no-answer" })).body, /<Record /);
+    return o.a;
+  };
+  for (const first of ["done", "recorded"] as const) {
+    const a = await start();
+    const steps = [() => a.hook("/phone/voicemail-done", LEFT), () => a.hook("/phone/voicemail-recorded", TOLD)];
+    for (const step of first === "done" ? steps : steps.reverse()) await step(), await later(a, 1), await a.alarm();
+    const vm = (await a.rows("SELECT * FROM event WHERE kind = 'voicemail'")).map((r) => [r.from_number, r.to_number, r.audio, r.written, r.transcript]);
+    assert.deepEqual(vm, [[CALLED.To, CALLED.From, 1, 1, "as heard"]], first);
+    assert.ok([...a.files.values()].includes("sound of " + VM), first);
+    const mails = world.mails.filter((m) => /voicemail/i.test(m.subject));
+    assert.equal(mails.length, 1, first);
+    assert.ok(mails[0].subject.includes(CALLED.To) && !mails[0].subject.includes(CALLED.From), mails[0].subject);
+  }
+  // Deleted before the word on the recording comes
+  const d = await start();
+  await deleted(d, (await d.rows("SELECT id FROM event WHERE kind = 'outbound'"))[0].id);
+  await d.hook("/phone/voicemail-recorded", TOLD);
+  await d.alarm();
+  assert.ok(world.dropped.includes(VM));
+  assert.deepEqual(await d.rows("SELECT * FROM event"), []);
+});
+
+await test("the AI's text comes long after the recording: the call is written out again, with the right speakers; not when a person took over", async () => {
+  const REAL = { CallSid: CALL, RecordingSid: "RE" + "a".repeat(32), RecordingDuration: "42" };
+  for (const person of [false, true]) {
+    const a = await recipe(always, REC);
+    await a.hook("/phone/voice", IN);
+    if (person) await a.hook("/phone/ai-after", { ...IN, AiOutcome: "limit" });
+    await a.hook("/phone/recorded", REAL, "ai=1");
+    for (let i = 0; i < 3; i++) await later(a, 3), await a.alarm();
+    assert.match((await a.rows("SELECT transcript FROM event"))[0].transcript, /as heard in the recording/);
+    const ran = world.ran;
+    await a.event({ event: "ended", outcome: "app", seconds: 40, transcript: [{ at: 0, who: "ai", text: "Hello" }, { at: 2000, who: "caller", text: "A site" }] });
+    await a.alarm();
+    assert.equal(world.ran, ran, "not listened to, and paid, again");
+    const [e] = await a.rows("SELECT * FROM event");
+    const right = /Acme Studio \(AI\): Hello\n\[0:02\] Caller: A site/;
+    assert.equal(right.test(e.transcript), !person);
+    assert.equal([...a.files.entries()].some(([f, text]) => f.endsWith(".md") && right.test(text)), !person);
+    assert.deepEqual([e.audio, world.mails.length], [1, 1], "one email");
+  }
+});
+
+await test("a preview made with an older ai.js: its table gets what is new by itself, and its calls stay", async () => {
+  const a = await recipe(always, REC);
+  await a.hook("/phone/voice", { ...IN, CallSid: "CA" + "7".repeat(32) });
+  const { sql } = [...a.c.facets.storages.entries()].find(([k]: any) => /phone:preview/.test(k))![1] as any;
+  sql.exec("ALTER TABLE ai DROP COLUMN person");
+  a.c.facets.facets.abort("phone:preview", "deployed again");
+  await a.hook("/phone/voice", IN);
+  assert.match((await a.hook("/phone/ai-after", { ...IN, AiOutcome: "limit" })).body, /<Dial/);
+  assert.deepEqual((await a.rows("SELECT person FROM ai ORDER BY person")).map((r) => r.person), [0, 1]);
 });
 
 await test("only a call the AI made puts a number on the list: a caller's result never leaves an empty line there", async () => {

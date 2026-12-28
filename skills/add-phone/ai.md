@@ -169,6 +169,24 @@ export const Calls = (Phone) =>
       );
     }
 
+    // ---------- A call the AI had ----------
+
+    aiOf(sid) {
+      return sid ? this.sql.exec("SELECT * FROM ai WHERE call_sid = ?", sid).toArray()[0] : undefined;
+    }
+    // The call's line on the log page
+    lineOf(sid) {
+      return this.sql.exec("SELECT * FROM event WHERE call_sid = ? AND kind IN ('call', 'outbound')", sid || "").toArray()[0];
+    }
+    aiSet(sid, key, value) {
+      this.sql.exec("UPDATE ai SET " + key + " = ? WHERE call_sid = ?", value, sid);
+    }
+    // Nobody took over a call it made: that voicemail is the customer's (Twilio's From is us, or missing)
+    voicemailLeft(p, ms) {
+      const a = this.aiOf(p.CallSid);
+      return super.voicemailLeft(a && a.goal !== null ? { ...p, From: a.to_number, To: CONFIG.number } : p, ms);
+    }
+
     // ---------- What the AI kept of a call, gone with its text ----------
 
     forget(more, which, value) {

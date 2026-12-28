@@ -33,6 +33,8 @@ export const Ai = (Phone, isOpen) =>
       // founder's phone rang before it; person: someone took over from it
       this.sql.exec(`CREATE TABLE IF NOT EXISTS ai (id TEXT PRIMARY KEY, call_sid TEXT, to_number TEXT, goal TEXT, may_say TEXT, rang INTEGER NOT NULL DEFAULT 0,
   next TEXT, person INTEGER NOT NULL DEFAULT 0, note TEXT, result TEXT, outcome TEXT, text TEXT, mailed INTEGER NOT NULL DEFAULT 0, over_ms INTEGER, at_ms INTEGER NOT NULL)`);
+      // (a preview made before "person" was there)
+      if (!this.sql.exec("SELECT 1 FROM pragma_table_info('ai') WHERE name = 'person'").toArray().length) this.sql.exec("ALTER TABLE ai ADD COLUMN person INTEGER NOT NULL DEFAULT 0");
       this.sql.exec("CREATE INDEX IF NOT EXISTS ai_call ON ai (call_sid)");
       // A call that was never placed (cut off in between) has no line to delete it from
       this.sql.exec("DELETE FROM ai WHERE call_sid IS NULL AND at_ms < ?", Date.now() - 60 * MIN);
@@ -40,16 +42,6 @@ export const Ai = (Phone, isOpen) =>
       this.sql.exec("CREATE TABLE IF NOT EXISTS ai_no (number TEXT PRIMARY KEY, at_ms INTEGER NOT NULL)");
     }
 
-    aiOf(sid) {
-      return sid ? this.sql.exec("SELECT * FROM ai WHERE call_sid = ?", sid).toArray()[0] : undefined;
-    }
-    // The call's line on the log page
-    lineOf(sid) {
-      return this.sql.exec("SELECT * FROM event WHERE call_sid = ? AND kind IN ('call', 'outbound')", sid || "").toArray()[0];
-    }
-    aiSet(sid, key, value) {
-      this.sql.exec("UPDATE ai SET " + key + " = ? WHERE call_sid = ?", value, sid);
-    }
     // outcome: one of our own words, never the caller's
     aiDone(sid, outcome) {
       this.aiSet(sid, "outcome", outcome);
@@ -272,6 +264,8 @@ export const Ai = (Phone, isOpen) =>
       this.aiSet(a.call_sid, "text", text);
       const r = this.aiDone(a.call_sid, outcome);
       if (r) this.sql.exec("UPDATE event SET seconds = COALESCE(seconds, ?) WHERE id = ?", Number(p.seconds) || 0, r.id);
+      // Written out before this came: again, with the right speakers
+      if (r?.written === 1 && text && !a.person) await this.once(r);
       // With a recording: when that is there (or without it, if it never comes)
       if (r && !r.written && (text || a.note || a.goal !== null)) await this.queue(r.id, !CONFIG.record || r.recording_sid ? 0 : a.person ? LONG : 5 * MIN);
     }
