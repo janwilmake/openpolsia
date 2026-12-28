@@ -35,6 +35,7 @@ import { bundleItems, campaignKey, detailOf, putA2pProfile, putProfile, records,
 import { phoneHookBase, phoneOrigin } from "./phone-keys";
 import type { PhoneAppSettings } from "./phone-settings";
 import { handedOver, NO_WORDS, NEW_OWNER_SQL, retireSql, TEXTING_FACTS_NAME, textingRow, textingText, type TextingRoute, type TextingRow, type TextingStep } from "./texting-line";
+import type { Stale } from "./texting-keep";
 import { twilio, twilioList, TwilioError, TWILIO_HOSTS, type TwilioCreds } from "./twilio";
 
 export const TEXTING_PATH = "/texting/register";
@@ -290,6 +291,12 @@ export function readTexts(get: (k: string) => string, all: (k: string) => string
   if (texts.samples.length < 2 || texts.samples.some((s) => s.length < 20)) wrong.samples = "Two or more examples of a text, each at least 20 characters.";
   else if (!texts.samples.some((s) => /\bSTOP\b/.test(s))) wrong.samples = "At least one example must say how to stop, like: Reply STOP to unsubscribe.";
   if (texts.confirm.length < 20) wrong.confirm = "The text that confirms it: at least 20 characters.";
+  // Cut above: never sent like that without a word
+  const long = (v: string, max: number) => visible(v).replace(/\r/g, "").trim().length > max;
+  if (long(get("description"), TEXTS_MAX.description)) wrong.description = `What you text about: at most ${TEXTS_MAX.description} characters.`;
+  if (long(get("flow"), TEXTS_MAX.flow)) wrong.flow = `How people agree: at most ${TEXTS_MAX.flow} characters.`;
+  if (all("sample").some((s) => long(s, TEXTS_MAX.sample))) wrong.samples = `Example texts: at most ${TEXTS_MAX.sample} characters each.`;
+  if (long(get("confirm"), TEXTS_MAX.confirm)) wrong.confirm = `The text that confirms it: at most ${TEXTS_MAX.confirm} characters.`;
   const error = wrong.description ?? wrong.flow ?? wrong.samples ?? wrong.confirm;
   return { texts, wrong, ...(error ? { error } : {}) };
 }
@@ -421,12 +428,14 @@ const SWEEP_TRIES = 9;
 const ENDING_LONG_MS = 3 * DAY;
 
 /** What the founder filled in and the texts made from it: sealed together until texting is on */
-const sealFilled = (env: PhoneEnv, companyId: string, facts: Facts, texts: Texts | null) => seal(env.BETTER_AUTH_SECRET, companyId, TEXTING_FACTS_NAME, JSON.stringify({ facts, texts }));
-const filled = async (env: PhoneEnv, t: TextingRow | null): Promise<{ facts: Facts; texts: Texts | null } | null> => {
+const sealFilled = (env: PhoneEnv, companyId: string, facts: Facts, texts: Texts | null, stale?: Stale) => seal(env.BETTER_AUTH_SECRET, companyId, TEXTING_FACTS_NAME, JSON.stringify({ facts, texts, stale }));
+const filled = async (env: PhoneEnv, t: TextingRow | null): Promise<{ facts: Facts; texts: Texts | null; stale?: Stale } | null> => {
   const v = t?.facts_sealed ? await open(env.BETTER_AUTH_SECRET, t.company_id, TEXTING_FACTS_NAME, t.facts_sealed) : null;
   return v ? JSON.parse(v) : null;
 };
 export const factsOf = async (env: PhoneEnv, t: TextingRow | null): Promise<Facts | null> => (await filled(env, t))?.facts ?? null;
+/** Which of the kept texts were written before an answer changed */
+export const staleOf = async (env: PhoneEnv, t: TextingRow | null): Promise<Stale> => (await filled(env, t))?.stale ?? {};
 /** Once texting is on the carriers have read them: not sealed any more */
 export const textsOf = async (env: PhoneEnv, t: TextingRow | null): Promise<Texts | null> => {
   const x = t ? (JSON.parse(t.texts || "{}") as Partial<Texts>) : {};
@@ -540,12 +549,12 @@ export function unquoted(f: Facts, x?: Texts | null): (s: string) => string {
 export const brief = (e: unknown): string => (e instanceof TwilioError ? `Twilio ${e.status} ${e.code}` : String((e as Error)?.message || e).slice(0, 160));
 
 /** Keep what the founder typed (encrypted), so a closed page loses nothing. A registration under way is left as it is. */
-export async function keepDraft(env: PhoneEnv, companyId: string, userId: string, facts: Facts, texts: Texts | null, now = Date.now()): Promise<void> {
+export async function keepDraft(env: PhoneEnv, companyId: string, userId: string, facts: Facts, texts: Texts | null, stale?: Stale, now = Date.now()): Promise<void> {
   await env.DB.prepare(
     `INSERT INTO phone_texting (company_id, user_id, route, state, step, facts_sealed, texts, next_at, created_at, updated_at) VALUES (?1, ?2, ?3, 'draft', 'number', ?4, '{}', ?5, ?5, ?5)
      ON CONFLICT(company_id) DO UPDATE SET facts_sealed = excluded.facts_sealed, texts = '{}', updated_at = excluded.updated_at WHERE phone_texting.state NOT IN ${RUNNING}`
   )
-    .bind(companyId, userId, routeFor(facts, !!env.TWILIO_PRIMARY_PROFILE_SID), await sealFilled(env, companyId, facts, texts), nowIso(now))
+    .bind(companyId, userId, routeFor(facts, !!env.TWILIO_PRIMARY_PROFILE_SID), await sealFilled(env, companyId, facts, texts, stale), nowIso(now))
     .run();
 }
 

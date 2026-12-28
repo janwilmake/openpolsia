@@ -4311,49 +4311,68 @@ await test("a background move whose object in the target restarts between pages 
   }
 });
 
+// Where the step is cut off: in a page of the index alone, or in one that
+// has the table's last rows and the index's first; that page then comes again
+// at the size it had, a larger one, or a smaller one (from the mixed page:
+// the table's rows alone)
 for (const runtime of ["", "r44"])
-  await test(`a background move cut off after a page of a full-text index (external content) went in, before the job saved it${runtime ? `, on ${runtime}, which can't tell: that object again from its start` : ""}: every row is indexed there once`, async () => {
-    const w = world();
-    const restore = fastJobs();
-    const objects = MOVE_LIMITS.objects;
-    const smallPages = MOVE_JOB_LIMITS.smallPages;
-    try {
-      const { c1, c2 } = w.companies;
-      MOVE_JOB_LIMITS.smallPages = 0; // page by page, as a big object
-      await indexedApp(w, 60, `
+  for (const at of ["the index alone", "the table's last rows too"])
+    for (const [size, bytes] of [["the same size", 14_000], ["a larger size", 40_000], ["a smaller size", 10_000]] as const)
+      await test(`a background move cut off after a page of a full-text index (external content) went in (${at}), before the job saved it, asked again at ${size}${runtime ? `, on ${runtime}, which can't tell: that object again from its start` : ""}: every row is indexed there once`, async () => {
+        const w = world();
+        const restore = fastJobs();
+        const objects = MOVE_LIMITS.objects;
+        const smallPages = MOVE_JOB_LIMITS.smallPages;
+        try {
+          const { c1, c2 } = w.companies;
+          MOVE_JOB_LIMITS.smallPages = 0; // page by page, as a big object
+          MOVE_LIMITS.pageBytes = 14_000;
+          await indexedApp(w, 68, `
     ctx.storage.sql.exec("CREATE VIRTUAL TABLE IF NOT EXISTS big_fts USING fts5(body, content = 'big', content_rowid = 'id')");
     ctx.storage.sql.exec("CREATE TRIGGER IF NOT EXISTS big_ai AFTER INSERT ON big BEGIN INSERT INTO big_fts (rowid, body) VALUES (new.id, new.body); END");`);
-      if (runtime) {
-        c1.sql.exec("UPDATE app_version SET runtime = ? WHERE app = 'big'", runtime);
-        c1.apps.changed();
-      }
-      let cut = 0;
-      let begins = 0;
-      const again: unknown[] = [];
-      w.stubs.set("inObject", async (id, a) => {
-        const out = await realStep(w, id, "inObject", a);
-        if (a.object.cls !== "App") return out;
-        if (a.body.phase === "begin" && cut) begins++;
-        if (a.body.again) again.push(JSON.parse(out).again);
-        if (a.body.phase === "rows" && a.body.rows.every((x: any) => x.table === "big_fts") && !cut++) throw new Error("the worker restarted (test)");
-        return out;
+          if (runtime) {
+            c1.sql.exec("UPDATE app_version SET runtime = ? WHERE app = 'big'", runtime);
+            c1.apps.changed();
+          }
+          let first: string[] | null = null;
+          let second: string[] | null = null;
+          let begins = 0;
+          w.stubs.set("inObject", async (id, a) => {
+            const out = await realStep(w, id, "inObject", a);
+            if (a.object.cls !== "App") return out;
+            if (a.body.phase === "begin" && first) begins++;
+            if (a.body.phase !== "rows") return out;
+            const rows = a.body.rows.flatMap((x: any) => x.rows.map((r: any) => `${x.table} ${r[0]}`));
+            if (a.body.again) second ??= rows;
+            const tables = a.body.rows.map((x: any) => x.table).join();
+            if (!first && tables === (at === "the index alone" ? "big_fts" : "big,big_fts")) {
+              first = rows;
+              MOVE_LIMITS.pageBytes = bytes;
+              throw new Error("the worker restarted (test)");
+            }
+            return out;
+          });
+          assert.equal((await w.move({ name: "big" })).body.started, true);
+          const { job } = await runJob(w);
+          w.stubs.clear();
+          const [x, y] = [first!, second!];
+          assert.ok(x && y, "it was cut off, and that page came again");
+          const [short, long] = x.length < y.length ? [x, y] : [y, x];
+          assert.deepEqual(long.slice(0, short.length), short);
+          assert.equal(Math.sign(y.length - x.length), Math.sign(bytes - 14_000), `${x.length} rows, then ${y.length}`);
+          if (at !== "the index alone" && bytes < 14_000) assert.ok(y.every((r) => r.startsWith("big ")), "the table's rows alone");
+          const st = [...c2.facets.storages.entries()].find(([k]: [string, any]) => k === "big:production")![1] as any;
+          const n = (q: string) => [...st.sql.exec(q)][0].n;
+          assert.deepEqual([job.status, n("SELECT COUNT(*) AS n FROM big"), n("SELECT COUNT(*) AS n FROM big_fts_docsize")], ["done", 68, 68], String(job.last_error));
+          st.sql.exec("INSERT INTO big_fts (big_fts, rank) VALUES ('integrity-check', 1)");
+          assert.equal(begins, runtime ? 1 : 0);
+        } finally {
+          MOVE_JOB_LIMITS.smallPages = smallPages;
+          MOVE_LIMITS.objects = objects;
+          restore();
+          w.cleanup();
+        }
       });
-      assert.equal((await w.move({ name: "big" })).body.started, true);
-      const { job } = await runJob(w);
-      w.stubs.clear();
-      assert.equal(job.status, "done", job.last_error);
-      assert.ok(cut > 0, "it was cut off in a page of the index alone");
-      assert.deepEqual([again, begins], runtime ? [[undefined], 1] : [[true], 0]);
-      const st = [...c2.facets.storages.entries()].find(([k]: [string, any]) => k === "big:production")![1] as any;
-      assert.equal([...st.sql.exec("SELECT COUNT(*) AS n FROM big_fts_docsize")][0].n, 60);
-      st.sql.exec("INSERT INTO big_fts (big_fts, rank) VALUES ('integrity-check', 1)");
-    } finally {
-      MOVE_JOB_LIMITS.smallPages = smallPages;
-      MOVE_LIMITS.objects = objects;
-      restore();
-      w.cleanup();
-    }
-  });
 
 await test("a background move of an app's own class: whole numbers over 2^53 that its older runtime rounds stop it, before the switch; a page that ends where it began too", async () => {
   const w = world();

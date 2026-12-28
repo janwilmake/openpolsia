@@ -99,6 +99,56 @@ A D1 database (`[[d1_databases]]` in the wrangler config) becomes `env.<binding>
 - **Large KV values**: `{"op": "get", "keys", "maxValue", "maxBytes"}` reads each value as a stream. A value larger than `maxValue` isn't sent; it comes back as `{"key", "big": true}`. `{"op": "value", "key"}` streams that one value, with its metadata in `x-firmkit-kv-value`. A deleted value gets 410. Firmkit writes it in parts of 1 MB, so a 20 MB value is never held whole on either side. A value over 25 MiB (KV's limit, here as on Cloudflare) is listed as failed, with the reason.
 - **Names**: `POST /__firmkit/export {"binding", "op": "ids", "names": [...]}` gives `[[name, id], ...]`, at most 5,000 names per call. No object is reached.
 
+## Large whole numbers, large rows (1.6)
+
+- **Whole numbers of 2^53 (9007199254740992) and more** arrive exactly as they are: ids like Discord's or X's (snowflakes) in an `INTEGER` column, random 64-bit ids, rowids. SQLite holds 64 bits, JavaScript's numbers are exact up to 2^53. **Before 1.6 they were rounded to a number near it, without an error.** Now they travel as text (`{"$i": "9007199254740993"}`), and Firmkit compares what came with what it stored. If the app on Firmkit runs an older runtime that can't take them, the import fails and says so: deploy the app there again, then import.
+- **Rows are read by their size**: as many as fit in about 32 MB, not always 500 (an object or a worker has 128 MB). The same for an object's keys in a database over 16 MB.
+- Columns of your own called `rowid`, `_rowid_` or `oid` no longer hide a table's real rowids.
+
+If the app on Firmkit writes to an object or database while it is being imported, the import keeps what the app wrote and says that it couldn't compare the large numbers.
+
+### Did you import with a kit before 1.6?
+
+Only whole numbers of 2^53 and more, stored as numbers, can be wrong. Text, smaller numbers, an object's own keys, KV and R2 are fine. Count on Firmkit, for each column that isn't text (also the key):
+
+```sql
+SELECT COUNT(*) FROM messages WHERE typeof(author_id) IN ('integer', 'real') AND author_id NOT BETWEEN -9007199254740991 AND 9007199254740991
+```
+
+0 everywhere: nothing to do. Hits in a `REAL`, `DOUBLE` or `FLOAT` column are fine too: those were never whole numbers. In any other column a hit is a number that may be wrong. (In a column without a type, or a `BLOB` one, the rounded number is stored as a real one, so count both kinds.)
+
+**Has the app on Firmkit written to that data since the import** (it is live, or you tested with it)? Then go to "By hand" below. The import would stop there, and `"replace": true` would throw away what the app wrote.
+
+**Otherwise, import it again:**
+
+1. Deploy the app on Firmkit again (for production also `promoteApp`). If you skip this, the import refuses and says so; nothing is lost.
+2. **First change the old worker's wrangler config, before anything is deployed.** Otherwise the next deploy takes your domain back from Firmkit, and its crons run again next to the new app's:
+   - remove `routes`, `route` and any `custom_domain`;
+   - set `workers_dev = true`;
+   - set `crons = []` under `[triggers]` (don't just leave the line out: the old ones can stay).
+
+   Does the config have `[env.<name>]` sections? Each can have its own `routes`, `workers_dev` and `[env.<name>.triggers]`, and those win over the ones at the top. Make the same changes in the section you deploy, and pass `--env <name>` to every wrangler command here. The worker of a section is called `<worker>-<name>`, unless the section has a `name` of its own, and so is its `workers.dev` host.
+3. On the old worker: `npm i firmkit-move@latest` (or a new copy of the file). Then steps 1 and 2 at the top, with the `workers.dev` host in the token; **don't deploy yet**. The token is needed again also when the kit is still wired in: the old one expired after 2 days, or names your domain.
+4. `npx wrangler deploy --var FIRMKIT_FREEZE:1`. The `workers.dev` address that it prints is the `exportUrl` now. If its host isn't the one in the token, do step 1 at the top again with this host.
+5. Hand over the worker's secrets (see Secrets below), only if the app on Firmkit still misses one.
+6. `importAppData` as before, with `"onlyChanged": true`. The objects and databases with such numbers are copied again, and those that didn't change are left alone. Count again: the hits are still there (the numbers are that large), but now exact.
+
+**By hand**, when the app has written to the data: read the right values from the old database (`npx wrangler d1 execute`, or a query in the object's class), as text and with the key:
+
+```sql
+SELECT CAST(id AS TEXT) AS id, CAST(CAST(CAST(id AS REAL) AS INTEGER) AS TEXT) AS id_here, CAST(author_id AS TEXT) AS author_id FROM messages WHERE typeof(author_id) = 'integer' AND author_id NOT BETWEEN -9007199254740991 AND 9007199254740991
+```
+
+and correct them on Firmkit, row by row:
+
+```sql
+UPDATE messages SET author_id = CAST('1234567890123456789' AS INTEGER) WHERE id = CAST('42' AS INTEGER) AND author_id = CAST(CAST('1234567890123456789' AS INTEGER) AS REAL)
+```
+
+The last condition is the right value, rounded the way the old import did it. It works for a column of any type. No row changed? Then the number there isn't the rounded one: the app wrote a newer value, or it is already right. Leave it.
+
+**Is the key itself such a number?** Then it was rounded too, and the right key finds nothing on Firmkit. Find the row by `id_here` (what the key became) and set the right key as well, also in the tables that refer to it. Take a restore point or a copy first, and correct a few rows before you do them all.
+
 ## Secrets
 
 `POST /__firmkit/secrets {"secrets": [{"env": "NAME", "url": "<a link from uploadSecretLink names>"}]}` with `Authorization: Bearer <token>`. Each value goes from the worker straight to its link. Only one-time links on `https://firmkit.ai`, `https://firmkit.cc` and `https://openpolsia.com` are accepted (`firmkit.ai` from 1.4.1). Redirects are not followed, and the answer never contains a value.

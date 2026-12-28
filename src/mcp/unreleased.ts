@@ -148,6 +148,13 @@ export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
     [" Offer it yourself when they have a file, photo or video for you, also from a phone.", ""],
     ["; a larger file goes straight to storage, up to 5 GB with a card, 100 MB without", ""]
   ],
+  // Texting US numbers has a page of its own (phone/texting-page.ts), no paperwork steps
+  setupPhone: [
+    [
+      `"shaken", "submit", "remove": Paperwork steps: readSkill add-phone, Paperwork.\n"a2p", "campaign": Text US numbers: readSkill add-phone, Texting US numbers. Sends nothing: it gives the founder's page, what to fill in, the price and the waiting time.`,
+      '"shaken", "a2p", "campaign", "submit", "remove": Paperwork steps: readSkill add-phone, Paperwork.'
+    ]
+  ],
   // The setup plan (UNRELEASED.updateCompany)
   updateCompany: [[", or its setup plan (setup)", ""]],
   uploadLink: [["; the answer's largeFiles command takes files up to 5 GB with a card, 100 MB without", ""]],

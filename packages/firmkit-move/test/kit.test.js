@@ -14,10 +14,29 @@ const TOKEN = tokenFor();
 
 const WORKER = `import { DurableObject } from "cloudflare:workers";
 import { withFirmkitMove, firmkitObject } from "firmkit-move";
+// How much the kit holds at once: the most bytes of one toArray(), of one
+// row read by itself, of one list of keys, of one answer of D1
+const held = { rows: 0, keys: 0, d1: 0 };
+const size = (v) => (v === null || v === undefined ? 0 : typeof v === "string" ? v.length : typeof v === "object" ? (v.byteLength ?? (Array.isArray(v) && typeof v[0] === "number" ? v.length : Object.values(v).reduce((n, x) => n + size(x), 0))) : 8);
+const wrap = (o, own) => new Proxy(o, { get: (t, p) => own[p] || (typeof t[p] === "function" ? t[p].bind(t) : t[p]) });
+const watched = (ctx) => {
+  const sql = wrap(ctx.storage.sql, { exec: (...a) => {
+    const c = ctx.storage.sql.exec(...a);
+    return wrap(c, { toArray: () => { const all = c.toArray(); held.rows = Math.max(held.rows, size(all)); return all; } });
+  } });
+  const list = async (o) => { const all = await ctx.storage.list(o); held.keys = Math.max(held.keys, [...all.values()].reduce((n, x) => n + size(x), 0)); return all; };
+  return wrap(ctx, { storage: wrap(ctx.storage, { sql, list }) });
+};
+const watchedD1 = (db) => {
+  const statement = (s) => wrap(s, { bind: (...a) => statement(s.bind(...a)), raw: async () => { const all = await s.raw(); held.d1 = Math.max(held.d1, size(all)); return all; } });
+  const session = (x) => wrap(x, { prepare: (q) => statement(x.prepare(q)) });
+  return wrap(db, { withSession: (c) => session(db.withSession(c)) });
+};
 export class Room extends DurableObject {
   async fetch(request) {
-    const moved = await firmkitObject(this.ctx, this.env, request);
+    const moved = await firmkitObject(watched(this.ctx), this.env, request);
     if (moved) return moved;
+    if (new URL(request.url).pathname === "/sql") return Response.json(this.ctx.storage.sql.exec(await request.text()).toArray());
     const u = new URL(request.url);
     const sql = this.ctx.storage.sql;
     if (u.pathname === "/seed") {
@@ -51,6 +70,10 @@ export class Room extends DurableObject {
       sql.exec(u.searchParams.get("kind") === "contentless" ? "CREATE VIRTUAL TABLE cl USING fts5(a, content = '')" : "CREATE VIRTUAL TABLE rt USING rtree(id, x0, x1)");
       return new Response("seeded");
     }
+    if (u.pathname === "/bigkeys") {
+      for (let i = 0; i < 24; i++) await this.ctx.storage.put("big" + String(i).padStart(2, "0"), new Uint8Array(1900000).fill(i));
+      return new Response("seeded");
+    }
     if (u.pathname === "/add") {
       sql.exec("INSERT INTO msgs (body) VALUES ('one more')");
       return new Response("added");
@@ -62,9 +85,12 @@ export class Room extends DurableObject {
 export class Plain extends DurableObject {
   async fetch() { return new Response("no kit here", { status: 404 }); }
 }
-export default withFirmkitMove({
+const kit = withFirmkitMove({
   async fetch(request, env) {
     const u = new URL(request.url);
+    if (u.pathname === "/held") { const was = { ...held }; Object.assign(held, { rows: 0, keys: 0, d1: 0 }); return Response.json(was); }
+    if (u.pathname === "/d1sql") return Response.json((await env.DB.prepare(await request.text()).all()).results);
+    if (u.pathname === "/bigkeys") { await env.ROOMS.get(env.ROOMS.idFromName(u.searchParams.get("room"))).fetch("http://room/bigkeys"); return new Response("seeded"); }
     if (u.pathname === "/seed-store") {
       const n = Number(u.searchParams.get("n") || 5);
       for (let i = 0; i < n; i++) await env.MEDIA.put("docs/" + String(i).padStart(3, "0") + ".txt", "doc " + i);
@@ -86,10 +112,11 @@ export default withFirmkitMove({
     }
     if (u.pathname === "/d1add") { await env.DB.prepare("INSERT INTO posts (title) VALUES ('one more')").run(); return new Response("added"); }
     if (room && u.pathname === "/id") return new Response(env.ROOMS.idFromName(room).toString());
-    if (room) return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch("http://room" + u.pathname + u.search, { method: "POST" });
+    if (room) return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch("http://room" + u.pathname + u.search, { method: "POST", body: request.body ? await request.text() : undefined });
     return new Response("old app " + request.method + " " + u.pathname);
   }
-});`;
+});
+export default { ...kit, fetch: (request, env, ctx) => kit.fetch(request, { ...env, DB: watchedD1(env.DB) }, ctx) };`;
 
 /** The old worker with these vars; links: each outbound request */
 async function oldWorker(vars = {}) {
@@ -155,7 +182,7 @@ async function exportAll(w, ref, maxBytes = 10000) {
 const link = (origin, slug = "a".repeat(43)) => `${origin}/mcp/secret/opsl_${slug}`;
 
 test("the package: its exports, withFirmkitMove keeps the other handlers", async () => {
-  assert.equal(FIRMKIT_MOVE_VERSION, "1.5.0");
+  assert.equal(FIRMKIT_MOVE_VERSION, "1.6.0");
   assert.equal(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version, FIRMKIT_MOVE_VERSION, "the package's version is the kit's");
   assert.deepEqual([...FIRMKIT_ORIGINS], ["https://firmkit.ai", "https://firmkit.cc", "https://openpolsia.com"]);
   assert.ok(Object.isFrozen(FIRMKIT_ORIGINS));
@@ -592,6 +619,161 @@ test("kv large values (1.5): get with maxValue names them big instead of sending
     // Without maxValue (Firmkit before 1.5): as before, every value sent
     const old = await w.kit("kv", { binding: "CACHE", op: "get", keys: ["big0"] });
     assert.equal(Buffer.from(old.json.values[0].value, "base64").length, 3 * 1024 * 1024);
+  } finally {
+    await w.dispose();
+  }
+});
+
+// ---------- 1.6: whole numbers of 2^53 and more, rows by what they hold ----------
+
+const SERIES = (n) => `WITH RECURSIVE c (i) AS (VALUES (0) UNION ALL SELECT i + 1 FROM c WHERE i < ${n - 1})`;
+const LARGE = [
+  "CREATE TABLE a (id INTEGER PRIMARY KEY AUTOINCREMENT, n INTEGER, x, r REAL, t TEXT)",
+  // Odd ones around 2^53, small ones between, a real number and a text as large
+  `INSERT INTO a ${SERIES(300)} SELECT 9007199254740900 + i, CASE i % 3 WHEN 0 THEN i WHEN 1 THEN -9007199254740993 - i ELSE 9007199254740993 + i END, CASE i % 3 WHEN 0 THEN 1.5e300 WHEN 1 THEN 1234567890123456789 + i ELSE 'x' END, 9007199254740992.0 * i, '9007199254740993' FROM c`,
+  "INSERT INTO a (id, n, x) VALUES (-9223372036854775807, -9223372036854775807 - 1, 9223372036854775807), (9223372036854775806, 9223372036854775807, 9007199254740992)",
+  // Keys without a rowid, as chat apps have them
+  "CREATE TABLE members (guild INTEGER, user INTEGER, nick TEXT, PRIMARY KEY (guild, user)) WITHOUT ROWID",
+  `INSERT INTO members ${SERIES(300)} SELECT 1152921504606846977 + i / 7, 1234567890123456789 + i, 'm' || i FROM c`,
+  "CREATE INDEX members_all ON members (nick, user, guild)",
+  // Columns that take the rowid's names, with equal values and NULLs
+  "CREATE TABLE named (rowid INTEGER, oid TEXT)",
+  `INSERT INTO named (_rowid_, rowid, oid) ${SERIES(300)} SELECT 9007199254740993 + i * 2, CASE i % 5 WHEN 0 THEN NULL ELSE 7 END, 'o' || i FROM c`,
+  "CREATE TABLE all3 (rowid INTEGER, _rowid_ INTEGER, oid INTEGER)",
+  `INSERT INTO all3 ${SERIES(300)} SELECT 1, NULL, 9007199254740993 + i FROM c`,
+  "CREATE VIRTUAL TABLE f USING fts5(body)",
+  `INSERT INTO f (rowid, body) ${SERIES(300)} SELECT 4611686018427387905 + i, 'word' || i FROM c`
+];
+/** Each table's rows as SQLite has them (its own text of each value), and as the export gave them */
+const TRUE_ROWS = {
+  a: "SELECT CAST(id AS TEXT) AS k, CAST(id AS TEXT) AS c0, typeof(n) || CAST(n AS TEXT) AS c1, typeof(x) || CAST(x AS TEXT) AS c2, typeof(r) || CAST(r AS TEXT) AS c3, typeof(t) || t AS c4 FROM a ORDER BY id",
+  members: "SELECT CAST(guild AS TEXT) AS c0, CAST(user AS TEXT) AS c1, nick AS c2 FROM members ORDER BY user",
+  named: "SELECT CAST(_rowid_ AS TEXT) AS k, rowid AS c0, oid AS c1 FROM named ORDER BY _rowid_",
+  all3: "SELECT rowid AS c0, _rowid_ AS c1, CAST(oid AS TEXT) AS c2 FROM all3 ORDER BY oid",
+  f: "SELECT CAST(rowid AS TEXT) AS k, body AS c0 FROM f ORDER BY rowid"
+};
+const plain = (v) => (v && typeof v === "object" && "$i" in v ? v.$i : v);
+async function checkLarge(page, sql) {
+  const first = await page({ op: "export" });
+  assert.equal(first.ok, true, JSON.stringify(first));
+  assert.equal(first.exact, true);
+  assert.deepEqual(first.schema.seq, [{ name: "a", seq: "9223372036854775806" }]);
+  assert.deepEqual(Object.fromEntries(first.schema.tables.map((t) => [t.name, t.rowid])), { a: true, members: false, named: true, all3: false, f: true });
+  const rows = {};
+  let cursor = first.cursor;
+  for (let n = 0; cursor; n++) {
+    assert.ok(n < 100, "it ends");
+    const p = await page({ op: "export", cursor });
+    assert.equal(p.ok, true, JSON.stringify(p).slice(0, 300));
+    for (const g of p.rows) (rows[g.table] ||= []).push(...g.rows);
+    cursor = p.cursor;
+  }
+  for (const [t, q] of Object.entries(TRUE_ROWS)) {
+    const want = await sql(q);
+    assert.equal(rows[t].length, want.length, t);
+    if (t === "a") {
+      // Whole numbers as text, a real one that large as it is
+      rows[t].forEach(([k, id, n, x, r, text], i) => {
+        const w = want[i];
+        assert.deepEqual([plain(k) + "", plain(id) + "", "integer" + plain(n), text === null ? null : "text" + text], [w.k, w.c0, w.c1, w.c4]);
+        assert.equal(typeof x === "object" ? "integer" + x.$i : typeof x === "number" ? "real" : "text" + x, w.c2.startsWith("real") ? "real" : w.c2);
+        if (r !== null) assert.equal(typeof r, "number");
+      });
+    } else {
+      const got = rows[t].map((r) => r.map(plain).map((v, i) => (Object.values(want[0])[i] !== null && typeof Object.values(want[0])[i] === "string" ? String(v) : v)));
+      if (t === "members") got.sort((x, y) => (BigInt(x[1]) < BigInt(y[1]) ? -1 : 1));
+      if (t === "all3") got.sort((x, y) => (BigInt(x[2]) < BigInt(y[2]) ? -1 : 1));
+      assert.deepEqual(got, want.map((w) => Object.values(w)), t);
+    }
+  }
+  // A Firmkit (or an app's runtime there) that doesn't take them: refused, naming the table
+  let old = await page({ op: "export", exact: undefined });
+  while (old.ok && old.cursor) old = await page({ op: "export", exact: undefined, cursor: old.cursor });
+  assert.equal(old.ok, false);
+  assert.match(old.error, /the table "a" has whole numbers of 2\^53 \(9007199254740992\) or more, which would be rounded there/);
+  // There a column called rowid would get the key's value: refused too, unless it is the key
+  await sql("DROP TABLE a"); await sql("DROP TABLE members"); await sql("DROP TABLE named"); await sql("DROP TABLE all3"); await sql("DROP TABLE f");
+  await sql("CREATE TABLE alias (rowid INTEGER PRIMARY KEY, v TEXT)"); await sql("INSERT INTO alias VALUES (5, 'x')");
+  const small = async () => page({ op: "export", exact: undefined, cursor: (await page({ op: "export", exact: undefined })).cursor });
+  assert.deepEqual((await small()).rows[0].rows, [[5, 5, "x"]]);
+  await sql("CREATE TABLE own (rowid INTEGER)"); await sql("INSERT INTO own (_rowid_, rowid) VALUES (1, 7)");
+  assert.match((await small()).error, /the table "own" has a column called rowid that isn't its key/);
+}
+async function digestOf(page) {
+  let d = await page({ op: "digest" });
+  while (d.ok && d.cursor) d = await page({ op: "digest", cursor: d.cursor });
+  assert.equal(d.ok, true, JSON.stringify(d));
+  return d.digest;
+}
+
+for (const kind of ["a Durable Object", "D1"])
+  test(`whole numbers of 2^53 and more (1.6), ${kind}: exact in columns, keys, rowids, full text and sqlite_sequence, a real number as it was; own columns called rowid; refused to a Firmkit that doesn't ask; a change of one shows in the digest`, async () => {
+    const w = await oldWorker();
+    try {
+      const d1 = kind === "D1";
+      const sql = async (q) => {
+        const res = await w.call(d1 ? "/d1sql" : "/sql?room=large", { method: "POST", body: q });
+        const text = await res.text();
+        assert.equal(res.status, 200, q.slice(0, 80) + ": " + text.slice(0, 300));
+        return JSON.parse(text);
+      };
+      const page = async (body) => (await w.kit(d1 ? "d1" : "export", { ...(d1 ? { binding: "DB" } : { binding: "ROOMS", name: "large" }), maxBytes: 10000, exact: true, ...body })).json;
+      for (const q of LARGE) await sql(q);
+      const before = await digestOf(page);
+      assert.equal(await digestOf(page), before);
+      // (Both are 9007199254740996 when rounded)
+      await sql("UPDATE a SET n = 9007199254740997 WHERE n = 9007199254740995");
+      assert.notEqual(await digestOf(page), before, "one more or less shows");
+      await checkLarge(page, sql);
+    } finally {
+      await w.dispose();
+    }
+  });
+
+test("large rows and keys (1.6): never 500 rows or 128 keys in memory at once; every one comes, in a Durable Object and D1; a table of 100 columns", async () => {
+  const w = await oldWorker();
+  try {
+    const many = Array.from({ length: 100 }, (_, i) => "c" + i);
+    const fill = [
+      "CREATE TABLE files (id INTEGER PRIMARY KEY, data BLOB, note TEXT)",
+      // Small ones first, then 1.5 MB each
+      `INSERT INTO files ${SERIES(60)} SELECT i, zeroblob(CASE WHEN i < 20 THEN 10 ELSE 1500000 END), 'n' || i FROM c`,
+      "CREATE TABLE texts (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID",
+      `INSERT INTO texts ${SERIES(30)} SELECT 'k' || i, hex(zeroblob(700000)) FROM c`,
+      `CREATE TABLE wide (${many.join(", ")})`,
+      `INSERT INTO wide (c0, c99) VALUES (1, 9007199254740993)`
+    ];
+    for (const q of fill) {
+      await w.call("/sql?room=big", { method: "POST", body: q });
+      await w.call("/d1sql", { method: "POST", body: q });
+    }
+    await w.call("/bigkeys?room=big");
+    for (const [route, at] of [["export", { binding: "ROOMS", name: "big" }], ["d1", { binding: "DB" }]]) {
+      await w.call("/held");
+      const page = async (body) => (await w.kit(route, { ...at, op: "export", exact: true, maxBytes: 2000000, ...body })).json;
+      const first = await page({});
+      assert.equal(first.ok, true, JSON.stringify(first));
+      const got = { files: [], texts: [], wide: [], keys: [] };
+      let cursor = first.cursor;
+      while (cursor) {
+        const p = await page({ cursor });
+        assert.equal(p.ok, true, JSON.stringify(p).slice(0, 300));
+        for (const g of p.rows) got[g.table].push(...g.rows.map((r) => (g.table === "wide" ? [r.length, r[1], r[100]] : [g.table === "files" ? r[0] : r[0], typeof r[g.table === "files" ? 2 : 1] === "string" ? r[1].length : Buffer.from(r[2].$b, "base64").length])));
+        got.keys.push(...p.kv.map((x) => x[0]));
+        cursor = p.cursor;
+      }
+      assert.deepEqual(got.files, Array.from({ length: 60 }, (_, i) => [i, i < 20 ? 10 : 1500000]), route);
+      assert.deepEqual(got.texts.map((x) => x[1]), Array(30).fill(1400000), route);
+      assert.equal(new Set(got.texts.map((x) => x[0])).size, 30);
+      assert.deepEqual(got.wide, [[101, 1, { $i: "9007199254740993" }]]);
+      if (route === "export") assert.equal(got.keys.length, 24);
+      await digestOf((body) => page({ ...body, maxBytes: 8000000 }));
+      const held = await (await w.call("/held")).json();
+      if (route === "export") {
+        assert.ok(held.rows > 1000000 && held.rows <= 16100000, `a few rows at a time: ${held.rows}`);
+        assert.ok(held.keys > 1000000 && held.keys <= 8 * 1900000 + 100, `at most 8 keys: ${held.keys}`);
+      } else assert.ok(held.d1 > 1000000 && held.d1 <= 16100000, `what one answer of D1 holds: ${held.d1}`);
+    }
   } finally {
     await w.dispose();
   }

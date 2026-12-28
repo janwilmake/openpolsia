@@ -238,6 +238,43 @@ await test("the pieces: object names as idFromName makes them here, the old work
   assert.deepEqual([...kit.FIRMKIT_ORIGINS], ["https://firmkit.ai", "https://firmkit.cc", "https://openpolsia.com"]);
 });
 
+await test("whole numbers of 2^53 and more (kit 1.6) are asked for as text only when the app's class runs a runtime that takes them (r45 on): not on r44, and again after the next deploy", async () => {
+  const { c, secret, cleanup } = await deployed();
+  const w = oldWorker();
+  const asked: unknown[] = [];
+  const old = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const req = new Request(input, init);
+    if (req.url.startsWith(OLD)) {
+      const body: any = await req.clone().json();
+      if (body.op === "export") asked.push(body.exact);
+    }
+    return old(req);
+  }) as typeof fetch;
+  try {
+    await secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    fillLobby(w.rooms.byName("lobby").storage);
+    const run = async () => {
+      asked.length = 0;
+      const r = (await c.apps.importAppData({ ...base, objects: ["lobby"], replace: true })) as any;
+      assert.equal(r.imported, 1, JSON.stringify(r));
+      assert.ok(asked.length > 1);
+      return [...new Set(asked)];
+    };
+    assert.deepEqual(await run(), [true]);
+    c.sql.exec("UPDATE app_version SET runtime = 'r44' WHERE app = 'rooms'");
+    c.apps.changed();
+    assert.deepEqual(await run(), [false]);
+    c.write("apps/rooms/index.js", NEW_APP + "\n// again");
+    assert.equal(((await c.apps.deploy({ name: "rooms" }, "acme")) as any).error, undefined);
+    assert.deepEqual(await run(), [true]);
+  } finally {
+    globalThis.fetch = old;
+    w.restore();
+    cleanup();
+  }
+});
+
 await test("a wrangler bundle as it is: export { Room, worker_default as default } deploys (no edit), serves and takes the import", async () => {
   assert.equal(hasDefaultExport("export default { fetch() {} }"), true);
   assert.equal(hasDefaultExport("var worker_default = { fetch() {} };\nexport {\n  Counter,\n  worker_default as default\n};"), true);
@@ -927,6 +964,7 @@ await test("review 6: before the object here is emptied, its state says so (the 
 });
 
 await test("usage: an import counts the rows the database says it wrote, also of a phase that failed or was removed again for its size", async () => {
+  let last: any;
   const run = async (answers: Record<string, any>, bytes = 1) => {
     const wrote: number[] = [];
     const port: any = {
@@ -938,7 +976,8 @@ await test("usage: an import counts the rows the database says it wrote, also of
             ? { ok: true, schema: { tables: [{ name: "t", sql: "CREATE TABLE t (id TEXT PRIMARY KEY)", cols: ["id"], rowid: false, rows: 2, bytes: 10 }], others: [{ type: "index", name: "i", sql: "CREATE INDEX i ON t (id)" }], seq: [] }, cursor: { p: 1 } }
             : { ok: true, rows: [{ table: "t", cols: ["id"], rowid: false, rows: [["a"], ["b"]] }], kv: [["k", 1]], cursor: null },
       local: async (_t: string, b: any) => {
-        const a = answers[b.phase] || {};
+        // (undo: the begin that would empty it again)
+        const a = answers[b.phase === "begin" && !("replace" in b && "emptySource" in b) ? "undo" : b.phase] || {};
         return a.error ? a : { answer: { ok: true, tables: { t: { rows: 2 } }, ...a }, bytes: b.phase === "rows" ? bytes : 1 };
       },
       done: async () => null,
@@ -948,11 +987,16 @@ await test("usage: an import counts the rows the database says it wrote, also of
       wrote: (n: number) => n && wrote.push(n)
     };
     const r = await importObjects({ refs: [{ name: "o" }], onlyChanged: false, port, newRun: () => "run123456" });
+    last = r;
     return [wrote, r.failed.length];
   };
   assert.deepEqual(await run({ tables: { written: 3 }, rows: { rows: 2, written: 4 }, kv: { keys: 1, written: 1 }, finish: { written: 3 } }), [[3, 4, 1, 3, 3], 0]);
   assert.deepEqual(await run({ rows: { error: "UNIQUE", written: 200 } }), [[200], 1], "failed");
   assert.deepEqual(await run({ rows: { rows: 2, written: 4 } }, 5000), [[4], 1], "too large: removed again");
+  assert.match(last.failed[0].error, /it grew to .*: what came in was removed again\.$/);
+  // What the app wrote meanwhile is never removed, and the error doesn't say it was
+  await run({ rows: { rows: 2 }, undo: { error: "the app wrote to the object here since its last import", kept: true } }, 5000);
+  assert.match(last.failed[0].error, /it grew to .*: the app here wrote to it meanwhile, so nothing was removed/);
 });
 
 await test("usage: the rows a failed phase wrote reach the app's usage", async () => {

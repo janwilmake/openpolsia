@@ -563,7 +563,7 @@ const hidden = (html: string, k: string) => new RegExp(`name="${k}" value="([^"]
 const plain = (s: string) => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 const area = (html: string, k: string) => [...html.matchAll(new RegExp(`<textarea id="t-[^"]*" name="${k}"[^>]*>([^<]*)</textarea>`, "g"))].map((m) => plain(m[1]));
 /** The yes to a page as it was shown, with the answers of `of` in the same form */
-const signed = (html: string, of: Form = US): Form => ({ ...of, go: "yes", made: hidden(html, "made"), seen: hidden(html, "seen"), cents: hidden(html, "cents"), description: area(html, "description")[0], flow: area(html, "flow")[0], sample: area(html, "sample"), confirm: area(html, "confirm")[0] });
+const signed = (html: string, of: Form = US): Form => ({ ...of, go: "yes", had: hidden(html, "had"), stale: plain(hidden(html, "stale")), made: hidden(html, "made"), seen: hidden(html, "seen"), cents: hidden(html, "cents"), description: area(html, "description")[0], flow: area(html, "flow")[0], sample: area(html, "sample"), confirm: area(html, "confirm")[0] });
 
 await test("the page: only the signed-in owner, only our own form; what is on record is filled in, the rest empty", async () => {
   const { env } = await company();
@@ -861,7 +861,7 @@ await test("the draft's texts pass the check typed ones get, each by itself; a w
   assert.equal(q(db, `SELECT state FROM phone_texting`)[0].state, "draft");
 });
 
-await test("an answer was missing: once it is filled in the AI's texts are there; another answer changed: ours; typed texts stay, never the AI's over them", async () => {
+await test("an answer was missing: once it is filled in the AI's texts are there; another answer changed: they stay; typed texts stay, never the AI's over them", async () => {
   const { env } = await company();
   await a2p(env, SAVED);
   files.text = JSON.stringify({ ...DRAFT, ...AI, volume: "" });
@@ -877,8 +877,117 @@ await test("an answer was missing: once it is filled in the AI's texts are there
   assert.equal((await page(env, { form: { ...answers, city: "", go: "review" } })).status, 400);
   assert.equal(area((await page(env, { form: { ...answers, go: "review" } })).html, "description")[0], own);
   const other = await page(env, { form: { ...signed(rev.html, answers), tradeName: "Harbor Boats", go: "review" } });
-  assert.match(area(other.html, "description")[0], /known as Harbor Boats/);
-  assert.doesNotMatch(other.html, /Your AI wrote/);
+  assert.equal(area(other.html, "description")[0], AI.description);
+  assert.match(plain(other.html), /You changed the trade name\. We kept what you or your AI wrote/);
+});
+
+/** The parts the page warns about, with ours to tick */
+const offered = (html: string) => [...html.matchAll(/name="ours" value="(\w+)"/g)].map((m) => m[1]);
+
+await test("an answer changes: the AI's and the founder's texts stay, with a warning that names it and ours to pick; only ours is made anew; the yes is to what is shown", async () => {
+  const { env } = await company();
+  await a2p(env, SAVED);
+  files.text = JSON.stringify({ ...DRAFT, ...AI });
+  const answers = { ...SAVED, ...DRAFT, number: "auto" };
+  const first = await page(env);
+  assert.deepEqual(offered(first.html), []);
+  // Another website: only the description says it. With the yes: nothing starts, the page says why
+  const site = { ...answers, about: "People who book a bike tour with us." };
+  const yes1 = await page(env, { form: signed(first.html, site) });
+  assert.equal(yes1.status, 409);
+  assert.match(yes1.html, /An answer changed after this page was made/);
+  assert.match(plain(yes1.html), /You changed whom you text\. We kept/);
+  assert.deepEqual(offered(yes1.html), ["description"]);
+  assert.match(plain(yes1.html), /What you text about: use ours<\/b><br>Harbor Lane Repairs LLC, known as Harbor Bikes, sends.*bike tour with us/);
+  assert.deepEqual([area(yes1.html, "description")[0], area(yes1.html, "sample"), area(yes1.html, "confirm")[0]], [AI.description, AI.samples, AI.confirm]);
+  // It stays said: asked again, and opened later
+  const rev = await page(env, { form: { ...signed(yes1.html, site), go: "review" } });
+  assert.deepEqual(offered(rev.html), ["description"]);
+  assert.deepEqual(offered((await page(env)).html), ["description"]);
+  // The names are in all of them; how people agree is ours, so it is made anew and not in the list
+  const named = { ...site, tradeName: "Harbor Boats" };
+  const n = await page(env, { form: { ...signed(rev.html, named), go: "review" } });
+  assert.deepEqual(offered(n.html), ["description", "samples", "confirm"]);
+  assert.match(plain(n.html), /You changed whom you text and the trade name\./);
+  assert.match(area(n.html, "flow")[0], /Harbor Boats/);
+  // A tick and a yes in one: first shown
+  const ticked = await page(env, { form: { ...signed(n.html, named), ours: ["samples"] } });
+  assert.equal(ticked.status, 409);
+  assert.match(ticked.html, /You picked our text\. Nothing was started/);
+  assert.match(area(ticked.html, "sample")[0], /Harbor Boats/);
+  assert.equal(area(ticked.html, "description")[0], AI.description);
+  assert.deepEqual(offered(ticked.html), ["description", "confirm"]);
+  assert.equal(calls(BRAND).length, 0);
+  // They write one themselves: no warning for that one any more; the other stays as it is, and goes with the yes
+  const own = "Harbor Boats texts people who booked a tour with us: when it starts and where.";
+  const done = await page(env, { form: { ...signed(ticked.html, named), description: own, go: "review" } });
+  assert.deepEqual(offered(done.html), ["confirm"]);
+  assert.equal((await page(env, { form: signed(done.html, named) })).status, 303);
+  await Promise.all(waits);
+  tw.brands[0].status = "APPROVED";
+  await hours(env, Date.now() + HOUR, 2);
+  const c = calls(CAMPAIGN)[0].form;
+  assert.deepEqual([c.get("Description"), c.getAll("MessageSamples"), c.get("OptInMessage")], [own, area(done.html, "sample"), AI.confirm]);
+});
+
+await test("an answer changes while another is missing: the texts are taken along, not lost, and the warning comes with them", async () => {
+  const { env } = await company();
+  await a2p(env, SAVED);
+  files.text = JSON.stringify({ ...DRAFT, ...AI });
+  const answers = { ...SAVED, ...DRAFT, number: "auto" };
+  const own = "We text people about the repairs that they booked with us.";
+  // Their own words, a changed name and an emptied city in one go
+  const bad = await page(env, { form: { ...signed((await page(env)).html, answers), description: own, tradeName: "Harbor Boats", city: "", go: "review" } });
+  assert.equal(bad.status, 400);
+  assert.equal(area(bad.html, "description").length, 0);
+  const carried: Form = {};
+  for (const [, k, v] of bad.html.matchAll(/<input type="hidden" name="(\w+)" value="([^"]*)">/g)) carried[k] = k === "sample" ? [...((carried[k] as string[]) ?? []), plain(v)] : plain(v);
+  assert.deepEqual(Object.keys(carried).sort(), ["confirm", "description", "flow", "had", "made", "sample", "stale"]);
+  const back = await page(env, { form: { ...answers, tradeName: "Harbor Boats", ...carried, go: "yes" } });
+  assert.equal(back.status, 409, "the texts weren't on that page: no yes");
+  assert.deepEqual([area(back.html, "description")[0], area(back.html, "sample")], [own, AI.samples]);
+  assert.deepEqual(offered(back.html), ["description", "samples", "confirm"]);
+  // Opened with an answer missing: filling it in is no change, another one is
+  const two = await company();
+  await a2p(two.env, SAVED);
+  files.text = JSON.stringify({ ...DRAFT, ...AI, about: "" });
+  const open = hidden((await page(two.env)).html, "had");
+  assert.deepEqual(offered((await page(two.env, { form: { ...answers, had: open, go: "review" } })).html), []);
+  const three = await company();
+  files.text = JSON.stringify({ ...DRAFT, ...AI, about: "" });
+  await a2p(three.env, SAVED);
+  assert.deepEqual(offered((await page(three.env, { form: { ...answers, had: open, website: "https://acme-widgets.com/contact", go: "review" } })).html), ["description"]);
+  assert.equal(calls(BRAND).length, 0);
+});
+
+await test("a text over the limit isn't cut without a word: no yes to it; hidden fields that aren't ours change nothing", async () => {
+  const { env } = await company();
+  await a2p(env, SAVED);
+  files.text = JSON.stringify({ ...DRAFT, ...AI });
+  const answers = { ...SAVED, ...DRAFT, number: "auto" };
+  const first = await page(env);
+  assert.match(first.html, /name="confirm" maxlength="320"/);
+  const long = await page(env, { form: { ...signed(first.html, answers), confirm: "Harbor Bikes. ".repeat(40) } });
+  assert.equal(long.status, 400);
+  assert.match(long.html, /The text that confirms it: at most 320 characters/);
+  for (const stale of ["{", "null", "[]", `{"description":{"of":1,"why":["<b>"]},"x":{}}`, `{"description":{"of":"0000000000000000","why":["__proto__","<b>"]}}`]) {
+    const p = await page(env, { form: { ...signed(first.html, answers), stale, had: "x __proto__:1 y:", go: "review" } });
+    assert.equal(p.status, 200);
+    assert.deepEqual(offered(p.html), []);
+    assert.equal(area(p.html, "description")[0], AI.description);
+  }
+  assert.equal(calls(BRAND).length, 0);
+});
+
+await test("the owner's AI: the role with its hint also when it is filled in, this registration only, and what HELP answers", async () => {
+  const { env } = await company();
+  await a2p(env, SAVED);
+  files.text = JSON.stringify({ ...DRAFT, ...AI });
+  const us = (await a2p(env)).form;
+  assert.match(us.check, /Read the names, role, address.*“Founder” isn't one the carriers know.*only this registration.*on the page: that leaves the shared details as they are/);
+  assert.doesNotMatch(us.whatTheCarriersRead, /answerToHelp/, "a normal number: Twilio's own answer");
+  await a2p(env, { ...SAVED, country: "NL", regNumber: "NL001234567B01", region: "Utrecht" });
+  assert.match((await a2p(env)).form.whatTheCarriersRead, /"answerToHelp": "[^"]*write to robin@harborbikes\.example/);
 });
 
 await test("what the owner's AI sees: each value by where it comes from; the draft's as the team's words; not what is at Twilio or was typed; what saving means", async () => {
@@ -1048,6 +1157,24 @@ await test("the website, several live domains: nothing decides, the founder pick
   // The draft names it: nothing to pick
   files.text = JSON.stringify(DRAFT);
   assert.equal((await a2p(env)).form.websiteChoice, undefined);
+});
+
+await test("the company's addresses are read 4 at a time, once for a page, the canonical address only from its start", async () => {
+  const { env, db } = await company();
+  for (let i = 0; i < 9; i++) liveDomain(db, `bikes-${i}.com`, i ? `app${i}` : "site", 1);
+  let at = 0;
+  let most = 0;
+  let n = 0;
+  setSelfHandler(async (r) => {
+    n++;
+    most = Math.max(most, ++at);
+    await new Promise((done) => setTimeout(done, 5));
+    at--;
+    return new Response(new URL(r.url).hostname === "bikes-0.com" ? `${" ".repeat(200_000)}<link rel="canonical" href="https://bikes-1.com/">` : "Bikes", { headers: { "content-type": "text/html" } });
+  });
+  const p = await page(env);
+  assert.match(p.html, /Fill in the one your customers know: https:\/\/bikes-0\.com\//);
+  assert.deepEqual([most, n], [4, 9]);
 });
 
 await test("our own standard texts: the names in a sentence, nobody called a customer, no holes for a whole sentence; the role has a hint", async () => {

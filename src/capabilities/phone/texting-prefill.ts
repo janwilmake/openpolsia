@@ -17,7 +17,7 @@ import { countryName } from "../payments/stripe-countries";
 import { activeAccount, phoneAccount, type PhoneEnv } from "./phone";
 import { bundleItems, records } from "./phone-compliance";
 import { textingRow, textingText, type TextingRow } from "./texting-line";
-import { EXTRA_VETTING, INDUSTRIES, KINDS, OPT_INS, ROLES, TEXTS_MAX, USES, VOLUMES, consentWords, draftTexts, factsOf, pageLink, quoteTexting, readFacts, readTexts, routeFor, type Facts, type Kind, type Texts } from "./texting";
+import { EXTRA_VETTING, INDUSTRIES, KINDS, OPT_INS, ROLES, TEXTS_MAX, USES, VOLUMES, consentWords, draftTexts, factsOf, helpText, pageLink, quoteTexting, readFacts, readTexts, routeFor, type Facts, type Kind, type Texts } from "./texting";
 import { websiteOf, type Self, type Website } from "./texting-website";
 import { twilio, TwilioError, TWILIO_HOSTS, type TwilioCreds } from "./twilio";
 
@@ -26,6 +26,7 @@ const words = (s: string) => s.charAt(0) + s.slice(1).toLowerCase().replace(/_/g
 type Name = keyof Facts & string;
 type Field = FormField & { name: Name };
 
+const ROLE_HINT = "“Founder” isn't one the carriers know: pick CEO if you run the company, Director if the register lists you as one, else Other.";
 /** The page's parts, each with its fields */
 export const PARTS: { id: "business" | "texts"; title: string; fields: Field[] }[] = [
   {
@@ -45,7 +46,7 @@ export const PARTS: { id: "business" | "texts"; title: string; fields: Field[] }
       { name: "country", label: "Country", means: "Country, two letters", kind: "pick", options: COUNTRIES.map((c): [string, string] => [c, countryName(c)]).sort((x, y) => x[1].localeCompare(y[1])), saved: true, half: true, auto: "country" },
       { name: "firstName", label: "First name", means: "First name of who represents the business", max: 60, saved: true, half: true, auto: "given-name" },
       { name: "lastName", label: "Last name", means: "Their last name", max: 60, saved: true, half: true, auto: "family-name" },
-      { name: "role", label: "Role of who represents it", hint: "“Founder” isn't one the carriers know: pick CEO if you run the company, Director if the register lists you as one, else Other.", kind: "pick", options: ROLES.map((r) => [r, r === "GM" ? "General manager" : r === "VP" ? "Vice president" : r]), saved: true },
+      { name: "role", label: "Role of who represents it", hint: ROLE_HINT, kind: "pick", options: ROLES.map((r) => [r, r === "GM" ? "General manager" : r === "VP" ? "Vice president" : r]), saved: true },
       { name: "email", label: "Email", hint: "Best at the business's own domain", means: "Their email, best at the business's own domain", type: "email", max: 120, saved: true, half: true, auto: "email" },
       { name: "phone", label: "Phone", hint: "With the country code, like +14155550123", means: "Their phone, with the country code", type: "tel", max: 30, saved: true, half: true, auto: "tel" }
     ]
@@ -313,7 +314,7 @@ export async function textingHelp(env: PhoneEnv, companyId: string, creds: Twili
     if (used.length) filled["the draft"] = wrapUntrusted(draftPath(TEXTING_FORM), JSON.stringify(Object.fromEntries(used), null, 1));
   }
   // What the page will show, once it is complete; nothing of what is at Twilio
-  const texts = show && !missing && !Object.values(from).includes(AT_TWILIO) ? { ...draftTexts(facts), ...own.texts, wordsPeopleAgreeTo: consentWords(facts) } : null;
+  const texts = show && !missing && !Object.values(from).includes(AT_TWILIO) ? { ...draftTexts(facts), ...own.texts, wordsPeopleAgreeTo: consentWords(facts), ...(routeFor(facts, !!env.TWILIO_PRIMARY_PROFILE_SID) === "tollfree" ? { answerToHelp: helpText(facts) } : {}) } : null;
   return {
     ...base,
     note:
@@ -323,13 +324,13 @@ export async function textingHelp(env: PhoneEnv, companyId: string, creds: Twili
     form: {
       ...(typed ? { filledInBefore: "The founder filled this in on the page themselves, so what they typed isn't shown here and a draft changes nothing any more. Tell them what to change there." } : {}),
       filledIn: show ? filled : done,
-      ...(show && done.length ? { check: "Read the names, address, email, phone and number in filledIn to the founder and ask if they are right for this company: what is on record can be old or another person's. Wrong: save the right ones (savedDetails)." } : {}),
+      ...(show && done.length ? { check: `Read the names, role, address, email, phone and number in filledIn to the founder and ask if they are right for this company: what is on record can be old or another person's. The role: ${ROLE_HINT} Wrong: save the right ones (savedDetails), or, when only this registration should have another value, the founder changes it on the page: that leaves the shared details as they are.` } : {}),
       ...(sameAs ? { detailsOf: `The saved details are those of ${sameAs}: ask if this company is the same business.` } : {}),
       missing: errors,
       ...(choice ? { websiteChoice: { ask: "Several addresses, and nothing says which one is the business's website. Don't pick one yourself: ask the founder which one their customers know (it can also be another one), then put it in the draft as website.", addresses: choice } } : {}),
       ...(typed ? {} : missing || wrong.length || ignored.personal.length ? { fields: fieldsForAI(TEXTING_DRAFT) } : ours.length ? { fields: fieldsForAI({ ...TEXTING_DRAFT, fields: ours }), complete: "Every answer is there. These fields are the texts for the carriers that we wrote ourselves: write better ones in the draft if you can." } : { complete: "Every answer and text is there." }),
       ...(texts ? { whatTheCarriersRead: wrapUntrusted("the texts as the page shows them", JSON.stringify(texts, null, 1)) } : {}),
-      draft: `The fields that go in the draft: writeFile ${draftPath(TEXTING_FORM)}, one JSON object {"field": "answer", "uses": ["replies"], "samples": ["...", "..."]}. Write description, samples and confirm too, for what this company really texts: they are shown on the page before the yes, and the founder can change them. Everyone in the team can read it; it goes to the trash (7 days) after the founder's yes.`,
+      draft: `The fields that go in the draft: writeFile ${draftPath(TEXTING_FORM)}, one JSON object {"field": "answer", "uses": ["replies"], "samples": ["...", "..."]}. Write description, samples and confirm too, for what this company really texts: they are shown on the page before the yes, and the founder can change them. An answer or a name changes later: change these texts with it. Everyone in the team can read it; it goes to the trash (7 days) after the founder's yes.`,
       savedDetails: `The others (names, address, phone, tax number) never in that file: with the founder's yes to saving them, setupPhone a2p with fields {"field": "answer"}. Before you save or change them, tell the founder that they are shared: the same details are used for domains bought here, for ads and in other forms, and by their other companies that have none of their own (when the email is the one they sign in with). Only the owner sees them; they are kept until the owner deletes them. Never a passport or ID number.`,
       ...(error ? { draftProblem: `${draftPath(TEXTING_FORM)} is ${error}: nothing of it is used.` } : {}),
       ...(ignored.personal.length ? { notFromTheDraft: `${ignored.personal.join(", ")}: not used and not for a file the team can read. Take them out of the draft; save them as said above.` } : {}),

@@ -23,7 +23,8 @@ const domainOf = (host: string) => registrable(host) ?? bare(host);
 
 /** <link rel="canonical"> */
 function canonicalOf(html: string, base: URL): { canonical?: string } {
-  const tag = /<link\s(?=[^>]{0,1000}\brel\s?=\s?["']?canonical\b)[^>]{0,2000}>/i.exec(html)?.[0];
+  // It is in the head
+  const tag = /<link\s(?=[^>]{0,1000}\brel\s?=\s?["']?canonical\b)[^>]{0,2000}>/i.exec(html.slice(0, 200_000))?.[0];
   const to = tag && /\shref\s?=\s?["']?([^"'\s>]{1,1000})/i.exec(tag)?.[1];
   try {
     const u = to ? new URL(to, base) : null;
@@ -97,8 +98,8 @@ export interface Website {
   /** Not clear: the addresses to pick from */
   choice?: { url: string; what: string }[];
 }
-/** At most this many addresses are looked at, for at most this long together */
-const LOOK = { hosts: 12, ms: 8_000 };
+/** At most this many addresses are looked at, `at` at a time, for at most this long together */
+const LOOK = { hosts: 12, at: 4, ms: 8_000 };
 
 /** emails: the company's own addresses on record, beside its email domain here */
 export async function websiteOf(env: PhoneEnv, companyId: string, emails: (string | undefined)[], self: Self): Promise<Website> {
@@ -121,7 +122,13 @@ export async function websiteOf(env: PhoneEnv, companyId: string, emails: (strin
   hosts.sort((a, b) => Number(app(b) === "site") - Number(app(a) === "site") || Number(sub(a)) - Number(sub(b)));
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<Read>((done) => (timer = setTimeout(done, LOOK.ms, { why: "no answer" })));
-  const looked = await Promise.all(hosts.slice(0, LOOK.hosts).map(async (r) => ({ r, page: await Promise.race([readPage(env, self, `https://${r.hostname}/`, LOOK.ms / 2), late]) })));
+  const todo = hosts.slice(0, LOOK.hosts);
+  const looked: { r: DomainLike; page: Read }[] = [];
+  const end = Date.now() + LOOK.ms;
+  const next = todo.entries();
+  await Promise.all(Array.from({ length: LOOK.at }, async () => {
+    for (const [i, r] of next) looked[i] = { r, page: Date.now() < end ? await Promise.race([readPage(env, self, `https://${r.hostname}/`, LOOK.ms / 2), late]) : { why: "no answer" } };
+  }));
   clearTimeout(timer);
 
   /** Per domain: its address, and whether it is one of theirs here */
