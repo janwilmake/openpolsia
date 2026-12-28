@@ -86,7 +86,7 @@ import { isBase64Path } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r45";
+export const RUNTIME_VERSION = "r46";
 
 export * from "./runtime-api";
 import {
@@ -546,10 +546,13 @@ function __columns(sql, table) {
 }
 function __dataBytes(sql, table, cols) {
   if (!cols.length) return 0;
+  // octet_length is length(CAST(x AS BLOB)) without reading the value: a
+  // large one's size is in its row's header. (The cast read all of a store in
+  // one request: at 1 GB more than the CPU time it may have)
   // A sum per 20 columns: SQLite refuses an expression nested over 100 deep
   // here, and every + is a level
   const sums = [];
-  for (let i = 0; i < cols.length; i += 20) sums.push("COALESCE(SUM(" + cols.slice(i, i + 20).map((c) => "COALESCE(length(CAST(" + __q(c) + " AS BLOB)), 0)").join(" + ") + "), 0) AS b" + i);
+  for (let i = 0; i < cols.length; i += 20) sums.push("COALESCE(SUM(" + cols.slice(i, i + 20).map((c) => "COALESCE(octet_length(" + __q(c) + "), 0)").join(" + ") + "), 0) AS b" + i);
   const r = sql.exec("SELECT COUNT(*) AS n, " + sums.join(", ") + " FROM " + __q(table)).toArray()[0];
   let bytes = Number(r.n) * 16;
   for (const k in r) if (k !== "n") bytes += Number(r[k]);
@@ -988,7 +991,8 @@ function __intSum(sql, o, cols) {
   const rid = __hasRowid(o) ? __ridName(sql, o.name) : null;
   const end = (way) => sql.exec("SELECT " + rid + " AS r FROM " + __q(o.name) + " ORDER BY " + rid + way + " LIMIT 1").toArray().some((r) => __unsafe(r.r));
   if (rid && (end("") || end(" DESC"))) all.unshift(rid);
-  const large = (x) => "(" + x + " NOT BETWEEN -9007199254740991 AND 9007199254740991 AND typeof(" + x + ") = 'integer')";
+  // (typeof first: it doesn't read the value, a comparison reads all of a blob)
+  const large = (x) => "(typeof(" + x + ") = 'integer' AND " + x + " NOT BETWEEN -9007199254740991 AND 9007199254740991)";
   let ints = 0;
   // (Per 20 columns: an expression is at most 100 deep. The rows that have
   // one are found first: that costs far less than a sum over every row)

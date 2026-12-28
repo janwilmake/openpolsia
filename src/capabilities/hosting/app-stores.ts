@@ -15,10 +15,11 @@ import { runtimeOf } from "./app-timing";
 import { RUNTIMES, sandboxShapeParts } from "./runtimes/index";
 
 /** Runtimes whose stores run as another's: the same KV_CLASS and D1_CLASS,
- *  and a fix in what OpenPolsia does with the object. r45 copies a store with
- *  large rows without running out of memory (a company move); nothing else
- *  in it differs from r44. Only while that is so (app-stores-workerd-test). */
-export const STORE_RUNTIME: Record<string, string> = { r44: "r45" };
+ *  and a fix in what OpenPolsia does with the object: a company move copies
+ *  a store with large rows without running out of memory (r45), and checks
+ *  the copy without reading every value again (r46: at 1 GB that took more
+ *  CPU time than one request may have). Nothing else differs from r44. Only while that is so (app-stores-workerd-test). */
+export const STORE_RUNTIME: Record<string, string> = { r44: "r46", r45: "r46" };
 
 /** The app's entry, for the wrapper's import: nothing */
 const ENTRY = "index.js";

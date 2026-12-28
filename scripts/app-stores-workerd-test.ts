@@ -209,14 +209,18 @@ try {
     await handled("v4" + NOW, "m2 by v4");
   });
 
-  await test("a store runs as another runtime's only when that has the same classes: nothing differs but a move's operations", async () => {
+  await test("a store runs as another runtime's only when that has the same classes: nothing differs but a move's operations and how a size is summed", async () => {
     for (const [from, to] of Object.entries(STORE_RUNTIME)) {
       const [a, b] = [from, to].map((r) => {
         const js = RUNTIMES.builds[r].wrapperSource({ soft: 1, hard: 2, classes: [KV_CLASS, D1_CLASS], appClass: true, entry: "index.js" });
         const at = js.indexOf("const __MOVE_ROWS");
         const end = js.indexOf('throw new Error("Unknown operation.")', at);
         assert.ok(at > 0 && end > at, r);
-        return js.slice(0, at) + js.slice(end);
+        // (nor how a table's size is summed: the same number, do-import-workerd-test)
+        const size = /\nfunction __dataBytes\([\s\S]*?\n}\n/;
+        const rest = js.slice(0, at) + js.slice(end);
+        assert.equal(rest.split(size).length, 2, r);
+        return rest.replace(size, "\n");
       });
       assert.ok(a === b, `${from} and ${to} differ outside a move's operations: take ${from} out of STORE_RUNTIME`);
     }
