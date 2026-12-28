@@ -1099,6 +1099,15 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
       h.delete(PAY_HEADER);
       request = new Request(request, { headers: h });
     }
+    // Twilio: no WhatsApp for a company that holds customer data (whatsapp-gate.ts)
+    if (/(^|\.)twilio\.com\.?$/i.test(host)) {
+      const res = await (await late()).twilioWithoutWhatsApp(this.env, props.companyId, request, async (r) => {
+        const o = await sendOutbound(r, max);
+        return "res" in o ? o.res : new Response("tooLarge" in o ? "Blocked by OpenPolsia: request body too large." : `Request failed: ${o.error.slice(0, 200)}`, { status: "tooLarge" in o ? 413 : 502 });
+      });
+      log(res.status);
+      return res;
+    }
     const out = await sendOutbound(request, max);
     if ("tooLarge" in out) {
       log("too_large");

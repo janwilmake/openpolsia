@@ -257,7 +257,7 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
     ["with `useApp` app \"pipeline/<route>\" (the preview's address with the route to test),", "with `useAppAsFounder` app \"pipeline\" (env \"preview\" to test),"]
   ],
   "grow/pipeline-api.md": [["// JSON routes (useApp):", "// JSON routes (useAppAsFounder):"]],
-  "compliance-pack/SKILL.md": [["but not in the browser (", "but not in the browser until Google or Microsoft has a DPA ("], ["`useApp`", "`useAppAsFounder`"]],
+  "compliance-pack/SKILL.md": [["Then only providers with a DPA get its data (except sign-in with Google or Microsoft in its apps, and payments)", "Then only providers with a signed DPA get its data"], ["but not in the browser (", "but not in the browser until Google or Microsoft has a DPA ("], ["`useApp`", "`useAppAsFounder`"]],
   "launch/payments.md": [
     ["- `useApp` with another company's open app's address: as this company (owner or admin); a 402 has a `buy` link for the founder, and an Agents buying link when its payer hasn't allowed it (after their yes, call again). What you send reaches that company at once, also to ask a price: before a name or address, get the founder's OK.\n", ""],
     // Orders in Open Access (app-open-gate.ts), only by useApp

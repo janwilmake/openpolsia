@@ -437,8 +437,8 @@ await test("what goes off, a line each: the ad networks together, no sign-in, no
   assert.ok(switchedOff({ UNIPILE_CONNECT: "on" }).some((l) => /Unipile/.test(l)));
   assert.ok(tiktokAds.unavailable({} as any), "TikTok's ads are made: take `open` off its row");
   for (const s of SUBPROCESSORS) if (!s.dpa && s.off && (!s.open || s.open({}, Date.now()))) assert.ok(off.some((l) => l.includes(s.off!)), s.id);
-  // The card says payments stay on: true while Stripe has no DPA in the list and no `off`
-  assert.ok(SUBPROCESSORS.find((s) => s.id === "stripe")!.stays && /Payments stay on/.test(CUSTOMER_DATA_HINT));
+  // The card says what stays on: Google and Microsoft sign-in (above), and payments, true while Stripe has no DPA in the list and no `off`
+  assert.ok(SUBPROCESSORS.find((s) => s.id === "stripe")!.stays && /except sign-in with Google or Microsoft in its apps and payments through Stripe/.test(CUSTOMER_DATA_HINT));
 });
 
 await test("the switch on the company page: the owner and admins, not a member; in the activity; the card lists what goes off", async () => {
