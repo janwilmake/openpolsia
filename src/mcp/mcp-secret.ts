@@ -61,7 +61,7 @@
 // small safe subset in a box marked as the AI's (pages/secret-instructions.ts),
 // stored per link (migration 0173) and gone with it.
 import { recordAudit, recordGrantAudit } from "../platform/audit";
-import { companyBrand, currentSiteOrigin } from "../platform/brand";
+import { brandOfHost, companyBrand, currentSiteOrigin } from "../platform/brand";
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { reserveDailyLimit } from "../platform/caps";
@@ -433,7 +433,11 @@ async function saverRole(db: D1Database, link: LinkRow, maker: LinkMaker, userId
  *  so, and the link stays unused); an open link's for anyone. curl needs
  *  only the link, which only the agent that made it has; never an open one. */
 export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response> {
-  return secretLink(request, env, ctx, url, auth);
+  const res = secretLink(request, env, ctx, url, auth);
+  // Who hangs up right after sending ends the request, but not what
+  // waitUntil has: a link that was taken is saved, logged and told
+  if (request.method !== "GET" && request.method !== "HEAD") ctx.waitUntil(res.catch(() => {}));
+  return res;
 }
 
 /** A value the founder let their AI save from the chat: as curl's PUT to
@@ -508,7 +512,7 @@ async function openLink(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   if (now0 !== true) return now0 === null ? busy() : stop(deadLink());
   const steps = await stepsOf(env.DB, hash);
   const form = (status: number, error?: string) =>
-    html(openSecretFormHTML({ name: link.name, companyName: maker.companyName, level: level ? levelText(level as SecretLevel) : undefined, minutesLeft: Math.ceil((Number(link.expires_at) - Date.now()) / 60_000), instructions: steps, error }), status);
+    html(openSecretFormHTML({ name: link.name, companyName: maker.companyName, site: brandOfHost(new URL(request.url).hostname).name, level: level ? levelText(level as SecretLevel) : undefined, minutesLeft: Math.ceil((Number(link.expires_at) - Date.now()) / 60_000), instructions: steps, error }), status);
   if (read) return form(200);
   const got = await valueIn(request, true);
   if ("error" in got) return form(got.status, got.error);
@@ -521,17 +525,15 @@ async function openLink(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     await taken.back();
     return deadLink();
   }
-  let out: SecretSaveAnswer;
+  // null: no answer, so it may have been saved: the link stays used, and the owner hears that too
+  let out: SecretSaveAnswer | null = null;
   try {
     out = await stub.mcpSecret(link.name, got.value, true, level, still.userId, true);
   } catch (e) {
-    // It may have been saved: the link stays used
     console.error("mcp secret link failed", String((e as Error)?.name || "error").slice(0, 60));
-    ctx.waitUntil(logSave(env, link, still.grant, "open link", false, now));
-    return html(secretStateHTML("Not saved", "Something went wrong on our side. Ask whoever sent this link for a new one."), 500);
   }
-  if (!out.ok) await taken.back();
-  ctx.waitUntil(logSave(env, link, still.grant, "open link", out.ok, now));
+  if (out && !out.ok) await taken.back();
+  ctx.waitUntil(logSave(env, link, still.grant, "open link", !!out?.ok, now));
   ctx.waitUntil(
     recordAudit(env.DB, {
       companyId: link.company_id,
@@ -541,37 +543,47 @@ async function openLink(request: Request, env: Env, ctx: Pick<ExecutionContext, 
       signedIn: "link, no sign-in",
       action: "secretLink",
       detail: argsSummary({ name: link.name, ...(level ? { level } : {}), linkBy: still.email }),
-      ok: out.ok
+      ok: !!out?.ok
     })
   );
+  const tell = (setAt: string | null) => ctx.waitUntil(tellOfOpenSave(env, link, still, setAt, now).catch((e) => console.error("open secret link: email failed", String((e as Error)?.message || e).slice(0, 160))));
+  if (!out) {
+    tell(null);
+    return html(secretStateHTML("Not saved", "Something went wrong on our side. Ask whoever sent this link for a new one."), 500);
+  }
   // The name taken in the meantime is a dead link; else (the save itself refused) it can be tried again
   if (!out.ok) return (await free()) === false ? deadLink() : busy();
-  ctx.waitUntil(tellOfOpenSave(env, link, still, out.setAt).catch((e) => console.error("open secret link: email failed", String((e as Error)?.message || e).slice(0, 160))));
+  tell(out.setAt);
   return html(secretStateHTML("Saved", `${out.name} is saved. This link no longer works. You can close this tab.`));
 }
 
 /** The owner, and who made the link when that is someone else, hear that a
  *  secret came in through it: never the value. A mail that fails is logged;
- *  the save stands. */
-async function tellOfOpenSave(env: Env, link: LinkRow, maker: LinkMaker, setAt: string): Promise<void> {
+ *  the save stands. setAt null: the save gave no answer (tried at), so it
+ *  may have been set. */
+async function tellOfOpenSave(env: Env, link: LinkRow, maker: LinkMaker, setAt: string | null, tried: number): Promise<void> {
   const owner = await env.DB.prepare(`SELECT u.email AS email FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(link.company_id).first<{ email: string | null }>();
   const brand = await companyBrand(env.DB, link.company_id);
   const company = maker.companyName.replace(/\s+/g, " ").trim().slice(0, 100);
   const level = link.level ? ` (${levelText(link.level as SecretLevel)})` : "";
+  const at = setAt ?? new Date(tried).toISOString();
+  const when = `on ${at.slice(0, 10)} at ${at.slice(11, 16)} UTC`;
   const text = [
     "Hi,",
     "",
-    `The secret ${link.name}${level} of ${company} was set through an open link on ${setAt.slice(0, 10)} at ${setAt.slice(11, 16)} UTC. Nobody had to sign in, so we don't know who did it.`,
+    setAt
+      ? `The secret ${link.name}${level} of ${company} was set through an open link ${when}. Nobody had to sign in, so we don't know who did it.`
+      : `Someone sent a value for the secret ${link.name}${level} of ${company} through an open link ${when}. Something went wrong on our side, so we don't know whether it was saved. Ask your AI: "Is there a secret ${link.name} in ${company}?" If not, make a new link.`,
     "",
     `The link was made by ${maker.email}. It no longer works.`,
     "",
-    `Didn't expect this? Tell your AI: "Delete the secret ${link.name} of ${company}." Until then, apps that list it can use it.`,
+    `Didn't expect this? Tell your AI: "Delete the secret ${link.name}${level} of ${company}." Until then, apps that list it can use it.`,
     "",
     "OpenPolsia"
   ].join("\n");
   const to = [...new Set([owner?.email, maker.email].map((e) => String(e || "").trim().toLowerCase()))].filter((e) => e && !undeliverable(e));
   for (const [i, address] of to.entries()) {
-    const sent = !!env.RESEND_API_KEY && (await sendPlatformEmail(env.RESEND_API_KEY, { to: address, subject: `${link.name} was set for ${company}`, text, brand }, `open-secret-${link.company_id}-${link.name}-${Date.parse(setAt)}-${i}`).catch(() => false));
+    const sent = !!env.RESEND_API_KEY && (await sendPlatformEmail(env.RESEND_API_KEY, { to: address, subject: `${link.name} ${setAt ? "was" : "may have been"} set for ${company}`, text, brand }, `open-secret-${link.company_id}-${link.name}-${Date.parse(at)}-${i}`).catch(() => false));
     if (!sent) console.error("open secret link: email not sent", link.company_id);
   }
 }

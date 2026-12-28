@@ -419,7 +419,7 @@ ul.rows{list-style:none}
 .rows.adr li,.rows.team li,#secrets .rows li{flex-wrap:wrap}
 .rows.team .name{max-width:100%}
 .rows.team .name small{display:block;font-weight:400;font-size:13.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis}
-.rows .end.mail{flex:0 1 auto;white-space:normal}
+.rows .end.mail,#secrets .rows .end{flex:0 1 auto;white-space:normal}
 .rows .co{display:flex;align-items:center;gap:8px;min-width:0}
 .ppl{display:inline-flex;align-items:center;flex:none}
 .ppl .av{box-shadow:0 0 0 2px var(--card)}
@@ -887,7 +887,7 @@ function secretsCard(companyId: string, v: SecretsCardView): string {
     .map((s) => `<li><span class="name">${escapeHtml(s.name)}</span><span class="end">${s.byLink ? `By open link ${escapeHtml(s.byLink.slice(0, 10))}${s.apps.length ? " · " : ""}` : ""}${s.apps.length ? escapeHtml(s.apps.join(", ")) : ""}<span class="pill off">${escapeHtml(levelLabel(s.level))}</span></span></li>`)
     .join("");
   const waiting = (v.openLinks ?? [])
-    .map((l) => `<li><span class="name">${escapeHtml(l.name)}</span><span class="end">Open link until ${escapeHtml(l.expiresAt.slice(5, 16).replace("T", " "))} UTC<button type="button" data-name="${escapeHtml(l.name)}" data-level="${escapeHtml(l.level)}" onclick="cancelSecretLink(this)">Cancel</button></span></li>`)
+    .map((l) => `<li><span class="name">${escapeHtml(l.name)}</span><span class="end">Open link until ${escapeHtml(l.expiresAt.slice(5, 16).replace("T", " "))} UTC${l.level === "company" ? "" : `<span class="pill off">${escapeHtml(levelLabel(l.level))}</span>`}<button type="button" data-name="${escapeHtml(l.name)}" data-level="${escapeHtml(l.level)}" onclick="cancelSecretLink(this)">Cancel</button></span></li>`)
     .join("");
   const account =
     v.owner && v.shared

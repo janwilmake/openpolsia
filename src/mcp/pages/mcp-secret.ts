@@ -8,7 +8,7 @@
 // error).
 
 import { escapeHtml } from "../../platform/types";
-import { instructionsHTML } from "./secret-instructions";
+import { cleanInstructions, instructionsHTML } from "./secret-instructions";
 
 // The consent page's look (pages/mcp-consent.ts), with a text field
 const STYLE = `
@@ -119,15 +119,17 @@ ${field(name)}
 
 /** Characters that aren't seen or turn the text around, out of a name that a
  *  stranger reads (as cleanInstructions does for the steps) */
-const plainName = (s: string) => s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").replace(/\s+/g, " ").trim().slice(0, 100);
+const plainName = (s: string) => cleanInstructions(s).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").replace(/\s+/g, " ").trim().slice(0, 100);
 
 /** An open link's page: whoever has it needn't have an account, and we can't
- *  vouch for who sent it. So: where the key goes, who can use it then, and
- *  only when they know the sender. Nobody's address, nothing about other
+ *  vouch for who sent it. So: where the key goes, who can use it then, that
+ *  the company isn't us and chose its name itself, and only when they know
+ *  the sender. Nobody's address, nothing about other
  *  secrets or whether one exists. */
-export function openSecretFormHTML(v: { name: string; companyName: string; level?: string; minutesLeft: number; instructions?: string; error?: string }): string {
+export function openSecretFormHTML(v: { name: string; companyName: string; /** Our name on this site (brand.ts) */ site: string; level?: string; minutesLeft: number; instructions?: string; error?: string }): string {
   const name = escapeHtml(v.name);
   const company = escapeHtml(plainName(v.companyName) || "a company");
+  const site = escapeHtml(v.site);
   const left = Math.max(1, v.minutesLeft);
   const time = left >= 120 ? `${Math.floor(left / 60)} more hours` : `${left} more minute${left === 1 ? "" : "s"}`;
   const steps = v.instructions ? instructionsHTML(v.instructions) : "";
@@ -135,7 +137,7 @@ export function openSecretFormHTML(v: { name: string; companyName: string; level
     `Secret ${v.name}`,
     `<h1 class="name">${name}</h1>
 <p class="muted">A secret for ${v.level ? `${escapeHtml(v.level)} of ` : ""}<strong>${company}</strong></p>
-<div class="box">The key you paste goes to <strong>${company}</strong>: its team and apps can then use it. Continue only if you know who sent you this link.</div>
+<div class="box">The key you paste goes to <strong>${company}</strong>: its team and apps can then use it. That is a customer of ${site}, not ${site} itself, and we don't check its name. Continue only if you know who sent you this link.</div>
 ${steps ? stepsBox("From whoever made this link", steps) + "\n" : ""}${errorBox(v.error)}
 ${field(name)}
 <p class="can">Works once, for ${time}. Nobody can read the key back here.</p>`

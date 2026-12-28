@@ -10,16 +10,18 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { fakeCompany } from "./app-fakes";
-import { receiveSecret, secretLinkHash, secretLinkView, secretNameFree, uploadSecretLinkTool, OPEN_LINKS_MAX } from "../src/mcp/mcp-secret";
+import { secretLinkHash, secretLinkView, uploadSecretLinkTool, OPEN_LINKS_MAX } from "../src/mcp/mcp-secret";
 import { openSecretFormHTML } from "../src/mcp/pages/mcp-secret";
 import { cancelSecretLinkTool, companyInfoTools, deleteSecretTool } from "../src/mcp/tools/company";
-import { accountSecretsFor, cancelOpenLinks, listSecrets, moveSecret, noOpenLink, openLinksWaiting, parseLevel, saveSecret, secretValues } from "../src/platform/secrets";
+import { accountSecretsFor, cancelOpenLinks, listSecrets, moveSecret, openLinksWaiting, saveSecret, secretValues } from "../src/platform/secrets";
 import { companyPageHTML } from "../src/platform/pages/account-pages";
 import { pruneRetention } from "../src/platform/retention-list";
 import { readActivity } from "../src/platform/audit";
 import { toolRole } from "../src/platform/tool-roles";
 import { trialArgsProblem, TRIAL_TOOLS } from "../src/mcp/trial-rules";
 import { currentSiteOrigin } from "../src/platform/brand";
+import { CompanyDO } from "../src/platform/company-do";
+import "../src/late-part";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 /** Everything that came out: searched for the values, and for the links' tokens */
@@ -115,7 +117,7 @@ function world(migrated = true) {
   for (const u of ["u1", "u2", "u3", "u4"]) run(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES (?, ?, NULL, 'full', 'cl', 'Claude', ?)`, "g_" + u, u, at);
   const cos: Record<string, ReturnType<typeof fakeCompany>> = {};
   /** Runs inside the company's save, before it (a name that appears, a cancel) */
-  const hooks: { inSave?: () => unknown; free?: () => unknown } = {};
+  const hooks: { inSave?: () => unknown; saved?: () => unknown; free?: () => unknown } = {};
   const co = (id: string) => {
     if (!cos[id]) {
       cos[id] = fakeCompany({ companyId: id });
@@ -124,20 +126,28 @@ function world(migrated = true) {
     return cos[id];
   };
   const deps = (id: string) => ({ db: DB, sql: co(id).sql, companyId: id, env: { BETTER_AUTH_SECRET: SECRET } }) as any;
+  /** A real CompanyDO on this company's database: its own methods, without its start */
+  const real_ = (id: string) => {
+    const mine = {
+      env: { DB, BETTER_AUTH_SECRET: SECRET },
+      ctx: { storage: { sql: co(id).sql, get: async () => id }, id: { toString: () => id } },
+      apps: { near: { told: async () => null }, accountSecrets: () => accountSecretsFor(DB, co(id).sql, id) },
+      regionGate: async () => {},
+      ensureInit: async () => {},
+      mcpDeps: async () => deps(id)
+    };
+    return Object.create(CompanyDO.prototype, Object.fromEntries(Object.entries(mine).map(([k, v]) => [k, { value: v }])));
+  };
   const stub = (id: string) => ({
     mcpSecret: async (...a: any[]) => {
       await hooks.inSave?.();
-      return (receiveSecret as any)(deps(id), ...a);
+      const r = await (CompanyDO.prototype as any).mcpSecret.apply(real_(id), a);
+      await hooks.saved?.();
+      return r;
     },
-    mcpSecretFree: async (name: string, level?: string) => (hooks.free ? (hooks.free() as any) : secretNameFree(deps(id), name, level)),
-    // (as CompanyDO.secretsCardAction)
-    secretsCardAction: async (_user: string, input: any) => {
-      assert.equal(input.op, "cancelLink");
-      const level = parseLevel(input.level);
-      if (typeof level !== "string") return level;
-      const r = await cancelOpenLinks(DB, id, String(input.name), level);
-      return r.cancelled ? { ok: true } : { error: noOpenLink(String(input.name), r.used) };
-    },
+    mcpSecretFree: async (...a: any[]) => (hooks.free ? (hooks.free() as any) : (CompanyDO.prototype as any).mcpSecretFree.apply(real_(id), a)),
+    // The object's own method, on this company's database
+    secretsCardAction: (user: string, input: any) => (CompanyDO.prototype as any).secretsCardAction.call(real_(id), user, input),
     fetch: async () => Response.json({ ok: true })
   });
   const pending: Promise<unknown>[] = [];
@@ -204,7 +214,7 @@ await test("the whole way: made, opened without signing in, saved once, dead aft
   const page = await w.call(l.url);
   assert.equal(page.status, 200);
   assert.match(page.text, /PARTNER_KEY/);
-  assert.match(page.text, /goes to <strong>Acme<\/strong>: its team and apps can then use it\. Continue only if you know who sent you this link/);
+  assert.match(page.text, /goes to <strong>Acme<\/strong>: its team and apps can then use it\. That is a customer of OpenPolsia, not OpenPolsia itself, and we don't check its name\. Continue only if you know who sent you this link/);
   assert.match(page.text, /From whoever made this link/);
   assert.match(page.text, /dash\.partner\.example/);
   assert.match(page.text, /for 23 more hours|for 24 more hours/);
@@ -409,12 +419,17 @@ await test("who makes one: the owner or an admin; not a member, an agent trial, 
 });
 
 await test("the page: a stranger's company name and steps are text; time left; what fails for now spends nothing; an email that fails doesn't undo the save", async () => {
-  const html = openSecretFormHTML({ name: "K", companyName: `<img src=x>\u202Eevil\u200B "Co"`, minutesLeft: 45, instructions: "[Real](https://phish.example/x) <script>alert(1)</script> javascript:alert(1)" });
+  const html = openSecretFormHTML({ name: "K", site: "Firmkit", companyName: `<img src=x>\u202Eevil\u200B "Co"`, minutesLeft: 45, instructions: "[Real](https://phish.example/x) <script>alert(1)</script> javascript:alert(1)" });
   assert.doesNotMatch(html, /<img|<script|\u202E|\u200B/);
   assert.match(html, /&lt;img src=x&gt;evil/);
   assert.match(html, /phish\.example/);
   assert.match(html, /for 45 more minutes/);
+  // A name nobody can see isn't shown as nothing
+  for (const unseen of ["\u3164", "\u200B\u115F", " "]) assert.match(openSecretFormHTML({ name: "K", site: "Firmkit", companyName: unseen, minutesLeft: 5 }), /goes to <strong>a company<\/strong>/);
   const l = await w.link({ name: "LATER_KEY", open: true });
+  // Our name as on the site it opens on
+  assert.match((await w.call(l.url)).text, /a customer of OpenPolsia, not OpenPolsia itself/);
+  assert.match((await w.call(l.url.replace("openpolsia.com", "firmkit.ai"))).text, /a customer of Firmkit, not Firmkit itself/);
   w.hooks.free = () => null;
   assert.equal((await w.call(l.url)).status, 503);
   assert.equal((await w.save(l.url, value())).status, 503);
@@ -433,6 +448,42 @@ await test("the page: a stranger's company name and steps are text; time left; w
   mailDown = false;
   assert.equal(await w.stored("LATER_KEY"), v);
   assert.ok(out.slice(n).some((x) => /email not sent/.test(x)), "logged");
+});
+
+await test("the owner always hears of it: a visitor who hangs up right after sending doesn't stop the save or its email; a save whose answer got lost is told as one that may have happened", async () => {
+  // The runtime ends a request whose visitor is gone, but for what waitUntil has:
+  // so by the time the link is taken, waitUntil must have the whole save
+  const l = await w.link({ name: "HANGUP_KEY", open: true });
+  const v = value();
+  let kept: Promise<unknown>[] = [];
+  const ctx = { waitUntil: (p: Promise<unknown>) => void kept.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
+  let release = () => {};
+  const inSave = new Promise<number>((told) => (w.hooks.inSave = () => (told(kept.length), new Promise<void>((r) => (release = r)))));
+  const n = mails.length;
+  void worker.fetch(new Request(l.url, { method: "POST", headers: FORM, body: new URLSearchParams({ value: v }).toString() }), w.env, ctx);
+  const had = await inSave;
+  w.hooks.inSave = undefined;
+  assert.ok(had > 0, "waitUntil has the save before it runs");
+  const only = kept.slice(0, had);
+  kept = [];
+  release();
+  await Promise.all(only);
+  assert.equal(await w.stored("HANGUP_KEY"), v);
+  await Promise.all(kept);
+  assert.equal(mails.length, n + 1);
+
+  // Saved, but the answer never came back
+  const t = await w.link({ name: "LOST_KEY", open: true });
+  w.hooks.saved = () => Promise.reject(new Error("object reset"));
+  const m = mails.length;
+  const lost = value();
+  assert.equal((await w.save(t.url, lost)).status, 500);
+  w.hooks.saved = undefined;
+  assert.equal(await w.stored("LOST_KEY"), lost);
+  assert.equal(mails.length, m + 1);
+  assert.match(mails[m].subject, /LOST_KEY may have been set for Acme/);
+  assert.match(mails[m].text, /we don't know whether it was saved/);
+  assert.ok((await readActivity(w.DB, "c1", { actions: ["secretLink"] }))!.some((a) => a.who === "someone with an open link" && /LOST_KEY/.test(a.detail!) && !a.ok), "in the activity");
 });
 
 await test("per address: opens and saves on the page are limited before anything is looked up, with the same answer for any link; curl isn't", async () => {
@@ -463,7 +514,7 @@ await test("replaced later, or moved: 'set by link' goes with a new value and st
   const html = companyPageHTML({ email: "admin@example.com", company, secrets });
   assert.match(html, /<span class="name">KEY<\/span><span class="end">By open link 2026-12-28 · shop<span class="pill off">Company/);
   assert.match(html, /<span class="name">TYPED<\/span><span class="end"><span class="pill off">Company/);
-  assert.match(html, /<span class="name">WAITS<\/span><span class="end">Open link until 12-29 09:30 UTC<button type="button" data-name="WAITS" data-level="app:&quot;&gt;&lt;b&gt;x" onclick="cancelSecretLink\(this\)">Cancel<\/button>/);
+  assert.match(html, /<span class="name">WAITS<\/span><span class="end">Open link until 12-29 09:30 UTC<span class="pill off">App &quot;&gt;&lt;b&gt;x<\/span><button type="button" data-name="WAITS" data-level="app:&quot;&gt;&lt;b&gt;x" onclick="cancelSecretLink\(this\)">Cancel<\/button>/);
   assert.match(html, /secretsPost\('cancelLink'/);
 });
 
