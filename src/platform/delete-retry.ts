@@ -48,6 +48,11 @@ async function deleteOne(env: RetryEnv, row: { company_id: string; kind: string;
     return;
   }
   if (row.kind === "repo") {
+    // Only a deleted company's: a company that is there deletes its own
+    // storage, under the repo's lock (repos.ts dropStorage), and its new
+    // repo of the same name has this same name
+    const there = await env.DB.prepare(`SELECT 1 FROM "company" WHERE id = ?1 UNION ALL SELECT 1 FROM company_trash WHERE company_id = ?1`).bind(row.company_id).first();
+    if (there) throw new Error("its company is still there: not deleted");
     // (its name says in which namespace: repo-store.ts)
     const store = repoStore(env);
     if (!store) throw new Error("no ARTIFACTS binding");

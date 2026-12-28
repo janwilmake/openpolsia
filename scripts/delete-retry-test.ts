@@ -10,6 +10,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ALERT_AFTER, queueDeleteRetry, runDeleteRetries } from "../src/platform/delete-retry";
 import { deleteAllRepos } from "../src/capabilities/git/repos";
+import { REPO_PROXY_TOKEN_TABLE_SQL, REPO_TABLE_SQL } from "../src/capabilities/git/repo-tables";
+import { TRASH_SQL } from "../src/platform/trash";
 
 const ROOT = process.cwd();
 function d1(db: DatabaseSync): D1Database {
@@ -30,6 +32,7 @@ async function test(name: string, fn: () => Promise<void>) {
 
 const main = new DatabaseSync(":memory:");
 main.exec(readFileSync(join(ROOT, "migrations/0157_delete_retry.sql"), "utf8"));
+main.exec("CREATE TABLE company (id TEXT PRIMARY KEY); CREATE TABLE company_trash (company_id TEXT)");
 const DB = d1(main);
 const rows = () => main.prepare(`SELECT * FROM delete_retry ORDER BY id`).all() as any[];
 
@@ -100,18 +103,28 @@ await test("a failed wipe of an app's database object is kept, not dropped; trie
 });
 
 await test("a deleted company's repos: one Artifacts refuses is queued and deleted later; one already gone isn't", async () => {
-  const sqlRows = [{ artifact_name: "co2-site" }, { artifact_name: "co2-crm" }];
-  const execs: string[] = [];
-  const sql = { exec: (q: string) => (execs.push(q), q.startsWith("SELECT") ? sqlRows : []) };
+  const own = new DatabaseSync(":memory:");
+  const sql = { exec: (q: string, ...a: any[]) => (/^\s*SELECT/.test(q) ? own.prepare(q).all(...a) : (a.length ? own.prepare(q).run(...a) : own.exec(q), [])) };
+  for (const q of [REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, TRASH_SQL]) sql.exec(q);
+  const add = () => ["site", "crm"].forEach((n) => sql.exec("INSERT INTO repo (name, artifact_name, folder, remote, created_at) VALUES (?, ?, '', '', '')", n, "co2-" + n));
+  add();
   artifactsFail = "error";
   await deleteAllRepos(sql, ARTIFACTS as any, DB, "co2");
-  assert.deepEqual(rows().map((r) => [r.company_id, r.kind, r.ref]), [["co2", "repo", "co2-site"], ["co2", "repo", "co2-crm"]]);
-  assert.ok(execs.includes("DELETE FROM repo"), "the company's own rows go as before");
+  assert.deepEqual(rows().map((r) => [r.company_id, r.kind, r.ref]), [["co2", "repo", "co2-crm"], ["co2", "repo", "co2-site"]]);
+  assert.equal(sql.exec("SELECT 1 FROM repo").length, 0, "the company's own rows go as before");
   artifactsFail = "no";
-  assert.deepEqual(await runDeleteRetries(env, Date.now() + 16 * 60_000), { done: 2, failed: 0, alerted: 0 });
-  assert.deepEqual(deletedRepos, ["co2-site", "co2-crm"]);
+  // Never while its company is there (or in the trash): a new repo of that name has the same storage name
+  main.exec("INSERT INTO company VALUES ('co2')");
+  assert.deepEqual(await runDeleteRetries(env, Date.now() + 16 * 60_000), { done: 0, failed: 2, alerted: 0 });
+  main.exec("DELETE FROM company; INSERT INTO company_trash VALUES ('co2')");
+  assert.deepEqual(await runDeleteRetries(env, Date.now() + 40 * 60_000), { done: 0, failed: 2, alerted: 0 });
+  assert.deepEqual(deletedRepos, []);
+  main.exec("DELETE FROM company_trash");
+  assert.deepEqual(await runDeleteRetries(env, Date.now() + 3 * 3600_000), { done: 2, failed: 0, alerted: 0 });
+  assert.deepEqual(deletedRepos, ["co2-crm", "co2-site"]);
   assert.equal(rows().length, 0);
   artifactsFail = "missing";
+  add();
   await deleteAllRepos(sql, ARTIFACTS as any, DB, "co3");
   assert.equal(rows().length, 0, "already gone: nothing to retry");
 });

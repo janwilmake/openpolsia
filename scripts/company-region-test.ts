@@ -1093,10 +1093,18 @@ await test("Git repos: ARTIFACTS and ARTIFACTS_EU only through repo-store.ts, bo
   for (const list of [c.artifacts, c.env.prod.artifacts])
     assert.deepEqual(list.map((a: any) => [a.binding, a.namespace]), [["ARTIFACTS", "openpolsia-companies"], ["ARTIFACTS_EU", "openpolsia-companies-eu"]]);
   // The check before every deploy
-  const { euNamespaces, notEu } = await import(join(ROOT, "scripts/artifacts-eu.mjs"));
+  const { euNamespaces, notEu, stops, PROVEN } = await import(join(ROOT, "scripts/artifacts-eu.mjs"));
   assert.deepEqual(euNamespaces(c), ["openpolsia-companies-eu"]);
-  assert.equal(notEu("n", '{"name":"n","jurisdiction":"eu"}'), null);
-  for (const a of ['{"name":"n","jurisdiction":"unrestricted"}', '{"name":"n"}', "null", "", "not json"]) assert.ok(notEu("n", a), a);
+  const said = (stdout: string) => notEu("n", { status: 0, stdout, stderr: "" });
+  assert.equal(said('{"name":"n","jurisdiction":"eu"}'), null);
+  assert.equal(stops("n", null), false);
+  // Another region or not there: always. No answer: unless it was proven before
+  const wrong = [said('{"name":"n","jurisdiction":"unrestricted"}'), said('{"name":"n"}'), said("null"), notEu("n", { status: 1, stdout: "", stderr: "Namespace not found" })];
+  const silent = [said(""), said("not json"), notEu("n", { status: 1, stdout: "", stderr: "Authentication error" }), notEu("n", { status: null, stdout: "", stderr: "" })];
+  for (const no of [...wrong, ...silent]) assert.ok(stops("n", no, {}), JSON.stringify(no));
+  for (const no of wrong) assert.ok(stops("n", no, { n: "2026-12-30" }), JSON.stringify(no));
+  for (const no of silent) assert.ok(!stops("n", no, { n: "2026-12-30" }), JSON.stringify(no));
+  assert.deepEqual(PROVEN, {}, "the namespace isn't made yet: only its day of proof goes in here");
   const scripts = JSON.parse(read("package.json")).scripts;
   for (const [name, s] of Object.entries(scripts) as [string, string][]) if (/wrangler deploy/.test(s)) assert.match(s, /^node scripts\/artifacts-eu\.mjs && /, name);
 });
