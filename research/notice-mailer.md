@@ -57,12 +57,22 @@ scripts/opadmin.sh post /admin/api/terms "$(cat /tmp/terms.json)"
 shasum -a 256 public/terms-2027-02-01-f.html public/privacy-2027-02-01-f.html
 ```
 
-- **`2027-02-01-e`** (26 Dec 2026, its privacy page given -f's line on 27 Dec, before it was published): 2027-02-01-f plus the use of X, paid from the wallet at X's price + 10% (the terms' section 10; the privacy page differs only in its version line). **With a notice**: it was free, and the sections on prices and on changes promise an email at least 30 days before. Its date is `X_CHARGED` in `src/capabilities/social/x-price.ts`, where the charging starts too: the notice must be out by 1 January 2027. Later than that: move the constant to at least 30 days after the send, and the date in the two files' "in force from" line, `public/docs.html` and `skills/grow/social.md` (x-costs-test names the ones that differ). Publish it from the commit that is live, then send the notice "x-2027-02" below:
+- **`2027-02-01-h`** (28 Dec 2026, for PR 1044; -g is the OpenAI notice of PR 1031): 2027-02-01-f, which is locked (in force and accepted), plus the texting form that opens filled in (privacy page only: "Company details" and "Registering to text US numbers"): what the saved details hold more, that they stay after the registration, and the AI's draft the team can read. No notice: opt-in, saved and sent only on the founder's yes. Its effectiveAt (2027-01-04T00:00:00Z) is a placeholder: set it to just after #1044 ships in `terms-versions.ts`, the two files' "in force from" line and `scripts/notices-test.ts`, then publish it from the commit that is live. 2027-02-01-e has the same two paragraphs: publish that again in place too, before the notice x-2027-02 goes out (then it is locked):
+
+```
+jq -n --rawfile terms public/terms-2027-02-01-h.html --rawfile privacy public/privacy-2027-02-01-h.html \
+  --arg at "$(grep -o 'id: "2027-02-01-h", effectiveAt: "[^"]*' src/platform/terms-versions.ts | cut -d'"' -f4)" \
+  '{id:"2027-02-01-h",effectiveAt:$at,url:"/terms/2027-02-01-h",note:"2027-02-01-f plus the texting form that opens filled in (no notice: opt-in)",texts:{terms:$terms,privacy:$privacy}}' > /tmp/terms.json
+scripts/opadmin.sh post /admin/api/terms "$(cat /tmp/terms.json)"
+shasum -a 256 public/terms-2027-02-01-h.html public/privacy-2027-02-01-h.html
+```
+
+- **`2027-02-01-e`** (26 Dec 2026, its privacy page given -f's line on 27 Dec, and -h's two paragraphs on 28 Dec): 2027-02-01-h plus the use of X, paid from the wallet at X's price + 10% (the terms' section 10; the privacy page differs only in its version line). **With a notice**: it was free, and the sections on prices and on changes promise an email at least 30 days before. Its date is `X_CHARGED` in `src/capabilities/social/x-price.ts`, where the charging starts too: the notice must be out by 1 January 2027. Later than that: move the constant to at least 30 days after the send, and the date in the two files' "in force from" line, `public/docs.html` and `skills/grow/social.md` (x-costs-test names the ones that differ). Publish it from the commit that is live, then send the notice "x-2027-02" below:
 
 ```
 jq -n --rawfile terms public/terms-2027-02-01-e.html --rawfile privacy public/privacy-2027-02-01-e.html \
   --arg at "$(grep -o 'X_CHARGED = { from: "[^"]*' src/capabilities/social/x-price.ts | cut -d'"' -f2)" \
-  '{id:"2027-02-01-e",effectiveAt:$at,url:"/terms/2027-02-01-e",note:"2027-02-01-f plus the use of X, paid (with the notice x-2027-02)",texts:{terms:$terms,privacy:$privacy}}' > /tmp/terms.json
+  '{id:"2027-02-01-e",effectiveAt:$at,url:"/terms/2027-02-01-e",note:"2027-02-01-h plus the use of X, paid (with the notice x-2027-02)",texts:{terms:$terms,privacy:$privacy}}' > /tmp/terms.json
 scripts/opadmin.sh post /admin/api/terms "$(cat /tmp/terms.json)"
 shasum -a 256 public/terms-2027-02-01-e.html public/privacy-2027-02-01-e.html
 ```

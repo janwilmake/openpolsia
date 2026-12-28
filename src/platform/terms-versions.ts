@@ -61,6 +61,8 @@ import terms20270201eHTML from "../../public/terms-2027-02-01-e.html";
 import privacy20270201eHTML from "../../public/privacy-2027-02-01-e.html";
 import terms20270201fHTML from "../../public/terms-2027-02-01-f.html";
 import privacy20270201fHTML from "../../public/privacy-2027-02-01-f.html";
+import terms20270201hHTML from "../../public/terms-2027-02-01-h.html";
+import privacy20270201hHTML from "../../public/privacy-2027-02-01-h.html";
 import { ORDER_TERMS } from "./order-terms";
 import { SETUP_MEASURE_TERMS } from "./measure-terms";
 import { X_CHARGED } from "../capabilities/social/x-price";
@@ -123,7 +125,14 @@ export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; ter
   // also says what an AI on that number does, before we use one there (our own
   // calls only; other companies' need the sub-processor notice first).
   { ...SETUP_MEASURE_TERMS, terms: terms20270201fHTML, privacy: privacy20270201fHTML },
-  // 2027-02-01-f and the use of X: paid from the wallet, was free. Worse for
+  // 2027-02-01-f (locked: in force and accepted) and the texting form that
+  // opens filled in (PR 1044; privacy only): what the saved company details
+  // hold more, that they stay after the registration, and the AI's draft the
+  // team can read. No notice: opt-in, saved and sent only on the founder's
+  // yes. Its date is a placeholder: set it to just after #1044 ships, then
+  // publish (research/notice-mailer.md).
+  { id: "2027-02-01-h", effectiveAt: "2027-01-04T00:00:00Z", terms: terms20270201hHTML, privacy: privacy20270201hHTML },
+  // 2027-02-01-h and the use of X: paid from the wallet, was free. Worse for
   // users, so with a notice at least 30 days before (research/notice-mailer.md);
   // it starts when the charging does, x-price.ts X_CHARGED.from.
   { id: "2027-02-01-e", effectiveAt: X_CHARGED.from, terms: terms20270201eHTML, privacy: privacy20270201eHTML }
