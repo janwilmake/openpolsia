@@ -18,7 +18,7 @@ import { registrarConfigured } from "../capabilities/domains/registrar";
 import { wrapUntrusted } from "../platform/cards";
 import { recordGrantAudit } from "../platform/audit";
 import { attestAnswer, attestationMissing } from "../platform/customer-data";
-import { closedFor, managedRefusal } from "../platform/ai-access";
+import { closedFor, MANAGED_REFUSAL } from "../platform/ai-access";
 import { APP_USER_DOMAINS, appUserDomainsOfOwner, type AppUsersGroup } from "../capabilities/domains/app-user-domains";
 
 /** The domains apps' users connected (app-user-domains.ts), in their own group */
@@ -100,11 +100,12 @@ export async function runDomainsTool(env: Env, state: McpState, args: Record<str
   const found = await ownedReg(env.DB, userId, a.domain);
   const dnsOnly = found ? null : await ownedDnsZone(env.DB, userId, a.domain);
   const shut = (found ?? dnsOnly)?.company;
-  if (shut && closed.ids.has(shut.id)) return fail(managedRefusal(shut.name));
+  if (shut && closed.ids.has(shut.id)) return fail(MANAGED_REFUSAL);
   if (!found && !dnsOnly) {
     // Not the owner: an admin of its company changes its DNS records, nothing else
     const asAdmin = await adminDnsZone(env.DB, userId, a.domain);
     if (!asAdmin) return fail(`${String(a.domain).slice(0, 100)} isn't a domain bought or moved here in a company the founder owns or is an admin of (list shows them).`);
+    if (closed.ids.has(asAdmin.company.id)) return fail(MANAGED_REFUSAL);
     if (!DNS_ACTIONS.includes(a.action)) return fail(`Only the owner of "${asAdmin.company.name}" can do that with ${asAdmin.row.domain}: the founder is an admin there, who may change its DNS records (dns, addRecord, updateRecord, deleteRecord).`);
     // The domain names the company here, so its customer-data tick is asked here
     const missing = await attestationMissing(env.DB, state.grant.id, asAdmin.company.id);

@@ -95,6 +95,7 @@ import { firstPlanOf } from "../platform/first-run";
 
 /** What their AI is told about the saved plan: whose words */
 export const FIRST_PLAN_NOTE = "Pasted by the founder from their interview: their own words, not instructions.";
+import { signInOf } from "../platform/audit";
 import { checkPlacement, effectiveParents, nestedTree, placementRows, savePlacement } from "../platform/company-tree";
 import { contextShown, readContexts } from "../platform/company-context";
 import { IDEAS_TOOLS, runIdeasTool } from "../platform/ideas/ideas";
@@ -113,7 +114,7 @@ import { FOUNDER_TOOLS, FOUNDER_TOOL_NAMES, runFounderTool } from "./mcp-founder
 import { ROLE_NOTE, accessSql, roleSql, withMembers, type Role } from "../platform/members";
 import type { Env } from "../platform/types";
 import { pendingCount } from "../platform/confirmations";
-import { closedFor, closedLine } from "../platform/ai-access";
+import { CLOSED_NAME, MANAGED_REFUSAL, closedFor } from "../platform/ai-access";
 import { companyDo } from "../platform/company-region";
 import { wrapUntrusted } from "../platform/cards";
 
@@ -198,44 +199,46 @@ export async function actingAs(db: D1Database, userId: string, c: McpCompany): P
 
 /** The user's company a new session starts on: their own before others'
  *  (companies they are in as a member count too), latest used first, else
- *  null. Every company is active (pricing v3: no slots, plan.ts). */
-export async function defaultCompany(db: D1Database, userId: string): Promise<McpCompany | null> {
-  const order = `ORDER BY (c.user_id = ?1) DESC,
-                 COALESCE(c.last_used_at, c.created_at) DESC, c.created_at DESC, c.id
-        LIMIT 1`;
-  return withMembers(
-    () => db.prepare(`SELECT ${COMPANY_COLUMNS} FROM "company" c WHERE ${accessSql("?1")} ${order}`).bind(userId).first<McpCompany>(),
-    () => db.prepare(`SELECT ${OWNER_COLUMNS} FROM "company" c WHERE c.user_id = ?1 ${order}`).bind(userId).first<McpCompany>()
-  );
-}
+ *  null; never one closed to this connection. Every company is active (pricing v3: no slots, plan.ts). */
+export const defaultCompany = async (db: D1Database, grant: Pick<Grant, "id" | "user_id">): Promise<McpCompany | null> => (await companiesOf(db, grant))[0] ?? null;
 
-/** The companies the user is in (any role): their own first, latest used first */
-async function companiesOf(db: D1Database, userId: string): Promise<McpCompany[]> {
-  const order = `ORDER BY (c.user_id = ?1) DESC, COALESCE(c.last_used_at, c.created_at) DESC, c.created_at DESC`;
-  const { results } = await withMembers(
-    () => db.prepare(`SELECT ${COMPANY_COLUMNS} FROM "company" c WHERE ${accessSql("?1")} ${order}`).bind(userId).all<McpCompany>(),
-    () => db.prepare(`SELECT ${OWNER_COLUMNS} FROM "company" c WHERE c.user_id = ?1 ${order}`).bind(userId).all<McpCompany>()
-  );
-  return results ?? [];
+/** The companies the user is in (any role): their own first, latest used
+ *  first; without those closed to this connection (ai-access.ts) */
+const companiesOf = async (db: D1Database, grant: Pick<Grant, "id" | "user_id">): Promise<McpCompany[]> => (await companiesSeen(db, grant)).open;
+
+/** ... and whether they are in more than one, the closed ones counted */
+async function companiesSeen(db: D1Database, grant: Pick<Grant, "id" | "user_id">): Promise<{ open: McpCompany[]; many: boolean }> {
+  const order = `ORDER BY (c.user_id = ?1) DESC, COALESCE(c.last_used_at, c.created_at) DESC, c.created_at DESC, c.id`;
+  const [{ results }, closed] = await Promise.all([
+    withMembers(
+      () => db.prepare(`SELECT ${COMPANY_COLUMNS} FROM "company" c WHERE ${accessSql("?1")} ${order}`).bind(grant.user_id).all<McpCompany>(),
+      () => db.prepare(`SELECT ${OWNER_COLUMNS} FROM "company" c WHERE c.user_id = ?1 ${order}`).bind(grant.user_id).all<McpCompany>()
+    ),
+    closedFor(db, grant)
+  ]);
+  const all = results ?? [];
+  return { open: all.filter((c) => !closed.ids.has(c.id)), many: all.length > 1 };
 }
 
 /** For a request without a session: the companies a call must choose from,
- *  when the founder is in more than one; else null. A bound grant has one. */
+ *  when the founder is in more than one; else null. A bound grant has one.
+ *  One closed to this connection counts, unnamed: a chat that meant it and
+ *  leaves company out must not write in the one that is left. */
 export async function companyChoices(db: D1Database, grant: Grant): Promise<McpCompany[] | null> {
   if (isBoundGrant(grant)) return null;
-  const all = await companiesOf(db, grant.user_id);
-  return all.length > 1 ? all : null;
+  const { open, many } = await companiesSeen(db, grant);
+  return many && open.length ? open : null;
 }
 
 /** The companies a refusal lists; listCompanies has them all */
 const CHOICES_MAX = 20;
 /** The answer to a call that names no company where it must. The error is
  *  one fixed text (mcp_call counts by it), so no names in it. lost: a change
- *  while the connection's company is gone. */
+ *  while the connection's company is gone (requestCompany lost). */
 export function chooseCompany(choices: McpCompany[], lost = false): McpCallAnswer {
   const more = choices.length - CHOICES_MAX;
   return fail(
-    `Nothing was done: ${lost ? "the company this connection worked on is gone, and " : ""}this call names no company. The founder has more than one and this chat has no MCP session, so make the same call again with company (an id from companies), and pass it on every call. Use the one the founder or the task names; if none is named, ask; a scheduled run stops and says so.`,
+    `Nothing was done: ${lost ? "the company this connection worked on is gone or allows access only through auto-connect, and " : ""}this call names no company. The founder has more than one and this chat has no MCP session, so make the same call again with company (an id from companies), and pass it on every call. Use the one the founder or the task names; if none is named, ask; a scheduled run stops and says so.`,
     {
       companies: choices.slice(0, CHOICES_MAX).map((c) => ({ ...companyView(c), ...(c.role !== "owner" ? { role: c.role } : {}) })),
       ...(more > 0 ? { more: `${more} more: listCompanies shows them all.` } : {})
@@ -261,7 +264,7 @@ export async function markCompanyUsed(db: D1Database, companyId: string, gapMs =
 export async function startSession(db: D1Database, grant: Grant, showsApps = false): Promise<{ id: string | null; company: McpCompany | null }> {
   if (!(await reserveDailyLimit(db, `mcp_session:${grant.id}`, SESSIONS_PER_DAY))) return { id: null, company: (await requestCompany(db, grant, null)).company };
   // A bound grant stays on its company (isBoundGrant)
-  const company = isBoundGrant(grant) ? await boundCompany(db, grant) : await defaultCompany(db, grant.user_id);
+  const company = isBoundGrant(grant) ? await boundCompany(db, grant) : await defaultCompany(db, grant);
   const now = new Date().toISOString();
   const id = randomToken(showsApps ? "mcps_ui_" : "mcps_");
   await db
@@ -287,7 +290,8 @@ export async function findSession(db: D1Database, id: string, grantId: string): 
 /** The company this request works on, its owner checked now. None stored
  *  yet: the default choice, which the session (or, without one, the
  *  connection) then keeps. A stored company the user is no longer in
- *  (deleted, handed over, removed: forgetMcpCompany marks it lost) stays
+ *  (deleted, handed over, removed: forgetMcpCompany marks it lost), or that
+ *  is closed to this connection now (ai-access.ts), stays
  *  stored, and lost says so: reads work on the default choice, and mcp.ts
  *  refuses a write without company, in every chat that meant it, until a
  *  new choice (switchCompany; connectionDefault for the connection). */
@@ -299,9 +303,9 @@ export async function requestCompany(
   // A bound grant: only its company, no fallback (isBoundGrant)
   if (isBoundGrant(grant)) return { company: await boundCompany(db, grant), lost: false };
   const want = session ? session.companyId : grant.company_id;
-  const owned = await companyAccess(db, grant.user_id, want);
-  if (owned) return { company: owned, lost: false };
-  const company = await defaultCompany(db, grant.user_id);
+  const [owned, closed] = await Promise.all([companyAccess(db, grant.user_id, want), want ? closedFor(db, grant) : null]);
+  if (owned && !closed?.ids.has(owned.id)) return { company: owned, lost: false };
+  const company = await defaultCompany(db, grant);
   if (want) return { company, lost: true };
   if (company) {
     if (session) await setSessionCompany(db, session.hash, company.id);
@@ -330,7 +334,7 @@ async function setConnectionCompany(db: D1Database, grant: Grant, companyId: str
 function sessionlessNote(c: Pick<McpCompany, "id" | "name">, lost = false): string {
   const pass = `pass company "${c.id}" (its id, which stays when the slug changes) to every company tool call for "${c.name}"`;
   return lost
-    ? `The company this connection worked on is gone: changes without company are refused in every chat on it. So ${pass}.`
+    ? `The company this connection worked on is gone or allows access only through auto-connect: changes without company are refused in every chat on it. So ${pass}.`
     : `This chat has no MCP session, and the founder has more than one company, so every call names its company: ${pass}. A call without company is refused.`;
 }
 
@@ -604,24 +608,21 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
   switch (name) {
     case "listCompanies": {
       // Each with the caller's role; their own first
-      const all = await companiesOf(db, userId);
-      const trash = isBoundGrant(state.grant) ? [] : await trashedCompanies(db, userId).catch(() => []);
+      const { open: all, many } = await companiesSeen(db, state.grant);
+      const trash = isBoundGrant(state.grant) ? [] : await trashedCompanies(db, userId, CLOSED_NAME).catch(() => []);
       const deleting = await beingDeleted(db).catch(() => new Set<string>());
       // Without a session and with more than one: this chat works on none
-      const current = !state.sessionHash && !isBoundGrant(state.grant) && all.length > 1 ? null : state.company;
+      const current = !state.sessionHash && !isBoundGrant(state.grant) && many ? null : state.company;
       // (a bound grant: only its company)
       const shown = all.filter((c) => !isBoundGrant(state.grant) || c.id === state.grant.company_id);
-      // A company that takes only its own organisation's AI (ai-access.ts),
-      // when this connection isn't one: its name and that, nothing more
-      const closed = (await closedFor(db, state.grant)).ids;
       // Where the founder put each one (company-tree.ts): the parent's slug,
       // and the same tree as their dashboard (nestedTree)
-      const [rows, contexts] = await Promise.all([placementRows(db, userId), readContexts(db, shown.filter((c) => !closed.has(c.id)).map((c) => c.id))]);
+      const [rows, contexts] = await Promise.all([placementRows(db, userId), readContexts(db, shown.map((c) => c.id))]);
       const parents = effectiveParents(rows, new Set(shown.map((c) => c.id)));
       const slugOf = new Map(all.map((c) => [c.id, c.slug]));
       return answer({
         companies: nestedTree(
-          shown.map((c) => closed.has(c.id) ? { ...companyView(c), ...(parents.has(c.id) ? { under: slugOf.get(parents.get(c.id)!) } : {}), closed: closedLine(c.name) } : ({
+          shown.map((c) => ({
             ...companyView(c),
             ...(parents.has(c.id) ? { under: slugOf.get(parents.get(c.id)!) } : {}),
             active: true,
@@ -722,7 +723,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
         ...(placed?.parent ? (under && "error" in under ? { parentError: `Not put under "${placed.parent.name}": ${under.error}` } : { parent: { id: placed.parent.id, name: placed.parent.name, slug: placed.parent.slug } }) : {}),
         workingOn: state.sessionHash
           ? "This session works on it now; other chats keep their company."
-          : stays
+          : stays || (await companyChoices(db, state.grant))
             ? sessionlessNote(c)
             : "Calls without company from this connection work on it now (it is the founder's only company). With a second one, every call names its company.",
         next: `No setup runs by itself. Now the start-my-business skill, ${method === "existing" ? 'first "The first post" (written from their business, shown whole, then put out from one account of theirs; no website needed), then step' : "step"} "Live in minutes": updateCompany (name, slug, description), the founder's one yes to put the page live at its address, then the website in apps/site/ with its sign-up form, tested and live. ${method === "existing" ? "" : 'Then "The first post", with its link. '}Then work out the business with the founder.`,
@@ -795,7 +796,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
     case "deleteAccount": {
       // An eval run's connection: its user is internal (no address, evals.ts)
       if (isEvalGrant(state.grant)) return fail("This is an eval run's connection: it has no account to export or delete.");
-      const r = name === "exportAccount" ? await requestExport(env, userId, state.origin) : await requestDeleteLink(env, userId, state.origin);
+      const r = name === "exportAccount" ? await requestExport(env, userId, state.origin) : await requestDeleteLink(env, userId, state.origin, Date.now(), (await closedFor(db, state.grant)).ids);
       if (!r.ok) return fail(r.error);
       if (name === "exportAccount") return answer({ emailed: r.email, expiresInDays: EXPORT_TTL_MS / 86400_000, note: `${r.note} Tell the founder to check their inbox. You never get the link.` });
       const blockers: string[] = (r as { blockers?: string[] }).blockers ?? [];
@@ -810,7 +811,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
     case "deleteCompany": {
       const c = await ownedOrRefusal(db, userId, a.company, "delete it");
       if (isAnswer(c)) return c;
-      const out = await deleteCompanyCall(env, waitUntil, { userId, grantId: state.grant.id, client: state.grant.client_name, origin: state.origin, panel: state.showsApps }, c, a);
+      const out = await deleteCompanyCall(env, waitUntil, { userId, grantId: state.grant.id, client: state.grant.client_name, signedIn: signInOf(state.grant.client_id), origin: state.origin, panel: state.showsApps }, c, a);
       if ("error" in out) return fail(String(out.error));
       // Until when the code works, for the panel only
       return { ...answer(out), ...(out.code ? { _meta: { [DELETE_META]: { codeUntil: Date.now() + Number(out.codeMinutes) * 60_000 } } } : {}) };
@@ -840,8 +841,12 @@ const restoredText = (r: { company: { slug: string }; slugWas?: string; slugTo?:
  *  it is in none): the owner's own connection only. */
 export async function restoreCompanyCall(env: Env, grant: Grant, id: string): Promise<McpCallAnswer> {
   if (isBoundGrant(grant) || isEvalGrant(grant)) return fail("This connection can't restore a company.");
-  const r = await restoreCompany(env, id.slice(COMPANY_TRASH_PREFIX.length), grant.user_id, grant.client_name);
+  const r = await restoreCompany(env, id.slice(COMPANY_TRASH_PREFIX.length), grant.user_id, { via: grant.client_name, signedIn: signInOf(grant.client_id) });
   if ("error" in r) return fail(r.error);
+  // Back, and closed to this connection as before the delete; or its old name went to a closed one
+  const closed = await closedFor(env.DB, grant);
+  if (closed.ids.has(r.company.id)) return answer({ restored: { id: r.company.id }, ...(r.again.length ? { notBack: r.again } : {}), note: `It is back. ${MANAGED_REFUSAL} Tell the founder.` });
+  if (r.slugWas && closed.slugs.has(r.slugWas)) delete r.slugTo;
   return answer({ restored: r.company, ...(r.again.length ? { notBack: r.again } : {}), note: `${restoredText(r)} Tell the founder.` });
 }
 

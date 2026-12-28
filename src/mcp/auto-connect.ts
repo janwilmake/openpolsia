@@ -389,7 +389,7 @@ export async function autoConnect(request: Request, env: Env, p: URLSearchParams
     await carryAttestation(db, t, grant.id);
     if (joined || grant.fresh) {
       const detail = { claudeOrganisation: a.issuer, ...(joined ? { role: "member" } : {}) };
-      await recordAudit(db, { companyId: t.company_id, kind: "user", actorId: userId, label: a.email, via: "Claude", action: joined ? "autoConnect.join" : "autoConnect.connect", detail: JSON.stringify(detail) });
+      await recordAudit(db, { companyId: t.company_id, kind: "user", actorId: userId, label: a.email, via: "Claude", signedIn: "auto-connect", action: joined ? "autoConnect.join" : "autoConnect.connect", detail: JSON.stringify(detail) });
     }
     if (joined) {
       const stub = companyDo(env, t.company_id) as unknown as { teamNote(text: string): Promise<void> };

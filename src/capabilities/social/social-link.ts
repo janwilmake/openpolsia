@@ -42,7 +42,7 @@ import { b64url, sha256Hex } from "../../platform/encode";
 import { brandOf, type Brand } from "../../platform/brand";
 import { companyWithRole, withMembers } from "../../platform/members";
 import { connectableByAnyone } from "../../platform/business-fit";
-import { closedTo, managedRefusal } from "../../platform/ai-access";
+import { closedFor, closedTo, MANAGED_REFUSAL } from "../../platform/ai-access";
 import { liveGrant } from "../../mcp/grants";
 import { chatGptRefusal } from "../../mcp/mcp-chatgpt";
 import { claudeRefusal, networksFor } from "../../mcp/mcp-claude";
@@ -447,11 +447,11 @@ export function socialLinkTools(ctx: ToolContext) {
         }
         if (list) {
           const links = await openLinks(db, userId);
-          const names = await companyNames(db, [...new Set(links.flatMap((l) => idList(l.companies)))]);
+          const [names, closed] = await Promise.all([companyNames(db, [...new Set(links.flatMap((l) => idList(l.companies)))]), closedFor(db, { id: ctx.mcp.grantId, user_id: userId })]);
           return {
             links: links.map((l) => ({
               link: l.id,
-              businesses: idList(l.companies).map((c) => names.get(c) || c),
+              businesses: idList(l.companies).filter((c) => !closed.ids.has(c)).map((c) => names.get(c) || c),
               networks: linkNetworks(l.networks),
               connected: logOf(l.log).length,
               allConnected: !!l.done_at,
@@ -470,7 +470,7 @@ export function socialLinkTools(ctx: ToolContext) {
             const c = await namedCompany(db, userId, String(ref));
             if (!c) return { error: `No business of the founder's (as owner or admin) is ${JSON.stringify(String(ref).slice(0, 80))}. listCompanies shows their slugs.` };
             // One that takes only its own organisation's AI, and this connection isn't one (ai-access.ts)
-            if (await closedTo(db, ctx.mcp.grantId, c.id)) return { error: managedRefusal(c.name) };
+            if (await closedTo(db, ctx.mcp.grantId, c.id)) return { error: MANAGED_REFUSAL };
             if (!chosen.some((x) => x.id === c.id)) chosen.push(c);
           }
         } else {

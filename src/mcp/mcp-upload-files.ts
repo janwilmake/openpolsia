@@ -42,7 +42,7 @@
 // Overwritten documents keep their earlier version in the trash as an
 // edit's (keepEditVersion); the company's log (chat-note.ts) gets one
 // running note per drop zone.
-import { recordAudit } from "../platform/audit";
+import { recordAudit, signInOf } from "../platform/audit";
 import { b64url, sha256Hex } from "../platform/encode";
 import { MAX_UPLOAD_BYTES, MAX_UPLOAD_ENTRIES, cleanFolder, relPath, uploadFolderError, type UploadAnswer, type UploadStub } from "./mcp-upload";
 import { newTitleError } from "../platform/doc-store";
@@ -223,7 +223,7 @@ export async function handleUploadFiles(request: Request, env: Env, ctx: Pick<Ex
     );
     // The company's activity (audit.ts): who uploaded what
     ctx.waitUntil(
-      recordAudit(env.DB, { companyId: owned.id, kind: "mcp", actorId: grant.user_id, label: caller.who ?? null, via: grant.client_name, action: "upload-files", detail: argsSummary({ folder: row.folder, ...args }), ok })
+      recordAudit(env.DB, { companyId: owned.id, kind: "mcp", actorId: grant.user_id, label: caller.who ?? null, via: grant.client_name, signedIn: signInOf(grant.client_id), action: "upload-files", detail: argsSummary({ folder: row.folder, ...args }), ok })
     );
   };
   const ourFault = (e: unknown): UploadAnswer => {

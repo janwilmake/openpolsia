@@ -14,7 +14,7 @@
 // - leaving: removing someone ends their access (members.ts, team_block)
 // - EU storage for new companies of founders in Europe (security.html#eu)
 // - the standard DPA, accepted on the dashboard (dpa.html)
-// - an activity log per company: who did what, from which app, kept a year
+// - an activity log per company: who did what, from which app, how it signed in, kept a year
 //   (security.html "Audit trail"); not a per-person audit log
 // - the paperwork: the compliance-pack skill (not legal advice)
 //
@@ -57,7 +57,7 @@ const badges = `<div class="tm-badges">${BADGES.map(([g, n]) => `<span class="tm
 const COMPLY: Card[] = [
   ["shield", "Stored in the EU", 'A new company of a team in Europe keeps its database, app data and files in the EU. <a href="/security#eu">Where data lives</a>'],
   ["files", "A standard DPA", 'Accept it for the company on the dashboard. The measures and sub-processors are in it. <a href="/dpa">DPA</a>'],
-  ["grid", "An activity log per company", "Who did what, from which app, kept a year. Owner and admins see all of it."],
+  ["grid", "An activity log per company", "Who did what, from which app, and how that session signed in, kept a year. Owner and admins see all of it."],
   ["check", "The paperwork, drafted", "Your AI drafts a list of where your apps use AI, a privacy statement and a breach log, from what they really do. A start for your own review."]
 ];
 

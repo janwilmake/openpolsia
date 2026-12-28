@@ -14,8 +14,8 @@
 //    in (env.COMPANY, app-company.ts): the team deploys them, and its members
 //    attested through the MCP (decided 15 Dec 2026). The hint says so.
 // Changes and ticks are in the company's activity (audit.ts).
-import { managedRefusal } from "./ai-access-text";
-import { recordAudit, type AuditActorKind } from "./audit";
+import { MANAGED_REFUSAL } from "./ai-access-text";
+import { recordAudit, type AuditActorKind, type SignIn } from "./audit";
 import { forgetSwitch } from "./subprocessors";
 import { switchedOff } from "./subprocessor-list";
 import { ATTEST_DAYS, attestValid, attestationMissing } from "./attest-check";
@@ -61,7 +61,7 @@ export async function setCustomerData(
   db: D1Database,
   companyId: string,
   on: boolean,
-  who: { kind: AuditActorKind; userId: string; label?: string | null; via?: string | null },
+  who: { kind: AuditActorKind; userId: string; label?: string | null; via?: string | null; signedIn: SignIn | null },
   now = Date.now()
 ): Promise<{ on: boolean; since: string | null } | { error: string }> {
   const before = await customerDataSince(db, companyId).catch(() => null);
@@ -74,7 +74,7 @@ export async function setCustomerData(
     throw e;
   }
   forgetSwitch(companyId);
-  await recordAudit(db, { companyId, kind: who.kind, actorId: who.userId, label: who.label ?? null, via: who.via ?? null, action: SWITCH_ACTION, detail: on ? "on" : "off" });
+  await recordAudit(db, { companyId, kind: who.kind, actorId: who.userId, label: who.label ?? null, via: who.via ?? null, signedIn: who.signedIn, action: SWITCH_ACTION, detail: on ? "on" : "off" });
   return { on, since: on ? at : null };
 }
 
@@ -94,7 +94,7 @@ export function attestRefusal(origin: string, company: { id: string; name: strin
  *  other places that check it): the company takes only its own
  *  organisation's AI (ai-access.ts), the link, or "try again". */
 export function attestAnswer(origin: string, company: { id: string; name: string }, grantId: string, missing: { managed: true } | { since: string } | { unreadable: true }): { error: string; attestUrl?: string } {
-  if ("managed" in missing) return { error: managedRefusal(company.name) };
+  if ("managed" in missing) return { error: MANAGED_REFUSAL };
   return "unreadable" in missing ? { error: "This company's settings couldn't be read just now. Nothing was done. Try again in a minute." } : attestRefusal(origin, company, grantId);
 }
 
@@ -109,7 +109,7 @@ export async function recordAttestation(
     .prepare(`INSERT INTO ai_attestation (at, company_id, grant_id, user_id, client_name, text, via) VALUES (?, ?, ?, ?, ?, ?, ?)`)
     .bind(at, a.companyId, a.grantId, a.userId, (a.clientName || "").slice(0, 100) || null, a.text.slice(0, 400), a.via)
     .run();
-  await recordAudit(db, { companyId: a.companyId, kind: "user", actorId: a.userId, label: a.email ?? null, via: a.via === "consent" ? "page" : "link", action: ATTEST_ACTION, detail: `${a.clientName || "an AI app"}: ${a.text}`.slice(0, 400) });
+  await recordAudit(db, { companyId: a.companyId, kind: "user", actorId: a.userId, label: a.email ?? null, via: a.via === "consent" ? "page" : "link", signedIn: "website", action: ATTEST_ACTION, detail: `${a.clientName || "an AI app"}: ${a.text}`.slice(0, 400) });
 }
 
 /** The companies of this user with the switch on: one box each on the Allow page. */

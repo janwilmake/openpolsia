@@ -8,7 +8,7 @@
 // (confirm-in-chat.ts, act "outsideEu": setOutsideEu, via "chat").
 import type { Auth } from "./auth";
 import type { Env } from "./types";
-import { recordAudit, type AuditActorKind } from "./audit";
+import { recordAudit, type AuditActorKind, type SignIn } from "./audit";
 import { companyPath } from "./company-path";
 import { companyDo } from "./company-region";
 import { companyWithRole } from "./members";
@@ -27,7 +27,7 @@ export async function setOutsideEu(
   db: D1Database,
   companyId: string,
   on: boolean,
-  who: { kind: AuditActorKind; userId: string; label?: string | null; via: string },
+  who: { kind: AuditActorKind; userId: string; label?: string | null; via: string; signedIn: SignIn },
   now = Date.now()
 ): Promise<{ on: boolean; at: string | null; changed: boolean } | { error: string }> {
   const at = new Date(now).toISOString();
@@ -42,7 +42,7 @@ export async function setOutsideEu(
     throw e;
   }
   forgetOutsideEu(companyId);
-  if (changed) await recordAudit(db, { companyId, kind: who.kind, actorId: who.userId, label: who.label ?? null, via: who.via, action: OUTSIDE_EU_ACTION, detail: on ? "on" : "off" });
+  if (changed) await recordAudit(db, { companyId, kind: who.kind, actorId: who.userId, label: who.label ?? null, via: who.via, signedIn: who.signedIn, action: OUTSIDE_EU_ACTION, detail: on ? "on" : "off" });
   const s = await outsideEuState(db, companyId, now).catch(() => null);
   if (on && s && !s.eu) return { error: "This company isn't in the EU: nothing to allow." };
   return { on: s ? s.on : on, at: s?.at ?? (on ? at : null), changed: !!changed };
@@ -102,7 +102,7 @@ export async function handleOutsideEu(request: Request, env: Env, url: URL, auth
   const on = form.get("on") === "1";
   if (form.get("on") !== "1" && form.get("on") !== "0") return html(await view(s), 400);
   if (on ? !owner : !(owner || company.role === "admin")) return message("Not allowed", on ? "Only the company's owner allows this." : "Only the company's owner or an admin turns this off.", 403);
-  const out = await setOutsideEu(env.DB, company.id, on, { kind: "user", userId: session.user.id, label: session.user.email, via: "page" });
+  const out = await setOutsideEu(env.DB, company.id, on, { kind: "user", userId: session.user.id, label: session.user.email, via: "page", signedIn: "website" });
   if ("error" in out) return message("Not changed", out.error, 400);
   if (out.changed) await afterOutsideEuChange(env, ctx, company.id, out.on);
   return html(await view({ ...s, on: out.on, at: out.at }, out.on ? "on" : "off"));

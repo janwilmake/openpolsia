@@ -504,6 +504,7 @@ async function secretLink(request: Request, env: Env, ctx: Pick<ExecutionContext
     recordGrantAudit(env.DB, grant.id, {
       companyId: link.company_id,
       via: known ? "chat" : "link",
+      ...(page ? { signedIn: "website" as const } : {}),
       action: "secretLink",
       detail: argsSummary({ name: link.name }),
       ok: out.ok

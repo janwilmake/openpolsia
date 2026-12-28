@@ -3,12 +3,14 @@
 
 export const AI_ACCESS_LABEL = "Only our organisation's AI";
 
-/** A refused call's error: why, and who to ask */
-export const managedRefusal = (companyName: string): string =>
-  `Nothing was done: ${companyName} works only with its own organisation's AI (Claude, through the company's Claude organisation), not with this connection. Use that, or ask an admin of ${companyName}.`;
+/** A refused call's error: why, what to do, who to ask. Without the
+ *  company's name: some calls give an id, or no company at all. Only for
+ *  someone in the company (else: not found, as for any other name). */
+export const MANAGED_REFUSAL = "This company allows access only through auto-connect. Sign in through auto-connect to use it. An admin of the company can help with that.";
 
-/** listCompanies' line for such a company */
-export const closedLine = (companyName: string): string => `Only ${companyName}'s own organisation's AI reaches it (Claude, through its Claude organisation), not this connection. Ask an admin of ${companyName}.`;
+/** In place of such a company's name where something else is about it too
+ *  (an address that stops, a deleted company that can come back) */
+export const CLOSED_NAME = "a company that allows access only through auto-connect";
 
 /** Why it can't be turned on: the company sells through its owner's own
  *  Stripe account, which the owner's other companies read too */

@@ -344,7 +344,7 @@ async function tellJoined(env: Env, url: URL, row: InviteLinkRow, user: { id: st
     const { by, slug, names } = await namesOf(db, row);
     await Promise.all([
       teamNote(env, row.company_id, `${user.email} joined as a member (by ${by?.email || "an admin"}'s invite link).`),
-      recordAudit(db, { companyId: row.company_id, kind: "user", actorId: user.id, label: user.email, via: "link", action: "invite.accept", detail: JSON.stringify({ role: "member", invitedBy: by?.email || null, link: true }) }),
+      recordAudit(db, { companyId: row.company_id, kind: "user", actorId: user.id, label: user.email, via: "link", signedIn: "website", action: "invite.accept", detail: JSON.stringify({ role: "member", invitedBy: by?.email || null, link: true }) }),
       by && joinedMail(env, url, { id: row.id, userId: user.id, companyId: row.company_id, company: names.company, to: by.email, slug, who: { email: user.email, name: personName(user.name) } })
     ]);
   } catch (e) {

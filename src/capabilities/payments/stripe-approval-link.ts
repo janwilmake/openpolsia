@@ -57,7 +57,7 @@
 // A single post's link needs no passkey and isn't in the inbox (an admin
 // decides it too); the posting rule, which lets the AI post from then on, does.
 import { approvalLook } from "../../platform/pages/approval-look";
-import { recordAudit } from "../../platform/audit";
+import { recordAudit, type SignIn } from "../../platform/audit";
 import { type Auth } from "../../platform/auth";
 import { signInRedirect } from "../../platform/sign-in";
 import { reserveDailyLimit } from "../../platform/caps";
@@ -234,7 +234,7 @@ async function approvalLink(request: Request, env: Env, url: URL, auth: Auth, ct
     if (request.method === "POST") return pageOf("Signed out", "Sign in, then open the link again.", 401);
     return signInRedirect(request, url.pathname);
   }
-  const page = approvalPage(request, env, url, { hash: await hashOf(token) }, { id: session.user.id, email: session.user.email, via: "link" }, ctx);
+  const page = approvalPage(request, env, url, { hash: await hashOf(token) }, { id: session.user.id, email: session.user.email, via: "link", signedIn: "website" }, ctx);
   // A click goes on when its page is left (as on /approvals)
   if (request.method === "POST") ctx?.waitUntil(page.catch(() => {}));
   return page;
@@ -243,13 +243,13 @@ async function approvalLink(request: Request, env: Env, url: URL, auth: Auth, ct
 /** The page and its click for a link's hash, once it is known who does it:
  *  the signed-in founder (via "link"), or the founder's yes in the chat
  *  (via "chat": confirm-in-chat.ts, the only other caller). */
-export async function approvalPage(request: Request, env: Env, url: URL, src: ApprovalSource | string, who: { id: string; email?: string | null; via: "link" | "chat" }, ctx?: ExecutionContext): Promise<Response> {
+export async function approvalPage(request: Request, env: Env, url: URL, src: ApprovalSource | string, who: { id: string; email?: string | null; via: "link" | "chat"; signedIn: SignIn }, ctx?: ExecutionContext): Promise<Response> {
   const r = await approvalPageOf(request, env, url, src, who, ctx);
   // In the browser, after a check with a passkey from before: the offer to use it on both sites
   return who.via === "link" ? withBothSites(request, env, who.id, url, r) : r;
 }
 
-async function approvalPageOf(request: Request, env: Env, url: URL, src: ApprovalSource | string, who: { id: string; email?: string | null; via: "link" | "chat" }, ctx?: ExecutionContext): Promise<Response> {
+async function approvalPageOf(request: Request, env: Env, url: URL, src: ApprovalSource | string, who: { id: string; email?: string | null; via: "link" | "chat"; signedIn: SignIn }, ctx?: ExecutionContext): Promise<Response> {
   const userId = who.id;
   const now = Date.now();
   const source: ApprovalSource = typeof src === "string" ? { hash: src } : src;
@@ -453,6 +453,7 @@ async function approvalPageOf(request: Request, env: Env, url: URL, src: Approva
     actorId: userId,
     label: who.email || null,
     via: who.via,
+    signedIn: who.signedIn,
     action: `card.${decision}`,
     detail: JSON.stringify({ card: link.card_id, title: String(card.title).slice(0, 120), kind: post ? "post" : action }),
     ok: out.status === 200 && !!out.body.card

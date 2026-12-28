@@ -43,7 +43,7 @@
 // does, and the company chat gets one note ("An outside agent (MCP)
 // uploaded 12 files to `apps/blog/`.").
 import { base64TypeOf, binaryFitsPath, isBase64Path, isBinaryPath } from "../capabilities/files/image-types";
-import { emailOf, recordAudit } from "../platform/audit";
+import { emailOf, recordAudit, signInOf } from "../platform/audit";
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY, reserveDailyAmount } from "../platform/caps";
@@ -465,6 +465,7 @@ export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<Exec
           actorId: grant.user_id,
           label: await emailOf(env.DB, grant.user_id),
           via: grant.client_name,
+          signedIn: signInOf(grant.client_id),
           action: "upload",
           detail: argsSummary({ folder: u.folder, path: u.path ?? undefined, replace: u.replace, saved, trashed }),
           ok: out.status < 400

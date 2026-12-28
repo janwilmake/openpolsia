@@ -85,13 +85,13 @@ export async function handlePayerPage(request: Request, env: Env, url: URL, auth
     if (request.method === "POST") {
       const who = String(f?.get("user") || "");
       const o = { companyId, ownerId: user.id, userId: who };
-      const audit = (action: string) => recordAudit(db, { companyId, kind: "user", actorId: user.id, label: user.email, via: "page", action });
+      const audit = (action: string) => recordAudit(db, { companyId, kind: "user", actorId: user.id, label: user.email, via: "page", signedIn: "website", action });
       if (op === "give") {
         const r = await giveRight(env, o);
         if (r === "busy") return page("Not now", "Too many of these emails today. Try again tomorrow.", 429);
         if (r === "given") await audit("payer.right");
       } else if (op === "take") {
-        if (await takeRight(env, o)) await audit("payer.right.back");
+        if (await takeRight(env, { ...o, signedIn: "website" })) await audit("payer.right.back");
       } else if (op === "own") {
         await ownerPays(env, { companyId, ownerId: user.id });
         // (no card yet: that is the next step)
@@ -109,7 +109,7 @@ export async function handlePayerPage(request: Request, env: Env, url: URL, auth
 
   if (request.method === "POST") {
     if (op === "stop") {
-      if (mine) await endPayer(env, companyId, "stopped", { userId: user.id, rowId: pays!.arrangement! });
+      if (mine) await endPayer(env, companyId, "stopped", { userId: user.id, rowId: pays!.arrangement!, signedIn: "website" });
       return page(`You don't pay for ${c.name}`, "What it used until now is yours, nothing after.", 200);
     }
     if (op === "limit") {

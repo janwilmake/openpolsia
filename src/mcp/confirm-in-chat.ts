@@ -32,7 +32,7 @@
 // switch. It can't be read (the database, migration 0133 not applied): as off.
 import type { Env } from "../platform/types";
 import { type Auth } from "../platform/auth";
-import { recordAudit } from "../platform/audit";
+import { recordAudit, signInOf } from "../platform/audit";
 import { appsBrandOf, companyBrand, linkSite, ALL_BRANDS, OUR_COMPANY_ID } from "../platform/brand";
 import { capDay, lockFor, releaseDailyAmount, reserveDailyAmount, reserveDailyLimit } from "../platform/caps";
 import { cleanUntrusted, readsAs, wrapDocument, wrapUntrusted } from "../platform/cards";
@@ -62,7 +62,7 @@ import { peekToken } from "../platform/one-time";
 import { isTrialGrant } from "./mcp-trial";
 import { isBoundGrant, liveGrant, type Grant } from "./mcp-oauth";
 import { attestationMissing } from "../platform/attest-check";
-import { managedRefusal } from "../platform/ai-access";
+import { MANAGED_REFUSAL, closedFor } from "../platform/ai-access";
 import { SECRET_LINK_PATH, saveSecretFromChat, secretLinkHash, secretLinkView } from "./mcp-secret";
 import { invitePage, transferPage } from "./mcp-members";
 import { socialsInChat } from "../platform/start-flow";
@@ -220,11 +220,11 @@ function openPage(x: X, a: PageAct, form: string | null): Promise<Response> {
     headers: { "user-agent": `Confirmed in the chat (${clientLabel(who.grant.client_name)})`, "cf-ipcountry": who.country ?? "", ...(form === null ? {} : { "content-type": "application/x-www-form-urlencoded" }) },
     ...(form === null ? {} : { body: form })
   });
-  if (a.k === "approve") return approvalPage(request, env, url, a.hash, { id: who.id, email: who.email, via: "chat" }, ctx);
+  if (a.k === "approve") return approvalPage(request, env, url, a.hash, { id: who.id, email: who.email, via: "chat", signedIn: signInOf(who.grant.client_id) }, ctx);
   if (a.k === "wallet") return walletPage(request, env, url, a.hash, who.id);
-  if (a.k === "transfer") return transferPage(request, env, ctx, url, a.hash, who, "chat");
+  if (a.k === "transfer") return transferPage(request, env, ctx, url, a.hash, { ...who, signedIn: signInOf(who.grant.client_id) }, "chat");
   // (its sign-in, the only use of auth, is never reached for a known person)
-  return invitePage(request, env, ctx, url, null as unknown as Auth, a.hash, "", who);
+  return invitePage(request, env, ctx, url, null as unknown as Auth, a.hash, "", { ...who, signedIn: signInOf(who.grant.client_id) });
 }
 
 /** The stored link behind a hash: its company, if it is this user's and
@@ -482,14 +482,14 @@ async function run(x: X, a: Act, seen: Look, key: string, value: string | null):
     case "outsideEu": {
       const c = await ownCompany(x, a.company);
       if (!c) return { ok: false, text: "The founder isn't this company's owner any more. Nothing changed." };
-      const out = await setOutsideEu(env.DB, c.id, true, { kind: "user", userId: who.id, label: who.email, via: "chat" });
+      const out = await setOutsideEu(env.DB, c.id, true, { kind: "user", userId: who.id, label: who.email, via: "chat", signedIn: signInOf(who.grant.client_id) });
       if ("error" in out) return { ok: false, text: out.error };
       if (out.changed) await afterOutsideEuChange(env, x.ctx, c.id, out.on);
       return out.on ? { ok: true, text: `Services outside the EU are on for ${flat(c.name)}: try the call again.` } : { ok: false, text: "Nothing changed." };
     }
     case "repo": {
       const c = await companyWithRole<{ id: string; slug: string }>(env.DB, a.company, who.id, "admin", "c.id, c.slug");
-      const out = c ? await makeRepoPublic(env, c, a.repo, { userId: who.id, email: who.email }) : { ok: false, error: "The founder isn't in this company any more." };
+      const out = c ? await makeRepoPublic(env, c, a.repo, { userId: who.id, email: who.email, signedIn: signInOf(who.grant.client_id) }) : { ok: false, error: "The founder isn't in this company any more." };
       return out.ok ? { ok: true, text: `${a.repo} is public.` } : { ok: false, text: out.error || "Nothing changed." };
     }
   }
@@ -721,8 +721,7 @@ export async function runConfirmTool(env: Env, ctx: ExecutionContext, o: { grant
     // connection isn't one (ai-access.ts): nothing is done
     const shut = row.company_id ? await attestationMissing(env.DB, grant.id, row.company_id) : null;
     if (shut && !("since" in shut)) {
-      const c = await env.DB.prepare(`SELECT name FROM "company" WHERE id = ?`).bind(row.company_id).first<{ name: string }>();
-      return fail("managed" in shut ? managedRefusal(c?.name || "this company") : "This company's settings couldn't be read just now. Nothing was done. Try again in a minute.");
+      return fail("managed" in shut ? MANAGED_REFUSAL : "This company's settings couldn't be read just now. Nothing was done. Try again in a minute.");
     }
     // (a code stays usable after these two)
     if (given && value === null) return fail("value is the secret itself, as text. Nothing was saved.");
@@ -770,7 +769,7 @@ export async function runConfirmTool(env: Env, ctx: ExecutionContext, o: { grant
   const order = act.k === "order";
   // Those without a record of their own (the links' pages, the repo and the secret write theirs)
   if (seen.company && ["domain", "phone", "wallet", "order"].includes(act.k)) {
-    ctx.waitUntil(recordAudit(env.DB, { companyId: seen.company, kind: "user", actorId: who.id, label: who.email, via: "chat", action: `confirm.${act.k}`, detail: JSON.stringify({ what: order ? `${first} (its app ${(act as { app: string }).app}): ${done.ok ? "placed" : unsure || done.check ? "to check" : "not placed"}` : first.slice(0, 300) }), ok: done.ok }).catch(() => {}));
+    ctx.waitUntil(recordAudit(env.DB, { companyId: seen.company, kind: "user", actorId: who.id, label: who.email, via: "chat", signedIn: signInOf(who.grant.client_id), action: `confirm.${act.k}`, detail: JSON.stringify({ what: order ? `${first} (its app ${(act as { app: string }).app}): ${done.ok ? "placed" : unsure || done.check ? "to check" : "not placed"}` : first.slice(0, 300) }), ok: done.ok }).catch(() => {}));
   }
   ctx.waitUntil(
     tellFounder(
@@ -820,17 +819,19 @@ export async function runInvitesTool(env: Env, ctx: ExecutionContext, o: { grant
 async function waitingForThem(x: X): Promise<McpCallAnswer> {
   const { who, env } = x;
   const now = Date.now();
-  const list = (sql: string, ...args: unknown[]) => withMembers(async () => (await env.DB.prepare(sql).bind(...args).all<{ hash: string }>()).results ?? [], () => []);
-  const [invites, transfers] = await Promise.all([
+  const list = (sql: string, ...args: unknown[]) => withMembers(async () => (await env.DB.prepare(sql).bind(...args).all<{ hash: string; company: string }>()).results ?? [], () => []);
+  const [closed, invites, transfers] = await Promise.all([
+    // (one they are in already that takes only its own organisation's AI: not named here)
+    closedFor(env.DB, who.grant),
     list(
-      `SELECT i.token_hash AS hash FROM company_invite i JOIN "user" u ON u.id = ? AND u.emailVerified = 1 AND lower(u.email) = lower(i.email) WHERE i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ? ORDER BY i.expires_at DESC LIMIT 10`,
+      `SELECT i.token_hash AS hash, i.company_id AS company FROM company_invite i JOIN "user" u ON u.id = ? AND u.emailVerified = 1 AND lower(u.email) = lower(i.email) WHERE i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ? ORDER BY i.expires_at DESC LIMIT 10`,
       who.id,
       now
     ),
-    list(`SELECT token_hash AS hash FROM company_transfer WHERE to_user = ? AND expires_at > ? ORDER BY expires_at DESC LIMIT 10`, who.id, now)
+    list(`SELECT token_hash AS hash, company_id AS company FROM company_transfer WHERE to_user = ? AND expires_at > ? ORDER BY expires_at DESC LIMIT 10`, who.id, now)
   ]);
   const actions: { code?: string; what: string }[] = [];
-  for (const a of [...invites.map((i) => ({ k: "invite" as const, hash: i.hash })), ...transfers.map((t) => ({ k: "transfer" as const, hash: t.hash }))]) {
+  for (const a of [...invites.filter((i) => !closed.ids.has(i.company)).map((i) => ({ k: "invite" as const, hash: i.hash })), ...transfers.filter((t) => !closed.ids.has(t.company)).map((t) => ({ k: "transfer" as const, hash: t.hash }))]) {
     const seen = await look(x, a);
     const code = seen && (await codeFor(x, a, seen));
     if (code) actions.push({ code, what: marked(seen.shown) });

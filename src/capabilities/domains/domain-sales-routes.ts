@@ -182,6 +182,7 @@ export async function handleDomainSalesRoutes(request: Request, env: Env, url: U
     actorId: user.id,
     label: user.email,
     via: "page",
+    signedIn: "website",
     action: `dns.${form.op === "delete" ? "deleteRecord" : form.op === "update" ? "updateRecord" : "addRecord"}`,
     detail: dnsDetail(row.domain, r),
     ok: r.ok

@@ -47,6 +47,7 @@ import { IDEA_PATH, ideasStopUrl } from "./links";
 import { newsOf, type News } from "./news";
 import { contextShown, readContexts } from "../company-context";
 import { attestAnswer, attestationMissing } from "../customer-data";
+import { MANAGED_REFUSAL, closedFor } from "../ai-access";
 import { requireDpa } from "../subprocessors";
 import { messagesOut } from "../founder-step";
 
@@ -231,16 +232,20 @@ async function companiesOf(db: D1Database, userId: string, grantId: string): Pro
 /** The founder's companies the ideas may use, and the ones left out: a
  *  company that holds customer data (customer-data.ts) only after this
  *  connection's tick, and never in the ideas email while Resend has no DPA
- *  (subprocessors.ts). */
-async function companiesSplit(db: D1Database, userId: string, grantId: string): Promise<{ in: Company[]; out: Company[] }> {
+ *  (subprocessors.ts). named: those left out that this connection may hear of
+ *  (not one that takes only its own organisation's AI: ai-access.ts). */
+async function companiesSplit(db: D1Database, userId: string, grantId: string): Promise<{ in: Company[]; out: Company[]; named: string[] }> {
   const all = await allCompaniesOf(db, userId);
   const out: Company[] = [];
   const kept: Company[] = [];
+  const named: string[] = [];
   for (const c of all) {
-    const closed = !!(await requireDpa(db, c.id, "resend")) || !!(await attestationMissing(db, grantId, c.id));
+    const missing = await attestationMissing(db, grantId, c.id);
+    const closed = !!missing || !!(await requireDpa(db, c.id, "resend"));
     (closed ? out : kept).push(c);
+    if (closed && !(missing && !("since" in missing))) named.push(c.name);
   }
-  return { in: kept, out };
+  return { in: kept, out, named };
 }
 
 async function allCompaniesOf(db: D1Database, userId: string): Promise<Company[]> {
@@ -340,11 +345,11 @@ async function dailyIdeas(env: Env, who: IdeasCaller, a: Record<string, unknown>
     if (!back?.x) return answer({ pausedUntil: state.skip_until, why: state.skip_reason, means: "An earlier run chose a pause until then." });
   }
 
-  const { in: companies, out: leftOut } = await companiesSplit(db, userId, who.grant.id);
+  const { in: companies, out: leftOut, named } = await companiesSplit(db, userId, who.grant.id);
   if (!companies.length)
     return answer(
       leftOut.length
-        ? { companies: [], leftOut: leftOut.map((c) => c.name), leftOutWhy: LEFT_OUT, means: "No company of the founder's is left for ideas: skip today (sendIdeas skip)." }
+        ? { companies: [], ...(named.length ? { leftOut: named, leftOutWhy: LEFT_OUT } : {}), means: "No company of the founder's is left for ideas: skip today (sendIdeas skip)." }
         : { companies: [], means: "The founder has no company yet, so there is nothing to have ideas about." }
     );
   const ids = companies.map((c) => c.id);
@@ -390,7 +395,7 @@ async function dailyIdeas(env: Env, who: IdeasCaller, a: Record<string, unknown>
 
   return answer({
     today,
-    ...(leftOut.length ? { leftOut: leftOut.map((c) => c.name), leftOutWhy: LEFT_OUT } : {}),
+    ...(named.length ? { leftOut: named, leftOutWhy: LEFT_OUT } : {}),
     ...(stopped ?? {}),
     ...(emailed ? { emailedRecently: true } : {}),
     ...(state?.lang ? { lastLanguage: state.lang } : {}),
@@ -555,6 +560,9 @@ async function sendIdeas(env: Env, who: IdeasCaller, a: Record<string, unknown>,
   const lang: Lang = isLang(a.lang) ? a.lang : isLang(state?.lang) ? state.lang : "en";
   const [user, companies] = await Promise.all([ownerOf(db, userId), companiesOf(db, userId, who.grant.id)]);
   const own = new Map(companies.flatMap((c) => [[c.id, c], [c.slug, c]] as [string, Company][]));
+  // One closed to this connection (ai-access.ts) says that, not "not theirs"
+  const closed = ideas.some((i) => !own.has(String(i?.company ?? ""))) ? await closedFor(db, { id: who.grant.id, user_id: userId }) : null;
+  if (closed && ideas.some((i) => closed.ids.has(String(i?.company ?? "")) || closed.slugs.has(String(i?.company ?? "")))) return fail(MANAGED_REFUSAL);
   const problems: string[] = [];
   const text = (where: string, v: unknown, max: number, o: { min?: number; names?: string[] } = {}): string => {
     const s = where.endsWith("prompt") ? String(v ?? "").trim() : oneLine(v);

@@ -54,7 +54,7 @@
 // short message that names the email by the first characters of its id, never
 // by a word of it or its sender: those are a stranger's. The AI reads it
 // with listMail, between the untrusted markers.
-import { recordAudit, type AuditActorKind } from "../../platform/audit";
+import { recordAudit, type AuditActorKind, type SignIn } from "../../platform/audit";
 import { brandOf, brandOfHost, type Brand } from "../../platform/brand";
 import { releaseDailyAmount, capDay, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { clientLabel } from "../../platform/connect-welcome";
@@ -144,12 +144,12 @@ export async function ownerMail(db: D1Database, companyId: string): Promise<{ on
 }
 
 /** Turn it on or off for the company's owner (the caller checked that it is them) */
-export async function setOwnerMail(db: D1Database, companyId: string, on: boolean, who: { kind: AuditActorKind; userId: string | null; label?: string | null; via: string }): Promise<{ on: boolean; to: string } | { error: string }> {
+export async function setOwnerMail(db: D1Database, companyId: string, on: boolean, who: { kind: AuditActorKind; userId: string | null; label?: string | null; via: string; signedIn: SignIn | null }): Promise<{ on: boolean; to: string } | { error: string }> {
   const c = await owned(db, companyId);
   if (!c?.email) return { error: "This setting isn't available yet. Try again later." };
   if ((c.off !== c.user_id) !== on) {
     await db.prepare(`UPDATE "company" SET owner_mail_off = ? WHERE id = ?`).bind(on ? null : c.user_id, companyId).run();
-    await recordAudit(db, { companyId, kind: who.kind, actorId: who.userId, label: who.label ?? null, via: who.via, action: "company.forwardMail", detail: on ? "on" : "off" });
+    await recordAudit(db, { companyId, kind: who.kind, actorId: who.userId, label: who.label ?? null, via: who.via, signedIn: who.signedIn, action: "company.forwardMail", detail: on ? "on" : "off" });
   }
   return { on, to: c.email };
 }
@@ -190,7 +190,7 @@ export async function handleOwnerMailStop(request: Request, env: Pick<Env, "DB" 
   const lang = langOf(request);
   const s = stringsOf(lang).ownerMail;
   if (request.method !== "POST") return page(brand, langTag(lang), 200, fill(s.stopAsk, { company: c.name }), `<form method="post"><button>${escapeHtml(s.stopNow)}</button></form>`);
-  const out = await setOwnerMail(env.DB, c.id, false, { kind: "user", userId: c.user_id, label: c.email, via: "email link" });
+  const out = await setOwnerMail(env.DB, c.id, false, { kind: "user", userId: c.user_id, label: c.email, via: "email link", signedIn: "link, no sign-in" });
   if ("error" in out) return gone();
   return page(brand, langTag(lang), 200, s.stopped, `<p>${escapeHtml(s.stoppedLine)}</p>`);
 }
@@ -380,5 +380,5 @@ export async function ownerMailRefused(db: D1Database, tags: unknown, address: s
   // (the company has another owner by now: not theirs to lose)
   if (!c?.email || c.email !== singleAddress(address)) return;
   const { results } = await db.prepare(`UPDATE "company" SET owner_mail_off = user_id WHERE user_id = ? AND owner_mail_off IS NOT user_id RETURNING id`).bind(c.user_id).all<{ id: string }>();
-  for (const { id } of results ?? []) await recordAudit(db, { companyId: id, kind: "system", actorId: null, label: null, via: "email", action: "company.forwardMail", detail: `off: ${why}` });
+  for (const { id } of results ?? []) await recordAudit(db, { companyId: id, kind: "system", actorId: null, label: null, via: "email", signedIn: "system", action: "company.forwardMail", detail: `off: ${why}` });
 }

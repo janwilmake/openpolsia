@@ -617,7 +617,7 @@ export async function handleTeamLink(request: Request, env: Env, ctx: Pick<Execu
   const what = action === "reject" ? "turned down" : out.status === "scheduled" ? "approved (scheduled)" : "approved";
   note(`${who} ${what} the post ${JSON.stringify(view.title.slice(0, 60))} for their ${view.open.map((ch) => NETWORK_LABEL[channelNetwork(ch) as SocialNetwork] || ch).join(", ")}`);
   // The company's activity (audit.ts): the colleague, by name
-  await recordAudit(env.DB, { companyId: co.id, kind: "colleague", label: who, via: "link", action: `card.${action}`, detail: JSON.stringify({ card: f.k, title: view.title.slice(0, 120), channels: view.open }) });
+  await recordAudit(env.DB, { companyId: co.id, kind: "colleague", label: who, via: "link", signedIn: "link, no sign-in", action: `card.${action}`, detail: JSON.stringify({ card: f.k, title: view.title.slice(0, 120), channels: view.open }) });
   return shown(after, action === "reject" ? { state: "Rejected: it won't go out on your account." } : {});
 }
 

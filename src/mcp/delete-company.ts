@@ -22,6 +22,8 @@
 // (confirmedDelete), checked again: still theirs, the same list. Everything
 // else goes the way above, into the trash.
 import type { Env } from "../platform/types";
+import { CLOSED_NAME, closedFor } from "../platform/ai-access";
+import type { SignIn } from "../platform/audit";
 import { b64url, sha256Hex } from "../platform/encode";
 import { lockCompany, type LockFor } from "../platform/company-lock";
 import { COMPANY_TRASH_PREFIX, notBack, trashCompany } from "../platform/company-trash";
@@ -62,7 +64,7 @@ export type Deleted = { name: string; until: string; again: string[] } | { gone:
 export async function deleteForOwner(
   env: Env,
   waitUntil: WaitUntil,
-  o: { companyId: string; userId: string; origin: string; by: string; via: string; connection?: string; f: URLSearchParams; agreed?: () => Promise<string | null>; claim?: () => Promise<string | null> }
+  o: { companyId: string; userId: string; origin: string; by: string; via: string; signedIn: SignIn; connection?: string; f: URLSearchParams; agreed?: () => Promise<string | null>; claim?: () => Promise<string | null> }
 ): Promise<Deleted> {
   const { companyId, userId, f } = o;
   const owned = () => env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, userId).first();
@@ -92,7 +94,7 @@ export async function deleteForOwner(
       const ending = gone ? keeps.domains.filter((d) => d.auto_renew && !renewalPaid(d)).map((d) => d.domain) : [];
       const lost = [numbers.length ? `the phone number ${numbers.join(", ")}: gone for good` : "", ending.length ? `the renewal of ${ending.join(", ")}: turn auto-renew on again` : ""].filter(Boolean);
       // (its codes are spent with the company row: company-trash.ts)
-      const done = await trashCompany(env, { companyId, userId, via: o.via, lost });
+      const done = await trashCompany(env, { companyId, userId, via: o.via, signedIn: o.signedIn, lost });
       if ("until" in done) waitUntil(tellOwner(env, { ...done, companyId, userId, connection: o.connection }).catch((e) => console.error("company delete: owner not emailed", companyId, String(e).slice(0, 120))));
       return done;
     } finally {
@@ -163,6 +165,7 @@ export interface DeleteCaller {
   userId: string;
   grantId: string;
   client: string;
+  signedIn: SignIn;
   origin: string;
   /** The founder's client shows the panel too */
   panel?: boolean;
@@ -205,20 +208,20 @@ async function liveSubscriptions(env: Env, companyId: string): Promise<string | 
 
 /** Other companies' addresses on a domain registered here: they break when
  *  it ends (a delete turns its renewal off; boughtHere move keeps it). */
-async function othersOn(db: D1Database, companyId: string, domains: string[]): Promise<{ domain: string; hosts: string[]; companies: string[] }[]> {
+async function othersOn(db: D1Database, companyId: string, domains: string[], closed?: ReadonlySet<string>): Promise<{ domain: string; hosts: string[]; companies: string[] }[]> {
   const out: { domain: string; hosts: string[]; companies: string[] }[] = [];
   for (const domain of domains) {
     const { results } = await db
-      .prepare(`SELECT cd.hostname AS host, c.name AS co FROM custom_domain cd JOIN "company" c ON c.id = cd.company_id WHERE cd.company_id != ?1 AND (cd.hostname = ?2 OR substr(cd.hostname, -length(?3)) = ?3) ORDER BY cd.hostname`)
+      .prepare(`SELECT cd.hostname AS host, c.id, c.name AS co FROM custom_domain cd JOIN "company" c ON c.id = cd.company_id WHERE cd.company_id != ?1 AND (cd.hostname = ?2 OR substr(cd.hostname, -length(?3)) = ?3) ORDER BY cd.hostname`)
       .bind(companyId, domain, `.${domain}`) // (no LIKE: D1 refuses patterns over 50 bytes)
-      .all<{ host: string; co: string }>();
+      .all<{ host: string; id: string; co: string }>();
     // ... and an app there that every subdomain of it goes to (domain-catchall.ts)
     const { results: all } = await db
-      .prepare(`SELECT '*.' || x.zone AS host, c.name AS co FROM domain_catchall x JOIN "company" c ON c.id = x.company_id WHERE x.company_id != ?1 AND x.state != 'removing' AND (x.zone = ?2 OR substr(x.zone, -length(?3)) = ?3) ORDER BY x.zone`)
+      .prepare(`SELECT '*.' || x.zone AS host, c.id, c.name AS co FROM domain_catchall x JOIN "company" c ON c.id = x.company_id WHERE x.company_id != ?1 AND x.state != 'removing' AND (x.zone = ?2 OR substr(x.zone, -length(?3)) = ?3) ORDER BY x.zone`)
       .bind(companyId, domain, `.${domain}`)
-      .all<{ host: string; co: string }>();
+      .all<{ host: string; id: string; co: string }>();
     const rows = [...(results ?? []), ...(all ?? [])].filter((r) => r.host === domain || r.host.endsWith("." + domain));
-    if (rows.length) out.push({ domain, hosts: rows.map((r) => r.host), companies: [...new Set(rows.map((r) => r.co))] });
+    if (rows.length) out.push({ domain, hosts: rows.map((r) => r.host), companies: [...new Set(rows.map((r) => (closed?.has(r.id) ? CLOSED_NAME : r.co)))] });
   }
   return out;
 }
@@ -230,13 +233,14 @@ async function othersOn(db: D1Database, companyId: string, domains: string[]): P
  *  crons, the secrets. No Stripe read here (nor Open Access credit, a call
  *  to each caller's object), so a delete never waits on one. Sign-ups and
  *  documents come in by themselves, so they aren't in it; neither are the
- *  sizes (an app's data and files grow by themselves). */
-async function listMark(env: Env, c: Co, userId: string) {
+ *  sizes (an app's data and files grow by themselves). closed: companies
+ *  this connection may not hear of (ai-access.ts): not named, not in the marks. */
+async function listMark(env: Env, c: Co, userId: string, closed?: ReadonlySet<string>) {
   const db = env.DB;
   const names = async (sql: string) => ((await db.prepare(sql).bind(c.id).all<{ x: string }>()).results ?? []).map((r) => r.x);
   const [facts, keeps, again, hosts, mail, team] = await Promise.all([
     (companyDo(env, c.id) as unknown as { deleteFacts(): Promise<Facts> }).deleteFacts(),
-    readKeeps(env, c.id, userId),
+    readKeeps(env, c.id, userId, closed),
     notBack(db, c.id),
     names(`SELECT hostname AS x FROM custom_domain WHERE company_id = ? AND added_by IS NULL ORDER BY hostname`),
     names(`SELECT domain AS x FROM mail_domain WHERE company_id = ? ORDER BY domain`),
@@ -244,7 +248,7 @@ async function listMark(env: Env, c: Co, userId: string) {
   ]);
   const mark = await sha256Hex(JSON.stringify([c.name, facts.apps.map((a) => ({ name: a.name, live: a.live })), facts.repos, hosts, mail, team, keeps.stripe, keysOf(keeps), again]));
   const registered = keeps.domains.filter((d) => d.state === "registered").map((d) => d.domain);
-  const breaks = await tried(othersOn(db, c.id, registered), []);
+  const breaks = await tried(othersOn(db, c.id, registered, closed), []);
   const warn = await sha256Hex(JSON.stringify([breaks.map((b) => [b.domain, b.hosts]), facts.apps.filter((a) => a.live).map((a) => [a.name, a.crons ?? 0]), facts.secrets ?? []]));
   return { facts, keeps, again, hosts, mail, team, mark, warn, breaks };
 }
@@ -256,10 +260,10 @@ const sameAsShown = (now: { mark: string; warn: string }, shown: { mark: string;
  *  (listMark), and what a code given again must not have changed besides:
  *  whether live subscriptions charge, callers' credit (again). The reads
  *  for those (Stripe, Open Access) are here only. */
-async function whatGoes(env: Env, c: Co, userId: string): Promise<{ goes: string[]; again: string[]; keeps: Keeps; mark: string; warn: string; also: string }> {
+async function whatGoes(env: Env, c: Co, userId: string, closed: ReadonlySet<string>): Promise<{ goes: string[]; again: string[]; keeps: Keeps; mark: string; warn: string; also: string }> {
   const db = env.DB;
   const [base, served, files, subs, ads, credit, orders] = await Promise.all([
-    listMark(env, c, userId),
+    listMark(env, c, userId, closed),
     tried(db.prepare(`SELECT hostname, app_name AS app FROM custom_domain WHERE company_id = ? AND added_by IS NULL ORDER BY hostname`).bind(c.id).all<{ hostname: string; app: string }>().then((r) => r.results ?? []), []),
     tried(db.prepare(`SELECT files, bytes FROM file_total WHERE company_id = ?`).bind(c.id).first<{ files: number; bytes: number }>(), null),
     liveSubscriptions(env, c.id),
@@ -356,7 +360,7 @@ async function codeFor(env: Env, who: DeleteCaller, companyId: string, nonce: st
 
 /** The first call's answer (first: why it is shown again). */
 async function ask(env: Env, who: DeleteCaller, c: Co, first?: string): Promise<Record<string, unknown>> {
-  const { goes, again, keeps, mark, warn, also } = await whatGoes(env, c, who.userId);
+  const { goes, again, keeps, mark, warn, also } = await whatGoes(env, c, who.userId, (await closedFor(env.DB, { id: who.grantId, user_id: who.userId })).ids);
   // (said now, not after the founder's yes)
   if (keeps.moving.length) return { error: `${keeps.moving[0]} is moving here from another registrar: ${c.name} can be deleted once it is here. Nothing was deleted.` };
   const db = env.DB;
@@ -501,6 +505,7 @@ export async function deleteCompanyCall(env: Env, waitUntil: WaitUntil, who: Del
     origin: who.origin,
     by: who.client,
     via: who.client,
+    signedIn: who.signedIn,
     connection: who.client,
     f,
     agreed: async () => ((changed = !sameAsShown(await listMark(env, c, who.userId), asked)) ? CHANGED : null),
@@ -543,6 +548,7 @@ export async function confirmedDelete(env: Env, waitUntil: WaitUntil, row: Pick<
     origin: String(p.origin || ""),
     by: String(p.client || "you"),
     via: "confirm link",
+    signedIn: "website",
     connection: p.client === undefined ? undefined : String(p.client),
     f,
     agreed: async () => (sameAsShown(await listMark(env, c, row.user_id), { mark: String(p.shown), warn: p.warn ? String(p.warn) : undefined }) ? null : `${CHANGED} Ask your AI for the list again.`)

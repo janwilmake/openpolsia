@@ -4,7 +4,7 @@
 // through a connection that came in by the company's own route: today a
 // colleague's by its trusted Claude organisation (auto-connect, claude-org.ts).
 // Every other connection (a person's own sign-in, an eval's, a build's, an
-// API token) is refused for it, with who to ask, and gets nothing of it:
+// API token) is refused for it (MANAGED_REFUSAL), and gets nothing of it:
 // - the check is attestationMissing (attest-check.ts), the one every call on
 //   a company already asks (mcp.ts for company tools, members and the account
 //   tools that name a company; domains, daily ideas), one
@@ -14,8 +14,14 @@
 //   with the company; a confirmInChat code (confirm-in-chat.ts); a social
 //   link (social-link.ts) leaves such a company out. What a
 //   signed-in person decides in the browser (/approvals) stays as it was;
-// - listCompanies names such a company and that it is closed, nothing more;
-//   its own skills (company-skills.ts) aren't in skills/list, skills/get or
+// - no answer names it (closedFor): listCompanies and every other list of
+//   companies leaves it out, a chat never starts on it or falls back to it,
+//   and what is about it too (the wallet, the daily ideas, deleteCompany, an
+//   account's deletion) goes without its name. A call that names it hears
+//   the refusal, only when its person is in the company: anyone else gets
+//   the same "not found" as before. A deleted one stays in the owner's trash
+//   list without its name: that list is the only way back;
+// - its own skills (company-skills.ts) aren't in skills/list, skills/get or
 //   resources (mcp.ts ownSkills);
 // - turning it on revokes the repos' clone and push links and rotates the
 //   preview addresses (team-shrank.ts);
@@ -30,9 +36,10 @@
 // admin turns it off, at once. A trust turned off or suspended later leaves
 // it on (no silent opening): the company's page says so. Each change is in
 // the company's activity and its team notes.
-import { attestationMissing } from "./attest-check";
-import { recordAudit } from "./audit";
-import { isAutoGrant, liveTrusts } from "./claude-org";
+import { MANAGED_SQL, attestationMissing } from "./attest-check";
+import { retryRead } from "./db-retry";
+import { recordAudit, type SignIn } from "./audit";
+import { liveTrusts } from "./claude-org";
 import { addConfirmation, type ConfirmationRow } from "./confirmations";
 import { accessSql, companyWithRole } from "./members";
 import { teamLinksOff } from "./team-shrank";
@@ -41,7 +48,7 @@ import { AI_ACCESS_LABEL, SHARING_FIRST } from "./ai-access-text";
 import { isSharing } from "../capabilities/payments/stripe-sharing";
 import { companyDo } from "./company-region";
 
-export { AI_ACCESS_LABEL, closedLine, managedRefusal } from "./ai-access-text";
+export { AI_ACCESS_LABEL, CLOSED_NAME, MANAGED_REFUSAL } from "./ai-access-text";
 
 /** The audit action (detail "on" or "off") */
 export const AI_ACCESS_ACTION = "company.aiAccess";
@@ -67,15 +74,14 @@ export async function closedTo(db: D1Database, grantId: string, companyId: strin
   return !!no && !("since" in no);
 }
 
-/** The companies of this connection's person that refuse it (listCompanies,
- *  the domains tool): by id and by slug. The same rule as attest-check.ts
- *  MANAGED_SQL. One query, asked per call. */
-export async function closedFor(db: D1Database, grant: { user_id: string; client_id: string; company_id: string | null }): Promise<{ ids: Set<string>; slugs: Set<string> }> {
+/** The companies of this connection's person that refuse it, by id and by
+ *  slug: every list of companies leaves them out. One query (with
+ *  retryRead: it is on every MCP call); one that still fails throws (never a list with them in it). */
+export async function closedFor(db: D1Database, grant: { id: string; user_id: string }): Promise<{ ids: Set<string>; slugs: Set<string> }> {
   const out = { ids: new Set<string>(), slugs: new Set<string>() };
   try {
-    const { results } = await db.prepare(`SELECT c.id, c.slug FROM "company" c WHERE c.ai_access = 'managed' AND ${accessSql("?1")} LIMIT 500`).bind(grant.user_id).all<{ id: string; slug: string | null }>();
+    const { results } = await retryRead(() => db.prepare(`SELECT c.id, c.slug FROM "company" c WHERE ${MANAGED_SQL} AND ${accessSql("?2")}`).bind(grant.id, grant.user_id).all<{ id: string; slug: string | null }>(), `closed:${grant.id}`);
     for (const r of results ?? []) {
-      if (isAutoGrant(grant) && grant.company_id === r.id) continue;
       out.ids.add(r.id);
       if (r.slug) out.slugs.add(r.slug);
     }
@@ -88,7 +94,7 @@ export async function closedFor(db: D1Database, grant: { user_id: string; client
 /** Turn it on (the owner, after their passkey: approvals.ts; the caller
  *  checked the owner) or off (the owner or an admin: the caller checked).
  *  On only with a live trust. In the company's activity and team notes. */
-export async function setAiAccess(env: Env, companyId: string, on: boolean, by: { id: string; email: string | null; via: string }): Promise<{ ok: boolean; text: string }> {
+export async function setAiAccess(env: Env, companyId: string, on: boolean, by: { id: string; email: string | null; via: string; signedIn: SignIn }): Promise<{ ok: boolean; text: string }> {
   if (on && !(await liveTrusts(env, companyId))) return { ok: false, text: "Nothing was done: no Claude organisation lets your team in now, so no AI would reach this company. Turn auto-connect on first." };
   if (on && (await isSharing(env.DB, companyId))) return { ok: false, text: `Nothing was done. ${SHARING_FIRST}` };
   let changed: unknown;
@@ -104,7 +110,7 @@ export async function setAiAccess(env: Env, companyId: string, on: boolean, by: 
   // stop too (they aren't per person: anyone in the team makes new ones, by
   // the allowed route)
   if (on && !(await teamLinksOff(env, companyId, true))) text += " The repos' clone and push links made before couldn't be revoked right now: revoke them on each repo's page.";
-  await recordAudit(env.DB, { companyId, kind: "user", actorId: by.id, label: by.email, via: by.via, action: AI_ACCESS_ACTION, detail: on ? "on" : "off" });
+  await recordAudit(env.DB, { companyId, kind: "user", actorId: by.id, label: by.email, via: by.via, signedIn: by.signedIn, action: AI_ACCESS_ACTION, detail: on ? "on" : "off" });
   const stub = companyDo(env, companyId) as unknown as { teamNote(text: string): Promise<void> };
   await stub
     .teamNote(`${by.email || "Someone"} turned ${on ? "on" : "off"} "${AI_ACCESS_LABEL}"${on ? ": only connections through the company's Claude organisation reach it now." : "."}`)
@@ -134,5 +140,5 @@ export async function askAiAccess(env: Env, o: { userId: string; companyId: stri
 export async function confirmedAiAccess(env: Env, row: Pick<ConfirmationRow, "user_id" | "company_id">, by: { email: string | null }): Promise<{ ok: boolean; text: string }> {
   const c = await companyWithRole<{ id: string }>(env.DB, row.company_id, row.user_id, "owner", "c.id");
   if (!c) return { ok: false, text: "This company isn't yours any more. Nothing was done." };
-  return setAiAccess(env, c.id, true, { id: row.user_id, email: by.email, via: "page" });
+  return setAiAccess(env, c.id, true, { id: row.user_id, email: by.email, via: "page", signedIn: "website" });
 }

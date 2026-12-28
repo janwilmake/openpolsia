@@ -267,7 +267,7 @@ export async function runAppCompany(
   const path = write || op === "readFile" || op === "fileLink" ? cleanPath(args[0]) : null;
   const audit = (ok: boolean) =>
     write
-      ? recordAudit(deps.db, { companyId: deps.companyId, kind: "user", actorId: person.userId, label: who.email, via: `app ${app}`.slice(0, 64), action: tool === "uploadFiles" ? "uploadFile" : tool, detail: path ? `path: ${path}` : null, ok })
+      ? recordAudit(deps.db, { companyId: deps.companyId, kind: "user", actorId: person.userId, label: who.email, via: `app ${app}`.slice(0, 64), signedIn: "app sign-in", action: tool === "uploadFiles" ? "uploadFile" : tool, detail: path ? `path: ${path}` : null, ok })
       : Promise.resolve();
   const need = toolRole(tool, {});
   const role: Role = need === "member" || need === "admin" || need === "owner" ? need : "owner";

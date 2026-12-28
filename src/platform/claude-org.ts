@@ -30,7 +30,7 @@ import { companyPath } from "./company-path";
 import { liveGrant, revokeGrant, type Grant } from "../mcp/grants";
 import { isSharing } from "../capabilities/payments/stripe-sharing";
 import { isSharedMailDomain, sendPlatformEmail } from "../capabilities/email/mail";
-import { recordAudit } from "./audit";
+import { recordAudit, type SignIn } from "./audit";
 import { companyBrand } from "./brand";
 import { reserveDailyLimit } from "./caps";
 import { attestationMissing } from "./attest-check";
@@ -252,7 +252,7 @@ export async function setTrust(
     .first<{ id: string }>();
   if (!done) return no("another company took this Claude organisation and domain just now, or this company isn't yours any more.");
   if (was?.dns_ref && was.dns_ref !== (code.ours ? JSON.stringify(code.ours) : null)) await dropCode(env, refOf(was.dns_ref));
-  await recordAudit(db, { companyId: o.companyId, kind: "user", actorId: o.owner.id, label: o.owner.email, via: "page", action: "autoConnect.on", detail: JSON.stringify({ claudeOrganisation: v.issuer, domain: v.domain, ...(o.attested ? { confirmed: attestText(o.companyName) } : {}) }) });
+  await recordAudit(db, { companyId: o.companyId, kind: "user", actorId: o.owner.id, label: o.owner.email, via: "page", signedIn: "website", action: "autoConnect.on", detail: JSON.stringify({ claudeOrganisation: v.issuer, domain: v.domain, ...(o.attested ? { confirmed: attestText(o.companyName) } : {}) }) });
   return { ok: true, text: `People at ${v.domain} in your Claude organisation now join ${o.companyName} as members by themselves.${code.ours ? "" : ` Keep the record at ${code.name}.${v.domain}.`}` };
 }
 const refOf = (json: string | null): DomainCode["ours"] => {
@@ -270,7 +270,7 @@ async function endTrust(env: Env, id: string, why: "taken" | "suspended" | "hand
   if (!r) return;
   await dropCode(env, refOf(r.dns_ref));
   await endGrants(db, `trust_id = ?`, id);
-  await recordAudit(db, { companyId: r.company_id, kind: "system", action: "autoConnect.off", detail: JSON.stringify({ claudeOrganisation: r.issuer, domain: r.domain, why }) });
+  await recordAudit(db, { companyId: r.company_id, kind: "system", signedIn: "system", action: "autoConnect.off", detail: JSON.stringify({ claudeOrganisation: r.issuer, domain: r.domain, why }) });
 }
 
 /** The company changed owner (mcp-members.ts afterTransfer): what the old one
@@ -330,7 +330,7 @@ export async function checkTrusts(env: Env, now = Date.now()): Promise<{ asked: 
       const first = await env.DB.prepare(`UPDATE claude_org_trust SET proof_checked_at = ?1, proof_failed_at = ?1 WHERE id = ?2 AND proof_failed_at IS NULL AND off_at IS NULL RETURNING id`).bind(at, t.id).first();
       if (!first) return;
       out.suspended++;
-      await recordAudit(env.DB, { companyId: t.company_id, kind: "system", action: "autoConnect.suspended", detail: JSON.stringify({ domain: t.domain }) });
+      await recordAudit(env.DB, { companyId: t.company_id, kind: "system", signedIn: "system", action: "autoConnect.suspended", detail: JSON.stringify({ domain: t.domain }) });
       await tellHolder(env, t.company_id, t.domain, "suspended", `suspended:${t.id}:${at}`);
     } else await env.DB.prepare(`UPDATE claude_org_trust SET proof_checked_at = ?1, proof_ok_at = CASE WHEN ?3 THEN ?1 ELSE proof_ok_at END WHERE id = ?2 AND proof_failed_at IS NULL`).bind(at, t.id, p === "yes" ? 1 : 0).run();
   };
@@ -346,7 +346,7 @@ export async function checkTrusts(env: Env, now = Date.now()): Promise<{ asked: 
 export async function turnOffTrust(
   env: Env,
   companyId: string,
-  by: { id: string; email: string | null; via: string },
+  by: { id: string; email: string | null; via: string; signedIn: SignIn },
   which: { id?: string; issuer?: string; domain?: string } = {},
   now = Date.now()
 ): Promise<{ off: { issuer: string; domain: string }[]; ended: number }> {
@@ -360,7 +360,7 @@ export async function turnOffTrust(
   for (const t of off) {
     ended += await endGrants(db, `trust_id = ?`, t.id);
     await dropCode(env, refOf(t.dns_ref));
-    await recordAudit(db, { companyId, kind: "user", actorId: by.id, label: by.email, via: by.via, action: "autoConnect.off", detail: JSON.stringify({ claudeOrganisation: t.issuer, domain: t.domain }) });
+    await recordAudit(db, { companyId, kind: "user", actorId: by.id, label: by.email, via: by.via, signedIn: by.signedIn, action: "autoConnect.off", detail: JSON.stringify({ claudeOrganisation: t.issuer, domain: t.domain }) });
   }
   return { off: off.map(({ issuer, domain }) => ({ issuer, domain })), ended };
 }
@@ -456,10 +456,10 @@ export async function removeFromTeam(db: D1Database, companyId: string, userId: 
 
 /** The owner or an admin lets them back in (the caller checked): the next time
  *  they use Claude they join again, as a member. true: they were blocked. */
-export async function letBackIn(db: D1Database, companyId: string, email: string, by: { id: string; email: string | null; via: string }): Promise<boolean> {
+export async function letBackIn(db: D1Database, companyId: string, email: string, by: { id: string; email: string | null; via: string; signedIn: SignIn }): Promise<boolean> {
   const r = await db.prepare(`DELETE FROM team_block WHERE company_id = ? AND person IN (?, ?)`).bind(companyId, ...(await blockKeys(companyId, email))).run();
   const was = Number(r.meta?.changes) > 0;
-  if (was) await recordAudit(db, { companyId, kind: "user", actorId: by.id, label: by.email, via: by.via, action: "autoConnect.letBackIn", detail: JSON.stringify({ email: personKey(email) }) });
+  if (was) await recordAudit(db, { companyId, kind: "user", actorId: by.id, label: by.email, via: by.via, signedIn: by.signedIn, action: "autoConnect.letBackIn", detail: JSON.stringify({ email: personKey(email) }) });
   return was;
 }
 

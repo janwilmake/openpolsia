@@ -69,6 +69,7 @@ import { alertOwner } from "../platform/owner-alert";
 import { aiConnectedNote } from "../platform/admin-notes";
 import { escapeHtml } from "../platform/types";
 import { allowPageIsChatGpt } from "./mcp-chatgpt";
+import { EVAL_CLIENT_ID, STATIC_CLIENT_ID } from "./client-ids";
 import { appOf } from "./mcp-clients";
 import { MCP_PATH, MCP_PATHS, type McpPath } from "./mcp-paths";
 import { consentPageHTML } from "./pages/connect-pages";
@@ -697,9 +698,6 @@ async function issueTokens(db: D1Database, grant: { id: string; client_id: strin
 
 /** A connection token lives a year, or until its connection is revoked */
 export const STATIC_TOKEN_TTL_MS = 365 * 86400_000;
-/** The grant's client_id of a connection token (no OAuth client row) */
-export const STATIC_CLIENT_ID = "connection-token";
-
 /** A connection token (connectionToken, mcp-account.ts) for an app that
  *  only takes a fixed header (Genspark, Taskade, voice-agent platforms): a
  *  grant of its own with one long-lived access token, no refresh. It shows
@@ -721,8 +719,6 @@ export async function createConnectionToken(db: D1Database, userId: string, labe
   return { token, grantId };
 }
 
-/** The grant's client_id of an eval run's token (no OAuth client row) */
-export const EVAL_CLIENT_ID = "eval-runner";
 /** An eval run's grant: it works only on the eval company it was made for
  *  (grant.company_id, which never changes: no switchCompany, createCompany
  *  or fallback to another company; mcp-account.ts, mcp.ts). */

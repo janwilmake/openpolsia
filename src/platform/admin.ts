@@ -191,6 +191,7 @@ async function companyAdminAudit(env: Env, actor: Actor, company: { id: string; 
     kind: "system",
     label: `${brandOf(company.brand).name} admin (${email || actor.label})`,
     via: "admin",
+    signedIn: "system",
     action: read ? "admin.view" : "admin.change",
     detail: dryRun ? `${what} (dry run)` : what
   });

@@ -920,7 +920,7 @@ function autoConnectCard(companyId: string, v: AutoConnectView, owner: boolean, 
   const managed =
     v.managed || (owner && live)
       ? `<form class="act" method="post" action="${action}"><input type="hidden" name="managed" value="${v.managed ? "off" : "on"}"><label class="sw"><input type="checkbox" role="switch" aria-describedby="ai-access-line"${v.managed ? " checked" : v.sharing ? " disabled" : ""} onchange="this.form.submit()">${esc(AI_ACCESS_LABEL)}</label><span class="hint" id="ai-access-line">${
-          v.managed && !live ? "On, but no Claude organisation lets anyone in now: no AI reaches this company." : !v.managed && v.sharing ? esc(SHARING_FIRST) : "Every other AI connection, your own too, is refused here."
+          v.managed && !live ? "On, but no Claude organisation lets anyone in now: no AI reaches this company." : !v.managed && v.sharing ? esc(SHARING_FIRST) : "Every other AI connection, your own too, is refused here and doesn't see this company in its list."
         }</span></form>`
       : "";
   const blocked = v.trusts.length ? v.blocked.map((e) => `<li><span class="name muted">${esc(e)}</span><span class="end">removed ${button("back", e, "Let back in")}</span></li>`).join("") : "";

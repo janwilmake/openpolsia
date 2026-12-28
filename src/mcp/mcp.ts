@@ -49,9 +49,10 @@ import { revenueSwitch, revenueUrl } from "../platform/revenue-public";
 import { payersOn } from "../capabilities/payments/payer-of";
 import { reserveDailyLimit } from "../platform/caps";
 import { attestAnswer, attestationMissing } from "../platform/customer-data";
+import { MANAGED_REFUSAL, closedFor, closedTo } from "../platform/ai-access";
 import { burstLimit, isPaidAccount, paidCeiling, payLifts, withinMinute, withoutPayLines } from "../platform/paid-limits";
 import { microsoftOn } from "../platform/types";
-import { EVAL_CLIENT_ID, grantForAccessToken, isBoundGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
+import { grantForAccessToken, isBoundGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
 import { AUTO_ACCOUNT_TOOLS, autoConnectHolds, autoInstructions, autoRefusal, autoRefusesCall, isAutoGrant, ownerHere, sharedLine, socialsShared } from "./auto-connect";
 import { autoConnectForUser } from "../platform/claude-org";
 import { bashSummary } from "./tools/bash";
@@ -67,6 +68,7 @@ import {
   chooseCompany,
   companyChoices,
   companyUsedStatement,
+  findCompany,
   namedCompany,
   findSession,
   noCompanyAnswer,
@@ -99,11 +101,11 @@ import { offerConfirm } from "./confirm-in-chat";
 import { expandPaywall, recordFunnel } from "../platform/paywall";
 import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal } from "../platform/members";
 import { toolRole } from "../platform/tool-roles";
-import { emailOf, recordAudit } from "../platform/audit";
+import { emailOf, recordAudit, signInOf } from "../platform/audit";
 import { inRun, introStep, isRunCall, markRun } from "../platform/founder-intro";
 import { GUARD_STEPS, planAiStep, planFor, planLine, planNext, plansNext, SETUP_MENU, SETUP_MENU_TEXT, SETUP_MENU_TEXT_NO_POSTS, SETUP_NEXT_MEANS, SETUP_PLAN_LINE, SETUP_SOCIALS_TEXT, type PlanRow } from "../platform/setup-plan";
 import { aiStepOf, VOICE_AIS, dashboardPlace, dmLinks, DM_STEPS, firstPostWaits, inTime, localOrdersRead, messagesMade, refreshStep, SEEN_STEPS, setupOf, SETUP_WORDS, stepPastPosts, SOCIAL_ASKS, withMessages, type Setup } from "../platform/founder-step";
-import { CLAUDE_APP_IDS } from "./client-ids";
+import { CLAUDE_APP_IDS, EVAL_CLIENT_ID } from "./client-ids";
 import { IDEAS_TOOL_NAMES } from "../platform/ideas/ideas";
 import { FOUNDER_TOOL_NAMES } from "./mcp-founder-intro";
 import type { Env } from "../platform/types";
@@ -284,6 +286,8 @@ export function mcpInstructions(
     trialMadeAt = null as string | null,
     sessionless = false,
     choose = false,
+    /** Every company of the founder's is closed to this connection (ai-access.ts) */
+    closedOnly = false,
     alwaysAllow = false,
     auto = false,
     setup = null as Setup | null,
@@ -295,7 +299,7 @@ export function mcpInstructions(
   const posts = !edition.lacks("posts");
   // The skill for the company's stage: without a company always the start;
   // with one, whoami's (null when it couldn't be read: whoami says it)
-  const stage = company ? next : nextSkill(null);
+  const stage = company ? next : closedOnly ? null : nextSkill(null);
   // These are instructions to the agent. The name of someone else's company
   // is their text: its slug instead,
   // which has only letters, digits and hyphens. Tool answers name it
@@ -309,6 +313,8 @@ export function mcpInstructions(
       : sessionless
         ? `Calls without a company argument work on the company "${name}". Once the founder has more than one (createCompany, or a team they join: listCompanies), pass company (slug or id) to every company tool call: this client has no MCP session, so a call without it is then refused.`
         : `This session works on the company "${name}". listCompanies shows all of the founder's companies: to work on another one, pass its company (slug or id) to every company tool call. createCompany makes a new one (this session then works on it; other chats don't move).`
+    : closedOnly
+      ? `This connection reaches none of the founder's companies. ${MANAGED_REFUSAL} Tell the founder that; createCompany only when they ask for a new company.`
     : `${firstCompanyStep()} Until then the company tools answer that a company is needed.`;
   const text = [
     // An agent trial (mcp-trial.ts): what it is and the claim link first
@@ -782,6 +788,8 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
     const no = company ? await attestationMissing(env.DB, grant.id, company.id) : null;
     return !!no && !("since" in no);
   };
+  /** They have companies, all closed to it: never "no company yet" */
+  const closedOnly = async (company: { id: string } | null) => !company && (await closedFor(env.DB, grant)).ids.size > 0;
   const startLimited = (over: "minute" | "day") =>
     reply(
       rpcError(
@@ -812,7 +820,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         protocolVersion: MCP_PROTOCOL_VERSIONS.includes(asked) ? asked : MCP_PROTOCOL_VERSIONS[0],
         capabilities: MCP_CAPABILITIES,
         serverInfo,
-        instructions: brandText(mcpInstructions(started.company, next, { chatgpt, editions: editions.ids, origin: issuer, trial: trialInfo, trialMadeAt: !trial && started.company && !choose ? await trialClaimedAt(env.DB, started.company.id) : null, sessionless: !started.id, choose, alwaysAllow: await newInClaude(env.DB, grant), auto, setup: await setupFor(started.company, choose, 800), plan: await planInit(started.company, choose, 800) }), brand)
+        instructions: brandText(mcpInstructions(started.company, next, { chatgpt, editions: editions.ids, origin: issuer, trial: trialInfo, trialMadeAt: !trial && started.company && !choose ? await trialClaimedAt(env.DB, started.company.id) : null, sessionless: !started.id, choose, closedOnly: await closedOnly(started.company), alwaysAllow: await newInClaude(env.DB, grant), auto, setup: await setupFor(started.company, choose, 800), plan: await planInit(started.company, choose, 800) }), brand)
       }),
       200,
       started.id ? { [SESSION_HEADER]: started.id } : {}
@@ -891,7 +899,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       const choose = await mustChoose(!!session);
       const next = state.company && !choose && !(await closedHere(state.company)) ? await stageOf(state.company.id, stubOf(state.company.id), caller()) : null;
       return done(
-        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: MCP_CAPABILITIES, instructions: brandText(mcpInstructions(state.company, next, { chatgpt, editions: editions.ids, origin: issuer, trial: trialInfo, trialMadeAt: !trial && state.company && !choose ? await trialClaimedAt(env.DB, state.company.id) : null, sessionless: !session, choose, alwaysAllow: await newInClaude(env.DB, grant), auto, setup: await setupFor(state.company, choose, 800), plan: await planInit(state.company, choose, 800) }), brand) },
+        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: MCP_CAPABILITIES, instructions: brandText(mcpInstructions(state.company, next, { chatgpt, editions: editions.ids, origin: issuer, trial: trialInfo, trialMadeAt: !trial && state.company && !choose ? await trialClaimedAt(env.DB, state.company.id) : null, sessionless: !session, choose, closedOnly: await closedOnly(state.company), alwaysAllow: await newInClaude(env.DB, grant), auto, setup: await setupFor(state.company, choose, 800), plan: await planInit(state.company, choose, 800) }), brand) },
         PRIVATE_CACHE
       );
     }
@@ -1003,8 +1011,12 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         if (!refused && auto && autoNot(name, callArgs)) refused = { content: [{ type: "text", text: JSON.stringify({ error: autoRefusal(state.company?.name ?? "this company", issuer) }) }], isError: true };
         if (!refused && wrong && !closed) refused = { content: [{ type: "text", text: JSON.stringify({ error: wrong }, null, 1) }], isError: true };
         if (!named && !badRef && (companyTool || name === "members")) choices = await choicesFor(!!session);
-        // The company this chat worked on is gone (deleted, handed over, or
-        // the founder left it): a change without a company argument isn't
+        // All of the founder's companies are closed to this connection
+        // (ai-access.ts): that, not "no company yet"
+        if (!refused && !named && !badRef && (companyTool || name === "members") && !ANY_COMPANY_TOOLS.includes(name) && (await closedOnly(state.company)))
+          refused = { content: [{ type: "text", text: JSON.stringify({ error: MANAGED_REFUSAL }) }], isError: true };
+        // The company this chat worked on is gone (deleted, handed over, the
+        // founder left it) or closed to this connection: a change without a company argument isn't
         // made on another company unasked, in any chat that meant it, until
         // a new choice (requestCompany keeps the lost one stored)
         const ofLost = resolved.lost && !named && isAuditedCall(name, callArgs);
@@ -1018,7 +1030,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
               {
                 type: "text",
                 text: JSON.stringify(
-                  { error: `Nothing was done: the company this ${session ? "session" : "connection"} worked on is gone (deleted, or the founder is no longer in its team). Pass company (listCompanies) to this call and the next ones.` },
+                  { error: `Nothing was done: the company this ${session ? "session" : "connection"} worked on is gone (deleted, or the founder is no longer in its team) or allows access only through auto-connect. Pass company (listCompanies) to this call and the next ones.` },
                   null,
                   1
                 )
@@ -1027,6 +1039,12 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
             isError: true
           };
         }
+        // The two checks of the company itself (attestationMissing, below): one
+        // closed to this connection says that, before what the role allows
+        const gated = companyTool ? target : name === "members" ? (named ?? state.company) : null;
+        const missing = !refused && gated && !badRef ? await attestationMissing(env.DB, grant.id, gated.id) : null;
+        const shut = (): McpCallAnswer => ({ content: [{ type: "text", text: JSON.stringify(attestAnswer(issuer, gated!, grant.id, missing!), null, 1) }], isError: true });
+        if (missing && "managed" in missing) refused = shut();
         // The caller's role on the company (members.ts): a tool their role
         // doesn't allow never reaches it (account tools check their own)
         if (!refused && target && companyTool) {
@@ -1044,27 +1062,26 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         // holds customer data (customer-data.ts): only after this connection's
         // person confirmed, for this company, that their AI account is covered
         // by a DPA with it. Both in attestationMissing, every call on it, reads too
-        const gated = companyTool ? target : name === "members" ? (named ?? state.company) : null;
-        if (!refused && gated && !badRef) {
-          const missing = await attestationMissing(env.DB, grant.id, gated.id);
-          if (missing) refused = { content: [{ type: "text", text: JSON.stringify(attestAnswer(issuer, gated, grant.id, missing), null, 1) }], isError: true };
-        }
+        if (!refused && missing) refused = shut();
         // Account tools that name companies (move's from and to, deleteCompany,
         // activateCompany's company and replace, switchCompany, billing,
         // domains) and a deleted company's restore: every such company that
         // holds customer data needs this connection's tick too, else an app,
         // a repo or a whole company could leave it through another one; and
         // one that takes only its own organisation's AI refuses it the same way
+        // ... also as where another company goes: under it, or with what was bought here
+        if (!refused && ["createCompany", "updateCompany", "deleteCompany"].includes(name)) {
+          for (const ref of [callArgs.parent, callArgs.moveTo]) {
+            const c = typeof ref === "string" && ref ? await findCompany(env.DB, grant.user_id, ref) : null;
+            if (c && (await closedTo(env.DB, grant.id, c.id))) refused = { content: [{ type: "text", text: JSON.stringify({ error: MANAGED_REFUSAL }) }], isError: true };
+          }
+        }
         if (!refused && !companyTool && name !== "members") {
           const targets: { id: string; name: string }[] = [];
-          for (const k of ["company", "from", "to", "replace"]) {
-            const ref = (args as Record<string, unknown>)[k];
+          const refs = [...["company", "from", "to", "replace"].map((k) => (args as Record<string, unknown>)[k]), ...(restores ? [String(args.id).slice(COMPANY_TRASH_PREFIX.length)] : [])];
+          for (const ref of refs) {
             const c = typeof ref === "string" && ref ? await namedCompany(env.DB, grant, ref) : null;
             if (c && !targets.some((t) => t.id === c.id)) targets.push(c);
-          }
-          if (restores) {
-            const row = await env.DB.prepare(`SELECT id, name FROM "company" WHERE id = ?`).bind(String(args.id).slice(COMPANY_TRASH_PREFIX.length)).first<{ id: string; name: string }>().catch(() => null);
-            if (row) targets.push(row);
           }
           for (const t of targets) {
             const missing = await attestationMissing(env.DB, grant.id, t.id);
@@ -1322,6 +1339,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
               actorId: grant.user_id,
               label: who ?? (await emailOf(env.DB, grant.user_id)),
               via: grant.client_name,
+              signedIn: signInOf(grant.client_id),
               action: asked.slice(0, 64),
               detail: argsSummary(logArgs(name, askedArgs, answer), asked),
               ok,

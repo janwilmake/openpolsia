@@ -18,6 +18,7 @@ import { setDomainAutoRenew } from "../capabilities/domains/domain-manage";
 import { DOMAIN_SALES, connectRuns, type RegRow } from "../capabilities/domains/domain-sales";
 import { atOpenprovider } from "../capabilities/domains/openprovider";
 import { getAccount } from "../capabilities/payments/stripe-connect";
+import type { SignIn } from "../platform/audit";
 import type { CompanyLock } from "../platform/company-lock";
 import { effectiveParents, placementRows } from "../platform/company-tree";
 import { answered, runMoveTool, type Mover } from "./mcp-move";
@@ -61,7 +62,9 @@ export async function keepsOf(db: D1Database, companyId: string): Promise<Pick<K
   return { domains: results || [], numbers, moving: (moving.results || []).map((d) => d.domain) };
 }
 
-export async function readKeeps(env: Env, companyId: string, userId: string): Promise<Keeps> {
+/** closed: the founder's companies the asking connection may not hear of
+ *  (ai-access.ts closedFor): no targets, not named. */
+export async function readKeeps(env: Env, companyId: string, userId: string, closed?: ReadonlySet<string>): Promise<Keeps> {
   const db = env.DB;
   const [had, live] = await Promise.all([keepsOf(db, companyId), getAccount(db, companyId, "live")]);
   const out: Keeps = { ...had, targets: [], notes: [], stripe: !!live?.charges_enabled };
@@ -70,7 +73,7 @@ export async function readKeeps(env: Env, companyId: string, userId: string): Pr
     .prepare(`SELECT c.id, c.name, EXISTS (SELECT 1 FROM phone_account p WHERE p.company_id = c.id AND ${PHONE_TAKEN_SQL}) AS phone FROM "company" c WHERE c.user_id = ?1 AND c.id != ?2 ORDER BY LOWER(c.name), c.id`)
     .bind(userId, companyId)
     .all<Co & { phone: number }>();
-  const others = results || [];
+  const others = (results || []).filter((c) => !closed?.has(c.id));
   if (!others.length) return out;
   const onlyDomain = out.domains.length ? ` Your AI can move only the ${out.domains.length === 1 ? "domain" : "domains"}.` : "";
   const stuck = out.numbers.length ? await phoneStuck(env as PhoneEnv, companyId) : null;
@@ -150,12 +153,12 @@ interface Stopped {
  *  Stopped: what didn't go and why. lock: the delete's own, renewed between
  *  the steps; gone: another click took over. by: who moves them, for the
  *  companies' activity. */
-export async function doChoice(env: Env, o: { companyId: string; userId: string; origin: string; by: string; keeps: Keeps; f: URLSearchParams; lock: CompanyLock }): Promise<Stopped | { did?: string }> {
+export async function doChoice(env: Env, o: { companyId: string; userId: string; origin: string; by: string; signedIn: SignIn; keeps: Keeps; f: URLSearchParams; lock: CompanyLock }): Promise<Stopped | { did?: string }> {
   const { keeps: k } = o;
   if (!keysOf(k).length) return {};
   if (o.f.get("with") === "move") {
     const to = o.f.get("to")!;
-    const mover: Mover = { grant: { user_id: o.userId, client_name: o.by }, origin: o.origin };
+    const mover: Mover = { grant: { user_id: o.userId, client_name: o.by }, origin: o.origin, signedIn: o.signedIn };
     const toName = k.targets.find((t) => t.id === to)?.name ?? "";
     const move = async (a: { kind: string; name: string }, dryRun: boolean) => {
       const r = await runMoveTool(env, mover, { ...a, from: o.companyId, to, dryRun }, { onlyRegistration: true, lock: o.lock });

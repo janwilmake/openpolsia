@@ -256,6 +256,6 @@ export async function runPass(
   const did = `filled in company context, one-time pass: ${what}`;
   const out = await stub.passWrite({ profileMarkdown: body.profileMarkdown, did });
   if ("conflict" in out) return { status: 409, body: { error: "This company has its own context document already: it is never overwritten or doubled.", existing: out.conflict, fieldsSaved: Object.keys(body.change) } };
-  await recordAudit(db, { companyId, kind: "system", label: `admin context pass (${admin.email || admin.label})`, via: "admin", action: "context.pass", detail: what });
+  await recordAudit(db, { companyId, kind: "system", label: `admin context pass (${admin.email || admin.label})`, via: "admin", signedIn: "system", action: "context.pass", detail: what });
   return { status: 200, body: { ok: true, wrote: what, document: out.document, log: out.log } };
 }
