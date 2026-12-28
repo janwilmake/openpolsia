@@ -37,6 +37,7 @@
 // it on (no silent opening): the company's page says so. Each change is in
 // the company's activity and its team notes.
 import { MANAGED_SQL, attestationMissing } from "./attest-check";
+import { retryRead } from "./db-retry";
 import { recordAudit, type SignIn } from "./audit";
 import { liveTrusts } from "./claude-org";
 import { addConfirmation, type ConfirmationRow } from "./confirmations";
@@ -74,12 +75,12 @@ export async function closedTo(db: D1Database, grantId: string, companyId: strin
 }
 
 /** The companies of this connection's person that refuse it, by id and by
- *  slug: every list of companies leaves them out. One query, asked per call;
- *  one that fails throws (never a list with them in it). */
+ *  slug: every list of companies leaves them out. One query (with
+ *  retryRead: it is on every MCP call); one that still fails throws (never a list with them in it). */
 export async function closedFor(db: D1Database, grant: { id: string; user_id: string }): Promise<{ ids: Set<string>; slugs: Set<string> }> {
   const out = { ids: new Set<string>(), slugs: new Set<string>() };
   try {
-    const { results } = await db.prepare(`SELECT c.id, c.slug FROM "company" c WHERE ${MANAGED_SQL} AND ${accessSql("?2")}`).bind(grant.id, grant.user_id).all<{ id: string; slug: string | null }>();
+    const { results } = await retryRead(() => db.prepare(`SELECT c.id, c.slug FROM "company" c WHERE ${MANAGED_SQL} AND ${accessSql("?2")}`).bind(grant.id, grant.user_id).all<{ id: string; slug: string | null }>(), `closed:${grant.id}`);
     for (const r of results ?? []) {
       out.ids.add(r.id);
       if (r.slug) out.slugs.add(r.slug);

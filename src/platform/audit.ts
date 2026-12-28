@@ -100,14 +100,15 @@ export async function emailOf(db: D1Database, userId: string): Promise<string | 
 
 /** Record a change made through a connection's link or upload (the person
  *  whose connection it is: an upload, a secret pasted, an account
- *  connected); never throws. */
-export async function recordGrantAudit(db: D1Database, grantId: string, e: Omit<AuditEntry, "kind" | "actorId" | "label" | "signedIn">): Promise<void> {
+ *  connected); never throws. signedIn: when they did it signed in on our
+ *  page, not over the connection. */
+export async function recordGrantAudit(db: D1Database, grantId: string, e: Omit<AuditEntry, "kind" | "actorId" | "label" | "signedIn"> & { signedIn?: SignIn }): Promise<void> {
   const g = await db
     .prepare(`SELECT g.user_id, g.client_id, u.email FROM mcp_grant g LEFT JOIN "user" u ON u.id = g.user_id WHERE g.id = ?`)
     .bind(grantId)
     .first<{ user_id: string; client_id: string; email: string | null }>()
     .catch(() => null);
-  await recordAudit(db, { ...e, kind: "mcp", actorId: g?.user_id ?? null, label: g?.email ?? null, signedIn: g ? signInOf(g.client_id) : null });
+  await recordAudit(db, { ...e, kind: "mcp", actorId: g?.user_id ?? null, label: g?.email ?? null, signedIn: e.signedIn ?? (g ? signInOf(g.client_id) : null) });
 }
 
 export interface ActivityRow {

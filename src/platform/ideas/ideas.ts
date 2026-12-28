@@ -47,6 +47,7 @@ import { IDEA_PATH, ideasStopUrl } from "./links";
 import { newsOf, type News } from "./news";
 import { contextShown, readContexts } from "../company-context";
 import { attestAnswer, attestationMissing } from "../customer-data";
+import { MANAGED_REFUSAL, closedFor } from "../ai-access";
 import { requireDpa } from "../subprocessors";
 import { messagesOut } from "../founder-step";
 
@@ -559,6 +560,9 @@ async function sendIdeas(env: Env, who: IdeasCaller, a: Record<string, unknown>,
   const lang: Lang = isLang(a.lang) ? a.lang : isLang(state?.lang) ? state.lang : "en";
   const [user, companies] = await Promise.all([ownerOf(db, userId), companiesOf(db, userId, who.grant.id)]);
   const own = new Map(companies.flatMap((c) => [[c.id, c], [c.slug, c]] as [string, Company][]));
+  // One closed to this connection (ai-access.ts) says that, not "not theirs"
+  const closed = ideas.some((i) => !own.has(String(i?.company ?? ""))) ? await closedFor(db, { id: who.grant.id, user_id: userId }) : null;
+  if (closed && ideas.some((i) => closed.ids.has(String(i?.company ?? "")) || closed.slugs.has(String(i?.company ?? "")))) return fail(MANAGED_REFUSAL);
   const problems: string[] = [];
   const text = (where: string, v: unknown, max: number, o: { min?: number; names?: string[] } = {}): string => {
     const s = where.endsWith("prompt") ? String(v ?? "").trim() : oneLine(v);

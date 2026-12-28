@@ -105,6 +105,7 @@ export async function runDomainsTool(env: Env, state: McpState, args: Record<str
     // Not the owner: an admin of its company changes its DNS records, nothing else
     const asAdmin = await adminDnsZone(env.DB, userId, a.domain);
     if (!asAdmin) return fail(`${String(a.domain).slice(0, 100)} isn't a domain bought or moved here in a company the founder owns or is an admin of (list shows them).`);
+    if (closed.ids.has(asAdmin.company.id)) return fail(MANAGED_REFUSAL);
     if (!DNS_ACTIONS.includes(a.action)) return fail(`Only the owner of "${asAdmin.company.name}" can do that with ${asAdmin.row.domain}: the founder is an admin there, who may change its DNS records (dns, addRecord, updateRecord, deleteRecord).`);
     // The domain names the company here, so its customer-data tick is asked here
     const missing = await attestationMissing(env.DB, state.grant.id, asAdmin.company.id);

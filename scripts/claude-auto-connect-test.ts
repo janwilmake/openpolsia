@@ -175,6 +175,7 @@ const COMPANY_DO = {
     },
     mcpAppData: async () => ({ cards: [] }),
     mcpAccountNote: async () => {},
+    mcpSecret: async (name: string) => ({ ok: true, name }),
     teamNote: async (text: string) => void notes.push({ company: id, text }),
     teamLinksOff: async (previews: boolean) => (linksOff.push({ company: id, previews }), {}),
     companySkillFile: async (name: string, path: string) => `# ${id} ${name} ${path}`,
@@ -1651,6 +1652,43 @@ await test("only our organisation's AI, no answer names it: lists, a chat's comp
   assert.ok(none.data.error.startsWith(ONLY_AUTO), none.text);
   assert.deepEqual((await tool(max.token, "listCompanies")).data.companies, []);
 
+  // ... and the instructions don't ask for a first company either
+  const told = async (tok: string) => ((await (await rpc(tok, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } })).json()) as any).result.instructions as string;
+  assert.match(await told(max.token), /reaches none of the founder's companies\. This company allows access only through auto-connect/);
+  assert.doesNotMatch(await told(max.token), /The founder has no company yet|Acme/);
+  assert.doesNotMatch(await told(own.token), /reaches none of/);
+  // One they make now isn't "the only company": the next calls name it
+  const first = await tool(max.token, "createCompany", { method: "idea", text: "a bakery" });
+  assert.equal(first.isError, false, first.text);
+  assert.match(first.data.workingOn, /every call names its company/);
+  run(`DELETE FROM "company" WHERE id = ?`, first.data.company.id);
+  // What a role doesn't allow, or a domain in it, doesn't come before the refusal (nor name it)
+  assert.ok((await tool(max.token, "updateCompany", { company: "c1", name: "Mine" })).data.error.startsWith(ONLY_AUTO));
+
+  // One other company left, no session: a call without company isn't made there, as before the switch
+  const two = connect("u2");
+  const calls = doCalls.length;
+  for (const [name, args] of [["writeFile", { path: "a.md", content: "x" }], ["listFiles", {}], ["whoami", {}]] as const) {
+    const t = await tool(two.token, name, args as any);
+    assert.equal(t.isError, true, name);
+    assert.match(t.data.error, /this call names no company/);
+    assert.deepEqual(t.data.companies.map((c: any) => c.id), ["c3"], "only the open one is offered");
+    assert.doesNotMatch(t.text, /Acme Care|acme-care/);
+  }
+  assert.equal(doCalls.length, calls, "no company was asked");
+  assert.equal((await tool(two.token, "listCompanies")).data.workingOn, null);
+  assert.equal((await tool(two.token, "writeFile", { company: "c3", path: "a.md", content: "x" })).isError, false);
+  assert.equal(doCalls.at(-1)!.company, "c3");
+  // The daily ideas' email for it
+  assert.ok((await tool(own.token, "sendIdeas", { subject: "x", ideas: [{ company: "acme-care" }] })).data.error.startsWith(ONLY_AUTO));
+  // A domain of it, asked by an admin: the refusal, not the owner's rule with its name
+  run(`INSERT INTO domain_registration (id, domain, company_id, user_id, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, zone_id, created_at, updated_at) VALUES ('drx', 'closed-here.com', 'c1', 'u1', 1, 'registered', 0, 1, 1, 1, '{}', ?, 'zx', ?, ?)`, nowIso, nowIso, nowIso);
+  const reg = [env.CF_REGISTRAR_TOKEN, env.CF_REGISTRAR_ACCOUNT_ID];
+  [env.CF_REGISTRAR_TOKEN, env.CF_REGISTRAR_ACCOUNT_ID] = ["t", "a"];
+  assert.ok((await tool(two.token, "domains", { action: "autoRenew", domain: "closed-here.com", on: true })).data.error.startsWith(ONLY_AUTO));
+  [env.CF_REGISTRAR_TOKEN, env.CF_REGISTRAR_ACCOUNT_ID] = reg;
+  run(`DELETE FROM domain_registration WHERE id = 'drx'`);
+
   // Deleted while on: in the owner's trash list without its name
   run(`INSERT INTO company_trash (company_id, user_id, name, company, again, deleted_at, purge_at) VALUES ('c8', 'u1', 'Old Acme', '{"id":"c8","name":"Old Acme","slug":"old-acme","ai_access":"managed"}', '[]', ?, '2999-01-01T00:00:00Z')`, nowIso);
   const trash = (await tool(own.token, "listCompanies")).data.deleted;
@@ -1682,6 +1720,19 @@ await test("the activity has how each session signed in, by our own check: never
   run(`INSERT INTO company_audit (at, company_id, actor_kind, actor_id, via, action) VALUES (?, 'c1', 'mcp', 'u2', 'Claude (auto-connect, acme-care)', 'old')`, nowIso);
   const log = (await tool(owner.token, "team", { action: "activity", company: "acme-care" })).data;
   assert.deepEqual(log.activity.slice(0, 6).map((r: any) => [r.did, r.signedIn]), [["old", "unknown"], ["x", "system"], [log.activity[2].did, "sign-in"], ["writeFile", "API token"], ["writeFile", "sign-in"], ["writeFile", "auto-connect"]]);
+
+  // A secret's link: its page is the website's session, curl is the connection's
+  const page = await sessionCookie("u2");
+  for (const [n, init, want] of [
+    ["r", { method: "POST", headers: { cookie: page, "content-type": "application/x-www-form-urlencoded" }, body: "value=value-one" }, "website"],
+    ["s", { method: "PUT", headers: { "content-type": "text/plain" }, body: "value-two" }, "sign-in"]
+  ] as const) {
+    const t = "opsl_" + n + crypto.randomUUID().replace(/-/g, "") + "x".repeat(10);
+    run(`INSERT INTO mcp_secret_link (token_hash, grant_id, company_id, name, created_at, expires_at) VALUES (?, ?, 'c1', 'KEY', ?, ?)`, createHash("sha256").update("mcp-secret-link:" + t).digest("hex"), fake.grant, nowIso, Date.now() + 600_000);
+    const saved = await call(ORIGIN + "/mcp/secret/" + t, init as any);
+    assert.equal(saved.status, 200, n);
+    assert.equal(q(`SELECT signed_in FROM company_audit WHERE company_id = 'c1' AND action = 'secretLink' ORDER BY id DESC LIMIT 1`)[0].signed_in, want);
+  }
 
   // Before migration 0215: the same actions, the same log, how they signed in unknown
   const was = env.DB;

@@ -815,7 +815,7 @@ async function storeAccount(
       ? recordAudit(env.DB, { companyId: link.company_id, kind: "colleague", label: String(as.label || "").slice(0, 60) || null, via: "link", signedIn: "link, no sign-in", action: "socialConnect", detail: argsSummary({ network }) })
       : link.social_link_id
         ? recordAudit(env.DB, { companyId: link.company_id, kind: "colleague", label: SOCIAL_LINK_ACTOR, via: "link", signedIn: "link, no sign-in", action: "socialConnect", detail: argsSummary({ network, via: "social link" }) })
-        : recordGrantAudit(env.DB, link.grant_id, { companyId: link.company_id, via: "link", action: "socialConnect", detail: argsSummary({ network }) })
+        : recordGrantAudit(env.DB, link.grant_id, { companyId: link.company_id, via: "link", signedIn: "website", action: "socialConnect", detail: argsSummary({ network }) })
   );
   // The social link: what it connected (the founder's emails), and the "all connected" email
   if (link.social_link_id) ctx.waitUntil(socialLinkConnected(env, link.social_link_id, link.company_id, network, who).catch((e) => console.error("social link log failed", String((e as Error)?.name || "error").slice(0, 60))));

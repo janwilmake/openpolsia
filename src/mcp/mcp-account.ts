@@ -204,7 +204,10 @@ export const defaultCompany = async (db: D1Database, grant: Pick<Grant, "id" | "
 
 /** The companies the user is in (any role): their own first, latest used
  *  first; without those closed to this connection (ai-access.ts) */
-async function companiesOf(db: D1Database, grant: Pick<Grant, "id" | "user_id">): Promise<McpCompany[]> {
+const companiesOf = async (db: D1Database, grant: Pick<Grant, "id" | "user_id">): Promise<McpCompany[]> => (await companiesSeen(db, grant)).open;
+
+/** ... and whether they are in more than one, the closed ones counted */
+async function companiesSeen(db: D1Database, grant: Pick<Grant, "id" | "user_id">): Promise<{ open: McpCompany[]; many: boolean }> {
   const order = `ORDER BY (c.user_id = ?1) DESC, COALESCE(c.last_used_at, c.created_at) DESC, c.created_at DESC, c.id`;
   const [{ results }, closed] = await Promise.all([
     withMembers(
@@ -213,15 +216,18 @@ async function companiesOf(db: D1Database, grant: Pick<Grant, "id" | "user_id">)
     ),
     closedFor(db, grant)
   ]);
-  return (results ?? []).filter((c) => !closed.ids.has(c.id));
+  const all = results ?? [];
+  return { open: all.filter((c) => !closed.ids.has(c.id)), many: all.length > 1 };
 }
 
 /** For a request without a session: the companies a call must choose from,
- *  when the founder is in more than one; else null. A bound grant has one. */
+ *  when the founder is in more than one; else null. A bound grant has one.
+ *  One closed to this connection counts, unnamed: a chat that meant it and
+ *  leaves company out must not write in the one that is left. */
 export async function companyChoices(db: D1Database, grant: Grant): Promise<McpCompany[] | null> {
   if (isBoundGrant(grant)) return null;
-  const all = await companiesOf(db, grant);
-  return all.length > 1 ? all : null;
+  const { open, many } = await companiesSeen(db, grant);
+  return many && open.length ? open : null;
 }
 
 /** The companies a refusal lists; listCompanies has them all */
@@ -602,11 +608,11 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
   switch (name) {
     case "listCompanies": {
       // Each with the caller's role; their own first
-      const all = await companiesOf(db, state.grant);
+      const { open: all, many } = await companiesSeen(db, state.grant);
       const trash = isBoundGrant(state.grant) ? [] : await trashedCompanies(db, userId, CLOSED_NAME).catch(() => []);
       const deleting = await beingDeleted(db).catch(() => new Set<string>());
       // Without a session and with more than one: this chat works on none
-      const current = !state.sessionHash && !isBoundGrant(state.grant) && all.length > 1 ? null : state.company;
+      const current = !state.sessionHash && !isBoundGrant(state.grant) && many ? null : state.company;
       // (a bound grant: only its company)
       const shown = all.filter((c) => !isBoundGrant(state.grant) || c.id === state.grant.company_id);
       // Where the founder put each one (company-tree.ts): the parent's slug,
@@ -717,7 +723,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
         ...(placed?.parent ? (under && "error" in under ? { parentError: `Not put under "${placed.parent.name}": ${under.error}` } : { parent: { id: placed.parent.id, name: placed.parent.name, slug: placed.parent.slug } }) : {}),
         workingOn: state.sessionHash
           ? "This session works on it now; other chats keep their company."
-          : stays
+          : stays || (await companyChoices(db, state.grant))
             ? sessionlessNote(c)
             : "Calls without company from this connection work on it now (it is the founder's only company). With a second one, every call names its company.",
         next: `No setup runs by itself. Now the start-my-business skill, ${method === "existing" ? 'first "The first post" (written from their business, shown whole, then put out from one account of theirs; no website needed), then step' : "step"} "Live in minutes": updateCompany (name, slug, description), the founder's one yes to put the page live at its address, then the website in apps/site/ with its sign-up form, tested and live. ${method === "existing" ? "" : 'Then "The first post", with its link. '}Then work out the business with the founder.`,
