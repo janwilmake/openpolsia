@@ -64,6 +64,9 @@ REG.other = REG[RUNTIMES.current];
 /** runtime "r44-own": r44 as it is, its stores not on STORE_RUNTIME's (the
  *  platform rolled back) */
 for (const r of Object.keys(STORE_RUNTIME)) REG[r + "-own"] = REG[r];
+/** runtime "next": one whose import answers otherwise, for the stores of r44
+ *  after a release (?stores=next) */
+REG.next = { ...REG.other, wrapperSource: (o) => REG.other.wrapperSource(o).replaceAll("Unknown import phase.", "Not in the next runtime.") };
 /** runtime "app": one the platform doesn't know, so every object runs in the
  *  app's own sandbox, as before app-stores.ts */
 const buildOf = (runtime) => RUNTIMES.builds[runtime] || RUNTIMES.builds[RUNTIMES.current];
@@ -90,6 +93,7 @@ export default {
   async fetch(request, env, ctx) {
     const u = new URL(request.url);
     const version = u.searchParams.get("version");
+    if (u.searchParams.get("stores")) STORE_RUNTIME.r44 = u.searchParams.get("stores");
     const company = env.COMPANY_DO.get(env.COMPANY_DO.idFromName("c1"));
     await company.live(version);
     const spec = specOf(version);
@@ -136,7 +140,7 @@ const mf = new Miniflare({
   ]
 } as any);
 /** A move's operation on an object of the app */
-const move = async (version: string, cls: string, name: string, op: string, body: unknown = {}, own: unknown = null) => (await (await mf.dispatchFetch("http://x/?" + new URLSearchParams({ version, move: JSON.stringify({ cls, name, op, body, own }) }))).json()) as any;
+const move = async (version: string, cls: string, name: string, op: string, body: unknown = {}, own: unknown = null, stores = "") => (await (await mf.dispatchFetch("http://x/?" + new URLSearchParams({ version, stores, move: JSON.stringify({ cls, name, op, body, own }) }))).json()) as any;
 /** A visit on a version ("v1@r44": its content and runtime), maybe writing */
 const visit = async (version: string, o: { say?: string; send?: string } = {}) => {
   const out = (await (await mf.dispatchFetch("http://x/?" + new URLSearchParams({ version, ...o }))).json()) as any;
@@ -217,10 +221,10 @@ try {
         const end = js.indexOf('throw new Error("Unknown operation.")', at);
         assert.ok(at > 0 && end > at, r);
         // (nor how a table's size is summed: the same number, do-import-workerd-test)
-        const size = /\nfunction __dataBytes\([\s\S]*?\n}\n/;
         const rest = js.slice(0, at) + js.slice(end);
-        assert.equal(rest.split(size).length, 2, r);
-        return rest.replace(size, "\n");
+        const from = rest.search(/(\/\*\* The columns with numbers that lead an index[\s\S]*?)?function __dataBytes\(/), to = rest.indexOf("function __count(");
+        assert.ok(from > 0 && to > from, r);
+        return rest.slice(0, from) + rest.slice(to);
       });
       assert.ok(a === b, `${from} and ${to} differ outside a move's operations: take ${from} out of STORE_RUNTIME`);
     }
@@ -254,6 +258,39 @@ try {
     // The app's own class right after: in a sandbox that has it
     const room = await move("v4@r44", "Room", "r2", MOVE_IMPORT_OP, { phase: "begin" }, { import: true });
     assert.deepEqual([room.failed, room.ok], [undefined, true]);
+  });
+
+  await test("a KV store's counts are r45's own, whichever of the two each side runs: keys that expire, that don't, both, and numbers of 2^53 and more", async () => {
+    // "r45-own": r45 itself; r45 as it is: STORE_RUNTIME's
+    const [old, now] = ["v4@r45-own", "v4@r45"];
+    const big = ["9007199254740991", "9007199254740992", "9007199254740993", "-9007199254740993", "9223372036854775807", "-9223372036854775808"].map((n) => ({ $i: n }));
+    const sets: Record<string, unknown[]> = { set: [1799999999, 0, -1, 1800000000], none: [null, null, null], mixed: [null, 1799999999, null, 5, ...big], large: big };
+    for (const [name, expirations] of Object.entries(sets)) {
+      const rows = expirations.map((e, i) => [`${name} ${i}`, i % 2 ? (i === 1 ? "x".repeat(6000) : "é".repeat(i * 10)) : null, i % 3 ? '{"a":1}' : null, e, i % 2 ? 0 : 2]);
+      const put = (v: string, body: unknown) => move(v, KV_CLASS, "EXP_" + name, MOVE_IMPORT_OP, body, { import: true });
+      const others = [{ type: "index", name: "kv_expiration", sql: "CREATE INDEX kv_expiration ON kv (expiration) WHERE expiration IS NOT NULL" }];
+      const seen: Record<string, any> = {};
+      for (const [side, v] of Object.entries({ old, now })) {
+        assert.equal((await put(v, { phase: "begin" })).failed, undefined);
+        assert.equal((await put(v, { phase: "tables", tables: [{ name: "kv", sql: "CREATE TABLE kv (key TEXT PRIMARY KEY, value BLOB, metadata TEXT, expiration INTEGER, chunks INTEGER NOT NULL DEFAULT 0)" }] })).failed, undefined);
+        const page = await put(v, { phase: "rows", rows: [{ table: "kv", cols: ["key", "value", "metadata", "expiration", "chunks"], rowid: false, rows }] });
+        assert.equal(page.failed, undefined);
+        const fin = await put(v, { phase: "finish", others, seq: [] });
+        assert.equal(fin.failed, undefined);
+        seen[side + " finish"] = fin.tables;
+        for (const [other, w] of Object.entries({ old, now })) seen[`${side} finish, ${other} counts`] = (await move(w, KV_CLASS, "EXP_" + name, MOVE_COUNTS_OP)).tables;
+      }
+      const first = seen["old finish"];
+      assert.deepEqual([first.kv.rows, first.kv.ints > 0], [rows.length, name === "mixed" || name === "large"], name);
+      for (const [k, t] of Object.entries(seen)) assert.deepEqual(t, first, `${name}: ${k}`);
+    }
+  });
+
+  await test("a store's import runs the runtime of this release, also when the sandbox of the release before is still in memory", async () => {
+    const says = async (stores: string) => (await move("v4@r44", D1_CLASS, "DB3", MOVE_IMPORT_OP, { phase: "none" }, { import: true }, stores)).failed;
+    assert.match(await says(STORE_RUNTIME.r44), /Unknown import phase/);
+    assert.match(await says("next"), /Not in the next runtime/);
+    assert.match(await says(STORE_RUNTIME.r44), /Unknown import phase/);
   });
 
   await test("on every other runtime with these classes, on the current again and back in the app's own sandbox: the data is there and can be written", async () => {

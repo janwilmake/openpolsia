@@ -27,7 +27,7 @@ const built = new Map<string, { code: SandboxCode; shape: string }>();
 
 /** The sandbox for this object, or null: the app's own. The id has all that
  *  shapes the code and what its env says of the app, nothing of a version. */
-export function storeSandbox(spec: HostSpec): { id: string; code: SandboxCode } | null {
+export function storeSandbox(spec: HostSpec): { id: string; code: SandboxCode; shape: string } | null {
   if (spec.cls !== KV_CLASS && spec.cls !== D1_CLASS) return null;
   const pinned = runtimeOf(spec.loaderId);
   const runtime = STORE_RUNTIME[pinned] ?? pinned;
@@ -41,7 +41,7 @@ export function storeSandbox(spec: HostSpec): { id: string; code: SandboxCode } 
     built.set(key, b);
   }
   const cpu = spec.cpuMs ? `:cpu${spec.cpuMs}` : "";
-  return { id: [spec.companyId, spec.app, spec.env, "stores", spec.key, spec.incarnation, spec.tier, runtime, b.shape].join(":") + cpu, code: b.code };
+  return { id: [spec.companyId, spec.app, spec.env, "stores", spec.key, spec.incarnation, spec.tier, runtime, b.shape].join(":") + cpu, ...b };
 }
 
 function storeCode(runtime: string, tier: Tier, classes: string[]): SandboxCode {

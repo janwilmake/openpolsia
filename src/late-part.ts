@@ -50,6 +50,8 @@ export { budgetAlertText, payerAlertText } from "./platform/budget-alert";
 // The usage per day to D1, for /billing's chart (apps.ts mirrorUsageNow, after each mirror)
 export { mirrorDays } from "./platform/usage-days";
 export { runMoveStep } from "./platform/move-steps";
+// importAppData's steps without an exportUrl (apps.ts doImport)
+export { importSteps } from "./capabilities/hosting/do-import-steps";
 export { moveJobOf } from "./capabilities/hosting/app-move-job";
 export { cameForGood } from "./capabilities/hosting/app-move-steps";
 export { createCompanyRecord, mayMakeCompany } from "./platform/companies";

@@ -1,5 +1,5 @@
 // Frozen app runtime r46: wrapperSource, runtimeModuleSource and
-// cachesModuleSource of app-runtime.ts as released (on top of bc8e2b8d), written by scripts/runtime-freeze.mjs.
+// cachesModuleSource of app-runtime.ts as released (on top of 018abf5b), written by scripts/runtime-freeze.mjs.
 // Never edit this file: app versions pinned to r46 run exactly this code.
 // The rules are at the top of app-runtime.ts.
 // src/capabilities/files/image-types.ts
@@ -442,6 +442,19 @@ function __columns(sql, table) {
     return sql.exec("SELECT * FROM " + __q(table) + " LIMIT 0").columnNames || [];
   }
 }
+/** The columns with numbers that lead an index, to be asked through it (WHERE
+ *  the column IS NOT NULL: a covering index, partial or not). A number's
+ *  value is read for its size, and one stored after a large value only by
+ *  reading all of that first: KV's expiration, after the value. */
+function __numbersIndexed(sql, table) {
+  const types = new Map(sql.exec("PRAGMA table_xinfo(" + __q(table) + ")").toArray().map((c) => [String(c.name), String(c.type || "")]));
+  const out = new Set();
+  for (const x of sql.exec("PRAGMA index_list(" + __q(table) + ")").toArray()) {
+    const first = sql.exec("PRAGMA index_info(" + __q(x.name) + ")").toArray()[0];
+    if (types.has(String(first?.name)) && !/CHAR|CLOB|TEXT|BLOB/i.test(types.get(String(first.name)))) out.add(String(first.name));
+  }
+  return out;
+}
 function __dataBytes(sql, table, cols) {
   if (!cols.length) return 0;
   // octet_length is length(CAST(x AS BLOB)) without reading the value: a
@@ -449,11 +462,14 @@ function __dataBytes(sql, table, cols) {
   // one request: at 1 GB more than the CPU time it may have)
   // A sum per 20 columns: SQLite refuses an expression nested over 100 deep
   // here, and every + is a level
-  const sums = [];
-  for (let i = 0; i < cols.length; i += 20) sums.push("COALESCE(SUM(" + cols.slice(i, i + 20).map((c) => "COALESCE(octet_length(" + __q(c) + "), 0)").join(" + ") + "), 0) AS b" + i);
-  const r = sql.exec("SELECT COUNT(*) AS n, " + sums.join(", ") + " FROM " + __q(table)).toArray()[0];
+  const indexed = __numbersIndexed(sql, table);
+  const rest = cols.filter((c) => !indexed.has(c));
+  const sums = ["COUNT(*) AS n"];
+  for (let i = 0; i < rest.length; i += 20) sums.push("COALESCE(SUM(" + rest.slice(i, i + 20).map((c) => "COALESCE(octet_length(" + __q(c) + "), 0)").join(" + ") + "), 0) AS b" + i);
+  const r = sql.exec("SELECT " + sums.join(", ") + " FROM " + __q(table)).toArray()[0];
   let bytes = Number(r.n) * 16;
   for (const k in r) if (k !== "n") bytes += Number(r[k]);
+  for (const c of cols) if (indexed.has(c)) bytes += Number(sql.exec("SELECT COALESCE(SUM(octet_length(" + __q(c) + ")), 0) AS b FROM " + __q(table) + " WHERE " + __q(c) + " IS NOT NULL").toArray()[0].b);
   return bytes;
 }
 function __count(sql, table) {
@@ -861,11 +877,15 @@ function __intSum(sql, o, cols) {
   const large = (x) => "(typeof(" + x + ") = 'integer' AND " + x + " NOT BETWEEN -9007199254740991 AND 9007199254740991)";
   let ints = 0;
   // (Per 20 columns: an expression is at most 100 deep. The rows that have
-  // one are found first: that costs far less than a sum over every row)
-  for (let i = 0; i < all.length; i += 20) {
-    const some = all.slice(i, i + 20);
+  // one are found first: that costs far less than a sum over every row. A
+  // column with an index by itself, first: __numbersIndexed)
+  const indexed = new Set([...__numbersIndexed(sql, o.name)].map(__q));
+  const own = all.filter((x) => indexed.has(x)), rest = all.filter((x) => !indexed.has(x));
+  const groups = own.map((x) => [x]);
+  for (let i = 0; i < rest.length; i += 20) groups.push(rest.slice(i, i + 20));
+  for (const some of groups) {
     const sum = some.map((x) => "CASE WHEN " + large(x) + " THEN (" + x + " % 1000003) * (" + x + " % 1000003) % 1000003 ELSE 0 END").join(" + ");
-    ints += Number(sql.exec("SELECT COALESCE(SUM(" + sum + "), 0) AS s FROM " + __q(o.name) + " WHERE " + some.map(large).join(" OR ")).toArray()[0].s);
+    ints += Number(sql.exec("SELECT COALESCE(SUM(" + sum + "), 0) AS s FROM " + __q(o.name) + " WHERE " + (indexed.has(some[0]) ? some[0] + " IS NOT NULL AND " : "") + some.map(large).join(" OR ")).toArray()[0].s);
   }
   return { rows: __count(sql, o.name), ints };
 }

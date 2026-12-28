@@ -548,8 +548,8 @@ export async function objectRequest(
     const store = storeSandbox(spec);
     const own = importSandbox(store?.code ?? code, spec);
     if (own) ({ code, spec } = own);
-    // (another code than its app's classes': another sandbox)
-    if (own && store) spec = { ...spec, loaderId: `${spec.loaderId}-store` };
+    // (another code than its app's classes', and than another release's: another sandbox)
+    if (own && store) spec = { ...spec, loaderId: `${spec.loaderId}-store-${store.shape}` };
   }
   const req = new Request("https://openpolsia.internal/__openpolsia/move", {
     method: "POST",
