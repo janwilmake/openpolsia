@@ -85,6 +85,7 @@ import { adjustWallet, adjustmentError, walletNumbers, walletOverview, walletVie
 import { notifyCompanies } from "../capabilities/payments/wallet-stripe";
 import { clearCredit, closeOrder } from "../capabilities/hosting/app-open-pages";
 import { meterPhoneUsage } from "../capabilities/phone/phone";
+import { checkNumberRegion, setNumberRegion } from "../capabilities/phone/phone-ireland";
 import { lastReconciledAt, raiseAllowed } from "./usage";
 import { companyDo } from "./company-region";
 import { hmac } from "./hmac";
@@ -1086,6 +1087,15 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       if (sub === "/phone/meter" && method === "POST") {
         return json(await meterPhoneUsage(env, Date.now(), { companyId: company.id, today: true }));
       }
+      // POST /admin/api/company/:id/phone/region {number, to: "ie1"|"us1", check?: true}:
+      // one number's calls and texts to Ireland or back (phone-ireland.ts);
+      // check: only says where it is and what stands in the way
+      if (sub === "/phone/region" && method === "POST") {
+        const to = body?.to === "ie1" || body?.to === "us1" ? body.to : null;
+        if (!to) return json({ error: 'to: "ie1" or "us1".' }, 400);
+        const out = body?.check === true ? await checkNumberRegion(env, company.id, String(body?.number || ""), to) : await setNumberRegion(env, company.id, String(body?.number || ""), to);
+        return json(out, out.ok ? 200 : 409);
+      }
       // POST /admin/api/company/:id/usage/budget {usd, force?}: the apps'
       // monthly budget (founders have no field for it). Lower than the
       // default, or up to $500 for a paid company while raising is allowed
@@ -1245,6 +1255,7 @@ function companyPart(sub: string, url: URL): string {
     "/apps": "the list of apps",
     "/app-mail": "app email: paused or not, its numbers",
     "/phone/meter": "phone usage charged",
+    "/phone/region": "which Twilio region a phone number is in",
     "/usage/budget": "the apps' monthly budget",
     "/usage/cloud": "a month's Cloudflare usage numbers",
     "/stripe/fee-returns": "Stripe: fees on refunds",

@@ -252,6 +252,10 @@ export interface Env {
    *  resource (twilio.ts accountsCreds): Twilio returns a subaccount's auth
    *  token to it, never to an API key. */
   TWILIO_AUTH_TOKEN?: string;
+  /** Secret: the main account's Auth Token of Twilio's Ireland region (its
+   *  own; console, region IE1). Set: new phones and numbers of EU companies
+   *  go through Ireland (phone-region.ts). Unset: everything through the US. */
+  TWILIO_IE1_AUTH_TOKEN?: string;
   /** Trust Hub: our ISV primary customer profile (BU...), set once in
    *  Twilio's console; companies' secondary profiles are assigned to it.
    *  Unset: the Trust Hub steps answer that it isn't set up yet. */

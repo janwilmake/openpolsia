@@ -1091,6 +1091,16 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
         return new Response("Not available just now: try again in a minute.", { status: 503 });
       }
     }
+    // Twilio, with the company's phone key: to the region its numbers are in
+    // (phone-ireland.ts), so the phone apps need not know; the rest as it is
+    if (/^api\.(dublin\.ie1\.)?twilio\.com$/.test(host)) {
+      const to = await (await late()).phoneApi(request, this.env, props.companyId);
+      if (to instanceof Response) {
+        log(`phone:${to.status}`);
+        return to;
+      }
+      request = to;
+    }
     // The body streams through (OUTBOUND_LIMITS), never held here; the
     // platform's own request header (Firmkit-Pay) never leaves
     const max = OUTBOUND_LIMITS.maxBodyBytes;

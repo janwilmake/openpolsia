@@ -88,6 +88,8 @@ export { handleAppPlacesApi, placesDeps } from "./capabilities/hosting/app-place
 export { runPageSpeed } from "./capabilities/hosting/app-pagespeed";
 // A token to call in the browser, for the company's phone app (AppGateway asks for it)
 export { browserToken } from "./capabilities/phone/phone-browser";
+// ... and its calls to Twilio, sent to the region its number is in
+export { phoneApi } from "./capabilities/phone/phone-ireland";
 // One email for an app's email handler (apps.ts deliverEmail)
 export { deliverEmail } from "./capabilities/hosting/app-email-run";
 // Old app versions judged by the company's history (apps.ts readTrust)

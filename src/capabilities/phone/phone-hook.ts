@@ -12,7 +12,8 @@
 //   /api/phone/<company>/<app>/<live|preview>/_ai/<id>/<stream|after>   an AI has the
 //                                                       call (phone-ai.ts)
 //
-// Twilio signs each request with the subaccount's auth token
+// Twilio signs each request with the subaccount's auth token of the region
+// that handles the call or text (the US, or Ireland: phone-region.ts)
 // (X-Twilio-Signature). Apps never get that token (it is the account's
 // full access): the platform checks the signature here, then the company DO
 // forwards the request to the app, signed with the app's own PHONE_SECRET
@@ -32,6 +33,7 @@ import type { Env } from "../../platform/types";
 import { validAppName } from "../hosting/apps";
 import { phoneAccount, phoneAccountBySid, subAuthToken, capReached, type PhoneAccountRow, type PhoneEnv } from "./phone";
 import { BROWSER_HOOK_APP, browserCall } from "./phone-browser";
+import { signedByAccount } from "./phone-region";
 import { validTwilioRequest } from "./twilio";
 import { WA_HOOK_APP, whatsappInbound, whatsappStatus } from "./whatsapp";
 import { AI_PATH, aiAfter, aiAsked, aiStream, answerWithAi } from "./phone-ai";
@@ -45,7 +47,7 @@ const MAX_BODY = 64 * 1024;
 const twiml = (xml: string, status = 200) => new Response(`<?xml version="1.0" encoding="UTF-8"?><Response>${xml}</Response>`, { status, headers: { "content-type": "text/xml; charset=utf-8" } });
 
 /** The body as text, or null past `max` bytes (read no further). */
-async function readCapped(request: Request, max: number): Promise<string | null> {
+export async function readCapped(request: Request, max: number): Promise<string | null> {
   if (!request.body) return "";
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -108,8 +110,13 @@ export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p:
   const row = await accountOf(env.DB, named, sidIn(url, contentType, body));
   if (!row) return new Response("Not found", { status: 404 });
   const companyId = row.company_id;
-  const token = await subAuthToken(env as PhoneEnv, row);
-  const signed = !!token && (await validTwilioRequest(token, request.url, signature, contentType, body));
+  let signed: boolean;
+  try {
+    signed = await signedByAccount(env, row.account_sid, await subAuthToken(env as PhoneEnv, row), (token) => validTwilioRequest(token, request.url, signature, contentType, body));
+  } catch {
+    // Not known whether Ireland signed it: Twilio tries again
+    return new Response("Try again", { status: 503, headers: { "Retry-After": "5" } });
+  }
   if (!signed) return new Response("Bad signature", { status: 403 });
   // A form post from Twilio names the account: it must be this company's
   if (/application\/x-www-form-urlencoded/i.test(contentType)) {

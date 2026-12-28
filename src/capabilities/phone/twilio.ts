@@ -30,12 +30,24 @@ export const TWILIO_HOSTS = {
   messagingV2: "https://messaging.twilio.com/v2",
   /** WhatsApp templates (Content API, whatsapp.ts): JSON bodies */
   content: "https://content.twilio.com/v1",
-  pricing: "https://pricing.twilio.com/v1"
+  pricing: "https://pricing.twilio.com/v1",
+  /** Which region handles a number (phone-ireland.ts); one address for all */
+  routes: "https://routes.twilio.com/v3"
 } as const;
 
 export interface TwilioCreds {
   user: string;
   pass: string;
+  /** Twilio's Ireland region (phone-region.ts): these work only there, and
+   *  twilio() asks them only there. Without: the US */
+  region?: "ie1";
+}
+
+/** The address in the credentials' region. With the edge ("dublin"): Twilio
+ *  handles an address with only the region in the US, without a word
+ *  (docs: using-the-twilio-rest-api-in-a-non-us-region). */
+export function regionUrl(url: string, region: TwilioCreds["region"]): string {
+  return region ? url.replace(/^https:\/\/([a-z-]+)\.twilio\.com(?=\/)/, `https://$1.dublin.${region}.twilio.com`) : url;
 }
 
 /** Our main account's Main API key, or null when phone isn't set up. */
@@ -87,7 +99,7 @@ const b64 = (s: string) => btoa(Array.from(new TextEncoder().encode(s), (c) => S
  * TwilioError with Twilio's code and message otherwise.
  */
 export async function twilio(creds: TwilioCreds, method: "GET" | "POST" | "DELETE", url: string, params: Params = {}, opts: { body?: FormData; json?: unknown; timeoutMs?: number } = {}): Promise<any> {
-  const u = new URL(url);
+  const u = new URL(regionUrl(url, creds.region));
   let body: BodyInit | undefined;
   const headers: Record<string, string> = { authorization: "Basic " + b64(`${creds.user}:${creds.pass}`), accept: "application/json" };
   if (method === "POST" && opts.json !== undefined) {

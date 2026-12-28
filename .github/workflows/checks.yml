@@ -7,7 +7,7 @@
 # - check:domains (scripts/domain-flow-test.ts): real DNS lookups.
 # - the skill evals (scripts/evals/run.mjs): Claude Code on the live platform.
 # Sets that are part of a bigger one run once: social, social-team, social-link, social-inbox, social-gbp, social-inbox-meta, unipile, xchat, x-engagement (in
-# mcp), whatsapp (in phone), seo (in app-edge), outreach (in app-mail), pricing (in wallet), payments-reminder and confirm-reminder (in
+# mcp), whatsapp and phone-ireland (in phone), seo (in app-edge), outreach (in app-mail), pricing (in wallet), payments-reminder and confirm-reminder (in
 # stripe), do-import, app-queues and app-d1 (in app-wrangler and d1-workerd), admin-audit, admin-onboarding and admin-notes (in admin), first-run (in start), delete-retry
 # (in trash). site-chrome (scripts/site-chrome-check.mjs) is a step of the typecheck job.
 name: Checks

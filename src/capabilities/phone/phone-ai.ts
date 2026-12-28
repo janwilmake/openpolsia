@@ -36,6 +36,7 @@ import { deliverPhoneRequest, type Delivered, type PhoneDelivery } from "./phone
 import { reserveDailyLimit } from "../../platform/caps";
 import { phoneAiOff } from "./phone-ai-gate";
 import { alertOwner } from "../../platform/owner-alert";
+import { signedByAccount } from "./phone-region";
 import { same, twilioSignature } from "./twilio";
 
 /** An app gives the call to an AI with TwiML that begins with what it asks for
@@ -406,8 +407,7 @@ export async function aiStream(request: Request, env: Env, waitUntil: (p: Promis
   const s = await sessionOf(env.DB, at[7]);
   if (!s || s.state !== "open" || s.app !== at[4] || s.env !== at[5] || s.created_at < Date.now() - PHONE_AI.openMs) return no(404);
   const row = await phoneAccountBySid(env.DB, s.account_sid);
-  const token = row ? await subAuthToken(env as PhoneEnv, row) : null;
-  if (!row || !token || !(await signedStream(token, request))) return no(403);
+  if (!row || !(await signedByAccount(env, row.account_sid, await subAuthToken(env as PhoneEnv, row), (token) => signedStream(token, request)))) return no(403);
   if (row.status !== "active" || (await phoneAiOff(env, s.company_id))) return no(403);
   // Once: whoever is first has it
   const took = await env.DB.prepare(`UPDATE phone_ai_session SET state = 'live', settings = NULL, beat_at = ? WHERE id = ? AND state = 'open'`).bind(Date.now(), s.id).run();

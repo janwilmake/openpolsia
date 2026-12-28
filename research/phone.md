@@ -150,9 +150,59 @@ Go back:
 - **The SDK** isn't on Twilio's CDN since 2.0: the page loads one fixed version from jsDelivr, checked by its hash.
 - **Not in the docs, so only a real call tells:** what happens to the ringing pages when the founder's own voicemail picks up their mobile before "press 1", and how long a `<Client>` leg without an open page takes to fail.
 
+## Ireland: phones of EU companies
+
+29 December 2026; built, off until `TWILIO_IE1_AUTH_TOKEN` is set. Never run against Twilio: everything here is from Twilio's docs, read 28 and 29 December 2026, and tests against a fake with two regions (`phone-ireland-test`). "Release tests" below is what only a real account can tell.
+
+**What goes there.** For an EU company (`company.region = 'eu'`): calls, voicemail, recordings, media streams (also the AI's), calls in the browser, and texts of numbers outside +1. **What stays in the US:** texts of +1 numbers and WhatsApp (Twilio has neither in Ireland), and what a Twilio account shares between regions: the subaccount, owned numbers and their routing, usage, its trigger and billing, regulatory bundles, Trust Hub. Every other company: exactly as before, not one request to Ireland.
+
+**A text number in Ireland can't text US or Canadian numbers** (Twilio: no +1 "to or from"). A company that must do that keeps that number's texts in the US.
+
+**How the code knows.** Credentials carry their region and `twilio()` picks the host from it (`regionUrl`), so a token and a host can't be mixed. `phone-region.ts` has the credentials: `phone_region` keeps the subaccount's Ireland token, sealed by account SID. A number's own row says where it is: `voice_region`, `text_region` (NULL: the US), `region_due` (a move not finished). The company's region only decides where a *new* number goes.
+
+- **The host needs the edge**: `api.dublin.ie1.twilio.com`. Without "dublin" Twilio uses the US without an error. The token we read must also differ from the US one, or the account isn't used there.
+- **The limits see both regions.** Twilio's list of calls in the US doesn't show Irish ones. `allRunningCalls` (phone.ts) asks every region of the account; ending calls, the cap, the two hours and closing all use it. If Ireland's list can't be read by the account or by our main account, we get an email. Spend itself (usage records) is one figure for both.
+- **Signatures**: a region signs with its own token; we take the account's own two. Ireland's token unreadable: 503, so Twilio tries again.
+- **The phone apps need no update.** Their code has `api.twilio.com` in it and a restricted US key. Their requests already pass `AppGateway`; with the company's own phone key, `phoneApi` (phone-ireland.ts) sends them to the region the number is in, with the token the platform holds. A call or recording by its id: Ireland first, the US when it isn't there, so recordings from before a move can still be deleted. No app gets a key for Ireland, only the paths its own key may use go there, and a stopped phone's never do.
+- **Calls in the browser**: a key and TwiML app of its own per region; the token's header says `twr: ie1`.
+- **Dialing permissions** are set in Ireland too, and a number only goes there once that worked.
+
+**One existing number to Ireland, and back.** Never by itself. `POST /admin/api/company/<id>/phone/region` (admin, logged):
+
+1. `{"number": "+…", "to": "ie1", "check": true}`: changes nothing; where it is, what Twilio says, `problems`.
+2. The same without `check`. In order: the account made ready in Ireland, the number's addresses copied there and read back, our own record, then Twilio's routing, read back. If any step fails the number is put back.
+3. `check` again after 5 minutes and after a real call: `callsSince` says in which region the calls since the move were.
+4. Back: `{"number": "+…", "to": "us1"}`. The US addresses were never removed, so it always can, also without the platform's secret.
+
+No call is lost: Twilio takes up to 5 minutes, and in that time both regions have the addresses, both signatures count, and a text refused for the wrong region (21663, so not sent) goes to the other one. Running calls end where they began. The number, its price and its registrations stay. Old call records stay in the US until they expire.
+
+**What Twilio keeps, and shortening it (a proposal; nothing deletes records yet).**
+
+| At Twilio | Who still needs it | Proposal |
+|---|---|---|
+| Recording | the app until it saved its copy (then it deletes Twilio's, in either region) | as now; 40 days of metadata stay |
+| Call record (13 months) | the limits while the call runs; the app's callbacks right after. The app's call log is its own table; our metering reads usage records, not calls | delete 7 days after the call ended |
+| Text record (13 months) | status callbacks; carrier complaints on US texts | delete non-US ones after 30 days; US texts after 60 (their fees are read again for 35) |
+
+Before switching that on: check on the test account that deleting a call leaves its usage records as they are (release test 9), keep 7 days for a dispute about a charge, and tell founders whose own app reads old calls from Twilio. The console's own setting for message records (7 to 400 days) is the simpler way if it holds for subaccounts in both regions.
+
+**Release tests** (a new subaccount of our own, one +31 or +49 number and one +1; before any founder's number). With "stop": don't go live when it fails.
+
+1. The token: `GET https://api.dublin.ie1.twilio.com/2010-04-01/Accounts/<subaccount>.json` with our main account's SID and Ireland token gives an `auth_token`, and another one than the US request. Twilio's help article says so; its API docs don't. **Stop.**
+2. Dialing: `voice.dublin.ie1.twilio.com/v1/Settings` and `/DialingPermissions/BulkCountryUpdates` answer the subaccount's Ireland token. Then call a country that is off, from Ireland: refused (21215 or alike). The docs name no region for these. If the host doesn't exist but the US settings hold for Irish calls, `prepareIreland` may leave them out; if neither holds, **stop**.
+3. Move the +31/+49 number with the admin step; the same number SID must work on the Ireland host. Call it: the app answers (so the signature fits), voicemail is recorded, the recording arrives and is gone at Twilio, `callsSince.ie1` is 1.
+4. The brake, **stop**: with an Irish call running, set the daily cap to $1 and wait for the 15-minute check, or suspend: the call must end. Then try a new call from Ireland while suspended: refused.
+5. Spend: the call's price is in the US usage records of the subaccount that day, and counts for the usage trigger. **Stop** when not. Compare the price with the list: a surcharge isn't ruled out for calls (Twilio says there is none for texts).
+6. The AI on the phone answers a call there (`<Connect><Stream>`, its signature).
+7. A call from the browser page, and one that rings it. No CSP errors.
+8. A text in and out; one sent right after a move; one to a +1 number (expected: refused).
+9. The +1 number: calls in Ireland, texts still in the US. Delete one call record: the usage stays.
+10. Back to the US, and call again.
+
 ## One-time setup (ours, not per company)
 
 - A Main API key on the main account. These are worker secrets: `TWILIO_ACCOUNT_SID`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`.
 - The main account's Auth Token as the secret `TWILIO_AUTH_TOKEN`. It is used only for the Accounts resource (create, suspend, resume, close): Twilio blanks a subaccount's auth token in every answer to an API key.
+- For EU companies: the main account's Auth Token of the Ireland region (console, region Ireland, another token than the US one) as the secret `TWILIO_IE1_AUTH_TOKEN`. Only used for reading a subaccount's own Ireland token and as the fallback that lists and ends its calls.
 - SMS geo permissions on the main account.
 - The primary customer profile (ISV) in Trust Hub. Its SID goes in `TWILIO_PRIMARY_PROFILE_SID`.
