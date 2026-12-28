@@ -271,15 +271,24 @@ async function token(email: string, claims: Record<string, unknown> = {}): Promi
 }
 
 let rpcId = 1;
-async function rpc(tok: string, method: string, params: Record<string, unknown> = {}) {
-  return call(RESOURCE, {
+async function rpc(tok: string, method: string, params: Record<string, unknown> = {}, at = RESOURCE) {
+  return call(at, {
     method: "POST",
     headers: { authorization: `Bearer ${tok}`, "content-type": "application/json", accept: "application/json", "mcp-protocol-version": "2025-06-18" },
     body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method, params })
   });
 }
-async function tool(tok: string, name: string, args: Record<string, unknown> = {}) {
-  const res = await rpc(tok, "tools/call", { name, arguments: args });
+/** The AI's own actions for it are at /mcp/latest only (unreleased.ts): the same connection there */
+const LATEST = ORIGIN + "/mcp/latest";
+const AI_ACTIONS = ["autoConnect", "autoConnectOff", "letBackIn"];
+function atLatest(tok: string): string {
+  const hash = (t: string) => createHash("sha256").update("mcp:" + t).digest("hex");
+  const t = "opat_latest" + createHash("sha256").update(tok).digest("hex");
+  run(`INSERT OR IGNORE INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) SELECT ?, kind, grant_id, client_id, ?, expires_at, created_at FROM mcp_token WHERE token_hash = ?`, hash(t), LATEST, hash(tok));
+  return t;
+}
+async function tool(tok: string, name: string, args: Record<string, unknown> = {}, latest = name === "manageTeam" && AI_ACTIONS.includes(String(args.action))) {
+  const res = await rpc(latest ? atLatest(tok) : tok, "tools/call", { name, arguments: args }, latest ? LATEST : RESOURCE);
   const r: any = await res.json();
   assert.ok(r.result, `${res.status} ${JSON.stringify(r)}`);
   let data: any = r.result.content[0].text;
@@ -323,14 +332,14 @@ await test("off (EMA_FROM empty, not a time, or later): not advertised, not take
   assert.equal(asked.length, 0, "nobody is asked for keys");
   const team = listedTools(accountTools()).find((t) => t.name === "manageTeam")!;
   assert.doesNotMatch(JSON.stringify(team), /autoConnect|letBackIn|claudeOrganisation/);
-  assert.match(String((await tool(owner.token, "manageTeam", { action: "autoConnect", company: "acme-care" })).data.error), /action is one of "invite", "revoke", "remove", "role", "transfer", "cancelTransfer"\./);
-  assert.match(String((await tool(owner.token, "members", { action: "autoConnect", company: "acme-care" })).data.error), /Invalid arguments|action:/);
+  for (const latest of [false, true]) assert.match((await tool(owner.token, "manageTeam", { action: "autoConnect", company: "acme-care" }, latest)).text, /Invalid arguments for manageTeam: action/, String(latest));
+  assert.match((await tool(owner.token, "members", { action: "autoConnect", company: "acme-care" })).text, /Invalid arguments|action:/);
   assert.equal((await call(`${ORIGIN}/api/company/c1/auto-connect`, post(await sessionCookie("u1"), `issuer=${ORG}&domain=acme-care.com`))).status, 404);
   assert.doesNotMatch(await (await call(`${ORIGIN}/dashboard/acme-care`, { headers: { cookie: await sessionCookie("u1") } })).text(), /Claude team/);
   assert.doesNotMatch(await (await call(`${ORIGIN}/docs`)).text(), /claude-team/);
   const vars = JSON.parse(readFileSync(join(ROOT, "wrangler.json"), "utf8")).env.prod.vars;
-  // Live for Hyre only (21 Dec 2026), its old company and its new one in the EU (28 Dec): never "*" without a decision
-  assert.deepEqual([vars.EMA_FROM, vars.EMA_COMPANIES], ["2026-12-21T00:00:00Z", "5ca2b6bc-3a8b-42d0-ad47-a7cbecdcc9f5,ebebad8a-14e5-4d5a-a74f-8937ea505eec"], "a deploy turns it on for no one else");
+  // For every company; back to some: their ids
+  assert.deepEqual([vars.EMA_FROM, vars.EMA_COMPANIES], ["2026-12-21T00:00:00Z", "*"]);
 });
 
 await test("on: the metadata has the grant type and the ID-JAG profile; the rest as it was", async () => {
@@ -1042,7 +1051,7 @@ await test("review 1: suspended, it never comes back by itself: also when the re
   assert.equal(await works(tok), true, "the person's connection goes on");
 });
 
-await test("review 1: nobody can say for 72 hours: on until then, asked each hour, then suspended for good, also for an endless 'unsure'; the pair is free for who shows the domain", async () => {
+await test("review 1: nobody can say for 72 hours: on until then, asked each hour, then suspended for good; the pair is free for who shows the domain", async () => {
   uncap();
   const tok = await token("new.person@acme-care.com");
   const rival = connect("u4");
@@ -1056,8 +1065,13 @@ await test("review 1: nobody can say for 72 hours: on until then, asked each hou
   assert.equal((await checkTrusts(env)).asked, 2);
   age(73);
   assert.equal(await works(tok), false, "by the time alone, before any look");
+  // (the last look was a yes, so we are late: once more in an hour. Then we did ask)
+  assert.deepEqual(await checkTrusts(env), { asked: 2, suspended: 0 });
+  assert.equal(await works(tok), false);
+  run(`UPDATE claude_org_trust SET proof_checked_at = ? WHERE off_at IS NULL`, new Date(Date.now() - 61 * 60_000).toISOString());
+  assert.deepEqual(await checkTrusts(env), { asked: 2, suspended: 2 });
   dnsDown = false;
-  assert.deepEqual(await checkTrusts(env), { asked: 2, suspended: 2 }, "a yes after that is too late");
+  assert.deepEqual(await checkTrusts(env), { asked: 0, suspended: 0 }, "for good");
   assert.equal(await works(tok), false);
   // Free: Ada's code, though c4 holds the row
   await confirm(await askFor(ada.token, "murky.com", "adas-own"), { userId: "u2" });
@@ -1225,7 +1239,7 @@ await test("review 1: EMA_COMPANIES: only the companies named, in the tool, on t
   const [g] = q(`SELECT id FROM mcp_grant WHERE client_id = ? AND revoked_at IS NULL LIMIT 1`, AUTO_CLIENT_ID);
   await pruneAutoConnect(env);
   assert.equal(q(`SELECT revoked_at FROM mcp_grant WHERE id = ?`, g.id)[0].revoked_at, null, "it waits");
-  const team = async (t: string) => ((await (await rpc(t, "tools/list")).json()) as any).result.tools.find((x: any) => x.name === "manageTeam");
+  const team = async (t: string) => ((await (await rpc(atLatest(t), "tools/list", {}, LATEST)).json()) as any).result.tools.find((x: any) => x.name === "manageTeam");
   assert.doesNotMatch(JSON.stringify(await team(owner.token)), /autoConnect/);
   assert.match(JSON.stringify(await team(connect("u4").token)), /autoConnect/);
   assert.ok((await tool(owner.token, "manageTeam", { action: "autoConnect", claudeOrganisation: ORG, domain: "acme-care.com", company: "acme-care" })).isError);
@@ -1484,6 +1498,194 @@ await test("review 7: every tool is decided: open to such a connection or closed
     if (UNRELEASED[n]?.whole) assert.equal(autoRefusesCall(n), true, n);
     else assert.match((await tool(tok, n, {})).text, /Not with this connection/, n);
   }
+});
+
+await test("on for everyone: any owner's page has the card, their /docs, /security and llms.txt say how, on both brands, all gone when it is off; at /mcp the AI's own actions are neither listed nor taken, at /mcp/latest they are", async () => {
+  uncap();
+  const page = async (path: string, origin = ORIGIN) => (await call(origin + path)).text();
+  const cookie = await sessionCookie("u4");
+  const slug = q(`SELECT slug FROM "company" WHERE id = 'c4'`)[0].slug;
+  const card = async () => (await call(`${ORIGIN}/dashboard/${slug}`, { headers: { cookie } })).text();
+  const lines = [["/docs", /id="claude-team"[\s\S]*There is room for 10 people besides you, and for 100 once you have paid\./], ["/security", /<td>Your Claude team<\/td>[\s\S]*<td>Which AI<\/td>/], ["/llms.txt", /Claude Team or Enterprise: .*\/docs#claude-team/]] as const;
+  assert.match(await card(), /Let your Claude team in automatically[\s\S]*href="\/docs#claude-team"/);
+  for (const [path, re] of lines) for (const o of [ORIGIN, "https://firmkit.ai"]) assert.match(await page(path, o), re, o + path);
+  const firmkit = (await page("/docs", "https://firmkit.ai")).split('id="claude-team"')[1].split("</ol>")[0];
+  assert.match(firmkit, /https:\/\/firmkit\.ai\/mcp/);
+  assert.doesNotMatch(firmkit, /openpolsia/i);
+  const o4 = connect("u4").token;
+  const team = async (at?: string) => JSON.stringify((((await (await rpc(at ? atLatest(o4) : o4, "tools/list", {}, at)).json()) as any).result.tools as any[]).find((t) => t.name === "manageTeam"));
+  assert.doesNotMatch(await team(), /autoConnect|letBackIn|claudeOrganisation|Claude organisation/);
+  assert.match(await team(LATEST), /autoConnect[\s\S]*letBackIn[\s\S]*claudeOrganisation/);
+  for (const action of AI_ACTIONS) assert.match((await tool(o4, "manageTeam", { action, email: "x@y.com", claudeOrganisation: ORG, domain: "z.com" }, false)).text, /Invalid arguments for manageTeam/, action);
+  // Nothing on and nobody in by it: the team's answer is as it was
+  run(`UPDATE claude_org_trust SET off_at = ? WHERE company_id = 'c4' AND off_at IS NULL`, nowIso);
+  if (!q(`SELECT 1 FROM claude_org_person p JOIN company_member m ON m.company_id = p.company_id AND m.user_id = p.user_id WHERE p.company_id = 'c4' AND p.joined = 1`).length) assert.ok(!("autoConnect" in (await tool(o4, "team", { company: slug })).data));
+  env.EMA_COMPANIES = "";
+  assert.doesNotMatch(await card(), /Let your Claude team/);
+  for (const [path, re] of lines) assert.doesNotMatch(await page(path), re, path);
+  env.EMA_COMPANIES = "*";
+});
+
+await test("a stranger names a victim's organisation for hundreds of domains of their own: the victim's people still come in", async () => {
+  uncap();
+  const iss = "https://identity.anthropic.com/issuers/iss_crowded";
+  const row = `INSERT INTO claude_org_trust (id, company_id, issuer, domain, set_by, created_at, code_name, code_value, code_at, proof_ok_at, proof_checked_at)`;
+  run(`${row} SELECT 'x' || n, 'c4', ?, 'free' || n || '.example', 'u4', '2026-01-01T00:00:00Z', 'n', 'v', 1, ?, ? FROM (WITH RECURSIVE k(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM k WHERE n < 600) SELECT n FROM k)`, iss, nowIso, nowIso);
+  run(`${row} VALUES ('victim', 'c1', ?, 'crowded.com', 'u1', ?, 'n', 'v', 1, ?, ?)`, iss, nowIso, nowIso, nowIso);
+  const r = await exchange(await assertion({ claims: { iss, email: "someone@crowded.com" } }));
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  run(`DELETE FROM claude_org_trust WHERE issuer = ? AND company_id = 'c4'`, iss);
+});
+
+await test("the daily clean-up: a connection whose trust is off or whose person left ends, an idle one too, a live one stays; one query for all of them", async () => {
+  const live = q(`SELECT p.grant_id AS id FROM claude_org_person p JOIN mcp_grant g ON g.id = p.grant_id AND g.revoked_at IS NULL WHERE p.trust_id = 'victim'`)[0].id;
+  const revoked = () => q(`SELECT revoked_at FROM mcp_grant WHERE id = ?`, live)[0].revoked_at;
+  const counted = { n: 0 };
+  const DB2 = new Proxy(DB as any, { get: (t, k) => (k === "prepare" ? (s: string) => (/FROM claude_org_person p JOIN mcp_grant/.test(s) && counted.n++, t.prepare(s)) : typeof t[k] === "function" ? t[k].bind(t) : t[k]) });
+  await pruneAutoConnect({ ...env, DB: DB2 });
+  assert.equal(revoked(), null);
+  assert.equal(counted.n, 1);
+  await pruneAutoConnect(env, Date.now() + 31 * 86400_000);
+  assert.ok(revoked(), "idle for 30 days");
+  run(`UPDATE mcp_grant SET revoked_at = NULL WHERE id = ?`, live);
+  run(`UPDATE claude_org_trust SET off_at = ? WHERE id = 'victim'`, nowIso);
+  env.EMA_COMPANIES = "c4";
+  await pruneAutoConnect(env);
+  assert.equal(revoked(), null, "off for this company meanwhile: it waits");
+  env.EMA_COMPANIES = "*";
+  await pruneAutoConnect(env);
+  assert.ok(revoked(), "its trust is off");
+});
+
+// ---------- The review of "on for everyone" (28 December 2026) ----------
+
+const TRUST_ROW = `INSERT INTO claude_org_trust (id, company_id, issuer, domain, set_by, created_at, code_name, code_value, code_at, proof_ok_at, proof_checked_at)`;
+const NUMBERS = (n: number) => `(WITH RECURSIVE k(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM k WHERE n < ${n}) SELECT n FROM k)`;
+const madeUp = (i: number | string) => `https://identity.anthropic.com/issuers/made_up_${i}`;
+/** Run with only these trusts on; the others are as before after it */
+async function alone(fn: () => Promise<void>) {
+  const others = q(`SELECT id FROM claude_org_trust WHERE off_at IS NULL`).map((r) => r.id);
+  run(`UPDATE claude_org_trust SET off_at = 'later' WHERE off_at IS NULL`);
+  try {
+    await fn();
+  } finally {
+    run(`DELETE FROM claude_org_trust WHERE off_at IS NULL`);
+    for (const id of others) run(`UPDATE claude_org_trust SET off_at = NULL WHERE id = ? AND off_at = 'later'`, id);
+  }
+}
+
+await test("review of everyone, A: with 3,000 to 11,000 made-up trusts, a domain that keeps its record is never suspended, however late we look; one whose record is gone is", async () => {
+  await alone(async () => {
+    const start = Date.now();
+    const iso = (ms: number) => new Date(ms).toISOString();
+    for (const n of [3000, 8300, 11000]) {
+      run(`DELETE FROM claude_org_trust WHERE off_at IS NULL`);
+      dns.set("n.one-cheap.com", ['"v"']);
+      dns.set("n.honest.com", ['"v"']);
+      run(`${TRUST_ROW} SELECT 'z' || n, 'c4', '${madeUp("")}' || n, 'one-cheap.com', 'u4', ?1, 'n', 'v', 1, ?1, ?1 FROM ${NUMBERS(n)}`, iso(start));
+      // the last in the line
+      for (const d of ["honest", "gone"]) run(`${TRUST_ROW} VALUES (?1, 'c1', ?2, ?3, 'u1', ?4, 'n', 'v', 1, ?4, ?4)`, d, ORG, d + ".com", iso(start + 1000));
+      const row = (id: string) => q(`SELECT proof_ok_at, proof_failed_at FROM claude_org_trust WHERE id = ?`, id)[0];
+      let suspended = 0;
+      let quarters = 80;
+      while (row("honest").proof_ok_at === iso(start + 1000) || !row("gone").proof_failed_at) {
+        assert.ok(++quarters < 96 * 5, `${n}: not looked at in 5 days`);
+        suspended += (await checkTrusts(env, start + quarters * 900_000)).suspended;
+      }
+      console.log(`     ${n} others: looked at again after ${quarters / 4} hours`);
+      assert.equal(row("honest").proof_failed_at, null, String(n));
+      assert.equal(suspended, 1, `${n}: only the one without its record`);
+      if (n === 11000) assert.ok(quarters / 4 > 72, "later than the 72 hours it is about");
+    }
+  });
+});
+
+await test("review of everyone, A: looked at too late, nobody comes in meanwhile; the look that sees the record lets them in again, without a new confirm", async () => {
+  uncap();
+  const tok = await token("new.person@acme-care.com");
+  age(90);
+  assert.equal(await works(tok), false);
+  assert.equal((await checkTrusts(env)).suspended, 0);
+  assert.equal(await works(tok), true);
+});
+
+await test("review of everyone, A: at most 25 for an owner's companies together, and 10 organisations on one domain: made-up organisations through the page and the confirm; said before the confirm, and again at it", async () => {
+  await alone(async () => {
+    addUser("sq", "sq@one-cheap.com");
+    const cookie = await sessionCookie("sq");
+    const said: string[] = [];
+    const turnOn = async (company: string, i: string, domain: string) => {
+      uncap();
+      const r = await call(`${ORIGIN}/api/company/${company}/auto-connect`, post(cookie, `issuer=${encodeURIComponent(madeUp(i))}&domain=${domain}`));
+      const id = (r.headers.get("location") || "").split("/").pop()!;
+      if (!id.startsWith("cf_")) return void said.push((await r.text()).match(/At most[^.]*(?:\.com[^.]*)?\./)?.[0] ?? String(r.status));
+      await confirm(id, { userId: "sq" });
+    };
+    for (let k = 0; k < 7; k++) addCompany("sq" + k, "sq", "Sq " + k);
+    for (let k = 0; k < 3; k++) for (let i = 0; i < 5; i++) await turnOn("sq" + k, `${k}_${i}`, "one-cheap.com");
+    assert.equal(live().length, 10);
+    assert.deepEqual([...new Set(said)], ["At most 10 Claude organisations for one-cheap.com: turn one off first."]);
+    said.length = 0;
+    for (let k = 2; k < 7; k++) for (let i = 0; i < 4; i++) await turnOn("sq" + k, `${k}_${i}`, `cheap-${k}.com`);
+    assert.equal(live().length, 25);
+    assert.deepEqual([...new Set(said)], ["At most 25 for all your companies together: turn one off first."]);
+    // The same pair again (a new code) isn't one more
+    const before = q(`SELECT code_value FROM claude_org_trust WHERE issuer = ? AND off_at IS NULL`, madeUp("0_0"))[0].code_value;
+    await turnOn("sq0", "0_0", "one-cheap.com");
+    assert.notEqual(q(`SELECT code_value FROM claude_org_trust WHERE issuer = ? AND off_at IS NULL`, madeUp("0_0"))[0].code_value, before);
+    assert.equal(live().length, 25);
+  });
+});
+
+await test("review of everyone, A: who has the domain now is never kept out by a full domain: the suspended, then the oldest code of someone else makes room, its owner hears; an older code than theirs doesn't push anyone out", async () => {
+  await alone(async () => {
+    uncap();
+    const late = await askFor(connect("u4").token, "crowd.com", "c4", madeUp("late"));
+    addRecord(late);
+    await new Promise((r) => setTimeout(r, 2));
+    // Someone before them filled it, all newer than that ask
+    addUser("sq2", "sq2@crowd-former.com");
+    addCompany("former", "sq2", "Former");
+    run(`${TRUST_ROW} SELECT 'f' || n, 'former', '${madeUp("f")}' || n, 'crowd.com', 'sq2', ?1, 'n', 'v', ?2 + n, ?1, ?1 FROM ${NUMBERS(10)}`, nowIso, Date.now());
+    await confirm(late, { userId: "u4", dns: false });
+    assert.match(cfRow(late).result, /at most 10 Claude organisations for crowd\.com, and the others proved it after you asked/);
+    assert.equal(live().length, 10);
+    const on = () => q(`SELECT id FROM claude_org_trust WHERE off_at IS NULL AND company_id = 'former'`).map((r) => r.id);
+    await new Promise((r) => setTimeout(r, 20));
+    mails.length = 0;
+    const first = await askFor(owner.token, "crowd.com", "acme-care", madeUp("real1"));
+    assert.equal(on().length, 10, "an ask alone ends nothing");
+    await confirm(first);
+    assert.equal(cfRow(first).status, "approved", cfRow(first).result);
+    assert.ok(on().length === 9 && !on().includes("f1"), "the oldest code");
+    assert.deepEqual(mails.map((m) => [m.to].flat()[0]), ["sq2@crowd-former.com"]);
+    run(`UPDATE claude_org_trust SET proof_failed_at = ? WHERE id = 'f7'`, nowIso);
+    await confirm(await askFor(owner.token, "crowd.com", "acme-care", madeUp("real2")));
+    assert.ok(on().length === 8 && !on().includes("f7") && on().includes("f2"), "the suspended one first");
+    assert.equal(live().filter((t) => t.company_id === "c1").length, 2, "none of their own");
+  });
+});
+
+await test("review of everyone, B: 600 a minute for issuers nobody here trusts don't use up a trusted one's, from the same address; they have a limit too", async () => {
+  uncap();
+  for (let i = 0; i < 600; i++) assert.equal((await exchange(await assertion({ claims: { iss: madeUp("nobody" + i) } }), { limits: true })).body.error, "invalid_grant");
+  assert.notEqual((await exchange(await assertion({ claims: { iss: madeUp("one-more") } }), { limits: true })).status, 200);
+  const caps = q(`SELECT kind, n FROM daily_cap WHERE kind LIKE 'ema_ip%'`);
+  assert.ok(caps.length >= 1 && caps.every((c) => c.kind.startsWith("ema_ip_other") && c.n <= 600), JSON.stringify(caps));
+  assert.equal((await exchange(await assertion(), { limits: true })).status, 200);
+  uncap();
+});
+
+await test("the card: folded with who it is for while it is off, for the owner; open once it is on, or while only the organisation's AI is let in", async () => {
+  const card = async (slug: string, user: string) => (await (await call(`${ORIGIN}/dashboard/${slug}`, { headers: { cookie: await sessionCookie(user) } })).text()).match(/<div class="card" id="claude-team">[\s\S]*?<\/form>/)?.[0] ?? "";
+  const folded = /^<div class="card" id="claude-team"><details class="fold"><summary><h2>Let your Claude team in automatically<\/h2><span class="muted">For Claude Team and Enterprise<\/span><\/summary>/;
+  assert.match(await card("adas-own", "u2"), folded);
+  const on = await card("acme-care", "u1");
+  assert.match(on, /^<div class="card" id="claude-team"><h2>/);
+  assert.doesNotMatch(on, /For Claude Team and Enterprise/);
+  run(`UPDATE "company" SET ai_access = 'managed' WHERE id = 'c3'`);
+  assert.match(await card("adas-own", "u2"), /^<div class="card" id="claude-team"><h2>[\s\S]*checked/);
+  run(`UPDATE "company" SET ai_access = NULL WHERE id = 'c3'`);
 });
 
 // What a connection sees of Acme Care's and Secret Beta's own skills (company-skills.ts)

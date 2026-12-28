@@ -26,7 +26,7 @@
 // that to the organisation's admin who tests the connection.
 import { decodeJwt, decodeProtectedHeader, importJWK, jwtVerify, type JWK, type JWTPayload } from "jose";
 import { CLAUDE_CLIENT_ID } from "./client-ids";
-import { AUTO_CLIENT_ID, autoConnectHolds, autoConnectOn, blockKeys, cleanIssuer, isAutoGrant, isBlocked, issuerShort, trustsOf, type TrustOf } from "../platform/claude-org";
+import { AUTO_CLIENT_ID, autoConnectHolds, autoConnectOn, blockKeys, cleanIssuer, isAutoGrant, isBlocked, issuerKnown, issuerShort, trustsOf, type TrustOf } from "../platform/claude-org";
 import { isSharing, refusedBySharing } from "../capabilities/payments/stripe-sharing";
 import { ipLimitKey } from "../capabilities/git/repos-host";
 import { recordAudit } from "../platform/audit";
@@ -57,7 +57,8 @@ const SKEW_S = 60;
 /** The longest an assertion may live, seconds (Claude's: 45) */
 const MAX_LIFE_S = 300;
 const ASSERTION_MAX = 6000;
-/** A minute: from one address (Claude asks for all its customers from a few);
+/** A minute: from one address (Claude asks for all its customers from a few),
+ *  and as many apart for issuers nobody here trusts, so those don't use it up;
  *  for one issuer from one address; genuine ones of one issuer */
 const PER_IP = 600;
 const PER_ISSUER_IP = 120;
@@ -217,8 +218,8 @@ async function checkAssertion(env: Env, request: Request, jwt: string, o: { issu
   // Our own cheap limits, before the database and the issuer are asked more
   const minute = new Date().toISOString().slice(11, 16);
   const ip = request.headers.get("cf-connecting-ip");
-  if (!(await reserveDailyLimit(db, `${await ipLimitKey(ip, "ema_ip")}:${minute}`, PER_IP))) refuse("too many from this address", "slow_down");
-  const trusts = await trustsOf(env, iss);
+  if (!(await reserveDailyLimit(db, `${await ipLimitKey(ip, (await issuerKnown(db, iss)) ? "ema_ip" : "ema_ip_other")}:${minute}`, PER_IP))) refuse("too many from this address", "slow_down");
+  const trusts = await trustsOf(env, iss, typeof said.email === "string" ? said.email.slice(said.email.lastIndexOf("@") + 1).trim().toLowerCase().slice(0, 200) : "");
   if (!trusts.length) refuse("iss: no company trusts it");
   if (!(await reserveDailyLimit(db, `${await ipLimitKey(`${ip}|${iss}`, "ema_iss_ip")}:${minute}`, PER_ISSUER_IP))) refuse("too many for this issuer from this address", "slow_down");
 

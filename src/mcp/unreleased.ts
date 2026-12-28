@@ -62,8 +62,10 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   // The company's own Linux computer (tools/computer.ts), for now only for
   // companies of the platform's own founder
   computer: { whole: true },
-  // An invite link for a friend, without an email address (invite-link.ts)
-  manageTeam: { tool: "members", properties: ["several"], values: { action: ["inviteLink"] } },
+  // An invite link for a friend, without an email address (invite-link.ts),
+  // and a Claude organisation's people in by themselves (claude-org.ts): at
+  // /mcp only on the company's page, whoever it is on for (EMA_COMPANIES)
+  manageTeam: { tool: "members", properties: ["several", "claudeOrganisation", "domain"], values: { action: ["inviteLink", "autoConnect", "autoConnectOff", "letBackIn"] } },
   // A post on X that answers or quotes another one (social/post-parent.ts),
   // and a thread whose posts have their own images or video
   requestApproval: {
@@ -227,6 +229,8 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
     ["With the phone it moves in the call.", "With the phone or Stripe payments it moves in the call."],
     ["needs withDomains: true: they all move at the switch (a catch-all too), and", "needs withDomains: true: they all move at the switch, and"],
     ["- `manageTeam inviteLink`: \"add my friend\" without an email. For one person, or a few (`several` true, at most 10), always members; the founder sends it from the answer's share page. No question first; say what friends will see. The founder gets an email when someone joins. `revoke` with the link's id (`team` invites) withdraws it.\n", ""],
+    // manageTeam autoConnect (its own description says the rest: this skill is at its size limit)
+    ["- A whole Claude Team at once: `manageTeam autoConnect` (how: /docs#claude-team here).\n", ""],
     ["- Before an invite by email: not told", "- Before an invite: not told"],
     // Open secret links (UNRELEASED.uploadSecretLink); the tool's own description has what went from here to make room
     ["- `uploadSecretLink`: the founder, or another admin of the company, opens the link signed in and pastes the value.", "- `uploadSecretLink`: the founder opens the link in a browser, signed in as the company's owner, and pastes the value."],

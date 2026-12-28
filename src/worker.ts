@@ -714,7 +714,7 @@ const worker = {
     // their own (app-seo.ts, above)
     if (url.pathname === "/robots.txt" || url.pathname === "/sitemap.xml" || url.pathname === "/llms.txt") {
       const xml = url.pathname === "/sitemap.xml";
-      const body = xml ? sitemapXml(await sitePageDays(env.DB)) : url.pathname === "/llms.txt" ? llmsTxt(`https://${brandOfHost(hostname).siteDomain}`) : robotsTxt();
+      const body = xml ? sitemapXml(await sitePageDays(env.DB)) : url.pathname === "/llms.txt" ? llmsTxt(`https://${brandOfHost(hostname).siteDomain}`, autoConnectForAll(env)) : robotsTxt();
       return new Response(body, {
         headers: { "Content-Type": xml ? "application/xml; charset=utf-8" : "text/plain; charset=utf-8", "Cache-Control": "public, max-age=3600" }
       });

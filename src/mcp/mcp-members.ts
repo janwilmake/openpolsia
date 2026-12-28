@@ -910,9 +910,10 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
 }
 
 /** list's part about auto-connect, for the owner and admins */
+/** For the owner and admins of a company that has it on, or had people in by it */
 async function autoConnectList(db: D1Database, companyId: string): Promise<Record<string, unknown>> {
   const v = await autoConnectView(db, companyId).catch(() => null);
-  if (!v) return {};
+  if (!v || !(v.trusts.length || v.joined.length)) return {};
   return {
     autoConnect: {
       on: v.trusts.map((t) => ({ claudeOrganisation: t.issuer, domain: t.domain, since: t.since.slice(0, 10), ...(t.proven ? {} : { paused: `The record that shows ${t.domain} is the company's isn't in its DNS any more: nobody gets in by it until the owner turns it on again, with a new code.` }) })),

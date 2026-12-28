@@ -10,7 +10,7 @@ import { askAiAccess, setAiAccess } from "./ai-access";
 import type { Auth } from "./auth";
 import { autoConnectFor, autoConnectOn, letBackIn, turnOffTrust } from "./claude-org";
 import { INBOX_PATH } from "./confirmations";
-import { companyWithRole } from "./members";
+import { companyWithRole, MEMBERS_MAX, MEMBERS_MAX_PAID } from "./members";
 import { companyPath } from "./company-path";
 import type { Env } from "./types";
 import { askAutoConnect } from "../mcp/mcp-members";
@@ -71,15 +71,17 @@ const SECURITY_MARK = "<!-- ai-access -->";
 /** The steps (docs.html) and the Access row (security.html), only while it
  *  is on for everyone: their marks */
 export const pageWithAutoConnect = (html: string, on: boolean): string => html.replace(DOCS_MARK, on ? DOCS_HTML : "").replace(SECURITY_MARK, on ? SECURITY_HTML : "");
-const SECURITY_HTML = `<tr><td>Which AI</td><td>A company's owner can let in only the AI of the company's own Claude organisation: every other AI connection, also a person's own, gets nothing of that company and doesn't see it in its list</td></tr>`;
+const SECURITY_HTML = `<tr><td>Your Claude team</td><td>A company's owner can let the people of its own Claude organisation in, for one domain at a time. It takes the owner's passkey and a new record in that domain's DNS, which we look for about daily: without it nobody comes in. They join as members, and someone you remove stays out</td></tr>
+      <tr><td>Which AI</td><td>A company's owner can let in only the AI of the company's own Claude organisation: every other AI connection, also a person's own, gets nothing of that company and doesn't see it in its list</td></tr>`;
 const DOCS_HTML = `<h3 id="claude-team">Let your Claude team in automatically</h3>
     <p>On Claude Team or Enterprise, your colleagues join your company here by themselves, without signing in. You need to own the company here, a <a href="/approvals/passkeys">passkey</a> (a new one works after 24 hours), the DNS of the domain your people have their addresses at, and an admin of your Claude organisation.</p>
     <ol>
       <li>In Claude: <strong>Organization settings → Connectors</strong>. Add <code>https://openpolsia.com/mcp</code> for the organisation, exactly like this.</li>
       <li>Open the connector, and click <strong>Set up</strong> next to <strong>Auto-connect</strong>. Under <strong>Identity source</strong>, choose <strong>Claude-issued</strong> and copy the <strong>Issuer URL</strong>. Leave <strong>Tenant ID</strong> empty.</li>
-      <li>On your company's page in the <a href="/dashboard">dashboard</a>: paste it and give your domain. Add the one DNS record we show (we do it for you when the domain's DNS is here; with Cloudflare it is one click), then confirm with your passkey.</li>
+      <li>On your company's page in the <a href="/dashboard">dashboard</a>, open <strong>Let your Claude team in automatically</strong>: paste it and give your domain. Add the one DNS record we show (we do it for you when the domain's DNS is here; with Cloudflare it is one click), then confirm with your passkey.</li>
       <li>Back in Claude: <strong>Test connection</strong>, choose who gets it, and save.</li>
     </ol>
+    <p>There is room for ${MEMBERS_MAX} people besides you, and for ${MEMBERS_MAX_PAID} once you have paid. A Claude organisation and a domain go with one company here: turn the same pair on for another company, and it stops for the first.</p>
     <p>Then, on the same card, <strong>Only our organisation's AI</strong> refuses every other AI connection to the company, your own too; you or an admin turn it off there.</p>
     <p>They join as members; you can make someone an admin. Admins, and you, keep an admin's rights through it, so whoever runs your Claude organisation can act here as any of you. Payments, handovers, new admins and taking an admin out still wait for your passkey. Leave the record in your DNS: we look every day, and without it nobody comes in until you turn it on again. Someone you remove from the team stays out until you let them back in. Someone who leaves your Claude organisation loses access within an hour: remove them from the team here too, since they could still sign in themselves.</p>
 `;

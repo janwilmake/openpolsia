@@ -126,7 +126,7 @@
         "APP_TRUST_FROM": "2026-12-16T09:00:00Z",
         "EMA_FROM": "2026-12-21T00:00:00Z",
         "EU_REGION_FROM": "2026-12-22T00:00:00Z",
-        "EMA_COMPANIES": "5ca2b6bc-3a8b-42d0-ad47-a7cbecdcc9f5,ebebad8a-14e5-4d5a-a74f-8937ea505eec",
+        "EMA_COMPANIES": "*",
         "TEAM_PAYER": "true",
         "BV_FROM": "2026-12-16T00:00:00Z",
         "STRIPE_TAX": "1",

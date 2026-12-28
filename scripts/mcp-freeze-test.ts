@@ -14,8 +14,8 @@
 // and sync the stores' listings where they need it (the directory's portal:
 // "Sync from server", mcp-claude-directory.ts).
 //
-// As mcp.ts tools/list makes it, with production's switches (TEAM_PAYER on;
-// UNIPILE_CONNECT and Claude's auto-connect off) and the
+// As mcp.ts tools/list makes it, with production's switches (TEAM_PAYER on,
+// Claude's auto-connect on for everyone; UNIPILE_CONNECT off) and the
 // company tools as a founder without a company gets them (the same list).
 import { argsHelp, type ArgsSchema } from "../src/mcp/arg-help";
 import assert from "node:assert/strict";
@@ -58,7 +58,7 @@ const company = [...appTools(), ...(await mcpToolListWithoutCompany())].map(with
 function listAt(path: McpPath, client: Client, without: readonly string[] = []): EditionTool[] {
   const e = editionsOf(editionIds(path, CLIENTS[client]));
   const chatgpt = e.ids.includes("chatgpt");
-  const working = [...accountTools(chatgpt, true, false), ...company].filter((t) => e.hasTool(t.name) && t.name !== "connectUnipile" && !without.includes(t.name));
+  const working = [...accountTools(chatgpt, true, true), ...company].filter((t) => e.hasTool(t.name) && t.name !== "connectUnipile" && !without.includes(t.name));
   const unreleased = (l: { name: string; args: Record<string, unknown> }) => without.length > 0 && Object.entries(UNRELEASED[l.name]?.values ?? {}).some(([k, vs]) => vs.includes(l.args[k] as string));
   return listedTools(working, (tool, args, listed) => !e.hides(tool, args) && !e.hidesListed(listed.name, listed.args) && !unreleased(listed))
     .filter((t) => listedHere(e.ids, t.name))
@@ -153,7 +153,7 @@ await test("/mcp/latest: /mcp and exactly what unreleased.ts lists; the instruct
 });
 
 await test("LATEST_UNLISTED: useAppAsFounder stays on /mcp and /claude/mcp as frozen; on /mcp/latest it isn't listed, useApp is, and a call by the old name still goes to callApp, not refused", () => {
-  const working = [...accountTools(false, true, false), ...company].filter((t) => t.name !== "connectUnipile");
+  const working = [...accountTools(false, true, true), ...company].filter((t) => t.name !== "connectUnipile");
   for (const [old, now] of Object.entries(LATEST_UNLISTED)) {
     assert.ok(served[MCP_PATH].other.tools.some((t) => t.name === old), `${old} on /mcp`);
     assert.ok(!served[MCP_PATH].other.tools.some((t) => t.name === now), `${now} not on /mcp`);
@@ -197,8 +197,8 @@ await test("unreleased.ts: each entry names a tool, property and value the code 
     for (const [working, value] of Object.entries(u.tools ?? {})) {
       const k = Object.entries(u.values ?? {}).find(([, vs]) => vs.includes(value))?.[0];
       assert.ok(k, `${name}: ${working} is behind ${value}, which isn't in its values`);
-      assert.ok(company.some((t) => t.name === working) || accountTools(false, true, false).some((t) => t.name === working), `${name}: no working tool ${working}`);
-      assert.equal(resolveCall(name, { [k!]: value }, [...accountTools(false, true, false), ...company]).name, working, `${name} ${k} ${value} is ${working} (tool-surface.ts)`);
+      assert.ok(company.some((t) => t.name === working) || accountTools(false, true, true).some((t) => t.name === working), `${name}: no working tool ${working}`);
+      assert.equal(resolveCall(name, { [k!]: value }, [...accountTools(false, true, true), ...company]).name, working, `${name} ${k} ${value} is ${working} (tool-surface.ts)`);
       assert.ok(STABLE_HIDDEN_TOOLS.includes(working), `${working}: hidden at /mcp by its own name too`);
       assert.equal(stableRefusal(ORIGIN, working, {}), `Invalid arguments for ${name}: ${k} ${JSON.stringify(value)} is not one of its values. Call ${name} again with one tools/list gives.`);
       assert.ok(!JSON.stringify(mine).includes(JSON.stringify(value)), `${name} ${value} on /mcp`);
@@ -358,7 +358,7 @@ await test("a field inside an argument (UNRELEASED fields): a post's replyTo, qu
 
 await test("a listed tool's action and a renamed argument: out of /mcp's list, and refused by the name and arguments as called (resolveCall drops the action's key and renames)", () => {
   // As mcp.ts: the list, and a call's refusal by the working tool, else as called
-  const working = [...accountTools(false, true, false), ...company].filter((t) => t.name !== "connectUnipile");
+  const working = [...accountTools(false, true, true), ...company].filter((t) => t.name !== "connectUnipile");
   const listWith = (e: ReturnType<typeof stableEdition>) => listedTools(working, (tool, args, listed) => !e.hides(tool, args) && !e.hidesListed!(listed.name, listed.args)).map((t) => e.forTool!(t));
   const refused = (e: ReturnType<typeof stableEdition>, called: string, calledArgs: Record<string, unknown>) => {
     const r = resolveCall(called, calledArgs, working);
@@ -387,7 +387,7 @@ await test("a listed tool's action and a renamed argument: out of /mcp's list, a
 });
 
 await test("an action that doesn't exist: at the stable addresses the answer names the released ones only", () => {
-  const working = [...accountTools(false, true, false), ...company];
+  const working = [...accountTools(false, true, true), ...company];
   const e = editionsOf(editionIds(MCP_PATH, CLIENTS.other));
   assert.equal(resolveCall("manageTeam", { action: "nonsense" }, working, e.hidesListed).error, 'Invalid arguments for manageTeam: action is one of "invite", "revoke", "remove", "role", "transfer", "cancelTransfer".');
   assert.doesNotMatch(resolveCall("socialMedia", { action: "nonsense" }, working, e.hidesListed).error!, /engagement/);
@@ -400,7 +400,7 @@ await test("an action that doesn't exist: at the stable addresses the answer nam
 });
 
 await test('moveToCompany kind "company": out of /mcp\'s and /claude/mcp\'s list, refused there by the listed name and by the working tool (move), as called; only /mcp/latest lists and takes it; its recipe skill file only there', async () => {
-  const working = [...accountTools(false, true, false), ...company].filter((t) => t.name !== "connectUnipile");
+  const working = [...accountTools(false, true, true), ...company].filter((t) => t.name !== "connectUnipile");
   const args = { kind: "company", name: "acme", from: "acme", to: "acme-eu", dryRun: true };
   const r = resolveCall("moveToCompany", args, working);
   assert.equal(r.name, "move");
