@@ -42,9 +42,10 @@ export const X_BURST = X_PAGES * X_PER_POLL;
 const mentionsUrl = (id: string, since: string | null, now: number, size: number, below?: string) => {
   const q = new URLSearchParams({
     max_results: String(size),
-    // Fields are free, but X bills each object an expansion adds, since 22 Nov
-    // 2026 (docs/social-apps/x.md). The author, for the name, is the only one
-    // asked: whose post is answered or quoted is in the mention's own fields.
+    // X bills each object an expansion adds, since 22 Nov 2026; as we read its
+    // pages, the fields of a post cost nothing more (docs/social-apps/x.md).
+    // The author, for the name, is the only one asked: whose post is answered
+    // or quoted is in the mention's own fields.
     "tweet.fields": "author_id,created_at,conversation_id,in_reply_to_user_id,referenced_tweets,entities",
     expansions: "author_id",
     "user.fields": "username,name"
@@ -63,6 +64,25 @@ function linkedHandle(t: any, id: string): string | null {
     if (m && m[2] === id && m[1].toLowerCase() !== "i") return m[1];
   }
   return null;
+}
+
+const same = (a: unknown, b: string | null) => !!b && String(a ?? "").toLowerCase() === b.toLowerCase();
+/** The account's name on X as this post mentions it, by the account's id (X
+ *  may leave the id out: then the name we have); null: it doesn't say. The
+ *  stored handle is the one of the last sign-in, older than a rename. */
+function nameIn(t: any, row: AccountRow): string | null {
+  const said: any[] = Array.isArray(t?.entities?.mentions) ? t.entities.mentions : [];
+  const us = said.find((m) => String(m?.id ?? "") === row.account_id) ?? said.find((m) => !m?.id && same(m?.username, row.handle));
+  return typeof us?.username === "string" && X_HANDLE.test(us.username) ? us.username : null;
+}
+/** Is the quoted post ours? "maybe": it can't be told without paying X for
+ *  that post. name: ours on X now, null when no mention says it. */
+function quotesUs(t: any, id: string, name: string | null, stored: string | null): "yes" | "maybe" | "no" {
+  const whose = linkedHandle(t, id);
+  if (!whose) return "maybe";
+  if (same(whose, name ?? stored)) return "yes";
+  // Our name before a rename (someone else may have it since), or our name now isn't known
+  return !name || same(whose, stored) ? "maybe" : "no";
 }
 
 async function readMentions(env: Env, row: AccountRow, since: string | null, size: number, below?: string, retried = false): Promise<any | null> {
@@ -167,15 +187,18 @@ export const xInbox: InboxProvider = {
     const out: InboxMessage[] = [];
     // The oldest first (an id's length, then its digits)
     const idOf = (t: any) => String(t?.id || "");
-    for (const t of data.sort((a, b) => idOf(a).length - idOf(b).length || (idOf(a) < idOf(b) ? -1 : 1))) {
+    data.sort((a, b) => idOf(a).length - idOf(b).length || (idOf(a) < idOf(b) ? -1 : 1));
+    // Our name in the newest mention that has it, for those that don't
+    const latest = data.reduce<string | null>((name, t) => nameIn(t, row) ?? name, null);
+    for (const t of data) {
       const id = String(t?.id || "");
       const author = String(t?.author_id || "");
       if (!ID.test(id) || !ID.test(author) || author === row.account_id || typeof t.text !== "string") continue;
       const refs: any[] = Array.isArray(t.referenced_tweets) ? t.referenced_tweets : [];
       const repliedTo = refs.find((r) => r?.type === "replied_to" && ID.test(String(r.id)));
       const quoted = refs.find((r) => r?.type === "quoted" && ID.test(String(r.id)));
-      const whose = quoted ? linkedHandle(t, String(quoted.id)) : null;
-      const quotesUs = !!whose && !!row.handle && whose.toLowerCase() === row.handle.toLowerCase();
+      const name = nameIn(t, row) ?? latest;
+      const ours = quoted ? quotesUs(t, String(quoted.id), name, row.handle) : "no";
       const parentOurs = !!repliedTo && String(t.in_reply_to_user_id || "") === row.account_id;
       const u = users.get(author);
       const handle = typeof u?.username === "string" && X_HANDLE.test(u.username) ? u.username : null;
@@ -186,15 +209,15 @@ export const xInbox: InboxProvider = {
         externalId: id,
         threadRef: ID.test(String(t.conversation_id || "")) ? String(t.conversation_id) : id,
         parentRef: repliedTo ? String(repliedTo.id) : null,
-        postRef: parentOurs ? String(repliedTo.id) : quotesUs ? String(quoted.id) : null,
+        postRef: parentOurs ? String(repliedTo.id) : ours === "yes" ? String(quoted.id) : null,
         authorId: author,
         authorName: typeof u?.name === "string" ? u.name : null,
         authorHandle: handle,
         body: t.text,
         url: `https://x.com/${handle || "i"}/status/${id}`,
         receivedAt: String(t.created_at || new Date().toISOString()),
-        // No link that says whose post it quotes: maybe ours, so an answer may be tried (X refuses it otherwise, and it costs nothing)
-        meta: { mentioned: mentionsOnPurpose(t.text, row.handle, !!repliedTo), quoted: quotesUs || (!!quoted && !whose) }
+        // Maybe ours: an answer may be tried (X refuses it otherwise, and the charge is given back)
+        meta: { mentioned: mentionsOnPurpose(t.text, name ?? row.handle, !!repliedTo), quoted: ours !== "no" }
       });
     }
     // The place read up to: X's newest, also when every post read was left out

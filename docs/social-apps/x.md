@@ -23,12 +23,12 @@ X bills every request of our app (https://docs.x.com/x-api/getting-started/prici
 | Deleting a post | $0.005 or $0.010 (the list has both kinds) | nothing | the founder |
 | Uploading images and video | not on the list; the console billed none | nothing | with the post |
 
-**Expansions.** Since 22 November 2026 X bills each object that a request's `expansions` add as a read of its own: a post, media, poll or place $0.005, a user $0.010 ([X's announcement](https://devcommunity.x.com/t/inform-x-api-ppu-expansions-update/279110), 23 October 2026). X's staff [answered](https://devcommunity.x.com/t/ppu-expansions-per-resource-rate-for-media-poll-place-and-owned-read-eligibility-for-get-2-users-id-tweets/279443) (28 October): each once a UTC day, as every resource; at $0.001 only in the owned reads of the account that owns the app, never for a founder's account. Fields (`tweet.fields`) are free. So:
+**Expansions.** Since 22 November 2026 X bills each object that a request's `expansions` add as a read of its own: a post, media, poll or place $0.005, a user $0.010 ([X's announcement](https://devcommunity.x.com/t/inform-x-api-ppu-expansions-update/279110), 23 October 2026). X's staff [answered](https://devcommunity.x.com/t/ppu-expansions-per-resource-rate-for-media-poll-place-and-owned-read-eligibility-for-get-2-users-id-tweets/279443) (28 October): each once a UTC day, as every resource; at $0.001 only in the owned reads of the account that owns the app, never for a founder's account. Fields (`tweet.fields`) cost nothing more, as we read it: X's pages speak only of objects. So:
 
-- A mention asks for its author only. Whose post it answers or quotes comes from its own fields (`in_reply_to_user_id`, the quote's link in `entities`).
+- A mention asks for its author only. Whose post it answers or quotes comes from its own fields (`in_reply_to_user_id`; for a quote, the name in its link, against the account's name as the mentions in `entities` give it with our id: the stored handle is only as new as the last sign-in). Where they don't say it (no name in the link, no mention with our id, our stored name after a rename), an answer may be tried: X refuses it if the post isn't ours, and the charge is given back. Still wrong: after two renames since the last sign-in, a quote whose link has the name in between counts as someone else's, so we refuse the answer unless the post also names the account on purpose; the founder answers it in the X app.
 - The post a card quotes or answers asks for its author; the post that one quotes in turn asks for nothing.
 - DMs (off) ask for each chat's participants, $0.010 a person a day; to settle before they are switched on.
-- A new expansion fails `node scripts/check.mjs x-costs` until it is named there.
+- A new expansion fails `node scripts/check.mjs x-costs` until it is named there (it looks for the word in all of `src/`, also inside a URL).
 
 A mention by someone new that day so costs us $0.015, and the company pays $0.0055 from the start date; at the inbox's $3 a month that can be about $8.20 at X. Open, for Jan: charge the profile too, ask no names, or carry it.
 

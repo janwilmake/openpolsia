@@ -673,9 +673,15 @@ await test("the email about it is due 30 days before the date, and the pages nam
 });
 
 await test("X bills what an expansion adds: only these are asked, each for a name the founder sees; a new one is a cost to decide on", () => {
-  const dir = join(ROOT, "src/capabilities/social");
-  const asked = readdirSync(dir).filter((f) => f.endsWith(".ts")).sort().flatMap((f) => [...readFileSync(join(dir, f), "utf8").matchAll(/\bexpansions["']?\s*[:=,]\s*["'`]([^"'`]*)/g)].map((m) => `${f}: ${m[1]}`));
-  assert.deepEqual(asked, ["inbox-x-dm.ts: participant_ids", "inbox-x.ts: author_id", "x-parent.ts: author_id"]);
+  /** Every "expansions" in code (whole comment lines apart), with what it asks: a property, a set() or part of a URL */
+  const asks = (code: string) => [...code.replace(/^\s*(\/\/|\/?\*).*$/gm, "").matchAll(/\bexpansions\b(?:\]?["'`]?\s*(?:[:=,]|%3D)\s*["'`]?([\w.,]+))?/gi)].map((m) => m[1] ?? "?");
+  assert.deepEqual(
+    ['q.set("expansions", "a.b,c")', "`${u}?x=1&expansions=author_id&y=2`", '{ "expansions": "p" }', "{ expansions: list }", "{ expansions }", "  // expansions: x"].map(asks),
+    [["a.b,c"], ["author_id"], ["p"], ["list"], ["?"], []]
+  );
+  const src = join(ROOT, "src");
+  const asked = (readdirSync(src, { recursive: true }) as string[]).filter((f) => /\.(ts|js|mjs)$/.test(f)).sort().flatMap((f) => asks(readFileSync(join(src, f), "utf8")).map((a) => `${f}: ${a}`));
+  assert.deepEqual(asked, ["inbox-x-dm.ts: participant_ids", "inbox-x.ts: author_id", "x-parent.ts: author_id"].map((a) => `capabilities/social/${a}`));
 });
 
 // ---------- The texts ----------
