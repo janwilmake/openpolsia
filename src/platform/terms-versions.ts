@@ -136,6 +136,9 @@ export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; ter
   // opens filled in (PR 1044; privacy only): what the saved company details
   // hold more, their use across an owner's companies, how long they stay, and
   // the AI's draft the team can read. Only together with #1044 (PREFILL_TERMS).
+  // No notice to all users (Jan, 28 Dec 2026): founders add the details or agree
+  // to saving them, and nothing goes to Twilio before their yes. Companies that
+  // began registering under -f are mailed first (research/notice-mailer.md).
   { ...PREFILL_TERMS, terms: terms20270201hHTML, privacy: privacy20270201hHTML },
   // 2027-02-01-h and the use of X: paid from the wallet, was free. Worse for
   // users, so by our rule a notice at least 30 days before; Jan decided on 28
