@@ -256,7 +256,11 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
     ["with `useApp` app \"pipeline/<route>\" (the preview's address with the route to test),", "with `useAppAsFounder` app \"pipeline\" (env \"preview\" to test),"]
   ],
   "grow/pipeline-api.md": [["// JSON routes (useApp):", "// JSON routes (useAppAsFounder):"]],
-  "compliance-pack/SKILL.md": [["`useApp`", "`useAppAsFounder`"]],
+  "compliance-pack/SKILL.md": [
+    ["`useApp`", "`useAppAsFounder`"],
+    // Git repos of EU companies in the EU (git/repo-store.ts)
+    ["an EU company's Git repos are stored there too, except one from before that isn't copied yet (a push or a clone can arrive at any Cloudflare data centre first); other companies' Git repos have no region;", "Git repos are not EU-only;"]
+  ],
   "launch/payments.md": [
     ["- `useApp` with another company's open app's address: as this company (owner or admin); a 402 has a `buy` link for the founder, and an Agents buying link when its payer hasn't allowed it (after their yes, call again). What you send reaches that company at once, also to ask a price: before a name or address, get the founder's OK.\n", ""],
     // Orders in Open Access (app-open-gate.ts), only by useApp

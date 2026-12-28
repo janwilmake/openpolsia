@@ -14,9 +14,11 @@
 //   uses no model and stays, like any request Cloudflare processes.)
 // - "phone": Twilio, in the US: turning phone on, buying a number, the
 //   apps' phone key (their calls, texts, recordings and voicemail), WhatsApp.
-// - "repos": Git repos on Cloudflare Artifacts, which has no EU pin:
-//   createRepo, importRepo, commitFolder, push links and an app's live
-//   source (repos.ts). Repos that exist stay readable.
+// - "repos": only a Git repo from before the EU storage (git/repo-store.ts)
+//   that isn't copied into it yet: commitFolder, push links and an app's
+//   live source (repos.ts). It stays readable. An EU company's new repos,
+//   and copied ones, are stored in the EU and ask nothing. Once every repo
+//   is copied (repo-eu.ts), this one goes.
 // The refusal says in one line what leaves and to whom, and gives the page
 // where the founder says yes (outside-eu-page.ts, signed in as the owner; or
 // their yes in the chat with "Confirm in the chat" on: confirm-in-chat.ts).
@@ -37,7 +39,9 @@ export const OUTSIDE_EU_LABEL = "Services outside the EU";
 export const OUTSIDE_EU_PATH = "/outside-eu";
 export const outsideEuPath = (companyId: string): string => `${OUTSIDE_EU_PATH}/${encodeURIComponent(companyId)}`;
 /** The public line (/security, research/eu-region.md) */
-export const OUTSIDE_EU_RULE = "In an EU company, AI models outside the EU, phone and Git repos work only after the founder's yes.";
+export const OUTSIDE_EU_RULE = "In an EU company, AI models outside the EU, phone and Git repos not yet stored in the EU work only after the founder's yes.";
+/** The three, as our pages name them */
+export const OUTSIDE_EU_NAMES = "AI models, phone and Git repos not yet stored in the EU";
 /** The audit action */
 export const OUTSIDE_EU_ACTION = "company.outsideEu";
 
@@ -45,7 +49,7 @@ export const OUTSIDE_EU_ACTION = "company.outsideEu";
 export const OUTSIDE_EU_LEAVES: Record<OutsideEuService, { name: string; leaves: string }> = {
   ai: { name: "AI models", leaves: "what a model is sent (prompts, files, images, recordings) goes to Cloudflare Workers AI, which runs worldwide, or to the model's maker (Anthropic, OpenAI or Google) in the US" },
   phone: { name: "Phone", leaves: "calls, texts, recordings and voicemail go through Twilio, in the US" },
-  repos: { name: "Git repos", leaves: "a repo's files and history are stored at Cloudflare Artifacts, not only in the EU" }
+  repos: { name: "Git repos not yet stored in the EU", leaves: "the files and history of a repo from before are at Cloudflare Artifacts without a region, until we copy it to the EU; new repos are stored in the EU" }
 };
 
 export interface OutsideEuState {

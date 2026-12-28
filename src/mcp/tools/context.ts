@@ -10,6 +10,7 @@ import { withDocFiles } from "../../capabilities/files/doc-files";
 import { fileTrashHandler } from "../../capabilities/files/files-api";
 import { commandTrashHandler } from "../../capabilities/shell/save";
 import { filesPageUrl, repoTrashHandler, type RepoCtx } from "../../capabilities/git/repos";
+import type { RepoStorage } from "../../capabilities/git/repo-store";
 import { MAIN_APP, type CompanyApps } from "../../capabilities/hosting/apps";
 import type { SiteRef } from "../../platform/cards";
 import type { AppOrder } from "../../capabilities/hosting/app-call";
@@ -22,8 +23,8 @@ export interface ToolContext {
   db: D1Database;
   /** Workers AI binding */
   ai?: Ai;
-  /** Artifacts binding, for Git repos (see repos.ts) */
-  artifacts?: Artifacts;
+  /** Where Git repos are stored (git/repo-store.ts) */
+  artifacts?: RepoStorage;
   companyId: string;
   companySlug: string;
   resendApiKey: string;

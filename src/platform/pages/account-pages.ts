@@ -70,7 +70,7 @@ import { moneyText } from "../../capabilities/payments/money";
 import { AI_ACCESS_LABEL, SHARING_FIRST } from "../ai-access-text";
 import type { AutoConnectView } from "../claude-org";
 import { CUSTOMER_DATA_HINT, CUSTOMER_DATA_LABEL, type CustomerDataCardView } from "../customer-data";
-import { OUTSIDE_EU_LABEL, outsideEuPath } from "../outside-eu";
+import { OUTSIDE_EU_LABEL, OUTSIDE_EU_NAMES, outsideEuPath } from "../outside-eu";
 import { companyPath } from "../company-path";
 import { AGENTS_BUYING_PATH, MANDATE, eurText, mandateText } from "../../capabilities/payments/agent-mandate";
 import { DPA_LABEL, dpaPath, type DpaAcceptance, type DpaDetails } from "../company-dpa-text";
@@ -975,7 +975,7 @@ function dpaCard(company: { id: string; slug: string }, last: DpaAcceptance | nu
  *  the owner, Turn off for the owner and admins (the page: outside-eu-page.ts) */
 function outsideEuRow(companyId: string, v: { on: boolean; at: string | null }, role: string): string {
   const act = v.on ? (role === "owner" || role === "admin" ? "Turn off" : "") : role === "owner" ? "Allow" : "";
-  return `<div class="card" id="outside-eu"><ul class="rows"><li><span class="name" title="AI models, phone and Git repos">${escapeHtml(OUTSIDE_EU_LABEL)}</span><span class="end"><span class="pill${v.on ? "" : " off"}">${v.on ? "On" : "Off"}</span>${
+  return `<div class="card" id="outside-eu"><ul class="rows"><li><span class="name" title="${OUTSIDE_EU_NAMES}">${escapeHtml(OUTSIDE_EU_LABEL)}</span><span class="end"><span class="pill${v.on ? "" : " off"}">${v.on ? "On" : "Off"}</span>${
     act ? `<a href="${escapeHtml(outsideEuPath(companyId))}">${act}</a>` : ""
   }</span></li></ul></div>`;
 }

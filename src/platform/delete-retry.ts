@@ -8,6 +8,7 @@
 // one email with the list. Nothing is ever dropped. /dpa §7: "within 37
 // days; failures are retried until done".
 import { hostStub } from "../capabilities/hosting/app-host";
+import { repoStore } from "../capabilities/git/repo-store";
 import { alertOwner } from "./owner-alert";
 import { escapeHtml, type Env } from "./types";
 
@@ -36,7 +37,7 @@ export async function queueDeleteRetry(db: D1Database | undefined, companyId: st
   }
 }
 
-type RetryEnv = Pick<Env, "DB" | "APP_HOST" | "ARTIFACTS" | "ADMIN_EMAILS" | "RESEND_API_KEY">;
+type RetryEnv = Pick<Env, "DB" | "APP_HOST" | "ARTIFACTS" | "ARTIFACTS_EU" | "ADMIN_EMAILS" | "RESEND_API_KEY">;
 
 /** One delete: done (true) or throws. */
 async function deleteOne(env: RetryEnv, row: { company_id: string; kind: string; ref: string }): Promise<void> {
@@ -47,9 +48,11 @@ async function deleteOne(env: RetryEnv, row: { company_id: string; kind: string;
     return;
   }
   if (row.kind === "repo") {
-    if (!env.ARTIFACTS) throw new Error("no ARTIFACTS binding");
+    // (its name says in which namespace: repo-store.ts)
+    const store = repoStore(env);
+    if (!store) throw new Error("no ARTIFACTS binding");
     try {
-      await env.ARTIFACTS.delete(row.ref);
+      await store.delete(row.ref);
     } catch (e) {
       if ((e as any)?.code !== "NOT_FOUND" && !/not.?found/i.test(String((e as Error)?.message ?? e))) throw e;
     }

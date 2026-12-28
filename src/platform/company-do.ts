@@ -84,6 +84,7 @@ import type { MeetNotesInput } from "../capabilities/meet/meet-events";
 import { escapeHtml } from "./types";
 import { canBeEu, ObjectRegionCheck, type CompanyRegion } from "./company-region";
 import { regionEnv } from "./region-files";
+import { repoStore } from "../capabilities/git/repo-store";
 
 /** Storage key of a deleted company whose apps' objects are still being wiped. */
 const DESTROYED_KEY = "destroyed";
@@ -461,7 +462,7 @@ export class CompanyDO extends DurableObject<Env> {
     const l = await late();
     // What was read from its social accounts goes now (they are disconnected; social-retention.ts)
     l.forgetAllSocialData(this.ctx.storage.sql);
-    await l.revokeAllRepoLinks(this.ctx.storage.sql, this.env.ARTIFACTS);
+    await l.revokeAllRepoLinks(this.ctx.storage.sql, repoStore(this.env, this.region()));
   }
 
   /** Back, under this slug. Can run again. */
@@ -1076,7 +1077,7 @@ export class CompanyDO extends DurableObject<Env> {
       db: this.env.DB,
       env: this.env,
       apps: this.apps,
-      artifacts: this.env.ARTIFACTS,
+      artifacts: repoStore(this.env, this.region()),
       companyId,
       companySlug: slug || "unknown",
       companyName: ((await storage.get("companyName")) as string) || "Unknown Company",
@@ -1636,7 +1637,7 @@ export class CompanyDO extends DurableObject<Env> {
     await this.regionGate();
     await this.ensureInit();
     const rotated = previews ? this.apps.rotatePreviewTokens() : 0;
-    const repoLinks = await (await late()).revokeTeamRepoLinks(this.ctx.storage.sql, this.env.ARTIFACTS);
+    const repoLinks = await (await late()).revokeTeamRepoLinks(this.ctx.storage.sql, repoStore(this.env, this.region()));
     return { repoLinks, previews: rotated };
   }
 
@@ -2170,7 +2171,7 @@ export class CompanyDO extends DurableObject<Env> {
       this.apps.destroyAll();
       // Its Git repos go too (Artifacts storage is billed)
       const destroyedId = (await this.ctx.storage.get("companyId")) as string | undefined;
-      await (await late()).deleteAllRepos(sql, this.env.ARTIFACTS, this.env.DB, destroyedId);
+      await (await late()).deleteAllRepos(sql, repoStore(this.env, this.region()), this.env.DB, destroyedId);
       if (destroyedId && this.env.DB) await writeRepoIndex(this.env.DB, destroyedId, []).catch((e) => console.error("repo index not cleared", String(e).slice(0, 200)));
       // Its apps in the index of App Provenance, only if it ever had one there
       if (destroyedId && this.env.DB && (await this.ctx.storage.get("provenanceIndex")) !== undefined)
@@ -2470,7 +2471,7 @@ export class CompanyDO extends DurableObject<Env> {
     return {
       sql: this.ctx.storage.sql,
       db: this.env.DB,
-      artifacts: this.env.ARTIFACTS,
+      artifacts: repoStore(this.env, this.region()),
       companyId,
       companySlug: (await this.storedSlug()) || "unknown",
       paidSubscriber: (await this.apps.tier()) === "paid",
@@ -2484,7 +2485,7 @@ export class CompanyDO extends DurableObject<Env> {
     return {
       sql: this.ctx.storage.sql,
       db: this.env.DB,
-      artifacts: this.env.ARTIFACTS,
+      artifacts: repoStore(this.env, this.region()),
       companyId: request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || "unknown",
       companySlug: await this.slug(request),
       companyName: request.headers.get("x-company-name") || ((await this.ctx.storage.get("companyName")) as string) || undefined,
@@ -2501,7 +2502,7 @@ export class CompanyDO extends DurableObject<Env> {
     const repo: RepoCtx = {
       sql: this.ctx.storage.sql,
       db: this.env.DB,
-      artifacts: this.env.ARTIFACTS,
+      artifacts: repoStore(this.env, this.region()),
       companyId,
       companySlug: slug,
       paidSubscriber: (await this.apps.tier()) === "paid",

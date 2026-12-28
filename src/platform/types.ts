@@ -17,8 +17,16 @@ export interface Env {
    *  page's speed after promoteApp (app-pagespeed.ts). Unset: both off
    *  ("not available yet"). Never logged or returned. */
   GOOGLE_MAPS_KEY?: string;
-  /** Cloudflare Artifacts: Git repos for company folders (see repos.ts) */
+  /** Cloudflare Artifacts: Git repos for company folders (repos.ts), only
+   *  through repo-store.ts. ARTIFACTS: no region; ARTIFACTS_EU: a namespace
+   *  made in the EU jurisdiction (scripts/artifacts-eu.mjs checks it before
+   *  every deploy) */
   ARTIFACTS?: Artifacts;
+  ARTIFACTS_EU?: Artifacts;
+  /** EU companies whose repos from before are copied to ARTIFACTS_EU by the
+   *  15-minute cron (repo-eu.ts): ids, comma-separated; "*": all; unset or
+   *  empty: none. A Worker secret, not a var: company ids stay out of the repo */
+  REPOS_EU_COPY?: string;
   /** Cloudflare Images: the OpenPolsia images API (see image-transform.ts) */
   IMAGES?: ImagesBinding;
   /** Workers static assets (static/, wrangler.json "assets", the Worker runs
