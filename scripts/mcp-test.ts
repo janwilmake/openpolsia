@@ -6421,7 +6421,14 @@ await test("decideCard on a card already decided: what became of it, nothing don
   await says("d-post", "reject", true, /^Already posted: .*Nothing was posted again\.\nIt can't be declined any more\.$/s);
   await says("d-post", "edit", true, /It can't be changed any more\.$/);
   put("c1", "d-mark", "post", "done", null, { text: "Hi" });
-  await says("d-mark", "approve", false, /^Already marked as posted\. Nothing was done again\.$/);
+  // An error: the views show any other answer to Post as "✓ Posted"
+  await says("d-mark", "approve", true, /^Already marked as posted\. Nothing was done again\.$/);
+  // Posted and deleted since, all of it or a part: no link to what is gone
+  const xUrl = "https://x.com/a/status/1";
+  put("c1", "d-del", "post", "done", `Posted on X: ${xUrl}`, { text: "Hi", channels: ["x"], _posted: { x: xUrl }, _deleted: { x: "2026-12-01T00:00:00.000Z" } });
+  await says("d-del", "approve", true, /^It was posted, and deleted since\. X: deleted since\nNothing was posted again\.$/);
+  put("c1", "d-del2", "post", "done", `Posted on X: ${xUrl}\nPosted on LinkedIn: ${url}`, { text: "Hi", channels: ["x", "linkedin"], _posted: { x: xUrl, linkedin: url }, _deleted: { x: "2026-12-01T00:00:00.000Z" } });
+  await says("d-del2", "approve", true, /^Already posted, and partly deleted since\. X: deleted since\nLinkedIn: https:\/\/www\.linkedin\.com\/feed\/update\/1\nNothing was posted again\.$/);
   put("c1", "d-plan", "post", "scheduled", "Scheduled: posts Jan 2 09:00 (UTC) on LinkedIn.", { text: "Hi", channels: ["linkedin"], scheduledAt: new Date(Date.now() + 86400_000).toISOString() });
   await says("d-plan", "approve", false, /^Already approved\. Scheduled: posts Jan 2 09:00 \(UTC\) on LinkedIn\.\nNothing was done again\.$/);
   // Declined, and declined after a part went out
@@ -6429,10 +6436,13 @@ await test("decideCard on a card already decided: what became of it, nothing don
   await says("d-no", "reject", false, /^Already declined\. Nothing was done now\.$/);
   await says("d-no", "approve", true, /^Already declined\. Nothing was done now\.\nIt can't be approved any more\.$/);
   put("c1", "d-part", "post", "rejected", null, { text: "Hi", channels: ["linkedin", "x"], _posted: { linkedin: url } });
-  await says("d-part", "reject", false, /^Already declined\. Nothing was done now\.\nBefore that it went out: https:\/\/www\.linkedin/);
+  await says("d-part", "reject", false, /^Already declined\. Nothing was done now\.\nBefore that it went out: LinkedIn: https:\/\/www\.linkedin/);
   // Closed without a no
   put("c1", "d-closed", "post", "rejected", "Cancelled before it was posted.", { text: "Hi" });
   await says("d-closed", "approve", true, /^This card is closed: Cancelled before it was posted\.\nNothing was done now\.$/);
+  // Cancelled after a part went out: that part is named
+  put("c1", "d-closed2", "post", "rejected", "Cancelled before it was posted.", { text: "Hi", channels: ["linkedin", "x"], _posted: { linkedin: url } });
+  await says("d-closed2", "approve", true, /^This card is closed: Cancelled before it was posted\.\nNothing was done now\.\nBefore that it went out: LinkedIn: https:\/\/www\.linkedin\.com\/feed\/update\/1$/);
   // Other kinds: a decision with its answer, live Stripe, an email marked by hand
   put("c1", "d-dec", "decision", "approved", "Yes, from Monday");
   await says("d-dec", "approve", false, /^Already approved, with the answer "Yes, from Monday"\. Nothing was done again\.$/);
@@ -6442,7 +6452,7 @@ await test("decideCard on a card already decided: what became of it, nothing don
   await says("d-mail", "approve", false, /^Already marked as done\. Nothing was sent\.$/);
   // Running: never done, and no new confirm link either
   put("c1", "d-run", "post", "sending", null, { text: "Hi", channels: ["linkedin"] });
-  for (const d of ["approve", "reject"]) await says("d-run", d, true, /^This card is being carried out right now, so nothing was done again\./);
+  for (const d of ["approve", "reject"]) await says("d-run", d, true, /^This card is being carried out right now, so nothing was done again\. Look again in a minute\.$/);
   assert.equal(q("SELECT COUNT(*) AS n FROM stripe_approval_link WHERE card_id = 'd-run'")[0].n, 0);
   companies.c1.sql.exec("DELETE FROM card WHERE id = 'd-run'");
   // Failed and waiting again: a normal card, decided as any other
@@ -6462,6 +6472,38 @@ await test("decideCard on a card already decided: what became of it, nothing don
     }
   companies.c2.sql.exec("DELETE FROM card WHERE id IN ('other-done', 'other-open')");
   companies.c1.sql.exec("DELETE FROM card WHERE id LIKE 'd-%'");
+});
+
+await test("decideCard again with changes: said as not used only when the card holds something else (text, time and settings as the card keeps them)", async () => {
+  clearCards();
+  const at = new Date(Date.now() + 86400_000).toISOString();
+  const local = new Date(Date.parse(at) + 3600_000).toISOString().replace("Z", "+01:00");
+  const put = (id: string, kind: string, status: string, result: string | null, payload: Record<string, unknown>) =>
+    companies.c1.sql.exec("INSERT INTO card (id, kind, title, body, payload, status, origin, created_at, decided_at, result) VALUES (?, ?, 'A card', '', ?, ?, 'mcp', ?, ?, ?)", id, kind, JSON.stringify(payload), status, at, at, result);
+  const url = "https://x.com/a/status/2";
+  put("e-out", "post", "done", `Posted on X: ${url}`, { text: "New words", channels: ["x"], timeZone: "Europe/Amsterdam", _posted: { x: url } });
+  put("e-plan", "post", "scheduled", "Scheduled: posts later on TikTok.", { text: "Hi", channels: ["tiktok", "youtube"], video: "a.mp4", scheduledAt: at, timeZone: "Europe/Amsterdam", tiktok: { privacy_level: "SELF_ONLY", allow_comment: true, allow_duet: false, allow_stitch: false, brand_organic: false, brand_content: false, is_aigc: false }, youtube: { privacyStatus: "private" } });
+  put("e-dec", "decision", "approved", "Monday", {});
+  const used = async (id: string, extra: Record<string, unknown>, same: boolean) => {
+    const r = await tool("decideCard", { id, decision: "approve", ...extra });
+    assert.equal(r.isError, !same, JSON.stringify(extra) + r.text);
+    assert.equal(/Your changes were not used/.test(r.text), !same, r.text);
+  };
+  await used("e-out", { text: "New words \n" }, true);
+  await used("e-out", { text: "Other words" }, false);
+  // Its time is gone from the card once it is out: nothing is claimed
+  await used("e-out", { scheduledAt: at }, true);
+  await used("e-plan", { scheduledAt: at, timeZone: "Europe/Amsterdam" }, true);
+  await used("e-plan", { scheduledAt: local }, true);
+  await used("e-plan", { scheduledAt: new Date(Date.parse(at) + 60_000).toISOString() }, false);
+  await used("e-plan", { scheduledAt: "" }, false);
+  await used("e-plan", { timeZone: "Asia/Tokyo" }, false);
+  await used("e-plan", { tiktok: { privacy_level: "SELF_ONLY" }, youtube: { privacyStatus: "private" } }, true);
+  await used("e-plan", { tiktok: { allow_comment: false } }, false);
+  await used("e-plan", { youtube: { privacyStatus: "public" } }, false);
+  await used("e-dec", { answer: " Monday " }, true);
+  await used("e-dec", { answer: "Tuesday" }, false);
+  companies.c1.sql.exec("DELETE FROM card WHERE id LIKE 'e-%'");
 });
 
 await test("decideCard twice at the same moment: an email goes out once, a decision is taken once", async () => {

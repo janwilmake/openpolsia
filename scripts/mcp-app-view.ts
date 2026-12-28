@@ -119,7 +119,7 @@ class FakeNode {
 export async function viewInNode(
   html: string,
   toolResult: unknown,
-  opts: { settleMs?: number; tools?: Record<string, (args: any) => unknown>; act?: (page: ViewPage) => Promise<void>; hostContext?: Record<string, unknown> } = {}
+  opts: { settleMs?: number; /** Its timers wait at most this long */ timerMs?: number; tools?: Record<string, (args: any) => unknown>; act?: (page: ViewPage) => Promise<void>; hostContext?: Record<string, unknown> } = {}
 ): Promise<ViewRun> {
   const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join("\n");
   const ids: Record<string, FakeNode> = {};
@@ -181,7 +181,7 @@ export async function viewInNode(
     JSON,
     Date,
     Math,
-    setTimeout: (fn: () => void, ms?: number) => setTimeout(guard(fn), ms),
+    setTimeout: (fn: () => void, ms?: number) => setTimeout(guard(fn), Math.min(ms ?? 0, opts.timerMs ?? Infinity)),
     clearTimeout,
     // A frame, then the observers see the DOM as changed (as layout would)
     requestAnimationFrame: (fn: () => void) => setTimeout(guard(fn), 1),

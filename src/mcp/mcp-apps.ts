@@ -82,7 +82,8 @@ import {
 import { PARENT_KEYS, afterParent } from "../capabilities/social/post-parent";
 import { parentGone, parentRows, parentText } from "../capabilities/social/post-parent-view";
 import { xAnswerCostLine, xCostLine } from "../capabilities/social/x-price";
-import { MORE_SETTING_KEYS, YOUTUBE_PRIVACY, moreHold, moreNote, moreRows, moreShort, postsFromAccount } from "../capabilities/social/post-settings";
+import { MORE_SETTING_KEYS, YOUTUBE_PRIVACY, moreHold, moreNote, moreRows, moreShort, postsFromAccount, redditSettingsOf, youtubeSettingsOf } from "../capabilities/social/post-settings";
+import { validTimeZone } from "../capabilities/social/post-schedule";
 import { mediaLink } from "../capabilities/social/social-meta";
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
 import { argsHelp, type ArgsSchema } from "./arg-help";
@@ -1224,26 +1225,53 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
   return null;
 }
 
-const RUNNING = "This card is being carried out right now, so nothing was done again. Look again in a minute (listApprovals with decided: true).";
+const RUNNING = "This card is being carried out right now, so nothing was done again. Look again in a minute.";
 
 /** What became of a card that isn't open any more, in words that are true
  *  for its kind, and the decision that led there (null: it was closed
- *  without one, or an approval that failed for good closed it) */
-function whatCame(c: Card): { was: "approve" | "reject" | null; said: string } {
+ *  without one, or an approval that failed for good closed it). notPosted:
+ *  no post of it is up from here, or not all: the views show any answer to
+ *  Post that is no error as "✓ Posted", so this is one */
+function whatCame(c: Card): { was: "approve" | "reject" | null; said: string; notPosted?: boolean } {
   const result = c.result || "";
   const plain = !actionOf(c) && (c.kind === "decision" || c.kind === "other");
   const answered = plain && result ? `, with the answer ${JSON.stringify(result)}` : "";
-  const posted = Object.entries(((c.payload as any)?._posted || {}) as Record<string, string>);
+  const p = (c.payload || {}) as Record<string, any>;
+  const posted = Object.entries((p._posted || {}) as Record<string, string>);
+  const lines = (list: [string, string][]) => list.map(([ch, url]) => `${NETWORK_LABEL[(channelNetwork(ch) || ch) as SocialNetwork] || ch}: ${p._deleted?.[ch] ? "deleted since" : url}`).join("\n");
   if (c.status === "rejected") {
-    if (result && !plain) return { was: null, said: `This card is closed: ${result}\nNothing was done now.` };
-    return { was: "reject", said: `Already declined${answered}. Nothing was done now.${posted.length ? `\nBefore that it went out: ${posted.map(([, url]) => url).join("\n")}` : ""}` };
+    const before = posted.length ? `\nBefore that it went out: ${lines(posted)}` : "";
+    if (result && !plain) return { was: null, said: `This card is closed: ${result}\nNothing was done now.${before}` };
+    return { was: "reject", said: `Already declined${answered}. Nothing was done now.${before}` };
   }
   const was = "approve";
   if (c.status === "scheduled") return { was, said: `Already approved. ${result}\nNothing was done again.` };
-  if (c.kind === "post") return { was, said: posted.length ? `Already posted: ${result.replace(/^Posted on /gm, "")}\nNothing was posted again.` : "Already marked as posted. Nothing was done again." };
+  if (c.kind === "post") {
+    if (!posted.length) return { was, notPosted: true, said: "Already marked as posted. Nothing was done again." };
+    const up = posted.filter(([ch]) => !p._deleted?.[ch]);
+    if (up.length < posted.length) return { was, notPosted: true, said: `${up.length ? "Already posted, and partly deleted since" : "It was posted, and deleted since"}. ${lines(posted)}\nNothing was posted again.` };
+    return { was, said: `Already posted: ${result.replace(/^Posted on /gm, "")}\nNothing was posted again.` };
+  }
   // (its result is the sent email's id; none: marked as done by hand)
   if (c.kind === "email_reply") return { was, said: result ? "Already sent: this email went out before. Nothing was sent again." : "Already marked as done. Nothing was sent." };
   return { was, said: `Already ${c.status === "done" ? "done" : "approved"}${answered}.${result && !plain ? ` ${result}\n` : " "}Nothing was done again.` };
+}
+
+/** Whether a decided card holds something else than what this approval
+ *  asked for, each compared as the card keeps it (cards.ts applyEdits).
+ *  What can't be told from the card (a post's time goes when it is out)
+ *  counts as no difference. */
+function differs(c: Card, a: { text?: string; reply?: string; schedule?: { scheduledAt?: string; timeZone?: string }; settings: Record<string, Record<string, unknown>> }): boolean {
+  const p = (c.payload || {}) as Record<string, any>;
+  const max = c.kind === "post" ? MAX_POST_TEXT : c.kind === "email_reply" ? 10_000 : 2000;
+  if (a.text !== undefined && a.text.trim().slice(0, max) !== editableText(c)?.trim()) return true;
+  if (a.reply && a.reply !== c.result) return true;
+  const { scheduledAt, timeZone } = a.schedule || {};
+  // (one that waits for its video or another post has a time of our own)
+  if (scheduledAt !== undefined && p.scheduledAt && !p._after && (!p._upload || p._upload === "wait") && Date.parse(scheduledAt) !== Date.parse(p.scheduledAt)) return true;
+  if (timeZone && p.timeZone && validTimeZone(timeZone) !== p.timeZone) return true;
+  const clean: Record<string, (v: unknown) => unknown> = { tiktok: tiktokSettingsOf, youtube: youtubeSettingsOf, reddit: redditSettingsOf };
+  return Object.entries(a.settings).some(([k, v]) => !!clean[k] && JSON.stringify(clean[k]({ ...p[k], ...v })) !== JSON.stringify(clean[k](p[k])));
 }
 
 /** A decision on a card that isn't open: what became of it, read from this
@@ -1256,8 +1284,9 @@ async function decidedBefore(x: AppToolContext, company: McpAppCompany, id: stri
   if (!card || !editionsOf(x.editions).showsCard(cardKindOf(card))) return fail("No card with this id waits for the founder (listApprovals lists them).");
   // Back to waiting, or claimed, since the open cards were read
   if (isOpen(card)) return fail(RUNNING);
-  const { was, said } = whatCame(card);
+  const { was, said, notPosted } = whatCame(card);
   if (was === decision && was === "approve" && changes(card)) return fail(`${said}\nYour changes were not used: it can't be changed any more.`);
+  if (was === decision && notPosted) return fail(said);
   if (was !== decision) return fail(`${said}${was ? `\nIt can't be ${decision === "approve" ? "approved" : decision === "reject" ? "declined" : "changed"} any more.` : ""}`);
   const conn = card.kind === "post" ? await connectedChannels(x.env, company.id, card.proposed_by) : { channels: [], labels: {} };
   return answer(said, { card: cardView(card, x.origin, conn.channels, conn.labels), already: true });
@@ -1296,7 +1325,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   // The card, from this company's open cards only (a card of another
   // company is never in this company's DO)
   const card = (await x.stub.mcpAppData(company, "cards")).cards.find((c) => c.id === id);
-  if (!card) return decidedBefore(x, company, id, decision, (c) => hasSettings || !!schedule || (text !== undefined && text !== editableText(c)) || (!!reply && reply !== c.result));
+  if (!card) return decidedBefore(x, company, id, decision, (c) => differs(c, { text, reply, schedule, settings: { ...settings, ...(tiktok ? { tiktok } : {}) } }));
   if (card.status === "sending") return fail(RUNNING);
   const textMax = card.kind === "post" ? MAX_POST_TEXT : 10_000;
   if (text !== undefined && text.length > textMax) return fail(`text: at most ${textMax.toLocaleString("en-US")} characters.`);
