@@ -686,6 +686,22 @@ await test("the words people agree to: their own go to the carriers exactly; not
   }
 });
 
+await test("the privacy page's promise not to sell or share numbers: seen in the ways people write it, also n't; missing, or the opposite: said", async () => {
+  const at = "https://acme-widgets.com/privacy";
+  const was = sites[at];
+  const { env } = await company();
+  const said = async (words: string) => {
+    sites[at] = `<p>${"We keep little. ".repeat(10)} ${words}</p>`;
+    return /we don't see that phone numbers aren't sold or shared/.test(plain((await page(env, { form: { ...US, go: "review" } })).html));
+  };
+  try {
+    for (const words of ["We don't sell or share phone numbers.", "We don’t sell or share phone numbers.", "We don&#39;t sell or share phone numbers.", "We don&rsquo;t sell or share phone numbers.", "We <b>don't</b> sell or share phone numbers.", "We never sell or share phone numbers.", "We do not sell or share phone numbers.", "Phone numbers aren't sold, and we won't share them."]) assert.equal(await said(words), false, words);
+    for (const words of ["", "We use your phone number to answer you.", "We share phone numbers with our partners.", "We don't keep recordings. We share phone numbers with our partners.", "We want to sell or share phone numbers."]) assert.equal(await said(words), true, words || "nothing about it");
+  } finally {
+    sites[at] = was;
+  }
+});
+
 // ---------- Another owner, refusals, emails, the end ----------
 
 const LOCAL_LIVE = async (o: Parameters<typeof company>[0] = {}) => {
