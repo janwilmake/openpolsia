@@ -24,7 +24,7 @@ import { AUTO_ACCOUNT_TOOLS, AUTO_CLIENT_ID, AUTO_CLOSED_TOOLS, AUTO_COMPANY_TOO
 import { ACCOUNT_TOOL_NAMES, accountTools } from "../src/mcp/mcp-account";
 import { listedTools } from "../src/mcp/tool-surface";
 import { pruneMcpAuth } from "../src/mcp/mcp-oauth";
-import { autoConnectFor, autoConnectHolds, autoConnectOn, blockKeys, checkTrusts, cleanIssuer, domainProblem, isBlocked, knownDomains, PERSON_SQL, pruneAutoConnect, usableGrant } from "../src/platform/claude-org";
+import { autoConnectFor, autoConnectHolds, autoConnectOn, blockKeys, checkTrusts, cleanIssuer, domainProblem, isBlocked, knownDomains, PERSON_SQL, pruneAutoConnect, usableGrant, setTrust } from "../src/platform/claude-org";
 import { codeInDns, newCode } from "../src/platform/domain-proof";
 import { handleCallback } from "../src/capabilities/domains/domain-cloudflare";
 import { TOOL_ROLES } from "../src/platform/tool-roles";
@@ -1240,11 +1240,16 @@ await test("review 1: EMA_COMPANIES: only the companies named, in the tool, on t
   await pruneAutoConnect(env);
   assert.equal(q(`SELECT revoked_at FROM mcp_grant WHERE id = ?`, g.id)[0].revoked_at, null, "it waits");
   const team = async (t: string) => ((await (await rpc(atLatest(t), "tools/list", {}, LATEST)).json()) as any).result.tools.find((x: any) => x.name === "manageTeam");
-  assert.doesNotMatch(JSON.stringify(await team(owner.token)), /autoConnect/);
+  // (Acme has it on: its team keeps the tool, to turn it off)
+  addUser("u8", "none@no-trust.com");
+  addCompany("c8", "u8", "No Trust");
+  assert.doesNotMatch(JSON.stringify(await team(connect("u8").token)), /autoConnect/);
+  assert.match(JSON.stringify(await team(owner.token)), /autoConnectOff/);
   assert.match(JSON.stringify(await team(connect("u4").token)), /autoConnect/);
   assert.ok((await tool(owner.token, "manageTeam", { action: "autoConnect", claudeOrganisation: ORG, domain: "acme-care.com", company: "acme-care" })).isError);
   const cookie = await sessionCookie("u1");
-  assert.doesNotMatch(await (await call(`${ORIGIN}/dashboard/acme-care`, { headers: { cookie } })).text(), /Let your Claude team/);
+  assert.doesNotMatch(await (await call(`${ORIGIN}/dashboard/acme-care`, { headers: { cookie } })).text(), /name="issuer"/);
+  assert.doesNotMatch(await (await call(`${ORIGIN}/dashboard/no-trust`, { headers: { cookie: await sessionCookie("u8") } })).text(), /Let your Claude team/);
   assert.equal((await call(`${ORIGIN}/api/company/c1/auto-connect`, post(cookie, `issuer=${encodeURIComponent(ORG)}&domain=acme-care.com`))).status, 404);
   assert.doesNotMatch(await (await call(`${ORIGIN}/docs`)).text(), /claude-team/, "the docs only once it is for everyone");
   // Asked while allowed, confirmed when not
@@ -1686,6 +1691,100 @@ await test("the card: folded with who it is for while it is off, for the owner; 
   run(`UPDATE "company" SET ai_access = 'managed' WHERE id = 'c3'`);
   assert.match(await card("adas-own", "u2"), /^<div class="card" id="claude-team"><h2>[\s\S]*checked/);
   run(`UPDATE "company" SET ai_access = NULL WHERE id = 'c3'`);
+});
+
+// ---------- The follow-up: the review's four low findings ----------
+
+const cardOf = async (slug: string, user: string) => (await (await call(`${ORIGIN}/dashboard/${slug}`, { headers: { cookie: await sessionCookie(user) } })).text()).match(/<div class="card" id="claude-team">[\s\S]*?<\/ul>/)?.[0] ?? "";
+
+await test("low 1: while we switched it off, a company that has it on still sees that and turns it off, on the page (owner or admin) and with its AI; nobody turns it on; a company without it sees nothing", async () => {
+  await alone(async () => {
+    const add = (id: string) => run(`${TRUST_ROW} VALUES (?1, 'c1', ?2, ?3, 'u1', ?4, 'n', 'v', 1, ?4, ?4)`, id, ORG, id + ".com", nowIso);
+    try {
+      for (const [from, companies] of [["", "*"], [ON, ""], [ON, "c4"]]) {
+        for (const id of ["low-a", "low-b", "low-c"]) add(id);
+        Object.assign(env, { EMA_FROM: from, EMA_COMPANIES: companies });
+        const page = `${ORIGIN}/api/company/c1/auto-connect`;
+        const card = await cardOf("acme-care", "u2");
+        assert.match(card, /low-a\.com[\s\S]*Paused by us for now<\/span>[\s\S]*value="low-a">Turn off/);
+        assert.doesNotMatch(await cardOf("acme-care", "u1"), /name="issuer"|name="managed" value="on"|name="back"/, "nothing that would be refused");
+        assert.equal((await call(page, post(await sessionCookie("u3"), "off=low-a"))).status, 404, "a member");
+        assert.equal((await call(page, post(await sessionCookie("u2"), "off=low-a"))).status, 303, "an admin");
+        assert.equal((await call(page, post(await sessionCookie("u1"), "off=low-b"))).status, 303, "the owner");
+        assert.deepEqual(live().map((t) => t.domain), ["low-c.com"]);
+        assert.match((await tool(owner.token, "team", { company: "acme-care" })).data.autoConnect.on[0].paused, /We switched auto-connect off for now/);
+        assert.equal((await tool(owner.token, "manageTeam", { action: "autoConnect", company: "acme-care", claudeOrganisation: ORG, domain: "new-one.com" })).isError, true);
+        assert.equal((await call(page, post(await sessionCookie("u1"), `issuer=${encodeURIComponent(ORG)}&domain=new-one.com`))).status, 404);
+        // (not on the stable address, as while it is on)
+        assert.match((await tool(owner.token, "manageTeam", { action: "autoConnectOff", company: "acme-care" }, false)).text, /Invalid arguments/);
+        assert.deepEqual((await tool(owner.token, "manageTeam", { action: "autoConnectOff", company: "acme-care" })).data.off, [{ issuer: ORG, domain: "low-c.com" }]);
+        assert.deepEqual(live(), []);
+        assert.equal(await cardOf("acme-care", "u1"), "");
+        assert.ok(!("autoConnect" in (await tool(owner.token, "team", { company: "acme-care" })).data));
+        run(`DELETE FROM claude_org_trust WHERE id LIKE 'low-%'`);
+      }
+    } finally {
+      Object.assign(env, { EMA_FROM: ON, EMA_COMPANIES: "*" });
+    }
+  });
+});
+
+await test("low 2: only our look is late: the page, team and Claude's test say we look again and it goes on by itself; a record that is gone still says to turn it on again", async () => {
+  uncap();
+  const says = async () => [(await cardOf("acme-care", "u1")).match(/class="pill[^>]*>([^<]*)/)![1], (await tool(ada.token, "team", { company: "acme-care" })).data.autoConnect.on[0].paused, (await exchange(await assertion())).body.error_description];
+  assert.deepEqual((await says()).slice(0, 2), ["On", undefined]);
+  age(90);
+  const late = await says();
+  assert.equal(late[0], "Paused until we've checked your DNS again");
+  assert.match(late[1], /until we've checked the DNS of acme-care\.com again\. Then it goes on by itself/);
+  assert.match(late[2], /^Paused until we've checked the DNS of acme-care\.com again\. Then it goes on by itself/);
+  assert.doesNotMatch(late.join(), /turn(s)? it on again|any more/);
+  await checkTrusts(env);
+  assert.deepEqual((await says()).slice(0, 2), ["On", undefined]);
+  run(`UPDATE claude_org_trust SET proof_failed_at = ? WHERE off_at IS NULL`, nowIso);
+  const gone = await says();
+  assert.equal(gone[0], "Paused: turn it on again");
+  assert.match(gone[1], /isn't in its DNS any more[\s\S]*turns it on again/);
+  assert.match(gone[2], /isn't shown to be Acme Care's right now/);
+  run(`UPDATE claude_org_trust SET proof_failed_at = NULL WHERE off_at IS NULL`);
+});
+
+await test("low 3: 5 for one company, also when 4 are on and 4 more are confirmed at once", async () => {
+  await alone(async () => {
+    uncap();
+    run(`${TRUST_ROW} SELECT 'four' || n, 'c1', '${madeUp("four")}' || n, 'four.com', 'u1', ?1, 'n', 'v', 1, ?1, ?1 FROM ${NUMBERS(4)}`, nowIso);
+    // Four confirms that all passed the check before any was written
+    const at = Date.now();
+    const code = (i: number) => ({ name: "_firmkit-" + i, value: "firmkit-team=" + i, at });
+    for (let i = 0; i < 4; i++) dns.set(`_firmkit-${i}.more${i}.com`, [`"firmkit-team=${i}"`]);
+    const all = await Promise.all([0, 1, 2, 3].map((i) => setTrust(env, { companyId: "c1", companyName: "Acme Care", owner: { id: "u1", email: null }, issuer: madeUp("more" + i), domain: `more${i}.com`, code: code(i), attested: true }, at)));
+    assert.equal(live().length, 5);
+    assert.deepEqual(all.map((r) => r.ok).sort(), [false, false, false, true]);
+    for (const r of all) if (!r.ok) assert.match(r.text, /^Nothing was done: another company took this[^.]*there are too many now/, "refused by the insert itself");
+  });
+});
+
+await test("low 4: a new code confirmed while we look for the old one: the old one's answer (gone, or nobody could say) doesn't touch it", async () => {
+  await alone(async () => {
+    const real = globalThis.fetch;
+    const long = new Date(Date.now() - 90 * 3600_000).toISOString();
+    const lately = new Date(Date.now() - 21 * 3600_000).toISOString();
+    try {
+      for (const down of [false, true]) {
+        run(`DELETE FROM claude_org_trust WHERE id = 'race'`);
+        run(`${TRUST_ROW} VALUES ('race', 'c1', ?1, 'race.com', 'u1', ?2, 'old', 'old-value', 1, ?3, ?4)`, ORG, nowIso, long, lately);
+        globalThis.fetch = (async (u: any, i?: any) => {
+          if (!String(u).includes("race.com")) return real(u, i);
+          run(`UPDATE claude_org_trust SET code_name = 'new', code_value = 'new-value', proof_ok_at = ?1, proof_checked_at = ?1 WHERE id = 'race'`, nowIso);
+          return Response.json({ Status: down ? 2 : 3 });
+        }) as typeof fetch;
+        assert.deepEqual(await checkTrusts(env), { asked: 1, suspended: 0 });
+        assert.deepEqual(q(`SELECT code_value, proof_ok_at, proof_checked_at, proof_failed_at, off_at FROM claude_org_trust WHERE id = 'race'`), [{ code_value: "new-value", proof_ok_at: nowIso, proof_checked_at: nowIso, proof_failed_at: null, off_at: null }]);
+      }
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
 });
 
 // What a connection sees of Acme Care's and Secret Beta's own skills (company-skills.ts)

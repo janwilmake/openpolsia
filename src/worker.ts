@@ -181,7 +181,7 @@ import docsPageHTML from "../public/docs.html";
 import { handleAutoConnectPage, pageWithAutoConnect } from "./platform/auto-connect-page";
 import { handleTeamPage, teamView } from "./platform/team-page";
 import { aiManaged } from "./platform/ai-access";
-import { autoConnectFor, autoConnectForAll, autoConnectView, checkTrusts, pruneAutoConnect } from "./platform/claude-org";
+import { autoConnectFor, autoConnectForAll, autoConnectView, checkTrusts, hasTrust, pruneAutoConnect } from "./platform/claude-org";
 import googleMailDocHTML from "../public/docs-google-workspace-mail.html";
 import microsoftMailDocHTML from "../public/docs-microsoft-365-mail.html";
 import { GUIDE_PAGES, GUIDE_REDIRECTS, SITE_PATHS, llmsTxt, robotsTxt, securityTxt, sitemapXml } from "./platform/pages/guides";
@@ -1387,7 +1387,7 @@ const worker = {
             : null;
         // Their Claude team, in by itself (claude-org.ts): admins and the owner;
         // also while it is off, when "Only our organisation's AI" (ai-access.ts) is on: its switch is there
-        const autoConnect = company.role !== "member" && (autoConnectFor(env, company.id) || (await aiManaged(env.DB, company.id).catch(() => false))) ? await autoConnectView(env.DB, company.id).catch(() => null) : null;
+        const autoConnect = company.role !== "member" && (autoConnectFor(env, company.id) || (await hasTrust(env.DB, company.id)) || (await aiManaged(env.DB, company.id).catch(() => false))) ? await autoConnectView(env, company.id).catch(() => null) : null;
         // The DPA accepted for it (company-dpa.ts): the form for admins and the owner, the state for
         // everyone. The saved details fill it in for the owner only: they can be a person's home address
         const dpa = await Promise.all([lastDpa(env.DB, company.id), dpaText(env), company.role === "owner" ? savedDetails(env.DB, company.id) : null])
