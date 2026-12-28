@@ -18,8 +18,6 @@ import { escapeHtml, type Env } from "../../platform/types";
 import type { Auth } from "../../platform/auth";
 import { companyWithRole } from "../../platform/members";
 import { sha256Hex } from "../../platform/encode";
-import { hostBlockReason, readCapped as readBody } from "../../platform/net-guard";
-import { isPlatformApex, onSitesDomain } from "../../platform/hosts";
 import { selfFetch } from "../../platform/self-fetch";
 import { signInRedirect } from "../../platform/sign-in";
 import { readCapped } from "../../mcp/mcp-secret";
@@ -27,13 +25,13 @@ import { FORM_COLORS, FORM_CSS, enterGoes, fieldHTML } from "../../mcp/pages/for
 import { SECRET_PAGE_HEADERS, page, secretStateHTML } from "../../mcp/pages/mcp-secret";
 import { draftOf, dropDraft, type FormField } from "../../platform/form-prefill";
 import { sign } from "../hosting/app-auth";
-import { landingText } from "../ads/ads-landing";
 import { money } from "../payments/wallet";
 import { countryName } from "../payments/stripe-countries";
 import { activeAccount, phoneConfigured, type PhoneEnv } from "./phone";
 import { companyOf, sameOrigin } from "./whatsapp-signup";
 import { handedOver, textingRow, textingText, numberOf, type TextingRow } from "./texting-line";
-import { PARTS, TEXTING_FORM, filledIn, fromDraft, reader, type Filled } from "./texting-prefill";
+import { PARTS, TEXTING_DRAFT, TEXTING_FORM, byDraft, filledIn, fromDraft, reader, textsOfDraft, type Filled } from "./texting-prefill";
+import { readPage, sameLink, websiteOf, type Website } from "./texting-website";
 import {
   FACTS_KEEP_DAYS, KINDS, OPT_INS, PRIVACY_WORDS, TEXTING_PATH, USES, TEXTING_FEES,
   advanceTexting, brief, cents, consentLacks, consentWords, draftTexts, factsOf, helpText, holdsWords, keepDraft, keepWords, newOwner, quoteTexting, readFacts, readTexts, startTexting, stopTexting, textsOf,
@@ -86,8 +84,11 @@ export async function handleTextingPage(request: Request, env: Env, ctx: Executi
   const running = !!t && (t.state === "working" || t.state === "wallet" || t.state === "live");
   /** The page to these answers: with what is wrong or missing, or complete, with the texts, the price and the yes */
   const show = async (facts: Facts, errors: Record<string, string>, o: Partial<View> & { texts?: Texts | null; status?: number } = {}): Promise<Response> => {
-    const view: View = { title, t, facts, errors, ai: fromDraft(facts, o.draft ?? (await draftOf(env, companyId, TEXTING_FORM))), ...o };
+    const draft = o.draft ?? (await draftOf(env, companyId, TEXTING_DRAFT));
+    const view: View = { title, t, facts, errors, ai: fromDraft(facts, draft), ...o };
     if (Object.keys(errors).length) {
+      // Several addresses are live: they pick
+      if (!facts.website) view.choice ??= (await websiteOf(penv, companyId, [], selfFetch(env, ctx))).choice;
       // Sent: the pages that don't open are named in the same go
       if (!get) view.errors = { ...shutPages(await readPages(env, ctx, facts, (k) => !errors[k])), ...errors };
       return html(formHTML(view), o.status ?? 200);
@@ -98,16 +99,17 @@ export async function handleTextingPage(request: Request, env: Env, ctx: Executi
     const q = await quoteTexting(penv, companyId, a.creds, facts);
     if ("error" in q) return html(formHTML({ ...view, top: q.error }), 503);
     const made = draftTexts(facts);
-    return html(formHTML({ ...view, ready: { texts: o.texts ?? made, quote: q, made: await sha256Hex(JSON.stringify(made)), seen: await seal(facts, q), missing: wordsMissing(facts, pages) } }), o.status ?? 200);
+    const texts = o.texts ?? made;
+    return html(formHTML({ ...view, ready: { texts, byAI: byDraft(texts, draft), quote: q, made: await sha256Hex(JSON.stringify(made)), seen: await seal(facts, q), missing: wordsMissing(facts, pages) } }), o.status ?? 200);
   };
   /** What the yes is to: our texts from these answers, the pages the carriers open, and the price with its terms */
   const seal = async (f: Facts, q: Quote) => sign(env.BETTER_AUTH_SECRET, `texting-yes|${companyId}|${userId}`, { of: await sha256Hex(JSON.stringify([draftTexts(f), consentWords(f), f.website, f.optInUrl, f.privacyUrl, f.termsUrl, q, q.route === "tollfree" ? helpText(f) : ""])) });
   if (get) {
     if (running) return html(statusHTML(title, t!));
-    const { answers, draft, typed, from } = await filledIn(penv, companyId, userId, t);
+    const { answers, draft, typed, from, choice } = await filledIn(penv, companyId, userId, t, selfFetch(env, ctx));
     const { facts, errors } = readFacts(...reader(answers));
     if (typed) keepWords(facts, answers as Facts);
-    return show(facts, errors, { draft, opened: true, from, texts: typed ? await textsOf(penv, t) : null });
+    return show(facts, errors, { draft, opened: true, from, choice, texts: typed ? await textsOf(penv, t) : { ...draftTexts(facts), ...textsOfDraft(draft).texts } });
   }
 
   const body = await readCapped(request, 64 * 1024, 15_000);
@@ -132,15 +134,19 @@ export async function handleTextingPage(request: Request, env: Env, ctx: Executi
   // What they wrote in our texts stays, unless an answer the texts are made from changed
   const posted = readTexts(field, fields);
   const texts = field("made") === (await sha256Hex(JSON.stringify(draftTexts(facts)))) ? posted.texts : null;
+  // Sent from a page that showed no texts yet (an answer was missing): the ones kept before, when they are still of these answers, else the AI's. Only to show: the yes is to texts that came with it
+  const draft = await draftOf(env, companyId, TEXTING_DRAFT);
+  const ours = draftTexts(facts);
+  const shown = texts ?? (form.has("made") ? ours : !before ? { ...ours, ...textsOfDraft(draft).texts } : ((JSON.stringify(draftTexts(before)) === JSON.stringify(ours) && (await textsOf(penv, t))) || ours));
   if (field("go") !== "yes") {
-    const res = await show(facts, errors, { texts });
-    if (res.status === 200) await keepDraft(penv, companyId, userId, facts, texts ?? draftTexts(facts));
+    const res = await show(facts, errors, { texts: shown, draft });
+    if (res.status === 200) await keepDraft(penv, companyId, userId, facts, shown);
     return res;
   }
-  const again = (top: string, status = 409, openTexts = false) => show(facts, errors, { texts, top, status, openTexts });
+  const again = (top: string, status = 409, openTexts = false) => show(facts, errors, { texts: shown, draft, top, status, openTexts });
   const q = await quoteTexting(penv, companyId, a.creds, facts);
   if ("error" in q) return again(q.error, 503);
-  await keepDraft(penv, companyId, userId, facts, texts ?? draftTexts(facts));
+  await keepDraft(penv, companyId, userId, facts, shown);
   if (!texts || field("seen") !== (await seal(facts, q))) {
     const was = Number(field("cents")) / 100;
     return again(`${was && was !== q.totalUsd ? `The price is ${money(q.totalUsd)} now (it was ${money(was)}).` : "An answer changed after this page was made."} Nothing was started. Below are the texts and the price as they are now: check them and say yes again.`);
@@ -157,67 +163,10 @@ export async function handleTextingPage(request: Request, env: Env, ctx: Executi
 
 // ---------- The pages the carriers will open ----------
 
-/** Where a page's links go. A bounded piece of a bounded number of tags, so a page can't make it slow. */
-function linksOf(html: string, base: URL): string[] {
-  const out: string[] = [];
-  const tag = /<a\s/gi;
-  for (let n = 0; n < 3000 && tag.exec(html); n++) {
-    const m = /^[^>]*?[\s"']href\s{0,20}=\s{0,20}["']?([^"'\s>]{1,1000})/i.exec(html.slice(tag.lastIndex - 1, tag.lastIndex + 2000));
-    if (m) out.push(sameLink(m[1].replace(/&amp;/g, "&"), base));
-  }
-  return out;
-}
-
-/** A page as anyone gets it, without a cookie, `all` with the text that is hidden at first too (a form in a popup): ours (also our own company's, on the brand's site) served in-process, others over the internet (public hosts only). */
-export async function readPage(env: Env, ctx: ExecutionContext, address: string): Promise<{ text: string; all?: string; links?: string[] } | { why: string }> {
-  let u = new URL(address);
-  const self = selfFetch(env, ctx);
-  try {
-    for (let hop = 0; hop < 4; hop++) {
-      const host = u.hostname.toLowerCase();
-      if (u.protocol !== "https:" || u.port) return { why: "no https" };
-      const own = onSitesDomain(host) || isPlatformApex(host) || !!(await env.DB.prepare(`SELECT 1 AS x FROM custom_domain WHERE hostname = ? AND verified_at IS NOT NULL LIMIT 1`).bind(host).first().catch(() => null));
-      if (!own && hostBlockReason(host)) return { why: "not a public website" };
-      if (own && !self) return { text: "" };
-      const req = new Request(u.toString(), { headers: { accept: "text/html,*/*" }, redirect: "manual", signal: AbortSignal.timeout(10_000) });
-      const res = own ? await self!(req) : await fetch(req);
-      const to = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
-      if (to) {
-        res.body?.cancel().catch(() => {});
-        u = new URL(to, u);
-        continue;
-      }
-      if (!res.ok) {
-        res.body?.cancel().catch(() => {});
-        return { why: `it answers ${res.status}` };
-      }
-      if (!/^text\//.test(res.headers.get("content-type") || "")) {
-        res.body?.cancel().catch(() => {});
-        return { text: "" };
-      }
-      const body = new TextDecoder().decode(await readBody(res, 2_000_000));
-      return { text: landingText(body, { max: 400_000 }), all: landingText(body, { all: true, max: 400_000 }), links: linksOf(body, u) };
-    }
-    return { why: "too many redirects" };
-  } catch {
-    return { why: "no answer" };
-  }
-}
-
-/** A link as compared: without its #part and last slash */
-const sameLink = (to: string, base?: URL): string => {
-  try {
-    const u = new URL(to, base);
-    return (u.host.replace(/^www\./, "") + u.pathname.replace(/\/+$/, "") + u.search).toLowerCase();
-  } catch {
-    return "";
-  }
-};
-
 const LINKS = ["website", "privacyUrl", "termsUrl", "optInUrl"] as const;
 type Pages = Record<(typeof LINKS)[number], Awaited<ReturnType<typeof readPage>>>;
 const readPages = async (env: Env, ctx: ExecutionContext, f: Facts, which = (_: (typeof LINKS)[number]) => true): Promise<Pages> =>
-  Object.fromEntries(await Promise.all(LINKS.filter(which).map(async (k) => [k, await readPage(env, ctx, f[k])]))) as Pages;
+  Object.fromEntries(await Promise.all(LINKS.filter(which).map(async (k) => [k, await readPage(env, selfFetch(env, ctx), f[k])]))) as Pages;
 /** The pages the carriers open must open: a refusal costs days, and maybe the fee again */
 const shutPages = (pages: Pages): Record<string, string> =>
   Object.fromEntries(LINKS.flatMap((k) => (pages[k] && "why" in pages[k] ? [[k, `This page didn't open for us (${pages[k].why}). The carriers must be able to open it without signing in.`]] : [])));
@@ -252,6 +201,7 @@ function wordsMissing(f: Facts, pages: Pages): { fix: string[]; check: string[] 
     if (holds(p.all)) check.push(`${where}: we see the words only in a part that is hidden at first. Check that they show when someone uses the page.`);
     else out.push(`${where}: ${say}`);
   };
+  if ("to" in pages.website && pages.website.to) check.push(`Your website: ${f.website} only sends visitors on to ${pages.website.to}. If that is your real website, give that address.`);
   look(privacy, "Your privacy page", saysNotSold, `we don't see that phone numbers aren't sold or shared. Add: “${PRIVACY_WORDS}”`);
   look(terms, "Your terms page", (t) => /\bSTOP\b/.test(t) && /rates may apply/i.test(t), "we don't see the part about texts. Add what you text about, how often, “Message and data rates may apply”, “Reply HELP for help or STOP to opt out”, how to reach you, and “Carriers are not liable for any delayed or undelivered messages”.");
   const lacks = consentLacks(f);
@@ -269,6 +219,7 @@ function wordsMissing(f: Facts, pages: Pages): { fix: string[]; check: string[] 
 // ---------- The HTML ----------
 
 const e = escapeHtml;
+const listed = (l: string[]) => (l.length > 1 ? `${l.slice(0, -1).join(", ")} and ${l.at(-1)}` : l[0]);
 const formPage = (title: string, body: string) => page(title, `<style>${FORM_COLORS}${FORM_CSS}</style><div class="form">${body}</div>`);
 
 export interface View {
@@ -284,11 +235,13 @@ export interface View {
   opened?: boolean;
   /** Where what was on record comes from, per answer */
   from?: Filled["from"];
+  /** The company's live addresses, when nothing says which one is its website */
+  choice?: Website["choice"];
   /** The boxes of our texts open: something in them must change */
   openTexts?: boolean;
   draft?: Parameters<typeof fromDraft>[1];
   /** Nothing missing: the texts, the price and the yes */
-  ready?: { texts: Texts; quote: Quote; /** Of our own texts from these answers */ made: string; seen: string; missing: { fix: string[]; check: string[] } };
+  ready?: { texts: Texts; /** Those the founder's AI wrote, by name */ byAI: string[]; quote: Quote; /** Of our own texts from these answers */ made: string; seen: string; missing: { fix: string[]; check: string[] } };
 }
 /** At most this many missing answers come together on top; with more, the parts open whole */
 const FEW = 8;
@@ -299,14 +252,14 @@ export function formHTML(v: View): string {
   const few = wrong.length > 0 && wrong.length <= FEW;
   const draw = (l: FormField[]) =>
     // A default of readFacts for a list nobody picked from isn't an answer
-    `<div class="grid">${l.map((d) => fieldHTML(d, { value: errors[d.name] === "Pick one." ? "" : (f[d.name as keyof Facts] as string | string[] | undefined), error: v.opened && !hasAnswer(f, d.name, errors) ? undefined : errors[d.name], ai: v.ai.has(d.name) && hasAnswer(f, d.name, errors) })).join("")}</div>`;
+    `<div class="grid">${l.map((d) => fieldHTML(d.name === "website" && v.choice?.length && !f.website ? { ...d, half: undefined, hint: `Fill in the one your customers know: ${v.choice.map((c) => `${c.url} (${c.what})`).join("; ")}.` } : d, { value: errors[d.name] === "Pick one." ? "" : (f[d.name as keyof Facts] as string | string[] | undefined), error: v.opened && !hasAnswer(f, d.name, errors) ? undefined : errors[d.name], ai: v.ai.has(d.name) && hasAnswer(f, d.name, errors) })).join("")}</div>`;
   const part = (id: "business" | "texts") => {
     const p = PARTS.find((y) => y.id === id)!;
     const shown = p.fields.filter((d) => !(few && errors[d.name]));
     const ai = shown.some((d) => v.ai.has(d.name));
     const known = [...new Set(shown.flatMap((d) => (hasAnswer(f, d.name, errors) && v.from?.[d.name]) || []))];
     const from = [...known, ...(ai ? ["your AI"] : [])];
-    const tag = from.length ? `${known.length ? `From ${e(from.length > 1 ? `${from.slice(0, -1).join(", ")} and ${from.at(-1)}` : from[0])}` : "Filled in by your AI"}, please check` : "";
+    const tag = from.length ? `${known.length ? `From ${e(listed(from))}` : "Filled in by your AI"}, please check` : "";
     const top = `<div class="top"><h2 id="${id}">${p.title}</h2>${tag ? `<span class="tag">${tag}</span>` : ""}</div>`;
     return `<section aria-labelledby="${id}">${top}${wrong.length > FEW ? draw(shown) : `${id === "business" ? businessHTML(f, errors) : textsHTML(f, errors)}<details><summary>Change ${id === "business" ? "the business" : "these answers"}</summary>${draw(shown)}</details>`}</section>`;
   };
@@ -362,13 +315,13 @@ function textsHTML(f: Partial<Facts>, errors: Record<string, string>): string {
 const fixHTML = (m: { fix: string[]; check: string[] }) =>
   ([["Fix this first, or the carriers will likely say no:", m.fix], ["Check this:", m.check]] as const).map(([say, l]) => (l.length ? `<div class="say"><b>${say}</b><ul>${l.map((y) => `<li>${e(y)}</li>`).join("")}</ul></div>` : "")).join("");
 
-function readyHTML(f: Facts, { texts: x, quote: q, made, seen }: NonNullable<View["ready"]>, open: boolean): string {
+function readyHTML(f: Facts, { texts: x, byAI, quote: q, made, seen }: NonNullable<View["ready"]>, open: boolean): string {
   const cost = (l: Quote["once"], when: string) => l.map((r) => `<tr><td>${e(r.what)}<small>${when}</small></td><td>${money(r.usd)}</td></tr>`).join("");
   const area = (name: string, label: string, value: string, n = "") =>
     `<div class="f"><label for="t-${name}${n}">${label}</label><textarea id="t-${name}${n}" name="${name}">${e(value)}</textarea></div>`;
   return `<input type="hidden" name="made" value="${e(made)}"><input type="hidden" name="seen" value="${e(seen)}"><input type="hidden" name="cents" value="${Math.round(q.totalUsd * 100)}">
 <section aria-labelledby="read"><div class="top"><h2 id="read">What the carriers read</h2></div>
-<p class="note">We wrote this from your answers. Please read all of it.</p>
+<p class="note">${byAI.length ? `Your AI wrote ${listed(byAI)}; we wrote the rest from your answers.` : "We wrote this from your answers."} Please read all of it.</p>
 <h3>The words people agree to</h3>
 <blockquote>${e(consentWords(f))}</blockquote>
 <p class="note">${f.consent ? "Your own words. Keep them exactly like this" : "Put exactly these words"} ${f.optIn === "web" ? "next to the box in your form" : f.optIn === "paper" ? "on the form" : f.optIn === "text" ? "where you show your number" : "in what you say"}.</p>

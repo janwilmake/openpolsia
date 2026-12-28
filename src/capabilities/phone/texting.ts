@@ -58,10 +58,10 @@ const nowIso = (now: number) => new Date(now).toISOString();
 // ---------- What the founder says ----------
 
 export const USES = {
-  replies: { label: "Answers to people who write to us", category: "CUSTOMER_CARE", what: "answers to questions", sample: (b: string) => `${b}: Hi [first name], thanks for your message. [Our answer]. Reply STOP to unsubscribe.` },
-  reminders: { label: "Reminders of appointments and bookings", category: "ACCOUNT_NOTIFICATIONS", what: "reminders of appointments and bookings", sample: (b: string) => `${b}: Hi [first name], a reminder of your appointment on [date] at [time]. Reply STOP to unsubscribe.` },
-  orders: { label: "News about an order or a job", category: "DELIVERY_NOTIFICATIONS", what: "updates about orders and jobs", sample: (b: string) => `${b}: Hi [first name], your order [number] is ready. We expect it to arrive on [date]. Reply STOP to unsubscribe.` },
-  offers: { label: "Offers and news", category: "MARKETING", what: "offers and news", sample: (b: string) => `${b}: Hi [first name], this week you get [discount] on [product]. Reply STOP to unsubscribe.` }
+  replies: { label: "Answers to people who write to us", category: "CUSTOMER_CARE", what: "answers to questions", sample: (b: string) => `${b}: Hi [first name], thanks for your message. [Our answer]. Reply STOP to unsubscribe.`, second: (b: string) => `${b}: Hi [first name], we looked into your question: [our answer]. Anything else? Just reply. Reply HELP for help, STOP to unsubscribe.` },
+  reminders: { label: "Reminders of appointments and bookings", category: "ACCOUNT_NOTIFICATIONS", what: "reminders of appointments and bookings", sample: (b: string) => `${b}: Hi [first name], this is a reminder: we have you down for [date] at [time]. Reply STOP to unsubscribe.`, second: (b: string) => `${b}: Hi [first name], see you on [date] at [time]. Can't make it? Just reply and we find another time. Reply HELP for help, STOP to unsubscribe.` },
+  orders: { label: "News about an order or a job", category: "DELIVERY_NOTIFICATIONS", what: "updates about orders and jobs", sample: (b: string) => `${b}: Hi [first name], your order [number] is ready. We expect it to arrive on [date]. Reply STOP to unsubscribe.`, second: (b: string) => `${b}: Hi [first name], your order [number] is delayed. The new date is [date]. Questions? Just reply. Reply HELP for help, STOP to unsubscribe.` },
+  offers: { label: "Offers and news", category: "MARKETING", what: "offers and news", sample: (b: string) => `${b}: Hi [first name], this week you get [discount] on [product]. Reply STOP to unsubscribe.`, second: (b: string) => `${b}: Hi [first name], new this month: [product], from [price]. Questions? Just reply. Reply HELP for help, STOP to unsubscribe.` }
 } as const;
 export type Use = keyof typeof USES;
 
@@ -258,9 +258,9 @@ export function draftTexts(f: Facts): Texts {
     paper: `People write their number on a paper form and sign that they agree. The form is at ${f.optInUrl}.`
   };
   const samples = f.uses.map((u) => USES[u].sample(short));
-  if (samples.length < 2) samples.push(`${short}: Hi [first name], [one sentence about their request]. Questions? Just reply. Reply HELP for help, STOP to unsubscribe.`);
+  if (samples.length < 2) samples.push(USES[f.uses[0] ?? "replies"].second(short));
   return {
-    description: `${b} (${f.website}) sends text messages to its own customers who agreed to get them: ${whatList(f.uses)}. In their own words: ${f.about}`.slice(0, 1500),
+    description: `${f.bothNames ? `${f.legalName}, known as ${f.tradeName},` : f.legalName} sends text messages to people who agreed to get them: ${whatList(f.uses)}. In our own words: ${f.about.replace(/([^.!?…])$/, "$1.")} Our website: ${f.website}`.slice(0, 1500),
     flow: `${how[f.optIn]} They agree to: "${consentWords(f)}" Before our first text they get one that confirms it and says how to stop.`.slice(0, 2000),
     samples,
     confirm: `${short}: you will get text messages from us. Message frequency varies. Message and data rates may apply. Reply HELP for help, STOP to opt out.`.slice(0, 320)
@@ -277,15 +277,21 @@ export function consentLacks(f: Facts): string[] {
   return [...want.filter(([re]) => !re.test(w)).map(([, say]) => say), ...(holdsWords(w, f.legalName) ? [] : [`the business's name, ${f.legalName}`])];
 }
 
-export function readTexts(get: (k: string) => string, all: (k: string) => string[]): { texts: Texts; error?: string } {
+/** The longest each may be, typed or from a draft */
+export const TEXTS_MAX = { description: 4000, flow: 2040, sample: 1000, confirm: 320 } as const;
+
+/** The texts, cleaned, with what is wrong per part; error: the first of it */
+export function readTexts(get: (k: string) => string, all: (k: string) => string[]): { texts: Texts; error?: string; wrong: Partial<Record<keyof Texts, string>> } {
   const t = (v: string, max: number) => visible(v).replace(/\r/g, "").trim().slice(0, max);
-  const texts: Texts = { description: t(get("description"), 4000), flow: t(get("flow"), 2040), samples: all("sample").map((s) => t(s, 1000)).filter(Boolean).slice(0, 5), confirm: t(get("confirm"), 320) };
-  if (texts.description.length < 40) return { texts, error: "What you text about: at least 40 characters." };
-  if (texts.flow.length < 40) return { texts, error: "How people agree: at least 40 characters." };
-  if (texts.samples.length < 2 || texts.samples.some((s) => s.length < 20)) return { texts, error: "Two or more examples of a text, each at least 20 characters." };
-  if (!texts.samples.some((s) => /\bSTOP\b/.test(s))) return { texts, error: "At least one example must say how to stop, like: Reply STOP to unsubscribe." };
-  if (texts.confirm.length < 20) return { texts, error: "The text that confirms it: at least 20 characters." };
-  return { texts };
+  const texts: Texts = { description: t(get("description"), TEXTS_MAX.description), flow: t(get("flow"), TEXTS_MAX.flow), samples: all("sample").map((s) => t(s, TEXTS_MAX.sample)).filter(Boolean).slice(0, 5), confirm: t(get("confirm"), TEXTS_MAX.confirm) };
+  const wrong: Partial<Record<keyof Texts, string>> = {};
+  if (texts.description.length < 40) wrong.description = "What you text about: at least 40 characters.";
+  if (texts.flow.length < 40) wrong.flow = "How people agree: at least 40 characters.";
+  if (texts.samples.length < 2 || texts.samples.some((s) => s.length < 20)) wrong.samples = "Two or more examples of a text, each at least 20 characters.";
+  else if (!texts.samples.some((s) => /\bSTOP\b/.test(s))) wrong.samples = "At least one example must say how to stop, like: Reply STOP to unsubscribe.";
+  if (texts.confirm.length < 20) wrong.confirm = "The text that confirms it: at least 20 characters.";
+  const error = wrong.description ?? wrong.flow ?? wrong.samples ?? wrong.confirm;
+  return { texts, wrong, ...(error ? { error } : {}) };
 }
 
 // ---------- The price ----------
@@ -317,7 +323,7 @@ export const cents = (usd: number) => Math.round(withMarkup(usd) * 100) / 100;
 const isFor = (route: TextingRoute) => (n: PhoneNumberRow) => n.country === "US" && n.type === route;
 const last = (l: Rec[]): Rec | undefined => l.at(-1);
 
-const EXTRA_VETTING = "Twilio says a business outside the US and Canada may get an extra check here: it can take longer, or be refused, and the carriers don't give their fees back.";
+export const EXTRA_VETTING = "Twilio says a business outside the US and Canada may get an extra check here: it can take longer, or be refused, and the carriers don't give their fees back.";
 /** For someone who has a US number and gets a toll-free one: that it is a second one, and what theirs would cost */
 function otherNumber(has: PhoneNumberRow, second: boolean, f: Pick<Facts, "kind" | "country">, env: PhoneEnv): string {
   const say = `${second ? "It is another number than" : "It is a second number, next to"} ${has.number}, which keeps its calls and still gets texts.`;

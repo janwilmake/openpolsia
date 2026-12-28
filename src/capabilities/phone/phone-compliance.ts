@@ -124,7 +124,7 @@ export async function twilioMailTo(env: PhoneEnv, row: PhoneAccountRow): Promise
 
 /** One compliance step for the company. `fields`: the step's facts; `file`:
  *  a path in the company's files (document). */
-export async function phoneCompliance(env: PhoneEnv, companyId: string, action: ComplianceAction, input: { country?: string; type?: string; fields?: unknown; file?: string; documents?: string[]; name?: string; draft?: boolean; sid?: string }) {
+export async function phoneCompliance(env: PhoneEnv, companyId: string, action: ComplianceAction, input: { country?: string; type?: string; fields?: unknown; file?: string; documents?: string[]; name?: string; draft?: boolean; sid?: string; /** The company's owner asks: the answer may hold what only they may see */ owner?: boolean; /** Serves our own hosts in-process */ self?: (request: Request) => Promise<Response> }) {
   const row = await phoneAccount(env.DB, companyId);
   if (!row || row.status === "setup" || row.status === "closed") return { error: 'Phone isn\'t on for this company: setupPhone on first.' };
   const creds = await subCreds(env, row);
@@ -148,7 +148,7 @@ export async function phoneCompliance(env: PhoneEnv, companyId: string, action: 
         return await shaken(env, row, creds, input.draft === true);
       case "a2p":
       case "campaign":
-        return await textingHelp(env, companyId, cleanFields(input.fields));
+        return await textingHelp(env, companyId, creds, cleanFields(input.fields), input.owner === true, input.self);
       case "submit":
         return await submit(env, row, creds, String(input.sid || ""));
       case "remove":
