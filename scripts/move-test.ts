@@ -206,6 +206,9 @@ const page = async (path: string, cookie = founder) => {
 };
 // What "/" serves: public/mcp.html with its shared parts (pages/landing.ts)
 const mcpHtml = withMicrosoft(landingHTML(readFileSync(join(ROOT, "public/mcp.html"), "utf8")), false);
+// firmkit.ai's: the same and one line in the footer, who runs it (landing.ts runBy)
+const firmkitHtml = withMicrosoft(landingHTML(readFileSync(join(ROOT, "public/mcp.html"), "utf8"), undefined, undefined, BRANDS.firmkit), false);
+assert.equal(firmkitHtml.replace(/\n    <p class="sf-by"[^\n]*<\/p>/, ""), mcpHtml);
 /** A page without its addresses for search engines, which name openpolsia.com
  *  on every host (site-seo.ts SEO_HOME): the canonical and hreflang links,
  *  og:url, JSON-LD urls. Any other mention of OpenPolsia is left in. */
@@ -1776,7 +1779,7 @@ await test("Firmkit: firmkit.ai serves the landing page in Firmkit (the same log
     const html = await res.text();
     // brandText's page, but for its addresses for search engines: on openpolsia.com (site-seo.ts)
     const seoBack = (h: string) => h.replace(/(<link rel="(?:canonical|alternate)"[^>]*href="|<meta property="og:url" content=")https:\/\/firmkit\.ai/g, "$1https://openpolsia.com");
-    assert.equal(html, seoBack(brandText(mcpHtml, BRANDS.firmkit)), path);
+    assert.equal(html, seoBack(brandText(firmkitHtml, BRANDS.firmkit)), path);
     assert.doesNotMatch(withoutSeoTags(html), /Open ?Polsia|Open%20Polsia|openpolsia\.com/, path);
     assert.match(html, /<title>[^<]*Firmkit[^<]*<\/title>/);
     assert.ok(html.includes('<link rel="canonical" href="https://openpolsia.com/" />'));
