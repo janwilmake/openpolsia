@@ -14,14 +14,25 @@ X bills every request of our app (https://docs.x.com/x-api/getting-started/prici
 | Alt text of an image | $0.005 | $0.0055 | with the post |
 | A DM | $0.015 | $0.0165 | the founder's approval |
 | A post read: numbers, the post a card quotes or answers | $0.005 | $0.0055, once a UTC day | the AI, or the founder |
+| ... the profile of that post's author, for the name on the card (not for numbers) | $0.010 | nothing | the same |
 | Who liked and reposted | $0.005 the post, $0.001 a person (lower bound) | $0.0055 and $0.0011, already now | the AI |
 | A new mention for the inbox | $0.005 | $0.0055 | our hourly cron |
+| ... the profile of who wrote it, for the name in the inbox | $0.010, once a UTC day a person | nothing | our hourly cron |
 | A DM event for the inbox | $0.010 | $0.011 | our hourly cron |
-| The look at a newly connected account; its X Premium, for a long text or a video | $0.010 a profile | nothing | us |
+| The look at a newly connected account; its X Premium, for a long text or a video (`GET /2/users/me`) | $0.010 a profile on the list; the console billed none of 13 (28 December 2026) | nothing | us |
 | Deleting a post | $0.005 or $0.010 (the list has both kinds) | nothing | the founder |
-| Uploading images and video; the authors and the posts X adds to a read | not on the list | nothing | with the post or read |
+| Uploading images and video | not on the list; the console billed none | nothing | with the post |
 
-Check in X's Developer Console after the first weeks: what an added author or post costs, a delete, and a profile of who liked.
+**Expansions.** Since 22 November 2026 X bills each object that a request's `expansions` add as a read of its own: a post, media, poll or place $0.005, a user $0.010 ([X's announcement](https://devcommunity.x.com/t/inform-x-api-ppu-expansions-update/279110), 23 October 2026). X's staff [answered](https://devcommunity.x.com/t/ppu-expansions-per-resource-rate-for-media-poll-place-and-owned-read-eligibility-for-get-2-users-id-tweets/279443) (28 October): each once a UTC day, as every resource; at $0.001 only in the owned reads of the account that owns the app, never for a founder's account. Fields (`tweet.fields`) are free. So:
+
+- A mention asks for its author only. Whose post it answers or quotes comes from its own fields (`in_reply_to_user_id`, the quote's link in `entities`).
+- The post a card quotes or answers asks for its author; the post that one quotes in turn asks for nothing.
+- DMs (off) ask for each chat's participants, $0.010 a person a day; to settle before they are switched on.
+- A new expansion fails `node scripts/check.mjs x-costs` until it is named there.
+
+A mention by someone new that day so costs us $0.015, and the company pays $0.0055 from the start date; at the inbox's $3 a month that can be about $8.20 at X. Open, for Jan: charge the profile too, ask no names, or carry it.
+
+Check in X's Developer Console after the first weeks: a delete, and a profile of who liked. The console's Usage page counts expansions; its Analytics page, by endpoint, doesn't.
 
 Every read uses only credit that is there and never starts a recharge of the card (a post may); an X account in two companies pays a read once a day, by the first that reads. The cron's reads cost at most $3 a month per company (`X_INBOX_MONTH_MICROS`); then the inbox's note says why and they wait: of the mentions waiting the newest 60 are read (`X_BURST`), over as many polls as the credit needs, the older ones never, and the note says so. Until the start date we pay: at most 10 posts with a link a day per person's companies, 200 for the platform.
 

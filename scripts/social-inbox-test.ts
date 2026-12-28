@@ -488,11 +488,11 @@ await test("X poll: mentions since the cursor (the first: a day), oldest first; 
   resetDay();
   xMentions = {
     data: [
-      { id: "503", text: "@acme @bob thanks!", author_id: "2", conversation_id: "500", created_at: now, referenced_tweets: [{ type: "replied_to", id: "500" }] },
-      { id: "502", text: "Look at this", author_id: "3", conversation_id: "502", created_at: now, referenced_tweets: [{ type: "quoted", id: "400" }] },
+      { id: "503", text: "@acme @bob thanks!", author_id: "2", conversation_id: "500", created_at: now, in_reply_to_user_id: XID, referenced_tweets: [{ type: "replied_to", id: "500" }] },
+      { id: "502", text: "Look at this", author_id: "3", conversation_id: "502", created_at: now, referenced_tweets: [{ type: "quoted", id: "400" }], entities: { urls: [{ expanded_url: "https://x.com/ACME/status/400" }] } },
       { id: "501", text: "what do you think @acme?", author_id: "2", conversation_id: "501", created_at: now }
     ],
-    includes: { users: [{ id: "2", username: "fan", name: "Fan" }, { id: "3", username: "critic", name: "Critic" }], tweets: [{ id: "500", author_id: XID }, { id: "400", author_id: XID }] },
+    includes: { users: [{ id: "2", username: "fan", name: "Fan" }, { id: "3", username: "critic", name: "Critic" }] },
     meta: { newest_id: "503", result_count: 3 }
   };
   seen.length = 0;
@@ -504,11 +504,13 @@ await test("X poll: mentions since the cursor (the first: a day), oldest first; 
     ["502", "mention", false, true],
     ["503", "comment", false, false]
   ]);
-  assert.equal(got[2].postRef, "500");
+  assert.deepEqual(got.map((m) => m.postRef), [null, "400", "500"], "ours, from the mention's own fields");
+  assert.deepEqual(got.map((m) => m.authorHandle), ["fan", "critic", "fan"]);
   assert.equal(res.cursor, "503");
   const u = new URL(sent(`https://api.x.com/2/users/${XID}/mentions`)[0].url);
   assert.ok(u.searchParams.get("start_time"));
   assert.equal(u.searchParams.get("max_results"), "20");
+  assert.equal(u.searchParams.get("expansions"), "author_id", "X bills each object an expansion adds: only the author's name is asked, never the post answered or quoted");
   assert.equal(q("SELECT n FROM daily_cap WHERE kind = 'x_read'")[0].n, 3, "20 reserved, 17 given back");
   await INBOX_PROVIDERS.x!.poll!(env, row, "503");
   assert.equal(new URL(sent(`https://api.x.com/2/users/${XID}/mentions`)[1].url).searchParams.get("since_id"), "503");
@@ -518,6 +520,32 @@ await test("X poll: mentions since the cursor (the first: a day), oldest first; 
   const r2: any = await INBOX_PROVIDERS.x!.poll!(env, row, "503");
   assert.deepEqual([listOf(r2).length, r2.cursor], [0, "600"]);
   xMentions = own;
+});
+
+await test("X poll: a reply to or a quote of someone else's post isn't ours; a quote without a link that says whose may be answered", async () => {
+  resetDay();
+  const keep = xMentions;
+  const quote = (id: string, url?: string) => ({ id, text: "Look", author_id: "3", created_at: now, referenced_tweets: [{ type: "quoted", id: "400" }], ...(url ? { entities: { urls: [{ expanded_url: url }] } } : {}) });
+  xMentions = {
+    data: [
+      { id: "705", text: "@bob @acme no", author_id: "3", created_at: now, in_reply_to_user_id: "2", referenced_tweets: [{ type: "replied_to", id: "500" }] },
+      quote("704", "https://x.com/i/status/400"),
+      quote("703"),
+      quote("702", "https://x.com/acme/status/401"),
+      quote("701", "https://twitter.com/bob/status/400?s=20")
+    ],
+    meta: { newest_id: "705" }
+  };
+  const row = (await accountByKey(DB, "c1", K.x))!;
+  const got = listOf(await INBOX_PROVIDERS.x!.poll!(env, row, "503"));
+  assert.deepEqual(got.map((m) => [m.externalId, m.postRef, (m.meta as any).quoted]), [
+    ["701", null, false],
+    ["702", null, true],
+    ["703", null, true],
+    ["704", null, true],
+    ["705", null, false]
+  ]);
+  xMentions = keep;
 });
 
 // ---------- The cron ----------

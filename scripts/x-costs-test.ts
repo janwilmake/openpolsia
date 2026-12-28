@@ -13,7 +13,7 @@
 //   the inbox's own: only from credit, at most $3 a month.
 // - Every page, skill and notice that names a price or the date says the code's.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { mock } from "node:test";
@@ -670,6 +670,12 @@ await test("the email about it is due 30 days before the date, and the pages nam
   const doc = readFileSync(join(ROOT, "research/notice-mailer.md"), "utf8");
   assert.equal(doc.split(`by ${due}`).length - 1, 2, `twice "by ${due}"`);
   assert.ok(readFileSync(join(ROOT, "src/capabilities/social/x-price.ts"), "utf8").includes(`by ${due}`));
+});
+
+await test("X bills what an expansion adds: only these are asked, each for a name the founder sees; a new one is a cost to decide on", () => {
+  const dir = join(ROOT, "src/capabilities/social");
+  const asked = readdirSync(dir).filter((f) => f.endsWith(".ts")).sort().flatMap((f) => [...readFileSync(join(dir, f), "utf8").matchAll(/\bexpansions["']?\s*[:=,]\s*["'`]([^"'`]*)/g)].map((m) => `${f}: ${m[1]}`));
+  assert.deepEqual(asked, ["inbox-x-dm.ts: participant_ids", "inbox-x.ts: author_id", "x-parent.ts: author_id"]);
 });
 
 // ---------- The texts ----------

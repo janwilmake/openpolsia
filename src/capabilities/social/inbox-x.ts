@@ -42,8 +42,11 @@ export const X_BURST = X_PAGES * X_PER_POLL;
 const mentionsUrl = (id: string, since: string | null, now: number, size: number, below?: string) => {
   const q = new URLSearchParams({
     max_results: String(size),
-    "tweet.fields": "author_id,created_at,conversation_id,in_reply_to_user_id,referenced_tweets",
-    expansions: "author_id,referenced_tweets.id",
+    // Fields are free, but X bills each object an expansion adds, since 22 Nov
+    // 2026 (docs/social-apps/x.md). The author, for the name, is the only one
+    // asked: whose post is answered or quoted is in the mention's own fields.
+    "tweet.fields": "author_id,created_at,conversation_id,in_reply_to_user_id,referenced_tweets,entities",
+    expansions: "author_id",
     "user.fields": "username,name"
   });
   if (since && ID.test(since)) q.set("since_id", since);
@@ -51,6 +54,16 @@ const mentionsUrl = (id: string, since: string | null, now: number, size: number
   if (below) q.set("until_id", below);
   return `${X_API.tweets.replace(/\/tweets$/, "")}/users/${encodeURIComponent(id)}/mentions?${q}`;
 };
+
+/** Whose post `id` is, by the link a quote carries in the quoting post's own
+ *  entities ("https://x.com/<handle>/status/<id>"); null: no link names it */
+function linkedHandle(t: any, id: string): string | null {
+  for (const u of Array.isArray(t?.entities?.urls) ? t.entities.urls : []) {
+    const m = /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/([A-Za-z0-9_]{1,15})\/status\/(\d+)/i.exec(String(u?.expanded_url || ""));
+    if (m && m[2] === id && m[1].toLowerCase() !== "i") return m[1];
+  }
+  return null;
+}
 
 async function readMentions(env: Env, row: AccountRow, since: string | null, size: number, below?: string, retried = false): Promise<any | null> {
   const token = await accessToken(env, row, retried);
@@ -105,7 +118,6 @@ export const xInbox: InboxProvider = {
     const day = capDay();
     const data: any[] = [];
     const users = new Map<string, any>();
-    const tweets = new Map<string, any>();
     let unpaid: string | null = null;
     let skipped: string | null = null;
     // Newest first, page after page back to the cursor (a first poll: one page of the last day)
@@ -133,7 +145,6 @@ export const xInbox: InboxProvider = {
       if (!j || j.refused) break;
       data.push(...got);
       for (const u of Array.isArray(j.includes?.users) ? j.includes.users : []) users.set(String(u?.id), u);
-      for (const t of Array.isArray(j.includes?.tweets) ? j.includes.tweets : []) tweets.set(String(t?.id), t);
       const top: string | null = rest?.t ?? (ID.test(String(j.meta?.newest_id || "")) ? String(j.meta.newest_id) : ids[0] ?? null);
       const more = !!j.meta?.next_token && !!ids.length;
       if (more && top && most > got.length) {
@@ -163,8 +174,9 @@ export const xInbox: InboxProvider = {
       const refs: any[] = Array.isArray(t.referenced_tweets) ? t.referenced_tweets : [];
       const repliedTo = refs.find((r) => r?.type === "replied_to" && ID.test(String(r.id)));
       const quoted = refs.find((r) => r?.type === "quoted" && ID.test(String(r.id)));
-      const quotesUs = !!quoted && String(tweets.get(String(quoted.id))?.author_id || "") === row.account_id;
-      const parentOurs = !!repliedTo && String(tweets.get(String(repliedTo.id))?.author_id || t.in_reply_to_user_id || "") === row.account_id;
+      const whose = quoted ? linkedHandle(t, String(quoted.id)) : null;
+      const quotesUs = !!whose && !!row.handle && whose.toLowerCase() === row.handle.toLowerCase();
+      const parentOurs = !!repliedTo && String(t.in_reply_to_user_id || "") === row.account_id;
       const u = users.get(author);
       const handle = typeof u?.username === "string" && X_HANDLE.test(u.username) ? u.username : null;
       out.push({
@@ -181,7 +193,8 @@ export const xInbox: InboxProvider = {
         body: t.text,
         url: `https://x.com/${handle || "i"}/status/${id}`,
         receivedAt: String(t.created_at || new Date().toISOString()),
-        meta: { mentioned: mentionsOnPurpose(t.text, row.handle, !!repliedTo), quoted: quotesUs }
+        // No link that says whose post it quotes: maybe ours, so an answer may be tried (X refuses it otherwise, and it costs nothing)
+        meta: { mentioned: mentionsOnPurpose(t.text, row.handle, !!repliedTo), quoted: quotesUs || (!!quoted && !whose) }
       });
     }
     // The place read up to: X's newest, also when every post read was left out
