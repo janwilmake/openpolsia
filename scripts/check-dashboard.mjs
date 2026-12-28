@@ -1355,7 +1355,8 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     const cost = html.split("<h2>Is Polsia free? What it costs</h2>")[1]?.split("</section>")[0] || "";
     check(
       "/alternatives/polsia: what Polsia costs in its own section, before the long table: plans, fees, how to cancel (the link lands on an open answer), our price, that we aren't Polsia",
-      ["$20 a month", "$50 a month", "$100 or $200 a month", "3% of each payment", "20% of the ad budget", "We are not Polsia", 'href="https://help.polsia.com/your-free-trial"', 'href="https://help.polsia.com/standard-pro-and-max-plans"', 'href="https://help.polsia.com/cancel-and-manage-billing"', 'href="https://polsia.com/terms"', 'href="#cancel"', "<b>What OpenPolsia costs:</b> Companies free.", 'href="/pricing"'].every((t) => cost.includes(t)) &&
+      ["$20 a month", "$50 a month", "$100 or $200 a month", "3% of each payment", "20% of the ad budget", ">its plans page</a> for which plan includes ads", "Polsia's help pages say free accounts get starter credits", "We are not Polsia", 'href="https://help.polsia.com/your-free-trial"', 'href="https://help.polsia.com/standard-pro-and-max-plans"', 'href="https://help.polsia.com/cancel-and-manage-billing"', 'href="https://polsia.com/terms"', 'href="#cancel"', "<b>What OpenPolsia costs:</b> Companies free.", 'href="/pricing"'].every((t) => cost.includes(t)) &&
+        html.includes('<meta name="description" content="We are not Polsia. ') &&
         html.includes('<details id="cancel" open><summary>How do I cancel my Polsia subscription?') &&
         html.indexOf("<h2>Is Polsia free? What it costs</h2>") < html.indexOf("<h2>Polsia and OpenPolsia</h2>")
     );

@@ -38,7 +38,10 @@
 //     social and domain pages.
 //   Polsia's prices alone, 28 Dec 2026 (POLSIA_COST): help.polsia.com
 //     /standard-pro-and-max-plans, /your-free-trial and
-//     /cancel-and-manage-billing, and polsia.com/terms (3.F, 4.C).
+//     /cancel-and-manage-billing, and polsia.com/terms (3.F, 4.C). polsia.com
+//     itself offers only "Request access" by phone number and "Legacy Sign
+//     In": whether new people can still start on the company builder isn't
+//     said, so the free credits are "Polsia's help pages say".
 //     No statement found on how long the company builder stays:
 //     the page says so, and repeats no rumours from competitors' blogs.
 //   This page replaced /vs/polsia (GUIDE_REDIRECTS in guides.ts); of its
@@ -174,7 +177,7 @@ export const ALTERNATIVES: Alternative[] = [
     slug: "polsia",
     name: "Polsia",
     title: "Polsia alternative: OpenPolsia. Polsia pricing next to ours",
-    description: `Is Polsia free? It starts with free credits, then costs from ${POLSIA_COST.standard} a month. Its fees, how to cancel, and OpenPolsia side by side. We are not Polsia.`,
+    description: `We are not Polsia. Is Polsia free? Its help pages say free accounts get starter credits; plans from ${POLSIA_COST.standard} a month. Fees, how to cancel, OpenPolsia compared.`,
     about: "OpenPolsia does companies: your own AI builds and runs yours, the code is open, and companies are free.",
     answer: "Since 15 December, Polsia's home page offers a personal assistant, not a company builder. OpenPolsia still does companies: your own AI builds and runs yours, the code is open, and companies are free.",
     note: "OpenPolsia started as an open-source take on the same idea. We are not Polsia.",
@@ -189,14 +192,14 @@ export const ALTERNATIVES: Alternative[] = [
     },
     costs: {
       h2: "Is Polsia free? What it costs",
-      body: `<p>You can start Polsia's company builder for free, with starter credits. After that it costs from ${POLSIA_COST.standard} a month. We are not Polsia: these are its prices, from its own pages, checked ${POLSIA_COST_CHECKED}.</p>
+      body: `<p>Polsia's help pages say free accounts get starter credits. After that, its company builder costs from ${POLSIA_COST.standard} a month. We are not Polsia: these are its prices, from its own pages, checked ${POLSIA_COST_CHECKED}.</p>
       <div class="tbl"><table><tr><th>Polsia</th><th>What it costs</th></tr>
-        <tr><td>To start</td><td>Free: ${POLSIA_FREE_START}</td></tr>
+        <tr><td>To start</td><td>Polsia says ${POLSIA_FREE_START}</td></tr>
         <tr><td>Standard</td><td>${polsiaPlans(`${POLSIA_COST.standard} a month`)}</td></tr>
         <tr><td>Pro</td><td>${polsiaPlans(`${POLSIA_COST.pro} a month`)}</td></tr>
         <tr><td>Max</td><td>${polsiaPlans(`${POLSIA_COST.max} a month`)}</td></tr>
         <tr><td>When your customers pay</td><td>${POLSIA_COST.salesFee} of each payment, plus Stripe's fees (its ${POLSIA_TERMS})</td></tr>
-        <tr><td>When you advertise</td><td>${POLSIA_COST.adsFee} of the ad budget (its ${POLSIA_TERMS})</td></tr>
+        <tr><td>When you advertise</td><td>${POLSIA_COST.adsFee} of the ad budget (its ${POLSIA_TERMS}). Check ${polsiaPlans("its plans page")} for which plan includes ads</td></tr>
         <tr><td>The new assistant</td><td>It's ${POLSIA_BETA}</td></tr>
         <tr><td>To cancel</td><td>In your Polsia account, not here: <a href="#cancel">how to cancel</a>, from ${polsiaHelp("cancel-and-manage-billing", "Polsia's help page")}</td></tr>
       </table></div>
@@ -239,7 +242,7 @@ export const ALTERNATIVES: Alternative[] = [
       ["Is Polsia shutting down?", `We found no announcement that the company builder closes. Polsia launched a new product, a personal assistant, on 15 December 2026. The company builder is still there under “Legacy Sign In”. Checked ${POLSIA_CHECKED}.`],
       ["How do I log in to Polsia's company builder?", `Not here: we are not Polsia. Go to <a href="https://polsia.com" target="_blank" rel="noopener">polsia.com</a> and choose “Legacy Sign In” at the bottom. There is no password: you get a sign-in link by email, or you use Google. The link works once, for 24 hours. From ${polsiaHelp("log-in-to-polsia", "Polsia's help page")}, checked ${POLSIA_CHECKED}.`],
       ["How do I cancel my Polsia subscription?", `Only in your Polsia account: we are not Polsia. Open the menu at the top right of your Polsia dashboard and go to billing. Cancel there, or in Stripe if it sends you there, then confirm and check the end date. You keep access until the end of the period you paid for. Some older plans can't be restored once cancelled. Polsia gives no refunds, and pausing a company doesn't stop the billing. From ${polsiaHelp("cancel-and-manage-billing", "Polsia's help page")}, checked ${POLSIA_CHECKED}. Our tip: export your code and data first.`, "cancel"],
-      ["Is Polsia free, and what does it cost?", `You can try the company builder without paying: ${POLSIA_FREE_START}. After that, ${polsiaPlans(`Standard is ${POLSIA_COST.standard} a month, Pro ${POLSIA_COST.pro} and Max ${POLSIA_COST.max}`)}. Some accounts are offered a reduced or free first month on Standard; it asks for a card and renews at the normal price. Polsia's ${POLSIA_TERMS} add a ${POLSIA_COST.salesFee} fee on customer payments (plus Stripe's fees) and ${POLSIA_COST.adsFee} on advertising. Checked ${POLSIA_COST_CHECKED}. The new assistant is ${POLSIA_BETA}.`],
+      ["Is Polsia free, and what does it cost?", `Polsia's help pages say ${POLSIA_FREE_START}. After that, ${polsiaPlans(`Standard is ${POLSIA_COST.standard} a month, Pro ${POLSIA_COST.pro} and Max ${POLSIA_COST.max}`)}. Some accounts are offered a reduced or free first month on Standard; it asks for a card and renews at the normal price. Polsia's ${POLSIA_TERMS} add a ${POLSIA_COST.salesFee} fee on customer payments (plus Stripe's fees) and ${POLSIA_COST.adsFee} on advertising. Checked ${POLSIA_COST_CHECKED}. The new assistant is ${POLSIA_BETA}.`],
       ["Can I move my Polsia company to OpenPolsia?", "A website, your files and a domain you own: yes, your AI does it with you. An app with its own server and database needs to be rewritten in part. Payments start again, in a Stripe account in your name."],
       ["Is OpenPolsia part of Polsia?", "No. OpenPolsia started as an open-source take on the same idea and is not affiliated with Polsia."],
       ["What's different?", "Your own AI does the work, in the app you already use. The code is open source (AGPL-3.0), companies are free, and every live payment change waits for your click."],
