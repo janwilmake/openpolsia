@@ -476,11 +476,35 @@ try {
     assert.match(no.failed[0]?.error, /the app wrote to the object here since its last import/);
     const all = "SELECT CAST(id AS TEXT), CAST(author_id AS TEXT) FROM messages ORDER BY id";
     for (const [id, idHere, author] of await old(READ)) {
-      await here(FIX.replace("'1234567890123456789'", `'${author}'`).replace("'42'", `'${idHere}'`));
+      await here(FIX.replaceAll("'1234567890123456789'", `'${author}'`).replace("'42'", `'${idHere}'`));
       await here(`UPDATE messages SET id = CAST('${id}' AS INTEGER) WHERE id = CAST('${idHere}' AS INTEGER)`);
     }
     assert.deepEqual((await here(all)).filter((x) => x[0] !== "77"), await old(all));
     assert.deepEqual(await here("SELECT author_id FROM messages WHERE id = 77"), [[7]], "what the app wrote is still there");
+  });
+
+  await test("the README's correction by hand works in a column of any type, and leaves a newer value of the app and one that is already right", async () => {
+    // An INTEGER column stores the rounded number as an integer, an untyped or BLOB
+    // one as a real, and near 2^63 every column does
+    const big = ["1234567890123456789", "-1234567890123456789", "9007199254740993", "9223372036854775807", "-9223372036854775807"];
+    const all = "SELECT id, typeof(author_id), CAST(author_id AS TEXT) FROM messages ORDER BY id";
+    const fix = (id: number, author: string) => here(FIX.replaceAll("'1234567890123456789'", `'${author}'`).replace("'42'", `'${id}'`));
+    for (const type of ["INTEGER", "BIGINT", "NUMERIC", "", "BLOB"]) {
+      await only(`CREATE TABLE messages (id INTEGER PRIMARY KEY, author_id ${type})`, ...big.map((v, i) => `INSERT INTO messages VALUES (${i + 1}, ${v})`), "INSERT INTO messages VALUES (42, 1234567890123456789), (43, 1234567890123456789), (44, 1234567890123456789)");
+      assert.deepEqual((await importD1("OLDDB", "DB2", { replace: true, kit: "1.5.0", before: true })).failed, [], type);
+      const right = await old(all);
+      const rounded = await here(all);
+      for (let i = 0; i < right.length; i++) assert.notDeepEqual(rounded[i], right[i], `${type} ${right[i]}: rounded by 1.5`);
+      // The app wrote since: a small number, and a large one next to the old value
+      await here("UPDATE messages SET author_id = 7 WHERE id = 42");
+      await here("UPDATE messages SET author_id = CAST('1234567890123456790' AS INTEGER) WHERE id = 43");
+      const kept = (await here(all)).filter((x) => x[0] === 42 || x[0] === 43);
+      for (const [id, , author] of right) await fix(id, author);
+      const want = right.map((x) => kept.find((k) => k[0] === x[0]) ?? x);
+      assert.deepEqual(await here(all), want, type);
+      for (const [id, , author] of right) await fix(id, author);
+      assert.deepEqual(await here(all), want, `${type}: a second time changes nothing`);
+    }
   });
 
   await test("an app that writes while an import runs keeps what it wrote: a large number put in, a row deleted, a table changed; the import says what couldn't be compared; a rounded number alone is still found and removed", async () => {

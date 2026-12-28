@@ -122,14 +122,16 @@ SELECT COUNT(*) FROM messages WHERE typeof(author_id) IN ('integer', 'real') AND
 **Otherwise, import it again:**
 
 1. Deploy the app on Firmkit again (for production also `promoteApp`). If you skip this, the import refuses and says so; nothing is lost.
-2. On the old worker: `npm i firmkit-move@latest`. If you removed the kit after the switch, do steps 1 to 3 at the top again (the token, the wiring, the secrets). A token also expires after 2 days.
-3. **Before you deploy the old worker, change its wrangler config.** Otherwise it takes your domain back from Firmkit, and its crons run again next to the new app's:
+2. **First change the old worker's wrangler config, before anything is deployed.** Otherwise the next deploy takes your domain back from Firmkit, and its crons run again next to the new app's:
    - remove `routes`, `route` and any `custom_domain`;
    - set `workers_dev = true`;
    - set `crons = []` under `[triggers]` (don't just leave the line out: the old ones can stay).
 
-   Then `npx wrangler deploy --var FIRMKIT_FREEZE:1`. `exportUrl` is now its `workers.dev` address, and the token must name that host.
-4. `importAppData` as before, with `"onlyChanged": true`. The objects and databases with such numbers are copied again, and those that didn't change are left alone. Count again: the hits are still there (the numbers are that large), but now exact.
+   Does the config have `[env.<name>]` sections? Each can have its own `routes`, `workers_dev` and `[env.<name>.triggers]`, and those win over the ones at the top. Make the same changes in the section you deploy, and pass `--env <name>` to every wrangler command here. The worker of a section is called `<worker>-<name>`, unless the section has a `name` of its own, and so is its `workers.dev` host.
+3. On the old worker: `npm i firmkit-move@latest` (or a new copy of the file). Then steps 1 and 2 at the top, with the `workers.dev` host in the token; **don't deploy yet**. The token is needed again also when the kit is still wired in: the old one expired after 2 days, or names your domain.
+4. `npx wrangler deploy --var FIRMKIT_FREEZE:1`. The `workers.dev` address that it prints is the `exportUrl` now. If its host isn't the one in the token, do step 1 at the top again with this host.
+5. Hand over the worker's secrets (see Secrets below), only if the app on Firmkit still misses one.
+6. `importAppData` as before, with `"onlyChanged": true`. The objects and databases with such numbers are copied again, and those that didn't change are left alone. Count again: the hits are still there (the numbers are that large), but now exact.
 
 **By hand**, when the app has written to the data: read the right values from the old database (`npx wrangler d1 execute`, or a query in the object's class), as text and with the key:
 
@@ -140,8 +142,10 @@ SELECT CAST(id AS TEXT) AS id, CAST(CAST(CAST(id AS REAL) AS INTEGER) AS TEXT) A
 and correct them on Firmkit, row by row:
 
 ```sql
-UPDATE messages SET author_id = CAST('1234567890123456789' AS INTEGER) WHERE id = CAST('42' AS INTEGER)
+UPDATE messages SET author_id = CAST('1234567890123456789' AS INTEGER) WHERE id = CAST('42' AS INTEGER) AND author_id = CAST(CAST('1234567890123456789' AS INTEGER) AS REAL)
 ```
+
+The last condition is the right value, rounded the way the old import did it. It works for a column of any type. No row changed? Then the number there isn't the rounded one: the app wrote a newer value, or it is already right. Leave it.
 
 **Is the key itself such a number?** Then it was rounded too, and the right key finds nothing on Firmkit. Find the row by `id_here` (what the key became) and set the right key as well, also in the tables that refer to it. Take a restore point or a copy first, and correct a few rows before you do them all.
 
