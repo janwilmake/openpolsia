@@ -43,17 +43,30 @@ gpt-live-1.2 is $0.05 a minute by the second, at least 15 seconds a session; gpt
 Two Worker secrets, both needed, effective at once and without a deploy:
 
 - `OPENAI_VOICE_KEY`: a key of an OpenAI project of its own, with a budget and only the Live and Responses models. Piped, never shown: `op read "op://<vault>/Firmkit OpenAI live voice/credential" | npx wrangler secret put OPENAI_VOICE_KEY`.
-- `PHONE_AI_COMPANIES`: company ids with commas, or `*` for everyone. Taking it away starts no new AI calls; new calls then ring or go to voicemail. **Calls an AI has at that moment go on** to their end, at most their longest time (10 minutes by default, 60 at most).
+- `PHONE_AI_COMPANIES`: `*` for every company whose owner turned it on, and company ids (with commas) that have it without that: **only our own**. Both: `<our id>,*`. Never a customer's id: their owner has to say yes themselves (below). Empty: nobody, whatever they turned on. Taking it away starts no new AI calls; new calls then ring or go to voicemail. **Calls an AI has at that moment go on** to their end, at most their longest time (10 minutes by default, 60 at most).
 
 The order of a release, of switching it on and of going back: `phone.md`, "The AI: release, switch on, go back".
 
-The recipe files are only at /mcp/latest until then (`UNRELEASED_SKILL_FILES`), and SKILL.md does not name them yet.
+The recipe files are only at /mcp/latest until then (`UNRELEASED_SKILL_FILES`), and SKILL.md names ai.md only there.
 
-Before anyone but our own companies: OpenAI as a sub-processor announced 30 days ahead (`subprocessor-list.ts`, row `openai-voice`), its DPA signed (then `dpa: true`), and the privacy text and terms changed. Until the DPA, a company with the customer-data switch on gets no AI.
+## The owner turns it on
+
+Jan, 28 December 2026: everyone, opt-in; who opts in agrees to OpenAI as sub-processor, so no email to all users and no 30 days' wait. The page is `/phone/ai?company=<id>` (`phone-ai-page.ts`): the owner's sign-in, and their passkey for this company alone. `phoneStatus` gives the link; the founder's AI can't do it. Each yes is a row in `phone_ai_optin` (who, when, the text word for word, the versions of the terms and the DPA), kept as long as the DPA's acceptance. The gate (`phone-ai-gate.ts`) is asked for every call, and again when its sound connects.
+
+- Off: one click there, no passkey. No new call gets an AI; one that runs goes on to its end.
+- A new owner: off, also when the company comes back later. A phone moved to another company of the same owner: the yes goes along.
+- Nobody can turn it on before the terms version with it (`phone-ai-terms.ts`) is in force and published.
+- OpenAI's DPA is signed by both since 28 December 2026 (`dpa: true`), so it also works with the customer-data switch on.
+
+## OpenAI's limit
+
+One key, one project, one hard limit a month for all companies (50 dollars on 28 December 2026: about 950 minutes). At the limit OpenAI refuses every company. Then an incoming call rings the founder or goes to voicemail, also when it happens in the middle of a call; the AI calls nobody for ten minutes after each refusal (`aiReady`), and a person who had just picked up hears `sorry` and the founder gets an email. We are mailed at 50% and 80% of the limit (`PHONE_AI_MONTH_USD`, a secret or variable, 50 without it: change it together with the limit at OpenAI), and when OpenAI refused calls in the last half hour.
+
+What to set: a limit of twice what the last 30 days cost, at least 200 dollars once `*` is on. One company can use at most 80% of its daily cap (10 dollars by default, so 8 dollars or about 145 minutes a day), so 200 dollars is 25 company-days at the most. The wallet pays first: a session holds its longest cost before it starts.
 
 ## What OpenAI keeps (docs read 27 December 2026)
 
-- **The voice** (`/v1/live/sessions`): `store: false` is sent with every session, so no recording is stored. Abuse monitoring logs: up to 30 days ("Data controls in the OpenAI platform").
+- **The voice** (`/v1/live/sessions`): `store: false` is sent with every session, so no recording is stored. Abuse monitoring logs: up to 30 days ("Data controls in the OpenAI platform"). OpenAI Support, 28 December 2026: generally up to 30 days, with exceptions; not confirmed for the model below. So our pages say "generally up to 30 days, it says, with exceptions, so it can be longer", and no page promises 30 days.
 - **The model that uses the tools** (gpt-6-luna, inside the session): there is no `store` setting. The API reference and OpenAI's own SDK type (`ResponsesDelegationConfig`) don't have it, and the data residency page says only that "Delegated backend models and tools have their own data controls". The Responses API itself stores a response 30 days when `store` is left out. So the docs don't say whether these are stored.
 - To ask OpenAI: "In a /v1/live/sessions session with store: false and Responses delegation, are the delegated responses stored as application state (as /v1/responses does by default), and if so, how do we turn that off?"
 - Until they answer: Zero Data Retention for this project settles it for both (it needs OpenAI's approval). The other way is client delegation, where our Worker calls /v1/responses itself with `store: false`: more code, and slower tools.

@@ -51,6 +51,8 @@ export const RETENTION: readonly Keep[] = [
   { table: "mail_record_step", column: "updated_at", type: "day", keepMs: MAIL_RECORD.keepDays * DAY },
   // A deleted company's DPA acceptances after 7 years (company-dpa.ts)
   { table: "company_dpa", column: "deleted_at", type: "iso", keepMs: DPA_KEPT_DAYS * DAY },
+  // ... and its owner's yes to AI on the phone (phone-ai-optin.ts)
+  { table: "phone_ai_optin", column: "deleted_at", type: "iso", keepMs: DPA_KEPT_DAYS * DAY },
   // Social account choices nobody made, past their time (social-retention.ts; LinkedIn's: social.ts, its token revoked first)
   { table: "social_page_choice", column: "expires_at", type: "ms", keepMs: 0, where: "network != 'linkedin_page'" },
   // Social connect links, sign-in states and invites (social.ts)

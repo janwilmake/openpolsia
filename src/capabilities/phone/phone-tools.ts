@@ -5,6 +5,8 @@ import { z } from "zod/v4";
 import type { ToolContext } from "../../mcp/tools/context";
 import { MICROS, money } from "../payments/wallet";
 import { assignNumber, buyNumber, closePhone, enablePhone, phoneAccount, phoneView, rotateAppKey, searchNumbers, liveNumbers, setDailyCap, PHONE, PHONE_MARKUP_BPS, type PhoneEnv } from "./phone";
+import type { Env } from "../../platform/types";
+import { phoneAiLine } from "./phone-ai-optin";
 import { phoneCompliance, COMPLIANCE_ACTIONS } from "./phone-compliance";
 import { formatPhone } from "./phone-format";
 import { waitForAct, type LastingAct } from "../../mcp/confirmed-act";
@@ -96,7 +98,8 @@ export function phoneTools(ctx: ToolContext) {
           if (!(await closePhone(e, ctx.companyId, "closed by the founder"))) return { error: "Twilio didn't close it; try again." };
           ctx.onDataChange?.("phone");
         }
-        return { ...(await phoneView(e, ctx.companyId)), apps: ctx.apps?.phoneApps() ?? [] };
+        const ai = atLatest(ctx.mcp) ? await phoneAiLine(e as unknown as Env, ctx.companyId) : null;
+        return { ...(await phoneView(e, ctx.companyId)), ...(ai ? { ai } : {}), apps: ctx.apps?.phoneApps() ?? [] };
       }
     }),
 

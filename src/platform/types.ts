@@ -259,11 +259,16 @@ export interface Env {
   /** Secret: OpenAI's key for the AI voice on the phone (phone-ai.ts), of a
    *  project with only that. Apps never get it. Unset: no AI on the phone. */
   OPENAI_VOICE_KEY?: string;
-  /** Who may have an AI on the phone: company ids (comma-separated), or "*"
-   *  for every company. Unset or empty: nobody. Set as a secret, so opening
-   *  it, or stopping it for everybody, needs no deploy (calls that an AI
-   *  has then go on to their end). */
+  /** Who may have an AI on the phone (phone-ai-gate.ts): "*" for every
+   *  company whose owner turned it on (/phone/ai), and company ids that have
+   *  it without that: only our own. Both: "<id>,*". Unset or empty: nobody.
+   *  Set as a secret, so opening it, or stopping it for everybody, needs no
+   *  deploy (calls that an AI has then go on to their end). */
   PHONE_AI_COMPANIES?: string;
+  /** The month's hard limit in USD on OPENAI_VOICE_KEY's project at OpenAI, all
+   *  companies together (default 50): we are mailed at half and at 80% of it
+   *  (phone-ai.ts tellUs). Set it when the limit there changes. */
+  PHONE_AI_MONTH_USD?: string;
   /** Another live voice model than phone-ai.ts AI_VOICE_MODEL, at the same price */
   PHONE_AI_MODEL?: string;
   /** WhatsApp per company (whatsapp.ts, docs/whatsapp-tech-provider.md),

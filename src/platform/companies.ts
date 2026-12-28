@@ -2,6 +2,7 @@
 // trash (company-trash.ts: what deleteCompany does), and with the account.
 import { late } from "../late";
 import { retireDpa } from "./company-dpa";
+import { retirePhoneAi } from "../capabilities/phone/phone-ai-gate";
 import { endPayer } from "../capabilities/payments/payer";
 import { forgetCompanyParents } from "./company-tree";
 import { endCompanyAds } from "../capabilities/ads/ads";
@@ -235,6 +236,8 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   await forgetAudit(env.DB, companyId).catch((e) => console.log("audit forget on company delete failed", String(e).slice(0, 120)));
   // ... its DPA acceptances stay 7 years, proof of the contract (company-dpa.ts)
   await retireDpa(env.DB, companyId).catch((e) => console.log("dpa retire on company delete failed", String(e).slice(0, 120)));
+  // ... and so does its owner's yes to AI on the phone (phone-ai-optin.ts)
+  await retirePhoneAi(env.DB, companyId).catch((e) => console.log("phone ai retire on company delete failed", String(e).slice(0, 120)));
   // (who was told about its old sign-up forms, 18 Dec: old_form_company, unused since 24 Dec until it is dropped)
   await env.DB.prepare(`DELETE FROM old_form_company WHERE company_id = ?`).bind(companyId).run().catch((e) => console.log("old forms forget on company delete failed", String(e).slice(0, 120)));
   // (the older weekly review's state, ended 24 Dec: weekly_review, until it is dropped)

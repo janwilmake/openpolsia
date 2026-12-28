@@ -23,9 +23,9 @@
 // stops at a part of the caps (PHONE_AI.capShare): calls without it go on. One
 // that broke off with our server is charged by phoneAiTick from its last beat.
 //
-// Who may: PHONE_AI_COMPANIES (types.ts), one setting: nobody without it,
-// the companies it names, or "*". Taking it or the key away starts no new
-// ones; calls an AI has then go on to their end (at most their longest time).
+// Who may: companies whose owner turned it on (phone-ai-optin.ts), while our
+// own setting PHONE_AI_COMPANIES (types.ts) is "*". Taking that, the owner's
+// yes or the key away starts no new ones; calls an AI has then go on to their end (at most their longest time).
 import { requireDpaStrict } from "../../platform/subprocessors";
 import { outsideEuRefusalStrict } from "../../platform/outside-eu";
 import type { Env } from "../../platform/types";
@@ -34,6 +34,8 @@ import { aiToday, capReached, monthCharged, phoneAccount, phoneAccountBySid, pri
 import { MIN_BILLED_SECONDS, runCall, type AiSettings, type AiTool, type Outcome, type Socket, type Used } from "./phone-ai-relay";
 import { deliverPhoneRequest, type Delivered, type PhoneDelivery } from "./phone-deliver";
 import { reserveDailyLimit } from "../../platform/caps";
+import { phoneAiOff } from "./phone-ai-gate";
+import { alertOwner } from "../../platform/owner-alert";
 import { same, twilioSignature } from "./twilio";
 
 /** An app gives the call to an AI with TwiML that begins with what it asks for
@@ -94,8 +96,18 @@ export const PHONE_AI = {
   openMs: 3 * 60_000,
   /** No beat for this long: our server is gone */
   goneMs: 90_000,
-  keepDays: 90
+  keepDays: 90,
+  /** The month's hard limit at OpenAI, all companies together (PHONE_AI_MONTH_USD
+   *  changes it), and the parts of it at which we are mailed */
+  monthUsd: 50,
+  tellAt: [0.8, 0.5],
+  /** OpenAI refused the last call this recently: nobody is rung for an AI */
+  downMs: 10 * 60_000
 } as const;
+/** The relay's reasons (phone-ai-relay.ts) when OpenAI takes nobody's calls:
+ *  our limit there is reached, the key, or it is down. Not one that an app can
+ *  cause for the others, like a voice that doesn't exist */
+const REFUSED = `COALESCE(reason LIKE 'the voice couldn_t be reached' OR (reason LIKE 'the voice refused%' AND (reason LIKE '%quota%' OR reason LIKE '%billing%' OR reason LIKE '%rate_limit%' OR reason LIKE '%api_key%')), 0)`;
 
 const STREAM_HOSTS = "https://api.openai.com/v1/live/sessions";
 
@@ -105,13 +117,6 @@ export function aiCost(u: Used): number {
   return priceMicros(usd);
 }
 const holdFor = (seconds: number) => priceMicros((seconds / 60) * AI_PRICE.voiceMinute + PHONE_AI.backendUsd);
-
-/** May this company have an AI on the phone now? */
-export function phoneAiOpen(env: Pick<Env, "OPENAI_VOICE_KEY" | "PHONE_AI_COMPANIES">, companyId: string): boolean {
-  if (!env.OPENAI_VOICE_KEY || !companyId) return false;
-  const who = (env.PHONE_AI_COMPANIES || "").split(",").map((s) => s.trim());
-  return who.includes("*") || who.includes(companyId);
-}
 
 // ---------- What the app asks for ----------
 
@@ -220,7 +225,8 @@ async function twilioToday(env: Env, row: PhoneAccountRow): Promise<{ all: numbe
 /** What an AI call of this company may cost now, or why there is none */
 async function room(env: Env, row: PhoneAccountRow, maxSeconds: number, now: number): Promise<{ seconds: number; hold: number; walletMost: number; dayMost: number } | { why: string }> {
   const companyId = row.company_id;
-  if (!phoneAiOpen(env, companyId)) return { why: "not available for this company" };
+  const off = await phoneAiOff(env, companyId);
+  if (off) return { why: off };
   if (row.status !== "active") return { why: "the phone is paused" };
   const [noDpa, eu, wallet, held, today, month, cap, twilio] = await Promise.all([
     requireDpaStrict(env.DB, companyId, "openai-voice"),
@@ -289,7 +295,9 @@ export async function aiReady(url: string, env: Env, props: { companyId?: string
     if ("why" in may) why = may.why;
     else {
       const n = await env.DB.prepare(`SELECT COUNT(*) AS every, COALESCE(SUM(company_id = ?), 0) AS own FROM phone_ai_session WHERE ${OPEN}`).bind(companyId).first<{ every: number; own: number }>();
+      const last = await env.DB.prepare(`SELECT ${REFUSED} AS refused FROM phone_ai_session WHERE created_at >= ? AND outcome IS NOT NULL ORDER BY created_at DESC LIMIT 1`).bind(now - PHONE_AI.downMs).first<{ refused: number }>();
       if (!n || n.own >= atOnce || n.every >= PHONE_AI.maxEverywhere) why = "other AI calls are running";
+      else if (last?.refused) why = "the AI can't be reached at the moment, try again in ten minutes";
     }
   } catch (e) {
     console.error("phone ai: ready", companyId, String((e as Error)?.message || e).slice(0, 200));
@@ -400,7 +408,7 @@ export async function aiStream(request: Request, env: Env, waitUntil: (p: Promis
   const row = await phoneAccountBySid(env.DB, s.account_sid);
   const token = row ? await subAuthToken(env as PhoneEnv, row) : null;
   if (!row || !token || !(await signedStream(token, request))) return no(403);
-  if (row.status !== "active" || !phoneAiOpen(env, s.company_id)) return no(403);
+  if (row.status !== "active" || (await phoneAiOff(env, s.company_id))) return no(403);
   // Once: whoever is first has it
   const took = await env.DB.prepare(`UPDATE phone_ai_session SET state = 'live', settings = NULL, beat_at = ? WHERE id = ? AND state = 'open'`).bind(Date.now(), s.id).run();
   if (!took.meta?.changes || !s.settings) return no(409);
@@ -518,6 +526,41 @@ async function charge(env: Env, s: Pick<SessionRow, "id" | "user_id" | "company_
   await env.DB.prepare(`UPDATE phone_ai_session SET state = 'charged' WHERE id = ? AND state = 'ended'`).bind(s.id).run();
 }
 
+/** One key and one limit at OpenAI for all companies: when it is reached every
+ *  AI stops, and calls ring or go to voicemail. So we are mailed before that,
+ *  and when OpenAI refuses calls. */
+async function tellUs(env: Env, now: number): Promise<void> {
+  const month = new Date(now).toISOString().slice(0, 7);
+  const recent = now - 30 * 60_000;
+  const r = await env.DB.prepare(
+    `SELECT COALESCE(SUM(CASE WHEN created_at >= ?1 THEN cost_micros END), 0) AS micros, COALESCE(SUM(created_at >= ?2 AND ${REFUSED}), 0) AS refused FROM phone_ai_session WHERE created_at >= MIN(?1, ?2)`
+  )
+    .bind(Date.parse(`${month}-01T00:00:00Z`), recent)
+    .first<{ micros: number; refused: number }>();
+  if (!r) return;
+  const limit = Number(env.PHONE_AI_MONTH_USD) > 0 ? Number(env.PHONE_AI_MONTH_USD) : PHONE_AI.monthUsd;
+  // What we charged, less our mark-up: what OpenAI counts
+  const spent = r.micros / priceMicros(1);
+  const part = PHONE_AI.tellAt.find((p) => spent >= limit * p);
+  if (part) {
+    await alertOwner(
+      env,
+      `phone_ai_month:${month}:${limit}:${part}`,
+      `AI on the phone: $${spent.toFixed(2)} of $${limit} at OpenAI this month`,
+      `<p>The AI calls of all companies together cost $${spent.toFixed(2)} at OpenAI in ${month}. At $${limit} OpenAI refuses every company's calls until next month; they then ring or go to voicemail.</p><p>Raise the limit of the project at OpenAI, then set PHONE_AI_MONTH_USD to the same.</p>`,
+      40 * 86_400_000
+    );
+  }
+  if (r.refused) {
+    await alertOwner(
+      env,
+      "phone_ai_refused",
+      "AI on the phone: OpenAI refuses calls",
+      `<p>OpenAI didn't take ${r.refused} AI call${r.refused === 1 ? "" : "s"} in the last half hour. Incoming calls rang on or went to voicemail; the AI calls nobody for ten minutes after each.</p><p>Look at the limit and the key of the project at OpenAI, and in the logs for "phone ai: no voice". To stop the AI for everybody: empty PHONE_AI_COMPANIES.</p>`
+    );
+  }
+}
+
 /** Every 15 minutes (worker.ts): sessions whose stream never came, calls that
  *  broke off with our server (charged to their last beat, the app told), and
  *  charges that failed. */
@@ -542,6 +585,7 @@ export async function phoneAiTick(env: Env, now = Date.now()): Promise<number> {
       });
     }
     for (const s of await list(`state = 'ended'`)) await charge(env, s, now);
+    await tellUs(env, now).catch((e) => console.error("phone ai: the month's cost not read", String(e).slice(0, 120)));
     await env.DB.prepare(`DELETE FROM phone_ai_session WHERE state = 'charged' AND created_at < ?`).bind(now - PHONE_AI.keepDays * 86_400_000).run();
   } catch (e) {
     // Before migration 0211

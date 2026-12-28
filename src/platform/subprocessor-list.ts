@@ -5,12 +5,14 @@
 // updateCompany), and why one without a DPA stays on. In the page's order.
 // A new processor, or a new use: a row with listedFrom null, the 30 days'
 // notice by email (dpa.html §5), then listedFrom = the day it takes effect.
+// Only one that a company's owner turns on themselves needs no notice.
 // Separate controllers (controller: true; sign-in, Google's APIs, the ad
 // networks, the registrar) are on the same list for the switch, but not our
 // sub-processors: the page shows them apart, under CONTROLLERS_HEADING.
 // Not here at all: models Cloudflare hosts itself on Workers AI (Deepgram's
 // included: Cloudflare runs them on its own infrastructure, under its DPA) and the social networks a company
 // connects with its own accounts (subprocessors.ts).
+import { PHONE_AI_TERMS } from "./phone-ai-terms";
 import { AI_MAKERS_FROM, PROCESSORS, type SubprocessorId } from "./subprocessors";
 
 interface Detail {
@@ -63,8 +65,8 @@ const DETAILS: readonly Detail[] = [
   // Before it is on again: the DPA signed, a day here, 30 days' notice. It connects through proxy providers, also outside the EU
   { id: "unipile", row: "unipile", uses: "Only for LinkedIn and Instagram accounts connected through it: the account's session, its messages, comments and posts. Unipile connects through proxy providers, also outside the EU", region: "France; proxies also outside the EU", listedFrom: null, off: "LinkedIn and Instagram through Unipile: inbox, messages, comments, posts" },
   { id: "whatsapp", row: "whatsapp", uses: "WhatsApp messages, when a company turns WhatsApp on", region: "US", listedFrom: NOTICED, off: "WhatsApp" },
-  // Not announced yet: before PHONE_AI_COMPANIES names a company that isn't ours, the DPA signed, a day here, 30 days' notice
-  { id: "openai-voice", row: "openai-voice", uses: "Only when a company lets an AI answer or make phone calls: the sound of those calls, what is said, and what the company's app tells the AI. OpenAI doesn't train its models with it and keeps it at most 30 days, to look into abuse", region: "US", listedFrom: null, off: "An AI that answers or makes phone calls" },
+  // No 30 days' notice: only for companies whose owner turned it on (phone-ai-optin.ts), which is their permission (dpa.html section 5)
+  { id: "openai-voice", row: "openai-voice", uses: "Only for companies that turned on AI on the phone: the sound of the calls an AI answers or makes, what is said, and what the company's phone app tells the AI. Through our own account at OpenAI, which doesn't train its models with it. To look into abuse OpenAI may keep it for a while: generally up to 30 days, it says, with exceptions, so it can be longer", region: "US", listedFrom: PHONE_AI_TERMS.effectiveAt.slice(0, 10), off: "An AI that answers or makes phone calls" },
   // ----- Separate controllers (Jan, 15 Dec 2026): not our sub-processors; each decides on the data under its own
   // terms. Listed apart on the page. The switch still turns off those with an `off` (unchanged) -----
   { id: "cloudflare-registrar", row: "cloudflare-registrar", controller: true, uses: "Domains bought here: the registrant's contact details, under the registrar's and the registry's own terms", region: "US; the registry's country", listedFrom: LISTED, off: null, stays: "the registrant's own details, not its customers' data" },

@@ -107,7 +107,15 @@ Release (nothing changes for callers):
 2. The platform's code, with `PHONE_AI_COMPANIES` empty: no AI for anyone.
 3. The recipe. Its files are only at /mcp/latest.
 
-Switch on, one company at a time:
+Open it to every company whose owner turns it on (`phone-ai.md`, "The owner turns it on"):
+
+1. Migration 0217, then the code, with the date of the terms set (`notice-mailer.md`, 2027-02-01-i).
+2. Publish the terms. Until then the page says "not available yet".
+3. The limit at OpenAI, and `PHONE_AI_MONTH_USD` to the same.
+4. `PHONE_AI_COMPANIES` from `<our id>` to `<our id>,*`. Our own number notices nothing of all four steps.
+5. A company of ours that isn't in the list by its id: turn it on on the page, call, turn it off, call again.
+
+Our own company, by its id:
 
 1. `OPENAI_VOICE_KEY` (once), then the company's id in `PHONE_AI_COMPANIES`.
 2. The company's app with ai.js, on the preview first, then live with `answer` as wanted. **For Firmkit's own number** its settings must match our privacy text ("Calls with us"):

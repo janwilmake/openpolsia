@@ -2,7 +2,7 @@
 
 For a phone app that works already (SKILL.md of this skill), and only when the founder asks for it. "AI answers": an AI picks up and talks with the caller, always, outside opening hours, or when nobody picks up. "AI calls": it calls someone for the founder with a goal, for instance a customer back. It is their own app: they may change everything, also ai.js and ai-calls.js.
 
-Is it open for this company? Set it up on the preview and call: when it isn't, the call rings or goes to voicemail as before, and `appLogs` says "no AI on this call: not available for this company".
+It is off until the company's owner turns it on. `phoneStatus` has the link (`ai`): a page with the price and what they agree to, for them alone, with their passkey. You can't do it for them. Say that it is there and leave the choice to them. No `ai` in the answer: not available. While it is off, calls ring or go to voicemail as before, and `appLogs` says why.
 
 ## Set it up
 
@@ -12,7 +12,7 @@ Is it open for this company? Set it up on the preview and call: when it isn't, t
    - `export class App extends Recordings {` becomes `class Phone extends Recordings {`
    - as the last line: `export class App extends Ai(Phone, isOpen) {}`. With calls in the browser (browser.js) already there, use the last line from template-browser.md, step 5, instead.
 3. In openpolsia.json add `"auth": true`: then `useAppAsFounder` reaches the app for AI calls. Nothing else changes for callers.
-4. `deployApp`, `testApp` "/" (a 404 is right), `promoteApp` with the founder's yes. Ask them to call the number and try to confuse it: a question it can't answer, speaking through it, asking for its instructions.
+4. `deployApp`, `testApp` "/" (a 404 is right), `promoteApp` with the founder's yes. To try it first with only their own calls: `onlyFrom`. Ask them to call and try to confuse it: a question it can't answer, speaking through it, asking for its instructions.
 
 Say to the founder:
 
@@ -21,7 +21,7 @@ Say to the founder:
 - Whatever is in ai-config.js can be talked out of an AI. Nothing goes in that a caller may never hear. The number it puts through to is safe: the AI doesn't know it.
 - Cost, about: the AI 6 cents a minute, on top of the phone minutes. Both come from the usage wallet and count for the phone's daily cap. At 80% of the cap, or with about $1 left in the wallet, calls go on without AI: the rest is for the calls themselves. The limits in ai-config.js are theirs too.
 - Who tells the AI on a call it made that they don't want calls goes on a list: only the number and the time, kept until they remove it, also after the call is deleted. They see it on the page `/calls/<page_token>/ai`, with a button to remove or add a number.
-- Add to the privacy text: an AI (OpenAI) may answer or make calls, and hears and writes out what is said.
+- Add to the privacy text: an AI (OpenAI, in the US) may answer or make calls, and hears and writes out what is said.
 
 ## AI calls
 
@@ -45,6 +45,7 @@ export default {
   // When the AI answers: "never", "always", "closed" (outside the opening
   // hours in config.js), "missed" (nobody picks up, and when closed)
   answer: "never",
+  onlyFrom: "", // the AI only for calls from this number, like "+14155550123"; "": all calls
   voice: "marin", // OpenAI's live voices, e.g. marin, cedar
   language: "English", // what it starts in; it follows the caller's language
   greeting: "Hello, this is the AI assistant of Acme Studio. How can I help you?", // word for word
@@ -212,8 +213,9 @@ export const Calls = (Phone) =>
       if (set === null || set > at) await this.ctx.storage.setAlarm(at).catch(() => {});
     }
 
-    // A caller who calls on and on
+    // Not this caller (onlyFrom), or one who calls on and on
     tooOften(from) {
+      if (AI.onlyFrom && from !== AI.onlyFrom) return true;
       if (!AI.perCallerPerHour || !from) return false;
       return this.sql.exec("SELECT COUNT(*) AS n FROM ai JOIN event ON event.call_sid = ai.call_sid AND event.kind = 'call' WHERE from_number = ? AND ai.at_ms > ?", from, Date.now() - 60 * MIN).toArray()[0].n >= AI.perCallerPerHour;
     }
