@@ -227,6 +227,9 @@ export interface MoveOutPlan {
   payments: boolean;
   email: boolean;
   auth: boolean;
+  /** Large objects of the app's own classes on an older runtime, whose copy
+   *  may stop (app-move-steps.ts olderCopy): deployed again first, it won't */
+  deployFirst: MoveObject[];
   /** Turned off by the founder: it moves turned off */
   off: boolean;
   /** Repos of this company that mirror the app's folder (they stay) */

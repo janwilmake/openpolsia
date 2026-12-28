@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { Miniflare } from "miniflare";
 import { RUNTIME_VERSION } from "../src/capabilities/hosting/app-runtime";
-import { MOVE_COUNTS_OP, MOVE_EXPORT_OP, D1_CLASS, KV_CLASS } from "../src/capabilities/hosting/runtime-api";
+import { MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, D1_CLASS, KV_CLASS } from "../src/capabilities/hosting/runtime-api";
 import { STORE_RUNTIME } from "../src/capabilities/hosting/app-stores";
 import { RUNTIMES, runtimeOrder } from "../src/capabilities/hosting/runtimes/index";
 
@@ -52,6 +52,7 @@ import { objectRequest } from "./src/capabilities/hosting/app-move-steps";
 import { sandboxBindings, withBindings } from "./src/capabilities/hosting/app-serve";
 import { D1_CLASS, KV_CLASS, QUEUE_CLASS, WRAPPER_MODULE, TIMING_HEADER } from "./src/capabilities/hosting/app-runtime";
 import { RUNTIMES } from "./src/capabilities/hosting/runtimes/index";
+import { STORE_RUNTIME } from "./src/capabilities/hosting/app-stores";
 export { AppHost, AppObjects };
 export class AppGateway extends WorkerEntrypoint { fetch() { return new Response("no", { status: 403 }); } }
 
@@ -60,6 +61,9 @@ const classes = [D1_CLASS, KV_CLASS, QUEUE_CLASS, "Room"];
  *  next to the one before */
 const REG = RUNTIMES.builds;
 REG.other = REG[RUNTIMES.current];
+/** runtime "r44-own": r44 as it is, its stores not on STORE_RUNTIME's (the
+ *  platform rolled back) */
+for (const r of Object.keys(STORE_RUNTIME)) REG[r + "-own"] = REG[r];
 /** runtime "app": one the platform doesn't know, so every object runs in the
  *  app's own sandbox, as before app-stores.ts */
 const buildOf = (runtime) => RUNTIMES.builds[runtime] || RUNTIMES.builds[RUNTIMES.current];
@@ -232,9 +236,27 @@ try {
     assert.deepEqual([room.failed, room.codes], [undefined, 1], "the app's own class: with its code");
   });
 
+  await test("a move's import into a store runs the runtime its export does: whole numbers over 2^53 go in as they are, and the app finds them there", async () => {
+    const put = (body: unknown) => move("v4@r44", D1_CLASS, "DB2", MOVE_IMPORT_OP, body, { import: true });
+    for (const body of [
+      { phase: "begin" },
+      { phase: "tables", tables: [{ name: "t", sql: "CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER)" }] },
+      { phase: "rows", rows: [{ table: "t", cols: ["id", "n"], rowid: true, rows: [[{ $i: "9007199254740993" }, { $i: "9007199254740993" }, { $i: "-9007199254740995" }], [5, 5, 7]] }] },
+      { phase: "finish", others: [], seq: [] }
+    ]) assert.equal((await put(body)).failed, undefined, JSON.stringify(body));
+    const { cursor } = await move("v4@r44", D1_CLASS, "DB2", MOVE_EXPORT_OP);
+    const page = await move("v4@r44", D1_CLASS, "DB2", MOVE_EXPORT_OP, { cursor });
+    assert.deepEqual(page.rows[0].rows, [[5, 5, 7], [{ $i: "9007199254740993" }, { $i: "9007199254740993" }, { $i: "-9007199254740995" }]]);
+    // The app's own class right after: in a sandbox that has it
+    const room = await move("v4@r44", "Room", "r2", MOVE_IMPORT_OP, { phase: "begin" }, { import: true });
+    assert.deepEqual([room.failed, room.ok], [undefined, true]);
+  });
+
   await test("on every other runtime with these classes, on the current again and back in the app's own sandbox: the data is there and can be written", async () => {
-    // (one whose stores run as the current runtime's changes nothing: the test before)
-    const others = [...runtimeOrder(Object.keys(RUNTIMES.builds)).filter((r) => r !== RUNTIME_VERSION && !STORE_RUNTIME[r]), "other"];
+    // (one whose stores run as the current runtime's: by itself too, "-own",
+    // as after a rollback of the platform)
+    const others = [...runtimeOrder(Object.keys(RUNTIMES.builds)).filter((r) => r !== RUNTIME_VERSION).map((r) => (STORE_RUNTIME[r] ? r + "-own" : r)), "other"];
+    assert.ok(others.includes("r44-own"));
     const said = ["one", "two"];
     for (const at of [...others.map((r) => "@" + r), NOW, "@app", NOW]) {
       const say = "on" + said.length;

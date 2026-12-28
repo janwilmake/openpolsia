@@ -1,5 +1,5 @@
 // Frozen app runtime r45: wrapperSource, runtimeModuleSource and
-// cachesModuleSource of app-runtime.ts as released (on top of 8a9bb594), written by scripts/runtime-freeze.mjs.
+// cachesModuleSource of app-runtime.ts as released (on top of 383382b1), written by scripts/runtime-freeze.mjs.
 // Never edit this file: app versions pinned to r45 run exactly this code.
 // The rules are at the top of app-runtime.ts.
 // src/capabilities/files/image-types.ts
@@ -655,14 +655,51 @@ function __atOnce(sql, most, room, n, bytes) {
   if (!__big(sql)) return most;
   return n ? Math.max(1, Math.min(8, Math.floor((room * n) / bytes) || 1)) : 1;
 }
+/** A move's SELECT of a table's rows (__rowsSelect is the restore points'): its rowid as _openpolsia_rid (rid:
+ *  the name it goes by there, __ridName; none: in the table's own order),
+ *  then cols; an external content full-text table only the rows its
+ *  _docsize lists (docsize), by them. where: on the rowid. exact: each
+ *  whole number as text, all else as NULL (__exactInts). */
+function __moveSelect(table, cols, rid, docsize, where, exact) {
+  const cell = (x) => (exact ? "CASE typeof(" + x + ") WHEN 'integer' THEN CAST(" + x + " AS TEXT) END" : x);
+  if (docsize) return "SELECT " + cell("d.id") + " AS _openpolsia_rid" + cols.map((c) => ", " + cell("f." + __q(c)) + " AS " + __q(c)).join("") + " FROM " + __q(docsize) + " AS d CROSS JOIN " + __q(table) + " AS f WHERE f.rowid = d.id" + (where ? " AND d.id " + where : "") + " ORDER BY d.id";
+  const list = (rid ? [cell(rid) + " AS _openpolsia_rid"] : []).concat(cols.map((c) => cell(__q(c)) + (exact ? " AS " + __q(c) : "")));
+  return "SELECT " + (list.join(", ") || "*") + " FROM " + __q(table) + (rid ? (where ? " WHERE " + rid + " " + where : "") + " ORDER BY " + rid : " NOT INDEXED");
+}
+/** The name a table's rowid goes by: a column of the app's own may be called
+ *  rowid (or _rowid_, or oid), and the name is that column's then. All
+ *  three taken: null (nothing can ask for its rowid, the app neither). */
+function __ridName(sql, table) {
+  const cols = new Set(sql.exec("PRAGMA table_xinfo(" + __q(table) + ")").toArray().map((c) => String(c.name).toLowerCase()));
+  return ["rowid", "_rowid_", "oid"].find((n) => !cols.has(n)) || null;
+}
+/** Whole numbers over 2^53 come out of SQLite rounded (JavaScript's numbers)
+ *  and the size of what was copied stays the same. So they travel as text,
+ *  {$i: "..."}, and go in with a CAST. unsafe: a number that may be one
+ *  (2^53 itself: what 2^53 + 1 is rounded to). */
+function __unsafe(v) { return typeof v === "number" && (v >= 9007199254740992 || v <= -9007199254740992); }
+/** Those of the rows just read (list), as they are: the same read again,
+ *  only of the columns that have one. A real number stays as it was read. */
+function __exactInts(list, cols, rid, again) {
+  const big = cols.filter((c) => list.some((r) => __unsafe(r[c])));
+  if (!big.length && !(rid && list.some((r) => __unsafe(r._openpolsia_rid)))) return;
+  const exact = again(big);
+  if (exact.length !== list.length) throw new Error("NO_MOVE: the same rows, read twice, differ.");
+  list.forEach((r, i) => {
+    if (rid && __unsafe(r._openpolsia_rid)) r._openpolsia_rid = exact[i]._openpolsia_rid;
+    for (const c of big) if (__unsafe(r[c]) && exact[i][c] !== null) r[c] = { $i: exact[i][c] };
+  });
+}
 /** The same for a table without rowids, which is read by OFFSET (each read
  *  passes the rows before it, so not a few at a time): by their lengths. */
 function __offsetFit(sql, t, at, room) {
   if (!__big(sql)) return __MOVE_ROWS;
-  const len = t.cols.map((c) => "COALESCE(octet_length(" + __q(c) + "), 0)").join(" + ") || "0";
+  // A sum per 20 columns, as __dataBytes: every + is a level, at most 100 deep
+  const sums = [];
+  for (let i = 0; i < t.cols.length; i += 20) sums.push(t.cols.slice(i, i + 20).map((c) => "COALESCE(octet_length(" + __q(c) + "), 0)").join(" + ") + " AS b" + i);
   let n = 0, bytes = 0;
-  for (const r of sql.exec("SELECT " + len + " AS n FROM " + __q(t.name) + " LIMIT " + __MOVE_ROWS + " OFFSET " + at).toArray()) {
-    bytes += Number(r.n);
+  for (const r of sql.exec("SELECT " + sums.join(", ") + " FROM " + __q(t.name) + " NOT INDEXED LIMIT " + __MOVE_ROWS + " OFFSET " + at).toArray()) {
+    for (const k in r) bytes += Number(r[k]);
     if (n && bytes > room) return n;
     n++;
   }
@@ -671,7 +708,8 @@ function __offsetFit(sql, t, at, room) {
 function __b64e(buf) { const u = new Uint8Array(buf); let s = ""; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); return btoa(s); }
 function __b64d(s) { const b = atob(String(s)); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
 function __cellOut(v) { return v instanceof ArrayBuffer ? { $b: __b64e(v) } : ArrayBuffer.isView(v) ? { $b: __b64e(new Uint8Array(v.buffer, v.byteOffset, v.byteLength)) } : v; }
-function __cellIn(v) { return v && typeof v === "object" && typeof v.$b === "string" ? __b64d(v.$b).buffer : v; }
+function __isInt(v) { return !!v && typeof v === "object" && typeof v.$i === "string"; }
+function __cellIn(v) { return __isInt(v) ? v.$i : v && typeof v === "object" && typeof v.$b === "string" ? __b64d(v.$b).buffer : v; }
 function __encVal(v, key, seen) {
   if (v === null || typeof v === "boolean" || typeof v === "string") return v;
   if (typeof v === "number") return Number.isFinite(v) ? v : { $n: String(v) };
@@ -804,13 +842,27 @@ function __kvCount(storage) {
     return n;
   })();
 }
+/** A table's rows, and one number over its whole numbers and rowids, for the
+ *  check of a copy: a rounded one has the same size, so rows and bytes don't show it.
+ *  (Squares: what is rounded up doesn't make up for what is rounded down.) */
+function __intSum(sql, o, cols) {
+  const rid = __hasRowid(o) ? __ridName(sql, o.name) : null;
+  const of = (x) => "(" + x + " % 1000003) * (" + x + " % 1000003) % 1000003";
+  const all = (rid ? [of(rid)] : []).concat(cols.map((c) => "CASE typeof(" + __q(c) + ") WHEN 'integer' THEN " + of(__q(c)) + " ELSE 0 END"));
+  const sums = [];
+  for (let i = 0; i < all.length; i += 20) sums.push("COALESCE(SUM(" + all.slice(i, i + 20).join(" + ") + "), 0) AS b" + i);
+  const r = sql.exec("SELECT COUNT(*) AS n" + sums.map((s) => ", " + s).join("") + " FROM " + __q(o.name)).toArray()[0];
+  let ints = 0;
+  for (const k in r) if (k !== "n") ints += Number(r[k]);
+  return { rows: Number(r.n), ints };
+}
 function __tableCounts(sql) {
   const out = {};
   const sh = __shadows(sql);
   for (const o of __userObjects(sql)) {
     if (o.type !== "table" || sh.has(o.name)) continue;
     const cols = __columns(sql, o.name);
-    out[o.name] = { rows: __count(sql, o.name), bytes: __dataBytes(sql, o.name, cols) };
+    out[o.name] = { ...__intSum(sql, o, cols), bytes: __dataBytes(sql, o.name, cols) };
   }
   return out;
 }
@@ -837,7 +889,7 @@ async function __moveOp(ctx, op, request, info) {
         const ordered = __tableOrder(sql, objs.filter((o) => o.type === "table"));
         const tables = ordered.filter((o) => !vt.names.has(o.name)).concat(ordered.filter((o) => vt.names.has(o.name))).map((o) => {
           const cols = __columns(sql, o.name);
-          const t = { name: o.name, sql: o.sql, cols, rowid: __hasRowid(o), rows: __count(sql, o.name), bytes: __dataBytes(sql, o.name, cols) };
+          const t = { name: o.name, sql: o.sql, cols, rowid: __hasRowid(o) && !!__ridName(sql, o.name), rows: __count(sql, o.name), bytes: __dataBytes(sql, o.name, cols) };
           // A full-text table's settings (set again by the tables phase) and,
           // over external content, the _docsize that lists the rows it indexes
           if (vt.config.has(o.name)) t.config = vt.config.get(o.name);
@@ -845,7 +897,7 @@ async function __moveOp(ctx, op, request, info) {
           return t;
         });
         let seq = [];
-        try { if (__exists(sql, "sqlite_sequence")) seq = sql.exec("SELECT name, seq FROM sqlite_sequence").toArray(); } catch (e) {}
+        try { if (__exists(sql, "sqlite_sequence")) seq = sql.exec("SELECT name, CASE WHEN typeof(seq) = 'integer' AND seq > 9007199254740991 THEN CAST(seq AS TEXT) ELSE seq END AS seq FROM sqlite_sequence").toArray(); } catch (e) {}
         out.schema = { tables, others: objs.filter((o) => o.type !== "table").map((o) => ({ type: o.type, name: o.name, sql: o.sql })), seq };
         out.cursor = { t: 0, after: null, kv: null, phase: tables.length ? "rows" : "kv", tables: tables.map((t) => ({ name: t.name, cols: t.cols, rowid: t.rowid, ...(t.ext ? { ext: t.ext } : {}) })) };
         for (const t of tables) delete t.ext;
@@ -854,33 +906,40 @@ async function __moveOp(ctx, op, request, info) {
       let bytes = 0;
       // What this phase has in the page so far, for __atOnce
       let n = 0, from = 0;
+      const rids = new Map();
       out.rows = [];
       out.kv = [];
       while (cur.phase !== "done" && bytes < maxBytes) {
         if (cur.phase === "rows") {
           const t = cur.tables[cur.t];
           if (!t) { cur.phase = "kv"; continue; }
-          const cols = t.cols.map(__q).join(", ");
-          let list, limit;
-          if (t.rowid) {
-            limit = __atOnce(sql, __MOVE_ROWS, maxBytes - bytes, n, bytes - from);
-            list = sql.exec(__rowsSelect(t.name, t.cols, true, t.ext ? String(t.ext) : null, cur.after === null ? null : "> ?") + " LIMIT " + limit, ...(cur.after === null ? [] : [cur.after])).toArray();
-          } else {
-            limit = __offsetFit(sql, t, Number(cur.after || 0), maxBytes - bytes);
-            list = sql.exec("SELECT " + (cols || "*") + " FROM " + __q(t.name) + " LIMIT " + limit + " OFFSET " + Number(cur.after || 0)).toArray();
-          }
+          const before = cur.after;
+          if (t.rowid && !rids.has(cur.t)) rids.set(cur.t, t.ext ? "rowid" : __ridName(sql, t.name));
+          const rid = t.rowid ? rids.get(cur.t) : null;
+          if (t.rowid && !rid) throw new Error("NO_MOVE: the rowid of the table " + JSON.stringify(t.name).slice(0, 80) + " can't be read. Cancel this move and start it again.");
+          const limit = rid ? __atOnce(sql, __MOVE_ROWS, maxBytes - bytes, n, bytes - from) : __offsetFit(sql, t, Number(before || 0), maxBytes - bytes);
+          // (The border as an integer: workerd binds a JS number as a real,
+          // and fts5 then reads from its first row every time)
+          const read = (cols, exact) => rid
+            ? sql.exec(__moveSelect(t.name, cols, rid, t.ext ? String(t.ext) : null, before === null ? null : "> CAST(? AS INTEGER)", exact) + " LIMIT " + limit, ...(before === null ? [] : [before])).toArray()
+            : sql.exec(__moveSelect(t.name, cols, null, null, null, exact) + " LIMIT " + limit + " OFFSET " + Number(before || 0)).toArray();
+          const list = read(t.cols, false);
+          __exactInts(list, t.cols, rid, (cols) => read(cols, true));
           const page = { table: t.name, cols: t.cols, rowid: t.rowid, rows: [] };
           for (const r of list) {
-            const row = t.rowid ? [r._openpolsia_rid] : [];
-            for (const c of t.cols) row.push(__cellOut(r[c]));
+            const id = r._openpolsia_rid;
+            const row = !rid ? [] : [typeof id === "string" ? { $i: id } : id];
+            for (const c of t.cols) row.push(__isInt(r[c]) ? r[c] : __cellOut(r[c]));
             page.rows.push(row);
             bytes += JSON.stringify(row).length;
             n++;
-            if (t.rowid) cur.after = r._openpolsia_rid;
+            if (rid) cur.after = id;
             else cur.after = Number(cur.after || 0) + 1;
             if (bytes >= maxBytes) break;
           }
           if (page.rows.length) {
+            // (never the same rows again and again)
+            if (String(cur.after) === String(before)) throw new Error("NO_MOVE: the copy of the table " + JSON.stringify(t.name).slice(0, 80) + " doesn't get further.");
             // (one entry a table, also when it was read in several goes)
             const last = out.rows[out.rows.length - 1];
             if (last && last.table === t.name) for (const row of page.rows) last.rows.push(row);
@@ -970,9 +1029,18 @@ async function __moveOp(ctx, op, request, info) {
         ctx.storage.transactionSync(() => {
           try { sql.exec("PRAGMA defer_foreign_keys = ON"); } catch (e) {}
           for (const page of body.rows || []) {
-            const cols = (page.rowid ? ["rowid"] : []).concat(page.cols.map(String));
-            const q = "INSERT INTO " + __q(page.table) + " (" + cols.map((c) => (c === "rowid" ? c : __q(c))).join(", ") + ") VALUES (" + cols.map(() => "?").join(", ") + ")";
-            for (const row of page.rows) { written += Number(sql.exec(q, ...row.map(__cellIn)).rowsWritten) || 0; n++; }
+            const rid = page.rowid ? __ridName(sql, page.table) : null;
+            if (page.rowid && !rid) throw new Error("NO_MOVE: the rowid of the table " + JSON.stringify(String(page.table)).slice(0, 80) + " can't be set.");
+            const cols = (rid ? [rid] : []).concat(page.cols.map((c) => __q(c)));
+            // again: this page may be here already, whole or its first rows
+            // (a step cut off, and asked again at another size)
+            const into = "INSERT " + (body.again === true ? "OR IGNORE " : "") + "INTO " + __q(page.table) + " (" + cols.join(", ") + ") VALUES (";
+            const q = into + cols.map(() => "?").join(", ") + ")";
+            for (const row of page.rows) {
+              const stmt = row.some(__isInt) ? into + row.map((v) => (__isInt(v) ? "CAST(? AS INTEGER)" : "?")).join(", ") + ")" : q;
+              written += Number(sql.exec(stmt, ...row.map(__cellIn)).rowsWritten) || 0;
+              n++;
+            }
           }
         });
         return json({ ok: true, rows: n, written });
@@ -993,7 +1061,7 @@ async function __moveOp(ctx, op, request, info) {
           if (Array.isArray(body.seq) && body.seq.length && __exists(sql, "sqlite_sequence")) {
             for (const s of body.seq) {
               written += Number(sql.exec("DELETE FROM sqlite_sequence WHERE name = ?", s.name).rowsWritten) || 0;
-              written += Number(sql.exec("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", s.name, s.seq).rowsWritten) || 0;
+              written += Number(sql.exec("INSERT INTO sqlite_sequence (name, seq) VALUES (?, CAST(? AS INTEGER))", s.name, s.seq).rowsWritten) || 0;
             }
           }
         });

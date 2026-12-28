@@ -54,7 +54,7 @@ import "../src/late-part";
 import { MOVE_LIMITS, MoveOut } from "../src/capabilities/hosting/app-move";
 import { MOVE_JOB_LIMITS, MOVE_JOB_TRIED_RETRIES, checksAhead, freezeMovedAlarm, moveJobEstimate, moveJobMinutesLeft, moveGroupStatus, moveJobTick, moveJobView, passingError, readOnlyMsOf, readOnlyOpen } from "../src/capabilities/hosting/app-move-job";
 import { MOVE_EXPORT_OP, OP_HEADER } from "../src/capabilities/hosting/runtime-api";
-import { runMoveTool, MOVE_SWITCH } from "../src/mcp/mcp-move";
+import { runMoveTool, MOVE_SWITCH, countsDiffer } from "../src/mcp/mcp-move";
 import { applyHits, ensureAnalytics } from "../src/capabilities/analytics/analytics";
 import { analyticsSummary } from "../src/capabilities/analytics/analytics-summary";
 import { runMoveStep } from "../src/platform/move-steps";
@@ -4311,6 +4311,65 @@ await test("a background move whose object in the target restarts between pages 
   }
 });
 
+await test("a background move of an app's own class: whole numbers over 2^53 that its older runtime rounds stop it, before the switch; a page that ends where it began too", async () => {
+  const w = world();
+  const restore = fastJobs();
+  const objects = MOVE_LIMITS.objects;
+  try {
+    const c1 = w.companies.c1;
+    await indexedApp(w, 20);
+    let change = (page: any, _cursor: unknown) => page;
+    const patch = async () => {
+      if (!mainKey(c1)) await w.req("c1", "big", "/all?n=0");
+      const inst = await c1.facets.running.get(mainKey(c1)).inst;
+      if (inst.__changes) return;
+      const own = inst.fetch.bind(inst);
+      inst.__changes = true;
+      inst.fetch = async (r: Request) => {
+        const b = r.headers.get(OP_HEADER) === MOVE_EXPORT_OP ? await r.clone().json() : null;
+        const res = await own(r);
+        return b?.cursor ? new Response(JSON.stringify(change(await res.json(), b.cursor)), { headers: res.headers }) : res;
+      };
+    };
+    const stopped = async () => {
+      await patch();
+      const { job } = await runJob(w, { between: patch });
+      assert.equal(job.status, "paused", job.last_error);
+      assert.ok(c1.apps.app("big"), "still here");
+      return String(job.last_error);
+    };
+    change = (page, cursor) => ({ ...page, cursor });
+    assert.equal((await w.move({ name: "big" })).body.started, true);
+    assert.match(await stopped(), /App "main" \(production\): the copy doesn't get further/);
+    // As r44 gives 9007199254740993 (a text of as many digits is no number)
+    c1.sql.exec("UPDATE app_version SET runtime = 'r44' WHERE app = 'big'");
+    c1.apps.changed();
+    await w.req("c1", "big", "/all?n=0");
+    let cell: unknown = 9007199254740992;
+    change = (page) => {
+      const t = page.rows.find((x: any) => x.table === "big");
+      if (t) t.rows[0][2] = cell;
+      return page;
+    };
+    assert.equal((await w.move({ name: "big" })).body.resumed, true);
+    assert.match(await stopped(), /^Cancel this move, deploy big again and put it live, then move it: App "main" \(production\) has whole numbers over 2\^53/);
+    cell = "9007199254740992";
+    assert.equal((await w.move({ name: "big" })).body.resumed, true);
+    assert.doesNotMatch(await stopped(), /2\^53/, "(another text than the original's: the counts say so)");
+  } finally {
+    MOVE_LIMITS.objects = objects;
+    restore();
+    w.cleanup();
+  }
+});
+
+await test("countsDiffer: rows, bytes and whole numbers (only when both sides say them)", () => {
+  const c = (ints?: number) => ({ tables: { t: { rows: 1, bytes: 20, ...(ints === undefined ? {} : { ints }) } }, kv: 0 });
+  assert.equal(countsDiffer(c(5), c(5)), null);
+  assert.equal(countsDiffer(c(5), c()), null);
+  assert.equal(countsDiffer(c(5), c(4)), "table t: whole numbers changed");
+});
+
 await test("a background move whose old object stops on an export page (its CPU limit): the job says so (not only \"This app ran into an error.\"); a smaller page gets through", async () => {
   const w = world();
   const restore = fastJobs();
@@ -4349,7 +4408,7 @@ await test("a background move whose old object stops on an export page (its CPU 
     assert.deepEqual([...new Set(asked)], [800_000, 100_000, 12_500], "asked again smaller");
     assert.doesNotMatch(stopped.job.last_error, /deploy big again/);
     // By its memory, on the runtime that reads 500 rows whatever their size:
-    // it says what helps
+    // it says what helps, and that works
     limit = "Worker exceeded memory limit.";
     c1.sql.exec("UPDATE app_version SET runtime = 'r44' WHERE app = 'big'");
     c1.apps.changed();
@@ -4357,10 +4416,23 @@ await test("a background move whose old object stops on an export page (its CPU 
     await patch();
     assert.equal((await w.move({ name: "big" })).body.resumed, true);
     const old = await runJob(w, { between: patch });
-    assert.match(old.job.last_error, /^App "main" \(production\): stopped by the memory limit while it was copied\. .*: deploy big again and put it live, then move it\.$/);
+    assert.match(old.job.last_error, /^Cancel this move, deploy big again and put it live, then move it: App "main" \(production\) has large rows, .* memory limit\)\.$/);
+    assert.match(String((await c1.apps.deploy({ name: "big", goLive: true }, "acme")).error), /moving/i, "held while the job is there");
+    assert.equal((await w.move({ name: "big", cancel: true })).error, false);
+    assert.equal((await runJob(w)).job.status, "cancelled");
+    // The next dry run says it before the copy, for a large object only
+    const first = async () => (await w.move({ name: "big", dryRun: true })).body.first;
+    assert.equal(await first(), undefined);
+    c1.sql.exec("UPDATE app_object SET bytes = ? WHERE app = 'big' AND cls = 'App'", 70 * 1048576);
+    assert.match(String(await first()), /^Deploy big again before the move and put it live: App "main" \(production, 70 MB\) on its older runtime/);
+    const again = (await c1.apps.deploy({ name: "big", goLive: true }, "acme")) as any;
+    assert.deepEqual([again.error, again.unchanged], [undefined, undefined], "the same code, on the current runtime");
+    assert.equal(await first(), undefined);
     // Only the large pages stop: it moves, in smaller pages
     most = 50_000;
-    assert.equal((await w.move({ name: "big" })).body.resumed, true);
+    await w.req("c1", "big", "/all?n=0");
+    await patch();
+    assert.equal((await w.move({ name: "big" })).body.started, true);
     const { job } = await runJob(w, { between: patch });
     assert.equal(job.status, "done", job.last_error);
     assert.equal((await w.req("c2", "big", "/all?n=2")).json?.big?.n, 200);

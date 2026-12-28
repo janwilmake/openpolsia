@@ -135,10 +135,10 @@ try {
     await sql("wide", `CREATE TABLE wide (${cols.join(", ")})`);
     await sql("wide", "CREATE TABLE small (a, b)");
     await sql("wide", `INSERT INTO wide VALUES (${cols.map(() => "'abc'").join(", ")}), (${cols.map((_, i) => (i === 99 ? "'é'" : "NULL")).join(", ")})`);
-    // 100 x 3 bytes, one of 2 bytes, and 16 a row
+    // 100 x 3 bytes, one of 2 bytes, and 16 a row; the rowids 1 and 2, squared
     const counts = await call("wide", "op", { op: MOVE_COUNTS_OP, body: {} });
     assert.equal(counts.ok, true, JSON.stringify(counts));
-    assert.deepEqual(counts.tables, { wide: { rows: 2, bytes: 334 }, small: { rows: 0, bytes: 0 } });
+    assert.deepEqual(counts.tables, { wide: { rows: 2, bytes: 334, ints: 5 }, small: { rows: 0, bytes: 0, ints: 0 } });
     const b = await call("wide", "backup", { id: "p1", keep: 2, now: Date.now(), maxAgeMs: 1e9, maxBytes: 8e6 });
     assert.equal(b.ok, true, b.error);
     assert.equal(b.out.bytes, 334);
@@ -720,6 +720,7 @@ export default { async fetch(request, env) {
     let most = 0;
     let text = 0;
     let pages = 0;
+    let reads = 0;
     const ask = async (object: string, which: string, body: unknown) => {
       const r = await seen(object, which, body);
       assert.equal(r.out.ok, true, JSON.stringify(r.out).slice(0, 300));
@@ -731,18 +732,20 @@ export default { async fetch(request, env) {
     await ask(to, MOVE_IMPORT_OP, { phase: "tables", tables: schema.tables.map((x: any) => ({ name: x.name, sql: x.sql, ...(x.config ? { config: x.config } : {}) })) });
     for (let cursor = at; cursor; pages++) {
       const page = await ask(from, MOVE_EXPORT_OP, { cursor, maxBytes: 2_000_000 });
+      reads += page.reads;
       if (pages % 10 === 0) assert.deepEqual((await ask(from, MOVE_EXPORT_OP, { cursor, maxBytes: 2_000_000 })).out, page.out, "the same page again");
       const n = page.out.rows.reduce((k: number, p: any) => k + p.rows.length, 0) + page.out.kv.length;
       assert.ok(n > 0 || !page.out.cursor, "every page but the last goes on");
       if (page.out.rows.length) await ask(to, MOVE_IMPORT_OP, { phase: "rows", rows: page.out.rows });
       if (page.out.kv.length) await ask(to, MOVE_IMPORT_OP, { phase: "kv", kv: page.out.kv });
       text = Math.max(text, page.text);
+      assert.notDeepEqual(page.out.cursor, cursor, "it goes on");
       cursor = page.out.cursor;
     }
     const f = (await ask(to, MOVE_IMPORT_OP, { phase: "finish", others: schema.others, seq: schema.seq })).out;
     const c = (await ask(from, MOVE_COUNTS_OP, {})).out;
     assert.deepEqual([f.tables, f.kv], [c.tables, c.kv]);
-    return { most, text, pages };
+    return { most, text, pages, reads };
   };
   const MB = 1024 * 1024;
 
@@ -759,6 +762,10 @@ export default { async fetch(request, env) {
     await sql("large", "CREATE TABLE event (id INTEGER PRIMARY KEY, at REAL, body TEXT)");
     await sql("large", `INSERT INTO event SELECT i * 3, i / 7.0, '→ ' || i || ' ' || CASE WHEN i % 10 = 0 THEN hex(zeroblob(990000)) ELSE hex(randomblob(80000)) END FROM (${upTo(300)} SELECT i FROM c)`);
     await sql("large", "INSERT INTO find (rowid, body) SELECT id, body FROM log WHERE id % 2 = 0");
+    // 100 columns without rowids: SQLite takes expressions at most 100 deep
+    const wide = Array.from({ length: 99 }, (_, i) => `c${i}`);
+    await sql("large", `CREATE TABLE wide (id INTEGER PRIMARY KEY, ${wide.join(", ")}) WITHOUT ROWID`);
+    await sql("large", `INSERT INTO wide (id, c0, c98) SELECT i, randomblob(500000), 'last ' || i FROM (${upTo(40)} SELECT i FROM c)`);
     await call("large", "keys", Array.from({ length: 200 }, (_, i) => [`key${String(i).padStart(3, "0")}`, i < 40 ? 1_900_000 : 10]));
     // (a second move into the same object empties the first)
     for (const to of ["large-to", "large-to"]) {
@@ -766,7 +773,7 @@ export default { async fetch(request, env) {
       assert.ok(m.most <= 33 * MB, `${Math.round(m.most / MB)} MB loaded at once`);
       assert.ok(m.text <= 5.5 * MB, `a page of ${Math.round(m.text / MB)} MB`);
     }
-    const all = ["SELECT rowid, * FROM kv ORDER BY rowid", "SELECT * FROM piece ORDER BY key, n", "SELECT * FROM log ORDER BY id", "SELECT * FROM event ORDER BY id", "SELECT rowid FROM find WHERE find MATCH 'line' ORDER BY rowid"];
+    const all = ["SELECT rowid, * FROM kv ORDER BY rowid", "SELECT * FROM piece ORDER BY key, n", "SELECT * FROM log ORDER BY id", "SELECT * FROM event ORDER BY id", "SELECT rowid FROM find WHERE find MATCH 'line' ORDER BY rowid", "SELECT id, c0, c98 FROM wide ORDER BY id"];
     const d = await call("large", "digest", all);
     assert.equal(d.keys, 200);
     assert.deepEqual(await call("large-to", "digest", all), d);
@@ -782,6 +789,104 @@ export default { async fetch(request, env) {
     // a: 1,000. b by OFFSET: 500, 1,000 and the empty read's 1,000. And the
     // last look for a row after a's (r44 read as many)
     assert.equal(page.reads, 3501);
+  });
+
+  const pad = async (o: string) => {
+    await sql(o, "CREATE TABLE pad (b BLOB)");
+    await sql(o, "INSERT INTO pad WITH RECURSIVE c (i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM c WHERE i < 20) SELECT randomblob(1000000) FROM c");
+  };
+  const same = async (from: string, to: string, all: string[]) => {
+    const d = await call(from, "digest", all);
+    assert.ok(d.digest, JSON.stringify(d));
+    assert.deepEqual(await call(to, "digest", all), d);
+  };
+
+  await test("a full-text table in a large database: each read goes on where the last one ended (it doesn't walk from the first row)", async () => {
+    await pad("search");
+    await sql("search", "CREATE VIRTUAL TABLE f USING fts5(body)");
+    const n = 4000;
+    await sql("search", `INSERT INTO f WITH RECURSIVE c (i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM c WHERE i < ${n}) SELECT 'word' || i || ' of a note' FROM c`);
+    const m = await moveLarge("search", "search-to");
+    // Once per row, a look past each read's end, the last read's: not n / 8 times n / 2
+    assert.ok(m.reads < 6 * n, `${m.reads} rows read for ${n}`);
+    await same("search", "search-to", ["SELECT rowid, body FROM f ORDER BY rowid", "SELECT rowid FROM f WHERE f MATCH 'word3999'"]);
+  });
+
+  for (const large of [false, true]) {
+    const size = large ? "large" : "small";
+
+    await test(`columns called rowid, _rowid_ and oid (a ${size} database): every row once, its real rowid kept where it has a name left`, async () => {
+      const o = `names-${size}`;
+      if (large) await pad(o);
+      const rows = "WITH RECURSIVE c (i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM c WHERE i < 1300)";
+      await sql(o, "CREATE TABLE one (RowId TEXT, body TEXT)");
+      await sql(o, `INSERT INTO one ${rows} SELECT CASE WHEN i % 3 = 0 THEN NULL ELSE 'same' END, 'b' || i FROM c`);
+      await sql(o, "DELETE FROM one WHERE _rowid_ % 7 = 0");
+      await sql(o, "CREATE TABLE two (rowid INTEGER, _rowid_ INTEGER, body TEXT)");
+      await sql(o, `INSERT INTO two ${rows} SELECT i % 4, 5, 'c' || i FROM c`);
+      await sql(o, "DELETE FROM two WHERE oid % 5 = 0");
+      await sql(o, "CREATE TABLE all3 (rowid INTEGER, _rowid_ TEXT, oid TEXT, body TEXT)");
+      await sql(o, `INSERT INTO all3 ${rows} SELECT 1, NULL, 'x', 'd' || i FROM c`);
+      await sql(o, "CREATE INDEX all3_body ON all3 (body DESC, oid, _rowid_, rowid)");
+      await sql(o, "CREATE TABLE key (rowid INTEGER PRIMARY KEY, body TEXT)");
+      await sql(o, `INSERT INTO key ${rows} SELECT i * 3, 'e' || i FROM c`);
+      await moveLarge(o, `${o}-to`);
+      await same(o, `${o}-to`, ["SELECT _rowid_ AS r, rowid AS x, body FROM one ORDER BY _rowid_", "SELECT oid AS r, rowid AS a, _rowid_ AS b, body FROM two ORDER BY oid", "SELECT * FROM all3 NOT INDEXED", "SELECT * FROM key ORDER BY rowid"]);
+    });
+
+    await test(`whole numbers over 2^53 (a ${size} database): the same after a move, in columns, keys, rowids, full text and sqlite_sequence`, async () => {
+      const o = `ints-${size}`;
+      if (large) await pad(o);
+      const rows = "WITH RECURSIVE c (i) AS (VALUES (0) UNION ALL SELECT i + 1 FROM c WHERE i < 1200)";
+      await sql(o, "CREATE TABLE a (id INTEGER PRIMARY KEY AUTOINCREMENT, n INTEGER, any, r REAL, t TEXT)");
+      // Odd ones around 2^53, a small one between, a real one as large, a text one
+      await sql(o, `INSERT INTO a ${rows} SELECT 9007199254740000 + i, CASE i % 4 WHEN 0 THEN i WHEN 1 THEN -9007199254740001 - i ELSE 9007199254740993 + i END, CASE i % 3 WHEN 0 THEN 1.5e300 WHEN 1 THEN 1234567890123456789 + i ELSE 'x' END, 9007199254740992.0 * i, '9007199254740993' FROM c`);
+      await sql(o, "INSERT INTO a (id, n, any) VALUES (-9223372036854775807, -9223372036854775807 - 1, 9223372036854775807), (9223372036854775806, 9223372036854775807, -9007199254740993)");
+      await sql(o, "CREATE TABLE b (k INTEGER, j INTEGER, body TEXT, PRIMARY KEY (k, j)) WITHOUT ROWID");
+      await sql(o, `INSERT INTO b ${rows} SELECT 1152921504606846977 + i / 2, i % 2, 'b' || i FROM c`);
+      await sql(o, "CREATE INDEX b_all ON b (body, j, k)");
+      await sql(o, "CREATE TABLE plain (body TEXT)");
+      await sql(o, `INSERT INTO plain (rowid, body) ${rows} SELECT 4611686018427387905 + i, 'p' || i FROM c`);
+      await sql(o, "CREATE VIRTUAL TABLE f USING fts5(body)");
+      await sql(o, `INSERT INTO f (rowid, body) ${rows} SELECT 4611686018427387905 + i, 'word' || i FROM c`);
+      await sql(o, "CREATE VIRTUAL TABLE e USING fts5(t, content = 'a', content_rowid = 'id')");
+      await sql(o, "INSERT INTO e (rowid, t) SELECT id, t FROM a WHERE n % 2 = 1");
+      const all = [
+        "SELECT CAST(id AS TEXT), CAST(n AS TEXT), typeof(n), CAST(any AS TEXT), typeof(any), r, typeof(r), t, typeof(t) FROM a ORDER BY id",
+        "SELECT CAST(k AS TEXT), j, body, typeof(k) FROM b ORDER BY k, j",
+        "SELECT CAST(rowid AS TEXT), body FROM plain ORDER BY rowid",
+        "SELECT CAST(rowid AS TEXT), body FROM f ORDER BY rowid",
+        "SELECT CAST(rowid AS TEXT) FROM f WHERE f MATCH 'word1199'",
+        "SELECT CAST(rowid AS TEXT) FROM e WHERE e MATCH '9007199254740993' ORDER BY rowid",
+        "SELECT name, CAST(CAST(seq AS INTEGER) AS TEXT) FROM sqlite_sequence"
+      ];
+      await moveLarge(o, `${o}-to`);
+      await same(o, `${o}-to`, all);
+      // One rounded, as many bytes: the counts say so
+      const counts = async (x: string) => (await call(x, "op", { op: MOVE_COUNTS_OP, body: {} })) as any;
+      const before = await counts(`${o}-to`);
+      assert.deepEqual(await counts(o), before);
+      await sql(`${o}-to`, "UPDATE a SET n = n - 1 WHERE n = 9007199254740995");
+      const after = await counts(`${o}-to`);
+      assert.deepEqual([after.tables.a.rows, after.tables.a.bytes], [before.tables.a.rows, before.tables.a.bytes]);
+      assert.notEqual(after.tables.a.ints, before.tables.a.ints);
+    });
+  }
+
+  await test("a page that came in, asked again at another size after a step was cut off: only the rows that aren't there go in", async () => {
+    await sql("cut", "CREATE TABLE t (id INTEGER PRIMARY KEY, b TEXT)");
+    await sql("cut", "INSERT INTO t WITH RECURSIVE c (i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM c WHERE i < 300) SELECT i, hex(zeroblob(400)) FROM c");
+    const ask = async (o: string, which: string, body: unknown) => (await call(o, "op", { op: which, body })) as any;
+    const { schema, cursor } = await ask("cut", MOVE_EXPORT_OP, { cursor: null });
+    await ask("cut-to", MOVE_IMPORT_OP, { phase: "begin" });
+    await ask("cut-to", MOVE_IMPORT_OP, { phase: "tables", tables: schema.tables });
+    const small = await ask("cut", MOVE_EXPORT_OP, { cursor, maxBytes: 20_000 });
+    const full = await ask("cut", MOVE_EXPORT_OP, { cursor, maxBytes: 2_000_000 });
+    assert.ok(small.rows[0].rows.length < full.rows[0].rows.length);
+    assert.equal((await ask("cut-to", MOVE_IMPORT_OP, { phase: "rows", rows: small.rows })).ok, true);
+    assert.match((await ask("cut-to", MOVE_IMPORT_OP, { phase: "rows", rows: full.rows })).error, /UNIQUE constraint/);
+    assert.equal((await ask("cut-to", MOVE_IMPORT_OP, { phase: "rows", rows: full.rows, again: true })).ok, true);
+    await same("cut", "cut-to", ["SELECT * FROM t ORDER BY id"]);
   });
 } finally {
   await mf.dispose();

@@ -8,7 +8,7 @@
 import { APP_CPU_MAX_MS, MAIN_CLASS, MAIN_OBJECT, type AppEnv, type HostSpec, type SandboxCode } from "./app-serve";
 import { hostOp, usageOfAnswer } from "./app-host";
 import { STORE_RUNTIME, storeSandbox } from "./app-stores";
-import { runtimeOf } from "./app-timing";
+import { BASELINE_RUNTIME } from "./runtimes/index";
 import { DB_BYTES_HEADER, USAGE_HEADER, EXC_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, D1_CLASS, KV_CLASS, OP_HEADER, SCRIPT_OP, WRAPPER_MODULE } from "./runtime-api";
 import { decodeHeaderText } from "./app-logs";
 import { appLevel, forgetAppSecrets, openAt, resolveSecrets, sealAt, secretCount, MAX_SECRETS } from "../../platform/secrets";
@@ -59,6 +59,32 @@ type RowTable = (typeof ROW_TABLES)[number];
 
 /** What a move says of a copy left over in the target, which it replaces */
 const LEFT_OVER = (name: string) => `An incomplete copy of "${name}" in the target, left by a move that stopped (it never served), is replaced by this one.`;
+
+/** An object of the app's own class on a runtime that loads 500 rows of it
+ *  at once, whatever their size, and rounds whole numbers over 2^53 (a
+ *  store runs on one that doesn't: STORE_RUNTIME, app-stores.ts) */
+const olderCopy = (cls: string, v: MoveVersionRow): boolean => cls !== KV_CLASS && cls !== D1_CLASS && Object.hasOwn(STORE_RUNTIME, String(v.runtime || BASELINE_RUNTIME));
+
+/** Whether an older runtime's page (its JSON) has a number that may be a
+ *  rounded one: in its rows, its rowids or sqlite_sequence. A real number
+ *  that large looks the same there: it is refused too. */
+function roundedIn(text: string): boolean {
+  if (!/\d{16}/.test(text)) return false;
+  const page = JSON.parse(text) as { rows?: { rows: unknown[][] }[]; schema?: { seq?: { seq: unknown }[] } };
+  const big = (x: unknown) => typeof x === "number" && Math.abs(x) >= 2 ** 53 && Math.abs(x) <= 2 ** 63;
+  return !!page.rows?.some((t) => t.rows.some((r) => r.some(big))) || !!page.schema?.seq?.some((s) => big(s.seq));
+}
+
+/** A page after which the copy is where it was: it would go on for ever,
+ *  putting in the same rows */
+export function stuckPage(before: unknown, after: unknown): string | null {
+  return after && JSON.stringify(after) === JSON.stringify(before) ? "the copy doesn't get further: a page ended where it began." : null;
+}
+
+/** From this size on an object of an app's own class on an older runtime
+ *  may stop its copy: half of its 128 MB of memory (text can take twice
+ *  its size) */
+const LARGE_OBJECT = 64 * 1024 * 1024;
 
 /** The old company's half. */
 export class MoveOutSteps {
@@ -147,6 +173,12 @@ export class MoveOutSteps {
       email,
       auth,
       off: !!a.disabled_at,
+      deployFirst: objects
+        .filter((o) => {
+          const v = o.bytes >= LARGE_OBJECT ? this.p.version(o.env === "preview" ? a.preview_version : a.production_version) : null;
+          return !!v && olderCopy(o.cls, v);
+        })
+        .map((o) => ({ env: o.env, cls: o.cls, name: o.name, bytes: o.bytes })),
       repos,
       fingerprint: await this.fingerprint(a)
     };
@@ -313,10 +345,15 @@ export class MoveOutSteps {
     for (let bytes = MOVE_LIMITS.pageBytes / 8; op === "export" && cursor && isErr(out) && STOPPED.test(out.error) && bytes >= MOVE_LIMITS.minPageBytes; bytes /= 8) {
       out = await objectRequest(this.p, a, v, o, MOVE_EXPORT_OP, { cursor, maxBytes: Math.round(bytes) });
     }
-    // An object of the app's own class on a runtime that loads 500 rows
-    // whatever their size (a store has its fix: STORE_RUNTIME, app-stores.ts)
-    if (isErr(out) && /memory limit/i.test(out.error) && o.cls !== KV_CLASS && o.cls !== D1_CLASS && Object.hasOwn(STORE_RUNTIME, runtimeOf((await this.p.specFor(a, o.env, v, o.cls, o.name)).loaderId))) {
-      out = err(`${o.cls} "${o.name}" (${o.env}): stopped by the memory limit while it was copied. Its rows are large, and this app's older runtime copies too many at once: deploy ${name} again${o.env === "production" ? " and put it live" : ""}, then move it.`);
+    // Its own class on an older runtime: what that can't copy, and what to
+    // do first (the app is held, no deploy, until the move is cancelled)
+    if (olderCopy(o.cls, v)) {
+      const first = `Cancel this move, deploy ${name} again${o.env === "production" ? " and put it live" : ""}, then move it: ${o.cls} "${o.name}" (${o.env}) has`;
+      if (isErr(out)) {
+        if (/memory limit/i.test(out.error)) out = err(`${first} large rows, and the app's older runtime copies too many at once (it stopped at the memory limit).`);
+      } else if (op === "export" && roundedIn(out)) {
+        return err(`${first} whole numbers over 2^53 (9007199254740992), and the app's older runtime would round them in the copy.`);
+      }
     }
     if (op !== "counts" || typeof out !== "string") return out;
     // Its alarm (kept by its AppHost, not in its storage): set again there
@@ -501,8 +538,12 @@ export async function objectRequest(
   let spec = await p.specFor(a, o.env, v, o.cls, o.name);
   let code = !opts.import && storeSandbox(spec) ? undefined : await codeOf(p, a, o.env, v, spec.loaderId);
   if (opts.import && code) {
-    const own = importSandbox(code, spec);
+    // A store's import runs the runtime its export does (STORE_RUNTIME)
+    const store = storeSandbox(spec);
+    const own = importSandbox(store?.code ?? code, spec);
     if (own) ({ code, spec } = own);
+    // (another code than its app's classes': another sandbox)
+    if (own && store) spec = { ...spec, loaderId: `${spec.loaderId}-store` };
   }
   const req = new Request("https://openpolsia.internal/__openpolsia/move", {
     method: "POST",
