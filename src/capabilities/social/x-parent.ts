@@ -34,12 +34,14 @@ interface XPost {
   isReply: boolean;
   quoted: string | null;
 }
-async function readPost(env: Env, companyId: string, row: AccountRow, id: string): Promise<XPost | { error: string }> {
+/** named: with the author's handle, for the card. X bills that profile too
+ *  (docs/social-apps/x.md), so it is asked only where it is shown. */
+async function readPost(env: Env, companyId: string, row: AccountRow, id: string, named: boolean): Promise<XPost | { error: string }> {
   const poor = await xReadRefusal(env, companyId, 1);
   if (poor) return { error: poor };
   if (!(await reserveDailyLimit(env.DB, `x_read:${row.company_id}`, X_READS_PER_DAY))) return { error: `X: ${X_READS_PER_DAY} posts read today, the most a day. Try again tomorrow.` };
   if (!(await reserveDailyCap(env.DB, "x_read"))) return { error: "Reading from X is paused for today on our side. Try again tomorrow." };
-  const q = new URLSearchParams({ "tweet.fields": "author_id,text,note_tweet,referenced_tweets", expansions: "author_id", "user.fields": "username" });
+  const q = new URLSearchParams({ "tweet.fields": "author_id,text,note_tweet,referenced_tweets", ...(named ? { expansions: "author_id", "user.fields": "username" } : {}) });
   const r = await withToken(env, row, (token) => call(`${X_API.tweets}/${id}?${q}`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } }));
   if ("error" in r) return r;
   if (r.status === 402) return { error: "Reading from X is paused on our side for now. Try again later." };
@@ -82,13 +84,13 @@ async function fromCard(env: Env, companyId: string, row: AccountRow, key: (type
 }
 
 async function fromX(env: Env, companyId: string, row: AccountRow, key: (typeof PARENT_KEYS)[number], ref: { id: string; handle: string | null }): Promise<PostParent | { error: string }> {
-  const post = await readPost(env, companyId, row, ref.id);
+  const post = await readPost(env, companyId, row, ref.id, true);
   if ("error" in post) return post;
   const own = post.author === row.account_id;
   const asked = mentionsOnPurpose(post.text, row.handle, post.isReply);
   if (key === "replyTo" && !own && !asked) {
     // ... or it quotes one of ours: who wrote what it quotes
-    const quoted = post.quoted ? await readPost(env, companyId, row, post.quoted) : null;
+    const quoted = post.quoted ? await readPost(env, companyId, row, post.quoted, false) : null;
     if (!quoted || "error" in quoted || quoted.author !== row.account_id) return { error: `${cantAnswer(post.handle ? `${post.handle}'s` : "someone else's", at(row.handle))} What works: quote it instead (quote in place of replyTo), or reply in the X app.` };
   }
   return { id: ref.id, url: xPostUrl(ref.id, post.handle.slice(1)), by: post.handle, text: excerpt(post.text), account: row.account_id, author: post.author, ...(own ? {} : { outside: true }), ...(key === "replyTo" && own && !asked ? { unsure: true } : {}) };

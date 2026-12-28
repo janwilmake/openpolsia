@@ -13,7 +13,10 @@
  *  either list is charged at the LOWER BOUND, $0.001, until X's Developer
  *  Console shows what the first real calls cost (then this is set to that;
  *  Jan's money review of 24 Dec 2026). Not X's Owned Reads: those are only
- *  for the developer app owner's own data. X counts a resource once per UTC
+ *  for the developer app owner's own data. Objects X adds through
+ *  "expansions" are billed like any read since 22 Nov 2026 and aren't in
+ *  these prices: ask for none that isn't needed (scripts/x-costs-test.ts
+ *  names the ones there are; docs/social-apps/x.md). X counts a resource once per UTC
  *  day ("deduplicated within a 24-hour UTC day window"). */
 export const X_READ_PRICES = { postUsd: 0.005, profileUsd: 0.001, dmUsd: 0.01 } as const;
 /** ... writes, per request: "Post: Create $0.015", "(with URL) $0.200" (a
