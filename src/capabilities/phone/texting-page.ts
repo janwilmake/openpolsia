@@ -252,7 +252,7 @@ export function formHTML(v: View): string {
   const few = wrong.length > 0 && wrong.length <= FEW;
   const draw = (l: FormField[]) =>
     // A default of readFacts for a list nobody picked from isn't an answer
-    `<div class="grid">${l.map((d) => fieldHTML(d.name === "website" && v.choice?.length && !f.website ? { ...d, half: false, hint: `Fill in the one your customers know: ${v.choice.map((c) => `${c.url} (${c.what})`).join("; ")}.` } : d, { value: errors[d.name] === "Pick one." ? "" : (f[d.name as keyof Facts] as string | string[] | undefined), error: v.opened && !hasAnswer(f, d.name, errors) ? undefined : errors[d.name], ai: v.ai.has(d.name) && hasAnswer(f, d.name, errors) })).join("")}</div>`;
+    `<div class="grid">${l.map((d) => fieldHTML(d.name === "website" && v.choice?.length && !f.website ? { ...d, half: undefined, hint: `Fill in the one your customers know: ${v.choice.map((c) => `${c.url} (${c.what})`).join("; ")}.` } : d, { value: errors[d.name] === "Pick one." ? "" : (f[d.name as keyof Facts] as string | string[] | undefined), error: v.opened && !hasAnswer(f, d.name, errors) ? undefined : errors[d.name], ai: v.ai.has(d.name) && hasAnswer(f, d.name, errors) })).join("")}</div>`;
   const part = (id: "business" | "texts") => {
     const p = PARTS.find((y) => y.id === id)!;
     const shown = p.fields.filter((d) => !(few && errors[d.name]));
