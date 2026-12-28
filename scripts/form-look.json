@@ -1,0 +1,1114 @@
+{
+ "domains: none yet": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings No domains bought here yet. Ask your AI to check a name (domainStatus price).",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">"
+  ],
+  "forms": []
+ },
+ "domains: a yes": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings DNS record saved. No domains bought here yet. Ask your AI to check a name (domainStatus price).",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">"
+  ],
+  "forms": []
+ },
+ "domains: a no, try again": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Nothing was paid <now>. Try again No domains bought here yet. Ask your AI to check a name (domainStatus price).",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"/dashboard/harbor-bikes/domains?buy=a.com&amp;years=1\">"
+  ],
+  "forms": []
+ },
+ "buy: no answer": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings harborbikes.com Limit: name checks for today are used up.",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">"
+  ],
+  "forms": []
+ },
+ "buy: taken": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings harborbikes.com Not available: taken.",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">"
+  ],
+  "forms": []
+ },
+ "buy: this company can't": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings harborbikes.com Not on this plan.",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">"
+  ],
+  "forms": []
+ },
+ "buy: nothing saved": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Buy harborbikes.com $11.00 a year, renews at $11.00 a year Term 1 year: $11.00 2 years: $22.00 3 years: $33.00 4 years: $44.00 5 years: $55.00 6 years: $66.00 7 years: $77.00 8 years: $88.00 9 years: $99.00 10 years: $110.00 Whose name is the domain in? Yours The client's: the business's owner, when you build it for someone. Use their details: they confirm their email address first, and the domain goes with the company when you hand it over to them (their card pays the renewals then). Registrant (the domain is theirs: these details go to the registrar and the registry) Full name Organization (optional) Email Phone, with country code Street and number City Postal code State or province Country code No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city. Save these details for next time (the company's details: also for later purchases) Registered at Cloudflare, Inc., the ICANN-accredited registrar, in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar. Price: Cloudflare's price + 10% (rounded up to the cent), the same each year. Paid before we register; not refundable once registered; refunded at once if registration fails. Renews every year: 35 days before it ends we take it from the owner's usage wallet, which their main card tops up, or charge this company's own card if one was chosen. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it. Moving it to another registrar: possible 60 days after registration (ICANN); ask on this page, you get the code within 5 days. WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration, Cloudflare (the registrar) may email you a link to confirm your address. If you get one, click it within 15 days, or the domain is suspended. No email? Then usually nothing is needed. How we handle these details. I agree to Cloudflare's Domain Registration Agreement and have read the registrants' benefits and responsibilities. Paying with a new card: save it as this company's own, for its later domains and renewals (no other company uses it) Pay on Stripe",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"/domain-data\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.cloudflare.com/domain-registration-agreement/\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.icann.org/resources/pages/benefits-2013-09-16-en\" target=\"_blank\" rel=\"noopener\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/checkout\">",
+    "<input type=\"hidden\" name=\"domain\" value=\"harborbikes.com\">",
+    "<input type=\"hidden\" name=\"purchase\" value=\"dr_00000000-0000-4000-8000-000000000000\">",
+    "<select name=\"years\">",
+    "<option value=\"1\" selected>1 year: $11.00",
+    "<option value=\"2\">2 years: $22.00",
+    "<option value=\"3\">3 years: $33.00",
+    "<option value=\"4\">4 years: $44.00",
+    "<option value=\"5\">5 years: $55.00",
+    "<option value=\"6\">6 years: $66.00",
+    "<option value=\"7\">7 years: $77.00",
+    "<option value=\"8\">8 years: $88.00",
+    "<option value=\"9\">9 years: $99.00",
+    "<option value=\"10\">10 years: $110.00",
+    "<input type=\"radio\" name=\"registrant\" value=\"self\" checked>",
+    "<input type=\"radio\" name=\"registrant\" value=\"client\">",
+    "<input name=\"name\" required maxlength=\"100\" autocomplete=\"name\" value=\"\">",
+    "<input name=\"organization\" maxlength=\"100\" autocomplete=\"organization\" value=\"\">",
+    "<input name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"email\" value=\"robin@harborbikes.example\">",
+    "<input name=\"phone\" required maxlength=\"30\" autocomplete=\"tel\" placeholder=\"+31 6 12345678\" value=\"\">",
+    "<input name=\"street\" required maxlength=\"200\" autocomplete=\"street-address\" value=\"\">",
+    "<input name=\"city\" required maxlength=\"100\" autocomplete=\"address-level2\" value=\"\">",
+    "<input name=\"postal_code\" required maxlength=\"20\" autocomplete=\"postal-code\" value=\"\">",
+    "<input name=\"state\" required minlength=\"2\" maxlength=\"100\" autocomplete=\"address-level1\" placeholder=\"e.g. Noord-Holland\" title=\"No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city.\" value=\"\">",
+    "<input name=\"country\" required maxlength=\"2\" autocomplete=\"country\" placeholder=\"NL\" value=\"\">",
+    "<input type=\"checkbox\" name=\"save\" value=\"1\">",
+    "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
+    "<input type=\"checkbox\" name=\"save_card\" value=\"1\" autocomplete=\"off\">",
+    "<button type=\"submit\">Pay on Stripe"
+   ]
+  ]
+ },
+ "buy: a failed submit": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Enter a phone number. Buy harborbikes.com $11.00 a year, renews at $11.00 a year Term 1 year: $11.00 2 years: $22.00 3 years: $33.00 4 years: $44.00 5 years: $55.00 6 years: $66.00 7 years: $77.00 8 years: $88.00 9 years: $99.00 10 years: $110.00 Whose name is the domain in? Yours The client's: the business's owner, when you build it for someone. Use their details: they confirm their email address first, and the domain goes with the company when you hand it over to them (their card pays the renewals then). Registrant (the domain is theirs: these details go to the registrar and the registry) Full name Organization (optional) Email Phone, with country code Street and number City Postal code State or province Country code No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city. Save these details for next time (the company's details: also for later purchases) Registered at Cloudflare, Inc., the ICANN-accredited registrar, in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar. Price: Cloudflare's price + 10% (rounded up to the cent), the same each year. Paid before we register; not refundable once registered; refunded at once if registration fails. Renews every year: 35 days before it ends we take it from the owner's usage wallet, which their main card tops up, or charge this company's own card if one was chosen. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it. Moving it to another registrar: possible 60 days after registration (ICANN); ask on this page, you get the code within 5 days. WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration, Cloudflare (the registrar) may email you a link to confirm your address. If you get one, click it within 15 days, or the domain is suspended. No email? Then usually nothing is needed. How we handle these details. I agree to Cloudflare's Domain Registration Agreement and have read the registrants' benefits and responsibilities. Paying with a new card: save it as this company's own, for its later domains and renewals (no other company uses it) Pay on Stripe",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"/domain-data\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.cloudflare.com/domain-registration-agreement/\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.icann.org/resources/pages/benefits-2013-09-16-en\" target=\"_blank\" rel=\"noopener\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/checkout\">",
+    "<input type=\"hidden\" name=\"domain\" value=\"harborbikes.com\">",
+    "<input type=\"hidden\" name=\"purchase\" value=\"dr_00000000-0000-4000-8000-000000000000\">",
+    "<select name=\"years\">",
+    "<option value=\"1\">1 year: $11.00",
+    "<option value=\"2\">2 years: $22.00",
+    "<option value=\"3\" selected>3 years: $33.00",
+    "<option value=\"4\">4 years: $44.00",
+    "<option value=\"5\">5 years: $55.00",
+    "<option value=\"6\">6 years: $66.00",
+    "<option value=\"7\">7 years: $77.00",
+    "<option value=\"8\">8 years: $88.00",
+    "<option value=\"9\">9 years: $99.00",
+    "<option value=\"10\">10 years: $110.00",
+    "<input type=\"radio\" name=\"registrant\" value=\"self\" checked>",
+    "<input type=\"radio\" name=\"registrant\" value=\"client\">",
+    "<input name=\"name\" required maxlength=\"100\" autocomplete=\"name\" value=\"Robin &quot;R&quot; Sample\">",
+    "<input name=\"organization\" maxlength=\"100\" autocomplete=\"organization\" value=\"Harbor\">",
+    "<input name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"email\" value=\"robin@harborbikes.example\">",
+    "<input name=\"phone\" required maxlength=\"30\" autocomplete=\"tel\" placeholder=\"+31 6 12345678\" value=\"+1503\">",
+    "<input name=\"street\" required maxlength=\"200\" autocomplete=\"street-address\" value=\"12 Example Street\">",
+    "<input name=\"city\" required maxlength=\"100\" autocomplete=\"address-level2\" value=\"Portland\">",
+    "<input name=\"postal_code\" required maxlength=\"20\" autocomplete=\"postal-code\" value=\"97201\">",
+    "<input name=\"state\" required minlength=\"2\" maxlength=\"100\" autocomplete=\"address-level1\" placeholder=\"e.g. Noord-Holland\" title=\"No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city.\" value=\"Oregon\">",
+    "<input name=\"country\" required maxlength=\"2\" autocomplete=\"country\" placeholder=\"NL\" value=\"US\">",
+    "<input type=\"checkbox\" name=\"save\" value=\"1\">",
+    "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
+    "<input type=\"checkbox\" name=\"save_card\" value=\"1\" autocomplete=\"off\">",
+    "<button type=\"submit\">Pay on Stripe"
+   ]
+  ]
+ },
+ "buy: a failed submit, save ticked": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Buy harborbikes.com $11.00 a year, renews at $11.00 a year Term 1 year: $11.00 2 years: $22.00 3 years: $33.00 4 years: $44.00 5 years: $55.00 6 years: $66.00 7 years: $77.00 8 years: $88.00 9 years: $99.00 10 years: $110.00 Whose name is the domain in? Yours The client's: the business's owner, when you build it for someone. Use their details: they confirm their email address first, and the domain goes with the company when you hand it over to them (their card pays the renewals then). Registrant (the domain is theirs: these details go to the registrar and the registry) Full name Organization (optional) Email Phone, with country code Street and number City Postal code State or province Country code No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city. Save these details for next time (the company's details: also for later purchases) Registered at Cloudflare, Inc., the ICANN-accredited registrar, in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar. Price: Cloudflare's price + 10% (rounded up to the cent), the same each year. Paid before we register; not refundable once registered; refunded at once if registration fails. Renews every year: 35 days before it ends we take it from the owner's usage wallet, which their main card tops up, or charge this company's own card if one was chosen. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it. Moving it to another registrar: possible 60 days after registration (ICANN); ask on this page, you get the code within 5 days. WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration, Cloudflare (the registrar) may email you a link to confirm your address. If you get one, click it within 15 days, or the domain is suspended. No email? Then usually nothing is needed. How we handle these details. I agree to Cloudflare's Domain Registration Agreement and have read the registrants' benefits and responsibilities. Paying with a new card: save it as this company's own, for its later domains and renewals (no other company uses it) Pay on Stripe",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"/domain-data\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.cloudflare.com/domain-registration-agreement/\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.icann.org/resources/pages/benefits-2013-09-16-en\" target=\"_blank\" rel=\"noopener\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/checkout\">",
+    "<input type=\"hidden\" name=\"domain\" value=\"harborbikes.com\">",
+    "<input type=\"hidden\" name=\"purchase\" value=\"dr_00000000-0000-4000-8000-000000000000\">",
+    "<select name=\"years\">",
+    "<option value=\"1\" selected>1 year: $11.00",
+    "<option value=\"2\">2 years: $22.00",
+    "<option value=\"3\">3 years: $33.00",
+    "<option value=\"4\">4 years: $44.00",
+    "<option value=\"5\">5 years: $55.00",
+    "<option value=\"6\">6 years: $66.00",
+    "<option value=\"7\">7 years: $77.00",
+    "<option value=\"8\">8 years: $88.00",
+    "<option value=\"9\">9 years: $99.00",
+    "<option value=\"10\">10 years: $110.00",
+    "<input type=\"radio\" name=\"registrant\" value=\"self\" checked>",
+    "<input type=\"radio\" name=\"registrant\" value=\"client\">",
+    "<input name=\"name\" required maxlength=\"100\" autocomplete=\"name\" value=\"Robin &quot;R&quot; Sample\">",
+    "<input name=\"organization\" maxlength=\"100\" autocomplete=\"organization\" value=\"Harbor\">",
+    "<input name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"email\" value=\"robin@harborbikes.example\">",
+    "<input name=\"phone\" required maxlength=\"30\" autocomplete=\"tel\" placeholder=\"+31 6 12345678\" value=\"+1503\">",
+    "<input name=\"street\" required maxlength=\"200\" autocomplete=\"street-address\" value=\"12 Example Street\">",
+    "<input name=\"city\" required maxlength=\"100\" autocomplete=\"address-level2\" value=\"Portland\">",
+    "<input name=\"postal_code\" required maxlength=\"20\" autocomplete=\"postal-code\" value=\"97201\">",
+    "<input name=\"state\" required minlength=\"2\" maxlength=\"100\" autocomplete=\"address-level1\" placeholder=\"e.g. Noord-Holland\" title=\"No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city.\" value=\"Oregon\">",
+    "<input name=\"country\" required maxlength=\"2\" autocomplete=\"country\" placeholder=\"NL\" value=\"US\">",
+    "<input type=\"checkbox\" name=\"save\" value=\"1\" checked>",
+    "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
+    "<input type=\"checkbox\" name=\"save_card\" value=\"1\" autocomplete=\"off\">",
+    "<button type=\"submit\">Pay on Stripe"
+   ]
+  ]
+ },
+ "buy: for a client": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Buy harborbikes.com $11.00 a year, renews at $11.00 a year Term 1 year: $11.00 2 years: $22.00 3 years: $33.00 4 years: $44.00 5 years: $55.00 6 years: $66.00 7 years: $77.00 8 years: $88.00 9 years: $99.00 10 years: $110.00 Whose name is the domain in? Yours The client's: the business's owner, when you build it for someone. Use their details: they confirm their email address first, and the domain goes with the company when you hand it over to them (their card pays the renewals then). Registrant (the domain is theirs: these details go to the registrar and the registry) Full name Organization (optional) Email Phone, with country code Street and number City Postal code State or province Country code No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city. Save these details for next time (the company's details: also for later purchases) Registered at Cloudflare, Inc., the ICANN-accredited registrar, in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar. Price: Cloudflare's price + 10% (rounded up to the cent), the same each year. Paid before we register; not refundable once registered; refunded at once if registration fails. Renews every year: 35 days before it ends we take it from the owner's usage wallet, which their main card tops up, or charge this company's own card if one was chosen. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it. Moving it to another registrar: possible 60 days after registration (ICANN); ask on this page, you get the code within 5 days. WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration, Cloudflare (the registrar) may email you a link to confirm your address. If you get one, click it within 15 days, or the domain is suspended. No email? Then usually nothing is needed. How we handle these details. I agree to Cloudflare's Domain Registration Agreement and have read the registrants' benefits and responsibilities. Paying with a new card: save it as this company's own, for its later domains and renewals (no other company uses it) Pay on Stripe",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"/domain-data\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.cloudflare.com/domain-registration-agreement/\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.icann.org/resources/pages/benefits-2013-09-16-en\" target=\"_blank\" rel=\"noopener\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/checkout\">",
+    "<input type=\"hidden\" name=\"domain\" value=\"harborbikes.com\">",
+    "<input type=\"hidden\" name=\"purchase\" value=\"dr_00000000-0000-4000-8000-000000000000\">",
+    "<select name=\"years\">",
+    "<option value=\"1\" selected>1 year: $11.00",
+    "<option value=\"2\">2 years: $22.00",
+    "<option value=\"3\">3 years: $33.00",
+    "<option value=\"4\">4 years: $44.00",
+    "<option value=\"5\">5 years: $55.00",
+    "<option value=\"6\">6 years: $66.00",
+    "<option value=\"7\">7 years: $77.00",
+    "<option value=\"8\">8 years: $88.00",
+    "<option value=\"9\">9 years: $99.00",
+    "<option value=\"10\">10 years: $110.00",
+    "<input type=\"radio\" name=\"registrant\" value=\"self\">",
+    "<input type=\"radio\" name=\"registrant\" value=\"client\" checked>",
+    "<input name=\"name\" required maxlength=\"100\" autocomplete=\"name\" value=\"Robin &quot;R&quot; Sample\">",
+    "<input name=\"organization\" maxlength=\"100\" autocomplete=\"organization\" value=\"Harbor\">",
+    "<input name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"email\" value=\"robin@harborbikes.example\">",
+    "<input name=\"phone\" required maxlength=\"30\" autocomplete=\"tel\" placeholder=\"+31 6 12345678\" value=\"+1503\">",
+    "<input name=\"street\" required maxlength=\"200\" autocomplete=\"street-address\" value=\"12 Example Street\">",
+    "<input name=\"city\" required maxlength=\"100\" autocomplete=\"address-level2\" value=\"Portland\">",
+    "<input name=\"postal_code\" required maxlength=\"20\" autocomplete=\"postal-code\" value=\"97201\">",
+    "<input name=\"state\" required minlength=\"2\" maxlength=\"100\" autocomplete=\"address-level1\" placeholder=\"e.g. Noord-Holland\" title=\"No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city.\" value=\"Oregon\">",
+    "<input name=\"country\" required maxlength=\"2\" autocomplete=\"country\" placeholder=\"NL\" value=\"US\">",
+    "<input type=\"checkbox\" name=\"save\" value=\"1\">",
+    "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
+    "<input type=\"checkbox\" name=\"save_card\" value=\"1\" autocomplete=\"off\">",
+    "<button type=\"submit\">Pay on Stripe"
+   ]
+  ]
+ },
+ "buy: sandbox": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Buy harborbikes.com $11.00 a year, renews at $11.00 a year · SANDBOX: a test registration, nothing is paid or billed Term 1 year: $11.00 2 years: $22.00 3 years: $33.00 4 years: $44.00 5 years: $55.00 6 years: $66.00 7 years: $77.00 8 years: $88.00 9 years: $99.00 10 years: $110.00 Whose name is the domain in? Yours The client's: the business's owner, when you build it for someone. Use their details: they confirm their email address first, and the domain goes with the company when you hand it over to them (their card pays the renewals then). Registrant (the domain is theirs: these details go to the registrar and the registry) Full name Organization (optional) Email Phone, with country code Street and number City Postal code State or province Country code No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city. Save these details for next time (the company's details: also for later purchases) Registered at Cloudflare, Inc., the ICANN-accredited registrar, in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar. Price: Cloudflare's price + 10% (rounded up to the cent), the same each year. Paid before we register; not refundable once registered; refunded at once if registration fails. Renews every year: 35 days before it ends we take it from the owner's usage wallet, which their main card tops up, or charge this company's own card if one was chosen. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it. Moving it to another registrar: possible 60 days after registration (ICANN); ask on this page, you get the code within 5 days. WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration, Cloudflare (the registrar) may email you a link to confirm your address. If you get one, click it within 15 days, or the domain is suspended. No email? Then usually nothing is needed. How we handle these details. I agree to Cloudflare's Domain Registration Agreement and have read the registrants' benefits and responsibilities. Register (sandbox, no charge)",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"/domain-data\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.cloudflare.com/domain-registration-agreement/\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.icann.org/resources/pages/benefits-2013-09-16-en\" target=\"_blank\" rel=\"noopener\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/checkout\">",
+    "<input type=\"hidden\" name=\"domain\" value=\"harborbikes.com\">",
+    "<input type=\"hidden\" name=\"purchase\" value=\"dr_00000000-0000-4000-8000-000000000000\">",
+    "<select name=\"years\">",
+    "<option value=\"1\" selected>1 year: $11.00",
+    "<option value=\"2\">2 years: $22.00",
+    "<option value=\"3\">3 years: $33.00",
+    "<option value=\"4\">4 years: $44.00",
+    "<option value=\"5\">5 years: $55.00",
+    "<option value=\"6\">6 years: $66.00",
+    "<option value=\"7\">7 years: $77.00",
+    "<option value=\"8\">8 years: $88.00",
+    "<option value=\"9\">9 years: $99.00",
+    "<option value=\"10\">10 years: $110.00",
+    "<input type=\"radio\" name=\"registrant\" value=\"self\" checked>",
+    "<input type=\"radio\" name=\"registrant\" value=\"client\">",
+    "<input name=\"name\" required maxlength=\"100\" autocomplete=\"name\" value=\"\">",
+    "<input name=\"organization\" maxlength=\"100\" autocomplete=\"organization\" value=\"\">",
+    "<input name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"email\" value=\"robin@harborbikes.example\">",
+    "<input name=\"phone\" required maxlength=\"30\" autocomplete=\"tel\" placeholder=\"+31 6 12345678\" value=\"\">",
+    "<input name=\"street\" required maxlength=\"200\" autocomplete=\"street-address\" value=\"\">",
+    "<input name=\"city\" required maxlength=\"100\" autocomplete=\"address-level2\" value=\"\">",
+    "<input name=\"postal_code\" required maxlength=\"20\" autocomplete=\"postal-code\" value=\"\">",
+    "<input name=\"state\" required minlength=\"2\" maxlength=\"100\" autocomplete=\"address-level1\" placeholder=\"e.g. Noord-Holland\" title=\"No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city.\" value=\"\">",
+    "<input name=\"country\" required maxlength=\"2\" autocomplete=\"country\" placeholder=\"NL\" value=\"\">",
+    "<input type=\"checkbox\" name=\"save\" value=\"1\">",
+    "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
+    "<button type=\"submit\">Register (sandbox, no charge)"
+   ]
+  ]
+ },
+ "buy: with VAT": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Buy harborbikes.com $11.00 a year, renews at $11.00 a year excl. VAT Term 1 year: $11.00 excl. VAT 2 years: $22.00 excl. VAT 3 years: $33.00 excl. VAT 4 years: $44.00 excl. VAT 5 years: $55.00 excl. VAT 6 years: $66.00 excl. VAT 7 years: $77.00 excl. VAT 8 years: $88.00 excl. VAT 9 years: $99.00 excl. VAT 10 years: $110.00 excl. VAT Whose name is the domain in? Yours The client's: the business's owner, when you build it for someone. Use their details: they confirm their email address first, and the domain goes with the company when you hand it over to them (their card pays the renewals then). Registrant (the domain is theirs: these details go to the registrar and the registry) Full name Organization (optional) Email Phone, with country code Street and number City Postal code State or province Country code No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city. Save these details for next time (the company's details: also for later purchases) Registered at Cloudflare, Inc., the ICANN-accredited registrar, in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar. Price: Cloudflare's price + 10% (rounded up to the cent), the same each year, excl. VAT: VAT is added at checkout where due; a business can enter its VAT id there (EU reverse charge). Paid before we register; not refundable once registered; refunded at once if registration fails. Renews every year: 35 days before it ends we take it from the owner's usage wallet, which their main card tops up, or charge this company's own card if one was chosen. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it. Moving it to another registrar: possible 60 days after registration (ICANN); ask on this page, you get the code within 5 days. WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration, Cloudflare (the registrar) may email you a link to confirm your address. If you get one, click it within 15 days, or the domain is suspended. No email? Then usually nothing is needed. How we handle these details. I agree to Cloudflare's Domain Registration Agreement and have read the registrants' benefits and responsibilities. Paying with a new card: save it as this company's own, for its later domains and renewals (no other company uses it) Pay on Stripe",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"/domain-data\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.cloudflare.com/domain-registration-agreement/\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.icann.org/resources/pages/benefits-2013-09-16-en\" target=\"_blank\" rel=\"noopener\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/checkout\">",
+    "<input type=\"hidden\" name=\"domain\" value=\"harborbikes.com\">",
+    "<input type=\"hidden\" name=\"purchase\" value=\"dr_00000000-0000-4000-8000-000000000000\">",
+    "<select name=\"years\">",
+    "<option value=\"1\" selected>1 year: $11.00 excl. VAT",
+    "<option value=\"2\">2 years: $22.00 excl. VAT",
+    "<option value=\"3\">3 years: $33.00 excl. VAT",
+    "<option value=\"4\">4 years: $44.00 excl. VAT",
+    "<option value=\"5\">5 years: $55.00 excl. VAT",
+    "<option value=\"6\">6 years: $66.00 excl. VAT",
+    "<option value=\"7\">7 years: $77.00 excl. VAT",
+    "<option value=\"8\">8 years: $88.00 excl. VAT",
+    "<option value=\"9\">9 years: $99.00 excl. VAT",
+    "<option value=\"10\">10 years: $110.00 excl. VAT",
+    "<input type=\"radio\" name=\"registrant\" value=\"self\" checked>",
+    "<input type=\"radio\" name=\"registrant\" value=\"client\">",
+    "<input name=\"name\" required maxlength=\"100\" autocomplete=\"name\" value=\"\">",
+    "<input name=\"organization\" maxlength=\"100\" autocomplete=\"organization\" value=\"\">",
+    "<input name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"email\" value=\"robin@harborbikes.example\">",
+    "<input name=\"phone\" required maxlength=\"30\" autocomplete=\"tel\" placeholder=\"+31 6 12345678\" value=\"\">",
+    "<input name=\"street\" required maxlength=\"200\" autocomplete=\"street-address\" value=\"\">",
+    "<input name=\"city\" required maxlength=\"100\" autocomplete=\"address-level2\" value=\"\">",
+    "<input name=\"postal_code\" required maxlength=\"20\" autocomplete=\"postal-code\" value=\"\">",
+    "<input name=\"state\" required minlength=\"2\" maxlength=\"100\" autocomplete=\"address-level1\" placeholder=\"e.g. Noord-Holland\" title=\"No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city.\" value=\"\">",
+    "<input name=\"country\" required maxlength=\"2\" autocomplete=\"country\" placeholder=\"NL\" value=\"\">",
+    "<input type=\"checkbox\" name=\"save\" value=\"1\">",
+    "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
+    "<input type=\"checkbox\" name=\"save_card\" value=\"1\" autocomplete=\"off\">",
+    "<button type=\"submit\">Pay on Stripe"
+   ]
+  ]
+ },
+ "buy: an organization needed, at least 2 years": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Buy harborbikes.com $11.00 a year, renews at $11.00 a year Term 2 years: $22.00 3 years: $33.00 4 years: $44.00 5 years: $55.00 6 years: $66.00 7 years: $77.00 8 years: $88.00 9 years: $99.00 10 years: $110.00 Whose name is the domain in? Yours The client's: the business's owner, when you build it for someone. Use their details: they confirm their email address first, and the domain goes with the company when you hand it over to them (their card pays the renewals then). Registrant (the domain is theirs: these details go to the registrar and the registry) Full name Organization (or your own full name) Email Phone, with country code Street and number City Postal code State or province Country code No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city. Save these details for next time (the company's details: also for later purchases) Registered at Cloudflare, Inc., the ICANN-accredited registrar, in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar. Price: Cloudflare's price + 10% (rounded up to the cent), the same each year. Paid before we register; not refundable once registered; refunded at once if registration fails. Renews every year: 35 days before it ends we take it from the owner's usage wallet, which their main card tops up, or charge this company's own card if one was chosen. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it. Moving it to another registrar: possible 60 days after registration (ICANN); ask on this page, you get the code within 5 days. WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration, Cloudflare (the registrar) may email you a link to confirm your address. If you get one, click it within 15 days, or the domain is suspended. No email? Then usually nothing is needed. How we handle these details. I agree to Cloudflare's Domain Registration Agreement and have read the registrants' benefits and responsibilities. Paying with a new card: save it as this company's own, for its later domains and renewals (no other company uses it) Pay on Stripe",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"/domain-data\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.cloudflare.com/domain-registration-agreement/\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.icann.org/resources/pages/benefits-2013-09-16-en\" target=\"_blank\" rel=\"noopener\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/checkout\">",
+    "<input type=\"hidden\" name=\"domain\" value=\"harborbikes.com\">",
+    "<input type=\"hidden\" name=\"purchase\" value=\"dr_00000000-0000-4000-8000-000000000000\">",
+    "<select name=\"years\">",
+    "<option value=\"2\" selected>2 years: $22.00",
+    "<option value=\"3\">3 years: $33.00",
+    "<option value=\"4\">4 years: $44.00",
+    "<option value=\"5\">5 years: $55.00",
+    "<option value=\"6\">6 years: $66.00",
+    "<option value=\"7\">7 years: $77.00",
+    "<option value=\"8\">8 years: $88.00",
+    "<option value=\"9\">9 years: $99.00",
+    "<option value=\"10\">10 years: $110.00",
+    "<input type=\"radio\" name=\"registrant\" value=\"self\" checked>",
+    "<input type=\"radio\" name=\"registrant\" value=\"client\">",
+    "<input name=\"name\" required maxlength=\"100\" autocomplete=\"name\" value=\"\">",
+    "<input name=\"organization\" required maxlength=\"100\" autocomplete=\"organization\" value=\"\">",
+    "<input name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"email\" value=\"robin@harborbikes.example\">",
+    "<input name=\"phone\" required maxlength=\"30\" autocomplete=\"tel\" placeholder=\"+31 6 12345678\" value=\"\">",
+    "<input name=\"street\" required maxlength=\"200\" autocomplete=\"street-address\" value=\"\">",
+    "<input name=\"city\" required maxlength=\"100\" autocomplete=\"address-level2\" value=\"\">",
+    "<input name=\"postal_code\" required maxlength=\"20\" autocomplete=\"postal-code\" value=\"\">",
+    "<input name=\"state\" required minlength=\"2\" maxlength=\"100\" autocomplete=\"address-level1\" placeholder=\"e.g. Noord-Holland\" title=\"No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city.\" value=\"\">",
+    "<input name=\"country\" required maxlength=\"2\" autocomplete=\"country\" placeholder=\"NL\" value=\"\">",
+    "<input type=\"checkbox\" name=\"save\" value=\"1\">",
+    "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
+    "<input type=\"checkbox\" name=\"save_card\" value=\"1\" autocomplete=\"off\">",
+    "<button type=\"submit\">Pay on Stripe"
+   ]
+  ]
+ },
+ "buy: a country's ending": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Buy harborbikes.nl $11.00 a year, renews at $11.00 a year Term 1 year: $11.00 Whose name is the domain in? Yours The client's: the business's owner, when you build it for someone. Use their details: they confirm their email address first, and the domain goes with the company when you hand it over to them (their card pays the renewals then). Registrant (the domain is theirs: these details go to the registrar and the registry) Full name Organization (optional) Email Phone, with country code Street and number City Postal code State or province Country code No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city. Save these details for next time (the company's details: also for later purchases) Registered at Openprovider (Hosting Concepts B.V.), a registrar of SIDN, the.nl registry, in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar. Price: Openprovider's price + 10% (rounded up to the cent); a renewal follows their price in euros. Paid before we register; not refundable once registered; refunded at once if registration fails. Renews every year: 35 days before it ends we take it from the owner's usage wallet, which their main card tops up, or charge this company's own card if one was chosen. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it. Moving it to another registrar: at any time; ask on this page, you get the code within 5 days. The holder's details go to Openprovider and SIDN, which decides what its public lookup shows. A new email address is confirmed before you pay: we email it a link. After that your website is on it: up to about an hour. How we handle these details. I agree to the terms of SIDN for holders of a.nl domain and to Openprovider's General registration agreement, and that Openprovider, the registrar, signs SIDN's agreement with the holder of the domain on the holder's behalf, with its own digital signature. In a client's name: the client agreed to this too. Paying with a new card: save it as this company's own, for its later domains and renewals (no other company uses it) Pay on Stripe",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"/domain-data\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.sidn.nl/en/nl-domain-name/general-terms-and-conditions-for-nl-registrants\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://doc.openprovider.eu/Registration_Agreement\" target=\"_blank\" rel=\"noopener\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/checkout\">",
+    "<input type=\"hidden\" name=\"domain\" value=\"harborbikes.nl\">",
+    "<input type=\"hidden\" name=\"purchase\" value=\"dr_00000000-0000-4000-8000-000000000000\">",
+    "<select name=\"years\">",
+    "<option value=\"1\" selected>1 year: $11.00",
+    "<input type=\"radio\" name=\"registrant\" value=\"self\" checked>",
+    "<input type=\"radio\" name=\"registrant\" value=\"client\">",
+    "<input name=\"name\" required maxlength=\"100\" autocomplete=\"name\" value=\"\">",
+    "<input name=\"organization\" maxlength=\"100\" autocomplete=\"organization\" value=\"\">",
+    "<input name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"email\" value=\"robin@harborbikes.example\">",
+    "<input name=\"phone\" required maxlength=\"30\" autocomplete=\"tel\" placeholder=\"+31 6 12345678\" value=\"\">",
+    "<input name=\"street\" required maxlength=\"200\" autocomplete=\"street-address\" value=\"\">",
+    "<input name=\"city\" required maxlength=\"100\" autocomplete=\"address-level2\" value=\"\">",
+    "<input name=\"postal_code\" required maxlength=\"20\" autocomplete=\"postal-code\" value=\"\">",
+    "<input name=\"state\" required minlength=\"2\" maxlength=\"100\" autocomplete=\"address-level1\" placeholder=\"e.g. Noord-Holland\" title=\"No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city.\" value=\"\">",
+    "<input name=\"country\" required maxlength=\"2\" autocomplete=\"country\" placeholder=\"NL\" value=\"\">",
+    "<input type=\"checkbox\" name=\"save\" value=\"1\">",
+    "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
+    "<input type=\"checkbox\" name=\"save_card\" value=\"1\" autocomplete=\"off\">",
+    "<button type=\"submit\">Pay on Stripe"
+   ]
+  ]
+ },
+ "buy: companies only, both numbers": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Buy harborbikes.ro $11.00 a year, renews at $11.00 a year Term 1 year: $11.00 Whose name is the domain in? Yours The client's: the business's owner, when you build it for someone. Use their details: they confirm their email address first, and the domain goes with the company when you hand it over to them (their card pays the renewals then). Registrant (the domain is theirs: these details go to the registrar and the registry) Full name Organization Company registration number VAT number, with the country's letters For the.ro registry, with this purchase only. The company's number, never a person's id or tax number. Email Phone, with country code Street and number City Postal code State or province Country code No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city. Save these details for next time (the company's details: also for later purchases) Registered at Openprovider (Hosting Concepts B.V.), a registrar of RoTLD, the.ro registry, in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar. Price: Openprovider's price + 10% (rounded up to the cent); a renewal follows their price in euros. Paid before we register; not refundable once registered; refunded at once if registration fails. Renews every year: 35 days before it ends we take it from the owner's usage wallet, which their main card tops up, or charge this company's own card if one was chosen. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it. Moving it to another registrar: at any time; The.ro registry gives the code to the holder only: sign in at rotld.ro (.ro Domains, On-line Administration) and ask for the authorization code there. It works for 14 days. The holder's details go to Openprovider and RoTLD, which decides what its public lookup shows. A new email address is confirmed before you pay: we email it a link. Registering can take up to half an hour. How we handle these details. I agree to the terms of RoTLD for holders of a.ro domain and to Openprovider's General registration agreement. In a client's name: the client agreed to this too. Paying with a new card: save it as this company's own, for its later domains and renewals (no other company uses it) Pay on Stripe",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"/domain-data\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.rotld.ro/registration-agreement/\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://doc.openprovider.eu/Registration_Agreement\" target=\"_blank\" rel=\"noopener\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/checkout\">",
+    "<input type=\"hidden\" name=\"domain\" value=\"harborbikes.ro\">",
+    "<input type=\"hidden\" name=\"purchase\" value=\"dr_00000000-0000-4000-8000-000000000000\">",
+    "<select name=\"years\">",
+    "<option value=\"1\" selected>1 year: $11.00",
+    "<input type=\"radio\" name=\"registrant\" value=\"self\" checked>",
+    "<input type=\"radio\" name=\"registrant\" value=\"client\">",
+    "<input name=\"name\" required maxlength=\"100\" autocomplete=\"name\" value=\"Robin &quot;R&quot; Sample\">",
+    "<input name=\"organization\" required maxlength=\"100\" autocomplete=\"organization\" value=\"Harbor\">",
+    "<input name=\"registration_number\" required maxlength=\"60\" placeholder=\"e.g. the KVK number\" value=\"\">",
+    "<input name=\"vat_number\" required maxlength=\"40\" placeholder=\"e.g. NL123456789B01\" value=\"RO123\">",
+    "<input name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"email\" value=\"robin@harborbikes.example\">",
+    "<input name=\"phone\" required maxlength=\"30\" autocomplete=\"tel\" placeholder=\"+31 6 12345678\" value=\"+1503\">",
+    "<input name=\"street\" required maxlength=\"200\" autocomplete=\"street-address\" value=\"12 Example Street\">",
+    "<input name=\"city\" required maxlength=\"100\" autocomplete=\"address-level2\" value=\"Portland\">",
+    "<input name=\"postal_code\" required maxlength=\"20\" autocomplete=\"postal-code\" value=\"97201\">",
+    "<input name=\"state\" required minlength=\"2\" maxlength=\"100\" autocomplete=\"address-level1\" placeholder=\"e.g. Noord-Holland\" title=\"No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city.\" value=\"Oregon\">",
+    "<input name=\"country\" required maxlength=\"2\" autocomplete=\"country\" placeholder=\"NL\" value=\"US\">",
+    "<input type=\"checkbox\" name=\"save\" value=\"1\">",
+    "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
+    "<input type=\"checkbox\" name=\"save_card\" value=\"1\" autocomplete=\"off\">",
+    "<button type=\"submit\">Pay on Stripe"
+   ]
+  ]
+ },
+ "buy: saved details": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Buy harborbikes.com $11.00 a year, renews at $11.00 a year Term 1 year, $11.00 Registrant Robin Sample, Harbor Lane Repairs Contact robin@harborbikes.example · +15035550123 Address 12 Example Street, 97201 Portland, Oregon, US Change details or term Whose name is the domain in? Yours: these are my details The client's: the business's owner, when you build it for someone. Use their details: they confirm their email address first, and the domain goes with the company when you hand it over to them (their card pays the renewals then). Registered at Cloudflare, Inc., the ICANN-accredited registrar, in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar. Price: Cloudflare's price + 10% (rounded up to the cent), the same each year. Paid before we register; not refundable once registered; refunded at once if registration fails. Renews every year: 35 days before it ends we take it from the owner's usage wallet, which their main card tops up, or charge this company's own card if one was chosen. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it. Moving it to another registrar: possible 60 days after registration (ICANN); ask on this page, you get the code within 5 days. WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration, Cloudflare (the registrar) may email you a link to confirm your address. If you get one, click it within 15 days, or the domain is suspended. No email? Then usually nothing is needed. How we handle these details. I agree to Cloudflare's Domain Registration Agreement and have read the registrants' benefits and responsibilities. Paying with a new card: save it as this company's own, for its later domains and renewals (no other company uses it) Buy for $11.00",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"/dashboard/harbor-bikes/domains?buy=harborbikes.com&amp;years=1&amp;edit=1\">",
+   "<a href=\"/domain-data\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.cloudflare.com/domain-registration-agreement/\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.icann.org/resources/pages/benefits-2013-09-16-en\" target=\"_blank\" rel=\"noopener\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/checkout\">",
+    "<input type=\"hidden\" name=\"domain\" value=\"harborbikes.com\">",
+    "<input type=\"hidden\" name=\"purchase\" value=\"dr_00000000-0000-4000-8000-000000000000\">",
+    "<input type=\"hidden\" name=\"years\" value=\"1\">",
+    "<input type=\"hidden\" name=\"use_saved\" value=\"1\">",
+    "<input type=\"hidden\" name=\"price\" value=\"1100\">",
+    "<input type=\"radio\" name=\"registrant\" value=\"self\" checked>",
+    "<input type=\"radio\" name=\"registrant\" value=\"client\">",
+    "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
+    "<input type=\"checkbox\" name=\"save_card\" value=\"1\" autocomplete=\"off\">",
+    "<button type=\"submit\">Buy for $11.00"
+   ]
+  ]
+ },
+ "buy: saved, email not confirmed, for a client": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Buy harborbikes.com $11.00 a year, renews at $11.00 a year Term 2 years, $22.00 Registrant Robin Sample, Harbor Lane Repairs Contact robin@harborbikes.example · +15035550123 Email not confirmed yet: Buy sends it a link first Address 12 Example Street, 97201 Portland, Oregon, US Change details or term Whose name is the domain in? Yours: these are my details The client's: the business's owner, when you build it for someone. Use their details: they confirm their email address first, and the domain goes with the company when you hand it over to them (their card pays the renewals then). Registered at Cloudflare, Inc., the ICANN-accredited registrar, in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar. Price: Cloudflare's price + 10% (rounded up to the cent), the same each year. Paid before we register; not refundable once registered; refunded at once if registration fails. Renews every year: 35 days before it ends we take it from the owner's usage wallet, which their main card tops up, or charge this company's own card if one was chosen. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it. Moving it to another registrar: possible 60 days after registration (ICANN); ask on this page, you get the code within 5 days. WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration, Cloudflare (the registrar) may email you a link to confirm your address. If you get one, click it within 15 days, or the domain is suspended. No email? Then usually nothing is needed. How we handle these details. I agree to Cloudflare's Domain Registration Agreement and have read the registrants' benefits and responsibilities. Paying with a new card: save it as this company's own, for its later domains and renewals (no other company uses it) Buy for $22.00",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"/dashboard/harbor-bikes/domains?buy=harborbikes.com&amp;years=2&amp;edit=1\">",
+   "<a href=\"/domain-data\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.cloudflare.com/domain-registration-agreement/\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.icann.org/resources/pages/benefits-2013-09-16-en\" target=\"_blank\" rel=\"noopener\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/checkout\">",
+    "<input type=\"hidden\" name=\"domain\" value=\"harborbikes.com\">",
+    "<input type=\"hidden\" name=\"purchase\" value=\"dr_00000000-0000-4000-8000-000000000000\">",
+    "<input type=\"hidden\" name=\"years\" value=\"2\">",
+    "<input type=\"hidden\" name=\"use_saved\" value=\"1\">",
+    "<input type=\"hidden\" name=\"price\" value=\"2200\">",
+    "<input type=\"radio\" name=\"registrant\" value=\"self\">",
+    "<input type=\"radio\" name=\"registrant\" value=\"client\" checked>",
+    "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
+    "<input type=\"checkbox\" name=\"save_card\" value=\"1\" autocomplete=\"off\">",
+    "<button type=\"submit\">Buy for $22.00"
+   ]
+  ]
+ },
+ "buy: saved, the company's own card": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Buy harborbikes.com $11.00 a year, renews at $11.00 a year Term 1 year, $11.00 Registrant Robin Sample, Harbor Lane Repairs Contact robin@harborbikes.example · +15035550123 Address 12 Example Street, 97201 Portland, Oregon, US Change details or term Whose name is the domain in? Yours: these are my details The client's: the business's owner, when you build it for someone. Use their details: they confirm their email address first, and the domain goes with the company when you hand it over to them (their card pays the renewals then). Registered at Cloudflare, Inc., the ICANN-accredited registrar, in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar. Price: Cloudflare's price + 10% (rounded up to the cent), the same each year. Paid before we register; not refundable once registered; refunded at once if registration fails. Renews every year: 35 days before it ends we take it from the owner's usage wallet, which their main card tops up, or charge this company's own card if one was chosen. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it. Moving it to another registrar: possible 60 days after registration (ICANN); ask on this page, you get the code within 5 days. WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration, Cloudflare (the registrar) may email you a link to confirm your address. If you get one, click it within 15 days, or the domain is suspended. No email? Then usually nothing is needed. How we handle these details. I agree to Cloudflare's Domain Registration Agreement and have read the registrants' benefits and responsibilities. Paying with a new card: save it as this company's own, for its later domains and renewals (no other company uses it) Buy for $11.00 with Visa •••• 4242 Pay another way This company's own card, saved for its domains. No other company uses it.",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"/dashboard/harbor-bikes/domains?buy=harborbikes.com&amp;years=1&amp;edit=1\">",
+   "<a href=\"/domain-data\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.cloudflare.com/domain-registration-agreement/\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.icann.org/resources/pages/benefits-2013-09-16-en\" target=\"_blank\" rel=\"noopener\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/checkout\">",
+    "<input type=\"hidden\" name=\"domain\" value=\"harborbikes.com\">",
+    "<input type=\"hidden\" name=\"purchase\" value=\"dr_00000000-0000-4000-8000-000000000000\">",
+    "<input type=\"hidden\" name=\"years\" value=\"1\">",
+    "<input type=\"hidden\" name=\"use_saved\" value=\"1\">",
+    "<input type=\"hidden\" name=\"price\" value=\"1100\">",
+    "<input type=\"radio\" name=\"registrant\" value=\"self\" checked>",
+    "<input type=\"radio\" name=\"registrant\" value=\"client\">",
+    "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
+    "<input type=\"checkbox\" name=\"save_card\" value=\"1\" autocomplete=\"off\">",
+    "<button type=\"submit\" name=\"pay\" value=\"saved\">Buy for $11.00 with Visa •••• 4242",
+    "<button type=\"submit\">Pay another way"
+   ]
+  ]
+ },
+ "buy: saved, the account's card": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Buy harborbikes.com $11.00 a year, renews at $11.00 a year Term 1 year, $11.00 Registrant Robin Sample, Harbor Lane Repairs Contact robin@harborbikes.example · +15035550123 Address 12 Example Street, 97201 Portland, Oregon, US Change details or term Whose name is the domain in? Yours: these are my details The client's: the business's owner, when you build it for someone. Use their details: they confirm their email address first, and the domain goes with the company when you hand it over to them (their card pays the renewals then). Registered at Cloudflare, Inc., the ICANN-accredited registrar, in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar. Price: Cloudflare's price + 10% (rounded up to the cent), the same each year. Paid before we register; not refundable once registered; refunded at once if registration fails. Renews every year: 35 days before it ends we take it from the owner's usage wallet, which their main card tops up, or charge this company's own card if one was chosen. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it. Moving it to another registrar: possible 60 days after registration (ICANN); ask on this page, you get the code within 5 days. WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration, Cloudflare (the registrar) may email you a link to confirm your address. If you get one, click it within 15 days, or the domain is suspended. No email? Then usually nothing is needed. How we handle these details. I agree to Cloudflare's Domain Registration Agreement and have read the registrants' benefits and responsibilities. Paying with a new card: save it as this company's own, for its later domains and renewals (no other company uses it) Buy for $11.00 with Visa •••• 4242 Pay another way Your account's main card.",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"/dashboard/harbor-bikes/domains?buy=harborbikes.com&amp;years=1&amp;edit=1\">",
+   "<a href=\"/domain-data\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.cloudflare.com/domain-registration-agreement/\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.icann.org/resources/pages/benefits-2013-09-16-en\" target=\"_blank\" rel=\"noopener\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/checkout\">",
+    "<input type=\"hidden\" name=\"domain\" value=\"harborbikes.com\">",
+    "<input type=\"hidden\" name=\"purchase\" value=\"dr_00000000-0000-4000-8000-000000000000\">",
+    "<input type=\"hidden\" name=\"years\" value=\"1\">",
+    "<input type=\"hidden\" name=\"use_saved\" value=\"1\">",
+    "<input type=\"hidden\" name=\"price\" value=\"1100\">",
+    "<input type=\"radio\" name=\"registrant\" value=\"self\" checked>",
+    "<input type=\"radio\" name=\"registrant\" value=\"client\">",
+    "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
+    "<input type=\"checkbox\" name=\"save_card\" value=\"1\" autocomplete=\"off\">",
+    "<button type=\"submit\" name=\"pay\" value=\"saved\">Buy for $11.00 with Visa •••• 4242",
+    "<button type=\"submit\">Pay another way"
+   ]
+  ]
+ },
+ "buy: saved, sandbox": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Buy harborbikes.com $11.00 a year, renews at $11.00 a year · SANDBOX: a test registration, nothing is paid or billed Term 1 year, $11.00 Registrant Robin Sample, Harbor Lane Repairs Contact robin@harborbikes.example · +15035550123 Address 12 Example Street, 97201 Portland, Oregon, US Change details or term Whose name is the domain in? Yours: these are my details The client's: the business's owner, when you build it for someone. Use their details: they confirm their email address first, and the domain goes with the company when you hand it over to them (their card pays the renewals then). Registered at Cloudflare, Inc., the ICANN-accredited registrar, in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar. Price: Cloudflare's price + 10% (rounded up to the cent), the same each year. Paid before we register; not refundable once registered; refunded at once if registration fails. Renews every year: 35 days before it ends we take it from the owner's usage wallet, which their main card tops up, or charge this company's own card if one was chosen. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it. Moving it to another registrar: possible 60 days after registration (ICANN); ask on this page, you get the code within 5 days. WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration, Cloudflare (the registrar) may email you a link to confirm your address. If you get one, click it within 15 days, or the domain is suspended. No email? Then usually nothing is needed. How we handle these details. I agree to Cloudflare's Domain Registration Agreement and have read the registrants' benefits and responsibilities. Register (sandbox, no charge)",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"/dashboard/harbor-bikes/domains?buy=harborbikes.com&amp;years=1&amp;edit=1\">",
+   "<a href=\"/domain-data\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.cloudflare.com/domain-registration-agreement/\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.icann.org/resources/pages/benefits-2013-09-16-en\" target=\"_blank\" rel=\"noopener\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/checkout\">",
+    "<input type=\"hidden\" name=\"domain\" value=\"harborbikes.com\">",
+    "<input type=\"hidden\" name=\"purchase\" value=\"dr_00000000-0000-4000-8000-000000000000\">",
+    "<input type=\"hidden\" name=\"years\" value=\"1\">",
+    "<input type=\"hidden\" name=\"use_saved\" value=\"1\">",
+    "<input type=\"hidden\" name=\"price\" value=\"1100\">",
+    "<input type=\"radio\" name=\"registrant\" value=\"self\" checked>",
+    "<input type=\"radio\" name=\"registrant\" value=\"client\">",
+    "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
+    "<button type=\"submit\">Register (sandbox, no charge)"
+   ]
+  ]
+ },
+ "buy: saved, a registration number asked": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Buy harborbikes.fi $11.00 a year, renews at $11.00 a year Term 1 year, $11.00 Registrant Robin Sample, Harbor Lane Repairs Contact robin@harborbikes.example · +15035550123 Address 12 Example Street, 97201 Portland, Oregon, US Change details or term Whose name is the domain in? Yours: these are my details The client's: the business's owner, when you build it for someone. Use their details: they confirm their email address first, and the domain goes with the company when you hand it over to them (their card pays the renewals then). Company registration number For the.fi registry, with this purchase only. The company's number, never a person's id or tax number. Registered at Openprovider (Hosting Concepts B.V.), a registrar of Traficom, the.fi registry, in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar. Price: Openprovider's price + 10% (rounded up to the cent); a renewal follows their price in euros. Paid before we register; not refundable once registered; refunded at once if registration fails. Renews every year: 35 days before it ends we take it from the owner's usage wallet, which their main card tops up, or charge this company's own card if one was chosen. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it. Moving it to another registrar: at any time; ask on this page, you get the code within 5 days. The holder's details go to Openprovider and Traficom, which decides what its public lookup shows. A new email address is confirmed before you pay: we email it a link. Registering can take up to half an hour. How we handle these details. I agree to the terms of Traficom for holders of a.fi domain and to Openprovider's General registration agreement. In a client's name: the client agreed to this too. Paying with a new card: save it as this company's own, for its later domains and renewals (no other company uses it) Buy for $11.00",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"/dashboard/harbor-bikes/domains?buy=harborbikes.fi&amp;years=1&amp;edit=1\">",
+   "<a href=\"/domain-data\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.traficom.fi/en/fi-domain-names\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://doc.openprovider.eu/Registration_Agreement\" target=\"_blank\" rel=\"noopener\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/checkout\">",
+    "<input type=\"hidden\" name=\"domain\" value=\"harborbikes.fi\">",
+    "<input type=\"hidden\" name=\"purchase\" value=\"dr_00000000-0000-4000-8000-000000000000\">",
+    "<input type=\"hidden\" name=\"years\" value=\"1\">",
+    "<input type=\"hidden\" name=\"use_saved\" value=\"1\">",
+    "<input type=\"hidden\" name=\"price\" value=\"1100\">",
+    "<input type=\"radio\" name=\"registrant\" value=\"self\" checked>",
+    "<input type=\"radio\" name=\"registrant\" value=\"client\">",
+    "<input name=\"registration_number\" required maxlength=\"60\" placeholder=\"e.g. the KVK number\" value=\"\">",
+    "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
+    "<input type=\"checkbox\" name=\"save_card\" value=\"1\" autocomplete=\"off\">",
+    "<button type=\"submit\">Buy for $11.00"
+   ]
+  ]
+ },
+ "buy: saved, changing": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Buy harborbikes.com $11.00 a year, renews at $11.00 a year Term 1 year: $11.00 2 years: $22.00 3 years: $33.00 4 years: $44.00 5 years: $55.00 6 years: $66.00 7 years: $77.00 8 years: $88.00 9 years: $99.00 10 years: $110.00 Whose name is the domain in? Yours The client's: the business's owner, when you build it for someone. Use their details: they confirm their email address first, and the domain goes with the company when you hand it over to them (their card pays the renewals then). Registrant (the domain is theirs: these details go to the registrar and the registry) Full name Organization (optional) Email Phone, with country code Street and number City Postal code State or province Country code No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city. Save these details for next time (the company's details: also for later purchases) Registered at Cloudflare, Inc., the ICANN-accredited registrar, in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar. Price: Cloudflare's price + 10% (rounded up to the cent), the same each year. Paid before we register; not refundable once registered; refunded at once if registration fails. Renews every year: 35 days before it ends we take it from the owner's usage wallet, which their main card tops up, or charge this company's own card if one was chosen. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it. Moving it to another registrar: possible 60 days after registration (ICANN); ask on this page, you get the code within 5 days. WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration, Cloudflare (the registrar) may email you a link to confirm your address. If you get one, click it within 15 days, or the domain is suspended. No email? Then usually nothing is needed. How we handle these details. I agree to Cloudflare's Domain Registration Agreement and have read the registrants' benefits and responsibilities. Paying with a new card: save it as this company's own, for its later domains and renewals (no other company uses it) Pay on Stripe",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"/domain-data\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.cloudflare.com/domain-registration-agreement/\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.icann.org/resources/pages/benefits-2013-09-16-en\" target=\"_blank\" rel=\"noopener\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/checkout\">",
+    "<input type=\"hidden\" name=\"domain\" value=\"harborbikes.com\">",
+    "<input type=\"hidden\" name=\"purchase\" value=\"dr_00000000-0000-4000-8000-000000000000\">",
+    "<select name=\"years\">",
+    "<option value=\"1\" selected>1 year: $11.00",
+    "<option value=\"2\">2 years: $22.00",
+    "<option value=\"3\">3 years: $33.00",
+    "<option value=\"4\">4 years: $44.00",
+    "<option value=\"5\">5 years: $55.00",
+    "<option value=\"6\">6 years: $66.00",
+    "<option value=\"7\">7 years: $77.00",
+    "<option value=\"8\">8 years: $88.00",
+    "<option value=\"9\">9 years: $99.00",
+    "<option value=\"10\">10 years: $110.00",
+    "<input type=\"radio\" name=\"registrant\" value=\"self\" checked>",
+    "<input type=\"radio\" name=\"registrant\" value=\"client\">",
+    "<input name=\"name\" required maxlength=\"100\" autocomplete=\"name\" value=\"Robin &quot;R&quot; Sample\">",
+    "<input name=\"organization\" maxlength=\"100\" autocomplete=\"organization\" value=\"Harbor\">",
+    "<input name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"email\" value=\"robin@harborbikes.example\">",
+    "<input name=\"phone\" required maxlength=\"30\" autocomplete=\"tel\" placeholder=\"+31 6 12345678\" value=\"+1503\">",
+    "<input name=\"street\" required maxlength=\"200\" autocomplete=\"street-address\" value=\"12 Example Street\">",
+    "<input name=\"city\" required maxlength=\"100\" autocomplete=\"address-level2\" value=\"Portland\">",
+    "<input name=\"postal_code\" required maxlength=\"20\" autocomplete=\"postal-code\" value=\"97201\">",
+    "<input name=\"state\" required minlength=\"2\" maxlength=\"100\" autocomplete=\"address-level1\" placeholder=\"e.g. Noord-Holland\" title=\"No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city.\" value=\"Oregon\">",
+    "<input name=\"country\" required maxlength=\"2\" autocomplete=\"country\" placeholder=\"NL\" value=\"US\">",
+    "<input type=\"checkbox\" name=\"save\" value=\"1\">",
+    "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
+    "<input type=\"checkbox\" name=\"save_card\" value=\"1\" autocomplete=\"off\">",
+    "<button type=\"submit\">Pay on Stripe"
+   ]
+  ]
+ },
+ "renew": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Renew harborbikes.com 1 year, $11.00; it ends 2027-06-01 otherwise Pay on Stripe",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/harborbikes.com/renew\">",
+    "<button type=\"submit\">Pay on Stripe"
+   ]
+  ]
+ },
+ "renew: with VAT": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Renew harborbikes.com 1 year, $11.00 excl. VAT Pay on Stripe",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/harborbikes.com/renew\">",
+    "<button type=\"submit\">Pay on Stripe"
+   ]
+  ]
+ },
+ "move in: offered": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings No domains bought here yet. Ask your AI to check a name (domainStatus price). Move a domain here.nl,.be, from another registrar Free. The website and email keep working, and so does the end date at the registry. Your domain Go on",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"GET\" action=\"/dashboard/harbor-bikes/domains\">",
+    "<input name=\"transfer\" required maxlength=\"253\" placeholder=\"mybakery.nl\" value=\"\">",
+    "<button type=\"submit\">Go on"
+   ]
+  ]
+ },
+ "move in: not possible": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Move harbor.com here Only.nl,.be domains can move in here for now. Your domain Go on No domains bought here yet. Ask your AI to check a name (domainStatus price).",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"GET\" action=\"/dashboard/harbor-bikes/domains\">",
+    "<input name=\"transfer\" required maxlength=\"253\" placeholder=\"mybakery.nl\" value=\"harbor.com\">",
+    "<button type=\"submit\">Go on"
+   ]
+  ]
+ },
+ "move in: DNS first": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Move harbor.nl here Its DNS isn't here yet. Ask your AI: \"Move the DNS of harbor.nl to Firmkit\". It gives you 2 nameservers to set at your registrar. Then come back to this page. No domains bought here yet. Ask your AI to check a name (domainStatus price).",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">"
+  ],
+  "forms": []
+ },
+ "move in: the form": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Move harbor.nl here Free. The website and email keep working, the holder stays the same, and so does the end date at the registry. That can be earlier than the date your registrar shows: some pay the registry per month or quarter. From then on it renews for $7.00 a year excl. VAT (Openprovider's price + 10%), from your usage wallet, about 35 days before the end. If it ends within 5 weeks, that renewal is taken right after the move. Transfer code, from your registrar (auth code, verhuiscode) I am the holder of harbor.nl, or the holder asked me to do this. I move it to Openprovider (the registrar), under SIDN's terms for.nl holders and Openprovider's General registration agreement. The holder agrees to both, and that Openprovider, the registrar, signs SIDN's agreement with the holder of the domain on the holder's behalf, with its own digital signature. It renews every year for $7.00 until I turn that off. Move it here No domains bought here yet. Ask your AI to check a name (domainStatus price).",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"https://www.sidn.nl/en/nl-domain-name/general-terms-and-conditions-for-nl-registrants\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://doc.openprovider.eu/Registration_Agreement\" target=\"_blank\" rel=\"noopener\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/transfer-in\" autocomplete=\"off\">",
+    "<input type=\"hidden\" name=\"domain\" value=\"harbor.nl\">",
+    "<input type=\"hidden\" name=\"price\" value=\"700\">",
+    "<input name=\"code\" required maxlength=\"128\" autocomplete=\"off\" spellcheck=\"false\">",
+    "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
+    "<button type=\"submit\">Move it here"
+   ]
+  ]
+ },
+ "move in: one running, one failed": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings No domains bought here yet. Ask your AI to check a name (domainStatus price). a.nl Moving in We email you when it is done. The website and email keep working. b.nl Not moved Wrong code. Try again Move a domain here.nl,.be, from another registrar Free. The website and email keep working, and so does the end date at the registry. Your domain Go on",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"/dashboard/harbor-bikes/domains?transfer=b.nl\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"GET\" action=\"/dashboard/harbor-bikes/domains\">",
+    "<input name=\"transfer\" required maxlength=\"253\" placeholder=\"mybakery.nl\" value=\"\">",
+    "<button type=\"submit\">Go on"
+   ]
+  ]
+ },
+ "bought: with DNS": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings harborbikes.com Active Ends 2027-06-01 · auto-renew on · renews: $11.00 charged on 2027-05-02 Website connected Registered 2026-06-01 Turn auto-renew off (it ends 2027-06-01) Request transfer out DNS records TXT @ v=spf1 -all Delete MX 10 @ mail.example Delete 1 record managed by OpenPolsia A www 192.0.2.1 needed Add a record Type TXT CNAME A AAAA MX Name Value MX prio Add",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"https://harborbikes.com\" target=\"_blank\" rel=\"noopener\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/harborbikes.com/auto-renew\">",
+    "<input type=\"hidden\" name=\"on\" value=\"0\">",
+    "<button type=\"submit\">Turn auto-renew off (it ends 2027-06-01)"
+   ],
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/harborbikes.com/transfer-out\">",
+    "<button type=\"submit\">Request transfer out"
+   ],
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/harborbikes.com/dns\">",
+    "<input type=\"hidden\" name=\"op\" value=\"delete\">",
+    "<input type=\"hidden\" name=\"id\" value=\"r1\">",
+    "<button type=\"submit\">Delete"
+   ],
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/harborbikes.com/dns\">",
+    "<input type=\"hidden\" name=\"op\" value=\"delete\">",
+    "<input type=\"hidden\" name=\"id\" value=\"r2\">",
+    "<button type=\"submit\">Delete"
+   ],
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/harborbikes.com/dns\">",
+    "<input type=\"hidden\" name=\"op\" value=\"add\">",
+    "<select name=\"type\">",
+    "<option>TXT",
+    "<option>CNAME",
+    "<option>A",
+    "<option>AAAA",
+    "<option>MX",
+    "<input name=\"name\" placeholder=\"@\" maxlength=\"253\">",
+    "<input name=\"content\" required maxlength=\"2048\">",
+    "<input name=\"priority\" inputmode=\"numeric\" maxlength=\"5\">",
+    "<button type=\"submit\">Add"
+   ]
+  ]
+ },
+ "bought: a failed renewal": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings harborbikes.com Active Ends 2027-06-01 · auto-renew off Renewal: the charge failed Website connected Registered 2026-06-01 Retry the renewal Let it end (2027-06-01) Request transfer out DNS: no answer",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"https://harborbikes.com\" target=\"_blank\" rel=\"noopener\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/harborbikes.com/renew\">",
+    "<button type=\"submit\">Retry the renewal"
+   ],
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/harborbikes.com/auto-renew\">",
+    "<input type=\"hidden\" name=\"on\" value=\"0\">",
+    "<button type=\"submit\">Let it end (2027-06-01)"
+   ],
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/harborbikes.com/transfer-out\">",
+    "<button type=\"submit\">Request transfer out"
+   ]
+  ]
+ },
+ "bought: not registered": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings harborbikes.com Not registered The phone number is invalid Registered 2026-06-01 Try again",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"/dashboard/harbor-bikes/domains?buy=harborbikes.com&amp;years=1\">"
+  ],
+  "forms": []
+ },
+ "details: none": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings No domains bought here yet. Ask your AI to check a name (domainStatus price). Company details not saved yet Full name Organization (optional) Email Phone, with country code Street and number City Postal code State or province Country code For forms about the business, such as registering to text US numbers. All optional. Legal form Not said company corporation partnership coop nonprofit just me, no company Tax or registration number Trade name Your role Save Domains already registered keep their registrant; this is for new purchases. We keep these details until you delete them here. If you register to text US numbers, they go to Twilio and the US carriers after your yes.",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/identity\">",
+    "<input name=\"name\" required maxlength=\"100\" value=\"\">",
+    "<input name=\"organization\" maxlength=\"100\" value=\"\">",
+    "<input name=\"email\" type=\"email\" required maxlength=\"254\" value=\"\">",
+    "<input name=\"phone\" required maxlength=\"30\" placeholder=\"+31 6 12345678\" value=\"\">",
+    "<input name=\"street\" required maxlength=\"200\" value=\"\">",
+    "<input name=\"city\" required maxlength=\"100\" value=\"\">",
+    "<input name=\"postal_code\" required maxlength=\"20\" value=\"\">",
+    "<input name=\"state\" required minlength=\"2\" maxlength=\"100\" placeholder=\"e.g. Noord-Holland\" value=\"\">",
+    "<input name=\"country\" required maxlength=\"2\" placeholder=\"NL\" value=\"\">",
+    "<select name=\"legalForm\">",
+    "<option value=\"\">Not said",
+    "<option value=\"company\">company",
+    "<option value=\"corporation\">corporation",
+    "<option value=\"partnership\">partnership",
+    "<option value=\"coop\">coop",
+    "<option value=\"nonprofit\">nonprofit",
+    "<option value=\"person\">just me, no company",
+    "<input name=\"registrationNumber\" maxlength=\"40\" value=\"\">",
+    "<input name=\"tradeName\" maxlength=\"120\" value=\"\">",
+    "<input name=\"role\" maxlength=\"60\" value=\"\">",
+    "<button type=\"submit\">Save"
+   ]
+  ]
+ },
+ "details: saved": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings No domains bought here yet. Ask your AI to check a name (domainStatus price). Company details saved: used for new domains, also of your companies without their own Full name Organization (optional) Email Phone, with country code Street and number City Postal code State or province Country code For forms about the business, such as registering to text US numbers. All optional. Legal form Not said company corporation partnership coop nonprofit just me, no company Tax or registration number Trade name Your role Save Yes, delete the saved details Delete saved details Domains already registered keep their registrant; this is for new purchases. We keep these details until you delete them here. If you register to text US numbers, they go to Twilio and the US carriers after your yes.",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/identity\">",
+    "<input name=\"name\" required maxlength=\"100\" value=\"Robin Sample\">",
+    "<input name=\"organization\" maxlength=\"100\" value=\"Harbor Lane Repairs\">",
+    "<input name=\"email\" type=\"email\" required maxlength=\"254\" value=\"robin@harborbikes.example\">",
+    "<input name=\"phone\" required maxlength=\"30\" placeholder=\"+31 6 12345678\" value=\"+15035550123\">",
+    "<input name=\"street\" required maxlength=\"200\" value=\"12 Example Street\">",
+    "<input name=\"city\" required maxlength=\"100\" value=\"Portland\">",
+    "<input name=\"postal_code\" required maxlength=\"20\" value=\"97201\">",
+    "<input name=\"state\" required minlength=\"2\" maxlength=\"100\" placeholder=\"e.g. Noord-Holland\" value=\"Oregon\">",
+    "<input name=\"country\" required maxlength=\"2\" placeholder=\"NL\" value=\"US\">",
+    "<select name=\"legalForm\">",
+    "<option value=\"\">Not said",
+    "<option value=\"company\" selected>company",
+    "<option value=\"corporation\">corporation",
+    "<option value=\"partnership\">partnership",
+    "<option value=\"coop\">coop",
+    "<option value=\"nonprofit\">nonprofit",
+    "<option value=\"person\">just me, no company",
+    "<input name=\"registrationNumber\" maxlength=\"40\" value=\"12-3456789\">",
+    "<input name=\"tradeName\" maxlength=\"120\" value=\"Harbor Bikes\">",
+    "<input name=\"role\" maxlength=\"60\" value=\"Owner\">",
+    "<button type=\"submit\">Save"
+   ],
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/identity\">",
+    "<input type=\"hidden\" name=\"op\" value=\"delete\">",
+    "<input type=\"checkbox\" name=\"confirm\" value=\"1\" required>",
+    "<button type=\"submit\">Delete saved details"
+   ]
+  ]
+ },
+ "details: another company's": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings No domains bought here yet. Ask your AI to check a name (domainStatus price). Company details the same as Harbor Boats: save here to change them for this company only Full name Organization (optional) Email Phone, with country code Street and number City Postal code State or province Country code For forms about the business, such as registering to text US numbers. All optional. Legal form Not said company corporation partnership coop nonprofit just me, no company Tax or registration number Trade name Your role Save Domains already registered keep their registrant; this is for new purchases. We keep these details until you delete them here. If you register to text US numbers, they go to Twilio and the US carriers after your yes.",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/identity\">",
+    "<input name=\"name\" required maxlength=\"100\" value=\"Robin Sample\">",
+    "<input name=\"organization\" maxlength=\"100\" value=\"Harbor Lane Repairs\">",
+    "<input name=\"email\" type=\"email\" required maxlength=\"254\" value=\"robin@harborbikes.example\">",
+    "<input name=\"phone\" required maxlength=\"30\" placeholder=\"+31 6 12345678\" value=\"+15035550123\">",
+    "<input name=\"street\" required maxlength=\"200\" value=\"12 Example Street\">",
+    "<input name=\"city\" required maxlength=\"100\" value=\"Portland\">",
+    "<input name=\"postal_code\" required maxlength=\"20\" value=\"97201\">",
+    "<input name=\"state\" required minlength=\"2\" maxlength=\"100\" placeholder=\"e.g. Noord-Holland\" value=\"Oregon\">",
+    "<input name=\"country\" required maxlength=\"2\" placeholder=\"NL\" value=\"US\">",
+    "<select name=\"legalForm\">",
+    "<option value=\"\">Not said",
+    "<option value=\"company\" selected>company",
+    "<option value=\"corporation\">corporation",
+    "<option value=\"partnership\">partnership",
+    "<option value=\"coop\">coop",
+    "<option value=\"nonprofit\">nonprofit",
+    "<option value=\"person\">just me, no company",
+    "<input name=\"registrationNumber\" maxlength=\"40\" value=\"12-3456789\">",
+    "<input name=\"tradeName\" maxlength=\"120\" value=\"Harbor Bikes\">",
+    "<input name=\"role\" maxlength=\"60\" value=\"Owner\">",
+    "<button type=\"submit\">Save"
+   ]
+  ]
+ },
+ "details: a failed save": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Country: 2 letters. No domains bought here yet. Ask your AI to check a name (domainStatus price). Company details saved: used for new domains, also of your companies without their own Full name Organization (optional) Email Phone, with country code Street and number City Postal code State or province Country code For forms about the business, such as registering to text US numbers. All optional. Legal form Not said company corporation partnership coop nonprofit just me, no company Tax or registration number Trade name Your role Save Yes, delete the saved details Delete saved details Domains already registered keep their registrant; this is for new purchases. We keep these details until you delete them here. If you register to text US numbers, they go to Twilio and the US carriers after your yes.",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/identity\">",
+    "<input name=\"name\" required maxlength=\"100\" value=\"Robin Sample\">",
+    "<input name=\"organization\" maxlength=\"100\" value=\"Harbor Lane Repairs\">",
+    "<input name=\"email\" type=\"email\" required maxlength=\"254\" value=\"robin@harborbikes.example\">",
+    "<input name=\"phone\" required maxlength=\"30\" placeholder=\"+31 6 12345678\" value=\"+15035550123\">",
+    "<input name=\"street\" required maxlength=\"200\" value=\"12 Example Street\">",
+    "<input name=\"city\" required maxlength=\"100\" value=\"Portland\">",
+    "<input name=\"postal_code\" required maxlength=\"20\" value=\"97201\">",
+    "<input name=\"state\" required minlength=\"2\" maxlength=\"100\" placeholder=\"e.g. Noord-Holland\" value=\"Oregon\">",
+    "<input name=\"country\" required maxlength=\"2\" placeholder=\"NL\" value=\"Oregon\">",
+    "<select name=\"legalForm\">",
+    "<option value=\"\">Not said",
+    "<option value=\"company\" selected>company",
+    "<option value=\"corporation\">corporation",
+    "<option value=\"partnership\">partnership",
+    "<option value=\"coop\">coop",
+    "<option value=\"nonprofit\">nonprofit",
+    "<option value=\"person\">just me, no company",
+    "<input name=\"registrationNumber\" maxlength=\"40\" value=\"12-3456789\">",
+    "<input name=\"tradeName\" maxlength=\"120\" value=\"Harbor Bikes\">",
+    "<input name=\"role\" maxlength=\"60\" value=\"Owner\">",
+    "<button type=\"submit\">Save"
+   ],
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/identity\">",
+    "<input type=\"hidden\" name=\"op\" value=\"delete\">",
+    "<input type=\"checkbox\" name=\"confirm\" value=\"1\" required>",
+    "<button type=\"submit\">Delete saved details"
+   ]
+  ]
+ },
+ "ads: a business": {
+  "says": "Approve this ad campaign Made by your AI for Harbor <Bikes>. Check every line: you approve exactly this. Ad campaign: Spring check on Google Ads Network: Google Ads Budget: $10 a day, at most $110.00 Landing page: https://harborbikes.example/check?a=1&b=2 Texts: Bike check in a day · Book online Seller: Wilmake B.V. (KvK 42216559), the Netherlands. We buy the ads from Google Ads in our own name and run them on our own ad account. Price: what Google Ads charges us + 10%, at most $110.00 in total. Nothing is added for VAT: where it applies, you paid it when you bought the credit. We set $110.00 aside from your balance now. What the campaign doesn't use comes back to your balance after it ends. With auto-recharge on, your card is charged as usual when your balance gets low. You can pause or stop it at any time. Shown on each ad: for Harbor Lane Repairs · paid for by Wilmake B.V. The ad, these names and its targeting are published in the network's public ad library until at least a year after the ad last runs. I declare that: this ad is for my business Harbor Lane Repairs, and I may act for it; I buy for my business, registration number 12-3456789, established in US; everything it says is true, and I can prove it; I have the rights to its texts, images, videos (and their music), brands and any person shown; it is not political advertising (EU Regulation 2024/900) and not a social-issue ad; it is not for gambling, medicines or health claims, financial products or crypto, tobacco, e-cigarettes or alcohol, weapons, dating or adult content; a job, housing or credit ad reaches all adults (18+); I, my business and its owners are not on a sanctions list, and my business is not established in Russia or Belarus. The Ads terms apply. Confirm and pay up to $110.00 Reject Confirming says that you act for your business. Working with a third party on Google Ads: Google's guide.",
+  "links": [
+   "<a href=\"/terms\">",
+   "<a href=\"https://support.google.com/adspolicy/answer/9457109\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"post\" action=\"/mcp/approve/abc\">",
+    "<input type=\"hidden\" name=\"status\" value=\"business:12-3456789:US\">",
+    "<input type=\"checkbox\" name=\"declare\" value=\"yes\" required>",
+    "<button type=\"submit\" name=\"decision\" value=\"approve\">Confirm and pay up to $110.00",
+    "<button type=\"submit\" name=\"decision\" value=\"reject\" formnovalidate>Reject"
+   ]
+  ]
+ },
+ "ads: a consumer": {
+  "says": "Approve this ad campaign Made by your AI for Harbor <Bikes>. Check every line: you approve exactly this. Ad campaign: Spring check on Google Ads Network: Google Ads Budget: $10 a day, at most $110.00 Landing page: https://harborbikes.example/check?a=1&b=2 Texts: Bike check in a day · Book online Seller: Wilmake B.V. (KvK 42216559), the Netherlands. We buy the ads from Google Ads in our own name and run them on our own ad account. Price: what Google Ads charges us + 10%, at most $110.00 in total. Nothing is added for VAT: where it applies, you paid it when you bought the credit. We set $110.00 aside from your balance now. What the campaign doesn't use comes back to your balance after it ends. With auto-recharge on, your card is charged as usual when your balance gets low. You can pause or stop it at any time. Shown on each ad: for Harbor Lane Repairs · paid for by Wilmake B.V. The ad, these names and its targeting are published in the network's public ad library until at least a year after the ad last runs. I declare that: this ad is for my business Harbor Lane Repairs, and I may act for it; I buy as a consumer, living in NL; everything it says is true, and I can prove it; I have the rights to its texts, images, videos (and their music), brands and any person shown; it is not political advertising (EU Regulation 2024/900) and not a social-issue ad; it is not for gambling, medicines or health claims, financial products or crypto, tobacco, e-cigarettes or alcohol, weapons, dating or adult content; a job, housing or credit ad reaches all adults (18+); I, my business and its owners are not on a sanctions list, and my business is not established in Russia or Belarus. The Ads terms apply. Start now. I ask Wilmake B.V. to start this campaign now, within my 14-day withdrawal period. If I withdraw while it runs, I pay for what has run until then (the network's charge + 10%). Once the campaign has fully run, I can no longer withdraw. How to withdraw Confirm and pay up to $110.00 Reject",
+  "links": [
+   "<a href=\"/terms\">",
+   "<a href=\"/terms\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"post\" action=\"/mcp/approve/abc\">",
+    "<input type=\"hidden\" name=\"status\" value=\"consumer::NL\">",
+    "<input type=\"checkbox\" name=\"declare\" value=\"yes\" required>",
+    "<input type=\"checkbox\" name=\"start_now\" value=\"yes\" required>",
+    "<button type=\"submit\" name=\"decision\" value=\"approve\">Confirm and pay up to $110.00",
+    "<button type=\"submit\" name=\"decision\" value=\"reject\" formnovalidate>Reject"
+   ]
+  ]
+ },
+ "ads: refused": {
+  "says": "Not available Ads are for businesses only <there>.",
+  "links": [],
+  "forms": []
+ },
+ "dpa: not accepted, the owner": {
+  "says": "Data processing agreement Legal name Registration number Address Privacy contact I accept the DPA on behalf of the business Accept Own domain Domains bought here Billing",
+  "links": [
+   "<a href=\"/dpa\" target=\"_blank\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"/dashboard/harbor-bikes/domains\">",
+   "<a href=\"/billing?company=harbor-bikes\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"post\" onsubmit=\"return dpaAccept(this)\">",
+    "<input name=\"legalName\" value=\"\" required maxlength=\"200\" oninput=\"dpaName(this)\" autocomplete=\"organization\">",
+    "<input name=\"regNo\" value=\"\" required maxlength=\"60\">",
+    "<input name=\"address\" value=\"\" required maxlength=\"300\" autocomplete=\"street-address\">",
+    "<input name=\"contactEmail\" value=\"\" type=\"email\" maxlength=\"254\" placeholder=\"robin@harborbikes.example\">",
+    "<input type=\"checkbox\" name=\"accept\" required>",
+    "<button type=\"submit\">Accept"
+   ]
+  ]
+ },
+ "dpa: not accepted, an admin": {
+  "says": "Data processing agreement Legal name Registration number Address Privacy contact I accept the DPA on behalf of the business Accept Own domain",
+  "links": [
+   "<a href=\"/dpa\" target=\"_blank\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"post\" onsubmit=\"return dpaAccept(this)\">",
+    "<input name=\"legalName\" value=\"\" required maxlength=\"200\" oninput=\"dpaName(this)\" autocomplete=\"organization\">",
+    "<input name=\"regNo\" value=\"\" required maxlength=\"60\">",
+    "<input name=\"address\" value=\"\" required maxlength=\"300\" autocomplete=\"street-address\">",
+    "<input name=\"contactEmail\" value=\"\" type=\"email\" maxlength=\"254\" placeholder=\"the owner's email\">",
+    "<input type=\"checkbox\" name=\"accept\" required>",
+    "<button type=\"submit\">Accept"
+   ]
+  ]
+ },
+ "dpa: accepted": {
+  "says": "Data processing agreement Harbor Lane Repairs 2026-12-16, robin@harborbikes.example Copy Change Legal name Registration number Address Privacy contact I accept the DPA on behalf of Harbor Lane Repairs Accept Own domain Domains bought here Billing",
+  "links": [
+   "<a href=\"/dashboard/harbor-bikes/dpa\">",
+   "<a href=\"/dpa\" target=\"_blank\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"/dashboard/harbor-bikes/domains\">",
+   "<a href=\"/billing?company=harbor-bikes\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"post\" onsubmit=\"return dpaAccept(this)\">",
+    "<input name=\"legalName\" value=\"Harbor Lane Repairs\" required maxlength=\"200\" oninput=\"dpaName(this)\" autocomplete=\"organization\">",
+    "<input name=\"regNo\" value=\"12-3456789\" required maxlength=\"60\">",
+    "<input name=\"address\" value=\"12 Example Street, Portland\" required maxlength=\"300\" autocomplete=\"street-address\">",
+    "<input name=\"contactEmail\" value=\"privacy@harborbikes.example\" type=\"email\" maxlength=\"254\" placeholder=\"robin@harborbikes.example\">",
+    "<input type=\"checkbox\" name=\"accept\" required>",
+    "<button type=\"submit\">Accept"
+   ]
+  ]
+ },
+ "dpa: a new version": {
+  "says": "Data processing agreement Harbor Lane Repairs 2026-12-16, robin@harborbikes.example New version Copy Legal name Registration number Address Privacy contact I accept the DPA on behalf of Harbor Lane Repairs Accept Own domain",
+  "links": [
+   "<a href=\"/dashboard/harbor-bikes/dpa\">",
+   "<a href=\"/dpa\" target=\"_blank\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"post\" onsubmit=\"return dpaAccept(this)\">",
+    "<input name=\"legalName\" value=\"Harbor Lane Repairs\" required maxlength=\"200\" oninput=\"dpaName(this)\" autocomplete=\"organization\">",
+    "<input name=\"regNo\" value=\"12-3456789\" required maxlength=\"60\">",
+    "<input name=\"address\" value=\"12 Example Street, Portland\" required maxlength=\"300\" autocomplete=\"street-address\">",
+    "<input name=\"contactEmail\" value=\"privacy@harborbikes.example\" type=\"email\" maxlength=\"254\" placeholder=\"the owner's email\">",
+    "<input type=\"checkbox\" name=\"accept\" required>",
+    "<button type=\"submit\">Accept"
+   ]
+  ]
+ },
+ "dpa: a member": {
+  "says": "Data processing agreement Harbor Lane Repairs 2026-12-16, robin@harborbikes.example New version Copy",
+  "links": [
+   "<a href=\"/dashboard/harbor-bikes/dpa\">"
+  ],
+  "forms": []
+ },
+ "dpa: a member, not accepted": {
+  "says": "Harbor <Bikes> — Open Polsia Open Polsia Companies Billing r robin@harborbikes.example robin@harborbikes.example Account Log out Companies / Harbor <Bikes> member Addresses hi@harbor.example email",
+  "links": [
+   "<a href=\"/\">",
+   "<a href=\"/dashboard\" aria-current=\"page\">",
+   "<a href=\"/billing\">",
+   "<a href=\"/approvals\" aria-label=\"Approvals, 0 waiting\" title=\"Approvals\">",
+   "<a href=\"/account\">",
+   "<a href=\"/dashboard\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"post\" action=\"/sign-out\">",
+    "<button type=\"submit\">Log out"
+   ]
+  ]
+ }
+}

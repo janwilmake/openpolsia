@@ -975,7 +975,7 @@ export async function startPurchase(
     if ("error" in asked) return { ok: false, error: asked.error };
     waits = asked.emailed;
   }
-  // "Save for next time" (on by default): the company identity, once the
+  // "Save for next time" (off until they tick it): the company identity, once the
   // purchase is going ahead or waits for the registrant's click (a refused
   // address never replaces the saved details)
   if (o.form.use_saved !== "1" && o.form.save === "1") {

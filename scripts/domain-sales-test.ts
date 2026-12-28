@@ -2403,14 +2403,14 @@ await test("a .uk registration says what kind of holder it is; others send nothi
 
 // ---------- The company identity: buy again in one click ----------
 
-await test("company identity: saved from the first purchase (on by default), then the next purchase is a summary with one 'Buy for $X'; 'change' shows the full form prefilled", async () => {
+await test("company identity: saved from the first purchase when they tick it (off by default), then the next purchase is a summary with one 'Buy for $X'; 'change' shows the full form prefilled", async () => {
   resetCf();
   stripeCalls.length = 0;
   const { db, d1 } = freshDb();
   const env = envOf(d1);
   cf.prices.set("first.com", { registrable: true });
   const form0 = await (await route(env, "GET", "/dashboard/c1/domains?buy=first.com"))!.text();
-  assert.match(form0, /name="save" value="1" checked/);
+  assert.match(form0, /name="save" value="1">Save these details/);
   await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "first.com", organization: "Acme BV", save: "1" });
   const saved = q(db, `SELECT * FROM company_identity WHERE company_id = 'c1'`)[0];
   assert.equal(saved.name, "Ada Lovelace");
@@ -3541,6 +3541,27 @@ await test("saved details: no hidden or control characters, also from details sa
   assert.deepEqual([r.name, r.organization, r.city], ["Ada Lovelace", "Acme BV", "Amsterdam"]);
   db.exec(`UPDATE company_identity SET name = 'Ada' || char(8238) || ' Lovelace'`);
   assert.equal((await completeIdentity(env.DB, "c1"))!.name, "Ada Lovelace");
+});
+
+await test("details saved before, the save box left empty: the purchase uses what was typed, and the saved details stay whole, number and role too; ticked: replaced as a whole", async () => {
+  const { db, env } = confirmCase();
+  await route(env, "POST", "/api/company/c1/identity", { ...FORM, organization: "Acme BV", legalForm: "company", registrationNumber: "12345678", role: "CEO", tradeName: "Acme" });
+  const row = () => q(db, `SELECT * FROM company_identity WHERE company_id = 'c1'`)[0];
+  const before = row();
+  assert.equal(before.registration_number, "12345678");
+  const page = await (await route(env, "GET", "/dashboard/c1/domains?buy=mybakery.com&edit=1"))!.text();
+  assert.match(page, /name="save" value="1">Save these details/, "empty, also with details saved");
+  assert.match(page, /name="name"[^>]* value="Ada Lovelace"/, "and still filled in");
+  const typed = { ...OTHER, name: "Other Person", organization: "Other BV", city: "Utrecht" };
+  const waits = await route(env, "POST", CHECKOUT, typed);
+  assert.equal(waits!.status, 200);
+  assert.deepEqual(row(), before, "nothing changed, deleted or half-updated");
+  assert.equal((await route(env, "POST", CHECKOUT, { ...typed, phone: "x" }))!.status, 400);
+  assert.deepEqual(row(), before, "nor by a refused form");
+  await route(env, "POST", CHECKOUT, { ...typed, save: "1" });
+  const after = row();
+  assert.deepEqual([after.name, after.organization, after.city, String(after.email).toLowerCase()], ["Other Person", "Other BV", "Utrecht", "info@bakery.example"]);
+  assert.equal((await getIdentity(env.DB, "c1"))!.registrationNumber, undefined, "another business: not the number of the one before");
 });
 
 await test("a refused address doesn't replace the saved details; one that gets a link does", async () => {

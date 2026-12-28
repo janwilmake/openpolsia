@@ -2784,6 +2784,49 @@ await test("a campaign confirmed in the chat: with the switch on, what the page 
   assert.match(rec.declarations, /not on a sanctions list/);
   assert.equal(rec.ip, null, "not the AI's address");
   assert.match(rec.user_agent, /^Confirmed in the chat/);
+
+  // What the AI reads out, and the founder's email keeps: word for word as on the page, one line each, for a consumer and a business
+  const says = (who: string[], after: string) => [
+    "Approve this ad campaign",
+    "Made by your AI for Acme. Check every line: you approve exactly this.",
+    "Ad campaign: Invoices NL on Google Ads",
+    "- Network: Google Ads",
+    "- Total cap: $110.00",
+    "Seller: Wilmake B.V. (KvK 42216559), the Netherlands. We buy the ads from Google Ads in our own name and run them on our own ad account.",
+    "Price: what Google Ads charges us + 10%, at most $110.00 in total. Nothing is added for VAT: where it applies, you paid it when you bought the credit. We set $110.00 aside from your balance now. What the campaign doesn't use comes back to your balance after it ends. With auto-recharge on, your card is charged as usual when your balance gets low. You can pause or stop it at any time.",
+    "Shown on each ad: for Acme B.V. · paid for by Wilmake B.V. The ad, these names and its targeting are published in the network's public ad library until at least a year after the ad last runs.",
+    "They confirm: I declare that:",
+    "- this ad is for my business Acme B.V., and I may act for it;",
+    ...who,
+    "- everything it says is true, and I can prove it;",
+    "- I have the rights to its texts, images, videos (and their music), brands and any person shown;",
+    "- it is not political advertising (EU Regulation 2024/900) and not a social-issue ad;",
+    "- it is not for gambling, medicines or health claims, financial products or crypto, tobacco, e-cigarettes or alcohol, weapons, dating or adult content;",
+    "- a job, housing or credit ad reaches all adults (18+);",
+    "- I, my business and its owners are not on a sanctions list, and my business is not established in Russia or Belarus.",
+    "The Ads terms (https://firmkit.cc/terms) apply.",
+    after
+  ];
+  const consumer = says(["- I buy as a consumer, living in NL;"], "They confirm: Start now. I ask Wilmake B.V. to start this campaign now, within my 14-day withdrawal period. If I withdraw while it runs, I pay for what has run until then (the network's charge + 10%). Once the campaign has fully run, I can no longer withdraw. How to withdraw (https://firmkit.cc/terms)");
+  const business = says(["- I buy for my business, registration number 12345678, established in NL;"], "Confirming says that you act for your business. Working with a third party on Google Ads: Google's guide (https://support.google.com/adspolicy/answer/9457109).");
+  const check = (what: string, lines: string[]) => {
+    const read = what.split("\n").slice(1, -1);
+    assert.deepEqual(read, lines);
+    assert.doesNotMatch(read.join("\n"), /[{}<]|Reject|Confirm and pay/);
+    // (the ones not done, above, have another subject)
+    const mail = emails.filter((m) => m.subject === "Confirmed in the chat: Approve this ad campaign");
+    assert.equal(mail.length, 1, emails.map((m) => m.subject).join());
+    const [first, record, result] = mail[0].text.split("\n\n");
+    assert.match(first, /^Confirmed through Claude, with your yes in the chat, on /);
+    assert.deepEqual(record.split("\n"), lines, "the record of the yes: the same words");
+    assert.match(result, /^Result: Approved/);
+  };
+  check(a.what, consumer);
+  emails.length = 0;
+  d.db.exec(`INSERT INTO ad_profile (company_id, registration_number, updated_at) VALUES ('c1', '12345678', 'x') ON CONFLICT(company_id) DO UPDATE SET registration_number = '12345678'`);
+  const b = (await propose())!;
+  assert.equal((await confirm(b.code)).isError, false);
+  check(b.what, business);
 });
 
 // ---------- The founder's balance pays for the campaigns (payCampaign, returnUnused) ----------

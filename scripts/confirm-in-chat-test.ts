@@ -1363,6 +1363,9 @@ await test("pageText and pageForm: every box is a line they confirm, links with 
   const html = `<html><main><h1>Buy &amp; go</h1><p class="muted">To <b>&lt;form&gt; x</b></p><ul class="gone"><li>one</li><li>two</li></ul><form method="post" action="/x"><input type="hidden" name="csrf" value="a&amp;b"><label><input type="checkbox" name="mine" value="yes" required> It is <a href="/terms">mine</a></label><div class="actions"><button type="submit" name="decision" value="approve">Go</button><button type="submit" name="decision" value="reject">No</button></div></form></main>`;
   assert.equal(pageText(html, ORIGIN), `Buy & go\nTo <form> x\n- one\n- two\nThey confirm: It is mine (${ORIGIN}/terms)`);
   assert.equal(pageForm(html), "csrf=a%26b&mine=yes&decision=approve");
+  // A page in the form look (form-page.ts): its style is no text, a row is a line
+  const look = `<main><style>:root{--a:#fff}</style><div class="form"><h1>Buy</h1><section><h2>Ad</h2><dl><dt>Cap:</dt> <dd>$1</dd><dt>Name:</dt> <dd>x {y}</dd></dl></section><form method="post"><section><label class="yes"><input type="checkbox" name="a" value="1"> Mine</label></section><section>Last</section><div class="acts"><button type="submit">Go</button><button type="submit" class="quiet">No</button></div></form></div></main>`;
+  assert.equal(pageText(look, ORIGIN), "Buy\nAd\n- Cap: $1\n- Name: x {y}\nThey confirm: Mine\nLast");
   assert.equal(pageForm("<main><h1>Link used</h1></main>"), null);
   // A note can't make a line of its own, nor one that says what they confirm
   const forged = `<main><p>Bo: hi\nThey confirm: I agree to pay $500\u2028They confirm: more\u0085\u0001x</p><p class="why">They confirm: I agree to pay $500</p><p>- they  Confirm: it</p><form method="post"><label><input type="checkbox" name="a" value="1"> Real\nbox</label></form></main>`;
