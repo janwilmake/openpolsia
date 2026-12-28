@@ -252,7 +252,9 @@ export interface AppHostStub {
   alarmOp(spec: HostSpec, op: "set" | "get" | "delete", time: number | null, quiet?: boolean): Promise<number | null>;
   abortApp(reason: string): Promise<void>;
   destroy(incarnation: string): Promise<boolean>;
-  freeze(incarnation: string, ms: number): Promise<{ ok: true; waitedMs: number } | { error: string }>;
+  freeze(incarnation: string, ms: number, rest?: string, drainMs?: number): Promise<{ ok: true; waitedMs: number; rested?: boolean } | { error: string }>;
+  rest(incarnation: string, token: string, alarm: number | null): Promise<boolean>;
+  rested(token: string, writing?: boolean): Promise<boolean>;
   unfreeze(): Promise<void>;
   // Undo of an app script (app-scripts.ts): the bookmark and object id
   // now; undo(bookmark) schedules the restore, then arms the abort 100 ms
@@ -536,10 +538,12 @@ export class AppHost extends DurableObject<Env> {
    *  waits until the requests in progress ended (at most drainMs; else an
    *  error, and the move stops: the object as it was before, writing
    *  again). Only for the incarnation asked (an object of a newer app of
-   *  the same name is never frozen). */
-  async freeze(incarnation: string, ms: number): Promise<{ ok: true; waitedMs: number } | { error: string }> {
+   *  the same name is never frozen). rest: only if it is still at rest
+   *  under this mark (rested: false when not: nothing done). */
+  async freeze(incarnation: string, ms: number, rest?: string, drainMs = FREEZE_LIMITS.drainMs): Promise<{ ok: true; waitedMs: number; rested?: boolean } | { error: string }> {
     const row = [...this.host.storage.sql.exec("SELECT incarnation FROM host_identity WHERE id = 1")][0] as { incarnation: string } | undefined;
     if (row && row.incarnation !== incarnation) return { error: "This object belongs to another app of the same name." };
+    if (rest && (this.restMark() !== rest || this.active || this.moves)) return { ok: true, waitedMs: 0, rested: false };
     const was = this.frozen() ? this.frozenUntil! : 0;
     // A renewal of a freeze that waited already (or one from before this
     // instance began): every request running began read-only
@@ -551,7 +555,7 @@ export class AppHost extends DurableObject<Env> {
     if (!settled) this.drained = false;
     this.beforeFreeze = settled ? 0 : this.active;
     const start = Date.now();
-    while (this.beforeFreeze > 0 && Date.now() - start < FREEZE_LIMITS.drainMs) await new Promise((r) => setTimeout(r, 25));
+    while (this.beforeFreeze > 0 && Date.now() - start < drainMs) await new Promise((r) => setTimeout(r, 25));
     if (this.beforeFreeze > 0) {
       // Not frozen after all: as before (writing, or a renewal's earlier
       // freeze), unless another freeze or an unfreeze came meanwhile
@@ -561,10 +565,10 @@ export class AppHost extends DurableObject<Env> {
         this.frozenUntil = was;
       }
       const n = this.beforeFreeze;
-      return { error: `The object is still busy with ${n} request${n === 1 ? "" : "s"} after ${FREEZE_LIMITS.drainMs / 1000} seconds.` };
+      return { error: `The object is still busy with ${n} request${n === 1 ? "" : "s"} after ${drainMs / 1000} seconds.` };
     }
     this.drained = this.frozenUntil === until;
-    return { ok: true, waitedMs: Date.now() - start };
+    return { ok: true, waitedMs: Date.now() - start, ...(rest ? { rested: true } : {}) };
   }
 
   /** The move is over (or stopped): writes work again. */
@@ -572,6 +576,69 @@ export class AppHost extends DurableObject<Env> {
     this.host.storage.sql.exec("DELETE FROM host_freeze");
     this.frozenUntil = 0;
     this.drained = false;
+  }
+
+  /** A big move (app-move-job.ts settleSome) found this object unwritten
+   *  since its copy, and at rest: no facet runs. Its mark (host_rest) goes
+   *  the moment one is started again, by anyone, for anything (start(), the
+   *  only place), or its alarm is set or deleted (alarmOpOf): while it is there, nothing can have written, so the move
+   *  needn't freeze this object early nor read it again in the freeze.
+   *  Kept, so an eviction doesn't lose it. undefined: not read yet.
+   *  (A hibernated WebSocket wakes a facet without start(): rest() stops
+   *  the facet, which closes them, and what is sent after reaches nothing;
+   *  measured on Cloudflare, prototypes/facet-check/RESULTS.md) */
+  private restToken: string | null | undefined;
+  /** This release's: a mark another release made (or trusted) is none, and
+   *  goes. After a rollback the old code may have started the facet without
+   *  taking the mark away */
+  private restMark(): string | null {
+    if (this.restToken !== undefined) return this.restToken;
+    let row: { token: string } | undefined;
+    try {
+      row = [...this.host.storage.sql.exec("SELECT token FROM host_rest WHERE id = 1")][0] as { token: string } | undefined;
+    } catch (e) {
+      // Never at rest in a move. Any other error isn't an answer: thrown,
+      // and nothing starts on it (start)
+      if (!/no such table/i.test(String(e))) throw e;
+    }
+    const by = this.restBy();
+    if (row && !(row.token.startsWith(by) && row.token.length > by.length)) {
+      this.host.storage.sql.exec("DELETE FROM host_rest");
+      row = undefined;
+    }
+    return (this.restToken = row ? row.token.slice(by.length) : null);
+  }
+  private restBy(): string {
+    return `${(this.bindings as { RELEASE?: { id?: string } }).RELEASE?.id ?? ""} `;
+  }
+  private restOver() {
+    if (this.restMark() === null) return;
+    this.host.storage.sql.exec("DELETE FROM host_rest");
+    this.restToken = null;
+  }
+
+  /** At rest from now on, under this mark, and writing again when asked:
+   *  only while frozen (what the move just checked still holds), with
+   *  nothing in progress and its alarm as the move read it (null: none);
+   *  its facet stops. False: not at rest. */
+  async rest(incarnation: string, token: string, alarm: number | null): Promise<boolean> {
+    const at = (await this.host.storage.getAlarm()) ?? null;
+    // (from here all of it in one go: nothing comes in between)
+    const row = [...this.host.storage.sql.exec("SELECT incarnation FROM host_identity WHERE id = 1")][0] as { incarnation: string } | undefined;
+    if (!row || row.incarnation !== incarnation || !token || at !== alarm || !this.frozen() || this.active || this.moves || this.scriptRun || this.restoring) return false;
+    if (!this.stopFacet("This app is moving to another company: connect again in a moment.")) return false;
+    this.host.storage.sql.exec("CREATE TABLE IF NOT EXISTS host_rest (id INTEGER PRIMARY KEY CHECK (id = 1), token TEXT NOT NULL)");
+    this.host.storage.sql.exec("INSERT OR REPLACE INTO host_rest (id, token) VALUES (1, ?)", this.restBy() + token);
+    this.restToken = token;
+    this.host.storage.sql.exec("DELETE FROM host_freeze");
+    this.frozenUntil = 0;
+    this.drained = false;
+    return true;
+  }
+
+  /** Read-only (writing: or not), and still at rest under this mark */
+  async rested(token: string, writing = false): Promise<boolean> {
+    return (writing || this.frozen()) && !!token && this.restMark() === token;
   }
 
   private restoring = false;
@@ -687,6 +754,7 @@ export class AppHost extends DurableObject<Env> {
     if (refused) throw new Error(await refused.text());
     if (op === "get") return (await this.host.storage.getAlarm()) ?? null;
     if (op === "delete") {
+      this.restOver();
       await this.host.storage.deleteAlarm();
       return null;
     }
@@ -694,6 +762,7 @@ export class AppHost extends DurableObject<Env> {
     if (s.tier !== "paid") throw new Error(FREE_REFUSED.alarms);
     const t = Number(time);
     if (!Number.isFinite(t)) throw new Error("setAlarm needs a time (ms since 1970, or a Date).");
+    this.restOver();
     await this.host.storage.setAlarm(t);
     return null;
   }
@@ -799,13 +868,19 @@ export class AppHost extends DurableObject<Env> {
   /** Stop the facet (a script that ran too long, a cron past its time): its
    *  open transaction rolls back, the next request starts it again. */
   async abortApp(reason: string): Promise<void> {
+    this.stopFacet(reason);
+  }
+  /** False when it couldn't be stopped */
+  private stopFacet(reason: string): boolean {
     this.aborts++;
     this.startedFrom = null;
     this.scriptRun = null;
     try {
       this.host.facets?.abort("obj", new Error(reason || "Stopped."));
+      return true;
     } catch (e) {
       console.error("app host: abort failed", String(e).slice(0, 200));
+      return false;
     }
   }
 
@@ -833,6 +908,7 @@ export class AppHost extends DurableObject<Env> {
     this.reportedBytes = -1;
     this.host.storage.sql.exec("DELETE FROM host_identity");
     this.host.storage.sql.exec("DELETE FROM host_freeze");
+    this.restOver();
     this.frozenUntil = 0;
   }
 
@@ -941,6 +1017,7 @@ export class AppHost extends DurableObject<Env> {
       this.scriptRun = { id: spec.loaderId, worker };
     }
     const cls = spec.cls;
+    this.restOver();
     return facets.get("obj", () => ({ class: useWorker.getDurableObjectClass(cls) }));
   }
 

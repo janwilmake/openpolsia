@@ -142,6 +142,9 @@ export interface Env {
    *  owner's own Stripe account (stripe-owner.ts); a list of company ids:
    *  only those (sharedOn); else off */
   SHARED_STRIPE?: string;
+  /** Whose apps may move over the proven sizes (MOVE_LIMITS.big): company
+   *  ids with commas (from or to; a test), or "on" */
+  BIG_MOVES?: string;
   /** "on": iDEAL, Bancontact and the like are requested for live accounts
    *  too (stripe-local-methods.ts); else only in test mode */
   LOCAL_METHODS_LIVE?: string;

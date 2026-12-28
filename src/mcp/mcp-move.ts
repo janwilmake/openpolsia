@@ -37,7 +37,7 @@ import { recordAudit, emailOf } from "../platform/audit";
 import { normalizeRepoName, repoPageUrl } from "../capabilities/git/repos";
 import { brandOfHost } from "../platform/brand";
 import { APP_DAILY_REQUESTS, MAIN_APP, MAX_APP_BYTES, MAX_FREE_SITE_BYTES, validAppName } from "../capabilities/hosting/apps";
-import { MOVE_LIMITS, type MoveAs, type MoveOutPlan } from "../capabilities/hosting/app-move";
+import { bigMovesOn, MOVE_LIMITS, type MoveAs, type MoveOutPlan } from "../capabilities/hosting/app-move";
 import { FILES_GONE_WARNING, again, moveJobEstimate, pruneAfterPage, type MoveJobParams } from "../capabilities/hosting/app-move-job";
 import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, previewLabelLength } from "../platform/slugs";
 import { TRASH_DAYS } from "../platform/trash";
@@ -532,6 +532,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
   const fileCount = Number(files?.files) || 0;
   const fileBytes = Number(files?.bytes) || 0;
   const big = plan.objects.length > MOVE_LIMITS.objects || plan.objectBytes > MOVE_LIMITS.objectBytes || fileCount > MOVE_LIMITS.files;
+  const bigMoves = bigMovesOn(c.env, [c.from.id, c.to.id]);
   let background = big || inGroup;
   if (!background && !MOVE_LIMITS.inOneCall && !also && !c.numbers) {
     const refused = await src("jobCheck", { name }).catch((e: unknown) => ({ error: String((e as Error)?.message || e) }));
@@ -539,8 +540,8 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
   }
   if (big || inGroup) {
     const size = `${(plan.objectBytes / 1048576).toFixed(0)} MB in ${plan.objects.length} Durable Object${plan.objects.length === 1 ? "" : "s"}${fileCount ? `, ${fileCount} files (${(fileBytes / 1048576).toFixed(0)} MB)` : ""}`;
-    if (plan.objects.length > MOVE_LIMITS.jobObjects || plan.objectBytes > MOVE_LIMITS.jobBytes || fileCount > MOVE_LIMITS.jobFiles || fileBytes > MOVE_LIMITS.jobFileBytes) {
-      const L = MOVE_LIMITS;
+    const L = { ...MOVE_LIMITS, ...(bigMoves ? MOVE_LIMITS.big : {}) };
+    if (plan.objects.length > L.jobObjects || plan.objectBytes > L.jobBytes || fileCount > L.jobFiles || fileBytes > L.jobFileBytes) {
       return {
         ok: false,
         what,
@@ -661,7 +662,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
           dataMB: Math.round(plan.objectBytes / 104857.6) / 10,
           files: fileCount,
           filesMB: Math.round(fileBytes / 104857.6) / 10,
-          minutes: moveJobEstimate({ objects: plan.objects.length, bytes: plan.objectBytes, files: fileCount }),
+          minutes: moveJobEstimate({ objects: plan.objects.length, bytes: plan.objectBytes, files: fileCount, fileBytes }),
           how: `It copies in the background while ${name} keeps serving from ${c.from.slug} (deploys wait until it is done); read-only only for the last check before the switch.`
         }
       }
@@ -701,6 +702,8 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
       off: plan.off,
       secrets: plan.secrets,
       moves,
+      fileBytes,
+      ...(bigMoves ? { big: true } : {}),
       stays,
       after
     };
