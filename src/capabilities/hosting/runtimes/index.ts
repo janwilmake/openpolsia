@@ -2,7 +2,8 @@
 // (app-runtime.ts) as each released runtime built them. An app version is
 // pinned to the runtime it was deployed with (app_version.runtime) and keeps
 // it, like a Worker keeps its compatibility_date: a platform deploy that
-// changes app-runtime.ts reaches only new deploys (and upgrades).
+// changes app-runtime.ts reaches only new deploys (and upgrades). Except
+// an app's KV namespaces and D1 databases: STORE_RUNTIME (app-stores.ts).
 //
 // Each released runtime is a frozen file, rNN.js: app-runtime.ts's
 // wrapperSource and runtimeModuleSource bundled by `npm run runtime:freeze`
@@ -43,9 +44,11 @@ export interface RuntimeRegistry {
 
 // BEGIN FROZEN (scripts/runtime-freeze.mjs writes this block)
 import * as r44 from "./r44.js";
-export const FROZEN: Record<string, RuntimeBuild> = { r44 };
+import * as r45 from "./r45.js";
+export const FROZEN: Record<string, RuntimeBuild> = { r44, r45 };
 export const FROZEN_SHA256: Record<string, string> = {
-  r44: "3d0805d18f6f0cdea5cd04822f689822bf6279e1aada74064ad6ce1f53f9d8f3"
+  r44: "3d0805d18f6f0cdea5cd04822f689822bf6279e1aada74064ad6ce1f53f9d8f3",
+  r45: "67926843eb68165d8b0dc076c23b49b74746bcd9b7f2aa05e8e30a813c0f1381"
 };
 // END FROZEN
 

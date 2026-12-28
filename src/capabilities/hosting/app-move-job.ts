@@ -103,7 +103,7 @@
 
 import type { Env } from "../../platform/types";
 import { MOVE_LIMITS, type MoveAs, type MoveIn, type MoveObject, type MoveOut } from "./app-move";
-import { objectRequest } from "./app-move-steps";
+import { objectRequest, stuckPage } from "./app-move-steps";
 import { FREEZE_LIMITS } from "./app-host";
 import { EDGE_LIMITS } from "./app-edge";
 import { IMPORT_MARK_TABLE, MOVE_IMPORT_OP, SCRIPT_OP } from "./runtime-api";
@@ -1862,13 +1862,25 @@ class Run {
     while (c.step === "pages" && this.left()) {
       const text = await out("export", c.cursor);
       const page = this.parsed(text);
+      const stuck = stuckPage(c.cursor, page.cursor);
+      if (stuck) throw new Error(`${c.cls} "${c.name}" (${c.env}): ${stuck}`);
       const resumed = c.pending === true;
       c.pending = true;
       this.save();
       if (page.rows?.length) {
-        const r = await put({ phase: "rows", rows: page.rows });
-        // The same page sent again after a step was cut off: one
-        // transaction, so its rows are all there already
+        // The same page sent again after a step was cut off: its rows are
+        // there already, or the first of them (asked again at another
+        // size). again: only those that aren't go in; a runtime before r45
+        // puts in all or none (the counts tell when some are missing)
+        const r = await put({ phase: "rows", rows: page.rows, ...(resumed ? { again: true } : {}) });
+        // (A full-text table over external content, ext, takes the same row
+        // twice without an error: a runtime that doesn't answer again gets
+        // the object from its start)
+        const tables = (c.cursor as { tables?: { name: string; ext?: string }[] }).tables ?? [];
+        if (resumed && !isErr(r) && this.parsed(r).again !== true && page.rows.some((x: { table: string }) => tables.some((t) => t.ext && t.name === x.table))) {
+          if (again()) return true;
+          throw new Error(`${c.cls} "${c.name}" (${c.env}): the copy was cut off too often in a full-text table. Cancel this move and start it again.`);
+        }
         if (isErr(r) && !(resumed && /UNIQUE constraint|constraint failed/i.test(r.error))) throw new Error(r.error);
       }
       if (page.kv?.length) this.parsed(await put({ phase: "kv", kv: page.kv }));
@@ -1978,6 +1990,8 @@ class Run {
       if (i >= L.smallPages) return alone();
       const text = await out("export", cursor);
       const page = this.parsed(text);
+      const stuck = stuckPage(cursor, page.cursor);
+      if (stuck) throw new Error(`${object.cls} "${object.name}" (${object.env}): ${stuck}`);
       if (page.rows?.length) this.parsed(await put({ phase: "rows", rows: page.rows }));
       if (page.kv?.length) this.parsed(await put({ phase: "kv", kv: page.kv }));
       this.bytes += typeof text === "string" ? text.length : 0;

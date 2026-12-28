@@ -9,6 +9,8 @@ import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { Miniflare } from "miniflare";
 import { RUNTIME_VERSION } from "../src/capabilities/hosting/app-runtime";
+import { MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, D1_CLASS, KV_CLASS } from "../src/capabilities/hosting/runtime-api";
+import { STORE_RUNTIME } from "../src/capabilities/hosting/app-stores";
 import { RUNTIMES, runtimeOrder } from "../src/capabilities/hosting/runtimes/index";
 
 /** The app, as version VERSION */
@@ -45,10 +47,12 @@ export default {
 
 const SOURCE = `
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
-import { AppHost, AppObjects } from "./src/capabilities/hosting/app-host";
+import { AppHost, AppObjects, hostStub } from "./src/capabilities/hosting/app-host";
+import { objectRequest } from "./src/capabilities/hosting/app-move-steps";
 import { sandboxBindings, withBindings } from "./src/capabilities/hosting/app-serve";
 import { D1_CLASS, KV_CLASS, QUEUE_CLASS, WRAPPER_MODULE, TIMING_HEADER } from "./src/capabilities/hosting/app-runtime";
 import { RUNTIMES } from "./src/capabilities/hosting/runtimes/index";
+import { STORE_RUNTIME } from "./src/capabilities/hosting/app-stores";
 export { AppHost, AppObjects };
 export class AppGateway extends WorkerEntrypoint { fetch() { return new Response("no", { status: 403 }); } }
 
@@ -57,6 +61,9 @@ const classes = [D1_CLASS, KV_CLASS, QUEUE_CLASS, "Room"];
  *  next to the one before */
 const REG = RUNTIMES.builds;
 REG.other = REG[RUNTIMES.current];
+/** runtime "r44-own": r44 as it is, its stores not on STORE_RUNTIME's (the
+ *  platform rolled back) */
+for (const r of Object.keys(STORE_RUNTIME)) REG[r + "-own"] = REG[r];
 /** runtime "app": one the platform doesn't know, so every object runs in the
  *  app's own sandbox, as before app-stores.ts */
 const buildOf = (runtime) => RUNTIMES.builds[runtime] || RUNTIMES.builds[RUNTIMES.current];
@@ -86,6 +93,22 @@ export default {
     const company = env.COMPANY_DO.get(env.COMPANY_DO.idFromName("c1"));
     await company.live(version);
     const spec = specOf(version);
+    const move = u.searchParams.get("move");
+    if (move) {
+      // An operation of a company move (app-move-steps.ts), as the company DO asks it
+      const { cls, name, op, body, own } = JSON.parse(move);
+      let codes = 0;
+      const port = {
+        companyId: async () => "c1",
+        specFor: async () => ({ ...spec, cls, name }),
+        codeFor: async () => (codes++, codeOf(version)),
+        host: () => hostStub(env, spec, cls, name),
+        apps: { registerObject: async () => ({ ok: true }), noteObjectSize() {} },
+        sql: { exec: () => [] }
+      };
+      const out = await objectRequest(port, { name: "shop", created_at: spec.incarnation }, { id: version }, { env: "production", cls, name }, op, body, own || {});
+      return Response.json({ codes, ...(typeof out === "string" ? JSON.parse(out) : { failed: out.error }) });
+    }
     const worker = env.LOADER.get(spec.loaderId, () => withBindings(codeOf(version), sandboxBindings(ctx.exports, false, { companyId: "c1", app: "shop", env: "production", tier: "paid" }, spec)));
     const res = await worker.getEntrypoint().fetch(new Request(u, { headers: { [TIMING_HEADER]: "1" } }));
     const text = await res.text();
@@ -112,6 +135,8 @@ const mf = new Miniflare({
     }
   ]
 } as any);
+/** A move's operation on an object of the app */
+const move = async (version: string, cls: string, name: string, op: string, body: unknown = {}, own: unknown = null) => (await (await mf.dispatchFetch("http://x/?" + new URLSearchParams({ version, move: JSON.stringify({ cls, name, op, body, own }) }))).json()) as any;
 /** A visit on a version ("v1@r44": its content and runtime), maybe writing */
 const visit = async (version: string, o: { say?: string; send?: string } = {}) => {
   const out = (await (await mf.dispatchFetch("http://x/?" + new URLSearchParams({ version, ...o }))).json()) as any;
@@ -184,8 +209,54 @@ try {
     await handled("v4" + NOW, "m2 by v4");
   });
 
+  await test("a store runs as another runtime's only when that has the same classes: nothing differs but a move's operations", async () => {
+    for (const [from, to] of Object.entries(STORE_RUNTIME)) {
+      const [a, b] = [from, to].map((r) => {
+        const js = RUNTIMES.builds[r].wrapperSource({ soft: 1, hard: 2, classes: [KV_CLASS, D1_CLASS], appClass: true, entry: "index.js" });
+        const at = js.indexOf("const __MOVE_ROWS");
+        const end = js.indexOf('throw new Error("Unknown operation.")', at);
+        assert.ok(at > 0 && end > at, r);
+        return js.slice(0, at) + js.slice(end);
+      });
+      assert.ok(a === b, `${from} and ${to} differ outside a move's operations: take ${from} out of STORE_RUNTIME`);
+    }
+  });
+
+  await test("a move reads a store where the app's requests run: not restarted, no code asked, on the runtime whose copy minds large rows", async () => {
+    await visit("v4@r44");
+    const { changes, notes } = await visit("v4@r44");
+    const first = await move("v4@r44", D1_CLASS, "DB", MOVE_EXPORT_OP);
+    assert.deepEqual([first.failed, first.codes, first.schema.tables.map((t: any) => t.name)], [undefined, 0, ["notes"]]);
+    const page = await move("v4@r44", D1_CLASS, "DB", MOVE_EXPORT_OP, { cursor: first.cursor });
+    assert.equal(page.rows[0].rows.length, notes.length);
+    assert.equal((await move("v4@r44", KV_CLASS, "STORE", MOVE_COUNTS_OP)).tables.kv.rows > 0, true);
+    const after = await visit("v4@r44");
+    assert.deepEqual([after.started, after.changes], [false, changes], "the same instance");
+    const room = await move("v4@r44", "Room", "r1", MOVE_COUNTS_OP);
+    assert.deepEqual([room.failed, room.codes], [undefined, 1], "the app's own class: with its code");
+  });
+
+  await test("a move's import into a store runs the runtime its export does: whole numbers over 2^53 go in as they are, and the app finds them there", async () => {
+    const put = (body: unknown) => move("v4@r44", D1_CLASS, "DB2", MOVE_IMPORT_OP, body, { import: true });
+    for (const body of [
+      { phase: "begin" },
+      { phase: "tables", tables: [{ name: "t", sql: "CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER)" }] },
+      { phase: "rows", rows: [{ table: "t", cols: ["id", "n"], rowid: true, rows: [[{ $i: "9007199254740993" }, { $i: "9007199254740993" }, { $i: "-9007199254740995" }], [5, 5, 7]] }] },
+      { phase: "finish", others: [], seq: [] }
+    ]) assert.equal((await put(body)).failed, undefined, JSON.stringify(body));
+    const { cursor } = await move("v4@r44", D1_CLASS, "DB2", MOVE_EXPORT_OP);
+    const page = await move("v4@r44", D1_CLASS, "DB2", MOVE_EXPORT_OP, { cursor });
+    assert.deepEqual(page.rows[0].rows, [[5, 5, 7], [{ $i: "9007199254740993" }, { $i: "9007199254740993" }, { $i: "-9007199254740995" }]]);
+    // The app's own class right after: in a sandbox that has it
+    const room = await move("v4@r44", "Room", "r2", MOVE_IMPORT_OP, { phase: "begin" }, { import: true });
+    assert.deepEqual([room.failed, room.ok], [undefined, true]);
+  });
+
   await test("on every other runtime with these classes, on the current again and back in the app's own sandbox: the data is there and can be written", async () => {
-    const others = [...runtimeOrder(Object.keys(RUNTIMES.builds)).filter((r) => r !== RUNTIME_VERSION), "other"];
+    // (one whose stores run as the current runtime's: by itself too, "-own",
+    // as after a rollback of the platform)
+    const others = [...runtimeOrder(Object.keys(RUNTIMES.builds)).filter((r) => r !== RUNTIME_VERSION).map((r) => (STORE_RUNTIME[r] ? r + "-own" : r)), "other"];
+    assert.ok(others.includes("r44-own"));
     const said = ["one", "two"];
     for (const at of [...others.map((r) => "@" + r), NOW, "@app", NOW]) {
       const say = "on" + said.length;

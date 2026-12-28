@@ -192,6 +192,12 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 mkdirSync(join(root, "node_modules/.cache"), { recursive: true });
 const dir = mkdtempSync(join(root, "node_modules/.cache/op-check-"));
 let failed = false;
+/** A test file's process ended: named when it failed (one that crashed printed nothing itself) */
+const ended = (test, r) => {
+  if (r.status === 0) return;
+  failed = true;
+  console.log(`FAIL ${test}: ${r.signal ? `stopped by ${r.signal}` : r.error ? r.error.message : `exit ${r.status}`}`);
+};
 const addresses = join(dir, "addresses.txt");
 const capture = process.env.OP_EMAIL_CAPTURE;
 try {
@@ -199,13 +205,13 @@ try {
     // A package of its own (packages/<name>): its tests as they are (node --test)
     if (test.startsWith("packages/")) {
       const r = spawnSync(process.execPath, ["--test"], { stdio: "inherit", cwd: join(root, test) });
-      if (r.status !== 0) failed = true;
+      ended(test, r);
       continue;
     }
     // A check script of its own (scripts/<name>.mjs): run as it is
     if (test.endsWith(".mjs")) {
       const r = spawnSync(process.execPath, [join(root, "scripts", test)], { stdio: "inherit", cwd: root });
-      if (r.status !== 0) failed = true;
+      ended(test, r);
       continue;
     }
     const out = join(dir, test + ".mjs");
@@ -270,7 +276,7 @@ try {
     // Each test in its own process (some end with process.exit); tests read
     // migrations/ and src/ from the repo root
     const r = spawnSync(process.execPath, [out], { stdio: "inherit", cwd: root, env: { ...process.env, OP_ROOT: root } });
-    if (r.status !== 0) failed = true;
+    ended(test, r);
     if (existsSync(addresses)) {
       for (const l of new Set(readFileSync(addresses, "utf8").trim().split("\n"))) console.log("FAIL an email's links: " + l);
       rmSync(addresses);

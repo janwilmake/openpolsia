@@ -38,6 +38,7 @@ import { normalizeRepoName, repoPageUrl } from "../capabilities/git/repos";
 import { brandOfHost } from "../platform/brand";
 import { APP_DAILY_REQUESTS, MAIN_APP, MAX_APP_BYTES, MAX_FREE_SITE_BYTES, validAppName } from "../capabilities/hosting/apps";
 import { bigMovesOn, MOVE_LIMITS, type MoveAs, type MoveOutPlan } from "../capabilities/hosting/app-move";
+import { stuckPage } from "../capabilities/hosting/app-move-steps";
 import { FILES_GONE_WARNING, again, moveJobEstimate, pruneAfterPage, type MoveJobParams } from "../capabilities/hosting/app-move-job";
 import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, previewLabelLength } from "../platform/slugs";
 import { TRASH_DAYS } from "../platform/trash";
@@ -673,6 +674,13 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
         }
       }
     : {};
+  // Better known before the copy than at its end (a dry run says it)
+  const d = plan.deployFirst ?? [];
+  const deployFirst = d.length
+    ? {
+        first: `Deploy ${name} again before the move${d.some((o) => o.env === "production") ? " and put it live" : ""}${d.some((o) => o.env === "preview") ? " (its preview too)" : ""}: ${d.slice(0, 3).map((o) => `${o.cls} "${o.name}" (${o.env}, ${Math.round(o.bytes / 1048576)} MB)`).join(", ")}${d.length > 3 ? ` and ${d.length - 3} more` : ""} on its older runtime can run out of memory during the copy.`
+      }
+    : {};
   // A copy another move left there half-way (it stopped): this one replaces it
   const replaces = typeof check.replaces === "string" ? { replaces: check.replaces } : {};
   if (c.dryRun) {
@@ -686,6 +694,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
         from: c.from.slug,
         to: c.to.slug,
         moves,
+        ...deployFirst,
         ...replaces,
         ...(stays.length ? { stays } : {}),
         ...(after.length ? { after } : {}),
@@ -1214,7 +1223,7 @@ async function movePaymentsKind(c: Ctx): Promise<{ ok: boolean; answer: McpCallA
       answer: answer({
         dryRun: true,
         ...head,
-        apps: apps.map((x) => ({ app: x.name, moves: x.d.moves, ...(x.d.replaces ? { replaces: x.d.replaces } : {}), ...(x.d.stays ? { stays: x.d.stays } : {}), ...(own(x.d.after).length ? { after: own(x.d.after) } : {}), background: x.d.background })),
+        apps: apps.map((x) => ({ app: x.name, moves: x.d.moves, ...(x.d.first ? { first: x.d.first } : {}), ...(x.d.replaces ? { replaces: x.d.replaces } : {}), ...(x.d.stays ? { stays: x.d.stays } : {}), ...(own(x.d.after).length ? { after: own(x.d.after) } : {}), background: x.d.background })),
         background: { minutes, how: `They copy in the background while they serve from ${c.from.slug} (deploys wait); all are read-only together for the last check, then switch at once with the Stripe account: all of them, or none.` },
         next: "Call again without dryRun: it starts in the background and answers at once with its group."
       })
@@ -1283,6 +1292,8 @@ async function copyObject(c: Ctx, app: { name: string; there: string; incarnatio
     if (i >= 200_000) return { error: `${object.cls} "${object.name}" has more pages than a move copies.` };
     page = await out(cur);
     if (isErr(page)) return page;
+    const stuck = stuckPage(cur, page.cursor);
+    if (stuck) return { error: `${object.cls} "${object.name}" (${object.env}): ${stuck}` };
     if (page.rows?.length) await put({ phase: "rows", rows: page.rows });
     if (page.kv?.length) await put({ phase: "kv", kv: page.kv });
     cur = page.cursor;
@@ -1293,9 +1304,15 @@ async function copyObject(c: Ctx, app: { name: string; there: string; incarnatio
   return counts;
 }
 
-/** Where the target's counts differ from the source's (rows and bytes per
- *  table, keys), or null. */
-export function countsDiffer(a: { tables: Record<string, { rows: number; bytes: number }>; kv: number }, b: { tables: Record<string, { rows: number; bytes: number }>; kv: number }): string | null {
+interface Counts {
+  /** ints: a sum over the whole numbers of 2^53 and more; index: "broken"
+   *  when a full-text index hasn't each row once (a runtime before r45 says neither) */
+  tables: Record<string, { rows: number; bytes: number; ints?: number; index?: string }>;
+  kv: number;
+}
+/** Where the target's counts differ from the source's (rows, bytes and
+ *  whole numbers per table, keys), or null. */
+export function countsDiffer(a: Counts, b: Counts): string | null {
   const names = new Set([...Object.keys(a.tables || {}), ...Object.keys(b.tables || {})]);
   for (const t of names) {
     const x = a.tables?.[t];
@@ -1303,6 +1320,8 @@ export function countsDiffer(a: { tables: Record<string, { rows: number; bytes: 
     if (!x || !y) return `table ${t} ${x ? "missing" : "extra"}`;
     if (x.rows !== y.rows) return `table ${t}: ${y.rows} rows of ${x.rows}`;
     if (x.bytes !== y.bytes) return `table ${t}: ${y.bytes} bytes of ${x.bytes}`;
+    if (x.ints !== undefined && y.ints !== undefined && x.ints !== y.ints) return `table ${t}: whole numbers changed`;
+    if (y.index) return `table ${t}: its full-text index doesn't have each row once`;
   }
   if ((a.kv || 0) !== (b.kv || 0)) return `${b.kv} keys of ${a.kv}`;
   return null;
