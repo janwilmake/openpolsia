@@ -9,7 +9,8 @@
 // (the page, or updateCompany clearIdentity); it goes with the company.
 // Every field is checked as a registrar needs it (cleanIdentity): a person's
 // or legal name, a working email, an E.164 phone, the full postal address
-// with a state or province, a two-letter country.
+// with a state or province, a two-letter country. What a registration also
+// asks (migration 0214: legal form, tax number, role, trade name) is optional.
 //
 // A company without details of its own has its owner's: the ones last saved
 // for another company of theirs under their account's own email (a client's
@@ -29,9 +30,21 @@ export interface CompanyIdentity {
   state: string;
   /** ISO 3166-1 alpha-2, e.g. NL */
   country: string;
+  legalForm?: string;
+  /** Tax or registration number of the business, never a person's own */
+  registrationNumber?: string;
+  /** Of the person in name */
+  role?: string;
+  tradeName?: string;
 }
 
-export const IDENTITY_FIELDS = ["name", "organization", "email", "phone", "street", "city", "postalCode", "state", "country"] as const;
+/** Migration 0214, and the longest each may be */
+const EXTRA = { legalForm: 20, registrationNumber: 40, role: 60, tradeName: 120 } as const;
+type Extra = keyof typeof EXTRA;
+const EXTRAS = Object.keys(EXTRA) as Extra[];
+/** The keys of the texting registration's KINDS (phone/texting.ts; texting-test.ts compares them) */
+export const LEGAL_FORMS = ["company", "corporation", "partnership", "coop", "nonprofit", "person"];
+export const IDENTITY_FIELDS = ["name", "organization", "email", "phone", "street", "city", "postalCode", "state", "country", ...EXTRAS] as const;
 const REQUIRED: (keyof CompanyIdentity)[] = ["name", "email", "phone", "street", "city", "postalCode", "state", "country"];
 
 /** For a country without states: what to put there. */
@@ -74,7 +87,11 @@ export function cleanIdentity(f: Record<string, unknown>): { identity: CompanyId
   if (!/^[A-Z]{2}$/.test(country)) return { error: "Enter the country as its two-letter code, e.g. NL or US." };
   // Registrars require it (Cloudflare refuses an address without one)
   if (state.length < 2) return { error: `Enter the state or province. ${STATE_HINT}` };
-  return { identity: { name, email, phone, street, city, postalCode, state, country, ...(organization ? { organization } : {}) } };
+  // Only the ones given ("" takes one away)
+  const extra = Object.fromEntries(EXTRAS.filter((k) => f[k] !== undefined).map((k) => [k, clean(f[k], EXTRA[k])])) as Partial<Record<Extra, string>>;
+  if (extra.legalForm && !LEGAL_FORMS.includes(extra.legalForm)) return { error: `legalForm: one of ${LEGAL_FORMS.join(", ")}.` };
+  if (/^\d{3}-\d\d-\d{4}$/.test(extra.registrationNumber || "")) return { error: "That looks like a person's Social Security number: we don't keep those. Give the business's own number, or none." };
+  return { identity: { name, email, phone, street, city, postalCode, state, country, ...(organization ? { organization } : {}), ...extra } };
 }
 
 interface Row {
@@ -88,6 +105,10 @@ interface Row {
   postal_code: string | null;
   state: string | null;
   country: string | null;
+  legal_form?: string | null;
+  registration_number?: string | null;
+  role?: string | null;
+  trade_name?: string | null;
   updated_by: string | null;
   updated_at: string;
 }
@@ -125,7 +146,7 @@ async function ownIdentity(db: D1Database, companyId: string): Promise<SavedIden
 
 function identityOfRow(r: Row): SavedIdentity {
   const out: Partial<CompanyIdentity> = {};
-  const set = (k: keyof CompanyIdentity, v: string | null) => {
+  const set = (k: keyof CompanyIdentity, v?: string | null) => {
     if (v) (out as Record<string, string>)[k] = v;
   };
   set("name", r.name);
@@ -137,6 +158,10 @@ function identityOfRow(r: Row): SavedIdentity {
   set("postalCode", r.postal_code);
   set("state", r.state);
   set("country", r.country);
+  set("legalForm", r.legal_form);
+  set("registrationNumber", r.registration_number);
+  set("role", r.role);
+  set("tradeName", r.trade_name);
   return { ...out, updatedAt: r.updated_at, updatedBy: r.updated_by };
 }
 
@@ -153,16 +178,29 @@ export async function completeIdentity(db: D1Database, companyId: string): Promi
   return "identity" in c ? c.identity : null;
 }
 
-/** Save (replace) the company's identity. */
-export async function saveIdentity(db: D1Database, companyId: string, i: CompanyIdentity, by: "page" | "agent" | "purchase"): Promise<void> {
-  await db
-    .prepare(
-      `INSERT INTO company_identity (company_id, name, organization, email, phone, street, city, postal_code, state, country, updated_by, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-       ON CONFLICT(company_id) DO UPDATE SET name = ?2, organization = ?3, email = ?4, phone = ?5, street = ?6, city = ?7, postal_code = ?8, state = ?9, country = ?10, updated_by = ?11, updated_at = ?12`
-    )
-    .bind(companyId, i.name, i.organization || null, i.email, i.phone, i.street, i.city, i.postalCode, i.state, i.country, by, new Date().toISOString())
-    .run();
+/** Save (replace) the company's identity. What a registration asks stays when
+ *  it isn't given (a domain purchase doesn't), unless it is about another
+ *  business or person now. False: those four were given and couldn't be kept
+ *  (migration 0214 not applied). */
+export async function saveIdentity(db: D1Database, companyId: string, i: CompanyIdentity, by: "page" | "agent" | "purchase"): Promise<boolean> {
+  const save = (more: readonly [col: string, given: string | undefined, same: string][]) =>
+    db
+      .prepare(
+        `INSERT INTO company_identity (company_id, name, organization, email, phone, street, city, postal_code, state, country, updated_by, updated_at${more.map(([c]) => `, ${c}`).join("")})
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12${more.map((_, n) => `, ?${n + 13}`).join("")})
+       ON CONFLICT(company_id) DO UPDATE SET name = ?2, organization = ?3, email = ?4, phone = ?5, street = ?6, city = ?7, postal_code = ?8, state = ?9, country = ?10, updated_by = ?11, updated_at = ?12${more.map(([c, , same], n) => `, ${c} = COALESCE(?${n + 13}, CASE WHEN ${same} THEN ${c} END)`).join("")}`
+      )
+      .bind(companyId, i.name, i.organization || null, i.email, i.phone, i.street, i.city, i.postalCode, i.state, i.country, by, new Date().toISOString(), ...more.map(([, v]) => v ?? null))
+      .run();
+  const business = "organization IS ?3 AND country IS ?10";
+  try {
+    await save([["legal_form", i.legalForm, business], ["registration_number", i.registrationNumber, business], ["role", i.role, "name IS ?2"], ["trade_name", i.tradeName, business]]);
+    return true;
+  } catch (e) {
+    if (!/no column named|no such column/i.test(String(e))) throw e;
+    await save([]);
+    return !EXTRAS.some((k) => i[k]);
+  }
 }
 
 /** Merge a partial update into the saved identity and save it when the
@@ -181,6 +219,9 @@ export async function mergedIdentity(db: D1Database, companyId: string, patch: R
   const now = (await ownIdentity(db, companyId)) || {};
   const merged: Record<string, unknown> = { ...now };
   for (const k of IDENTITY_FIELDS) if (patch[k] !== undefined) merged[k] = patch[k];
+  // Another business or person: what was saved of the one before isn't theirs (saveIdentity)
+  const other = (k: keyof CompanyIdentity) => patch[k] !== undefined && clean(patch[k], 100) !== ((now as Partial<CompanyIdentity>)[k] ?? "");
+  for (const k of EXTRAS) if (patch[k] === undefined && (k === "role" ? other("name") : other("organization") || other("country"))) delete merged[k];
   const c = cleanIdentity(merged);
   const sameAs = "error" in c && (await getIdentity(db, companyId))?.sameAs;
   return sameAs ? { error: `${c.error} This company has no details of its own (it uses those of ${sameAs}): give all fields to save its own, or change them at ${sameAs}.` } : c;

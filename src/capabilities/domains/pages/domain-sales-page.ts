@@ -11,7 +11,7 @@ import { OP_AGREEMENT, endingOf, registrarCompany } from "../openprovider";
 import type { TransferInRow, TransferInView } from "../domain-openprovider";
 import { registrarOf } from "../openprovider";
 import { registrarMayEmail } from "../registrant-email";
-import type { CompanyIdentity } from "../../../platform/company-identity";
+import { LEGAL_FORMS, type CompanyIdentity } from "../../../platform/company-identity";
 import { accountNav } from "../../../platform/pages/account-nav";
 import { DASHBOARD_CSS } from "../../../platform/pages/account-pages";
 import { siteFooter } from "../../../platform/pages/site-chrome";
@@ -242,6 +242,9 @@ function identitySection(companyId: string, i: SalesPageInput["identity"]): stri
 <div class="row one"><label>Street and number<input name="street" required maxlength="200" value="${v("street")}"></label></div>
 <div class="row"><label>City<input name="city" required maxlength="100" value="${v("city")}"></label><label>Postal code<input name="postal_code" required maxlength="20" value="${v("postalCode")}"></label></div>
 <div class="row"><label>State or province<input name="state" required minlength="2" maxlength="100" placeholder="e.g. Noord-Holland" value="${v("state")}"></label><label>Country code<input name="country" required maxlength="2" placeholder="NL" value="${v("country")}"></label></div>
+<p class="muted">For forms about the business, such as registering to text US numbers. All optional.</p>
+<div class="row"><label>Legal form<select name="legalForm"><option value="">Not said</option>${LEGAL_FORMS.map((k) => `<option value="${k}"${i.values.legalForm === k ? " selected" : ""}>${k === "person" ? "just me, no company" : k}</option>`).join("")}</select></label><label>Tax or registration number<input name="registrationNumber" maxlength="40" value="${v("registrationNumber")}"></label></div>
+<div class="row"><label>Trade name<input name="tradeName" maxlength="120" value="${v("tradeName")}"></label><label>Your role<input name="role" maxlength="60" value="${v("role")}"></label></div>
 <button type="submit">Save</button></form>
 ${i.saved ? `<form method="POST" action="${base}"><input type="hidden" name="op" value="delete"><label style="margin-top:10px"><input type="checkbox" name="confirm" value="1" required>Yes, delete the saved details</label><button type="submit" class="small" style="margin-top:6px">Delete saved details</button></form>` : ""}
 <p class="muted" style="margin-top:6px">Domains already registered keep their registrant; this is for new purchases.</p></details>`;

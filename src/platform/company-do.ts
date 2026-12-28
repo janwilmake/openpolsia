@@ -599,6 +599,15 @@ export class CompanyDO extends DurableObject<Env> {
     await this.apps.aiSettle(String(id), Number(neurons));
   }
 
+  /** A form's draft its AI wrote (form-prefill.ts): its text, or (drop) to the trash. */
+  async formDraft(path: string, drop = false): Promise<string | null> {
+    await this.regionGate();
+    await this.ensureInit();
+    const text = (await late()).formDraftIn(this.ctx.storage.sql, String(path), drop);
+    if (drop) await this.ensureAlarm();
+    return text;
+  }
+
   /** The company's own computer asks: minutes from the wallet, files in and
    *  out (computer-work.ts ComputerWork.door; mcp/tools/computer.ts) */
   async computerDoor(op: DoorOp, a: DoorArgs): Promise<DoorAnswer> {

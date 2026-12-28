@@ -92,6 +92,8 @@ export interface Facts {
   legalName: string;
   /** The name customers know, when it is another one */
   tradeName?: string;
+  /** Our texts name both. Not in what was filled in before 28 Dec 2026: those words can be on their page already (keepWords) */
+  bothNames?: true;
   kind: Kind;
   regNumber: string;
   industry: string;
@@ -162,7 +164,7 @@ export function readFacts(get: (k: string) => string, all: (k: string) => string
     role: pick("role", ROLES, "Other"),
     email: t("email", 120),
     phone: t("phone", 30).replace(/[\s().-]/g, ""),
-    uses: all("uses").filter((u): u is Use => u in USES),
+    uses: all("uses").filter((u): u is Use => Object.hasOwn(USES, u)),
     about: t("about", 600),
     optIn: pick("optIn", Object.keys(OPT_INS) as OptIn[], "web"),
     optInUrl: t("optInUrl", 400),
@@ -204,8 +206,23 @@ export function readFacts(get: (k: string) => string, all: (k: string) => string
     facts.regNumber = "";
     if (facts.number === "local") errors.number = "A local number needs a business tax number. Without one: a toll-free number.";
   }
+  if (facts.tradeName && facts.tradeName.toLowerCase() !== facts.legalName.toLowerCase()) facts.bothNames = true;
   return { facts, errors };
 }
+
+/** Filled in before our texts named both names, and the names are the same: our words stay as they were given then */
+export function keepWords(facts: Facts, before: Facts | null): Facts {
+  if (before && !before.bothNames && before.legalName === facts.legalName && (before.tradeName ?? "") === (facts.tradeName ?? "")) delete facts.bothNames;
+  return facts;
+}
+
+/** Who texts, as our own words say it: also the name customers know. In a
+ *  text only when both are short: it is paid per 160 characters */
+const sender = (f: Pick<Facts, "legalName" | "tradeName" | "bothNames">, max = Infinity): string => {
+  const both = `${f.legalName} (${f.tradeName})`;
+  return f.bothNames && both.length <= max ? both : f.legalName;
+};
+const IN_A_TEXT = 60;
 
 /** The route for this founder: their wish, else a local number where it is
  *  sure to fit (a US or Canadian tax number), else toll-free. */
@@ -216,8 +233,8 @@ export function routeFor(f: Pick<Facts, "kind" | "country" | "number">, trustHub
 }
 
 /** What people agree to, the same on their page and at the carriers: their own words, else ours to put next to the box, or to say. */
-export const consentWords = (f: Pick<Facts, "legalName" | "uses" | "privacyUrl" | "termsUrl" | "consent">): string =>
-  f.consent || `I agree to get text messages from ${f.legalName}: ${whatList(f.uses)}. Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to opt out. Terms: ${f.termsUrl} Privacy: ${f.privacyUrl}`;
+export const consentWords = (f: Pick<Facts, "legalName" | "tradeName" | "bothNames" | "uses" | "privacyUrl" | "termsUrl" | "consent">): string =>
+  f.consent || `I agree to get text messages from ${sender(f)}: ${whatList(f.uses)}. Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to opt out. Terms: ${f.termsUrl} Privacy: ${f.privacyUrl}`;
 /** What the carriers look for in the privacy statement */
 export const PRIVACY_WORDS = "We do not sell or share your SMS opt-in data or personal information with third parties for marketing purposes.";
 
@@ -225,20 +242,21 @@ const whatList = (uses: Use[]): string => uses.map((u) => USES[u].what).join(", 
 
 /** Our draft of what the carriers read, from the founder's own words. They see it and may change it. */
 export function draftTexts(f: Facts): Texts {
-  const b = f.legalName;
+  const b = sender(f);
+  const short = sender(f, IN_A_TEXT);
   const how: Record<OptIn, string> = {
     web: `People enter their mobile number in the form at ${f.optInUrl} and tick a box that is not ticked beforehand and is not needed to use the form.`,
     text: `People text ${b} first, for example START, at the number shown at ${f.optInUrl}.`,
     verbal: `People give their number to ${b} in person or on the phone, and agree after these words are read to them. The words are at ${f.optInUrl}.`,
     paper: `People write their number on a paper form and sign that they agree. The form is at ${f.optInUrl}.`
   };
-  const samples = f.uses.map((u) => USES[u].sample(b));
-  if (samples.length < 2) samples.push(`${b}: Hi [first name], [one sentence about their request]. Questions? Just reply. Reply HELP for help, STOP to unsubscribe.`);
+  const samples = f.uses.map((u) => USES[u].sample(short));
+  if (samples.length < 2) samples.push(`${short}: Hi [first name], [one sentence about their request]. Questions? Just reply. Reply HELP for help, STOP to unsubscribe.`);
   return {
     description: `${b} (${f.website}) sends text messages to its own customers who agreed to get them: ${whatList(f.uses)}. In their own words: ${f.about}`.slice(0, 1500),
     flow: `${how[f.optIn]} They agree to: "${consentWords(f)}" Before our first text they get one that confirms it and says how to stop.`.slice(0, 2000),
     samples,
-    confirm: `${b}: you will get text messages from us. Message frequency varies. Message and data rates may apply. Reply HELP for help, STOP to opt out.`.slice(0, 320)
+    confirm: `${short}: you will get text messages from us. Message frequency varies. Message and data rates may apply. Reply HELP for help, STOP to opt out.`.slice(0, 320)
   };
 }
 
@@ -298,7 +316,7 @@ function otherNumber(has: PhoneNumberRow, second: boolean, f: Pick<Facts, "kind"
   const say = `${second ? "It is another number than" : "It is a second number, next to"} ${has.number}, which keeps its calls and still gets texts.`;
   if (f.kind === "person" || !env.TWILIO_PRIMARY_PROFILE_SID) return say;
   const start = cents(TEXTING_FEES.brand) + cents(TEXTING_FEES.campaign) + cents(TEXTING_FEES.monthly);
-  return `${say} Rather text from ${has.number}? Go back and pick “A normal US number”: ${money(start)} for the start, then ${money(cents(TEXTING_FEES.monthly))} a month, and one to two weeks.${f.country === "US" || f.country === "CA" ? "" : ` ${EXTRA_VETTING}`}`;
+  return `${say} Rather text from ${has.number}? Pick “A normal US number” under The number: ${money(start)} for the start, then ${money(cents(TEXTING_FEES.monthly))} a month, and one to two weeks.${f.country === "US" || f.country === "CA" ? "" : ` ${EXTRA_VETTING}`}`;
 }
 
 export async function quoteTexting(env: PhoneEnv, companyId: string, creds: TwilioCreds, facts: Facts): Promise<Quote | { error: string }> {
@@ -718,7 +736,8 @@ export async function textingTick(env: PhoneEnv, now = Date.now()): Promise<numb
   return results?.length ?? 0;
 }
 
-const pageLink = async (env: PhoneEnv, companyId: string) => `${await phoneOrigin(env, companyId)}${TEXTING_PATH}?company=${encodeURIComponent(companyId)}`;
+/** The founder's page */
+export const pageLink = async (env: PhoneEnv, companyId: string) => `${await phoneOrigin(env, companyId)}${TEXTING_PATH}?company=${encodeURIComponent(companyId)}`;
 
 /** Something to mail the owner, once per key: kept with the state it is about
  *  (the caller's put), sent by mail() at the end of the run or a later one. */
@@ -1212,7 +1231,7 @@ async function review(r: Run, f: Facts, x: Texts): Promise<Next> {
     OptInType: OPT_INS[f.optIn].type,
     ...(f.optIn === "text" ? { OptInKeywords: ["START"] } : {}),
     OptInConfirmationMessage: x.confirm,
-    HelpMessageSample: `${f.legalName}: for help, write to ${f.email}. Reply STOP to opt out.`,
+    HelpMessageSample: `${sender(f, IN_A_TEXT)}: for help, write to ${f.email}. Reply STOP to opt out.`,
     AdditionalInformation: x.flow,
     MessageVolume: f.volume,
     PrivacyPolicyUrl: f.privacyUrl,
@@ -1372,50 +1391,3 @@ async function sweep(env: PhoneEnv, companyId: string, creds: TwilioCreds, now: 
   }
   return !(await env.DB.prepare(`SELECT 1 AS x WHERE EXISTS (SELECT 1 FROM phone_compliance WHERE company_id = ?1 AND ${LEFT}) OR EXISTS (SELECT 1 FROM phone_texting t WHERE t.company_id = ?1 AND ${NOT_ASIDE("t")})`).bind(companyId).first());
 }
-
-// ---------- What the page and the founder's AI see ----------
-
-/** What the company has on record, for the founder to check. Never a guess:
- *  what isn't known stays empty. */
-export async function knownFacts(env: PhoneEnv, companyId: string, userId: string): Promise<Partial<Facts>> {
-  const db = env.DB;
-  const u = await db.prepare(`SELECT name, email FROM "user" WHERE id = ?`).bind(userId).first<{ name: string | null; email: string | null }>();
-  const ads = await db.prepare(`SELECT registration_number, vat_number FROM ad_profile WHERE company_id = ?`).bind(companyId).first<{ registration_number: string | null; vat_number: string | null }>().catch(() => null);
-  const site = await db.prepare(`SELECT hostname FROM custom_domain WHERE company_id = ? AND env = 'production' AND active_at IS NOT NULL AND added_by IS NULL ORDER BY length(hostname) LIMIT 1`).bind(companyId).first<{ hostname: string }>().catch(() => null);
-  const [first, ...rest] = (u?.name ?? "").trim().split(/\s+/);
-  const out: Partial<Facts> = { firstName: first || "", lastName: rest.join(" "), email: u?.email ?? "", website: site ? `https://${site.hostname}/` : "", regNumber: ads?.vat_number || ads?.registration_number || "" };
-  // A profile made earlier (calls with a checked caller ID, or a registration before): its facts
-  const row = await phoneAccount(db, companyId);
-  const profile = last(await records(db, companyId, "profile"));
-  const a = row && profile ? await activeAccount(env, companyId) : null;
-  if (!a || "error" in a || !profile) return out;
-  try {
-    for (const i of await bundleItems(a.creds, `${TWILIO_HOSTS.trusthub}/CustomerProfiles/${profile.sid}`)) {
-      const v = i.attributes;
-      if (i.type === "customer_profile_business_information") Object.assign(out, { legalName: v.business_name, regNumber: v.business_registration_number, industry: v.business_industry, website: v.website_url });
-      if (i.type === "authorized_representative_1") Object.assign(out, { firstName: v.first_name, lastName: v.last_name, email: v.email, phone: v.phone_number, role: v.job_position });
-      const ad = i.type === "customer_profile_address" ? String(v.address_sids || "") : "";
-      if (/^AD[0-9a-f]{32}$/.test(ad)) {
-        const x = await twilio(a.creds, "GET", `${TWILIO_HOSTS.api}/Accounts/${a.creds.user}/Addresses/${ad}.json`);
-        Object.assign(out, { street: x.street, city: x.city, region: x.region, postal: x.postal_code, country: x.iso_country });
-      }
-    }
-  } catch (e) {
-    console.error("texting: known facts not read", companyId, e instanceof TwilioError ? e.status : "error");
-  }
-  return out;
-}
-
-/** The founder's AI asked (setupPhone a2p or campaign, phoneStatus paperwork): where it stands, and the page. */
-export async function textingHelp(env: PhoneEnv, companyId: string) {
-  const t = await textingRow(env.DB, companyId);
-  const open = !t || t.state === "draft" || t.state === "fix";
-  return {
-    texting: textingText(t),
-    page: await pageLink(env, companyId),
-    note: open
-      ? "Give the founder the page: signed in as the owner they fill in the business once, see the price and the waiting time, and say yes. After that it goes on by itself and mails them. Receiving texts works without it. Offer to help with their website's part first: a privacy page, a terms page, and where people agree to get texts (skill add-phone, Texting US numbers)."
-      : "Nothing to do: it goes on by itself, and mails the founder when texting is on or something must change."
-  };
-}
-

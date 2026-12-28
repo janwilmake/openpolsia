@@ -397,6 +397,8 @@ async function staysOf(c: Ctx, confirm: string[] = [], movingMail: string[] = []
 // ---------- Settings ----------
 
 const IDENTITY_COLS = ["name", "organization", "email", "phone", "street", "city", "postal_code", "state", "country"] as const;
+/** Migration 0214: carried where the table has them */
+const IDENTITY_MORE = ["legal_form", "registration_number", "role", "trade_name"] as const;
 const DPA_COLS = ["legal_name", "reg_no", "address", "contact_email", "dpa_version", "dpa_hash", "accepted_by", "accepted_by_email", "accepted_at"] as const;
 
 /** How long before the first move into it a company counts as made for the
@@ -476,17 +478,18 @@ async function carrySettings(c: Ctx): Promise<{ carried: string[]; already: stri
     }
   };
   await tryIt("the saved identity and postal address", async () => {
-    const r = await db.prepare(`SELECT ${IDENTITY_COLS.join(", ")} FROM company_identity WHERE company_id = ?`).bind(from.id).first<Record<string, unknown>>();
+    const r = await db.prepare(`SELECT * FROM company_identity WHERE company_id = ?`).bind(from.id).first<Record<string, unknown>>();
     if (!r) return null;
-    const there = await db.prepare(`SELECT ${IDENTITY_COLS.join(", ")} FROM company_identity WHERE company_id = ?`).bind(to.id).first<Record<string, unknown>>();
-    if (there) return same(there, r, IDENTITY_COLS);
+    const cols = [...IDENTITY_COLS, ...IDENTITY_MORE.filter((k) => k in r)];
+    const there = await db.prepare(`SELECT ${cols.join(", ")} FROM company_identity WHERE company_id = ?`).bind(to.id).first<Record<string, unknown>>();
+    if (there) return same(there, r, cols);
     if (!isNew) {
       confirm.push(confirmThere(c, "the saved identity and postal address"));
       return null;
     }
     await db
-      .prepare(`INSERT INTO company_identity (company_id, ${IDENTITY_COLS.join(", ")}, updated_by, updated_at) VALUES (?, ${IDENTITY_COLS.map(() => "?").join(", ")}, 'move', ?)`)
-      .bind(to.id, ...IDENTITY_COLS.map((k) => r[k] ?? null), now)
+      .prepare(`INSERT INTO company_identity (company_id, ${cols.join(", ")}, updated_by, updated_at) VALUES (?, ${cols.map(() => "?").join(", ")}, 'move', ?)`)
+      .bind(to.id, ...cols.map((k) => r[k] ?? null), now)
       .run();
     return "carried";
   });

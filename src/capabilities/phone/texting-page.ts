@@ -1,33 +1,42 @@
 // The one page to register a company for texting US numbers (texting.ts),
 // for its owner, signed in, on the brand's site:
 //
-//   GET  /texting/register?company=<id|slug>   the form with what is on record,
-//                                              or where the registration stands
-//   POST ... go=review   the form checked and kept; then what the carriers
-//                        will read (ours, to change), the price, the waiting time
+//   GET  /texting/register?company=<id|slug>   what is on record and what the
+//                        founder's AI filled in (texting-prefill.ts), to check:
+//                        complete, with the texts the carriers will read, the
+//                        price, the waiting time and one yes; else with what is
+//                        still missing first; or where the registration stands
+//   POST ... go=review   the form checked and kept, and the same page again
 //   POST ... go=yes      the one yes: to those texts and that price
 //   POST ... go=stop     what stopping means; go=stop-yes ends the registration
 //
-// Plain forms, no script. What was filled in is read back from where it was
-// kept (encrypted), never from the second form.
+// Plain forms, no script. The yes counts only for what the page showed: it
+// carries a signature (seen) of our texts and the price made from the answers.
+// An answer that changes either gives another signature, and the page comes
+// back with the new ones to look at first.
 import { escapeHtml, type Env } from "../../platform/types";
 import type { Auth } from "../../platform/auth";
 import { companyWithRole } from "../../platform/members";
+import { sha256Hex } from "../../platform/encode";
 import { hostBlockReason, readCapped as readBody } from "../../platform/net-guard";
 import { isPlatformApex, onSitesDomain } from "../../platform/hosts";
 import { selfFetch } from "../../platform/self-fetch";
 import { signInRedirect } from "../../platform/sign-in";
 import { readCapped } from "../../mcp/mcp-secret";
+import { FORM_COLORS, FORM_CSS, enterGoes, fieldHTML } from "../../mcp/pages/form-page";
 import { SECRET_PAGE_HEADERS, page, secretStateHTML } from "../../mcp/pages/mcp-secret";
+import { draftOf, dropDraft, type FormField } from "../../platform/form-prefill";
+import { sign } from "../hosting/app-auth";
 import { landingText } from "../ads/ads-landing";
 import { money } from "../payments/wallet";
 import { countryName } from "../payments/stripe-countries";
 import { activeAccount, phoneConfigured, type PhoneEnv } from "./phone";
 import { companyOf, sameOrigin } from "./whatsapp-signup";
 import { handedOver, textingRow, textingText, numberOf, type TextingRow } from "./texting-line";
+import { PARTS, TEXTING_FORM, filledIn, fromDraft, reader } from "./texting-prefill";
 import {
-  FACTS_KEEP_DAYS, INDUSTRIES, KINDS, OPT_INS, PRIVACY_WORDS, ROLES, TEXTING_PATH, USES, VOLUMES,
-  TEXTING_FEES, advanceTexting, brief, cents, consentLacks, consentWords, draftTexts, factsOf, holdsWords, keepDraft, knownFacts, newOwner, quoteTexting, readFacts, readTexts, startTexting, stopTexting, textsOf,
+  FACTS_KEEP_DAYS, KINDS, OPT_INS, PRIVACY_WORDS, TEXTING_PATH, USES, TEXTING_FEES,
+  advanceTexting, brief, cents, consentLacks, consentWords, draftTexts, factsOf, holdsWords, keepDraft, keepWords, newOwner, quoteTexting, readFacts, readTexts, startTexting, stopTexting, textsOf,
   type Facts, type Quote, type Texts
 } from "./texting";
 
@@ -75,8 +84,31 @@ export async function handleTextingPage(request: Request, env: Env, ctx: Executi
   // Never what an owner before filled in
   if (t && (await newOwner(penv, t))) t = await textingRow(env.DB, companyId);
   const running = !!t && (t.state === "working" || t.state === "wallet" || t.state === "live");
-  const known = async (): Promise<Partial<Facts>> => (await factsOf(penv, t)) ?? (await knownFacts(penv, companyId, userId));
-  if (get) return html(running ? statusHTML(title, t!) : formHTML(title, await known(), {}, t));
+  /** The page to these answers: with what is wrong or missing, or complete, with the texts, the price and the yes */
+  const show = async (facts: Facts, errors: Record<string, string>, o: Partial<View> & { texts?: Texts | null; status?: number } = {}): Promise<Response> => {
+    const view: View = { title, t, facts, errors, ai: fromDraft(facts, o.draft ?? (await draftOf(env, companyId, TEXTING_FORM))), ...o };
+    if (Object.keys(errors).length) {
+      // Sent: the pages that don't open are named in the same go
+      if (!get) view.errors = { ...shutPages(await readPages(env, ctx, facts, (k) => !errors[k])), ...errors };
+      return html(formHTML(view), o.status ?? 200);
+    }
+    const pages = await readPages(env, ctx, facts);
+    const shut = shutPages(pages);
+    if (Object.keys(shut).length) return html(formHTML({ ...view, errors: shut }), o.status ?? (get ? 200 : 400));
+    const q = await quoteTexting(penv, companyId, a.creds, facts);
+    if ("error" in q) return html(formHTML({ ...view, top: q.error }), 503);
+    const made = draftTexts(facts);
+    return html(formHTML({ ...view, ready: { texts: o.texts ?? made, quote: q, made: await sha256Hex(JSON.stringify(made)), seen: await seal(facts, q), missing: wordsMissing(facts, pages) } }), o.status ?? 200);
+  };
+  /** What the yes is to: our texts from these answers, the pages the carriers open, and the price with its terms */
+  const seal = async (f: Facts, q: Quote) => sign(env.BETTER_AUTH_SECRET, `texting-yes|${companyId}|${userId}`, { of: await sha256Hex(JSON.stringify([draftTexts(f), consentWords(f), f.website, f.optInUrl, f.privacyUrl, f.termsUrl, q])) });
+  if (get) {
+    if (running) return html(statusHTML(title, t!));
+    const { answers, draft, typed, sameAs } = await filledIn(penv, companyId, userId, t);
+    const { facts, errors } = readFacts(...reader(answers));
+    if (typed) keepWords(facts, answers as Facts);
+    return show(facts, errors, { draft, opened: true, saved: !typed, sameAs, texts: typed ? await textsOf(penv, t) : null });
+  }
 
   const body = await readCapped(request, 64 * 1024, 15_000);
   if ("error" in body) return state("Too much, or too slow", "Open the link again.", 400);
@@ -92,46 +124,35 @@ export async function handleTextingPage(request: Request, env: Env, ctx: Executi
   }
   if (running) return html(statusHTML(title, t!), 409);
   const fields = (k: string) => form.getAll(k);
-
-  const review = async (facts: Facts, texts: Texts, error: string | null, status = 200): Promise<Response> => {
-    const q = await quoteTexting(penv, companyId, a.creds, facts);
-    if ("error" in q) return html(formHTML(title, facts, {}, t, q.error), 503);
-    const kept = await textingRow(env.DB, companyId);
-    return html(reviewHTML(title, facts, texts, q, kept?.updated_at ?? "", await wordsMissing(env, ctx, facts), error), status);
-  };
-
-  if (field("go") === "yes") {
-    const facts = await factsOf(penv, t);
-    if (!facts) return html(formHTML(title, await known(), {}, t, "Please fill this in again."), 409);
-    const { texts, error } = readTexts(field, fields);
-    if (error) return review(facts, texts, error, 400);
-    // The carriers compare it with the page
-    if (!texts.flow.replace(/\s+/g, " ").includes(consentWords(facts))) return review(facts, texts, "“How people agree” must have the words people agree to exactly as on your page (above). Other words? Go back and put them under “The words people agree to”.", 400);
-    // Changed in another window since this page was made: they look again
-    if (field("seen") !== t!.updated_at) return review(facts, texts, "What you filled in changed since this page was opened. Check it again.", 409);
-    await keepDraft(penv, companyId, userId, facts, texts);
-    const r = await startTexting(penv, companyId, userId, facts, texts, Number(field("cents")) || 0);
-    if (!r.ok) return review(facts, texts, r.error, 409);
-    ctx.waitUntil(advanceTexting(penv, companyId).catch((e) => console.error("texting: first run failed", companyId, brief(e))));
-    return new Response(null, { status: 303, headers: { Location: `${TEXTING_PATH}?company=${encodeURIComponent(companyId)}`, "Cache-Control": "no-store" } });
+  // A page from before 28 Dec 2026 sends its yes without the answers: they look at the new one first
+  const before = await factsOf(penv, t);
+  const { facts, errors } = before && !form.has("legalName") ? { facts: before, errors: {} } : readFacts(field, fields);
+  keepWords(facts, before);
+  if (Object.keys(errors).length) return show(facts, errors, { status: 400 });
+  // What they wrote in our texts stays, unless an answer the texts are made from changed
+  const posted = readTexts(field, fields);
+  const texts = field("made") === (await sha256Hex(JSON.stringify(draftTexts(facts)))) ? posted.texts : null;
+  if (field("go") !== "yes") {
+    const res = await show(facts, errors, { texts });
+    if (res.status === 200) await keepDraft(penv, companyId, userId, facts, texts ?? draftTexts(facts));
+    return res;
   }
-
-  const { facts, errors } = readFacts(field, fields);
-  // The pages the carriers open must open: a refusal costs days, and maybe the fee again
-  await Promise.all(
-    (["website", "privacyUrl", "termsUrl", "optInUrl"] as const).map(async (k) => {
-      if (errors[k]) return;
-      const r = await readPage(env, ctx, facts[k]);
-      if ("why" in r) errors[k] = `This page didn't open for us (${r.why}). The carriers must be able to open it without signing in.`;
-    })
-  );
-  if (Object.keys(errors).length) return html(formHTML(title, facts, errors, t), 400);
-  // Their own words from before stay, unless what they are about changed
-  const old = await factsOf(penv, t);
-  const mine = await textsOf(penv, t);
-  const texts = mine && old && JSON.stringify(old) === JSON.stringify(facts) ? mine : draftTexts(facts);
-  await keepDraft(penv, companyId, userId, facts, texts);
-  return review(facts, texts, null);
+  const again = (top: string, status = 409, openTexts = false) => show(facts, errors, { texts, top, status, openTexts });
+  const q = await quoteTexting(penv, companyId, a.creds, facts);
+  if ("error" in q) return again(q.error, 503);
+  await keepDraft(penv, companyId, userId, facts, texts ?? draftTexts(facts));
+  if (!texts || field("seen") !== (await seal(facts, q))) {
+    const was = Number(field("cents")) / 100;
+    return again(`${was && was !== q.totalUsd ? `The price is ${money(q.totalUsd)} now (it was ${money(was)}).` : "An answer changed after this page was made."} Nothing was started. Below are the texts and the price as they are now: check them and say yes again.`);
+  }
+  if (posted.error) return again(posted.error, 400, true);
+  // The carriers compare it with the page
+  if (!texts.flow.replace(/\s+/g, " ").includes(consentWords(facts))) return again("“How people agree” must have the words people agree to exactly as on your page. Other words? Put them under “The words people agree to”, in The texts.", 400, true);
+  const r = await startTexting(penv, companyId, userId, facts, texts, Math.round(q.totalUsd * 100));
+  if (!r.ok) return again(r.error);
+  ctx.waitUntil(dropDraft(env, companyId, TEXTING_FORM));
+  ctx.waitUntil(advanceTexting(penv, companyId).catch((e) => console.error("texting: first run failed", companyId, brief(e))));
+  return new Response(null, { status: 303, headers: { Location: `${TEXTING_PATH}?company=${encodeURIComponent(companyId)}`, "Cache-Control": "no-store" } });
 }
 
 // ---------- The pages the carriers will open ----------
@@ -193,12 +214,24 @@ const sameLink = (to: string, base?: URL): string => {
   }
 };
 
+const LINKS = ["website", "privacyUrl", "termsUrl", "optInUrl"] as const;
+type Pages = Record<(typeof LINKS)[number], Awaited<ReturnType<typeof readPage>>>;
+const readPages = async (env: Env, ctx: ExecutionContext, f: Facts, which = (_: (typeof LINKS)[number]) => true): Promise<Pages> =>
+  Object.fromEntries(await Promise.all(LINKS.filter(which).map(async (k) => [k, await readPage(env, ctx, f[k])]))) as Pages;
+/** The pages the carriers open must open: a refusal costs days, and maybe the fee again */
+const shutPages = (pages: Pages): Record<string, string> =>
+  Object.fromEntries(LINKS.flatMap((k) => (pages[k] && "why" in pages[k] ? [[k, `This page didn't open for us (${pages[k].why}). The carriers must be able to open it without signing in.`]] : [])));
+
+/** "We don't sell or share numbers", as people write it. n't has no \b before it:
+ *  it follows a letter ("don't"). An apostrophe can still be written as code
+ *  here. "but" and "we" end the promise: "We don't charge you, but we share
+ *  phone numbers" isn't one. At most 80 characters are looked at per "not", so
+ *  a long hostile page doesn't make it slow. */
+export const saysNotSold = (t: string): boolean => /(?:\bnot|\bcannot|\bnever|n(?:['’]|&rsquo;|&#x2019;|&#x27;)t)\b(?:(?!\b(?:but|we)\b)[^.]){0,80}\b(?:sell|sold|share|sharing)/i.test(t);
+
 /** What the carriers look for and we don't see on the pages: said, never a stop (a page can be in another language, or made in the browser). */
-async function wordsMissing(env: Env, ctx: ExecutionContext, f: Facts): Promise<{ fix: string[]; check: string[] }> {
-  const [privacy, terms, { links, ...agree }] = await Promise.all([f.privacyUrl, f.termsUrl, f.optInUrl].map(async (u) => {
-    const r = await readPage(env, ctx, u);
-    return "text" in r ? { ...r, all: r.all ?? r.text } : { text: "", all: "", links: undefined };
-  }));
+function wordsMissing(f: Facts, pages: Pages): { fix: string[]; check: string[] } {
+  const [privacy, terms, { links, ...agree }] = [pages.privacyUrl, pages.termsUrl, pages.optInUrl].map((r) => ("text" in r ? { ...r, all: r.all ?? r.text } : { text: "", all: "", links: undefined }));
   const out: string[] = [];
   const check: string[] = [];
   /** On the page as it opens: fine. Only in a hidden part: to check. Nowhere: say what to do */
@@ -207,7 +240,7 @@ async function wordsMissing(env: Env, ctx: ExecutionContext, f: Facts): Promise<
     if (holds(p.all)) check.push(`${where}: we see the words only in a part that is hidden at first. Check that they show when someone uses the page.`);
     else out.push(`${where}: ${say}`);
   };
-  look(privacy, "Your privacy page", (t) => /\b(not|never|n['’]t)\b[^.]{0,80}\b(sell|share)/i.test(t), `we don't see that phone numbers aren't sold or shared. Add: “${PRIVACY_WORDS}”`);
+  look(privacy, "Your privacy page", saysNotSold, `we don't see that phone numbers aren't sold or shared. Add: “${PRIVACY_WORDS}”`);
   look(terms, "Your terms page", (t) => /\bSTOP\b/.test(t) && /rates may apply/i.test(t), "we don't see the part about texts. Add what you text about, how often, “Message and data rates may apply”, “Reply HELP for help or STOP to opt out”, how to reach you, and “Carriers are not liable for any delayed or undelivered messages”.");
   const lacks = consentLacks(f);
   if (lacks.length) out.push(`The words people agree to: the carriers also want ${lacks.join(", ")}. Change them on your page and here.`);
@@ -223,117 +256,154 @@ async function wordsMissing(env: Env, ctx: ExecutionContext, f: Facts): Promise<
 
 // ---------- The HTML ----------
 
-const STYLE = `<style>
-main{max-width:600px}label{display:block;font-size:14px;margin:0 0 12px}label.pick{margin:0 0 6px}fieldset{border:0;padding:0;margin:0 0 16px}legend,h2{font-size:17px;font-weight:600;margin:24px 0 8px;padding:0}
-input:not([type=checkbox]):not([type=radio]),select,textarea{display:block;width:100%;font:inherit;font-size:15px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:inherit;margin:4px 0 0!important}
-textarea{min-height:96px}small{color:var(--muted);display:block}.err{color:#c0392b}table{width:100%;border-collapse:collapse;font-size:15px}td{padding:6px 0;border-bottom:1px solid var(--line);vertical-align:top}td:last-child{text-align:right;white-space:nowrap;padding-left:12px}.pre{white-space:pre-line}
-</style>`;
-
 const e = escapeHtml;
-const COUNTRIES = "AD AE AG AL AM AR AT AU AZ BA BB BD BE BG BH BM BN BO BR BS BW BZ CA CH CI CL CM CO CR CY CZ DE DK DO EC EE EG ES FI FJ FR GB GE GH GI GR GT HK HN HR HU ID IE IL IN IS IT JM JO JP KE KH KR KW KY KZ LB LI LK LT LU LV MA MC MD ME MK MN MO MT MU MX MY NA NG NI NL NO NP NZ OM PA PE PH PK PL PR PT PY QA RO RS RW SA SE SG SI SK SN SV TH TN TR TT TW TZ UA UG US UY UZ VN ZA ZM".split(" ");
+const formPage = (title: string, body: string) => page(title, `<style>${FORM_COLORS}${FORM_CSS}</style><div class="form">${body}</div>`);
 
-function formHTML(title: string, f: Partial<Facts>, errors: Record<string, string>, t: TextingRow | null, top?: string): string {
-  const err = (k: string) => (errors[k] ? `<small class="err">${e(errors[k])}</small>` : "");
-  const text = (k: keyof Facts, label: string, hint = "", type = "text") =>
-    `<label>${e(label)}${hint ? `<small>${e(hint)}</small>` : ""}<input type="${type}" name="${k}" value="${e(String(f[k] ?? ""))}" maxlength="400">${err(k)}</label>`;
-  const select = (k: keyof Facts, label: string, options: [string, string][], hint = "") =>
-    `<label>${e(label)}${hint ? `<small>${e(hint)}</small>` : ""}<select name="${k}"><option value="">Pick one</option>${options.map(([v, l]) => `<option value="${e(v)}"${f[k] === v ? " selected" : ""}>${e(l)}</option>`).join("")}</select>${err(k)}</label>`;
-  const words = (s: string) => s.charAt(0) + s.slice(1).toLowerCase().replace(/_/g, " ");
-  const problem = t?.state === "fix" && t.problem ? `<div class="box pre">${e(t.problem)}</div>` : "";
-  return page(
-    title,
-    `${STYLE}<h1>${e(title)}</h1>
-<p class="muted">US carriers want to know who texts and why. Fill this in once; we do the rest. The next page shows the price and the waiting time, and nothing is paid or sent before your yes there. Receiving texts works without this. What you fill in is kept encrypted, and forgotten once texting is on or after ${FACTS_KEEP_DAYS} days.</p>
-${problem}${top ? `<div class="box">${e(top)}</div>` : ""}${Object.keys(errors).length ? `<div class="box">Some answers need another look.</div>` : ""}
-<form method="post">
-<h2>The business</h2>
-${select("kind", "What is it?", Object.entries(KINDS).map(([k, v]) => [k, v.label]))}
-${text("legalName", "Legal name", "Letter for letter as on the register's or the tax office's document. Just you: your own name.")}
-${text("regNumber", "Tax or registration number", "US: the EIN. Canada: the Business Number. Elsewhere: the VAT number as the tax office knows it (in the EU: as it shows in VIES), or the number in the company register. The carriers refuse a business without it. Just you: leave it empty.")}
-${text("tradeName", "Trade name", "Only if your customers know you by another name than the legal one.")}
-${select("industry", "What kind of business?", INDUSTRIES.map((i) => [i, words(i)]))}
-${text("website", "Website", "It must open for everyone and show this business's name.")}
-<h2>The registered address</h2>
-${text("street", "Street and number")}${text("city", "City")}${text("region", "State, province or region", "US and Canada: two letters, like CA.")}${text("postal", "Postal code")}
-${select("country", "Country", COUNTRIES.map((c): [string, string] => [c, countryName(c)]).sort((x, y) => x[1].localeCompare(y[1])))}
-<h2>Who represents it</h2>
-${text("firstName", "First name")}${text("lastName", "Last name")}${select("role", "Role", ROLES.map((r) => [r, r === "GM" ? "General manager" : r === "VP" ? "Vice president" : r]))}
-${text("email", "Email", "Best at the business's own domain.")}${text("phone", "Phone", "With the country code, like +14155550123.")}
-<h2>The texts</h2>
-<fieldset>${err("uses")}${Object.entries(USES).map(([k, u]) => `<label class="pick"><input type="checkbox" name="uses" value="${k}"${f.uses?.includes(k as never) ? " checked" : ""}> ${e(u.label)}</label>`).join("")}</fieldset>
-<label>Whom do you text, and about what?<small>In your own words, one or two sentences.</small><textarea name="about" maxlength="600">${e(f.about ?? "")}</textarea>${err("about")}</label>
-${select("volume", "About how many texts a month?", VOLUMES.map((v) => [v, v]))}
-${select("optIn", "How do people agree to get texts?", Object.entries(OPT_INS).map(([k, o]) => [k, o.label]))}
-${text("optInUrl", "Where can the carriers see that?", "The page with the form, or the page that shows the number to text. In person or on paper: a public link to the words you say, or a photo of the form.")}
-<label>The words people agree to<small>Does that page show them already? Paste them here exactly, with the links written out: the carriers get this text and compare. Not yet: leave it empty, and the next page gives you the words.</small><textarea name="consent" maxlength="900">${e(f.consent ?? "")}</textarea>${err("consent")}</label>
-${text("privacyUrl", "Your privacy page", "The same page your form links to.")}${text("termsUrl", "Your terms page", "The same page your form links to.")}
-<p class="can">No such pages yet? Ask your AI: “make our site ready for texting US numbers”.</p>
-<h2>The number</h2>
-<fieldset>${err("number")}${([["auto", "Pick what fits best (we say which on the next page)"], ["local", "A normal US number"], ["tollfree", "A US toll-free number, like 833"]] as const).map(([v, l]) => `<label class="pick"><input type="radio" name="number" value="${v}"${(f.number ?? "auto") === v ? " checked" : ""}> ${e(l)}</label>`).join("")}</fieldset>
-<button type="submit" name="go" value="review">Next: the texts and the price</button>
+export interface View {
+  title: string;
+  t: TextingRow | null;
+  facts: Partial<Facts>;
+  errors: Record<string, string>;
+  /** The answers the founder's AI filled in */
+  ai: Set<string>;
+  /** Said above everything */
+  top?: string;
+  /** Just opened: what is missing isn't a mistake */
+  opened?: boolean;
+  /** With what was on record (sameAs: saved for the company of this name) */
+  saved?: boolean;
+  sameAs?: string;
+  /** The boxes of our texts open: something in them must change */
+  openTexts?: boolean;
+  draft?: Parameters<typeof fromDraft>[1];
+  /** Nothing missing: the texts, the price and the yes */
+  ready?: { texts: Texts; quote: Quote; /** Of our own texts from these answers */ made: string; seen: string; missing: { fix: string[]; check: string[] } };
+}
+/** At most this many missing answers come together on top; with more, the parts open whole */
+const FEW = 8;
+
+export function formHTML(v: View): string {
+  const { facts: f, errors, ready: x, t } = v;
+  const wrong = Object.keys(errors);
+  const few = wrong.length > 0 && wrong.length <= FEW;
+  const draw = (l: FormField[]) =>
+    // A default of readFacts for a list nobody picked from isn't an answer
+    `<div class="grid">${l.map((d) => fieldHTML(d, { value: errors[d.name] === "Pick one." ? "" : (f[d.name as keyof Facts] as string | string[] | undefined), error: v.opened && !hasAnswer(f, d.name, errors) ? undefined : errors[d.name], ai: v.ai.has(d.name) && hasAnswer(f, d.name, errors) })).join("")}</div>`;
+  const part = (id: "business" | "texts") => {
+    const p = PARTS.find((y) => y.id === id)!;
+    const shown = p.fields.filter((d) => !(few && errors[d.name]));
+    const ai = shown.some((d) => v.ai.has(d.name));
+    const known = v.saved && id === "business" && (f.legalName || f.street) ? `From your saved details${v.sameAs ? ` (${e(v.sameAs)})` : ""}` : "";
+    const tag = known || ai ? `${known}${known && ai ? " and your AI" : ai ? "Filled in by your AI" : ""}, please check` : "";
+    const top = `<div class="top"><h2 id="${id}">${p.title}</h2>${tag ? `<span class="tag">${tag}</span>` : ""}</div>`;
+    return `<section aria-labelledby="${id}">${top}${wrong.length > FEW ? draw(shown) : `${id === "business" ? businessHTML(f, errors) : textsHTML(f, errors)}<details><summary>Change ${id === "business" ? "the business" : "these answers"}</summary>${draw(shown)}</details>`}</section>`;
+  };
+  const missing = few
+    ? `<section aria-labelledby="missing"><div class="top"><h2 id="missing">${v.opened ? "Still needed" : "Please look at this again"}</h2></div>${draw(TEXTING_FORM.fields.filter((d) => errors[d.name]))}</section>`
+    : "";
+  const next = `<div class="acts"><button type="submit" name="go" value="review">Show the texts and the price</button></div><p class="note">Nothing is paid or sent before you say yes.</p>`;
+  return formPage(
+    v.title,
+    `<h1>${e(v.title)}</h1>
+<p class="lead">US carriers want to know who texts and why. ${x ? "Check this page, say yes once, and we do the rest." : "Fill this in once; we do the rest."}${x ? ` It costs ${money(x.quote.totalUsd)} for the start, then ${money(x.quote.monthlyUsd)} a month.` : ""} Receiving texts works without this.</p>
+${t?.state === "fix" && t.problem ? `<div class="say pre" role="alert">${e(t.problem)}</div>` : ""}${v.top ? `<div class="say" role="alert">${e(v.top)}</div>` : ""}${wrong.length && !v.opened ? `<div class="say bad" role="alert">Some answers need another look.</div>` : ""}
+${x ? fixHTML(x.missing) : ""}
+<form method="post" novalidate>${enterGoes("go", "review")}
+${missing}${part("business")}${part("texts")}
+${x ? readyHTML(f as Facts, x, !!v.openTexts) : next}
+<p class="note">What you fill in here is kept encrypted, and forgotten once texting is on or after ${FACTS_KEEP_DAYS} days.</p>
 </form>${t?.state === "fix" ? STOP_FORM : ""}`
   );
 }
 
-function reviewHTML(title: string, f: Facts, x: Texts, q: Quote, seen: string, missing: { fix: string[]; check: string[] }, error: string | null): string {
-  const rows = (l: Quote["once"], when: string) => l.map((r) => `<tr><td>${e(r.what)}<small>${when}</small></td><td>${money(r.usd)}</td></tr>`).join("");
-  const area = (k: string, label: string, v: string, hint = "") => `<label>${e(label)}${hint ? `<small>${e(hint)}</small>` : ""}<textarea name="${k}">${e(v)}</textarea></label>`;
-  return page(
-    title,
-    `${STYLE}<h1>Check and say yes</h1>
-${error ? `<div class="box">${e(error)}</div>` : ""}
-<p class="muted">${e(f.legalName)}${f.tradeName ? `, known as ${e(f.tradeName)}` : ""}${f.regNumber ? `, ${e(f.regNumber)}` : ""}, ${e(f.street)}, ${e(f.city)}, ${e(countryName(f.country))}. Represented by ${e(f.firstName)} ${e(f.lastName)}.</p>
-${missing.fix.length ? `<div class="box"><b>Fix this first, or the carriers will likely say no:</b><ul>${missing.fix.map((m) => `<li>${e(m)}</li>`).join("")}</ul></div>` : ""}
-${missing.check.length ? `<div class="box"><b>Check this:</b><ul>${missing.check.map((m) => `<li>${e(m)}</li>`).join("")}</ul></div>` : ""}
-<h2>What people agree to</h2>
-<p class="can">${f.consent ? "Your own words. Keep them exactly like this" : "Put exactly these words"} ${f.optIn === "web" ? "next to the box in your form" : f.optIn === "paper" ? "on the form" : f.optIn === "text" ? "where you show your number" : "in what you say"}:</p>
-<div class="ai">${e(consentWords(f))}</div>
-<form method="post">
-<input type="hidden" name="seen" value="${e(seen)}"><input type="hidden" name="cents" value="${Math.round(q.totalUsd * 100)}">
-<h2>What the carriers read</h2>
-<p class="can">We wrote this from your answers. Change what isn't right.</p>
+/** Filled in with something, right or wrong */
+const hasAnswer = (f: Partial<Facts>, k: string, errors: Record<string, string>) => errors[k] !== "Pick one." && ([] as string[]).concat((f as Record<string, string | string[]>)[k] ?? []).some(Boolean);
+
+/** Rows of a summary; what is missing is asked elsewhere */
+const rows = (l: [string, string | undefined | false][]) => `<dl>${l.filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`;
+const joined = (l: (string | undefined | false)[], by = ", ") => l.filter(Boolean).map((v) => e(String(v))).join(by);
+
+function businessHTML(f: Partial<Facts>, errors: Record<string, string>): string {
+  const ok = <T>(k: keyof Facts, v: T) => (errors[k] ? undefined : v);
+  return rows([
+    ["Business", joined([f.legalName, f.tradeName && `known as ${f.tradeName}`])],
+    ["Kind", joined([ok("kind", f.kind && KINDS[f.kind]?.label), ok("industry", f.industry && f.industry.charAt(0) + f.industry.slice(1).toLowerCase().replace(/_/g, " "))], " · ")],
+    ["Tax number", joined([f.regNumber])],
+    ["Address", joined([f.street, f.city, [f.region, f.postal].filter(Boolean).join(" "), ok("country", f.country && countryName(f.country))])],
+    ["Website", joined([f.website])],
+    ["Represented by", joined([[f.firstName, f.lastName].filter(Boolean).join(" "), ok("role", f.role)])],
+    ["Contact", joined([f.email, f.phone], " · ")]
+  ]);
+}
+
+function textsHTML(f: Partial<Facts>, errors: Record<string, string>): string {
+  const ok = <T>(k: keyof Facts, v: T) => (errors[k] ? undefined : v);
+  return rows([
+    ["What", joined((f.uses ?? []).map((u) => USES[u]?.label), "<br>")],
+    ["To whom", joined([f.about])],
+    ["How many", joined([ok("volume", f.volume && `about ${f.volume} a month`)])],
+    ["They agree", joined([ok("optIn", f.optIn && OPT_INS[f.optIn]?.label), f.optInUrl], "<br>")],
+    ["Privacy, terms", joined([f.privacyUrl, f.termsUrl], "<br>")]
+  ]);
+}
+
+const fixHTML = (m: { fix: string[]; check: string[] }) =>
+  ([["Fix this first, or the carriers will likely say no:", m.fix], ["Check this:", m.check]] as const).map(([say, l]) => (l.length ? `<div class="say"><b>${say}</b><ul>${l.map((y) => `<li>${e(y)}</li>`).join("")}</ul></div>` : "")).join("");
+
+function readyHTML(f: Facts, { texts: x, quote: q, made, seen }: NonNullable<View["ready"]>, open: boolean): string {
+  const cost = (l: Quote["once"], when: string) => l.map((r) => `<tr><td>${e(r.what)}<small>${when}</small></td><td>${money(r.usd)}</td></tr>`).join("");
+  const area = (name: string, label: string, value: string, n = "") =>
+    `<div class="f"><label for="t-${name}${n}">${label}</label><textarea id="t-${name}${n}" name="${name}">${e(value)}</textarea></div>`;
+  return `<input type="hidden" name="made" value="${e(made)}"><input type="hidden" name="seen" value="${e(seen)}"><input type="hidden" name="cents" value="${Math.round(q.totalUsd * 100)}">
+<section aria-labelledby="read"><div class="top"><h2 id="read">What the carriers read</h2></div>
+<p class="note">We wrote this from your answers. Please read all of it.</p>
+<h3>The words people agree to</h3>
+<blockquote>${e(consentWords(f))}</blockquote>
+<p class="note">${f.consent ? "Your own words. Keep them exactly like this" : "Put exactly these words"} ${f.optIn === "web" ? "next to the box in your form" : f.optIn === "paper" ? "on the form" : f.optIn === "text" ? "where you show your number" : "in what you say"}.</p>
+${rows([["What you text about", e(x.description)], ["How people agree", e(x.flow)], ...x.samples.map((s, i): [string, string] => [`Example text ${i + 1}`, e(s)]), ["The text that confirms it", e(x.confirm)]])}
+<p class="note after">Square brackets are what changes per person.</p>
+<details${open ? " open" : ""}><summary>Change these texts</summary><div class="grid">
 ${area("description", "What you text about", x.description)}
 ${area("flow", "How people agree", x.flow)}
-${x.samples.map((s, i) => area("sample", `Example text ${i + 1}`, s, i ? "" : "Square brackets are what changes per person.")).join("")}
+${x.samples.map((s, i) => area("sample", `Example text ${i + 1}`, s, String(i + 1))).join("")}
 ${area("confirm", "The text that confirms it", x.confirm)}
-<h2>The number and the price</h2>
-<p class="can">${e(q.why)}${q.number ? ` The number: ${e(q.number)}.` : " We get a new number for you."}</p>
-${q.other ? `<p class="can">${e(q.other)}</p>` : ""}
-<table>${rows(q.once, "once")}${rows(q.monthly, "every month")}<tr><td><b>From your wallet for the start</b><small>${q.onceUsd ? `${money(q.onceUsd)} once and ` : ""}${money(q.monthlyUsd)} for the first month</small></td><td><b>${money(q.totalUsd)}</b></td></tr></table>
-<p class="can">${e(q.perText)} These are Twilio's prices and the carriers' with our 10%.${q.fees.length ? " The carriers don't give a fee back when they say no." : ""}</p>
-<p class="can"><b>Waiting time:</b> ${e(q.waiting)} We mail you when it works, or when something must change.</p>
-<p><button type="submit" name="go" value="yes">Yes, register us for ${money(q.totalUsd)}</button></p>
-</form>
-<p class="can"><a href="">Change my answers</a></p>`
-  );
+</div></details></section>
+<section aria-labelledby="price"><div class="top"><h2 id="price">The number and the price</h2></div>
+<p>${e(q.why)}${q.number ? ` The number: ${e(q.number)}.` : " We get a new number for you."}</p>
+${q.other ? `<p class="note">${e(q.other)}</p>` : ""}
+<table>${cost(q.once, "once")}${cost(q.monthly, "every month")}<tr><td>From your wallet for the start<small>${q.onceUsd ? `${money(q.onceUsd)} once and ` : ""}${money(q.monthlyUsd)} for the first month</small></td><td>${money(q.totalUsd)}</td></tr></table>
+<p class="note">${e(q.perText)} These are Twilio's prices and the carriers' with our 10%.${q.fees.length ? " The carriers don't give a fee back when they say no." : ""}</p>
+<p><b>Waiting time:</b> ${e(q.waiting)} We mail you when it works, or when something must change.</p></section>
+<div class="acts"><button type="submit" name="go" value="yes">Yes, register us for ${money(q.totalUsd)}</button><button type="submit" class="quiet" name="go" value="review">Update the texts and the price</button></div>
+<p class="note">Changed an answer above? Then you see the new texts and price first; nothing starts before your yes to those.</p>`;
 }
 
 function statusHTML(title: string, t: TextingRow): string {
   const line = textingText(t);
   const number = numberOf(t);
-  return page(
+  return formPage(
     title,
     `<h1>${e(title)}</h1><p>${e(line.charAt(0).toUpperCase() + line.slice(1))}.</p>
-${t.state === "live" ? "" : `<p class="can">You don't have to do anything: we mail you when texting works, or when something must change.${number ? ` ${e(number)} can already receive texts.` : ""}</p>`}
-<p class="can">Text only people who agreed to it. Someone who replies STOP gets no more texts from you: that works by itself.</p>
-${handedOver(t) ? `<div class="box">This was registered by the owner before you, in the name of their business. If the business changed, stop it and register your own: the carriers want to know who really sends the texts.</div>` : ""}
-<p class="can">To change the texts or the business: stop the registration, then register again.</p>${STOP_FORM}`
+${t.state === "live" ? "" : `<p class="note">You don't have to do anything: we mail you when texting works, or when something must change.${number ? ` ${e(number)} can already receive texts.` : ""}</p>`}
+<p class="note">Text only people who agreed to it. Someone who replies STOP gets no more texts from you: that works by itself.</p>
+${handedOver(t) ? `<div class="say">This was registered by the owner before you, in the name of their business. If the business changed, stop it and register your own: the carriers want to know who really sends the texts.</div>` : ""}
+<p class="note">To change the texts or the business: stop the registration, then register again.</p>${STOP_FORM}`
   );
 }
 
-const STOP_FORM = `<form method="post"><p><button type="submit" name="go" value="stop">Stop texting US numbers ...</button></p></form>`;
+const STOP_FORM = `<form method="post"><p><button type="submit" class="quiet" name="go" value="stop">Stop texting US numbers ...</button></p></form>`;
 
 function stopHTML(t: TextingRow): string {
   const again = money(cents(TEXTING_FEES.campaign));
-  return page(
+  return formPage(
     "Stop texting US numbers?",
-    `${STYLE}<h1>Stop texting US numbers?</h1>
+    `<h1>Stop texting US numbers?</h1>
 <p>${t.route === "local" ? `The registration with the carriers ends at once, and so does its ${money(cents(TEXTING_FEES.monthly))} a month (a month that has begun is not given back).` : "The carriers' yes to your texts ends at once."} After that US carriers refuse your texts. This can't be undone: registering again ${t.route === "local" ? `costs the check of your texts again (${again})` : "is free"} and takes the waiting time again.</p>
-<p class="can">Your numbers stay, with their own monthly price, and still get calls and texts. Fees already paid to the carriers aren't given back.</p>
+<p class="note">Your numbers stay, with their own monthly price, and still get calls and texts. Fees already paid to the carriers aren't given back.</p>
 <form method="post">
 ${t.route === "local" && !handedOver(t) ? `<label class="pick"><input type="checkbox" name="business" value="changed"> The business itself changed (its name or tax number): register it anew next time too (${money(cents(TEXTING_FEES.brand))})</label>` : ""}
 <p><button type="submit" name="go" value="stop-yes">Yes, stop it</button></p>
 </form>
-<p class="can"><a href="">No, go back</a></p>`
+<p class="note"><a href="">No, go back</a></p>`
   );
 }
