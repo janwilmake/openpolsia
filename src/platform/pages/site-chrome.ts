@@ -101,6 +101,8 @@ export interface SiteHeaderOptions {
   extra?: string;
   /** On a page that is light only: light in dark mode too */
   light?: boolean;
+  /** The footer's last line: who runs the site (the home page: landing.ts runBy) */
+  by?: string;
 }
 
 /** The site's header: the brand to /, For teams, For AI agencies, Pricing,
@@ -120,7 +122,7 @@ export function siteHeader(brand: Brand = DEFAULT_BRAND, o: SiteHeaderOptions = 
 
 /** The site's footer: Who it's for, Your AI, What it does, the brand's
  *  pages, then the brand line. English on every page. */
-export function siteFooter(brand: Brand = DEFAULT_BRAND, o: Pick<SiteHeaderOptions, "origin" | "light"> & { /** false: a page whose CSP allows no inline script (the pill shows no count) */ script?: boolean } = {}): string {
+export function siteFooter(brand: Brand = DEFAULT_BRAND, o: Pick<SiteHeaderOptions, "origin" | "light" | "by"> & { /** false: a page whose CSP allows no inline script (the pill shows no count) */ script?: boolean } = {}): string {
   const at = o.origin || "";
   const pill = `<a class="sf-gh" href="${esc(brand.repo)}" target="_blank" rel="noopener" aria-label="Open Polsia on GitHub">${GH_ICON}<span>GitHub</span><span class="sf-stars" id="gh-stars">&#9733;</span></a>`;
   const col = (h: (typeof FOOTER_SECTIONS)[number]) =>
@@ -130,7 +132,8 @@ export function siteFooter(brand: Brand = DEFAULT_BRAND, o: Pick<SiteHeaderOptio
   return brandText(
     `<footer class="sf${o.light ? " sc-light" : ""}"><div class="sf-in">
     <div class="sf-grid">${FOOTER_SECTIONS.map(col).join("")}<div class="sf-brand"><a class="sf-logo" href="${at}/">${MARK}Open Polsia</a><p>${ONE_LINER}</p></div></div>
-    <div class="sf-base"><span class="sf-open">Open source, <a href="${esc(brand.repo)}">AGPL-3.0 on GitHub</a>${pill}<span><a href="${at}/cofounder">We're looking for an AI agency as co-founder</a>.</span></span><a href="mailto:support@firmkit.ai">support@firmkit.ai</a></div>
+    <div class="sf-base"><span class="sf-open">Open source, <a href="${esc(brand.repo)}">AGPL-3.0 on GitHub</a>${pill}<span><a href="${at}/cofounder">We're looking for an AI agency as co-founder</a>.</span></span><a href="mailto:support@firmkit.ai">support@firmkit.ai</a></div>${o.by ? `
+    <p class="sf-by" style="margin:16px 0 0;color:var(--sc-muted);font:13px/1.5 var(--sc-sans)">${esc(o.by)}</p>` : ""}
   </div></footer>${o.script === false ? "" : `<script>${STARS_SCRIPT}</script>`}`,
     brand
   );
@@ -195,5 +198,5 @@ export function withSiteChrome(html: string, header: SiteHeaderOptions = {}): st
   return html
     .replace("</head>", `<style>${SITE_CHROME_CSS}</style>\n</head>`)
     .replace(SITE_HEADER_MARKER, () => siteHeader(DEFAULT_BRAND, header))
-    .replace(SITE_FOOTER_MARKER, () => siteFooter(DEFAULT_BRAND));
+    .replace(SITE_FOOTER_MARKER, () => siteFooter(DEFAULT_BRAND, { by: header.by }));
 }

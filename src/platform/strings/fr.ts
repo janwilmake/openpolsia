@@ -67,6 +67,7 @@ export const fr: Strings = {
     demoReplies: "Répond à chaque commentaire pour vous",
     demoReply: "Répondre à Claude",
     // The site's header (pages/site-chrome.ts)
+    runBy: "{brand} est exploité par {company}, {address}, Pays-Bas (KvK {kvk})",
     forTeams: "Pour les équipes",
     forAgencies: "Pour les agences IA",
     pricing: "Tarifs",
