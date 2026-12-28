@@ -52,7 +52,7 @@ import { fakeCompany } from "./app-fakes";
 // The second part first: its modules load in the order the worker needs
 import "../src/late-part";
 import { MOVE_LIMITS, MoveOut } from "../src/capabilities/hosting/app-move";
-import { MOVE_JOB_LIMITS, MOVE_JOB_TRIED_RETRIES, checksAhead, freezeMovedAlarm, moveJobMinutesLeft, moveGroupStatus, moveJobTick, moveJobView, passingError, readOnlyMsOf, readOnlyOpen } from "../src/capabilities/hosting/app-move-job";
+import { MOVE_JOB_LIMITS, MOVE_JOB_TRIED_RETRIES, checksAhead, freezeMovedAlarm, moveJobEstimate, moveJobMinutesLeft, moveGroupStatus, moveJobTick, moveJobView, passingError, readOnlyMsOf, readOnlyOpen } from "../src/capabilities/hosting/app-move-job";
 import { MOVE_EXPORT_OP, OP_HEADER } from "../src/capabilities/hosting/runtime-api";
 import { runMoveTool, MOVE_SWITCH } from "../src/mcp/mcp-move";
 import { applyHits, ensureAnalytics } from "../src/capabilities/analytics/analytics";
@@ -1812,6 +1812,7 @@ export class App extends DurableObject {
         await this.ctx.storage.setAlarm(Number(url.searchParams.get("at")));
         return Response.json({ ok: true });
       }
+      if (url.pathname === "/delalarm") { await this.ctx.storage.deleteAlarm(); return Response.json({ ok: true }); }
       if (url.pathname === "/getalarm") return Response.json({ at: await this.ctx.storage.getAlarm() });
       if (url.pathname === "/mk" || url.pathname === "/tables" || url.pathname === "/hold") {
         const r = await this.env.OBJECTS.Item.get("i" + url.searchParams.get("k")).fetch("https://x" + url.pathname);
@@ -1945,7 +1946,7 @@ async function runJob(w: ReturnType<typeof world>, o: { max?: number; stop?: (ph
 
 function fastJobs() {
   const keep = { ...MOVE_JOB_LIMITS, pageBytes: MOVE_LIMITS.pageBytes };
-  Object.assign(MOVE_JOB_LIMITS, { gapMs: 0, settleMs: 0, socketLagMs: 0, bytesPerSecond: 1e12, objectsPerSecond: 1e9, filesPerSecond: 1e9, tryMs: 0, stepCalls: 60, filesPage: 1 });
+  Object.assign(MOVE_JOB_LIMITS, { gapMs: 0, settleMs: 0, socketLagMs: 0, bytesPerSecond: 1e12, objectsPerSecond: 1e9, filesPerSecond: 1e9, tryMs: 0, stepCalls: 60, filesPage: 1, restOver: 1e9 });
   // A page of an object's export at its smallest (10 KB): App "main" is many pages
   MOVE_LIMITS.pageBytes = 10_000;
   return () => {
@@ -3712,6 +3713,542 @@ await lateFiles("a file somebody uploads into the app's files in the new company
   const { job } = await runJob(w);
   assert.equal(job.status, "done", job.last_error);
   assert.deepEqual(["a", "b"].map((k) => textOf(w, `${FB}${k}.txt`)), ["file a", "uploaded b"]);
+});
+
+// ----- Many objects: those not in use are at rest before the freeze (settleSome, AppHost.rest) -----
+
+/** A small background move that puts its objects at rest; fromC1: what its
+ *  steps in the old company got */
+async function restTest(name: string, fn: (w: ReturnType<typeof world>, x: { got: { step: string; a: any }[]; rows: () => any[]; items: (n: number, id?: string) => Promise<any> }) => Promise<void>) {
+  await smallJobTest(name, async (w) => {
+    // (a step does one thing: the test stops between any two)
+    Object.assign(MOVE_JOB_LIMITS, { restOver: 2, stepCalls: 1 });
+    w.env.BIG_MOVES = "c1";
+    const got: { step: string; a: any }[] = [];
+    for (const step of ["outFreezeSome", "outSettleSome", "outRested", "outObject"])
+      w.stubs.set(step, async (id, a) => {
+        got.push({ step, a });
+        return realStep(w, id, step, a);
+      });
+    const rows = () => [...w.companies.c1.sql.exec("SELECT * FROM app_move_job_object ORDER BY cls, name")] as any[];
+    const items = async (n: number, id = "c2") => (await w.req(id, "big", `/all?n=${n}`)).json.items;
+    await fn(w, { got, rows, items });
+  });
+}
+const start = async (w: ReturnType<typeof world>) => {
+  const out = await w.move({ name: "big" });
+  assert.equal(out.error, false, out.text);
+};
+
+await restTest("many objects: those not in use are checked before the freeze, while the app runs; in the freeze one short call each, nothing read again; every object the same there, the switch still only at the end", async (w, { got, rows, items }) => {
+  await start(w);
+  let wrote = false;
+  let atFreeze = -1;
+  const { job, phases } = await runJob(w, {
+    between: async (phase) => {
+      if (phase === "rest" || (phase === "freeze" && !wrote)) {
+        if (!wrote) assert.deepEqual((await w.req("c1", "big", "/item?k=1&t=while")).json, { ok: true }, "it writes while they are put at rest");
+        wrote = true;
+      }
+      if (phase === "freeze" && atFreeze < 0) atFreeze = got.length;
+    }
+  });
+  assert.equal(job.status, "done", job.last_error);
+  assert.ok(got.some((x) => x.step === "outSettleSome"), phases.join(" "));
+  const inFreeze = got.slice(got.findIndex((x) => x.step === "outFreezeSome"));
+  const rested = inFreeze.filter((x) => x.step === "outFreezeSome" && x.a.rest).flatMap((x) => x.a.objects.map((o: any) => o.name));
+  assert.ok(rested.includes("i0") && rested.includes("i3"), rested.join());
+  const read = inFreeze.filter((x) => x.step === "outObject" && x.a.op !== "unmark").map((x) => x.a.object.name);
+  for (const k of ["i0", "i2", "i3"]) assert.ok(!read.includes(k), `${k} isn't read again: ${read.join()}`);
+  assert.deepEqual(await items(4), [["v0"], ["v1", "while"], ["v2"], ["v3"]]);
+  assert.equal(rows().length, 0);
+});
+
+await restTest("many objects: one written, only read, or made after it was put at rest is checked in the freeze like any other, and nothing is lost", async (w, { rows, items, got }) => {
+  await start(w);
+  await runJob(w, { stop: (phase) => phase === "delta" && rows().some((o) => o.rest) });
+  assert.equal(rows().filter((o) => o.rest).length >= 4, true, JSON.stringify(rows().map((o) => [o.name, o.status, o.rest])));
+  assert.equal(frozenHosts(w.companies.c1), 0, "all of them write again");
+  assert.deepEqual((await w.req("c1", "big", "/item?k=1&t=late")).json, { ok: true });
+  assert.deepEqual((await w.req("c1", "big", "/mk?k=2")).json, { ok: true });
+  assert.deepEqual((await w.req("c1", "big", "/item?k=9&t=new")).json, { ok: true });
+  // i3 only read
+  assert.equal((await w.req("c1", "big", "/tables?k=3")).status, 200);
+  got.length = 0;
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  const read = new Set(got.filter((x) => x.step === "outObject" && x.a.op === "written").map((x) => x.a.object.name));
+  for (const k of ["i1", "i2", "i3", "i9"]) assert.ok(k === "i9" || read.has(k), `${k} was asked again: ${[...read].join()}`);
+  assert.ok(!read.has("i0"), "i0 stayed at rest");
+  assert.deepEqual(await items(4), [["v0"], ["v1", "late"], ["v2"], ["v3"]]);
+  assert.deepEqual((await w.req("c2", "big", "/tables?k=2")).json.tables, ["extra", "row", "sqlite_sequence"]);
+  assert.deepEqual((await items(10))[9], ["new"]);
+});
+
+await restTest("many objects: one started again while read-only (a visitor's read) loses its mark; the last check then asks it in full, and it moves", async (w, { rows, items, got }) => {
+  await start(w);
+  let visited = false;
+  w.stubs.set("outRested", async (id, a) => {
+    if (!visited) {
+      visited = true;
+      assert.equal((await w.req("c1", "big", "/item?k=0&t=no")).status, 500, "read-only");
+      assert.equal((await w.req("c1", "big", "/tables?k=0")).status, 200, "it reads");
+      got.length = 0;
+    }
+    return realStep(w, id, "outRested", a);
+  });
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.ok(got.some((x) => x.step === "outObject" && x.a.op === "written" && x.a.object.name === "i0"), "asked in full: " + JSON.stringify(got.map((x) => [x.step, x.a.op, x.a.object?.name, x.a.objects?.length, x.a.rest?.length])));
+  assert.deepEqual(await items(4), [["v0"], ["v1"], ["v2"], ["v3"]]);
+  assert.equal(rows().length, 0);
+});
+
+for (const step of ["outSettleSome", "outFreezeSome", "outRested", "inRestart"]) {
+  await restTest(`many objects: ${step} cut off after it ran, once: the same step again, and every object is there`, async (w, { items }) => {
+    await start(w);
+    await runJob(w, { stop: (phase) => phase === "prune" || phase === "rest" });
+    let cut = 0;
+    w.stubs.set(step, async (id, a) => {
+      const r = await realStep(w, id, step, a);
+      if (cut++ === 0) throw new Error("the worker restarted (test)");
+      return r;
+    });
+    const { job } = await runJob(w, { between: async () => {} });
+    assert.ok(cut > 1, `${step} was cut off and asked again`);
+    assert.equal(job.status, "done", job.last_error);
+    assert.deepEqual(await items(4), [["v0"], ["v1"], ["v2"], ["v3"]]);
+    assert.equal((await w.req("c2", "big", "/item?k=0&t=x")).json.ok, true);
+  });
+}
+
+await restTest("many objects: stopped in the freeze, it writes again; resumed, what was written meanwhile goes along and those still at rest aren't checked again; cancelled instead, all as before", async (w, { rows, items, got }) => {
+  await start(w);
+  w.failing.set("inUndoSwitch", 1000);
+  const { job } = await runJob(w);
+  assert.equal(job.status, "paused", job.last_error);
+  assert.equal(frozenHosts(w.companies.c1), 0);
+  assert.ok(w.companies.c1.apps.list("acme").some((a: any) => a.name === "big"), "still here");
+  assert.deepEqual((await w.req("c1", "big", "/item?k=2&t=paused")).json, { ok: true });
+  assert.ok(rows().filter((o) => o.rest).length >= 4, JSON.stringify([rows().map((o) => [o.name, o.status, o.rest]), got.slice(-30).map((x) => [x.step, x.a.op, x.a.object?.name, x.a.objects?.length, x.a.rest?.length])]));
+  w.failing.clear();
+  got.length = 0;
+  assert.equal((await w.move({ name: "big" })).body.resumed, true);
+  await runJob(w, { stop: (phase) => phase === "final" });
+  const settled = got.filter((x) => x.step === "outSettleSome").flatMap((x) => x.a.objects.map((o: any) => o.name));
+  assert.ok(settled.includes("i2") && !settled.includes("i0") && !settled.includes("i3"), `put at rest again: ${settled.join()}; ${JSON.stringify(rows().map((o) => [o.name, o.status, o.rest]))}; ${got.map((x) => x.step + ":" + (x.a.op ?? "") + ":" + (x.a.object?.name ?? "")).join(" ")}`);
+  // Cancelled now: writes work, nothing left there
+  assert.equal((await w.move({ name: "big", cancel: true })).body.status, "cancelling");
+  assert.equal((await runJob(w)).job.status, "cancelled");
+  assert.equal(frozenHosts(w.companies.c1), 0);
+  assert.equal([...w.companies.c2.sql.exec("SELECT 1 FROM app WHERE name = 'big'")].length, 0);
+  assert.deepEqual((await w.req("c1", "big", "/item?k=0&t=after")).json, { ok: true });
+  // And from the start again: the marks of the move before mean nothing to this one
+  await start(w);
+  const end = await runJob(w);
+  assert.equal(end.job.status, "done", end.job.last_error);
+  assert.deepEqual(await items(4), [["v0", "after"], ["v1"], ["v2", "paused"], ["v3"]]);
+});
+
+await restTest("many objects: one busy with a request isn't stopped for it, nor put at rest", async (w, { rows }) => {
+  await start(w);
+  (globalThis as any).__testHolds = [];
+  await runJob(w, { stop: (phase) => phase === "prune" || phase === "rest" });
+  const held = w.req("c1", "big", "/hold?k=3");
+  for (let i = 0; i < 200 && !(globalThis as any).__testHolds.length; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal((globalThis as any).__testHolds.length, 1);
+  await runJob(w, { stop: (phase) => phase === "delta" || phase === "freeze" });
+  const at = (n: string) => rows().find((o) => o.name === n);
+  assert.equal(at("i3").rest, 0, "busy: left for the freeze");
+  assert.equal(at("i0").rest, 1);
+  for (const r of holds().splice(0)) r();
+  assert.deepEqual((await held).json, { ok: true }, "its request ended as usual");
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+});
+
+for (const soon of [false, true])
+  await restTest(`many objects: one with an alarm ${soon ? "due soon isn't put at rest: the freeze has it" : "is put at rest, its alarm set there too"}`, async (w, { rows }) => {
+    const at = soon ? Date.now() + 90_000 : ALARM_AT;
+    assert.deepEqual((await w.req("c1", "big", `/alarm?at=${at}`)).json, { ok: true });
+    await start(w);
+    await runJob(w, { stop: (phase) => phase === "delta" && rows().some((o) => o.rest) });
+    assert.equal(rows().find((o) => o.name === "main").rest, soon ? 0 : 1);
+    const { job } = await runJob(w);
+    assert.equal(job.status, "done", job.last_error);
+    assert.deepEqual((await w.req("c2", "big", "/getalarm")).json, { at });
+  });
+
+await restTest("many objects: too many of them in use at the freeze: it stops, writes work again; at a quieter moment it goes on", async (w, { items, rows }) => {
+  const most = MOVE_LIMITS.jobBusyObjects;
+  try {
+    MOVE_LIMITS.jobBusyObjects = 1;
+    await start(w);
+    await runJob(w, { stop: (phase) => phase === "delta" && rows().every((o) => o.rest) });
+    // Used since they were put at rest: they count
+    for (const k of [0, 1, 2]) assert.deepEqual((await w.req("c1", "big", `/item?k=${k}&t=busy`)).json, { ok: true });
+    const { job } = await runJob(w);
+    assert.equal(job.status, "paused");
+    assert.match(job.last_error, /of its Durable Objects are in use; a move takes at most 1 of those/);
+    assert.equal(frozenHosts(w.companies.c1), 0);
+    assert.deepEqual((await w.req("c1", "big", "/item?k=0&t=more")).json, { ok: true });
+    assert.equal((await w.move({ name: "big" })).body.resumed, true);
+    const end = await runJob(w);
+    assert.equal(end.job.status, "done", end.job.last_error);
+    assert.deepEqual(await items(4), [["v0", "busy", "more"], ["v1", "busy"], ["v2", "busy"], ["v3"]]);
+  } finally {
+    MOVE_LIMITS.jobBusyObjects = most;
+  }
+});
+
+await restTest("many objects: the freeze renewed while they are checked: those at rest stay read-only by one call each", async (w, { got, items }) => {
+  const renewMs = MOVE_JOB_LIMITS.renewMs;
+  try {
+    await start(w);
+    await runJob(w, { stop: (phase) => phase === "final" });
+    got.length = 0;
+    // (as if most of the freeze had passed)
+    const s = () => JSON.parse(([...w.companies.c1.sql.exec("SELECT state FROM app_move_job")][0] as any).state);
+    w.companies.c1.sql.exec("UPDATE app_move_job SET state = ?", JSON.stringify({ ...s(), frozenUntil: Date.now() + renewMs - 1000 }));
+    const { job } = await runJob(w);
+    assert.equal(job.status, "done", job.last_error);
+    const renewed = got.filter((x) => x.step === "outFreezeSome");
+    assert.ok(renewed.some((x) => x.a.rest?.length >= 4), "renewed by their marks");
+    assert.ok(!renewed.some((x) => !x.a.rest && x.a.objects.some((o: any) => o.name === "i0")), "not restarted again");
+    assert.deepEqual(await items(4), [["v0"], ["v1"], ["v2"], ["v3"]]);
+  } finally {
+    MOVE_JOB_LIMITS.renewMs = renewMs;
+  }
+});
+
+await smallJobTest("a background move: a copy of the move's there that isn't of the old app's file as it is now is copied again before the switch; one changed during the copy too; the old company's files all stay until it moved", async (w) => {
+  for (const t of ["a", "b", "c"]) assert.deepEqual((await w.req("c1", "big", `/file?t=${t}`)).json, { ok: true });
+  await start(w);
+  let harmed = false;
+  const { job } = await runJob(w, {
+    between: async (phase) => {
+      if (!harmed && phase === "objects") {
+        harmed = true;
+        await w.r2.put("c2/apps/big/production/f/b.txt", "not this file", { customMetadata: { copyof: "another version" } });
+        await w.r2.put("c1/apps/big/production/f/c.txt", "file c, changed");
+      }
+      if (!["after", "unmark"].includes(phase)) for (const t of ["a", "b", "c"]) assert.ok(w.r2.objects.has(`c1/apps/big/production/f/${t}.txt`), `${t} still here in ${phase}`);
+    }
+  });
+  assert.ok(harmed);
+  assert.equal(job.status, "done", job.last_error);
+  assert.deepEqual((await w.req("c2", "big", "/fget?t=a")).json, { file: "file a" });
+  assert.deepEqual((await w.req("c2", "big", "/fget?t=b")).json, { file: "file b" }, "copied again");
+  assert.deepEqual((await w.req("c2", "big", "/fget?t=c")).json, { file: "file c, changed" });
+});
+
+await smallJobTest("BIG_MOVES: over the proven sizes only for the companies named (from or to) or for all; without it the limits, and a move of many objects, are as before", async (w) => {
+  const keep = { ...MOVE_LIMITS };
+  try {
+    MOVE_JOB_LIMITS.restOver = 2;
+    MOVE_LIMITS.jobObjects = 3;
+    const dry = async (v?: string) => {
+      w.env.BIG_MOVES = v;
+      return w.move({ name: "big", dryRun: true });
+    };
+    for (const v of [undefined, "", " , ", "c3", "true"]) assert.match((await dry(v)).body.error, /at most 3 Durable Objects/, String(v));
+    for (const v of ["on", "c1", " c9, c2 "]) assert.equal((await dry(v)).error, false, v);
+    // The big sizes have an end too
+    MOVE_LIMITS.big = { ...keep.big, jobObjects: 4 };
+    assert.match((await dry("on")).body.error, /at most 4 Durable Objects .* files of 250 GB/);
+    Object.assign(MOVE_LIMITS, keep, { objects: 2 });
+    w.env.BIG_MOVES = "";
+    await start(w);
+    const { job, phases } = await runJob(w);
+    assert.equal(job.status, "done", job.last_error);
+    assert.ok(!phases.includes("rest") && !w.steps.includes("c1:outSettleSome"), phases.join(" "));
+  } finally {
+    Object.assign(MOVE_LIMITS, keep);
+  }
+});
+
+await test("a background move's estimate goes by its files' bytes too, not only by their number", () => {
+  const few = moveJobEstimate({ objects: 0, bytes: 0, files: 25_000 });
+  const large = moveJobEstimate({ objects: 0, bytes: 0, files: 25_000, fileBytes: 108e9 });
+  assert.ok(few < 5 && large >= 45, `${few} and ${large} minutes`);
+});
+
+// (the review of #1033)
+const hostOf = (w: ReturnType<typeof world>, cls: string, name: string, id = "c1") => {
+  const hosts = w.companies[id].hosts as any;
+  const key = [...hosts.hosts.keys()].find((k: string) => k.endsWith(`:production:${cls}:${name}`));
+  return { key, host: hosts.ns.get(key) as any, storage: hosts.storages.get(key) as any };
+};
+const jobState = (w: ReturnType<typeof world>) => JSON.parse(([...w.companies.c1.sql.exec("SELECT state FROM app_move_job")][0] as any).state);
+const alarmAt = async (w: ReturnType<typeof world>, id: string) => (await w.req(id, "big", "/getalarm")).json.at;
+const setAlarmAt = async (w: ReturnType<typeof world>, at: number) => assert.deepEqual((await w.req("c1", "big", `/alarm?at=${at}`)).json, { ok: true });
+
+for (const how of ["deleted", "fired", "deleted, and its object written"])
+  await restTest(`an alarm of an object at rest that is ${how} before the freeze doesn't run again in the new company`, async (w, { rows }) => {
+    await setAlarmAt(w, ALARM_AT);
+    await start(w);
+    await runJob(w, { stop: (phase) => phase === "freeze" });
+    assert.equal(rows().find((o) => o.name === "main").rest, 1);
+    const main = hostOf(w, "App", "main");
+    if (how === "fired") {
+      await main.storage.deleteAlarm(); // (Cloudflare clears it as it fires)
+      await main.host.alarm({});
+      await w.companies.c1.hosts.settle();
+    } else assert.deepEqual((await w.req("c1", "big", "/delalarm")).json, { ok: true });
+    if (how.endsWith("written")) assert.deepEqual((await w.req("c1", "big", "/fill?n=1&t=z")).json, { ok: true });
+    const { job } = await runJob(w);
+    assert.equal(job.status, "done", job.last_error);
+    assert.equal(await alarmAt(w, "c2"), null);
+  });
+
+for (const big of [true, false])
+  await restTest(`an alarm set in the new company by a try that stopped, then deleted in the old one, is gone there after the next (BIG_MOVES ${big ? "on" : "off"})`, async (w) => {
+    if (!big) w.env.BIG_MOVES = "";
+    await setAlarmAt(w, ALARM_AT);
+    await start(w);
+    w.failing.set("inUndoSwitch", 1000);
+    assert.equal((await runJob(w)).job.status, "paused");
+    w.failing.clear();
+    assert.deepEqual((await w.req("c1", "big", "/delalarm")).json, { ok: true });
+    assert.equal((await w.move({ name: "big" })).body.resumed, true);
+    assert.equal((await runJob(w)).job.status, "done");
+    assert.equal(await alarmAt(w, "c2"), null);
+  });
+
+await restTest("while objects are put at rest no alarm is set in the new company; in the freeze each is", async (w, { rows }) => {
+  await setAlarmAt(w, ALARM_AT);
+  const set: string[] = [];
+  for (const step of ["inAlarm", "inAlarmOff"]) w.stubs.set(step, async (id, a) => (set.push(`${step} ${a.object.name} ${jobState(w).phase}`), realStep(w, id, step, a)));
+  await start(w);
+  await runJob(w, { stop: (phase) => phase === "freeze" });
+  assert.equal(rows().find((o) => o.name === "main").rest, 1);
+  assert.deepEqual(set, []);
+  assert.equal((await runJob(w)).job.status, "done");
+  assert.deepEqual(set, ["inAlarm main alarms"]);
+  assert.equal(await alarmAt(w, "c2"), ALARM_AT);
+});
+
+await restTest("an alarm set between an object's check and its rest goes along", async (w) => {
+  await setAlarmAt(w, ALARM_AT);
+  await start(w);
+  const { host } = hostOf(w, "App", "main");
+  const rest = host.rest.bind(host);
+  let did: any = null;
+  host.rest = async (...a: any[]) => {
+    did ??= (await w.req("c1", "big", `/alarm?at=${ALARM_AT + 5_000_000}`)).json;
+    await w.companies.c1.hosts.settle();
+    // (the mark of a request that began the facet again isn't what this is about)
+    return rest(...a);
+  };
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.deepEqual(did, { ok: true });
+  assert.equal(await alarmAt(w, "c2"), ALARM_AT + 5_000_000);
+});
+
+for (const op of ["set", "delete"] as const)
+  await restTest(`an object whose alarm is ${op === "set" ? "set" : "deleted"} without a request to it isn't at rest any more; its rest needs the alarm the move read`, async (w, { rows }) => {
+    await start(w);
+    await runJob(w, { stop: (phase) => phase === "delta" && rows().some((o) => o.rest) });
+    const { epoch } = rows().find((o) => o.name === "main");
+    const { host } = hostOf(w, "App", "main");
+    const port = (w.companies.c1.apps as any).movePort();
+    const a = port.app("big");
+    const spec = await port.specFor(a, "production", port.version(a.production_version), "App", "main");
+    assert.equal(await host.rested(epoch, true), true);
+    await host.alarmOp(spec, op, op === "set" ? ALARM_AT : null);
+    assert.equal(await host.rested(epoch, true), false);
+    const now = op === "set" ? ALARM_AT : null;
+    assert.equal("ok" in (await host.freeze(a.created_at, 60_000)), true);
+    assert.equal(await host.rest(a.created_at, epoch, now === null ? ALARM_AT : null), false, "another alarm than it has");
+    assert.equal(await host.rest(a.created_at, epoch, now), true);
+    await host.unfreeze();
+  });
+
+for (const how of ["written", "busy"])
+  await restTest(`a socket that connects during an object's check still saves its messages when the object isn't put at rest (${how})`, async (w, { rows }) => {
+    await start(w);
+    await runJob(w, { stop: (phase) => phase === "prune" || phase === "rest" });
+    const { host } = hostOf(w, "Item", "i1");
+    if (how === "written") assert.deepEqual((await w.req("c1", "big", "/item?k=1&t=use")).json, { ok: true });
+    else host.rest = async () => false;
+    const unfreeze = host.unfreeze.bind(host);
+    let n = 0;
+    host.unfreeze = async () => {
+      // The client whose socket the check closed connects again (its upgrade: a request)
+      if (!n++) assert.equal((await w.req("c1", "big", "/tables?k=1")).status, 200);
+      return unfreeze();
+    };
+    await runJob(w, { stop: (phase) => phase === "delta" });
+    host.unfreeze = unfreeze;
+    assert.ok(n);
+    assert.equal(rows().find((o) => o.name === "i1").rest, 0);
+    const c = w.companies.c1 as any;
+    const key = [...c.facets.running.keys()].find((k: string) => k.endsWith(":production:Item:i1"));
+    const inst = await c.facets.running.get(key).inst;
+    await inst.webSocketMessage({}, "chat message");
+  });
+
+await restTest("the platform rolled back and forward again while objects are at rest: what was written meanwhile goes along, and the old release's mark is gone for good", async (w, { rows }) => {
+  await start(w);
+  const release = (id: string) => {
+    for (const [, h] of (w.companies.c1.hosts as any).hosts) {
+      const host = h.bindings ? h : h.host?.bindings ? h.host : null;
+      assert.ok(host, "an AppHost");
+      host.bindings = { ...host.bindings, RELEASE: { id } };
+    }
+  };
+  await runJob(w, { stop: (phase) => phase === "scan" });
+  release("release-1");
+  await runJob(w, { stop: (phase) => phase === "delta" && rows().some((o) => o.rest) });
+  const { host, storage } = hostOf(w, "Item", "i0");
+  const { epoch } = rows().find((o) => o.name === "i0");
+  assert.equal(await host.rested(epoch, true), true);
+  // The AppHost before marks: start() knows none
+  host.restOver = () => {};
+  assert.deepEqual((await w.req("c1", "big", "/item?k=0&t=underold")).json, { ok: true });
+  delete host.restOver;
+  release("release-2");
+  for (const n of rows()) hostOf(w, n.cls, n.name).host.restToken = undefined; // (new instances)
+  assert.equal(await host.rested(epoch, true), false);
+  assert.equal([...storage.sql.exec("SELECT * FROM host_rest")].length, 0);
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.deepEqual((await w.req("c2", "big", "/all?n=1")).json.items[0], ["v0", "underold"]);
+});
+
+for (const where of ["freeze", "final"])
+  await restTest(`a release of the platform when at ${where}: over jobBusyObjects without a mark, they are put at rest again while the app runs, not read again read-only`, async (w, { got, rows }) => {
+    const most = MOVE_LIMITS.jobBusyObjects;
+    try {
+      const release = (id: string) => {
+        (w.env as any).RELEASE = { id };
+        for (const host of (w.companies.c1.hosts as any).hosts.values()) {
+          host.bindings = { ...host.bindings, RELEASE: { id } };
+          host.restToken = undefined; // (a new instance)
+        }
+      };
+      // (one at a time: the release comes while the last check asks them)
+      MOVE_JOB_LIMITS.restBatch = 1;
+      await start(w);
+      release("release-1");
+      await runJob(w, { stop: (phase) => phase === where });
+      assert.ok(rows().filter((o) => o.rest === 1).length >= 4, JSON.stringify(rows().map((o) => [o.name, o.rest, o.status])));
+      release("release-2");
+      MOVE_LIMITS.jobBusyObjects = 3;
+      got.length = 0;
+      const errors = new Set<string>();
+      let thawed = false;
+      let reads = 0;
+      const { job } = await runJob(w, {
+        between: async () => {
+          const j = [...w.companies.c1.sql.exec("SELECT state, last_error FROM app_move_job")][0] as any;
+          if (j.last_error) errors.add(j.last_error);
+          if (JSON.parse(j.state).phase === "thaw" && !thawed) {
+            thawed = true;
+            reads = got.filter((x) => x.step === "outObject").length;
+          }
+        }
+      });
+      assert.equal(job.status, "done", job.last_error);
+      assert.ok(thawed, "writes work again");
+      assert.equal(reads, 0, "none read again before writes worked again");
+      assert.ok([...errors].some((e) => /release of the platform/.test(e)) && ![...errors].some((e) => /are in use/.test(e)), [...errors].join(" | "));
+      assert.deepEqual((await w.req("c2", "big", "/all?n=4")).json.items.map((x: string[]) => x[0]), ["v0", "v1", "v2", "v3"]);
+    } finally {
+      MOVE_LIMITS.jobBusyObjects = most;
+    }
+  });
+
+await restTest("an object too busy to freeze: those at rest weren't read-only for it; one used since its rest is frozen after them", async (w, { got, rows }) => {
+  await start(w);
+  await runJob(w, { stop: (phase) => phase === "freeze" });
+  // i0 in use now; i1 used in the freeze's last moment (its freeze as one at rest finds that)
+  hostOf(w, "Item", "i0").host.restOver();
+  w.companies.c1.sql.exec("UPDATE app_move_job_object SET rest = 0, status = 'copied' WHERE name = 'i0'");
+  const used = hostOf(w, "Item", "i1").host;
+  const atRest = used.freeze.bind(used);
+  used.freeze = async (...a: any[]) => (a[2] && used.restOver(), atRest(...a));
+  const busy = hostOf(w, "Item", "i0").host;
+  const freeze = busy.freeze.bind(busy);
+  let tries = 0;
+  busy.freeze = async (...a: any[]) => (tries++ ? freeze(...a) : { error: "The object is still busy with 1 request after 15 seconds." });
+  got.length = 0;
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.ok(tries >= 2);
+  const asked = got.filter((x) => x.step === "outFreezeSome" && x.a.objects.length).map((x) => `${x.a.rest ? "rest" : "use"}:${x.a.objects.map((o: any) => o.name).sort().join(",")}`);
+  assert.equal(asked[0], "use:i0", "too busy: nothing else was asked");
+  // (writing again, i0 was put at rest too)
+  assert.ok(asked[1].startsWith("rest:"), asked.join(" | "));
+  assert.equal(asked[asked.length - 1], "use:i1");
+  assert.ok(rows().every((o) => o.rest !== 2));
+});
+
+await restTest("a freeze that ends in the last check begins again: those at rest are asked again too", async (w, { rows }) => {
+  const batch = MOVE_JOB_LIMITS.batch;
+  try {
+    await setAlarmAt(w, ALARM_AT);
+    await start(w);
+    await runJob(w, { stop: (phase) => phase === "delta" && rows().some((o) => o.rest) });
+    for (const n of ["i0", "i1", "i2"]) hostOf(w, "Item", n).host.restOver();
+    MOVE_JOB_LIMITS.batch = 1;
+    await runJob(w, { stop: (phase) => phase === "final" && jobState(w).restAt === -1 });
+    w.companies.c1.sql.exec("UPDATE app_move_job SET state = ?", JSON.stringify({ ...jobState(w), frozenUntil: Date.now() - 1 }));
+    let did: any = null;
+    w.stubs.set("inRestart", async (id, a) => {
+      did ??= (await w.req("c1", "big", `/alarm?at=${ALARM_AT + 7_000_000}`)).json;
+      return realStep(w, id, "inRestart", a);
+    });
+    const { job } = await runJob(w);
+    assert.equal(job.status, "done", job.last_error);
+    assert.deepEqual(did, { ok: true });
+    assert.equal(await alarmAt(w, "c2"), ALARM_AT + 7_000_000);
+  } finally {
+    MOVE_JOB_LIMITS.batch = batch;
+  }
+});
+
+await restTest("without BIG_MOVES an app that grows over jobBusyObjects while it copies moves as before", async (w) => {
+  w.env.BIG_MOVES = "";
+  const { jobBusyObjects, jobObjects } = MOVE_LIMITS;
+  try {
+    MOVE_LIMITS.jobObjects = MOVE_LIMITS.jobBusyObjects = 5; // (it has 5)
+    await start(w);
+    await runJob(w, { stop: (phase) => phase === "objects" });
+    assert.deepEqual((await w.req("c1", "big", "/item?k=9&t=new")).json, { ok: true });
+    const { job } = await runJob(w);
+    assert.equal(job.status, "done", job.last_error);
+  } finally {
+    Object.assign(MOVE_LIMITS, { jobBusyObjects, jobObjects });
+  }
+});
+
+await restTest("an error reading the mark is no answer: nothing starts on it, and it is read again; a facet that can't be stopped isn't put at rest", async (w, { rows }) => {
+  await start(w);
+  await runJob(w, { stop: (phase) => phase === "delta" && rows().some((o) => o.rest) });
+  const { host, storage } = hostOf(w, "Item", "i0");
+  const { epoch } = rows().find((o) => o.name === "i0");
+  host.restToken = undefined;
+  const exec = storage.sql.exec;
+  storage.sql.exec = function (q: string, ...a: any[]) {
+    if (q.includes("FROM host_rest")) throw new Error("disk I/O error (test)");
+    return exec.call(this, q, ...a);
+  };
+  await assert.rejects(host.rested(epoch, true), /disk I\/O/);
+  assert.throws(() => host.restOver(), /disk I\/O/);
+  storage.sql.exec = exec;
+  assert.equal(await host.rested(epoch, true), true, "not remembered as none");
+  host.restOver();
+  const a = (w.companies.c1.apps as any).movePort().app("big");
+  await host.freeze(a.created_at, 60_000);
+  const { facets } = host.host;
+  const abort = facets.abort;
+  facets.abort = () => { throw new Error("no abort (test)"); };
+  assert.equal(await host.rest(a.created_at, epoch, null), false);
+  facets.abort = abort;
+  assert.equal(await host.rest(a.created_at, epoch, null), true);
+  await host.unfreeze();
 });
 
 part = "";
