@@ -6,8 +6,9 @@
 // The dashboard's checks are different (no bundle of the Workers code):
 // scripts/check-dashboard.mjs.
 import { build } from "esbuild";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -43,6 +44,7 @@ const TESTS = {
   retention: ["retention-test"], // one-time tokens and the retention list (one-time.ts, retention-list.ts): every table with expires_at accounted for, no new token table outside one_time, each entry's SQL on the real schema and its keep, one use bound to person and connection, the ads sign-in state
   parts: ["parts-test"], // the parts count of a PR (parts.mjs, the "Fewer parts" comment): paths, functions, lines, D1 tables and the before/after table on two small trees; this repo's own numbers, its MCP tools found
   "plugin-skills": ["plugin-skills-test"], // the stores' plugin (firmkit-ai/firmkit-agent) can be made from skills/ (plugin-skills.mjs): every edit finds its text, no file fetches instructions
+  "check-temp": ["check-temp-test"], // this runner leaves no temp folder behind: a set that passes, fails, crashes, is stopped (Ctrl-C, SIGTERM) or leaves a process that still writes
   "check-release": ["check-release-test"], // the check around a deploy (check-release.mjs) against a pretended Cloudflare: 0% of the traffic, which release answered, the old one back after
   "two-files": ["two-files-test"], // The Worker in its two parts as deployed (build-two-files.mjs), in workerd: a company, a website and an app made by an agent; the same data with a second part that throws at its top (only the dashboard and /mcp fail, also for a company that was asleep); then back to one file
   "app-part": ["app-part-test"], // what serving an app loads: apart from the dashboard, billing, ads and npm packages, under a size
@@ -191,7 +193,25 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 // miniflare, esbuild and typescript stay external: Node loads them as they are)
 mkdirSync(join(root, "node_modules/.cache"), { recursive: true });
 const dir = mkdtempSync(join(root, "node_modules/.cache/op-check-"));
-let failed = false;
+// The tests' own temp folder (os.tmpdir() in each), removed with all they leave in it. Not in dir: the system's is
+// short (a Unix socket's path has at most ~104 characters) and outside the repo, so no package.json or node_modules is found from it
+const temp = mkdtempSync(join(tmpdir(), "op-t-"));
+let failed = false, child, stopped;
+/** Ctrl-C or a kill: on to the test (killed if it is still there after 5 s), then the folders go. Only a SIGKILL of this process leaves them */
+const stop = (signal) => {
+  stopped = signal;
+  child?.kill(signal);
+  setTimeout(() => child?.kill("SIGKILL"), 5000).unref();
+};
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
+for (const s of SIGNALS) process.on(s, stop);
+/** Runs Node on a test, in its own process (not spawnSync: a signal would wait until the test ended) */
+const run = (args, o) =>
+  new Promise((done) => {
+    child = spawn(process.execPath, args, { stdio: "inherit", ...o, env: { ...process.env, ...o.env, TMPDIR: temp, TMP: temp, TEMP: temp } });
+    child.once("error", (error) => done({ status: null, error }));
+    child.once("exit", (status, signal) => done({ status, signal }));
+  });
 /** A test file's process ended: named when it failed (one that crashed printed nothing itself) */
 const ended = (test, r) => {
   if (r.status === 0) return;
@@ -202,15 +222,16 @@ const addresses = join(dir, "addresses.txt");
 const capture = process.env.OP_EMAIL_CAPTURE;
 try {
   for (const test of TESTS[name]) {
+    if (stopped) break;
     // A package of its own (packages/<name>): its tests as they are (node --test)
     if (test.startsWith("packages/")) {
-      const r = spawnSync(process.execPath, ["--test"], { stdio: "inherit", cwd: join(root, test) });
+      const r = await run(["--test"], { cwd: join(root, test) });
       ended(test, r);
       continue;
     }
     // A check script of its own (scripts/<name>.mjs): run as it is
     if (test.endsWith(".mjs")) {
-      const r = spawnSync(process.execPath, [join(root, "scripts", test)], { stdio: "inherit", cwd: root });
+      const r = await run([join(root, "scripts", test)], { cwd: root });
       ended(test, r);
       continue;
     }
@@ -275,7 +296,8 @@ try {
     });
     // Each test in its own process (some end with process.exit); tests read
     // migrations/ and src/ from the repo root
-    const r = spawnSync(process.execPath, [out], { stdio: "inherit", cwd: root, env: { ...process.env, OP_ROOT: root } });
+    if (stopped) break;
+    const r = await run([out], { cwd: root, env: { OP_ROOT: root } });
     ended(test, r);
     if (existsSync(addresses)) {
       for (const l of new Set(readFileSync(addresses, "utf8").trim().split("\n"))) console.log("FAIL an email's links: " + l);
@@ -285,5 +307,17 @@ try {
   }
 } finally {
   rmSync(dir, { recursive: true, force: true });
+  // (again for a second or so: a process a test left behind may still write there)
+  try {
+    rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch (e) {
+    console.error(`The tests' temp folder is still there (${temp}): ${e.message}`);
+  }
+}
+// Stopped: end by that signal, as without the handlers
+if (stopped) {
+  for (const s of SIGNALS) process.off(s, stop);
+  process.kill(process.pid, stopped);
+  await new Promise((r) => setTimeout(r, 1000));
 }
 process.exit(failed ? 1 : 0);
