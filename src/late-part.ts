@@ -28,7 +28,7 @@ export { postSeenOf, postsWaiting } from "./capabilities/social/post-approval";
 export { decideSocialReplyForColleague, forgetInboxAccount, pruneInboxMessages, socialReplyCardActions, storeInboxMessages } from "./capabilities/social/inbox";
 export { forgetAllSocialData } from "./capabilities/social/social-retention";
 export { appDataInDo, companyRequest } from "./mcp/mcp-apps";
-export { receiveSecret } from "./mcp/mcp-secret";
+export { receiveSecret, secretNameFree } from "./mcp/mcp-secret";
 // A form's draft the founder's AI wrote (company-do.ts formDraft)
 export { formDraftIn } from "./platform/form-prefill";
 export { deleteFactsMore } from "./platform/delete-facts";

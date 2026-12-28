@@ -81,7 +81,11 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   // plans/setup-plan.md). Its line in whoami, companyOverview and the
   // answers that finish an item, and the plan in the instructions in place
   // of the setup line, come only at /mcp/latest too (mcp.ts latest)
-  updateCompany: { properties: ["setup"] }
+  updateCompany: { properties: ["setup"] },
+  // A link for someone without an account to set a new secret, and its
+  // cancelling (mcp-secret.ts "OPEN link")
+  uploadSecretLink: { properties: ["open", "hours"] },
+  manageSecret: { values: { action: ["cancelLink"] }, tools: { cancelSecretLink: "cancelLink" } }
 };
 
 /** Listed at /mcp (frozen), not at /mcp/latest, where the named tool took
@@ -157,6 +161,12 @@ export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
       '"shaken", "a2p", "campaign", "submit", "remove": Paperwork steps: readSkill add-phone, Paperwork.'
     ]
   ],
+  // Open links, and the page for admins too (UNRELEASED.uploadSecretLink)
+  uploadSecretLink: [
+    ["The founder (or another admin of the company) opens it signed in and pastes", "The founder opens it signed in (as the owner) and pastes"],
+    [" open: true, only when the key can only be made by someone without an account here (else the normal link): anyone with that link sets it in a browser without signing in, a new name only, once, within hours (default 24). The founder sends it by a private channel and gets an email when it is set; manageSecret cancelLink cancels it.", ""]
+  ],
+  listSecrets: [[" openLinks: open links nobody used yet.", ""]],
   // The setup plan (UNRELEASED.updateCompany)
   updateCompany: [[", or its setup plan (setup)", ""]],
   uploadLink: [["; the answer's largeFiles command takes files up to 5 GB with a card, 100 MB without", ""]],
@@ -216,7 +226,12 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
     ["- `manageTeam inviteLink`: \"add my friend\" without an email. For one person, or a few (`several` true, at most 10), always members; the founder sends it from the answer's share page. No question first; say what friends will see. The founder gets an email when someone joins. `revoke` with the link's id (`team` invites) withdraws it.\n", ""],
     // manageTeam autoConnect (its own description says the rest: this skill is at its size limit)
     ["- A whole Claude Team at once: `manageTeam autoConnect` (how: /docs#claude-team here).\n", ""],
-    ["- Before an invite by email: not told", "- Before an invite: not told"]
+    ["- Before an invite by email: not told", "- Before an invite: not told"],
+    // Open secret links (UNRELEASED.uploadSecretLink); the tool's own description has what went from here to make room
+    ["- `uploadSecretLink`: the founder, or another admin of the company, opens the link signed in and pastes the value.", "- `uploadSecretLink`: the founder opens the link in a browser, signed in as the company's owner, and pastes the value."],
+    ["and `listSecrets` shows its new date.\n- Can only someone without an account here make the key (a colleague, a supplier)? `open: true`: anyone with that link sets it, once, without signing in (a new name only; `hours` 1 to 24). Else the normal link. The founder sends it by a private channel and checks the email they get when it's set. `manageSecret cancelLink` cancels it.\n", "and `listSecrets` shows its new date.\n"],
+    ["The most specific wins (app > company > account).\n", "The same name may be on several levels: the most specific wins (app > company > account). `manageSecret move` moves or copies one to another level later.\n"],
+    ["and what to paste.\n- names (up to 20)", "and what to paste. E.g. `1. Open [App Store Connect → Integrations](https://appstoreconnect.apple.com/access/integrations/api)`, `2. Click Generate API Key, role App Manager`, `3. Paste the key below`. https links only (the page shows each link's host), lists, **bold** and `code`; at most 2,000 characters.\n- names (up to 20)"]
   ],
   "start-my-business/customer-login.md": [["`useApp`", "`useAppAsFounder`"]],
   "start-my-business/apps.md": [

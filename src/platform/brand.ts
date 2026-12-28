@@ -35,13 +35,15 @@
 // GETs there go to the new one (formerSiteRedirect). What stays on it
 // (worker.ts FORMER_SITE_KEPT): /mcp and its OAuth server (its own issuer:
 // tokens are bound to <issuer>/mcp), the /mcp/... links in MCP answers
-// (approve, delete, secret, wallet), /connect/ links, the sign-in
+// (approve, delete, wallet), /connect/ links, the sign-in
 // callbacks registered at Google and Microsoft, emailed sign-in links,
 // webhooks, the API, the admin, /app-auth/, /trial. Every other page a
 // firmkit.cc connection links to (the dashboard, /billing, /invite,
 // /payments-setup, /repo, ...) opens on the new site, whose session is
 // its own: the founder signs in there once more. Texts and new links name
-// siteDomain.
+// siteDomain. One-time secret links (/mcp/secret/) are new links too
+// (currentSiteOrigin); an old one on firmkit.cc opens on the new site in a
+// browser, and still takes curl's PUT where it is.
 //
 // Not a brand's: the internal names (the worker, D1, R2, KV, the
 // openpolsia.json settings file (or firmkit.json), x-openpolsia-* headers,
@@ -136,6 +138,14 @@ export function brandSiteHost(hostname: string): string | null {
 export function formerSiteBrandOf(hostname: string): Brand | null {
   const h = String(hostname || "").toLowerCase().replace(/\.$/, "");
   return ALL_BRANDS.find((b) => b.formerSiteDomains.includes(h)) || null;
+}
+
+/** An origin for a new link a person opens signed in: a former site's
+ *  (firmkit.cc) becomes the brand's site now, where they are signed in; any
+ *  other stays as it is. */
+export function currentSiteOrigin(origin: string): string {
+  const b = URL.canParse(origin) ? formerSiteBrandOf(new URL(origin).hostname) : null;
+  return b ? `https://${b.siteDomain}` : origin;
 }
 
 /** The brand of a request's host for pages and MCP answers: a brand's site,

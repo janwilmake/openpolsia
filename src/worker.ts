@@ -297,7 +297,9 @@ function wwwSiteOf(hostname: string): string | null {
  *  (its passkeys are bound to the host), the social networks' callbacks (TikTok
  *  is registered on firmkit.cc only), the apps' sign-in broker, trials. */
 const FORMER_SITE_KEPT = ["/mcp", "/claude/mcp", "/.well-known/", "/oauth/", "/api/", "/webhooks/", "/admin", "/connect/", "/app-auth/", "/trial"];
+// (a secret link's page: the person is signed in on the brand's site now; its PUT and its form stay, formerSiteRedirect)
 const keptOnFormerSite = (path: string): boolean =>
+  !path.startsWith(SECRET_LINK_PATH) &&
   FORMER_SITE_KEPT.some((k) => (k.endsWith("/") ? path.startsWith(k) : path === k || path.startsWith(k + "/")));
 
 /** A browser's page on a former site (firmkit.cc): 301 to the brand's site
@@ -312,7 +314,8 @@ const keptOnFormerSite = (path: string): boolean =>
  *  a founder who signs in by email could never authorise a firmkit.cc
  *  connector. The answer depends on Accept, so no cache keeps it
  *  (no-store: a cache that ignores Vary can't serve it to git or an API
- *  client; Vary as well, for the rest). Else null. */
+ *  client; Vary as well, for the rest). No referrer: a secret link's
+ *  address holds its token. Else null. */
 function formerSiteRedirect(request: Request, url: URL, hostname: string): Response | null {
   const brand = formerSiteBrandOf(hostname);
   if (!brand || (request.method !== "GET" && request.method !== "HEAD")) return null;
@@ -327,7 +330,7 @@ function formerSiteRedirect(request: Request, url: URL, hostname: string): Respo
     const next = url.searchParams.get("next") || "";
     if (next.startsWith("/") && !next.startsWith("//") && keptOnFormerSite(new URL(next, url.origin).pathname)) return null;
   }
-  return new Response(null, { status: 301, headers: { Location: `https://${brand.siteDomain}${p}${url.search}`, "Cache-Control": "no-store", Vary: "Accept" } });
+  return new Response(null, { status: 301, headers: { Location: `https://${brand.siteDomain}${p}${url.search}`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", Vary: "Accept" } });
 }
 
 /** The public pages: in the sitemap, without noindex (siteRobots) */
@@ -832,7 +835,8 @@ const worker = {
     if (stuckRes) return stuckRes;
 
     // ... its one-time secret links (uploadSecretLink; the link is the key
-    // for curl, the page needs the owner signed in: mcp-secret.ts)
+    // for curl; the page needs the person who made it, the owner or an admin
+    // signed in, an open link's page nobody: mcp-secret.ts)
     if (url.pathname.startsWith(SECRET_LINK_PATH)) return handleMcpSecretLink(request, env, ctx, url, auth);
     // ... connectSocial's one-time links and the networks' callbacks (the
     // founder signed in as the owner; social-connect.ts)
@@ -939,10 +943,10 @@ const worker = {
     if (domainRes) return auditPage(request, env, url, auth, ctx, domainRes);
 
     // --- The company page's Secrets card (account-pages.ts): the owner's
-    // account secrets here, on or off; never a value. Admins and the owner
-    // (members.ts); the switch: the owner (the DO checks:
-    // CompanyDO.secretsCardAction). Same origin only (above) ---
-    const secretsMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/secrets\/(account)$/);
+    // account secrets here, on or off; an open link cancelled; never a value.
+    // Admins and the owner (members.ts); the switch: the owner (the DO
+    // checks: CompanyDO.secretsCardAction). Same origin only (above) ---
+    const secretsMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/secrets\/(account|cancelLink)$/);
     if (secretsMatch && request.method === "POST") {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });

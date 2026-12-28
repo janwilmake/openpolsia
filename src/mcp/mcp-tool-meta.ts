@@ -206,6 +206,7 @@ export const TOOL_META: Record<string, ToolMeta> = {
   deleteSecret: destructive("Delete Secret", true),
   // Deletes it at from unless copy
   moveSecret: destructive("Move Secret", false),
+  cancelSecretLink: destructive("Cancel Secret Link", true),
 
   // Stripe (read from Stripe now)
   stripeStatus: read("Payments Status", true),

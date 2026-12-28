@@ -979,7 +979,7 @@ await test("a member replaces no secret: uploadSecretLink refuses an existing na
   assert.match((await run("member", exists("y"))).error, /replacing it needs an admin or the owner/);
   assert.ok((await run("admin", exists("y"))).url, "an admin replaces");
   assert.ok((await run("member", exists(""))).url, "a member adds a new one");
-  const saved = await receiveSecret({ sql: exists("y"), companyId: "c1" } as any, "OPENAI_API_KEY", "sk-1234567890", true);
+  const saved = await receiveSecret({ sql: exists("y"), companyId: "c1", env: { BETTER_AUTH_SECRET: "x" } } as any, "OPENAI_API_KEY", "sk-1234567890", true);
   assert.deepEqual(saved, { ok: false, error: "This secret exists now: replacing it needs an admin or the owner." });
 });
 

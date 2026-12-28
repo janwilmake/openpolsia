@@ -238,6 +238,7 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   // Only the name (uploadSecretLink is noted when the value arrives)
   deleteSecret: (a, out) => (out?.deleted ? `deleted the secret ${q(String(a.name ?? "").trim().toUpperCase())}${out.level ? ` (${short(out.level, 40)})` : ""}` : null),
   moveSecret: (_a, out) => (out?.name ? `${out.copied ? "copied" : "moved"} the secret ${q(out.name)} from ${short(out.from, 40)} to ${short(out.to, 40)}` : null),
+  cancelSecretLink: (_a, out) => (out?.cancelled ? `cancelled the open link for the secret ${q(out.name)}` : null),
   assignDomain: (_a, out) => (out?.catchAll ? `sent every subdomain of ${q(String(out.catchAll).slice(2))} to ${q(out?.app)}` : `put ${q(out?.app)} (${short(out?.env, 12)}) on ${q(out?.hostname)}`),
   // (parent, the caller's own dashboard, and the details: no note)
   updateCompany: (a) => {
