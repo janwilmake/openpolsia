@@ -1,5 +1,5 @@
 // Ads for the owner (admin.ts calls this after it checked the admin and
-// wrote the audit line), and Snap's one-time sign-in.
+// wrote the audit line), and Snap's, Microsoft's and TikTok's one-time sign-in.
 //
 //   GET  /admin/api/ads                     networks, switches, every open campaign, accounts
 //   POST /admin/api/ads/tick                the 15-minute check now (numbers, caps, closes)
@@ -18,8 +18,8 @@
 //        (the landing page as it is now becomes the approved one: ads-landing.ts);
 //        stop-founder {user, reason} (every campaign paused, Tier 0 until hold-clear); ban {user, reason}
 //        (and stopped); unban {user}. resume (an admin's) also resumes what only support may (rejected, overspend)
-//   GET  /admin/api/ads/<snapchat|microsoft>/connect   the network's sign-in (302; with a bearer token: {url})
-//   GET  /api/ads/<snapchat|microsoft>/callback        back from it: the refresh token stored sealed
+//   GET  /admin/api/ads/<snapchat|microsoft|tiktok>/connect   the network's sign-in (302; with a bearer token: {url})
+//   GET  /api/ads/<snapchat|microsoft|tiktok>/callback        back from it: the token stored sealed (TikTok's on firmkit.ai only)
 //
 // approve is the admin's own test path: only for a company whose owner is
 // an admin (our own companies), never a founder's. close skips the
@@ -29,7 +29,7 @@ import type { Auth } from "../../platform/auth";
 import { sha256Hex } from "../../platform/encode";
 import { issueToken, oneTimeHash, takeToken } from "../../platform/one-time";
 import { ADS, AD_NETWORKS, type AdNetworkId } from "./ads-const";
-import type { AdsEnv } from "./ad-network";
+import { adsKilled, adsLive, type AdsEnv } from "./ad-network";
 import {
   NETWORKS,
   adsTick,
@@ -46,8 +46,6 @@ import {
   pauseCampaign,
   resumeCampaign,
   stopCampaign,
-  adsLive,
-  adsKilled,
   holdAndStop,
   decideNotice,
   type CampaignRow
@@ -58,15 +56,17 @@ import { banPerson, bannedReason, founderStanding, holdOf, linkedUsers } from ".
 import { snapAuthorizeUrl, snapExchangeCode } from "./ads-snap";
 import { googleAccountCheck } from "./ads-google";
 import { msAuthorizeUrl, msExchangeCode, msProbe } from "./ads-microsoft";
+import { tiktokAuthorizeUrl, tiktokExchangeCode } from "./ads-tiktok";
 import { bvStripe, closeMonth } from "./ads-balance";
 import { loadSanctionLists, loadSanctionText, ofacState, redactKyc, screenAll } from "./ads-kyc";
 
 /** The networks whose token comes from an admin's sign-in: their
  *  registered redirect URIs (only these origins and paths). */
-type OAuthNetwork = "snapchat" | "microsoft";
-const OAUTH: Record<OAuthNetwork, { label: string; origins: string[]; callback: string; ready: (e: AdsEnv) => boolean; authorize: (e: AdsEnv, redirect: string, state: string) => string; exchange: (e: AdsEnv, code: string, redirect: string) => Promise<void> }> = {
+type OAuthNetwork = "snapchat" | "microsoft" | "tiktok";
+const OAUTH: Record<OAuthNetwork, { label: string; origins: string[]; callback: string; /** The code's name in the callback (default code) */ codeParam?: string; ready: (e: AdsEnv) => boolean; authorize: (e: AdsEnv, redirect: string, state: string) => string; exchange: (e: AdsEnv, code: string, redirect: string) => Promise<void> }> = {
   snapchat: { label: "Snapchat", origins: ["https://firmkit.cc", "https://openpolsia.com"], callback: "/api/ads/snapchat/callback", ready: (e) => !!e.SNAP_ADS_CLIENT_ID && !!e.SNAP_ADS_CLIENT_SECRET, authorize: snapAuthorizeUrl, exchange: snapExchangeCode },
-  microsoft: { label: "Microsoft Advertising", origins: ["https://openpolsia.com"], callback: "/api/ads/microsoft/callback", ready: (e) => !!e.MSADS_CLIENT_ID && !!e.MSADS_CLIENT_SECRET, authorize: msAuthorizeUrl, exchange: msExchangeCode }
+  microsoft: { label: "Microsoft Advertising", origins: ["https://openpolsia.com"], callback: "/api/ads/microsoft/callback", ready: (e) => !!e.MSADS_CLIENT_ID && !!e.MSADS_CLIENT_SECRET, authorize: msAuthorizeUrl, exchange: msExchangeCode },
+  tiktok: { label: "TikTok", origins: ["https://firmkit.ai"], callback: "/api/ads/tiktok/callback", codeParam: "auth_code", ready: (e) => !!e.TIKTOK_ADS_APP_ID && !!e.TIKTOK_ADS_APP_SECRET, authorize: tiktokAuthorizeUrl, exchange: tiktokExchangeCode }
 };
 /** The callbacks' paths (worker.ts) */
 export const ADS_OAUTH_PATHS = Object.values(OAUTH).map((o) => o.callback);
@@ -81,7 +81,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor: { userId: string; label: string }): Promise<Response | null> {
   const path = url.pathname;
   if (path !== "/admin/api/ads" && !path.startsWith("/admin/api/ads/")) return null;
-  const e = env as unknown as AdsEnv;
+  const e = { ...env, adsAdmin: true } as unknown as AdsEnv;
   const method = request.method;
 
   if (path === "/admin/api/ads" && method === "GET") {
@@ -94,6 +94,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       open: String(env.ADS || ""),
       snapSignedIn: !!env.SNAP_ADS_REFRESH_TOKEN || !!snap,
       microsoftSignedIn: !!(await env.DB.prepare(`SELECT 1 AS x FROM ad_network_token WHERE network = 'microsoft'`).first()) || !!env.MSADS_REFRESH_TOKEN,
+      tiktokSignedIn: !!(await env.DB.prepare(`SELECT 1 AS x FROM ad_network_token WHERE network = 'tiktok'`).first()),
       networks: networksView(e),
       sanctions: {
         lists: (await env.DB.prepare(`SELECT source, names, loaded_at FROM ad_sanction_source`).all()).results,
@@ -346,7 +347,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
     return json({ campaign: after ? { ...campaignView(after), ext: JSON.parse(after.ext || "{}") } : null });
   }
 
-  const connect = path.match(/^\/admin\/api\/ads\/(snapchat|microsoft)\/connect$/);
+  const connect = path.match(new RegExp(`^/admin/api/ads/(${Object.keys(OAUTH).join("|")})/connect$`));
   if (connect && method === "GET") {
     const o = OAUTH[connect[1] as OAuthNetwork];
     if (!o.ready(e)) return json({ error: `${o.label}: its app keys first` }, 400);
@@ -368,7 +369,7 @@ const page = (title: string, msg: string, status = 200) =>
 
 /** Back from a network's sign-in: only for the admin who started it
  *  (one-use state, 10 minutes, the same signed-in admin), on a registered
- *  origin. The refresh token is stored sealed and never shown. */
+ *  origin. The token is stored sealed and never shown. */
 export async function handleAdsOAuthCallback(request: Request, env: Env, url: URL, auth: Auth): Promise<Response | null> {
   const network = (Object.keys(OAUTH) as OAuthNetwork[]).find((n) => OAUTH[n].callback === url.pathname);
   if (!network) return null;
@@ -384,7 +385,7 @@ export async function handleAdsOAuthCallback(request: Request, env: Env, url: UR
   const row = taken && taken.payload.network === network ? { redirect_uri: taken.payload.redirect } : null;
   if (!row || row.redirect_uri !== url.origin + o.callback) return page("Link expired", `Start again from the admin (connect ${o.label}).`, 400);
   const err = url.searchParams.get("error");
-  const code = url.searchParams.get("code") || "";
+  const code = url.searchParams.get(o.codeParam || "code") || "";
   if (err || !code) return page("Not connected", `${o.label} said: ${String(err || "no code").slice(0, 100)}`, 400);
   try {
     await o.exchange(env as unknown as AdsEnv, code, row.redirect_uri);

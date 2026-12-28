@@ -50,11 +50,11 @@ import { ADS, ADS_FEE_BPS, ADS_PAYOR, ADS_SELLER, AD_NETWORKS, AD_NETWORK_LABEL,
 import { banPerson, bannedReason, founderStanding, holdOf, linkedUsers, placeHold, recordKey, recordStrike, standingView, strikesSince } from "./ads-risk";
 import { alertOwner } from "../../platform/owner-alert";
 import type { AdAccountRow, AdExt, AdImage, AdImageRef, AdNetwork, AdSpec, AdStats, AdsEnv, AdVideo, AdVideoRef } from "./ad-network";
-import { AdNotReady, AdRefused, imageShape, imageSize, metaVariations, sharedAccountFor } from "./ad-network";
+import { AdNotReady, AdRefused, adsKilled, adsLive, imageShape, imageSize, metaVariations, sharedAccountFor } from "./ad-network";
 import { googleAds } from "./ads-google";
 import { metaAds } from "./ads-meta";
 import { snapAds } from "./ads-snap";
-import { tiktokAds } from "./ads-stubs";
+import { tiktokAds, TIKTOK_MAX_AGE_MIN, TIKTOK_MIN } from "./ads-tiktok";
 import { approvalFor, sendApprovalEmail, GOOGLE_THIRD_PARTY_GUIDE } from "./ads-approval";
 import { campaignsForKeys, NOTICE, noticeHostOf, noticeHostsOf, noticeKeys, siteKeyOfUrl, tellNotice, type NoticeRow, type SiteKeyCache } from "./ads-notice";
 import { checkLanding, landingOf, landingsDue } from "./ads-landing";
@@ -82,10 +82,6 @@ export function adsOpenFor(env: AdsEnv, company: { id: string; slug?: string | n
   const list = new Set(v.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
   return list.has(company.id.toLowerCase()) || (!!company.slug && list.has(company.slug.toLowerCase()));
 }
-/** Real ads run (campaigns are switched on at the networks) */
-export const adsLive = (env: AdsEnv) => env.ADS_LIVE === "1" || env.ADS_LIVE === "true";
-/** The kill switch: nothing is launched or switched on, and the cron switches every campaign off */
-export const adsKilled = (env: AdsEnv) => env.ADS_KILL === "1" || env.ADS_KILL === "true";
 
 export type CampaignStatus = "draft" | "proposed" | "approved" | "launching" | "active" | "paused" | "stopped" | "closed";
 export interface CampaignRow {
@@ -321,7 +317,7 @@ const TEXT_RULES: Record<AdNetworkId, { headlines: Rule; descriptions: Rule; key
   meta: { headlines: [1, 3, 40], descriptions: [1, 3, 500], keywords: null, images: [1, 3], videos: [1, 3] },
   snapchat: { headlines: [1, 1, 34], descriptions: [0, 1, 200], keywords: null, images: [1, 1], videos: [1, 1] },
   microsoft: { headlines: [3, 15, 30], descriptions: [2, 4, 90], keywords: [1, 50, 80], images: [0, 0], videos: [0, 0] },
-  tiktok: { headlines: [1, 1, 100], descriptions: [0, 1, 100], keywords: null, images: [1, 1], videos: [0, 0] }
+  tiktok: { headlines: [1, 1, 100], descriptions: [0, 0, 100], keywords: null, images: [0, 0], videos: [1, 1] }
 };
 /** Google Performance Max: keywords are optional search themes; images landscape and square, a logo, long headlines */
 const PMAX = { headlines: [3, 15, 30] as Rule, descriptions: [2, 5, 90] as Rule, keywords: [0, 25, 80] as Rule, images: [2, 10] as [number, number], longHeadlines: [1, 5, 90] as Rule, shortDescription: 60, businessName: 25 };
@@ -389,10 +385,13 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
   if (total < withFee(daily, ADS_FEE_BPS)) return { ok: false, error: "totalCapUsd must cover at least one day: the daily budget plus our fee." };
   // Snapchat's lifetime spend cap is at least $20 at the network (our fee on top)
   if (network === "snapchat" && total < withFee(2000, ADS_FEE_BPS)) return { ok: false, error: `totalCapUsd: at least ${money(withFee(2000, ADS_FEE_BPS) / 100)} on Snapchat ($20 at the network, the least Snapchat takes, plus our fee).` };
+  if (network === "tiktok" && (daily < TIKTOK_MIN.daily * 100 || total < withFee(TIKTOK_MIN.total * 100, ADS_FEE_BPS)))
+    return { ok: false, error: `dailyBudgetUsd: at least ${TIKTOK_MIN.daily} on TikTok, and totalCapUsd at least ${money(withFee(TIKTOK_MIN.total, ADS_FEE_BPS))} ($${TIKTOK_MIN.total} at the network, the least TikTok takes, plus our fee).` };
   // A job, housing or credit ad reaches all adults: 18+, no other age limit (Firmkit company files: research/ads-legal.md)
   const cat = String(pick(input.category, prev?.category) || "");
   const category = ["job", "housing", "credit"].includes(cat) ? (cat as "job" | "housing" | "credit") : undefined;
   const ageMin = category ? 18 : Math.max(18, Math.min(65, Math.floor(Number(pick(input.ageMin, prev?.ageMin ?? 18)) || 18)));
+  if (network === "tiktok" && ageMin > TIKTOK_MAX_AGE_MIN) return { ok: false, error: `ageMin: at most ${TIKTOK_MAX_AGE_MIN} on TikTok (its oldest age group).` };
   // The network's AI picks the audience (Google Performance Max, Meta Advantage+): the default for small budgets
   let automated: boolean | undefined;
   if (network === "google" || network === "meta") {
@@ -439,6 +438,7 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
         : `none for ${AD_NETWORK_LABEL[network]}`;
   if (paths.length < minImages || paths.length > maxImages) return { ok: false, error: `images: ${what}. JPEG or PNG in the company's files (listFiles; uploadLink to add one).` };
   const [, maxVideos] = TEXT_RULES[network].videos;
+  if (network === "tiktok" && !videoPaths.length) return { ok: false, error: `videos: one for TikTok: ${videoSpecText(network)}, in the company's files (listFiles; uploadLink to add one).` };
   if (videoPaths.length > maxVideos) return { ok: false, error: `videos: ${maxVideos === 1 ? "one" : `1 to ${maxVideos}`} for ${AD_NETWORK_LABEL[network]}${maxVideos > 1 ? ", one ad each" : ""}.` };
   const videos: AdVideoRef[] = [];
   for (const p of videoPaths) {
@@ -785,7 +785,7 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
     await save(done);
     const notes = made.notes.join(" ");
     // 3. On, when ads are live
-    const mayRun = adsLive(env) && !adsKilled(env) && (await cleared(db, (await getCampaign(db, companyId, id))!, now));
+    const mayRun = adsLive(env) && !adsKilled(env) && !net.pausedOnly?.(env) && (await cleared(db, (await getCampaign(db, companyId, id))!, now));
     // A start date ahead: the cron switches it on that day
     const later = !!row.start_date && row.start_date > dayOf(now);
     // Only with its ad made (Meta without our Page, Snapchat without our Public Profile: not yet)
@@ -914,6 +914,8 @@ export async function resumeCampaign(env: AdsEnv, row: CampaignRow, now = Date.n
   }
   if (!adsLive(env)) return { ok: false, error: "Ads aren't live yet: the campaign stays paused at the network until we enable ads." };
   if (adsKilled(env)) return { ok: false, error: "Ads are switched off platform-wide for now." };
+  const pausedOnly = NETWORKS[row.network].pausedOnly?.(env);
+  if (pausedOnly) return { ok: false, error: pausedOnly };
   if (row.end_date && row.end_date < dayOf(now)) return { ok: false, error: "Its end date passed; stop it and draft a new one." };
   const ok = await eligible(env, row.company_id);
   if (!ok.ok) return ok;
