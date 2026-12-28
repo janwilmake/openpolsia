@@ -1508,13 +1508,13 @@ await test("the opt-in page: a form that a script opens (hidden, a template, far
   }
 });
 
-await test("what registering keeps is on /privacy: the same paragraph on the live page and in every version from 2027-02-01-f on", () => {
+await test("what registering keeps is on /privacy: the same paragraph on the live page and in every version from 2027-02-01-h on", () => {
   const part = (f: string) => /\n {6}<li id="texting-registration">[^\n]*<\/li>/.exec(readFileSync(join(ROOT, "public", f), "utf8"))?.[0];
   assert.ok(part("privacy.html"));
-  // Written before it; a new version is checked by itself
-  const before = ["", "-b", "-c", "-d"].map((v) => `privacy-2027-02-01${v}.html`);
+  // Written before it (-f: before the form opened filled in, locked); a new version is checked by itself
+  const before = ["", "-b", "-c", "-d", "-f"].map((v) => `privacy-2027-02-01${v}.html`);
   const from = readdirSync(join(ROOT, "public")).filter((f) => /^privacy-.*\.html$/.test(f) && !before.includes(f));
-  assert.ok(from.includes("privacy-2027-02-01-f.html") && from.includes("privacy-2027-02-01-e.html"));
+  assert.ok(from.includes("privacy-2027-02-01-h.html") && from.includes("privacy-2027-02-01-e.html"));
   for (const f of from) assert.equal(part(f), part("privacy.html"), f);
 });
 

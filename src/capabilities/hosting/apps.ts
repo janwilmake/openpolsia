@@ -1014,6 +1014,8 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
       return res;
     }
     if (blocked) {
+      // The phone app asks if an AI could take a call (phone-ai.ts aiReady)
+      if (request.url.includes("/_ai/ready")) return (await late()).aiReady(request.url, this.env, props);
       log("blocked");
       return new Response(`Blocked by OpenPolsia: ${blocked}.`, { status: 403 });
     }

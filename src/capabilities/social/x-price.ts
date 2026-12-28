@@ -45,7 +45,10 @@ export const X_READS_LABEL = "X posts and reads";
  *  then; who liked and reposted, x-engagement.ts, is charged since 24 Dec
  *  2026). The one place this date is set: the terms version with it
  *  (2027-02-01-e, terms-versions.ts) starts at this moment. The terms ask an
- *  email at least 30 days before ("Changes to these terms"), so the notice goes out by 1 January 2027, or this moves (with the pages: scripts/x-costs-test.ts names them). */
+ *  email at least 30 days before a change that matters ("Changes to these
+ *  terms"). Jan decided on 28 Dec 2026: no email, because only his own X
+ *  accounts are connected. Another user connects X before this date: look
+ *  again. If this moves, the pages move too: scripts/x-costs-test.ts names them. */
 export const X_CHARGED = { from: "2027-02-01T00:00:00Z" };
 export const xCharged = (now = Date.now()): boolean => now >= Date.parse(X_CHARGED.from);
 /** "1 February 2027" */

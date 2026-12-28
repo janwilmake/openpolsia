@@ -144,6 +144,7 @@ import { PAYMENTS_SETUP_PATH, handlePaymentsSetupLink, prepareOwnName } from "./
 import { handleWalletLink, WALLET_LINK_PATH } from "./capabilities/payments/wallet-tools";
 import { expireCredits } from "./capabilities/payments/wallet";
 import { handlePhoneHook, PHONE_HOOK_PREFIX } from "./capabilities/phone/phone-hook";
+import { phoneAiTick } from "./capabilities/phone/phone-ai";
 import { handleWhatsAppSignup } from "./capabilities/phone/whatsapp-signup";
 import { handleTextingPage } from "./capabilities/phone/texting-page";
 import { TEXTING_PATH, textingTick } from "./capabilities/phone/texting";
@@ -560,6 +561,8 @@ const worker = {
       ctx.waitUntil(missingFees(env).catch((e) => console.log("missing fee check failed", String(e).slice(0, 120))));
       // Phone (phone.ts): numbers' months, today's spend against the caps and wallets, stops lifted, grace ended
       if (phoneConfigured(env)) ctx.waitUntil(phoneTick(env).catch((e) => console.log("phone tick failed", String(e).slice(0, 120))));
+      // AI on the phone (phone-ai.ts): calls that broke off with our server charged and told to their app
+      if (phoneConfigured(env)) ctx.waitUntil(phoneAiTick(env).then((n) => n && console.log("phone ai: closed", n)).catch((e) => console.log("phone ai tick failed", String(e).slice(0, 120))));
       // Registrations for texting US numbers: each step as the one before is approved (texting.ts)
       if (phoneConfigured(env)) ctx.waitUntil(textingTick(env).catch((e) => console.log("texting tick failed", String(e).slice(0, 120))));
       // WhatsApp senders still registering, and the others' quality (whatsapp.ts)

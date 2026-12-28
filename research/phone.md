@@ -97,6 +97,33 @@ Recording is off by default. When it is on, the caller or customer hears a notic
 
 Costs: recording is in Twilio's usage (`PHONE_MARKUP_BPS`); writing out is the app's AI use (`USAGE_MARKUP_BPS`). Each carries our 10% once. An AI receptionist comes later.
 
+## The AI: release, switch on, go back
+
+How it works: `phone-ai.md`. The order matters, because a call's next step is asked of whatever code runs then.
+
+Release (nothing changes for callers):
+
+1. Migration 0211. The 15-minute check and the daily cap read its table, so it comes before the code.
+2. The platform's code, with `PHONE_AI_COMPANIES` empty: no AI for anyone.
+3. The recipe. Its files are only at /mcp/latest.
+
+Switch on, one company at a time:
+
+1. `OPENAI_VOICE_KEY` (once), then the company's id in `PHONE_AI_COMPANIES`.
+2. The company's app with ai.js, on the preview first, then live with `answer` as wanted. **For Firmkit's own number** its settings must match our privacy text ("Calls with us"):
+   - config.js: `recordNotice` filled in while `record: true`; `keepAudioDays: 30` (0 would keep the sound for good).
+   - ai-config.js: `greeting` and `opening` say that it is an AI; `putThrough` "open" or "always", not "never"; `tasks` keeps the line about whoever asks for a person; `mail: true`.
+   - ai.js: the tool `take_message` stays.
+   - AI calls of our own never use `anyway: true`: the privacy text says that who doesn't want calls from our AI isn't called by it again. If we stop making AI calls, that list (table `ai_no` in the app) is emptied: it is kept only for this.
+3. Real calls: the AI answers, puts through, takes a message; an AI call out; the log and the email.
+
+Go back:
+
+1. Empty `PHONE_AI_COMPANIES`. New calls go on without AI at once; calls an AI has go on to their end.
+2. Wait until `SELECT COUNT(*) FROM phone_ai_session WHERE state != 'charged'` is 0 (at most the longest call, plus 15 minutes for the check that charges what broke off). Older code knows neither the stream nor the step after it: a call that is with the AI then would drop, and its AI time would not be charged.
+3. Only then the older code. The apps can stay as they are: their answer is TwiML that forwards the call, with the question for an AI in a comment that Twilio skips. An AI call out says "sorry" and hangs up; but the app asks before it dials, older code refuses that question, and nobody is called.
+4. Migration 0211 stays: it only adds a table.
+
 ## Calls in the browser
 
 27 December 2026; not released: the recipe's two files are only at /mcp/latest (`unreleased.ts`). Sources: Twilio's docs for access tokens, the Voice JavaScript SDK, `<Client>` and `<Dial>`, read that day.

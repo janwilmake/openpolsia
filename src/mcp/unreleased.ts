@@ -97,7 +97,15 @@ export const UNRELEASED_SKILLS: readonly string[] = ["edit-video"];
 
 /** Skill files not served at /mcp and /claude/mcp yet ("<skill>/<path>"):
  *  the recipes of what is above. No released file names them. */
-export const UNRELEASED_SKILL_FILES: readonly string[] = ["start-my-business/move-company.md", "add-phone/template-browser.md", "add-phone/template-browser-page.md"];
+export const UNRELEASED_SKILL_FILES: readonly string[] = [
+  "start-my-business/move-company.md",
+  "add-phone/template-browser.md",
+  "add-phone/template-browser-page.md",
+  // An AI on the phone: only for the companies PHONE_AI_COMPANIES names until it is open to all (phone-ai.ts);
+  // then out of this list, and add-phone/SKILL.md names ai.md
+  "add-phone/ai.md",
+  "add-phone/template-ai.md"
+];
 
 /** A text the code has and /mcp doesn't yet: [as the code has it, as /mcp
  *  keeps it]. Plain text (quotes and newlines as they read); every place it
@@ -259,5 +267,7 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
 export const UNRELEASED_VIEWS: Readonly<Record<string, { uri: string; html: string }>> = {
   // The approvals view with the look of the website's /approvals (#816).
   // Released: delete this and mcp-apps/approvals-11.html
-  "ui://openpolsia/approvals-13.html": { uri: "ui://openpolsia/approvals-11.html", html: approvals11HTML }
+  // Not without #1046 (approvals-14): before it, an older list could bring a
+  // decided card back with its Post button
+  "ui://openpolsia/approvals-14.html": { uri: "ui://openpolsia/approvals-11.html", html: approvals11HTML }
 };
