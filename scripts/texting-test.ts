@@ -17,12 +17,13 @@ import { PHONE_AUTH_NAME, PHONE_KEY_NAME } from "../src/capabilities/phone/phone
 import { switchPhone } from "../src/capabilities/phone/phone-move";
 import { visible } from "../src/platform/visible-text";
 import { LEGAL_FORMS, getIdentity, saveIdentity } from "../src/platform/company-identity";
-import { handleTextingPage, readPage, saysNotSold } from "../src/capabilities/phone/texting-page";
+import { handleTextingPage, saysNotSold } from "../src/capabilities/phone/texting-page";
+import { readPage } from "../src/capabilities/phone/texting-website";
 import { KINDS, advanceTexting, brandNumber, consentWords, draftTexts, factsOf, keepDraft, quoteTexting, readFacts, readTexts, rejection, routeFor, startTexting, stopTexting, textingTick, tollfreeAuthority, TEXTING_FEES, unquoted, type Facts } from "../src/capabilities/phone/texting";
 import { textingLine, textingRow } from "../src/capabilities/phone/texting-line";
 import { completeTransfer } from "../src/platform/handover";
 import { seal } from "../src/platform/secrets";
-import { setSelfHandler } from "../src/platform/self-fetch";
+import { selfFetch, setSelfHandler } from "../src/platform/self-fetch";
 import { setPaid } from "./paid-fixture";
 
 let passed = 0;
@@ -619,10 +620,10 @@ await test("the pages are read as anyone sees them: our own hosts in-process and
     got.push(r);
     return new URL(r.url).pathname === "/to" ? new Response(null, { status: 302, headers: { location: "https://169.254.169.254/x" } }) : new Response("<p>Privacy</p>", { headers: { "content-type": "text/html" } });
   });
-  assert.ok("text" in (await readPage(env as any, ctx, "https://firmkit.ai/privacy")), "our own company's pages");
+  assert.ok("text" in (await readPage(env as any, selfFetch(env, ctx), "https://firmkit.ai/privacy")), "our own company's pages");
   assert.equal(got[0].headers.get("cookie"), null);
-  assert.deepEqual(await readPage(env as any, ctx, "https://firmkit.ai/to"), { why: "not a public website" });
-  assert.deepEqual(await readPage(env as any, ctx, "https://admin.firmkit.ai/"), { why: "not a public website" });
+  assert.deepEqual(await readPage(env as any, selfFetch(env, ctx), "https://firmkit.ai/to"), { why: "not a public website" });
+  assert.deepEqual(await readPage(env as any, selfFetch(env, ctx), "https://admin.firmkit.ai/"), { why: "not a public website" });
   assert.equal(got.length, 2);
 });
 
@@ -713,7 +714,7 @@ await test("the privacy page's promise not to sell or share numbers: seen in the
 
 const SAVED = { kind: "company", legalName: "Harbor Lane Repairs LLC", tradeName: "Harbor Bikes", regNumber: "12-3456789", street: "12 Example Street", city: "Portland", postal: "97201", region: "OR", country: "US", firstName: "Robin", lastName: "Sample", role: "CEO", email: "robin@harborbikes.example", phone: "+15035550123" };
 const DRAFT = { industry: "RETAIL", website: "https://acme-widgets.com/", uses: ["reminders", "replies"], about: "People who book a repair get a reminder the day before.", volume: "100", optIn: "web", optInUrl: "https://acme-widgets.com/contact", privacyUrl: "https://acme-widgets.com/privacy", termsUrl: "https://acme-widgets.com/terms" };
-const a2p = async (env: PhoneEnv, fields?: Record<string, unknown>, owner = true): Promise<any> => phoneCompliance(env, "c1", "a2p", { ...(fields ? { fields } : {}), owner });
+const a2p = async (env: PhoneEnv, fields?: Record<string, unknown>, owner = true): Promise<any> => phoneCompliance(env, "c1", "a2p", { ...(fields ? { fields } : {}), owner, self: selfFetch(env, ctx) });
 
 await test("prefilled: the AI reads the fields, saves the details, writes the draft; the link opens one page with everything and one yes; the draft goes after it", async () => {
   const { env, db } = await company();
@@ -942,27 +943,111 @@ await test("price and waiting time of both kinds of number before the page is op
   assert.equal(calls(/./).length, 0);
 });
 
-await test("the website: the main address of the company's own site, never a shorter domain of an app that forwards, nor a site that only redirects; one that sends on is said", async () => {
-  const { env, db } = await company();
-  const site = async () => (await a2p(env)).form.filledIn;
+/** A live own domain; `sends`: what it answers with */
+const liveDomain = (db: any, host: string, app: string, primary: number | null = null) => {
   const at = new Date().toISOString();
-  const domain = (host: string, app: string, primary: number | null) =>
-    db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, cf_id, status, ssl_status, active_at, created_at, updated_at, is_primary) VALUES (?, 'c1', ?, 'production', 't', ?, ?, 'active', 'active', ?, ?, ?, ?)`).run(host, app, at, host, at, at, at, primary);
-  domain("a.nl", "forward", 1);
-  assert.equal((await site())["your domain"], undefined, "only a domain that forwards");
+  db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, cf_id, status, ssl_status, active_at, created_at, updated_at, is_primary) VALUES (?, 'c1', ?, 'production', 't', ?, ?, 'active', 'active', ?, ?, ?, ?)`).run(host, app, at, host, at, at, at, primary);
+};
+/** Our own hosts: a redirect to an address, or a page */
+const serve = (hosts: Record<string, string>) =>
+  setSelfHandler(async (r) => {
+    const x = hosts[new URL(r.url).hostname];
+    if (x === undefined) return new Response("no", { status: 404 });
+    return x.startsWith("https:") ? new Response(null, { status: 301, headers: { location: x } }) : new Response(x, { headers: { "content-type": "text/html" } });
+  });
+
+await test("the website, one address: our own once it is live, the one domain, also with www, an app on a subdomain and domains that forward to it", async () => {
+  const { env, db } = await company();
+  const site = async () => {
+    const { form } = await a2p(env);
+    assert.equal(form.websiteChoice, undefined);
+    return form.filledIn;
+  };
+  assert.doesNotMatch(JSON.stringify(await site()), /"website"/);
   db.exec(`INSERT INTO company_app (company_id, name, live) VALUES ('c1', 'site', 0)`);
-  assert.equal((await site())["your website here"], undefined, "only a preview");
+  assert.doesNotMatch(JSON.stringify(await site()), /"website"/, "only a preview");
   db.exec(`UPDATE company_app SET live = 1`);
   assert.deepEqual((await site())["your website here"], { website: "https://acme.openpolsia.app/" });
-  domain("acme.com", "site", null);
-  domain("www.acme-widgets.com", "site", 1);
-  assert.deepEqual((await site())["your domain"], { website: "https://www.acme-widgets.com/" });
-  db.exec(`UPDATE company_app SET live = 2`);
-  assert.equal((await site())["your domain"], undefined, "the site only redirects");
-  // One the founder or the draft gives
-  setSelfHandler(async (r) => (new URL(r.url).hostname === "a.nl" ? new Response(null, { status: 302, headers: { location: "https://acme-widgets.com/" } }) : new Response("no", { status: 404 })));
+  liveDomain(db, "www.harbor-bikes.com", "site", 1);
+  serve({ "www.harbor-bikes.com": "<h1>Bikes</h1>" });
+  assert.deepEqual((await site())["your domain"], { website: "https://www.harbor-bikes.com/" });
+  liveDomain(db, "harbor-bikes.com", "site");
+  liveDomain(db, "book.harbor-bikes.com", "book", 1);
+  liveDomain(db, "a.nl", "forward", 1);
+  serve({ "www.harbor-bikes.com": "<h1>Bikes</h1>", "harbor-bikes.com": "https://www.harbor-bikes.com/", "book.harbor-bikes.com": "Book", "a.nl": "https://www.harbor-bikes.com/" });
+  assert.deepEqual((await site())["your domain"], { website: "https://www.harbor-bikes.com/" });
+});
+
+await test("the website, one domain that redirects: never filled in; where it sends visitors is offered", async () => {
+  const { env, db } = await company();
+  liveDomain(db, "a.nl", "forward", 1);
+  serve({ "a.nl": "https://acme-widgets.com/" });
+  const { form } = await a2p(env);
+  assert.doesNotMatch(JSON.stringify(form.filledIn), /"website"/);
+  assert.ok(form.missing.website);
+  assert.deepEqual(form.websiteChoice.addresses, [{ url: "https://acme-widgets.com/", what: "where visitors of a.nl go" }]);
+  // Set to redirect (openpolsia.json), and it can't be read
+  db.exec(`INSERT INTO company_app (company_id, name, live) VALUES ('c1', 'forward', 2)`);
+  setSelfHandler(async () => { throw new Error("down"); });
+  const down = (await a2p(env)).form;
+  assert.deepEqual([down.websiteChoice, /"website"/.test(JSON.stringify(down.filledIn))], [undefined, false]);
+  // One the founder gives
+  serve({ "a.nl": "https://acme-widgets.com/" });
   assert.match(plain((await page(env, { form: { ...US, website: "https://a.nl/", go: "review" } })).html), /Check this:.*https:\/\/a\.nl\/ only sends visitors on to https:\/\/acme-widgets\.com\. If that is your real website/s);
   assert.doesNotMatch((await page(env, { form: { ...US, go: "review" } })).html, /only sends visitors/);
+});
+
+await test("the website, several live domains: nothing decides, the founder picks, in the chat or on the page; the email's domain or the site's canonical address decides; when those differ nothing does", async () => {
+  const { env, db } = await company();
+  // The first one added counts as main; two other apps; two domains that forward to a website that isn't here
+  liveDomain(db, "www.try-bikes.com", "site", 1);
+  liveDomain(db, "www.bike-game.com", "game", 1);
+  liveDomain(db, "harbor-bikes.nl", "forward", 1);
+  liveDomain(db, "harbor-bikes.eu", "forward");
+  const pages = { "www.try-bikes.com": "<h1>Try</h1>", "www.bike-game.com": "Game", "harbor-bikes.nl": "https://acme-widgets.com/", "harbor-bikes.eu": "https://acme-widgets.com/" };
+  serve(pages);
+  await a2p(env, SAVED);
+  const { website: _, ...rest } = DRAFT;
+  files.text = JSON.stringify(rest);
+  const ai = (await a2p(env)).form;
+  assert.doesNotMatch(JSON.stringify(ai.filledIn), /"website"/);
+  assert.deepEqual(Object.keys(ai.missing), ["website"]);
+  assert.match(ai.websiteChoice.ask, /Don't pick one yourself: ask the founder/);
+  assert.deepEqual(ai.websiteChoice.addresses, [
+    { url: "https://www.try-bikes.com/", what: "your website here" },
+    { url: "https://www.bike-game.com/", what: "your app game" },
+    { url: "https://acme-widgets.com/", what: "where visitors of harbor-bikes.nl, harbor-bikes.eu go" }
+  ]);
+  const says = /Fill in the one your customers know: https:\/\/www\.try-bikes\.com\/ \(your website here\); https:\/\/www\.bike-game\.com\/ \(your app game\); https:\/\/acme-widgets\.com\//;
+  const opened = await page(env);
+  assert.match(plain(opened.html), says);
+  assert.match(opened.html, /name="website"[^>]*value=""|name="website"(?![^>]*value=)/);
+  const sent = await page(env, { form: { ...SAVED, ...rest, number: "auto", website: "", go: "yes" } });
+  assert.equal(sent.status, 400);
+  assert.match(plain(sent.html), says);
+  assert.equal(calls(BRAND).length, 0);
+  const got = async () => {
+    const f = (await a2p(env)).form;
+    return f.websiteChoice ? "choice" : Object.entries(f.filledIn).filter(([, v]: any) => v.website).map(([k, v]: any) => [k, v.website]).flat();
+  };
+  // The site names itself, or another of theirs
+  serve({ ...pages, "www.try-bikes.com": `<head><link href="https://www.bike-game.com/x" rel="canonical"></head>` });
+  assert.deepEqual(await got(), ["the address your website gives as its own", "https://www.bike-game.com/"]);
+  // The email address on record at one of them, also the one that isn't here; the two differ: nothing decides
+  await a2p(env, { email: "robin@acme-widgets.com" });
+  assert.equal(await got(), "choice");
+  serve(pages);
+  assert.deepEqual(await got(), ["the domain of your email address", "https://acme-widgets.com/"]);
+  // The company's own email domain here: only the default one, checked
+  await a2p(env, { email: "robin@mail.example" });
+  assert.equal(await got(), "choice");
+  db.exec(`INSERT INTO mail_domain (company_id, domain, status, is_default, created_at) VALUES ('c1', 'bike-game.com', 'verified', 0, '2026-01-01')`);
+  assert.equal(await got(), "choice", "another product's email");
+  db.exec(`UPDATE mail_domain SET is_default = 1`);
+  assert.deepEqual(await got(), ["the domain of your email address", "https://www.bike-game.com/"]);
+  // The draft names it: nothing to pick
+  files.text = JSON.stringify(DRAFT);
+  assert.equal((await a2p(env)).form.websiteChoice, undefined);
 });
 
 await test("our own standard texts: the names in a sentence, nobody called a customer, no holes for a whole sentence; the role has a hint", async () => {
@@ -1686,7 +1771,7 @@ await test("the opt-in page: a form that a script opens (hidden, a template, far
     for (const evil of ["<a ".repeat(660_000), `<a ${"x".repeat(1900)}`.repeat(1000), `<a ${"href ".repeat(400)}`.repeat(990)]) {
       sites[at] = evil;
       const t0 = performance.now();
-      await readPage(env as any, ctx, at);
+      await readPage(env as any, selfFetch(env, ctx), at);
       const ms = performance.now() - t0;
       assert.ok(ms < 700, `${Math.round(ms)} ms`);
     }

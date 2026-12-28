@@ -12,14 +12,13 @@
 import { LEGAL_NAME_MAX, getIdentity, mergedIdentity, saveIdentity, type SavedIdentity } from "../../platform/company-identity";
 import { draftOf, draftPath, fieldsForAI, type Answers, type Draft, type FormField, type FormSpec } from "../../platform/form-prefill";
 import { wrapUntrusted } from "../../platform/cards";
-import { companyBrand } from "../../platform/brand";
-import { activeOwnDomains, websiteAddress } from "../hosting/app-address";
 import { money } from "../payments/wallet";
 import { countryName } from "../payments/stripe-countries";
 import { activeAccount, phoneAccount, type PhoneEnv } from "./phone";
 import { bundleItems, records } from "./phone-compliance";
 import { textingRow, textingText, type TextingRow } from "./texting-line";
 import { EXTRA_VETTING, INDUSTRIES, KINDS, OPT_INS, ROLES, TEXTS_MAX, USES, VOLUMES, consentWords, draftTexts, factsOf, pageLink, quoteTexting, readFacts, readTexts, routeFor, type Facts, type Kind, type Texts } from "./texting";
+import { websiteOf, type Self, type Website } from "./texting-website";
 import { twilio, TwilioError, TWILIO_HOSTS, type TwilioCreds } from "./twilio";
 
 const COUNTRIES = "AD AE AG AL AM AR AT AU AZ BA BB BD BE BG BH BM BN BO BR BS BW BZ CA CH CI CL CM CO CR CY CZ DE DK DO EC EE EG ES FI FJ FR GB GE GH GI GR GT HK HN HR HU ID IE IL IN IS IT JM JO JP KE KH KR KW KY KZ LB LI LK LT LU LV MA MC MD ME MK MN MO MT MU MX MY NA NG NI NL NO NP NZ OM PA PE PH PK PL PR PT PY QA RO RS RW SA SE SG SI SK SN SV TH TN TR TT TW TZ UA UG US UY UZ VN ZA ZM".split(" ");
@@ -152,35 +151,22 @@ function ofIdentity(i: SavedIdentity): Partial<Facts> {
  *  details they saved for another company of theirs, a profile made at Twilio
  *  before, this company's own saved details. A handover takes the last two away
  *  (handover.ts). Not the ads profile's tax number: that has no name with it
- *  and stays after a handover, so nothing says whose it is. */
-export async function knownFacts(env: PhoneEnv, companyId: string, userId: string): Promise<Known & { sameAs?: string }> {
+ *  and stays after a handover, so nothing says whose it is. drafted: the draft
+ *  names the website, so it isn't looked for. */
+export async function knownFacts(env: PhoneEnv, companyId: string, userId: string, self: Self, drafted: boolean): Promise<Known & { sameAs?: string; choice?: Website["choice"] }> {
   const db = env.DB;
-  const [u, site, saved] = await Promise.all([
+  const [u, saved] = await Promise.all([
     db.prepare(`SELECT name, email FROM "user" WHERE id = ?`).bind(userId).first<{ name: string | null; email: string | null }>(),
-    website(env, companyId),
     getIdentity(db, companyId)
   ]);
   const [first, ...rest] = (u?.name ?? "").trim().split(/\s+/);
   let out = over({ facts: {}, from: {} }, { firstName: first || "", lastName: rest.join(" "), email: u?.email ?? "" }, "your account");
-  if (site) out = over(out, { website: site.url }, site.own ? "your domain" : "your website here");
   if (saved?.sameAs) out = over(out, ofIdentity(saved), `the saved details of ${saved.sameAs}`);
   out = over(out, await profileFacts(env, companyId), AT_TWILIO);
   if (saved && !saved.sameAs) out = over(out, ofIdentity(saved), "your saved details");
-  return { ...out, ...(saved?.sameAs && Object.values(out.from).some((f) => f.endsWith(` of ${saved.sameAs}`)) ? { sameAs: saved.sameAs } : {}) };
-}
-
-/** The main address of the company's website, as links to it have it: its own
- *  domain, else ours once it is live. Never a domain of another app (one that
- *  forwards, say), nor a website that itself only redirects (company_app.live 2). */
-async function website(env: PhoneEnv, companyId: string): Promise<{ url: string; own: boolean } | null> {
-  const [c, own, brand] = await Promise.all([
-    env.DB.prepare(`SELECT c.slug, a.live FROM "company" c LEFT JOIN company_app a ON a.company_id = c.id AND a.name = 'site' WHERE c.id = ?`).bind(companyId).first<{ slug: string | null; live: number | null }>().catch(() => null),
-    activeOwnDomains(env.DB, companyId),
-    companyBrand(env.DB, companyId)
-  ]);
-  const host = !!own.site?.production;
-  if (!c?.slug || c.live === 2 || (!host && c.live !== 1)) return null;
-  return { url: `${websiteAddress(c.slug, own, brand.appsDomain)}/`, own: host };
+  const { site, choice } = drafted || out.facts.website ? ({} as Website) : await websiteOf(env, companyId, saved?.sameAs ? [] : [saved?.email], self);
+  if (site) out = over(out, { website: site.url }, site.from);
+  return { ...out, ...(choice ? { choice } : {}), ...(saved?.sameAs && Object.values(out.from).some((f) => f.endsWith(` of ${saved.sameAs}`)) ? { sameAs: saved.sameAs } : {}) };
 }
 
 const AT_TWILIO = "your business profile at Twilio";
@@ -215,16 +201,18 @@ export interface Filled {
   /** Where the answers on record come from (not the draft's) */
   from: From;
   sameAs?: string;
+  /** The live addresses, when nothing says which one is the website */
+  choice?: Website["choice"];
 }
 
 /** The form as it opens: what the founder filled in before; else what is on record, with the AI's draft */
-export async function filledIn(env: PhoneEnv, companyId: string, userId: string, t: TextingRow | null): Promise<Filled> {
+export async function filledIn(env: PhoneEnv, companyId: string, userId: string, t: TextingRow | null, self: Self): Promise<Filled> {
   const typed = t?.user_id === userId ? await factsOf(env, t) : null;
   const draft = await draftOf(env, companyId, TEXTING_DRAFT);
   if (typed) return { answers: typed, draft, typed: true, from: {} };
-  const known = await knownFacts(env, companyId, userId);
+  const known = await knownFacts(env, companyId, userId, self, !!draft.answers.website);
   for (const k of Object.keys(draft.answers) as Name[]) delete known.from[k];
-  return { answers: { number: "auto", ...known.facts, ...(Object.fromEntries(Object.entries(draft.answers).filter(([k]) => !TEXT_NAMES.includes(k))) as Partial<Facts>) }, draft, typed: false, from: known.from, ...(known.sameAs ? { sameAs: known.sameAs } : {}) };
+  return { answers: { number: "auto", ...known.facts, ...(Object.fromEntries(Object.entries(draft.answers).filter(([k]) => !TEXT_NAMES.includes(k))) as Partial<Facts>) }, draft, typed: false, from: known.from, ...(known.choice ? { choice: known.choice } : {}), ...(known.sameAs ? { sameAs: known.sameAs } : {}) };
 }
 
 /** The fields that still have the draft's answer (as the page's form cleans it) */
@@ -299,13 +287,13 @@ async function routesFor(env: PhoneEnv, companyId: string, creds: TwilioCreds, f
 /** The founder's AI asked (setupPhone a2p or campaign): where it stands, the
  *  page, and while it is open what to fill in before they get the link.
  *  owner: with the values that are filled in, not only their names. */
-export async function textingHelp(env: PhoneEnv, companyId: string, creds: TwilioCreds, fields: Record<string, string | string[]> | null | undefined, asOwner: boolean) {
+export async function textingHelp(env: PhoneEnv, companyId: string, creds: TwilioCreds, fields: Record<string, string | string[]> | null | undefined, asOwner: boolean, self?: Self) {
   const owner = (await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ user_id: string }>())?.user_id ?? "";
   const details = fields ? await saveDetails(env, companyId, fields) : {};
   const t = await textingRow(env.DB, companyId);
   const base = { ...details, texting: textingText(t), page: await pageLink(env, companyId) };
   if (t && t.state !== "draft" && t.state !== "fix") return { ...base, note: "Nothing to do: it goes on by itself, and mails the founder when texting is on or something must change." };
-  const { answers, draft, typed, sameAs, from } = await filledIn(env, companyId, owner, t);
+  const { answers, draft, typed, sameAs, from, choice } = await filledIn(env, companyId, owner, t, self);
   const { facts, errors } = readFacts(...reader(answers));
   const done = TEXTING_FORM.fields.map((f) => f.name as Name).filter((k) => reader(answers)[1](k).some(Boolean) && !errors[k]);
   const { ignored, error } = draft;
@@ -338,6 +326,7 @@ export async function textingHelp(env: PhoneEnv, companyId: string, creds: Twili
       ...(show && done.length ? { check: "Read the names, address, email, phone and number in filledIn to the founder and ask if they are right for this company: what is on record can be old or another person's. Wrong: save the right ones (savedDetails)." } : {}),
       ...(sameAs ? { detailsOf: `The saved details are those of ${sameAs}: ask if this company is the same business.` } : {}),
       missing: errors,
+      ...(choice ? { websiteChoice: { ask: "Several addresses, and nothing says which one is the business's website. Don't pick one yourself: ask the founder which one their customers know (it can also be another one), then put it in the draft as website.", addresses: choice } } : {}),
       ...(typed ? {} : missing || wrong.length || ignored.personal.length ? { fields: fieldsForAI(TEXTING_DRAFT) } : ours.length ? { fields: fieldsForAI({ ...TEXTING_DRAFT, fields: ours }), complete: "Every answer is there. These fields are the texts for the carriers that we wrote ourselves: write better ones in the draft if you can." } : { complete: "Every answer and text is there." }),
       ...(texts ? { whatTheCarriersRead: wrapUntrusted("the texts as the page shows them", JSON.stringify(texts, null, 1)) } : {}),
       draft: `The fields that go in the draft: writeFile ${draftPath(TEXTING_FORM)}, one JSON object {"field": "answer", "uses": ["replies"], "samples": ["...", "..."]}. Write description, samples and confirm too, for what this company really texts: they are shown on the page before the yes, and the founder can change them. Everyone in the team can read it; it goes to the trash (7 days) after the founder's yes.`,
