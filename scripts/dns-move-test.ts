@@ -1087,7 +1087,7 @@ await test("the domains tool on a zone moved here: dns, addRecord (SRV, CAA), de
   await startDnsMove(env, "c1", "example.com");
   starIp = null;
   // Pending: not the company's yet, so not here
-  const state = (user: string) => ({ grant: { user_id: user }, origin: "https://openpolsia.com" }) as any;
+  const state = (user: string) => ({ grant: { id: "g_" + user, user_id: user }, origin: "https://openpolsia.com" }) as any;
   const call = async (user: string, a: Record<string, unknown>) => JSON.parse((await runDomainsTool(env, state(user), a)).content[0].text);
   assert.match((await call("u1", { action: "dns", domain: "example.com" })).error, /isn't a domain bought or moved here/);
   zone("example.com")!.status = "active";

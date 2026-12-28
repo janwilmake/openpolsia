@@ -21,7 +21,7 @@
 import { endPayer } from "../capabilities/payments/payer";
 import { LOST_COMPANY } from "../mcp/mcp-oauth";
 import { beforeMigration } from "../capabilities/domains/host-routes";
-import { recordAudit } from "./audit";
+import { recordAudit, type SignIn } from "./audit";
 import { deleteCompanyEverything, endConnections, endMoney, releaseOutside } from "./companies";
 import { lockCompany } from "./company-lock";
 import { dropOwnHold, holdCurrentSlug, slugHeldByOther } from "./slug-hold";
@@ -58,15 +58,17 @@ export interface TrashedCompany {
   restoreUntil: string;
   notBack?: string[];
 }
-/** The user's own companies that can come back, the last one first. */
-export async function trashedCompanies(db: D1Database, userId: string, now = Date.now()): Promise<TrashedCompany[]> {
+/** The user's own companies that can come back, the last one first. closed:
+ *  what to call one that takes only its own organisation's AI (ai-access.ts;
+ *  asked by a connection that isn't one) in place of its name. */
+export async function trashedCompanies(db: D1Database, userId: string, closed?: string, now = Date.now()): Promise<TrashedCompany[]> {
   const { results } = await db
-    .prepare(`SELECT company_id, name, again, purge_at FROM company_trash WHERE user_id = ? AND purge_at > ? ORDER BY deleted_at DESC`)
+    .prepare(`SELECT company_id, name, again, purge_at, json_extract(company, '$.ai_access') AS ai FROM company_trash WHERE user_id = ? AND purge_at > ? ORDER BY deleted_at DESC`)
     .bind(userId, new Date(now).toISOString())
-    .all<TrashRow>();
+    .all<TrashRow & { ai: string | null }>();
   return (results ?? []).map((r) => {
     const again = JSON.parse(r.again) as string[];
-    return { id: COMPANY_TRASH_PREFIX + r.company_id, name: r.name, restoreUntil: r.purge_at, ...(again.length ? { notBack: again } : {}) };
+    return { id: COMPANY_TRASH_PREFIX + r.company_id, name: closed && r.ai === "managed" ? closed : r.name, restoreUntil: r.purge_at, ...(again.length ? { notBack: again } : {}) };
   });
 }
 
@@ -102,7 +104,7 @@ export async function notBack(db: D1Database, companyId: string): Promise<string
  *  the owner; gone: the second read, in the same statement, found another
  *  one. lost: what the founder's choice ended before (its phone number).
  *  again: all that an undo doesn't bring back. */
-export async function trashCompany(env: Env, o: { companyId: string; userId: string; lost?: string[]; via: string }, now = Date.now()): Promise<{ name: string; until: string; again: string[] } | { gone: true }> {
+export async function trashCompany(env: Env, o: { companyId: string; userId: string; lost?: string[]; via: string; signedIn: SignIn | null }, now = Date.now()): Promise<{ name: string; until: string; again: string[] } | { gone: true }> {
   const { companyId, userId } = o;
   const db = env.DB;
   const again = [...(o.lost ?? []), ...(await notBack(db, companyId))];
@@ -132,7 +134,7 @@ export async function trashCompany(env: Env, o: { companyId: string; userId: str
   ]);
   if (!left?.meta?.changes) return { gone: true };
   // From here on nobody finds it
-  await recordAudit(db, { companyId, kind: "user", actorId: userId, via: o.via, action: "company.delete" });
+  await recordAudit(db, { companyId, kind: "user", actorId: userId, via: o.via, signedIn: o.signedIn, action: "company.delete" });
   await endOutside(env, companyId).catch((e) => console.error("company trash: not all ended, the cron goes on", companyId, String(e).slice(0, 200)));
   return { name: String(row.name), until, again };
 }
@@ -150,7 +152,7 @@ async function endOutside(env: Env, companyId: string): Promise<void> {
 export type Restored = { company: { id: string; name: string; slug: string }; slugWas?: string; slugTo?: string; again: string[] } | { error: string };
 
 /** Put a deleted company back, for its owner, until its days are over. */
-export async function restoreCompany(env: Env, companyId: string, userId: string, via: string, now = Date.now()): Promise<Restored> {
+export async function restoreCompany(env: Env, companyId: string, userId: string, by: { via: string; signedIn: SignIn }, now = Date.now()): Promise<Restored> {
   const read = () => env.DB.prepare(`SELECT * FROM company_trash WHERE company_id = ? AND user_id = ? AND purge_at > ?`).bind(companyId, userId, new Date(now).toISOString()).first<TrashRow>();
   const none = { error: "No deleted company of yours has this id (a company can come back for 7 days)." };
   if (!(await read())) return none;
@@ -158,13 +160,13 @@ export async function restoreCompany(env: Env, companyId: string, userId: string
   if ("busy" in lock) return { error: "It is being deleted or restored right now. Try again in a minute." };
   try {
     const t = await read();
-    return t ? await putBack(env, t, via, now) : none;
+    return t ? await putBack(env, t, by, now) : none;
   } finally {
     await lock.release();
   }
 }
 
-async function putBack(env: Env, t: TrashRow, via: string, now: number): Promise<Restored> {
+async function putBack(env: Env, t: TrashRow, by: { via: string; signedIn: SignIn }, now: number): Promise<Restored> {
   const db = env.DB;
   const id = t.company_id;
   // First: no deleteCompany code from before the delete counts for it again
@@ -203,7 +205,7 @@ async function putBack(env: Env, t: TrashRow, via: string, now: number): Promise
     db.prepare(`UPDATE mcp_grant SET company_id = ?1 WHERE company_id = ?2 || ?1`).bind(id, LOST_COMPANY),
     db.prepare(`UPDATE mcp_session SET company_id = ?1 WHERE company_id = ?2 || ?1`).bind(id, LOST_COMPANY)
   ]);
-  await recordAudit(db, { companyId: id, kind: "user", actorId: t.user_id, via, action: "company.restore" });
+  await recordAudit(db, { companyId: id, kind: "user", actorId: t.user_id, ...by, action: "company.restore" });
   // Its slug went to another company of the owner's (slug-hold.ts): that one's name, theirs to see
   const to = company.slug !== was.slug ? await db.prepare(`SELECT name FROM "company" WHERE slug = ? AND user_id = ?`).bind(was.slug, t.user_id).first<{ name: string }>() : null;
   return { company, ...(company.slug !== was.slug ? { slugWas: was.slug } : {}), ...(to ? { slugTo: to.name } : {}), again: JSON.parse(t.again) as string[] };
@@ -229,7 +231,7 @@ export async function sweepCompanyTrash(env: Env, waitUntil: WaitUntil, now = Da
         .bind(t.company_id, t.purge_at)
         .first<{ back: string | null }>();
       if (!still) continue;
-      if (still.back) await putBack(env, t, "cron", now);
+      if (still.back) await putBack(env, t, { via: "cron", signedIn: "system" }, now);
       else if (t.purge_at <= new Date(now).toISOString()) await deleteCompanyEverything(env, waitUntil, { id: t.company_id }, t.user_id);
       else await endOutside(env, t.company_id);
       n++;

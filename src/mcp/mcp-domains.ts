@@ -18,7 +18,7 @@ import { registrarConfigured } from "../capabilities/domains/registrar";
 import { wrapUntrusted } from "../platform/cards";
 import { recordGrantAudit } from "../platform/audit";
 import { attestAnswer, attestationMissing } from "../platform/customer-data";
-import { closedFor, managedRefusal } from "../platform/ai-access";
+import { closedFor, MANAGED_REFUSAL } from "../platform/ai-access";
 import { APP_USER_DOMAINS, appUserDomainsOfOwner, type AppUsersGroup } from "../capabilities/domains/app-user-domains";
 
 /** The domains apps' users connected (app-user-domains.ts), in their own group */
@@ -100,7 +100,7 @@ export async function runDomainsTool(env: Env, state: McpState, args: Record<str
   const found = await ownedReg(env.DB, userId, a.domain);
   const dnsOnly = found ? null : await ownedDnsZone(env.DB, userId, a.domain);
   const shut = (found ?? dnsOnly)?.company;
-  if (shut && closed.ids.has(shut.id)) return fail(managedRefusal(shut.name));
+  if (shut && closed.ids.has(shut.id)) return fail(MANAGED_REFUSAL);
   if (!found && !dnsOnly) {
     // Not the owner: an admin of its company changes its DNS records, nothing else
     const asAdmin = await adminDnsZone(env.DB, userId, a.domain);

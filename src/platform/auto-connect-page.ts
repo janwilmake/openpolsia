@@ -39,7 +39,7 @@ export async function handleAutoConnectPage(request: Request, env: Env, url: URL
   if (!c) return page("Not yours", "Only the company's owner and admins change this.", 404);
   back.href = companyPath(c);
   const form = new URLSearchParams((await request.text().catch(() => "")).slice(0, 2000));
-  const by = { id: session.user.id, email: session.user.email, via: "page" };
+  const by = { id: session.user.id, email: session.user.email, via: "page", signedIn: "website" as const };
   if (form.get("managed") === "off") {
     const r = await setAiAccess(env, c.id, false, by);
     return r.ok ? to(back.href) : page("Not yet", r.text);
@@ -71,7 +71,7 @@ const SECURITY_MARK = "<!-- ai-access -->";
 /** The steps (docs.html) and the Access row (security.html), only while it
  *  is on for everyone: their marks */
 export const pageWithAutoConnect = (html: string, on: boolean): string => html.replace(DOCS_MARK, on ? DOCS_HTML : "").replace(SECURITY_MARK, on ? SECURITY_HTML : "");
-const SECURITY_HTML = `<tr><td>Which AI</td><td>A company's owner can let in only the AI of the company's own Claude organisation: every other AI connection, also a person's own, gets nothing of that company</td></tr>`;
+const SECURITY_HTML = `<tr><td>Which AI</td><td>A company's owner can let in only the AI of the company's own Claude organisation: every other AI connection, also a person's own, gets nothing of that company and doesn't see it in its list</td></tr>`;
 const DOCS_HTML = `<h3 id="claude-team">Let your Claude team in automatically</h3>
     <p>On Claude Team or Enterprise, your colleagues join your company here by themselves, without signing in. You need to own the company here, a <a href="/approvals/passkeys">passkey</a> (a new one works after 24 hours), the DNS of the domain your people have their addresses at, and an admin of your Claude organisation.</p>
     <ol>

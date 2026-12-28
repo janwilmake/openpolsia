@@ -973,7 +973,7 @@ const worker = {
       if (!company) return Response.json({ error: "Only the company's owner and admins change this." }, { status: 404 });
       const body = (await request.json().catch(() => null)) as { on?: unknown } | null;
       if (typeof body?.on !== "boolean") return Response.json({ error: "on: true or false" }, { status: 400 });
-      const out = await setCustomerData(env.DB, customerDataMatch[1], body.on, { kind: "user", userId: session.user.id, label: session.user.email, via: "page" });
+      const out = await setCustomerData(env.DB, customerDataMatch[1], body.on, { kind: "user", userId: session.user.id, label: session.user.email, via: "page", signedIn: "website" });
       // Its apps' phone key: replaced at Twilio when it goes on (phone.ts;
       // that tells the DO), else the DO is told (it forgets its copy of the
       // switch and builds its apps' env again: apps.ts phoneKey)
@@ -996,7 +996,7 @@ const worker = {
       if (!company) return Response.json({ error: "Only the company's owner changes this." }, { status: 404 });
       const body = (await request.json().catch(() => null)) as { on?: unknown } | null;
       if (typeof body?.on !== "boolean") return Response.json({ error: "on: true or false" }, { status: 400 });
-      const out = await setOwnerMail(env.DB, ownerMailMatch[1], body.on, { kind: "user", userId: session.user.id, label: session.user.email, via: "page" });
+      const out = await setOwnerMail(env.DB, ownerMailMatch[1], body.on, { kind: "user", userId: session.user.id, label: session.user.email, via: "page", signedIn: "website" });
       return "error" in out ? Response.json(out, { status: 400 }) : Response.json({ ok: true, ...out });
     }
     // --- ... and "Show revenue publicly" (revenue-public.ts): its owner only,
@@ -1029,7 +1029,7 @@ const worker = {
       if (!company) return Response.json({ error: "Only the company's owner and admins accept this." }, { status: 404 });
       const input = dpaInput((await request.json().catch(() => null)) as Record<string, unknown> | null);
       if ("error" in input) return Response.json(input, { status: 400 });
-      const out = await acceptDpa(env, dpaMatch[1], input, { kind: "user", userId: session.user.id, label: session.user.email, via: "page" });
+      const out = await acceptDpa(env, dpaMatch[1], input, { kind: "user", userId: session.user.id, label: session.user.email, via: "page", signedIn: "website" });
       if ("error" in out) return Response.json(out, { status: 400 });
       return Response.json({ ok: true, version: out.version, acceptedAt: out.acceptedAt, copy: dpaPath(company) });
     }
@@ -1662,6 +1662,7 @@ async function auditPage(request: Request, env: Env, url: URL, auth: Auth, ctx: 
         actorId: session.user.id,
         label: session.user.email || null,
         via: "page",
+        signedIn: "website",
         action: `page ${request.method}`,
         detail: `/${m[2]}`,
         ok: res.ok || (res.status >= 300 && res.status < 400)

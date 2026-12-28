@@ -266,6 +266,8 @@ export interface MoveJobParams {
   withDomains: boolean;
   userId: string;
   client: string | null;
+  /** How that connection signed in (audit.ts); a job from before has none */
+  signedIn?: import("../../platform/audit").SignIn | null;
   /** The target app's incarnation (its own: never a copy another try left) */
   targetIncarnation: string;
   /** The app's folder here: its images, fonts, PDFs and audio are copied
@@ -3028,7 +3030,7 @@ class Run {
   private async record(ok: boolean, from: McpCompany, to: McpCompany) {
     const p = this.params;
     await recordMove(
-      { env: this.d.env, state: { grant: { user_id: p.userId, client_name: p.client } } as any, from, to, name: p.name, ...(p.as.name !== p.name ? { as: p.as.name } : {}), dryRun: false },
+      { env: this.d.env, state: { grant: { user_id: p.userId, client_name: p.client }, signedIn: p.signedIn ?? undefined } as any, from, to, name: p.name, ...(p.as.name !== p.name ? { as: p.as.name } : {}), dryRun: false },
       "app",
       ok,
       `app ${p.name}${p.as.name !== p.name ? ` (as ${p.as.name})` : ""}`

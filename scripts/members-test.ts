@@ -385,6 +385,7 @@ await test("before migration 0085: activity says it isn't recorded yet; calls wo
 });
 
 main.exec(readFileSync(join(ROOT, "migrations/0085_company_audit.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0215_audit_signed_in.sql"), "utf8"));
 // Confirm links and the posting rule (stripe-approval-link.ts, post-rule.ts)
 main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0160_post_rule.sql"), "utf8"));
@@ -808,10 +809,10 @@ await test("activity: the owner sees everyone's (or one person's); a member only
 });
 
 await test("activity: links and pages record the signed-in person; a year is kept; nothing on another company", async () => {
-  await recordAudit(DB, { companyId: "c1", kind: "colleague", label: "Anna", via: "link", action: "card.approve" });
-  await recordAudit(DB, { companyId: "", kind: "system", action: "x" });
+  await recordAudit(DB, { companyId: "c1", kind: "colleague", label: "Anna", via: "link", signedIn: "link, no sign-in", action: "card.approve" });
+  await recordAudit(DB, { companyId: "", kind: "system", signedIn: "system", action: "x" });
   const a = await tool(owner.token, "members", { action: "activity", company: "acme" });
-  assert.deepEqual([a.data.activity[0].who, a.data.activity[0].did, a.data.activity[0].via], ["Anna (colleague's link)", "card.approve", "link"]);
+  assert.deepEqual([a.data.activity[0].who, a.data.activity[0].did, a.data.activity[0].via, a.data.activity[0].signedIn], ["Anna (colleague's link)", "card.approve", "link", "link, no sign-in"]);
   main.prepare(`INSERT INTO company_audit (at, company_id, actor_kind, action) VALUES (?, 'c1', 'system', 'old')`).run(new Date(Date.now() - (AUDIT_DAYS + 1) * 86400_000).toISOString());
   await pruneRetention(DB, Date.now(), ["company_audit", "ai_attestation"]);
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_audit WHERE action = 'old'`)[0].n, 0);

@@ -62,7 +62,7 @@ import { setCompanyCap } from "../capabilities/payments/wallet";
 import { isAutoGrant, isBlocked } from "../platform/claude-org";
 import { emailOf, recordAudit } from "../platform/audit";
 import { DPA_ACTION } from "../platform/company-dpa";
-import { recordMove, type Mover } from "./mcp-move";
+import { moverSignIn, recordMove, type Mover } from "./mcp-move";
 import { planMailMove } from "../capabilities/email/mail-move";
 import { STILL_THEIRS, outsideDomain, wildcardsToMove } from "../capabilities/domains/domain-manage";
 
@@ -529,6 +529,7 @@ async function carrySettings(c: Ctx): Promise<{ carried: string[]; already: stri
       actorId: state.grant.user_id,
       label: await emailOf(db, state.grant.user_id),
       via: state.grant.client_name ?? null,
+      signedIn: moverSignIn(state),
       action: DPA_ACTION,
       detail: `version ${r.dpa_version}: ${r.legal_name} (by move from ${from.id}, as accepted there ${r.accepted_at})`.slice(0, 400)
     });

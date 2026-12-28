@@ -175,7 +175,7 @@ export async function startTransferIn(
     throw e;
   }
   const r = await opTransferIn(env, domain, code);
-  const audit = (ok: boolean, detail: string) => recordAudit(env.DB, { companyId: o.companyId, kind: "user", actorId: o.userId, label: o.userEmail, via: "page", action: "domain.transferIn", detail, ok });
+  const audit = (ok: boolean, detail: string) => recordAudit(env.DB, { companyId: o.companyId, kind: "user", actorId: o.userId, label: o.userEmail, via: "page", signedIn: "website", action: "domain.transferIn", detail, ok });
   if (r.error?.code === OP_NOT_SENT) {
     const text = "We can't reach the registrar right now. Nothing was sent: try again in a few minutes.";
     await fail(env, id, text);

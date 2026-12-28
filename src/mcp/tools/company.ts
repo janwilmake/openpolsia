@@ -67,6 +67,7 @@ import { companyPath } from "../../platform/company-path";
 import { switchedOff } from "../../platform/subprocessor-list";
 import { phoneOffForCustomerData } from "../../capabilities/phone/phone";
 import { invitedFor } from "../../platform/invite-why";
+import { signInOfGrant } from "../../platform/audit";
 import { MAX_NESTING, checkPlacement, savePlacement } from "../../platform/company-tree";
 
 /** The site the founder's agent came through (firmkit.ai or openpolsia.com:
@@ -451,7 +452,7 @@ export function companyInfoTools(ctx: ToolContext) {
         if (forwardMail !== undefined) {
           if ([name, slug, description, postalAddress, identity, clear, accountSecrets, customerData, signupMail, dpa, oldForms, parent, oneLiner, stage, kpis].some((v) => v !== undefined)) return { error: "Give forwardMail alone." };
           if ((ctx.mcp?.role ?? "owner") !== "owner") return { error: "Only the company's owner changes this: it is their mailbox." };
-          const out = await setOwnerMail(ctx.db, ctx.companyId, forwardMail, { kind: "mcp", userId: ctx.mcp?.userId ?? null, label: ctx.mcp?.actor ?? null, via: "mcp" });
+          const out = await setOwnerMail(ctx.db, ctx.companyId, forwardMail, { kind: "mcp", userId: ctx.mcp?.userId ?? null, label: ctx.mcp?.actor ?? null, via: "mcp", signedIn: await signInOfGrant(ctx.db, ctx.mcp?.grantId) });
           return "error" in out ? out : { updated: true, forwardMail: out.on, to: out.to, note: out.on ? "What people write to the company also goes to this address; automated mail and newsletters stay in listMail only." : "New emails only arrive in listMail." };
         }
         // The DPA accepted for the business (company-dpa.ts): alone
@@ -462,7 +463,7 @@ export function companyInfoTools(ctx: ToolContext) {
           const input = dpaInput(dpa);
           if ("error" in input) return input;
           if (!ctx.env) return { error: "Not available here. Accept it on the company's page." };
-          const out = await acceptDpa(ctx.env, ctx.companyId, input, { kind: "mcp", userId: ctx.mcp?.userId ?? "", label: ctx.mcp?.actor ?? null, via: "mcp" });
+          const out = await acceptDpa(ctx.env, ctx.companyId, input, { kind: "mcp", userId: ctx.mcp?.userId ?? "", label: ctx.mcp?.actor ?? null, via: "mcp", signedIn: await signInOfGrant(ctx.db, ctx.mcp?.grantId) });
           if ("error" in out) return out;
           return { updated: true, dpa: { accepted: true, legalName: out.legalName, version: out.version, at: out.acceptedAt, copy: platformOrigin(ctx) + dpaPath({ slug: ctx.companySlug || ctx.companyId }) }, note: "The copy opens for the company's team, signed in; it prints to PDF." };
         }
@@ -471,7 +472,7 @@ export function companyInfoTools(ctx: ToolContext) {
           if ([name, slug, description, postalAddress, identity, clear, accountSecrets, parent, oneLiner, stage, kpis].some((v) => v !== undefined)) return { error: "Give customerData alone." };
           const role = ctx.mcp?.role ?? "owner";
           if (role !== "owner" && role !== "admin") return { error: "Only the company's owner and admins change this." };
-          const out = await setCustomerData(ctx.db, ctx.companyId, customerData, { kind: "mcp", userId: ctx.mcp?.userId ?? "", label: ctx.mcp?.actor ?? null, via: "mcp" });
+          const out = await setCustomerData(ctx.db, ctx.companyId, customerData, { kind: "mcp", userId: ctx.mcp?.userId ?? "", label: ctx.mcp?.actor ?? null, via: "mcp", signedIn: await signInOfGrant(ctx.db, ctx.mcp?.grantId) });
           if ("error" in out) return out;
           // Its apps' phone key: replaced at Twilio when it goes on, and
           // given to its apps again only when it is off (apps.ts phoneKey)

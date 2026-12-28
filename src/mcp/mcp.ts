@@ -49,9 +49,10 @@ import { revenueSwitch, revenueUrl } from "../platform/revenue-public";
 import { payersOn } from "../capabilities/payments/payer-of";
 import { reserveDailyLimit } from "../platform/caps";
 import { attestAnswer, attestationMissing } from "../platform/customer-data";
+import { MANAGED_REFUSAL, closedFor, closedTo } from "../platform/ai-access";
 import { burstLimit, isPaidAccount, paidCeiling, payLifts, withinMinute, withoutPayLines } from "../platform/paid-limits";
 import { microsoftOn } from "../platform/types";
-import { EVAL_CLIENT_ID, grantForAccessToken, isBoundGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
+import { grantForAccessToken, isBoundGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
 import { AUTO_ACCOUNT_TOOLS, autoConnectHolds, autoInstructions, autoRefusal, autoRefusesCall, isAutoGrant, ownerHere, sharedLine, socialsShared } from "./auto-connect";
 import { autoConnectForUser } from "../platform/claude-org";
 import { bashSummary } from "./tools/bash";
@@ -67,6 +68,7 @@ import {
   chooseCompany,
   companyChoices,
   companyUsedStatement,
+  findCompany,
   namedCompany,
   findSession,
   noCompanyAnswer,
@@ -99,11 +101,11 @@ import { offerConfirm } from "./confirm-in-chat";
 import { expandPaywall, recordFunnel } from "../platform/paywall";
 import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal } from "../platform/members";
 import { toolRole } from "../platform/tool-roles";
-import { emailOf, recordAudit } from "../platform/audit";
+import { emailOf, recordAudit, signInOf } from "../platform/audit";
 import { inRun, introStep, isRunCall, markRun } from "../platform/founder-intro";
 import { GUARD_STEPS, planAiStep, planFor, planLine, planNext, plansNext, SETUP_MENU, SETUP_MENU_TEXT, SETUP_MENU_TEXT_NO_POSTS, SETUP_NEXT_MEANS, SETUP_PLAN_LINE, SETUP_SOCIALS_TEXT, type PlanRow } from "../platform/setup-plan";
 import { aiStepOf, VOICE_AIS, dashboardPlace, dmLinks, DM_STEPS, firstPostWaits, inTime, localOrdersRead, messagesMade, refreshStep, SEEN_STEPS, setupOf, SETUP_WORDS, stepPastPosts, SOCIAL_ASKS, withMessages, type Setup } from "../platform/founder-step";
-import { CLAUDE_APP_IDS } from "./client-ids";
+import { CLAUDE_APP_IDS, EVAL_CLIENT_ID } from "./client-ids";
 import { IDEAS_TOOL_NAMES } from "../platform/ideas/ideas";
 import { FOUNDER_TOOL_NAMES } from "./mcp-founder-intro";
 import type { Env } from "../platform/types";
@@ -1003,10 +1005,14 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         if (!refused && auto && autoNot(name, callArgs)) refused = { content: [{ type: "text", text: JSON.stringify({ error: autoRefusal(state.company?.name ?? "this company", issuer) }) }], isError: true };
         if (!refused && wrong && !closed) refused = { content: [{ type: "text", text: JSON.stringify({ error: wrong }, null, 1) }], isError: true };
         if (!named && !badRef && (companyTool || name === "members")) choices = await choicesFor(!!session);
-        // The company this chat worked on is gone (deleted, handed over, or
-        // the founder left it): a change without a company argument isn't
+        // The company this chat worked on is gone (deleted, handed over, the
+        // founder left it) or closed to this connection: a change without a company argument isn't
         // made on another company unasked, in any chat that meant it, until
         // a new choice (requestCompany keeps the lost one stored)
+        // All of the founder's companies are closed to this connection
+        // (ai-access.ts): that, not "no company yet"
+        if (!refused && !named && !badRef && !state.company && (companyTool || name === "members") && !ANY_COMPANY_TOOLS.includes(name) && (await closedFor(env.DB, grant)).ids.size)
+          refused = { content: [{ type: "text", text: JSON.stringify({ error: MANAGED_REFUSAL }) }], isError: true };
         const ofLost = resolved.lost && !named && isAuditedCall(name, callArgs);
         // Without a session, in a founder's account with more companies: a
         // read isn't made on one of them unasked either
@@ -1018,7 +1024,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
               {
                 type: "text",
                 text: JSON.stringify(
-                  { error: `Nothing was done: the company this ${session ? "session" : "connection"} worked on is gone (deleted, or the founder is no longer in its team). Pass company (listCompanies) to this call and the next ones.` },
+                  { error: `Nothing was done: the company this ${session ? "session" : "connection"} worked on is gone (deleted, or the founder is no longer in its team) or allows access only through auto-connect. Pass company (listCompanies) to this call and the next ones.` },
                   null,
                   1
                 )
@@ -1055,16 +1061,19 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         // holds customer data needs this connection's tick too, else an app,
         // a repo or a whole company could leave it through another one; and
         // one that takes only its own organisation's AI refuses it the same way
+        // ... also as where another company goes: under it, or with what was bought here
+        if (!refused && ["createCompany", "updateCompany", "deleteCompany"].includes(name)) {
+          for (const ref of [callArgs.parent, callArgs.moveTo]) {
+            const c = typeof ref === "string" && ref ? await findCompany(env.DB, grant.user_id, ref) : null;
+            if (c && (await closedTo(env.DB, grant.id, c.id))) refused = { content: [{ type: "text", text: JSON.stringify({ error: MANAGED_REFUSAL }) }], isError: true };
+          }
+        }
         if (!refused && !companyTool && name !== "members") {
           const targets: { id: string; name: string }[] = [];
-          for (const k of ["company", "from", "to", "replace"]) {
-            const ref = (args as Record<string, unknown>)[k];
+          const refs = [...["company", "from", "to", "replace"].map((k) => (args as Record<string, unknown>)[k]), ...(restores ? [String(args.id).slice(COMPANY_TRASH_PREFIX.length)] : [])];
+          for (const ref of refs) {
             const c = typeof ref === "string" && ref ? await namedCompany(env.DB, grant, ref) : null;
             if (c && !targets.some((t) => t.id === c.id)) targets.push(c);
-          }
-          if (restores) {
-            const row = await env.DB.prepare(`SELECT id, name FROM "company" WHERE id = ?`).bind(String(args.id).slice(COMPANY_TRASH_PREFIX.length)).first<{ id: string; name: string }>().catch(() => null);
-            if (row) targets.push(row);
           }
           for (const t of targets) {
             const missing = await attestationMissing(env.DB, grant.id, t.id);
@@ -1322,6 +1331,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
               actorId: grant.user_id,
               label: who ?? (await emailOf(env.DB, grant.user_id)),
               via: grant.client_name,
+              signedIn: signInOf(grant.client_id),
               action: asked.slice(0, 64),
               detail: argsSummary(logArgs(name, askedArgs, answer), asked),
               ok,

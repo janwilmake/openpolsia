@@ -15,7 +15,7 @@ export const attestValid = (attestedAt: string | null | undefined, since: string
 
 /** SQL: company c takes only its own organisation's AI (ai-access.ts), and
  *  connection ?1 isn't one that came in by its route (auto-connect, for c) */
-const MANAGED_SQL = `c.ai_access = 'managed' AND NOT EXISTS (SELECT 1 FROM mcp_grant g WHERE g.id = ?1 AND g.client_id = '${AUTO_CLIENT_ID}' AND g.company_id = c.id)`;
+export const MANAGED_SQL = `c.ai_access = 'managed' AND NOT EXISTS (SELECT 1 FROM mcp_grant g WHERE g.id = ?1 AND g.client_id = '${AUTO_CLIENT_ID}' AND g.company_id = c.id)`;
 
 /** Why this connection may not work on the company now, or null: { managed }
  *  first (the company takes only its own organisation's AI, and this isn't

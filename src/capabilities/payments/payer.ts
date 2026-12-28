@@ -24,7 +24,7 @@
 // A limit that is reached (theirs for the company, their account's, their
 // auto-recharge's monthly most) is no failure: the apps wait, as with an
 // owner's limit.
-import { recordAudit } from "../../platform/audit";
+import { recordAudit, type SignIn } from "../../platform/audit";
 import type { EmailLink } from "../../platform/email-layout";
 import { companyBrand, type Brand } from "../../platform/brand";
 import { reserveDailyLimit } from "../../platform/caps";
@@ -138,14 +138,14 @@ export async function giveRight(env: PayerCtx, o: { companyId: string; ownerId: 
 
 /** The owner takes it back; if they paid, that ends too. false: they
  *  didn't have it (or the caller isn't the owner). */
-export async function takeRight(env: PayerCtx, o: { companyId: string; ownerId: string; userId: string }, now = Date.now()): Promise<boolean> {
+export async function takeRight(env: PayerCtx, o: { companyId: string; ownerId: string; userId: string; signedIn: SignIn }, now = Date.now()): Promise<boolean> {
   const r = await env.DB.prepare(
     `UPDATE company_member SET billing_right = NULL, billing_by = NULL WHERE company_id = ?1 AND user_id = ?2 AND billing_right IS NOT NULL AND EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?1 AND c.user_id = ?3)`
   )
     .bind(o.companyId, o.userId, o.ownerId)
     .run();
   if (!r.meta?.changes) return false;
-  await endPayer(env, o.companyId, "right", { userId: o.userId }, now);
+  await endPayer(env, o.companyId, "right", { userId: o.userId, signedIn: o.signedIn }, now);
   return true;
 }
 
@@ -220,7 +220,7 @@ export async function acceptPayer(env: PayerCtx, o: { companyId: string; user: {
     throw e;
   }
   await told(env, o.companyId, now);
-  await recordAudit(db, { companyId: o.companyId, kind: "user", actorId: o.user.id, label: o.user.email, via: "page", action: "payer.accept" });
+  await recordAudit(db, { companyId: o.companyId, kind: "user", actorId: o.user.id, label: o.user.email, via: "page", signedIn: "website", action: "payer.accept" });
   const c = await db.prepare(`SELECT c.name, u.email FROM "company" c LEFT JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(o.companyId).first<{ name: string; email: string | null }>();
   const page = payerPageUrl(await companyBrand(db, o.companyId), o.companyId);
   await Promise.all([
@@ -244,8 +244,9 @@ export async function setPayerLimit(env: PayerCtx, o: { companyId: string; userI
 
 /** End the company's open arrangement, once (two at once: one does), start
  *  the owner's days where they apply, tell the company, email both. userId:
- *  only if theirs. tell false: the caller is the company's own DO. */
-export async function endPayer(env: PayerCtx, companyId: string, why: PayerEnd, o: { userId?: string; rowId?: string; tell?: boolean } = {}, now = Date.now()): Promise<boolean> {
+ *  only if theirs. tell false: the caller is the company's own DO. signedIn:
+ *  whose session ended it (audit.ts); none: we did (the sweep, a card that failed). */
+export async function endPayer(env: PayerCtx, companyId: string, why: PayerEnd, o: { userId?: string; rowId?: string; tell?: boolean; signedIn?: SignIn } = {}, now = Date.now()): Promise<boolean> {
   if (!(await payerTables(env.DB))) return false;
   const db = env.DB;
   const at = new Date(now).toISOString();
@@ -269,7 +270,7 @@ export async function endPayer(env: PayerCtx, companyId: string, why: PayerEnd, 
   const [done] = await db.batch(stmts);
   if (!done?.meta?.changes) return false;
   if (o.tell !== false) await told(env, companyId, now);
-  await recordAudit(db, { companyId, kind: "user", actorId: why === "owner" || why === "right" ? open.owner_id : open.user_id, via: "page", action: "payer.end", detail: JSON.stringify({ why }) });
+  await recordAudit(db, { companyId, kind: "user", actorId: why === "owner" || why === "right" ? open.owner_id : open.user_id, via: "page", signedIn: o.signedIn ?? "system", action: "payer.end", detail: JSON.stringify({ why }) });
   await emailEnd(env, open.id).catch((e) => console.error("payer: end not emailed", String(e).slice(0, 160)));
   return true;
 }
@@ -331,11 +332,11 @@ async function emailEnd(env: PayerCtx, rowId: string): Promise<void> {
 export async function ownerPays(env: PayerCtx, o: { companyId: string; ownerId: string }, now = Date.now()): Promise<boolean> {
   const db = env.DB;
   if (!(await payerTables(db)) || !(await db.prepare(`SELECT 1 AS x FROM "company" WHERE id = ? AND user_id = ?`).bind(o.companyId, o.ownerId).first())) return false;
-  if (await endPayer(env, o.companyId, "owner", {}, now)) return true;
+  if (await endPayer(env, o.companyId, "owner", { signedIn: "website" }, now)) return true;
   const r = await db.prepare(`DELETE FROM company_payer_grace WHERE company_id = ?`).bind(o.companyId).run();
   if (r.meta?.changes) {
     await tell(env, o.companyId);
-    await recordAudit(db, { companyId: o.companyId, kind: "user", actorId: o.ownerId, via: "page", action: "payer.owner" });
+    await recordAudit(db, { companyId: o.companyId, kind: "user", actorId: o.ownerId, via: "page", signedIn: "website", action: "payer.owner" });
   }
   return true;
 }

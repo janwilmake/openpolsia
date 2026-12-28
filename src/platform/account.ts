@@ -73,6 +73,7 @@ import { MICROS, debitRefund, money, walletNumbers } from "../capabilities/payme
 import { endPayer, paysFor } from "../capabilities/payments/payer";
 import { PAYER_GRACE_DAYS } from "../capabilities/payments/payer-of";
 import { WALLET_REFUND_DELAY_MS, expiryRule, lotsOf, refundableOf } from "../capabilities/payments/credit-lots";
+import { CLOSED_NAME } from "./ai-access-text";
 import { companyDo } from "./company-region";
 import { exportsBucket, filesEverywhere } from "./region-files";
 
@@ -228,7 +229,7 @@ export interface DeletionPlan {
 /** The user's own companies, those in the trash too (company-trash.ts) */
 const OWN = `(SELECT id, name, created_at FROM "company" WHERE user_id = ?1 UNION ALL SELECT company_id, name, deleted_at FROM company_trash WHERE user_id = ?1)`;
 
-export async function deletionPlan(env: Env, userId: string): Promise<DeletionPlan | null> {
+export async function deletionPlan(env: Env, userId: string, closed?: ReadonlySet<string>): Promise<DeletionPlan | null> {
   const db = env.DB;
   const u = await userOf(db, userId);
   if (!u) return null;
@@ -241,7 +242,7 @@ export async function deletionPlan(env: Env, userId: string): Promise<DeletionPl
   );
   const blockers: string[] = [];
   const notices: string[] = [];
-  const nameOf = (id: string) => companies.find((c) => c.id === id)?.name || "a company";
+  const nameOf = (id: string) => closed?.has(id) ? CLOSED_NAME : companies.find((c) => c.id === id)?.name || "a company";
 
   if (adminEmails(env).includes(u.email.toLowerCase())) blockers.push("This is an admin account: take it off ADMIN_EMAILS first.");
   if (env.ADS_SHARED_ACCOUNT_COMPANY && companies.some((c) => c.id === env.ADS_SHARED_ACCOUNT_COMPANY)) blockers.push("You own the company whose ads run on the shared ad accounts: hand it over first.");
@@ -298,7 +299,7 @@ export async function deletionPlan(env: Env, userId: string): Promise<DeletionPl
   // Callers' credit and orders that aren't settled (Open Access), as for one company
   for (const c of companies) {
     const left = await openCreditBlock(env, c.id);
-    if (left) blockers.push(`${c.name}: ${left.replace(/^Not deleted: /, "")}`);
+    if (left) blockers.push(`${nameOf(c.id)}: ${left.replace(/^Not deleted: /, "")}`);
   }
   if (companies.length) notices.push("To keep a company, hand it over to someone first (ask your AI: manageTeam invite with role owner).");
   return { email: u.email, brand, companies, teams, blockers, notices };
@@ -406,7 +407,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
         whatsapp: await by("whatsapp_sender", "", ["signup_nonce", "otp_sealed"]),
         whatsappContacts: await by("whatsapp_window", "ORDER BY last_inbound_at")
       },
-      activity: await by("company_audit", "ORDER BY id"),
+      // signed_in: how that session signed in, as we checked it (audit.ts); via is the name the AI app gave itself
+      activity: (await by("company_audit", "ORDER BY id")).map((r) => ({ ...r, signed_in: r.signed_in ?? "unknown" })),
       // The Claude organisations let in for its people (claude-org.ts)
       autoConnect: await by("claude_org_trust", "ORDER BY created_at", ["set_by", "off_by"]),
       // The DPA accepted for it (company-dpa.ts)
@@ -610,8 +612,10 @@ export async function pruneAccountLinks(env: Env, now = Date.now()): Promise<num
 
 // ---------- The delete link ----------
 
-/** Email the confirm link to the account's own address (never answered to the caller). */
-export async function requestDeleteLink(env: Env, userId: string, origin: string, now = Date.now()): Promise<Answer & { blockers?: string[] }> {
+/** Email the confirm link to the account's own address (never answered to
+ *  the caller). closed: companies the asking connection may not hear of
+ *  (ai-access.ts closedFor): the blockers don't name them. */
+export async function requestDeleteLink(env: Env, userId: string, origin: string, now = Date.now(), closed?: ReadonlySet<string>): Promise<Answer & { blockers?: string[] }> {
   const db = env.DB;
   const u = await userOf(db, userId);
   if (!u || !personal(u)) return { ok: false, error: "This account can't be deleted this way." };
@@ -631,7 +635,7 @@ export async function requestDeleteLink(env: Env, userId: string, origin: string
   });
   // (a link that didn't go out: nobody has it, it ends on its own)
   if (!sent) return { ok: false, error: "The email didn't go out. Try again in a few minutes." };
-  const plan = await deletionPlan(env, userId);
+  const plan = await deletionPlan(env, userId, closed);
   return {
     ok: true,
     email: u.email,
@@ -745,7 +749,7 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     await disconnectTheirAccounts(env, t.id, userId).catch(() => 0);
     // They paid for it: it ends now (booked to their wallet, both told), the
     // owner's days start (payer.ts)
-    await endPayer(env, t.id, "account", { userId });
+    await endPayer(env, t.id, "account", { userId, signedIn: "website" });
     // (auto-connect doesn't bring them back: claude-org.ts)
     await removeFromTeam(db, t.id, userId, { hidden: true });
     await teamShrank(env, t.id);

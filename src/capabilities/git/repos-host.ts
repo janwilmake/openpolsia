@@ -74,7 +74,7 @@
 
 import type { Env } from "../../platform/types";
 import { atLeast, roleOf, type Role } from "../../platform/members";
-import { recordAudit } from "../../platform/audit";
+import { recordAudit, type SignIn } from "../../platform/audit";
 import { b64url, fromB64url, sha256 } from "../../platform/encode";
 import { ALL_BRANDS, brandOf, brandOfHost, faviconResponse } from "../../platform/brand";
 import { LOCAL_SITES_DOMAIN, PLATFORM_DOMAIN } from "../../platform/hosts";
@@ -899,10 +899,10 @@ export async function handleRepoSite(request: Request, env: Env, url: URL, deps:
 
 /** The page's Public switch for the repo of all documents, its name typed,
  *  by an admin or the owner's yes in the chat (confirm-in-chat.ts). */
-export async function makeRepoPublic(env: Env, company: Pick<HostCompany, "id" | "slug">, repo: string, who: RepoViewer): Promise<{ ok: boolean; error?: string }> {
+export async function makeRepoPublic(env: Env, company: Pick<HostCompany, "id" | "slug">, repo: string, who: RepoViewer & { signedIn: SignIn }): Promise<{ ok: boolean; error?: string }> {
   if (!atLeast(await roleOf(env.DB, company.id, who.userId), ACTION_ROLE.public)) return { ok: false, error: "Only the company's admins and owner can do this." };
   const res = await companyDO(env, company)("action/public", true, { name: repo, public: true, confirmName: repo });
-  await recordAudit(env.DB, { companyId: company.id, kind: "user", actorId: who.userId, label: who.email || null, via: "chat", action: "repo.public", detail: JSON.stringify({ repo, public: true }), ok: res.ok });
+  await recordAudit(env.DB, { companyId: company.id, kind: "user", actorId: who.userId, label: who.email || null, via: "chat", signedIn: who.signedIn, action: "repo.public", detail: JSON.stringify({ repo, public: true }), ok: res.ok });
   return res.ok ? { ok: true } : { ok: false, error: String(((await res.json().catch(() => null)) as { error?: string } | null)?.error || "Something went wrong.") };
 }
 
@@ -935,6 +935,7 @@ async function repoAction(request: Request, env: Env, url: URL, deps: RepoSiteDe
     actorId: viewer.userId,
     label: viewer.email || null,
     via: "page",
+    signedIn: "website",
     action: `repo.${action}`,
     detail: JSON.stringify({ repo, ...(action === "public" ? { public: b.public === true } : {}) }),
     ok: res.ok

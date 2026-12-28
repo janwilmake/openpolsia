@@ -33,7 +33,7 @@ import { applyDomainMove, planDomainMove, undoDomainMove, type DomainMovePlan } 
 import { mailMoveText, planMailMove } from "../capabilities/email/mail-move";
 import { EDGE_LIMITS } from "../capabilities/hosting/app-edge";
 import { lockCompany, type CompanyLock } from "../platform/company-lock";
-import { recordAudit, emailOf } from "../platform/audit";
+import { recordAudit, emailOf, type SignIn, signInOf } from "../platform/audit";
 import { normalizeRepoName, repoPageUrl } from "../capabilities/git/repos";
 import { brandOfHost } from "../platform/brand";
 import { APP_DAILY_REQUESTS, MAIN_APP, MAX_APP_BYTES, MAX_FREE_SITE_BYTES, validAppName } from "../capabilities/hosting/apps";
@@ -139,7 +139,7 @@ async function record(c: Ctx, kind: Kind, ok: boolean, what: string) {
   const detail = `${kind} ${c.name}: ${c.from.slug} -> ${c.to.slug}${c.as ? ` as ${c.as}` : ""}${c.also ? ` ${c.also}` : ""}${ok ? "" : " (failed)"}`;
   await Promise.all(
     (c.from.id === c.to.id ? [c.from] : [c.from, c.to]).map(async (co) => {
-      await recordAudit(db, { companyId: co.id, kind: "mcp", actorId: c.state.grant.user_id, label, via: c.state.grant.client_name, action: "move", detail, ok });
+      await recordAudit(db, { companyId: co.id, kind: "mcp", actorId: c.state.grant.user_id, label, via: c.state.grant.client_name, signedIn: moverSignIn(c.state), action: "move", detail, ok });
       if (!ok) return;
       const stub = companyDo(c.env, co.id) as unknown as { mcpAccountNote(what: string, actor?: string): Promise<void> };
       await stub.mcpAccountNote(co.id === c.from.id ? `moved ${what} to ${c.to.name}` : `moved ${what} here from ${c.from.name}`, label || undefined).catch(() => {});
@@ -148,7 +148,9 @@ async function record(c: Ctx, kind: Kind, ok: boolean, what: string) {
 }
 
 /** What a move needs of who asks (an agent's session; deleteCompany's move) */
-export type Mover = Pick<McpState, "origin"> & { grant: Pick<McpState["grant"], "user_id" | "client_name"> };
+export type Mover = Pick<McpState, "origin"> & { grant: Pick<McpState["grant"], "user_id" | "client_name"> & { client_id?: string }; signedIn?: SignIn };
+/** How who asks signed in (audit.ts): given (deleteCompany's move, a job), or by their connection */
+export const moverSignIn = (s: Mover): SignIn | null => s.signedIn ?? (s.grant.client_id ? signInOf(s.grant.client_id) : null);
 
 /** onlyRegistration (deleteCompany's move, never the tool): a bought domain
  *  without its addresses, email and "*" (domain-manage.ts planDomainMove).
@@ -712,6 +714,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
       withDomains,
       userId: c.state.grant.user_id,
       client: c.state.grant.client_name ?? null,
+      signedIn: moverSignIn(c.state),
       targetIncarnation: new Date().toISOString(),
       fromFolder: plan.folder,
       off: plan.off,

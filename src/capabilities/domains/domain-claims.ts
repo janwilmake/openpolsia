@@ -125,7 +125,7 @@ export async function releaseClaims(env: Env, b: Bought, o: { until: string; aga
     for (const [companyId, names] of gone) {
       console.log("claims on a bought domain released", names.size);
       const list = [...names].slice(0, 6).join(", ") + (names.size > 6 ? ` and ${names.size - 6} more` : "");
-      await recordAudit(env.DB, { companyId, kind: "system", action: "domain.released", detail: `${b.domain} was bought by another company, so it was removed here: ${list}.` });
+      await recordAudit(env.DB, { companyId, kind: "system", signedIn: "system", action: "domain.released", detail: `${b.domain} was bought by another company, so it was removed here: ${list}.` });
     }
   }
   return failed || left ? { ok: false, error: failed || "claims on it keep coming" } : { ok: true };

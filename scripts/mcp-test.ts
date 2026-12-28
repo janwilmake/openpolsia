@@ -8546,7 +8546,7 @@ await test("two chats on one connection: createCompany or switchCompany in one n
     JSON.parse((await modern(g.access_token, 3, "tools/call", { name: "writeFile", arguments: { title: "after-loss.md", content: "x", ...args } })).body.result.content[0].text);
   const writtenIn = (id: string) => depsOf(id).sql.exec(`SELECT 1 FROM document WHERE title = 'after-loss.md'`).toArray().length;
   const gone = await writeModern();
-  assert.match(gone.error, /^Nothing was done: the company this connection worked on is gone, and this call names no company/);
+  assert.match(gone.error, /^Nothing was done: the company this connection worked on is gone or allows access only through auto-connect, and this call names no company/);
   assert.deepEqual(gone.companies.map((c: any) => c.id).sort(), ["t1", m.id].sort());
   // One company left: a read works on it, a change waits for the choice
   main.prepare(`DELETE FROM "company" WHERE id = ?`).run(m.id);
@@ -9674,7 +9674,7 @@ await test("pricing v3: a new session starts on the founder's latest used compan
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('uv3', 'uv3', 'slots@example.com', 1, ?, ?)`).run(now, now);
   addCompany("v3a", "uv3", "slot-holder", "Slot Holder", { active: 1, used: "2026-01-01T00:00:00.000Z" });
   addCompany("v3b", "uv3", "latest-used", "Latest Used", { active: 0, used: "2026-11-30T00:00:00.000Z" });
-  assert.equal((await defaultCompany(DB, "uv3"))!.id, "v3b", "the latest used");
+  assert.equal((await defaultCompany(DB, { id: "g", user_id: "uv3" }))!.id, "v3b", "the latest used");
   // initialize: the new session works on v3b
   const g = await rawConnect(await sessionCookie("uv3"), stepClient);
   assert.equal(await workingOn(g.access_token, (await initSession(g.access_token)).sid), "v3b", "a new session");

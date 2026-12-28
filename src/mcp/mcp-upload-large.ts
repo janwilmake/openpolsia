@@ -94,7 +94,7 @@ import { LARGE_STAGING_FOLDER } from "../platform/region-files";
 import { PLATFORM_DOMAIN } from "../platform/hosts";
 import { REVOKED, cleanFolder, deleteLinkStaging, hashOf, isMacFile, linkCaller, onePathAtATime, relPath, sizeText } from "./mcp-upload";
 import { argsSummary, logMcpCall, redactError } from "./mcp";
-import { emailOf, recordAudit } from "../platform/audit";
+import { emailOf, recordAudit, signInOf } from "../platform/audit";
 import { readCapped } from "../platform/net-guard";
 import { sha256Hex } from "../platform/encode";
 
@@ -272,7 +272,7 @@ export async function handleLargeUpload(request: Request, env: Env, ctx: Pick<Ex
     if (action === "done" && Number(counts.saved) > 0) {
       ctx.waitUntil(
         (async () =>
-          recordAudit(env.DB, { companyId: who.owned.id, kind: "mcp", actorId: who.grant.user_id, label: await emailOf(env.DB, who.grant.user_id), via: who.grant.client_name, action: "upload", detail: argsSummary({ folder, large: true, ...counts }), ok: true }))()
+          recordAudit(env.DB, { companyId: who.owned.id, kind: "mcp", actorId: who.grant.user_id, label: await emailOf(env.DB, who.grant.user_id), via: who.grant.client_name, signedIn: signInOf(who.grant.client_id), action: "upload", detail: argsSummary({ folder, large: true, ...counts }), ok: true }))()
       );
     }
   }

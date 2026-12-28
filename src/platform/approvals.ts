@@ -268,7 +268,7 @@ const MEANS: Record<string, string> = {
   owner: "They would own the company, and choose whether you stay as an admin.",
   team: "Admins also change settings, domains, social accounts and the team.",
   less: "They lose an admin's rights here.",
-  aiAccess: "From then on an AI reaches this company only through your Claude organisation: everyone's own AI connection, yours too, is refused here. You or an admin turn it off on the company's page.",
+  aiAccess: "From then on an AI reaches this company only through your Claude organisation: everyone's own AI connection, yours too, is refused here and no longer sees it in its list. You or an admin turn it off on the company's page.",
   autoConnect: "It stays on until you turn it off. Everyone this Claude organisation has, now or later, with an address at that domain joins as a member and sees the documents, email and app data. Admins, and you, keep an admin's rights through it: whoever runs that Claude organisation can act here as any of you. Compare the address with the Issuer URL in Claude's own settings."
 };
 
@@ -451,7 +451,7 @@ async function onePage(request: Request, env: Env, url: URL, user: { id: string;
   // A card: the confirm link's own page and click, from the inbox entry
   if (row.kind === "card" || row.kind === "post") {
     const sent = request.method === "POST" ? await request.clone().text().catch(() => "") : "";
-    const r = await approvalPage(request, env, url, { confirmation: row.id }, { id: user.id, email: user.email, via: "link" }, ctx);
+    const r = await approvalPage(request, env, url, { confirmation: row.id }, { id: user.id, email: user.email, via: "link", signedIn: "website" }, ctx);
     // 200 to a click: decided (anything else says why not, on its page)
     return (request.method === "POST" && r.status === 200 && onward(new URLSearchParams(sent.length <= 2000 ? sent : ""))) || r;
   }
@@ -498,6 +498,7 @@ async function onePage(request: Request, env: Env, url: URL, user: { id: string;
     actorId: user.id,
     label: user.email || null,
     via: "link",
+    signedIn: "website",
     action: `confirmation.${decision}`,
     detail: JSON.stringify({ confirmation: row.id, kind: row.kind, title: row.title.slice(0, 120) }),
     ok: out.ok

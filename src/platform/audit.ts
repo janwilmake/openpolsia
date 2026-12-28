@@ -12,12 +12,40 @@
 // everyone's, a member only their own. Kept AUDIT_DAYS, deleted with the
 // company. Writing never fails the change it records (best effort, logged),
 // and before migration 0085 nothing is written.
+//
+// Each row also has how the session behind it signed in (signed_in, migration
+// 0215; SignIn below): worked out here from the grant (signInOf) or given by
+// the route, never from via, which holds the name an AI app gave itself, so
+// any app can call itself "Claude (auto-connect, acme)". Rows from before it
+// have none (null: shown as unknown, never guessed); before 0215 is applied
+// rows are written and read without it.
+import { AUTO_CLIENT_ID, EVAL_CLIENT_ID, STATIC_CLIENT_ID } from "../mcp/client-ids";
+import { TRIAL_CLIENT_ID } from "../mcp/trial-rules";
 
 export const AUDIT_DAYS = 365;
 /** Rows one "activity" answer shows at most */
 export const ACTIVITY_MAX = 100;
 
 export type AuditActorKind = "mcp" | "user" | "colleague" | "system";
+
+/** How a session signed in: an AI connection by the company's Claude
+ *  organisation, one a person signed in themselves, with a connection token,
+ *  an agent trial's, an eval run's; a person signed in on our website, or in
+ *  one of the company's apps; a link that works without signing in; ourselves
+ *  (a cron, our own admin). */
+export type SignIn = "auto-connect" | "sign-in" | "API token" | "agent trial" | "eval run" | "website" | "app sign-in" | "link, no sign-in" | "system";
+
+const OF_CLIENT: Record<string, SignIn> = { [AUTO_CLIENT_ID]: "auto-connect", [STATIC_CLIENT_ID]: "API token", [TRIAL_CLIENT_ID]: "agent trial", [EVAL_CLIENT_ID]: "eval run" };
+/** An AI connection's, by its grant's client_id. Those four are given by our
+ *  own code only: a client that registers gets a random id or its https
+ *  address (mcp-oauth.ts), so none can take one. */
+export const signInOf = (clientId: string): SignIn => (Object.prototype.hasOwnProperty.call(OF_CLIENT, clientId) ? OF_CLIENT[clientId] : "sign-in");
+
+/** An AI connection's, by its grant's id (null: no such grant, or not read) */
+export async function signInOfGrant(db: D1Database, grantId: string | null | undefined): Promise<SignIn | null> {
+  const g = grantId ? await db.prepare(`SELECT client_id FROM mcp_grant WHERE id = ?`).bind(grantId).first<{ client_id: string }>().catch(() => null) : null;
+  return g ? signInOf(g.client_id) : null;
+}
 
 export interface AuditEntry {
   companyId: string;
@@ -26,8 +54,10 @@ export interface AuditEntry {
   actorId?: string | null;
   /** their email (a colleague: their name) */
   label?: string | null;
-  /** the connection's client name, "link" or "page" */
+  /** the connection's client name (as it calls itself), "link" or "page" */
   via?: string | null;
+  /** how their session signed in, as our server knows it (null: not known) */
+  signedIn: SignIn | null;
   action: string;
   detail?: string | null;
   ok?: boolean;
@@ -37,20 +67,25 @@ export interface AuditEntry {
 /** A query on company_audit before migration 0085 is applied. */
 export const auditMissing = (e: unknown): boolean => /no such table: (main\.)?company_audit/i.test(String((e as Error)?.message ?? e));
 
+/** A query with signed_in before migration 0215 is applied. */
+export const signedInMissing = (e: unknown): boolean => /no such column: \S*signed_in|no column named signed_in/i.test(String((e as Error)?.message ?? e));
+
 const cut = (v: unknown, max: number): string | null => (typeof v === "string" && v ? v.slice(0, max) : null);
 
-/** The INSERT for one entry (for a caller's own batch). */
-export function auditStatement(db: D1Database, e: AuditEntry): D1PreparedStatement {
+/** The INSERT for one entry; signIn false: before migration 0215 */
+function auditStatement(db: D1Database, e: AuditEntry, signIn: boolean): D1PreparedStatement {
   return db
-    .prepare(`INSERT INTO company_audit (at, company_id, actor_kind, actor_id, actor_label, via, action, detail, ok) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .bind(e.at || new Date().toISOString(), e.companyId, e.kind, cut(e.actorId, 100), cut(e.label, 320), cut(e.via, 64), String(e.action).slice(0, 64), cut(e.detail, 400), e.ok === false ? 0 : 1);
+    .prepare(`INSERT INTO company_audit (at, company_id, actor_kind, actor_id, actor_label, via, action, detail, ok${signIn ? ", signed_in" : ""}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?${signIn ? ", ?" : ""})`)
+    .bind(e.at || new Date().toISOString(), e.companyId, e.kind, cut(e.actorId, 100), cut(e.label, 320), cut(e.via, 64), String(e.action).slice(0, 64), cut(e.detail, 400), e.ok === false ? 0 : 1, ...(signIn ? [e.signedIn ?? null] : []));
 }
 
 /** Record one entry; never throws (the change it records already happened). */
 export async function recordAudit(db: D1Database, e: AuditEntry): Promise<void> {
   if (!e.companyId) return;
   try {
-    await auditStatement(db, e).run();
+    await auditStatement(db, e, true)
+      .run()
+      .catch((err) => (signedInMissing(err) ? auditStatement(db, e, false).run() : Promise.reject(err)));
   } catch (err) {
     if (!auditMissing(err)) console.error("audit write failed", e.action, String((err as Error)?.message || err).slice(0, 160));
   }
@@ -66,20 +101,23 @@ export async function emailOf(db: D1Database, userId: string): Promise<string | 
 /** Record a change made through a connection's link or upload (the person
  *  whose connection it is: an upload, a secret pasted, an account
  *  connected); never throws. */
-export async function recordGrantAudit(db: D1Database, grantId: string, e: Omit<AuditEntry, "kind" | "actorId" | "label">): Promise<void> {
+export async function recordGrantAudit(db: D1Database, grantId: string, e: Omit<AuditEntry, "kind" | "actorId" | "label" | "signedIn">): Promise<void> {
   const g = await db
-    .prepare(`SELECT g.user_id, u.email FROM mcp_grant g LEFT JOIN "user" u ON u.id = g.user_id WHERE g.id = ?`)
+    .prepare(`SELECT g.user_id, g.client_id, u.email FROM mcp_grant g LEFT JOIN "user" u ON u.id = g.user_id WHERE g.id = ?`)
     .bind(grantId)
-    .first<{ user_id: string; email: string | null }>()
+    .first<{ user_id: string; client_id: string; email: string | null }>()
     .catch(() => null);
-  await recordAudit(db, { ...e, kind: "mcp", actorId: g?.user_id ?? null, label: g?.email ?? null });
+  await recordAudit(db, { ...e, kind: "mcp", actorId: g?.user_id ?? null, label: g?.email ?? null, signedIn: g ? signInOf(g.client_id) : null });
 }
 
 export interface ActivityRow {
   id: number;
   at: string;
   who: string;
+  /** what the connection calls itself: not checked */
   via: string | null;
+  /** checked by us; null: a row from before we kept it */
+  signedIn: string | null;
   action: string;
   detail: string | null;
   ok: boolean;
@@ -100,16 +138,18 @@ export async function readActivity(
   const actions = (opts.actions ?? []).slice(0, 20).map((a) => a.slice(0, 64));
   if (actions.length) (where.push(`a.action IN (${actions.map(() => "?").join(", ")})`), binds.push(...actions));
   if (opts.okOnly) where.push("a.ok = 1");
-  try {
-    const { results } = await db
+  const read = (signIn: string) =>
+    db
       .prepare(
-        `SELECT a.id, a.at, a.actor_kind, a.actor_label, u.email AS now_email, a.via, a.action, a.detail, a.ok
+        `SELECT a.id, a.at, a.actor_kind, a.actor_label, u.email AS now_email, a.via, ${signIn} AS signed_in, a.action, a.detail, a.ok
            FROM company_audit a LEFT JOIN "user" u ON u.id = a.actor_id
           WHERE ${where.join(" AND ")}
           ORDER BY a.id DESC LIMIT ${limit}`
       )
       .bind(...binds)
-      .all<{ id: number; at: string; actor_kind: string; actor_label: string | null; now_email: string | null; via: string | null; action: string; detail: string | null; ok: number }>();
+      .all<{ id: number; at: string; actor_kind: string; actor_label: string | null; now_email: string | null; via: string | null; signed_in: string | null; action: string; detail: string | null; ok: number }>();
+  try {
+    const { results } = await read("a.signed_in").catch((e) => (signedInMissing(e) ? read("NULL") : Promise.reject(e)));
     return (results ?? []).map((r) => ({
       id: Number(r.id),
       at: r.at,
@@ -120,6 +160,7 @@ export async function readActivity(
             ? r.actor_label || "OpenPolsia"
             : r.actor_label || r.now_email || "someone who left",
       via: r.via,
+      signedIn: r.signed_in,
       action: r.action,
       detail: r.detail,
       ok: r.ok !== 0

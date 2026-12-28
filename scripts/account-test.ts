@@ -673,6 +673,10 @@ await test("links to confirm a registrant's address: in the export without the a
   assert.match(text, /"domainConfirms":\[\{"domain":"nine\.example"/);
   const exported = out.companies.find((c: any) => c.company.id === "c9x").company;
   assert.deepEqual([exported.setup_plan, exported.setup_hidden], ['[{"item":"booking","why":"by phone"}]', '{"ads":"x"}'], "the setup plan in the export");
+  // The activity: how each session signed in, unknown for a row from before migration 0215
+  main.exec(readFileSync(join(ROOT, "migrations/0215_audit_signed_in.sql"), "utf8"));
+  run(`INSERT INTO company_audit (at, company_id, actor_kind, action, signed_in) VALUES (?, 'c9x', 'mcp', 'writeFile', 'auto-connect'), (?, 'c9x', 'mcp', 'writeFile', NULL)`, nowIso, nowIso);
+  assert.deepEqual(((await buildExport(env, "u9")) as any).companies.find((c: any) => c.company.id === "c9x").activity.map((r: any) => r.signed_in), ["auto-connect", "unknown"]);
   assert.ok(!text.includes("third@party") && !text.includes("two.example") && !text.includes("h9"), text);
   const r = await deleteAccount(env, "u9", () => {});
   assert.equal(r.ok, true, JSON.stringify(r));

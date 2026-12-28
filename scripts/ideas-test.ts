@@ -26,7 +26,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
-import { EVAL_CLIENT_ID } from "../src/mcp/mcp-oauth";
+import { EVAL_CLIENT_ID } from "../src/mcp/client-ids";
 import { buildExport, deleteAccount, accountStripe } from "../src/platform/account";
 import { deleteCompanyEverything } from "../src/platform/companies";
 import { accessSql, insertTransfer } from "../src/platform/members";

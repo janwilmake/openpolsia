@@ -826,7 +826,7 @@ await test("the trash keeps the region: a deleted EU company's object is still i
   resetCompanyRegions();
   assert.equal(await companyRegion(env, "e"), "eu", "in the trash: from its row there");
   assert.ok(f.calls.length > 0 && f.calls.every((c) => c.ns === "eu"), "the trash's calls went to the EU object");
-  const back = await restoreCompany(env, "e", "u1", "test");
+  const back = await restoreCompany(env, "e", "u1", { via: "test", signedIn: "system" });
   assert.ok(!("error" in back), JSON.stringify(back));
   assert.equal((w.db.prepare(`SELECT region FROM "company" WHERE id = 'e'`).get() as any).region, "eu");
   assert.ok(f.calls.every((c) => c.ns === "eu"));

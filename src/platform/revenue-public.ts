@@ -110,7 +110,7 @@ export async function setRevenuePublic(db: D1Database, companyId: string, on: bo
     if (missing(e)) return { error: "This setting isn't available yet. Try again later." };
     throw e;
   }
-  await recordAudit(db, { companyId, kind: "user", actorId: who.userId, label: who.label ?? null, via: "page", action: "company.revenuePublic", detail: on ? "on" : "off" });
+  await recordAudit(db, { companyId, kind: "user", actorId: who.userId, label: who.label ?? null, via: "page", signedIn: "website", action: "company.revenuePublic", detail: on ? "on" : "off" });
   return { on };
 }
 

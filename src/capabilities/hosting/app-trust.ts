@@ -262,6 +262,7 @@ export async function judgeOldVersions(db: D1Database, companyId: string, versio
       await recordAudit(db, {
         companyId,
         kind: "system",
+        signedIn: "system",
         action: "app.withheld",
         detail: JSON.stringify({ app: v.app, version: v.id, withheld: v.needs, why: "put live by someone who isn't an admin or the owner", fix: "an admin or the owner re-promotes it to restore them" }).slice(0, 400)
       });

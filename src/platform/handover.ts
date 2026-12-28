@@ -6,6 +6,7 @@ import { refusedBySharing, sharingBlocker } from "../capabilities/payments/strip
 import { forgetCompanyCard } from "../capabilities/payments/company-card";
 import { forgetCompanyIdeas } from "./ideas/forget";
 import { NEW_OWNER_SQL } from "../capabilities/phone/texting-line";
+import { signedInMissing, type SignIn } from "./audit";
 import { PERSON_SQL } from "./claude-org";
 import { movingSql } from "./company-lock";
 import { companyMembersMax } from "./members";
@@ -181,6 +182,8 @@ const HANDOVER_PLAN_SET = `active = 1, activated_at = COALESCE(activated_at, ?3)
 export interface HandoverAudit {
   label: string;
   via: string;
+  /** How their session signed in (audit.ts) */
+  signedIn: SignIn;
   /** Beside from (the old owner) and stays */
   detail: Record<string, unknown>;
 }
@@ -238,6 +241,11 @@ async function handOver(
     if (/no such table/i.test(String((e as Error)?.message ?? e))) return false;
     throw e;
   }));
+  // Before migration 0215 the activity has no signed_in
+  const signIns = !!v.audit && (await db.prepare(`SELECT signed_in FROM company_audit LIMIT 1`).first().then(() => true, (e) => {
+    if (signedInMissing(e)) return false;
+    throw e;
+  }));
   // Before migration 0190 there is no public revenue to turn off
   const revenue = await db.prepare(`SELECT 1 AS x FROM revenue_public LIMIT 1`).first().then(() => true, (e) => {
     if (/no such table/i.test(String((e as Error)?.message ?? e))) return false;
@@ -285,10 +293,10 @@ async function handOver(
       ? [
           db
             .prepare(
-              `INSERT INTO company_audit (at, company_id, actor_kind, actor_id, actor_label, via, action, detail, ok)
-               SELECT ?3, ?2, 'user', ?1, ?7, ?8, 'transfer.accept', ?9, 1 WHERE ${here}`
+              `INSERT INTO company_audit (at, company_id, actor_kind, actor_id, actor_label, via, action, detail, ok${signIns ? ", signed_in" : ""})
+               SELECT ?3, ?2, 'user', ?1, ?7, ?8, 'transfer.accept', ?9, 1${signIns ? ", ?10" : ""} WHERE ${here}`
             )
-            .bind(...params.slice(0, 6), v.audit.label.slice(0, 320), v.audit.via, JSON.stringify({ from: v.fromUser, ...v.audit.detail, stays: v.stays }).slice(0, 400))
+            .bind(...params.slice(0, 6), v.audit.label.slice(0, 320), v.audit.via, JSON.stringify({ from: v.fromUser, ...v.audit.detail, stays: v.stays }).slice(0, 400), ...(signIns ? [v.audit.signedIn] : []))
         ]
       : []),
     bind(way.consume)

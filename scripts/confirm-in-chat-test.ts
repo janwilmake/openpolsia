@@ -31,7 +31,7 @@ import { registerKey } from "../src/capabilities/payments/stripe-connect";
 import { walletStripe } from "../src/capabilities/payments/wallet-stripe";
 import { monthlyStripe } from "../src/capabilities/payments/monthly-topup";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
-import { EVAL_CLIENT_ID } from "../src/mcp/mcp-oauth";
+import { EVAL_CLIENT_ID } from "../src/mcp/client-ids";
 import { TRIAL_CLIENT_ID } from "../src/mcp/trial-rules";
 import { receiveSecret } from "../src/mcp/mcp-secret";
 import { fakeCompany } from "./app-fakes";

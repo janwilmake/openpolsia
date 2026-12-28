@@ -30,7 +30,7 @@
 import { getIdentity } from "./company-identity";
 import dpaPageHTML from "../../public/dpa.html";
 import { DPA_LABEL, dpaVersionOf, type DpaAcceptance, type DpaDetails } from "./company-dpa-text";
-import { recordAudit, type AuditActorKind } from "./audit";
+import { recordAudit, type AuditActorKind, type SignIn } from "./audit";
 import { companyPath } from "./company-path";
 import { brandText, type Brand } from "./brand";
 import { sha256Hex } from "./encode";
@@ -122,7 +122,7 @@ export async function acceptDpa(
   env: Env,
   companyId: string,
   d: DpaDetails,
-  who: { kind: AuditActorKind; userId: string; label?: string | null; via?: string | null },
+  who: { kind: AuditActorKind; userId: string; label?: string | null; via?: string | null; signedIn: SignIn | null },
   now = Date.now()
 ): Promise<DpaAcceptance | { error: string }> {
   const db = env.DB;
@@ -137,7 +137,7 @@ export async function acceptDpa(
     if (isMissing(e)) return { error: "This isn't available yet. Try again later." };
     throw e;
   }
-  await recordAudit(db, { companyId, kind: who.kind, actorId: who.userId, label: who.label ?? null, via: who.via ?? null, action: DPA_ACTION, detail: `version ${t.version}: ${d.legalName}`.slice(0, 400) });
+  await recordAudit(db, { companyId, kind: who.kind, actorId: who.userId, label: who.label ?? null, via: who.via ?? null, signedIn: who.signedIn, action: DPA_ACTION, detail: `version ${t.version}: ${d.legalName}`.slice(0, 400) });
   return { ...d, version: t.version, hash: t.hash, acceptedBy: who.label ?? null, acceptedAt: at };
 }
 

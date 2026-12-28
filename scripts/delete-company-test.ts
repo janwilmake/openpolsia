@@ -679,6 +679,14 @@ await test("a company with phone isn't offered for a number, with why, and refus
   const no = await w.tool({ kind: "phone", name: NUMBER });
   assert.equal(no.error, true);
   assert.match(no.body.error, /^beta has phone already, and two phone accounts don't merge/);
+  // Closed to this connection (ai-access.ts): neither offered nor named, the list's code as it was
+  const code = (await w.list()).code;
+  w.run(`UPDATE "company" SET ai_access = 'managed' WHERE id IN ('c2', 'c3')`);
+  const shut = await w.list();
+  assert.equal(shut.boughtHere.move, undefined);
+  assert.doesNotMatch(JSON.stringify(shut), /Beta|Gamma/);
+  assert.equal(shut.code, code);
+  w.run(`UPDATE "company" SET ai_access = NULL WHERE id IN ('c2', 'c3')`);
   // Nowhere left: only deleting, and how to keep the domain
   await w.account("c3", { sid: sidOf("c"), status: "closed", reason: "admin", number: null });
   const none = (await w.list()).boughtHere;
