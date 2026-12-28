@@ -448,7 +448,7 @@ await test("before it is turned on, the owner reads what stops in this company, 
   // From the data: a live phone's numbers, the object's apps; a paused phone stops nothing more
   const at = new Date().toISOString();
   main.prepare(`INSERT INTO phone_account (company_id, user_id, status, account_sid, created_at, updated_at) VALUES ('ceu', 'u1', 'active', ?, ?, ?)`).run("AC" + "1".repeat(32), at, at);
-  main.prepare(`INSERT INTO phone_number (sid, company_id, number, country, type, monthly_micros, bought_at, paid_until, updated_at) VALUES ('PN1', 'ceu', '+14155550100', 'US', 'local', 1, ?, ?, ?)`).run(at, "2099-01-01", at);
+  main.prepare(`INSERT INTO phone_number (sid, company_id, number, country, type, monthly_micros, created_at, paid_until, updated_at) VALUES ('PN1', 'ceu', '+14155550100', 'US', 'local', 1, ?, ?, ?)`).run(at, "2099-01-01", at);
   assert.deepEqual(await outsideEuStops(env, "ceu"), { numbers: ["+14155550100"], ai: ["helper"], meet: [] });
   main.exec(`UPDATE phone_account SET status = 'suspended', suspend_reason = 'wallet' WHERE company_id = 'ceu'`);
   assert.deepEqual((await outsideEuStops(env, "ceu"))!.numbers, []);

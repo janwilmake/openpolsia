@@ -23,10 +23,6 @@ export interface Env {
    *  every deploy) */
   ARTIFACTS?: Artifacts;
   ARTIFACTS_EU?: Artifacts;
-  /** EU companies whose repos from before are copied to ARTIFACTS_EU by the
-   *  15-minute cron (repo-eu.ts): ids, comma-separated; "*": all; unset or
-   *  empty: none. A Worker secret, not a var: company ids stay out of the repo */
-  REPOS_EU_COPY?: string;
   /** Cloudflare Images: the OpenPolsia images API (see image-transform.ts) */
   IMAGES?: ImagesBinding;
   /** Workers static assets (static/, wrangler.json "assets", the Worker runs

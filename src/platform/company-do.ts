@@ -465,6 +465,20 @@ export class CompanyDO extends DurableObject<Env> {
     await l.revokeAllRepoLinks(this.ctx.storage.sql, repoStore(this.env, this.region()));
   }
 
+  /** Its Git repos from before the EU storage (repo-eu.ts), also of a company
+   *  in the trash: what is outside the EU, move the next one, or delete old
+   *  copies by name. */
+  async reposToEu(companyId: string, step: "state" | "transfer" | "delete-old", names: string[] = []): Promise<unknown> {
+    await this.regionGate();
+    if ((await this.ctx.storage.get("companyId")) !== companyId) return { error: "This step is for another company." };
+    await this.ensureInit(true);
+    const l = await late();
+    const ctx = await this.ownRepoCtx(companyId);
+    if (step === "transfer") return l.transferToEu(ctx);
+    if (step === "delete-old") return l.deleteOldCopies(ctx, names.map(String));
+    return l.outsideState(ctx);
+  }
+
   /** Back, under this slug. Can run again. */
   async trashOff(slug: string): Promise<void> {
     await this.regionGate();

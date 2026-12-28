@@ -15,7 +15,7 @@
 
 An EU company never gets copies near visitors (`APP_COPIES` in KV, `APP_REGION` objects: worldwide), whatever `APP_NEAR` says: its visits always go to its own object (below).
 
-Not in the EU: the old platform D1, a backup since step 3 (Western Europe, deleted by 24 January 2027), Git repos from before the EU storage that aren't copied yet ("Git repos" below), the platform's logs (below), and providers outside the EU for every company, EU ones too. Mail: sent and stored by Resend in the US (decided 24 Dec 2026: mail stays on Resend for every company). Payments: Stripe. Requests are processed wherever Cloudflare receives them. AI models and phone may process or keep data outside the EU; the company's owner can block them (below).
+Not in the EU: the old platform D1, a backup since step 3 (Western Europe, deleted by 24 January 2027), Git repos from before their transfer ("Git repos" below), the platform's logs (below), and providers outside the EU for every company, EU ones too. Mail: sent and stored by Resend in the US (decided 24 Dec 2026: mail stays on Resend for every company). Payments: Stripe. Requests are processed wherever Cloudflare receives them. AI models and phone may process or keep data outside the EU; the company's owner can block them (below).
 
 ## Services outside the EU: they work, and the owner can block them
 
@@ -38,36 +38,40 @@ The founder sees it: the EU mark (`src/platform/pages/eu-mark.ts`) after an EU c
 
 ## Git repos
 
-28 Dec 2026. Cloudflare Artifacts has jurisdictions since 13 August 2026 ([data localization](https://developers.cloudflare.com/artifacts/guides/data-localization/)): a namespace gets `eu` when it is made, for every repo in it, and it can never be changed. So there are two, like the two file buckets: `openpolsia-companies` (ARTIFACTS, no region) and `openpolsia-companies-eu` (ARTIFACTS_EU).
+28 Dec 2026, Jan's decision: every Git repo of an EU company is in the EU, and that is the only place for it. Cloudflare Artifacts has jurisdictions since 13 August 2026 ([data localization](https://developers.cloudflare.com/artifacts/guides/data-localization/)): a namespace gets `eu` when it is made, for every repo in it, and it can never be changed. So there are two, like the two file buckets: `openpolsia-companies` (ARTIFACTS, no region) and `openpolsia-companies-eu` (ARTIFACTS_EU).
 
 **What it covers.** Storage and Artifacts' backend are in the EU. A request to the API or the Git address (a push, a clone, our own commits) can be received at any Cloudflare data centre first; keeping that in the EU too needs Regional Services on a custom domain (Enterprise). So we never say that everything about a repo stays in the EU.
 
 **The trap.** Artifacts makes a missing namespace by itself at its first repo, without a region, for good. `scripts/artifacts-eu.mjs` runs before every deploy and stops it unless the namespace is there and says `eu`.
 
-**Which one a repo is in** is in its own `artifact_name`: `<companyId>--<name>` or `eu:<companyId>--<name>` (a colon can't be in a real name). Rows, the trash, delete_retry, locks, caches and the public clone's tokens carry that name, so each reaches the right place; `repo-store.ts` is the only code that reads the two bindings. The company's region only decides where a new repo is made. Without the EU binding an EU company's repo is refused, never made in the other one.
+**Which one a repo is in** is in its own `artifact_name`: `<companyId>--<name>` or `eu:<companyId>--<name>` (a colon can't be in a real name). Rows, the trash, delete_retry, locks, caches and the public clone's tokens carry that name, so each reaches the right place; `repo-store.ts` is the only code that reads the two bindings. An EU company's repo is made, imported and copied only in the EU; without the binding it is refused. One from before that isn't transferred yet can be read, not committed or pushed to. The founder's yes or no to services outside the EU doesn't matter for repos.
 
-**Repos from before** (`repos.ts copyRepoToEu`, the 15-minute cron `repo-eu.ts`, off until the secret `REPOS_EU_COPY` names company ids or `*`):
+**The transfer** (`repos.ts transferToEu`, `repo-eu.ts`, the admin API `/admin/api/repos-eu`, `scripts/opadmin.sh repos-eu`). Nothing starts by itself. `repos-eu transfer` goes through every EU company, repos in the trash and companies in the trash too, one repo per call, and can run again:
 
-1. Under the repo's lock (no commit runs), and only when no push link works: a write token still active, or a push link that ended less than 15 minutes ago, and it waits for the next run. No link is revoked for it.
-2. The original is read to the end: branches, tags, default branch, number of objects. A ref that is neither a branch nor a tag, over 62 MB packed or over 50,000 objects: not copied, the reason in the log, the repo stays as it was.
-3. One push into the EU, then the copy read back to the end and compared; the original's refs once more. Any difference: the copy is deleted, nothing else changed.
-4. In one step the repo's row points to the EU copy and the old one is in the trash (7 days). Then the old storage's clone links stop: a private clone link has to be made again, the public address goes on by itself. The company's activity says so (`repo.toEu`).
+1. Under the repo's lock, and only when no push link works: a write token still active, or a push link that ended less than 15 minutes ago, and it waits. New push links are refused by then, so a wait is at most a day.
+2. The original is read to the end: branches, tags, default branch, number of objects. A ref that is neither a branch nor a tag, over 62 MB packed or over 50,000 objects: not moved, with the reason; it stays readable and needs work by hand.
+3. One push into the EU, then the copy read back to the end and compared; the original's refs once more. The same hash of a branch or a tag is the same commits. Any difference: the copy is deleted, nothing else changed.
+4. In one step the repo's row (or its trash entry) points to the EU copy and the old one is noted in `repo_old_copy`. Then the old storage's clone links stop.
 
-Not counted against a company's daily limits. The old copy in the trash isn't put back while the repo is there; with the repo itself in the trash it is, and works as before (its way back, 7 days). A new EU repo holds 1 GB at most (Artifacts, repos made from 29 September 2026), one from before 10 GB.
+**The check**, `repos-eu`: starts from the names in the namespace without a region itself, not from our rows. `ready` only when no repo of an EU company is left there, none is unknown and every company answered. Old copies are listed apart, and so are names of companies that are gone.
 
-**The switch above** still covers AI models and phone. A company that said yes is asked nothing again; one that didn't gets its repos back to work as soon as they are copied. When every company's log line says `left: 0`: remove the "repos" service from outside-eu.ts, repo-eu.ts and the secret, and "not copied yet" from the texts.
+**Old copies** never go by themselves. `repos-eu delete-old <file>` deletes the ones in the file, on Jan's yes to that list: not before 7 days, and only while the EU copy answers. One exception: a founder who deletes the repo or the company for good deletes its old copy with it.
 
-**Costs** (Artifacts, paid plan): no price for the EU found. An operation is counted for each copy's create, push, reads and tokens (about 5; 10,000 a month free, then $0.15 per 1,000); storage $0.50 per GB a month after the first GB, double for the 7 days in the trash.
+**Links.** The Artifacts address changes (another namespace in it). The repo's page and the public clone address are ours and stay the same: the proxy asks for the repo's own place. A private clone link from before the transfer stops: make a new one, then `git remote set-url origin <link>` in a clone made with it. No push link is cut off.
+
+**Limits and costs** (Artifacts, paid plan). A repo made from 29 September 2026 holds 1 GB at most, also an EU copy; one from before 10 GB. No price for the EU found. About 5 operations per transfer (10,000 a month free, then $0.15 per 1,000); storage $0.50 per GB a month after the first GB, double while the old copies are there.
 
 **Release**, in this order:
 
 1. The namespace, once, by someone with the account's Cloudflare access and Jan's yes: `cf artifacts namespaces create --namespace openpolsia-companies-eu --jurisdiction eu`; then `npx wrangler artifacts namespaces get openpolsia-companies-eu --json` says `"jurisdiction": "eu"`. Never by making a repo in it.
-2. The deploy, REPOS_EU_COPY not set. From here new repos of EU companies are in the EU.
-3. Proof with a throwaway EU company: createRepo, commitFolder, a push link and a push, a clone, importRepo, public and a public clone, trash and restore, delete. Each `remote` has `/openpolsia-companies-eu/`, and the other namespace has none of its repos. Then a repo from before: one made in a throwaway company before step 2, REPOS_EU_COPY with only its id, and compare a `git clone --mirror` of before and after.
-4. REPOS_EU_COPY with a few ids, then `*`, reading the "repos to the EU" log lines.
-5. The DPA's texts (a new version) and Firmkit's documents.
+2. The code. From here new repos of EU companies are in the EU, and older ones can only be read until step 4: so go on the same day. Before it, make a repo in a throwaway EU company (for step 3).
+3. Proof with that company: `repos-eu transfer <its id>`, and a `git clone --mirror` from before and after compared; then createRepo, commitFolder, a push link and a push, a clone, importRepo, a public clone, trash and restore, delete. Each remote has `/openpolsia-companies-eu/`.
+4. The transfer: `repos-eu transfer`, again a day later for what waited.
+5. The check: `repos-eu` says ready.
+6. The texts (/security, the skill, the consent page; the DPA's as a new version).
+7. After 7 days: the list of old copies to Jan, and on Jan's yes `repos-eu delete-old`. Then `transferToEu`, `repo-eu.ts` and the admin route go.
 
-**The way back**: forward only. Stop copying: remove REPOS_EU_COPY. One repo: as above, from the trash. Never deploy a version from before this one once an EU repo exists: it doesn't know `eu:` names (it refuses them, nothing is lost).
+**The way back**: forward only. Stopping is not starting the next transfer. The old copies stay until step 7, whole, for repair. Never deploy a version from before this one once an EU repo exists: it doesn't know `eu:` names (it refuses them, nothing is lost).
 
 ## Routing
 

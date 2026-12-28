@@ -3,7 +3,7 @@
 // checks run them on fake companies (scripts/company-move-test.ts).
 import type { Env } from "./types";
 import type { CompanyApps } from "../capabilities/hosting/apps";
-import { repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, repoRefs, reposToEu, type RepoCtx } from "../capabilities/git/repos";
+import { repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, repoRefs, type RepoCtx } from "../capabilities/git/repos";
 import { appFilesSize, cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import { copyAppFilesPage } from "../capabilities/files/files-cron";
 import { CompanyTrash } from "./trash";
@@ -329,11 +329,6 @@ async function moveStepOf(d: MoveStepDeps, step: string, a: Record<string, any>)
     // Its branches and tags: whether a repo of the name in the target is this one already
     case "repoRefs":
       return read(await repoRefs(await d.repoCtx(), s(a.name)));
-    // An EU company's repos from before the EU storage (repo-eu.ts)
-    case "reposToEu": {
-      const r = await reposToEu(await d.repoCtx());
-      return { out: r, changed: r.done.some((x) => "copied" in x) };
-    }
     case "repoDrop":
       return wrote(await dropRepoCopy(await d.repoCtx(), s(a.name)));
     default:
