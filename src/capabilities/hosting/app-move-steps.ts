@@ -60,10 +60,14 @@ type RowTable = (typeof ROW_TABLES)[number];
 /** What a move says of a copy left over in the target, which it replaces */
 const LEFT_OVER = (name: string) => `An incomplete copy of "${name}" in the target, left by a move that stopped (it never served), is replaced by this one.`;
 
-/** An object of the app's own class on a runtime that loads 500 rows of it
- *  at once, whatever their size, and rounds whole numbers over 2^53 (a
- *  store runs on one that doesn't: STORE_RUNTIME, app-stores.ts) */
-const olderCopy = (cls: string, v: MoveVersionRow): boolean => cls !== KV_CLASS && cls !== D1_CLASS && Object.hasOwn(STORE_RUNTIME, String(v.runtime || BASELINE_RUNTIME));
+/** The runtime of an object of the app's own class (a store's has every fix
+ *  of a move's copy: STORE_RUNTIME, app-stores.ts), else null */
+const ownRuntime = (cls: string, v: MoveVersionRow): string | null => (cls === KV_CLASS || cls === D1_CLASS ? null : String(v.runtime || BASELINE_RUNTIME));
+/** ... one that loads 500 rows of it at once, whatever their size, and
+ *  rounds whole numbers over 2^53: r44 (not r45) */
+const olderCopy = (cls: string, v: MoveVersionRow): boolean => ownRuntime(cls, v) === "r44";
+/** ... one whose counts read every value (before r46) */
+const slowCounts = (cls: string, v: MoveVersionRow): boolean => Object.hasOwn(STORE_RUNTIME, ownRuntime(cls, v) ?? "");
 
 /** Whether an older runtime's page (its JSON) has a number that may be a
  *  rounded one: in its rows, its rowids or sqlite_sequence. A real number
@@ -347,8 +351,10 @@ export class MoveOutSteps {
     }
     // Its own class on an older runtime: what that can't copy, and what to
     // do first (the app is held, no deploy, until the move is cancelled)
-    if (olderCopy(o.cls, v)) {
-      const first = `Cancel this move, deploy ${name} again${o.env === "production" ? " and put it live" : ""}, then move it: ${o.cls} "${o.name}" (${o.env}) has`;
+    const first = `Cancel this move, deploy ${name} again${o.env === "production" ? " and put it live" : ""}, then move it: ${o.cls} "${o.name}" (${o.env}) has`;
+    if (op === "counts" && isErr(out) && /CPU limit/i.test(out.error) && slowCounts(o.cls, v)) {
+      out = err(`${first} much data, and the app's older runtime reads all of it to check the copy (it stopped at the CPU limit).`);
+    } else if (olderCopy(o.cls, v)) {
       if (isErr(out)) {
         if (/memory limit/i.test(out.error)) out = err(`${first} large rows, and the app's older runtime copies too many at once (it stopped at the memory limit).`);
       } else if (op === "export" && roundedIn(out)) {
@@ -542,8 +548,8 @@ export async function objectRequest(
     const store = storeSandbox(spec);
     const own = importSandbox(store?.code ?? code, spec);
     if (own) ({ code, spec } = own);
-    // (another code than its app's classes': another sandbox)
-    if (own && store) spec = { ...spec, loaderId: `${spec.loaderId}-store` };
+    // (another code than its app's classes', and than another release's: another sandbox)
+    if (own && store) spec = { ...spec, loaderId: `${spec.loaderId}-store-${store.shape}` };
   }
   const req = new Request("https://openpolsia.internal/__openpolsia/move", {
     method: "POST",

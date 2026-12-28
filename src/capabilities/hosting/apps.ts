@@ -235,7 +235,7 @@ import {
   type SaveStep,
   type StepOutcome
 } from "./import-jobs";
-import { MOVE_KIT_COPY, MOVE_KIT_D1_MINOR, MOVE_KIT_INSTALL, MOVE_KIT_WIRING, MOVE_TOKEN_SECRET, moveKitHasMany, moveTokenCommand, moveTokenError } from "./move-kit";
+import { MOVE_TOKEN_SECRET, moveKitHasMany, moveTokenError } from "./move-kit";
 import { importRunnerName, type ImportClaim } from "./app-import-runner";
 import { addTrash, inTrash, trashData, TRASH_DAYS, TRASH_SQL, type Trashed, type TrashHandler } from "../../platform/trash";
 import {
@@ -8895,36 +8895,7 @@ export class CompanyApps {
       }
     }
 
-    if (!input.exportUrl && d1) {
-      return {
-        ...head,
-        order: "This app is deployed. Then: the kit and the token (setup 1-3), the import into preview, promoteApp, the import into production (setup 4), the final delta and the switch (setup 5), the cleanup (setup 6). Cloudflare's own D1 export (wrangler d1 export) isn't needed: the kit reads the database through the old worker's binding.",
-        setup: [
-          `In the old worker's repo: ${MOVE_KIT_INSTALL} (1.${MOVE_KIT_D1_MINOR} or later has the D1 route; or ${MOVE_KIT_COPY}). Wire it in its entry file: ${MOVE_KIT_WIRING} (a class default export: firmkitRoute(request, env) first in its fetch). Nothing in its classes for D1. Its README has the details.`,
-          `The token (this company's id and the old worker's host are in it), made in your shell and never shown, with OLD_HOST replaced by the host exportUrl will name (lower case, e.g. name.account.workers.dev or its own domain): ${moveTokenCommand(companyId)}; then npx wrangler secret put ${MOVE_TOKEN_SECRET} < ~/.firmkit-move-token there, and the same value here with uploadSecretLink {"name": "${MOVE_TOKEN_SECRET}"} (curl -sS -X PUT --data-binary @"$HOME/.firmkit-move-token" '<the link>'). It lasts 2 days and is sent to that host only. One token serves all the worker's D1 databases and Durable Objects.`,
-          "npx wrangler deploy (the old worker; its data stays where it is). Don't open or test the new app here before its first import: tables its code makes then make the import need \"replace\": true.",
-          `importAppData {"from": "d1", "env": "preview", "binding": "${binding}", "exportUrl": "https://<the old worker's host>"}; call again with the answer's cursor until done (pages of about 2 MB). Production: promoteApp first (an import needs the environment's version), then the same with "env": "production". Each D1 binding is its own call.`,
-          `The last changes: setupDomain the domain to this app (move mode: it keeps reaching the old worker until its record changes); deploy the old worker with --var FIRMKIT_FREEZE:1 (and FIRMKIT_FREEZE_PATHS for an app that writes on GET); importAppData again with "onlyChanged": true (copied again only when the database changed); run it once more right before the switch: it should come back unchanged; then switch the record. A database here with data the import didn't bring (or that the app wrote to since) is never replaced unasked: the call fails until you pass "replace": true.`,
-          `After the switch: npm rm firmkit-move and its wiring, the secret there (echo y | npx wrangler secret delete ${MOVE_TOKEN_SECRET}), and manageSecret delete ${MOVE_TOKEN_SECRET} here. The D1 database on Cloudflare stays until you delete it (wrangler d1 delete), once the app here has run a while.`
-        ]
-      };
-    }
-    if (!input.exportUrl) {
-      return {
-        ...head,
-        order: `This app is deployed (a preview deploy goes ahead while the secrets its ${this.settingsName(v)} names are missing; they come with the kit). Then: the kit and the token (setup 1-3), the worker's secrets (secrets), the list of objects (setup 4), the import into preview, promoteApp, the import into production (setup 5), the final delta and the switch (setup 6), the cleanup (setup 7).`,
-        setup: [
-          `In the old worker's repo: ${MOVE_KIT_INSTALL} (or ${MOVE_KIT_COPY}). Wire it in its entry file: ${MOVE_KIT_WIRING} (a class default export: firmkitRoute(request, env) first in its fetch); and firmkitObject(this.ctx, this.env, request) first in the fetch of class ${cls} (add a fetch if it has none). Its README has the details.`,
-          `The token (this company's id and the old worker's host are in it), made in your shell and never shown, with OLD_HOST replaced by the host exportUrl will name (lower case, e.g. name.account.workers.dev or its own domain): ${moveTokenCommand(companyId)}; then npx wrangler secret put ${MOVE_TOKEN_SECRET} < ~/.firmkit-move-token there, and the same value here with uploadSecretLink {"name": "${MOVE_TOKEN_SECRET}"} (curl -sS -X PUT --data-binary @"$HOME/.firmkit-move-token" '<the link>'). It lasts 2 days and is sent to that host only. A second old worker in this company needs its own token (another host): its own file (~/.firmkit-move-token-2), its own secret name here (e.g. ${MOVE_TOKEN_SECRET}_2), and "tokenSecret": "${MOVE_TOKEN_SECRET}_2" in each importAppData call for it; on the old worker the secret is ${MOVE_TOKEN_SECRET} as always.`,
-          "npx wrangler deploy (the old worker; its data stays where it is). Don't open or test the new app here before its first import: what its constructor stores then makes the import need \"replace\": true.",
-          `Before the first import, list the objects with data: importAppData {"from": "durable-object", "binding": "${binding}", "list": true, "accountId": "<32 hex>", "script": "<the old worker's name>"}. It needs a Cloudflare API token with Account > Workers Scripts > Read (secret CLOUDFLARE_IMPORT_TOKEN; a token with only KV or R2 read gets "Authentication error"). The names in the code (idFromName) can miss objects made another way: "objects" alone copies only the names given.`,
-          `importAppData {"from": "durable-object", "env": "preview", "binding": "${binding}", "exportUrl": "https://<the old worker's host>", "objects": ["<name>", ...]} (the names the old code passes to idFromName), or "ids" from the list. Production: promoteApp first (an import needs the environment's version), then the same with "env": "production".`,
-          `The last changes: setupDomain the domain to this app (it waits in move mode and keeps reaching the old worker until its record changes, so it can stay the exportUrl until then); deploy the old worker with --var FIRMKIT_FREEZE:1 (POST, PUT, PATCH and DELETE get 503; skip its crons while set); importAppData again with "onlyChanged": true (only objects whose data changed are copied again); then switch the record. Does the old app write on GET (a GET that creates a user or counts a visit)? Check its code: FIRMKIT_FREEZE:1 doesn't stop those. Also set --var FIRMKIT_FREEZE_PATHS:/path1,/path2 (prefixes frozen for every method, kit 1.1), and don't trust the freeze: run the "onlyChanged" import once more right before the switch; every object should come back unchanged (one copied again: a write got through). An object here that has data the import didn't bring (or that the app wrote to since) is never replaced unasked: that object fails until you pass "replace": true.`,
-          `After the switch: npm rm firmkit-move and its wiring, the secret there (echo y | npx wrangler secret delete ${MOVE_TOKEN_SECRET}: it has no --force), and manageSecret delete ${MOVE_TOKEN_SECRET} (and CLOUDFLARE_IMPORT_TOKEN) here. Deploying the old worker again (to remove the kit, or to restore it): its wrangler config still lists the domain in routes or custom_domains, and a plain wrangler deploy takes the domain back. Deploy it with a config without routes and custom_domains, workers_dev true or false as needed.`
-        ],
-        secrets: `The worker's own secret values move with the kit too: uploadSecretLink {"names": [...]} gives one link per name and the request to send to the old worker's /__firmkit/secrets. Third-party keys: better make new ones at the provider and paste them with uploadSecretLink.`
-      };
-    }
+    if (!input.exportUrl) return { ...head, ...(await late()).importSteps({ binding, companyId, cls: d1 ? null : cls, settings: this.settingsName(v) }) };
     const target = await this.doExportTarget(a, companyId, input.exportUrl, input.tokenSecret);
     if ("error" in target) return target;
     const { base, token, tokenName } = target;

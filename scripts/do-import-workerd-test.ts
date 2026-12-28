@@ -1005,6 +1005,63 @@ export default { async fetch(request, env) {
     // ("Error: database disk image is malformed", no JSON)
     await assert.rejects(sql("full-to", rank1), /Error: dat/);
   });
+  await test("a store of large values is checked without reading them (one request has at most 5 s of CPU): counts, finish and a first export each take under half of one read of its values", async () => {
+    // KV's tables, as a store of 1.1 GB had them that ran out of CPU in its
+    // finish: MB in rows under 2 MB. (OP_BIG_MB=1100,2200 for the full sizes)
+    for (const mb of (process.env.OP_BIG_MB || "400").split(",").map(Number)) {
+      const o = `big${mb}`;
+      await sql(o, "CREATE TABLE kv (key TEXT PRIMARY KEY, value BLOB, metadata TEXT, expiration INTEGER, chunks INTEGER)");
+      // (Every key expires: that number is stored after the value, so it is asked of its index)
+      await sql(o, "CREATE INDEX kv_expiration ON kv (expiration) WHERE expiration IS NOT NULL");
+      await sql(o, "CREATE TABLE kv_chunk (key TEXT, n INTEGER, data BLOB, PRIMARY KEY (key, n))");
+      const [rows, pieces] = [Math.round(mb * 0.84), Math.round(mb * 0.82)];
+      const some = (from: number, to: number) => `WITH RECURSIVE c (i) AS (VALUES (${from}) UNION ALL SELECT i + 1 FROM c WHERE i < ${to})`;
+      for (let i = 1; i <= rows; i += 50) await sql(o, `INSERT INTO kv ${some(i, Math.min(rows, i + 49))} SELECT 'k' || i, randomblob(335500), NULL, 1799999999 + i, 0 FROM c`);
+      for (let i = 1; i <= pieces; i += 50) await sql(o, `INSERT INTO kv_chunk ${some(i, Math.min(pieces, i + 49))} SELECT 'k' || i, 0, randomblob(878500) FROM c`);
+      const fastest = async (fn: () => Promise<any>) => {
+        let ms = Infinity, out: any;
+        for (let i = 0; i < 5; i++) {
+          const at = performance.now();
+          out = await fn();
+          ms = Math.min(ms, performance.now() - at);
+        }
+        return { ms, out };
+      };
+      const read = await fastest(() => sql(o, "SELECT (SELECT SUM(length(CAST(key AS BLOB)) + length(CAST(value AS BLOB)) + length(CAST(expiration AS BLOB)) + length(CAST(chunks AS BLOB))) FROM kv) AS a, (SELECT SUM(length(CAST(key AS BLOB)) + length(CAST(n AS BLOB)) + length(CAST(data AS BLOB))) FROM kv_chunk) AS b"));
+      const ops = {
+        counts: await fastest(() => call(o, "op", { op: MOVE_COUNTS_OP, body: {} })),
+        finish: await fastest(() => op(o, { phase: "finish", others: [], seq: [] })),
+        export: await fastest(() => call(o, "op", { op: MOVE_EXPORT_OP, body: { cursor: null } }))
+      };
+      console.log(`     ${mb} MB: one read ${read.ms.toFixed(0)} ms, ${Object.entries(ops).map(([k, x]) => `${k} ${x.ms.toFixed(0)} ms`).join(", ")}`);
+      // The same sizes as from reading them
+      const { a, b } = read.out.rows[0];
+      for (const k of ["counts", "finish"] as const) {
+        const t = ops[k].out.tables;
+        assert.deepEqual([t.kv.rows, t.kv.bytes, t.kv_chunk.rows, t.kv_chunk.bytes], [rows, a + 16 * rows, pieces, b + 16 * pieces], k);
+      }
+      for (const [k, x] of Object.entries(ops)) assert.ok(x.ms < read.ms / 2, `${k} of ${mb} MB: ${x.ms.toFixed(1)} ms, one read of its values ${read.ms.toFixed(1)} ms`);
+    }
+  });
+
+  await test("the size of any value without reading it is what reading it gives: numbers, text with NUL and outside UTF-8, blobs, NULL, in every kind of column", async () => {
+    const types = ["", "INTEGER", "REAL", "TEXT", "BLOB", "NUMERIC"];
+    const values = ["NULL", "0", "-1", "9007199254740993", "-9223372036854775808", "1.0", "0.1", "1e300", "-1.5e-9", "9e999", "1.0e15", "12345678901234567890", "''", "'a'", "'é😀'", "'12'", "'1.50'", "'a' || char(0) || 'b'", "CAST(x'ff00fe' AS TEXT)", "x''", "x'0001ff'", "zeroblob(100000)", "hex(zeroblob(100000))", "CAST(randomblob(70000) AS TEXT)"];
+    // Once more with an index on each: a partial one, a whole one, one of two columns
+    const indexes = types.map((_, i) => `CREATE INDEX i${i} ON o (c${i}${i % 3 === 2 ? ", id" : ""})${i % 3 === 0 ? ` WHERE c${i} IS NOT NULL` : i === 4 ? " WHERE id > 3" : ""}`);
+    for (const [t, wr, idx] of [["odd", false, []], ["odd_wr", true, []], ["odd_i", false, indexes], ["odd_wr_i", true, indexes]] as [string, boolean, string[]][]) {
+      await sql(t, `CREATE TABLE o (id INT NOT NULL${types.map((x, i) => `, c${i} ${x}`).join("")}${wr ? ", PRIMARY KEY (id)) WITHOUT ROWID" : ")"}`);
+      for (const x of idx) await sql(t, x);
+      for (const [i, v] of values.entries()) await sql(t, `INSERT INTO o VALUES (${i}${types.map(() => ", " + v).join("")})`);
+      const cols = ["id", ...types.map((_, i) => `c${i}`)];
+      for (const c of cols) assert.deepEqual((await sql(t, `SELECT id, typeof(${c}) AS t FROM o WHERE octet_length(${c}) IS NOT length(CAST(${c} AS BLOB))`)).rows, [], `${t}.${c}`);
+      // As r45 counts them: each value read
+      const big = (c: string) => `CASE WHEN ${c} NOT BETWEEN -9007199254740991 AND 9007199254740991 AND typeof(${c}) = 'integer' THEN (${c} % 1000003) * (${c} % 1000003) % 1000003 ELSE 0 END`;
+      const read = (await sql(t, `SELECT COUNT(*) AS rows, SUM(${cols.filter((c) => !["c2", "c3"].includes(c)).map(big).join(" + ")}) AS ints, SUM(16 + ${cols.map((c) => `COALESCE(length(CAST(${c} AS BLOB)), 0)`).join(" + ")}) AS bytes FROM o NOT INDEXED`)).rows[0];
+      assert.ok(read.ints > 0);
+      assert.deepEqual((await call(t, "op", { op: MOVE_COUNTS_OP, body: {} })).tables.o, read, t);
+    }
+  });
 } finally {
   await mf.dispose();
 }

@@ -45,10 +45,12 @@ export interface RuntimeRegistry {
 // BEGIN FROZEN (scripts/runtime-freeze.mjs writes this block)
 import * as r44 from "./r44.js";
 import * as r45 from "./r45.js";
-export const FROZEN: Record<string, RuntimeBuild> = { r44, r45 };
+import * as r46 from "./r46.js";
+export const FROZEN: Record<string, RuntimeBuild> = { r44, r45, r46 };
 export const FROZEN_SHA256: Record<string, string> = {
   r44: "3d0805d18f6f0cdea5cd04822f689822bf6279e1aada74064ad6ce1f53f9d8f3",
-  r45: "67926843eb68165d8b0dc076c23b49b74746bcd9b7f2aa05e8e30a813c0f1381"
+  r45: "67926843eb68165d8b0dc076c23b49b74746bcd9b7f2aa05e8e30a813c0f1381",
+  r46: "f3f18de6038c6b5e242d68ae794441311324ff43cfa7b19054f6ccb52eb1d328"
 };
 // END FROZEN
 

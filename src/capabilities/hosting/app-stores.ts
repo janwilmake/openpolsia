@@ -15,10 +15,11 @@ import { runtimeOf } from "./app-timing";
 import { RUNTIMES, sandboxShapeParts } from "./runtimes/index";
 
 /** Runtimes whose stores run as another's: the same KV_CLASS and D1_CLASS,
- *  and a fix in what OpenPolsia does with the object. r45 copies a store with
- *  large rows without running out of memory (a company move); nothing else
- *  in it differs from r44. Only while that is so (app-stores-workerd-test). */
-export const STORE_RUNTIME: Record<string, string> = { r44: "r45" };
+ *  and a fix in what OpenPolsia does with the object: a company move copies
+ *  a store with large rows without running out of memory (r45), and checks
+ *  the copy without reading every value again (r46: at 1 GB that took more
+ *  CPU time than one request may have). Nothing else differs from r44. Only while that is so (app-stores-workerd-test). */
+export const STORE_RUNTIME: Record<string, string> = { r44: "r46", r45: "r46" };
 
 /** The app's entry, for the wrapper's import: nothing */
 const ENTRY = "index.js";
@@ -26,7 +27,7 @@ const built = new Map<string, { code: SandboxCode; shape: string }>();
 
 /** The sandbox for this object, or null: the app's own. The id has all that
  *  shapes the code and what its env says of the app, nothing of a version. */
-export function storeSandbox(spec: HostSpec): { id: string; code: SandboxCode } | null {
+export function storeSandbox(spec: HostSpec): { id: string; code: SandboxCode; shape: string } | null {
   if (spec.cls !== KV_CLASS && spec.cls !== D1_CLASS) return null;
   const pinned = runtimeOf(spec.loaderId);
   const runtime = STORE_RUNTIME[pinned] ?? pinned;
@@ -40,7 +41,7 @@ export function storeSandbox(spec: HostSpec): { id: string; code: SandboxCode } 
     built.set(key, b);
   }
   const cpu = spec.cpuMs ? `:cpu${spec.cpuMs}` : "";
-  return { id: [spec.companyId, spec.app, spec.env, "stores", spec.key, spec.incarnation, spec.tier, runtime, b.shape].join(":") + cpu, code: b.code };
+  return { id: [spec.companyId, spec.app, spec.env, "stores", spec.key, spec.incarnation, spec.tier, runtime, b.shape].join(":") + cpu, ...b };
 }
 
 function storeCode(runtime: string, tier: Tier, classes: string[]): SandboxCode {

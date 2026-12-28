@@ -53,7 +53,7 @@ import { fakeCompany } from "./app-fakes";
 import "../src/late-part";
 import { MOVE_LIMITS, MoveOut } from "../src/capabilities/hosting/app-move";
 import { MOVE_JOB_LIMITS, MOVE_JOB_TRIED_RETRIES, checksAhead, freezeMovedAlarm, moveJobEstimate, moveJobMinutesLeft, moveGroupStatus, moveJobTick, moveJobView, passingError, readOnlyMsOf, readOnlyOpen } from "../src/capabilities/hosting/app-move-job";
-import { MOVE_EXPORT_OP, OP_HEADER } from "../src/capabilities/hosting/runtime-api";
+import { MOVE_COUNTS_OP, MOVE_EXPORT_OP, OP_HEADER } from "../src/capabilities/hosting/runtime-api";
 import { runMoveTool, MOVE_SWITCH, countsDiffer } from "../src/mcp/mcp-move";
 import { applyHits, ensureAnalytics } from "../src/capabilities/analytics/analytics";
 import { analyticsSummary } from "../src/capabilities/analytics/analytics-summary";
@@ -4419,6 +4419,13 @@ await test("a background move of an app's own class: whole numbers over 2^53 tha
     cell = "9007199254740992";
     assert.equal((await w.move({ name: "big" })).body.resumed, true);
     assert.doesNotMatch(await stopped(), /2\^53/, "(another text than the original's: the counts say so)");
+    // r45 gives a whole number that large as a text: a real one is no reason to stop
+    c1.sql.exec("UPDATE app_version SET runtime = 'r45' WHERE app = 'big'");
+    c1.apps.changed();
+    await w.req("c1", "big", "/all?n=0");
+    cell = 9007199254740992;
+    assert.equal((await w.move({ name: "big" })).body.resumed, true);
+    assert.doesNotMatch(await stopped(), /2\^53/);
   } finally {
     MOVE_LIMITS.objects = objects;
     restore();
@@ -4445,6 +4452,7 @@ await test("a background move whose old object stops on an export page (its CPU 
     Object.assign(MOVE_LIMITS, { pageBytes: 800_000, minPageBytes: 10_000 });
     let most = Infinity;
     let limit = "Worker exceeded CPU time limit.";
+    let stopCounts = false;
     const asked: number[] = [];
     const patch = async () => {
       if (!mainKey(c1)) await w.req("c1", "big", "/all?n=0");
@@ -4453,6 +4461,7 @@ await test("a background move whose old object stops on an export page (its CPU 
       const own = inst.fetch.bind(inst);
       inst.__stops = true;
       inst.fetch = async (r: Request) => {
+        if (stopCounts && r.headers.get(OP_HEADER) === MOVE_COUNTS_OP) throw new Error(limit);
         if (r.headers.get(OP_HEADER) === MOVE_EXPORT_OP) {
           const b = await r.clone().json();
           if (b.cursor) asked.push(b.maxBytes);
@@ -4488,6 +4497,21 @@ await test("a background move whose old object stops on an export page (its CPU 
     assert.equal(await first(), undefined);
     c1.sql.exec("UPDATE app_object SET bytes = ? WHERE app = 'big' AND cls = 'App'", 70 * 1048576);
     assert.match(String(await first()), /^Deploy big again before the move and put it live: App "main" \(production, 70 MB\) on its older runtime/);
+    // r45 copies large rows, but reads every value to count them: when that
+    // stops by its CPU, the job says what helps
+    c1.sql.exec("UPDATE app_version SET runtime = 'r45' WHERE app = 'big'");
+    c1.apps.changed();
+    assert.equal(await first(), undefined);
+    [most, limit, stopCounts] = [50_000, "Worker exceeded CPU time limit.", true];
+    await w.req("c1", "big", "/all?n=0");
+    await patch();
+    assert.equal((await w.move({ name: "big" })).body.started, true);
+    const counting = await runJob(w, { between: patch });
+    assert.equal(counting.job.status, "paused", counting.job.last_error);
+    assert.match(counting.job.last_error, /^Cancel this move, deploy big again and put it live, then move it: App "main" \(production\) has much data, .* CPU limit\)\.$/);
+    assert.equal((await w.move({ name: "big", cancel: true })).error, false);
+    assert.equal((await runJob(w)).job.status, "cancelled");
+    stopCounts = false;
     const again = (await c1.apps.deploy({ name: "big", goLive: true }, "acme")) as any;
     assert.deepEqual([again.error, again.unchanged], [undefined, undefined], "the same code, on the current runtime");
     assert.equal(await first(), undefined);
