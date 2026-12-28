@@ -286,7 +286,7 @@ await test("a company that holds customer data: nothing of it for someone signed
     const creds = await credsFor(OWNER);
     const out = (await runAppCompany(c.deps, { app: "admin", env: "production", creds, op: "listFiles", args: [] })) as any;
     assert.equal(out.status, 403);
-    assert.match(out.error, /holds customer data/);
+    assert.match(out.error, /only uses providers with a data processing agreement/);
     const agentPass = await passFor(OWNER, { kind: "a", method: "POST" });
     assert.equal((await ask("listFiles", [], { pass: null, agentPass })).status, 200, "the founder's AI");
     // The switch unread: not decided on a guess
