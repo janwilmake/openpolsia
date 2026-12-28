@@ -338,7 +338,7 @@ await test("off (EMA_FROM empty, not a time, or later): not advertised, not take
   assert.doesNotMatch(await (await call(`${ORIGIN}/dashboard/acme-care`, { headers: { cookie: await sessionCookie("u1") } })).text(), /Claude team/);
   assert.doesNotMatch(await (await call(`${ORIGIN}/docs`)).text(), /claude-team/);
   const vars = JSON.parse(readFileSync(join(ROOT, "wrangler.json"), "utf8")).env.prod.vars;
-  // For every company (Jan, 28 Dec 2026)
+  // For every company; back to some: their ids
   assert.deepEqual([vars.EMA_FROM, vars.EMA_COMPANIES], ["2026-12-21T00:00:00Z", "*"]);
 });
 

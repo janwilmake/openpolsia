@@ -100,7 +100,7 @@ Read on 16 December 2026: [Claude's docs][claude], the [MCP extension][mcp] (202
 5. For everyone: `EMA_COMPANIES` `*`, one deploy. `/docs`, `/security` and `llms.txt` say it only then, and stop when it is off. `/for/teams`, `/claude` and `/claude-cowork` name it always and link that how-to.
 6. "Only our organisation's AI": apply `migrations/0187_ai_access.sql` before the deploy that has it (the check for selling through the owner's own Stripe account reads its column).
 7. How sessions signed in: apply `migrations/0215_audit_signed_in.sql`. Before it the activity is written and read as it was, so the order doesn't matter; rows written before it stay unknown.
-8. Off in a hurry: empty `EMA_FROM` or `EMA_COMPANIES` and deploy (back to one company: its id). Every token by it stops at the next call. Off for more than 72 hours, every company has to turn it on again: nobody looked at their DNS meanwhile. A company with "Only our organisation's AI" on reaches no AI meanwhile, until its owner or an admin turns that off on its page.
+8. Off in a hurry: empty `EMA_FROM` or `EMA_COMPANIES` and deploy (for some companies only: their ids). Every token by it stops at the next call. Off for more than 72 hours, every company has to turn it on again: nobody looked at their DNS meanwhile. A company with "Only our organisation's AI" on reaches no AI meanwhile, until its owner or an admin turns that off on its page.
 
 [claude]: https://claude.com/docs/connectors/building/enterprise-managed-auth
 [mcp]: https://github.com/modelcontextprotocol/ext-auth/blob/main/specification/stable/enterprise-managed-authorization/2026-07-28/enterprise-managed-authorization.mdx
