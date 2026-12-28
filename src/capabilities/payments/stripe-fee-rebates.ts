@@ -744,14 +744,15 @@ export async function runFeeRebates(env: Env, nowMs = Date.now(), limits = REBAT
         .bind(m, iso(monthRange(m).end * 1000 + limits.graceMs), mode)
         .run();
       // ... and per company that sold through its founder's account that
-      // month, or had a link there (deleted since, too: the fee is the founder's)
+      // month, or had a link there (deleted since, too: the fee is the founder's;
+      // moved: the company its sales moved to)
       if (mode !== "live") continue;
       await sharedRead(
         () =>
           env.DB.prepare(
             `INSERT INTO stripe_fee_month (company_id, mode, month, state, due_at)
              SELECT company_id, 'live', ?1, 'due', ?2 FROM stripe_shared_link WHERE link_id IS NOT NULL AND created_at < ?3 AND (off_at IS NULL OR off_at >= ?4)
-             UNION SELECT company_id, 'live', ?1, 'due', ?2 FROM stripe_shared_company WHERE confirmed_at < ?3 AND (ended_at IS NULL OR ended_at >= ?4)
+             UNION SELECT company_id, 'live', ?1, 'due', ?2 FROM stripe_shared_company WHERE moved_to IS NULL AND confirmed_at < ?3 AND (ended_at IS NULL OR ended_at >= ?4)
              ON CONFLICT(company_id, mode, month) DO NOTHING`
           )
             .bind(m, iso(monthRange(m).end * 1000 + limits.graceMs), iso(monthRange(m).end * 1000), iso(monthRange(m).start * 1000))
