@@ -54,6 +54,18 @@ export class RepoStore implements RepoStorage {
     const [ns, own] = this.at(name);
     return ns.delete(own);
   }
+  /** Every name in the namespace without a region, every company's (repo-eu.ts) */
+  async namesOutsideEu(): Promise<string[]> {
+    const ns = this.at("")[0];
+    const names: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await ns.list({ limit: 200, ...(cursor ? { cursor } : {}) });
+      names.push(...page.repos.map((r) => r.name));
+      cursor = page.cursor;
+    } while (cursor);
+    return names;
+  }
 }
 
 /** The store of a company in this region (null or undefined: no region).
@@ -70,6 +82,9 @@ export const storageName = (store: RepoStorage | undefined, companyId: string, n
 /** Is this artifact_name this company's repo of that name, in either place? */
 export const isStorageOf = (artifactName: string, companyId: string, name: string): boolean => artifactName === `${companyId}--${name}` || artifactName === `${EU}${companyId}--${name}`;
 
-/** Where an EU company's repo that isn't in the EU yet is copied to
- *  (repos.ts copyRepoToEu); null: it is there, or the company isn't */
+/** Where an EU company's repo that isn't in the EU yet goes
+ *  (repos.ts transferToEu); null: it is there, or the company isn't */
 export const euNameFor = (store: RepoStorage | undefined, artifactName: string): string | null => (regionOf(store) === "eu" && !storedInEu(artifactName) ? EU + artifactName : null);
+
+/** ... and where one that is there now was before; null: not in the EU */
+export const oldNameFor = (artifactName: string): string | null => (storedInEu(artifactName) ? artifactName.slice(EU.length) : null);

@@ -4,7 +4,7 @@
 // Covered: each service refused in an EU company without the founder's yes,
 // the answer naming what leaves and to whom, with the link: apps' AI (a
 // Workers AI model too), phone (turning it on, buying a number, WhatsApp),
-// Git repos (createRepo, importRepo, commitFolder, push links); allowed after
+// Git repos not asked about; the others allowed after
 // the yes; other companies unchanged (and their switch never read); before
 // migration 0197 (off, can't be turned on); a read that fails (try again,
 // never a guess); the founder's page (signed out, the owner, an admin, a
@@ -26,7 +26,7 @@ import { AiError, reserveAi } from "../src/capabilities/hosting/app-ai";
 import { fakeCompany } from "./app-fakes";
 import { buyNumber, enablePhone } from "../src/capabilities/phone/phone";
 import { startSignup } from "../src/capabilities/phone/whatsapp";
-import { commitFolder, createRepo, importRepo, pushLink, type RepoCtx } from "../src/capabilities/git/repos";
+import { createRepo, type RepoCtx } from "../src/capabilities/git/repos";
 import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { TRASH_SQL } from "../src/platform/trash";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
@@ -126,7 +126,7 @@ await test("an EU company without the yes: each service refused, the answer nami
   }
   assert.match(ai!, /\(AI models\): .*Cloudflare Workers AI, which runs worldwide, or to the model's maker \(Anthropic, OpenAI or Google\) in the US/);
   assert.match(phone!, /\(Phone\): calls, texts, recordings and voicemail go through Twilio, in the US/);
-  assert.match(repos!, /\(Git repos not yet stored in the EU\): .*Cloudflare Artifacts without a region, until we copy it to the EU/);
+  assert.match(repos!, /\(Git repos\): .*Cloudflare Artifacts, not only in the EU/);
 });
 
 await test("the company's brand: the link is on its own site", async () => {
@@ -278,42 +278,19 @@ function repoCtx(companyId: string): RepoCtx & { created: string[] } {
   return { sql: doSql(), db: DB, artifacts, companyId, companySlug: companyId, created };
 }
 
-await test("Git repos: createRepo, importRepo, commitFolder and push links refused in an EU company without the yes, before Artifacts; allowed after; other companies as before", async () => {
+await test("Git repos aren't asked about: an EU company's are only stored in the EU (repo-store.ts), whatever the founder allowed", async () => {
   fresh();
-  const eu = repoCtx("ceu");
-  for (const out of [
-    await createRepo(eu, { name: "site", folder: "apps/site" }),
-    await importRepo(eu, { name: "shop", url: "https://github.com/example/shop" }),
-    await commitFolder(eu, { repo: "site", message: "x" }),
-    await pushLink(eu, { repo: "site" })
-  ]) assert.ok("error" in out && isOutsideEuRefusal(String(out.error)) && /Cloudflare Artifacts/.test(String(out.error)), JSON.stringify(out));
-  assert.deepEqual(eu.created, []);
-  assert.equal([...eu.sql.exec("SELECT COUNT(*) AS n FROM repo")][0].n, 0, "no row taken");
-  // Another company: made as before
-  const us = repoCtx("cus");
-  const made = await createRepo(us, { name: "site", folder: "apps/site" });
-  assert.ok(!("error" in made), JSON.stringify(made));
-  assert.deepEqual(us.created, ["cus--site"]);
-  // After the yes
-  await allow(true);
-  const later = await createRepo(eu, { name: "site", folder: "apps/site" });
-  assert.ok(!("error" in later), JSON.stringify(later));
-  assert.deepEqual(eu.created, ["ceu--site"]);
-  // Off again: no commit, push link or new repo; the repo stays
-  await allow(false);
-  for (const out of [await commitFolder(eu, { repo: "site", message: "x" }), await pushLink(eu, { repo: "site" })]) assert.ok("error" in out && isOutsideEuRefusal(String(out.error)), JSON.stringify(out));
-  assert.equal([...eu.sql.exec("SELECT COUNT(*) AS n FROM repo")][0].n, 1);
-  // Stored in the EU (repo-store.ts): nothing to ask. The one from before still asks
+  const plain = repoCtx("ceu");
   const inEu = repoCtx("ceu");
-  const both = { ...eu, artifacts: repoStore({ ARTIFACTS: eu.artifacts as Artifacts, ARTIFACTS_EU: inEu.artifacts as Artifacts }, "eu") };
-  const own = await createRepo(both, { name: "docs", folder: "docs" });
-  assert.ok(!("error" in own), JSON.stringify(own));
-  assert.deepEqual([eu.created, inEu.created], [["ceu--site"], ["ceu--docs"]]);
-  // (past the gate: this test has no documents)
-  const inside = await commitFolder(both, { repo: "docs", message: "x" }).catch((e) => ({ error: String(e) }));
-  assert.ok(!("error" in inside && isOutsideEuRefusal(String(inside.error))), JSON.stringify(inside));
-  const before = await commitFolder(both, { repo: "site", message: "x" });
-  assert.ok("error" in before && isOutsideEuRefusal(String(before.error)), JSON.stringify(before));
+  const eu = { ...plain, artifacts: repoStore({ ARTIFACTS: plain.artifacts as Artifacts, ARTIFACTS_EU: inEu.artifacts as Artifacts }, "eu") };
+  for (const [on, name] of [[false, "site"], [true, "shop"]] as const) {
+    await allow(on);
+    const made = await createRepo(eu, { name, folder: `apps/${name}` });
+    assert.ok(!("error" in made), JSON.stringify(made));
+  }
+  assert.deepEqual([plain.created, inEu.created], [[], ["ceu--site", "ceu--shop"]]);
+  assert.doesNotMatch(read("src/capabilities/git/repos.ts"), /outsideEuRefusal/);
+  await allow(false);
 });
 
 // ---------- The founder's page ----------
@@ -439,7 +416,7 @@ await test("the company page: one row for an EU company, Allow for the owner, Tu
   const company = (role: string) => ({ id: "ceu", name: "Acme EU", slug: "acme-eu", role, domains: [], parked: [], site: null, appsHost: "acme-eu.openpolsia.app", address: "acme-eu@openpolsia.app", apps: [], repos: [] }) as any;
   const pageOf = (role: string, outsideEu: { on: boolean; at: string | null } | null) => companyPageHTML({ email: "x@example.com", company: company(role), approvals: 0, outsideEu });
   const off = pageOf("owner", { on: false, at: null });
-  assert.match(off, /<div class="card" id="outside-eu"><ul class="rows"><li><span class="name" title="AI models, phone and Git repos not yet stored in the EU">Services outside the EU<\/span><span class="end"><span class="pill off">Off<\/span><a href="\/outside-eu\/ceu">Allow<\/a><\/span><\/li><\/ul><\/div>/);
+  assert.match(off, /<div class="card" id="outside-eu"><ul class="rows"><li><span class="name" title="AI models, phone and Git repos">Services outside the EU<\/span><span class="end"><span class="pill off">Off<\/span><a href="\/outside-eu\/ceu">Allow<\/a><\/span><\/li><\/ul><\/div>/);
   assert.doesNotMatch(pageOf("admin", { on: false, at: null }), /Allow<\/a>/);
   assert.match(pageOf("admin", { on: true, at: now }), /<span class="pill">On<\/span><a href="\/outside-eu\/ceu">Turn off<\/a>/);
   assert.doesNotMatch(pageOf("member", { on: true, at: now }), /Turn off/);
@@ -503,9 +480,6 @@ await test("the gates: readFile's images, meetings, the apps' phone key, an app'
   const meet = read("src/capabilities/meet/meet-events.ts");
   assert.equal(meet.match(/outsideEuRefusalStrict\(db, meeting\.company_id, "ai"\)/g)?.length, 2, "transcript and summary");
   assert.match(read("src/capabilities/hosting/apps.ts"), /async phoneKey\(\)[\s\S]{0,900}!\(await outsideEuState\(this\.o\.env\.DB, companyId\)\)\.on/);
-  const repos = read("src/capabilities/git/repos.ts");
-  assert.match(repos, /export function commitSourceFiles\([\s\S]{0,800}const outside = await outsideEu\(ctx, found\.artifact_name\);/);
-  assert.match(repos, /if \(input\.empty\) \{\s*const made = await makeRepo\(/);
   assert.match(read("src/capabilities/hosting/app-ai.ts"), /const eu = no\.includes\("\/outside-eu\/"\);\s*throw new AiError\(no, eu \? 403 : 402, eu \? "outside_eu" : "budget"\);/);
   // A phone app's env: an unread switch leaves the key out, never stops the build
   assert.match(read("src/capabilities/hosting/apps.ts"), /trusted \? await this\.phoneKey\(\)\.catch\(\(\) => null\) : null/);

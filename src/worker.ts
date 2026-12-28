@@ -80,7 +80,6 @@ import { sweepCompanyTrash } from "./platform/company-trash";
 import { FILES_API_PATH, publicFilesResponse } from "./capabilities/files/files";
 import { sweepFileCleanups, reconcileFileUsage } from "./capabilities/files/files-cron";
 import { runDeleteRetries } from "./platform/delete-retry";
-import { copyReposToEu } from "./capabilities/git/repo-eu";
 import { moveDocFilesCron } from "./capabilities/files/doc-files";
 import { MEET_WEBHOOK_PATH, handleMeetWebhook, meetCron, meetEventDeps } from "./capabilities/meet/meet-events";
 import {
@@ -559,8 +558,6 @@ const worker = {
       ctx.waitUntil(sweepFileCleanups(env).catch((e) => console.log("files cleanup sweep failed", String(e).slice(0, 120))));
       // ... and app databases and repos of deleted companies whose delete failed (delete-retry.ts)
       ctx.waitUntil(runDeleteRetries(env).catch((e) => console.log("delete retries failed", String(e).slice(0, 120))));
-      // EU companies' Git repos from before the EU storage (repo-eu.ts; off until REPOS_EU_COPY names them)
-      ctx.waitUntil(copyReposToEu(env, controller.scheduledTime).then((r) => r.length && console.log("repos to the EU", JSON.stringify(r).slice(0, 1000))).catch((e) => console.log("repos to the EU failed", String(e).slice(0, 120))));
       // ... and large uploads whose session ended: what landed indexed and billed, or deleted (mcp-upload-large.ts)
       ctx.waitUntil(sweepLargeUploads(env).then((n) => n && console.log("large upload sessions closed", n)).catch((e) => console.log("large upload sweep failed", String(e).slice(0, 120))));
       // Stripe took more than the fee on new payments: the owner hears of it (fee.ts)

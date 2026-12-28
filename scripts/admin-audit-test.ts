@@ -78,7 +78,8 @@ for (const [name, start] of [
   ["app users' domains", 'if (path === "/admin/api/app-user-domains" || path === "/admin/api/app-user-domains/off") {'],
   ["orders", 'if (path === "/admin/api/orders/close" && method === "POST") {'],
   ["domains", 'if (path.startsWith("/admin/api/domains/")) {'],
-  ["file index", 'if (path === "/admin/api/file-total/reconcile" && method === "POST") {']
+  ["file index", 'if (path === "/admin/api/file-total/reconcile" && method === "POST") {'],
+  ["Git repos to the EU", 'if (path === "/admin/api/repos-eu" && method === "POST") {']
 ] as const) {
   const b = blocks.find((x) => x.text.startsWith(`  ${start}`));
   assert.ok(b, `${name}: its route`);

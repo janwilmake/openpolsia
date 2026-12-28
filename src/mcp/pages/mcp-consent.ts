@@ -5,7 +5,6 @@
 // passkey check gets the passkey's, by nonce: stepup.ts withPageScript). The consent page itself
 // (/oauth/authorize) is in connect-pages.ts.
 
-import { OUTSIDE_EU_NAMES } from "../../platform/outside-eu";
 import { escapeHtml } from "../../platform/types";
 import { DEFAULT_BRAND, brandText, type Brand } from "../../platform/brand";
 import { MARK } from "../../platform/pages/site-kit";
@@ -400,7 +399,7 @@ export function outsideEuPageHTML(v: { companyName: string; on: boolean; since?:
     return page(
       `${v.companyName}: ${v.done === "on" ? "allowed" : "off"}`,
       `<h1>${v.done === "on" ? "Allowed" : "Turned off"}</h1><p class="muted">${
-        v.done === "on" ? `${OUTSIDE_EU_NAMES} work for ${name} now. Go back to your chat and ask it to try again.` : `${OUTSIDE_EU_NAMES} are off for ${name} again.`
+        v.done === "on" ? `AI models, phone and Git repos work for ${name} now. Go back to your chat and ask it to try again.` : `AI models outside the EU, phone and Git repos are off for ${name} again.`
       }</p>${back}`
     );
   }
