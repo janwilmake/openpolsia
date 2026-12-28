@@ -1873,6 +1873,14 @@ class Run {
         // size). again: only those that aren't go in; a runtime before r45
         // puts in all or none (the counts tell when some are missing)
         const r = await put({ phase: "rows", rows: page.rows, ...(resumed ? { again: true } : {}) });
+        // (A full-text table over external content, ext, takes the same row
+        // twice without an error: a runtime that doesn't answer again gets
+        // the object from its start)
+        const tables = (c.cursor as { tables?: { name: string; ext?: string }[] }).tables ?? [];
+        if (resumed && !isErr(r) && this.parsed(r).again !== true && page.rows.some((x: { table: string }) => tables.some((t) => t.ext && t.name === x.table))) {
+          if (again()) return true;
+          throw new Error(`${c.cls} "${c.name}" (${c.env}): the copy was cut off too often in a full-text table. Cancel this move and start it again.`);
+        }
         if (isErr(r) && !(resumed && /UNIQUE constraint|constraint failed/i.test(r.error))) throw new Error(r.error);
       }
       if (page.kv?.length) this.parsed(await put({ phase: "kv", kv: page.kv }));

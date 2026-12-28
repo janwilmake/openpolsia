@@ -138,7 +138,7 @@ try {
     // 100 x 3 bytes, one of 2 bytes, and 16 a row; the rowids 1 and 2, squared
     const counts = await call("wide", "op", { op: MOVE_COUNTS_OP, body: {} });
     assert.equal(counts.ok, true, JSON.stringify(counts));
-    assert.deepEqual(counts.tables, { wide: { rows: 2, bytes: 334, ints: 5 }, small: { rows: 0, bytes: 0, ints: 0 } });
+    assert.deepEqual(counts.tables, { wide: { rows: 2, bytes: 334, ints: 0 }, small: { rows: 0, bytes: 0, ints: 0 } });
     const b = await call("wide", "backup", { id: "p1", keep: 2, now: Date.now(), maxAgeMs: 1e9, maxBytes: 8e6 });
     assert.equal(b.ok, true, b.error);
     assert.equal(b.out.bytes, 334);
@@ -888,7 +888,79 @@ export default { async fetch(request, env) {
     assert.equal((await ask("cut-to", MOVE_IMPORT_OP, { phase: "rows", rows: full.rows, again: true })).ok, true);
     await same("cut", "cut-to", ["SELECT * FROM t ORDER BY id"]);
   });
+  await test("a page of a full-text table sent again after a step was cut off: every row is indexed once (its integrity-check), and an index that has one twice doesn't pass the finish", async () => {
+    const ask = async (o: string, which: string, body: unknown) => (await call(o, "op", { op: which, body })) as any;
+    const rows = "WITH RECURSIVE c (i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM c WHERE i < 400)";
+    await sql("fcut", "CREATE TABLE t (id INTEGER PRIMARY KEY, b TEXT)");
+    // (Small, negative and over 2^53)
+    await sql("fcut", `INSERT INTO t ${rows} SELECT CASE i % 3 WHEN 0 THEN i WHEN 1 THEN -i ELSE 9007199254740993 + i END, 'word' || i || ' ' || hex(zeroblob(100)) FROM c`);
+    await sql("fcut", "CREATE VIRTUAL TABLE e USING fts5(b, content = 't', content_rowid = 'id')"); // external content
+    await sql("fcut", "INSERT INTO e (rowid, b) SELECT id, b FROM t WHERE id % 5 <> 0"); // some rows of it
+    await sql("fcut", "CREATE VIRTUAL TABLE own USING fts5(b)"); // its own text
+    await sql("fcut", "INSERT INTO own (rowid, b) SELECT id, b FROM t");
+    await sql("fcut", "CREATE VIRTUAL TABLE bare USING fts5(b, columnsize = 0)"); // its own text, no _docsize
+    await sql("fcut", "INSERT INTO bare (rowid, b) SELECT id, b FROM t");
+    const move = async (to: string, how: (page: any, larger: any) => Promise<unknown>) => {
+      let { schema, cursor } = await ask("fcut", MOVE_EXPORT_OP, { cursor: null });
+      await ask(to, MOVE_IMPORT_OP, { phase: "begin" });
+      await ask(to, MOVE_IMPORT_OP, { phase: "tables", tables: schema.tables });
+      while (cursor) {
+        const page = await ask("fcut", MOVE_EXPORT_OP, { cursor, maxBytes: 20_000 });
+        const larger = await ask("fcut", MOVE_EXPORT_OP, { cursor, maxBytes: 40_000 });
+        cursor = (await how(page, larger) as any).cursor;
+      }
+      return ask(to, MOVE_IMPORT_OP, { phase: "finish", others: schema.others, seq: schema.seq });
+    };
+    const put = (to: string, page: any, again?: boolean) => ask(to, MOVE_IMPORT_OP, { phase: "rows", rows: page.rows, ...(again ? { again: true } : {}) });
+    let only = 0;
+    const fin = await move("fcut-to", async (page, larger) => {
+      if (page.rows.length && page.rows.every((x: any) => x.table === "e")) only++;
+      assert.equal((await put("fcut-to", page)).ok, true);
+      // Without again it is refused, as any other table's page
+      if (page.rows.length) assert.match((await put("fcut-to", page)).error, /constraint failed/);
+      // The same, and one that goes further
+      for (const x of [page, larger]) {
+        const out = await put("fcut-to", x, true);
+        assert.deepEqual([out.ok, out.again], [true, true], JSON.stringify(out));
+      }
+      return larger;
+    });
+    assert.ok(only > 0, "pages of its rows alone");
+    const counts = await ask("fcut", MOVE_COUNTS_OP, {});
+    assert.deepEqual(fin.tables, counts.tables);
+    const check = async (o: string, t: string) => sql(o, `INSERT INTO ${t} (${t}) VALUES ('integrity-check')`);
+    for (const t of ["e", "own", "bare"]) await check("fcut-to", t);
+    await same("fcut", "fcut-to", ["e", "own", "bare"].flatMap((t) => [`SELECT CAST(rowid AS TEXT) FROM ${t} WHERE ${t} MATCH 'word7 OR word8 OR word399' ORDER BY rowid`, `SELECT CAST(rowid AS TEXT), bm25(${t}) FROM ${t} WHERE ${t} MATCH 'word8' ORDER BY rowid`]));
+    // An index with rows in it twice, as an older runtime takes them
+    await sql("fcut-to", "INSERT INTO e (rowid, b) SELECT id, b FROM t WHERE id = 3");
+    const seen = await ask("fcut-to", MOVE_IMPORT_OP, { phase: "finish", others: [], seq: null });
+    assert.equal(seen.tables.e.index, "broken", JSON.stringify(seen));
+    assert.equal(seen.tables.own.index, undefined);
+  });
+  await test("an index over all rows of its table: its integrity-check against that table (rank 1) after pages sent again", async () => {
+    const ask = async (o: string, which: string, body: unknown) => (await call(o, "op", { op: which, body })) as any;
+    await sql("full", "CREATE TABLE t (id INTEGER PRIMARY KEY, b TEXT)");
+    await sql("full", "INSERT INTO t WITH RECURSIVE c (i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM c WHERE i < 400) SELECT i, 'word' || i || ' ' || hex(zeroblob(100)) FROM c");
+    await sql("full", "CREATE VIRTUAL TABLE e USING fts5(b, content = 't', content_rowid = 'id')");
+    await sql("full", "INSERT INTO e (rowid, b) SELECT id, b FROM t");
+    let { schema, cursor } = await ask("full", MOVE_EXPORT_OP, { cursor: null });
+    await ask("full-to", MOVE_IMPORT_OP, { phase: "begin" });
+    await ask("full-to", MOVE_IMPORT_OP, { phase: "tables", tables: schema.tables });
+    while (cursor) {
+      const page = await ask("full", MOVE_EXPORT_OP, { cursor, maxBytes: 20_000 });
+      for (const again of [false, true]) assert.equal((await ask("full-to", MOVE_IMPORT_OP, { phase: "rows", rows: page.rows, again })).ok, true);
+      cursor = page.cursor;
+    }
+    assert.deepEqual((await ask("full-to", MOVE_IMPORT_OP, { phase: "finish", others: schema.others, seq: schema.seq })).tables, (await ask("full", MOVE_COUNTS_OP, {})).tables);
+    const rank1 = "INSERT INTO e (e, rank) VALUES ('integrity-check', 1)";
+    await sql("full-to", rank1);
+    // (The check sees one indexed twice)
+    await sql("full-to", "INSERT INTO e (rowid, b) SELECT id, b FROM t WHERE id = 3");
+    // ("Error: database disk image is malformed", no JSON)
+    await assert.rejects(sql("full-to", rank1), /Error: dat/);
+  });
 } finally {
   await mf.dispose();
 }
 console.log(`\n${passed} passed, ${failed} failed`);
+if (failed) process.exit(1);

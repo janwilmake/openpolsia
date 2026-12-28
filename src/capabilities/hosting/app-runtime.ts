@@ -769,8 +769,9 @@ async function __scriptOp(ctx, env, op, request) {
  *   one page inserted in one transaction (rowid kept); "kv": keys put;
  *   "finish": indexes, views and triggers made (after the rows, so no
  *   trigger fires for them), sqlite_sequence set, and the counts.
- * - counts: each table's rows, bytes and a sum over its whole numbers
- *   (ints), and the number of keys.
+ * - counts: each table's rows, bytes and a sum over its whole numbers of
+ *   2^53 and more (ints), and the number of keys; "finish" also says when a
+ *   full-text index hasn't each row once (index: "broken").
  * Writes use the unguarded storage (__rawCtx), as app scripts do.
  */
 const MOVE_OPS_JS = `const __MOVE_ROWS = 500;
@@ -975,19 +976,46 @@ function __kvCount(storage) {
     return n;
   })();
 }
-/** A table's rows, and one number over its whole numbers and rowids, for the
- *  check of a copy: a rounded one has the same size, so rows and bytes don't show it.
- *  (Squares: what is rounded up doesn't make up for what is rounded down.) */
+/** A table's rows, and one number over its whole numbers and rowids of 2^53
+ *  and more, for the check of a copy: a rounded one has the same size, so
+ *  rows and bytes don't show it. (Squares: what is rounded up doesn't make
+ *  up for what is rounded down.) Only what can have one is asked: not a
+ *  column that stores text or real numbers by its type, nor the rowids when
+ *  the first and the last are small. */
 function __intSum(sql, o, cols) {
+  const types = new Map(sql.exec("PRAGMA table_xinfo(" + __q(o.name) + ")").toArray().map((c) => [String(c.name), String(c.type || "")]));
+  const all = cols.filter((c) => /INT/i.test(types.get(c)) || !/CHAR|CLOB|TEXT|REAL|FLOA|DOUB/i.test(types.get(c))).map(__q);
   const rid = __hasRowid(o) ? __ridName(sql, o.name) : null;
-  const of = (x) => "(" + x + " % 1000003) * (" + x + " % 1000003) % 1000003";
-  const all = (rid ? [of(rid)] : []).concat(cols.map((c) => "CASE typeof(" + __q(c) + ") WHEN 'integer' THEN " + of(__q(c)) + " ELSE 0 END"));
-  const sums = [];
-  for (let i = 0; i < all.length; i += 20) sums.push("COALESCE(SUM(" + all.slice(i, i + 20).join(" + ") + "), 0) AS b" + i);
-  const r = sql.exec("SELECT COUNT(*) AS n" + sums.map((s) => ", " + s).join("") + " FROM " + __q(o.name)).toArray()[0];
+  const end = (way) => sql.exec("SELECT " + rid + " AS r FROM " + __q(o.name) + " ORDER BY " + rid + way + " LIMIT 1").toArray().some((r) => __unsafe(r.r));
+  if (rid && (end("") || end(" DESC"))) all.unshift(rid);
+  const large = (x) => "(" + x + " NOT BETWEEN -9007199254740991 AND 9007199254740991 AND typeof(" + x + ") = 'integer')";
   let ints = 0;
-  for (const k in r) if (k !== "n") ints += Number(r[k]);
-  return { rows: Number(r.n), ints };
+  // (Per 20 columns: an expression is at most 100 deep. The rows that have
+  // one are found first: that costs far less than a sum over every row)
+  for (let i = 0; i < all.length; i += 20) {
+    const some = all.slice(i, i + 20);
+    const sum = some.map((x) => "CASE WHEN " + large(x) + " THEN (" + x + " % 1000003) * (" + x + " % 1000003) % 1000003 ELSE 0 END").join(" + ");
+    ints += Number(sql.exec("SELECT COALESCE(SUM(" + sum + "), 0) AS s FROM " + __q(o.name) + " WHERE " + some.map(large).join(" OR ")).toArray()[0].s);
+  }
+  return { rows: __count(sql, o.name), ints };
+}
+/** The _docsize of a full-text table over external content (the rowids it
+ *  has indexed), or null: any other table */
+function __extDocsize(sql, name) {
+  const t = sql.exec("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", name).toArray()[0];
+  return t && __VTABLE.test(String(t.sql)) && __FTS5.test(String(t.sql)) && !__exists(sql, name + "_content") && __exists(sql, name + "_docsize") ? name + "_docsize" : null;
+}
+/** Whether a full-text table's index has each of its rows once: fts5 counts
+ *  the rows it was given (the first number of its _data's record 1), and
+ *  _docsize has one per rowid. A row indexed twice shows nowhere else but in
+ *  its integrity-check, which reads the whole index, and fails on a table
+ *  that indexes only some rows of its content table. */
+function __indexedOnce(sql, name) {
+  if (!__exists(sql, name + "_docsize")) return true;
+  const r = sql.exec("SELECT block FROM " + __q(name + "_data") + " WHERE id = 1").toArray()[0];
+  let n = 0;
+  if (r) for (const b of new Uint8Array(r.block)) { n = n * 128 + (b & 127); if (b < 128) break; }
+  return n === __count(sql, name + "_docsize");
 }
 function __tableCounts(sql) {
   const out = {};
@@ -1165,18 +1193,25 @@ async function __moveOp(ctx, op, request, info) {
             const rid = page.rowid ? __ridName(sql, page.table) : null;
             if (page.rowid && !rid) throw new Error("NO_MOVE: the rowid of the table " + JSON.stringify(String(page.table)).slice(0, 80) + " can't be set.");
             const cols = (rid ? [rid] : []).concat(page.cols.map((c) => __q(c)));
+            // A full-text table over external content takes a rowid it has
+            // without a word, and indexes its text twice: asked here
+            const ext = rid ? __extDocsize(sql, page.table) : null;
             // again: this page may be here already, whole or its first rows
             // (a step cut off, and asked again at another size)
             const into = "INSERT " + (body.again === true ? "OR IGNORE " : "") + "INTO " + __q(page.table) + " (" + cols.join(", ") + ") VALUES (";
             const q = into + cols.map(() => "?").join(", ") + ")";
             for (const row of page.rows) {
+              if (ext && sql.exec("SELECT 1 FROM " + __q(ext) + " WHERE id = CAST(? AS INTEGER)", __cellIn(row[0])).toArray().length) {
+                if (body.again === true) continue;
+                throw new Error("UNIQUE constraint failed: " + page.table + ".rowid");
+              }
               const stmt = row.some(__isInt) ? into + row.map((v) => (__isInt(v) ? "CAST(? AS INTEGER)" : "?")).join(", ") + ")" : q;
               written += Number(sql.exec(stmt, ...row.map(__cellIn)).rowsWritten) || 0;
               n++;
             }
           }
         });
-        return json({ ok: true, rows: n, written });
+        return json({ ok: true, rows: n, written, ...(body.again === true ? { again: true } : {}) });
       }
       if (body.phase === "kv") {
         const entries = body.kv || [];
@@ -1198,7 +1233,9 @@ async function __moveOp(ctx, op, request, info) {
             }
           }
         });
-        return json({ ok: true, tables: __tableCounts(sql), kv: await __kvCount(ctx.storage), written });
+        const tables = __tableCounts(sql);
+        for (const o of __userObjects(sql)) if (tables[o.name] && o.type === "table" && __VTABLE.test(String(o.sql)) && !__indexedOnce(sql, o.name)) tables[o.name].index = "broken";
+        return json({ ok: true, tables, kv: await __kvCount(ctx.storage), written });
       }
       throw new Error("Unknown import phase.");
     }

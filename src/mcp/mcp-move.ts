@@ -1305,8 +1305,9 @@ async function copyObject(c: Ctx, app: { name: string; there: string; incarnatio
 }
 
 interface Counts {
-  /** ints: a sum over the whole numbers (a runtime before r45 gives none) */
-  tables: Record<string, { rows: number; bytes: number; ints?: number }>;
+  /** ints: a sum over the whole numbers of 2^53 and more; index: "broken"
+   *  when a full-text index hasn't each row once (a runtime before r45 says neither) */
+  tables: Record<string, { rows: number; bytes: number; ints?: number; index?: string }>;
   kv: number;
 }
 /** Where the target's counts differ from the source's (rows, bytes and
@@ -1320,6 +1321,7 @@ export function countsDiffer(a: Counts, b: Counts): string | null {
     if (x.rows !== y.rows) return `table ${t}: ${y.rows} rows of ${x.rows}`;
     if (x.bytes !== y.bytes) return `table ${t}: ${y.bytes} bytes of ${x.bytes}`;
     if (x.ints !== undefined && y.ints !== undefined && x.ints !== y.ints) return `table ${t}: whole numbers changed`;
+    if (y.index) return `table ${t}: its full-text index doesn't have each row once`;
   }
   if ((a.kv || 0) !== (b.kv || 0)) return `${b.kv} keys of ${a.kv}`;
   return null;
