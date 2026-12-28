@@ -48,6 +48,12 @@ export interface ViewPage {
   buttons(): { label: string; disabled: boolean }[];
   /** Clicks the (first enabled) button with this label; false: none there */
   click(label: string): boolean;
+  /** Types in the (first) text box; false: none there */
+  type(text: string): boolean;
+  /** What the (first) text box holds */
+  words(): string;
+  /** An event on the view's window: focus, when the person comes back */
+  fire(type: string): void;
   sent: any[];
 }
 
@@ -113,7 +119,7 @@ class FakeNode {
 export async function viewInNode(
   html: string,
   toolResult: unknown,
-  opts: { settleMs?: number; tools?: Record<string, (args: any) => unknown>; act?: (page: ViewPage) => Promise<void>; hostContext?: Record<string, unknown> } = {}
+  opts: { settleMs?: number; /** Its timers wait at most this long */ timerMs?: number; tools?: Record<string, (args: any) => unknown>; act?: (page: ViewPage) => Promise<void>; hostContext?: Record<string, unknown> } = {}
 ): Promise<ViewRun> {
   const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join("\n");
   const ids: Record<string, FakeNode> = {};
@@ -124,6 +130,7 @@ export async function viewInNode(
   const sent: any[] = [];
   const errors: string[] = [];
   const winListeners: ((e: any) => void)[] = [];
+  const winEvents: Record<string, ((e: any) => void)[]> = {};
   const parent = {
     postMessage: (msg: any) => {
       sent.push(JSON.parse(JSON.stringify(msg)));
@@ -163,6 +170,7 @@ export async function viewInNode(
     addEventListener: (type: string, fn: (e: any) => void) => {
       if (type === "message") winListeners.push((e) => guard(fn)(e));
       else if (type === "load") setTimeout(guard(fn), 0);
+      else (winEvents[type] ||= []).push(guard(fn));
     }
   };
   const sandbox: any = {
@@ -173,7 +181,7 @@ export async function viewInNode(
     JSON,
     Date,
     Math,
-    setTimeout: (fn: () => void, ms?: number) => setTimeout(guard(fn), ms),
+    setTimeout: (fn: () => void, ms?: number) => setTimeout(guard(fn), Math.min(ms ?? 0, opts.timerMs ?? Infinity)),
     clearTimeout,
     // A frame, then the observers see the DOM as changed (as layout would)
     requestAnimationFrame: (fn: () => void) => setTimeout(guard(fn), 1),
@@ -207,6 +215,13 @@ export async function viewInNode(
           if (b) (b.listeners.click || []).forEach((fn) => guard(fn)({ target: b }));
           return !!b;
         },
+        type: (text) => {
+          const t = body.all().find((n) => n.tagName === "TEXTAREA");
+          if (t) (t.value = text), (t.listeners.input || []).forEach((fn) => guard(fn)({ target: t }));
+          return !!t;
+        },
+        words: () => body.all().find((n) => n.tagName === "TEXTAREA")?.value ?? "",
+        fire: (type) => (winEvents[type] || []).forEach((fn) => fn({ type })),
         sent
       });
       await new Promise((r) => setTimeout(r, opts.settleMs ?? 50));
