@@ -5,14 +5,20 @@
 // deploy. Its AppHost (app-host.ts start) makes it from the request's spec.
 //
 // The object, its name and its storage are what they were in the app's own
-// sandbox, and the class is the same code of the same runtime: the two can
-// take turns. The app's sandbox still runs these objects for an app script
+// sandbox, and the class is the same code of the same runtime (or of one that
+// has it unchanged: STORE_RUNTIME): the two can take turns. The app's sandbox still runs these objects for an app script
 // (it runs in the object) and for a runtime this platform doesn't know.
 // Queues run in the app's sandbox always: they call its queue handler.
 import { APP_COMPAT_DATE, APP_OBJECT_LIMITS, type HostSpec, type SandboxCode, type Tier } from "./app-serve";
 import { D1_CLASS, KV_CLASS, WRAPPER_MODULE, syncHash } from "./runtime-api";
 import { runtimeOf } from "./app-timing";
 import { RUNTIMES, sandboxShapeParts } from "./runtimes/index";
+
+/** Runtimes whose stores run as another's: the same KV_CLASS and D1_CLASS,
+ *  and a fix in what OpenPolsia does with the object. r45 copies a store with
+ *  large rows without running out of memory (a company move); nothing else
+ *  in it differs from r44. Only while that is so (app-stores-workerd-test). */
+export const STORE_RUNTIME: Record<string, string> = { r44: "r45" };
 
 /** The app's entry, for the wrapper's import: nothing */
 const ENTRY = "index.js";
@@ -22,7 +28,8 @@ const built = new Map<string, { code: SandboxCode; shape: string }>();
  *  shapes the code and what its env says of the app, nothing of a version. */
 export function storeSandbox(spec: HostSpec): { id: string; code: SandboxCode } | null {
   if (spec.cls !== KV_CLASS && spec.cls !== D1_CLASS) return null;
-  const runtime = runtimeOf(spec.loaderId);
+  const pinned = runtimeOf(spec.loaderId);
+  const runtime = STORE_RUNTIME[pinned] ?? pinned;
   if (!Object.hasOwn(RUNTIMES.builds, runtime) || RUNTIMES.insecure[runtime]) return null;
   const classes = [KV_CLASS, D1_CLASS].filter((c) => spec.classes.includes(c));
   const key = [runtime, spec.tier, ...classes].join(":");

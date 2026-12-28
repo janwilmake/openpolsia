@@ -35,10 +35,54 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
 const script = `import { DurableObject } from "cloudflare:workers";
 function json(data, status) { return new Response(JSON.stringify(data), { status: status || 200, headers: { "content-type": "application/json" } }); }
 ${MOVE_OPS_SOURCE}
+// The most memory one read of rows or keys gave an operation at once (text
+// outside Latin-1 has two bytes a character), and the rows it read (workerd
+// here has no 128 MB limit to run into)
+let most = 0, reads = 0;
+const bytesOf = (v) => (typeof v === "string" ? v.length * (/[^\\x00-\\xff]/.test(v) ? 2 : 1) : v && typeof v === "object" ? (v.byteLength ?? Object.values(v).reduce((n, x) => n + bytesOf(x), 0)) : 8);
+const wrap = (o, own) => new Proxy(o, { get: (t, p) => own[p] || (typeof t[p] === "function" ? t[p].bind(t) : t[p]) });
+const watched = (ctx) => ({
+  storage: wrap(ctx.storage, {
+    sql: wrap(ctx.storage.sql, {
+      exec: (...a) => {
+        const c = ctx.storage.sql.exec(...a);
+        return wrap(c, { toArray: () => { const rows = c.toArray(); most = Math.max(most, bytesOf(rows)); reads += c.rowsRead; return rows; } });
+      }
+    }),
+    list: async (o) => { const m = await ctx.storage.list(o); most = Math.max(most, bytesOf([...m.values()])); return m; }
+  })
+});
 export class D extends DurableObject {
   async fetch(request) {
     const { kind, args } = await request.json();
     const sql = this.ctx.storage.sql;
+    if (kind === "opSeen") {
+      most = reads = 0;
+      const res = await __moveOp(watched(this.ctx), args.op, new Request("https://x/", { method: "POST", body: JSON.stringify(args.body) }));
+      return new Response(res.body, { headers: { most: String(most), reads: String(reads) } });
+    }
+    if (kind === "keys") {
+      for (const [k, bytes] of args) await this.ctx.storage.put(k, bytes < 100 ? "small " + k : new Uint8Array(bytes).fill(Number(k.slice(3))));
+      return json({ ok: true });
+    }
+    if (kind === "digest") {
+      // Everything in it, in order
+      let d = new Uint8Array(32);
+      const add = async (v) => {
+        const b = typeof v === "string" || typeof v === "number" || v === null ? new TextEncoder().encode(typeof v + v) : new Uint8Array(v.buffer ?? v);
+        const both = new Uint8Array(32 + b.length);
+        both.set(d); both.set(b, 32);
+        d = new Uint8Array(await crypto.subtle.digest("SHA-256", both));
+      };
+      for (const q of args) for (let i = 0; ; i++) {
+        const row = sql.exec(q + " LIMIT 1 OFFSET " + i).toArray()[0];
+        if (!row) break;
+        for (const v of Object.values(row)) await add(v);
+      }
+      let keys = 0;
+      for (const [k, v] of this.ctx.storage.kv.list()) { await add(k); await add(v); keys++; }
+      return json({ digest: [...d].join(), keys });
+    }
     if (kind === "op") return __moveOp(this.ctx, args.op, new Request("https://x/", { method: "POST", body: JSON.stringify(args.body) }));
     if (kind === "createOne") {
       try {
@@ -662,6 +706,83 @@ export default { async fetch(request, env) {
   } finally {
     await old.dispose();
   }
+
+  // ---------- Large rows ----------
+
+  const seen = async (object: string, which: string, body: unknown) => {
+    const res = (await mf.dispatchFetch(`http://x/${object}`, { method: "POST", body: JSON.stringify({ kind: "opSeen", args: { op: which, body } }) })) as any;
+    const text = await res.text();
+    return { out: JSON.parse(text), text: text.length, most: Number(res.headers.get("most")), reads: Number(res.headers.get("reads")) };
+  };
+  /** Moved as the job does (app-move-job.ts): full pages, each asked twice
+   *  (a step cut off asks again), and what each read loaded at once */
+  const moveLarge = async (from: string, to: string) => {
+    let most = 0;
+    let text = 0;
+    let pages = 0;
+    const ask = async (object: string, which: string, body: unknown) => {
+      const r = await seen(object, which, body);
+      assert.equal(r.out.ok, true, JSON.stringify(r.out).slice(0, 300));
+      most = Math.max(most, r.most);
+      return r;
+    };
+    const { schema, cursor: at } = (await ask(from, MOVE_EXPORT_OP, { cursor: null })).out;
+    await ask(to, MOVE_IMPORT_OP, { phase: "begin" });
+    await ask(to, MOVE_IMPORT_OP, { phase: "tables", tables: schema.tables.map((x: any) => ({ name: x.name, sql: x.sql, ...(x.config ? { config: x.config } : {}) })) });
+    for (let cursor = at; cursor; pages++) {
+      const page = await ask(from, MOVE_EXPORT_OP, { cursor, maxBytes: 2_000_000 });
+      if (pages % 10 === 0) assert.deepEqual((await ask(from, MOVE_EXPORT_OP, { cursor, maxBytes: 2_000_000 })).out, page.out, "the same page again");
+      const n = page.out.rows.reduce((k: number, p: any) => k + p.rows.length, 0) + page.out.kv.length;
+      assert.ok(n > 0 || !page.out.cursor, "every page but the last goes on");
+      if (page.out.rows.length) await ask(to, MOVE_IMPORT_OP, { phase: "rows", rows: page.out.rows });
+      if (page.out.kv.length) await ask(to, MOVE_IMPORT_OP, { phase: "kv", kv: page.out.kv });
+      text = Math.max(text, page.text);
+      cursor = page.out.cursor;
+    }
+    const f = (await ask(to, MOVE_IMPORT_OP, { phase: "finish", others: schema.others, seq: schema.seq })).out;
+    const c = (await ask(from, MOVE_COUNTS_OP, {})).out;
+    assert.deepEqual([f.tables, f.kv], [c.tables, c.kv]);
+    return { most, text, pages };
+  };
+  const MB = 1024 * 1024;
+
+  await test("large rows: a move never has more than 32 MB of rows or keys in memory at once (blobs and text near 1 MB and at the 2 MB limit, with and without rowids, full text, keys), and the copy is the same", async () => {
+    await sql("large", "CREATE TABLE kv (key TEXT PRIMARY KEY, value BLOB, chunks INTEGER)");
+    await sql("large", "CREATE TABLE piece (key TEXT, n INTEGER, data BLOB, PRIMARY KEY (key, n)) WITHOUT ROWID");
+    await sql("large", "CREATE TABLE log (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT)");
+    await sql("large", "CREATE VIRTUAL TABLE find USING fts5(body, content = 'log', content_rowid = 'id')");
+    const upTo = (n: number) => `WITH RECURSIVE c (i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM c WHERE i < ${n})`;
+    await sql("large", `INSERT INTO kv SELECT 'k' || i, CASE WHEN i % 30 = 0 THEN randomblob(2000000) WHEN i % 7 = 0 THEN NULL ELSE randomblob(900000) END, 0 FROM (${upTo(90)} SELECT i FROM c)`);
+    await sql("large", "DELETE FROM kv WHERE rowid IN (4, 5, 90)");
+    await sql("large", `INSERT INTO piece SELECT 'p' || (i % 9), i, CASE WHEN i < 40 THEN randomblob(1990000) ELSE randomblob(20) END FROM (${upTo(1300)} SELECT i FROM c)`);
+    await sql("large", `INSERT INTO log (body) SELECT 'line ' || i FROM (${upTo(1200)} SELECT i FROM c)`);
+    await sql("large", "CREATE TABLE event (id INTEGER PRIMARY KEY, at REAL, body TEXT)");
+    await sql("large", `INSERT INTO event SELECT i * 3, i / 7.0, '→ ' || i || ' ' || CASE WHEN i % 10 = 0 THEN hex(zeroblob(990000)) ELSE hex(randomblob(80000)) END FROM (${upTo(300)} SELECT i FROM c)`);
+    await sql("large", "INSERT INTO find (rowid, body) SELECT id, body FROM log WHERE id % 2 = 0");
+    await call("large", "keys", Array.from({ length: 200 }, (_, i) => [`key${String(i).padStart(3, "0")}`, i < 40 ? 1_900_000 : 10]));
+    // (a second move into the same object empties the first)
+    for (const to of ["large-to", "large-to"]) {
+      const m = await moveLarge("large", to);
+      assert.ok(m.most <= 33 * MB, `${Math.round(m.most / MB)} MB loaded at once`);
+      assert.ok(m.text <= 5.5 * MB, `a page of ${Math.round(m.text / MB)} MB`);
+    }
+    const all = ["SELECT rowid, * FROM kv ORDER BY rowid", "SELECT * FROM piece ORDER BY key, n", "SELECT * FROM log ORDER BY id", "SELECT * FROM event ORDER BY id", "SELECT rowid FROM find WHERE find MATCH 'line' ORDER BY rowid"];
+    const d = await call("large", "digest", all);
+    assert.equal(d.keys, 200);
+    assert.deepEqual(await call("large-to", "digest", all), d);
+  });
+
+  await test("small rows: a page costs what it did, 500 rows a read, no rows read twice", async () => {
+    await sql("little", "CREATE TABLE a (id INTEGER PRIMARY KEY, body TEXT)");
+    await sql("little", "CREATE TABLE b (k TEXT PRIMARY KEY, body TEXT) WITHOUT ROWID");
+    for (const [t, k] of [["a", "i"], ["b", "'k' || i"]]) await sql("little", `INSERT INTO ${t} WITH RECURSIVE c (i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM c WHERE i < 1000) SELECT ${k}, 'text ' || i FROM c`);
+    const { cursor } = (await seen("little", MOVE_EXPORT_OP, { cursor: null })).out;
+    const page = await seen("little", MOVE_EXPORT_OP, { cursor, maxBytes: 2_000_000 });
+    assert.equal(page.out.cursor, null, "all in one page");
+    // a: 1,000. b by OFFSET: 500, 1,000 and the empty read's 1,000. And the
+    // last look for a row after a's (r44 read as many)
+    assert.equal(page.reads, 3501);
+  });
 } finally {
   await mf.dispose();
 }

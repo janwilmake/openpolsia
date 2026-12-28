@@ -7,7 +7,9 @@
 // app-move.ts so they load behind late(), not in every server's start.
 import { APP_CPU_MAX_MS, MAIN_CLASS, MAIN_OBJECT, type AppEnv, type HostSpec, type SandboxCode } from "./app-serve";
 import { hostOp, usageOfAnswer } from "./app-host";
-import { DB_BYTES_HEADER, USAGE_HEADER, EXC_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER, SCRIPT_OP, WRAPPER_MODULE } from "./runtime-api";
+import { STORE_RUNTIME, storeSandbox } from "./app-stores";
+import { runtimeOf } from "./app-timing";
+import { DB_BYTES_HEADER, USAGE_HEADER, EXC_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, D1_CLASS, KV_CLASS, OP_HEADER, SCRIPT_OP, WRAPPER_MODULE } from "./runtime-api";
 import { decodeHeaderText } from "./app-logs";
 import { appLevel, forgetAppSecrets, openAt, resolveSecrets, sealAt, secretCount, MAX_SECRETS } from "../../platform/secrets";
 import { TRASH_DAYS, addTrash, inTrash } from "../../platform/trash";
@@ -311,6 +313,11 @@ export class MoveOutSteps {
     for (let bytes = MOVE_LIMITS.pageBytes / 8; op === "export" && cursor && isErr(out) && STOPPED.test(out.error) && bytes >= MOVE_LIMITS.minPageBytes; bytes /= 8) {
       out = await objectRequest(this.p, a, v, o, MOVE_EXPORT_OP, { cursor, maxBytes: Math.round(bytes) });
     }
+    // An object of the app's own class on a runtime that loads 500 rows
+    // whatever their size (a store has its fix: STORE_RUNTIME, app-stores.ts)
+    if (isErr(out) && /memory limit/i.test(out.error) && o.cls !== KV_CLASS && o.cls !== D1_CLASS && Object.hasOwn(STORE_RUNTIME, runtimeOf((await this.p.specFor(a, o.env, v, o.cls, o.name)).loaderId))) {
+      out = err(`${o.cls} "${o.name}" (${o.env}): stopped by the memory limit while it was copied. Its rows are large, and this app's older runtime copies too many at once: deploy ${name} again${o.env === "production" ? " and put it live" : ""}, then move it.`);
+    }
     if (op !== "counts" || typeof out !== "string") return out;
     // Its alarm (kept by its AppHost, not in its storage): set again there
     try {
@@ -472,7 +479,9 @@ export function importSandbox(code: SandboxCode, spec: HostSpec): { code: Sandbo
 
 /** One internal operation on an object's AppHost (with the version's code,
  *  so a turned-off app's objects answer too), as the JSON text. import:
- *  in the import's own sandbox (importSandbox), not the app's code. Quiet
+ *  in the import's own sandbox (importSandbox), not the app's code. A
+ *  store's (a KV namespace, a D1 database) other operations run where its
+ *  requests do (app-stores.ts), so the two don't restart it in turns. Quiet
  *  (app-host.ts HostOpOptions): the AppHost calls this company DO back for
  *  nothing, here is where the object is registered (an import's: a new
  *  object), its usage counted and its size noted. An
@@ -490,8 +499,8 @@ export async function objectRequest(
 ): Promise<string | Err> {
   const companyId = await p.companyId();
   let spec = await p.specFor(a, o.env, v, o.cls, o.name);
-  let code = await codeOf(p, a, o.env, v, spec.loaderId);
-  if (opts.import) {
+  let code = !opts.import && storeSandbox(spec) ? undefined : await codeOf(p, a, o.env, v, spec.loaderId);
+  if (opts.import && code) {
     const own = importSandbox(code, spec);
     if (own) ({ code, spec } = own);
   }

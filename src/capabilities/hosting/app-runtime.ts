@@ -83,7 +83,7 @@ import { isBase64Path } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r44";
+export const RUNTIME_VERSION = "r45";
 
 export * from "./runtime-api";
 import {
@@ -769,6 +769,33 @@ async function __scriptOp(ctx, env, op, request) {
  * Writes use the unguarded storage (__rawCtx), as app scripts do.
  */
 const MOVE_OPS_JS = `const __MOVE_ROWS = 500;
+/** Whether a copy has to mind the size of what it loads: a row or a value
+ *  can be 2 MB and the object has 128 MB, so 500 rows of a large database
+ *  can stop it. Up to 16 MB fits whole: 32 MB in memory, where text can take
+ *  two bytes a character. */
+function __big(sql) {
+  try { return !(sql.databaseSize <= 16777216); } catch (e) { return true; }
+}
+/** How many rows or keys to load at once: most, or in a big database one,
+ *  then as many as fit in room by the average so far (n rows, bytes), and
+ *  never over 8 (again at most 32 MB in memory). */
+function __atOnce(sql, most, room, n, bytes) {
+  if (!__big(sql)) return most;
+  return n ? Math.max(1, Math.min(8, Math.floor((room * n) / bytes) || 1)) : 1;
+}
+/** The same for a table without rowids, which is read by OFFSET (each read
+ *  passes the rows before it, so not a few at a time): by their lengths. */
+function __offsetFit(sql, t, at, room) {
+  if (!__big(sql)) return __MOVE_ROWS;
+  const len = t.cols.map((c) => "COALESCE(octet_length(" + __q(c) + "), 0)").join(" + ") || "0";
+  let n = 0, bytes = 0;
+  for (const r of sql.exec("SELECT " + len + " AS n FROM " + __q(t.name) + " LIMIT " + __MOVE_ROWS + " OFFSET " + at).toArray()) {
+    bytes += Number(r.n);
+    if (n && bytes > room) return n;
+    n++;
+  }
+  return __MOVE_ROWS;
+}
 function __b64e(buf) { const u = new Uint8Array(buf); let s = ""; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); return btoa(s); }
 function __b64d(s) { const b = atob(String(s)); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
 function __cellOut(v) { return v instanceof ArrayBuffer ? { $b: __b64e(v) } : ArrayBuffer.isView(v) ? { $b: __b64e(new Uint8Array(v.buffer, v.byteOffset, v.byteLength)) } : v; }
@@ -894,11 +921,13 @@ function __kvCount(storage) {
   return (async () => {
     let n = 0, after;
     for (;;) {
-      const page = await storage.list(after === undefined ? { limit: 1000 } : { startAfter: after, limit: 1000 });
+      // (list loads the values too)
+      const limit = __big(storage.sql) ? 8 : 1000;
+      const page = await storage.list(after === undefined ? { limit } : { startAfter: after, limit });
       if (!page.size) break;
       n += page.size;
       for (const k of page.keys()) after = k;
-      if (page.size < 1000) break;
+      if (page.size < limit) break;
     }
     return n;
   })();
@@ -951,6 +980,8 @@ async function __moveOp(ctx, op, request, info) {
         return json(out);
       }
       let bytes = 0;
+      // What this phase has in the page so far, for __atOnce
+      let n = 0, from = 0;
       out.rows = [];
       out.kv = [];
       while (cur.phase !== "done" && bytes < maxBytes) {
@@ -958,11 +989,13 @@ async function __moveOp(ctx, op, request, info) {
           const t = cur.tables[cur.t];
           if (!t) { cur.phase = "kv"; continue; }
           const cols = t.cols.map(__q).join(", ");
-          let list;
+          let list, limit;
           if (t.rowid) {
-            list = sql.exec(__rowsSelect(t.name, t.cols, true, t.ext ? String(t.ext) : null, cur.after === null ? null : "> ?") + " LIMIT " + __MOVE_ROWS, ...(cur.after === null ? [] : [cur.after])).toArray();
+            limit = __atOnce(sql, __MOVE_ROWS, maxBytes - bytes, n, bytes - from);
+            list = sql.exec(__rowsSelect(t.name, t.cols, true, t.ext ? String(t.ext) : null, cur.after === null ? null : "> ?") + " LIMIT " + limit, ...(cur.after === null ? [] : [cur.after])).toArray();
           } else {
-            list = sql.exec("SELECT " + (cols || "*") + " FROM " + __q(t.name) + " LIMIT " + __MOVE_ROWS + " OFFSET " + Number(cur.after || 0)).toArray();
+            limit = __offsetFit(sql, t, Number(cur.after || 0), maxBytes - bytes);
+            list = sql.exec("SELECT " + (cols || "*") + " FROM " + __q(t.name) + " LIMIT " + limit + " OFFSET " + Number(cur.after || 0)).toArray();
           }
           const page = { table: t.name, cols: t.cols, rowid: t.rowid, rows: [] };
           for (const r of list) {
@@ -970,23 +1003,34 @@ async function __moveOp(ctx, op, request, info) {
             for (const c of t.cols) row.push(__cellOut(r[c]));
             page.rows.push(row);
             bytes += JSON.stringify(row).length;
+            n++;
             if (t.rowid) cur.after = r._openpolsia_rid;
             else cur.after = Number(cur.after || 0) + 1;
             if (bytes >= maxBytes) break;
           }
-          if (page.rows.length) out.rows.push(page);
-          if (list.length < __MOVE_ROWS && page.rows.length === list.length) { cur.t++; cur.after = null; }
+          if (page.rows.length) {
+            // (one entry a table, also when it was read in several goes)
+            const last = out.rows[out.rows.length - 1];
+            if (last && last.table === t.name) for (const row of page.rows) last.rows.push(row);
+            else out.rows.push(page);
+          }
+          if (list.length < limit && page.rows.length === list.length) { cur.t++; cur.after = null; n = 0; from = bytes; }
           continue;
         }
         if (cur.phase === "kv") {
-          const page = await ctx.storage.list(cur.kv === null ? { limit: 128 } : { startAfter: cur.kv, limit: 128 });
+          const limit = __atOnce(sql, 128, maxBytes - bytes, n, bytes - from);
+          const page = await ctx.storage.list(cur.kv === null ? { limit } : { startAfter: cur.kv, limit });
+          let took = 0;
           for (const [k, v] of page) {
             const e = [k, __encVal(v, k, new Set())];
             out.kv.push(e);
             bytes += JSON.stringify(e).length;
             cur.kv = k;
+            n++;
+            took++;
+            if (bytes >= maxBytes) break;
           }
-          if (page.size < 128) cur.phase = "done";
+          if (page.size < limit && took === page.size) cur.phase = "done";
           continue;
         }
         cur.phase = "done";
@@ -1031,7 +1075,7 @@ async function __moveOp(ctx, op, request, info) {
           try { if (__exists(sql, "sqlite_sequence")) sql.exec("DELETE FROM sqlite_sequence"); } catch (e) {}
         });
         for (;;) {
-          const page = await ctx.storage.list({ limit: 128 });
+          const page = await ctx.storage.list({ limit: __big(sql) ? 8 : 128 });
           if (!page.size) break;
           await ctx.storage.delete([...page.keys()]);
         }

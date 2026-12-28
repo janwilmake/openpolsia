@@ -4322,6 +4322,7 @@ await test("a background move whose old object stops on an export page (its CPU 
     // Pages of 800 KB, asked again at 100 KB and 12.5 KB when one stops
     Object.assign(MOVE_LIMITS, { pageBytes: 800_000, minPageBytes: 10_000 });
     let most = Infinity;
+    let limit = "Worker exceeded CPU time limit.";
     const asked: number[] = [];
     const patch = async () => {
       if (!mainKey(c1)) await w.req("c1", "big", "/all?n=0");
@@ -4333,7 +4334,7 @@ await test("a background move whose old object stops on an export page (its CPU 
         if (r.headers.get(OP_HEADER) === MOVE_EXPORT_OP) {
           const b = await r.clone().json();
           if (b.cursor) asked.push(b.maxBytes);
-          if (b.cursor && b.maxBytes > most) throw new Error("Worker exceeded CPU time limit.");
+          if (b.cursor && b.maxBytes > most) throw new Error(limit);
         }
         return own(r);
       };
@@ -4346,6 +4347,17 @@ await test("a background move whose old object stops on an export page (its CPU 
     assert.equal(stopped.job.status, "paused", stopped.job.last_error);
     assert.match(stopped.job.last_error, /App "main" \(production\): in the old company, export: .*Stopped by the CPU limit/);
     assert.deepEqual([...new Set(asked)], [800_000, 100_000, 12_500], "asked again smaller");
+    assert.doesNotMatch(stopped.job.last_error, /deploy big again/);
+    // By its memory, on the runtime that reads 500 rows whatever their size:
+    // it says what helps
+    limit = "Worker exceeded memory limit.";
+    c1.sql.exec("UPDATE app_version SET runtime = 'r44' WHERE app = 'big'");
+    c1.apps.changed();
+    await w.req("c1", "big", "/all?n=0");
+    await patch();
+    assert.equal((await w.move({ name: "big" })).body.resumed, true);
+    const old = await runJob(w, { between: patch });
+    assert.match(old.job.last_error, /^App "main" \(production\): stopped by the memory limit while it was copied\. .*: deploy big again and put it live, then move it\.$/);
     // Only the large pages stop: it moves, in smaller pages
     most = 50_000;
     assert.equal((await w.move({ name: "big" })).body.resumed, true);
