@@ -31,10 +31,11 @@ import { activeAccount, phoneConfigured, type PhoneEnv } from "./phone";
 import { companyOf, sameOrigin } from "./whatsapp-signup";
 import { handedOver, textingRow, textingText, numberOf, type TextingRow } from "./texting-line";
 import { PARTS, TEXTING_DRAFT, TEXTING_FORM, byDraft, filledIn, fromDraft, reader, textsOfDraft, type Filled } from "./texting-prefill";
+import { UNKNOWN, changedSince, cleaned, hadOf, keepTexts, madeOf, readStale, sayAnswer, type Part, type Stale } from "./texting-keep";
 import { readPage, sameLink, websiteOf, type Website } from "./texting-website";
 import {
-  FACTS_KEEP_DAYS, KINDS, OPT_INS, PRIVACY_WORDS, TEXTING_PATH, USES, TEXTING_FEES,
-  advanceTexting, brief, cents, consentLacks, consentWords, draftTexts, factsOf, helpText, holdsWords, keepDraft, keepWords, newOwner, quoteTexting, readFacts, readTexts, startTexting, stopTexting, textsOf,
+  TEXTS_MAX, FACTS_KEEP_DAYS, KINDS, OPT_INS, PRIVACY_WORDS, TEXTING_PATH, USES, TEXTING_FEES,
+  advanceTexting, brief, cents, consentLacks, consentWords, draftTexts, factsOf, helpText, holdsWords, keepDraft, keepWords, newOwner, quoteTexting, readFacts, readTexts, staleOf, startTexting, stopTexting, textsOf,
   type Facts, type Quote, type Texts
 } from "./texting";
 
@@ -83,12 +84,14 @@ export async function handleTextingPage(request: Request, env: Env, ctx: Executi
   if (t && (await newOwner(penv, t))) t = await textingRow(env.DB, companyId);
   const running = !!t && (t.state === "working" || t.state === "wallet" || t.state === "live");
   /** The page to these answers: with what is wrong or missing, or complete, with the texts, the price and the yes */
-  const show = async (facts: Facts, errors: Record<string, string>, o: Partial<View> & { texts?: Texts | null; status?: number } = {}): Promise<Response> => {
+  const show = async (facts: Facts, errors: Record<string, string>, o: Partial<View> & { texts?: Texts | null; stale?: Stale; status?: number } = {}): Promise<Response> => {
     const draft = o.draft ?? (await draftOf(env, companyId, TEXTING_DRAFT));
     const view: View = { title, t, facts, errors, ai: fromDraft(facts, draft), ...o };
+    // Without the texts on it, the page takes along what was sent with the one before
+    view.carry ??= [["had", await hadOf(facts, errors)]];
     if (Object.keys(errors).length) {
       // Several addresses are live: they pick
-      if (!facts.website) view.choice ??= (await websiteOf(penv, companyId, [], selfFetch(env, ctx))).choice;
+      if (!get && !facts.website) view.choice = (await websiteOf(penv, companyId, [], selfFetch(env, ctx))).choice;
       // Sent: the pages that don't open are named in the same go
       if (!get) view.errors = { ...shutPages(await readPages(env, ctx, facts, (k) => !errors[k])), ...errors };
       return html(formHTML(view), o.status ?? 200);
@@ -98,9 +101,9 @@ export async function handleTextingPage(request: Request, env: Env, ctx: Executi
     if (Object.keys(shut).length) return html(formHTML({ ...view, errors: shut }), o.status ?? (get ? 200 : 400));
     const q = await quoteTexting(penv, companyId, a.creds, facts);
     if ("error" in q) return html(formHTML({ ...view, top: q.error }), 503);
-    const made = draftTexts(facts);
-    const texts = o.texts ?? made;
-    return html(formHTML({ ...view, ready: { texts, byAI: byDraft(texts, draft), quote: q, made: await sha256Hex(JSON.stringify(made)), seen: await seal(facts, q), missing: wordsMissing(facts, pages) } }), o.status ?? 200);
+    const ours = cleaned(draftTexts(facts));
+    const texts = o.texts ?? ours;
+    return html(formHTML({ ...view, ready: { texts, byAI: byDraft(texts, draft), ours, stale: o.stale ?? {}, quote: q, hidden: [["had", await hadOf(facts, {})], ["made", await madeOf(ours)], ["stale", JSON.stringify(o.stale ?? {})], ["seen", await seal(facts, q)], ["cents", String(Math.round(q.totalUsd * 100))]], missing: wordsMissing(facts, pages) } }), o.status ?? 200);
   };
   /** What the yes is to: our texts from these answers, the pages the carriers open, and the price with its terms */
   const seal = async (f: Facts, q: Quote) => sign(env.BETTER_AUTH_SECRET, `texting-yes|${companyId}|${userId}`, { of: await sha256Hex(JSON.stringify([draftTexts(f), consentWords(f), f.website, f.optInUrl, f.privacyUrl, f.termsUrl, q, q.route === "tollfree" ? helpText(f) : ""])) });
@@ -109,7 +112,7 @@ export async function handleTextingPage(request: Request, env: Env, ctx: Executi
     const { answers, draft, typed, from, choice } = await filledIn(penv, companyId, userId, t, selfFetch(env, ctx));
     const { facts, errors } = readFacts(...reader(answers));
     if (typed) keepWords(facts, answers as Facts);
-    return show(facts, errors, { draft, opened: true, from, choice, texts: typed ? await textsOf(penv, t) : { ...draftTexts(facts), ...textsOfDraft(draft).texts } });
+    return show(facts, errors, { draft, opened: true, from, choice, ...(typed ? { texts: await textsOf(penv, t), stale: await staleOf(penv, t) } : { texts: { ...draftTexts(facts), ...textsOfDraft(draft).texts } }) });
   }
 
   const body = await readCapped(request, 64 * 1024, 15_000);
@@ -130,26 +133,38 @@ export async function handleTextingPage(request: Request, env: Env, ctx: Executi
   const before = await factsOf(penv, t);
   const { facts, errors } = before && !form.has("legalName") ? { facts: before, errors: {} } : readFacts(field, fields);
   keepWords(facts, before);
-  if (Object.keys(errors).length) return show(facts, errors, { status: 400 });
-  // What they wrote in our texts stays, unless an answer the texts are made from changed
+  const carry = [...form].filter(([k]) => CARRIED.includes(k));
+  if (Object.keys(errors).length) return show(facts, errors, { status: 400, carry });
+  // A text they or their AI wrote stays when an answer changes, and the page says so; ours is made anew (texting-keep.ts)
   const posted = readTexts(field, fields);
-  const texts = field("made") === (await sha256Hex(JSON.stringify(draftTexts(facts)))) ? posted.texts : null;
-  // Sent from a page that showed no texts yet (an answer was missing): the ones kept before, when they are still of these answers, else the AI's. Only to show: the yes is to texts that came with it
   const draft = await draftOf(env, companyId, TEXTING_DRAFT);
-  const ours = draftTexts(facts);
-  const shown = texts ?? (form.has("made") ? ours : !before ? { ...ours, ...textsOfDraft(draft).texts } : ((JSON.stringify(draftTexts(before)) === JSON.stringify(ours) && (await textsOf(penv, t))) || ours));
+  const ours = cleaned(draftTexts(facts));
+  const made = await madeOf(ours);
+  const kept = form.has("description") ? null : await textsOf(penv, t);
+  const old = !form.has("had") && field("made") !== (await sha256Hex(JSON.stringify(draftTexts(facts))));
+  const { texts, stale } = await keepTexts(
+    !kept && form.has("description")
+      ? { texts: posted.texts, made: form.has("had") || old ? field("made") : made, changed: old ? UNKNOWN : await changedSince(field("had"), facts), stale: readStale(field("stale")) }
+      : // No texts on the page yet (an answer was missing): the ones kept before, else the AI's. Only to show: the yes is to texts that came with it
+        kept && before
+        ? { texts: kept, made: await madeOf(cleaned(draftTexts(before))), changed: await changedSince(await hadOf(before, {}), facts), stale: await staleOf(penv, t) }
+        : { texts: { ...ours, ...textsOfDraft(draft).texts }, made, changed: await changedSince(field("had"), facts), stale: {} },
+    ours,
+    fields("ours")
+  );
   if (field("go") !== "yes") {
-    const res = await show(facts, errors, { texts: shown, draft });
-    if (res.status === 200) await keepDraft(penv, companyId, userId, facts, shown);
+    const res = await show(facts, errors, { texts, stale, draft, carry });
+    if (res.status === 200) await keepDraft(penv, companyId, userId, facts, texts, stale);
     return res;
   }
-  const again = (top: string, status = 409, openTexts = false) => show(facts, errors, { texts: shown, draft, top, status, openTexts });
+  const again = (top: string, status = 409, openTexts = false) => show(facts, errors, { texts, stale, draft, carry, top, status, openTexts });
   const q = await quoteTexting(penv, companyId, a.creds, facts);
   if ("error" in q) return again(q.error, 503);
-  await keepDraft(penv, companyId, userId, facts, shown);
-  if (!texts || field("seen") !== (await seal(facts, q))) {
+  await keepDraft(penv, companyId, userId, facts, texts, stale);
+  // Only to the texts that were on the page, all of them, made with these answers
+  if (!form.has("description") || field("made") !== made || form.has("ours") || field("seen") !== (await seal(facts, q))) {
     const was = Number(field("cents")) / 100;
-    return again(`${was && was !== q.totalUsd ? `The price is ${money(q.totalUsd)} now (it was ${money(was)}).` : "An answer changed after this page was made."} Nothing was started. Below are the texts and the price as they are now: check them and say yes again.`);
+    return again(`${was && was !== q.totalUsd ? `The price is ${money(q.totalUsd)} now (it was ${money(was)}).` : form.has("ours") ? "You picked our text." : "An answer changed after this page was made."} Nothing was started. Below are the texts and the price as they are now: check them and say yes again.`);
   }
   if (posted.error) return again(posted.error, 400, true);
   // The carriers compare it with the page
@@ -240,9 +255,14 @@ export interface View {
   /** The boxes of our texts open: something in them must change */
   openTexts?: boolean;
   draft?: Parameters<typeof fromDraft>[1];
+  /** Hidden fields while the texts aren't shown */
+  carry?: [string, string][];
   /** Nothing missing: the texts, the price and the yes */
-  ready?: { texts: Texts; /** Those the founder's AI wrote, by name */ byAI: string[]; quote: Quote; /** Of our own texts from these answers */ made: string; seen: string; missing: { fix: string[]; check: string[] } };
+  ready?: { texts: Texts; /** Those the founder's AI wrote, by name */ byAI: string[]; /** Ours, from these answers */ ours: Texts; stale: Stale; quote: Quote; hidden: [string, string][]; missing: { fix: string[]; check: string[] } };
 }
+/** What a page without the texts takes along (texting-keep.ts) */
+const CARRIED = ["had", "made", "stale", "description", "flow", "sample", "confirm", "ours"];
+const hiddenHTML = (l: [string, string][]) => l.map(([k, v]) => `<input type="hidden" name="${k}" value="${e(v)}">`).join("");
 /** At most this many missing answers come together on top; with more, the parts open whole */
 const FEW = 8;
 
@@ -273,8 +293,8 @@ export function formHTML(v: View): string {
 <p class="lead">US carriers want to know who texts and why. ${x ? "Check this page, say yes once, and we do the rest." : "Fill this in once; we do the rest."}${x ? ` It costs ${money(x.quote.totalUsd)} for the start, then ${money(x.quote.monthlyUsd)} a month.` : ""} Receiving texts works without this.</p>
 ${t?.state === "fix" && t.problem ? `<div class="say pre" role="alert">${e(t.problem)}</div>` : ""}${v.top ? `<div class="say" role="alert">${e(v.top)}</div>` : ""}${wrong.length && !v.opened ? `<div class="say bad" role="alert">Some answers need another look.</div>` : ""}
 ${x ? fixHTML(x.missing) : ""}
-<form method="post" novalidate>${enterGoes("go", "review")}
-${missing}${part("business")}${part("texts")}
+<form method="post" novalidate>${enterGoes("go", "review")}${hiddenHTML(x ? x.hidden : (v.carry ?? []))}
+${x ? staleHTML(x) : ""}${missing}${part("business")}${part("texts")}
 ${x ? readyHTML(f as Facts, x, !!v.openTexts) : next}
 <p class="note">What you fill in here is kept encrypted, and forgotten once texting is on or after ${FACTS_KEEP_DAYS} days. Your saved company details stay until you delete them on the domains page.</p>
 </form>${t?.state === "fix" ? STOP_FORM : ""}`
@@ -315,12 +335,21 @@ function textsHTML(f: Partial<Facts>, errors: Record<string, string>): string {
 const fixHTML = (m: { fix: string[]; check: string[] }) =>
   ([["Fix this first, or the carriers will likely say no:", m.fix], ["Check this:", m.check]] as const).map(([say, l]) => (l.length ? `<div class="say"><b>${say}</b><ul>${l.map((y) => `<li>${e(y)}</li>`).join("")}</ul></div>` : "")).join("");
 
-function readyHTML(f: Facts, { texts: x, byAI, quote: q, made, seen }: NonNullable<View["ready"]>, open: boolean): string {
+const PART_SAID: Record<Part, string> = { description: "What you text about", flow: "How people agree", samples: "Example texts", confirm: "The text that confirms it" };
+/** Texts of theirs that stayed while an answer changed, with ours to take instead */
+function staleHTML({ ours, stale }: NonNullable<View["ready"]>): string {
+  const parts = Object.keys(stale) as Part[];
+  if (!parts.length) return "";
+  const why = [...new Set(parts.flatMap((p) => stale[p]!.why))].map(sayAnswer);
+  return `<div class="say"><b>Do these texts still match your answers?</b><p>You changed ${listed(why)}. We kept what you or your AI wrote for the carriers. A yes sends it as it is below. Read it again and change it there, or tick ours, made from your answers as they are now, and press “Update the texts and the price”.</p>
+${parts.map((p) => `<label class="pick"><input type="checkbox" name="ours" value="${p}"> <span><b>${PART_SAID[p]}: use ours</b>${([] as string[]).concat(ours[p]).map((y) => `<br>${e(y)}`).join("")}</span></label>`).join("")}</div>`;
+}
+
+function readyHTML(f: Facts, { texts: x, byAI, quote: q }: NonNullable<View["ready"]>, open: boolean): string {
   const cost = (l: Quote["once"], when: string) => l.map((r) => `<tr><td>${e(r.what)}<small>${when}</small></td><td>${money(r.usd)}</td></tr>`).join("");
-  const area = (name: string, label: string, value: string, n = "") =>
-    `<div class="f"><label for="t-${name}${n}">${label}</label><textarea id="t-${name}${n}" name="${name}">${e(value)}</textarea></div>`;
-  return `<input type="hidden" name="made" value="${e(made)}"><input type="hidden" name="seen" value="${e(seen)}"><input type="hidden" name="cents" value="${Math.round(q.totalUsd * 100)}">
-<section aria-labelledby="read"><div class="top"><h2 id="read">What the carriers read</h2></div>
+  const area = (name: string, label: string, value: string, n = "", max: number = TEXTS_MAX.description) =>
+    `<div class="f"><label for="t-${name}${n}">${label}</label><textarea id="t-${name}${n}" name="${name}" maxlength="${max}">${e(value)}</textarea></div>`;
+  return `<section aria-labelledby="read"><div class="top"><h2 id="read">What the carriers read</h2></div>
 <p class="note">${byAI.length ? `Your AI wrote ${listed(byAI)}; we wrote the rest from your answers.` : "We wrote this from your answers."} Please read all of it.</p>
 <h3>The words people agree to</h3>
 <blockquote>${e(consentWords(f))}</blockquote>
@@ -329,9 +358,9 @@ ${rows([["What you text about", e(x.description)], ["How people agree", e(x.flow
 <p class="note after">Square brackets are what changes per person.</p>
 <details${open ? " open" : ""}><summary>Change these texts</summary><div class="grid">
 ${area("description", "What you text about", x.description)}
-${area("flow", "How people agree", x.flow)}
-${x.samples.map((s, i) => area("sample", `Example text ${i + 1}`, s, String(i + 1))).join("")}
-${area("confirm", "The text that confirms it", x.confirm)}
+${area("flow", "How people agree", x.flow, "", TEXTS_MAX.flow)}
+${x.samples.map((s, i) => area("sample", `Example text ${i + 1}`, s, String(i + 1), TEXTS_MAX.sample)).join("")}
+${area("confirm", "The text that confirms it", x.confirm, "", TEXTS_MAX.confirm)}
 </div></details></section>
 <section aria-labelledby="price"><div class="top"><h2 id="price">The number and the price</h2></div>
 <p>${e(q.why)}${q.number ? ` The number: ${e(q.number)}.` : " We get a new number for you."}</p>

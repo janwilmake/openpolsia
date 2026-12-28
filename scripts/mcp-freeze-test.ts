@@ -227,7 +227,8 @@ await test("unreleased.ts's texts and views: each is in what /mcp/latest serves 
         for (const [from, to] of edits) {
           if (c === "other" && p === MCP_PATH) assert.ok(json(latest).includes(inJson(from)), `${name}: "${from}" isn't in its texts (changed in the code? change unreleased.ts too)`);
           if (mine) assert.ok(!json(mine).includes(inJson(from)), `${p} ${c} ${name}: "${from}"`);
-          if (mine && to && p === MCP_PATH) assert.ok(json(mine).includes(inJson(to)), `${p} ${c} ${name}: "${to}"`);
+          // (a client without that step doesn't have the new text either: ChatGPT and a2p)
+          if (mine && to && p === MCP_PATH && json(latest).includes(inJson(from))) assert.ok(json(mine).includes(inJson(to)), `${p} ${c} ${name}: "${to}"`);
         }
       }
     }
