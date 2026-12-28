@@ -134,6 +134,10 @@ test("the ads page: Reject right after Confirm, as big, and it works with nothin
   }
 });
 
+test("the seller's name (it ends in a full stop) ends a sentence with one", () => {
+  for (const [k, draw] of Object.entries(STATES)) assert.ok(!/[a-z]\.\.(?!\.)/i.test(words(draw())), k);
+});
+
 test("the domain and ads pages have no script and may not run one", () => {
   for (const [k, draw] of Object.entries(STATES)) if (!k.startsWith("dpa")) assert.ok(!/<script|\son[a-z]+="/.test(draw()), k);
   for (const h of [SALES_PAGE_HEADERS, CONSENT_HEADERS]) {

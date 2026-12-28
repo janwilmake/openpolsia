@@ -195,7 +195,7 @@ export function adsApprovalPageHTML(page: (title: string, body: string) => strin
 <dl>${v.rows.map(([k, val]) => row(k, val)).join("")}</dl></section>
 <div class="say"><p><strong>Seller:</strong> ${escapeHtml(ADS_SELLER.name)} (KvK ${escapeHtml(ADS_SELLER.kvk)}), the Netherlands. We buy the ads from ${escapeHtml(v.network)} in our own name and run them on our own ad account.</p>
 <p><strong>Price:</strong> what ${escapeHtml(v.network)} charges us + ${ADS_FEE_BPS / 100}%, at most <strong>${escapeHtml(v.capUsd)} in total</strong>. Nothing is added for VAT: where it applies, you paid it when you bought the credit. We set ${escapeHtml(v.capUsd)} aside from your balance now. What the campaign doesn't use comes back to your balance after it ends. With auto-recharge on, your card is charged as usual when your balance gets low. You can pause or stop it at any time.</p>
-<p><strong>Shown on each ad:</strong> for <strong>${escapeHtml(v.advertiser)}</strong> · paid for by <strong>${escapeHtml(ADS_SELLER.name)}</strong>. The ad, these names and its targeting are published in the network's public ad library until at least a year after the ad last runs.</p></div>
+<p><strong>Shown on each ad:</strong> for <strong>${escapeHtml(v.advertiser)}</strong> · paid for by <strong>${escapeHtml(ADS_SELLER.name)}</strong>${ADS_SELLER.name.endsWith(".") ? "" : "."} The ad, these names and its targeting are published in the network's public ad library until at least a year after the ad last runs.</p></div>
 <form method="post" action="${escapeHtml(action)}">
 <input type="hidden" name="status" value="${escapeHtml(statusKey(v))}">
 <section><label class="yes"><input type="checkbox" name="declare" value="yes" required> <strong>I declare that:</strong></label>
