@@ -5,6 +5,8 @@
 //   /api/phone/<company>/<app>/<live|preview>/<path>   forwarded to the app's /<path>
 //   /api/phone/<company>/_none/live/<voice|sms|fallback>   a number without an app
 //   /api/phone/<company>/_trigger                       the daily spend cap's trigger
+//   /api/phone/<company>/_browser/live/voice            a call from a browser (phone-browser.ts):
+//                                                       forwarded to its app's /phone/browser
 //   /api/phone/<company>/_whatsapp/live/<inbound|status> the company's WhatsApp sender
 //                                                       (whatsapp.ts: into the inbox)
 //
@@ -27,6 +29,7 @@ import { outsideEuRefusalStrict } from "../../platform/outside-eu";
 import type { Env } from "../../platform/types";
 import { validAppName } from "../hosting/apps";
 import { phoneAccount, phoneAccountBySid, subAuthToken, capReached, type PhoneAccountRow, type PhoneEnv } from "./phone";
+import { BROWSER_HOOK_APP, browserCall } from "./phone-browser";
 import { validTwilioRequest } from "./twilio";
 import { WA_HOOK_APP, whatsappInbound, whatsappStatus } from "./whatsapp";
 import { companyDo } from "../../platform/company-region";
@@ -107,9 +110,9 @@ export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p:
     if (sid && sid !== row.account_sid) return new Response("Wrong account", { status: 403 });
   }
 
-  const app = parts[1] || "";
-  const envPart = parts[2] || "";
-  const rest = parts.slice(3).join("/");
+  let app = parts[1] || "";
+  let envPart = parts[2] || "";
+  let rest = parts.slice(3).join("/");
   const form = request.method === "POST" && /application\/x-www-form-urlencoded/i.test(contentType) ? new URLSearchParams(body) : null;
   // A company that holds customer data, and Twilio has no DPA with us yet
   // (subprocessors.ts), or an EU company without the founder's yes to
@@ -135,6 +138,15 @@ export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p:
   if (app === "_none") {
     if (rest === "sms") return twiml("");
     return twiml('<Say>Sorry, this number is not taking calls right now. Goodbye.</Say><Hangup/>');
+  }
+  // A call from a browser: its app answers it, within the limits
+  if (app === BROWSER_HOOK_APP) {
+    if (!form || envPart !== "live" || rest !== "voice") return new Response("Not found", { status: 404 });
+    const to = await browserCall(env, row, form);
+    if ("say" in to) return twiml(`<Say>${to.say}</Say><Hangup/>`);
+    app = to.app;
+    envPart = to.env === "production" ? "live" : "preview";
+    rest = "phone/browser";
   }
   if (!validAppName(app) || (envPart !== "live" && envPart !== "preview") || !rest) return new Response("Not found", { status: 404 });
   // Twilio's own bodySHA256 stays out of the app's query

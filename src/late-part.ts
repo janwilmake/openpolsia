@@ -82,6 +82,8 @@ export { invoiceCharge } from "./capabilities/payments/invoice-charge";
 // Google Places for apps (app-places.ts: AppGateway asks for it) and the live home page's speed (promoteApp)
 export { handleAppPlacesApi, placesDeps } from "./capabilities/hosting/app-places-api";
 export { runPageSpeed } from "./capabilities/hosting/app-pagespeed";
+// A token to call in the browser, for the company's phone app (AppGateway asks for it)
+export { browserToken } from "./capabilities/phone/phone-browser";
 // One email for an app's email handler (apps.ts deliverEmail)
 export { deliverEmail } from "./capabilities/hosting/app-email-run";
 // Old app versions judged by the company's history (apps.ts readTrust)
