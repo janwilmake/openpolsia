@@ -964,6 +964,7 @@ await test("review 6: before the object here is emptied, its state says so (the 
 });
 
 await test("usage: an import counts the rows the database says it wrote, also of a phase that failed or was removed again for its size", async () => {
+  let last: any;
   const run = async (answers: Record<string, any>, bytes = 1) => {
     const wrote: number[] = [];
     const port: any = {
@@ -975,7 +976,8 @@ await test("usage: an import counts the rows the database says it wrote, also of
             ? { ok: true, schema: { tables: [{ name: "t", sql: "CREATE TABLE t (id TEXT PRIMARY KEY)", cols: ["id"], rowid: false, rows: 2, bytes: 10 }], others: [{ type: "index", name: "i", sql: "CREATE INDEX i ON t (id)" }], seq: [] }, cursor: { p: 1 } }
             : { ok: true, rows: [{ table: "t", cols: ["id"], rowid: false, rows: [["a"], ["b"]] }], kv: [["k", 1]], cursor: null },
       local: async (_t: string, b: any) => {
-        const a = answers[b.phase] || {};
+        // (undo: the begin that would empty it again)
+        const a = answers[b.phase === "begin" && !("replace" in b && "emptySource" in b) ? "undo" : b.phase] || {};
         return a.error ? a : { answer: { ok: true, tables: { t: { rows: 2 } }, ...a }, bytes: b.phase === "rows" ? bytes : 1 };
       },
       done: async () => null,
@@ -985,11 +987,16 @@ await test("usage: an import counts the rows the database says it wrote, also of
       wrote: (n: number) => n && wrote.push(n)
     };
     const r = await importObjects({ refs: [{ name: "o" }], onlyChanged: false, port, newRun: () => "run123456" });
+    last = r;
     return [wrote, r.failed.length];
   };
   assert.deepEqual(await run({ tables: { written: 3 }, rows: { rows: 2, written: 4 }, kv: { keys: 1, written: 1 }, finish: { written: 3 } }), [[3, 4, 1, 3, 3], 0]);
   assert.deepEqual(await run({ rows: { error: "UNIQUE", written: 200 } }), [[200], 1], "failed");
   assert.deepEqual(await run({ rows: { rows: 2, written: 4 } }, 5000), [[4], 1], "too large: removed again");
+  assert.match(last.failed[0].error, /it grew to .*: what came in was removed again\.$/);
+  // What the app wrote meanwhile is never removed, and the error doesn't say it was
+  await run({ rows: { rows: 2 }, undo: { error: "the app wrote to the object here since its last import", kept: true } }, 5000);
+  assert.match(last.failed[0].error, /it grew to .*: the app here wrote to it meanwhile, so nothing was removed/);
 });
 
 await test("usage: the rows a failed phase wrote reach the app's usage", async () => {

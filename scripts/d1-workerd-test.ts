@@ -102,13 +102,18 @@ export class Objects extends WorkerEntrypoint {
 
 // The old worker: the kit's D1 route over its own D1 binding
 const KIT = readFileSync(join(process.cwd(), "packages/firmkit-move/index.js"), "utf8");
+// 1.5.0 as published: what founders' old workers may still run
+const KIT15 = readFileSync(join(process.cwd(), "scripts/fixtures/firmkit-move-1.5.0.js"), "utf8");
 const OLD_WORKER = `import { withFirmkitMove } from "./kit/index.js";
-export default withFirmkitMove({
+import { withFirmkitMove as kit15 } from "./kit15/index.js";
+const app = {
   async fetch(request, env) {
     const sql = await request.text();
     try { return Response.json(await env.OLDDB.prepare(sql).raw()); } catch (e) { return Response.json({ error: String(e.message) }); }
   }
-});`;
+};
+const [now, before] = [withFirmkitMove(app), kit15(app)];
+export default { fetch: (request, env, ctx) => (request.headers.get("x-kit") === "1.5.0" ? before : now).fetch(request, env, ctx) };`;
 const HOST = "old.example.workers.dev";
 const TOKEN = `fkm1.${Math.floor(Date.now() / 1000) + 172800}.c1.${HOST}.${"ab".repeat(32)}`;
 
@@ -146,7 +151,7 @@ const mfOld = new Miniflare({
         compatibilityDate: "2025-04-01",
         manifest: {
           mainModule: "index.js",
-          modules: { "index.js": { type: "esm", contents: OLD_WORKER }, "kit/index.js": { type: "esm", contents: KIT } }
+          modules: { "index.js": { type: "esm", contents: OLD_WORKER }, "kit/index.js": { type: "esm", contents: KIT }, "kit15/index.js": { type: "esm", contents: KIT15 } }
         },
         env: { OLDDB: { type: "d1", id: "old-db" }, FIRMKIT_EXPORT_TOKEN: { type: "text", value: TOKEN } }
       }
@@ -234,35 +239,50 @@ const REFUSED = [
   { op: "run", sql: "VACUUM" }
 ];
 
+/** What app_do_import keeps per object between imports (apps.ts's port) */
+type Kept = { state: any; digest: string | null; target: string | null };
 /** One D1 database of the old worker imported here by do-import.ts's driver.
- *  sent: what a page is changed to on its way; exact: false, as for an
- *  object whose app is on a runtime before r45 */
-async function importD1(from: string, to: string, o: { exact?: boolean; replace?: boolean; sent?: (answer: any) => any; local?: (body: any) => any } = {}) {
-  const states = new Map<string, any>();
+ *  sent: what an answer is changed to on its way; exact: false, as for an
+ *  object whose app is on a runtime before r45; kit: the old worker's;
+ *  between: before each phase here; before: the platform before the checks
+ *  of whole numbers (no 1.6), which took what an older kit gave */
+async function importD1(from: string, to: string, o: { exact?: boolean; replace?: boolean; onlyChanged?: boolean; kit?: string; before?: boolean; kept?: Map<string, Kept>; sent?: (answer: any) => any; local?: (body: any) => any; between?: (body: any) => Promise<unknown> } = {}) {
+  const kept = o.kept ?? new Map<string, Kept>();
+  const kit = o.kit ?? JSON.parse(readFileSync(join(process.cwd(), "packages/firmkit-move/package.json"), "utf8")).version;
   return importObjects({
     refs: [{ name: to }],
-    onlyChanged: false,
+    onlyChanged: !!o.onlyChanged,
     replace: o.replace,
     newRun: () => "run1abcd",
     port: {
       exact: o.exact ?? true,
       objectMax: 1e10,
       remote: async (body) => {
-        const res = await mfOld.dispatchFetch(`https://${HOST}/__firmkit/d1`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json", host: HOST }, body: JSON.stringify({ binding: from, ...body, maxBytes: 20000 }) });
-        assert.equal(res.headers.get("x-firmkit-move-version"), JSON.parse(readFileSync(join(process.cwd(), "packages/firmkit-move/package.json"), "utf8")).version);
-        const answer = await res.json();
+        const res = await mfOld.dispatchFetch(`https://${HOST}/__firmkit/d1`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json", host: HOST, "x-kit": kit }, body: JSON.stringify({ binding: from, ...body, maxBytes: 20000 }) });
+        assert.equal(res.headers.get("x-firmkit-move-version"), kit);
+        const answer: any = await res.json();
+        if (o.before) answer.exact = true;
         return o.sent ? o.sent(answer) : answer;
       },
       local: async (target, body) => {
+        await o.between?.(body);
         const res = await mf.dispatchFetch(`http://w/__import?name=${target}`, { method: "POST", headers: { [OP_HEADER]: MOVE_IMPORT_OP, "content-type": "application/json" }, body: JSON.stringify(o.local ? o.local(body) : body) });
         const j: any = await res.json();
-        if (!j || j.ok !== true) return { error: String(j?.error || res.status) };
+        if (!j || j.ok !== true) return { error: String(j?.error || res.status), ...(j?.kept ? { kept: true } : {}) };
+        if (o.before) for (const t of Object.values(j.tables || {}) as any[]) t.ints = 0;
         return { answer: j, bytes: Number(res.headers.get(DB_BYTES_HEADER)) };
       },
       done: async () => null,
       room: () => null,
-      state: (ref) => ({ state: states.get(JSON.stringify(ref)) || null, lastDigest: null, lastTarget: null }),
-      save: (ref, s) => void states.set(JSON.stringify(ref), s),
+      state: (ref) => {
+        const x = kept.get(JSON.stringify(ref));
+        return { state: x?.state || null, lastDigest: x?.digest ?? null, lastTarget: x?.target ?? null };
+      },
+      save: (ref, st) => {
+        const was = kept.get(JSON.stringify(ref));
+        const done = st.phase === "done";
+        kept.set(JSON.stringify(ref), { state: structuredClone(st), digest: st.phase === "digest" ? was?.digest ?? null : done ? st.digest ?? null : null, target: st.phase === "digest" ? was?.target ?? null : done ? st.target ?? null : null });
+      },
       wrote: () => {}
     }
   });
@@ -390,18 +410,145 @@ try {
       }
     });
     assert.ok(once >= 1);
-    assert.match(bent.failed[0]?.error, /^the table "member": whole numbers of 2\^53 or more aren't the same here as they came\. What came in was removed again\.$/);
+    assert.match(bent.failed[0]?.error, /^the table "member": whole numbers of 2\^53 or more aren't the same here as they came; what came in was removed again\.$/);
     assert.deepEqual(await text("SELECT name FROM sqlite_master WHERE name IN ('big', 'member')", "DB2"), []);
     // As a kit before 1.6 answers: rounded, and no word of it
     const older = (a: any) => JSON.parse(JSON.stringify(a, (k, v) => (k === "exact" ? undefined : v && typeof v === "object" && typeof v.$i === "string" ? Number(v.$i) : k === "seq" && typeof v === "string" ? Number(v) : v)));
     const was = await importD1("OLDDB", "DB2", { replace: true, sent: older });
     assert.match(was.failed[0]?.error, /^the table "big" has numbers of 2\^53 .* older than 1\.6, which rounds whole numbers that large\. Put 1\.6 or later there \(npm i firmkit-move@latest, or without npm: curl /);
-    // The same in a page only (seq is small)
-    const pageOnly = await importD1("OLDDB", "DB2", { replace: true, sent: (a) => { const x = older(a); if (x.schema) x.schema.seq = []; return x; } });
-    assert.match(pageOnly.failed[0]?.error, /^the table "\w+" has numbers of 2\^53/);
     // An app on a runtime that can't take them (r44): the kit refuses
     const no = await importD1("OLDDB", "DB2", { replace: true, exact: false });
     assert.match(no.failed[0]?.error, /has whole numbers of 2\^53 \(9007199254740992\) or more, which would be rounded there\. Deploy the app on Firmkit again/);
+  });
+
+  const here = async (q: string) => {
+    const [x] = await run("DB2" as any, [{ op: "raw", sql: q }]);
+    if (!x.ok) throw new Error(`${q}: ${x.error}`);
+    return x.ok as any[][];
+  };
+  /** The old database holds just this */
+  const only = async (...sql: string[]) => {
+    for (const [t] of await old("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'")) await old(`DROP TABLE "${t}"`);
+    for (const q of sql) {
+      const x: any = await old(q);
+      assert.ok(!x?.error, `${q}: ${JSON.stringify(x)}`);
+    }
+  };
+  const upTo = (n: number) => `WITH RECURSIVE c (i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM c WHERE i < ${n})`;
+  /** The README's own queries, on another table's columns */
+  const README = readFileSync(join(process.cwd(), "packages/firmkit-move/README.md"), "utf8");
+  const [COUNT, READ, FIX] = [...README.slice(README.indexOf("### Did you import with a kit before 1.6?")).matchAll(/```sql\n([^`]+)\n```/g)].map((m) => m[1]);
+
+  await test("the README's repair, whole: imported with kit 1.5 (rounded, counted by its query, also where the number arrived as a real one); still 1.5: unchanged or refused with the copy kept; 1.6 with onlyChanged: every number exact, and unchanged after; a database without such numbers isn't copied again", async () => {
+    const kept = new Map<string, Kept>();
+    await only("CREATE TABLE messages (id INTEGER PRIMARY KEY, author_id INTEGER, any, raw BLOB, num NUMERIC, score DOUBLE, txt TEXT)", `INSERT INTO messages ${upTo(700)} SELECT i, 1234567890123456789 + i, 9007199254740993, 9007199254740993, 9007199254740993, 1.5e300, '9007199254740993' FROM c`, "INSERT INTO messages (id, author_id) VALUES (900, 9223372036854775807), (901, 5)");
+    const exactly = "SELECT id, CAST(author_id AS TEXT), typeof(author_id), CAST(any AS TEXT), typeof(any), CAST(raw AS TEXT), CAST(num AS TEXT), score, txt FROM messages ORDER BY id";
+    const count = async (col: string) => (await here(COUNT.replaceAll("author_id", col)))[0][0];
+    const first = await importD1("OLDDB", "DB2", { replace: true, kit: "1.5.0", before: true, kept });
+    assert.deepEqual(first.failed, []);
+    assert.notDeepEqual(await here(exactly), await old(exactly), "1.5 rounds");
+    assert.deepEqual([await count("author_id"), await count("any"), await count("raw"), await count("num"), await count("txt"), await count("id")], [701, 700, 700, 700, 0, 0]);
+    // Nothing done yet: nothing lost
+    assert.deepEqual((await importD1("OLDDB", "DB2", { onlyChanged: true, kit: "1.5.0", kept })).unchanged, ["DB2"]);
+    const rows = await here(exactly);
+    for (const o of [{ kit: "1.5.0", why: /older than 1\.6, .* Nothing here was changed\.$/ }, { exact: false, why: /which would be rounded there\. Deploy the app on Firmkit again/ }]) {
+      const no = await importD1("OLDDB", "DB2", { ...o, kept });
+      assert.match(no.failed[0]?.error, o.why);
+      assert.deepEqual(await here(exactly), rows, "refused before anything here was emptied");
+    }
+    const again = await importD1("OLDDB", "DB2", { onlyChanged: true, kept });
+    assert.deepEqual([again.failed, again.imported.length, again.imported[0]?.note], [[], 1, undefined]);
+    assert.deepEqual(await here(exactly), await old(exactly));
+    assert.deepEqual((await importD1("OLDDB", "DB2", { onlyChanged: true, kept })).unchanged, ["DB2"]);
+    // Small numbers only: 1.5's digest is 1.6's
+    await only("CREATE TABLE small (id INTEGER PRIMARY KEY, x, b BLOB)", `INSERT INTO small ${upTo(700)} SELECT i, i * 1.5, x'00ff' FROM c`);
+    kept.clear();
+    assert.equal((await importD1("OLDDB", "DB2", { replace: true, kit: "1.5.0", before: true, kept })).imported.length, 1);
+    assert.deepEqual((await importD1("OLDDB", "DB2", { onlyChanged: true, kept })).unchanged, ["DB2"]);
+  });
+
+  await test("the README's repair by hand, when the app wrote since its import with kit 1.5: the import stops and keeps it; the values read and set by its queries, also where the key itself was rounded", async () => {
+    const kept = new Map<string, Kept>();
+    await only("CREATE TABLE messages (id INTEGER PRIMARY KEY, author_id INTEGER)", `INSERT INTO messages ${upTo(50)} SELECT 1234567890123456000 + i * 1001, 1234567890123456789 + i FROM c`, "INSERT INTO messages VALUES (42, 9007199254740993)");
+    assert.deepEqual((await importD1("OLDDB", "DB2", { replace: true, kit: "1.5.0", before: true, kept })).failed, []);
+    await here("INSERT INTO messages VALUES (77, 7)");
+    const no = await importD1("OLDDB", "DB2", { onlyChanged: true, kept });
+    assert.match(no.failed[0]?.error, /the app wrote to the object here since its last import/);
+    const all = "SELECT CAST(id AS TEXT), CAST(author_id AS TEXT) FROM messages ORDER BY id";
+    for (const [id, idHere, author] of await old(READ)) {
+      await here(FIX.replace("'1234567890123456789'", `'${author}'`).replace("'42'", `'${idHere}'`));
+      await here(`UPDATE messages SET id = CAST('${id}' AS INTEGER) WHERE id = CAST('${idHere}' AS INTEGER)`);
+    }
+    assert.deepEqual((await here(all)).filter((x) => x[0] !== "77"), await old(all));
+    assert.deepEqual(await here("SELECT author_id FROM messages WHERE id = 77"), [[7]], "what the app wrote is still there");
+  });
+
+  await test("an app that writes while an import runs keeps what it wrote: a large number put in, a row deleted, a table changed; the import says what couldn't be compared; a rounded number alone is still found and removed", async () => {
+    await only("CREATE TABLE messages (id INTEGER PRIMARY KEY, author_id INTEGER)", `INSERT INTO messages ${upTo(3000)} SELECT i, 1234567890123456789 + i FROM c`);
+    const at = (n: number, f: () => Promise<unknown>) => {
+      let k = 0;
+      return async (body: any) => (body.phase === "rows" && ++k === n ? f() : null);
+    };
+    for (const [q, rows] of [
+      ["INSERT INTO messages VALUES (900001, 1234567890123999999)", 3001],
+      ["DELETE FROM messages WHERE id = 5", 2999],
+      ["UPDATE messages SET author_id = 1 WHERE id = 5", 3000]
+    ] as const) {
+      const kept = new Map<string, Kept>();
+      const r = await importD1("OLDDB", "DB2", { replace: true, kept, between: at(3, () => here(q)) });
+      assert.deepEqual(r.failed, [], q);
+      assert.match(r.imported[0].note!, /^Rows changed while it was copied: the app here wrote to it too, .* in "messages" couldn't be compared\. What the app wrote is kept\./);
+      assert.deepEqual(await here("SELECT COUNT(*) FROM messages"), [[rows]], q);
+      assert.deepEqual(await here("SELECT CAST(author_id AS TEXT) FROM messages WHERE id = 900001"), rows === 3001 ? [["1234567890123999999"]] : []);
+      // Not taken for compared: the next onlyChanged doesn't say unchanged, and keeps it too
+      const next = await importD1("OLDDB", "DB2", { onlyChanged: true, kept });
+      assert.match(next.failed[0]?.error, /the app wrote to the object here since its last import: replace: true/);
+      assert.deepEqual(await here("SELECT COUNT(*) FROM messages"), [[rows]]);
+    }
+    // A small number: the counts differ, the large ones are as they came
+    const small = await importD1("OLDDB", "DB2", { replace: true, between: at(3, () => here("INSERT INTO messages VALUES (900001, 7)")) });
+    assert.match(small.imported[0].note!, /^Rows changed while it was copied \(messages: 3001 here, 3000 there/);
+    // The cleanup that fails says so
+    let bent = false;
+    let fails = 0;
+    const r = await importD1("OLDDB", "DB2", {
+      replace: true,
+      local: (body) => {
+        if (body.phase === "rows" && !bent) { bent = true; body.rows[0].rows[0][2] = { $i: "1234567890123456788" }; }
+        return body;
+      },
+      between: async (body) => { if (body.phase === "begin" && ++fails === 2) throw new Error("the object restarted (test)"); }
+    });
+    assert.match(r.failed[0]?.error, /aren't the same here as they came; what came in couldn't be removed \(the object restarted \(test\)\): it may still be there, unfinished\.$/);
+  });
+
+  await test("what an app's older runtime can't take is refused before the object here is emptied: large numbers, sqlite_sequence's alone, an own rowid column; a column typed BLOB REAL imports, its large numbers exact", async () => {
+    const back = async () => {
+      await only("CREATE TABLE keep (id INTEGER PRIMARY KEY)", "INSERT INTO keep VALUES (1), (2)");
+      assert.equal((await importD1("OLDDB", "DB2", { replace: true })).imported.length, 1);
+    };
+    for (const [sql, why] of [
+      [["CREATE TABLE m (id INTEGER PRIMARY KEY, n)", `INSERT INTO m ${upTo(3000)} SELECT i, i FROM c`, "UPDATE m SET n = 9007199254740993 WHERE id = 3000"], /the table "m" has whole numbers of 2\^53/],
+      [["CREATE TABLE m (id INTEGER PRIMARY KEY AUTOINCREMENT)", "INSERT INTO m VALUES (1), (9007199254740993)", "DELETE FROM m WHERE id > 1"], /the table "m" has whole numbers of 2\^53/],
+      [["CREATE TABLE m (rowid INTEGER, x)", "INSERT INTO m (_rowid_, rowid) VALUES (1, 1), (2, NULL)"], /the table "m" has a column called rowid/]
+    ] as [string[], RegExp][]) {
+      await back();
+      await only(...sql);
+      const no = await importD1("OLDDB", "DB2", { replace: true, exact: false });
+      assert.match(no.failed[0]?.error, why);
+      assert.deepEqual(await here("SELECT id FROM keep ORDER BY id"), [[1], [2]], "still here");
+    }
+    // The same from kit 1.5, the number on its last page: read before anything goes
+    await back();
+    await only("CREATE TABLE m (id INTEGER PRIMARY KEY, n)", `INSERT INTO m ${upTo(3000)} SELECT i, i FROM c`, "UPDATE m SET n = 9007199254740993 WHERE id = 3000");
+    const no = await importD1("OLDDB", "DB2", { replace: true, kit: "1.5.0" });
+    assert.match(no.failed[0]?.error, /older than 1\.6/);
+    assert.deepEqual(await here("SELECT id FROM keep ORDER BY id"), [[1], [2]]);
+    await only("CREATE TABLE m (id INTEGER PRIMARY KEY, a BLOB REAL, b DOUBLE BLOB, c INTEGER)", "INSERT INTO m VALUES (1, 9007199254740993, -9007199254740995, 9007199254740997), (2, 1.5e300, NULL, 1)");
+    const odd = await importD1("OLDDB", "DB2", { replace: true });
+    assert.deepEqual([odd.failed, odd.imported[0]?.note], [[], undefined]);
+    const q = "SELECT id, CAST(a AS TEXT), typeof(a), CAST(b AS TEXT), typeof(b), CAST(c AS TEXT) FROM m ORDER BY id";
+    assert.deepEqual(await here(q), await old(q));
   });
 } finally {
   await mf.dispose();

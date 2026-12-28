@@ -105,19 +105,45 @@ A D1 database (`[[d1_databases]]` in the wrangler config) becomes `env.<binding>
 - **Rows are read by their size**: as many as fit in about 32 MB, not always 500 (an object or a worker has 128 MB). The same for an object's keys in a database over 16 MB.
 - Columns of your own called `rowid`, `_rowid_` or `oid` no longer hide a table's real rowids.
 
-**Did you import with a kit before 1.6?** Only whole numbers of 2^53 and more, stored as numbers, can be wrong. Text, real numbers, smaller numbers, an object's own keys, KV and R2 are fine. Look on Firmkit, per column that can hold such a number (also one that is the key):
+If the app on Firmkit writes to an object or database while it is being imported, the import keeps what the app wrote and says that it couldn't compare the large numbers.
+
+### Did you import with a kit before 1.6?
+
+Only whole numbers of 2^53 and more, stored as numbers, can be wrong. Text, smaller numbers, an object's own keys, KV and R2 are fine. Count on Firmkit, for each column that isn't text (also the key):
 
 ```sql
-SELECT COUNT(*) FROM messages WHERE typeof(author_id) = 'integer' AND author_id NOT BETWEEN -9007199254740991 AND 9007199254740991
+SELECT COUNT(*) FROM messages WHERE typeof(author_id) IN ('integer', 'real') AND author_id NOT BETWEEN -9007199254740991 AND 9007199254740991
 ```
 
-0 everywhere: nothing to do. Otherwise, while the old worker still has the data:
+0 everywhere: nothing to do. Hits in a `REAL`, `DOUBLE` or `FLOAT` column are fine too: those were never whole numbers. In any other column a hit is a number that may be wrong. (In a column without a type, or a `BLOB` one, the rounded number is stored as a real one, so count both kinds.)
 
-1. There: `npm i firmkit-move@latest`, then `npx wrangler deploy` (step 7 says how to keep the domain where it is). Make a new token if the old one has expired.
-2. On Firmkit: deploy the app again (and `promoteApp` for production).
-3. `importAppData` as before with `"onlyChanged": true`. Exactly the objects and databases with such numbers are copied again, the others are left alone.
+**Has the app on Firmkit written to that data since the import** (it is live, or you tested with it)? Then go to "By hand" below. The import would stop there, and `"replace": true` would throw away what the app wrote.
 
-**Did the app on Firmkit write to that data since?** Then the import stops, and `"replace": true` would throw away those writes. Don't pass it. Read the right values from the old database as text, with the row's key (`SELECT id, CAST(author_id AS TEXT) ...`), and update them on Firmkit with `CAST('...' AS INTEGER)`.
+**Otherwise, import it again:**
+
+1. Deploy the app on Firmkit again (for production also `promoteApp`). If you skip this, the import refuses and says so; nothing is lost.
+2. On the old worker: `npm i firmkit-move@latest`. If you removed the kit after the switch, do steps 1 to 3 at the top again (the token, the wiring, the secrets). A token also expires after 2 days.
+3. **Before you deploy the old worker, change its wrangler config.** Otherwise it takes your domain back from Firmkit, and its crons run again next to the new app's:
+   - remove `routes`, `route` and any `custom_domain`;
+   - set `workers_dev = true`;
+   - set `crons = []` under `[triggers]` (don't just leave the line out: the old ones can stay).
+
+   Then `npx wrangler deploy --var FIRMKIT_FREEZE:1`. `exportUrl` is now its `workers.dev` address, and the token must name that host.
+4. `importAppData` as before, with `"onlyChanged": true`. The objects and databases with such numbers are copied again, and those that didn't change are left alone. Count again: the hits are still there (the numbers are that large), but now exact.
+
+**By hand**, when the app has written to the data: read the right values from the old database (`npx wrangler d1 execute`, or a query in the object's class), as text and with the key:
+
+```sql
+SELECT CAST(id AS TEXT) AS id, CAST(CAST(CAST(id AS REAL) AS INTEGER) AS TEXT) AS id_here, CAST(author_id AS TEXT) AS author_id FROM messages WHERE typeof(author_id) = 'integer' AND author_id NOT BETWEEN -9007199254740991 AND 9007199254740991
+```
+
+and correct them on Firmkit, row by row:
+
+```sql
+UPDATE messages SET author_id = CAST('1234567890123456789' AS INTEGER) WHERE id = CAST('42' AS INTEGER)
+```
+
+**Is the key itself such a number?** Then it was rounded too, and the right key finds nothing on Firmkit. Find the row by `id_here` (what the key became) and set the right key as well, also in the tables that refer to it. Take a restore point or a copy first, and correct a few rows before you do them all.
 
 ## Secrets
 
