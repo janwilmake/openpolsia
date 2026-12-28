@@ -6247,9 +6247,15 @@ await test("decideCard: an email reply edited, then sent with the edited text (s
     accountNotes.slice(notes).map((n) => n.what),
     ["edited the card `a reply drafted from a customer email`", "approved the card `a reply drafted from a customer email`"]
   );
+  const mails = () => ([...companies.c1.sql.exec("SELECT COUNT(*) AS n FROM email WHERE origin = 'sent' AND to_addr = 'jane@example.com'")] as any[])[0].n;
+  const went = mails();
   const again = await tool("decideCard", { id: reply.id, decision: "approve" });
-  assert.equal(again.isError, true);
-  assert.match(again.text, /No card with this id waits/);
+  assert.equal(again.isError, false, again.text);
+  assert.match(again.text, /^Already sent: this email went out before\. Nothing was sent again\.$/);
+  const reworded = await tool("decideCard", { id: reply.id, decision: "approve", text: "One more thing" });
+  assert.equal(reworded.isError, true, "new words are never taken as sent");
+  assert.match(reworded.text, /Already sent: .*Your changes were not used/);
+  assert.equal(mails(), went, "sent once");
 });
 
 await test("decideCard: a post edited, then marked as posted; another rejected; bad input refused", async () => {
@@ -6392,6 +6398,128 @@ await test("decideCard: a card of another company can't be decided (nor seen); i
   assert.equal(r.result.isError, true);
   assert.equal(c1Card(mine.card.id).status, "pending");
   companies.c1.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", mine.card.id);
+});
+
+await test("decideCard on a card already decided: what became of it, nothing done again; an unknown id and another company's (also a decided one) read the same; one running or back to waiting is never called done", async () => {
+  clearCards();
+  const NONE = JSON.stringify({ company: "Acme (acme)", error: "No card with this id waits for the founder (listApprovals lists them)." }, null, 1);
+  const put = (co: "c1" | "c2", id: string, kind: string, status: string, result: string | null, payload: Record<string, unknown> = {}) =>
+    (companies as any)[co].sql.exec("INSERT INTO card (id, kind, title, body, payload, status, origin, created_at, decided_at, result) VALUES (?, ?, 'A card', '', ?, ?, 'mcp', ?, ?, ?)", id, kind, JSON.stringify(payload), status, new Date().toISOString(), status === "pending" || status === "sending" ? null : new Date().toISOString(), result);
+  const says = async (id: string, decision: string, isError: boolean, text: RegExp) => {
+    const before = JSON.stringify(c1Card(id));
+    const notes = accountNotes.length;
+    const r = await tool("decideCard", { id, decision, ...(decision === "edit" ? { text: "New words" } : {}) });
+    assert.equal(r.isError, isError, r.text);
+    assert.match(isError ? JSON.parse(r.text).error : r.text, text);
+    assert.equal(JSON.stringify(c1Card(id)), before, "the card is untouched");
+    assert.equal(accountNotes.length, notes, "nothing noted as done");
+  };
+  // A post that went out, marked as posted, scheduled
+  const url = "https://www.linkedin.com/feed/update/1";
+  put("c1", "d-post", "post", "done", `Posted on LinkedIn: ${url}`, { text: "Hi", channels: ["linkedin"], _posted: { linkedin: url } });
+  await says("d-post", "approve", false, /^Already posted: LinkedIn: https:\/\/www\.linkedin\.com\/feed\/update\/1\nNothing was posted again\.$/);
+  await says("d-post", "reject", true, /^Already posted: .*Nothing was posted again\.\nIt can't be declined any more\.$/s);
+  await says("d-post", "edit", true, /It can't be changed any more\.$/);
+  put("c1", "d-mark", "post", "done", null, { text: "Hi" });
+  // An error: the views show any other answer to Post as "✓ Posted"
+  await says("d-mark", "approve", true, /^Already marked as posted\. Nothing was done again\.$/);
+  // Posted and deleted since, all of it or a part: no link to what is gone
+  const xUrl = "https://x.com/a/status/1";
+  put("c1", "d-del", "post", "done", `Posted on X: ${xUrl}`, { text: "Hi", channels: ["x"], _posted: { x: xUrl }, _deleted: { x: "2026-12-01T00:00:00.000Z" } });
+  await says("d-del", "approve", true, /^It was posted, and deleted since\. X: deleted since\nNothing was posted again\.$/);
+  put("c1", "d-del2", "post", "done", `Posted on X: ${xUrl}\nPosted on LinkedIn: ${url}`, { text: "Hi", channels: ["x", "linkedin"], _posted: { x: xUrl, linkedin: url }, _deleted: { x: "2026-12-01T00:00:00.000Z" } });
+  await says("d-del2", "approve", true, /^Already posted, and partly deleted since\. X: deleted since\nLinkedIn: https:\/\/www\.linkedin\.com\/feed\/update\/1\nNothing was posted again\.$/);
+  put("c1", "d-plan", "post", "scheduled", "Scheduled: posts Jan 2 09:00 (UTC) on LinkedIn.", { text: "Hi", channels: ["linkedin"], scheduledAt: new Date(Date.now() + 86400_000).toISOString() });
+  await says("d-plan", "approve", false, /^Already approved\. Scheduled: posts Jan 2 09:00 \(UTC\) on LinkedIn\.\nNothing was done again\.$/);
+  // Declined, and declined after a part went out
+  put("c1", "d-no", "post", "rejected", null, { text: "Hi", channels: ["linkedin"] });
+  await says("d-no", "reject", false, /^Already declined\. Nothing was done now\.$/);
+  await says("d-no", "approve", true, /^Already declined\. Nothing was done now\.\nIt can't be approved any more\.$/);
+  put("c1", "d-part", "post", "rejected", null, { text: "Hi", channels: ["linkedin", "x"], _posted: { linkedin: url } });
+  await says("d-part", "reject", false, /^Already declined\. Nothing was done now\.\nBefore that it went out: LinkedIn: https:\/\/www\.linkedin/);
+  // Closed without a no
+  put("c1", "d-closed", "post", "rejected", "Cancelled before it was posted.", { text: "Hi" });
+  await says("d-closed", "approve", true, /^This card is closed: Cancelled before it was posted\.\nNothing was done now\.$/);
+  // Cancelled after a part went out: that part is named
+  put("c1", "d-closed2", "post", "rejected", "Cancelled before it was posted.", { text: "Hi", channels: ["linkedin", "x"], _posted: { linkedin: url } });
+  await says("d-closed2", "approve", true, /^This card is closed: Cancelled before it was posted\.\nNothing was done now\.\nBefore that it went out: LinkedIn: https:\/\/www\.linkedin\.com\/feed\/update\/1$/);
+  // Other kinds: a decision with its answer, live Stripe, an email marked by hand
+  put("c1", "d-dec", "decision", "approved", "Yes, from Monday");
+  await says("d-dec", "approve", false, /^Already approved, with the answer "Yes, from Monday"\. Nothing was done again\.$/);
+  put("c1", "d-money", "other", "approved", "Done in live mode: refund re_1.", { _action: "stripe_live_request" });
+  await says("d-money", "approve", false, /^Already approved\. Done in live mode: refund re_1\.\nNothing was done again\.$/);
+  put("c1", "d-mail", "email_reply", "done", null, { to: "a@example.com", subject: "S", body: "B" });
+  await says("d-mail", "approve", false, /^Already marked as done\. Nothing was sent\.$/);
+  // Running: never done, and no new confirm link either
+  put("c1", "d-run", "post", "sending", null, { text: "Hi", channels: ["linkedin"] });
+  for (const d of ["approve", "reject"]) await says("d-run", d, true, /^This card is being carried out right now, so nothing was done again\. Look again in a minute\.$/);
+  assert.equal(q("SELECT COUNT(*) AS n FROM stripe_approval_link WHERE card_id = 'd-run'")[0].n, 0);
+  companies.c1.sql.exec("DELETE FROM card WHERE id = 'd-run'");
+  // Failed and waiting again: a normal card, decided as any other
+  put("c1", "d-back", "post", "pending", "Not posted: LinkedIn is down.", { text: "Hi", channels: ["linkedin"] });
+  const back = await tool("decideCard", { id: "d-back", decision: "approve" });
+  assert.equal(back.isError, false, back.text);
+  assert.match(back.text, /^Not posted: /);
+  assert.doesNotMatch(back.text, /Already/);
+  // Unknown, and another company's, open or decided: the very same words
+  put("c2", "other-done", "post", "done", "Posted on LinkedIn: https://example.com/secret", { text: "Theirs", _posted: { linkedin: "https://example.com/secret" } });
+  put("c2", "other-open", "post", "pending", null, { text: "Theirs" });
+  for (const id of ["no-such-card", "other-done", "other-open"])
+    for (const decision of ["approve", "reject"]) {
+      const r = await tool("decideCard", { id, decision });
+      assert.equal(r.isError, true);
+      assert.equal(r.text, NONE, id);
+    }
+  companies.c2.sql.exec("DELETE FROM card WHERE id IN ('other-done', 'other-open')");
+  companies.c1.sql.exec("DELETE FROM card WHERE id LIKE 'd-%'");
+});
+
+await test("decideCard again with changes: said as not used only when the card holds something else (text, time and settings as the card keeps them)", async () => {
+  clearCards();
+  const at = new Date(Date.now() + 86400_000).toISOString();
+  const local = new Date(Date.parse(at) + 3600_000).toISOString().replace("Z", "+01:00");
+  const put = (id: string, kind: string, status: string, result: string | null, payload: Record<string, unknown>) =>
+    companies.c1.sql.exec("INSERT INTO card (id, kind, title, body, payload, status, origin, created_at, decided_at, result) VALUES (?, ?, 'A card', '', ?, ?, 'mcp', ?, ?, ?)", id, kind, JSON.stringify(payload), status, at, at, result);
+  const url = "https://x.com/a/status/2";
+  put("e-out", "post", "done", `Posted on X: ${url}`, { text: "New words", channels: ["x"], timeZone: "Europe/Amsterdam", _posted: { x: url } });
+  put("e-plan", "post", "scheduled", "Scheduled: posts later on TikTok.", { text: "Hi", channels: ["tiktok", "youtube"], video: "a.mp4", scheduledAt: at, timeZone: "Europe/Amsterdam", tiktok: { privacy_level: "SELF_ONLY", allow_comment: true, allow_duet: false, allow_stitch: false, brand_organic: false, brand_content: false, is_aigc: false }, youtube: { privacyStatus: "private" } });
+  put("e-dec", "decision", "approved", "Monday", {});
+  const used = async (id: string, extra: Record<string, unknown>, same: boolean) => {
+    const r = await tool("decideCard", { id, decision: "approve", ...extra });
+    assert.equal(r.isError, !same, JSON.stringify(extra) + r.text);
+    assert.equal(/Your changes were not used/.test(r.text), !same, r.text);
+  };
+  await used("e-out", { text: "New words \n" }, true);
+  await used("e-out", { text: "Other words" }, false);
+  // Its time is gone from the card once it is out: nothing is claimed
+  await used("e-out", { scheduledAt: at }, true);
+  await used("e-plan", { scheduledAt: at, timeZone: "Europe/Amsterdam" }, true);
+  await used("e-plan", { scheduledAt: local }, true);
+  await used("e-plan", { scheduledAt: new Date(Date.parse(at) + 60_000).toISOString() }, false);
+  await used("e-plan", { scheduledAt: "" }, false);
+  await used("e-plan", { timeZone: "Asia/Tokyo" }, false);
+  await used("e-plan", { tiktok: { privacy_level: "SELF_ONLY" }, youtube: { privacyStatus: "private" } }, true);
+  await used("e-plan", { tiktok: { allow_comment: false } }, false);
+  await used("e-plan", { youtube: { privacyStatus: "public" } }, false);
+  await used("e-dec", { answer: " Monday " }, true);
+  await used("e-dec", { answer: "Tuesday" }, false);
+  companies.c1.sql.exec("DELETE FROM card WHERE id LIKE 'e-%'");
+});
+
+await test("decideCard twice at the same moment: an email goes out once, a decision is taken once", async () => {
+  clearCards();
+  companies.c1.sql.exec("INSERT INTO email (id, subject, body, from_addr, to_addr, created_at, needs_reply, origin) VALUES ('em-twice', 'Hi', 'Question', 'twice@example.com', 'hi@acme.openpolsia.app', ?, 1, 'inbound')", new Date().toISOString());
+  recordContact(companies.c1.sql, "twice@example.com", "mail");
+  assert.equal((await tool("draftReply", { emailId: "em-twice", body: "Our answer" })).isError, false);
+  const mail = (await tool("pendingApprovals")).data.cards.find((c: any) => c.kind === "email_reply").id;
+  const both = await Promise.all([1, 2].map(() => tool("decideCard", { id: mail, decision: "approve" })));
+  assert.ok(both.some((r) => !r.isError), both.map((r) => r.text).join("\n"));
+  assert.equal(([...companies.c1.sql.exec("SELECT COUNT(*) AS n FROM email WHERE origin = 'sent' AND to_addr = 'twice@example.com'")] as any[])[0].n, 1);
+  const d = createCard(companies.c1.sql, "acme", { kind: "decision", title: "Which?" }, "operator");
+  assert.ok("card" in d);
+  const two = await Promise.all([tool("decideCard", { id: d.card.id, decision: "approve" }), tool("decideCard", { id: d.card.id, decision: "reject" })]);
+  assert.equal(two.filter((r) => !r.isError).length, 1, two.map((r) => r.text).join("\n"));
+  clearCards();
 });
 
 // D1's payment tables for the rest (revenue, app rules, fee returns)
