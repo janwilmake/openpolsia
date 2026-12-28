@@ -2514,6 +2514,31 @@ await test("company identity: the domains page edits and deletes it; updateCompa
   // Not complete: not saved (c2 has nothing yet)
   const t2 = companyInfoTools({ db: d1, env, companyId: "c2", companySlug: "free", companyName: "Free", sql: { exec: () => [] }, mcp: { origin: ORIGIN } } as any) as any;
   assert.match((await t2.updateCompany.execute({ identity: { name: "Bob" } })).error, /identity:/);
+  // What a registration asks: shown, saved, kept by a save without them, refused when wrong, gone with another business
+  const more = { legalForm: "company", registrationNumber: "12-3456789", tradeName: "Ada's <Bikes>", role: "CEO" };
+  const saved = () => q(db, `SELECT legal_form, registration_number, trade_name, role FROM company_identity WHERE company_id = 'c1'`)[0];
+  assert.equal((await route(env, "POST", "/api/company/c1/identity", { ...FORM, organization: "Acme BV", ...more }))!.status, 303);
+  assert.deepEqual({ ...saved() }, { legal_form: "company", registration_number: "12-3456789", trade_name: "Ada's <Bikes>", role: "CEO" });
+  const shown = await (await route(env, "GET", "/dashboard/c1/domains"))!.text();
+  assert.match(shown, /<option value="company" selected>/);
+  assert.match(shown, /name="registrationNumber"[^>]* value="12-3456789"/);
+  assert.match(shown, /name="role"[^>]* value="CEO"/);
+  assert.doesNotMatch(shown, /<Bikes>/);
+  assert.match(shown, /We keep these details until you delete them here\..*Twilio and the US carriers after your yes/);
+  // Delete takes them too: no row, nothing shown, nothing back with a new save
+  assert.equal((await route(env, "POST", "/api/company/c1/identity", { op: "delete", confirm: "1" }))!.status, 303);
+  assert.equal(q(db, `SELECT COUNT(*) AS n FROM company_identity WHERE company_id = 'c1'`)[0].n, 0);
+  assert.doesNotMatch(await (await route(env, "GET", "/dashboard/c1/domains"))!.text(), /12-3456789|Bikes|value="CEO"|value="company" selected/);
+  assert.equal((await route(env, "POST", "/api/company/c1/identity", { ...FORM, organization: "Acme BV" }))!.status, 303);
+  assert.deepEqual({ ...saved() }, { legal_form: null, registration_number: null, trade_name: null, role: null });
+  assert.equal((await route(env, "POST", "/api/company/c1/identity", { ...FORM, organization: "Acme BV", ...more }))!.status, 303);
+  await tools.updateCompany.execute({ identity: { city: "Utrecht" } });
+  assert.equal(saved().registration_number, "12-3456789");
+  for (const wrong of [{ legalForm: "guild" }, { registrationNumber: "123 45 6789" }]) assert.equal((await route(env, "POST", "/api/company/c1/identity", { ...FORM, ...more, ...wrong }))!.status, 400);
+  await tools.updateCompany.execute({ identity: { organization: "Another BV" } });
+  assert.deepEqual({ ...saved() }, { legal_form: null, registration_number: null, trade_name: null, role: "CEO" });
+  assert.equal((await route(env, "POST", "/api/company/c1/identity", { ...FORM, legalForm: "", registrationNumber: "", tradeName: "", role: "" }))!.status, 303);
+  assert.ok(!saved().role, "emptied on the page: gone");
   assert.equal(q(db, `SELECT COUNT(*) AS n FROM company_identity WHERE company_id = 'c2'`)[0].n, 0);
   // checkDomain tells the agent whether it is saved
   cf.prices.set("x.com", { registrable: true });
@@ -3507,6 +3532,15 @@ await test("the company's name in the email and on the page: a domain as a name 
   await askRegistrant(env, { email: "kim@klant.example", userId: "u1", company: { id: "c1", name: "Bakkerij de Vries" }, domain: "x.com", years: 1, client: true, origin: "https://firmkit.ai", brand: BRANDS.firmkit, ip: null });
   assert.match(emails[0].text, /^Bakkerij de Vries is buying the domain x\.com through Firmkit, with kim@klant\.example as its owner's address\./m);
   assert.doesNotMatch(emails[0].text + emails[0].html, /Open ?Polsia/i);
+});
+
+await test("saved details: no hidden or control characters, also from details saved before; the registrar gets them as people see them", async () => {
+  const { db, env } = confirmCase();
+  await route(env, "POST", "/api/company/c1/identity", { ...FORM, name: "Ada\u202e Love\u200blace\u0085", organization: "Ac\u2066me BV\u{e0041}", city: "Amster\u00addam\u009f" });
+  const r = q(db, `SELECT name, organization, city FROM company_identity WHERE company_id = 'c1'`)[0];
+  assert.deepEqual([r.name, r.organization, r.city], ["Ada Lovelace", "Acme BV", "Amsterdam"]);
+  db.exec(`UPDATE company_identity SET name = 'Ada' || char(8238) || ' Lovelace'`);
+  assert.equal((await completeIdentity(env.DB, "c1"))!.name, "Ada Lovelace");
 });
 
 await test("a refused address doesn't replace the saved details; one that gets a link does", async () => {

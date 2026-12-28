@@ -18,8 +18,8 @@ import { phoneAccount, subCreds, liveNumbers, type PhoneEnv, type PhoneAccountRo
 import { twilio, twilioList, TwilioError, TWILIO_HOSTS, type TwilioCreds } from "./twilio";
 import { ScopedFiles } from "../files/files";
 import { reserveDailyLimit } from "../../platform/caps";
-import { textingHelp } from "./texting";
-import { handedOver, NO_WORDS, textingRow } from "./texting-line";
+import { textingHelp } from "./texting-prefill";
+import { handedOver, NO_WORDS, textingRow, textingText } from "./texting-line";
 
 /** Trust Hub policies (Twilio's guides; the same in every account). */
 export const TRUST_POLICIES = {
@@ -148,7 +148,7 @@ export async function phoneCompliance(env: PhoneEnv, companyId: string, action: 
         return await shaken(env, row, creds, input.draft === true);
       case "a2p":
       case "campaign":
-        return await textingHelp(env, companyId);
+        return await textingHelp(env, companyId, cleanFields(input.fields));
       case "submit":
         return await submit(env, row, creds, String(input.sid || ""));
       case "remove":
@@ -259,7 +259,7 @@ async function status(env: PhoneEnv, companyId: string, creds: TwilioCreds) {
     out.push({ kind: r.kind, sid: r.sid, label: r.label, status: s.status, ...(s.detail ? { detail: s.detail } : Object.keys(before).length ? { detail: before } : {}), since: r.created_at.slice(0, 10) });
   }
   return {
-    texting: (await textingHelp(env, companyId)).texting,
+    texting: textingText(t),
     records: out,
     note: out.length ? "Twilio vets bundles, profiles, brands and campaigns in 24 to 72 hours; ask again later." : "Nothing yet. US numbers for calls need no paperwork; others: requirements first.",
     trustHub: env.TWILIO_PRIMARY_PROFILE_SID ? "ready" : "not set up yet on the platform (profile and shaken wait for it)"

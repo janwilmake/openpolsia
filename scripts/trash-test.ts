@@ -24,6 +24,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { CompanyTrash, DOCUMENT_TRASH, TRASH_SQL, TRASH_DAYS, trashDocuments, trashRow, listTrash, inTrash, MAX_TRASH_DOCUMENTS, TRASH_PAGE, addTrash, type Trashed } from "../src/platform/trash";
+import { DRAFT_MAX, formDraftIn } from "../src/platform/form-prefill";
 import { trashTools } from "../src/platform/trash-tools";
 import { companyTools } from "../src/mcp/tools";
 import { trashFileKey, trashedFileName, FILES_API_PATH } from "../src/capabilities/files/files";
@@ -162,6 +163,25 @@ function fakeArtifacts() {
 }
 
 // ---------- Documents ----------
+
+await test("a form's draft (form-prefill.ts): read cut at its size, only at forms/<name>.json; used, it goes to the trash and can come back", async () => {
+  const sql = doSql();
+  doc(sql, "d1", "forms/texting.json", '{"about":"x"}');
+  doc(sql, "d2", "FIRM.md");
+  doc(sql, "d3", "forms/large.json", "x".repeat(DRAFT_MAX * 3));
+  assert.equal(formDraftIn(sql, "forms/texting.json", false), '{"about":"x"}');
+  assert.equal(formDraftIn(sql, "forms/none.json", false), null);
+  assert.equal(formDraftIn(sql, "forms/large.json", false)!.length, DRAFT_MAX + 1);
+  for (const path of ["FIRM.md", "../FIRM.md", "forms/../FIRM.md", "forms/a/b.json", ""]) {
+    assert.equal(formDraftIn(sql, path, false), null);
+    formDraftIn(sql, path, true);
+  }
+  assert.equal(titles(sql).length, 3, "nothing else goes");
+  formDraftIn(sql, "forms/texting.json", true);
+  formDraftIn(sql, "forms/texting.json", true);
+  assert.deepEqual(titles(sql), ["FIRM.md", "forms/large.json"]);
+  assert.equal(listTrash(sql).length, 1);
+});
 
 await test("documents: deleteDocuments by id and by folder (one entry), restored with their ids; a download stays marked as from outside", async () => {
   const sql = doSql();

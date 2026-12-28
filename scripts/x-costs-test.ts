@@ -13,7 +13,7 @@
 //   the inbox's own: only from credit, at most $3 a month.
 // - Every page, skill and notice that names a price or the date says the code's.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { mock } from "node:test";
@@ -673,6 +673,18 @@ await test("it starts without an email, Jan's decision while only his own X acco
     assert.match(t, /[Ll]ook again/, f);
     assert.doesNotMatch(t, /by 1 January 2027/, f);
   }
+});
+
+await test("X bills what an expansion adds: only these are asked, each for a name the founder sees; a new one is a cost to decide on", () => {
+  /** Every "expansions" in code (whole comment lines apart), with what it asks: a property, a set() or part of a URL */
+  const asks = (code: string) => [...code.replace(/^\s*(\/\/|\/?\*).*$/gm, "").matchAll(/\bexpansions\b(?:\]?["'`]?\s*(?:[:=,]|%3D)\s*["'`]?([\w.,]+))?/gi)].map((m) => m[1] ?? "?");
+  assert.deepEqual(
+    ['q.set("expansions", "a.b,c")', "`${u}?x=1&expansions=author_id&y=2`", '{ "expansions": "p" }', "{ expansions: list }", "{ expansions }", "  // expansions: x"].map(asks),
+    [["a.b,c"], ["author_id"], ["p"], ["list"], ["?"], []]
+  );
+  const src = join(ROOT, "src");
+  const asked = (readdirSync(src, { recursive: true }) as string[]).filter((f) => /\.(ts|js|mjs)$/.test(f)).sort().flatMap((f) => asks(readFileSync(join(src, f), "utf8")).map((a) => `${f}: ${a}`));
+  assert.deepEqual(asked, ["inbox-x-dm.ts: participant_ids", "inbox-x.ts: author_id", "x-parent.ts: author_id"].map((a) => `capabilities/social/${a}`));
 });
 
 // ---------- The texts ----------
