@@ -83,6 +83,7 @@ import {
 import { requestLocalMethods } from "./stripe-local-methods";
 import { settledMonth, feeBrackets } from "./fee-tiers";
 import { APP_TAG, aloneInObject, beginSharing, metadataPlaces, oldObjectRoute, ownerAccountFor, protectAppTag, protectTag, shareBlocked, sharedOn, sharedRoute, tagCreate } from "./stripe-owner";
+import { otherTagIn, salesMovedTo, soldFor, withTagOf } from "./stripe-sharing";
 
 /** Who calls: the AI's bash and apps are answered in-process, for their
  *  own company only. */
@@ -710,6 +711,7 @@ const READ_ONLY_POSTS = /^\/v1\/(invoices\/create_preview|tax\/calculations)$/;
  *  invited, a client's, its own rate) hears why */
 export async function whyNotLive(env: Env, companyId: string, otherwise = LIVE_NOT_SET_UP): Promise<string> {
   if (!sharedOn(env, companyId) || !(await ownerAccountFor(env.DB, companyId))) return otherwise;
+  if (await salesMovedTo(env.DB, companyId)) return "This company's sales on the founder's own Stripe account moved to another company of theirs with its apps, so it can't sell there any more: setupPayments with own, for its own Stripe account.";
   if (await getAccount(env.DB, companyId, "live").catch(() => null)) return "Its own Stripe account isn't ready yet: Stripe is still checking it (stripeStatus says what it needs).";
   const blocked = await shareBlocked(env.DB, companyId);
   if (blocked === null) return "Whether this company may use the founder's own Stripe account couldn't be checked just now: try again in a minute.";
@@ -1029,7 +1031,15 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   // On the founder's own account, which company asked (its objects carry
   // metadata[openpolsia_company] with it): an app can keep to its own
   if (founders) out.set("openpolsia-company", k.companyId);
-  return logged(env, caller, k, method, path, new Response(await withoutPlatformLinks(res, secret, k.mode), { status: res.status, headers: out }), started);
+  return logged(env, caller, k, method, path, new Response(await asItsOwn(env.DB, founders, k.companyId, await withoutPlatformLinks(res, secret, k.mode)), { status: res.status, headers: out }), started);
+}
+
+/** On the founder's own account, what a company has from before a move
+ *  (stripe-move.ts) reads as its own: its id in the tag, the old one's at
+ *  Stripe. */
+async function asItsOwn(db: D1Database, account: string | null, companyId: string, body: BodyInit | null): Promise<BodyInit | null> {
+  if (!account || typeof body !== "string" || !otherTagIn(body, companyId)) return body;
+  return withTagOf(body, companyId, await soldFor(db, account, companyId));
 }
 
 /** OpenPolsia's own Stripe account id per mode (for links into its

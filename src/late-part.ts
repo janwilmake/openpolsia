@@ -62,7 +62,7 @@ export { companyFunnelFacts, companySetupFacts } from "./platform/source-funnel"
 // The company log's and the one-time pass's work in the company's object (company-log.ts, context-pass.ts)
 export { addEntry, forgetLogPerson, logExport, pushMomentum } from "./platform/company-log";
 // Open Access (app-open-pages.ts): the 402, the pages under /.firmkit/, agents' top-ups, Stripe's events, the owner's overview
-export { openCreditLeft, openHooks, openOrdersLeft, openOverview, openPages, openStripeEvent, openWipe } from "./capabilities/hosting/app-open-pages";
+export { openCreditLeft, openHooks, openOrdersLeft, openOverview, openPages, openStripeEvent, openWipe, uncreditedTopUp } from "./capabilities/hosting/app-open-pages";
 export { passMaterial, passWrite, profilePath } from "./platform/context-pass";
 // The document "Business Profile" becomes FIRM.md, once per company (firm-md.ts)
 export { firmMdOnce } from "./platform/firm-md";
@@ -92,3 +92,5 @@ export { publishSource, sourceLeakError, sourceFirst, SOURCE_DEPLOY_NOTE, source
 export { indexedProvenance, provenanceIndexKey, writeProvenanceIndex } from "./capabilities/hosting/provenance-index";
 // Cards given on /billing, and a monthly top-up whose card is gone (wallet-stripe.ts and monthly-topup.ts, from Stripe's events)
 export { monthlyCardGone, setMainCard, settleCard } from "./capabilities/payments/main-card";
+// An event booked while its company's payments moved (stripe-connect.ts handleConnectWebhook)
+export { movedMeanwhile } from "./capabilities/payments/stripe-move";

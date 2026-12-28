@@ -43,6 +43,7 @@ import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, previewLabelLength } from "../
 import { TRASH_DAYS } from "../platform/trash";
 import { chargeBeforeMove, finishPhoneMove, planPhoneMove, switchPhone } from "../capabilities/phone/phone-move";
 import type { PhoneAppSettings } from "../capabilities/phone/phone-settings";
+import { isSharing } from "../capabilities/payments/stripe-sharing";
 import { movePaymentsHistory, paymentsMoveText, paymentsSwitch, planPaymentsMove, retagAccounts, type PaymentsMovePlan } from "../capabilities/payments/stripe-move";
 import { getAccount } from "../capabilities/payments/stripe-connect";
 import { companyDo } from "../platform/company-region";
@@ -608,6 +609,8 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
   const payText = pay ? paymentsMoveText(pay) : null;
   // Without it: the source's own account stays (said, with the way to take it along)
   const ownStripe = plan.payments && !same && !pay ? !!(await getAccount(c.env.DB, c.from.id, "live").catch(() => null)) : false;
+  // ... and so do its sales on the founder's own account (stripe-owner.ts)
+  const soldThere = !same && !pay && !inGroup ? await isSharing(c.env.DB, c.from.id).catch(() => false) : false;
 
   // What moves and what stays, in words
   const regs = domains?.hostnames.length
@@ -651,6 +654,9 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
       ? [
           `Payments run on ${c.to.slug}'s Stripe account from now on (setupPayments there if it has none); what its apps may ask of live Stripe is allowed again there (decideApproval).${ownStripe ? ` ${c.from.slug}'s own live Stripe account stays there: withPayments: true takes it along instead.` : ""}`
         ]
+      : []),
+    ...(soldThere
+      ? [`What ${c.from.slug} sold on the founder's own Stripe account (subscriptions, payment links) stays ${c.from.slug}'s: Stripe's events for it don't reach ${c.to.slug}. With withPayments: true they do${plan.payments ? "" : ` (with the last app of ${c.from.slug} that takes payments)`}.`]
       : []),
     ...(payText?.after ?? []),
     ...(plan.email && !same ? [`Its email goes out with ${c.to.slug}'s email setup.`] : [])
@@ -1128,6 +1134,37 @@ async function groupCall(c: Ctx, statusOnly = false): Promise<McpCallAnswer | nu
   });
 }
 
+/** kind "payments" from a company whose apps moved before (none left that
+ *  takes payments): what it sold on the founder's own account follows them,
+ *  at once; nothing is copied. */
+async function moveSales(c: Ctx, pay: PaymentsMovePlan): Promise<{ ok: boolean; answer: McpCallAnswer; what: string }> {
+  const what = "its sales on the founder's Stripe account";
+  const text = paymentsMoveText(pay);
+  const head = { kind: "payments", from: c.from.slug, to: c.to.slug, ...paymentsField(pay), moves: [text.moves], ...(text.stays.length ? { stays: text.stays } : {}), after: text.after };
+  if (c.dryRun) return { ok: true, what, answer: answer({ dryRun: true, ...head, next: "Call again without dryRun to move it: at once, nothing is copied." }) };
+  const at = new Date();
+  const r = await paymentsSwitch(c.env, pay, at.toISOString()).go();
+  if (!r.ok) return { ok: false, what, answer: fail(`Not moved: ${r.error}.`) };
+  const warnings: string[] = [];
+  // (events of the last days that no app got: asked again, in the new company)
+  await movePaymentsHistory(c.env, pay, new Date(at.getTime() - 7 * 86400_000).toISOString()).catch((e: unknown) => {
+    console.error("move: sales history not moved", String(e).slice(0, 200));
+    warnings.push(`They reach ${c.to.slug} from now on, but past events and revenue are still listed under ${c.from.slug}: write to support before deleting it.`);
+  });
+  const modes = pay.accounts.map((x) => x.mode);
+  await stepsOf(c.env, c.from.id)("stripeMoved", { modes, gone: true }).catch((e: unknown) => console.error("move: old keys not forgotten", String(e).slice(0, 200)));
+  // The apps there: their live keys and signing secrets now, before Stripe's next event
+  const dst = stepsOf(c.env, c.to.id);
+  const there = await dst("stripeApps").catch(() => null);
+  for (const name of (isErr(there) ? [] : (there?.apps ?? [])) as string[]) {
+    const ready = await dst("stripeMoved", { modes, name }).catch((e: unknown) => ({ error: String(e) }));
+    const missing = isErr(ready) ? [ready.error] : ((ready?.errors ?? []) as string[]);
+    if (missing.length) warnings.push(`${name}'s payment keys in ${c.to.slug} aren't made yet (${missing.join("; ").slice(0, 200)}): its next request makes them.`);
+  }
+  await retagAccounts(c.env, pay);
+  return { ok: true, what, answer: answer({ moved: true, ...head, ...(warnings.length ? { warnings } : {}) }) };
+}
+
 /** kind "payments": the company's own Stripe account (test and live) with
  *  every app that uses it, their own domains too. Each is a background
  *  move; they are read-only and switch together, in one step with the
@@ -1140,6 +1177,11 @@ async function movePaymentsKind(c: Ctx): Promise<{ ok: boolean; answer: McpCallA
   const users = await src("stripeApps");
   if (isErr(users)) return no(users.error);
   const names = [...new Set([...(users.apps as string[]), ...(users.links as string[])])].sort();
+  if (!names.length) {
+    const sales = await planPaymentsMove(c.env, { from: c.from, to: c.to, owner: c.state.grant.user_id, apps: [], staying: [], linksStaying: [], uses: true });
+    if (!isErr(sales) && sales.accounts.some((x) => x.founders)) return await moveSales(c, sales);
+    if (isErr(sales) && (await isSharing(c.env.DB, c.from.id).catch(() => false))) return no(sales.error);
+  }
   if (!names.length) return no(`No app in ${c.from.slug} uses its Stripe account: move any app with withPayments: true to take the account along.`);
   if (names.length > MAX_TOGETHER) return no(`${names.length} apps use ${c.from.slug}'s Stripe account; at most ${MAX_TOGETHER} move together. Write to support.`);
   const pay = await planPaymentsMove(c.env, { from: c.from, to: c.to, owner: c.state.grant.user_id, apps: names.map((n) => ({ app: n, as: n })), staying: [], linksStaying: [], uses: true });

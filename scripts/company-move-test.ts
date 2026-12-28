@@ -45,6 +45,7 @@ import { createHash } from "node:crypto";
 import { thereForMove } from "../src/capabilities/files/copy-object";
 import { fileIndex } from "../src/capabilities/files/file-index";
 import { readFileSync, readdirSync } from "node:fs";
+import { setFlagsFromString } from "node:v8";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fakeCompany } from "./app-fakes";
@@ -78,6 +79,9 @@ import { FREEZE_LIMITS } from "../src/capabilities/hosting/app-host";
 import { resetCompanyRegions } from "../src/platform/company-region";
 import { open as openSealed } from "../src/platform/secrets";
 
+// So many worlds' regexes, compiled, fill V8's code space on an arm Mac (an
+// "out of memory" with the heap half empty): read them instead
+if (process.arch === "arm64") setFlagsFromString("--regexp-interpret-all");
 const ROOT = process.env.OP_ROOT || process.cwd();
 // No wait for the edge's host cache after a domain switch here
 MOVE_SWITCH.waitMs = 0;
@@ -5837,6 +5841,114 @@ await test('kind "company" dryRun: one app that uses the old company\'s Stripe a
   }
 });
 
+// ---------- Sales on the founder's own Stripe account go along (stripe-move.ts founders) ----------
+
+/** groupTest's world, but acme sells through the founder's own account, not one of its own */
+async function foundersWorld(w: ReturnType<typeof world>) {
+  const now = new Date().toISOString();
+  w.db.exec("DELETE FROM stripe_account; DELETE FROM stripe_event; DELETE FROM stripe_delivery; DELETE FROM stripe_charge; DELETE FROM stripe_key WHERE mode = 'test'");
+  w.db.prepare("INSERT INTO stripe_owner_account (account_id, user_id, seller, first_company_id, charges_enabled, payouts_enabled, details_submitted, created_at, updated_at) VALUES ('acct_owner', 'u1', 'Ada BV', 'c0', 1, 1, 1, ?1, ?1)").run(now);
+  w.db.prepare("INSERT INTO stripe_shared_company (company_id, account_id, user_id, confirmed_at, confirmed_text) VALUES ('c1', 'acct_owner', 'u1', ?, 'test')").run(now);
+  w.db.prepare("INSERT INTO stripe_shared_charge (charge_id, account_id, company_id, ref, created_at) VALUES ('ch_sold', 'acct_owner', 'c1', '', ?)").run(now);
+  w.db.prepare("INSERT INTO stripe_charge (charge_id, company_id, mode, currency, captured, created_at, updated_at) VALUES ('ch_sold', 'c1', 'live', 'eur', 499, ?1, ?1)").run(now);
+  w.companies.c1.workerEnv.STRIPE_TEST_SECRET_KEY = "sk_test_platform";
+  const get = w.env.COMPANY_DO.get;
+  w.env.COMPANY_DO.get = (id: string) => Object.assign(get(id), { onlyItsOwner: async () => true });
+  if (!w.q("SELECT 1 FROM stripe_connect_webhook WHERE mode = 'live'").length)
+    w.db.prepare("INSERT INTO stripe_connect_webhook (mode, endpoint_id, secret_enc, created_at) VALUES ('live', 'we_1', ?, ?)").run(await seal("test-auth-secret", "platform", "stripe:connect-webhook:live", WHSEC), now);
+  stripeFake.calls.length = 0;
+}
+const statusOf = (w: ReturnType<typeof world>, id: string) => w.q("SELECT company_id, app, status FROM stripe_delivery WHERE event_id = ? ORDER BY app", id);
+const salesAt = (w: ReturnType<typeof world>) => w.q("SELECT company_id, moved_to, ended_at IS NOT NULL AS ended FROM stripe_shared_company ORDER BY company_id");
+/** Paid through a link c1 made (its id on it) */
+async function soldEvent(w: ReturnType<typeof world>, id: string) {
+  const payload = JSON.stringify({ id, object: "event", type: "checkout.session.completed", livemode: true, account: "acct_owner", created: Math.floor(Date.now() / 1000), data: { object: { id: "cs_" + id, object: "checkout.session", metadata: { openpolsia_company: "c1" } } } });
+  const waits: Promise<unknown>[] = [];
+  const res = await handleConnectWebhook(new Request("https://openpolsia.com/webhooks/stripe-connect/live", { method: "POST", headers: { "stripe-signature": await stripeSignatureHeader(payload, WHSEC) }, body: payload }), w.env, "live", (p) => void waits.push(p));
+  assert.equal(res.status, 200);
+  await Promise.allSettled(waits);
+}
+const NO_WRITES = () => assert.deepEqual(stripeFake.calls.filter((c) => / (POST|DELETE) /.test(c)), [], "nothing written at Stripe");
+
+await test("withPayments, the live sales on the founder's own account: the plan says so, without it the answer warns; they go along with the app; a sale through the old link reaches it in beta; back again too", async () => {
+  const { w } = await shopWorld();
+  try {
+    await foundersWorld(w);
+    const plain = await w.move({ name: "shop", dryRun: true });
+    assert.match(plain.body.after.join("\n"), /What acme sold on the founder's own Stripe account .* stays acme's: Stripe's events for it don't reach beta\. With withPayments: true they do/);
+    const dry = await w.move({ name: "shop", withPayments: true, dryRun: true });
+    assert.equal(dry.error, false, dry.text);
+    assert.match(dry.body.after.join("\n"), /nothing changes there, and what acme sold .* reaches beta from the switch/);
+    assert.match(dry.body.moves.join("\n"), /its payments: what acme sold on the founder's own Stripe account \(acct_owner\), nothing changed there: its events and revenue go along, and Stripe's events for it reach beta from the switch/);
+    assert.deepEqual(salesAt(w), [{ company_id: "c1", moved_to: null, ended: 0 }]);
+    const out = await w.move({ name: "shop", withPayments: true });
+    assert.equal(out.error, false, out.text);
+    assert.deepEqual(salesAt(w), [{ company_id: "c1", moved_to: "c2", ended: 1 }, { company_id: "c2", moved_to: null, ended: 0 }]);
+    await soldEvent(w, "evt_after");
+    assert.deepEqual(statusOf(w, "evt_after"), [{ company_id: "c2", app: "shop", status: "delivered" }]);
+    assert.deepEqual(await seenBy(w, "c2", "shop"), ["evt_after"]);
+    assert.deepEqual(w.q("SELECT company_id FROM stripe_charge WHERE charge_id = 'ch_sold'"), [{ company_id: "c2" }]);
+    NO_WRITES();
+    const home = await w.move({ name: "shop", as: "store", from: "beta", to: "acme", withPayments: true });
+    assert.equal(home.error, false, home.text);
+    await soldEvent(w, "evt_home");
+    assert.deepEqual(statusOf(w, "evt_home"), [{ company_id: "c1", app: "store", status: "delivered" }]);
+  } finally {
+    w.cleanup();
+  }
+});
+
+await groupTest("payments with several apps, sold on the founder's own account: they and the sales switch together; put back together when it fails, an event meanwhile not lost nor twice", async (w) => {
+  await foundersWorld(w);
+  const out = await groupMove(w);
+  assert.equal(out.error, false, out.text);
+  let failed = false;
+  w.stubs.set("outFinishAll", async (id, a) => {
+    if (failed) return realStep(w, id, "outFinishAll", a);
+    assert.equal(salesAt(w)[0].moved_to, "c2");
+    await soldEvent(w, "evt_mid");
+    failed = true;
+    return { error: "busy" };
+  });
+  const g = await runGroup(w);
+  assert.ok(failed);
+  assert.equal(g.status, "done", JSON.stringify(g));
+  await dueNow(w);
+  for (const app of SHOPS) assert.equal((await seenBy(w, "c2", app)).filter((x: string) => x === "evt_mid").length, 1, app);
+  assert.equal(salesAt(w)[0].moved_to, "c2");
+  NO_WRITES();
+}, { start: false });
+
+await test('a company whose apps moved before: kind "payments" brings its sales after them at once (the whole-company plan names it), only the founder\'s own', async () => {
+  const { w } = await shopWorld();
+  try {
+    await foundersWorld(w);
+    assert.equal((await w.move({ name: "shop" })).error, false, "moved without them");
+    await soldEvent(w, "evt_lost");
+    assert.deepEqual(statusOf(w, "evt_lost"), [], "no app in acme gets it");
+    const plan = await moveCompany(w, { dryRun: true });
+    const step = plan.body.steps.find((s: any) => s.args.kind === "payments");
+    assert.deepEqual(step?.args, { kind: "payments", name: "acme", from: "acme", to: "beta" }, plan.text);
+    assert.equal(step.blockers, undefined, plan.text);
+    const dry = await w.move({ kind: "payments", name: "acme", dryRun: true });
+    assert.equal(dry.error, false, dry.text);
+    assert.equal(salesAt(w)[0].moved_to, null);
+    assert.equal((await w.move({ kind: "payments", name: "acme" }, "u2")).error, true, "not Bob's");
+    const out = await w.move({ kind: "payments", name: "acme" });
+    assert.equal(out.error, false, out.text);
+    assert.equal(out.body.moved, true);
+    await dueNow(w);
+    await soldEvent(w, "evt_now");
+    await retryStripeDeliveries(w.env, Date.now() + 10 * 60_000);
+    await dueNow(w);
+    assert.deepEqual((await seenBy(w, "c2", "shop")).sort(), ["evt_lost", "evt_now"], "the one of before too");
+    assert.equal((await w.move({ kind: "payments", name: "acme" })).error, true, "once");
+    NO_WRITES();
+  } finally {
+    w.cleanup();
+  }
+});
+
 // ---------- What two reviews of the group moves found (money, security) ----------
 
 /** The step's stub that says it couldn't, once */
@@ -5856,7 +5968,6 @@ const eventThere = (w: ReturnType<typeof world>, id: string, last = "shop2") => 
     return r;
   });
 };
-const statusOf = (w: ReturnType<typeof world>, id: string) => w.q("SELECT company_id, app, status FROM stripe_delivery WHERE event_id = ? ORDER BY app", id);
 /** The group's steps until one hangs (a worker cut off in it) */
 async function untilHung(w: ReturnType<typeof world>, hung: () => boolean) {
   const c1 = w.companies.c1;

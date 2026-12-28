@@ -29,17 +29,26 @@
 // createDeliveries), so an event stored just before the switch reaches the
 // app where it is.
 //
-// Refused: the source has no account of its own; another app staying in
-// the source asks for "stripe"; the target has its own live account or
-// sells through the founder's own account (two Stripe accounts can't be
-// merged); a live account in a client's name (it goes with a handover);
+// What the company sold on the founder's own account (stripe-owner.ts) goes
+// along the same way, as one more account of the plan (founders): that
+// account stays the founder's, and stripe_shared_company.moved_to of the
+// source names the target, in the same batch. Nothing at Stripe changes, not
+// even a tag: every read follows moved_to (stripe-sharing.ts nowOf). The
+// target sells there from then on, the source can't any more.
+//
+// Refused: the source has no account at all; another app staying in
+// the source asks for "stripe"; the target has its own live account, or
+// sells through the founder's own account while the source has its own (two
+// Stripe accounts can't be merged), or may not use the founder's account the
+// source sells on; a live account in a client's name (it goes with a handover);
 // the two companies have different fees; a builder's share runs on either
 // company (builder-share.ts counts the fee per company) unless both have
 // the same builder. A test account where the target has one stays behind
 // (test objects are made again there). The owner check is the move's own.
 import type { Env } from "../../platform/types";
 import { addRevenue, getAccount, hadFailedRefund, platformCall, type StripeMode } from "./stripe-connect";
-import { isSharing } from "./stripe-sharing";
+import { isSharing, nowOf, sharedRead, soldNowBy } from "./stripe-sharing";
+import { aloneInObject, MAY_SHARE, shareBlocked } from "./stripe-owner";
 import { companyFeeBps, percentText } from "./fee";
 import { moneyText } from "./money";
 import { markFeeMonthDue } from "./fee-tiers";
@@ -47,6 +56,18 @@ import { shareWindow } from "./builder-share";
 import { late } from "../../late";
 import { mayMoveSql } from "../../platform/company-lock";
 
+/** What the source sold on the founder's own account, going along */
+interface FoundersSales {
+  /** The source sells there now (else: it did, before its own account) */
+  sells: boolean;
+  /** The target's row there as it was: put back when the switch is undone */
+  had: { ended_at: string | null; moved_to: string | null; moved_at: string | null; confirmed_at: string } | null;
+}
+interface Account {
+  mode: StripeMode;
+  accountId: string;
+  founders?: FoundersSales;
+}
 interface Side {
   id: string;
   slug: string;
@@ -59,8 +80,8 @@ export interface PaymentsMovePlan {
   owner: string;
   /** The apps that go along, each with its name there (their live payment rules too) */
   apps: { app: string; as: string }[];
-  /** The accounts that move */
-  accounts: { mode: StripeMode; accountId: string }[];
+  /** The accounts that move (founders: only what was sold there does) */
+  accounts: Account[];
   /** The source's test account, staying (the target has its own) */
   staysTest: string | null;
   /** What the founder should know (open disputes, links that stay, ...) */
@@ -124,12 +145,9 @@ export async function planPaymentsMove(
   const db = env.DB;
   const { from, to } = o;
   const [srcTest, srcLive, dstTest, dstLive] = await Promise.all([getAccount(db, from.id, "test"), getAccount(db, from.id, "live"), getAccount(db, to.id, "test"), getAccount(db, to.id, "live")]);
-  if (!srcTest && !srcLive) {
-    const shared = await isSharing(db, from.id);
-    return err(
-      `${from.slug} has no Stripe account of its own, so there are no payments to move${shared ? " (its live payments are on the founder's own Stripe account, which serves every company only they are in)" : ""}: move it without withPayments.`
-    );
-  }
+  const sold = await salesOnFounders(env, from, to, o.owner, !!srcLive?.charges_enabled);
+  if (sold && "error" in sold) return sold;
+  if (!srcTest && !srcLive && !sold) return err(`${from.slug} has no Stripe account of its own, so there are no payments to move: move it without withPayments.`);
   if (o.staying.length) {
     const n = o.staying.length;
     return err(
@@ -148,12 +166,15 @@ export async function planPaymentsMove(
     if (srcLive.created_for_email || srcLive.onboarding_for_email || srcLive.onboarded_by_email) {
       return err(`${from.slug}'s live Stripe account is in a client's name (setupPayments for): it goes with that company's handover, not to another company of the founder.`);
     }
+  }
+  if (srcLive || sold) {
     const [a, b] = await Promise.all([companyFeeBps(db, from.id), companyFeeBps(db, to.id)]);
     if (a !== b) return err(`${from.slug} and ${to.slug} have different fees on payments (${percentText(a)} and ${percentText(b)}), and Stripe takes the fee per account: write to support to move it.`);
     const built = await builderBlock(db, from, to);
     if (built) return err(built);
   }
-  const accounts = [
+  const accounts: Account[] = [
+    ...(sold ? [sold] : []),
     ...(srcTest && !dstTest ? [{ mode: "test" as const, accountId: srcTest.account_id }] : []),
     ...(srcLive ? [{ mode: "live" as const, accountId: srcLive.account_id }] : [])
   ];
@@ -167,10 +188,28 @@ export async function planPaymentsMove(
   const credit = await openCredit(env, from.id);
   if (credit) return err(`${from.slug}'s payments can't move while its apps owe their callers: ${credit}`);
   const notes: string[] = [];
+  if (sold) {
+    notes.push(
+      `Its live sales are on your own Stripe account: nothing changes there, and what ${from.slug} sold (subscriptions, payment links, refunds, disputes) reaches ${to.slug} from the switch${sold.founders.sells ? `. Nobody can join ${to.slug} until it has its own (setupPayments with own)` : ""}.`,
+      `At Stripe those objects keep ${from.slug}'s company id in openpolsia_company (${from.id}); ${to.slug}'s apps read ${to.slug}'s id there, but a search by that metadata still needs the old one.`
+    );
+  }
   // Who can use it from then on
   if (srcLive) {
     const n = Number((await db.prepare("SELECT COUNT(*) AS n FROM company_member WHERE company_id = ? AND role = 'admin'").bind(to.id).first<{ n: number }>())?.n) || 0;
     if (n) notes.push(`${to.slug} has ${n} admin${n === 1 ? "" : "s"} besides the founder: they work with this live account from the switch (its payments, customers and refunds, by ${to.slug}'s rules).`);
+  }
+  if (sold && !srcLive) {
+    const n = Number((await db.prepare("SELECT COUNT(*) AS n FROM company_member WHERE company_id = ? AND role = 'admin'").bind(to.id).first<{ n: number }>())?.n) || 0;
+    if (n) notes.push(`${to.slug} has ${n} admin${n === 1 ? "" : "s"} besides the founder: they see what ${from.slug} sold (its revenue, payments and customers in ${to.slug}'s apps) from the switch.`);
+  }
+  if (srcLive || sold) {
+    const w = await db
+      .prepare(`SELECT (SELECT COUNT(*) FROM company_invite WHERE company_id = ?1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?2) AS invites, (SELECT COUNT(*) FROM company_transfer WHERE company_id = ?1 AND expires_at > ?2) AS handover`)
+      .bind(to.id, Date.now())
+      .first<{ invites: number; handover: number }>();
+    if (w?.invites) notes.push(`${to.slug} has ${w.invites} open invite${w.invites === 1 ? "" : "s"}: who accepts sees these payments too.`);
+    if (w?.handover) notes.push(`${to.slug} is being handed over: its new owner gets what goes along.`);
   }
   // Open disputes go along (the account is the same): said, not refused
   if (srcLive) {
@@ -187,24 +226,65 @@ export async function planPaymentsMove(
       `${o.linksStaying.join(", ")} in ${from.slug} link${o.linksStaying.length === 1 ? "s" : ""} to payment pages on this account and stay${o.linksStaying.length === 1 ? "s" : ""}: the links keep selling, but the payments are ${to.slug}'s from the switch (move ${o.linksStaying.length === 1 ? "it" : "them"} too).`
     );
   }
-  notes.push(`At Stripe the account keeps its business name and website, and payment links their after-payment addresses: change them if they name ${from.slug} (setupPayments branding, stripeWrite in ${to.slug}).`);
+  if (srcTest || srcLive) notes.push(`At Stripe the account keeps its business name and website, and payment links their after-payment addresses: change them if they name ${from.slug} (setupPayments branding, stripeWrite in ${to.slug}).`);
   return { from: { id: from.id, slug: from.slug }, to: { id: to.id, slug: to.slug }, owner: o.owner, apps: o.apps, accounts, staysTest: srcTest && dstTest ? srcTest.account_id : null, notes };
 }
 
-const modesText = (p: PaymentsMovePlan) => p.accounts.map((x) => `${x.mode} ${x.accountId}`).join(", ");
+/** The founder's own account with what the source sold there, when that goes
+ *  along; null: nothing sold there (or not this founder's account any more,
+ *  or it moved already). ownLive: the source's own live account takes payments. */
+async function salesOnFounders(env: Env, from: Side, to: Side, owner: string, ownLive: boolean): Promise<(Account & { founders: FoundersSales }) | { error: string } | null> {
+  const db = env.DB;
+  const rowOf = (id: string) =>
+    sharedRead(
+      () =>
+        db
+          .prepare(`SELECT s.account_id, a.user_id, s.ended_at, s.moved_to, s.moved_at, s.confirmed_at FROM stripe_shared_company s JOIN stripe_owner_account a ON a.account_id = s.account_id WHERE s.company_id = ?`)
+          .bind(id)
+          .first<{ account_id: string; user_id: string; ended_at: string | null; moved_to: string | null; moved_at: string | null; confirmed_at: string }>(),
+      null
+    );
+  const [src, had] = await Promise.all([rowOf(from.id), rowOf(to.id)]);
+  if (!src || src.moved_to || src.user_id !== owner) return null;
+  // (the move checked the owner; here again, as at the switch)
+  if ((await db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(to.id).first<{ user_id: string }>())?.user_id !== owner) return err(`${to.slug} isn't yours, so ${from.slug}'s sales can't go to it.`);
+  if (had && had.account_id !== src.account_id) return err(`${to.slug} sold through the Stripe account of an earlier owner, so ${from.slug}'s sales can't come to it: move to a new company.`);
+  const sells = !src.ended_at;
+  // Moved on before: only back from where it is now (else its older sales would leave that company)
+  if (had?.moved_to && (await soldNowBy(db, src.account_id, to.id)) !== from.id)
+    return err(`${to.slug}'s own sales on your Stripe account moved to another company before, so ${from.slug}'s can't come to it: move to that one, or to a new company.`);
+  if (sells && !(had && !had.ended_at && !had.moved_to)) {
+    const no = `${from.slug} sells through your own Stripe account, and ${to.slug} can't use it`;
+    const own = await getAccount(db, to.id, "live");
+    if (own) return err(`${no}: it has its own live Stripe account (${own.account_id}), and two can't be merged. Move to a company without one, or without withPayments (the app then uses ${to.slug}'s, and what ${from.slug} sold stays with ${from.slug}).`);
+    const blocked = await shareBlocked(db, to.id);
+    if (blocked || !(await aloneInObject(env, to.id)().catch(() => null)))
+      return err(`${no}: ${blocked ? "someone else is or was in it, is invited or handed it, it is set up for a client, or it has a fee of its own" : "its own record shows someone else was in it once, or that couldn't be checked (try again in a minute)"}. Invite people after the move, once it has its own Stripe account; or move to a new company.`);
+  }
+  if (sells && ownLive) return err(`${from.slug} is changing from your own Stripe account to its own (stripeStatus says how far): try again once that is done (about 15 minutes after Stripe verified it).`);
+  return { mode: "live", accountId: src.account_id, founders: { sells, had: had ? { ended_at: had.ended_at, moved_to: had.moved_to, moved_at: had.moved_at, confirmed_at: had.confirmed_at } : null } };
+}
+
+const modesText = (l: Account[]) => l.map((x) => `${x.founders ? "sales on your own account" : x.mode} ${x.accountId}`).join(", ");
 
 /** The dry run's words: what moves, what stays, what is different after. */
 export function paymentsMoveText(p: PaymentsMovePlan): { moves: string; stays: string[]; after: string[]; detail: string } {
   const live = p.accounts.some((x) => x.mode === "live");
-  const many = p.accounts.length > 1;
+  const own = p.accounts.filter((x) => !x.founders);
+  const sold = p.accounts.find((x) => x.founders);
+  const many = own.length > 1;
+  const sales = sold ? `what ${p.from.slug} sold on the founder's own Stripe account (${sold.accountId}), nothing changed there` : "";
+  const accounts = own.length ? `${p.from.slug}'s Stripe account${many ? "s" : ""} (${modesText(own)}) as ${many ? "they are" : "it is"}: products, prices, customers, subscriptions and payouts stay in ${many ? "them" : "it"} (nothing is copied, charged or refunded)` : "";
+  const them = many || (sold && own.length) ? "them" : "it";
+  const these = many ? "those accounts" : own.length ? "that account" : "";
   return {
-    moves: `its payments: ${p.from.slug}'s Stripe account${many ? "s" : ""} (${modesText(p)}) as ${many ? "they are" : "it is"}: products, prices, customers, subscriptions and payouts stay in ${many ? "them" : "it"} (nothing is copied, charged or refunded); its events and revenue go along, and Stripe's events for ${many ? "them" : "it"} reach ${p.to.slug} from the switch`,
+    moves: `its payments: ${[accounts, sales].filter(Boolean).join("; and ")}${accounts && !sales ? ";" : ":"} its events and revenue go along, and Stripe's events for ${them} reach ${p.to.slug} from the switch`,
     stays: p.staysTest ? [`${p.from.slug}'s test Stripe account (${p.staysTest}): ${p.to.slug} has its own, so the app's preview uses that one (make its test products there again)`] : [],
     after: [
-      `${p.to.slug} takes these payments from the switch on; ${p.from.slug} can't use ${many ? "those accounts" : "that account"} any more (its keys for ${many ? "them" : "it"} stop)${live ? `, and ${p.apps.map((x) => x.as).join(", ")}'s live payment rules go along` : ""}.`,
+      `${p.to.slug} takes these payments from the switch on; ${p.from.slug} can't ${these ? `use ${these}` : "sell there"} any more (its keys for ${them} stop)${live ? `, and ${p.apps.map((x) => x.as).join(", ")}'s live payment rules go along` : ""}.`,
       ...p.notes
     ],
-    detail: `with payments (${modesText(p)})`
+    detail: `with payments (${modesText(p.accounts)})`
   };
 }
 
@@ -219,14 +299,28 @@ const NOT_SHARED = "charge_id NOT IN (SELECT charge_id FROM stripe_shared_charge
  *  on event_id (automatic ones only); the rest among the two companies' own */
 const NO_APP_GOT = `NOT EXISTS (SELECT 1 FROM stripe_delivery d WHERE d.event_id = stripe_event.id AND d.manual = 0)
   AND NOT EXISTS (SELECT 1 FROM stripe_delivery d WHERE d.company_id IN (?, ?) AND d.event_id = stripe_event.id)`;
+/** The account remembers which company it leaves (?4), there and back */
+const MOVED_FROM = `moved_from = CASE WHEN EXISTS (SELECT 1 FROM json_each(stripe_account.moved_from) WHERE value = ?4) THEN moved_from ELSE json_insert(COALESCE(moved_from, '[]'), '$[#]', ?4) END`;
+/** A delivery that ended because its app was gone from the old company (it
+ *  moved before its payments did) */
+const APP_GONE = `status = 'failed' AND last_error IN ('The app no longer exists.', 'The app no longer takes Stripe events here.')`;
+/** ... on the founder's own account: payments sold there, by the company
+ *  whose sales these are (binds it: soldBy) */
+const sharedOf = (soldBy: string) => `charge_id IN (SELECT h.charge_id FROM stripe_shared_charge h WHERE h.account_id = ? AND ${soldBy} = ?)`;
+/** Whether that company has the account (founders: what was sold there) */
+async function isAt(db: D1Database, p: PaymentsMovePlan, x: Account, side: { id: string }): Promise<boolean> {
+  if (!x.founders) return (await getAccount(db, side.id, x.mode))?.account_id === x.accountId;
+  const r = await db.prepare(`SELECT COALESCE(moved_to, company_id) AS at FROM stripe_shared_company WHERE company_id = ? AND account_id = ?`).bind(p.from.id, x.accountId).first<{ at: string }>();
+  return r?.at === side.id;
+}
 /** Whether any of its accounts is at the target now. Throws when it can't be read. */
 export async function paymentsThere(db: D1Database, p: PaymentsMovePlan): Promise<boolean> {
-  for (const x of p.accounts) if ((await getAccount(db, p.to.id, x.mode))?.account_id === x.accountId) return true;
+  for (const x of p.accounts) if (await isAt(db, p, x, p.to)) return true;
   return false;
 }
 /** Whether all of them are at that company. Throws when it can't be read. */
 export async function paymentsAllAt(db: D1Database, p: PaymentsMovePlan, side: { id: string }): Promise<boolean> {
-  for (const x of p.accounts) if ((await getAccount(db, side.id, x.mode))?.account_id !== x.accountId) return false;
+  for (const x of p.accounts) if (!(await isAt(db, p, x, side))) return false;
   return true;
 }
 /** SQL: a delivery's app under its other name (from -> to), and its values */
@@ -245,31 +339,104 @@ function appNames(pairs: { was: string; now: string }[]): { sql: string; args: s
 export function paymentsSwitch(env: Env, p: PaymentsMovePlan, at = new Date().toISOString()): { go: (keep?: boolean) => Promise<Switched>; back: () => Promise<Undone>; accountBack: () => Promise<Undone>; eventsBack: () => Promise<Undone> } {
   const db = env.DB;
   /** Only while the account is there (each statement of a switch holds with the others, or none) */
-  const holds = "EXISTS (SELECT 1 FROM stripe_account WHERE account_id = ? AND company_id = ?)";
-  const liveId = p.accounts.find((x) => x.mode === "live")?.accountId;
+  const holdsOf = (x: Account, side: Side) =>
+    x.founders
+      ? { holds: "EXISTS (SELECT 1 FROM stripe_shared_company WHERE account_id = ? AND COALESCE(moved_to, company_id) = ? AND company_id = ?)", at: [x.accountId, side.id, p.from.id] }
+      : { holds: "EXISTS (SELECT 1 FROM stripe_account WHERE account_id = ? AND company_id = ?)", at: [x.accountId, side.id] };
+  const live = p.accounts.find((x) => x.mode === "live");
   // (The tables by name: a variable there reads as a domain's owner to host-near-test.ts)
-  const rules = (from: Side, to: Side, holder: Side, pairs: { was: string; now: string }[]) =>
-    liveId
-      ? pairs.flatMap((x) => [
-          db.prepare(`UPDATE OR IGNORE stripe_app_rule SET company_id = ?, app = ? WHERE company_id = ? AND app = ? AND ${holds}`).bind(to.id, x.now, from.id, x.was, liveId, holder.id),
-          db.prepare(`UPDATE OR IGNORE stripe_app_refusal SET company_id = ?, app = ? WHERE company_id = ? AND app = ? AND ${holds}`).bind(to.id, x.now, from.id, x.was, liveId, holder.id)
-        ])
-      : [];
+  const rules = (from: Side, to: Side, holder: Side, pairs: { was: string; now: string }[]) => {
+    if (!live) return [];
+    const { holds, at } = holdsOf(live, holder);
+    return pairs.flatMap((x) => [
+      db.prepare(`UPDATE OR IGNORE stripe_app_rule SET company_id = ?, app = ? WHERE company_id = ? AND app = ? AND ${holds}`).bind(to.id, x.now, from.id, x.was, ...at),
+      db.prepare(`UPDATE OR IGNORE stripe_app_refusal SET company_id = ?, app = ? WHERE company_id = ? AND app = ? AND ${holds}`).bind(to.id, x.now, from.id, x.was, ...at)
+    ]);
+  };
   const there = p.apps.map((x) => ({ was: x.app, now: x.as }));
   const here = p.apps.map((x) => ({ was: x.as, now: x.app }));
+  /** What was sold on the founder's account: whose it is from now on. Only
+   *  for both companies of the founder whose account it is, and a target that
+   *  may use that account (stripe-owner.ts startSharing's rule), as the plan
+   *  found it. The target then has a row too (marked with this switch's time
+   *  unless it sold there already) */
+  const salesForward = (x: Account, f: FoundersSales) => [
+    db
+      .prepare(
+        `UPDATE stripe_shared_company SET moved_to = ?1, moved_at = ?3 WHERE company_id = ?4 AND account_id = ?5 AND moved_to IS NULL
+           AND (SELECT user_id FROM "company" WHERE id = ?1) = ?6 AND ${mayMoveSql("?4", "?1")}
+           AND EXISTS (SELECT 1 FROM stripe_owner_account WHERE account_id = ?5 AND user_id = ?6)
+           AND COALESCE((SELECT moved_to FROM stripe_shared_company WHERE company_id = ?1 AND account_id = ?5), '') = ?7
+           AND ((ended_at IS NULL) = ?8)
+           AND (?8 = 0 OR EXISTS (SELECT 1 FROM stripe_shared_company WHERE company_id = ?1 AND account_id = ?5 AND ended_at IS NULL AND moved_to IS NULL) OR EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?1 AND ${MAY_SHARE}))`
+      )
+      .bind(p.to.id, Date.now(), at, p.from.id, x.accountId, p.owner, f.had?.moved_to ?? "", f.sells ? 1 : 0),
+    db
+      .prepare(
+        `INSERT INTO stripe_shared_company (company_id, account_id, user_id, confirmed_at, confirmed_text, ended_at, moved_at)
+         SELECT s.moved_to, s.account_id, s.user_id, s.confirmed_at, 'moved with its apps', s.ended_at, s.moved_at FROM stripe_shared_company s WHERE s.company_id = ?1 AND s.moved_to = ?2 AND s.moved_at = ?3
+         ON CONFLICT(company_id) DO UPDATE SET account_id = excluded.account_id, user_id = excluded.user_id, confirmed_at = MIN(confirmed_at, excluded.confirmed_at), ended_at = excluded.ended_at, moved_to = NULL, moved_at = excluded.moved_at
+           WHERE stripe_shared_company.ended_at IS NOT NULL OR stripe_shared_company.moved_to IS NOT NULL OR stripe_shared_company.account_id != excluded.account_id`
+      )
+      .bind(p.from.id, p.to.id, at),
+    // (it sold there already: the monthly check looks back as far as both did)
+    db
+      .prepare(`UPDATE stripe_shared_company SET confirmed_at = MIN(confirmed_at, (SELECT s.confirmed_at FROM stripe_shared_company s WHERE s.company_id = ?1)) WHERE company_id = ?2 AND EXISTS (SELECT 1 FROM stripe_shared_company s WHERE s.company_id = ?1 AND s.moved_to = ?2)`)
+      .bind(p.from.id, p.to.id)
+  ];
+  /** ... and back. A target that got its row by this switch keeps it while
+   *  another company's sales came to it too, or when it sold there itself (any
+   *  live write not by a moved app: those sales stay its own); only the moved
+   *  apps sold there since: that is the source's too. While another's sales
+   *  stay and nothing was written there, that other switch gets the row's
+   *  mark (moved_at), so its undo clears the row */
+  const salesBackward = (x: Account, f: FoundersSales, now: string) => {
+    const { holds, at: home } = holdsOf(x, p.from);
+    const ours = `company_id = ? AND moved_at = ? AND moved_to IS NULL AND ${holds}`;
+    const row = [p.to.id, at, ...home];
+    const others = "EXISTS (SELECT 1 FROM stripe_shared_company o WHERE o.moved_to = ? AND o.company_id != ?";
+    const wrote = "EXISTS (SELECT 1 FROM stripe_api_log WHERE company_id = ? AND mode = 'live' AND method != 'GET' AND status < 300 AND at >= ?";
+    const movedApps = JSON.stringify(p.apps.map((a) => `app:${a.as}:production`));
+    const free = { sql: `NOT ${others}) AND NOT ${wrote} AND holder NOT IN (SELECT value FROM json_each(?)))`, args: [p.to.id, p.from.id, p.to.id, at, movedApps] };
+    // It could sell only by a switch before this one, undone since (else the
+    // row still had that one's mark): that goes too
+    const lent = f.had && !f.had.ended_at && !f.had.moved_to && f.had.moved_at;
+    const made = lent ? " AND confirmed_text = 'moved with its apps'" : "";
+    return [
+      db
+        .prepare(`UPDATE stripe_shared_company SET moved_to = NULL, moved_at = NULL WHERE company_id = ?1 AND account_id = ?2 AND moved_to = ?3 AND moved_at = ?4 AND (SELECT user_id FROM "company" WHERE id = ?1) = ?5`)
+        .bind(p.from.id, x.accountId, p.to.id, at, p.owner),
+      ...(f.had && !lent
+        ? [db.prepare(`UPDATE stripe_shared_company SET ended_at = ?, moved_to = ?, moved_at = ?, confirmed_at = ? WHERE ${ours}${f.had.moved_to ? "" : ` AND NOT ${others} AND o.moved_at >= ?)`}`).bind(f.had.ended_at, f.had.moved_to, f.had.moved_at, f.had.confirmed_at, ...row, ...(f.had.moved_to ? [] : [p.to.id, p.from.id, at]))]
+        : [
+            db
+              .prepare(`UPDATE stripe_shared_company SET ended_at = ?, moved_to = ? WHERE ${ours}${made} AND ${free.sql} AND ${wrote})`)
+              .bind(now, p.from.id, ...row, ...free.args, p.to.id, at),
+            db.prepare(`DELETE FROM stripe_shared_company WHERE ${ours}${made} AND ${free.sql}`).bind(...row, ...free.args),
+            ...(lent ? [db.prepare(`UPDATE stripe_shared_company SET ended_at = ? WHERE ${ours} AND ${free.sql}`).bind(now, ...row, ...free.args)] : [])
+          ]),
+      db
+        .prepare(`UPDATE stripe_shared_company SET moved_at = (SELECT MIN(o.moved_at) FROM stripe_shared_company o WHERE o.moved_to = ? AND o.company_id != ?) WHERE ${ours} AND ${others}) AND NOT ${wrote})`)
+        .bind(p.to.id, p.from.id, ...row, p.to.id, p.from.id, p.to.id, at)
+    ];
+  };
+  /** The source's keys of that mode: they stop (it can't act on the account any more) */
+  const stopKeys = (x: Account) => {
+    const { holds, at: there } = holdsOf(x, p.to);
+    return db.prepare(`UPDATE stripe_key SET revoked_at = ? WHERE company_id = ? AND mode = ? AND revoked_at IS NULL AND ${holds}`).bind(at, p.from.id, x.mode, ...there);
+  };
   const forward = () => [
-    ...p.accounts.flatMap((x) => [
+    ...p.accounts.flatMap((x) => x.founders ? [...salesForward(x, x.founders), stopKeys(x)] : [
       // Only while both companies are still the founder's (a handover
       // meanwhile: nothing switches), and the new one isn't being deleted
       db
         .prepare(
-          `UPDATE stripe_account SET company_id = ?1, updated_at = ?2 WHERE account_id = ?3 AND company_id = ?4 AND mode = ?5
+          `UPDATE stripe_account SET company_id = ?1, updated_at = ?2, ${MOVED_FROM} WHERE account_id = ?3 AND company_id = ?4 AND mode = ?5
              AND (SELECT user_id FROM "company" WHERE id = ?1) = ?6 AND ${mayMoveSql("?4", "?1")}`
         )
         .bind(p.to.id, at, x.accountId, p.from.id, x.mode, p.owner),
-      // The source can't act on it any more (its keys reach its own account only)
-      db.prepare(`UPDATE stripe_key SET revoked_at = ? WHERE company_id = ? AND mode = ? AND revoked_at IS NULL AND ${holds}`).bind(at, p.from.id, x.mode, x.accountId, p.to.id),
-      db.prepare(`UPDATE stripe_onboarding_reminder SET company_id = ? WHERE account_id = ? AND ${holds}`).bind(p.to.id, x.accountId, x.accountId, p.to.id)
+      stopKeys(x),
+      db.prepare(`UPDATE stripe_onboarding_reminder SET company_id = ? WHERE account_id = ? AND ${holdsOf(x, p.to).holds}`).bind(p.to.id, x.accountId, ...holdsOf(x, p.to).at)
     ]),
     ...rules(p.from, p.to, p.to, there)
   ];
@@ -279,24 +446,35 @@ export function paymentsSwitch(env: Env, p: PaymentsMovePlan, at = new Date().to
       // Each account first, only to the founder it was taken from (the old
       // company handed over meanwhile: it stays at the founder's); the rest
       // only once it is back
-      ...p.accounts.map((x) =>
-        db.prepare(`UPDATE stripe_account SET company_id = ?1, updated_at = ?2 WHERE account_id = ?3 AND company_id = ?4 AND mode = ?5 AND (SELECT user_id FROM "company" WHERE id = ?1) = ?6`).bind(p.from.id, now, x.accountId, p.to.id, x.mode, p.owner)
+      ...p.accounts.flatMap((x) =>
+        x.founders
+          ? salesBackward(x, x.founders, now)
+          : [db.prepare(`UPDATE stripe_account SET company_id = ?1, updated_at = ?2, ${MOVED_FROM} WHERE account_id = ?3 AND company_id = ?4 AND mode = ?5 AND (SELECT user_id FROM "company" WHERE id = ?1) = ?6`).bind(p.from.id, now, x.accountId, p.to.id, x.mode, p.owner)]
       ),
       ...rules(p.to, p.from, p.from, here),
-      ...p.accounts.flatMap((x) => [
-        db.prepare(`UPDATE stripe_key SET revoked_at = NULL WHERE company_id = ? AND mode = ? AND revoked_at = ? AND ${holds}`).bind(p.from.id, x.mode, at, x.accountId, p.from.id),
-        db.prepare(`UPDATE stripe_onboarding_reminder SET company_id = ? WHERE account_id = ? AND ${holds}`).bind(p.from.id, x.accountId, x.accountId, p.from.id)
-      ])
+      ...p.accounts.flatMap((x) => {
+        const { holds, at: home } = holdsOf(x, p.from);
+        return [
+          db.prepare(`UPDATE stripe_key SET revoked_at = NULL WHERE company_id = ? AND mode = ? AND revoked_at = ? AND ${holds}`).bind(p.from.id, x.mode, at, ...home),
+          ...(x.founders ? [] : [db.prepare(`UPDATE stripe_onboarding_reminder SET company_id = ? WHERE account_id = ? AND ${holds}`).bind(p.from.id, x.accountId, ...home)])
+        ];
+      })
     ];
   };
   const eventsBackward = () => {
     const app = appNames(here);
     const now = new Date().toISOString();
-    const events = `event_id IN (SELECT id FROM stripe_event WHERE company_id IN (?, ?) AND ${ofAccount})`;
     return [
       ...p.accounts.flatMap((x) => {
-        const mine = [p.from.id, p.to.id, x.mode, x.accountId];
-        const home = [x.accountId, p.from.id];
+        const { holds, at: home } = holdsOf(x, p.from);
+        // (on the founder's account: only what is the source's again, never
+        // the target's own sales there)
+        const ofIts = x.founders ? `${ofAccount} AND ${nowOf("COALESCE(stripe_event.sold_by, stripe_event.company_id)", "?")} = ?` : ofAccount;
+        const its = [x.mode, x.accountId, ...(x.founders ? [x.accountId, p.from.id] : [])];
+        const events = `event_id IN (SELECT id FROM stripe_event WHERE company_id IN (?, ?) AND ${ofIts})`;
+        const mine = [p.from.id, p.to.id, ...its];
+        const charges = x.founders ? sharedOf(nowOf("h.company_id", "?")) : NOT_SHARED;
+        const sold = x.founders ? [x.accountId, x.accountId, p.from.id] : [];
         return [
           // Its events that came meanwhile, and their deliveries: to the app
           // here, each once more (the copy there that got them goes). Those
@@ -318,10 +496,10 @@ export function paymentsSwitch(env: Env, p: PaymentsMovePlan, at = new Date().to
             )
             .bind(p.from.id, ...app.args, now, now, p.to.id, ...mine, ...home),
           // (one no app there got: the apps here are asked again, by the cron)
-          db.prepare(`UPDATE stripe_event SET fanned_out = 0 WHERE company_id = ? AND ${ofAccount} AND ${holds} AND ${NO_APP_GOT}`).bind(p.to.id, x.mode, x.accountId, ...home, p.from.id, p.to.id),
-          db.prepare(`UPDATE stripe_event SET company_id = ? WHERE company_id = ? AND ${ofAccount} AND ${holds}`).bind(p.from.id, p.to.id, x.mode, x.accountId, ...home),
-          db.prepare(`UPDATE stripe_charge SET company_id = ? WHERE company_id = ? AND mode = ? AND updated_at >= ? AND ${NOT_SHARED} AND ${holds}`).bind(p.from.id, p.to.id, x.mode, at, ...home),
-          db.prepare(`UPDATE stripe_dispute_lost SET company_id = ? WHERE company_id = ? AND mode = ? AND lost_at >= ? AND ${NOT_SHARED} AND ${holds}`).bind(p.from.id, p.to.id, x.mode, at, ...home)
+          db.prepare(`UPDATE stripe_event SET fanned_out = 0 WHERE company_id = ? AND ${ofIts} AND ${holds} AND ${NO_APP_GOT}`).bind(p.to.id, ...its, ...home, p.from.id, p.to.id),
+          db.prepare(`UPDATE stripe_event SET company_id = ? WHERE company_id = ? AND ${ofIts} AND ${holds}`).bind(p.from.id, p.to.id, ...its, ...home),
+          db.prepare(`UPDATE stripe_charge SET company_id = ? WHERE company_id = ? AND mode = ? AND updated_at >= ? AND ${charges} AND ${holds}`).bind(p.from.id, p.to.id, x.mode, at, ...sold, ...home),
+          db.prepare(`UPDATE stripe_dispute_lost SET company_id = ? WHERE company_id = ? AND mode = ? AND lost_at >= ? AND ${charges} AND ${holds}`).bind(p.from.id, p.to.id, x.mode, at, ...sold, ...home)
         ];
       })
     ];
@@ -429,8 +607,20 @@ export async function movePaymentsHistory(env: Env, p: PaymentsMovePlan, since: 
   const t = p.to.id;
   const app = appNames(p.apps.map((x) => ({ was: x.app, now: x.as })));
   await db.batch(
-    p.accounts.flatMap((x) => [
-      db.prepare(`UPDATE stripe_event SET company_id = ? WHERE company_id = ? AND ${ofAccount}`).bind(t, f, x.mode, x.accountId),
+    p.accounts.flatMap((x) => {
+      const charges = x.founders ? "charge_id IN (SELECT charge_id FROM stripe_shared_charge WHERE account_id = ?)" : NOT_SHARED;
+      const sold = x.founders ? [x.accountId] : [];
+      return [
+      // (sold_by stays: whose tag it has; one from before it was kept gets it)
+      db.prepare(`UPDATE stripe_event SET company_id = ?${x.founders ? ", sold_by = COALESCE(sold_by, company_id)" : ""} WHERE company_id = ? AND ${ofAccount}`).bind(t, f, x.mode, x.accountId),
+      // (given up because the app was gone here already, and no other app's
+      // got it: as if none had been asked)
+      db
+        .prepare(
+          `DELETE FROM stripe_delivery WHERE company_id = ? AND manual = 0 AND ${APP_GONE} AND event_id IN (SELECT id FROM stripe_event WHERE company_id = ? AND ${ofAccount} AND received_at >= ?)
+             AND NOT EXISTS (SELECT 1 FROM stripe_delivery d WHERE d.event_id = stripe_delivery.event_id AND NOT (d.${APP_GONE.replace("last_error", "d.last_error")}))`
+        )
+        .bind(f, t, x.mode, x.accountId, since),
       db
         .prepare(`UPDATE stripe_event SET fanned_out = 0 WHERE company_id = ? AND ${ofAccount} AND received_at >= ? AND ${NO_APP_GOT}`)
         .bind(t, x.mode, x.accountId, since, f, t),
@@ -455,11 +645,19 @@ export async function movePaymentsHistory(env: Env, p: PaymentsMovePlan, since: 
            WHERE company_id = ? AND event_id IN (SELECT id FROM stripe_event WHERE company_id = ? AND ${ofAccount})`
         )
         .bind(t, ...app.args, f, t, x.mode, x.accountId),
-      db.prepare(`UPDATE stripe_charge SET company_id = ? WHERE company_id = ? AND mode = ? AND ${NOT_SHARED}`).bind(t, f, x.mode),
-      db.prepare(`UPDATE stripe_dispute_lost SET company_id = ? WHERE company_id = ? AND mode = ? AND ${NOT_SHARED}`).bind(t, f, x.mode),
-      db.prepare(`UPDATE stripe_fee_return_problem SET company_id = ? WHERE company_id = ? AND mode = ? AND ${NOT_SHARED}`).bind(t, f, x.mode),
-      db.prepare("DELETE FROM stripe_account_attempt WHERE company_id = ? AND mode = ?").bind(f, x.mode)
-    ])
+      db.prepare(`UPDATE stripe_charge SET company_id = ? WHERE company_id = ? AND mode = ? AND ${charges}`).bind(t, f, x.mode, ...sold),
+      db.prepare(`UPDATE stripe_dispute_lost SET company_id = ? WHERE company_id = ? AND mode = ? AND ${charges}`).bind(t, f, x.mode, ...sold),
+      db.prepare(`UPDATE stripe_fee_return_problem SET company_id = ? WHERE company_id = ? AND mode = ? AND ${charges}`).bind(t, f, x.mode, ...sold),
+      ...(x.founders
+        ? [
+            // Its links made the old way sell for the new company (deleting the
+            // old one would switch them off), and it doesn't share any more
+            db.prepare(`UPDATE stripe_shared_link SET company_id = ? WHERE company_id = ? AND account_id = ?`).bind(t, f, x.accountId),
+            db.prepare(`UPDATE stripe_shared_company SET ended_at = ? WHERE company_id = ? AND moved_to = ? AND ended_at IS NULL`).bind(new Date().toISOString(), f, t)
+          ]
+        : [db.prepare("DELETE FROM stripe_account_attempt WHERE company_id = ? AND mode = ?").bind(f, x.mode)])
+      ];
+    })
   );
   await revenueAgain(env, p, p.to, since).catch((e) => console.error("stripe move: payments not counted again", msg(e)));
   // The monthly fee check: the months checked for the source, again for the
@@ -471,12 +669,33 @@ export async function movePaymentsHistory(env: Env, p: PaymentsMovePlan, since: 
   }
 }
 
+/** An event booked under a company whose payments had moved by then: its
+ *  charge's rows and the fee months marked due, and the amounts, in the new one. */
+export async function movedMeanwhile(db: D1Database, mode: StripeMode, from: string, to: string, event: any): Promise<void> {
+  const o = event?.data?.object;
+  const charge = o?.object === "charge" ? o.id : o?.charge;
+  if (typeof charge === "string")
+    // (the tables by name, as above)
+    await db.batch([
+      db.prepare("UPDATE stripe_charge SET company_id = ? WHERE company_id = ? AND mode = ? AND charge_id = ?").bind(to, from, mode, charge),
+      db.prepare("UPDATE stripe_dispute_lost SET company_id = ? WHERE company_id = ? AND mode = ? AND charge_id = ?").bind(to, from, mode, charge),
+      db.prepare("UPDATE stripe_fee_return_problem SET company_id = ? WHERE company_id = ? AND mode = ? AND charge_id = ?").bind(to, from, mode, charge)
+    ]);
+  await addRevenue(db, to, mode, event);
+  const { results } = await db.prepare("SELECT month FROM stripe_fee_month WHERE company_id = ? AND mode = ? AND state = 'due'").bind(from, mode).all<{ month: string }>();
+  for (const m of results ?? []) await markFeeMonthDue(db, to, mode, m.month);
+  // (last: until then the event sent again does all of this again)
+  await db.prepare("UPDATE stripe_event SET company_id = ? WHERE id = ? AND company_id = ?").bind(to, event.id, from).run();
+}
+
 /** Stripe's tag on each moved account names the new company, so the source
  *  never finds it as its own again (stripe-connect.ts findAccountAtStripe).
  *  Returns the accounts it couldn't tag. */
 export async function retagAccounts(env: Env, p: PaymentsMovePlan): Promise<string[]> {
   const failed: string[] = [];
   for (const x of p.accounts) {
+    // (the founder's own: no company's)
+    if (x.founders) continue;
     await platformCall(env, x.mode, "POST", `/v1/accounts/${x.accountId}`, { metadata: { openpolsia_company: p.to.id } }).catch((e) => {
       console.error("stripe move: account not tagged", x.accountId, msg(e));
       failed.push(x.accountId);

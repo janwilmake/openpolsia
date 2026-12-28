@@ -129,7 +129,11 @@ import { build, type Metafile } from "esbuild";
 // what the old copy deleted late goes, asked of its trash first; 1 KB
 // 1392: an object's mark that nothing ran in it since a move checked it
 // (app-host.ts rest, rested, start: the AppHost itself), 2 KB
-const MAX_FIRST_KB = 1392;
+// 1393: what a company sold on the founder's own Stripe account follows a move
+// (27 Dec 2026, stripe-sharing.ts): each event and each live answer there
+// looks up whose it is now, in the open webhook and proxy, about 2.5 KB; the
+// move's own part (stripe-move.ts) isn't in it
+const MAX_FIRST_KB = 1393;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 // 381: App Provenance's second review (21 Dec 2026): the app's Link parsed
