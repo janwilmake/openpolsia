@@ -48,11 +48,14 @@ import { newsOf, type News } from "./news";
 import { contextShown, readContexts } from "../company-context";
 import { attestAnswer, attestationMissing } from "../customer-data";
 import { MANAGED_REFUSAL, closedFor } from "../ai-access";
-import { requireDpa } from "../subprocessors";
+import { requireDpa, subprocessor } from "../subprocessors";
 import { messagesOut } from "../founder-step";
 
 /** Why a company is left out of the ideas (companiesSplit) */
-const LEFT_OUT = "These hold customer data: they stay out of the ideas and their email (no DPA with the email provider yet), whatever this connection may do there.";
+const leftOutWhy = () =>
+  subprocessor("resend").dpa
+    ? "These only use providers with a data processing agreement (DPA): they stay out of the ideas until the founder confirms this AI account for them (a tool call on that company gives the link)."
+    : "These only use providers with a data processing agreement (DPA): they stay out of the ideas and their email (no DPA with the email provider yet), whatever this connection may do there.";
 import type { LogEntry } from "../company-log";
 
 const DAY = 86400_000;
@@ -349,7 +352,7 @@ async function dailyIdeas(env: Env, who: IdeasCaller, a: Record<string, unknown>
   if (!companies.length)
     return answer(
       leftOut.length
-        ? { companies: [], ...(named.length ? { leftOut: named, leftOutWhy: LEFT_OUT } : {}), means: "No company of the founder's is left for ideas: skip today (sendIdeas skip)." }
+        ? { companies: [], ...(named.length ? { leftOut: named, leftOutWhy: leftOutWhy() } : {}), means: "No company of the founder's is left for ideas: skip today (sendIdeas skip)." }
         : { companies: [], means: "The founder has no company yet, so there is nothing to have ideas about." }
     );
   const ids = companies.map((c) => c.id);
@@ -395,7 +398,7 @@ async function dailyIdeas(env: Env, who: IdeasCaller, a: Record<string, unknown>
 
   return answer({
     today,
-    ...(named.length ? { leftOut: named, leftOutWhy: LEFT_OUT } : {}),
+    ...(named.length ? { leftOut: named, leftOutWhy: leftOutWhy() } : {}),
     ...(stopped ?? {}),
     ...(emailed ? { emailedRecently: true } : {}),
     ...(state?.lang ? { lastLanguage: state.lang } : {}),

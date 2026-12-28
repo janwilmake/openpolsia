@@ -56,6 +56,9 @@ export interface ImportSource {
   refs: SourceRef[];
   /** The source's default branch (refs/heads/<name>), when known */
   head: string | null;
+  /** Refs the source lists that aren't brought (not a branch or a tag, or a
+   *  name we don't take); a bundle's aren't listed */
+  left: string[];
   /** The pack, checked (header, object count) and capped as it streams */
   pack: ReadableStream<Uint8Array>;
 }
@@ -253,8 +256,9 @@ export async function remoteSource(base: string, opts: { fetch: typeof fetch; of
       .catch(() => {});
   }
   const wanted = checkRefs(refs);
+  const left = refs.map((r) => r.name).filter((n) => n !== "HEAD" && !wantedRef(n));
   // Only what it points at now (a move's last check): no pack
-  if (opts.refsOnly) return { refs: wanted, head, pack: new ReadableStream<Uint8Array>({ start: (c) => c.close() }) };
+  if (opts.refsOnly) return { refs: wanted, head, left, pack: new ReadableStream<Uint8Array>({ start: (c) => c.close() }) };
 
   // One request: every ref's object, no haves, done
   const want = [...new Set(wanted.map((r) => r.sha))];
@@ -292,7 +296,7 @@ export async function remoteSource(base: string, opts: { fetch: typeof fetch; of
       .catch(() => {});
     throw e;
   }
-  return { refs: wanted, head, pack: checkedPack(band ? sideBand(r) : r.rest()) };
+  return { refs: wanted, head, left, pack: checkedPack(band ? sideBand(r) : r.rest()) };
 }
 
 /** The pack out of side-band packets (band 1); band 2 is progress, band 3
@@ -386,5 +390,5 @@ export async function bundleSource(stream: ReadableStream<Uint8Array>): Promise<
   // HEAD is a sha in a bundle: the branch it points at, main first
   const atHead = headSha ? wanted.filter((x) => x.sha === headSha && x.name.startsWith("refs/heads/")).map((x) => x.name) : [];
   const head = atHead.find((n) => n === "refs/heads/main") || atHead.find((n) => n === "refs/heads/master") || atHead[0] || null;
-  return { refs: wanted, head, pack: checkedPack(r.rest()) };
+  return { refs: wanted, head, left: [], pack: checkedPack(r.rest()) };
 }

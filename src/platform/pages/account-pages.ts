@@ -72,7 +72,9 @@ import type { AutoConnectView } from "../claude-org";
 import { CUSTOMER_DATA_HINT, CUSTOMER_DATA_LABEL, type CustomerDataCardView } from "../customer-data";
 import type { ToConfirm } from "../ai-confirm";
 import { CONFIRM_CSS, confirmForm, confirmLines } from "./ai-confirm-parts";
-import { OUTSIDE_EU_LABEL, outsideEuPath } from "../outside-eu";
+import { OUTSIDE_EU_CARD, OUTSIDE_EU_HINT, OUTSIDE_EU_SWITCH } from "../outside-eu";
+import { STRICTER_PRIVACY } from "../subprocessors";
+import type { OutsideEuStops } from "../outside-eu-switch";
 import { companyPath } from "../company-path";
 import { AGENTS_BUYING_PATH, MANDATE, eurText, mandateText } from "../../capabilities/payments/agent-mandate";
 import { DPA_LABEL, dpaPath, type DpaAcceptance, type DpaDetails } from "../company-dpa-text";
@@ -201,7 +203,7 @@ function cancelSecretLink(btn) {
   secretsPost('cancelLink', { name: btn.getAttribute('data-name'), level: btn.getAttribute('data-level') }, btn);
 }`;
 
-// The company page's switch "This company holds customer data" (POST
+// The company page's switch "Only use providers with a data processing agreement" (POST
 // /api/company/<id>/customer-data, worker.ts; customer-data.ts)
 const CUSTOMER_DATA_SCRIPT = `function customerData(box) {
   var id = document.getElementById('customer-data').getAttribute('data-company');
@@ -373,7 +375,7 @@ button:disabled{opacity:.5;cursor:default}
 ul.rows{list-style:none}
 .rows li{display:flex;align-items:center;gap:10px 14px;padding:9px 0;border-top:1px solid var(--rule);min-width:0}
 .rows li:first-child{border-top:0}
-.rows .name{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rows .name{font-weight:600;min-width:0;overflow-wrap:anywhere}
 .rows a.name{text-decoration:none}
 .rows a.name:hover{text-decoration:underline}
 .rows .end{margin-left:auto;display:flex;align-items:center;gap:10px;flex:none;color:var(--muted);font-size:13.5px;white-space:nowrap}
@@ -415,12 +417,14 @@ ul.rows{list-style:none}
 .soc .down{color:var(--amber)}
 .soc .spark svg{width:60px;height:16px;color:var(--forest)}
 .soc .stage{color:var(--ink);font-weight:600}
-.soc .line{display:inline-block;max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.soc .line{overflow-wrap:anywhere}
 .doms.sum,.tg[aria-expanded=false]~.doms{display:none}
 .tg[aria-expanded=false]~.doms.sum{display:flex}
-.rows.adr li,.rows.team li,#secrets .rows li{flex-wrap:wrap}
+.rows.adr li,.rows.team li,#secrets .rows li,#customer-data .rows li{flex-wrap:wrap}
+#stricter-privacy section+section{border-top:1px solid var(--rule);padding-top:14px}
+.offs{padding:4px 0 14px 20px;display:grid;gap:3px}
 .rows.team .name{max-width:100%}
-.rows.team .name small{display:block;font-weight:400;font-size:13.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis}
+.rows.team .name small{display:block;font-weight:400;font-size:13.5px;color:var(--muted)}
 .rows .end.mail,#secrets .rows .end{flex:0 1 auto;white-space:normal}
 .rows .co{display:flex;align-items:center;gap:8px;min-width:0}
 .ppl{display:inline-flex;align-items:center;flex:none}
@@ -459,6 +463,11 @@ ul.rows{list-style:none}
 .empty .other{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0 0}
 .act{display:grid;gap:6px;justify-items:start;padding:16px 0}
 .act a{color:var(--forest)}
+.act .hint:empty{display:none}
+.ask{display:grid;gap:10px;font-size:14px;overflow-wrap:anywhere}
+.ask[hidden]{display:none}
+.ask ul{display:grid;gap:6px;padding-left:18px}
+.ask .acts{display:flex;flex-wrap:wrap;gap:10px}
 .sw{display:flex;align-items:center;gap:10px;font-weight:600;cursor:pointer}
 .sw input{appearance:none;flex:none;width:38px;height:22px;margin:0;border-radius:11px;background:var(--muted);position:relative;cursor:pointer;transition:background .15s}
 .sw input::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:var(--paper);transition:left .15s}
@@ -495,6 +504,8 @@ ${PERSONAL_SOCIALS_CSS}/* a company under another (company-tree.ts): indented, t
 @media (max-width:640px){
   .wrap{padding:0 18px}
   .card{padding:4px 16px}
+  .rows li{flex-wrap:wrap}
+  .rows .end{flex:0 1 auto;white-space:normal;overflow-wrap:anywhere}
   .rows.cos li{grid-template-columns:1fr;gap:4px}
   .bin{top:0;right:-14px;width:44px;height:44px}
   .tg{top:0;left:-16px;width:35px;height:44px;padding-left:11px}
@@ -731,7 +742,7 @@ export function contextItems(x: OverviewCompany["context"]): string[] {
   if (!x) return [];
   const items: string[] = [];
   if (x.stage) items.push(`<span class="stage" title="Stage">${escapeHtml(x.stage)}</span>`);
-  if (x.oneLiner) items.push(`<span class="line" title="${escapeHtml(x.oneLiner)}">${escapeHtml(x.oneLiner)}</span>`);
+  if (x.oneLiner) items.push(`<span class="line">${escapeHtml(x.oneLiner)}</span>`);
   if (x.team) items.push(`<span title="Done this week by you and your team">${DONE_ICON}${x.team}</span>`);
   if (x.engine) items.push(`<span title="Done this week by routines">${ENGINE_ICON}${x.engine}</span>`);
   return items;
@@ -903,17 +914,17 @@ function secretsCard(companyId: string, v: SecretsCardView): string {
   return `<div class="card" id="secrets" data-company="${escapeHtml(companyId)}"><h2>Secrets</h2><ul class="rows">${rows + waiting || `<li><span class="muted">None yet.</span></li>`}${account}</ul></div>`;
 }
 
-/** The switch "This company holds customer data" (customer-data.ts), for
+/** The switch "Only use providers with a data processing agreement" (customer-data.ts), for
  *  the owner and admins: on or off, what it turns off, who confirmed their AI.
  *  confirm: the viewer's own connections still to confirm (ai-confirm.ts). */
-function customerDataCard(companyId: string, v: CustomerDataCardView, confirm = ""): string {
-  const off = v.off.length ? `<li><span class="name muted">Off while on: ${escapeHtml(v.off.join("; "))}.</span></li>` : "";
+function customerDataSwitch(companyId: string, v: CustomerDataCardView, confirm = ""): string {
+  const off = v.off.length ? `<p class="hint">${v.on ? "Turned off now" : "Turning this on turns off"}:</p><ul class="hint offs">${v.off.map((o) => `<li>${escapeHtml(o)}</li>`).join("")}</ul>` : "";
   const who = v.on
     ? v.attested.length
       ? v.attested.map((a) => `<li><span class="name">${escapeHtml(a.email || "someone who left")}</span><span class="end">${escapeHtml(a.client || "AI app")} · ${escapeHtml(a.at.slice(0, 10))}, until ${escapeHtml(a.until.slice(0, 10))}</span></li>`).join("")
-      : `<li><span class="muted">No AI confirmed yet: every AI is refused here until its user confirms.</span></li>`
+      : `<li><span class="muted">No AI can work here yet: each person confirms that their AI account has a DPA with the company. We ask it when they connect one, and on their dashboard for one already connected.</span></li>`
     : "";
-  return `<div class="card" id="customer-data" data-company="${escapeHtml(companyId)}"><h2>Customer data</h2><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="customer-data-line"${v.on ? " checked" : ""} onchange="customerData(this)">${escapeHtml(CUSTOMER_DATA_LABEL)}</label><span class="hint" id="customer-data-line">${escapeHtml(CUSTOMER_DATA_HINT)}</span></div>${confirm}<ul class="rows">${off}${who}</ul></div>`;
+  return `<section id="customer-data" data-company="${escapeHtml(companyId)}"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="customer-data-line"${v.on ? " checked" : ""} onchange="customerData(this)">${escapeHtml(CUSTOMER_DATA_LABEL)}</label><span class="hint" id="customer-data-line">${escapeHtml(CUSTOMER_DATA_HINT)}</span></div>${confirm}${off}${who ? `<ul class="rows">${who}</ul>` : ""}</section>`;
 }
 
 /** "Let your Claude team in automatically" (claude-org.ts), for the owner and
@@ -974,14 +985,59 @@ function dpaCard(company: { id: string; slug: string }, last: DpaAcceptance | nu
   }</div>`;
 }
 
-/** An EU company: one row, its services outside the EU on or off; Allow for
- *  the owner, Turn off for the owner and admins (the page: outside-eu-page.ts) */
-function outsideEuRow(companyId: string, v: { on: boolean; at: string | null }, role: string): string {
-  const act = v.on ? (role === "owner" || role === "admin" ? "Turn off" : "") : role === "owner" ? "Allow" : "";
-  return `<div class="card" id="outside-eu"><ul class="rows"><li><span class="name" title="AI models, phone and Git repos">${escapeHtml(OUTSIDE_EU_LABEL)}</span><span class="end"><span class="pill${v.on ? "" : " off"}">${v.on ? "On" : "Off"}</span>${
-    act ? `<a href="${escapeHtml(outsideEuPath(companyId))}">${act}</a>` : ""
-  }</span></li></ul></div>`;
+/** An EU company's block of AI and phone outside the EU (outside-eu.ts): the
+ *  whole setting. Everyone in the team sees the state; the owner's switch asks
+ *  first when turned on, with what stops in this company (stops; null: not
+ *  known just now). */
+export interface OutsideEuView {
+  blocked: boolean;
+  stops?: OutsideEuStops | null;
 }
+const listed = (names: string[], most = 5) => escapeHtml(names.length > most ? `${names.slice(0, most).join(", ")} and ${names.length - most} more` : names.join(", "));
+/** The card "Stricter privacy": the two switches that are off by default,
+ *  each with its own rules on who changes it and its own anchor
+ *  (#customer-data, #outside-eu: old links). Someone who sees neither: no card */
+const stricterPrivacyCard = (switches: string): string => (switches ? `<div class="card" id="stricter-privacy"><h2>${STRICTER_PRIVACY}</h2>${switches}</div>` : "");
+function outsideEuSwitch(companyId: string, v: OutsideEuView, owner: boolean): string {
+  const n = v.stops?.numbers.length ?? 0;
+  const stops = !v.stops
+    ? ["We couldn't read just now which apps and numbers this stops."]
+    : [
+        n ? `<b>${listed(v.stops.numbers)}</b>: calls, texts and WhatsApp stop, also planned ones, and a call going on now is cut off. Callers hear that ${n > 1 ? "these numbers aren't" : "this number isn't"} taking calls. You keep ${n > 1 ? "them, and their monthly fees go" : "it, and its monthly fee goes"} on.` : "",
+        v.stops.ai.length ? `<b>${listed(v.stops.ai)}</b>: the AI in ${v.stops.ai.length > 1 ? "these apps" : "this app"} stops answering.` : "",
+        v.stops.meet.length ? `<b>${listed(v.stops.meet)}</b>: video calls go on, without live captions, written-out recordings and summaries.` : ""
+      ].filter(Boolean);
+  const ask =
+    owner && !v.blocked
+      ? `<div id="outside-eu-ask" class="ask" hidden>${stops.length ? `<p>This stops:</p><ul>${stops.map((x) => `<li>${x}</li>`).join("")}</ul>` : ""}<p>What these services already have isn't deleted. Email and the AI app you use yourself go on, also outside the EU. Turning the block off again takes your passkey.</p><div class="acts"><button type="button" onclick="outsideEuSet(true)">Block them</button><button type="button" class="sec" onclick="outsideEuAsk(false)">Cancel</button></div></div>`
+      : "";
+  return `<section id="${OUTSIDE_EU_CARD}" data-company="${escapeHtml(companyId)}"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="outside-eu-line"${v.blocked ? " checked" : ""}${owner ? ` onchange="${v.blocked ? "outsideEuSet(false)" : "outsideEuAsk(this.checked)"}"` : " disabled"} autocomplete="off">${escapeHtml(OUTSIDE_EU_SWITCH)}</label><span class="hint" id="outside-eu-line">${escapeHtml(OUTSIDE_EU_HINT)}${owner ? "" : " Only the owner changes this."}</span>${ask}<span class="hint" id="outside-eu-say" role="status"></span></div></section>`;
+}
+/** ask: the switch turned on shows what stops first; nothing is changed until
+ *  "Block them". set(false): the passkey here (passkey-client.ts), else its page. */
+const OUTSIDE_EU_SCRIPT = `${PASSKEY_HERE_SCRIPT}
+function outsideEuBox() { return document.querySelector('#${OUTSIDE_EU_CARD} .sw input'); }
+function outsideEuAsk(on) {
+  document.getElementById('outside-eu-ask').hidden = !on;
+  outsideEuBox().checked = on;
+}
+function outsideEuSet(block, retried) {
+  var card = document.getElementById('${OUTSIDE_EU_CARD}'), box = outsideEuBox(), say = document.getElementById('outside-eu-say');
+  var no = function(t) { box.checked = !block; box.disabled = false; if (block) outsideEuAsk(false); say.textContent = t; };
+  box.disabled = true;
+  say.textContent = '';
+  fetch('/api/company/' + encodeURIComponent(card.getAttribute('data-company')) + '/outside-eu', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ block: block }) })
+    .then(function(r) { return r.json(); })
+    .then(function(d) {
+      if (d && d.ok) { location.reload(); return; }
+      if (d && d.verify) {
+        if (retried) { location.href = d.verify; return; }
+        return passkeyHere(d.purpose).then(function() { outsideEuSet(block, true); }, function() { location.href = d.verify; });
+      }
+      no((d && d.error) || 'Nothing changed. Try again.');
+    })
+    .catch(function() { no('Not known if it changed. Reload the page to see.'); });
+}`;
 
 /** "Agents buying in other apps" on /account (agent-mandate.ts): one
  *  mandate per person, for every company they pay for. monthMaxCents: the
@@ -1072,7 +1128,7 @@ const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escape
  *  forward: its email also goes to the owner's own mailbox, for the owner.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** The viewer's AI connections still to confirm here (ai-confirm.ts) */ confirmAI?: ToConfirm | null; /** An EU company's services outside the EU (outside-eu.ts) */ outsideEu?: { on: boolean; at: string | null } | null; dpa?: { last: DpaAcceptance | null; changed: boolean; /** The company's own saved details, for the owner only: fill in the form */ saved?: DpaDetails | null } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton; /** Its setup plan (setup-plan.ts planFor), the owner's; null: not read in time */ setup?: { rows: PlanRow[]; hidden: Record<string, string> } | null }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** The viewer's AI connections still to confirm here (ai-confirm.ts) */ confirmAI?: ToConfirm | null; /** An EU company's block of services outside the EU (outside-eu.ts) */ outsideEu?: OutsideEuView | null; dpa?: { last: DpaAcceptance | null; changed: boolean; /** The company's own saved details, for the owner only: fill in the form */ saved?: DpaDetails | null } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton; /** Its setup plan (setup-plan.ts planFor), the owner's; null: not read in time */ setup?: { rows: PlanRow[]; hidden: Record<string, string> } | null }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   // (orders without Stripe: the way to Stripe for a business in another country stays, as on the list)
@@ -1117,10 +1173,10 @@ ${confirm && !(admin && i.customerData) ? `<div class="card" id="confirm-ai">${c
       : ""
   }${
     c.repos.length ? `<div class="card"><h2>Repos</h2><ul class="rows">${c.repos.map((r) => `<li><span class="name">${extUrl(r.url)}</span></li>`).join("")}</ul></div>` : ""
-  }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${admin && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData, confirm) : ""}${i.outsideEu ? outsideEuRow(c.id, i.outsideEu, c.role) : ""}${i.dpa ? dpaCard(c, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null, i.dpa.saved ?? null) : ""}${
+  }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${admin && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${stricterPrivacyCard((admin && i.customerData ? customerDataSwitch(c.id, i.customerData, confirm) : "") + (i.outsideEu ? outsideEuSwitch(c.id, i.outsideEu, c.role === "owner") : ""))}${i.dpa ? dpaCard(c, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null, i.dpa.saved ?? null) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
-  return shell({ title: c.name, css: (!i.dpa ? "" : admin ? FORM_DASHBOARD + FORM_CSS + DPA_CSS : DPA_CSS) + (confirm ? CONFIRM_CSS : ""), brand, current: "companies", email: i.email, me: i.me, body, scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", i.forward ? OWNER_MAIL_SCRIPT : "", i.revenue?.owner ? REVENUE_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next || card ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
+  return shell({ title: c.name, css: (!i.dpa ? "" : admin ? FORM_DASHBOARD + FORM_CSS + DPA_CSS : DPA_CSS) + (confirm ? CONFIRM_CSS : ""), brand, current: "companies", email: i.email, me: i.me, body, scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", c.role === "owner" && i.outsideEu ? OUTSIDE_EU_SCRIPT : "", i.forward ? OWNER_MAIL_SCRIPT : "", i.revenue?.owner ? REVENUE_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next || card ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
 }
 
 /** The Team card, for the owner and admins: who is in and the open invites

@@ -1,61 +1,61 @@
-// Services outside the EU in an EU company (Jan, 24 Dec 2026;
-// research/eu-region.md, design point 5 of research/eu-storage.md: "What
-// leaves the EU is off, or said"). An EU company (company-region.ts) keeps
-// its data in Cloudflare's EU jurisdiction. Three of our services send it
-// elsewhere, so there they are off until the founder (the company's owner)
-// says yes, once for the three (one switch: fewer knobs):
+// "Block AI and phone services outside the EU" in an EU company (Jan, 28 Dec
+// 2026; research/eu-region.md). An EU company (company-region.ts) keeps its
+// data in Cloudflare's EU jurisdiction. Two kinds of our services process
+// data elsewhere. They work by default; the company's owner can block them,
+// both at once (one switch: fewer knobs):
 // - "ai": AI models. Apps' env.AI (the libraries' calls too), asked by
 //   the company's object with each call's hold (apps.ts aiHold; app-ai.ts
-//   reserveAi), so an app's door doesn't carry this file; and our own
-//   model calls on the company's content: an image described for readFile
-//   (file-read.ts), a meeting written out and summarized (meet-events.ts). Workers AI too: Cloudflare runs its models
-//   on GPUs worldwide and offers no EU pin for them; it keeps nothing, but
-//   what a model is sent leaves the EU. (Turning a PDF or a page into text
-//   uses no model and stays, like any request Cloudflare processes.)
-// - "phone": Twilio, in the US: turning phone on, buying a number, the
-//   apps' phone key (their calls, texts, recordings and voicemail), WhatsApp.
-// - "repos": Git repos on Cloudflare Artifacts, which has no EU pin:
-//   createRepo, importRepo, commitFolder, push links and an app's live
-//   source (repos.ts). Repos that exist stay readable.
-// The refusal says in one line what leaves and to whom, and gives the page
-// where the founder says yes (outside-eu-page.ts, signed in as the owner; or
-// their yes in the chat with "Confirm in the chat" on: confirm-in-chat.ts).
-// Stored on the company's row (company.outside_eu_at, outside_eu_by,
-// migration 0197): it goes through the trash, a restore and a move.
+//   reserveAi), so an app's door doesn't carry this file; an AI on the phone
+//   (phone-ai.ts); and our own model calls on the company's content: an image
+//   described for readFile (file-read.ts), a meeting's live captions (meet.ts),
+//   a meeting written out and summarized (meet-events.ts). Workers AI too:
+//   Cloudflare runs its models on GPUs worldwide and offers no EU pin for
+//   them. (Turning a PDF or a page into text uses no model and stays, like any
+//   request Cloudflare processes. The cloud computer's own speech to text runs
+//   on that computer, in the EU, and stays.)
+// - "phone": Twilio: turning phone on, buying a number, the apps' phone key
+//   (their calls, texts, recordings and voicemail), WhatsApp, US texting.
+// Not in it: email (Resend, in the US, for every company), the AI app a
+// person connects themselves, and Git repos (git/repo-store.ts).
+// It is about where data is processed. "Only use providers with a data processing agreement"
+// (customer-data.ts) is about data processing agreements: apart from this.
 //
-// Other companies: no change. Their region comes from the region list
-// (company-region.ts: no D1 read in steady state) and nothing else is read.
+// The switch is a card on the company page (pages/account-pages.ts
+// outsideEuCard; outside-eu-switch.ts): only the owner turns it on, and off
+// again with their passkey. A refusal gives the link to it; no AI can lift it.
+// Stored on the company's row (outside_eu_blocked_at, outside_eu_blocked_by,
+// migration 0218): it goes through the trash, a restore and a move.
+//
+// Other companies: their region comes from the region list (company-region.ts:
+// no D1 read in steady state) and nothing else is read.
 // Never decided on a failed read: refused with "try again".
 import { brandOf } from "./brand";
 import { companyRegion } from "./company-region";
 import { retryRead } from "./db-retry";
 
-export type OutsideEuService = "ai" | "phone" | "repos";
+export type OutsideEuService = "ai" | "phone";
 
-export const OUTSIDE_EU_LABEL = "Services outside the EU";
-/** The founder's page (outside-eu-page.ts): /outside-eu/<company id> */
+export const OUTSIDE_EU_CARD = "outside-eu";
+export const OUTSIDE_EU_SWITCH = "Block AI and phone services outside the EU";
+/** What it does, off and on: also true for a maker or a place we add later */
+export const OUTSIDE_EU_HINT = "Off: AI and phone work, and may process or keep data outside the EU. On: AI models that don't run in the EU, and calls, texts and WhatsApp, stop working.";
+/** The old address of the setting: /outside-eu/<company id> leads to the card (links in old chats and emails) */
 export const OUTSIDE_EU_PATH = "/outside-eu";
-export const outsideEuPath = (companyId: string): string => `${OUTSIDE_EU_PATH}/${encodeURIComponent(companyId)}`;
 /** The public line (/security, research/eu-region.md) */
-export const OUTSIDE_EU_RULE = "In an EU company, AI models outside the EU, phone and Git repos work only after the founder's yes.";
-/** The audit action */
-export const OUTSIDE_EU_ACTION = "company.outsideEu";
+export const OUTSIDE_EU_RULE = "In an EU company, AI models and phone may process or keep data outside the EU. The company's owner can block them on the company's page.";
+/** The audit action (0197's setting was "company.outsideEu", where "on" meant allowed) */
+export const OUTSIDE_EU_ACTION = "company.blockOutsideEu";
 
-/** Each service: what leaves the EU, and to whom (one line, after a colon) */
-export const OUTSIDE_EU_LEAVES: Record<OutsideEuService, { name: string; leaves: string }> = {
-  ai: { name: "AI models", leaves: "what a model is sent (prompts, files, images, recordings) goes to Cloudflare Workers AI, which runs worldwide, or to the model's maker (Anthropic, OpenAI or Google) in the US" },
-  phone: { name: "Phone", leaves: "calls, texts, recordings and voicemail go through Twilio, in the US" },
-  repos: { name: "Git repos", leaves: "a repo's files and history are stored at Cloudflare Artifacts, not only in the EU" }
-};
+/** Each service, as an answer names it */
+export const OUTSIDE_EU_NAMES: Record<OutsideEuService, string> = { ai: "AI models that don't run in the EU", phone: "phone: calls, texts and WhatsApp" };
 
 export interface OutsideEuState {
   /** An EU company */
   eu: boolean;
-  /** The founder said yes (always true outside the EU: nothing to ask) */
-  on: boolean;
-  /** When and by whom (user id) */
+  /** Its owner blocks these services (never outside the EU) */
+  blocked: boolean;
+  /** Since when */
   at: string | null;
-  by: string | null;
   name: string;
   brand: string | null;
 }
@@ -75,7 +75,7 @@ export class OutsideEuUnreadable extends Error {
 /** A company's id, not a stand-in for a missing one (an object's 64-hex id, "unknown") */
 const knownId = (id: string): boolean => !!id && id !== "unknown" && !/^[0-9a-f]{64}$/.test(id);
 
-const noColumn = (e: unknown) => /no such column|has no column/i.test(String((e as Error)?.message ?? e));
+export const noBlockColumn = (e: unknown) => /no such column|has no column/i.test(String((e as Error)?.message ?? e));
 
 /** The company's state; throws OutsideEuUnreadable when it can't be known
  *  (a move under way: CompanyMovingError, as every call then). */
@@ -87,49 +87,49 @@ export async function outsideEuState(db: D1Database, companyId: string, now = Da
     if ((e as Error)?.name === "CompanyMovingError") throw e;
     throw new OutsideEuUnreadable();
   });
-  if (region !== "eu") return { eu: false, on: true, at: null, by: null, name: "", brand: null };
+  if (region !== "eu") return { eu: false, blocked: false, at: null, name: "", brand: null };
   const hit = cache.get(companyId);
   if (hit && hit.until > now) return hit.s;
-  type Row = { name: string | null; brand: string | null; outside_eu_at?: string | null; outside_eu_by?: string | null };
+  type Row = { name: string | null; brand: string | null; outside_eu_blocked_at?: string | null };
   const one = (cols: string) => retryRead(() => db.prepare(`SELECT ${cols} FROM "company" WHERE id = ?`).bind(companyId).first<Row>(), `outside_eu:${companyId}`);
   let r: Row | null;
   try {
-    r = await one("name, brand, outside_eu_at, outside_eu_by");
+    r = await one("name, brand, outside_eu_blocked_at");
   } catch (e) {
-    if (!noColumn(e)) {
-      console.error("outside-EU switch not read", String(e).slice(0, 120));
+    if (!noBlockColumn(e)) {
+      console.error("outside-EU block not read", String(e).slice(0, 120));
       throw new OutsideEuUnreadable();
     }
-    // Before migration 0197: off
+    // Before migration 0218: nobody could turn it on
     r = await one("name, brand").catch(() => {
       throw new OutsideEuUnreadable();
     });
   }
-  const s: OutsideEuState = { eu: true, on: !!r?.outside_eu_at, at: r?.outside_eu_at || null, by: r?.outside_eu_by || null, name: r?.name || "This company", brand: r?.brand ?? null };
+  const s: OutsideEuState = { eu: true, blocked: !!r?.outside_eu_blocked_at, at: r?.outside_eu_blocked_at || null, name: r?.name || "This company", brand: r?.brand ?? null };
   if (cache.size > 5000) cache.clear();
   cache.set(companyId, { s, until: now + OUTSIDE_EU_CACHE_MS });
   return s;
 }
 
-/** The founder's page for a company, on its brand's site */
-export const outsideEuLink = (s: Pick<OutsideEuState, "brand">, companyId: string): string => `https://${brandOf(s.brand).siteDomain}${outsideEuPath(companyId)}`;
+/** The card, on the company's page (by id: that address leads to its slug's) */
+export const outsideEuCardPath = (companyId: string): string => `/dashboard/${encodeURIComponent(companyId)}#${OUTSIDE_EU_CARD}`;
+/** ... on its brand's site */
+export const outsideEuLink = (s: Pick<OutsideEuState, "brand">, companyId: string): string => `https://${brandOf(s.brand).siteDomain}${outsideEuCardPath(companyId)}`;
 
-/** The refusal: what leaves the EU and to whom, and where the founder says yes */
+/** The refusal: what is blocked, by whom, and where only they turn it off */
 export const outsideEuRefusalText = (s: Pick<OutsideEuState, "name" | "brand">, companyId: string, service: OutsideEuService): string =>
-  `Not done: ${s.name} keeps its data in the EU, and this sends it outside the EU (${OUTSIDE_EU_LEAVES[service].name}): ${OUTSIDE_EU_LEAVES[service].leaves}. ` +
-  `Only the founder allows services outside the EU, once, signed in: ${outsideEuLink(s, companyId)} (then try again).`;
+  `Not done: the owner of ${s.name} blocks AI and phone services outside the EU (${OUTSIDE_EU_NAMES[service]}). Don't do it another way through a service outside the EU. Only the owner turns the block off, signed in, with their passkey: ${outsideEuLink(s, companyId)}`;
 
-/** A refusal of outsideEuRefusal (not its "try again") */
-export const isOutsideEuRefusal = (text: string): boolean => text.startsWith("Not done: ") && text.includes(`${OUTSIDE_EU_PATH}/`);
+/** A refusal of outsideEuRefusal (not its "try again"); app-ai.ts knows it by the link's end */
+export const isOutsideEuRefusal = (text: string): boolean => text.startsWith("Not done: ") && text.includes(`#${OUTSIDE_EU_CARD}`);
 
-/** Before a service sends this company's data outside the EU: null when it
- *  may (not an EU company, or the founder said yes), else what to answer.
+/** Before a service processes this company's data outside the EU: null when
+ *  it may (no block, or not an EU company), else what to answer.
  *  No database (a test's context): null, as before. */
 export async function outsideEuRefusal(db: D1Database | undefined | null, companyId: string, service: OutsideEuService): Promise<string | null> {
   if (!db) return null;
   try {
-    const s = await outsideEuState(db, companyId);
-    return s.on ? null : outsideEuRefusalText(s, companyId, service);
+    return await outsideEuRefusalStrict(db, companyId, service);
   } catch (e) {
     return String((e as Error)?.message || new OutsideEuUnreadable().message);
   }
@@ -139,5 +139,5 @@ export async function outsideEuRefusal(db: D1Database | undefined | null, compan
  *  that can't be read throws, so it is retried instead of ended as refused. */
 export async function outsideEuRefusalStrict(db: D1Database, companyId: string, service: OutsideEuService): Promise<string | null> {
   const s = await outsideEuState(db, companyId);
-  return s.on ? null : outsideEuRefusalText(s, companyId, service);
+  return s.blocked ? outsideEuRefusalText(s, companyId, service) : null;
 }

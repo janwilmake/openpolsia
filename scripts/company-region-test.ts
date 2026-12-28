@@ -1081,6 +1081,26 @@ await test("EU_REGION_FROM in prod's vars, and the public texts say what it says
   }
 });
 
+await test("Git repos: ARTIFACTS and ARTIFACTS_EU only through repo-store.ts, both bound in dev and production; a deploy only once the EU namespace says eu", async () => {
+  const bad = SRC.filter((f) => !["src/capabilities/git/repo-store.ts", "src/platform/types.ts"].includes(f)).flatMap((f) =>
+    read(f)
+      .split("\n")
+      .filter((l) => /\.ARTIFACTS(_EU)?\b|\{[^}]*\bARTIFACTS(_EU)?\b[^}]*\}\s*=/.test(l.replace(/\/\/.*$/, "")))
+      .map((l) => `${f}: ${l.trim().slice(0, 140)}`)
+  );
+  assert.deepEqual(bad, [], "use repoStore(env, region)");
+  const c = JSON.parse(read("wrangler.json"));
+  for (const list of [c.artifacts, c.env.prod.artifacts])
+    assert.deepEqual(list.map((a: any) => [a.binding, a.namespace]), [["ARTIFACTS", "openpolsia-companies"], ["ARTIFACTS_EU", "openpolsia-companies-eu"]]);
+  // The check before every deploy
+  const { euNamespaces, notEu } = await import(join(ROOT, "scripts/artifacts-eu.mjs"));
+  assert.deepEqual(euNamespaces(c), ["openpolsia-companies-eu"]);
+  assert.equal(notEu("n", '{"name":"n","jurisdiction":"eu"}'), null);
+  for (const a of ['{"name":"n","jurisdiction":"unrestricted"}', '{"name":"n"}', "null", "", "not json"]) assert.ok(notEu("n", a), a);
+  const scripts = JSON.parse(read("package.json")).scripts;
+  for (const [name, s] of Object.entries(scripts) as [string, string][]) if (/wrangler deploy/.test(s)) assert.match(s, /^node scripts\/artifacts-eu\.mjs && /, name);
+});
+
 await test("wrangler.json binds FILES_EU in the EU jurisdiction, in the top level (dev) and in production", () => {
   const c = JSON.parse(read("wrangler.json"));
   const eu = (list: any[]) => list.find((b) => b.binding === "FILES_EU");

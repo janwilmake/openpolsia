@@ -245,7 +245,7 @@ export async function setTrust(
   if (!autoConnectFor(env, o.companyId)) return no("this isn't available for this company now.");
   const v = await checkTrust(db, o.companyId, o);
   if ("error" in v) return no(v.error);
-  if ((await customerDataSince(db, o.companyId)) && !o.attested) return no(`${o.companyName} holds customer data, so it needs your word about the data processing agreement.`);
+  if ((await customerDataSince(db, o.companyId)) && !o.attested) return no(`${o.companyName} works only with AI accounts covered by a data processing agreement, so it needs your word about it.`);
   const bad = await codeProblem(env, o.companyId, v.domain, o.code, now);
   if (bad) return no(bad);
   const code = o.code!;

@@ -53,17 +53,20 @@ import { CHANNEL_WHY_MAX, CHANNELS, CHANNELS_MAX, NEEDS } from "../../platform/s
 import { companySetupFacts } from "../../platform/source-funnel";
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { ROLE_NOTE } from "../../platform/members";
+import { CUSTOMER_DATA_WAS, STRICTER_PRIVACY } from "../../platform/subprocessors";
 import { CUSTOMER_DATA_LABEL, PHONE_KEY_NOT_REPLACED, attestLink, setCustomerData } from "../../platform/customer-data";
-import { OUTSIDE_EU_LEAVES, outsideEuLink, outsideEuState } from "../../platform/outside-eu";
+import { outsideEuLink, outsideEuState } from "../../platform/outside-eu";
 
-/** whoami in an EU company: its services outside the EU, off until the
- *  founder's yes (outside-eu.ts), and where they say it */
+/** whoami in an EU company: its AI and phone services outside the EU, and
+ *  whether the owner blocks them (outside-eu.ts) */
 async function outsideEuLine(db: D1Database, companyId: string): Promise<string> {
   // Not the founder's own AI (this one): it works on the company as ever
-  const names = `AI models inside apps and our services, ${OUTSIDE_EU_LEAVES.phone.name.toLowerCase()}, ${OUTSIDE_EU_LEAVES.repos.name}`;
+  const names = `AI models in apps and in our services, and phone (calls, texts, WhatsApp)`;
   const s = await outsideEuState(db, companyId).catch(() => null);
-  if (!s) return `${names}: not known just now`;
-  return s.on ? `${names}: on (the founder allowed them on ${String(s.at).slice(0, 10)}); they send data outside the EU` : `${names}: off, as they send data outside the EU; only the founder allows them, signed in: ${outsideEuLink(s, companyId)}`;
+  if (!s) return `${names}: whether the owner blocks those outside the EU isn't known just now`;
+  return s.blocked
+    ? `${names}: those outside the EU are blocked by the owner since ${String(s.at).slice(0, 10)}. Only the owner turns that off, signed in: ${outsideEuLink(s, companyId)}`
+    : `${names}: they work, and may process or keep data outside the EU. The owner can block them: ${outsideEuLink(s, companyId)}`;
 }
 import { acceptDpa, dpaInput, dpaPath } from "../../platform/company-dpa";
 import { companyPath } from "../../platform/company-path";
@@ -363,7 +366,7 @@ export function companyInfoTools(ctx: ToolContext) {
         customerData: z
           .boolean()
           .optional()
-          .describe(`Owner or admin, alone: true turns on "${CUSTOMER_DATA_LABEL}": only providers with a DPA get its data, and each AI connection works here only after its user confirms (a link, once per company) that their AI account is covered by a DPA with the company, this one too; apps with sign-in can read its files (env.COMPANY); false: off`),
+          .describe(`Owner or admin, alone: true turns on "${CUSTOMER_DATA_LABEL}" (the company page's card Stricter privacy): only providers with a DPA get its data, and each AI connection works here only after its user confirms (a link, once per company) that their AI account is covered by a DPA with the company, this one too; apps don't show its files or details to people signed in (env.COMPANY); false: off`),
         forwardMail: z
           .boolean()
           .optional()
@@ -472,7 +475,7 @@ export function companyInfoTools(ctx: ToolContext) {
           if ("error" in out) return out;
           return { updated: true, dpa: { accepted: true, legalName: out.legalName, version: out.version, at: out.acceptedAt, copy: platformOrigin(ctx) + dpaPath({ slug: ctx.companySlug || ctx.companyId }) }, note: "The copy opens for the company's team, signed in; it prints to PDF." };
         }
-        // The switch "This company holds customer data" (customer-data.ts): alone
+        // The switch "Only use providers with a data processing agreement" (customer-data.ts): alone
         if (customerData !== undefined) {
           if ([name, slug, description, postalAddress, identity, clear, accountSecrets, parent, oneLiner, stage, kpis].some((v) => v !== undefined)) return { error: "Give customerData alone." };
           const role = ctx.mcp?.role ?? "owner";
@@ -486,9 +489,11 @@ export function companyInfoTools(ctx: ToolContext) {
           return {
             updated: true,
             customerData: out.on,
+            // (the tool's own text at /mcp still has the old name)
+            switch: `${STRICTER_PRIVACY}: "${CUSTOMER_DATA_LABEL}" (${CUSTOMER_DATA_WAS})`,
             ...(out.on
               ? {
-                  off: switchedOff(),
+                  off: switchedOff(ctx.env),
                   ...(phone?.error ? { phoneKeyNotReplaced: PHONE_KEY_NOT_REPLACED } : {}),
                   note: "Every AI connection, this one too, now needs its user to confirm once for this company that their AI account is covered by a DPA with it. Give the founder attestUrl (signed in), then go on.",
                   ...(ctx.mcp?.grantId ? { attestUrl: attestLink(platformOrigin(ctx), ctx.companyId, ctx.mcp.grantId) } : {})

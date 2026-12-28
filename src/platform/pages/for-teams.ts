@@ -65,7 +65,7 @@ const FAQ: [string, string][] = [
   ["Is OpenPolsia ISO 27001 certified today?", "Not yet. For organisations we onboard, we set it up with you; ask on the call."],
   ["Which AIs?", 'Claude first: installing once and the approved-AI switch work with Claude Team and Enterprise. You turn them on yourself: <a href="/docs#claude-team">how</a>. Other AIs with MCP, such as ChatGPT, Gemini and Grok Bot, connect by each person\'s own sign-in. <a href="/agents">All AIs</a>'],
   ["Single sign-on or rights per person?", "Not yet. Colleagues come in through Claude, or sign in with Google, Microsoft or a link by email. Roles are per company: owner, admins and members."],
-  ["Where is our data?", 'For a new company of a team in Europe: its database, its apps\' data and its files only in the EU. Where everything runs: <a href="/security">Security</a>'],
+  ["Where is our data?", 'For a new company of a team in Europe: its database, its apps\' data and its files only in the EU. AI models and phone may process or keep data outside the EU; the owner can block them. Where everything runs: <a href="/security">Security</a>'],
   ["Do we replace our tools?", 'No. Your AI uses your other tools through their own connectors, next to ours. <a href="/works-with">Works with</a>']
 ];
 

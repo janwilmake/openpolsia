@@ -210,14 +210,18 @@ export const FOR_OWNER_ACCOUNT = "owner-account";
 /** AI on a company's phone (phone-ai-page.ts): a check for that company alone */
 export const forPhoneAi = (companyId: string) => `phone-ai-${companyId}`;
 const FOR_PHONE_AI = /^phone-ai-[A-Za-z0-9_-]{1,80}$/;
+/** The block on services outside the EU, off again (outside-eu-switch.ts): a check for that company alone */
+export const forOutsideEu = (companyId: string) => `outside-eu-${companyId}`;
+const FOR_OUTSIDE_EU = /^outside-eu-[A-Za-z0-9_-]{1,80}$/;
 const PURPOSE_TITLE: Record<string, string> = { [FOR_PASSKEYS]: "Add or remove a passkey", [FOR_CHAT]: 'Turn on "Confirm in the chat"', [FOR_OWNER_ACCOUNT]: "Use one Stripe account for all companies you run alone" };
+const purposeTitle = (only: string): string => PURPOSE_TITLE[only] ?? (FOR_OUTSIDE_EU.test(only) ? "Stop blocking AI and phone services outside the EU" : "Turn on AI on the phone");
 /** The cookie of a used check, out of the browser */
 export const STEPUP_CLEAR = `${STEPUP_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
 
 /** Where the check goes back to: the inbox, a confirm link, the account page */
 export function stepupNext(raw: string | null | undefined): string {
   const s = String(raw || "");
-  return /^\/(account|approvals(\/[A-Za-z0-9_-]{1,80})?|mcp\/approve\/opap_[A-Za-z0-9_-]{43}|get-paid(\?company=[A-Za-z0-9_-]{1,80})?|phone\/ai\?company=[A-Za-z0-9_-]{1,80})$/.test(s) ? s : "/approvals";
+  return /^\/(account|approvals(\/[A-Za-z0-9_-]{1,80})?|mcp\/approve\/opap_[A-Za-z0-9_-]{43}|get-paid(\?company=[A-Za-z0-9_-]{1,80})?|phone\/ai\?company=[A-Za-z0-9_-]{1,80}|outside-eu\/[A-Za-z0-9_-]{1,80})$/.test(s) ? s : "/approvals";
 }
 
 /** The page's address for a check that goes back to next. only: a check for
@@ -401,7 +405,7 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
     const old = oldRpOf(keys, host);
     const both = !add && url.searchParams.get("both") === "1" && state.is === "ready" && !!old;
     // What this check is for: a confirmation of theirs by its title, their passkeys, the chat switch
-    const only = both || next === PASSKEYS_PATH ? FOR_PASSKEYS : next === "/account" ? FOR_CHAT : next.startsWith("/get-paid") ? FOR_OWNER_ACCOUNT : next.startsWith("/phone/ai") ? forPhoneAi(next.split("=")[1]) : "";
+    const only = both || next === PASSKEYS_PATH ? FOR_PASSKEYS : next === "/account" ? FOR_CHAT : next.startsWith("/get-paid") ? FOR_OWNER_ACCOUNT : next.startsWith("/phone/ai") ? forPhoneAi(next.split("=")[1]) : next.startsWith("/outside-eu/") ? forOutsideEu(next.split("/")[2]) : "";
     const id = url.searchParams.get("for") || "";
     // (never with both: its check is for the passkeys only, whatever ?for= says)
     const row = !both && CONFIRM_ID.test(id) ? await confirmationOf(env.DB, id, user.id) : null;
@@ -416,7 +420,7 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
       own: shared ? ready.filter((k) => k.rp_id === host).map((k) => k.created_at.slice(0, 10)) : [],
       site: other && (shared || add || state.is === "none") ? `https://${PASSKEY_RP_ID}` : null
     };
-    return verifyPage({ email: user.email, state, add, both, next: add || both ? PASSKEYS_PATH : next, purpose: row ? { id: row.id, title: row.title || "Only for what you were about to allow" } : only ? { id: only, title: PURPOSE_TITLE[only] ?? "Turn on AI on the phone" } : null, held: state.is === "none" && (await heldFirst(env.DB, user.id)), alt });
+    return verifyPage({ email: user.email, state, add, both, next: add || both ? PASSKEYS_PATH : next, purpose: row ? { id: row.id, title: row.title || "Only for what you were about to allow" } : only ? { id: only, title: purposeTitle(only) } : null, held: state.is === "none" && (await heldFirst(env.DB, user.id)), alt });
   }
   if (request.method !== "POST") return json({ error: "POST only" }, 405);
   const body = (await request.json<any>().catch(() => null)) || {};
@@ -512,7 +516,7 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
     const options = await generateAuthenticationOptions({ rpID, allowCredentials: usable.map((k) => ({ id: k.id, transports: transportsOf(k) })), userVerification: "required" });
     const want = String(body.purpose || "");
     // For one thing only: the passkeys, the chat switch, AI on one company's phone, a confirmation of theirs; else a general one
-    const purpose = Object.prototype.hasOwnProperty.call(PURPOSE_TITLE, want) || FOR_PHONE_AI.test(want) || (CONFIRM_ID.test(want) && (await confirmationOf(env.DB, want, user.id))) ? want : null;
+    const purpose = Object.prototype.hasOwnProperty.call(PURPOSE_TITLE, want) || FOR_PHONE_AI.test(want) || FOR_OUTSIDE_EU.test(want) || (CONFIRM_ID.test(want) && (await confirmationOf(env.DB, want, user.id))) ? want : null;
     return json({ options, challengeId: await saveChallenge(env, user.id, options.challenge, "authenticate", purpose) });
   }
   if (path === PASSKEY_API_PATH + "auth/verify") {

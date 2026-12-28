@@ -24,7 +24,7 @@ Nothing can be moved into the EU in place. Existing data has to be copied to a n
 | App R2, files, images | one R2 bucket, `FILES` | yes, a second bucket |
 | Documents, mail, newsletter subscribers, secrets, app code, logs, activity, the list of objects | the company's `CompanyDO` (reached directly in about 55 places) | yes |
 | Accounts, meetings and who joined, domains, billing | the platform's D1 | only as one new database for everyone |
-| Git repos | Cloudflare Artifacts | no pin found |
+| Git repos | Cloudflare Artifacts | a namespace's `jurisdiction: "eu"`, since 13 Aug 2026 ("no pin found" here before was wrong): eu-region.md, "Git repos" |
 | Mail, phone, frontier AI | Resend, Twilio, the model makers | no, US |
 
 So pinning only an app's database would be a half-truth: its logs, secrets and mail stay in `CompanyDO`, its files in `FILES`.
@@ -35,7 +35,7 @@ So pinning only an app's database would be a half-truth: its logs, secrets and m
 2. **The region is in the company's id** (`eu-…`). Every object name starts with that id, so the region never has to be looked up, and no caller can pick the wrong home. A wrong home means data that a delete misses.
 3. **One way to each home**: `companyStub(env, id)` and `filesBucket(env, id)` next to `hostStub`. A check fails the build when `COMPANY_DO.idFromName`, `APP_HOST.idFromName` or `env.FILES` is used anywhere else.
 4. **A second bucket** with jurisdiction `eu`, bound as `FILES_EU`.
-5. **What leaves the EU is off, or said**: frontier models and phone off; mail through Resend allowed only after the founder says yes to the US, until there is an EU sender.
+5. **What leaves the EU is off, or said**: frontier models and phone off; mail through Resend allowed only after the founder says yes to the US, until there is an EU sender. (Turned around on 28 Dec 2026: AI and phone work, and the owner can block them; mail is Resend for everyone. research/eu-region.md)
    The copies near visitors (`APP_NEAR`: `app-copies.ts`, `app-region.ts`) are worldwide, so `nearOn` must be false for an EU company.
 6. **In an EU company** `jurisdiction("eu")` and the config key work. `us` and `fedramp` still fail.
 7. **The platform's D1**: keep end users' data of EU companies out of it (meetings and who joined move to `CompanyDO`). The account and billing rows stay, and we say so.

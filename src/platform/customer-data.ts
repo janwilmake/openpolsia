@@ -1,4 +1,6 @@
-// The company switch "This company holds customer data" (Jan, 15 Dec 2026):
+// The company switch "Only use providers with a data processing agreement"
+// (Jan, 15 Dec 2026; until 29 Dec it was called "This company holds customer
+// data", so the code says customer data), in the card "Stricter privacy":
 // one switch, for the owner and admins, off by default (migration 0154,
 // company.customer_data_at). With it on:
 // 1. Only sub-processors with a signed DPA get the company's data
@@ -13,21 +15,22 @@
 //    ATTEST_DAYS, and when the switch is turned on (ticks from before don't
 //    count). We can't check the AI's plan: it is their word, stored with who,
 //    when, the sentence and the client.
-// 3. Apps with sign-in still read the company's files for the person signed
-//    in (env.COMPANY, app-company.ts): the team deploys them, and its members
-//    attested through the MCP (decided 15 Dec 2026). The hint says so.
+// 3. Apps' sign-in with Google and Microsoft stays on (Jan, 29 Dec 2026). The
+//    company's own data (env.COMPANY, app-company-run.ts) stays closed to a
+//    person signed in to an app, as it was while that sign-in was off; the
+//    founder's AI (callApp) reaches it. The card says so.
 // Changes and ticks are in the company's activity (audit.ts).
 import { MANAGED_REFUSAL } from "./ai-access-text";
 import { recordAudit, type AuditActorKind, type SignIn } from "./audit";
-import { forgetSwitch } from "./subprocessors";
+import { CUSTOMER_DATA_LABEL, CUSTOMER_DATA_WAS, forgetSwitch } from "./subprocessors";
 import { switchedOff } from "./subprocessor-list";
+import type { Env } from "./types";
 import { ATTEST_DAYS, attestValid, attestationMissing } from "./attest-check";
 
-export { ATTEST_DAYS, attestValid, attestationMissing };
+export { ATTEST_DAYS, CUSTOMER_DATA_LABEL, attestValid, attestationMissing };
 
-export const CUSTOMER_DATA_LABEL = "This company holds customer data";
-/** Under the switch, on the company page and in the MCP's answer */
-export const CUSTOMER_DATA_HINT = "Then only providers with a data processing agreement (DPA) get its data, and an AI reaches it only after its user confirms their AI account is covered by a DPA with the company. Apps with sign-in can read this company's files, but not in the browser until Google or Microsoft has a DPA (your AI's useAppAsFounder still works).";
+/** Under the switch, on the company page (what goes off is its own list there: switchedOff) */
+export const CUSTOMER_DATA_HINT = "This company's data then goes only to providers covered by one (a DPA). Payments stay on, under Stripe's own terms. An AI works here only after the person using it confirms that their AI account has a DPA with the company.";
 
 /** The sentence a person ticks, per company (Jan's words) */
 export const attestText = (companyName: string): string =>
@@ -89,7 +92,7 @@ export const attestLink = (origin: string, companyId: string, grantId: string) =
 export function attestRefusal(origin: string, company: { id: string; name: string }, grantId: string): { error: string; attestUrl: string } {
   const attestUrl = attestLink(origin, company.id, grantId);
   return {
-    error: `Nothing was done: ${company.name} only works with AI accounts covered by a data processing agreement with it, which the person whose connection this is confirms once, signed in, at ${attestUrl}`,
+    error: `Nothing was done: ${company.name} has "${CUSTOMER_DATA_LABEL}" on (${CUSTOMER_DATA_WAS}), so the person whose connection this is first confirms, signed in, that their AI account is covered by one: ${attestUrl}`,
     attestUrl
   };
 }
@@ -169,7 +172,8 @@ export interface CustomerDataCardView {
   off: string[];
   attested: { email: string | null; client: string | null; at: string; until: string }[];
 }
-export async function customerDataCard(db: D1Database, companyId: string, now = Date.now()): Promise<CustomerDataCardView | null> {
+export async function customerDataCard(env: Pick<Env, "DB"> & Partial<Env>, companyId: string, now = Date.now()): Promise<CustomerDataCardView | null> {
+  const db = env.DB;
   let since: string | null;
   try {
     since = (await db.prepare(`SELECT customer_data_at FROM "company" WHERE id = ?`).bind(companyId).first<{ customer_data_at: string | null }>())?.customer_data_at || null;
@@ -177,5 +181,5 @@ export async function customerDataCard(db: D1Database, companyId: string, now = 
     if (isMissing(e)) return null;
     throw e;
   }
-  return { on: !!since, since, off: switchedOff(), attested: since ? await attestations(db, companyId, now) : [] };
+  return { on: !!since, since, off: switchedOff(env, now), attested: since ? await attestations(db, companyId, now) : [] };
 }

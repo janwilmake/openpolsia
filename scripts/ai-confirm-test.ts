@@ -23,7 +23,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
-import { ATTEST_DAYS, ATTEST_NOTE, attestText, recordAttestation, setCustomerData } from "../src/platform/customer-data";
+import { ATTEST_DAYS, ATTEST_NOTE, CUSTOMER_DATA_LABEL, CUSTOMER_DATA_WAS, attestText, recordAttestation, setCustomerData } from "../src/platform/customer-data";
 import { RENEW_DAYS, askAfterJoin, nextOf, toAsk, toConfirm } from "../src/platform/ai-confirm";
 import { consentPageHTML, type ConsentView } from "../src/mcp/pages/connect-pages";
 import { DEFAULT_BRAND } from "../src/platform/brand";
@@ -259,7 +259,7 @@ await test("left out: it connects and works everywhere else, that company is ref
   const r = await tool(c.token, "whoami", { company: "acme" });
   assert.equal(r.isError, true);
   const link = `${ORIGIN}/attest/c1?grant=${c.grant}`;
-  assert.deepEqual(r.data, { error: `Nothing was done: Acme Care only works with AI accounts covered by a data processing agreement with it, which the person whose connection this is confirms once, signed in, at ${link}`, attestUrl: link, company: "Acme Care (acme)" });
+  assert.deepEqual(r.data, { error: `Nothing was done: Acme Care has "${CUSTOMER_DATA_LABEL}" on (${CUSTOMER_DATA_WAS}), so the person whose connection this is first confirms, signed in, that their AI account is covered by one: ${link}`, attestUrl: link, company: "Acme Care (acme)" });
   assert.ok(!(await page("/dashboard", "u1")).includes("/attest/c1"));
   assert.ok((await page("/dashboard/acme", "u1")).includes(`name="grant" value="${c.grant}"`));
 });

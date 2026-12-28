@@ -96,7 +96,8 @@
   "images": { "binding": "IMAGES" },
   "worker_loaders": [{ "binding": "LOADER" }],
   "artifacts": [
-    { "binding": "ARTIFACTS", "namespace": "openpolsia-companies", "remote": false }
+    { "binding": "ARTIFACTS", "namespace": "openpolsia-companies", "remote": false },
+    { "binding": "ARTIFACTS_EU", "namespace": "openpolsia-companies-eu", "remote": false }
   ],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "openpolsia-files-dev" }, { "binding": "FILES_EU", "bucket_name": "openpolsia-files-eu-dev", "jurisdiction": "eu" }],
   "kv_namespaces": [{ "binding": "APP_COPIES", "id": "c732b0b50e734bef99b61c358d504978" }],
@@ -161,7 +162,8 @@
       "images": { "binding": "IMAGES" },
       "worker_loaders": [{ "binding": "LOADER" }],
       "artifacts": [
-        { "binding": "ARTIFACTS", "namespace": "openpolsia-companies" }
+        { "binding": "ARTIFACTS", "namespace": "openpolsia-companies" },
+        { "binding": "ARTIFACTS_EU", "namespace": "openpolsia-companies-eu" }
       ],
       "r2_buckets": [{ "binding": "FILES", "bucket_name": "openpolsia-files" }, { "binding": "FILES_EU", "bucket_name": "openpolsia-files-eu", "jurisdiction": "eu" }],
       "kv_namespaces": [{ "binding": "APP_COPIES", "id": "7d095b6b7c264ffeb5869d1d2eb08960" }],
