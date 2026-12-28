@@ -1964,5 +1964,126 @@ await test("the view: words typed on a card that isn't in front are kept to copy
   assert.deepEqual(run.errors, []);
 });
 
+/** A decision card, the oldest first; its status changed */
+const askCard = (title: string, status = "pending") => {
+  const id = crypto.randomUUID();
+  co.sql.exec("INSERT INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES (?, 'decision', ?, '', '{}', ?, 'mcp', '2020-01-01T00:00:00Z')", id, title, status);
+  return id;
+};
+const setStatus = (id: string, status: string) => co.sql.exec("UPDATE card SET status = ? WHERE id = ?", status, id);
+
+await test("the view: a list asked for before a decision doesn't bring the decided card back, nor does an older result from the host", async () => {
+  const a = askCard("Which day?");
+  const b = askCard("Being run", "sending");
+  const mine = onlyCards([a, b]);
+  // (a copy each time: the view changes the list it is given)
+  const text = JSON.stringify(mine((await app("pendingApprovals")).raw));
+  const old = () => JSON.parse(text);
+  let lists = 0;
+  let release = () => {};
+  const run = await viewInNode(approvalsHTML, old(), {
+    timerMs: 15,
+    tools: {
+      decideApproval: async (x: any) => (await app("decideCard", x)).raw,
+      // The first list is read before the decision and comes after it
+      listApprovals: async () => {
+        if (++lists === 1) return new Promise((r) => (release = () => r(old())));
+        return mine((await app("pendingApprovals")).raw);
+      }
+    },
+    act: async (page) => {
+      await shows(() => lists === 1, page.text);
+      assert.match(page.text(), /Which day/);
+      assert.ok(page.click("Approve"));
+      await shows(() => !/Which day/.test(page.text()), page.text);
+      const stays = async () => {
+        for (let t = 0; t < 20; t++) {
+          assert.doesNotMatch(page.text(), /Which day/);
+          assert.match(page.text(), /^2 of 2/, "not counted as waiting either");
+          await new Promise((r) => setTimeout(r, 5));
+        }
+      };
+      release();
+      await stays();
+      assert.ok(lists > 1, "asked again");
+      page.result(old());
+      await stays();
+      assert.match(page.text(), /Being run/);
+      setStatus(b, "approved");
+      await shows(() => /You're all caught up/.test(page.text()), page.text);
+    }
+  });
+  assert.deepEqual(run.errors, []);
+});
+
+await test("the view: \"takes longer than usual\" is counted anew for a second card being carried out", async () => {
+  // The first one is still running at the last look, or done by then
+  for (const stuck of [true, false]) {
+    const a = askCard("First", "sending");
+    const b = askCard("Second");
+    const c = askCard("Third", "rejected");
+    const mine = onlyCards([a, b, c]);
+    let lists = 0;
+    const run = await viewInNode(approvalsHTML, mine((await app("pendingApprovals")).raw), {
+      timerMs: 15,
+      tools: {
+        decideApproval: async (x: any) => (await app("decideCard", x)).raw,
+        listApprovals: async () => {
+          if (++lists === 24 && !stuck) setStatus(a, "approved");
+          return mine((await app("pendingApprovals")).raw);
+        }
+      },
+      act: async (page) => {
+        // Every text it shows from here on
+        const now = async () => {
+          await shows(() => /Being sent or run now…|takes longer/.test(page.text()), page.text);
+          assert.doesNotMatch(page.text(), /takes longer/, "not at once");
+        };
+        if (stuck) {
+          await shows(() => /takes longer than usual/.test(page.text()), page.text);
+          setStatus(a, "approved");
+          setStatus(b, "sending");
+          assert.ok(page.click("Later"));
+          assert.ok(page.click("Approve"));
+          await now();
+          assert.match(page.text(), /Second/);
+        } else {
+          await shows(() => lists === 24 && /Second/.test(page.text()), page.text);
+          // The last one decided: the list is read anew, with one that runs
+          setStatus(c, "sending");
+          assert.ok(page.click("Approve"));
+          await now();
+          assert.match(page.text(), /Third/);
+        }
+      }
+    });
+    assert.deepEqual(run.errors, []);
+    for (const id of [a, b, c]) setStatus(id, "rejected");
+  }
+});
+
+await test("the view: at the last look at a running card, a text box typed in stays as it is", async () => {
+  const a = askCard("Your words?");
+  const b = askCard("Runs on", "sending");
+  const mine = onlyCards([a, b]);
+  let lists = 0;
+  const run = await viewInNode(approvalsHTML, mine((await app("pendingApprovals")).raw), {
+    timerMs: 15,
+    tools: { listApprovals: async () => (lists++, mine((await app("pendingApprovals")).raw)) },
+    act: async (page) => {
+      assert.ok(page.type("Half a sent"));
+      await shows(() => lists === 24, () => String(lists));
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(lists, 24);
+      assert.ok(page.typing(), "not drawn again");
+      assert.equal(page.words(), "Half a sent");
+      assert.ok(page.click("Later"));
+      assert.match(page.text(), /takes longer than usual/);
+    }
+  });
+  assert.deepEqual(run.errors, []);
+  for (const id of [a, b]) setStatus(id, "rejected");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

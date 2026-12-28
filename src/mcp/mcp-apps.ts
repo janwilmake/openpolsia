@@ -133,7 +133,7 @@ export function showsApps(capabilities: any): boolean {
 }
 // A new URI per change hosts must see: Claude keeps a view's HTML and _meta
 // by URI. The old URIs stay readable for chats that still name them.
-export const APPROVALS_URI = "ui://openpolsia/approvals-13.html";
+export const APPROVALS_URI = "ui://openpolsia/approvals-14.html";
 export const OVERVIEW_URI = "ui://openpolsia/overview-8.html";
 const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/approvals.html": APPROVALS_URI,
@@ -162,7 +162,8 @@ const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/upload-3.html": UPLOAD_URI,
   // /mcp and /claude/mcp still serve this one, with its own HTML (unreleased.ts UNRELEASED_VIEWS)
   "ui://openpolsia/approvals-11.html": APPROVALS_URI,
-  "ui://openpolsia/approvals-12.html": APPROVALS_URI
+  "ui://openpolsia/approvals-12.html": APPROVALS_URI,
+  "ui://openpolsia/approvals-13.html": APPROVALS_URI
 };
 
 // ---------- Resources (resources/list, resources/read) ----------
@@ -1259,8 +1260,8 @@ function whatCame(c: Card): { was: "approve" | "reject" | null; said: string; no
 
 /** Whether a decided card holds something else than what this approval
  *  asked for, each compared as the card keeps it (cards.ts applyEdits).
- *  What can't be told from the card (a post's time goes when it is out)
- *  counts as no difference. */
+ *  What can't be told from the card counts as no difference: a post's time
+ *  goes when it is out, so then only one still ahead is surely not its. */
 function differs(c: Card, a: { text?: string; reply?: string; schedule?: { scheduledAt?: string; timeZone?: string }; settings: Record<string, Record<string, unknown>> }): boolean {
   const p = (c.payload || {}) as Record<string, any>;
   const max = c.kind === "post" ? MAX_POST_TEXT : c.kind === "email_reply" ? 10_000 : 2000;
@@ -1269,6 +1270,7 @@ function differs(c: Card, a: { text?: string; reply?: string; schedule?: { sched
   const { scheduledAt, timeZone } = a.schedule || {};
   // (one that waits for its video or another post has a time of our own)
   if (scheduledAt !== undefined && p.scheduledAt && !p._after && (!p._upload || p._upload === "wait") && Date.parse(scheduledAt) !== Date.parse(p.scheduledAt)) return true;
+  if (scheduledAt && c.kind === "post" && c.status === "done" && Date.parse(scheduledAt) > Date.now()) return true;
   if (timeZone && p.timeZone && validTimeZone(timeZone) !== p.timeZone) return true;
   const clean: Record<string, (v: unknown) => unknown> = { tiktok: tiktokSettingsOf, youtube: youtubeSettingsOf, reddit: redditSettingsOf };
   return Object.entries(a.settings).some(([k, v]) => !!clean[k] && JSON.stringify(clean[k]({ ...p[k], ...v })) !== JSON.stringify(clean[k](p[k])));
