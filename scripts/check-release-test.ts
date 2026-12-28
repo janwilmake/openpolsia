@@ -100,7 +100,7 @@ console.log(JSON.stringify([{ results: [{ n: Number(process.env.D1) }], success:
   assert.equal(guard({ D1: "1", OP_GUARD_ROOT: old }, "HEAD").code, 0);
   // Every way this repo deploys asks it first
   const { scripts } = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
-  for (const k of ["deploy", "deploy:one-file"]) assert.match(scripts[k], /^node scripts\/deploy-guard\.mjs && /);
+  for (const k of ["deploy", "deploy:one-file"]) assert.match(scripts[k], /node scripts\/deploy-guard\.mjs && .*wrangler deploy/);
   assert.match(readFileSync(join(ROOT, "scripts/check-release.mjs"), "utf8"), /scripts\/deploy-guard\.mjs"\)\]/);
 });
 
