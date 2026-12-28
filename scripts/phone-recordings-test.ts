@@ -746,6 +746,40 @@ await test("deleted while it is written out, or while the call still runs: nothi
   assert.deepEqual(await a.rows(), []);
 });
 
+const TOLD_VM = { CallSid: "CA1", RecordingSid: RE(1) }; // (no From in what Twilio tells of a recording)
+const TOLD_CALL = { CallSid: "CA1", RecordingSid: RE(2) };
+const runningCall = async () => {
+  const a = await phoneApp({ config: RECORD });
+  await a.hook("/phone/voice", { CallSid: "CA1", From: FROM });
+  for (const n of [1, 2]) twilio.recordings.set(RE(n), new Uint8Array(10));
+  return a;
+};
+const nothingLeft = async (a: Phone, why: string) => {
+  await a.pass(MIN);
+  assert.deepEqual([...twilio.recordings.keys()], [], why);
+  assert.deepEqual([a.files.size, (await a.rows()).length, mail.sent.length], [0, 0, 0], why);
+};
+await test("deleted while the call runs, then a voicemail: both recordings are deleted at Twilio, in either order, also when both are told before the clean-up", async () => {
+  for (const first of ["voicemail", "call"]) {
+    const a = await runningCall();
+    await a.visit("/delete/" + (await a.rows())[0].id, { method: "POST" });
+    const told = [() => a.hook("/phone/voicemail-recorded", TOLD_VM), () => a.hook("/phone/recorded", TOLD_CALL)];
+    for (const tell of first === "voicemail" ? told : told.reverse()) await tell();
+    await nothingLeft(a, first + " first");
+  }
+});
+
+await test("deleted when its voicemail is written out already, and the call's own recording comes only then: that is deleted at Twilio too", async () => {
+  const w = await runningCall();
+  await w.hook("/phone/voicemail-done", { ...TOLD_VM, From: FROM });
+  await w.pass(MIN);
+  mail.sent = [];
+  const call = (await w.rows("SELECT id FROM event WHERE kind = 'call'"))[0].id;
+  await w.visit("/delete/" + call, { method: "POST" });
+  await w.hook("/phone/recorded", TOLD_CALL);
+  await nothingLeft(w, "written out before");
+});
+
 // ---------- Texting and recording together ----------
 
 const US = "+14155550199";

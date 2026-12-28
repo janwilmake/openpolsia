@@ -73,9 +73,9 @@ export class Recordings extends Log {
     await this.queue(r.id, ms);
   }
 
-  // The recording of a call whose line was deleted while it still ran
+  // A recording of a call that was deleted while it ran
   async unwanted(p) {
-    if (this.sql.exec("SELECT 1 FROM event WHERE recording_sid = ? OR (call_sid = ? AND written > 0)", p.RecordingSid, p.CallSid || "").toArray().length) return;
+    if (this.sql.exec("SELECT 1 FROM event WHERE recording_sid = ? OR (call_sid = ? AND written > 0 AND state IS NOT 'delete')", p.RecordingSid, p.CallSid || "").toArray().length) return;
     const id = this.log("call", { CallSid: p.CallSid }, { recording: p.RecordingSid });
     this.sql.exec("UPDATE event SET state = 'delete' WHERE id = ?", id);
     await this.queue(id, 0);
@@ -172,7 +172,7 @@ export class Recordings extends Log {
     return r.kind === "outbound" ? r.to_number : r.from_number;
   }
 
-  // The sound from Twilio to our files, then its text and a summary
+  // Twilio's sound to our files, then its text and a summary
   async writeOut(r) {
     const mp3 = r.file + ".mp3";
     if (!r.audio) {
@@ -262,7 +262,7 @@ export class Recordings extends Log {
     if (!kept) for (const end of [".md", ".mp3"]) await this.env.FILES.delete(r.file + end);
   }
 
-  // Deleted at Twilio, or not there any more
+  // Deleted, or gone already
   async dropAtTwilio(sid) {
     if (!sid) return;
     const res = await this.twilio("DELETE", "/Recordings/" + sid + ".json");
