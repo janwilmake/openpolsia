@@ -1563,6 +1563,11 @@ await test("only our organisation's AI: on by the owner's passkey with a live tr
   const tok = await token("new.person@acme-care.com");
   assert.equal((await tool(tok, "whoami")).isError, false);
   assert.deepEqual((await tool(tok, "listCompanies")).data.companies.map((c: any) => c.id), ["c1"]);
+  for (const [name, args] of [["listFiles", {}], ["writeFile", { path: "a.md", content: "x" }], ["listSecrets", {}]] as const) {
+    const t = await tool(tok, name, { company: "acme-care", ...args });
+    assert.equal(t.isError, false, `${name}: ${t.text}`);
+    assert.equal(doCalls.at(-1)!.company, "c1", name);
+  }
   assert.deepEqual(await skillsSeen(tok), { acme: [true, true, true, true], beta: false }, "its company's skills, only those");
   const [g] = q(`SELECT g.id FROM mcp_grant g JOIN "user" u ON u.id = g.user_id WHERE u.email = 'new.person@acme-care.com' AND g.client_id = ? AND g.revoked_at IS NULL`, AUTO_CLIENT_ID);
   assert.equal((await usableGrant(env, g.id, "c1"))?.id, g.id);
