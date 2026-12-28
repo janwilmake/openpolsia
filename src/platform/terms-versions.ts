@@ -35,6 +35,8 @@
 //   - accepted, how "confirm": "Confirm in the chat" turned on, on the
 //     Account page, under "Turning it on accepts our Terms"
 //     (account-routes.ts).
+//   - accepted, how "phone-ai": AI on the phone turned on, on its page, under
+//     "Turning it on accepts the above and our terms" (phone-ai-page.ts).
 //   - accepted, how "accept": OK on the dashboard's one line (POST
 //     /api/terms/accept): about new terms, shown after a notice until the
 //     version takes effect; or about the terms in force, for an account
@@ -63,7 +65,10 @@ import terms20270201fHTML from "../../public/terms-2027-02-01-f.html";
 import privacy20270201fHTML from "../../public/privacy-2027-02-01-f.html";
 import terms20270201hHTML from "../../public/terms-2027-02-01-h.html";
 import privacy20270201hHTML from "../../public/privacy-2027-02-01-h.html";
+import terms20270201iHTML from "../../public/terms-2027-02-01-i.html";
+import privacy20270201iHTML from "../../public/privacy-2027-02-01-i.html";
 import { ORDER_TERMS } from "./order-terms";
+import { PHONE_AI_TERMS } from "./phone-ai-terms";
 import { SETUP_MEASURE_TERMS } from "./measure-terms";
 import { X_CHARGED } from "../capabilities/social/x-price";
 import { renderPricePage } from "./pages/price-pages";
@@ -140,7 +145,16 @@ export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; ter
   // to saving them, and nothing goes to Twilio before their yes. Companies that
   // began registering under -f are mailed first (research/notice-mailer.md).
   { ...PREFILL_TERMS, terms: terms20270201hHTML, privacy: privacy20270201hHTML },
-  // 2027-02-01-h and the use of X: paid from the wallet, was free. Worse for
+  // 2027-02-01-h (locked: in force and accepted) and AI on companies' phones,
+  // turned on per company by its owner: the terms' section 7 (what the founder
+  // answers for), the privacy page's phone, OpenAI and retention lines, and
+  // how long OpenAI keeps what it gets, said as OpenAI says it. No notice:
+  // opt-in, off for everyone, and the owner agrees to the text first
+  // (phone-ai-page.ts). -g was this with a notice (PR 1031), never published.
+  // Its date: phone-ai-terms.ts; nobody can turn it on before it is in force
+  // and published (research/notice-mailer.md).
+  { ...PHONE_AI_TERMS, terms: terms20270201iHTML, privacy: privacy20270201iHTML },
+  // 2027-02-01-i and the use of X: paid from the wallet, was free. Worse for
   // users, so by our rule a notice at least 30 days before; Jan decided on 28
   // Dec 2026 to let it start without an email, because only his own X accounts
   // are connected. Another user connects X before then: look again
@@ -255,7 +269,7 @@ const lockedSql = (idExpr: string) =>
 /** Accepted: the version in force (consent, sign-in, takeover, start, confirm) or a given published version
  *  (the dashboard's OK). A notified row becomes accepted; an accepted one
  *  stays as it was. Returns the version id, or null when there is none. */
-export async function recordAccepted(db: D1Database, userId: string, how: "consent" | "accept" | "start" | "sign-in" | "takeover" | "confirm", versionId?: string, now = Date.now()): Promise<string | null> {
+export async function recordAccepted(db: D1Database, userId: string, how: "consent" | "accept" | "start" | "sign-in" | "takeover" | "confirm" | "phone-ai", versionId?: string, now = Date.now()): Promise<string | null> {
   let v: Pick<TermsVersion, "id" | "effective_at"> | null = versionId ? await getVersion(db, versionId) : await versionInForce(db, now);
   // The switch, while /terms serves the version with orders and nobody
   // published it yet: that is what they saw and accepted

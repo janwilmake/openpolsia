@@ -1,6 +1,6 @@
 // Publishes terms versions from the commit that is live, and only then.
 //
-//   node ~/.openpolsia/deploy/scripts/publish-terms.mjs 2027-02-01-h 2027-02-01-e [--check]
+//   node ~/.openpolsia/deploy/scripts/publish-terms.mjs 2027-02-01-i 2027-02-01-e [--check]
 //
 // Before it changes anything, for every version named: this folder is the
 // commit ship.sh last put live, the site serves these files' text word for
@@ -20,7 +20,8 @@ const BASE = process.env.OPENPOLSIA_URL || "https://openpolsia.com";
 /** Where each version's date is, and the note it is published with */
 const VERSIONS = {
   "2027-02-01-h": { file: "src/platform/terms-versions.ts", date: /PREFILL_TERMS = \{ id: "2027-02-01-h", effectiveAt: "([^"]+)"/, note: "2027-02-01-f plus the texting form that opens filled in (no notice: opt-in)" },
-  "2027-02-01-e": { file: "src/capabilities/social/x-price.ts", date: /X_CHARGED = \{ from: "([^"]+)"/, note: "2027-02-01-h plus the use of X, paid (no notice: only our own X accounts are connected)" }
+  "2027-02-01-i": { file: "src/platform/phone-ai-terms.ts", date: /PHONE_AI_TERMS = \{ id: "2027-02-01-i", effectiveAt: "([^"]+)"/, note: "2027-02-01-h plus AI on companies' phones (no notice: opt-in)" },
+  "2027-02-01-e": { file: "src/capabilities/social/x-price.ts", date: /X_CHARGED = \{ from: "([^"]+)"/, note: "2027-02-01-i plus the use of X, paid (no notice: only our own X accounts are connected)" }
 };
 
 const stop = (why) => {

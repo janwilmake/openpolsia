@@ -82,7 +82,7 @@ await test("no new *_link, *_code, *_state or *_challenge table: a one_time kind
 // Pinned: taking an entry out (or adding one) is a decision, seen in this diff
 const PINNED = [
   "one_time", "confirm_chat_code", "stripe_approval_link", "registrant_email_link", "daily_cap", "session", "verification", "mail_inbound_seen",
-  "mcp_skill_use", "company_audit", "ai_attestation", "company_usage_day", "mail_record_day", "mail_record_step", "company_dpa", "social_page_choice",
+  "mcp_skill_use", "company_audit", "ai_attestation", "company_usage_day", "mail_record_day", "mail_record_step", "company_dpa", "phone_ai_optin", "social_page_choice",
   "social_connect_link", "social_oauth_state", "social_invite", "mcp_secret_link", "mcp_secret_link_instructions", "mcp_upload_files"
 ];
 await test("RETENTION prunes exactly the pinned tables (also those by day, at, created_at, deleted_at)", () => {

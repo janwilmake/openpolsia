@@ -19,6 +19,7 @@
 // app's own secret and hosts, and reads that fail (never a guess).
 // The real worker (src/worker.ts) with D1 on Node's SQLite and a fake
 // company DO.
+import { PHONE_AI_TERMS } from "../src/platform/phone-ai-terms";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -200,10 +201,10 @@ await test("the list: unique ids, each row's text and region once, Cloudflare an
   const order = SUBPROCESSORS.map((s) => s.row).filter((r, i, a) => r !== a[i - 1]);
   assert.equal(new Set(order).size, order.length, "each row's processors are next to each other");
   // Anthropic, OpenAI and Google's models: reached through Cloudflare AI Gateway (Unified Billing), Cloudflare's sub-processors (Jan, 15 Dec 2026)
-  assert.deepEqual(SUBPROCESSORS.filter((s) => s.dpa).map((s) => s.id), ["cloudflare", "anthropic", "openai", "google-ai"], "flip dpa as DPAs are signed: then change this line");
+  assert.deepEqual(SUBPROCESSORS.filter((s) => s.dpa).map((s) => s.id), ["cloudflare", "anthropic", "openai", "google-ai", "openai-voice"], "flip dpa as DPAs are signed: then change this line");
 });
 
-await test("/security: every processor in its table, or waiting for its 30 days' notice; today exactly the rows of 13 December and Openprovider", async () => {
+await test("/security: every processor in its table, or waiting for its 30 days' notice; on 20 December 2026 exactly the rows of 13 December and Openprovider", async () => {
   const html = readFileSync(join(ROOT, "public/security.html"), "utf8");
   assert.ok(html.includes("{{SUBPROCESSORS}}"), "the table's rows come from subprocessors.ts");
   assert.doesNotMatch(html, /<td>(Twilio|Resend|Stripe)<\/td>/, "no row written by hand");
@@ -232,15 +233,21 @@ await test("/security: every processor in its table, or waiting for its 30 days'
   // A processor's day comes: its row appears then, and not before. These are
   // the ones the email of 16 December 2026 announced, 30 days ahead
   // (notice move-subprocessors-2027-01): from 16 January 2027
+  const VOICE = "OpenAI (AI on the phone)";
+  const VOICE_DAY = PHONE_AI_TERMS.effectiveAt.slice(0, 10);
   const at = (iso: string) => [...subprocessorRows(Date.parse(iso)).matchAll(/<tr><td>([^<]+)<\/td>/g)].map((m) => m[1]);
-  assert.deepEqual(SUBPROCESSORS.filter((s) => s.listedFrom && Date.parse(s.listedFrom) > Date.parse("2026-12-15")).map((s) => [s.id, s.listedFrom]), [["whatsapp", "2027-01-16"], ["openprovider", "2026-12-20"], ...["microsoft-signin", "google-apis", "tiktok-ads"].map((id) => [id, "2027-01-16"])]);
+  assert.deepEqual(SUBPROCESSORS.filter((s) => s.listedFrom && Date.parse(s.listedFrom) > Date.parse("2026-12-15")).map((s) => [s.id, s.listedFrom]), [["whatsapp", "2027-01-16"], ["openai-voice", VOICE_DAY], ["openprovider", "2026-12-20"], ...["microsoft-signin", "google-apis", "tiktok-ads"].map((id) => [id, "2027-01-16"])]);
   assert.ok(!at("2099-01-01").some((r) => /Claude/.test(r)), "our own Claude isn't a sub-processor (Jan, 20 Dec 2026)");
   const today = rows.filter((r) => !r.startsWith("W (") && !r.startsWith("Wilmake"));
   const firstController = today.indexOf("Cloudflare Registrar and the registry");
   // Openprovider, the second registrar: a separate controller next to the first (dpa.html §5)
   assert.deepEqual(at("2026-12-19T23:59:59Z"), today.filter((r) => !r.startsWith("Openprovider")));
-  assert.deepEqual(at("2027-01-15T23:59:59Z"), today, "the list doesn't change before the day");
-  const later = [...today.slice(0, firstController), "Meta (WhatsApp)", ...today.slice(firstController), "Microsoft", "Google", "TikTok"];
+  // AI on the phone: no 30 days' notice, only for companies that turned it on (dpa.html §5); from the terms with it
+  assert.deepEqual(at(new Date(Date.parse(VOICE_DAY) - 1000).toISOString()), today, "the list doesn't change before the day");
+  const voice = [...today.slice(0, firstController), VOICE, ...today.slice(firstController)];
+  assert.deepEqual(at("2027-01-15T23:59:59Z"), voice);
+  assert.match(subprocessorRows(Date.parse(VOICE_DAY)), /Only after your yes, for AI on the phone:.*<td>Ireland \(our contract is with OpenAI Ireland Ltd\.\); also processed in the US<\/td>/);
+  const later = [...today.slice(0, firstController), "Meta (WhatsApp)", VOICE, ...today.slice(firstController), "Microsoft", "Google", "TikTok"];
   assert.deepEqual(at("2027-01-16T00:00:00Z"), later);
   assert.deepEqual(at("2099-01-01"), later, "nothing else has a day");
   // Unipile: off since 18 Dec 2026, so on no public list; no DPA yet (requested 15 Dec 2026), and its proxies outside the EU said

@@ -36,6 +36,8 @@ const MOVING_IN_SQL = `EXISTS (SELECT 1 FROM domain_transfer_in WHERE company_id
 /** The same before migration 0073 (no client columns): any of them blocks. */
 const LEGACY_LIVE_STRIPE_SQL = `EXISTS (SELECT 1 FROM stripe_account WHERE company_id = ?2 AND mode = 'live' AND (details_submitted = 1 OR charges_enabled = 1))`;
 const LEGACY_BOUGHT_DOMAIN_SQL = `EXISTS (SELECT 1 FROM domain_registration WHERE company_id = ?2 AND sandbox = 0 AND state IN ('checkout', 'paid', 'registering', 'registered'))`;
+/** AI on the phone (phone-ai-optin.ts) ends with the owner who turned it on, the same way */
+const PHONE_AI_HANDOVER_SQL = `UPDATE phone_ai_optin SET off_at = ?3, off_by = 'handover' WHERE company_id = ?2 AND off_at IS NULL`;
 /** "Show revenue publicly" (revenue-public.ts) goes off with a new owner, for
  *  good: handing the company back doesn't turn it on again (?2 the company,
  *  ?3 the time) */
@@ -256,6 +258,11 @@ async function handOver(
     if (/no such table/i.test(String((e as Error)?.message ?? e))) return false;
     throw e;
   });
+  // Before migration 0217 nobody turned AI on the phone on
+  const phoneAi = await db.prepare(`SELECT 1 AS x FROM phone_ai_optin LIMIT 1`).first().then(() => true, (e) => {
+    if (/no such table/i.test(String((e as Error)?.message ?? e))) return false;
+    throw e;
+  });
   const [took] = await db.batch([
     bind(
       `UPDATE "company" SET user_id = ?1, ${HANDOVER_PLAN_SET}
@@ -283,6 +290,7 @@ async function handOver(
     bind(`DELETE FROM stripe_account_attempt WHERE company_id = ?2 AND mode = 'live' AND ${here}`),
     bind(`INSERT OR IGNORE INTO wallet_month (company_id, month, user_id, closed, updated_at) SELECT ?2, substr(?3, 1, 7), ?4, 1, ?3 WHERE ${here}`),
     ...(revenue ? [bind(`${REVENUE_HANDOVER_SQL} AND ${here}`)] : []),
+    ...(phoneAi ? [bind(`${PHONE_AI_HANDOVER_SQL} AND ${here}`)] : []),
     // What the old owner filled in to text US numbers, and their yes to its price
     ...(texting ? NEW_OWNER_SQL.map((sql) => bind(`${sql} AND ${here}`)) : []),
     // Any other handover of the company (the old owner's) goes, and every open

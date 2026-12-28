@@ -5,6 +5,7 @@
 //   isn't there or breaks off (nobody left in silence), what is counted;
 // - opening one: only for a call that runs, a company that may, enough money,
 //   the cap, how many at once; the stream's signature, once, this call only;
+// - the owner's yes on /phone/ai: who, with what, what is kept, how it ends;
 // - the money: held, charged once at our price, also when our server goes;
 // - the recipe, deployed: answers, falls back, calls out, the log, the email.
 // OpenAI, Twilio and Resend are pretended: any other request fails.
@@ -13,7 +14,13 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { aiAsked, aiCost, aiReady, parseAsk, PHONE_AI, phoneAiOpen, phoneAiTick, voiceDoor } from "../src/capabilities/phone/phone-ai";
+import { aiAsked, aiCost, aiReady, parseAsk, PHONE_AI, phoneAiTick, voiceDoor } from "../src/capabilities/phone/phone-ai";
+import { movePhoneAi, phoneAiOff, retirePhoneAi } from "../src/capabilities/phone/phone-ai-gate";
+import { phoneAiLine, setPhoneAi } from "../src/capabilities/phone/phone-ai-optin";
+import { handlePhoneAiPage, PHONE_AI_AGREED } from "../src/capabilities/phone/phone-ai-page";
+import { completeTransfer } from "../src/platform/handover";
+import { PHONE_AI_TERMS } from "../src/platform/phone-ai-terms";
+import { forPhoneAi, stepupValue } from "../src/platform/stepup";
 import { level, runCall, saysBye, soundsLikeVoicemail, type AiSettings, type RelayOptions, type Socket } from "../src/capabilities/phone/phone-ai-relay";
 import { handlePhoneHook } from "../src/capabilities/phone/phone-hook";
 import { aiToday } from "../src/capabilities/phone/phone";
@@ -484,11 +491,14 @@ await test("the whole way: the app's answer becomes a stream for this call, the 
 });
 
 await test("no AI: not a company that may, no key, an answer that doesn't read, a paused phone, no money, the cap: the app's own way on, at once, and nothing charged", async () => {
-  assert.ok(!phoneAiOpen({ OPENAI_VOICE_KEY: "k" }, "c1") && !phoneAiOpen({ OPENAI_VOICE_KEY: "k", PHONE_AI_COMPANIES: "c11, c2" }, "c1") && !phoneAiOpen({ PHONE_AI_COMPANIES: "*" }, "c1"));
-  assert.ok(phoneAiOpen({ OPENAI_VOICE_KEY: "k", PHONE_AI_COMPANIES: "*" }, "c1") && phoneAiOpen({ OPENAI_VOICE_KEY: "k", PHONE_AI_COMPANIES: "c2, c1" }, "c1"));
+  const { DB } = (await platform()).env;
+  for (const o of [{ OPENAI_VOICE_KEY: "k" }, { OPENAI_VOICE_KEY: "k", PHONE_AI_COMPANIES: "c11, c2" }, { PHONE_AI_COMPANIES: "*" }, { PHONE_AI_COMPANIES: "c1" }]) assert.equal(await phoneAiOff({ DB, ...o }, "c1"), "not available for this company");
+  assert.match((await phoneAiOff({ DB, OPENAI_VOICE_KEY: "k", PHONE_AI_COMPANIES: "*" }, "c1"))!, /owner hasn't turned on/);
+  assert.equal(await phoneAiOff({ DB, OPENAI_VOICE_KEY: "k", PHONE_AI_COMPANIES: "c2, c1" }, "c1"), null, "ours, by its id");
   const why = (p: any) => new URLSearchParams(p.got.at(-1).body).get("AiReason");
   for (const [o, ask, says] of [
     [{ companies: "" }, {}, /not available/],
+    [{ companies: "*" }, {}, /owner hasn't turned on/],
     [{}, { instructions: "" }, /no instructions/],
     [{}, { tools: [{ name: "x", type: "web_search" }] }, /a tool needs/],
     [{ wallet: 0.05 }, {}, /wallet is too low/],
@@ -1276,6 +1286,189 @@ await test("a call Twilio refused to start leaves nothing behind, nor one that w
   a.c.facets.facets.abort("phone:preview", "restart");
   await a.page("");
   assert.deepEqual(await a.rows("SELECT * FROM ai"), []);
+});
+
+// ---------- The owner's yes (/phone/ai) ----------
+
+const T0 = Date.parse(PHONE_AI_TERMS.effectiveAt) + 60_000;
+/** Open to all, the terms published; u1 owns c1 and has a passkey, u2 is its admin, u3 a stranger with a passkey */
+async function opened(o: { terms?: boolean } = {}) {
+  const p = await platform({ companies: "ours,*" });
+  const at = new Date(T0).toISOString();
+  for (const u of ["u2", "u3"]) p.db.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`).run(u, u, `${u}@acme.example`, at, at);
+  p.db.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', 'admin', ?)`).run(at);
+  for (const u of ["u1", "u2", "u3"]) p.db.prepare(`INSERT INTO account_passkey (id, user_id, public_key, rp_id, created_at, ready_at) VALUES (?, ?, 'x', 'openpolsia.com', 1, 1)`).run(`k-${u}`, u);
+  if (o.terms !== false) p.db.prepare(`INSERT INTO terms_version (id, effective_at, terms_hash, privacy_hash, published_at) VALUES (?1, ?2, 'a', 'b', ?2)`).run(PHONE_AI_TERMS.id, PHONE_AI_TERMS.effectiveAt);
+  const auth: any = { api: { getSession: async ({ headers }: { headers: Headers }) => {
+    const m = /s=(u\d)/.exec(headers.get("cookie") || "");
+    return m ? { user: { id: m[1], email: `${m[1]}@acme.example` } } : null;
+  } } };
+  let n = 0;
+  /** passkey: a check for this purpose, made now */
+  const page = async (o: { user?: string; form?: Record<string, string>; passkey?: string; site?: string; co?: string; now?: number } = {}) => {
+    const url = new URL(`https://openpolsia.com/phone/ai?company=${o.co ?? "c1"}`);
+    const user = o.user ?? "u1";
+    const headers: Record<string, string> = { "sec-fetch-site": o.site ?? "same-origin", origin: "https://openpolsia.com", cookie: user && `s=${user}` };
+    if (o.passkey) {
+      const id = `chk${++n}`;
+      p.db.prepare(`INSERT INTO account_passkey_challenge (id, user_id, challenge, kind, purpose, expires_at) VALUES (?, ?, '', 'check', ?, ?)`).run(id, user, o.passkey, Date.now() + 60_000);
+      headers.cookie += `; op_stepup=${await stepupValue(AUTH, user, `k-${user}`, Date.now(), { purpose: o.passkey, id })}`;
+    }
+    const body = o.form && new URLSearchParams(o.form).toString();
+    if (body) headers["content-type"] = "application/x-www-form-urlencoded";
+    const r = (await handlePhoneAiPage(new Request(url, { method: body ? "POST" : "GET", headers, body }), p.env, url, auth, o.now ?? T0))!;
+    return { status: r.status, to: r.headers.get("location"), html: await r.text() };
+  };
+  const seen = async () => /name="seen" value="([^"]+)"/.exec((await page()).html)![1];
+  const yes = async (o: Parameters<typeof page>[0] = {}) => page({ form: { decision: "approve", seen: await seen() }, passkey: forPhoneAi("c1"), ...o });
+  const rows = () => (p.db.prepare(`SELECT * FROM phone_ai_optin ORDER BY id`).all() as any[]).map((r) => ({ ...r }));
+  return { ...p, page, seen, yes, rows, off: () => phoneAiOff(p.env, "c1") };
+}
+
+await test("/phone/ai: only the owner, only from our page, only with a passkey for this company, only to the text they saw; then an AI may", async () => {
+  const p = await opened();
+  const first = await p.page();
+  assert.equal(first.status, 200);
+  for (const words of ["OpenAI as our sub-processor", "OpenAI Ireland Ltd.", "Get the client's permission", "30 days' notice", "outside the EU", "about 6 cents a minute", "with exceptions", "$0.055"]) assert.ok(PHONE_AI_AGREED.includes(words) && first.html.replace(/&#39;/g, "'").includes(words), words);
+  assert.ok(first.html.includes('href="/dpa"') && first.html.includes('href="/terms#phone-ai"'));
+  const form = { decision: "approve", seen: await p.seen() };
+  const passkey = forPhoneAi("c1");
+  assert.equal((await p.page({ user: "", form, passkey: "" })).status, 401);
+  for (const user of ["u2", "u3"]) assert.equal((await p.page({ user, form, passkey })).status, 403, user);
+  assert.equal((await p.page({ user: "u2", form: { decision: "off" } })).status, 403);
+  assert.equal((await p.page({ form, passkey, site: "cross-site" })).status, 403);
+  for (const wrong of ["", "passkeys", forPhoneAi("c2")]) {
+    const r = await p.page({ form, passkey: wrong });
+    assert.ok(r.status === 303 && r.to!.includes("phone-ai-c1"), `to the passkey page: ${r.to}`);
+  }
+  assert.equal((await p.page({ form: { ...form, seen: "older" }, passkey })).status, 409);
+  assert.equal((await p.page({ form: { decision: "approve" }, passkey })).status, 409);
+  assert.deepEqual(p.rows(), []);
+  p.app(asks());
+  assert.match((await p.voice()).text, /after off/);
+
+  assert.deepEqual([(await p.yes()).status, await p.off()], [303, null]);
+  const [row] = p.rows();
+  assert.deepEqual([row.company_id, row.on_by, row.terms_version, row.agreed, row.off_at], ["c1", "u1", PHONE_AI_TERMS.id, PHONE_AI_AGREED, null]);
+  assert.ok(row.dpa_version && row.on_at === new Date(T0).toISOString());
+  assert.equal((p.db.prepare(`SELECT how FROM user_terms WHERE user_id = 'u1' AND version_id = ?`).get(PHONE_AI_TERMS.id) as any).how, "phone-ai");
+  assert.match((p.db.prepare(`SELECT detail FROM company_audit WHERE action = 'company.phoneAi'`).get() as any).detail, /^on, terms/);
+  assert.match((await p.voice(2)).text, /<Stream url=/);
+  await p.page({ form, passkey });
+  assert.equal(p.rows().length, 1, "once");
+
+  // Off: no passkey, at once; also for a call whose sound isn't there yet
+  const url = streamOf((await p.voice(3)).text);
+  assert.match((await p.page()).html, /It is on\./);
+  assert.equal((await p.page({ form: { decision: "off" } })).status, 303);
+  assert.match((await p.off())!, /owner hasn't turned on/);
+  assert.notEqual((await p.stream(url)).status, 101);
+  assert.match((await p.voice(4)).text, /after off/);
+  assert.equal(p.rows()[0].off_by, "u1");
+  await p.yes();
+  assert.deepEqual([p.rows().length, await p.off()], [2, null], "on again: a new yes");
+});
+
+await test("/phone/ai isn't offered before its terms are in force and published, nor while we have it closed; closing stops everyone, and off still works", async () => {
+  const early = await opened();
+  assert.equal((await early.page({ now: Date.parse(PHONE_AI_TERMS.effectiveAt) - 1 })).status, 503);
+  const p = await opened({ terms: false });
+  assert.equal((await p.page()).status, 503);
+  assert.ok("error" in (await setPhoneAi(p.env, "c1", true, { userId: "u1" }, "x", T0)));
+  assert.equal(await phoneAiLine(p.env, "c1", T0), null, "nothing to say yet");
+  const q = await opened();
+  assert.match((await phoneAiLine(q.env, "c1", T0))!, /^off\. Only the company's owner can turn it on.*\/phone\/ai\?company=c1 /);
+  await q.yes();
+  assert.match((await phoneAiLine(q.env, "c1", T0))!, /^on: .*turned it on on 20\d\d-/);
+  q.env.PHONE_AI_COMPANIES = "ours";
+  assert.equal(await q.off(), "not available for this company");
+  assert.match((await q.page()).html, /value="off"/);
+  await q.page({ form: { decision: "off" } });
+  q.env.PHONE_AI_COMPANIES = "*";
+  assert.ok(await q.off());
+});
+
+await test("/phone/ai with a passkey that isn't ready yet: from when, and nothing about declining", async () => {
+  const p = await opened();
+  p.db.exec(`UPDATE account_passkey SET ready_at = ${T0 + 3_600_000}`);
+  const { html } = await p.page();
+  assert.match(html, /your passkey can approve from then\./);
+  assert.doesNotMatch(html, /Declining/);
+});
+
+await test("before migration 0217: nobody but our own by id, and nothing breaks", async () => {
+  const p = await opened();
+  p.db.exec("DROP TABLE phone_ai_optin");
+  assert.match((await p.off())!, /owner hasn't/);
+  assert.equal(await phoneAiOff(p.env, "ours"), null);
+  assert.equal((await p.page()).status, 200);
+  assert.equal((await p.page({ form: { decision: "off" } })).status, 303);
+  assert.ok("error" in (await setPhoneAi(p.env, "c1", true, { userId: "u1" }, "x", T0)));
+  await movePhoneAi(p.env.DB, "c1", "c2");
+  await retirePhoneAi(p.env.DB, "c1");
+  const far = Date.now() + 86_400_000;
+  p.db.prepare(`INSERT INTO company_transfer (company_id, token_hash, from_user, to_user, created_at, expires_at) VALUES ('c1', 't0', 'u1', 'u2', ?, ?)`).run(new Date().toISOString(), far);
+  assert.ok(await completeTransfer(p.env.DB, "c1", "t0", "u2"));
+});
+
+await test("a new owner ends the yes for good, also when the company comes back; a phone moved to another company takes it along only with the same owner; deleted, it stays as proof", async () => {
+  const p = await opened();
+  await p.yes();
+  const give = async (from: string, to: string, t: string) => {
+    p.db.prepare(`INSERT INTO company_transfer (company_id, token_hash, from_user, to_user, created_at, expires_at) VALUES ('c1', ?, ?, ?, ?, ?)`).run(t, from, to, new Date().toISOString(), Date.now() + 86_400_000);
+    assert.ok(await completeTransfer(p.env.DB, "c1", t, to));
+  };
+  await give("u1", "u2", "t1");
+  assert.ok(await p.off());
+  assert.equal(p.rows()[0].off_by, "handover");
+  await give("u2", "u1", "t2");
+  assert.ok(await p.off(), "back with who said yes once: still off");
+  // An owner changed any other way: the old yes doesn't count either
+  await p.yes();
+  p.db.exec(`UPDATE "company" SET user_id = 'u3' WHERE id = 'c1'`);
+  assert.ok(await p.off());
+  p.db.exec(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c1'`);
+
+  const at = new Date().toISOString();
+  for (const [id, owner] of [["c2", "u1"], ["c3", "u3"]]) p.db.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES (?, ?, ?, ?, 'manual', ?, 1)`).run(id, owner, id, id, at);
+  await movePhoneAi(p.env.DB, "c1", "c3");
+  assert.deepEqual([await p.off(), !!(await phoneAiOff(p.env, "c3"))], [null, true], "another owner: it stays behind");
+  await movePhoneAi(p.env.DB, "c1", "c2");
+  assert.deepEqual([!!(await p.off()), await phoneAiOff(p.env, "c2")], [true, null]);
+  assert.deepEqual(p.rows().slice(-2).map((r) => [r.company_id, r.off_by, r.agreed === PHONE_AI_AGREED]), [["c1", "moved", true], ["c2", null, true]]);
+  await retirePhoneAi(p.env.DB, "c2");
+  const last = p.rows().at(-1);
+  assert.deepEqual([last.off_by, !!last.deleted_at, last.agreed], ["deleted", true, PHONE_AI_AGREED]);
+});
+
+await test("OpenAI refuses (its limit is reached): nobody is rung for an AI for ten minutes, and we are mailed; also at half and at 80% of the month's limit", async () => {
+  const p = await platform();
+  p.env.RESEND_API_KEY = "re_test";
+  p.env.ADMIN_EMAILS = "admin@acme.example";
+  const now = Date.now();
+  const add = (id: string, at: number, o: { reason?: string; cost?: number }) =>
+    p.db.prepare(`INSERT INTO phone_ai_session (id, company_id, user_id, app, env, call_sid, account_sid, state, hook, after, max_seconds, hold_micros, created_at, beat_at, outcome, reason, cost_micros) VALUES (?1, ?8, 'u1', 'phone', 'live', ?2, ?3, 'charged', '/a', '/b', 600, 0, ?4, ?4, ?5, ?6, ?7)`).run(id, CALL, ACC, at, o.reason ? "failed" : "caller", o.reason ?? null, o.cost ?? 0, o.cost ? "other" : "c1");
+  const kinds = () => (p.db.prepare(`SELECT kind FROM alert_log WHERE kind LIKE 'phone_ai%' ORDER BY kind`).all() as any[]).map((r) => r.kind.replace(/\d{4}-\d\d/, "M"));
+  const ready = async (at = now) => (await aiReady("https://openpolsia.com/_ai/ready", p.env, { companyId: "c1", tier: "paid" }, at)).json() as any;
+  add("z", now - 2000, { reason: "the voice refused: invalid_voice" });
+  assert.equal((await ready()).ok, true, "one app's own mistake doesn't stop the others");
+  add("a", now - 1000, { reason: "the voice refused: insufficient_quota" });
+  assert.match((await ready()).why, /can't be reached/);
+  assert.equal((await ready(now + PHONE_AI.downMs)).ok, true);
+  await phoneAiTick(p.env, now);
+  assert.deepEqual(kinds(), ["phone_ai_refused"]);
+  add("b", now, { cost: 26 * 1.1 * 1e6 });
+  assert.equal((await ready()).ok, true, "a good call after it");
+  await phoneAiTick(p.env, now);
+  add("c", now, { cost: 15 * 1.1 * 1e6 });
+  await phoneAiTick(p.env, now);
+  assert.deepEqual(kinds(), ["phone_ai_month:M:50:0.5", "phone_ai_month:M:50:0.8", "phone_ai_refused"]);
+});
+
+await test("the recipe's onlyFrom: the AI for that caller alone, everyone else rings as before", async () => {
+  const a = await recipe((s) => always(s).replace('onlyFrom: ""', 'onlyFrom: "+31699990000"'));
+  assert.doesNotMatch((await a.hook("/phone/voice", IN)).body, /phone-ai /);
+  assert.match((await a.hook("/phone/voice", { ...IN, From: "+31699990000", CallSid: "CA" + "9".repeat(32) })).body, /phone-ai /);
 });
 
 await test("whoever asks for a person: the default tasks put them through or take a message; nobody there is voicemail", async () => {

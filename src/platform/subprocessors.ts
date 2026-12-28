@@ -83,8 +83,8 @@ export const PROCESSORS: Record<SubprocessorId, { name: string; dpa: boolean }> 
   "unipile": { name: "Unipile", dpa: false },
   "tiktok-ads": { name: "TikTok", dpa: false },
   "whatsapp": { name: "Meta (WhatsApp)", dpa: false },
-  // Our own account at OpenAI (phone-ai.ts), not Cloudflare's: its own DPA
-  "openai-voice": { name: "OpenAI (AI on the phone)", dpa: false }
+  // Our own account at OpenAI (phone-ai.ts), not Cloudflare's: its own DPA, signed by both on 28 Dec 2026
+  "openai-voice": { name: "OpenAI (AI on the phone)", dpa: true }
 };
 
 /** The day apps may send their data to "ai-makers" (the makers of

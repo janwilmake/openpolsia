@@ -33,7 +33,8 @@ First read FIRM.md, their website and the saved details (`whoami`). Then, before
 1. Write the six files to apps/phone/ (`writeFile` each) and fill in config.js, with `number` the number just bought.
 2. `deployApp` "phone". `testApp` "/" (a 404 is right: the app has no public page) and check `appLogs` when something fails.
 3. `promoteApp` "phone" with the founder's yes, then `setupPhone` action "assign" with the number and app "phone". Calls now reach the app.
-4. Ask the founder to call the number from another phone: their mobile rings, they hear "Call for <company>, press 1", and it connects. Let it ring out once to leave a voicemail: it is emailed within a minute or two, written out in the caller's language (without the text if that fails). This app may email the founder or a team member (the address they sign in with) 10 times an hour and 30 a day, any other address 3 and 10; more come together, up to about four hours later. The call log page has everything at once (also a code by text) and says what waits. A recording of a few seconds without words isn't emailed.
+4. Ask the founder to call the number from another phone: their mobile rings, they hear "Call for <company>, press 1", and it connects. Let it ring out once to leave a voicemail: it is emailed within a minute or two, written out in the caller's language. This app may email the founder or a team member (the address they sign in with) 10 times an hour and 30 a day, any other address 3 and 10; more come together, up to about four hours later. The call log page has everything at once (also a code by text) and says what waits.
+5. The founder wants an AI to answer or call: ai.md. Off until the owner turns it on.
 
 ## The founder's call log and "call me first"
 

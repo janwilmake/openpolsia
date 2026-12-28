@@ -403,6 +403,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
         texting: await by("phone_texting", "", ["facts_sealed", "lease", "data"]),
         // Calls an AI had (phone-ai.ts): how long, how it ended, what it cost
         ai: await by("phone_ai_session", "ORDER BY created_at", ["id", "settings"]),
+        // Each yes of its owner to AI on the phone (phone-ai-optin.ts)
+        aiTurnedOn: (await by("phone_ai_optin", "ORDER BY id")).map((r) => ({ ...r, on_by: r.on_by === userId ? userId : null, off_by: [userId, "handover", "moved"].includes(String(r.off_by)) ? r.off_by : null })),
         // WhatsApp (whatsapp.ts): the sender, and when each contact last wrote
         whatsapp: await by("whatsapp_sender", "", ["signup_nonce", "otp_sealed"]),
         whatsappContacts: await by("whatsapp_window", "ORDER BY last_inbound_at")
@@ -866,6 +868,8 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `UPDATE ai_attestation SET user_id = '' WHERE user_id = ?`,
     // A DPA they accepted for a company stays with it (company-dpa.ts), not who
     `UPDATE company_dpa SET accepted_by = '', accepted_by_email = NULL WHERE accepted_by = ?`,
+    // So does a yes to AI on the phone (phone-ai-optin.ts)
+    `UPDATE phone_ai_optin SET on_by = CASE WHEN on_by = ?1 THEN '' ELSE on_by END, off_by = CASE WHEN off_by = ?1 THEN '' ELSE off_by END, off_at = COALESCE(off_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) WHERE ?1 IN (on_by, off_by)`,
     // That a company's old forms may not save stays with it (old_form_company), not who
     `UPDATE old_form_company SET no_by = '' WHERE no_by = ?`,
     `UPDATE old_form_company SET told_user = '' WHERE told_user = ?`,

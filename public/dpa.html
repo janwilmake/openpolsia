@@ -13,7 +13,7 @@
     <!--site:header-->
 
     <h2>Data Processing Agreement</h2>
-    <p class="updated">Last updated: 24 December 2026</p>
+    <p class="updated">Last updated: 28 December 2026</p>
 
     <h3>1. Who</h3>
     <p>
@@ -88,13 +88,22 @@
       can't solve it, you can end the service before the change and we refund what you paid in advance for the time
       after it. Each sub-processor is bound to data protection duties like these; we stay responsible for them to you.
     </p>
+    <p id="turned-on">
+      <strong>Only after your own yes.</strong> Annex 3 marks some sub-processors "only after your yes". You don't allow
+      those with this agreement, so listing one there changes nothing for you. We use it for your company only after the
+      company's owner agreed to it, on a page that says who it is, what it gets and where. That yes is a separate
+      permission, for that company alone, from that moment, without the 30 days. Before we replace such a sub-processor,
+      we email you 30 days ahead, as above. Turn it off and no new call goes to it. Now this is only OpenAI, for AI on the
+      phone.
+    </p>
     <p>
       <strong>Customer data switch.</strong> With "This company holds customer data" on, only sub-processors we have a
       signed data processing agreement with receive the company's data, and an AI works on the company only after the
       person whose AI it is confirms that their AI account is covered by a data processing agreement with the company.
       Turning it on or off, and each confirmation, is in the company's activity. Anthropic's, OpenAI's and Google's
       models in apps stay on with it: apps reach them only through Cloudflare AI Gateway, where they are Cloudflare's
-      sub-processors under Cloudflare's data processing agreement.
+      sub-processors under Cloudflare's data processing agreement. AI on the phone runs through our own account at OpenAI;
+      we have a signed data processing agreement with OpenAI for it, so with the switch on you can turn that on too.
     </p>
     <p>
       Not our sub-processors: services you choose to connect and send data to, such as your own AI app.
@@ -125,7 +134,7 @@
       Deleted data can stay up to 30 days in our databases' point-in-time history (Cloudflare D1 Time Travel and
       Durable Objects), which we use only to recover from a fault; files keep no copy. So a deleted company is gone
       from our systems within 37 days; a delete that fails is retried until it is done. What passed through a sub-processor (email at Resend, calls and texts at
-      Twilio, payments at Stripe) is kept there under its own rules. We keep only what the law requires us to keep, such as billing records (7 years), and
+      Twilio, payments at Stripe, calls with an AI at OpenAI) is kept there under its own rules. We keep only what the law requires us to keep, such as billing records (7 years), and
       counts without personal data (<a href="/privacy">privacy policy</a> §7). A company's acceptance of this agreement
       (its legal name, the version, who accepted and when) is kept 7 years after the company is deleted, as proof of
       the agreement. On request we confirm the deletion in writing.
@@ -160,7 +169,8 @@
     <p>
       Where a sub-processor outside the EEA receives personal data, the transfer is covered by the EU Standard
       Contractual Clauses (2021/914), Module 3 (processor to processor), or by the EU-US Data Privacy Framework where
-      the provider is certified under it.
+      the provider is certified under it. For AI on the phone our contract is with OpenAI Ireland Ltd., in the EEA; it
+      passes data on outside the EEA under the Standard Contractual Clauses or an adequacy decision.
     </p>
     <p>
       <strong>Government requests.</strong> If a public authority asks us for your data, we tell you first, unless the
@@ -191,7 +201,7 @@
       <tr><td>Hosting and storage</td><td>Documents, files, repos, app databases, everything stored</td><td>Customers, contacts, team</td><td>Cloudflare</td></tr>
       <tr><td>Apps' sign-in</td><td>Name, email address, the sign-in</td><td>Apps' customers</td><td>Cloudflare (Google's sign-in: a separate controller, Annex 3)</td></tr>
       <tr><td>Email</td><td>Addresses, messages, attachments; a copy of received email to the owner's own mailbox</td><td>Contacts, customers, subscribers</td><td>Resend, Cloudflare</td></tr>
-      <tr><td>Phone</td><td>Numbers, calls, voicemail, texts</td><td>Callers, customers</td><td>Twilio</td></tr>
+      <tr><td>Phone</td><td>Numbers, calls, voicemail, texts; with AI on the phone turned on: the sound of the calls an AI answers or makes, what is said and what the AI is told</td><td>Callers, customers, people the company calls</td><td>Twilio; OpenAI directly, only for companies that turned on AI on the phone</td></tr>
       <tr><td>Payments</td><td>Orders, amounts, buyer's name and email (no card numbers)</td><td>Customers</td><td>Stripe</td></tr>
       <tr><td>Social networks</td><td>The accounts you connect (name, access token) and your posts; the comments, messages and reviews they receive, with the writer's name and handle; post numbers; for the company's own X posts, who liked and reposted them (name, handle, bio, location, website, follower counts), read when asked, not stored</td><td>The company, people who comment, write, review, like or repost</td><td>Cloudflare; Meta (WhatsApp) once Annex 3 lists it, only where a company uses it (the networks: your own providers, section 5)</td></tr>
       <tr><td>Ads</td><td>The approved ads, audience settings, the advertiser's name</td><td>The company</td><td>None: the ad networks are separate controllers (Annex 3)</td></tr>
@@ -210,7 +220,7 @@
       <tr><td>Logs</td><td>Company activity (each change, who, from which app): 1 year. Tool calls (secrets masked): 30 days. App logs: 7 days. Admin calls: no end date yet</td></tr>
       <tr><td>Backups and restore</td><td>Trash: 7 days. Point-in-time history of the platform database (D1 Time Travel) and of each company's database (Durable Objects): 30 days. App databases: point-in-time history (Durable Objects), 30 days; each live script run can be undone for 29 of them. Git repos: every committed version. Files: no copy beyond the trash</td></tr>
       <tr><td>Deletion</td><td>Section 7. A delete that fails (an app's database, a repo) is kept and retried until done; the admin hears of one that keeps failing</td></tr>
-      <tr><td>Sub-processors</td><td>One list in the code feeds Annex 3, /security and the customer data switch; a new one only after 30 days' notice</td></tr>
+      <tr><td>Sub-processors</td><td>One list in the code feeds Annex 3, /security and the customer data switch; a new one only after 30 days' notice; one marked "only after your yes" only for companies whose owner agreed (section 5)</td></tr>
       <tr><td>Customer data switch</td><td>Section 5. Off by default. If it can't be read, a call is refused, never treated as off. An AI confirmation lasts 180 days</td></tr>
       <tr><td>Incidents</td><td>Breach notice within 48 hours (section 6). Live checks and incident history on /status. Vulnerabilities: support@firmkit.ai, /.well-known/security.txt</td></tr>
       <tr><td>Testing and review</td><td>Every change runs the typecheck and the automated checks (the real code with its databases, providers faked) before it reaches the main branch. Changes to data, money or security are reviewed before merge. Public source code (AGPL-3.0). No external penetration test or certification of our own yet; Cloudflare's certifications cover the infrastructure</td></tr>

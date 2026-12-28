@@ -23,6 +23,7 @@ import { open, seal } from "../../platform/secrets";
 import { TEXTING_FACTS_NAME } from "./texting-line";
 import { PHONE_AUTH_NAME, PHONE_KEY_NAME } from "./phone-keys";
 import { DAY_MS, PHONE, chargeDay, liveNumbers, nameSubaccount, notifyPhoneChanged, phoneAccount, pointAtCompany, subCreds, type PhoneEnv } from "./phone";
+import { movePhoneAi } from "./phone-ai-gate";
 import type { PhoneAppSettings } from "./phone-settings";
 import { outsideEuRefusal } from "../../platform/outside-eu";
 
@@ -153,6 +154,8 @@ export async function switchPhone(env: PhoneEnv, accountSid: string, from: { id:
       ])
       .catch((e) => console.error("phone move: texting not moved", String(e).slice(0, 120)));
   }
+  // The owner's yes to AI on the phone too (outside the batch: migration 0217)
+  await movePhoneAi(db, from.id, to.id, now);
   // Its WhatsApp sender and windows go along (whatsapp.ts), outside the
   // batch: migration 0143 may not have run. The target had no phone, so
   // what it has of WhatsApp is dead (a closed sender, old windows): gone

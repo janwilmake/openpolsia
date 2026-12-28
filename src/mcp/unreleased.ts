@@ -105,8 +105,7 @@ export const UNRELEASED_SKILL_FILES: readonly string[] = [
   "start-my-business/move-company.md",
   "add-phone/template-browser.md",
   "add-phone/template-browser-page.md",
-  // An AI on the phone: only for the companies PHONE_AI_COMPANIES names until it is open to all (phone-ai.ts);
-  // then out of this list, and add-phone/SKILL.md names ai.md
+  // An AI on the phone (phone-ai.ts), off until the owner turns it on; at release also SKILL.md's edit below
   "add-phone/ai.md",
   "add-phone/template-ai.md"
 ];
@@ -197,6 +196,12 @@ export const UNRELEASED_INSTRUCTIONS: readonly TextEdit[] = [
 
 /** A skill file's text ("<skill>/<path>", as skills/ has it) */
 export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
+  "launch/legal.md": [["{; Twilio for calls and texts}{; OpenAI for AI calls}. (Each app's openpolsia.json says which:", "{; Twilio for phone calls and texts}. (Each app's openpolsia.json says which it uses:"]],
+  // An AI on the phone (ai.md above); two lesser remarks made room for it
+  "add-phone/SKILL.md": [
+    ["written out in the caller's language. This app", "written out in the caller's language (without the text if that fails). This app"],
+    ["says what waits.\n5. The founder wants an AI to answer or call: ai.md. Off until the owner turns it on.", "says what waits. A recording of a few seconds without words isn't emailed."]
+  ],
   // A daily ideas run may write a company's setup plan (setup-plan.ts)
   "setup-routines/SKILL.md": [
     ["I only keep each company's numbers and setup plan up to date.", "I only keep each company's numbers up to date."],
