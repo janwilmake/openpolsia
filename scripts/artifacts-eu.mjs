@@ -4,38 +4,54 @@
 // namespace's region can never be changed: so no Worker with the binding goes
 // live before the namespace is there and says "eu". Reads only.
 //   npx wrangler artifacts namespaces get <name> --json
-import { execFileSync } from "node:child_process";
+//
+// An urgent release while Cloudflare's API doesn't answer: a namespace that
+// said "eu" once is written in PROVEN (a PR, with the day). For that one, no
+// answer within a minute, or an error, only warns. Another region, or a
+// namespace that isn't there, still stops: then the next repo would make it.
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-/** Why this answer isn't a namespace in the EU; null: it is */
-export function notEu(name, answer) {
+/** name: the day it said "eu". Only after you saw that answer yourself. */
+export const PROVEN = {};
+const TIMEOUT_MS = 60_000;
+
+/** Why no deploy with this answer (status 0: an answer; else, or null, none);
+ *  null: it is in the EU. sure: whether it holds for a proven one too. */
+export function notEu(name, { status, stdout = "", stderr = "" }) {
+  if (status !== 0) {
+    const gone = /not[ _]?found|does ?n[o']t exist/i.test(stdout + stderr);
+    return { why: gone ? `${name} isn't there` : `${name} couldn't be read${status === null ? ` within ${TIMEOUT_MS / 1000} seconds` : ""}`, sure: gone };
+  }
   let ns;
   try {
-    ns = JSON.parse(answer);
+    ns = JSON.parse(stdout);
   } catch {
-    return `the answer about ${name} couldn't be read`;
+    return { why: `the answer about ${name} couldn't be read`, sure: false };
   }
-  return ns?.jurisdiction === "eu" ? null : `${name} has jurisdiction ${JSON.stringify(ns?.jurisdiction ?? null)}, not "eu"`;
+  return ns?.jurisdiction === "eu" ? null : { why: `${name} has jurisdiction ${JSON.stringify(ns?.jurisdiction ?? null)}, not "eu"`, sure: true };
 }
+/** Does this stop the deploy? */
+export const stops = (name, no, proven = PROVEN) => !!no && (no.sure || !Object.hasOwn(proven, name));
 export const euNamespaces = (config) => [...new Set([...(config.artifacts ?? []), ...Object.values(config.env ?? {}).flatMap((e) => e.artifacts ?? [])].filter((a) => a.binding === "ARTIFACTS_EU").map((a) => a.namespace))];
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const root = fileURLToPath(new URL("..", import.meta.url));
-  const names = euNamespaces(JSON.parse(readFileSync(root + "wrangler.json", "utf8")));
-  for (const name of names) {
-    let why;
-    try {
-      why = notEu(name, execFileSync("npx", ["wrangler", "artifacts", "namespaces", "get", name, "--json"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }));
-    } catch (e) {
-      // (the API's error, for the log: ship.sh tries a sign-in error once more)
-      console.error(String(e.stdout || ""));
-      why = `${name} isn't there or couldn't be read`;
+  for (const name of euNamespaces(JSON.parse(readFileSync(root + "wrangler.json", "utf8")))) {
+    // (killed for good after the timeout: npx passes a softer signal on and waits)
+    const answer = spawnSync("npx", ["wrangler", "artifacts", "namespaces", "get", name, "--json"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: TIMEOUT_MS, killSignal: "SIGKILL" });
+    const no = notEu(name, answer);
+    if (!no) {
+      console.log(`${name}: in the EU`);
+      continue;
     }
-    if (why) {
-      console.error(`Not deployed: ${why}.\nMake it first, once: cf artifacts namespaces create --namespace ${name} --jurisdiction eu (research/eu-region.md, "Git repos").`);
+    // (the API's error, for the log: ship.sh tries a sign-in error once more)
+    console.error(answer.stdout || "", answer.stderr || "");
+    if (stops(name, no)) {
+      console.error(`Not deployed: ${no.why}.\nNever made: make it first, once: cf artifacts namespaces create --namespace ${name} --jurisdiction eu (research/eu-region.md, "Git repos"). Made and proven, and Cloudflare only doesn't answer: PROVEN in scripts/artifacts-eu.mjs.`);
       process.exit(1);
     }
-    console.log(`${name}: in the EU`);
+    console.warn(`Warning: ${no.why}. It said "eu" on ${PROVEN[name]} and that can't change, so the deploy goes on.`);
   }
 }
