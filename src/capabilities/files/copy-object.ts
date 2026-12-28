@@ -22,8 +22,22 @@ export const COPY_HELD_BYTES = 16 * MB;
  *  etag can be another one (a file stored in parts) */
 const COPY_OF = "copyof";
 
+/** Made by copyObject (a move), not written by an app (head or get: a list has no marks) */
+export const isCopy = (o: R2Object): boolean => !!o.customMetadata?.[COPY_OF];
 /** The same bytes: `copy` is what a copy of `o` makes */
 export const isCopyOf = (copy: R2Object, o: R2Object): boolean => copy.size === o.size && !!o.etag && (copy.etag === o.etag || copy.customMetadata?.[COPY_OF] === o.etag);
+/** A move's pass: what is there needs no copy of `o`.
+ *  A copy the move put there does only as a copy of this version of `o`: the
+ *  old app can write `o` while a copy is on its way, which is then newer
+ *  than what it lacks. What has no copy's mark is somebody's own (an upload
+ *  during the move, the new app): it stays when it is newer than `o`.
+ *  After the switch (before: its time, ISO) everything but the move's
+ *  copies from before it is the new company's and stays, also when a
+ *  request still running in the old app wrote `o` later. */
+export const thereForMove = (there: R2Object, o: R2Object, before?: string): boolean => {
+  if (before && !(isCopy(there) && there.uploaded.getTime() < Date.parse(before))) return true;
+  return there.uploaded.getTime() >= o.uploaded.getTime() && (isCopyOf(there, o) || !isCopy(there));
+};
 /** Not written since (also not with the same bytes) */
 const sameVersion = (a: R2Object | null, b: R2Object): a is R2Object => !!a && a.etag === b.etag && a.size === b.size && a.uploaded.getTime() === b.uploaded.getTime();
 
@@ -48,8 +62,9 @@ function failed(e: unknown, text: string): FilesError {
  *  Safe to repeat: a copy an earlier try left at `to` is taken as it is
  *  (onlyIfAbsent: only with resume, for when `to` can be nothing but that
  *  try's or the same file; anything else there is never written over).
- *  only: that version of `from`, as it was seen. */
-export async function copyObject(bucket: R2Bucket, from: string, to: string, opts: { onlyIfAbsent?: boolean; resume?: boolean; only?: R2Object } = {}): Promise<Copied> {
+ *  only: that version of `from`, as it was seen. over: only over this
+ *  version at `to`: written there since, it stays ("taken"). */
+export async function copyObject(bucket: R2Bucket, from: string, to: string, opts: { onlyIfAbsent?: boolean; resume?: boolean; only?: R2Object; over?: R2Object } = {}): Promise<Copied> {
   try {
     const absent = !!opts.onlyIfAbsent;
     const o = await bucket.head(from);
@@ -61,8 +76,8 @@ export async function copyObject(bucket: R2Bucket, from: string, to: string, opt
       // (a copy of this version that isn't whole is made again)
       if (there && (absent || (opts.resume && there.customMetadata?.[COPY_OF] !== o.etag))) return "taken";
     }
-    if (o.size <= COPY_STREAM_BYTES) return await streamCopy(bucket, o, to, absent);
-    const not = await copyInParts(bucket, o, to, absent);
+    if (o.size <= COPY_STREAM_BYTES) return await streamCopy(bucket, o, to, absent, opts.over);
+    const not = await copyInParts(bucket, o, to, absent, opts.over);
     if (not !== "copied") return not;
     const stored = await bucket.head(to);
     if (!stored || !isCopyOf(stored, o)) throw new Error("the copy isn't there, or not whole");
@@ -74,18 +89,20 @@ export async function copyObject(bucket: R2Bucket, from: string, to: string, opt
 
 /** A file copied to another company's key (a move between companies): what
  *  is there now, null when it is gone here. One written during the copy is
- *  copied again */
-export async function copyForMove(bucket: R2Bucket, from: string, to: string): Promise<R2Object | null> {
+ *  copied again. over (after the switch, when the new copy writes too):
+ *  what was seen at `to` (null: nothing); anything written there since
+ *  stays (null) */
+export async function copyForMove(bucket: R2Bucket, from: string, to: string, over?: R2Object | null): Promise<R2Object | null> {
   for (let n = 0; n < 3; n++) {
-    const c = await copyObject(bucket, from, to);
-    if (!c) return null;
+    const c = await copyObject(bucket, from, to, over === undefined ? {} : over ? { over } : { onlyIfAbsent: true });
+    if (!c || c === "taken") return null;
     if (typeof c === "object") return c.stored;
   }
   throw new FilesError(409, "A file kept changing while it was copied. Try again.");
 }
 
-async function streamCopy(bucket: R2Bucket, was: R2Object, to: string, absent: boolean): Promise<Copied> {
-  const put = async (onlyIf?: Headers): Promise<Copied> => {
+async function streamCopy(bucket: R2Bucket, was: R2Object, to: string, absent: boolean, over?: R2Object): Promise<Copied> {
+  const put = async (onlyIf?: Headers | R2Conditional): Promise<Copied> => {
     const o = await bucket.get(was.key);
     if (!o) return null;
     if (o.etag !== was.etag) {
@@ -95,6 +112,7 @@ async function streamCopy(bucket: R2Bucket, was: R2Object, to: string, absent: b
     const stored = await bucket.put(to, exactly(o.body, o.size), { ...copyMeta(o), ...(onlyIf ? { onlyIf } : {}) });
     return stored ? { from: was, stored, made: true } : "taken";
   };
+  if (over) return put({ etagMatches: over.etag });
   if (!absent) return put();
   // Never over a file written meanwhile: a conditional put (If-None-Match:
   // *) returns null when the key exists. Should R2 refuse the condition,
@@ -114,7 +132,7 @@ const copyMeta = (o: R2Object) => ({
 
 /** The object is at `to` only once every part is there and `from` is still
  *  the version they are of (R2 has no condition on a part it copies) */
-async function copyInParts(bucket: R2Bucket, o: R2Object, to: string, absent: boolean): Promise<"copied" | null | "changed" | "taken"> {
+async function copyInParts(bucket: R2Bucket, o: R2Object, to: string, absent: boolean, over?: R2Object): Promise<"copied" | null | "changed" | "taken"> {
   const meta = copyMeta(o);
   const at = isRegionFiles(bucket) ? await bucket.sameBucket(o.key, to) : null;
   const own = !!at && r2S3Ready(at.env);
@@ -147,6 +165,7 @@ async function copyInParts(bucket: R2Bucket, o: R2Object, to: string, absent: bo
     if (!now) return null;
     if (gone || !sameVersion(now, o)) return "changed";
     if (absent && (await bucket.head(to))) return "taken";
+    if (over && !sameVersion(await bucket.head(to), over)) return "taken";
     if (!(await upload.complete(parts, absent))) return "taken";
     done = true;
     return "copied";

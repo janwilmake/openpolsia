@@ -38,7 +38,7 @@ export type FileFix = { key: string; was: string; size: number | null } | { key:
 export type FileIndexOp =
   | { op: "reserve"; key: string; size: number; quota: number | null; ver: string; at: string }
   | { op: "rollback"; key: string; ver: string; old: { size: number; ver: string } | null; at: string }
-  | { op: "forget"; keys: string[] }
+  | { op: "forget"; keys: string[]; before?: string }
   | { op: "rows"; keys: string[] }
   | { op: "put"; rows: { key: string; size: number; ver: string }[]; at: string }
   | { op: "rename"; from: string; to: string; at: string }
@@ -67,10 +67,12 @@ export class FileIndex {
   async rollback(r: Reservation): Promise<void> {
     await this.run({ op: "rollback", key: r.key, ver: r.ver, old: r.old, at: new Date().toISOString() });
   }
-  /** These keys are gone: their rows too. The bytes they counted. */
-  async forget(keys: string[]): Promise<number> {
+  /** These keys are gone: their rows too (with before, ISO, only those last
+   *  written before it: a write under way has its row already). The bytes
+   *  they counted. */
+  async forget(keys: string[], before?: string): Promise<number> {
     if (!keys.length) return 0;
-    return Number(await this.run({ op: "forget", keys })) || 0;
+    return Number(await this.run({ op: "forget", keys, ...(before ? { before } : {}) })) || 0;
   }
   /** The rows of these keys (the ones there are). */
   async rows(keys: string[]): Promise<FileRow[]> {
@@ -238,7 +240,7 @@ export class LocalFileRows {
       }
       case "forget": {
         let bytes = 0;
-        for (const k of op.keys) bytes += this.drop(k);
+        for (const k of op.keys) if (!op.before || (this.get(k)?.updated_at ?? "") < op.before) bytes += this.drop(k);
         return bytes;
       }
       case "rows":

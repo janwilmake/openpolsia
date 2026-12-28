@@ -6,6 +6,7 @@ import type { CompanyApps } from "../capabilities/hosting/apps";
 import { repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, repoRefs, type RepoCtx } from "../capabilities/git/repos";
 import { appFilesSize, cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import { copyAppFilesPage } from "../capabilities/files/files-cron";
+import { CompanyTrash } from "./trash";
 import { copyCompanyFilesPage, copyDocFilesPage, filesPrefix, trashFolder } from "../capabilities/files/doc-files";
 import { companyLeft, companySecretsIn, companySecretsOut, docsIn, docsOut, moveInState, saveMoveIn, type MovedDoc } from "./company-move-steps";
 import { MoveInSteps, MoveOutSteps, moveUsageReport } from "../capabilities/hosting/app-move-steps";
@@ -172,6 +173,14 @@ async function moveStepOf(d: MoveStepDeps, step: string, a: Record<string, any>)
       // Only for a background move's own copy (deletes files): never without into
       if (typeof a.into !== "string") return read({ error: "filesPrune is for a background move's copy (into)." });
       return read(await pruneFilesPage(d.env, { from: s(a.from), fromApp: s(a.fromApp), to: d.companyId, app: s(a.name), cursor: a.cursor ? s(a.cursor) : null, limit: Math.min(Math.max(Number(a.limit) || 25, 1), 100) }));
+    // The same after the switch, where the new copy has files of its own. (A
+    // step of its own: a version from before it refuses, and deletes nothing)
+    case "filesGone":
+      if (typeof a.into !== "string" || typeof a.before !== "string" || !a.before) return read({ error: "filesGone is for a move's copy after its switch (into, before)." });
+      return read(await pruneFilesPage(d.env, { from: s(a.from), fromApp: s(a.fromApp), to: d.companyId, app: s(a.name), cursor: a.cursor ? s(a.cursor) : null, limit: 100, before: a.before, ...(Array.isArray(a.keys) ? { keys: a.keys.map(s) } : {}) }));
+    // The old copy, in the trash since the switch: all of it still there
+    case "outWhole":
+      return read({ whole: new CompanyTrash(apps.moveOut.p.sql, {}).whole(s(a.trashId)) });
     case "inDone":
       return wrote(apps.moveIn.done(s(a.name)));
     // Whether an app is still here (MoveIn.waits, asked by the company it went to)
@@ -200,9 +209,10 @@ async function moveStepOf(d: MoveStepDeps, step: string, a: Record<string, any>)
     case "filesPage": {
       const cursor = a.cursor ? s(a.cursor) : null;
       const limit = Number(a.limit) > 0 ? { limit: Number(a.limit) } : {};
+      const whose = typeof a.before === "string" && a.before ? { before: a.before } : {};
       if (!cursor?.startsWith("docs:")) {
         const since = typeof a.since === "string" && a.since ? { since: a.since, ...(typeof a.until === "string" && a.until ? { until: a.until } : {}) } : {};
-        const r = await copyAppFilesPage(d.env, { from: s(a.from), fromApp: s(a.fromApp || a.name), to: d.companyId, app: s(a.name), cursor, onlyChanged: a.onlyChanged === true, ...limit, ...since });
+        const r = await copyAppFilesPage(d.env, { from: s(a.from), fromApp: s(a.fromApp || a.name), to: d.companyId, app: s(a.name), cursor, onlyChanged: a.onlyChanged === true, ...whose, ...limit, ...since });
         return read(r.cursor ? r : { ...r, cursor: "docs:" });
       }
       const folder = inn.p.app(s(a.name))?.folder || `apps/${s(a.name)}`;
@@ -212,7 +222,7 @@ async function moveStepOf(d: MoveStepDeps, step: string, a: Record<string, any>)
         to: d.companyId,
         folder,
         cursor: cursor.slice(5) || null,
-        onlyChanged: a.onlyChanged === true,
+        ...whose,
         ...limit
       });
       return read({ ...r, cursor: r.cursor ? "docs:" + r.cursor : null });
