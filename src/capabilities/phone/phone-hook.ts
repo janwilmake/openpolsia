@@ -122,8 +122,8 @@ export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p:
   let rest = parts.slice(3).join("/");
   const form = request.method === "POST" && /application\/x-www-form-urlencoded/i.test(contentType) ? new URLSearchParams(body) : null;
   // A company that holds customer data, and Twilio has no DPA with us yet
-  // (subprocessors.ts), or an EU company without the founder's yes to
-  // services outside the EU (outside-eu.ts): nothing goes on to its apps or
+  // (subprocessors.ts), or an EU company whose owner blocks
+  // phone outside the EU (outside-eu.ts): nothing goes on to its apps or
   // its WhatsApp; a call hears why
   let noDpa: string | null;
   try {

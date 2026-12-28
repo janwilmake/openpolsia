@@ -2555,9 +2555,9 @@ export class CompanyApps {
    *  off. */
   async aiHold(name: string, env: AppEnv, id: string, neurons: number): Promise<string | null> {
     if (!id || !(neurons >= 0) || !Number.isFinite(neurons)) return "AI isn't available for this app.";
-    // An EU company: every model (Workers AI's run worldwide too) only after
-    // the founder's yes (outside-eu.ts; app-ai.ts reserveAi). Unread: throws
-    // (the call: "try again")
+    // An EU company whose owner blocks AI outside the EU: no model (Workers
+    // AI's run worldwide too; outside-eu.ts; app-ai.ts reserveAi). Unread:
+    // throws (the call: "try again")
     const outside = this.o.env?.DB ? await outsideEuRefusalStrict(this.o.env.DB, await this.o.companyId(), "ai") : null;
     if (outside) return outside;
     const refused = (): string | null => {
@@ -6842,9 +6842,9 @@ export class CompanyApps {
     // env is built without the key (its sandbox id too: phoneTag), and the
     // next build asks again
     const companyId = await this.o.companyId();
-    // An EU company: Twilio only after the founder's yes (outside-eu.ts; its
-    // state unread throws too)
-    if (this.o.env?.DB && ((!subprocessor("twilio").dpa && (await holdsCustomerData(this.o.env.DB, companyId))) || !(await outsideEuState(this.o.env.DB, companyId)).on)) {
+    // An EU company whose owner blocks phone (outside-eu.ts; its state unread
+    // throws too)
+    if (this.o.env?.DB && ((!subprocessor("twilio").dpa && (await holdsCustomerData(this.o.env.DB, companyId))) || (await outsideEuState(this.o.env.DB, companyId)).blocked)) {
       this.phoneKeyCache = { key: null, at: Date.now() };
       return null;
     }
@@ -6936,6 +6936,13 @@ export class CompanyApps {
     if (!a) return null;
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
     return v ? this.phoneOf(v) : null;
+  }
+
+  /** The live apps that use AI models and those with video calls: what a
+   *  block of AI outside the EU stops (outside-eu-switch.ts). */
+  appsWithModels(): { ai: string[]; meet: string[] } {
+    const uses = ([...this.sql.exec("SELECT * FROM app ORDER BY name")] as AppRow[]).map((a) => ({ app: a.name, v: this.onVersion(a.name, "production") })).map((x) => ({ app: x.app, uses: x.v ? this.usesOf(x.v) : {} }) as { app: string; uses: SandboxUses });
+    return { ai: uses.filter((x) => x.uses.ai).map((x) => x.app), meet: uses.filter((x) => x.uses.meet).map((x) => x.app) };
   }
 
   /** The apps that ask for phone (live or preview), for the phone tool. */

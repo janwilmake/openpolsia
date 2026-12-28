@@ -586,6 +586,14 @@ export class CompanyDO extends DurableObject<Env> {
     return this.apps.domainsSwitch(String(app));
   }
 
+  /** Its live apps that use AI models or have video calls (outside-eu-switch.ts). */
+  async appsWithModels(): Promise<{ ai: string[]; meet: string[] }> {
+    await this.regionGate();
+    if (!this.hasApps()) return { ai: [], meet: [] };
+    await this.ensureInit();
+    return this.apps.appsWithModels();
+  }
+
   /** An app's AI call before it runs, and after (app-ai.ts aiDeps). */
   async appAiHold(app: string, env: AppEnv, id: string, neurons: number): Promise<string | null> {
     await this.regionGate();
@@ -2253,8 +2261,8 @@ export class CompanyDO extends DurableObject<Env> {
     }
     if (url.pathname === "/phone/changed" && request.method === "POST") {
       // (also the switch "This company holds customer data": its apps' phone keys, subprocessors.ts,
-      // and the founder's yes to services outside the EU, outside-eu.ts: this object's copy
-      // of it, so the retry right after the yes goes through)
+      // and the owner's block of services outside the EU, outside-eu.ts: this object's copy
+      // of it, so it holds, or is lifted, at once)
       forgetSwitch();
       forgetOutsideEu();
       this.apps.phoneChanged();

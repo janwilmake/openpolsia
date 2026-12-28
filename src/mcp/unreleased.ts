@@ -259,7 +259,9 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
   "compliance-pack/SKILL.md": [
     ["`useApp`", "`useAppAsFounder`"],
     // Git repos of EU companies in the EU (git/repo-store.ts)
-    ["an EU company's Git repos are stored there too, except one from before that isn't copied yet (a push or a clone can arrive at any Cloudflare data centre first); other companies' Git repos have no region;", "Git repos are not EU-only;"]
+    ["an EU company's Git repos are stored there too, except one from before that isn't copied yet (a push or a clone can arrive at any Cloudflare data centre first); other companies' Git repos have no region;", "Git repos are not EU-only;"],
+    // The owner's block of AI and phone outside the EU (platform/outside-eu.ts)
+    [" in an EU company, AI models and phone may process or keep data outside the EU, unless its owner blocks them (`whoami` shows which: `outsideEu`);", ""]
   ],
   "launch/payments.md": [
     ["- `useApp` with another company's open app's address: as this company (owner or admin); a 402 has a `buy` link for the founder, and an Agents buying link when its payer hasn't allowed it (after their yes, call again). What you send reaches that company at once, also to ask a price: before a name or address, get the founder's OK.\n", ""],

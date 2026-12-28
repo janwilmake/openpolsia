@@ -1,38 +1,36 @@
-// Checks for services outside the EU in an EU company (src/platform/
-// outside-eu.ts, outside-eu-page.ts, migration 0197; research/eu-region.md):
+// Checks for an EU company's block of AI and phone outside the EU (src/platform/
+// outside-eu.ts, outside-eu-switch.ts, migration 0218; research/eu-region.md):
 // node scripts/check.mjs outside-eu.
-// Covered: each service refused in an EU company without the founder's yes,
-// the answer naming what leaves and to whom, with the link: apps' AI (a
-// Workers AI model too), phone (turning it on, buying a number, WhatsApp),
-// Git repos (createRepo, importRepo, commitFolder, push links); allowed after
-// the yes; other companies unchanged (and their switch never read); before
-// migration 0197 (off, can't be turned on); a read that fails (try again,
-// never a guess); the founder's page (signed out, the owner, an admin, a
-// member, not an EU company, on and off, who and when, the activity); the
-// yes in the chat with "Confirm in the chat" on (the owner only); the
-// company page's row; the gates in the source (readFile's images, meetings,
-// the apps' phone key, an app's live source); /security says it.
-// D1 on Node's SQLite with every migration; Artifacts and Twilio faked (no
-// network call is made before the refusal).
-import { repoStore } from "../src/capabilities/git/repo-store";
+// Covered: they work by default, also for a company from before, whatever it
+// had stored (yes, no, nothing); blocked, each path refuses before anyone
+// outside is called: apps' AI (a Workers AI model too), readFile's images,
+// meetings (captions that were on too), phone, WhatsApp, texting, paperwork
+// (the hook, the check and calls: phone-test, phone-browser-test); other
+// companies unchanged, their switch never read; before the migration; a read
+// that fails (try again, never a guess); the switch (signed out, another
+// site, the owner, an admin, a member, the passkey for off, used once, for
+// this company alone; the activity); the card and what stops; the old
+// address; no yes in the chat; the count query; no copy of the old rule left.
+// D1 on Node's SQLite with every migration; RealtimeKit and Twilio faked.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { resetCompanyRegions } from "../src/platform/company-region";
-import { OUTSIDE_EU_RULE, forgetOutsideEu, isOutsideEuRefusal, outsideEuRefusal, outsideEuState } from "../src/platform/outside-eu";
-import { handleOutsideEu, setOutsideEu } from "../src/platform/outside-eu-page";
+import { OUTSIDE_EU_HINT, OUTSIDE_EU_RULE, OUTSIDE_EU_SWITCH, forgetOutsideEu, isOutsideEuRefusal, outsideEuRefusal, outsideEuState } from "../src/platform/outside-eu";
+import { handleOutsideEuSwitch, outsideEuOldAddress, outsideEuStops, setOutsideEuBlock } from "../src/platform/outside-eu-switch";
+import { forOutsideEu, stepupNext, verifyHref } from "../src/platform/stepup";
 import { AiError, reserveAi } from "../src/capabilities/hosting/app-ai";
 import { fakeCompany } from "./app-fakes";
+import { stepupFor } from "./stepup-fake";
 import { buyNumber, enablePhone } from "../src/capabilities/phone/phone";
+import { phoneCompliance } from "../src/capabilities/phone/phone-compliance";
+import { startTexting } from "../src/capabilities/phone/texting";
 import { startSignup } from "../src/capabilities/phone/whatsapp";
-import { commitFolder, createRepo, importRepo, pushLink, type RepoCtx } from "../src/capabilities/git/repos";
-import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
-import { TRASH_SQL } from "../src/platform/trash";
-import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
-import { offerConfirm, runConfirmTool } from "../src/mcp/confirm-in-chat";
-import { companyPageHTML } from "../src/platform/pages/account-pages";
+import { offerConfirm } from "../src/mcp/confirm-in-chat";
+import { companyPageHTML, type OutsideEuView } from "../src/platform/pages/account-pages";
 import { MeetProxy } from "../src/capabilities/meet/meet";
+import { switchOffCaptions } from "../src/capabilities/meet/meet-events";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 const read = (f: string) => readFileSync(join(ROOT, f), "utf8");
@@ -102,108 +100,112 @@ const main = database();
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 const fresh = () => (resetCompanyRegions(), forgetOutsideEu());
-/** The yes, as the page stores it, or off again */
-const allow = async (on: boolean) => {
-  const out = await setOutsideEu(DB, "ceu", on, { kind: "user", userId: "u1", label: "owner@example.com", via: "page" });
+const by = { kind: "user", userId: "u1", label: "owner@example.com", via: "page", signedIn: "website" } as const;
+/** The owner's block, as the card stores it, or off again */
+const block = async (on: boolean) => {
+  const out = await setOutsideEuBlock(DB, "ceu", on, by);
   assert.ok(!("error" in out), JSON.stringify(out));
 };
+const activity = () => q(`SELECT action, detail, actor_id AS actor, via FROM company_audit WHERE company_id = 'ceu' AND action = 'company.blockOutsideEu' ORDER BY rowid`);
 fresh();
 
 // ---------- The rule ----------
 
-await test("an EU company without the yes: each service refused, the answer naming what leaves and to whom, with the founder's link", async () => {
-  fresh();
-  const ai = await outsideEuRefusal(DB, "ceu", "ai");
-  const phone = await outsideEuRefusal(DB, "ceu", "phone");
-  const repos = await outsideEuRefusal(DB, "ceu", "repos");
-  for (const t of [ai, phone, repos]) {
-    assert.ok(t && isOutsideEuRefusal(t), String(t));
-    assert.match(t!, /^Not done: Acme EU keeps its data in the EU, and this sends it outside the EU/);
-    assert.ok(t!.includes("https://openpolsia.com/outside-eu/ceu"), t!);
-    assert.match(t!, /Only the founder allows services outside the EU/);
-    // One line
-    assert.ok(!t!.includes("\n"));
+await test("an EU company: AI and phone work by default, also one from before that said yes, said no, or never answered", async () => {
+  const before = q(`SELECT outside_eu_at AS at FROM "company" WHERE id = 'ceu'`)[0].at;
+  for (const at of [null, "2026-12-25T00:00:00.000Z"]) {
+    main.prepare(`UPDATE "company" SET outside_eu_at = ?, outside_eu_by = ? WHERE id = 'ceu'`).run(at, at && "u1");
+    fresh();
+    for (const s of ["ai", "phone"] as const) assert.equal(await outsideEuRefusal(DB, "ceu", s), null);
+    const st = await outsideEuState(DB, "ceu");
+    assert.deepEqual([st.eu, st.blocked, st.at], [true, false, null]);
   }
-  assert.match(ai!, /\(AI models\): .*Cloudflare Workers AI, which runs worldwide, or to the model's maker \(Anthropic, OpenAI or Google\) in the US/);
-  assert.match(phone!, /\(Phone\): calls, texts, recordings and voicemail go through Twilio, in the US/);
-  assert.match(repos!, /\(Git repos not yet stored in the EU\): .*Cloudflare Artifacts without a region, until we copy it to the EU/);
+  main.prepare(`UPDATE "company" SET outside_eu_at = ?, outside_eu_by = NULL WHERE id = 'ceu'`).run(before);
+  fresh();
+});
+
+await test("blocked by its owner: both refused, the answer naming who blocks and the card on the company page; off again: they work", async () => {
+  fresh();
+  await block(true);
+  const row = q(`SELECT outside_eu_blocked_at AS at, outside_eu_blocked_by AS by FROM "company" WHERE id = 'ceu'`)[0];
+  assert.equal(row.by, "u1");
+  assert.ok(Date.now() - Date.parse(row.at) < 60_000);
+  for (const [s, name] of [["ai", "AI models that don't run in the EU"], ["phone", "phone: calls, texts and WhatsApp"]] as const) {
+    const t = (await outsideEuRefusal(DB, "ceu", s))!;
+    assert.ok(isOutsideEuRefusal(t), t);
+    assert.ok(t.startsWith(`Not done: the owner of Acme EU blocks AI and phone services outside the EU (${name}).`), t);
+    assert.ok(t.endsWith("with their passkey: https://openpolsia.com/dashboard/ceu#outside-eu"), t);
+    assert.ok(!t.includes("\n"));
+  }
+  // Again: nothing written
+  await block(true);
+  assert.deepEqual(activity().map((a) => [a.detail, a.actor, a.via]), [["on", "u1", "page"]]);
+  await block(false);
+  assert.deepEqual(q(`SELECT outside_eu_blocked_at AS at, outside_eu_blocked_by AS by FROM "company" WHERE id = 'ceu'`)[0], { at: null, by: null });
+  assert.equal(await outsideEuRefusal(DB, "ceu", "phone"), null);
+  assert.deepEqual(activity().map((a) => a.detail), ["on", "off"]);
 });
 
 await test("the company's brand: the link is on its own site", async () => {
   main.prepare(`UPDATE "company" SET brand = 'firmkit' WHERE id = 'ceu'`).run();
-  fresh();
-  assert.ok((await outsideEuRefusal(DB, "ceu", "phone"))!.includes("https://firmkit.ai/outside-eu/ceu"));
+  await block(true);
+  assert.ok((await outsideEuRefusal(DB, "ceu", "phone"))!.includes("https://firmkit.ai/dashboard/ceu#outside-eu"));
+  await block(false);
   main.prepare(`UPDATE "company" SET brand = NULL WHERE id = 'ceu'`).run();
   fresh();
 });
 
-await test("other companies: no change, and their switch is never read", async () => {
+await test("other companies: no change, their switch is never read, and they can't be blocked", async () => {
   fresh();
   asked.length = 0;
-  for (const s of ["ai", "phone", "repos"] as const) assert.equal(await outsideEuRefusal(DB, "cus", s), null);
+  for (const s of ["ai", "phone"] as const) assert.equal(await outsideEuRefusal(DB, "cus", s), null);
   // A company with no row (a test's, a deleted one's call): as before
   assert.equal(await outsideEuRefusal(DB, "nope", "ai"), null);
   assert.equal(await outsideEuRefusal(undefined, "ceu", "ai"), null, "no database: as before");
   assert.ok(!asked.some((s) => /outside_eu/.test(s)), asked.join("\n"));
-  const st = await outsideEuState(DB, "cus");
-  assert.equal(st.eu, false);
-  assert.equal(st.on, true);
-});
-
-await test("after the founder's yes: allowed, with who and when; off again: refused again", async () => {
-  fresh();
-  await allow(true);
-  const row = q(`SELECT outside_eu_at AS at, outside_eu_by AS by FROM "company" WHERE id = 'ceu'`)[0];
-  assert.equal(row.by, "u1");
-  assert.ok(Date.now() - Date.parse(row.at) < 60_000);
-  for (const s of ["ai", "phone", "repos"] as const) assert.equal(await outsideEuRefusal(DB, "ceu", s), null);
-  const audit = q(`SELECT action, detail, actor_id AS actor, via FROM company_audit WHERE company_id = 'ceu' AND action = 'company.outsideEu'`);
-  assert.deepEqual(audit.map((a) => [a.detail, a.actor, a.via]), [["on", "u1", "page"]]);
-  // Saying it again changes nothing
-  await allow(true);
-  assert.equal(q(`SELECT COUNT(*) AS n FROM company_audit WHERE company_id = 'ceu' AND action = 'company.outsideEu'`)[0].n, 1);
-  await allow(false);
-  assert.deepEqual(q(`SELECT outside_eu_at AS at, outside_eu_by AS by FROM "company" WHERE id = 'ceu'`)[0], { at: null, by: null });
-  assert.ok(isOutsideEuRefusal((await outsideEuRefusal(DB, "ceu", "phone"))!));
-  // Not for a company outside the EU
-  const out = await setOutsideEu(DB, "cus", true, { kind: "user", userId: "u1", via: "page" });
+  const out = await setOutsideEuBlock(DB, "cus", true, by);
   assert.ok("error" in out && /isn't in the EU/.test(out.error));
-  assert.equal(q(`SELECT outside_eu_at AS at FROM "company" WHERE id = 'cus'`)[0].at, null);
+  assert.equal(q(`SELECT outside_eu_blocked_at AS at FROM "company" WHERE id = 'cus'`)[0].at, null);
 });
 
-await test("before migration 0197: an EU company reads as off, and the yes can't be stored", async () => {
-  const old = database("0197");
-  const OLD = d1(old);
+await test("before migration 0218: not blocked, and the block can't be stored (said, not swallowed)", async () => {
+  const OLD = d1(database("0218"));
   fresh();
-  assert.ok(isOutsideEuRefusal((await outsideEuRefusal(OLD, "ceu", "ai"))!));
-  const out = await setOutsideEu(OLD, "ceu", true, { kind: "user", userId: "u1", via: "page" });
+  assert.equal(await outsideEuRefusal(OLD, "ceu", "ai"), null);
+  const out = await setOutsideEuBlock(OLD, "ceu", true, by);
   assert.ok("error" in out && /isn't available yet/.test(out.error));
   fresh();
 });
 
-await test("the switch can't be read: 'try again', neither a refusal nor a yes", async () => {
+await test("the switch can't be read, or no company id: 'try again', neither a refusal nor a yes", async () => {
   fresh();
-  const BAD = d1(main, { fail: /outside_eu_at/ });
+  const BAD = d1(main, { fail: /outside_eu_blocked_at/ });
   const t = await outsideEuRefusal(BAD, "ceu", "phone");
   assert.ok(t && !isOutsideEuRefusal(t) && /couldn't be read just now/.test(t), String(t));
   fresh();
-  // Other companies don't read it at all
-  assert.equal(await outsideEuRefusal(BAD, "cus", "phone"), null);
+  assert.equal(await outsideEuRefusal(BAD, "cus", "phone"), null, "other companies don't read it");
+  // An object that never stored its own id: its 64-hex id, or "unknown"
+  for (const id of ["", "unknown", "a".repeat(64)]) assert.match(String(await outsideEuRefusal(DB, id, "ai")), /couldn't be read/);
   fresh();
 });
 
-// ---------- Each service ----------
+// ---------- Each path ----------
 
-await test("apps' AI: the company's hold refuses every model in an EU company without the yes (Workers AI's too: no model is named); allowed after; other companies as before", async () => {
+await test("apps' AI: works by default; blocked, the company's hold refuses every model (Workers AI's too: no model is named), a 403 for the app; other companies as before", async () => {
   fresh();
   const eu = fakeCompany({ companyId: "ceu" });
   const us = fakeCompany({ companyId: "cus" });
   try {
     eu.workerEnv.DB = DB;
     us.workerEnv.DB = DB;
-    const no = await eu.apps.aiHold("chat", "production", "h1", 10);
+    // (past the switch: here there is no such app)
+    const other = await us.apps.aiHold("chat", "production", "h1", 10);
+    assert.ok(other && /turned off or no longer here/.test(other), String(other));
+    assert.equal(await eu.apps.aiHold("chat", "production", "h2", 10), other);
+    await block(true);
+    const no = await eu.apps.aiHold("chat", "production", "h3", 10);
     assert.ok(no && isOutsideEuRefusal(no), String(no));
-    assert.match(no!, /\(AI models\): .*Cloudflare Workers AI, which runs worldwide/);
+    assert.equal(await us.apps.aiHold("chat", "production", "h4", 10), other);
     // The app's side: a 403 with the link, not the budget's 402
     const refusedBy = async (text: string) => {
       const budget = { hold: async () => text, settle: async () => {} };
@@ -213,16 +215,12 @@ await test("apps' AI: the company's hold refuses every model in an EU company wi
     };
     assert.deepEqual(await refusedBy(no!), [403, "outside_eu"]);
     assert.deepEqual(await refusedBy("The monthly budget is used up."), [402, "budget"]);
-    // Another company: the hold as before (here: no such app)
-    const other = await us.apps.aiHold("chat", "production", "h2", 10);
-    assert.ok(other && !isOutsideEuRefusal(other) && /turned off or no longer here/.test(other), String(other));
-    await allow(true);
-    assert.equal(await eu.apps.aiHold("chat", "production", "h3", 10), other);
-    await allow(false);
+    await block(false);
+    assert.equal(await eu.apps.aiHold("chat", "production", "h5", 10), other);
     // Unread: the hold throws (the app: "try again"), never a yes
     fresh();
-    eu.workerEnv.DB = d1(main, { fail: /outside_eu_at/ });
-    await assert.rejects(eu.apps.aiHold("chat", "production", "h4", 10), /couldn't be read/);
+    eu.workerEnv.DB = d1(main, { fail: /outside_eu_blocked_at/ });
+    await assert.rejects(eu.apps.aiHold("chat", "production", "h6", 10), /couldn't be read/);
   } finally {
     eu.cleanup();
     us.cleanup();
@@ -230,94 +228,87 @@ await test("apps' AI: the company's hold refuses every model in an EU company wi
   }
 });
 
-const twilioEnv: any = { DB, TWILIO_ACCOUNT_SID: "AC" + "0".repeat(32), TWILIO_API_KEY_SID: "SK" + "0".repeat(32), TWILIO_API_KEY_SECRET: "secret", TWILIO_AUTH_TOKEN: "token" };
-const realFetch = globalThis.fetch;
-let fetched = 0;
-globalThis.fetch = (async () => (fetched++, new Response("{}", { status: 500 }))) as typeof fetch;
-
-await test("phone: turning it on, buying a number and WhatsApp refused in an EU company without the yes, before Twilio is called; other companies as before", async () => {
-  fresh();
-  fetched = 0;
-  const on = await enablePhone(twilioEnv, "ceu");
-  assert.ok(!on.ok && isOutsideEuRefusal(on.error), JSON.stringify(on));
-  assert.match((on as { error: string }).error, /Twilio, in the US/);
-  const buy = await buyNumber(twilioEnv, "ceu", { number: "+14155550123" });
-  assert.ok(!buy.ok && isOutsideEuRefusal(buy.error), JSON.stringify(buy));
-  const wa = await startSignup(twilioEnv, "ceu", "u1", "+14155550123", "Acme");
-  assert.ok("error" in wa && isOutsideEuRefusal(wa.error), JSON.stringify(wa));
-  assert.equal(fetched, 0, "Twilio isn't called");
-  // Another company: on as before (no phone account yet: Twilio's own steps)
-  const other = await buyNumber(twilioEnv, "cus", { number: "+14155550123" });
-  assert.ok(!other.ok && !isOutsideEuRefusal(other.error), JSON.stringify(other));
-  // After the yes: past this check (the next one: phone isn't on yet)
-  await allow(true);
-  const after = await buyNumber(twilioEnv, "ceu", { number: "+14155550123" });
-  assert.ok(!after.ok && !isOutsideEuRefusal(after.error), JSON.stringify(after));
-  assert.equal(after.ok ? "" : after.error, (other as { error: string }).error);
-  await allow(false);
-});
-globalThis.fetch = realFetch;
-
-function doSql() {
-  const raw = new DatabaseSync(":memory:");
-  const sql = {
-    exec(query: string, ...b: any[]) {
-      const rows: any[] = b.length === 0 && query.trim().split(";").filter((s) => s.trim()).length > 1 ? (raw.exec(query), []) : (raw.prepare(query).all(...b.map(conv)) as any[]);
-      return Object.assign(rows[Symbol.iterator](), { toArray: () => rows });
-    }
-  };
-  for (const s of [TRASH_SQL, REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, MAIL_QUOTA_TABLE_SQL]) sql.exec(s);
-  return sql;
-}
-function repoCtx(companyId: string): RepoCtx & { created: string[] } {
-  const created: string[] = [];
-  const artifacts = {
-    create: async (name: string) => (created.push(name), { remote: `https://acct.artifacts.example/git/ns/${name}.git`, token: "art_v1_x" }),
-    get: async (name: string) => ({ revokeToken: async () => true, info: async () => ({ remote: `https://acct.artifacts.example/git/ns/${name}.git` }), [Symbol.dispose]() {} })
-  } as unknown as Artifacts;
-  return { sql: doSql(), db: DB, artifacts, companyId, companySlug: companyId, created };
-}
-
-await test("Git repos: createRepo, importRepo, commitFolder and push links refused in an EU company without the yes, before Artifacts; allowed after; other companies as before", async () => {
-  fresh();
-  const eu = repoCtx("ceu");
-  for (const out of [
-    await createRepo(eu, { name: "site", folder: "apps/site" }),
-    await importRepo(eu, { name: "shop", url: "https://github.com/example/shop" }),
-    await commitFolder(eu, { repo: "site", message: "x" }),
-    await pushLink(eu, { repo: "site" })
-  ]) assert.ok("error" in out && isOutsideEuRefusal(String(out.error)) && /Cloudflare Artifacts/.test(String(out.error)), JSON.stringify(out));
-  assert.deepEqual(eu.created, []);
-  assert.equal([...eu.sql.exec("SELECT COUNT(*) AS n FROM repo")][0].n, 0, "no row taken");
-  // Another company: made as before
-  const us = repoCtx("cus");
-  const made = await createRepo(us, { name: "site", folder: "apps/site" });
-  assert.ok(!("error" in made), JSON.stringify(made));
-  assert.deepEqual(us.created, ["cus--site"]);
-  // After the yes
-  await allow(true);
-  const later = await createRepo(eu, { name: "site", folder: "apps/site" });
-  assert.ok(!("error" in later), JSON.stringify(later));
-  assert.deepEqual(eu.created, ["ceu--site"]);
-  // Off again: no commit, push link or new repo; the repo stays
-  await allow(false);
-  for (const out of [await commitFolder(eu, { repo: "site", message: "x" }), await pushLink(eu, { repo: "site" })]) assert.ok("error" in out && isOutsideEuRefusal(String(out.error)), JSON.stringify(out));
-  assert.equal([...eu.sql.exec("SELECT COUNT(*) AS n FROM repo")][0].n, 1);
-  // Stored in the EU (repo-store.ts): nothing to ask. The one from before still asks
-  const inEu = repoCtx("ceu");
-  const both = { ...eu, artifacts: repoStore({ ARTIFACTS: eu.artifacts as Artifacts, ARTIFACTS_EU: inEu.artifacts as Artifacts }, "eu") };
-  const own = await createRepo(both, { name: "docs", folder: "docs" });
-  assert.ok(!("error" in own), JSON.stringify(own));
-  assert.deepEqual([eu.created, inEu.created], [["ceu--site"], ["ceu--docs"]]);
-  // (past the gate: this test has no documents)
-  const inside = await commitFolder(both, { repo: "docs", message: "x" }).catch((e) => ({ error: String(e) }));
-  assert.ok(!("error" in inside && isOutsideEuRefusal(String(inside.error))), JSON.stringify(inside));
-  const before = await commitFolder(both, { repo: "site", message: "x" });
-  assert.ok("error" in before && isOutsideEuRefusal(String(before.error)), JSON.stringify(before));
+await test("phone: blocked, turning it on, buying a number, WhatsApp, texting and new paperwork are refused before Twilio is called; off, and other companies: as ever", async () => {
+  const twilioEnv: any = { DB, TWILIO_ACCOUNT_SID: "AC" + "0".repeat(32), TWILIO_API_KEY_SID: "SK" + "0".repeat(32), TWILIO_API_KEY_SECRET: "secret", TWILIO_AUTH_TOKEN: "token" };
+  const realFetch = globalThis.fetch;
+  let fetched = 0;
+  globalThis.fetch = (async () => (fetched++, new Response("{}", { status: 500 }))) as typeof fetch;
+  try {
+    const buy = async (id: string) => ((await buyNumber(twilioEnv, id, { number: "+14155550123" })) as { error: string }).error;
+    const us = await buy("cus");
+    assert.ok(us && !isOutsideEuRefusal(us), us);
+    assert.equal(await buy("ceu"), us, "by default: the same next check as any company");
+    await block(true);
+    fetched = 0;
+    main.prepare(`INSERT INTO phone_account (company_id, user_id, status, account_sid, created_at, updated_at) VALUES ('ceu', 'u1', 'active', ?, ?, ?)`).run("AC" + "1".repeat(32), new Date().toISOString(), new Date().toISOString());
+    const wa = await startSignup(twilioEnv, "ceu", "u1", "+14155550123", "Acme");
+    const texting = await startTexting(twilioEnv, "ceu", "u1", {} as any, {} as any, 0);
+    const paper = await phoneCompliance(twilioEnv, "ceu", "address", { fields: { customerName: "Acme" } });
+    const on = await enablePhone(twilioEnv, "ceu");
+    for (const t of [await buy("ceu"), (wa as any).error, (texting as any).error, (paper as any).error, (on as any).error]) assert.ok(isOutsideEuRefusal(String(t)), String(t));
+    assert.equal(fetched, 0, "Twilio isn't called");
+    // Looking, and taking something away there, still work
+    for (const action of ["requirements", "remove"] as const) assert.ok(!isOutsideEuRefusal(String(((await phoneCompliance(twilioEnv, "ceu", action, { country: "NL", type: "local", sid: "x" })) as any).error)));
+    assert.equal(await buy("cus"), us);
+  } finally {
+    main.exec(`DELETE FROM phone_account WHERE company_id = 'ceu'`);
+    globalThis.fetch = realFetch;
+    await block(false);
+  }
 });
 
-// ---------- The founder's page ----------
+await test("meetings: live captions work by default; blocked: refused in a new preset, a change and for a new person, and presets that had them go off at RealtimeKit (tried again by the cron); other companies keep theirs", async () => {
+  fresh();
+  const sent: { call: string; body: any }[] = [];
+  let n = 0;
+  let status = 200;
+  const rtk = async (method: string, path: string, body?: unknown) => (sent.push({ call: `${method} ${path}`, body }), { status, json: { success: true, data: { id: `00000000-0000-4000-8000-00000000000${n++}` } } }) as any;
+  const meet = (companyId: string) => new MeetProxy({ rtk, db: DB, files: {} as any, now: Date.now } as any, { companyId, app: "meet", env: "production", tier: "paid" } as any);
+  const captions = { permissions: { transcription_enabled: true } };
+  await meet("ceu").createPreset("coach", captions);
+  await meet("cus").createPreset("coach", captions);
+  const on = () => q(`SELECT company_id AS c FROM meet_preset WHERE captions = 1 ORDER BY 1`).map((r) => r.c);
+  await switchOffCaptions(DB, rtk);
+  assert.deepEqual(on(), ["ceu", "cus"], "nobody blocks: nothing changed");
+  await block(true);
+  sent.length = 0;
+  await assert.rejects(meet("ceu").createPreset("two", captions), (e: any) => e.status === 403 && isOutsideEuRefusal(e.message.replace(/ Live captions are.*/, "")));
+  await assert.rejects((meet("ceu") as any).presetName("coach"), (e: any) => e.status === 403);
+  assert.equal(sent.length, 0, "RealtimeKit isn't asked");
+  // It fails there: tried again by the cron
+  status = 500;
+  await switchOffCaptions(DB, rtk, "ceu");
+  assert.deepEqual(on(), ["ceu", "cus"]);
+  status = 200;
+  sent.length = 0;
+  await switchOffCaptions(DB, rtk);
+  assert.deepEqual(on(), ["cus"]);
+  assert.deepEqual(sent.map((s) => s.call), ["PATCH /presets/00000000-0000-4000-8000-000000000000"]);
+  assert.deepEqual(sent[0].body, { permissions: { transcription_enabled: false } });
+  assert.equal((await (meet("ceu") as any).presetName("coach")).captions, false, "people join, without captions");
+  await assert.rejects(meet("ceu").updatePreset("coach", captions), (e: any) => e.status === 403);
+  await block(false);
+  await meet("ceu").updatePreset("coach", captions);
+  assert.deepEqual(on(), ["ceu", "cus"]);
+  assert.match(read("src/capabilities/meet/meet-events.ts"), /export async function meetCron[\s\S]{0,1400}await switchOffCaptions\(db, d\.rtk\)/);
+});
 
+await test("the other gates, in the source: readFile's images, transcripts and summaries, an AI on the phone, the apps' phone key, calls from the browser, incoming calls and texts, a phone that moves in", () => {
+  assert.match(read("src/mcp/file-read.ts"), /kind === "image" \? await outsideEuRefusal\(ctx\.db, ctx\.companyId, "ai"\)/);
+  assert.equal(read("src/capabilities/meet/meet-events.ts").match(/outsideEuRefusalStrict\(db, meeting\.company_id, "ai"\)/g)?.length, 2, "transcript and summary");
+  assert.match(read("src/capabilities/phone/phone-ai.ts"), /outsideEuRefusalStrict\(env\.DB, companyId, "ai"\)[\s\S]{0,700}if \(eu\) return \{ why:/);
+  const apps = read("src/capabilities/hosting/apps.ts");
+  assert.match(apps, /async phoneKey\(\)[\s\S]{0,900}\(await outsideEuState\(this\.o\.env\.DB, companyId\)\)\.blocked\)/);
+  // A phone app's env: an unread switch leaves the key out, never stops the build
+  assert.match(apps, /trusted \? await this\.phoneKey\(\)\.catch\(\(\) => null\) : null/);
+  // Incoming: refused at the hook, unread: Twilio tries again
+  for (const f of ["phone-hook", "phone-browser"]) assert.match(read(`src/capabilities/phone/${f}.ts`), /\(await requireDpaStrict\(env\.DB, companyId, "twilio"\)\) \|\| \(await outsideEuRefusalStrict\(env\.DB, companyId, "phone"\)\);/, f);
+  assert.match(read("src/capabilities/phone/phone-move.ts"), /await outsideEuRefusal\(env\.DB, to\.id, "phone"\)/);
+});
+
+// ---------- The switch ----------
+
+const AUTH = "test-secret";
 const sessions: Record<string, { id: string; email: string }> = {
   owner: { id: "u1", email: "owner@example.com" },
   admin: { id: "u2", email: "admin@example.com" },
@@ -327,199 +318,217 @@ const sessions: Record<string, { id: string; email: string }> = {
 const auth = { api: { getSession: async ({ headers }: { headers: Headers }) => (sessions[headers.get("x-who") || ""] ? { user: sessions[headers.get("x-who")!] } : null) } } as any;
 const waits: Promise<unknown>[] = [];
 const ctx = { waitUntil: (p: Promise<unknown>) => void waits.push(p), passThroughOnCancel() {} } as unknown as ExecutionContext;
-const env: any = { DB };
-async function open(who: string | null, company = "ceu", on?: "1" | "0") {
-  const url = new URL(`https://openpolsia.com/outside-eu/${company}`);
+/** What the company's object is asked, and its apps */
+const objectAsked: string[] = [];
+let uses: any = async () => ({ ai: ["helper"], meet: [] });
+const stub = { fetch: async (r: Request) => (objectAsked.push(new URL(r.url).pathname), Response.json({ ok: true })), appsWithModels: () => uses() };
+const COMPANY_DO: any = { idFromName: (x: string) => x, get: () => stub, jurisdiction: () => COMPANY_DO };
+const env: any = { DB, BETTER_AUTH_SECRET: AUTH, COMPANY_DO };
+async function press(who: string | null, body: unknown, o: { company?: string; origin?: string | null; cookie?: string; method?: string } = {}) {
+  const url = new URL(`https://openpolsia.com/api/company/${o.company ?? "ceu"}/outside-eu`);
+  const origin = o.origin === undefined ? url.origin : o.origin;
   const request = new Request(url, {
-    method: on ? "POST" : "GET",
-    headers: { ...(who ? { "x-who": who } : {}), ...(on ? { "content-type": "application/x-www-form-urlencoded" } : {}) },
-    ...(on ? { body: `on=${on}` } : {})
+    method: o.method ?? "POST",
+    headers: { "content-type": "application/json", ...(who ? { "x-who": who } : {}), ...(origin ? { origin } : {}), ...(o.cookie ? { cookie: o.cookie } : {}) },
+    ...(o.method === "GET" ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) })
   });
-  const res = (await handleOutsideEu(request, env, url, auth, ctx))!;
-  return { status: res.status, location: res.headers.get("location"), text: await res.text() };
+  const res = (await handleOutsideEuSwitch(request, env, url, auth, ctx))!;
+  return { status: res.status, cookie: res.headers.get("set-cookie"), ...((await res.json()) as any) };
 }
+const blocked = async () => (fresh(), (await outsideEuState(DB, "ceu")).blocked);
 
-await test("the page: signed out to sign-in; not in the team, or not an EU company: nothing to do", async () => {
-  fresh();
-  const out = await open(null);
-  assert.ok(out.status === 302 || out.status === 303, String(out.status));
-  assert.match(String(out.location), /sign-in|login/);
-  assert.equal((await open("other")).status, 404);
-  const us = await open("owner", "cus");
-  assert.equal(us.status, 200);
-  assert.match(us.text, /Nothing to allow/);
-  assert.doesNotMatch(us.text, /<form/);
-});
-
-await test("the page: the owner sees what leaves and to whom and allows it; an admin and a member can't; who and when shown after", async () => {
-  fresh();
-  const page = await open("owner");
-  assert.equal(page.status, 200);
-  assert.match(page.text, /Allow services outside the EU\?/);
-  for (const w of ["AI models", "Workers AI", "Twilio, in the US", "Git repos", "Cloudflare Artifacts"]) assert.ok(page.text.includes(w), w);
-  assert.match(page.text, /<form method="post" action="\/outside-eu\/ceu"><input type="hidden" name="on" value="1">/);
-  const admin = await open("admin");
-  assert.match(admin.text, /Only the company's owner allows this/);
-  assert.doesNotMatch(admin.text, /<form/);
-  assert.equal((await open("admin", "ceu", "1")).status, 403);
-  assert.equal((await open("member", "ceu", "1")).status, 403);
-  assert.equal((await outsideEuState(DB, "ceu")).on, false);
-  const yes = await open("owner", "ceu", "1");
-  assert.equal(yes.status, 200);
-  assert.match(yes.text, /Allowed/);
-  assert.equal((await outsideEuState(DB, "ceu")).on, true);
-  assert.equal(await outsideEuRefusal(DB, "ceu", "phone"), null);
-  assert.deepEqual(q(`SELECT via, actor_id AS a FROM company_audit WHERE company_id = 'ceu' AND action = 'company.outsideEu' ORDER BY rowid DESC LIMIT 1`)[0], { via: "page", a: "u1" });
-  const now = await open("member");
-  assert.match(now.text, /Services outside the EU are on/);
-  assert.match(now.text, /Allowed by owner@example\.com on \d{4}-\d\d-\d\d/);
-  assert.match(now.text, /Only the owner or an admin turns this off/);
-  // The member can't turn it off; an admin can
-  assert.equal((await open("member", "ceu", "0")).status, 403);
-  const off = await open("admin", "ceu", "0");
-  assert.equal(off.status, 200);
-  assert.match(off.text, /Turned off/);
-  assert.equal((await outsideEuState(DB, "ceu")).on, false);
-  assert.deepEqual(q(`SELECT detail, actor_id AS a FROM company_audit WHERE company_id = 'ceu' AND action = 'company.outsideEu' ORDER BY rowid DESC LIMIT 1`)[0], { detail: "off", a: "u2" });
-  // A bad body changes nothing
-  const url = new URL("https://openpolsia.com/outside-eu/ceu");
-  const res = (await handleOutsideEu(new Request(url, { method: "POST", headers: { "x-who": "owner", "content-type": "application/x-www-form-urlencoded" }, body: "on=yes" }), env, url, auth, ctx))!;
-  assert.equal(res.status, 400);
-  assert.equal((await outsideEuState(DB, "ceu")).on, false);
-});
-
-await test("the worker: the page is same-origin only for a POST, and routed", () => {
-  const w = read("src/worker.ts");
-  assert.match(w, /p\.startsWith\(OUTSIDE_EU_PATH \+ "\/"\)\)\) return false;/);
-  assert.match(w, /await handleOutsideEu\(request, env, url, auth, ctx\)/);
-});
-
-// ---------- The yes in the chat ----------
-
-const now = new Date().toISOString();
-const grantOf = (id: string, userId: string) => {
-  main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES (?, ?, NULL, 'full', 'cl', 'Claude', ?)`).run(id, userId, now);
-  return q(`SELECT * FROM mcp_grant WHERE id = ?`, id)[0];
-};
-const refused = async (tool: string, args: Record<string, unknown>, grant: any, company = "ceu") =>
-  offerConfirm(env, ctx, { grant, origin: "https://openpolsia.com", tool, args, company }, { content: [{ type: "text", text: JSON.stringify({ error: await outsideEuRefusal(DB, company, "phone") }) }], isError: true } as any);
-
-await test("with Confirm in the chat on: the refused answer gets a code, the owner's yes there turns it on; off, or an admin: only the link", async () => {
-  fresh();
-  const g1 = grantOf("g1", "u1");
-  // Off: as it came
-  const plain = await refused("phoneNumber", { action: "buy", number: "+14155550123" }, g1);
-  assert.equal((plain as any).content.length, 1);
-  main.prepare(`INSERT INTO confirm_in_chat (user_id, agreed, on_at) VALUES ('u1', 'test', ?), ('u2', 'test', ?)`).run(now, now);
-  const offered = (await refused("phoneNumber", { action: "buy", number: "+14155550123" }, g1)) as any;
-  const extra = JSON.parse(offered.content[1].text).confirmInChat;
-  assert.equal(extra.actions.length, 1);
-  assert.match(extra.actions[0].what, /Allow services outside the EU for Acme EU/);
-  assert.match(extra.actions[0].what, /Twilio, in the US/);
-  // Another tool of ours that refuses: the same; a tool that isn't ours: none
-  assert.equal((await refused("createRepo", { name: "x" }, g1) as any).content.length, 2);
-  assert.equal((await refused("testApp", {}, g1) as any).content.length, 1);
-  // An admin with it on: no code (only the owner says yes)
-  const g2 = grantOf("g2", "u2");
-  assert.equal((await refused("phone", { action: "on" }, g2) as any).content.length, 1);
-  const done = (await runConfirmTool(env, ctx, { grant: g1, origin: "https://openpolsia.com" }, { code: extra.actions[0].code })) as any;
-  assert.ok(!done.isError, done.content[0].text);
-  assert.match(JSON.parse(done.content[0].text).result, /Services outside the EU are on for Acme EU/);
-  assert.equal((await outsideEuState(DB, "ceu")).on, true);
-  assert.deepEqual(q(`SELECT via, actor_id AS a, detail FROM company_audit WHERE company_id = 'ceu' AND action = 'company.outsideEu' ORDER BY rowid DESC LIMIT 1`)[0], { via: "chat", a: "u1", detail: "on" });
-  // The code is used up
-  const again = (await runConfirmTool(env, ctx, { grant: g1, origin: "https://openpolsia.com" }, { code: extra.actions[0].code })) as any;
-  assert.ok(again.isError);
-  await allow(false);
-});
-
-// ---------- The company page ----------
-
-await test("the company page: one row for an EU company, Allow for the owner, Turn off for admins when on, nothing for other companies", () => {
-  const company = (role: string) => ({ id: "ceu", name: "Acme EU", slug: "acme-eu", role, domains: [], parked: [], site: null, appsHost: "acme-eu.openpolsia.app", address: "acme-eu@openpolsia.app", apps: [], repos: [] }) as any;
-  const pageOf = (role: string, outsideEu: { on: boolean; at: string | null } | null) => companyPageHTML({ email: "x@example.com", company: company(role), approvals: 0, outsideEu });
-  const off = pageOf("owner", { on: false, at: null });
-  assert.match(off, /<div class="card" id="outside-eu"><ul class="rows"><li><span class="name" title="AI models, phone and Git repos not yet stored in the EU">Services outside the EU<\/span><span class="end"><span class="pill off">Off<\/span><a href="\/outside-eu\/ceu">Allow<\/a><\/span><\/li><\/ul><\/div>/);
-  assert.doesNotMatch(pageOf("admin", { on: false, at: null }), /Allow<\/a>/);
-  assert.match(pageOf("admin", { on: true, at: now }), /<span class="pill">On<\/span><a href="\/outside-eu\/ceu">Turn off<\/a>/);
-  assert.doesNotMatch(pageOf("member", { on: true, at: now }), /Turn off/);
-  assert.doesNotMatch(pageOf("owner", null), /outside-eu/);
-});
-
-// ---------- After the yes: every copy forgets ----------
-
-await test("the yes reaches the company's object at once: its copy of the switch (kept 30 s) is forgotten by /phone/changed, which the page and the chat wait for", async () => {
-  fresh();
-  // This isolate (the company's object) read it off and keeps that
-  assert.equal((await outsideEuState(DB, "ceu")).on, false);
-  // The yes, written by another isolate (the page's)
-  main.prepare(`UPDATE "company" SET outside_eu_at = ?, outside_eu_by = 'u1' WHERE id = 'ceu'`).run(new Date().toISOString());
-  assert.equal((await outsideEuState(DB, "ceu")).on, false, "still its own copy");
-  // What /phone/changed does in the object: forgotten, read again
-  const handler = read("src/platform/company-do.ts").match(/url\.pathname === "\/phone\/changed"[\s\S]{0,600}?return Response\.json\(\{ ok: true \}\);/)?.[0] ?? "";
-  assert.match(handler, /forgetSwitch\(\);\s*forgetOutsideEu\(\);/);
-  forgetOutsideEu();
-  assert.equal((await outsideEuState(DB, "ceu")).on, true);
-  // The page and the chat wait for it before they answer
-  assert.match(read("src/platform/outside-eu-page.ts"), /if \(out\.changed\) await afterOutsideEuChange\(env, ctx, company\.id, out\.on\);/);
-  assert.match(read("src/mcp/confirm-in-chat.ts"), /if \(out\.changed\) await afterOutsideEuChange\(env, x\.ctx, c\.id, out\.on\);/);
-  assert.match(read("src/platform/outside-eu-page.ts"), /await Promise\.resolve\(\)\s*\.then\(\(\) => companyDo\(env, companyId\)\.fetch\(new Request\("https:\/\/do\/phone\/changed"/);
-  await allow(false);
-});
-
-await test("no company id (an object that never stored its own: its 64-hex id, or \"unknown\"): never open", async () => {
-  fresh();
-  for (const id of ["", "unknown", "a".repeat(64)]) {
-    const t = await outsideEuRefusal(DB, id, "repos");
-    assert.ok(t && /couldn't be read/.test(t), `${id}: ${t}`);
+await test("the switch, on: the owner alone, from our own page; the company's object hears it before the answer", async () => {
+  assert.equal((await press(null, { block: true })).status, 401);
+  assert.equal((await press("owner", { block: true }, { origin: null })).status, 403, "no origin");
+  assert.equal((await press("owner", { block: true }, { origin: "https://evil.example" })).status, 403);
+  assert.equal((await press("owner", "", { method: "GET" })).status, 405);
+  assert.equal((await press("other", { block: true })).status, 404);
+  for (const who of ["admin", "member"]) {
+    const r = await press(who, { block: true });
+    assert.deepEqual([r.status, r.error], [403, "Only the company's owner changes this."]);
   }
+  for (const bad of ["block=1", { block: "yes" }, {}]) assert.equal((await press("owner", bad)).status, 400);
+  assert.equal((await press("owner", { block: true }, { company: "cus" })).status, 400, "not an EU company");
+  assert.equal(await blocked(), false);
+  const seen = activity().length;
+  objectAsked.length = 0;
+  const yes = await press("owner", { block: true });
+  assert.deepEqual([yes.status, yes.blocked], [200, true]);
+  assert.deepEqual(objectAsked, ["/phone/changed"]);
+  assert.equal(await blocked(), true);
+  assert.deepEqual(activity().slice(seen).map((a) => [a.detail, a.actor, a.via]), [["on", "u1", "page"]]);
 });
 
-// ---------- Live captions in meetings ----------
+await test("the switch, off: the owner with a passkey check for this company alone, used once", async () => {
+  for (const who of ["admin", "member"]) assert.equal((await press(who, { block: false }, { cookie: await stepupFor(main, AUTH, sessions[who].id, { purpose: forOutsideEu("ceu") }) })).status, 403, who);
+  const without = await press("owner", { block: false });
+  assert.deepEqual([without.status, without.purpose, without.verify], [403, "outside-eu-ceu", verifyHref("/outside-eu/ceu", "outside-eu-ceu")]);
+  // A check for something else, for another company, or a general one: not this
+  for (const purpose of ["chat", forOutsideEu("cus"), undefined]) assert.equal((await press("owner", { block: false }, { cookie: await stepupFor(main, AUTH, "u1", { purpose }) })).status, 403, String(purpose));
+  assert.equal(await blocked(), true);
+  const cookie = await stepupFor(main, AUTH, "u1", { purpose: forOutsideEu("ceu") });
+  const off = await press("owner", { block: false }, { cookie });
+  assert.deepEqual([off.status, off.blocked], [200, false]);
+  assert.match(String(off.cookie), /Max-Age=0/);
+  assert.equal(await blocked(), false);
+  assert.equal(activity().at(-1)!.detail, "off");
+  await press("owner", { block: true });
+  assert.equal((await press("owner", { block: false }, { cookie })).status, 403, "the same check again");
+  assert.equal(await blocked(), true);
+  await block(false);
+  // The passkey's page comes back to the card, by the old address
+  assert.equal(stepupNext("/outside-eu/ceu"), "/outside-eu/ceu");
+  assert.equal(stepupNext("/outside-eu/ceu?x=//evil"), "/approvals");
+});
 
-await test("meetings: live captions (RealtimeKit's speech to text) refused in an EU company without the yes, in a new preset and a change; other presets and companies as before", async () => {
+await test("the old address leads to the card and changes nothing, whatever is sent; the worker asks for the session as the company page does", () => {
+  const at = (p: string) => outsideEuOldAddress(new URL("https://openpolsia.com" + p));
+  assert.equal(at("/outside-eu/ceu"), "/dashboard/ceu#outside-eu");
+  assert.equal(at("/outside-eu/ceu?on=1"), "/dashboard/ceu#outside-eu");
+  for (const p of ["/outside-eu", "/outside-eu/", "/outside-eu/a/b", "/outside-eu/%2F%2Fevil.example", "/dashboard/ceu"]) assert.equal(at(p), null, p);
+  const w = read("src/worker.ts");
+  assert.match(w, /if \(oldOutsideEu\) \{[\s\S]{0,400}return firstVisit\(request, env, ctx, url, signInRedirect\(request, url\.pathname\)\);\s*return new Response\(null, \{ status: 303, headers: \{ Location: oldOutsideEu/);
+  assert.match(w, /await handleOutsideEuSwitch\(request, env, url, auth, ctx\)/);
+});
+
+await test("no yes in the chat: a refusal gives the AI no code, also with Confirm in the chat on", async () => {
+  const now = new Date().toISOString();
+  main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', NULL, 'full', 'cl', 'Claude', ?)`).run(now);
+  main.prepare(`INSERT INTO confirm_in_chat (user_id, agreed, on_at) VALUES ('u1', 'test', ?)`).run(now);
+  await block(true);
+  const grant = q(`SELECT * FROM mcp_grant WHERE id = 'g1'`)[0] as any;
+  for (const [tool, args] of [["phone", { action: "on" }], ["phoneNumber", { action: "buy", number: "+14155550123" }], ["readFile", { path: "a.png" }]] as const) {
+    const out = (await offerConfirm(env, ctx, { grant, origin: "https://openpolsia.com", tool, args, company: "ceu" }, { content: [{ type: "text", text: JSON.stringify({ error: await outsideEuRefusal(DB, "ceu", "phone") }) }], isError: true } as any)) as any;
+    assert.equal(out.content.length, 1, tool);
+  }
+  await block(false);
+});
+
+// ---------- The card ----------
+
+const cardOf = (role: string, outsideEu: OutsideEuView | null) => {
+  const company = { id: "ceu", name: "Acme EU", slug: "acme-eu", role, domains: [], parked: [], site: null, appsHost: "acme-eu.openpolsia.app", address: "acme-eu@openpolsia.app", apps: [], repos: [] } as any;
+  const page = companyPageHTML({ email: "x@example.com", company, approvals: 0, outsideEu });
+  return { page, card: page.match(/<div class="card" id="outside-eu"[\s\S]*?<span class="hint" id="outside-eu-say" role="status"><\/span><\/div><\/div>/)?.[0] ?? "" };
+};
+const none = { numbers: [], ai: [], meet: [] };
+
+await test("the card: the switch and what it does, in full, for everyone in an EU company; only the owner's works; nothing for other companies", () => {
+  const { card, page } = cardOf("owner", { blocked: false, stops: none });
+  const plain = card.replace(/&#39;/g, "'");
+  assert.ok(plain.includes(OUTSIDE_EU_SWITCH) && plain.includes(OUTSIDE_EU_HINT), card);
+  assert.match(card, /onchange="outsideEuAsk\(this\.checked\)"/);
+  assert.ok(!/class="[^"]*\bname\b/.test(card), "not in a row that cuts its text");
+  // (its script parses)
+  for (const m of page.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)) if (m[1].includes("outsideEuSet")) new Function(m[1]);
+  assert.match(page, /function outsideEuSet/);
+  assert.match(cardOf("owner", { blocked: true }).card, / checked onchange="outsideEuSet\(false\)"/);
+  for (const role of ["admin", "member"]) {
+    for (const on of [true, false]) {
+      const x = cardOf(role, { blocked: on });
+      assert.match(x.card, on ? / checked disabled/ : /line" disabled/);
+      assert.match(x.card, /Only the owner changes this\./);
+      assert.doesNotMatch(x.page, /outsideEuSet|outside-eu-ask/);
+    }
+  }
+  assert.doesNotMatch(cardOf("owner", null).page, /outside-eu/);
+});
+
+await test("before it is turned on, the owner reads what stops in this company, only what there is; not known: said", async () => {
+  const some = cardOf("owner", { blocked: false, stops: { numbers: ["+14155550100"], ai: ["helper", "<b>x"], meet: ["meet"] } }).card;
+  assert.match(some, /id="outside-eu-ask" class="ask" hidden>/);
+  assert.match(some, /\+14155550100<\/b>: calls, texts and WhatsApp stop, also planned ones/);
+  assert.match(some, /monthly fee goes on/);
+  assert.match(some, /helper, &lt;b&gt;x<\/b>: the AI in these apps stops answering/);
+  assert.match(some, /meet<\/b>: video calls go on, without live captions/);
+  const bare = cardOf("owner", { blocked: false, stops: none }).card;
+  assert.doesNotMatch(bare, /This stops|<li>/);
+  assert.match(bare, /takes your passkey/);
+  assert.match(cardOf("owner", { blocked: false, stops: null }).card, /couldn(&#39;|')t read just now which apps and numbers this stops/);
+  // From the data: a live phone's numbers, the object's apps; a paused phone stops nothing more
+  const at = new Date().toISOString();
+  main.prepare(`INSERT INTO phone_account (company_id, user_id, status, account_sid, created_at, updated_at) VALUES ('ceu', 'u1', 'active', ?, ?, ?)`).run("AC" + "1".repeat(32), at, at);
+  main.prepare(`INSERT INTO phone_number (sid, company_id, number, country, type, monthly_micros, bought_at, paid_until, updated_at) VALUES ('PN1', 'ceu', '+14155550100', 'US', 'local', 1, ?, ?, ?)`).run(at, "2099-01-01", at);
+  assert.deepEqual(await outsideEuStops(env, "ceu"), { numbers: ["+14155550100"], ai: ["helper"], meet: [] });
+  main.exec(`UPDATE phone_account SET status = 'suspended', suspend_reason = 'wallet' WHERE company_id = 'ceu'`);
+  assert.deepEqual((await outsideEuStops(env, "ceu"))!.numbers, []);
+  uses = async () => {
+    throw new Error("away");
+  };
+  assert.equal(await outsideEuStops(env, "ceu"), null);
+  main.exec(`DELETE FROM phone_number WHERE sid = 'PN1'; DELETE FROM phone_account WHERE company_id = 'ceu'`);
+});
+
+await test("the block reaches the company's object at once: its copy of the switch (kept 30 s) is forgotten by /phone/changed", async () => {
   fresh();
-  const sent: string[] = [];
-  let n = 0;
-  const rtk = async (method: string, path: string) => (sent.push(`${method} ${path}`), { status: 200, json: { success: true, data: { id: `00000000-0000-4000-8000-00000000000${n++}` } } });
-  const meet = (companyId: string) => new MeetProxy({ rtk, db: DB, files: {} as any, now: Date.now } as any, { companyId, app: "meet", env: "production", tier: "paid" } as any);
-  const captions = { permissions: { transcription_enabled: true } };
-  await assert.rejects(meet("ceu").createPreset("coach", captions), (e: any) => e.status === 403 && isOutsideEuRefusal(e.message) && /Live captions are speech to text, run by Cloudflare/.test(e.message));
-  assert.equal(sent.length, 0, "RealtimeKit isn't asked");
-  await meet("ceu").createPreset("plain", { permissions: { can_record: false } });
-  await assert.rejects(meet("ceu").updatePreset("plain", captions), (e: any) => e.status === 403 && isOutsideEuRefusal(e.message));
-  assert.ok(!sent.some((c) => c.startsWith("PATCH")), "not changed at RealtimeKit");
-  await meet("ceu").updatePreset("plain", { permissions: { transcription_enabled: false } });
-  await meet("cus").createPreset("coach", captions);
-  await allow(true);
-  await meet("ceu").createPreset("coach", captions);
-  await allow(false);
+  assert.equal((await outsideEuState(DB, "ceu")).blocked, false);
+  // Written by another isolate (the page's)
+  main.prepare(`UPDATE "company" SET outside_eu_blocked_at = ?, outside_eu_blocked_by = 'u1' WHERE id = 'ceu'`).run(new Date().toISOString());
+  assert.equal((await outsideEuState(DB, "ceu")).blocked, false, "still its own copy");
+  const handler = read("src/platform/company-do.ts").match(/url\.pathname === "\/phone\/changed"[\s\S]{0,600}?return Response\.json\(\{ ok: true \}\);/)?.[0] ?? "";
+  assert.match(handler, /forgetSwitch\(\);\s*forgetOutsideEu\(\);\s*this\.apps\.phoneChanged\(\);/);
+  forgetOutsideEu();
+  assert.equal((await outsideEuState(DB, "ceu")).blocked, true);
+  await block(false);
 });
 
-// ---------- The other gates, in the source ----------
+// ---------- The count before the release ----------
 
-await test("the gates: readFile's images, meetings, the apps' phone key, an app's live source; a move's copy isn't refused", () => {
-  assert.match(read("src/mcp/file-read.ts"), /kind === "image" \? await outsideEuRefusal\(ctx\.db, ctx\.companyId, "ai"\)/);
-  const meet = read("src/capabilities/meet/meet-events.ts");
-  assert.equal(meet.match(/outsideEuRefusalStrict\(db, meeting\.company_id, "ai"\)/g)?.length, 2, "transcript and summary");
-  assert.match(read("src/capabilities/hosting/apps.ts"), /async phoneKey\(\)[\s\S]{0,900}!\(await outsideEuState\(this\.o\.env\.DB, companyId\)\)\.on/);
-  const repos = read("src/capabilities/git/repos.ts");
-  assert.match(repos, /export function commitSourceFiles\([\s\S]{0,800}const outside = await outsideEu\(ctx, found\.artifact_name\);/);
-  assert.match(repos, /if \(input\.empty\) \{\s*const made = await makeRepo\(/);
-  assert.match(read("src/capabilities/hosting/app-ai.ts"), /const eu = no\.includes\("\/outside-eu\/"\);\s*throw new AiError\(no, eu \? 403 : 402, eu \? "outside_eu" : "budget"\);/);
-  // A phone app's env: an unread switch leaves the key out, never stops the build
-  assert.match(read("src/capabilities/hosting/apps.ts"), /trusted \? await this\.phoneKey\(\)\.catch\(\(\) => null\) : null/);
-  // An app's live source refused for it: not a try (published the moment they allow it)
-  assert.match(read("src/capabilities/hosting/app-provenance.ts"), /if \(error && isOutsideEuRefusal\(error\)\) p\.sql\.exec\("UPDATE app_source SET tries = MAX\(tries - 1, 0\)/);
-  // whoami: what is off is inside apps and our services, not the founder's own AI
-  assert.match(read("src/mcp/tools/company.ts"), /const names = `AI models inside apps and our services, \$\{OUTSIDE_EU_LEAVES\.phone\.name\.toLowerCase\(\)\}, \$\{OUTSIDE_EU_LEAVES\.repos\.name\}`;/);
-  // Incoming calls, texts and WhatsApp: refused at the hook, unread: Twilio tries again
-  assert.match(read("src/capabilities/phone/phone-hook.ts"), /noDpa = \(await requireDpaStrict\(env\.DB, companyId, "twilio"\)\) \|\| \(await outsideEuRefusalStrict\(env\.DB, companyId, "phone"\)\);/);
+await test("scripts/eu-block-count.sql: one SELECT; EU companies per old state, the founder's own apart from others'", () => {
+  const db = database();
+  const sql = read("scripts/eu-block-count.sql");
+  const code = sql.replace(/--.*$/gm, "").trim();
+  assert.match(code, /^SELECT\b[^;]*;$/);
+  const at = new Date().toISOString();
+  const add = (id: string, owner: string, o: { yes?: boolean; log?: string[]; region?: string | null } = {}) => {
+    db.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active, region, outside_eu_at) VALUES (?, ?, ?, ?, 'describe', ?, 1, ?, ?)`).run(id, owner, id, id, at, o.region === undefined ? "eu" : o.region, o.yes ? at : null);
+    for (const d of o.log ?? []) db.prepare(`INSERT INTO company_audit (company_id, at, actor_kind, actor_id, via, action, detail) VALUES (?, ?, 'user', ?, 'page', 'company.outsideEu', ?)`).run(id, at, owner, d);
+  };
+  add("a", "u1", { yes: true, log: ["on"] });
+  add("b", "u4", { yes: true, log: ["on", "off", "on"] });
+  add("c", "u4", { log: ["on", "off"] });
+  add("d", "u4");
+  add("e", "u4", { region: null });
+  db.prepare(`INSERT INTO phone_account (company_id, user_id, status, suspend_reason, account_sid, created_at, updated_at) VALUES ('d', 'u4', 'suspended', 'eu', 'AC1', ?, ?)`).run(at, at);
+  const rows = (db.prepare(code.replace(/:own_user_id/g, "'u1'")).all() as any[]).map((r) => Object.values(r).join(" "));
+  assert.deepEqual(rows, ["other allowed 1 0", "other never_answered 1 1", "other turned_off 1 0", "own allowed 1 0", "own never_answered 1 0"]);
 });
 
-await test("/security and research/eu-region.md say it", () => {
+// ---------- Every text says the new rule ----------
+
+await test("the texts: /security, /for/teams and research say it; the skill too", () => {
   assert.ok(read("public/security.html").includes(OUTSIDE_EU_RULE));
   assert.ok(read("research/eu-region.md").includes(OUTSIDE_EU_RULE));
+  assert.match(read("src/platform/pages/for-teams.ts"), /AI models and phone may process or keep data outside the EU; the owner can block them/);
+  assert.match(read("skills/compliance-pack/SKILL.md"), /AI models and phone may process or keep data outside the EU, unless its owner blocks them/);
+});
+
+await test("no copy of the old rule is left (allowed only after a yes), nor of its page and code", () => {
+  const OLD = [
+    /only (after|once|with) (the|their) (founder|owner)'s yes(?=[^.]{0,60}(outside|EU))/i,
+    /(outside the EU|phone|Git repos|AI models)[^.\n]{0,80} (work|works) only (after|once)/i,
+    /without the (founder's )?yes(?=[^.]{0,60}(outside|EU))/i,
+    /(allow|allows|allowed|allowing) services outside the EU/i,
+    /services outside the EU are off/i,
+    /outside-eu-page|setOutsideEu\b|handleOutsideEu\b|OUTSIDE_EU_LEAVES|outsideEuRow|outside_eu_(at|by)\b/
+  ];
+  // Where the old one may be named: the history, the count of it, this check
+  const history = new Set(["migrations/0197_company_outside_eu.sql", "migrations/0218_outside_eu_block.sql", "scripts/eu-block-count.sql", "scripts/outside-eu-test.ts"]);
+  const files: string[] = [];
+  const walk = (dir: string) => {
+    for (const e of readdirSync(join(ROOT, dir), { withFileTypes: true })) {
+      if (e.name === "node_modules" || e.name.startsWith(".")) continue;
+      const f = `${dir}/${e.name}`;
+      if (e.isDirectory()) walk(f);
+      else if (/\.(ts|mjs|js|html|md|sql|txt|json|yml)$/.test(e.name)) files.push(f);
+    }
+  };
+  for (const dir of ["src", "public", "skills", "scripts", "research", "docs", "migrations"]) walk(dir);
+  assert.ok(files.length > 500);
+  const left = files.filter((f) => !history.has(f)).flatMap((f) => read(f).split("\n").flatMap((line, i) => (OLD.some((re) => re.test(line)) ? [`${f}:${i + 1}: ${line.trim().slice(0, 200)}`] : [])));
+  assert.deepEqual(left, []);
+  // The check finds the old ones
+  for (const old of ["In an EU company, AI models outside the EU, phone and Git repos not yet stored in the EU work only after the founder's yes.", "An EU company: Twilio only after the founder's yes (outside-eu.ts)", "Only the founder allows services outside the EU, once"]) assert.ok(OLD.some((re) => re.test(old)), old);
 });
 
 await Promise.allSettled(waits);

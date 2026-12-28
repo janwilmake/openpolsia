@@ -54,16 +54,18 @@ import { companySetupFacts } from "../../platform/source-funnel";
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { ROLE_NOTE } from "../../platform/members";
 import { CUSTOMER_DATA_LABEL, PHONE_KEY_NOT_REPLACED, attestLink, setCustomerData } from "../../platform/customer-data";
-import { OUTSIDE_EU_LEAVES, outsideEuLink, outsideEuState } from "../../platform/outside-eu";
+import { outsideEuLink, outsideEuState } from "../../platform/outside-eu";
 
-/** whoami in an EU company: its services outside the EU, off until the
- *  founder's yes (outside-eu.ts), and where they say it */
+/** whoami in an EU company: its AI and phone services outside the EU, and
+ *  whether the owner blocks them (outside-eu.ts) */
 async function outsideEuLine(db: D1Database, companyId: string): Promise<string> {
   // Not the founder's own AI (this one): it works on the company as ever
-  const names = `AI models inside apps and our services, ${OUTSIDE_EU_LEAVES.phone.name.toLowerCase()}, ${OUTSIDE_EU_LEAVES.repos.name}`;
+  const names = `AI models in apps and in our services, and phone (calls, texts, WhatsApp)`;
   const s = await outsideEuState(db, companyId).catch(() => null);
-  if (!s) return `${names}: not known just now`;
-  return s.on ? `${names}: on (the founder allowed them on ${String(s.at).slice(0, 10)}); they send data outside the EU` : `${names}: off, as they send data outside the EU; only the founder allows them, signed in: ${outsideEuLink(s, companyId)}`;
+  if (!s) return `${names}: whether the owner blocks those outside the EU isn't known just now`;
+  return s.blocked
+    ? `${names}: those outside the EU are blocked by the owner since ${String(s.at).slice(0, 10)}. Only the owner turns that off, signed in: ${outsideEuLink(s, companyId)}`
+    : `${names}: they work, and may process or keep data outside the EU. The owner can block them: ${outsideEuLink(s, companyId)}`;
 }
 import { acceptDpa, dpaInput, dpaPath } from "../../platform/company-dpa";
 import { companyPath } from "../../platform/company-path";

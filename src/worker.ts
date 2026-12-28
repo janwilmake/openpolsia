@@ -127,8 +127,8 @@ import { connectedClients, connectedSince } from "./mcp/mcp-clients";
 import { handleMcpOAuth, listUserGrants, MAX_GRANTS_PER_USER, revokeGrant, pruneMcpAuth } from "./mcp/mcp-oauth";
 import { isMcpPath, MCP_LATEST_PATH } from "./mcp/mcp-paths";
 import { handleAttest } from "./mcp/attest";
-import { handleOutsideEu } from "./platform/outside-eu-page";
-import { OUTSIDE_EU_PATH, outsideEuState } from "./platform/outside-eu";
+import { handleOutsideEuSwitch, outsideEuOldAddress, outsideEuStops } from "./platform/outside-eu-switch";
+import { outsideEuState } from "./platform/outside-eu";
 import { ATTEST_PATH, PHONE_KEY_NOT_REPLACED, customerDataCard, setCustomerData } from "./platform/customer-data";
 import { acceptDpa, dpaChanged, dpaCopyHTML, dpaInput, dpaPath, dpaText, lastDpa, savedDetails } from "./platform/company-dpa";
 import { handleBillingPage, handleTokenLink, TOKEN_LINK_PATH } from "./mcp/mcp-account";
@@ -247,7 +247,7 @@ export type { Env } from "./platform/types";
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p === INBOX_PATH || p.startsWith(INBOX_PATH + "/") || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === SETUP_PATH || p === WHATSAPP_PATH || p === TEXTING_PATH || p === PHONE_AI_PATH || p.startsWith(WHATSAPP_PATH + "/") || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith(REGISTRANT_CONFIRM_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/") || p === WAITLIST_PATH || p.startsWith(WAITLIST_PATH + "/") || p.startsWith(ATTEST_PATH + "/") || p.startsWith(OUTSIDE_EU_PATH + "/"))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p === INBOX_PATH || p.startsWith(INBOX_PATH + "/") || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === SETUP_PATH || p === WHATSAPP_PATH || p === TEXTING_PATH || p === PHONE_AI_PATH || p.startsWith(WHATSAPP_PATH + "/") || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith(REGISTRANT_CONFIRM_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/") || p === WAITLIST_PATH || p.startsWith(WAITLIST_PATH + "/") || p.startsWith(ATTEST_PATH + "/"))) return false;
   if (p === "/api/webhooks/stripe") return false;
   // The BV's Stripe webhook for ads (ads-stripe-hook.ts): server to server, signature checked
   if (p === ADS_STRIPE_HOOK_PATH) return false;
@@ -1051,9 +1051,15 @@ const worker = {
     // their AI account is covered by a DPA (attest.ts) ---
     const attestRes = await handleAttest(request, env, url, auth);
     if (attestRes) return attestRes;
-    // --- An EU company's services outside the EU: the founder's yes, and off
-    // again (outside-eu-page.ts). Same origin only (above) ---
-    const outsideEuRes = await handleOutsideEu(request, env, url, auth, ctx);
+    // --- An EU company's block of AI and phone outside the EU, by its owner on
+    // the company page; its page from before leads there (outside-eu-switch.ts) ---
+    const oldOutsideEu = outsideEuOldAddress(url);
+    if (oldOutsideEu) {
+      // (signed out: as the company page answers, and back here, which keeps the card's anchor)
+      if (request.method === "GET" && !(await auth.api.getSession({ headers: request.headers }))) return firstVisit(request, env, ctx, url, signInRedirect(request, url.pathname));
+      return new Response(null, { status: 303, headers: { Location: oldOutsideEu, "Cache-Control": "no-store" } });
+    }
+    const outsideEuRes = await handleOutsideEuSwitch(request, env, url, auth, ctx);
     if (outsideEuRes) return outsideEuRes;
 
     // --- Email on own domains: set up, check, remove (see mail-domain-routes.ts) ---
@@ -1373,9 +1379,10 @@ const worker = {
         }
         // The switch "This company holds customer data" (customer-data.ts): admins and the owner
         const customerData = company.role === "owner" || company.role === "admin" ? await customerDataCard(env.DB, company.id).catch(() => null) : null;
-        // An EU company: its services outside the EU, off until the founder's yes (outside-eu.ts)
+        // An EU company: does its owner block AI and phone outside the EU (outside-eu.ts), and
+        // for the owner, before they turn it on, what that stops
         const outsideEu = await outsideEuState(env.DB, company.id)
-          .then((s) => (s.eu ? { on: s.on, at: s.at } : null))
+          .then(async (s) => (s.eu ? { blocked: s.blocked, stops: company.role === "owner" && !s.blocked ? await outsideEuStops(env, company.id) : null } : null))
           .catch(() => null);
         // Its email, also to the owner's own mailbox (email/owner-mail.ts)
         const forward = company.role === "owner" ? await ownerMail(env.DB, company.id).catch(() => null) : null;

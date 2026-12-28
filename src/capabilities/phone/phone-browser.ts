@@ -78,7 +78,8 @@ const PAUSED: Record<string, string> = {
   cap: "Phone is paused until tomorrow (UTC): today's spend cap is reached.",
   month: "Phone is paused: the company's monthly wallet cap is reached.",
   wallet: "Phone is paused: the wallet is empty.",
-  plan: "Phone is paused: there is no saved card."
+  plan: "Phone is paused: there is no saved card.",
+  eu: "Phone is off: the company's owner blocks phone services outside the EU."
 };
 
 /** AppGateway's answer to POST PHONE_URL + "/_browser". caller: the app that
