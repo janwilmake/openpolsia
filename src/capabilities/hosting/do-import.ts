@@ -46,6 +46,13 @@
 // every phase against the object's and the company's limits, never the
 // sizes the old worker declares: over them, the object is emptied again.
 //
+// Whole numbers of 2^53 and more (kit 1.6): JavaScript rounds them, so they
+// come as text ({"$i": "9007199254740993"}) where the app's runtime takes
+// them so (exact), and the kit refuses them where it doesn't. A kit before
+// 1.6 sends them rounded: that object fails, before the page is written.
+// After the last page the sum of the ones that came is compared with the
+// object's own (the counts' ints).
+//
 // Data here is never replaced unasked (the wrapper's begin with guard): an
 // object with data that didn't come from an import, or that the app wrote
 // to since its import (IMPORT_MARK_TABLE), or an empty export over an
@@ -54,7 +61,7 @@
 import { cfJson, CF_API, ImportError, HEX32 } from "./app-import";
 import { isOpenPolsiaHost } from "../../platform/hosts";
 import { FTS5_TABLE } from "./runtime-api";
-import { MOVE_KIT_COPY, MOVE_KIT_D1_MINOR, MOVE_KIT_INSTALL, MOVE_KIT_MAJOR, MOVE_KIT_V15_MINOR, MOVE_KIT_VERSION_HEADER, moveKitVersionError } from "./move-kit";
+import { MOVE_KIT_COPY, MOVE_KIT_D1_MINOR, MOVE_KIT_EXACT_MINOR, MOVE_KIT_INSTALL, MOVE_KIT_MAJOR, MOVE_KIT_V15_MINOR, MOVE_KIT_VERSION_HEADER, moveKitVersionError } from "./move-kit";
 
 export const DO_IMPORT_LIMITS = {
   /** Objects named in one list (objects or ids) */
@@ -198,7 +205,8 @@ export { FTS5_TABLE };
 export interface ExportSchema {
   tables: { name: string; sql: string; cols: string[]; rowid: boolean; rows: number; bytes: number }[];
   others: { type: string; name: string; sql: string }[];
-  seq: { name: string; seq: number }[];
+  /** (seq as text from 2^53 on) */
+  seq: { name: string; seq: number | string }[];
 }
 
 /** The first export page's schema, or why it can't be written. */
@@ -218,7 +226,7 @@ export function checkSchema(s: any): ExportSchema | { error: string } {
     if (!o || typeof o.name !== "string" || RESERVED.test(o.name) || !KINDS[o.type] || o.type === "table") return { error: `a schema object the import can't make: ${JSON.stringify(o?.name).slice(0, 60)}.` };
     if (!sqlOk(o.sql, o.type) || (o.type === "trigger" ? !triggerEndsAtEnd(o.sql) : hasStatementBreak(o.sql))) return { error: `the ${o.type} ${JSON.stringify(o.name).slice(0, 60)} isn't one CREATE ${o.type.toUpperCase()} statement.` };
   }
-  const seq = Array.isArray(s.seq) ? s.seq.filter((x: any) => x && names.has(x.name) && Number.isFinite(Number(x.seq))).map((x: any) => ({ name: String(x.name), seq: Number(x.seq) })) : [];
+  const seq = Array.isArray(s.seq) ? s.seq.filter((x: any) => x && names.has(x.name) && Number.isFinite(Number(x.seq))).map((x: any) => ({ name: String(x.name), seq: typeof x.seq === "string" && LARGE.test(x.seq) ? x.seq : Number(x.seq) })) : [];
   return {
     // rows and bytes as declared: a hint, never trusted (sizes are measured here)
     tables: s.tables.map((t: any) => ({ name: t.name, sql: t.sql, cols: t.cols, rowid: t.rowid !== false, rows: Math.max(0, Number(t.rows) || 0), bytes: Math.max(0, Number(t.bytes) || 0) })),
@@ -285,6 +293,33 @@ function triggerEndsAtEnd(sql: string): boolean {
   return false;
 }
 
+/** A whole number as text, as the kit gives one of 2^53 or more */
+const LARGE = /^-?\d{1,19}$/;
+/** A number JavaScript may have rounded */
+const rounded = (v: unknown) => typeof v === "number" && Math.abs(v) >= 2 ** 53;
+/** Why a page (or the schema's seq) of a kit before 1.6 (its answers don't
+ *  say exact) can't go in, or null. (A real number that large looks the same.) */
+function roundedError(table: string | undefined): string | null {
+  return table === undefined
+    ? null
+    : `the table ${JSON.stringify(table).slice(0, 60)} has numbers of 2^53 (9007199254740992) or more, and the old worker's kit is older than ${MOVE_KIT_MAJOR}.${MOVE_KIT_EXACT_MINOR}, which rounds whole numbers that large. Put ${MOVE_KIT_MAJOR}.${MOVE_KIT_EXACT_MINOR} or later there (${MOVE_KIT_INSTALL}@latest, or ${MOVE_KIT_COPY}), deploy it, and import again.`;
+}
+/** Per table, the sum over the page's large whole numbers, as the counts
+ *  make it here (app-runtime.ts __intSum) */
+function addLarge(ints: Record<string, number>, pages: { table: string; rows: unknown[][] }[]): Record<string, number> {
+  const out = { ...ints };
+  for (const p of pages)
+    for (const row of p.rows)
+      for (const v of row) {
+        const text = (v as { $i?: unknown } | null)?.$i;
+        if (typeof text !== "string") continue;
+        if (!LARGE.test(text)) throw new Error(`the table ${JSON.stringify(p.table).slice(0, 60)} has a whole number that isn't one: ${JSON.stringify(text).slice(0, 40)}.`);
+        const m = BigInt(text) % 1000003n;
+        out[p.table] = (out[p.table] || 0) + Number((m * m) % 1000003n);
+      }
+  return out;
+}
+
 /** A page of rows: only into the export's own tables, with their columns. */
 function checkRows(rows: unknown, tables: Map<string, string[]>): { table: string; cols: string[]; rowid: boolean; rows: unknown[][] }[] | { error: string } {
   if (rows === undefined || rows === null) return [];
@@ -320,6 +355,8 @@ export interface ObjectState {
   seq?: ExportSchema["seq"];
   tables?: [string, string[]][];
   expected?: Record<string, number>;
+  /** Per table that has any: the sum of the large whole numbers that came (addLarge) */
+  ints?: Record<string, number>;
   alarm?: number | null;
   rows?: number;
   keys?: number;
@@ -338,6 +375,8 @@ export interface DoImportPort {
   /** Why the object here can't hold this many bytes (the company's total
    *  with the other objects), or null */
   room(target: string, bytes: number): string | null;
+  /** The app's runtime takes whole numbers of 2^53 and more as text */
+  exact: boolean;
   /** The most bytes one object may hold here */
   objectMax: number;
   state(ref: ObjectRef): { state: ObjectState | null; lastDigest: string | null; lastTarget: string | null };
@@ -499,10 +538,12 @@ async function importOne(ref: ObjectRef, run: string, o: { onlyChanged: boolean;
     };
     if (s.phase === "export" && s.ec === undefined) {
       // The first page: the schema; the new object emptied and its tables made
-      const a = await ask({ op: "export", cursor: null, maxBytes: DO_IMPORT_LIMITS.pageBytes });
+      const a = await ask({ op: "export", cursor: null, maxBytes: DO_IMPORT_LIMITS.pageBytes, exact: port.exact });
       if (a.ok !== true) return fail(String(a.error || "the old object refused the export").slice(0, 400));
       const schema = checkSchema(a.schema);
       if ("error" in schema) return fail(schema.error);
+      const seqRounded = a.exact === true ? null : roundedError(schema.seq.find((x) => rounded(x.seq))?.name);
+      if (seqRounded) return fail(seqRounded);
       // Declared sizes only refuse early; the real ones are measured
       const declared = schema.tables.reduce((n, t) => n + t.bytes, 0);
       if (declared > port.objectMax) return fail(`it holds ${mb(declared)} of table data, more than an object may hold here (${mb(port.objectMax)}).`);
@@ -513,6 +554,7 @@ async function importOne(ref: ObjectRef, run: string, o: { onlyChanged: boolean;
       s.tables = schema.tables.map((t) => [t.name, t.cols]);
       s.expected = Object.fromEntries(schema.tables.map((t) => [t.name, t.rows]));
       s.alarm = typeof a.alarm === "number" && Number.isFinite(a.alarm) ? a.alarm : null;
+      s.ints = {};
       s.rows = 0;
       s.keys = 0;
       // Saved before the object here is emptied: the last import's digest
@@ -539,16 +581,20 @@ async function importOne(ref: ObjectRef, run: string, o: { onlyChanged: boolean;
         save();
         return { kind: "paused", rows: s.rows || 0, keys: s.keys || 0 };
       }
-      const a = await ask({ op: "export", cursor: s.ec, maxBytes: DO_IMPORT_LIMITS.pageBytes });
+      const a = await ask({ op: "export", cursor: s.ec, maxBytes: DO_IMPORT_LIMITS.pageBytes, exact: port.exact });
       if (a.ok !== true) return fail(String(a.error || "the old object refused the export").slice(0, 400));
       const rows = checkRows(a.rows, tables);
       if ("error" in rows) return fail(rows.error);
+      const wrong = a.exact === true ? null : roundedError(rows.find((p) => p.rows.some((r) => Array.isArray(r) && r.some(rounded)))?.table);
+      if (wrong) return fail(wrong);
+      const ints = addLarge(s.ints || {}, rows);
       const kv = Array.isArray(a.kv) ? a.kv.filter((e: unknown) => Array.isArray(e) && typeof e[0] === "string") : [];
       if (rows.length) {
         const r = await local({ phase: "rows", rows });
         if ("error" in r) return fail(r.error);
         const n = Number(r.answer?.rows) || 0;
         s.rows = (s.rows || 0) + n;
+        s.ints = ints;
       }
       if (kv.length) {
         const r = await local({ phase: "kv", kv });
@@ -578,7 +624,13 @@ async function importOne(ref: ObjectRef, run: string, o: { onlyChanged: boolean;
       }
       const f = await local({ phase: "finish", others: [], seq: s.seq || [] });
       if ("error" in f) return fail(f.error);
-      const counts: Record<string, { rows: number }> = f.answer?.tables || {};
+      const counts: Record<string, { rows: number; ints?: number }> = f.answer?.tables || {};
+      // What came against what is here (a change there meanwhile doesn't matter)
+      const changed = Object.keys(s.expected || {}).find((t) => (counts[t]?.ints ?? 0) !== (s.ints?.[t] ?? 0));
+      if (changed !== undefined) {
+        await port.local(target, { phase: "begin", guard: true, replace: true, run }).catch(() => null);
+        return fail(`the table ${JSON.stringify(changed).slice(0, 60)}: whole numbers of 2^53 or more aren't the same here as they came. What came in was removed again.`);
+      }
       const differ = Object.entries(s.expected || {})
         .filter(([t, n]) => (counts[t]?.rows ?? -1) !== n)
         .map(([t, n]) => `${t}: ${counts[t]?.rows ?? 0} here, ${n} there at the start`);
@@ -592,6 +644,7 @@ async function importOne(ref: ObjectRef, run: string, o: { onlyChanged: boolean;
       s.seq = undefined;
       s.tables = undefined;
       s.expected = undefined;
+      s.ints = undefined;
       save();
     }
     // The digest again: kept for onlyChanged only when nothing changed

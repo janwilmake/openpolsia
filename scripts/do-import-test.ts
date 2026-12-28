@@ -238,6 +238,43 @@ await test("the pieces: object names as idFromName makes them here, the old work
   assert.deepEqual([...kit.FIRMKIT_ORIGINS], ["https://firmkit.ai", "https://firmkit.cc", "https://openpolsia.com"]);
 });
 
+await test("whole numbers of 2^53 and more (kit 1.6) are asked for as text only when the app's class runs a runtime that takes them (r45 on): not on r44, and again after the next deploy", async () => {
+  const { c, secret, cleanup } = await deployed();
+  const w = oldWorker();
+  const asked: unknown[] = [];
+  const old = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const req = new Request(input, init);
+    if (req.url.startsWith(OLD)) {
+      const body: any = await req.clone().json();
+      if (body.op === "export") asked.push(body.exact);
+    }
+    return old(req);
+  }) as typeof fetch;
+  try {
+    await secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    fillLobby(w.rooms.byName("lobby").storage);
+    const run = async () => {
+      asked.length = 0;
+      const r = (await c.apps.importAppData({ ...base, objects: ["lobby"], replace: true })) as any;
+      assert.equal(r.imported, 1, JSON.stringify(r));
+      assert.ok(asked.length > 1);
+      return [...new Set(asked)];
+    };
+    assert.deepEqual(await run(), [true]);
+    c.sql.exec("UPDATE app_version SET runtime = 'r44' WHERE app = 'rooms'");
+    c.apps.changed();
+    assert.deepEqual(await run(), [false]);
+    c.write("apps/rooms/index.js", NEW_APP + "\n// again");
+    assert.equal(((await c.apps.deploy({ name: "rooms" }, "acme")) as any).error, undefined);
+    assert.deepEqual(await run(), [true]);
+  } finally {
+    globalThis.fetch = old;
+    w.restore();
+    cleanup();
+  }
+});
+
 await test("a wrangler bundle as it is: export { Room, worker_default as default } deploys (no edit), serves and takes the import", async () => {
   assert.equal(hasDefaultExport("export default { fetch() {} }"), true);
   assert.equal(hasDefaultExport("var worker_default = { fetch() {} };\nexport {\n  Counter,\n  worker_default as default\n};"), true);

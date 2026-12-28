@@ -99,6 +99,26 @@ A D1 database (`[[d1_databases]]` in the wrangler config) becomes `env.<binding>
 - **Large KV values**: `{"op": "get", "keys", "maxValue", "maxBytes"}` reads each value as a stream. A value larger than `maxValue` isn't sent; it comes back as `{"key", "big": true}`. `{"op": "value", "key"}` streams that one value, with its metadata in `x-firmkit-kv-value`. A deleted value gets 410. Firmkit writes it in parts of 1 MB, so a 20 MB value is never held whole on either side. A value over 25 MiB (KV's limit, here as on Cloudflare) is listed as failed, with the reason.
 - **Names**: `POST /__firmkit/export {"binding", "op": "ids", "names": [...]}` gives `[[name, id], ...]`, at most 5,000 names per call. No object is reached.
 
+## Large whole numbers, large rows (1.6)
+
+- **Whole numbers of 2^53 (9007199254740992) and more** arrive exactly as they are: ids like Discord's or X's (snowflakes) in an `INTEGER` column, random 64-bit ids, rowids. SQLite holds 64 bits, JavaScript's numbers are exact up to 2^53. **Before 1.6 they were rounded to a number near it, without an error.** Now they travel as text (`{"$i": "9007199254740993"}`), and Firmkit compares what came with what it stored. If the app on Firmkit runs an older runtime that can't take them, the import fails and says so: deploy the app there again, then import.
+- **Rows are read by their size**: as many as fit in about 32 MB, not always 500 (an object or a worker has 128 MB). The same for an object's keys in a database over 16 MB.
+- Columns of your own called `rowid`, `_rowid_` or `oid` no longer hide a table's real rowids.
+
+**Did you import with a kit before 1.6?** Only whole numbers of 2^53 and more, stored as numbers, can be wrong. Text, real numbers, smaller numbers, an object's own keys, KV and R2 are fine. Look on Firmkit, per column that can hold such a number (also one that is the key):
+
+```sql
+SELECT COUNT(*) FROM messages WHERE typeof(author_id) = 'integer' AND author_id NOT BETWEEN -9007199254740991 AND 9007199254740991
+```
+
+0 everywhere: nothing to do. Otherwise, while the old worker still has the data:
+
+1. There: `npm i firmkit-move@latest`, then `npx wrangler deploy` (step 7 says how to keep the domain where it is). Make a new token if the old one has expired.
+2. On Firmkit: deploy the app again (and `promoteApp` for production).
+3. `importAppData` as before with `"onlyChanged": true`. Exactly the objects and databases with such numbers are copied again, the others are left alone.
+
+**Did the app on Firmkit write to that data since?** Then the import stops, and `"replace": true` would throw away those writes. Don't pass it. Read the right values from the old database as text, with the row's key (`SELECT id, CAST(author_id AS TEXT) ...`), and update them on Firmkit with `CAST('...' AS INTEGER)`.
+
 ## Secrets
 
 `POST /__firmkit/secrets {"secrets": [{"env": "NAME", "url": "<a link from uploadSecretLink names>"}]}` with `Authorization: Bearer <token>`. Each value goes from the worker straight to its link. Only one-time links on `https://firmkit.ai`, `https://firmkit.cc` and `https://openpolsia.com` are accepted (`firmkit.ai` from 1.4.1). Redirects are not followed, and the answer never contains a value.

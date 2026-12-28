@@ -53,6 +53,11 @@
 // them, op "value" streams one (import-jobs' KV steps hold a part at a
 // time, never a page of values); full-text tables (fts5) in the export.
 //
+// Kit 1.6 (MOVE_KIT_EXACT_MINOR): whole numbers of 2^53 and more travel as
+// text to a caller that asks (exact: true) and are refused to another;
+// earlier kits rounded them, so do-import.ts refuses such numbers from
+// those. Rows are read by what they hold, not 500 at once.
+//
 // Each kit answer and secret value carries its format version
 // (MOVE_KIT_VERSION_HEADER); a major version other than MOVE_KIT_MAJOR is
 // refused (moveKitVersionError). scripts/do-import-test.ts runs the
@@ -96,6 +101,8 @@ export function moveKitIs15(version: string | null | undefined): boolean {
   const m = typeof version === "string" ? /^(\d{1,6})\.(\d{1,6})\.\d{1,6}$/.exec(version.trim()) : null;
   return !!m && Number(m[1]) === MOVE_KIT_MAJOR && Number(m[2]) >= MOVE_KIT_V15_MINOR;
 }
+/** Large whole numbers exact, and rows read by their size, from this minor on */
+export const MOVE_KIT_EXACT_MINOR = 6;
 /** R2 getMany (many objects in one answer) from this minor on */
 export const MOVE_KIT_MANY_MINOR = 4;
 /** Whether a kit of this version answers R2 getMany */

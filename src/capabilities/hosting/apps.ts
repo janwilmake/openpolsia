@@ -8755,6 +8755,8 @@ export class CompanyApps {
         | { state: string; digest: string | null; target: string | null }
         | undefined;
     return {
+      // (r45 on; a D1 database runs there also when its app is on r44: STORE_RUNTIME)
+      exact: cls === D1_CLASS || Number(/^r(\d+)$/.exec(this.runtimeOf(v).id)?.[1]) >= 45,
       objectMax: APP_OBJECT_LIMITS[tier].soft,
       remote: (body) => exportRequest(base, token, { binding, ...body }, path),
       local: async (target, body) => {

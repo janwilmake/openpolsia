@@ -245,7 +245,7 @@ try {
     assert.equal(ok.ok, true, ok.error);
   });
 
-  await test("full-text tables end to end (kit 1.5 in workerd -> importObjects -> MOVE_IMPORT_OP in workerd): fts5 with its text and one with external content, indexed again; MATCH finds the same rows; a trigger keeps it going; imported again over itself", async () => {
+  await test("full-text tables end to end (the kit in workerd -> importObjects -> MOVE_IMPORT_OP in workerd): fts5 with its text and one with external content, indexed again; MATCH finds the same rows; a trigger keeps it going; imported again over itself; whole numbers of 2^53 and more the same here", async () => {
     const KIT = readFileSync(join(process.env.OP_ROOT || ".", "packages/firmkit-move/index.js"), "utf8");
     const host = "old.example.workers.dev";
     const token = `fkm1.${Math.floor(Date.now() / 1000) + 3600}.c1.${host}.${"ab".repeat(32)}`;
@@ -256,6 +256,7 @@ export class Room extends DurableObject {
     const moved = await firmkitObject(this.ctx, this.env, request);
     if (moved) return moved;
     const sql = this.ctx.storage.sql;
+    if (request.method === "POST") return Response.json(sql.exec(await request.text()).toArray());
     sql.exec("CREATE TABLE notes (id INTEGER PRIMARY KEY, txt TEXT)");
     sql.exec("CREATE VIRTUAL TABLE docs USING fts5(title, body, tokenize = 'porter')");
     sql.exec("CREATE VIRTUAL TABLE notes_fts USING fts5(txt, content = 'notes', content_rowid = 'id')");
@@ -265,7 +266,7 @@ export class Room extends DurableObject {
     return new Response("seeded");
   }
 }
-export default withFirmkitMove({ async fetch(request, env) { return env.ROOMS.get(env.ROOMS.idFromName("search")).fetch(request); } });`;
+export default withFirmkitMove({ async fetch(request, env) { return env.ROOMS.get(env.ROOMS.idFromName(new URL(request.url).searchParams.get("o") || "search")).fetch(request); } });`;
     const old = new Miniflare({
       workers: [
         {
@@ -285,6 +286,7 @@ export default withFirmkitMove({ async fetch(request, env) { return env.ROOMS.ge
       let told = 0;
       let wrote = 0;
       const port: DoImportPort = {
+        exact: true,
         objectMax: 1e9,
         remote: async (body) => (await old.dispatchFetch(`https://${host}/__firmkit/export`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ binding: "ROOMS", ...body }) })).json(),
         local: async (target, body) => {
@@ -329,6 +331,50 @@ export default withFirmkitMove({ async fetch(request, env) { return env.ROOMS.ge
       assert.equal((await match("run")).length, 171);
       const names = (await sql("search", "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'docs%' ORDER BY name")).rows.map((x: any) => x.name);
       assert.deepEqual(names, ["docs", "docs_config", "docs_content", "docs_data", "docs_docsize", "docs_idx"]);
+      // Whole numbers of 2^53 and more (kit 1.6), and own columns called rowid: the same here
+      const there = async (q: string) => {
+        const res = await old.dispatchFetch(`https://${host}/?o=large`, { method: "POST", body: q });
+        const text = await res.text();
+        assert.equal(res.status, 200, `${q}: ${text.slice(0, 300)}`);
+        return JSON.parse(text);
+      };
+      const series = "WITH RECURSIVE c (i) AS (VALUES (0) UNION ALL SELECT i + 1 FROM c WHERE i < 700)";
+      for (const q of [
+        "CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, author INTEGER, txt TEXT, any)",
+        `INSERT INTO posts ${series} SELECT 1234567890123456789 + i, CASE i % 2 WHEN 0 THEN 9007199254740993 + i ELSE i END, 'post number ' || i, CASE i % 3 WHEN 0 THEN 1.5e300 WHEN 1 THEN '9007199254740993' ELSE -9223372036854775807 - 1 END FROM c`,
+        "CREATE VIRTUAL TABLE posts_fts USING fts5(txt, content = 'posts', content_rowid = 'id')",
+        "INSERT INTO posts_fts (posts_fts) VALUES ('rebuild')",
+        "CREATE VIRTUAL TABLE tags USING fts5(tag, owner UNINDEXED)",
+        `INSERT INTO tags (rowid, tag, owner) ${series} SELECT 4611686018427387905 + i, 'tag' || i, 9007199254740993 + i FROM c`,
+        "CREATE TABLE named (rowid INTEGER, oid TEXT)",
+        `INSERT INTO named (_rowid_, rowid, oid) ${series} SELECT 9007199254740993 + i, CASE i % 5 WHEN 0 THEN NULL ELSE 7 END, 'o' || i FROM c`,
+        "CREATE TABLE all3 (rowid INTEGER, _rowid_ INTEGER, oid INTEGER)",
+        `INSERT INTO all3 ${series} SELECT 1, NULL, 9007199254740993 + i FROM c`,
+        "CREATE TABLE member (guild INTEGER, user INTEGER, PRIMARY KEY (guild, user)) WITHOUT ROWID",
+        `INSERT INTO member ${series} SELECT 1152921504606846977 + i / 9, 1234567890123456789 + i FROM c`
+      ]) await there(q);
+      const exact = (at: string, o: Partial<DoImportPort> = {}) =>
+        importObjects({ refs: [{ name: "large" }], onlyChanged: false, replace: true, port: { ...port, ...o }, newRun: () => at });
+      const whole = await exact("large1a");
+      assert.deepEqual(whole.failed, []);
+      assert.equal(whole.imported[0].note, undefined);
+      assert.ok(!whole.cursor);
+      for (const q of [
+        "SELECT CAST(id AS TEXT) AS a, CAST(author AS TEXT) AS b, txt AS c, typeof(any) AS d, CAST(any AS TEXT) AS e FROM posts ORDER BY id",
+        "SELECT CAST(rowid AS TEXT) AS a, tag AS b, CAST(owner AS TEXT) AS c, typeof(owner) AS d FROM tags ORDER BY rowid",
+        "SELECT CAST(rowid AS TEXT) AS a FROM posts_fts WHERE posts_fts MATCH 'number' ORDER BY rowid",
+        "SELECT CAST(_rowid_ AS TEXT) AS a, rowid AS b, oid AS c FROM named ORDER BY _rowid_",
+        "SELECT rowid AS a, _rowid_ AS b, CAST(oid AS TEXT) AS c FROM all3 ORDER BY oid",
+        "SELECT CAST(guild AS TEXT) AS a, CAST(user AS TEXT) AS b FROM member ORDER BY guild, user",
+        "SELECT name, CAST(seq AS TEXT) AS s FROM sqlite_sequence"
+      ]) {
+        const want = await there(q);
+        assert.ok(want.length > 0, q);
+        assert.deepEqual((await sql("large", q)).rows, want, q);
+      }
+      await sql("large", "INSERT INTO posts_fts (posts_fts, rank) VALUES ('integrity-check', 1)");
+      const no = await exact("large2a", { exact: false });
+      assert.match(no.failed[0]?.error, /the table "\w+" has whole numbers of 2\^53/);
       // The schema check here takes the full-text tables, not another virtual table or a tail
       const first = await port.remote({ name: "search", op: "export", cursor: null });
       assert.ok(!("error" in checkSchema(first.schema)));

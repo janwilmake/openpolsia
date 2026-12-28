@@ -234,6 +234,40 @@ const REFUSED = [
   { op: "run", sql: "VACUUM" }
 ];
 
+/** One D1 database of the old worker imported here by do-import.ts's driver.
+ *  sent: what a page is changed to on its way; exact: false, as for an
+ *  object whose app is on a runtime before r45 */
+async function importD1(from: string, to: string, o: { exact?: boolean; replace?: boolean; sent?: (answer: any) => any; local?: (body: any) => any } = {}) {
+  const states = new Map<string, any>();
+  return importObjects({
+    refs: [{ name: to }],
+    onlyChanged: false,
+    replace: o.replace,
+    newRun: () => "run1abcd",
+    port: {
+      exact: o.exact ?? true,
+      objectMax: 1e10,
+      remote: async (body) => {
+        const res = await mfOld.dispatchFetch(`https://${HOST}/__firmkit/d1`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json", host: HOST }, body: JSON.stringify({ binding: from, ...body, maxBytes: 20000 }) });
+        assert.equal(res.headers.get("x-firmkit-move-version"), JSON.parse(readFileSync(join(process.cwd(), "packages/firmkit-move/package.json"), "utf8")).version);
+        const answer = await res.json();
+        return o.sent ? o.sent(answer) : answer;
+      },
+      local: async (target, body) => {
+        const res = await mf.dispatchFetch(`http://w/__import?name=${target}`, { method: "POST", headers: { [OP_HEADER]: MOVE_IMPORT_OP, "content-type": "application/json" }, body: JSON.stringify(o.local ? o.local(body) : body) });
+        const j: any = await res.json();
+        if (!j || j.ok !== true) return { error: String(j?.error || res.status) };
+        return { answer: j, bytes: Number(res.headers.get(DB_BYTES_HEADER)) };
+      },
+      done: async () => null,
+      room: () => null,
+      state: (ref) => ({ state: states.get(JSON.stringify(ref)) || null, lastDigest: null, lastTarget: null }),
+      save: (ref, s) => void states.set(JSON.stringify(ref), s),
+      wrote: () => {}
+    }
+  });
+}
+
 try {
   await test("a preview's timed calls (callTimed): the same answers as without, and the numbers", async () => {
     const steps = [{ op: "first", sql: "SELECT 1.5 AS r, NULL AS n, x'00ff' AS b, 'text' AS t" }, { op: "batch", stmts: [{ sql: "SELECT ?", params: [1] }, { sql: "SELECT 2" }] }, { op: "run", sql: "SELECT * FROM nope" }];
@@ -301,32 +335,7 @@ try {
         for (let i = 1; i <= 700; i++) await old(`INSERT INTO users (email, avatar, score) VALUES ('u${i}@x.io', randomblob(3), ${i % 3})`);
       }
     }
-    const remote = async (body: Record<string, unknown>) => {
-      const res = await mfOld.dispatchFetch(`https://${HOST}/__firmkit/d1`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json", host: HOST }, body: JSON.stringify({ binding: "OLDDB", ...body }) } as any);
-      assert.equal(res.headers.get("x-firmkit-move-version"), JSON.parse(readFileSync(join(process.cwd(), "packages/firmkit-move/package.json"), "utf8")).version);
-      return res.json();
-    };
-    const states = new Map<string, any>();
-    const r = await importObjects({
-      refs: [{ name: "DB2" }],
-      onlyChanged: false,
-      newRun: () => "run1abcd",
-      port: {
-        objectMax: 1e10,
-        remote: (body) => remote({ ...body, maxBytes: 20000 }),
-        local: async (target, body) => {
-          const res = await mf.dispatchFetch(`http://w/__import?name=${target}`, { method: "POST", headers: { [OP_HEADER]: MOVE_IMPORT_OP, "content-type": "application/json" }, body: JSON.stringify(body) });
-          const j: any = await res.json();
-          if (!j || j.ok !== true) return { error: String(j?.error || res.status) };
-          return { answer: j, bytes: Number(res.headers.get(DB_BYTES_HEADER)) };
-        },
-        done: async () => null,
-        room: () => null,
-        state: (ref) => ({ state: states.get(JSON.stringify(ref)) || null, lastDigest: null, lastTarget: null }),
-        save: (ref, s) => void states.set(JSON.stringify(ref), s),
-        wrote: () => {}
-      }
-    });
+    const r = await importD1("OLDDB", "DB2");
     assert.deepEqual(r.failed, []);
     assert.equal(r.imported.length, 1, JSON.stringify(r));
     assert.equal(r.imported[0].rows, 699 + 3 + 700);
@@ -342,6 +351,57 @@ try {
     await same("SELECT type, name FROM sqlite_master WHERE substr(name, 1, 7) != 'sqlite_' AND substr(name, 1, 4) != '_cf_' AND substr(name, 1, 12) != '_openpolsia_' ORDER BY name");
     const [next] = await run("DB2" as any, [{ op: "first", sql: "INSERT INTO users (email) VALUES ('new@x.io') RETURNING id", col: "id" }]);
     assert.equal(next.ok, 701, "AUTOINCREMENT goes on after the old database's highest id");
+  });
+
+  await test("whole numbers of 2^53 and more from the old D1 (kit 1.6): the same here in keys, rowids, columns and sqlite_sequence; rounded on the way, by an older kit or for an app that can't take them, the import fails and says what to do", async () => {
+    const rows = "WITH RECURSIVE c (i) AS (VALUES (0) UNION ALL SELECT i + 1 FROM c WHERE i < 400)";
+    const text = async (q: string, name: string) => ((await run(name as any, [{ op: "raw", sql: q }]))[0] as any).ok;
+    for (const t of ["users", "notes", "log", "active"]) await old(`DROP ${t === "active" ? "VIEW" : "TABLE"} IF EXISTS ${t}`).catch(() => null);
+    for (const q of [
+      "CREATE TABLE big (id INTEGER PRIMARY KEY AUTOINCREMENT, n INTEGER, x, r REAL)",
+      `INSERT INTO big ${rows} SELECT 9007199254740900 + i, CASE i % 2 WHEN 0 THEN i ELSE -1234567890123456789 - i END, CASE i % 2 WHEN 0 THEN 1.5e300 ELSE 9007199254740993 + i END, 9007199254740992.0 * i FROM c`,
+      "INSERT INTO big (id, n, x) VALUES (9223372036854775806, -9223372036854775807 - 1, 9223372036854775807)",
+      "CREATE TABLE member (guild INTEGER, user INTEGER, PRIMARY KEY (guild, user)) WITHOUT ROWID",
+      `INSERT INTO member ${rows} SELECT 1152921504606846977 + i / 9, 1234567890123456789 + i FROM c`,
+      "CREATE TABLE loose (body TEXT)",
+      `INSERT INTO loose (rowid, body) ${rows} SELECT 4611686018427387905 + i, 'b' || i FROM c`
+    ]) {
+      const out: any = await old(q);
+      assert.ok(!out?.error, `${q}: ${JSON.stringify(out)}`);
+    }
+    const ok = await importD1("OLDDB", "DB2", { replace: true });
+    assert.deepEqual(ok.failed, []);
+    assert.equal(ok.imported[0].note, undefined);
+    const queries = [
+      "SELECT CAST(id AS TEXT), CAST(n AS TEXT), typeof(n), CAST(x AS TEXT), typeof(x), r, typeof(r) FROM big ORDER BY id",
+      "SELECT CAST(guild AS TEXT), CAST(user AS TEXT) FROM member ORDER BY guild, user",
+      "SELECT CAST(rowid AS TEXT), body FROM loose ORDER BY rowid",
+      "SELECT name, CAST(seq AS TEXT) FROM sqlite_sequence WHERE name = 'big'"
+    ];
+    for (const q of queries) assert.deepEqual(await text(q, "DB2"), await old(q), q);
+    // One rounded on its way into the object, after the kit gave it right
+    let once = 0;
+    const bent = await importD1("OLDDB", "DB2", {
+      replace: true,
+      local: (body) => {
+        const cell = body.phase === "rows" && body.rows.find((p: any) => p.table === "member")?.rows[0];
+        if (cell && ++once === 1) cell[1] = { $i: String(BigInt(cell[1].$i) - 1n) };
+        return body;
+      }
+    });
+    assert.ok(once >= 1);
+    assert.match(bent.failed[0]?.error, /^the table "member": whole numbers of 2\^53 or more aren't the same here as they came\. What came in was removed again\.$/);
+    assert.deepEqual(await text("SELECT name FROM sqlite_master WHERE name IN ('big', 'member')", "DB2"), []);
+    // As a kit before 1.6 answers: rounded, and no word of it
+    const older = (a: any) => JSON.parse(JSON.stringify(a, (k, v) => (k === "exact" ? undefined : v && typeof v === "object" && typeof v.$i === "string" ? Number(v.$i) : k === "seq" && typeof v === "string" ? Number(v) : v)));
+    const was = await importD1("OLDDB", "DB2", { replace: true, sent: older });
+    assert.match(was.failed[0]?.error, /^the table "big" has numbers of 2\^53 .* older than 1\.6, which rounds whole numbers that large\. Put 1\.6 or later there \(npm i firmkit-move@latest, or without npm: curl /);
+    // The same in a page only (seq is small)
+    const pageOnly = await importD1("OLDDB", "DB2", { replace: true, sent: (a) => { const x = older(a); if (x.schema) x.schema.seq = []; return x; } });
+    assert.match(pageOnly.failed[0]?.error, /^the table "\w+" has numbers of 2\^53/);
+    // An app on a runtime that can't take them (r44): the kit refuses
+    const no = await importD1("OLDDB", "DB2", { replace: true, exact: false });
+    assert.match(no.failed[0]?.error, /has whole numbers of 2\^53 \(9007199254740992\) or more, which would be rounded there\. Deploy the app on Firmkit again/);
   });
 } finally {
   await mf.dispose();
