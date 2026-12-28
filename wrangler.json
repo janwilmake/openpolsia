@@ -118,6 +118,7 @@
         "FEE_TIERS_FROM": "2026-12",
         "FEE_FLAT_FROM": "2026-12-12T11:00:00Z",
         "SHARED_STRIPE": "on",
+        "BIG_MOVES": "1bc5a9bf-3736-4af0-a4c2-e3c8519d0a0f,63c4813d-abd2-4c46-82cd-9138ade283a7",
         "LOCAL_METHODS_LIVE": "on",
         "USAGE_MARKUP_FROM": "",
         "STORAGE_BILLING_FROM": "",

@@ -154,16 +154,16 @@ export async function reserveDailyLimit(db: D1Database, key: string, limit: numb
 }
 
 /** One at a time for `what` (a charge of one user): its release, or null
- *  while another one runs. Ends by itself after FOR_MS: a call that died, or
+ *  while another one runs. Ends by itself after forMs: a call that died, or
  *  one that keeps it on purpose. A row of daily_cap: day "lock-<what>" (the
  *  daily prune never reaches that), n since when (ms). Throws when D1 fails. */
 const FOR_MS = 5 * 60_000;
-export async function lockFor(db: D1Database, what: string): Promise<(() => Promise<void>) | null> {
+export async function lockFor(db: D1Database, what: string, forMs = FOR_MS): Promise<(() => Promise<void>) | null> {
   const day = `lock-${what}`;
   const at = Date.now();
   const got = await db
     .prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?1, 'lock', ?2) ON CONFLICT(day, kind) DO UPDATE SET n = ?2 WHERE n < ?3 RETURNING n`)
-    .bind(day, at, at - FOR_MS)
+    .bind(day, at, at - forMs)
     .first();
   if (!got) return null;
   return async () => {

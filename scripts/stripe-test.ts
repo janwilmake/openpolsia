@@ -125,6 +125,7 @@ d1db.exec(`
   CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, app_name TEXT, env TEXT NOT NULL DEFAULT 'production', status TEXT, ssl_status TEXT, active_at TEXT, verified_at TEXT, cf_id TEXT, created_at TEXT, is_primary INTEGER, added_by TEXT);
 `);
 d1db.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
+d1db.exec(readFileSync(join(ROOT, "migrations/0010_alert_log.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0028_stripe_revenue.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0029_stripe_app_rules.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0032_stripe_webhook_problem.sql"), "utf8"));
@@ -137,6 +138,9 @@ d1db.exec(readFileSync(join(ROOT, "migrations/0069_fee_flat.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0065_domain_sales.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0072_members.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0073_client_name.sql"), "utf8"));
+// The founder's own account, and what was sold there following a move
+d1db.exec(readFileSync(join(ROOT, "migrations/0115_stripe_owner_account.sql"), "utf8"));
+d1db.exec(readFileSync(join(ROOT, "migrations/0213_stripe_shared_moved.sql"), "utf8"));
 // (0044 adds a column to the secret links of 0041)
 d1db.exec(readFileSync(join(ROOT, "migrations/0041_mcp_secret_link.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
@@ -979,27 +983,6 @@ async function sendEvent(mode: "test" | "live", event: Record<string, unknown>, 
 }
 const acctOf = (company: string, mode: string) => (d1db.prepare("SELECT account_id FROM stripe_account WHERE company_id = ? AND mode = ?").get(company, mode) as any)?.account_id as string;
 
-await test("Open Access: a top-up for a company that is gone (its account unknown now) goes to the admins to refund; anything else there stays silent", async () => {
-  const was = env.ADMIN_EMAILS;
-  env.ADMIN_EMAILS = "admin@example.test";
-  try {
-    const before = emails.length;
-    const session = { id: "cs_gone", object: "checkout.session", payment_status: "paid", payment_intent: "pi_gone", amount_total: 500, currency: "eur", metadata: { fk_open: "1", fk_company: "c_gone", fk_app: "api", fk_obj: "o_" + "A".repeat(24) } };
-    const res = await sendEvent("test", { id: "evt_gone_open", type: "checkout.session.completed", account: "acct_gone_company", livemode: false, data: { object: session } });
-    assert.equal(res.status, 200);
-    const sent = emails.slice(before);
-    assert.equal(sent.length, 1);
-    assert.match(sent[0].subject, /Open Access: a top-up for a deleted company/);
-    assert.match(sent[0].html, /payment pi_gone, 500 eur\) on acct_gone_company, for the app api of company c_gone[\s\S]*refund it on that Stripe account/);
-    // Not a paid top-up (unpaid, or another product's checkout): nothing
-    await sendEvent("test", { id: "evt_gone_unpaid", type: "checkout.session.completed", account: "acct_gone_company", livemode: false, data: { object: { ...session, payment_status: "unpaid" } } });
-    await sendEvent("test", { id: "evt_gone_other", type: "checkout.session.completed", account: "acct_gone_company", livemode: false, data: { object: { ...session, metadata: {} } } });
-    assert.equal(emails.length, before + 1);
-  } finally {
-    env.ADMIN_EMAILS = was;
-  }
-});
-
 await test("a test event reaches the app's preview, signed so stripe.webhooks.constructEvent works with env.STRIPE_WEBHOOK_SECRET", async () => {
   const res = await sendEvent("test", { id: "evt_t1", type: "checkout.session.completed", account: acctOf("c1", "test"), livemode: false });
   assert.equal(res.status, 200);
@@ -1182,6 +1165,27 @@ await test("live payments on: onboarding (Express, Stripe carries losses), a liv
   // The test account's event can't come in on the live endpoint
   assert.equal((await sendEvent("live", { id: "evt_x", type: "checkout.session.completed", account: acctOf("c1", "test"), livemode: true })).status, 200);
   assert.equal(hooks().length, before + 2);
+});
+
+await test("Open Access: a top-up for a company that is gone (its account unknown now) goes to the admins to refund; anything else there stays silent", async () => {
+  const was = env.ADMIN_EMAILS;
+  env.ADMIN_EMAILS = "admin@example.test";
+  try {
+    const before = emails.length;
+    const session = { id: "cs_gone", object: "checkout.session", payment_status: "paid", payment_intent: "pi_gone", amount_total: 500, currency: "eur", metadata: { fk_open: "1", fk_company: "c_gone", fk_app: "api", fk_obj: "o_" + "A".repeat(24) } };
+    const res = await sendEvent("live", { id: "evt_gone_open", type: "checkout.session.completed", account: "acct_gone_company", livemode: true, data: { object: session } });
+    assert.equal(res.status, 200);
+    const sent = emails.slice(before);
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].subject, /Open Access: a top-up for a deleted company/);
+    assert.match(sent[0].html, /payment pi_gone, 500 eur\) on acct_gone_company, for the app api of company c_gone[\s\S]*refund it on that Stripe account/);
+    // Not a paid top-up (unpaid, or another product's checkout): nothing
+    await sendEvent("live", { id: "evt_gone_unpaid", type: "checkout.session.completed", account: "acct_gone_company", livemode: true, data: { object: { ...session, payment_status: "unpaid" } } });
+    await sendEvent("live", { id: "evt_gone_other", type: "checkout.session.completed", account: "acct_gone_company", livemode: true, data: { object: { ...session, metadata: {} } } });
+    assert.equal(emails.length, before + 1);
+  } finally {
+    env.ADMIN_EMAILS = was;
+  }
 });
 
 await test("a live version a member put there gets no live key nor signing secret; an admin's promote gives them back (apps.ts trusted)", async () => {

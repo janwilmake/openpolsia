@@ -185,7 +185,7 @@ import type { ComputerAccess } from "../computer/computer";
 import { makeMasker } from "../../platform/net-guard";
 import { parsePhoneSetting, lenientPhoneSetting, PHONE_ENV_NAMES, type PhoneAppSettings } from "../phone/phone-settings";
 import { loadPhoneKey, phoneAppEnv, type PhoneKey } from "../phone/phone-keys";
-import { appPhoneSecret, phoneHookSignature } from "../phone/twilio";
+import { appPhoneSecret, phoneHookSignature } from "../phone/phone-sign";
 import { secretNameError, resolveSecrets, resolvedVersion, secretValuesFor, accountSecretsFor, accountOwnerChanged, ownerSeen, forgetAppSecrets, keepAccountMasks, maskValues, maskVersion, levelText, MAX_SECRETS, PAYMENT_ENV_NAMES, NO_ACCOUNT_SECRETS, type AccountSecrets } from "../../platform/secrets";
 import { CompanyStripe, STRIPE_LOCAL_SQL, STRIPE_TEST_TRIGGERS, SYNTHETIC_TEST_EVENTS, syntheticTestEvent, parseStripeSettings, lenientStripeSettings, eventMatches, appHolder, type StripeAppSettings } from "../payments/stripe-apps";
 import { isStripeApiUrl, handleStripeApi } from "../payments/stripe-proxy";
@@ -1005,6 +1005,14 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     // addresses stays refused (outboundBlockReason)
     const read = platformRead(request.url, request.method);
     const blocked = read ? null : platformRead(request.url, "GET") ? "only GET and HEAD requests reach OpenPolsia's own addresses" : outboundBlockReason(request.url);
+    // The phone app asks for a token to call in the browser (phone-browser.ts):
+    // whose app asks is what this sandbox was started with, never its word
+    if (blocked && props.companyId && props.app && request.url.endsWith("/_browser")) {
+      const full = props.tier === "paid" ? await this.takeFetch(props) : FREE_OUTBOUND_BLOCKED;
+      const res = full ? Response.json({ error: full }, { status: 429 }) : await (await late()).browserToken(request, this.env, props);
+      log(`phone:${res.status}`);
+      return res;
+    }
     if (blocked) {
       // The phone app asks if an AI could take a call (phone-ai.ts aiReady)
       if (request.url.includes("/_ai/ready")) return (await late()).aiReady(request.url, this.env, props);

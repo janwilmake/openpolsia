@@ -78,6 +78,8 @@ import phoneRecordings from "../../skills/add-phone/template-recordings.md";
 import phoneTexts from "../../skills/add-phone/template-texts.md";
 import phoneAi from "../../skills/add-phone/ai.md";
 import phoneAiApp from "../../skills/add-phone/template-ai.md";
+import phoneBrowser from "../../skills/add-phone/template-browser.md";
+import phoneBrowserPage from "../../skills/add-phone/template-browser-page.md";
 import supportSkill from "../../skills/add-support/SKILL.md";
 import supportTemplate from "../../skills/add-support/template.md";
 import booksSkill from "../../skills/bookkeeping/SKILL.md";
@@ -124,7 +126,7 @@ export const SKILL_SOURCES: Record<SkillName, Record<string, string>> = {
   launch: { "SKILL.md": launchSkill, "payments.md": launchPayments, "invoices.md": launchInvoices, "legal.md": launchLegal, "launch-day.md": launchDay, "local-orders.md": launchLocalOrders, "downloads.md": launchDownloads, "shop.md": launchShop, "shop-app.md": launchShopApp },
   "add-booking": { "SKILL.md": bookingSkill, "template.md": bookingTemplate, "template-server.md": bookingServer, "template-lib.md": bookingLib },
   "add-meetings": { "SKILL.md": meetingsSkill, "template.md": meetingsTemplate, "template-server.md": meetingsServer },
-  "add-phone": { "SKILL.md": phoneSkill, "template.md": phoneTemplate, "template-recordings.md": phoneRecordings, "template-log.md": phoneLog, "template-texts.md": phoneTexts, "ai.md": phoneAi, "template-ai.md": phoneAiApp },
+  "add-phone": { "SKILL.md": phoneSkill, "template.md": phoneTemplate, "template-recordings.md": phoneRecordings, "template-log.md": phoneLog, "template-texts.md": phoneTexts, "ai.md": phoneAi, "template-ai.md": phoneAiApp, "template-browser.md": phoneBrowser, "template-browser-page.md": phoneBrowserPage },
   "add-support": { "SKILL.md": supportSkill, "template.md": supportTemplate },
   bookkeeping: { "SKILL.md": booksSkill, "template.md": booksTemplate, "template-app.md": booksTemplateApp },
   "run-ads": { "SKILL.md": adsSkill, "creatives.md": adsCreatives },

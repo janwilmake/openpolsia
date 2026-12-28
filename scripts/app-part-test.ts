@@ -124,7 +124,16 @@ import { build, type Metafile } from "esbuild";
 // 1388: the phone app's emails to the owner or a member have a higher cap
 // (27 Dec 2026, app-mail.ts phoneOwnAddress): it is asked before a send's
 // places are taken, about 1 KB
-const MAX_FIRST_KB = 1388;
+// 1390: a move's last files (27 Dec 2026, files-cron.ts, copy-object.ts,
+// trash.ts): an older version its own copy left there is copied again, and
+// what the old copy deleted late goes, asked of its trash first; 1 KB
+// 1392: an object's mark that nothing ran in it since a move checked it
+// (app-host.ts rest, rested, start: the AppHost itself), 2 KB
+// 1393: what a company sold on the founder's own Stripe account follows a move
+// (27 Dec 2026, stripe-sharing.ts): each event and each live answer there
+// looks up whose it is now, in the open webhook and proxy, about 2.5 KB; the
+// move's own part (stripe-move.ts) isn't in it
+const MAX_FIRST_KB = 1393;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 // 381: App Provenance's second review (21 Dec 2026): the app's Link parsed
@@ -155,7 +164,9 @@ const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "a
 // 403: the usage metric of a company's own computer (25 Dec 2026, usage.ts
 // computer_ms: its name and price in the list the door counts from); the
 // door was at 401.998
-const MAX_DOOR_KB = 403;
+// 404: an object at rest for a move (27 Dec 2026, app-host.ts rest), 1 KB
+// 406: ... and that mark is this release's only, and goes with its alarm
+const MAX_DOOR_KB = 406;
 
 const options = {
   bundle: true,

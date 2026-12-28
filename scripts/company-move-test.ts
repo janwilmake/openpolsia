@@ -41,14 +41,18 @@
 // during the move.
 import { MoveInSteps, MoveOutSteps } from "../src/capabilities/hosting/app-move-steps";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { thereForMove } from "../src/capabilities/files/copy-object";
+import { fileIndex } from "../src/capabilities/files/file-index";
 import { readFileSync, readdirSync } from "node:fs";
+import { setFlagsFromString } from "node:v8";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fakeCompany } from "./app-fakes";
 // The second part first: its modules load in the order the worker needs
 import "../src/late-part";
 import { MOVE_LIMITS, MoveOut } from "../src/capabilities/hosting/app-move";
-import { MOVE_JOB_LIMITS, MOVE_JOB_TRIED_RETRIES, checksAhead, freezeMovedAlarm, moveJobMinutesLeft, moveGroupStatus, moveJobTick, moveJobView, passingError, readOnlyMsOf, readOnlyOpen } from "../src/capabilities/hosting/app-move-job";
+import { MOVE_JOB_LIMITS, MOVE_JOB_TRIED_RETRIES, checksAhead, freezeMovedAlarm, moveJobEstimate, moveJobMinutesLeft, moveGroupStatus, moveJobTick, moveJobView, passingError, readOnlyMsOf, readOnlyOpen } from "../src/capabilities/hosting/app-move-job";
 import { MOVE_EXPORT_OP, OP_HEADER } from "../src/capabilities/hosting/runtime-api";
 import { runMoveTool, MOVE_SWITCH } from "../src/mcp/mcp-move";
 import { applyHits, ensureAnalytics } from "../src/capabilities/analytics/analytics";
@@ -75,6 +79,9 @@ import { FREEZE_LIMITS } from "../src/capabilities/hosting/app-host";
 import { resetCompanyRegions } from "../src/platform/company-region";
 import { open as openSealed } from "../src/platform/secrets";
 
+// So many worlds' regexes, compiled, fill V8's code space on an arm Mac (an
+// "out of memory" with the heap half empty): read them instead
+if (process.arch === "arm64") setFlagsFromString("--regexp-interpret-all");
 const ROOT = process.env.OP_ROOT || process.cwd();
 // No wait for the edge's host cache after a domain switch here
 MOVE_SWITCH.waitMs = 0;
@@ -93,12 +100,15 @@ const frozenHosts = (c: any) =>
   }).length;
 let passed = 0;
 let failed = 0;
+/** "late": the tests from here on run in a process of their own too
+ *  (company-move-late-test.ts), for the same reason */
+let part = "";
 // (OP_ONLY=<regex>: only those, while writing one)
 async function test(name: string, fn: () => unknown | Promise<unknown>) {
   if (process.env.OP_ONLY && !new RegExp(process.env.OP_ONLY).test(name)) return;
   // The one with 11 apps in a process of its own (company-move-many-test.ts): each start of
   // an app imports its code again (app-fakes.ts), and Node has room for so much compiled code
-  if (name.startsWith("payments with 11 apps") !== (process.env.OP_PART === "many")) return;
+  if ((name.startsWith("payments with 11 apps") ? "many" : part) !== (process.env.OP_PART ?? "")) return;
   try {
     await fn();
     passed++;
@@ -142,22 +152,27 @@ function fakeD1(db: DatabaseSync) {
   return { prepare: (sql: string) => stmt(sql), batch, exec: async (q: string) => db.exec(q) } as unknown as D1Database;
 }
 
+const md5 = (b: Uint8Array) => createHash("md5").update(b).digest("hex");
 function memoryR2() {
-  const objects = new Map<string, { bytes: Uint8Array; contentType?: string; uploaded: Date }>();
-  const meta = (key: string, o: { bytes: Uint8Array; contentType?: string; uploaded: Date }) => ({
+  const objects = new Map<string, { bytes: Uint8Array; contentType?: string; uploaded: Date; custom?: Record<string, string> }>();
+  const meta = (key: string, o: { bytes: Uint8Array; contentType?: string; uploaded: Date; custom?: Record<string, string> }) => ({
     key,
     size: o.bytes.byteLength,
     uploaded: o.uploaded,
-    etag: String(o.bytes.byteLength),
-    httpEtag: `"${o.bytes.byteLength}"`,
+    etag: md5(o.bytes),
+    httpEtag: `"${md5(o.bytes)}"`,
     version: "v",
     httpMetadata: { contentType: o.contentType },
-    customMetadata: {},
+    customMetadata: { ...o.custom },
     writeHttpMetadata: (h: Headers) => o.contentType && h.set("content-type", o.contentType)
   });
-  let tick = 0;
+  // (each write later than the one before, never ahead of the clock by more than its own ms)
+  let last = 0;
+  /** Runs between a put's body being read and stored */
+  const hooks: { put?: (key: string) => Promise<void> } = {};
   return {
     objects,
+    hooks,
     async head(key: string) {
       const o = objects.get(key);
       return o ? meta(key, o) : null;
@@ -168,9 +183,16 @@ function memoryR2() {
       const bytes = o.bytes.slice();
       return { ...meta(key, o), body: new Response(bytes).body, text: async () => new TextDecoder().decode(bytes), arrayBuffer: async () => bytes.buffer };
     },
-    async put(key: string, value: any, opts?: { httpMetadata?: { contentType?: string } }) {
+    async put(key: string, value: any, opts?: { httpMetadata?: { contentType?: string }; customMetadata?: Record<string, string>; onlyIf?: Headers | { etagMatches?: string } }) {
       const bytes = value instanceof Uint8Array ? value.slice() : typeof value === "string" ? new TextEncoder().encode(value) : new Uint8Array(await new Response(value).arrayBuffer());
-      objects.set(key, { bytes, contentType: opts?.httpMetadata?.contentType, uploaded: new Date(Date.now() + ++tick) });
+      await hooks.put?.(key);
+      const there = objects.get(key);
+      const only = opts?.onlyIf;
+      if (only instanceof Headers ? only.get("if-none-match") === "*" && there : only?.etagMatches && (!there || md5(there.bytes) !== only.etagMatches)) return null;
+      // (never the same ms twice, and never ahead of the clock)
+      while (Date.now() <= last);
+      last = Date.now();
+      objects.set(key, { bytes, contentType: opts?.httpMetadata?.contentType, custom: opts?.customMetadata, uploaded: new Date(last) });
       return meta(key, objects.get(key)!);
     },
     async list(o: { prefix?: string; cursor?: string; startAfter?: string; limit?: number; delimiter?: string } = {}) {
@@ -1790,6 +1812,7 @@ export class App extends DurableObject {
         await this.ctx.storage.setAlarm(Number(url.searchParams.get("at")));
         return Response.json({ ok: true });
       }
+      if (url.pathname === "/delalarm") { await this.ctx.storage.deleteAlarm(); return Response.json({ ok: true }); }
       if (url.pathname === "/getalarm") return Response.json({ at: await this.ctx.storage.getAlarm() });
       if (url.pathname === "/mk" || url.pathname === "/tables" || url.pathname === "/hold") {
         const r = await this.env.OBJECTS.Item.get("i" + url.searchParams.get("k")).fetch("https://x" + url.pathname);
@@ -1923,7 +1946,7 @@ async function runJob(w: ReturnType<typeof world>, o: { max?: number; stop?: (ph
 
 function fastJobs() {
   const keep = { ...MOVE_JOB_LIMITS, pageBytes: MOVE_LIMITS.pageBytes };
-  Object.assign(MOVE_JOB_LIMITS, { gapMs: 0, settleMs: 0, socketLagMs: 0, bytesPerSecond: 1e12, objectsPerSecond: 1e9, filesPerSecond: 1e9, tryMs: 0, stepCalls: 60, filesPage: 1 });
+  Object.assign(MOVE_JOB_LIMITS, { gapMs: 0, settleMs: 0, socketLagMs: 0, bytesPerSecond: 1e12, objectsPerSecond: 1e9, filesPerSecond: 1e9, tryMs: 0, stepCalls: 60, filesPage: 1, restOver: 1e9 });
   // A page of an object's export at its smallest (10 KB): App "main" is many pages
   MOVE_LIMITS.pageBytes = 10_000;
   return () => {
@@ -3309,6 +3332,926 @@ await test("a background move: its files have a limit of their own, not the obje
     w.cleanup();
   }
 });
+
+// ----- Files deleted or overwritten late in a move (review of #1033) -----
+part = "late";
+
+const FA = "c1/apps/big/production/f/";
+const FB = "c2/apps/big/production/f/";
+const textOf = (w: ReturnType<typeof world>, key: string) => {
+  const o = w.r2.objects.get(key);
+  return o ? new TextDecoder().decode(o.bytes) : null;
+};
+/** smallJobTest with files a, b and c, the move begun */
+const lateFiles = (name: string, fn: (w: ReturnType<typeof world>) => Promise<void>) =>
+  smallJobTest(name, async (w) => {
+    for (const t of ["a", "b", "c"]) assert.deepEqual((await w.req("c1", "big", `/file?t=${t}`)).json, { ok: true });
+    // (the bucket's clock runs a few ms ahead here; the freeze takes longer than that)
+    w.stubs.set("outFreezeSome", async (id, a) => (await new Promise((r) => setTimeout(r, 20)), realStep(w, id, "outFreezeSome", a)));
+    await fn(w);
+  });
+const begin = async (w: ReturnType<typeof world>) => {
+  const out = await w.move({ name: "big" });
+  assert.equal(out.error, false, out.text);
+};
+
+for (const when of ["filesPage", "outFreezeSome", "outFinish"])
+  await lateFiles(`a file the app deletes after the prune (at ${when}) doesn't come back in the new company; what stays, stays`, async (w) => {
+    await begin(w);
+    let pruned = false;
+    let done = false;
+    w.stubs.set("filesPrune", async (id, a) => ((pruned = true), realStep(w, id, "filesPrune", a)));
+    w.stubs.set(when, async (id, a) => {
+      if (pruned && !done) {
+        done = true;
+        await w.r2.delete(FA + "b.txt");
+      }
+      return realStep(w, id, when, a);
+    });
+    const { job } = await runJob(w);
+    assert.ok(done);
+    assert.equal(job.status, "done", job.last_error);
+    assert.equal(textOf(w, FB + "b.txt"), null, "gone there too");
+    assert.equal(textOf(w, FB + "a.txt"), "file a");
+    assert.equal(textOf(w, FB + "c.txt"), "file c");
+    assert.equal(JSON.parse(job.result).warnings, undefined);
+  });
+
+await lateFiles("after the switch the prune leaves the new copy's own files alone, new or written over one of the move's, and one written while it looks", async (w) => {
+  await begin(w);
+  let live = false;
+  w.stubs.set("inDone", async (id, a) => {
+    // The new copy writes at once, the old one's last deletes
+    live = true;
+    await w.r2.put(FB + "own.txt", "its own");
+    // (one it copied or renamed itself has a mark too)
+    await w.r2.put(FB + "renamed.txt", "its own too", { customMetadata: { copyof: "x" } });
+    await w.r2.put(FB + "b.txt", "its b", { customMetadata: { copyof: "x" } });
+    for (const k of ["a", "c"]) await w.r2.delete(`${FA}${k}.txt`);
+    return realStep(w, id, "inDone", a);
+  });
+  w.stubs.set("filesGone", async (id, a) => {
+    // c: written there between the look and the delete
+    if (a.keys) await w.r2.put(FB + "c.txt", "its c");
+    return realStep(w, id, "filesGone", a);
+  });
+  const { job } = await runJob(w);
+  assert.ok(live);
+  assert.equal(job.status, "done", job.last_error);
+  assert.deepEqual(["a", "b", "c", "own", "renamed"].map((k) => textOf(w, `${FB}${k}.txt`)), [null, "its b", "its c", "its own", "its own too"]);
+  // Without a move's mark it isn't the move's, whatever the clocks say
+  const at = (iso: string, custom = {}) => ({ size: 1, etag: iso, uploaded: new Date(iso), customMetadata: custom }) as unknown as R2Object;
+  const [old, there] = ["2026-12-27T10:00:00Z", "2026-12-27T10:00:01Z"];
+  const before = "2026-12-27T10:00:02Z";
+  assert.equal(thereForMove(at(there), at(old), before), true);
+  assert.equal(thereForMove(at(there, { copyof: "x" }), at(old), before), false);
+  // Before the switch: the move's older version goes, a newer one of somebody's stays, an older one goes
+  assert.equal(thereForMove(at(there, { copyof: "x" }), at(old)), false);
+  assert.equal(thereForMove(at(there, { copyof: old }), at(old)), true);
+  assert.equal(thereForMove(at(there), at(old)), true);
+  assert.equal(thereForMove(at(old), at(there)), false);
+});
+
+for (const how of ["purged", "purging", "purge failed half-way", "the target runs the version before"])
+  await lateFiles(`the prune after the switch deletes nothing when the old copy may not be whole: ${how}`, async (w) => {
+    await begin(w);
+    const sql = w.companies.c1.sql;
+    let end: (() => void) | null = null;
+    w.stubs.set("filesGone", async (id, a) => {
+      if (how === "the target runs the version before") return { error: "Unknown step filesGone" };
+      const trash = [...sql.exec("SELECT id FROM trash WHERE kind = 'app'")][0] as any;
+      if (!a.keys && trash && !end) {
+        const files = async () => { for (const k of ["a", "b", "c"]) await w.r2.delete(`${FA}${k}.txt`); };
+        const t = new CompanyTrash(sql, { app: { restore: async () => ({ error: "no" }), purge: async () => {
+          await files();
+          if (how === "purging") await new Promise<void>((r) => (end = r));
+          if (how === "purge failed half-way") throw new Error("half (test)");
+        } } } as any);
+        const p = t.purge(trash.id);
+        end ??= () => {};
+        if (how !== "purging") await p;
+        else await new Promise((r) => setTimeout(r, 5));
+      }
+      return realStep(w, id, "filesGone", a);
+    });
+    const { job } = await runJob(w);
+    (end as (() => void) | null)?.();
+    assert.equal(job.status, "done", job.last_error);
+    assert.deepEqual(["a", "b", "c"].map((k) => textOf(w, `${FB}${k}.txt`)), ["file a", "file b", "file c"], "all still there");
+    assert.match(JSON.stringify(JSON.parse(job.result).warnings), /deleted in the move's last minutes may still be there/);
+  });
+
+for (const last of ["before the switch", "in the last pass before the freeze"])
+  await lateFiles(`a file overwritten while its copy is on its way (${last}) isn't left old there; the new copy's own write is never replaced`, async (w) => {
+    await begin(w);
+    let short = false;
+    let n = 0;
+    w.stubs.set("filesPage", async (id, a) => ((short = !!a.since), realStep(w, id, "filesPage", a)));
+    if (last !== "before the switch") {
+      // b is written again after the full pass: the short pass copies it
+      let once = false;
+      w.stubs.set("filesPrune", async (id, a) => {
+        if (!once) {
+          once = true;
+          assert.deepEqual((await w.req("c1", "big", "/file?t=b")).json, { ok: true });
+          // (the short pass takes what was written before its own ms)
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        return realStep(w, id, "filesPrune", a);
+      });
+    }
+    w.r2.hooks.put = async (key) => {
+      if (key === FB + "b.txt" && !n && (last === "before the switch" || short)) {
+        n++;
+        // The app writes it while the old bytes are on their way
+        await w.r2.put(FA + "b.txt", "newer");
+      }
+    };
+    w.stubs.set("inDone", async (id, a) => {
+      await w.r2.put(FB + "a.txt", "its own a");
+      return realStep(w, id, "inDone", a);
+    });
+    const { job } = await runJob(w);
+    assert.equal(n, 1);
+    assert.equal(job.status, "done", job.last_error);
+    assert.equal(textOf(w, FB + "b.txt"), "newer");
+    assert.equal(textOf(w, FB + "a.txt"), "its own a");
+  });
+
+await test("a move within the call: a file deleted or overwritten while it copies is so in the new company too", async () => {
+  const w = world();
+  const objects = MOVE_LIMITS.objects;
+  try {
+    await smallApp(w);
+    // (small enough for the call)
+    MOVE_LIMITS.objects = 100;
+    for (const t of ["a", "b", "c", "d"]) assert.deepEqual((await w.req("c1", "big", `/file?t=${t}`)).json, { ok: true });
+    let [b, d] = [0, 0];
+    w.stubs.set("outFreeze", async (id, a) => (await w.r2.delete(FA + "a.txt"), await fileIndex(w.env as any, "c1").forget([FA + "a.txt"]), realStep(w, id, "outFreeze", a)));
+    w.stubs.set("inEnable", async (id, a) => {
+      // The old copy's last write; the new copy's own
+      await w.r2.put(FA + "c.txt", "last");
+      return realStep(w, id, "inEnable", a);
+    });
+    // (never in the ms of the copy before it)
+    w.stubs.set("filesPrune", async (id, a) => (await new Promise((r) => setTimeout(r, 20)), realStep(w, id, "filesPrune", a)));
+    w.r2.hooks.put = async (key) => {
+      if (key === FB + "b.txt" && !b++) await w.r2.put(FA + "b.txt", "newer");
+      // d: overwritten in its own first copy, and again in the read-only pass
+      if (key === FB + "d.txt" && d++ < 2) {
+        await w.r2.put(FA + "d.txt", `newer ${d}`);
+      }
+    };
+    const out = await w.move({ name: "big" });
+    assert.equal(out.error, false, out.text);
+    assert.equal(out.body.moved, true);
+    assert.deepEqual(["a", "b", "c", "d"].map((k) => textOf(w, `${FB}${k}.txt`)), [null, "newer", "last", "newer 2"]);
+  } finally {
+    MOVE_LIMITS.objects = objects;
+    w.cleanup();
+  }
+});
+
+await lateFiles("after the switch: a file of the move's that the new copy writes while the newer version is on its way stays the new copy's", async (w) => {
+  await begin(w);
+  let live = false;
+  w.stubs.set("inDone", async (id, a) => {
+    live = true;
+    // The old copy's very last write
+    await w.r2.put(FA + "b.txt", "late");
+    return realStep(w, id, "inDone", a);
+  });
+  let n = 0;
+  w.r2.hooks.put = async (key) => {
+    if (live && key === FB + "b.txt" && !n++) await w.r2.put(FB + "b.txt", "its own");
+  };
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.ok(n >= 1);
+  assert.equal(textOf(w, FB + "b.txt"), "its own");
+});
+
+await lateFiles("the prune after the switch: a file the new copy writes while the old company is asked about it stays", async (w) => {
+  await begin(w);
+  w.stubs.set("inDone", async (id, a) => {
+    for (const k of ["a", "b"]) await w.r2.delete(`${FA}${k}.txt`);
+    return realStep(w, id, "inDone", a);
+  });
+  let n = 0;
+  let deleting = false;
+  const head = w.r2.head.bind(w.r2);
+  w.r2.head = async (k: string) => {
+    const r = await head(k);
+    if (deleting && k === FA + "b.txt" && !n++) await w.r2.put(FB + "b.txt", "its own b");
+    return r;
+  };
+  w.stubs.set("filesGone", async (id, a) => {
+    deleting = !!a.keys;
+    try {
+      return await realStep(w, id, "filesGone", a);
+    } finally {
+      deleting = false;
+    }
+  });
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.equal(n, 1);
+  assert.deepEqual(["a", "b", "c"].map((k) => textOf(w, `${FB}${k}.txt`)), [null, "its own b", "file c"]);
+  assert.deepEqual((await fileIndex(w.env as any, "c2").rows([FB + "a.txt", FB + "c.txt"])).map((r) => r.key), [FB + "c.txt"]);
+});
+
+for (const when of ["the first pass", "a later pass", "a later pass's copy", "after the switch"])
+  await lateFiles(`an image saved in the new company's app folder during ${when} isn't written over; one the old app changed meanwhile comes along`, async (w) => {
+    const [A, B] = ["c1/files/apps/big/", "c2/files/apps/big/"];
+    for (const k of ["logo", "photo"]) await w.r2.put(`${A}${k}.png`, `old ${k}`);
+    await begin(w);
+    let n = 0;
+    const save = async () => {
+      if (n++) return;
+      await new Promise((r) => setTimeout(r, 20));
+      if (when === "a later pass" || when === "a later pass's copy") await w.r2.put(A + "photo.png", "newer photo");
+      await w.r2.put(B + "logo.png", "their new logo");
+    };
+    let later = false;
+    w.stubs.set("filesPage", async (id, a) => {
+      later = !!a.onlyChanged && !a.before;
+      if (when === "the first pass" ? !a.onlyChanged : when === "a later pass" ? later : when === "after the switch" && a.before) await save();
+      return realStep(w, id, "filesPage", a);
+    });
+    if (when === "a later pass's copy") {
+      // The old one changed too, so it is on its way when they save theirs
+      w.stubs.set("filesPrune", async (id, a) => realStep(w, id, "filesPrune", a));
+      w.r2.hooks.put = async (key) => {
+        if (later && key === B + "logo.png") await save();
+      };
+      const page = w.stubs.get("filesPage")!;
+      let first = true;
+      w.stubs.set("filesPage", async (id, a) => {
+        if (first && a.onlyChanged) {
+          first = false;
+          await new Promise((r) => setTimeout(r, 20));
+          await w.r2.put(A + "logo.png", "old logo 2");
+        }
+        return page(id, a);
+      });
+    }
+    const { job } = await runJob(w);
+    assert.equal(job.status, "done", job.last_error);
+    assert.ok(n >= 1);
+    assert.equal(textOf(w, B + "logo.png"), "their new logo");
+    assert.equal(textOf(w, B + "photo.png"), textOf(w, A + "photo.png") ?? (when.startsWith("a later") ? "newer photo" : "old photo"));
+  });
+
+await lateFiles("after the switch: what the new copy wrote stays, also when a request still running in the old app writes the same file later", async (w) => {
+  await begin(w);
+  w.stubs.set("inDone", async (id, a) => {
+    await w.r2.put(FB + "b.txt", "its own b");
+    await new Promise((r) => setTimeout(r, 20));
+    for (const k of ["a", "b"]) await w.r2.put(`${FA}${k}.txt`, `late ${k}`);
+    return realStep(w, id, "inDone", a);
+  });
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.deepEqual(["a", "b", "c"].map((k) => textOf(w, `${FB}${k}.txt`)), ["late a", "its own b", "file c"]);
+});
+
+for (const when of ["inEnable", "outFinish", "purged"])
+  await test(`a move within the call: a file deleted at its switch ${when === "purged" ? "is left, with a warning, when the old copy may not be whole" : `(${when}) doesn't come back`}`, async () => {
+    const w = world();
+    const objects = MOVE_LIMITS.objects;
+    try {
+      await smallApp(w);
+      MOVE_LIMITS.objects = 100;
+      for (const t of ["a", "b"]) assert.deepEqual((await w.req("c1", "big", `/file?t=${t}`)).json, { ok: true });
+      const at = when === "purged" ? "inEnable" : when;
+      w.stubs.set(at, async (id, a) => (await new Promise((r) => setTimeout(r, 20)), await w.r2.delete(FA + "a.txt"), realStep(w, id, at, a)));
+      if (when === "purged") w.stubs.set("outWhole", async () => ({ whole: false }));
+      const out = await w.move({ name: "big" });
+      assert.equal(out.body.moved, true, out.text);
+      assert.deepEqual(["a", "b"].map((k) => textOf(w, `${FB}${k}.txt`)), [when === "purged" ? "file a" : null, "file b"]);
+      assert.equal(/last minutes/.test(JSON.stringify(out.body.warnings ?? [])), when === "purged");
+    } finally {
+      MOVE_LIMITS.objects = objects;
+      w.cleanup();
+    }
+  });
+
+for (const [errors, what] of [[2, "two errors"], [1000, "only errors"]] as const)
+  for (const inCall of [false, true])
+    await lateFiles(`a file the old app renames at the switch, then ${what} in the last pass (${inCall ? "within the call" : "background"}): there under one of its names, a warning when it isn't the new one`, async (w) => {
+      const objects = MOVE_LIMITS.objects;
+      const wait = MOVE_JOB_LIMITS.checkWaitMs;
+      MOVE_JOB_LIMITS.checkWaitMs = 1;
+      if (inCall) MOVE_LIMITS.objects = 100;
+      try {
+        let switched = false;
+        let n = 0;
+        w.stubs.set("outFinish", async (id, a) => {
+          await w.r2.put(FA + "a-new.txt", "file a");
+          await w.r2.delete(FA + "a.txt");
+          const r = await realStep(w, id, "outFinish", a);
+          switched = true;
+          return r;
+        });
+        w.stubs.set("filesPage", async (id, a) => (switched && n++ < errors ? { error: "R2 is away (test)" } : realStep(w, id, "filesPage", a)));
+        const out = await w.move({ name: "big" });
+        assert.equal(out.error, false, out.text);
+        let result = out.body;
+        if (!inCall) {
+          const { job } = await runJob(w);
+          assert.equal(job.status, "done", job.last_error);
+          result = JSON.parse(job.result);
+        } else assert.equal(out.body.moved, true);
+        const lost = errors > 2;
+        assert.deepEqual(["a", "a-new"].map((k) => textOf(w, `${FB}${k}.txt`)), lost ? ["file a", null] : [null, "file a"]);
+        assert.equal((result.warnings ?? []).length, lost ? 2 : 0, JSON.stringify(result.warnings));
+      } finally {
+        MOVE_LIMITS.objects = objects;
+        MOVE_JOB_LIMITS.checkWaitMs = wait;
+      }
+    });
+
+await lateFiles("the prune after the switch goes on after an error that passes, and leaves the row of a write under way", async (w) => {
+  await begin(w);
+  const wait = MOVE_JOB_LIMITS.checkWaitMs;
+  MOVE_JOB_LIMITS.checkWaitMs = 1;
+  try {
+    const index = fileIndex(w.env as any, "c2");
+    const n: Record<string, number> = {};
+    w.stubs.set("inDone", async (id, a) => (await w.r2.delete(FA + "a.txt"), await w.r2.delete(FA + "b.txt"), realStep(w, id, "inDone", a)));
+    w.stubs.set("outWhole", async (id, a) => ((n.whole = (n.whole || 0) + 1) === 1 ? { error: "Network connection lost." } : realStep(w, id, "outWhole", a)));
+    w.stubs.set("filesGone", async (id, a) => {
+      const k = a.keys ? "keys" : "page";
+      if ((n[k] = (n[k] || 0) + 1) === 1) return { error: "Network connection lost." };
+      if (!a.keys) return realStep(w, id, "filesGone", a);
+      // The new app writes b: its row is there, its file only after the delete
+      await index.put([{ key: FB + "b.txt", size: 5, ver: "own" }]);
+      const r = await realStep(w, id, "filesGone", a);
+      await w.r2.put(FB + "b.txt", "own b");
+      return r;
+    });
+    const { job } = await runJob(w);
+    assert.equal(job.status, "done", job.last_error);
+    assert.equal(JSON.parse(job.result).warnings, undefined);
+    assert.deepEqual(["a", "b", "c"].map((k) => textOf(w, `${FB}${k}.txt`)), [null, "own b", "file c"]);
+    assert.deepEqual((await index.rows([FB + "a.txt", FB + "b.txt"])).map((r) => [r.key, r.ver]), [[FB + "b.txt", "own"]]);
+  } finally {
+    MOVE_JOB_LIMITS.checkWaitMs = wait;
+  }
+});
+
+await lateFiles("a file somebody uploads into the app's files in the new company during the move isn't written over", async (w) => {
+  await begin(w);
+  let n = 0;
+  w.stubs.set("filesPage", async (id, a) => {
+    if (a.onlyChanged && !n++) {
+      await new Promise((r) => setTimeout(r, 20));
+      await w.r2.put(FB + "b.txt", "uploaded b");
+    }
+    return realStep(w, id, "filesPage", a);
+  });
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.deepEqual(["a", "b"].map((k) => textOf(w, `${FB}${k}.txt`)), ["file a", "uploaded b"]);
+});
+
+// ----- Many objects: those not in use are at rest before the freeze (settleSome, AppHost.rest) -----
+
+/** A small background move that puts its objects at rest; fromC1: what its
+ *  steps in the old company got */
+async function restTest(name: string, fn: (w: ReturnType<typeof world>, x: { got: { step: string; a: any }[]; rows: () => any[]; items: (n: number, id?: string) => Promise<any> }) => Promise<void>) {
+  await smallJobTest(name, async (w) => {
+    // (a step does one thing: the test stops between any two)
+    Object.assign(MOVE_JOB_LIMITS, { restOver: 2, stepCalls: 1 });
+    w.env.BIG_MOVES = "c1";
+    const got: { step: string; a: any }[] = [];
+    for (const step of ["outFreezeSome", "outSettleSome", "outRested", "outObject"])
+      w.stubs.set(step, async (id, a) => {
+        got.push({ step, a });
+        return realStep(w, id, step, a);
+      });
+    const rows = () => [...w.companies.c1.sql.exec("SELECT * FROM app_move_job_object ORDER BY cls, name")] as any[];
+    const items = async (n: number, id = "c2") => (await w.req(id, "big", `/all?n=${n}`)).json.items;
+    await fn(w, { got, rows, items });
+  });
+}
+const start = async (w: ReturnType<typeof world>) => {
+  const out = await w.move({ name: "big" });
+  assert.equal(out.error, false, out.text);
+};
+
+await restTest("many objects: those not in use are checked before the freeze, while the app runs; in the freeze one short call each, nothing read again; every object the same there, the switch still only at the end", async (w, { got, rows, items }) => {
+  await start(w);
+  let wrote = false;
+  let atFreeze = -1;
+  const { job, phases } = await runJob(w, {
+    between: async (phase) => {
+      if (phase === "rest" || (phase === "freeze" && !wrote)) {
+        if (!wrote) assert.deepEqual((await w.req("c1", "big", "/item?k=1&t=while")).json, { ok: true }, "it writes while they are put at rest");
+        wrote = true;
+      }
+      if (phase === "freeze" && atFreeze < 0) atFreeze = got.length;
+    }
+  });
+  assert.equal(job.status, "done", job.last_error);
+  assert.ok(got.some((x) => x.step === "outSettleSome"), phases.join(" "));
+  const inFreeze = got.slice(got.findIndex((x) => x.step === "outFreezeSome"));
+  const rested = inFreeze.filter((x) => x.step === "outFreezeSome" && x.a.rest).flatMap((x) => x.a.objects.map((o: any) => o.name));
+  assert.ok(rested.includes("i0") && rested.includes("i3"), rested.join());
+  const read = inFreeze.filter((x) => x.step === "outObject" && x.a.op !== "unmark").map((x) => x.a.object.name);
+  for (const k of ["i0", "i2", "i3"]) assert.ok(!read.includes(k), `${k} isn't read again: ${read.join()}`);
+  assert.deepEqual(await items(4), [["v0"], ["v1", "while"], ["v2"], ["v3"]]);
+  assert.equal(rows().length, 0);
+});
+
+await restTest("many objects: one written, only read, or made after it was put at rest is checked in the freeze like any other, and nothing is lost", async (w, { rows, items, got }) => {
+  await start(w);
+  await runJob(w, { stop: (phase) => phase === "delta" && rows().some((o) => o.rest) });
+  assert.equal(rows().filter((o) => o.rest).length >= 4, true, JSON.stringify(rows().map((o) => [o.name, o.status, o.rest])));
+  assert.equal(frozenHosts(w.companies.c1), 0, "all of them write again");
+  assert.deepEqual((await w.req("c1", "big", "/item?k=1&t=late")).json, { ok: true });
+  assert.deepEqual((await w.req("c1", "big", "/mk?k=2")).json, { ok: true });
+  assert.deepEqual((await w.req("c1", "big", "/item?k=9&t=new")).json, { ok: true });
+  // i3 only read
+  assert.equal((await w.req("c1", "big", "/tables?k=3")).status, 200);
+  got.length = 0;
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  const read = new Set(got.filter((x) => x.step === "outObject" && x.a.op === "written").map((x) => x.a.object.name));
+  for (const k of ["i1", "i2", "i3", "i9"]) assert.ok(k === "i9" || read.has(k), `${k} was asked again: ${[...read].join()}`);
+  assert.ok(!read.has("i0"), "i0 stayed at rest");
+  assert.deepEqual(await items(4), [["v0"], ["v1", "late"], ["v2"], ["v3"]]);
+  assert.deepEqual((await w.req("c2", "big", "/tables?k=2")).json.tables, ["extra", "row", "sqlite_sequence"]);
+  assert.deepEqual((await items(10))[9], ["new"]);
+});
+
+await restTest("many objects: one started again while read-only (a visitor's read) loses its mark; the last check then asks it in full, and it moves", async (w, { rows, items, got }) => {
+  await start(w);
+  let visited = false;
+  w.stubs.set("outRested", async (id, a) => {
+    if (!visited) {
+      visited = true;
+      assert.equal((await w.req("c1", "big", "/item?k=0&t=no")).status, 500, "read-only");
+      assert.equal((await w.req("c1", "big", "/tables?k=0")).status, 200, "it reads");
+      got.length = 0;
+    }
+    return realStep(w, id, "outRested", a);
+  });
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.ok(got.some((x) => x.step === "outObject" && x.a.op === "written" && x.a.object.name === "i0"), "asked in full: " + JSON.stringify(got.map((x) => [x.step, x.a.op, x.a.object?.name, x.a.objects?.length, x.a.rest?.length])));
+  assert.deepEqual(await items(4), [["v0"], ["v1"], ["v2"], ["v3"]]);
+  assert.equal(rows().length, 0);
+});
+
+for (const step of ["outSettleSome", "outFreezeSome", "outRested", "inRestart"]) {
+  await restTest(`many objects: ${step} cut off after it ran, once: the same step again, and every object is there`, async (w, { items }) => {
+    await start(w);
+    await runJob(w, { stop: (phase) => phase === "prune" || phase === "rest" });
+    let cut = 0;
+    w.stubs.set(step, async (id, a) => {
+      const r = await realStep(w, id, step, a);
+      if (cut++ === 0) throw new Error("the worker restarted (test)");
+      return r;
+    });
+    const { job } = await runJob(w, { between: async () => {} });
+    assert.ok(cut > 1, `${step} was cut off and asked again`);
+    assert.equal(job.status, "done", job.last_error);
+    assert.deepEqual(await items(4), [["v0"], ["v1"], ["v2"], ["v3"]]);
+    assert.equal((await w.req("c2", "big", "/item?k=0&t=x")).json.ok, true);
+  });
+}
+
+await restTest("many objects: stopped in the freeze, it writes again; resumed, what was written meanwhile goes along and those still at rest aren't checked again; cancelled instead, all as before", async (w, { rows, items, got }) => {
+  await start(w);
+  w.failing.set("inUndoSwitch", 1000);
+  const { job } = await runJob(w);
+  assert.equal(job.status, "paused", job.last_error);
+  assert.equal(frozenHosts(w.companies.c1), 0);
+  assert.ok(w.companies.c1.apps.list("acme").some((a: any) => a.name === "big"), "still here");
+  assert.deepEqual((await w.req("c1", "big", "/item?k=2&t=paused")).json, { ok: true });
+  assert.ok(rows().filter((o) => o.rest).length >= 4, JSON.stringify([rows().map((o) => [o.name, o.status, o.rest]), got.slice(-30).map((x) => [x.step, x.a.op, x.a.object?.name, x.a.objects?.length, x.a.rest?.length])]));
+  w.failing.clear();
+  got.length = 0;
+  assert.equal((await w.move({ name: "big" })).body.resumed, true);
+  await runJob(w, { stop: (phase) => phase === "final" });
+  const settled = got.filter((x) => x.step === "outSettleSome").flatMap((x) => x.a.objects.map((o: any) => o.name));
+  assert.ok(settled.includes("i2") && !settled.includes("i0") && !settled.includes("i3"), `put at rest again: ${settled.join()}; ${JSON.stringify(rows().map((o) => [o.name, o.status, o.rest]))}; ${got.map((x) => x.step + ":" + (x.a.op ?? "") + ":" + (x.a.object?.name ?? "")).join(" ")}`);
+  // Cancelled now: writes work, nothing left there
+  assert.equal((await w.move({ name: "big", cancel: true })).body.status, "cancelling");
+  assert.equal((await runJob(w)).job.status, "cancelled");
+  assert.equal(frozenHosts(w.companies.c1), 0);
+  assert.equal([...w.companies.c2.sql.exec("SELECT 1 FROM app WHERE name = 'big'")].length, 0);
+  assert.deepEqual((await w.req("c1", "big", "/item?k=0&t=after")).json, { ok: true });
+  // And from the start again: the marks of the move before mean nothing to this one
+  await start(w);
+  const end = await runJob(w);
+  assert.equal(end.job.status, "done", end.job.last_error);
+  assert.deepEqual(await items(4), [["v0", "after"], ["v1"], ["v2", "paused"], ["v3"]]);
+});
+
+await restTest("many objects: one busy with a request isn't stopped for it, nor put at rest", async (w, { rows }) => {
+  await start(w);
+  (globalThis as any).__testHolds = [];
+  await runJob(w, { stop: (phase) => phase === "prune" || phase === "rest" });
+  const held = w.req("c1", "big", "/hold?k=3");
+  for (let i = 0; i < 200 && !(globalThis as any).__testHolds.length; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal((globalThis as any).__testHolds.length, 1);
+  await runJob(w, { stop: (phase) => phase === "delta" || phase === "freeze" });
+  const at = (n: string) => rows().find((o) => o.name === n);
+  assert.equal(at("i3").rest, 0, "busy: left for the freeze");
+  assert.equal(at("i0").rest, 1);
+  for (const r of holds().splice(0)) r();
+  assert.deepEqual((await held).json, { ok: true }, "its request ended as usual");
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+});
+
+for (const soon of [false, true])
+  await restTest(`many objects: one with an alarm ${soon ? "due soon isn't put at rest: the freeze has it" : "is put at rest, its alarm set there too"}`, async (w, { rows }) => {
+    const at = soon ? Date.now() + 90_000 : ALARM_AT;
+    assert.deepEqual((await w.req("c1", "big", `/alarm?at=${at}`)).json, { ok: true });
+    await start(w);
+    await runJob(w, { stop: (phase) => phase === "delta" && rows().some((o) => o.rest) });
+    assert.equal(rows().find((o) => o.name === "main").rest, soon ? 0 : 1);
+    const { job } = await runJob(w);
+    assert.equal(job.status, "done", job.last_error);
+    assert.deepEqual((await w.req("c2", "big", "/getalarm")).json, { at });
+  });
+
+await restTest("many objects: too many of them in use at the freeze: it stops, writes work again; at a quieter moment it goes on", async (w, { items, rows }) => {
+  const most = MOVE_LIMITS.jobBusyObjects;
+  try {
+    MOVE_LIMITS.jobBusyObjects = 1;
+    await start(w);
+    await runJob(w, { stop: (phase) => phase === "delta" && rows().every((o) => o.rest) });
+    // Used since they were put at rest: they count
+    for (const k of [0, 1, 2]) assert.deepEqual((await w.req("c1", "big", `/item?k=${k}&t=busy`)).json, { ok: true });
+    const { job } = await runJob(w);
+    assert.equal(job.status, "paused");
+    assert.match(job.last_error, /of its Durable Objects are in use; a move takes at most 1 of those/);
+    assert.equal(frozenHosts(w.companies.c1), 0);
+    assert.deepEqual((await w.req("c1", "big", "/item?k=0&t=more")).json, { ok: true });
+    assert.equal((await w.move({ name: "big" })).body.resumed, true);
+    const end = await runJob(w);
+    assert.equal(end.job.status, "done", end.job.last_error);
+    assert.deepEqual(await items(4), [["v0", "busy", "more"], ["v1", "busy"], ["v2", "busy"], ["v3"]]);
+  } finally {
+    MOVE_LIMITS.jobBusyObjects = most;
+  }
+});
+
+await restTest("many objects: the freeze renewed while they are checked: those at rest stay read-only by one call each", async (w, { got, items }) => {
+  const renewMs = MOVE_JOB_LIMITS.renewMs;
+  try {
+    await start(w);
+    await runJob(w, { stop: (phase) => phase === "final" });
+    got.length = 0;
+    // (as if most of the freeze had passed)
+    const s = () => JSON.parse(([...w.companies.c1.sql.exec("SELECT state FROM app_move_job")][0] as any).state);
+    w.companies.c1.sql.exec("UPDATE app_move_job SET state = ?", JSON.stringify({ ...s(), frozenUntil: Date.now() + renewMs - 1000 }));
+    const { job } = await runJob(w);
+    assert.equal(job.status, "done", job.last_error);
+    const renewed = got.filter((x) => x.step === "outFreezeSome");
+    assert.ok(renewed.some((x) => x.a.rest?.length >= 4), "renewed by their marks");
+    assert.ok(!renewed.some((x) => !x.a.rest && x.a.objects.some((o: any) => o.name === "i0")), "not restarted again");
+    assert.deepEqual(await items(4), [["v0"], ["v1"], ["v2"], ["v3"]]);
+  } finally {
+    MOVE_JOB_LIMITS.renewMs = renewMs;
+  }
+});
+
+await smallJobTest("a background move: a copy of the move's there that isn't of the old app's file as it is now is copied again before the switch; one changed during the copy too; the old company's files all stay until it moved", async (w) => {
+  for (const t of ["a", "b", "c"]) assert.deepEqual((await w.req("c1", "big", `/file?t=${t}`)).json, { ok: true });
+  await start(w);
+  let harmed = false;
+  const { job } = await runJob(w, {
+    between: async (phase) => {
+      if (!harmed && phase === "objects") {
+        harmed = true;
+        await w.r2.put("c2/apps/big/production/f/b.txt", "not this file", { customMetadata: { copyof: "another version" } });
+        await w.r2.put("c1/apps/big/production/f/c.txt", "file c, changed");
+      }
+      if (!["after", "unmark"].includes(phase)) for (const t of ["a", "b", "c"]) assert.ok(w.r2.objects.has(`c1/apps/big/production/f/${t}.txt`), `${t} still here in ${phase}`);
+    }
+  });
+  assert.ok(harmed);
+  assert.equal(job.status, "done", job.last_error);
+  assert.deepEqual((await w.req("c2", "big", "/fget?t=a")).json, { file: "file a" });
+  assert.deepEqual((await w.req("c2", "big", "/fget?t=b")).json, { file: "file b" }, "copied again");
+  assert.deepEqual((await w.req("c2", "big", "/fget?t=c")).json, { file: "file c, changed" });
+});
+
+await smallJobTest("BIG_MOVES: over the proven sizes only for the companies named (from or to) or for all; without it the limits, and a move of many objects, are as before", async (w) => {
+  const keep = { ...MOVE_LIMITS };
+  try {
+    MOVE_JOB_LIMITS.restOver = 2;
+    MOVE_LIMITS.jobObjects = 3;
+    const dry = async (v?: string) => {
+      w.env.BIG_MOVES = v;
+      return w.move({ name: "big", dryRun: true });
+    };
+    for (const v of [undefined, "", " , ", "c3", "true"]) assert.match((await dry(v)).body.error, /at most 3 Durable Objects/, String(v));
+    for (const v of ["on", "c1", " c9, c2 "]) assert.equal((await dry(v)).error, false, v);
+    // The big sizes have an end too
+    MOVE_LIMITS.big = { ...keep.big, jobObjects: 4 };
+    assert.match((await dry("on")).body.error, /at most 4 Durable Objects .* files of 250 GB/);
+    Object.assign(MOVE_LIMITS, keep, { objects: 2 });
+    w.env.BIG_MOVES = "";
+    await start(w);
+    const { job, phases } = await runJob(w);
+    assert.equal(job.status, "done", job.last_error);
+    assert.ok(!phases.includes("rest") && !w.steps.includes("c1:outSettleSome"), phases.join(" "));
+  } finally {
+    Object.assign(MOVE_LIMITS, keep);
+  }
+});
+
+await test("a background move's estimate goes by its files' bytes too, not only by their number", () => {
+  const few = moveJobEstimate({ objects: 0, bytes: 0, files: 25_000 });
+  const large = moveJobEstimate({ objects: 0, bytes: 0, files: 25_000, fileBytes: 108e9 });
+  assert.ok(few < 5 && large >= 45, `${few} and ${large} minutes`);
+});
+
+// (the review of #1033)
+const hostOf = (w: ReturnType<typeof world>, cls: string, name: string, id = "c1") => {
+  const hosts = w.companies[id].hosts as any;
+  const key = [...hosts.hosts.keys()].find((k: string) => k.endsWith(`:production:${cls}:${name}`));
+  return { key, host: hosts.ns.get(key) as any, storage: hosts.storages.get(key) as any };
+};
+const jobState = (w: ReturnType<typeof world>) => JSON.parse(([...w.companies.c1.sql.exec("SELECT state FROM app_move_job")][0] as any).state);
+const alarmAt = async (w: ReturnType<typeof world>, id: string) => (await w.req(id, "big", "/getalarm")).json.at;
+const setAlarmAt = async (w: ReturnType<typeof world>, at: number) => assert.deepEqual((await w.req("c1", "big", `/alarm?at=${at}`)).json, { ok: true });
+
+for (const how of ["deleted", "fired", "deleted, and its object written"])
+  await restTest(`an alarm of an object at rest that is ${how} before the freeze doesn't run again in the new company`, async (w, { rows }) => {
+    await setAlarmAt(w, ALARM_AT);
+    await start(w);
+    await runJob(w, { stop: (phase) => phase === "freeze" });
+    assert.equal(rows().find((o) => o.name === "main").rest, 1);
+    const main = hostOf(w, "App", "main");
+    if (how === "fired") {
+      await main.storage.deleteAlarm(); // (Cloudflare clears it as it fires)
+      await main.host.alarm({});
+      await w.companies.c1.hosts.settle();
+    } else assert.deepEqual((await w.req("c1", "big", "/delalarm")).json, { ok: true });
+    if (how.endsWith("written")) assert.deepEqual((await w.req("c1", "big", "/fill?n=1&t=z")).json, { ok: true });
+    const { job } = await runJob(w);
+    assert.equal(job.status, "done", job.last_error);
+    assert.equal(await alarmAt(w, "c2"), null);
+  });
+
+for (const big of [true, false])
+  await restTest(`an alarm set in the new company by a try that stopped, then deleted in the old one, is gone there after the next (BIG_MOVES ${big ? "on" : "off"})`, async (w) => {
+    if (!big) w.env.BIG_MOVES = "";
+    await setAlarmAt(w, ALARM_AT);
+    await start(w);
+    w.failing.set("inUndoSwitch", 1000);
+    assert.equal((await runJob(w)).job.status, "paused");
+    w.failing.clear();
+    assert.deepEqual((await w.req("c1", "big", "/delalarm")).json, { ok: true });
+    assert.equal((await w.move({ name: "big" })).body.resumed, true);
+    assert.equal((await runJob(w)).job.status, "done");
+    assert.equal(await alarmAt(w, "c2"), null);
+  });
+
+await restTest("while objects are put at rest no alarm is set in the new company; in the freeze each is", async (w, { rows }) => {
+  await setAlarmAt(w, ALARM_AT);
+  const set: string[] = [];
+  for (const step of ["inAlarm", "inAlarmOff"]) w.stubs.set(step, async (id, a) => (set.push(`${step} ${a.object.name} ${jobState(w).phase}`), realStep(w, id, step, a)));
+  await start(w);
+  await runJob(w, { stop: (phase) => phase === "freeze" });
+  assert.equal(rows().find((o) => o.name === "main").rest, 1);
+  assert.deepEqual(set, []);
+  assert.equal((await runJob(w)).job.status, "done");
+  assert.deepEqual(set, ["inAlarm main alarms"]);
+  assert.equal(await alarmAt(w, "c2"), ALARM_AT);
+});
+
+await restTest("an alarm set between an object's check and its rest goes along", async (w) => {
+  await setAlarmAt(w, ALARM_AT);
+  await start(w);
+  const { host } = hostOf(w, "App", "main");
+  const rest = host.rest.bind(host);
+  let did: any = null;
+  host.rest = async (...a: any[]) => {
+    did ??= (await w.req("c1", "big", `/alarm?at=${ALARM_AT + 5_000_000}`)).json;
+    await w.companies.c1.hosts.settle();
+    // (the mark of a request that began the facet again isn't what this is about)
+    return rest(...a);
+  };
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.deepEqual(did, { ok: true });
+  assert.equal(await alarmAt(w, "c2"), ALARM_AT + 5_000_000);
+});
+
+for (const op of ["set", "delete"] as const)
+  await restTest(`an object whose alarm is ${op === "set" ? "set" : "deleted"} without a request to it isn't at rest any more; its rest needs the alarm the move read`, async (w, { rows }) => {
+    await start(w);
+    await runJob(w, { stop: (phase) => phase === "delta" && rows().some((o) => o.rest) });
+    const { epoch } = rows().find((o) => o.name === "main");
+    const { host } = hostOf(w, "App", "main");
+    const port = (w.companies.c1.apps as any).movePort();
+    const a = port.app("big");
+    const spec = await port.specFor(a, "production", port.version(a.production_version), "App", "main");
+    assert.equal(await host.rested(epoch, true), true);
+    await host.alarmOp(spec, op, op === "set" ? ALARM_AT : null);
+    assert.equal(await host.rested(epoch, true), false);
+    const now = op === "set" ? ALARM_AT : null;
+    assert.equal("ok" in (await host.freeze(a.created_at, 60_000)), true);
+    assert.equal(await host.rest(a.created_at, epoch, now === null ? ALARM_AT : null), false, "another alarm than it has");
+    assert.equal(await host.rest(a.created_at, epoch, now), true);
+    await host.unfreeze();
+  });
+
+for (const how of ["written", "busy"])
+  await restTest(`a socket that connects during an object's check still saves its messages when the object isn't put at rest (${how})`, async (w, { rows }) => {
+    await start(w);
+    await runJob(w, { stop: (phase) => phase === "prune" || phase === "rest" });
+    const { host } = hostOf(w, "Item", "i1");
+    if (how === "written") assert.deepEqual((await w.req("c1", "big", "/item?k=1&t=use")).json, { ok: true });
+    else host.rest = async () => false;
+    const unfreeze = host.unfreeze.bind(host);
+    let n = 0;
+    host.unfreeze = async () => {
+      // The client whose socket the check closed connects again (its upgrade: a request)
+      if (!n++) assert.equal((await w.req("c1", "big", "/tables?k=1")).status, 200);
+      return unfreeze();
+    };
+    await runJob(w, { stop: (phase) => phase === "delta" });
+    host.unfreeze = unfreeze;
+    assert.ok(n);
+    assert.equal(rows().find((o) => o.name === "i1").rest, 0);
+    const c = w.companies.c1 as any;
+    const key = [...c.facets.running.keys()].find((k: string) => k.endsWith(":production:Item:i1"));
+    const inst = await c.facets.running.get(key).inst;
+    await inst.webSocketMessage({}, "chat message");
+  });
+
+await restTest("the platform rolled back and forward again while objects are at rest: what was written meanwhile goes along, and the old release's mark is gone for good", async (w, { rows }) => {
+  await start(w);
+  const release = (id: string) => {
+    for (const [, h] of (w.companies.c1.hosts as any).hosts) {
+      const host = h.bindings ? h : h.host?.bindings ? h.host : null;
+      assert.ok(host, "an AppHost");
+      host.bindings = { ...host.bindings, RELEASE: { id } };
+    }
+  };
+  await runJob(w, { stop: (phase) => phase === "scan" });
+  release("release-1");
+  await runJob(w, { stop: (phase) => phase === "delta" && rows().some((o) => o.rest) });
+  const { host, storage } = hostOf(w, "Item", "i0");
+  const { epoch } = rows().find((o) => o.name === "i0");
+  assert.equal(await host.rested(epoch, true), true);
+  // The AppHost before marks: start() knows none
+  host.restOver = () => {};
+  assert.deepEqual((await w.req("c1", "big", "/item?k=0&t=underold")).json, { ok: true });
+  delete host.restOver;
+  release("release-2");
+  for (const n of rows()) hostOf(w, n.cls, n.name).host.restToken = undefined; // (new instances)
+  assert.equal(await host.rested(epoch, true), false);
+  assert.equal([...storage.sql.exec("SELECT * FROM host_rest")].length, 0);
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.deepEqual((await w.req("c2", "big", "/all?n=1")).json.items[0], ["v0", "underold"]);
+});
+
+for (const where of ["freeze", "final"])
+  await restTest(`a release of the platform when at ${where}: over jobBusyObjects without a mark, they are put at rest again while the app runs, not read again read-only`, async (w, { got, rows }) => {
+    const most = MOVE_LIMITS.jobBusyObjects;
+    try {
+      const release = (id: string) => {
+        (w.env as any).RELEASE = { id };
+        for (const host of (w.companies.c1.hosts as any).hosts.values()) {
+          host.bindings = { ...host.bindings, RELEASE: { id } };
+          host.restToken = undefined; // (a new instance)
+        }
+      };
+      // (one at a time: the release comes while the last check asks them)
+      MOVE_JOB_LIMITS.restBatch = 1;
+      await start(w);
+      release("release-1");
+      await runJob(w, { stop: (phase) => phase === where });
+      assert.ok(rows().filter((o) => o.rest === 1).length >= 4, JSON.stringify(rows().map((o) => [o.name, o.rest, o.status])));
+      release("release-2");
+      MOVE_LIMITS.jobBusyObjects = 3;
+      got.length = 0;
+      const errors = new Set<string>();
+      let thawed = false;
+      let reads = 0;
+      const { job } = await runJob(w, {
+        between: async () => {
+          const j = [...w.companies.c1.sql.exec("SELECT state, last_error FROM app_move_job")][0] as any;
+          if (j.last_error) errors.add(j.last_error);
+          if (JSON.parse(j.state).phase === "thaw" && !thawed) {
+            thawed = true;
+            reads = got.filter((x) => x.step === "outObject").length;
+          }
+        }
+      });
+      assert.equal(job.status, "done", job.last_error);
+      assert.ok(thawed, "writes work again");
+      assert.equal(reads, 0, "none read again before writes worked again");
+      assert.ok([...errors].some((e) => /release of the platform/.test(e)) && ![...errors].some((e) => /are in use/.test(e)), [...errors].join(" | "));
+      assert.deepEqual((await w.req("c2", "big", "/all?n=4")).json.items.map((x: string[]) => x[0]), ["v0", "v1", "v2", "v3"]);
+    } finally {
+      MOVE_LIMITS.jobBusyObjects = most;
+    }
+  });
+
+await restTest("an object too busy to freeze: those at rest weren't read-only for it; one used since its rest is frozen after them", async (w, { got, rows }) => {
+  await start(w);
+  await runJob(w, { stop: (phase) => phase === "freeze" });
+  // i0 in use now; i1 used in the freeze's last moment (its freeze as one at rest finds that)
+  hostOf(w, "Item", "i0").host.restOver();
+  w.companies.c1.sql.exec("UPDATE app_move_job_object SET rest = 0, status = 'copied' WHERE name = 'i0'");
+  const used = hostOf(w, "Item", "i1").host;
+  const atRest = used.freeze.bind(used);
+  used.freeze = async (...a: any[]) => (a[2] && used.restOver(), atRest(...a));
+  const busy = hostOf(w, "Item", "i0").host;
+  const freeze = busy.freeze.bind(busy);
+  let tries = 0;
+  busy.freeze = async (...a: any[]) => (tries++ ? freeze(...a) : { error: "The object is still busy with 1 request after 15 seconds." });
+  got.length = 0;
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.ok(tries >= 2);
+  const asked = got.filter((x) => x.step === "outFreezeSome" && x.a.objects.length).map((x) => `${x.a.rest ? "rest" : "use"}:${x.a.objects.map((o: any) => o.name).sort().join(",")}`);
+  assert.equal(asked[0], "use:i0", "too busy: nothing else was asked");
+  // (writing again, i0 was put at rest too)
+  assert.ok(asked[1].startsWith("rest:"), asked.join(" | "));
+  assert.equal(asked[asked.length - 1], "use:i1");
+  assert.ok(rows().every((o) => o.rest !== 2));
+});
+
+await restTest("a freeze that ends in the last check begins again: those at rest are asked again too", async (w, { rows }) => {
+  const batch = MOVE_JOB_LIMITS.batch;
+  try {
+    await setAlarmAt(w, ALARM_AT);
+    await start(w);
+    await runJob(w, { stop: (phase) => phase === "delta" && rows().some((o) => o.rest) });
+    for (const n of ["i0", "i1", "i2"]) hostOf(w, "Item", n).host.restOver();
+    MOVE_JOB_LIMITS.batch = 1;
+    await runJob(w, { stop: (phase) => phase === "final" && jobState(w).restAt === -1 });
+    w.companies.c1.sql.exec("UPDATE app_move_job SET state = ?", JSON.stringify({ ...jobState(w), frozenUntil: Date.now() - 1 }));
+    let did: any = null;
+    w.stubs.set("inRestart", async (id, a) => {
+      did ??= (await w.req("c1", "big", `/alarm?at=${ALARM_AT + 7_000_000}`)).json;
+      return realStep(w, id, "inRestart", a);
+    });
+    const { job } = await runJob(w);
+    assert.equal(job.status, "done", job.last_error);
+    assert.deepEqual(did, { ok: true });
+    assert.equal(await alarmAt(w, "c2"), ALARM_AT + 7_000_000);
+  } finally {
+    MOVE_JOB_LIMITS.batch = batch;
+  }
+});
+
+await restTest("without BIG_MOVES an app that grows over jobBusyObjects while it copies moves as before", async (w) => {
+  w.env.BIG_MOVES = "";
+  const { jobBusyObjects, jobObjects } = MOVE_LIMITS;
+  try {
+    MOVE_LIMITS.jobObjects = MOVE_LIMITS.jobBusyObjects = 5; // (it has 5)
+    await start(w);
+    await runJob(w, { stop: (phase) => phase === "objects" });
+    assert.deepEqual((await w.req("c1", "big", "/item?k=9&t=new")).json, { ok: true });
+    const { job } = await runJob(w);
+    assert.equal(job.status, "done", job.last_error);
+  } finally {
+    Object.assign(MOVE_LIMITS, { jobBusyObjects, jobObjects });
+  }
+});
+
+await restTest("an error reading the mark is no answer: nothing starts on it, and it is read again; a facet that can't be stopped isn't put at rest", async (w, { rows }) => {
+  await start(w);
+  await runJob(w, { stop: (phase) => phase === "delta" && rows().some((o) => o.rest) });
+  const { host, storage } = hostOf(w, "Item", "i0");
+  const { epoch } = rows().find((o) => o.name === "i0");
+  host.restToken = undefined;
+  const exec = storage.sql.exec;
+  storage.sql.exec = function (q: string, ...a: any[]) {
+    if (q.includes("FROM host_rest")) throw new Error("disk I/O error (test)");
+    return exec.call(this, q, ...a);
+  };
+  await assert.rejects(host.rested(epoch, true), /disk I\/O/);
+  assert.throws(() => host.restOver(), /disk I\/O/);
+  storage.sql.exec = exec;
+  assert.equal(await host.rested(epoch, true), true, "not remembered as none");
+  host.restOver();
+  const a = (w.companies.c1.apps as any).movePort().app("big");
+  await host.freeze(a.created_at, 60_000);
+  const { facets } = host.host;
+  const abort = facets.abort;
+  facets.abort = () => { throw new Error("no abort (test)"); };
+  assert.equal(await host.rest(a.created_at, epoch, null), false);
+  facets.abort = abort;
+  assert.equal(await host.rest(a.created_at, epoch, null), true);
+  await host.unfreeze();
+});
+
+part = "";
 
 // ----- The move's object path: the import's sandbox, errors as they were, the last check -----
 
@@ -4898,6 +5841,114 @@ await test('kind "company" dryRun: one app that uses the old company\'s Stripe a
   }
 });
 
+// ---------- Sales on the founder's own Stripe account go along (stripe-move.ts founders) ----------
+
+/** groupTest's world, but acme sells through the founder's own account, not one of its own */
+async function foundersWorld(w: ReturnType<typeof world>) {
+  const now = new Date().toISOString();
+  w.db.exec("DELETE FROM stripe_account; DELETE FROM stripe_event; DELETE FROM stripe_delivery; DELETE FROM stripe_charge; DELETE FROM stripe_key WHERE mode = 'test'");
+  w.db.prepare("INSERT INTO stripe_owner_account (account_id, user_id, seller, first_company_id, charges_enabled, payouts_enabled, details_submitted, created_at, updated_at) VALUES ('acct_owner', 'u1', 'Ada BV', 'c0', 1, 1, 1, ?1, ?1)").run(now);
+  w.db.prepare("INSERT INTO stripe_shared_company (company_id, account_id, user_id, confirmed_at, confirmed_text) VALUES ('c1', 'acct_owner', 'u1', ?, 'test')").run(now);
+  w.db.prepare("INSERT INTO stripe_shared_charge (charge_id, account_id, company_id, ref, created_at) VALUES ('ch_sold', 'acct_owner', 'c1', '', ?)").run(now);
+  w.db.prepare("INSERT INTO stripe_charge (charge_id, company_id, mode, currency, captured, created_at, updated_at) VALUES ('ch_sold', 'c1', 'live', 'eur', 499, ?1, ?1)").run(now);
+  w.companies.c1.workerEnv.STRIPE_TEST_SECRET_KEY = "sk_test_platform";
+  const get = w.env.COMPANY_DO.get;
+  w.env.COMPANY_DO.get = (id: string) => Object.assign(get(id), { onlyItsOwner: async () => true });
+  if (!w.q("SELECT 1 FROM stripe_connect_webhook WHERE mode = 'live'").length)
+    w.db.prepare("INSERT INTO stripe_connect_webhook (mode, endpoint_id, secret_enc, created_at) VALUES ('live', 'we_1', ?, ?)").run(await seal("test-auth-secret", "platform", "stripe:connect-webhook:live", WHSEC), now);
+  stripeFake.calls.length = 0;
+}
+const statusOf = (w: ReturnType<typeof world>, id: string) => w.q("SELECT company_id, app, status FROM stripe_delivery WHERE event_id = ? ORDER BY app", id);
+const salesAt = (w: ReturnType<typeof world>) => w.q("SELECT company_id, moved_to, ended_at IS NOT NULL AS ended FROM stripe_shared_company ORDER BY company_id");
+/** Paid through a link c1 made (its id on it) */
+async function soldEvent(w: ReturnType<typeof world>, id: string) {
+  const payload = JSON.stringify({ id, object: "event", type: "checkout.session.completed", livemode: true, account: "acct_owner", created: Math.floor(Date.now() / 1000), data: { object: { id: "cs_" + id, object: "checkout.session", metadata: { openpolsia_company: "c1" } } } });
+  const waits: Promise<unknown>[] = [];
+  const res = await handleConnectWebhook(new Request("https://openpolsia.com/webhooks/stripe-connect/live", { method: "POST", headers: { "stripe-signature": await stripeSignatureHeader(payload, WHSEC) }, body: payload }), w.env, "live", (p) => void waits.push(p));
+  assert.equal(res.status, 200);
+  await Promise.allSettled(waits);
+}
+const NO_WRITES = () => assert.deepEqual(stripeFake.calls.filter((c) => / (POST|DELETE) /.test(c)), [], "nothing written at Stripe");
+
+await test("withPayments, the live sales on the founder's own account: the plan says so, without it the answer warns; they go along with the app; a sale through the old link reaches it in beta; back again too", async () => {
+  const { w } = await shopWorld();
+  try {
+    await foundersWorld(w);
+    const plain = await w.move({ name: "shop", dryRun: true });
+    assert.match(plain.body.after.join("\n"), /What acme sold on the founder's own Stripe account .* stays acme's: Stripe's events for it don't reach beta\. With withPayments: true they do/);
+    const dry = await w.move({ name: "shop", withPayments: true, dryRun: true });
+    assert.equal(dry.error, false, dry.text);
+    assert.match(dry.body.after.join("\n"), /nothing changes there, and what acme sold .* reaches beta from the switch/);
+    assert.match(dry.body.moves.join("\n"), /its payments: what acme sold on the founder's own Stripe account \(acct_owner\), nothing changed there: its events and revenue go along, and Stripe's events for it reach beta from the switch/);
+    assert.deepEqual(salesAt(w), [{ company_id: "c1", moved_to: null, ended: 0 }]);
+    const out = await w.move({ name: "shop", withPayments: true });
+    assert.equal(out.error, false, out.text);
+    assert.deepEqual(salesAt(w), [{ company_id: "c1", moved_to: "c2", ended: 1 }, { company_id: "c2", moved_to: null, ended: 0 }]);
+    await soldEvent(w, "evt_after");
+    assert.deepEqual(statusOf(w, "evt_after"), [{ company_id: "c2", app: "shop", status: "delivered" }]);
+    assert.deepEqual(await seenBy(w, "c2", "shop"), ["evt_after"]);
+    assert.deepEqual(w.q("SELECT company_id FROM stripe_charge WHERE charge_id = 'ch_sold'"), [{ company_id: "c2" }]);
+    NO_WRITES();
+    const home = await w.move({ name: "shop", as: "store", from: "beta", to: "acme", withPayments: true });
+    assert.equal(home.error, false, home.text);
+    await soldEvent(w, "evt_home");
+    assert.deepEqual(statusOf(w, "evt_home"), [{ company_id: "c1", app: "store", status: "delivered" }]);
+  } finally {
+    w.cleanup();
+  }
+});
+
+await groupTest("payments with several apps, sold on the founder's own account: they and the sales switch together; put back together when it fails, an event meanwhile not lost nor twice", async (w) => {
+  await foundersWorld(w);
+  const out = await groupMove(w);
+  assert.equal(out.error, false, out.text);
+  let failed = false;
+  w.stubs.set("outFinishAll", async (id, a) => {
+    if (failed) return realStep(w, id, "outFinishAll", a);
+    assert.equal(salesAt(w)[0].moved_to, "c2");
+    await soldEvent(w, "evt_mid");
+    failed = true;
+    return { error: "busy" };
+  });
+  const g = await runGroup(w);
+  assert.ok(failed);
+  assert.equal(g.status, "done", JSON.stringify(g));
+  await dueNow(w);
+  for (const app of SHOPS) assert.equal((await seenBy(w, "c2", app)).filter((x: string) => x === "evt_mid").length, 1, app);
+  assert.equal(salesAt(w)[0].moved_to, "c2");
+  NO_WRITES();
+}, { start: false });
+
+await test('a company whose apps moved before: kind "payments" brings its sales after them at once (the whole-company plan names it), only the founder\'s own', async () => {
+  const { w } = await shopWorld();
+  try {
+    await foundersWorld(w);
+    assert.equal((await w.move({ name: "shop" })).error, false, "moved without them");
+    await soldEvent(w, "evt_lost");
+    assert.deepEqual(statusOf(w, "evt_lost"), [], "no app in acme gets it");
+    const plan = await moveCompany(w, { dryRun: true });
+    const step = plan.body.steps.find((s: any) => s.args.kind === "payments");
+    assert.deepEqual(step?.args, { kind: "payments", name: "acme", from: "acme", to: "beta" }, plan.text);
+    assert.equal(step.blockers, undefined, plan.text);
+    const dry = await w.move({ kind: "payments", name: "acme", dryRun: true });
+    assert.equal(dry.error, false, dry.text);
+    assert.equal(salesAt(w)[0].moved_to, null);
+    assert.equal((await w.move({ kind: "payments", name: "acme" }, "u2")).error, true, "not Bob's");
+    const out = await w.move({ kind: "payments", name: "acme" });
+    assert.equal(out.error, false, out.text);
+    assert.equal(out.body.moved, true);
+    await dueNow(w);
+    await soldEvent(w, "evt_now");
+    await retryStripeDeliveries(w.env, Date.now() + 10 * 60_000);
+    await dueNow(w);
+    assert.deepEqual((await seenBy(w, "c2", "shop")).sort(), ["evt_lost", "evt_now"], "the one of before too");
+    assert.equal((await w.move({ kind: "payments", name: "acme" })).error, true, "once");
+    NO_WRITES();
+  } finally {
+    w.cleanup();
+  }
+});
+
 // ---------- What two reviews of the group moves found (money, security) ----------
 
 /** The step's stub that says it couldn't, once */
@@ -4917,7 +5968,6 @@ const eventThere = (w: ReturnType<typeof world>, id: string, last = "shop2") => 
     return r;
   });
 };
-const statusOf = (w: ReturnType<typeof world>, id: string) => w.q("SELECT company_id, app, status FROM stripe_delivery WHERE event_id = ? ORDER BY app", id);
 /** The group's steps until one hangs (a worker cut off in it) */
 async function untilHung(w: ReturnType<typeof world>, hung: () => boolean) {
   const c1 = w.companies.c1;

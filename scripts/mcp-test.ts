@@ -7841,7 +7841,7 @@ await test("uploadFiles on 2026-07-28 (claude.ai web): the token reaches the vie
   assert.deepEqual(Object.keys(plain.body.result._meta), ["io.modelcontextprotocol/serverInfo"]);
 });
 
-const OPTIONAL_FILES = new Set(["add-phone/ai.md", "add-phone/template-ai.md"]);
+const OPTIONAL_FILES = new Set(["add-phone/ai.md", "add-phone/template-ai.md", "add-phone/template-browser.md", "add-phone/template-browser-page.md"]);
 await test("skills: every skill folder is served, each SKILL.md parses (the same as a YAML parser), names follow the Agent Skills rules, and sizes stay far under the limits", () => {
   assert.deepEqual(readdirSync(SKILLS_DIR).filter((f) => !f.startsWith(".")).sort(), [...SKILL_NAMES].sort(), "a folder per skill, no other");
   for (const name of SKILL_NAMES) {
@@ -7861,7 +7861,7 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
     let total = 0;
     for (const [path, text] of Object.entries(served)) {
       const size = Buffer.byteLength(text, "utf8");
-      // Read only when the founder asks for that part: its own limit a file, not in the skill's total
+      // Read only when the founder asks for that part (calls in the browser, an AI): 20 KB each, not in the skill's total
       if (!OPTIONAL_FILES.has(`${name}/${path}`)) total += size;
       // Claude Code's scanned limits: 100 KB a file, 400 KB a skill; ours far under
       assert.ok(size <= 20_000, `${name}/${path}: ${size} bytes`);

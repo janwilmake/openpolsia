@@ -32,9 +32,21 @@
 //            `rounds` rounds while that shrinks; objects made meanwhile added
 //   delta    the files written since, and the ones deleted since taken
 //            away there too (prune)
+//   rest     (more than restOver objects, with BIG_MOVES) the ones unwritten since their
+//            copy, a batch at a time while the app runs: each checked as in
+//            verify under a freeze of its own of a moment, restarted there
+//            (its alarm in the freeze only: here it still runs), then left
+//            at rest (AppHost.rest: its mark goes when anything starts it
+//            again, sets its alarm, or with another release). Most objects of an app with
+//            thousands are visitors who don't come back within the hour
 //   freeze   the copy's hold (no new objects, crons wait), then every
 //            object read-only, a batch at a time, its facet restarted (its
-//            WebSockets close: they connect again to a read-only object)
+//            WebSockets close: they connect again to a read-only object).
+//            The ones in use first, so a busy one stops it before those at
+//            rest. One still at rest is done with that one call: nothing ran in
+//            it since its check, so verify and restart skip it, and the
+//            final check only asks for its mark once more. So the read-only
+//            time goes by the objects in use, not by all of them
 //   verify   each object asked once more: unwritten since its copy, it is
 //            done ("ok", its alarm read); written or new, copied again now,
 //            read-only, counts checked exactly
@@ -90,7 +102,7 @@
 // neither marks it written by itself.
 
 import type { Env } from "../../platform/types";
-import type { MoveAs, MoveIn, MoveObject, MoveOut } from "./app-move";
+import { MOVE_LIMITS, type MoveAs, type MoveIn, type MoveObject, type MoveOut } from "./app-move";
 import { objectRequest } from "./app-move-steps";
 import { FREEZE_LIMITS } from "./app-host";
 import { EDGE_LIMITS } from "./app-edge";
@@ -104,6 +116,8 @@ import { movePaymentsHistory, paymentsAllAt, paymentsSwitch, paymentsThere, plan
 import { applyDomainMove, domainsMoved, planDomainMove, undoDomainMove, type DomainMovePlan } from "../domains/domain-manage";
 import { MOVE_SWITCH, countsDiffer, recordMove } from "../../mcp/mcp-move";
 import { TRASH_DAYS } from "../../platform/trash";
+import { SINCE_HEADS_AT_ONCE } from "../files/files-cron";
+import { isCopy } from "../files/copy-object";
 import { companyDo } from "../../platform/company-region";
 
 /** The app's rows before this table (app-move-steps.ts ROW_TABLES:
@@ -129,6 +143,9 @@ export const MOVE_JOB_LIMITS = {
   bytesPerSecond: 4_000_000,
   objectsPerSecond: 10,
   filesPerSecond: 300,
+  /** ... and their bytes, only for the estimate (dryRun, minutesLeft):
+   *  three streams at once, each through the target's object */
+  fileBytesPerSecond: 40_000_000,
   /** Files per page: one call to the target (a list, a get and a put per
    *  file, a head too on a later pass: under the 1,000 subrequests of one
    *  call; at most COPY_PAGE_BYTES), COPY_AT_ONCE at a time within the
@@ -143,6 +160,15 @@ export const MOVE_JOB_LIMITS = {
   sinceMarginMs: 60_000,
   /** Objects frozen, checked, restarted or given their alarm at once */
   batch: 20,
+  /** Over this many objects, the ones unwritten since their copy are put
+   *  at rest before the freeze (settleSome); each is frozen for restMs at
+   *  most then (a step cut off: it lapses), never with an alarm due sooner
+   *  than restAlarmMs */
+  restOver: 200,
+  restMs: 60_000,
+  restAlarmMs: 3 * 60_000,
+  /** ... and this many of those frozen, or asked, at once: one short call each */
+  restBatch: 50,
   /** Background rounds over the written objects before the freeze */
   rounds: 3,
   /** An object written while read-only is copied again at most this often */
@@ -217,7 +243,7 @@ const COPY_GONE = /isn't being moved here|isn't this move's copy/;
 
 type Step = (step: string, a?: Record<string, unknown>) => Promise<any>;
 type Obj = { env: "preview" | "production"; cls: string; name: string };
-type Phase = "prepare" | "files" | "objects" | "scan" | "delta" | "prune" | "freeze" | "verify" | "restart" | "alarms" | "final" | "switch" | "after" | "unmark" | "thaw";
+type Phase = "prepare" | "files" | "objects" | "scan" | "delta" | "prune" | "rest" | "freeze" | "verify" | "restart" | "alarms" | "final" | "switch" | "after" | "unmark" | "thaw";
 
 /** What the job needs of the old company's DO. */
 export interface MoveJobDeps {
@@ -249,6 +275,10 @@ export interface MoveJobParams {
   secrets: string[];
   /** The move tool's words for it (its final answer) */
   moves: string[];
+  /** Its files' bytes when it started (minutesLeft) */
+  fileBytes?: number;
+  /** BIG_MOVES was on for it: many objects are put at rest (many) */
+  big?: boolean;
   stays: string[];
   after: string[];
   /** It switches together with others (kind "payments": the company's own
@@ -311,7 +341,12 @@ interface JobState {
   lastDirty?: number;
   cur?: Cur | null;
   scan?: number;
-  freezing?: { rid: number; started: number; renewal: boolean; back: Phase; held?: boolean } | null;
+  freezing?: { rid: number; started: number; renewal: boolean; back: Phase; held?: boolean; others?: boolean; woken?: boolean } | null;
+  /** The background check after a stop, and the last check: asked the
+   *  objects at rest up to this rowid (-1: all) */
+  restAt?: number;
+  /** ... the platform's release their marks are of (toRest): another one takes them all away */
+  restOf?: string;
   frozenUntil?: number | null;
   frozenAt?: number | null;
   /** The read-only time (readOnlyMsOf): the freeze windows closed so far
@@ -337,7 +372,7 @@ interface JobState {
     triedAt?: number;
   } | null;
   /** The freeze renewed while that isn't known (holdFrozen) */
-  holding?: { rid: number; started: number } | null;
+  holding?: { rid: number; started: number; restDone?: boolean } | null;
   /** The payments switched then (ISO); their history moved with it */
   paidAt?: string;
   payDone?: boolean;
@@ -358,6 +393,8 @@ interface JobState {
   /** Its marks put back, then: done (its result) or half (its message) */
   unmarkThen?: { status: "done" | "half"; extra: Record<string, string> } | null;
   afterStep?: number;
+  /** ... its last pass over the files failed: nothing is deleted there */
+  afterFailed?: boolean;
   warnings?: string[];
   /** After the thaw: stopped, cancelled, or on from thawFrom */
   thawThen?: "paused" | "cancelled" | "running" | null;
@@ -446,15 +483,16 @@ type Err = { error: string };
 const err = (error: string): Err => ({ error });
 
 /** The work of a move in seconds, as the job paces it: about 0.4 s per
- *  object, its data at bytesPerSecond, its files at filesPerSecond. */
-function moveJobWork(o: { objects: number; bytes: number; files: number }): number {
+ *  object, its data at bytesPerSecond, its files at filesPerSecond (or at
+ *  fileBytesPerSecond, whichever takes longer). */
+function moveJobWork(o: { objects: number; bytes: number; files: number; fileBytes?: number }): number {
   const L = MOVE_JOB_LIMITS;
-  return o.objects * 0.4 + o.bytes / L.bytesPerSecond + o.files / L.filesPerSecond;
+  return o.objects * 0.4 + o.bytes / L.bytesPerSecond + Math.max(o.files / L.filesPerSecond, (o.fileBytes || 0) / L.fileBytesPerSecond);
 }
 
 /** About how long it takes (minutes), from its sizes: at its pace, about
  *  0.4 s per object and a minute for the rest. */
-export function moveJobEstimate(o: { objects: number; bytes: number; files: number }): number {
+export function moveJobEstimate(o: { objects: number; bytes: number; files: number; fileBytes?: number }): number {
   return Math.max(1, Math.ceil((moveJobWork(o) + 60) / 60));
 }
 
@@ -475,6 +513,7 @@ export function checksAhead(phase: string | undefined, objects: number, after: n
       return after + 4 * objects;
     case "delta":
     case "prune":
+    case "rest":
     case "freeze":
       return 4 * objects;
     case "verify":
@@ -492,7 +531,7 @@ export function checksAhead(phase: string | undefined, objects: number, after: n
 /** The minutes left of a running job: the estimate of what is left, at the
  *  pace it really had (its time per second of estimated work, once it did
  *  a minute's worth: the estimate alone said 15 minutes for hours). */
-export function moveJobMinutesLeft(left: { objects: number; bytes: number; files: number; checks?: number }, pace: { at: number; work: number } | null | undefined, now = Date.now()): number {
+export function moveJobMinutesLeft(left: { objects: number; bytes: number; files: number; fileBytes?: number; checks?: number }, pace: { at: number; work: number } | null | undefined, now = Date.now()): number {
   const est = moveJobWork(left) + (left.checks || 0) * CHECK_SECONDS + 60;
   const spent = pace ? (now - pace.at) / 1000 : 0;
   const factor = pace && pace.work >= 20 && spent >= 60 ? Math.min(200, Math.max(0.25, spent / pace.work)) : 1;
@@ -511,7 +550,21 @@ export function ensureMoveJobTables(sql: any): void {
   next_at INTEGER NOT NULL DEFAULT 0, started_at TEXT NOT NULL, updated_at TEXT NOT NULL, finished_at TEXT)`);
   sql.exec(`CREATE TABLE IF NOT EXISTS app_move_job_object (
   job TEXT NOT NULL, env TEXT NOT NULL, cls TEXT NOT NULL, name TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL,
-  epoch TEXT, schema TEXT, alarm INTEGER, alarm_pre INTEGER, frozen INTEGER NOT NULL DEFAULT 0, prior TEXT, PRIMARY KEY (job, env, cls, name))`);
+  epoch TEXT, schema TEXT, alarm INTEGER, alarm_pre INTEGER, frozen INTEGER NOT NULL DEFAULT 0, prior TEXT, rest INTEGER NOT NULL DEFAULT 0, alarm_there INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (job, env, cls, name))`);
+  // (made before `rest`: at rest since its check, settleSome)
+  try {
+    sql.exec("SELECT rest FROM app_move_job_object LIMIT 0");
+  } catch {
+    sql.exec("ALTER TABLE app_move_job_object ADD COLUMN rest INTEGER NOT NULL DEFAULT 0");
+  }
+  // (... and before `alarm_there`: an alarm was set at the target; those of
+  // a job under way may have one)
+  try {
+    sql.exec("SELECT alarm_there FROM app_move_job_object LIMIT 0");
+  } catch {
+    sql.exec("ALTER TABLE app_move_job_object ADD COLUMN alarm_there INTEGER NOT NULL DEFAULT 0");
+    sql.exec("UPDATE app_move_job_object SET alarm_there = 1");
+  }
 }
 
 // ---------- Each company's own steps for it (move-steps.ts) ----------
@@ -521,12 +574,21 @@ export function ensureMoveJobTables(sql: any): void {
  *  waits for its requests in progress) and their facets restarted, so
  *  their WebSockets close (they connect again to the read-only object;
  *  a handler of an open one would write past the freeze). */
-export async function freezeSome(out: MoveOut, name: string, incarnation: string, objects: Obj[], ms: number): Promise<{ ok: true; alarms: (number | null)[] } | Err> {
+/** rest: their marks (settleSome); one still at rest is only frozen, one
+ *  that isn't is left as it is (rested: false; the job freezes it with the
+ *  others). */
+export async function freezeSome(out: MoveOut, name: string, incarnation: string, objects: Obj[], ms: number, rest?: string[]): Promise<{ ok: true; alarms: (number | null)[]; rested?: boolean[] } | Err> {
   const a = out.p.app(name);
   if (!a || a.created_at !== incarnation) return err(`${name} changed meanwhile.`);
   if (!out.jobHolds(name)) return err(`${name} has no background move.`);
   out.keep(name, ms);
   const companyId = await out.p.companyId();
+  if (rest) {
+    const r = await Promise.all(objects.map((o, i) => out.p.host(a, o.env, companyId, o.cls, o.name).freeze(a.created_at, ms, rest[i] || "-").catch((e) => ({ error: words(e) }))));
+    const bad = r.find((x) => "error" in x) as Err | undefined;
+    // (an AppHost from before marks: frozen, and not at rest)
+    return bad ? err(`Couldn't freeze ${name}'s data for the switch: ${bad.error.slice(0, 200)}`) : { ok: true, alarms: [], rested: r.map((x) => "rested" in x && x.rested === true) };
+  }
   const alarms: (number | null)[] = [];
   const results = await Promise.all(
     objects.map(async (o, i) => {
@@ -546,6 +608,64 @@ export async function freezeSome(out: MoveOut, name: string, incarnation: string
   const busy = results.some((r) => "error" in r && /still busy with/.test(r.error));
   if (busy) await Promise.all(objects.map((o) => out.p.host(a, o.env, companyId, o.cls, o.name).unfreeze().catch(() => {})));
   return { ...err(`Couldn't freeze ${name}'s data for the switch: ${bad.error.slice(0, 200)}`), ...(busy ? { busy: true } : {}) };
+}
+
+/** Objects copied and not written since, put at rest while the app runs
+ *  (MOVE_JOB_LIMITS.restOver): each read-only for a moment, its facet
+ *  restarted, asked as the last checks ask (its write mark and schema, its
+ *  alarm), then its mark set and writes work again (AppHost.rest). "busy":
+ *  in use now, an alarm due soon, or not to be asked: the freeze has it. */
+export async function settleSome(out: MoveOut, name: string, incarnation: string, objects: (Obj & { epoch: string; schema: string })[]): Promise<{ ok: true; done: { how: "rest" | "written" | "busy"; alarm: number | null }[] } | Err> {
+  const L = MOVE_JOB_LIMITS;
+  const a = out.p.app(name);
+  if (!a || a.created_at !== incarnation) return err(`${name} changed meanwhile.`);
+  if (!out.jobHolds(name)) return err(`${name} has no background move.`);
+  const companyId = await out.p.companyId();
+  const done = await Promise.all(
+    objects.map(async (o) => {
+      const busy = { how: "busy" as const, alarm: null };
+      const v = out.p.version(o.env === "preview" ? a.preview_version : a.production_version);
+      if (!v || !o.epoch) return busy;
+      const host = out.p.host(a, o.env, companyId, o.cls, o.name);
+      let frozen = false;
+      try {
+        const f = await host.freeze(a.created_at, L.restMs, undefined, 0);
+        if ("error" in f) return busy;
+        frozen = true;
+        await host.abortApp("This app is moving to another company: connect again in a moment.");
+        const w = await objectWatch(out, name, incarnation, o, "written", o.epoch, { schema: o.schema });
+        if (isErr(w)) return busy;
+        if (JSON.parse(w).written === true) return { how: "written" as const, alarm: null };
+        // (One due sooner could have been put off by this freeze, and would end its rest)
+        const at = await host.alarmOp(await out.p.specFor(a, o.env, v, o.cls, o.name), "get", null, true);
+        const alarm = typeof at === "number" ? at : null;
+        if (alarm !== null && alarm < Date.now() + L.restAlarmMs) return busy;
+        if ((await host.rest(a.created_at, o.epoch, alarm)) !== true) return busy;
+        frozen = false;
+        return { how: "rest" as const, alarm };
+      } catch (e) {
+        console.error("move job: an object not put at rest", o.cls, words(e).slice(0, 200));
+        return busy;
+      } finally {
+        // What connected in this moment still has "read-only" (a WebSocket's
+        // messages go by the last request): asked something as it writes again
+        if (frozen)
+          await host
+            .unfreeze()
+            .then(() => objectWatch(out, name, incarnation, o, "written", o.epoch, { schema: o.schema }))
+            .catch(() => {});
+      }
+    })
+  );
+  return { ok: true, done };
+}
+
+/** ... which of these are read-only (writing: or not) and still at rest */
+export async function restedSome(out: MoveOut, name: string, incarnation: string, objects: Obj[], rest: string[], writing = false): Promise<{ ok: true; rested: boolean[] } | Err> {
+  const a = out.p.app(name);
+  if (!a || a.created_at !== incarnation) return err(`${name} changed meanwhile.`);
+  const companyId = await out.p.companyId();
+  return { ok: true, rested: await Promise.all(objects.map((o, i) => out.p.host(a, o.env, companyId, o.cls, o.name).rested(rest[i] || "-", writing).catch(() => false))) };
 }
 
 /** ... and back: these objects write again; last: the copy's hold goes
@@ -780,21 +900,78 @@ export function intoError(inn: MoveIn, step: string, a: Record<string, any>): Er
 
 /** The new company: the files there that its old copy deleted since (one
  *  page of the target's, each looked up in the old company): deleted there
- *  too (a step there, with its incarnation: into). */
-export async function pruneFilesPage(env: Env, o: { from: string; fromApp: string; to: string; app: string; cursor: string | null; limit: number }): Promise<{ deleted: number; cursor: string | null }> {
+ *  too (a step there, with its incarnation: into). After the switch
+ *  (before: its time) the new copy has files of its own: only what was put
+ *  there before it, by the move (its mark), and in two calls
+ *  (pruneAfterPage): a page says which are gone, and keys deletes those. */
+export async function pruneFilesPage(
+  env: Env,
+  o: { from: string; fromApp: string; to: string; app: string; cursor: string | null; limit: number; before?: string; keys?: string[] }
+): Promise<{ deleted: number; cursor: string | null; gone?: string[] }> {
   const files = (env as any).FILES as R2Bucket | undefined;
   if (!files) return { deleted: 0, cursor: null };
   const fromPrefix = cleanupPrefix(o.from, o.fromApp);
   const toPrefix = cleanupPrefix(o.to, o.app);
-  const list = await files.list({ prefix: toPrefix, limit: o.limit, ...(o.cursor ? { cursor: o.cursor } : {}) });
-  const gone: string[] = [];
-  for (const head of list.objects) if (!(await files.head(fromPrefix + head.key.slice(toPrefix.length)))) gone.push(head.key);
+  const old = (h: R2Object | null): h is R2Object => !!h && (!o.before || h.uploaded.getTime() < Date.parse(o.before));
+  /** (a few at a time, as every R2 call of a move) */
+  const heads = async (keys: string[]) => {
+    const out: (R2Object | null)[] = [];
+    for (let i = 0; i < keys.length; i += SINCE_HEADS_AT_ONCE) out.push(...(await Promise.all(keys.slice(i, i + SINCE_HEADS_AT_ONCE).map((k) => files.head(k)))));
+    return out;
+  };
+  const list = o.keys ? null : await files.list({ prefix: toPrefix, limit: o.limit, ...(o.cursor ? { cursor: o.cursor } : {}) });
+  const there = list ? list.objects.filter(old).map((h) => h.key) : o.keys!.filter((k) => k.startsWith(toPrefix));
+  const from = await heads(there.map((k) => fromPrefix + k.slice(toPrefix.length)));
+  let gone = there.filter((_, i) => !from[i]);
+  // Right before the delete, after every other look: the new copy may have
+  // written one just now (R2 has no condition on a delete: what is left is
+  // the moment between the two)
+  if (o.keys) gone = (await heads(gone)).filter((h): h is R2Object => old(h) && isCopy(h)).map((h) => h.key);
+  const cursor = list?.truncated ? list.cursor : null;
+  if (o.before && !o.keys) return { deleted: 0, gone, cursor };
   if (gone.length) {
     await files.delete(gone);
-    await fileIndex(env, o.to).forget(gone);
+    await fileIndex(env, o.to).forget(gone, o.before);
   }
-  return { deleted: gone.length, cursor: list.truncated ? list.cursor : null };
+  return { deleted: gone.length, cursor };
 }
+
+/** A step after the switch, tried again after an error (checkTries): nobody
+ *  resumes it, and each can run twice */
+export async function again(step: () => Promise<any>): Promise<any> {
+  for (let i = 1; ; i++) {
+    const v = await step().catch((e: unknown) => ({ error: words(e) }));
+    if (!isErr(v) || i >= MOVE_JOB_LIMITS.checkTries) return v;
+    await new Promise((r) => setTimeout(r, MOVE_JOB_LIMITS.checkWaitMs * i));
+  }
+}
+
+/** After the switch, one page of the files the old copy deleted since the
+ *  prune, deleted in the new one too: only once the old copy, in the trash,
+ *  is known to be whole still (outWhole: it wasn't being deleted for good
+ *  while this looked). An error: nothing of the page was deleted. */
+export async function pruneAfterPage(
+  dst: (step: string, a: Record<string, unknown>) => Promise<any>,
+  src: (step: string, a: Record<string, unknown>) => Promise<any>,
+  a: { from: string; fromApp: string; name: string; before: string; into?: string },
+  trashId: string,
+  cursor: string | null
+): Promise<{ deleted: number; cursor: string | null } | Err> {
+  const page = await again(() => dst("filesGone", { ...a, cursor }));
+  if (isErr(page)) return page;
+  let deleted = 0;
+  if (page.gone.length) {
+    const w = await again(() => src("outWhole", { trashId }));
+    if (isErr(w)) return w;
+    if (w.whole !== true) return err("the old copy isn't whole");
+    const r = await again(() => dst("filesGone", { ...a, keys: page.gone }));
+    if (isErr(r)) return r;
+    deleted = Number(r.deleted) || 0;
+  }
+  return { deleted, cursor: page.cursor || null };
+}
+/** What the move's answer says when that didn't work */
+export const FILES_GONE_WARNING = "Files the app deleted in the move's last minutes may still be there.";
 
 /** The background move of an app, as listApps shows it (null: none, or
  *  one that ended more than a day ago). */
@@ -910,7 +1087,16 @@ export function moveJobStatus(sql: any, a: { job?: string; name?: string }): Rec
       after = Number(([...sql.exec("SELECT COUNT(*) AS n FROM app_move_job_object WHERE job = ? AND rowid > ?", r.id, state.scan)][0] as any)?.n) || 0;
     } catch {}
   }
-  const left = r.status === "running" ? moveJobMinutesLeft({ objects: Math.max(0, r.objects - r.objects_done), bytes: Math.max(0, r.bytes - r.bytes_done), files: Math.max(0, r.files - r.files_done), checks: checksAhead(state?.phase, Number(r.objects) || 0, after) }, state?.pace) : null;
+  const files = Math.max(0, r.files - r.files_done);
+  // (Those at rest are done but for one short call each)
+  let atRest = 0;
+  if (r.status === "running" && state && ["delta", ...FROZEN].includes(state.phase)) {
+    try {
+      atRest = Number(([...sql.exec("SELECT COUNT(*) AS n FROM app_move_job_object WHERE job = ? AND rest = 1", r.id)][0] as any)?.n) || 0;
+    } catch {}
+  }
+  const awake = Math.max(0, (Number(r.objects) || 0) - atRest);
+  const left = r.status === "running" ? moveJobMinutesLeft({ objects: Math.max(0, r.objects - r.objects_done), bytes: Math.max(0, r.bytes - r.bytes_done), files, fileBytes: r.files ? ((params?.fileBytes || 0) * files) / r.files : 0, checks: checksAhead(state?.phase, awake, Math.min(after, awake)) + atRest / 10 }, state?.pace) : null;
   return {
     job: r.id,
     by: params?.userId,
@@ -948,6 +1134,8 @@ function phaseWords(s: JobState | null, status?: string): string {
     case "delta":
     case "prune":
       return "copying the files changed meanwhile";
+    case "rest":
+      return "checking the objects not in use now, while it runs";
     case "freeze":
       // (In a group: the others still copy; writes work)
       if (!s.freezing && s.gather) return "copied: waiting for the other apps that move with it";
@@ -1016,6 +1204,7 @@ export async function moveJobOf(env: Env, ctx: DurableObjectState, d: { moveStep
 export async function moveJobTick(d: MoveJobDeps): Promise<void> {
   const r = [...d.sql.exec("SELECT * FROM app_move_job WHERE status = 'running' AND next_at <= ? ORDER BY next_at LIMIT 1", Date.now())][0] as JobRow | undefined;
   if (!r) return;
+  ensureMoveJobTables(d.sql);
   await new Run(d, r).step();
 }
 
@@ -1026,6 +1215,7 @@ class Run {
   private calls = 0;
   private bytes = 0;
   private files = 0;
+  private fileBytes = 0;
   private objects = 0;
   /** Objects checked in this step (read: written, alarm) */
   private checked = 0;
@@ -1236,7 +1426,7 @@ class Run {
       }
       const elapsed = Date.now() - this.started;
       const L = MOVE_JOB_LIMITS;
-      const work = moveJobWork({ objects: this.objects, bytes: this.bytes, files: this.files }) + this.checked * CHECK_SECONDS;
+      const work = moveJobWork({ objects: this.objects, bytes: this.bytes, files: this.files, fileBytes: this.fileBytes }) + this.checked * CHECK_SECONDS;
       if (work > 0 && !this.ended) {
         this.state.pace ??= { at: this.started, work: 0 };
         this.state.pace.work += work;
@@ -1307,7 +1497,7 @@ class Run {
       // Its copy there is gone: from the start (writes work again first)
       const frozen = [...this.d.sql.exec("SELECT 1 FROM app_move_job_object WHERE job = ? AND frozen = 1 LIMIT 1", this.r.id)].length > 0;
       this.state = { phase: frozen ? "thaw" : "prepare", thawThen: "running", thawFrom: "prepare", added: s.added, round: 0, locks: s.locks, locksAt: s.locksAt };
-      this.d.sql.exec("UPDATE app_move_job_object SET status = 'todo', epoch = NULL, alarm = NULL WHERE job = ?", this.r.id);
+      this.d.sql.exec("UPDATE app_move_job_object SET status = 'todo', epoch = NULL, alarm = NULL, rest = 0 WHERE job = ?", this.r.id);
       this.fresh();
       return;
     }
@@ -1433,6 +1623,8 @@ class Run {
         return this.objectsPass();
       case "scan":
         return this.scan();
+      case "rest":
+        return this.toRest();
       case "freeze":
         return this.freeze();
       case "verify":
@@ -1539,6 +1731,7 @@ class Run {
     }
     const page = await this.must("dst", "filesPage", { from: this.d.companyId, fromApp: this.params.name, fromFolder: this.params.fromFolder, name: this.there, cursor: s.filesCursor ?? null, onlyChanged, ...(since ? { since, ...(s.filesUntil ? { until: s.filesUntil } : {}) } : {}), limit: MOVE_JOB_LIMITS.filesPage });
     this.files += Number(page.copied) || 0;
+    this.fileBytes += Number(page.bytes) || 0;
     if (!onlyChanged) this.d.sql.exec("UPDATE app_move_job SET files_done = files_done + ? WHERE id = ?", Number(page.copied) || 0, this.r.id);
     s.filesCursor = page.cursor || null;
     if (!s.filesCursor) {
@@ -1567,10 +1760,13 @@ class Run {
     this.files += r.deleted;
     s.filesCursor = r.cursor;
     if (!s.filesCursor) {
+      // (many objects: first those not in use are put at rest, toRest; not
+      // while an earlier freeze still holds)
+      s.phase = this.many() && !((s.frozenUntil ?? 0) > Date.now()) ? "rest" : "delta";
+      if (s.phase === "rest") s.scan = 0;
       // Then the files written during that pass (an app that writes all the
       // time: a crawler), from the index: a few pages. (A job from before
       // deltaFrom: all those written since the job began)
-      s.phase = "delta";
       s.filesSince = s.deltaFrom || new Date((Date.parse(this.r.started_at) || Date.now()) - MOVE_JOB_LIMITS.sinceMarginMs).toISOString();
     }
     this.save();
@@ -1846,6 +2042,8 @@ class Run {
 
   private async scan(): Promise<boolean> {
     const s = this.state;
+    // (after a stop: those at rest may have been used since)
+    if (await this.askRested("copied")) return true;
     const list = this.batch("status = 'copied'", s.scan || 0);
     if (list.length) {
       const w = await this.writtenSince(list);
@@ -1854,6 +2052,7 @@ class Run {
       this.save();
       return true;
     }
+    s.restAt = 0;
     await this.addNew();
     const d = [...this.d.sql.exec("SELECT COUNT(*) AS n, COALESCE(SUM(bytes), 0) AS b FROM app_move_job_object WHERE job = ? AND status IN ('todo', 'dirty')", this.r.id)][0] as any;
     const dirty = Number(d.n) || 0;
@@ -1874,6 +2073,64 @@ class Run {
     return true;
   }
 
+  // ----- rest: the objects not in use checked now, while the app runs -----
+
+  private many(): boolean {
+    return !!this.params.big && Number(([...this.d.sql.exec("SELECT COUNT(*) AS n FROM app_move_job_object WHERE job = ?", this.r.id)][0] as any).n) > MOVE_JOB_LIMITS.restOver;
+  }
+
+  private async toRest(): Promise<boolean> {
+    const s = this.state;
+    const job = this.r.id;
+    if (!s.scan) s.restOf = this.release();
+    const list = [...this.d.sql.exec("SELECT rowid AS rid, * FROM app_move_job_object WHERE job = ? AND status = 'copied' AND rowid > ? ORDER BY rowid LIMIT ?", job, s.scan || 0, this.room(8, MOVE_JOB_LIMITS.batch))] as any[];
+    if (list.length) {
+      const r = await this.must("src", "outSettleSome", { name: this.params.name, incarnation: this.r.incarnation, objects: list.map((o) => ({ ...objOf(o), epoch: o.epoch, schema: o.schema })) }, list.length * 5);
+      this.checked += list.length * 2;
+      const how = (i: number) => r.done[i] as { how: string; alarm: number | null };
+      const rest = list.filter((_, i) => how(i).how === "rest");
+      // There it starts from its data, as restart does. (Its alarm in the
+      // freeze only, alarms: this one still runs meanwhile)
+      if (rest.length) await this.must("dst", "inRestart", { name: this.there, objects: rest.map(objOf) });
+      list.forEach((o, i) => {
+        const x = how(i);
+        if (x.how === "rest") this.d.sql.exec("UPDATE app_move_job_object SET status = 'ok', rest = 1, alarm = ?, alarm_pre = ? WHERE job = ? AND rowid = ?", x.alarm, x.alarm, job, o.rid);
+        else if (x.how === "written") this.d.sql.exec("UPDATE app_move_job_object SET status = 'dirty' WHERE job = ? AND rowid = ?", job, o.rid);
+      });
+      s.scan = Number(list[list.length - 1].rid);
+      this.save();
+      return true;
+    }
+    s.phase = "delta";
+    s.scan = 0;
+    s.filesCursor = null;
+    this.save();
+    return true;
+  }
+
+  /** The next ones at rest (a mark each: their epoch), after a rowid */
+  private resting(after: number): any[] {
+    return [...this.d.sql.exec("SELECT rowid AS rid, * FROM app_move_job_object WHERE job = ? AND rest = 1 AND rowid > ? ORDER BY rowid LIMIT ?", this.r.id, after, this.room(1, MOVE_JOB_LIMITS.restBatch))];
+  }
+  /** Asks a batch of those at rest whether they still are ("copied": while
+   *  the app writes; "ok": read-only); false once all were (restAt) */
+  private async askRested(lost: "copied" | "ok"): Promise<boolean> {
+    const s = this.state;
+    if ((s.restAt ?? 0) < 0) return false;
+    const at = this.resting(s.restAt ?? 0);
+    if (at.length) {
+      const r = await this.must("src", "outRested", { name: this.params.name, incarnation: this.r.incarnation, objects: at.map(objOf), rest: at.map((o) => o.epoch), writing: lost === "copied" }, at.length);
+      this.awake(at, r.rested ?? [], lost);
+    }
+    s.restAt = at.length ? Number(at[at.length - 1].rid) : -1;
+    this.save();
+    return at.length > 0;
+  }
+  /** Used since: one like the others again */
+  private awake(list: any[], rested: boolean[], status: "copied" | "ok", rest = 0): void {
+    list.forEach((o, i) => rested[i] !== true && this.d.sql.exec("UPDATE app_move_job_object SET rest = ?, status = ? WHERE job = ? AND rowid = ?", rest, status, this.r.id, o.rid));
+  }
+
   // ----- freeze: the hold, then every object read-only, in batches -----
 
   private async freeze(): Promise<boolean> {
@@ -1882,7 +2139,10 @@ class Run {
     const ms = MOVE_JOB_LIMITS.freezeMs;
     if (!s.freezing) {
       if (this.params.group && !this.gathered()) return (s.phase as Phase) !== "freeze";
+      if (this.tooMany()) return true;
       s.freezing = { rid: 0, started: Date.now(), renewal: false, back: "verify" };
+      // (the last check asks all those at rest, also after one that lapsed half-way)
+      s.restAt = 0;
       readOnlyOpen(s, s.freezing.started);
     }
     const f = s.freezing;
@@ -1890,7 +2150,7 @@ class Run {
       // The hold first (no new objects from here), then the list once more
       await this.must("src", "outFreezeSome", { name: p.name, incarnation: this.r.incarnation, objects: [], ms });
       if (!f.renewal) {
-        this.d.sql.exec("UPDATE app_move_job_object SET status = 'copied' WHERE job = ? AND status = 'ok'", this.r.id);
+        this.d.sql.exec("UPDATE app_move_job_object SET status = 'copied' WHERE job = ? AND status = 'ok' AND rest = 0", this.r.id);
         await this.addNew();
         s.tries = 0;
         // (All of them restarted there again, not only what a check found)
@@ -1899,18 +2159,44 @@ class Run {
       f.held = true;
       this.save();
     }
-    const list = this.batch("1 = 1", f.rid);
-    if (list.length) {
+    // The ones in use first: too busy, and those at rest never stopped writing
+    const frozen = async (list: any[]) => {
       // Recorded before it is asked: a batch that stops half-way is thawed whole
-      this.d.sql.exec(`UPDATE app_move_job_object SET frozen = 1 WHERE job = ? AND rowid IN (${list.map(() => "?").join(", ")})`, this.r.id, ...list.map((o) => o.rid));
+      this.d.sql.exec("UPDATE app_move_job_object SET frozen = 1 WHERE job = ? AND rowid IN (SELECT value FROM json_each(?))", this.r.id, JSON.stringify(list.map((o) => o.rid)));
       this.save();
+    };
+    const list = f.others ? [] : this.batch(f.woken ? "rest = 2" : "rest = 0", f.rid);
+    if (list.length) {
+      await frozen(list);
       const fz = await this.call("src", "outFreezeSome", { name: p.name, incarnation: this.r.incarnation, objects: list.map(objOf), ms }, list.length * 3);
       if (isErr(fz) && (fz as { busy?: boolean }).busy) return this.tooBusy(fz.error);
       if (isErr(fz)) throw new Error(fz.error);
       // Their alarms before the freeze (once: a renewal finds the put-off ones)
       if (!f.renewal) list.forEach((o, i) => this.d.sql.exec("UPDATE app_move_job_object SET alarm_pre = ? WHERE job = ? AND rowid = ?", fz.alarms?.[i] ?? null, this.r.id, o.rid));
+      if (f.woken) list.forEach((o) => this.d.sql.exec("UPDATE app_move_job_object SET rest = 0 WHERE job = ? AND rowid = ?", this.r.id, o.rid));
       f.rid = Number(list[list.length - 1].rid);
       this.save();
+      return true;
+    }
+    // Then those at rest: one short call each. One used since (rest = 2) is
+    // frozen after them, as the ones in use
+    if (!f.woken) {
+      if (!f.others) f.rid = 0;
+      f.others = true;
+      const at = this.resting(f.rid);
+      if (at.length) {
+        await frozen(at);
+        const fz = await this.must("src", "outFreezeSome", { name: p.name, incarnation: this.r.incarnation, objects: at.map(objOf), ms, rest: at.map((o) => o.epoch) }, at.length);
+        this.awake(at, fz.rested ?? [], f.renewal ? "ok" : "copied", 2);
+        f.rid = Number(at[at.length - 1].rid);
+        this.save();
+        return true;
+      }
+      f.woken = true;
+      f.others = false;
+      f.rid = 0;
+      this.save();
+      if (!f.renewal) this.tooMany();
       return true;
     }
     s.frozenUntil = f.started + ms;
@@ -1924,6 +2210,33 @@ class Run {
     }
     this.save();
     return true;
+  }
+
+  /** Those not at rest are each read again in the freeze: not over
+   *  jobBusyObjects of them (it stops before, writes work again). (Without
+   *  BIG_MOVES an app starts with no more than that, and may grow.)
+   *  After a release of the platform none is at rest any more: writes work
+   *  again, and from the background check on they are put at rest anew
+   *  (true). Once for each release: toRest notes the new one. */
+  private tooMany(): boolean {
+    if (!this.params.big) return false;
+    const s = this.state;
+    const n = Number(([...this.d.sql.exec("SELECT COUNT(*) AS n FROM app_move_job_object WHERE job = ? AND rest <> 1", this.r.id)][0] as any).n) || 0;
+    const most = MOVE_LIMITS.jobBusyObjects;
+    if (n <= most) return false;
+    if (s.restOf !== undefined && s.restOf !== this.release()) {
+      s.freezing = null;
+      s.thawFrom = "freeze";
+      s.thawThen = "running";
+      s.phase = "thaw";
+      this.save({ last_error: "A release of the platform came during the move: its objects not in use are checked once more, while the app runs." });
+      return true;
+    }
+    throw new Pause(`${n.toLocaleString("en-US")} of its Durable Objects are in use; a move takes at most ${most.toLocaleString("en-US")} of those (the app would be read-only too long). Resume at a quieter moment.`);
+  }
+
+  private release(): string {
+    return (this.d.env as { RELEASE?: { id?: string } }).RELEASE?.id ?? "";
   }
 
   /** An object still busy with requests: writes work again at once (all
@@ -1981,7 +2294,7 @@ class Run {
   private async restart(): Promise<boolean> {
     const s = this.state;
     // After a last check that found some: only those (copied again)
-    const list = s.redo ? this.batch("rowid IN (SELECT value FROM json_each(?))", s.scan || 0, JSON.stringify(s.redo)) : this.batch("1 = 1", s.scan || 0);
+    const list = s.redo ? this.batch("rowid IN (SELECT value FROM json_each(?))", s.scan || 0, JSON.stringify(s.redo)) : this.batch("rest = 0", s.scan || 0);
     if (list.length) {
       await this.must("dst", "inRestart", { name: this.there, objects: list.map(objOf) });
       s.scan = Number(list[list.length - 1].rid);
@@ -1998,11 +2311,15 @@ class Run {
    *  a request of its own each; one due meanwhile comes back soon after) */
   private async alarms(): Promise<boolean> {
     const s = this.state;
-    const list = s.redo ? this.batch("alarm IS NOT NULL AND rowid IN (SELECT value FROM json_each(?))", s.scan || 0, JSON.stringify(s.redo)) : this.batch("alarm IS NOT NULL", s.scan || 0);
+    // (none any more, and one set there by an earlier try: gone there too)
+    const due = "(alarm IS NOT NULL OR alarm_there = 1)";
+    const list = s.redo ? this.batch(`${due} AND rowid IN (SELECT value FROM json_each(?))`, s.scan || 0, JSON.stringify(s.redo)) : this.batch(due, s.scan || 0);
     if (list.length) {
-      const r = await Promise.all(list.map((o) => this.call("dst", "inAlarm", { name: this.there, object: objOf(o), at: Number(o.alarm) })));
+      this.d.sql.exec("UPDATE app_move_job_object SET alarm_there = 1 WHERE job = ? AND rowid IN (SELECT value FROM json_each(?))", this.r.id, JSON.stringify(list.map((o) => o.rid)));
+      const r = await Promise.all(list.map((o) => (o.alarm === null ? this.call("dst", "inAlarmOff", { name: this.there, object: objOf(o) }) : this.call("dst", "inAlarm", { name: this.there, object: objOf(o), at: Number(o.alarm) }))));
       const bad = r.find(isErr);
       if (bad) throw new Error(bad.error);
+      list.forEach((o) => o.alarm === null && this.d.sql.exec("UPDATE app_move_job_object SET alarm_there = 0 WHERE job = ? AND rowid = ?", this.r.id, o.rid));
       s.scan = Number(list[list.length - 1].rid);
       this.save();
       return true;
@@ -2021,8 +2338,13 @@ class Run {
    *  objects and why, instead of staying read-only. */
   private async final(): Promise<boolean> {
     const s = this.state;
-    if (!s.scan) s.redoWhy = [];
-    const list = this.batch("status = 'ok'", s.scan || 0);
+    // Those at rest: nothing started them since, or they are asked as the others
+    if (await this.askRested("ok")) return true;
+    if (!s.scan) {
+      if (this.tooMany()) return true;
+      s.redoWhy = [];
+    }
+    const list = this.batch("status = 'ok' AND rest = 0", s.scan || 0);
     if (list.length) {
       const p = this.params;
       const w = await this.writtenWhy(list);
@@ -2039,7 +2361,7 @@ class Run {
       this.save();
       return true;
     }
-    s.scan = 0;
+    s.scan = s.restAt = 0;
     const dirty = [...this.d.sql.exec("SELECT rowid AS rid FROM app_move_job_object WHERE job = ? AND status = 'dirty' ORDER BY rowid", this.r.id)].map((o: any) => Number(o.rid));
     if (!dirty.length) {
       s.phase = "switch";
@@ -2282,8 +2604,18 @@ class Run {
     const L = MOVE_JOB_LIMITS;
     if (!s.frozenUntil || (!s.holding && s.frozenUntil - Date.now() >= L.renewMs)) return false;
     s.holding ??= { rid: 0, started: Date.now() };
+    // (those at rest: one call each; one used since is with the others)
+    while (!s.holding.restDone) {
+      const at = this.resting(s.holding.rid);
+      if (at.length) {
+        const fz = await this.must("src", "outFreezeSome", { name: this.params.name, incarnation: this.r.incarnation, objects: at.map(objOf), ms: L.freezeMs, rest: at.map((o) => o.epoch) }, at.length);
+        this.awake(at, fz.rested ?? [], "ok");
+      } else s.holding.restDone = true;
+      s.holding.rid = at.length ? Number(at[at.length - 1].rid) : 0;
+      if (!this.left()) return true;
+    }
     for (;;) {
-      const list = this.batch("1 = 1", s.holding.rid);
+      const list = this.batch("rest = 0", s.holding.rid);
       const fz = await this.call("src", "outFreezeSome", { name: this.params.name, incarnation: this.r.incarnation, objects: list.map(objOf), ms: L.freezeMs }, list.length * 3 + 1);
       if (isErr(fz)) throw new Error(fz.error);
       if (!list.length) break;
@@ -2302,7 +2634,7 @@ class Run {
   private copyAgain(why: string) {
     const s = this.state;
     s.undone = (s.undone || 0) + 1;
-    this.d.sql.exec("UPDATE app_move_job_object SET status = 'dirty' WHERE job = ? AND status IN ('ok', 'copied')", this.r.id);
+    this.d.sql.exec("UPDATE app_move_job_object SET status = 'dirty', rest = 0 WHERE job = ? AND status IN ('ok', 'copied')", this.r.id);
     s.thawFrom = "objects";
     s.thawThen = s.undone >= MOVE_JOB_LIMITS.undoTries ? "paused" : "running";
     s.phase = "thaw";
@@ -2572,8 +2904,11 @@ class Run {
       // the index has as written since the last short pass (a few pages:
       // there at once), then every file once more (one the index missed)
       const since = s.sinceFrom && !s.afterSinceDone ? s.sinceFrom : null;
-      const page = await this.call("dst", "filesPage", { from: this.d.companyId, fromApp: p.name, fromFolder: p.fromFolder, name: this.there, cursor: s.filesCursor ?? null, onlyChanged: true, ...(since ? { since } : {}), limit: MOVE_JOB_LIMITS.filesPage });
+      // (until the switch only the move wrote there)
+      const before = s.finalAt ? { before: new Date(s.finalAt).toISOString() } : {};
+      const page = await again(() => this.call("dst", "filesPage", { from: this.d.companyId, fromApp: p.name, fromFolder: p.fromFolder, name: this.there, cursor: s.filesCursor ?? null, onlyChanged: true, ...before, ...(since ? { since } : {}), limit: MOVE_JOB_LIMITS.filesPage }));
       if (isErr(page)) {
+        if (!since) s.afterFailed = true;
         if (!since) warnings.push(`Files the old copy wrote in its last seconds may not be there: they are with the old copy in its trash for ${TRASH_DAYS} days.`);
         s.filesCursor = null;
       } else {
@@ -2590,6 +2925,17 @@ class Run {
         return true;
       }
       s.afterStep = 3;
+      s.filesCursor = null;
+      this.save();
+    }
+    // What the old copy deleted since the prune (its files go on while it is
+    // read-only) goes there too. Only with every file it wrote there: one it
+    // renamed is under one of its names
+    if (s.afterStep === 3) {
+      if (s.afterFailed) warnings.push(FILES_GONE_WARNING);
+      else if (s.finalAt && s.fin?.trashId && (await this.pruneAfter(new Date(s.finalAt).toISOString(), s.fin.trashId, warnings))) return true;
+      s.afterStep = 4;
+      s.filesCursor = null;
       this.save();
     }
     await this.companies().catch(() => {});
@@ -2620,6 +2966,22 @@ class Run {
     s.unmarkThen = { status: "done", extra: { result: JSON.stringify(result) } };
     this.save();
     return true;
+  }
+
+  /** A page of that; true while there are more. Whatever is in the way: a
+   *  warning, never a file deleted that the old copy may still have had */
+  private async pruneAfter(before: string, trashId: string, warnings: string[]): Promise<boolean> {
+    const s = this.state;
+    const page = await pruneAfterPage((step, a) => this.call("dst", step, a), (step, a) => this.call("src", step, a), { from: this.d.companyId, fromApp: this.params.name, name: this.there, before }, trashId, s.filesCursor ?? null);
+    if (isErr(page)) {
+      console.error("move job: files deleted meanwhile not looked up", page.error.slice(0, 200));
+      warnings.push(FILES_GONE_WARNING);
+      return false;
+    }
+    this.files += page.deleted;
+    s.filesCursor = page.cursor;
+    this.save();
+    return !!s.filesCursor;
   }
 
   /** Each object's mark from before the job back (unmark), a batch at a
@@ -2662,7 +3024,7 @@ class Run {
     const s = this.state;
     const p = this.params;
     const sql = this.d.sql;
-    const list = [...sql.exec("SELECT rowid AS rid, * FROM app_move_job_object WHERE job = ? AND frozen = 1 ORDER BY rowid LIMIT ?", this.r.id, MOVE_JOB_LIMITS.batch)] as any[];
+    const list = [...sql.exec("SELECT rowid AS rid, * FROM app_move_job_object WHERE job = ? AND frozen = 1 ORDER BY rowid LIMIT ?", this.r.id, this.room(1, MOVE_JOB_LIMITS.restBatch))] as any[];
     if (list.length) {
       await this.must("src", "outThawSome", { name: p.name, objects: list.map(objOf), last: false }, list.length);
       sql.exec(`UPDATE app_move_job_object SET frozen = 0 WHERE job = ? AND rowid IN (${list.map(() => "?").join(", ")})`, this.r.id, ...list.map((o) => o.rid));
@@ -2670,8 +3032,11 @@ class Run {
       return true;
     }
     await this.must("src", "outThawSome", { name: p.name, objects: [], last: true });
-    // On again later: what was checked read-only is checked once more
-    sql.exec("UPDATE app_move_job_object SET status = 'copied' WHERE job = ? AND status = 'ok'", this.r.id);
+    // On again later: what was checked read-only is checked once more (one
+    // at rest keeps its mark until it is used)
+    sql.exec("UPDATE app_move_job_object SET rest = 0, status = 'copied' WHERE job = ? AND rest = 2", this.r.id);
+    sql.exec("UPDATE app_move_job_object SET status = 'copied' WHERE job = ? AND status = 'ok' AND rest = 0", this.r.id);
+    s.restAt = 0;
     readOnlyClose(s, Date.now());
     s.freezing = null;
     s.frozenUntil = null;
@@ -2721,7 +3086,7 @@ class Run {
     }
     // Paused (or on at once): it goes on where it was; from the freeze on,
     // from the background check (what was written since is found again)
-    if (["prepare", "files", "objects", "scan", "delta", "prune"].includes(from)) {
+    if (["prepare", "files", "objects", "scan", "delta", "prune", "rest"].includes(from)) {
       s.phase = from;
       // In the short pass: it begins again (a new end, a new count's
       // boundary), so what was written while it stood still is in it
@@ -2731,6 +3096,12 @@ class Run {
       s.phase = "scan";
       s.cur = null;
       s.round = Math.max(s.round, MOVE_JOB_LIMITS.rounds - 1);
+      // (many objects: what was written is copied once more while the app
+      // runs, so those not in use can be put at rest again: toRest)
+      if (this.many()) {
+        s.round = MOVE_JOB_LIMITS.rounds - 2;
+        s.lastDirty = Number.MAX_SAFE_INTEGER;
+      }
     }
     // (Stopped in the background check itself: on from where it was, so a
     // resume converges; nothing is read-only then. From the freeze on: all again)

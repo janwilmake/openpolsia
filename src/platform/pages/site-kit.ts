@@ -257,11 +257,13 @@ export const section = (o: { id?: string; h2: string; sub?: string; body: string
     ${o.body}
   </div></section>`;
 
+/** [question, answer, id]: an id only when a link on the page points to the answer; it is open then, so the link lands on text */
+export type Faq = [string, string, string?];
 /** FAQ as <details>, and its FAQPage entries for JSON-LD */
-export function faqBlock(items: [string, string][]): string {
-  return `<div class="faq">${items.map(([q, a], i) => `<details${i === 0 ? " open" : ""}><summary>${q}</summary><p>${a}</p></details>`).join("")}</div>`;
+export function faqBlock(items: Faq[]): string {
+  return `<div class="faq">${items.map(([q, a, id], i) => `<details${id ? ` id="${id}"` : ""}${i === 0 || id ? " open" : ""}><summary>${q}</summary><p>${a}</p></details>`).join("")}</div>`;
 }
-export const faqLd = (items: [string, string][]) => ({
+export const faqLd = (items: Faq[]) => ({
   "@type": "FAQPage",
   mainEntity: items.map(([q, a]) => ({ "@type": "Question", name: plain(q), acceptedAnswer: { "@type": "Answer", text: plain(a) } }))
 });

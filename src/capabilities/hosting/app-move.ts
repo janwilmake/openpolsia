@@ -61,6 +61,15 @@ export const MOVE_LIMITS = {
   /** ... and over these it doesn't move at all: the objects and their
    *  data (each object exported page by page between the DOs) ... */
   jobObjects: 5_000,
+  /** ... and with BIG_MOVES (bigMovesOn): those not in use are checked
+   *  before the freeze (app-move-job.ts settleSome). For everyone only
+   *  once a move of that size is proven */
+  big: { jobObjects: 10_000, jobFileBytes: 250 * 1024 * 1024 * 1024 },
+  /** ... of them written or used all the time (not at rest when the move
+   *  is about to freeze: app-move-job.ts settleSome): each is read again
+   *  while the app is read-only, 0.2 s an object (1,951 objects: 450 s,
+   *  23 Dec 2026). More: the move stops before its freeze */
+  jobBusyObjects: 5_000,
   jobBytes: 5 * 1024 * 1024 * 1024,
   /** ... and its files apart (R2 to R2, a page of puts at a time, each
    *  one idempotent: no export, no freeze), so a crawler's many small
@@ -225,6 +234,12 @@ export interface MoveOutPlan {
   /** What the copy starts from (versions, objects, the folder's documents):
    *  checked again at the freeze and at the switch */
   fingerprint: string;
+}
+
+/** The larger sizes (MOVE_LIMITS.big) for a move from or to one of these */
+export function bigMovesOn(env: { BIG_MOVES?: string } | undefined, companyIds: string[]): boolean {
+  const v = String(env?.BIG_MOVES || "").trim();
+  return v === "on" || v.split(",").some((id) => !!id.trim() && companyIds.includes(id.trim()));
 }
 
 /** An app that came in and is on, while its old copy isn't put away yet,

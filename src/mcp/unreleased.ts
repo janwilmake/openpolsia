@@ -99,6 +99,8 @@ export const UNRELEASED_SKILLS: readonly string[] = ["edit-video"];
  *  the recipes of what is above. No released file names them. */
 export const UNRELEASED_SKILL_FILES: readonly string[] = [
   "start-my-business/move-company.md",
+  "add-phone/template-browser.md",
+  "add-phone/template-browser-page.md",
   // An AI on the phone: only for the companies PHONE_AI_COMPANIES names until it is open to all (phone-ai.ts);
   // then out of this list, and the "Later" part of add-phone/SKILL.md names ai.md
   "add-phone/ai.md",
