@@ -79,7 +79,7 @@ export type LegalPage = "terms" | "privacy";
  *  the start of that release, also in the two files' "in force from" line
  *  (research/notice-mailer.md has the steps). */
 export const PREFILL_PLACEHOLDER = "2027-01-31T00:00:00Z";
-export const PREFILL_TERMS = { id: "2027-02-01-h", effectiveAt: "2026-12-28T10:42:00Z" };
+export const PREFILL_TERMS = { id: "2027-02-01-h", effectiveAt: "2026-12-28T10:51:00Z" };
 
 /** Versions written before they take effect (research/notice-mailer.md):
  *  readable at /terms/<id> and /privacy/<id> from now on, and served as
