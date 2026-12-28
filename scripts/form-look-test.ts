@@ -54,6 +54,7 @@ const STATES: Record<string, () => string> = {
   "buy: this company can't": () => sales(buy({ refusal: "Not on this plan." })),
   "buy: nothing saved": () => sales(buy()),
   "buy: a failed submit": () => sales({ ...buy({ form: { ...typed, save: "0" }, edit: true }, "harborbikes.com", 3), notice: { ok: false, text: "Enter a phone number." } }),
+  "buy: a failed submit, save ticked": () => sales(buy({ form: { ...typed, save: "1" }, edit: true })),
   "buy: for a client": () => sales(buy({ form: { ...typed, registrant: "client" } })),
   "buy: sandbox": () => sales(buy({ sandbox: true })),
   "buy: with VAT": () => sales(buy({ tax: true })),
@@ -117,10 +118,10 @@ test(`the same words, links, fields, boxes and buttons as before the look, in ${
   for (const k of Object.keys(now)) assert.deepEqual(now[k], before[k], k);
 });
 
-test("no box starts ticked but the domain form's \"save these details\", as before; every yes is asked by the browser too (required)", () => {
+test("no box starts ticked but one the founder ticked themselves (\"save these details\", after a failed submit); every yes is asked by the browser too (required)", () => {
   for (const [k, draw] of Object.entries(STATES))
-    for (const [box] of draw().matchAll(/<input\b[^>]*type="checkbox"[^>]*>/g)) {
-      if (!/ name="save"/.test(box)) assert.ok(!/ checked/.test(box), `${k}: ${box}`);
+    for (const [box] of (k.endsWith("save ticked") ? draw().replace(/(name="save" value="1") checked/, "$1") : draw()).matchAll(/<input\b[^>]*type="checkbox"[^>]*>/g)) {
+      assert.ok(!/ checked/.test(box), `${k}: ${box}`);
       if (/ name="(agree|declare|start_now|accept|confirm)"/.test(box)) assert.ok(/ required/.test(box), `${k}: ${box}`);
     }
 });

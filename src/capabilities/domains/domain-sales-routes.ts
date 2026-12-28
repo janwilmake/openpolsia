@@ -135,8 +135,8 @@ export async function handleDomainSalesRoutes(request: Request, env: Env, url: U
     const years = Number(form.years) || 1;
     // The registrant's address gets a link first (registrant-email.ts): the same page, to buy on after the click
     const waits = !!r.confirm;
-    // The one-button form (saved details): shown again as it was, with the new price; the full form: as typed (an unticked "save" isn't sent)
-    return render(env, url, company, user, { notice: { ok: waits, text: r.error }, buyName: form.domain, years, ...(form.use_saved === "1" ? { registrant: form.registrant, numbers: { registration_number: form.registration_number || "", vat_number: form.vat_number || "" } } : { form: { save: "0", ...form } }) }, waits ? 200 : 400);
+    // The one-button form (saved details): shown again as it was, with the new price; the full form: as typed
+    return render(env, url, company, user, { notice: { ok: waits, text: r.error }, buyName: form.domain, years, ...(form.use_saved === "1" ? { registrant: form.registrant, numbers: { registration_number: form.registration_number || "", vat_number: form.vat_number || "" } } : { form }) }, waits ? 200 : 400);
   }
   // The company's details (its identity: the registrant of new domains): save, or delete
   if (api![5] === "identity") {
@@ -296,7 +296,7 @@ async function render(
       refusal: el.ok ? null : el.error,
       sandbox: sandboxOn(env),
       tax: taxOn(env),
-      form: o.form || { ...(savedRaw?.sameAs ? { save: "0" } : {}), ...(other ? { email: other.email, save: "0" } : formOf(savedRaw, user.email)), registrant: o.registrant ?? ((other ?? email)?.client ? "client" : "self"), ...o.numbers },
+      form: o.form || { ...(other ? { email: other.email } : formOf(savedRaw, user.email)), registrant: o.registrant ?? ((other ?? email)?.client ? "client" : "self"), ...o.numbers },
       saved,
       unconfirmed: !!email && !email.confirmed,
       // A failed submit, or the founder's "change": the full form

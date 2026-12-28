@@ -233,7 +233,7 @@ ${numberFields(q.domain, b.form)}
 <div class="grid"><label class="f half">City<input name="city" required maxlength="100" autocomplete="address-level2" value="${f("city")}"></label><label class="f half">Postal code<input name="postal_code" required maxlength="20" autocomplete="postal-code" value="${f("postal_code")}"></label></div>
 <div class="grid"><label class="f half">State or province<input name="state" required minlength="2" maxlength="100" autocomplete="address-level1" placeholder="e.g. Noord-Holland" title="${e(STATE_HINT)}" value="${f("state")}"></label><label class="f half">Country code<input name="country" required maxlength="2" autocomplete="country" placeholder="NL" value="${f("country")}"></label></div>
 <p class="note after">${e(STATE_HINT)}</p>
-<label class="yes"><input type="checkbox" name="save" value="1"${b.form.save === "0" ? "" : " checked"}>Save these details for next time (the company's details: also for later purchases)</label>
+<label class="yes"><input type="checkbox" name="save" value="1"${b.form.save === "1" ? " checked" : ""}>Save these details for next time (the company's details: also for later purchases)</label>
 ${next}${terms}
 <div class="acts"><button type="submit">${b.sandbox ? "Register (sandbox, no charge)" : "Pay on Stripe"}</button></div>
 </section></form></div>`;

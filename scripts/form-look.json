@@ -91,7 +91,7 @@
     "<input name=\"postal_code\" required maxlength=\"20\" autocomplete=\"postal-code\" value=\"\">",
     "<input name=\"state\" required minlength=\"2\" maxlength=\"100\" autocomplete=\"address-level1\" placeholder=\"e.g. Noord-Holland\" title=\"No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city.\" value=\"\">",
     "<input name=\"country\" required maxlength=\"2\" autocomplete=\"country\" placeholder=\"NL\" value=\"\">",
-    "<input type=\"checkbox\" name=\"save\" value=\"1\" checked>",
+    "<input type=\"checkbox\" name=\"save\" value=\"1\">",
     "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
     "<input type=\"checkbox\" name=\"save_card\" value=\"1\" autocomplete=\"off\">",
     "<button type=\"submit\">Pay on Stripe"
@@ -142,6 +142,50 @@
    ]
   ]
  },
+ "buy: a failed submit, save ticked": {
+  "says": "Companies / Harbor <Bikes> / Domains Own domain settings Buy harborbikes.com $11.00 a year, renews at $11.00 a year Term 1 year: $11.00 2 years: $22.00 3 years: $33.00 4 years: $44.00 5 years: $55.00 6 years: $66.00 7 years: $77.00 8 years: $88.00 9 years: $99.00 10 years: $110.00 Whose name is the domain in? Yours The client's: the business's owner, when you build it for someone. Use their details: they confirm their email address first, and the domain goes with the company when you hand it over to them (their card pays the renewals then). Registrant (the domain is theirs: these details go to the registrar and the registry) Full name Organization (optional) Email Phone, with country code Street and number City Postal code State or province Country code No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city. Save these details for next time (the company's details: also for later purchases) Registered at Cloudflare, Inc., the ICANN-accredited registrar, in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar. Price: Cloudflare's price + 10% (rounded up to the cent), the same each year. Paid before we register; not refundable once registered; refunded at once if registration fails. Renews every year: 35 days before it ends we take it from the owner's usage wallet, which their main card tops up, or charge this company's own card if one was chosen. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it. Moving it to another registrar: possible 60 days after registration (ICANN); ask on this page, you get the code within 5 days. WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration, Cloudflare (the registrar) may email you a link to confirm your address. If you get one, click it within 15 days, or the domain is suspended. No email? Then usually nothing is needed. How we handle these details. I agree to Cloudflare's Domain Registration Agreement and have read the registrants' benefits and responsibilities. Paying with a new card: save it as this company's own, for its later domains and renewals (no other company uses it) Pay on Stripe",
+  "links": [
+   "<a href=\"/dashboard\">",
+   "<a href=\"/dashboard/harbor-bikes\">",
+   "<a href=\"/dashboard/harbor-bikes/domain?app=site\">",
+   "<a href=\"/domain-data\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.cloudflare.com/domain-registration-agreement/\" target=\"_blank\" rel=\"noopener\">",
+   "<a href=\"https://www.icann.org/resources/pages/benefits-2013-09-16-en\" target=\"_blank\" rel=\"noopener\">"
+  ],
+  "forms": [
+   [
+    "<form method=\"POST\" action=\"/api/company/c1/registrations/checkout\">",
+    "<input type=\"hidden\" name=\"domain\" value=\"harborbikes.com\">",
+    "<input type=\"hidden\" name=\"purchase\" value=\"dr_00000000-0000-4000-8000-000000000000\">",
+    "<select name=\"years\">",
+    "<option value=\"1\" selected>1 year: $11.00",
+    "<option value=\"2\">2 years: $22.00",
+    "<option value=\"3\">3 years: $33.00",
+    "<option value=\"4\">4 years: $44.00",
+    "<option value=\"5\">5 years: $55.00",
+    "<option value=\"6\">6 years: $66.00",
+    "<option value=\"7\">7 years: $77.00",
+    "<option value=\"8\">8 years: $88.00",
+    "<option value=\"9\">9 years: $99.00",
+    "<option value=\"10\">10 years: $110.00",
+    "<input type=\"radio\" name=\"registrant\" value=\"self\" checked>",
+    "<input type=\"radio\" name=\"registrant\" value=\"client\">",
+    "<input name=\"name\" required maxlength=\"100\" autocomplete=\"name\" value=\"Robin &quot;R&quot; Sample\">",
+    "<input name=\"organization\" maxlength=\"100\" autocomplete=\"organization\" value=\"Harbor\">",
+    "<input name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"email\" value=\"robin@harborbikes.example\">",
+    "<input name=\"phone\" required maxlength=\"30\" autocomplete=\"tel\" placeholder=\"+31 6 12345678\" value=\"+1503\">",
+    "<input name=\"street\" required maxlength=\"200\" autocomplete=\"street-address\" value=\"12 Example Street\">",
+    "<input name=\"city\" required maxlength=\"100\" autocomplete=\"address-level2\" value=\"Portland\">",
+    "<input name=\"postal_code\" required maxlength=\"20\" autocomplete=\"postal-code\" value=\"97201\">",
+    "<input name=\"state\" required minlength=\"2\" maxlength=\"100\" autocomplete=\"address-level1\" placeholder=\"e.g. Noord-Holland\" title=\"No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city.\" value=\"Oregon\">",
+    "<input name=\"country\" required maxlength=\"2\" autocomplete=\"country\" placeholder=\"NL\" value=\"US\">",
+    "<input type=\"checkbox\" name=\"save\" value=\"1\" checked>",
+    "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
+    "<input type=\"checkbox\" name=\"save_card\" value=\"1\" autocomplete=\"off\">",
+    "<button type=\"submit\">Pay on Stripe"
+   ]
+  ]
+ },
  "buy: for a client": {
   "says": "Companies / Harbor <Bikes> / Domains Own domain settings Buy harborbikes.com $11.00 a year, renews at $11.00 a year Term 1 year: $11.00 2 years: $22.00 3 years: $33.00 4 years: $44.00 5 years: $55.00 6 years: $66.00 7 years: $77.00 8 years: $88.00 9 years: $99.00 10 years: $110.00 Whose name is the domain in? Yours The client's: the business's owner, when you build it for someone. Use their details: they confirm their email address first, and the domain goes with the company when you hand it over to them (their card pays the renewals then). Registrant (the domain is theirs: these details go to the registrar and the registry) Full name Organization (optional) Email Phone, with country code Street and number City Postal code State or province Country code No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city. Save these details for next time (the company's details: also for later purchases) Registered at Cloudflare, Inc., the ICANN-accredited registrar, in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar. Price: Cloudflare's price + 10% (rounded up to the cent), the same each year. Paid before we register; not refundable once registered; refunded at once if registration fails. Renews every year: 35 days before it ends we take it from the owner's usage wallet, which their main card tops up, or charge this company's own card if one was chosen. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it. Moving it to another registrar: possible 60 days after registration (ICANN); ask on this page, you get the code within 5 days. WHOIS privacy where the registry allows it. A new email address is confirmed before you pay: we email it a link. After registration, Cloudflare (the registrar) may email you a link to confirm your address. If you get one, click it within 15 days, or the domain is suspended. No email? Then usually nothing is needed. How we handle these details. I agree to Cloudflare's Domain Registration Agreement and have read the registrants' benefits and responsibilities. Paying with a new card: save it as this company's own, for its later domains and renewals (no other company uses it) Pay on Stripe",
   "links": [
@@ -179,7 +223,7 @@
     "<input name=\"postal_code\" required maxlength=\"20\" autocomplete=\"postal-code\" value=\"97201\">",
     "<input name=\"state\" required minlength=\"2\" maxlength=\"100\" autocomplete=\"address-level1\" placeholder=\"e.g. Noord-Holland\" title=\"No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city.\" value=\"Oregon\">",
     "<input name=\"country\" required maxlength=\"2\" autocomplete=\"country\" placeholder=\"NL\" value=\"US\">",
-    "<input type=\"checkbox\" name=\"save\" value=\"1\" checked>",
+    "<input type=\"checkbox\" name=\"save\" value=\"1\">",
     "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
     "<input type=\"checkbox\" name=\"save_card\" value=\"1\" autocomplete=\"off\">",
     "<button type=\"submit\">Pay on Stripe"
@@ -223,7 +267,7 @@
     "<input name=\"postal_code\" required maxlength=\"20\" autocomplete=\"postal-code\" value=\"\">",
     "<input name=\"state\" required minlength=\"2\" maxlength=\"100\" autocomplete=\"address-level1\" placeholder=\"e.g. Noord-Holland\" title=\"No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city.\" value=\"\">",
     "<input name=\"country\" required maxlength=\"2\" autocomplete=\"country\" placeholder=\"NL\" value=\"\">",
-    "<input type=\"checkbox\" name=\"save\" value=\"1\" checked>",
+    "<input type=\"checkbox\" name=\"save\" value=\"1\">",
     "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
     "<button type=\"submit\">Register (sandbox, no charge)"
    ]
@@ -266,7 +310,7 @@
     "<input name=\"postal_code\" required maxlength=\"20\" autocomplete=\"postal-code\" value=\"\">",
     "<input name=\"state\" required minlength=\"2\" maxlength=\"100\" autocomplete=\"address-level1\" placeholder=\"e.g. Noord-Holland\" title=\"No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city.\" value=\"\">",
     "<input name=\"country\" required maxlength=\"2\" autocomplete=\"country\" placeholder=\"NL\" value=\"\">",
-    "<input type=\"checkbox\" name=\"save\" value=\"1\" checked>",
+    "<input type=\"checkbox\" name=\"save\" value=\"1\">",
     "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
     "<input type=\"checkbox\" name=\"save_card\" value=\"1\" autocomplete=\"off\">",
     "<button type=\"submit\">Pay on Stripe"
@@ -309,7 +353,7 @@
     "<input name=\"postal_code\" required maxlength=\"20\" autocomplete=\"postal-code\" value=\"\">",
     "<input name=\"state\" required minlength=\"2\" maxlength=\"100\" autocomplete=\"address-level1\" placeholder=\"e.g. Noord-Holland\" title=\"No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city.\" value=\"\">",
     "<input name=\"country\" required maxlength=\"2\" autocomplete=\"country\" placeholder=\"NL\" value=\"\">",
-    "<input type=\"checkbox\" name=\"save\" value=\"1\" checked>",
+    "<input type=\"checkbox\" name=\"save\" value=\"1\">",
     "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
     "<input type=\"checkbox\" name=\"save_card\" value=\"1\" autocomplete=\"off\">",
     "<button type=\"submit\">Pay on Stripe"
@@ -344,7 +388,7 @@
     "<input name=\"postal_code\" required maxlength=\"20\" autocomplete=\"postal-code\" value=\"\">",
     "<input name=\"state\" required minlength=\"2\" maxlength=\"100\" autocomplete=\"address-level1\" placeholder=\"e.g. Noord-Holland\" title=\"No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city.\" value=\"\">",
     "<input name=\"country\" required maxlength=\"2\" autocomplete=\"country\" placeholder=\"NL\" value=\"\">",
-    "<input type=\"checkbox\" name=\"save\" value=\"1\" checked>",
+    "<input type=\"checkbox\" name=\"save\" value=\"1\">",
     "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
     "<input type=\"checkbox\" name=\"save_card\" value=\"1\" autocomplete=\"off\">",
     "<button type=\"submit\">Pay on Stripe"
@@ -381,7 +425,7 @@
     "<input name=\"postal_code\" required maxlength=\"20\" autocomplete=\"postal-code\" value=\"97201\">",
     "<input name=\"state\" required minlength=\"2\" maxlength=\"100\" autocomplete=\"address-level1\" placeholder=\"e.g. Noord-Holland\" title=\"No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city.\" value=\"Oregon\">",
     "<input name=\"country\" required maxlength=\"2\" autocomplete=\"country\" placeholder=\"NL\" value=\"US\">",
-    "<input type=\"checkbox\" name=\"save\" value=\"1\" checked>",
+    "<input type=\"checkbox\" name=\"save\" value=\"1\">",
     "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
     "<input type=\"checkbox\" name=\"save_card\" value=\"1\" autocomplete=\"off\">",
     "<button type=\"submit\">Pay on Stripe"
@@ -589,7 +633,7 @@
     "<input name=\"postal_code\" required maxlength=\"20\" autocomplete=\"postal-code\" value=\"97201\">",
     "<input name=\"state\" required minlength=\"2\" maxlength=\"100\" autocomplete=\"address-level1\" placeholder=\"e.g. Noord-Holland\" title=\"No states where you live? Use your province or region (in the Netherlands, e.g. Noord-Holland), or else your city.\" value=\"Oregon\">",
     "<input name=\"country\" required maxlength=\"2\" autocomplete=\"country\" placeholder=\"NL\" value=\"US\">",
-    "<input type=\"checkbox\" name=\"save\" value=\"1\" checked>",
+    "<input type=\"checkbox\" name=\"save\" value=\"1\">",
     "<input type=\"checkbox\" name=\"agree\" value=\"1\" required>",
     "<input type=\"checkbox\" name=\"save_card\" value=\"1\" autocomplete=\"off\">",
     "<button type=\"submit\">Pay on Stripe"
