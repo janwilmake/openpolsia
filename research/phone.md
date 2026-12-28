@@ -125,6 +125,8 @@ Our own company, by its id:
    - AI calls of our own never use `anyway: true`: the privacy text says that who doesn't want calls from our AI isn't called by it again. If we stop making AI calls, that list (table `ai_no` in the app) is emptied: it is kept only for this.
 3. Real calls: the AI answers, puts through, takes a message; an AI call out; the log and the email.
 
+Known, for later (review of PR 1059): a session can cost slightly more than its hold. The ten-minute stop after a refusal ends with any caller who hangs up early, and misses some failures (not ready in time, `server_error`, a dropped connection, an error without a code). Caller ID can be faked: `onlyFrom` is a way to test, not a lock.
+
 Go back:
 
 1. Empty `PHONE_AI_COMPANIES`. New calls go on without AI at once; calls an AI has go on to their end.

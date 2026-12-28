@@ -5,4 +5,4 @@
 // the two files' "in force from" line (notices-test fails when they differ;
 // the steps: research/notice-mailer.md). Nobody can turn it on before that
 // version is in force and published (phoneAiOffered).
-export const PHONE_AI_TERMS = { id: "2027-02-01-i", effectiveAt: "2026-12-30T12:00:00Z" };
+export const PHONE_AI_TERMS = { id: "2027-02-01-i", effectiveAt: "2026-12-28T23:00:00Z" };
