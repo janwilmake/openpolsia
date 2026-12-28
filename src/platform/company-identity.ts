@@ -62,6 +62,12 @@ export function normalizePhone(raw: string): string {
     .replace(/^00/, "+");
 }
 
+/** A person's US Social Security number, however it is written: never kept or sent */
+export const looksLikeSsn = (v: string): boolean => /(?:^|\D)\d{3}[ .–-]\d\d[ .–-]\d{4}(?!\d)/.test(v) || /\bssn\b|social security/i.test(v);
+export const SSN_REFUSED = "That looks like a person's Social Security number: we don't keep those. Give the business's own number, or none.";
+/** The longest legal name, here and in the forms: a longer one is refused, never cut */
+export const LEGAL_NAME_MAX = 100;
+
 const clean = (v: unknown, max: number) =>
   String(v ?? "")
     .replace(/[\u0000-\u001f\u007f]/g, " ")
@@ -80,6 +86,7 @@ export function cleanIdentity(f: Record<string, unknown>): { identity: CompanyId
   const country = clean(f.country, 3).toUpperCase();
   const state = clean(f.state, 100);
   const organization = clean(f.organization, 100);
+  if (clean(f.organization, LEGAL_NAME_MAX + 1).length > LEGAL_NAME_MAX) return { error: `The organization's name: at most ${LEGAL_NAME_MAX} characters.` };
   if (name.length < 2) return { error: "Enter the registrant's full name." };
   if (!EMAIL.test(email)) return { error: "Enter a working email address: the registrar may send a verification email there." };
   if (!PHONE.test(phone)) return { error: "Enter the phone number with the country code, e.g. +31 6 12345678." };
@@ -90,9 +97,14 @@ export function cleanIdentity(f: Record<string, unknown>): { identity: CompanyId
   // Only the ones given ("" takes one away)
   const extra = Object.fromEntries(EXTRAS.filter((k) => f[k] !== undefined).map((k) => [k, clean(f[k], EXTRA[k])])) as Partial<Record<Extra, string>>;
   if (extra.legalForm && !LEGAL_FORMS.includes(extra.legalForm)) return { error: `legalForm: one of ${LEGAL_FORMS.join(", ")}.` };
-  if (/^\d{3}-\d\d-\d{4}$/.test(extra.registrationNumber || "")) return { error: "That looks like a person's Social Security number: we don't keep those. Give the business's own number, or none." };
+  if (looksLikeSsn(extra.registrationNumber || "")) return { error: SSN_REFUSED };
   return { identity: { name, email, phone, street, city, postalCode, state, country, ...(organization ? { organization } : {}), ...extra } };
 }
+
+/** Which business it is. Kept beside its number, so that code from before
+ *  migration 0214, which saves another name without touching the number, never
+ *  gives one business the number of another. */
+const businessOf = (i: { name?: string | null; organization?: string | null; country?: string | null }) => `${i.organization || i.name || ""}|${i.country || ""}`;
 
 interface Row {
   company_id: string;
@@ -109,6 +121,9 @@ interface Row {
   registration_number?: string | null;
   role?: string | null;
   trade_name?: string | null;
+  /** The business and the person the four above were saved with (businessOf, name) */
+  registration_for?: string | null;
+  role_for?: string | null;
   updated_by: string | null;
   updated_at: string;
 }
@@ -158,10 +173,12 @@ function identityOfRow(r: Row): SavedIdentity {
   set("postalCode", r.postal_code);
   set("state", r.state);
   set("country", r.country);
-  set("legalForm", r.legal_form);
-  set("registrationNumber", r.registration_number);
-  set("role", r.role);
-  set("tradeName", r.trade_name);
+  if (r.registration_for === businessOf(r)) {
+    set("legalForm", r.legal_form);
+    set("registrationNumber", r.registration_number);
+    set("tradeName", r.trade_name);
+  }
+  if (r.role_for === (r.name ?? "")) set("role", r.role);
   return { ...out, updatedAt: r.updated_at, updatedBy: r.updated_by };
 }
 
@@ -192,9 +209,10 @@ export async function saveIdentity(db: D1Database, companyId: string, i: Company
       )
       .bind(companyId, i.name, i.organization || null, i.email, i.phone, i.street, i.city, i.postalCode, i.state, i.country, by, new Date().toISOString(), ...more.map(([, v]) => v ?? null))
       .run();
-  const business = "organization IS ?3 AND country IS ?10";
+  // ?17 and ?18: registration_for and role_for below
+  const business = "registration_for IS ?17";
   try {
-    await save([["legal_form", i.legalForm, business], ["registration_number", i.registrationNumber, business], ["role", i.role, "name IS ?2"], ["trade_name", i.tradeName, business]]);
+    await save([["legal_form", i.legalForm, business], ["registration_number", i.registrationNumber, business], ["role", i.role, "role_for IS ?18"], ["trade_name", i.tradeName, business], ["registration_for", businessOf(i), "1"], ["role_for", i.name, "1"]]);
     return true;
   } catch (e) {
     if (!/no column named|no such column/i.test(String(e))) throw e;
@@ -220,8 +238,9 @@ export async function mergedIdentity(db: D1Database, companyId: string, patch: R
   const merged: Record<string, unknown> = { ...now };
   for (const k of IDENTITY_FIELDS) if (patch[k] !== undefined) merged[k] = patch[k];
   // Another business or person: what was saved of the one before isn't theirs (saveIdentity)
-  const other = (k: keyof CompanyIdentity) => patch[k] !== undefined && clean(patch[k], 100) !== ((now as Partial<CompanyIdentity>)[k] ?? "");
-  for (const k of EXTRAS) if (patch[k] === undefined && (k === "role" ? other("name") : other("organization") || other("country"))) delete merged[k];
+  const who = (i: Record<string, unknown>) => ({ name: clean(i.name, 100), organization: clean(i.organization, 100), country: clean(i.country, 3).toUpperCase() });
+  const [was, is] = [who(now as Record<string, unknown>), who(merged)];
+  for (const k of EXTRAS) if (patch[k] === undefined && (k === "role" ? was.name !== is.name : businessOf(was) !== businessOf(is))) delete merged[k];
   const c = cleanIdentity(merged);
   const sameAs = "error" in c && (await getIdentity(db, companyId))?.sameAs;
   return sameAs ? { error: `${c.error} This company has no details of its own (it uses those of ${sameAs}): give all fields to save its own, or change them at ${sameAs}.` } : c;

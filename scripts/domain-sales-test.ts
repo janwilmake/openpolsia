@@ -2514,6 +2514,23 @@ await test("company identity: the domains page edits and deletes it; updateCompa
   // Not complete: not saved (c2 has nothing yet)
   const t2 = companyInfoTools({ db: d1, env, companyId: "c2", companySlug: "free", companyName: "Free", sql: { exec: () => [] }, mcp: { origin: ORIGIN } } as any) as any;
   assert.match((await t2.updateCompany.execute({ identity: { name: "Bob" } })).error, /identity:/);
+  // What a registration asks: shown, saved, kept by a save without them, refused when wrong, gone with another business
+  const more = { legalForm: "company", registrationNumber: "12-3456789", tradeName: "Ada's <Bikes>", role: "CEO" };
+  const saved = () => q(db, `SELECT legal_form, registration_number, trade_name, role FROM company_identity WHERE company_id = 'c1'`)[0];
+  assert.equal((await route(env, "POST", "/api/company/c1/identity", { ...FORM, organization: "Acme BV", ...more }))!.status, 303);
+  assert.deepEqual({ ...saved() }, { legal_form: "company", registration_number: "12-3456789", trade_name: "Ada's <Bikes>", role: "CEO" });
+  const shown = await (await route(env, "GET", "/dashboard/c1/domains"))!.text();
+  assert.match(shown, /<option value="company" selected>/);
+  assert.match(shown, /name="registrationNumber"[^>]* value="12-3456789"/);
+  assert.match(shown, /name="role"[^>]* value="CEO"/);
+  assert.doesNotMatch(shown, /<Bikes>/);
+  await tools.updateCompany.execute({ identity: { city: "Utrecht" } });
+  assert.equal(saved().registration_number, "12-3456789");
+  for (const wrong of [{ legalForm: "guild" }, { registrationNumber: "123 45 6789" }]) assert.equal((await route(env, "POST", "/api/company/c1/identity", { ...FORM, ...more, ...wrong }))!.status, 400);
+  await tools.updateCompany.execute({ identity: { organization: "Another BV" } });
+  assert.deepEqual({ ...saved() }, { legal_form: null, registration_number: null, trade_name: null, role: "CEO" });
+  assert.equal((await route(env, "POST", "/api/company/c1/identity", { ...FORM, legalForm: "", registrationNumber: "", tradeName: "", role: "" }))!.status, 303);
+  assert.ok(!saved().role, "emptied on the page: gone");
   assert.equal(q(db, `SELECT COUNT(*) AS n FROM company_identity WHERE company_id = 'c2'`)[0].n, 0);
   // checkDomain tells the agent whether it is saved
   cf.prices.set("x.com", { registrable: true });

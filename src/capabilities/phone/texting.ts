@@ -22,6 +22,8 @@
 // it is sent, and after an answer that never came Twilio's own list is read
 // first. The subaccount is the company's alone, so what is in that list is ours.
 // Two runs at once: a lease on the row, asked for again by every write.
+import { LEGAL_NAME_MAX, SSN_REFUSED, looksLikeSsn } from "../../platform/company-identity";
+import { visible } from "../../platform/form-prefill";
 import { requireDpa } from "../../platform/subprocessors";
 import { outsideEuRefusal } from "../../platform/outside-eu";
 import { alertOwner } from "../../platform/owner-alert";
@@ -139,7 +141,7 @@ const https = (v: string): string | null => {
 
 /** The page's fields, cleaned, with what is wrong per field. Nothing is filled in for the founder. */
 export function readFacts(get: (k: string) => string, all: (k: string) => string[]): { facts: Facts; errors: Record<string, string> } {
-  const t = (k: string, max = 200) => get(k).replace(/[\u0000-\u001f]+/g, " ").trim().slice(0, max);
+  const t = (k: string, max = 200) => visible(get(k)).replace(/[\u0000-\u001f]+/g, " ").trim().slice(0, max);
   const errors: Record<string, string> = {};
   const pick = <T extends string>(k: string, of: readonly T[], or: T): T => {
     const v = t(k) as T;
@@ -148,7 +150,7 @@ export function readFacts(get: (k: string) => string, all: (k: string) => string
     return or;
   };
   const facts: Facts = {
-    legalName: t("legalName", 120),
+    legalName: t("legalName", 200),
     tradeName: t("tradeName", 120),
     kind: pick("kind", Object.keys(KINDS) as Kind[], "company"),
     regNumber: t("regNumber", 40),
@@ -176,6 +178,7 @@ export function readFacts(get: (k: string) => string, all: (k: string) => string
   };
   const must: [keyof Facts, string][] = [["legalName", "The name as it is registered."], ["street", "The street and number."], ["city", "The city."], ["region", "The state, province or region."], ["postal", "The postal code."], ["firstName", "The first name."], ["lastName", "The last name."]];
   for (const [k, say] of must) if (!facts[k]) errors[k] = say;
+  if (facts.legalName.length > LEGAL_NAME_MAX) errors.legalName = `At most ${LEGAL_NAME_MAX} characters.`;
   if (facts.country === "US" || facts.country === "CA") {
     facts.region = facts.region.toUpperCase();
     if (!/^[A-Z]{2}$/.test(facts.region)) errors.region = "Two letters, like CA.";
@@ -195,6 +198,7 @@ export function readFacts(get: (k: string) => string, all: (k: string) => string
   if (facts.kind !== "person") {
     const digits = facts.regNumber.replace(/\D/g, "");
     if (!facts.regNumber) errors.regNumber = "The business's tax or registration number.";
+    else if (looksLikeSsn(facts.regNumber)) errors.regNumber = SSN_REFUSED;
     else if (facts.country === "US") {
       if (digits.length !== 9) errors.regNumber = "An EIN has nine digits, like 12-3456789.";
       else facts.regNumber = `${digits.slice(0, 2)}-${digits.slice(2)}`;
@@ -240,6 +244,9 @@ export const PRIVACY_WORDS = "We do not sell or share your SMS opt-in data or pe
 
 const whatList = (uses: Use[]): string => uses.map((u) => USES[u].what).join(", ").replace(/, ([^,]*)$/, " and $1");
 
+/** What HELP is answered with, as the toll-free request says it */
+export const helpText = (f: Facts): string => `${sender(f, IN_A_TEXT)}: for help, write to ${f.email}. Reply STOP to opt out.`;
+
 /** Our draft of what the carriers read, from the founder's own words. They see it and may change it. */
 export function draftTexts(f: Facts): Texts {
   const b = sender(f);
@@ -271,7 +278,7 @@ export function consentLacks(f: Facts): string[] {
 }
 
 export function readTexts(get: (k: string) => string, all: (k: string) => string[]): { texts: Texts; error?: string } {
-  const t = (v: string, max: number) => v.replace(/\r/g, "").trim().slice(0, max);
+  const t = (v: string, max: number) => visible(v).replace(/\r/g, "").trim().slice(0, max);
   const texts: Texts = { description: t(get("description"), 4000), flow: t(get("flow"), 2040), samples: all("sample").map((s) => t(s, 1000)).filter(Boolean).slice(0, 5), confirm: t(get("confirm"), 320) };
   if (texts.description.length < 40) return { texts, error: "What you text about: at least 40 characters." };
   if (texts.flow.length < 40) return { texts, error: "How people agree: at least 40 characters." };
@@ -1231,7 +1238,7 @@ async function review(r: Run, f: Facts, x: Texts): Promise<Next> {
     OptInType: OPT_INS[f.optIn].type,
     ...(f.optIn === "text" ? { OptInKeywords: ["START"] } : {}),
     OptInConfirmationMessage: x.confirm,
-    HelpMessageSample: `${sender(f, IN_A_TEXT)}: for help, write to ${f.email}. Reply STOP to opt out.`,
+    HelpMessageSample: helpText(f),
     AdditionalInformation: x.flow,
     MessageVolume: f.volume,
     PrivacyPolicyUrl: f.privacyUrl,

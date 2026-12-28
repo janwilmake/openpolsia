@@ -7,7 +7,7 @@
 // which only the owner reads and changes; what they text about from the
 // draft, forms/texting.json. The AI is told which fields are filled in, never
 // what the founder typed on the page (that is kept encrypted).
-import { getIdentity, mergedIdentity, saveIdentity, type SavedIdentity } from "../../platform/company-identity";
+import { LEGAL_NAME_MAX, getIdentity, mergedIdentity, saveIdentity, type SavedIdentity } from "../../platform/company-identity";
 import { draftOf, draftPath, fieldsForAI, type Answers, type Draft, type FormField, type FormSpec } from "../../platform/form-prefill";
 import { countryName } from "../payments/stripe-countries";
 import { activeAccount, phoneAccount, type PhoneEnv } from "./phone";
@@ -28,7 +28,7 @@ export const PARTS: { id: "business" | "texts"; title: string; fields: Field[] }
     title: "The business",
     fields: [
       { name: "kind", label: "Legal form", kind: "pick", options: Object.entries(KINDS).map(([k, v]) => [k, v.label]), saved: true },
-      { name: "legalName", label: "Legal name", hint: "Letter for letter as on the register's or tax office's document. Just you: your own name.", max: 120, saved: true, auto: "organization" },
+      { name: "legalName", label: "Legal name", hint: "Letter for letter as on the register's or tax office's document. Just you: your own name.", max: LEGAL_NAME_MAX, saved: true, auto: "organization" },
       { name: "tradeName", label: "Trade name", hint: "Only if customers know you by another name.", max: 120, saved: true, optional: true, half: true },
       { name: "regNumber", label: "Tax or registration number", hint: "US: the EIN. Canada: the Business Number. Elsewhere: VAT or company register number.", means: "The business's tax or registration number (US: EIN; Canada: Business Number; elsewhere: VAT or company register number). Not for a person without one, and never a person's own (SSN)", max: 40, saved: true, half: true },
       { name: "industry", label: "Industry", kind: "pick", options: INDUSTRIES.map((i) => [i, words(i)]), half: true },
@@ -76,15 +76,32 @@ const ADDRESS: Name[] = ["street", "city", "region", "postal", "country"];
 const PERSON: Name[] = ["firstName", "lastName", "role", "email", "phone"];
 const same = (a: unknown, b: unknown) => String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
 
-/** `next` over what was known: a business, address or person that differs
- *  replaces the whole of it, so no number of one goes with the name of another */
-function over(known: Partial<Facts>, next: Partial<Facts>): Partial<Facts> {
-  const out: Record<string, unknown> = { ...known };
+/** Per answer where it comes from, as the page says it */
+type From = Partial<Record<Name, string>>;
+interface Known {
+  facts: Partial<Facts>;
+  from: From;
+}
+
+/** `next` over what was known. Another business takes away all of the one
+ *  before, its address too; another address or person replaces the whole of it:
+ *  no number of one goes with the name of another. */
+function over(known: Known, next: Partial<Facts>, source: string): Known {
+  const facts: Record<string, unknown> = { ...known.facts };
+  const from: From = { ...known.from };
   const n = next as Record<string, unknown>;
-  for (const [part, by] of [[ENTITY, ["legalName"]], [ADDRESS, ["street"]], [PERSON, ["firstName", "lastName"]]] as [Name[], Name[]][])
-    if (by.some((k) => n[k] && out[k] && !same(n[k], out[k]))) for (const k of part) delete out[k];
-  for (const [k, v] of Object.entries(n)) if (v) out[k] = v;
-  return out as Partial<Facts>;
+  for (const [part, by] of [[[...ENTITY, ...ADDRESS], ["legalName"]], [ADDRESS, ["street"]], [PERSON, ["firstName", "lastName"]]] as [Name[], Name[]][])
+    if (by.some((k) => n[k] && facts[k] && !same(n[k], facts[k])))
+      for (const k of part) {
+        delete facts[k];
+        delete from[k];
+      }
+  for (const [k, v] of Object.entries(n))
+    if (v) {
+      facts[k] = v;
+      from[k as Name] = source;
+    }
+  return { facts: facts as Partial<Facts>, from };
 }
 
 /** The saved details as this form's answers */
@@ -104,8 +121,10 @@ function ofIdentity(i: SavedIdentity): Partial<Facts> {
 /** What the company has on record, for the founder to check. Never a guess:
  *  what isn't known stays empty. The later one counts: the owner's account and
  *  ads profile, the details they saved for another company of theirs, a
- *  profile made at Twilio before, this company's own saved details. */
-export async function knownFacts(env: PhoneEnv, companyId: string, userId: string): Promise<{ facts: Partial<Facts>; sameAs?: string }> {
+ *  profile made at Twilio before, this company's own saved details. The ads
+ *  profile has a number without a name, so it is left out when the name can
+ *  only come from another company. */
+export async function knownFacts(env: PhoneEnv, companyId: string, userId: string): Promise<Known & { sameAs?: string }> {
   const db = env.DB;
   const [u, ads, site, saved] = await Promise.all([
     db.prepare(`SELECT name, email FROM "user" WHERE id = ?`).bind(userId).first<{ name: string | null; email: string | null }>(),
@@ -114,11 +133,13 @@ export async function knownFacts(env: PhoneEnv, companyId: string, userId: strin
     getIdentity(db, companyId)
   ]);
   const [first, ...rest] = (u?.name ?? "").trim().split(/\s+/);
-  let out: Partial<Facts> = { firstName: first || "", lastName: rest.join(" "), email: u?.email ?? "", website: site ? `https://${site.hostname}/` : "", regNumber: ads?.vat_number || ads?.registration_number || "" };
-  if (saved?.sameAs) out = over(out, ofIdentity(saved));
-  out = over(out, await profileFacts(env, companyId));
-  if (saved && !saved.sameAs) out = over(out, ofIdentity(saved));
-  return { facts: out, ...(saved?.sameAs ? { sameAs: saved.sameAs } : {}) };
+  let out = over({ facts: {}, from: {} }, { firstName: first || "", lastName: rest.join(" "), email: u?.email ?? "" }, "your account");
+  if (site) out = over(out, { website: `https://${site.hostname}/` }, "your domain");
+  if (saved?.sameAs) out = over(out, ofIdentity(saved), `the saved details of ${saved.sameAs}`);
+  else out = over(out, { regNumber: ads?.vat_number || ads?.registration_number || "" }, "your ads profile");
+  out = over(out, await profileFacts(env, companyId), "your business profile at Twilio");
+  if (saved && !saved.sameAs) out = over(out, ofIdentity(saved), "your saved details");
+  return { ...out, ...(saved?.sameAs && Object.values(out.from).some((f) => f.endsWith(` of ${saved.sameAs}`)) ? { sameAs: saved.sameAs } : {}) };
 }
 
 /** A profile made earlier (calls with a checked caller ID, or a registration before): its facts */
@@ -149,6 +170,8 @@ export interface Filled {
   draft: Draft;
   /** The founder sent the form before: only what they typed counts */
   typed: boolean;
+  /** Where the answers on record come from (not the draft's) */
+  from: From;
   sameAs?: string;
 }
 
@@ -156,9 +179,10 @@ export interface Filled {
 export async function filledIn(env: PhoneEnv, companyId: string, userId: string, t: TextingRow | null): Promise<Filled> {
   const typed = t?.user_id === userId ? await factsOf(env, t) : null;
   const draft = await draftOf(env, companyId, TEXTING_FORM);
-  if (typed) return { answers: typed, draft, typed: true };
+  if (typed) return { answers: typed, draft, typed: true, from: {} };
   const known = await knownFacts(env, companyId, userId);
-  return { answers: { number: "auto", ...known.facts, ...(draft.answers as Partial<Facts>) }, draft, typed: false, ...(known.sameAs ? { sameAs: known.sameAs } : {}) };
+  for (const k of Object.keys(draft.answers) as Name[]) delete known.from[k];
+  return { answers: { number: "auto", ...known.facts, ...(draft.answers as Partial<Facts>) }, draft, typed: false, from: known.from, ...(known.sameAs ? { sameAs: known.sameAs } : {}) };
 }
 
 /** The fields that still have the draft's answer (as the page's form cleans it) */
@@ -173,23 +197,39 @@ export function fromDraft(facts: Partial<Facts>, draft: Draft): Set<string> {
 
 /** setupPhone a2p `fields`: who the business is, into its saved details, by
  *  the names this form has. Checked and kept as updateCompany identity is. */
-async function saveDetails(env: PhoneEnv, companyId: string, f: Record<string, string | string[]>): Promise<{ saved?: string[]; error?: string }> {
-  const names = TEXTING_FORM.fields.filter((x) => x.saved && typeof f[x.name] === "string").map((x) => x.name);
-  if (!names.length) return {};
+async function saveDetails(env: PhoneEnv, companyId: string, f: Record<string, string | string[]>): Promise<{ saved?: string[]; notSaved?: Record<string, string>; error?: string }> {
+  const specs = TEXTING_FORM.fields.filter((x) => x.saved && typeof f[x.name] === "string");
+  if (!specs.length) return {};
+  const long = specs.filter((x) => String(f[x.name]).length > (x.max ?? 200));
+  if (long.length) return { error: `Not saved: ${long.map((x) => `${x.name} at most ${x.max ?? 200} characters`).join(", ")}.` };
+  const names = specs.map((x) => x.name as Name);
   const v = (k: Name) => (names.includes(k) ? String(f[k]) : undefined);
   if (v("role") && !(ROLES as readonly string[]).includes(v("role")!)) return { error: `role: one of ${ROLES.join(", ")}.` };
   if ((v("firstName") === undefined) !== (v("lastName") === undefined)) return { error: "firstName and lastName: both." };
-  const person = v("kind") === "person";
+  const name = v("firstName") === undefined ? undefined : `${v("firstName")} ${v("lastName")}`;
+  if (name && name.length > 100) return { error: "Not saved: firstName and lastName at most 100 characters together." };
+  const notSaved: Record<string, string> = {};
+  // Just a person: the organization on record stays as it is (it can be a domain's holder)
+  if (v("kind") === "person") {
+    if (v("legalName")) notSaved.legalName = "a person's legal name is firstName and lastName";
+    if (v("regNumber")) notSaved.regNumber = "a person without a business has none here";
+  }
+  // ... but the trade name of a company isn't that person's
+  const now = await getIdentity(env.DB, companyId);
+  const drops = v("kind") === "person" && v("tradeName") === undefined && now?.legalForm !== "person" && !!now?.tradeName && !now.sameAs;
+  if (drops) notSaved.tradeName = "the company's was taken away: give the person's own, if there is one";
+  const kept = (k: Name) => (notSaved[k] || (v("kind") === "person" && !v(k)) ? undefined : v(k));
   const patch: Record<string, unknown> = {
-    name: v("firstName") === undefined ? undefined : `${v("firstName")} ${v("lastName")}`,
-    organization: person ? "" : v("legalName"),
-    legalForm: v("kind"), registrationNumber: person ? "" : v("regNumber"), tradeName: v("tradeName"), role: v("role"),
+    name,
+    organization: kept("legalName"),
+    legalForm: v("kind"), registrationNumber: kept("regNumber"), tradeName: drops ? "" : v("tradeName"), role: v("role"),
     email: v("email"), phone: v("phone"), street: v("street"), city: v("city"), postalCode: v("postal"), state: v("region"), country: v("country")
   };
   const r = await mergedIdentity(env.DB, companyId, patch);
   if ("error" in r) return { error: `Not saved: ${r.error}` };
-  const all = await saveIdentity(env.DB, companyId, r.identity, "agent");
-  return all ? { saved: names } : { saved: names.filter((n) => !["kind", "regNumber", "role", "tradeName"].includes(n)), error: "kind, regNumber, role and tradeName can't be saved yet: the founder fills them in on the page." };
+  if (!(await saveIdentity(env.DB, companyId, r.identity, "agent")))
+    for (const k of ["kind", "regNumber", "role", "tradeName"] as Name[]) if (v(k)) notSaved[k] ??= "can't be saved yet: the founder fills it in on the page";
+  return { saved: names.filter((n) => v(n) && !notSaved[n]), ...(Object.keys(notSaved).length ? { notSaved } : {}) };
 }
 
 /** The founder's AI asked (setupPhone a2p or campaign): where it stands, the
@@ -220,7 +260,8 @@ export async function textingHelp(env: PhoneEnv, companyId: string, fields?: Rec
       ...(error ? { draftProblem: `${draftPath(TEXTING_FORM)} is ${error}: nothing of it is used.` } : {}),
       ...(ignored.personal.length ? { notFromTheDraft: `${ignored.personal.join(", ")}: not used and not for a file the team can read. Take them out of the draft; save them as said above.` } : {}),
       ...(ignored.wrong.length ? { wrongInTheDraft: `${ignored.wrong.join(", ")}: not an allowed answer, or too long.` } : {}),
-      ...(ignored.unknown.length ? { unknownInTheDraft: ignored.unknown } : {})
+      ...(ignored.unknown.length ? { unknownInTheDraft: ignored.unknown } : {}),
+      ...(ignored.others ? { otherNamesInTheDraft: ignored.others } : {})
     }
   };
 }

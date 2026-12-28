@@ -33,10 +33,10 @@ import { countryName } from "../payments/stripe-countries";
 import { activeAccount, phoneConfigured, type PhoneEnv } from "./phone";
 import { companyOf, sameOrigin } from "./whatsapp-signup";
 import { handedOver, textingRow, textingText, numberOf, type TextingRow } from "./texting-line";
-import { PARTS, TEXTING_FORM, filledIn, fromDraft, reader } from "./texting-prefill";
+import { PARTS, TEXTING_FORM, filledIn, fromDraft, reader, type Filled } from "./texting-prefill";
 import {
   FACTS_KEEP_DAYS, KINDS, OPT_INS, PRIVACY_WORDS, TEXTING_PATH, USES, TEXTING_FEES,
-  advanceTexting, brief, cents, consentLacks, consentWords, draftTexts, factsOf, holdsWords, keepDraft, keepWords, newOwner, quoteTexting, readFacts, readTexts, startTexting, stopTexting, textsOf,
+  advanceTexting, brief, cents, consentLacks, consentWords, draftTexts, factsOf, helpText, holdsWords, keepDraft, keepWords, newOwner, quoteTexting, readFacts, readTexts, startTexting, stopTexting, textsOf,
   type Facts, type Quote, type Texts
 } from "./texting";
 
@@ -101,13 +101,13 @@ export async function handleTextingPage(request: Request, env: Env, ctx: Executi
     return html(formHTML({ ...view, ready: { texts: o.texts ?? made, quote: q, made: await sha256Hex(JSON.stringify(made)), seen: await seal(facts, q), missing: wordsMissing(facts, pages) } }), o.status ?? 200);
   };
   /** What the yes is to: our texts from these answers, the pages the carriers open, and the price with its terms */
-  const seal = async (f: Facts, q: Quote) => sign(env.BETTER_AUTH_SECRET, `texting-yes|${companyId}|${userId}`, { of: await sha256Hex(JSON.stringify([draftTexts(f), consentWords(f), f.website, f.optInUrl, f.privacyUrl, f.termsUrl, q])) });
+  const seal = async (f: Facts, q: Quote) => sign(env.BETTER_AUTH_SECRET, `texting-yes|${companyId}|${userId}`, { of: await sha256Hex(JSON.stringify([draftTexts(f), consentWords(f), f.website, f.optInUrl, f.privacyUrl, f.termsUrl, q, q.route === "tollfree" ? helpText(f) : ""])) });
   if (get) {
     if (running) return html(statusHTML(title, t!));
-    const { answers, draft, typed, sameAs } = await filledIn(penv, companyId, userId, t);
+    const { answers, draft, typed, from } = await filledIn(penv, companyId, userId, t);
     const { facts, errors } = readFacts(...reader(answers));
     if (typed) keepWords(facts, answers as Facts);
-    return show(facts, errors, { draft, opened: true, saved: !typed, sameAs, texts: typed ? await textsOf(penv, t) : null });
+    return show(facts, errors, { draft, opened: true, from, texts: typed ? await textsOf(penv, t) : null });
   }
 
   const body = await readCapped(request, 64 * 1024, 15_000);
@@ -225,9 +225,19 @@ const shutPages = (pages: Pages): Record<string, string> =>
 /** "We don't sell or share numbers", as people write it. n't has no \b before it:
  *  it follows a letter ("don't"). An apostrophe can still be written as code
  *  here. "but" and "we" end the promise: "We don't charge you, but we share
- *  phone numbers" isn't one. At most 80 characters are looked at per "not", so
- *  a long hostile page doesn't make it slow. */
-export const saysNotSold = (t: string): boolean => /(?:\bnot|\bcannot|\bnever|n(?:['’]|&rsquo;|&#x2019;|&#x27;)t)\b(?:(?!\b(?:but|we)\b)[^.]){0,80}\b(?:sell|sold|share|sharing)/i.test(t);
+ *  phone numbers" isn't one, "is not something we share" is. "No" counts only
+ *  with what isn't shared: "no mobile information will be shared". At most 80
+ *  characters are looked at per "not", so a long hostile page doesn't make it slow. */
+const SOLD = String.raw`(?:(?!\b(?:but|we)\b)[^.]){0,80}\b(?:sell|sold|share|sharing)`;
+const NOT_SOLD = new RegExp(
+  [
+    String.raw`(?:\bnot|\bcannot|\bnever|n(?:['’]|&rsquo;|&#x2019;|&#x27;)t)\b${SOLD}`,
+    String.raw`\bno\s{1,5}(?:[\w-]{1,30}\s{1,5}){0,4}(?:information|data|details|numbers?)\b${SOLD}`,
+    String.raw`\b(?:not (?:something|anything|information|data)|nothing) (?:that )?we (?:ever |would |will )?(?:sell|share)\b`
+  ].join("|"),
+  "i"
+);
+export const saysNotSold = (t: string): boolean => NOT_SOLD.test(t);
 
 /** What the carriers look for and we don't see on the pages: said, never a stop (a page can be in another language, or made in the browser). */
 function wordsMissing(f: Facts, pages: Pages): { fix: string[]; check: string[] } {
@@ -270,9 +280,8 @@ export interface View {
   top?: string;
   /** Just opened: what is missing isn't a mistake */
   opened?: boolean;
-  /** With what was on record (sameAs: saved for the company of this name) */
-  saved?: boolean;
-  sameAs?: string;
+  /** Where what was on record comes from, per answer */
+  from?: Filled["from"];
   /** The boxes of our texts open: something in them must change */
   openTexts?: boolean;
   draft?: Parameters<typeof fromDraft>[1];
@@ -293,8 +302,9 @@ export function formHTML(v: View): string {
     const p = PARTS.find((y) => y.id === id)!;
     const shown = p.fields.filter((d) => !(few && errors[d.name]));
     const ai = shown.some((d) => v.ai.has(d.name));
-    const known = v.saved && id === "business" && (f.legalName || f.street) ? `From your saved details${v.sameAs ? ` (${e(v.sameAs)})` : ""}` : "";
-    const tag = known || ai ? `${known}${known && ai ? " and your AI" : ai ? "Filled in by your AI" : ""}, please check` : "";
+    const known = [...new Set(shown.flatMap((d) => (hasAnswer(f, d.name, errors) && v.from?.[d.name]) || []))];
+    const from = [...known, ...(ai ? ["your AI"] : [])];
+    const tag = from.length ? `${known.length ? `From ${e(from.length > 1 ? `${from.slice(0, -1).join(", ")} and ${from.at(-1)}` : from[0])}` : "Filled in by your AI"}, please check` : "";
     const top = `<div class="top"><h2 id="${id}">${p.title}</h2>${tag ? `<span class="tag">${tag}</span>` : ""}</div>`;
     return `<section aria-labelledby="${id}">${top}${wrong.length > FEW ? draw(shown) : `${id === "business" ? businessHTML(f, errors) : textsHTML(f, errors)}<details><summary>Change ${id === "business" ? "the business" : "these answers"}</summary>${draw(shown)}</details>`}</section>`;
   };
@@ -360,7 +370,7 @@ function readyHTML(f: Facts, { texts: x, quote: q, made, seen }: NonNullable<Vie
 <h3>The words people agree to</h3>
 <blockquote>${e(consentWords(f))}</blockquote>
 <p class="note">${f.consent ? "Your own words. Keep them exactly like this" : "Put exactly these words"} ${f.optIn === "web" ? "next to the box in your form" : f.optIn === "paper" ? "on the form" : f.optIn === "text" ? "where you show your number" : "in what you say"}.</p>
-${rows([["What you text about", e(x.description)], ["How people agree", e(x.flow)], ...x.samples.map((s, i): [string, string] => [`Example text ${i + 1}`, e(s)]), ["The text that confirms it", e(x.confirm)]])}
+${rows([["What you text about", e(x.description)], ["How people agree", e(x.flow)], ...x.samples.map((s, i): [string, string] => [`Example text ${i + 1}`, e(s)]), ["The text that confirms it", e(x.confirm)], ["The answer to HELP", q.route === "tollfree" && e(helpText(f))]])}
 <p class="note after">Square brackets are what changes per person.</p>
 <details${open ? " open" : ""}><summary>Change these texts</summary><div class="grid">
 ${area("description", "What you text about", x.description)}

@@ -414,7 +414,7 @@ async function staysOf(c: Ctx, confirm: string[] = [], movingMail: string[] = []
 
 const IDENTITY_COLS = ["name", "organization", "email", "phone", "street", "city", "postal_code", "state", "country"] as const;
 /** Migration 0214: carried where the table has them */
-const IDENTITY_MORE = ["legal_form", "registration_number", "role", "trade_name"] as const;
+const IDENTITY_MORE = ["legal_form", "registration_number", "role", "trade_name", "registration_for", "role_for"] as const;
 const DPA_COLS = ["legal_name", "reg_no", "address", "contact_email", "dpa_version", "dpa_hash", "accepted_by", "accepted_by_email", "accepted_at"] as const;
 
 /** How long before the first move into it a company counts as made for the

@@ -14,6 +14,18 @@
 import { trashDocuments } from "./trash";
 import { companyDo, type CompanyDoEnv } from "./company-region";
 
+/** Text as people see it: without the characters that hide something in it or
+ *  turn it around (direction marks, zero-width ones, Unicode's tag characters
+ *  and the like). A joiner or an emoji style stays only inside an emoji, so a
+ *  family stays one emoji; the flags of England, Scotland and Wales, which are
+ *  made of tag characters, become a black flag. */
+export const visible = (s: string): string =>
+  s
+    .replace(/[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b\u200c\u200e\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0e\ufeff\uffa0\ufff0-\ufffb\u{e0000}-\u{e0fff}]/gu, "")
+    .replace(/[\u2028\u2029]/g, "\n")
+    .replace(/(?<![\p{Extended_Pictographic}\d#*])\ufe0f/gu, "")
+    .replace(/(?<![\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f])\u200d|\u200d(?!\p{Extended_Pictographic})/gu, "");
+
 export interface FormField {
   name: string;
   label: string;
@@ -50,12 +62,12 @@ export const DRAFT_MAX = 16_000;
 export interface Draft {
   answers: Answers;
   /** Names in it that this form doesn't take from a draft, and why not */
-  ignored: { personal: string[]; unknown: string[]; wrong: string[] };
+  ignored: { personal: string[]; unknown: string[]; wrong: string[]; /** Unknown ones that don't look like a field's name: only counted, since what is written there can be anything */ others: number };
   /** Nothing of it could be read */
   error?: string;
 }
 
-const none = (error?: string): Draft => ({ answers: {}, ignored: { personal: [], unknown: [], wrong: [] }, ...(error ? { error } : {}) });
+const none = (error?: string): Draft => ({ answers: {}, ignored: { personal: [], unknown: [], wrong: [], others: 0 }, ...(error ? { error } : {}) });
 const MAX_NAMES = 20;
 
 /** The answers of a draft that this form takes from one. Never throws. */
@@ -73,7 +85,8 @@ export function readDraft(spec: FormSpec, text: string | null): Draft {
   const say = (l: string[], name: string) => void (l.length < MAX_NAMES && l.push(name.slice(0, 40)));
   for (const [name, v] of Object.entries(raw)) {
     const f = spec.fields.find((x) => x.name === name);
-    if (!f) say(out.ignored.unknown, name);
+    if (!f && !/^[A-Za-z]{1,40}$/.test(name)) out.ignored.others++;
+    else if (!f) say(out.ignored.unknown, name);
     else if (f.saved) say(out.ignored.personal, name);
     else {
       const a = answer(f, v);
@@ -89,7 +102,7 @@ function answer(f: FormField, v: unknown): string | string[] | null {
   const allowed = (s: string) => !f.options || f.options.some(([o]) => o === s);
   if (f.kind === "many") return Array.isArray(v) && v.length <= 50 && v.every((x) => typeof x === "string" && allowed(x)) ? [...new Set(v as string[])] : null;
   if (typeof v !== "string") return null;
-  const s = v.trim();
+  const s = visible(v).trim();
   return s.length <= (f.max ?? 200) && (!s || allowed(s)) ? s : null;
 }
 

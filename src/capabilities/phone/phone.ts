@@ -44,6 +44,7 @@ import { chargeWallet, companyCap, walletNumbers, MICROS, money } from "../payme
 import { rechargeNow, walletCheck } from "../payments/wallet-stripe";
 import { reservePurchase, sendReceipt, settleAgentPurchase } from "../payments/agent-spend";
 import { accountsCreds, mainCreds, twilio, twilioList, TwilioError, TWILIO_HOSTS, type TwilioCreds } from "./twilio";
+import { dropBrowserKey } from "./phone-browser-key";
 import { PHONE_AUTH_NAME, PHONE_KEY_NAME, phoneHookBase, phoneOrigin } from "./phone-keys";
 import type { PhoneAppSettings } from "./phone-settings";
 import { forgetSocialAccountData } from "../social/social-retention";
@@ -499,7 +500,8 @@ export async function createAppKey(creds: TwilioCreds, companyId: string): Promi
 /** A new restricted key for the apps (a leaked one): the new one made and
  *  given to the apps first, then the old one deleted at Twilio. Sealed for
  *  the company the account is in when it is saved; not saved: the new one
- *  is deleted and the old one stays. */
+ *  is deleted and the old one stays. The key for calls in the browser
+ *  ends with it; not ok when that failed, though the apps' key is new. */
 export async function rotateAppKey(env: PhoneEnv, companyId: string, now = Date.now()): Promise<{ ok: true } | { ok: false; error: string }> {
   const row = await phoneAccount(env.DB, companyId);
   if (!row || row.status !== "active" || !row.key_sid) return { ok: false, error: "Phone isn't on (and active) for this company." };
@@ -522,6 +524,8 @@ export async function rotateAppKey(env: PhoneEnv, companyId: string, now = Date.
     }
     await notifyPhoneChanged(env, at);
     await twilio(creds, "DELETE", `${TWILIO_HOSTS.iam}/Keys/${row.key_sid}`).catch((e) => console.error("phone: old key not deleted", String(e).slice(0, 200)));
+    // Calls in the browser: their tokens end too
+    if (!(await dropBrowserKey(env, creds))) return { ok: false, error: "The apps have a new phone key, but the key for calls in the browser couldn't be ended: pages that are open on /call may still call. Rotate again in a minute." };
   } catch (e) {
     return { ok: false, error: String((e as Error)?.message || e).slice(0, 300) };
   }
@@ -784,6 +788,7 @@ export async function closePhone(env: PhoneEnv, companyId: string, why: string, 
         console.error("phone: last usage not charged", companyId, String((e as Error)?.message || e).slice(0, 200));
       }
     }
+    if (creds) await dropBrowserKey(env, creds);
     try {
       await twilio(accountsCreds(env) || main, "POST", `${acct(row.account_sid)}.json`, { Status: "closed" });
     } catch (e) {
@@ -802,6 +807,8 @@ export async function closePhone(env: PhoneEnv, companyId: string, why: string, 
     env.DB.prepare(`UPDATE whatsapp_sender SET status = 'closed', signup_nonce = NULL, otp_sealed = NULL, updated_at = ? WHERE company_id = ?`).bind(nowIso(now), at),
     env.DB.prepare(`DELETE FROM whatsapp_window WHERE company_id = ?`).bind(at)
   ]).catch(() => {});
+  // What signed for calls in the browser went with the account (phone-browser-key.ts)
+  if (row.account_sid) await env.DB.prepare(`DELETE FROM phone_browser WHERE account_sid = ?`).bind(row.account_sid).run().catch(() => {});
   // Its registration for US texting went with the account, and the founder's facts with it (texting.ts)
   await env.DB.prepare(`DELETE FROM phone_texting WHERE company_id = ?`).bind(at).run().catch(() => {});
   // ... and its WhatsApp messages leave the social inbox within 24 hours (social-retention.ts)
