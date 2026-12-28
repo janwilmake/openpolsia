@@ -321,7 +321,7 @@ ${x ? fixHTML(x.missing) : ""}
 <form method="post" novalidate>${enterGoes("go", "review")}
 ${missing}${part("business")}${part("texts")}
 ${x ? readyHTML(f as Facts, x, !!v.openTexts) : next}
-<p class="note">What you fill in here is kept encrypted, and forgotten once texting is on or after ${FACTS_KEEP_DAYS} days.</p>
+<p class="note">What you fill in here is kept encrypted, and forgotten once texting is on or after ${FACTS_KEEP_DAYS} days. Your saved company details stay until you delete them on the domains page.</p>
 </form>${t?.state === "fix" ? STOP_FORM : ""}`
   );
 }

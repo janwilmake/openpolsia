@@ -734,6 +734,7 @@ await test("prefilled: the AI reads the fields, saves the details, writes the dr
   assert.match(p.html, /Yes, register us for/);
   assert.match(p.html, /From your saved details, your domain and your AI, please check|From your saved details and your AI, please check/);
   assert.match(p.html, /Filled in by your AI, please check/);
+  assert.match(p.html, /Your saved company details stay until you delete them on the domains page\./);
   assert.equal(q(db, `SELECT * FROM phone_texting`).length, 0, "opening it writes nothing");
   // Both names in what we write; every text in full outside the boxes
   assert.match(plain(p.html), /<dd>Harbor Lane Repairs LLC \(Harbor Bikes\): Hi \[first name\]/);

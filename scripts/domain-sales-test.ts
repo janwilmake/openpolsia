@@ -2524,6 +2524,14 @@ await test("company identity: the domains page edits and deletes it; updateCompa
   assert.match(shown, /name="registrationNumber"[^>]* value="12-3456789"/);
   assert.match(shown, /name="role"[^>]* value="CEO"/);
   assert.doesNotMatch(shown, /<Bikes>/);
+  assert.match(shown, /We keep these details until you delete them here\..*Twilio and the US carriers after your yes/);
+  // Delete takes them too: no row, nothing shown, nothing back with a new save
+  assert.equal((await route(env, "POST", "/api/company/c1/identity", { op: "delete", confirm: "1" }))!.status, 303);
+  assert.equal(q(db, `SELECT COUNT(*) AS n FROM company_identity WHERE company_id = 'c1'`)[0].n, 0);
+  assert.doesNotMatch(await (await route(env, "GET", "/dashboard/c1/domains"))!.text(), /12-3456789|Bikes|value="CEO"|value="company" selected/);
+  assert.equal((await route(env, "POST", "/api/company/c1/identity", { ...FORM, organization: "Acme BV" }))!.status, 303);
+  assert.deepEqual({ ...saved() }, { legal_form: null, registration_number: null, trade_name: null, role: null });
+  assert.equal((await route(env, "POST", "/api/company/c1/identity", { ...FORM, organization: "Acme BV", ...more }))!.status, 303);
   await tools.updateCompany.execute({ identity: { city: "Utrecht" } });
   assert.equal(saved().registration_number, "12-3456789");
   for (const wrong of [{ legalForm: "guild" }, { registrationNumber: "123 45 6789" }]) assert.equal((await route(env, "POST", "/api/company/c1/identity", { ...FORM, ...more, ...wrong }))!.status, 400);

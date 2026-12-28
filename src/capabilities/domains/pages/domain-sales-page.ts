@@ -247,7 +247,7 @@ function identitySection(companyId: string, i: SalesPageInput["identity"]): stri
 <div class="row"><label>Trade name<input name="tradeName" maxlength="120" value="${v("tradeName")}"></label><label>Your role<input name="role" maxlength="60" value="${v("role")}"></label></div>
 <button type="submit">Save</button></form>
 ${i.saved ? `<form method="POST" action="${base}"><input type="hidden" name="op" value="delete"><label style="margin-top:10px"><input type="checkbox" name="confirm" value="1" required>Yes, delete the saved details</label><button type="submit" class="small" style="margin-top:6px">Delete saved details</button></form>` : ""}
-<p class="muted" style="margin-top:6px">Domains already registered keep their registrant; this is for new purchases.</p></details>`;
+<p class="muted" style="margin-top:6px">Domains already registered keep their registrant; this is for new purchases. We keep these details until you delete them here. If you register to text US numbers, they go to Twilio and the US carriers after your yes.</p></details>`;
 }
 
 function renewSection(companyId: string, r: NonNullable<SalesPageInput["renew"]>): string {
