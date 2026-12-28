@@ -156,8 +156,8 @@ export function phoneTools(ctx: ToolContext) {
         "[bundle] Paperwork steps: readSkill add-phone, Paperwork.\n" +
         "[profile] Paperwork steps: readSkill add-phone, Paperwork.\n" +
         "[shaken] Paperwork steps: readSkill add-phone, Paperwork.\n" +
-        "[a2p] Paperwork steps: readSkill add-phone, Paperwork.\n" +
-        "[campaign] Paperwork steps: readSkill add-phone, Paperwork.\n" +
+        "[a2p] Text US numbers: readSkill add-phone, Texting US numbers. Sends nothing: it gives the founder's page, what to fill in, the price and the waiting time.\n" +
+        "[campaign] Text US numbers: readSkill add-phone, Texting US numbers. Sends nothing: it gives the founder's page, what to fill in, the price and the waiting time.\n" +
         "[submit] Paperwork steps: readSkill add-phone, Paperwork.\n" +
         "[remove] Paperwork steps: readSkill add-phone, Paperwork.\n" +
         "[rules] Twilio reviews the paperwork in 1 to 3 days (phoneStatus paperwork). Ask the founder for every fact; never make one up. draft: true makes it without sending it.",
