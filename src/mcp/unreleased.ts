@@ -259,5 +259,7 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
 export const UNRELEASED_VIEWS: Readonly<Record<string, { uri: string; html: string }>> = {
   // The approvals view with the look of the website's /approvals (#816).
   // Released: delete this and mcp-apps/approvals-11.html
+  // Not without #1046 (approvals-14): before it, an older list could bring a
+  // decided card back with its Post button
   "ui://openpolsia/approvals-14.html": { uri: "ui://openpolsia/approvals-11.html", html: approvals11HTML }
 };
