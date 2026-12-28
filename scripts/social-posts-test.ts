@@ -46,6 +46,7 @@ import { STATS_FETCHES_PER_DAY, compactNumber, networkSummary } from "../src/cap
 import { ensureAnalytics, hitFrom, applyHits } from "../src/capabilities/analytics/analytics";
 import { CompanyDO } from "../src/platform/company-do";
 import approvalsHTML from "../src/mcp/mcp-apps/approvals.html";
+import approvals11HTML from "../src/mcp/mcp-apps/approvals-11.html";
 import { viewInNode } from "./mcp-app-view";
 
 // What X costs is x-costs-test's; here it stays free, whatever today is
@@ -1771,6 +1772,196 @@ await test("Telegram and Discord: deletePost deletes the bot's message (deleteMe
   assert.match(r.json.notDeleted.youtube, /delete it on YouTube|connected/);
   assert.deepEqual(tg.map((t) => [t.url, t.body]), [[`https://api.telegram.org/bot${BOT}/deleteMessage`, { chat_id: "-1001234567890", message_id: 42 }]]);
   assert.equal(sent(`https://discord.com/api/webhooks/123456789012345678/${HOOK}/messages/223456789012345678`, "DELETE").length, 1);
+});
+
+// Last: these use up some of the day's posts
+main.prepare("DELETE FROM daily_cap WHERE kind LIKE 'social_posts:%'").run();
+await test("a post approved twice at the same moment, and once more after: it goes out once", async () => {
+  const id = (await tool("proposeCard", { kind: "post", title: "Twice", payload: { text: "Only once", channels: ["x"] } })).json.card.id;
+  const n = tweets.filter((t) => t.text === "Only once").length;
+  const out = await Promise.all([1, 2].map(() => founderCard(founderDeps(), id, "decide", { action: "approve" })));
+  assert.deepEqual(out.map((o) => o.status).sort(), [200, 400], JSON.stringify(out.map((o) => o.body.error)));
+  assert.equal((await founderCard(founderDeps(), id, "decide", { action: "approve" })).status, 400);
+  assert.equal((await founderCard(founderDeps(), id, "decide", { action: "reject" })).status, 400);
+  assert.equal(tweets.filter((t) => t.text === "Only once").length, n + 1);
+  assert.equal(card(id).status, "done");
+});
+
+await test("the view: a post decided on its confirm page goes away with its Post button when the founder comes back; the view /mcp keeps shows it as posted on a second tap", async () => {
+  const until = async (page: { text(): string }, re: RegExp) => {
+    for (let t = 0; t < 200 && !re.test(page.text()); t++) await new Promise((r) => setTimeout(r, 10));
+    assert.match(page.text(), re);
+  };
+  const rules = main.prepare("SELECT company_id, networks, user_id, created_at FROM post_rule").all() as any[];
+  main.prepare("DELETE FROM post_rule").run();
+  for (const [html, latest] of [[approvalsHTML, true], [approvals11HTML, false]] as const) {
+    const id = (await tool("proposeCard", { kind: "post", title: "Back", payload: { text: "Seen on the page", channels: ["x"] } })).json.card.id;
+    const res = await app("pendingApprovals");
+    const mine = (r: any) => ({ ...r, structuredContent: { ...r.structuredContent, cards: r.structuredContent.cards.filter((c: any) => c.id === id) } });
+    const before = tweets.length;
+    const run = await viewInNode(html, mine(res.raw), {
+      tools: { decideApproval: async (a: any) => (await app("decideCard", a)).raw, listApprovals: async () => mine((await app("pendingApprovals")).raw) },
+      act: async (page) => {
+        assert.ok(page.click("Post"));
+        await until(page, /Confirm it on/);
+        // Back without a click there: the card, its button and the link stay
+        page.fire("focus");
+        await new Promise((r) => setTimeout(r, 50));
+        assert.match(page.text(), /Confirm it on/);
+        assert.ok(page.buttons().some((b) => b.label === "Post"));
+        assert.equal((await founderCard(founderDeps(), id, "decide", { action: "approve" })).status, 200);
+        if (latest) {
+          page.fire("focus");
+          await until(page, /You're all caught up/);
+        } else {
+          assert.ok(page.click("Post"));
+          await until(page, /✓ Posted/);
+        }
+        assert.ok(!page.buttons().some((b) => b.label === "Post"));
+      }
+    });
+    assert.deepEqual(run.errors, []);
+    assert.equal(tweets.length, before + 1, "posted once");
+  }
+  for (const r of rules) main.prepare("INSERT INTO post_rule (company_id, networks, user_id, created_at) VALUES (?, ?, ?, ?)").run(r.company_id, r.networks, r.user_id, r.created_at);
+});
+
+await test("the view: words being typed are kept when the founder comes back, and when the card turns out to be decided", async () => {
+  const rules = main.prepare("SELECT company_id, networks, user_id, created_at FROM post_rule").all() as any[];
+  main.prepare("DELETE FROM post_rule").run();
+  const id = (await tool("proposeCard", { kind: "post", title: "Typing", payload: { text: "First words", channels: ["x"] } })).json.card.id;
+  const res = await app("pendingApprovals");
+  const mine = (r: any) => ({ ...r, structuredContent: { ...r.structuredContent, cards: r.structuredContent.cards.filter((c: any) => c.id === id) } });
+  let lists = 0;
+  const until = async (ok: () => boolean) => {
+    for (let t = 0; t < 200 && !ok(); t++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(ok());
+  };
+  const run = await viewInNode(approvalsHTML, mine(res.raw), {
+    tools: { decideApproval: async (a: any) => (await app("decideCard", a)).raw, listApprovals: async () => (lists++, mine((await app("pendingApprovals")).raw)) },
+    act: async (page) => {
+      assert.ok(page.click("Post"));
+      await until(() => /Confirm it on/.test(page.text()));
+      assert.ok(page.click("Edit"));
+      assert.ok(page.type("My own new words"));
+      page.fire("focus");
+      await new Promise((r) => setTimeout(r, 50));
+      assert.equal(lists, 0, "nothing is read again while they type");
+      // Decided elsewhere meanwhile; Save says so and keeps the words
+      assert.equal((await founderCard(founderDeps(), id, "decide", { action: "approve" })).status, 200);
+      assert.ok(page.click("Save"));
+      await until(() => /isn't waiting any more/.test(page.text()));
+      assert.match(page.text(), /Already posted: /);
+      assert.deepEqual(page.buttons().map((b) => b.label), ["Close"], "the words stay, without Post");
+      assert.equal(page.words(), "My own new words");
+      assert.ok(page.click("Close"));
+      assert.match(page.text(), /You're all caught up/);
+    }
+  });
+  for (const r of rules) main.prepare("INSERT INTO post_rule (company_id, networks, user_id, created_at) VALUES (?, ?, ?, ?)").run(r.company_id, r.networks, r.user_id, r.created_at);
+  assert.deepEqual(run.errors, []);
+  assert.equal(payloadOf(id).text, "First words");
+});
+
+/** The view with only these cards, and the time it is given to get somewhere */
+const onlyCards = (ids: string[]) => (r: any) => ({ ...r, structuredContent: { ...r.structuredContent, cards: r.structuredContent.cards.filter((c: any) => ids.includes(c.id)) } });
+const shows = async (ok: () => boolean, what: () => string) => {
+  for (let t = 0; t < 300 && !ok(); t++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(ok(), what());
+};
+
+await test("the view: a card being carried out is looked at again until it is done, a limited number of times, in words for a person", async () => {
+  for (const ends of [true, false]) {
+    const id = (await tool("proposeCard", { kind: "post", title: "Run", payload: { text: "Running", channels: ["x"] } })).json.card.id;
+    const mine = onlyCards([id]);
+    let lists = 0;
+    const run = await viewInNode(approvalsHTML, mine((await app("pendingApprovals")).raw), {
+      timerMs: 15,
+      tools: {
+        decideApproval: async (a: any) => (await app("decideCard", a)).raw,
+        listApprovals: async () => {
+          if (++lists === 4 && ends) co.sql.exec("UPDATE card SET status = 'done' WHERE id = ?", id);
+          return mine((await app("pendingApprovals")).raw);
+        }
+      },
+      act: async (page) => {
+        co.sql.exec("UPDATE card SET status = 'sending' WHERE id = ?", id);
+        assert.ok(page.click("Post"));
+        await shows(() => /Posting…$/.test(page.text()), page.text);
+        assert.doesNotMatch(page.text(), /listApprovals|right now/);
+        if (ends) {
+          await shows(() => /You're all caught up/.test(page.text()), page.text);
+          assert.doesNotMatch(page.text(), /right now/, "not said of a card that is done");
+          assert.equal(lists, 4);
+        } else {
+          await shows(() => /This takes longer than usual\. Look again in a few minutes\./.test(page.text()), page.text);
+          const most = lists;
+          await new Promise((r) => setTimeout(r, 150));
+          assert.equal(lists, most, "it stops");
+          assert.equal(most, 25);
+          // Back later, once it is out
+          co.sql.exec("UPDATE card SET status = 'done' WHERE id = ?", id);
+          page.fire("focus");
+          await shows(() => /You're all caught up/.test(page.text()), page.text);
+        }
+      }
+    });
+    assert.deepEqual(run.errors, []);
+  }
+});
+
+await test("both views: a post marked as posted by hand, or deleted since, isn't shown as posted when Post is tapped again", async () => {
+  for (const html of [approvalsHTML, approvals11HTML])
+    for (const deleted of [false, true]) {
+      const id = (await tool("proposeCard", { kind: "post", title: "Hand", payload: { text: "By hand", channels: ["x"] } })).json.card.id;
+      const mine = onlyCards([id]);
+      const res = mine((await app("pendingApprovals")).raw);
+      if (deleted) co.sql.exec("UPDATE card SET status = 'done', result = 'Posted on X: https://x.com/a/status/3', payload = json_set(payload, '$._posted', json(?), '$._deleted', json(?)) WHERE id = ?", '{"x":"https://x.com/a/status/3"}', '{"x":"2026-12-01T00:00:00.000Z"}', id);
+      else co.sql.exec("UPDATE card SET status = 'done', result = NULL WHERE id = ?", id);
+      const said = deleted ? /It was posted, and deleted since/ : /Already marked as posted\. Nothing was done again/;
+      const run = await viewInNode(html, res, {
+        tools: { decideApproval: async (a: any) => (await app("decideCard", a)).raw, listApprovals: async () => mine((await app("pendingApprovals")).raw) },
+        act: async (page) => {
+          assert.ok(page.click("Post"));
+          await shows(() => said.test(page.text()), page.text);
+          await new Promise((r) => setTimeout(r, 50));
+          assert.match(page.text(), said);
+          assert.doesNotMatch(page.text(), /✓ Posted|View on/);
+        }
+      });
+      assert.deepEqual(run.errors, []);
+    }
+});
+
+await test("the view: words typed on a card that isn't in front are kept to copy when it is decided elsewhere", async () => {
+  const rules = main.prepare("SELECT company_id, networks, user_id, created_at FROM post_rule").all() as any[];
+  main.prepare("DELETE FROM post_rule").run();
+  const a = crypto.randomUUID();
+  co.sql.exec("INSERT INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES (?, 'decision', 'Which day?', '', '{}', 'pending', 'operator', '2020-01-01T00:00:00Z')", a);
+  const b = (await tool("proposeCard", { kind: "post", title: "B", payload: { text: "In front", channels: ["x"] } })).json.card.id;
+  const mine = onlyCards([a, b]);
+  const run = await viewInNode(approvalsHTML, mine((await app("pendingApprovals")).raw), {
+    tools: { decideApproval: async (x: any) => (await app("decideCard", x)).raw, listApprovals: async () => mine((await app("pendingApprovals")).raw) },
+    act: async (page) => {
+      assert.ok(page.type("My long answer"));
+      assert.ok(page.click("Later"));
+      assert.ok(page.click("Post"));
+      await shows(() => /Confirm it on/.test(page.text()), page.text);
+      co.sql.exec("UPDATE card SET status = 'approved' WHERE id = ?", a);
+      page.fire("focus");
+      await new Promise((r) => setTimeout(r, 100));
+      assert.match(page.text(), /In front/, "the card in front stays");
+      assert.ok(page.click("Later"));
+      assert.match(page.text(), /isn't waiting any more/);
+      assert.equal(page.words(), "My long answer");
+      // (Open: the link of the post in front, still to confirm)
+      assert.deepEqual(page.buttons().map((x) => x.label), ["Close", "Open"]);
+      assert.ok(page.click("Close"));
+      assert.match(page.text(), /In front/);
+    }
+  });
+  for (const r of rules) main.prepare("INSERT INTO post_rule (company_id, networks, user_id, created_at) VALUES (?, ?, ?, ?)").run(r.company_id, r.networks, r.user_id, r.created_at);
+  assert.deepEqual(run.errors, []);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

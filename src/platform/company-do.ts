@@ -1339,7 +1339,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** The DO's part of the MCP apps (mcp-apps.ts): the open cards, or the
    *  apps, cards, mail and usage of the overview. origin: the connection's
    *  host (mcp.ts issuer): addresses on its brand's apps domain. */
-  async mcpAppData(company: McpAppCompany, what: "cards" | "overview", origin?: string) {
+  async mcpAppData(company: McpAppCompany, what: "cards" | "overview" | { card: string }, origin?: string) {
     await this.regionGate();
     const { appDataInDo, companyRequest } = await late();
     await this.ensureInit();
@@ -1349,7 +1349,7 @@ export class CompanyDO extends DurableObject<Env> {
     const request = companyRequest(company);
     await this.apps.ownDomains().catch(() => ({}));
     const apps = origin ? this.apps.shownOn(linkSite(origin).brand) : this.apps;
-    return appDataInDo({ sql: this.ctx.storage.sql, apps, slug: await this.slug(request), site: await this.site(request, apps) }, what === "overview" ? "overview" : "cards");
+    return appDataInDo({ sql: this.ctx.storage.sql, apps, slug: await this.slug(request), site: await this.site(request, apps) }, what);
   }
 
   /** Open Access (app-open-pages.ts): a line in the company log for each
