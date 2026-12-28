@@ -12,10 +12,10 @@
 //    gives. Asked again after ATTEST_DAYS, and when the switch is turned on
 //    (ticks from before don't count). We can't check the AI's plan: it is
 //    their word, stored with who, when, the sentence and the client.
-// 3. Apps with sign-in still read the company's files for the person signed
-//    in (env.COMPANY, app-company.ts): the team deploys them, and its members
-//    attested through the MCP (decided 15 Dec 2026). That needs Google or
-//    Microsoft, so in the browser not while both are off; the card says so.
+// 3. Apps' sign-in with Google and Microsoft stays on (Jan, 29 Dec 2026). The
+//    company's own data (env.COMPANY, app-company-run.ts) stays closed to a
+//    person signed in to an app, as it was while that sign-in was off; the
+//    founder's AI (callApp) reaches it. The card says so.
 // Changes and ticks are in the company's activity (audit.ts).
 import { MANAGED_REFUSAL } from "./ai-access-text";
 import { recordAudit, type AuditActorKind, type SignIn } from "./audit";

@@ -366,7 +366,7 @@ export function companyInfoTools(ctx: ToolContext) {
         customerData: z
           .boolean()
           .optional()
-          .describe(`Owner or admin, alone: true turns on "${CUSTOMER_DATA_LABEL}" (the company page's card Stricter privacy): only providers with a DPA get its data, and each AI connection works here only after its user confirms (a link, once per company) that their AI account is covered by a DPA with the company, this one too; apps with sign-in can read its files (env.COMPANY); false: off`),
+          .describe(`Owner or admin, alone: true turns on "${CUSTOMER_DATA_LABEL}" (the company page's card Stricter privacy): only providers with a DPA get its data, and each AI connection works here only after its user confirms (a link, once per company) that their AI account is covered by a DPA with the company, this one too; apps don't show its files or details to people signed in (env.COMPANY); false: off`),
         forwardMail: z
           .boolean()
           .optional()

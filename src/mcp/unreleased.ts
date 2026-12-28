@@ -171,7 +171,8 @@ export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
   updateCompany: [
     [", or its setup plan (setup)", ""],
     // The switch's new name (platform/subprocessors.ts CUSTOMER_DATA_LABEL). At release: CUSTOMER_DATA_WAS goes from the answers too
-    [`"${CUSTOMER_DATA_LABEL}" (the company page's card Stricter privacy)`, `"${CUSTOMER_DATA_OLD_LABEL}"`]
+    [`"${CUSTOMER_DATA_LABEL}" (the company page's card Stricter privacy)`, `"${CUSTOMER_DATA_OLD_LABEL}"`],
+    ["apps don't show its files or details to people signed in (env.COMPANY)", "apps with sign-in can read its files (env.COMPANY)"]
   ],
   uploadLink: [["; the answer's largeFiles command takes files up to 5 GB with a card, 100 MB without", ""]],
   requestApproval: [
@@ -243,7 +244,9 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
     ["The most specific wins (app > company > account).\n", "The same name may be on several levels: the most specific wins (app > company > account). `manageSecret move` moves or copies one to another level later.\n"],
     ["and what to paste.\n- names (up to 20)", "and what to paste. E.g. `1. Open [App Store Connect → Integrations](https://appstoreconnect.apple.com/access/integrations/api)`, `2. Click Generate API Key, role App Manager`, `3. Paste the key below`. https links only (the page shows each link's host), lists, **bold** and `code`; at most 2,000 characters.\n- names (up to 20)"]
   ],
+  // (Google and Microsoft sign-in stays on with the switch: customer-data.ts)
   "start-my-business/customer-login.md": [
+    ["on: not in the browser;", "on: not in the browser until Google or Microsoft has a DPA;"],
     ["`useApp`", "`useAppAsFounder`"],
     [`"${CUSTOMER_DATA_LABEL}"`, `"${CUSTOMER_DATA_OLD_LABEL}"`]
   ],
@@ -268,6 +271,7 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
   ],
   "grow/pipeline-api.md": [["// JSON routes (useApp):", "// JSON routes (useAppAsFounder):"]],
   "compliance-pack/SKILL.md": [
+    ["but not in the browser (", "but not in the browser until Google or Microsoft has a DPA ("],
     ["`useApp`", "`useAppAsFounder`"],
     // The switch's new name, in the card Stricter privacy (platform/subprocessors.ts)
     [`"${CUSTOMER_DATA_LABEL}" (\`updateCompany\` with \`customerData\`, the owner or an admin; also on the company's page, under Stricter privacy)`, `"${CUSTOMER_DATA_OLD_LABEL}" (\`updateCompany\` with \`customerData\`, the owner or an admin; also on the company's page)`],

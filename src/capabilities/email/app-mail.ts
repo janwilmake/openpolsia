@@ -1488,8 +1488,7 @@ export class CompanyAppMail {
     // A company that holds customer data: its apps' email goes through
     // Resend only with a DPA (subprocessors.ts). The sign-in helper's own
     // link (signInLinkMail, exactly its text, its next set to "/") still
-    // goes out: else nobody signs in to its apps, as Google and Microsoft
-    // are off too
+    // goes out: else a customer without Google or Microsoft can't sign in
     {
       const noDpa = await requireDpa(this.h.env.DB, await this.h.companyId(), "resend");
       if (noDpa) {

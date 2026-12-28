@@ -31,6 +31,7 @@ import { readFileSync } from "node:fs";
 import { fileObjects } from "./file-index-fakes";
 import { APP_COMPANY_TOOL } from "../src/capabilities/hosting/app-company-run";
 import { toolRole } from "../src/platform/tool-roles";
+import { forgetSwitch } from "../src/platform/subprocessors";
 import RECIPE from "../skills/start-my-business/customer-login.md";
 import { setPaid } from "./paid-fixture";
 
@@ -272,6 +273,30 @@ await test("another site: a WebSocket from another origin, a cross-site or same-
   // ...but no write by a GET from elsewhere
   const w = await ask("writeFile", ["plans/x.md", "x"], { method: "GET", site: "same-site" });
   assert.match(w.error, /only from this app's own pages/);
+});
+
+await test("a company that holds customer data: nothing of it for someone signed in to an app, also with a pass from before the switch; callApp's pass goes on; back when it is off", async () => {
+  main.exec(`ALTER TABLE company ADD COLUMN customer_data_at TEXT`);
+  const pass = await passFor(OWNER);
+  assert.equal((await ask("me", [], { pass })).status, 200);
+  const flip = (at: string | null) => (main.prepare(`UPDATE company SET customer_data_at = ?`).run(at), forgetSwitch());
+  try {
+    flip(new Date().toISOString());
+    for (const op of ["me", "listFiles", "members"]) assert.equal((await ask(op, [], { pass })).status, 401, op);
+    const creds = await credsFor(OWNER);
+    const out = (await runAppCompany(c.deps, { app: "admin", env: "production", creds, op: "listFiles", args: [] })) as any;
+    assert.equal(out.status, 403);
+    assert.match(out.error, /holds customer data/);
+    const agentPass = await passFor(OWNER, { kind: "a", method: "POST" });
+    assert.equal((await ask("listFiles", [], { pass: null, agentPass })).status, 200, "the founder's AI");
+    // The switch unread: not decided on a guess
+    forgetSwitch();
+    const down = { ...c.deps, db: { prepare: (q: string) => (/customer_data_at/.test(q) ? { bind: () => ({ first: async () => { throw new Error("D1 is down"); } }) } : DB.prepare(q)) } as any };
+    assert.equal(((await runAppCompany(down, { app: "admin", env: "production", creds, op: "listFiles", args: [] })) as any).status, 503);
+  } finally {
+    flip(null);
+  }
+  assert.equal((await ask("me", [], { pass })).status, 200);
 });
 
 await test("a removal counts on the next call; someone leaving (teamShrank) raises the company's pass epoch: every pass ends, customers stay signed in", async () => {

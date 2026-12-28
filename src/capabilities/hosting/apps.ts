@@ -2286,7 +2286,7 @@ export class CompanyApps {
       bill: (app, n) => this.usage.add(app, { emails: n }),
       onPaused: (reason, ownerKnows) => this.o.onAppMailPaused?.(reason, ownerKnows),
       waitUntil: (p) => this.o.state?.waitUntil?.(p),
-      // Its sign-in links, the one app email a company that holds customer data still sends (app-mail.ts signInLinkMail)
+      // Its sign-in links, the one app email a company that holds customer data still sends while Resend has no DPA (app-mail.ts signInLinkMail)
       signInLink: async (app, env) => {
         const a = this.app(app);
         const v = a ? this.version(env === "preview" ? a.preview_version : a.production_version) : undefined;
@@ -5746,10 +5746,6 @@ export class CompanyApps {
     // (and its salt: an app made again under the same name has a new AUTH_SECRET)
     const salt = this.authOn(v) ? this.authSalt(name) : null;
     const epochTag = epoch || salt ? `:e${epoch}${salt ? `.${salt.slice(0, 8)}` : ""}` : "";
-    // Sign-in by email link only (a company that holds customer data:
-    // app-auth.ts appAuthEnv): its own sandbox, so the Google and Microsoft
-    // buttons come and go with the switch
-    const emailOnlyTag = this.authOn(v) && this.emailOnlyNow ? ":eo" : "";
     // Phone: a new restricted key (phone.ts) starts a new sandbox
     const phoneTag = trusted && this.phoneOf(v) && this.phoneKeyCache?.key ? `:ph${syncHash([this.phoneKeyCache.key.version])}` : "";
     // A version deployed with its wrangler config's settings (app-config.ts)
@@ -5761,7 +5757,7 @@ export class CompanyApps {
     // sandboxes, so none keeps the old region in its bindings (env.ASSETS:
     // copies near visitors, app-copies.ts nearOn)
     const regionTag = this.o.region ? `:r${this.o.region}` : "";
-    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}:k${this.sandboxShape(v, tier, script)}${configTag}${secretsTag}${paymentsTag}${untrustedTag}${fullTag}${epochTag}${emailOnlyTag}${phoneTag}${cpuTag}${v.id.length > 36 ? `:m${v.id.slice(37)}` : ""}${script ? `:script:${script.hash}` : ""}${regionTag}`;
+    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}:k${this.sandboxShape(v, tier, script)}${configTag}${secretsTag}${paymentsTag}${untrustedTag}${fullTag}${epochTag}${phoneTag}${cpuTag}${v.id.length > 36 ? `:m${v.id.slice(37)}` : ""}${script ? `:script:${script.hash}` : ""}${regionTag}`;
   }
 
   /** Whether the owner has paid (paid-limits.ts), as knowPays last read it
@@ -5901,8 +5897,6 @@ export class CompanyApps {
     // Sign-in: the app environment's session key and the broker's address
     // (app-auth.ts; derived, so the sandbox id needs nothing of it)
     const methods = this.authMethods(v);
-    // (the switch as its sandbox id says it: emailOnly, then the env)
-    if (methods) await this.emailOnly();
     const authEnv = methods ? await appAuthEnv(this.o.env, companyId, name, env, this.authEpoch(name, env), methods.google || methods.microsoft, this.authSalt(name)) : {};
     // Calls with a webhook: the key its events are signed with (meet.ts;
     // derived, so the sandbox id needs nothing of it)
@@ -5982,7 +5976,6 @@ export class CompanyApps {
     const [tier] = await Promise.all([
       this.tier(),
       this.phoneKey().catch(() => null),
-      this.emailOnly().catch(() => null),
       this.accountSecrets().catch(() => null),
       // Old versions judged (app-trust.ts) before a sandbox id names them
       this.settleTrust().catch(() => null),
@@ -6818,23 +6811,12 @@ export class CompanyApps {
     }
   }
 
-  /** Its apps sign in by email link only: the switch "This company holds
-   *  customer data" is on and neither Google nor Microsoft has a DPA with us
-   *  (subprocessors.ts). As last read, for sandboxId (synchronous); the
-   *  switch itself is kept SWITCH_CACHE_MS. A failed read throws. */
-  private emailOnlyNow = false;
-  async emailOnly(): Promise<boolean> {
-    const db = this.o.env?.DB;
-    this.emailOnlyNow = !!db && !subprocessor("google-signin").dpa && !subprocessor("microsoft-signin").dpa && (await holdsCustomerData(db, await this.o.companyId()));
-    return this.emailOnlyNow;
-  }
-
   /** The company's phone key (phone-keys.ts), kept a minute; phoneChanged
    *  drops it. */
   private phoneKeyCache: { key: PhoneKey | null; at: number } | null = null;
   async phoneKey(): Promise<PhoneKey | null> {
     if (this.phoneKeyCache && Date.now() - this.phoneKeyCache.at < 60_000) return this.phoneKeyCache.key;
-    // A company that holds customer data, and Twilio has no DPA with us yet
+    // A company that holds customer data, while Twilio has no DPA with us
     // (subprocessors.ts): no key in its apps. That changes the sandbox id
     // (phoneTag), so warm sandboxes with the old key aren't used again (and
     // turning the switch on rotates the key at Twilio: phoneOffForCustomerData).
@@ -6924,7 +6906,6 @@ export class CompanyApps {
    *  "phone" starts again with the new one. */
   phoneChanged() {
     this.phoneKeyCache = null;
-    this.emailOnlyNow = false;
     this.maskCache = null;
     this.recordsChanged();
   }

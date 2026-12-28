@@ -121,13 +121,14 @@ export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p:
   let envPart = parts[2] || "";
   let rest = parts.slice(3).join("/");
   const form = request.method === "POST" && /application\/x-www-form-urlencoded/i.test(contentType) ? new URLSearchParams(body) : null;
-  // A company that holds customer data, and Twilio has no DPA with us yet
-  // (subprocessors.ts), or an EU company whose owner blocks
+  // A company that holds customer data, while Twilio has no DPA with us
+  // (subprocessors.ts; for its WhatsApp: Meta too), or an EU company whose owner blocks
   // phone outside the EU (outside-eu.ts): nothing goes on to its apps or
   // its WhatsApp; a call hears why
   let noDpa: string | null;
   try {
     noDpa = (await requireDpaStrict(env.DB, companyId, "twilio")) || (await outsideEuRefusalStrict(env.DB, companyId, "phone"));
+    if (!noDpa && app === WA_HOOK_APP) noDpa = await requireDpaStrict(env.DB, companyId, "whatsapp");
   } catch {
     // Not read: Twilio tries again (or its fallback), never a refusal on a guess
     return new Response("Try again", { status: 503, headers: { "Retry-After": "5" } });

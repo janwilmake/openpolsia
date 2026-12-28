@@ -72,7 +72,7 @@ return Response.json({ me, files: files.documents.map((d) => d.path), firm: firm
 
 Also `co.overview()`, `co.fileLink(path)`, `co.domains()`, `co.members()`, `co.usage()`. Writes (files only, from the app's own pages): `co.writeFile(path, text)`, `co.editFile(path, edits)`, `co.uploadFile(path, bytes, type)`, `co.deleteFile(path)` (7-day trash, logged). Preview writes change the real files. No deploys, team, secrets, money or settings.
 
-Sign in with Google or Microsoft to use company data in apps (or `useApp`), for 12 hours; an email link doesn't. With "Only use providers with a data processing agreement" on: not in the browser until Google or Microsoft has a DPA; `useApp` still works. `env.AUTH_SECRET` or someone who left the team reaches no company file.
+Sign in with Google or Microsoft to use company data in apps (or `useApp`), for 12 hours; an email link doesn't. With "Only use providers with a data processing agreement" on: not in the browser; `useApp` still works. `env.AUTH_SECRET` or someone who left the team reaches no company file.
 
 ## What the helper does
 
