@@ -57,7 +57,7 @@ import { GatewayUnread, UNIFIED_BILLING_FEE, gatewayConfig, gatewayNeurons, runG
 import { ZDR_MODELS, zdrUnavailable } from "./app-ai-zdr";
 import { runWireInputs } from "./app-ai-api";
 import { mostUsd, tokenPrices, tokensUsd } from "./app-ai-price";
-import { UsageMeter } from "./app-ai-wire";
+import { CHAT_DROPPED, UsageMeter } from "./app-ai-wire";
 import { companyDo, companyRegion, type CompanyRegion } from "../../platform/company-region";
 import { regionEnv } from "../../platform/region-files";
 
@@ -539,6 +539,8 @@ export async function runAppAi(deps: AiDeps, caller: { companyId: string; tier: 
     const p = tokenPrices(m.price, "most");
     most = p ? inTokens * p.input + c.maxOut * p.output : null;
   } else {
+    // As for text: nothing that asks the maker to keep it or says who the user is
+    if (m.via === "gateway") inputs = Object.fromEntries(Object.entries(inputs).filter(([k]) => k === "model" || !CHAT_DROPPED.has(k)));
     try {
       inTokens = estimateTokens(JSON.stringify(inputs, (_, v) => (typeof v === "string" && v.length > 10_000 ? "" : v)));
     } catch {

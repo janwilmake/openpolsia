@@ -10,8 +10,11 @@ import { join } from "node:path";
 import { aiDeps, runAppAi, type AiDeps } from "../src/capabilities/hosting/app-ai";
 import { APP_AI_KEY, handleAppAiApi } from "../src/capabilities/hosting/app-ai-api";
 import { parseGateway, parseWorkersAi, type AiModelInfo } from "../src/capabilities/hosting/app-ai-catalog";
-import { ZDR_SETTINGS_MS, ZDR_UNREAD_MS, forgetZdrSettings, gatewayConfig, keptBy, zdrGatewayConfig } from "../src/capabilities/hosting/app-ai-gateway";
+import { ZDR_REFUSED_MS, ZDR_SETTINGS_MS, ZDR_UNREAD_MS, forgetZdrSettings, gatewayConfig, keptBy, zdrGatewayConfig } from "../src/capabilities/hosting/app-ai-gateway";
 import { ZDR_MODELS } from "../src/capabilities/hosting/app-ai-zdr";
+import { unclassified, zdrAlert } from "../src/capabilities/hosting/app-ai-zdr-alert";
+import { forgetAiCatalog } from "../src/capabilities/hosting/app-ai-catalog";
+import { MOST_USD, PAIRS, proof } from "./ai-zdr-proof";
 
 let passed = 0;
 let failed = 0;
@@ -41,10 +44,10 @@ const list = [...parseWorkersAi(FIXTURE.workersAi), ...parseGateway(FIXTURE.gate
 const like = (id: string, of: string): AiModelInfo => ({ ...list.find((m) => m.id === of)!, id });
 const CATALOG = new Map([...list, like(OPUS, HAIKU), like(NEW_IMAGE, IMAGE)].map((m) => [m.id, m]));
 const caller = { companyId: "c1", tier: "paid" as const, app: "chat" };
-const GOOD = { id: "gw-zdr", zdr: true, cache_ttl: 0, collect_logs: true, logpush: false, otel: null, multiprovider_enabled: false };
+const GOOD: Record<string, unknown> = { id: "gw-zdr", zdr: true, authentication: true, cache_ttl: 0, collect_logs: true, logpush: false, log_classification: false, otel: null, multiprovider_enabled: false };
 
-type Sent = { url: string; headers: Record<string, string> };
-function platform(o: { region?: "eu" | null | Error; settings?: () => Response; noZdr?: boolean; blocked?: string } = {}) {
+type Sent = { url: string; headers: Record<string, string>; body?: any };
+function platform(o: { region?: "eu" | null | Error; settings?: () => Response | Promise<Response>; noZdr?: boolean; blank?: boolean; blocked?: string } = {}) {
   const sent: Sent[] = [];
   const holds: number[] = [];
   let settingsRead = 0;
@@ -57,7 +60,7 @@ function platform(o: { region?: "eu" | null | Error; settings?: () => Response; 
     meter: () => {},
     budget: { hold: async (_, n) => o.blocked ?? (holds.push(n), null), settle: async () => {} },
     gateway: { gatewayId: "gw", accountId: "acc", token: "tok" },
-    ...(o.noZdr ? {} : { zdrGateway: { gatewayId: "gw-zdr", accountId: "acc", token: "tok", zdr: true as const } }),
+    ...(o.noZdr ? {} : { zdrGateway: { gatewayId: o.blank ? "" : "gw-zdr", accountId: "acc", token: "tok", zdr: true as const } }),
     region: async () => {
       if (o.region instanceof Error) throw o.region;
       return o.region === undefined ? "eu" : o.region;
@@ -69,7 +72,7 @@ function platform(o: { region?: "eu" | null | Error; settings?: () => Response; 
         return o.settings ? o.settings() : Response.json({ result: GOOD });
       }
       const headers = Object.fromEntries(new Headers(init?.headers).entries());
-      sent.push({ url, headers });
+      sent.push({ url, headers, body: init?.body ? JSON.parse(String(init.body)) : undefined });
       if (url.includes("/logs/")) return Response.json({ result: { cost: 0.001 } });
       if (url.endsWith("/ai/run")) return Response.json({ result: { image: "aGVsbG8=" } }, { headers: { "cf-aig-log-id": "log1" } });
       if (url.endsWith("/messages")) return Response.json({ id: "m", content: [{ type: "text", text: "hi" }], stop_reason: "end_turn", usage: { input_tokens: 5, output_tokens: 1 } }, { headers: { "cf-aig-log-id": "log1" } });
@@ -145,7 +148,10 @@ await test("the secret unset: not in use yet, all as before", async () => {
 
 const bad: Record<string, () => Response> = {
   "zdr off": () => Response.json({ result: { ...GOOD, zdr: false } }),
-  "zdr not said": () => Response.json({ result: { ...GOOD, zdr: undefined } }),
+  "zdr alone": () => Response.json({ result: { zdr: true } }),
+  "no settings": () => Response.json({}),
+  "open to anyone": () => Response.json({ result: { ...GOOD, authentication: false } }),
+  "logged prompts read": () => Response.json({ result: { ...GOOD, log_classification: true } }),
   "cache on": () => Response.json({ result: { ...GOOD, cache_ttl: 300 } }),
   logpush: () => Response.json({ result: { ...GOOD, logpush: true } }),
   traces: () => Response.json({ result: { ...GOOD, otel: [{ url: "https://x.example" }] } }),
@@ -160,7 +166,7 @@ const unread: Record<string, () => Response> = {
     throw new Error("network");
   }
 };
-const refused = (e: any) => e.status === 503 && /couldn't be confirmed just now, so nothing was sent/.test(e.message);
+const refused = (e: any) => e.status === 503 && /we ask for zero data retention .* couldn't confirm that setting just now, so nothing was sent/.test(e.message) && !/keeps? nothing/.test(e.message);
 
 await test("EU company: a model with ZDR never falls back: the gateway missing, set wrong or never read: refused in every format, nothing sent or held; Workers AI goes on", async () => {
   for (const [name, settings] of Object.entries({ ...bad, ...unread })) {
@@ -172,7 +178,62 @@ await test("EU company: a model with ZDR never falls back: the gateway missing, 
     assert.deepEqual([p.sent.length, p.holds.length], [0, 0], name);
     assert.equal(((await runAppAi(p.deps, caller, TEXT, { prompt: "x" })) as any).response, "hi");
   }
-  assert.equal(keptBy(GOOD), null);
+});
+
+await test("the settings: each one said, and as wanted; one that is missing counts as wrong", () => {
+  for (const s of [GOOD, { ...GOOD, cache_ttl: null, otel: [] }]) assert.equal(keptBy(s), null);
+  for (const k of ["zdr", "authentication", "cache_ttl", "logpush", "log_classification", "otel", "multiprovider_enabled"]) {
+    const { [k]: _, ...without } = GOOD;
+    assert.equal(keptBy(without), `not as wanted: ${k} not said`);
+    for (const v of ["x", 1, k === "otel" ? [{ url: "https://x.example" }] : !GOOD[k]]) assert.match(keptBy({ ...GOOD, [k]: v })!, new RegExp(`^not as wanted: ${k} `), `${k} ${v}`);
+  }
+  assert.ok(keptBy({ zdr: true }) && keptBy({}) && keptBy(null));
+});
+
+await test("a refusal is remembered for 30 seconds: 50 calls, one read, also when they come at once; then read again", async () => {
+  for (const settings of [bad["zdr off"], unread.down, unread["no answer"]]) {
+    for (const together of [false, true]) {
+      forgetZdrSettings();
+      let now: () => Response | Promise<Response> = async () => (await new Promise((r) => setTimeout(r, 5)), settings());
+      const p = platform({ settings: () => now() });
+      const one = () => assert.rejects(runAppAi(p.deps, caller, IMAGE, { prompt: "x" }), refused);
+      if (together) await Promise.all(Array.from({ length: 50 }, one));
+      else for (let i = 0; i < 50; i++) await one();
+      assert.equal(p.settingsRead(), 1);
+      now = () => Response.json({ result: GOOD });
+      await one();
+      p.later(ZDR_REFUSED_MS + 1);
+      await runAppAi(p.deps, caller, IMAGE, { prompt: "x" });
+      assert.deepEqual([p.settingsRead(), models(p.sent).length], [2, 1]);
+    }
+  }
+});
+
+await test("a read that never ends (its request was stopped) holds nobody: the next call reads again", async () => {
+  let now: () => Response | Promise<Response> = () => new Promise<Response>(() => {});
+  const p = platform({ settings: () => now() });
+  void runAppAi(p.deps, caller, HAIKU, { prompt: "x" }).catch(() => {});
+  await new Promise((r) => setTimeout(r, 5));
+  now = () => Response.json({ result: GOOD });
+  p.later(5001);
+  await runAppAi(p.deps, caller, HAIKU, { prompt: "x" });
+  assert.equal(p.settingsRead(), 2);
+});
+
+await test("a blank secret isn't an unset one: a model with ZDR is refused, the others go on", async () => {
+  const p = platform({ blank: true });
+  await assert.rejects(runAppAi(p.deps, caller, HAIKU, { prompt: "x" }), refused);
+  await runAppAi(p.deps, caller, OPUS, { prompt: "x" });
+  ordinary(p, 1);
+  assert.equal(p.settingsRead(), 0);
+});
+
+await test("images: store, metadata, user and the like never reach the maker, in any company; the rest does", async () => {
+  for (const region of ["eu", null] as const) {
+    const p = platform({ region });
+    await runAppAi(p.deps, caller, IMAGE, { prompt: "x", quality: "low", store: true, metadata: { a: "b" }, user: "jo@example.com", safety_identifier: "jo", prompt_cache_retention: "24h" });
+    assert.deepEqual(models(p.sent)[0].body, { model: IMAGE, input: { prompt: "x", quality: "low" } });
+  }
 });
 
 await test("read again after 5 minutes: set wrong stops the calls at once; not readable goes by the last good reading for an hour, then stops them", async () => {
@@ -186,8 +247,10 @@ await test("read again after 5 minutes: set wrong stops the calls at once; not r
     await assert.rejects(runAppAi(p.deps, caller, HAIKU, { prompt: "x" }), refused);
     // ... and what was good before doesn't count any more
     now = unread.down as typeof now;
+    p.later(ZDR_REFUSED_MS + 1);
     await assert.rejects(runAppAi(p.deps, caller, HAIKU, { prompt: "x" }), refused);
     now = () => Response.json({ result: GOOD });
+    p.later(ZDR_REFUSED_MS + 1);
     await runAppAi(p.deps, caller, HAIKU, { prompt: "x" });
   }
   for (const settings of Object.values(unread)) {
@@ -223,6 +286,7 @@ await test("the setup: AI_GATEWAY_ZDR_ID beside the gateway's account and token;
   assert.deepEqual(zdrGatewayConfig(env), { gatewayId: "gw-zdr", accountId: "acc", token: "tok", zdr: true });
   assert.equal(gatewayConfig(env)!.gatewayId, "gw");
   assert.equal(zdrGatewayConfig({ ...env, AI_GATEWAY_ZDR_ID: undefined }), undefined);
+  for (const blank of ["", " \n"]) assert.equal(zdrGatewayConfig({ ...env, AI_GATEWAY_ZDR_ID: blank })!.gatewayId, "");
   const deps = aiDeps({ ...env, DB: { prepare: () => { throw new Error("no database"); } } } as any, { companyId: "c-unknown", app: "a", env: "production", tier: "paid" }, () => {});
   assert.equal(deps.zdrGateway!.gatewayId, "gw-zdr");
   await assert.rejects(deps.region(), "not known: throws");
@@ -237,6 +301,67 @@ await test("the list: no model known not to offer it; every maker's model our sk
   }
   assert.ok(named.has(HAIKU));
   assert.deepEqual([...named].filter((id) => !ZDR_MODELS.has(id) && !/gpt-oss/.test(id)), []);
+});
+
+await test("the daily email: a blank secret, a gateway that isn't right, a model in neither list; none when all is well or not in use", async () => {
+  const run = (o: { id?: string; settings?: object; extra?: AiModelInfo[] }) => {
+    forgetZdrSettings();
+    forgetAiCatalog();
+    const stored = JSON.stringify([...parseWorkersAi(FIXTURE.workersAi), like(HAIKU, HAIKU), like(OPUS, HAIKU), ...(o.extra ?? [])]);
+    const env = { AI_GATEWAY_ID: "gw", AI_GATEWAY_ZDR_ID: "id" in o ? o.id : "gw-zdr", AI_GATEWAY_ACCOUNT_ID: "acc", AI_GATEWAY_TOKEN: "tok", DB: { prepare: () => ({ first: async () => ({ models: stored }), bind: () => ({ all: async () => ({ results: [] }) }) }) } };
+    return zdrAlert(env as any, (async () => Response.json({ result: o.settings ?? GOOD })) as unknown as typeof fetch);
+  };
+  assert.equal(await run({}), null);
+  assert.equal(await run({ id: undefined, settings: {}, extra: [like("newmaker/new-1", HAIKU)] }), null, "not in use");
+  assert.match((await run({ id: " " }))!.html, /AI_GATEWAY_ZDR_ID is blank/);
+  assert.match((await run({ settings: { ...GOOD, authentication: false } }))!.html, /authentication false/);
+  const fresh = (await run({ extra: [like("newmaker/<b>new-1", HAIKU)] }))!;
+  assert.match(fresh.subject, /1 new model to look at/);
+  assert.match(fresh.html, /newmaker\/&lt;b&gt;new-1/);
+  forgetAiCatalog();
+  assert.deepEqual(unclassified([like(HAIKU, HAIKU), like(OPUS, HAIKU), like("a/b", HAIKU), CATALOG.get(TEXT)!]), ["a/b"]);
+});
+
+await test("the proof script, on a played gateway: yes only when the model without ZDR is refused while it is on and answers while it is off, streams too; it never asks per call, and prints no token or account", async () => {
+  const run = async (o: { read?: boolean; status?: number; other?: boolean; start?: object }) => {
+    let zdr = true;
+    const lines: string[] = [];
+    const headers: Headers[] = [];
+    const t = {
+      say: (l: string) => {
+        lines.push(l);
+        if (l.includes("turn zero data retention")) zdr = / ON /.test(l);
+      },
+      wait: async () => {},
+      fetch: (async (url: string, init: any) => {
+        if (!init.body) return Response.json({ result: { ...GOOD, ...o.start, zdr, modified_at: Math.random(), ...(o.other && !zdr ? { logpush: true } : {}) } });
+        headers.push(new Headers(init.headers));
+        const b = JSON.parse(init.body);
+        if (zdr && o.read !== false && !ZDR_MODELS.has(b.model)) {
+          const error = { code: 7777, message: "no ZDR for account ACCOUNT, TOKEN" };
+          // A stream's refusal after its 200
+          return (b.stream ?? b.input?.stream) ? new Response(`event: error\ndata: ${JSON.stringify({ type: "error", error })}\n\n`) : Response.json({ errors: [error] }, { status: o.status ?? 400 });
+        }
+        return (b.stream ?? b.input?.stream) ? new Response('data: {"choices":[]}\n\ndata: [DONE]\n\n') : Response.json({ result: {} });
+      }) as unknown as typeof fetch
+    };
+    const ok = await proof({ gatewayId: "gw-zdr", accountId: "ACCOUNT", token: "TOKEN", zdr: true }, t);
+    return { ok, out: lines.join("\n"), headers };
+  };
+  const good = await run({});
+  assert.equal(good.ok, true);
+  assert.equal(good.headers.length, PAIRS.length * 6);
+  assert.ok(good.headers.every((h) => h.get("cf-aig-gateway-id") === "gw-zdr" && !h.has("cf-aig-zdr")));
+  assert.match(good.out, /stream, anthropic\/claude-opus-5\.6: refused \(200, code 7777/);
+  assert.ok(!/ACCOUNT|TOKEN/.test(good.out));
+  const not = await run({ read: false });
+  assert.equal(not.ok, false);
+  assert.match(not.out, /not shown: the model without ZDR answered while it was on/);
+  assert.equal((await run({ status: 429 })).ok, false, "a limit is no refusal");
+  await assert.rejects(run({ other: true }), /another setting changed too/);
+  await assert.rejects(run({ start: { authentication: false } }), /put the gateway right first/);
+  for (const p of PAIRS) assert.deepEqual(p.models.map((m) => ZDR_MODELS.has(m)), [true, false]);
+  assert.ok(MOST_USD < 0.5);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

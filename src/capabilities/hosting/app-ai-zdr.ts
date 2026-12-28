@@ -1,14 +1,16 @@
-// Models of other makers that offer zero data retention (ZDR): the maker
-// keeps nothing of what it is sent (research/ai-zdr.md). An EU company's
+// Models of other makers that offer zero data retention (ZDR), by Cloudflare's
+// docs. We ask for it; that a maker then keeps nothing isn't ours to prove
+// (research/ai-zdr.md). An EU company's
 // calls to these go through the gateway whose own "zdr" setting is on
 // (app-ai.ts gatewayFor, app-ai-gateway.ts zdrProblem). Other models go
 // through the ordinary gateway, also in an EU company: its owner can block
 // all AI outside the EU (platform/outside-eu.ts). Workers AI's models
-// (@cf/...) aren't in it: Cloudflare keeps nothing of a normal call to them.
+// (@cf/...) aren't in it: by its docs Cloudflare stores nothing of a normal call to them.
 //
 // Kept by hand: only the models' pages say it ("Zero data retention | Yes",
 // https://developers.cloudflare.com/ai/models/), not the documented API:
 //   node scripts/ai-zdr-list.mjs    (what Cloudflare's docs say now, against this list)
+// The ones without it, and the daily email about a model in neither list: app-ai-zdr-alert.ts
 
 /** As Cloudflare's model pages said on 28 Dec 2026, by maker */
 const ZDR: Record<string, string> = {
@@ -41,4 +43,4 @@ export const ZDR_MODELS: ReadonlySet<string> = new Set(Object.entries(ZDR).flatM
 /** Why a call that must go without storage didn't: the gateway for it isn't
  *  there, is set wrong or can't be read */
 export const zdrUnavailable = (id: string): string =>
-  `This company keeps its data in the EU, so its calls to ${id} only go out with zero data retention: the model's maker keeps nothing. That couldn't be confirmed just now, so nothing was sent. Try again in a few minutes, or use a model of Cloudflare (its id starts with @cf/).`;
+  `This company keeps its data in the EU, so we ask for zero data retention in its calls to ${id}. We couldn't confirm that setting just now, so nothing was sent. Try again in a few minutes, or use a model of Cloudflare (its id starts with @cf/).`;
