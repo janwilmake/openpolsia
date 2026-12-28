@@ -78,7 +78,7 @@ const DOCS_HTML = `<h3 id="claude-team">Let your Claude team in automatically</h
     <ol>
       <li>In Claude: <strong>Organization settings → Connectors</strong>. Add <code>https://openpolsia.com/mcp</code> for the organisation, exactly like this.</li>
       <li>Open the connector, and click <strong>Set up</strong> next to <strong>Auto-connect</strong>. Under <strong>Identity source</strong>, choose <strong>Claude-issued</strong> and copy the <strong>Issuer URL</strong>. Leave <strong>Tenant ID</strong> empty.</li>
-      <li>On your company's page in the <a href="/dashboard">dashboard</a>: paste it and give your domain. Add the one DNS record we show (we do it for you when the domain's DNS is here; with Cloudflare it is one click), then confirm with your passkey.</li>
+      <li>On your company's page in the <a href="/dashboard">dashboard</a>, open <strong>Let your Claude team in automatically</strong>: paste it and give your domain. Add the one DNS record we show (we do it for you when the domain's DNS is here; with Cloudflare it is one click), then confirm with your passkey.</li>
       <li>Back in Claude: <strong>Test connection</strong>, choose who gets it, and save.</li>
     </ol>
     <p>There is room for ${MEMBERS_MAX} people besides you, and for ${MEMBERS_MAX_PAID} once you have paid. A Claude organisation and a domain go with one company here: turn the same pair on for another company, and it stops for the first.</p>

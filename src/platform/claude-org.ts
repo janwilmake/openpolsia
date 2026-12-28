@@ -17,7 +17,8 @@
 //   is told. So a former owner can't keep or take it from who has the domain.
 // - The record stays: it is asked for about daily (checkTrusts). Gone, or
 //   nobody could say for PROOF_KEEPS_HOURS: suspended at once, tokens too, and
-//   never on again by itself, only by a new confirm with a new code.
+//   never on again by itself, only by a new confirm with a new code. Not seen
+//   that long because we didn't look: nobody comes in, until a look that sees it.
 // - It holds while it isn't off or suspended and whoever set it still owns the
 //   company (a handover turns it off: mcp-members.ts afterTransfer): asked on
 //   every call (autoConnectHolds).
@@ -156,6 +157,13 @@ const CODES_PER_DAY = 20;
 const LOOKS_PER_DAY = 100;
 /** Organisations and domains a company may have on */
 export const TRUSTS_MAX = 5;
+/** ... an owner, over all their companies */
+export const OWNER_TRUSTS_MAX = 25;
+/** ... and organisations on one domain, whoever's (we can't ask whether an
+ *  issuer exists, so one domain could name any number). Full: the newest code
+ *  makes room, as for a pair, so who has the domain now is never kept out by
+ *  who had it before (roomOn). */
+export const DOMAIN_TRUSTS_MAX = 10;
 
 /** SQL: trust t is on, and set by who owns company c now */
 const HELD = `t.off_at IS NULL AND c.user_id = t.set_by`;
@@ -173,7 +181,28 @@ export async function checkTrust(db: D1Database, companyId: string, v: { issuer:
   if (await isSharing(db, companyId)) return { error: "This company's payments run on its owner's own Stripe account: nobody can join until it has its own (setupPayments with own)." };
   const n = await db.prepare(`SELECT COUNT(*) AS n FROM claude_org_trust WHERE company_id = ? AND off_at IS NULL AND NOT (issuer = ? AND domain = ?)`).bind(companyId, issuer, domain).first<{ n: number }>();
   if (Number(n?.n) >= TRUSTS_MAX) return { error: `At most ${TRUSTS_MAX} for one company: turn one off first.` };
+  const own = await db
+    .prepare(`SELECT COUNT(*) AS n, SUM(t.domain = ?3) AS here FROM claude_org_trust t JOIN "company" c ON c.id = t.company_id WHERE ${HELD} AND t.set_by = (SELECT user_id FROM "company" WHERE id = ?1) AND NOT (t.issuer = ?2 AND t.domain = ?3)`)
+    .bind(companyId, issuer, domain)
+    .first<{ n: number; here: number | null }>();
+  if (Number(own?.n) >= OWNER_TRUSTS_MAX) return { error: `At most ${OWNER_TRUSTS_MAX} for all your companies together: turn one off first.` };
+  if (Number(own?.here) >= DOMAIN_TRUSTS_MAX) return { error: `At most ${DOMAIN_TRUSTS_MAX} Claude organisations for ${domain}: turn one off first.` };
   return { issuer, domain };
+}
+
+/** Room for one more organisation on this domain: the others' trusts that end
+ *  for it (none while it isn't full), or null: no room. Only who isn't this
+ *  owner: suspended ones first, then the oldest code, and never a good one
+ *  with a newer code than this. */
+async function roomOn(db: D1Database, ownerId: string, issuer: string, domain: string, codeAt: number): Promise<{ id: string; company_id: string }[] | null> {
+  const { results } = await db
+    .prepare(`SELECT t.id, t.company_id, t.set_by, t.code_at, (${FRESH}) AS good FROM claude_org_trust t JOIN "company" c ON c.id = t.company_id WHERE t.domain = ? AND t.issuer != ? AND ${HELD} ORDER BY good, t.code_at`)
+    .bind(domain, issuer)
+    .all<Holder>();
+  const over = (results ?? []).length - DOMAIN_TRUSTS_MAX + 1;
+  if (over <= 0) return [];
+  const others = results!.filter((t) => t.set_by !== ownerId && (!t.good || Number(t.code_at) < codeAt));
+  return others.length < over ? null : others.slice(0, over);
 }
 
 /** The code for a new ask: the one its pending ask has, while that still has
@@ -233,9 +262,11 @@ export async function setTrust(
     .bind(v.issuer, v.domain, o.companyId, o.owner.id)
     .first<Holder>();
   if (other?.good && Number(other.code_at) >= code.at) return no("another company here proved this domain after you asked. Is it yours? Start again for a new code.");
-  if (other) {
-    await endTrust(env, other.id, "taken", at);
-    if (other.company_id !== o.companyId) await tellHolder(env, other.company_id, v.domain, "taken", `taken:${other.id}`);
+  const room = await roomOn(db, o.owner.id, v.issuer, v.domain, code.at);
+  if (!room) return no(`at most ${DOMAIN_TRUSTS_MAX} Claude organisations for ${v.domain}, and the others proved it after you asked. Is it yours? Start again for a new code.`);
+  for (const t of other ? [other, ...room] : room) {
+    await endTrust(env, t.id, "taken", at);
+    if (t.company_id !== o.companyId) await tellHolder(env, t.company_id, v.domain, "taken", `taken:${t.id}`);
   }
   const was = await db.prepare(`SELECT dns_ref FROM claude_org_trust WHERE issuer = ? AND domain = ? AND company_id = ? AND off_at IS NULL`).bind(v.issuer, v.domain, o.companyId).first<{ dns_ref: string | null }>();
   const id = "cot_" + b64url(crypto.getRandomValues(new Uint8Array(12)));
@@ -243,6 +274,8 @@ export async function setTrust(
     .prepare(
       `INSERT INTO claude_org_trust (id, company_id, issuer, domain, set_by, created_at, attested_at, code_name, code_value, code_at, dns_ref, proof_ok_at, proof_checked_at)
        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?6, ?6 WHERE EXISTS (SELECT 1 FROM "company" WHERE id = ?2 AND user_id = ?5)
+          AND (SELECT COUNT(*) FROM claude_org_trust t JOIN "company" c ON c.id = t.company_id WHERE ${HELD} AND t.set_by = ?5 AND NOT (t.issuer = ?3 AND t.domain = ?4)) < ${OWNER_TRUSTS_MAX}
+          AND (SELECT COUNT(*) FROM claude_org_trust t JOIN "company" c ON c.id = t.company_id WHERE ${HELD} AND t.domain = ?4 AND t.issuer != ?3) < ${DOMAIN_TRUSTS_MAX}
        ON CONFLICT (issuer, domain) WHERE off_at IS NULL DO UPDATE SET attested_at = COALESCE(excluded.attested_at, attested_at), code_name = excluded.code_name, code_value = excluded.code_value,
          code_at = excluded.code_at, dns_ref = excluded.dns_ref, proof_ok_at = excluded.proof_ok_at, proof_checked_at = excluded.proof_checked_at, proof_failed_at = NULL
          WHERE company_id = excluded.company_id AND set_by = excluded.set_by
@@ -250,7 +283,7 @@ export async function setTrust(
     )
     .bind(id, o.companyId, v.issuer, v.domain, o.owner.id, at, o.attested ? at : null, code.name, code.value, code.at, code.ours ? JSON.stringify(code.ours) : null)
     .first<{ id: string }>();
-  if (!done) return no("another company took this Claude organisation and domain just now, or this company isn't yours any more.");
+  if (!done) return no("another company took this Claude organisation and domain just now, there are too many now, or this company isn't yours any more. Try again.");
   if (was?.dns_ref && was.dns_ref !== (code.ours ? JSON.stringify(code.ours) : null)) await dropCode(env, refOf(was.dns_ref));
   await recordAudit(db, { companyId: o.companyId, kind: "user", actorId: o.owner.id, label: o.owner.email, via: "page", signedIn: "website", action: "autoConnect.on", detail: JSON.stringify({ claudeOrganisation: v.issuer, domain: v.domain, ...(o.attested ? { confirmed: attestText(o.companyName) } : {}) }) });
   return { ok: true, text: `People at ${v.domain} in your Claude organisation now join ${o.companyName} as members by themselves.${code.ours ? "" : ` Keep the record at ${code.name}.${v.domain}.`}` };
@@ -307,25 +340,26 @@ async function tellHolder(env: Env, companyId: string, domain: string, what: "su
 }
 
 /** The 15-minute cron: each trust's code looked for again, about daily, a few
- *  at a time. Gone, or no yes for PROOF_KEEPS_HOURS: suspended at once and for
- *  good (only a new confirm turns it on), its owner told once; nobody could
- *  say: again in an hour. Suspended for 30 days: off. */
+ *  at a time. Gone, or no yes for PROOF_KEEPS_HOURS though we asked: suspended
+ *  at once and for good (only a new confirm turns it on), its owner told once;
+ *  nobody could say: again in an hour. Seen: it goes on, however late this look
+ *  is (until it, nobody came in: FRESH). Suspended for 30 days: off. */
 export async function checkTrusts(env: Env, now = Date.now()): Promise<{ asked: number; suspended: number }> {
   const out = { asked: 0, suspended: 0 };
   if (!autoConnectOn(env)) return out;
   const iso = (ms: number) => new Date(ms).toISOString();
   const at = iso(now);
   const { results } = await env.DB.prepare(
-    `SELECT t.id, t.company_id, t.domain, t.code_name AS name, t.code_value AS value, t.proof_ok_at FROM claude_org_trust t JOIN "company" c ON c.id = t.company_id
+    `SELECT t.id, t.company_id, t.domain, t.code_name AS name, t.code_value AS value, t.proof_ok_at, t.proof_checked_at FROM claude_org_trust t JOIN "company" c ON c.id = t.company_id
       WHERE ${HELD} AND t.proof_failed_at IS NULL AND (t.proof_checked_at < ?1 OR (t.proof_checked_at < ?2 AND t.proof_ok_at < t.proof_checked_at)) ORDER BY t.proof_checked_at LIMIT 40`
   )
     .bind(iso(now - PROOF_AGAIN_MS), iso(now - PROOF_RETRY_MS))
-    .all<{ id: string; company_id: string; domain: string; name: string; value: string; proof_ok_at: string }>();
+    .all<{ id: string; company_id: string; domain: string; name: string; value: string; proof_ok_at: string; proof_checked_at: string }>();
   const one = async (t: (typeof results)[number]) => {
     out.asked++;
     const p = await codeInDns(t.domain, t);
-    // (a yes after too long isn't enough either: it was suspended by then)
-    const late = Date.parse(t.proof_ok_at) <= now - PROOF_KEEPS_MS;
+    // (the last look was a yes: this one is late by us, so one more try first)
+    const late = p === "unknown" && t.proof_checked_at > t.proof_ok_at && Date.parse(t.proof_ok_at) <= now - PROOF_KEEPS_MS;
     if (p === "no" || late) {
       const first = await env.DB.prepare(`UPDATE claude_org_trust SET proof_checked_at = ?1, proof_failed_at = ?1 WHERE id = ?2 AND proof_failed_at IS NULL AND off_at IS NULL RETURNING id`).bind(at, t.id).first();
       if (!first) return;
@@ -388,6 +422,9 @@ export async function trustsOf(env: AutoConnectEnv, issuer: string, domain: stri
     .all<Trust & { name: string; slug: string; good: number }>();
   return (results ?? []).filter((t) => autoConnectFor(env, t.company_id)).map(({ good, ...t }) => ({ ...t, suspended: !good || !!domainProblem(t.domain) }));
 }
+
+/** Is there any trust of this issuer (cheap: before the minute's limits) */
+export const issuerKnown = async (db: D1Database, issuer: string): Promise<boolean> => !!(await db.prepare(`SELECT 1 AS x FROM claude_org_trust WHERE issuer = ? AND off_at IS NULL LIMIT 1`).bind(issuer).first());
 
 /** How many of the company's trusts let people in now (on, held by its
  *  owner, the domain shown to be the company's): "Only our organisation's

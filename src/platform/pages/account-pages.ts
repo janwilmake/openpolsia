@@ -443,6 +443,11 @@ ul.rows{list-style:none}
 .grp summary::-webkit-details-marker{display:none}
 .grp summary .name::after{content:" ▸";color:var(--muted);font-weight:400}
 .grp details[open] summary .name::after{content:" ▾"}
+.fold summary{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 12px;padding:10px 0;cursor:pointer;list-style:none}
+.fold summary::-webkit-details-marker{display:none}
+.fold summary h2{margin:0}
+.fold summary h2::after{content:" ▸";color:var(--muted);font-weight:400}
+.fold[open] summary h2::after{content:" ▾"}
 .grp .rows{padding-left:16px}
 .grp .rows .name{font-weight:400;color:var(--muted)}
 .links{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;margin-top:14px}
@@ -933,6 +938,8 @@ function autoConnectCard(companyId: string, v: AutoConnectView, owner: boolean, 
   const form = !owner
     ? ""
     : `<form class="about dpa" method="post" action="${action}"><label>Issuer URL from Claude<input class="url" name="issuer" required maxlength="300" placeholder="https://identity.anthropic.com/issuers/…" autocomplete="off"></label><label>Addresses at<input class="url" name="domain" required maxlength="190" placeholder="example.com" autocomplete="off" list="claude-team-domains"${v.domains.length === 1 ? ` value="${esc(v.domains[0])}"` : ""}><datalist id="claude-team-domains">${v.domains.map((d) => `<option value="${esc(d)}"></option>`).join("")}</datalist></label><button type="submit">Turn on</button>${docs ? ` <a href="/docs#claude-team">How</a>` : ""}</form>`;
+  // Off: folded, since most companies aren't on Claude Team or Enterprise
+  if (form && !v.trusts.length && !v.managed) return `<div class="card" id="claude-team"><details class="fold"><summary><h2>Let your Claude team in automatically</h2><span class="muted">For Claude Team and Enterprise</span></summary>${joined ? `<ul class="rows">${joined}</ul>` : ""}${form}</details></div>`;
   return `<div class="card" id="claude-team"><h2>Let your Claude team in automatically</h2>${managed}${on || joined || blocked ? `<ul class="rows">${on}${joined}${blocked}</ul>` : ""}${v.trusts.length && form ? `<details><summary class="muted">Add another, or turn one on again</summary>${form}</details>` : form}</div>`;
 }
 
