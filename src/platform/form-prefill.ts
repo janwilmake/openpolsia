@@ -22,8 +22,8 @@ export interface FormField {
   hint?: string;
   /** For the AI, when label and hint don't say enough */
   means?: string;
-  /** Default text. pick: one of options, as a list; radio: the same, all shown; many: some of them */
-  kind?: "text" | "area" | "pick" | "radio" | "many";
+  /** Default text. pick: one of options, as a list; radio: the same, all shown; many: some of them; list: a few texts, each at most max long (only from a draft: the page draws it itself) */
+  kind?: "text" | "area" | "pick" | "radio" | "many" | "list";
   options?: readonly (readonly [value: string, label: string])[];
   /** Characters */
   max?: number;
@@ -90,6 +90,10 @@ export function readDraft(spec: FormSpec, text: string | null): Draft {
 function answer(f: FormField, v: unknown): string | string[] | null {
   const allowed = (s: string) => !f.options || f.options.some(([o]) => o === s);
   if (f.kind === "many") return Array.isArray(v) && v.length <= 50 && v.every((x) => typeof x === "string" && allowed(x)) ? [...new Set(v as string[])] : null;
+  if (f.kind === "list") {
+    const l = Array.isArray(v) && v.length <= 5 && v.every((x) => typeof x === "string") ? (v as string[]).map((x) => visible(x).trim()).filter(Boolean) : null;
+    return l?.every((x) => x.length <= (f.max ?? 200)) ? l : null;
+  }
   if (typeof v !== "string") return null;
   const s = visible(v).trim();
   return s.length <= (f.max ?? 200) && (!s || allowed(s)) ? s : null;
@@ -100,7 +104,8 @@ export const fieldsForAI = (spec: FormSpec) =>
   spec.fields.map((f) => ({
     field: f.name,
     means: f.means ?? (f.hint ? `${f.label}: ${f.hint}` : f.label),
-    ...(f.options && f.options.length < 40 ? { [f.kind === "many" ? "someOf" : "oneOf"]: f.options.map(([v, l]) => (l.toLowerCase().replace(/ /g, "_") === v.toLowerCase() ? v : `${v} (${l})`)) } : {}),
+    ...(f.options && f.options.length < 40 ? { [f.kind === "many" ? "someOf" : "oneOf"]: f.options.map(([v, l]) => (l.toLowerCase().replace(/ /g, "_") === v.toLowerCase().replace(/ /g, "_") ? v : `${v} (${l})`)) } : {}),
+    ...(f.kind === "list" ? { list: "2 to 5 texts" } : {}),
     ...(f.optional ? { optional: true } : {}),
     goesIn: f.saved ? "saved details" : "draft"
   }));

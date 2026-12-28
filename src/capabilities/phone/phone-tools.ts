@@ -175,7 +175,7 @@ export function phoneTools(ctx: ToolContext) {
       execute: async (a) => {
         const e = env();
         if (!e?.DB) return noEnv;
-        return phoneCompliance(e, ctx.companyId, a.action, a);
+        return phoneCompliance(e, ctx.companyId, a.action, { ...a, owner: !!ctx.mcp && (!ctx.mcp.role || ctx.mcp.role === "owner") });
       }
     })
   };
