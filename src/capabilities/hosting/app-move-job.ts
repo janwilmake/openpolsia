@@ -1874,10 +1874,13 @@ class Run {
         // puts in all or none (the counts tell when some are missing)
         const r = await put({ phase: "rows", rows: page.rows, ...(resumed ? { again: true } : {}) });
         // (A full-text table over external content, ext, takes the same row
-        // twice without an error: a runtime that doesn't answer again gets
-        // the object from its start)
-        const tables = (c.cursor as { tables?: { name: string; ext?: string }[] }).tables ?? [];
-        if (resumed && !isErr(r) && this.parsed(r).again !== true && page.rows.some((x: { table: string }) => tables.some((t) => t.ext && t.name === x.table))) {
+        // twice without an error, and its counts are its content table's. So
+        // where the runtime doesn't answer again, neither an answer nor a
+        // refused row says what of that index is there, now or on the pages
+        // after: that object again from its start)
+        const tables = (c.cursor as { tables?: { ext?: string }[] }).tables ?? [];
+        const unsure = isErr(r) ? /UNIQUE constraint|constraint failed/i.test(r.error) : this.parsed(r).again !== true;
+        if (resumed && unsure && tables.some((t) => t.ext)) {
           if (again()) return true;
           throw new Error(`${c.cls} "${c.name}" (${c.env}): the copy was cut off too often in a full-text table. Cancel this move and start it again.`);
         }
