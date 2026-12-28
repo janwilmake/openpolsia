@@ -665,11 +665,14 @@ await test("one X account in two companies: X bills a read once a day, so it is 
   assert.deepEqual([cap("x_inbox:c1"), cap("x_inbox:c2")], [3 * X_POST_READ_MICROS, 0]);
 });
 
-await test("the email about it is due 30 days before the date, and the pages name that day", () => {
-  const due = new Date(START - 31 * DAY).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
-  const doc = readFileSync(join(ROOT, "research/notice-mailer.md"), "utf8");
-  assert.equal(doc.split(`by ${due}`).length - 1, 2, `twice "by ${due}"`);
-  assert.ok(readFileSync(join(ROOT, "src/capabilities/social/x-price.ts"), "utf8").includes(`by ${due}`));
+await test("it starts without an email, Jan's decision while only his own X accounts are connected: said in all three places, with when to look again", () => {
+  for (const f of ["research/notice-mailer.md", "src/capabilities/social/x-price.ts", "src/platform/terms-versions.ts"]) {
+    const t = readFileSync(join(ROOT, f), "utf8").replace(/\n\s*(?:\/\/|\*) ?/g, " ").replace(/\s+/g, " ");
+    assert.match(t, /28 Dec(?:ember)? 2026/, f);
+    assert.match(t, /only (?:his|Jan's) own X accounts are connected/, f);
+    assert.match(t, /[Ll]ook again/, f);
+    assert.doesNotMatch(t, /by 1 January 2027/, f);
+  }
 });
 
 await test("X bills what an expansion adds: only these are asked, each for a name the founder sees; a new one is a cost to decide on", () => {

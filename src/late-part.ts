@@ -29,6 +29,8 @@ export { decideSocialReplyForColleague, forgetInboxAccount, pruneInboxMessages, 
 export { forgetAllSocialData } from "./capabilities/social/social-retention";
 export { appDataInDo, companyRequest } from "./mcp/mcp-apps";
 export { receiveSecret } from "./mcp/mcp-secret";
+// A form's draft the founder's AI wrote (company-do.ts formDraft)
+export { formDraftIn } from "./platform/form-prefill";
 export { deleteFactsMore } from "./platform/delete-facts";
 export { mcpContext, mcpRunTool, mcpToolList } from "./mcp/mcp-tools";
 // What a company's own computer asks of it (company-do.ts computerDoor)

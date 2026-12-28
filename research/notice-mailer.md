@@ -57,15 +57,15 @@ scripts/opadmin.sh post /admin/api/terms "$(cat /tmp/terms.json)"
 shasum -a 256 public/terms-2027-02-01-f.html public/privacy-2027-02-01-f.html
 ```
 
-- **`2027-02-01-e`** (26 Dec 2026, its privacy page given -f's line on 27 Dec, before it was published): 2027-02-01-f plus the use of X, paid from the wallet at X's price + 10% (the terms' section 10; the privacy page differs only in its version line). **With a notice**: it was free, and the sections on prices and on changes promise an email at least 30 days before. Its date is `X_CHARGED` in `src/capabilities/social/x-price.ts`, where the charging starts too: the notice must be out by 1 January 2027. Later than that: move the constant to at least 30 days after the send, and the date in the two files' "in force from" line, `public/docs.html` and `skills/grow/social.md` (x-costs-test names the ones that differ). Publish it from the commit that is live, then send the notice "x-2027-02" below:
+- **`2027-02-01-h`** (28 Dec 2026, for PR 1044; -g is the OpenAI notice of PR 1031): 2027-02-01-f, which is locked (in force and accepted), plus the texting form that opens filled in (privacy page only: "Company details" and "Registering to text US numbers"; both titles lose their old date): what the saved details hold more, that an owner's other companies use them, how long they stay, and the AI's draft the team can read and change. **No email to all users** (Jan, 28 Dec 2026): founders add the details or agree to saving them, and nothing goes to Twilio before their yes. **One condition:** a company that registered, or started a registration, for texting under -f gets a short email first (draft in PR 1045). So count those before the release (`phone_texting`, by state); the count isn't known on 28 Dec 2026. **Only in one release with #1044.** Its date, `PREFILL_TERMS` in `terms-versions.ts`, is a placeholder; notices-test fails until it is set and #1044's code is in the branch. At the release:
 
-```
-jq -n --rawfile terms public/terms-2027-02-01-e.html --rawfile privacy public/privacy-2027-02-01-e.html \
-  --arg at "$(grep -o 'X_CHARGED = { from: "[^"]*' src/capabilities/social/x-price.ts | cut -d'"' -f2)" \
-  '{id:"2027-02-01-e",effectiveAt:$at,url:"/terms/2027-02-01-e",note:"2027-02-01-f plus the use of X, paid (with the notice x-2027-02)",texts:{terms:$terms,privacy:$privacy}}' > /tmp/terms.json
-scripts/opadmin.sh post /admin/api/terms "$(cat /tmp/terms.json)"
-shasum -a 256 public/terms-2027-02-01-e.html public/privacy-2027-02-01-e.html
-```
+  1. Merge #1044's head into this branch (PR 1045), and main if it moved.
+  2. Set `PREFILL_TERMS.effectiveAt` to now, in UTC, and the day in the "in force from" line of the two `-h` files. Push, wait for green. The day is in UTC: not live before 01:00 Dutch time (02:00 in summer), then set it again first, so the page never names a day it wasn't served.
+  3. After Jan's release command for both, and with the count at 0 or those companies mailed: `ship.sh unhold 1044` and `ship.sh unhold 1045`, then `ship.sh "1045:merge"` alone. This branch has #1044's head, so it is one merge. Not `"1044:merge 1045"`: that can stop halfway, with #1044 on main without this text. A merge commit, not a squash: only then does GitHub mark #1044 as merged. Check that it does. Both must be unheld: ship.sh also looks at the PRs whose commits came along, after the merge.
+  4. The way out, if it stops after the merge or #1044 gets on main without this text: `ship.sh hold 1044`. Nothing is released over it then, until `unhold`.
+  5. Once live: `node ~/.openpolsia/deploy/scripts/publish-terms.mjs 2027-02-01-h 2027-02-01-e` publishes -h, then -e again in place (its text changed too). It stops before it changes anything when that folder isn't the live commit, the site doesn't serve these texts word for word, or a version is locked with another text. `--check` only looks. Safe to run again.
+
+- **`2027-02-01-e`** (26 Dec 2026, its privacy page given -f's line on 27 Dec, and -h's two paragraphs on 28 Dec): 2027-02-01-h plus the use of X, paid from the wallet at X's price + 10% (the terms' section 10; the privacy page differs only in its version line). **Without an email** (Jan, 28 Dec 2026): it was free, so by the sections on prices and on changes it would need one at least 30 days before, but only Jan's own X accounts are connected. **Look again if another user connects X before 1 February 2027**: then the notice "x-2027-02" below goes out first, and the date moves to at least 30 days after the send. Its date is `X_CHARGED` in `src/capabilities/social/x-price.ts`, where the charging starts too. If that moves, so does the date in the two files' "in force from" line, `public/docs.html` and `skills/grow/social.md` (x-costs-test names the ones that differ). Publish it with `scripts/publish-terms.mjs`, as -h above.
 
 - `GET /admin/api/terms`: the versions, the one in force, and per version how many users accepted, were notified, and kept using the service after the date.
 - `user_terms`, per user and version:
@@ -182,9 +182,9 @@ Jan
 This email is about your contract, so it also goes to you if you turned off our reminders.
 ```
 
-## The notice: x-2027-02 (draft of 26 December 2026, not approved, not sent)
+## The notice: x-2027-02 (draft of 26 December 2026; not sent, and not needed as it stands)
 
-For version `2027-02-01-e`. To send by 1 January 2027 at the latest.
+For version `2027-02-01-e`. Jan decided on 28 December 2026 that this version starts without an email: only his own X accounts are connected. Kept for if another user connects X before then: first move `X_CHARGED` to at least 30 days after the send, and the dates here with it.
 
 Subject: `{{brand}}: posting on X costs a little from 1 February 2027`
 

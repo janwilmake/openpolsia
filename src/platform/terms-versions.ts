@@ -61,6 +61,8 @@ import terms20270201eHTML from "../../public/terms-2027-02-01-e.html";
 import privacy20270201eHTML from "../../public/privacy-2027-02-01-e.html";
 import terms20270201fHTML from "../../public/terms-2027-02-01-f.html";
 import privacy20270201fHTML from "../../public/privacy-2027-02-01-f.html";
+import terms20270201hHTML from "../../public/terms-2027-02-01-h.html";
+import privacy20270201hHTML from "../../public/privacy-2027-02-01-h.html";
 import { ORDER_TERMS } from "./order-terms";
 import { SETUP_MEASURE_TERMS } from "./measure-terms";
 import { X_CHARGED } from "../capabilities/social/x-price";
@@ -71,6 +73,13 @@ import type { Env } from "./types";
 
 export type LegalPage = "terms" | "privacy";
 
+/** The version for the texting form that opens filled in (PR 1044). Its date is
+ *  a placeholder until the release of #1044, which has to go in the same one:
+ *  notices-test fails until the date is set and #1044's code is here. Set it to
+ *  the start of that release, also in the two files' "in force from" line
+ *  (research/notice-mailer.md has the steps). */
+export const PREFILL_PLACEHOLDER = "2027-01-31T00:00:00Z";
+export const PREFILL_TERMS = { id: "2027-02-01-h", effectiveAt: "2026-12-28T10:51:00Z" };
 
 /** Versions written before they take effect (research/notice-mailer.md):
  *  readable at /terms/<id> and /privacy/<id> from now on, and served as
@@ -123,9 +132,20 @@ export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; ter
   // also says what an AI on that number does, before we use one there (our own
   // calls only; other companies' need the sub-processor notice first).
   { ...SETUP_MEASURE_TERMS, terms: terms20270201fHTML, privacy: privacy20270201fHTML },
-  // 2027-02-01-f and the use of X: paid from the wallet, was free. Worse for
-  // users, so with a notice at least 30 days before (research/notice-mailer.md);
-  // it starts when the charging does, x-price.ts X_CHARGED.from.
+  // 2027-02-01-f (locked: in force and accepted) and the texting form that
+  // opens filled in (PR 1044; privacy only): what the saved company details
+  // hold more, their use across an owner's companies, how long they stay, and
+  // the AI's draft the team can read. Only together with #1044 (PREFILL_TERMS).
+  // No notice to all users (Jan, 28 Dec 2026): founders add the details or agree
+  // to saving them, and nothing goes to Twilio before their yes. Companies that
+  // began registering under -f are mailed first (research/notice-mailer.md).
+  { ...PREFILL_TERMS, terms: terms20270201hHTML, privacy: privacy20270201hHTML },
+  // 2027-02-01-h and the use of X: paid from the wallet, was free. Worse for
+  // users, so by our rule a notice at least 30 days before; Jan decided on 28
+  // Dec 2026 to let it start without an email, because only his own X accounts
+  // are connected. Another user connects X before then: look again
+  // (research/notice-mailer.md). It starts when the charging does, x-price.ts
+  // X_CHARGED.from.
   { id: "2027-02-01-e", effectiveAt: X_CHARGED.from, terms: terms20270201eHTML, privacy: privacy20270201eHTML }
 ];
 
