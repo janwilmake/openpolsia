@@ -1072,9 +1072,10 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     // A write's body, read once
     const bodyText = method === "POST" ? await request.text() : "";
     const body = method === "POST" ? jsonObject(bodyText) : null;
-    await audit(env, actor, request, company.id);
+    const move = sub === "/phone/region" ? { number: String(body?.number || "").slice(0, 20), to: String(body?.to || "").slice(0, 5), ...(body?.texts ? { texts: String(body.texts).slice(0, 5) } : {}), ...(body?.check === true ? { check: true } : {}) } : null;
+    await audit(env, actor, request, company.id, move);
     // In the company's activity after it ran: a dry run as a view, nothing for a refusal
-    const dryRun = (sub === "/stripe/fee-returns" || sub === "/stripe/fee-rebate") && body?.apply !== true;
+    const dryRun = ((sub === "/stripe/fee-returns" || sub === "/stripe/fee-rebate") && body?.apply !== true) || (sub === "/phone/region" && body?.check === true);
     const res = await (async (): Promise<Response> => {
       const doGet = async (p: string) => {
         const r = await stub.fetch(new Request("https://do" + p));
@@ -1087,13 +1088,16 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       if (sub === "/phone/meter" && method === "POST") {
         return json(await meterPhoneUsage(env, Date.now(), { companyId: company.id, today: true }));
       }
-      // POST /admin/api/company/:id/phone/region {number, to: "ie1"|"us1", check?: true}:
+      // POST /admin/api/company/:id/phone/region {number, to: "ie1"|"us1", texts?: "ie1"|"us1", check?: true}:
       // one number's calls and texts to Ireland or back (phone-ireland.ts);
-      // check: only says where it is and what stands in the way
+      // texts: where its texts go whatever we would choose; check: only says
+      // where it is and what stands in the way
       if (sub === "/phone/region" && method === "POST") {
-        const to = body?.to === "ie1" || body?.to === "us1" ? body.to : null;
-        if (!to) return json({ error: 'to: "ie1" or "us1".' }, 400);
-        const out = body?.check === true ? await checkNumberRegion(env, company.id, String(body?.number || ""), to) : await setNumberRegion(env, company.id, String(body?.number || ""), to);
+        const one = (v: unknown): "ie1" | "us1" | null => (v === "ie1" || v === "us1" ? v : null);
+        const [to, texts] = [one(body?.to), one(body?.texts)];
+        if (!to || (body?.texts !== undefined && !texts)) return json({ error: 'to (and texts, if given): "ie1" or "us1".' }, 400);
+        const number = String(body?.number || "");
+        const out = body?.check === true ? await checkNumberRegion(env, company.id, number, to, texts) : await setNumberRegion(env, company.id, number, to, { texts });
         return json(out, out.ok ? 200 : 409);
       }
       // POST /admin/api/company/:id/usage/budget {usd, force?}: the apps'
@@ -1231,7 +1235,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       }
       return json({ error: "Not found" }, 404);
     })();
-    if (ran(res)) await companyAdminAudit(env, actor, company, request, companyPart(sub, url), dryRun);
+    if (ran(res)) await companyAdminAudit(env, actor, company, request, companyPart(sub, url) + (move ? `: ${move.number} to ${move.to === "ie1" ? "Ireland" : "the US"}` : ""), dryRun);
     return res;
   }
 

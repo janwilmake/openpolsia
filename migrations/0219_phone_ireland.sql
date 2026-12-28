@@ -15,3 +15,8 @@ ALTER TABLE phone_number ADD COLUMN text_region TEXT;
 ALTER TABLE phone_number ADD COLUMN region_at TEXT;
 -- A move that isn't finished: 'ie1' or 'us1', tried again every 15 minutes
 ALTER TABLE phone_number ADD COLUMN region_due TEXT;
+-- Its founder's choice for the texts: 'us1' keeps them in the US (Ireland can't
+-- text +1 numbers), 'ie1'; NULL: decided at the move (phone-ireland.ts)
+ALTER TABLE phone_number ADD COLUMN text_choice TEXT;
+-- Who changes the number's region or addresses now: "<until, ISO>|<id>"
+ALTER TABLE phone_number ADD COLUMN region_lock TEXT;

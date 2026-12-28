@@ -5,7 +5,8 @@
 // what fails half-way; the spending limits seeing and ending calls in both
 // regions, and saying so when they can't; both signatures; the phone apps'
 // own requests through AppGateway (calls, texts, +1, recordings, deletes,
-// what never gets there); the browser's key and token. Twilio is faked, as
+// what never gets there); the browser's key and token; and what the security
+// review found (from "After the security review"). Twilio is faked, as
 // two regions that don't know each other's calls, tokens and keys.
 // Run: node scripts/check.mjs phone
 import assert from "node:assert/strict";
@@ -13,10 +14,10 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AppGateway } from "../src/capabilities/hosting/apps";
-import { PHONE, assignNumber, buyNumber, enablePhone, phoneTick, setDailyCap, suspendPhone, type PhoneEnv } from "../src/capabilities/phone/phone";
+import { PHONE, assignNumber, buyNumber, enablePhone, phoneTick, phoneView, setDailyCap, suspendPhone, type PhoneEnv } from "../src/capabilities/phone/phone";
 import { browserToken } from "../src/capabilities/phone/phone-browser";
 import { handlePhoneHook } from "../src/capabilities/phone/phone-hook";
-import { checkNumberRegion, setNumberRegion } from "../src/capabilities/phone/phone-ireland";
+import { checkNumberRegion, finishNumberRegions, setNumberRegion } from "../src/capabilities/phone/phone-ireland";
 import { loadPhoneKey } from "../src/capabilities/phone/phone-keys";
 import { regionUrl, twilioSignature } from "../src/capabilities/phone/twilio";
 import { resetCompanyRegions } from "../src/platform/company-region";
@@ -83,10 +84,10 @@ interface Side {
   sent: URLSearchParams[];
 }
 const side = (): Side => ({ numbers: new Map(), running: [], recordings: new Set(), keys: new Map(), dialing: 0, sent: [] });
-let tw: { us1: Side; ie1: Side; routes: Map<string, { voiceRegion: string; messagingRegion: string }>; owned: Map<string, string>; status: string; fail: (region: Region, method: string, path: string) => number | null; log: string[]; today: number; follows: boolean; name: string; redirected: (string | null)[] };
+let tw: { us1: Side; ie1: Side; routes: Map<string, { voiceRegion: string; messagingRegion: string }>; owned: Map<string, string>; status: string; fail: (region: Region, method: string, path: string) => number | null; log: string[]; texts: { from: string; to: string }[]; onStatus: (status: string) => void; today: number; follows: boolean; name: string; redirected: (string | null)[] };
 const emails: any[] = [];
 function reset() {
-  tw = { us1: side(), ie1: side(), routes: new Map(), owned: new Map(), status: "active", fail: () => null, log: [], today: 0, follows: true, name: "", redirected: [] };
+  tw = { us1: side(), ie1: side(), routes: new Map(), owned: new Map(), status: "active", fail: () => null, log: [], texts: [], onStatus: () => {}, today: 0, follows: true, name: "", redirected: [] };
   emails.length = 0;
   dbFails = null;
   resetCompanyRegions();
@@ -151,7 +152,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
   }
   if (p === `/2010-04-01/Accounts/${SUB}.json`) {
     if (!main) return no(401);
-    if (f.get("Status")) tw.status = f.get("Status")!;
+    if (f.get("Status")) (tw.status = f.get("Status")!), tw.onStatus(tw.status);
     return account(region === "ie1" ? IE : US);
   }
   if (!p.startsWith(`/2010-04-01/Accounts/${SUB}/`)) return no(404, 20404);
@@ -184,6 +185,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
     if (f.get("Status")) c.status = f.get("Status");
     return Response.json({ ...c, region });
   }
+  if (rest === "/Messages.json" && req.method === "GET") return Response.json({ messages: tw.texts.filter((t) => (!f.get("From") || t.from === f.get("From")) && (!f.get("To") || t.to === f.get("To"))) });
   if (rest === "/Messages.json" && req.method === "POST") {
     // Refused from a region the sender isn't in (tw.follows: Twilio did move it)
     const at = tw.follows ? tw.routes.get(f.get("From") || "")?.messagingRegion || "us1" : "us1";
@@ -354,7 +356,7 @@ await test("an existing number never moves by itself; the check changes nothing;
   const wrote = () => tw.log.filter((l) => / (POST|DELETE) /.test(l));
   tw.log.length = 0;
   const c = (await checkNumberRegion(w.env, "c1", DE, "ie1")) as any;
-  assert.deepEqual([c.ok, c.now, c.would, c.prepared], [true, { voice: "us1", text: "us1" }, { voice: "ie1", text: "ie1" }, false], JSON.stringify(c));
+  assert.deepEqual([c.ok, c.now, c.would, c.prepared], [true, { voice: "us1", text: "us1" }, { voice: "ie1", text: "ie1", textsWhy: "never texted with a US or Canadian number" }, false], JSON.stringify(c));
   assert.deepEqual(wrote(), []);
   assert.ok(!JSON.stringify(c).includes(IE));
   const urls = { ...tw.us1.numbers.get(w.n().sid)! };
@@ -505,8 +507,11 @@ await test("recordings: read and deleted in the region that has them, also ones 
   assert.ok(tw.redirected.every((a) => a === null || !a.includes(btoa(`${SUB}:${IE}`))), "no token at the file's host");
   // The address Twilio itself gives for a recording in Ireland, with the app's own key
   assert.equal((await w.app("GET", `/Recordings/${fresh}.mp3`, undefined, { host: "api.dublin.ie1.twilio.com" })).status, 200);
+  assert.equal((await w.app("GET", `/Recordings/${fresh}.mp3`, undefined, { host: "api.ie1.twilio.com" })).status, 200, "the address without the edge, which Twilio has stopped");
   tw.fail = (r) => (r === "ie1" ? 503 : null);
   assert.equal((await w.app("DELETE", `/Recordings/${fresh}.json`)).status, 503);
+  assert.equal((await w.app("DELETE", `/Recordings/${old}.json`)).status, 204, "the US has it: Ireland isn't needed");
+  tw.us1.recordings.add(old);
   tw.fail = () => null;
   assert.equal((await w.app("DELETE", `/Recordings/${fresh}.json`)).status, 204);
   assert.equal((await w.app("DELETE", `/Recordings/${old}.json`)).status, 204);
@@ -581,6 +586,231 @@ await test("before the migration: phones work as they did", async () => {
   assert.equal((await w.hook(IE)).status, 403);
   assert.ok((await assignNumber(w.env, "c1", { number: DE, app: "sales", routes: { voice: "/v", sms: null } } as any)).ok);
   assert.deepEqual(irish(), []);
+});
+
+// ---------- After the security review ----------
+
+await test("unfinished moves come after the limits: neither our database nor Ireland hanging holds up the brake, and they stop after a while", async () => {
+  const w = await world({ numbers: [DE] });
+  dbFails = /n\.region_due = 'us1' OR/;
+  tw.us1.running = [running("1", PHONE.maxCallMinutes + 5)];
+  tw.ie1.running = [running("2", PHONE.maxCallMinutes + 5)];
+  await phoneTick(w.env);
+  assert.deepEqual([tw.us1.running[0].status, tw.ie1.running[0].status], ["completed", "completed"]);
+  dbFails = null;
+  w.db.exec(`UPDATE phone_number SET region_due = 'ie1'`);
+  tw.log.length = 0;
+  tw.ie1.running = [running("3", PHONE.maxCallMinutes + 5)];
+  await phoneTick(w.env);
+  const log = tw.log.join("\n");
+  assert.ok(log.lastIndexOf("/Calls/") > 0 && log.lastIndexOf("/Calls/") < log.indexOf("routes/"), "the brake first");
+  w.db.exec(`UPDATE phone_number SET region_due = 'ie1'`);
+  tw.log.length = 0;
+  await finishNumberRegions(w.env, Date.now(), -1);
+  assert.deepEqual(tw.log, [], "no time left: the next round");
+});
+
+await test("our secret missing or wrong: a call that starts between ending them and the pause ends too, and the account stays paused", async () => {
+  for (const secret of [undefined, "wrong"]) {
+    const w = await world({ numbers: [DE] });
+    w.env.TWILIO_IE1_AUTH_TOKEN = secret;
+    let once = true;
+    tw.onStatus = (s) => {
+      if (s === "suspended" && once) (once = false), tw.ie1.running.push(running("7"));
+    };
+    assert.equal(await suspendPhone(w.env, "c1", "admin"), true);
+    assert.equal(tw.ie1.running[0].status, "completed", String(secret));
+    assert.equal(tw.status, "suspended");
+  }
+  // Twilio doesn't pause it again: not taken for paused, and we hear it
+  const w = await world({ numbers: [DE] });
+  delete w.env.TWILIO_IE1_AUTH_TOKEN;
+  let n = 0;
+  tw.fail = (r, m, p) => (r === "us1" && m === "POST" && p.endsWith(`/Accounts/${SUB}.json`) && ++n > 2 ? 500 : null);
+  assert.equal(await suspendPhone(w.env, "c1", "cap"), false);
+  assert.equal(q(w.db, "SELECT status FROM phone_account")[0].status, "active", "the next check does it again");
+  assert.ok(emails.some((e) => /isn't paused again/.test(e.subject)));
+});
+
+await test("our secret missing or wrong: nothing goes to Ireland, also not what was on its way; the way back goes on", async () => {
+  const w = await world({ numbers: [DE] });
+  await setNumberRegion(w.env, "c1", DE, "us1");
+  for (const secret of [undefined, "wrong"]) {
+    w.env.TWILIO_IE1_AUTH_TOKEN = secret;
+    w.db.exec(`UPDATE phone_number SET region_due = 'ie1'`);
+    await phoneTick(w.env);
+    assert.deepEqual([w.n().voice_region, tw.routes.get(DE)!.voiceRegion], [null, "us1"], String(secret));
+    assert.equal((await setNumberRegion(w.env, "c1", DE, "ie1")).ok, false);
+  }
+  w.on();
+  await phoneTick(w.env);
+  assert.equal(w.n().voice_region, "ie1");
+  delete w.env.TWILIO_IE1_AUTH_TOKEN;
+  w.db.exec(`UPDATE phone_number SET region_due = 'us1'`);
+  await phoneTick(w.env);
+  assert.deepEqual([w.n().voice_region, w.n().region_due, tw.routes.get(DE)!.voiceRegion], [null, null, "us1"]);
+});
+
+await test("opposite moves at once: one at a time, and our record is what Twilio does; a new app for the number waits too; a lock left behind ends by itself", async () => {
+  const w = await before();
+  const same = () => assert.deepEqual([w.n().voice_region ?? "us1", w.n().text_region ?? "us1", w.n().region_lock], [tw.routes.get(DE)?.voiceRegion ?? "us1", tw.routes.get(DE)?.messagingRegion ?? "us1", null]);
+  let busy = 0;
+  for (let i = 0; i < 6; i++) {
+    const r = await Promise.all([setNumberRegion(w.env, "c1", DE, i % 2 ? "us1" : "ie1"), setNumberRegion(w.env, "c1", DE, i % 2 ? "ie1" : "us1"), assignNumber(w.env, "c1", { number: DE, app: "app" + i, routes: { voice: "/v", sms: null } } as any)]);
+    assert.ok(r.some((x) => x.ok));
+    busy += r.filter((x) => /being changed just now/.test((x as any).error || "")).length;
+    same();
+    if (tw.ie1.numbers.size && w.n().voice_region) assert.equal(tw.ie1.numbers.get(w.n().sid)!.voice_url, tw.us1.numbers.get(w.n().sid)!.voice_url);
+  }
+  assert.ok(busy > 0, "some met the lock");
+  w.db.exec(`UPDATE phone_number SET region_lock = '2026-01-01T00:00:00.000Z|gone'`);
+  assert.equal((await setNumberRegion(w.env, "c1", DE, "ie1")).ok, true);
+  same();
+  // Another change took the lock over: the slow one writes nothing anymore
+  const stop = tw.fail;
+  tw.fail = (_r, m, p) => (m === "GET" && p.includes("/v3/PhoneNumbers/") && w.db.exec(`UPDATE phone_number SET region_lock = '2099|other'`), null);
+  assert.equal((await setNumberRegion(w.env, "c1", DE, "us1")).ok, false);
+  tw.fail = stop;
+  assert.deepEqual([w.n().voice_region, tw.routes.get(DE)!.voiceRegion], ["ie1", "ie1"]);
+});
+
+await test("Twilio does half of a move and doesn't undo it: our record says what Twilio says, we hear it, and it is brought back by itself", async () => {
+  const w = await before();
+  let posts = 0;
+  tw.fail = (_r, m, p) => {
+    if (m !== "POST" || !p.includes("/v3/PhoneNumbers/")) return null;
+    if (!posts++) tw.routes.set(DE, { voiceRegion: "ie1", messagingRegion: "us1" });
+    return 500;
+  };
+  assert.match(((await setNumberRegion(w.env, "c1", DE, "ie1")) as any).error, /half/);
+  assert.deepEqual([w.n().voice_region, w.n().text_region, w.n().region_due], ["ie1", null, "us1"]);
+  assert.ok(emails.some((e) => /isn't in its region yet/.test(e.subject)));
+  tw.fail = () => null;
+  await phoneTick(w.env);
+  assert.deepEqual([w.n().voice_region, w.n().region_due, tw.routes.get(DE)], [null, null, { voiceRegion: "us1", messagingRegion: "us1" }]);
+});
+
+await test("texts with the US: a number that ever had one keeps its texts in the US, by itself or by choice; the check says why; a choice lasts", async () => {
+  for (const t of [{ from: DE, to: "+14155550100" }, { from: "+14155550100", to: DE }]) {
+    const w = await before();
+    tw.texts = [{ from: DE, to: CUSTOMER }, t];
+    const c = (await checkNumberRegion(w.env, "c1", DE, "ie1")) as any;
+    assert.deepEqual([c.ok, c.would.text], [true, "us1"]);
+    assert.match(c.would.textsWhy, /US or Canadian/);
+    assert.deepEqual(await setNumberRegion(w.env, "c1", DE, "ie1"), { ok: true, number: DE, voice: "ie1", text: "us1" });
+    assert.equal(await region(await w.app("POST", "/Messages.json", { From: DE, To: "+14155550100", Body: "hi" })), "us1");
+    tw.texts = [];
+    assert.equal(((await setNumberRegion(w.env, "c1", DE, "ie1")) as any).text, "us1", "kept");
+    assert.equal(((await setNumberRegion(w.env, "c1", DE, "ie1", { texts: "ie1" })) as any).text, "ie1");
+    assert.equal(((await setNumberRegion(w.env, "c1", DE, "ie1", { texts: "us1" })) as any).text, "us1");
+  }
+  const w = await before();
+  tw.fail = (_r, m, p) => (m === "GET" && p.endsWith("/Messages.json") ? 503 : null);
+  assert.equal((await setNumberRegion(w.env, "c1", DE, "ie1")).ok, false, "not known: not moved");
+  assert.equal(w.n().voice_region, null);
+});
+
+await test("a text to a US number from Ireland: refused with what to do, nothing sent; phoneStatus says it too", async () => {
+  const w = await world({ numbers: [DE] });
+  tw.log.length = 0;
+  const r = await w.app("POST", "/Messages.json", { From: DE, To: "+14155550100", Body: "hi" });
+  assert.equal(r.status, 400);
+  assert.match(((await r.json()) as any).message, /can't text US or Canadian numbers.*support@firmkit\.ai/);
+  assert.deepEqual(tw.log, []);
+  assert.match(JSON.stringify(await phoneView(w.env, "c1")), /can't text US or Canadian numbers/);
+  assert.equal(await region(await w.app("POST", "/Calls.json", { From: DE, To: "+14155550100" })), "ie1", "calls do");
+  await setNumberRegion(w.env, "c1", DE, "ie1", { texts: "us1" });
+  assert.ok(!JSON.stringify(await phoneView(w.env, "c1")).includes("can't text US"));
+});
+
+await test("WhatsApp put on a number after its move: the check says so, its texts go back to the US, its calls stay", async () => {
+  const w = await world({ numbers: [DE] });
+  const now = new Date().toISOString();
+  w.db.prepare(`INSERT INTO whatsapp_sender (company_id, account_sid, number, status, created_at, updated_at) VALUES ('c1', ?, ?, 'online', ?, ?)`).run(SUB, DE, now, now);
+  assert.match(((await checkNumberRegion(w.env, "c1", DE, "ie1")) as any).problems.join(), /WhatsApp/);
+  await phoneTick(w.env);
+  assert.deepEqual([w.n().voice_region, w.n().text_region, tw.routes.get(DE)], ["ie1", null, { voiceRegion: "ie1", messagingRegion: "us1" }]);
+  tw.log.length = 0;
+  await phoneTick(w.env);
+  assert.ok(!tw.log.join().includes("routes"), "done once");
+});
+
+await test("Ireland shows a call and doesn't end it: we hear it", async () => {
+  const w = await world({ numbers: [DE] });
+  tw.ie1.running = [running("1", PHONE.maxCallMinutes + 5)];
+  tw.fail = (r, m, p) => (r === "ie1" && m === "POST" && p.includes("/Calls/") ? 500 : null);
+  await phoneTick(w.env);
+  assert.ok(emails.some((e) => /running call in Ireland doesn't end/.test(e.subject)));
+});
+
+await test("hanging up a call in the US works while Ireland is down (the account is ready there, its number isn't there)", async () => {
+  const w = await before();
+  await setNumberRegion(w.env, "c1", DE, "ie1");
+  await setNumberRegion(w.env, "c1", DE, "us1");
+  tw.us1.running = [running("1")];
+  tw.fail = (r) => (r === "ie1" ? 503 : null);
+  assert.equal((await w.app("POST", `/Calls/${id("CA", "1")}.json`, { Status: "completed" })).status, 200);
+  assert.equal(tw.us1.running[0].status, "completed");
+  assert.equal((await w.app("GET", `/Calls/${id("CA", "2")}.json`)).status, 503, "not in the US, Ireland silent: not \"not found\"");
+});
+
+await test("a purchase: noted with the number itself; the columns missing: refused before anything is paid", async () => {
+  const w = await world();
+  dbFails = /UPDATE phone_number SET region/;
+  await buy(w.env, DE);
+  assert.equal(w.n().region_due, "ie1");
+  dbFails = null;
+  await phoneTick(w.env);
+  assert.equal(w.n().voice_region, "ie1");
+  const old = await world();
+  old.db.exec(`ALTER TABLE phone_number DROP COLUMN region_due`);
+  const paid = () => q(old.db, "SELECT COUNT(*) AS n FROM wallet_ledger")[0].n;
+  const was = paid();
+  assert.equal((await buyNumber(old.env, "c1", { number: DE, type: "local" })).ok, false);
+  assert.deepEqual([paid(), tw.owned.size], [was, 0]);
+});
+
+await test("a paused phone's number comes back to the US, and the phone is paused again; it doesn't go to Ireland", async () => {
+  const w = await world({ numbers: [DE] });
+  await suspendPhone(w.env, "c1", "admin");
+  assert.match(((await setNumberRegion(w.env, "c1", DE, "ie1")) as any).error, /paused/);
+  assert.equal(((await checkNumberRegion(w.env, "c1", DE, "us1")) as any).ok, true);
+  tw.onStatus = (s) => s === "active" && tw.ie1.running.push(running("1"));
+  assert.equal((await setNumberRegion(w.env, "c1", DE, "us1")).ok, true);
+  assert.deepEqual([tw.status, w.n().voice_region, tw.routes.get(DE)!.voiceRegion, tw.ie1.running[0].status], ["suspended", null, "us1", "completed"]);
+});
+
+await test("a company outside the EU: the check says so and the move is refused; the way back works with Ireland down", async () => {
+  const w = await world({ eu: false, numbers: [DE] });
+  const c = (await checkNumberRegion(w.env, "c1", DE, "ie1")) as any;
+  assert.equal(c.ok, false);
+  assert.match(c.problems.join(), /Not an EU company/);
+  assert.equal((await setNumberRegion(w.env, "c1", DE, "ie1")).ok, false);
+  assert.equal(tw.routes.size, 0);
+  const eu = await world({ numbers: [DE] });
+  tw.fail = (r) => (r === "ie1" ? 503 : null);
+  assert.equal((await setNumberRegion(eu.env, "c1", DE, "us1")).ok, true);
+});
+
+await test("no phone number in our emails and logs about a move, also when Twilio's words have it", async () => {
+  const w = await world();
+  const said: string[] = [];
+  const real = [console.error, globalThis.fetch] as const;
+  console.error = (...a: unknown[]) => void said.push(a.join(" "));
+  globalThis.fetch = (async (i: any, init?: any) => {
+    const r = new Request(i, init);
+    return r.method === "POST" && r.url.includes("dublin.ie1") && r.url.includes("IncomingPhoneNumbers") ? no(400, 21452, `No number ${DE} (${DE.slice(1)}) here`) : real[1](r);
+  }) as typeof fetch;
+  try {
+    await buy(w.env, DE);
+    await phoneTick(w.env);
+  } finally {
+    [console.error, globalThis.fetch] = real;
+  }
+  const mail = emails.filter((e) => /region/.test(e.subject));
+  assert.equal(mail.length, 1);
+  assert.match(said.join(), /21452/);
+  assert.ok(!(JSON.stringify(mail) + said.join()).includes(DE.slice(1)), said.join("\n"));
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

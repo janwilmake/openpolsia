@@ -1093,7 +1093,7 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     }
     // Twilio, with the company's phone key: to the region its numbers are in
     // (phone-ireland.ts), so the phone apps need not know; the rest as it is
-    if (/^api\.(dublin\.ie1\.)?twilio\.com$/.test(host)) {
+    if (/^api\.((dublin\.)?ie1\.)?twilio\.com$/.test(host)) {
       const to = await (await late()).phoneApi(request, this.env, props.companyId);
       if (to instanceof Response) {
         log(`phone:${to.status}`);

@@ -43,6 +43,9 @@ export interface TwilioCreds {
   region?: "ie1";
 }
 
+/** An error for our logs and alerts: Twilio's words can have phone numbers in them */
+export const noNumbers = (e: unknown): string => String((e as Error)?.message || e).replace(/(\+|%2B|\b)\d[\d ().-]{5,}\d/gi, "(number)").slice(0, 200);
+
 /** The address in the credentials' region. With the edge ("dublin"): Twilio
  *  handles an address with only the region in the US, without a word
  *  (docs: using-the-twilio-rest-api-in-a-non-us-region). */

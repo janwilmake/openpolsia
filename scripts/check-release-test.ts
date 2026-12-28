@@ -3,8 +3,8 @@
 // that answers from one release or the other. Run: node scripts/check.mjs
 // check-release
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -66,6 +66,43 @@ async function test(name: string, fn: () => Promise<void>) {
   try { await fn(); passed++; console.log("ok   " + name); }
   catch (e) { failed++; console.log("FAIL " + name + "\n" + String((e as Error)?.stack || e).slice(0, 1500)); }
 }
+
+await test("deploy-guard: a version that knows Twilio's Ireland region goes on without a look at the database; an older one only when no number is there, never on no answer", async () => {
+  const guard = (env: Record<string, string>, ref?: string) => {
+    writeFileSync(asked, "");
+    const r = spawnSync(process.execPath, [join(ROOT, "scripts/deploy-guard.mjs"), ...(ref ? [ref] : [])], { encoding: "utf8", env: { ...process.env, OP_WRANGLER: join(dir, "d1.cjs"), ...env } });
+    return { code: r.status, out: r.stdout + r.stderr, asked: readFileSync(asked, "utf8") };
+  };
+  writeFileSync(join(dir, "d1.cjs"), `const a = process.argv.slice(2); require("fs").appendFileSync(${JSON.stringify(asked)}, a.join(" "));
+if (process.env.D1 === "down") { console.error("fetch failed"); process.exit(1); }
+if (process.env.D1 === "old") { console.error("no such column: voice_region"); process.exit(1); }
+console.log(JSON.stringify([{ results: [{ n: Number(process.env.D1) }], success: true }]));`);
+  const old = join(dir, "old");
+  mkdirSync(old);
+  writeFileSync(join(old, "wrangler.json"), readFileSync(join(ROOT, "wrangler.json")));
+  assert.deepEqual([guard({ D1: "3" }).code, guard({ D1: "3" }).asked], [0, ""]);
+  const no = guard({ D1: "3", OP_GUARD_ROOT: old });
+  assert.equal(no.code, 1);
+  assert.match(no.out, /3 phone number\(s\).*Bring them back first/);
+  assert.match(no.asked, /^d1 execute openpolsia-db-eu --env prod --remote --json --command SELECT COUNT/);
+  assert.equal(guard({ D1: "0", OP_GUARD_ROOT: old }).code, 0);
+  assert.equal(guard({ D1: "old", OP_GUARD_ROOT: old }).code, 0);
+  assert.equal(guard({ D1: "down", OP_GUARD_ROOT: old }).code, 1);
+  assert.equal(guard({ D1: "0" }, "no-such-commit").code, 1);
+  // A repo with a commit from before and one after
+  const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: old, encoding: "utf8" }).trim();
+  git("init", "-q"), git("add", "."), git("commit", "-qm", "before");
+  const before = git("rev-parse", "HEAD");
+  mkdirSync(join(old, "src/capabilities/phone"), { recursive: true });
+  writeFileSync(join(old, "src/capabilities/phone/phone-region.ts"), "x");
+  git("add", "."), git("commit", "-qm", "after");
+  assert.equal(guard({ D1: "1", OP_GUARD_ROOT: old }, before).code, 1);
+  assert.equal(guard({ D1: "1", OP_GUARD_ROOT: old }, "HEAD").code, 0);
+  // Every way this repo deploys asks it first
+  const { scripts } = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
+  for (const k of ["deploy", "deploy:one-file"]) assert.match(scripts[k], /^node scripts\/deploy-guard\.mjs && /);
+  assert.match(readFileSync(join(ROOT, "scripts/check-release.mjs"), "utf8"), /scripts\/deploy-guard\.mjs"\)\]/);
+});
 
 await test("a good release: 0% of the traffic, asked by name, and the old one alone again after", async () => {
   answers = (_k, _n, override) => ({ release: override ? NEW : OLD });

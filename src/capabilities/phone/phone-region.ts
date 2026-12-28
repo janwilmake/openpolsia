@@ -37,7 +37,7 @@ export async function irelandCreds(env: RegionEnv, accountSid: string | null): P
     .bind(accountSid)
     .first<{ auth_token_sealed: string }>()
     .catch((e) => {
-      // Before migration 0218
+      // Before migration 0219
       if (/no such table/i.test(String((e as Error)?.message ?? e))) return null;
       throw e;
     });
@@ -88,8 +88,31 @@ export async function signedByAccount(env: RegionEnv, accountSid: string | null,
 /** Can this number's texts go through Ireland? Not a +1 number (Twilio:
  *  "+1 phone numbers are not supported in IE1"), nor the number WhatsApp is on
  *  (WhatsApp isn't there; whether its number's texts may be isn't written down). */
-export async function textsRegion(env: Pick<Env, "DB">, n: Pick<PhoneNumberRow, "company_id" | "number">): Promise<"ie1" | null> {
-  if (n.number.startsWith("+1")) return null;
-  const wa = await env.DB.prepare(`SELECT 1 AS x FROM whatsapp_sender WHERE company_id = ? AND number = ? AND status != 'closed'`).bind(n.company_id, n.number).first();
-  return wa ? null : IRELAND;
+export async function textsCanGo(env: Pick<Env, "DB">, n: Pick<PhoneNumberRow, "company_id" | "number">): Promise<boolean> {
+  if (n.number.startsWith("+1")) return false;
+  return !(await env.DB.prepare(`SELECT 1 AS x FROM whatsapp_sender WHERE company_id = ? AND number = ? AND status != 'closed'`).bind(n.company_id, n.number).first());
+}
+
+const LOCK_MS = 10 * 60_000;
+export const BUSY = "This number is being changed just now. Try again in a minute.";
+/** One change at a time to a number's region or addresses, so that our
+ *  record, Twilio's routing and the addresses in both regions stay the same
+ *  story. fn gets the number as it is now, and the lock its writes name (a
+ *  change that took too long has lost it). Null: someone else has it. */
+export async function withNumber<T>(env: Pick<Env, "DB">, sid: string, fn: (n: PhoneNumberRow | null, lock: string) => Promise<T>): Promise<T | null> {
+  const lock = `${new Date(Date.now() + LOCK_MS).toISOString()}|${crypto.randomUUID()}`;
+  let n: PhoneNumberRow | null;
+  try {
+    n = await env.DB.prepare(`UPDATE phone_number SET region_lock = ?1 WHERE sid = ?2 AND (region_lock IS NULL OR region_lock < ?3) RETURNING *`).bind(lock, sid, new Date().toISOString()).first<PhoneNumberRow>();
+  } catch (e) {
+    // Before migration 0219: no number has a region
+    if (/no such column/i.test(String((e as Error)?.message ?? e))) return fn(null, lock);
+    throw e;
+  }
+  if (!n) return null;
+  try {
+    return await fn(n, lock);
+  } finally {
+    await env.DB.prepare(`UPDATE phone_number SET region_lock = NULL WHERE sid = ? AND region_lock = ?`).bind(sid, lock).run().catch((e) => console.error("phone: a number's lock stays 10 minutes", String(e).slice(0, 120)));
+  }
 }
