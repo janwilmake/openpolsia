@@ -40,7 +40,7 @@ import { documentTools } from "./documents";
 import { bashTools } from "./bash";
 import { computerTool } from "./computer";
 import { mailTools } from "./mail";
-import { companyInfoTools, deleteSecretTool, moveSecretTool, whoamiTool } from "./company";
+import { cancelSecretLinkTool, companyInfoTools, deleteSecretTool, moveSecretTool, whoamiTool } from "./company";
 import { shareLinksTool } from "./share";
 import { businessFitTool } from "./fit";
 import { readSkillTool } from "./skill";
@@ -107,6 +107,7 @@ export const MCP_TOOL_NAMES = [
   "uploadSecretLink",
   "deleteSecret",
   "moveSecret",
+  "cancelSecretLink",
   "checkDomain",
   "assignDomain",
   "updateCompany",
@@ -223,6 +224,7 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     uploadSecretLink: uploadSecretLinkTool(ctx),
     deleteSecret: deleteSecretTool(ctx),
     moveSecret: moveSecretTool(ctx),
+    cancelSecretLink: cancelSecretLinkTool(ctx),
     stripeRead: stripeReadTool(stripeApi),
     stripeWrite: stripeWriteTool(stripeApi),
     ...mcpDashboardTools(ctx),

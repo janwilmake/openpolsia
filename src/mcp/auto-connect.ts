@@ -432,7 +432,7 @@ export const AUTO_COMPANY_TOOLS: ReadonlySet<string> = new Set([
   "testAppWrite", "callApp", "uploadLink", "uploadFiles", "writeFile", "editFile", "bash", "bashWrite", "deployApp", "runAppScript", "runAppCron", "importAppData", "createRepo", "commitFolder", "restoreFromRepo", "importRepo", "deleteApp", "deleteDocuments", "restoreFromTrash", "copyFile", "deleteFile",
   "stripeTestEvent", "proposeCard", "replySocial", "sendMail", "draftReply", "markNoReply", "draftNewsletter", "sendToList", "uploadSecretLink",
   // An admin's
-  "promoteApp", "rollbackApp", "decideCard", "deleteSecret", "moveSecret", "assignDomain", "updateCompany", "setAppEnabled", "setupDomain", "removeDomain", "setupMailDomain", "testMailDomain", "removeMailDomain", "setMailRoute", "removeMailRoute", "setReplyCopy", "restoreAppDb", "deleteRepo", "setRepoPublic", "deleteSignups", "stripeBranding",
+  "promoteApp", "rollbackApp", "decideCard", "deleteSecret", "moveSecret", "cancelSecretLink", "assignDomain", "updateCompany", "setAppEnabled", "setupDomain", "removeDomain", "setupMailDomain", "testMailDomain", "removeMailDomain", "setMailRoute", "removeMailRoute", "setReplyCopy", "restoreAppDb", "deleteRepo", "setRepoPublic", "deleteSignups", "stripeBranding",
   "connectSocial", "pickSocialAccount", "connectUnipile", "inviteSocial", "disconnectSocial", "deletePost", "reschedulePost",
   // Only a confirm link for the owner (live Stripe, a rule), or looking
   "stripeWrite", "stripeRule", "postRule", "phone", "phoneNumber", "phoneCompliance", "ads", "adCampaign"

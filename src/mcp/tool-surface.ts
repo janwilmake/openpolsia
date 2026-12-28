@@ -489,7 +489,7 @@ export const SURFACE: readonly Listed[] = [
     name: "manageSecret",
     title: "Move or Delete a Secret",
     intro: "Use the same API key (secret) in all the founder's companies or in one app, or delete an old API key.",
-    acts: { move: { tool: "moveSecret" }, delete: { tool: "deleteSecret" } },
+    acts: { move: { tool: "moveSecret" }, delete: { tool: "deleteSecret" }, cancelLink: { tool: "cancelSecretLink" } },
     args: { name: "e.g. OPENAI_API_KEY", app: 'move: when from or to is "app"; delete: for level "app"' }
   }
 ];

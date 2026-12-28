@@ -430,7 +430,7 @@ const MASKED_ARGS: Record<string, string[]> = {
 const LOGGED_ARGS: Record<string, string[]> = {
   editFile: ["title", "path", "id", "company"],
   // A secret's value sent with the wrong call (confirmAction: logArgs)
-  uploadSecretLink: ["name", "names", "level", "app", "company"],
+  uploadSecretLink: ["name", "names", "level", "app", "open", "hours", "company"],
   // The ideas are kept with the founder's account (platform/ideas/), not here
   sendIdeas: ["days", "lang"],
   // Who the founder is (mcp-founder-intro.ts): only theirs

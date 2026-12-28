@@ -45,7 +45,8 @@ export const SECRET_TABLE_SQL = `CREATE TABLE IF NOT EXISTS company_secret (
   name TEXT PRIMARY KEY,
   value_enc TEXT NOT NULL,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  open_link INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS company_secret_use (
   name TEXT NOT NULL,
@@ -65,6 +66,7 @@ CREATE TABLE IF NOT EXISTS app_secret (
   value_enc TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
+  open_link INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (app, name)
 );
 CREATE TABLE IF NOT EXISTS secret_setting (
@@ -77,8 +79,13 @@ CREATE TABLE IF NOT EXISTS account_secret_kept (
 )`;
 
 /** Columns added since (company-do.ts adds them to an older DO): a retired
- *  app secret's app ('' for the company's) */
-export const SECRET_COLUMN_MIGRATIONS: [string, string, string][] = [["company_secret_retired", "app", "TEXT NOT NULL DEFAULT ''"]];
+ *  app secret's app ('' for the company's); 1 on a value set through an open
+ *  link, without signing in (mcp-secret.ts) */
+export const SECRET_COLUMN_MIGRATIONS: [string, string, string][] = [
+  ["company_secret_retired", "app", "TEXT NOT NULL DEFAULT ''"],
+  ["company_secret", "open_link", "INTEGER NOT NULL DEFAULT 0"],
+  ["app_secret", "open_link", "INTEGER NOT NULL DEFAULT 0"]
+];
 
 /** Not a plan limit: a bound so each secret table (a company's, its apps',
  *  an account's) stays small (each value at most MAX_SECRET_VALUE). */
@@ -116,6 +123,8 @@ export interface SecretInfo {
   /** Apps whose preview or live version gets it from this level
    *  (openpolsia.json lists the name, no more specific level has it) */
   apps: string[];
+  /** Its value came through an open link, without signing in */
+  openLink?: true;
 }
 
 /** Names OpenPolsia sets itself for payments (an app's env, $STRIPE_KEY in
@@ -446,18 +455,19 @@ export function forgetAppSecrets(sql: any, app: string, o: { before?: string; ma
  *  gets. Refused: a name an app that lists it gets already, from any level
  *  (a new one at a more specific level would shadow it), the owner's
  *  account secret of that name while it reaches the company, a name the
- *  app gets already (level app), and an app that doesn't exist. */
-export function memberAddError(sql: any, account: AccountSecrets | null, name: string, level: SecretLevel): string | null {
+ *  app gets already (level app), and an app that doesn't exist. An open
+ *  link (who) follows the same rule, whoever made it (mcp-secret.ts). */
+export function memberAddError(sql: any, account: AccountSecrets | null, name: string, level: SecretLevel, who: "A member" | "An open link" = "A member"): string | null {
   if (level === "account") return null;
   // Unknown what reaches the apps now (D1 not read): never guess
   if (account?.failed) return "Couldn't check what this company's apps get right now: try again in a minute.";
   if (level !== "company" && !rowsOf(sql, "SELECT 1 AS x FROM app WHERE name = ?", appOfLevel(level)).length) {
-    return `There is no app ${appOfLevel(level)}: a member adds secrets for an existing app only.`;
+    return `There is no app ${appOfLevel(level)}: ${who === "A member" ? "a member" : "an open link"} adds secrets for an existing app only.`;
   }
   const used = appSecretLevels(sql, account).filter((a) => a.secrets[name]);
   const target = level === "company" ? null : appOfLevel(level);
   if (used.length || resolveSecrets(sql, account, target, [name]).has(name)) {
-    return `${name} reaches ${used.length ? "an app (" + used.map((a) => a.app).join(", ") + ")" : "this company"} already: a new value at another level would replace it there, which needs an admin or the owner. A member adds new secrets only.`;
+    return `${name} reaches ${used.length ? "an app (" + used.map((a) => a.app).join(", ") + ")" : "this company"} already: a new value at another level would replace it there, which needs an admin or the owner. ${who} adds new secrets only.`;
   }
   return null;
 }
@@ -592,16 +602,17 @@ export function listSecrets(sql: any, account: AccountSecrets | null = null, wit
       from.set(k, [...(from.get(k) || []), app]);
     }
   }
-  const info = (level: SecretLevel, r: { name: string; updated_at: string }): SecretInfo => ({
+  const info = (level: SecretLevel, r: { name: string; updated_at: string; open_link?: number }): SecretInfo => ({
     name: String(r.name),
     level,
     setAt: String(r.updated_at),
     usedWith: level === "company" ? (uses.get(String(r.name)) || []).slice(0, MAX_SECRET_USES) : [],
-    apps: from.get(`${level}\u0000${r.name}`) || []
+    apps: from.get(`${level}\u0000${r.name}`) || [],
+    ...(r.open_link ? { openLink: true as const } : {})
   });
   return [
-    ...rowsOf(sql, "SELECT name, updated_at FROM company_secret ORDER BY name").map((r) => info("company", r)),
-    ...rowsOf(sql, "SELECT app, name, updated_at FROM app_secret ORDER BY app, name").map((r) => info(appLevel(String(r.app)), r)),
+    ...rowsOf(sql, "SELECT name, updated_at, open_link FROM company_secret ORDER BY name").map((r) => info("company", r)),
+    ...rowsOf(sql, "SELECT app, name, updated_at, open_link FROM app_secret ORDER BY app, name").map((r) => info(appLevel(String(r.app)), r)),
     ...(account && (account.on || withAccount) ? account.rows.map((r) => info("account", r)) : [])
   ].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.level < b.level ? -1 : 1));
 }
@@ -650,8 +661,9 @@ export async function saveSecret(
   input: { name?: unknown; value?: unknown },
   level: SecretLevel = "company",
   /** onlyNew: never replace a value (a member's link, a link's PUT:
-   *  mcp-secret.ts), checked right before the INSERT */
-  o: { onlyNew?: boolean } = {}
+   *  mcp-secret.ts); refuse: why it can't be saved, else null: both checked
+   *  right before the INSERT. openLink: it came through an open link */
+  o: { onlyNew?: boolean; refuse?: () => string | null; openLink?: boolean } = {}
 ): Promise<{ secret: { name: string; setAt: string; level: SecretLevel } } | { error: string }> {
   if (level === "account") return { error: "Account secrets are saved in the account (saveAccountSecret)." };
   const t = doLevel(level);
@@ -668,29 +680,34 @@ export async function saveSecret(
   const exists = secretExists(sql, name, level);
   // (no await from here to the INSERT: a value saved meanwhile is seen)
   if (exists && o.onlyNew) return { error: "This secret exists now: replacing it needs an admin or the owner." };
+  const no = o.refuse?.();
+  if (no) return { error: no };
   if (!exists && secretCount(sql, level) >= MAX_SECRETS) {
     return { error: t.app ? `At most ${MAX_SECRETS} app secrets per company. Delete one first.` : `At most ${MAX_SECRETS} secrets per company. Delete one first.` };
   }
   const now = new Date().toISOString();
+  const open = o.openLink ? 1 : 0;
   if (exists) retire(sql, name, now, t.app);
   if (t.app) {
     sql.exec(
-      `INSERT INTO app_secret (app, name, value_enc, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(app, name) DO UPDATE SET value_enc = excluded.value_enc, updated_at = excluded.updated_at`,
+      `INSERT INTO app_secret (app, name, value_enc, created_at, updated_at, open_link) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(app, name) DO UPDATE SET value_enc = excluded.value_enc, updated_at = excluded.updated_at, open_link = excluded.open_link`,
       t.app,
       name,
       sealed,
       now,
-      now
+      now,
+      open
     );
   } else {
     sql.exec(
-      `INSERT INTO company_secret (name, value_enc, created_at, updated_at) VALUES (?, ?, ?, ?)
-       ON CONFLICT(name) DO UPDATE SET value_enc = excluded.value_enc, updated_at = excluded.updated_at`,
+      `INSERT INTO company_secret (name, value_enc, created_at, updated_at, open_link) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(name) DO UPDATE SET value_enc = excluded.value_enc, updated_at = excluded.updated_at, open_link = excluded.open_link`,
       name,
       sealed,
       now,
-      now
+      now,
+      open
     );
     // A new key: where the old one went is no longer about this one
     sql.exec("DELETE FROM company_secret_use WHERE name = ?", name);
@@ -796,6 +813,44 @@ export async function accountSecretsChanged(env: { DB?: D1Database; COMPANY_DO?:
   }
 }
 
+// ---------- Open links that wait ----------
+
+/** Open links (mcp-secret.ts: anyone with one sets a new secret, without an
+ *  account) of a company nobody used yet: by name and level, never the link
+ *  (we don't have it: only its hash is stored). [] before migration 0216. */
+export async function openLinksWaiting(db: D1Database | undefined, companyId: string): Promise<{ name: string; level: string; expiresAt: string }[]> {
+  if (!db) return [];
+  const { results } = await db
+    .prepare(`SELECT name, level, expires_at FROM mcp_secret_link WHERE company_id = ? AND open = 1 AND used_at IS NULL AND expires_at > ? ORDER BY expires_at LIMIT 100`)
+    .bind(companyId, Date.now())
+    .all<{ name: string; level: string | null; expires_at: number }>()
+    .catch(() => ({ results: [] }));
+  return (results ?? []).map((r) => ({ name: String(r.name), level: r.level || "company", expiresAt: new Date(Number(r.expires_at)).toISOString() }));
+}
+
+/** Cancel a company's open links for this name and level: the rows go, so a
+ *  save that hasn't taken its link yet finds none. used: one was used, or a
+ *  save has it right now (that save stands; its link can't come back). */
+export async function cancelOpenLinks(db: D1Database, companyId: string, name: string, level: SecretLevel): Promise<{ cancelled: number; used: number }> {
+  const { results } = await db
+    .prepare(`DELETE FROM mcp_secret_link WHERE company_id = ? AND name = ? AND COALESCE(level, 'company') = ? AND open = 1 AND expires_at > ? RETURNING token_hash, used_at`)
+    .bind(companyId, name, level, Date.now())
+    .all<{ token_hash: string; used_at: number | null }>()
+    .catch((e) => (openLinksMissing(e) ? { results: [] } : Promise.reject(e)));
+  const rows = results ?? [];
+  // Their steps too (else a day after they expire: retention-list.ts)
+  for (const r of rows) await db.prepare(`DELETE FROM mcp_secret_link_instructions WHERE token_hash = ?`).bind(r.token_hash).run().catch(() => {});
+  const used = rows.filter((r) => r.used_at).length;
+  return { cancelled: rows.length - used, used };
+}
+
+/** What cancelling says when no link waited */
+export const noOpenLink = (name: string, used: number): string =>
+  used ? `The open link for ${name} was used already: see listSecrets, and delete the secret if you didn't expect it.` : `No open link waits for ${name}.`;
+
+/** A query on open links before migration 0216 is applied */
+export const openLinksMissing = (e: unknown): boolean => /no such column: \S*\bopen\b|no column named open\b/i.test(String((e as Error)?.message ?? e));
+
 // ---------- Moving between levels ----------
 
 export interface MoveSecretInput {
@@ -823,11 +878,12 @@ export async function moveSecret(m: MoveSecretInput): Promise<{ name: string; fr
   if (m.from === m.to) return { error: "from and to are the same level." };
   if ((m.from === "account" || m.to === "account") && !m.ownerId) return { error: "The company's owner isn't known right now: try again." };
   if (!m.authSecret) return { error: "Secrets aren't available right now." };
+  const rowAt = (level: SecretLevel) => {
+    const t = doLevel(level);
+    return rowsOf(m.sql, `SELECT value_enc, open_link FROM ${t.table} WHERE ${t.where}`, ...t.key(name))[0];
+  };
   const stored = async (level: SecretLevel): Promise<string | null> => {
-    if (level !== "account") {
-      const t = doLevel(level);
-      return (rowsOf(m.sql, `SELECT value_enc FROM ${t.table} WHERE ${t.where}`, ...t.key(name))[0]?.value_enc as string | undefined) ?? null;
-    }
+    if (level !== "account") return (rowAt(level)?.value_enc as string | undefined) ?? null;
     return (await m.db.prepare(`SELECT value_enc FROM account_secret WHERE user_id = ? AND name = ?`).bind(m.ownerId, name).first<{ value_enc: string }>())?.value_enc ?? null;
   };
   const src = await stored(m.from);
@@ -842,7 +898,7 @@ export async function moveSecret(m: MoveSecretInput): Promise<{ name: string; fr
     }
     alreadyThere = true;
   } else {
-    const saved = m.to === "account" ? await saveAccountSecret(m.db, m.authSecret, m.ownerId!, { name, value }) : await saveSecret(m.sql, m.authSecret, m.companyId, { name, value }, m.to);
+    const saved = m.to === "account" ? await saveAccountSecret(m.db, m.authSecret, m.ownerId!, { name, value }) : await saveSecret(m.sql, m.authSecret, m.companyId, { name, value }, m.to, { openLink: m.from !== "account" && !!rowAt(m.from)?.open_link });
     if ("error" in saved) return { error: saved.error };
   }
   if (!m.copy) {
