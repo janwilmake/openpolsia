@@ -288,6 +288,7 @@ export const Ai = (Phone, isOpen) =>
         this.aiDone(a.call_sid, a.goal === null ? "the AI broke off" : "hung up before the AI spoke");
         if (a.goal !== null) this.tellFounder(a, ["They picked up and hung up again before the AI could say anything."]);
       }
+      if (r.status === "missed") this.aiSet(r.call_sid, "person", 0); // (browser.js)
       await super.process(r.status === "missed" ? { ...r, status: "AI" } : r);
       const now = this.row(r.id);
       if (!now?.written || now.state || !AI.mail || this.aiOf(r.call_sid).mailed) return;
