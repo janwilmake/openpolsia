@@ -6491,8 +6491,10 @@ await test("decideCard again with changes: said as not used only when the card h
   };
   await used("e-out", { text: "New words \n" }, true);
   await used("e-out", { text: "Other words" }, false);
-  // Its time is gone from the card once it is out: nothing is claimed
-  await used("e-out", { scheduledAt: at }, true);
+  // Its time is gone from the card once it is out: nothing is claimed of one
+  // that passed (it may have been its), but one still ahead wasn't used
+  await used("e-out", { scheduledAt: new Date(Date.now() - 60_000).toISOString() }, true);
+  await used("e-out", { scheduledAt: at }, false);
   await used("e-plan", { scheduledAt: at, timeZone: "Europe/Amsterdam" }, true);
   await used("e-plan", { scheduledAt: local }, true);
   await used("e-plan", { scheduledAt: new Date(Date.parse(at) + 60_000).toISOString() }, false);

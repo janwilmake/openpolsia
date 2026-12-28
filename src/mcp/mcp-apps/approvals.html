@@ -217,6 +217,7 @@
   function editable(c) { return stored[c.id] != null ? stored[c.id] : c.text ? plain(c.text.value) : ""; }
   function gotResult(r) {
     var s = r && r.structuredContent;
+    if (turn) return refresh();
     keepStored(r);
     if (r && r.isError && namesNone(r.content && r.content[0] && r.content[0].text)) { error = ASK_ONE; cards = []; render(); return; }
     if (s && Array.isArray(s.cards)) { cards = s.cards; at = 0; posted = null; render(); watch(); }
@@ -233,19 +234,24 @@
   // error: one decided meanwhile goes away with its buttons, except when it
   // holds words not saved yet (gone: only those, to copy). Nothing moves
   // while they type or a call runs. One being carried out is looked at
-  // again every 5 seconds, for 2 minutes at most.
-  var away = false, reading = false, looks = 0, timer = 0;
+  // again every 5 seconds, for 2 minutes at most (looks). turn: the
+  // decisions answered; a list asked for before the last one is old.
+  var away = false, reading = false, looks = 0, timer = 0, turn = 0;
   function running() { return (cards || []).some(function (c) { return c.status === "sending" && !c.gone; }); }
+  function typing() { var on = document.activeElement; return editing || !!on && on.tagName === "TEXTAREA"; }
   function watch() {
+    if (!running()) looks = 0;
     if (timer || !running() || looks >= 24) return;
-    timer = setTimeout(function () { timer = 0; looks++; refresh(true).then(function () { if (looks >= 24 && !editing) render(); watch(); }); }, 5000);
+    timer = setTimeout(function () { timer = 0; looks++; refresh(true).then(function () { if (looks >= 24 && !typing()) render(); watch(); }); }, 5000);
   }
   function unsaved(c) { return texts[c.id] != null || !!(answers[c.id] && answers[c.id].trim()); }
   // quiet: nothing is drawn again when the card in front is as it was
   function refresh(quiet) {
+    var asked = turn;
     return callTool("listApprovals", {}).then(function (r) {
       var now = r.structuredContent && r.structuredContent.cards;
       if (busy || !Array.isArray(now)) return;
+      if (asked !== turn) return refresh(quiet);
       keepStored(r);
       function find(c) { return now.findIndex(function (n) { return n.id === c.id; }); }
       var c = current(), i = c ? find(c) : -1;
@@ -260,8 +266,7 @@
       cards = now.concat(cards.filter(function (o) { return find(o) < 0 && unsaved(o) && (o.gone = true); }));
       at = c ? Math.max(cards.findIndex(function (n) { return n.id === c.id; }), 0) : 0;
       // The box they type in stays as it is
-      var on = document.activeElement;
-      if (!same && (i < 0 || !(editing || on && on.tagName === "TEXTAREA"))) render();
+      if (!same && (i < 0 || !typing())) render();
       watch();
     }).catch(function () {});
   }
@@ -643,7 +648,7 @@
     error = null; note = null; render();
     say(busy.label || "");
     callTool("decideApproval", args).then(function (r) {
-      busy = null;
+      busy = null; turn++;
       var s = r.structuredContent || {};
       var reply = s.reply || {};
       keepStored(r);
@@ -682,7 +687,7 @@
       say("");
       if (!cards.length) load(); else render();
     }).catch(function (e) {
-      busy = null; confirmUntil = 0; error = e && e.message || "That didn't work."; render();
+      busy = null; turn++; looks = 0; confirmUntil = 0; error = e && e.message || "That didn't work."; render();
       say(error);
       refresh();
     });

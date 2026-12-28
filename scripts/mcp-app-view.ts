@@ -52,6 +52,10 @@ export interface ViewPage {
   type(text: string): boolean;
   /** What the (first) text box holds */
   words(): string;
+  /** Whether the text box typed in last is still there, with the focus (a redraw takes it) */
+  typing(): boolean;
+  /** The host gives the view a tool's result (again) */
+  result(r: unknown): void;
   /** An event on the view's window: focus, when the person comes back */
   fire(type: string): void;
   sent: any[];
@@ -156,7 +160,12 @@ export async function viewInNode(
       }
     };
   const observers: (() => void)[] = [];
+  // What was typed in or clicked last; the body once it is drawn anew
+  let active: FakeNode = body;
   const document = {
+    get activeElement() {
+      return body.all().includes(active) ? active : body;
+    },
     documentElement,
     body,
     getElementById: (id: string) => ids[id] || null,
@@ -212,15 +221,18 @@ export async function viewInNode(
         click: (label) => {
           // A disabled button gets no click, as in a browser
           const b = buttons().find((n) => n.textContent === label && !n.disabled);
+          if (b) active = b;
           if (b) (b.listeners.click || []).forEach((fn) => guard(fn)({ target: b }));
           return !!b;
         },
         type: (text) => {
           const t = body.all().find((n) => n.tagName === "TEXTAREA");
-          if (t) (t.value = text), (t.listeners.input || []).forEach((fn) => guard(fn)({ target: t }));
+          if (t) (active = t), (t.value = text), (t.listeners.input || []).forEach((fn) => guard(fn)({ target: t }));
           return !!t;
         },
         words: () => body.all().find((n) => n.tagName === "TEXTAREA")?.value ?? "",
+        typing: () => document.activeElement.tagName === "TEXTAREA",
+        result: (r) => deliver({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: r }),
         fire: (type) => (winEvents[type] || []).forEach((fn) => fn({ type })),
         sent
       });
