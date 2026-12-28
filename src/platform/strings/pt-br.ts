@@ -67,6 +67,7 @@ export const ptBr: Strings = {
     demoReplies: "Responde todo comentário por você",
     demoReply: "Responder ao Claude",
     // The site's header (pages/site-chrome.ts)
+    runBy: "{brand} é operado por {company}, {address}, Países Baixos (KvK {kvk})",
     forTeams: "Para equipes",
     forAgencies: "Para agências de IA",
     pricing: "Preços",

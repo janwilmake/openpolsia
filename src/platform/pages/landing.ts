@@ -8,7 +8,8 @@
 // written naming OpenPolsia, the worker serves it through brandText. Also here: the "Also works in" row of client logos on
 // the signed-in /mcp page (account-pages.ts).
 
-import { brandOfHost, type Brand } from "../brand";
+import { BRANDS, DEFAULT_BRAND, brandOfHost, type Brand } from "../brand";
+import { BV } from "../entity";
 import { sitePage } from "../site-seo";
 import { LINKS_MAX } from "../founder-intro";
 import { DEFAULT_LANG, LANG_CODES, LANG_MENU_CSS, chosenLang, fill, landingPath, langCookie, langMenu, langTag, rich, stringsOf, type Lang } from "../strings";
@@ -119,7 +120,16 @@ const NETS: TileIcon[] = [
 const DEMO_SITE = { label: "rosebakery.com" };
 const siteLink = () => `<span class="site">${esc(DEMO_SITE.label)}</span>`;
 
-export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: LandingForm): string {
+/** Which company is behind the site, in the footer of Firmkit's home page
+ *  (Jan, 28 Dec 2026: Twilio's reviewer looks for it there). Not on
+ *  OpenPolsia's: that page stays as it is. */
+export function runBy(lang: Lang, brand: Brand): string | undefined {
+  if (brand.id !== BRANDS.firmkit.id) return undefined;
+  // The country is in the text, in its language
+  return fill(stringsOf(lang).landing.runBy, { ...BRAND, company: BV.name, address: BV.address.replace(/, the Netherlands$/, ""), kvk: BV.kvk });
+}
+
+export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: LandingForm, brand: Brand = DEFAULT_BRAND): string {
   const s = stringsOf(lang).landing;
   const text = (k: keyof typeof s, vars: Record<string, string> = BRAND) => esc(fill(s[k], vars));
   const parts: Record<string, string> = { lang: langTag(lang), langCode: lang, title: text("title"), description: text("description"), h1: rich(s.h1, BRAND, "em"),
@@ -151,7 +161,7 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
   // its link saves the choice, or a Dutch browser would get Dutch there again)
   const menu = langMenu(lang, (l) => (l === DEFAULT_LANG ? `/?lang=${l}` : landingPath(l)));
   const filled = page.replace("<!--lp:head-->", head(lang, parts.title, parts.description)).replace(/\{\{(\w+)\}\}/g, (all, k) => parts[k] ?? all);
-  return withSiteChrome(filled, { lang, path: "/", extra: menu });
+  return withSiteChrome(filled, { lang, path: "/", extra: menu, by: runBy(lang, brand) });
 }
 
 /** What the waiting list's block shows (waitlist.ts). error: about the
@@ -278,18 +288,19 @@ ${waitlistBlock(lang, v)}
 export function landingServer(page: string): (request: Request, url: URL, lang: Lang, microsoft: boolean, form?: LandingForm) => Response {
   const pages = new Map<string, string>();
   return (request, url, lang, microsoft, form) => {
-    const key = lang + microsoft;
+    const brand = brandOfHost(url.hostname);
+    const key = lang + microsoft + brand.id;
     if (form) {
       // What they typed goes in after the brand's names: never rewritten with them
       const URL_AT = "\uE000u\uE000";
-      const shown = withMicrosoft(landingHTML(page, lang, { ...form, url: form.url && URL_AT }), microsoft);
-      const html = sitePage(shown, brandOfHost(url.hostname), landingPath(lang)).replace(URL_AT, () => esc(form.url!));
+      const shown = withMicrosoft(landingHTML(page, lang, { ...form, url: form.url && URL_AT }, brand), microsoft);
+      const html = sitePage(shown, brand, landingPath(lang)).replace(URL_AT, () => esc(form.url!));
       return new Response(html, { status: 400, headers: { "Content-Type": "text/html;charset=utf-8", "Content-Language": langTag(lang), "Cache-Control": "no-store" } });
     }
-    if (!pages.has(key)) pages.set(key, withMicrosoft(landingHTML(page, lang), microsoft));
+    if (!pages.has(key)) pages.set(key, withMicrosoft(landingHTML(page, lang, undefined, brand), microsoft));
     const headers = new Headers({ "Content-Type": "text/html;charset=utf-8", "Content-Language": langTag(lang), "Cache-Control": "private, no-cache", Vary: "Accept, Accept-Language, Cookie" });
     if (lang !== DEFAULT_LANG && url.pathname === landingPath(lang) && chosenLang(request) !== lang) headers.append("Set-Cookie", langCookie(lang, url));
     // Its addresses for search engines on SEO_HOME (site-seo.ts), also at /mcp?ref=...
-    return new Response(sitePage(pages.get(key)!, brandOfHost(url.hostname), landingPath(lang)), { headers });
+    return new Response(sitePage(pages.get(key)!, brand, landingPath(lang)), { headers });
   };
 }
