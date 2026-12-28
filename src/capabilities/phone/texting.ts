@@ -23,7 +23,7 @@
 // first. The subaccount is the company's alone, so what is in that list is ours.
 // Two runs at once: a lease on the row, asked for again by every write.
 import { LEGAL_NAME_MAX, SSN_REFUSED, looksLikeSsn } from "../../platform/company-identity";
-import { visible } from "../../platform/form-prefill";
+import { visible } from "../../platform/visible-text";
 import { requireDpa } from "../../platform/subprocessors";
 import { outsideEuRefusal } from "../../platform/outside-eu";
 import { alertOwner } from "../../platform/owner-alert";

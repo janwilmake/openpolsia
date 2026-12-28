@@ -119,16 +119,15 @@ function ofIdentity(i: SavedIdentity): Partial<Facts> {
 }
 
 /** What the company has on record, for the founder to check. Never a guess:
- *  what isn't known stays empty. The later one counts: the owner's account and
- *  ads profile, the details they saved for another company of theirs, a
- *  profile made at Twilio before, this company's own saved details. The ads
- *  profile has a number without a name, so it is left out when the name can
- *  only come from another company. */
+ *  what isn't known stays empty. The later one counts: the owner's account, the
+ *  details they saved for another company of theirs, a profile made at Twilio
+ *  before, this company's own saved details. A handover takes the last two away
+ *  (handover.ts). Not the ads profile's tax number: that has no name with it
+ *  and stays after a handover, so nothing says whose it is. */
 export async function knownFacts(env: PhoneEnv, companyId: string, userId: string): Promise<Known & { sameAs?: string }> {
   const db = env.DB;
-  const [u, ads, site, saved] = await Promise.all([
+  const [u, site, saved] = await Promise.all([
     db.prepare(`SELECT name, email FROM "user" WHERE id = ?`).bind(userId).first<{ name: string | null; email: string | null }>(),
-    db.prepare(`SELECT registration_number, vat_number FROM ad_profile WHERE company_id = ?`).bind(companyId).first<{ registration_number: string | null; vat_number: string | null }>().catch(() => null),
     db.prepare(`SELECT hostname FROM custom_domain WHERE company_id = ? AND env = 'production' AND active_at IS NOT NULL AND added_by IS NULL ORDER BY length(hostname) LIMIT 1`).bind(companyId).first<{ hostname: string }>().catch(() => null),
     getIdentity(db, companyId)
   ]);
@@ -136,7 +135,6 @@ export async function knownFacts(env: PhoneEnv, companyId: string, userId: strin
   let out = over({ facts: {}, from: {} }, { firstName: first || "", lastName: rest.join(" "), email: u?.email ?? "" }, "your account");
   if (site) out = over(out, { website: `https://${site.hostname}/` }, "your domain");
   if (saved?.sameAs) out = over(out, ofIdentity(saved), `the saved details of ${saved.sameAs}`);
-  else out = over(out, { regNumber: ads?.vat_number || ads?.registration_number || "" }, "your ads profile");
   out = over(out, await profileFacts(env, companyId), "your business profile at Twilio");
   if (saved && !saved.sameAs) out = over(out, ofIdentity(saved), "your saved details");
   return { ...out, ...(saved?.sameAs && Object.values(out.from).some((f) => f.endsWith(` of ${saved.sameAs}`)) ? { sameAs: saved.sameAs } : {}) };

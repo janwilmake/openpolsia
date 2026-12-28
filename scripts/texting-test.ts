@@ -15,7 +15,7 @@ import type { PhoneEnv } from "../src/capabilities/phone/phone";
 import { phoneCompliance } from "../src/capabilities/phone/phone-compliance";
 import { PHONE_AUTH_NAME, PHONE_KEY_NAME } from "../src/capabilities/phone/phone-keys";
 import { switchPhone } from "../src/capabilities/phone/phone-move";
-import { visible } from "../src/platform/form-prefill";
+import { visible } from "../src/platform/visible-text";
 import { LEGAL_FORMS, getIdentity, saveIdentity } from "../src/platform/company-identity";
 import { handleTextingPage, readPage, saysNotSold } from "../src/capabilities/phone/texting-page";
 import { KINDS, advanceTexting, brandNumber, consentWords, draftTexts, factsOf, keepDraft, quoteTexting, readFacts, readTexts, rejection, routeFor, startTexting, stopTexting, textingTick, tollfreeAuthority, TEXTING_FEES, unquoted, type Facts } from "../src/capabilities/phone/texting";
@@ -898,7 +898,7 @@ await test("the saved details: checked, never a social security number; another 
 
 await test("the promise not to sell or share numbers: as people write it; not when the page says it does share; quick on a long hostile page", () => {
   for (const t of ["Phone numbers are not sold", "We cannot sell or share", "We don&#x27;t sell", "We don't sell or share", "We don’t sell", "We don&rsquo;t share", "never sold", "No, we are not sharing them", "Phone numbers aren't sold, and we won't share them.", "No mobile information will be shared with third parties", "Your number is not something we share"]) assert.ok(saysNotSold(t), t);
-  for (const t of ["", "We share phone numbers with our partners", "We don't charge you, but we share phone numbers with our partners", "We don't keep recordings. We share phone numbers.", "We do not call you and we sell phone numbers", "No worries, we share phone numbers", "No charge: numbers are shared with partners", "No information needed, but we share it", "Knots sell well"]) assert.ok(!saysNotSold(t), t);
+  for (const t of ["", "We share phone numbers with our partners", "We don't charge you, but we share phone numbers with our partners", "We don't keep recordings. We share phone numbers.", "We do not call you and we sell phone numbers", "No worries, we share phone numbers", "No charge: numbers are shared with partners", "No information needed, but we share it", "Knots sell well", "No extra data costs, and numbers may be shared with partners"]) assert.ok(!saysNotSold(t), t);
   for (const evil of ["not ".repeat(100_000), "n't".repeat(133_333), "never shar ".repeat(36_000), "no ".repeat(133_000), "no a-b ".repeat(57_000), "no " + " ".repeat(400_000), "no number ".repeat(40_000), "n&#x27;".repeat(57_000), "not " + "a".repeat(400_000)]) {
     const t0 = performance.now();
     saysNotSold(evil);
@@ -919,20 +919,20 @@ await test("only a person: said that the legal name and number aren't kept; the 
   assert.doesNotMatch(p.html, /Harbor|3456789/);
 });
 
-await test("never the facts of two businesses together, and each source said: an ads profile's number beside another company's saved details; details saved by code that doesn't know the number", async () => {
+await test("never the facts of two businesses together, and each source said: an ads profile's number, which has no name with it, is never used; details saved by code that doesn't know the number", async () => {
   const { env, db } = await company();
   const now = new Date().toISOString();
   db.exec(`INSERT INTO ad_profile (company_id, user_id, vat_number, updated_at) VALUES ('c1', 'u1', 'NL001234567B01', '${now}')`);
   const alone = await page(env);
-  assert.match(alone.html, /NL001234567B01/);
-  assert.match(alone.html, /From your ads profile and your account, please check|From [^<]*your ads profile[^<]*, please check/);
+  assert.doesNotMatch(alone.html, /NL001234567B01|ads profile/);
+  assert.match(alone.html, /From your account, please check/);
   assert.doesNotMatch(alone.html, /saved details/);
   // The owner's other company has saved details, in their own name
   const other = { name: "Ada Byron", organization: "Other Shop LLC", email: "ada@acme.example", phone: "+14155550123", street: "1 Main St", city: "Austin", postalCode: "78701", state: "TX", country: "US" };
   await saveIdentity(env.DB, "c2", { ...other, legalForm: "company" }, "page");
   const both = await page(env);
   assert.match(both.html, /Other Shop LLC/);
-  assert.doesNotMatch(both.html, /NL001234567B01|your ads profile/);
+  assert.doesNotMatch(both.html, /NL001234567B01|ads profile/);
   assert.match(both.html, /From the saved details of Other, please check/);
   assert.match((await a2p(env)).form.detailsOf, /Other/);
   // Own details, with the number; then a release from before 0214 saves another name
@@ -963,6 +963,7 @@ await test("characters that hide text: out of the draft, the answers and the tex
   assert.doesNotMatch(read.texts.description + read.texts.flow + read.texts.confirm, hidden);
   assert.equal(read.texts.samples.at(-1), "Thanks \u{1F468}\u200d\u{1F469}\u200d\u{1F467} \u2764\ufe0f 1\ufe0f\u20e3 for coming!");
   assert.equal(q(db, `SELECT * FROM phone_texting`).length, 0);
+  assert.equal(visible("a\u0000b\u001b[31m\u0085c\u009fd\te\r\nf"), "ab[31m\ncd\te\r\nf");
   const t0 = performance.now();
   visible("\u200d".repeat(400_000));
   assert.ok(performance.now() - t0 < 700);
@@ -1035,6 +1036,47 @@ await test("a new owner: sees nothing the one before filled in (also not from Tw
     assert.equal(calls(BRAND).length, 2, "not the brand of the business before");
     assert.notEqual(calls(BRAND)[1].form.get("CustomerProfileBundleSid"), calls(BRAND)[0].form.get("CustomerProfileBundleSid"));
   }
+});
+
+await test("after a real handover nothing of the owner before is filled in beside the new one's business: each source on its own, and all together", async () => {
+  const NOW = new Date().toISOString();
+  const old = { name: "Ada Byron", organization: "Harbor Lane Repairs LLC", email: "ada@acme.example", phone: "+14155550123", street: "1 Main St", city: "Austin", postalCode: "78701", state: "TX", country: "US", registrationNumber: "12-3456789", legalForm: "company" as const };
+  type Case = Awaited<ReturnType<typeof company>>;
+  const sources: Record<string, { put: (c: Case) => unknown; /** On the old owner's page */ shows?: RegExp }> = {
+    "the account": { put: () => {}, shows: /value="Byron"/ },
+    "the ads profile": { put: ({ db }) => db.exec(`INSERT INTO ad_profile (company_id, vat_number, registration_number, updated_at) VALUES ('c1', 'NL123456789B01', '87654321', '${NOW}')`) },
+    "a profile at Twilio, made for calls": {
+      put: async ({ db, env }) => {
+        await yes(env, facts(), Date.now());
+        await hours(env, Date.now(), 2);
+        db.exec(`DELETE FROM phone_texting; DELETE FROM phone_compliance WHERE kind != 'profile'`);
+        assert.equal(q(db, `SELECT * FROM phone_compliance`).length, 1);
+      },
+      shows: /Acme Widgets LLC[^]*your business profile at Twilio|your business profile at Twilio[^]*Acme Widgets LLC/
+    },
+    "their saved details": { put: ({ env }) => saveIdentity(env.DB, "c1", old, "page"), shows: /Harbor Lane Repairs LLC/ },
+    "their other company's saved details": { put: ({ env }) => saveIdentity(env.DB, "c2", old, "page"), shows: /the saved details of Other/ },
+    // The company's own: it moves with the company, and has no names or numbers
+    "the live domain": { put: ({ db }) => db.exec(`INSERT INTO custom_domain (hostname, company_id, token, env, active_at, created_at) VALUES ('harbor.example', 'c1', 't', 'production', '${NOW}', '${NOW}')`), shows: /https:\/\/harbor\.example\// },
+    "the draft": { put: () => void (files.text = JSON.stringify({ ...DRAFT, legalName: "Harbor Lane Repairs LLC", regNumber: "12-3456789", street: "1 Main St" })), shows: /People who/ }
+  };
+  const OLD = /Harbor Lane|Acme Widgets|NL123456789B01|87654321|12-?3456789|"\+14155550123|Byron|1 Main St|78701|ada@|your business profile at Twilio|the saved details of/;
+  for (const names of [...Object.keys(sources).map((n) => [n]), Object.keys(sources)]) {
+    files.text = null;
+    const c = await company();
+    for (const n of names) await sources[n].put(c);
+    if (names.length === 1 && sources[names[0]].shows) assert.match((await page(c.env)).html, sources[names[0]].shows!, names[0]);
+    await handover(c.db, c.env);
+    assert.doesNotMatch((await page(c.env, { user: "u2" })).html, OLD, names.join());
+    // The new owner's own details, without a number
+    await saveIdentity(c.env.DB, "c1", { name: "Bob Bright", organization: "Bob Trading BV", email: "bob@b.example", phone: "+31612345678", street: "2 Example Street", city: "Utrecht", postalCode: "3511 AA", state: "Utrecht", country: "NL" }, "page");
+    const p = await page(c.env, { user: "u2" });
+    assert.match(p.html, /value="Bob Trading BV"/, names.join());
+    assert.match(p.html, /name="regNumber"(?![^>]*value="[^"])/, names.join());
+    assert.doesNotMatch(p.html, OLD, names.join());
+    assert.doesNotMatch(JSON.stringify((await a2p(c.env)).form.filledIn), /regNumber/, names.join());
+  }
+  files.text = null;
 });
 
 await test("a new owner of a company that texts already: it stays on, their page says in whose name, with nothing of the owner before; stopped, all is made anew", async () => {

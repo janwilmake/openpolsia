@@ -3534,6 +3534,15 @@ await test("the company's name in the email and on the page: a domain as a name 
   assert.doesNotMatch(emails[0].text + emails[0].html, /Open ?Polsia/i);
 });
 
+await test("saved details: no hidden or control characters, also from details saved before; the registrar gets them as people see them", async () => {
+  const { db, env } = confirmCase();
+  await route(env, "POST", "/api/company/c1/identity", { ...FORM, name: "Ada\u202e Love\u200blace\u0085", organization: "Ac\u2066me BV\u{e0041}", city: "Amster\u00addam\u009f" });
+  const r = q(db, `SELECT name, organization, city FROM company_identity WHERE company_id = 'c1'`)[0];
+  assert.deepEqual([r.name, r.organization, r.city], ["Ada Lovelace", "Acme BV", "Amsterdam"]);
+  db.exec(`UPDATE company_identity SET name = 'Ada' || char(8238) || ' Lovelace'`);
+  assert.equal((await completeIdentity(env.DB, "c1"))!.name, "Ada Lovelace");
+});
+
 await test("a refused address doesn't replace the saved details; one that gets a link does", async () => {
   const { db, env } = confirmCase();
   await route(env, "POST", "/api/company/c1/identity", FORM);

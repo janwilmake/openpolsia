@@ -16,6 +16,7 @@
 // for another company of theirs under their account's own email (a client's
 // name saved with that email spreads too). Read, never copied: changed there,
 // changed here; saving details here ends it. Only the owner sees whose they are.
+import { visible } from "./visible-text";
 
 export interface CompanyIdentity {
   name: string;
@@ -68,9 +69,9 @@ export const SSN_REFUSED = "That looks like a person's Social Security number: w
 /** The longest legal name, here and in the forms: a longer one is refused, never cut */
 export const LEGAL_NAME_MAX = 100;
 
+/** One line, without hidden characters: a registrar or a carrier gets it */
 const clean = (v: unknown, max: number) =>
-  String(v ?? "")
-    .replace(/[\u0000-\u001f\u007f]/g, " ")
+  visible(String(v ?? "").replace(/[\u0000-\u001f\u007f-\u009f]/g, " "))
     .trim()
     .replace(/\s+/g, " ")
     .slice(0, max);

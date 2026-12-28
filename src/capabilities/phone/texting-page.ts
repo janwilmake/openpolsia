@@ -229,10 +229,12 @@ const shutPages = (pages: Pages): Record<string, string> =>
  *  with what isn't shared: "no mobile information will be shared". At most 80
  *  characters are looked at per "not", so a long hostile page doesn't make it slow. */
 const SOLD = String.raw`(?:(?!\b(?:but|we)\b)[^.]){0,80}\b(?:sell|sold|share|sharing)`;
+/** After "no data": "and" starts something else ("no data costs, and numbers may be shared") */
+const NONE_SOLD = SOLD.replace("but|we", "but|we|and");
 const NOT_SOLD = new RegExp(
   [
     String.raw`(?:\bnot|\bcannot|\bnever|n(?:['’]|&rsquo;|&#x2019;|&#x27;)t)\b${SOLD}`,
-    String.raw`\bno\s{1,5}(?:[\w-]{1,30}\s{1,5}){0,4}(?:information|data|details|numbers?)\b${SOLD}`,
+    String.raw`\bno\s{1,5}(?:[\w-]{1,30}\s{1,5}){0,4}(?:information|data|details|numbers?)\b${NONE_SOLD}`,
     String.raw`\b(?:not (?:something|anything|information|data)|nothing) (?:that )?we (?:ever |would |will )?(?:sell|share)\b`
   ].join("|"),
   "i"
