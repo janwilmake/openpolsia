@@ -14,11 +14,11 @@ import { ORDER_TERMS } from "../src/platform/order-terms";
 import { SETUP_MEASURE_TERMS } from "../src/platform/measure-terms";
 import { X_CHARGED, X_FROM_LABEL } from "../src/capabilities/social/x-price";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { dryRun, firstName, handleNoticesAdmin, markdownToMail, noticeHash, moveProblem, noticeRecipients, renderNotice, saveNotice, sendNotice, stopReason, type Recipient } from "../src/platform/notices";
-import {
+import { PREFILL_PLACEHOLDER, PREFILL_TERMS,
   acceptTerms,
   unacceptedTerms,
   legalPageAt,
@@ -293,7 +293,7 @@ await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /priv
     ["2027-02-01-c", "2026-12-23T12:00:00Z"],
     ["2027-02-01-d", ORDER_TERMS.effectiveAt],
     ["2027-02-01-f", SETUP_MEASURE_TERMS.effectiveAt],
-    ["2027-02-01-h", "2027-01-04T00:00:00Z"],
+    ["2027-02-01-h", PREFILL_TERMS.effectiveAt],
     ["2027-02-01-e", X_CHARGED.from]
   ]);
   // One start for the prices, the terms, old domains' renewals and the move: they can't drift apart
@@ -1000,7 +1000,7 @@ await test("the terms of 2027-02-01-h: 2027-02-01-f (locked: in force and accept
   assert.deepEqual([legalPageAt("terms", at - 1), legalPageAt("privacy", at - 1)], [raw("terms-2027-02-01-f"), raw("privacy-2027-02-01-f")]);
   assert.deepEqual([legalPageAt("terms", at), legalPageAt("privacy", at)], [raw("terms-2027-02-01-h"), raw("privacy-2027-02-01-h")]);
   const label = (t: number) => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
-  const back = (h: string) => h.replace(`Version 2027-02-01-h, in force from ${label(at)}. Last changed: 28 December 2026`, `Version 2027-02-01-f, in force from ${label(Date.parse(SETUP_MEASURE_TERMS.effectiveAt))}. Last changed: 27 December 2026`).replace('<a href="/privacy/2027-02-01-h">', '<a href="/privacy/2027-02-01-f">');
+  const back = (h: string) => h.replace(`Version 2027-02-01-h, in force from ${label(at)}. Last changed: 28 December 2026`, `Version 2027-02-01-f, in force from ${label(Date.parse(SETUP_MEASURE_TERMS.effectiveAt))}. Last changed: 27 December 2026`).replace('<a href="/privacy/2027-02-01-h">', '<a href="/privacy/2027-02-01-f">').replace(/<title>(Terms of Service|Privacy Policy) —/, "<title>$1 from 21 December 2026 —");
   assert.equal(back(raw("terms-2027-02-01-h")), raw("terms-2027-02-01-f"));
   // Only these two items differ
   const items = [/\n {6}<li><strong>Company details\.<\/strong>[^\n]*<\/li>/, /\n {6}<li id="texting-registration">[^\n]*<\/li>/];
@@ -1008,10 +1008,15 @@ await test("the terms of 2027-02-01-h: 2027-02-01-f (locked: in force and accept
   assert.equal(without(back(raw("privacy-2027-02-01-h"))), without(raw("privacy-2027-02-01-f")));
   for (const f of ["privacy-2027-02-01-h", "privacy-2027-02-01-e", "privacy"]) {
     const [details, texting] = items.map((r) => raw(f).match(r)![0]);
-    for (const want of ["legal form, trade name, tax or registration number and your role in it", "or registration to text US numbers", "We keep them until you delete them"]) assert.ok(details.includes(want), `${f}: ${want}`);
-    for (const want of ["The page opens with what we have on record", "(forms/texting.json), which everyone in the company can read", "goes to the trash after your yes", "Your saved company details stay until you delete them."]) assert.ok(texting.includes(want), `${f}: ${want}`);
+    for (const want of ["legal form, trade name, tax or registration number and the role in it of the person named", "or registration to text US numbers", "If another company of yours has no details of its own, we use the ones you last saved under your account's email address there too.", "We keep them until you delete them there, delete that company, or hand it over to someone whose email address isn't the one in them."]) assert.ok(details.includes(want), `${f}: ${want}`);
+    for (const want of ["The page opens with what we have on record", "Everyone in the company can read and change that file; it goes to the trash after your yes, and without a yes it stays until someone deletes it.", "after your yes to the price, what is on the page goes to Twilio", "what you filled in on the page after 90 days", "Your saved company details stay until you delete them."]) assert.ok(texting.includes(want), `${f}: ${want}`);
     assert.ok(!texting.includes("then we delete them here"), f);
   }
+});
+
+await test("2027-02-01-h goes live only with #1044, on a real date (fails until the release sets it: research/notice-mailer.md has the steps)", async () => {
+  assert.ok(existsSync(join(ROOT, "src/platform/form-prefill.ts")), "#1044's code isn't here: merge its head into this branch, and ship both in one release");
+  assert.notEqual(PREFILL_TERMS.effectiveAt, PREFILL_PLACEHOLDER, "PREFILL_TERMS still has its placeholder date: set it to the start of the release");
 });
 
 await test("the terms of 2027-02-01-f: 2027-02-01-d (published, locked from its date) plus only what measuring the setup plan keeps, the texts we send people who asked for them (word for word the live page's), our own recorded calls, registering to text US numbers, and every cookie named; its date in one place, the files say the same day", async () => {

@@ -73,6 +73,13 @@ import type { Env } from "./types";
 
 export type LegalPage = "terms" | "privacy";
 
+/** The version for the texting form that opens filled in (PR 1044). Its date is
+ *  a placeholder until the release of #1044, which has to go in the same one:
+ *  notices-test fails until the date is set and #1044's code is here. Set it to
+ *  the start of that release, also in the two files' "in force from" line
+ *  (research/notice-mailer.md has the steps). */
+export const PREFILL_PLACEHOLDER = "2027-01-31T00:00:00Z";
+export const PREFILL_TERMS = { id: "2027-02-01-h", effectiveAt: PREFILL_PLACEHOLDER };
 
 /** Versions written before they take effect (research/notice-mailer.md):
  *  readable at /terms/<id> and /privacy/<id> from now on, and served as
@@ -127,14 +134,15 @@ export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; ter
   { ...SETUP_MEASURE_TERMS, terms: terms20270201fHTML, privacy: privacy20270201fHTML },
   // 2027-02-01-f (locked: in force and accepted) and the texting form that
   // opens filled in (PR 1044; privacy only): what the saved company details
-  // hold more, that they stay after the registration, and the AI's draft the
-  // team can read. No notice: opt-in, saved and sent only on the founder's
-  // yes. Its date is a placeholder: set it to just after #1044 ships, then
-  // publish (research/notice-mailer.md).
-  { id: "2027-02-01-h", effectiveAt: "2027-01-04T00:00:00Z", terms: terms20270201hHTML, privacy: privacy20270201hHTML },
+  // hold more, their use across an owner's companies, how long they stay, and
+  // the AI's draft the team can read. Only together with #1044 (PREFILL_TERMS).
+  { ...PREFILL_TERMS, terms: terms20270201hHTML, privacy: privacy20270201hHTML },
   // 2027-02-01-h and the use of X: paid from the wallet, was free. Worse for
-  // users, so with a notice at least 30 days before (research/notice-mailer.md);
-  // it starts when the charging does, x-price.ts X_CHARGED.from.
+  // users, so by our rule a notice at least 30 days before; Jan decided on 28
+  // Dec 2026 to let it start without an email, because only his own X accounts
+  // are connected. Another user connects X before then: look again
+  // (research/notice-mailer.md). It starts when the charging does, x-price.ts
+  // X_CHARGED.from.
   { id: "2027-02-01-e", effectiveAt: X_CHARGED.from, terms: terms20270201eHTML, privacy: privacy20270201eHTML }
 ];
 

@@ -57,22 +57,26 @@ scripts/opadmin.sh post /admin/api/terms "$(cat /tmp/terms.json)"
 shasum -a 256 public/terms-2027-02-01-f.html public/privacy-2027-02-01-f.html
 ```
 
-- **`2027-02-01-h`** (28 Dec 2026, for PR 1044; -g is the OpenAI notice of PR 1031): 2027-02-01-f, which is locked (in force and accepted), plus the texting form that opens filled in (privacy page only: "Company details" and "Registering to text US numbers"): what the saved details hold more, that they stay after the registration, and the AI's draft the team can read. No notice: opt-in, saved and sent only on the founder's yes. Its effectiveAt (2027-01-04T00:00:00Z) is a placeholder: set it to just after #1044 ships in `terms-versions.ts`, the two files' "in force from" line and `scripts/notices-test.ts`, then publish it from the commit that is live. 2027-02-01-e has the same two paragraphs: publish that again in place too, before the notice x-2027-02 goes out (then it is locked):
+- **`2027-02-01-h`** (28 Dec 2026, for PR 1044; -g is the OpenAI notice of PR 1031): 2027-02-01-f, which is locked (in force and accepted), plus the texting form that opens filled in (privacy page only: "Company details" and "Registering to text US numbers"; both titles lose their old date): what the saved details hold more, that an owner's other companies use them, how long they stay, and the AI's draft the team can read and change. Whether users get an email about it is Jan's decision, open on 28 Dec 2026. The older versions for opt-in features had none. **Only in one release with #1044.** Its date, `PREFILL_TERMS` in `terms-versions.ts`, is a placeholder; notices-test fails until it is set and #1044's code is in the branch. At the release:
+
+  1. Merge #1044's head into this branch.
+  2. Set `PREFILL_TERMS.effectiveAt` to now, in UTC, and the day in the "in force from" line of the two `-h` files. Push, and ship both at once. Not live on that same UTC day: set it again first, so the page never names a day it wasn't served.
+  3. Once live, from the commit that is live: publish -h, then -e again in place (its text changed too; commands below).
 
 ```
 jq -n --rawfile terms public/terms-2027-02-01-h.html --rawfile privacy public/privacy-2027-02-01-h.html \
-  --arg at "$(grep -o 'id: "2027-02-01-h", effectiveAt: "[^"]*' src/platform/terms-versions.ts | cut -d'"' -f4)" \
-  '{id:"2027-02-01-h",effectiveAt:$at,url:"/terms/2027-02-01-h",note:"2027-02-01-f plus the texting form that opens filled in (no notice: opt-in)",texts:{terms:$terms,privacy:$privacy}}' > /tmp/terms.json
+  --arg at "$(grep -o 'PREFILL_TERMS = { id: "2027-02-01-h", effectiveAt: "[^"]*' src/platform/terms-versions.ts | cut -d'"' -f4)" \
+  '{id:"2027-02-01-h",effectiveAt:$at,url:"/terms/2027-02-01-h",note:"2027-02-01-f plus the texting form that opens filled in",texts:{terms:$terms,privacy:$privacy}}' > /tmp/terms.json
 scripts/opadmin.sh post /admin/api/terms "$(cat /tmp/terms.json)"
 shasum -a 256 public/terms-2027-02-01-h.html public/privacy-2027-02-01-h.html
 ```
 
-- **`2027-02-01-e`** (26 Dec 2026, its privacy page given -f's line on 27 Dec, and -h's two paragraphs on 28 Dec): 2027-02-01-h plus the use of X, paid from the wallet at X's price + 10% (the terms' section 10; the privacy page differs only in its version line). **With a notice**: it was free, and the sections on prices and on changes promise an email at least 30 days before. Its date is `X_CHARGED` in `src/capabilities/social/x-price.ts`, where the charging starts too: the notice must be out by 1 January 2027. Later than that: move the constant to at least 30 days after the send, and the date in the two files' "in force from" line, `public/docs.html` and `skills/grow/social.md` (x-costs-test names the ones that differ). Publish it from the commit that is live, then send the notice "x-2027-02" below:
+- **`2027-02-01-e`** (26 Dec 2026, its privacy page given -f's line on 27 Dec, and -h's two paragraphs on 28 Dec): 2027-02-01-h plus the use of X, paid from the wallet at X's price + 10% (the terms' section 10; the privacy page differs only in its version line). **Without an email** (Jan, 28 Dec 2026): it was free, so by the sections on prices and on changes it would need one at least 30 days before, but only Jan's own X accounts are connected. **Look again if another user connects X before 1 February 2027**: then the notice "x-2027-02" below goes out first, and the date moves to at least 30 days after the send. Its date is `X_CHARGED` in `src/capabilities/social/x-price.ts`, where the charging starts too. If that moves, so does the date in the two files' "in force from" line, `public/docs.html` and `skills/grow/social.md` (x-costs-test names the ones that differ). Publish it from the commit that is live:
 
 ```
 jq -n --rawfile terms public/terms-2027-02-01-e.html --rawfile privacy public/privacy-2027-02-01-e.html \
   --arg at "$(grep -o 'X_CHARGED = { from: "[^"]*' src/capabilities/social/x-price.ts | cut -d'"' -f2)" \
-  '{id:"2027-02-01-e",effectiveAt:$at,url:"/terms/2027-02-01-e",note:"2027-02-01-h plus the use of X, paid (with the notice x-2027-02)",texts:{terms:$terms,privacy:$privacy}}' > /tmp/terms.json
+  '{id:"2027-02-01-e",effectiveAt:$at,url:"/terms/2027-02-01-e",note:"2027-02-01-h plus the use of X, paid (no notice: only our own X accounts are connected)",texts:{terms:$terms,privacy:$privacy}}' > /tmp/terms.json
 scripts/opadmin.sh post /admin/api/terms "$(cat /tmp/terms.json)"
 shasum -a 256 public/terms-2027-02-01-e.html public/privacy-2027-02-01-e.html
 ```
@@ -192,9 +196,9 @@ Jan
 This email is about your contract, so it also goes to you if you turned off our reminders.
 ```
 
-## The notice: x-2027-02 (draft of 26 December 2026, not approved, not sent)
+## The notice: x-2027-02 (draft of 26 December 2026; not sent, and not needed as it stands)
 
-For version `2027-02-01-e`. To send by 1 January 2027 at the latest.
+For version `2027-02-01-e`. Jan decided on 28 December 2026 that this version starts without an email: only his own X accounts are connected. Kept for if another user connects X before then: first move `X_CHARGED` to at least 30 days after the send, and the dates here with it.
 
 Subject: `{{brand}}: posting on X costs a little from 1 February 2027`
 
