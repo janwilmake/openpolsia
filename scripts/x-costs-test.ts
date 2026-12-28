@@ -9,7 +9,7 @@
 // - From it: one row per post X took; refused, no answer or cut off: nothing,
 //   and never twice; an empty wallet at the approval and at the planned time;
 //   two at once on the last dollar; whose wallet pays.
-// - Reads: numbers and quoted posts, once a UTC day, older posts less often;
+// - Reads: numbers and quoted posts, once a UTC day (also two at once), older posts less often;
 //   the inbox's own: only from credit, at most $3 a month.
 // - Every page, skill and notice that names a price or the date says the code's.
 import assert from "node:assert/strict";
@@ -30,7 +30,7 @@ import { postApprovalView, postPartHTML, postRuleApprovalPageHTML, postSeenOf } 
 import { xStatsDue } from "../src/capabilities/social/social-posts";
 import { mailTools } from "../src/mcp/tools/mail";
 import { cardView } from "../src/mcp/mcp-apps";
-import { X_FREE_LINK_POSTS, X_FREE_LINK_POSTS_PLATFORM, X_INBOX_MONTH_FULL, X_INBOX_MONTH_MICROS, X_INBOX_NO_MONEY, bookDmReads, bookPostReads, postKey, xInboxRoom, xPaid, xReadRefusal } from "../src/capabilities/social/x-costs";
+import { X_FREE_LINK_POSTS, X_FREE_LINK_POSTS_PLATFORM, X_INBOX_MONTH_FULL, X_INBOX_MONTH_MICROS, X_INBOX_NO_MONEY, bookDmReads, bookPostReads, chargeXReads, postKey, xInboxRoom, xPaid, xReadRefusal } from "../src/capabilities/social/x-costs";
 import { X_ALT_MICROS, X_ANSWER_MICROS, X_CHARGED, X_DM_MICROS, X_DM_READ_MICROS, X_FROM_LABEL, X_LINK_POST_MICROS, X_POST_MICROS, X_POST_READ_MICROS, X_PROFILE_READ_MICROS, xAnswerCostLine, xCardCost, xCharged, xCostLine, xLinkIn, xPartCost, xPrice } from "../src/capabilities/social/x-price";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -388,6 +388,38 @@ await test("a read is paid once per post and UTC day; before the date nothing", 
   goto(START - 1000);
   assert.equal(await bookPostReads(env, "c1", "1", ["7"], "a post's numbers"), 0);
   goto(START + 9 * 3600_000);
+});
+
+const people = (likes: number, reposts: number, postId = "5") =>
+  chargeXReads(DB, { ownerId: "u1", companyId: "c1", accountId: "1", postId, day: iso().slice(0, 10), read: { post: 1, likes, reposts } });
+const readsCost = (profiles: number) => X_POST_READ_MICROS + profiles * X_PROFILE_READ_MICROS;
+const refs = () => JSON.stringify(rows().map((r) => r.ref));
+
+await test("a post's numbers and who liked it, read at the same time: the post is paid once", async () => {
+  const numbers = () => bookPostReads(env, "c1", "1", ["5"], "a post's numbers");
+  fresh();
+  const [n1, p1] = await Promise.all([numbers(), people(3, 2)]);
+  assert.equal(spent(), readsCost(5), refs());
+  assert.equal(n1 + p1.micros, readsCost(5), "each says what it was charged");
+  fresh();
+  await Promise.all([people(3, 2), numbers()]);
+  assert.equal(spent(), readsCost(5), refs());
+});
+
+await test("who liked and reposted a post, read twice at the same time with different totals: each profile is paid once", async () => {
+  fresh();
+  await Promise.all([people(3, 2), people(4, 1)]);
+  assert.equal(spent(), readsCost(6), refs());
+  // Five at once, after a row already there
+  fresh();
+  await people(1, 0);
+  await Promise.all([people(3, 2), people(3, 2), people(0, 0), people(5, 0), people(0, 4)]);
+  assert.equal(spent(), readsCost(9), refs());
+  assert.equal((await people(5, 4)).micros, 0);
+  // Another post's reads are its own
+  fresh();
+  await Promise.all([people(1, 0), people(1, 0, "6")]);
+  assert.equal(spent(), 2 * readsCost(1), refs());
 });
 
 await test("a post's numbers are read again: hourly on a paid day, else daily for 3 days, weekly for a month, then monthly: 9 reads in its first 60 days", () => {
