@@ -2274,7 +2274,7 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json(why ? await this.apps.emailKept(app, rule, why) : await this.apps.deliverEmail(app, rule, request.body, Number(request.headers.get("x-mail-size")), request.headers.get("x-mail-note")));
     }
     if (url.pathname === "/phone/changed" && request.method === "POST") {
-      // (also the switch "This company holds customer data": its apps' phone keys, subprocessors.ts,
+      // (also the switch "Only use providers with a data processing agreement": its apps' phone keys, subprocessors.ts,
       // and the owner's block of services outside the EU, outside-eu.ts: this object's copy
       // of it, so it holds, or is lifted, at once)
       forgetSwitch();

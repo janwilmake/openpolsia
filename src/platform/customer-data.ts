@@ -1,4 +1,6 @@
-// The company switch "This company holds customer data" (Jan, 15 Dec 2026):
+// The company switch "Only use providers with a data processing agreement"
+// (Jan, 15 Dec 2026; until 29 Dec it was called "This company holds customer
+// data", so the code says customer data), in the card "Stricter privacy":
 // one switch, for the owner and admins, off by default (migration 0154,
 // company.customer_data_at). With it on:
 // 1. Only sub-processors with a signed DPA get the company's data
@@ -17,16 +19,15 @@
 // Changes and ticks are in the company's activity (audit.ts).
 import { MANAGED_REFUSAL } from "./ai-access-text";
 import { recordAudit, type AuditActorKind, type SignIn } from "./audit";
-import { forgetSwitch } from "./subprocessors";
+import { CUSTOMER_DATA_LABEL, CUSTOMER_DATA_WAS, forgetSwitch } from "./subprocessors";
 import { switchedOff } from "./subprocessor-list";
 import type { Env } from "./types";
 import { ATTEST_DAYS, attestValid, attestationMissing } from "./attest-check";
 
-export { ATTEST_DAYS, attestValid, attestationMissing };
+export { ATTEST_DAYS, CUSTOMER_DATA_LABEL, attestValid, attestationMissing };
 
-export const CUSTOMER_DATA_LABEL = "This company holds customer data";
 /** Under the switch, on the company page (what goes off is its own list there: switchedOff) */
-export const CUSTOMER_DATA_HINT = "Then its data goes only to providers with a data processing agreement (DPA). Payments stay on, under Stripe's own terms. An AI works here only after the person using it confirms that their AI account has a DPA with the company.";
+export const CUSTOMER_DATA_HINT = "This company's data then goes only to providers covered by one (a DPA). Payments stay on, under Stripe's own terms. An AI works here only after the person using it confirms that their AI account has a DPA with the company.";
 
 /** The sentence a person ticks, per company (Jan's words) */
 export const attestText = (companyName: string): string =>
@@ -87,7 +88,7 @@ export const attestLink = (origin: string, companyId: string, grantId: string) =
 /** A refused call's answer (mcp.ts): what to tell the person, and the link */
 export function attestRefusal(origin: string, company: { id: string; name: string }, grantId: string): { error: string; attestUrl: string } {
   return {
-    error: `${company.name} holds customer data: it works only with AI accounts covered by a data processing agreement with it. The person whose connection this is confirms that once for this company, at attestUrl (signed in), then this call works. Nothing was done.`,
+    error: `${company.name} has "${CUSTOMER_DATA_LABEL}" on (${CUSTOMER_DATA_WAS}): it works only with AI accounts covered by a data processing agreement with it. The person whose connection this is confirms that once for this company, at attestUrl (signed in), then this call works. Nothing was done.`,
     attestUrl: attestLink(origin, company.id, grantId)
   };
 }

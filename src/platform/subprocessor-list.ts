@@ -1,7 +1,7 @@
 // The rest of each sub-processor (subprocessors.ts has its name and dpa):
 // what for and where (the rows of /security, the {{SUBPROCESSORS}} marker,
 // price-pages.ts: one row per `row`, only once `listedFrom` has come), what
-// the switch "This company holds customer data" turns off (the company page,
+// the switch "Only use providers with a data processing agreement" turns off (the company page,
 // updateCompany), and why one without a DPA stays on. In the page's order.
 // A new processor, or a new use: a row with listedFrom null, the 30 days'
 // notice by email (dpa.html §5), then listedFrom = the day it takes effect.

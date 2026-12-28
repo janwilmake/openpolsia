@@ -185,7 +185,7 @@ export async function aiDpaCheck(deps: Pick<AiDeps, "db">, companyId: string, m:
   const no = who && deps.db ? await requireDpa(deps.db, companyId, who) : null;
   if (!no) return;
   if (no !== dpaRefusal(who!)) throw new AiError(no, 503, "unavailable");
-  throw new AiError(`This company holds customer data, so its apps only use AI models whose maker has a DPA with us; ${m.maker} has none yet. Allowed: Cloudflare's models (@cf/...) and ${dpaMakers()}. An admin can change this in the company's settings.`, 403, "dpa_required");
+  throw new AiError(`This company only uses providers with a data processing agreement (DPA), so its apps only use AI models whose maker has one with us; ${m.maker} has none yet. Allowed: Cloudflare's models (@cf/...) and ${dpaMakers()}. An admin can change this on the company's page, under Stricter privacy.`, 403, "dpa_required");
 }
 
 /** A model through AI Gateway (Claude, GPT, Gemini and the other makers')

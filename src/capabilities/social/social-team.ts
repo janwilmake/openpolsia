@@ -330,7 +330,7 @@ export async function emailColleagues(
       ...(after ? [when ? "It waits for that post: it never goes out before it." : `It goes out ${after}.`] : []),
       "",
       ...(quiet
-        ? ["(Its text isn't in this email: this company holds customer data. Open the link to read it.)"]
+        ? ["(Its text isn't in this email: this company only uses providers with a data processing agreement, and the one that sends our email has none. Open the link to read it.)"]
         : ["---", String(p0.text || ""), ...(Array.isArray(p0.thread) ? threadOf(p0).map((t, i) => `\n${i + 2}/ ${t.text}`) : []), "---"]),
       "",
       `Read it with its images and settings, and approve or reject it: ${approve}`,

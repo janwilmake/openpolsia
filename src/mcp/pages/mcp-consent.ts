@@ -374,10 +374,10 @@ export function attestPageHTML(v: { companyName: string; clientName: string; ema
   const name = escapeHtml(v.companyName);
   if (v.done) return page(`${v.companyName}: confirmed`, `<h1>Confirmed</h1><p class="muted">${escapeHtml(v.clientName)} works on ${name} again. Go back to your chat and ask it to try again.</p>`);
   return page(
-    `${v.companyName} holds customer data`,
-    `<h1>${name} holds customer data</h1>
+    `${v.companyName}: confirm your AI account`,
+    `<h1>${name} only uses providers with a data processing agreement</h1>
 <p class="muted">${escapeHtml(v.email)} · ${escapeHtml(v.clientName)}</p>
-<p class="can">Its admins allow AI only from accounts with a data processing agreement. Confirm it once for this connection; it counts 180 days.</p>
+<p class="can">So AI works here only from accounts covered by one with the company. Confirm it once for this connection; it counts 180 days.</p>
 <form method="post" action="${escapeHtml(v.action || "")}">
 <label class="type"><input type="checkbox" name="agree" value="1" required style="display:inline;width:auto;margin:0 8px 0 0"> ${escapeHtml(v.text)}</label>
 ${v.missing ? `<p class="wrong">Tick the box to confirm. Nothing was stored.</p>` : ""}

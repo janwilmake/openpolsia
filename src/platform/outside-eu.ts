@@ -17,7 +17,7 @@
 //   (their calls, texts, recordings and voicemail), WhatsApp, US texting.
 // Not in it: email (Resend, in the US, for every company), the AI app a
 // person connects themselves, and Git repos (git/repo-store.ts).
-// It is about where data is processed. "This company holds customer data"
+// It is about where data is processed. "Only use providers with a data processing agreement"
 // (customer-data.ts) is about data processing agreements: apart from this.
 //
 // The switch is a card on the company page (pages/account-pages.ts
@@ -35,8 +35,6 @@ import { retryRead } from "./db-retry";
 
 export type OutsideEuService = "ai" | "phone";
 
-/** The card on the company page, and its anchor there */
-export const OUTSIDE_EU_LABEL = "Services outside the EU";
 export const OUTSIDE_EU_CARD = "outside-eu";
 export const OUTSIDE_EU_SWITCH = "Block AI and phone services outside the EU";
 /** What it does, off and on: also true for a maker or a place we add later */

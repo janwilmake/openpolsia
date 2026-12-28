@@ -409,7 +409,7 @@ await test("no yes in the chat: a refusal gives the AI no code, also with Confir
 const cardOf = (role: string, outsideEu: OutsideEuView | null) => {
   const company = { id: "ceu", name: "Acme EU", slug: "acme-eu", role, domains: [], parked: [], site: null, appsHost: "acme-eu.openpolsia.app", address: "acme-eu@openpolsia.app", apps: [], repos: [] } as any;
   const page = companyPageHTML({ email: "x@example.com", company, approvals: 0, outsideEu });
-  return { page, card: page.match(/<div class="card" id="outside-eu"[\s\S]*?<span class="hint" id="outside-eu-say" role="status"><\/span><\/div><\/div>/)?.[0] ?? "" };
+  return { page, card: page.match(/<section id="outside-eu"[\s\S]*?<span class="hint" id="outside-eu-say" role="status"><\/span><\/div><\/section>/)?.[0] ?? "" };
 };
 const none = { numbers: [], ai: [], meet: [] };
 
@@ -431,7 +431,11 @@ await test("the card: the switch and what it does, in full, for everyone in an E
       assert.doesNotMatch(x.page, /outsideEuSet|outside-eu-ask/);
     }
   }
-  assert.doesNotMatch(cardOf("owner", null).page, /outside-eu/);
+  assert.doesNotMatch(cardOf("owner", null).page, /outside-eu|stricter-privacy/);
+  // One card for both switches, each with its own anchor; a member sees this one alone
+  const both = (role: string) => companyPageHTML({ email: "x@example.com", company: { id: "ceu", name: "Acme EU", slug: "acme-eu", role, domains: [], parked: [], site: null, appsHost: "a.openpolsia.app", address: "a@openpolsia.app", apps: [], repos: [] } as any, approvals: 0, outsideEu: { blocked: false }, customerData: { on: true, since: "x", off: ["WhatsApp"], attested: [] } });
+  assert.match(both("admin"), /<div class="card" id="stricter-privacy"><h2>Stricter privacy<\/h2><section id="customer-data"[\s\S]*?<\/section><section id="outside-eu"[\s\S]*?<\/section><\/div>/);
+  assert.match(both("member"), /<div class="card" id="stricter-privacy"><h2>Stricter privacy<\/h2><section id="outside-eu"/);
 });
 
 await test("before it is turned on, the owner reads what stops in this company, only what there is; not known: said", async () => {

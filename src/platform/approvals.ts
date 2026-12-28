@@ -474,7 +474,7 @@ async function onePage(request: Request, env: Env, url: URL, user: { id: string;
   if (decision !== "approve" && decision !== "reject") return pageOf("Nothing done", "Click Confirm or Decline on the page.", 400);
   if (decision === "approve") {
     if (form.get("seen") !== (await seenOf(row))) return pageOf("It changed", "Your AI asked for this again with other details after this page was made. Nothing was done: open it again and look.", 409);
-    if (box && form.get("attest") !== "1") return pageOf("Tick the box", "This company holds customer data: it needs your word about the data processing agreement. Nothing was done: go back and tick it.", 400);
+    if (box && form.get("attest") !== "1") return pageOf("Tick the box", "This company works only with AI accounts covered by a data processing agreement: it needs your word about yours. Nothing was done: go back and tick it.", 400);
     if (!stepped) return back303(verifyHref(path, only));
     // Before the passkey check is used: is the code in the domain's DNS?
     const missing = org ? await codeProblem(env, row.company_id, org.domain, org.code) : null;

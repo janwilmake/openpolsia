@@ -353,7 +353,7 @@ await test("requireDpa: refuses with the switch on and no DPA, in Jan's words; o
   assert.equal(dpaRefuses(false, "unipile"), null);
   assert.equal(dpaRefuses(true, "cloudflare"), null);
   assert.equal(dpaRefuses(true, "unipile"), dpaRefusal("unipile"));
-  assert.match(dpaRefusal("unipile"), /only uses processors with a DPA; Unipile has none yet\. An admin can change this in the company's settings\./);
+  assert.match(dpaRefusal("unipile"), /^This company only uses providers with a data processing agreement \(DPA\); Unipile has none yet\. An admin can change this on the company's page, under Stricter privacy \(before: "This company holds customer data"\)\.$/);
   assert.equal(await requireDpa(DB, "c1", "unipile"), null, "off by default");
   await setCustomerData(DB, "c1", true, { kind: "user", userId: "u1" });
   for (const id of ["unipile", "twilio", "google-apis", "resend", "google-signin", "microsoft-signin", "whatsapp"] as SubprocessorId[]) {
@@ -441,12 +441,28 @@ await test("the switch on the company page: the owner and admins, not a member; 
   const audit = q(`SELECT actor_id, action, detail, via FROM company_audit WHERE company_id = 'c1' AND action = 'company.customerData'`);
   assert.deepEqual(audit.at(-1), { actor_id: "u2", action: "company.customerData", detail: "on", via: "page" });
   const page = await (await call(`${ORIGIN}/dashboard/acme`, { headers: { cookie: await sessionCookie("u1") } })).text();
-  assert.ok(page.includes('id="customer-data"') && page.includes("This company holds customer data") && / checked onchange="customerData/.test(page));
+  assert.ok(page.includes('id="customer-data"') && page.includes("Only use providers with a data processing agreement") && / checked onchange="customerData/.test(page));
   assert.ok(page.includes("Turned off now:") && page.includes("No AI can work here yet"));
   for (const line of switchedOff(env)) assert.ok(page.includes(`<li>${line}</li>`), line);
+  assert.match(page, /<div class="card" id="stricter-privacy"><h2>Stricter privacy<\/h2><section id="customer-data"/);
+  assert.ok(!page.includes("This company holds customer data") && !page.includes('id="outside-eu"'), "the new name; not an EU company: no second switch");
   const memberPage = await (await call(`${ORIGIN}/dashboard/acme`, { headers: { cookie: await sessionCookie("u3") } })).text();
   assert.ok(!memberPage.includes('id="customer-data"'), "not for a member");
   assert.equal((await call(`${ORIGIN}/api/company/c1/customer-data`, jsonPost(await sessionCookie("u2"), { on: "yes" }))).status, 400);
+});
+
+await test("the switch's old name is only where /mcp's frozen texts, their edits, the DPA and the answers that name both have it", () => {
+  const left: string[] = [];
+  const walk = (dir: string) => {
+    for (const e of readdirSync(join(ROOT, dir), { withFileTypes: true })) {
+      const f = `${dir}/${e.name}`;
+      if (e.isDirectory()) walk(f);
+      else if (/\.(ts|js|html|md|txt)$/.test(e.name) && /This company holds customer data|\} holds customer data/.test(readFileSync(join(ROOT, f), "utf8"))) left.push(f);
+    }
+  };
+  for (const dir of ["src", "public", "skills", "research"]) walk(dir);
+  // subprocessors.ts: CUSTOMER_DATA_OLD_LABEL; dpa.html: a new version, on the founder's yes
+  assert.deepEqual(left.sort(), ["public/dpa.html", "src/platform/subprocessors.ts"]);
 });
 
 // ---------- The attestation ----------
@@ -458,7 +474,7 @@ await test("a connection is refused on that company, every call, until its perso
   const before = doCalls.length;
   const r = await tool(owner.token, "whoami", { company: "acme" });
   assert.equal(r.isError, true);
-  assert.match(r.data.error, /Acme Care holds customer data/);
+  assert.match(r.data.error, /^Acme Care has "Only use providers with a data processing agreement" on \(before: "This company holds customer data"\)/);
   assert.equal(r.data.attestUrl, `${ORIGIN}/attest/c1?grant=${owner.grant}`);
   assert.equal(doCalls.length, before, "nothing reached the company");
   assert.equal((await tool(owner.token, "listFiles", { company: "acme" })).isError, true, "reads too");
@@ -531,6 +547,7 @@ await test("updateCompany customerData: the owner's or an admin's AI, alone; a m
   assert.match((await t("member", "u3")({ customerData: true })).error, /owner and admins/);
   assert.match((await t("admin", "u2")({ customerData: true, name: "X" })).error, /alone/);
   const on = await t("admin", "u2")({ customerData: true });
+  assert.equal(on.switch, 'Stricter privacy: "Only use providers with a data processing agreement" (before: "This company holds customer data")');
   assert.equal(on.customerData, true);
   assert.equal(on.attestUrl, `${ORIGIN}/attest/c1?grant=g9`);
   assert.ok(Array.isArray(on.off) && on.off.length > 3);

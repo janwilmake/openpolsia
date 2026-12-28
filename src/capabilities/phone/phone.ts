@@ -532,7 +532,7 @@ export async function rotateAppKey(env: PhoneEnv, companyId: string, now = Date.
   return { ok: true };
 }
 
-/** The switch "This company holds customer data" was turned on
+/** The switch "Only use providers with a data processing agreement" was turned on
  *  (customer-data.ts) and Twilio has no DPA with us yet: the apps' key is
  *  replaced at Twilio, so one an app kept (a warm sandbox, its own storage)
  *  stops working; the new one reaches no app while the switch is on
@@ -662,7 +662,7 @@ export async function suspendPhone(env: PhoneEnv, companyId: string, reason: "ca
     reason === "eu"
       ? [
           "Calls, texts and WhatsApp of your company's phone stopped: AI and phone services outside the EU are blocked for it.",
-          "They start again within 15 minutes once you turn the block off on the company's page (Services outside the EU). The numbers stay, and their monthly fees go on."
+          "They start again within 15 minutes once you turn the block off on the company's page (Stricter privacy). The numbers stay, and their monthly fees go on."
         ]
       : reason === "cap"
       ? [`Calls and texts of your company's phone stopped for today: it reached its daily spend cap (${money(row.daily_cap_cents / 100)}). They start again tomorrow (UTC) by themselves.`, "To change the cap, ask your AI (setupPhone cap)."]

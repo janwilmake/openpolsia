@@ -78,7 +78,7 @@ const out = await env.AI.run("anthropic/claude-haiku-5.5", {
 // out.response: "refund"
 ```
 
-The text goes to the model's maker through Cloudflare (named on the privacy page); don't send what the customer didn't agree to share. A company that holds customer data (its switch on the company page) can use only makers with a data processing agreement: Cloudflare's, Claude, GPT and Gemini.
+The text goes to the model's maker through Cloudflare (named on the privacy page); don't send what the customer didn't agree to share. With "Only use providers with a data processing agreement" on (the company page's card Stricter privacy) its apps can use only makers that have one: Cloudflare's, Claude, GPT and Gemini.
 
 ## Images
 

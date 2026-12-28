@@ -973,7 +973,7 @@ const worker = {
     const teamRes = await handleTeamPage(request, env, ctx, url, auth);
     if (teamRes) return teamRes;
 
-    // --- The company page's switch "This company holds customer data"
+    // --- The company page's switch "Only use providers with a data processing agreement"
     // (customer-data.ts): admins and the owner; in the company's activity.
     // Same origin only (above) ---
     const customerDataMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/customer-data$/);
@@ -1374,7 +1374,7 @@ const worker = {
           if (company.role === "owner") team!.pay = { may: [...may], pays: who?.userId ?? null, grace: who?.grace ? { until: who.grace.endsAt, paused: who.grace.paused } : null };
           else if (may.has(session.user.id)) pay = who?.arrangement ? (who.userId === session.user.id ? "pays" : null) : "may";
         }
-        // The switch "This company holds customer data" (customer-data.ts): admins and the owner
+        // The switch "Only use providers with a data processing agreement" (customer-data.ts): admins and the owner
         const customerData = company.role === "owner" || company.role === "admin" ? await customerDataCard(env, company.id).catch(() => null) : null;
         // An EU company: does its owner block AI and phone outside the EU (outside-eu.ts), and
         // for the owner, before they turn it on, what that stops

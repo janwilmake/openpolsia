@@ -32,7 +32,7 @@ Not in the EU: the old platform D1, a backup since step 3 (Western Europe, delet
 - **Copies of the switch**: 30 s per isolate. The answer to the switch waits for `/phone/changed` to the company's object (MCP tools, apps' AI and phone key), which forgets its copy. Other isolates (the phone hook) within 30 s. A missing company id (an object that never stored it) reads as not known: refused.
 - **Stored**: `company.outside_eu_blocked_at` and `outside_eu_blocked_by` (migration 0218, apply by hand before deploy; until then nobody is blocked and the switch says it isn't available), through the trash, a restore and a move. Each change in the company's activity (`company.blockOutsideEu`). 0197's columns are read by nobody and stay for a rollback.
 - **Companies from before**: whatever they had stored, they are not blocked. Phones stopped only for the old rule start again by the 15-minute check. `scripts/eu-block-count.sql` counts them per state, read-only.
-- **"This company holds customer data"** is another switch: about data processing agreements, not about where data is processed.
+- **"Only use providers with a data processing agreement"** is another switch: about data processing agreements, not about where data is processed.
 
 The founder sees it: the EU mark (`src/platform/pages/eu-mark.ts`) after an EU company's name on /dashboard, its page's header and the header of /billing?company=<slug>, to `/security#eu`; /billing's company picker says " · EU" in the option.
 

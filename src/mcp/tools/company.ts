@@ -53,6 +53,7 @@ import { CHANNEL_WHY_MAX, CHANNELS, CHANNELS_MAX, NEEDS } from "../../platform/s
 import { companySetupFacts } from "../../platform/source-funnel";
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { ROLE_NOTE } from "../../platform/members";
+import { CUSTOMER_DATA_WAS, STRICTER_PRIVACY } from "../../platform/subprocessors";
 import { CUSTOMER_DATA_LABEL, PHONE_KEY_NOT_REPLACED, attestLink, setCustomerData } from "../../platform/customer-data";
 import { outsideEuLink, outsideEuState } from "../../platform/outside-eu";
 
@@ -365,7 +366,7 @@ export function companyInfoTools(ctx: ToolContext) {
         customerData: z
           .boolean()
           .optional()
-          .describe(`Owner or admin, alone: true turns on "${CUSTOMER_DATA_LABEL}": only providers with a DPA get its data, and each AI connection works here only after its user confirms (a link, once per company) that their AI account is covered by a DPA with the company, this one too; apps with sign-in can read its files (env.COMPANY); false: off`),
+          .describe(`Owner or admin, alone: true turns on "${CUSTOMER_DATA_LABEL}" (the company page's card Stricter privacy): only providers with a DPA get its data, and each AI connection works here only after its user confirms (a link, once per company) that their AI account is covered by a DPA with the company, this one too; apps with sign-in can read its files (env.COMPANY); false: off`),
         forwardMail: z
           .boolean()
           .optional()
@@ -474,7 +475,7 @@ export function companyInfoTools(ctx: ToolContext) {
           if ("error" in out) return out;
           return { updated: true, dpa: { accepted: true, legalName: out.legalName, version: out.version, at: out.acceptedAt, copy: platformOrigin(ctx) + dpaPath({ slug: ctx.companySlug || ctx.companyId }) }, note: "The copy opens for the company's team, signed in; it prints to PDF." };
         }
-        // The switch "This company holds customer data" (customer-data.ts): alone
+        // The switch "Only use providers with a data processing agreement" (customer-data.ts): alone
         if (customerData !== undefined) {
           if ([name, slug, description, postalAddress, identity, clear, accountSecrets, parent, oneLiner, stage, kpis].some((v) => v !== undefined)) return { error: "Give customerData alone." };
           const role = ctx.mcp?.role ?? "owner";
@@ -488,6 +489,8 @@ export function companyInfoTools(ctx: ToolContext) {
           return {
             updated: true,
             customerData: out.on,
+            // (the tool's own text at /mcp still has the old name)
+            switch: `${STRICTER_PRIVACY}: "${CUSTOMER_DATA_LABEL}" (${CUSTOMER_DATA_WAS})`,
             ...(out.on
               ? {
                   off: switchedOff(ctx.env),
