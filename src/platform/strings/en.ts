@@ -79,6 +79,8 @@ export const en = {
     demoReplies: "Answers every comment for you",
     demoReply: "Reply to Claude",
     // The site's header (pages/site-chrome.ts)
+    // The home page's footer on firmkit.ai: who runs it (landing.ts runBy; the company's details: entity.ts)
+    runBy: "{brand} is run by {company}, {address}, the Netherlands (KvK {kvk})",
     forTeams: "For teams",
     forAgencies: "For AI agencies",
     pricing: "Pricing",
