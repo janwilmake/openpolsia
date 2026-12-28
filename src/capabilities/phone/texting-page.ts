@@ -207,7 +207,8 @@ async function wordsMissing(env: Env, ctx: ExecutionContext, f: Facts): Promise<
     if (holds(p.all)) check.push(`${where}: we see the words only in a part that is hidden at first. Check that they show when someone uses the page.`);
     else out.push(`${where}: ${say}`);
   };
-  look(privacy, "Your privacy page", (t) => /\b(not|never|n['’]t)\b[^.]{0,80}\b(sell|share)/i.test(t), `we don't see that phone numbers aren't sold or shared. Add: “${PRIVACY_WORDS}”`);
+  // n't: no \b before it, it follows a letter ("don't"). landingText leaves &rsquo; as it is
+  look(privacy, "Your privacy page", (t) => /(\bnot|\bnever|n(?:['’]|&rsquo;|&#x2019;)t)\b[^.]{0,80}\b(sell|share)/i.test(t), `we don't see that phone numbers aren't sold or shared. Add: “${PRIVACY_WORDS}”`);
   look(terms, "Your terms page", (t) => /\bSTOP\b/.test(t) && /rates may apply/i.test(t), "we don't see the part about texts. Add what you text about, how often, “Message and data rates may apply”, “Reply HELP for help or STOP to opt out”, how to reach you, and “Carriers are not liable for any delayed or undelivered messages”.");
   const lacks = consentLacks(f);
   if (lacks.length) out.push(`The words people agree to: the carriers also want ${lacks.join(", ")}. Change them on your page and here.`);

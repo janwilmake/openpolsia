@@ -89,6 +89,7 @@ Skill add-phone holds the template app. It does the following:
 - Sends a text to someone who agreed, and says why one didn't arrive.
 - Keeps a private call log page with recordings.
 - Offers "call me first": Twilio calls the founder, then bridges to the customer from the company number.
+- Optional: calls in the browser (below).
 
 Recording is off by default. When it is on, the caller or customer hears a notice first; that is a default the founder can change or turn off (they are responsible for the rules where they call). The founder's own phone gives no notice: the AI tells them when it turns recording on, and their yes covers their side (Jan, 27 Dec 2026).
 
@@ -120,6 +121,22 @@ Go back:
 2. Wait until `SELECT COUNT(*) FROM phone_ai_session WHERE state != 'charged'` is 0 (at most the longest call, plus 15 minutes for the check that charges what broke off). Older code knows neither the stream nor the step after it: a call that is with the AI then would drop, and its AI time would not be charged.
 3. Only then the older code. The apps can stay as they are: their answer is TwiML that forwards the call, with the question for an AI in a comment that Twilio skips. An AI call out says "sorry" and hangs up; but the app asks before it dials, older code refuses that question, and nobody is called.
 4. Migration 0211 stays: it only adds a table.
+
+## Calls in the browser
+
+27 December 2026; not released: the recipe's two files are only at /mcp/latest (`unreleased.ts`). Sources: Twilio's docs for access tokens, the Voice JavaScript SDK, `<Client>` and `<Dial>`, read that day.
+
+- **Split.** The app has the page `/call`, who may open it, and what a call does (template-browser.md, template-browser-page.md). The platform has what an app can't do itself: sign the token (`phone-browser.ts`), and hold the key for it (`phone-browser-key.ts`).
+- **The key.** Twilio takes no token signed by a restricted key, and the apps' key is one. So per subaccount there is one standard key and one TwiML app, made over the API with the subaccount's own credentials at the first token. No console step. The key is sealed in `phone_browser` (by account SID, so it goes along when the phone moves) and no app gets it. "rotate" and "close" delete it, which ends every token; when Twilio doesn't, its secret is erased here and the row keeps its SID, so the next token deletes it first.
+- **Who gets a token.** The app asks `PHONE_URL/_browser`; the request never leaves the platform (`AppGateway`), which knows company, app and environment itself. The app must also show the company's phone key, which only a version of the owner or an admin has, and the number must be one this app answers. In the app: someone signed in as owner or admin, or named in config.js; never the call log's secret link, never an AI signed in for the founder. Someone taken off the team loses the token, calls and ringing at once (asked live at each).
+- **What a token can do.** For 15 minutes: ring as that person, and start calls that ask our hook what to do. It names no number: the app checks and dials (E.164 only, the company's number as caller ID).
+- **Limits.** One call at a time per person (Twilio's list of calls, and for two started at the same moment 5 seconds between starts), 30 tokens an hour per person, 60 calls and 240 tokens an hour per company (only tokens given count; while Twilio is away, making the key is tried at most 5 times a minute per account), plus what holds for every call: dialing permissions, the daily cap, the wallet, two hours. Twilio's app leg ($0.004 a minute) is in `totalprice`, so metering books it with our 10%.
+- **Ringing.** `browser.ring` in the recipe's config.js block is the only place with the default ("together"). A real call with the mobile switched off decides whether it becomes "first": change that one word.
+- **The call log's link** is on the page for the owner only: it is a permanent secret, so someone taken off the team would keep it. The recipe says how to replace it.
+- **With an AI that answers** (ai.js): browser.js then stands in front of `Ai(Phone)` in index.js's last class, so it sees the TwiML of `/phone/ai-after` too and adds the pages where that dials forwardTo.
+- **Sound sides.** A call from the page is the parent call, so channel 1 is the company, as in "call me first"; incoming calls are as before.
+- **The SDK** isn't on Twilio's CDN since 2.0: the page loads one fixed version from jsDelivr, checked by its hash.
+- **Not in the docs, so only a real call tells:** what happens to the ringing pages when the founder's own voicemail picks up their mobile before "press 1", and how long a `<Client>` leg without an open page takes to fail.
 
 ## One-time setup (ours, not per company)
 

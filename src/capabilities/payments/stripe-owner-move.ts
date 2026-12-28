@@ -7,6 +7,7 @@ import type { Env } from "../../platform/types";
 import { sendPlatformEmail } from "../email/mail";
 import { getAccount, platformCall, StripeApiError } from "./stripe-connect";
 import { REF, endIdleSharing, euros, findLink, salesAtStripe, sharedLinks, sharedRead, switchOff, tagIn, type SharedLinkRow } from "./stripe-owner";
+import { soldFor } from "./stripe-sharing";
 
 const formOf = (s: string): Record<string, string> => Object.fromEntries(new URLSearchParams(s));
 
@@ -109,15 +110,17 @@ async function giveOwnAccount(env: Env, companyId: string, now: number): Promise
 const MANAGE_OLD =
   "The company's agent reaches what stays on your account by its id (switch off a link, cancel a subscription, refund a payment) while nobody else is in the company. After that, ask the agent of any of your companies that still uses your own Stripe account (stripeWrite live), or Stripe support: your Stripe dashboard shows them but can't change them.";
 
-/** The company's objects on the founder's account (by its tag, or for an
- *  invoice its subscription's), all pages */
+/** The company's objects on the founder's account (by its tag, or that of
+ *  one whose sales moved to it; for an invoice its subscription's), all
+ *  pages */
 async function taggedOn(env: Env, account: string, companyId: string, path: string, params: Record<string, unknown> = {}): Promise<any[]> {
+  const sold = await soldFor(env.DB, account, companyId);
   const out: any[] = [];
   let after: string | undefined;
   for (let i = 0; i < 20; i++) {
     const list = await platformCall(env, "live", "GET", path, { limit: 100, ...params, ...(after ? { starting_after: after } : {}) }, { account });
     const data: any[] = Array.isArray(list?.data) ? list.data : [];
-    out.push(...data.filter((x) => (tagIn(x?.metadata) ?? tagIn((x?.parent?.subscription_details ?? x?.subscription_details)?.metadata)) === companyId));
+    out.push(...data.filter((x) => sold.has(tagIn(x?.metadata) ?? tagIn((x?.parent?.subscription_details ?? x?.subscription_details)?.metadata) ?? "")));
     if (!list?.has_more || !data.length) return out;
     after = data[data.length - 1].id;
   }

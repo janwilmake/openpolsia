@@ -1555,5 +1555,62 @@ await test("a move's own operation (op quiet, registered; alarmOp quiet; an alar
   }
 });
 
+await test("at rest for a move (AppHost.rest): only while frozen, of this app and with nothing running; it writes again; its mark goes with the first start of its code, by anyone, survives a new instance, and freezes only while it is there", async () => {
+  const t = await setup();
+  try {
+    await t.text("/x", "preview", { method: "POST" });
+    await t.settle();
+    const spec = await t.visitorSpec();
+    const h = t.c.hosts.ns.get("c1:objs:preview:App:main") as any;
+    assert.equal(await h.rest(spec.incarnation, "m1", null), false, "not frozen");
+    assert.deepEqual(await h.freeze(spec.incarnation, 60_000, "m1"), { ok: true, waitedMs: 0, rested: false }, "no mark: not frozen");
+    assert.equal(await h.rested("m1"), false);
+    assert.equal((await t.text("/x", "preview", { method: "POST" })).status, 200, "it still writes");
+    await t.settle();
+    const rest = async (m: string) => {
+      const f = await h.freeze(spec.incarnation, 60_000, undefined, 0);
+      assert.equal(f.ok, true, JSON.stringify(f));
+      return h.rest(spec.incarnation, m, null);
+    };
+    await h.freeze(spec.incarnation, 60_000);
+    assert.equal(await h.rest("another app", "m1", null), false);
+    h.active++;
+    assert.equal(await h.rest(spec.incarnation, "m1", null), false, "a request runs");
+    h.active--;
+    h.moves++;
+    assert.equal(await h.rest(spec.incarnation, "m1", null), false, "a move's own operation runs");
+    h.moves--;
+    assert.equal(await h.rest(spec.incarnation, "", null), false);
+    assert.equal(await h.rest(spec.incarnation, "m1", null), true);
+    // Its alarm asked: no code of it runs
+    await h.alarmOp(spec, "get", null, true);
+    // Another instance (an eviction): the mark is kept
+    h.restToken = undefined;
+    assert.equal((await h.freeze(spec.incarnation, 60_000, "other")).rested, false, "another copy's mark");
+    assert.equal((await h.freeze(spec.incarnation, 60_000, "m1")).rested, true);
+    assert.equal(await h.rested("m1"), true);
+    // Only read while frozen: gone
+    assert.equal((await t.text("/fired")).status, 200);
+    await t.settle();
+    assert.equal(await h.rested("m1"), false);
+    h.restToken = undefined;
+    assert.equal(await h.rested("m1"), false, "also in the database");
+    // Again, then a write
+    await h.unfreeze();
+    assert.equal(await rest("m2"), true);
+    assert.equal((await t.text("/x", "preview", { method: "POST" })).status, 200, "writes work once it is at rest");
+    await t.settle();
+    assert.equal((await h.freeze(spec.incarnation, 60_000, "m2")).rested, false);
+    // ... and a move's own quiet operation
+    assert.equal(await rest("m3"), true);
+    const code = await (t.c.apps as any).movePort().codeFor((t.c.apps as any).movePort().app("objs"), "preview", (t.c.apps as any).movePort().version(spec.versionId));
+    const counts = new Request("https://openpolsia.internal/__openpolsia/move", { method: "POST", headers: { [OP_HEADER]: MOVE_COUNTS_OP, "Content-Type": "application/json" }, body: "{}" });
+    assert.equal((await h.op(spec, counts, { code, quiet: true, registered: true })).status, 200);
+    assert.equal((await h.freeze(spec.incarnation, 60_000, "m3")).rested, false);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

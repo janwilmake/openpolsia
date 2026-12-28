@@ -37,12 +37,13 @@ import { recordAudit, emailOf } from "../platform/audit";
 import { normalizeRepoName, repoPageUrl } from "../capabilities/git/repos";
 import { brandOfHost } from "../platform/brand";
 import { APP_DAILY_REQUESTS, MAIN_APP, MAX_APP_BYTES, MAX_FREE_SITE_BYTES, validAppName } from "../capabilities/hosting/apps";
-import { MOVE_LIMITS, type MoveAs, type MoveOutPlan } from "../capabilities/hosting/app-move";
-import { moveJobEstimate, type MoveJobParams } from "../capabilities/hosting/app-move-job";
+import { bigMovesOn, MOVE_LIMITS, type MoveAs, type MoveOutPlan } from "../capabilities/hosting/app-move";
+import { FILES_GONE_WARNING, again, moveJobEstimate, pruneAfterPage, type MoveJobParams } from "../capabilities/hosting/app-move-job";
 import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, previewLabelLength } from "../platform/slugs";
 import { TRASH_DAYS } from "../platform/trash";
 import { chargeBeforeMove, finishPhoneMove, planPhoneMove, switchPhone } from "../capabilities/phone/phone-move";
 import type { PhoneAppSettings } from "../capabilities/phone/phone-settings";
+import { isSharing } from "../capabilities/payments/stripe-sharing";
 import { movePaymentsHistory, paymentsMoveText, paymentsSwitch, planPaymentsMove, retagAccounts, type PaymentsMovePlan } from "../capabilities/payments/stripe-move";
 import { getAccount } from "../capabilities/payments/stripe-connect";
 import { companyDo } from "../platform/company-region";
@@ -532,6 +533,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
   const fileCount = Number(files?.files) || 0;
   const fileBytes = Number(files?.bytes) || 0;
   const big = plan.objects.length > MOVE_LIMITS.objects || plan.objectBytes > MOVE_LIMITS.objectBytes || fileCount > MOVE_LIMITS.files;
+  const bigMoves = bigMovesOn(c.env, [c.from.id, c.to.id]);
   let background = big || inGroup;
   if (!background && !MOVE_LIMITS.inOneCall && !also && !c.numbers) {
     const refused = await src("jobCheck", { name }).catch((e: unknown) => ({ error: String((e as Error)?.message || e) }));
@@ -539,8 +541,8 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
   }
   if (big || inGroup) {
     const size = `${(plan.objectBytes / 1048576).toFixed(0)} MB in ${plan.objects.length} Durable Object${plan.objects.length === 1 ? "" : "s"}${fileCount ? `, ${fileCount} files (${(fileBytes / 1048576).toFixed(0)} MB)` : ""}`;
-    if (plan.objects.length > MOVE_LIMITS.jobObjects || plan.objectBytes > MOVE_LIMITS.jobBytes || fileCount > MOVE_LIMITS.jobFiles || fileBytes > MOVE_LIMITS.jobFileBytes) {
-      const L = MOVE_LIMITS;
+    const L = { ...MOVE_LIMITS, ...(bigMoves ? MOVE_LIMITS.big : {}) };
+    if (plan.objects.length > L.jobObjects || plan.objectBytes > L.jobBytes || fileCount > L.jobFiles || fileBytes > L.jobFileBytes) {
       return {
         ok: false,
         what,
@@ -607,6 +609,8 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
   const payText = pay ? paymentsMoveText(pay) : null;
   // Without it: the source's own account stays (said, with the way to take it along)
   const ownStripe = plan.payments && !same && !pay ? !!(await getAccount(c.env.DB, c.from.id, "live").catch(() => null)) : false;
+  // ... and so do its sales on the founder's own account (stripe-owner.ts)
+  const soldThere = !same && !pay && !inGroup ? await isSharing(c.env.DB, c.from.id).catch(() => false) : false;
 
   // What moves and what stays, in words
   const regs = domains?.hostnames.length
@@ -651,6 +655,9 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
           `Payments run on ${c.to.slug}'s Stripe account from now on (setupPayments there if it has none); what its apps may ask of live Stripe is allowed again there (decideApproval).${ownStripe ? ` ${c.from.slug}'s own live Stripe account stays there: withPayments: true takes it along instead.` : ""}`
         ]
       : []),
+    ...(soldThere
+      ? [`What ${c.from.slug} sold on the founder's own Stripe account (subscriptions, payment links) stays ${c.from.slug}'s: Stripe's events for it don't reach ${c.to.slug}. With withPayments: true they do${plan.payments ? "" : ` (with the last app of ${c.from.slug} that takes payments)`}.`]
+      : []),
     ...(payText?.after ?? []),
     ...(plan.email && !same ? [`Its email goes out with ${c.to.slug}'s email setup.`] : [])
   ];
@@ -661,7 +668,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
           dataMB: Math.round(plan.objectBytes / 104857.6) / 10,
           files: fileCount,
           filesMB: Math.round(fileBytes / 104857.6) / 10,
-          minutes: moveJobEstimate({ objects: plan.objects.length, bytes: plan.objectBytes, files: fileCount }),
+          minutes: moveJobEstimate({ objects: plan.objects.length, bytes: plan.objectBytes, files: fileCount, fileBytes }),
           how: `It copies in the background while ${name} keeps serving from ${c.from.slug} (deploys wait until it is done); read-only only for the last check before the switch.`
         }
       }
@@ -701,6 +708,8 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
       off: plan.off,
       secrets: plan.secrets,
       moves,
+      fileBytes,
+      ...(bigMoves ? { big: true } : {}),
       stays,
       after
     };
@@ -746,6 +755,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
   let began = false;
   let held = false;
   let frozenAt = 0;
+  let enabledAt = 0;
   let signupsAfter = 0;
   const abort = async (why: string) => {
     if (began) await dst("inAbort", { name: there, incarnation, documents: added.documents, secrets: added.secrets, files: true }).catch((e: unknown) => console.error("move abort failed", String(e).slice(0, 200)));
@@ -753,12 +763,13 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
     return { ok: false, what, answer: fail(`Not moved: ${why} ${c.from.slug}'s ${name} is as it was${frozenAt ? " (writes work again)" : ""}, and nothing of it is left in ${c.to.slug}.`) };
   };
   /** Every page of the files (R2) copied here; a cut-short copy throws */
-  const copyFiles = async (onlyChanged: boolean) => {
+  const copyFiles = async (onlyChanged: boolean, whose: { before?: string } = {}) => {
     let n = 0;
     let cur: string | null = null;
     for (let i = 0; ; i++) {
       if (i >= 5000) throw new Error(`${name} has more files than a move copies (500,000). Write to support to move it.`);
-      const p = await dst("filesPage", { from: c.from.id, fromApp: name, fromFolder: plan.folder, name: there, cursor: cur, onlyChanged });
+      const page = () => dst("filesPage", { from: c.from.id, fromApp: name, fromFolder: plan.folder, name: there, cursor: cur, onlyChanged, ...whose });
+      const p = await (whose.before ? again(page) : page());
       if (isErr(p)) throw new Error(p.error);
       n += p.copied;
       cur = p.cursor;
@@ -831,8 +842,15 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
     }
     // What was written to its files meanwhile (writes through env.FILES don't freeze)
     await copyFiles(true);
+    // ... and what it deleted since the first pass
+    for (let cur: string | null = null; ; ) {
+      const p: any = await dst("filesPrune", { from: c.from.id, fromApp: name, name: there, cursor: cur, limit: 100, into: incarnation });
+      if (isErr(p)) return abort(p.error);
+      if (!(cur = p.cursor || null)) break;
+    }
     const [have, want] = await Promise.all([dst("filesSize", { name: there }), src("filesSize", { name })]);
     if (!isErr(have) && !isErr(want) && have.files < want.files) return abort(`its files didn't all copy (${have.files} of ${want.files}).`);
+    enabledAt = Date.now();
     const en = await dst("inEnable", { name: there, off: plan.off, from: c.from.id, fromApp: name, source: plan.incarnation });
     if (isErr(en)) return abort(en.error);
   } catch (e) {
@@ -949,11 +967,26 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
     }
   }
   // A last pass over the files: what the old copy wrote until it stopped
+  let allThere = false;
   try {
-    await copyFiles(true);
+    await copyFiles(true, { before: new Date(enabledAt).toISOString() });
+    allThere = true;
   } catch (e) {
     console.error("move: last files pass", String(e).slice(0, 200));
     warnings.push(`Files the old copy wrote in its last seconds may not be here: they are with the old copy in ${c.from.slug} (its trash) for ${TRASH_DAYS} days.`);
+  }
+  // ... and what it deleted since the prune (only with every file it wrote
+  // there: one it renamed is under one of its names)
+  try {
+    if (!allThere) throw new Error("the last files pass failed");
+    for (let cur: string | null = null; ; ) {
+      const p = await pruneAfterPage(dst, src, { from: c.from.id, fromApp: name, name: there, before: new Date(enabledAt).toISOString(), into: incarnation }, String(fin.trashId), cur);
+      if (isErr(p)) throw new Error(p.error);
+      if (!(cur = p.cursor)) break;
+    }
+  } catch (e) {
+    console.error("move: files deleted meanwhile not looked up", String(e).slice(0, 200));
+    warnings.push(FILES_GONE_WARNING);
   }
   return {
     ok: true,
@@ -1101,6 +1134,37 @@ async function groupCall(c: Ctx, statusOnly = false): Promise<McpCallAnswer | nu
   });
 }
 
+/** kind "payments" from a company whose apps moved before (none left that
+ *  takes payments): what it sold on the founder's own account follows them,
+ *  at once; nothing is copied. */
+async function moveSales(c: Ctx, pay: PaymentsMovePlan): Promise<{ ok: boolean; answer: McpCallAnswer; what: string }> {
+  const what = "its sales on the founder's Stripe account";
+  const text = paymentsMoveText(pay);
+  const head = { kind: "payments", from: c.from.slug, to: c.to.slug, ...paymentsField(pay), moves: [text.moves], ...(text.stays.length ? { stays: text.stays } : {}), after: text.after };
+  if (c.dryRun) return { ok: true, what, answer: answer({ dryRun: true, ...head, next: "Call again without dryRun to move it: at once, nothing is copied." }) };
+  const at = new Date();
+  const r = await paymentsSwitch(c.env, pay, at.toISOString()).go();
+  if (!r.ok) return { ok: false, what, answer: fail(`Not moved: ${r.error}.`) };
+  const warnings: string[] = [];
+  // (events of the last days that no app got: asked again, in the new company)
+  await movePaymentsHistory(c.env, pay, new Date(at.getTime() - 7 * 86400_000).toISOString()).catch((e: unknown) => {
+    console.error("move: sales history not moved", String(e).slice(0, 200));
+    warnings.push(`They reach ${c.to.slug} from now on, but past events and revenue are still listed under ${c.from.slug}: write to support before deleting it.`);
+  });
+  const modes = pay.accounts.map((x) => x.mode);
+  await stepsOf(c.env, c.from.id)("stripeMoved", { modes, gone: true }).catch((e: unknown) => console.error("move: old keys not forgotten", String(e).slice(0, 200)));
+  // The apps there: their live keys and signing secrets now, before Stripe's next event
+  const dst = stepsOf(c.env, c.to.id);
+  const there = await dst("stripeApps").catch(() => null);
+  for (const name of (isErr(there) ? [] : (there?.apps ?? [])) as string[]) {
+    const ready = await dst("stripeMoved", { modes, name }).catch((e: unknown) => ({ error: String(e) }));
+    const missing = isErr(ready) ? [ready.error] : ((ready?.errors ?? []) as string[]);
+    if (missing.length) warnings.push(`${name}'s payment keys in ${c.to.slug} aren't made yet (${missing.join("; ").slice(0, 200)}): its next request makes them.`);
+  }
+  await retagAccounts(c.env, pay);
+  return { ok: true, what, answer: answer({ moved: true, ...head, ...(warnings.length ? { warnings } : {}) }) };
+}
+
 /** kind "payments": the company's own Stripe account (test and live) with
  *  every app that uses it, their own domains too. Each is a background
  *  move; they are read-only and switch together, in one step with the
@@ -1113,6 +1177,11 @@ async function movePaymentsKind(c: Ctx): Promise<{ ok: boolean; answer: McpCallA
   const users = await src("stripeApps");
   if (isErr(users)) return no(users.error);
   const names = [...new Set([...(users.apps as string[]), ...(users.links as string[])])].sort();
+  if (!names.length) {
+    const sales = await planPaymentsMove(c.env, { from: c.from, to: c.to, owner: c.state.grant.user_id, apps: [], staying: [], linksStaying: [], uses: true });
+    if (!isErr(sales) && sales.accounts.some((x) => x.founders)) return await moveSales(c, sales);
+    if (isErr(sales) && (await isSharing(c.env.DB, c.from.id).catch(() => false))) return no(sales.error);
+  }
   if (!names.length) return no(`No app in ${c.from.slug} uses its Stripe account: move any app with withPayments: true to take the account along.`);
   if (names.length > MAX_TOGETHER) return no(`${names.length} apps use ${c.from.slug}'s Stripe account; at most ${MAX_TOGETHER} move together. Write to support.`);
   const pay = await planPaymentsMove(c.env, { from: c.from, to: c.to, owner: c.state.grant.user_id, apps: names.map((n) => ({ app: n, as: n })), staying: [], linksStaying: [], uses: true });

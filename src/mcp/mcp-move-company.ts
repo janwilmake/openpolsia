@@ -55,6 +55,7 @@ import { findCompany, notFound, type McpCompany } from "./mcp-account";
 import { companyDo } from "../platform/company-region";
 import { lockCompany, type CompanyLock } from "../platform/company-lock";
 import { getAccount } from "../capabilities/payments/stripe-connect";
+import { sharedRead } from "../capabilities/payments/stripe-sharing";
 import { liveNumbers, phoneAccount } from "../capabilities/phone/phone";
 import { FILES_REPO } from "../capabilities/git/repos";
 import { setCompanyCap } from "../capabilities/payments/wallet";
@@ -189,8 +190,11 @@ async function planOf(c: Ctx, dry: boolean): Promise<{ error: string } | Record<
       [to.id, "test"]
     ].map(([id, mode]) => getAccount(env.DB, id, mode as "live" | "test").catch(() => null))
   );
-  const own = !!(ownLive || ownTest);
-  const theirs = !!(theirsLive || theirsTest);
+  // (what it sold on the founder's own account goes the same way, unless it moved)
+  const sells = !!(await sharedRead(() => env.DB.prepare(`SELECT 1 AS x FROM stripe_shared_company WHERE company_id = ? AND moved_to IS NULL`).bind(from.id).first(), null));
+  const own = !!(ownLive || ownTest) || sells;
+  // (with those, what stops it is its own dry run's answer)
+  const theirs = !!(theirsLive || theirsTest) && !sells;
   // Several apps use it: they move together with it (kind "payments")
   const together = own && !theirs && payingHere.length > 1 ? payingHere : [];
   const withPaymentsApp = own && !theirs && payingHere.length === 1 ? payingHere[0] : null;
@@ -205,7 +209,7 @@ async function planOf(c: Ctx, dry: boolean): Promise<{ error: string } | Record<
   for (const app of ordered.filter((n) => !together.includes(n))) {
     const hosts = (hostsOf.get(app) ?? []).map((hostname) => ({ hostname }));
     const args: Record<string, unknown> = { kind: "app", name: app, ...base, ...(hosts.length ? { withDomains: true } : {}), ...(app === withPaymentsApp ? { withPayments: true } : {}) };
-    const step: PlanStep = { args, what: `the app ${app}${hosts.length ? ` with ${hosts.map((h) => h.hostname).join(", ")}` : ""}${app === withPaymentsApp ? ` and ${from.slug}'s own Stripe account` : ""}` };
+    const step: PlanStep = { args, what: `the app ${app}${hosts.length ? ` with ${hosts.map((h) => h.hostname).join(", ")}` : ""}${app === withPaymentsApp ? ` and ${from.slug}'s ${ownLive || ownTest ? "own Stripe account" : "live sales"}` : ""}` };
     check(step, async () => {
       const r = await dryRun(args);
       if (r.error) (step.blockers ??= []).unshift(r.error);
@@ -218,7 +222,7 @@ async function planOf(c: Ctx, dry: boolean): Promise<{ error: string } | Record<
     const hosts = together.flatMap((n) => hostsOf.get(n) ?? []);
     const step: PlanStep = {
       args: { kind: "payments", name: from.slug, ...base },
-      what: `${from.slug}'s own Stripe account with the ${together.length} apps that use it (${together.join(", ")})${hosts.length ? ` and their domains (${hosts.join(", ")})` : ""}, all at once`
+      what: `${from.slug}'s ${ownLive || ownTest ? "own Stripe account" : "live sales"} with the ${together.length} apps that use it (${together.join(", ")})${hosts.length ? ` and their domains (${hosts.join(", ")})` : ""}, all at once`
     };
     check(step, async () => {
       const r = await dryRun(step.args);
@@ -237,6 +241,18 @@ async function planOf(c: Ctx, dry: boolean): Promise<{ error: string } | Record<
       if (d.error) (step.blockers ??= []).unshift(d.error);
       else if (d.d.background) step.background = d.d.background;
     });
+    steps.push(step);
+  }
+
+  // No app of it takes payments (they moved before, or the phone's does):
+  // what it sold on the founder's own account, on its own
+  if (sells && !payingHere.length) {
+    const step: PlanStep = { args: { kind: "payments", name: from.slug, ...base }, what: `what ${from.slug} sold on the founder's own Stripe account (subscriptions, payment links), so Stripe's events for it reach ${to.slug}` };
+    if (!phoneApp || !paying.has(phoneApp))
+      check(step, async () => {
+        const r = await dryRun(step.args);
+        if (r.error) (step.blockers ??= []).unshift(r.error);
+      });
     steps.push(step);
   }
 

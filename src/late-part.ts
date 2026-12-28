@@ -62,7 +62,7 @@ export { companyFunnelFacts, companySetupFacts } from "./platform/source-funnel"
 // The company log's and the one-time pass's work in the company's object (company-log.ts, context-pass.ts)
 export { addEntry, forgetLogPerson, logExport, pushMomentum } from "./platform/company-log";
 // Open Access (app-open-pages.ts): the 402, the pages under /.firmkit/, agents' top-ups, Stripe's events, the owner's overview
-export { openCreditLeft, openHooks, openOrdersLeft, openOverview, openPages, openStripeEvent, openWipe } from "./capabilities/hosting/app-open-pages";
+export { openCreditLeft, openHooks, openOrdersLeft, openOverview, openPages, openStripeEvent, openWipe, uncreditedTopUp } from "./capabilities/hosting/app-open-pages";
 export { passMaterial, passWrite, profilePath } from "./platform/context-pass";
 // The document "Business Profile" becomes FIRM.md, once per company (firm-md.ts)
 export { firmMdOnce } from "./platform/firm-md";
@@ -82,6 +82,8 @@ export { invoiceCharge } from "./capabilities/payments/invoice-charge";
 // Google Places for apps (app-places.ts: AppGateway asks for it) and the live home page's speed (promoteApp)
 export { handleAppPlacesApi, placesDeps } from "./capabilities/hosting/app-places-api";
 export { runPageSpeed } from "./capabilities/hosting/app-pagespeed";
+// A token to call in the browser, for the company's phone app (AppGateway asks for it)
+export { browserToken } from "./capabilities/phone/phone-browser";
 // One email for an app's email handler (apps.ts deliverEmail)
 export { deliverEmail } from "./capabilities/hosting/app-email-run";
 // Old app versions judged by the company's history (apps.ts readTrust)
@@ -94,3 +96,5 @@ export { indexedProvenance, provenanceIndexKey, writeProvenanceIndex } from "./c
 export { monthlyCardGone, setMainCard, settleCard } from "./capabilities/payments/main-card";
 // Could an AI take a call of the company's phone now? (AppGateway asks for it)
 export { aiReady } from "./capabilities/phone/phone-ai";
+// An event booked while its company's payments moved (stripe-connect.ts handleConnectWebhook)
+export { movedMeanwhile } from "./capabilities/payments/stripe-move";

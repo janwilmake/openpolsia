@@ -282,6 +282,16 @@ export class CompanyTrash {
     for (const r of [...this.sql.exec("SELECT id FROM trash")] as { id: string }[]) await this.purge(r.id);
   }
 
+  /** All that a deletion kept is still there: not being deleted for good or
+   *  put back, nor was that tried (a purge that failed half-way moved
+   *  purge_at) */
+  whole(id: string, now = Date.now()): boolean {
+    const row = trashRow(this.sql, id);
+    if (!row || busy.has(id)) return false;
+    const end = Date.parse(row.deleted_at) + TRASH_DAYS * 86400_000;
+    return now < end && Date.parse(row.purge_at) >= end - 1000;
+  }
+
   /** When the next purge is due (ms), or null. */
   nextPurgeAt(): number | null {
     const r = [...this.sql.exec("SELECT MIN(purge_at) AS at FROM trash")][0] as { at: string | null } | undefined;

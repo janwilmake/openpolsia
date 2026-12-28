@@ -40,13 +40,18 @@
 // founder's, a request for one of those objects by id still goes there
 // (oldObjectRoute); after someone joined, the founder changes them through
 // another of their companies still on that account, or Stripe support.
+//
+// Its payments move to another company of the founder with its apps
+// (stripe-move.ts): nothing changes at Stripe, the tags stay, and
+// stripe_shared_company.moved_to says whose they are (stripe-sharing.ts
+// nowOf). The old company sells nothing there any more.
 import { reserveDailyCap } from "../../platform/caps";
 import { accountSecretsFor } from "../../platform/secrets";
 import type { Env } from "../../platform/types";
 import { sendPlatformEmail } from "../email/mail";
 import { moneyText } from "./money";
 import { accountStatus, getAccount, platformCall, StripeApiError, type StripeAccountRow } from "./stripe-connect";
-import { isSharing, sharedRead } from "./stripe-sharing";
+import { isSharing, salesMovedTo, sharedRead, soldFor, soldNowBy } from "./stripe-sharing";
 import { companyDo } from "../../platform/company-region";
 export { sharedRead };
 
@@ -127,7 +132,7 @@ const ownWay = (own: StripeAccountRow | null, sharing: boolean): boolean =>
  *  invited or handed it, it
  *  isn't set up for a client, it has no rate of its own (Stripe takes the
  *  fee per account), and no live account of its own is in use. */
-const MAY_SHARE = `c.fee_bps IS NULL AND c.ai_access IS NULL
+export const MAY_SHARE = `c.fee_bps IS NULL AND c.ai_access IS NULL
   AND NOT EXISTS (SELECT 1 FROM company_member WHERE company_id = ?1)
   AND NOT EXISTS (SELECT 1 FROM company_invite WHERE company_id = ?1 AND (accepted_at IS NOT NULL OR (revoked_at IS NULL AND expires_at > ?2)))
   AND NOT EXISTS (SELECT 1 FROM company_transfer WHERE company_id = ?1 AND expires_at > ?2)
@@ -155,11 +160,13 @@ const OWN_RATE = "This company has a fee of its own now, which needs its own Str
  *  when it doesn't share yet: while it shares nobody can get in. */
 export async function sharedRoute(env: Pick<Env, "DB" | "SHARED_STRIPE">, companyId: string, alone: () => Promise<boolean>, now = Date.now()): Promise<SharedRoute | null> {
   const db = env.DB;
-  const [own, on] = await Promise.all([
+  const [own, row] = await Promise.all([
     getAccount(db, companyId, "live"),
-    sharedRead(() => db.prepare(`SELECT account_id FROM stripe_shared_company WHERE company_id = ? AND ended_at IS NULL`).bind(companyId).first<{ account_id: string }>(), null)
+    sharedRead(() => db.prepare(`SELECT account_id, ended_at, moved_to FROM stripe_shared_company WHERE company_id = ?`).bind(companyId).first<{ account_id: string; ended_at: string | null; moved_to: string | null }>(), null)
   ]);
-  if (ownWay(own, !!on)) return null;
+  const on = row && !row.ended_at ? row : null;
+  // Its sales there moved to another company: what it made there now would be that one's
+  if (ownWay(own, !!on) || row?.moved_to) return null;
   if (on) {
     const account = await ownerAccountById(db, on.account_id);
     if (!account) return null;
@@ -197,7 +204,7 @@ export async function startSharing(db: D1Database, o: { companyId: string; userI
        SELECT c.id, a.account_id, c.user_id, ?5, ?6 FROM "company" c JOIN stripe_owner_account a ON a.user_id = c.user_id
        WHERE c.id = ?1 AND c.user_id = ?3 AND a.account_id = ?4 AND a.charges_enabled = 1 AND ${MAY_SHARE}
        ON CONFLICT(company_id) DO UPDATE SET account_id = excluded.account_id, user_id = excluded.user_id, ended_at = NULL
-         WHERE stripe_shared_company.ended_at IS NOT NULL`
+         WHERE stripe_shared_company.ended_at IS NOT NULL AND stripe_shared_company.moved_to IS NULL`
     )
     .bind(o.companyId, now, o.userId, o.accountId, new Date(now).toISOString(), o.text ?? "first live write")
     .run();
@@ -565,8 +572,8 @@ export async function switchOff(env: Env, l: SharedLinkRow, now = Date.now()): P
 
 /** After a payment: an old link that sold its last one goes off, with the
  *  checkouts other customers still have open on it. */
-export async function closeSoldOut(env: Env, companyId: string, ref: string): Promise<void> {
-  const l = (await sharedLinks(env.DB, companyId)).find((x) => x.ref === ref);
+export async function closeSoldOut(env: Env, ref: string): Promise<void> {
+  const l = await env.DB.prepare(`SELECT l.*, ${SOLD} AS sold FROM stripe_shared_link l WHERE l.ref = ?`).bind(ref).first<SharedLinkRow>();
   if (l?.state === "on" && l.sold >= l.amount * l.max_sales) await switchOff(env, l);
 }
 
@@ -574,6 +581,9 @@ export async function closeSoldOut(env: Env, companyId: string, ref: string): Pr
  *  and it shares no more. Its payments stay the founder's, on their account
  *  (its row stays, ended: a later refund still finds whose it was). */
 export async function removeCompanySharing(env: Env, companyId: string): Promise<void> {
+  // (moved: its links sell for the other company, whatever the move left here)
+  const to = await salesMovedTo(env.DB, companyId);
+  if (to) await env.DB.prepare(`UPDATE stripe_shared_link SET company_id = ? WHERE company_id = ?`).bind(to, companyId).run();
   for (const l of await sharedLinks(env.DB, companyId)) if (l.state !== "off") await switchOff(env, l);
   await sharedRead(
     () =>
@@ -608,13 +618,16 @@ export async function sharedView(env: Env, sql: any, companyId: string): Promise
   const links = (await sharedLinks(env.DB, companyId)).map(linkView);
   const r = await sharedRoute(env, companyId, () => onlyItsOwner(env.DB, sql, companyId));
   if (!r) return links.length ? { sharing: false, text: "", links } : null;
+  // What companies sold whose sales moved here (stripe-move.ts): their ids stay on it at Stripe
+  const before = [...(await soldFor(env.DB, r.account.account_id, companyId))].filter((id) => id !== companyId);
+  const older = before.length ? `. What it took over in a move is its own too, but at Stripe those objects carry the old company's id: search metadata for ${before.join(", ")}` : "";
   const seller = `the founder's own Stripe account (sold by ${r.account.seller})`;
   const text = r.refused
     ? `stopped on ${seller}: ${r.refused}`
     : !r.account.charges_enabled
     ? `paused by Stripe on ${seller}: it may need details (${EXPRESS_LOGIN})`
     : r.sharing
-      ? `taking real payments through ${seller}, the whole Stripe API as if it were its own. Before someone joins it needs its own account (setupPayments with own); new payments go there once Stripe verified it, and what was sold stays on the founder's`
+      ? `taking real payments through ${seller}, the whole Stripe API as if it were its own. Before someone joins it needs its own account (setupPayments with own); new payments go there once Stripe verified it, and what was sold stays on the founder's${older}`
       : `ready, nothing to set up: live mode is ${seller}, the whole Stripe API as if it were its own, tagged per company. Not for a client's company: that needs setupPayments with for`;
   return { sharing: r.sharing, text, links };
 }
@@ -624,6 +637,8 @@ export async function sharedView(env: Env, sql: any, companyId: string): Promise
 const ID = /^[A-Za-z0-9_]{3,100}$/;
 export interface SharedEventCompany {
   company_id: string;
+  /** The company it is tagged with: company_id, or one whose sales moved there */
+  sold_by: string;
   ref: string;
   /** The account holder's company, still only theirs ('theirs'); handed
    *  over or someone else joined since ('former'); deleted ('gone') */
@@ -686,7 +701,8 @@ export async function oldObjectRoute(env: Env, companyId: string, ownAccount: st
   const row = await sharedRead(() => env.DB.prepare(`SELECT account_id FROM stripe_shared_company WHERE company_id = ?`).bind(companyId).first<{ account_id: string }>(), null);
   if (!row || row.account_id === ownAccount) return null;
   const o = await platformCall(env, "live", "GET", objectPath, undefined, { account: row.account_id }).catch(() => null);
-  if (!o || (await tagOf(env, row.account_id, o).catch(() => null))?.company !== companyId) return null;
+  const sold = o ? await tagOf(env, row.account_id, o).catch(() => null) : null;
+  if (!sold || (await soldNowBy(env.DB, row.account_id, sold.company)) !== companyId) return null;
   if (!(await stillTheirs(env.DB, row.account_id, companyId)))
     return { error: "This is on the founder's own Stripe account, where the company sold before it had its own, and someone else is in the company now: the founder changes it through the agent of any of their companies that still uses their own Stripe account (stripeWrite live), or Stripe support." };
   return { account: row.account_id };
@@ -703,12 +719,15 @@ export async function tagCheckoutCustomer(env: Env, account: string, companyId: 
   await platformCall(env, "live", "POST", `/v1/customers/${id}`, { metadata: { [TAG]: companyId } }, { account });
 }
 
-/** Whose a tagged company is now, for this account: only a company that
- *  shared through it (or had a link made there the old way) counts. */
-async function whoseIs(db: D1Database, accountId: string, companyId: string, ref: string): Promise<SharedEventCompany | null> {
+/** Whose a tagged company's sales are now (moved: the company they moved
+ *  to), for this account: only a company that shared through it (or had a
+ *  link made there the old way) counts. */
+async function whoseIs(db: D1Database, accountId: string, soldBy: string, ref: string): Promise<SharedEventCompany | null> {
+  const companyId = await soldNowBy(db, accountId, soldBy);
+  if (!companyId) return null;
   return db
     .prepare(
-      `SELECT ?2 AS company_id, ?3 AS ref,
+      `SELECT ?2 AS company_id, ?4 AS sold_by, ?3 AS ref,
          CASE WHEN c.id IS NULL THEN 'gone'
            WHEN c.user_id != a.user_id
              OR EXISTS (SELECT 1 FROM company_member WHERE company_id = ?2)
@@ -720,7 +739,7 @@ async function whoseIs(db: D1Database, accountId: string, companyId: string, ref
        WHERE a.account_id = ?1
          AND (EXISTS (SELECT 1 FROM stripe_shared_company WHERE company_id = ?2 AND account_id = ?1) OR EXISTS (SELECT 1 FROM stripe_shared_link WHERE company_id = ?2 AND account_id = ?1))`
     )
-    .bind(accountId, companyId, ref)
+    .bind(accountId, companyId, ref, soldBy)
     .first<SharedEventCompany>();
 }
 
@@ -745,7 +764,7 @@ export async function sharedEventCompany(env: Env, accountId: string, event: any
   if (!of) return null;
   await db
     .prepare(`INSERT INTO stripe_shared_charge (charge_id, payment_intent, company_id, account_id, ref, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(charge_id) DO NOTHING`)
-    .bind(chargeId, idOf(ch.payment_intent), of.company_id, accountId, of.ref, new Date().toISOString())
+    .bind(chargeId, idOf(ch.payment_intent), of.sold_by, accountId, of.ref, new Date().toISOString())
     .run();
   return of;
 }
@@ -770,7 +789,7 @@ export async function stillTheirs(db: D1Database, accountId: string, companyId: 
 /** For the monthly fee check (stripe-fee-rebates.ts) and stripeStatus'
  *  reading of payments: the founders' accounts a company sold through
  *  before `end` (unix seconds), and which payments there are its own: its
- *  tag, or placed as its own by an event. */
+ *  tag, or placed as its own by an event (those that moved to it too). */
 export async function sharedChargesOf(db: D1Database, companyId: string, end: number): Promise<{ account: string; its: (ch: any) => boolean }[]> {
   const before = new Date(end * 1000).toISOString();
   const rows = await sharedRead(
@@ -788,10 +807,12 @@ export async function sharedChargesOf(db: D1Database, companyId: string, end: nu
   );
   const out: { account: string; its: (ch: any) => boolean }[] = [];
   for (const account of new Set(rows.map((r) => r.account_id))) {
+    const sold = await soldFor(db, account, companyId);
+    if (!sold.size) continue;
     const placed = new Set(
-      ((await db.prepare(`SELECT charge_id FROM stripe_shared_charge WHERE company_id = ? AND account_id = ?`).bind(companyId, account).all<{ charge_id: string }>()).results || []).map((r) => r.charge_id)
+      ((await db.prepare(`SELECT charge_id FROM stripe_shared_charge WHERE company_id IN (SELECT value FROM json_each(?)) AND account_id = ?`).bind(JSON.stringify([...sold]), account).all<{ charge_id: string }>()).results || []).map((r) => r.charge_id)
     );
-    out.push({ account, its: (ch: any) => tagIn(ch?.metadata) === companyId || placed.has(ch?.id) });
+    out.push({ account, its: (ch: any) => sold.has(tagIn(ch?.metadata) ?? "") || placed.has(ch?.id) });
   }
   return out;
 }

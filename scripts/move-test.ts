@@ -112,7 +112,7 @@ main.exec(`
 `);
 for (const m of [
   "0008_usage_metrics", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0041_mcp_secret_link", "0042_mcp_sessions", "0022_files", "0027_stripe_connect",
-  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0146_app_user_domains", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding", "0065_domain_sales", "0093_domain_import", "0096_company_repo", "0106_company_app", "0107_dashboard_links", "0110_domain_hostnames", "0112_company_traffic", "0113_mcp_call_company", "0120_file_total", "0150_company_documents", "0072_members", "0073_client_name", "0115_stripe_owner_account", "0070_company_identity", "0068_user_country"
+  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0146_app_user_domains", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding", "0065_domain_sales", "0093_domain_import", "0096_company_repo", "0106_company_app", "0107_dashboard_links", "0110_domain_hostnames", "0112_company_traffic", "0113_mcp_call_company", "0120_file_total", "0150_company_documents", "0072_members", "0073_client_name", "0115_stripe_owner_account", "0213_stripe_shared_moved", "0070_company_identity", "0068_user_country"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -206,6 +206,9 @@ const page = async (path: string, cookie = founder) => {
 };
 // What "/" serves: public/mcp.html with its shared parts (pages/landing.ts)
 const mcpHtml = withMicrosoft(landingHTML(readFileSync(join(ROOT, "public/mcp.html"), "utf8")), false);
+// firmkit.ai's: the same and one line in the footer, who runs it (landing.ts runBy)
+const firmkitHtml = withMicrosoft(landingHTML(readFileSync(join(ROOT, "public/mcp.html"), "utf8"), undefined, undefined, BRANDS.firmkit), false);
+assert.equal(firmkitHtml.replace(/\n    <p class="sf-by"[^\n]*<\/p>/, ""), mcpHtml);
 /** A page without its addresses for search engines, which name openpolsia.com
  *  on every host (site-seo.ts SEO_HOME): the canonical and hreflang links,
  *  og:url, JSON-LD urls. Any other mention of OpenPolsia is left in. */
@@ -1776,7 +1779,7 @@ await test("Firmkit: firmkit.ai serves the landing page in Firmkit (the same log
     const html = await res.text();
     // brandText's page, but for its addresses for search engines: on openpolsia.com (site-seo.ts)
     const seoBack = (h: string) => h.replace(/(<link rel="(?:canonical|alternate)"[^>]*href="|<meta property="og:url" content=")https:\/\/firmkit\.ai/g, "$1https://openpolsia.com");
-    assert.equal(html, seoBack(brandText(mcpHtml, BRANDS.firmkit)), path);
+    assert.equal(html, seoBack(brandText(firmkitHtml, BRANDS.firmkit)), path);
     assert.doesNotMatch(withoutSeoTags(html), /Open ?Polsia|Open%20Polsia|openpolsia\.com/, path);
     assert.match(html, /<title>[^<]*Firmkit[^<]*<\/title>/);
     assert.ok(html.includes('<link rel="canonical" href="https://openpolsia.com/" />'));
