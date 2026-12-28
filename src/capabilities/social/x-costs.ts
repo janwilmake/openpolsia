@@ -23,7 +23,10 @@
 // - No read starts a recharge: only credit that is there. What it uses does
 //   bring the next recharge closer, as all use does (the pages say so).
 // - Carried by us: the look at a newly connected account, whether it has X
-//   Premium (a long text or a video), deleting, the authors X adds to a read.
+//   Premium (a long text or a video), deleting, and the author X adds to a
+//   mention and to the post a card quotes or answers: X bills that profile
+//   at $0.010 since 22 Nov 2026 (docs/social-apps/x.md); whether the company
+//   pays it is Jan's to decide.
 import { capDay, freeKey, releaseDailyAmount, reserveDailyAmount, reserveDailyLimit } from "../../platform/caps";
 import type { Env } from "../../platform/types";
 import { chargeWallet, money, walletNumbers } from "../payments/wallet";

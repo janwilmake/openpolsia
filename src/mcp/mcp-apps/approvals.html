@@ -219,16 +219,60 @@
     var s = r && r.structuredContent;
     keepStored(r);
     if (r && r.isError && namesNone(r.content && r.content[0] && r.content[0].text)) { error = ASK_ONE; cards = []; render(); return; }
-    if (s && Array.isArray(s.cards)) { cards = s.cards; at = 0; posted = null; render(); }
+    if (s && Array.isArray(s.cards)) { cards = s.cards; at = 0; posted = null; render(); watch(); }
     else load();
   }
   function load() {
     return callTool("listApprovals", {}).then(function (r) {
       keepStored(r);
       cards = (r.structuredContent && r.structuredContent.cards) || [];
-      at = 0; render();
+      at = 0; render(); watch();
     }).catch(function (e) { error = e && e.message || "Couldn't load the cards."; cards = cards || []; render(); });
   }
+  // The cards as they are now, after a page the founder went to (away) or an
+  // error: one decided meanwhile goes away with its buttons, except when it
+  // holds words not saved yet (gone: only those, to copy). Nothing moves
+  // while they type or a call runs. One being carried out is looked at
+  // again every 5 seconds, for 2 minutes at most.
+  var away = false, reading = false, looks = 0, timer = 0;
+  function running() { return (cards || []).some(function (c) { return c.status === "sending" && !c.gone; }); }
+  function watch() {
+    if (timer || !running() || looks >= 24) return;
+    timer = setTimeout(function () { timer = 0; looks++; refresh(true).then(function () { if (looks >= 24 && !editing) render(); watch(); }); }, 5000);
+  }
+  function unsaved(c) { return texts[c.id] != null || !!(answers[c.id] && answers[c.id].trim()); }
+  // quiet: nothing is drawn again when the card in front is as it was
+  function refresh(quiet) {
+    return callTool("listApprovals", {}).then(function (r) {
+      var now = r.structuredContent && r.structuredContent.cards;
+      if (busy || !Array.isArray(now)) return;
+      keepStored(r);
+      function find(c) { return now.findIndex(function (n) { return n.id === c.id; }); }
+      var c = current(), i = c ? find(c) : -1;
+      if (c && i < 0) {
+        away = false;
+        note = error ? { text: error } : null; error = null; confirmUntil = 0; rejectUntil = 0;
+        if (!unsaved(c)) editing = false;
+      }
+      // ("Posting…" says it)
+      else if (c && now[i].status === "sending") { error = null; say(""); }
+      var same = quiet && i >= 0 && now[i].status === c.status && now.length === cards.length;
+      cards = now.concat(cards.filter(function (o) { return find(o) < 0 && unsaved(o) && (o.gone = true); }));
+      at = c ? Math.max(cards.findIndex(function (n) { return n.id === c.id; }), 0) : 0;
+      // The box they type in stays as it is
+      var on = document.activeElement;
+      if (!same && (i < 0 || !(editing || on && on.tagName === "TEXTAREA"))) render();
+      watch();
+    }).catch(function () {});
+  }
+  function back() {
+    if (!(away || running()) || reading || busy || editing || document.visibilityState === "hidden") return;
+    // (still away while the card waits: the host's own "open this link?" gives the focus back too)
+    reading = true; looks = 0;
+    refresh().then(function () { reading = false; });
+  }
+  window.addEventListener("focus", back);
+  window.addEventListener("visibilitychange", back, true);
   function current() { return cards && cards.length ? cards[at % cards.length] : null; }
   // The model learns which cards were decided (ids and kinds only: no text
   // from the cards), and a decision's follow-up, which is for it to do
@@ -489,10 +533,15 @@
     // A post's failure: said once, above the buttons (Post becomes Retry)
     var failed = c.post ? error || c.error : null;
     if (failed) card.appendChild(el("div", "err", failed));
-    if (c.status === "sending") {
+    if (c.gone) {
+      card.appendChild(el("div", "err", "This card isn't waiting any more, and these words may not be in it: copy them if you need them."));
+      var off = el("div", "btns");
+      off.appendChild(button("Close", "go", function () { cards.splice(at % cards.length, 1); at = 0; delete texts[c.id]; delete answers[c.id]; reset(); note = null; render(); }));
+      card.appendChild(off);
+    } else if (c.status === "sending") {
       var w = el("div", "working");
-      w.appendChild(el("span", "spin"));
-      w.appendChild(document.createTextNode(c.post ? "Posting…" : "Being sent or run now…"));
+      if (looks < 24) w.appendChild(el("span", "spin"));
+      w.appendChild(document.createTextNode(looks >= 24 ? "This takes longer than usual. Look again in a few minutes." : c.post ? "Posting…" : "Being sent or run now…"));
       card.appendChild(w);
     } else {
       var btns = el("div", "btns");
@@ -544,7 +593,7 @@
   function noteNode() {
     var n = el("div", "note");
     n.appendChild(document.createTextNode(note.text));
-    if (note.url) { n.appendChild(document.createTextNode(" ")); n.appendChild(button("Open", "small", function () { openLink(note.url); })); }
+    if (note.url) { n.appendChild(document.createTextNode(" ")); n.appendChild(button("Open", "small", function () { away = true; openLink(note.url); })); }
     return n;
   }
   function reset() { editing = false; confirmUntil = 0; rejectUntil = 0; error = null; }
@@ -574,7 +623,7 @@
       try { url = JSON.parse(r.content[0].text).url || ""; } catch (e) {}
       busy = null;
       note = { text: "A one-time link to paste " + c.secretName + " (15 minutes). The card closes once the key is saved.", url: url };
-      if (url) openLink(url);
+      if (url) { away = true; openLink(url); }
       render();
     }).catch(function (e) { busy = null; error = e && e.message || "That didn't work."; render(); });
   }
@@ -601,8 +650,10 @@
       // A live Stripe request: only the founder's click on openpolsia.com sends it; the card stays
       if (s.approvalUrl) {
         confirmUntil = 0;
+        // Its new text is saved on the card
+        if (args.text != null) { stored[c.id] = args.text; delete texts[c.id]; editing = false; }
         note = { text: "Confirm it on openpolsia.com (one use, " + (s.expiresInMinutes >= 120 ? Math.round(s.expiresInMinutes / 60) + " hours" : (s.expiresInMinutes || 15) + " minutes") + "):", url: s.approvalUrl };
-        openLink(s.approvalUrl);
+        away = true; openLink(s.approvalUrl);
         render();
         return;
       }
@@ -633,12 +684,13 @@
     }).catch(function (e) {
       busy = null; confirmUntil = 0; error = e && e.message || "That didn't work."; render();
       say(error);
+      refresh();
     });
   }
 
   // ---------- Swipe: right approves, left rejects ----------
   function swipe(card, c) {
-    if (c.status === "sending") return;
+    if (c.gone || c.status === "sending") return;
     var x0 = null, y0 = 0, dx = 0, id = null;
     var yes = card.querySelector(".hint.yes"), no = card.querySelector(".hint.no");
     card.addEventListener("pointerdown", function (e) {
