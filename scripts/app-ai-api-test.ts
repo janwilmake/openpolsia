@@ -135,6 +135,7 @@ function platform(o: { frontier?: (url: string, body: any, init: RequestInit) =>
       }
     },
     gateway: { gatewayId: "gw", accountId: "acc", token: "gateway-token" },
+    region: async () => null,
     fetch: (async (url: string, init: RequestInit) => {
       if (String(url).includes("/logs/")) return Response.json({ result: { cost: o.gatewayUsd } });
       const body = JSON.parse(String(init.body));

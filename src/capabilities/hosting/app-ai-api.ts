@@ -33,7 +33,7 @@
 // (pumpStream). Nothing of a prompt or an answer is logged.
 
 import type { Env } from "../../platform/types";
-import { AI_DEFAULT_MAX_TOKENS, AI_HOLD_USD, AI_MAX_INPUT_CHARS, AI_MAX_TOKENS, AiError, NEURON_USD, aiDeps, checkWorkersText, estimateTokens, holdNeurons, logAiFailure, modelRefusal, readAll, reserveAi, runWorkersAi, usableModel, workersAiError, type AiDeps, type AppAIProps } from "./app-ai";
+import { AI_DEFAULT_MAX_TOKENS, AI_HOLD_USD, AI_MAX_INPUT_CHARS, AI_MAX_TOKENS, AiError, NEURON_USD, aiDeps, checkWorkersText, estimateTokens, holdNeurons, logAiFailure, modelRefusal, readAll, reserveAi, runWorkersAi, modelsHere, usableModel, workersAiError, type AiDeps, type AppAIProps, type UsableModel } from "./app-ai";
 import { AI_ALIASES, type AiModelInfo } from "./app-ai-catalog";
 import { UNIFIED_BILLING_FEE, errorMessage, gatewayCrossCheck, openGateway, upstreamError } from "./app-ai-gateway";
 import { textMostUsd, tokenPrices, tokensUsd } from "./app-ai-price";
@@ -73,7 +73,8 @@ export function isAppAiRequest(request: Request): boolean {
 
 // ---------- models ----------
 
-/** The catalog's text models this app can call now. */
+/** The catalog's text models, by which a name is found (an EU company
+ *  may be refused one of them: usableModel says which to use instead). */
 async function textModels(deps: AiDeps): Promise<string[]> {
   const out: string[] = [];
   for (const m of (await deps.catalog()).values()) if (m.kind === "text" && (m.via === "gateway" || deps.ai) && !modelRefusal(m, !!deps.gateway, deps.now?.())) out.push(m.id);
@@ -119,7 +120,7 @@ export function tokenNeurons(m: AiModelInfo, use: TokenUse): number | null {
 }
 
 /** One checked call: held at the most it can cost, run, and billed what it used. */
-export async function runWire(deps: AiDeps, caller: { companyId: string; tier: AppAIProps["tier"]; app?: string }, m: AiModelInfo, call: WireCall, shape: WireShape): Promise<WireAnswer> {
+export async function runWire(deps: AiDeps, caller: { companyId: string; tier: AppAIProps["tier"]; app?: string }, m: UsableModel, call: WireCall, shape: WireShape): Promise<WireAnswer> {
   const model = m.id;
   const provider = providerOf(m);
   const doFetch: typeof fetch = deps.fetch || ((...a) => fetch(...a));
@@ -145,7 +146,7 @@ export async function runWire(deps: AiDeps, caller: { companyId: string; tier: A
         throw workersAiError(model, e);
       }
     } else {
-      const res = await openGateway(deps.gateway!, doFetch, provider === "anthropic" ? "messages" : "chat/completions", { model, ...call.body }, { companyId: caller.companyId, app: caller.app || "" }, abort.signal).catch(() => {
+      const res = await openGateway(m.gateway!, doFetch, provider === "anthropic" ? "messages" : "chat/completions", { model, ...call.body }, { companyId: caller.companyId, app: caller.app || "" }, abort.signal).catch(() => {
         logAiFailure(caller, model, "");
         throw upstreamError(model, 0, "");
       });
@@ -173,7 +174,7 @@ export async function runWire(deps: AiDeps, caller: { companyId: string; tier: A
     if (billed === null && whole && provider === "workers-ai" && !m.price) await deps.unmetered?.(model, caller.companyId);
     await held.settle(billed);
     if (provider !== "workers-ai" && logId && billed !== null) {
-      const check = gatewayCrossCheck(deps.gateway!, doFetch, logId, billed, deps.wait || ((ms) => new Promise((r) => setTimeout(r, ms))), { model, company: caller.companyId }).catch(() => {});
+      const check = gatewayCrossCheck(m.gateway!, doFetch, logId, billed, deps.wait || ((ms) => new Promise((r) => setTimeout(r, ms))), { model, company: caller.companyId }).catch(() => {});
       if (deps.waitUntil) deps.waitUntil(check);
       else await check;
     }
@@ -245,7 +246,7 @@ function wholeChat(model: string, out: Obj): Obj {
 /** A text model's call from env.AI.run through here (a gateway model's,
  *  or a stream): a stream of server-sent events in Workers AI's shape, or
  *  { response, tool_calls, choices, usage, model }. */
-export async function runWireInputs(deps: AiDeps, caller: { companyId: string; tier: AppAIProps["tier"]; app?: string }, m: AiModelInfo, inputs: Obj): Promise<unknown> {
+export async function runWireInputs(deps: AiDeps, caller: { companyId: string; tier: AppAIProps["tier"]; app?: string }, m: UsableModel, inputs: Obj): Promise<unknown> {
   let call: WireCall | { error: string };
   const gateway = m.via === "gateway";
   if (gateway) {
@@ -292,10 +293,12 @@ export async function handleAppAiApi(request: Request, env: Env, p: AppAIProps, 
   try {
     const models = (await textModels(deps)).filter((m) => !claude || m.startsWith("anthropic/"));
     if (request.method === "GET" && path === "/v1/models") {
+      const here = new Set((await modelsHere(deps)).map((m) => m.id));
+      const listed = models.filter((m) => here.has(m));
       return Response.json(
         claude
-          ? { data: models.map((id) => ({ type: "model", id, display_name: id, created_at: "2026-01-01T00:00:00Z" })), has_more: false, first_id: models[0] ?? null, last_id: models[models.length - 1] ?? null }
-          : { object: "list", data: models.map((id) => ({ id, object: "model", created: 0, owned_by: id.split("/")[id.startsWith("@") ? 1 : 0] })) }
+          ? { data: listed.map((id) => ({ type: "model", id, display_name: id, created_at: "2026-01-01T00:00:00Z" })), has_more: false, first_id: listed[0] ?? null, last_id: listed[listed.length - 1] ?? null }
+          : { object: "list", data: listed.map((id) => ({ id, object: "model", created: 0, owned_by: id.split("/")[id.startsWith("@") ? 1 : 0] })) }
       );
     }
     const format: WireFormat | "responses" | null = request.method !== "POST" ? null : path === "/v1/messages" ? "messages" : claude ? null : path === "/v1/chat/completions" ? "chat" : path === "/v1/responses" ? "responses" : null;

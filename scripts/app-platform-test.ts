@@ -105,6 +105,7 @@ function platform(o: { cf?: (model: string, inputs: any) => unknown; gateway?: (
     ai: { run: async (model: string, inputs: any, opts?: any) => (sent.push({ url: "binding", body: { model, inputs, opts }, headers: {} }), o.cf!(model, inputs)) },
     db: o.db ?? fake.d1,
     catalog: async () => catalog,
+    region: async () => null,
     meter: () => assert.fail("held in the budget, not metered"),
     budget: { hold: async (id, n) => (held.set(id, n), holds.push(n), null), settle: async (id, n) => void (held.delete(id) && settled.push(n)) },
     ...(o.noGateway ? {} : { gateway: { gatewayId: "gw", accountId: "acc", token: "tok" } }),

@@ -134,6 +134,7 @@
         "RECONCILE_ENFORCE": "true",
         "RESEND_DOMAIN_LIMIT": "110",
         "AI_GATEWAY_ID": "firmkit-apps",
+        "AI_GATEWAY_ZDR_ID": "firmkit-apps-zdr",
         "AI_GATEWAY_ACCOUNT_ID": "411eaaa6d6ab4e529d3cc06b48626331",
         "CF_REGISTRAR_ACCOUNT_ID": "411eaaa6d6ab4e529d3cc06b48626331",
         "CF_REALTIME_ACCOUNT_ID": "080fd9e0587416d2fa30ed1f527e2323",

@@ -23,6 +23,14 @@
 //   response header carries it); none in time: the catalog price for its
 //   inputs (app-ai.ts).
 // The log is kept without prompts or answers (NO_BODIES).
+//
+// A second gateway in the same account, AI_GATEWAY_ZDR_ID, has the setting
+// "zdr" on: Cloudflare then uses only the makers' endpoints that keep
+// nothing (https://developers.cloudflare.com/ai-gateway/features/unified-billing/#zero-data-retention-zdr).
+// EU companies' calls go only there (app-ai.ts usableModel, app-ai-zdr.ts),
+// after its settings were read (zdrProblem). A setting of the gateway, not
+// of the call: Cloudflare says that catalog models, which these are, don't
+// read the per-call header. research/ai-zdr.md
 
 import { AiError, NEURON_USD, failureText } from "./app-ai";
 
@@ -35,11 +43,54 @@ export interface GatewayConfig {
   gatewayId: string;
   accountId: string;
   token: string;
+  /** The gateway with "zdr" on (AI_GATEWAY_ZDR_ID) */
+  zdr?: true;
 }
 
 export function gatewayConfig(env: { AI_GATEWAY_ID?: string; AI_GATEWAY_ACCOUNT_ID?: string; AI_GATEWAY_TOKEN?: string }): GatewayConfig | undefined {
   const [gatewayId, accountId, token] = [env.AI_GATEWAY_ID, env.AI_GATEWAY_ACCOUNT_ID, env.AI_GATEWAY_TOKEN].map((v) => String(v || "").trim());
   return gatewayId && accountId && token ? { gatewayId, accountId, token } : undefined;
+}
+
+/** The gateway of EU companies' calls, or undefined: those are refused. */
+export function zdrGatewayConfig(env: { AI_GATEWAY_ZDR_ID?: string; AI_GATEWAY_ACCOUNT_ID?: string; AI_GATEWAY_TOKEN?: string }): GatewayConfig | undefined {
+  const cfg = gatewayConfig({ ...env, AI_GATEWAY_ID: env.AI_GATEWAY_ZDR_ID });
+  return cfg && { ...cfg, zdr: true };
+}
+
+/** What in a gateway's settings would let something be kept, or null. */
+export function keptBy(s: Record<string, unknown> | null | undefined): string | null {
+  if (!s || s.zdr !== true) return "zdr is off";
+  if (s.cache_ttl) return "caching is on";
+  if (s.logpush === true) return "logpush is on";
+  if (Array.isArray(s.otel) && s.otel.length) return "traces are exported";
+  // Another provider than the maker (Claude at Google or AWS) is another sub-processor
+  if (s.multiprovider_enabled === true) return "multi-provider routing is on";
+  return null;
+}
+
+/** How long a worker goes by the settings it read */
+export const ZDR_SETTINGS_MS = 5 * 60_000;
+const settingsOk = new Map<string, number>();
+/** Forget them (tests) */
+export const forgetZdrSettings = () => settingsOk.clear();
+
+/** Why a call that must not be kept can't go to this gateway now (for our
+ *  logs), or null: its settings, read from Cloudflare (the token needs AI
+ *  Gateway Read), keep nothing. Not readable: a reason too. */
+export async function zdrProblem(cfg: GatewayConfig, doFetch: typeof fetch, now = Date.now()): Promise<string | null> {
+  const key = `${cfg.accountId}/${cfg.gatewayId}`;
+  if ((settingsOk.get(key) ?? 0) > now) return null;
+  let why: string | null;
+  try {
+    const res = await doFetch(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfg.accountId)}/ai-gateway/gateways/${encodeURIComponent(cfg.gatewayId)}`, { headers: { authorization: `Bearer ${cfg.token}` }, signal: AbortSignal.timeout(5000) });
+    why = res.ok ? keptBy(((await res.json()) as { result?: Record<string, unknown> })?.result) : `its settings answered ${res.status}`;
+  } catch {
+    why = "its settings couldn't be read";
+  }
+  if (why) settingsOk.delete(key);
+  else settingsOk.set(key, now + ZDR_SETTINGS_MS);
+  return why;
 }
 
 /** Keep AI Gateway's log to metadata, tokens and cost: no prompts or answers
@@ -56,7 +107,9 @@ export function openGateway(cfg: GatewayConfig, doFetch: typeof fetch, path: "ch
       ...(path === "messages" ? { "anthropic-version": "2023-06-01" } : {}),
       "cf-aig-gateway-id": cfg.gatewayId,
       "cf-aig-metadata": JSON.stringify(metadata),
-      ...NO_BODIES
+      ...NO_BODIES,
+      // Asked per call too: ignored for catalog models as documented, and right if that changes
+      ...(cfg.zdr ? { "cf-aig-zdr": "true", "cf-aig-skip-cache": "true" } : {})
     },
     body: JSON.stringify(body),
     ...(signal ? { signal } : {})

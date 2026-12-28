@@ -11,6 +11,9 @@ export interface Env {
    *  for Workers AI's models too) and AI Gateway Read (each call's cost). */
   AI_GATEWAY_ID?: string;
   AI_GATEWAY_ACCOUNT_ID?: string;
+  /** The gateway in that account with "zdr" on: EU companies' calls go only
+   *  there (app-ai-gateway.ts); unset: those are refused */
+  AI_GATEWAY_ZDR_ID?: string;
   AI_GATEWAY_TOKEN?: string;
   /** Our Google Cloud API key (secret), restricted to Places API (New) and
    *  PageSpeed Insights: apps' "places" (app-places.ts) and the live home
