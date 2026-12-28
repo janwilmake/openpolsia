@@ -1,17 +1,17 @@
-// Zero data retention for EU companies' calls to other makers' models
-// (app-ai-zdr.ts, app-ai.ts usableModel, app-ai-gateway.ts zdrProblem): only
-// models that offer it, only through the gateway that has it on, else
-// refused and nothing sent; other companies unchanged. The gateway and its
+// Zero data retention (ZDR) for EU companies' calls to other makers' models
+// (app-ai-zdr.ts, app-ai.ts gatewayFor, app-ai-gateway.ts zdrProblem): those
+// that offer it only through the gateway that has it on, else refused and
+// nothing sent; the others, and other companies, as before. The gateway and its
 // settings are played; what Cloudflare really does with the setting is
 // proven live (research/ai-zdr.md).
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { aiDeps, aiModelList, runAppAi, type AiDeps } from "../src/capabilities/hosting/app-ai";
+import { aiDeps, runAppAi, type AiDeps } from "../src/capabilities/hosting/app-ai";
 import { APP_AI_KEY, handleAppAiApi } from "../src/capabilities/hosting/app-ai-api";
 import { parseGateway, parseWorkersAi, type AiModelInfo } from "../src/capabilities/hosting/app-ai-catalog";
-import { ZDR_SETTINGS_MS, forgetZdrSettings, gatewayConfig, keptBy, zdrGatewayConfig } from "../src/capabilities/hosting/app-ai-gateway";
-import { ZDR_MODELS, keepsNothing, zdrInstead } from "../src/capabilities/hosting/app-ai-zdr";
+import { ZDR_SETTINGS_MS, ZDR_UNREAD_MS, forgetZdrSettings, gatewayConfig, keptBy, zdrGatewayConfig } from "../src/capabilities/hosting/app-ai-gateway";
+import { ZDR_MODELS } from "../src/capabilities/hosting/app-ai-zdr";
 
 let passed = 0;
 let failed = 0;
@@ -39,12 +39,12 @@ const NEW_IMAGE = "openai/gpt-image-2.6-flare";
 const TEXT = "@cf/mistralai/mistral-small-3.1-24b-instruct";
 const list = [...parseWorkersAi(FIXTURE.workersAi), ...parseGateway(FIXTURE.gateway)];
 const like = (id: string, of: string): AiModelInfo => ({ ...list.find((m) => m.id === of)!, id });
-const CATALOG = new Map([...list, like(OPUS, HAIKU), like("anthropic/claude-opus-5.5", HAIKU), like("anthropic/claude-opus-4.8", HAIKU), like("anthropic/claude-fable-5.2", HAIKU), like(NEW_IMAGE, IMAGE)].map((m) => [m.id, m]));
+const CATALOG = new Map([...list, like(OPUS, HAIKU), like(NEW_IMAGE, IMAGE)].map((m) => [m.id, m]));
 const caller = { companyId: "c1", tier: "paid" as const, app: "chat" };
 const GOOD = { id: "gw-zdr", zdr: true, cache_ttl: 0, collect_logs: true, logpush: false, otel: null, multiprovider_enabled: false };
 
 type Sent = { url: string; headers: Record<string, string> };
-function platform(o: { region?: "eu" | null | Error; settings?: () => Response; noZdr?: boolean } = {}) {
+function platform(o: { region?: "eu" | null | Error; settings?: () => Response; noZdr?: boolean; blocked?: string } = {}) {
   const sent: Sent[] = [];
   const holds: number[] = [];
   let settingsRead = 0;
@@ -55,7 +55,7 @@ function platform(o: { region?: "eu" | null | Error; settings?: () => Response; 
     db: { prepare: () => ({ bind: () => ({ first: async () => ({ n: 1 }), run: async () => ({ meta: { changes: 1 } }) }) }) } as unknown as D1Database,
     catalog: async () => CATALOG,
     meter: () => {},
-    budget: { hold: async (_, n) => (holds.push(n), null), settle: async () => {} },
+    budget: { hold: async (_, n) => o.blocked ?? (holds.push(n), null), settle: async () => {} },
     gateway: { gatewayId: "gw", accountId: "acc", token: "tok" },
     ...(o.noZdr ? {} : { zdrGateway: { gatewayId: "gw-zdr", accountId: "acc", token: "tok", zdr: true as const } }),
     region: async () => {
@@ -93,7 +93,7 @@ function platform(o: { region?: "eu" | null | Error; settings?: () => Response; 
 }
 const models = (s: Sent[]) => s.filter((x) => !x.url.includes("/logs/"));
 
-await test("EU company: text, images and the libraries' three formats go through the ZDR gateway only, asked per call too, no cache, no bodies in the log; the cost is read there as well", async () => {
+await test("EU company: text, images and the libraries' three formats go through the ZDR gateway only for models that offer it, asked per call too, no cache, no bodies in the log; the cost is read there as well", async () => {
   const p = platform();
   await runAppAi(p.deps, caller, HAIKU, { prompt: "x" });
   await runAppAi(p.deps, caller, IMAGE, { prompt: "x" });
@@ -107,97 +107,115 @@ await test("EU company: text, images and the libraries' three formats go through
     assert.equal(s.headers["cf-aig-zdr"], "true");
     assert.equal(s.headers["cf-aig-skip-cache"], "true");
     assert.equal(s.headers["cf-aig-collect-log-payload"], "false");
+    assert.equal(JSON.parse(s.headers["cf-aig-metadata"]).zdr, "asked", "the log says it");
   }
   const logs = p.sent.filter((x) => x.url.includes("/logs/"));
   assert.ok(logs.length >= 1 && logs.every((x) => x.url.includes("/gateways/gw-zdr/logs/")));
   assert.equal(p.settingsRead(), 1, "its settings read once for all of them");
 });
 
-await test("EU company: a model without ZDR is refused in every format, naming one that has it; nothing is sent or held", async () => {
-  const p = platform();
-  const no = (instead: string) => (e: any) => e.status === 403 && e.code === "zdr_required" && e.message.includes("zero data retention") && e.message.includes(`Use ${instead} instead`);
-  await assert.rejects(runAppAi(p.deps, caller, OPUS, { prompt: "x" }), no("anthropic/claude-opus-5.5"));
-  await assert.rejects(runAppAi(p.deps, caller, OPUS, { prompt: "x", stream: true }), no("anthropic/claude-opus-5.5"));
-  await assert.rejects(runAppAi(p.deps, caller, NEW_IMAGE, { prompt: "x" }), no(IMAGE));
-  for (const path of ["/v1/messages", "/v1/chat/completions", "/v1/responses"]) {
-    const r = await p.post(path, path === "/v1/messages" ? "claude-opus-5-6" : OPUS);
-    assert.equal(r.status, 403, path);
-    assert.match(r.body.error.message, /claude-opus-5\.6 doesn't offer that\. Nothing was sent\. Use anthropic\/claude-opus-5\.5 instead/);
+/** Through the ordinary gateway, as before this existed, and said so in its log */
+const ordinary = (p: ReturnType<typeof platform>, n: number) => {
+  assert.equal(models(p.sent).length, n);
+  for (const s of models(p.sent)) assert.deepEqual([s.headers["cf-aig-gateway-id"], s.headers["cf-aig-zdr"], s.headers["cf-aig-skip-cache"], JSON.parse(s.headers["cf-aig-metadata"]).zdr], ["gw", undefined, undefined, "no"]);
+};
+
+await test("EU company: a model without ZDR works as before, through the ordinary gateway, also when the ZDR gateway is broken; the log says it went without", async () => {
+  const p = platform({ settings: () => new Response("{}", { status: 404 }) });
+  await runAppAi(p.deps, caller, OPUS, { prompt: "x" });
+  await runAppAi(p.deps, caller, NEW_IMAGE, { prompt: "x" });
+  assert.equal((await p.post("/v1/messages", "claude-opus-5-6")).status, 200);
+  ordinary(p, 3);
+  assert.equal(p.settingsRead(), 0);
+});
+
+await test("other companies: every model through the ordinary gateway, without the settings read", async () => {
+  const p = platform({ region: null, settings: () => new Response("{}", { status: 404 }) });
+  for (const [m, i] of [HAIKU, OPUS, IMAGE].entries()) await runAppAi(p.deps, caller, i, { prompt: "x" + m });
+  ordinary(p, 3);
+  assert.equal(p.settingsRead(), 0);
+});
+
+await test("the secret unset: not in use yet, all as before", async () => {
+  const p = platform({ noZdr: true });
+  await runAppAi(p.deps, caller, HAIKU, { prompt: "x" });
+  await runAppAi(p.deps, caller, OPUS, { prompt: "x" });
+  ordinary(p, 2);
+});
+
+const bad: Record<string, () => Response> = {
+  "zdr off": () => Response.json({ result: { ...GOOD, zdr: false } }),
+  "zdr not said": () => Response.json({ result: { ...GOOD, zdr: undefined } }),
+  "cache on": () => Response.json({ result: { ...GOOD, cache_ttl: 300 } }),
+  logpush: () => Response.json({ result: { ...GOOD, logpush: true } }),
+  traces: () => Response.json({ result: { ...GOOD, otel: [{ url: "https://x.example" }] } }),
+  "other providers": () => Response.json({ result: { ...GOOD, multiprovider_enabled: true } }),
+  "no gateway": () => new Response("{}", { status: 404 })
+};
+const unread: Record<string, () => Response> = {
+  "no access": () => new Response("{}", { status: 403 }),
+  down: () => new Response("{}", { status: 500 }),
+  "not JSON": () => new Response("<html>"),
+  "no answer": () => {
+    throw new Error("network");
   }
-  assert.deepEqual([p.sent.length, p.holds.length, p.settingsRead()], [0, 0, 0]);
-});
+};
+const refused = (e: any) => e.status === 503 && /couldn't be confirmed just now, so nothing was sent/.test(e.message);
 
-await test("the alternative: the same maker's most alike, never one without ZDR; no such maker: one of Workers AI; none: said without a name", () => {
-  const m = (id: string) => CATALOG.get(id)!;
-  assert.equal(zdrInstead(m(OPUS), CATALOG.values()), "anthropic/claude-opus-5.5");
-  assert.match(zdrInstead(m("anthropic/claude-fable-5.2"), CATALOG.values())!, /^anthropic\/claude-(opus|haiku|sonnet)/);
-  assert.match(zdrInstead({ ...m(IMAGE), id: "acme/picture", maker: "acme" }, CATALOG.values())!, /^@cf\//);
-  assert.equal(zdrInstead(m(OPUS), [m("anthropic/claude-fable-5.2"), m(IMAGE)]), null);
-});
-
-await test("EU company: refused, nothing sent, when the ZDR gateway isn't set, is missing, unreadable, or would keep something", async () => {
-  const bad: Record<string, () => Response> = {
-    "zdr off": () => Response.json({ result: { ...GOOD, zdr: false } }),
-    "zdr not said": () => Response.json({ result: { ...GOOD, zdr: undefined } }),
-    "cache on": () => Response.json({ result: { ...GOOD, cache_ttl: 300 } }),
-    logpush: () => Response.json({ result: { ...GOOD, logpush: true } }),
-    traces: () => Response.json({ result: { ...GOOD, otel: [{ url: "https://x.example" }] } }),
-    "other providers": () => Response.json({ result: { ...GOOD, multiprovider_enabled: true } }),
-    "no gateway": () => new Response("{}", { status: 404 }),
-    "no access": () => new Response("{}", { status: 403 }),
-    "not JSON": () => new Response("<html>"),
-    "no answer": () => {
-      throw new Error("network");
-    }
-  };
-  for (const [name, settings] of Object.entries({ ...bad, unset: undefined })) {
+await test("EU company: a model with ZDR never falls back: the gateway missing, set wrong or never read: refused in every format, nothing sent or held; Workers AI goes on", async () => {
+  for (const [name, settings] of Object.entries({ ...bad, ...unread })) {
     forgetZdrSettings();
-    const p = platform(settings ? { settings } : { noZdr: true });
-    await assert.rejects(runAppAi(p.deps, caller, HAIKU, { prompt: "x" }), (e: any) => e.status === 503 && /couldn't be confirmed just now, so nothing was sent/.test(e.message), name);
+    const p = platform({ settings });
+    await assert.rejects(runAppAi(p.deps, caller, HAIKU, { prompt: "x" }), refused, name);
+    await assert.rejects(runAppAi(p.deps, caller, IMAGE, { prompt: "x" }), refused, name);
+    for (const path of ["/v1/messages", "/v1/chat/completions", "/v1/responses"]) assert.equal((await p.post(path, HAIKU)).status, 503, name + path);
     assert.deepEqual([p.sent.length, p.holds.length], [0, 0], name);
-    // Workers AI keeps nothing and needs no gateway
     assert.equal(((await runAppAi(p.deps, caller, TEXT, { prompt: "x" })) as any).response, "hi");
   }
   assert.equal(keptBy(GOOD), null);
 });
 
-await test("the gateway's settings are read again after a few minutes, so turning zdr off stops the calls", async () => {
-  let zdr = true;
-  const p = platform({ settings: () => Response.json({ result: { ...GOOD, zdr } }) });
-  await runAppAi(p.deps, caller, HAIKU, { prompt: "x" });
-  zdr = false;
-  p.later(ZDR_SETTINGS_MS + 1);
-  await assert.rejects(runAppAi(p.deps, caller, HAIKU, { prompt: "x" }), /couldn't be confirmed/);
-  zdr = true;
-  await runAppAi(p.deps, caller, HAIKU, { prompt: "x" });
-  assert.equal(p.settingsRead(), 3, "a refusal isn't kept");
+await test("read again after 5 minutes: set wrong stops the calls at once; not readable goes by the last good reading for an hour, then stops them", async () => {
+  for (const settings of Object.values(bad)) {
+    forgetZdrSettings();
+    let now = () => Response.json({ result: GOOD });
+    const p = platform({ settings: () => now() });
+    await runAppAi(p.deps, caller, HAIKU, { prompt: "x" });
+    now = settings as typeof now;
+    p.later(ZDR_SETTINGS_MS + 1);
+    await assert.rejects(runAppAi(p.deps, caller, HAIKU, { prompt: "x" }), refused);
+    // ... and what was good before doesn't count any more
+    now = unread.down as typeof now;
+    await assert.rejects(runAppAi(p.deps, caller, HAIKU, { prompt: "x" }), refused);
+    now = () => Response.json({ result: GOOD });
+    await runAppAi(p.deps, caller, HAIKU, { prompt: "x" });
+  }
+  for (const settings of Object.values(unread)) {
+    forgetZdrSettings();
+    let now = () => Response.json({ result: GOOD });
+    const p = platform({ settings: () => now() });
+    await runAppAi(p.deps, caller, HAIKU, { prompt: "x" });
+    now = settings as typeof now;
+    p.later(ZDR_SETTINGS_MS + 1);
+    await runAppAi(p.deps, caller, HAIKU, { prompt: "x" });
+    await runAppAi(p.deps, caller, HAIKU, { prompt: "x" });
+    assert.equal(p.settingsRead(), 2, "not asked again with every call");
+    assert.ok(models(p.sent).every((s) => s.headers["cf-aig-gateway-id"] === "gw-zdr"));
+    p.later(ZDR_UNREAD_MS);
+    await assert.rejects(runAppAi(p.deps, caller, HAIKU, { prompt: "x" }), refused);
+  }
 });
 
-await test("where the company is can't be known: refused, never taken for outside the EU", async () => {
+await test("where the company is can't be known: a model with ZDR is refused, never taken for outside the EU", async () => {
   const p = platform({ region: new Error("moving") });
-  await assert.rejects(runAppAi(p.deps, caller, HAIKU, { prompt: "x" }), (e: any) => e.status === 503 && /nothing was sent/.test(e.message));
-  await assert.rejects(aiModelList(p.deps), /couldn't be read/);
+  await assert.rejects(runAppAi(p.deps, caller, HAIKU, { prompt: "x" }), refused);
   assert.equal(p.sent.length, 0);
 });
 
-await test("other companies: as before, every model, through the gateway they had, without the settings read or the new headers", async () => {
-  const p = platform({ region: null });
-  await runAppAi(p.deps, caller, OPUS, { prompt: "x" });
-  await runAppAi(p.deps, caller, NEW_IMAGE, { prompt: "x" });
-  for (const s of models(p.sent)) assert.deepEqual([s.headers["cf-aig-gateway-id"], s.headers["cf-aig-zdr"], s.headers["cf-aig-skip-cache"]], ["gw", undefined, undefined]);
-  assert.equal(models(p.sent).length, 2);
-  assert.equal(p.settingsRead(), 0);
-  assert.ok((await aiModelList(p.deps)).some((m) => m.id === OPUS));
-});
-
-await test("env.AI.models() and GET /v1/models list only what an EU company can use", async () => {
-  const get = async (p: ReturnType<typeof platform>) => ((await (await handleAppAiApi(new Request("https://api.openai.com/v1/models", { headers: { authorization: `Bearer ${APP_AI_KEY}` } }), {} as any, { ...caller, env: "production" }, () => {}, p.deps)).json()) as any).data.map((m: any) => m.id) as string[];
-  const p = platform();
-  for (const ids of [(await aiModelList(p.deps)).map((m) => m.id), await get(p)]) {
-    assert.ok(ids.includes(HAIKU) && ids.includes(TEXT) && !ids.includes(OPUS));
-    assert.ok(ids.every((id) => id.startsWith("@cf/") || ZDR_MODELS.has(id)));
-  }
-  assert.ok((await get(platform({ noZdr: true }))).every((id) => id.startsWith("@cf/")));
+await test("an EU company whose founder didn't say yes, or whose owner blocks AI: every model refused at the hold (CompanyApps.aiHold), with or without ZDR, nothing sent", async () => {
+  const p = platform({ blocked: "Not done: https://firmkit.example/outside-eu/c1#outside-eu" });
+  for (const m of [HAIKU, OPUS, IMAGE, NEW_IMAGE, TEXT]) await assert.rejects(runAppAi(p.deps, caller, m, { prompt: "x" }), (e: any) => e.status === 403 && e.code === "outside_eu", m);
+  assert.equal(p.sent.length, 0);
 });
 
 await test("the setup: AI_GATEWAY_ZDR_ID beside the gateway's account and token; the deployed worker reads the company's region", async () => {
@@ -211,7 +229,7 @@ await test("the setup: AI_GATEWAY_ZDR_ID beside the gateway's account and token;
 });
 
 await test("the list: no model known not to offer it; every maker's model our skills name is in it", () => {
-  for (const id of [OPUS, "anthropic/claude-fable-5.2", NEW_IMAGE, "google/nano-banana-3"]) assert.ok(!keepsNothing({ id, via: "gateway" }), id);
+  for (const id of [OPUS, "anthropic/claude-fable-5.2", NEW_IMAGE, "google/nano-banana-3"]) assert.ok(!ZDR_MODELS.has(id), id);
   const named = new Set<string>();
   for (const f of readdirSync("skills", { recursive: true, encoding: "utf8" })) {
     if (!/\.(md|js|json)$/.test(f)) continue;

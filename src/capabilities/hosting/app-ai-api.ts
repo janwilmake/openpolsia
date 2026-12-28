@@ -33,7 +33,7 @@
 // (pumpStream). Nothing of a prompt or an answer is logged.
 
 import type { Env } from "../../platform/types";
-import { AI_DEFAULT_MAX_TOKENS, AI_HOLD_USD, AI_MAX_INPUT_CHARS, AI_MAX_TOKENS, AiError, NEURON_USD, aiDeps, checkWorkersText, estimateTokens, holdNeurons, logAiFailure, modelRefusal, readAll, reserveAi, runWorkersAi, modelsHere, usableModel, workersAiError, type AiDeps, type AppAIProps, type UsableModel } from "./app-ai";
+import { AI_DEFAULT_MAX_TOKENS, AI_HOLD_USD, AI_MAX_INPUT_CHARS, AI_MAX_TOKENS, AiError, NEURON_USD, aiDeps, checkWorkersText, estimateTokens, holdNeurons, logAiFailure, modelRefusal, readAll, reserveAi, runWorkersAi, usableModel, workersAiError, type AiDeps, type AppAIProps, type UsableModel } from "./app-ai";
 import { AI_ALIASES, type AiModelInfo } from "./app-ai-catalog";
 import { UNIFIED_BILLING_FEE, errorMessage, gatewayCrossCheck, openGateway, upstreamError } from "./app-ai-gateway";
 import { textMostUsd, tokenPrices, tokensUsd } from "./app-ai-price";
@@ -73,8 +73,7 @@ export function isAppAiRequest(request: Request): boolean {
 
 // ---------- models ----------
 
-/** The catalog's text models, by which a name is found (an EU company
- *  may be refused one of them: usableModel says which to use instead). */
+/** The catalog's text models this app can call now. */
 async function textModels(deps: AiDeps): Promise<string[]> {
   const out: string[] = [];
   for (const m of (await deps.catalog()).values()) if (m.kind === "text" && (m.via === "gateway" || deps.ai) && !modelRefusal(m, !!deps.gateway, deps.now?.())) out.push(m.id);
@@ -293,12 +292,10 @@ export async function handleAppAiApi(request: Request, env: Env, p: AppAIProps, 
   try {
     const models = (await textModels(deps)).filter((m) => !claude || m.startsWith("anthropic/"));
     if (request.method === "GET" && path === "/v1/models") {
-      const here = new Set((await modelsHere(deps)).map((m) => m.id));
-      const listed = models.filter((m) => here.has(m));
       return Response.json(
         claude
-          ? { data: listed.map((id) => ({ type: "model", id, display_name: id, created_at: "2026-01-01T00:00:00Z" })), has_more: false, first_id: listed[0] ?? null, last_id: listed[listed.length - 1] ?? null }
-          : { object: "list", data: listed.map((id) => ({ id, object: "model", created: 0, owned_by: id.split("/")[id.startsWith("@") ? 1 : 0] })) }
+          ? { data: models.map((id) => ({ type: "model", id, display_name: id, created_at: "2026-01-01T00:00:00Z" })), has_more: false, first_id: models[0] ?? null, last_id: models[models.length - 1] ?? null }
+          : { object: "list", data: models.map((id) => ({ id, object: "model", created: 0, owned_by: id.split("/")[id.startsWith("@") ? 1 : 0] })) }
       );
     }
     const format: WireFormat | "responses" | null = request.method !== "POST" ? null : path === "/v1/messages" ? "messages" : claude ? null : path === "/v1/chat/completions" ? "chat" : path === "/v1/responses" ? "responses" : null;

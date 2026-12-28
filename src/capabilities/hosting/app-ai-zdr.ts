@@ -1,19 +1,14 @@
-// Models of other makers that keep nothing of what they are sent (zero data
-// retention, ZDR), for the companies that keep their data in the EU
-// (research/ai-zdr.md). An EU company's calls to other makers run only on
-// these, and only through the gateway whose own "zdr" setting is on
-// (app-ai-gateway.ts zdrProblem; app-ai.ts usableModel, the one door to a
-// gateway call). Any other model is refused, naming one that can be used:
-// never sent without it. Workers AI's models (@cf/...) aren't in it:
-// Cloudflare keeps nothing of a normal call to them.
+// Models of other makers that offer zero data retention (ZDR): the maker
+// keeps nothing of what it is sent (research/ai-zdr.md). An EU company's
+// calls to these go through the gateway whose own "zdr" setting is on
+// (app-ai.ts gatewayFor, app-ai-gateway.ts zdrProblem). Other models go
+// through the ordinary gateway, also in an EU company: its owner can block
+// all AI outside the EU (platform/outside-eu.ts). Workers AI's models
+// (@cf/...) aren't in it: Cloudflare keeps nothing of a normal call to them.
 //
-// Kept by hand: the catalog API isn't documented to tell it, only the
-// models' pages are ("Zero data retention | Yes",
-// https://developers.cloudflare.com/ai/models/). A model that isn't here is
-// refused in an EU company, so a new one waits until it is added:
+// Kept by hand: only the models' pages say it ("Zero data retention | Yes",
+// https://developers.cloudflare.com/ai/models/), not the documented API:
 //   node scripts/ai-zdr-list.mjs    (what Cloudflare's docs say now, against this list)
-
-import type { AiModelInfo } from "./app-ai-catalog";
 
 /** As Cloudflare's model pages said on 28 Dec 2026, by maker */
 const ZDR: Record<string, string> = {
@@ -43,28 +38,7 @@ const ZDR: Record<string, string> = {
 
 export const ZDR_MODELS: ReadonlySet<string> = new Set(Object.entries(ZDR).flatMap(([maker, names]) => names.split(" ").map((n) => `${maker}/${n}`)));
 
-/** May an EU company's call go to this model (as far as the model goes)? */
-export const keepsNothing = (m: Pick<AiModelInfo, "id" | "via">): boolean => m.via === "workers-ai" || ZDR_MODELS.has(m.id);
-
-/** The model to use instead: of the same kind, from the same maker with the
- *  name most like it (the newest of those), else one of Workers AI.
- *  `usable`: what the company may call otherwise. */
-export function zdrInstead(m: AiModelInfo, usable: Iterable<AiModelInfo>): string | null {
-  const like = (id: string) => {
-    let n = 0;
-    while (n < id.length && id[n] === m.id[n]) n++;
-    return n;
-  };
-  const others = [...usable].filter((x) => x.kind === m.kind && x.id !== m.id && keepsNothing(x) && (x.via === "workers-ai" || x.maker === m.maker));
-  const rank = (x: AiModelInfo) => (x.via === "gateway" ? 1000 + like(x.id) : 0);
-  others.sort((a, b) => rank(b) - rank(a) || b.id.localeCompare(a.id, "en", { numeric: true }));
-  return others[0]?.id ?? null;
-}
-
-const EU_WHY = "This company keeps its data in the EU, so it only uses AI models whose maker keeps nothing of what it is sent (zero data retention)";
-
-export const zdrRefusal = (id: string, instead: string | null): string =>
-  `${EU_WHY}, and ${id} doesn't offer that. Nothing was sent. ${instead ? `Use ${instead} instead` : "Use another model"} (env.AI.models() lists all it can use).`;
-
-/** The gateway for these calls isn't there, or not as it must be */
-export const ZDR_UNAVAILABLE = `${EU_WHY}. That couldn't be confirmed just now, so nothing was sent. Try again in a few minutes, or use a model of Cloudflare (its id starts with @cf/).`;
+/** Why a call that must go without storage didn't: the gateway for it isn't
+ *  there, is set wrong or can't be read */
+export const zdrUnavailable = (id: string): string =>
+  `This company keeps its data in the EU, so its calls to ${id} only go out with zero data retention: the model's maker keeps nothing. That couldn't be confirmed just now, so nothing was sent. Try again in a few minutes, or use a model of Cloudflare (its id starts with @cf/).`;

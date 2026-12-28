@@ -133,10 +133,10 @@ import { build, type Metafile } from "esbuild";
 // (27 Dec 2026, stripe-sharing.ts): each event and each live answer there
 // looks up whose it is now, in the open webhook and proxy, about 2.5 KB; the
 // move's own part (stripe-move.ts) isn't in it
-// 1397: EU companies' calls to other makers only with zero data retention
+// 1396: EU companies' calls to other makers with zero data retention
 // (29 Dec 2026, app-ai-zdr.ts: the list of models that offer it, 3 KB, asked
 // before each such call; app-ai-gateway.ts: the gateway's settings read)
-const MAX_FIRST_KB = 1397;
+const MAX_FIRST_KB = 1396;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 // 381: App Provenance's second review (21 Dec 2026): the app's Link parsed
@@ -169,10 +169,10 @@ const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "a
 // door was at 401.998
 // 404: an object at rest for a move (27 Dec 2026, app-host.ts rest), 1 KB
 // 406: ... and that mark is this release's only, and goes with its alarm
-// 412: zero data retention for EU companies' AI (29 Dec 2026): env.AI and the
+// 411: zero data retention for EU companies' AI (29 Dec 2026): env.AI and the
 // libraries run in the door, so the check does too, before anything is sent
 // (app-ai-zdr.ts, its list 3 KB; the gateway's settings, app-ai-gateway.ts)
-const MAX_DOOR_KB = 412;
+const MAX_DOOR_KB = 411;
 
 const options = {
   bundle: true,

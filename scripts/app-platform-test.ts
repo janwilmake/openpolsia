@@ -362,7 +362,7 @@ await test("AI images: Workers AI's base64 or bytes and the gateway's link all c
   assert.deepEqual(g.sent[0].body, { model: GPT_IMAGE, input: { prompt: "an og image for a bakery", quality: "low" } });
   assert.equal(g.sent[0].headers["cf-aig-gateway-id"], "gw");
   assert.equal(g.sent[0].headers["cf-aig-collect-log-payload"], "false");
-  assert.deepEqual(JSON.parse(g.sent[0].headers["cf-aig-metadata"]), { companyId: "c1", app: "" });
+  assert.deepEqual(JSON.parse(g.sent[0].headers["cf-aig-metadata"]), { companyId: "c1", app: "", zdr: "no" });
 });
 
 await test("AI gateway (not text): billed the cost its log gives + 5%, the wallet adds 10% above the included amount; no cost in time: its catalog price for the inputs; an answer that can't be read is still billed; a refusal gives the hold back", async () => {
