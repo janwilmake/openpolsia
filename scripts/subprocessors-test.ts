@@ -471,7 +471,7 @@ await test("the switch's old name is only where /mcp's frozen texts, their edits
     for (const e of readdirSync(join(ROOT, dir), { withFileTypes: true })) {
       const f = `${dir}/${e.name}`;
       if (e.isDirectory()) walk(f);
-      else if (/\.(ts|js|html|md|txt)$/.test(e.name) && /This company holds customer data|\} holds customer data/.test(readFileSync(join(ROOT, f), "utf8"))) left.push(f);
+      else if (/\.(ts|js|html|md|txt)$/.test(e.name) && /[Tt]his company holds customer data|\} holds customer data/.test(readFileSync(join(ROOT, f), "utf8"))) left.push(f);
     }
   };
   for (const dir of ["src", "public", "skills", "research"]) walk(dir);
