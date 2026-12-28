@@ -32,7 +32,7 @@ export const FORM_CSS = `
 .form h2{font-size:18px;font-weight:650;line-height:1.3;margin:0}
 .form h3{font-size:14px;font-weight:600;margin:18px 0 6px}
 .form p{margin:0 0 12px}
-.form .note{color:var(--muted);font-size:14px}.form .after{margin:10px 0 0}
+.form .note{color:var(--muted);font-size:14px}.form .after{display:block;margin:10px 0 0}
 .form .tag{font-size:12.5px;line-height:1.4;border-radius:999px;padding:2px 10px;background:var(--leaf);color:var(--forest)}
 .form .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px 14px;align-items:end}
 .form .f{grid-column:1/-1;min-width:0;border:0;margin:0;padding:0}

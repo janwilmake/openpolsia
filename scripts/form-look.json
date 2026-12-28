@@ -1019,7 +1019,7 @@
   ],
   "forms": [
    [
-    "<form onsubmit=\"return dpaAccept(this)\">",
+    "<form method=\"post\" onsubmit=\"return dpaAccept(this)\">",
     "<input name=\"legalName\" value=\"\" required maxlength=\"200\" oninput=\"dpaName(this)\" autocomplete=\"organization\">",
     "<input name=\"regNo\" value=\"\" required maxlength=\"60\">",
     "<input name=\"address\" value=\"\" required maxlength=\"300\" autocomplete=\"street-address\">",
@@ -1037,7 +1037,7 @@
   ],
   "forms": [
    [
-    "<form onsubmit=\"return dpaAccept(this)\">",
+    "<form method=\"post\" onsubmit=\"return dpaAccept(this)\">",
     "<input name=\"legalName\" value=\"\" required maxlength=\"200\" oninput=\"dpaName(this)\" autocomplete=\"organization\">",
     "<input name=\"regNo\" value=\"\" required maxlength=\"60\">",
     "<input name=\"address\" value=\"\" required maxlength=\"300\" autocomplete=\"street-address\">",
@@ -1058,7 +1058,7 @@
   ],
   "forms": [
    [
-    "<form onsubmit=\"return dpaAccept(this)\">",
+    "<form method=\"post\" onsubmit=\"return dpaAccept(this)\">",
     "<input name=\"legalName\" value=\"Harbor Lane Repairs\" required maxlength=\"200\" oninput=\"dpaName(this)\" autocomplete=\"organization\">",
     "<input name=\"regNo\" value=\"12-3456789\" required maxlength=\"60\">",
     "<input name=\"address\" value=\"12 Example Street, Portland\" required maxlength=\"300\" autocomplete=\"street-address\">",
@@ -1077,7 +1077,7 @@
   ],
   "forms": [
    [
-    "<form onsubmit=\"return dpaAccept(this)\">",
+    "<form method=\"post\" onsubmit=\"return dpaAccept(this)\">",
     "<input name=\"legalName\" value=\"Harbor Lane Repairs\" required maxlength=\"200\" oninput=\"dpaName(this)\" autocomplete=\"organization\">",
     "<input name=\"regNo\" value=\"12-3456789\" required maxlength=\"60\">",
     "<input name=\"address\" value=\"12 Example Street, Portland\" required maxlength=\"300\" autocomplete=\"street-address\">",

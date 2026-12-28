@@ -169,7 +169,8 @@ const BOX = "\u0001";
 export function pageText(html: string, origin: string): string {
   return decode(
     flat(mainOf(html))
-      .replace(/<div class="actions">[^]*?<\/div>/g, "")
+      .replace(/<style\b[^>]*>[^]*?<\/style>/g, "")
+      .replace(/<div class="(?:actions|acts)">[^]*?<\/div>/g, "")
       // The networks' logos (one is the letters "in"): "Posts on" names them
       .replace(/<div class="nets"[^>]*>[^]*?<\/div>/g, "")
       .replace(/<p class="can"><a href="\/dashboard">[^]*?<\/p>/g, "")
@@ -177,8 +178,8 @@ export function pageText(html: string, origin: string): string {
       // A link that changes on each read (a signed media link): only its words
       .replace(/<a data-volatile [^>]*>([^]*?)<\/a>/g, "$1")
       .replace(/<a [^>]*?href="([^"]*)"[^>]*>([^]*?)<\/a>/g, (_, href: string, t: string) => `${t} (${href.startsWith("/") ? origin : ""}${href})`)
-      .replace(/<li[^>]*>/g, "\n- ")
-      .replace(/<(?:h1|p|div|ul|br)\b[^>]*>/g, "\n")
+      .replace(/<(?:li|dt)\b[^>]*>/g, "\n- ")
+      .replace(/<(?:h1|p|div|section|ul|br)\b[^>]*>/g, "\n")
       .replace(/<[^>]*>/g, "")
   )
     .split("\n")

@@ -178,7 +178,9 @@ export async function sendApprovalEmail(env: Pick<Env, "DB"> & { RESEND_API_KEY?
   return !!sent;
 }
 
-/** The confirm page (CSP allows no script: the browser's own `required` keeps Confirm until the boxes are ticked; the server checks again). */
+/** The confirm page, in the look of the founder's other approvals (approval-look.ts)
+ *  with the sections of a form. confirm-in-chat.ts reads it out (pageText) and
+ *  presses it (pageForm) (CSP allows no script: the browser's own `required` keeps Confirm until the boxes are ticked; the server checks again). */
 export function adsApprovalPageHTML(page: (title: string, body: string) => string, v: AdsApprovalView, action: string): string {
   const row = (k: string, val: string) => `<dt>${escapeHtml(k)}:</dt> <dd>${escapeHtml(val)}</dd>`;
   const look = (title: string, body: string) => page(title, `<style>${FORM_COLORS}${FORM_CSS}
@@ -203,10 +205,10 @@ export function adsApprovalPageHTML(page: (title: string, body: string) => strin
 <p class="note">The <a href="/terms">Ads terms</a> apply.</p></section>
 ${
   v.consumer
-    ? `<section><label class="yes"><input type="checkbox" name="start_now" value="yes" required> ${escapeHtml(consumerText())}</label> <p class="note after"><a href="/terms">How to withdraw</a></p></section>`
+    ? `<section><label class="yes"><input type="checkbox" name="start_now" value="yes" required> ${escapeHtml(consumerText())}</label> <span class="note after"><a href="/terms">How to withdraw</a></span></section>`
     : ""
 }
-<div class="acts"><button type="submit" name="decision" value="approve">Confirm and pay up to ${escapeHtml(v.capUsd)}</button><button type="submit" class="quiet" name="decision" value="reject" formnovalidate>Reject</button></div>
+<div class="acts"><button type="submit" name="decision" value="approve" class="primary">Confirm and pay up to ${escapeHtml(v.capUsd)}</button><button type="submit" class="quiet" name="decision" value="reject" formnovalidate>Reject</button></div>
 ${v.consumer ? "" : `<p class="note">Confirming says that you act for your business. Working with a third party on Google Ads: <a href="${GOOGLE_THIRD_PARTY_GUIDE}">Google's guide</a>.</p>`}
 </form>`
   );

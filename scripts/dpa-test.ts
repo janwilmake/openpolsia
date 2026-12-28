@@ -202,6 +202,25 @@ await test("the saved details fill the form in for the owner only, and only this
   main.exec(`DELETE FROM company_identity`);
 });
 
+await test("without script: the form posts to the page itself, so nothing typed gets into the address; the page comes back and nothing is accepted", async () => {
+  for (const who of ["u1", "u2"]) {
+    const cookie = await sessionCookie(who);
+    const card = (await (await call(`${ORIGIN}/dashboard/acme`, { headers: { cookie } })).text()).split('id="dpa"')[1];
+    const form = card.match(/<form\b[^>]*>/)![0];
+    assert.match(form, / method="post"/);
+    assert.doesNotMatch(form + card.match(/<button\b[^>]*>/)![0], /action=|formmethod/);
+    const typed = { method: "POST", headers: { cookie, origin: ORIGIN, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ ...details, legalName: "Typed Name B.V.", accept: "on" }).toString() };
+    const res = await call(`${ORIGIN}/dashboard/acme`, typed);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("location"), null);
+    assert.ok((await res.text()).includes("dpaAccept(this)"), "the form again");
+    // ... nor by the same fields sent to where the script sends them
+    assert.equal((await call(`${ORIGIN}/api/company/c1/dpa`, typed)).status, 400);
+  }
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_dpa`)[0].n, 0, "nothing accepted");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_audit WHERE action = ?`, DPA_ACTION)[0].n, 0);
+});
+
 await test("the card: a member, a stranger and a cross-site post can't accept; the tick and the fields are checked", async () => {
   assert.equal((await accept("u3")).status, 404, "a member");
   assert.equal((await accept("u4")).status, 404, "a stranger");

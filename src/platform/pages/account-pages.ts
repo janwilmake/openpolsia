@@ -255,7 +255,9 @@ function revenueCard(companyId: string, r: RevenueCardView): string {
 }
 
 // The company page's DPA card (POST /api/company/<id>/dpa, worker.ts;
-// company-dpa.ts): the name in the tick follows the legal name
+// company-dpa.ts): the name in the tick follows the legal name. Without script
+// the form posts to the page itself, which only shows it again: nothing is
+// accepted, and nothing typed gets into the address
 const DPA_SCRIPT = `function dpaName(i) {
   document.getElementById('dpa-name').textContent = i.value.trim() || 'the business';
 }
@@ -945,7 +947,7 @@ function dpaCard(company: { id: string; slug: string }, last: DpaAcceptance | nu
   if (!admin) return last ? `<div class="card" id="dpa"><h2>${DPA_LABEL}</h2><ul class="rows">${state}</ul></div>` : "";
   const f = (name: string, label: string, value: string, extra: string, half = false) =>
     `<label class="f${half ? " half" : ""}">${label}<input name="${name}" value="${esc(value)}"${extra}></label>`;
-  const form = `<form class="form" onsubmit="return dpaAccept(this)"><div class="grid">${f("legalName", "Legal name", filled?.legalName ?? "", ' required maxlength="200" oninput="dpaName(this)" autocomplete="organization"', true)}${f("regNo", "Registration number", filled?.regNo ?? "", ' required maxlength="60"', true)}${f(
+  const form = `<form class="form" method="post" onsubmit="return dpaAccept(this)"><div class="grid">${f("legalName", "Legal name", filled?.legalName ?? "", ' required maxlength="200" oninput="dpaName(this)" autocomplete="organization"', true)}${f("regNo", "Registration number", filled?.regNo ?? "", ' required maxlength="60"', true)}${f(
     "address",
     "Address",
     filled?.address ?? "",

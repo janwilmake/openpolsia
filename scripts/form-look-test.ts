@@ -7,6 +7,7 @@
 // OP_RECORD=1 node scripts/check.mjs form-look, and read the diff.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { APPROVAL_CSS } from "../src/platform/pages/approval-look";
 import { adsApprovalPageHTML, type AdsApprovalView } from "../src/capabilities/ads/ads-approval";
 import { priceFor, type Quote } from "../src/capabilities/domains/domain-sales";
 import { SALES_PAGE_HEADERS, domainSalesPageHTML, type BuyView, type RegItem, type SalesPageInput } from "../src/capabilities/domains/pages/domain-sales-page";
@@ -129,7 +130,7 @@ test("no box starts ticked but one the founder ticked themselves (\"save these d
 test("the ads page: Reject right after Confirm, as big, and it works with nothing ticked", () => {
   for (const consumer of [true, false]) {
     const html = ads({ consumer });
-    assert.match(html, /<div class="acts"><button type="submit" name="decision" value="approve">Confirm and pay up to \$110\.00<\/button><button type="submit" class="quiet" name="decision" value="reject" formnovalidate>Reject<\/button><\/div>/);
+    assert.match(html, /<div class="acts"><button type="submit" name="decision" value="approve" class="primary">Confirm and pay up to \$110\.00<\/button><button type="submit" class="quiet" name="decision" value="reject" formnovalidate>Reject<\/button><\/div>/);
     const css = html.match(/<style>[^]*?<\/style>/g)!.join("").match(/\.quiet\{[^}]*\}/g)!.join("");
     assert.ok(!/size|padding|height|display|opacity/.test(css), "quiet changes only its colors");
   }
@@ -137,6 +138,14 @@ test("the ads page: Reject right after Confirm, as big, and it works with nothin
 
 test("the seller's name (it ends in a full stop) ends a sentence with one", () => {
   for (const [k, draw] of Object.entries(STATES)) assert.ok(!/[a-z]\.\.(?!\.)/i.test(words(draw())), k);
+});
+
+test("the ads page as it is served, under the approvals' own style: only Confirm is the main button there (a button without that class gets Reject's background, and Confirm's words would be white on it)", () => {
+  assert.match(APPROVAL_CSS, /\.ap main:not\(\.deck\) button:not\(\.primary\)\{background/);
+  for (const consumer of [true, false]) {
+    const buttons = [...ads({ consumer }).matchAll(/<button\b[^>]*>/g)].map(([b]) => b);
+    assert.deepEqual(buttons.map((b) => / class="primary"/.test(b)), [true, false]);
+  }
 });
 
 test("the domain and ads pages have no script and may not run one", () => {
