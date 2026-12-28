@@ -58,6 +58,7 @@ import { emailOf } from "../platform/audit";
 import { usageAppLabel } from "../platform/usage";
 import {
   listCards,
+  formatCard,
   wrapUntrusted,
   waitingReplyCount,
   pendingCardCount,
@@ -131,7 +132,7 @@ export function showsApps(capabilities: any): boolean {
 }
 // A new URI per change hosts must see: Claude keeps a view's HTML and _meta
 // by URI. The old URIs stay readable for chats that still name them.
-export const APPROVALS_URI = "ui://openpolsia/approvals-12.html";
+export const APPROVALS_URI = "ui://openpolsia/approvals-13.html";
 export const OVERVIEW_URI = "ui://openpolsia/overview-8.html";
 const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/approvals.html": APPROVALS_URI,
@@ -159,7 +160,8 @@ const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/social-2.html": SOCIAL_URI,
   "ui://openpolsia/upload-3.html": UPLOAD_URI,
   // /mcp and /claude/mcp still serve this one, with its own HTML (unreleased.ts UNRELEASED_VIEWS)
-  "ui://openpolsia/approvals-11.html": APPROVALS_URI
+  "ui://openpolsia/approvals-11.html": APPROVALS_URI,
+  "ui://openpolsia/approvals-12.html": APPROVALS_URI
 };
 
 // ---------- Resources (resources/list, resources/read) ----------
@@ -517,7 +519,7 @@ export type McpAppCompany = Pick<McpCompany, "id" | "slug" | "name">;
 /** The company DO's RPC methods these tools use (company-do.ts). */
 export interface McpAppStub {
   mcpFounderCard(company: McpAppCompany, id: string, op: "decide" | "edit", input: FounderCardInput, by?: string, approver?: string): Promise<FounderCardAnswer>;
-  mcpAppData(company: McpAppCompany, what: "cards", origin?: string): Promise<{ cards: Card[] }>;
+  mcpAppData(company: McpAppCompany, what: "cards" | { card: string }, origin?: string): Promise<{ cards: Card[] }>;
   mcpAppData(company: McpAppCompany, what: "overview", origin?: string): Promise<DoOverview>;
   mcpAccountNote(what: string, actor?: string): Promise<void>;
   mcpAppRuleCard(company: McpAppCompany, rule: { app: string; kind: string; allows: string }, by?: string): Promise<{ cardId: string; existing: boolean } | { error: string }>;
@@ -571,10 +573,12 @@ export interface AppLine {
 }
 
 /** What the DO answers for the apps (company-do.ts mcpAppData): the open
- *  cards, or its part of the overview. The caller loads the own domains
+ *  cards, one card of this company whatever became of it ({ card: id }), or
+ *  its part of the overview. The caller loads the own domains
  *  first (addresses) and writes the counted visits (analytics). */
-export async function appDataInDo(o: { sql: any; apps: CompanyApps; slug: string; site: SiteRef }, what: "cards" | "overview"): Promise<{ cards: Card[] } | DoOverview> {
-  if (what === "cards") return { cards: listCards(o.sql).filter(isOpen) };
+export async function appDataInDo(o: { sql: any; apps: CompanyApps; slug: string; site: SiteRef }, what: "cards" | "overview" | { card: string }): Promise<{ cards: Card[] } | DoOverview> {
+  if (typeof what === "object") return { cards: [...o.sql.exec("SELECT * FROM card WHERE id = ?", String(what.card))].map(formatCard) };
+  if (what !== "overview") return { cards: listCards(o.sql).filter(isOpen) };
   const list = o.apps.list(o.slug).filter((a) => !(/^tool-/.test(a.name) && !a.production));
   if (!list.some((a) => a.main)) list.unshift({ name: "site", main: true } as any);
   const apps = await Promise.all(
@@ -1220,6 +1224,45 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
   return null;
 }
 
+const RUNNING = "This card is being carried out right now, so nothing was done again. Look again in a minute (listApprovals with decided: true).";
+
+/** What became of a card that isn't open any more, in words that are true
+ *  for its kind, and the decision that led there (null: it was closed
+ *  without one, or an approval that failed for good closed it) */
+function whatCame(c: Card): { was: "approve" | "reject" | null; said: string } {
+  const result = c.result || "";
+  const plain = !actionOf(c) && (c.kind === "decision" || c.kind === "other");
+  const answered = plain && result ? `, with the answer ${JSON.stringify(result)}` : "";
+  const posted = Object.entries(((c.payload as any)?._posted || {}) as Record<string, string>);
+  if (c.status === "rejected") {
+    if (result && !plain) return { was: null, said: `This card is closed: ${result}\nNothing was done now.` };
+    return { was: "reject", said: `Already declined${answered}. Nothing was done now.${posted.length ? `\nBefore that it went out: ${posted.map(([, url]) => url).join("\n")}` : ""}` };
+  }
+  const was = "approve";
+  if (c.status === "scheduled") return { was, said: `Already approved. ${result}\nNothing was done again.` };
+  if (c.kind === "post") return { was, said: posted.length ? `Already posted: ${result.replace(/^Posted on /gm, "")}\nNothing was posted again.` : "Already marked as posted. Nothing was done again." };
+  // (its result is the sent email's id; none: marked as done by hand)
+  if (c.kind === "email_reply") return { was, said: result ? "Already sent: this email went out before. Nothing was sent again." : "Already marked as done. Nothing was sent." };
+  return { was, said: `Already ${c.status === "done" ? "done" : "approved"}${answered}.${result && !plain ? ` ${result}\n` : " "}Nothing was done again.` };
+}
+
+/** A decision on a card that isn't open: what became of it, read from this
+ *  company's own object, so an unknown id and another company's read the
+ *  same. The same decision again is no error: the views take the card away
+ *  and show it as decided. Another one, or one with changes, is: it can't
+ *  change any more, and the view keeps the new words. */
+async function decidedBefore(x: AppToolContext, company: McpAppCompany, id: string, decision: string, changes: (c: Card) => boolean): Promise<McpCallAnswer> {
+  const card = (await x.stub.mcpAppData(company, { card: id })).cards.find((c) => c.id === id);
+  if (!card || !editionsOf(x.editions).showsCard(cardKindOf(card))) return fail("No card with this id waits for the founder (listApprovals lists them).");
+  // Back to waiting, or claimed, since the open cards were read
+  if (isOpen(card)) return fail(RUNNING);
+  const { was, said } = whatCame(card);
+  if (was === decision && was === "approve" && changes(card)) return fail(`${said}\nYour changes were not used: it can't be changed any more.`);
+  if (was !== decision) return fail(`${said}${was ? `\nIt can't be ${decision === "approve" ? "approved" : decision === "reject" ? "declined" : "changed"} any more.` : ""}`);
+  const conn = card.kind === "post" ? await connectedChannels(x.env, company.id, card.proposed_by) : { channels: [], labels: {} };
+  return answer(said, { card: cardView(card, x.origin, conn.channels, conn.labels), already: true });
+}
+
 async function decide(x: AppToolContext, company: McpAppCompany, a: Record<string, any>): Promise<McpCallAnswer> {
   const id = String(a.id || "").trim();
   const decision = String(a.decision || "") as "approve" | "reject" | "edit";
@@ -1253,7 +1296,8 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   // The card, from this company's open cards only (a card of another
   // company is never in this company's DO)
   const card = (await x.stub.mcpAppData(company, "cards")).cards.find((c) => c.id === id);
-  if (!card) return fail("No card with this id waits for the founder (listApprovals lists them).");
+  if (!card) return decidedBefore(x, company, id, decision, (c) => hasSettings || !!schedule || (text !== undefined && text !== editableText(c)) || (!!reply && reply !== c.result));
+  if (card.status === "sending") return fail(RUNNING);
   const textMax = card.kind === "post" ? MAX_POST_TEXT : 10_000;
   if (text !== undefined && text.length > textMax) return fail(`text: at most ${textMax.toLocaleString("en-US")} characters.`);
   const action = actionOf(card);
