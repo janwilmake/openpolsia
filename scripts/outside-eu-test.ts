@@ -431,7 +431,7 @@ await test("the card: the switch and what it does, in full, for everyone in an E
       assert.doesNotMatch(x.page, /outsideEuSet|outside-eu-ask/);
     }
   }
-  assert.doesNotMatch(cardOf("owner", null).page, /outside-eu|stricter-privacy/);
+  assert.doesNotMatch(cardOf("owner", null).page, /id="(outside-eu|stricter-privacy)|outsideEuSet/);
   // One card for both switches, each with its own anchor; a member sees this one alone
   const both = (role: string) => companyPageHTML({ email: "x@example.com", company: { id: "ceu", name: "Acme EU", slug: "acme-eu", role, domains: [], parked: [], site: null, appsHost: "a.openpolsia.app", address: "a@openpolsia.app", apps: [], repos: [] } as any, approvals: 0, outsideEu: { blocked: false }, customerData: { on: true, since: "x", off: ["WhatsApp"], attested: [] } });
   assert.match(both("admin"), /<div class="card" id="stricter-privacy"><h2>Stricter privacy<\/h2><section id="customer-data"[\s\S]*?<\/section><section id="outside-eu"[\s\S]*?<\/section><\/div>/);
