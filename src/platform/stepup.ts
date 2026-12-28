@@ -285,7 +285,7 @@ export async function stepupGate(env: Pick<Env, "DB">, userId: string, url: URL,
       : s.is === "elsewhere"
         ? awayLine(s.host, stepupNext(next))
         : s.is === "waiting"
-          ? `Ready on ${utc(s.at)}: your passkey can approve from then. Declining works now.`
+          ? `Ready on ${utc(s.at)}: your passkey can approve from then.${FOR_PHONE_AI.test(only || "") ? "" : " Declining works now."}`
           : `Approving needs a passkey. <a href="${escapeHtml(verifyHref(next))}">Add one</a>. ${whyWait(await heldFirst(env.DB, userId))}`;
   if (s.is !== "ready") return { banner: `<div class="box">${text}</div>`, script: null };
   // Only another site's passkey: where the browser says it can't use that here, the script shows where it can

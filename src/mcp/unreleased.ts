@@ -196,6 +196,7 @@ export const UNRELEASED_INSTRUCTIONS: readonly TextEdit[] = [
 
 /** A skill file's text ("<skill>/<path>", as skills/ has it) */
 export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
+  "launch/legal.md": [["{; Twilio for calls and texts}{; OpenAI for AI calls}. (Each app's openpolsia.json says which:", "{; Twilio for phone calls and texts}. (Each app's openpolsia.json says which it uses:"]],
   // An AI on the phone (ai.md above); two lesser remarks made room for it
   "add-phone/SKILL.md": [
     ["written out in the caller's language. This app", "written out in the caller's language (without the text if that fails). This app"],

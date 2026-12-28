@@ -21,7 +21,7 @@ Say to the founder:
 - Whatever is in ai-config.js can be talked out of an AI. Nothing goes in that a caller may never hear. The number it puts through to is safe: the AI doesn't know it.
 - Cost, about: the AI 6 cents a minute, on top of the phone minutes. Both come from the usage wallet and count for the phone's daily cap. At 80% of the cap, or with about $1 left in the wallet, calls go on without AI: the rest is for the calls themselves. The limits in ai-config.js are theirs too.
 - Who tells the AI on a call it made that they don't want calls goes on a list: only the number and the time, kept until they remove it, also after the call is deleted. They see it on the page `/calls/<page_token>/ai`, with a button to remove or add a number.
-- Add to the privacy text: an AI (OpenAI, in the US) may answer or make calls, and hears and writes out what is said.
+- Add to the privacy text: an AI (OpenAI, also in the US) may answer or make calls, and hears and writes out what is said.
 
 ## AI calls
 

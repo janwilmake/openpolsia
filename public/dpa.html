@@ -84,16 +84,17 @@
     <p>
       You allow us to use the sub-processors in <a href="#annex-3">Annex 3</a>, the list on the
       <a href="/security#subprocessors">security page</a>. We
-      email you at least 30 days before we add or replace one, except one that we use only for companies that turned it on
-      themselves (below). If you object on reasonable data protection grounds and we
+      email you at least 30 days before we add or replace one. If you object on reasonable data protection grounds and we
       can't solve it, you can end the service before the change and we refund what you paid in advance for the time
       after it. Each sub-processor is bound to data protection duties like these; we stay responsible for them to you.
     </p>
     <p id="turned-on">
-      <strong>What you turn on yourself.</strong> Annex 3 says of some sub-processors that they are only for companies that
-      turned something on. We use one of those for your company only after the company's owner turned it on, on a page
-      that says who the sub-processor is, what it gets and where. That is your permission for it, from that moment, so
-      the 30 days' notice doesn't apply. Turn it off and it gets nothing new. It is so for OpenAI, for AI on the phone.
+      <strong>Only after your own yes.</strong> Annex 3 marks some sub-processors "only after your yes". You don't allow
+      those with this agreement, so listing one there changes nothing for you. We use it for your company only after the
+      company's owner agreed to it, on a page that says who it is, what it gets and where. That yes is a separate
+      permission, for that company alone, from that moment, without the 30 days. Before we replace such a sub-processor,
+      we email you 30 days ahead, as above. Turn it off and no new call goes to it. Now this is only OpenAI, for AI on the
+      phone.
     </p>
     <p>
       <strong>Customer data switch.</strong> With "This company holds customer data" on, only sub-processors we have a
@@ -168,7 +169,8 @@
     <p>
       Where a sub-processor outside the EEA receives personal data, the transfer is covered by the EU Standard
       Contractual Clauses (2021/914), Module 3 (processor to processor), or by the EU-US Data Privacy Framework where
-      the provider is certified under it.
+      the provider is certified under it. For AI on the phone our contract is with OpenAI Ireland Ltd., in the EEA; it
+      passes data on outside the EEA under the Standard Contractual Clauses or an adequacy decision.
     </p>
     <p>
       <strong>Government requests.</strong> If a public authority asks us for your data, we tell you first, unless the
@@ -218,7 +220,7 @@
       <tr><td>Logs</td><td>Company activity (each change, who, from which app): 1 year. Tool calls (secrets masked): 30 days. App logs: 7 days. Admin calls: no end date yet</td></tr>
       <tr><td>Backups and restore</td><td>Trash: 7 days. Point-in-time history of the platform database (D1 Time Travel) and of each company's database (Durable Objects): 30 days. App databases: point-in-time history (Durable Objects), 30 days; each live script run can be undone for 29 of them. Git repos: every committed version. Files: no copy beyond the trash</td></tr>
       <tr><td>Deletion</td><td>Section 7. A delete that fails (an app's database, a repo) is kept and retried until done; the admin hears of one that keeps failing</td></tr>
-      <tr><td>Sub-processors</td><td>One list in the code feeds Annex 3, /security and the customer data switch; a new one only after 30 days' notice, or for companies that turned it on themselves (section 5)</td></tr>
+      <tr><td>Sub-processors</td><td>One list in the code feeds Annex 3, /security and the customer data switch; a new one only after 30 days' notice; one marked "only after your yes" only for companies whose owner agreed (section 5)</td></tr>
       <tr><td>Customer data switch</td><td>Section 5. Off by default. If it can't be read, a call is refused, never treated as off. An AI confirmation lasts 180 days</td></tr>
       <tr><td>Incidents</td><td>Breach notice within 48 hours (section 6). Live checks and incident history on /status. Vulnerabilities: support@firmkit.ai, /.well-known/security.txt</td></tr>
       <tr><td>Testing and review</td><td>Every change runs the typecheck and the automated checks (the real code with its databases, providers faked) before it reaches the main branch. Changes to data, money or security are reviewed before merge. Public source code (AGPL-3.0). No external penetration test or certification of our own yet; Cloudflare's certifications cover the infrastructure</td></tr>

@@ -32,9 +32,9 @@ const minute = `$${(priceMicros(AI_PRICE.voiceMinute) / MICROS).toFixed(3)}`;
 /** What they agree to: a heading and its text each. Kept word for word with
  *  the yes. Changed: a yes given to the old text stands (it says what it said) */
 export const PHONE_AI_TEXT: readonly (readonly [string, string])[] = [
-  ["OpenAI may process this company's calls.", "When you turn this on, OpenAI becomes our sub-processor for this company's phone, under section 5 of our data processing agreement. The 30 days' notice in it doesn't apply, because you turn it on yourself."],
-  ["What OpenAI gets.", "The sound of the calls an AI answers or makes, what is said in them, and what your phone app tells the AI. This is processed outside the EU, in the US. OpenAI doesn't train its models with it. To look into abuse it may keep it for a while: generally up to 30 days, it says, with exceptions, so it can be longer."],
-  ["You answer for the calls.", "You make sure that people agreed to a call by an AI and to a recording where the law asks for that, that the AI says it is an AI, and that calls follow the rules of the country you call: hours, do-not-call lists, sales calls. Section 7 of our terms says more."],
+  ["OpenAI may process this company's calls.", "You agree that we use OpenAI as our sub-processor for this company's phone from now on, without the 30 days' notice in section 5 of our data processing agreement."],
+  ["What OpenAI gets.", "The sound of the calls an AI answers or makes, what is said in them, and what your phone app tells the AI. Our contract is with OpenAI Ireland Ltd.; the data is also processed outside the EU, in the US. OpenAI doesn't train its models with it. OpenAI may keep it for a while. Logs to look into abuse it keeps generally up to 30 days, it says, with exceptions, so it can be longer."],
+  ["You answer for the calls.", "You make sure that the AI says it is an AI, that your privacy text names OpenAI, that people agreed to a call by an AI and to a recording where the law asks for that, and that calls follow the rules of the country you call: hours, do-not-call lists, sales calls. Don't use it for calls about health or other sensitive data. Do you run this phone for a client? Get the client's permission for OpenAI first. Section 7 of our terms says more."],
   ["What it costs.", `${minute} for each minute an AI is on a call, plus what it uses to look things up and take messages: about 6 cents a minute together. That is OpenAI's price + ${PHONE_MARKUP_BPS / 100}%, from your wallet, on top of the call itself. It counts for the phone's daily cap.`]
 ];
 export const PHONE_AI_AGREED = PHONE_AI_TEXT.map(([h, t]) => `${h} ${t}`).join("\n");
@@ -96,7 +96,7 @@ export async function handlePhoneAiPage(request: Request, env: Env, url: URL, au
         `<p class="lead">An AI can answer this company's calls, or call someone for you, the way you set it up with your own AI. It is off until you turn it on here.</p>${note}
 <section><h2>What you agree to</h2>${textHTML()}</section>
 <section>${gate.banner}<form method="post" action="${here}"><input type="hidden" name="seen" value="${seen}"><button name="decision" value="approve">Turn it on</button></form>
-<p class="note after">Turning it on accepts the above and our <a href="/terms" target="_blank">terms</a>. We keep who did it, when, and this text. You can turn it off here at any time, without a passkey. If the company gets a new owner, it goes off. Nothing changes for callers until you and your AI have set it up.</p></section>`
+<p class="note after">Turning it on accepts the above and our <a href="/terms" target="_blank">terms</a>. We keep who did it, when, and this text. You can turn it off here at any time, without a passkey. If the company gets a new owner, it goes off. Nothing changes for callers until you and your AI have set it up. Set up before? Then it answers again at once, and can call out again within ten minutes.</p></section>`
       ),
       status
     );

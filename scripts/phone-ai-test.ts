@@ -1329,7 +1329,7 @@ await test("/phone/ai: only the owner, only from our page, only with a passkey f
   const p = await opened();
   const first = await p.page();
   assert.equal(first.status, 200);
-  for (const words of ["OpenAI becomes our sub-processor", "30 days' notice", "outside the EU", "about 6 cents a minute", "with exceptions", "$0.055"]) assert.ok(PHONE_AI_AGREED.includes(words) && first.html.replace(/&#39;/g, "'").includes(words), words);
+  for (const words of ["OpenAI as our sub-processor", "OpenAI Ireland Ltd.", "Get the client's permission", "30 days' notice", "outside the EU", "about 6 cents a minute", "with exceptions", "$0.055"]) assert.ok(PHONE_AI_AGREED.includes(words) && first.html.replace(/&#39;/g, "'").includes(words), words);
   assert.ok(first.html.includes('href="/dpa"') && first.html.includes('href="/terms#phone-ai"'));
   const form = { decision: "approve", seen: await p.seen() };
   const passkey = forPhoneAi("c1");
@@ -1386,6 +1386,14 @@ await test("/phone/ai isn't offered before its terms are in force and published,
   await q.page({ form: { decision: "off" } });
   q.env.PHONE_AI_COMPANIES = "*";
   assert.ok(await q.off());
+});
+
+await test("/phone/ai with a passkey that isn't ready yet: from when, and nothing about declining", async () => {
+  const p = await opened();
+  p.db.exec(`UPDATE account_passkey SET ready_at = ${T0 + 3_600_000}`);
+  const { html } = await p.page();
+  assert.match(html, /your passkey can approve from then\./);
+  assert.doesNotMatch(html, /Declining/);
 });
 
 await test("before migration 0217: nobody but our own by id, and nothing breaks", async () => {

@@ -67,7 +67,7 @@ shasum -a 256 public/terms-2027-02-01-f.html public/privacy-2027-02-01-f.html
 
 - **`2027-02-01-i`** (28 Dec 2026): 2027-02-01-h, which is locked (in force and accepted), plus AI on companies' phones, turned on per company by its owner (`phone-ai-page.ts`): the terms' sections 2 and 7; on the privacy page what is kept of it, that OpenAI gets it, and how long OpenAI keeps it, said as OpenAI says it (-h promised 30 days for our own calls). **No email** (Jan, 28 Dec 2026): opt-in, off for everyone, and the owner agrees to the text first. The DPA's section 5 says the same: turning it on is the permission for that sub-processor. -g was this with a notice to everyone (PR 1031) and was never published. Its date is `PHONE_AI_TERMS` in `src/platform/phone-ai-terms.ts`; /security and Annex 3 list OpenAI from that day. At the release:
 
-  1. Set `PHONE_AI_TERMS.effectiveAt` to now, in UTC, and the day in the "in force from" line of the two `-i` files (notices-test fails when they differ). Push, wait for green. The day is in UTC, as for -h.
+  1. Set `PHONE_AI_TERMS.effectiveAt` to now, in UTC, and the day in the "in force from" line of the two `-i` files (notices-test fails when they differ). Set "Last updated" in public/dpa.html and public/security.html to the release day too. Push, wait for green. The day is in UTC, as for -h.
   2. Migration 0217, then ship.
   3. Once live: `node ~/.openpolsia/deploy/scripts/publish-terms.mjs 2027-02-01-i 2027-02-01-e` publishes -i, then -e again in place. Before that nobody can turn the AI on.
   4. Then `research/phone.md`, "Open it to every company".

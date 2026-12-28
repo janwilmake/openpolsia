@@ -246,7 +246,7 @@ await test("/security: every processor in its table, or waiting for its 30 days'
   assert.deepEqual(at(new Date(Date.parse(VOICE_DAY) - 1000).toISOString()), today, "the list doesn't change before the day");
   const voice = [...today.slice(0, firstController), VOICE, ...today.slice(firstController)];
   assert.deepEqual(at("2027-01-15T23:59:59Z"), voice);
-  assert.match(subprocessorRows(Date.parse(VOICE_DAY)), /Only for companies that turned on AI on the phone:/);
+  assert.match(subprocessorRows(Date.parse(VOICE_DAY)), /Only after your yes, for AI on the phone:.*<td>Ireland \(our contract is with OpenAI Ireland Ltd\.\); also processed in the US<\/td>/);
   const later = [...today.slice(0, firstController), "Meta (WhatsApp)", VOICE, ...today.slice(firstController), "Microsoft", "Google", "TikTok"];
   assert.deepEqual(at("2027-01-16T00:00:00Z"), later);
   assert.deepEqual(at("2099-01-01"), later, "nothing else has a day");

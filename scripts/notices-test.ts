@@ -1009,19 +1009,20 @@ await test("the terms of 2027-02-01-i: 2027-02-01-h (locked: in force and accept
     undo(back(raw("terms-2027-02-01-i")), [
       [", except the AI on your company's phone if you turn it on (section 7)", ""],
       ["7. Email, texts and AI on the phone", "7. Email and texts"],
-      [/ {4}<p id="phone-ai">[\s\S]*?rules with it\.\n {4}<\/p>\n/, ""]
+      [/ {4}<p id="phone-ai">[\s\S]*?rules<\/a> with it\.\n {4}<\/p>\n/, ""]
     ]),
     raw("terms-2027-02-01-h")
   );
   const items = [/\n {6}<li><strong>Phone[^\n]*<\/li>/, /\n {6}<li id="calls">[^\n]*<\/li>/, /\n {6}<li><strong>OpenAI<\/strong>, directly[^\n]*<\/li>/];
   const without = (h: string) => items.reduce((x, r) => (assert.match(x, r), x.replace(r, "")), h);
   assert.equal(without(undo(back(raw("privacy-2027-02-01-i")), [[/\n {6}<li>That a company's owner turned on AI on the phone[^\n]*<\/li>/, ""]])), without(raw("privacy-2027-02-01-h")));
-  const says = "generally up to 30 days, it says, with exceptions, so it can be longer";
+  const says = "OpenAI may keep it for a while. Logs to look into abuse it keeps generally up to 30 days, it says, with exceptions, so it can be longer";
   const row = SUBPROCESSORS.find((s) => s.id === "openai-voice")!;
   assert.equal(row.listedFrom, PHONE_AI_TERMS.effectiveAt.slice(0, 10));
   for (const text of [row.uses!, PHONE_AI_AGREED, raw("privacy-2027-02-01-i"), raw("privacy-2027-02-01-e")]) assert.ok(text.includes(says) && !/keeps it up to 30 days/.test(text));
   const dpa = raw("dpa");
-  assert.ok(dpa.includes('id="turned-on"') && dpa.includes("so\n      the 30 days' notice doesn't apply") && raw("security").includes("when you turn one on yourself"));
+  assert.ok(row.uses!.startsWith("Only after your yes, "), "the mark the DPA's section 5 names");
+  assert.ok(dpa.includes('id="turned-on"') && dpa.includes('Annex 3 marks some sub-processors "only after your yes"') && dpa.includes("email you at least 30 days before we add or replace one. If you object") && raw("security").includes('one marked "only after your yes" only once'));
 });
 
 await test("the terms of 2027-02-01-h: 2027-02-01-f (locked: in force and accepted) plus only the texting form that opens filled in: what the saved company details hold more, that they stay, and the draft the team can read", async () => {
