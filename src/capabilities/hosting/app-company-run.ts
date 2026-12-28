@@ -18,6 +18,7 @@ import { mcpContext, mcpRunTool, noteValue, type McpCaller, type McpDeps } from 
 import { mcpNote } from "../../mcp/mcp-note";
 import { STILL_RUNNING, oneAtATime } from "../shell/queue";
 import { atLeast, companyPeople, type Role } from "../../platform/members";
+import { holdsCustomerData } from "../../platform/subprocessors";
 import { toolRole } from "../../platform/tool-roles";
 import { recordAudit } from "../../platform/audit";
 import { readContexts } from "../../platform/company-context";
@@ -259,6 +260,13 @@ export async function runAppCompany(
   const pe = await deps.apps.passEpochNow();
   if (pe === null) return fail("env.COMPANY can't check sign-ins right now. Try again in a minute.", 503);
   if (who.pe !== pe) return signedOut;
+  // A company that holds customer data: not for someone signed in to an app (customer-data.ts), also with a pass
+  // from before the switch; the founder's AI goes on
+  try {
+    if (!who.agent && (await holdsCustomerData(deps.db, deps.companyId))) return fail("This company holds customer data: its files and details aren't open to people signed in to an app. An admin can change this in the company's settings.", 403);
+  } catch {
+    return fail("env.COMPANY can't check the company's settings right now. Try again in a minute.", 503);
+  }
   // Their role in this company now (a removal counts at once)
   const person = await personByEmail(deps.db, deps.companyId, who.email);
   if (!person) return fail(`${who.email} isn't in this company's team.`, 403);

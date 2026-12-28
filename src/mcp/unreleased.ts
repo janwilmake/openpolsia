@@ -238,7 +238,8 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
     ["The most specific wins (app > company > account).\n", "The same name may be on several levels: the most specific wins (app > company > account). `manageSecret move` moves or copies one to another level later.\n"],
     ["and what to paste.\n- names (up to 20)", "and what to paste. E.g. `1. Open [App Store Connect → Integrations](https://appstoreconnect.apple.com/access/integrations/api)`, `2. Click Generate API Key, role App Manager`, `3. Paste the key below`. https links only (the page shows each link's host), lists, **bold** and `code`; at most 2,000 characters.\n- names (up to 20)"]
   ],
-  "start-my-business/customer-login.md": [["`useApp`", "`useAppAsFounder`"]],
+  // (Google and Microsoft sign-in stays on with the customer data switch: customer-data.ts)
+  "start-my-business/customer-login.md": [["on: not in the browser;", "on: not in the browser until Google or Microsoft has a DPA;"], ["`useApp`", "`useAppAsFounder`"]],
   "start-my-business/apps.md": [
     ["for chats without a shell. Offer it. With path, the one file gets that name.", "for chats without a shell. With path, the one file gets that name."],
     ["changeAppData, useApp\n", "changeAppData, useAppAsFounder\n"],
@@ -256,7 +257,7 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
     ["with `useApp` app \"pipeline/<route>\" (the preview's address with the route to test),", "with `useAppAsFounder` app \"pipeline\" (env \"preview\" to test),"]
   ],
   "grow/pipeline-api.md": [["// JSON routes (useApp):", "// JSON routes (useAppAsFounder):"]],
-  "compliance-pack/SKILL.md": [["`useApp`", "`useAppAsFounder`"]],
+  "compliance-pack/SKILL.md": [["but not in the browser (", "but not in the browser until Google or Microsoft has a DPA ("], ["`useApp`", "`useAppAsFounder`"]],
   "launch/payments.md": [
     ["- `useApp` with another company's open app's address: as this company (owner or admin); a 402 has a `buy` link for the founder, and an Agents buying link when its payer hasn't allowed it (after their yes, call again). What you send reaches that company at once, also to ask a price: before a name or address, get the founder's OK.\n", ""],
     // Orders in Open Access (app-open-gate.ts), only by useApp

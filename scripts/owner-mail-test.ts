@@ -28,6 +28,7 @@
 //   answer (a few a day); an auto-reply is dropped;
 // - a second try of an email the inbox has already (its first answer was
 //   lost): the copy goes out then, once.
+import { PROCESSORS } from "../src/platform/subprocessors";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -214,7 +215,7 @@ for (const u of ["dan", "fay", "gil", "hal"]) company(`${u}co`, u, `${u} co`);
 run(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES ('acme', 'bob', 'admin', 'ann', ?)`, NOW);
 // Eve's own address is on a domain we receive for (a company's own domain)
 run(`INSERT INTO mail_domain (domain, company_id, local_part, status, receiving, created_at) VALUES ('shop-own.example', 'eveco', 'hello', 'verified', 1, ?)`, NOW);
-// Data Co holds customer data, and Resend has no DPA
+// Data Co holds customer data
 run(`UPDATE "company" SET customer_data_at = ? WHERE id = 'dataco'`, NOW);
 const TO = "acme@openpolsia.app";
 
@@ -374,7 +375,13 @@ await notSent("another company of the owner's", "acme", received("acme2@openpols
 await notSent("the owner got it too (in Cc)", "acme", received("ann@shop.example", TO, { headers: { cc: "ann@owner.example" } }), "they have it");
 await notSent("a copy of someone's own mailbox (the company isn't in To or Cc)", "acme", received("ann@shop.example", TO, { headers: { to: "bob@team.example" } }), "");
 await notSent("a routing rule sends the address elsewhere", "acme", received("ann@shop.example", TO), "", { ruled: true });
-await notSent("a company holding customer data, without a DPA at Resend", "dataco", received("ann@shop.example", "dataco@openpolsia.app"), "no DPA");
+PROCESSORS.resend.dpa = false;
+await notSent("a company holding customer data, while Resend has no DPA", "dataco", received("ann@shop.example", "dataco@openpolsia.app"), "no DPA");
+PROCESSORS.resend.dpa = true;
+await test("a company holding customer data: sent on, now that Resend has a DPA", async () => {
+  reset();
+  assert.equal((await arrive("dataco", received("ann@shop.example", "dataco@openpolsia.app"))).length, 1);
+});
 await notSent("an owner whose address isn't confirmed", "cyco", received("ann@shop.example", "cyco@openpolsia.app"), "no verified address");
 await notSent("an owner on our own mail domain (it would come back)", "deeco", received("ann@shop.example", "deeco@openpolsia.app"), "comes back here");
 await notSent("an owner on a domain we receive for (it would come back)", "eveco", received("ann@shop.example", "eveco@openpolsia.app"), "comes back here");

@@ -15,6 +15,7 @@
 // text reaches. Twilio is faked; any other request fails.
 // Node's SQLite stands in for D1, with every migration applied.
 // Run: node scripts/check.mjs whatsapp
+import { forgetSwitch } from "../src/platform/subprocessors";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -560,6 +561,28 @@ await test("inbound: signature checked with the subaccount's token, into the soc
   const photo = inboxRows()[1];
   assert.equal(photo.body, "[a photo]");
   assert.equal(JSON.stringify(photo).includes("api.twilio.com"), false, "no media URL (it needs the account's credentials)");
+});
+
+await test("a company that holds customer data: WhatsApp stays closed without Meta's DPA, though Twilio has one: nothing in the inbox, no answer out; off again: back", async () => {
+  const { db, env } = await online();
+  await inbound(env);
+  db.exec(`DELETE FROM whatsapp_window`);
+  try {
+    db.prepare(`UPDATE company SET customer_data_at = ? WHERE id = 'c1'`).run(new Date().toISOString());
+    forgetSwitch();
+    const before = inboxRows().length;
+    const r = await inbound(env);
+    assert.equal(r.status, 200, "Twilio doesn't send it again");
+    assert.equal(inboxRows().length, before);
+    assert.equal(q(db, `SELECT COUNT(*) AS n FROM whatsapp_window`)[0].n, 0, "nothing kept of who wrote");
+    assert.match(String(((await sendWhatsApp(env, "c1", { to: CONTACT, text: "Hi" })) as any).error), /WhatsApp\) has none yet/);
+    db.prepare(`UPDATE company SET customer_data_at = NULL WHERE id = 'c1'`).run();
+    forgetSwitch();
+    await inbound(env);
+    assert.equal(inboxRows().length, before + 1);
+  } finally {
+    forgetSwitch();
+  }
 });
 
 await test("status callbacks: a failed message's code kept on the sender", async () => {

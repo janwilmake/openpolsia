@@ -11,7 +11,7 @@
 //   DPA (`off` says which, on the company page);
 // - scripts/subprocessors-test.ts: every processor is on the page, every
 //   requireDpa names one of these.
-// When a DPA is signed: dpa: true here (the switch then lets it through).
+// When a DPA applies: dpa: true here (the switch then lets it through).
 // A new processor: its id, name and dpa here, its row in
 // subprocessor-list.ts (listedFrom null until its notice has run).
 //
@@ -60,16 +60,20 @@ export type SubprocessorId =
   | "openai-voice";
 
 /** Each sub-processor's name (as on the page and in a refusal) and whether
- *  we signed a DPA with it. When one is signed: dpa: true (the switch then
+ *  a DPA with it applies (signed, or through its terms). Then dpa: true (the switch then
  *  lets it through). The rest of each: subprocessor-list.ts */
 export const PROCESSORS: Record<SubprocessorId, { name: string; dpa: boolean }> = {
   "cloudflare": { name: "Cloudflare", dpa: true },
   "cloudflare-registrar": { name: "Cloudflare Registrar and the registry", dpa: false },
   "openprovider": { name: "Openprovider and the registry", dpa: false },
   "stripe": { name: "Stripe", dpa: false },
-  "resend": { name: "Resend", dpa: false },
+  // Resend and Twilio: their DPA is part of the terms we accepted, so nothing is signed apart (Firmkit's
+  // files, legal/dpa/: resend-dpa-signed and twilio-dpa of 15 Dec 2026). The copies don't name Wilmake
+  // B.V.: the customer is whoever accepted the terms. Assumed by Jan on 29 Dec 2026, not checked yet: that
+  // both accounts are in Wilmake B.V.'s name, and that Twilio has no separate contract (TODO.md). If not: false again
+  "resend": { name: "Resend", dpa: true },
   "google-signin": { name: "Google", dpa: false },
-  "twilio": { name: "Twilio", dpa: false },
+  "twilio": { name: "Twilio", dpa: true }, // (as Resend, above)
   "anthropic": { name: "Anthropic", dpa: true },
   "openai": { name: "OpenAI", dpa: true },
   "google-ai": { name: "Google", dpa: true },

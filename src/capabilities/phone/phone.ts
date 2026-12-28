@@ -533,7 +533,7 @@ export async function rotateAppKey(env: PhoneEnv, companyId: string, now = Date.
 }
 
 /** The switch "This company holds customer data" was turned on
- *  (customer-data.ts) and Twilio has no DPA with us yet: the apps' key is
+ *  (customer-data.ts) while Twilio has no DPA with us: the apps' key is
  *  replaced at Twilio, so one an app kept (a warm sandbox, its own storage)
  *  stops working; the new one reaches no app while the switch is on
  *  (apps.ts phoneKey). No phone, or no key: nothing to do. */

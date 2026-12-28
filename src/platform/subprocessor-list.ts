@@ -51,12 +51,13 @@ const NOTICED = "2027-01-16";
  *  §5 (sub-processors); named before founders can buy one (OPENPROVIDER_OPEN; Jan, 20 Dec 2026) */
 const OPENPROVIDER_LISTED = "2026-12-20";
 
-const either = (names: string[], word: string) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} ${word} ${names.at(-1)}`);
+/** Google and Microsoft at a sign-in (Jan, 29 Dec 2026): no DPA fits, so waiting for one kept it off for ever */
+const SIGNIN_STAYS = "sign-in: the person signs in with their own account there, under Google's or Microsoft's own terms; it opens nothing of the company's files (app-company-run.ts)";
+/** Off with the switch too, though it is no processor's: env.COMPANY for someone signed in to an app (app-company-run.ts) */
+const APP_FILES_OFF = "Apps showing this company's files, team or other details to people who sign in (your AI can still use those apps for you)";
 /** What goes off together, as one line made from the names that are off */
 const OFF_TOGETHER = {
-  ads: (names: string[]) => `New ads on ${either(names, "and")}`,
-  // With one of the two on, people can sign in with it and the app reads the files (app-company.ts)
-  signin: (names: string[]) => `Sign-in with ${either(names, "or")} in its apps (email links still work)${names.length > 1 ? ". So apps in the browser can't read this company's files either; your AI can still use them for you" : ""}`
+  ads: (names: string[]) => `New ads on ${names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`}`
 };
 
 const DETAILS: readonly Detail[] = [
@@ -84,13 +85,13 @@ const DETAILS: readonly Detail[] = [
   // terms. Listed apart on the page. The switch still turns off those with an `off` (unchanged) -----
   { id: "cloudflare-registrar", row: "cloudflare-registrar", controller: true, uses: "Domains bought here: the registrant's contact details, under the registrar's and the registry's own terms", region: "US; the registry's country", listedFrom: LISTED, off: null, stays: "the registrant's own details, not its customers' data" },
   { id: "openprovider", row: "openprovider", controller: true, uses: "Domains bought or moved here with an ending Cloudflare doesn't have (such as .nl or .eu): the registrant's contact details and, where the registry asks for it, the company's number, under the registrar's and the registry's own terms", region: "Netherlands; the registry's country", listedFrom: OPENPROVIDER_LISTED, off: null, stays: "the registrant's own details, not its customers' data" },
-  { id: "google-signin", row: "google-signin", controller: true, uses: "Sign-in with Google, yours and your apps' customers', under Google's own terms", region: "US", listedFrom: LISTED, offWith: "signin", off: "Google" },
+  { id: "google-signin", row: "google-signin", controller: true, uses: "Sign-in with Google, yours and your apps' customers', under Google's own terms", region: "US", listedFrom: LISTED, off: null, stays: SIGNIN_STAYS },
   { id: "google-ads", row: "ads", controller: true, uses: "Only when a company runs ads: the approved ads (text, images, landing page, audience, budget) and the advertiser's name, under each network's advertiser terms. A customer list uploaded for an audience would make the network our sub-processor; we don't offer that", region: "US", listedFrom: LISTED, offWith: "ads", off: "Google" },
   { id: "meta-ads", row: "ads", controller: true, listedFrom: LISTED, offWith: "ads", off: "Meta" },
   { id: "snap-ads", row: "ads", controller: true, listedFrom: LISTED, offWith: "ads", off: "Snapchat" },
   { id: "microsoft-ads", row: "ads", controller: true, listedFrom: LISTED, offWith: "ads", off: "Microsoft" },
   // On the public page from 16 January 2027 (NOTICED)
-  { id: "microsoft-signin", row: "microsoft-signin", controller: true, uses: "Sign-in with a Microsoft account (personal or work), yours and your apps' customers', under Microsoft's own terms", region: "US", listedFrom: NOTICED, offWith: "signin", off: "Microsoft" },
+  { id: "microsoft-signin", row: "microsoft-signin", controller: true, uses: "Sign-in with a Microsoft account (personal or work), yours and your apps' customers', under Microsoft's own terms", region: "US", listedFrom: NOTICED, off: null, stays: SIGNIN_STAYS },
   { id: "google-apis", row: "google-apis", controller: true, uses: "Places and PageSpeed Insights for apps, Search Console for own domains: the places searched, the pages measured, the domain's search data, under Google's own terms (Google Maps Platform's controller terms for the EEA)", region: "US", listedFrom: NOTICED, off: "Google Places and PageSpeed in its apps, and Search Console" },
   { id: "tiktok-ads", row: "tiktok-ads", controller: true, uses: "Only when a company runs ads there: the approved ads (text, images, landing page, audience, budget) and the advertiser's name, under TikTok's advertiser terms", region: "US, Singapore", listedFrom: NOTICED, open: () => false /* ads-stubs.ts: not made yet */, offWith: "ads", off: "TikTok" }
 ];
@@ -107,14 +108,15 @@ export const SUBPROCESSORS: readonly Subprocessor[] = DETAILS.map((d) => ({
 }));
 
 /** What the switch turns off now, a line each (the company page and the MCP
- *  answer): of what people can use now, what has no DPA. */
+ *  answer): of what people can use now, what has no DPA; and APP_FILES_OFF. */
 export function switchedOff(env?: Partial<Env>, now = Date.now()): string[] {
   const off = SUBPROCESSORS.filter((s) => !s.dpa && s.off && (!s.open || s.open(env, now)));
-  return off.flatMap((s) => {
+  const lines = off.flatMap((s) => {
     if (!s.offWith) return [s.off!];
     const group = off.filter((x) => x.offWith === s.offWith);
     return group[0] === s ? [OFF_TOGETHER[s.offWith](group.map((x) => x.off!))] : [];
   });
+  return [...lines, APP_FILES_OFF];
 }
 
 // ---------- The public list (/security) ----------
