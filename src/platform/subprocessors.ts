@@ -56,7 +56,8 @@ export type SubprocessorId =
   | "google-apis"
   | "unipile"
   | "tiktok-ads"
-  | "whatsapp";
+  | "whatsapp"
+  | "openai-voice";
 
 /** Each sub-processor's name (as on the page and in a refusal) and whether
  *  we signed a DPA with it. When one is signed: dpa: true (the switch then
@@ -81,7 +82,9 @@ export const PROCESSORS: Record<SubprocessorId, { name: string; dpa: boolean }> 
   "google-apis": { name: "Google", dpa: false },
   "unipile": { name: "Unipile", dpa: false },
   "tiktok-ads": { name: "TikTok", dpa: false },
-  "whatsapp": { name: "Meta (WhatsApp)", dpa: false }
+  "whatsapp": { name: "Meta (WhatsApp)", dpa: false },
+  // Our own account at OpenAI (phone-ai.ts), not Cloudflare's: its own DPA
+  "openai-voice": { name: "OpenAI (AI on the phone)", dpa: false }
 };
 
 /** The day apps may send their data to "ai-makers" (the makers of

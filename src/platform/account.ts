@@ -400,6 +400,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
         days: await by("phone_usage_day"),
         // Registered for US texting (texting.ts); the facts themselves are at Twilio
         texting: await by("phone_texting", "", ["facts_sealed", "lease", "data"]),
+        // Calls an AI had (phone-ai.ts): how long, how it ended, what it cost
+        ai: await by("phone_ai_session", "ORDER BY created_at", ["id", "settings"]),
         // WhatsApp (whatsapp.ts): the sender, and when each contact last wrote
         whatsapp: await by("whatsapp_sender", "", ["signup_nonce", "otp_sealed"]),
         whatsappContacts: await by("whatsapp_window", "ORDER BY last_inbound_at")

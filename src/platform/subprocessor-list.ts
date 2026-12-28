@@ -63,6 +63,8 @@ const DETAILS: readonly Detail[] = [
   // Before it is on again: the DPA signed, a day here, 30 days' notice. It connects through proxy providers, also outside the EU
   { id: "unipile", row: "unipile", uses: "Only for LinkedIn and Instagram accounts connected through it: the account's session, its messages, comments and posts. Unipile connects through proxy providers, also outside the EU", region: "France; proxies also outside the EU", listedFrom: null, off: "LinkedIn and Instagram through Unipile: inbox, messages, comments, posts" },
   { id: "whatsapp", row: "whatsapp", uses: "WhatsApp messages, when a company turns WhatsApp on", region: "US", listedFrom: NOTICED, off: "WhatsApp" },
+  // Not announced yet: before PHONE_AI_COMPANIES names a company that isn't ours, the DPA signed, a day here, 30 days' notice
+  { id: "openai-voice", row: "openai-voice", uses: "Only when a company lets an AI answer or make phone calls: the sound of those calls, what is said, and what the company's app tells the AI. OpenAI doesn't train its models with it and keeps it at most 30 days, to look into abuse", region: "US", listedFrom: null, off: "An AI that answers or makes phone calls" },
   // ----- Separate controllers (Jan, 15 Dec 2026): not our sub-processors; each decides on the data under its own
   // terms. Listed apart on the page. The switch still turns off those with an `off` (unchanged) -----
   { id: "cloudflare-registrar", row: "cloudflare-registrar", controller: true, uses: "Domains bought here: the registrant's contact details, under the registrar's and the registry's own terms", region: "US; the registry's country", listedFrom: LISTED, off: null, stays: "the registrant's own details, not its customers' data" },
