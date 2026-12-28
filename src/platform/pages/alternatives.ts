@@ -36,6 +36,9 @@
 //     /answer-your-customer-emails, /send-cold-outreach-emails,
 //     /how-to-run-google-search-ads (part of "the new Polsia (V4)"), the
 //     social and domain pages.
+//   Polsia's prices alone, 28 Dec 2026 (POLSIA_COST): help.polsia.com
+//     /standard-pro-and-max-plans, /your-free-trial and
+//     /cancel-and-manage-billing, and polsia.com/terms (3.F, 4.C).
 //     No statement found on how long the company builder stays:
 //     the page says so, and repeats no rumours from competitors' blogs.
 //   This page replaced /vs/polsia (GUIDE_REDIRECTS in guides.ts); of its
@@ -100,12 +103,14 @@
 // Written naming OpenPolsia (brandText renames it on firmkit.ai; "Polsia"
 // alone stays). Never write "Open Polsia" with a space for us here.
 
-import { SITE, appLd, faqBlock, faqLd, page } from "./site-kit";
+import { SITE, appLd, faqBlock, faqLd, page, type Faq } from "./site-kit";
 
 /** The day their side was read, as the page says it */
 export const ALTERNATIVES_CHECKED = "14 December 2026";
 /** Polsia's side was read again after its launch of 15 December */
 export const POLSIA_CHECKED = "26 December 2026";
+/** Polsia's prices and fees alone (POLSIA_COST): the help pages it links and the terms */
+export const POLSIA_COST_CHECKED = "28 December 2026";
 /** NanoCorp, Foundable and Cofounder were read on */
 export const COMPANY_BUILDERS_CHECKED = "23 December 2026";
 
@@ -143,23 +148,34 @@ export interface Alternative {
   rows: [string, string, string][];
   /** Who should choose them: where they are the better pick */
   choose: string[];
-  faq: [string, string][];
+  faq: Faq[];
   /** The day their side was read, when it isn't ALTERNATIVES_CHECKED */
   checked?: string;
   /** Sections before the table (Polsia: what changed) and after "who should choose" (moving) */
   news?: { h2: string; body: string };
+  /** What they cost, before the table, when people search for it (Polsia) */
+  costs?: { h2: string; body: string };
+  /** What OpenPolsia is, for the JSON-LD, when the description is mostly about them */
+  about?: string;
   moving?: { h2: string; body: string };
 }
 
 const polsiaHelp = (page: string, text: string) => `<a href="https://help.polsia.com/${page}" target="_blank" rel="noopener">${text}</a>`;
 const POLSIA_POST = "https://x.com/Bencera/status/2133646163219812691";
+const POLSIA_TERMS = `<a href="https://polsia.com/terms" target="_blank" rel="noopener">terms</a>`;
+/** What Polsia costs, once: the description, the cost section, the table and the FAQ use these */
+const POLSIA_COST = { standard: "$20", pro: "$50", max: "$100 or $200", salesFee: "3%", adsFee: "20%" };
+const POLSIA_FREE_START = polsiaHelp("your-free-trial", "free accounts get starter credits");
+const POLSIA_BETA = `free during its beta, its founder <a href="${POLSIA_POST}" target="_blank" rel="noopener">wrote on 17 December</a>`;
+const polsiaPlans = (text: string) => polsiaHelp("standard-pro-and-max-plans", text);
 
 export const ALTERNATIVES: Alternative[] = [
   {
     slug: "polsia",
     name: "Polsia",
-    title: "Polsia alternative: OpenPolsia, open source, in your own AI",
-    description: "Polsia's home page now offers a personal assistant. What changed, how to log in to or cancel its company builder, what you can take with you, and OpenPolsia side by side.",
+    title: "Polsia alternative: OpenPolsia. Polsia pricing next to ours",
+    description: `Is Polsia free? It starts with free credits, then costs from ${POLSIA_COST.standard} a month. Its fees, how to cancel, and OpenPolsia side by side. We are not Polsia.`,
+    about: "OpenPolsia does companies: your own AI builds and runs yours, the code is open, and companies are free.",
     answer: "Since 15 December, Polsia's home page offers a personal assistant, not a company builder. OpenPolsia still does companies: your own AI builds and runs yours, the code is open, and companies are free.",
     note: "OpenPolsia started as an open-source take on the same idea. We are not Polsia.",
     checked: POLSIA_CHECKED,
@@ -170,6 +186,21 @@ export const ALTERNATIVES: Alternative[] = [
         <li><b>The company builder is now “Legacy Sign In”,</b> at the bottom of <a href="https://polsia.com" target="_blank" rel="noopener">polsia.com</a>. In the same post, its founder wrote: “I killed Polsia.”</li>
         <li><b>Existing companies:</b> earlier subscribers ${polsiaHelp("standard-pro-and-max-plans", "keep their plan and price")}, says Polsia. We found no statement on how long the company builder stays. Its support is support@polsia.com.</li>
       </ul>`
+    },
+    costs: {
+      h2: "Is Polsia free? What it costs",
+      body: `<p>You can start Polsia's company builder for free, with starter credits. After that it costs from ${POLSIA_COST.standard} a month. We are not Polsia: these are its prices, from its own pages, checked ${POLSIA_COST_CHECKED}.</p>
+      <div class="tbl"><table><tr><th>Polsia</th><th>What it costs</th></tr>
+        <tr><td>To start</td><td>Free: ${POLSIA_FREE_START}</td></tr>
+        <tr><td>Standard</td><td>${polsiaPlans(`${POLSIA_COST.standard} a month`)}</td></tr>
+        <tr><td>Pro</td><td>${polsiaPlans(`${POLSIA_COST.pro} a month`)}</td></tr>
+        <tr><td>Max</td><td>${polsiaPlans(`${POLSIA_COST.max} a month`)}</td></tr>
+        <tr><td>When your customers pay</td><td>${POLSIA_COST.salesFee} of each payment, plus Stripe's fees (its ${POLSIA_TERMS})</td></tr>
+        <tr><td>When you advertise</td><td>${POLSIA_COST.adsFee} of the ad budget (its ${POLSIA_TERMS})</td></tr>
+        <tr><td>The new assistant</td><td>It's ${POLSIA_BETA}</td></tr>
+        <tr><td>To cancel</td><td>In your Polsia account, not here: <a href="#cancel">how to cancel</a>, from ${polsiaHelp("cancel-and-manage-billing", "Polsia's help page")}</td></tr>
+      </table></div>
+      <p style="margin-top:20px"><b>What OpenPolsia costs:</b> ${OUR_PRICE}. See <a href="/pricing">our pricing</a>.</p>`
     },
     moving: {
       h2: "If your company is on Polsia",
@@ -191,12 +222,12 @@ export const ALTERNATIVES: Alternative[] = [
       ["Email", "A company address and inbox; it can answer customers and send a weekly newsletter", OURS.email],
       ["Outreach", "Finds leads or takes your list, and emails them for you on a schedule, by default from its shared sending domain", "Your AI finds prospects and writes each email; it goes from your own mailbox (your Google or Microsoft connection), not our servers"],
       ["Payments", "One-time and subscription payments into your own Stripe Express account; available for payout after 31 days", OURS.payments],
-      ["Ads", "Meta ads from its shared ad account; Google Search ads in the new Polsia; 20% fee on ad spend", OURS.ads],
+      ["Ads", `Meta ads from its shared ad account; Google Search ads in the new Polsia; ${POLSIA_COST.adsFee} fee on ad spend`, OURS.ads],
       ["Social posts", "Posts for you (X, Instagram, TikTok, Facebook, LinkedIn, YouTube, Pinterest)", OURS.social],
       ["Images and video", "Made with AI, ad creatives included", "Your own, from the chat or a link, posted with the post; none generated"],
       ["Your input", "Licensed to Polsia, also to train its AI models", "Yours; your AI provider's terms apply to your chats"],
       ["Code", "You own the code and data in the resources it creates", OURS.code],
-      ["Price", "Company builder: some free credits, then from $20 a month; 3% of customer payments plus Stripe's fees; 20% of the ad budget. The new assistant: free during the beta, said its founder on 17 December", OUR_PRICE],
+      ["Price", `Company builder: some free credits, then from ${POLSIA_COST.standard} a month; ${POLSIA_COST.salesFee} of customer payments plus Stripe's fees; ${POLSIA_COST.adsFee} of the ad budget. The new assistant: free during the beta, said its founder on 17 December`, OUR_PRICE],
       ["Pick it if", "You want an assistant for your own day, or your company already runs well on the builder", "You want your own AI to do the work, code you can read, and free companies"]
     ],
     choose: [
@@ -207,8 +238,8 @@ export const ALTERNATIVES: Alternative[] = [
     faq: [
       ["Is Polsia shutting down?", `We found no announcement that the company builder closes. Polsia launched a new product, a personal assistant, on 15 December 2026. The company builder is still there under “Legacy Sign In”. Checked ${POLSIA_CHECKED}.`],
       ["How do I log in to Polsia's company builder?", `Not here: we are not Polsia. Go to <a href="https://polsia.com" target="_blank" rel="noopener">polsia.com</a> and choose “Legacy Sign In” at the bottom. There is no password: you get a sign-in link by email, or you use Google. The link works once, for 24 hours. From ${polsiaHelp("log-in-to-polsia", "Polsia's help page")}, checked ${POLSIA_CHECKED}.`],
-      ["How do I cancel my Polsia subscription?", `Only in your Polsia account: we are not Polsia. Open the menu at the top right of your Polsia dashboard and go to billing. Cancel there, or in Stripe if it sends you there, then confirm and check the end date. You keep access until the end of the period you paid for. Some older plans can't be restored once cancelled. Polsia gives no refunds, and pausing a company doesn't stop the billing. From ${polsiaHelp("cancel-and-manage-billing", "Polsia's help page")}, checked ${POLSIA_CHECKED}. Our tip: export your code and data first.`],
-      ["Is Polsia free, and what does it cost?", `You can try the company builder without paying: ${polsiaHelp("your-free-trial", "free accounts get starter credits")}. After that, ${polsiaHelp("standard-pro-and-max-plans", "Standard is $20 a month, Pro $50 and Max $100 or $200")}. Some accounts are offered a reduced or free first month on Standard; it asks for a card and renews at the normal price. Polsia's <a href="https://polsia.com/terms" target="_blank" rel="noopener">terms</a> add a 3% fee on customer payments (plus Stripe's fees) and 20% on advertising. Checked ${POLSIA_CHECKED}. The new assistant is free during its beta, its founder <a href="${POLSIA_POST}" target="_blank" rel="noopener">wrote on 17 December</a>.`],
+      ["How do I cancel my Polsia subscription?", `Only in your Polsia account: we are not Polsia. Open the menu at the top right of your Polsia dashboard and go to billing. Cancel there, or in Stripe if it sends you there, then confirm and check the end date. You keep access until the end of the period you paid for. Some older plans can't be restored once cancelled. Polsia gives no refunds, and pausing a company doesn't stop the billing. From ${polsiaHelp("cancel-and-manage-billing", "Polsia's help page")}, checked ${POLSIA_CHECKED}. Our tip: export your code and data first.`, "cancel"],
+      ["Is Polsia free, and what does it cost?", `You can try the company builder without paying: ${POLSIA_FREE_START}. After that, ${polsiaPlans(`Standard is ${POLSIA_COST.standard} a month, Pro ${POLSIA_COST.pro} and Max ${POLSIA_COST.max}`)}. Some accounts are offered a reduced or free first month on Standard; it asks for a card and renews at the normal price. Polsia's ${POLSIA_TERMS} add a ${POLSIA_COST.salesFee} fee on customer payments (plus Stripe's fees) and ${POLSIA_COST.adsFee} on advertising. Checked ${POLSIA_COST_CHECKED}. The new assistant is ${POLSIA_BETA}.`],
       ["Can I move my Polsia company to OpenPolsia?", "A website, your files and a domain you own: yes, your AI does it with you. An app with its own server and database needs to be rewritten in part. Payments start again, in a Stripe account in your name."],
       ["Is OpenPolsia part of Polsia?", "No. OpenPolsia started as an open-source take on the same idea and is not affiliated with Polsia."],
       ["What's different?", "Your own AI does the work, in the app you already use. The code is open source (AGPL-3.0), companies are free, and every live payment change waits for your click."],
@@ -413,7 +444,7 @@ function alternativePage(a: Alternative): string {
     <p class="sec-sub">${a.answer}${a.note ? ` ${a.note}` : ""}</p>
     <div class="ctas">${GET_STARTED}</div>
   </div></section>
-${a.news ? proseSection(a.news) : ""}  <section class="sec alt"><div class="wrap">
+${a.news ? proseSection(a.news) : ""}${a.costs ? proseSection(a.costs) : ""}  <section class="sec alt"><div class="wrap">
     <h2>${a.name} and OpenPolsia</h2>
     <div class="tbl"><div class="tbl-scroll"><table><tr><th></th><th>${a.name}</th><th>OpenPolsia</th></tr>${rows}</table></div></div>
     <p class="legal">${a.name}'s side: its own public pages, checked ${a.checked || ALTERNATIVES_CHECKED}. Prices change: check theirs before you buy.</p>
@@ -425,7 +456,7 @@ ${a.news ? proseSection(a.news) : ""}  <section class="sec alt"><div class="wrap
 ${a.moving ? proseSection(a.moving) : ""}  <section class="sec"><div class="wrap"><h2>Questions</h2>${faqBlock(a.faq)}<p class="note">Other comparisons: <a href="/alternatives">alternatives</a>, <a href="/capabilities">per tool</a>.</p></div></section>
   <section class="band"><div class="wrap"><div><h2>Try it in your own AI</h2><p>Companies are free.</p></div><div class="ctas">${GET_STARTED}</div></div></section>
   <div class="wrap"><p class="legal">${trademarkLine(a.name)}</p></div>`;
-  return page({ path, title: a.title, description: a.description, body, css: CSS, ld: [appLd(path, a.description), faqLd(a.faq)] });
+  return page({ path, title: a.title, description: a.description, body, css: CSS, ld: [appLd(path, a.about || a.description), faqLd(a.faq)] });
 }
 
 function alternativesIndex(): string {
