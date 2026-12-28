@@ -28,6 +28,9 @@
 //
 // - Full-text tables (1.5, export and D1): fts5 by its rows, after the
 //   other tables, its shadow tables left out; Firmkit indexes them again.
+// - Whole numbers of 2^53 and more (1.6, export and D1): as text,
+//   {"$i": "9007199254740993"}, to a Firmkit that asks for it (exact: true).
+//   To another they are refused: before 1.6 they arrived rounded.
 //
 // All need the token FIRMKIT_EXPORT_TOKEN,
 // "fkm1.<expiry, unix seconds>.<company id>.<the old worker's host>.<64 hex>":
@@ -45,13 +48,12 @@
 // any worker, also older classes with this.state.
 /** The kit's format version, sent with each answer and each secret value
  *  (x-firmkit-move-version): Firmkit refuses a major version it doesn't know */
-export const FIRMKIT_MOVE_VERSION = "1.5.0";
+export const FIRMKIT_MOVE_VERSION = "1.6.0";
 /** Firmkit's own sites: secret values go to one-time links there, nowhere else */
 export const FIRMKIT_ORIGINS = Object.freeze(["https://firmkit.ai", "https://firmkit.cc", "https://openpolsia.com"]);
 const FIRMKIT_LINK = /^(https:\/\/[a-z0-9.-]+)\/mcp\/secret\/opsl_[A-Za-z0-9_-]{43}$/;
 const FIRMKIT_TOKEN = /^fkm1\.(\d{10})\.([A-Za-z0-9_-]{1,64})\.([a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?)\.[0-9a-f]{64}$/;
 const FIRMKIT_MAX_DAYS = 7;
-const FIRMKIT_ROWS = 500;
 /** A KV get answer's values, about (base64) */
 const FIRMKIT_KV_BYTES = 8000000;
 /** Names one ids request resolves */
@@ -146,7 +148,7 @@ export async function firmkitRoute(request, env) {
   const inner = new Request("https://firmkit.internal/__firmkit/object", {
     method: "POST",
     headers: { "content-type": "application/json", authorization: String(request.headers.get("authorization") || "") },
-    body: JSON.stringify({ op: body.op, cursor: body.cursor || null, maxBytes: body.maxBytes, name: typeof body.name === "string" ? body.name : null })
+    body: JSON.stringify({ op: body.op, cursor: body.cursor || null, maxBytes: body.maxBytes, exact: body.exact === true, name: typeof body.name === "string" ? body.name : null })
   });
   const res = await ns.get(id).fetch(inner);
   if (res.status === 404) return firmkitJson({ ok: false, error: "The object didn't answer the kit: call firmkitObject first in the fetch of its class (firmkit-move's README)." }, 502);
@@ -401,6 +403,62 @@ async function firmkitSecrets(env, body) {
 
 function firmkitQ(name) { return '"' + String(name).replace(/"/g, '""') + '"'; }
 function firmkitB64(buf) { const u = new Uint8Array(buf); let s = ""; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); return btoa(s); }
+/** The largest whole number JavaScript has exactly is 2^53 - 1: SQLite's
+ *  larger ones come out rounded. Those are read once more as text. */
+const FIRMKIT_LARGE = " NOT BETWEEN -9007199254740991 AND 9007199254740991";
+function firmkitLarge(v) { return typeof v === "number" && (v >= 9007199254740992 || v <= -9007199254740992); }
+/** A column's large whole numbers as text; null: any other value */
+function firmkitText(c) { return "CASE WHEN typeof(" + firmkitQ(c) + ") = 'integer' AND " + firmkitQ(c) + FIRMKIT_LARGE + " THEN CAST(" + firmkitQ(c) + " AS TEXT) END"; }
+function firmkitRid(rid) { return "CASE WHEN " + rid + FIRMKIT_LARGE + " THEN CAST(" + rid + " AS TEXT) ELSE " + rid + " END"; }
+/** The rowid's name: the first of the three that isn't a column of the
+ *  table's own; null: none left, and it is read in its own order */
+function firmkitRidName(cols) {
+  const own = new Set(cols.map((c) => String(c).toLowerCase()));
+  return ["rowid", "_rowid_", "oid"].find((n) => !own.has(n)) || null;
+}
+function firmkitHasRid(sql, cols) { return !/\bWITHOUT\s+ROWID\b/i.test(String(sql || "")) && firmkitRidName(cols) !== null; }
+/** A row as it goes: [rowid,] values. text: its large whole numbers as text */
+function firmkitRow(t, rid, vals, text, cell) {
+  const row = t.rowid ? [typeof rid === "string" ? { $i: rid } : rid] : [];
+  for (let i = 0; i < vals.length; i++) {
+    const x = text && firmkitLarge(vals[i]) ? text[i] : null;
+    if (typeof x === "string" && Number(x) !== vals[i]) throw new Error(FIRMKIT_CHANGED);
+    row.push(typeof x === "string" ? { $i: x } : cell(vals[i]));
+  }
+  return row;
+}
+const FIRMKIT_CHANGED = "the same rows, read twice, differ: the data changed meanwhile. Import it again.";
+/** What a Firmkit that doesn't ask for them (exact), or an app's older
+ *  runtime there, would get wrong without an error is refused: large whole
+ *  numbers, and a column called rowid beside SQLite's own */
+function firmkitRefused(name, large) {
+  return new Error("the table " + JSON.stringify(name).slice(0, 80) + " has " + (large ? "whole numbers of 2^53 (9007199254740992) or more, which would be rounded there" : "a column called rowid that isn't its key, and the two would be mixed up there") + ". Deploy the app on Firmkit again (for production put it live too): it then runs a runtime that keeps them. Then import again.");
+}
+/** With the schema, before anything there is emptied for the import. (A
+ *  sqlite_sequence rounded down would give an id a second time.) */
+async function firmkitRefuse(raw, schema) {
+  for (const x of schema.seq) if (typeof x.seq === "string") throw firmkitRefused(x.name, true);
+  for (const t of schema.tables) {
+    const rid = t.rowid ? firmkitRidName(t.cols) : null;
+    const has = async (terms) => (await raw("SELECT 1 AS x FROM " + firmkitQ(t.name) + " WHERE " + firmkitSum(terms) + " > 0 LIMIT 1")).length > 0;
+    if (await has((rid ? [rid] : []).concat(t.cols.map(firmkitQ)).map((x) => "(typeof(" + x + ") = 'integer' AND " + x + FIRMKIT_LARGE + ")"))) throw firmkitRefused(t.name, true);
+    const own = t.cols.find((c) => String(c).toLowerCase() === "rowid");
+    if (rid && own !== undefined && (await has(["(" + rid + " IS NOT " + firmkitQ(own) + ")"]))) throw firmkitRefused(t.name, false);
+  }
+}
+/** And with each row: written there since */
+function firmkitExact(body, t, row) {
+  if (body.exact === true) return;
+  if (row.some((v) => v && typeof v === "object" && typeof v.$i === "string")) throw firmkitRefused(t.name, true);
+  const own = t.rowid ? t.cols.findIndex((c) => String(c).toLowerCase() === "rowid") : -1;
+  if (own >= 0 && row[0] !== row[own + 1]) throw firmkitRefused(t.name, false);
+}
+/** A sum, in parts: SQLite refuses an expression nested over 100 deep */
+function firmkitSum(terms) {
+  const parts = [];
+  for (let i = 0; i < terms.length; i += 20) parts.push("(" + terms.slice(i, i + 20).join(" + ") + ")");
+  return parts.join(" + ") || "0";
+}
 function firmkitCell(v) { return v instanceof ArrayBuffer ? { $b: firmkitB64(v) } : ArrayBuffer.isView(v) ? { $b: firmkitB64(new Uint8Array(v.buffer, v.byteOffset, v.byteLength)) } : v; }
 function firmkitEnc(v, key, seen) {
   if (v === null || typeof v === "boolean" || typeof v === "string") return v;
@@ -463,18 +521,23 @@ function firmkitVirtuals(objs, list) {
 function firmkitVirtualLast(tables, vt) {
   return tables.filter((t) => !vt.names.has(t.name)).concat(tables.filter((t) => vt.names.has(t.name)));
 }
+/** {cols, types} from PRAGMA table_xinfo's rows. Stored columns: not
+ *  generated (2, 3), not a virtual table's hidden ones (1) */
+function firmkitStored(list) {
+  const own = list.filter((c) => !(Number(c.hidden) >= 1));
+  return { cols: own.map((c) => String(c.name)), types: own.map((c) => String(c.type || "")) };
+}
 function firmkitColumns(sql, table) {
   try {
-    // Stored columns: not generated (2, 3), not a virtual table's hidden ones (1)
-    return sql.exec("PRAGMA table_xinfo(" + firmkitQ(table) + ")").toArray().filter((c) => !(Number(c.hidden) >= 1)).map((c) => String(c.name));
+    return firmkitStored(sql.exec("PRAGMA table_xinfo(" + firmkitQ(table) + ")").toArray());
   } catch (e) {
-    return sql.exec("SELECT * FROM " + firmkitQ(table) + " LIMIT 0").columnNames || [];
+    return { cols: sql.exec("SELECT * FROM " + firmkitQ(table) + " LIMIT 0").columnNames || [] };
   }
 }
 function firmkitStats(sql, table, cols) {
-  const sum = cols.length ? cols.map((c) => "COALESCE(length(CAST(" + firmkitQ(c) + " AS BLOB)), 0)").join(" + ") : "0";
-  const r = sql.exec("SELECT COALESCE(SUM(" + sum + "), 0) AS b, COUNT(*) AS n FROM " + firmkitQ(table)).toArray()[0];
-  return { rows: Number(r.n), bytes: Number(r.b) + Number(r.n) * 16 };
+  const sum = firmkitSum(cols.map((c) => "COALESCE(length(CAST(" + firmkitQ(c) + " AS BLOB)), 0)"));
+  const r = sql.exec("SELECT COALESCE(SUM(" + sum + "), 0) AS b, COUNT(*) AS n, COALESCE(MAX(" + firmkitWeight(cols) + "), 0) AS most FROM " + firmkitQ(table)).toArray()[0];
+  return { rows: Number(r.n), bytes: Number(r.b) + Number(r.n) * 16, most: Number(r.most) };
 }
 /** Tables with the ones they refer to (foreign keys) first */
 function firmkitOrder(sql, tables) {
@@ -504,55 +567,118 @@ function firmkitSchema(sql) {
   const vt = firmkitVirtuals(objs, list);
   objs = objs.filter((o) => !vt.shadows.has(o.name) && !vt.shadows.has(o.tbl_name));
   const tables = firmkitVirtualLast(firmkitOrder(sql, objs.filter((o) => o.type === "table")), vt).map((o) => {
-    const cols = firmkitColumns(sql, o.name);
+    const { cols, types } = firmkitColumns(sql, o.name);
     const st = firmkitStats(sql, o.name, cols);
-    return { name: o.name, sql: o.sql, cols, rowid: !/\bWITHOUT\s+ROWID\b/i.test(String(o.sql || "")), rows: st.rows, bytes: st.bytes };
+    return { name: o.name, sql: o.sql, cols, types, rowid: firmkitHasRid(o.sql, cols), rows: st.rows, bytes: st.bytes, most: st.most };
   });
   let seq = [];
-  try { if (sql && sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'").toArray().length) seq = sql.exec("SELECT name, seq FROM sqlite_sequence").toArray(); } catch (e) {}
+  try { if (sql && sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'").toArray().length) seq = sql.exec("SELECT name, " + firmkitRid("seq") + " AS seq FROM sqlite_sequence").toArray(); } catch (e) {}
   return { tables, others: objs.filter((o) => o.type !== "table").map((o) => ({ type: o.type, name: o.name, sql: o.sql })), seq };
+}
+const FIRMKIT_ROWS = 500;
+/** What one read of rows may weigh, about: it is whole in memory (the old
+ *  worker or object has 128 MB), a BLOB of D1 as a list of numbers */
+const FIRMKIT_WEIGHT = 32000000;
+/** A row's weight: a BLOB 8 a byte, the rest 2 (a BLOB's length is read
+ *  without the BLOB) */
+function firmkitWeight(cols) { return firmkitSum(cols.map((c) => "CASE typeof(" + firmkitQ(c) + ") WHEN 'blob' THEN length(" + firmkitQ(c) + ") * 8 ELSE COALESCE(length(CAST(" + firmkitQ(c) + " AS BLOB)), 0) * 2 END")); }
+/** The next rows of a table: {rows, end}, as they go. 500 at once where the
+ *  table's largest row (most, as it was at the start) allows; else what the
+ *  next rows weigh first, then only what fits, at least one. raw: a query's
+ *  rows as lists. (Every query is read to its end: one left open keeps the
+ *  table locked for the old app.) */
+async function firmkitRead(raw, t, after, maxBytes, cell) {
+  const rid = t.rowid ? firmkitRidName(t.cols) || "rowid" : null;
+  // (An answer has at most 100 columns: with 100 of its own, the rowids apart)
+  const apart = !!rid && t.cols.length >= 100;
+  const part = (what, limit, withRid) => raw("SELECT " + (withRid ? firmkitRid(rid) + " AS _firmkit_rid" + (what.length ? ", " : "") : "") + what.map((x, i) => x + " AS c" + i).join(", ") + " FROM " + firmkitQ(t.name) + (rid ? (after === null ? "" : " WHERE " + rid + " > CAST(? AS INTEGER)") + " ORDER BY " + rid + " LIMIT " + limit : " LIMIT " + limit + " OFFSET " + Number(after || 0)), ...(rid && after !== null ? [after] : []));
+  const read = async (what, limit) => {
+    if (!apart) return part(what, limit, !!rid);
+    const [ids, rows] = [await part([], limit, true), await part(what, limit, false)];
+    if (ids.length !== rows.length) throw new Error(FIRMKIT_CHANGED);
+    return rows.map((r, i) => [ids[i][0], ...r]);
+  };
+  const room = Math.min(FIRMKIT_WEIGHT, maxBytes * 4);
+  let limit = FIRMKIT_ROWS;
+  let end = null;
+  if (!(t.most * limit <= room)) {
+    // How many to look at: twice what fitted last, or more when all did
+    const look = Math.min(limit, Math.max(2, Math.floor(Number(t.look)) || 8));
+    const list = await part([firmkitWeight(t.cols)], look, !!rid);
+    let sum = 0;
+    let fits = 0;
+    for (const r of list) { sum += Number(r[r.length - 1]); if (fits && sum > room) break; fits++; }
+    if (!fits) return { rows: [], end: true };
+    t.look = fits < list.length ? fits * 2 : look * 4;
+    end = fits === list.length && list.length < look;
+    limit = fits;
+  }
+  const list = await read(t.cols.map(firmkitQ), limit);
+  const vals = list.map((r) => (rid ? r.slice(1) : r));
+  // The columns with large whole numbers once more, as text
+  const cols = t.cols.map((c, i) => i).filter((i) => vals.some((v) => firmkitLarge(v[i])));
+  let texts = null;
+  if (cols.length) {
+    const again = await read(cols.map((i) => firmkitText(t.cols[i])), limit);
+    if (again.length !== list.length || (rid && again.some((r, i) => r[0] !== list[i][0]))) throw new Error(FIRMKIT_CHANGED);
+    texts = again.map((r) => { const x = []; cols.forEach((i, n) => { x[i] = r[n + (rid ? 1 : 0)]; }); return x; });
+  }
+  return { rows: list.map((r, i) => ({ at: rid ? r[0] : null, row: firmkitRow(t, r[0], vals[i], texts && texts[i], cell) })), end: end === null ? list.length < limit : end };
+}
+/** An object's queries as firmkitRead asks them */
+function firmkitRaw(sql) { return (q, ...a) => sql.exec(q, ...a).toArray().map((r) => Object.values(r)); }
+/** The walk's next rows of the table it is at, up to left bytes of the
+ *  page's maxBytes; how much they were */
+async function firmkitWalkRows(raw, cur, maxBytes, left, cell, visit) {
+  const t = cur.tables[cur.t];
+  const { rows, end } = await firmkitRead(raw, t, cur.after, maxBytes, cell);
+  let bytes = 0;
+  let n = 0;
+  for (const r of rows) {
+    bytes += visit(t, r.row);
+    n++;
+    cur.after = t.rowid ? r.at : Number(cur.after || 0) + 1;
+    if (bytes >= left) break;
+  }
+  if (end && n === rows.length) { cur.t++; cur.after = null; }
+  return bytes;
 }
 /** One step of the walk over the data (rows by table, then keys), up to maxBytes; each item to visit */
 async function firmkitWalk(ctx, sql, cur, maxBytes, visit) {
   let bytes = 0;
+  // Keys: 128 at once, or in a database over 16 MB (a value can be 2 MB, the
+  // object has 128 MB) one, then as many as fit by the average so far, at most 8
+  const big = !!sql && !(sql.databaseSize <= 16777216);
+  let keys = 0, keyBytes = 0;
   while (cur.phase !== "done" && bytes < maxBytes) {
     if (cur.phase === "rows") {
       const t = cur.tables[cur.t];
       if (!t) { cur.phase = "kv"; continue; }
-      const cols = t.cols.map(firmkitQ).join(", ");
-      let list;
-      if (t.rowid) list = sql.exec("SELECT rowid AS _firmkit_rid" + (cols ? ", " + cols : "") + " FROM " + firmkitQ(t.name) + (cur.after === null ? "" : " WHERE rowid > ?") + " ORDER BY rowid LIMIT " + FIRMKIT_ROWS, ...(cur.after === null ? [] : [cur.after])).toArray();
-      else list = sql.exec("SELECT " + (cols || "*") + " FROM " + firmkitQ(t.name) + " LIMIT " + FIRMKIT_ROWS + " OFFSET " + Number(cur.after || 0)).toArray();
-      let n = 0;
-      for (const r of list) {
-        const row = t.rowid ? [r._firmkit_rid] : [];
-        for (const c of t.cols) row.push(firmkitCell(r[c]));
-        bytes += visit("row", t, row);
-        n++;
-        cur.after = t.rowid ? r._firmkit_rid : Number(cur.after || 0) + 1;
-        if (bytes >= maxBytes) break;
-      }
-      if (list.length < FIRMKIT_ROWS && n === list.length) { cur.t++; cur.after = null; }
+      bytes += await firmkitWalkRows(firmkitRaw(sql), cur, maxBytes, maxBytes - bytes, firmkitCell, (table, row) => visit("row", table, row));
       continue;
     }
     if (cur.phase === "kv") {
-      const page = await ctx.storage.list(cur.kv === null ? { limit: 128 } : { startAfter: cur.kv, limit: 128 });
+      const limit = !big ? 128 : keys ? Math.max(1, Math.min(8, Math.floor((maxBytes * keys) / keyBytes) || 1)) : 1;
+      const page = await ctx.storage.list(cur.kv === null ? { limit } : { startAfter: cur.kv, limit });
       // Within a page too: stop once maxBytes is reached (the cursor is the last key sent)
       let n = 0;
       for (const [k, v] of page) {
-        bytes += visit("kv", null, [k, firmkitEnc(v, k, new Set())]);
+        const b = visit("kv", null, [k, firmkitEnc(v, k, new Set())]);
+        bytes += b;
+        keyBytes += b;
+        keys++;
         cur.kv = k;
         n++;
         if (bytes >= maxBytes) break;
       }
-      if (n === page.size && page.size < 128) cur.phase = "done";
+      if (n === page.size && page.size < limit) cur.phase = "done";
       continue;
     }
     cur.phase = "done";
   }
 }
 function firmkitStart(schema) {
-  return { t: 0, after: null, kv: null, phase: schema.tables.length ? "rows" : "kv", tables: schema.tables.map((t) => ({ name: t.name, cols: t.cols, rowid: t.rowid })) };
+  return { t: 0, after: null, kv: null, phase: schema.tables.length ? "rows" : "kv", tables: schema.tables.map((t) => ({ name: t.name, cols: t.cols, rowid: t.rowid, most: t.most })) };
 }
 function firmkitMix(h, s) {
   let a = h[0], b = h[1];
@@ -601,11 +727,12 @@ export async function firmkitObject(ctx, env, request, nameOf) {
     if (body.op !== "export") return firmkitJson({ ok: false, error: "op is export or digest." }, 400);
     if (!body.cursor) {
       const schema = firmkitSchema(sql);
+      if (body.exact !== true) await firmkitRefuse(firmkitRaw(sql), schema);
       let alarm = null;
       try { alarm = await ctx.storage.getAlarm(); } catch (e) {}
       // Whether it has any key at all (an empty object: a name it never had?)
       const hasKeys = (await ctx.storage.list({ limit: 1 })).size > 0;
-      return firmkitJson(Object.assign({ ok: true, schema, hasKeys, cursor: firmkitStart(schema), alarm: typeof alarm === "number" ? alarm : null }, who));
+      return firmkitJson(Object.assign({ ok: true, exact: true, schema, hasKeys, cursor: firmkitStart(schema), alarm: typeof alarm === "number" ? alarm : null }, who));
     }
     const cur = body.cursor;
     const pages = new Map();
@@ -615,11 +742,12 @@ export async function firmkitObject(ctx, env, request, nameOf) {
       else {
         let p = pages.get(t.name);
         if (!p) { p = { table: t.name, cols: t.cols, rowid: t.rowid, rows: [] }; pages.set(t.name, p); }
+        firmkitExact(body, t, item);
         p.rows.push(item);
       }
       return JSON.stringify(item).length;
     });
-    return firmkitJson(Object.assign({ ok: true, rows: [...pages.values()], kv, cursor: cur.phase === "done" ? null : cur }, who));
+    return firmkitJson(Object.assign({ ok: true, exact: true, rows: [...pages.values()], kv, cursor: cur.phase === "done" ? null : cur }, who));
   } catch (e) {
     let text = "Error";
     try { text = String((e && e.message) || e); } catch (x) {}
@@ -635,9 +763,6 @@ export async function firmkitObject(ctx, env, request, nameOf) {
 // written; reads go to the primary (withSession "first-primary"), so a page
 // is never behind. Body: {binding, op: "export" | "digest", cursor, maxBytes}.
 
-const FIRMKIT_D1_ROWS = 500;
-
-function firmkitD1Q(name) { return '"' + String(name).replace(/"/g, '""') + '"'; }
 function firmkitD1B64(u) { let s = ""; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); return btoa(s); }
 /** A value as the export carries it: D1 gives a BLOB as an array of bytes */
 function firmkitD1Cell(v) {
@@ -662,17 +787,18 @@ async function firmkitD1Schema(db) {
   const raw = objs.filter((o) => o.type === "table");
   const tables = [];
   for (const o of raw) {
-    let cols;
+    let list;
     try {
-      cols = (await firmkitD1All(db, "PRAGMA table_xinfo(" + firmkitD1Q(o.name) + ")")).filter((c) => !(Number(c.hidden) >= 1)).map((c) => String(c.name));
+      list = await firmkitD1All(db, "PRAGMA table_xinfo(" + firmkitQ(o.name) + ")");
     } catch (e) {
-      cols = (await firmkitD1All(db, "PRAGMA table_info(" + firmkitD1Q(o.name) + ")")).map((c) => String(c.name));
+      list = await firmkitD1All(db, "PRAGMA table_info(" + firmkitQ(o.name) + ")");
     }
-    const sum = cols.length ? cols.map((c) => "COALESCE(length(CAST(" + firmkitD1Q(c) + " AS BLOB)), 0)").join(" + ") : "0";
-    const st = (await firmkitD1All(db, "SELECT COALESCE(SUM(" + sum + "), 0) AS b, COUNT(*) AS n FROM " + firmkitD1Q(o.name)))[0] || { b: 0, n: 0 };
+    const { cols, types } = firmkitStored(list);
+    const sum = firmkitSum(cols.map((c) => "COALESCE(length(CAST(" + firmkitQ(c) + " AS BLOB)), 0)"));
+    const st = (await firmkitD1All(db, "SELECT COALESCE(SUM(" + sum + "), 0) AS b, COUNT(*) AS n, COALESCE(MAX(" + firmkitWeight(cols) + "), 0) AS most FROM " + firmkitQ(o.name)))[0] || { b: 0, n: 0, most: 0 };
     let fk = [];
-    try { fk = await firmkitD1All(db, "PRAGMA foreign_key_list(" + firmkitD1Q(o.name) + ")"); } catch (e) {}
-    tables.push({ name: o.name, sql: o.sql, cols, rowid: !/\bWITHOUT\s+ROWID\b/i.test(String(o.sql || "")), rows: Number(st.n), bytes: Number(st.b) + Number(st.n) * 16, deps: fk.map((f) => String(f.table)) });
+    try { fk = await firmkitD1All(db, "PRAGMA foreign_key_list(" + firmkitQ(o.name) + ")"); } catch (e) {}
+    tables.push({ name: o.name, sql: o.sql, cols, types, rowid: firmkitHasRid(o.sql, cols), rows: Number(st.n), bytes: Number(st.b) + Number(st.n) * 16, most: Number(st.most), deps: fk.map((f) => String(f.table)) });
   }
   // The tables they refer to (foreign keys) first
   const out = [], done = new Set(), busy = new Set();
@@ -687,16 +813,16 @@ async function firmkitD1Schema(db) {
   firmkitVirtualLast(tables, vt).forEach(visit);
   let seq = [];
   if ((await firmkitD1All(db, "SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'")).length) {
-    try { seq = (await firmkitD1All(db, "SELECT name, seq FROM sqlite_sequence")).map((r) => ({ name: r.name, seq: r.seq })); } catch (e) {}
+    try { seq = (await firmkitD1All(db, "SELECT name, " + firmkitRid("seq") + " AS seq FROM sqlite_sequence")).map((r) => ({ name: r.name, seq: r.seq })); } catch (e) {}
   }
   return {
-    tables: out.map((t) => ({ name: t.name, sql: t.sql, cols: t.cols, rowid: t.rowid, rows: t.rows, bytes: t.bytes })),
+    tables: out.map((t) => ({ name: t.name, sql: t.sql, cols: t.cols, types: t.types, rowid: t.rowid, rows: t.rows, bytes: t.bytes, most: t.most })),
     others: objs.filter((o) => o.type !== "table").map((o) => ({ type: o.type, name: o.name, sql: o.sql })),
     seq
   };
 }
 function firmkitD1Start(schema) {
-  return { t: 0, after: null, kv: null, phase: schema.tables.length ? "rows" : "done", tables: schema.tables.map((t) => ({ name: t.name, cols: t.cols, rowid: t.rowid })) };
+  return { t: 0, after: null, kv: null, phase: schema.tables.length ? "rows" : "done", tables: schema.tables.map((t) => ({ name: t.name, cols: t.cols, rowid: t.rowid, most: t.most })) };
 }
 /** One step of the walk over the rows, table by table, up to maxBytes */
 async function firmkitD1Walk(db, cur, maxBytes, visit) {
@@ -704,21 +830,7 @@ async function firmkitD1Walk(db, cur, maxBytes, visit) {
   while (cur.phase === "rows" && bytes < maxBytes) {
     const t = cur.tables[cur.t];
     if (!t) { cur.phase = "done"; break; }
-    const cols = t.cols.map(firmkitD1Q).join(", ");
-    let list;
-    if (t.rowid) list = await firmkitD1Raw(db, "SELECT rowid AS _firmkit_rid" + (cols ? ", " + cols : "") + " FROM " + firmkitD1Q(t.name) + (cur.after === null ? "" : " WHERE rowid > ?") + " ORDER BY rowid LIMIT " + FIRMKIT_D1_ROWS, ...(cur.after === null ? [] : [cur.after]));
-    else list = await firmkitD1Raw(db, "SELECT " + (cols || "*") + " FROM " + firmkitD1Q(t.name) + " LIMIT " + FIRMKIT_D1_ROWS + " OFFSET " + Number(cur.after || 0));
-    let n = 0;
-    for (const r of list) {
-      const row = t.rowid ? [r[0]] : [];
-      const vals = t.rowid ? r.slice(1) : r;
-      for (const v of vals) row.push(firmkitD1Cell(v));
-      bytes += visit(t, row);
-      n++;
-      cur.after = t.rowid ? r[0] : Number(cur.after || 0) + 1;
-      if (bytes >= maxBytes) break;
-    }
-    if (list.length < FIRMKIT_D1_ROWS && n === list.length) { cur.t++; cur.after = null; }
+    bytes += await firmkitWalkRows((q, ...a) => firmkitD1Raw(db, q, ...a), cur, maxBytes, maxBytes - bytes, firmkitD1Cell, visit);
   }
 }
 function firmkitIsD1(v) {
@@ -760,17 +872,19 @@ async function firmkitD1(env, body) {
     if (body.op !== "export") return json({ ok: false, error: "op is export or digest." }, 400);
     if (!body.cursor) {
       const schema = await firmkitD1Schema(db);
-      return json(Object.assign({ ok: true, schema, hasKeys: false, cursor: firmkitD1Start(schema), alarm: null }, who));
+      if (body.exact !== true) await firmkitRefuse((q) => firmkitD1Raw(db, q), schema);
+      return json(Object.assign({ ok: true, exact: true, schema, hasKeys: false, cursor: firmkitD1Start(schema), alarm: null }, who));
     }
     const cur = body.cursor;
     const pages = new Map();
     await firmkitD1Walk(db, cur, maxBytes, (t, row) => {
       let p = pages.get(t.name);
       if (!p) { p = { table: t.name, cols: t.cols, rowid: t.rowid, rows: [] }; pages.set(t.name, p); }
+      firmkitExact(body, t, row);
       p.rows.push(row);
       return JSON.stringify(row).length;
     });
-    return json(Object.assign({ ok: true, rows: [...pages.values()], kv: [], cursor: cur.phase === "done" ? null : cur }, who));
+    return json(Object.assign({ ok: true, exact: true, rows: [...pages.values()], kv: [], cursor: cur.phase === "done" ? null : cur }, who));
   } catch (e) {
     let text = "Error";
     try { text = String((e && e.message) || e); } catch (x) {}
