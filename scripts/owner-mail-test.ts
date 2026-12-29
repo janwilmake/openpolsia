@@ -28,7 +28,9 @@
 //   answer (a few a day); an auto-reply is dropped;
 // - a second try of an email the inbox has already (its first answer was
 //   lost): the copy goes out then, once.
-import { FORWARD_RULES_WAIT_OFF, FORWARD_WAITS_OFF, customerDataCard, forwardWaits } from "../src/platform/customer-data";
+import { argsSummary } from "../src/mcp/mcp";
+import { isAuditedCall } from "../src/mcp/mcp-tool-meta";
+import { FORWARD_RULES_WAIT_OFF, FORWARD_WAITS_OFF, customerDataCard, forwardWaits, rulesSeen } from "../src/platform/customer-data";
 import { restoreCompany } from "../src/platform/company-trash";
 import { FORWARDS_PAUSED, forwardRules, listMailRoutes, setForwardRules } from "../src/capabilities/email/mail-routes";
 import { PROCESSORS } from "../src/platform/subprocessors";
@@ -412,19 +414,30 @@ await test("a company that had the switch on when Resend's DPA came: no forward,
   assert.equal(q1(`SELECT detail FROM company_audit WHERE company_id = 'dataco' AND action = 'company.forwardMail' ORDER BY id DESC LIMIT 1`).detail, "on");
   await setOwnerMail(DB, "dataco", false, who);
   // Only the rules, the owner's own forwarding stays off
-  assert.deepEqual(await setForwardRules(DB, "dataco", true, who), { on: true });
+  const seen = rulesSeen(rules);
+  // A yes to the list they saw: changed meanwhile, nothing starts and they get the new one
+  run(`UPDATE mail_route SET forward_to = 'stranger@else.example' WHERE company_id = 'dataco'`);
+  assert.deepEqual(((await setForwardRules(DB, "dataco", true, seen, who)) as any).rules, [{ address: "sales@dataco.example", to: "stranger@else.example", confirmed: false }]);
+  assert.ok("error" in (await setForwardRules(DB, "dataco", true, undefined, who)), "without a list");
+  assert.deepEqual(await byRule(), waits);
+  run(`UPDATE mail_route SET forward_to = 'colleague@else.example' WHERE company_id = 'dataco'`);
+  assert.deepEqual(await setForwardRules(DB, "dataco", true, seen, who), { on: true });
   assert.equal((await byRule()).forwarded, true);
   assert.deepEqual([(await ownerMail(DB, "dataco"))!.on, await forwardRules(DB, "dataco"), await card()], [false, { on: true, rules }, []]);
   assert.equal((await listMailRoutes(DB, "dataco")).forwardingPaused, undefined);
   // ... and off again
-  await setForwardRules(DB, "dataco", false, who);
+  await setForwardRules(DB, "dataco", false, null, who);
   assert.deepEqual([await byRule(), await card()], [waits, [FORWARD_RULES_WAIT_OFF]]);
-  assert.deepEqual(q(`SELECT detail FROM company_audit WHERE company_id = 'dataco' AND action = 'company.forwardRules' ORDER BY id`).map((r) => r.detail), ["on", "off"]);
-  await setForwardRules(DB, "dataco", true, who);
+  assert.deepEqual(q(`SELECT detail FROM company_audit WHERE company_id = 'dataco' AND action = 'company.forwardRules' ORDER BY id`).map((r) => r.detail), ["on: sales@dataco.example to colleague@else.example", "off"]);
+  await setForwardRules(DB, "dataco", true, seen, who);
   await setOwnerMail(DB, "dataco", true, who);
+  // A later change of a rule doesn't wait again; the company's activity shows it (mcp.ts), with the address
+  const change = { domain: "dataco.example", address: "sales", action: "forward", forwardTo: "new@else.example" };
+  assert.ok(isAuditedCall("setMailRoute", change) && isAuditedCall("removeMailRoute", {}));
+  assert.equal(argsSummary(change, "setMailRoute"), JSON.stringify(change));
   // Elsewhere the rules always run: no switch
   assert.equal(await forwardRules(DB, "acme"), null);
-  assert.ok("error" in (await setForwardRules(DB, "acme", false, who)));
+  assert.ok("error" in (await setForwardRules(DB, "acme", false, null, who)));
 });
 
 await test("... also one in the trash with the switch on, restored after the release", async () => {

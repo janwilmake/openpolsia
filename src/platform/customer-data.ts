@@ -92,6 +92,9 @@ export const forwardOff = async (db: D1Database, companyId: string): Promise<str
   return [...(w?.owner ? [FORWARD_WAITS_OFF] : []), ...(rules ? [FORWARD_RULES_WAIT_OFF] : [])];
 };
 
+/** What the owner saw when they said yes to "Forward by rule" (mail-routes.ts): each rule and where it goes, as the page posts it back */
+export const rulesSeen = (rules: { address: string; to: string }[]): string => JSON.stringify(rules.map((r) => [r.address, r.to]));
+
 /** Turn the switch on or off (the caller checked: the owner or an admin).
  *  Turning it on again starts a new time: earlier ticks no longer count.
  *  In the company's activity, by who. */
