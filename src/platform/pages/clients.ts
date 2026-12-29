@@ -19,7 +19,7 @@ import { claudeAddUrl, configFor, copyBox, esc, urlFor } from "./site-kit";
  *  every client page; each client brings its own prompt) */
 export const USES = {
   landing: { cap: "site", title: "Launch a landing page", does: "Writes the page, deploys a preview, tests it, and puts it live when you say yes.", tools: ["deployApp", "testApp", "promoteApp"] },
-  signup: { cap: "site", title: "Collect sign-ups", does: "A form on your website that saves each sign-up, always free; an email to each sign-up with a saved card.", tools: ["deployApp", "testAppWrite", "queryAppDb"] },
+  signup: { cap: "site", title: "Collect sign-ups", does: "A form on your website that saves each sign-up, always free; an email to each sign-up needs a saved card with auto-recharge or a monthly top-up.", tools: ["deployApp", "testAppWrite", "queryAppDb"] },
   checkout: { cap: "pay", title: "Take payments with Stripe", does: "A Stripe account in your name and a checkout on your site. Test mode first; every live write waits for your click.", tools: ["setupPayments", "stripeWrite", "stripeStatus"] },
   download: { cap: "files", title: "Sell a digital download", does: "Uploads your file, copies it into the live app and sells it through Stripe Checkout.", tools: ["uploadLink", "copyFile", "stripeWrite"] },
   domain: { cap: "domain", title: "Use your own domain", does: "Checks the domain, connects it with Cloudflare or a few DNS records, free SSL.", tools: ["domainStatus", "setupDomain"] },
@@ -42,6 +42,8 @@ export interface ClientGuide {
   name: string;
   /** Who makes it (the trademark line, the /agents table) */
   maker: string;
+  /** The maker's old name, when people still know it by that (named once in the trademark line) */
+  formerly?: string;
   logo: LogoSpec;
   /** Can OpenPolsia be added on a phone ("iphone": there is no Android app)?
    *  Not clear from its maker's pages: false. The start flow greys those out
@@ -297,7 +299,8 @@ export const CLIENTS: ClientGuide[] = [
     ref: "grok",
     phone: true,
     name: "Grok",
-    maker: "SpaceXSI (formerly xAI)",
+    maker: "SpaceXSI",
+    formerly: "xAI",
     logo: { si: "grok" },
     colors: ["#b4bcc8", "#3a3f48", "#08080a"],
     ui: UI.grok,
@@ -352,7 +355,8 @@ export const CLIENTS: ClientGuide[] = [
     ref: "grok-bot",
     phone: true,
     name: "Grok Bot",
-    maker: "SpaceXSI (formerly xAI)",
+    maker: "SpaceXSI",
+    formerly: "xAI",
     logo: { si: "grok-bot" },
     colors: ["#c9ced6", "#4a515c", "#0b0c0e"],
     ui: UI.grokBot,
@@ -1099,7 +1103,7 @@ export const CLIENTS: ClientGuide[] = [
     colors: ["#7ae8f3", "#128494", "#04252a"],
     ui: UI.perplexity,
     title: "Perplexity: add a custom remote MCP connector | OpenPolsia",
-    description: "How to add a custom remote MCP connector in Perplexity, step by step, on the web, on a Mac or from the terminal, and what to do when it won't connect. With OpenPolsia as the example.",
+    description: "Add a custom remote MCP connector in Perplexity, step by step: web, Mac or terminal, and what to do when it won't connect. Example: OpenPolsia.",
     h1: "Add OpenPolsia to Perplexity as a custom remote MCP connector",
     bullets: ["A custom remote connector, signed in with OAuth", "Research, then launch from the same chat", "Website, email, domain and Stripe"],
     hint: "Free to start. Custom connectors are on Perplexity's Pro, Max and Enterprise plans.",
@@ -1112,11 +1116,11 @@ export const CLIENTS: ClientGuide[] = [
     ask: { prompt: "Research meal-prep services in Berlin, then put a landing page live for mine.", reply: "Summed up the competitors and their prices. Your page leads with what sets you apart. Preview is up; put it live?", tools: ["createCompany", "deployApp", "testApp"] },
     steps: `<ol>
         <li>Open <a href="https://www.perplexity.ai/computer/plugins" target="_blank" rel="noopener">perplexity.ai/computer/plugins</a>, then <strong>Add custom → Add MCP connector</strong>. Choose <strong>Remote</strong>.</li>
-        <li>Name: OpenPolsia. MCP server URL: the one in step 1. Asked how to sign in, under Advanced? <strong>OAuth</strong>.</li>
+        <li>Name: OpenPolsia. MCP server URL: the one in step 1. Under <strong>Advanced</strong>, set Authentication to <strong>OAuth</strong>.</li>
         <li>Tick the notice, <strong>Add as plugin</strong>, then <strong>Connect</strong>. ${signIn}</li>
         <li>In a chat: <strong>+ → Use a plugin</strong>, or @-mention it.</li>
       </ol>`,
-    more: `<p><strong>In the Mac app</strong>: <strong>Plugins → Add custom → Connector → Add MCP connector</strong>, the same name and URL, then <strong>Add</strong>.</p>
+    more: `<p><strong>In the Mac app</strong>: <strong>Plugins → Add custom → Connector → Add MCP connector</strong>, the same name, URL and OAuth. Tick the notice, then <strong>Add</strong>. If it shows <strong>Connect</strong>, click it and sign in.</p>
       <p><strong>In the Perplexity CLI</strong> (commands from Perplexity's guide); the second line signs you in:</p>
       ${copyBox("Terminal", `perplexity computer connectors create OpenPolsia --url "${urlFor("perplexity")}"\nperplexity computer connectors connect OpenPolsia`)}
       <p>No client ID or secret: Perplexity registers itself. Connected once, it's connected for your account everywhere, also in Computer (type <strong>/</strong> and pick it).</p>
@@ -1134,10 +1138,10 @@ export const CLIENTS: ClientGuide[] = [
     ],
     usesSub: "Perplexity finds the facts; OpenPolsia acts on them in your company.",
     faq: [
-      ["How do I add any other custom remote MCP connector?", 'The same way: <strong>Plugins → Add custom → Add MCP connector → Remote</strong>, a name, and the server\'s own https:// URL. Under Advanced you choose how it signs in (OAuth, API key or none), and Streamable HTTP or SSE. The server\'s maker says which. All fields: <a href="https://www.perplexity.ai/help-center/en/articles/13915507-adding-custom-remote-connectors" target="_blank" rel="noopener">Perplexity\'s own guide</a>.'],
-      ["It won't connect. What now?", 'Allow pop-ups and third-party cookies for perplexity.ai, or try a private window without extensions: the sign-in needs both. Then <strong>Plugins → Installed → Disconnect</strong>, and <strong>Connect</strong> again. More in <a href="https://www.perplexity.ai/help-center/en/articles/2026091802-troubleshooting-connectors" target="_blank" rel="noopener">Perplexity\'s troubleshooting guide</a>.'],
+      ["How do I add any other custom remote MCP connector?", 'The same way: <strong>Plugins → Add custom → Add MCP connector → Remote</strong>, a name, and the server\'s own https:// URL. Under Advanced you choose how it signs in (OAuth, API key or none), and Streamable HTTP or SSE. The server\'s maker says which. Tick the notice, <strong>Add as plugin</strong>, then <strong>Connect</strong> if it asks. All fields: <a href="https://www.perplexity.ai/help-center/en/articles/13915507-adding-custom-remote-connectors" target="_blank" rel="noopener">Perplexity\'s own guide</a>.'],
+      ["It won't connect. What now?", 'The sign-in needs pop-ups and third-party cookies: allow both for perplexity.ai, or try a private window without extensions. Then <strong>Plugins → Installed → Disconnect</strong>, and <strong>Connect</strong> again. More in <a href="https://www.perplexity.ai/help-center/en/articles/2026091802-troubleshooting-connectors" target="_blank" rel="noopener">Perplexity\'s troubleshooting guide</a>.'],
       ["It's connected, but Perplexity doesn't use it", "Pick it for that chat: <strong>+ → Use a plugin</strong>, or @-mention it. In Computer, type <strong>/</strong>. Are tools missing after an update? Disconnect it and connect it again."],
-      ["Can I add a local MCP server?", 'Not in the Mac app: Perplexity says it doesn\'t support adding your own local servers <a href="https://www.perplexity.ai/help-center/en/articles/11502712-local-and-remote-mcps-for-perplexity" target="_blank" rel="noopener">at the moment</a>. OpenPolsia is a remote one, so there is nothing to install.'],
+      ["Can I add a local MCP server?", 'Not in the Mac app: it doesn\'t support adding your own for now. Perplexity\'s Portable Computer does. See <a href="https://www.perplexity.ai/help-center/en/articles/11502712-local-and-remote-mcps-for-perplexity" target="_blank" rel="noopener">Perplexity\'s guide to local and remote servers</a>. OpenPolsia is a remote one, so there is nothing to install.'],
       ["Where did Connectors go?", "Perplexity renamed them Plugins. Custom ones are under <strong>Plugins → Add custom</strong>."],
       ["Which plan do I need?", "Custom MCP connectors are on Pro, Max or Enterprise. In an organization, an admin allows members to add them."],
       ["Do I need a client ID?", "No. Perplexity uses dynamic client registration when the server supports it, and OpenPolsia does."]

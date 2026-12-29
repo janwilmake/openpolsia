@@ -224,7 +224,7 @@ export const CAPABILITIES: Capability[] = [
       { id: "landing", prompt: "Put the shop app on shop.mybakery.nl." }
     ],
     facts: [
-      ["Plan", "Free for the website; other apps and email on it need a saved card with auto-recharge or a monthly top-up"],
+      ["Plan", "Free for the website and small apps; email on it, and apps past the free limits, need a saved card with auto-recharge or a monthly top-up"],
       ["SSL", "Free, for www and the bare domain"],
       ["Your domain", "A domain you own, at any provider; Cloudflare connects in one click"],
       ["Changes", "You make the DNS change (or Cloudflare does); your AI can't"]

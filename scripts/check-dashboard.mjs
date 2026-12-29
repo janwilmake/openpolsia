@@ -1216,6 +1216,8 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   // Email on an own domain asks for more than a card (paywall.ts mail_domain): the guides say so
   for (const p of ["/email", "/can-claude-build-a-website", "/can-chatgpt-build-a-website", "/can-grok-build-a-website"])
     check(`${p}: email on your domain names the top-up or auto-recharge`, !/\(with a saved card\)|Yes, with a saved card;/.test(m.GUIDE_PAGES[p]) && m.GUIDE_PAGES[p].includes("with a saved card and auto-recharge or a monthly top-up"));
+  for (const p of ["/domains", "/si-domain"])
+    check(`${p}: email on your domain names the top-up or auto-recharge`, m.GUIDE_PAGES[p].includes("apps past the free limits, need a saved card with auto-recharge or a monthly top-up"));
   // /si-domain (si-domain.ts): the registry's rules with its own links, our price from one constant, when not to pick it
   const si = m.GUIDE_PAGES["/si-domain"];
   check(
