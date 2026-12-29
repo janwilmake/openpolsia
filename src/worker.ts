@@ -1005,11 +1005,12 @@ const worker = {
       if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
       const company = await companyWithRole(env.DB, ownerMailMatch[1], session.user.id, "owner", "c.id");
       if (!company) return Response.json({ error: "Only the company's owner changes this." }, { status: 404 });
-      const body = (await request.json().catch(() => null)) as { on?: unknown; rules?: unknown } | null;
+      const body = (await request.json().catch(() => null)) as { on?: unknown; rules?: unknown; seen?: unknown } | null;
       if (typeof body?.on !== "boolean") return Response.json({ error: "on: true or false" }, { status: 400 });
-      // rules: "Forward by rule", to other addresses (mail-routes.ts)
-      const out = await (body.rules === true ? setForwardRules : setOwnerMail)(env.DB, ownerMailMatch[1], body.on, { kind: "user", userId: session.user.id, label: session.user.email, via: "page", signedIn: "website" });
-      return "error" in out ? Response.json(out, { status: 400 }) : Response.json({ ok: true, ...out });
+      const who = { kind: "user", userId: session.user.id, label: session.user.email, via: "page", signedIn: "website" } as const;
+      // rules: "Forward by rule", to other addresses; seen: the list they said yes to (mail-routes.ts)
+      const out = body.rules === true ? await setForwardRules(env.DB, ownerMailMatch[1], body.on, body.seen, who) : await setOwnerMail(env.DB, ownerMailMatch[1], body.on, who);
+      return "error" in out ? Response.json(out, { status: "rules" in out ? 409 : 400 }) : Response.json({ ok: true, ...out });
     }
     // --- ... and "Show revenue publicly" (revenue-public.ts): its owner only,
     // after the text they saw (agreed: true); on: the numbers at once in the

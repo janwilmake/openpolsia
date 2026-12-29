@@ -69,7 +69,7 @@ import type { OverviewMoney, OverviewTraffic } from "../overview-numbers";
 import { moneyText } from "../../capabilities/payments/money";
 import { AI_ACCESS_LABEL, SHARING_FIRST } from "../ai-access-text";
 import type { AutoConnectView } from "../claude-org";
-import { CUSTOMER_DATA_HINT, CUSTOMER_DATA_LABEL, type CustomerDataCardView } from "../customer-data";
+import { CUSTOMER_DATA_HINT, CUSTOMER_DATA_LABEL, rulesSeen, type CustomerDataCardView } from "../customer-data";
 import { OUTSIDE_EU_LABEL, outsideEuPath } from "../outside-eu";
 import { companyPath } from "../company-path";
 import { AGENTS_BUYING_PATH, MANDATE, eurText, mandateText } from "../../capabilities/payments/agent-mandate";
@@ -217,9 +217,9 @@ const OWNER_MAIL_SCRIPT = `function ownerMail(box) {
   var on = box.checked;
   box.disabled = true;
   var back = function() { box.checked = !on; box.disabled = false; alert('Try again.'); };
-  fetch('/api/company/' + encodeURIComponent(box.getAttribute('data-company')) + '/owner-mail', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ on: on, rules: box.hasAttribute('data-rules') }) })
+  fetch('/api/company/' + encodeURIComponent(box.getAttribute('data-company')) + '/owner-mail', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ on: on, rules: box.hasAttribute('data-rules'), seen: box.getAttribute('data-rules') }) })
     .then(function(r) { return r.json(); })
-    .then(function(d) { if (d && d.ok) { if (box.hasAttribute('data-reload')) location.reload(); else box.disabled = false; } else back(); })
+    .then(function(d) { if (d && d.ok) { if (box.hasAttribute('data-reload')) location.reload(); else box.disabled = false; } else if (d && d.rules) { alert(d.error); location.reload(); } else back(); })
     .catch(back);
 }`;
 
@@ -1107,7 +1107,7 @@ ${next || card ? ROUTINES_LINE + next + card : ""}<div class="card"><h2>Addresse
     i.forward ? `<li><label class="sw fwd"><input type="checkbox" role="switch" data-company="${escapeHtml(c.id)}"${i.forward.waits ? " data-reload" : ""}${i.forward.on ? " checked" : ""} onchange="ownerMail(this)"><span>Forward to ${escapeHtml(i.forward.to)}</span></label>${i.forward.waits ? `<span class="hint">Off because this company holds customer data: its email stays in the inbox here until you turn this on.</span>` : ""}</li>` : ""
   }${
     i.forwardRules
-      ? `<li><label class="sw fwd"><input type="checkbox" role="switch" data-rules data-reload data-company="${escapeHtml(c.id)}"${i.forwardRules.on ? " checked" : ""} onchange="ownerMail(this)"><span>Forward by rule</span></label><span class="hint">${i.forwardRules.rules.map((r) => `${escapeHtml(r.address.startsWith("*@") ? `Every other address on ${r.address.slice(2)}` : r.address)} to ${escapeHtml(r.to)}${r.confirmed ? "" : " (not confirmed yet, so not forwarded)"}`).join("<br>")}</span>${i.forwardRules.on ? "" : `<span class="hint">Off because this company holds customer data: this email stays in the inbox here until you turn this on.</span>`}</li>`
+      ? `<li><label class="sw fwd"><input type="checkbox" role="switch" data-rules="${escapeHtml(rulesSeen(i.forwardRules.rules))}" data-reload data-company="${escapeHtml(c.id)}"${i.forwardRules.on ? " checked" : ""} onchange="ownerMail(this)"><span>Forward by rule</span></label><span class="hint">${i.forwardRules.rules.map((r) => `${escapeHtml(r.address.startsWith("*@") ? `Every other address on ${r.address.slice(2)}` : r.address)} to ${escapeHtml(r.to)}${r.confirmed ? "" : " (not confirmed yet, so not forwarded)"}`).join("<br>")}</span>${i.forwardRules.on ? "" : `<span class="hint">Off because this company holds customer data: this email stays in the inbox here until you turn this on.</span>`}</li>`
       : ""
   }${
     i.mail ? `<li><span class="name">Email, 30 days</span><span class="end mail">${escapeHtml(i.mail)}</span></li>` : ""

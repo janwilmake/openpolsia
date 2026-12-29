@@ -474,15 +474,21 @@ await test("Forward by rule, on the company page while its forwards wait: the ru
   const post = async (u: string, body: unknown) => (await call(`${ORIGIN}/api/company/c1/owner-mail`, jsonPost(await sessionCookie(u), body))).status;
   try {
     let html = await page("u1");
-    assert.match(html, /<input type="checkbox" role="switch" data-rules data-reload data-company="c1" onchange/);
+    assert.match(html, /<input type="checkbox" role="switch" data-rules="[^"]+" data-reload data-company="c1" onchange/);
     assert.match(html, /<span class="hint">sales@acme\.example to desk@else\.example \(not confirmed yet, so not forwarded\)<\/span>/);
     for (const l of [FORWARD_WAITS_OFF, FORWARD_RULES_WAIT_OFF]) assert.ok(html.includes(`<li>${l}</li>`), l);
     assert.ok(!(await page("u2")).includes("<span>Forward by rule"), "the owner's switch");
     assert.equal(await post("u2", { on: true, rules: true }), 404);
-    // The rules alone
-    assert.equal(await post("u1", { on: true, rules: true }), 200);
+    // The rules alone, as listed on the page; changed since: 409 with the new list
+    const seen = /data-rules="([^"]+)"/.exec(html)![1].replace(/&quot;/g, '"');
+    run(`UPDATE mail_route SET forward_to = 'stranger@else.example' WHERE company_id = 'c1'`);
+    const stale = await call(`${ORIGIN}/api/company/c1/owner-mail`, jsonPost(await sessionCookie("u1"), { on: true, rules: true, seen }));
+    assert.deepEqual([stale.status, ((await stale.json()) as any).rules[0].to], [409, "stranger@else.example"]);
+    assert.ok((await page("u1")).includes(FORWARD_RULES_WAIT_OFF), "still waits");
+    run(`UPDATE mail_route SET forward_to = 'desk@else.example' WHERE company_id = 'c1'`);
+    assert.equal(await post("u1", { on: true, rules: true, seen }), 200);
     html = await page("u1");
-    assert.match(html, /data-rules data-reload data-company="c1" checked/);
+    assert.match(html, /data-rules="[^"]+" data-reload data-company="c1" checked/);
     assert.ok(html.includes(`<li>${FORWARD_WAITS_OFF}</li>`) && !html.includes(FORWARD_RULES_WAIT_OFF));
     // The AI's updateCompany forwardMail: only the owner's mailbox, and it names the rules
     const forwardMail = (on: boolean) => (companyInfoTools({ db: DB, env, companyId: "c1", sql: { exec: () => [] }, mcp: { origin: ORIGIN, grantId: "g9", role: "owner", userId: "u1" } } as any).updateCompany as any).execute({ forwardMail: on });
