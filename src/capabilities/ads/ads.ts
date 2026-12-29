@@ -969,6 +969,7 @@ async function accountOf(db: D1Database, row: CampaignRow): Promise<AdAccountRow
 // - ext.refused: the network's words when it last refused the off. ext.due: since when an off has no answer (the worker
 //   was cut off while the network hung). ext.told: when an admin heard of either.
 // - ext.crossed: a resume and an earlier off passed each other: "active" here, maybe off there (adminView). Only shown.
+// - ext.tried, ext.read: when a tick last began to ask it off, or to read it (before the call: the ticks take turns by it).
 // - So: must be off, and ext.on is there: every tick switches it off and reads its spend, and it isn't closed.
 const ASK_MS = 15 * 60_000;
 const onMark = (kind: "ask" | "on", now: number) => `${kind} ${nowIso(now)} ${crypto.randomUUID().slice(0, 8)}`;
@@ -1256,14 +1257,16 @@ export async function checkCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
   if (!account || !extOf(row).campaign) return;
   // Nothing may run (the kill switch, ADS_LIVE off, a network closed again: TIKTOK_ADS_OPEN unset): off before its
   // numbers are read, since a report that fails must not keep it running. Read all the same: it may have spent, or run on
-  const off = adsKilled(env) ? "kill" : !adsLive(env) || NETWORKS[row.network].pausedOnly?.(env) ? "waiting" : null;
+  const off = offFor(env, row.network);
   if (row.status === "active" && off) {
     await pauseCampaign(env, row, off, now);
     await syncNumbers(env, row, account, now);
     return;
   }
   // Must be off and may be on (refused, or cut off half-way): off, first of all
-  const stillOn = await settleOff(env, row, now);
+  // (this tick's first pass asked already: its answer, or that there is none yet)
+  const x = extOf(row);
+  const stillOn = x.tried === nowIso(now) ? (x.on && (x.refused || (x.due ? "no answer yet" : ""))) || null : await settleOff(env, row, now);
   if (row.status === "stopped") {
     // Closed (its rest given back) only once it is off there: until then it may spend. A suspended account runs nothing
     if (Date.parse(row.stopped_at || "") <= now - ADS.settleDays * DAY_MS && (!stillOn || account.status === "suspended")) return closeCampaign(env, row, now);
@@ -1285,7 +1288,8 @@ export async function checkCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
   }
   if (r.status === "paused" && r.end_date && r.end_date < dayOf(now)) return void (await stopCampaign(env, r, "end", now));
   // The network rejected the ad (read hourly): paused, a strike; 2 within 7 days stop every campaign of the founder
-  if ((r.status === "active" || r.status === "paused") && r.pause_reason !== "rejected" && extOf(r).ad && NETWORKS[r.network].review && !(r.reviewed_at && Date.parse(r.reviewed_at) > now - REVIEW_EVERY_MS)) {
+  // (not with the kill switch on: nothing runs, and a review that hangs would only take the tick's time)
+  if ((r.status === "active" || r.status === "paused") && !adsKilled(env) && r.pause_reason !== "rejected" && extOf(r).ad && NETWORKS[r.network].review && !(r.reviewed_at && Date.parse(r.reviewed_at) > now - REVIEW_EVERY_MS)) {
     const rev = await NETWORKS[r.network].review!(env, account, extOf(r)).catch((e) => {
       console.error("ads: review status not read", r.id, String((e as Error)?.message || e).slice(0, 200));
       return null;
@@ -1472,21 +1476,81 @@ export async function stopForTransfer(env: AdsEnv, companyId: string, now = Date
   return n;
 }
 
-/** Every 15 minutes (worker.ts): the open campaigns, least recently read first. */
-export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked: number; failed: number }> {
-  // First, before any network can hold this tick up: what the last one couldn't switch off is told
-  await tellStillOn(env, now).catch((e) => console.error("ads: refused offs not told", String((e as Error)?.message || e).slice(0, 200)));
+/** Why nothing may run at a network now: the kill switch, ADS_LIVE off, or the network closed again (TIKTOK_ADS_OPEN unset). */
+const offFor = (env: AdsEnv, network: AdNetworkId): "kill" | "waiting" | null => (adsKilled(env) ? "kill" : !adsLive(env) || NETWORKS[network].pausedOnly?.(env) ? "waiting" : null);
+
+// The tick's time and calls. Cloudflare ends a cron's worker after 15 minutes, and gives one 10,000 subrequests and 6
+// connections waiting for an answer, shared with the other jobs of the same cron (worker.ts)
+/** The first pass starts no call at a network after this (a call ends within 2 minutes) */
+const OFF_FOR_MS = 4 * 60_000;
+/** ... nor more than this many campaigns in all (about 9 subrequests each) */
+const OFF_PER_TICK = 600;
+/** The numbers are read until this long after the tick began (and for at least this long): the rest of the tick has its time too */
+const READ_UNTIL_MS = 10 * 60_000;
+const READ_AT_LEAST_MS = 2 * 60_000;
+
+/** Before anything else in the tick: everything that must be off and may be on is asked off, the networks side by side
+ *  (one call at a time each: 5 of the 6 connections at most), so one that hangs or a long queue holds up no other. What
+ *  may not run is paused on its row first, all of it at once. Each attempt is on the row (ext.tried) before its call:
+ *  the longest not tried goes first, also after a tick that was cut off, and of two ticks one asks. What is left over is
+ *  first in the next tick, and told (ext.due). */
+async function switchOffFirst(env: AdsEnv, now: number, began: number): Promise<void> {
+  for (const network of AD_NETWORKS) {
+    const why = offFor(env, network);
+    if (why)
+      await env.DB.prepare(
+        `UPDATE ad_campaign SET status = 'paused', pause_reason = ?1, updated_at = ?2, ext = CASE WHEN json_extract(ext, '$.on') IS NULL THEN json_set(ext, '$.on', ?3) ELSE ext END
+          WHERE network = ?4 AND status = 'active' AND json_extract(ext, '$.campaign') IS NOT NULL`
+      )
+        .bind(why, nowIso(now), onMark("on", now), network)
+        .run();
+  }
   await markDue(env.DB, now);
+  // (a launch cut off while it was switched on, too: maybeOn)
+  const cutOff = nowIso(now - 15 * 60_000);
+  const { results } = await env.DB.prepare(
+    `SELECT id, company_id, network, json_extract(ext, '$.tried') AS tried FROM ad_campaign
+      WHERE (status IN ('approved', 'paused', 'stopped') AND json_extract(ext, '$.on') IS NOT NULL AND json_extract(ext, '$.campaign') IS NOT NULL) OR (status = 'launching' AND live = 1 AND updated_at < ?1)
+      ORDER BY COALESCE(json_extract(ext, '$.tried'), '')`
+  )
+    .bind(cutOff)
+    .all<{ id: string; company_id: string; network: AdNetworkId; tried: string | null }>();
+  let asked = 0;
+  let left = 0;
+  const lane = async (network: AdNetworkId) => {
+    for (const r of (results ?? []).filter((x) => x.network === network)) {
+      if (asked >= OFF_PER_TICK || Date.now() > began + OFF_FOR_MS) {
+        left++;
+        continue;
+      }
+      asked++;
+      try {
+        const mine = await env.DB.prepare(`UPDATE ad_campaign SET ext = json_set(ext, '$.tried', ?2) WHERE id = ?1 AND json_extract(ext, '$.tried') IS ?3`).bind(r.id, nowIso(now), r.tried).run();
+        if (!mine.meta?.changes) continue;
+        // As it is now: its turn may come minutes after the list was read
+        const row = await getCampaign(env.DB, r.company_id, r.id);
+        if (row?.status === "launching") {
+          if (row.live && row.updated_at < cutOff) await maybeOn(env, row, "The launch was interrupted; launch it again.", now);
+        } else if (row) await settleOff(env, row, now);
+      } catch (e) {
+        console.error("ads: not switched off", r.id, String((e as Error)?.message || e).slice(0, 200));
+      }
+    }
+  };
+  await Promise.all(AD_NETWORKS.map(lane));
+  if (left) console.error("ads: must be off, asked next tick:", left);
+}
+
+/** Every 15 minutes (worker.ts): first what must be off (switchOffFirst), then the open campaigns' numbers and rules. */
+export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked: number; failed: number }> {
+  const began = Date.now();
+  // What the last tick couldn't switch off is told, beside the rest: neither a network nor the mail holds the switch up
+  const told = tellStillOn(env, now).catch((e) => console.error("ads: refused offs not told", String((e as Error)?.message || e).slice(0, 200)));
+  await switchOffFirst(env, now, began);
   // A launch cut off half-way (the worker stopped): approved again, to go on where it stopped
   await env.DB.prepare(`UPDATE ad_campaign SET status = 'approved', last_error = 'The launch was interrupted; launch it again.', updated_at = ?1 WHERE status = 'launching' AND live = 0 AND updated_at < ?2`)
     .bind(nowIso(now), nowIso(now - 15 * 60_000))
     .run();
-  // ... while it was being switched on: off first
-  const { results: cut } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE status = 'launching' AND live = 1 AND updated_at < ? LIMIT 20`).bind(nowIso(now - 15 * 60_000)).all<CampaignRow>();
-  for (const row of cut ?? []) await maybeOn(env, row, "The launch was interrupted; launch it again.", now).catch((e) => console.error("ads: cut off launch not settled", row.id, String((e as Error)?.message || e).slice(0, 200)));
-  // Approved again after a launch that may have switched it on: off (the paused and stopped ones: checkCampaign)
-  const { results: maybe } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE status = 'approved' AND json_extract(ext, '$.on') IS NOT NULL LIMIT 50`).all<CampaignRow>();
-  for (const row of maybe ?? []) await settleOff(env, row, now).catch((e) => console.error("ads: failed launch not switched off", row.id, String((e as Error)?.message || e).slice(0, 200)));
   // Money that left the founder's balance for a launch cut off before its row knew: recorded now (shown, counted, given back)
   const { results: unseen } = await env.DB.prepare(`SELECT a.* FROM ad_campaign a WHERE a.status IN ('draft', 'proposed', 'approved') AND a.reserved_micros = 0 AND EXISTS (SELECT 1 FROM ad_balance_ledger l WHERE l.ref = 'reserve:' || a.id) LIMIT 20`).all<CampaignRow>();
   for (const row of unseen ?? []) await recoverHold(env.DB, row).catch((e) => console.error("ads: reservation not recorded", row.id, String((e as Error)?.message || e).slice(0, 200)));
@@ -1526,11 +1590,24 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
   for (const row of orphaned ?? []) await stopCampaign(env, row, row.why, now).catch((e) => console.error("ads: orphaned reservation not released", row.id, String((e as Error)?.message || e).slice(0, 200)));
   // Reports undecided after 24 hours: their campaigns paused meanwhile (ads-notice.ts); before the campaigns' reads
   await noticeTick(env, now).catch((e) => console.error("ads: notices not handled", String((e as Error)?.message || e).slice(0, 200)));
-  const { results } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE status IN ('active', 'paused', 'stopped') ORDER BY COALESCE(synced_at, '') LIMIT ?`).bind(ADS.perTick).all<CampaignRow>();
+  // What ran or has to start or close first, then what never ran; in each, the longest not tried first
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM ad_campaign WHERE status IN ('active', 'paused', 'stopped')
+      ORDER BY CASE WHEN status = 'paused' AND live = 0 AND NOT (COALESCE(pause_reason, '') = 'start' AND COALESCE(start_date, '') <= ?1) THEN 1 ELSE 0 END, MAX(COALESCE(synced_at, ''), COALESCE(json_extract(ext, '$.read'), '')) LIMIT ?2`
+  )
+    .bind(dayOf(now), ADS.perTick)
+    .all<CampaignRow>();
   let checked = 0;
   let failed = 0;
+  const readUntil = Math.max(began + READ_UNTIL_MS, Date.now() + READ_AT_LEAST_MS);
   for (const row of results ?? []) {
+    if (Date.now() > readUntil) {
+      console.error("ads: out of time, read next tick:", (results ?? []).length - checked - failed);
+      break;
+    }
     try {
+      // Before its calls: when one hangs and the tick is cut off, the next tick starts with another
+      await env.DB.prepare(`UPDATE ad_campaign SET ext = json_set(ext, '$.read', ?2) WHERE id = ?1`).bind(row.id, nowIso(now)).run();
       await checkCampaign(env, row, now);
       checked++;
     } catch (e) {
@@ -1566,6 +1643,7 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
     const as: AdsEnv = NETWORKS[row.network].pausedOnly?.(env) ? { ...launchEnv, adsAdmin: true } : launchEnv;
     await launchCampaign(as, row.company_id, row.id, now).catch((e) => console.error("ads: video launch not continued", row.id, String((e as Error)?.message || e).slice(0, 200)));
   }
+  await told;
   await tellStillOn(env, now).catch((e) => console.error("ads: refused offs not told", String((e as Error)?.message || e).slice(0, 200)));
   // Landing pages (read hourly; a few per tick, the longest unread first: they render in-process)
   await landingTick(env, now).catch((e) => console.error("ads: landing pages not read", String((e as Error)?.message || e).slice(0, 200)));

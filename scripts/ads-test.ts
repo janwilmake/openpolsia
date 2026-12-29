@@ -3706,6 +3706,202 @@ await test("a resume that crosses an earlier off: the admin sees that it may be 
   });
 });
 
+/** A running Google campaign, `n` copies of it with other fields, and TikTok beside it. A call that hangs never answers:
+ *  the runtime ends that tick (cut). */
+async function crowd(run: (x: { d: any; e: any; row: any; read: (id?: string) => any; clone: (prefix: string, n: number, sets: string) => void; google: { offs: string[]; stats: string[] }; tiktok: { asked: string[]; hangs: boolean }; cut: (e: any, i: number, ms?: number) => Promise<void> }) => Promise<void>) {
+  const { d, e, row } = await googleLive();
+  const G = NETWORKS.google;
+  const T = NETWORKS.tiktok;
+  const was = { g: { setStatus: G.setStatus, stats: G.stats, review: G.review }, t: { setStatus: T.setStatus, stats: T.stats, review: T.review } };
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  d.db.exec(`INSERT OR IGNORE INTO ad_account (company_id, network, external_id, shared, currency, status, created_at, updated_at) VALUES ('c1', 'tiktok', '7100000000000000001', 0, 'USD', 'active', 'x', 'x')`);
+  d.db.exec(`UPDATE ad_campaign SET ext = json_set(ext, '$.me', id), synced_at = '2026-01-02' WHERE id = '${row.id}'`);
+  const cols = (d.db.prepare(`PRAGMA table_info(ad_campaign)`).all() as any[]).map((c) => c.name);
+  const clone = (prefix: string, n: number, sets: string) => {
+    for (let i = 0; i < n; i++) {
+      d.db.exec(`INSERT INTO ad_campaign (${cols.join(",")}) SELECT ${cols.map((c) => (c === "id" ? `'${prefix}${i}'` : c)).join(",")} FROM ad_campaign WHERE id = '${row.id}'`);
+      d.db.exec(`UPDATE ad_campaign SET ext = json_set(ext, '$.me', id) WHERE id = '${prefix}${i}'`);
+      d.db.exec(`UPDATE ad_campaign SET ${sets} WHERE id = '${prefix}${i}'`);
+    }
+  };
+  const google = { offs: [] as string[], stats: [] as string[] };
+  const tiktok = { asked: [] as string[], hangs: true };
+  G.setStatus = async (_e, _a, x, on) => void (on || google.offs.push(x.me));
+  G.stats = async (_e, _a, x) => (google.stats.push(x.me), { spendMicros: 0, impressions: 0, clicks: 0, conversions: 0 });
+  G.review = undefined;
+  const hang = (x: any): Promise<any> => (tiktok.asked.push(x.me), tiktok.hangs ? new Promise(() => {}) : Promise.resolve({ spendMicros: 0, impressions: 0, clicks: 0, conversions: 0 }));
+  T.setStatus = (_e, _a, x) => hang(x);
+  T.stats = (_e, _a, x) => hang(x);
+  T.review = (_e, _a, x) => hang(x);
+  const t0 = Date.now();
+  const cut = async (env: any, i: number, ms = 400) => void (await Promise.race([adsTick(env, t0 + i * 15 * 60_000), new Promise((r) => setTimeout(r, ms))]));
+  try {
+    await run({ d, e, row, read: (id = row.id) => d.db.prepare(`SELECT * FROM ad_campaign WHERE id = ?`).get(id), clone, google, tiktok, cut });
+  } finally {
+    Object.assign(G, was.g);
+    Object.assign(T, was.t);
+  }
+}
+
+await test("ADS_KILL behind a hanging network: the healthy one's campaigns are off in the first tick, whatever is queued before them", async () => {
+  const cases: [string, (clone: any) => void][] = [
+    ["20 running", (clone) => clone("h", 20, `network = 'tiktok', synced_at = '2026-01-01'`)],
+    ["8 approved, maybe on", (clone) => clone("h", 8, `network = 'tiktok', status = 'approved', approved_at = '2099-01-01'`)],
+    ["a launch cut off", (clone) => clone("h", 3, `network = 'tiktok', status = 'launching', updated_at = '2026-01-01'`)],
+    ["200 never run", (clone) => clone("h", 200, `status = 'paused', pause_reason = 'waiting', live = 0, synced_at = NULL, ext = json_remove(ext, '$.on')`)],
+    ["40 never run, their review hangs", (clone) => clone("h", 40, `network = 'tiktok', status = 'paused', pause_reason = 'waiting', live = 0, synced_at = NULL, ext = json_remove(ext, '$.on')`)]
+  ];
+  for (const [what, seed] of cases)
+    await crowd(async ({ e, row, clone, google, cut, read, tiktok }) => {
+      seed(clone);
+      await cut({ ...e, ADS_KILL: "1" }, 0, 1500);
+      assert.deepEqual([google.offs.includes(row.id), read().status, read().pause_reason], [true, "paused", "kill"], what);
+      if (/never run/.test(what)) assert.deepEqual(tiktok.asked, [], "no reviews while everything is off");
+    });
+});
+
+await test("one network closed (TIKTOK_ADS_OPEN unset) while another hangs: its campaigns are off in the first tick, the other's stay on", async () => {
+  await crowd(async ({ d, e, row, clone, google, tiktok, cut, read }) => {
+    clone("t", 3, `network = 'tiktok'`);
+    clone("g", 5, `status = 'paused', pause_reason = 'founder', synced_at = '2026-01-01'`);
+    NETWORKS.google.setStatus = async (_e, _a, x) => (google.offs.push(x.me), new Promise<void>(() => {}));
+    tiktok.hangs = false;
+    await cut(e, 0);
+    assert.deepEqual(new Set(tiktok.asked), new Set(["t0", "t1", "t2"]));
+    assert.deepEqual([read("t0").status, read("t0").pause_reason, JSON.parse(read("t0").ext).on, read().status], ["paused", "waiting", undefined, "active"]);
+    assert.ok(!google.offs.includes(row.id));
+    assert.equal((d.db.prepare(`SELECT COUNT(*) AS n FROM ad_campaign WHERE network = 'tiktok' AND status = 'active'`).get() as any).n, 0);
+  });
+});
+
+await test("ticks cut off by one campaign that hangs: the next tick starts with another, so every one of that network gets its turn", async () => {
+  await crowd(async ({ e, clone, tiktok, cut, read }) => {
+    clone("t", 4, `network = 'tiktok'`);
+    NETWORKS.tiktok.setStatus = (_e, _a, x) => (tiktok.asked.push(x.me), x.me === "t0" ? new Promise<void>(() => {}) : Promise.resolve());
+    const kill = { ...e, TIKTOK_ADS_OPEN: "1", ADS_KILL: "1" };
+    for (const i of [0, 1, 2]) await cut(kill, i, 200);
+    for (const id of ["t1", "t2", "t3"]) assert.equal(JSON.parse(read(id).ext).on, undefined, id);
+    assert.ok(JSON.parse(read("t0").ext).on, "the one that hangs is still to do");
+    assert.ok(stillOnMails().some((t) => t.includes("t0")), "and told");
+  });
+});
+
+await test("everything that must be off is asked in one tick, also more than the tick reads; over the call limit the rest is first next time, and on the row at once", async () => {
+  await crowd(async ({ d, e, clone, google, cut }) => {
+    clone("g", 260, `synced_at = '2026-01-01'`);
+    const kill = { ...e, ADS_KILL: "1" };
+    await adsTick(kill);
+    assert.equal(new Set(google.offs).size, 261);
+    // More than one tick may ask
+    google.offs.length = 0;
+    clone("x", 640, `status = 'active', pause_reason = NULL, ext = json_set(ext, '$.on', 'on 2026-01-01T00:00:00.000Z x')`);
+    await cut(kill, 1, 60_000);
+    assert.equal((d.db.prepare(`SELECT COUNT(*) AS n FROM ad_campaign WHERE status = 'active'`).get() as any).n, 0);
+    assert.ok(new Set(google.offs).size >= 600 && new Set(google.offs).size <= 640);
+    await cut(kill, 2, 60_000);
+    assert.equal(new Set(google.offs).size, 640);
+  });
+});
+
+await test("a network that answers slowly stops being asked after its share of the tick; the numbers are still read", async () => {
+  await crowd(async ({ e, clone, google, tiktok, row }) => {
+    clone("t", 12, `network = 'tiktok', status = 'paused', pause_reason = 'founder'`);
+    tiktok.hangs = false;
+    const real = Date.now;
+    let offs = 0;
+    let ahead = 0;
+    Date.now = () => real() + ahead;
+    NETWORKS.tiktok.setStatus = async (_e, _a, x) => {
+      tiktok.asked.push(x.me);
+      offs++;
+      ahead += 60_000;
+      throw new Error("timeout");
+    };
+    try {
+      await adsTick({ ...e, TIKTOK_ADS_OPEN: "1" });
+    } finally {
+      Date.now = real;
+    }
+    assert.ok(offs >= 5 && offs < 12, String(offs));
+    assert.ok(google.stats.includes(row.id));
+  });
+});
+
+await test("200 campaigns that never ran don't keep the running ones from being read and stopped at their cap", async () => {
+  await crowd(async ({ e, row, clone, google, cut, read }) => {
+    clone("h", 200, `network = 'tiktok', status = 'paused', pause_reason = 'waiting', live = 0, synced_at = NULL, ext = json_remove(ext, '$.on')`);
+    NETWORKS.google.stats = async (_e, _a, x) => (google.stats.push(x.me), { spendMicros: 99_000_000, impressions: 0, clicks: 0, conversions: 0 });
+    await cut({ ...e, TIKTOK_ADS_OPEN: "1" }, 0);
+    assert.ok(google.stats.includes(row.id));
+    assert.equal(read().status, "stopped");
+  });
+});
+
+await test("a tick that hangs on one campaign's numbers: the next one reads the others first", async () => {
+  await crowd(async ({ e, clone, tiktok, cut }) => {
+    clone("t", 3, `network = 'tiktok', synced_at = '2026-01-01'`);
+    for (const i of [0, 1, 2]) await cut({ ...e, TIKTOK_ADS_OPEN: "1" }, i, 200);
+    assert.equal(new Set(tiktok.asked).size, 3);
+  });
+});
+
+await test("two ticks at once: every campaign ends off, a settled stop is closed and its money given back once", async () => {
+  await crowd(async ({ d, e, row, clone, google }) => {
+    clone("g", 6, `status = 'active'`);
+    d.db.exec(`UPDATE ad_campaign SET status = 'stopped', pause_reason = 'founder', stopped_at = '2026-01-01T00:00:00.000Z' WHERE id = '${row.id}'`);
+    NETWORKS.google.setStatus = async (_e, _a, x) => {
+      google.offs.push(x.me);
+      await new Promise((r) => setTimeout(r, 15));
+    };
+    const kill = { ...e, ADS_KILL: "1" };
+    const now = Date.now();
+    const before = (d.db.prepare(`SELECT COUNT(*) AS n FROM ad_balance_ledger WHERE kind = 'release'`).get() as any).n;
+    await Promise.all([adsTick(kill, now), adsTick(kill, now + 1)]);
+    await adsTick(kill, now + 2);
+    assert.equal((d.db.prepare(`SELECT status FROM ad_campaign WHERE id = '${row.id}'`).get() as any).status, "closed");
+    assert.equal((d.db.prepare(`SELECT COUNT(*) AS n FROM ad_balance_ledger WHERE ref = 'release:${row.id}'`).get() as any).n, 1);
+    assert.ok((d.db.prepare(`SELECT COUNT(*) AS n FROM ad_balance_ledger WHERE kind = 'release'`).get() as any).n <= before + 1);
+    assert.equal(balance(d.db), 500);
+    assert.equal(new Set(google.offs).size, 7);
+    assert.equal(emails.filter((m) => /switch off/.test(m.subject)).length, 0);
+  });
+});
+
+await test("a stopped campaign whose off another tick is still asking isn't closed meanwhile", async () => {
+  await crowd(async ({ d, e, row, read }) => {
+    d.db.exec(`UPDATE ad_campaign SET status = 'stopped', pause_reason = 'founder', stopped_at = '2026-01-01T00:00:00.000Z' WHERE id = '${row.id}'`);
+    let fail!: () => void;
+    NETWORKS.google.setStatus = () => new Promise<void>((_r, j) => (fail = () => j(new Error("503"))));
+    const now = Date.now();
+    const one = adsTick(e, now);
+    await new Promise((r) => setTimeout(r, 50));
+    const own = fail;
+    NETWORKS.google.setStatus = async () => {
+      throw new Error("503");
+    };
+    // The same millisecond: the second sees the first's attempt as its own
+    await adsTick(e, now);
+    assert.equal(read().status, "stopped");
+    own();
+    await one;
+    assert.equal(read().status, "stopped");
+  });
+});
+
+await test("a mail provider that hangs doesn't hold the switch up", async () => {
+  await crowd(async ({ e, row, clone, google, cut }) => {
+    clone("t", 1, `network = 'tiktok', status = 'paused', pause_reason = 'founder', ext = json_set(ext, '$.refused', '503')`);
+    const real = globalThis.fetch;
+    globalThis.fetch = ((u: any, i: any) => (/resend/.test(String(u?.url || u)) ? new Promise(() => {}) : real(u, i))) as any;
+    try {
+      await cut({ ...e, ADS_KILL: "1" }, 0);
+    } finally {
+      globalThis.fetch = real;
+    }
+    assert.ok(google.offs.includes(row.id));
+  });
+});
+
 await test("finish-ad cut off on a campaign the founder paused: it stays the founder's pause, and doesn't start by itself on its start date", async () => {
   const { e } = await ttFresh({ ADS_LIVE: "1", TIKTOK_ADS_OPEN: "1", ...ALERTS });
   tt.linked = false;
