@@ -367,7 +367,7 @@ await test("requireDpa: refuses with the switch on and no DPA, in Jan's words; o
   assert.equal(dpaRefuses(false, "unipile"), null);
   assert.equal(dpaRefuses(true, "cloudflare"), null);
   assert.equal(dpaRefuses(true, "unipile"), dpaRefusal("unipile"));
-  assert.match(dpaRefusal("unipile"), /^This company only uses providers with a data processing agreement \(DPA\); Unipile has none yet\. An admin can change this on the company's page, under Stricter privacy: "Only use providers with a data processing agreement"\.$/);
+  assert.match(dpaRefusal("unipile"), /^This company only uses providers with a data processing agreement \(DPA\); Unipile has none yet\. An admin can change this on the company's page, under Stricter privacy\.$/);
   assert.equal(await requireDpa(DB, "c1", "unipile"), null, "off by default");
   await setCustomerData(DB, "c1", true, { kind: "user", userId: "u1" });
   for (const id of ["unipile", "google-apis", "whatsapp"] as SubprocessorId[]) assert.equal(await requireDpa(DB, "c1", id), dpaRefusal(id), id);

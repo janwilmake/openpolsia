@@ -54,7 +54,7 @@ import { CHANNEL_WHY_MAX, CHANNELS, CHANNELS_MAX, NEEDS } from "../../platform/s
 import { companySetupFacts } from "../../platform/source-funnel";
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { ROLE_NOTE } from "../../platform/members";
-import { CUSTOMER_DATA_WAS, STRICTER_PRIVACY } from "../../platform/subprocessors";
+import { CUSTOMER_DATA_OLD_LABEL, STRICTER_PRIVACY } from "../../platform/subprocessors";
 import { CUSTOMER_DATA_LABEL, forwardOff, PHONE_KEY_NOT_REPLACED, attestLink, setCustomerData } from "../../platform/customer-data";
 import { outsideEuLink, outsideEuState } from "../../platform/outside-eu";
 
@@ -494,7 +494,7 @@ export function companyInfoTools(ctx: ToolContext) {
             updated: true,
             customerData: out.on,
             // (the tool's own text at /mcp still has the old name)
-            switch: `${STRICTER_PRIVACY}: "${CUSTOMER_DATA_LABEL}" (${CUSTOMER_DATA_WAS})`,
+            switch: `${STRICTER_PRIVACY}: "${CUSTOMER_DATA_LABEL}" (before: "${CUSTOMER_DATA_OLD_LABEL}")`,
             ...(out.on
               ? {
                   off: [...switchedOff(ctx.env), ...(await forwardOff(ctx.db, ctx.companyId))],
