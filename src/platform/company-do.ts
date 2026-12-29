@@ -1486,6 +1486,12 @@ export class CompanyDO extends DurableObject<Env> {
     return n + (await late()).forgetLogPerson(sql, e);
   }
 
+  /** Who its notes name (forgotten.ts): reads only, no init */
+  async notesNaming() {
+    await this.regionGate();
+    return (await late()).notesNaming(this.ctx.storage.sql);
+  }
+
   /** The company's part of its owner's data export (account.ts): document
    *  titles and texts (up to docBudget characters in all; past it, titles
    *  only), email metadata (no bodies), cards, tasks, apps, repos, the

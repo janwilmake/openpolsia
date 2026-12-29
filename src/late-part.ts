@@ -68,6 +68,7 @@ export { addEntry, forgetLogPerson, logExport, pushMomentum } from "./platform/c
 // Open Access (app-open-pages.ts): the 402, the pages under /.firmkit/, agents' top-ups, Stripe's events, the owner's overview
 export { openCreditLeft, openHooks, openOrdersLeft, openOverview, openPages, openStripeEvent, openWipe, uncreditedTopUp } from "./capabilities/hosting/app-open-pages";
 export { passMaterial, passWrite, profilePath } from "./platform/context-pass";
+export { notesNaming } from "./platform/forgotten";
 // The document "Business Profile" becomes FIRM.md, once per company (firm-md.ts)
 export { firmMdOnce } from "./platform/firm-md";
 // "Show revenue publicly" (revenue-public.ts): the numbers, in the company's object

@@ -28,6 +28,9 @@
 // stops the pass writing a FIRM.md. The document "Business Profile" becomes
 // FIRM.md once per company (firm-md.ts: ensureInit, the admin backfill), and
 // readFile, writeFile and editFile take its old title for FIRM.md.
+import { inEntry, notesNaming, tally } from "../src/platform/forgotten";
+// @ts-ignore a script without types
+import { countActivity } from "./forgotten-count.mjs";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -157,6 +160,7 @@ const co = (id: string) => {
 const rowOf = (id: string) => q(`SELECT c.slug, c.name, u.email FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`, id)[0] || { slug: "x", name: "X", email: "x@example.com" };
 // The companies' file index: in their objects (file-index.ts)
 const fileIdx = fileObjects(DB);
+let unreadable = "";
 const COMPANY_DO = {
   idFromName: (n: string) => n,
   get: (id: string) => ({
@@ -176,7 +180,11 @@ const COMPANY_DO = {
       return out;
     },
     accountExport: async () => ({}),
-    forgetPerson: async () => 0,
+    forgetPerson: async (e: string) => forgetLogPerson(co(id).sql, e),
+    notesNaming: async () => {
+      if (id === unreadable) throw new Error("down");
+      return notesNaming(co(id).sql);
+    },
     fetch: async () => Response.json({ ok: true })
   })
 };
@@ -739,6 +747,67 @@ await test("pass API: the companies a page at a time, with parent, owner, activi
   const p2 = await admin("GET", `/admin/api/context/companies?limit=3&after=${p1.data.next}`);
   assert.deepEqual([...p1.data.companies, ...p2.data.companies].map((c: any) => c.id), ["c1", "c2", "c3", "x1"]);
   assert.equal(p2.data.next, null);
+});
+
+await test("addresses of accounts deleted before #1072: counted by default, nothing written; replaced only with the flag and the number counted, and only who surely had an account", async () => {
+  co("x1").sql.exec("CREATE TABLE IF NOT EXISTS chat_message (id TEXT PRIMARY KEY, role TEXT NOT NULL, content TEXT NOT NULL, source TEXT, created_at TEXT NOT NULL)");
+  const note = (id: string, text: string, source: string | null = "team") => co("x1").sql.exec("INSERT INTO chat_message (id, role, content, source, created_at) VALUES (?, 'assistant', ?, ?, '2026-12-01')", id, `(Note: ${text})`, source);
+  note("f1", "Gone@old.example joined as a member (invited by boss2@old.example).");
+  note("f2", "eve@example.com removed cut@old.example (member).");
+  note("f3", "eve@example.com invited never@old.example as a member.");
+  note("f4", "never@old.example had their invite sent again.");
+  note("f5", "eve@example.com invited open@old.example as a member.");
+  note("f6", "trick@old.example asked to invite never@old.example as an admin: it waits for the owner's confirmation."); // (an AI app's own name)
+  note("f7", "eve@example.com's agent wrote customer@shop.example joined as a member.", "mcp");
+  run(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES ('fo', 'fo', 'x1', 'open@old.example', 'member', 'u3', ?, ?)`, nowIso, Date.now() + 86400_000);
+  const entry = (action: string, detail: unknown, ok = 1) => run(`INSERT INTO company_audit (at, company_id, actor_kind, actor_id, actor_label, via, action, detail, ok) VALUES (?, 'x1', 'mcp', 'u3', 'eve@example.com', 'Claude', ?, ?, ?)`, nowIso, action, typeof detail === "string" ? detail : JSON.stringify(detail), ok);
+  entry("autoConnect.letBackIn", { email: "back@old.example" });
+  entry("members", { action: "remove", email: "cut@old.example" });
+  entry("members", { action: "remove", email: "typo@old.example" }, 0);
+  entry("sendMail", "to customer@shop.example, cc gone@old.example");
+  assert.ok(q(`SELECT 1 FROM "user" WHERE email = 'eve@example.com'`).length, "eve has an account");
+
+  const all = () => JSON.stringify([q(`SELECT * FROM company_audit ORDER BY id`), q(`SELECT * FROM company_invite`), q(`SELECT * FROM "user"`), [...co("x1").sql.exec("SELECT * FROM chat_message ORDER BY id")], [...co("x1").sql.exec("SELECT name, sql FROM sqlite_master ORDER BY name")]]);
+  const before = all();
+  const count = async () => (await admin("GET", "/admin/api/forgotten")).data;
+  const c = await count();
+  assert.equal(all(), before, "a count writes nothing");
+  assert.equal(c.next, null);
+  assert.deepEqual(c.unread, []);
+  assert.deepEqual(c.companies.find((x: any) => x.id === "x1").counts, {
+    deleted: { addresses: 4, notes: 2, activity: 3 }, // gone, boss2, cut, back
+    invited: { addresses: 3, notes: 3, activity: 1 }, // never, trick, typo
+    other: { addresses: 1, notes: 1, activity: 1 } // customer
+  });
+  assert.doesNotMatch(JSON.stringify(c), /@/, "no address in the answer");
+  unreadable = "x1";
+  assert.deepEqual((await count()).unread, ["x1"], "a company that couldn't be read is named, not counted as none");
+  unreadable = "";
+
+  assert.equal((await admin("GET", "/admin/api/forgotten", undefined, NOT_ADMIN)).status, 401);
+  assert.equal((await admin("POST", "/admin/api/forgotten", { company: "x1", replace: true, expect: 4 }, NOT_ADMIN)).status, 401);
+  for (const body of [{ company: "x1" }, { company: "x1", expect: 4 }, { company: "x1", replace: "yes", expect: 4 }, { company: "x1", replace: true }]) assert.equal((await admin("POST", "/admin/api/forgotten", body)).status, 400);
+  assert.equal((await admin("POST", "/admin/api/forgotten", { company: "x1", replace: true, expect: 3 })).status, 409, "another number than counted");
+  assert.equal(all(), before, "still nothing written");
+
+  assert.deepEqual((await admin("POST", "/admin/api/forgotten", { company: "x1", replace: true, expect: 4 })).data, { ok: true, replaced: 4 });
+  const texts = [...co("x1").sql.exec("SELECT content FROM chat_message WHERE id LIKE 'f_' ORDER BY id")].map((r: any) => r.content);
+  assert.equal(texts[0], "(Note: a former member joined as a member (invited by a former member).)");
+  assert.equal(texts[1], "(Note: eve@example.com removed a former member (member).)");
+  assert.deepEqual(texts.slice(2).map((t) => t.match(/\S+@old\.example|customer@\S+/)?.[0]), ["never@old.example", "never@old.example", "open@old.example", "trick@old.example", "customer@shop.example"], "the others stay");
+  assert.equal(q(`SELECT detail FROM company_audit WHERE action = 'sendMail' AND company_id = 'x1' AND instr(detail, 'customer@') > 0`)[0].detail, "to customer@shop.example, cc deleted account");
+  const after = (await count()).companies.find((x: any) => x.id === "x1").counts;
+  assert.deepEqual([after.deleted.addresses, after.invited.addresses, after.other.addresses], [0, 3, 1]);
+
+  // The script that counts the activity before a deploy: the same numbers, by SELECTs alone
+  const { counts } = tally([], q(`SELECT action, detail, ok FROM company_audit WHERE company_id = 'x1' AND instr(detail, '@') > 0`).map((r) => inEntry(r as any)), new Set(["eve@example.com", "open@old.example"]));
+  const asked: string[] = [];
+  const total: any = countActivity({ inEntry, tally }, (sql: string) => (asked.push(sql), q(sql)));
+  assert.ok(asked.length === 2 && asked.every((x) => /^\s*(SELECT|WITH)\b/.test(x) && !/\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE)\b/.test(x)));
+  assert.ok(total.other.addresses >= counts.other.addresses && total.invited.addresses >= counts.invited.addresses);
+  assert.doesNotMatch(JSON.stringify(total), /@/);
+  co("x1").sql.exec("DELETE FROM chat_message WHERE id LIKE 'f_'");
+  run(`DELETE FROM company_invite WHERE id = 'fo'`);
 });
 
 await test("pass API: one company's material, read only", async () => {

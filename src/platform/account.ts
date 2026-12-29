@@ -61,7 +61,7 @@ import { deleteCompanyEverything } from "./companies";
 import { detachCard } from "../capabilities/payments/company-stripe";
 import { forgetPerson, removeFromTeam } from "./claude-org";
 import { personKey } from "./team-block";
-import { wholeAddress } from "./company-log";
+import { forgetIn } from "./forgotten";
 import { adminEmails, escapeHtml, type Env } from "./types";
 import { sendPlatformEmail, undeliverable } from "../capabilities/email/mail";
 import { revokeGrant } from "../mcp/mcp-oauth";
@@ -767,14 +767,7 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
   // the cards they proposed or decided, the notes about the team and the
   // activity details name them no more, here and in every company they were
   // in before (a failure throws: the cron tries again)
-  const exact = wholeAddress(email);
-  for (const c of new Set([...teams.map((t) => t.id), ...(await companiesBefore(db, userId, email))])) {
-    await (companyDo(env, c) as unknown as { forgetPerson(e: string): Promise<number> }).forgetPerson(u.email);
-    for (const r of await rows<{ id: number; detail: string }>(db, `SELECT id, detail FROM company_audit WHERE company_id = ? AND instr(lower(detail), ?) > 0`, c, email)) {
-      const detail = String(r.detail).replace(exact, "deleted account");
-      if (detail !== r.detail) await db.prepare(`UPDATE company_audit SET detail = ? WHERE id = ?`).bind(detail, r.id).run();
-    }
-  }
+  for (const c of new Set([...teams.map((t) => t.id), ...(await companiesBefore(db, userId, email))])) await forgetIn(env, c, email);
   for (const t of teams) {
     // (auto-connect doesn't bring them back: claude-org.ts)
     await removeFromTeam(db, t.id, userId, { hidden: true });

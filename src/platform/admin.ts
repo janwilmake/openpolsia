@@ -47,6 +47,7 @@ import { setupReport } from "./setup-plan";
 import { forgetSetupItems, measureReport } from "./setup-measure";
 import { founders } from "./founder-step";
 import { allContexts, contextOf, CONTEXT_COLUMNS } from "./company-context";
+import { countForgotten, replaceForgotten } from "./forgotten";
 import { last30, passBody, passCompanies, runPass, teamOf, type PassStub } from "./context-pass";
 import { reconcileUsage, reconcileReport } from "./usage-reconcile";
 import { sendDailyReport } from "./monitor";
@@ -673,6 +674,22 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const body = passBody(jsonObject(raw));
     if ("error" in body) return json(body, 400);
     const out = await runPass(env.DB, stub, c.id, body, { email: await emailOfUser(env, actor.userId), label: actor.label });
+    return json(out.body, out.status);
+  }
+  // Addresses of accounts deleted before #1072 (forgotten.ts): counts a page at
+  // a time; replacing one company's only with replace: true and the number counted
+  if (path === "/admin/api/forgotten" && method === "GET") {
+    await audit(env, actor, request);
+    return json(await countForgotten(env, { limit: Number(url.searchParams.get("limit")) || undefined, after: url.searchParams.get("after") || undefined }));
+  }
+  if (path === "/admin/api/forgotten" && method === "POST") {
+    const b = jsonObject((await cappedText(request, 2000)) ?? "");
+    if (!b || typeof b.company !== "string" || b.replace !== true || !Number.isInteger(b.expect)) return json({ error: "Nothing was changed. {company, replace: true, expect: <the number of deleted addresses the count gave>}" }, 400);
+    const found = await companyStub(env, b.company);
+    if (!found) return json({ error: "No such company" }, 404);
+    await audit(env, actor, request, found.company.id, { replace: true, expect: b.expect });
+    const out = await replaceForgotten(env, found.company.id, Number(b.expect));
+    if (out.status === 200) await companyAdminAudit(env, actor, found.company, request, "addresses of deleted accounts taken out of its notes and activity");
     return json(out.body, out.status);
   }
   // The waiting list (waitlist.ts): who is waiting, their link, the phone
