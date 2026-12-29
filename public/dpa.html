@@ -97,10 +97,14 @@
       phone.
     </p>
     <p>
-      <strong>Customer data switch.</strong> With "This company holds customer data" on, only sub-processors we have a
+      <strong>Stricter privacy.</strong> With "Only use providers with a data processing agreement" on (earlier called
+      "This company holds customer data"), only sub-processors we have a
       data processing agreement with, signed or as part of their terms, receive the company's data. Payments through
       Stripe stay on, under Stripe's own terms. An AI works on the company only after the person whose AI it is confirms
-      that their AI account is covered by a data processing agreement with the company.
+      that their AI account is covered by a data processing agreement with the company. For people who come in through
+      the company's own Claude organisation, its owner can confirm it once for all of them. This is their own statement:
+      we don't check it. We ask it when they connect their AI, or once the switch is on if they connected it before,
+      and again after 180 days or when the switch is turned on again.
       Turning it on or off, and each confirmation, is in the company's activity. Anthropic's, OpenAI's and Google's
       models in apps stay on with it: apps reach them only through Cloudflare AI Gateway, where they are Cloudflare's
       sub-processors under Cloudflare's data processing agreement. AI on the phone runs through our own account at OpenAI;
@@ -113,7 +117,7 @@
     <p>
       <strong>Separate controllers.</strong> Some providers decide on the data they receive under their own terms, as
       controllers, not as our sub-processors: sign-in providers, Google's maps and site tools, the ad networks, and the
-      domain registrar and registry. Annex 3 lists them apart. With the customer data switch on, Google's maps and
+      domain registrar and registry. Annex 3 lists them apart. With that switch on, Google's maps and
       site tools are off and no ads start or resume; ads that already run go on. Sign-in and buying a domain stay on.
     </p>
 
@@ -165,7 +169,8 @@
       guarantee). Copies of other companies' apps' code and static files are kept near visitors worldwide (never of EU
       companies), and Cloudflare processes requests and may process data elsewhere to deliver and protect the service.
       Account exports are stored only in the EU. Not EU-only: that backup copy, those copies, Git repos and some
-      sub-processors (Annex 3).
+      sub-processors (Annex 3). In an EU company, AI models and phone may process or keep data outside the EU; the
+      company's owner can block them on the company's page.
     </p>
     <p>
       Where a sub-processor outside the EEA receives personal data, the transfer is covered by the EU Standard
@@ -202,7 +207,7 @@
       <tr><td>Hosting and storage</td><td>Documents, files, repos, app databases, everything stored</td><td>Customers, contacts, team</td><td>Cloudflare</td></tr>
       <tr><td>Apps' sign-in</td><td>Name, email address, the sign-in</td><td>Apps' customers</td><td>Cloudflare (Google's sign-in: a separate controller, Annex 3)</td></tr>
       <tr><td>Email</td><td>Addresses, messages, attachments; a copy of received email to the owner's own mailbox</td><td>Contacts, customers, subscribers</td><td>Resend, Cloudflare</td></tr>
-      <tr><td>Phone</td><td>Numbers, calls, voicemail, texts; with AI on the phone turned on: the sound of the calls an AI answers or makes, what is said and what the AI is told</td><td>Callers, customers, people the company calls</td><td>Twilio; OpenAI directly, only for companies that turned on AI on the phone</td></tr>
+      <tr><td>Phone</td><td>Numbers, calls, voicemail, texts; with AI on the phone turned on: the sound of the calls an AI answers or makes, what is said and what the AI is told</td><td>Callers, customers, people the company calls</td><td>Twilio; Resend, for the emails with voicemail texts and incoming texts; OpenAI directly, only for companies that turned on AI on the phone</td></tr>
       <tr><td>Payments</td><td>Orders, amounts, buyer's name and email (no card numbers)</td><td>Customers</td><td>Stripe</td></tr>
       <tr><td>Social networks</td><td>The accounts you connect (name, access token) and your posts; the comments, messages and reviews they receive, with the writer's name and handle; post numbers; for the company's own X posts, who liked and reposted them (name, handle, bio, location, website, follower counts), read when asked, not stored</td><td>The company, people who comment, write, review, like or repost</td><td>Cloudflare; Meta (WhatsApp) once Annex 3 lists it, only where a company uses it (the networks: your own providers, section 5)</td></tr>
       <tr><td>Ads</td><td>The approved ads, audience settings, the advertiser's name</td><td>The company</td><td>None: the ad networks are separate controllers (Annex 3)</td></tr>
@@ -221,8 +226,8 @@
       <tr><td>Logs</td><td>Company activity (each change, who, from which app): 1 year. Tool calls (secrets masked): 30 days. App logs: 7 days. Admin calls: no end date yet</td></tr>
       <tr><td>Backups and restore</td><td>Trash: 7 days. Point-in-time history of the platform database (D1 Time Travel) and of each company's database (Durable Objects): 30 days. App databases: point-in-time history (Durable Objects), 30 days; each live script run can be undone for 29 of them. Git repos: every committed version. Files: no copy beyond the trash</td></tr>
       <tr><td>Deletion</td><td>Section 7. A delete that fails (an app's database, a repo) is kept and retried until done; the admin hears of one that keeps failing</td></tr>
-      <tr><td>Sub-processors</td><td>One list in the code feeds Annex 3, /security and the customer data switch; a new one only after 30 days' notice; one marked "only after your yes" only for companies whose owner agreed (section 5)</td></tr>
-      <tr><td>Customer data switch</td><td>Section 5. Off by default. If it can't be read, a call is refused, never treated as off. An AI confirmation lasts 180 days</td></tr>
+      <tr><td>Sub-processors</td><td>One list in the code feeds Annex 3, /security and that switch (section 5); a new one only after 30 days' notice; one marked "only after your yes" only for companies whose owner agreed (section 5)</td></tr>
+      <tr><td>Only providers with a data processing agreement (switch)</td><td>Section 5. Off by default. If it can't be read, a call is refused, never treated as off. An AI confirmation lasts 180 days</td></tr>
       <tr><td>Incidents</td><td>Breach notice within 48 hours (section 6). Live checks and incident history on /status. Vulnerabilities: support@firmkit.ai, /.well-known/security.txt</td></tr>
       <tr><td>Testing and review</td><td>Every change runs the typecheck and the automated checks (the real code with its databases, providers faked) before it reaches the main branch. Changes to data, money or security are reviewed before merge. Public source code (AGPL-3.0). No external penetration test or certification of our own yet; Cloudflare's certifications cover the infrastructure</td></tr>
       <tr><td>People</td><td>One person has access to customer data. Anyone given access later is bound to confidentiality in writing first</td></tr>
