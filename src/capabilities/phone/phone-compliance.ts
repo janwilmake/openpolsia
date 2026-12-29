@@ -14,6 +14,7 @@
 // the last status (phone_compliance), and "status" reads them again. The
 // facts stay at Twilio. Fees (the brand, the campaign) show in the
 // subaccount's usage and are charged with it (phone.ts).
+import { outsideEuRefusal } from "../../platform/outside-eu";
 import { phoneAccount, subCreds, liveNumbers, type PhoneEnv, type PhoneAccountRow } from "./phone";
 import { twilio, twilioList, TwilioError, TWILIO_HOSTS, type TwilioCreds } from "./twilio";
 import { ScopedFiles } from "../files/files";
@@ -127,6 +128,9 @@ export async function twilioMailTo(env: PhoneEnv, row: PhoneAccountRow): Promise
 export async function phoneCompliance(env: PhoneEnv, companyId: string, action: ComplianceAction, input: { country?: string; type?: string; fields?: unknown; file?: string; documents?: string[]; name?: string; draft?: boolean; sid?: string; /** The company's owner asks: the answer may hold what only they may see */ owner?: boolean; /** Serves our own hosts in-process */ self?: (request: Request) => Promise<Response> }) {
   const row = await phoneAccount(env.DB, companyId);
   if (!row || row.status === "setup" || row.status === "closed") return { error: 'Phone isn\'t on for this company: setupPhone on first.' };
+  // An EU company whose owner blocks phone (outside-eu.ts): nothing new goes to Twilio
+  const outside = ["status", "requirements", "remove"].includes(action) ? null : await outsideEuRefusal(env.DB, companyId, "phone");
+  if (outside) return { error: outside };
   const creds = await subCreds(env, row);
   if (!creds) return { error: "Phone's credentials couldn't be read." };
   if (action !== "status" && action !== "requirements" && !(await reserveDailyLimit(env.DB, `phone_compliance:${companyId}`, 60))) return { error: "Enough compliance steps for today." };

@@ -22,6 +22,7 @@ import { loadPhoneKey } from "../src/capabilities/phone/phone-keys";
 import { regionUrl, twilioSignature } from "../src/capabilities/phone/twilio";
 import { resetCompanyRegions } from "../src/platform/company-region";
 import { forgetOutsideEu } from "../src/platform/outside-eu";
+import { forgetSwitch } from "../src/platform/subprocessors";
 import { setPaid } from "./paid-fixture";
 
 let passed = 0;
@@ -82,8 +83,10 @@ interface Side {
   keys: Map<string, string>;
   dialing: number;
   sent: URLSearchParams[];
+  /** Texts by id */
+  messages: Map<string, any>;
 }
-const side = (): Side => ({ numbers: new Map(), running: [], recordings: new Set(), keys: new Map(), dialing: 0, sent: [] });
+const side = (): Side => ({ numbers: new Map(), running: [], recordings: new Set(), keys: new Map(), dialing: 0, sent: [], messages: new Map() });
 let tw: { us1: Side; ie1: Side; routes: Map<string, { voiceRegion: string; messagingRegion: string }>; owned: Map<string, string>; status: string; fail: (region: Region, method: string, path: string) => number | null; log: string[]; texts: { from: string; to: string }[]; onStatus: (status: string) => void; today: number; follows: boolean; name: string; redirected: (string | null)[] };
 const emails: any[] = [];
 function reset() {
@@ -92,6 +95,7 @@ function reset() {
   dbFails = null;
   resetCompanyRegions();
   forgetOutsideEu();
+  forgetSwitch();
 }
 const no = (status: number, code = 20001, message = "refused") => Response.json({ code, message, status }, { status });
 const camel = (o: Record<string, string>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase(), v]));
@@ -192,6 +196,8 @@ globalThis.fetch = (async (input: any, init?: any) => {
     if (f.get("From") && at !== region) return no(400, 21663, "wrong region");
     return s.sent.push(f), Response.json({ sid: id("SM", "8"), region });
   }
+  const msg = /^\/Messages\/(\w+)(\.json|\/Media\/\w+)$/.exec(rest);
+  if (msg) return !s.messages.has(msg[1]) ? no(404, 20404) : msg[2] === ".json" ? Response.json(s.messages.get(msg[1])) : new Response("the file");
   const re = /^\/Recordings\/(RE\w+)\.(mp3|json)$/.exec(rest);
   if (re) {
     if (!s.recordings.has(re[1])) return no(404, 20404);
@@ -217,8 +223,6 @@ async function world(o: { eu?: boolean; secret?: boolean; numbers?: string[] } =
   db.exec(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u1', 'Ada', 'ada@acme.example', 1, '${now}', '${now}');
     INSERT INTO "company" (id, user_id, name, slug, method, created_at, active, region) VALUES ('c1', 'u1', 'Acme', 'acme', 'manual', '${now}', 1, ${o.eu === false ? "NULL" : "'eu'"});
     INSERT INTO user_billing (user_id, stripe_customer_id) VALUES ('u1', 'cus_ada');`);
-  // (the owner's yes to services outside the EU: without it an EU company has no phone)
-  if (o.eu !== false) db.exec(`UPDATE "company" SET outside_eu_at = '${now}', outside_eu_by = 'u1' WHERE id = 'c1'`);
   setPaid(db, "u1");
   db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', 50000000, 'pi:test', ?)`).run(now);
   const env = {
@@ -1014,6 +1018,71 @@ await test("no phone number in our emails and logs about a move, also when Twili
   assert.equal(mail.length, 1);
   assert.match(said.join(), /21452/);
   assert.ok(!(JSON.stringify(mail) + said.join()).includes(DE.slice(1)), said.join("\n"));
+});
+
+// ---------- With the owner's switches (#1065) ----------
+
+await test("only providers with a DPA, a number in Ireland: WhatsApp is refused before a region is asked, and Ireland's answers leave it out: calls, texts, a text's file (its own question goes to both regions)", async () => {
+  const w = await world({ numbers: [DE] });
+  w.db.exec(`UPDATE "company" SET customer_data_at = '2026-12-01T00:00:00.000Z' WHERE id = 'c1'`);
+  forgetSwitch();
+  const wa = "whatsapp:" + CUSTOMER;
+  tw.log.length = 0;
+  assert.equal((await w.app("POST", "/Calls.json", { From: DE, To: CUSTOMER, Twiml: `<Response><Dial><WhatsApp>${CUSTOMER}</WhatsApp></Dial></Response>` })).status, 403);
+  assert.equal((await w.app("POST", "/Messages.json", { From: DE, To: wa, Body: "x" })).status, 403);
+  assert.deepEqual(tw.log, []);
+  // The rest goes to Ireland as ever
+  assert.equal(await region(await w.app("POST", "/Calls.json", { From: DE, To: CUSTOMER, Twiml: "<Response><Say>whatsapp: hi</Say></Response>" })), "ie1");
+  assert.equal(await region(await w.app("POST", "/Messages.json", { From: DE, To: CUSTOMER, Body: "whatsapp: x" })), "ie1");
+  // Its lists
+  tw.ie1.running = [running("1", 1, { from: DE, to: CUSTOMER }), running("2", 1, { from: wa, to: DE })];
+  const calls = (await (await w.app("GET", "/Calls.json")).json()) as any;
+  assert.deepEqual([calls.region, calls.calls.map((c: any) => c.sid)], ["ie1", [id("CA", "1")]]);
+  assert.equal((await w.app("GET", `/Calls/${id("CA", "2")}.json`)).status, 403);
+  tw.texts = [{ from: DE, to: CUSTOMER }, { from: wa, to: DE }];
+  tw.log.length = 0;
+  assert.deepEqual(((await (await w.app("GET", "/Messages.json")).json()) as any).messages, [{ from: DE, to: CUSTOMER }]);
+  assert.deepEqual(tw.log.map((l) => l.slice(0, 7)), ["ie1 GET"]);
+  // A file: whose text it is, asked where the text is. WhatsApp's are in the US
+  const [text, whats] = [id("SM", "1"), id("SM", "2")];
+  tw.ie1.messages.set(text, { from: CUSTOMER, to: DE });
+  tw.us1.messages.set(whats, { from: wa, to: "whatsapp:" + DE });
+  tw.log.length = 0;
+  assert.equal((await w.app("GET", `/Messages/${whats}/Media/ME1`)).status, 403);
+  assert.deepEqual(tw.log.map((l) => [l.slice(0, 7), l.endsWith(".json")]), [["ie1 GET", true], ["us1 GET", true]], "the file itself isn't asked for");
+  tw.log.length = 0;
+  assert.equal(await (await w.app("GET", `/Messages/${text}/Media/ME1`)).text(), "the file");
+  assert.ok(tw.log.every((l) => l.startsWith("ie1 ")));
+  // Paused: refused with it too
+  await suspendPhone(w.env, "c1", "cap");
+  tw.log.length = 0;
+  assert.equal((await w.app("POST", "/Calls.json", { From: DE, To: CUSTOMER })).status, 403);
+  assert.deepEqual(tw.log, []);
+});
+
+await test("the owner blocks phone outside the EU: also one in Ireland is paused, its calls ended; lifted: it runs again; paused by the earlier rule: kept next to another reason, and only turning phone on ends it", async () => {
+  const w = await world({ numbers: [DE] });
+  const row = () => q(w.db, "SELECT status, suspend_reason, eu_paused_at IS NOT NULL AS old FROM phone_account")[0];
+  const block = (at: string | null) => (w.db.prepare(`UPDATE "company" SET outside_eu_blocked_at = ? WHERE id = 'c1'`).run(at), forgetOutsideEu());
+  block("2026-12-28T00:00:00.000Z");
+  tw.ie1.running = [running("1")];
+  await ticks(w);
+  assert.deepEqual([row(), tw.status, tw.ie1.running[0].status], [{ status: "suspended", suspend_reason: "block", old: 0 }, "suspended", "completed"]);
+  block(null);
+  await ticks(w, 3);
+  assert.deepEqual([row().status, tw.status], ["active", "active"]);
+  // The earlier rule's pause, then no card: both on record, Twilio stays paused
+  tw.status = "suspended";
+  w.db.exec(`UPDATE phone_account SET status = 'suspended', suspend_reason = 'eu', suspended_at = '2026-12-25T00:00:00.000Z'`);
+  assert.equal(await suspendPhone(w.env, "c1", "plan"), true);
+  assert.deepEqual([row(), tw.status], [{ status: "suspended", suspend_reason: "plan", old: 1 }, "suspended"]);
+  await ticks(w, 2);
+  assert.deepEqual([row().status, tw.status], ["suspended", "suspended"], "no phone starts by itself");
+  assert.ok((await enablePhone(w.env, "c1")).ok);
+  assert.deepEqual([row(), tw.status], [{ status: "active", suspend_reason: null, old: 0 }, "active"]);
+  await ticks(w, 3);
+  assert.deepEqual([row().status, tw.status], ["active", "active"]);
+  assert.equal(await region(await w.app("POST", "/Calls.json", { From: DE, To: CUSTOMER })), "ie1");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

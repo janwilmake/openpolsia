@@ -36,7 +36,7 @@ import { cardView } from "../src/mcp/mcp-apps";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { MCP_TOOL_NAMES } from "../src/mcp/tools";
 import { fakeCompany, hostControlOf } from "./app-fakes";
-import { forgetSwitch } from "../src/platform/subprocessors";
+import { PROCESSORS, forgetSwitch } from "../src/platform/subprocessors";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 
@@ -1297,7 +1297,7 @@ await test("markdown: escaped, only http(s) and mailto links; the footer has the
   assert.doesNotMatch(r.html.replace(/href="[^"]*"/g, ""), /list\/unsubscribe/, "no raw unsubscribe URL as text in the html");
 });
 
-await test("a company that holds customer data (customer-data.ts): no test and no send through Resend while it has no DPA; the send stops with why", async () => {
+await test("a company that holds customer data (customer-data.ts), with Resend's DPA: its test and its newsletter go out", async () => {
   const t = await setup({ postal: true });
   try {
     seed(t, 5);
@@ -1306,13 +1306,35 @@ await test("a company that holds customer data (customer-data.ts): no test and n
     t.db.prepare(`UPDATE company SET customer_data_at = ? WHERE id = 'c1'`).run(new Date().toISOString());
     forgetSwitch();
     const d = await t.tool("draftNewsletter", { subject: "Two", markdown: "Hi" });
-    assert.match((await t.tool("sendToList", { id: d.newsletter.id, test: true })).error, /^No test: This company holds customer data.*Resend has none yet/);
+    assert.equal((await t.tool("sendToList", { id: d.newsletter.id, test: true })).error, undefined);
+    const before = emailsSent();
+    await t.list.tick();
+    assert.ok(emailsSent() > before, "on its way (the first ones: the send warms up)");
+    assert.notEqual(t.list.get(id)!.status, "stopped");
+  } finally {
+    forgetSwitch();
+    t.c.cleanup();
+  }
+});
+
+await test("a company that holds customer data (customer-data.ts): no test and no send through Resend while it has no DPA; the send stops with why", async () => {
+  const t = await setup({ postal: true });
+  PROCESSORS.resend.dpa = false;
+  try {
+    seed(t, 5);
+    const { id } = await approved(t);
+    t.db.exec(`ALTER TABLE company ADD COLUMN customer_data_at TEXT`);
+    t.db.prepare(`UPDATE company SET customer_data_at = ? WHERE id = 'c1'`).run(new Date().toISOString());
+    forgetSwitch();
+    const d = await t.tool("draftNewsletter", { subject: "Two", markdown: "Hi" });
+    assert.match((await t.tool("sendToList", { id: d.newsletter.id, test: true })).error, /^No test: This company only uses providers with a data processing agreement.*Resend has none yet/);
     const before = sent.single.length;
     await t.list.tick();
     assert.equal(emailsSent(), 0, "nothing went out");
     assert.equal(sent.single.length, before);
     assert.equal(t.list.get(id)!.status, "stopped");
   } finally {
+    PROCESSORS.resend.dpa = true;
     forgetSwitch();
     t.c.cleanup();
   }

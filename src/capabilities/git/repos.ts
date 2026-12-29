@@ -23,8 +23,11 @@
 // from there without a token, through a read-only proxy that uses a server-side read token
 // (gitReadCredentials).
 //
-// One Artifacts namespace for OpenPolsia (the ARTIFACTS binding); repo names
-// are <companyId>--<name>. The binding creates repos, mints tokens and reads
+// Two Artifacts namespaces for OpenPolsia, one of them in the EU
+// (repo-store.ts); repo names in them are <companyId>--<name>. A repo's
+// artifact_name says which one it is in; an EU company's new repos go to the
+// EU one, and its repos from before are transferred there (transferToEu) and
+// work as before until then. The binding creates repos, mints tokens and reads
 // history and files; commits are pushed over Git smart HTTP (see git-pack.ts),
 // because neither the binding nor the REST API can write files.
 //
@@ -41,11 +44,14 @@
 // changed on both sides, or when the base isn't known: after an import);
 // restoreFromRepo of a pushed commit joins them too.
 
+import { createHash } from "node:crypto";
+import { countPack } from "./pack-count";
+import { partsOf } from "./git-parts";
 import { queueDeleteRetry } from "../../platform/delete-retry";
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { ZERO_SHA, advertisedRefs, blobSha, buildCommit, buildPack, buildTrees, gitObject, isValidGitPath, pushPack, pushRefs, type GitObject } from "./git-pack";
-import { IMPORT_LIMITS, ImportError, bundleSource, pickDefaultBranch, remoteSource, sourceUrl, type ImportSource } from "./git-import";
+import { ZERO_SHA, advertisedRefs, blobSha, buildCommit, buildPack, buildTrees, gitObject, isValidGitPath, pushPack, pushRefs, type GitObject, type RefUpdate } from "./git-pack";
+import { IMPORT_LIMITS, ImportError, TooLargeError, bundleSource, pickDefaultBranch, remoteSource, sourceUrl, type ImportSource } from "./git-import";
 import { isBase64Title } from "../files/images";
 import { docFilePathError, docFiles, filesPrefix, isDocFilePath, listDocFiles, noteEntryFiles, trashDocFilesInto } from "../files/doc-files";
 import { fileIndex, prefixEnd } from "../files/file-index";
@@ -55,16 +61,16 @@ import { MAX_SAVED_DOC_BYTES, strictUtf8 } from "../../platform/doc-store";
 import { companyAddress } from "../../platform/hosts";
 import { DEFAULT_BRAND, companyBrand } from "../../platform/brand";
 import { MAX_PENDING_CARDS, cardProposer, formatCard, pendingCardCount, type Card, type CardActions } from "../../platform/cards";
-import { addTrash, inTrash, trashData, trashDocuments, trashReplaced, MAX_TRASH_DOCUMENTS, TRASH_DAYS, type TrashHandler, type Trashed } from "../../platform/trash";
+import { addTrash, inTrash, trashData, trashDocuments, trashReplaced, trashRow, MAX_TRASH_DOCUMENTS, TRASH_DAYS, type TrashHandler, type Trashed } from "../../platform/trash";
 import { reserveDailyCount, releaseDailyCount } from "../email/mail";
 import { reserveDailyCap } from "../../platform/caps";
-import { outsideEuRefusal } from "../../platform/outside-eu";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
 import { b64url, fromB64url } from "../../platform/encode";
 import { FOUNDER_LINK_DAYS, CUSTOMER_LINK_DAYS } from "./pages/repos";
 import { decodeText, looksText } from "./pages/repo-markdown";
 import { paywall, type PaywallFeature } from "../../platform/paywall";
 import { filesRepoRoute } from "./files-repo";
+import { euNameFor, isStorageOf, oldNameFor, storageName, storedInEu, type RepoStorage } from "./repo-store";
 import { within } from "../hosting/app-copies";
 
 /** Repos per company while the owner doesn't pass the card gate
@@ -96,7 +102,7 @@ export interface RepoCtx {
   sql: any;
   /** D1, for the platform-wide daily caps */
   db?: D1Database;
-  artifacts?: Artifacts;
+  artifacts?: RepoStorage;
   companyId: string;
   companySlug: string;
   companyName?: string;
@@ -130,6 +136,7 @@ interface RepoRow {
   exec?: string | null;
   /** The live source of this app (app-provenance.ts): written by the platform only */
   source_app?: string | null;
+  links_until?: number | null;
 }
 
 const branchOf = (r: RepoRow) => r.branch || "main";
@@ -139,10 +146,6 @@ const docsCommitOf = (r: RepoRow) => (r.docs_commit ?? r.last_commit) || "";
 type Err = { error: string; paywall?: PaywallFeature };
 const fail = (error: string): Err => ({ error });
 const NO_BINDING = "Git repositories aren't available right now.";
-/** An EU company: Artifacts (no EU pin) only after the founder's yes
- *  (outside-eu.ts): new repos, imports, commits, push links and an app's
- *  live source. Reading what is there, and a move's copy, stay. */
-const outsideEu = (ctx: RepoCtx): Promise<string | null> => outsideEuRefusal(ctx.db, ctx.companyId, "repos");
 
 // ---------- Names and folders ----------
 
@@ -195,7 +198,7 @@ const viewOf = (r: RepoRow) => ({
 });
 export type RepoView = ReturnType<typeof listRepos>[number];
 
-async function withRepo<T>(artifacts: Artifacts, artifactName: string, fn: (repo: ArtifactsRepo) => Promise<T>): Promise<T> {
+async function withRepo<T>(artifacts: RepoStorage, artifactName: string, fn: (repo: ArtifactsRepo) => Promise<T>): Promise<T> {
   const repo = await artifacts.get(artifactName);
   try {
     return await fn(repo);
@@ -232,6 +235,18 @@ function serialized<T>(key: string, fn: () => Promise<T>): Promise<T> {
     if (locks.get(key) === next) locks.delete(key);
   }).catch(() => {});
   return next;
+}
+
+/** fn under the lock of the storage a repo has (at: its artifact_name now;
+ *  null when it is gone, the answer then too). A transfer to the EU that was
+ *  waited for gave it another one: then under that one's lock, with that name. */
+async function onStorage<T>(at: () => string | null | undefined, fn: (artifactName: string) => Promise<T>): Promise<T | null> {
+  for (let name = at(); name; name = at()) {
+    const locked = name;
+    const out = await serialized(locked, async () => (at() === locked ? { did: await fn(locked) } : null));
+    if (out) return out.did;
+  }
+  return null;
 }
 
 /** Take one place of today's per-company and platform-wide budget. */
@@ -518,7 +533,7 @@ function reserveRow(ctx: RepoCtx, rawName: string, rawFolder: string | undefined
   }
   // Take the place before the network call (no await between the count and
   // this insert), so two runs at once can't both pass the limit
-  const artifactName = `${ctx.companyId}--${name}`;
+  const artifactName = storageName(ctx.artifacts, ctx.companyId, name);
   ctx.sql.exec(
     "INSERT INTO repo (name, artifact_name, folder, remote, created_at, source_app) VALUES (?, ?, ?, '', ?, ?)",
     name,
@@ -532,8 +547,6 @@ function reserveRow(ctx: RepoCtx, rawName: string, rawFolder: string | undefined
 
 export async function createRepo(ctx: RepoCtx, input: { name: string; folder?: string }, sourceApp?: string): Promise<{ repo: RepoView } | (Err & { taken?: true })> {
   if (!ctx.artifacts) return fail(NO_BINDING);
-  const outside = await outsideEu(ctx);
-  if (outside) return fail(outside);
   return makeRepo(ctx, input, sourceApp);
 }
 
@@ -548,6 +561,7 @@ async function makeRepo(ctx: RepoCtx, input: { name: string; folder?: string }, 
   // not one taken over, which may have commits
   let fresh = false;
   try {
+    await clearStray(ctx, artifactName);
     const created = await ctx.artifacts.create(artifactName, { setDefaultBranch: BRANCH });
     remote = created.remote;
     fresh = true;
@@ -605,8 +619,6 @@ export async function importRepo(
   if (!ctx.artifacts) return fail(NO_BINDING);
   const url = String(input.url ?? "").trim();
   const bundle = String(input.bundle ?? "").trim();
-  const outside = await outsideEu(ctx);
-  if (outside) return fail(outside);
   if (!url === !bundle) return fail("Give url (a public https repository) or bundle (the path of an uploaded git bundle in the company files): one of them.");
   let base: string | null = null;
   if (url) {
@@ -670,6 +682,7 @@ async function importInto(
     const branch = pickDefaultBranch(source.refs, source.head)!.slice("refs/heads/".length);
     let made: ArtifactsCreateRepoResult;
     try {
+      await clearStray(ctx, artifactName);
       made = await artifacts.create(artifactName, { setDefaultBranch: branch });
       created = true;
     } catch (e) {
@@ -889,12 +902,14 @@ export async function repoMoveDone(
 ): Promise<{ trashId?: string } | (Err & { changed?: true })> {
   // Before it goes: still what was copied (a push or a commit meanwhile
   // would be only in the trash)
-  let changed = false;
+  const at = getRow(ctx.sql, input.name)?.artifact_name;
+  // (transferred to the EU meanwhile: what is there now wasn't copied)
+  let changed = input.trash && !!at && at !== input.artifactName;
   // What was copied had no branches: still none (a clone can't list them)
   const row = input.trash && input.refs && !Object.keys(input.refs).length ? getRow(ctx.sql, input.name) : undefined;
   if (row && ctx.artifacts) {
     try {
-      changed = row.artifact_name !== input.artifactName || !(await emptyRepo(ctx.artifacts, row));
+      changed ||= !(await emptyRepo(ctx.artifacts, row));
     } catch (e) {
       changed = true;
       console.log("move empty check failed", errText(e));
@@ -908,7 +923,7 @@ export async function repoMoveDone(
         refsOnly: true
       });
       const want = input.refs;
-      changed = now.refs.length !== Object.keys(want).length || now.refs.some((r) => want[r.name] !== r.sha);
+      changed ||= now.refs.length !== Object.keys(want).length || now.refs.some((r) => want[r.name] !== r.sha);
     } catch (e) {
       changed = true;
       console.log("move refs check failed", errText(e));
@@ -920,6 +935,374 @@ export async function repoMoveDone(
   const t = await trashRepo(ctx, { repo: input.name }, "move");
   if ("error" in t) return { error: String(t.error) };
   return { trashId: String(t.trashId) };
+}
+
+// ---------- An EU company's repo from before the EU storage ----------
+
+// (not "ENOTFOUND": a name that didn't resolve says nothing about a repo)
+const isGone = (e: unknown): boolean => (e as any)?.code === "NOT_FOUND" || /(?<![a-z])not.?found/i.test(errText(e));
+
+/** Is this storage a repo here, or kept in the trash? */
+const storageUsed = (sql: any, artifactName: string): boolean =>
+  !![...sql.exec("SELECT 1 FROM repo WHERE artifact_name = ? LIMIT 1", artifactName)].length ||
+  !![...sql.exec("SELECT 1 FROM trash WHERE kind = 'repo' AND json_extract(data, '$.row.artifact_name') = ? LIMIT 1", artifactName)].length;
+
+/** The storage a transferred repo had before, outside the EU: kept until it
+ *  is deleted on purpose (deleteOldCopies), or with its repo or company */
+const OLD_COPY_SQL = `CREATE TABLE IF NOT EXISTS repo_old_copy (
+  artifact_name TEXT PRIMARY KEY,
+  repo TEXT NOT NULL,
+  moved_at TEXT NOT NULL,
+  refs TEXT NOT NULL
+)`;
+export interface OldCopy {
+  artifact_name: string;
+  repo: string;
+  moved_at: string;
+  /** Its refs at the switch (refsHash): any other now, and it was written to since */
+  refs: string;
+}
+export function oldCopies(sql: any): OldCopy[] {
+  // (made at the first transfer: most companies never have it)
+  if (![...sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'repo_old_copy'")].length) return [];
+  return [...sql.exec("SELECT artifact_name, repo, moved_at, refs FROM repo_old_copy ORDER BY moved_at")] as OldCopy[];
+}
+
+/** Gone, or it was already */
+async function deleteStorage(artifacts: RepoStorage, artifactName: string): Promise<void> {
+  await artifacts.delete(artifactName).catch((e) => {
+    if (!isGone(e)) throw e;
+  });
+}
+
+/** Copies in the EU that are being made: noted before, gone at the switch or
+ *  with the copy. One still here was cut off: a repo of that name deletes it
+ *  first, so it never starts with what was left there. */
+const STRAY_SQL = "CREATE TABLE IF NOT EXISTS repo_stray (artifact_name TEXT PRIMARY KEY)";
+const strays = (sql: any): string[] =>
+  [...sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'repo_stray'")].length ? [...sql.exec("SELECT artifact_name AS n FROM repo_stray")].map((r: any) => r.n) : [];
+async function clearStray(ctx: RepoCtx, artifactName: string): Promise<void> {
+  if (!strays(ctx.sql).includes(artifactName)) return;
+  await deleteStorage(ctx.artifacts!, artifactName);
+  ctx.sql.exec("DELETE FROM repo_stray WHERE artifact_name = ?", artifactName);
+}
+
+/** A repo that goes for good takes its other storage along, before its own:
+ *  the old copy of a transferred one, or what a transfer that was cut off
+ *  left in the EU. Throws: then the repo stays as it is, for another try, so
+ *  no delete of a name is left waiting that a new repo could take. */
+async function dropOtherCopy(ctx: RepoCtx, artifactName: string): Promise<void> {
+  const eu = euNameFor(ctx.artifacts, artifactName);
+  const old = oldNameFor(artifactName);
+  if (eu && !storageUsed(ctx.sql, eu)) await deleteStorage(ctx.artifacts!, eu);
+  if (old && oldCopies(ctx.sql).some((o) => o.artifact_name === old)) {
+    await deleteStorage(ctx.artifacts!, old);
+    ctx.sql.exec("DELETE FROM repo_old_copy WHERE artifact_name = ?", old);
+  }
+}
+
+/** A repo as it is: every ref, the default branch, and all its objects,
+ *  read to the end (countPack) */
+interface Whole {
+  refs: Record<string, string>;
+  head: string | null;
+  objects: number;
+  bytes: number;
+}
+/** More than this in one repo isn't read. It runs in the company's object:
+ *  each call there gets 30 s of CPU (Cloudflare's default; wrangler.json
+ *  sets no limits.cpu_ms, 5 minutes at most), and a transfer reads all of it
+ *  twice. A transfer measured on a Mac: 1 s for 150 MB of compressed files,
+ *  6 s for 855,000 small ones, 22 s for 205 MB of packed text. Not yet on
+ *  Cloudflare: scripts/prove-eu-repos.sh does. A call that runs out stops:
+ *  the repo stays as it was, and the next try clears the copy. */
+const WHOLE_LIMITS = { packBytes: 200 * 1024 * 1024, objects: 1_000_000 };
+/** What one push takes (the tests make it less) */
+export const PUSH_LIMITS: { packBytes: number; objects: number; refs: number; refUpdateBytes: number } = { ...IMPORT_LIMITS };
+
+type Read = { fetcher: typeof fetch; remote: string; secret: string };
+function cloneSource(at: Read, opts: Partial<Parameters<typeof remoteSource>[1]> = {}): Promise<ImportSource> {
+  const auth = "Basic " + btoa("x:" + at.secret.split("?expires=")[0]);
+  return remoteSource(at.remote.replace(/\/+$/, ""), {
+    fetch: (i, init) => at.fetcher(i, { ...init, headers: { ...((init?.headers as Record<string, string>) || {}), Authorization: auth } }),
+    ofsDelta: true,
+    every: true,
+    ...opts
+  });
+}
+const refsOf = (s: ImportSource): Record<string, string> => Object.fromEntries(s.refs.map((r) => [r.name, r.sha]));
+async function readWhole(at: Read): Promise<Whole> {
+  const src = await cloneSource(at, { limits: WHOLE_LIMITS });
+  try {
+    return { refs: refsOf(src), head: src.head, ...(src.refs.length ? await countPack(src.pack) : { objects: 0, bytes: 0 }) };
+  } catch (e) {
+    throw e instanceof TooLargeError ? new ImportError(`It is over ${WHOLE_LIMITS.packBytes / 1048576} MB or ${WHOLE_LIMITS.objects} objects, more than can be compared in one call.`) : e;
+  }
+}
+const sameRefs = (a: Record<string, string>, b: Record<string, string>): boolean => Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((k) => a[k] === b[k]);
+const refsHash = (refs: Record<string, string>): string => createHash("sha256").update(Object.keys(refs).sort().map((k) => `${refs[k]} ${k}\n`).join("")).digest("hex");
+
+/** The commits to send first, when it is more than one push takes */
+async function partsFor(store: RepoStorage, artifactName: string, at: Read, was: Whole): Promise<string[]> {
+  if (was.bytes <= PUSH_LIMITS.packBytes && was.objects <= PUSH_LIMITS.objects) return [];
+  return withRepo(store, artifactName, (repo) =>
+    partsOf(
+      Object.entries(was.refs).map(([name, sha]) => ({ name, sha })),
+      async (want, have) => {
+        const pack = (await cloneSource(at, { want, have, limits: PUSH_LIMITS })).pack.getReader();
+        try {
+          while (!(await pack.read()).done);
+          return true;
+        } catch (e) {
+          if (e instanceof TooLargeError) return false;
+          throw e;
+        } finally {
+          await pack.cancel().catch(() => {});
+        }
+      },
+      (ref, offset) => repo.log({ ref, offset, limit: 1000 })
+    )
+  );
+}
+
+/** The branch of a commit that is sent before the rest, until the refs are
+ *  there: never one of the repo's own, nor in the way of one ("a" and "a/b") */
+function partRefs(refs: Record<string, string>): (i: number) => string {
+  let base = "refs/heads/eu-transfer-part";
+  while (Object.keys(refs).some((r) => r.startsWith(base))) base += "x";
+  return (i) => `${base}-${i}`;
+}
+
+/** Everything of a repo into an empty one, in pushes that fit */
+async function sendAll(at: Read, was: Whole, parts: string[], target: { remote: string; token: string }): Promise<void> {
+  const { caps } = await advertisedRefs(target);
+  const partRef = partRefs(was.refs);
+  const push = (updates: RefUpdate[], pack: Blob | ReadableStream<Uint8Array>) => pushRefs(target, updates, pack, caps, IMPORT_LIMITS.timeoutMs);
+  const packOf = async (want: string[], have: string[]) => (await cloneSource(at, { want, have, limits: PUSH_LIMITS })).pack;
+  for (const [i, sha] of parts.entries()) await push([{ ref: partRef(i), oldSha: ZERO_SHA, newSha: sha }], await packOf([sha], parts.slice(0, i)));
+  // The refs, at most so many per push; the objects of all of them with the first
+  const groups: RefUpdate[][] = [];
+  let bytes = Infinity;
+  for (const [ref, newSha] of Object.entries(was.refs)) {
+    bytes += 90 + ref.length;
+    if (bytes > PUSH_LIMITS.refUpdateBytes || groups[groups.length - 1].length >= PUSH_LIMITS.refs) {
+      groups.push([]);
+      bytes = 90 + ref.length;
+    }
+    groups[groups.length - 1].push({ ref, oldSha: ZERO_SHA, newSha });
+  }
+  for (const [i, updates] of groups.entries()) await push(updates, i ? await buildPack([]) : await packOf([...new Set(Object.values(was.refs))], parts));
+  if (parts.length) await push(parts.map((sha, i) => ({ ref: partRef(i), oldSha: sha, newSha: ZERO_SHA })), new Blob([]));
+}
+
+/** A company's repo outside the EU: in use, or in the trash (its entry) */
+interface OutsideRepo {
+  name: string;
+  artifact_name: string;
+  trashId: string | null;
+}
+const everyRepo = (sql: any): OutsideRepo[] =>
+  [
+    ...sql.exec(
+      "SELECT name, artifact_name, NULL AS trashId FROM repo UNION ALL SELECT json_extract(data, '$.row.name'), json_extract(data, '$.row.artifact_name'), id FROM trash WHERE kind = 'repo' AND json_extract(data, '$.row.artifact_name') IS NOT NULL ORDER BY 2"
+    )
+  ] as OutsideRepo[];
+const outsideRepos = (ctx: RepoCtx): OutsideRepo[] => everyRepo(ctx.sql).filter((r) => euNameFor(ctx.artifacts, r.artifact_name));
+const outsideRow = (ctx: RepoCtx, r: OutsideRepo): RepoRow | undefined => {
+  if (!r.trashId) return getRow(ctx.sql, r.name);
+  const t = trashRow(ctx.sql, r.trashId);
+  return t && (trashData(t).row as RepoRow | undefined);
+};
+
+/** Why nothing may be copied now: a push could still reach the old storage.
+ *  Artifacts doesn't list all of its links? Then one we don't see may work:
+ *  until links_until (no push link lasts longer than MAX_PUSH_LINK_HOURS, so
+ *  that long after the first time this was asked, or a newer link's end). */
+async function pushesMayRun(ctx: RepoCtx, r: OutsideRepo, row: RepoRow): Promise<string | null> {
+  const store = ctx.artifacts!;
+  if (Number(row.push_until) + PUSH_GRACE_MS > Date.now()) return "a push link works";
+  const { tokens, total } = await withRepo(store, row.artifact_name, (x) => x.listTokens());
+  if (tokens.some((t) => t.scope === "write" && t.state === "active")) return "a push link works";
+  if (total <= tokens.length) return null;
+  let until = Number(row.links_until);
+  if (!until) {
+    until = Date.now() + MAX_PUSH_LINK_HOURS * 3600_000;
+    if (r.trashId) ctx.sql.exec("UPDATE trash SET data = json_set(data, '$.row.links_until', ?) WHERE id = ?", until, r.trashId);
+    else ctx.sql.exec("UPDATE repo SET links_until = ? WHERE name = ? AND links_until IS NULL", until, r.name);
+  }
+  until += PUSH_GRACE_MS;
+  return until > Date.now() ? `${total - tokens.length} of its ${total} links aren't in Artifacts' list, so one may still work until ${new Date(until).toISOString()}` : null;
+}
+
+/** fn with read tokens that end with it */
+async function withReadTokens<T>(store: RepoStorage, fn: (read: (artifactName: string) => Promise<string>, ids: Set<string>) => Promise<T>): Promise<T> {
+  const made: [string, string][] = [];
+  const ids = new Set<string>();
+  try {
+    return await fn(async (artifactName) => {
+      const t = await withRepo(store, artifactName, (x) => x.createToken("read", 3600));
+      made.push([artifactName, t.id]);
+      ids.add(t.id);
+      return t.plaintext;
+    }, ids);
+  } finally {
+    for (const [at, id] of made) await withRepo(store, at, (x) => x.revokeToken(id)).catch(() => {});
+  }
+}
+
+export type ToEu = { moved: string; branches: number; tags: number; objects: number; pushes: number } | { waits: string; why: string } | { failed: string; why: string };
+/** checkToEu's answer: what a transfer would do with it now */
+export type EuCheck = { repo: string; branches: number; tags: number; objects: number; bytes: number; pushes: number; waits: string | null } | { repo: string; cant: string };
+const counts = (w: Whole, parts: string[]) => {
+  const tags = Object.keys(w.refs).filter((x) => x.startsWith("refs/tags/")).length;
+  return { branches: Object.keys(w.refs).filter((x) => x.startsWith("refs/heads/")).length, tags, objects: w.objects, pushes: w.objects ? parts.length + 1 : 0 };
+};
+
+/** One repo of an EU company, in use or in the trash, into the EU
+ *  namespace: a copy with its whole history, read back and compared, then
+ *  the switch; the old storage is kept (repo_old_copy). Under the repo's
+ *  lock, and not while a push link works: no push or commit can reach the
+ *  old storage during or after it. Not counted against the company's daily
+ *  limits. Until the switch nothing of the repo changes and it works as
+ *  before; when anything differs or fails, it stays where it is and the
+ *  copy goes. Can run again. */
+async function repoToEu(ctx: RepoCtx, r: OutsideRepo, fetcher: typeof fetch): Promise<ToEu | null> {
+  const store = ctx.artifacts!;
+  const old = r.artifact_name;
+  const eu = euNameFor(store, old)!;
+  return serialized(old, async (): Promise<ToEu | null> => {
+    const row = outsideRow(ctx, r);
+    if (!row || row.artifact_name !== old) return null;
+    let made = false;
+    try {
+      const why = await pushesMayRun(ctx, r, row);
+      if (why) return { waits: r.name, why };
+      if (storageUsed(ctx.sql, eu)) return { failed: r.name, why: "another repo has its name in the EU" };
+      const info = await withRepo(store, old, (x) => x.info());
+      return await withReadTokens(store, async (read, ids) => {
+        // The original, read to the end first: nothing is made for one that can't be copied
+        const from: Read = { fetcher, remote: row.remote || info.remote, secret: await read(old) };
+        const was = await readWhole(from);
+        const parts = await partsFor(store, old, from, was);
+
+        // What an earlier one that was cut off left there: no repo's (storageUsed)
+        await deleteStorage(store, eu);
+        ctx.sql.exec(STRAY_SQL);
+        ctx.sql.exec("INSERT OR IGNORE INTO repo_stray (artifact_name) VALUES (?)", eu);
+        const target = await store.create(eu, { setDefaultBranch: info.defaultBranch || branchOf(row) });
+        made = true;
+        try {
+          if (Object.keys(was.refs).length) await sendAll(from, was, parts, target);
+        } finally {
+          await withRepo(store, eu, (x) => x.revokeToken(target.token));
+        }
+        // The copy read back whole, and the original's refs once more
+        const is = await readWhole({ fetcher, remote: target.remote, secret: await read(eu) });
+        if (!sameRefs(was.refs, is.refs) || was.head !== is.head || was.objects !== is.objects) throw new ImportError("The copy doesn't match the original.");
+        if (!sameRefs(was.refs, refsOf(await cloneSource(from, { refsOnly: true })))) throw new ImportError("It changed during the copy.");
+        ctx.sql.exec(OLD_COPY_SQL);
+
+        // The switch (no await between): into the trash or out of it meanwhile? Then not now
+        if (outsideRow(ctx, r)?.artifact_name !== old) throw new ImportError("It was deleted or put back during the copy.");
+        if (r.trashId) ctx.sql.exec("UPDATE trash SET data = json_set(data, '$.row.artifact_name', ?, '$.row.remote', ?) WHERE id = ?", eu, target.remote, r.trashId);
+        else ctx.sql.exec("UPDATE repo SET artifact_name = ?, remote = ? WHERE name = ? AND artifact_name = ?", eu, target.remote, r.name, old);
+        ctx.sql.exec("INSERT OR REPLACE INTO repo_old_copy (artifact_name, repo, moved_at, refs) VALUES (?, ?, ?, ?)", old, r.name, new Date().toISOString(), refsHash(was.refs));
+        ctx.sql.exec("DELETE FROM repo_stray WHERE artifact_name = ?", eu);
+        made = false;
+        forgetRepoCaches(old);
+        // Its clone links and the public address's tokens are of the old copy
+        ctx.sql.exec("DELETE FROM repo_proxy_token WHERE artifact_name = ?", old);
+        await revokeReadTokens(store, old, ids, true).catch((e) => console.log("old copy's links not revoked", errText(e)));
+        return { moved: r.name, ...counts(was, parts) };
+      });
+    } catch (e) {
+      return { failed: r.name, why: e instanceof ImportError ? e.message : errText(e) };
+    } finally {
+      if (made) await clearStray(ctx, eu).catch((e) => console.log("copy to the EU not cleaned up", errText(e)));
+    }
+  });
+}
+
+/** An EU company's repos from before, the ones in the trash too, one after
+ *  another until one has moved (a call stays short: ask again while one
+ *  did); left: how many are still outside. */
+export async function transferToEu(ctx: RepoCtx, fetcher: typeof fetch = (i, init) => fetch(i, init)): Promise<{ done: ToEu[]; left: number }> {
+  const done: ToEu[] = [];
+  for (const r of outsideRepos(ctx)) {
+    const out = await repoToEu(ctx, r, fetcher);
+    if (out) done.push(out);
+    if (out && "moved" in out) break;
+  }
+  return { done, left: outsideRepos(ctx).length };
+}
+
+/** What a transfer would do with one repo, or why it can't: reads all of it
+ *  (with a read token that ends with the call), changes nothing in it. */
+export async function checkToEu(ctx: RepoCtx, artifactName: string, fetcher: typeof fetch = (i, init) => fetch(i, init)): Promise<EuCheck | null> {
+  const store = ctx.artifacts!;
+  const r = outsideRepos(ctx).find((x) => x.artifact_name === artifactName);
+  const row = r && outsideRow(ctx, r);
+  if (!row) return null;
+  try {
+    return await withReadTokens(store, async (read) => {
+      const from: Read = { fetcher, remote: row.remote || (await withRepo(store, artifactName, (x) => x.info())).remote, secret: await read(artifactName) };
+      const was = await readWhole(from);
+      const parts = await partsFor(store, artifactName, from, was);
+      return { repo: row.name, ...counts(was, parts), bytes: was.bytes, waits: await pushesMayRun(ctx, r, row) };
+    });
+  } catch (e) {
+    return { repo: row.name, cant: e instanceof ImportError ? e.message : errText(e) };
+  }
+}
+
+/** What this company still has outside the EU (repos, and transferred ones'
+ *  old copies), and its storage in the EU */
+export const outsideState = (ctx: RepoCtx): { repos: OutsideRepo[]; old: OldCopy[]; eu: string[] } => ({
+  repos: outsideRepos(ctx),
+  old: oldCopies(ctx.sql),
+  eu: everyRepo(ctx.sql).map((r) => r.artifact_name).filter(storedInEu)
+});
+
+/** Why this old copy has to stay: compared once more, both read for real */
+async function oldCopyNeeded(store: RepoStorage, o: OldCopy, eu: string, fetcher: typeof fetch): Promise<string | null> {
+  return withReadTokens(store, async (read) => {
+    const at = async (artifactName: string): Promise<Read> => ({ fetcher, remote: (await withRepo(store, artifactName, (x) => x.info())).remote, secret: await read(artifactName) });
+    const was = refsOf(await cloneSource(await at(o.artifact_name), { refsOnly: true }));
+    if (refsHash(was) !== o.refs) return "it changed after the transfer";
+    const is = await readWhole(await at(eu));
+    return withRepo(store, eu, async (repo) => {
+      // Work went on in the EU: what each branch and tag was then is still there
+      for (const [ref, sha] of Object.entries(was)) if (is.refs[ref] !== sha && !(await repo.readCommit(sha).catch(() => null))) return `what ${ref} was isn't in the EU any more`;
+      return null;
+    });
+  });
+}
+
+/** Old copies by name, for good: only what a transfer left, after the
+ *  trash's days, and only when the comparison holds once more. */
+export async function deleteOldCopies(ctx: RepoCtx, names: string[], now = Date.now(), fetcher: typeof fetch = (i, init) => fetch(i, init)): Promise<{ deleted: string[]; kept: { name: string; why: string }[] }> {
+  const deleted: string[] = [];
+  const kept: { name: string; why: string }[] = [];
+  const one = async (name: string): Promise<string | null> => {
+    const o = oldCopies(ctx.sql).find((x) => x.artifact_name === name);
+    const eu = o && euNameFor(ctx.artifacts, name);
+    if (!o || !eu) return "not an old copy here";
+    const until = Date.parse(o.moved_at) + TRASH_DAYS * 86400_000;
+    if (until > now) return `kept until ${new Date(until).toISOString()}`;
+    if (storageUsed(ctx.sql, name) || !storageUsed(ctx.sql, eu)) return "its repo isn't the one in the EU";
+    const why = await oldCopyNeeded(ctx.artifacts!, o, eu, fetcher);
+    if (why) return why;
+    await deleteStorage(ctx.artifacts!, name);
+    ctx.sql.exec("DELETE FROM repo_old_copy WHERE artifact_name = ?", name);
+    return null;
+  };
+  for (const name of names) {
+    // (under the lock of the repo in the EU)
+    const why = await serialized(euNameFor(ctx.artifacts, name) ?? name, () => one(name)).catch((e) => (e instanceof ImportError ? e.message : errText(e)));
+    if (why) kept.push({ name, why });
+    else deleted.push(name);
+  }
+  return { deleted, kept };
 }
 
 // ---------- Push links ----------
@@ -937,22 +1320,18 @@ export interface PushLink {
  *  `hours`. The pages and commitFolder follow what is pushed (syncHead). */
 export async function pushLink(ctx: RepoCtx, input: { repo: string; hours?: number }): Promise<PushLink | Err> {
   if (!ctx.artifacts) return fail(NO_BINDING);
-  const outside = await outsideEu(ctx);
-  if (outside) return fail(outside);
   const found = getRow(ctx.sql, input.repo);
   if (!found) return fail(`No repo named "${input.repo}".`);
   if (found.source_app) return fail(sourceRepoRefusal(found));
   // After a running import or commit (its lock): the row is complete then
-  return serialized(found.artifact_name, async () => {
-    const row = getRow(ctx.sql, found.name);
-    if (!row || row.artifact_name !== found.artifact_name) return fail(`No repo named "${input.repo}".`);
-    return mintPushLink(ctx, row, input.hours);
-  });
+  const link = await onStorage(() => getRow(ctx.sql, found.name)?.artifact_name, () => mintPushLink(ctx, getRow(ctx.sql, found.name)!, input.hours));
+  return link ?? fail(`No repo named "${input.repo}".`);
 }
 
 async function mintPushLink(ctx: RepoCtx, row: RepoRow, rawHours?: number): Promise<PushLink | Err> {
   if (!ctx.artifacts) return fail(NO_BINDING);
-  const hours = Math.min(Math.max(Math.round(rawHours || 1), 1), MAX_PUSH_LINK_HOURS);
+  // (one hour before its transfer to the EU, which waits for push links: transferToEu)
+  const hours = euNameFor(ctx.artifacts, row.artifact_name) ? 1 : Math.min(Math.max(Math.round(rawHours || 1), 1), MAX_PUSH_LINK_HOURS);
   const capped = await reserveToday(ctx, "repo_link");
   if (capped) return capped;
   try {
@@ -962,7 +1341,8 @@ async function mintPushLink(ctx: RepoCtx, row: RepoRow, rawHours?: number): Prom
     url.password = token.plaintext.split("?expires=")[0];
     const pushUrl = url.toString();
     const until = Date.parse(token.expiresAt) || Date.now() + hours * 3600_000;
-    ctx.sql.exec("UPDATE repo SET push_until = MAX(COALESCE(push_until, 0), ?) WHERE name = ?", until, row.name);
+    // (links_until stays NULL while it is: one from before could end later)
+    ctx.sql.exec("UPDATE repo SET push_until = MAX(COALESCE(push_until, 0), ?1), links_until = MAX(links_until, ?1) WHERE name = ?2", until, row.name);
     return {
       repo: row.name,
       branch: branchOf(row),
@@ -997,16 +1377,11 @@ export type CommitResult =
  *  changes are written into the documents first (mergePush), unless a
  *  file changed on both sides. */
 export async function commitFolder(ctx: RepoCtx, input: { repo: string; message: string }): Promise<CommitResult> {
-  const outside = await outsideEu(ctx);
-  if (outside) return fail(outside);
-  return commitFolderNow(ctx, input);
-}
-
-function commitFolderNow(ctx: RepoCtx, input: { repo: string; message: string }): Promise<CommitResult> {
   const row = getRow(ctx.sql, input.repo);
-  if (!row) return Promise.resolve(fail(`No repo named "${input.repo}". Use createRepo first.`));
-  if (row.source_app) return Promise.resolve(fail(sourceRepoRefusal(row)));
-  return serialized(row.artifact_name, async () => {
+  const none = fail(`No repo named "${input.repo}". Use createRepo first.`);
+  if (!row) return none;
+  if (row.source_app) return fail(sourceRepoRefusal(row));
+  const out = await onStorage<CommitResult>(() => getRow(ctx.sql, row.name)?.artifact_name, async () => {
     // The branch's head now (one read), not up to SYNC_EVERY_MS late: else a
     // push just made looks "unchanged" to documents that match the commit before it
     await syncRow(ctx, row.name).catch((e) => console.log("repo sync failed", errText(e)));
@@ -1024,6 +1399,7 @@ function commitFolderNow(ctx: RepoCtx, input: { repo: string; message: string })
     }
     return { ...out, fromGit: merged };
   });
+  return out ?? none;
 }
 
 class OutOfSync extends Error {
@@ -1405,7 +1781,7 @@ export async function sourceRepo(ctx: RepoCtx, app: string, folder: string): Pro
  *  source repo (not the documents: what the version runs), pushed. Each
  *  call is a commit, also when the files didn't change (a live version is
  *  one commit). */
-export function commitSourceFiles(
+export async function commitSourceFiles(
   ctx: RepoCtx,
   name: string,
   files: Map<string, Uint8Array>,
@@ -1413,14 +1789,12 @@ export function commitSourceFiles(
   stillWanted: () => boolean = () => true
 ): Promise<{ commit: string; files: number; bytes: number } | { superseded: true } | Err> {
   const found = getRow(ctx.sql, name);
-  if (!found || !found.source_app) return Promise.resolve(fail(`No live source repo named "${name}".`));
-  if (!ctx.artifacts) return Promise.resolve(fail(NO_BINDING));
+  const none = fail(`No live source repo named "${name}".`);
+  if (!found || !found.source_app) return none;
+  if (!ctx.artifacts) return fail(NO_BINDING);
   const artifacts = ctx.artifacts;
-  return serialized(found.artifact_name, async () => {
-    const outside = await outsideEu(ctx);
-    if (outside) return fail(outside);
-    const row = getRow(ctx.sql, name);
-    if (!row || row.artifact_name !== found.artifact_name) return fail(`No live source repo named "${name}".`);
+  const done = await onStorage<{ commit: string; files: number; bytes: number } | { superseded: true } | Err>(() => getRow(ctx.sql, name)?.artifact_name, async () => {
+    const row = getRow(ctx.sql, name)!;
     if (files.size > MAX_COMMIT_FILES) return fail(`Too many files for one commit (${files.size}, at most ${MAX_COMMIT_FILES}).`);
     const blobs: GitObject[] = [];
     const shaByPath = new Map<string, string>();
@@ -1482,6 +1856,7 @@ export function commitSourceFiles(
       return fail("Commit failed: " + errText(e));
     }
   });
+  return done ?? none;
 }
 
 /** An app's live source repo public or private: only a repo the platform
@@ -1890,7 +2265,7 @@ export async function restoreFromRepo(ctx: RepoCtx, input: { repo: string; commi
   if (row.source_app) return fail(sourceRepoRefusal(row));
   const hash = String(input.commit || "").trim().toLowerCase();
   if (!/^[0-9a-f]{40}$/.test(hash)) return fail("commit must be a full 40-character commit hash from listRepos history.");
-  const out = await serialized(row.artifact_name, () => restoreRow(ctx, row.name, hash));
+  const out = (await onStorage(() => getRow(ctx.sql, row.name)?.artifact_name, () => restoreRow(ctx, row.name, hash))) ?? fail(`No repo named "${input.repo}".`);
   if ("error" in out) return out;
   return {
     restored: out.summary,
@@ -2167,6 +2542,11 @@ async function mintCloneLink(ctx: RepoCtx, row: RepoRow, days: number): Promise<
     url.username = "x";
     url.password = token.plaintext.split("?expires=")[0];
     const cloneUrl = url.toString();
+    // Copied to the EU meanwhile (transferToEu): this one would be of the old copy
+    if (getRow(ctx.sql, row.name)?.artifact_name !== row.artifact_name) {
+      releaseDailyCount(ctx.sql, "repo_link");
+      return fail("The repo's storage changed just now. Try again.");
+    }
     return { repo: row.name, cloneUrl, command: `git clone ${cloneUrl} ${row.name}`, readOnly: true, expiresAt: token.expiresAt };
   } catch (e) {
     releaseDailyCount(ctx.sql, "repo_link");
@@ -2190,19 +2570,20 @@ export async function revokeCloneLinks(ctx: RepoCtx, input: { repo: string }): P
   const artifacts = ctx.artifacts;
   const row = getRow(ctx.sql, input.repo);
   if (!row) return fail(`No repo named "${input.repo}".`);
-  return serialized(row.artifact_name, async () => {
+  const done = await onStorage<{ repo: string; revoked: number } | Err>(() => getRow(ctx.sql, row.name)?.artifact_name, async (artifactName) => {
     try {
-      const proxy = new Set(([...ctx.sql.exec("SELECT id FROM repo_proxy_token WHERE artifact_name = ?", row.artifact_name)] as { id: string }[]).map((t) => t.id));
-      return { repo: row.name, revoked: await revokeReadTokens(artifacts, row.artifact_name, proxy, true) };
+      const proxy = new Set(([...ctx.sql.exec("SELECT id FROM repo_proxy_token WHERE artifact_name = ?", artifactName)] as { id: string }[]).map((t) => t.id));
+      return { repo: row.name, revoked: await revokeReadTokens(artifacts, artifactName, proxy, true) };
     } catch (e) {
       return fail("Couldn't revoke the links: " + errText(e));
     }
   });
+  return done ?? fail(`No repo named "${input.repo}".`);
 }
 
 /** Revoke a repo's active read tokens (with writeToo, push links too)
  *  except `keep`, a page at a time. */
-async function revokeReadTokens(artifacts: Artifacts, artifactName: string, keep: Set<string>, writeToo = false): Promise<number> {
+async function revokeReadTokens(artifacts: RepoStorage, artifactName: string, keep: Set<string>, writeToo = false): Promise<number> {
   return withRepo(artifacts, artifactName, async (r) => {
     let n = 0;
     for (let page = 0; page < 20; page++) {
@@ -2665,20 +3046,23 @@ export async function deleteRepo(ctx: RepoCtx, name: string, confirmName?: strin
   if (confirmName !== row.name) return fail(`Type the repo's name (${row.name}) to delete it.`);
   if (!ctx.artifacts) return fail(NO_BINDING);
   const artifacts = ctx.artifacts;
-  return serialized(row.artifact_name, async () => {
+  const done = await onStorage<{ deleted: string } | Err>(() => getRow(ctx.sql, row.name)?.artifact_name, async (artifactName) => {
     try {
-      await artifacts.delete(row.artifact_name);
+      await dropOtherCopy(ctx, artifactName);
+      // (gone already: Artifacts deleted it, but its answer was lost)
+      await deleteStorage(artifacts, artifactName);
     } catch (e) {
       console.log("repo delete failed", errText(e));
       return fail("The repository couldn't be deleted right now. Please try again in a minute.");
     }
     const sql = ctx.sql;
     sql.exec("DELETE FROM repo WHERE name = ?", row.name);
-    sql.exec("DELETE FROM repo_proxy_token WHERE artifact_name = ?", row.artifact_name);
+    sql.exec("DELETE FROM repo_proxy_token WHERE artifact_name = ?", artifactName);
     closeRepoCards(sql, row.name);
-    forgetRepoCaches(row.artifact_name);
+    forgetRepoCaches(artifactName);
     return { deleted: row.name };
   });
+  return done ?? fail("Repo not found.");
 }
 
 /** Waiting clone-link cards of a deleted repo close. One being carried out
@@ -2707,9 +3091,8 @@ export async function trashRepo(ctx: RepoCtx, input: { repo: string }, by = "ai"
     const t = inTrash(ctx.sql, "repo", normalizeRepoName(input.repo));
     return fail(t ? `${t.name} is already in the trash (id ${t.id}).` : `No repo named "${input.repo}".`);
   }
-  return serialized(row.artifact_name, async () => {
-    const cur = getRow(ctx.sql, row.name);
-    if (!cur || cur.artifact_name !== row.artifact_name) return fail("The repo was deleted meanwhile.");
+  const done = await onStorage<Record<string, unknown> | Err>(() => getRow(ctx.sql, row.name)?.artifact_name, async () => {
+    const cur = getRow(ctx.sql, row.name)!;
     ctx.sql.exec("DELETE FROM repo WHERE name = ?", cur.name);
     closeRepoCards(ctx.sql, cur.name);
     forgetRepoCaches(cur.artifact_name);
@@ -2736,6 +3119,7 @@ export async function trashRepo(ctx: RepoCtx, input: { repo: string }, by = "ai"
         "The documents it mirrored are unchanged (deleteFile deletes those)."
     };
   });
+  return done ?? fail("The repo was deleted meanwhile.");
 }
 
 /** The trash's handler for repos: restore puts the row back (its history
@@ -2745,7 +3129,7 @@ export function repoTrashHandler(ctx: RepoCtx): TrashHandler {
     const r = data?.row as RepoRow | undefined;
     if (!r || typeof r.name !== "string" || normalizeRepoName(r.name) !== r.name) return null;
     // Only ever this company's repository
-    return r.artifact_name === `${ctx.companyId}--${r.name}` ? r : null;
+    return isStorageOf(String(r.artifact_name), ctx.companyId, r.name) ? r : null;
   };
   return {
     restore(t) {
@@ -2788,19 +3172,20 @@ export function repoTrashHandler(ctx: RepoCtx): TrashHandler {
       };
     },
     async purge(t) {
-      const r = rowOf(trashData(t));
-      // Not this company's, or a repo of that name uses it again: nothing to delete
-      if (!r || getRow(ctx.sql, r.name)?.artifact_name === r.artifact_name) return;
+      const at = () => {
+        const r = rowOf(trashData(trashRow(ctx.sql, t.id) ?? t));
+        // Not this company's, or a repo of that name uses it again: nothing to delete
+        return r && getRow(ctx.sql, r.name)?.artifact_name !== r.artifact_name ? r.artifact_name : null;
+      };
+      if (!at()) return;
       if (!ctx.artifacts) throw new Error(NO_BINDING);
       const artifacts = ctx.artifacts;
-      await serialized(r.artifact_name, async () => {
-        try {
-          await artifacts.delete(r.artifact_name);
-        } catch (e) {
-          if ((e as any)?.code !== "NOT_FOUND" && !/not.?found/i.test(errText(e))) throw e;
-        }
-        ctx.sql.exec("DELETE FROM repo_proxy_token WHERE artifact_name = ?", r.artifact_name);
-        forgetRepoCaches(r.artifact_name);
+      // (throws: its entry stays, and it is tried again)
+      await onStorage(at, async (artifactName) => {
+        await dropOtherCopy(ctx, artifactName);
+        await deleteStorage(artifacts, artifactName);
+        ctx.sql.exec("DELETE FROM repo_proxy_token WHERE artifact_name = ?", artifactName);
+        forgetRepoCaches(artifactName);
       });
     }
   };
@@ -2968,7 +3353,7 @@ async function repoHostRoute(ctx: RepoCtx, request: Request, url: URL, onChange?
 
 /** The company goes to the trash: every clone and push link stops, the
  *  repos stay. Throws when one didn't (it is tried again). */
-export async function revokeAllRepoLinks(sql: any, artifacts?: Artifacts): Promise<void> {
+export async function revokeAllRepoLinks(sql: any, artifacts?: RepoStorage): Promise<void> {
   sql.exec("DELETE FROM repo_proxy_token");
   if (!artifacts) return;
   const rows = [...sql.exec("SELECT artifact_name FROM repo")] as { artifact_name: string }[];
@@ -2984,16 +3369,17 @@ export async function revokeAllRepoLinks(sql: any, artifacts?: Artifacts): Promi
  *  stays. Each repo under its lock (a commit's own push token isn't in
  *  use). The number revoked; throws when a repo couldn't be done (the
  *  caller says so). */
-export async function revokeTeamRepoLinks(sql: any, artifacts?: Artifacts): Promise<number> {
+export async function revokeTeamRepoLinks(sql: any, artifacts?: RepoStorage): Promise<number> {
   if (!artifacts) return 0;
-  const rows = [...sql.exec("SELECT artifact_name FROM repo")] as { artifact_name: string }[];
+  const rows = [...sql.exec("SELECT name FROM repo")] as { name: string }[];
   const out = await Promise.allSettled(
-    rows.map((r) =>
-      serialized(r.artifact_name, () => {
-        const proxy = new Set(([...sql.exec("SELECT id FROM repo_proxy_token WHERE artifact_name = ?", r.artifact_name)] as { id: string }[]).map((t) => t.id));
-        return revokeReadTokens(artifacts, r.artifact_name, proxy, true);
-      })
-    )
+    rows.map(async (r) => {
+      const n = await onStorage(() => getRow(sql, r.name)?.artifact_name, (artifactName) => {
+        const proxy = new Set(([...sql.exec("SELECT id FROM repo_proxy_token WHERE artifact_name = ?", artifactName)] as { id: string }[]).map((t) => t.id));
+        return revokeReadTokens(artifacts, artifactName, proxy, true);
+      });
+      return n ?? 0;
+    })
   );
   const bad = out.find((o) => o.status === "rejected");
   if (bad) throw (bad as PromiseRejectedResult).reason;
@@ -3002,21 +3388,32 @@ export async function revokeTeamRepoLinks(sql: any, artifacts?: Artifacts): Prom
 
 /** A deleted company's repos; one Artifacts doesn't delete now is kept in
  *  D1 and tried until it is gone (delete-retry.ts) */
-export async function deleteAllRepos(sql: any, artifacts?: Artifacts, db?: D1Database, companyId?: string) {
-  const rows = [...sql.exec("SELECT artifact_name FROM repo")] as { artifact_name: string }[];
+export async function deleteAllRepos(sql: any, artifacts?: RepoStorage, db?: D1Database, companyId?: string) {
   if (artifacts) {
-    for (const r of rows) {
+    const drop = async (name: string) => {
       try {
-        await artifacts.delete(r.artifact_name);
+        await deleteStorage(artifacts, name);
       } catch (e) {
-        if ((e as any)?.code === "NOT_FOUND" || /not.?found/i.test(errText(e))) continue;
-        if (companyId) await queueDeleteRetry(db, companyId, "repo", r.artifact_name, e);
+        if (companyId) await queueDeleteRetry(db, companyId, "repo", name, e);
         else console.log("repo delete failed", errText(e));
       }
-    }
+    };
+    // (the ones in the trash that couldn't be purged too; what a transfer
+    // to the EU that was cut off left there; and the transferred ones' old copies)
+    for (const r of everyRepo(sql))
+      await onStorage(
+        () => everyRepo(sql).find((x) => x.name === r.name && x.trashId === r.trashId)?.artifact_name,
+        async (name) => {
+          for (const n of [name, euNameFor(artifacts, name)]) if (n) await drop(n);
+        }
+      );
+    for (const o of oldCopies(sql)) await drop(o.artifact_name);
+    for (const n of strays(sql)) await drop(n);
   }
   sql.exec("DELETE FROM repo");
   sql.exec("DELETE FROM repo_proxy_token");
+  sql.exec("DROP TABLE IF EXISTS repo_old_copy");
+  sql.exec("DROP TABLE IF EXISTS repo_stray");
 }
 
 // ---------- For the AI ----------

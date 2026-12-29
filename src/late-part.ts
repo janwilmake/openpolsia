@@ -12,7 +12,7 @@ export { removeAppDomain } from "./capabilities/domains/domains";
 // An app's users' own domains (app-user-domains.ts): AppGateway's answer to the app, and the purge of a deleted app
 export { handleAppDomainsApi, removeAppUserDomains } from "./capabilities/domains/app-user-domains";
 export { queueDeleteRetry } from "./platform/delete-retry";
-export { deleteAllRepos, handleRepoHostRoute, listRepos, repoCardActions, revokeAllRepoLinks, revokeTeamRepoLinks } from "./capabilities/git/repos";
+export { deleteAllRepos, handleRepoHostRoute, listRepos, repoCardActions, revokeAllRepoLinks, revokeTeamRepoLinks, transferToEu, checkToEu, outsideState, deleteOldCopies } from "./capabilities/git/repos";
 export { writeMeetNotes } from "./capabilities/meet/meet-notes";
 export { LINK_ONLY_ACTIONS, linkCardDecision, mcpFounderDeps } from "./capabilities/payments/stripe-approval-link";
 export { appRuleCard, askApproval, stripeCardActions } from "./capabilities/payments/stripe-tools";
@@ -90,6 +90,8 @@ export { runPageSpeed } from "./capabilities/hosting/app-pagespeed";
 export { browserToken } from "./capabilities/phone/phone-browser";
 // ... and its calls to Twilio, sent to the region its number is in
 export { phoneApi } from "./capabilities/phone/phone-ireland";
+// An app's own requests to Twilio, without WhatsApp while Meta has no DPA (AppGateway)
+export { twilioWithoutWhatsApp } from "./capabilities/phone/whatsapp-gate";
 // One email for an app's email handler (apps.ts deliverEmail)
 export { deliverEmail } from "./capabilities/hosting/app-email-run";
 // Old app versions judged by the company's history (apps.ts readTrust)

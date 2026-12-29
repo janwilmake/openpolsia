@@ -1,7 +1,9 @@
-// The company switch "This company holds customer data" (Jan, 15 Dec 2026):
+// The company switch "Only use providers with a data processing agreement"
+// (Jan, 15 Dec 2026; until 29 Dec it was called "This company holds customer
+// data", so the code says customer data), in the card "Stricter privacy":
 // one switch, for the owner and admins, off by default (migration 0154,
 // company.customer_data_at). With it on:
-// 1. Only sub-processors with a signed DPA get the company's data
+// 1. Only sub-processors with a DPA get the company's data
 //    (subprocessors.ts requireDpa, at each processor's call site).
 // 2. An AI reads or writes the company only from an account covered by a
 //    DPA with it: each connection (MCP grant) works on the company after
@@ -10,21 +12,23 @@
 //    gives. Asked again after ATTEST_DAYS, and when the switch is turned on
 //    (ticks from before don't count). We can't check the AI's plan: it is
 //    their word, stored with who, when, the sentence and the client.
-// 3. Apps with sign-in still read the company's files for the person signed
-//    in (env.COMPANY, app-company.ts): the team deploys them, and its members
-//    attested through the MCP (decided 15 Dec 2026). The hint says so.
+// 3. Apps' sign-in with Google and Microsoft stays on (Jan, 29 Dec 2026). The
+//    company's own data (env.COMPANY, app-company-run.ts) stays closed to a
+//    person signed in to an app, as it was while that sign-in was off; the
+//    founder's AI (callApp) reaches it. The card says so.
 // Changes and ticks are in the company's activity (audit.ts).
 import { MANAGED_REFUSAL } from "./ai-access-text";
 import { recordAudit, type AuditActorKind, type SignIn } from "./audit";
-import { forgetSwitch } from "./subprocessors";
+import { retryRead } from "./db-retry";
+import { CUSTOMER_DATA_LABEL, CUSTOMER_DATA_WAS, SwitchUnreadable, forgetSwitch } from "./subprocessors";
 import { switchedOff } from "./subprocessor-list";
+import type { Env } from "./types";
 import { ATTEST_DAYS, attestValid, attestationMissing } from "./attest-check";
 
-export { ATTEST_DAYS, attestValid, attestationMissing };
+export { ATTEST_DAYS, CUSTOMER_DATA_LABEL, attestValid, attestationMissing };
 
-export const CUSTOMER_DATA_LABEL = "This company holds customer data";
-/** Under the switch, on the company page and in the MCP's answer */
-export const CUSTOMER_DATA_HINT = "Then only providers with a data processing agreement (DPA) get its data, and an AI reaches it only after its user confirms their AI account is covered by a DPA with the company. Apps with sign-in can read this company's files, but not in the browser until Google or Microsoft has a DPA (your AI's useAppAsFounder still works).";
+/** Under the switch, on the company page (what goes off is its own list there: switchedOff) */
+export const CUSTOMER_DATA_HINT = "This company's data then goes only to providers covered by one (a DPA), except sign-in with Google or Microsoft in its apps and payments through Stripe: those stay on, under their own terms. An AI works here only after the person using it confirms that their AI account has a DPA with the company.";
 
 /** The sentence a person ticks, per company (Jan's words) */
 export const attestText = (companyName: string): string =>
@@ -53,6 +57,43 @@ export async function customerDataSince(db: D1Database, companyId: string): Prom
     throw e;
   }
 }
+
+/** Forwarding of its email waits for the owner's yes (migration 0220): the
+ *  switch was on when Resend got its DPA, so forwarding didn't start by itself.
+ *  A yes each: to the owner's own mailbox, and by rule to other addresses.
+ *  Only while the switch is on. Before the migration: waits. Throws when it can't be read. */
+export async function forwardWaits(db: D1Database, companyId: string): Promise<{ owner: boolean; rules: boolean; on: boolean }> {
+  const read = (cols: string) =>
+    retryRead(() => db.prepare(`SELECT customer_data_at AS on_at, ${cols} FROM "company" WHERE id = ?`).bind(companyId).first<{ on_at: string | null; o: string | null; r: string | null }>(), `forward_waits:${companyId}`);
+  try {
+    const r = await read("forward_waits_at AS o, forward_rules_wait_at AS r").catch((e) => {
+      if (isMissing(e)) return read("customer_data_at AS o, customer_data_at AS r");
+      throw e;
+    });
+    const on = !!r?.on_at;
+    return { on, owner: on && !!r!.o, rules: on && !!r!.r };
+  } catch (e) {
+    if (isMissing(e)) return { on: false, owner: false, rules: false };
+    throw new SwitchUnreadable();
+  }
+}
+/** On the card and in the MCP answer, while they wait (the rules: when there are any) */
+export const FORWARD_WAITS_OFF = "Forwarding its email to the owner, until the owner turns it on under Addresses";
+export const FORWARD_RULES_WAIT_OFF = "Forwarding its email to other addresses by its rules, until the owner turns it on under Addresses";
+export const forwardOff = async (db: D1Database, companyId: string): Promise<string[]> => {
+  const w = await forwardWaits(db, companyId).catch(() => null);
+  const rules =
+    w?.rules &&
+    (await db
+      .prepare(`SELECT 1 AS x FROM mail_route WHERE company_id = ?1 AND action = 'forward' UNION ALL SELECT 1 FROM mail_domain WHERE company_id = ?1 AND catch_all = 'forward' LIMIT 1`)
+      .bind(companyId)
+      .first()
+      .catch(() => null));
+  return [...(w?.owner ? [FORWARD_WAITS_OFF] : []), ...(rules ? [FORWARD_RULES_WAIT_OFF] : [])];
+};
+
+/** What the owner saw when they said yes to "Forward by rule" (mail-routes.ts): each rule and where it goes, as the page posts it back */
+export const rulesSeen = (rules: { address: string; to: string }[]): string => JSON.stringify(rules.map((r) => [r.address, r.to]));
 
 /** Turn the switch on or off (the caller checked: the owner or an admin).
  *  Turning it on again starts a new time: earlier ticks no longer count.
@@ -85,7 +126,7 @@ export const attestLink = (origin: string, companyId: string, grantId: string) =
 /** A refused call's answer (mcp.ts): what to tell the person, and the link */
 export function attestRefusal(origin: string, company: { id: string; name: string }, grantId: string): { error: string; attestUrl: string } {
   return {
-    error: `${company.name} holds customer data: it works only with AI accounts covered by a data processing agreement with it. The person whose connection this is confirms that once for this company, at attestUrl (signed in), then this call works. Nothing was done.`,
+    error: `${company.name} has "${CUSTOMER_DATA_LABEL}" on (${CUSTOMER_DATA_WAS}): it works only with AI accounts covered by a data processing agreement with it. The person whose connection this is confirms that once for this company, at attestUrl (signed in), then this call works. Nothing was done.`,
     attestUrl: attestLink(origin, company.id, grantId)
   };
 }
@@ -163,7 +204,8 @@ export interface CustomerDataCardView {
   off: string[];
   attested: { email: string | null; client: string | null; at: string; until: string }[];
 }
-export async function customerDataCard(db: D1Database, companyId: string, now = Date.now()): Promise<CustomerDataCardView | null> {
+export async function customerDataCard(env: Pick<Env, "DB"> & Partial<Env>, companyId: string, now = Date.now()): Promise<CustomerDataCardView | null> {
+  const db = env.DB;
   let since: string | null;
   try {
     since = (await db.prepare(`SELECT customer_data_at FROM "company" WHERE id = ?`).bind(companyId).first<{ customer_data_at: string | null }>())?.customer_data_at || null;
@@ -171,5 +213,5 @@ export async function customerDataCard(db: D1Database, companyId: string, now = 
     if (isMissing(e)) return null;
     throw e;
   }
-  return { on: !!since, since, off: switchedOff(), attested: since ? await attestations(db, companyId, now) : [] };
+  return { on: !!since, since, off: [...switchedOff(env, now), ...(await forwardOff(db, companyId))], attested: since ? await attestations(db, companyId, now) : [] };
 }

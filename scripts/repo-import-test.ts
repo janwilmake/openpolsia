@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, chmodSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 // First, as the worker loads them: cards.ts and the social modules import each other
@@ -24,6 +24,11 @@ import { TRASH_SQL, DOCUMENT_TRASH, CompanyTrash, trashRow } from "../src/platfo
 import { withDocFiles } from "../src/capabilities/files/doc-files";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
 import { fileObjects } from "./file-index-fakes";
+import { transferToEu, outsideState, deleteOldCopies, deleteAllRepos, deleteRepo, repoTrashHandler, cloneLink, gitReadCredentials, setRepoPublic } from "../src/capabilities/git/repos";
+import { checkToEu, commitSourceFiles, PUSH_LIMITS } from "../src/capabilities/git/repos";
+import { countPack } from "../src/capabilities/git/pack-count";
+import { companyFacts, euReposReport } from "../src/capabilities/git/repo-eu";
+import { repoStore, NO_EU_STORE } from "../src/capabilities/git/repo-store";
 
 /** The DO's sql.exec on Node's SQLite (rows, iterable) */
 function sqlShim(db: DatabaseSync) {
@@ -123,10 +128,10 @@ async function serveGit(dir: string, url: URL, init?: RequestInit): Promise<Resp
 
 // ---------- Artifacts, on bare repositories ----------
 
-function fakeArtifacts() {
+function fakeArtifacts(ns = "ns") {
   const repos = new Map<string, { dir: string; tokens: { id: string; plaintext: string; scope: string; state: string; expiresAt: string }[] }>();
   let n = 0;
-  const remoteOf = (name: string) => `https://art.example.net/git/ns/${name}.git`;
+  const remoteOf = (name: string) => `https://art.example.net/git/${ns}/${name}.git`;
   const mint = (name: string, scope: string, ttl: number) => {
     const t = { id: "tok" + ++n, plaintext: `art_v1_secret${n}?expires=${Math.floor(Date.now() / 1000) + ttl}`, scope, state: "active", expiresAt: new Date(Date.now() + ttl * 1000).toISOString() };
     repos.get(name)!.tokens.push(t);
@@ -147,7 +152,7 @@ function fakeArtifacts() {
       return { hash: h, treeHash: t, parents: p ? p.split(" ") : [], author: { name: an, email: ae }, committer: { name: an, email: ae }, authoredAt: Number(ct), committedAt: Number(ct), message: msg.join("\0").replace(/\n+$/, "") };
     };
     return {
-      info: async () => ({ remote: remoteOf(name) }),
+      info: async () => ({ remote: remoteOf(name), defaultBranch: String(tryOut(["symbolic-ref", "-q", "HEAD"]) ?? "").trim().replace("refs/heads/", "") }),
       createToken: async (scope = "write", ttl = 86400) => mint(name, scope, ttl),
       revokeToken: async (idOrToken: string) => {
         const t = r.tokens.find((x) => x.id === idOrToken || x.plaintext === idOrToken);
@@ -156,8 +161,8 @@ function fakeArtifacts() {
         return true;
       },
       listTokens: async () => ({ tokens: r.tokens.map(({ plaintext, ...t }) => t), total: r.tokens.length }),
-      log: async ({ ref, limit }: { ref: string; limit: number }) => {
-        const o = tryOut(["log", "--first-parent", `-n${limit}`, "--format=%H", ref, "--"]);
+      log: async ({ ref, limit, offset }: { ref: string; limit: number; offset?: number }) => {
+        const o = tryOut(["log", "--first-parent", `-n${limit}`, `--skip=${offset || 0}`, "--format=%H", ref, "--"]);
         return o ? o.toString().trim().split("\n").filter(Boolean).map((h) => commitOf(h)!) : [];
       },
       readCommit: async (hash: string) => commitOf(hash),
@@ -184,8 +189,9 @@ function fakeArtifacts() {
   };
   const artifacts = {
     create: async (name: string, opts: { setDefaultBranch?: string } = {}) => {
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) throw Object.assign(new Error("bad name"), { code: "INVALID_REPO_NAME" });
       if (repos.has(name)) throw Object.assign(new Error("exists"), { code: "ALREADY_EXISTS" });
-      const dir = join(ROOT, "art-" + name);
+      const dir = join(ROOT, (ns === "ns" ? "art-" : `art-${ns}-`) + name);
       mkdirSync(dir, { recursive: true });
       git(dir, ["init", "-q", "--bare", "-b", opts.setDefaultBranch || "main"]);
       repos.set(name, { dir, tokens: [] });
@@ -216,18 +222,28 @@ function fakeArtifacts() {
 const SOURCES = new Map<string, string>(); // "host/path" -> working repository
 let refuseReceive = false;
 const ART = fakeArtifacts();
+/** The namespace in the EU (repo-store.ts) */
+const EU = fakeArtifacts("eu-ns");
+/** Runs before each Git request to a namespace (a push from elsewhere, a store that loses something) */
+let onGit: ((ns: string, name: string, path: string, method: string) => unknown) | null = null;
+/** Turns a namespace's answer to a Git request into another one (cut off on the way) */
+let onAnswer: ((ns: string, path: string, res: Response) => Response | Promise<Response>) | null = null;
+const DEFAULT_ART = ART;
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: any, init?: RequestInit) => {
   const req = new Request(input, init);
   const url = new URL(req.url);
   if (url.hostname === "art.example.net") {
-    const name = url.pathname.match(/^\/git\/ns\/([^/]+)\.git\//)?.[1] || "";
+    const [, ns, name] = url.pathname.match(/^\/git\/([^/]+)\/([^/]+)\.git\//) || ["", "", ""];
+    const ART = ns === "eu-ns" ? EU : DEFAULT_ART;
+    onGit?.(ns, name, url.pathname.split(".git/")[1] + url.search, req.method);
     const repo = ART.repos.get(name);
     const receive = url.pathname.endsWith("git-receive-pack") || url.searchParams.get("service") === "git-receive-pack";
     if (!repo) return new Response("not found", { status: 404 });
     if (!ART.authorized(name, req.headers.get("authorization"), receive)) return new Response("unauthorized", { status: 401 });
     if (receive && refuseReceive && req.method === "POST") return new Response("boom", { status: 500 });
-    return serveGit(repo.dir, url, init);
+    const answer = await serveGit(repo.dir, url, init);
+    return onAnswer ? onAnswer(ns, url.pathname.split(".git/")[1], answer) : answer;
   }
   const key = url.hostname + url.pathname.replace(/\/(info\/refs|git-upload-pack)$/, "");
   if (url.hostname === "private.example.com") return new Response("auth", { status: 401 });
@@ -1471,6 +1487,636 @@ await test("files git doesn't hold (over 1.4 MB, a zip, a video): createRepo, co
   assert.equal(bytesLabel(1), "1 byte");
   assert.equal(bytesLabel(1536), "2 KB");
   assert.equal(bytesLabel(3.2 * 1024 ** 3), "3.2 GB");
+});
+
+// ---------- An EU company's repos (repo-store.ts) ----------
+
+const euStore = () => repoStore({ ARTIFACTS: ART.artifacts, ARTIFACTS_EU: EU.artifacts }, "eu");
+const refsOf = (dir: string) => out(dir, ["for-each-ref", "--format=%(refname) %(objectname)"]);
+/** Its next repo to the EU: the one answer */
+const toEu = async (ctx: RepoCtx) => {
+  const r = await transferToEu(ctx);
+  assert.ok(r.done.length <= 1, JSON.stringify(r));
+  return r.done[0] ?? null;
+};
+/** A company whose repo "shop" (5 commits, 2 branches, 2 tags) is in the namespace without a region, now an EU company */
+async function euCompanyFromBefore(source = "shop") {
+  const c = company();
+  const made = await importRepo(c.ctx, { name: "shop", url: `https://git.example.com/acme/${source}` });
+  assert.ok(!isErr(made), JSON.stringify(made));
+  const before = { ...c.ctx };
+  c.ctx.artifacts = euStore();
+  const old = ART.repos.get(`${c.companyId}--shop`)!;
+  return { ...c, before, old, id: `${c.companyId}--shop` };
+}
+
+await test("an EU company's new repos (made, imported, a move's copy, an app's live source) are only in the EU namespace; commits, pushes and clones go there", async () => {
+  const c = company();
+  c.ctx.artifacts = euStore();
+  const made = await createRepo(c.ctx, { name: "docs", folder: "docs" });
+  assert.ok(!isErr(made), JSON.stringify(made));
+  const imported = await importRepo(c.ctx, { name: "shop", url: "https://git.example.com/acme/shop" });
+  assert.ok(!isErr(imported), JSON.stringify(imported));
+  const live = await createRepo(c.ctx, { name: "app", folder: "apps/app" }, "app");
+  assert.ok(!isErr(live), JSON.stringify(live));
+  const src = company();
+  await importRepo(src.ctx, { name: "moved", url: "https://git.example.com/acme/shop" });
+  const from = await repoMoveSource(src.ctx, "moved");
+  assert.ok(!isErr(from));
+  const copy = await copyRepoFrom(c.ctx, from);
+  assert.ok(!isErr(copy), JSON.stringify(copy));
+  for (const n of ["docs", "shop", "app", "moved"]) {
+    assert.equal(rowOf(c.sql, n).artifact_name, `eu:${c.companyId}--${n}`);
+    assert.match(rowOf(c.sql, n).remote, /\/git\/eu-ns\//);
+    assert.ok(EU.repos.has(`${c.companyId}--${n}`) && !ART.repos.has(`${c.companyId}--${n}`), n);
+  }
+  c.sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('d1', 'docs/a.md', 'hello', '2026-01-01')");
+  const commit = await commitFolder(c.ctx, { repo: "docs", message: "First" });
+  assert.ok(!isErr(commit) && "files" in commit && commit.files === 1, JSON.stringify(commit));
+  const push = await pushLink(c.ctx, { repo: "docs" });
+  assert.ok(!isErr(push) && push.pushUrl.includes("/git/eu-ns/"), JSON.stringify(push));
+  const clone = await cloneLink(c.ctx, { repo: "docs" });
+  assert.ok(!isErr(clone) && clone.cloneUrl.includes("/git/eu-ns/"), JSON.stringify(clone));
+});
+
+await test("without the EU binding an EU company's repo is refused, never made in the other namespace; its repos from before go on where they are", async () => {
+  const c = await euCompanyFromBefore();
+  c.ctx.artifacts = repoStore({ ARTIFACTS: ART.artifacts }, "eu");
+  for (const r of [await createRepo(c.ctx, { name: "docs", folder: "docs" }), await importRepo(c.ctx, { name: "two", url: "https://git.example.com/acme/shop" })])
+    assert.ok(isErr(r) && r.error.includes(NO_EU_STORE), JSON.stringify(r));
+  assert.ok(!ART.repos.has(`${c.companyId}--docs`) && !ART.repos.has(`${c.companyId}--two`));
+  assert.equal(rowOf(c.sql, "docs"), undefined);
+  await assert.rejects(async () => c.ctx.artifacts!.create("x--y"), /only made in the EU/);
+  const h = await repoHistory(c.ctx, { repo: "shop" });
+  assert.ok(!isErr(h), JSON.stringify(h));
+  const r = await toEu(c.ctx);
+  assert.ok(r && "failed" in r, JSON.stringify(r));
+  assert.equal(rowOf(c.sql, "shop").artifact_name, c.id);
+});
+
+await test("a repo from before, copied to the EU: every branch, tag and object the same, then the switch; the old copy kept without links; page, commits, pushes, clones and the public address go on", async () => {
+  // (text only: a commit with a binary file can't become documents, below)
+  const c = await euCompanyFromBefore("text");
+  assert.ok(!isErr(await cloneLink(c.before, { repo: "shop" })));
+  await setRepoPublic(c.before, "shop", true);
+  const cred = await gitReadCredentials(c.before, "shop");
+  assert.match(cred!.remote, /\/git\/ns\//);
+  const refs = refsOf(c.old.dir);
+  const quota = JSON.stringify([...c.sql.exec("SELECT * FROM mail_quota")]);
+  const r = await toEu(c.ctx);
+  assert.ok(r && "moved" in r, JSON.stringify(r));
+  assert.deepEqual([r.branches, r.tags], [2, 2]);
+  const now = EU.repos.get(c.id)!;
+  assert.equal(refsOf(now.dir), refs);
+  assert.equal(out(now.dir, ["fsck", "--full", "--strict"]), "");
+  assert.equal(out(now.dir, ["rev-list", "--all", "--objects"]).split("\n").length, r.objects);
+  const row = rowOf(c.sql, "shop");
+  assert.equal(row.artifact_name, "eu:" + c.id);
+  assert.match(row.remote, /\/git\/eu-ns\//);
+  assert.equal(row.public, 1);
+  // No token left on either: the old one's links stopped, the copy's own went
+  assert.deepEqual([c.old, now].map((x) => x.tokens.filter((t) => t.state === "active").length), [0, 0]);
+  assert.equal(JSON.stringify([...c.sql.exec("SELECT * FROM mail_quota")]), quota, "not counted against the company's day");
+  assert.equal([...c.sql.exec("SELECT 1 FROM trash")].length, 0, "not in the founder's trash");
+  // Again: nothing to do
+  assert.deepEqual(await transferToEu(c.ctx), { done: [], left: 0 });
+  // It goes on in the EU
+  const page = await hostRepoPage(c.ctx, "shop", true, "");
+  assert.ok(page && "entries" in page && page.entries.some((e: any) => e.name === "README.md"), JSON.stringify(page).slice(0, 200));
+  assert.match((await gitReadCredentials(c.ctx, "shop"))!.remote, /\/git\/eu-ns\//);
+  const restored = await restoreFromRepo(c.ctx, { repo: "shop", commit: row.last_commit });
+  assert.ok(!isErr(restored), JSON.stringify(restored));
+  c.sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('n1', 'repos/shop/new.md', 'new', '2026-01-01')");
+  const commit = await commitFolder(c.ctx, { repo: "shop", message: "After" });
+  assert.ok(!isErr(commit) && "files" in commit, JSON.stringify(commit));
+  assert.equal(refsOf(c.old.dir), refs, "the old copy doesn't change");
+  // The old copy: only by its name, after 7 days, while the EU one answers
+  const { old } = outsideState(c.ctx);
+  assert.deepEqual(old.map((o) => o.artifact_name), [c.id]);
+  const day8 = Date.now() + 8 * 86400_000;
+  assert.match((await deleteOldCopies(c.ctx, [c.id])).kept[0].why, /^kept until /);
+  assert.equal((await deleteOldCopies(c.ctx, ["eu:" + c.id, "other--shop"], day8)).kept.length, 2);
+  const kept = async (why: RegExp) => {
+    const r = await deleteOldCopies(c.ctx, [c.id], day8);
+    assert.ok(!r.deleted.length && why.test(r.kept[0].why), JSON.stringify(r));
+    assert.ok(ART.repos.has(c.id));
+  };
+  const gone = EU.repos.get(c.id)!;
+  EU.repos.delete(c.id);
+  await kept(/not found/);
+  EU.repos.set(c.id, gone);
+  // A push that reached the old one after all; the EU one unreadable, or without what a branch was
+  git(c.old.dir, ["update-ref", "refs/heads/late", "main"]);
+  await kept(/changed after the transfer/);
+  git(c.old.dir, ["update-ref", "-d", "refs/heads/late"]);
+  onAnswer = async (ns, path, res) => (ns === "eu-ns" && path === "git-upload-pack" ? new Response((await res.arrayBuffer()).slice(0, 300), { headers: res.headers }) : res);
+  await kept(/cut off/).finally(() => (onAnswer = null));
+  const feature = out(gone.dir, ["rev-parse", "feature"]);
+  git(gone.dir, ["update-ref", "-d", "refs/heads/feature"]);
+  git(gone.dir, ["reflog", "expire", "--expire=now", "--all"]);
+  git(gone.dir, ["gc", "-q", "--prune=now"]);
+  await kept(/refs\/heads\/feature/);
+  git(gone.dir, ["fetch", "-q", c.old.dir, `${feature}:refs/heads/other`]);
+  assert.ok(ART.repos.has(c.id));
+  assert.deepEqual(await deleteOldCopies(c.ctx, [c.id], day8), { deleted: [c.id], kept: [] });
+  assert.ok(!ART.repos.has(c.id) && EU.repos.has(c.id));
+  assert.deepEqual(outsideState(c.ctx), { repos: [], old: [], eu: ["eu:" + c.id] });
+});
+
+await test("a repo in the trash is moved too, and comes back from the EU; deleted for good, its old copy goes along", async () => {
+  const c = await euCompanyFromBefore();
+  const refs = refsOf(c.old.dir);
+  const t = (await trashRepo(c.ctx, { repo: "shop" })) as any;
+  assert.ok(!isErr(t), JSON.stringify(t));
+  assert.equal(outsideState(c.ctx).repos[0].trashId, t.trashId);
+  const r = await toEu(c.ctx);
+  assert.ok(r && "moved" in r, JSON.stringify(r));
+  assert.equal(refsOf(EU.repos.get(c.id)!.dir), refs);
+  const entry = trashRow(c.sql, t.trashId)!;
+  const back = await repoTrashHandler(c.ctx).restore(entry);
+  assert.ok("restored" in back, JSON.stringify(back));
+  assert.equal(rowOf(c.sql, "shop").artifact_name, "eu:" + c.id);
+  assert.match(rowOf(c.sql, "shop").remote, /\/git\/eu-ns\//);
+  assert.ok(!isErr(await repoHistory(c.ctx, { repo: "shop" })));
+  c.sql.exec("DELETE FROM repo");
+  await repoTrashHandler(c.ctx).purge(entry);
+  c.sql.exec("DELETE FROM trash");
+  assert.ok(!ART.repos.has(c.id) && !EU.repos.has(c.id));
+  assert.deepEqual(outsideState(c.ctx), { repos: [], old: [], eu: [] });
+});
+
+await test("a push link: the copy waits until it has ended, so nothing pushed is lost; what was pushed goes along", async () => {
+  const c = await euCompanyFromBefore();
+  const link = await pushLink(c.before, { repo: "shop" });
+  assert.ok(!isErr(link));
+  for (const until of [null, Date.now() - 60_000]) {
+    // The token still works (also when the row doesn't know), or a push begun just before its end may still run
+    c.sql.exec("UPDATE repo SET push_until = ? WHERE name = 'shop'", until);
+    if (until) c.old.tokens.forEach((t) => (t.state = "expired"));
+    const r = await toEu(c.ctx);
+    assert.deepEqual(r, { waits: "shop", why: "a push link works" });
+  }
+  assert.ok(!EU.repos.has(c.id));
+  const work = join(ROOT, "pushed-" + c.companyId);
+  git(ROOT, ["clone", "-q", c.old.dir, work]);
+  writeFileSync(join(work, "pushed.txt"), "x");
+  git(work, ["add", "-A"]);
+  git(work, ["commit", "-q", "-m", "Pushed"]);
+  git(work, ["push", "-q", "origin", "HEAD:main"]);
+  c.sql.exec("UPDATE repo SET push_until = ? WHERE name = 'shop'", Date.now() - 16 * 60_000);
+  const r = await toEu(c.ctx);
+  assert.ok(r && "moved" in r, JSON.stringify(r));
+  assert.equal(refsOf(EU.repos.get(c.id)!.dir), refsOf(c.old.dir));
+  assert.match(JSON.stringify(await repoHistory(c.ctx, { repo: "shop" })), /Pushed/);
+});
+
+await test("anything that differs or fails: the repo stays as it was, and no copy is left in the EU", async () => {
+  const same = async (what: string, hook: typeof onGit, why: RegExp) => {
+    const c = await euCompanyFromBefore();
+    const before = JSON.stringify(rowOf(c.sql, "shop"));
+    onGit = hook && ((...a) => a[1] === c.id && hook(...a));
+    const r = await toEu(c.ctx).finally(() => (onGit = null));
+    assert.ok(r && "failed" in r && why.test(r.why), `${what}: ${JSON.stringify(r)}`);
+    assert.equal(JSON.stringify(rowOf(c.sql, "shop")), before, what);
+    assert.ok(ART.repos.has(c.id) && !EU.repos.has(c.id), what);
+    assert.equal([...c.sql.exec("SELECT 1 FROM trash")].length, 0, what);
+    assert.ok(c.old.tokens.every((t) => t.state !== "active"), what);
+    const h = await repoHistory(c.ctx, { repo: "shop" });
+    assert.ok(!isErr(h), what);
+  };
+  // The original changes once the copy was pushed
+  await same("a branch moved", (ns, name, path, method) => ns === "eu-ns" && method === "POST" && path.startsWith("git-receive-pack") && git(ART.repos.get(name)!.dir, ["update-ref", "refs/heads/feature", "main"]), /changed during the copy/);
+  // Read back only in part: a pack that stops, also at a packet's end; a wrong byte in it
+  const upload = (change: (b: Uint8Array) => Uint8Array) => {
+    onAnswer = async (ns, path, res) => (ns === "eu-ns" && path === "git-upload-pack" ? new Response(change(new Uint8Array(await res.arrayBuffer())) as any, { headers: res.headers }) : res);
+  };
+  try {
+    upload((b) => b.subarray(0, b.length - 4));
+    await same("no closing flush", null, /cut off/);
+    upload((b) => {
+      const at = 4 + parseInt(Buffer.from(b.subarray(0, 4)).toString(), 16) - 4;
+      const body = b.subarray(at + 5, at + 45);
+      return Buffer.concat([b.subarray(0, at), Buffer.from((body.length + 5).toString(16).padStart(4, "0")), Buffer.from([1]), body, Buffer.from("0000")]);
+    });
+    await same("40 bytes of the pack", null, /cut off/);
+    upload((b) => {
+      // (the last byte of the last packet with a part of the pack)
+      const c = b.slice();
+      let last = 0;
+      for (let at = 0, n = 0; (n = parseInt(Buffer.from(c.subarray(at, at + 4)).toString(), 16)); at += n) if (at && c[at + 4] === 1) last = at + n - 1;
+      c[last] ^= 1;
+      return c;
+    });
+    await same("another checksum", null, /checksum/);
+  } finally {
+    onAnswer = null;
+  }
+  // The copy loses a branch before it is read back
+  await same("a lost branch", (ns, name, path) => ns === "eu-ns" && path.includes("service=git-upload-pack") && git(EU.repos.get(name)!.dir, ["update-ref", "-d", "refs/heads/feature"]), /doesn't match/);
+  try {
+    await same("the push fails", (ns) => ns === "eu-ns" && (refuseReceive = true), /500/);
+  } finally {
+    refuseReceive = false;
+  }
+});
+
+await test("an empty repo is made again in the EU; one that can't be copied doesn't hold up the others; what a cut-off copy left is replaced", async () => {
+  const c = await euCompanyFromBefore();
+  await pushLink(c.before, { repo: "shop" });
+  assert.ok(!isErr(await createRepo(c.before, { name: "empty", folder: "e" })));
+  await EU.artifacts.create(`${c.companyId}--empty`);
+  const runs = [await transferToEu(c.ctx), await transferToEu(c.ctx)];
+  assert.deepEqual(runs.map((x) => x.left), [1, 1]);
+  assert.ok(runs.some((x) => x.done.some((d) => "moved" in d && d.moved === "empty")) && runs[1].done.some((d) => "waits" in d), JSON.stringify(runs));
+  assert.equal(rowOf(c.sql, "empty").artifact_name, `eu:${c.companyId}--empty`);
+  c.sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('e1', 'e/a.md', 'hello', '2026-01-01')");
+  assert.ok(!isErr(await commitFolder(c.ctx, { repo: "empty", message: "First" })));
+});
+
+await test("the check: from the namespace's own names; repos in use, in the trash, in a deleted company, ones no row knows; ready only when none is left and every company answered", async () => {
+  const c = await euCompanyFromBefore();
+  const gone = await euCompanyFromBefore();
+  const us = company();
+  assert.ok(!isErr(await importRepo(us.ctx, { name: "shop", url: "https://git.example.com/acme/shop" })));
+  await trashRepo(gone.ctx, { repo: "shop" });
+  const names = [c.id, gone.id, `${us.companyId}--shop`, "left--shop"];
+  let pages = 0;
+  // (two pages)
+  const inEu: string[] = [];
+  const list = async (o: { cursor?: string }) => (pages++, o.cursor ? { repos: names.slice(2).map((name) => ({ name })), total: 4 } : { repos: names.slice(0, 2).map((name) => ({ name })), total: 4, cursor: "2" });
+  const results = [{ id: c.companyId, region: "eu" }, { id: gone.companyId, region: "eu" }, { id: us.companyId, region: null }];
+  const env = { ARTIFACTS: { list }, ARTIFACTS_EU: { list: async () => ({ repos: inEu.map((name) => ({ name })), total: inEu.length }) }, DB: { prepare: (q: string) => (assert.match(q, /company_trash/), { all: async () => ({ results }) }) } } as any;
+  const by = new Map([c, gone].map((x) => [x.companyId, x.ctx]));
+  const state = async (id: string) => outsideState(by.get(id)!);
+  const first = await euReposReport(env, state);
+  assert.equal(pages, 2);
+  assert.equal(first.ready, false);
+  assert.deepEqual(first.repos, [{ company: c.companyId, repo: "shop", trash: false, storage: c.id }, { company: gone.companyId, repo: "shop", trash: true, storage: gone.id }]);
+  assert.deepEqual(first.noCompany, ["left--shop"]);
+  for (const x of [c, gone]) await toEu(x.ctx);
+  const after = await euReposReport(env, state);
+  assert.ok(after.ready, JSON.stringify(after));
+  assert.deepEqual(after.old.map((o) => o.copy), [c.id, gone.id]);
+  assert.equal((await euReposReport(env, async (id) => (id === c.companyId ? { error: "down" } : state(id)))).ready, false);
+  names.push(`${c.companyId}--stray`);
+  const stray = await euReposReport(env, state);
+  assert.deepEqual([stray.ready, stray.unknown], [false, [`${c.companyId}--stray`]]);
+  // In the EU too: storage no repo or trash entry has, of a company that is there and of one that isn't
+  names.length = 0;
+  inEu.push(c.id, gone.id, `${c.companyId}--left`, "left--shop");
+  const eu = await euReposReport(env, state);
+  assert.deepEqual([eu.ready, eu.strayInEu], [true, ["eu:left--shop", `eu:${c.companyId}--left`]]);
+});
+
+await test("deleted: a repo or a company takes the storage where it is, and what a cut-off copy left in the EU", async () => {
+  const c = await euCompanyFromBefore();
+  assert.ok(!isErr(await createRepo(c.ctx, { name: "docs", folder: "docs" })));
+  await EU.artifacts.create(c.id);
+  await deleteAllRepos(c.sql, c.ctx.artifacts, undefined, c.companyId);
+  for (const n of ["shop", "docs"]) assert.ok(!ART.repos.has(`${c.companyId}--${n}`) && !EU.repos.has(`${c.companyId}--${n}`), n);
+  // ... and a transferred one's old copy
+  const e = await euCompanyFromBefore();
+  await toEu(e.ctx);
+  assert.ok(ART.repos.has(e.id));
+  await deleteAllRepos(e.sql, e.ctx.artifacts, undefined, e.companyId);
+  assert.ok(!ART.repos.has(e.id) && !EU.repos.has(e.id));
+  const d = await euCompanyFromBefore();
+  await EU.artifacts.create(d.id);
+  assert.ok(!isErr(await deleteRepo(d.ctx, "shop", "shop")));
+  assert.ok(!ART.repos.has(d.id) && !EU.repos.has(d.id));
+});
+
+await test("a delete whose answer was lost: tried again, the repo goes; a name that didn't resolve isn't \"not found\"", async () => {
+  const c = await euCompanyFromBefore();
+  await toEu(c.ctx);
+  const del = EU.artifacts.delete;
+  const fails = async (gone: boolean, message: string) => {
+    (EU.artifacts as any).delete = async (name: string) => {
+      if (gone) await del(name);
+      throw new Error(message);
+    };
+    const r = await deleteRepo(c.ctx, "shop", "shop").finally(() => ((EU.artifacts as any).delete = del));
+    assert.ok(isErr(r) && rowOf(c.sql, "shop"), JSON.stringify(r));
+  };
+  await fails(false, "getaddrinfo ENOTFOUND artifacts");
+  assert.ok(EU.repos.has(c.id));
+  await fails(true, "Network connection lost.");
+  assert.ok(!EU.repos.has(c.id));
+  assert.deepEqual(await deleteRepo(c.ctx, "shop", "shop"), { deleted: "shop" });
+  assert.ok(!rowOf(c.sql, "shop"));
+});
+
+await test("what a cut-off copy left in the EU is deleted before a new repo gets that name; other storage of that name isn't", async () => {
+  // Cut off: the copy fails, and so does its delete
+  const cut = async () => {
+    const c = await euCompanyFromBefore();
+    const del = EU.artifacts.delete;
+    refuseReceive = true;
+    (EU.artifacts as any).delete = async (name: string) => {
+      if (EU.repos.has(name)) throw new Error("Network connection lost.");
+      return del(name);
+    };
+    const r = await toEu(c.ctx).finally(() => ((refuseReceive = false), ((EU.artifacts as any).delete = del)));
+    assert.ok(r && "failed" in r && EU.repos.has(c.id), JSON.stringify(r));
+    // A mark that nothing else cleared: the repo went another way
+    c.sql.exec("DELETE FROM repo");
+    git(EU.repos.get(c.id)!.dir, ["fetch", "-q", c.old.dir, "main:main"]);
+    return c;
+  };
+  const a = await cut();
+  assert.ok(!isErr(await createRepo(a.ctx, { name: "shop", folder: "s" })));
+  assert.equal(refsOf(EU.repos.get(a.id)!.dir), "", "made new");
+  const b = await cut();
+  const made = await importRepo(b.ctx, { name: "shop", url: "https://git.example.com/acme/shop" });
+  assert.ok(!isErr(made), JSON.stringify(made));
+  // Not marked (a row that was lost): taken over as before, with its commits
+  b.sql.exec("DELETE FROM repo");
+  assert.ok(!isErr(await createRepo(b.ctx, { name: "shop", folder: "s" })));
+  assert.match(refsOf(EU.repos.get(b.id)!.dir), /refs\/heads\/main/);
+  // A copy that went well leaves no mark; a company's delete takes what is marked
+  const d = await euCompanyFromBefore();
+  await toEu(d.ctx);
+  assert.equal([...d.sql.exec("SELECT * FROM repo_stray")].length, 0);
+  const e = await cut();
+  await deleteAllRepos(e.sql, e.ctx.artifacts, undefined, e.companyId);
+  assert.ok(!EU.repos.has(e.id));
+});
+
+await test("companyFacts: what tells a throwaway company from a real one, against the migrations' tables", async () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`CREATE TABLE "company" (id TEXT, name TEXT, region TEXT); INSERT INTO "company" VALUES ('c1', 'Throwaway', 'eu')`);
+  const tables = ["custom_domain", "domain_alias", "domain_registration", "mail_domain", "stripe_account", "stripe_shared_company", "company_member", "company_invite"];
+  for (const t of tables) db.exec(`CREATE TABLE ${t} (company_id TEXT, mode TEXT)`);
+  const env = { DB: { prepare: (q: string) => ({ bind: (...a: any[]) => ({ first: async () => db.prepare(q).get(...a) ?? null }) }) } } as any;
+  const facts = async (id = "c1") => JSON.parse(JSON.stringify(await companyFacts(env, id)));
+  for (const t of tables) db.exec(`INSERT INTO ${t} VALUES ('other', 'live')`);
+  db.exec("INSERT INTO stripe_account VALUES ('c1', 'test')");
+  assert.deepEqual(await facts(), { name: "Throwaway", region: "eu", domains: 0, payments: 0, people: 0 });
+  for (const t of tables) db.exec(`INSERT INTO ${t} VALUES ('c1', 'live')`);
+  assert.deepEqual(await facts(), { name: "Throwaway", region: "eu", domains: 4, payments: 2, people: 2 });
+  assert.equal(await facts("none"), null);
+  // Its tables and columns are the migrations'
+  const real = new DatabaseSync(":memory:");
+  const dir = join(process.env.OP_ROOT || process.cwd(), "migrations");
+  for (const f of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) real.exec(readFileSync(join(dir, f), "utf8"));
+  const d1 = { DB: { prepare: (q: string) => ({ bind: (...a: any[]) => ({ first: async () => real.prepare(q).get(...a) ?? null }) }) } } as any;
+  assert.equal(await companyFacts(d1, "c1"), null);
+});
+
+/** Runs `then` while the copy is being pushed into the EU (it waits for the
+ *  repo's lock); both answers */
+async function during<T>(c: { id: string; ctx: RepoCtx }, then: () => Promise<T>) {
+  let other: Promise<T> | null = null;
+  onGit = (ns, name, path, method) => {
+    if (ns === "eu-ns" && name === c.id && method === "POST" && path.startsWith("git-receive-pack")) other ??= then();
+  };
+  const moved = await toEu(c.ctx).finally(() => (onGit = null));
+  assert.ok(other, "the copy was pushed");
+  return { moved, other: await (other as Promise<T>) };
+}
+const nowhere = (id: string) => assert.deepEqual([ART.repos.has(id), EU.repos.has(id)], [false, false]);
+
+await test("a delete for good, a purge and the company's delete that waited for the transfer: nothing of the repo is left in either place, and its name starts empty", async () => {
+  const c = await euCompanyFromBefore();
+  const d = await during(c, () => deleteRepo(c.ctx, "shop", "shop"));
+  assert.ok(d.moved && "moved" in d.moved && !isErr(d.other), JSON.stringify(d));
+  nowhere(c.id);
+  assert.deepEqual(outsideState(c.ctx), { repos: [], old: [], eu: [] });
+  assert.ok(!isErr(await createRepo(c.ctx, { name: "shop", folder: "s" })));
+  assert.equal(refsOf(EU.repos.get(c.id)!.dir), "");
+
+  const p = await euCompanyFromBefore();
+  const t = (await trashRepo(p.ctx, { repo: "shop" })) as any;
+  const e = await during(p, async () => repoTrashHandler(p.ctx).purge(trashRow(p.sql, t.trashId)!));
+  assert.ok(e.moved && "moved" in e.moved);
+  nowhere(p.id);
+
+  const all = await euCompanyFromBefore();
+  await during(all, () => deleteAllRepos(all.sql, all.ctx.artifacts, undefined, all.companyId));
+  nowhere(all.id);
+  // Also one in the trash that couldn't be purged
+  const left = await euCompanyFromBefore();
+  await trashRepo(left.ctx, { repo: "shop" });
+  await deleteAllRepos(left.sql, left.ctx.artifacts, undefined, left.companyId);
+  nowhere(left.id);
+});
+
+await test("a commit, a push link, a repo to the trash and a restore from it that waited for the transfer go on in the EU; out of the trash during the copy: not moved then", async () => {
+  const c = await euCompanyFromBefore("text");
+  assert.ok(!isErr(await restoreFromRepo(c.before, { repo: "shop", commit: rowOf(c.sql, "shop").last_commit })));
+  c.sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('n1', 'repos/shop/new.md', 'new', '2026-01-01')");
+  const before = refsOf(c.old.dir);
+  const w = await during(c, () => commitFolder(c.ctx, { repo: "shop", message: "Waited" }));
+  assert.ok(w.moved && "moved" in w.moved && !isErr(w.other), JSON.stringify(w));
+  assert.equal(refsOf(c.old.dir), before);
+  assert.equal(out(EU.repos.get(c.id)!.dir, ["log", "-1", "--format=%s", "main"]), "Waited");
+  const l = await euCompanyFromBefore();
+  const link = await during(l, () => pushLink(l.ctx, { repo: "shop" }));
+  assert.ok(!isErr(link.other) && link.other.pushUrl.includes("/git/eu-ns/"), JSON.stringify(link));
+  const t = await euCompanyFromBefore();
+  const trashed = await during(t, () => trashRepo(t.ctx, { repo: "shop" }));
+  assert.ok(!isErr(trashed.other), JSON.stringify(trashed));
+  assert.equal(outsideState(t.ctx).repos.length, 0);
+  const r = await euCompanyFromBefore();
+  const id = ((await trashRepo(r.ctx, { repo: "shop" })) as any).trashId;
+  const back = await during(r, async () => {
+    const x = await repoTrashHandler(r.ctx).restore(trashRow(r.sql, id)!);
+    r.sql.exec("DELETE FROM trash WHERE id = ?", id);
+    return x;
+  });
+  assert.ok(back.moved && "failed" in back.moved, JSON.stringify(back));
+  assert.ok(ART.repos.has(r.id) && !EU.repos.has(r.id));
+  assert.ok("moved" in (await toEu(r.ctx))!);
+});
+
+await test("a delete whose other storage can't be deleted now fails whole and leaves nothing waiting: no later retry can hit a new repo of that name", async () => {
+  const c = await euCompanyFromBefore();
+  const del = EU.artifacts.delete;
+  const queued: string[] = [];
+  const db = c.ctx.db!;
+  c.ctx.db = { ...db, prepare: (q: string) => (/delete_retry/.test(q) && queued.push(q), db.prepare(q)) } as any;
+  (EU.artifacts as any).delete = async () => {
+    throw new Error("internal error");
+  };
+  try {
+    assert.ok(isErr(await deleteRepo(c.ctx, "shop", "shop")));
+    const t = (await trashRepo(c.ctx, { repo: "shop" })) as any;
+    await assert.rejects(async () => repoTrashHandler(c.ctx).purge(trashRow(c.sql, t.trashId)!), /internal error/);
+    assert.ok(ART.repos.has(c.id));
+    assert.match(((await createRepo(c.ctx, { name: "shop" })) as any).error, /in the trash/);
+  } finally {
+    (EU.artifacts as any).delete = del;
+  }
+  assert.deepEqual(queued, []);
+});
+
+await test("a repo from before goes on in its old place until it has moved: commits, an app's live source, push links of an hour at most; they go along", async () => {
+  const c = await euCompanyFromBefore("text");
+  assert.ok(!isErr(await restoreFromRepo(c.ctx, { repo: "shop", commit: rowOf(c.sql, "shop").last_commit })));
+  c.sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('n1', 'repos/shop/new.md', 'new', '2026-01-01')");
+  assert.ok(!isErr(await commitFolder(c.ctx, { repo: "shop", message: "Before the move" })));
+  assert.equal(out(c.old.dir, ["log", "-1", "--format=%s", "main"]), "Before the move");
+  assert.ok(!isErr(await createRepo(c.before, { name: "app", folder: "apps/app" }, "app")));
+  const live = await commitSourceFiles(c.ctx, "app", new Map([["a.js", new TextEncoder().encode("1")]]), "Live");
+  assert.ok("commit" in live, JSON.stringify(live));
+  const link = await pushLink(c.ctx, { repo: "shop", hours: 24 });
+  assert.ok(!isErr(link) && Date.parse(link.expiresAt) < Date.now() + 61 * 60_000, JSON.stringify(link));
+  c.old.tokens.forEach((t) => (t.state = "expired"));
+  c.sql.exec("UPDATE repo SET push_until = ?", Date.now() - 16 * 60_000);
+  while ((await transferToEu(c.ctx)).left);
+  for (const n of ["shop", "app"]) assert.equal(refsOf(EU.repos.get(`${c.companyId}--${n}`)!.dir), refsOf(ART.repos.get(`${c.companyId}--${n}`)!.dir), n);
+});
+
+await test("empty is what its refs say: history the row and Artifacts don't tell of goes along; a repo whose branches were all deleted, tags only, notes, tags of a tree or file, HEAD at no branch", async () => {
+  const same = async (what: string, change: (c: Awaited<ReturnType<typeof euCompanyFromBefore>>) => unknown) => {
+    const c = await euCompanyFromBefore();
+    change(c);
+    const refs = refsOf(c.old.dir);
+    const r = await toEu(c.ctx);
+    assert.ok(r && "moved" in r, `${what}: ${JSON.stringify(r)}`);
+    const dir = EU.repos.get(c.id)!.dir;
+    assert.equal(refsOf(dir), refs, what);
+    assert.equal(out(dir, ["symbolic-ref", "HEAD"]), out(c.old.dir, ["symbolic-ref", "HEAD"]), what);
+  };
+  const drop = (dir: string, which: RegExp) => refsOf(dir).split("\n").map((l) => l.split(" ")[0]).filter((n) => which.test(n)).forEach((n) => git(dir, ["update-ref", "-d", n]));
+  await same("no last commit known", (c) => c.sql.exec("UPDATE repo SET last_commit = NULL"));
+  await same("nothing left", (c) => drop(c.old.dir, /./));
+  await same("tags only", (c) => drop(c.old.dir, /heads/));
+  await same("notes", (c) => git(c.old.dir, ["update-ref", "refs/notes/commits", "main"]));
+  await same("tags of a tree and a file", (c) => {
+    git(c.old.dir, ["update-ref", "refs/tags/tree", out(c.old.dir, ["rev-parse", "main^{tree}"])]);
+    git(c.old.dir, ["update-ref", "refs/tags/file", out(c.old.dir, ["rev-parse", "main:README.md"])]);
+  });
+  await same("HEAD at no branch", (c) => git(c.old.dir, ["symbolic-ref", "HEAD", "refs/heads/none"]));
+});
+
+await test("links Artifacts doesn't list all: it waits a day, or until the last one made meanwhile has ended, and nobody can skip that", async () => {
+  const c = await euCompanyFromBefore();
+  const get = ART.artifacts.get;
+  (ART.artifacts as any).get = async (name: string) => {
+    const h: any = await get(name);
+    return { ...h, listTokens: async () => ({ ...(await h.listTokens()), total: 300 }) };
+  };
+  try {
+    const waits = async (until: number) => {
+      const r = await toEu(c.ctx);
+      const at = r && "waits" in r && /of its 300 links aren't in .* until (\S+)$/.exec(r.why)?.[1];
+      assert.ok(at && Math.abs(Date.parse(at) - until) < 60_000, `${JSON.stringify(r)}, not ${new Date(until).toISOString()}`);
+    };
+    const now = Date.now();
+    const QUARTER = 15 * 60_000;
+    const DAY = 86400_000;
+    // The check starts the day, whatever the row says of a last push link
+    const check = await checkToEu(c.ctx, c.id);
+    assert.ok(check && "waits" in check && /300/.test(check.waits!));
+    await waits(now + DAY + QUARTER);
+    // Asked again: the same moment. A link made meanwhile that ends later: then
+    c.sql.exec("UPDATE repo SET links_until = ? WHERE name = 'shop'", now - DAY);
+    assert.ok(!isErr(await pushLink(c.ctx, { repo: "shop" })));
+    c.old.tokens.forEach((t) => (t.state = "expired"));
+    c.sql.exec("UPDATE repo SET push_until = NULL");
+    await waits(now + 3600_000 + QUARTER);
+    // The same in the trash, which knows nothing of it after a restore
+    const t = (await trashRepo(c.ctx, { repo: "shop" })) as any;
+    await waits(now + 3600_000 + QUARTER);
+    c.sql.exec("UPDATE trash SET data = json_remove(data, '$.row.links_until')");
+    await waits(now + DAY + QUARTER);
+    await waits(now + DAY + QUARTER);
+    assert.ok("restored" in (await repoTrashHandler(c.ctx).restore(trashRow(c.sql, t.trashId)!)));
+    c.sql.exec("DELETE FROM trash");
+    await waits(now + DAY + QUARTER);
+    c.sql.exec("UPDATE repo SET links_until = ? WHERE name = 'shop'", now - QUARTER - 1000);
+    const r = await toEu(c.ctx);
+    assert.ok(r && "moved" in r, JSON.stringify(r));
+  } finally {
+    (ART.artifacts as any).get = get;
+  }
+});
+
+await test("more than one push takes: the check says in how many it goes, or why it can't, and changes nothing; then the same comparison", async () => {
+  const limits = { ...PUSH_LIMITS };
+  try {
+    const c = await euCompanyFromBefore();
+    // A side branch with more than one push's objects, merged
+    const work = join(ROOT, "merge-" + c.companyId);
+    git(ROOT, ["clone", "-q", c.old.dir, work]);
+    git(work, ["checkout", "-q", "-b", "side"]);
+    for (let i = 0; i < 6; i++) {
+      writeFileSync(join(work, `side-${i}.txt`), `${i}\n`.repeat(20));
+      git(work, ["add", "-A"]);
+      git(work, ["commit", "-q", "-m", `Side ${i}`]);
+    }
+    git(work, ["checkout", "-q", "main"]);
+    git(work, ["merge", "-q", "--no-ff", "-m", "Merged", "side"]);
+    git(work, ["push", "-q", "origin", "main"]);
+    // Branches with the names the parts would have, or in their way
+    for (const b of ["eu-transfer-part-0", "eu-transfer-part-1/x", "eu-transfer-partx"]) git(c.old.dir, ["update-ref", `refs/heads/${b}`, "main~1"]);
+    const refs = refsOf(c.old.dir);
+    Object.assign(PUSH_LIMITS, { objects: 9, refs: 2 });
+    const check = await checkToEu(c.ctx, c.id);
+    assert.ok(check && "pushes" in check && check.pushes > 3, JSON.stringify(check));
+    assert.ok(check.bytes > 0 && check.waits === null);
+    assert.equal(refsOf(c.old.dir), refs);
+    assert.ok(!EU.repos.has(c.id) && c.old.tokens.every((t) => t.state !== "active"));
+    assert.equal(rowOf(c.sql, "shop").artifact_name, c.id);
+    const r = await toEu(c.ctx);
+    assert.ok(r && "moved" in r && r.pushes === check.pushes, JSON.stringify(r));
+    const dir = EU.repos.get(c.id)!.dir;
+    assert.equal(refsOf(dir), refs, "and no ref of the parts is left");
+    assert.equal(out(dir, ["fsck", "--full", "--strict"]), "");
+    // One commit that is more than a push: not moved, with the reason
+    const d = await euCompanyFromBefore();
+    PUSH_LIMITS.objects = 2;
+    const cant = await checkToEu(d.ctx, d.id);
+    assert.ok(cant && "cant" in cant && /^Commit [0-9a-f]{10} brings more than one push takes/.test(cant.cant), JSON.stringify(cant));
+    const no = await toEu(d.ctx);
+    assert.ok(no && "failed" in no && no.why === cant.cant);
+    assert.ok(!EU.repos.has(d.id) && !/later/.test(no.why));
+  } finally {
+    Object.assign(PUSH_LIMITS, limits);
+  }
+  assert.equal(await checkToEu((await euCompanyFromBefore()).ctx, "co0--none"), null);
+});
+
+await test("countPack: the objects that are really in a pack (stored, fixed and dynamic codes, deltas), however it is cut in pieces; more, fewer, cut off or changed: an error", async () => {
+  const dir = join(ROOT, "count");
+  mkdirSync(dir, { recursive: true });
+  git(dir, ["init", "-q", "-b", "main"]);
+  let seed = 7;
+  const noise = (n: number) => Buffer.from(Array.from({ length: n }, () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) >> 16 & 255));
+  writeFileSync(join(dir, "noise.bin"), noise(150_000));
+  writeFileSync(join(dir, "zero.bin"), Buffer.alloc(400_000));
+  writeFileSync(join(dir, "empty"), "");
+  for (let i = 0; i < 12; i++) {
+    writeFileSync(join(dir, "text.txt"), Array.from({ length: 900 }, (_, k) => `line ${k} ${k % 12 === i ? "changed" : k * 7919}\n`).join(""));
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", `c${i}`]);
+  }
+  const ids = git(dir, ["rev-list", "--all", "--objects", "--no-object-names"]);
+  const n = ids.toString().trim().split("\n").length;
+  const stream = (b: Uint8Array, piece = b.length) =>
+    new ReadableStream<Uint8Array>({
+      start(c) {
+        for (let i = 0; i < b.length; i += piece) c.enqueue(b.subarray(i, i + piece));
+        c.close();
+      }
+    });
+  let pack = new Uint8Array(0);
+  for (const args of [[], ["--delta-base-offset"], ["--compression=0"], ["--compression=9", "--window=0"]]) {
+    pack = new Uint8Array(git(dir, ["pack-objects", "--stdout", "-q", "--no-reuse-object", ...args], ids));
+    for (const piece of [pack.length, 65_515, 1000, 7]) assert.deepEqual(await countPack(stream(pack, piece)), { objects: n, bytes: pack.length }, `${args} ${piece}`);
+  }
+  for (const at of [0, 11, 40, pack.length - 21, pack.length - 1]) await assert.rejects(countPack(stream(pack.subarray(0, at))), /cut off/, String(at));
+  const says = (k: number) => {
+    const b = pack.slice();
+    new DataView(b.buffer).setUint32(8, k);
+    return stream(b);
+  };
+  await assert.rejects(countPack(says(n - 1)), /more in it than it says/);
+  await assert.rejects(countPack(says(n + 1)));
+  const wrong = pack.slice();
+  wrong[pack.length - 3] ^= 1;
+  await assert.rejects(countPack(stream(wrong)), /checksum/);
 });
 
 globalThis.fetch = realFetch;

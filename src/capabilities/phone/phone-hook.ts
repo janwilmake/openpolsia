@@ -35,6 +35,7 @@ import { inIreland, phoneAccount, phoneAccountBySid, subAuthToken, capReached, t
 import { BROWSER_HOOK_APP, browserCall } from "./phone-browser";
 import { signedByAccount } from "./phone-region";
 import { validTwilioRequest } from "./twilio";
+import { twimlSendsWhatsApp } from "./whatsapp-gate";
 import { WA_HOOK_APP, whatsappInbound, whatsappStatus } from "./whatsapp";
 import { AI_PATH, aiAfter, aiAsked, aiStream, answerWithAi } from "./phone-ai";
 import { deliverPhoneRequest } from "./phone-deliver";
@@ -128,13 +129,14 @@ export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p:
   let envPart = parts[2] || "";
   let rest = parts.slice(3).join("/");
   const form = request.method === "POST" && /application\/x-www-form-urlencoded/i.test(contentType) ? new URLSearchParams(body) : null;
-  // A company that holds customer data, and Twilio has no DPA with us yet
-  // (subprocessors.ts), or an EU company without the founder's yes to
-  // services outside the EU (outside-eu.ts): nothing goes on to its apps or
+  // A company that holds customer data, while Twilio has no DPA with us
+  // (subprocessors.ts; for its WhatsApp: Meta too), or an EU company whose owner blocks
+  // phone outside the EU (outside-eu.ts): nothing goes on to its apps or
   // its WhatsApp; a call hears why
   let noDpa: string | null;
   try {
     noDpa = (await requireDpaStrict(env.DB, companyId, "twilio")) || (await outsideEuRefusalStrict(env.DB, companyId, "phone"));
+    if (!noDpa && app === WA_HOOK_APP) noDpa = await requireDpaStrict(env.DB, companyId, "whatsapp");
   } catch {
     // Not read: Twilio tries again (or its fallback), never a refusal on a guess
     return new Response("Try again", { status: 503, headers: { "Retry-After": "5" } });
@@ -181,6 +183,11 @@ export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p:
   // The app gives the call to an AI: the platform opens it, for this call only
   const asked = aiAsked(out);
   if (asked !== null) out = await answerWithAi(env, row, phoneApp, form, out, asked, url.origin);
+  // The app's answer sends a WhatsApp message: not while Meta has no DPA (whatsapp-gate.ts)
+  if (twimlSendsWhatsApp(out.body)) {
+    const no = await requireDpaStrict(env.DB, companyId, "whatsapp").catch(() => "unread");
+    if (no) return no === "unread" ? new Response("Try again", { status: 503, headers: { "Retry-After": "5" } }) : twiml("");
+  }
   const status = out.status >= 200 && out.status < 600 ? out.status : 502;
   return new Response(status === 204 || status === 304 ? null : out.body, { status, headers: { "content-type": out.contentType || "text/xml; charset=utf-8", "cache-control": "no-store" } });
 }

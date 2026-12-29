@@ -239,8 +239,8 @@ async function room(env: Env, row: PhoneAccountRow, maxSeconds: number, now: num
     companyCap(env.DB, companyId),
     twilioToday(env, row)
   ]);
-  if (noDpa) return { why: "this company holds customer data, and there is no DPA with OpenAI yet" };
-  if (eu) return { why: "services outside the EU are off for this company" };
+  if (noDpa) return { why: "this company only uses providers with a data processing agreement, and there is none with OpenAI yet" };
+  if (eu) return { why: "the company's owner blocks AI services outside the EU" };
   // What may still be spent on it: the wallet, today's cap and the month's,
   // each less what Twilio's calls of today cost, what other AI calls hold, and
   // what stays for the calls themselves. With less than asked: a shorter call

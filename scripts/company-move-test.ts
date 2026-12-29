@@ -77,6 +77,7 @@ import { DOC_REV_SQL } from "../src/platform/doc-store";
 import { regionEnv } from "../src/platform/region-files";
 import { FREEZE_LIMITS } from "../src/capabilities/hosting/app-host";
 import { resetCompanyRegions } from "../src/platform/company-region";
+import { forgetOutsideEu } from "../src/platform/outside-eu";
 import { open as openSealed } from "../src/platform/secrets";
 
 // So many worlds' regexes, compiled, fill V8's code space on an arm Mac (an
@@ -600,6 +601,50 @@ await test("refused: the same name in the target (never renamed), a company the 
     assert.match(JSON.parse((await runMoveTool(w.env, { grant: { user_id: "u1" } } as any, { kind: "file", name: "x", from: "acme", to: "beta" }) as any).content[0].text).error, /kind: "domain", "app", "repo"/);
   } finally {
     w.cleanup();
+  }
+});
+
+await test("an app out of a company whose owner blocks AI and phone outside the EU, into one that doesn't: refused beforehand, also as a dry run, with who decides and where; both blocked, or the block off: it moves", async () => {
+  const w = world();
+  const set = (id: string, region: string | null, blocked: boolean) => {
+    w.db.prepare(`UPDATE "company" SET region = ?, outside_eu_blocked_at = ? WHERE id = ?`).run(region, blocked ? new Date().toISOString() : null, id);
+    resetCompanyRegions();
+    forgetOutsideEu();
+  };
+  try {
+    w.companies.c1.write("apps/dup/index.html", "<h1>dup</h1>");
+    assert.equal((await w.companies.c1.apps.deploy({ name: "dup" }, "x")).error, undefined);
+    set("c2", "eu", false);
+    set("c1", "eu", true);
+    const apps = () => [w.companies.c1, w.companies.c2].map((c) => c.apps.list("x").map((a: any) => a.name));
+    const before = apps();
+    for (const dryRun of [true, false]) {
+      const r = await w.move({ name: "dup", dryRun });
+      assert.ok(r.error);
+      assert.match(r.body.error, /^Not moved: the owner blocks AI and phone services outside the EU in .*Only the owner decides this, signed in\. They turn the same block on in .*dashboard\/c2#outside-eu\. Or the owner turns the block off in .*passkey: .*dashboard\/c1#outside-eu$/);
+      assert.deepEqual(apps(), before, "nothing moved");
+    }
+    set("c2", null, false);
+    assert.match((await w.move({ name: "dup", dryRun: true })).body.error, /isn't an EU company and has no such block, so the owner first turns the block off/);
+    set("c2", "eu", true);
+    assert.equal((await w.move({ name: "dup", dryRun: true })).error, false, "blocked in both");
+    set("c2", "eu", false);
+    assert.ok((await w.move({ name: "dup" })).error);
+    set("c1", "eu", false);
+    assert.equal((await w.move({ name: "dup", dryRun: true })).error, false, "the block off");
+    // Turned on while it copies: stopped before the switch, nothing left there
+    w.stubs.set("inEnable", async (id, x) => {
+      set("c1", "eu", true);
+      return w.real(id, "inEnable", x);
+    });
+    const late = await w.move({ name: "dup" });
+    w.stubs.clear();
+    assert.match(late.body.error, /^Not moved: the owner blocks AI and phone services outside the EU in .*'s dup is as it was/);
+    assert.deepEqual(apps(), before, "nothing moved");
+  } finally {
+    w.cleanup();
+    resetCompanyRegions();
+    forgetOutsideEu();
   }
 });
 
@@ -1955,6 +2000,64 @@ function fastJobs() {
     MOVE_LIMITS.pageBytes = pageBytes;
   };
 }
+
+await test("the owner's block of services outside the EU turned on after a background move began: it stops before the switch, writes work again, the copy is kept; a stopped one isn't resumed; the block off, the same call goes on and it moves", async () => {
+  // "copying": while it copies; "switch": at the switch itself; "paused": while it is stopped
+  for (const at of ["copying", "switch", "paused"] as const) {
+    const w = world();
+    const restore = fastJobs();
+    const most = MOVE_LIMITS.objects;
+    const block = (on: boolean) => {
+      w.db.prepare(`UPDATE "company" SET region = 'eu', outside_eu_blocked_at = ? WHERE id = 'c1'`).run(on ? new Date().toISOString() : null);
+      w.db.prepare(`UPDATE "company" SET region = 'eu' WHERE id = 'c2'`).run();
+      resetCompanyRegions();
+      // (Not forgetOutsideEu: the move reads it afresh itself)
+    };
+    const there = (id: string) => [...w.companies[id].sql.exec("SELECT 1 FROM app WHERE name = 'big'")].length;
+    const again = (o: any = {}) => w.move({ name: "big", ...o });
+    try {
+      forgetOutsideEu();
+      block(false);
+      await smallApp(w);
+      const out = await again();
+      assert.equal(out.body.started, true, out.text);
+      if (at === "copying") await runJob(w, { stop: (phase) => phase === "verify" || phase === "delta" });
+      if (at === "paused") {
+        w.failing.set("inEnable", 1000);
+        assert.equal((await runJob(w)).job.status, "paused");
+        w.failing.clear();
+      }
+      // (At the switch: its first try fails on something else, the block comes before the second)
+      if (at === "switch") w.failing.set("outReady", 1);
+      else block(true);
+      if (at !== "paused") {
+        // Its check of once a minute is due
+        if (at === "copying") w.companies.c1.sql.exec("UPDATE app_move_job SET state = json_remove(state, '$.locksAt')");
+        const end = (await runJob(w, { between: async (phase) => (at === "switch" && phase === "switch" ? block(true) : undefined) })).job;
+        assert.equal(end.status, "paused", at);
+        assert.match(end.last_error, /^It stopped before the switch: big runs and writes in .* as before, and its copy is kept\. .*Not moved: the owner blocks AI and phone services outside the EU in /);
+      }
+      assert.deepEqual([there("c1"), there("c2")], [1, 1], "the old one runs, the copy is kept");
+      assert.deepEqual((await w.req("c1", "big", "/item?k=1&t=later")).json, { ok: true }, "writes work again");
+      const no = await again();
+      assert.ok(no.error, no.text);
+      assert.match(no.body.error, /^Not moved: the owner blocks AI and phone services outside the EU in .*Only the owner decides this/);
+      assert.equal((await runJob(w)).job.status, "paused", "not resumed");
+      block(false);
+      const go = await again();
+      assert.equal(go.body.resumed, true, go.text);
+      assert.equal((await runJob(w)).job.status, "done", at);
+      assert.deepEqual([there("c1"), there("c2")], [0, 1]);
+      assert.equal((await w.req("c2", "big", "/item?k=1")).status, 200);
+    } finally {
+      restore();
+      MOVE_LIMITS.objects = most;
+      w.cleanup();
+      resetCompanyRegions();
+      forgetOutsideEu();
+    }
+  }
+});
 
 await test("a big app moves in the background: 205 objects and one of many pages; cut off mid-page and resumed; written to while it copies; it serves all along; the switch only at the end; every object the same there", async () => {
   const w = world();

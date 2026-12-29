@@ -25,6 +25,14 @@
 #
 #   scripts/opadmin.sh logs <company> <app> [production|preview] [--limit <n>] [--json]
 #       an app's last log lines (console, exceptions, requests)
+#   scripts/opadmin.sh repos-eu [about <company id> | check [<company id>] | transfer [<company id>] | delete-old <file>]
+#       EU companies' Git repos outside the EU (research/eu-region.md, "Git
+#       repos"): what is left, reads only; about: that company's name and region, and
+#       how many domains, payments and other people it has; check: reads each of them, or
+#       one company's, and says what a transfer would do or why it can't,
+#       changes nothing in a repo; transfer: move them all, or one company's
+#       (can run again: one that waits says until when); delete-old: the old
+#       copies in the file ("<company id> <copy>" per line), for good, on Jan's yes to that list
 #   scripts/opadmin.sh runtimes
 #       app versions per runtime in all companies (moves those on insecure or
 #       retired runtimes first); a kept runtime with 0 can be retired
@@ -145,6 +153,44 @@ case "${1:-}" in
     if [ $raw = 1 ]; then echo "$out"; else
       echo "$out" | jq -r 'if .error then "Error: \(.error)" elif (.lines | length) == 0 then "No log lines" else .lines[] | [.at, .level, (.status // "" | tostring), .text] | map(tostring) | map(select(. != "")) | join("  ") end' 2>/dev/null || echo "$out"
     fi ;;
+  repos-eu)
+    report() { api GET /admin/api/repos-eu; }
+    show() {
+      echo "$1" | jq -e 'has("ready")' >/dev/null 2>&1 || { echo "Error: $1" >&2; exit 1; }
+      echo "$1" | jq -r '(.repos[] | "to move: \(.company) \(.repo)\(if .trash then " (in the trash)" else "" end)"), (.unknown[] | "UNKNOWN, look at it: \(.)"), (.noCompany[] | "company gone: \(.)"), (.failed[] | "NOT REACHED: \(.company) \(.error)"), (.strayInEu[] | "IN THE EU, NO COMPANY HAS IT: \(.)"), (.old[] | "old copy: \(.company) \(.copy)  moved \(.movedAt)"), (if .ready then "Ready: no repo of an EU company is outside the EU; old copies: \(.old | length)" else "Not ready" end)'
+    }
+    case "${2:-}" in
+      "") show "$(report)" ;;
+      about) api GET "/admin/api/repos-eu?company=$(enc "${3:?company id}")" ;;
+      check)
+        r=$(report)
+        echo "$r" | jq -e 'has("ready")' >/dev/null 2>&1 || { echo "Error: $r" >&2; exit 1; }
+        echo "$r" | jq -r --arg c "${3:-}" '.repos[] | select($c == "" or .company == $c) | "\(.company) \(.storage)"' | while read -r company storage; do
+          out=$(api POST /admin/api/repos-eu "$(jq -cn --arg c "$company" --arg s "$storage" '{company: $c, do: "check", storage: $s}')" </dev/null)
+          echo "$out" | jq -r --arg s "$storage" 'if .cant then "CAN\u0027T MOVE \($s): \(.cant)" elif .repo then "\($s): \(.branches) branches, \(.tags) tags, \(.objects) objects, \((.bytes / 1048576 * 10 | round) / 10) MB, pushes: \(.pushes)" + (if .branches + .tags == 0 then "; EMPTY: no branch or tag, only the old copy keeps what it once had" else "" end) + (if .waits then "; WAITS: \(.waits)" else "" end) else "\($s): \(.error // "not there any more")" end' 2>/dev/null || echo "$storage: NOT CHECKED: $out"
+        done ;;
+      transfer)
+        r=$(report)
+        echo "$r" | jq -e 'has("ready")' >/dev/null 2>&1 || { echo "Error: $r" >&2; exit 1; }
+        for company in $(echo "$r" | jq -r --arg c "${3:-}" '[.repos[].company] | unique[] | select($c == "" or . == $c)'); do
+          while :; do
+            out=$(api POST /admin/api/repos-eu "$(jq -cn --arg c "$company" '{company: $c, do: "transfer"}')")
+            echo "$out" | jq -e .done >/dev/null 2>&1 || { echo "$company: $out" >&2; break; }
+            echo "$out" | jq -r --arg c "$company" '.done[] | "\($c) " + (if .moved then "moved \(.moved): \(.branches) branches, \(.tags) tags, \(.objects) objects, all the same; pushes: \(.pushes)" elif .waits then "WAITS \(.waits): \(.why)" else "NOT MOVED \(.failed): \(.why)" end)'
+            # (one moves per call; none did: nothing more to do now)
+            echo "$out" | jq -e '.left > 0 and any(.done[]; .moved)' >/dev/null || break
+          done
+        done
+        show "$(report)" ;;
+      delete-old)
+        [ -f "${3:-}" ] || { echo "Usage: $0 repos-eu delete-old <file with \"<company id> <copy>\" per line>" >&2; exit 1; }
+        while read -r company copy; do
+          [ -n "$copy" ] || continue
+          api POST /admin/api/repos-eu "$(jq -cn --arg c "$company" --arg n "$copy" '{company: $c, do: "delete-old", copies: [$n]}')" </dev/null
+          echo
+        done < "$3" ;;
+      *) echo "Usage: $0 repos-eu [about <company id> | check [<company id>] | transfer [<company id>] | delete-old <file>]" >&2; exit 1 ;;
+    esac ;;
   file-totals)
     what="${2:-}"
     case "$what" in
