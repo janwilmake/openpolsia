@@ -23,7 +23,7 @@
 import { MANAGED_REFUSAL } from "./ai-access-text";
 import { recordAudit, type AuditActorKind, type SignIn } from "./audit";
 import { retryRead } from "./db-retry";
-import { CUSTOMER_DATA_LABEL, CUSTOMER_DATA_WAS, SwitchUnreadable, forgetSwitch } from "./subprocessors";
+import { CUSTOMER_DATA_LABEL, STRICTER_PRIVACY, SwitchUnreadable, forgetSwitch } from "./subprocessors";
 import { switchedOff } from "./subprocessor-list";
 import type { Env } from "./types";
 import { ATTEST_DAYS, attestValid, attestationMissing } from "./attest-check";
@@ -136,7 +136,7 @@ export const attestLink = (origin: string, companyId: string, grantId: string) =
 export function attestRefusal(origin: string, company: { id: string; name: string }, grantId: string): { error: string; attestUrl: string } {
   const attestUrl = attestLink(origin, company.id, grantId);
   return {
-    error: `Nothing was done: ${company.name} has "${CUSTOMER_DATA_LABEL}" on (${CUSTOMER_DATA_WAS}), so the person whose connection this is first confirms, signed in, that their AI account is covered by one: ${attestUrl}`,
+    error: `Nothing was done: ${company.name} has "${CUSTOMER_DATA_LABEL}" on (on its page, under ${STRICTER_PRIVACY}), so the person whose connection this is first confirms, signed in, that their AI account is covered by one: ${attestUrl}`,
     attestUrl
   };
 }

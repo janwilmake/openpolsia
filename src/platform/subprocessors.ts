@@ -113,13 +113,14 @@ export const STRICTER_PRIVACY = "Stricter privacy";
 /** The switch's name there (Jan, 29 Dec 2026) */
 export const CUSTOMER_DATA_LABEL = "Only use providers with a data processing agreement";
 /** Its name until then. The tool texts at /mcp and /claude/mcp still say it
- *  (unreleased.ts), so the answers name both, until those are released. */
+ *  (unreleased.ts), so updateCompany's answer names both, until those are released; a
+ *  refusal names only the new one, which is what a person finds. */
 export const CUSTOMER_DATA_OLD_LABEL = "This company holds customer data";
 export const CUSTOMER_DATA_WAS = `before: "${CUSTOMER_DATA_OLD_LABEL}"`;
 
 /** The refusal. */
 export const dpaRefusal = (id: SubprocessorId): string =>
-  `This company only uses providers with a data processing agreement (DPA); ${subprocessor(id).name} has none yet. An admin can change this on the company's page, under ${STRICTER_PRIVACY} (${CUSTOMER_DATA_WAS}).`;
+  `This company only uses providers with a data processing agreement (DPA); ${subprocessor(id).name} has none yet. An admin can change this on the company's page, under ${STRICTER_PRIVACY}: "${CUSTOMER_DATA_LABEL}".`;
 
 /** Why `id` may not get this company's data now, or null: the switch's
  *  rule, apart from where the switch is read (unit-tested). */
