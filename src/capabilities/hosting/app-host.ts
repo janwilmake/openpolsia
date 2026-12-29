@@ -252,7 +252,7 @@ export interface AppHostStub {
   alarmOp(spec: HostSpec, op: "set" | "get" | "delete", time: number | null, quiet?: boolean): Promise<number | null>;
   abortApp(reason: string): Promise<void>;
   destroy(incarnation: string): Promise<boolean>;
-  freeze(incarnation: string, ms: number, rest?: string, drainMs?: number): Promise<{ ok: true; waitedMs: number; rested?: boolean } | { error: string }>;
+  freeze(incarnation: string, ms: number, rest?: string, drainMs?: number, renew?: boolean): Promise<{ ok: true; waitedMs: number; rested?: boolean; late?: boolean } | { error: string }>;
   rest(incarnation: string, token: string, alarm: number | null): Promise<boolean>;
   rested(token: string, writing?: boolean): Promise<boolean>;
   unfreeze(): Promise<void>;
@@ -552,13 +552,15 @@ export class AppHost extends DurableObject<Env> {
    *  error, and the move stops: the object as it was before, writing
    *  again). Only for the incarnation asked (an object of a newer app of
    *  the same name is never frozen). rest: only if it is still at rest
-   *  under this mark (rested: false when not: nothing done). was: it was
-   *  frozen until now (a renewal that finds false came too late). */
-  async freeze(incarnation: string, ms: number, rest?: string, drainMs = FREEZE_LIMITS.drainMs): Promise<{ ok: true; waitedMs: number; rested?: boolean; was?: boolean } | { error: string }> {
+   *  under this mark (rested: false when not: nothing done). renew: only if
+   *  it is still frozen (late: true when not: nothing done, so asked again
+   *  it says the same). */
+  async freeze(incarnation: string, ms: number, rest?: string, drainMs = FREEZE_LIMITS.drainMs, renew = false): Promise<{ ok: true; waitedMs: number; rested?: boolean; late?: boolean } | { error: string }> {
     const row = [...this.host.storage.sql.exec("SELECT incarnation FROM host_identity WHERE id = 1")][0] as { incarnation: string } | undefined;
     if (row && row.incarnation !== incarnation) return { error: "This object belongs to another app of the same name." };
     if (rest && (this.restMark() !== rest || this.active || this.moves)) return { ok: true, waitedMs: 0, rested: false };
     const was = this.frozen() ? this.frozenUntil! : 0;
+    if (renew && !was) return { ok: true, waitedMs: 0, late: true };
     // A renewal of a freeze that waited already (or one from before this
     // instance began): every request running began read-only
     const settled = was > 0 && (this.drained || this.freezes === 0);
@@ -582,7 +584,7 @@ export class AppHost extends DurableObject<Env> {
       return { error: `The object is still busy with ${n} request${n === 1 ? "" : "s"} after ${drainMs / 1000} seconds.` };
     }
     this.drained = this.frozenUntil === until;
-    return { ok: true, waitedMs: Date.now() - start, was: was > 0, ...(rest ? { rested: true } : {}) };
+    return { ok: true, waitedMs: Date.now() - start, ...(renew ? { late: false } : {}), ...(rest ? { rested: true } : {}) };
   }
 
   /** The move is over (or stopped): writes work again. */

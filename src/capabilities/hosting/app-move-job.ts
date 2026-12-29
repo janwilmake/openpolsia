@@ -598,10 +598,10 @@ export async function freezeSome(out: MoveOut, name: string, incarnation: string
   out.keep(name, ms);
   const companyId = await out.p.companyId();
   if (rest || renew) {
-    const r = await Promise.all(objects.map((o, i) => out.p.host(a, o.env, companyId, o.cls, o.name).freeze(a.created_at, ms, rest && (rest[i] || "-")).catch((e) => ({ error: words(e) }))));
+    const r = await Promise.all(objects.map((o, i) => out.p.host(a, o.env, companyId, o.cls, o.name).freeze(a.created_at, ms, rest && (rest[i] || "-"), undefined, renew && !rest).catch((e) => ({ error: words(e) }))));
     const bad = r.find((x) => "error" in x) as Err | undefined;
     // (an AppHost from before marks: frozen, and not at rest)
-    return bad ? err(`Couldn't freeze ${name}'s data for the switch: ${bad.error.slice(0, 200)}`) : { ok: true, alarms: [], rested: r.map((x) => "rested" in x && x.rested === true), ...(renew && !rest && r.some((x) => !("was" in x) || !x.was) ? { late: true } : {}) };
+    return bad ? err(`Couldn't freeze ${name}'s data for the switch: ${bad.error.slice(0, 200)}`) : { ok: true, alarms: [], rested: r.map((x) => "rested" in x && x.rested === true), ...(renew && !rest && r.some((x) => !("late" in x) || x.late) ? { late: true } : {}) };
   }
   const alarms: (number | null)[] = [];
   const results = await Promise.all(

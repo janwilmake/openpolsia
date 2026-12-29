@@ -298,7 +298,7 @@ await test("a move's freeze outlives its AppHost: a new instance starts the app 
     const spec = await t.visitorSpec();
     const host = t.c.hosts.hosts.get("c1:objs:preview:App:main");
     const st = t.c.hosts.storages.get("c1:objs:preview:App:main");
-    assert.equal((await host.freeze(spec.incarnation, 60_000)).was, false);
+    assert.equal((await host.freeze(spec.incarnation, 60_000)).ok, true);
     await host.abortApp("moving");
     const before = await st.getAlarm();
     // What a new instance remembers
@@ -307,10 +307,11 @@ await test("a move's freeze outlives its AppHost: a new instance starts the app 
     assert.match(host.startedFrom, /:moving$/);
     assert.equal(await st.getAlarm(), before);
     assert.equal((await t.text("/", "preview", { headers: { Upgrade: "websocket" } })).status, 503);
-    assert.equal((await host.freeze(spec.incarnation, 60_000)).was, true);
+    const renew = async () => (await host.freeze(spec.incarnation, 60_000, undefined, undefined, true)).late;
+    assert.equal(await renew(), false);
     host.host.storage.sql.exec("UPDATE host_freeze SET until = ?", Date.now() - 1);
     host.frozenUntil = null;
-    assert.equal((await host.freeze(spec.incarnation, 60_000)).was, false);
+    for (const again of [1, 2]) assert.equal(await renew(), true, `asked ${again}`);
     await host.unfreeze();
     assert.equal((await t.text("/alarm")).status, 200);
     assert.doesNotMatch(host.startedFrom, /:moving$/);
