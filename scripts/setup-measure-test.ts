@@ -182,6 +182,7 @@ await test("savePlan records: each new item with now, its place and who; one tha
 
 await test("savePlan never fails on the record: a database before migration 0209, or a setup_item write that throws", async () => {
   const old = migrated("0209");
+  old.exec(`ALTER TABLE company_member ADD COLUMN socials_wait_at TEXT`); // (0221: what a plan reads needs it)
   put("user", { id: "u", name: "U", email: "u@example.com", createdAt: "", updatedAt: "" }, old);
   put("company", { id: "c", user_id: "u", name: "C", method: "describe", slug: "c", created_at: "" }, old);
   const errors: string[] = [];

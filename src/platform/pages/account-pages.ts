@@ -68,7 +68,6 @@ import { SITE_CHROME_CSS, siteFooter } from "./site-chrome";
 import type { OverviewMoney, OverviewTraffic } from "../overview-numbers";
 import { moneyText } from "../../capabilities/payments/money";
 import { AI_ACCESS_LABEL, SHARING_FIRST } from "../ai-access-text";
-import { heldSocialsHTML } from "../../capabilities/social/join-share";
 import type { AutoConnectView } from "../claude-org";
 import { CUSTOMER_DATA_HINT, CUSTOMER_DATA_LABEL, type CustomerDataCardView } from "../customer-data";
 import { OUTSIDE_EU_LABEL, outsideEuPath } from "../outside-eu";
@@ -1064,6 +1063,10 @@ async function abSave(i) {
 }`;
 
 const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escapeHtml(d.app)}${d.env === "preview" ? ", preview" : ""}`;
+
+/** Who joined by auto-connect: their own social accounts wait for their yes (social/join-share.ts) */
+const heldSocialsHTML = (companyId: string, company: string, networks: string[]): string =>
+  `<form class="notice" id="my-socials" method="post" action="/api/company/${encodeURIComponent(companyId)}/my-socials">${escapeHtml(company)} can't use the social accounts you connected to your account (${escapeHtml(networks.join(", "))}). If you share them, it can use them and any you connect later in full, and so can the other people in it, until you disconnect them or leave. <button class="cta sm">Share them</button></form>`;
 
 /** /dashboard/<company>: its addresses, live apps and domain pages.
  *  mail: what came back for its email (mail-numbers.ts), hidden when empty.

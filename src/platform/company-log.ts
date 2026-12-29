@@ -216,13 +216,15 @@ export function forgetLogPerson(sql: Sql, email: string): number {
   if (!e) return 0;
   let n = 0;
   // (a card's result too: whose leaving took a scheduled post off, account-cards.ts)
-  for (const [table, col] of [["chat_message", "content"], ["card", "result"]]) {
-    if (!rows(sql, "SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = ?", table).length) continue;
-    for (const r of rows(sql, `SELECT id, ${col} AS text FROM ${table} WHERE instr(lower(${col}), ?) > 0`, e)) {
+  const clean = (table: "chat_message" | "card", select: string, update: string) => {
+    if (!rows(sql, "SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = ?", table).length) return;
+    for (const r of rows(sql, select, e)) {
       const text = String(r.text).replace(wholeAddress(e), "a former member");
-      if (text !== r.text) sql.exec(`UPDATE ${table} SET ${col} = ? WHERE id = ?`, text, r.id), n++;
+      if (text !== r.text) sql.exec(update, text, r.id), n++;
     }
-  }
+  };
+  clean("chat_message", "SELECT id, content AS text FROM chat_message WHERE instr(lower(content), ?) > 0", "UPDATE chat_message SET content = ? WHERE id = ?");
+  clean("card", "SELECT id, result AS text FROM card WHERE instr(lower(result), ?) > 0", "UPDATE card SET result = ? WHERE id = ?");
   try {
     ensureLog(sql);
     n +=
