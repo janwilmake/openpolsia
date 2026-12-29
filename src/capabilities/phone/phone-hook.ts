@@ -33,6 +33,7 @@ import { validAppName } from "../hosting/apps";
 import { phoneAccount, phoneAccountBySid, subAuthToken, capReached, type PhoneAccountRow, type PhoneEnv } from "./phone";
 import { BROWSER_HOOK_APP, browserCall } from "./phone-browser";
 import { validTwilioRequest } from "./twilio";
+import { twimlSendsWhatsApp } from "./whatsapp-gate";
 import { WA_HOOK_APP, whatsappInbound, whatsappStatus } from "./whatsapp";
 import { AI_PATH, aiAfter, aiAsked, aiStream, answerWithAi } from "./phone-ai";
 import { deliverPhoneRequest } from "./phone-deliver";
@@ -169,6 +170,11 @@ export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p:
   // The app gives the call to an AI: the platform opens it, for this call only
   const asked = aiAsked(out);
   if (asked !== null) out = await answerWithAi(env, row, phoneApp, form, out, asked, url.origin);
+  // The app's answer sends a WhatsApp message: not while Meta has no DPA (whatsapp-gate.ts)
+  if (twimlSendsWhatsApp(out.body)) {
+    const no = await requireDpaStrict(env.DB, companyId, "whatsapp").catch(() => "unread");
+    if (no) return no === "unread" ? new Response("Try again", { status: 503, headers: { "Retry-After": "5" } }) : twiml("");
+  }
   const status = out.status >= 200 && out.status < 600 ? out.status : 502;
   return new Response(status === 204 || status === 304 ? null : out.body, { status, headers: { "content-type": out.contentType || "text/xml; charset=utf-8", "cache-control": "no-store" } });
 }

@@ -271,6 +271,7 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
   ],
   "grow/pipeline-api.md": [["// JSON routes (useApp):", "// JSON routes (useAppAsFounder):"]],
   "compliance-pack/SKILL.md": [
+    ["Then only providers with a DPA get its data (except sign-in with Google or Microsoft in its apps, and payments)", "Then only providers with a signed DPA get its data"],
     ["but not in the browser (", "but not in the browser until Google or Microsoft has a DPA ("],
     ["`useApp`", "`useAppAsFounder`"],
     // The switch's new name, in the card Stricter privacy (platform/subprocessors.ts)

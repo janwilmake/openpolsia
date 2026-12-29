@@ -54,14 +54,15 @@ export class RepoStore implements RepoStorage {
     const [ns, own] = this.at(name);
     return ns.delete(own);
   }
-  /** Every name in the namespace without a region, every company's (repo-eu.ts) */
-  async namesOutsideEu(): Promise<string[]> {
-    const ns = this.at("")[0];
+  /** Every artifact_name in one of the two, every company's (repo-eu.ts) */
+  async names(where: "outside" | "eu"): Promise<string[]> {
+    const eu = where === "eu" ? EU : "";
+    const ns = this.at(eu)[0];
     const names: string[] = [];
     let cursor: string | undefined;
     do {
       const page = await ns.list({ limit: 200, ...(cursor ? { cursor } : {}) });
-      names.push(...page.repos.map((r) => r.name));
+      names.push(...page.repos.map((r) => eu + r.name));
       cursor = page.cursor;
     } while (cursor);
     return names;

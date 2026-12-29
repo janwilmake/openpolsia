@@ -3,7 +3,7 @@
 // data", so the code says customer data), in the card "Stricter privacy":
 // one switch, for the owner and admins, off by default (migration 0154,
 // company.customer_data_at). With it on:
-// 1. Only sub-processors with a signed DPA get the company's data
+// 1. Only sub-processors with a DPA get the company's data
 //    (subprocessors.ts requireDpa, at each processor's call site).
 // 2. An AI reads or writes the company only from an account covered by a
 //    DPA with it: each connection (MCP grant) works on the company after
@@ -22,7 +22,8 @@
 // Changes and ticks are in the company's activity (audit.ts).
 import { MANAGED_REFUSAL } from "./ai-access-text";
 import { recordAudit, type AuditActorKind, type SignIn } from "./audit";
-import { CUSTOMER_DATA_LABEL, CUSTOMER_DATA_WAS, forgetSwitch } from "./subprocessors";
+import { retryRead } from "./db-retry";
+import { CUSTOMER_DATA_LABEL, CUSTOMER_DATA_WAS, SwitchUnreadable, forgetSwitch } from "./subprocessors";
 import { switchedOff } from "./subprocessor-list";
 import type { Env } from "./types";
 import { ATTEST_DAYS, attestValid, attestationMissing } from "./attest-check";
@@ -30,7 +31,7 @@ import { ATTEST_DAYS, attestValid, attestationMissing } from "./attest-check";
 export { ATTEST_DAYS, CUSTOMER_DATA_LABEL, attestValid, attestationMissing };
 
 /** Under the switch, on the company page (what goes off is its own list there: switchedOff) */
-export const CUSTOMER_DATA_HINT = "This company's data then goes only to providers covered by one (a DPA). Payments stay on, under Stripe's own terms. An AI works here only after the person using it confirms that their AI account has a DPA with the company.";
+export const CUSTOMER_DATA_HINT = "This company's data then goes only to providers covered by one (a DPA), except sign-in with Google or Microsoft in its apps and payments through Stripe: those stay on, under their own terms. An AI works here only after the person using it confirms that their AI account has a DPA with the company.";
 
 /** The sentence a person ticks, per company (Jan's words) */
 export const attestText = (companyName: string): string =>
@@ -59,6 +60,26 @@ export async function customerDataSince(db: D1Database, companyId: string): Prom
     throw e;
   }
 }
+
+/** Forwarding of its email waits for the owner's yes (migration 0220): the
+ *  switch was on when Resend got its DPA, so forwarding didn't start by itself.
+ *  Only while the switch is on. Before the migration: waits. Throws when it can't be read. */
+export async function forwardWaits(db: D1Database, companyId: string): Promise<boolean> {
+  const read = (col: string) =>
+    retryRead(() => db.prepare(`SELECT customer_data_at AS on_at, ${col} AS waits FROM "company" WHERE id = ?`).bind(companyId).first<{ on_at: string | null; waits: string | null }>(), `forward_waits:${companyId}`);
+  try {
+    const r = await read("forward_waits_at").catch((e) => {
+      if (isMissing(e)) return read("customer_data_at");
+      throw e;
+    });
+    return !!r?.on_at && !!r.waits;
+  } catch (e) {
+    if (isMissing(e)) return false;
+    throw new SwitchUnreadable();
+  }
+}
+/** On the card and in the MCP answer, while it waits */
+export const FORWARD_WAITS_OFF = "Forwarding its email, to the owner and to other addresses, until the owner turns on \"Forward to\" under Addresses";
 
 /** Turn the switch on or off (the caller checked: the owner or an admin).
  *  Turning it on again starts a new time: earlier ticks no longer count.
@@ -181,5 +202,5 @@ export async function customerDataCard(env: Pick<Env, "DB"> & Partial<Env>, comp
     if (isMissing(e)) return null;
     throw e;
   }
-  return { on: !!since, since, off: switchedOff(env, now), attested: since ? await attestations(db, companyId, now) : [] };
+  return { on: !!since, since, off: [...switchedOff(env, now), ...((await forwardWaits(db, companyId).catch(() => false)) ? [FORWARD_WAITS_OFF] : [])], attested: since ? await attestations(db, companyId, now) : [] };
 }

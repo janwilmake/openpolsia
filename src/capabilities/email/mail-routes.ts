@@ -41,6 +41,7 @@ import { escapeHtml, type Env } from "../../platform/types";
 import { b64url, sha256Hex } from "../../platform/encode";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { companyBrand } from "../../platform/brand";
+import { forwardWaits } from "../../platform/customer-data";
 import { MAIN_APP } from "../hosting/app-serve";
 import { isSharedMailDomain, sendPlatformEmail, singleAddress } from "./mail";
 import { getMailDomain, listMailDomains, pruneForwardDests, type MailDomainRow } from "./mail-domain";
@@ -170,7 +171,8 @@ export async function listMailRoutes(db: D1Database, companyId: string, domain?:
         .filter((x) => x.domain === r.domain)
         .map((x) => ({ address: `${x.local_part}@${x.domain}`, action: x.action, ...(x.forward_to ? { forwardTo: x.forward_to, forward: destStatus(x.forward_to) } : {}), ...(x.action === "app" ? toApp(x.app) : {}) }))
     })),
-    forwardAddresses: dests.map((d) => ({ address: d.address, confirmed: d.status === "verified" }))
+    forwardAddresses: dests.map((d) => ({ address: d.address, confirmed: d.status === "verified" })),
+    ...((await forwardWaits(db, companyId).catch(() => false)) ? { forwardingPaused: "This company only uses providers with a data processing agreement: every forward waits (mail stays in the inbox) until the owner turns on \"Forward to\" on the company's page, or updateCompany forwardMail true." } : {})
   };
 }
 
