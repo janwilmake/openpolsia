@@ -23,7 +23,8 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
-import { EDGE_HEADERS, EDGE_SCRIPT, EDGE_WORKER_SOURCE, FORWARD_MAX_SKEW_S, forwardedRequest, signForward, signedText } from "../src/capabilities/domains/edge-forward";
+import { EDGE_HEADERS, EDGE_SCRIPT, FORWARD_MAX_SKEW_S, forwardedRequest, signForward, signedText } from "../src/capabilities/domains/edge-forward";
+import { EDGE_WORKER_SOURCE } from "../src/capabilities/domains/edge-worker-source";
 import {
   CATCHALL_CHANGES_PER_DAY,
   catchallTick,

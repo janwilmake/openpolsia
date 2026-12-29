@@ -337,6 +337,19 @@ const busy = () => {
   return res;
 };
 
+/** The sandbox of an app object in a move's freeze: the app's own, but what
+ *  wakes an object without a call of its AppHost (a hibernated WebSocket's
+ *  message or close) finds it read-only too. A call says so itself
+ *  (modeFor); without one the runtime's mode is empty, which writes. Here,
+ *  not in the runtime: apps keep the one they were deployed with. */
+const MOVING_ID = ":moving";
+const MOVING_MODULE = "__openpolsia_moving.js";
+const movingJs = (main: string) => `import * as m from "./${main}";
+export * from "./${main}";
+for (const C of Object.values(m)) for (const k of ["webSocketMessage", "webSocketClose", "webSocketError"]) {
+  const f = C?.prototype?.[k];
+  if (f) C.prototype[k] = function (...a) { const s = this.__openpolsia; if (s && !s.mode) s.mode = "moving"; return f.apply(this, a); };
+}`;
 /** A write the runtime's guard refused because the object is frozen for a
  *  move (app-runtime.ts __guard, "moving") that the app didn't catch: its
  *  wrapper answers 500 with the error in EXC_HEADER. The visitor (or the
@@ -466,12 +479,6 @@ export class AppHost extends DurableObject<Env> {
   /** The freeze now waited for those (every request running began
    *  read-only): a renewal has none to wait for */
   private drained = false;
-  /** The running facet began in this freeze: nothing in it may write, its
-   *  alarm neither (alarmOpOf). One from before may still end what it does. */
-  private frozenFacet = false;
-  /** ... and an alarm was refused to it: maybe its constructor's, which hears
-   *  of no refusal. The first start that isn't frozen restarts it */
-  private alarmRefused = false;
   /** abortApp calls so far (a request it cut off while frozen: a 503) */
   private aborts = 0;
 
@@ -545,13 +552,13 @@ export class AppHost extends DurableObject<Env> {
    *  error, and the move stops: the object as it was before, writing
    *  again). Only for the incarnation asked (an object of a newer app of
    *  the same name is never frozen). rest: only if it is still at rest
-   *  under this mark (rested: false when not: nothing done). */
-  async freeze(incarnation: string, ms: number, rest?: string, drainMs = FREEZE_LIMITS.drainMs): Promise<{ ok: true; waitedMs: number; rested?: boolean } | { error: string }> {
+   *  under this mark (rested: false when not: nothing done). was: it was
+   *  frozen until now (a renewal that finds false came too late). */
+  async freeze(incarnation: string, ms: number, rest?: string, drainMs = FREEZE_LIMITS.drainMs): Promise<{ ok: true; waitedMs: number; rested?: boolean; was?: boolean } | { error: string }> {
     const row = [...this.host.storage.sql.exec("SELECT incarnation FROM host_identity WHERE id = 1")][0] as { incarnation: string } | undefined;
     if (row && row.incarnation !== incarnation) return { error: "This object belongs to another app of the same name." };
     if (rest && (this.restMark() !== rest || this.active || this.moves)) return { ok: true, waitedMs: 0, rested: false };
     const was = this.frozen() ? this.frozenUntil! : 0;
-    if (!was) this.frozenFacet = false;
     // A renewal of a freeze that waited already (or one from before this
     // instance began): every request running began read-only
     const settled = was > 0 && (this.drained || this.freezes === 0);
@@ -575,7 +582,7 @@ export class AppHost extends DurableObject<Env> {
       return { error: `The object is still busy with ${n} request${n === 1 ? "" : "s"} after ${drainMs / 1000} seconds.` };
     }
     this.drained = this.frozenUntil === until;
-    return { ok: true, waitedMs: Date.now() - start, ...(rest ? { rested: true } : {}) };
+    return { ok: true, waitedMs: Date.now() - start, was: was > 0, ...(rest ? { rested: true } : {}) };
   }
 
   /** The move is over (or stopped): writes work again. */
@@ -763,12 +770,9 @@ export class AppHost extends DurableObject<Env> {
     // In a move's freeze as any other write: refused, and the app hears it.
     // Kept silently, an alarm set after the copy would be lost, and the move's
     // last check found it as a write, over and over in an app whose visitors
-    // each set one. What began before the freeze still sets its own: the move
-    // reads the alarm after it
-    if (this.frozenFacet && this.frozen()) {
-      this.alarmRefused = true;
-      throw new Error(`This app ${MOVING_GUARD}. Try again in a moment.`);
-    }
+    // each set one. What began before the freeze (spec.moving isn't set) still
+    // sets its own: the move reads the alarm after it
+    if (s.moving && this.frozen()) throw new Error(`This app ${MOVING_GUARD}. Try again in a moment.`);
     if (op === "delete") {
       this.restOver();
       await this.host.storage.deleteAlarm();
@@ -852,8 +856,8 @@ export class AppHost extends DurableObject<Env> {
     if (out?.spent !== true) return;
     // keep: it holds WebSockets (a restart would close them)
     this.facetSpent = out.keep !== true;
-    // (begun in a move's freeze: it stored nothing, and its alarm stays as it is)
-    if (spec.cls !== QUEUE_CLASS || (this.frozenFacet && this.frozen())) return;
+    // (in a move's freeze its alarm stays as it is)
+    if (spec.cls !== QUEUE_CLASS || this.frozen()) return;
     try {
       const at = Date.now() + HOST_LIMITS.spentAlarmMs;
       const now = await this.host.storage.getAlarm();
@@ -997,7 +1001,12 @@ export class AppHost extends DurableObject<Env> {
     if (!facets) return new Response("App objects need Durable Object facets.", { status: 503 });
     // A KV namespace or D1 database: without the app's code
     const store = opts.code || opts.bare || opts.script ? null : storeSandbox(spec);
-    const loaderId = store ? store.id : spec.loaderId;
+    let loaderId = store ? store.id : spec.loaderId;
+    // In a move's freeze a class that knows it (movingJs), once the requests
+    // from before are done; after it the app's own again, when no other
+    // request runs in that one
+    const moving = (this.frozen() && !this.beforeFreeze) || (this.startedFrom === loaderId + MOVING_ID && (this.active > 1 || this.moves > 0));
+    if (moving) loaderId += MOVING_ID;
     let code: SandboxCode;
     try {
       code = opts.code || store?.code || (await this.code(spec));
@@ -1005,25 +1014,24 @@ export class AppHost extends DurableObject<Env> {
       console.error("app host: no code", spec.app, String(e).slice(0, 200));
       return page(503, "Temporarily unavailable", "This app can't be reached right now. Please try again in a moment.");
     }
-    const own = sandboxBindings(this.host.exports, !store && !!this.bindings.FILES, { companyId: spec.companyId, app: spec.app, env: spec.env, tier: spec.tier, region: spec.region ?? null }, objectsProps(spec));
+    const own = sandboxBindings(this.host.exports, !store && !!this.bindings.FILES, { companyId: spec.companyId, app: spec.app, env: spec.env, tier: spec.tier, region: spec.region ?? null }, { ...objectsProps(spec), moving });
     const bindings = store ? { files: own.files, gateway: null } : own;
-    const worker: AppWorker = this.bindings.LOADER.get(loaderId, () => (opts.bare ? withBindings(code, { files: {}, gateway: bindings.gateway }, spec) : withBindings(code, bindings, spec)));
+    const worker: AppWorker = this.bindings.LOADER.get(loaderId, () => {
+      const w = withBindings(code, opts.bare ? { files: {}, gateway: bindings.gateway } : bindings, spec);
+      return moving ? { ...w, mainModule: MOVING_MODULE, modules: { ...w.modules, [MOVING_MODULE]: { js: movingJs(w.mainModule) } } } : w;
+    });
     // A running facet keeps the class (and env) it started with: restart it
     // when the sandbox changed. While a script runs, other requests use its
     // sandbox, so they don't restart the facet under it.
     const busyScript = opts.script ? null : this.scriptRun;
     const useId = busyScript ? busyScript.id : loaderId;
     const useWorker = busyScript ? busyScript.worker : worker;
-    // (or refused an alarm in a freeze that is over; not under other requests)
-    const again = this.alarmRefused && !this.frozen() && this.active < 2 && !this.moves;
-    if (again || this.startedFrom !== useId) {
+    if (this.startedFrom !== null && this.startedFrom !== useId) {
       try {
-        if (this.startedFrom !== null) facets.abort("obj", new Error("This app's code or settings changed."));
+        facets.abort("obj", new Error("This app's code or settings changed."));
       } catch (e) {
         console.error("app host: abort failed", String(e).slice(0, 200));
       }
-      this.frozenFacet = this.frozen();
-      this.alarmRefused = false;
     }
     this.startedFrom = useId;
     if (opts.script) {
@@ -1064,6 +1072,12 @@ export class AppHost extends DurableObject<Env> {
     // Without a saved card: no WebSockets (hibernated ones keep the object
     // running between requests)
     if (spec.tier !== "paid" && isWebSocketRequest(request)) return new Response(FREE_REFUSED.websockets, { status: 403, headers: { "content-type": "text/plain;charset=utf-8" } });
+    // A move's freeze closed the sockets there were, and takes no new one: it
+    // could wake the object, or outlive the freeze in the class for it
+    if (isWebSocketRequest(request)) {
+      if (this.frozen()) return moving(spec.capture);
+      if (this.startedFrom?.endsWith(MOVING_ID)) this.stopFacet("This app can be written again.");
+    }
     this.inFlight++;
     try {
       // An object besides App "main" without the card gate (after it was lost):

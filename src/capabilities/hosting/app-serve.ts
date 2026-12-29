@@ -513,6 +513,8 @@ export function hostName(h: Pick<HostRef, "companyId" | "key" | "env">, cls: str
  *  or the op RPC): which object it is, which sandbox to run and the plan.
  *  Only OpenPolsia's code holds the APP_HOST binding. */
 export interface HostSpec extends HostRef, SandboxCpu {
+  /** From a sandbox made in a move's freeze (AppHost.start): its alarms are refused */
+  moving?: boolean;
   cls: string;
   name: string;
   versionId: string;

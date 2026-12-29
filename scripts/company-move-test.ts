@@ -3173,9 +3173,8 @@ await smallJobTest("a move that is cancelled in the freeze: alarms are as they w
 
 /** A small job stopped at its last check, then with n more objects that are
  *  only rows and answers of the steps (their AppHosts would take minutes to
- *  make). slip: the names one check finds written, once each; calls: what
- *  the old company was asked, per object */
-async function manyAtFinal(w: ReturnType<typeof world>, n: number, slip: string[]) {
+ *  make); calls: what the old company was asked, per object */
+async function manyAtFinal(w: ReturnType<typeof world>, n: number) {
   // (one thing per step, so the test stops between any two; as fast as it is while many are left)
   MOVE_JOB_LIMITS.stepCalls = 1;
   assert.equal((await w.move({ name: "big" })).body.started, true);
@@ -3190,17 +3189,16 @@ async function manyAtFinal(w: ReturnType<typeof world>, n: number, slip: string[
   const exec = own.exec.bind(own);
   own.exec = (q: string, ...a: any[]) => {
     const state = a.find((x) => typeof x === "string" && x.startsWith('{"phase"'));
-    if (/^UPDATE app_move_job SET/.test(q) && state && calls.stop.includes(JSON.parse(state).phase)) MOVE_JOB_LIMITS.stepCalls = 0;
+    if (state && q.startsWith("UPDATE app_move_job SET") && calls.stop.includes(JSON.parse(state).phase)) MOVE_JOB_LIMITS.stepCalls = 0;
     return exec(q, ...a);
   };
   const fake = (name: string) => name.startsWith("v");
-  const left = new Set(slip);
   w.stubs.set("outObject", async (id, a) => {
     if (a.op === "written") calls.written.push(a.object.name);
     if (!fake(a.object.name)) return realStep(w, id, "outObject", a);
     if (a.op === "alarm") return JSON.stringify({ alarm: null });
     assert.equal(a.op, "written");
-    return JSON.stringify({ written: left.delete(a.object.name), why: "test" });
+    return JSON.stringify({ written: false });
   });
   w.stubs.set("outFreezeSome", async (id, a) => {
     calls.steps++;
@@ -3221,50 +3219,21 @@ const until = async (w: ReturnType<typeof world>, calls: { stop: string[]; writt
   const { phases } = await runJob(w, { stop: (phase) => !(first && !(first = false)) && stop.includes(phase) });
   return phases;
 };
-/** The copy again of what a check found isn't what these tests are about */
-const copied = (w: ReturnType<typeof world>) => w.companies.c1.sql.exec("UPDATE app_move_job_object SET status = 'ok' WHERE status = 'dirty'");
-const inFinal = (w: ReturnType<typeof world>) => {
-  const s = JSON.parse(jobRow(w).state);
-  w.companies.c1.sql.exec("UPDATE app_move_job SET state = ?", JSON.stringify({ ...s, phase: "final", scan: 0 }));
-};
-
-await smallJobTest("the last check of 7,700 objects: it renews the freeze of each one it asks; the few it found changed are checked again alone, once", async (w) => {
+await smallJobTest("the last check of 7,700 objects: it renews the freeze of each one it asks, so no renewal of all of them comes after it", async (w) => {
   const n = 7_700;
-  const calls = await manyAtFinal(w, n, ["v5", "v4000", "v7699"]);
-  inFinal(w);
-  const stop = ["verify", "switch"];
+  const calls = await manyAtFinal(w, n);
+  w.companies.c1.sql.exec("UPDATE app_move_job SET state = ?", JSON.stringify({ ...jobState(w), scan: 0 }));
+  assert.deepEqual(await until(w, calls, ["switch"]), ["final", "switch"]);
   const all = n + 5;
-  assert.deepEqual(await until(w, calls, stop), ["final", "verify"]);
   assert.equal(calls.written.length, all);
   assert.equal(new Set(calls.renewed).size, all, "each renewed as it was asked");
   assert.equal(calls.renewed.length, all, "once");
-  const s = JSON.parse(jobRow(w).state);
-  assert.equal(s.redo.length, 3);
-  assert.ok(s.frozenUntil > Date.now() + MOVE_JOB_LIMITS.renewMs, "no renewal due");
-  copied(w);
-  inFinal(w);
-  assert.deepEqual(await until(w, calls, stop), ["final", "switch"]);
-  assert.deepEqual(calls.written.sort(), ["v4000", "v5", "v7699"], "only those");
-  assert.deepEqual(calls.renewed.sort(), ["v4000", "v5", "v7699"]);
-  const end = JSON.parse(jobRow(w).state);
-  assert.ok(end.fullAt <= end.finalAt && end.redo === null);
-});
-
-await smallJobTest("what the last check found is checked alone only for finalRedoMs after all of them were: then all again", async (w) => {
-  const calls = await manyAtFinal(w, 50, ["v5"]);
-  const stop = ["verify", "switch"];
-  await until(w, calls, stop);
-  copied(w);
-  inFinal(w);
-  const s = JSON.parse(jobRow(w).state);
-  w.companies.c1.sql.exec("UPDATE app_move_job SET state = ?", JSON.stringify({ ...s, fullAt: Date.now() - MOVE_JOB_LIMITS.finalRedoMs - 1 }));
-  assert.deepEqual(await until(w, calls, stop), ["final", "switch"]);
-  assert.equal(new Set(calls.written).size, 55);
+  assert.ok(JSON.parse(jobRow(w).state).frozenUntil > Date.now() + MOVE_JOB_LIMITS.renewMs, "no renewal due");
 });
 
 await smallJobTest("a renewal of 7,700 objects' freeze: one short call each, 50 at once; those the last check renewed already aren't asked", async (w) => {
   const n = 7_700;
-  const calls = await manyAtFinal(w, n, []);
+  const calls = await manyAtFinal(w, n);
   const sql = w.companies.c1.sql;
   const now = Date.now();
   // Most of the freeze has passed; the last check has asked (and renewed) the first 7,000
@@ -3277,8 +3246,66 @@ await smallJobTest("a renewal of 7,700 objects' freeze: one short call each, 50 
   assert.ok(JSON.parse(jobRow(w).state).frozenUntil >= now + MOVE_JOB_LIMITS.renewOverMs, "until the first of them ends");
 });
 
+for (const opened of ["before the freeze", "in the freeze"])
+  await smallJobTest(`a WebSocket opened ${opened} whose message wakes its object without its AppHost, after the object's own last check and while another is copied again: it can't write there, and nothing is lost`, async (w) => {
+    MOVE_JOB_LIMITS.stepCalls = 1;
+    const wake = async () => {
+      // What Cloudflare does: a new instance of the class the facet has, and only the message
+      const { host } = hostOf(w, "Item", "i1");
+      const { startedFrom } = host;
+      host.host.facets.abort("obj");
+      const inst = await facetOf(w, "c1", "i1");
+      inst.__openpolsia.mode = "";
+      return { startedFrom, write: await inst.webSocketMessage({ close() {} }, "late").then(() => "written", (e: Error) => e.message) };
+    };
+    const socket = () => w.companies.c1.apps.serve("big", "production", new Request("https://big--c1.openpolsia.app/ws?k=1", { headers: { Upgrade: "websocket" } }));
+    assert.equal((await w.move({ name: "big" })).body.started, true);
+    let slipped = false;
+    let woke: any = null;
+    w.stubs.set("outObject", async (id, a) => {
+      if (a.op === "written" && a.object.name === "i3" && !slipped && jobState(w).phase === "final") {
+        slipped = true;
+        return JSON.stringify({ written: true, why: "test" });
+      }
+      return realStep(w, id, "outObject", a);
+    });
+    w.stubs.set("outFreezeSome", async (id, a) => {
+      const r = await realStep(w, id, "outFreezeSome", a);
+      if (opened === "in the freeze" && !a.renew && a.objects.length) assert.equal((await socket()).response.status, 503, "no new socket");
+      return r;
+    });
+    const { job } = await runJob(w, {
+      between: async (phase) => {
+        if (slipped && !woke && phase === "verify") woke = await wake();
+      }
+    });
+    assert.ok(woke, "it woke");
+    assert.match(woke.startedFrom, /:moving$/);
+    assert.match(woke.write, /its data is read-only/);
+    assert.equal(job.status, "done", job.last_error);
+    assert.deepEqual((await w.req("c2", "big", "/all?n=4")).json.items, [["v0"], ["v1"], ["v2"], ["v3"]]);
+  });
+
+await smallJobTest("a renewal that arrives just after an object's freeze ended by its own clock says so: frozen from the start again, and what was written in between goes along", async (w) => {
+  MOVE_JOB_LIMITS.stepCalls = 1;
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  await runJob(w, { stop: (phase) => phase === "final" });
+  const sql = w.companies.c1.sql;
+  const { host } = hostOf(w, "Item", "i1");
+  host.host.storage.sql.exec("DELETE FROM host_freeze");
+  host.frozenUntil = null;
+  const at = Date.now() + 9_000_000;
+  assert.deepEqual((await w.req("c1", "big", `/visit?k=1&at=${at}`)).json, { ok: true });
+  sql.exec("UPDATE app_move_job_object SET until = 0");
+  sql.exec("UPDATE app_move_job SET state = ?", JSON.stringify({ ...jobState(w), phase: "freeze", frozenUntil: Date.now() + 2000, freezing: { rid: 0, started: Date.now(), renewal: true, back: "switch", held: true } }));
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.deepEqual((await w.req("c2", "big", "/all?n=2")).json.items, [["v0"], ["v1", "visit"]]);
+  assert.deepEqual((await w.req("c2", "big", "/due?k=1")).json, { at });
+});
+
 await smallJobTest("a renewal that comes too late (the freeze ended half-way) is a freeze from the start: each object restarted, all checked again", async (w) => {
-  const calls = await manyAtFinal(w, 0, []);
+  const calls = await manyAtFinal(w, 0);
   const sql = w.companies.c1.sql;
   const now = Date.now();
   const s = JSON.parse(jobRow(w).state);
