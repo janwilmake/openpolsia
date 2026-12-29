@@ -19,12 +19,14 @@ const ask = async <T>(env: Env, company: string, step: string, names?: string[])
   (companyDo(env, company) as unknown as { reposToEu(company: string, step: string, names?: string[]): Promise<T> }).reposToEu(company, step, names);
 
 export interface EuReposReport {
-  /** Nothing but old copies is outside the EU, and every company answered */
+  /** Nothing but old copies is outside the EU, no link reads those any more, and every company answered */
   ready: boolean;
   /** Repos to transfer */
   repos: { company: string; repo: string; trash: boolean; storage: string }[];
-  /** Transferred: the old copies, to delete after the trash's days on Jan's yes */
-  old: { company: string; copy: string; movedAt: string }[];
+  /** Transferred: the old copies, to delete after the trash's days on Jan's
+   *  yes. linksUntil: a private clone link from before may still read it until
+   *  then (another transfer of the company tries to stop them) */
+  old: { company: string; copy: string; movedAt: string; linksUntil: string | null }[];
   /** In the namespace, but no repo, trash entry or old copy of its company */
   unknown: string[];
   /** Named after a company that isn't there any more: its region can't be told */
@@ -70,12 +72,12 @@ export async function euReposReport(env: Env, state: (company: string) => Promis
       continue;
     }
     out.repos.push(...s.repos.map((r) => ({ company, repo: r.name, trash: !!r.trashId, storage: r.artifact_name })));
-    out.old.push(...s.old.filter((o) => there.includes(o.artifact_name)).map((o) => ({ company, copy: o.artifact_name, movedAt: o.moved_at })));
+    out.old.push(...s.old.filter((o) => there.includes(o.artifact_name)).map((o) => ({ company, copy: o.artifact_name, movedAt: o.moved_at, linksUntil: o.links_until })));
     const known = new Set([...s.repos, ...s.old].map((r) => r.artifact_name));
     out.unknown.push(...there.filter((n) => !known.has(n)));
     out.strayInEu.push(...(euOf.get(company) ?? []).filter((n) => !s.eu.includes(n)));
   }
-  out.ready = !out.repos.length && !out.unknown.length && !out.failed.length;
+  out.ready = !out.repos.length && !out.unknown.length && !out.failed.length && !out.old.some((o) => o.linksUntil);
   return out;
 }
 

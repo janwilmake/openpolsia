@@ -31,7 +31,8 @@
 #       how many domains, payments and other people it has; check: reads each of them, or
 #       one company's, and says what a transfer would do or why it can't,
 #       changes nothing in a repo; transfer: move them all, or one company's
-#       (can run again: one that waits says until when); delete-old: the old
+#       (can run again: one that waits says until when; it also stops old clone
+#       links that still work); delete-old: the old
 #       copies in the file ("<company id> <copy>" per line), for good, on Jan's yes to that list
 #   scripts/opadmin.sh runtimes
 #       app versions per runtime in all companies (moves those on insecure or
@@ -157,7 +158,7 @@ case "${1:-}" in
     report() { api GET /admin/api/repos-eu; }
     show() {
       echo "$1" | jq -e 'has("ready")' >/dev/null 2>&1 || { echo "Error: $1" >&2; exit 1; }
-      echo "$1" | jq -r '(.repos[] | "to move: \(.company) \(.repo)\(if .trash then " (in the trash)" else "" end)"), (.unknown[] | "UNKNOWN, look at it: \(.)"), (.noCompany[] | "company gone: \(.)"), (.failed[] | "NOT REACHED: \(.company) \(.error)"), (.strayInEu[] | "IN THE EU, NO COMPANY HAS IT: \(.)"), (.old[] | "old copy: \(.company) \(.copy)  moved \(.movedAt)"), (if .ready then "Ready: no repo of an EU company is outside the EU; old copies: \(.old | length)" else "Not ready" end)'
+      echo "$1" | jq -r '(.repos[] | "to move: \(.company) \(.repo)\(if .trash then " (in the trash)" else "" end)"), (.unknown[] | "UNKNOWN, look at it: \(.)"), (.noCompany[] | "company gone: \(.)"), (.failed[] | "NOT REACHED: \(.company) \(.error)"), (.strayInEu[] | "IN THE EU, NO COMPANY HAS IT: \(.)"), (.old[] | "old copy: \(.company) \(.copy)  moved \(.movedAt)" + (if .linksUntil then "; OLD CLONE LINKS MAY STILL READ IT until \(.linksUntil): transfer again" else "" end)), (if .ready then "Ready: no repo of an EU company is outside the EU; old copies: \(.old | length), no link reads them" else "Not ready" end)'
     }
     case "${2:-}" in
       "") show "$(report)" ;;
@@ -172,11 +173,11 @@ case "${1:-}" in
       transfer)
         r=$(report)
         echo "$r" | jq -e 'has("ready")' >/dev/null 2>&1 || { echo "Error: $r" >&2; exit 1; }
-        for company in $(echo "$r" | jq -r --arg c "${3:-}" '[.repos[].company] | unique[] | select($c == "" or . == $c)'); do
+        for company in $(echo "$r" | jq -r --arg c "${3:-}" '[.repos[].company, (.old[] | select(.linksUntil) | .company)] | unique[] | select($c == "" or . == $c)'); do
           while :; do
             out=$(api POST /admin/api/repos-eu "$(jq -cn --arg c "$company" '{company: $c, do: "transfer"}')")
             echo "$out" | jq -e .done >/dev/null 2>&1 || { echo "$company: $out" >&2; break; }
-            echo "$out" | jq -r --arg c "$company" '.done[] | "\($c) " + (if .moved then "moved \(.moved): \(.branches) branches, \(.tags) tags, \(.objects) objects, all the same; pushes: \(.pushes)" elif .waits then "WAITS \(.waits): \(.why)" else "NOT MOVED \(.failed): \(.why)" end)'
+            echo "$out" | jq -r --arg c "$company" '.done[] | "\($c) " + (if .moved then "moved \(.moved): \(.branches) branches, \(.tags) tags, \(.objects) objects, all the same; pushes: \(.pushes)" + (if .linksUntil then "; OLD CLONE LINKS MAY STILL WORK until \(.linksUntil)" else "" end) elif .waits then "WAITS \(.waits): \(.why)" else "NOT MOVED \(.failed): \(.why)" end)'
             # (one moves per call; none did: nothing more to do now)
             echo "$out" | jq -e '.left > 0 and any(.done[]; .moved)' >/dev/null || break
           done
