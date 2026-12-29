@@ -36,13 +36,13 @@ export const CUSTOMER_DATA_HINT = "This company's data then goes only to provide
 /** The sentence a person ticks, per company (Jan's words) */
 export const attestText = (companyName: string): string =>
   `The AI account I use here (e.g. Claude Team, ChatGPT Enterprise) is covered by a data processing agreement with ${companyName}.`;
-/** Next to the box: what the tick is, plainly */
 /** ... and what a company's owner confirms once for everyone who comes in by
  *  its Claude organisation (auto-connect): their word about the team's
  *  accounts, so it doesn't speak as the person whose connection it is */
 export const orgAttestText = (companyName: string, domain: string): string =>
   `The Claude accounts of everyone who joins through our organisation at ${domain} are covered by a data processing agreement with ${companyName}.`;
 
+/** Next to the box: what the tick is, plainly */
 export const ATTEST_NOTE = "We can't check which plan your AI account is on: this is your word. It is recorded with your name, the time and the app, and the company's admins see it.";
 
 export const ATTEST_PATH = "/attest";
@@ -69,23 +69,40 @@ export async function customerDataSince(db: D1Database, companyId: string): Prom
 
 /** Forwarding of its email waits for the owner's yes (migration 0220): the
  *  switch was on when Resend got its DPA, so forwarding didn't start by itself.
+ *  A yes each: to the owner's own mailbox, and by rule to other addresses.
  *  Only while the switch is on. Before the migration: waits. Throws when it can't be read. */
-export async function forwardWaits(db: D1Database, companyId: string): Promise<boolean> {
-  const read = (col: string) =>
-    retryRead(() => db.prepare(`SELECT customer_data_at AS on_at, ${col} AS waits FROM "company" WHERE id = ?`).bind(companyId).first<{ on_at: string | null; waits: string | null }>(), `forward_waits:${companyId}`);
+export async function forwardWaits(db: D1Database, companyId: string): Promise<{ owner: boolean; rules: boolean; on: boolean }> {
+  const read = (cols: string) =>
+    retryRead(() => db.prepare(`SELECT customer_data_at AS on_at, ${cols} FROM "company" WHERE id = ?`).bind(companyId).first<{ on_at: string | null; o: string | null; r: string | null }>(), `forward_waits:${companyId}`);
   try {
-    const r = await read("forward_waits_at").catch((e) => {
-      if (isMissing(e)) return read("customer_data_at");
+    const r = await read("forward_waits_at AS o, forward_rules_wait_at AS r").catch((e) => {
+      if (isMissing(e)) return read("customer_data_at AS o, customer_data_at AS r");
       throw e;
     });
-    return !!r?.on_at && !!r.waits;
+    const on = !!r?.on_at;
+    return { on, owner: on && !!r!.o, rules: on && !!r!.r };
   } catch (e) {
-    if (isMissing(e)) return false;
+    if (isMissing(e)) return { on: false, owner: false, rules: false };
     throw new SwitchUnreadable();
   }
 }
-/** On the card and in the MCP answer, while it waits */
-export const FORWARD_WAITS_OFF = "Forwarding its email, to the owner and to other addresses, until the owner turns on \"Forward to\" under Addresses";
+/** On the card and in the MCP answer, while they wait (the rules: when there are any) */
+export const FORWARD_WAITS_OFF = "Forwarding its email to the owner, until the owner turns it on under Addresses";
+export const FORWARD_RULES_WAIT_OFF = "Forwarding its email to other addresses by its rules, until the owner turns it on under Addresses";
+export const forwardOff = async (db: D1Database, companyId: string): Promise<string[]> => {
+  const w = await forwardWaits(db, companyId).catch(() => null);
+  const rules =
+    w?.rules &&
+    (await db
+      .prepare(`SELECT 1 AS x FROM mail_route WHERE company_id = ?1 AND action = 'forward' UNION ALL SELECT 1 FROM mail_domain WHERE company_id = ?1 AND catch_all = 'forward' LIMIT 1`)
+      .bind(companyId)
+      .first()
+      .catch(() => null));
+  return [...(w?.owner ? [FORWARD_WAITS_OFF] : []), ...(rules ? [FORWARD_RULES_WAIT_OFF] : [])];
+};
+
+/** What the owner saw when they said yes to "Forward by rule" (mail-routes.ts): each rule and where it goes, as the page posts it back */
+export const rulesSeen = (rules: { address: string; to: string }[]): string => JSON.stringify(rules.map((r) => [r.address, r.to]));
 
 /** Turn the switch on or off (the caller checked: the owner or an admin).
  *  Turning it on again starts a new time: earlier ticks no longer count.
@@ -210,5 +227,5 @@ export async function customerDataCard(env: Pick<Env, "DB"> & Partial<Env>, comp
     if (isMissing(e)) return null;
     throw e;
   }
-  return { on: !!since, since, off: [...switchedOff(env, now), ...((await forwardWaits(db, companyId).catch(() => false)) ? [FORWARD_WAITS_OFF] : [])], attested: since ? await attestations(db, companyId, now) : [] };
+  return { on: !!since, since, off: [...switchedOff(env, now), ...(await forwardOff(db, companyId))], attested: since ? await attestations(db, companyId, now) : [] };
 }

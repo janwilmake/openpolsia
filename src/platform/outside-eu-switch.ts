@@ -15,7 +15,7 @@ import { companyDo } from "./company-region";
 import { companyWithRole } from "./members";
 import { OUTSIDE_EU_ACTION, OUTSIDE_EU_PATH, forgetOutsideEu, noBlockColumn, outsideEuCardPath, outsideEuState } from "./outside-eu";
 import { STEPUP_CLEAR, forOutsideEu, useStepup, verifyHref } from "./stepup";
-import { liveNumbers, phoneAccount, resumeForEu, suspendPhone } from "../capabilities/phone/phone";
+import { liveNumbers, pausedByOldRule, phoneAccount, resumeForEu, suspendPhone } from "../capabilities/phone/phone";
 import { rtkClient } from "../capabilities/meet/meet";
 import { switchOffCaptions } from "../capabilities/meet/meet-events";
 
@@ -83,7 +83,7 @@ export interface OutsideEuStops {
   /** Its live apps that use AI models, and those with video calls */
   ai: string[];
   meet: string[];
-  /** Of ai: those with an AI maker's own key too (a secret by its name), which goes on */
+  /** Of ai: those with an AI maker's own key too (a secret that is set, by its name), which goes on */
   own: string[];
 }
 /** null: not known just now (the card says so) */
@@ -100,6 +100,10 @@ export async function outsideEuStops(env: Env, companyId: string): Promise<Outsi
     return null;
   }
 }
+
+/** Its phone is still paused by the rule before the block, whose "Allow" said
+ *  it would start again: the card says how it does now. Not read: not said. */
+export const phoneStillOff = (env: Env, companyId: string): Promise<boolean> => phoneAccount(env.DB, companyId).then(pausedByOldRule, () => false);
 
 /** The old address: a company's card, whoever asks (that page checks who may
  *  see it); null: not ours. */

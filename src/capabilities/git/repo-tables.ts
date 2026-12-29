@@ -17,7 +17,8 @@ export const REPO_TABLE_SQL = `CREATE TABLE IF NOT EXISTS repo (
   docs_commit TEXT,
   push_until INTEGER,
   exec TEXT,
-  source_app TEXT
+  source_app TEXT,
+  links_until INTEGER
 )`;
 /** Columns added after the table first shipped: [table, column, definition]
  *  for the DO's "add missing columns" step (company-do.ts).
@@ -34,14 +35,18 @@ export const REPO_TABLE_SQL = `CREATE TABLE IF NOT EXISTS repo (
  *  exec: the last commit's executable files (JSON list), kept executable
  *  by commitFolder (a document has no mode).
  *  source_app: the repo is that app's live source ("source": "public",
- *  app-provenance.ts): one commit per live version, made by the platform only. */
+ *  app-provenance.ts): one commit per live version, made by the platform only.
+ *  links_until: when every push link made so far has ended (ms), also ones
+ *  Artifacts doesn't list; NULL until a transfer to the EU asked (repos.ts
+ *  pushesMayRun). Goes with transferToEu. */
 export const REPO_COLUMN_MIGRATIONS: [string, string, string][] = [
   ["repo", "public", "INTEGER NOT NULL DEFAULT 0"],
   ["repo", "branch", "TEXT NOT NULL DEFAULT 'main'"],
   ["repo", "docs_commit", "TEXT"],
   ["repo", "push_until", "INTEGER"],
   ["repo", "exec", "TEXT"],
-  ["repo", "source_app", "TEXT"]
+  ["repo", "source_app", "TEXT"],
+  ["repo", "links_until", "INTEGER"]
 ];
 
 /** The clone proxy's read tokens (public repos, see gitReadCredentials): the

@@ -79,8 +79,19 @@ export async function euReposReport(env: Env, state: (company: string) => Promis
   return out;
 }
 
-/** unseen: the storage names of repos whose links that Artifacts doesn't list are known to have ended */
-export const transferNextOf = (env: Env, company: string, unseen: string[] = []) => ask<{ done: ToEu[]; left: number }>(env, company, "transfer", unseen);
+/** What scripts/prove-eu-repos.sh asks before it touches a company: a
+ *  throwaway has no domain, no payments and nobody else in it */
+export async function companyFacts(env: Env, company: string): Promise<{ name: string; region: string | null; domains: number; payments: number; people: number } | null> {
+  const n = (...from: string[]) => from.map((f) => `(SELECT COUNT(*) FROM ${f} AND company_id = c.id)`).join(" + ");
+  return env.DB.prepare(
+    `SELECT c.name, c.region, ${n("custom_domain WHERE 1", "domain_alias WHERE 1", "domain_registration WHERE 1", "mail_domain WHERE 1")} AS domains,
+      ${n("stripe_account WHERE mode = 'live'", "stripe_shared_company WHERE 1")} AS payments, ${n("company_member WHERE 1", "company_invite WHERE 1")} AS people
+     FROM "company" c WHERE c.id = ?`
+  )
+    .bind(company)
+    .first();
+}
+export const transferNextOf = (env: Env, company: string) => ask<{ done: ToEu[]; left: number }>(env, company, "transfer");
 /** Reads one repo and says what a transfer would do; null: it isn't there to transfer */
 export const checkOf = (env: Env, company: string, storage: string) => ask<EuCheck | null>(env, company, "check", [storage]);
 export const deleteOldCopiesOf = (env: Env, company: string, copies: string[]) => ask<{ deleted: string[]; kept: { name: string; why: string }[] }>(env, company, "delete-old", copies);

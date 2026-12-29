@@ -25,14 +25,14 @@
 #
 #   scripts/opadmin.sh logs <company> <app> [production|preview] [--limit <n>] [--json]
 #       an app's last log lines (console, exceptions, requests)
-#   scripts/opadmin.sh repos-eu [check | transfer [<company id> [<storage>]] | delete-old <file>]
+#   scripts/opadmin.sh repos-eu [about <company id> | check [<company id>] | transfer [<company id>] | delete-old <file>]
 #       EU companies' Git repos outside the EU (research/eu-region.md, "Git
-#       repos"): what is left, reads only; check: reads each of them and says
-#       what a transfer would do or why it can't, changes nothing; transfer:
-#       move them all, or one company's (can run again); with <storage>, that
-#       repo goes although not all its links are in Artifacts' list: only a
-#       day or more after its last push link (check says when); delete-old: the old copies in the file
-#       ("<company id> <copy>" per line), for good, on Jan's yes to that list
+#       repos"): what is left, reads only; about: that company's name and region, and
+#       how many domains, payments and other people it has; check: reads each of them, or
+#       one company's, and says what a transfer would do or why it can't,
+#       changes nothing in a repo; transfer: move them all, or one company's
+#       (can run again: one that waits says until when); delete-old: the old
+#       copies in the file ("<company id> <copy>" per line), for good, on Jan's yes to that list
 #   scripts/opadmin.sh runtimes
 #       app versions per runtime in all companies (moves those on insecure or
 #       retired runtimes first); a kept runtime with 0 can be retired
@@ -161,19 +161,20 @@ case "${1:-}" in
     }
     case "${2:-}" in
       "") show "$(report)" ;;
+      about) api GET "/admin/api/repos-eu?company=$(enc "${3:?company id}")" ;;
       check)
         r=$(report)
         echo "$r" | jq -e 'has("ready")' >/dev/null 2>&1 || { echo "Error: $r" >&2; exit 1; }
-        echo "$r" | jq -r '.repos[] | "\(.company) \(.storage)"' | while read -r company storage; do
+        echo "$r" | jq -r --arg c "${3:-}" '.repos[] | select($c == "" or .company == $c) | "\(.company) \(.storage)"' | while read -r company storage; do
           out=$(api POST /admin/api/repos-eu "$(jq -cn --arg c "$company" --arg s "$storage" '{company: $c, do: "check", storage: $s}')" </dev/null)
-          echo "$out" | jq -r --arg s "$storage" 'if .cant then "CAN\u0027T MOVE \($s): \(.cant)" elif .repo then "\($s): \(.branches) branches, \(.tags) tags, \(.objects) objects, \((.bytes / 1048576 * 10 | round) / 10) MB, pushes: \(.pushes)" + (if .branches + .tags == 0 then "; EMPTY: no branch or tag, only the old copy keeps what it once had" else "" end) + (if .waits then "; WAITS: \(.waits); last push link ends: \(.lastPushLink // "none known")" else "" end) else "\($s): \(.error // "not there any more")" end' 2>/dev/null || echo "$storage: NOT CHECKED: $out"
+          echo "$out" | jq -r --arg s "$storage" 'if .cant then "CAN\u0027T MOVE \($s): \(.cant)" elif .repo then "\($s): \(.branches) branches, \(.tags) tags, \(.objects) objects, \((.bytes / 1048576 * 10 | round) / 10) MB, pushes: \(.pushes)" + (if .branches + .tags == 0 then "; EMPTY: no branch or tag, only the old copy keeps what it once had" else "" end) + (if .waits then "; WAITS: \(.waits)" else "" end) else "\($s): \(.error // "not there any more")" end' 2>/dev/null || echo "$storage: NOT CHECKED: $out"
         done ;;
       transfer)
         r=$(report)
         echo "$r" | jq -e 'has("ready")' >/dev/null 2>&1 || { echo "Error: $r" >&2; exit 1; }
         for company in $(echo "$r" | jq -r --arg c "${3:-}" '[.repos[].company] | unique[] | select($c == "" or . == $c)'); do
           while :; do
-            out=$(api POST /admin/api/repos-eu "$(jq -cn --arg c "$company" --arg s "${4:-}" '{company: $c, do: "transfer", unseen: (if $s == "" then [] else [$s] end)}')")
+            out=$(api POST /admin/api/repos-eu "$(jq -cn --arg c "$company" '{company: $c, do: "transfer"}')")
             echo "$out" | jq -e .done >/dev/null 2>&1 || { echo "$company: $out" >&2; break; }
             echo "$out" | jq -r --arg c "$company" '.done[] | "\($c) " + (if .moved then "moved \(.moved): \(.branches) branches, \(.tags) tags, \(.objects) objects, all the same; pushes: \(.pushes)" elif .waits then "WAITS \(.waits): \(.why)" else "NOT MOVED \(.failed): \(.why)" end)'
             # (one moves per call; none did: nothing more to do now)
@@ -188,7 +189,7 @@ case "${1:-}" in
           api POST /admin/api/repos-eu "$(jq -cn --arg c "$company" --arg n "$copy" '{company: $c, do: "delete-old", copies: [$n]}')" </dev/null
           echo
         done < "$3" ;;
-      *) echo "Usage: $0 repos-eu [check | transfer [<company id> [<storage>]] | delete-old <file>]" >&2; exit 1 ;;
+      *) echo "Usage: $0 repos-eu [about <company id> | check [<company id>] | transfer [<company id>] | delete-old <file>]" >&2; exit 1 ;;
     esac ;;
   file-totals)
     what="${2:-}"

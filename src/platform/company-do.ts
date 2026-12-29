@@ -475,7 +475,7 @@ export class CompanyDO extends DurableObject<Env> {
     const l = await late();
     const ctx = await this.ownRepoCtx(companyId);
     if (step === "check") return l.checkToEu(ctx, String(names[0]));
-    if (step === "transfer") return l.transferToEu(ctx, names.map(String));
+    if (step === "transfer") return l.transferToEu(ctx);
     if (step === "delete-old") return l.deleteOldCopies(ctx, names.map(String));
     return l.outsideState(ctx);
   }

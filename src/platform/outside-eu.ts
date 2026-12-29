@@ -121,6 +121,24 @@ export const outsideEuLink = (s: Pick<OutsideEuState, "brand">, companyId: strin
 export const outsideEuRefusalText = (s: Pick<OutsideEuState, "name" | "brand">, companyId: string, service: OutsideEuService): string =>
   `Not done: the owner of ${s.name} blocks AI and phone services outside the EU (${OUTSIDE_EU_NAMES[service]}). Don't do it another way through a service outside the EU. Only the owner turns the block off, signed in, with their passkey: ${outsideEuLink(s, companyId)}`;
 
+/** An app, its payments or the phone out of a company whose owner blocks AI
+ *  and phone outside the EU, into one that doesn't: they would work there.
+ *  Only the owner decides it, on the company page: no argument of a call can
+ *  say yes. Asked before a move begins, when a stopped one goes on, and just
+ *  before it switches (mcp-move.ts, app-move-job.ts). null: it may move.
+ *  Throws OutsideEuUnreadable. fresh: not from the cache. */
+export async function blockLeft(db: D1Database, from: { id: string; name: string }, to: { id: string; name: string }, fresh = false): Promise<string | null> {
+  if (from.id === to.id) return null;
+  if (fresh) for (const c of [from, to]) forgetOutsideEu(c.id);
+  const [a, b] = await Promise.all([outsideEuState(db, from.id), outsideEuState(db, to.id)]);
+  if (!a.blocked || b.blocked) return null;
+  const lift = `turns the block off in ${from.name}, with their passkey: ${outsideEuLink(a, from.id)}`;
+  return (
+    `Not moved: the owner blocks AI and phone services outside the EU in ${from.name}, not in ${to.name}, so the app could use them there. Only the owner decides this, signed in. ` +
+    (b.eu ? `They turn the same block on in ${to.name} (they can turn it off there after the move, with their passkey): ${outsideEuLink(b, to.id)}. Or the owner ${lift}` : `${to.name} isn't an EU company and has no such block, so the owner first ${lift}`)
+  );
+}
+
 /** A refusal of outsideEuRefusal (not its "try again"); app-ai.ts knows it by the link's end */
 export const isOutsideEuRefusal = (text: string): boolean => text.startsWith("Not done: ") && text.includes(`#${OUTSIDE_EU_CARD}`);
 

@@ -1492,7 +1492,7 @@ const APP_DB_MOVE_COLUMNS: [string, string][] = [
   ["retired_deleted_at", "TEXT"]
 ];
 
-/** appsWithModels: its live apps with AI models or video calls, and the secret names each app lists */
+/** appsWithModels: its live apps with AI models or video calls, and the names of the secrets each app gets */
 export interface AppsWithModels {
   ai: string[];
   meet: string[];
@@ -6935,11 +6935,13 @@ export class CompanyApps {
   }
 
   /** The live apps that use AI models and those with video calls: what a
-   *  block of AI outside the EU stops (outside-eu-switch.ts). secrets:
-   *  the names each app lists. */
-  appsWithModels(): AppsWithModels {
+   *  block of AI outside the EU stops (outside-eu-switch.ts). secrets: the
+   *  names each app lists that are set (its own, the company's, or the
+   *  account's where they reach it). */
+  async appsWithModels(): Promise<AppsWithModels> {
+    const account = await this.accountSecrets().catch(() => null);
     const uses = ([...this.sql.exec("SELECT * FROM app ORDER BY name")] as AppRow[]).map((a) => ({ app: a.name, v: this.onVersion(a.name, "production") })).map((x) => ({ app: x.app, uses: x.v ? this.usesOf(x.v) : {} }) as { app: string; uses: SandboxUses });
-    return { ai: uses.filter((x) => x.uses.ai).map((x) => x.app), meet: uses.filter((x) => x.uses.meet).map((x) => x.app), secrets: appSecretLevels(this.sql, null).map((x) => ({ app: x.app, names: Object.keys(x.secrets) })) };
+    return { ai: uses.filter((x) => x.uses.ai).map((x) => x.app), meet: uses.filter((x) => x.uses.meet).map((x) => x.app), secrets: appSecretLevels(this.sql, account).map((x) => ({ app: x.app, names: Object.keys(x.secrets).filter((n) => x.secrets[n]) })) };
   }
 
   /** The apps that ask for phone (live or preview), for the phone tool. */

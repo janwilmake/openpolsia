@@ -127,7 +127,7 @@ import { handleMcpOAuth, listUserGrants, MAX_GRANTS_PER_USER, revokeGrant, prune
 import { isMcpPath, MCP_LATEST_PATH } from "./mcp/mcp-paths";
 import { handleAttest } from "./mcp/attest";
 import { toAsk, toConfirmOr } from "./platform/ai-confirm";
-import { handleOutsideEuSwitch, outsideEuOldAddress, outsideEuStops } from "./platform/outside-eu-switch";
+import { handleOutsideEuSwitch, outsideEuOldAddress, outsideEuStops, phoneStillOff } from "./platform/outside-eu-switch";
 import { outsideEuState } from "./platform/outside-eu";
 import { ATTEST_PATH, PHONE_KEY_NOT_REPLACED, customerDataCard, setCustomerData } from "./platform/customer-data";
 import { acceptDpa, dpaChanged, dpaCopyHTML, dpaInput, dpaPath, dpaText, lastDpa, savedDetails } from "./platform/company-dpa";
@@ -203,7 +203,7 @@ import { githubStarsResponse, GITHUB_STARS_PATH } from "./platform/github-stars"
 const landingPage = landingServer(mcpPageHTML);
 
 import { UNSUBSCRIBE_PATH, handleUnsubscribe } from "./capabilities/email/app-mail";
-import { FORWARD_CONFIRM_PATH, handleForwardConfirm } from "./capabilities/email/mail-routes";
+import { FORWARD_CONFIRM_PATH, forwardRules, handleForwardConfirm, setForwardRules } from "./capabilities/email/mail-routes";
 import { OUTREACH_OPTOUT_PATH, handleOutreachOptOut, pruneOutreach } from "./capabilities/email/outreach";
 import { LIST_CONFIRM_PATH, LIST_UNSUBSCRIBE_PATH, handleListPage } from "./capabilities/email/newsletter";
 import { companyDo } from "./platform/company-region";
@@ -1006,10 +1006,12 @@ const worker = {
       if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
       const company = await companyWithRole(env.DB, ownerMailMatch[1], session.user.id, "owner", "c.id");
       if (!company) return Response.json({ error: "Only the company's owner changes this." }, { status: 404 });
-      const body = (await request.json().catch(() => null)) as { on?: unknown } | null;
+      const body = (await request.json().catch(() => null)) as { on?: unknown; rules?: unknown; seen?: unknown } | null;
       if (typeof body?.on !== "boolean") return Response.json({ error: "on: true or false" }, { status: 400 });
-      const out = await setOwnerMail(env.DB, ownerMailMatch[1], body.on, { kind: "user", userId: session.user.id, label: session.user.email, via: "page", signedIn: "website" });
-      return "error" in out ? Response.json(out, { status: 400 }) : Response.json({ ok: true, ...out });
+      const who = { kind: "user", userId: session.user.id, label: session.user.email, via: "page", signedIn: "website" } as const;
+      // rules: "Forward by rule", to other addresses; seen: the list they said yes to (mail-routes.ts)
+      const out = body.rules === true ? await setForwardRules(env.DB, ownerMailMatch[1], body.on, body.seen, who) : await setOwnerMail(env.DB, ownerMailMatch[1], body.on, who);
+      return "error" in out ? Response.json(out, { status: "rules" in out ? 409 : 400 }) : Response.json({ ok: true, ...out });
     }
     // --- ... and "Show revenue publicly" (revenue-public.ts): its owner only,
     // after the text they saw (agreed: true); on: the numbers at once in the
@@ -1385,12 +1387,14 @@ const worker = {
           .then(async (s) => {
             if (!s.eu) return null;
             if (company.role !== "owner" || s.blocked) return { blocked: s.blocked };
-            const [stops, passkey] = await Promise.all([outsideEuStops(env, company.id), passkeyFirst(env.DB, session.user.id).catch(() => undefined)]);
-            return { blocked: false, stops, passkey };
+            const [stops, phoneOff, passkey] = await Promise.all([outsideEuStops(env, company.id), phoneStillOff(env, company.id), passkeyFirst(env.DB, session.user.id).catch(() => undefined)]);
+            return { blocked: false, stops, phoneOff, passkey };
           })
           .catch(() => "unread" as const);
         // Its email, also to the owner's own mailbox (email/owner-mail.ts)
         const forward = company.role === "owner" ? await ownerMail(env.DB, company.id).catch(() => null) : null;
+        // ... and by its rules, to other addresses
+        const rules = company.role === "owner" ? await forwardRules(env.DB, company.id).catch(() => null) : null;
         // "Show revenue publicly": the owner's switch; the others see the page's link while it is on
         const revenueOn = await revenueSwitch(env.DB, company.id).catch(() => null);
         const revenueAt = revenueUrl(page.brand, company.slug);
@@ -1411,7 +1415,7 @@ const worker = {
         // Its one next step (founder-step.ts) and its setup plan (setup-plan.ts), for the owner: the
         // Setup card, with the Next line above it for a step that guards the plan, in the AI they used last
         const [step, clients, setup] = company.role === "owner" ? await Promise.all([dashboardStep(env, session.user.id, Date.now(), company.id), connectedClients(env.DB, session.user.id).catch(() => []), planFor(env, { companyId: company.id, object: true, waitMs: PLAN_WAIT_MS })]) : [null, [], null];
-        return html(companyPageHTML({ ...page, notice: movedNotice(url.searchParams), company, step, setup, routines: { clients, lang: langOf(request), phone: isPhone(request) }, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, confirmAI, outsideEu, forward, revenue, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
+        return html(companyPageHTML({ ...page, notice: movedNotice(url.searchParams), company, step, setup, routines: { clients, lang: langOf(request), phone: isPhone(request) }, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, confirmAI, outsideEu, forward, forwardRules: rules, revenue, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
       const [companies, loose, clients, ideas, last, founder, country, money, confirmAI] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),

@@ -69,9 +69,9 @@ import type { OverviewMoney, OverviewTraffic } from "../overview-numbers";
 import { moneyText } from "../../capabilities/payments/money";
 import { AI_ACCESS_LABEL, SHARING_FIRST } from "../ai-access-text";
 import type { AutoConnectView } from "../claude-org";
-import { CUSTOMER_DATA_HINT, CUSTOMER_DATA_LABEL, type CustomerDataCardView } from "../customer-data";
 import type { ToConfirm } from "../ai-confirm";
 import { CONFIRM_CSS, confirmForm, confirmLines } from "./ai-confirm-parts";
+import { CUSTOMER_DATA_HINT, CUSTOMER_DATA_LABEL, rulesSeen, type CustomerDataCardView } from "../customer-data";
 import { OUTSIDE_EU_CARD, OUTSIDE_EU_HINT, OUTSIDE_EU_SWITCH } from "../outside-eu";
 import { STRICTER_PRIVACY } from "../subprocessors";
 import type { OutsideEuStops } from "../outside-eu-switch";
@@ -221,9 +221,9 @@ const OWNER_MAIL_SCRIPT = `function ownerMail(box) {
   var on = box.checked;
   box.disabled = true;
   var back = function() { box.checked = !on; box.disabled = false; alert('Try again.'); };
-  fetch('/api/company/' + encodeURIComponent(box.getAttribute('data-company')) + '/owner-mail', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ on: on }) })
+  fetch('/api/company/' + encodeURIComponent(box.getAttribute('data-company')) + '/owner-mail', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ on: on, rules: box.hasAttribute('data-rules'), seen: box.getAttribute('data-rules') }) })
     .then(function(r) { return r.json(); })
-    .then(function(d) { if (d && d.ok) box.disabled = false; else back(); })
+    .then(function(d) { if (d && d.ok) { if (box.hasAttribute('data-reload')) location.reload(); else box.disabled = false; } else if (d && d.rules) { alert(d.error); location.reload(); } else back(); })
     .catch(back);
 }`;
 
@@ -993,11 +993,15 @@ function dpaCard(company: { id: string; slug: string }, last: DpaAcceptance | nu
 export interface OutsideEuView {
   blocked: boolean;
   stops?: OutsideEuStops | null;
+  /** Its phone is still off by the rule before the block (outside-eu-switch.ts phoneStillOff) */
+  phoneOff?: boolean;
   /** The owner's passkey isn't there or not ready (stepup.ts); undefined: not known just now */
   passkey?: PasskeyFirst;
 }
 /** ... that couldn't be read: said, with no switch to press */
 export type OutsideEuShown = OutsideEuView | "unread";
+/** For the companies whose phone the rule before the block paused (they were told "Allow" starts it) */
+export const PHONE_STILL_OFF = "Your company's phone is off. To turn it on, ask your AI: \"Turn on our phone.\"";
 const listed = (names: string[], most = 5) => escapeHtml(names.length > most ? `${names.slice(0, most).join(", ")} and ${names.length - most} more` : names.join(", "));
 /** The card "Stricter privacy": the two switches that are off by default,
  *  each with its own rules on who changes it and its own anchor
@@ -1021,7 +1025,7 @@ function outsideEuSwitch(companyId: string, v: OutsideEuShown, owner: boolean): 
     owner && !v.blocked
       ? `<div id="outside-eu-ask" class="ask" hidden>${stops.length ? `<p>This stops:</p><ul>${stops.map((x) => `<li>${x}</li>`).join("")}</ul>` : ""}<p>What these services already have isn't deleted. Email and the AI app you use yourself go on, also outside the EU. Turning the block off again takes your passkey${!v.passkey ? "." : "none" in v.passkey ? `. <b>You have none yet: a new one works ${escapeHtml(v.passkey.none)} after you add it.</b>` : `. <b>Yours works from ${escapeHtml(v.passkey.from)}.</b>`}</p><div class="acts"><button type="button" onclick="outsideEuSet(true)">Block them</button><button type="button" class="sec" onclick="outsideEuAsk(false)">Cancel</button></div></div>`
       : "";
-  return `<section id="${OUTSIDE_EU_CARD}" data-company="${escapeHtml(companyId)}"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="outside-eu-line"${v.blocked ? " checked" : ""}${owner ? ` onchange="${v.blocked ? "outsideEuSet(false)" : "outsideEuAsk(this.checked)"}"` : " disabled"} autocomplete="off">${escapeHtml(OUTSIDE_EU_SWITCH)}</label><span class="hint" id="outside-eu-line">${escapeHtml(OUTSIDE_EU_HINT)}${owner ? "" : " Only the owner changes this."}</span>${ask}<span class="hint" id="outside-eu-say" role="status"></span></div></section>`;
+  return `<section id="${OUTSIDE_EU_CARD}" data-company="${escapeHtml(companyId)}"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="outside-eu-line"${v.blocked ? " checked" : ""}${owner ? ` onchange="${v.blocked ? "outsideEuSet(false)" : "outsideEuAsk(this.checked)"}"` : " disabled"} autocomplete="off">${escapeHtml(OUTSIDE_EU_SWITCH)}</label><span class="hint" id="outside-eu-line">${escapeHtml(OUTSIDE_EU_HINT)}${owner ? "" : " Only the owner changes this."}</span>${v.phoneOff ? `<span class="hint">${escapeHtml(PHONE_STILL_OFF)}</span>` : ""}${ask}<span class="hint" id="outside-eu-say" role="status"></span></div></section>`;
 }
 /** ask: the switch turned on shows what stops first; nothing is changed until
  *  "Block them". set(false): the passkey here (passkey-client.ts), else its page. */
@@ -1138,7 +1142,7 @@ const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escape
  *  forward: its email also goes to the owner's own mailbox, for the owner.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string; waits?: boolean } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** The viewer's AI connections still to confirm here (ai-confirm.ts) */ confirmAI?: ToConfirm | null; /** An EU company's block of services outside the EU (outside-eu.ts) */ outsideEu?: OutsideEuShown | null; dpa?: { last: DpaAcceptance | null; changed: boolean; /** The company's own saved details, for the owner only: fill in the form */ saved?: DpaDetails | null } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton; /** Its setup plan (setup-plan.ts planFor), the owner's; null: not read in time */ setup?: { rows: PlanRow[]; hidden: Record<string, string> } | null }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string; waits?: boolean } | null; /** Its rules to other addresses, while it holds customer data (mail-routes.ts) */ forwardRules?: { on: boolean; rules: { address: string; to: string; confirmed: boolean }[] } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** The viewer's AI connections still to confirm here (ai-confirm.ts) */ confirmAI?: ToConfirm | null; /** An EU company's block of services outside the EU (outside-eu.ts) */ outsideEu?: OutsideEuShown | null; dpa?: { last: DpaAcceptance | null; changed: boolean; /** The company's own saved details, for the owner only: fill in the form */ saved?: DpaDetails | null } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton; /** Its setup plan (setup-plan.ts planFor), the owner's; null: not read in time */ setup?: { rows: PlanRow[]; hidden: Record<string, string> } | null }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   // (orders without Stripe: the way to Stripe for a business in another country stays, as on the list)
@@ -1172,7 +1176,11 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
 ${confirm && !(admin && i.customerData) ? `<div class="card" id="confirm-ai">${confirm}</div>` : ""}${next || card ? ROUTINES_LINE + next + card : ""}<div class="card"><h2>Addresses</h2><ul class="rows adr">${own}${c.parked
     .map((p) => `<li><span class="name">${escapeHtml(p.domain)}</span><span class="end">parked${p.ends ? ` · ${parkedWhen(p)}` : ""}</span></li>`)
     .join("")}${c.site?.live ? `<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li>` : ""}<li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li>${
-    i.forward ? `<li><label class="sw fwd"><input type="checkbox" role="switch" data-company="${escapeHtml(c.id)}"${i.forward.on ? " checked" : ""} onchange="ownerMail(this)"><span>Forward to ${escapeHtml(i.forward.to)}</span></label>${i.forward.waits ? `<span class="hint">Off because this company only uses providers with a data processing agreement: its email stays in the inbox here. Turning this on also starts the rules that forward to other addresses.</span>` : ""}</li>` : ""
+    i.forward ? `<li><label class="sw fwd"><input type="checkbox" role="switch" data-company="${escapeHtml(c.id)}"${i.forward.waits ? " data-reload" : ""}${i.forward.on ? " checked" : ""} onchange="ownerMail(this)"><span>Forward to ${escapeHtml(i.forward.to)}</span></label>${i.forward.waits ? `<span class="hint">Off because this company only uses providers with a data processing agreement: its email stays in the inbox here until you turn this on.</span>` : ""}</li>` : ""
+  }${
+    i.forwardRules
+      ? `<li><label class="sw fwd"><input type="checkbox" role="switch" data-rules="${escapeHtml(rulesSeen(i.forwardRules.rules))}" data-reload data-company="${escapeHtml(c.id)}"${i.forwardRules.on ? " checked" : ""} onchange="ownerMail(this)"><span>Forward by rule</span></label><span class="hint">${i.forwardRules.rules.map((r) => `${escapeHtml(r.address.startsWith("*@") ? `Every other address on ${r.address.slice(2)}` : r.address)} to ${escapeHtml(r.to)}${r.confirmed ? "" : " (not confirmed yet, so not forwarded)"}`).join("<br>")}</span>${i.forwardRules.on ? "" : `<span class="hint">Off because this company only uses providers with a data processing agreement: this email stays in the inbox here until you turn this on.</span>`}</li>`
+      : ""
   }${
     i.mail ? `<li><span class="name">Email, 30 days</span><span class="end mail">${escapeHtml(i.mail)}</span></li>` : ""
   }</ul></div>${

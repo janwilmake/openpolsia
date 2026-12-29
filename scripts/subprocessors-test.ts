@@ -29,7 +29,8 @@ import worker from "../src/worker";
 import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
 import { PROCESSORS, dpaRefusal, dpaRefuses, forgetSwitch, holdsCustomerData, requireDpa, subprocessor, type SubprocessorId } from "../src/platform/subprocessors";
 import { CONTROLLERS_HEADING, SUBPROCESSORS, subprocessorRows, switchedOff } from "../src/platform/subprocessor-list";
-import { ATTEST_DAYS, CUSTOMER_DATA_HINT, PHONE_KEY_NOT_REPLACED, attestAnswer, attestText, attestValid, attestationMissing, recordAttestation, setCustomerData } from "../src/platform/customer-data";
+import { FORWARDS_PAUSED } from "../src/capabilities/email/mail-routes";
+import { ATTEST_DAYS, CUSTOMER_DATA_HINT, FORWARD_RULES_WAIT_OFF, FORWARD_WAITS_OFF, PHONE_KEY_NOT_REPLACED, attestAnswer, attestText, attestValid, attestationMissing, recordAttestation, setCustomerData } from "../src/platform/customer-data";
 import { SwitchUnreadable, requireDpaStrict } from "../src/platform/subprocessors";
 import { forgetTrouble } from "../src/platform/db-retry";
 import { forwardInbound } from "../src/capabilities/email/inbound-mail";
@@ -477,6 +478,46 @@ await test("the switch's old name is only where /mcp's frozen texts, their edits
   for (const dir of ["src", "public", "skills", "research"]) walk(dir);
   // subprocessors.ts: CUSTOMER_DATA_OLD_LABEL; dpa.html: a new version, on the founder's yes
   assert.deepEqual(left.sort(), ["public/dpa.html", "src/platform/subprocessors.ts"]);
+});
+
+await test("Forward by rule, on the company page while its forwards wait: the rules listed, the owner's own switch apart; not for an admin", async () => {
+  for (const m of ["0165_owner_mail.sql", "0220_forward_waits.sql"]) main.exec(readFileSync(join(MIGRATIONS, m), "utf8"));
+  const run = (sql: string, ...args: any[]) => main.prepare(sql).run(...args);
+  const at = new Date().toISOString();
+  run(`UPDATE "company" SET forward_waits_at = ?, forward_rules_wait_at = ? WHERE id = 'c1'`, at, at);
+  run(`INSERT INTO mail_route (domain, local_part, company_id, action, forward_to, created_at) VALUES ('acme.example', 'sales', 'c1', 'forward', 'desk@else.example', ?)`, at);
+  const page = async (u: string) => (await call(`${ORIGIN}/dashboard/acme`, { headers: { cookie: await sessionCookie(u) } })).text();
+  const post = async (u: string, body: unknown) => (await call(`${ORIGIN}/api/company/c1/owner-mail`, jsonPost(await sessionCookie(u), body))).status;
+  try {
+    let html = await page("u1");
+    assert.match(html, /<input type="checkbox" role="switch" data-rules="[^"]+" data-reload data-company="c1" onchange/);
+    assert.match(html, /<span class="hint">sales@acme\.example to desk@else\.example \(not confirmed yet, so not forwarded\)<\/span>/);
+    for (const l of [FORWARD_WAITS_OFF, FORWARD_RULES_WAIT_OFF]) assert.ok(html.includes(`<li>${l}</li>`), l);
+    assert.ok(!(await page("u2")).includes("<span>Forward by rule"), "the owner's switch");
+    assert.equal(await post("u2", { on: true, rules: true }), 404);
+    // The rules alone, as listed on the page; changed since: 409 with the new list
+    const seen = /data-rules="([^"]+)"/.exec(html)![1].replace(/&quot;/g, '"');
+    run(`UPDATE mail_route SET forward_to = 'stranger@else.example' WHERE company_id = 'c1'`);
+    const stale = await call(`${ORIGIN}/api/company/c1/owner-mail`, jsonPost(await sessionCookie("u1"), { on: true, rules: true, seen }));
+    assert.deepEqual([stale.status, ((await stale.json()) as any).rules[0].to], [409, "stranger@else.example"]);
+    assert.ok((await page("u1")).includes(FORWARD_RULES_WAIT_OFF), "still waits");
+    run(`UPDATE mail_route SET forward_to = 'desk@else.example' WHERE company_id = 'c1'`);
+    assert.equal(await post("u1", { on: true, rules: true, seen }), 200);
+    html = await page("u1");
+    assert.match(html, /data-rules="[^"]+" data-reload data-company="c1" checked/);
+    assert.ok(html.includes(`<li>${FORWARD_WAITS_OFF}</li>`) && !html.includes(FORWARD_RULES_WAIT_OFF));
+    // The AI's updateCompany forwardMail: only the owner's mailbox, and it names the rules
+    const forwardMail = (on: boolean) => (companyInfoTools({ db: DB, env, companyId: "c1", sql: { exec: () => [] }, mcp: { origin: ORIGIN, grantId: "g9", role: "owner", userId: "u1" } } as any).updateCompany as any).execute({ forwardMail: on });
+    const off = await forwardMail(false);
+    assert.deepEqual([off.forwardMail, off.forwardRules.on, off.forwardRules.rules[0].to, off.note], [false, true, "desk@else.example", "New emails arrive in listMail."]);
+    assert.match(off.forwardRules.note, /still forward/);
+    assert.equal(await post("u1", { on: false, rules: true }), 200);
+    const on = await forwardMail(true);
+    assert.deepEqual([on.forwardMail, on.forwardRules.on, on.forwardRules.note], [true, false, FORWARDS_PAUSED]);
+  } finally {
+    run(`DELETE FROM mail_route WHERE company_id = 'c1'`);
+    run(`UPDATE "company" SET forward_waits_at = NULL, forward_rules_wait_at = NULL, owner_mail_off = NULL WHERE id = 'c1'`);
+  }
 });
 
 // ---------- The attestation ----------
