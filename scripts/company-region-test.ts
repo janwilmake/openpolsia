@@ -1099,8 +1099,8 @@ await test("Git repos: ARTIFACTS and ARTIFACTS_EU only through repo-store.ts, bo
   assert.equal(said('{"name":"n","jurisdiction":"eu"}'), null);
   assert.equal(stops("n", null), false);
   // Another region or not there: always. No answer: unless it was proven before
-  const wrong = [said('{"name":"n","jurisdiction":"unrestricted"}'), said('{"name":"n"}'), said("null"), notEu("n", { status: 1, stdout: "", stderr: "Namespace not found" })];
-  const silent = [said(""), said("not json"), notEu("n", { status: 1, stdout: "", stderr: "Authentication error" }), notEu("n", { status: null, stdout: "", stderr: "" })];
+  const wrong = [said('{"name":"n","jurisdiction":"unrestricted"}'), said('{"name":"n"}'), said("null"), ...["Namespace not found", "NAMESPACE_NOT_FOUND"].map((stderr) => notEu("n", { status: 1, stdout: "", stderr }))];
+  const silent = [said(""), said("not json"), ...["Authentication error", "getaddrinfo ENOTFOUND api.cloudflare.com"].map((stderr) => notEu("n", { status: 1, stdout: "", stderr })), notEu("n", { status: null, stdout: "", stderr: "" })];
   for (const no of [...wrong, ...silent]) assert.ok(stops("n", no, {}), JSON.stringify(no));
   for (const no of wrong) assert.ok(stops("n", no, { n: "2026-12-30" }), JSON.stringify(no));
   for (const no of silent) assert.ok(!stops("n", no, { n: "2026-12-30" }), JSON.stringify(no));

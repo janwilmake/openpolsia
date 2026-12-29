@@ -23,7 +23,7 @@ import { cappedText } from "./capped-body";
 import { forgetAudit, recordAudit } from "./audit";
 import { reconcileFilesPages } from "../capabilities/files/files-cron";
 import { forgetMeet } from "../capabilities/meet/meet-events";
-import { deleteOldCopiesOf, euReposReport, checkOf, transferNextOf } from "../capabilities/git/repo-eu";
+import { deleteOldCopiesOf, companyFacts, euReposReport, checkOf, transferNextOf } from "../capabilities/git/repo-eu";
 import { handleAdsAdmin } from "../capabilities/ads/ads-admin";
 import { handleDomainsAdmin } from "../capabilities/domains/domain-admin";
 import { handleAppUserDomainsAdmin } from "../capabilities/domains/app-user-domains";
@@ -752,27 +752,30 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   }
   // EU companies' Git repos still outside the EU, and what their transfer
   // left there (repo-eu.ts; scripts/opadmin.sh repos-eu). GET: every one,
-  // reads only. POST {company, do: "check", storage}: what a transfer would do
-  // with that repo, reads only. POST {company, do: "transfer", unseen?: [storage]}:
+  // reads only; ?company=<id>: that company's name, region, and how many
+  // domains, payments and other people it has (scripts/prove-eu-repos.sh).
+  // POST {company, do: "check", storage}: what a transfer would do
+  // with that repo, reads only. POST {company, do: "transfer"}:
   // that company's next one.
   // POST {company, do: "delete-old", copies: [...]}: those old copies for
   // good, only on Jan's yes to that list
   if (path === "/admin/api/repos-eu" && method === "GET") {
-    await audit(env, actor, request);
-    return json(await euReposReport(env));
+    const one = url.searchParams.get("company");
+    await audit(env, actor, request, one);
+    if (!one) return json(await euReposReport(env));
+    return json((await companyFacts(env, one)) ?? { error: "Company not found" });
   }
   if (path === "/admin/api/repos-eu" && method === "POST") {
     const b = jsonObject(await request.text());
     const company = typeof b?.company === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(b.company) ? b.company : null;
     const copies = Array.isArray(b?.copies) ? b.copies.filter((c: unknown): c is string => typeof c === "string") : [];
-    const unseen = Array.isArray(b?.unseen) ? b.unseen.filter((c: unknown): c is string => typeof c === "string") : [];
     if (company && b?.do === "check" && typeof b.storage === "string") {
       await audit(env, actor, request, company, { do: b.do, storage: b.storage });
       return json(await checkOf(env, company, b.storage));
     }
     if (!company || !(b?.do === "transfer" || (b?.do === "delete-old" && copies.length))) return json({ error: 'company: an id; do: "check" with storage, "transfer", or "delete-old" with copies' }, 400);
-    await audit(env, actor, request, company, { do: b.do, ...(copies.length ? { copies } : {}), ...(unseen.length ? { unseen } : {}) });
-    const out = b.do === "transfer" ? await transferNextOf(env, company, unseen) : await deleteOldCopiesOf(env, company, copies);
+    await audit(env, actor, request, company, { do: b.do, ...(copies.length ? { copies } : {}) });
+    const out = b.do === "transfer" ? await transferNextOf(env, company) : await deleteOldCopiesOf(env, company, copies);
     const res = json(out, "error" in out ? 409 : 200);
     const row = await env.DB.prepare(`SELECT id, brand FROM "company" WHERE id = ?`).bind(company).first<{ id: string; brand: string | null }>().catch(() => null);
     const what =

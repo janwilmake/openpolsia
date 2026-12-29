@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, chmodSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 // First, as the worker loads them: cards.ts and the social modules import each other
@@ -27,7 +27,7 @@ import { fileObjects } from "./file-index-fakes";
 import { transferToEu, outsideState, deleteOldCopies, deleteAllRepos, deleteRepo, repoTrashHandler, cloneLink, gitReadCredentials, setRepoPublic } from "../src/capabilities/git/repos";
 import { checkToEu, commitSourceFiles, PUSH_LIMITS } from "../src/capabilities/git/repos";
 import { countPack } from "../src/capabilities/git/pack-count";
-import { euReposReport } from "../src/capabilities/git/repo-eu";
+import { companyFacts, euReposReport } from "../src/capabilities/git/repo-eu";
 import { repoStore, NO_EU_STORE } from "../src/capabilities/git/repo-store";
 
 /** The DO's sql.exec on Node's SQLite (rows, iterable) */
@@ -1786,6 +1786,83 @@ await test("deleted: a repo or a company takes the storage where it is, and what
   assert.ok(!ART.repos.has(d.id) && !EU.repos.has(d.id));
 });
 
+await test("a delete whose answer was lost: tried again, the repo goes; a name that didn't resolve isn't \"not found\"", async () => {
+  const c = await euCompanyFromBefore();
+  await toEu(c.ctx);
+  const del = EU.artifacts.delete;
+  const fails = async (gone: boolean, message: string) => {
+    (EU.artifacts as any).delete = async (name: string) => {
+      if (gone) await del(name);
+      throw new Error(message);
+    };
+    const r = await deleteRepo(c.ctx, "shop", "shop").finally(() => ((EU.artifacts as any).delete = del));
+    assert.ok(isErr(r) && rowOf(c.sql, "shop"), JSON.stringify(r));
+  };
+  await fails(false, "getaddrinfo ENOTFOUND artifacts");
+  assert.ok(EU.repos.has(c.id));
+  await fails(true, "Network connection lost.");
+  assert.ok(!EU.repos.has(c.id));
+  assert.deepEqual(await deleteRepo(c.ctx, "shop", "shop"), { deleted: "shop" });
+  assert.ok(!rowOf(c.sql, "shop"));
+});
+
+await test("what a cut-off copy left in the EU is deleted before a new repo gets that name; other storage of that name isn't", async () => {
+  // Cut off: the copy fails, and so does its delete
+  const cut = async () => {
+    const c = await euCompanyFromBefore();
+    const del = EU.artifacts.delete;
+    refuseReceive = true;
+    (EU.artifacts as any).delete = async (name: string) => {
+      if (EU.repos.has(name)) throw new Error("Network connection lost.");
+      return del(name);
+    };
+    const r = await toEu(c.ctx).finally(() => ((refuseReceive = false), ((EU.artifacts as any).delete = del)));
+    assert.ok(r && "failed" in r && EU.repos.has(c.id), JSON.stringify(r));
+    // A mark that nothing else cleared: the repo went another way
+    c.sql.exec("DELETE FROM repo");
+    git(EU.repos.get(c.id)!.dir, ["fetch", "-q", c.old.dir, "main:main"]);
+    return c;
+  };
+  const a = await cut();
+  assert.ok(!isErr(await createRepo(a.ctx, { name: "shop", folder: "s" })));
+  assert.equal(refsOf(EU.repos.get(a.id)!.dir), "", "made new");
+  const b = await cut();
+  const made = await importRepo(b.ctx, { name: "shop", url: "https://git.example.com/acme/shop" });
+  assert.ok(!isErr(made), JSON.stringify(made));
+  // Not marked (a row that was lost): taken over as before, with its commits
+  b.sql.exec("DELETE FROM repo");
+  assert.ok(!isErr(await createRepo(b.ctx, { name: "shop", folder: "s" })));
+  assert.match(refsOf(EU.repos.get(b.id)!.dir), /refs\/heads\/main/);
+  // A copy that went well leaves no mark; a company's delete takes what is marked
+  const d = await euCompanyFromBefore();
+  await toEu(d.ctx);
+  assert.equal([...d.sql.exec("SELECT * FROM repo_stray")].length, 0);
+  const e = await cut();
+  await deleteAllRepos(e.sql, e.ctx.artifacts, undefined, e.companyId);
+  assert.ok(!EU.repos.has(e.id));
+});
+
+await test("companyFacts: what tells a throwaway company from a real one, against the migrations' tables", async () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`CREATE TABLE "company" (id TEXT, name TEXT, region TEXT); INSERT INTO "company" VALUES ('c1', 'Throwaway', 'eu')`);
+  const tables = ["custom_domain", "domain_alias", "domain_registration", "mail_domain", "stripe_account", "stripe_shared_company", "company_member", "company_invite"];
+  for (const t of tables) db.exec(`CREATE TABLE ${t} (company_id TEXT, mode TEXT)`);
+  const env = { DB: { prepare: (q: string) => ({ bind: (...a: any[]) => ({ first: async () => db.prepare(q).get(...a) ?? null }) }) } } as any;
+  const facts = async (id = "c1") => JSON.parse(JSON.stringify(await companyFacts(env, id)));
+  for (const t of tables) db.exec(`INSERT INTO ${t} VALUES ('other', 'live')`);
+  db.exec("INSERT INTO stripe_account VALUES ('c1', 'test')");
+  assert.deepEqual(await facts(), { name: "Throwaway", region: "eu", domains: 0, payments: 0, people: 0 });
+  for (const t of tables) db.exec(`INSERT INTO ${t} VALUES ('c1', 'live')`);
+  assert.deepEqual(await facts(), { name: "Throwaway", region: "eu", domains: 4, payments: 2, people: 2 });
+  assert.equal(await facts("none"), null);
+  // Its tables and columns are the migrations'
+  const real = new DatabaseSync(":memory:");
+  const dir = join(process.env.OP_ROOT || process.cwd(), "migrations");
+  for (const f of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) real.exec(readFileSync(join(dir, f), "utf8"));
+  const d1 = { DB: { prepare: (q: string) => ({ bind: (...a: any[]) => ({ first: async () => real.prepare(q).get(...a) ?? null }) }) } } as any;
+  assert.equal(await companyFacts(d1, "c1"), null);
+});
+
 /** Runs `then` while the copy is being pushed into the EU (it waits for the
  *  repo's lock); both answers */
 async function during<T>(c: { id: string; ctx: RepoCtx }, then: () => Promise<T>) {
@@ -1913,7 +1990,7 @@ await test("empty is what its refs say: history the row and Artifacts don't tell
   await same("HEAD at no branch", (c) => git(c.old.dir, ["symbolic-ref", "HEAD", "refs/heads/none"]));
 });
 
-await test("links Artifacts doesn't list all: it waits, unless they are known to have ended", async () => {
+await test("links Artifacts doesn't list all: it waits a day, or until the last one made meanwhile has ended, and nobody can skip that", async () => {
   const c = await euCompanyFromBefore();
   const get = ART.artifacts.get;
   (ART.artifacts as any).get = async (name: string) => {
@@ -1921,11 +1998,36 @@ await test("links Artifacts doesn't list all: it waits, unless they are known to
     return { ...h, listTokens: async () => ({ ...(await h.listTokens()), total: 300 }) };
   };
   try {
-    const r = await toEu(c.ctx);
-    assert.ok(r && "waits" in r && /of its 300 links aren't in/.test(r.why), JSON.stringify(r));
+    const waits = async (until: number) => {
+      const r = await toEu(c.ctx);
+      const at = r && "waits" in r && /of its 300 links aren't in .* until (\S+)$/.exec(r.why)?.[1];
+      assert.ok(at && Math.abs(Date.parse(at) - until) < 60_000, `${JSON.stringify(r)}, not ${new Date(until).toISOString()}`);
+    };
+    const now = Date.now();
+    const QUARTER = 15 * 60_000;
+    const DAY = 86400_000;
+    // The check starts the day, whatever the row says of a last push link
     const check = await checkToEu(c.ctx, c.id);
     assert.ok(check && "waits" in check && /300/.test(check.waits!));
-    assert.ok("moved" in (await transferToEu(c.ctx, [c.id])).done[0]);
+    await waits(now + DAY + QUARTER);
+    // Asked again: the same moment. A link made meanwhile that ends later: then
+    c.sql.exec("UPDATE repo SET links_until = ? WHERE name = 'shop'", now - DAY);
+    assert.ok(!isErr(await pushLink(c.ctx, { repo: "shop" })));
+    c.old.tokens.forEach((t) => (t.state = "expired"));
+    c.sql.exec("UPDATE repo SET push_until = NULL");
+    await waits(now + 3600_000 + QUARTER);
+    // The same in the trash, which knows nothing of it after a restore
+    const t = (await trashRepo(c.ctx, { repo: "shop" })) as any;
+    await waits(now + 3600_000 + QUARTER);
+    c.sql.exec("UPDATE trash SET data = json_remove(data, '$.row.links_until')");
+    await waits(now + DAY + QUARTER);
+    await waits(now + DAY + QUARTER);
+    assert.ok("restored" in (await repoTrashHandler(c.ctx).restore(trashRow(c.sql, t.trashId)!)));
+    c.sql.exec("DELETE FROM trash");
+    await waits(now + DAY + QUARTER);
+    c.sql.exec("UPDATE repo SET links_until = ? WHERE name = 'shop'", now - QUARTER - 1000);
+    const r = await toEu(c.ctx);
+    assert.ok(r && "moved" in r, JSON.stringify(r));
   } finally {
     (ART.artifacts as any).get = get;
   }
@@ -1947,6 +2049,8 @@ await test("more than one push takes: the check says in how many it goes, or why
     git(work, ["checkout", "-q", "main"]);
     git(work, ["merge", "-q", "--no-ff", "-m", "Merged", "side"]);
     git(work, ["push", "-q", "origin", "main"]);
+    // Branches with the names the parts would have, or in their way
+    for (const b of ["eu-transfer-part-0", "eu-transfer-part-1/x", "eu-transfer-partx"]) git(c.old.dir, ["update-ref", `refs/heads/${b}`, "main~1"]);
     const refs = refsOf(c.old.dir);
     Object.assign(PUSH_LIMITS, { objects: 9, refs: 2 });
     const check = await checkToEu(c.ctx, c.id);
