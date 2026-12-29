@@ -102,7 +102,11 @@ Migration `0090_ads_landing_notice.sql`.
      - Must be off and `ext.on` is there: each tick switches it off, also with the kill switch, and reads its spend. A stopped campaign is closed, and its rest given back, only without a refused off (a suspended account: after the settle wait; admin `close`: by hand). No `ext.on`: the network isn't asked again.
      - After every on, the row is read again: paused or stopped meanwhile, then off. A stopped campaign never comes back, so money given back can't pay for a resume.
      - `ext.refused` (the network's words) and `ext.told`: the admins get one email per network with every campaign it didn't switch off, at once for a new one, else every 6 hours.
-     - Known: a resume while an earlier off is still out may end `active` but off at the network. It spends nothing; pause and resume it.
+     - `ext.due`: an off without an answer (the worker was cut off while the network hung). The tick sends the email before its first network call, from what the last tick left, and once more at its end.
+     - `ext.off`: when an off was confirmed. A campaign that ran (`live`) with neither `ext.on` nor `ext.off` is from before these marks: it may be on, until one off is confirmed.
+     - `ext.crossed`: a resume and an earlier off passed each other, so it is `active` here and maybe off there. The admin view says `mayBeOff`; pause and resume it. Nothing is switched on by itself.
+     - Our own reasons for a pause (`OUR_PAUSE`: overspend, rejected, landing, a hold) stay when the founder or an admin pauses the campaign too.
+     - The founder's emails about a pause never promise that nothing is spent (`STOPPING_TEXT`).
      - `ext.was`: why a campaign was paused before finish-ad took it, so one cut off goes back to that. Unknown: the founder's pause.
    - Stop and pause win from a resume that is still on its way: they mark the row first, and the resume reads it again after switching on.
    - A company that changed owner: what the old owner paid for stops, and the rest goes back to them (also right away, in the transfer).

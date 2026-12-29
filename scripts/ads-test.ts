@@ -30,7 +30,7 @@ import { landingText, similarity, snapshotLanding, checkLanding, landingOf, acce
 import { handleNotice, ipBucket, siteKeyOf } from "../src/capabilities/ads/ads-notice";
 import { startKyc, loadSanctionList, loadSanctionText, listsReady, ofacState, ofacStaleAlert, screenName, screenFounder, ageOn, blockedRegion } from "../src/capabilities/ads/ads-kyc";
 import { adsApprovalView, adsApprovalPageHTML, recordApproval, statusKey } from "../src/capabilities/ads/ads-approval";
-import { endCompanyAds, finishAd } from "../src/capabilities/ads/ads";
+import { endCompanyAds, holdAndStop, finishAd } from "../src/capabilities/ads/ads";
 import { decideNotice, noticeOpenFor, reportMonth, recordSuspension, walletDispute, adsTick, approveCampaign, draftCampaign, getCampaign, launchCampaign, pauseCampaign, resumeCampaign, stopCampaign, adsReport, adsStatus, stopForTransfer, ownLanding, NETWORKS, campaignView } from "../src/capabilities/ads/ads";
 import { adsCardActions, adsTools } from "../src/capabilities/ads/ads-tools";
 import { ADS, ADS_CAMPAIGN_ACTION, ADS_FEE_BPS } from "../src/capabilities/ads/ads-const";
@@ -3546,6 +3546,163 @@ await test("a network that is down: one email for all its campaigns, not one eac
     assert.equal(stillOnMails().length, 1);
     await adsTick(kill, Date.now() + 7 * 3600_000);
     assert.equal(stillOnMails().length, 2);
+  });
+});
+
+await test("ticks cut off by a hanging network: the next one mails first, also when no refusal was recorded, and keeps to one email per 6 hours; what is switched off in time is never mailed", async () => {
+  for (const how of ["refused", "no answer"] as const) {
+    const { e, row, read } = await googleLive();
+    const stats = NETWORKS.google.stats;
+    await googleSwitch(e, async (g) => {
+      await approveCampaign(e, "c1", row.id, row.spec_hash);
+      if (how === "refused") {
+        g.refuse = true;
+        NETWORKS.google.stats = () => new Promise(() => {});
+      } else g.during = () => new Promise(() => {});
+      const kill = { ...e, ADS_KILL: "1" };
+      const t = Date.now();
+      try {
+        // The runtime ends each of them while the network hangs
+        const cut = async (i: number) => void (await Promise.race([adsTick(kill, t + i * 15 * 60_000), new Promise((r) => setTimeout(r, 120))]));
+        await cut(0);
+        assert.equal(stillOnMails().length, 0, how);
+        for (const i of [1, 2, 3]) await cut(i);
+        assert.equal(stillOnMails().length, 1, how);
+        assert.ok(stillOnMails()[0].includes(row.id));
+        assert.match(stillOnMails()[0], how === "refused" ? /It said: 503/ : /No answer since/);
+        await cut(26);
+        assert.equal(stillOnMails().length, 2, `${how}: again after 6 hours`);
+      } finally {
+        NETWORKS.google.stats = stats;
+      }
+      // It answers again: off, and nothing more is mailed
+      g.during = undefined;
+      g.refuse = false;
+      await adsTick(kill, t + 60 * 15 * 60_000);
+      const n = stillOnMails().length;
+      await adsTick(kill, t + 90 * 15 * 60_000);
+      assert.deepEqual([g.on, stillOnMails().length, (await read()).status], [false, n, "paused"]);
+    });
+  }
+  // An on whose answer got lost, switched off each time: nobody is mailed
+  const { e, row, read } = await googleLive();
+  await googleSwitch(e, async (g) => {
+    await approveCampaign(e, "c1", row.id, row.spec_hash);
+    await pauseCampaign(e, await read(), "founder");
+    g.during = async (on) => {
+      if (on) throw new Error("timeout");
+    };
+    await assert.rejects(resumeCampaign(e, await read()), /timeout/);
+    for (const min of [5, 20, 35]) await adsTick(e, Date.now() + min * 60_000);
+    assert.equal(stillOnMails().length, 0);
+  });
+});
+
+await test("a launch cut off while the network hangs on its off: an admin hears of it from the next ticks", async () => {
+  const { d, e, row } = await googleLive();
+  await googleSwitch(e, async (g) => {
+    await approveCampaign(e, "c1", row.id, row.spec_hash);
+    d.db.exec(`UPDATE ad_campaign SET status = 'launching', updated_at = '2026-01-01' WHERE id = '${row.id}'`);
+    g.during = () => new Promise(() => {});
+    const t = Date.now();
+    for (const i of [0, 1, 2]) await Promise.race([adsTick(e, t + i * 15 * 60_000), new Promise((r) => setTimeout(r, 120))]);
+    assert.equal(stillOnMails().length, 1);
+  });
+});
+
+await test("a campaign that ran before we kept the mark (paused or stopped): switched off until one off is confirmed, then not asked again", async () => {
+  for (const how of ["paused", "stopped"] as const) {
+    const { d, e, row, read } = await googleLive();
+    await googleSwitch(e, async (g) => {
+      await approveCampaign(e, "c1", row.id, row.spec_hash);
+      d.db.exec(`UPDATE ad_campaign SET status = '${how}', pause_reason = 'founder', stopped_at = '${how === "stopped" ? new Date().toISOString() : ""}', ext = json_remove(ext, '$.on') WHERE id = '${row.id}'`);
+      g.refuse = true;
+      await adsTick(e);
+      assert.equal(stillOnMails().length, 1, how);
+      assert.match((campaignView(await read()) as any).stillOn, /may still run/);
+      g.refuse = false;
+      await adsTick(e);
+      assert.equal(g.on, false, how);
+      const n = g.offs;
+      await adsTick(e);
+      await adsTick(e);
+      assert.equal(g.offs, n, how);
+    });
+  }
+  // By hand, without a tick in between
+  const { d, e, row, read } = await googleLive();
+  await googleSwitch(e, async (g) => {
+    await approveCampaign(e, "c1", row.id, row.spec_hash);
+    d.db.exec(`UPDATE ad_campaign SET status = 'paused', pause_reason = 'founder', ext = json_remove(ext, '$.on') WHERE id = '${row.id}'`);
+    assert.ok((await stopCampaign(e, await read(), "founder")).ok);
+    assert.equal(g.on, false);
+  });
+});
+
+await test("our own reason for a pause stays when the founder (or an admin) pauses it too; the founder's own pause still replaces a start date's", async () => {
+  for (const why of ["overspend", "rejected", "banned", "notice", "landing", "dispute", "ended"]) {
+    const { e, row, read } = await googleLive();
+    await approveCampaign(e, "c1", row.id, row.spec_hash);
+    // Read while it ran: our pause may land in between
+    const before = await read();
+    await pauseCampaign(e, before, why);
+    for (const by of ["founder", "admin"]) {
+      assert.ok((await pauseCampaign(e, await read(), by)).ok);
+      assert.ok((await pauseCampaign(e, before, by)).ok);
+      assert.equal((await read()).pause_reason, why, by);
+    }
+    if (["overspend", "rejected", "banned", "notice"].includes(why)) assert.match(((await resumeCampaign(e, await read())) as any).error, /only support resumes it/);
+  }
+  const { d, e, row, read } = await googleLive();
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  await pauseCampaign(e, await read(), "landing");
+  await pauseCampaign(e, await read(), "rejected");
+  assert.equal((await read()).pause_reason, "rejected", "one only support resumes wins");
+  for (const from of ["start", "waiting", "stale"]) {
+    d.db.exec(`UPDATE ad_campaign SET pause_reason = '${from}' WHERE id = '${row.id}'`);
+    await pauseCampaign(e, await read(), "founder");
+    assert.equal((await read()).pause_reason, "founder", from);
+  }
+});
+
+await test("the founder's email about a pause doesn't promise that nothing is spent: the network is told to stop, what it spends until then counts", async () => {
+  const { e, row } = await googleLive();
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  await holdAndStop(e, "u1", "review", "a test", Date.now());
+  const mail = emails.find((m) => /paused for a review/.test(m.subject))!;
+  assert.match(String(mail.text), /told the network to switch them off.*until they are off still counts/);
+  assert.doesNotMatch(String(mail.text), /nothing (more )?is spent/);
+  assert.doesNotMatch(readFileSync("src/capabilities/ads/ads.ts", "utf8"), /nothing (more )?is spent/);
+});
+
+await test("a resume that crosses an earlier off: the admin sees that it may be off there; nothing is switched on by itself; a pause and resume settles it", async () => {
+  const { e, row, read } = await googleLive();
+  await googleSwitch(e, async (g) => {
+    await approveCampaign(e, "c1", row.id, row.spec_hash);
+    let land!: () => void;
+    const wait = new Promise<void>((r) => (land = r));
+    let ons = 0;
+    g.during = async (on) => {
+      if (on) ons++;
+      else await wait;
+    };
+    const paused = pauseCampaign(e, await read(), "founder");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok((await resumeCampaign(e, await read())).ok);
+    land();
+    await paused;
+    assert.deepEqual([(await read()).status, g.on], ["active", false]);
+    const seen = async () => ((await ttAdmin(e)("GET")).campaigns as any[]).find((c) => c.id === row.id).mayBeOff;
+    assert.match(await seen(), /may be off.*pause and resume/);
+    assert.equal("mayBeOff" in campaignView(await read()), false, "not in the founder's view");
+    await adsTick(e);
+    assert.equal(ons, 1);
+    assert.match(await seen(), /may be off/);
+    await pauseCampaign(e, await read(), "admin");
+    assert.equal(await seen(), undefined);
+    assert.ok((await resumeCampaign(e, await read(), Date.now(), "admin")).ok);
+    assert.equal(await seen(), undefined);
+    assert.equal(g.on, true);
   });
 });
 
