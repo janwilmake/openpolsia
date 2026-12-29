@@ -95,6 +95,20 @@ Migration `0090_ads_landing_notice.sql`.
    - It records what the campaign used of the reservation: network cost + 10%, never more than reserved. What the network spends past that is ours (`overage_micros`).
    - It stops a campaign at its cap (6 hours of budget early, because networks report late) or at its end date.
    - It pauses campaigns when the kill switch is on, when `ADS_LIVE` is off, when the wallet goes below zero (after a refund or dispute), or when the network's numbers couldn't be read for 2 hours (nothing else would stop the spend).
+   - The kill switch, `ADS_LIVE` off and a closed network pause before the numbers are read, so a failing report keeps nothing running.
+   - **On and off, one rule** (`ads.ts`, `askOn` to `tellStillOn`, every network). The row says what must be true; the ticks make it so.
+     - `active` (or `launching`): it may run. `paused`, `stopped`, `approved`: it must be off. A pause or stop writes that first and calls the network after. A refusal never puts the row back; the answer (`stillOn`) says it may still run and that we keep trying.
+     - `ext.on`: it may be on at the network. Written before a call that switches it on (`ask <time>`), `on <time>` once answered. Only an off that the network confirmed, or its removal there, takes it away; while an on may still be on its way (under 15 minutes, no answer seen) the off is repeated.
+     - Must be off and `ext.on` is there: each tick switches it off, also with the kill switch, and reads its spend. A stopped campaign is closed, and its rest given back, only without a refused off (a suspended account: after the settle wait; admin `close`: by hand). No `ext.on`: the network isn't asked again.
+     - After every on, the row is read again: paused or stopped meanwhile, then off. A stopped campaign never comes back, so money given back can't pay for a resume.
+     - `ext.refused` (the network's words) and `ext.told`: the admins get one email per network with every campaign it didn't switch off, at once for a new one, else every 6 hours.
+     - `ext.due`: an off without an answer (the worker was cut off while the network hung). The tick sends the email before its first network call, from what the last tick left, and once more at its end.
+     - `ext.off`: when an off was confirmed. A campaign that ran (`live`) with neither `ext.on` nor `ext.off` is from before these marks: it may be on, until one off is confirmed.
+     - `ext.crossed`: a resume and an earlier off passed each other, so it is `active` here and maybe off there. The admin view says `mayBeOff`; pause and resume it. Nothing is switched on by itself.
+     - Our own reasons for a pause (`OUR_PAUSE`: overspend, rejected, landing, a hold) stay when the founder or an admin pauses the campaign too.
+     - The founder's emails about a pause never promise that nothing is spent (`STOPPING_TEXT`).
+     - `ext.was`: why a campaign was paused before finish-ad took it, so one cut off goes back to that. Unknown: the founder's pause.
+   - Stop and pause win from a resume that is still on its way: they mark the row first, and the resume reads it again after switching on.
    - A company that changed owner: what the old owner paid for stops, and the rest goes back to them (also right away, in the transfer).
 5. Stop: the campaign is switched off at the network. Three days later it is closed: the unused reservation goes back (`ads:release:<id>`) and the campaign is removed at the network. A campaign that never ran closes at once.
 6. `ads` report: network cost and fee shown apart, the results, and the network's account id.
@@ -147,7 +161,11 @@ An account in another currency (Meta's EUR) gets budgets sent in its currency an
 - **A lost answer** isn't sent again, and nothing more goes to that ad account until an admin looked in the Business Center (Finance, transactions) and settled it: `transfer-settle {id, moved: true|false}`. Stopping the campaign and proposing a new one doesn't solve it: a new campaign gets its own full transfer, a second one if the first did arrive.
 - **Our money problems** (a balance too low, a refused transfer, a lost answer, another currency) go to `ADMIN_EMAILS`; the founder reads only that something on our side has to be settled.
 - **What is left at TikTok**: `GET /admin/api/ads`, `transfers`: transferred, spent and left per company, also after a purge. What a campaign didn't spend is moved back by hand in the Business Center, and that isn't in these numbers.
-- **Closed again**: with `TIKTOK_ADS_OPEN` unset, the tick pauses what runs on TikTok.
+- **Closed again**: with `TIKTOK_ADS_OPEN` unset, the tick pauses what runs on TikTok, before it reads the numbers.
+- **Stop during a transfer**: a stop or pause while a resume's money is on its way wins: the row is read again after the transfer, and nothing is switched on. The money then stays in the ad account.
+- **Waiting for a linked TikTok account**: an admin gets an email (at most once a day per campaign), and `GET /admin/api/ads` says `waitsFor`. After `finish-ad` nobody tells the founder yet; a campaign with a start date ahead starts on it by itself.
+- **A transfer cut off while it was asked** (still `asked` after 15 minutes): the tick tells an admin to settle it.
+- **The industry field**: `customer_info.industry` goes away by 1 February 2027 and becomes `industry_id`, with new numbers from `/bc/industry/get/`. Not changed yet: TikTok's SDK (Dec 2026) only knows `industry`, so where `industry_id` goes, whether it is text or a number, and whether both may be sent aren't certain. Read `/bc/industry/get/` once we are signed in, then change it and `TIKTOK_ADS_INDUSTRY_ID` together.
 - **Youngest age**: 18, 25, 35, 45 or 55, TikTok's own groups; any other is refused at the draft.
 - **Lost answers on creates**: the campaign and the ad group get our `request_id`, the same on a retry. The ad account and the ad have no such field in TikTok's SDK: a lost answer there can leave an unused ad account or a second disabled ad. Neither can spend.
 - **Least budgets**: 20 a day and 50 in total at TikTok, in the ad account's currency ($20 and $55 with our fee, checked at the draft). A euro Business Center makes the least about €20 a day, which is all a Tier 1 founder may spend: a dollar one is easier.

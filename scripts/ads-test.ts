@@ -30,7 +30,7 @@ import { landingText, similarity, snapshotLanding, checkLanding, landingOf, acce
 import { handleNotice, ipBucket, siteKeyOf } from "../src/capabilities/ads/ads-notice";
 import { startKyc, loadSanctionList, loadSanctionText, listsReady, ofacState, ofacStaleAlert, screenName, screenFounder, ageOn, blockedRegion } from "../src/capabilities/ads/ads-kyc";
 import { adsApprovalView, adsApprovalPageHTML, recordApproval, statusKey } from "../src/capabilities/ads/ads-approval";
-import { endCompanyAds } from "../src/capabilities/ads/ads";
+import { endCompanyAds, holdAndStop, finishAd } from "../src/capabilities/ads/ads";
 import { decideNotice, noticeOpenFor, reportMonth, recordSuspension, walletDispute, adsTick, approveCampaign, draftCampaign, getCampaign, launchCampaign, pauseCampaign, resumeCampaign, stopCampaign, adsReport, adsStatus, stopForTransfer, ownLanding, NETWORKS, campaignView } from "../src/capabilities/ads/ads";
 import { adsCardActions, adsTools } from "../src/capabilities/ads/ads-tools";
 import { ADS, ADS_CAMPAIGN_ACTION, ADS_FEE_BPS } from "../src/capabilities/ads/ads-const";
@@ -318,7 +318,7 @@ const SNAP_IDS = {
   profile: "77777777-7777-4777-8777-777777777777"
 };
 const TT_IDS = { account: "7100000000000000001", campaign: "7100000000000000002", adgroup: "7100000000000000003", ad: "7100000000000000004" };
-const TT0 = { currency: "USD", balance: 500, linked: true, processing: false, spend: "", denied: false, failStatus: false, transfer: "" as "" | "lost" | "refused", accounts: 1 };
+const TT0 = { currency: "USD", balance: 500, linked: true, processing: false, spend: "", denied: false, failStatus: false, transfer: "" as "" | "lost" | "refused" | "down", accounts: 1, failOff: false, failReport: false, failBalance: false, onTransfer: null as null | (() => Promise<void>) };
 let tt = { ...TT0 };
 /** Meta's thumbnail of a video, on its CDN */
 const THUMB = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 7, 7, 7, 7]);
@@ -467,11 +467,14 @@ globalThis.fetch = (async (input: any, init?: any) => {
     assert.equal(req.headers.get("access-token"), "tt-access");
     const j = body.startsWith("{") ? JSON.parse(body) : {};
     const q = (k: string) => url.searchParams.get(k);
+    if (p === "bc/balance/get" && tt.failBalance) return no("Internal balance words", 50002);
     if (p === "bc/balance/get") return ok({ currency: tt.currency, cash_balance: tt.balance, valid_cash_balance: tt.balance });
     if (p === "bc/advertiser/create") return ok({ advertiser_id: TT_IDS.account });
     if (p === "bc/transfer") {
       if (tt.transfer === "lost") throw new Error("connection reset");
       if (tt.transfer === "refused") return no("Insufficient balance");
+      if (tt.transfer === "down") return no("System error", 50000);
+      await tt.onTransfer?.();
       return ok({});
     }
     if (p === "tool/region") return ok({ region_info: [{ region_code: "NL", level: "COUNTRY", location_id: "2750405" }, { region_code: "BE", level: "COUNTRY", location_id: "2802361" }] });
@@ -482,7 +485,8 @@ globalThis.fetch = (async (input: any, init?: any) => {
     if (p === "file/video/ad/info") return ok({ list: [{ video_id: "v10033", ...(tt.processing ? {} : { video_cover_url: "https://p16.tiktokcdn.example/cover.jpg" }) }] });
     if (p === "file/image/ad/upload") return ok({ image_id: "ad-site/cover1" });
     if (p === "ad/create") return ok({ ad_ids: [TT_IDS.ad] });
-    if (/^(campaign|adgroup|ad)\/status\/update$/.test(p)) return tt.failStatus && j.operation_status === "ENABLE" ? no("Try again", 50000) : ok({});
+    if (/^(campaign|adgroup|ad)\/status\/update$/.test(p)) return (tt.failStatus && j.operation_status === "ENABLE") || (tt.failOff && j.operation_status === "DISABLE") ? no("Try again", 50000) : ok({});
+    if (p === "report/integrated/get" && tt.failReport) return no("No report", 50000);
     if (p === "report/integrated/get") return ok({ list: tt.spend ? [{ dimensions: { campaign_id: "999999" }, metrics: { spend: "777" } }, { dimensions: { campaign_id: TT_IDS.campaign }, metrics: { spend: tt.spend, impressions: "1000", clicks: "20", conversion: "0" } }] : [] });
     if (p === "campaign/get") return ok({ list: [{ campaign_id: TT_IDS.campaign, operation_status: "DISABLE", secondary_status: "CAMPAIGN_STATUS_DISABLE" }] });
     if (p === "ad/get") return ok({ list: [{ ad_id: TT_IDS.ad, secondary_status: tt.denied ? "AD_STATUS_AUDIT_DENY" : "AD_STATUS_AUDIT" }] });
@@ -837,15 +841,16 @@ await test("the company deleted while the network refuses the stop, then restore
   const row = await approved(e);
   await approveCampaign(e, "c1", row.id, row.spec_hash);
   net.failMutate = true;
-  assert.equal(await endCompanyAds(e, "c1", "company deleted"), 0);
+  assert.equal(await endCompanyAds(e, "c1", "company deleted"), 1);
   let c = (await getCampaign(e.DB, "c1", row.id))!;
-  assert.deepEqual([c.status, c.pause_reason, c.live], ["active", "ended", 1]);
+  assert.deepEqual([c.status, c.pause_reason, c.live], ["stopped", "ended", 1]);
+  assert.match((campaignView(c) as any).stillOn, /may still run/);
   // As a restore does (company-trash.ts)
   d.db.exec(`UPDATE ad_profile SET ended_at = NULL, ended_reason = NULL`);
   net.failMutate = false;
   await adsTick(e);
   c = (await getCampaign(e.DB, "c1", row.id))!;
-  assert.deepEqual([c.status, c.pause_reason], ["stopped", "ended"]);
+  assert.deepEqual([c.status, c.pause_reason, "stillOn" in campaignView(c)], ["stopped", "ended", false]);
   const ops = calls.filter((x) => x.url.pathname.endsWith("/campaigns:mutate")).map((x) => JSON.parse(x.body).operations[0]);
   assert.equal(ops.at(-1).update.status, "PAUSED");
 });
@@ -1190,7 +1195,8 @@ await test("Meta: Advantage+ audience by default (youngest age 18 to 25), off wh
   await approveCampaign(e, "c1", row.id, row.spec_hash);
   const c = (await getCampaign(e.DB, "c1", row.id))!;
   assert.equal(c.status, "active", c.last_error || "");
-  assert.deepEqual(JSON.parse(c.ext), { account: "act_377489783302502", campaign: "601", adset: "602", creative: "603", ad: "604", creative2: "613", ad2: "614", creative3: "623", ad3: "624" });
+  const { on: _on, ...made } = JSON.parse(c.ext);
+  assert.deepEqual(made, { account: "act_377489783302502", campaign: "601", adset: "602", creative: "603", ad: "604", creative2: "613", ad2: "614", creative3: "623", ad3: "624" });
   const creatives = calls.filter((x) => x.url.pathname.endsWith("/adcreatives")).map((x) => JSON.parse(new URLSearchParams(x.body).get("object_story_spec")!).link_data);
   assert.deepEqual(creatives.map((l) => [l.name, l.message]), [
     ["Invoices in 5 minutes", "Chasing payments? Try it free."],
@@ -1752,7 +1758,7 @@ await test("a running campaign whose numbers can't be read for 2 hours is switch
   setRatesForTests(null);
 });
 
-await test("a hold booked without its row is found and released; a paused campaign stops at its end date; a stopped one that runs is switched off each tick", async () => {
+await test("a hold booked without its row is found and released; a paused campaign stops at its end date; a stopped one that may run is switched off by the tick", async () => {
   reset();
   const d = fresh(500);
   const e = env(d);
@@ -1773,10 +1779,10 @@ await test("a hold booked without its row is found and released; a paused campai
   d.db.prepare(`UPDATE ad_campaign SET end_date = '2026-01-01' WHERE id = ?`).run(r2.id);
   await adsTick(e);
   assert.equal((await getCampaign(e.DB, "c1", r2.id))!.status, "closed");
-  // Stopped but live: switched off at every tick until it closes
+  // Stopped, and maybe on there (ext.on): switched off by the tick
   const r3 = await approved(e);
   await approveCampaign(e, "c1", r3.id, r3.spec_hash);
-  d.db.prepare(`UPDATE ad_campaign SET status = 'stopped', live = 1, stopped_at = ? WHERE id = ?`).run(new Date().toISOString(), r3.id);
+  d.db.prepare(`UPDATE ad_campaign SET status = 'stopped', live = 1, ext = json_set(ext, '$.on', 'on 2026-01-01T00:00:00.000Z x'), stopped_at = ? WHERE id = ?`).run(new Date().toISOString(), r3.id);
   calls = [];
   await adsTick(e);
   assert.ok(calls.some((x) => x.url.pathname.endsWith("/campaigns:mutate") && JSON.parse(x.body).operations[0].update?.status === "PAUSED"));
@@ -1886,6 +1892,7 @@ await test("Microsoft: the admin's code gives a refresh token stored sealed, rol
   // Numbers: the summary report (12.50 euros = 15.63 dollars)
   d.db.prepare(`UPDATE ad_campaign SET live = 1 WHERE id = ?`).run(row.id);
   await adsTick(e);
+  d.db.prepare(`UPDATE ad_campaign SET status = 'active', pause_reason = NULL WHERE id = ?`).run(row.id);
   const n = (await getCampaign(e.DB, "c1", row.id))!;
   assert.equal(n.spent_micros, 15_625_000);
   assert.equal(n.clicks, 9);
@@ -2658,6 +2665,8 @@ await test("notices, the edges: stale reminded ones don't hold a confirmed one b
     throw new Error("network down");
   };
   emails.length = 0;
+  // They ran, and may be on there
+  d.db.exec(`UPDATE ad_campaign SET live = 1, ext = json_set(ext, '$.on', 'on 2026-01-01T00:00:00.000Z x') WHERE id IN ('${row.id}', '${r2.id}')`);
   await decideNotice(e, n2, "upheld", "", "admin");
   assert.equal((d.db.prepare(`SELECT stop_pending FROM dsa_notice WHERE id = ?`).get(n2) as any).stop_pending, 1);
   assert.ok(emails.some((m) => /campaigns not stopped/.test(m.subject)));
@@ -3118,7 +3127,7 @@ await test("TikTok: finish-ad makes the ad of the same approved campaign once it
   adProcessing.budgetMs = waits;
   tt.processing = false;
   // One at a time
-  sql(`UPDATE ad_campaign SET pause_reason = 'finishing', updated_at = '${new Date().toISOString()}' WHERE id = ?`);
+  sql(`UPDATE ad_campaign SET pause_reason = 'finishing', ext = json_set(ext, '$.was', 'waiting'), updated_at = '${new Date().toISOString()}' WHERE id = ?`);
   assert.match((await finish()).error, /being made already/);
   sql(`UPDATE ad_campaign SET updated_at = '${new Date(Date.now() - 16 * 60_000).toISOString()}' WHERE id = ?`);
   const out = await finish();
@@ -3137,6 +3146,662 @@ await test("TikTok: finish-ad makes the ad of the same approved campaign once it
   // Not for the other networks
   const g = await approved(e);
   assert.match((await admin("POST", { action: "finish-ad", id: g.id })).error, /Only for a TikTok campaign/);
+});
+
+// ---------- Off means off: a network that refuses a pause, a report that fails, a stop during a resume ----------
+
+const stillOnMails = () => emails.filter((m) => /^Ads: campaigns .* didn't switch off$/.test(m.subject)).map((m) => String(m.text));
+const ALERTS = { RESEND_API_KEY: "re", ADMIN_EMAILS: "admin@example.com" };
+
+await test("switched off (ADS_KILL, a network closed): paused before the numbers are read, so a failing report doesn't keep it running", async () => {
+  const { d, e } = await ttFresh({ ADS_LIVE: "1", TIKTOK_ADS_OPEN: "1", ...ALERTS });
+  const row = await ttApproved(e, tiktokDraft);
+  assert.ok((await launchCampaign(e, "c1", row.id)).ok);
+  tt.failReport = true;
+  await adsTick(env(d, { ...TT_ENV, ...ALERTS, ADS_LIVE: "1" } as any));
+  let c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.deepEqual([c.status, c.pause_reason], ["paused", "waiting"]);
+  assert.ok((await resumeCampaign(e, c)).ok);
+  await adsTick({ ...e, ADS_KILL: "1" });
+  c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.deepEqual([c.status, c.pause_reason], ["paused", "kill"]);
+});
+
+await test("the network refuses the pause: an admin hears of it once in 6 hours per campaign, every tick tries again, and its spend is still read (TikTok closed; Google with ADS_KILL)", async () => {
+  const { d, e } = await ttFresh({ ADS_LIVE: "1", TIKTOK_ADS_OPEN: "1", ...ALERTS });
+  const row = await ttApproved(e, tiktokDraft);
+  assert.ok((await launchCampaign(e, "c1", row.id)).ok);
+  const g = await approved(e);
+  await approveCampaign(e, "c1", g.id, g.spec_hash);
+  assert.equal((await getCampaign(e.DB, "c1", g.id))!.status, "active");
+  emails.length = 0;
+  const closed = env(d, { ...TT_ENV, ...ALERTS, ADS_LIVE: "1" } as any);
+  tt.failOff = true;
+  tt.spend = "7";
+  const tries = () => ttCalls("campaign/status/update").filter((x) => /DISABLE/.test(x.body)).length;
+  await adsTick(closed);
+  let c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.deepEqual([c.status, c.pause_reason, c.spent_micros], ["paused", "waiting", 7_000_000]);
+  assert.match((campaignView(c) as any).stillOn, /may still run/);
+  assert.equal(stillOnMails().length, 1);
+  assert.match(stillOnMails()[0], new RegExp(`TikTok.*${row.id}.*Try again`, "s"));
+  tt.spend = "9";
+  const before = tries();
+  await adsTick(closed);
+  c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.spent_micros, 9_000_000, "still read");
+  assert.ok(tries() > before, "tried again");
+  assert.equal(stillOnMails().length, 1, "not every tick");
+  await adsTick(closed, Date.now() + 7 * 3600_000);
+  assert.equal(stillOnMails().length, 2, "again after a while");
+  tt.failOff = false;
+  await adsTick(closed);
+  assert.equal("stillOn" in campaignView((await getCampaign(e.DB, "c1", row.id))!), false);
+  // Google, the kill switch
+  net.failMutate = true;
+  await adsTick({ ...e, ADS_KILL: "1" });
+  assert.match((campaignView((await getCampaign(e.DB, "c1", g.id))!) as any).stillOn, /may still run/);
+  assert.equal(stillOnMails().filter((t) => t.includes(g.id)).length, 1);
+  net.failMutate = false;
+  await adsTick({ ...e, ADS_KILL: "1" });
+  assert.equal((await getCampaign(e.DB, "c1", g.id))!.pause_reason, "kill");
+});
+
+await test("a stopped campaign the network won't switch off: its spend is still read, it isn't closed (its money kept), an admin hears of it and can close it by hand", async () => {
+  const { e } = await ttFresh({ ADS_LIVE: "1", TIKTOK_ADS_OPEN: "1", ...ALERTS });
+  const row = await ttApproved(e, tiktokDraft);
+  assert.ok((await launchCampaign(e, "c1", row.id)).ok);
+  emails.length = 0;
+  tt.failOff = true;
+  assert.ok((await stopCampaign(e, (await getCampaign(e.DB, "c1", row.id))!, "founder")).ok);
+  tt.spend = "5";
+  await adsTick(e);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.spent_micros, 5_000_000);
+  assert.equal(stillOnMails().length, 1);
+  (e.DB as any).prepare(`UPDATE ad_campaign SET stopped_at = '2026-01-01T00:00:00.000Z' WHERE id = ?`).bind(row.id).runNow();
+  tt.spend = "6";
+  await adsTick(e);
+  let c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.deepEqual([c.status, c.spent_micros], ["stopped", 6_000_000]);
+  tt.failOff = false;
+  await adsTick(e);
+  c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.status, "closed");
+});
+
+await test("a stop, or a pause, while a resume is on its way (TikTok: during the transfer) wins: never switched on after it", async () => {
+  for (const how of ["stop", "pause"] as const) {
+    const { e } = await ttFresh({ TIKTOK_ADS_OPEN: "1", ...ALERTS });
+    const row = await ttApproved(e, tiktokDraft);
+    assert.ok((await launchCampaign(e, "c1", row.id)).ok);
+    const on = { ...e, ADS_LIVE: "1" };
+    tt.onTransfer = async () => {
+      const cur = (await getCampaign(e.DB, "c1", row.id))!;
+      assert.ok((how === "stop" ? await stopCampaign(on, cur, "founder") : await pauseCampaign(on, cur, "founder")).ok);
+    };
+    const out = await resumeCampaign(on, (await getCampaign(e.DB, "c1", row.id))!).catch((x) => ({ ok: false, error: String(x.message) }));
+    assert.equal(out.ok, false, how);
+    const c = (await getCampaign(e.DB, "c1", row.id))!;
+    assert.deepEqual([c.status, c.pause_reason], [how === "stop" ? "stopped" : "paused", "founder"]);
+    assert.equal(calls.filter((x) => /"ENABLE"/.test(x.body)).length, 0, `${how}: nothing is switched on`);
+  }
+});
+
+await test("any network: a stop that lands while the network switches on is followed by an off", async () => {
+  reset();
+  const d = fresh(500);
+  const e = env(d, { ADS_LIVE: "1" });
+  const row = await approved(e);
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  await pauseCampaign(e, (await getCampaign(e.DB, "c1", row.id))!, "founder");
+  const real = NETWORKS.google.setStatus;
+  const seen: boolean[] = [];
+  NETWORKS.google.setStatus = async (x, a, ext, on) => {
+    // The stop's own off reaches the network first, the on after it; its row says stopped by then
+    if (on) assert.ok((await stopCampaign(e, (await getCampaign(e.DB, "c1", row.id))!, "founder")).ok);
+    seen.push(on);
+    return real(x, a, ext, on);
+  };
+  try {
+    const out = await resumeCampaign(e, (await getCampaign(e.DB, "c1", row.id))!);
+    assert.match(String((out as any).error), /stopped or paused meanwhile/);
+    assert.deepEqual(seen, [false, true, false]);
+    assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "stopped");
+  } finally {
+    NETWORKS.google.setStatus = real;
+  }
+});
+
+/** Google as a switch we can look at: is it on there, and does it refuse an off or an on? */
+async function googleSwitch(e: any, run: (g: { on: boolean; offs: number; refuse: boolean; during?: (on: boolean) => Promise<void> }) => Promise<void>) {
+  const real = { set: NETWORKS.google.setStatus, remove: NETWORKS.google.remove, prepare: e.DB.prepare };
+  const g: { on: boolean; offs: number; refuse: boolean; during?: (on: boolean) => Promise<void> } = { on: false, offs: 0, refuse: false };
+  NETWORKS.google.setStatus = async (_e, _a, _x, on) => {
+    if (!on) g.offs++;
+    await g.during?.(on);
+    if (!on && g.refuse) throw new Error("503");
+    g.on = on;
+  };
+  try {
+    await run(g);
+  } finally {
+    NETWORKS.google.setStatus = real.set;
+    NETWORKS.google.remove = real.remove;
+    e.DB.prepare = real.prepare;
+  }
+}
+async function googleLive() {
+  reset();
+  emails.length = 0;
+  const d = fresh(500);
+  const e = env(d, { ADS_LIVE: "1", ...ALERTS } as any);
+  const row = await approved(e);
+  const read = async () => (await getCampaign(e.DB, "c1", row.id))!;
+  return { d, e, row, read };
+}
+
+await test("what the row says must be true: a founder's stop or pause the network refuses stays on the row, is said truthfully, and the next tick finishes it", async () => {
+  for (const how of ["stop", "pause"] as const) {
+    const { e, row, read } = await googleLive();
+    await googleSwitch(e, async (g) => {
+      await approveCampaign(e, "c1", row.id, row.spec_hash);
+      assert.equal(g.on, true);
+      g.refuse = true;
+      const out: any = how === "stop" ? await stopCampaign(e, await read(), "founder") : await pauseCampaign(e, await read(), "founder");
+      assert.ok(out.ok);
+      assert.match(out.stillOn, /503/);
+      const view: any = campaignView(await read());
+      assert.equal(view.status, how === "stop" ? "stopped" : "paused");
+      assert.match(view.stillOn, /hasn't switched it off yet.*may still run/);
+      net.googleSpend = 3_000_000;
+      await adsTick(e);
+      assert.equal((await read()).spent_micros, 3_000_000, "still read");
+      g.refuse = false;
+      await adsTick(e);
+      assert.equal(g.on, false);
+      assert.equal("stillOn" in campaignView(await read()), false);
+      const n = g.offs;
+      await adsTick(e);
+      assert.equal(g.offs, n, "off there: not asked again");
+    });
+  }
+});
+
+await test("a pause during a resume whose last off is refused, or a worker that dies between the on and the look at the row: the ticks switch it off, also with ADS_KILL", async () => {
+  for (const how of ["refused", "died"] as const) {
+    const { e, row, read } = await googleLive();
+    await googleSwitch(e, async (g) => {
+      await approveCampaign(e, "c1", row.id, row.spec_hash);
+      await pauseCampaign(e, await read(), "founder");
+      g.during = async (on) => {
+        if (!on) return;
+        g.during = undefined;
+        await pauseCampaign(e, await read(), "founder");
+        if (how === "refused") g.refuse = true;
+        else {
+          g.on = true;
+          // The worker is gone: nothing after the network's answer happens
+          const real = e.DB.prepare.bind(e.DB);
+          (e.DB as any).prepare = (q: string) => {
+            (e.DB as any).prepare = real;
+            throw new Error(`worker stopped ${q.length}`);
+          };
+        }
+      };
+      const out: any = await resumeCampaign(e, await read()).catch((x) => ({ ok: false, error: x.message }));
+      assert.equal(out.ok, false);
+      assert.deepEqual([(await read()).status, (await read()).pause_reason, g.on], ["paused", "founder", true], how);
+      g.refuse = false;
+      await adsTick({ ...e, ADS_KILL: "1" });
+      assert.equal(g.on, false, how);
+      assert.equal((await read()).status, "paused");
+    });
+  }
+});
+
+await test("a resume the network answers with an error, though it took effect, and whose off is refused too: paused for us, its spend read, off with the next tick that can", async () => {
+  const { e, row, read } = await googleLive();
+  await googleSwitch(e, async (g) => {
+    await approveCampaign(e, "c1", row.id, row.spec_hash);
+    await pauseCampaign(e, await read(), "founder");
+    g.during = async (on) => {
+      if (!on) return;
+      g.on = true;
+      g.refuse = true;
+      throw new Error("timeout");
+    };
+    await assert.rejects(resumeCampaign(e, await read()), /timeout/);
+    assert.deepEqual([(await read()).status, (await read()).pause_reason, g.on], ["paused", "founder", true]);
+    await adsTick(e);
+    assert.equal(stillOnMails().length, 1);
+    g.during = undefined;
+    g.refuse = false;
+    await adsTick(e);
+    assert.equal(g.on, false);
+    // The on may arrive late: asked off again until its call is surely over
+    g.on = true;
+    await adsTick(e);
+    assert.equal(g.on, false);
+    await adsTick(e, Date.now() + 20 * 60_000);
+    const n = g.offs;
+    await adsTick(e, Date.now() + 20 * 60_000);
+    assert.equal(g.offs, n);
+  });
+});
+
+await test("a campaign that never ran is stopped while the network hangs and a tick closes it: its money goes back once, it stays closed and can't be resumed", async () => {
+  const { e, row, read } = await googleLive();
+  const off = { ...e, ADS_LIVE: "" };
+  await googleSwitch(e, async (g) => {
+    await approveCampaign(off, "c1", row.id, row.spec_hash);
+    const before = await read();
+    assert.deepEqual([before.status, before.live], ["paused", 0]);
+    let fail!: () => void;
+    const hang = new Promise<void>((_r, j) => (fail = () => j(new Error("timeout"))));
+    hang.catch(() => {});
+    NETWORKS.google.remove = () => hang;
+    g.during = (on) => (on ? Promise.resolve() : hang);
+    const stop = stopCampaign(off, before, "founder");
+    await new Promise((r) => setTimeout(r, 20));
+    const ticks = Promise.all([adsTick(off), adsTick(off)]);
+    await new Promise((r) => setTimeout(r, 20));
+    fail();
+    assert.ok((await stop).ok);
+    await ticks;
+    assert.equal((await read()).status, "closed");
+    const back = await (e.DB as any).prepare(`SELECT COUNT(*) AS n FROM ad_balance_ledger WHERE ref = 'release:' || ?`).bind(row.id).first();
+    assert.equal(back.n, 1);
+    assert.equal((await resumeCampaign(e, before)).ok, false, "from what was read before the stop");
+    assert.equal(g.on, false);
+  });
+});
+
+await test("a close cut off after the network removed it: closed by the next tick, though the network refuses to switch a removed campaign off", async () => {
+  const { e, row, read } = await googleLive();
+  await googleSwitch(e, async (g) => {
+    await approveCampaign(e, "c1", row.id, row.spec_hash);
+    await stopCampaign(e, await read(), "founder");
+    const real = e.DB.prepare.bind(e.DB);
+    NETWORKS.google.remove = async () => {
+      if (g.refuse) throw new Error("already removed");
+      g.refuse = true;
+      (e.DB as any).prepare = (q: string) => {
+        if (/closed_at = \?/.test(q)) throw new Error("worker stopped");
+        return real(q);
+      };
+    };
+    const later = Date.now() + 5 * DAY;
+    await adsTick(e, later);
+    (e.DB as any).prepare = real;
+    assert.equal((await read()).status, "stopped");
+    emails.length = 0;
+    await adsTick(e, later);
+    assert.equal((await read()).status, "closed");
+    assert.equal(stillOnMails().length, 0);
+  });
+});
+
+await test("a stop refused during a resume's transfer (TikTok): the stop still wins", async () => {
+  const { e } = await ttFresh({ TIKTOK_ADS_OPEN: "1", ...ALERTS });
+  const row = await ttApproved(e, tiktokDraft);
+  await launchCampaign(e, "c1", row.id);
+  const on = { ...e, ADS_LIVE: "1" };
+  const read = async () => (await getCampaign(e.DB, "c1", row.id))!;
+  tt.onTransfer = async () => {
+    tt.failOff = true;
+    assert.ok((await stopCampaign(on, await read(), "founder")).ok);
+    tt.failOff = false;
+  };
+  const out = await resumeCampaign(on, await read()).catch((x) => ({ ok: false, error: String(x.message) }));
+  assert.equal(out.ok, false);
+  await adsTick(on);
+  assert.equal((await read()).status, "stopped");
+  assert.equal(calls.filter((x) => /"ENABLE"/.test(x.body)).length, 0);
+});
+
+await test("a stop while a launch switches on, and a launch that outlives its row (the tick set it back): not left on", async () => {
+  const { d, e, row, read } = await googleLive();
+  await googleSwitch(e, async (g) => {
+    g.during = async (on) => {
+      if (!on) return;
+      g.during = undefined;
+      d.db.exec(`UPDATE ad_campaign SET updated_at = '2026-01-01' WHERE id = '${row.id}'`);
+      await adsTick(e, Date.now());
+      assert.equal((await read()).status, "approved");
+    };
+    await approveCampaign(e, "c1", row.id, row.spec_hash);
+    assert.equal(g.on, false);
+    assert.equal((await read()).status, "approved");
+  });
+});
+
+await test("a worker that dies after a stop or pause is on the row, before the network is asked: the next tick switches it off", async () => {
+  for (const how of ["stop", "pause"] as const) {
+    const { e, row, read } = await googleLive();
+    await googleSwitch(e, async (g) => {
+      await approveCampaign(e, "c1", row.id, row.spec_hash);
+      const c = await read();
+      const real = e.DB.prepare.bind(e.DB);
+      let dead = false;
+      (e.DB as any).prepare = (q: string) => {
+        if (dead) throw new Error("worker stopped");
+        if (/^UPDATE ad_campaign SET ext = CASE WHEN status = 'active'/.test(q)) dead = true;
+        return real(q);
+      };
+      await assert.rejects(how === "stop" ? stopCampaign(e, c, "founder") : pauseCampaign(e, c, "founder"), /worker stopped/);
+      (e.DB as any).prepare = real;
+      assert.deepEqual([(await read()).status, g.on], [how === "stop" ? "stopped" : "paused", true]);
+      await adsTick(e);
+      assert.equal(g.on, false, how);
+    });
+  }
+});
+
+await test("a launch set back while its on was out, and its off refused: approved, and the ticks still switch it off", async () => {
+  const { d, e, row, read } = await googleLive();
+  await googleSwitch(e, async (g) => {
+    g.during = async (on) => {
+      if (!on) return;
+      g.during = undefined;
+      d.db.exec(`UPDATE ad_campaign SET status = 'approved' WHERE id = '${row.id}'`);
+      g.refuse = true;
+    };
+    await approveCampaign(e, "c1", row.id, row.spec_hash);
+    assert.deepEqual([(await read()).status, g.on], ["approved", true]);
+    await adsTick(e);
+    assert.equal(stillOnMails().length, 1);
+    g.refuse = false;
+    await adsTick(e);
+    assert.equal(g.on, false);
+  });
+});
+
+await test("two ticks at once on a campaign that has to go off: off, one email", async () => {
+  const { e, row, read } = await googleLive();
+  await googleSwitch(e, async (g) => {
+    await approveCampaign(e, "c1", row.id, row.spec_hash);
+    g.refuse = true;
+    const kill = { ...e, ADS_KILL: "1" };
+    await Promise.all([adsTick(kill), adsTick(kill)]);
+    assert.equal(stillOnMails().length, 1);
+    assert.deepEqual([(await read()).status, (await read()).pause_reason], ["paused", "kill"]);
+    g.refuse = false;
+    await Promise.all([adsTick(kill), adsTick(kill)]);
+    assert.equal(g.on, false);
+  });
+});
+
+await test("a network that is down: one email for all its campaigns, not one each; a new one is told at once, the known ones again after 6 hours", async () => {
+  const { e, row } = await googleLive();
+  await googleSwitch(e, async (g) => {
+    await approveCampaign(e, "c1", row.id, row.spec_hash);
+    const two = await approved(e, { ...googleDraft, name: "Two" });
+    await approveCampaign(e, "c1", two.id, two.spec_hash);
+    g.refuse = true;
+    const kill = { ...e, ADS_KILL: "1" };
+    await adsTick(kill);
+    assert.equal(stillOnMails().length, 1);
+    assert.ok([row.id, two.id].every((id) => stillOnMails()[0].includes(id)));
+    await adsTick(kill);
+    assert.equal(stillOnMails().length, 1);
+    await adsTick(kill, Date.now() + 7 * 3600_000);
+    assert.equal(stillOnMails().length, 2);
+  });
+});
+
+await test("ticks cut off by a hanging network: the next one mails first, also when no refusal was recorded, and keeps to one email per 6 hours; what is switched off in time is never mailed", async () => {
+  for (const how of ["refused", "no answer"] as const) {
+    const { e, row, read } = await googleLive();
+    const stats = NETWORKS.google.stats;
+    await googleSwitch(e, async (g) => {
+      await approveCampaign(e, "c1", row.id, row.spec_hash);
+      if (how === "refused") {
+        g.refuse = true;
+        NETWORKS.google.stats = () => new Promise(() => {});
+      } else g.during = () => new Promise(() => {});
+      const kill = { ...e, ADS_KILL: "1" };
+      const t = Date.now();
+      try {
+        // The runtime ends each of them while the network hangs
+        const cut = async (i: number) => void (await Promise.race([adsTick(kill, t + i * 15 * 60_000), new Promise((r) => setTimeout(r, 120))]));
+        await cut(0);
+        assert.equal(stillOnMails().length, 0, how);
+        for (const i of [1, 2, 3]) await cut(i);
+        assert.equal(stillOnMails().length, 1, how);
+        assert.ok(stillOnMails()[0].includes(row.id));
+        assert.match(stillOnMails()[0], how === "refused" ? /It said: 503/ : /No answer since/);
+        await cut(26);
+        assert.equal(stillOnMails().length, 2, `${how}: again after 6 hours`);
+      } finally {
+        NETWORKS.google.stats = stats;
+      }
+      // It answers again: off, and nothing more is mailed
+      g.during = undefined;
+      g.refuse = false;
+      await adsTick(kill, t + 60 * 15 * 60_000);
+      const n = stillOnMails().length;
+      await adsTick(kill, t + 90 * 15 * 60_000);
+      assert.deepEqual([g.on, stillOnMails().length, (await read()).status], [false, n, "paused"]);
+    });
+  }
+  // An on whose answer got lost, switched off each time: nobody is mailed
+  const { e, row, read } = await googleLive();
+  await googleSwitch(e, async (g) => {
+    await approveCampaign(e, "c1", row.id, row.spec_hash);
+    await pauseCampaign(e, await read(), "founder");
+    g.during = async (on) => {
+      if (on) throw new Error("timeout");
+    };
+    await assert.rejects(resumeCampaign(e, await read()), /timeout/);
+    for (const min of [5, 20, 35]) await adsTick(e, Date.now() + min * 60_000);
+    assert.equal(stillOnMails().length, 0);
+  });
+});
+
+await test("a launch cut off while the network hangs on its off: an admin hears of it from the next ticks", async () => {
+  const { d, e, row } = await googleLive();
+  await googleSwitch(e, async (g) => {
+    await approveCampaign(e, "c1", row.id, row.spec_hash);
+    d.db.exec(`UPDATE ad_campaign SET status = 'launching', updated_at = '2026-01-01' WHERE id = '${row.id}'`);
+    g.during = () => new Promise(() => {});
+    const t = Date.now();
+    for (const i of [0, 1, 2]) await Promise.race([adsTick(e, t + i * 15 * 60_000), new Promise((r) => setTimeout(r, 120))]);
+    assert.equal(stillOnMails().length, 1);
+  });
+});
+
+await test("a campaign that ran before we kept the mark (paused or stopped): switched off until one off is confirmed, then not asked again", async () => {
+  for (const how of ["paused", "stopped"] as const) {
+    const { d, e, row, read } = await googleLive();
+    await googleSwitch(e, async (g) => {
+      await approveCampaign(e, "c1", row.id, row.spec_hash);
+      d.db.exec(`UPDATE ad_campaign SET status = '${how}', pause_reason = 'founder', stopped_at = '${how === "stopped" ? new Date().toISOString() : ""}', ext = json_remove(ext, '$.on') WHERE id = '${row.id}'`);
+      g.refuse = true;
+      await adsTick(e);
+      assert.equal(stillOnMails().length, 1, how);
+      assert.match((campaignView(await read()) as any).stillOn, /may still run/);
+      g.refuse = false;
+      await adsTick(e);
+      assert.equal(g.on, false, how);
+      const n = g.offs;
+      await adsTick(e);
+      await adsTick(e);
+      assert.equal(g.offs, n, how);
+    });
+  }
+  // By hand, without a tick in between
+  const { d, e, row, read } = await googleLive();
+  await googleSwitch(e, async (g) => {
+    await approveCampaign(e, "c1", row.id, row.spec_hash);
+    d.db.exec(`UPDATE ad_campaign SET status = 'paused', pause_reason = 'founder', ext = json_remove(ext, '$.on') WHERE id = '${row.id}'`);
+    assert.ok((await stopCampaign(e, await read(), "founder")).ok);
+    assert.equal(g.on, false);
+  });
+});
+
+await test("our own reason for a pause stays when the founder (or an admin) pauses it too; the founder's own pause still replaces a start date's", async () => {
+  for (const why of ["overspend", "rejected", "banned", "notice", "landing", "dispute", "ended"]) {
+    const { e, row, read } = await googleLive();
+    await approveCampaign(e, "c1", row.id, row.spec_hash);
+    // Read while it ran: our pause may land in between
+    const before = await read();
+    await pauseCampaign(e, before, why);
+    for (const by of ["founder", "admin"]) {
+      assert.ok((await pauseCampaign(e, await read(), by)).ok);
+      assert.ok((await pauseCampaign(e, before, by)).ok);
+      assert.equal((await read()).pause_reason, why, by);
+    }
+    if (["overspend", "rejected", "banned", "notice"].includes(why)) assert.match(((await resumeCampaign(e, await read())) as any).error, /only support resumes it/);
+  }
+  const { d, e, row, read } = await googleLive();
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  await pauseCampaign(e, await read(), "landing");
+  await pauseCampaign(e, await read(), "rejected");
+  assert.equal((await read()).pause_reason, "rejected", "one only support resumes wins");
+  for (const from of ["start", "waiting", "stale"]) {
+    d.db.exec(`UPDATE ad_campaign SET pause_reason = '${from}' WHERE id = '${row.id}'`);
+    await pauseCampaign(e, await read(), "founder");
+    assert.equal((await read()).pause_reason, "founder", from);
+  }
+});
+
+await test("the founder's email about a pause doesn't promise that nothing is spent: the network is told to stop, what it spends until then counts", async () => {
+  const { e, row } = await googleLive();
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  await holdAndStop(e, "u1", "review", "a test", Date.now());
+  const mail = emails.find((m) => /paused for a review/.test(m.subject))!;
+  assert.match(String(mail.text), /told the network to switch them off.*until they are off still counts/);
+  assert.doesNotMatch(String(mail.text), /nothing (more )?is spent/);
+  assert.doesNotMatch(readFileSync("src/capabilities/ads/ads.ts", "utf8"), /nothing (more )?is spent/);
+});
+
+await test("a resume that crosses an earlier off: the admin sees that it may be off there; nothing is switched on by itself; a pause and resume settles it", async () => {
+  const { e, row, read } = await googleLive();
+  await googleSwitch(e, async (g) => {
+    await approveCampaign(e, "c1", row.id, row.spec_hash);
+    let land!: () => void;
+    const wait = new Promise<void>((r) => (land = r));
+    let ons = 0;
+    g.during = async (on) => {
+      if (on) ons++;
+      else await wait;
+    };
+    const paused = pauseCampaign(e, await read(), "founder");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok((await resumeCampaign(e, await read())).ok);
+    land();
+    await paused;
+    assert.deepEqual([(await read()).status, g.on], ["active", false]);
+    const seen = async () => ((await ttAdmin(e)("GET")).campaigns as any[]).find((c) => c.id === row.id).mayBeOff;
+    assert.match(await seen(), /may be off.*pause and resume/);
+    assert.equal("mayBeOff" in campaignView(await read()), false, "not in the founder's view");
+    await adsTick(e);
+    assert.equal(ons, 1);
+    assert.match(await seen(), /may be off/);
+    await pauseCampaign(e, await read(), "admin");
+    assert.equal(await seen(), undefined);
+    assert.ok((await resumeCampaign(e, await read(), Date.now(), "admin")).ok);
+    assert.equal(await seen(), undefined);
+    assert.equal(g.on, true);
+  });
+});
+
+await test("finish-ad cut off on a campaign the founder paused: it stays the founder's pause, and doesn't start by itself on its start date", async () => {
+  const { e } = await ttFresh({ ADS_LIVE: "1", TIKTOK_ADS_OPEN: "1", ...ALERTS });
+  tt.linked = false;
+  const startDate = new Date(Date.now() + 3 * DAY).toISOString().slice(0, 10);
+  const row = await ttApproved(e, { ...tiktokDraft, startDate, endDate: undefined });
+  await launchCampaign(e, "c1", row.id);
+  const read = async () => (await getCampaign(e.DB, "c1", row.id))!;
+  await pauseCampaign(e, await read(), "founder");
+  // The worker stops right after the claim
+  const real = e.DB.prepare.bind(e.DB);
+  let dead = false;
+  (e.DB as any).prepare = (q: string) => {
+    if (dead) throw new Error("worker stopped");
+    if (/'finishing'/.test(q)) dead = true;
+    return real(q);
+  };
+  await finishAd(e, "c1", row.id).catch(() => null);
+  (e.DB as any).prepare = real;
+  assert.equal((await read()).pause_reason, "finishing");
+  (e.DB as any).prepare(`UPDATE ad_campaign SET updated_at = '2026-01-01T00:00:00.000Z' WHERE id = ?`).bind(row.id).runNow();
+  tt.linked = true;
+  assert.ok((await finishAd(e, "c1", row.id)).ok);
+  assert.equal((await read()).pause_reason, "founder");
+  await adsTick(e, Date.now() + 4 * DAY);
+  assert.equal((await read()).status, "paused");
+  assert.equal(transfers().length, 0);
+});
+
+await test("TikTok: an admin hears that a campaign waits for a linked TikTok account, and sees it; not in the founder's view", async () => {
+  const { e } = await ttFresh({ ADS_LIVE: "1", ...ALERTS });
+  const as = { ...e, adsAdmin: true as const };
+  tt.linked = false;
+  emails.length = 0;
+  const row = await ttApproved(as, tiktokDraft);
+  assert.ok((await launchCampaign(as, "c1", row.id)).ok);
+  const mails = () => emails.filter((m) => /waits for a TikTok account/.test(m.subject));
+  assert.equal(mails().length, 1);
+  assert.match(String(mails()[0].text), new RegExp(`${row.id}.*${TT_IDS.account}.*finish-ad`, "s"));
+  const admin = ttAdmin(e);
+  const view = async () => (await admin("GET")).campaigns.find((x: any) => x.id === row.id);
+  assert.match((await view()).waitsFor, /linked TikTok account/);
+  assert.equal("waitsFor" in campaignView((await getCampaign(e.DB, "c1", row.id))!), false);
+  await admin("POST", { action: "finish-ad", id: row.id });
+  assert.equal(mails().length, 1, "once a day");
+  tt.linked = true;
+  assert.equal((await admin("POST", { action: "finish-ad", id: row.id })).error, undefined);
+  assert.equal("waitsFor" in (await view()), false);
+});
+
+await test("TikTok money: only a 4xxxx answer counts as refused; a transfer that is being made blocks its own campaign and can't be settled yet; a cut off one is told; a balance that can't be read stays ours", async () => {
+  const live = { ADS_LIVE: "1", TIKTOK_ADS_OPEN: "1", ...ALERTS };
+  const { e } = await ttFresh(live);
+  const row = await ttApproved(e, tiktokDraft);
+  const state = async () => (await (e.DB as any).prepare(`SELECT state FROM ad_transfer WHERE campaign_id = ?`).bind(row.id).first())?.state;
+  const money = () => emails.filter((m) => /TikTok's money needs a look/.test(m.subject)).map((m) => String(m.text));
+  emails.length = 0;
+  tt.failBalance = true;
+  assert.doesNotMatch(String((await launchCampaign(e, "c1", row.id) as any).error), /Internal balance words/);
+  assert.match(money()[0], /Internal balance words/);
+  tt.failBalance = false;
+  tt.transfer = "down";
+  assert.equal((await launchCampaign(e, "c1", row.id)).ok, false);
+  assert.equal(await state(), "lost", "a 5xxxx answer may have moved it");
+  tt.transfer = "";
+  assert.equal((await launchCampaign(e, "c1", row.id)).ok, false);
+  assert.equal(transfers().length, 1, "never sent again by itself");
+  // Being made a moment ago
+  const sql = (q: string, ...v: unknown[]) => (e.DB as any).prepare(q).bind(...v, row.id).runNow();
+  sql(`UPDATE ad_transfer SET state = 'asked', updated_at = ? WHERE campaign_id = ?`, new Date().toISOString());
+  assert.equal((await launchCampaign(e, "c1", row.id)).ok, false);
+  assert.equal(transfers().length, 1);
+  const admin = ttAdmin(e);
+  assert.match((await admin("POST", { action: "transfer-settle", id: row.id, moved: false })).error, /No transfer/);
+  // The worker died while it was asked: the tick says so
+  emails.length = 0;
+  (e.DB as any).prepare(`DELETE FROM alert_log`).bind().runNow();
+  await adsTick(e);
+  assert.equal(money().length, 0, "not while it may still be on its way");
+  sql(`UPDATE ad_transfer SET updated_at = ? WHERE campaign_id = ?`, new Date(Date.now() - 16 * 60_000).toISOString());
+  await adsTick(e);
+  assert.equal(money().length, 1);
+  assert.match(money()[0], /transfer-settle/);
+  assert.deepEqual(await admin("POST", { action: "transfer-settle", id: row.id, moved: false }), { settled: "refused" });
+});
+
+await test("TikTok: finish-ad does nothing while the kill switch is on; a campaign with a start date ahead starts on it afterwards", async () => {
+  const { e } = await ttFresh({ ADS_LIVE: "1", TIKTOK_ADS_OPEN: "1", ...ALERTS });
+  tt.linked = false;
+  const startDate = new Date(Date.now() + 3 * 86400_000).toISOString().slice(0, 10);
+  const row = await ttApproved(e, { ...tiktokDraft, startDate, endDate: undefined });
+  assert.ok((await launchCampaign(e, "c1", row.id)).ok);
+  tt.linked = true;
+  assert.match(String((await finishAd({ ...e, ADS_KILL: "1" }, "c1", row.id) as any).error), /switched off platform-wide/);
+  const out = await finishAd(e, "c1", row.id);
+  assert.ok(out.ok, (out as any).error);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.pause_reason, "start");
 });
 
 // ---------- Status ----------
@@ -3474,7 +4139,7 @@ await test("a launch cut off while it was switched on at the network: off there 
   }
 });
 
-await test("a launch set back while it was still busy doesn't switch on; a resume whose answer is lost is switched off again, or stays running when even that fails", async () => {
+await test("a launch set back while it was still busy doesn't switch on; a resume whose answer is lost is switched off again, and paused with its off still to do when even that fails", async () => {
   reset();
   const d = fresh(0);
   const e = bvEnv(d, { ADS_LIVE: "1" });
@@ -3508,12 +4173,15 @@ await test("a launch set back while it was still busy doesn't switch on; a resum
     await assert.rejects(resumeCampaign(e, p));
     c = (await getCampaign(e.DB, "c1", row.id))!;
     assert.deepEqual([c.status, asked], ["paused", [true, false]]);
-    // Not even off: active for us, so the cap and every stop work
+    // Not even off: paused is what must be true; it may run, so its spend is read and the tick switches it off
     asked.length = 0;
     fails = [true, true];
     await assert.rejects(resumeCampaign(e, c));
     c = (await getCampaign(e.DB, "c1", row.id))!;
-    assert.deepEqual([c.status, c.live, asked], ["active", 1, [true, false]]);
+    assert.deepEqual([c.status, c.live, asked], ["paused", 1, [true, false]]);
+    asked.length = 0;
+    await adsTick(e);
+    assert.deepEqual(asked, [false]);
   } finally {
     NETWORKS.google.create = real.create;
     NETWORKS.google.setStatus = real.status;

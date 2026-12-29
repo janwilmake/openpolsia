@@ -81,10 +81,11 @@ const STATE_MS = 10 * 60_000;
 const UPLOAD_MAX = 34_000_000;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
-/** With whose name its ad shows (TikTok: the linked account chosen for it) */
+/** With whose name its ad shows (TikTok: the linked account chosen for it), and what an admin has to do for it */
 const adminView = (r: CampaignRow) => {
-  const name = JSON.parse(r.ext || "{}").identityName;
-  return { ...campaignView(r), ...(name ? { showsAs: String(name) } : {}) };
+  const ext = JSON.parse(r.ext || "{}");
+  const waits = r.network === "tiktok" && r.status === "paused" && ext.campaign && !ext.ad;
+  return { ...campaignView(r), ...(ext.identityName ? { showsAs: String(ext.identityName) } : {}), ...(waits ? { waitsFor: "its ad: a linked TikTok account, then finish-ad" } : {}), ...(r.status === "active" && ext.crossed ? { mayBeOff: `it may be off at the network: a resume and an earlier off passed each other (${ext.crossed}); pause and resume it` } : {}) };
 };
 
 export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor: { userId: string; label: string }): Promise<Response | null> {
@@ -365,7 +366,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       return json({ error: String((err as Error)?.message || err).slice(0, 500) }, 502);
     }
     const after = await getCampaign(env.DB, row.company_id, row.id);
-    return json({ campaign: after ? { ...campaignView(after), ext: JSON.parse(after.ext || "{}") } : null });
+    return json({ campaign: after ? { ...adminView(after), ext: JSON.parse(after.ext || "{}") } : null });
   }
 
   const connect = path.match(new RegExp(`^/admin/api/ads/(${Object.keys(OAUTH).join("|")})/connect$`));
