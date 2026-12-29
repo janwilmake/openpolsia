@@ -211,8 +211,6 @@ const DAY = 86_400_000;
 /** Email records here not verified after this long: something at one of
  *  their names may be in the way (planMailRecords leaves those out) */
 const MAIL_STUCK_MS = 3600_000;
-/** Cloudflare may email the registrant a link: if so, confirm within this many days */
-const REGISTRANT_CONFIRM_DAYS = 15;
 /** A country ending at Openprovider: what its registry may ask (endingOf
  *  after) is shown this long: .se 14 days to click, .de 30 to answer */
 const REGISTRY_ASKS_DAYS = 30;
@@ -247,10 +245,8 @@ export function domainProgress(f: ProgressFacts): DomainProgress {
 
   if (path === "bought") {
     const r = f.registration;
-    // Country endings at Openprovider: each registry's own rule, not Cloudflare's email
-    const ending = endingOf(f.domain);
-    const askedUntil = r?.registeredAt ? Date.parse(r.registeredAt) + (ending ? REGISTRY_ASKS_DAYS : REGISTRANT_CONFIRM_DAYS) * DAY : 0;
-    const asks = askedUntil <= now ? undefined : ending ? ending.after : `Cloudflare may email you a link to confirm your address. If you get one, click it by ${day(new Date(askedUntil).toISOString())}, or the domain is suspended. No email? Then usually nothing is needed.`;
+    // Country endings at Openprovider: what the registry may ask, the first weeks
+    const asks = r?.registeredAt && Date.parse(r.registeredAt) + REGISTRY_ASKS_DAYS * DAY > now ? endingOf(f.domain)?.after : undefined;
     const renews = r?.expiresAt ? `Until ${day(r.expiresAt)}${r.autoRenew === false ? ", auto-renew off" : r.autoRenew ? ", renews by itself" : ""}` : "";
     steps.push(
       step(
