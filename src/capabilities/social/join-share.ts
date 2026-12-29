@@ -1,7 +1,7 @@
 // Who joined a company by auto-connect (mcp/auto-connect.ts) saw no page, so
 // nobody told them that it can use their own social accounts (personal.ts).
 // All of those stay out of it, also ones they connect later (company_member
-// socials_wait_at, migration 0221; personal.ts USABLE_SCOPES), until they say
+// socials_wait_at, migration 0222; personal.ts USABLE_SCOPES), until they say
 // yes here: one line with a button on the company's page (account-pages.ts), signed in, never by
 // an AI. Their AI tells them once per account, with the page's address.
 // Joining by an invite: the invite's page says it.
@@ -11,7 +11,7 @@ import { personalScope } from "./personal";
 
 /** The networks of theirs that wait for their yes in this company. untold:
  *  only the ones their AI didn't tell them about yet (funnel_event
- *  socials_held). Never throws: before migration 0221, none. */
+ *  socials_held). Never throws: before migration 0222, none. */
 export async function heldSocials(db: D1Database, userId: string, companyId: string, untold = false): Promise<string[]> {
   const { results } = await db
     .prepare(

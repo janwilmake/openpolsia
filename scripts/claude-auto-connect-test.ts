@@ -737,7 +737,7 @@ await test("who joins by it saw no page: the company can't use their own social 
   run(`DELETE FROM social_account WHERE company_id IN ('user:u7', 'user:u3')`);
 });
 
-await test("the code before migration 0221: everyone's accounts work as they did, a new join gets a 503 and leaves no account", async () => {
+await test("the code before migration 0222: everyone's accounts work as they did, a new join gets a 503 and leaves no account", async () => {
   run(`INSERT INTO social_account (company_id, network, account_id, token_enc, connected_at, updated_at, account_key, owner_kind) VALUES ('user:u1', 'x', 'o1', 't', ?, ?, 'o1', 'user'), ('user:u3', 'x', 'm1', 't', ?, ?, 'm1', 'user')`, nowIso, nowIso, nowIso, nowIso);
   const usable = async () => (await usableAccounts(DB, "c1")).map((a) => a.account_id).sort();
   const waits = q(`SELECT company_id, user_id, socials_wait_at AS w FROM company_member WHERE socials_wait_at IS NOT NULL`);
@@ -762,8 +762,8 @@ const AGAIN = `UPDATE company_member SET socials_wait_at = created_at
  WHERE socials_wait_at IS NULL
    AND EXISTS (SELECT 1 FROM claude_org_person p WHERE p.company_id = company_member.company_id AND p.user_id = company_member.user_id AND p.joined = 1)
    AND NOT EXISTS (SELECT 1 FROM company_audit a WHERE a.company_id = company_member.company_id AND a.actor_id = company_member.user_id AND a.action = 'socials.share' AND a.at >= company_member.created_at)`;
-await test("migration 0221: who joined by auto-connect before it waits too; who came by an invite doesn't", () => {
-  const sql = readFileSync(join(MIGRATIONS, "0221_auto_join_socials.sql"), "utf8");
+await test("migration 0222: who joined by auto-connect before it waits too; who came by an invite doesn't", () => {
+  const sql = readFileSync(join(MIGRATIONS, "0222_auto_join_socials.sql"), "utf8");
   const m = new DatabaseSync(":memory:");
   m.exec(`CREATE TABLE company_member (company_id TEXT, user_id TEXT, created_at TEXT); CREATE TABLE claude_org_person (company_id TEXT, user_id TEXT, joined INTEGER);
     INSERT INTO company_member VALUES ('c', 'auto', 't1'), ('c', 'invited', 't2'), ('d', 'auto', 't3'); INSERT INTO claude_org_person VALUES ('c', 'auto', 1), ('c', 'invited', 0)`);
