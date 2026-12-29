@@ -386,6 +386,7 @@ export async function autoConnect(request: Request, env: Env, p: URLSearchParams
     const brand = brandOfHost(new URL(o.issuer).hostname);
     if (!t) throw new Denied(`No company on ${brand.name} lets this Claude organisation in for addresses at ${a.domain}.`);
     // (the domain's proof: at the last check outside, and in what we keep)
+    if (t.late) throw new Denied(`Paused until we've checked the DNS of ${t.domain} again. Then it goes on by itself: try again later.`);
     if (t.suspended) throw new Denied(`Paused: ${t.domain} isn't shown to be ${t.name}'s right now. Its owner sees what to do on the company's page.`);
     const { userId, joined } = await personIn(env, t, a.email, brand.id);
     const grant = await grantOf(db, t, userId, joined);

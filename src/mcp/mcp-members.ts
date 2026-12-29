@@ -139,7 +139,7 @@ import { PAYER_OFFERS_PER_DAY, PAYER_PATH, giveRight, invitedToPay, payerGone, r
 import { payerOf, payersReady } from "../capabilities/payments/payer-of";
 import { CODE_MS, codeRecord, type DomainCode } from "../platform/domain-proof";
 import { CONFIRM_TTL_MS, addConfirmation, autoConnectAsk, confirmUrl, inboxLine, type ConfirmationRow } from "../platform/confirmations";
-import { autoConnectFor, autoConnectForUser, autoConnectView, checkTrust, codeFor, endTrustsOnHandover, issuerShort, letBackIn, removeFromTeam, setTrust, turnOffTrust, usableGrant } from "../platform/claude-org";
+import { autoConnectFor, autoConnectForUser, autoConnectView, checkTrust, codeFor, endTrustsOnHandover, hasTrust, issuerShort, letBackIn, pausedText, removeFromTeam, setTrust, turnOffTrust, usableGrant } from "../platform/claude-org";
 import { isAutoGrant } from "./auto-connect";
 import { companyDo } from "../platform/company-region";
 
@@ -497,7 +497,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
             ...(pays.grace ? { nobodyAccepted: pays.grace.paused ? "Paused: nobody pays. The owner pays again on the company's page in the dashboard, or someone with billing accepts." : `On the owner's wallet until ${pays.grace.endsAt.slice(0, 10)}, then its apps pause: the owner pays, or someone with billing accepts.` } : {})
           }
         : {}),
-      ...(autoConnectFor(env, c.id) && atLeast(role, "admin") ? await autoConnectList(db, c.id) : {}),
+      ...(atLeast(role, "admin") && (autoConnectFor(env, c.id) || (await hasTrust(db, c.id))) ? await autoConnectList(env, c.id) : {}),
       ...(on ? {} : { note: NOT_ON })
     });
   }
@@ -911,12 +911,12 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
 
 /** list's part about auto-connect, for the owner and admins */
 /** For the owner and admins of a company that has it on, or had people in by it */
-async function autoConnectList(db: D1Database, companyId: string): Promise<Record<string, unknown>> {
-  const v = await autoConnectView(db, companyId).catch(() => null);
+async function autoConnectList(env: Env, companyId: string): Promise<Record<string, unknown>> {
+  const v = await autoConnectView(env, companyId).catch(() => null);
   if (!v || !(v.trusts.length || v.joined.length)) return {};
   return {
     autoConnect: {
-      on: v.trusts.map((t) => ({ claudeOrganisation: t.issuer, domain: t.domain, since: t.since.slice(0, 10), ...(t.proven ? {} : { paused: `The record that shows ${t.domain} is the company's isn't in its DNS any more: nobody gets in by it until the owner turns it on again, with a new code.` }) })),
+      on: v.trusts.map((t) => ({ claudeOrganisation: t.issuer, domain: t.domain, since: t.since.slice(0, 10), ...(t.paused ? { paused: pausedText(t.paused, t.domain) } : {}) })),
       ...(v.joined.length ? { joined: v.joined.map((j) => ({ email: j.email, since: j.since.slice(0, 10) })) } : {}),
       ...(v.blocked.length ? { keptOut: v.blocked } : {}),
       domains: v.domains

@@ -68,7 +68,7 @@ import { SITE_CHROME_CSS, siteFooter } from "./site-chrome";
 import type { OverviewMoney, OverviewTraffic } from "../overview-numbers";
 import { moneyText } from "../../capabilities/payments/money";
 import { AI_ACCESS_LABEL, SHARING_FIRST } from "../ai-access-text";
-import type { AutoConnectView } from "../claude-org";
+import type { AutoConnectView, Paused } from "../claude-org";
 import { CUSTOMER_DATA_HINT, CUSTOMER_DATA_LABEL, type CustomerDataCardView } from "../customer-data";
 import { OUTSIDE_EU_LABEL, outsideEuPath } from "../outside-eu";
 import { companyPath } from "../company-path";
@@ -443,6 +443,7 @@ ul.rows{list-style:none}
 .grp summary::-webkit-details-marker{display:none}
 .grp summary .name::after{content:" ▸";color:var(--muted);font-weight:400}
 .grp details[open] summary .name::after{content:" ▾"}
+#claude-team .rows li{flex-wrap:wrap}#claude-team .end{flex:0 1 auto;flex-wrap:wrap}
 .fold summary{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 12px;padding:10px 0;cursor:pointer;list-style:none}
 .fold summary::-webkit-details-marker{display:none}
 .fold summary h2{margin:0}
@@ -913,6 +914,9 @@ function customerDataCard(companyId: string, v: CustomerDataCardView): string {
   return `<div class="card" id="customer-data" data-company="${escapeHtml(companyId)}"><h2>Customer data</h2><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="customer-data-line"${v.on ? " checked" : ""} onchange="customerData(this)">${escapeHtml(CUSTOMER_DATA_LABEL)}</label><span class="hint" id="customer-data-line">${escapeHtml(CUSTOMER_DATA_HINT)}</span></div><ul class="rows">${off}${who}</ul></div>`;
 }
 
+/** Why a trust lets nobody in now (claude-org.ts Paused) */
+const PAUSED_PILL: Record<Paused, string> = { gone: "Paused: turn it on again", late: "Paused until we've checked your DNS again", off: "Paused by us for now" };
+
 /** "Let your Claude team in automatically" (claude-org.ts), for the owner and
  *  admins: what is on, who joined by it, who is kept out; the owner turns it
  *  on (then /approvals asks for their passkey). Plain forms (auto-connect-page.ts).
@@ -924,18 +928,18 @@ function autoConnectCard(companyId: string, v: AutoConnectView, owner: boolean, 
   const action = `/api/company/${encodeURIComponent(companyId)}/auto-connect`;
   const button = (name: string, value: string, label: string) => `<form method="post" action="${action}"><button name="${name}" value="${esc(value)}">${label}</button></form>`;
   const on = v.trusts
-    .map((t) => `<li><span class="name" title="${esc(t.issuer)}">${esc(t.domain)} <span class="muted">${esc(t.issuer.slice(t.issuer.lastIndexOf("/") + 1))}</span></span><span class="end"><span class="pill${t.proven ? "" : " off"}">${t.proven ? "On" : "Paused: turn it on again"}</span>${button("off", t.id, "Turn off")}</span></li>`)
+    .map((t) => `<li><span class="name" title="${esc(t.issuer)}">${esc(t.domain)} <span class="muted">${esc(t.issuer.slice(t.issuer.lastIndexOf("/") + 1))}</span></span><span class="end"><span class="pill${t.paused ? " off" : ""}">${t.paused ? esc(PAUSED_PILL[t.paused]) : "On"}</span>${button("off", t.id, "Turn off")}</span></li>`)
     .join("");
   const joined = v.joined.map((p) => `<li><span class="name">${esc(p.email)}</span><span class="end">joined ${esc(p.since.slice(0, 10))}</span></li>`).join("");
-  const live = v.trusts.some((t) => t.proven);
+  const live = v.trusts.some((t) => !t.paused);
   const managed =
     v.managed || (owner && live)
       ? `<form class="act" method="post" action="${action}"><input type="hidden" name="managed" value="${v.managed ? "off" : "on"}"><label class="sw"><input type="checkbox" role="switch" aria-describedby="ai-access-line"${v.managed ? " checked" : v.sharing ? " disabled" : ""} onchange="this.form.submit()">${esc(AI_ACCESS_LABEL)}</label><span class="hint" id="ai-access-line">${
           v.managed && !live ? "On, but no Claude organisation lets anyone in now: no AI reaches this company." : !v.managed && v.sharing ? esc(SHARING_FIRST) : "Every other AI connection, your own too, is refused here and doesn't see this company in its list."
         }</span></form>`
       : "";
-  const blocked = v.trusts.length ? v.blocked.map((e) => `<li><span class="name muted">${esc(e)}</span><span class="end">removed ${button("back", e, "Let back in")}</span></li>`).join("") : "";
-  const form = !owner
+  const blocked = v.trusts.length && v.available ? v.blocked.map((e) => `<li><span class="name muted">${esc(e)}</span><span class="end">removed ${button("back", e, "Let back in")}</span></li>`).join("") : "";
+  const form = !owner || !v.available
     ? ""
     : `<form class="about dpa" method="post" action="${action}"><label>Issuer URL from Claude<input class="url" name="issuer" required maxlength="300" placeholder="https://identity.anthropic.com/issuers/…" autocomplete="off"></label><label>Addresses at<input class="url" name="domain" required maxlength="190" placeholder="example.com" autocomplete="off" list="claude-team-domains"${v.domains.length === 1 ? ` value="${esc(v.domains[0])}"` : ""}><datalist id="claude-team-domains">${v.domains.map((d) => `<option value="${esc(d)}"></option>`).join("")}</datalist></label><button type="submit">Turn on</button>${docs ? ` <a href="/docs#claude-team">How</a>` : ""}</form>`;
   // Off: folded, since most companies aren't on Claude Team or Enterprise

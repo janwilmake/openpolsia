@@ -44,11 +44,12 @@ export async function handleAutoConnectPage(request: Request, env: Env, url: URL
     const r = await setAiAccess(env, c.id, false, by);
     return r.ok ? to(back.href) : page("Not yet", r.text);
   }
-  if (!autoConnectOn(env)) return page("Not yet", "This isn't available yet.", 404);
+  // (off always works, also while we switched auto-connect off)
   if (form.get("off")) {
     await turnOffTrust(env, c.id, by, { id: form.get("off")! });
     return to(back.href);
   }
+  if (!autoConnectOn(env)) return page("Not yet", "This isn't available yet.", 404);
   if (form.get("back")) {
     await letBackIn(env.DB, c.id, form.get("back")!, by);
     return to(back.href);
