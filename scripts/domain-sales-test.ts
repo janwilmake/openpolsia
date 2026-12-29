@@ -47,7 +47,6 @@ import { walletRenewal,
   toCents,
   refreshRegistrations,
   remindAutoRenewOff,
-  remindRegistrantConfirm,
   checkRenewalPrices,
   overRenewalCap,
   requestTransferOut,
@@ -62,6 +61,7 @@ import { walletRenewal,
   type RegRow,
   type StripePayment
 } from "../src/capabilities/domains/domain-sales";
+import * as domainSales from "../src/capabilities/domains/domain-sales";
 import { ASK_AGAIN_MS, CONFIRM_DAYS, CONFIRM_LIMITS, REGISTRANT_CONFIRM_PATH, handleRegistrantConfirm, registrantProof, askRegistrant, whoOf } from "../src/capabilities/domains/registrant-email";
 import { BRANDS } from "../src/platform/brand";
 import { addressHash } from "../src/capabilities/email/outreach";
@@ -720,7 +720,7 @@ await test("checkout: needs the agreement and a full contact; makes Stripe's pag
   assert.equal(www?.hostname, "www.mybakery.com");
   assert.ok(www.verified_at && www.cf_id && www.cf_id !== cd.cf_id, "a certificate of its own");
   assert.equal(q(db, `SELECT * FROM domain_payment WHERE kind = 'purchase'`).length, 1);
-  assert.ok(emails.some((m) => m.to === "ada@acme.example" && /mybakery\.com is yours/.test(m.subject) && /may email you a link to confirm your address\. If you get one, click it within 15 days/.test(m.text)));
+  assert.ok(emails.some((m) => m.to === "ada@acme.example" && /mybakery\.com is yours/.test(m.subject) && /If Cloudflare, the registrar, emails you a link to confirm your address, click it within 15 days, or the domain is suspended\./.test(m.text)));
   assert.ok(!stripeCalls.some((c) => c.op === "refund"));
   // The page shows it, and checkDomain with its name gives its state
   const html = await (await route(env, "GET", "/dashboard/c1/domains"))!.text();
@@ -3336,7 +3336,7 @@ await test("another address: no row, no Stripe, a link; opening it (GET) confirm
   assert.equal(emails.length, 1);
   const mail = emails[0];
   assert.equal(mail.to, "info@bakery.example");
-  assert.match(mail.text, /After the purchase, Cloudflare \(the registrar\) may email you a link .*If you get one, click it within 15 days.*No email\? Then usually nothing is needed/);
+  assert.ok(!/15 days/.test(mail.text), "Cloudflare's own link: said in the purchase, not here");
   const link = linkTo("info@bakery.example");
   assert.match(link, /^https:\/\/openpolsia\.com\/domain-confirm\/opdc_[A-Za-z0-9_-]{43}$/);
   const get = await openLink(env, link);
@@ -3957,43 +3957,31 @@ await test("import after a move (shufflesite.com): Cloudflare's on says nothing 
 });
 
 
-await test("Cloudflare's own confirm link: the owner is reminded on day 7 and day 12 (once each, the address named), not after day 15, not for a moved-in or suspended one; a suspension tells us and the owner once", async () => {
+await test("Cloudflare's own confirm link: the daily run sends no reminder of it, on any day; a suspension tells us and the owner once", async () => {
   resetCf();
   stripeCalls.length = 0;
   const { db, d1 } = freshDb();
   const env = envOf(d1);
-  for (const d of ["confirm.com", "movedin2.com"]) {
-    cf.prices.set(d, { registrable: true });
-    await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: d });
-    await pay(env, db, d);
-    assert.equal(reg(db, d)!.state, "registered", d);
-  }
-  db.prepare(`UPDATE domain_registration SET imported_at = registered_at WHERE domain = 'movedin2.com'`).run();
-  const at = (days: number) => db.prepare(`UPDATE domain_registration SET registered_at = ? WHERE domain IN ('confirm.com', 'movedin2.com')`).run(new Date(Date.now() - days * DAY).toISOString());
-  const told = () => emails.filter((m) => /if Cloudflare emailed a link/.test(m.subject));
+  cf.prices.set("confirm.com", { registrable: true });
+  await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "confirm.com" });
+  await pay(env, db, "confirm.com");
+  assert.equal(reg(db, "confirm.com")!.state, "registered");
+  const at = (days: number) => db.prepare(`UPDATE domain_registration SET registered_at = ? WHERE domain = 'confirm.com'`).run(new Date(Date.now() - days * DAY).toISOString());
+  // Every step the worker's daily run takes for domains bought here, read from its source: a step added later runs here too
+  const worker = readFileSync(join(ROOT, "src/worker.ts"), "utf8");
+  const from = worker.indexOf("await refreshRegistrations(env)");
+  const block = worker.slice(from, worker.indexOf("domain renewals failed", from));
+  const daily = [...block.matchAll(/await (\w+)\(env\)/g)].map((m) => m[1]).filter((n) => n in domainSales);
+  for (const n of ["refreshRegistrations", "runDomainRenewals", "remindAutoRenewOff", "reconcileRegistrations"]) assert.ok(daily.includes(n), n);
   emails.length = 0;
-  at(3);
-  assert.equal(await remindRegistrantConfirm(env), 0, "too early");
-  at(8);
-  assert.equal(await remindRegistrantConfirm(env), 1);
-  assert.equal(await remindRegistrantConfirm(env), 0, "once");
-  assert.equal(told().length, 1);
-  assert.match(told()[0].subject, /^confirm\.com: if Cloudflare emailed a link, click it by /);
-  assert.equal(told()[0].to, "ada@acme.example");
-  assert.match(told()[0].text, /may have emailed[^]*suspends the domain[^]*No email, also not in spam\? Then usually nothing is needed/);
-  const contactEmail = JSON.parse(reg(db, "confirm.com")!.contact).email;
-  assert.ok(told()[0].text.includes(contactEmail), "the address the link went to");
-  at(13);
-  assert.equal(await remindRegistrantConfirm(env), 1, "day 12");
-  assert.equal(await remindRegistrantConfirm(env), 0);
-  at(16);
-  assert.equal(await remindRegistrantConfirm(env), 0, "after day 15: the suspension mail instead");
-  // Suspended at day 10 (missed both): no reminder, the refresh tells
+  for (let d = 0; d <= 16; d++) {
+    at(d);
+    db.prepare(`UPDATE domain_registration SET checked_at = NULL`).run();
+    for (const n of daily) await (domainSales as any)[n](env);
+    await domainSalesTick(env);
+  }
+  assert.deepEqual(emails.map((m) => m.subject), [], "no email in the first 16 days");
   at(10);
-  db.prepare(`DELETE FROM billing_notice`).run();
-  db.prepare(`UPDATE domain_registration SET cf_status = 'suspended' WHERE domain = 'confirm.com'`).run();
-  assert.equal(await remindRegistrantConfirm(env), 0, "suspended: none");
-  db.prepare(`UPDATE domain_registration SET cf_status = 'active' WHERE domain = 'confirm.com'`).run();
   cf.registrations.set("confirm.com", { ...cf.registrations.get("confirm.com"), status: "suspended" });
   emails.length = 0;
   await refreshRegistrations(env);
@@ -4014,7 +4002,7 @@ await test("Cloudflare's own confirm link: the owner is reminded on day 7 and da
   db.prepare(`DELETE FROM daily_cap`).run();
   await refreshRegistrations(env);
   assert.equal(emails.filter((m) => /is suspended by the registrar/.test(m.subject)).length, 2, "a new suspension");
-  assert.ok(!emails.some((m) => /Reply to this/.test(m.text) && /suspended|Cloudflare emailed a link/.test(m.subject)), "no promise to read replies");
+  assert.ok(!emails.some((m) => /Reply to this/.test(m.text) && /suspended/.test(m.subject)), "no promise to read replies");
 });
 
 await test("imported with --auto-renew off: the owner still gets the email before the end, once; turned off here later by the founder: none", async () => {
@@ -5545,7 +5533,7 @@ await test("a domain above the limit for one purchase: with the founder's switch
   const { c, r } = await buy("one.com");
   assert.ok(c, JSON.stringify(r));
   const price = r.why.match(/^\$(\d+\.\d\d)/)![1];
-  for (const s of [`Buy one.com for Acme, 1 year: $${price}`, "In the name of Ada Lovelace", "Not refundable", "renews every year", "Cloudflare may then email ada@acme.example a link to confirm that address: if it comes, click it within 15 days", "No email? Then usually nothing is needed", "They confirm: I agree to Cloudflare's Domain Registration Agreement", DRA_URL, REGISTRANT_RIGHTS_URL]) assert.ok(c.what.includes(s), s + c.what);
+  for (const s of [`Buy one.com for Acme, 1 year: $${price}`, "In the name of Ada Lovelace", "Not refundable", "renews every year", "If Cloudflare, the registrar, emails ada@acme.example a link to confirm their address, they click it within 15 days, or the domain is suspended.", "They confirm: I agree to Cloudflare's Domain Registration Agreement", DRA_URL, REGISTRANT_RIGHTS_URL]) assert.ok(c.what.includes(s), s + c.what);
   assert.equal(charged().length, 0);
   const done = await confirm(c.code);
   assert.equal(done.isError, false, JSON.stringify(done.v));
