@@ -1814,6 +1814,8 @@ export class App extends DurableObject {
       }
       if (url.pathname === "/delalarm") { await this.ctx.storage.deleteAlarm(); return Response.json({ ok: true }); }
       if (url.pathname === "/getalarm") return Response.json({ at: await this.ctx.storage.getAlarm() });
+      // A visitor's WebSocket, to its Item (the fakes have none: "not found" once it may open)
+      if (url.pathname === "/ws") return await this.env.OBJECTS.Item.get("i" + url.searchParams.get("k")).fetch("https://x/ws", { headers: { Upgrade: "websocket" } });
       if (["/mk", "/tables", "/hold", "/visit", "/due"].includes(url.pathname)) {
         const r = await this.env.OBJECTS.Item.get("i" + url.searchParams.get("k")).fetch("https://x" + url.pathname + url.search);
         return new Response(await r.text(), { status: r.status, headers: { "content-type": "application/json" } });
@@ -2975,15 +2977,15 @@ await smallJobTest("a background move: a change of an object's schema alone afte
   assert.deepEqual(t.json, { tables: ["extra", "row", "sqlite_sequence"] }, t.status + " " + t.text.slice(0, 300));
 });
 
-await smallJobTest("a background move asks every object once more right before the switch: a socket that outlived the freeze's restart and wrote is copied again; the old objects' marks are taken away when it is done", async (w) => {
+await smallJobTest("a background move asks every object once more right before the switch: a write that slipped past the freeze is copied again; the old objects' marks are taken away when it is done", async (w) => {
   let injected = false;
   w.stubs.set("inRestart", async (id, a) => {
     if (!injected) {
       injected = true;
-      // A socket of i3 still open after the restart: its instance never got the freeze's mode
+      // Straight into i3, past what refuses it (its AppHost, its sockets' handlers)
       const inst = await facetOf(w, "c1", "i3");
       inst.__openpolsia.mode = "";
-      await inst.webSocketMessage({}, "late");
+      inst.ctx.storage.sql.exec("INSERT INTO row (t) VALUES ('late')");
     }
     return realStep(w, id, "inRestart", a);
   });
@@ -3258,7 +3260,6 @@ for (const opened of ["before the freeze", "in the freeze"])
       inst.__openpolsia.mode = "";
       return { startedFrom, write: await inst.webSocketMessage({ close() {} }, "late").then(() => "written", (e: Error) => e.message) };
     };
-    const socket = () => w.companies.c1.apps.serve("big", "production", new Request("https://big--c1.openpolsia.app/ws?k=1", { headers: { Upgrade: "websocket" } }));
     assert.equal((await w.move({ name: "big" })).body.started, true);
     let slipped = false;
     let woke: any = null;
@@ -3271,7 +3272,7 @@ for (const opened of ["before the freeze", "in the freeze"])
     });
     w.stubs.set("outFreezeSome", async (id, a) => {
       const r = await realStep(w, id, "outFreezeSome", a);
-      if (opened === "in the freeze" && !a.renew && a.objects.length) assert.equal((await socket()).response.status, 503, "no new socket");
+      if (opened === "in the freeze" && !a.renew && a.objects.length) assert.equal((await w.req("c1", "big", "/ws?k=1")).status, 503, "no new socket");
       return r;
     });
     const { job } = await runJob(w, {
@@ -4281,15 +4282,21 @@ for (const how of ["written", "busy"])
     else host.rest = async () => false;
     const unfreeze = host.unfreeze.bind(host);
     let n = 0;
+    const connect = async () => (await w.req("c1", "big", "/ws?k=1")).status;
     host.unfreeze = async () => {
-      // The client whose socket the check closed connects again (its upgrade: a request)
-      if (!n++) assert.equal((await w.req("c1", "big", "/tables?k=1")).status, 200);
+      // The client whose socket the check closed connects again: not in this moment (a read works)
+      if (!n++) {
+        assert.equal((await w.req("c1", "big", "/tables?k=1")).status, 200);
+        assert.equal(await connect(), 503);
+      }
       return unfreeze();
     };
     await runJob(w, { stop: (phase) => phase === "delta" });
     host.unfreeze = unfreeze;
     assert.ok(n);
     assert.equal(rows().find((o) => o.name === "i1").rest, 0);
+    // It tries again: the object starts in the app's own class
+    assert.equal(await connect(), 404);
     const c = w.companies.c1 as any;
     const key = [...c.facets.running.keys()].find((k: string) => k.endsWith(":production:Item:i1"));
     const inst = await c.facets.running.get(key).inst;

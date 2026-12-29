@@ -208,7 +208,9 @@ for (const s of SIGNALS) process.on(s, stop);
 /** Runs Node on a test, in its own process (not spawnSync: a signal would wait until the test ended) */
 const run = (args, o) =>
   new Promise((done) => {
-    child = spawn(process.execPath, args, { stdio: "inherit", ...o, env: { ...process.env, ...o.env, TMPDIR: temp, TMP: temp, TEMP: temp } });
+    // (no-regexp-tier-up: V8's interpreter, in which each regular expression runs first, crashed Node 24 on macOS now
+    // and then in long tests: SIGSEGV in IrregexpInterpreter. Without it they are compiled at once)
+    child = spawn(process.execPath, ["--no-regexp-tier-up", ...args], { stdio: "inherit", ...o, env: { ...process.env, ...o.env, TMPDIR: temp, TMP: temp, TEMP: temp } });
     child.once("error", (error) => done({ status: null, error }));
     child.once("exit", (status, signal) => done({ status, signal }));
   });
