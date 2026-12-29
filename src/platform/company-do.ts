@@ -34,7 +34,7 @@ import { companyBrand, linkSite } from "./brand";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
 import { usd, type CloudAnswer, type UsageStatus } from "./usage";
 import { walletCheck } from "../capabilities/payments/wallet-stripe";
-import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "../capabilities/hosting/apps";
+import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type AppsWithModels, type ServedInfo } from "../capabilities/hosting/apps";
 import type { BuiltCode } from "../capabilities/hosting/app-copies";
 import type { NearRecord, NearUnchanged } from "../capabilities/hosting/app-region";
 import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "../capabilities/hosting/app-serve";
@@ -602,9 +602,9 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** Its live apps that use AI models or have video calls (outside-eu-switch.ts). */
-  async appsWithModels(): Promise<{ ai: string[]; meet: string[] }> {
+  async appsWithModels(): Promise<AppsWithModels> {
     await this.regionGate();
-    if (!this.hasApps()) return { ai: [], meet: [] };
+    if (!this.hasApps()) return { ai: [], meet: [], secrets: [] };
     await this.ensureInit();
     return this.apps.appsWithModels();
   }

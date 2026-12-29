@@ -77,6 +77,7 @@ import { DOC_REV_SQL } from "../src/platform/doc-store";
 import { regionEnv } from "../src/platform/region-files";
 import { FREEZE_LIMITS } from "../src/capabilities/hosting/app-host";
 import { resetCompanyRegions } from "../src/platform/company-region";
+import { forgetOutsideEu } from "../src/platform/outside-eu";
 import { open as openSealed } from "../src/platform/secrets";
 
 // So many worlds' regexes, compiled, fill V8's code space on an arm Mac (an
@@ -600,6 +601,41 @@ await test("refused: the same name in the target (never renamed), a company the 
     assert.match(JSON.parse((await runMoveTool(w.env, { grant: { user_id: "u1" } } as any, { kind: "file", name: "x", from: "acme", to: "beta" }) as any).content[0].text).error, /kind: "domain", "app", "repo"/);
   } finally {
     w.cleanup();
+  }
+});
+
+await test("an app out of a company whose owner blocks AI and phone outside the EU, into one that doesn't: refused beforehand, also as a dry run, with who decides and where; both blocked, or the block off: it moves", async () => {
+  const w = world();
+  const set = (id: string, region: string | null, blocked: boolean) => {
+    w.db.prepare(`UPDATE "company" SET region = ?, outside_eu_blocked_at = ? WHERE id = ?`).run(region, blocked ? new Date().toISOString() : null, id);
+    resetCompanyRegions();
+    forgetOutsideEu();
+  };
+  try {
+    w.companies.c1.write("apps/dup/index.html", "<h1>dup</h1>");
+    assert.equal((await w.companies.c1.apps.deploy({ name: "dup" }, "x")).error, undefined);
+    set("c2", "eu", false);
+    set("c1", "eu", true);
+    const apps = () => [w.companies.c1, w.companies.c2].map((c) => c.apps.list("x").map((a: any) => a.name));
+    const before = apps();
+    for (const dryRun of [true, false]) {
+      const r = await w.move({ name: "dup", dryRun });
+      assert.ok(r.error);
+      assert.match(r.body.error, /^Not moved: the owner blocks AI and phone services outside the EU in .*Only the owner decides this, signed in\. They turn the same block on in .*dashboard\/c2#outside-eu\. Or the owner turns the block off in .*passkey: .*dashboard\/c1#outside-eu$/);
+      assert.deepEqual(apps(), before, "nothing moved");
+    }
+    set("c2", null, false);
+    assert.match((await w.move({ name: "dup", dryRun: true })).body.error, /isn't an EU company and has no such block, so the owner first turns the block off/);
+    set("c2", "eu", true);
+    assert.equal((await w.move({ name: "dup", dryRun: true })).error, false, "blocked in both");
+    set("c2", "eu", false);
+    assert.ok((await w.move({ name: "dup" })).error);
+    set("c1", "eu", false);
+    assert.equal((await w.move({ name: "dup", dryRun: true })).error, false, "the block off");
+  } finally {
+    w.cleanup();
+    resetCompanyRegions();
+    forgetOutsideEu();
   }
 });
 
