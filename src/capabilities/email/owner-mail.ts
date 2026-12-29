@@ -142,7 +142,7 @@ async function owned(db: D1Database, companyId: string): Promise<Owned | null> {
 export async function ownerMail(db: D1Database, companyId: string): Promise<{ on: boolean; to: string; waits?: true } | null> {
   const c = await owned(db, companyId);
   if (!c?.email) return null;
-  const waits = await forwardWaits(db, companyId);
+  const waits = (await forwardWaits(db, companyId)).owner;
   return { on: c.off !== c.user_id && !waits, to: c.email, ...(waits ? { waits } : {}) };
 }
 
@@ -150,8 +150,8 @@ export async function ownerMail(db: D1Database, companyId: string): Promise<{ on
 export async function setOwnerMail(db: D1Database, companyId: string, on: boolean, who: { kind: AuditActorKind; userId: string | null; label?: string | null; via: string; signedIn: SignIn | null }): Promise<{ on: boolean; to: string } | { error: string }> {
   const c = await owned(db, companyId);
   if (!c?.email) return { error: "This setting isn't available yet. Try again later." };
-  // On is also the yes for every forward that waits (the rules' to other addresses too)
-  const waits = await forwardWaits(db, companyId);
+  // On is also the yes it waits for (the rules to other addresses have their own: mail-routes.ts setForwardRules)
+  const waits = (await forwardWaits(db, companyId)).owner;
   if (on && waits) await db.prepare(`UPDATE "company" SET forward_waits_at = NULL WHERE id = ?`).bind(companyId).run();
   if ((c.off !== c.user_id) !== on || (on && waits)) {
     await db.prepare(`UPDATE "company" SET owner_mail_off = ? WHERE id = ?`).bind(on ? null : c.user_id, companyId).run();
@@ -330,7 +330,7 @@ export async function forwardToOwner(env: MailEnv, companyId: string, mail: Inbo
   if (addressKey(from) === mine || (await ofTheTeam(env.DB, c, from))) return "from the team";
   if ([...headerAddresses(mail.headers.get("to")), ...headerAddresses(mail.headers.get("cc"))].some((a) => addressKey(a) === mine)) return "they have it";
   if (await comesBack(env.DB, to)) return "comes back here";
-  const may = await forwardable(env, c, mail);
+  const may = await forwardable(env, c, mail, "owner");
   if ("why" in may) return may.why;
   // Stricter than a rule's forward: the From address itself proven (DMARC,
   // on both paths), as the founder check does

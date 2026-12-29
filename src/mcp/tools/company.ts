@@ -23,6 +23,7 @@ import { checkDomainForAi } from "../../capabilities/domains/domain-setup";
 import { assignSubdomain } from "../../capabilities/domains/domain-wildcard";
 import { setCatchall } from "../../capabilities/domains/domain-catchall";
 import { agentBuyDomain, checkNameForAi } from "../../capabilities/domains/domain-sales";
+import { FORWARDS_PAUSED, forwardRules } from "../../capabilities/email/mail-routes";
 import { setOwnerMail } from "../../capabilities/email/owner-mail";
 import { SIGNUP_MAIL_ENDED } from "../../platform/signup-mail";
 import { companyBrand } from "../../platform/brand";
@@ -54,7 +55,7 @@ import { companySetupFacts } from "../../platform/source-funnel";
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { ROLE_NOTE } from "../../platform/members";
 import { CUSTOMER_DATA_WAS, STRICTER_PRIVACY } from "../../platform/subprocessors";
-import { CUSTOMER_DATA_LABEL, FORWARD_WAITS_OFF, forwardWaits, PHONE_KEY_NOT_REPLACED, attestLink, setCustomerData } from "../../platform/customer-data";
+import { CUSTOMER_DATA_LABEL, forwardOff, PHONE_KEY_NOT_REPLACED, attestLink, setCustomerData } from "../../platform/customer-data";
 import { outsideEuLink, outsideEuState } from "../../platform/outside-eu";
 
 /** whoami in an EU company: its AI and phone services outside the EU, and
@@ -461,7 +462,10 @@ export function companyInfoTools(ctx: ToolContext) {
           if ([name, slug, description, postalAddress, identity, clear, accountSecrets, customerData, signupMail, dpa, oldForms, parent, oneLiner, stage, kpis].some((v) => v !== undefined)) return { error: "Give forwardMail alone." };
           if ((ctx.mcp?.role ?? "owner") !== "owner") return { error: "Only the company's owner changes this: it is their mailbox." };
           const out = await setOwnerMail(ctx.db, ctx.companyId, forwardMail, { kind: "mcp", userId: ctx.mcp?.userId ?? null, label: ctx.mcp?.actor ?? null, via: "mcp", signedIn: await signInOfGrant(ctx.db, ctx.mcp?.grantId) });
-          return "error" in out ? out : { updated: true, forwardMail: out.on, to: out.to, note: out.on ? "What people write to the company also goes to this address; automated mail and newsletters stay in listMail only." : "New emails only arrive in listMail." };
+          if ("error" in out) return out;
+          // A company that holds customer data: its rules to other addresses have their own switch, on the page
+          const rules = await forwardRules(ctx.db, ctx.companyId).catch(() => null);
+          return { updated: true, forwardMail: out.on, to: out.to, note: out.on ? "What people write to the company also goes to this address; automated mail and newsletters stay in listMail only." : `New emails ${rules?.on ? "arrive in listMail" : "only arrive in listMail"}.`, ...(rules ? { forwardRules: { on: rules.on, rules: rules.rules, note: rules.on ? "This changed nothing for these rules: they still forward to these addresses." : FORWARDS_PAUSED } } : {}) };
         }
         // The DPA accepted for the business (company-dpa.ts): alone
         if (dpa !== undefined) {
@@ -493,7 +497,7 @@ export function companyInfoTools(ctx: ToolContext) {
             switch: `${STRICTER_PRIVACY}: "${CUSTOMER_DATA_LABEL}" (${CUSTOMER_DATA_WAS})`,
             ...(out.on
               ? {
-                  off: [...switchedOff(ctx.env), ...((await forwardWaits(ctx.db, ctx.companyId).catch(() => false)) ? [FORWARD_WAITS_OFF] : [])],
+                  off: [...switchedOff(ctx.env), ...(await forwardOff(ctx.db, ctx.companyId))],
                   ...(phone?.error ? { phoneKeyNotReplaced: PHONE_KEY_NOT_REPLACED } : {}),
                   note: "Every AI connection, this one too, now needs its user to confirm once for this company that their AI account is covered by a DPA with it. Give the founder attestUrl (signed in), then go on.",
                   ...(ctx.mcp?.grantId ? { attestUrl: attestLink(platformOrigin(ctx), ctx.companyId, ctx.mcp.grantId) } : {})

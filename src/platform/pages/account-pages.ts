@@ -219,9 +219,9 @@ const OWNER_MAIL_SCRIPT = `function ownerMail(box) {
   var on = box.checked;
   box.disabled = true;
   var back = function() { box.checked = !on; box.disabled = false; alert('Try again.'); };
-  fetch('/api/company/' + encodeURIComponent(box.getAttribute('data-company')) + '/owner-mail', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ on: on }) })
+  fetch('/api/company/' + encodeURIComponent(box.getAttribute('data-company')) + '/owner-mail', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ on: on, rules: box.hasAttribute('data-rules') }) })
     .then(function(r) { return r.json(); })
-    .then(function(d) { if (d && d.ok) box.disabled = false; else back(); })
+    .then(function(d) { if (d && d.ok) { if (box.hasAttribute('data-reload')) location.reload(); else box.disabled = false; } else back(); })
     .catch(back);
 }`;
 
@@ -1134,7 +1134,7 @@ const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escape
  *  forward: its email also goes to the owner's own mailbox, for the owner.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string; waits?: boolean } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** An EU company's block of services outside the EU (outside-eu.ts) */ outsideEu?: OutsideEuShown | null; dpa?: { last: DpaAcceptance | null; changed: boolean; /** The company's own saved details, for the owner only: fill in the form */ saved?: DpaDetails | null } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton; /** Its setup plan (setup-plan.ts planFor), the owner's; null: not read in time */ setup?: { rows: PlanRow[]; hidden: Record<string, string> } | null }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string; waits?: boolean } | null; /** Its rules to other addresses, while it holds customer data (mail-routes.ts) */ forwardRules?: { on: boolean; rules: { address: string; to: string; confirmed: boolean }[] } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** An EU company's block of services outside the EU (outside-eu.ts) */ outsideEu?: OutsideEuShown | null; dpa?: { last: DpaAcceptance | null; changed: boolean; /** The company's own saved details, for the owner only: fill in the form */ saved?: DpaDetails | null } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton; /** Its setup plan (setup-plan.ts planFor), the owner's; null: not read in time */ setup?: { rows: PlanRow[]; hidden: Record<string, string> } | null }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   // (orders without Stripe: the way to Stripe for a business in another country stays, as on the list)
@@ -1166,7 +1166,11 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
 ${next || card ? ROUTINES_LINE + next + card : ""}<div class="card"><h2>Addresses</h2><ul class="rows adr">${own}${c.parked
     .map((p) => `<li><span class="name">${escapeHtml(p.domain)}</span><span class="end">parked${p.ends ? ` · ${parkedWhen(p)}` : ""}</span></li>`)
     .join("")}${c.site?.live ? `<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li>` : ""}<li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li>${
-    i.forward ? `<li><label class="sw fwd"><input type="checkbox" role="switch" data-company="${escapeHtml(c.id)}"${i.forward.on ? " checked" : ""} onchange="ownerMail(this)"><span>Forward to ${escapeHtml(i.forward.to)}</span></label>${i.forward.waits ? `<span class="hint">Off because this company only uses providers with a data processing agreement: its email stays in the inbox here. Turning this on also starts the rules that forward to other addresses.</span>` : ""}</li>` : ""
+    i.forward ? `<li><label class="sw fwd"><input type="checkbox" role="switch" data-company="${escapeHtml(c.id)}"${i.forward.waits ? " data-reload" : ""}${i.forward.on ? " checked" : ""} onchange="ownerMail(this)"><span>Forward to ${escapeHtml(i.forward.to)}</span></label>${i.forward.waits ? `<span class="hint">Off because this company only uses providers with a data processing agreement: its email stays in the inbox here until you turn this on.</span>` : ""}</li>` : ""
+  }${
+    i.forwardRules
+      ? `<li><label class="sw fwd"><input type="checkbox" role="switch" data-rules data-reload data-company="${escapeHtml(c.id)}"${i.forwardRules.on ? " checked" : ""} onchange="ownerMail(this)"><span>Forward by rule</span></label><span class="hint">${i.forwardRules.rules.map((r) => `${escapeHtml(r.address.startsWith("*@") ? `Every other address on ${r.address.slice(2)}` : r.address)} to ${escapeHtml(r.to)}${r.confirmed ? "" : " (not confirmed yet, so not forwarded)"}`).join("<br>")}</span>${i.forwardRules.on ? "" : `<span class="hint">Off because this company only uses providers with a data processing agreement: this email stays in the inbox here until you turn this on.</span>`}</li>`
+      : ""
   }${
     i.mail ? `<li><span class="name">Email, 30 days</span><span class="end mail">${escapeHtml(i.mail)}</span></li>` : ""
   }</ul></div>${
