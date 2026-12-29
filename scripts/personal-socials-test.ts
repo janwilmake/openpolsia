@@ -235,7 +235,7 @@ routes["https://api.linkedin.com/rest/posts"] = (s) => {
   return new Response(null, { status: 201, headers: { "x-restli-id": "urn:li:share:7000" + liPosts.length } });
 };
 
-const SHARED = "Every company you are in, now or later, can post from it and use it in full, and so can the other people in those companies. To stop: disconnect the account, or leave the company.";
+const SHARED = "Every company you are in, now or later, can post from it and use it in full, and so can the other people in those companies. A company you joined through Claude can't until you share your accounts on its page. To stop: disconnect the account, or leave the company.";
 const stateOf = (r: Response) => new URL(r.headers.get("location")!).searchParams.get("state")!;
 /** A connect link opened, answered and signed in through */
 async function connect(who: string, url: string, network: SocialNetwork, answer: "mine" | "company" | null) {

@@ -82,7 +82,7 @@ export const fr: Strings = {
   },
   socials: {
     title: "Ajoutez vos réseaux sociaux à {company}",
-    shared: "Chaque entreprise dont vous faites partie, maintenant ou plus tard, peut publier depuis ces comptes et les utiliser entièrement, et les autres personnes de ces entreprises aussi. Pour arrêter : déconnectez le compte ou quittez l'entreprise.",
+    shared: "Chaque entreprise dont vous faites partie, maintenant ou plus tard, peut publier depuis ces comptes et les utiliser entièrement, et les autres personnes de ces entreprises aussi. Une entreprise que vous avez rejointe via Claude ne le peut qu'une fois vos comptes partagés sur sa page. Pour arrêter : déconnectez le compte ou quittez l'entreprise.",
     skip: "Passer",
     go: "Continuer",
     connect: "Connecter {network}",

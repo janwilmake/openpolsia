@@ -11,6 +11,7 @@
 // the docs, the account's export and deletion; "Only our organisation's AI"
 // (ai-access.ts): on by the owner's passkey with a live trust, what a
 // person's own connection gets then, off by an admin.
+import { usableAccounts } from "../src/capabilities/social/social";
 import { UNRELEASED } from "../src/mcp/unreleased";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -687,27 +688,92 @@ await test("an existing account: Ada (an admin here, with her own company) keeps
   assert.notEqual((await call(`${ORIGIN}/dashboard`, { headers: { authorization: `Bearer ${tok}` } })).status, 200);
 });
 
-await test("who joins by it with social accounts of their own connected before: their AI tells them once, with its first answer there; not who was in already or connects one later", async () => {
+await test("who joins by it saw no page: the company can't use their own social accounts, connected before or later, until they say yes on its page; their AI tells them once", async () => {
   const before = new Date(Date.now() - 3600_000).toISOString();
   const own = (user: string, key: string, network: string, at: string) =>
     run(`INSERT INTO social_account (company_id, network, account_id, token_enc, connected_at, updated_at, account_key, owner_kind) VALUES (?, ?, ?, 't', ?, ?, ?, 'user')`, `user:${user}`, network, key, at, at, key);
+  const usable = async () => (await usableAccounts(DB, "c1")).map((a) => a.account_id).sort();
   addUser("u7", "kim@acme-care.com");
   own("u7", "kim1", "linkedin", before);
   const tok = await token("kim@acme-care.com");
+  assert.deepEqual(await usable(), [], "joined, nothing shared");
+  const hello = ((await (await rpc(tok, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "Claude" } })).json()) as any).result.instructions;
+  assert.match(hello, /aren't shared with it until they say yes on the company's page/);
   // A scheduled run has nobody to tell: it waits
   run(`UPDATE mcp_grant SET run_at = ? WHERE user_id = 'u7'`, new Date().toISOString());
   assert.doesNotMatch((await tool(tok, "listApps")).text, /yourSocials/);
   run(`UPDATE mcp_grant SET run_at = NULL WHERE user_id = 'u7'`);
-  const first = await tool(tok, "whoami");
-  assert.match(first.text, /yourSocials.*can use the social accounts they connected to their own account \(linkedin\) in full, and so can the other people there\. To stop: .*openpolsia\.com\/account#socials, or leave/);
+  assert.match((await tool(tok, "whoami")).text, /yourSocials.*can't use the social accounts they connected to their own account \(LinkedIn\).*openpolsia\.com\/dashboard\/acme-care/);
   assert.doesNotMatch((await tool(tok, "whoami")).text, /yourSocials/, "once");
-  // Connected after joining: that page said it
+  // Connected after joining: waits too, and is told once
   own("u7", "kim2", "x", new Date(Date.now() + 1000).toISOString());
-  assert.doesNotMatch((await tool(tok, "whoami")).text, /yourSocials/);
-  // In the team before it, by an invite
+  assert.deepEqual(await usable(), []);
+  // In the team before it, by an invite, whose page says it: as it was
   own("u3", "max1", "x", before);
   assert.doesNotMatch((await tool(await token("max@acme-care.com"), "whoami")).text, /yourSocials/);
+  assert.deepEqual(await usable(), ["max1"]);
+
+  // The company's page: the line for them alone
+  const page = async (u: string) => (await call(`${ORIGIN}/dashboard/acme-care`, { headers: { cookie: await sessionCookie(u) } })).text();
+  assert.match(await page("u7"), /id="my-socials" method="post" action="\/api\/company\/c1\/my-socials">Acme Care can't use the social accounts you connected to your account \(LinkedIn, X\)/);
+  for (const u of ["u1", "u3"]) assert.doesNotMatch(await page(u), /my-socials/, u);
+  // Only they can say yes: not another member, not a stranger, not another site, not their AI's token
+  const yes = `${ORIGIN}/api/company/c1/my-socials`;
+  await call(yes, post(await sessionCookie("u3"), ""));
+  assert.equal((await call(yes, post(await sessionCookie("u4"), ""))).status, 404);
+  assert.equal((await call(yes, post("", ""))).status, 401);
+  assert.equal((await call(yes, post(await sessionCookie("u7"), "", { origin: "https://evil.com", "sec-fetch-site": "cross-site" }))).status, 403);
+  assert.equal((await call(yes, { method: "POST", headers: { authorization: `Bearer ${tok}`, origin: ORIGIN, "sec-fetch-site": "same-origin" } })).status, 401);
+  assert.deepEqual(await usable(), ["max1"], "still waiting");
+  const r = await call(yes, post(await sessionCookie("u7"), ""));
+  assert.equal(r.status, 303);
+  assert.equal(r.headers.get("location"), "/dashboard/acme-care");
+  assert.deepEqual(await usable(), ["kim1", "kim2", "max1"]);
+  assert.doesNotMatch(await page("u7"), /my-socials/);
+  const log = () => q(`SELECT actor_id, detail, signed_in FROM company_audit WHERE company_id = 'c1' AND action = 'socials.share'`);
+  assert.deepEqual(log(), [{ actor_id: "u7", detail: "LinkedIn, X", signed_in: "website" }]);
+  await call(yes, post(await sessionCookie("u7"), ""));
+  assert.equal(log().length, 1, "once");
   run(`DELETE FROM social_account WHERE company_id IN ('user:u7', 'user:u3')`);
+});
+
+await test("the code before migration 0222: everyone's accounts work as they did, a new join gets a 503 and leaves no account", async () => {
+  run(`INSERT INTO social_account (company_id, network, account_id, token_enc, connected_at, updated_at, account_key, owner_kind) VALUES ('user:u1', 'x', 'o1', 't', ?, ?, 'o1', 'user'), ('user:u3', 'x', 'm1', 't', ?, ?, 'm1', 'user')`, nowIso, nowIso, nowIso, nowIso);
+  const usable = async () => (await usableAccounts(DB, "c1")).map((a) => a.account_id).sort();
+  const waits = q(`SELECT company_id, user_id, socials_wait_at AS w FROM company_member WHERE socials_wait_at IS NOT NULL`);
+  assert.deepEqual(await usable(), ["m1", "o1"]);
+  main.exec(`ALTER TABLE company_member DROP COLUMN socials_wait_at`);
+  try {
+    assert.deepEqual(await usable(), ["m1", "o1"], "the owner's and a member's");
+    const r = await exchange(await assertion({ claims: { email: "newcomer@acme-care.com" } }));
+    assert.equal(r.status, 503, JSON.stringify(r.body));
+    assert.equal(r.body.error, "temporarily_unavailable");
+    assert.equal(q(`SELECT COUNT(*) AS n FROM "user" WHERE email = 'newcomer@acme-care.com'`)[0].n, 0);
+    assert.ok(await token("max@acme-care.com"), "who is in already still connects");
+  } finally {
+    main.exec(`ALTER TABLE company_member ADD COLUMN socials_wait_at TEXT`);
+    for (const m of waits) run(`UPDATE company_member SET socials_wait_at = ? WHERE company_id = ? AND user_id = ?`, m.w, m.company_id, m.user_id);
+    run(`DELETE FROM social_account WHERE company_id IN ('user:u1', 'user:u3')`);
+  }
+});
+
+/** After a rollback, or for who joined between the migration and the deploy */
+const AGAIN = `UPDATE company_member SET socials_wait_at = created_at
+ WHERE socials_wait_at IS NULL
+   AND EXISTS (SELECT 1 FROM claude_org_person p WHERE p.company_id = company_member.company_id AND p.user_id = company_member.user_id AND p.joined = 1)
+   AND NOT EXISTS (SELECT 1 FROM company_audit a WHERE a.company_id = company_member.company_id AND a.actor_id = company_member.user_id AND a.action = 'socials.share' AND a.at >= company_member.created_at)`;
+await test("migration 0222: who joined by auto-connect before it waits too; who came by an invite doesn't", () => {
+  const sql = readFileSync(join(MIGRATIONS, "0222_auto_join_socials.sql"), "utf8");
+  const m = new DatabaseSync(":memory:");
+  m.exec(`CREATE TABLE company_member (company_id TEXT, user_id TEXT, created_at TEXT); CREATE TABLE claude_org_person (company_id TEXT, user_id TEXT, joined INTEGER);
+    INSERT INTO company_member VALUES ('c', 'auto', 't1'), ('c', 'invited', 't2'), ('d', 'auto', 't3'); INSERT INTO claude_org_person VALUES ('c', 'auto', 1), ('c', 'invited', 0)`);
+  m.exec(sql);
+  assert.deepEqual(m.prepare(`SELECT company_id AS c, user_id AS u, socials_wait_at AS w FROM company_member ORDER BY created_at`).all().map((r) => ({ ...r })), [{ c: "c", u: "auto", w: "t1" }, { c: "c", u: "invited", w: null }, { c: "d", u: "auto", w: null }]);
+  // Again after a rollback (the PR's statement): who joined meanwhile waits, not who said yes since they joined
+  m.exec(`CREATE TABLE company_audit (company_id TEXT, actor_id TEXT, action TEXT, at TEXT); INSERT INTO company_member VALUES ('c', 'yes', 't4', NULL), ('c', 'back', 't6', NULL), ('c', 'new', 't7', NULL);
+    INSERT INTO claude_org_person VALUES ('c', 'yes', 1), ('c', 'back', 1), ('c', 'new', 1); INSERT INTO company_audit VALUES ('c', 'yes', 'socials.share', 't5'), ('c', 'back', 'socials.share', 't5')`);
+  m.exec(AGAIN);
+  assert.deepEqual(m.prepare(`SELECT user_id AS u FROM company_member WHERE socials_wait_at IS NOT NULL ORDER BY created_at`).all().map((r: any) => r.u), ["auto", "back", "new"]);
 });
 
 await test("the owner by it: an admin's work at once, live money and the team's big steps still wait for their own confirm; nothing of their wallet; only this company's approvals are counted", async () => {

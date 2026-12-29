@@ -1467,7 +1467,8 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** Someone who was in the team deleted their account (account.ts): the
-   *  cards they proposed or decided name "deleted account" instead. */
+   *  cards they proposed or decided name "deleted account" instead, the notes
+   *  about the team "a former member" (company-log.ts). */
   async forgetPerson(email: string): Promise<number> {
     await this.regionGate();
     if (!this.hasApps(true)) return 0;
