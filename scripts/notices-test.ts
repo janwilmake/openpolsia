@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { dryRun, firstName, handleNoticesAdmin, markdownToMail, noticeHash, moveProblem, noticeRecipients, renderNotice, saveNotice, sendNotice, stopReason, type Recipient } from "../src/platform/notices";
 import { PHONE_AI_TERMS } from "../src/platform/phone-ai-terms";
+import { AUTO_CONNECT_TERMS } from "../src/platform/auto-connect-terms";
 import { SUBPROCESSORS } from "../src/platform/subprocessor-list";
 import { PHONE_AI_AGREED } from "../src/capabilities/phone/phone-ai-page";
 import { PREFILL_PLACEHOLDER, PREFILL_TERMS,
@@ -298,6 +299,7 @@ await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /priv
     ["2027-02-01-f", SETUP_MEASURE_TERMS.effectiveAt],
     ["2027-02-01-h", PREFILL_TERMS.effectiveAt],
     ["2027-02-01-i", PHONE_AI_TERMS.effectiveAt],
+    ["2027-02-01-j", AUTO_CONNECT_TERMS.effectiveAt],
     ["2027-02-01-e", X_CHARGED.from]
   ]);
   // One start for the prices, the terms, old domains' renewals and the move: they can't drift apart
@@ -414,13 +416,13 @@ await test("the terms of 2027-02-01-b: 2027-02-01 (locked) plus only Open Access
   // What it adds (the live pages before the BV say the same)
   const flat = (h: string) => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
   // (one mandate per payer since 24 Dec 2026, agent-mandate.ts: "your" card and email, not the owner's; edited in place, better for users)
-  for (const [f, who] of [["terms-2027-02-01-b", "your"], ["terms-2027-02-01-c", "your"], ["terms-2027-02-01-d", "your"], ["terms-2027-02-01-f", "your"], ["terms-2027-02-01-h", "your"], ["terms-2027-02-01-i", "your"], ["terms-2027-02-01-e", "your"], ["terms", "your"]]) assert.match(flat(raw(f)), new RegExp(`copied to that company's Stripe account \\(it sees the card's brand, last 4 digits, expiry and billing name\\) and charged there, and its Stripe receipt goes to ${who} email address`), f);
-  for (const f of ["terms-2027-02-01-b", "terms-2027-02-01-c", "terms-2027-02-01-d", "terms-2027-02-01-f", "terms-2027-02-01-h", "terms-2027-02-01-i", "terms-2027-02-01-e", "terms"]) {
+  for (const [f, who] of [["terms-2027-02-01-b", "your"], ["terms-2027-02-01-c", "your"], ["terms-2027-02-01-d", "your"], ["terms-2027-02-01-f", "your"], ["terms-2027-02-01-h", "your"], ["terms-2027-02-01-i", "your"], ["terms-2027-02-01-j", "your"], ["terms-2027-02-01-e", "your"], ["terms", "your"]]) assert.match(flat(raw(f)), new RegExp(`copied to that company's Stripe account \\(it sees the card's brand, last 4 digits, expiry and billing name\\) and charged there, and its Stripe receipt goes to ${who} email address`), f);
+  for (const f of ["terms-2027-02-01-b", "terms-2027-02-01-c", "terms-2027-02-01-d", "terms-2027-02-01-f", "terms-2027-02-01-h", "terms-2027-02-01-i", "terms-2027-02-01-j", "terms-2027-02-01-e", "terms"]) {
     assert.match(flat(raw(f)), /every company you pay for[^.]*\. These top-ups have their own most: they don't count toward your wallet's monthly spending limit\./, f);
     assert.match(flat(raw(f)), /nor an app of a company whose owner, an admin or payer is you or someone in the company that buys/, f);
     assert.doesNotMatch(flat(raw(f)), /When the owner of a company turns it on|a handover of the company turns it off/, f);
   }
-  for (const [f, who] of [["privacy-2027-02-01-b", "your"], ["privacy-2027-02-01-c", "your"], ["privacy-2027-02-01-d", "your"], ["privacy-2027-02-01-f", "your"], ["privacy-2027-02-01-h", "your"], ["privacy-2027-02-01-i", "your"], ["privacy-2027-02-01-e", "your"], ["privacy", "your"]]) for (const want of [/SHA-256 of each key/, /each paid call for 90 days \(when, the method and path/, /daily totals of free and paid calls for 400 days/, /each top-up \(Stripe's payment id/, /a hash of the IP address that changes every day, deleted after 24 hours/, /__Host-fk_key, one year/, new RegExp(`${who} email address goes to Stripe as the receipt address`)]) assert.match(flat(raw(f)), want, `${f}: ${want}`);
+  for (const [f, who] of [["privacy-2027-02-01-b", "your"], ["privacy-2027-02-01-c", "your"], ["privacy-2027-02-01-d", "your"], ["privacy-2027-02-01-f", "your"], ["privacy-2027-02-01-h", "your"], ["privacy-2027-02-01-i", "your"], ["privacy-2027-02-01-j", "your"], ["privacy-2027-02-01-e", "your"], ["privacy", "your"]]) for (const want of [/SHA-256 of each key/, /each paid call for 90 days \(when, the method and path/, /daily totals of free and paid calls for 400 days/, /each top-up \(Stripe's payment id/, /a hash of the IP address that changes every day, deleted after 24 hours/, /__Host-fk_key, one year/, new RegExp(`${who} email address goes to Stripe as the receipt address`)]) assert.match(flat(raw(f)), want, `${f}: ${want}`);
   // The final text, rendered as written; the hashes the admin publishes are the files' own, and the live hashes from the date
   assert.doesNotMatch(t.html + p.html, /\{\{|<!--\/?if:/);
   const anyEnv = { ...env, STRIPE_TAX: "1", FEE_FLAT_FROM: "2027-02-01T00:00:00Z", PRICING_V3_BILLING_FROM: "2027-02-01T00:00:00Z" };
@@ -453,7 +455,7 @@ await test("the BV's text: the terms say who runs the company, in the new sign-u
     const t = words(raw(f));
     for (const want of ["We do this with Claude, an AI made by Anthropic, so Anthropic receives it.", "We don't use Claude to read your company's mail, your customer lists, your documents or your apps' data; where a call in the log holds any of that, we leave it out.", "we then stop and delete our notes", "Apart from what section 2 says under", "Anthropic (Claude): what we look at to help you get going"]) assert.ok(t.includes(want), `${f}: ${want}`);
   }
-  for (const f of ["terms-2027-02-01", "privacy-2027-02-01", "terms-2027-02-01-b", "privacy-2027-02-01-b", "terms-2027-02-01-c", "privacy-2027-02-01-c", "terms-2027-02-01-d", "privacy-2027-02-01-d", "terms-2027-02-01-f", "privacy-2027-02-01-f", "terms-2027-02-01-h", "privacy-2027-02-01-h", "terms-2027-02-01-i", "privacy-2027-02-01-i", "terms-2027-02-01-e", "privacy-2027-02-01-e"]) assert.doesNotMatch(words(raw(f)), /Jan builds|builds a first version|remove Jan|plan@/i, f);
+  for (const f of ["terms-2027-02-01", "privacy-2027-02-01", "terms-2027-02-01-b", "privacy-2027-02-01-b", "terms-2027-02-01-c", "privacy-2027-02-01-c", "terms-2027-02-01-d", "privacy-2027-02-01-d", "terms-2027-02-01-f", "privacy-2027-02-01-f", "terms-2027-02-01-h", "privacy-2027-02-01-h", "terms-2027-02-01-i", "privacy-2027-02-01-i", "terms-2027-02-01-j", "privacy-2027-02-01-j", "terms-2027-02-01-e", "privacy-2027-02-01-e"]) assert.doesNotMatch(words(raw(f)), /Jan builds|builds a first version|remove Jan|plan@/i, f);
 });
 
 const SIGNUPS = "2026-12-16T00:00:00Z";
@@ -482,8 +484,9 @@ await test("/terms, /privacy, /dpa and /security: W's text until BV_FROM; from t
     const now = words(fillMarkers(entityBlocks(raw(f), bvSignsUp(E, from)), entityTexts(E)));
     // (all but the terms have a later change of their own: our own Claude, 20 Dec 2026; /dpa and
     // /security another: EU companies from 22 Dec 2026, and the platform database in the EU, 24 Dec
-    // 2026, research/eu-region.md; /privacy and /dpa: who liked and reposted the founder's own X posts, 24 Dec 2026; /privacy: orders in other apps, 25 Dec 2026; /privacy: what measuring the setup plan keeps, 27 Dec 2026; /privacy: the texting form that opens filled in, 28 Dec 2026; /dpa and /security: AI on companies' phones, 28 Dec 2026; /dpa: the customer data switch, 29 Dec 2026)
-    assert.ok(now.includes(`Last updated: ${{ terms: "16", privacy: "28", dpa: "29", security: "28" }[f]} December 2026`), f);
+    // 2026, research/eu-region.md; /privacy and /dpa: who liked and reposted the founder's own X posts, 24 Dec 2026; /privacy: orders in other apps, 25 Dec 2026; /privacy: what measuring the setup plan keeps, 27 Dec 2026; /privacy: the texting form that opens filled in, 28 Dec 2026; /dpa and /security: AI on companies' phones, 28 Dec 2026; /dpa and /security: the EU and privacy changes, on the day of 2027-02-01-j)
+    const released = new Date(AUTO_CONNECT_TERMS.effectiveAt).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+    assert.ok(now.includes(`Last updated: ${{ terms: "16 December 2026", privacy: "28 December 2026", dpa: released, security: released }[f]}`), `${f} (node scripts/set-legal-date.mjs sets the day everywhere)`);
     assert.doesNotMatch(now, /\{\{BV|\{\{W_|if:(bv|w)-->/, f);
     if (f === "security") {
       // (the W and BV rows are in the one sub-processor table: price-pages.ts)
@@ -982,18 +985,39 @@ await test("the terms of 2027-02-01-c: 2027-02-01-b (published, locked from its 
   assert.deepEqual(live, { terms: await sha256Hex(t.html), privacy: await sha256Hex(p.html) });
 });
 
-await test("the terms of 2027-02-01-e: 2027-02-01-i plus only the use of X, paid; in force when the charging starts, and named with that date in the notice", async () => {
+await test("the terms of 2027-02-01-e: 2027-02-01-j plus only the use of X, paid; in force when the charging starts, and named with that date in the notice", async () => {
   const at = Date.parse(X_CHARGED.from);
   const raw = (f: string) => readFileSync(join(ROOT, `public/${f}.html`), "utf8");
-  assert.equal(legalPageAt("terms", at - 1), raw("terms-2027-02-01-i"));
+  assert.equal(legalPageAt("terms", at - 1), raw("terms-2027-02-01-j"));
   assert.deepEqual([legalPageAt("terms", at), legalPageAt("privacy", at)], [raw("terms-2027-02-01-e"), raw("privacy-2027-02-01-e")]);
-  const day = new Date(Date.parse(SCHEDULED_VERSIONS.find((v) => v.id === "2027-02-01-i")!.effectiveAt)).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
-  const back = (h: string) => h.replace(`Version 2027-02-01-e, in force from ${X_FROM_LABEL}. Last changed: 28 December 2026`, `Version 2027-02-01-i, in force from ${day}. Last changed: 28 December 2026`).replace('<a href="/privacy/2027-02-01-e">', '<a href="/privacy/2027-02-01-i">');
-  assert.equal(back(raw("privacy-2027-02-01-e")), raw("privacy-2027-02-01-i"));
-  assert.equal(back(raw("terms-2027-02-01-e")).replace("posting and reading on X, ", "").replace(/ X is paid from that credit from the first post or read[\s\S]*?a month per company\./, ""), raw("terms-2027-02-01-i"));
+  const day = new Date(Date.parse(SCHEDULED_VERSIONS.find((v) => v.id === "2027-02-01-j")!.effectiveAt)).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+  const back = (h: string) => h.replace(`Version 2027-02-01-e, in force from ${X_FROM_LABEL}. Last changed: 29 December 2026`, `Version 2027-02-01-j, in force from ${day}. Last changed: 29 December 2026`).replace('<a href="/privacy/2027-02-01-e">', '<a href="/privacy/2027-02-01-j">');
+  assert.equal(back(raw("privacy-2027-02-01-e")), raw("privacy-2027-02-01-j"));
+  assert.equal(back(raw("terms-2027-02-01-e")).replace("posting and reading on X, ", "").replace(/ X is paid from that credit from the first post or read[\s\S]*?a month per company\./, ""), raw("terms-2027-02-01-j"));
   const doc = readFileSync(join(ROOT, "research/notice-mailer.md"), "utf8");
   const notice = doc.slice(doc.indexOf("## The notice: x-2027-02"));
   assert.ok(notice.includes(`From ${X_FROM_LABEL} it comes from your wallet`) && notice.includes("/terms/2027-02-01-e"));
+});
+
+await test("the terms of 2027-02-01-j: 2027-02-01-i (locked: in force and accepted) plus only joining through Claude and who left a team; its day the same in the files", async () => {
+  const raw = (f: string) => readFileSync(join(ROOT, `public/${f}.html`), "utf8");
+  const at = Date.parse(AUTO_CONNECT_TERMS.effectiveAt);
+  assert.ok(Date.parse(PHONE_AI_TERMS.effectiveAt) < at && at < Date.parse(X_CHARGED.from), "between -i and -e");
+  assert.deepEqual([legalPageAt("terms", at - 1), legalPageAt("privacy", at - 1)], [raw("terms-2027-02-01-i"), raw("privacy-2027-02-01-i")]);
+  assert.deepEqual([legalPageAt("terms", at), legalPageAt("privacy", at)], [raw("terms-2027-02-01-j"), raw("privacy-2027-02-01-j")]);
+  const day = (t: number) => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+  const undo = (h: string, edits: [RegExp | string, string][]) => edits.reduce((x, [a, b]) => (assert.ok(typeof a === "string" ? x.includes(a) : a.test(x), String(a)), x.replace(a, b)), h);
+  const head: [string, string] = [`Version 2027-02-01-j, in force from ${day(at)}. Last changed: 29 December 2026`, `Version 2027-02-01-i, in force from ${day(Date.parse(PHONE_AI_TERMS.effectiveAt))}. Last changed: 28 December 2026`];
+  assert.equal(undo(raw("terms-2027-02-01-j"), [head, ["/privacy/2027-02-01-j", "/privacy/2027-02-01-i"], [/ {4}<p id="auto-connect">[\s\S]*?<\/p>\n/, ""]]), raw("terms-2027-02-01-i"));
+  assert.equal(
+    undo(raw("privacy-2027-02-01-j"), [
+      head,
+      ["its colleagues can join without signing in here (&ldquo;Joining through Claude&rdquo;).", "that organization can send us its colleagues' names and email addresses, to let them in without signing in here."],
+      [/ {6}<li id="auto-connect">[^\n]*<\/li>\n/, ""],
+      [/ {6}<li id="left-team">[^\n]*<\/li>\n/, ""]
+    ]),
+    raw("privacy-2027-02-01-i")
+  );
 });
 
 await test("the terms of 2027-02-01-i: 2027-02-01-h (locked: in force and accepted) plus only AI on companies' phones; its date the same in the files, on /security and in the DPA; how long OpenAI keeps things said the same everywhere, and nowhere promised", async () => {
@@ -1019,7 +1043,7 @@ await test("the terms of 2027-02-01-i: 2027-02-01-h (locked: in force and accept
   const says = "OpenAI may keep it for a while. Logs to look into abuse it keeps generally up to 30 days, it says, with exceptions, so it can be longer";
   const row = SUBPROCESSORS.find((s) => s.id === "openai-voice")!;
   assert.equal(row.listedFrom, PHONE_AI_TERMS.effectiveAt.slice(0, 10));
-  for (const text of [row.uses!, PHONE_AI_AGREED, raw("privacy-2027-02-01-i"), raw("privacy-2027-02-01-e")]) assert.ok(text.includes(says) && !/keeps it up to 30 days/.test(text));
+  for (const text of [row.uses!, PHONE_AI_AGREED, raw("privacy-2027-02-01-i"), raw("privacy-2027-02-01-j"), raw("privacy-2027-02-01-e")]) assert.ok(text.includes(says) && !/keeps it up to 30 days/.test(text));
   const dpa = raw("dpa");
   assert.ok(row.uses!.startsWith("Only after your yes, "), "the mark the DPA's section 5 names");
   assert.ok(dpa.includes('id="turned-on"') && dpa.includes('Annex 3 marks some sub-processors "only after your yes"') && dpa.includes("email you at least 30 days before we add or replace one. If you object") && raw("security").includes('one marked "only after your yes" only once'));
@@ -1039,7 +1063,7 @@ await test("the terms of 2027-02-01-h: 2027-02-01-f (locked: in force and accept
   const items = [/\n {6}<li><strong>Company details\.<\/strong>[^\n]*<\/li>/, /\n {6}<li id="texting-registration">[^\n]*<\/li>/];
   const without = (h: string) => items.reduce((x, r) => (assert.match(x, r), x.replace(r, "")), h);
   assert.equal(without(back(raw("privacy-2027-02-01-h"))), without(raw("privacy-2027-02-01-f")));
-  for (const f of ["privacy-2027-02-01-h", "privacy-2027-02-01-i", "privacy-2027-02-01-e", "privacy"]) {
+  for (const f of ["privacy-2027-02-01-h", "privacy-2027-02-01-i", "privacy-2027-02-01-j", "privacy-2027-02-01-e", "privacy"]) {
     const [details, texting] = items.map((r) => raw(f).match(r)![0]);
     for (const want of ["legal form, trade name, tax or registration number and the role in it of the person named", "or registration to text US numbers", "we can fill in other forms here with them for you, such as the one for our data processing agreement", "If another company of yours has no details of its own, we use the ones you last saved under your account's email address there too.", "We keep them until you delete them there, delete that company, or hand it over to someone whose email address isn't the one in them."]) assert.ok(details.includes(want), `${f}: ${want}`);
     for (const want of ["The page opens with what we have on record", "Everyone in the company can read and change that file; it goes to the trash after your yes, and without a yes it stays until someone deletes it.", "after your yes to the price, what is on the page goes to Twilio", "what you filled in on the page after 90 days", "Your saved company details stay until you delete them."]) assert.ok(texting.includes(want), `${f}: ${want}`);
@@ -1084,12 +1108,12 @@ await test("the terms of 2027-02-01-f: 2027-02-01-d (published, locked from its 
   assert.match(raw("privacy-2027-02-01-f"), /when it was planned \(its place, and whether you, a teammate, a routine or our default chose it\), done or dropped, and two 14-day totals around it of the company's visitors, form submissions and payments \(how many, and what they brought per currency\)/);
   assert.match(raw("privacy-2027-02-01-f"), /Nothing about a visitor or customer: no names, emails or ids\. Until the company is deleted\./);
   const twilio = "; and the texts you asked us for (section 2, &ldquo;Texts from us&rdquo;), and our calls with you (&ldquo;Calls with us&rdquo;)";
-  for (const f of ["privacy-2027-02-01-f", "privacy-2027-02-01-h", "privacy-2027-02-01-i", "privacy-2027-02-01-e"]) assert.ok(raw(f).includes(twilio), `${f}: the Twilio line`);
+  for (const f of ["privacy-2027-02-01-f", "privacy-2027-02-01-h", "privacy-2027-02-01-i", "privacy-2027-02-01-j", "privacy-2027-02-01-e"]) assert.ok(raw(f).includes(twilio), `${f}: the Twilio line`);
   // Registering to text US numbers: there before it opens, so the version people read then has it
   // The cookies: every one named, op_start gone (the test below looks for them in the code)
   const cookies = /<h3>\d+\. Cookies<\/h3>\n[\s\S]*?(?=\n {4}<h3>)/;
   const cookiesOf = (f: string) => raw(f).match(cookies)![0].replace(/<h3>.*<\/h3>/, "");
-  for (const f of ["privacy-2027-02-01-h", "privacy-2027-02-01-i", "privacy-2027-02-01-e", "privacy"]) assert.equal(cookiesOf(f), cookiesOf("privacy-2027-02-01-f"), `the same cookies: ${f}`);
+  for (const f of ["privacy-2027-02-01-h", "privacy-2027-02-01-i", "privacy-2027-02-01-j", "privacy-2027-02-01-e", "privacy"]) assert.equal(cookiesOf(f), cookiesOf("privacy-2027-02-01-f"), `the same cookies: ${f}`);
   const register = /\n {6}<li id="texting-registration"><strong>Registering to text US numbers\.<\/strong> Once we offer this, [^\n]*<\/li>/;
   assert.ok(register.test(raw("privacy-2027-02-01-f")));
   assert.equal(added.reduce((h, [r, was]) => h.replace(r, was), back(raw("privacy-2027-02-01-f"))).replace(twilio, "").replace(register, "").replace(cookies, () => raw("privacy-2027-02-01-d").match(cookies)![0]), raw("privacy-2027-02-01-d"));
@@ -1098,7 +1122,7 @@ await test("the terms of 2027-02-01-f: 2027-02-01-d (published, locked from its 
   assert.equal(back(raw("terms-2027-02-01-f")).replace(texts, "").replace("7. Email and texts<", "7. Email<"), raw("terms-2027-02-01-d"));
   // What the carriers look for before they let us text US numbers (Twilio's toll-free verification), on every page served from -f on
   const flat = (h: string) => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-  for (const v of ["", "-2027-02-01-f", "-2027-02-01-h", "-2027-02-01-i", "-2027-02-01-e"]) {
+  for (const v of ["", "-2027-02-01-f", "-2027-02-01-h", "-2027-02-01-i", "-2027-02-01-j", "-2027-02-01-e"]) {
     for (const page of ["terms", "privacy"]) for (const want of ["tick the box for texts", "Message frequency varies.", "Message and data rates may apply.", "Reply STOP to stop the texts, or HELP for help"]) assert.ok(flat(raw(page + v)).includes(want), `${page}${v}: ${want}`);
     assert.ok(flat(raw("privacy" + v)).includes("We don't sell or share your mobile number or your consent to get texts (SMS opt-in data) with third parties for marketing purposes"), `privacy${v}`);
   }
@@ -1122,7 +1146,7 @@ await test("every cookie our code sets is named in the newest privacy pages, wit
   const gone = ["__Host-op_start", "op_start"];
   const bare = [...named].filter((n) => !gone.includes(n));
   assert.ok(bare.length >= 15, `found only ${bare.join(", ")}`);
-  for (const f of ["privacy-2027-02-01-f", "privacy-2027-02-01-h", "privacy-2027-02-01-i", "privacy-2027-02-01-e", "privacy"]) {
+  for (const f of ["privacy-2027-02-01-f", "privacy-2027-02-01-h", "privacy-2027-02-01-i", "privacy-2027-02-01-j", "privacy-2027-02-01-e", "privacy"]) {
     const text = readFileSync(join(ROOT, `public/${f}.html`), "utf8");
     for (const n of [...bare, "better-auth.session_token", "better-auth.session_data", "better-auth.state"]) assert.ok(new RegExp(`(?<![a-z_])${n.replace(/^__Host-(?=op_waitlist)/, "").replace(/\./g, "\\.")}(?![a-z_])`).test(text), `${f}: the cookie ${n} isn't named (section Cookies: what it is for, how long it stays)`);
     assert.ok(!text.includes("op_start"), `${f}: op_start isn't set any more`);

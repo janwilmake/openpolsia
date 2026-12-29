@@ -67,6 +67,9 @@ import terms20270201hHTML from "../../public/terms-2027-02-01-h.html";
 import privacy20270201hHTML from "../../public/privacy-2027-02-01-h.html";
 import terms20270201iHTML from "../../public/terms-2027-02-01-i.html";
 import privacy20270201iHTML from "../../public/privacy-2027-02-01-i.html";
+import terms20270201jHTML from "../../public/terms-2027-02-01-j.html";
+import privacy20270201jHTML from "../../public/privacy-2027-02-01-j.html";
+import { AUTO_CONNECT_TERMS } from "./auto-connect-terms";
 import { ORDER_TERMS } from "./order-terms";
 import { PHONE_AI_TERMS } from "./phone-ai-terms";
 import { SETUP_MEASURE_TERMS } from "./measure-terms";
@@ -154,7 +157,13 @@ export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; ter
   // Its date: phone-ai-terms.ts; nobody can turn it on before it is in force
   // and published (research/notice-mailer.md).
   { ...PHONE_AI_TERMS, terms: terms20270201iHTML, privacy: privacy20270201iHTML },
-  // 2027-02-01-i and the use of X: paid from the wallet, was free. Worse for
+  // 2027-02-01-i (locked: in force and accepted) and joining a company through
+  // its Claude organisation (auto-connect; live before this text): the terms'
+  // section 3, and what is received and kept on the privacy page, also of who
+  // left a team. Its date: auto-connect-terms.ts, the day of /dpa and
+  // /security too. An email or not: Jan decides (research/notice-mailer.md).
+  { ...AUTO_CONNECT_TERMS, terms: terms20270201jHTML, privacy: privacy20270201jHTML },
+  // 2027-02-01-j and the use of X: paid from the wallet, was free. Worse for
   // users, so by our rule a notice at least 30 days before; Jan decided on 28
   // Dec 2026 to let it start without an email, because only his own X accounts
   // are connected. Another user connects X before then: look again
