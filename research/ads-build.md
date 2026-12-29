@@ -104,6 +104,7 @@ Migration `0090_ads_landing_notice.sql`.
 - `ADS`: who may launch (`1`, or company ids or slugs). Prod: the Firmkit company's id only.
 - `ADS_LIVE`: real spend. Off by default.
 - `ADS_KILL`: the kill switch.
+- `TIKTOK_ADS_OPEN`: TikTok open to founders, its campaigns may run. Unset.
 - `ADS_FEE_BPS` = 1000: network spend + 10% (`ads-const.ts`). Each campaign keeps the fee it was approved with.
 - `ADS` in `ads-const.ts` holds the limits:
   - per campaign: $1 to $200 a day, a total cap of $10 to $2,000;
@@ -133,9 +134,24 @@ Migration `0090_ads_landing_notice.sql`.
 | Meta (`ads-meta.ts`, v27.0) | Our ad account `act_1943156289737653` (USD, the BV's portfolio "Wilmake B.V."; the currency is read from Meta), campaigns named `fk:<slug>`. | A system user token. Advantage+ audience by default up to $50 a day (youngest age 18 to 25, a hard limit); one ad per variation (up to 3). A video goes by our signed link (`file_url`, bound to the approved version of the file: its etag), is waited for until Meta processed it (the tick goes on for up to 6 hours, after the spend checks), and uses Meta's own thumbnail. Refused by Meta or not ready in 6 hours: the video deleted there, the campaign stopped (its reservation back) and the owner emailed the reason. Without our Facebook Page (`META_ADS_PAGE_ID`), only the campaign and ad set are made, and the campaign can't go live. |
 | Snapchat (`ads-snap.ts`) | An ad account per company in our organization, as an agency for its client, in USD. | Our OAuth app; the refresh token comes from an admin's one-time sign-in (below). Without our Public Profile (`SNAP_ADS_PROFILE_ID`, allowlist pending), only the campaign and ad squad are made. A video goes in one upload up to 32 MB, else in parts; the creative waits until its media is READY. Refused by Snap: the campaign stopped as on Meta (Snap's API can't delete media; it stays unused in the account). |
 | Microsoft (`ads-microsoft.ts`, REST v13) | Our account 189418403 (customer 255200947), for our own company only. An account per company needs Microsoft's Aggregator role. | An Entra app and a developer token. The refresh token comes from an admin's one-time sign-in (`/admin/api/ads/microsoft/connect`, back at `/api/ads/microsoft/callback`) and rolls on each refresh. A Search campaign, with countries from Microsoft's geo file. Numbers come from a summary report (a zipped CSV). |
-| TikTok (`ads-stubs.ts`) | — | **Not available yet**: a stub that refuses. TikTok's developer review is pending. |
+| TikTok (`ads-tiktok.ts`, v1.3) | An ad account per company, made in our Business Center (`TIKTOK_ADS_BC_ID`), in its currency, with the industry `TIKTOK_ADS_INDUSTRY_ID`. Not for businesses in FR, BR, MX, CN or HK (TikTok wants their papers uploaded). | **Not open to founders, never run against TikTok** (section TikTok below). Our developer app (approved 28 Dec 2026); the access token comes from an admin's one-time sign-in and has no end date. Traffic: campaign, ad group, one video ad (our signed link, TikTok's cover), every object made `DISABLE`. |
 
 An account in another currency (Meta's EUR) gets budgets sent in its currency and spend read back in dollars, at the ECB's rate of the day (`ads-fx.ts`, no margin on the rate).
+
+## TikTok (28 Dec)
+
+- **Switch.** Until `TIKTOK_ADS_OPEN` is `1`, founders see TikTok as not available, in the same words as before. Only the admin API (`/admin/api/ads/campaign`) can draft and make a campaign, and it stays paused, also with `ADS_LIVE` on (`pausedOnly` in `ad-network.ts`).
+- **Objective: Traffic**, on `/campaign/create/`, `/adgroup/create/` and `/ad/create/`. From 1 January 2027 these refuse only Sales, App Promotion and (non-Search) Lead Generation. Upgraded Smart+ takes only those three, so it can't make a Traffic campaign, and those need a pixel (a scope we don't have).
+- **Whose name the ad shows.** TikTok's docs: ad accounts made since 15 January 2026 can't use a made-up name (`CUSTOMIZED_USER`) on the TikTok placement. So the ad uses a TikTok account linked to the ad account in our Business Center (`BC_AUTH_TT`). Linking by API needs the Business Center asset scope, which we don't have: by hand, per ad account. The ad account only exists once a company's first campaign is launched, so that one is made without its ad and stays paused. Link the account, then admin `finish-ad {id}`: the ad is made on the same approved campaign (the same version and the same video bytes), `DISABLE`, and the campaign stays paused until it is resumed. More than one usable account linked: none is chosen, the ad waits. The chosen account's name is `showsAs` in the admin.
+- **Money.** The Business Center is prepaid. `fund()` is the only code that calls `/bc/transfer/`, only when the core switches a campaign on. It checks again: `ADS_LIVE`, `ADS_KILL`, `TIKTOK_ADS_OPEN`, and in the one statement that writes its row in `ad_transfer` (migration 0221): switched on, approved as it is, its reservation in the ads ledger. It sends the reservation less our fee, once per campaign: the row's primary key is the campaign, and it is there before the call. States: `asked`, `sent`, `refused` (nothing moved; the next launch asks again), `lost`.
+- **A lost answer** isn't sent again, and nothing more goes to that ad account until an admin looked in the Business Center (Finance, transactions) and settled it: `transfer-settle {id, moved: true|false}`. Stopping the campaign and proposing a new one doesn't solve it: a new campaign gets its own full transfer, a second one if the first did arrive.
+- **Our money problems** (a balance too low, a refused transfer, a lost answer, another currency) go to `ADMIN_EMAILS`; the founder reads only that something on our side has to be settled.
+- **What is left at TikTok**: `GET /admin/api/ads`, `transfers`: transferred, spent and left per company, also after a purge. What a campaign didn't spend is moved back by hand in the Business Center, and that isn't in these numbers.
+- **Closed again**: with `TIKTOK_ADS_OPEN` unset, the tick pauses what runs on TikTok.
+- **Youngest age**: 18, 25, 35, 45 or 55, TikTok's own groups; any other is refused at the draft.
+- **Lost answers on creates**: the campaign and the ad group get our `request_id`, the same on a retry. The ad account and the ad have no such field in TikTok's SDK: a lost answer there can leave an unused ad account or a second disabled ad. Neither can spend.
+- **Least budgets**: 20 a day and 50 in total at TikTok, in the ad account's currency ($20 and $55 with our fee, checked at the draft). A euro Business Center makes the least about €20 a day, which is all a Tier 1 founder may spend: a dollar one is easier.
+- **Not verified** (the docs' pages can't be read by a program; taken from TikTok's own SDK, its help pages or third parties): how long the token lasts, the `video_cover_url` wait, a total campaign budget with a daily ad group budget, `request_id` on a transfer, a campaign and an ad group (that a repeat does nothing twice), whether `/identity/get/` lists only the TikTok accounts linked to that ad account or every one of our Business Center (then every company would see more than one, and no ad is made), and how TikTok wants the EU's payer and beneficiary (no API field found).
 
 ## Meta 2-tier (later)
 
@@ -151,11 +167,11 @@ From Firmkit company files: research/ads-competitors.md: small budgets have too 
 
 - `GET /admin/api/ads`: everything at a glance.
 - `POST /admin/api/ads/tick`: run the tick now.
-- `POST /admin/api/ads/campaign`: tests on our own companies only. Actions: draft, approve (only for a company an admin owns), launch, validate (Google's `validateOnly`: Google checks the campaign; only Performance Max's text assets are made), pause, resume, stop, sync, close (without the 3-day wait), purge (a closed test row).
-- Snap's and Microsoft's sign-in, once: open `/admin/api/ads/snapchat/connect` (or `/microsoft/connect`) on openpolsia.com, signed in as the admin with the passkey; with a bearer token, it answers the link. It goes to Snap and comes back at `/api/ads/snapchat/callback`. The refresh token is stored sealed in `ad_network_token` and never shown.
+- `POST /admin/api/ads/campaign`: tests on our own companies only. Actions: draft, approve (only for a company an admin owns), launch, finish-ad and transfer-settle (TikTok, above), validate (Google's `validateOnly`: Google checks the campaign; only Performance Max's text assets are made), pause, resume, stop, sync, close (without the 3-day wait), purge (a closed test row).
+- Snap's, Microsoft's and TikTok's sign-in, once: open `/admin/api/ads/snapchat/connect` (or `/microsoft/connect`, `/tiktok/connect`) on openpolsia.com (TikTok: be signed in on firmkit.ai too, its only registered address), signed in as the admin with the passkey; with a bearer token, it answers the link. It goes to Snap and comes back at `/api/ads/snapchat/callback`. The token is stored sealed in `ad_network_token` and never shown.
 
 ## Open
 
 - The fee (10%): Jan.
 - The lawyer's and the accountant's answers: research/ads-legal.md (Firmkit company files). Its "Product changes" list is built, except that the money comes from the one balance (above).
-- Billing for Google client accounts (each needs billing before it serves), our Facebook Page, Snap's Public Profile allowlist.
+- Billing for Google client accounts (each needs billing before it serves), our Facebook Page, Snap's Public Profile allowlist, TikTok's paused test (section TikTok).

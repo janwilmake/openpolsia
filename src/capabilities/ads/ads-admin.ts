@@ -1,11 +1,13 @@
 // Ads for the owner (admin.ts calls this after it checked the admin and
-// wrote the audit line), and Snap's one-time sign-in.
+// wrote the audit line), and Snap's, Microsoft's and TikTok's one-time sign-in.
 //
 //   GET  /admin/api/ads                     networks, switches, every open campaign, accounts
 //   POST /admin/api/ads/tick                the 15-minute check now (numbers, caps, closes)
 //   POST /admin/api/ads/campaign            {action, ...}: draft {company, input}; approve,
 //        launch, validate (Google's validateOnly: the network checks it, nothing made but Performance Max's text assets), pause, resume, stop,
 //        read (the network's numbers, nothing saved), sync, close,
+//        finish-ad {id} (TikTok: the ad of a paused campaign that was made before a TikTok account was linked; stays paused);
+//        transfer-settle {id, moved: true|false} (a transfer to TikTok whose answer got lost: did it arrive?);
 //        purge {id}; forget-account {company, network}; suspended {company, network, reason};
 //        end-service {company, reason: stopped|error} (campaigns stop, what they didn't use goes back to the founder's balance);
 //        probe (Microsoft: the signed-in user, its roles and accounts);
@@ -18,8 +20,8 @@
 //        (the landing page as it is now becomes the approved one: ads-landing.ts);
 //        stop-founder {user, reason} (every campaign paused, Tier 0 until hold-clear); ban {user, reason}
 //        (and stopped); unban {user}. resume (an admin's) also resumes what only support may (rejected, overspend)
-//   GET  /admin/api/ads/<snapchat|microsoft>/connect   the network's sign-in (302; with a bearer token: {url})
-//   GET  /api/ads/<snapchat|microsoft>/callback        back from it: the refresh token stored sealed
+//   GET  /admin/api/ads/<snapchat|microsoft|tiktok>/connect   the network's sign-in (302; with a bearer token: {url})
+//   GET  /api/ads/<snapchat|microsoft|tiktok>/callback        back from it: the token stored sealed (TikTok's on firmkit.ai only)
 //
 // approve is the admin's own test path: only for a company whose owner is
 // an admin (our own companies), never a founder's. close skips the
@@ -29,7 +31,7 @@ import type { Auth } from "../../platform/auth";
 import { sha256Hex } from "../../platform/encode";
 import { issueToken, oneTimeHash, takeToken } from "../../platform/one-time";
 import { ADS, AD_NETWORKS, type AdNetworkId } from "./ads-const";
-import type { AdsEnv } from "./ad-network";
+import { adsKilled, adsLive, type AdsEnv } from "./ad-network";
 import {
   NETWORKS,
   adsTick,
@@ -37,6 +39,7 @@ import {
   checkCampaign,
   closeCampaign,
   draftCampaign,
+  finishAd,
   getCampaign,
   launchCampaign,
   validateCampaign,
@@ -46,8 +49,6 @@ import {
   pauseCampaign,
   resumeCampaign,
   stopCampaign,
-  adsLive,
-  adsKilled,
   holdAndStop,
   decideNotice,
   type CampaignRow
@@ -58,15 +59,17 @@ import { banPerson, bannedReason, founderStanding, holdOf, linkedUsers } from ".
 import { snapAuthorizeUrl, snapExchangeCode } from "./ads-snap";
 import { googleAccountCheck } from "./ads-google";
 import { msAuthorizeUrl, msExchangeCode, msProbe } from "./ads-microsoft";
+import { settleTransfer, tiktokAuthorizeUrl, tiktokExchangeCode, transfersView } from "./ads-tiktok";
 import { bvStripe, closeMonth } from "./ads-balance";
 import { loadSanctionLists, loadSanctionText, ofacState, redactKyc, screenAll } from "./ads-kyc";
 
 /** The networks whose token comes from an admin's sign-in: their
  *  registered redirect URIs (only these origins and paths). */
-type OAuthNetwork = "snapchat" | "microsoft";
-const OAUTH: Record<OAuthNetwork, { label: string; origins: string[]; callback: string; ready: (e: AdsEnv) => boolean; authorize: (e: AdsEnv, redirect: string, state: string) => string; exchange: (e: AdsEnv, code: string, redirect: string) => Promise<void> }> = {
+type OAuthNetwork = "snapchat" | "microsoft" | "tiktok";
+const OAUTH: Record<OAuthNetwork, { label: string; origins: string[]; callback: string; /** The code's name in the callback (default code) */ codeParam?: string; ready: (e: AdsEnv) => boolean; authorize: (e: AdsEnv, redirect: string, state: string) => string; exchange: (e: AdsEnv, code: string, redirect: string) => Promise<void> }> = {
   snapchat: { label: "Snapchat", origins: ["https://firmkit.cc", "https://openpolsia.com"], callback: "/api/ads/snapchat/callback", ready: (e) => !!e.SNAP_ADS_CLIENT_ID && !!e.SNAP_ADS_CLIENT_SECRET, authorize: snapAuthorizeUrl, exchange: snapExchangeCode },
-  microsoft: { label: "Microsoft Advertising", origins: ["https://openpolsia.com"], callback: "/api/ads/microsoft/callback", ready: (e) => !!e.MSADS_CLIENT_ID && !!e.MSADS_CLIENT_SECRET, authorize: msAuthorizeUrl, exchange: msExchangeCode }
+  microsoft: { label: "Microsoft Advertising", origins: ["https://openpolsia.com"], callback: "/api/ads/microsoft/callback", ready: (e) => !!e.MSADS_CLIENT_ID && !!e.MSADS_CLIENT_SECRET, authorize: msAuthorizeUrl, exchange: msExchangeCode },
+  tiktok: { label: "TikTok", origins: ["https://firmkit.ai"], callback: "/api/ads/tiktok/callback", codeParam: "auth_code", ready: (e) => !!e.TIKTOK_ADS_APP_ID && !!e.TIKTOK_ADS_APP_SECRET, authorize: tiktokAuthorizeUrl, exchange: tiktokExchangeCode }
 };
 /** The callbacks' paths (worker.ts) */
 export const ADS_OAUTH_PATHS = Object.values(OAUTH).map((o) => o.callback);
@@ -78,10 +81,16 @@ const STATE_MS = 10 * 60_000;
 const UPLOAD_MAX = 34_000_000;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
+/** With whose name its ad shows (TikTok: the linked account chosen for it) */
+const adminView = (r: CampaignRow) => {
+  const name = JSON.parse(r.ext || "{}").identityName;
+  return { ...campaignView(r), ...(name ? { showsAs: String(name) } : {}) };
+};
+
 export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor: { userId: string; label: string }): Promise<Response | null> {
   const path = url.pathname;
   if (path !== "/admin/api/ads" && !path.startsWith("/admin/api/ads/")) return null;
-  const e = env as unknown as AdsEnv;
+  const e = { ...env, adsAdmin: true } as unknown as AdsEnv;
   const method = request.method;
 
   if (path === "/admin/api/ads" && method === "GET") {
@@ -94,6 +103,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       open: String(env.ADS || ""),
       snapSignedIn: !!env.SNAP_ADS_REFRESH_TOKEN || !!snap,
       microsoftSignedIn: !!(await env.DB.prepare(`SELECT 1 AS x FROM ad_network_token WHERE network = 'microsoft'`).first()) || !!env.MSADS_REFRESH_TOKEN,
+      tiktokSignedIn: !!(await env.DB.prepare(`SELECT 1 AS x FROM ad_network_token WHERE network = 'tiktok'`).first()),
       networks: networksView(e),
       sanctions: {
         lists: (await env.DB.prepare(`SELECT source, names, loaded_at FROM ad_sanction_source`).all()).results,
@@ -105,7 +115,9 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       landingsChanged: (await env.DB.prepare(`SELECT campaign_id, url, last_why, changed_at FROM ad_landing WHERE status = 'changed' LIMIT 50`).all()).results,
       holds: (await env.DB.prepare(`SELECT user_id, reason, created_at FROM ad_hold WHERE cleared_at IS NULL ORDER BY created_at DESC LIMIT 50`).all()).results,
       bans: (await env.DB.prepare(`SELECT user_id, reason, actor, created_at FROM ad_ban WHERE lifted_at IS NULL ORDER BY id DESC LIMIT 50`).all()).results,
-      campaigns: (results ?? []).map((r) => ({ company: r.company_id, ...campaignView(r), ext: JSON.parse(r.ext || "{}"), reservedMicros: r.reserved_micros, chargedMicros: r.charged_micros, spentMicros: r.spent_micros, overageMicros: r.overage_micros })),
+      // Money moved to prepaid ad accounts (TikTok), less what was spent there; null: not read (migration 0221 not applied)
+      transfers: await transfersView(env.DB).catch(() => null),
+      campaigns: (results ?? []).map((r) => ({ company: r.company_id, ...adminView(r), ext: JSON.parse(r.ext || "{}"), reservedMicros: r.reserved_micros, chargedMicros: r.charged_micros, spentMicros: r.spent_micros, overageMicros: r.overage_micros })),
       accounts
     });
   }
@@ -297,6 +309,12 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       const out = await draftCampaign(e, company, b.input && typeof b.input === "object" ? b.input : {});
       return out.ok ? json({ campaign: campaignView(out.row) }) : json({ error: out.error }, 400);
     }
+    if (action === "transfer-settle") {
+      // Also for a campaign purged since
+      if (typeof b.moved !== "boolean") return json({ error: "id and moved: true (it arrived) or false (it didn't: the campaign's next launch sends it once more)" }, 400);
+      const done = await settleTransfer(env.DB, String(b.id || ""), b.moved, actor.label);
+      return done ? json({ settled: b.moved ? "sent" : "refused" }) : json({ error: "No transfer of this campaign waits for an answer" }, 400);
+    }
     const row = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE id = ?`).bind(String(b.id || "")).first<CampaignRow>();
     if (!row) return json({ error: "No such campaign" }, 404);
     try {
@@ -310,7 +328,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
           .bind(row.id, row.spec_hash, row.company_id, actor.userId, JSON.stringify(["admin test on our own company"]), new Date().toISOString(), new Date().toISOString())
           .run();
         const out = await launchCampaign(e, row.company_id, row.id);
-        return json(out.ok ? { campaign: campaignView(out.row) } : { error: out.error }, out.ok ? 200 : 400);
+        return json(out.ok ? { campaign: adminView(out.row) } : { error: out.error }, out.ok ? 200 : 400);
       }
       if (action === "validate") {
         // The network checks it as it would be made (Google's validateOnly): nothing spent; only Performance Max's text assets are made
@@ -319,7 +337,11 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       }
       if (action === "launch") {
         const out = await launchCampaign(e, row.company_id, row.id);
-        return json(out.ok ? { campaign: campaignView(out.row) } : { error: out.error }, out.ok ? 200 : 400);
+        return json(out.ok ? { campaign: adminView(out.row) } : { error: out.error }, out.ok ? 200 : 400);
+      }
+      if (action === "finish-ad") {
+        const out = await finishAd(e, row.company_id, row.id);
+        return json(out.ok ? { campaign: adminView(out.row) } : { error: out.error }, out.ok ? 200 : 400);
       }
       if (action === "pause" || action === "resume" || action === "stop") {
         const out = action === "pause" ? await pauseCampaign(e, row, "admin") : action === "resume" ? await resumeCampaign(e, row, Date.now(), "admin") : await stopCampaign(e, row, "admin");
@@ -338,7 +360,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
         if (row.status !== "closed") return json({ error: "Only a closed campaign is purged" }, 400);
         const r = await env.DB.prepare(`DELETE FROM ad_campaign WHERE id = ? AND status = 'closed'`).bind(row.id).run();
         return json({ purged: r.meta?.changes || 0 });
-      } else return json({ error: "action: draft, approve, launch, validate, pause, resume, stop, read, sync, close, purge, forget-account, suspended" }, 400);
+      } else return json({ error: "action: draft, approve, launch, finish-ad, transfer-settle, validate, pause, resume, stop, read, sync, close, purge, forget-account, suspended" }, 400);
     } catch (err) {
       return json({ error: String((err as Error)?.message || err).slice(0, 500) }, 502);
     }
@@ -346,7 +368,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
     return json({ campaign: after ? { ...campaignView(after), ext: JSON.parse(after.ext || "{}") } : null });
   }
 
-  const connect = path.match(/^\/admin\/api\/ads\/(snapchat|microsoft)\/connect$/);
+  const connect = path.match(new RegExp(`^/admin/api/ads/(${Object.keys(OAUTH).join("|")})/connect$`));
   if (connect && method === "GET") {
     const o = OAUTH[connect[1] as OAuthNetwork];
     if (!o.ready(e)) return json({ error: `${o.label}: its app keys first` }, 400);
@@ -368,7 +390,7 @@ const page = (title: string, msg: string, status = 200) =>
 
 /** Back from a network's sign-in: only for the admin who started it
  *  (one-use state, 10 minutes, the same signed-in admin), on a registered
- *  origin. The refresh token is stored sealed and never shown. */
+ *  origin. The token is stored sealed and never shown. */
 export async function handleAdsOAuthCallback(request: Request, env: Env, url: URL, auth: Auth): Promise<Response | null> {
   const network = (Object.keys(OAUTH) as OAuthNetwork[]).find((n) => OAUTH[n].callback === url.pathname);
   if (!network) return null;
@@ -384,7 +406,7 @@ export async function handleAdsOAuthCallback(request: Request, env: Env, url: UR
   const row = taken && taken.payload.network === network ? { redirect_uri: taken.payload.redirect } : null;
   if (!row || row.redirect_uri !== url.origin + o.callback) return page("Link expired", `Start again from the admin (connect ${o.label}).`, 400);
   const err = url.searchParams.get("error");
-  const code = url.searchParams.get("code") || "";
+  const code = url.searchParams.get(o.codeParam || "code") || "";
   if (err || !code) return page("Not connected", `${o.label} said: ${String(err || "no code").slice(0, 100)}`, 400);
   try {
     await o.exchange(env as unknown as AdsEnv, code, row.redirect_uri);

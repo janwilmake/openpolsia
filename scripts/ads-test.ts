@@ -4,7 +4,7 @@
 // Meta, Snapchat faked with fetch stubs; any other request fails), the
 // 15-minute tick (numbers, fee, the cap, the kill switch, ADS_LIVE off,
 // closes after the settle wait), the account's currency (EUR at a fixed
-// rate), interrupted launches, the stubs, the tools' roles, and Snap's
+// rate), interrupted launches, TikTok's paused test and transfers, the tools' roles, and Snap's
 // one-time sign-in storing a sealed refresh token.
 // Node's SQLite stands in for D1, with every migration applied.
 // Run: node scripts/check.mjs ads
@@ -31,7 +31,7 @@ import { handleNotice, ipBucket, siteKeyOf } from "../src/capabilities/ads/ads-n
 import { startKyc, loadSanctionList, loadSanctionText, listsReady, ofacState, ofacStaleAlert, screenName, screenFounder, ageOn, blockedRegion } from "../src/capabilities/ads/ads-kyc";
 import { adsApprovalView, adsApprovalPageHTML, recordApproval, statusKey } from "../src/capabilities/ads/ads-approval";
 import { endCompanyAds } from "../src/capabilities/ads/ads";
-import { decideNotice, noticeOpenFor, reportMonth, recordSuspension, walletDispute, adsTick, approveCampaign, draftCampaign, getCampaign, launchCampaign, pauseCampaign, resumeCampaign, stopCampaign, adsReport, adsStatus, stopForTransfer, ownLanding, NETWORKS } from "../src/capabilities/ads/ads";
+import { decideNotice, noticeOpenFor, reportMonth, recordSuspension, walletDispute, adsTick, approveCampaign, draftCampaign, getCampaign, launchCampaign, pauseCampaign, resumeCampaign, stopCampaign, adsReport, adsStatus, stopForTransfer, ownLanding, NETWORKS, campaignView } from "../src/capabilities/ads/ads";
 import { adsCardActions, adsTools } from "../src/capabilities/ads/ads-tools";
 import { ADS, ADS_CAMPAIGN_ACTION, ADS_FEE_BPS } from "../src/capabilities/ads/ads-const";
 import { setSelfHandler } from "../src/platform/self-fetch";
@@ -40,6 +40,7 @@ import { setConfirmInChat } from "../src/platform/confirm-switch";
 import { makeApprovalLink } from "../src/capabilities/payments/stripe-approval-link";
 import { setRatesForTests } from "../src/capabilities/ads/ads-fx";
 import { snapExchangeCode, snapUpload } from "../src/capabilities/ads/ads-snap";
+import { tiktokExchangeCode } from "../src/capabilities/ads/ads-tiktok";
 import { adProcessing } from "../src/capabilities/ads/ad-network";
 import { mp4Details } from "../src/capabilities/social/social-youtube";
 import { msExchangeCode, storeMsRefreshToken, unzipOne, csvLine } from "../src/capabilities/ads/ads-microsoft";
@@ -316,6 +317,9 @@ const SNAP_IDS = {
   ad: "66666666-6666-4666-8666-666666666666",
   profile: "77777777-7777-4777-8777-777777777777"
 };
+const TT_IDS = { account: "7100000000000000001", campaign: "7100000000000000002", adgroup: "7100000000000000003", ad: "7100000000000000004" };
+const TT0 = { currency: "USD", balance: 500, linked: true, processing: false, spend: "", denied: false, failStatus: false, transfer: "" as "" | "lost" | "refused", accounts: 1 };
+let tt = { ...TT0 };
 /** Meta's thumbnail of a video, on its CDN */
 const THUMB = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 7, 7, 7, 7]);
 let snapStatus: Record<string, string> = {};
@@ -454,6 +458,35 @@ globalThis.fetch = (async (input: any, init?: any) => {
     if (p === `adsquads/${SNAP_IDS.squad}/ads` && req.method === "POST") return Response.json({ ads: [{ sub_request_status: "SUCCESS", ad: { id: SNAP_IDS.ad } }] });
     if (p === `ads/${SNAP_IDS.ad}` && req.method === "GET") return Response.json({ ads: [{ sub_request_status: "SUCCESS", ad: { id: SNAP_IDS.ad, review_status: "PENDING_REVIEW" } }] });
     return Response.json({ request_status: "ERROR", debug_message: "unknown " + p }, { status: 400 });
+  }
+  if (url.hostname === "business-api.tiktok.com") {
+    const p = url.pathname.replace("/open_api/v1.3/", "").replace(/\/$/, "");
+    const no = (message: string, code = 40002) => Response.json({ code, message, request_id: "r", data: {} });
+    const ok = (data: unknown) => Response.json({ code: 0, message: "OK", request_id: "r", data });
+    if (p === "oauth2/access_token") return ok({ access_token: "tt-access", advertiser_ids: [] });
+    assert.equal(req.headers.get("access-token"), "tt-access");
+    const j = body.startsWith("{") ? JSON.parse(body) : {};
+    const q = (k: string) => url.searchParams.get(k);
+    if (p === "bc/balance/get") return ok({ currency: tt.currency, cash_balance: tt.balance, valid_cash_balance: tt.balance });
+    if (p === "bc/advertiser/create") return ok({ advertiser_id: TT_IDS.account });
+    if (p === "bc/transfer") {
+      if (tt.transfer === "lost") throw new Error("connection reset");
+      if (tt.transfer === "refused") return no("Insufficient balance");
+      return ok({});
+    }
+    if (p === "tool/region") return ok({ region_info: [{ region_code: "NL", level: "COUNTRY", location_id: "2750405" }, { region_code: "BE", level: "COUNTRY", location_id: "2802361" }] });
+    if (p === "campaign/create") return ok({ campaign_id: TT_IDS.campaign });
+    if (p === "adgroup/create") return ok({ adgroup_id: TT_IDS.adgroup });
+    if (p === "identity/get") return ok({ identity_list: tt.linked ? ["id-abc", "id-def"].slice(0, tt.accounts).map((identity_id) => ({ identity_id, identity_type: q("identity_type"), display_name: "Acme", available_status: "AVAILABLE" })) : [] });
+    if (p === "file/video/ad/upload") return ok([{ video_id: "v10033" }]);
+    if (p === "file/video/ad/info") return ok({ list: [{ video_id: "v10033", ...(tt.processing ? {} : { video_cover_url: "https://p16.tiktokcdn.example/cover.jpg" }) }] });
+    if (p === "file/image/ad/upload") return ok({ image_id: "ad-site/cover1" });
+    if (p === "ad/create") return ok({ ad_ids: [TT_IDS.ad] });
+    if (/^(campaign|adgroup|ad)\/status\/update$/.test(p)) return tt.failStatus && j.operation_status === "ENABLE" ? no("Try again", 50000) : ok({});
+    if (p === "report/integrated/get") return ok({ list: tt.spend ? [{ dimensions: { campaign_id: "999999" }, metrics: { spend: "777" } }, { dimensions: { campaign_id: TT_IDS.campaign }, metrics: { spend: tt.spend, impressions: "1000", clicks: "20", conversion: "0" } }] : [] });
+    if (p === "campaign/get") return ok({ list: [{ campaign_id: TT_IDS.campaign, operation_status: "DISABLE", secondary_status: "CAMPAIGN_STATUS_DISABLE" }] });
+    if (p === "ad/get") return ok({ list: [{ ad_id: TT_IDS.ad, secondary_status: tt.denied ? "AD_STATUS_AUDIT_DENY" : "AD_STATUS_AUDIT" }] });
+    return no("unknown " + p);
   }
   if (url.hostname === "login.microsoftonline.com") {
     const f = new URLSearchParams(body);
@@ -2699,9 +2732,416 @@ await test("reports per network: lifetime and per month (the month's end less th
   assert.match(m.text, /Google Ads \(account acct-google\): network cost \$10\.00, 1000 impressions, 30 clicks; our fee \$1\.00/);
   assert.match(m.text, /support\.google\.com\/adspolicy\/answer\/9457109/);
 });
-// ---------- Status and the stubs ----------
+// ---------- TikTok: not open to founders; the admin's paused test; the prepaid balance ----------
 
-await test("status: networks with why not, the fee, the switches; Microsoft and TikTok are stubs that refuse; country ids", async () => {
+const TT_ENV = { TIKTOK_ADS_APP_ID: "tt-app", TIKTOK_ADS_APP_SECRET: "tt-secret", TIKTOK_ADS_BC_ID: "7000000000000000001", TIKTOK_ADS_INDUSTRY_ID: "290101", BETTER_AUTH_URL: "https://openpolsia.com" };
+const tiktokDraft = { ...googleDraft, automated: undefined, network: "tiktok", keywords: undefined, headlines: ["Invoices done in 5 minutes"], descriptions: [], videos: ["ads/story.mp4"], dailyBudgetUsd: 20 };
+const ttPath = (x: Call) => (x.url.hostname === "business-api.tiktok.com" ? x.url.pathname.replace("/open_api/v1.3/", "").replace(/\/$/, "") : "");
+const ttCalls = (p: string) => calls.filter((x) => ttPath(x) === p);
+const transfers = () => ttCalls("bc/transfer").map((x) => JSON.parse(x.body));
+/** Proposed, confirmed by the founder: approved, not launched yet */
+async function ttApproved(e: any, input: Record<string, unknown>) {
+  const row = await approved(e, input);
+  e.DB.prepare(`UPDATE ad_campaign SET status = 'approved', approved_at = ?1, approved_by = 'u1' WHERE id = ?2`).bind(new Date().toISOString(), row.id).runNow();
+  return row;
+}
+/** The admin API, as an admin: its answer */
+const ttAdmin = (e: any) => async (method: "GET" | "POST", body?: unknown): Promise<any> => {
+  const url = new URL(`https://openpolsia.com/admin/api/ads${method === "POST" ? "/campaign" : ""}`);
+  return (await handleAdsAdmin(new Request(url, { method, ...(body ? { headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {}) }), e, url, { userId: "u1", label: "token:t1" }))!.json();
+};
+async function ttFresh(more: Record<string, unknown> = {}) {
+  reset();
+  tt = { ...TT0 };
+  const d = fresh(500);
+  videoFiles(d);
+  const e = env(d, { ...TT_ENV, ...(more as any) });
+  await tiktokExchangeCode(e, "code");
+  return { d, e };
+}
+
+await test("TikTok: founders see it as not available, as before, also with the keys set; the admin API makes a campaign with every object DISABLE, which stays paused with ADS_LIVE on; no money moves", async () => {
+  const { d, e } = await ttFresh({ ADS_LIVE: "1" });
+  const WHY = "not available yet: TikTok's review of our developer access is pending.";
+  const seen = (x: any) => adsStatus(x, company).then((s) => s.networks.find((n) => n.network === "tiktok"));
+  assert.deepEqual(await seen(e), { network: "tiktok", label: "TikTok", available: false, why: WHY, notes: [] });
+  assert.deepEqual(await seen(env(d)), await seen(e), "the same without keys");
+  const refused = await draftCampaign(e, company, tiktokDraft);
+  assert.equal((refused as any).error, `TikTok isn't available: ${WHY}`);
+  // The admin's path; without keys not there either
+  const admin = { ...e, adsAdmin: true };
+  assert.match(String((await draftCampaign({ ...admin, TIKTOK_ADS_BC_ID: "" }, company, tiktokDraft) as any).error), /not set up yet \(TikTok keys pending\)/);
+  const no = async (input: Record<string, unknown>, re: RegExp) => assert.match(String((await draftCampaign(admin, company, { ...tiktokDraft, ...input }) as any).error), re);
+  await no({ dailyBudgetUsd: 19 }, /at least 20 on TikTok, and totalCapUsd at least \$55\.00/);
+  await no({ totalCapUsd: 54 }, /at least \$55\.00/);
+  const vids = async (x: any) => String((await draftCampaign(x, company, { ...googleDraft, videos: ["ads/story.mp4"] }) as any).error);
+  assert.match(await vids(e), /^videos: Meta and Snapchat only; /, "founders read what they did before");
+  assert.match(await vids({ ...e, TIKTOK_ADS_OPEN: "1" }), /^videos: Meta, Snapchat and TikTok only; /);
+  await no({ videos: [] }, /^videos: one for TikTok: MP4 or MOV \(H\.264\), 9:16 or 1:1 or 16:9, at least 540x540, 5 to 600 seconds/);
+  for (const ageMin of [21, 60]) await no({ ageMin }, new RegExp(`^ageMin: 18, 25, 35, 45, 55 on TikTok \\(its age groups\\), not ${ageMin}\\.$`));
+  const row = await ttApproved(admin, { ...tiktokDraft, ageMin: 25 });
+  assert.match(String((await launchCampaign(e, "c1", row.id) as any).error), /TikTok isn't available: not available yet/, "not outside the admin API");
+  const out = await launchCampaign(admin, "c1", row.id);
+  assert.ok(out.ok, (out as any).error);
+  let c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.deepEqual([c.status, c.pause_reason, c.live], ["paused", "waiting", 0]);
+  assert.deepEqual(JSON.parse(c.ext), { account: TT_IDS.account, campaign: TT_IDS.campaign, adgroup: TT_IDS.adgroup, identity: "id-abc", identityName: "Acme", video: "v10033", cover: "ad-site/cover1", ad: TT_IDS.ad });
+  // The account: ours to make, for the founder's business
+  const a = JSON.parse(ttCalls("bc/advertiser/create")[0].body);
+  assert.equal(a.bc_id, TT_ENV.TIKTOK_ADS_BC_ID);
+  assert.deepEqual(a.customer_info, { company: "Acme B.V.", industry: 290101, registered_area: "NL" });
+  assert.equal(a.advertiser_info.currency, "USD");
+  // Every object made DISABLE (TikTok's default is ENABLE), Traffic on the plain endpoints
+  const cam = JSON.parse(ttCalls("campaign/create")[0].body);
+  assert.deepEqual([cam.objective_type, cam.budget_mode, cam.budget, cam.operation_status], ["TRAFFIC", "BUDGET_MODE_TOTAL", 100, "DISABLE"]);
+  const g = JSON.parse(ttCalls("adgroup/create")[0].body);
+  assert.deepEqual([g.budget_mode, g.budget, g.operation_status], ["BUDGET_MODE_DAY", 20, "DISABLE"]);
+  assert.deepEqual(g.location_ids, ["2750405", "2802361"]);
+  assert.deepEqual(g.age_groups, ["AGE_25_34", "AGE_35_44", "AGE_45_54", "AGE_55_100"], "never younger than asked");
+  const ad = JSON.parse(ttCalls("ad/create")[0].body).creatives[0];
+  assert.deepEqual([ad.operation_status, ad.identity_type, ad.identity_id, ad.dark_post_status, ad.landing_page_url], ["DISABLE", "BC_AUTH_TT", "id-abc", "ON", tiktokDraft.landingUrl]);
+  // Our own id on both creates that take one: a whole number of 64 bits, another one per object
+  assert.match(cam.request_id, /^\d{1,19}$/);
+  assert.match(g.request_id, /^\d{1,19}$/);
+  assert.notEqual(cam.request_id, g.request_id);
+  const up = await formOf(ttCalls("file/video/ad/upload")[0]);
+  assert.match(String(up.get("video_url")), /^https:\/\/openpolsia\.com\/connect\/meta\/media\//, "our signed link to the approved file");
+  // Nothing switches it on: not a founder, not an admin
+  for (const [x, by] of [[e, "founder"], [admin, "admin"]] as const) assert.match(String((await resumeCampaign(x, c, Date.now(), by) as any).error), /TikTok isn't open yet/);
+  await assert.rejects(NETWORKS.tiktok.setStatus(admin, { company_id: "c1", network: "tiktok", external_id: TT_IDS.account, shared: 0, currency: "USD", status: "active" }, JSON.parse(c.ext), true), /ads aren't live, so no money moves/);
+  await adsTick(e);
+  assert.equal(calls.filter((x) => /"ENABLE"/.test(x.body)).length, 0);
+  assert.equal(transfers().length, 0);
+  // Stop: removed there, all of the money back
+  c = (await getCampaign(e.DB, "c1", row.id))!;
+  await stopCampaign(e, c, "admin");
+  assert.equal(JSON.parse(ttCalls("campaign/status/update").at(-1)!.body).operation_status, "DELETE");
+  reservedThenReleased(d);
+  assert.equal(transfers().length, 0);
+});
+
+await test("TikTok: without a linked TikTok account the campaign waits for its ad; a video still processing goes on where it stopped; a refusal inside a 200 answer is one", async () => {
+  const { e } = await ttFresh({ ADS_LIVE: "1", TIKTOK_ADS_OPEN: "1" });
+  tt.linked = false;
+  const row = await ttApproved(e, tiktokDraft);
+  await launchCampaign(e, "c1", row.id);
+  const c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.deepEqual([c.status, c.live], ["paused", 0]);
+  assert.match(c.last_error || "", /waits for a TikTok account linked/);
+  assert.equal(ttCalls("file/video/ad/upload").length + transfers().length, 0);
+  const { e: e2 } = await ttFresh({ TIKTOK_ADS_OPEN: "1" });
+  tt.processing = true;
+  // TikTok's least: $55 with our fee is 50 there
+  const r2 = await ttApproved(e2, { ...tiktokDraft, totalCapUsd: 55 });
+  assert.equal((await launchCampaign(e2, "c1", r2.id) as any).waiting, true);
+  assert.equal(JSON.parse(ttCalls("campaign/create")[0].body).budget, 50);
+  tt.processing = false;
+  await adsTick(e2);
+  assert.equal(JSON.parse((await getCampaign(e2.DB, "c1", r2.id))!.ext).ad, TT_IDS.ad);
+  for (const p of ["campaign/create", "adgroup/create", "file/video/ad/upload", "ad/create"]) assert.equal(ttCalls(p).length, 1, `${p} once`);
+  const { e: e3 } = await ttFresh({ TIKTOK_ADS_OPEN: "1" });
+  tt.currency = "";
+  const r3 = await ttApproved(e3, tiktokDraft);
+  assert.match(String((await launchCampaign(e3, "c1", r3.id) as any).error), /something on our side has to be settled first/);
+  assert.equal(ttCalls("bc/advertiser/create").length, 0);
+});
+
+await test("TikTok money: a transfer only when ads are live, TikTok is open and the campaign is approved, paid and switched on; the reserved amount less our fee, in the account's currency, once", async () => {
+  // Not live, or killed later: made paused, nothing transferred
+  const { e: off } = await ttFresh({ TIKTOK_ADS_OPEN: "1" });
+  const r0 = await ttApproved(off, tiktokDraft);
+  assert.ok((await launchCampaign(off, "c1", r0.id)).ok);
+  assert.equal((await getCampaign(off.DB, "c1", r0.id))!.status, "paused");
+  assert.equal(transfers().length, 0, "ADS_LIVE off");
+  const on = { ...off, ADS_LIVE: "1" };
+  const account = { company_id: "c1", network: "tiktok" as const, external_id: TT_IDS.account, shared: 0, currency: "USD", status: "active" };
+  const ext = JSON.parse((await getCampaign(off.DB, "c1", r0.id))!.ext);
+  const direct = (x: any) => NETWORKS.tiktok.setStatus(x, account, ext, true);
+  // Called past the core: a paused row, no approval, no reservation, the kill switch, another company
+  await assert.rejects(direct(on), /isn't approved, paid and switched on/);
+  const NOT_LIVE = { message: "TikTok: ads aren't live, so no money moves" };
+  const before = calls.length;
+  await assert.rejects(direct({ ...on, ADS_KILL: "1" }), NOT_LIVE, "the kill switch");
+  await assert.rejects(direct(off), NOT_LIVE, "ADS_LIVE off");
+  await assert.rejects(direct({ ...on, TIKTOK_ADS_OPEN: "" }), NOT_LIVE, "not open");
+  assert.equal(calls.length, before, "TikTok isn't even asked");
+  await assert.rejects(NETWORKS.tiktok.setStatus(on, { ...account, company_id: "c2" }, ext, true), /nothing is reserved/);
+  const sql = (q: string) => (off.DB as any).prepare(q).bind(r0.id).runNow();
+  sql(`UPDATE ad_campaign SET live = 1, status = 'active' WHERE id = ?`);
+  sql(`UPDATE ad_approval SET spec_hash = 'other' WHERE campaign_id = ?`);
+  await assert.rejects(direct(on), /isn't approved, paid and switched on/);
+  sql(`UPDATE ad_approval SET spec_hash = (SELECT spec_hash FROM ad_campaign WHERE id = ad_approval.campaign_id) WHERE campaign_id = ?`);
+  sql(`UPDATE ad_balance_ledger SET ref = 'x' WHERE ref = 'reserve:' || ?`);
+  await assert.rejects(direct(on), /isn't approved, paid and switched on/);
+  assert.equal(transfers().length, 0);
+
+  // Money added too recently (cleared funds): the core's hold keeps it paused
+  reset();
+  tt = { ...TT0 };
+  const young = fresh(500, 0);
+  videoFiles(young);
+  const ye = env(young, { ...TT_ENV, ADS_LIVE: "1", TIKTOK_ADS_OPEN: "1" });
+  await tiktokExchangeCode(ye, "code");
+  const yr = await ttApproved(ye, tiktokDraft);
+  await launchCampaign(ye, "c1", yr.id);
+  assert.equal((await getCampaign(ye.DB, "c1", yr.id))!.status, "paused");
+  assert.equal(transfers().length, 0, "not cleared");
+
+  // Everything passed: one transfer, before anything is switched on; ad, ad group, campaign
+  const { e } = await ttFresh({ ADS_LIVE: "1", TIKTOK_ADS_OPEN: "1" });
+  tt.currency = "EUR";
+  setRatesForTests({ USD: 1.25 });
+  const row = await ttApproved(e, { ...tiktokDraft, dailyBudgetUsd: 30 });
+  const out = await launchCampaign(e, "c1", row.id);
+  assert.ok(out.ok, (out as any).error);
+  let c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.deepEqual([c.status, c.live], ["active", 1]);
+  assert.deepEqual(transfers(), [{ bc_id: TT_ENV.TIKTOK_ADS_BC_ID, advertiser_id: TT_IDS.account, transfer_type: "RECHARGE", cash_amount: 80, request_id: row.id }], "$110 less 10% is $100: 80 euros");
+  const order = calls.map(ttPath).filter((p) => /transfer|status/.test(p));
+  assert.deepEqual(order, ["bc/transfer", "ad/status/update", "adgroup/status/update", "campaign/status/update"]);
+  // Spend: euros in, dollars kept
+  tt.spend = "8.40";
+  await adsTick(e);
+  c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.deepEqual([c.spent_micros, c.charged_micros, c.impressions, c.clicks], [10_500_000, 11_550_000, 1000, 20]);
+  // Paused and resumed: not paid again
+  await pauseCampaign(e, c, "founder");
+  assert.equal(JSON.parse(ttCalls("campaign/status/update").at(-1)!.body).operation_status, "DISABLE");
+  const again = await resumeCampaign(e, (await getCampaign(e.DB, "c1", row.id))!);
+  assert.ok(again.ok, (again as any).error);
+  assert.equal(transfers().length, 1);
+  tt.denied = true;
+  assert.equal((await NETWORKS.tiktok.review!(e, account, JSON.parse(c.ext))).rejected, true);
+  setRatesForTests({ USD: 1.1 });
+});
+
+await test("TikTok money: refused, a later try may ask again; an answer that got lost is never sent again; paid but not switched on isn't paid twice; a balance too low sends nothing", async () => {
+  const live = { ADS_LIVE: "1", TIKTOK_ADS_OPEN: "1", RESEND_API_KEY: "re", ADMIN_EMAILS: "admin@example.com" };
+  const { e } = await ttFresh(live);
+  const row = await ttApproved(e, tiktokDraft);
+  tt.balance = 99;
+  const NEUTRAL = /^TikTok can't start this campaign yet: something on our side has to be settled first\. We look at it; nothing is needed from you\./;
+  const refused = async (x: any, id: string) => {
+    const error = String((await launchCampaign(x, "c1", id) as any).error);
+    assert.match(error, NEUTRAL);
+    // Nothing of ours in what the founder reads
+    const seen = JSON.stringify(campaignView((await getCampaign(x.DB, "c1", id))!)) + error;
+    assert.doesNotMatch(seen, /Business Center|Finance|Insufficient|balance doesn't|got lost|propose/i);
+  };
+  const alerts = () => emails.filter((m) => /TikTok's money needs a look/.test(m.subject)).map((m) => String(m.text));
+  const states = (x: any) => x.DB.prepare(`SELECT campaign_id, state, amount_micros, currency, account_id FROM ad_transfer`).all().then((y: any) => y.results);
+  emails.length = 0;
+  await refused(e, row.id);
+  assert.match(alerts()[0], /our Business Center's balance doesn't cover this campaign's 100 USD/);
+  assert.deepEqual(await states(e), []);
+  assert.equal(transfers().length, 0);
+  tt.balance = 500;
+  tt.transfer = "refused";
+  await refused(e, row.id);
+  assert.ok(alerts().some((t) => /TikTok refused the transfer of 100 USD \(TikTok: Insufficient balance\)\. Nothing moved/.test(t)));
+  assert.equal((await states(e))[0].state, "refused");
+  tt.transfer = "";
+  tt.failStatus = true;
+  assert.equal((await launchCampaign(e, "c1", row.id)).ok, false);
+  assert.equal(transfers().length, 2, "the refused one, then the one that went");
+  tt.failStatus = false;
+  const third = await launchCampaign(e, "c1", row.id);
+  assert.ok(third.ok, (third as any).error);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "active");
+  assert.equal(transfers().length, 2, "not paid twice");
+  assert.deepEqual(await states(e), [{ campaign_id: row.id, state: "sent", amount_micros: 100_000_000, currency: "USD", account_id: TT_IDS.account }]);
+
+  const { e: e2 } = await ttFresh(live);
+  const r2 = await ttApproved(e2, tiktokDraft);
+  tt.transfer = "lost";
+  emails.length = 0;
+  await refused(e2, r2.id);
+  tt.transfer = "";
+  await refused(e2, r2.id);
+  assert.equal(transfers().length, 1);
+  assert.equal((await getCampaign(e2.DB, "c1", r2.id))!.status, "approved", "off there");
+  assert.equal((await states(e2))[0].state, "lost");
+  assert.equal(alerts().length, 1, "once in 6 hours");
+  assert.match(alerts()[0], /may have arrived.*transfer-settle.*Don't just stop the campaign and propose a new one: a new campaign gets its own full transfer, a second one if this one did arrive/s);
+  // Stopped and proposed again all the same: nothing more goes to that ad account until an admin settled it
+  await stopCampaign(e2, (await getCampaign(e2.DB, "c1", r2.id))!, "founder");
+  const r3 = await ttApproved(e2, { ...tiktokDraft, name: "Again" });
+  await refused(e2, r3.id);
+  assert.equal(transfers().length, 1, "no second full transfer");
+  const admin = ttAdmin(e2);
+  const view = (await admin("GET")).transfers;
+  assert.deepEqual(view.perCompany, [{ company: "c1", network: "tiktok", account: TT_IDS.account, currency: "USD", transferred: 0, spent: 0, left: 0, maybeTransferred: 100 }]);
+  assert.deepEqual([view.notSent[0].campaign, view.notSent[0].state], [r2.id, "answer lost"]);
+  assert.match((await admin("POST", { action: "transfer-settle", id: r2.id })).error, /moved: true/);
+  // (its campaign purged meanwhile)
+  await (e2.DB as any).prepare(`DELETE FROM ad_campaign WHERE id = ?`).bind(r2.id).run();
+  assert.deepEqual(await admin("POST", { action: "transfer-settle", id: r2.id, moved: true }), { settled: "sent" });
+  assert.match((await admin("POST", { action: "transfer-settle", id: r2.id, moved: false })).error, /No transfer/, "settled once");
+  assert.ok((await launchCampaign(e2, "c1", r3.id)).ok);
+  assert.equal(transfers().length, 2);
+  assert.equal((await admin("GET")).transfers.perCompany[0].transferred, 200);
+  // Settled as not arrived: the same campaign asks once more
+  const { e: e4 } = await ttFresh(live);
+  const r4 = await ttApproved(e4, tiktokDraft);
+  tt.transfer = "lost";
+  await refused(e4, r4.id);
+  tt.transfer = "";
+  assert.deepEqual(await ttAdmin(e4)("POST", { action: "transfer-settle", id: r4.id, moved: false }), { settled: "refused" });
+  assert.ok((await launchCampaign(e4, "c1", r4.id)).ok);
+  assert.equal(transfers().length, 2);
+});
+
+await test("TikTok money: two launches at once transfer once, whatever the second one read before the first; so does the claim alone; what was transferred and spent outlives a purge", async () => {
+  const { e } = await ttFresh({ ADS_LIVE: "1", TIKTOK_ADS_OPEN: "1" });
+  const row = await ttApproved(e, tiktokDraft);
+  // A first try took the money aside and made nothing at TikTok yet
+  tt.currency = "";
+  assert.equal((await launchCampaign(e, "c1", row.id)).ok, false);
+  tt.currency = "USD";
+  // B reads the approved row (its ext empty), then stands still until A is done
+  let go!: () => void;
+  const gate = new Promise<void>((r) => (go = r));
+  let reads = 0;
+  const late = { ...e, DB: { ...e.DB, prepare: (sql: string) => {
+    const wrap = (st: any): any => ({ ...st, bind: (...a: unknown[]) => wrap(st.bind(...a)), first: async (...a: unknown[]) => {
+      const x = await st.first(...a);
+      if (/FROM ad_campaign WHERE/.test(sql) && !reads++) await gate;
+      return x;
+    } });
+    return wrap((e.DB as any).prepare(sql));
+  } } } as any;
+  const b = launchCampaign(late, "c1", row.id);
+  await new Promise((r) => setTimeout(r, 5));
+  // A: the money goes, TikTok refuses to switch it on, the row is approved again
+  tt.failStatus = true;
+  assert.equal((await launchCampaign(e, "c1", row.id)).ok, false);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "approved");
+  assert.equal(transfers().length, 1);
+  tt.failStatus = false;
+  go();
+  const out = await b;
+  assert.ok(out.ok, (out as any).error);
+  assert.equal(reads > 1, true);
+  assert.equal(transfers().length, 1, "never twice");
+  assert.equal(ttCalls("campaign/create").length, 1, "B goes on with what A made");
+  // The claim alone: a transfer that is being made (asked a moment ago) isn't made again
+  const c = (await getCampaign(e.DB, "c1", row.id))!;
+  const account = { company_id: "c1", network: "tiktok" as const, external_id: TT_IDS.account, shared: 0, currency: "USD", status: "active" };
+  const racing = { ...e, DB: { ...e.DB, prepare: (sql: string) => {
+    // Both read "no transfer yet" before either wrote it
+    if (/^SELECT (state|campaign_id) FROM ad_transfer/.test(sql.trim())) return { bind: () => ({ first: async () => null }) };
+    return (e.DB as any).prepare(sql);
+  } } } as any;
+  await assert.rejects(NETWORKS.tiktok.setStatus(racing, account, JSON.parse(c.ext), true), { message: "TikTok: the campaign isn't approved, paid and switched on (or its transfer is being made), so no money moves" });
+  assert.equal(transfers().length, 1);
+  // Spend beside it, and both after the campaign's row is purged
+  tt.spend = "30";
+  await adsTick(e);
+  const admin = ttAdmin(e);
+  const sums = { company: "c1", network: "tiktok", account: TT_IDS.account, currency: "USD", transferred: 100, spent: 30, left: 70, maybeTransferred: 0 };
+  assert.deepEqual((await admin("GET")).transfers.perCompany, [sums]);
+  await admin("POST", { action: "stop", id: row.id });
+  await admin("POST", { action: "close", id: row.id });
+  assert.deepEqual(await admin("POST", { action: "purge", id: row.id }), { purged: 1 });
+  assert.deepEqual((await admin("GET")).transfers, { perCompany: [sums], notSent: [] });
+});
+
+await test("TikTok: closed again (TIKTOK_ADS_OPEN unset), the tick pauses what runs there; other networks run on", async () => {
+  const { d, e } = await ttFresh({ ADS_LIVE: "1", TIKTOK_ADS_OPEN: "1" });
+  const row = await ttApproved(e, tiktokDraft);
+  assert.ok((await launchCampaign(e, "c1", row.id)).ok);
+  const g = await approved(e);
+  await approveCampaign(e, "c1", g.id, g.spec_hash);
+  await adsTick(e);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "active", "open: it runs");
+  const closed = env(d, { ...TT_ENV, ADS_LIVE: "1" });
+  await adsTick(closed);
+  const c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.deepEqual([c.status, c.pause_reason], ["paused", "waiting"]);
+  assert.deepEqual(JSON.parse(ttCalls("campaign/status/update").at(-1)!.body).operation_status, "DISABLE");
+  assert.equal((await getCampaign(e.DB, "c1", g.id))!.status, "active", "Google's goes on");
+});
+
+await test("TikTok: an admin's paused test whose video is still processing goes on by itself; TikTok stays closed to founders", async () => {
+  const { e } = await ttFresh({ ADS_LIVE: "1" });
+  const admin = { ...e, adsAdmin: true as const };
+  const row = await ttApproved(admin, tiktokDraft);
+  tt.processing = true;
+  const first = (await launchCampaign(admin, "c1", row.id)) as any;
+  assert.equal(first.waiting, true);
+  assert.match(first.error, /goes on by itself within 15 minutes/);
+  tt.processing = false;
+  // The cron's env has no adsAdmin
+  await adsTick(e);
+  const c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.deepEqual([c.status, c.pause_reason, c.live, JSON.parse(c.ext).ad], ["paused", "waiting", 0, TT_IDS.ad]);
+  assert.equal(transfers().length + calls.filter((x) => /"ENABLE"/.test(x.body)).length, 0);
+  assert.match(String((await draftCampaign(e, company, tiktokDraft) as any).error), /not available yet/);
+  assert.match(String((await launchCampaign(e, "c1", (await ttApproved(admin, { ...tiktokDraft, name: "Two" })).id) as any).error), /not available yet/);
+});
+
+await test("TikTok: finish-ad makes the ad of the same approved campaign once its TikTok account is linked, switched off, once; more than one account: none is chosen; a changed video or approval: refused", async () => {
+  const { d, e } = await ttFresh({ ADS_LIVE: "1" });
+  const admin = ttAdmin(e);
+  const as = { ...e, adsAdmin: true as const };
+  tt.linked = false;
+  const row = await ttApproved(as, tiktokDraft);
+  const made = await launchCampaign(as, "c1", row.id);
+  assert.ok(made.ok, (made as any).error);
+  const finish = () => admin("POST", { action: "finish-ad", id: row.id });
+  const now = async () => (await getCampaign(e.DB, "c1", row.id))!;
+  assert.match((await finish()).error, /waits for a TikTok account linked/);
+  tt.linked = true;
+  tt.accounts = 2;
+  assert.match((await finish()).error, /more than one TikTok account is linked to this ad account, so none is chosen/);
+  assert.deepEqual([(await now()).status, (await now()).pause_reason], ["paused", "waiting"]);
+  assert.equal(ttCalls("file/video/ad/upload").length + ttCalls("ad/create").length, 0);
+  tt.accounts = 1;
+  // Only what was approved: the version, and the video's bytes
+  const sql = (q: string) => (e.DB as any).prepare(q).bind(row.id).runNow();
+  sql(`UPDATE ad_approval SET spec_hash = 'other' WHERE campaign_id = ?`);
+  assert.match((await finish()).error, /No approval of the owner for this version/);
+  sql(`UPDATE ad_approval SET spec_hash = (SELECT spec_hash FROM ad_campaign WHERE id = ad_approval.campaign_id) WHERE campaign_id = ?`);
+  const key = "c1/files/ads/story.mp4";
+  const good = d.r2.objects.get(key)!;
+  const bytes = good.bytes.slice();
+  bytes[bytes.length - 1] ^= 1;
+  d.r2.objects.set(key, { ...good, bytes });
+  assert.match((await finish()).error, /changed/);
+  d.r2.objects.set(key, good);
+  assert.equal(ttCalls("ad/create").length, 0);
+  // Still processing: said so, and it goes on where it stopped
+  tt.processing = true;
+  const waits = adProcessing.budgetMs;
+  adProcessing.budgetMs = 0;
+  assert.match((await finish()).error, /still processing the video.*Run finish-ad again/);
+  adProcessing.budgetMs = waits;
+  tt.processing = false;
+  // One at a time
+  sql(`UPDATE ad_campaign SET pause_reason = 'finishing', updated_at = '${new Date().toISOString()}' WHERE id = ?`);
+  assert.match((await finish()).error, /being made already/);
+  sql(`UPDATE ad_campaign SET updated_at = '${new Date(Date.now() - 16 * 60_000).toISOString()}' WHERE id = ?`);
+  const out = await finish();
+  assert.equal(out.campaign?.showsAs, "Acme", out.error);
+  const c = await now();
+  assert.deepEqual([c.status, c.pause_reason, c.live, c.last_error, JSON.parse(c.ext).ad, c.spec_hash], ["paused", "waiting", 0, null, TT_IDS.ad, row.spec_hash]);
+  assert.equal(JSON.parse(ttCalls("ad/create")[0].body).creatives[0].operation_status, "DISABLE");
+  for (const p of ["campaign/create", "adgroup/create", "file/video/ad/upload", "ad/create"]) assert.equal(ttCalls(p).length, 1, `${p} once`);
+  assert.match((await finish()).error, /made already/);
+  assert.equal(transfers().length + calls.filter((x) => /"ENABLE"/.test(x.body)).length, 0);
+  assert.equal((await admin("GET")).campaigns.find((x: any) => x.id === row.id).showsAs, "Acme");
+  assert.equal("showsAs" in campaignView(c), false, "not for founders");
+  // Open and live later: it resumes as any other, and is paid then
+  assert.ok((await resumeCampaign({ ...e, TIKTOK_ADS_OPEN: "1" }, c)).ok);
+  assert.equal(transfers().length, 1);
+  // Not for the other networks
+  const g = await approved(e);
+  assert.match((await admin("POST", { action: "finish-ad", id: g.id })).error, /Only for a TikTok campaign/);
+});
+
+// ---------- Status ----------
+
+await test("status: networks with why not, the fee, the switches; country ids", async () => {
   reset();
   const d = fresh();
   const s = await adsStatus(env(d, { SNAP_ADS_CLIENT_ID: "" }), company);
@@ -2711,7 +3151,7 @@ await test("status: networks with why not, the fee, the switches; Microsoft and 
   assert.equal(by.google.available, true);
   assert.equal(by.snapchat.available, false);
   assert.match(String(by.microsoft.why), /Microsoft keys pending/);
-  await assert.rejects(NETWORKS.tiktok.stats({} as any, {} as any, {}), /isn't available yet/);
+  assert.match(String(by.tiktok.why), /^not available yet/);
   assert.equal(googleCountryId("US"), 2840);
   assert.equal(googleCountryId("nl"), 2528);
   assert.equal(googleCountryId("XX"), null);
