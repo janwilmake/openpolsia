@@ -294,7 +294,8 @@ const keyIn = (request: Request): string => {
  *  active there for the seconds that a move takes. */
 export async function phoneApi(request: Request, env: Env, companyId: string): Promise<Response | Request> {
   const u = new URL(request.url);
-  const m = PATH.exec(u.pathname);
+  // Other products of Twilio (Lookup, transcripts): only refused for a paused phone
+  const m = /^api(\.[a-z0-9-]+){0,2}\.twilio\.com\.?$/i.test(u.hostname) ? PATH.exec(u.pathname) : null;
   let ie: TwilioCreds;
   let numbers: PhoneNumberRow[];
   try {

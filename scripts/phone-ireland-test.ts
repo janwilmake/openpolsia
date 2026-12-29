@@ -254,7 +254,7 @@ async function world(o: { eu?: boolean; secret?: boolean; numbers?: string[] } =
     const body = { AccountSid: SUB, From: CUSTOMER, To: DE, ...(more.MessageSid ? {} : { CallSid: id("CA", "5") }), ...more };
     return handlePhoneHook(new Request(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-twilio-signature": await twilioSignature(token, url, Object.entries(body)) }, body: new URLSearchParams(body).toString() }), env, () => {});
   };
-  return { db, env, on, n, app, hook };
+  return { db, env, on, n, app, hook, gate };
 }
 const q = (db: DatabaseSync, sql: string, ...a: any[]) => (db.prepare(sql).all(...a) as any[]).map((r) => ({ ...r }));
 async function buy(env: any, number: string) {
@@ -542,11 +542,17 @@ await test("the account's token in Ireland does no more for an app than its own 
   tw.log.length = 0;
   for (const [path, more] of [["/Calls.json", {}], ["/Calls.json", { host: "api.ashburn.us1.twilio.com" }], ["/Messages.json", {}], ["/Anything.json", { sid: id("AC", "b") }]] as const) assert.equal((await w.app("POST", path, call, more)).status, 403, path);
   assert.deepEqual(tw.log, [], "a stopped phone: nothing reaches Twilio, also while Twilio has it active");
+  // Every address of Twilio's that takes the key
+  const get = (url: string) => w.gate().fetch(new Request(url, { headers: { authorization: "Basic " + btoa(`${APP.sid}:${APP.secret}`) } }));
+  const others = [`https://api.twilio.com./2010-04-01/Accounts/${SUB}/Calls.json`, "https://lookups.twilio.com/v2/PhoneNumbers/x", "https://LOOKUPS.twilio.com./v2/PhoneNumbers/x", "https://intelligence.twilio.com/v2/Transcripts"];
+  for (const url of others) assert.equal((await get(url)).status, 403, url);
+  assert.deepEqual(tw.log, []);
   // (with another Twilio account of its own an app goes on)
   await w.app("POST", "/Calls.json", call, { sid: id("AC", "b"), auth: "own:key" });
   assert.equal(tw.log.length, 1);
   w.db.exec(`UPDATE phone_account SET status = 'active'`);
   tw.status = "active";
+  assert.equal((await get("https://lookups.twilio.com/v2/PhoneNumbers/x")).status, 200, "active: as before");
   tw.log.length = 0;
   const r = await w.app("GET", "/Calls.json");
   assert.ok(![...r.headers.values(), await r.text()].join().includes(IE));
@@ -742,6 +748,31 @@ await test("the phone resumed during such a move stays active; Twilio and we apa
   assert.equal(tw.status, "suspended");
 });
 
+await test("paused in Twilio's console right after a change of ours: made active once at most, then left paused, and we hear it once", async () => {
+  const w = await world({ numbers: [DE] });
+  await suspendPhone(w.env, "c1", "admin");
+  await resumePhone(w.env, "c1");
+  emails.length = 0;
+  const seen: string[] = [];
+  for (let i = 0; i < 20; i++) {
+    tw.status = "suspended";
+    await ticks(w);
+    seen.push(tw.status);
+  }
+  assert.deepEqual(seen, ["active", ...Array(19).fill("suspended")]);
+  assert.deepEqual(emails.map((e) => /paused at Twilio, active here/.test(e.subject)), [true]);
+  // Twilio doesn't answer that once: not asked again
+  const x = await world({ numbers: [DE] });
+  await suspendPhone(x.env, "c1", "admin");
+  await resumePhone(x.env, "c1");
+  tw.status = "suspended";
+  emails.length = 0;
+  tw.log.length = 0;
+  tw.fail = (_r, m, p) => (m === "POST" && p.endsWith(ACCOUNT) ? 503 : null);
+  await ticks(x, 6);
+  assert.deepEqual([statusSet(), tw.status, emails.length], [1, "suspended", 1]);
+});
+
 await test("while a paused phone's number moves: its apps' calls and texts are refused in both regions, a call that comes in is hung up, and a call that starts late is ended", async () => {
   const got: any[] = [];
   const m = await pausedMove([DE, PLUS1], async (w) => {
@@ -765,6 +796,14 @@ await test("a paused phone that was never in Ireland isn't made active", async (
   tw.log.length = 0;
   assert.match(((await setNumberRegion(w.env, "c1", DE, "us1")) as any).error, /ever in Ireland/);
   assert.deepEqual([tw.status, tw.log], ["suspended", []]);
+});
+
+await test("setupPhone on for a paused phone from before: no error over Ireland, and it stays paused", async () => {
+  const w = await before();
+  await suspendPhone(w.env, "c1", "admin");
+  const r = await enablePhone(w.env, "c1");
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.deepEqual([tw.status, paused(w), irish()], ["suspended", "suspended", []]);
 });
 
 await test("two numbers of one paused phone at once: both move, and the phone is paused after the last", async () => {

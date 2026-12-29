@@ -396,8 +396,9 @@ export async function enablePhone(env: PhoneEnv, companyId: string, now = Date.n
       await setDialingPermissions(creds);
       await update(env.DB, companyId, { dialing_set: 1 }, now);
     }
-    // ... and an EU company's account in Ireland, with the same ones
-    if (await wantsIreland(env, companyId)) await prepareIreland(env, creds);
+    // ... and an EU company's account in Ireland, with the same ones (a paused
+    // one's own token is refused: its next number does it, prepareIreland)
+    if (row.status !== "suspended" && (await wantsIreland(env, companyId))) await prepareIreland(env, creds);
     // 3. The apps' restricted key
     if (!row.key_sid) {
       const key = await createAppKey(creds, companyId);
@@ -766,20 +767,42 @@ export async function settleStatus(env: PhoneEnv, row: PhoneAccountRow, now = Da
   if (done !== last) throw why ?? new Error("Twilio's status isn't what our record says");
 }
 
+const WOKEN = "|woken";
+/** An account that is active here and that we were changing: paused at Twilio,
+ *  it is made active, once. Noted before it is asked, so never twice */
+async function wakeOnce(env: PhoneEnv, row: PhoneAccountRow & { status_at: string | null }, now: number): Promise<void> {
+  const [creds, url] = [(accountsCreds(env) || mainCreds(env))!, `${acct(row.account_sid!)}.json`];
+  if ((await twilio(creds, "GET", url, {}, { timeoutMs: IE_TIMEOUT_MS }))?.status !== "suspended") return;
+  if (row.status_at!.endsWith(WOKEN)) {
+    await alertOwner(env, `phone_left_paused:${row.account_sid}`, "Phone: paused at Twilio, active here", `<p>Company ${escapeHtml(row.company_id)}: its phone is active in our record and paused at Twilio, also after we made it active once. We leave it paused. If it should run, make it active in Twilio's console; if not, nothing is needed.</p>`, 0);
+    return;
+  }
+  // (paused here, or changed, since the list was read: not now)
+  const mine = await env.DB.prepare(`UPDATE phone_region SET status_at = ?1 WHERE account_sid = ?2 AND status_at = ?3 AND EXISTS (SELECT 1 FROM phone_account a WHERE a.account_sid = ?2 AND a.status = 'active')`)
+    .bind(nowIso(now) + WOKEN, row.account_sid, row.status_at)
+    .run();
+  if (!mine.meta.changes) return;
+  // No answer: the next check sees what it did, and doesn't ask again
+  await twilio(creds, "POST", url, { Status: "active" }).catch((e) => console.error("phone: not made active", row.company_id, noNumbers(e)));
+  // Paused here meanwhile: paused there too
+  if ((await phoneAccountBySid(env.DB, row.account_sid!))?.status === "suspended") await settleStatus(env, row, now);
+}
+
 /** Every 15 minutes: the paused accounts, and those whose status we were
  *  changing. Not one changed in the last 3 minutes: a move of a paused
- *  phone's number may be at work. An active account that someone paused in
- *  Twilio's console stays paused: we didn't change it. */
+ *  phone's number may be at work. An active account that Twilio has paused is
+ *  made active once at most, and only after a change of ours: it can also be
+ *  someone in Twilio's console. Paused again: it stays so, and we hear it. */
 async function settlePhones(env: PhoneEnv, now: number): Promise<void> {
   const { results } = await env.DB.prepare(
-    `SELECT ${ACCOUNT_COLS} FROM phone_account a JOIN phone_region r ON r.account_sid = a.account_sid
+    `SELECT ${ACCOUNT_COLS}, r.status_at FROM phone_account a JOIN phone_region r ON r.account_sid = a.account_sid
       WHERE (a.status = 'suspended' OR (a.status = 'active' AND r.status_at IS NOT NULL)) AND (r.status_at IS NULL OR r.status_at <= ?) ORDER BY r.status_at IS NULL, r.status_at LIMIT ?`
   )
     .bind(nowIso(now - 3 * 60_000), PHONE.checksPerTick)
-    .all<PhoneAccountRow>()
+    .all<PhoneAccountRow & { status_at: string | null }>()
     .catch((e) => {
       // Before migration 0219
-      if (/no such (table|column)/i.test(String((e as Error)?.message ?? e))) return { results: [] as PhoneAccountRow[] };
+      if (/no such (table|column)/i.test(String((e as Error)?.message ?? e))) return { results: [] };
       throw e;
     });
   const list = results ?? [];
@@ -787,7 +810,7 @@ async function settlePhones(env: PhoneEnv, now: number): Promise<void> {
     await Promise.all(
       list.slice(i, i + 10).map(async (row) => {
         try {
-          await settleStatus(env, row, now);
+          await (row.status === "active" ? wakeOnce(env, row, now) : settleStatus(env, row, now));
           // (one changed just now is looked at once more, the next time)
           await env.DB.prepare(`UPDATE phone_region SET status_at = NULL WHERE account_sid = ? AND status_at < ?`).bind(row.account_sid, nowIso(now)).run();
         } catch (e) {
