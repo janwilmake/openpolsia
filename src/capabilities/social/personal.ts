@@ -5,7 +5,9 @@
 //
 // - One rule, USABLE_SCOPES: an account is usable in a company when it is
 //   the company's own, or the personal account of somebody in it now (the
-//   owner or a member, members.ts). No choice per company or per person.
+//   owner or a member, members.ts). No choice per company or per person;
+//   but who joined by auto-connect saw no page that says so: theirs only
+//   after their yes (join-share.ts).
 //   Each use reads it again (social.ts usableAccounts), so leaving a company
 //   ends it there at once, also for a post scheduled days before. What
 //   somebody may do with it there is their role's (tool-roles.ts), as with
@@ -38,10 +40,10 @@ export const usedIn = (row: Pick<AccountRow, "company_id" | "used_in">) => row.u
 
 /** The rule, as SQL: the scopes (social_account.company_id) whose accounts
  *  company c (an expression) can use now: its own, and those of the people
- *  in it. A company that is gone or in the trash has no people. */
+ *  in it (not one whose yes is still waited for: join-share.ts). A company that is gone or in the trash has no people. */
 export const USABLE_SCOPES = (c: string) =>
   `(SELECT ${c} UNION SELECT '${PERSONAL_PREFIX}' || pc.user_id FROM "company" pc JOIN "user" pu ON pu.id = pc.user_id WHERE pc.id = ${c}
-    UNION SELECT '${PERSONAL_PREFIX}' || pm.user_id FROM company_member pm JOIN "company" pc ON pc.id = pm.company_id JOIN "user" pu ON pu.id = pm.user_id WHERE pm.company_id = ${c})`;
+    UNION SELECT '${PERSONAL_PREFIX}' || pm.user_id FROM company_member pm JOIN "company" pc ON pc.id = pm.company_id JOIN "user" pu ON pu.id = pm.user_id WHERE pm.company_id = ${c} AND pm.socials_wait_at IS NULL)`;
 
 /** Whose an account on a network can be: always the person's, always the
  *  company's, or theirs to say */

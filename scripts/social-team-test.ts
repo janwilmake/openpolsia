@@ -111,6 +111,7 @@ main
 main.prepare(`INSERT INTO social_connect_link (token_hash, grant_id, company_id, network, created_at, expires_at) VALUES ('h-old', 'g1', 'c1', 'x', ?, ?)`).run(now, Date.now() + 60_000);
 migrate("0060_social_team");
 migrate("0072_members");
+main.exec(`ALTER TABLE company_member ADD COLUMN socials_wait_at TEXT`); // (0221_auto_join_socials)
 migrate("0184_personal_socials");
 // The posting rule (post-rule.ts) after it, as in production; the old account was the founder's own sign-in
 main.exec(readFileSync(join(ROOT, "migrations/0160_post_rule.sql"), "utf8"));

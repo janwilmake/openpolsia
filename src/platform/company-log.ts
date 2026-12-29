@@ -204,13 +204,28 @@ export function logExport(sql: Sql): LogEntry[] {
   }
 }
 
+/** One address in a text, in any case; never part of another address */
+export const wholeAddress = (email: string): RegExp => new RegExp(`(?<![\\w.+-])${email.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w.-])`, "gi");
+
 /** Someone deleted their account: the entries they wrote or resolved say
- *  "deleted account" */
+ *  "deleted account", and the notes that name them (chat-note.ts: who joined,
+ *  left or was removed) "a former member". Throws when the notes couldn't be
+ *  done: the deletion's cron tries again. */
 export function forgetLogPerson(sql: Sql, email: string): number {
+  const e = email.trim().toLowerCase();
+  if (!e) return 0;
+  let n = 0;
+  // (a card's result too: whose leaving took a scheduled post off, account-cards.ts)
+  for (const [table, col] of [["chat_message", "content"], ["card", "result"]]) {
+    if (!rows(sql, "SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = ?", table).length) continue;
+    for (const r of rows(sql, `SELECT id, ${col} AS text FROM ${table} WHERE instr(lower(${col}), ?) > 0`, e)) {
+      const text = String(r.text).replace(wholeAddress(e), "a former member");
+      if (text !== r.text) sql.exec(`UPDATE ${table} SET ${col} = ? WHERE id = ?`, text, r.id), n++;
+    }
+  }
   try {
     ensureLog(sql);
-    const e = email.trim().toLowerCase();
-    return (
+    n +=
       Number(
         sql.exec(
           `UPDATE company_log SET who = CASE WHEN lower(who) = ?1 THEN 'deleted account' ELSE who END,
@@ -218,11 +233,9 @@ export function forgetLogPerson(sql: Sql, email: string): number {
             WHERE lower(who) = ?1 OR lower(resolved_by) = ?1`,
           e
         ).rowsWritten
-      ) || 0
-    );
-  } catch {
-    return 0;
-  }
+      ) || 0;
+  } catch {}
+  return n;
 }
 
 /** The company's context documents (context-docs.ts) */
