@@ -51,7 +51,7 @@ export async function phoneStuck(env: PhoneEnv, companyId: string): Promise<stri
   const row = await phoneAccount(env.DB, companyId);
   if (!row || row.status === "active") return null;
   if (row.status === "suspended") {
-    const why = { cap: "today's spend cap is reached", month: "the month's wallet cap is reached", wallet: "the wallet is empty", plan: "there is no saved card", eu: "its owner blocks phone services outside the EU", admin: "by support" }[row.suspend_reason || ""];
+    const why = { cap: "today's spend cap is reached", month: "the month's wallet cap is reached", wallet: "the wallet is empty", plan: "there is no saved card", block: "its owner blocks phone services outside the EU", eu: "by an earlier setting; setupPhone on starts it again", admin: "by support" }[row.suspend_reason || ""];
     return `phone is paused${why ? ` (${why})` : ""}: it moves once it runs again`;
   }
   return row.status === "setup" ? "phone isn't set up yet" : "phone is closed";

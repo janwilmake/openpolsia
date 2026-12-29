@@ -48,6 +48,7 @@ import { isSharing } from "../capabilities/payments/stripe-sharing";
 import { movePaymentsHistory, paymentsMoveText, paymentsSwitch, planPaymentsMove, retagAccounts, type PaymentsMovePlan } from "../capabilities/payments/stripe-move";
 import { getAccount } from "../capabilities/payments/stripe-connect";
 import { companyDo } from "../platform/company-region";
+import { outsideEuLink, outsideEuState } from "../platform/outside-eu";
 import { runCompanyMove, type Invite } from "./mcp-move-company";
 
 // "company": a whole company, by a script (mcp-move-company.ts). "payments":
@@ -215,6 +216,8 @@ export async function runMoveTool(env: Env, state: Mover, a: Record<string, any>
     // A background move's progress, resume or cancel: its own steps (the job takes the locks)
     const job = kind === "app" ? await jobCall(c, a.withDomains === true) : kind === "payments" ? await groupCall(c) : null;
     if (job) return job;
+    const opens = (kind === "app" || kind === "payments" || kind === "phone") && from.id !== to.id ? await blockLeft(c) : null;
+    if (opens) return fail(opens);
     for (const co of c.dryRun ? [] : new Set([...(o.lock ? [] : [from.id]), to.id])) {
       const l = await lockCompany(env.DB, co, "move");
       if ("busy" in l) return fail(`${(co === to.id ? to : from).name} is being deleted: nothing moved.`);
@@ -230,6 +233,24 @@ export async function runMoveTool(env: Env, state: Mover, a: Record<string, any>
   // A background move is recorded when it ends (app-move-job.ts)
   if (!out.later) await record(c, kind, out.ok, out.what);
   return out.answer;
+}
+
+/** An app out of a company whose owner blocks AI and phone outside the EU
+ *  (outside-eu.ts), into one that doesn't: its AI and phone would work there.
+ *  Said first (a dry run too), and only the owner decides it, on the
+ *  company page: no argument of the call can say yes. null: go on. */
+async function blockLeft(c: Ctx): Promise<string | null> {
+  try {
+    const [a, b] = await Promise.all([outsideEuState(c.env.DB, c.from.id), outsideEuState(c.env.DB, c.to.id)]);
+    if (!a.blocked || b.blocked) return null;
+    const lift = `turns the block off in ${c.from.name}, with their passkey: ${outsideEuLink(a, c.from.id)}`;
+    return (
+      `Not moved: the owner blocks AI and phone services outside the EU in ${c.from.name}, not in ${c.to.name}, so the app could use them there. Only the owner decides this, signed in. ` +
+      (b.eu ? `They turn the same block on in ${c.to.name} (they can turn it off there after the move, with their passkey): ${outsideEuLink(b, c.to.id)}. Or the owner ${lift}` : `${c.to.name} isn't an EU company and has no such block, so the owner first ${lift}`)
+    );
+  } catch (e) {
+    return String((e as Error)?.message || e);
+  }
 }
 
 // ---------- Domain ----------

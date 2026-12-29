@@ -8,7 +8,9 @@
 -- Off again: both NULL; every change is in the company's activity (audit.ts,
 -- company.blockOutsideEu). Kept through the trash and a move (the row stays).
 -- 0197's outside_eu_at and outside_eu_by are read by nobody after this: they
--- stay for a rollback of the worker, and go in a later migration.
+-- stay for a rollback of the worker (turning the block on clears them, so the
+-- version before reads "not allowed" and keeps it blocked), and go in a later
+-- migration.
 -- Additive only. Until it is applied an EU company reads as not blocked, and
 -- the block can't be turned on ("not available yet"). Apply it before the
 -- release.

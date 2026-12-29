@@ -65,7 +65,7 @@ async function outsideEuLine(db: D1Database, companyId: string): Promise<string>
   const s = await outsideEuState(db, companyId).catch(() => null);
   if (!s) return `${names}: whether the owner blocks those outside the EU isn't known just now`;
   return s.blocked
-    ? `${names}: those outside the EU are blocked by the owner since ${String(s.at).slice(0, 10)}. Only the owner turns that off, signed in: ${outsideEuLink(s, companyId)}`
+    ? `${names}: those outside the EU are blocked by the owner since ${String(s.at).slice(0, 10)}. Services apps use through the company's own keys aren't blocked. Only the owner turns that off, signed in: ${outsideEuLink(s, companyId)}`
     : `${names}: they work, and may process or keep data outside the EU. The owner can block them: ${outsideEuLink(s, companyId)}`;
 }
 import { acceptDpa, dpaInput, dpaPath } from "../../platform/company-dpa";

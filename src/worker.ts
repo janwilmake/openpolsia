@@ -138,7 +138,7 @@ import { BILLING_PATH } from "./platform/billing-urls";
 import { handleApprovalLink, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
 import { handleApprovals } from "./platform/approvals";
 import { INBOX_PATH, pendingCount, pruneConfirmations } from "./platform/confirmations";
-import { PASSKEY_HOSTS, WEBAUTHN_WELL_KNOWN_PATH, passkeyLine, webauthnWellKnown } from "./platform/stepup";
+import { PASSKEY_HOSTS, WEBAUTHN_WELL_KNOWN_PATH, passkeyFirst, passkeyLine, webauthnWellKnown } from "./platform/stepup";
 import { REGISTRANT_CONFIRM_PATH, handleRegistrantConfirm } from "./capabilities/domains/registrant-email";
 import { PAYMENTS_SETUP_PATH, handlePaymentsSetupLink, prepareOwnName } from "./capabilities/payments/stripe-client-setup";
 import { handleWalletLink, WALLET_LINK_PATH } from "./capabilities/payments/wallet-tools";
@@ -1379,8 +1379,13 @@ const worker = {
         // An EU company: does its owner block AI and phone outside the EU (outside-eu.ts), and
         // for the owner, before they turn it on, what that stops
         const outsideEu = await outsideEuState(env.DB, company.id)
-          .then(async (s) => (s.eu ? { blocked: s.blocked, stops: company.role === "owner" && !s.blocked ? await outsideEuStops(env, company.id) : null } : null))
-          .catch(() => null);
+          .then(async (s) => {
+            if (!s.eu) return null;
+            if (company.role !== "owner" || s.blocked) return { blocked: s.blocked };
+            const [stops, passkey] = await Promise.all([outsideEuStops(env, company.id), passkeyFirst(env.DB, session.user.id).catch(() => undefined)]);
+            return { blocked: false, stops, passkey };
+          })
+          .catch(() => "unread" as const);
         // Its email, also to the owner's own mailbox (email/owner-mail.ts)
         const forward = company.role === "owner" ? await ownerMail(env.DB, company.id).catch(() => null) : null;
         // "Show revenue publicly": the owner's switch; the others see the page's link while it is on

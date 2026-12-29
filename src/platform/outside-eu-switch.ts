@@ -7,6 +7,7 @@
 //   /outside-eu/<company id>   its page until 28 Dec 2026: leads to the card,
 //        and never changes anything.
 // Who and when: the company's row and its activity.
+import type { AppsWithModels } from "../capabilities/hosting/apps";
 import type { Auth } from "./auth";
 import type { Env } from "./types";
 import { recordAudit, type AuditActorKind, type SignIn } from "./audit";
@@ -31,9 +32,11 @@ export async function setOutsideEuBlock(
   now = Date.now()
 ): Promise<{ blocked: boolean; changed: boolean } | { error: string }> {
   let changed: number;
+  // On: the old setting's yes (0197, outside_eu_at) goes too. The version
+  // before this one reads only that, so a rollback keeps the block
   try {
     const r = block
-      ? await db.prepare(`UPDATE "company" SET outside_eu_blocked_at = ?, outside_eu_blocked_by = ? WHERE id = ? AND region = 'eu' AND outside_eu_blocked_at IS NULL`).bind(new Date(now).toISOString(), who.userId, companyId).run()
+      ? await db.prepare(`UPDATE "company" SET outside_eu_blocked_at = ?, outside_eu_blocked_by = ?, outside_eu_at = NULL, outside_eu_by = NULL WHERE id = ? AND region = 'eu' AND outside_eu_blocked_at IS NULL`).bind(new Date(now).toISOString(), who.userId, companyId).run()
       : await db.prepare(`UPDATE "company" SET outside_eu_blocked_at = NULL, outside_eu_blocked_by = NULL WHERE id = ? AND outside_eu_blocked_at IS NOT NULL`).bind(companyId).run();
     changed = Number(r.meta?.changes ?? 0);
   } catch (e) {
@@ -51,7 +54,7 @@ export async function setOutsideEuBlock(
  *  the apps' phone key and builds its apps' env again (apps.ts phoneKey,
  *  company-do.ts /phone/changed). Blocked: a live phone is suspended at
  *  Twilio (calls running are ended; the numbers stay, phone.ts suspendPhone
- *  "eu") and live captions go off at RealtimeKit (meet-events.ts); off: a
+ *  "block") and live captions go off at RealtimeKit (meet-events.ts); off: a
  *  phone suspended for it runs again. What fails here is done by the
  *  15-minute checks (phoneTick, meetCron). Waited for: the object forgets
  *  before the answer; the rest after it. */
@@ -65,9 +68,13 @@ export async function afterOutsideEuChange(env: Env, ctx: Pick<ExecutionContext,
         .then(run)
         .catch((e) => console.error(`outside-eu: ${what} not changed`, companyId, String((e as Error)?.message || e).slice(0, 200)))
     );
-  later("phone", () => (blocked ? suspendPhone(env, companyId, "eu") : resumeForEu(env, companyId)));
+  later("phone", () => (blocked ? suspendPhone(env, companyId, "block") : resumeForEu(env, companyId)));
   if (blocked) later("captions", () => switchOffCaptions(env.DB, rtkClient(env), companyId));
 }
+
+/** Is a secret, by its name, a key of the company's own at an AI maker or service? */
+export const aiKeyName = (name: string): boolean =>
+  /(^|_)(OPENAI|ANTHROPIC|CLAUDE|GEMINI|GOOGLE_(AI|GENAI|GENERATIVE_AI)|VERTEX|BEDROCK|MISTRAL|GROQ|OPENROUTER|COHERE|DEEPSEEK|XAI|GROK|PERPLEXITY|TOGETHER|FIREWORKS|REPLICATE|HUGGINGFACE|HF|FAL|ELEVENLABS|DEEPGRAM|ASSEMBLYAI|LLM|AI)(_|$)/i.test(name);
 
 /** What a block stops in this company, for the owner before they confirm it */
 export interface OutsideEuStops {
@@ -76,6 +83,8 @@ export interface OutsideEuStops {
   /** Its live apps that use AI models, and those with video calls */
   ai: string[];
   meet: string[];
+  /** Of ai: those with an AI maker's own key too (a secret by its name), which goes on */
+  own: string[];
 }
 /** null: not known just now (the card says so) */
 export async function outsideEuStops(env: Env, companyId: string): Promise<OutsideEuStops | null> {
@@ -83,9 +92,9 @@ export async function outsideEuStops(env: Env, companyId: string): Promise<Outsi
     const [phone, numbers, uses] = await Promise.all([
       phoneAccount(env.DB, companyId),
       liveNumbers(env.DB, companyId),
-      (companyDo(env, companyId) as unknown as { appsWithModels(): Promise<{ ai: string[]; meet: string[] }> }).appsWithModels()
+      (companyDo(env, companyId) as unknown as { appsWithModels(): Promise<AppsWithModels> }).appsWithModels()
     ]);
-    return { numbers: phone?.status === "active" ? numbers.map((n) => n.number) : [], ai: uses.ai, meet: uses.meet };
+    return { numbers: phone?.status === "active" ? numbers.map((n) => n.number) : [], ai: uses.ai, meet: uses.meet, own: uses.ai.filter((n) => uses.secrets.some((x) => x.app === n && x.names.some(aiKeyName))) };
   } catch (e) {
     console.error("outside-eu: what a block stops, not read", companyId, String((e as Error)?.message || e).slice(0, 200));
     return null;

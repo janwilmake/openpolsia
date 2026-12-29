@@ -79,7 +79,8 @@ const PAUSED: Record<string, string> = {
   month: "Phone is paused: the company's monthly wallet cap is reached.",
   wallet: "Phone is paused: the wallet is empty.",
   plan: "Phone is paused: there is no saved card.",
-  eu: "Phone is off: the company's owner blocks phone services outside the EU."
+  block: "Phone is off: the company's owner blocks phone services outside the EU.",
+  eu: "Phone is paused by an earlier setting. Your AI can turn it on again (setupPhone on)."
 };
 
 /** AppGateway's answer to POST PHONE_URL + "/_browser". caller: the app that

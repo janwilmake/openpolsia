@@ -254,6 +254,15 @@ export async function passkeyLine(db: D1Database, userId: string, owner: boolean
 const heldFirst = async (db: D1Database, userId: string): Promise<boolean> => !!(await db.prepare(`SELECT 1 AS x FROM account_passkey_hold WHERE user_id = ?`).bind(userId).first());
 const waitWords = (held: boolean) => (held ? "7 days" : "24 hours");
 
+/** Before the owner turns on what only their passkey turns off: null with one
+ *  that works, else when one will ("24 hours" or "7 days" after they add it: none yet) */
+export type PasskeyFirst = { none: string } | { from: string } | null;
+export async function passkeyFirst(db: D1Database, userId: string, now = Date.now()): Promise<PasskeyFirst> {
+  const keys = await keysOf(db, userId);
+  if (!keys.length) return { none: waitWords(await heldFirst(db, userId)) };
+  return keys.some((k) => k.ready_at <= now) ? null : { from: utc(Math.min(...keys.map((k) => k.ready_at))) };
+}
+
 /** What the founder can do here now: check (ready; away: none of this host's
  *  own rp_id, so only by related origins, else on that site), only on another
  *  host (elsewhere), wait for their first one (waiting), or add one (none) */

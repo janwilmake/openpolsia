@@ -41,7 +41,7 @@
 // a line with OK, and so do the terms themselves for an account that never
 // accepted them (from before sign-in asked; it blocks nothing). The site's look (public/pricing.html, the billing page).
 import { escapeHtml } from "../types";
-import type { PasskeyLine } from "../stepup";
+import type { PasskeyFirst, PasskeyLine } from "../stepup";
 import { PASSKEY_HERE_SCRIPT } from "../passkey-client";
 import type { DashboardInvite } from "../waitlist";
 import type { GrantListItem } from "../../mcp/mcp-oauth";
@@ -989,24 +989,33 @@ function dpaCard(company: { id: string; slug: string }, last: DpaAcceptance | nu
 export interface OutsideEuView {
   blocked: boolean;
   stops?: OutsideEuStops | null;
+  /** The owner's passkey isn't there or not ready (stepup.ts); undefined: not known just now */
+  passkey?: PasskeyFirst;
 }
+/** ... that couldn't be read: said, with no switch to press */
+export type OutsideEuShown = OutsideEuView | "unread";
 const listed = (names: string[], most = 5) => escapeHtml(names.length > most ? `${names.slice(0, most).join(", ")} and ${names.length - most} more` : names.join(", "));
 /** The card "Stricter privacy": the two switches that are off by default,
  *  each with its own rules on who changes it and its own anchor
  *  (#customer-data, #outside-eu: old links). Someone who sees neither: no card */
 const stricterPrivacyCard = (switches: string): string => (switches ? `<div class="card" id="stricter-privacy"><h2>${STRICTER_PRIVACY}</h2>${switches}</div>` : "");
-function outsideEuSwitch(companyId: string, v: OutsideEuView, owner: boolean): string {
+function outsideEuSwitch(companyId: string, v: OutsideEuShown, owner: boolean): string {
+  if (v === "unread")
+    return `<section id="${OUTSIDE_EU_CARD}"><div class="act"><b>${escapeHtml(OUTSIDE_EU_SWITCH)}</b><span class="hint" role="status">We couldn't read just now whether this is on. Reload the page to see.</span></div></section>`;
   const n = v.stops?.numbers.length ?? 0;
+  const own = v.stops?.own ?? [];
+  const ai = (v.stops?.ai ?? []).filter((x) => !own.includes(x));
   const stops = !v.stops
     ? ["We couldn't read just now which apps and numbers this stops."]
     : [
         n ? `<b>${listed(v.stops.numbers)}</b>: calls, texts and WhatsApp stop, also planned ones, and a call going on now is cut off. Callers hear that ${n > 1 ? "these numbers aren't" : "this number isn't"} taking calls. You keep ${n > 1 ? "them, and their monthly fees go" : "it, and its monthly fee goes"} on.` : "",
-        v.stops.ai.length ? `<b>${listed(v.stops.ai)}</b>: the AI in ${v.stops.ai.length > 1 ? "these apps" : "this app"} stops answering.` : "",
+        ai.length ? `<b>${listed(ai)}</b>: the AI in ${ai.length > 1 ? "these apps" : "this app"} stops answering.` : "",
+        own.length ? `<b>${listed(own)}</b>: our AI models stop. What ${own.length > 1 ? "these apps do" : "this app does"} with your own key goes on.` : "",
         v.stops.meet.length ? `<b>${listed(v.stops.meet)}</b>: video calls go on, without live captions, written-out recordings and summaries.` : ""
       ].filter(Boolean);
   const ask =
     owner && !v.blocked
-      ? `<div id="outside-eu-ask" class="ask" hidden>${stops.length ? `<p>This stops:</p><ul>${stops.map((x) => `<li>${x}</li>`).join("")}</ul>` : ""}<p>What these services already have isn't deleted. Email and the AI app you use yourself go on, also outside the EU. Turning the block off again takes your passkey.</p><div class="acts"><button type="button" onclick="outsideEuSet(true)">Block them</button><button type="button" class="sec" onclick="outsideEuAsk(false)">Cancel</button></div></div>`
+      ? `<div id="outside-eu-ask" class="ask" hidden>${stops.length ? `<p>This stops:</p><ul>${stops.map((x) => `<li>${x}</li>`).join("")}</ul>` : ""}<p>What these services already have isn't deleted. Email and the AI app you use yourself go on, also outside the EU. Turning the block off again takes your passkey${!v.passkey ? "." : "none" in v.passkey ? `. <b>You have none yet: a new one works ${escapeHtml(v.passkey.none)} after you add it.</b>` : `. <b>Yours works from ${escapeHtml(v.passkey.from)}.</b>`}</p><div class="acts"><button type="button" onclick="outsideEuSet(true)">Block them</button><button type="button" class="sec" onclick="outsideEuAsk(false)">Cancel</button></div></div>`
       : "";
   return `<section id="${OUTSIDE_EU_CARD}" data-company="${escapeHtml(companyId)}"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="outside-eu-line"${v.blocked ? " checked" : ""}${owner ? ` onchange="${v.blocked ? "outsideEuSet(false)" : "outsideEuAsk(this.checked)"}"` : " disabled"} autocomplete="off">${escapeHtml(OUTSIDE_EU_SWITCH)}</label><span class="hint" id="outside-eu-line">${escapeHtml(OUTSIDE_EU_HINT)}${owner ? "" : " Only the owner changes this."}</span>${ask}<span class="hint" id="outside-eu-say" role="status"></span></div></section>`;
 }
@@ -1125,7 +1134,7 @@ const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escape
  *  forward: its email also goes to the owner's own mailbox, for the owner.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string; waits?: boolean } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** An EU company's block of services outside the EU (outside-eu.ts) */ outsideEu?: OutsideEuView | null; dpa?: { last: DpaAcceptance | null; changed: boolean; /** The company's own saved details, for the owner only: fill in the form */ saved?: DpaDetails | null } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton; /** Its setup plan (setup-plan.ts planFor), the owner's; null: not read in time */ setup?: { rows: PlanRow[]; hidden: Record<string, string> } | null }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string; waits?: boolean } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** An EU company's block of services outside the EU (outside-eu.ts) */ outsideEu?: OutsideEuShown | null; dpa?: { last: DpaAcceptance | null; changed: boolean; /** The company's own saved details, for the owner only: fill in the form */ saved?: DpaDetails | null } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton; /** Its setup plan (setup-plan.ts planFor), the owner's; null: not read in time */ setup?: { rows: PlanRow[]; hidden: Record<string, string> } | null }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   // (orders without Stripe: the way to Stripe for a business in another country stays, as on the list)
@@ -1171,7 +1180,7 @@ ${next || card ? ROUTINES_LINE + next + card : ""}<div class="card"><h2>Addresse
   }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${admin && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${stricterPrivacyCard((admin && i.customerData ? customerDataSwitch(c.id, i.customerData) : "") + (i.outsideEu ? outsideEuSwitch(c.id, i.outsideEu, c.role === "owner") : ""))}${i.dpa ? dpaCard(c, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null, i.dpa.saved ?? null) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
-  return shell({ title: c.name, css: !i.dpa ? "" : admin ? FORM_DASHBOARD + FORM_CSS + DPA_CSS : DPA_CSS, brand, current: "companies", email: i.email, me: i.me, body, scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", c.role === "owner" && i.outsideEu ? OUTSIDE_EU_SCRIPT : "", i.forward ? OWNER_MAIL_SCRIPT : "", i.revenue?.owner ? REVENUE_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next || card ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
+  return shell({ title: c.name, css: !i.dpa ? "" : admin ? FORM_DASHBOARD + FORM_CSS + DPA_CSS : DPA_CSS, brand, current: "companies", email: i.email, me: i.me, body, scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", c.role === "owner" && i.outsideEu && i.outsideEu !== "unread" ? OUTSIDE_EU_SCRIPT : "", i.forward ? OWNER_MAIL_SCRIPT : "", i.revenue?.owner ? REVENUE_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next || card ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
 }
 
 /** The Team card, for the owner and admins: who is in and the open invites

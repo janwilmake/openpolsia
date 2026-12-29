@@ -15,7 +15,8 @@
 //   on that computer, in the EU, and stays.)
 // - "phone": Twilio: turning phone on, buying a number, the apps' phone key
 //   (their calls, texts, recordings and voicemail), WhatsApp, US texting.
-// Not in it: email (Resend, in the US, for every company), the AI app a
+// Not in it: what an app does with the company's own key or Twilio account
+// (no host is blocked; the card and /security say so), email (Resend, in the US, for every company), the AI app a
 // person connects themselves, and Git repos (git/repo-store.ts).
 // It is about where data is processed. "Only use providers with a data processing agreement"
 // (customer-data.ts) is about data processing agreements: apart from this.
@@ -38,11 +39,11 @@ export type OutsideEuService = "ai" | "phone";
 export const OUTSIDE_EU_CARD = "outside-eu";
 export const OUTSIDE_EU_SWITCH = "Block AI and phone services outside the EU";
 /** What it does, off and on: also true for a maker or a place we add later */
-export const OUTSIDE_EU_HINT = "Off: AI and phone work, and may process or keep data outside the EU. On: AI models that don't run in the EU, and calls, texts and WhatsApp, stop working.";
+export const OUTSIDE_EU_HINT = "Off: AI and phone work, and may process or keep data outside the EU. On: AI models that don't run in the EU, and calls, texts and WhatsApp, stop working. Services your apps use through your own keys aren't blocked.";
 /** The old address of the setting: /outside-eu/<company id> leads to the card (links in old chats and emails) */
 export const OUTSIDE_EU_PATH = "/outside-eu";
 /** The public line (/security, research/eu-region.md) */
-export const OUTSIDE_EU_RULE = "In an EU company, AI models and phone may process or keep data outside the EU. The company's owner can block them on the company's page.";
+export const OUTSIDE_EU_RULE = "In an EU company, AI models and phone may process or keep data outside the EU. The company's owner can block them on the company's page. Services its apps use through the company's own keys aren't blocked.";
 /** The audit action (0197's setting was "company.outsideEu", where "on" meant allowed) */
 export const OUTSIDE_EU_ACTION = "company.blockOutsideEu";
 

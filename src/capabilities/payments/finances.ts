@@ -101,7 +101,7 @@ const PAYMENT_KINDS: Record<string, string> = {
   dispute_won: "Dispute won",
   refund_failed: "Refund failed"
 };
-const SUSPENDED: Record<string, string> = { cap: "daily cap reached", month: "monthly cap reached", wallet: "wallet empty", plan: "plan", admin: "stopped by support" };
+const SUSPENDED: Record<string, string> = { cap: "daily cap reached", month: "monthly cap reached", wallet: "wallet empty", plan: "plan", block: "the owner blocks phone outside the EU", eu: "paused by an earlier setting", admin: "stopped by support" };
 /** A query that failed: logged, and its part of the page empty */
 const failed = <T>(what: string, empty: T) => (e: unknown): T => {
   console.error("finances:", what, String((e as Error)?.message || e).slice(0, 160));
