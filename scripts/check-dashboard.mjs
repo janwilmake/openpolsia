@@ -1206,6 +1206,16 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       m.SITE_PATHS.includes("/can-grok-build-a-website") &&
       ["/grok", "/website", "/can-claude-build-a-website", "/can-chatgpt-build-a-website"].every((p) => m.GUIDE_PAGES[p].includes('href="/can-grok-build-a-website"'))
   );
+  // /perplexity: what people search for there is the custom remote MCP connector, so the title, the steps, the CLI and what to do when it fails
+  const pp = m.GUIDE_PAGES["/perplexity"];
+  check(
+    "/perplexity: titled for the custom remote MCP connector, with the CLI's two lines, help when it won't connect and Perplexity's own guides",
+    pp.includes("<title>Perplexity: add a custom remote MCP connector | OpenPolsia</title>") &&
+      ["perplexity computer connectors create OpenPolsia --url", "perplexity computer connectors connect OpenPolsia", "It won't connect. What now?", "13915507-adding-custom-remote-connectors", "2026091802-troubleshooting-connectors"].every((t) => pp.includes(t))
+  );
+  // Email on an own domain asks for more than a card (paywall.ts mail_domain): the guides say so
+  for (const p of ["/email", "/can-claude-build-a-website", "/can-chatgpt-build-a-website", "/can-grok-build-a-website"])
+    check(`${p}: email on your domain names the top-up or auto-recharge`, !/\(with a saved card\)|Yes, with a saved card;/.test(m.GUIDE_PAGES[p]) && m.GUIDE_PAGES[p].includes("with a saved card and auto-recharge or a monthly top-up"));
   // /si-domain (si-domain.ts): the registry's rules with its own links, our price from one constant, when not to pick it
   const si = m.GUIDE_PAGES["/si-domain"];
   check(
