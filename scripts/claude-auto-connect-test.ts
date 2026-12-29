@@ -737,6 +737,31 @@ await test("who joins by it saw no page: the company can't use their own social 
   run(`DELETE FROM social_account WHERE company_id IN ('user:u7', 'user:u3')`);
 });
 
+await test("the code before migration 0221: everyone's accounts work as they did, a new join gets a 503 and leaves no account", async () => {
+  run(`INSERT INTO social_account (company_id, network, account_id, token_enc, connected_at, updated_at, account_key, owner_kind) VALUES ('user:u1', 'x', 'o1', 't', ?, ?, 'o1', 'user'), ('user:u3', 'x', 'm1', 't', ?, ?, 'm1', 'user')`, nowIso, nowIso, nowIso, nowIso);
+  const usable = async () => (await usableAccounts(DB, "c1")).map((a) => a.account_id).sort();
+  const waits = q(`SELECT company_id, user_id, socials_wait_at AS w FROM company_member WHERE socials_wait_at IS NOT NULL`);
+  assert.deepEqual(await usable(), ["m1", "o1"]);
+  main.exec(`ALTER TABLE company_member DROP COLUMN socials_wait_at`);
+  try {
+    assert.deepEqual(await usable(), ["m1", "o1"], "the owner's and a member's");
+    const r = await exchange(await assertion({ claims: { email: "newcomer@acme-care.com" } }));
+    assert.equal(r.status, 503, JSON.stringify(r.body));
+    assert.equal(r.body.error, "temporarily_unavailable");
+    assert.equal(q(`SELECT COUNT(*) AS n FROM "user" WHERE email = 'newcomer@acme-care.com'`)[0].n, 0);
+    assert.ok(await token("max@acme-care.com"), "who is in already still connects");
+  } finally {
+    main.exec(`ALTER TABLE company_member ADD COLUMN socials_wait_at TEXT`);
+    for (const m of waits) run(`UPDATE company_member SET socials_wait_at = ? WHERE company_id = ? AND user_id = ?`, m.w, m.company_id, m.user_id);
+    run(`DELETE FROM social_account WHERE company_id IN ('user:u1', 'user:u3')`);
+  }
+});
+
+/** After a rollback, or for who joined between the migration and the deploy */
+const AGAIN = `UPDATE company_member SET socials_wait_at = created_at
+ WHERE socials_wait_at IS NULL
+   AND EXISTS (SELECT 1 FROM claude_org_person p WHERE p.company_id = company_member.company_id AND p.user_id = company_member.user_id AND p.joined = 1)
+   AND NOT EXISTS (SELECT 1 FROM company_audit a WHERE a.company_id = company_member.company_id AND a.actor_id = company_member.user_id AND a.action = 'socials.share' AND a.at >= company_member.created_at)`;
 await test("migration 0221: who joined by auto-connect before it waits too; who came by an invite doesn't", () => {
   const sql = readFileSync(join(MIGRATIONS, "0221_auto_join_socials.sql"), "utf8");
   const m = new DatabaseSync(":memory:");
@@ -744,6 +769,11 @@ await test("migration 0221: who joined by auto-connect before it waits too; who 
     INSERT INTO company_member VALUES ('c', 'auto', 't1'), ('c', 'invited', 't2'), ('d', 'auto', 't3'); INSERT INTO claude_org_person VALUES ('c', 'auto', 1), ('c', 'invited', 0)`);
   m.exec(sql);
   assert.deepEqual(m.prepare(`SELECT company_id AS c, user_id AS u, socials_wait_at AS w FROM company_member ORDER BY created_at`).all().map((r) => ({ ...r })), [{ c: "c", u: "auto", w: "t1" }, { c: "c", u: "invited", w: null }, { c: "d", u: "auto", w: null }]);
+  // Again after a rollback (the PR's statement): who joined meanwhile waits, not who said yes since they joined
+  m.exec(`CREATE TABLE company_audit (company_id TEXT, actor_id TEXT, action TEXT, at TEXT); INSERT INTO company_member VALUES ('c', 'yes', 't4', NULL), ('c', 'back', 't6', NULL), ('c', 'new', 't7', NULL);
+    INSERT INTO claude_org_person VALUES ('c', 'yes', 1), ('c', 'back', 1), ('c', 'new', 1); INSERT INTO company_audit VALUES ('c', 'yes', 'socials.share', 't5'), ('c', 'back', 'socials.share', 't5')`);
+  m.exec(AGAIN);
+  assert.deepEqual(m.prepare(`SELECT user_id AS u FROM company_member WHERE socials_wait_at IS NOT NULL ORDER BY created_at`).all().map((r: any) => r.u), ["auto", "back", "new"]);
 });
 
 await test("the owner by it: an admin's work at once, live money and the team's big steps still wait for their own confirm; nothing of their wallet; only this company's approvals are counted", async () => {

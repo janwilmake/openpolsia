@@ -33,6 +33,7 @@ import type { CompanyFacts } from "./source-funnel";
 import { waitlistOn, type Env } from "./types";
 import { companyDo } from "./company-region";
 import { DM_PREFIX, DM_REFS, MESSAGE_DAYS, trafficKeptFrom } from "../capabilities/analytics/analytics";
+import { SOCIALS_WAIT } from "../capabilities/social/personal";
 
 const DAY = 86400_000;
 /** The dashboard's Get paid (get-paid.ts) */
@@ -516,7 +517,7 @@ function sources(mine: (col: string) => string): string[] {
     `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(s.connected_at) AS v FROM social_account s ${of("s")} ${w("c.user_id")} GROUP BY 1, 2`,
     // A personal account of the owner's or a member's counts in each company it is usable in (social/personal.ts), from when the company was there
     `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(MAX(s.connected_at, c.created_at)) AS v FROM "company" c JOIN social_account s ON s.company_id = 'user:' || c.user_id ${w("c.user_id")} GROUP BY 1, 2`,
-    `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(MAX(s.connected_at, m.created_at)) AS v FROM "company" c JOIN company_member m ON m.company_id = c.id JOIN social_account s ON s.company_id = 'user:' || m.user_id AND m.socials_wait_at IS NULL ${w("c.user_id")} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(MAX(s.connected_at, m.created_at)) AS v FROM "company" c JOIN company_member m ON m.company_id = c.id JOIN social_account s ON s.company_id = 'user:' || m.user_id AND NOT ${SOCIALS_WAIT("m")} ${w("c.user_id")} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(s.connected_at) AS v FROM unipile_account s ${of("s")} ${w("c.user_id", "s.connected_at IS NOT NULL")} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(s.created_at) AS v FROM whatsapp_sender s ${of("s")} ${w("c.user_id", "s.status = 'ONLINE'")} GROUP BY 1, 2`,
     // Messages to people they know: the owner's links made (shareLinks with a dm-* channel, from the call's own channels:

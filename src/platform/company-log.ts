@@ -204,8 +204,9 @@ export function logExport(sql: Sql): LogEntry[] {
   }
 }
 
-/** One address in a text, in any case; never part of another address */
-export const wholeAddress = (email: string): RegExp => new RegExp(`(?<![\\w.+-])${email.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w.-])`, "gi");
+/** One address in a text, in any case; never part of another address (a full
+ *  stop after it ends the sentence, not the address) */
+export const wholeAddress = (email: string): RegExp => new RegExp(`(?<![\\p{L}\\p{N}_.+-])${email.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\.?[\\p{L}\\p{N}_-])`, "giu");
 
 /** Someone deleted their account: the entries they wrote or resolved say
  *  "deleted account", and the notes that name them (chat-note.ts: who joined,

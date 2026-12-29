@@ -654,9 +654,10 @@ await test("the export has the whole log, oldest first; a deleted account's entr
   // The notes about the team name them no more either: whole address, any case; no one else's
   const note = (id: string, text: string) => f.sql.exec("INSERT INTO chat_message (id, role, content, created_at) VALUES (?, 'user', ?, '2026-12-28')", id, `(Note: ${text})`);
   note("n1", "Bob@Example.com joined the company through Claude. bob@example.com is a member.");
-  note("n2", "jbob@example.com and bob@example.com.au left.");
-  assert.equal(await d.forgetPerson("bob@example.com"), 3);
-  assert.deepEqual([...f.sql.exec("SELECT content FROM chat_message WHERE id IN ('n1', 'n2') ORDER BY id")].map((r: any) => r.content), ["(Note: a former member joined the company through Claude. a former member is a member.)", "(Note: jbob@example.com and bob@example.com.au left.)"]);
+  note("n2", "jbob@example.com, x.bob@example.com, bob+x@example.com, bob@example.com.au and bob@example.com-x.org left.");
+  note("n3", "ada@example.com withdrew the invite of bob@example.com.");
+  assert.equal(await d.forgetPerson("bob@example.com"), 4);
+  assert.deepEqual([...f.sql.exec("SELECT content FROM chat_message WHERE id IN ('n1', 'n2', 'n3') ORDER BY id")].map((r: any) => r.content), ["(Note: a former member joined the company through Claude. a former member is a member.)", "(Note: jbob@example.com, x.bob@example.com, bob+x@example.com, bob@example.com.au and bob@example.com-x.org left.)", "(Note: ada@example.com withdrew the invite of a former member.)"]);
   const after = listEntries(f.sql);
   assert.equal(after[0].who, "deleted account");
   assert.equal(after[1].who, "ada@example.com", "someone else's entry keeps its author");

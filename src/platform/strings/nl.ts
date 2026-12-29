@@ -82,7 +82,7 @@ export const nl: Strings = {
   },
   socials: {
     title: "Voeg je socials toe aan {company}",
-    shared: "Elk bedrijf waar je in zit, nu of later, kan ermee posten en ze volledig gebruiken, en de andere mensen in die bedrijven kunnen dat ook. Stoppen? Koppel het account los of verlaat het bedrijf.",
+    shared: "Elk bedrijf waar je in zit, nu of later, kan ermee posten en ze volledig gebruiken, en de andere mensen in die bedrijven kunnen dat ook. Een bedrijf waar je via Claude bij kwam, kan dat pas als je je accounts deelt op de pagina van dat bedrijf. Stoppen? Koppel het account los of verlaat het bedrijf.",
     skip: "Overslaan",
     go: "Verder",
     connect: "{network} koppelen",

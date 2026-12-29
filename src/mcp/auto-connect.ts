@@ -280,6 +280,8 @@ async function personIn(env: Env, t: Company, email: string, brandId: string): P
   let userId = known?.id ?? null;
   let made = false;
   if (!userId) {
+    // (before migration 0221 the join below can't be written: no account is left behind)
+    await db.prepare(`SELECT socials_wait_at FROM company_member LIMIT 1`).first();
     if (!(await reserveDailyLimit(db, `ema_new:${t.company_id}`, NEW_PEOPLE_PER_DAY))) throw new Denied(`Too many new people for ${t.name} today. Try again tomorrow.`);
     const id = crypto.randomUUID();
     const r = await db

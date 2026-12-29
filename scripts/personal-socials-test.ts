@@ -86,7 +86,6 @@ migrate("0001_auth");
 migrate("0105_session_sign_in");
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT, brand TEXT);`);
 for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0072_members", "0141_social_inbox", "0158_social_forget", "0160_post_rule"]) migrate(m);
-main.exec(`ALTER TABLE company_member ADD COLUMN socials_wait_at TEXT`); // (0221_auto_join_socials)
 // (/account's)
 for (const m of ["0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0146_app_user_domains", "0096_company_repo", "0106_company_app", "0110_domain_hostnames", "0080_phone"]) migrate(m);
 main.exec(`ALTER TABLE company_repo ADD COLUMN app TEXT; ALTER TABLE company_app ADD COLUMN live INTEGER NOT NULL DEFAULT 1`);
@@ -236,7 +235,7 @@ routes["https://api.linkedin.com/rest/posts"] = (s) => {
   return new Response(null, { status: 201, headers: { "x-restli-id": "urn:li:share:7000" + liPosts.length } });
 };
 
-const SHARED = "Every company you are in, now or later, can post from it and use it in full, and so can the other people in those companies. To stop: disconnect the account, or leave the company.";
+const SHARED = "Every company you are in, now or later, can post from it and use it in full, and so can the other people in those companies. A company you joined through Claude can't until you share your accounts on its page. To stop: disconnect the account, or leave the company.";
 const stateOf = (r: Response) => new URL(r.headers.get("location")!).searchParams.get("state")!;
 /** A connect link opened, answered and signed in through */
 async function connect(who: string, url: string, network: SocialNetwork, answer: "mine" | "company" | null) {

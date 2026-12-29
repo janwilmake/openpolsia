@@ -38,12 +38,19 @@ export const userOfScope = (scope: string) => (scope.startsWith(PERSONAL_PREFIX)
  *  what its tokens and limits go by */
 export const usedIn = (row: Pick<AccountRow, "company_id" | "used_in">) => row.used_in ?? row.company_id;
 
+/** As SQL, for a company_member row m: this company still waits for their yes
+ *  (socials_wait_at, migration 0221: join-share.ts). Before that migration
+ *  the inner name finds no column and means the outer NULL: nobody waits. */
+export const SOCIALS_WAIT = (m: string) =>
+  `EXISTS (SELECT 1 FROM (SELECT NULL AS socials_wait_at) AS none WHERE EXISTS (SELECT 1 FROM company_member w WHERE w.company_id = ${m}.company_id AND w.user_id = ${m}.user_id AND socials_wait_at IS NOT NULL))`;
+
 /** The rule, as SQL: the scopes (social_account.company_id) whose accounts
  *  company c (an expression) can use now: its own, and those of the people
- *  in it (not one whose yes is still waited for: join-share.ts). A company that is gone or in the trash has no people. */
+ *  in it (not one whose yes it waits for). A company that is gone or in the
+ *  trash has no people. */
 export const USABLE_SCOPES = (c: string) =>
   `(SELECT ${c} UNION SELECT '${PERSONAL_PREFIX}' || pc.user_id FROM "company" pc JOIN "user" pu ON pu.id = pc.user_id WHERE pc.id = ${c}
-    UNION SELECT '${PERSONAL_PREFIX}' || pm.user_id FROM company_member pm JOIN "company" pc ON pc.id = pm.company_id JOIN "user" pu ON pu.id = pm.user_id WHERE pm.company_id = ${c} AND pm.socials_wait_at IS NULL)`;
+    UNION SELECT '${PERSONAL_PREFIX}' || pm.user_id FROM company_member pm JOIN "company" pc ON pc.id = pm.company_id JOIN "user" pu ON pu.id = pm.user_id WHERE pm.company_id = ${c} AND NOT ${SOCIALS_WAIT("pm")})`;
 
 /** Whose an account on a network can be: always the person's, always the
  *  company's, or theirs to say */
@@ -52,7 +59,7 @@ const COMPANY_ONLY: readonly SocialNetwork[] = ["linkedin_page", "facebook", "gb
 export const whose = (network: string): "person" | "company" | "either" => ((PERSON_ONLY as readonly string[]).includes(network) ? "person" : (COMPANY_ONLY as readonly string[]).includes(network) ? "company" : "either");
 
 /** Said before somebody connects a personal account, and how it ends */
-const sharedWith = (it: string) => `Every company you are in, now or later, can post from ${it} and use ${it} in full, and so can the other people in those companies.`;
+const sharedWith = (it: string) => `Every company you are in, now or later, can post from ${it} and use ${it} in full, and so can the other people in those companies. A company you joined through Claude can't until you share your accounts on its page.`;
 export const SHARED_WITH = sharedWith("it");
 /** The same about several (the step after an invite: strings/) */
 export const ALL_SHARED_WITH = sharedWith("them");
