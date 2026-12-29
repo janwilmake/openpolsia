@@ -19,11 +19,11 @@ import { companyRegion } from "../../platform/company-region";
 import { alertOwner } from "../../platform/owner-alert";
 import { open } from "../../platform/secrets";
 import { escapeHtml, type Env } from "../../platform/types";
-import { endCalls, liveNumbers, phoneAccount, setDialingPermissions, subCreds, whileActive, type PhoneAccountRow, type PhoneEnv, type PhoneNumberRow } from "./phone";
+import { liveNumbers, phoneAccount, noteStatus, setDialingPermissions, settleStatus, subCreds, type PhoneAccountRow, type PhoneEnv, type PhoneNumberRow } from "./phone";
 import { readCapped } from "./phone-hook";
 import { PHONE_KEY_NAME } from "./phone-keys";
 import { BUSY, IRELAND, irelandCreds, irelandMain, keepIrelandToken, readIrelandToken, textsCanGo, withNumber } from "./phone-region";
-import { TWILIO_HOSTS, TwilioError, noNumbers, regionUrl, same, twilio, twilioList, type TwilioCreds } from "./twilio";
+import { TWILIO_HOSTS, TwilioError, accountsCreds, mainCreds, noNumbers, regionUrl, same, twilio, twilioList, type TwilioCreds } from "./twilio";
 
 type Region = "ie1" | "us1";
 const said = (e: unknown) => String((e as Error)?.message || e).slice(0, 300);
@@ -140,15 +140,36 @@ export async function setNumberRegion(env: PhoneEnv, companyId: string, number: 
     const { row, us } = line;
     if (to === IRELAND && !irelandMain(env)) return { ok: false, error: "Twilio's Ireland region isn't set up on the platform (TWILIO_IE1_AUTH_TOKEN)." };
     if (to === IRELAND && (await companyRegion(env, companyId)) !== "eu") return { ok: false, error: "Not an EU company: only numbers of EU companies go to Ireland." };
-    const go = () => withNumber(env, line.n.sid, async (n, lock): Promise<Moved> => (n ? move(env, us, n, lock, to, o.texts ?? null, o.now ?? Date.now()) : { ok: false, error: "Migration 0219 isn't applied." }));
-    // A paused account takes no changes: active for these seconds, any call that comes in them ended
-    const moved = row.status === "suspended" ? await whileActive(env, row, async () => { const r = await go(); await endCalls(env, row); return r; }) : await go();
-    return moved ?? { ok: false, error: BUSY };
+    const now = o.now ?? Date.now();
+    let woken = false;
+    try {
+      const moved = await withNumber(env, line.n.sid, async (n, lock): Promise<Moved> => {
+        if (!n) return { ok: false, error: "Migration 0219 isn't applied." };
+        // A paused account's own token is refused, and Twilio's routing takes
+        // no other: active at Twilio for these seconds. Our record stays
+        // paused, so its apps are refused (phoneApi) and its calls hung up (phone-hook.ts)
+        if (row.status === "suspended") {
+          // (never ready in Ireland: nothing would guard it, and no number of it is there)
+          if (!(await noteStatus(env, us.user, now)).meta.changes) return { ok: false, error: "The phone is paused, and no number of it was ever in Ireland." };
+          woken = true;
+          await twilio((accountsCreds(env) || mainCreds(env))!, "POST", `${TWILIO_HOSTS.api}/Accounts/${us.user}.json`, { Status: "active" });
+        }
+        return move(env, us, n, lock, to, o.texts ?? null, now);
+      });
+      return moved ?? { ok: false, error: BUSY };
+    } finally {
+      // As our record says by now; not done (or never reached): the next check does it.
+      // Another number of it on its way: the last one does this
+      if (woken && !(await othersMove(env, companyId))) await settleStatus(env, row, now).catch((e) => console.error("phone: not paused again yet", companyId, noNumbers(e)));
+    }
   } catch (e) {
     console.error("phone: number not moved", companyId, to, noNumbers(e));
     return { ok: false, error: said(e) };
   }
 }
+
+const othersMove = (env: PhoneEnv, companyId: string) =>
+  env.DB.prepare(`SELECT 1 AS x FROM phone_number WHERE company_id = ? AND released_at IS NULL AND region_lock >= ? LIMIT 1`).bind(companyId, new Date().toISOString()).first().then((r) => !!r, () => false);
 
 async function move(env: PhoneEnv, us: TwilioCreds, n: PhoneNumberRow, lock: string, to: Region, texts: Region | null, now: number): Promise<Moved> {
   const write = async (r: { voice: string; text: string }, since: string | null, due: Region | null, choice: Region | null) => {
@@ -258,26 +279,36 @@ const notNow = () => Response.json({ code: null, message: "Phone isn't available
 const noAnswer = () => Response.json({ code: null, message: "Twilio didn't answer.", status: 502 }, { status: 502 });
 const digits = (s: string | null) => (s || "").replace(/\D/g, "");
 
+const keyIn = (request: Request): string => {
+  try {
+    return atob((request.headers.get("authorization") || "").replace(/^Basic\s+/i, "")).split(":")[0];
+  } catch {
+    return "";
+  }
+};
+
 /** An app's request to Twilio: the answer from Ireland, or the request to
  *  send as every other (to the US, with the app's own key). Only for the
- *  company's own phone key, and an account that is ready in Ireland and
- *  active: a stopped one calls from nowhere, whatever Twilio does there. */
+ *  company's own phone key, and an account that is ready in Ireland. A paused
+ *  one is refused here, in both regions, whatever Twilio thinks of it: it is
+ *  active there for the seconds that a move takes. */
 export async function phoneApi(request: Request, env: Env, companyId: string): Promise<Response | Request> {
   const u = new URL(request.url);
   const m = PATH.exec(u.pathname);
-  if (!m || !["GET", "HEAD", "POST", "DELETE"].includes(request.method)) return request;
   let ie: TwilioCreds;
   let numbers: PhoneNumberRow[];
   try {
-    const row = await env.DB.prepare(`SELECT a.* FROM phone_account a JOIN phone_region r ON r.account_sid = a.account_sid WHERE a.company_id = ? AND a.account_sid = ? AND a.status = 'active'`).bind(companyId, m[1]).first<PhoneAccountRow>();
+    const row = await env.DB.prepare(`SELECT a.* FROM phone_account a JOIN phone_region r ON r.account_sid = a.account_sid WHERE a.company_id = ?`).bind(companyId).first<PhoneAccountRow>();
     if (!row) return request;
+    if (row.status === "suspended" && (u.pathname.includes(row.account_sid!) || keyIn(request) === row.key_sid)) return Response.json({ code: 20005, message: "Phone is paused for this company.", status: 403 }, { status: 403 });
+    if (row.status !== "active" || m?.[1] !== row.account_sid || !["GET", "HEAD", "POST", "DELETE"].includes(request.method)) return request;
     const secret = row.key_secret_sealed && (await open(env.BETTER_AUTH_SECRET, companyId, PHONE_KEY_NAME, row.key_secret_sealed));
     // Another key (an old one, the app's own): Twilio says what it thinks of it
     if (!secret || !same(request.headers.get("authorization") || "", "Basic " + btoa(`${row.key_sid}:${secret}`))) return request;
     ie = (await irelandCreds(env, row.account_sid))!;
     numbers = await liveNumbers(env.DB, companyId);
   } catch (e) {
-    if (/no such table/i.test(said(e))) return request; // before migration 0219
+    if (!m || /no such table/i.test(said(e))) return request; // (not for the phone, or before migration 0219)
     console.error("phone: an app's region not read", companyId, said(e));
     // An EU company: not to the US on a guess. Others go on as ever
     return (await companyRegion(env as PhoneEnv, companyId).catch(() => "eu")) === "eu" ? notNow() : request;
@@ -296,7 +327,7 @@ export async function phoneApi(request: Request, env: Env, companyId: string): P
     const next = res.status >= 300 && res.status < 400 && request.method === "GET" ? res.headers.get("location") : null;
     return next ? fetch(new URL(next, regionUrl(usUrl, ie.region)).toString(), { signal: request.signal }) : res;
   };
-  const what = m[2].split("/");
+  const what = m![2].split("/");
   const text = what[0] === "Messages";
   const form = body === null ? u.searchParams : new URLSearchParams(body);
   const [from, to] = [form.get("From"), form.get("To")];

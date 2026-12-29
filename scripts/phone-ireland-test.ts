@@ -14,7 +14,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AppGateway } from "../src/capabilities/hosting/apps";
-import { PHONE, assignNumber, buyNumber, enablePhone, phoneTick, phoneView, setDailyCap, suspendPhone, type PhoneEnv } from "../src/capabilities/phone/phone";
+import { PHONE, assignNumber, buyNumber, enablePhone, phoneTick, phoneView, resumePhone, setDailyCap, suspendPhone, type PhoneEnv } from "../src/capabilities/phone/phone";
 import { browserToken } from "../src/capabilities/phone/phone-browser";
 import { handlePhoneHook } from "../src/capabilities/phone/phone-hook";
 import { checkNumberRegion, finishNumberRegions, setNumberRegion } from "../src/capabilities/phone/phone-ireland";
@@ -249,9 +249,9 @@ async function world(o: { eu?: boolean; secret?: boolean; numbers?: string[] } =
   const gate = (props: any = {}) => Object.assign(Object.create(AppGateway.prototype), { env, ctx: { props: { companyId: "c1", app: "phone", tier: "paid", env: "production", ...props }, waitUntil() {} } }) as AppGateway;
   const app = (method: string, path: string, form?: Record<string, string>, more: { auth?: string; host?: string; sid?: string; props?: any } = {}) =>
     gate(more.props).fetch(new Request(`https://${more.host ?? "api.twilio.com"}/2010-04-01/Accounts/${more.sid ?? SUB}${path}`, { method, headers: { authorization: "Basic " + btoa(more.auth ?? `${APP.sid}:${APP.secret}`), ...(form ? { "content-type": "application/x-www-form-urlencoded" } : {}) }, body: form && new URLSearchParams(form).toString() }));
-  const hook = async (token: string) => {
+  const hook = async (token: string, more: Record<string, string> = {}) => {
     const url = "https://openpolsia.com/api/phone/c1/phone/live/voice";
-    const body = { AccountSid: SUB, From: CUSTOMER, To: DE, CallSid: id("CA", "5") };
+    const body = { AccountSid: SUB, From: CUSTOMER, To: DE, ...(more.MessageSid ? {} : { CallSid: id("CA", "5") }), ...more };
     return handlePhoneHook(new Request(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-twilio-signature": await twilioSignature(token, url, Object.entries(body)) }, body: new URLSearchParams(body).toString() }), env, () => {});
   };
   return { db, env, on, n, app, hook };
@@ -539,8 +539,12 @@ await test("the account's token in Ireland does no more for an app than its own 
   assert.deepEqual(irish(), [], "another company's app");
   // Stopped by us, and Twilio's Ireland doesn't know it yet: no call from there
   w.db.exec(`UPDATE phone_account SET status = 'suspended'`);
-  tw.status = "suspended";
-  await usOnly("a stopped phone", w.app("POST", "/Calls.json", call));
+  tw.log.length = 0;
+  for (const [path, more] of [["/Calls.json", {}], ["/Calls.json", { host: "api.ashburn.us1.twilio.com" }], ["/Messages.json", {}], ["/Anything.json", { sid: id("AC", "b") }]] as const) assert.equal((await w.app("POST", path, call, more)).status, 403, path);
+  assert.deepEqual(tw.log, [], "a stopped phone: nothing reaches Twilio, also while Twilio has it active");
+  // (with another Twilio account of its own an app goes on)
+  await w.app("POST", "/Calls.json", call, { sid: id("AC", "b"), auth: "own:key" });
+  assert.equal(tw.log.length, 1);
   w.db.exec(`UPDATE phone_account SET status = 'active'`);
   tw.status = "active";
   tw.log.length = 0;
@@ -610,26 +614,186 @@ await test("unfinished moves come after the limits: neither our database nor Ire
   assert.deepEqual(tw.log, [], "no time left: the next round");
 });
 
-await test("our secret missing or wrong: a call that starts between ending them and the pause ends too, and the account stays paused", async () => {
-  for (const secret of [undefined, "wrong"]) {
+const paused = (w: any) => q(w.db, "SELECT status FROM phone_account")[0].status;
+const ACCOUNT = `/Accounts/${SUB}.json`;
+/** The 15-minute checks of the next hour or so */
+const ticks = async (w: any, n = 1) => {
+  for (let i = 1; i <= n; i++) await phoneTick(w.env, Date.now() + (w.at = (w.at || 0) + 15) * 60_000);
+};
+const statusSet = () => tw.log.filter((l) => l === `us1 POST api/2010-04-01${ACCOUNT}`).length;
+
+await test("a stop, also with our secret missing or wrong: never made active for it; an app's request is refused from the first moment; calls that start meanwhile end before the pause", async () => {
+  for (const secret of [MAIN.ie, undefined, "wrong"]) {
     const w = await world({ numbers: [DE] });
     w.env.TWILIO_IE1_AUTH_TOKEN = secret;
-    let once = true;
-    tw.onStatus = (s) => {
-      if (s === "suspended" && once) (once = false), tw.ie1.running.push(running("7"));
+    tw.ie1.running = [running("1")];
+    const set: string[] = [];
+    tw.onStatus = (s) => void set.push(s);
+    let app: Promise<Response> | null = null;
+    tw.fail = (r, m, p) => {
+      if (!app && r === "ie1" && m === "POST" && p.includes("/Calls/")) {
+        app = w.app("POST", "/Calls.json", { From: DE, To: CUSTOMER });
+        tw.ie1.running.push(running("7")); // asked for just before
+      }
+      return null;
     };
     assert.equal(await suspendPhone(w.env, "c1", "admin"), true);
-    assert.equal(tw.ie1.running[0].status, "completed", String(secret));
-    assert.equal(tw.status, "suspended");
+    assert.equal((await app!).status, 403);
+    assert.deepEqual([tw.ie1.sent.length, tw.us1.sent.length], [0, 0]);
+    assert.ok(tw.ie1.running.every((c) => c.status === "completed"), String(secret));
+    assert.deepEqual([set, tw.status, paused(w)], [["suspended"], "suspended", "suspended"]);
   }
-  // Twilio doesn't pause it again: not taken for paused, and we hear it
+  // One that starts at the pause itself: ended after it, by our main account
   const w = await world({ numbers: [DE] });
-  delete w.env.TWILIO_IE1_AUTH_TOKEN;
-  let n = 0;
-  tw.fail = (r, m, p) => (r === "us1" && m === "POST" && p.endsWith(`/Accounts/${SUB}.json`) && ++n > 2 ? 500 : null);
-  assert.equal(await suspendPhone(w.env, "c1", "cap"), false);
-  assert.equal(q(w.db, "SELECT status FROM phone_account")[0].status, "active", "the next check does it again");
-  assert.ok(emails.some((e) => /isn't paused again/.test(e.subject)));
+  tw.onStatus = () => tw.ie1.running.push(running("8"));
+  await suspendPhone(w.env, "c1", "admin");
+  assert.equal(tw.ie1.running[0].status, "completed");
+});
+
+await test("Twilio doesn't pause: the apps are refused all the same, each check tries again, and we hear it when that fails too", async () => {
+  const w = await world({ numbers: [DE] });
+  tw.fail = (r, m, p) => (r === "us1" && m === "POST" && p.endsWith(ACCOUNT) ? 500 : null);
+  assert.equal(await suspendPhone(w.env, "c1", "admin"), true);
+  assert.deepEqual([tw.status, paused(w)], ["active", "suspended"]);
+  assert.equal((await w.app("POST", "/Calls.json", { From: DE, To: CUSTOMER })).status, 403);
+  const told = () => emails.filter((e) => /isn't paused at Twilio/.test(e.subject)).length;
+  assert.equal(told(), 0);
+  await ticks(w);
+  assert.deepEqual([tw.status, told()], ["active", 1]);
+  tw.fail = () => null;
+  await ticks(w);
+  assert.equal(tw.status, "suspended");
+  // Agreed: not looked at as changed anymore after one more check, and only read then
+  await ticks(w, 2);
+  const before = statusSet();
+  await ticks(w);
+  assert.deepEqual([statusSet(), q(w.db, "SELECT status_at FROM phone_region")[0].status_at], [before, null]);
+});
+
+/** A paused phone whose number goes back to the US, with something done when
+ *  Twilio has it active */
+const pausedMove = async (numbers: string[], during: (w: any) => unknown = () => {}) => {
+  const w = await world({ numbers });
+  await suspendPhone(w.env, "c1", "admin");
+  let once = true;
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (i: any, init?: any) => {
+    const r = new Request(i, init);
+    const route = r.method === "POST" && r.url.includes("routes.twilio.com");
+    const res = await real(r);
+    if (route && once) (once = false), await during(w);
+    return res;
+  }) as typeof fetch;
+  const back = () => void (globalThis.fetch = real);
+  return { w, back };
+};
+
+await test("a move of a paused phone's number: Twilio's answer to \"active\" lost, or the process stopped half-way: paused again, at the latest by the next check", async () => {
+  // The answer lost: Twilio did it
+  const w = await world({ numbers: [DE] });
+  await suspendPhone(w.env, "c1", "admin");
+  const real = globalThis.fetch;
+  let lost = 0;
+  globalThis.fetch = (async (i: any, init?: any) => {
+    const r = new Request(i, init);
+    const active = r.method === "POST" && r.url.endsWith(ACCOUNT) && (await r.clone().text()).includes("active");
+    const res = await real(r);
+    if (active && !lost++) throw new TypeError("network lost");
+    return res;
+  }) as typeof fetch;
+  try {
+    assert.equal((await setNumberRegion(w.env, "c1", DE, "us1")).ok, false);
+  } finally {
+    globalThis.fetch = real;
+  }
+  assert.deepEqual([lost, tw.status], [1, "suspended"]);
+  // Stopped half-way: Twilio has it active, nothing of ours runs anymore
+  tw.status = "active";
+  tw.ie1.running = [running("1")];
+  await ticks(w);
+  assert.deepEqual([tw.status, tw.ie1.running[0].status, paused(w)], ["suspended", "completed", "suspended"]);
+});
+
+await test("the phone resumed during such a move stays active; Twilio and we apart after it: the check makes it active; a phone that someone paused at Twilio stays so", async () => {
+  const m = await pausedMove([DE], (w) => resumePhone(w.env, "c1"));
+  try {
+    assert.equal((await setNumberRegion(m.w.env, "c1", DE, "us1")).ok, true);
+  } finally {
+    m.back();
+  }
+  assert.deepEqual([tw.status, paused(m.w)], ["active", "active"]);
+  // Resumed at the very moment of the pause, and the process gone
+  const x = await pausedMove([DE]);
+  try {
+    tw.onStatus = (s) => s === "suspended" && x.w.db.exec(`UPDATE phone_account SET status = 'active', suspend_reason = NULL`);
+    tw.fail = (r, meth, p) => (meth !== "POST" && p.endsWith(ACCOUNT) && paused(x.w) === "active" ? 500 : null);
+    await setNumberRegion(x.w.env, "c1", DE, "us1");
+  } finally {
+    x.back();
+  }
+  tw.onStatus = () => {};
+  tw.fail = () => null;
+  tw.status = "suspended";
+  await ticks(x.w);
+  assert.deepEqual([tw.status, paused(x.w)], ["active", "active"]);
+  await ticks(x.w, 2);
+  tw.status = "suspended"; // in the console
+  await ticks(x.w);
+  assert.equal(tw.status, "suspended");
+});
+
+await test("while a paused phone's number moves: its apps' calls and texts are refused in both regions, a call that comes in is hung up, and a call that starts late is ended", async () => {
+  const got: any[] = [];
+  const m = await pausedMove([DE, PLUS1], async (w) => {
+    assert.equal(tw.status, "active");
+    for (const [path, From] of [["/Calls.json", DE], ["/Messages.json", DE], ["/Messages.json", PLUS1]]) got.push((await w.app("POST", path, { From, To: CUSTOMER, Body: "x" })).status);
+    for (const more of [{ CallStatus: "ringing" }, { CallStatus: "in-progress" }, { MessageSid: id("SM", "1") }]) got.push((await (await w.hook(IE, more)).text()).replace(/^<\?xml[^>]*>\s*/, ""));
+  });
+  tw.onStatus = (s) => s === "suspended" && tw.ie1.running.push(running("9"));
+  try {
+    assert.equal((await setNumberRegion(m.w.env, "c1", DE, "us1")).ok, true);
+  } finally {
+    m.back();
+  }
+  assert.deepEqual(got, [403, 403, 403, "<Response><Reject/></Response>", "<Response><Hangup/></Response>", "<Response></Response>"]);
+  assert.deepEqual([tw.us1.sent.length, tw.ie1.sent.length, tw.status, tw.ie1.running[0].status], [0, 0, "suspended", "completed"]);
+});
+
+await test("a paused phone that was never in Ireland isn't made active", async () => {
+  const w = await world({ eu: false, numbers: [DE] });
+  await suspendPhone(w.env, "c1", "admin");
+  tw.log.length = 0;
+  assert.match(((await setNumberRegion(w.env, "c1", DE, "us1")) as any).error, /ever in Ireland/);
+  assert.deepEqual([tw.status, tw.log], ["suspended", []]);
+});
+
+await test("two numbers of one paused phone at once: both move, and the phone is paused after the last", async () => {
+  const w = await world({ numbers: [DE, PLUS1] });
+  await suspendPhone(w.env, "c1", "admin");
+  const r = await Promise.all([setNumberRegion(w.env, "c1", DE, "us1"), setNumberRegion(w.env, "c1", PLUS1, "us1")]);
+  assert.deepEqual(r.map((x) => x.ok), [true, true], JSON.stringify(r));
+  assert.deepEqual([w.n().voice_region, w.n(PLUS1).voice_region, tw.status], [null, null, "suspended"]);
+});
+
+await test("Ireland hangs: a stop asks it for its calls once before the pause and once after, 8 seconds each, not once per credential and list", async () => {
+  const w = await world({ numbers: [DE] });
+  tw.us1.running = [running("1")];
+  const [real, timeout] = [globalThis.fetch, AbortSignal.timeout];
+  let asked = 0;
+  const waits: number[] = [];
+  AbortSignal.timeout = ((ms: number) => (waits.push(ms), timeout.call(AbortSignal, ms))) as typeof timeout;
+  globalThis.fetch = (async (i: any, init?: any) => {
+    if (!String(i?.url ?? i).includes("dublin.ie1")) return real(i, init);
+    asked++;
+    assert.equal(waits.at(-1), 8000);
+    throw new DOMException("timed out", "TimeoutError");
+  }) as typeof fetch;
+  try {
+    assert.equal(await suspendPhone(w.env, "c1", "admin"), true);
+  } finally {
+    [globalThis.fetch, AbortSignal.timeout] = [real, timeout];
+  }
+  assert.deepEqual([asked, tw.status, tw.us1.running[0].status], [2, "suspended", "completed"]);
 });
 
 await test("our secret missing or wrong: nothing goes to Ireland, also not what was on its way; the way back goes on", async () => {

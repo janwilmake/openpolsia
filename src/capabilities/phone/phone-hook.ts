@@ -31,7 +31,7 @@ import { requireDpaStrict } from "../../platform/subprocessors";
 import { outsideEuRefusalStrict } from "../../platform/outside-eu";
 import type { Env } from "../../platform/types";
 import { validAppName } from "../hosting/apps";
-import { phoneAccount, phoneAccountBySid, subAuthToken, capReached, type PhoneAccountRow, type PhoneEnv } from "./phone";
+import { inIreland, phoneAccount, phoneAccountBySid, subAuthToken, capReached, type PhoneAccountRow, type PhoneEnv } from "./phone";
 import { BROWSER_HOOK_APP, browserCall } from "./phone-browser";
 import { signedByAccount } from "./phone-region";
 import { validTwilioRequest } from "./twilio";
@@ -172,6 +172,12 @@ export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p:
   const ai = rest.startsWith(AI_PATH) ? await aiAfter(env, row, phoneApp, rest, form) : null;
   if (ai === false) return new Response("Not found", { status: 404 });
   let out = await deliverPhoneRequest(env, companyId, row.account_sid!, ai || { ...phoneApp, method: request.method, path: "/" + rest, query: q, contentType, body });
+  // Paused, and Twilio has it active for a moment (setNumberRegion, or a pause
+  // under way): the app knows of it, and no call or text comes of it
+  if (row.status === "suspended" && (await inIreland(env as PhoneEnv, row.account_sid))) {
+    if (!form?.get("CallSid") || form.get("MessageSid")) return twiml("");
+    return twiml(form.get("CallStatus") === "ringing" ? "<Reject/>" : "<Hangup/>");
+  }
   // The app gives the call to an AI: the platform opens it, for this call only
   const asked = aiAsked(out);
   if (asked !== null) out = await answerWithAi(env, row, phoneApp, form, out, asked, url.origin);

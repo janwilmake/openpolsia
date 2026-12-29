@@ -6,7 +6,10 @@
 CREATE TABLE IF NOT EXISTS phone_region (
   account_sid TEXT PRIMARY KEY,
   auth_token_sealed TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  -- When we last changed the account's status at Twilio (paused, active):
+  -- looked at again until it is what phone_account says. NULL: it is
+  status_at TEXT
 );
 -- Where each number's calls and texts are handled: NULL (the US) or 'ie1'.
 ALTER TABLE phone_number ADD COLUMN voice_region TEXT;

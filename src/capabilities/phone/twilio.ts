@@ -134,12 +134,12 @@ export async function twilio(creds: TwilioCreds, method: "GET" | "POST" | "DELET
 
 /** Every page of a 2010-04-01 list (next_page_uri) or a v1/v2 list
  *  (meta.next_page_url), up to `max` items. */
-export async function twilioList(creds: TwilioCreds, url: string, key: string, params: Params = {}, max = 1000): Promise<any[]> {
+export async function twilioList(creds: TwilioCreds, url: string, key: string, params: Params = {}, max = 1000, opts: { timeoutMs?: number } = {}): Promise<any[]> {
   const out: any[] = [];
   let next: string | null = url;
   let first = true;
   while (next && out.length < max) {
-    const j: any = await twilio(creds, "GET", next, first ? params : {});
+    const j: any = await twilio(creds, "GET", next, first ? params : {}, opts);
     first = false;
     const items = Array.isArray(j?.[key]) ? j[key] : typeof j?.meta?.key === "string" && Array.isArray(j[j.meta.key]) ? j[j.meta.key] : [];
     out.push(...items);

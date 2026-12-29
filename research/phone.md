@@ -167,7 +167,10 @@ Go back:
 **How the code knows.** Credentials carry their region and `twilio()` picks the host from it (`regionUrl`), so a token and a host can't be mixed. `phone-region.ts` has the credentials: `phone_region` keeps the subaccount's Ireland token, sealed by account SID. A number's own row says where it is: `voice_region`, `text_region` (NULL: the US), `region_due` (a move not finished). The company's region only decides where a *new* number goes.
 
 - **The host needs the edge**: `api.dublin.ie1.twilio.com`. Without "dublin" Twilio uses the US without an error. The token we read must also differ from the US one, or the account isn't used there.
-- **The limits see both regions.** Twilio's list of calls in the US doesn't show Irish ones. `allRunningCalls` (phone.ts) asks every region of the account; ending calls, the cap, the two hours and closing all use it. If Ireland's list can't be read by the account or by our main account, or a call there doesn't end, we get an email. When a phone is paused, Twilio refuses its own token; if our secret is missing or wrong then, the account is made active for seconds to end what began meanwhile, and paused again. Spend itself (usage records) is one figure for both.
+- **The limits see both regions.** Twilio's list of calls in the US doesn't show Irish ones. `allRunningCalls` (phone.ts) asks every region of the account; ending calls, the cap, the two hours and closing all use it. If Ireland's list can't be read by the account or by our main account, or a call there doesn't end, we get an email. An Ireland list that doesn't answer is given up after 8 seconds. Spend itself (usage records) is one figure for both.
+- **A pause** (accounts that are ready in Ireland): Twilio refuses a paused account's own token, so our record goes first. From then on the gateway refuses the apps' requests to Twilio in both regions (`phoneApi`) and the hook hangs up calls that come in, so nothing new begins. Then the running calls are ended until none is found, Twilio is told, and we look once more. `settleStatus` does this, and makes Twilio's status what our record says, reading both again until they agree.
+- **Every 15 minutes** `settlePhones` does the same for each paused account, and for each whose status we were changing (`phone_region.status_at`). It emails us when that fails. Paused by hand in Twilio's console while our record says active: stays paused.
+- **Other accounts** (never in Ireland) are paused as before: Twilio first, then our record, and nothing checks them afterwards.
 - **Signatures**: a region signs with its own token; we take the account's own two. Ireland's token unreadable: 503, so Twilio tries again.
 - **The phone apps need no update.** Their code has `api.twilio.com` in it and a restricted US key. Their requests already pass `AppGateway`; with the company's own phone key, `phoneApi` (phone-ireland.ts) sends them to the region the number is in, with the token the platform holds. A call or recording by its id: first where the numbers are, then the other region, so recordings from before a move can still be deleted. No app gets a key for Ireland, only the paths its own key may use go there, and a stopped phone's never do.
 - **Calls in the browser**: a key and TwiML app of its own per region; the token's header says `twr: ie1`.
@@ -178,7 +181,7 @@ Go back:
 1. `{"number": "+…", "to": "ie1", "check": true}` (with `"texts"` if you choose): changes nothing; where it is, what Twilio says, where the texts would go and why, `problems`.
 2. The same without `check`. In order: the account made ready in Ireland, the number's addresses copied there and read back, our own record, then Twilio's routing, read back. If any step fails the number is put back. If Twilio does half and doesn't undo it, our record says what Twilio says, we get an email, and it is brought back every 15 minutes until it is. One change at a time per number (`region_lock`, 10 minutes at most).
 3. `check` again after 5 minutes and after a real call: `callsSince` says in which region the calls since the move were.
-4. Back: `{"number": "+…", "to": "us1"}`. The US addresses were never removed, so it needs nothing of Ireland: it works without the platform's secret, and for a paused phone (active for less than a minute).
+4. Back: `{"number": "+…", "to": "us1"}`. The US addresses were never removed, so it needs nothing of Ireland: it works without the platform's secret, and for a paused phone. That one is made active at Twilio for the seconds this takes, as Twilio's routing (`routes.twilio.com`) takes only the subaccount's own credentials. Our record stays paused, so its apps and calls are refused meanwhile.
 
 Without the secret, or with a wrong one, nothing goes to Ireland, also not what was on its way; the way back goes on. Unfinished moves run after the limits, and start for at most a minute per round.
 
@@ -215,7 +218,7 @@ Before switching that on: check on the test account that deleting a call leaves 
 7. A call from the browser page, and one that rings it. No CSP errors. Recording links: note the host Twilio gives (`RecordingUrl`); the gateway knows `api.twilio.com`, `api.dublin.ie1.` and `api.ie1.twilio.com`.
 8. A number with no texts to the US so far: a text in and out; one sent right after a move; one to a +1 number (expected: refused).
 9. The +1 number: calls in Ireland, texts still in the US. Delete one call record: the usage stays.
-10. The way back: the number to the US, call again, and only then delete the secret (in that order: without it a stopped phone's calls in Ireland are harder to end). Then the same with the phone paused.
+10. The way back: the number to the US, call again, and only then delete the secret (in that order: without it a stopped phone's calls in Ireland are harder to end). Then the same with the phone paused: it is paused at Twilio again after it, and an app's call during it is refused.
 
 ## One-time setup (ours, not per company)
 

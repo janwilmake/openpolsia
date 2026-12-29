@@ -654,33 +654,38 @@ export async function suspendPhone(env: PhoneEnv, companyId: string, reason: "ca
   const wasEu = row.status === "suspended" && row.suspend_reason === "eu";
   if (row.status === "suspended" && !wasEu && (rank[row.suspend_reason || ""] || 0) >= rank[reason]) return false;
   if (wasEu && reason === "eu") return false;
-  // Calls still running go on after a suspension: end them first (and
-  // once more after, for any that started in between)
-  const creds = await subCreds(env, row);
-  if (creds) await endCalls(env, row);
-  try {
-    await twilio(accountsCreds(env) || main, "POST", `${acct(row.account_sid)}.json`, { Status: "suspended" });
-  } catch (e) {
-    console.error("phone: suspend failed", companyId, String(e).slice(0, 200));
-    return false;
-  }
-  // In Ireland its own token is refused now, and ours may be missing or wrong
-  // there: then it is made active for the seconds its calls are looked at
-  // again, until none is found
-  let left = creds ? await endCalls(env, row) : 0;
-  for (let i = 0; i < 3 && left === null; i++) {
-    const again = await whileActive(env, row, () => endCalls(env, row)).catch(() => undefined);
-    // (not stopped again: ours stays as it was too, so the next check does it all once more)
-    if (again === undefined) return false;
-    if (again === null) break;
-    left = again > 0 ? null : 0;
-  }
   const firstStop = row.status !== "suspended" || wasEu;
-  const at = (await updateAccount(env.DB, row, { status: "suspended", suspend_reason: reason, suspended_at: firstStop ? nowIso(now) : row.suspended_at }, now)) ?? companyId;
-  if (reason === "wallet" || reason === "plan") {
-    await env.DB.prepare(`UPDATE phone_number SET release_after = COALESCE(release_after, ?), updated_at = ? WHERE ${NUMBERS_OF}`)
-      .bind(nowIso(now + PHONE.graceDays * DAY_MS), nowIso(now), row.account_sid)
-      .run();
+  const record = async (): Promise<string> => {
+    const at = (await updateAccount(env.DB, row, { status: "suspended", suspend_reason: reason, suspended_at: firstStop ? nowIso(now) : row.suspended_at }, now)) ?? companyId;
+    if (reason === "wallet" || reason === "plan") {
+      await env.DB.prepare(`UPDATE phone_number SET release_after = COALESCE(release_after, ?), updated_at = ? WHERE ${NUMBERS_OF}`)
+        .bind(nowIso(now + PHONE.graceDays * DAY_MS), nowIso(now), row.account_sid)
+        .run();
+    }
+    return at;
+  };
+  let at: string;
+  if (await inIreland(env, row.account_sid)) {
+    // Our record first: from then on its apps' requests are refused
+    // (phoneApi) and its calls hung up (phone-hook.ts), so nothing new begins
+    // while its calls are ended, and none needs ending once Twilio refuses its
+    // own token. What Twilio doesn't do now, the next check does (settlePhones)
+    at = await record();
+    await settleStatus(env, row, now).catch((e) => console.error("phone: suspend failed", companyId, noNumbers(e)));
+    if (row.status === "suspended") await endCalls(env, row); // paused already: one that came through before
+  } else {
+    // Calls still running go on after a suspension: end them first (and
+    // once more after, for any that started in between)
+    const creds = await subCreds(env, row);
+    if (creds) await endCalls(env, row);
+    try {
+      await twilio(accountsCreds(env) || main, "POST", `${acct(row.account_sid)}.json`, { Status: "suspended" });
+    } catch (e) {
+      console.error("phone: suspend failed", companyId, String(e).slice(0, 200));
+      return false;
+    }
+    if (creds) await endCalls(env, row);
+    at = await record();
   }
   const releaseDay = dayOf(now + PHONE.graceDays * DAY_MS);
   const lines =
@@ -709,31 +714,89 @@ export async function suspendPhone(env: PhoneEnv, companyId: string, reason: "ca
   return true;
 }
 
+/** Ireland hanging must not hold up the other accounts' limits (20 seconds a request) */
+const IE_TIMEOUT_MS = 8_000;
+const patience = (c: TwilioCreds) => (c.region ? { timeoutMs: IE_TIMEOUT_MS } : {});
+
 /** The calls of an account that are ringing or running (every page), in the
  *  region of the credentials. */
 async function runningCalls(creds: TwilioCreds, accountSid: string): Promise<any[]> {
   const out: any[] = [];
   for (const status of ["in-progress", "ringing", "queued"]) {
-    out.push(...(await twilioList(creds, `${acct(accountSid)}/Calls.json`, "calls", { Status: status, PageSize: 1000 }, 5000)));
+    out.push(...(await twilioList(creds, `${acct(accountSid)}/Calls.json`, "calls", { Status: status, PageSize: 1000 }, 5000, patience(creds))));
   }
   return out;
 }
 
-/** A paused account made active at Twilio while fn runs, and paused again.
- *  Throws when Twilio doesn't do either; we are told of the second. */
-export async function whileActive<T>(env: PhoneEnv, row: PhoneAccountRow, fn: () => Promise<T>): Promise<T> {
-  const set = (Status: string) => twilio((accountsCreds(env) || mainCreds(env))!, "POST", `${acct(row.account_sid!)}.json`, { Status });
-  await set("active");
-  try {
-    return await fn();
-  } finally {
-    await set("suspended")
-      .catch(() => set("suspended"))
-      .catch(() => set("suspended"))
-      .catch(async (e) => {
-        await alertOwner(env, `phone_not_paused:${row.company_id}`, "Phone: an account isn't paused again", `<p>Company ${escapeHtml(row.company_id)}: Twilio didn't pause its phone account again. If it should be paused, do it in Twilio's console.</p>`);
-        throw e;
-      });
+// ---------- Paused or active: our record and Twilio's (accounts in Ireland) ----------
+
+/** Can the account have calls in Ireland. Not known: yes */
+export const inIreland = (env: PhoneEnv, accountSid: string | null): Promise<boolean> => irelandCreds(env, accountSid).then((c) => !!c, () => true);
+
+/** Noted before Twilio's status is changed: until it is known to be what our
+ *  record says, the 15-minute check looks at it (settlePhones) */
+export const noteStatus = (env: PhoneEnv, accountSid: string, now: number) =>
+  env.DB.prepare(`UPDATE phone_region SET status_at = ? WHERE account_sid = ?`).bind(nowIso(now), accountSid).run();
+
+/** Twilio's status made what our record says, both read again until they
+ *  agree: so a lost answer, or a pause and a resume at once, end well. Before
+ *  a pause its calls are ended until none is found, and once more after it.
+ *  Throws when they still differ. */
+export async function settleStatus(env: PhoneEnv, row: PhoneAccountRow, now = Date.now()): Promise<void> {
+  const [creds, url] = [(accountsCreds(env) || mainCreds(env))!, `${acct(row.account_sid!)}.json`];
+  let done: string | null = null; // what Twilio took last
+  let why: unknown = null;
+  for (let i = 0; i < 3; i++) {
+    const ours = (await phoneAccountBySid(env.DB, row.account_sid!))?.status;
+    if (ours !== "active" && ours !== "suspended") return;
+    const is = await twilio(creds, "GET", url, {}, { timeoutMs: IE_TIMEOUT_MS }).then((a) => a?.status, () => done);
+    if (is === ours || is === "closed") return;
+    await noteStatus(env, row.account_sid!, now).catch(() => {}); // (a pause doesn't wait for it)
+    if (ours === "suspended") for (let j = 0; j < 3 && (await endCalls(env, row)); j++);
+    try {
+      await twilio(creds, "POST", url, { Status: ours });
+      done = ours;
+    } catch (e) {
+      why = e;
+      done = null;
+    }
+    if (ours === "suspended") await endCalls(env, row);
+  }
+  const last = (await phoneAccountBySid(env.DB, row.account_sid!))?.status;
+  if (done !== last) throw why ?? new Error("Twilio's status isn't what our record says");
+}
+
+/** Every 15 minutes: the paused accounts, and those whose status we were
+ *  changing. Not one changed in the last 3 minutes: a move of a paused
+ *  phone's number may be at work. An active account that someone paused in
+ *  Twilio's console stays paused: we didn't change it. */
+async function settlePhones(env: PhoneEnv, now: number): Promise<void> {
+  const { results } = await env.DB.prepare(
+    `SELECT ${ACCOUNT_COLS} FROM phone_account a JOIN phone_region r ON r.account_sid = a.account_sid
+      WHERE (a.status = 'suspended' OR (a.status = 'active' AND r.status_at IS NOT NULL)) AND (r.status_at IS NULL OR r.status_at <= ?) ORDER BY r.status_at IS NULL, r.status_at LIMIT ?`
+  )
+    .bind(nowIso(now - 3 * 60_000), PHONE.checksPerTick)
+    .all<PhoneAccountRow>()
+    .catch((e) => {
+      // Before migration 0219
+      if (/no such (table|column)/i.test(String((e as Error)?.message ?? e))) return { results: [] as PhoneAccountRow[] };
+      throw e;
+    });
+  const list = results ?? [];
+  for (let i = 0; i < list.length; i += 10) {
+    await Promise.all(
+      list.slice(i, i + 10).map(async (row) => {
+        try {
+          await settleStatus(env, row, now);
+          // (one changed just now is looked at once more, the next time)
+          await env.DB.prepare(`UPDATE phone_region SET status_at = NULL WHERE account_sid = ? AND status_at < ?`).bind(row.account_sid, nowIso(now)).run();
+        } catch (e) {
+          console.error("phone: status not settled", row.company_id, noNumbers(e));
+          const want = row.status === "suspended" ? "paused" : "active";
+          await alertOwner(env, `phone_status:${row.account_sid}`, `Phone: an account isn't ${want} at Twilio`, `<p>Company ${escapeHtml(row.company_id)}: its phone is ${want} in our record, and Twilio doesn't follow (${escapeHtml(noNumbers(e))}). Tried again every 15 minutes; if this goes on, set it in Twilio's console.</p>`);
+        }
+      })
+    );
   }
 }
 
@@ -751,6 +814,8 @@ async function allRunningCalls(env: PhoneEnv, row: PhoneAccountRow): Promise<{ c
           return (await runningCalls(c, row.account_sid!)).map((call) => ({ call, region, who: who.slice(i) }));
         } catch (e) {
           why = noNumbers(e);
+          // It hangs: it would for the next credentials too
+          if (region === "ie1" && e instanceof TwilioError && e.status === 0) break;
         }
       }
       console.error("phone: running calls not seen", row.company_id, region, why);
@@ -775,7 +840,7 @@ export async function endCalls(env: PhoneEnv, row: PhoneAccountRow, only?: (c: a
     let why = "";
     for (const c of who) {
       // (gone or over meanwhile is ended too: 404, 21220)
-      why = await twilio(c, "POST", `${acct(row.account_sid!)}/Calls/${call.sid}.json`, { Status: "completed" }).then(
+      why = await twilio(c, "POST", `${acct(row.account_sid!)}/Calls/${call.sid}.json`, { Status: "completed" }, patience(c)).then(
         () => "",
         (e) => (e instanceof TwilioError && (e.status === 404 || e.code === 21220) ? "" : noNumbers(e))
       );
@@ -842,6 +907,7 @@ export async function closePhone(env: PhoneEnv, companyId: string, why: string, 
     // seconds first. Usage Twilio records after the close is not charged
     // (at most part of a day, within the daily cap)
     if (row.status === "suspended") {
+      if (await inIreland(env, row.account_sid)) await noteStatus(env, row.account_sid, now).catch(() => {});
       await twilio(accountsCreds(env) || main, "POST", `${acct(row.account_sid)}.json`, { Status: "active" }).catch((e) =>
         console.error("phone: not made active to close", companyId, String((e as Error)?.message || e).slice(0, 200))
       );
@@ -1408,7 +1474,9 @@ export async function phoneTick(env: PhoneEnv, now = Date.now()): Promise<void> 
       )
     );
   }
-  // 3. Numbers on their way to another region: last, so nothing here holds up a limit
+  // 3. In Ireland: paused at Twilio what is paused here
+  await settlePhones(env, now).catch((e) => console.error("phone: statuses not settled", noNumbers(e)));
+  // 4. Numbers on their way to another region: last, so nothing here holds up a limit
   await finishNumberRegions(env, now).catch((e) => console.error("phone: unfinished moves not done", noNumbers(e)));
 }
 
