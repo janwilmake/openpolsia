@@ -343,7 +343,6 @@ const busy = () => {
  *  object that called it, in plain text) gets a 503 to try again in a
  *  moment instead: it is no error of the app's. */
 const MOVING_GUARD = "is moving to another company: its data is read-only";
-const MOVING_REFUSED = `This app ${MOVING_GUARD} for a few seconds. Try again in a moment.`;
 function movingWait(res: Response, plain?: boolean): Response | null {
   const exc = res.status === 500 ? res.headers.get(EXC_HEADER) : null;
   if (!exc || !decodeHeaderText(exc).includes(MOVING_GUARD)) return null;
@@ -768,7 +767,7 @@ export class AppHost extends DurableObject<Env> {
     // reads the alarm after it
     if (this.frozenFacet && this.frozen()) {
       this.alarmRefused = true;
-      throw new Error(MOVING_REFUSED);
+      throw new Error(`This app ${MOVING_GUARD}. Try again in a moment.`);
     }
     if (op === "delete") {
       this.restOver();
@@ -793,31 +792,23 @@ export class AppHost extends DurableObject<Env> {
     // Frozen for a move: the alarm runs after it (on the new company's
     // object once the app moved: this one is gone then). Asked again after
     // each wait: a freeze that came meanwhile found nothing running here
-    const later = async () => this.frozen() && (await this.host.storage.setAlarm(this.frozenUntil! + 1000), true);
+    const at = (ms: number) => this.host.storage.setAlarm(ms);
+    const later = async () => this.frozen() && (await at(this.frozenUntil! + 1000), true);
     if (await later()) return;
     const got = await this.control(row.company_id).appHostSpec(row.app, row.env, row.cls, row.name, row.incarnation);
     // The app is gone: the alarm goes with it
     if ("gone" in got || (await later())) return;
     // Turned off, without the plan or still moving here: the alarm comes back later
-    if ("wait" in got) {
-      await this.host.storage.setAlarm(Date.now() + (got.ms ?? HOST_LIMITS.alarmRetryMs));
-      return;
-    }
+    if ("wait" in got) return at(Date.now() + (got.ms ?? HOST_LIMITS.alarmRetryMs));
     const spec = got.spec;
     // Set while it had a saved card: it waits for one (setAlarm is refused without)
-    if (spec.tier !== "paid") {
-      await this.host.storage.setAlarm(Date.now() + HOST_LIMITS.alarmRetryMs);
-      return;
-    }
+    if (spec.tier !== "paid") return at(Date.now() + HOST_LIMITS.alarmRetryMs);
     // Too many of the company's objects busy: the alarm comes back in a
     // minute, or when its turn comes (more of them wait)
     this.leaseRetryMs = 60_000;
     const full = await this.lease(spec, true);
     if (await later()) return;
-    if (full) {
-      await this.host.storage.setAlarm(Date.now() + this.leaseRetryMs);
-      return;
-    }
+    if (full) return at(Date.now() + this.leaseRetryMs);
     // A facet out of subrequests that couldn't restart yet: now, when idle
     if (this.facetSpent && this.active === 0 && !this.moves) this.restartSpent();
     const after = this.begin(spec);
@@ -1025,14 +1016,12 @@ export class AppHost extends DurableObject<Env> {
     const useWorker = busyScript ? busyScript.worker : worker;
     // (or refused an alarm in a freeze that is over; not under other requests)
     const again = this.alarmRefused && !this.frozen() && this.active < 2 && !this.moves;
-    if (this.startedFrom !== null && (again || this.startedFrom !== useId)) {
+    if (again || this.startedFrom !== useId) {
       try {
-        facets.abort("obj", new Error("This app's code or settings changed."));
+        if (this.startedFrom !== null) facets.abort("obj", new Error("This app's code or settings changed."));
       } catch (e) {
         console.error("app host: abort failed", String(e).slice(0, 200));
       }
-    }
-    if (this.startedFrom === null || again || this.startedFrom !== useId) {
       this.frozenFacet = this.frozen();
       this.alarmRefused = false;
     }
