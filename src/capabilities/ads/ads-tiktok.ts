@@ -249,7 +249,7 @@ async function fund(env: AdsEnv, account: AdAccountRow, ext: AdExt): Promise<voi
 
 /** A stop or a pause while the money was on its way: nothing is switched on after it. */
 async function stillOn(env: AdsEnv, account: AdAccountRow, ext: AdExt): Promise<void> {
-  const row = await env.DB.prepare(`SELECT 1 AS x FROM ad_campaign WHERE company_id = ?1 AND network = 'tiktok' AND json_extract(ext, '$.campaign') = ?2 AND live = 1 AND (status = 'launching' OR (status = 'active' AND pause_reason IS NULL))`)
+  const row = await env.DB.prepare(`SELECT 1 AS x FROM ad_campaign WHERE company_id = ?1 AND network = 'tiktok' AND json_extract(ext, '$.campaign') = ?2 AND live = 1 AND status IN ('launching', 'active')`)
     .bind(account.company_id, String(ext.campaign))
     .first();
   if (!row) throw new Error("It was stopped or paused meanwhile, so it stays off.");

@@ -96,7 +96,14 @@ Migration `0090_ads_landing_notice.sql`.
    - It stops a campaign at its cap (6 hours of budget early, because networks report late) or at its end date.
    - It pauses campaigns when the kill switch is on, when `ADS_LIVE` is off, when the wallet goes below zero (after a refund or dispute), or when the network's numbers couldn't be read for 2 hours (nothing else would stop the spend).
    - The kill switch, `ADS_LIVE` off and a closed network pause before the numbers are read, so a failing report keeps nothing running.
-   - A network that refuses to switch a campaign off (`switchOff` in ads.ts, every network): an admin gets an email, at most every 6 hours per campaign; every tick tries again and still reads the spend. A stopped campaign is closed, and its rest given back, only once it is off at the network (a suspended account: after the settle wait; admin `close`: by hand).
+   - **On and off, one rule** (`ads.ts`, `askOn` to `tellStillOn`, every network). The row says what must be true; the ticks make it so.
+     - `active` (or `launching`): it may run. `paused`, `stopped`, `approved`: it must be off. A pause or stop writes that first and calls the network after. A refusal never puts the row back; the answer (`stillOn`) says it may still run and that we keep trying.
+     - `ext.on`: it may be on at the network. Written before a call that switches it on (`ask <time>`), `on <time>` once answered. Only an off that the network confirmed, or its removal there, takes it away; while an on may still be on its way (under 15 minutes, no answer seen) the off is repeated.
+     - Must be off and `ext.on` is there: each tick switches it off, also with the kill switch, and reads its spend. A stopped campaign is closed, and its rest given back, only without a refused off (a suspended account: after the settle wait; admin `close`: by hand). No `ext.on`: the network isn't asked again.
+     - After every on, the row is read again: paused or stopped meanwhile, then off. A stopped campaign never comes back, so money given back can't pay for a resume.
+     - `ext.refused` (the network's words) and `ext.told`: the admins get one email per network with every campaign it didn't switch off, at once for a new one, else every 6 hours.
+     - Known: a resume while an earlier off is still out may end `active` but off at the network. It spends nothing; pause and resume it.
+     - `ext.was`: why a campaign was paused before finish-ad took it, so one cut off goes back to that. Unknown: the founder's pause.
    - Stop and pause win from a resume that is still on its way: they mark the row first, and the resume reads it again after switching on.
    - A company that changed owner: what the old owner paid for stops, and the rest goes back to them (also right away, in the transfer).
 5. Stop: the campaign is switched off at the network. Three days later it is closed: the unused reservation goes back (`ads:release:<id>`) and the campaign is removed at the network. A campaign that never ran closes at once.
