@@ -240,6 +240,8 @@ export interface AdNetwork {
   unavailableFor?(env: AdsEnv, companyId: string): string | null;
   /** Why its campaigns may only be made paused now, whatever ADS_LIVE says (not open yet), or null */
   pausedOnly?(env: AdsEnv): string | null;
+  /** Its ad accounts spend only what we transfer to them first (ad_transfer keeps that and the spend) */
+  prepaid?: true;
   /** What it shows, for the founder (DSA name, what's pending) */
   notes(env: AdsEnv): string[];
   /** The company's account: the existing one, or a new one (a client

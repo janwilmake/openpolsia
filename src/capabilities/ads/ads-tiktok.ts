@@ -26,12 +26,23 @@
 // is transferred to it. fund() is the one place that transfers: only from
 // setStatus(on), which the core calls after every approval and hold, and it
 // checks the switches and the paid, approved row again itself. Once per
-// campaign. What a campaign didn't spend stays in the company's ad account
-// at TikTok (ours): moved back by hand in the Business Center.
+// campaign: its row in ad_transfer (migration 0221), written before the
+// call and kept after a purge. What a campaign didn't spend stays in the
+// company's ad account at TikTok (ours): moved back by hand in the Business
+// Center; GET /admin/api/ads shows how much (transfersView).
+//
+// LOST ANSWERS: campaign/create and adgroup/create get a request_id of ours,
+// the same on a retry (TikTok's SDK has the field; that a repeat makes
+// nothing new is for the live test). bc/advertiser/create and ad/create have
+// none: a lost answer there can leave an unused ad account, or a second
+// disabled ad, at TikTok. Neither spends (an account has only what is
+// transferred to it).
 import type { AdAccountRow, AdExt, AdNetwork, AdsEnv, VideoRules } from "./ad-network";
 import { AdNetworkError, adFetch, adsKilled, adsLive, microsOfAmount, waitProcessed } from "./ad-network";
 import { usdPerUnit } from "./ads-fx";
 import { SITES_DOMAINS } from "../../platform/hosts";
+import { sha256Hex } from "../../platform/encode";
+import { alertOwner } from "../../platform/owner-alert";
 import { open, seal } from "../../platform/secrets";
 
 const API = "https://business-api.tiktok.com/open_api/v1.3";
@@ -54,7 +65,8 @@ const AGES: [number, string][] = [
   [45, "AGE_45_54"],
   [55, "AGE_55_100"]
 ];
-export const TIKTOK_MAX_AGE_MIN = 55;
+/** The youngest ages an ad can start at: any other would run older than approved */
+export const TIKTOK_AGE_MINS = AGES.map(([min]) => min);
 const SPECIAL = { job: "EMPLOYMENT", housing: "HOUSING", credit: "CREDIT" } as const;
 
 /** Is TikTok open to founders (and may its campaigns run)? */
@@ -68,6 +80,9 @@ const idOf = (v: unknown, what: string) => {
 };
 /** Micros as an amount with cents, rounded down (a millionth lost to the fee's division doesn't cost a cent: $55 pays for 50, TikTok's least) */
 const amountOf = (micros: number) => Math.floor((micros + 2) / 10_000) / 100;
+
+/** Our id of one create call, the same on every try: a 64-bit whole number as text (the SDK's type) */
+const requestId = async (what: string, id: string) => String(BigInt(`0x${(await sha256Hex(`${what}:${id}`)).slice(0, 15)}`));
 
 /** TikTok's sign-in page for the admin (state: one use, ads-admin.ts). */
 export function tiktokAuthorizeUrl(env: AdsEnv, redirectUri: string, state: string): string {
@@ -142,61 +157,125 @@ async function locations(env: AdsEnv, acct: string, countries: string[]): Promis
   return ids.map((i) => idOf(i, "location"));
 }
 
-/** The TikTok account linked to this ad account through our Business Center, or null */
-async function linkedAccount(env: AdsEnv, acct: string): Promise<string | null> {
-  const d = await get(env, "identity/get", { advertiser_id: acct, identity_type: "BC_AUTH_TT", identity_authorized_bc_id: bc(env) });
-  const x = (Array.isArray(d.identity_list) ? d.identity_list : []).find((i: any) => i?.identity_id && i.can_push_video !== false && (!i.available_status || i.available_status === "AVAILABLE"));
-  return x ? String(x.identity_id) : null;
+/** The TikTok account linked to this ad account through our Business Center: whose name the ad shows. None yet, or
+ *  more than one (we can't tell which is the company's, so none is chosen): why the ad waits.
+ *  For the live test: that this list holds only what is linked to this ad account, not every account of our Business Center. */
+async function linkedAccount(env: AdsEnv, acct: string): Promise<{ id: string; name: string } | { why: string }> {
+  const d = await get(env, "identity/get", { advertiser_id: acct, identity_type: "BC_AUTH_TT", identity_authorized_bc_id: bc(env), page_size: 100 });
+  const all: any[] = Array.isArray(d.identity_list) ? d.identity_list : [];
+  const usable = all.filter((i) => i?.identity_id && i.can_push_video !== false && (!i.available_status || i.available_status === "AVAILABLE"));
+  if (usable.length > 1 || Number(d.page_info?.total_number) > all.length) return { why: "The ad itself waits: more than one TikTok account is linked to this ad account, so none is chosen; the campaign and ad group are made." };
+  if (!usable.length) return { why: "The ad itself waits for a TikTok account linked to this ad account in our Business Center; the campaign and ad group are made." };
+  return { id: String(usable[0].identity_id), name: String(usable[0].display_name || usable[0].user_name || "").slice(0, 100) || "(no name)" };
 }
+
+/** What founders read when the money on our side is the problem (their campaign's last_error, their AI) */
+const OURS = "TikTok can't start this campaign yet: something on our side has to be settled first. We look at it; nothing is needed from you.";
+const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+/** A money problem of ours: an admin gets the detail (each at most every 6 hours), the founder the neutral text. */
+async function ours(env: AdsEnv, about: string, what: string, detail: string): Promise<Error> {
+  console.error("ads: TikTok money", about, detail.slice(0, 200));
+  await alertOwner(env, `ads_tiktok:${what}:${about}`, "Ads: TikTok's money needs a look", `<p>${esc(about)}: ${esc(detail)}</p>`);
+  return new Error(OURS);
+}
+/** An "asked" row this old is a call that was cut off: its answer is lost too */
+const ASKED_MS = 15 * 60_000;
+const LOST_NEXT =
+  "Look in the Business Center (Finance, transactions) whether it arrived, then settle it: admin transfer-settle {id, moved: true or false}. Until then nothing more is sent to this ad account. Don't just stop the campaign and propose a new one: a new campaign gets its own full transfer, a second one if this one did arrive.";
 
 /**
  * The campaign's money, from our Business Center's prepaid balance to the
  * company's ad account: once per campaign, what its reservation pays for
- * less our fee. Real money, so everything is asked again here, in one
- * claim on its row: switched on by the core (live, launching or active,
- * which it sets only after the approval, identity, sanctions, tier and
- * cleared-funds checks), approved as it is, and reserved from the founder's
- * balance. "asked" is written before the call: when TikTok's answer gets
- * lost, it is never sent a second time.
+ * less our fee. Real money, so everything is asked again here, in the one
+ * statement that writes its ad_transfer row: switched on by the core (live,
+ * launching or active, which it sets only after the approval, identity,
+ * sanctions, tier and cleared-funds checks), approved as it is, and reserved
+ * from the founder's balance. The row (its primary key is the campaign) is
+ * there before the call: two launches at once, or a lost answer, never send
+ * it a second time.
  */
 async function fund(env: AdsEnv, account: AdAccountRow, ext: AdExt): Promise<void> {
   if (!adsLive(env) || adsKilled(env) || !isOpen(env)) throw new Error("TikTok: ads aren't live, so no money moves");
   const campaign = idOf(ext.campaign, "campaign");
-  const mine = `company_id = ?1 AND network = 'tiktok' AND json_extract(ext, '$.campaign') = ?2`;
-  const row = await env.DB.prepare(`SELECT id, reserved_micros, fee_bps, json_extract(ext, '$.funded') AS funded FROM ad_campaign WHERE ${mine}`)
+  const acct = idOf(account.external_id, "ad account");
+  const row = await env.DB.prepare(`SELECT id, reserved_micros, fee_bps FROM ad_campaign WHERE company_id = ?1 AND network = 'tiktok' AND json_extract(ext, '$.campaign') = ?2`)
     .bind(account.company_id, campaign)
-    .first<{ id: string; reserved_micros: number; fee_bps: number; funded: string | null }>();
-  if (row?.funded === "yes") return;
-  if (row?.funded) throw new Error("TikTok: the answer to this campaign's transfer got lost, so it isn't sent again. Look in the Business Center (Finance, transactions), then stop the campaign and propose a new one.");
+    .first<{ id: string; reserved_micros: number; fee_bps: number }>();
   const amount = row ? amountOf(row.reserved_micros / (1 + row.fee_bps / 10_000) / (await usdPerUnit(account.currency))) : 0;
   if (!row || !(amount > 0)) throw new Error("TikTok: nothing is reserved for this campaign, so no money moves");
-  const b = await get(env, "bc/balance/get", { bc_id: bc(env) });
-  if (b.currency && b.currency !== account.currency) throw new Error("TikTok: the ad account has another currency than our Business Center");
-  if (!(Number(b.valid_cash_balance ?? b.cash_balance) >= amount)) throw new Error("TikTok: our Business Center's balance doesn't cover this campaign yet");
-  const claim = await env.DB.prepare(
-    `UPDATE ad_campaign SET ext = json_set(ext, '$.funded', 'asked') WHERE id = ?3 AND ${mine} AND json_extract(ext, '$.funded') IS NULL
-       AND live = 1 AND status IN ('launching', 'active') AND funding = 'balance' AND reserved_micros = ?4
-       AND EXISTS (SELECT 1 FROM ad_balance_ledger l WHERE l.ref = 'reserve:' || ad_campaign.id AND l.amount_micros = -?4)
-       AND EXISTS (SELECT 1 FROM ad_approval p WHERE p.campaign_id = ad_campaign.id AND p.spec_hash = ad_campaign.spec_hash)`
+  const about = `campaign ${row.id}, company ${account.company_id}, ad account ${acct}`;
+  const before = await env.DB.prepare(`SELECT state FROM ad_transfer WHERE campaign_id = ?`).bind(row.id).first<{ state: string }>();
+  if (before?.state === "sent") return;
+  // This campaign's, or another one's on the same ad account, with an answer that got lost
+  const unsettled = await env.DB.prepare(
+    `SELECT campaign_id FROM ad_transfer WHERE network = 'tiktok' AND account_id = ?1 AND (state = 'lost' OR (state = 'asked' AND (campaign_id = ?2 OR updated_at < ?3))) ORDER BY campaign_id = ?2 DESC LIMIT 1`
   )
-    .bind(account.company_id, campaign, row.id, row.reserved_micros)
+    .bind(acct, row.id, new Date(Date.now() - ASKED_MS).toISOString())
+    .first<{ campaign_id: string }>();
+  if (unsettled) throw await ours(env, about, "lost", `the answer to the transfer for campaign ${unsettled.campaign_id} got lost, so nothing is sent again. ${LOST_NEXT}`);
+  const b = await get(env, "bc/balance/get", { bc_id: bc(env) });
+  if (b.currency !== account.currency) throw await ours(env, about, "currency", `the ad account is in ${account.currency}, our Business Center in ${b.currency || "an unknown currency"}: nothing was sent.`);
+  if (!(Number(b.valid_cash_balance ?? b.cash_balance) >= amount)) throw await ours(env, about, "balance", `our Business Center's balance doesn't cover this campaign's ${amount} ${account.currency}: add money there, then launch it again. Nothing was sent.`);
+  const now = new Date().toISOString();
+  const claim = await env.DB.prepare(
+    `INSERT INTO ad_transfer (campaign_id, company_id, network, account_id, currency, amount_micros, state, created_at, updated_at)
+     SELECT a.id, a.company_id, 'tiktok', ?3, ?4, ?5, 'asked', ?6, ?6 FROM ad_campaign a
+      WHERE a.id = ?1 AND a.live = 1 AND a.status IN ('launching', 'active') AND a.funding = 'balance' AND a.reserved_micros = ?2
+        AND EXISTS (SELECT 1 FROM ad_balance_ledger l WHERE l.ref = 'reserve:' || a.id AND l.amount_micros = -?2)
+        AND EXISTS (SELECT 1 FROM ad_approval p WHERE p.campaign_id = a.id AND p.spec_hash = a.spec_hash)
+     ON CONFLICT(campaign_id) DO UPDATE SET account_id = ?3, currency = ?4, amount_micros = ?5, state = 'asked', detail = NULL, updated_at = ?6 WHERE ad_transfer.state = 'refused'`
+  )
+    .bind(row.id, row.reserved_micros, acct, account.currency, Math.round(amount * 1_000_000), now)
     .run();
-  if (!claim.meta?.changes) throw new Error("TikTok: the campaign isn't approved, paid and switched on, so no money moves");
-  const mark = (v: "yes" | null) => env.DB.prepare(v ? `UPDATE ad_campaign SET ext = json_set(ext, '$.funded', 'yes') WHERE id = ?` : `UPDATE ad_campaign SET ext = json_remove(ext, '$.funded') WHERE id = ?`).bind(row.id).run();
+  if (!claim.meta?.changes) throw new Error("TikTok: the campaign isn't approved, paid and switched on (or its transfer is being made), so no money moves");
+  const mark = (state: "sent" | "refused" | "lost", detail: string | null) =>
+    env.DB.prepare(`UPDATE ad_transfer SET state = ?2, detail = ?3, updated_at = ?4 WHERE campaign_id = ?1 AND state = 'asked'`).bind(row.id, state, detail, new Date().toISOString()).run();
   try {
-    await post(env, "bc/transfer", { bc_id: bc(env), advertiser_id: idOf(account.external_id, "ad account"), transfer_type: "RECHARGE", cash_amount: amount, request_id: row.id });
+    await post(env, "bc/transfer", { bc_id: bc(env), advertiser_id: acct, transfer_type: "RECHARGE", cash_amount: amount, request_id: row.id });
   } catch (e) {
+    const words = String((e as Error)?.message || e).slice(0, 300);
     // Refused by TikTok (its 4xxxx codes): nothing moved, a new try may ask again. Anything else may have moved it
-    if (e instanceof AdNetworkError && /^4\d{4}$/.test(e.codes[0] || "")) await mark(null);
-    throw e;
+    const refused = e instanceof AdNetworkError && /^4\d{4}$/.test(e.codes[0] || "");
+    await mark(refused ? "refused" : "lost", words);
+    throw refused
+      ? await ours(env, about, "refused", `TikTok refused the transfer of ${amount} ${account.currency} (${words}). Nothing moved; launch it again once that is settled.`)
+      : await ours(env, about, "lost", `the answer to the transfer of ${amount} ${account.currency} got lost (${words}): it may have arrived. ${LOST_NEXT}`);
   }
-  await mark("yes");
+  await mark("sent", null);
+}
+
+/** An admin looked in the Business Center: a transfer whose answer got lost did arrive (sent: never again) or didn't (refused: the campaign's next launch asks once more). */
+export async function settleTransfer(db: D1Database, campaignId: string, moved: boolean, actor: string): Promise<boolean> {
+  const now = Date.now();
+  const r = await db
+    .prepare(`UPDATE ad_transfer SET state = ?2, detail = ?3, updated_at = ?4 WHERE campaign_id = ?1 AND (state = 'lost' OR (state = 'asked' AND updated_at < ?5))`)
+    .bind(campaignId, moved ? "sent" : "refused", `${moved ? "arrived" : "didn't arrive"}, says ${actor}`.slice(0, 300), new Date(now).toISOString(), new Date(now - ASKED_MS).toISOString())
+    .run();
+  return !!r.meta?.changes;
+}
+
+/** For the admin: per ad account what was transferred, what its campaigns spent and what is left there (in its currency), and the transfers to settle. */
+export async function transfersView(db: D1Database) {
+  const usd = (n: unknown) => Math.round((Number(n) || 0) / 10_000) / 100;
+  const { results: sums } = await db
+    .prepare(
+      `SELECT company_id, network, account_id, currency, SUM(CASE WHEN state = 'sent' THEN amount_micros ELSE 0 END) AS sent, SUM(CASE WHEN state IN ('asked', 'lost') THEN amount_micros ELSE 0 END) AS unsure, SUM(spent_micros) AS spent
+         FROM ad_transfer GROUP BY company_id, network, account_id, currency ORDER BY MAX(updated_at) DESC LIMIT 200`
+    )
+    .all<Record<string, any>>();
+  const { results: open } = await db.prepare(`SELECT campaign_id, company_id, state, amount_micros, currency, detail, updated_at FROM ad_transfer WHERE state != 'sent' ORDER BY updated_at DESC LIMIT 100`).all<Record<string, any>>();
+  return {
+    // left: what our records say. Money moved back by hand in the Business Center isn't in it
+    perCompany: (sums ?? []).map((r) => ({ company: r.company_id, network: r.network, account: r.account_id, currency: r.currency, transferred: usd(r.sent), spent: usd(r.spent), left: usd(r.sent - r.spent), maybeTransferred: usd(r.unsure) })),
+    notSent: (open ?? []).map((r) => ({ campaign: r.campaign_id, company: r.company_id, state: r.state === "lost" ? "answer lost" : r.state, amount: usd(r.amount_micros), currency: r.currency, detail: r.detail, at: r.updated_at }))
+  };
 }
 
 export const tiktokAds: AdNetwork = {
   id: "tiktok",
   label: "TikTok",
   video: TIKTOK_VIDEO,
+  prepaid: true,
   unavailable(env) {
     if (!isOpen(env) && !env.adsAdmin) return PENDING;
     if (!env.TIKTOK_ADS_APP_ID || !env.TIKTOK_ADS_APP_SECRET || !bc(env) || !(Number(env.TIKTOK_ADS_INDUSTRY_ID) > 0)) return "not set up yet (TikTok keys pending).";
@@ -214,7 +293,7 @@ export const tiktokAds: AdNetwork = {
     if (NEEDS_PAPERS.includes(company.country)) throw new Error(`TikTok wants the business's registration papers for an ad account from ${company.country}: not possible from here yet.`);
     // The account's currency has to be our Business Center's
     const currency = String((await get(env, "bc/balance/get", { bc_id: bc(env) })).currency || "");
-    if (!/^[A-Z]{3}$/.test(currency)) throw new Error("TikTok: our Business Center's currency couldn't be read");
+    if (!/^[A-Z]{3}$/.test(currency)) throw await ours(env, `company ${company.id}`, "currency", "our Business Center's currency couldn't be read, so no ad account was made.");
     const d = await post(env, "bc/advertiser/create", {
       bc_id: bc(env),
       advertiser_info: { name: `${company.advertiser.slice(0, 60)} (fk:${company.slug})`.slice(0, 100), currency, timezone: "Europe/Amsterdam", type: "AUCTION" },
@@ -230,7 +309,7 @@ export const tiktokAds: AdNetwork = {
     const name = `${c.name} ${c.id}`;
     const total = amountOf(c.totalBudgetMicros);
     const daily = amountOf(c.dailyBudgetMicros);
-    if (daily < TIKTOK_MIN.daily || total < TIKTOK_MIN.total) throw new Error(`TikTok takes at least ${TIKTOK_MIN.daily} ${account.currency} a day and ${TIKTOK_MIN.total} ${account.currency} in total for a campaign: raise its budgets.`);
+    if (!ext.adgroup && (daily < TIKTOK_MIN.daily || total < TIKTOK_MIN.total)) throw new Error(`TikTok takes at least ${TIKTOK_MIN.daily} ${account.currency} a day and ${TIKTOK_MIN.total} ${account.currency} in total for a campaign: raise its budgets.`);
     const vid = c.spec.videos?.[0];
     if (!vid) throw new Error("TikTok: the campaign has no video");
     if (!ext.campaign) {
@@ -241,7 +320,8 @@ export const tiktokAds: AdNetwork = {
         budget_mode: "BUDGET_MODE_TOTAL",
         budget: total,
         ...(c.spec.category ? { special_industries: [SPECIAL[c.spec.category]] } : {}),
-        operation_status: "DISABLE"
+        operation_status: "DISABLE",
+        request_id: await requestId("campaign", c.id)
       });
       ext = { ...ext, campaign: idOf(d.campaign_id, "campaign") };
       await save(ext);
@@ -258,7 +338,7 @@ export const tiktokAds: AdNetwork = {
         placement_type: "PLACEMENT_TYPE_NORMAL",
         placements: PLACEMENTS,
         location_ids: await locations(env, acct, c.spec.countries),
-        // Only groups wholly at or above the youngest age
+        // The groups from the youngest age (one of TIKTOK_AGE_MINS, checked at the draft)
         age_groups: AGES.filter(([min]) => min >= c.spec.ageMin).map(([, g]) => g),
         budget_mode: "BUDGET_MODE_DAY",
         budget: daily,
@@ -269,14 +349,18 @@ export const tiktokAds: AdNetwork = {
         billing_event: "CPC",
         bid_type: "BID_TYPE_NO_BID",
         pacing: "PACING_MODE_SMOOTH",
-        operation_status: "DISABLE"
+        operation_status: "DISABLE",
+        request_id: await requestId("adgroup", c.id)
       });
       ext = { ...ext, adgroup: idOf(d.adgroup_id, "ad group") };
       await save(ext);
     }
     if (ext.ad) return { ext, notes: [] };
     const identity = await linkedAccount(env, acct);
-    if (!identity) return { ext, notes: ["The ad itself waits for a TikTok account linked to this ad account in our Business Center; the campaign and ad group are made."] };
+    if ("why" in identity) return { ext, notes: [identity.why] };
+    // Shown to the admin (GET /admin/api/ads: showsAs)
+    ext = { ...ext, identity: identity.id, identityName: identity.name };
+    await save(ext);
     if (!ext.video) {
       // TikTok fetches the approved file by our signed link
       const v = await video(vid);
@@ -309,7 +393,7 @@ export const tiktokAds: AdNetwork = {
           video_id: ext.video,
           image_ids: [ext.cover],
           identity_type: "BC_AUTH_TT",
-          identity_id: identity,
+          identity_id: identity.id,
           identity_authorized_bc_id: bc(env),
           // Only as an ad, never a post on the TikTok account's profile
           dark_post_status: "ON",

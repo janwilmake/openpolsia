@@ -49,12 +49,12 @@ import { balanceCleared, balanceOf, adProfile, payCampaign, releaseToBalance, re
 import { ADS, ADS_FEE_BPS, ADS_PAYOR, ADS_SELLER, AD_NETWORKS, AD_NETWORK_LABEL, AD_OVERSPEND_X, AD_STRIKES, AD_STRIKE_DAYS, type AdNetworkId } from "./ads-const";
 import { banPerson, bannedReason, founderStanding, holdOf, linkedUsers, placeHold, recordKey, recordStrike, standingView, strikesSince } from "./ads-risk";
 import { alertOwner } from "../../platform/owner-alert";
-import type { AdAccountRow, AdExt, AdImage, AdImageRef, AdNetwork, AdSpec, AdStats, AdsEnv, AdVideo, AdVideoRef } from "./ad-network";
+import type { AdAccountRow, AdCampaignInput, AdExt, AdImage, AdImageRef, AdNetwork, AdSpec, AdStats, AdsEnv, AdVideo, AdVideoRef } from "./ad-network";
 import { AdNotReady, AdRefused, adsKilled, adsLive, imageShape, imageSize, metaVariations, sharedAccountFor } from "./ad-network";
 import { googleAds } from "./ads-google";
 import { metaAds } from "./ads-meta";
 import { snapAds } from "./ads-snap";
-import { tiktokAds, TIKTOK_MAX_AGE_MIN, TIKTOK_MIN } from "./ads-tiktok";
+import { tiktokAds, TIKTOK_AGE_MINS, TIKTOK_MIN } from "./ads-tiktok";
 import { approvalFor, sendApprovalEmail, GOOGLE_THIRD_PARTY_GUIDE } from "./ads-approval";
 import { campaignsForKeys, NOTICE, noticeHostOf, noticeHostsOf, noticeKeys, siteKeyOfUrl, tellNotice, type NoticeRow, type SiteKeyCache } from "./ads-notice";
 import { checkLanding, landingOf, landingsDue } from "./ads-landing";
@@ -210,6 +210,7 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 const PAUSE_TEXT: Record<string, string> = {
   founder: "paused by the founder",
   waiting: "made at the network and paused: ads go live once we enable them; then resume it",
+  finishing: "its ad is being made at the network",
   cap: "its total cap was reached",
   wallet: "what was set aside for the company's ads went below zero: write to support",
   frozen: "the company's ads are frozen while a check runs",
@@ -391,7 +392,7 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
   const cat = String(pick(input.category, prev?.category) || "");
   const category = ["job", "housing", "credit"].includes(cat) ? (cat as "job" | "housing" | "credit") : undefined;
   const ageMin = category ? 18 : Math.max(18, Math.min(65, Math.floor(Number(pick(input.ageMin, prev?.ageMin ?? 18)) || 18)));
-  if (network === "tiktok" && ageMin > TIKTOK_MAX_AGE_MIN) return { ok: false, error: `ageMin: at most ${TIKTOK_MAX_AGE_MIN} on TikTok (its oldest age group).` };
+  if (network === "tiktok" && !TIKTOK_AGE_MINS.includes(ageMin)) return { ok: false, error: `ageMin: ${TIKTOK_AGE_MINS.join(", ")} on TikTok (its age groups), not ${ageMin}.` };
   // The network's AI picks the audience (Google Performance Max, Meta Advantage+): the default for small budgets
   let automated: boolean | undefined;
   if (network === "google" || network === "meta") {
@@ -400,10 +401,10 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
     if (automated && network === "meta" && ageMin > ADVANTAGE_MAX_AGE_MIN) return { ok: false, error: `ageMin: Meta's Advantage+ audience keeps a youngest age of ${ADVANTAGE_MAX_AGE_MIN} at most; for an older audience, automated: false.` };
   }
   const pmax = network === "google" && automated === true;
-  // Videos, instead of images: Meta and Snapchat. Images given drop the videos drafted before, and the other way round
+  // Videos, instead of images: Meta, Snapchat and TikTok. Images given drop the videos drafted before, and the other way round
   const imagesGiven = input.image !== undefined || input.images !== undefined;
   const videoPaths = [...new Set(input.videos !== undefined ? lines(input.videos, 10, 300) : imagesGiven ? [] : (prev?.videos || []).map((v) => v.path))];
-  if (videoPaths.length && !TEXT_RULES[network].videos[1]) return { ok: false, error: `videos: Meta and Snapchat only; ${AD_NETWORK_LABEL[network]} takes ${network === "google" ? "images (Performance Max) or keywords (Search)" : network === "microsoft" ? "keywords" : "no video from here yet"}.` };
+  if (videoPaths.length && !TEXT_RULES[network].videos[1]) return { ok: false, error: `videos: ${NETWORKS.tiktok.unavailable(env) ? "Meta and Snapchat" : "Meta, Snapchat and TikTok"} only; ${AD_NETWORK_LABEL[network]} takes ${network === "google" ? "images (Performance Max) or keywords (Search)" : network === "microsoft" ? "keywords" : "no video from here yet"}.` };
   if (pmax && !input.image && !(Array.isArray(input.images) && input.images.length) && !prev?.images?.length) {
     return { ok: false, error: `Google Performance Max (the default up to $${ADS.automatedMaxDailyUsd} a day: Google's AI picks who sees it) needs images: a landscape (1.91:1, 1200x628) and a square (1:1, 1200x1200), a square logo, and 1 to 5 long headlines (90 characters). Or automated: false for a Search campaign on keywords, no images.` };
   }
@@ -753,28 +754,19 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
     const spec = specOf(row);
     const identity = await getIdentity(db, companyId);
     const account = await ensureAccount(env, net, company, spec.advertiser, String(identity?.country || spec.countries[0]), now);
-    let ext: AdExt = { ...extOf(row), account: account.external_id };
+    // As saved by now: another launch may have gone further between the first read and this one's claim
+    const claimed = (await getCampaign(db, companyId, id)) || row;
+    let ext: AdExt = { ...extOf(claimed), account: account.external_id };
     const save = async (next: AdExt) => {
       ext = { ...next, account: account.external_id };
       await setRow(db, id, { ext: JSON.stringify(ext) }, ["launching"]);
     };
-    const feeMul = 1 + row.fee_bps / 10_000;
     // In the account's currency (ads-fx.ts: the ECB's rate of the day)
     const rate = await usdPerUnit(account.currency);
     const made = await net.create(
       env,
       account,
-      {
-        id,
-        name: row.name,
-        companySlug: company.slug,
-        spec,
-        dailyBudgetMicros: Math.floor((row.daily_budget_cents * CENT_MICROS) / rate),
-        // The network's own lifetime cap where it has one: what the reservation pays for, less our fee
-        totalBudgetMicros: Math.floor(total / feeMul / rate),
-        startDate: row.start_date,
-        endDate: row.end_date
-      },
+      campaignInput(row, company.slug, rate),
       ext,
       save,
       (ref?: AdImageRef) => approvedImage(env, companyId, ref || spec.images?.[0]),
@@ -796,7 +788,7 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
       if (!(await setRow(db, id, { live: 1 }, ["launching"], now))) throw new Error("The launch took too long and was set back: launch it again.");
       await net.setStatus(env, account, ext, true);
     }
-    await setRow(db, id, { status: goLive ? "active" : "paused", pause_reason: goLive ? null : mayRun && later && ext.ad ? "start" : "waiting", live: goLive || row.live ? 1 : 0, launched_at: nowIso(now), last_error: notes || null }, ["launching"], now);
+    await setRow(db, id, { status: goLive ? "active" : "paused", pause_reason: goLive ? null : mayRun && later && ext.ad ? "start" : "waiting", live: goLive || claimed.live ? 1 : 0, launched_at: nowIso(now), last_error: notes || null }, ["launching"], now);
     return { ok: true, row: (await getCampaign(db, companyId, id))! };
   } catch (e) {
     if (e instanceof AdNotReady) {
@@ -855,6 +847,76 @@ async function endForVideo(env: AdsEnv, row: CampaignRow, why: string, now: numb
   ]).catch(() => {});
 }
 
+const FINISH_MS = 15 * 60_000;
+/** A TikTok campaign made without its ad (no TikTok account was linked to its ad account yet: that takes the ad
+ *  account, which its launch makes): the ad made now, as approved, switched off; the campaign stays paused and is
+ *  resumed as any other. Admin finish-ad. Its pause_reason "finishing" is the claim: one at a time. */
+export async function finishAd(env: AdsEnv, companyId: string, id: string, now = Date.now()): Promise<{ ok: true; row: CampaignRow } | { ok: false; error: string; waiting?: true }> {
+  const db = env.DB;
+  const row = await getCampaign(db, companyId, id);
+  if (!row) return { ok: false, error: "No such campaign of this company." };
+  const net = NETWORKS[row.network];
+  if (row.network !== "tiktok") return { ok: false, error: "Only for a TikTok campaign." };
+  if (row.status !== "paused" || !["waiting", "founder", "admin", "finishing"].includes(row.pause_reason || "")) return { ok: false, error: `It is ${row.status}${row.pause_reason ? ` (${row.pause_reason})` : ""}: only a paused campaign that waits for its ad is finished.` };
+  if (extOf(row).ad || !extOf(row).campaign) return { ok: false, error: extOf(row).ad ? "Its ad is made already." : "It isn't made at the network." };
+  if (adsKilled(env)) return { ok: false, error: "Ads are switched off platform-wide for now." };
+  const why = (await adsDpa(env, companyId, row.network)) || net.unavailable(env);
+  if (why) return { ok: false, error: why };
+  const company = await db.prepare(`SELECT slug, user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ slug: string; user_id: string }>();
+  if (!company || company.user_id !== row.user_id) return { ok: false, error: "The company changed owner since it was approved: stop it." };
+  const prof = await adProfile(db, companyId);
+  if (prof?.ended_at || prof?.frozen_at) return { ok: false, error: "The ads service of this company has ended or is frozen." };
+  const st = await founderStanding(env, company.user_id, now);
+  if (st.tier === 0) return { ok: false, error: st.why || "Ads aren't possible for this account now." };
+  if (row.end_date && row.end_date < dayOf(now)) return { ok: false, error: "Its end date passed; stop it." };
+  // The approval is for this very version (a paused campaign can't be edited; its video's bytes are checked again below)
+  if (!(await db.prepare(`SELECT 1 AS x FROM ad_approval WHERE campaign_id = ? AND spec_hash = ? AND company_id = ? AND user_id = ?`).bind(id, row.spec_hash, companyId, company.user_id).first())) return { ok: false, error: "No approval of the owner for this version of it." };
+  const account = await accountOf(db, row);
+  if (!account) return { ok: false, error: "No account at the network for this company." };
+  const back = row.pause_reason === "finishing" ? "waiting" : row.pause_reason;
+  const claim = await db.prepare(`UPDATE ad_campaign SET pause_reason = 'finishing', updated_at = ?2 WHERE id = ?1 AND status = 'paused' AND pause_reason = ?3 AND (?3 != 'finishing' OR updated_at < ?4)`).bind(id, nowIso(now), row.pause_reason, nowIso(now - FINISH_MS)).run();
+  if (!claim.meta?.changes) return { ok: false, error: "Its ad is being made already, or it changed just now: read it again." };
+  const mine = (sets: string, ...values: unknown[]) => db.prepare(`UPDATE ad_campaign SET ${sets}, updated_at = ?2 WHERE id = ?1 AND status = 'paused' AND pause_reason = 'finishing'`).bind(id, nowIso(), ...values).run();
+  try {
+    // As saved now: another finish may have ended between the read and the claim
+    const fresh = (await getCampaign(db, companyId, id))!;
+    if (extOf(fresh).ad) return { ok: false, error: "Its ad is made already." };
+    const save = async (ext: AdExt) => {
+      if (!(await mine("ext = ?3", JSON.stringify({ ...ext, account: account.external_id }))).meta?.changes) throw new Error("It was stopped or changed meanwhile: read it again.");
+    };
+    const made = await net.create(
+      env,
+      account,
+      campaignInput(fresh, company.slug, await usdPerUnit(account.currency)),
+      { ...extOf(fresh), account: account.external_id },
+      save,
+      (ref?: AdImageRef) => approvedImage(env, companyId, ref || specOf(fresh).images?.[0]),
+      (ref: AdVideoRef) => approvedVideo(env, companyId, ref)
+    );
+    await mine("last_error = ?3", made.notes.join(" ") || null);
+    if (!made.ext.ad) return { ok: false, error: made.notes.join(" ") || "Its ad isn't made yet." };
+  } catch (e) {
+    if (e instanceof AdNotReady) return { ok: false, waiting: true, error: `${e.message} Run finish-ad again in a few minutes: it goes on where it stopped.` };
+    return { ok: false, error: String((e as Error)?.message || e).slice(0, 500) };
+  } finally {
+    await mine("pause_reason = ?3", back);
+  }
+  return { ok: true, row: (await getCampaign(db, companyId, id))! };
+}
+
+/** A campaign as the networks make it: its budgets in the account's currency (rate: dollars per unit), the total what
+ *  the reservation pays for, less our fee (the network's own lifetime cap where it has one). */
+const campaignInput = (row: CampaignRow, companySlug: string, rate: number): AdCampaignInput => ({
+  id: row.id,
+  name: row.name,
+  companySlug,
+  spec: specOf(row),
+  dailyBudgetMicros: Math.floor((row.daily_budget_cents * CENT_MICROS) / rate),
+  totalBudgetMicros: Math.floor((row.total_cap_cents * CENT_MICROS) / (1 + row.fee_bps / 10_000) / rate),
+  startDate: row.start_date,
+  endDate: row.end_date
+});
+
 /** The network checks a campaign as it would be made, spending nothing
  *  (Google's validateOnly, after Performance Max's text assets are made;
  *  admin "validate"): null when it would be
@@ -870,7 +932,7 @@ export async function validateCampaign(env: AdsEnv, row: CampaignRow): Promise<{
   const why = await net.validate(
     env,
     account,
-    { id: row.id, name: row.name, companySlug: company.slug, spec: specOf(row), dailyBudgetMicros: Math.floor((row.daily_budget_cents * CENT_MICROS) / rate), totalBudgetMicros: Math.floor((row.total_cap_cents * CENT_MICROS) / (1 + row.fee_bps / 10_000) / rate), startDate: row.start_date, endDate: row.end_date },
+    campaignInput(row, company.slug, rate),
     (ref) => approvedImage(env, row.company_id, ref || specOf(row).images?.[0])
   );
   return why ? { ok: false, error: why } : { ok: true };
@@ -1045,6 +1107,8 @@ async function syncNumbers(env: AdsEnv, row: CampaignRow, account: AdAccountRow,
   )
     .bind(Math.max(s.spendMicros, row.spent_micros), charged, overage, s.impressions, s.clicks, s.conversions, nowIso(now), nowIso(now), today, dayStart, nowIso(now), row.id)
     .run();
+  // Beside what was transferred to its ad account, in that account's currency
+  if (NETWORKS[row.network].prepaid) await env.DB.prepare(`UPDATE ad_transfer SET spent_micros = MAX(spent_micros, ?) WHERE campaign_id = ?`).bind(raw.spendMicros, row.id).run();
   if (overage > 0 && row.overage_micros === 0) console.error("ads: network spent past the reservation", row.id, overage);
   return s;
 }
@@ -1095,6 +1159,8 @@ export async function checkCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
   }
   if (adsKilled(env)) return void (await pauseCampaign(env, r, "kill", now));
   if (!adsLive(env)) return void (await pauseCampaign(env, r, "waiting", now));
+  // Closed again (TIKTOK_ADS_OPEN unset): what runs there stops too
+  if (NETWORKS[r.network].pausedOnly?.(env)) return void (await pauseCampaign(env, r, "waiting", now));
   // Pricing v3 (billing-cycle.ts): a declined card or the monthly spending limit reached stops ads at once
   if (person && (await billingState(env as Parameters<typeof billingState>[0], person, now))?.adsStop) return void (await pauseCampaign(env, r, "billing", now));
   if (gross(r, r.spent_micros) >= capLine(r)) {
@@ -1355,7 +1421,9 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
       if (await setRow(env.DB, row.id, { ext: JSON.stringify(rest) }, ["approved"], now)) await endForVideo(env, (await getCampaign(env.DB, row.company_id, row.id))!, why, now);
       continue;
     }
-    await launchCampaign(launchEnv, row.company_id, row.id, now).catch((e) => console.error("ads: video launch not continued", row.id, String((e as Error)?.message || e).slice(0, 200)));
+    // On a network not open yet only an admin starts a launch (the paused test): it goes on as theirs, and stays paused (pausedOnly)
+    const as: AdsEnv = NETWORKS[row.network].pausedOnly?.(env) ? { ...launchEnv, adsAdmin: true } : launchEnv;
+    await launchCampaign(as, row.company_id, row.id, now).catch((e) => console.error("ads: video launch not continued", row.id, String((e as Error)?.message || e).slice(0, 200)));
   }
   // Landing pages (read hourly; a few per tick, the longest unread first: they render in-process)
   await landingTick(env, now).catch((e) => console.error("ads: landing pages not read", String((e as Error)?.message || e).slice(0, 200)));

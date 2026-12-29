@@ -6,6 +6,8 @@
 //   POST /admin/api/ads/campaign            {action, ...}: draft {company, input}; approve,
 //        launch, validate (Google's validateOnly: the network checks it, nothing made but Performance Max's text assets), pause, resume, stop,
 //        read (the network's numbers, nothing saved), sync, close,
+//        finish-ad {id} (TikTok: the ad of a paused campaign that was made before a TikTok account was linked; stays paused);
+//        transfer-settle {id, moved: true|false} (a transfer to TikTok whose answer got lost: did it arrive?);
 //        purge {id}; forget-account {company, network}; suspended {company, network, reason};
 //        end-service {company, reason: stopped|error} (campaigns stop, what they didn't use goes back to the founder's balance);
 //        probe (Microsoft: the signed-in user, its roles and accounts);
@@ -37,6 +39,7 @@ import {
   checkCampaign,
   closeCampaign,
   draftCampaign,
+  finishAd,
   getCampaign,
   launchCampaign,
   validateCampaign,
@@ -56,7 +59,7 @@ import { banPerson, bannedReason, founderStanding, holdOf, linkedUsers } from ".
 import { snapAuthorizeUrl, snapExchangeCode } from "./ads-snap";
 import { googleAccountCheck } from "./ads-google";
 import { msAuthorizeUrl, msExchangeCode, msProbe } from "./ads-microsoft";
-import { tiktokAuthorizeUrl, tiktokExchangeCode } from "./ads-tiktok";
+import { settleTransfer, tiktokAuthorizeUrl, tiktokExchangeCode, transfersView } from "./ads-tiktok";
 import { bvStripe, closeMonth } from "./ads-balance";
 import { loadSanctionLists, loadSanctionText, ofacState, redactKyc, screenAll } from "./ads-kyc";
 
@@ -77,6 +80,12 @@ const STATE_MS = 10 * 60_000;
  *  the Worker's 128 MB. */
 const UPLOAD_MAX = 34_000_000;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+
+/** With whose name its ad shows (TikTok: the linked account chosen for it) */
+const adminView = (r: CampaignRow) => {
+  const name = JSON.parse(r.ext || "{}").identityName;
+  return { ...campaignView(r), ...(name ? { showsAs: String(name) } : {}) };
+};
 
 export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor: { userId: string; label: string }): Promise<Response | null> {
   const path = url.pathname;
@@ -106,7 +115,9 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       landingsChanged: (await env.DB.prepare(`SELECT campaign_id, url, last_why, changed_at FROM ad_landing WHERE status = 'changed' LIMIT 50`).all()).results,
       holds: (await env.DB.prepare(`SELECT user_id, reason, created_at FROM ad_hold WHERE cleared_at IS NULL ORDER BY created_at DESC LIMIT 50`).all()).results,
       bans: (await env.DB.prepare(`SELECT user_id, reason, actor, created_at FROM ad_ban WHERE lifted_at IS NULL ORDER BY id DESC LIMIT 50`).all()).results,
-      campaigns: (results ?? []).map((r) => ({ company: r.company_id, ...campaignView(r), ext: JSON.parse(r.ext || "{}"), reservedMicros: r.reserved_micros, chargedMicros: r.charged_micros, spentMicros: r.spent_micros, overageMicros: r.overage_micros })),
+      // Money moved to prepaid ad accounts (TikTok), less what was spent there; null: not read (migration 0221 not applied)
+      transfers: await transfersView(env.DB).catch(() => null),
+      campaigns: (results ?? []).map((r) => ({ company: r.company_id, ...adminView(r), ext: JSON.parse(r.ext || "{}"), reservedMicros: r.reserved_micros, chargedMicros: r.charged_micros, spentMicros: r.spent_micros, overageMicros: r.overage_micros })),
       accounts
     });
   }
@@ -298,6 +309,12 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       const out = await draftCampaign(e, company, b.input && typeof b.input === "object" ? b.input : {});
       return out.ok ? json({ campaign: campaignView(out.row) }) : json({ error: out.error }, 400);
     }
+    if (action === "transfer-settle") {
+      // Also for a campaign purged since
+      if (typeof b.moved !== "boolean") return json({ error: "id and moved: true (it arrived) or false (it didn't: the campaign's next launch sends it once more)" }, 400);
+      const done = await settleTransfer(env.DB, String(b.id || ""), b.moved, actor.label);
+      return done ? json({ settled: b.moved ? "sent" : "refused" }) : json({ error: "No transfer of this campaign waits for an answer" }, 400);
+    }
     const row = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE id = ?`).bind(String(b.id || "")).first<CampaignRow>();
     if (!row) return json({ error: "No such campaign" }, 404);
     try {
@@ -311,7 +328,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
           .bind(row.id, row.spec_hash, row.company_id, actor.userId, JSON.stringify(["admin test on our own company"]), new Date().toISOString(), new Date().toISOString())
           .run();
         const out = await launchCampaign(e, row.company_id, row.id);
-        return json(out.ok ? { campaign: campaignView(out.row) } : { error: out.error }, out.ok ? 200 : 400);
+        return json(out.ok ? { campaign: adminView(out.row) } : { error: out.error }, out.ok ? 200 : 400);
       }
       if (action === "validate") {
         // The network checks it as it would be made (Google's validateOnly): nothing spent; only Performance Max's text assets are made
@@ -320,7 +337,11 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       }
       if (action === "launch") {
         const out = await launchCampaign(e, row.company_id, row.id);
-        return json(out.ok ? { campaign: campaignView(out.row) } : { error: out.error }, out.ok ? 200 : 400);
+        return json(out.ok ? { campaign: adminView(out.row) } : { error: out.error }, out.ok ? 200 : 400);
+      }
+      if (action === "finish-ad") {
+        const out = await finishAd(e, row.company_id, row.id);
+        return json(out.ok ? { campaign: adminView(out.row) } : { error: out.error }, out.ok ? 200 : 400);
       }
       if (action === "pause" || action === "resume" || action === "stop") {
         const out = action === "pause" ? await pauseCampaign(e, row, "admin") : action === "resume" ? await resumeCampaign(e, row, Date.now(), "admin") : await stopCampaign(e, row, "admin");
@@ -339,7 +360,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
         if (row.status !== "closed") return json({ error: "Only a closed campaign is purged" }, 400);
         const r = await env.DB.prepare(`DELETE FROM ad_campaign WHERE id = ? AND status = 'closed'`).bind(row.id).run();
         return json({ purged: r.meta?.changes || 0 });
-      } else return json({ error: "action: draft, approve, launch, validate, pause, resume, stop, read, sync, close, purge, forget-account, suspended" }, 400);
+      } else return json({ error: "action: draft, approve, launch, finish-ad, transfer-settle, validate, pause, resume, stop, read, sync, close, purge, forget-account, suspended" }, 400);
     } catch (err) {
       return json({ error: String((err as Error)?.message || err).slice(0, 500) }, 502);
     }
