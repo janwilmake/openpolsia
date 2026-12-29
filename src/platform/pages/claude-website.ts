@@ -42,7 +42,7 @@ const ROWS: [string, string, string, string][] = [
   ["What you get", "One page (an artifact), shared by link; on Claude's Free plan only docs, slides and sheets", "A full website, at a host you choose", "A website and small apps with a database"],
   ["Your own domain", "No: people open it at Claude's link", "Yes: you connect it at your host", "Yes: free for your website; SSL included"],
   ["Payments", "No checkout of its own", "Yes: with your own Stripe account, built in by Claude", "Yes, with a saved card and auto-recharge or a monthly top-up: a Stripe account in your name, set up from the chat; you approve every live change"],
-  ["Email on your domain", "No", "A separate service", "Yes, with a saved card; Claude drafts the replies"],
+  ["Email on your domain", "No", "A separate service", "Yes, with a saved card and auto-recharge or a monthly top-up; Claude drafts the replies"],
   ["Accounts you make", "None", "A host, Stripe, email and perhaps a domain seller", "OpenPolsia, and Stripe when you sell"],
   ["Cost next to Claude", "Nothing", "The host, the domain and Stripe's fees", "Free to start; usage above {{FREE_ALLOWANCE_USD}} a month at cost + 10%. On sales: {{FEE_SALES}}"],
   ["Pick it if", "You want to show something today", "You like to choose each service, or you sell a lot", "You want one place for all of it, and work alone"]

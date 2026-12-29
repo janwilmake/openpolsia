@@ -122,8 +122,8 @@ function useCards(list: { id: keyof typeof USES; prompt: string }[]): string {
 
 const SHARED_FAQ: [string, string][] = [["Is OpenPolsia open source?", 'Yes: AGPL-3.0, <a href="https://github.com/janwilmake/openpolsia">on GitHub</a>.']];
 
-const trademark = (name: string, maker: string) =>
-  `${name} is a product of ${maker}. Named here only to say OpenPolsia works with it; OpenPolsia is not affiliated with or endorsed by ${maker}.`;
+const trademark = (name: string, maker: string, formerly?: string) =>
+  `${name} is a product of ${maker}${formerly ? `, formerly ${formerly}` : ""}. Named here only to say OpenPolsia works with it; OpenPolsia is not affiliated with or endorsed by ${maker}.`;
 
 /** Connect / Approve / Ask for a client; `box` replaces step 1's copy box
  *  (the landing page shows the plain URL its own button adds) */
@@ -192,7 +192,7 @@ ${section({
 ${section({ h2: "Questions", body: faqBlock(faq) })}
 ${section({ h2: "Works with your other AI tools", sub: "The same companies in every client. One sign-in each.", body: clientCards(CLIENTS.filter((o) => o !== c)) + `<p class="note"><a href="/agents">All agents, compared</a></p>` })}
   <section class="band"><div class="wrap"><div><h2>Start free in ${c.name}</h2><p>Companies are free, small apps with code too; a saved card when you need email from apps, payments or a phone number.</p></div><div class="ctas">${addCta(c, "btn btn-ink")}<a class="btn btn-line" href="/pricing">Pricing</a></div></div></section>
-  <div class="wrap"><p class="legal">${trademark(c.name, c.maker)}</p></div>`;
+  <div class="wrap"><p class="legal">${trademark(c.name, c.maker, c.formerly)}</p></div>`;
   return page({
     path: c.path,
     title: c.title,

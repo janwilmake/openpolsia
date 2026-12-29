@@ -45,7 +45,7 @@ const FAQ: [string, string][] = [
   ["What does a .si domain cost here?", `$${SI_PRICE_USD} a year plus VAT where due, on ${SI_CHECKED}. It is our registrar's price plus 10%, shown before you pay, and the renewal follows that price.`],
   ["Is my name and address public?", "For a private person, the registry shows only your email address. For a company, its details can be shown."],
   ["Can I pay for more than one year?", "Not here: one year at a time, renewed by itself. The registry allows up to five, so another registrar may offer that."],
-  ["Can I use it for email too?", 'Yes: website, apps on subdomains and email on the same domain. Email and apps other than your website need a saved card. See <a href="/domains">own domain</a>.'],
+  ["Can I use it for email too?", 'Yes: website, apps on subdomains and email on the same domain. Email, and apps past the free limits, need a saved card with auto-recharge or a monthly top-up. See <a href="/domains">own domain</a>.'],
   ["When is .si the wrong choice?", "When your customers will type the name from memory and expect .com, or when they are all in one country that has its own ending. A short, clear name matters more than the ending."]
 ];
 
