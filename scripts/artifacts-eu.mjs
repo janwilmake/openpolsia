@@ -21,7 +21,8 @@ const TIMEOUT_MS = 60_000;
  *  null: it is in the EU. sure: whether it holds for a proven one too. */
 export function notEu(name, { status, stdout = "", stderr = "" }) {
   if (status !== 0) {
-    const gone = /not[ _]?found|does ?n[o']t exist/i.test(stdout + stderr);
+    // (not "ENOTFOUND": no answer, as in a DNS outage)
+    const gone = /(?<![a-z])not[ _]?found|does ?n[o']t exist/i.test(stdout + stderr);
     return { why: gone ? `${name} isn't there` : `${name} couldn't be read${status === null ? ` within ${TIMEOUT_MS / 1000} seconds` : ""}`, sure: gone };
   }
   let ns;
