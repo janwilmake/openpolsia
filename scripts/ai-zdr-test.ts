@@ -12,9 +12,9 @@ import { APP_AI_KEY, handleAppAiApi } from "../src/capabilities/hosting/app-ai-a
 import { parseGateway, parseWorkersAi, type AiModelInfo } from "../src/capabilities/hosting/app-ai-catalog";
 import { ZDR_REFUSED_MS, ZDR_SETTINGS_MS, ZDR_UNREAD_MS, forgetZdrSettings, gatewayConfig, keptBy, zdrGatewayConfig } from "../src/capabilities/hosting/app-ai-gateway";
 import { ZDR_MODELS } from "../src/capabilities/hosting/app-ai-zdr";
-import { unclassified, zdrAlert } from "../src/capabilities/hosting/app-ai-zdr-alert";
+import { unclassified, zdrAlerts } from "../src/capabilities/hosting/app-ai-zdr-alert";
 import { forgetAiCatalog } from "../src/capabilities/hosting/app-ai-catalog";
-import { MOST_USD, PAIRS, proof } from "./ai-zdr-proof";
+import { MOST_CALLS, MOST_USD, PAIRS, ending, proof } from "./ai-zdr-proof";
 
 let passed = 0;
 let failed = 0;
@@ -220,6 +220,22 @@ await test("a read that never ends (its request was stopped) holds nobody: the n
   assert.equal(p.settingsRead(), 2);
 });
 
+await test("a refresh that hangs goes by the last good reading within the hour: nobody is refused, and the next calls don't wait; past the hour refused", async () => {
+  let now: () => Response | Promise<Response> = () => Response.json({ result: GOOD });
+  const p = platform({ settings: () => now() });
+  await runAppAi(p.deps, caller, HAIKU, { prompt: "x" });
+  now = () => new Promise<Response>(() => {});
+  p.later(ZDR_SETTINGS_MS + 1);
+  await Promise.all([1, 2, 3, 4].map((n) => runAppAi(p.deps, { ...caller, companyId: "c" + n }, HAIKU, { prompt: "x" })));
+  const before = Date.now();
+  await runAppAi(p.deps, caller, HAIKU, { prompt: "x" });
+  assert.ok(Date.now() - before < 1000);
+  assert.deepEqual([p.settingsRead(), models(p.sent).length], [2, 6]);
+  assert.ok(models(p.sent).every((s) => s.headers["cf-aig-gateway-id"] === "gw-zdr"));
+  p.later(ZDR_UNREAD_MS);
+  await assert.rejects(runAppAi(p.deps, caller, HAIKU, { prompt: "x" }), refused);
+});
+
 await test("a blank secret isn't an unset one: a model with ZDR is refused, the others go on", async () => {
   const p = platform({ blank: true });
   await assert.rejects(runAppAi(p.deps, caller, HAIKU, { prompt: "x" }), refused);
@@ -303,27 +319,39 @@ await test("the list: no model known not to offer it; every maker's model our sk
   assert.deepEqual([...named].filter((id) => !ZDR_MODELS.has(id) && !/gpt-oss/.test(id)), []);
 });
 
-await test("the daily email: a blank secret, a gateway that isn't right, a model in neither list; none when all is well or not in use", async () => {
-  const run = (o: { id?: string; settings?: object; extra?: AiModelInfo[] }) => {
+await test("the emails: a blank secret, a gateway that isn't right, a model in neither list; none when all is well or not in use", async () => {
+  let reads = 0;
+  const run = (o: { id?: string; settings?: (n: number) => Response; extra?: AiModelInfo[] }) => {
+    reads = 0;
     forgetZdrSettings();
     forgetAiCatalog();
     const stored = JSON.stringify([...parseWorkersAi(FIXTURE.workersAi), like(HAIKU, HAIKU), like(OPUS, HAIKU), ...(o.extra ?? [])]);
     const env = { AI_GATEWAY_ID: "gw", AI_GATEWAY_ZDR_ID: "id" in o ? o.id : "gw-zdr", AI_GATEWAY_ACCOUNT_ID: "acc", AI_GATEWAY_TOKEN: "tok", DB: { prepare: () => ({ first: async () => ({ models: stored }), bind: () => ({ all: async () => ({ results: [] }) }) }) } };
-    return zdrAlert(env as any, (async () => Response.json({ result: o.settings ?? GOOD })) as unknown as typeof fetch);
+    return zdrAlerts(env as any, (async () => (reads++, o.settings ? o.settings(reads) : Response.json({ result: GOOD }))) as unknown as typeof fetch, async () => {});
   };
-  assert.equal(await run({}), null);
-  assert.equal(await run({ id: undefined, settings: {}, extra: [like("newmaker/new-1", HAIKU)] }), null, "not in use");
-  assert.match((await run({ id: " " }))!.html, /AI_GATEWAY_ZDR_ID is blank/);
-  assert.match((await run({ settings: { ...GOOD, authentication: false } }))!.html, /authentication false/);
-  const fresh = (await run({ extra: [like("newmaker/<b>new-1", HAIKU)] }))!;
+  assert.deepEqual(await run({}), []);
+  assert.deepEqual(await run({ id: undefined, settings: bad["zdr off"], extra: [like("newmaker/new-1", HAIKU)] }), [], "not in use");
+  assert.match((await run({ id: " " }))[0].html, /AI_GATEWAY_ZDR_ID is blank/);
+  const [wrong] = await run({ settings: bad["open to anyone"] });
+  assert.match(wrong.html, /authentication false/);
+  assert.equal(wrong.kind, null, "each day");
+  assert.deepEqual(await run({ settings: (n) => (n < 3 ? unread.down() : Response.json({ result: GOOD })) }), [], "a hiccup mails nobody");
+  assert.equal(reads, 3);
+  assert.match((await run({ settings: unread.down }))[0].html, /couldn't be read \(500\)/);
+  assert.equal(reads, 3);
+  const [fresh, ...more] = await run({ extra: [like("newmaker/<b>new-1", HAIKU)] });
+  assert.equal(more.length, 0);
   assert.match(fresh.subject, /1 new model to look at/);
   assert.match(fresh.html, /newmaker\/&lt;b&gt;new-1/);
+  assert.ok(fresh.kind && fresh.everyMs! > 6 * 86400_000, "once a week");
+  assert.equal((await run({ id: " ", extra: [like("a/b", HAIKU)] })).length, 2);
   forgetAiCatalog();
   assert.deepEqual(unclassified([like(HAIKU, HAIKU), like(OPUS, HAIKU), like("a/b", HAIKU), CATALOG.get(TEXT)!]), ["a/b"]);
 });
 
 await test("the proof script, on a played gateway: yes only when the model without ZDR is refused while it is on and answers while it is off, streams too; it never asks per call, and prints no token or account", async () => {
-  const run = async (o: { read?: boolean; status?: number; other?: boolean; start?: object }) => {
+  let sentByLast = 0;
+  const run = async (o: { read?: boolean; status?: number; other?: boolean; start?: object; cap?: number }) => {
     let zdr = true;
     const lines: string[] = [];
     const headers: Headers[] = [];
@@ -345,12 +373,18 @@ await test("the proof script, on a played gateway: yes only when the model witho
         return (b.stream ?? b.input?.stream) ? new Response('data: {"choices":[]}\n\ndata: [DONE]\n\n') : Response.json({ result: {} });
       }) as unknown as typeof fetch
     };
-    const ok = await proof({ gatewayId: "gw-zdr", accountId: "ACCOUNT", token: "TOKEN", zdr: true }, t);
+    const ok = await proof({ gatewayId: "gw-zdr", accountId: "ACCOUNT", token: "TOKEN", zdr: true }, t, o.cap).catch((e) => {
+      sentByLast = headers.length;
+      throw e;
+    });
     return { ok, out: lines.join("\n"), headers };
   };
   const good = await run({});
   assert.equal(good.ok, true);
-  assert.equal(good.headers.length, PAIRS.length * 6);
+  assert.equal(good.headers.length, MOST_CALLS);
+  assert.ok(good.headers.every((h) => h.get("cf-aig-max-attempts") === "1"));
+  await assert.rejects(run({ cap: 5 }), /cap of 5 calls/);
+  assert.equal(sentByLast, 5);
   assert.ok(good.headers.every((h) => h.get("cf-aig-gateway-id") === "gw-zdr" && !h.has("cf-aig-zdr")));
   assert.match(good.out, /stream, anthropic\/claude-opus-5\.6: refused \(200, code 7777/);
   assert.ok(!/ACCOUNT|TOKEN/.test(good.out));
@@ -362,6 +396,21 @@ await test("the proof script, on a played gateway: yes only when the model witho
   await assert.rejects(run({ start: { authentication: false } }), /put the gateway right first/);
   for (const p of PAIRS) assert.deepEqual(p.models.map((m) => ZDR_MODELS.has(m)), [true, false]);
   assert.ok(MOST_USD < 0.5);
+});
+
+await test("the proof script's end: says loudly that zdr is off, or that it couldn't be read, and how to turn it on", async () => {
+  const end = async (answer: () => Response) => {
+    const lines: string[] = [];
+    const on = await ending({ gatewayId: "gw-zdr", accountId: "ACCOUNT", token: "TOKEN", zdr: true }, { say: (l) => void lines.push(l), fetch: (async () => answer()) as unknown as typeof fetch });
+    return [on, lines.join("\n")] as const;
+  };
+  assert.deepEqual(await end(() => Response.json({ result: GOOD })), [true, "\nzdr is on at the gateway."]);
+  for (const r of [bad["zdr off"], bad["no settings"]]) {
+    const [on, out] = await end(r);
+    assert.equal(on, false);
+    assert.match(out, /ZDR IS OFF at the gateway gw-zdr[^]*Turn it on: /);
+  }
+  for (const r of [unread.down, unread["no answer"]]) assert.match((await end(r))[1], /ZDR MAY BE OFF/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

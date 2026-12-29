@@ -4,7 +4,7 @@
 // (worker.ts). Not in an app's door: only the cron needs it.
 import { escapeHtml, type Env } from "../../platform/types";
 import { aiCatalog, type AiModelInfo } from "./app-ai-catalog";
-import { zdrGatewayConfig, zdrProblem } from "./app-ai-gateway";
+import { ZDR_REFUSED_MS, zdrGatewayConfig, zdrProblem } from "./app-ai-gateway";
 import { ZDR_MODELS } from "./app-ai-zdr";
 
 /** Models whose page in Cloudflare's docs didn't offer it on 28 Dec 2026, by maker */
@@ -41,15 +41,47 @@ const LOOKED_AT: ReadonlySet<string> = new Set([...ZDR_MODELS, ...Object.entries
 /** Models of other makers in neither list */
 export const unclassified = (models: Iterable<AiModelInfo>): string[] => [...models].filter((m) => m.via === "gateway" && !LOOKED_AT.has(m.id)).map((m) => m.id);
 
-/** The email, or null: all well, or not in use. */
-export async function zdrAlert(env: Parameters<typeof aiCatalog>[0] & Pick<Env, "AI_GATEWAY_ZDR_ID">, doFetch: typeof fetch = (...a) => fetch(...a)): Promise<{ subject: string; html: string } | null> {
+/** kind and everyMs as alertOwner takes them (no kind: each day) */
+export interface ZdrAlert {
+  kind: string | null;
+  everyMs?: number;
+  subject: string;
+  html: string;
+}
+
+/** The emails: none when all is well, or it isn't in use. The gateway: each
+ *  day until it is right, asked three times first, so that a hiccup mails
+ *  nobody. Models nobody looked at: once a week. */
+export async function zdrAlerts(
+  env: Parameters<typeof aiCatalog>[0] & Pick<Env, "AI_GATEWAY_ZDR_ID">,
+  doFetch: typeof fetch = (...a) => fetch(...a),
+  wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+): Promise<ZdrAlert[]> {
   const cfg = zdrGatewayConfig(env);
-  if (!cfg) return null;
-  const [why, models] = await Promise.all([zdrProblem(cfg, doFetch), aiCatalog(env, Date.now(), doFetch)]);
-  const fresh = unclassified(models.values());
-  if (!why && !fresh.length) return null;
-  const said: string[] = [];
-  if (why) said.push(`<p>The gateway: ${escapeHtml(why)}. EU companies' calls to models that offer zero data retention are refused until it is right. Put it right in Cloudflare. To stop using it, delete the secret AI_GATEWAY_ZDR_ID: a blank one doesn't turn it off.</p>`);
-  if (fresh.length) said.push(`<p>New models nobody looked at: ${fresh.slice(0, 50).map(escapeHtml).join(", ")}${fresh.length > 50 ? ` and ${fresh.length - 50} more` : ""}. EU companies' calls to them go without zero data retention. Run node scripts/ai-zdr-list.mjs and add each to a list: app-ai-zdr.ts if its page offers it, else app-ai-zdr-alert.ts.</p>`);
-  return { subject: why ? "EU companies' AI: the zero data retention gateway isn't right" : `EU companies' AI: ${fresh.length} new model${fresh.length === 1 ? "" : "s"} to look at`, html: said.join("") };
+  if (!cfg) return [];
+  const out: ZdrAlert[] = [];
+  let at = Date.now();
+  let why = await zdrProblem(cfg, doFetch, at);
+  for (let again = 0; why && cfg.gatewayId && again < 2; again++) {
+    // Past the time a refusal is remembered
+    await wait(ZDR_REFUSED_MS + 1000);
+    at += ZDR_REFUSED_MS + 1000;
+    why = await zdrProblem(cfg, doFetch, at);
+  }
+  if (why)
+    out.push({
+      kind: null,
+      subject: "EU companies' AI: the zero data retention gateway isn't right",
+      html: `<p>The gateway: ${escapeHtml(why)}. EU companies' calls to models that offer zero data retention are refused until it is right. Put it right in Cloudflare. To stop using it, delete the secret AI_GATEWAY_ZDR_ID: a blank one doesn't turn it off.</p>`
+    });
+  const fresh = unclassified((await aiCatalog(env, Date.now(), doFetch)).values());
+  if (fresh.length)
+    out.push({
+      kind: "ai-zdr-unlisted",
+      // A little under a week: the cron doesn't run to the second
+      everyMs: 6.5 * 24 * 3600_000,
+      subject: `EU companies' AI: ${fresh.length} new model${fresh.length === 1 ? "" : "s"} to look at`,
+      html: `<p>New models nobody looked at: ${fresh.slice(0, 50).map(escapeHtml).join(", ")}${fresh.length > 50 ? ` and ${fresh.length - 50} more` : ""}. EU companies' calls to them go without zero data retention. Run node scripts/ai-zdr-list.mjs and add each to a list: app-ai-zdr.ts if its page offers it, else app-ai-zdr-alert.ts.</p>`
+    });
+  return out;
 }

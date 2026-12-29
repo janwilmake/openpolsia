@@ -17,7 +17,7 @@ The strict version is the owner's choice (Jan, 28 Dec 2026): "Block AI and phone
 - `app-ai.ts gatewayFor` chooses the gateway, for the one check every call passes (`usableModel`). The callers use the gateway it gives.
 - Before a call the ZDR gateway's settings are read. Each must be there and say the right thing (`keptBy`); one that is missing counts as wrong: `zdr` true, `authentication` true, `cache_ttl` 0 or null, `logpush` false, `log_classification` false (Cloudflare reads logged prompts), `otel` null or empty, `multiprovider_enabled` false (Claude at Google or AWS is another sub-processor).
 - Calls that come during a read share it. A refusal counts for 30 seconds, so failing calls don't use up the token that the cost reads need too.
-- **A daily email** to the admins (`app-ai-zdr-alert.ts`, only while the secret is set) when the gateway isn't right, or when the catalog has a model that is in neither list. Models without ZDR are listed there (123).
+- **A daily email** to the admins (`app-ai-zdr-alert.ts`, only while the secret is set) when the gateway isn't right (read three times first, so a hiccup mails nobody). Once a week when the catalog has a model that is in neither list. Models without ZDR are listed there (123).
 - **Which it was** is in the gateway's own log, per call: metadata `zdr: "asked"` or `"no"`, next to the company and the app. "Asked", not "applied": what Cloudflare does with it is the open question.
 
 **A model that offers ZDR never falls back to the ordinary gateway while the secret is set.** A call that quietly went without would make our texts untrue, and nobody would see it.
@@ -80,10 +80,11 @@ In the Cloudflare account of `AI_GATEWAY_ACCOUNT_ID`, by someone with access:
 
     AI_GATEWAY_ZDR_ID=firmkit-apps-zdr AI_GATEWAY_ACCOUNT_ID=... AI_GATEWAY_TOKEN=... OP_ZDR_PROOF=go node scripts/check.mjs ai-zdr-proof
 
-Without `OP_ZDR_PROOF=go` it only says what it would do. 42 calls, **at most about $0.43**: text by its price and longest answer, and an assumed $0.05 per small image.
+Without `OP_ZDR_PROOF=go` it only says what it would do. It stops at 42 calls, **at most about $0.43**: text by its price and longest answer, and an assumed $0.05 per small image.
 
 - Each round calls a model that offers ZDR and one that doesn't: Haiku 5.5 and Opus 5.6 on `/ai/v1/messages` and `/ai/run`; Gemini 3.5 Flash Lite and Gemini Helium on `/ai/v1/chat/completions` (Claude's pages name only the Messages format); each also as a stream; and one small image pair on `/ai/run`.
 - Three rounds: `zdr` on, only `zdr` off, on again. It asks a person to turn it, because our token can only read settings. It stops if any other setting changed.
+- However it ends, also on Ctrl-C or an error, it reads the setting once more and says loudly "ZDR IS OFF" if it is, with the step to turn it on. (Not when it is killed outright.)
 - It never sends `cf-aig-zdr`, so only the gateway's setting can decide. It prints each status and error code.
 - **Yes** for an endpoint: the model without ZDR is refused, answers, and is refused again, while the other one answers all three times. A 401, 402, 429 or an outage counts as neither.
 - The model without ZDR answers while it is on: not shown. The setting isn't read, or the call goes out without ZDR.

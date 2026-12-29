@@ -1,7 +1,7 @@
 import { sendConnectWelcomes } from "./platform/connect-welcome";
 import { sendConnectReminders } from "./platform/connect-reminder";
 import { CatalogShrunk, refreshAiCatalog } from "./capabilities/hosting/app-ai-catalog";
-import { zdrAlert } from "./capabilities/hosting/app-ai-zdr-alert";
+import { zdrAlerts } from "./capabilities/hosting/app-ai-zdr-alert";
 import { countryOf, recordCountry } from "./platform/founder-country";
 import { dashboardPlace, dashboardStep, founderStepTick, PAID_STEPS, refreshStep, stepLater } from "./platform/founder-step";
 import { measureSetup } from "./platform/setup-measure";
@@ -388,7 +388,7 @@ const worker = {
           })
       );
       // EU companies' zero data retention: its gateway set wrong (a blank secret too), a model nobody classified
-      ctx.waitUntil(zdrAlert(env).then((a) => a && alertOwner(env, null, a.subject, a.html)).catch((e) => console.log("ai zdr check failed", String(e).slice(0, 120))));
+      ctx.waitUntil(zdrAlerts(env).then((all) => Promise.all(all.map((a) => alertOwner(env, a.kind, a.subject, a.html, a.everyMs)))).catch((e) => console.log("ai zdr check failed", String(e).slice(0, 120))));
       // Data read from social networks past its 30 days (social-retention.ts: messages, numbers, quotes in answer cards): also where nothing new came
       ctx.waitUntil(pruneSocialInboxes(env).catch((e) => console.log("social inbox prune failed", String(e).slice(0, 120))));
       // The public pages that changed: their <lastmod>, and IndexNow hears

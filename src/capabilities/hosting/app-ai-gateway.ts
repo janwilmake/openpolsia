@@ -116,29 +116,36 @@ export async function zdrProblem(cfg: GatewayConfig, doFetch: typeof fetch, now 
     const over = () => void (reading.get(key) === mine && reading.delete(key));
     r.done.then(over, over);
   }
-  // Another request's read can stop with that request: never waited for longer than a read takes
+  // Another request's read can stop with that request: never waited for longer
+  // than a read takes, and then as any other read that failed
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<string>((ok) => (timer = setTimeout(() => ok("its settings couldn't be read (no answer)"), READ_MS + 500)));
+  const late = new Promise<string | null>((ok) => (timer = setTimeout(() => ok(unread(key, "no answer", now)), READ_MS + 500)));
   return Promise.race([r.done, late]).finally(() => clearTimeout(timer));
 }
 
-async function readSettings(cfg: GatewayConfig, key: string, doFetch: typeof fetch, now: number): Promise<string | null> {
+const keep = (key: string, why: string | null, goodAt: number, next: number) => (settings.set(key, { why, goodAt, next }), why);
+
+/** The settings couldn't be read: the last good reading counts for an hour */
+function unread(key: string, status: string, now: number): string | null {
   const goodAt = settings.get(key)?.goodAt ?? 0;
-  const keep = (why: string | null, good: number, ms: number) => (settings.set(key, { why, goodAt: good, next: now + ms }), why);
+  if (goodAt && now - goodAt < ZDR_UNREAD_MS) {
+    console.error(JSON.stringify({ ai_zdr_settings_unread: status }));
+    return keep(key, null, goodAt, now + 60_000);
+  }
+  return keep(key, `its settings couldn't be read (${status})`, goodAt, now + ZDR_REFUSED_MS);
+}
+
+async function readSettings(cfg: GatewayConfig, key: string, doFetch: typeof fetch, now: number): Promise<string | null> {
   let status = "no answer";
   try {
     const res = await doFetch(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfg.accountId)}/ai-gateway/gateways/${encodeURIComponent(cfg.gatewayId)}`, { headers: { authorization: `Bearer ${cfg.token}` }, signal: AbortSignal.timeout(READ_MS) });
     status = String(res.status);
     if (res.ok || res.status === 404) {
       const why = res.ok ? keptBy(((await res.json()) as { result?: Record<string, unknown> })?.result) : "it isn't there";
-      return why ? keep(why, 0, ZDR_REFUSED_MS) : keep(null, now, ZDR_SETTINGS_MS);
+      return why ? keep(key, why, 0, now + ZDR_REFUSED_MS) : keep(key, null, now, now + ZDR_SETTINGS_MS);
     }
   } catch {}
-  if (goodAt && now - goodAt < ZDR_UNREAD_MS) {
-    console.error(JSON.stringify({ ai_zdr_settings_unread: status }));
-    return keep(null, goodAt, 60_000);
-  }
-  return keep(`its settings couldn't be read (${status})`, goodAt, ZDR_REFUSED_MS);
+  return unread(key, status, now);
 }
 
 /** Keep AI Gateway's log to metadata, tokens and cost: no prompts or answers

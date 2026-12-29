@@ -32,6 +32,8 @@ export const PAIRS: Pair[] = [
   { path: "run", models: ["openai/gpt-image-2", "openai/gpt-image-2.6-flare"], stream: false, body: { prompt: "A plain red circle on white", quality: "low" }, usd: 0.1 }
 ];
 const ROUNDS = [true, false, true];
+/** No run sends more than this: there is one place that sends, and it counts */
+export const MOST_CALLS = PAIRS.length * 2 * ROUNDS.length;
 /** With the 5% on credits */
 export const MOST_USD = PAIRS.reduce((n, p) => n + p.usd, 0) * ROUNDS.length * 1.05;
 
@@ -64,8 +66,26 @@ export interface Tools {
   wait: (ms: number) => Promise<void>;
 }
 
+/** Whatever happened before: is zdr on at the gateway now? Said loudly if not. */
+export async function ending(cfg: GatewayConfig, t: Pick<Tools, "fetch" | "say">): Promise<boolean> {
+  let zdr: unknown = "unread";
+  try {
+    // Short: after Ctrl-C check.mjs gives us 5 seconds
+    const res = await t.fetch(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfg.accountId)}/ai-gateway/gateways/${encodeURIComponent(cfg.gatewayId)}`, { headers: { authorization: `Bearer ${cfg.token}` }, signal: AbortSignal.timeout(3000) });
+    if (res.ok) zdr = ((await res.json()) as { result?: { zdr?: unknown } }).result?.zdr;
+  } catch {}
+  if (zdr === true) {
+    t.say("\nzdr is on at the gateway.");
+    return true;
+  }
+  const line = "!".repeat(60);
+  t.say(`\n${line}\n${zdr === "unread" ? "ZDR MAY BE OFF: the setting couldn't be read" : "ZDR IS OFF"} at the gateway ${cfg.gatewayId}.\nTurn it on: Cloudflare dashboard > AI > AI Gateway > ${cfg.gatewayId} > Settings > zero data retention.\nDon't set the secret AI_GATEWAY_ZDR_ID before that.\n${line}`);
+  return false;
+}
+
 /** The three rounds; true: the setting is read on every endpoint. */
-export async function proof(cfg: GatewayConfig, t: Tools): Promise<boolean> {
+export async function proof(cfg: GatewayConfig, t: Tools, mostCalls = MOST_CALLS): Promise<boolean> {
+  let calls = 0;
   const api = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfg.accountId)}`;
   const hide = (s: string) => s.replaceAll(cfg.token, "<token>").replaceAll(cfg.accountId, "<account>");
   const authorization = `Bearer ${cfg.token}`;
@@ -98,6 +118,8 @@ export async function proof(cfg: GatewayConfig, t: Tools): Promise<boolean> {
       for (const model of p.models) {
         const input = { ...p.body, ...(p.stream ? { stream: true } : {}) };
         let g: Got;
+        if (calls >= mostCalls) throw new Error(`the cap of ${mostCalls} calls is reached`);
+        calls++;
         try {
           const res = await t.fetch(`${api}/ai/${p.path}`, {
             method: "POST",
@@ -108,6 +130,8 @@ export async function proof(cfg: GatewayConfig, t: Tools): Promise<boolean> {
               ...(p.path === "v1/messages" ? { "anthropic-version": "2023-06-01" } : {}),
               "cf-aig-gateway-id": cfg.gatewayId,
               "cf-aig-skip-cache": "true",
+              // One try: a retry by the gateway would be a call we don't count
+              "cf-aig-max-attempts": "1",
               "cf-aig-collect-log-payload": "false",
               "cf-aig-metadata": JSON.stringify({ zdr: "proof" })
             },
@@ -143,17 +167,27 @@ export async function proof(cfg: GatewayConfig, t: Tools): Promise<boolean> {
 // Run by check.mjs (its bundle has this file's name), not when a test loads it
 if (/ai-zdr-proof\.mjs$/.test(process.argv[1] || "")) {
   const cfg = zdrGatewayConfig(process.env);
-  console.log(`${PAIRS.length * 2 * ROUNDS.length} calls on the ZDR gateway: ${PAIRS.length} pairs of models, with zdr on, off and on again. At most about $${MOST_USD.toFixed(2)}, likely less: a refused call should cost nothing. Text by its price and longest answer; $0.05 per small image is assumed.`);
+  console.log(`At most ${MOST_CALLS} calls (it stops there) on the ZDR gateway: ${PAIRS.length} pairs of models, with zdr on, off and on again. At most about $${MOST_USD.toFixed(2)}, likely less: a refused call should cost nothing. Text by its price and longest answer; $0.05 per small image is assumed.`);
   if (process.env.OP_ZDR_PROOF !== "go") console.log("Nothing was sent. To do it: OP_ZDR_PROOF=go, with somebody at the gateway's settings.");
   else if (!cfg?.gatewayId) {
     console.error("Set AI_GATEWAY_ZDR_ID, AI_GATEWAY_ACCOUNT_ID and AI_GATEWAY_TOKEN.");
     process.exitCode = 1;
   } else {
+    const end = () => ending(cfg, { fetch, say: console.log });
+    let stopping = false;
+    // A terminal's Ctrl-C comes twice: itself, and by check.mjs
+    for (const s of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
+      process.on(s, () => {
+        if (stopping) return;
+        stopping = true;
+        console.log("\nStopped.");
+        void end().finally(() => process.exit(130));
+      });
     const ok = await proof(cfg, { fetch, say: console.log, wait: (ms) => new Promise((r) => setTimeout(r, ms)) }).catch((e) => {
       console.error(`Stopped: ${String((e as Error)?.message || e).replaceAll(cfg.token, "<token>").replaceAll(cfg.accountId, "<account>")}`);
       return false;
     });
-    console.log("Check that zdr is on at the gateway now.");
-    if (!ok) process.exitCode = 1;
+    const on = await end();
+    if (!ok || !on) process.exitCode = 1;
   }
 }
