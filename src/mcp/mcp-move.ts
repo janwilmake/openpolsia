@@ -48,7 +48,7 @@ import { isSharing } from "../capabilities/payments/stripe-sharing";
 import { movePaymentsHistory, paymentsMoveText, paymentsSwitch, planPaymentsMove, retagAccounts, type PaymentsMovePlan } from "../capabilities/payments/stripe-move";
 import { getAccount } from "../capabilities/payments/stripe-connect";
 import { companyDo } from "../platform/company-region";
-import { outsideEuLink, outsideEuState } from "../platform/outside-eu";
+import { blockLeft } from "../platform/outside-eu";
 import { runCompanyMove, type Invite } from "./mcp-move-company";
 
 // "company": a whole company, by a script (mcp-move-company.ts). "payments":
@@ -216,7 +216,7 @@ export async function runMoveTool(env: Env, state: Mover, a: Record<string, any>
     // A background move's progress, resume or cancel: its own steps (the job takes the locks)
     const job = kind === "app" ? await jobCall(c, a.withDomains === true) : kind === "payments" ? await groupCall(c) : null;
     if (job) return job;
-    const opens = (kind === "app" || kind === "payments" || kind === "phone") && from.id !== to.id ? await blockLeft(c) : null;
+    const opens = kind === "app" || kind === "payments" || kind === "phone" ? await leavesBlock(c) : null;
     if (opens) return fail(opens);
     for (const co of c.dryRun ? [] : new Set([...(o.lock ? [] : [from.id]), to.id])) {
       const l = await lockCompany(env.DB, co, "move");
@@ -235,23 +235,9 @@ export async function runMoveTool(env: Env, state: Mover, a: Record<string, any>
   return out.answer;
 }
 
-/** An app out of a company whose owner blocks AI and phone outside the EU
- *  (outside-eu.ts), into one that doesn't: its AI and phone would work there.
- *  Said first (a dry run too), and only the owner decides it, on the
- *  company page: no argument of the call can say yes. null: go on. */
-async function blockLeft(c: Ctx): Promise<string | null> {
-  try {
-    const [a, b] = await Promise.all([outsideEuState(c.env.DB, c.from.id), outsideEuState(c.env.DB, c.to.id)]);
-    if (!a.blocked || b.blocked) return null;
-    const lift = `turns the block off in ${c.from.name}, with their passkey: ${outsideEuLink(a, c.from.id)}`;
-    return (
-      `Not moved: the owner blocks AI and phone services outside the EU in ${c.from.name}, not in ${c.to.name}, so the app could use them there. Only the owner decides this, signed in. ` +
-      (b.eu ? `They turn the same block on in ${c.to.name} (they can turn it off there after the move, with their passkey): ${outsideEuLink(b, c.to.id)}. Or the owner ${lift}` : `${c.to.name} isn't an EU company and has no such block, so the owner first ${lift}`)
-    );
-  } catch (e) {
-    return String((e as Error)?.message || e);
-  }
-}
+/** The owner's block of services outside the EU, left by this move
+ *  (outside-eu.ts blockLeft); not read now: said, and nothing moves. null: go on. */
+const leavesBlock = (c: Ctx, fresh = false): Promise<string | null> => blockLeft(c.env.DB, c.from, c.to, fresh).catch((e) => String((e as Error)?.message || e));
 
 // ---------- Domain ----------
 
@@ -899,6 +885,9 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
     // The copy takes minutes: an address given to it meanwhile isn't in the plan, and would stay behind
     const now = (await appServes(c.env.DB, c.from.id, name)).served;
     if (now.join() !== served.join()) return abort(`its domains changed meanwhile (${now.join(", ") || "none"} now): move it again.`);
+    // The owner's block turned on during the copy: nothing switches
+    const opens = await leavesBlock(c, true);
+    if (opens) return abort(opens.replace(/^Not moved: /, ""));
     if (together) {
       const p = await together.go();
       // (stuck: it may have switched and isn't back: tried again below, the copy there kept until it is)
@@ -1095,6 +1084,8 @@ async function jobCall(c: Ctx, withDomains: boolean, statusOnly = false): Promis
   if (j.status === "paused" && !c.dryRun && !statusOnly) {
     if (j.withPayments && !c.withPayments) return fail(`This move takes ${c.from.slug}'s own Stripe account to ${c.to.slug} with it: call again with withPayments: true to go on, or cancel: true.`, base);
     if (c.withPayments && !j.withPayments) return fail("withPayments isn't for this move, which began without it: call again without it to go on (payments then run on the target's Stripe setup), or cancel: true.", base);
+    const opens = await leavesBlock(c, true);
+    if (opens) return fail(opens, base);
     const r = await src("jobResume", { job: j.job, withDomains });
     if (isErr(r)) return fail(r.error, base);
     return answer({ ...base, status: "running", resumed: true, progress: j.progress, stoppedOn: j.lastError, note: "It goes on where it stopped. The same call again says how far it is." });
@@ -1145,6 +1136,8 @@ async function groupCall(c: Ctx, statusOnly = false): Promise<McpCallAnswer | nu
     return answer({ ...base, status: "cancelling", note: `It stops within minutes: the copies in the target go, the apps in ${c.from.slug} and its payments run as before. Tell the founder in one line.` });
   }
   if (g.status === "paused" && !c.dryRun && !statusOnly) {
+    const opens = await leavesBlock(c, true);
+    if (opens) return fail(opens, base);
     const r = await src("jobResume", { job: g.job, withDomains: true });
     if (isErr(r)) return fail(r.error, base);
     return answer({ ...base, status: "running", resumed: true, stoppedOn: apps.map((x) => x.lastError).find((e) => e && !/^[^ ]+, which moves together with it, stopped/.test(e)), note: "All of them go on where they stopped. The same call again says how far they are." });

@@ -989,11 +989,15 @@ function dpaCard(company: { id: string; slug: string }, last: DpaAcceptance | nu
 export interface OutsideEuView {
   blocked: boolean;
   stops?: OutsideEuStops | null;
+  /** Its phone is still off by the rule before the block (outside-eu-switch.ts phoneStillOff) */
+  phoneOff?: boolean;
   /** The owner's passkey isn't there or not ready (stepup.ts); undefined: not known just now */
   passkey?: PasskeyFirst;
 }
 /** ... that couldn't be read: said, with no switch to press */
 export type OutsideEuShown = OutsideEuView | "unread";
+/** For the companies whose phone the rule before the block paused (they were told "Allow" starts it) */
+export const PHONE_STILL_OFF = "Your company's phone is off. To turn it on, ask your AI: \"Turn on our phone.\"";
 const listed = (names: string[], most = 5) => escapeHtml(names.length > most ? `${names.slice(0, most).join(", ")} and ${names.length - most} more` : names.join(", "));
 /** The card "Stricter privacy": the two switches that are off by default,
  *  each with its own rules on who changes it and its own anchor
@@ -1017,7 +1021,7 @@ function outsideEuSwitch(companyId: string, v: OutsideEuShown, owner: boolean): 
     owner && !v.blocked
       ? `<div id="outside-eu-ask" class="ask" hidden>${stops.length ? `<p>This stops:</p><ul>${stops.map((x) => `<li>${x}</li>`).join("")}</ul>` : ""}<p>What these services already have isn't deleted. Email and the AI app you use yourself go on, also outside the EU. Turning the block off again takes your passkey${!v.passkey ? "." : "none" in v.passkey ? `. <b>You have none yet: a new one works ${escapeHtml(v.passkey.none)} after you add it.</b>` : `. <b>Yours works from ${escapeHtml(v.passkey.from)}.</b>`}</p><div class="acts"><button type="button" onclick="outsideEuSet(true)">Block them</button><button type="button" class="sec" onclick="outsideEuAsk(false)">Cancel</button></div></div>`
       : "";
-  return `<section id="${OUTSIDE_EU_CARD}" data-company="${escapeHtml(companyId)}"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="outside-eu-line"${v.blocked ? " checked" : ""}${owner ? ` onchange="${v.blocked ? "outsideEuSet(false)" : "outsideEuAsk(this.checked)"}"` : " disabled"} autocomplete="off">${escapeHtml(OUTSIDE_EU_SWITCH)}</label><span class="hint" id="outside-eu-line">${escapeHtml(OUTSIDE_EU_HINT)}${owner ? "" : " Only the owner changes this."}</span>${ask}<span class="hint" id="outside-eu-say" role="status"></span></div></section>`;
+  return `<section id="${OUTSIDE_EU_CARD}" data-company="${escapeHtml(companyId)}"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="outside-eu-line"${v.blocked ? " checked" : ""}${owner ? ` onchange="${v.blocked ? "outsideEuSet(false)" : "outsideEuAsk(this.checked)"}"` : " disabled"} autocomplete="off">${escapeHtml(OUTSIDE_EU_SWITCH)}</label><span class="hint" id="outside-eu-line">${escapeHtml(OUTSIDE_EU_HINT)}${owner ? "" : " Only the owner changes this."}</span>${v.phoneOff ? `<span class="hint">${escapeHtml(PHONE_STILL_OFF)}</span>` : ""}${ask}<span class="hint" id="outside-eu-say" role="status"></span></div></section>`;
 }
 /** ask: the switch turned on shows what stops first; nothing is changed until
  *  "Block them". set(false): the passkey here (passkey-client.ts), else its page. */

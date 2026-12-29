@@ -126,7 +126,7 @@ import { connectedClients, connectedSince } from "./mcp/mcp-clients";
 import { handleMcpOAuth, listUserGrants, MAX_GRANTS_PER_USER, revokeGrant, pruneMcpAuth } from "./mcp/mcp-oauth";
 import { isMcpPath, MCP_LATEST_PATH } from "./mcp/mcp-paths";
 import { handleAttest } from "./mcp/attest";
-import { handleOutsideEuSwitch, outsideEuOldAddress, outsideEuStops } from "./platform/outside-eu-switch";
+import { handleOutsideEuSwitch, outsideEuOldAddress, outsideEuStops, phoneStillOff } from "./platform/outside-eu-switch";
 import { outsideEuState } from "./platform/outside-eu";
 import { ATTEST_PATH, PHONE_KEY_NOT_REPLACED, customerDataCard, setCustomerData } from "./platform/customer-data";
 import { acceptDpa, dpaChanged, dpaCopyHTML, dpaInput, dpaPath, dpaText, lastDpa, savedDetails } from "./platform/company-dpa";
@@ -1383,8 +1383,8 @@ const worker = {
           .then(async (s) => {
             if (!s.eu) return null;
             if (company.role !== "owner" || s.blocked) return { blocked: s.blocked };
-            const [stops, passkey] = await Promise.all([outsideEuStops(env, company.id), passkeyFirst(env.DB, session.user.id).catch(() => undefined)]);
-            return { blocked: false, stops, passkey };
+            const [stops, phoneOff, passkey] = await Promise.all([outsideEuStops(env, company.id), phoneStillOff(env, company.id), passkeyFirst(env.DB, session.user.id).catch(() => undefined)]);
+            return { blocked: false, stops, phoneOff, passkey };
           })
           .catch(() => "unread" as const);
         // Its email, also to the owner's own mailbox (email/owner-mail.ts)

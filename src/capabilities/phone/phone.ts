@@ -31,7 +31,7 @@
 //   (Twilio releases its numbers). A company that left the plan: the same
 //   as an empty wallet; a deleted company: closed at once.
 import { requireDpa, subprocessor } from "../../platform/subprocessors";
-import { outsideEuRefusal, outsideEuState } from "../../platform/outside-eu";
+import { noBlockColumn, outsideEuRefusal, outsideEuState } from "../../platform/outside-eu";
 import type { Env } from "../../platform/types";
 import { getPlan, passesGate } from "../../platform/plan";
 import { CARD_GATE, GATE_GRACE_DAYS } from "../../platform/pricing";
@@ -173,6 +173,8 @@ export interface PhoneAccountRow {
   status: "setup" | "active" | "suspended" | "closed";
   suspend_reason: string | null;
   suspended_at: string | null;
+  /** Paused by the rule before the block, while another reason is in suspend_reason (migration 0218): pausedByOldRule */
+  eu_paused_at?: string | null;
   daily_cap_cents: number;
   warned_at: string | null;
   checked_at: string | null;
@@ -283,6 +285,11 @@ async function updateAccount(db: D1Database, row: PhoneAccountRow, sets: Record<
   return r?.company_id ?? null;
 }
 
+/** Paused by the rule before 28 Dec 2026 ("eu", never set anymore), also
+ *  while its wallet or card is what stops it now: only turning phone on again
+ *  starts it (enablePhone), never a top-up, a card or a release. */
+export const pausedByOldRule = (row: PhoneAccountRow | null | undefined): boolean => row?.status === "suspended" && row.suspend_reason !== "admin" && (row.suspend_reason === "eu" || !!row.eu_paused_at);
+
 /** An account's live numbers, wherever it is now */
 const NUMBERS_OF = `company_id = (SELECT company_id FROM phone_account WHERE account_sid = ?) AND released_at IS NULL`;
 
@@ -306,10 +313,9 @@ export async function enablePhone(env: PhoneEnv, companyId: string, now = Date.n
   const el = await eligible(env, companyId);
   if (!el.ok) return el;
   let row = await phoneAccount(env.DB, companyId);
-  // Paused by the rule before the block (suspendPhone "eu"): on again by this
-  // call only. A short wallet is said and changes nothing (no countdown to
-  // the numbers' release starts)
-  const paused = row?.status === "suspended" && row.suspend_reason === "eu";
+  // Paused by the rule before the block: on again by this call only. A short
+  // wallet is said and changes nothing (no countdown to the numbers' release starts)
+  const paused = pausedByOldRule(row);
   if (!row || paused || row.status === "setup" || row.status === "closed") {
     const have = await availableUsd(env.DB, el.company.user_id);
     if (have < PHONE.minWalletUsd) return { ok: false, error: walletShort(have, PHONE.minWalletUsd) };
@@ -404,9 +410,11 @@ export async function enablePhone(env: PhoneEnv, companyId: string, now = Date.n
     console.error("phone: setup stopped", companyId, String((e as Error)?.message || e).slice(0, 300));
     return { ok: false, error: `Setting up phone stopped: ${String((e as Error)?.message || e).slice(0, 300)} Try again; it continues where it stopped.` };
   }
-  if (paused && !(await resumeForEu(env, companyId, now, "eu"))) {
-    // Another limit (the day's, the month's) is on the row and in the view now
-    if ((await phoneAccount(env.DB, companyId))?.suspend_reason === "eu") return { ok: false, error: "Phone didn't start: Twilio didn't answer. Try again in a few minutes." };
+  if (paused) {
+    // Asked for now: from here as a phone whose block was just lifted
+    await updateAccount(env.DB, row, { suspend_reason: "block", ...(row.eu_paused_at ? { eu_paused_at: null } : {}) }, now);
+    // Another limit (the day's, the month's) is on the row and in the view then
+    if (!(await resumeForEu(env, companyId, now)) && (await phoneAccount(env.DB, companyId))?.suspend_reason === "block") return { ok: false, error: "Phone didn't start yet: Twilio didn't answer. It's tried again within 15 minutes." };
   }
   return { ok: true, row: (await phoneAccount(env.DB, companyId))! };
 }
@@ -642,7 +650,8 @@ export async function suspendPhone(env: PhoneEnv, companyId: string, reason: "ca
   // block: an EU company whose owner blocks AI and phone outside the EU
   // (outside-eu.ts): back once they lift the block (checkAccount, resumeForEu).
   // eu: paused by the rule before 28 Dec 2026, never set anymore: only turning
-  // phone on again ends it (enablePhone), so that release starts no phone by itself.
+  // phone on again ends it (enablePhone), so that release starts no phone by
+  // itself. Another reason keeps it next to it (eu_paused_at, pausedByOldRule).
   // Any other reason replaces these two, as a first stop (its grace from now):
   // every way back checks the switch again before it resumes
   const rank = { cap: 1, month: 2, eu: 3, block: 3, wallet: 4, plan: 5, admin: 6 } as Record<string, number>;
@@ -661,6 +670,13 @@ export async function suspendPhone(env: PhoneEnv, companyId: string, reason: "ca
   }
   if (creds) await endCalls(creds, row.account_sid, undefined, accountsCreds(env) || main);
   const firstStop = row.status !== "suspended" || wasEu;
+  const old = pausedByOldRule(row) && reason !== "admin";
+  // (Its own write: before migration 0218 the stop itself still counts)
+  if (old && !row.eu_paused_at) {
+    await updateAccount(env.DB, row, { eu_paused_at: nowIso(now) }, now).catch((e) => {
+      if (!noBlockColumn(e)) throw e;
+    });
+  }
   const at = (await updateAccount(env.DB, row, { status: "suspended", suspend_reason: reason, suspended_at: firstStop ? nowIso(now) : row.suspended_at }, now)) ?? companyId;
   if (reason === "wallet" || reason === "plan") {
     await env.DB.prepare(`UPDATE phone_number SET release_after = COALESCE(release_after, ?), updated_at = ? WHERE ${NUMBERS_OF}`)
@@ -669,7 +685,12 @@ export async function suspendPhone(env: PhoneEnv, companyId: string, reason: "ca
   }
   const releaseDay = dayOf(now + PHONE.graceDays * DAY_MS);
   const lines =
-    reason === "block"
+    old && (reason === "wallet" || reason === "plan")
+      ? [
+          `Your company's phone is off already, since an earlier setting. Its numbers still cost a monthly fee, and ${reason === "wallet" ? "your usage wallet is empty" : "there is no saved card with a monthly top-up or auto-recharge anymore"}.`,
+          `${reason === "wallet" ? "Add credit (ask your AI for a top-up link, or turn on auto-recharge)" : "Add one on the billing page"} to keep the numbers: else they are released on ${releaseDay} and can't be got back. This doesn't start the phone: for that, ask your AI to turn it on (setupPhone on).`
+        ]
+    : reason === "block"
       ? [
           "Calls, texts and WhatsApp of your company's phone stopped: AI and phone services outside the EU are blocked for it.",
           "They start again within 15 minutes once you turn the block off on the company's page (Stricter privacy). The numbers stay, and their monthly fees go on."
@@ -738,7 +759,7 @@ export async function resumePhone(env: PhoneEnv, companyId: string, now = Date.n
     console.error("phone: resume failed", companyId, String(e).slice(0, 200));
     return false;
   }
-  await updateAccount(env.DB, row, { status: "active", suspend_reason: null, suspended_at: null }, now);
+  await updateAccount(env.DB, row, { status: "active", suspend_reason: null, suspended_at: null, ...(row.eu_paused_at ? { eu_paused_at: null } : {}) }, now);
   await env.DB.prepare(`UPDATE phone_number SET release_after = NULL, updated_at = ? WHERE ${NUMBERS_OF}`).bind(nowIso(now), row.account_sid).run();
   return true;
 }
@@ -852,7 +873,7 @@ export async function activeAccount(env: PhoneEnv, companyId: string): Promise<{
   const row = await phoneAccount(env.DB, companyId);
   if (!row || row.status === "setup") return { error: 'Phone isn\'t on for this company yet: setupPhone on turns it on.' };
   if (row.status === "closed") return { error: "Phone was closed for this company." };
-  if (row.status === "suspended") return { error: `Phone is paused (${row.suspend_reason === "cap" ? "today's spend cap reached" : row.suspend_reason === "wallet" ? "the wallet is empty" : row.suspend_reason === "plan" ? "the owner has no saved card with a monthly top-up or auto-recharge" : row.suspend_reason === "block" ? "the owner of this EU company blocks phone services outside the EU; only they turn that off, on the company's page" : row.suspend_reason === "eu" ? "by an earlier setting; setupPhone on starts it again" : "by support"}).` };
+  if (row.status === "suspended") return { error: `Phone is paused (${pausedByOldRule(row) ? "by an earlier setting; setupPhone on starts it again" : row.suspend_reason === "cap" ? "today's spend cap reached" : row.suspend_reason === "wallet" ? "the wallet is empty" : row.suspend_reason === "plan" ? "the owner has no saved card with a monthly top-up or auto-recharge" : row.suspend_reason === "block" ? "the owner of this EU company blocks phone services outside the EU; only they turn that off, on the company's page" : "by support"}).` };
   const creds = await subCreds(env, row);
   if (!creds) return { error: "Phone's credentials couldn't be read: turn it on again (it continues the setup)." };
   return { row, creds };
@@ -1438,6 +1459,7 @@ async function checkAccount(env: PhoneEnv, row: PhoneAccountRow, now: number): P
   }
   // Paused by the rule from before: until someone turns phone on (enablePhone)
   if (row.suspend_reason === "eu") return;
+  const old = pausedByOldRule(row);
   if (available < PHONE.minWalletUsd) return;
   if (row.suspend_reason === "cap" && row.suspended_at && dayOf(Date.parse(row.suspended_at)) === dayOf(now)) return;
   if (row.suspend_reason === "month" && (await monthCharged(env.DB, row.company_id, now)) / MICROS >= monthCap) return;
@@ -1445,10 +1467,12 @@ async function checkAccount(env: PhoneEnv, row: PhoneAccountRow, now: number): P
   const unpaid = (await liveNumbers(env.DB, row.company_id)).filter((n) => Date.parse(n.paid_until) <= now);
   for (const n of unpaid) await renewNumber(env, n, now);
   if ((await liveNumbers(env.DB, row.company_id)).some((n) => Date.parse(n.paid_until) <= now)) return;
-  // Paid again, but an EU company that blocks phone: suspended for that instead (no grace runs)
-  if (!eu) return;
-  if (euOff) {
-    await updateAccount(env.DB, row, { suspend_reason: "block" }, now);
+  // Paid again, but paused by the rule from before: back to that, whatever the
+  // block says. Or an EU company that blocks phone: suspended for that instead.
+  // (No grace runs for either)
+  if (!old && !eu) return;
+  if (old || euOff) {
+    await updateAccount(env.DB, row, old ? { suspend_reason: "eu", eu_paused_at: null } : { suspend_reason: "block" }, now);
     await env.DB.prepare(`UPDATE phone_number SET release_after = NULL, updated_at = ? WHERE ${NUMBERS_OF}`).bind(nowIso(now), row.account_sid).run();
     return;
   }
@@ -1457,18 +1481,18 @@ async function checkAccount(env: PhoneEnv, row: PhoneAccountRow, now: number): P
 
 /** The owner lifted the block of phone outside the EU (outside-eu-switch.ts):
  *  a phone suspended for it runs again at once (else the next check within 15
- *  minutes). was "eu": one paused by the rule before it, turned on again (enablePhone). */
-export async function resumeForEu(env: PhoneEnv, companyId: string, now = Date.now(), was: "block" | "eu" = "block"): Promise<boolean> {
+ *  minutes); also one paused by the rule before it that is turned on again (enablePhone). */
+export async function resumeForEu(env: PhoneEnv, companyId: string, now = Date.now()): Promise<boolean> {
   const row = await phoneAccount(env.DB, companyId);
   const main = mainCreds(env);
-  if (!main || row?.status !== "suspended" || row.suspend_reason !== was || !row.account_sid) return false;
+  if (!main || row?.status !== "suspended" || row.suspend_reason !== "block" || !row.account_sid) return false;
   // While stopped for the EU the other checks didn't run: each first, as
   // checkAccount does. One that fails stops it for that instead
   if (!(await eligible(env, companyId)).ok) return suspendPhone(env, companyId, "plan", now).then(() => false);
   const unpaid = (await liveNumbers(env.DB, companyId)).filter((n) => Date.parse(n.paid_until) <= now);
   for (const n of unpaid) await renewNumber(env, n, now);
   const after = await phoneAccount(env.DB, companyId);
-  if (after?.status !== "suspended" || after.suspend_reason !== was) return false;
+  if (after?.status !== "suspended" || after.suspend_reason !== "block") return false;
   if ((await liveNumbers(env.DB, companyId)).some((n) => Date.parse(n.paid_until) <= now)) return suspendPhone(env, companyId, "wallet", now).then(() => false);
   // Today's spend (the suspended subaccount's usage, read with our key)
   let today: { usd: number; fees: number };
@@ -1535,7 +1559,7 @@ export async function phoneView(env: PhoneEnv, companyId: string, now = Date.now
   return {
     on: row.status !== "closed",
     status: row.status === "suspended" ? `paused (${row.suspend_reason})` : row.status,
-    ...(row.status === "suspended" && row.suspend_reason === "eu" ? { how: "paused by an earlier setting; setupPhone on starts it again" } : {}),
+    ...(pausedByOldRule(row) ? { how: "paused by an earlier setting; only setupPhone on starts it again" } : {}),
     ...(row.status === "setup" ? { setup: 'not finished: setupPhone on again continues it' } : {}),
     ...(row.status === "closed" ? { how: row.suspend_reason === "admin" ? "closed by OpenPolsia support: ask support to open it again" : 'closed, its numbers released: setupPhone on starts phone afresh (a new account; numbers bought again)' } : {}),
     dailyCap: money(row.daily_cap_cents / 100),

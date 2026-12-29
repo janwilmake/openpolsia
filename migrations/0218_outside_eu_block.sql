@@ -11,8 +11,13 @@
 -- stay for a rollback of the worker (turning the block on clears them, so the
 -- version before reads "not allowed" and keeps it blocked), and go in a later
 -- migration.
+-- phone_account.eu_paused_at: a phone the rule of 0197 had paused
+-- (suspend_reason 'eu') whose wallet or card stopped it since: ISO time. It
+-- stays paused after a top-up or a card, until someone turns phone on
+-- (phone.ts pausedByOldRule). NULL: every other phone.
 -- Additive only. Until it is applied an EU company reads as not blocked, and
 -- the block can't be turned on ("not available yet"). Apply it before the
 -- release.
 ALTER TABLE "company" ADD COLUMN outside_eu_blocked_at TEXT;
 ALTER TABLE "company" ADD COLUMN outside_eu_blocked_by TEXT;
+ALTER TABLE phone_account ADD COLUMN eu_paused_at TEXT;

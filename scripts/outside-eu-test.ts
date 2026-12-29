@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { resetCompanyRegions } from "../src/platform/company-region";
 import { OUTSIDE_EU_HINT, OUTSIDE_EU_RULE, OUTSIDE_EU_SWITCH, forgetOutsideEu, isOutsideEuRefusal, outsideEuRefusal, outsideEuState } from "../src/platform/outside-eu";
-import { aiKeyName, handleOutsideEuSwitch, outsideEuOldAddress, outsideEuStops, setOutsideEuBlock } from "../src/platform/outside-eu-switch";
+import { aiKeyName, handleOutsideEuSwitch, outsideEuOldAddress, outsideEuStops, phoneStillOff, setOutsideEuBlock } from "../src/platform/outside-eu-switch";
 import { saveSecret } from "../src/platform/secrets";
 import { forOutsideEu, passkeyFirst, stepupNext, verifyHref } from "../src/platform/stepup";
 import { AiError, reserveAi } from "../src/capabilities/hosting/app-ai";
@@ -488,21 +488,24 @@ await test("own keys: the card and /security say they aren't blocked; an app tha
   for (const n of ["STRIPE_KEY", "MAIL_TOKEN", "API_KEY", "TWILIO_AUTH_TOKEN", "FAIR_KEY", "GOOGLE_CLIENT_SECRET"]) assert.ok(!aiKeyName(n), n);
 });
 
-await test("what stops comes from the live apps: those with \"ai\": true, and of them the ones that list an AI maker's key", async () => {
+await test("what stops comes from the live apps: those with \"ai\": true, and of them the ones with an AI maker's key that is set", async () => {
   const c = fakeCompany({ companyId: "ceu", tier: "paid" });
   try {
     await saveSecret(c.sql, "test-auth-secret", "ceu", { name: "OPENAI_API_KEY", value: "sk-test-value-1234567890" });
-    for (const [name, settings] of [["chat", '{"ai": true, "secrets": ["OPENAI_API_KEY"]}'], ["helper", '{"ai": true}'], ["plain", '{"secrets": ["OPENAI_API_KEY"]}']]) {
+    await saveSecret(c.sql, "test-auth-secret", "ceu", { name: "ANTHROPIC_API_KEY", value: "sk-test-value-1234567890" });
+    for (const [name, settings] of [["chat", '{"ai": true, "secrets": ["OPENAI_API_KEY"]}'], ["helper", '{"ai": true}'], ["plain", '{"secrets": ["OPENAI_API_KEY"]}'], ["unset", '{"ai": true, "secrets": ["ANTHROPIC_API_KEY"]}']]) {
       c.write(`apps/${name}/index.js`, "export default { fetch: () => new Response('x') }");
       c.write(`apps/${name}/openpolsia.json`, settings);
       const r = (await c.apps.deploy({ name, goLive: true }, "acme")) as any;
       assert.ok(!r.error, r.error);
     }
+    // Listed, and deleted since: its own key does nothing
+    c.sql.exec("DELETE FROM company_secret WHERE name = 'ANTHROPIC_API_KEY'");
     const was = uses;
     uses = async () => c.apps.appsWithModels();
     const stops = await outsideEuStops(env, "ceu");
     uses = was;
-    assert.deepEqual(stops, { numbers: [], ai: ["chat", "helper"], meet: [], own: ["chat"] });
+    assert.deepEqual(stops, { numbers: [], ai: ["chat", "helper", "unset"], meet: [], own: ["chat"] });
   } finally {
     c.cleanup();
   }
@@ -522,6 +525,24 @@ await test("before it is turned on: an owner without a passkey, or with one that
   assert.ok("from" in ((await passkeyFirst(DB, "u4", now)) as any));
   assert.equal(await passkeyFirst(DB, "u4", now + 3_600_001), null);
   main.exec(`DELETE FROM account_passkey WHERE user_id = 'u4'; DELETE FROM account_passkey_hold WHERE user_id = 'u4'`);
+});
+
+await test("a phone still paused by the rule before the block: the owner's card says it is off and how to turn it on; no other company's, and not while blocked", async () => {
+  assert.ok(cardOf("owner", { blocked: false, stops: none, phoneOff: true }).card.includes("Your company's phone is off. To turn it on, ask your AI: &quot;Turn on our phone.&quot;"));
+  assert.doesNotMatch(cardOf("owner", { blocked: false, stops: none, phoneOff: false }).card, /phone is off/);
+  const at = new Date().toISOString();
+  const row = (reason: string | null, status = "suspended", old: string | null = null) => {
+    main.prepare(`INSERT OR REPLACE INTO phone_account (company_id, user_id, status, suspend_reason, eu_paused_at, created_at, updated_at) VALUES ('ceu', 'u1', ?, ?, ?, ?, ?)`).run(status, reason, old, at, at);
+    return phoneStillOff(env, "ceu");
+  };
+  try {
+    assert.equal(await phoneStillOff(env, "nobody"), false);
+    assert.deepEqual([await row("eu"), await row("wallet", "suspended", at), await row("plan", "suspended", at)], [true, true, true]);
+    assert.deepEqual([await row("wallet"), await row("block"), await row("admin", "suspended", at), await row(null, "active")], [false, false, false, false]);
+  } finally {
+    main.exec(`DELETE FROM phone_account WHERE company_id = 'ceu'`);
+  }
+  assert.match(read("src/worker.ts"), /s\.blocked\) return \{ blocked: s\.blocked \};[\s\S]{0,250}phoneStillOff\(env, company\.id\)/);
 });
 
 await test("a setting that can't be read is said on the card, with no switch to press, for the owner and the team", () => {

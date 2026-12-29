@@ -118,6 +118,7 @@ import { MOVE_SWITCH, countsDiffer, recordMove } from "../../mcp/mcp-move";
 import { TRASH_DAYS } from "../../platform/trash";
 import { SINCE_HEADS_AT_ONCE } from "../files/files-cron";
 import { isCopy } from "../files/copy-object";
+import { blockLeft } from "../../platform/outside-eu";
 import { companyDo } from "../../platform/company-region";
 
 /** The app's rows before this table (app-move-steps.ts ROW_TABLES:
@@ -1416,7 +1417,11 @@ class Run {
             this.state.cur = null;
           }
         }
-        if (!this.state.targetGone && !moved && this.state.phase !== "thaw") await this.companies();
+        if (!this.state.targetGone && !moved && this.state.phase !== "thaw") {
+          await this.companies();
+          // (At the switch it asks itself, once it knows that nothing switched yet)
+          if (this.state.phase !== "switch") await this.blockAsked();
+        }
         // (Stopping needs none: writes work again in any case)
         if (!(await this.keepLocks()) && this.state.phase !== "thaw") throw new Pause("one of the two companies is being deleted.");
       }
@@ -2411,6 +2416,14 @@ class Run {
     this.to = to;
   }
 
+  /** The owner turned on the block of AI and phone outside the EU after this
+   *  began (or while it was stopped), and the target has none: it stops, as
+   *  a new move is refused (outside-eu.ts). Not read now: tried again. */
+  private async blockAsked(): Promise<void> {
+    const opens = await blockLeft(this.d.env.DB, this.from!, this.to!, true);
+    if (opens) throw new Pause(`It stopped before the switch: ${this.params.name} runs and writes in ${this.from!.name} as before, and its copy is kept. Once the owner decided, the same call goes on; cancel: true takes the copy away. ${opens}`);
+  }
+
   /** Half moved: the domains (or the payments) point at the new copy and
    *  couldn't be put back. It stays so (nothing undone, nothing copied
    *  again): the founder turns the old one off. In a group all of it is
@@ -2843,6 +2856,8 @@ class Run {
       }
       // Another app may have begun to use the account while they got ready
       if (group) pay = await this.paymentsReady(all);
+      // The owner's block turned on meanwhile: nothing switches
+      await this.blockAsked();
       // A cancel asked meanwhile: it stops here, before anything switches
       if (all.some((x) => ([...sql.exec("SELECT cancel FROM app_move_job WHERE id = ?", x.r.id)][0] as any)?.cancel)) throw new Error("cancelled");
       const domains = ready.map((r) => r.domains);
