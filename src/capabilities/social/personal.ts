@@ -39,7 +39,7 @@ export const userOfScope = (scope: string) => (scope.startsWith(PERSONAL_PREFIX)
 export const usedIn = (row: Pick<AccountRow, "company_id" | "used_in">) => row.used_in ?? row.company_id;
 
 /** As SQL, for a company_member row m: this company still waits for their yes
- *  (socials_wait_at, migration 0221: join-share.ts). Before that migration
+ *  (socials_wait_at, migration 0222: join-share.ts). Before that migration
  *  the inner name finds no column and means the outer NULL: nobody waits. */
 export const SOCIALS_WAIT = (m: string) =>
   `EXISTS (SELECT 1 FROM (SELECT NULL AS socials_wait_at) AS none WHERE EXISTS (SELECT 1 FROM company_member w WHERE w.company_id = ${m}.company_id AND w.user_id = ${m}.user_id AND socials_wait_at IS NOT NULL))`;
