@@ -35,6 +35,10 @@ const STYLE = `
   .agree { color: var(--muted); font-size: 13px; margin: 14px 0 0; }
   label.tick { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; margin: 0 0 4px; overflow-wrap: anywhere; }
   label.tick input { margin: 4px 0 0; flex: none; }
+  label.tick small { color: var(--muted); }
+  form.confirm-ai { margin: 0 0 20px; font-size: 14px; }
+  form.confirm-ai label.tick { margin: 0 0 10px; }
+  form.confirm-ai .hint { margin: 14px 0; }
   label.tick + .muted { margin: 0 0 16px 21px; font-size: 13px; }
   details.more { margin-top: 10px; font-size: 14px; }
   details.more summary { width: max-content; padding: 6px 0; cursor: pointer; color: var(--muted); text-decoration: underline; text-underline-offset: 4px; list-style: none; }
@@ -374,10 +378,10 @@ export function attestPageHTML(v: { companyName: string; clientName: string; ema
   const name = escapeHtml(v.companyName);
   if (v.done) return page(`${v.companyName}: confirmed`, `<h1>Confirmed</h1><p class="muted">${escapeHtml(v.clientName)} works on ${name} again. Go back to your chat and ask it to try again.</p>`);
   return page(
-    `${v.companyName}: confirm your AI account`,
-    `<h1>${name} only uses providers with a data processing agreement</h1>
+    `Confirm your AI for ${v.companyName}`,
+    `<h1>Confirm your AI for ${name}</h1>
 <p class="muted">${escapeHtml(v.email)} · ${escapeHtml(v.clientName)}</p>
-<p class="can">So AI works here only from accounts covered by one with the company. Confirm it once for this connection; it counts 180 days.</p>
+<p class="can">${name} only works with AI accounts covered by a data processing agreement (DPA). Confirm it once for this connection; it counts 180 days.</p>
 <form method="post" action="${escapeHtml(v.action || "")}">
 <label class="type"><input type="checkbox" name="agree" value="1" required style="display:inline;width:auto;margin:0 8px 0 0"> ${escapeHtml(v.text)}</label>
 ${v.missing ? `<p class="wrong">Tick the box to confirm. Nothing was stored.</p>` : ""}
@@ -386,4 +390,14 @@ ${v.missing ? `<p class="wrong">Tick the box to confirm. Nothing was stored.</p>
 </form>
 <p class="can">Not covered? Don't tick it: use an AI account that is, or ask an admin.</p>`
   );
+}
+
+/** /attest/<company> without a connection (attest.ts): the person's own
+ *  connections to confirm for it, in one form. next: the steps after joining,
+ *  where this question came in between. done: stored. */
+export function confirmAiPageHTML(v: { companyName: string; email: string; form: string; next?: string | null; done?: boolean }): string {
+  const name = escapeHtml(v.companyName);
+  const on = `<p class="can"><a href="${escapeHtml(v.next || "/dashboard")}">${v.next ? (v.done ? "Go on" : "Not now") : "Dashboard"}</a></p>`;
+  if (v.done) return page(`${v.companyName}: confirmed`, `<h1>Confirmed</h1><p class="muted">What you ticked works on ${name}.</p>${on}`);
+  return page(`Confirm your AI for ${v.companyName}`, `<h1>Confirm your AI for ${name}</h1><p class="muted">${escapeHtml(v.email)}</p><p class="can">${name} only works with AI accounts covered by a data processing agreement (DPA).</p>${v.form}${on}`);
 }

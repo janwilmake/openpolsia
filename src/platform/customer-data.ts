@@ -7,11 +7,14 @@
 //    (subprocessors.ts requireDpa, at each processor's call site).
 // 2. An AI reads or writes the company only from an account covered by a
 //    DPA with it: each connection (MCP grant) works on the company after
-//    its person ticked, once per company, ATTEST_TEXT. On the Allow page
-//    (one box per such company they are in) or on the link a refused call
-//    gives. Asked again after ATTEST_DAYS, and when the switch is turned on
-//    (ticks from before don't count). We can't check the AI's plan: it is
-//    their word, stored with who, when, the sentence and the client.
+//    its person ticked, once per company, ATTEST_TEXT. At the sign-in: the
+//    Allow page makes them choose for each such company they are in, confirm
+//    or leave it out. Where the sign-in lies in the past: ai-confirm.ts (the
+//    switch's card, the dashboard, after joining, before it runs out). A
+//    refused call's link is only the safety net. Asked again after
+//    ATTEST_DAYS, and when the switch is turned on (ticks from before don't
+//    count). We can't check the AI's plan: it is their word, stored with who,
+//    when, the sentence and the client.
 // 3. Apps' sign-in with Google and Microsoft stays on (Jan, 29 Dec 2026). The
 //    company's own data (env.COMPANY, app-company-run.ts) stays closed to a
 //    person signed in to an app, as it was while that sign-in was off; the
@@ -20,7 +23,7 @@
 import { MANAGED_REFUSAL } from "./ai-access-text";
 import { recordAudit, type AuditActorKind, type SignIn } from "./audit";
 import { retryRead } from "./db-retry";
-import { CUSTOMER_DATA_LABEL, CUSTOMER_DATA_WAS, SwitchUnreadable, forgetSwitch } from "./subprocessors";
+import { CUSTOMER_DATA_LABEL, STRICTER_PRIVACY, SwitchUnreadable, forgetSwitch } from "./subprocessors";
 import { switchedOff } from "./subprocessor-list";
 import type { Env } from "./types";
 import { ATTEST_DAYS, attestValid, attestationMissing } from "./attest-check";
@@ -33,6 +36,12 @@ export const CUSTOMER_DATA_HINT = "This company's data then goes only to provide
 /** The sentence a person ticks, per company (Jan's words) */
 export const attestText = (companyName: string): string =>
   `The AI account I use here (e.g. Claude Team, ChatGPT Enterprise) is covered by a data processing agreement with ${companyName}.`;
+/** ... and what a company's owner confirms once for everyone who comes in by
+ *  its Claude organisation (auto-connect): their word about the team's
+ *  accounts, so it doesn't speak as the person whose connection it is */
+export const orgAttestText = (companyName: string, domain: string): string =>
+  `The Claude accounts of everyone who joins through our organisation at ${domain} are covered by a data processing agreement with ${companyName}.`;
+
 /** Next to the box: what the tick is, plainly */
 export const ATTEST_NOTE = "We can't check which plan your AI account is on: this is your word. It is recorded with your name, the time and the app, and the company's admins see it.";
 
@@ -125,9 +134,10 @@ export const attestLink = (origin: string, companyId: string, grantId: string) =
 
 /** A refused call's answer (mcp.ts): what to tell the person, and the link */
 export function attestRefusal(origin: string, company: { id: string; name: string }, grantId: string): { error: string; attestUrl: string } {
+  const attestUrl = attestLink(origin, company.id, grantId);
   return {
-    error: `${company.name} has "${CUSTOMER_DATA_LABEL}" on (${CUSTOMER_DATA_WAS}): it works only with AI accounts covered by a data processing agreement with it. The person whose connection this is confirms that once for this company, at attestUrl (signed in), then this call works. Nothing was done.`,
-    attestUrl: attestLink(origin, company.id, grantId)
+    error: `Nothing was done: ${company.name} has "${CUSTOMER_DATA_LABEL}" on (on its page, under ${STRICTER_PRIVACY}), so the person whose connection this is first confirms, signed in, that their AI account is covered by one: ${attestUrl}`,
+    attestUrl
   };
 }
 
@@ -153,24 +163,28 @@ export async function recordAttestation(
   await recordAudit(db, { companyId: a.companyId, kind: "user", actorId: a.userId, label: a.email ?? null, via: a.via === "consent" ? "page" : "link", signedIn: "website", action: ATTEST_ACTION, detail: `${a.clientName || "an AI app"}: ${a.text}`.slice(0, 400) });
 }
 
-/** The companies of this user with the switch on: one box each on the Allow page. */
+/** The companies of this user with the switch on: the Allow page asks for
+ *  each. Not one that takes only its own organisation's AI (ai-access.ts): a
+ *  sign-in never reaches it, ticked or not. Throws when it can't be read:
+ *  who asks says "try again", never "none". */
 export async function switchedOnCompanies(db: D1Database, userId: string): Promise<{ id: string; name: string }[]> {
   try {
-    const { results } = await db
+    const { results } = await retryRead(() => db
       .prepare(
-        `SELECT c.id, c.name FROM "company" c WHERE c.customer_data_at IS NOT NULL
-           AND (c.user_id = ?1 OR c.id IN (SELECT m.company_id FROM company_member m WHERE m.user_id = ?1)) ORDER BY c.name LIMIT 50`
+        `SELECT c.id, c.name FROM "company" c WHERE c.customer_data_at IS NOT NULL AND c.ai_access IS NOT 'managed'
+           AND (c.user_id = ?1 OR c.id IN (SELECT m.company_id FROM company_member m WHERE m.user_id = ?1)) ORDER BY c.name`
       )
       .bind(userId)
-      .all<{ id: string; name: string }>();
+      .all<{ id: string; name: string }>());
     return results ?? [];
   } catch (e) {
-    if (!isMissing(e)) console.error("switched-on companies not read", String(e).slice(0, 120));
-    // (no company_member before 0072: the owner's own)
+    if (!isMissing(e)) throw e;
+    // (no company_member before 0072, no ai_access before 0187: the owner's own)
     try {
-      const { results } = await db.prepare(`SELECT c.id, c.name FROM "company" c WHERE c.customer_data_at IS NOT NULL AND c.user_id = ? ORDER BY c.name LIMIT 50`).bind(userId).all<{ id: string; name: string }>();
+      const { results } = await db.prepare(`SELECT c.id, c.name FROM "company" c WHERE c.customer_data_at IS NOT NULL AND c.user_id = ? ORDER BY c.name`).bind(userId).all<{ id: string; name: string }>();
       return results ?? [];
-    } catch {
+    } catch (e) {
+      if (!isMissing(e)) throw e;
       return [];
     }
   }

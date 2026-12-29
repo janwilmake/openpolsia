@@ -170,7 +170,7 @@ export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
   // The setup plan (UNRELEASED.updateCompany)
   updateCompany: [
     [", or its setup plan (setup)", ""],
-    // The switch's new name (platform/subprocessors.ts CUSTOMER_DATA_LABEL). At release: CUSTOMER_DATA_WAS goes from the answers too
+    // The switch's new name (platform/subprocessors.ts CUSTOMER_DATA_LABEL). At release: the old name goes from updateCompany's answer too
     [`"${CUSTOMER_DATA_LABEL}" (the company page's card Stricter privacy)`, `"${CUSTOMER_DATA_OLD_LABEL}"`],
     ["apps don't show its files or details to people signed in (env.COMPANY)", "apps with sign-in can read its files (env.COMPANY)"]
   ],

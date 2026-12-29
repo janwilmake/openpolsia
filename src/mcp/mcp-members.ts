@@ -88,6 +88,7 @@ import { TASK_MAX, WHY_MAX, companyCard, foreignAddress, inviteMail, posesAsUs, 
 import { FEW_MAX, acceptInvite, cameByLink, isFew, joinedByFew, seatsUsed } from "../platform/invite-accept";
 import { BACK_PATH, backCookie, waitingPath } from "../platform/key-path";
 import { startForMember } from "../platform/start-flow";
+import { askAfterJoin } from "../platform/ai-confirm";
 import { INVITE_PATH, closedLink, emailReadyLink, hashOf, inviteLinkPage, makeInviteLink, mask, newInviteId, randomToken, sharePath, takeInvite, teamNote, userOf } from "../platform/invite-link";
 import { sendPlatformEmail as sendMail } from "../capabilities/email/mail";
 import { isEvalGrant } from "./mcp-oauth";
@@ -1187,7 +1188,9 @@ export async function invitePage(request: Request, env: Env, ctx: Pick<Execution
   const connect = `In Claude or ChatGPT, connect ${site.host}/mcp, then ask it to switch to ${row.name}.`;
   // In: on to connecting their AI, then the first message (start-flow.ts)
   // (the chat only looking, confirm-in-chat.ts: nothing noted)
-  const onward = async (userId: string) => new Response(null, { status: 303, headers: { Location: chat && request.method === "GET" ? "/start/ai" : await startForMember(env, request, userId, row.company_id, site.brand), "Cache-Control": "no-store" } });
+  // (first their AI, when the company holds customer data and one is connected: ai-confirm.ts)
+  const afterJoin = async (userId: string, next: string) => (chat ? next : askAfterJoin(env, userId, row.company_id, next));
+  const onward = async (userId: string) => new Response(null, { status: 303, headers: { Location: chat && request.method === "GET" ? "/start/ai" : await afterJoin(userId, await startForMember(env, request, userId, row.company_id, site.brand)), "Cache-Control": "no-store" } });
   const shut = () =>
     row.accepted_at
       ? pageOf("Link used", "This invite was used already.", 410)
@@ -1339,7 +1342,7 @@ export async function invitePage(request: Request, env: Env, ctx: Pick<Execution
     // after it can lose it, then on to that page (it links to the steps)
     const mayPay = await rightFromInvite(env, r.id, user.id).catch(() => false);
     const steps = await onward(user.id);
-    return mayPay ? new Response(null, { status: 303, headers: { Location: `${PAYER_PATH}${encodeURIComponent(r.company_id)}?joined=1`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } }) : steps;
+    return mayPay ? new Response(null, { status: 303, headers: { Location: await afterJoin(user.id, `${PAYER_PATH}${encodeURIComponent(r.company_id)}?joined=1`), "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } }) : steps;
   }
 }
 
