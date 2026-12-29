@@ -213,8 +213,8 @@ export const most = (a: XReads, b: XReads): XReads => ({ post: Math.max(a.post, 
 /** The ledger refs of one post's reads on one day: x_reads:<X account>:<post>:<day>:<post>:<likes>:<reposts>, the day's most so far */
 export const readsRef = (accountId: string, postId: string, day: string) => `x_reads:${accountId}:${postId}:${day}:`;
 
-/** What was already paid for this post's reads today (the most of each its rows hold) */
-export async function paidToday(db: D1Database, prefix: string): Promise<XReads> {
+/** What was already paid for this post's reads today (the most of each its rows hold), and how many rows that is */
+export async function paidToday(db: D1Database, prefix: string): Promise<XReads & { rows: number }> {
   // A range on the UNIQUE ref (its index), not LIKE
   const { results } = await db.prepare(`SELECT ref FROM wallet_ledger WHERE ref >= ? AND ref < ?`).bind(prefix, `${prefix}~`).all<{ ref: string }>();
   let out = NONE;
@@ -222,37 +222,48 @@ export async function paidToday(db: D1Database, prefix: string): Promise<XReads>
     const m = /^(\d+):(\d+):(\d+)$/.exec(r.ref.slice(prefix.length));
     if (m) out = most(out, { post: Number(m[1]), likes: Number(m[2]), reposts: Number(m[3]) });
   }
-  return out;
+  return { ...out, rows: results?.length ?? 0 };
 }
+
+/** Tries at booking one read when others of the same post book at the same time */
+const BOOK_TRIES = 6;
 
 /** Book what X returned (never more), less what this post's reads paid today
  *  already (X counts each once a day), to the owner's wallet: one row. Not
- *  prepaid: the reads happened (hasCredit checked first). what: for a read of
- *  the post alone. The micro-dollars charged (0: nothing new, or the ledger
- *  didn't take it) and the reads they paid for. */
+ *  prepaid: the reads happened (hasCredit checked first). Reads that overlap
+ *  (a post's numbers and who liked it) don't pay for the same thing twice: a
+ *  row is booked only if none came since we looked, else we look again; after
+ *  BOOK_TRIES it is on us. what: for a read of the post alone. The
+ *  micro-dollars charged (0: nothing new, or the ledger didn't take it) and
+ *  the reads they paid for. */
 export async function chargeXReads(
   db: D1Database,
   o: { ownerId: string; companyId: string; accountId: string; postId: string; day: string; read: XReads; what?: string; now?: number }
 ): Promise<{ micros: number; paid: XReads }> {
   const prefix = readsRef(o.accountId, o.postId, o.day);
-  const before = await paidToday(db, prefix);
-  const total = most(before, o.read);
-  const paid = { post: total.post - before.post, likes: total.likes - before.likes, reposts: total.reposts - before.reposts };
-  const micros = xReadsMicros(paid);
-  if (micros <= 0) return { micros: 0, paid: NONE };
-  const profiles = paid.likes + paid.reposts;
-  const r = await chargeWallet(db, {
-    userId: o.ownerId,
-    companyId: o.companyId,
-    kind: X_READS_KIND,
-    micros,
-    ref: `${prefix}${total.post}:${total.likes}:${total.reposts}`,
-    note: `${X_READS_LABEL}: ${o.what ?? `who liked and reposted a post (${profiles} profile${profiles === 1 ? "" : "s"}${paid.post ? " and the post" : ""})`}, ${o.day}`,
-    day: o.day,
-    prepaid: false,
-    now: o.now
-  });
-  return r === "charged" ? { micros, paid } : { micros: 0, paid: NONE };
+  for (let i = 0; i < BOOK_TRIES; i++) {
+    const before = await paidToday(db, prefix);
+    const total = most(before, o.read);
+    const paid = { post: total.post - before.post, likes: total.likes - before.likes, reposts: total.reposts - before.reposts };
+    const micros = xReadsMicros(paid);
+    if (micros <= 0) return { micros: 0, paid: NONE };
+    const profiles = paid.likes + paid.reposts;
+    const r = await chargeWallet(db, {
+      userId: o.ownerId,
+      companyId: o.companyId,
+      kind: X_READS_KIND,
+      micros,
+      ref: `${prefix}${total.post}:${total.likes}:${total.reposts}`,
+      note: `${X_READS_LABEL}: ${o.what ?? `who liked and reposted a post (${profiles} profile${profiles === 1 ? "" : "s"}${paid.post ? " and the post" : ""})`}, ${o.day}`,
+      day: o.day,
+      prepaid: false,
+      now: o.now,
+      seen: { prefix, rows: before.rows }
+    });
+    if (r === "charged") return { micros, paid };
+  }
+  console.error("x reads not booked: others of the same post kept coming in between", o.companyId);
+  return { micros: 0, paid: NONE };
 }
 
 /** The standard line of a wallet that can't pay (as app-user-domains.ts) */

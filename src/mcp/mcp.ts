@@ -53,7 +53,8 @@ import { MANAGED_REFUSAL, closedFor, closedTo } from "../platform/ai-access";
 import { burstLimit, isPaidAccount, paidCeiling, payLifts, withinMinute, withoutPayLines } from "../platform/paid-limits";
 import { microsoftOn } from "../platform/types";
 import { grantForAccessToken, isBoundGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
-import { AUTO_ACCOUNT_TOOLS, autoConnectHolds, autoInstructions, autoRefusal, autoRefusesCall, isAutoGrant, ownerHere, sharedLine, socialsShared } from "./auto-connect";
+import { AUTO_ACCOUNT_TOOLS, autoConnectHolds, autoInstructions, autoRefusal, autoRefusesCall, isAutoGrant, ownerHere } from "./auto-connect";
+import { heldLine, heldSocials } from "../capabilities/social/join-share";
 import { autoConnectForUser } from "../platform/claude-org";
 import { bashSummary } from "./tools/bash";
 import { textBooleans } from "./arg-help";
@@ -1192,12 +1193,12 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       if (run) ctx.waitUntil(markRun(env.DB, grant.id));
       const fromView = msg.params?._meta?.[VIEW_CALL] === true;
       // Joined through the company's Claude organisation, so without a page:
-      // what it may now do with the social accounts they had, once, to them
+      // the social accounts they have wait for their yes, said once, to them
       if (auto && ok && companyId && state.company && !run && !fromView) {
-        const shared = await socialsShared(env.DB, grant.user_id, companyId);
-        if (shared.length && !(await inRun(env.DB, grant.id))) {
-          answer = withLine(answer, "yourSocials", sharedLine(state.company.name, shared, issuer));
-          await recordFunnel(env.DB, grant.user_id, "socials_shared", { feature: companyId, companyId });
+        const held = await heldSocials(env.DB, grant.user_id, companyId, true);
+        if (held.length && !(await inRun(env.DB, grant.id))) {
+          answer = withLine(answer, "yourSocials", heldLine(state.company, held, issuer));
+          await recordFunnel(env.DB, grant.user_id, "socials_held", { feature: companyId, companyId });
         }
       }
       let introHint = false;
