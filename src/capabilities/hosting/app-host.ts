@@ -343,6 +343,7 @@ const busy = () => {
  *  object that called it, in plain text) gets a 503 to try again in a
  *  moment instead: it is no error of the app's. */
 const MOVING_GUARD = "is moving to another company: its data is read-only";
+const MOVING_REFUSED = `This app ${MOVING_GUARD} for a few seconds. Try again in a moment.`;
 function movingWait(res: Response, plain?: boolean): Response | null {
   const exc = res.status === 500 ? res.headers.get(EXC_HEADER) : null;
   if (!exc || !decodeHeaderText(exc).includes(MOVING_GUARD)) return null;
@@ -466,6 +467,12 @@ export class AppHost extends DurableObject<Env> {
   /** The freeze now waited for those (every request running began
    *  read-only): a renewal has none to wait for */
   private drained = false;
+  /** The running facet began in this freeze: nothing in it may write, its
+   *  alarm neither (alarmOpOf). One from before may still end what it does. */
+  private frozenFacet = false;
+  /** ... and an alarm was refused to it: maybe its constructor's, which hears
+   *  of no refusal. The first start that isn't frozen restarts it */
+  private alarmRefused = false;
   /** abortApp calls so far (a request it cut off while frozen: a 503) */
   private aborts = 0;
 
@@ -545,6 +552,7 @@ export class AppHost extends DurableObject<Env> {
     if (row && row.incarnation !== incarnation) return { error: "This object belongs to another app of the same name." };
     if (rest && (this.restMark() !== rest || this.active || this.moves)) return { ok: true, waitedMs: 0, rested: false };
     const was = this.frozen() ? this.frozenUntil! : 0;
+    if (!was) this.frozenFacet = false;
     // A renewal of a freeze that waited already (or one from before this
     // instance began): every request running began read-only
     const settled = was > 0 && (this.drained || this.freezes === 0);
@@ -753,6 +761,15 @@ export class AppHost extends DurableObject<Env> {
     const refused = await this.identity(s);
     if (refused) throw new Error(await refused.text());
     if (op === "get") return (await this.host.storage.getAlarm()) ?? null;
+    // In a move's freeze as any other write: refused, and the app hears it.
+    // Kept silently, an alarm set after the copy would be lost, and the move's
+    // last check found it as a write, over and over in an app whose visitors
+    // each set one. What began before the freeze still sets its own: the move
+    // reads the alarm after it
+    if (this.frozenFacet && this.frozen()) {
+      this.alarmRefused = true;
+      throw new Error(MOVING_REFUSED);
+    }
     if (op === "delete") {
       this.restOver();
       await this.host.storage.deleteAlarm();
@@ -773,9 +790,14 @@ export class AppHost extends DurableObject<Env> {
   async alarm(info?: { retryCount?: number; isRetry?: boolean }): Promise<void> {
     const row = [...this.host.storage.sql.exec("SELECT * FROM host_identity WHERE id = 1")][0] as any;
     if (!row) return;
+    // Frozen for a move: the alarm runs after it (on the new company's
+    // object once the app moved: this one is gone then). Asked again after
+    // each wait: a freeze that came meanwhile found nothing running here
+    const later = async () => this.frozen() && (await this.host.storage.setAlarm(this.frozenUntil! + 1000), true);
+    if (await later()) return;
     const got = await this.control(row.company_id).appHostSpec(row.app, row.env, row.cls, row.name, row.incarnation);
     // The app is gone: the alarm goes with it
-    if ("gone" in got) return;
+    if ("gone" in got || (await later())) return;
     // Turned off, without the plan or still moving here: the alarm comes back later
     if ("wait" in got) {
       await this.host.storage.setAlarm(Date.now() + (got.ms ?? HOST_LIMITS.alarmRetryMs));
@@ -787,16 +809,12 @@ export class AppHost extends DurableObject<Env> {
       await this.host.storage.setAlarm(Date.now() + HOST_LIMITS.alarmRetryMs);
       return;
     }
-    // Frozen for a move: the alarm runs after it (on the new company's
-    // object once the app moved: this one is gone then)
-    if (this.frozen()) {
-      await this.host.storage.setAlarm(this.frozenUntil! + 1000);
-      return;
-    }
     // Too many of the company's objects busy: the alarm comes back in a
     // minute, or when its turn comes (more of them wait)
     this.leaseRetryMs = 60_000;
-    if (await this.lease(spec, true)) {
+    const full = await this.lease(spec, true);
+    if (await later()) return;
+    if (full) {
       await this.host.storage.setAlarm(Date.now() + this.leaseRetryMs);
       return;
     }
@@ -843,7 +861,8 @@ export class AppHost extends DurableObject<Env> {
     if (out?.spent !== true) return;
     // keep: it holds WebSockets (a restart would close them)
     this.facetSpent = out.keep !== true;
-    if (spec.cls !== QUEUE_CLASS) return;
+    // (begun in a move's freeze: it stored nothing, and its alarm stays as it is)
+    if (spec.cls !== QUEUE_CLASS || (this.frozenFacet && this.frozen())) return;
     try {
       const at = Date.now() + HOST_LIMITS.spentAlarmMs;
       const now = await this.host.storage.getAlarm();
@@ -1004,12 +1023,18 @@ export class AppHost extends DurableObject<Env> {
     const busyScript = opts.script ? null : this.scriptRun;
     const useId = busyScript ? busyScript.id : loaderId;
     const useWorker = busyScript ? busyScript.worker : worker;
-    if (this.startedFrom !== null && this.startedFrom !== useId) {
+    // (or refused an alarm in a freeze that is over; not under other requests)
+    const again = this.alarmRefused && !this.frozen() && this.active < 2 && !this.moves;
+    if (this.startedFrom !== null && (again || this.startedFrom !== useId)) {
       try {
         facets.abort("obj", new Error("This app's code or settings changed."));
       } catch (e) {
         console.error("app host: abort failed", String(e).slice(0, 200));
       }
+    }
+    if (this.startedFrom === null || again || this.startedFrom !== useId) {
+      this.frozenFacet = this.frozen();
+      this.alarmRefused = false;
     }
     this.startedFrom = useId;
     if (opts.script) {

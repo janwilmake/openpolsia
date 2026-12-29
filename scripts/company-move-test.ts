@@ -1814,8 +1814,8 @@ export class App extends DurableObject {
       }
       if (url.pathname === "/delalarm") { await this.ctx.storage.deleteAlarm(); return Response.json({ ok: true }); }
       if (url.pathname === "/getalarm") return Response.json({ at: await this.ctx.storage.getAlarm() });
-      if (url.pathname === "/mk" || url.pathname === "/tables" || url.pathname === "/hold") {
-        const r = await this.env.OBJECTS.Item.get("i" + url.searchParams.get("k")).fetch("https://x" + url.pathname);
+      if (["/mk", "/tables", "/hold", "/visit", "/due"].includes(url.pathname)) {
+        const r = await this.env.OBJECTS.Item.get("i" + url.searchParams.get("k")).fetch("https://x" + url.pathname + url.search);
         return new Response(await r.text(), { status: r.status, headers: { "content-type": "application/json" } });
       }
       if (url.pathname === "/all") {
@@ -1839,6 +1839,13 @@ export class Item extends DurableObject {
   async fetch(request) {
     const url = new URL(request.url);
     const sql = this.ctx.storage.sql;
+    // A visitor who comes back: the object plans its next clean-up, then stores the visit
+    if (url.pathname === "/visit") {
+      await this.ctx.storage.setAlarm(Number(url.searchParams.get("at")));
+      sql.exec("INSERT INTO row (t) VALUES ('visit')");
+      return Response.json({ ok: true });
+    }
+    if (url.pathname === "/due") return Response.json({ at: await this.ctx.storage.getAlarm() });
     try {
       if (url.pathname === "/add") {
         sql.exec("INSERT INTO row (t) VALUES (?)", url.searchParams.get("t"));
@@ -2162,6 +2169,18 @@ await test("a background move of an app with its own folder (website/): its imag
   }
 });
 
+const hostOf = (w: ReturnType<typeof world>, cls: string, name: string, id = "c1") => {
+  const hosts = w.companies[id].hosts as any;
+  const key = [...hosts.hosts.keys()].find((k: string) => k.endsWith(`:production:${cls}:${name}`));
+  return { key, host: hosts.ns.get(key) as any, storage: hosts.storages.get(key) as any };
+};
+const jobState = (w: ReturnType<typeof world>) => JSON.parse(([...w.companies.c1.sql.exec("SELECT state FROM app_move_job")][0] as any).state);
+/** The app's own object gets this alarm although it is read-only */
+const setLate = async (w: ReturnType<typeof world>, at: number) => {
+  const { host, storage } = hostOf(w, "App", "main");
+  host.restOver();
+  await storage.setAlarm(at);
+};
 const jobRow = (w: ReturnType<typeof world>) => [...w.companies.c1.sql.exec("SELECT * FROM app_move_job ORDER BY started_at DESC LIMIT 1")][0] as any;
 
 await smallJobTest("a background move: a write its AppHost never sees (a WebSocket handler's, the object woken by the socket) is in the copy; a ping that writes nothing copies nothing again", async (w) => {
@@ -3117,6 +3136,164 @@ await smallJobTest("a background move carries an alarm the freeze put off with i
   assert.deepEqual((await w.req("c2", "big", "/getalarm")).json, { at });
 });
 
+await smallJobTest("visitors whose object sets an alarm while it is read-only: refused as a write is, so the last check finds nothing changed and the app isn't read-only for longer; no alarm is lost", async (w) => {
+  MOVE_JOB_LIMITS.stepCalls = 1;
+  const at = Date.now() + 3600_000;
+  for (const k of [1, 2]) assert.deepEqual((await w.req("c1", "big", `/visit?k=${k}&at=${at + k}`)).json, { ok: true });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  let n = 0;
+  const { job, phases } = await runJob(w, {
+    between: async (phase) => {
+      if (!["verify", "restart", "alarms", "final"].includes(phase)) return;
+      const r = await w.req("c1", "big", `/visit?k=1&at=${at + 1000 + ++n}`);
+      assert.ok(r.json?.ok !== true, "the visit isn't stored");
+    }
+  });
+  assert.ok(n > 2, `${n} visits`);
+  assert.equal(job.status, "done", job.last_error);
+  assert.equal(phases.filter((p) => p === "final").length, 1, `one last check: ${phases.join(" ")}`);
+  for (const k of [1, 2]) assert.deepEqual((await w.req("c2", "big", `/due?k=${k}`)).json, { at: at + k }, "its own alarm there");
+  assert.deepEqual((await w.req("c2", "big", `/visit?k=1&at=${at + 5}`)).json, { ok: true }, "there it sets it");
+  assert.deepEqual((await w.req("c2", "big", "/all?n=3")).json.items, [["v0"], ["v1", "visit", "visit"], ["v2", "visit"]]);
+});
+
+await smallJobTest("a move that is cancelled in the freeze: alarms are as they were, and are set again", async (w) => {
+  MOVE_JOB_LIMITS.stepCalls = 1;
+  const at = Date.now() + 3600_000;
+  assert.deepEqual((await w.req("c1", "big", `/visit?k=1&at=${at}`)).json, { ok: true });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  await runJob(w, { stop: (phase) => phase === "final" });
+  assert.ok((await w.req("c1", "big", `/visit?k=1&at=${at + 1}`)).json?.ok !== true);
+  await w.move({ name: "big", cancel: true });
+  assert.equal((await runJob(w)).job.status, "cancelled");
+  assert.deepEqual((await w.req("c1", "big", "/due?k=1")).json, { at });
+  assert.deepEqual((await w.req("c1", "big", `/visit?k=1&at=${at + 2}`)).json, { ok: true });
+  assert.deepEqual((await w.req("c1", "big", "/due?k=1")).json, { at: at + 2 });
+});
+
+/** A small job stopped at its last check, then with n more objects that are
+ *  only rows and answers of the steps (their AppHosts would take minutes to
+ *  make). slip: the names one check finds written, once each; calls: what
+ *  the old company was asked, per object */
+async function manyAtFinal(w: ReturnType<typeof world>, n: number, slip: string[]) {
+  // (one thing per step, so the test stops between any two; as fast as it is while many are left)
+  MOVE_JOB_LIMITS.stepCalls = 1;
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  await runJob(w, { stop: (phase) => phase === "final" });
+  const sql = w.companies.c1.sql;
+  const job = jobRow(w).id;
+  const until = JSON.parse(jobRow(w).state).frozenUntil;
+  for (let i = 0; i < n; i++) sql.exec("INSERT INTO app_move_job_object (job, env, cls, name, status, epoch, schema, frozen, until) VALUES (?, 'production', 'Item', ?, 'ok', '1:0', '[]', 1, ?)", job, `v${i}`, until);
+  const calls = { stop: [] as string[], written: [] as string[], renewed: [] as string[], steps: 0 };
+  // Saved in one of these phases: its step ends there
+  const own = w.companies.c1.apps.moveOut.p.sql as any;
+  const exec = own.exec.bind(own);
+  own.exec = (q: string, ...a: any[]) => {
+    const state = a.find((x) => typeof x === "string" && x.startsWith('{"phase"'));
+    if (/^UPDATE app_move_job SET/.test(q) && state && calls.stop.includes(JSON.parse(state).phase)) MOVE_JOB_LIMITS.stepCalls = 0;
+    return exec(q, ...a);
+  };
+  const fake = (name: string) => name.startsWith("v");
+  const left = new Set(slip);
+  w.stubs.set("outObject", async (id, a) => {
+    if (a.op === "written") calls.written.push(a.object.name);
+    if (!fake(a.object.name)) return realStep(w, id, "outObject", a);
+    if (a.op === "alarm") return JSON.stringify({ alarm: null });
+    assert.equal(a.op, "written");
+    return JSON.stringify({ written: left.delete(a.object.name), why: "test" });
+  });
+  w.stubs.set("outFreezeSome", async (id, a) => {
+    calls.steps++;
+    calls.renewed.push(...a.objects.map((o: any) => o.name));
+    assert.ok(a.renew === true || a.rest || !a.objects.length, "a renewal restarts nothing");
+    const real = a.objects.filter((o: any) => !fake(o.name));
+    if (real.length) assert.ok(!("error" in ((await realStep(w, id, "outFreezeSome", { ...a, objects: real })) as any)));
+    return { ok: true, alarms: [] };
+  });
+  return calls;
+}
+/** The job until it comes to one of these phases (not a step further) */
+const until = async (w: ReturnType<typeof world>, calls: { stop: string[]; written: string[]; renewed: string[] }, stop: string[]) => {
+  calls.stop = stop;
+  calls.written.length = calls.renewed.length = 0;
+  MOVE_JOB_LIMITS.stepCalls = 300;
+  let first = true;
+  const { phases } = await runJob(w, { stop: (phase) => !(first && !(first = false)) && stop.includes(phase) });
+  return phases;
+};
+/** The copy again of what a check found isn't what these tests are about */
+const copied = (w: ReturnType<typeof world>) => w.companies.c1.sql.exec("UPDATE app_move_job_object SET status = 'ok' WHERE status = 'dirty'");
+const inFinal = (w: ReturnType<typeof world>) => {
+  const s = JSON.parse(jobRow(w).state);
+  w.companies.c1.sql.exec("UPDATE app_move_job SET state = ?", JSON.stringify({ ...s, phase: "final", scan: 0 }));
+};
+
+await smallJobTest("the last check of 7,700 objects: it renews the freeze of each one it asks; the few it found changed are checked again alone, once", async (w) => {
+  const n = 7_700;
+  const calls = await manyAtFinal(w, n, ["v5", "v4000", "v7699"]);
+  inFinal(w);
+  const stop = ["verify", "switch"];
+  const all = n + 5;
+  assert.deepEqual(await until(w, calls, stop), ["final", "verify"]);
+  assert.equal(calls.written.length, all);
+  assert.equal(new Set(calls.renewed).size, all, "each renewed as it was asked");
+  assert.equal(calls.renewed.length, all, "once");
+  const s = JSON.parse(jobRow(w).state);
+  assert.equal(s.redo.length, 3);
+  assert.ok(s.frozenUntil > Date.now() + MOVE_JOB_LIMITS.renewMs, "no renewal due");
+  copied(w);
+  inFinal(w);
+  assert.deepEqual(await until(w, calls, stop), ["final", "switch"]);
+  assert.deepEqual(calls.written.sort(), ["v4000", "v5", "v7699"], "only those");
+  assert.deepEqual(calls.renewed.sort(), ["v4000", "v5", "v7699"]);
+  const end = JSON.parse(jobRow(w).state);
+  assert.ok(end.fullAt <= end.finalAt && end.redo === null);
+});
+
+await smallJobTest("what the last check found is checked alone only for finalRedoMs after all of them were: then all again", async (w) => {
+  const calls = await manyAtFinal(w, 50, ["v5"]);
+  const stop = ["verify", "switch"];
+  await until(w, calls, stop);
+  copied(w);
+  inFinal(w);
+  const s = JSON.parse(jobRow(w).state);
+  w.companies.c1.sql.exec("UPDATE app_move_job SET state = ?", JSON.stringify({ ...s, fullAt: Date.now() - MOVE_JOB_LIMITS.finalRedoMs - 1 }));
+  assert.deepEqual(await until(w, calls, stop), ["final", "switch"]);
+  assert.equal(new Set(calls.written).size, 55);
+});
+
+await smallJobTest("a renewal of 7,700 objects' freeze: one short call each, 50 at once; those the last check renewed already aren't asked", async (w) => {
+  const n = 7_700;
+  const calls = await manyAtFinal(w, n, []);
+  const sql = w.companies.c1.sql;
+  const now = Date.now();
+  // Most of the freeze has passed; the last check has asked (and renewed) the first 7,000
+  const soon = now + MOVE_JOB_LIMITS.renewMs - 1000;
+  sql.exec("UPDATE app_move_job_object SET until = CASE WHEN name GLOB 'v*' AND CAST(substr(name, 2) AS INTEGER) < 7000 THEN ? ELSE ? END", now + MOVE_JOB_LIMITS.freezeMs - 60_000, soon);
+  sql.exec("UPDATE app_move_job SET state = ?", JSON.stringify({ ...JSON.parse(jobRow(w).state), frozenUntil: soon, scan: 1 }));
+  assert.deepEqual(await until(w, calls, ["final"]), ["final", "freeze", "final"]);
+  assert.equal(calls.renewed.length, 705);
+  assert.ok(calls.steps <= 705 / 50 + 3, `${calls.steps} calls of the step`);
+  assert.ok(JSON.parse(jobRow(w).state).frozenUntil >= now + MOVE_JOB_LIMITS.renewOverMs, "until the first of them ends");
+});
+
+await smallJobTest("a renewal that comes too late (the freeze ended half-way) is a freeze from the start: each object restarted, all checked again", async (w) => {
+  const calls = await manyAtFinal(w, 0, []);
+  const sql = w.companies.c1.sql;
+  const now = Date.now();
+  const s = JSON.parse(jobRow(w).state);
+  sql.exec("UPDATE app_move_job SET state = ?", JSON.stringify({ ...s, phase: "freeze", frozenUntil: now - 1, freezing: { rid: 0, started: now - 60_000, renewal: true, back: "switch", held: true } }));
+  const full: string[] = [];
+  w.stubs.set("outFreezeSome", async (id, a) => {
+    if (!a.renew && !a.rest) full.push(...a.objects.map((o: any) => o.name));
+    return realStep(w, id, "outFreezeSome", a);
+  });
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.equal(new Set(full).size, 5);
+  assert.equal(new Set(calls.written).size, 5);
+});
+
 /** An object's move mark in acme (its dirty flag), or null */
 const markOf = (w: ReturnType<typeof world>, obj: string) => {
   const st = [...w.companies.c1.facets.storages.entries()].find(([k]: [string, any]) => k.endsWith(`:production:Item:${obj}`))?.[1] as any;
@@ -3233,17 +3410,19 @@ await smallJobTest("a background move's file pruning is only for its own copy (i
   assert.equal(jobRow(w).status, "paused");
 });
 
-await smallJobTest("a background move: an alarm set while read-only (after its check) is carried over", async (w) => {
+await smallJobTest("a background move: an alarm that changes after its check all the same is carried over", async (w) => {
   const later = Date.now() + 3_600_000;
-  let set: any = null;
+  let set = false;
   w.stubs.set("inRestart", async (id, a) => {
-    if (!set) set = await w.req("c1", "big", `/alarm?at=${later}`);
+    // (by what began before the freeze; a request in it is refused: AppHost.alarmOpOf)
+    if (!set) await setLate(w, later);
+    set = true;
     return realStep(w, id, "inRestart", a);
   });
   assert.equal((await w.move({ name: "big" })).body.started, true);
   const { job } = await runJob(w);
   assert.equal(job.status, "done", job.last_error);
-  assert.deepEqual(set?.json, { ok: true }, "the app sets its alarm while read-only");
+  assert.ok(set);
   assert.deepEqual((await w.req("c2", "big", "/getalarm")).json, { at: later });
 });
 
@@ -3788,17 +3967,18 @@ await restTest("many objects: one written, only read, or made after it was put a
 await restTest("many objects: one started again while read-only (a visitor's read) loses its mark; the last check then asks it in full, and it moves", async (w, { rows, items, got }) => {
   await start(w);
   let visited = false;
-  w.stubs.set("outRested", async (id, a) => {
-    if (!visited) {
+  w.stubs.set("outFreezeSome", async (id, a) => {
+    if (!visited && a.rest && jobState(w).phase === "final") {
       visited = true;
       assert.equal((await w.req("c1", "big", "/item?k=0&t=no")).status, 500, "read-only");
       assert.equal((await w.req("c1", "big", "/tables?k=0")).status, 200, "it reads");
       got.length = 0;
     }
-    return realStep(w, id, "outRested", a);
+    return realStep(w, id, "outFreezeSome", a);
   });
   const { job } = await runJob(w);
   assert.equal(job.status, "done", job.last_error);
+  assert.ok(visited);
   assert.ok(got.some((x) => x.step === "outObject" && x.a.op === "written" && x.a.object.name === "i0"), "asked in full: " + JSON.stringify(got.map((x) => [x.step, x.a.op, x.a.object?.name, x.a.objects?.length, x.a.rest?.length])));
   assert.deepEqual(await items(4), [["v0"], ["v1"], ["v2"], ["v3"]]);
   assert.equal(rows().length, 0);
@@ -3808,6 +3988,11 @@ for (const step of ["outSettleSome", "outFreezeSome", "outRested", "inRestart"])
   await restTest(`many objects: ${step} cut off after it ran, once: the same step again, and every object is there`, async (w, { items }) => {
     await start(w);
     await runJob(w, { stop: (phase) => phase === "prune" || phase === "rest" });
+    if (step === "outRested") {
+      // (asked after a stop)
+      await runJob(w, { stop: (phase) => phase === "delta" && jobState(w).phase === "delta" });
+      w.companies.c1.sql.exec("UPDATE app_move_job SET state = ?", JSON.stringify({ ...jobState(w), phase: "scan", scan: 0, restAt: 0 }));
+    }
     let cut = 0;
     w.stubs.set(step, async (id, a) => {
       const r = await realStep(w, id, step, a);
@@ -3910,11 +4095,12 @@ await restTest("many objects: the freeze renewed while they are checked: those a
     // (as if most of the freeze had passed)
     const s = () => JSON.parse(([...w.companies.c1.sql.exec("SELECT state FROM app_move_job")][0] as any).state);
     w.companies.c1.sql.exec("UPDATE app_move_job SET state = ?", JSON.stringify({ ...s(), frozenUntil: Date.now() + renewMs - 1000 }));
+    w.companies.c1.sql.exec("UPDATE app_move_job_object SET until = ?", Date.now() + renewMs - 1000);
     const { job } = await runJob(w);
     assert.equal(job.status, "done", job.last_error);
     const renewed = got.filter((x) => x.step === "outFreezeSome");
     assert.ok(renewed.some((x) => x.a.rest?.length >= 4), "renewed by their marks");
-    assert.ok(!renewed.some((x) => !x.a.rest && x.a.objects.some((o: any) => o.name === "i0")), "not restarted again");
+    assert.ok(renewed.every((x) => x.a.rest || x.a.renew || !x.a.objects.length), "none restarted again");
     assert.deepEqual(await items(4), [["v0"], ["v1"], ["v2"], ["v3"]]);
   } finally {
     MOVE_JOB_LIMITS.renewMs = renewMs;
@@ -3974,12 +4160,6 @@ await test("a background move's estimate goes by its files' bytes too, not only 
 });
 
 // (the review of #1033)
-const hostOf = (w: ReturnType<typeof world>, cls: string, name: string, id = "c1") => {
-  const hosts = w.companies[id].hosts as any;
-  const key = [...hosts.hosts.keys()].find((k: string) => k.endsWith(`:production:${cls}:${name}`));
-  return { key, host: hosts.ns.get(key) as any, storage: hosts.storages.get(key) as any };
-};
-const jobState = (w: ReturnType<typeof world>) => JSON.parse(([...w.companies.c1.sql.exec("SELECT state FROM app_move_job")][0] as any).state);
 const alarmAt = async (w: ReturnType<typeof world>, id: string) => (await w.req(id, "big", "/getalarm")).json.at;
 const setAlarmAt = async (w: ReturnType<typeof world>, at: number) => assert.deepEqual((await w.req("c1", "big", `/alarm?at=${at}`)).json, { ok: true });
 
@@ -4033,16 +4213,16 @@ await restTest("an alarm set between an object's check and its rest goes along",
   await start(w);
   const { host } = hostOf(w, "App", "main");
   const rest = host.rest.bind(host);
-  let did: any = null;
+  let did = false;
   host.rest = async (...a: any[]) => {
-    did ??= (await w.req("c1", "big", `/alarm?at=${ALARM_AT + 5_000_000}`)).json;
-    await w.companies.c1.hosts.settle();
+    if (!did) await setLate(w, ALARM_AT + 5_000_000);
+    did = true;
     // (the mark of a request that began the facet again isn't what this is about)
     return rest(...a);
   };
   const { job } = await runJob(w);
   assert.equal(job.status, "done", job.last_error);
-  assert.deepEqual(did, { ok: true });
+  assert.ok(did);
   assert.equal(await alarmAt(w, "c2"), ALARM_AT + 5_000_000);
 });
 
@@ -4195,14 +4375,16 @@ await restTest("a freeze that ends in the last check begins again: those at rest
     MOVE_JOB_LIMITS.batch = 1;
     await runJob(w, { stop: (phase) => phase === "final" && jobState(w).restAt === -1 });
     w.companies.c1.sql.exec("UPDATE app_move_job SET state = ?", JSON.stringify({ ...jobState(w), frozenUntil: Date.now() - 1 }));
-    let did: any = null;
+    let did = false;
     w.stubs.set("inRestart", async (id, a) => {
-      did ??= (await w.req("c1", "big", `/alarm?at=${ALARM_AT + 7_000_000}`)).json;
+      // Its alarm changes after all (a request can't: AppHost.alarmOpOf refuses it)
+      if (!did) await setLate(w, ALARM_AT + 7_000_000);
+      did = true;
       return realStep(w, id, "inRestart", a);
     });
     const { job } = await runJob(w);
     assert.equal(job.status, "done", job.last_error);
-    assert.deepEqual(did, { ok: true });
+    assert.ok(did);
     assert.equal(await alarmAt(w, "c2"), ALARM_AT + 7_000_000);
   } finally {
     MOVE_JOB_LIMITS.batch = batch;

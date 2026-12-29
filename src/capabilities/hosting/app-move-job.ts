@@ -55,8 +55,10 @@
 //            alarm the freeze put off keeps its own time)
 //   final    every object asked once more right before the switch (a
 //            socket that outlived the restart): written ones copied again,
-//            restarted and checked (only those again: redo); after
-//            `finalPasses` such passes it stops, naming them and why
+//            restarted and checked, only those (redo) while all of them
+//            were checked at most `finalRedoMs` ago; after `finalPasses`
+//            such passes it stops, naming them and why. It renews the
+//            freeze of each object it asks
 //   switch   one step: the rest of its rows (documents, sign-ups, visits),
 //            the files checked, the app turned on there, its domains
 //            switched (recorded before: a step cut off there is finished or
@@ -179,6 +181,9 @@ export const MOVE_JOB_LIMITS = {
    *  old copy's read-only time after the switch, MOVE_LIMITS.afterMs) */
   freezeMs: FREEZE_LIMITS.maxMs,
   renewMs: 7 * 60_000,
+  /** ... one short call each, and not for those with more than this left
+   *  (the last check renews each object it asks) */
+  renewOverMs: 10 * 60_000,
   /** Errors in a row before the job stops (paused) */
   retries: 5,
   /** A freeze that found an object still busy (requests running after
@@ -215,6 +220,10 @@ export const MOVE_JOB_LIMITS = {
   /** The last check before the switch, again over what it found, at most
    *  this often: then the job stops and says which objects and why */
   finalPasses: 4,
+  /** ... what it found is checked again alone, until this long after all of
+   *  them were: then all again. (Any object's check holds until the switch:
+   *  for as long as a whole check takes, and at most this much longer) */
+  finalRedoMs: 2 * 60_000,
   /** How often it checks that its copy in the target is still there */
   checkMs: 60_000,
   /** A group (params.group): how often one looks whether the others are
@@ -387,6 +396,8 @@ interface JobState {
   /** When its last check before the switch ended, and how often it was
    *  done again because the others weren't there yet */
   finalAt?: number;
+  /** When all of its objects had been asked (finalAt: also what that found) */
+  fullAt?: number;
   finalAgain?: number;
   fin?: { trashId: string; documentsTrashId?: string; lateRows?: string; readOnlySeconds: number } | null;
   /** The sign-ups the switch's step copied there (ids after lo, up to hi):
@@ -552,7 +563,7 @@ export function ensureMoveJobTables(sql: any): void {
   next_at INTEGER NOT NULL DEFAULT 0, started_at TEXT NOT NULL, updated_at TEXT NOT NULL, finished_at TEXT)`);
   sql.exec(`CREATE TABLE IF NOT EXISTS app_move_job_object (
   job TEXT NOT NULL, env TEXT NOT NULL, cls TEXT NOT NULL, name TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL,
-  epoch TEXT, schema TEXT, alarm INTEGER, alarm_pre INTEGER, frozen INTEGER NOT NULL DEFAULT 0, prior TEXT, rest INTEGER NOT NULL DEFAULT 0, alarm_there INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (job, env, cls, name))`);
+  epoch TEXT, schema TEXT, alarm INTEGER, alarm_pre INTEGER, frozen INTEGER NOT NULL DEFAULT 0, prior TEXT, rest INTEGER NOT NULL DEFAULT 0, alarm_there INTEGER NOT NULL DEFAULT 0, until INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (job, env, cls, name))`);
   // (made before `rest`: at rest since its check, settleSome)
   try {
     sql.exec("SELECT rest FROM app_move_job_object LIMIT 0");
@@ -567,6 +578,12 @@ export function ensureMoveJobTables(sql: any): void {
     sql.exec("ALTER TABLE app_move_job_object ADD COLUMN alarm_there INTEGER NOT NULL DEFAULT 0");
     sql.exec("UPDATE app_move_job_object SET alarm_there = 1");
   }
+  // (... and before `until`: read-only at least until then)
+  try {
+    sql.exec("SELECT until FROM app_move_job_object LIMIT 0");
+  } catch {
+    sql.exec("ALTER TABLE app_move_job_object ADD COLUMN until INTEGER NOT NULL DEFAULT 0");
+  }
 }
 
 // ---------- Each company's own steps for it (move-steps.ts) ----------
@@ -578,15 +595,16 @@ export function ensureMoveJobTables(sql: any): void {
  *  a handler of an open one would write past the freeze). */
 /** rest: their marks (settleSome); one still at rest is only frozen, one
  *  that isn't is left as it is (rested: false; the job freezes it with the
- *  others). */
-export async function freezeSome(out: MoveOut, name: string, incarnation: string, objects: Obj[], ms: number, rest?: string[]): Promise<{ ok: true; alarms: (number | null)[]; rested?: boolean[] } | Err> {
+ *  others). renew: read-only already, now for longer: nothing restarts
+ *  (what runs in them began read-only). */
+export async function freezeSome(out: MoveOut, name: string, incarnation: string, objects: Obj[], ms: number, rest?: string[], renew = false): Promise<{ ok: true; alarms: (number | null)[]; rested?: boolean[] } | Err> {
   const a = out.p.app(name);
   if (!a || a.created_at !== incarnation) return err(`${name} changed meanwhile.`);
   if (!out.jobHolds(name)) return err(`${name} has no background move.`);
   out.keep(name, ms);
   const companyId = await out.p.companyId();
-  if (rest) {
-    const r = await Promise.all(objects.map((o, i) => out.p.host(a, o.env, companyId, o.cls, o.name).freeze(a.created_at, ms, rest[i] || "-").catch((e) => ({ error: words(e) }))));
+  if (rest || renew) {
+    const r = await Promise.all(objects.map((o, i) => out.p.host(a, o.env, companyId, o.cls, o.name).freeze(a.created_at, ms, rest && (rest[i] || "-")).catch((e) => ({ error: words(e) }))));
     const bad = r.find((x) => "error" in x) as Err | undefined;
     // (an AppHost from before marks: frozen, and not at rest)
     return bad ? err(`Couldn't freeze ${name}'s data for the switch: ${bad.error.slice(0, 200)}`) : { ok: true, alarms: [], rested: r.map((x) => "rested" in x && x.rested === true) };
@@ -1587,7 +1605,7 @@ class Run {
     if (!this.params.group!.lead) return wait();
     const all = [this as Run, ...this.others()];
     if (!all.every((x) => x.state.phase === "switch" && (x.state.frozenUntil ?? 0) - now > L.switchLeftMs)) return wait();
-    const old = all.filter((x) => now - (x.state.finalAt ?? 0) > L.finalFreshMs && (x.state.finalAgain ?? 0) < 2);
+    const old = all.filter((x) => now - (x.state.fullAt ?? x.state.finalAt ?? 0) > L.finalFreshMs && (x.state.finalAgain ?? 0) < 2);
     for (const x of old) {
       x.state.finalAgain = (x.state.finalAgain ?? 0) + 1;
       x.state.phase = "final";
@@ -1601,14 +1619,14 @@ class Run {
   private async phaseStep(): Promise<boolean> {
     // The freeze is renewed before it ends (a long last copy)
     const s = this.state;
-    if (s.frozenUntil && ["verify", "restart", "alarms", "final", "switch"].includes(s.phase) && !s.freezing && !s.switching) {
+    if (s.frozenUntil && ["verify", "restart", "alarms", "final", "switch", "freeze"].includes(s.phase) && (!s.freezing || s.freezing.renewal) && !s.switching) {
       if (Date.now() >= s.frozenUntil) {
-        // It ended: what was written since is found again
+        // It ended (also half-way a renewal): what was written since is found again
         readOnlyClose(s, Date.now());
         s.freezing = null;
         s.frozenUntil = null;
         s.phase = "freeze";
-      } else if (s.frozenUntil - Date.now() < MOVE_JOB_LIMITS.renewMs) {
+      } else if (!s.freezing && s.frozenUntil - Date.now() < MOVE_JOB_LIMITS.renewMs) {
         s.freezing = { rid: 0, started: Date.now(), renewal: true, back: s.phase };
         s.phase = "freeze";
       }
@@ -2023,7 +2041,18 @@ class Run {
   // ----- scan: the copied ones written since? Another round, or the freeze -----
 
   private batch(where: string, after: number, ...args: unknown[]): any[] {
-    return [...this.d.sql.exec(`SELECT rowid AS rid, * FROM app_move_job_object WHERE job = ? AND ${where} AND rowid > ? ORDER BY rowid LIMIT ?`, this.r.id, ...args, after, this.room(3, MOVE_JOB_LIMITS.batch))];
+    return this.some(where, after, this.room(4, MOVE_JOB_LIMITS.batch), ...args);
+  }
+  private some(where: string, after: number, most: number, ...args: unknown[]): any[] {
+    return [...this.d.sql.exec(`SELECT rowid AS rid, * FROM app_move_job_object WHERE job = ? AND ${where} AND rowid > ? ORDER BY rowid LIMIT ?`, this.r.id, ...args, after, most)];
+  }
+  /** These are read-only for freezeMs from at (when that was asked) */
+  private heldFor(list: any[], at: number): void {
+    this.d.sql.exec("UPDATE app_move_job_object SET until = ? WHERE job = ? AND rowid IN (SELECT value FROM json_each(?))", at + MOVE_JOB_LIMITS.freezeMs, this.r.id, JSON.stringify(list.map((o) => o.rid)));
+  }
+  /** All of them are read-only until then */
+  private heldUntil(): number {
+    return Number(([...this.d.sql.exec("SELECT MIN(until) AS t FROM app_move_job_object WHERE job = ?", this.r.id)][0] as any)?.t) || 0;
   }
 
   /** Whether each of these wrote since its copy (its mark) */
@@ -2128,17 +2157,20 @@ class Run {
   }
 
   /** The next ones at rest (a mark each: their epoch), after a rowid */
-  private resting(after: number): any[] {
-    return [...this.d.sql.exec("SELECT rowid AS rid, * FROM app_move_job_object WHERE job = ? AND rest = 1 AND rowid > ? ORDER BY rowid LIMIT ?", this.r.id, after, this.room(1, MOVE_JOB_LIMITS.restBatch))];
+  private resting(after: number, until = Number.MAX_SAFE_INTEGER): any[] {
+    return this.some("rest = 1 AND until < ?", after, this.room(1, MOVE_JOB_LIMITS.restBatch), until);
   }
   /** Asks a batch of those at rest whether they still are ("copied": while
-   *  the app writes; "ok": read-only); false once all were (restAt) */
+   *  the app writes; "ok": read-only, and now for longer); false once all were (restAt) */
   private async askRested(lost: "copied" | "ok"): Promise<boolean> {
     const s = this.state;
     if ((s.restAt ?? 0) < 0) return false;
     const at = this.resting(s.restAt ?? 0);
     if (at.length) {
-      const r = await this.must("src", "outRested", { name: this.params.name, incarnation: this.r.incarnation, objects: at.map(objOf), rest: at.map((o) => o.epoch), writing: lost === "copied" }, at.length);
+      const a = { name: this.params.name, incarnation: this.r.incarnation, objects: at.map(objOf), rest: at.map((o) => o.epoch) };
+      const now = Date.now();
+      const r = lost === "copied" ? await this.must("src", "outRested", { ...a, writing: true }, at.length) : await this.must("src", "outFreezeSome", { ...a, ms: MOVE_JOB_LIMITS.freezeMs }, at.length);
+      if (lost === "ok") this.heldFor(at.filter((_, i) => r.rested?.[i] === true), now);
       this.awake(at, r.rested ?? [], lost);
     }
     s.restAt = at.length ? Number(at[at.length - 1].rid) : -1;
@@ -2184,12 +2216,18 @@ class Run {
       this.d.sql.exec("UPDATE app_move_job_object SET frozen = 1 WHERE job = ? AND rowid IN (SELECT value FROM json_each(?))", this.r.id, JSON.stringify(list.map((o) => o.rid)));
       this.save();
     };
-    const list = f.others ? [] : this.batch(f.woken ? "rest = 2" : "rest = 0", f.rid);
+    // (a renewal: one short call each, and only for those that need it)
+    const L = MOVE_JOB_LIMITS;
+    const over = f.renewal ? f.started + L.renewOverMs : Number.MAX_SAFE_INTEGER;
+    const now = Date.now();
+    const most = f.renewal ? this.room(1, L.restBatch) : this.room(3, L.batch);
+    const list = f.others ? [] : this.some(`rest = ${f.woken ? 2 : 0} AND until < ?`, f.rid, most, over);
     if (list.length) {
       await frozen(list);
-      const fz = await this.call("src", "outFreezeSome", { name: p.name, incarnation: this.r.incarnation, objects: list.map(objOf), ms }, list.length * 3);
+      const fz = await this.call("src", "outFreezeSome", { name: p.name, incarnation: this.r.incarnation, objects: list.map(objOf), ms, renew: f.renewal }, list.length * (f.renewal ? 1 : 3));
       if (isErr(fz) && (fz as { busy?: boolean }).busy) return this.tooBusy(fz.error);
       if (isErr(fz)) throw new Error(fz.error);
+      this.heldFor(list, now);
       // Their alarms before the freeze (once: a renewal finds the put-off ones)
       if (!f.renewal) list.forEach((o, i) => this.d.sql.exec("UPDATE app_move_job_object SET alarm_pre = ? WHERE job = ? AND rowid = ?", fz.alarms?.[i] ?? null, this.r.id, o.rid));
       if (f.woken) list.forEach((o) => this.d.sql.exec("UPDATE app_move_job_object SET rest = 0 WHERE job = ? AND rowid = ?", this.r.id, o.rid));
@@ -2202,10 +2240,11 @@ class Run {
     if (!f.woken) {
       if (!f.others) f.rid = 0;
       f.others = true;
-      const at = this.resting(f.rid);
+      const at = this.resting(f.rid, over);
       if (at.length) {
         await frozen(at);
         const fz = await this.must("src", "outFreezeSome", { name: p.name, incarnation: this.r.incarnation, objects: at.map(objOf), ms, rest: at.map((o) => o.epoch) }, at.length);
+        this.heldFor(at.filter((_, i) => fz.rested?.[i] === true), now);
         this.awake(at, fz.rested ?? [], f.renewal ? "ok" : "copied", 2);
         f.rid = Number(at[at.length - 1].rid);
         this.save();
@@ -2218,7 +2257,7 @@ class Run {
       if (!f.renewal) this.tooMany();
       return true;
     }
-    s.frozenUntil = f.started + ms;
+    s.frozenUntil = this.heldUntil() || f.started + ms;
     s.freezing = null;
     s.freezeFails = 0;
     if (f.renewal) s.phase = f.back;
@@ -2352,21 +2391,30 @@ class Run {
   /** Every object asked once more right before the switch (read-only all
    *  along, but a WebSocket that outlived the freeze's restart may have
    *  written): one that did is copied again (verify), restarted and given
-   *  its alarm there (only those), then all are checked again. At most
-   *  finalPasses times: then it stops (writes work again) and says which
-   *  objects and why, instead of staying read-only. */
+   *  its alarm there, and checked again (only those; all of them once their
+   *  check is over finalRedoMs ago). At most finalPasses times: then it
+   *  stops (writes work again) and says which objects and why, instead of
+   *  staying read-only. */
   private async final(): Promise<boolean> {
     const s = this.state;
+    if (s.redo && Date.now() - (s.fullAt ?? 0) > MOVE_JOB_LIMITS.finalRedoMs) {
+      s.redo = null;
+      s.scan = s.restAt = 0;
+    }
     // Those at rest: nothing started them since, or they are asked as the others
-    if (await this.askRested("ok")) return true;
+    if (!s.redo && (await this.askRested("ok"))) return true;
     if (!s.scan) {
       if (this.tooMany()) return true;
       s.redoWhy = [];
     }
-    const list = this.batch("status = 'ok' AND rest = 0", s.scan || 0);
+    const ready = "status = 'ok' AND rest = 0";
+    const list = s.redo ? this.batch(`${ready} AND rowid IN (SELECT value FROM json_each(?))`, s.scan || 0, JSON.stringify(s.redo)) : this.batch(ready, s.scan || 0);
     if (list.length) {
       const p = this.params;
-      const w = await this.writtenWhy(list);
+      // Read-only for longer in the same go: so no renewal of all of them comes in between
+      const now = Date.now();
+      const [w] = await Promise.all([this.writtenWhy(list), this.must("src", "outFreezeSome", { name: p.name, incarnation: this.r.incarnation, objects: list.map(objOf), ms: MOVE_JOB_LIMITS.freezeMs, renew: true }, list.length)]);
+      this.heldFor(list, now);
       // An alarm set (or deleted) while read-only counts as a write too
       const alarms = await this.each(list, async (o) => this.alarmOf(o.rid, this.parsed(await this.read({ name: p.name, incarnation: this.r.incarnation, object: objOf(o), op: "alarm" })).alarm));
       const when = (t: unknown) => (typeof t === "number" ? new Date(t).toISOString() : "none");
@@ -2381,6 +2429,10 @@ class Run {
       return true;
     }
     s.scan = s.restAt = 0;
+    if (!s.redo) {
+      s.fullAt = Date.now();
+      s.frozenUntil = Math.max(s.frozenUntil ?? 0, this.heldUntil());
+    }
     const dirty = [...this.d.sql.exec("SELECT rowid AS rid FROM app_move_job_object WHERE job = ? AND status = 'dirty' ORDER BY rowid", this.r.id)].map((o: any) => Number(o.rid));
     if (!dirty.length) {
       s.phase = "switch";
@@ -2635,7 +2687,7 @@ class Run {
     }
     for (;;) {
       const list = this.batch("rest = 0", s.holding.rid);
-      const fz = await this.call("src", "outFreezeSome", { name: this.params.name, incarnation: this.r.incarnation, objects: list.map(objOf), ms: L.freezeMs }, list.length * 3 + 1);
+      const fz = await this.call("src", "outFreezeSome", { name: this.params.name, incarnation: this.r.incarnation, objects: list.map(objOf), ms: L.freezeMs, renew: Date.now() < s.frozenUntil }, list.length * 3 + 1);
       if (isErr(fz)) throw new Error(fz.error);
       if (!list.length) break;
       s.holding.rid = Number(list[list.length - 1].rid);

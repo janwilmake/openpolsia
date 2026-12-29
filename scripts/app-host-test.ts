@@ -225,6 +225,72 @@ await test("alarms: setAlarm/getAlarm go to the AppHost (a facet can't have one)
   }
 });
 
+await test("alarms in a move's freeze: setAlarm and deleteAlarm are refused as a write is (a 503 to try again), what began before it still sets its own; a constructor's comes once writes work again; one due is put off, also when the freeze comes while it starts", async () => {
+  const t = await setup();
+  try {
+    const first = JSON.parse((await t.text("/alarm")).body).alarm;
+    const host = t.c.hosts.hosts.get("c1:objs:preview:App:main");
+    const st = t.c.hosts.storages.get("c1:objs:preview:App:main");
+    const spec = await t.visitorSpec();
+    const freeze = async (h = host) => {
+      assert.equal((await h.freeze(spec.incarnation, 60_000)).ok, true);
+      return Date.now() + 60_000;
+    };
+    // The facet that began before the freeze: not refused (the move reads the alarm after it)
+    await freeze();
+    await host.alarmOp(spec, "set", first + 1);
+    assert.equal(await st.getAlarm(), first + 1);
+    // Restarted, as the move does
+    await host.abortApp("moving");
+    const r = await t.text("/alarm");
+    assert.equal(r.status, 503, r.body);
+    for (const [op, at] of [["set", first + 2], ["delete", undefined]] as const) await assert.rejects(host.alarmOp(spec, op, at), /is moving to another company: its data is read-only/);
+    assert.equal(await st.getAlarm(), first + 1, "as it was");
+    assert.equal(await host.alarmOp(spec, "get"), first + 1);
+    // Due in the freeze: put off, not run
+    await host.alarm({ retryCount: 0 });
+    assert.ok((await st.getAlarm()) > Date.now() + 50_000);
+    await host.unfreeze();
+    assert.equal((await t.text("/alarm")).status, 200, "sets it again");
+    // The freeze comes while an alarm asks for its app, and while it waits for its turn
+    const fired = async () => Number(JSON.parse((await t.text("/fired")).body).fired) || 0;
+    const ran = await fired();
+    for (const wait of ["control", "lease"] as const) {
+      await host.unfreeze();
+      const real = (host as any)[wait];
+      (host as any)[wait] = function (...a: any[]) {
+        const v = real.apply(this, a);
+        if (wait === "lease") return freeze().then(() => v);
+        return { appHostSpec: async (...x: any[]) => (await freeze(), v.appHostSpec(...x)) };
+      };
+      await st.deleteAlarm();
+      await host.alarm({ retryCount: 0 }).finally(() => delete (host as any)[wait]);
+      assert.ok((await st.getAlarm()) > Date.now() + 50_000, `${wait}: put off`);
+    }
+    await host.unfreeze();
+    assert.equal(await fired(), ran, "not run in between");
+    await host.alarm({ retryCount: 0 });
+    assert.equal(await fired(), ran + 1);
+    // A constructor's (it hears of no refusal): set by the first start that isn't frozen
+    await t.text("/room/r9?who=z", "preview", { method: "POST" });
+    await tick(20);
+    const room = t.c.hosts.hosts.get("c1:objs:preview:Room:r9");
+    const rst = t.c.hosts.storages.get("c1:objs:preview:Room:r9");
+    await freeze(room);
+    await room.abortApp("moving");
+    await rst.deleteAlarm();
+    assert.deepEqual(JSON.parse((await t.text("/room/r9")).body).people, ["z"], "it reads");
+    await tick(20);
+    assert.equal(await rst.getAlarm(), null);
+    await room.unfreeze();
+    await t.text("/room/r9");
+    await tick(20);
+    assert.ok(Number(await rst.getAlarm()) > Date.now(), "set after the freeze");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
 await test("object counts don't drift: two first calls of one object at once (the plan not known yet), an object of an earlier app replaced, an app deleted meanwhile", async () => {
   const t = await setup();
   try {
