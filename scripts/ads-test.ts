@@ -30,7 +30,7 @@ import { landingText, similarity, snapshotLanding, checkLanding, landingOf, acce
 import { handleNotice, ipBucket, siteKeyOf } from "../src/capabilities/ads/ads-notice";
 import { startKyc, loadSanctionList, loadSanctionText, listsReady, ofacState, ofacStaleAlert, screenName, screenFounder, ageOn, blockedRegion } from "../src/capabilities/ads/ads-kyc";
 import { adsApprovalView, adsApprovalPageHTML, recordApproval, statusKey } from "../src/capabilities/ads/ads-approval";
-import { endCompanyAds } from "../src/capabilities/ads/ads";
+import { endCompanyAds, finishAd } from "../src/capabilities/ads/ads";
 import { decideNotice, noticeOpenFor, reportMonth, recordSuspension, walletDispute, adsTick, approveCampaign, draftCampaign, getCampaign, launchCampaign, pauseCampaign, resumeCampaign, stopCampaign, adsReport, adsStatus, stopForTransfer, ownLanding, NETWORKS, campaignView } from "../src/capabilities/ads/ads";
 import { adsCardActions, adsTools } from "../src/capabilities/ads/ads-tools";
 import { ADS, ADS_CAMPAIGN_ACTION, ADS_FEE_BPS } from "../src/capabilities/ads/ads-const";
@@ -318,7 +318,7 @@ const SNAP_IDS = {
   profile: "77777777-7777-4777-8777-777777777777"
 };
 const TT_IDS = { account: "7100000000000000001", campaign: "7100000000000000002", adgroup: "7100000000000000003", ad: "7100000000000000004" };
-const TT0 = { currency: "USD", balance: 500, linked: true, processing: false, spend: "", denied: false, failStatus: false, transfer: "" as "" | "lost" | "refused", accounts: 1 };
+const TT0 = { currency: "USD", balance: 500, linked: true, processing: false, spend: "", denied: false, failStatus: false, transfer: "" as "" | "lost" | "refused" | "down", accounts: 1, failOff: false, failReport: false, failBalance: false, onTransfer: null as null | (() => Promise<void>) };
 let tt = { ...TT0 };
 /** Meta's thumbnail of a video, on its CDN */
 const THUMB = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 7, 7, 7, 7]);
@@ -467,11 +467,14 @@ globalThis.fetch = (async (input: any, init?: any) => {
     assert.equal(req.headers.get("access-token"), "tt-access");
     const j = body.startsWith("{") ? JSON.parse(body) : {};
     const q = (k: string) => url.searchParams.get(k);
+    if (p === "bc/balance/get" && tt.failBalance) return no("Internal balance words", 50002);
     if (p === "bc/balance/get") return ok({ currency: tt.currency, cash_balance: tt.balance, valid_cash_balance: tt.balance });
     if (p === "bc/advertiser/create") return ok({ advertiser_id: TT_IDS.account });
     if (p === "bc/transfer") {
       if (tt.transfer === "lost") throw new Error("connection reset");
       if (tt.transfer === "refused") return no("Insufficient balance");
+      if (tt.transfer === "down") return no("System error", 50000);
+      await tt.onTransfer?.();
       return ok({});
     }
     if (p === "tool/region") return ok({ region_info: [{ region_code: "NL", level: "COUNTRY", location_id: "2750405" }, { region_code: "BE", level: "COUNTRY", location_id: "2802361" }] });
@@ -482,7 +485,8 @@ globalThis.fetch = (async (input: any, init?: any) => {
     if (p === "file/video/ad/info") return ok({ list: [{ video_id: "v10033", ...(tt.processing ? {} : { video_cover_url: "https://p16.tiktokcdn.example/cover.jpg" }) }] });
     if (p === "file/image/ad/upload") return ok({ image_id: "ad-site/cover1" });
     if (p === "ad/create") return ok({ ad_ids: [TT_IDS.ad] });
-    if (/^(campaign|adgroup|ad)\/status\/update$/.test(p)) return tt.failStatus && j.operation_status === "ENABLE" ? no("Try again", 50000) : ok({});
+    if (/^(campaign|adgroup|ad)\/status\/update$/.test(p)) return (tt.failStatus && j.operation_status === "ENABLE") || (tt.failOff && j.operation_status === "DISABLE") ? no("Try again", 50000) : ok({});
+    if (p === "report/integrated/get" && tt.failReport) return no("No report", 50000);
     if (p === "report/integrated/get") return ok({ list: tt.spend ? [{ dimensions: { campaign_id: "999999" }, metrics: { spend: "777" } }, { dimensions: { campaign_id: TT_IDS.campaign }, metrics: { spend: tt.spend, impressions: "1000", clicks: "20", conversion: "0" } }] : [] });
     if (p === "campaign/get") return ok({ list: [{ campaign_id: TT_IDS.campaign, operation_status: "DISABLE", secondary_status: "CAMPAIGN_STATUS_DISABLE" }] });
     if (p === "ad/get") return ok({ list: [{ ad_id: TT_IDS.ad, secondary_status: tt.denied ? "AD_STATUS_AUDIT_DENY" : "AD_STATUS_AUDIT" }] });
@@ -3137,6 +3141,209 @@ await test("TikTok: finish-ad makes the ad of the same approved campaign once it
   // Not for the other networks
   const g = await approved(e);
   assert.match((await admin("POST", { action: "finish-ad", id: g.id })).error, /Only for a TikTok campaign/);
+});
+
+// ---------- Off means off: a network that refuses a pause, a report that fails, a stop during a resume ----------
+
+const OFF_ALERT = "Ads: a campaign could not be paused";
+const offAlerts = () => emails.filter((m) => m.subject === OFF_ALERT).map((m) => String(m.text));
+const ALERTS = { RESEND_API_KEY: "re", ADMIN_EMAILS: "admin@example.com" };
+
+await test("switched off (ADS_KILL, a network closed): paused before the numbers are read, so a failing report doesn't keep it running", async () => {
+  const { d, e } = await ttFresh({ ADS_LIVE: "1", TIKTOK_ADS_OPEN: "1", ...ALERTS });
+  const row = await ttApproved(e, tiktokDraft);
+  assert.ok((await launchCampaign(e, "c1", row.id)).ok);
+  tt.failReport = true;
+  await adsTick(env(d, { ...TT_ENV, ...ALERTS, ADS_LIVE: "1" } as any));
+  let c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.deepEqual([c.status, c.pause_reason], ["paused", "waiting"]);
+  assert.ok((await resumeCampaign(e, c)).ok);
+  await adsTick({ ...e, ADS_KILL: "1" });
+  c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.deepEqual([c.status, c.pause_reason], ["paused", "kill"]);
+});
+
+await test("the network refuses the pause: an admin hears of it once in 6 hours per campaign, every tick tries again, and its spend is still read (TikTok closed; Google with ADS_KILL)", async () => {
+  const { d, e } = await ttFresh({ ADS_LIVE: "1", TIKTOK_ADS_OPEN: "1", ...ALERTS });
+  const row = await ttApproved(e, tiktokDraft);
+  assert.ok((await launchCampaign(e, "c1", row.id)).ok);
+  const g = await approved(e);
+  await approveCampaign(e, "c1", g.id, g.spec_hash);
+  assert.equal((await getCampaign(e.DB, "c1", g.id))!.status, "active");
+  emails.length = 0;
+  const closed = env(d, { ...TT_ENV, ...ALERTS, ADS_LIVE: "1" } as any);
+  tt.failOff = true;
+  tt.spend = "7";
+  const tries = () => ttCalls("campaign/status/update").filter((x) => /DISABLE/.test(x.body)).length;
+  await adsTick(closed);
+  let c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.deepEqual([c.status, c.pause_reason, c.spent_micros], ["active", null, 7_000_000]);
+  assert.match(c.last_error || "", /Try again/);
+  assert.equal(offAlerts().length, 1);
+  assert.match(offAlerts()[0], new RegExp(`${row.id}.*TikTok.*Try again`, "s"));
+  tt.spend = "9";
+  const before = tries();
+  await adsTick(closed);
+  c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.spent_micros, 9_000_000, "still read");
+  assert.ok(tries() > before, "tried again");
+  assert.equal(offAlerts().length, 1, "not every tick");
+  d.db.exec(`UPDATE alert_log SET last_sent = '2026-01-01T00:00:00.000Z' WHERE kind LIKE 'ads_off:%'`);
+  await adsTick(closed);
+  assert.equal(offAlerts().length, 2, "again after a while");
+  tt.failOff = false;
+  await adsTick(closed);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "paused");
+  // Google, the kill switch
+  net.failMutate = true;
+  await adsTick({ ...e, ADS_KILL: "1" });
+  assert.equal((await getCampaign(e.DB, "c1", g.id))!.status, "active");
+  assert.equal(offAlerts().filter((t) => t.includes(g.id)).length, 1);
+  net.failMutate = false;
+  await adsTick({ ...e, ADS_KILL: "1" });
+  assert.equal((await getCampaign(e.DB, "c1", g.id))!.pause_reason, "kill");
+});
+
+await test("a stopped campaign the network won't switch off: its spend is still read, it isn't closed (its money kept), an admin hears of it and can close it by hand", async () => {
+  const { e } = await ttFresh({ ADS_LIVE: "1", TIKTOK_ADS_OPEN: "1", ...ALERTS });
+  const row = await ttApproved(e, tiktokDraft);
+  assert.ok((await launchCampaign(e, "c1", row.id)).ok);
+  assert.ok((await stopCampaign(e, (await getCampaign(e.DB, "c1", row.id))!, "founder")).ok);
+  emails.length = 0;
+  tt.failOff = true;
+  tt.spend = "5";
+  await adsTick(e);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.spent_micros, 5_000_000);
+  assert.equal(offAlerts().length, 1);
+  (e.DB as any).prepare(`UPDATE ad_campaign SET stopped_at = '2026-01-01T00:00:00.000Z' WHERE id = ?`).bind(row.id).runNow();
+  tt.spend = "6";
+  await adsTick(e);
+  let c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.deepEqual([c.status, c.spent_micros], ["stopped", 6_000_000]);
+  tt.failOff = false;
+  await adsTick(e);
+  c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.status, "closed");
+});
+
+await test("a stop, or a pause, while a resume is on its way (TikTok: during the transfer) wins: never switched on after it", async () => {
+  for (const how of ["stop", "pause"] as const) {
+    const { e } = await ttFresh({ TIKTOK_ADS_OPEN: "1", ...ALERTS });
+    const row = await ttApproved(e, tiktokDraft);
+    assert.ok((await launchCampaign(e, "c1", row.id)).ok);
+    const on = { ...e, ADS_LIVE: "1" };
+    tt.onTransfer = async () => {
+      const cur = (await getCampaign(e.DB, "c1", row.id))!;
+      assert.ok((how === "stop" ? await stopCampaign(on, cur, "founder") : await pauseCampaign(on, cur, "founder")).ok);
+    };
+    const out = await resumeCampaign(on, (await getCampaign(e.DB, "c1", row.id))!).catch((x) => ({ ok: false, error: String(x.message) }));
+    assert.equal(out.ok, false, how);
+    const c = (await getCampaign(e.DB, "c1", row.id))!;
+    assert.deepEqual([c.status, c.pause_reason], [how === "stop" ? "stopped" : "paused", "founder"]);
+    assert.equal(calls.filter((x) => /"ENABLE"/.test(x.body)).length, 0, `${how}: nothing is switched on`);
+  }
+});
+
+await test("any network: a stop that lands while the network switches on is followed by an off; a stop whose off the network refuses leaves it as it was", async () => {
+  reset();
+  const d = fresh(500);
+  const e = env(d, { ADS_LIVE: "1" });
+  const row = await approved(e);
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  await pauseCampaign(e, (await getCampaign(e.DB, "c1", row.id))!, "founder");
+  const real = NETWORKS.google.setStatus;
+  const seen: boolean[] = [];
+  NETWORKS.google.setStatus = async (x, a, ext, on) => {
+    // The stop's own off reaches the network first, the on after it; its row says stopped by then
+    if (on) assert.ok((await stopCampaign(e, (await getCampaign(e.DB, "c1", row.id))!, "founder")).ok);
+    seen.push(on);
+    return real(x, a, ext, on);
+  };
+  try {
+    const out = await resumeCampaign(e, (await getCampaign(e.DB, "c1", row.id))!);
+    assert.match(String((out as any).error), /stopped or paused meanwhile/);
+    assert.deepEqual(seen, [false, true, false]);
+    assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "stopped");
+  } finally {
+    NETWORKS.google.setStatus = real;
+  }
+  const r2 = await approved(e, { ...googleDraft, name: "Two" });
+  await approveCampaign(e, "c1", r2.id, r2.spec_hash);
+  net.failMutate = true;
+  await assert.rejects(stopCampaign(e, (await getCampaign(e.DB, "c1", r2.id))!, "founder"));
+  const c = (await getCampaign(e.DB, "c1", r2.id))!;
+  assert.deepEqual([c.status, c.pause_reason, c.stopped_at], ["active", null, null]);
+  net.failMutate = false;
+});
+
+await test("TikTok: an admin hears that a campaign waits for a linked TikTok account, and sees it; not in the founder's view", async () => {
+  const { e } = await ttFresh({ ADS_LIVE: "1", ...ALERTS });
+  const as = { ...e, adsAdmin: true as const };
+  tt.linked = false;
+  emails.length = 0;
+  const row = await ttApproved(as, tiktokDraft);
+  assert.ok((await launchCampaign(as, "c1", row.id)).ok);
+  const mails = () => emails.filter((m) => /waits for a TikTok account/.test(m.subject));
+  assert.equal(mails().length, 1);
+  assert.match(String(mails()[0].text), new RegExp(`${row.id}.*${TT_IDS.account}.*finish-ad`, "s"));
+  const admin = ttAdmin(e);
+  const view = async () => (await admin("GET")).campaigns.find((x: any) => x.id === row.id);
+  assert.match((await view()).waitsFor, /linked TikTok account/);
+  assert.equal("waitsFor" in campaignView((await getCampaign(e.DB, "c1", row.id))!), false);
+  await admin("POST", { action: "finish-ad", id: row.id });
+  assert.equal(mails().length, 1, "once a day");
+  tt.linked = true;
+  assert.equal((await admin("POST", { action: "finish-ad", id: row.id })).error, undefined);
+  assert.equal("waitsFor" in (await view()), false);
+});
+
+await test("TikTok money: only a 4xxxx answer counts as refused; a transfer that is being made blocks its own campaign and can't be settled yet; a cut off one is told; a balance that can't be read stays ours", async () => {
+  const live = { ADS_LIVE: "1", TIKTOK_ADS_OPEN: "1", ...ALERTS };
+  const { e } = await ttFresh(live);
+  const row = await ttApproved(e, tiktokDraft);
+  const state = async () => (await (e.DB as any).prepare(`SELECT state FROM ad_transfer WHERE campaign_id = ?`).bind(row.id).first())?.state;
+  const money = () => emails.filter((m) => /TikTok's money needs a look/.test(m.subject)).map((m) => String(m.text));
+  emails.length = 0;
+  tt.failBalance = true;
+  assert.doesNotMatch(String((await launchCampaign(e, "c1", row.id) as any).error), /Internal balance words/);
+  assert.match(money()[0], /Internal balance words/);
+  tt.failBalance = false;
+  tt.transfer = "down";
+  assert.equal((await launchCampaign(e, "c1", row.id)).ok, false);
+  assert.equal(await state(), "lost", "a 5xxxx answer may have moved it");
+  tt.transfer = "";
+  assert.equal((await launchCampaign(e, "c1", row.id)).ok, false);
+  assert.equal(transfers().length, 1, "never sent again by itself");
+  // Being made a moment ago
+  const sql = (q: string, ...v: unknown[]) => (e.DB as any).prepare(q).bind(...v, row.id).runNow();
+  sql(`UPDATE ad_transfer SET state = 'asked', updated_at = ? WHERE campaign_id = ?`, new Date().toISOString());
+  assert.equal((await launchCampaign(e, "c1", row.id)).ok, false);
+  assert.equal(transfers().length, 1);
+  const admin = ttAdmin(e);
+  assert.match((await admin("POST", { action: "transfer-settle", id: row.id, moved: false })).error, /No transfer/);
+  // The worker died while it was asked: the tick says so
+  emails.length = 0;
+  (e.DB as any).prepare(`DELETE FROM alert_log`).bind().runNow();
+  await adsTick(e);
+  assert.equal(money().length, 0, "not while it may still be on its way");
+  sql(`UPDATE ad_transfer SET updated_at = ? WHERE campaign_id = ?`, new Date(Date.now() - 16 * 60_000).toISOString());
+  await adsTick(e);
+  assert.equal(money().length, 1);
+  assert.match(money()[0], /transfer-settle/);
+  assert.deepEqual(await admin("POST", { action: "transfer-settle", id: row.id, moved: false }), { settled: "refused" });
+});
+
+await test("TikTok: finish-ad does nothing while the kill switch is on; a campaign with a start date ahead starts on it afterwards", async () => {
+  const { e } = await ttFresh({ ADS_LIVE: "1", TIKTOK_ADS_OPEN: "1", ...ALERTS });
+  tt.linked = false;
+  const startDate = new Date(Date.now() + 3 * 86400_000).toISOString().slice(0, 10);
+  const row = await ttApproved(e, { ...tiktokDraft, startDate, endDate: undefined });
+  assert.ok((await launchCampaign(e, "c1", row.id)).ok);
+  tt.linked = true;
+  assert.match(String((await finishAd({ ...e, ADS_KILL: "1" }, "c1", row.id) as any).error), /switched off platform-wide/);
+  const out = await finishAd(e, "c1", row.id);
+  assert.ok(out.ok, (out as any).error);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.pause_reason, "start");
 });
 
 // ---------- Status ----------

@@ -95,6 +95,9 @@ Migration `0090_ads_landing_notice.sql`.
    - It records what the campaign used of the reservation: network cost + 10%, never more than reserved. What the network spends past that is ours (`overage_micros`).
    - It stops a campaign at its cap (6 hours of budget early, because networks report late) or at its end date.
    - It pauses campaigns when the kill switch is on, when `ADS_LIVE` is off, when the wallet goes below zero (after a refund or dispute), or when the network's numbers couldn't be read for 2 hours (nothing else would stop the spend).
+   - The kill switch, `ADS_LIVE` off and a closed network pause before the numbers are read, so a failing report keeps nothing running.
+   - A network that refuses to switch a campaign off (`switchOff` in ads.ts, every network): an admin gets an email, at most every 6 hours per campaign; every tick tries again and still reads the spend. A stopped campaign is closed, and its rest given back, only once it is off at the network (a suspended account: after the settle wait; admin `close`: by hand).
+   - Stop and pause win from a resume that is still on its way: they mark the row first, and the resume reads it again after switching on.
    - A company that changed owner: what the old owner paid for stops, and the rest goes back to them (also right away, in the transfer).
 5. Stop: the campaign is switched off at the network. Three days later it is closed: the unused reservation goes back (`ads:release:<id>`) and the campaign is removed at the network. A campaign that never ran closes at once.
 6. `ads` report: network cost and fee shown apart, the results, and the network's account id.
@@ -147,7 +150,11 @@ An account in another currency (Meta's EUR) gets budgets sent in its currency an
 - **A lost answer** isn't sent again, and nothing more goes to that ad account until an admin looked in the Business Center (Finance, transactions) and settled it: `transfer-settle {id, moved: true|false}`. Stopping the campaign and proposing a new one doesn't solve it: a new campaign gets its own full transfer, a second one if the first did arrive.
 - **Our money problems** (a balance too low, a refused transfer, a lost answer, another currency) go to `ADMIN_EMAILS`; the founder reads only that something on our side has to be settled.
 - **What is left at TikTok**: `GET /admin/api/ads`, `transfers`: transferred, spent and left per company, also after a purge. What a campaign didn't spend is moved back by hand in the Business Center, and that isn't in these numbers.
-- **Closed again**: with `TIKTOK_ADS_OPEN` unset, the tick pauses what runs on TikTok.
+- **Closed again**: with `TIKTOK_ADS_OPEN` unset, the tick pauses what runs on TikTok, before it reads the numbers.
+- **Stop during a transfer**: a stop or pause while a resume's money is on its way wins: the row is read again after the transfer, and nothing is switched on. The money then stays in the ad account.
+- **Waiting for a linked TikTok account**: an admin gets an email (at most once a day per campaign), and `GET /admin/api/ads` says `waitsFor`. After `finish-ad` nobody tells the founder yet; a campaign with a start date ahead starts on it by itself.
+- **A transfer cut off while it was asked** (still `asked` after 15 minutes): the tick tells an admin to settle it.
+- **The industry field**: `customer_info.industry` goes away by 1 February 2027 and becomes `industry_id`, with new numbers from `/bc/industry/get/`. Not changed yet: TikTok's SDK (Dec 2026) only knows `industry`, so where `industry_id` goes, whether it is text or a number, and whether both may be sent aren't certain. Read `/bc/industry/get/` once we are signed in, then change it and `TIKTOK_ADS_INDUSTRY_ID` together.
 - **Youngest age**: 18, 25, 35, 45 or 55, TikTok's own groups; any other is refused at the draft.
 - **Lost answers on creates**: the campaign and the ad group get our `request_id`, the same on a retry. The ad account and the ad have no such field in TikTok's SDK: a lost answer there can leave an unused ad account or a second disabled ad. Neither can spend.
 - **Least budgets**: 20 a day and 50 in total at TikTok, in the ad account's currency ($20 and $55 with our fee, checked at the draft). A euro Business Center makes the least about €20 a day, which is all a Tier 1 founder may spend: a dollar one is easier.

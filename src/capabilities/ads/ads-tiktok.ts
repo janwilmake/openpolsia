@@ -180,6 +180,7 @@ async function ours(env: AdsEnv, about: string, what: string, detail: string): P
 }
 /** An "asked" row this old is a call that was cut off: its answer is lost too */
 const ASKED_MS = 15 * 60_000;
+const AGAIN = "Once that is settled, launch it again within 24 hours of the founder's approval (a running one: resume it); after that it is stopped and its money goes back to the founder.";
 const LOST_NEXT =
   "Look in the Business Center (Finance, transactions) whether it arrived, then settle it: admin transfer-settle {id, moved: true or false}. Until then nothing more is sent to this ad account. Don't just stop the campaign and propose a new one: a new campaign gets its own full transfer, a second one if this one did arrive.";
 
@@ -213,9 +214,11 @@ async function fund(env: AdsEnv, account: AdAccountRow, ext: AdExt): Promise<voi
     .bind(acct, row.id, new Date(Date.now() - ASKED_MS).toISOString())
     .first<{ campaign_id: string }>();
   if (unsettled) throw await ours(env, about, "lost", `the answer to the transfer for campaign ${unsettled.campaign_id} got lost, so nothing is sent again. ${LOST_NEXT}`);
-  const b = await get(env, "bc/balance/get", { bc_id: bc(env) });
+  const b = await get(env, "bc/balance/get", { bc_id: bc(env) }).catch(async (e) => {
+    throw await ours(env, about, "read", `our Business Center's balance couldn't be read (${String((e as Error)?.message || e).slice(0, 300)}). Nothing was sent. ${AGAIN}`);
+  });
   if (b.currency !== account.currency) throw await ours(env, about, "currency", `the ad account is in ${account.currency}, our Business Center in ${b.currency || "an unknown currency"}: nothing was sent.`);
-  if (!(Number(b.valid_cash_balance ?? b.cash_balance) >= amount)) throw await ours(env, about, "balance", `our Business Center's balance doesn't cover this campaign's ${amount} ${account.currency}: add money there, then launch it again. Nothing was sent.`);
+  if (!(Number(b.valid_cash_balance ?? b.cash_balance) >= amount)) throw await ours(env, about, "balance", `our Business Center's balance doesn't cover this campaign's ${amount} ${account.currency}: add money there. Nothing was sent. ${AGAIN}`);
   const now = new Date().toISOString();
   const claim = await env.DB.prepare(
     `INSERT INTO ad_transfer (campaign_id, company_id, network, account_id, currency, amount_micros, state, created_at, updated_at)
@@ -238,10 +241,26 @@ async function fund(env: AdsEnv, account: AdAccountRow, ext: AdExt): Promise<voi
     const refused = e instanceof AdNetworkError && /^4\d{4}$/.test(e.codes[0] || "");
     await mark(refused ? "refused" : "lost", words);
     throw refused
-      ? await ours(env, about, "refused", `TikTok refused the transfer of ${amount} ${account.currency} (${words}). Nothing moved; launch it again once that is settled.`)
+      ? await ours(env, about, "refused", `TikTok refused the transfer of ${amount} ${account.currency} (${words}). Nothing moved. ${AGAIN}`)
       : await ours(env, about, "lost", `the answer to the transfer of ${amount} ${account.currency} got lost (${words}): it may have arrived. ${LOST_NEXT}`);
   }
   await mark("sent", null);
+}
+
+/** A stop or a pause while the money was on its way: nothing is switched on after it. */
+async function stillOn(env: AdsEnv, account: AdAccountRow, ext: AdExt): Promise<void> {
+  const row = await env.DB.prepare(`SELECT 1 AS x FROM ad_campaign WHERE company_id = ?1 AND network = 'tiktok' AND json_extract(ext, '$.campaign') = ?2 AND live = 1 AND (status = 'launching' OR (status = 'active' AND pause_reason IS NULL))`)
+    .bind(account.company_id, String(ext.campaign))
+    .first();
+  if (!row) throw new Error("It was stopped or paused meanwhile, so it stays off.");
+}
+
+/** Transfers still "asked" after 15 minutes (the worker stopped while it asked): their answer is lost, an admin settles them (the tick). */
+export async function cutOffTransfers(env: AdsEnv, now: number): Promise<void> {
+  const { results } = await env.DB.prepare(`SELECT campaign_id, company_id, account_id FROM ad_transfer WHERE network = 'tiktok' AND state = 'asked' AND updated_at < ? LIMIT 20`)
+    .bind(new Date(now - ASKED_MS).toISOString())
+    .all<{ campaign_id: string; company_id: string; account_id: string }>();
+  for (const t of results ?? []) await ours(env, `campaign ${t.campaign_id}, company ${t.company_id}, ad account ${t.account_id}`, "lost", `the transfer for this campaign was cut off while it was asked: it may have arrived. ${LOST_NEXT}`);
 }
 
 /** An admin looked in the Business Center: a transfer whose answer got lost did arrive (sent: never again) or didn't (refused: the campaign's next launch asks once more). */
@@ -292,7 +311,10 @@ export const tiktokAds: AdNetwork = {
   async account(env, company) {
     if (NEEDS_PAPERS.includes(company.country)) throw new Error(`TikTok wants the business's registration papers for an ad account from ${company.country}: not possible from here yet.`);
     // The account's currency has to be our Business Center's
-    const currency = String((await get(env, "bc/balance/get", { bc_id: bc(env) })).currency || "");
+    const balance = await get(env, "bc/balance/get", { bc_id: bc(env) }).catch(async (e) => {
+      throw await ours(env, `company ${company.id}`, "read", `our Business Center couldn't be read (${String((e as Error)?.message || e).slice(0, 300)}), so no ad account was made. ${AGAIN}`);
+    });
+    const currency = String(balance.currency || "");
     if (!/^[A-Z]{3}$/.test(currency)) throw await ours(env, `company ${company.id}`, "currency", "our Business Center's currency couldn't be read, so no ad account was made.");
     const d = await post(env, "bc/advertiser/create", {
       bc_id: bc(env),
@@ -357,7 +379,17 @@ export const tiktokAds: AdNetwork = {
     }
     if (ext.ad) return { ext, notes: [] };
     const identity = await linkedAccount(env, acct);
-    if ("why" in identity) return { ext, notes: [identity.why] };
+    if ("why" in identity) {
+      // Only we can link one: an admin hears of it (once a day per campaign), and sees it (GET /admin/api/ads: waitsFor)
+      await alertOwner(
+        env,
+        `ads_tiktok:link:${c.id}`,
+        "Ads: a TikTok campaign waits for a TikTok account",
+        `<p>Campaign ${esc(c.id)} (${esc(c.name)}, company ${esc(c.companySlug)}): ${esc(identity.why)} Link the company's TikTok account, and only that one, to ad account ${esc(acct)} in our Business Center, then run admin finish-ad {id}. The founder's money stays set aside meanwhile.</p>`,
+        86_400_000
+      );
+      return { ext, notes: [identity.why] };
+    }
     // Shown to the admin (GET /admin/api/ads: showsAs)
     ext = { ...ext, identity: identity.id, identityName: identity.name };
     await save(ext);
@@ -414,6 +446,7 @@ export const tiktokAds: AdNetwork = {
       const ad_ids = [idOf(ext.ad, "ad")];
       const adgroup_ids = [idOf(ext.adgroup, "ad group")];
       await fund(env, account, ext);
+      await stillOn(env, account, ext);
       await post(env, "ad/status/update", { advertiser_id, ad_ids, operation_status });
       await post(env, "adgroup/status/update", { advertiser_id, adgroup_ids, operation_status });
     }
