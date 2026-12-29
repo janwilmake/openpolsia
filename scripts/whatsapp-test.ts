@@ -603,6 +603,7 @@ await test("... nor through an app's own requests to Twilio: a send, a TwiML ans
     if (/\/Messages\/SM2\.json$/.test(u.pathname)) return Response.json(sms);
     if (/\/Media/.test(u.pathname)) return Response.json({ media_list: [] });
     if (u.hostname === "monitor.twilio.com") return Response.json({ alerts: [{ sid: "NO1", request_variables: "To=whatsapp%3A%2B1" }, { sid: "NO2", request_variables: "To=%2B1" }] });
+    if (/\/Calls\.json$/.test(u.pathname) && req.method === "GET") return Response.json({ calls: [{ sid: "CA1", from: `whatsapp:${CONTACT}`, to: NUMBER }, { sid: "CA2", from: CONTACT, to: NUMBER }] });
     if (/\/Messages\.json$/.test(u.pathname) && req.method === "GET") return Response.json({ messages: [wa, sms], next_page_uri: "/next" });
     return Response.json({ sid: "SM9", status: "queued" }, { status: 201 });
   }) as typeof fetch;
@@ -636,6 +637,7 @@ await test("... nor through an app's own requests to Twilio: a send, a TwiML ans
     const list = (await (await ask(`${base}/Messages.json`)).json()) as any;
     assert.deepEqual([list.messages.map((m: any) => m.sid), list.next_page_uri], [["SM2"], "/next"]);
     assert.deepEqual(((await (await ask("https://monitor.twilio.com/v1/Alerts")).json()) as any).alerts.map((a: any) => a.sid), ["NO2"]);
+    assert.deepEqual(((await (await ask(`${base}/Calls.json`)).json()) as any).calls.map((c: any) => c.sid), ["CA2"]);
     // Texts and calls go on, also with the word in the text
     assert.equal((await ask(`${base}/Messages.json`, { From: NUMBER, To: CONTACT, Body: "Our whatsapp: +1" })).status, 201);
     assert.match(got.at(-1)!, /Body=Our/, "with its body");

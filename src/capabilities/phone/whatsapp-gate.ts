@@ -5,9 +5,9 @@
 // the company's own subaccount:
 // - a request with a whatsapp: address in it is refused (a message's text may
 //   say it), as is TwiML in a call that sends one;
-// - what Twilio answers about messages and alerts leaves WhatsApp's out: gone
+// - what Twilio answers about messages, calls and alerts leaves WhatsApp's out: gone
 //   from a list, 403 for one of them, its files too. Only as JSON: a list as
-//   XML or CSV is refused.
+//   XML or CSV is refused (calls: when it has one).
 // phone-hook.ts refuses an app's TwiML answer with one (twimlSendsWhatsApp).
 // Out of reach: the key used outside our platform (the founder's own code can
 // copy it), and TwiML that Twilio fetches from an outside address.
@@ -70,7 +70,9 @@ export async function twilioWithoutWhatsApp(env: Pick<Env, "DB">, companyId: str
   const path = decodeURIComponent(url.pathname);
   const about = path.match(/^(.*\/Messages)(?:\/([A-Za-z0-9]+))?(\/.*)?(?:\.(json|csv|xml))?\/?$/i);
   const alerts = /\/Alerts(\/|$)/i.test(path);
-  if (!about && !alerts) return send(out);
+  // Calls read: a list, or one
+  const calls = request.method === "GET" && /\/Calls(?:\/[A-Za-z0-9]+)?(?:\.(json|csv|xml))?\/?$/i.test(path);
+  if (!about && !alerts && !calls) return send(out);
   // A message's files: whose message it is, asked first
   if (about?.[2] && about[3]) {
     const auth = request.headers.get("authorization");
@@ -91,7 +93,7 @@ export async function twilioWithoutWhatsApp(env: Pick<Env, "DB">, companyId: str
   }
   const headers = new Headers(res.headers);
   for (const h of ["content-length", "content-encoding", "etag"]) headers.delete(h);
-  const list = about ? "messages" : "alerts";
+  const list = about ? "messages" : calls ? "calls" : "alerts";
   // (XML: what a send or a change asked for as XML says)
   if (!data) return WA.test(text) ? no(refusal) : new Response(text, { status: res.status, headers });
   if (Array.isArray(data[list])) data[list] = data[list].filter((m: unknown) => !isWa(m));
