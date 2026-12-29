@@ -3971,7 +3971,10 @@ await test("Cloudflare's own confirm link: the daily run sends no reminder of it
   const worker = readFileSync(join(ROOT, "src/worker.ts"), "utf8");
   const from = worker.indexOf("await refreshRegistrations(env)");
   const block = worker.slice(from, worker.indexOf("domain renewals failed", from));
-  const daily = [...block.matchAll(/await (\w+)\(env\)/g)].map((m) => m[1]).filter((n) => n in domainSales);
+  const steps = [...block.matchAll(/await (\w+)\(/g)].map((m) => m[1]);
+  const daily = steps.filter((n) => n in domainSales);
+  // (our own balance at Openprovider: emails only us.) Any other step from another file: run it here too
+  assert.deepEqual(steps.filter((n) => !(n in domainSales)), ["checkOpenproviderBalance"], "a step this test doesn't run");
   for (const n of ["refreshRegistrations", "runDomainRenewals", "remindAutoRenewOff", "reconcileRegistrations"]) assert.ok(daily.includes(n), n);
   emails.length = 0;
   for (let d = 0; d <= 16; d++) {
@@ -3989,7 +3992,7 @@ await test("Cloudflare's own confirm link: the daily run sends no reminder of it
   const founder = emails.filter((m) => /is suspended by the registrar/.test(m.subject));
   assert.equal(founder.length, 1);
   assert.equal(founder[0].to, "ada@acme.example");
-  assert.match(founder[0].text, /wasn't clicked within 15 days/);
+  assert.match(founder[0].text, /wasn't clicked within 15 days\. If you still have that email, click the link[^]*Otherwise write to support@firmkit\.ai and we have it sent again/);
   assert.equal(emails.filter((m) => m.to === "owner@op.example" && /is suspended at Cloudflare/.test(m.subject)).length, 1, "we hear of it");
   await refreshRegistrations(env);
   assert.equal(emails.filter((m) => /is suspended by the registrar/.test(m.subject)).length, 1, "once per suspension");
@@ -5533,7 +5536,7 @@ await test("a domain above the limit for one purchase: with the founder's switch
   const { c, r } = await buy("one.com");
   assert.ok(c, JSON.stringify(r));
   const price = r.why.match(/^\$(\d+\.\d\d)/)![1];
-  for (const s of [`Buy one.com for Acme, 1 year: $${price}`, "In the name of Ada Lovelace", "Not refundable", "renews every year", "If Cloudflare, the registrar, emails ada@acme.example a link to confirm their address, they click it within 15 days, or the domain is suspended.", "They confirm: I agree to Cloudflare's Domain Registration Agreement", DRA_URL, REGISTRANT_RIGHTS_URL]) assert.ok(c.what.includes(s), s + c.what);
+  for (const s of [`Buy one.com for Acme, 1 year: $${price}`, "In the name of Ada Lovelace", "Not refundable", "renews every year", "If Cloudflare, the registrar, emails ada@acme.example a link to confirm their address, it must be clicked within 15 days, or the domain is suspended.", "They confirm: I agree to Cloudflare's Domain Registration Agreement", DRA_URL, REGISTRANT_RIGHTS_URL]) assert.ok(c.what.includes(s), s + c.what);
   assert.equal(charged().length, 0);
   const done = await confirm(c.code);
   assert.equal(done.isError, false, JSON.stringify(done.v));

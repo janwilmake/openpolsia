@@ -39,7 +39,7 @@ import { addressKey, platformEmailOutcome, undeliverable } from "../email/mail";
  *  (developers.cloudflare.com/registrar/troubleshooting). Not for a domain
  *  at Openprovider: there each registry has its own rule (endingOf after). */
 export const registrarMayEmail = (to = "you"): string =>
-  `If Cloudflare, the registrar, emails ${to} a link to confirm ${to === "you" ? "your address, click it" : "their address, they click it"} within 15 days, or the domain is suspended.`;
+  `If Cloudflare, the registrar, emails ${to} a link to confirm ${to === "you" ? "your address, click it" : "their address, it must be clicked"} within 15 days, or the domain is suspended.`;
 
 export const REGISTRANT_CONFIRM_PATH = "/domain-confirm/";
 const TOKEN = /^opdc_[A-Za-z0-9_-]{43}$/;
