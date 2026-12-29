@@ -14,7 +14,9 @@ import { ORDER_TERMS } from "../src/platform/order-terms";
 import { SETUP_MEASURE_TERMS } from "../src/platform/measure-terms";
 import { X_CHARGED, X_FROM_LABEL } from "../src/capabilities/social/x-price";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { dryRun, firstName, handleNoticesAdmin, markdownToMail, noticeHash, moveProblem, noticeRecipients, renderNotice, saveNotice, sendNotice, stopReason, type Recipient } from "../src/platform/notices";
@@ -443,7 +445,8 @@ await test("the BV's text: the terms say who runs the company, in the new sign-u
     assert.equal(page("terms").includes("You run your company yourself."), bv);
     assert.ok(page("privacy").includes("only to run the service, answer your support request"));
     assert.doesNotMatch(page("terms") + page("privacy"), /Jan builds|builds a first version|remove Jan/i);
-    for (const f of ["security", "dpa"]) assert.doesNotMatch(page(f), /Claude/, f);
+    // (the DPA names it once: who confirms for the people who come in by auto-connect)
+    for (const f of ["security", "dpa"]) assert.doesNotMatch(page(f).replace("the company's Claude organisation (auto-connect)", ""), /Claude/, f);
     assert.doesNotMatch(page("privacy"), /does the work with Claude|Claude Team/);
   }
   assert.doesNotMatch(words(raw("privacy-2027-02-01")), /does the work with Claude|Claude Team/);
@@ -1013,11 +1016,36 @@ await test("the terms of 2027-02-01-j: 2027-02-01-i (locked: in force and accept
     undo(raw("privacy-2027-02-01-j"), [
       head,
       ["its colleagues can join without signing in here (&ldquo;Joining through Claude&rdquo;).", "that organization can send us its colleagues' names and email addresses, to let them in without signing in here."],
+      [" (one you joined through Claude: only after your yes)", ""],
       [/ {6}<li id="auto-connect">[^\n]*<\/li>\n/, ""],
       [/ {6}<li id="left-team">[^\n]*<\/li>\n/, ""]
     ]),
     raw("privacy-2027-02-01-i")
   );
+});
+
+await test("set-legal-date.mjs: refuses a day that doesn't exist, a locked version, and no answer about that; else it finds every place", () => {
+  const dir = mkdtempSync(join(tmpdir(), "legal-date-"));
+  try {
+    const run = (time: string, versions: string) => {
+      writeFileSync(join(dir, "admin.sh"), `#!/bin/sh\necho '${versions}'\n`, { mode: 0o755 });
+      const r = spawnSync("node", [join(ROOT, "scripts/set-legal-date.mjs"), time, "--check"], { encoding: "utf8", env: { ...process.env, OPADMIN: join(dir, "admin.sh") } });
+      return { ok: r.status === 0, said: r.stdout + r.stderr };
+    };
+    const none = '{"versions":[]}';
+    const row = (accepted: number, notified: number) => JSON.stringify({ versions: [{ id: AUTO_CONNECT_TERMS.id, accepted, notified }] });
+    for (const bad of ["2027-02-30T10:00:00Z", "2026-12-30", "2026-12-30T25:00:00Z", ""]) assert.match(run(bad, none).said, /Give a time in UTC that exists.*nothing changed/, bad);
+    assert.match(run("2027-01-02T10:00:00Z", row(1, 0)).said, /is locked \(1 accepted, 0 notified\).*nothing changed/);
+    assert.match(run("2027-01-02T10:00:00Z", row(0, 1)).said, /is locked/);
+    assert.match(run("2027-01-02T10:00:00Z", "").said, /didn't list the versions.*nothing changed/);
+    for (const v of [none, row(0, 0)]) {
+      const r = run("2027-01-02T10:00:00Z", v);
+      assert.ok(r.ok, r.said);
+      assert.equal(r.said.match(/: 2 January 2027/g)?.length, 4);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 await test("the terms of 2027-02-01-i: 2027-02-01-h (locked: in force and accepted) plus only AI on companies' phones; its date the same in the files, on /security and in the DPA; how long OpenAI keeps things said the same everywhere, and nowhere promised", async () => {
