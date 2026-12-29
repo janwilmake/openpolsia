@@ -75,7 +75,7 @@ async function moveStepOf(d: MoveStepDeps, step: string, a: Record<string, any>)
     case "outObject":
       // A background move's: its alarm, its write watch (app-move-job.ts)
       if (a.op === "alarm" || a.op === "watch" || a.op === "written" || a.op === "unmark")
-        return read(await objectWatch(apps.moveOut, s(a.name), s(a.incarnation), objectOf(a.object), a.op, s(a.cursor), { prior: a.prior ?? null, ...(a.schema ? { schema: s(a.schema) } : {}), ...(a.gone ? { gone: s(a.gone) } : {}) }));
+        return read(await objectWatch(apps.moveOut, s(a.name), s(a.incarnation), objectOf(a.object), a.op, s(a.cursor), { prior: a.prior ?? null, ...(a.schema ? { schema: s(a.schema) } : {}), ...(a.gone ? { gone: s(a.gone) } : {}), ...(a.sign === true ? { sign: true } : {}) }));
       return read(await out.objectOp(s(a.name), s(a.incarnation), objectOf(a.object), a.op === "counts" ? "counts" : "export", a.cursor ?? null));
     case "outFinish":
       return wrote(

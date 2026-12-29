@@ -2447,7 +2447,7 @@ for (const then of ["its freeze ended", "the target handed over, then back", "th
     if (then === "its freeze ended") {
       patch({ frozenUntil: Date.now() - 1 });
       await moveJobTick(deps as any);
-      assert.ok(JSON.parse(jobRow(w).state).frozenUntil < Date.now(), "it ended: what was written since is looked for again");
+      assert.equal(JSON.parse(jobRow(w).state).lapsed, true, "it ended: what was written since is looked for again");
     } else if (then.startsWith("its copy there")) {
       // (Allowed: it runs in the target as any app)
       assert.equal(((await c2.apps.deleteApp("big", "founder")) as any).error, undefined);
@@ -3303,6 +3303,29 @@ await smallJobTest("a renewal that arrives just after an object's freeze ended b
   assert.equal(job.status, "done", job.last_error);
   assert.deepEqual((await w.req("c2", "big", "/all?n=2")).json.items, [["v0"], ["v1", "visit"]]);
   assert.deepEqual((await w.req("c2", "big", "/due?k=1")).json, { at });
+});
+
+await smallJobTest("AppHosts of an earlier release, which can't say that their freeze held: the freeze starts over lateTries times, then the move stops and writes work; once they are updated it goes on, and notes in which class each object's code ran", async (w) => {
+  let old = true;
+  let full = 0;
+  w.stubs.set("outFreezeSome", async (id, a) => {
+    if (!a.renew && !a.rest && a.objects.length) full++;
+    const r = (await realStep(w, id, "outFreezeSome", a)) as any;
+    return old && a.renew ? { ...r, late: true } : r;
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  const { job } = await runJob(w, { max: 600 });
+  assert.equal(job.status, "paused", job.last_error);
+  assert.match(job.last_error, /ended before it was renewed 4 times .*Writes work again/);
+  assert.ok(full >= MOVE_JOB_LIMITS.lateTries && full < 30, `${full} batches`);
+  assert.deepEqual((await w.req("c1", "big", "/item?k=1&t=after")).json, { ok: true });
+  old = false;
+  assert.equal((await w.move({ name: "big" })).body.resumed, true);
+  const done = await runJob(w);
+  assert.equal(done.job.status, "done", done.job.last_error);
+  const { finalChecks, inFreeze } = JSON.parse(done.job.result);
+  assert.equal(finalChecks, 1);
+  assert.deepEqual(inFreeze, { moving: 5, own: 0, unknown: 0, woke: 0 });
 });
 
 await smallJobTest("a renewal that comes too late (the freeze ended half-way) is a freeze from the start: each object restarted, all checked again", async (w) => {

@@ -531,6 +531,7 @@ export function fakeFacets() {
           if (typeof p !== "string" || p === "then") return undefined;
           return async (...args: any[]) => {
             const { inst, life } = entryOf();
+            if (typeof (await inst)[p] !== "function") throw new TypeError(`The RPC receiver does not implement the method "${p}".`);
             return Promise.race([(async () => structuredClone(await (await inst)[p](...structuredClone(args))))(), life.killed]);
           };
         }

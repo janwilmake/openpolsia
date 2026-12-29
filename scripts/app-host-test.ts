@@ -13,6 +13,7 @@
 import assert from "node:assert/strict";
 import { fakeCompany, fakeLoader, fakeFacets, fakeStorage, deleteForGood } from "./app-fakes";
 import { HOST_LIMITS, AppObjects, withSpec, hostStub } from "../src/capabilities/hosting/app-host";
+import { signOf } from "../src/capabilities/hosting/app-move-job";
 import { DB_BYTES_HEADER, MOVE_COUNTS_OP, CACHES_MODULE } from "../src/capabilities/hosting/runtime-api";
 import { APP_FREE_CPU_MS, APP_LIMITS, APP_OBJECT_LIMITS, FREE_REFUSED, MAIN_CLASS, MAIN_OBJECT, adjustHeaders, type HostSpec } from "../src/capabilities/hosting/app-serve";
 import { wrapperSource, cachesModuleSource, WRAPPER_MODULE, OP_HEADER, SCHEDULED_OP, D1_CLASS, KV_CLASS, exportedClasses } from "../src/capabilities/hosting/app-runtime";
@@ -315,6 +316,81 @@ await test("a move's freeze outlives its AppHost: a new instance starts the app 
     await host.unfreeze();
     assert.equal((await t.text("/alarm")).status, 200);
     assert.doesNotMatch(host.startedFrom, /:moving$/);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("after a move's freeze: a class of the freeze that outlives its AppHost is stopped once, by the first start; a WebSocket waits for the requests still running, and those that come meanwhile wait too; a freeze's class says so itself", async () => {
+  const t = await setup();
+  try {
+    await t.text("/alarm");
+    const spec = await t.visitorSpec();
+    const host = t.c.hosts.hosts.get("c1:objs:preview:App:main");
+    const rows = () => Number(host.host.storage.sql.exec("SELECT COUNT(*) AS n FROM host_freeze").toArray()[0].n);
+    const evict = () => Object.assign(host, { frozenUntil: null, freezes: 0, drained: false, marked: false, startedFrom: null });
+    const facets = host.host.facets;
+    let aborts = 0;
+    const abort = facets.abort.bind(facets);
+    facets.abort = (...a: any[]) => (aborts++, abort(...a));
+    const sign = () => signOf(() => host.freezeSign(spec));
+    const socket = async () => (await t.text("/", "preview", { headers: { Upgrade: "websocket" } })).status;
+    assert.equal((await sign()).cls, "own");
+    const freeze = async () => {
+      assert.equal((await host.freeze(spec.incarnation, 60_000)).ok, true);
+      await host.abortApp("moving");
+      assert.deepEqual(await sign(), { cls: "moving", woke: 0 });
+    };
+    // Its AppHost evicted, its code still running past the freeze
+    await freeze();
+    evict();
+    assert.equal((await sign()).cls, "moving", "a new AppHost in the freeze: asked of the code");
+    await host.unfreeze();
+    evict();
+    aborts = 0;
+    assert.equal(rows(), 1);
+    assert.notEqual(await socket(), 503);
+    assert.equal(aborts, 1);
+    assert.equal(rows(), 0);
+    assert.equal((await sign()).cls, "own");
+    // Evicted again: nothing is stopped now (it may hold WebSockets)
+    evict();
+    await t.text("/fired");
+    assert.equal(aborts, 1);
+    // Cancelled with requests that overlap: one from the freeze still runs
+    await freeze();
+    const running = host.begin(spec);
+    await host.unfreeze();
+    aborts = 0;
+    const s1 = socket();
+    await tick(40);
+    const later = t.text("/fired");
+    await tick(40);
+    assert.equal(aborts, 0, "not cut off");
+    host.end(false, running);
+    assert.notEqual(await s1, 503);
+    assert.equal((await later).status, 200);
+    assert.equal(aborts, 1);
+    assert.equal((await sign()).cls, "own");
+    // One that doesn't end: the WebSocket tries again later, the rest goes on
+    await freeze();
+    const long = host.begin(spec);
+    await host.unfreeze();
+    const keep = HOST_LIMITS.thawMs;
+    HOST_LIMITS.thawMs = 60;
+    try {
+      assert.equal(await socket(), 503);
+      assert.equal((await t.text("/alarm")).status, 200, "it writes");
+    } finally {
+      HOST_LIMITS.thawMs = keep;
+    }
+    host.end(false, long);
+    // A freeze that found it busy leaves no mark of its own
+    await t.text("/fired");
+    const busy = host.begin(spec);
+    assert.ok("error" in (await host.freeze(spec.incarnation, 60_000, undefined, 30)));
+    host.end(false, busy);
+    assert.equal(rows(), 0);
   } finally {
     t.c.cleanup();
   }

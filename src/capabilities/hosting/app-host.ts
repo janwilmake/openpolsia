@@ -144,6 +144,9 @@ export const HOST_LIMITS = {
    *  company that nothing counts. An object evicted before its next call
    *  loses at most this much (an idle object stays in memory 10 s or more). */
   keepUsd: 0.0001,
+  /** After a move's freeze a WebSocket waits at most this long for the
+   *  requests still running (then a 503 to try again) */
+  thawMs: 5_000,
   /** An alarm that can't run now (app off, no plan) comes back after this */
   alarmRetryMs: 60 * 60_000,
   /** Reports the company DO didn't take are sent again (same id, counted
@@ -256,6 +259,7 @@ export interface AppHostStub {
   rest(incarnation: string, token: string, alarm: number | null): Promise<boolean>;
   rested(token: string, writing?: boolean): Promise<boolean>;
   unfreeze(): Promise<void>;
+  freezeSign(spec: HostSpec): Promise<number>;
   // Undo of an app script (app-scripts.ts): the bookmark and object id
   // now; undo(bookmark) schedules the restore, then arms the abort 100 ms
   // on, so its answer goes first (the aborting call gets 1101), with a mark newer than the
@@ -346,9 +350,13 @@ const MOVING_ID = ":moving";
 const MOVING_MODULE = "__openpolsia_moving.js";
 const movingJs = (main: string) => `import * as m from "./${main}";
 export * from "./${main}";
-for (const C of Object.values(m)) for (const k of ["webSocketMessage", "webSocketClose", "webSocketError"]) {
-  const f = C?.prototype?.[k];
-  if (f) C.prototype[k] = function (...a) { const s = this.__openpolsia; if (s && !s.mode) s.mode = "moving"; return f.apply(this, a); };
+for (const C of Object.values(m)) {
+  const P = C?.prototype || {};
+  P.__openpolsiaMoving = function () { return this.__woke || 0; };
+  for (const k of ["webSocketMessage", "webSocketClose", "webSocketError"]) {
+    const f = P[k];
+    if (f) P[k] = function (...a) { const s = this.__openpolsia; if (s && !s.mode) s.mode = "moving", this.__woke = (this.__woke || 0) + 1; return f.apply(this, a); };
+  }
 }`;
 /** A write the runtime's guard refused because the object is frozen for a
  *  move (app-runtime.ts __guard, "moving") that the app didn't catch: its
@@ -479,6 +487,13 @@ export class AppHost extends DurableObject<Env> {
   /** The freeze now waited for those (every request running began
    *  read-only): a renewal has none to wait for */
   private drained = false;
+  /** host_freeze has a row, so there was a freeze: its class may still run,
+   *  also when an earlier instance of this AppHost started it. The first
+   *  start after the freeze takes the row away (start) */
+  private marked = false;
+  /** Waiting for the freeze's class to end (thaw), and how many do */
+  private thawing: Promise<void> | null = null;
+  private parked = 0;
   /** abortApp calls so far (a request it cut off while frozen: a 503) */
   private aborts = 0;
 
@@ -535,6 +550,7 @@ export class AppHost extends DurableObject<Env> {
     if (this.frozenUntil === null) {
       const row = [...this.host.storage.sql.exec("SELECT until FROM host_freeze WHERE id = 1")][0] as { until: number } | undefined;
       this.frozenUntil = row ? Number(row.until) || 0 : 0;
+      this.marked = !!row;
     }
     return this.frozenUntil > Date.now();
   }
@@ -567,6 +583,8 @@ export class AppHost extends DurableObject<Env> {
     const until = Date.now() + Math.min(Math.max(Number(ms) || 0, 1000), FREEZE_LIMITS.maxMs);
     this.host.storage.sql.exec("INSERT OR REPLACE INTO host_freeze (id, until) VALUES (1, ?)", until);
     this.frozenUntil = until;
+    const { marked } = this;
+    this.marked = true;
     this.freezes++;
     if (!settled) this.drained = false;
     this.beforeFreeze = settled ? 0 : this.active;
@@ -576,8 +594,8 @@ export class AppHost extends DurableObject<Env> {
       // Not frozen after all: as before (writing, or a renewal's earlier
       // freeze), unless another freeze or an unfreeze came meanwhile
       if (this.frozenUntil === until) {
-        if (was) this.host.storage.sql.exec("UPDATE host_freeze SET until = ? WHERE id = 1", was);
-        else this.host.storage.sql.exec("DELETE FROM host_freeze");
+        if (was || marked) this.host.storage.sql.exec("UPDATE host_freeze SET until = ? WHERE id = 1", was);
+        else this.unmarkFreeze();
         this.frozenUntil = was;
       }
       const n = this.beforeFreeze;
@@ -589,9 +607,44 @@ export class AppHost extends DurableObject<Env> {
 
   /** The move is over (or stopped): writes work again. */
   async unfreeze(): Promise<void> {
-    this.host.storage.sql.exec("DELETE FROM host_freeze");
+    // (the row stays until the next start: marked)
+    this.host.storage.sql.exec("UPDATE host_freeze SET until = 0");
     this.frozenUntil = 0;
     this.drained = false;
+  }
+  private unmarkFreeze() {
+    this.host.storage.sql.exec("DELETE FROM host_freeze");
+    this.marked = false;
+  }
+
+  /** After a freeze, for a WebSocket: the app's own class again, once the
+   *  requests still running in the freeze's class are done (those that come
+   *  meanwhile wait too: start). Not within thawMs, or frozen again: as it was */
+  private async thaw(): Promise<void> {
+    this.parked++;
+    try {
+      this.thawing ??= (async () => {
+        for (const by = Date.now() + HOST_LIMITS.thawMs; this.active > this.parked || this.moves; await new Promise((r) => setTimeout(r, 25))) if (this.frozen() || Date.now() >= by) return;
+        // (the next start stops it, as after an eviction)
+        this.startedFrom = null;
+      })().finally(() => (this.thawing = null));
+      await this.thawing;
+    } finally {
+      this.parked--;
+    }
+  }
+
+  /** For a move's note, in its freeze: how often a WebSocket woke this
+   *  object without a call. Asked of the running code itself: the app's own
+   *  class has no such method, so it throws (app-move-job.ts signOf) */
+  async freezeSign(spec: HostSpec): Promise<number> {
+    this.begin(spec, true);
+    try {
+      const facet = await this.start(spec, { quiet: true });
+      return await facet.__openpolsiaMoving();
+    } finally {
+      this.end(true);
+    }
   }
 
   /** A big move (app-move-job.ts settleSome) found this object unwritten
@@ -646,7 +699,7 @@ export class AppHost extends DurableObject<Env> {
     this.host.storage.sql.exec("CREATE TABLE IF NOT EXISTS host_rest (id INTEGER PRIMARY KEY CHECK (id = 1), token TEXT NOT NULL)");
     this.host.storage.sql.exec("INSERT OR REPLACE INTO host_rest (id, token) VALUES (1, ?)", this.restBy() + token);
     this.restToken = token;
-    this.host.storage.sql.exec("DELETE FROM host_freeze");
+    this.unmarkFreeze();
     this.frozenUntil = 0;
     this.drained = false;
     return true;
@@ -923,7 +976,7 @@ export class AppHost extends DurableObject<Env> {
     this.codes.clear();
     this.reportedBytes = -1;
     this.host.storage.sql.exec("DELETE FROM host_identity");
-    this.host.storage.sql.exec("DELETE FROM host_freeze");
+    this.unmarkFreeze();
     this.restOver();
     this.frozenUntil = 0;
   }
@@ -1003,6 +1056,7 @@ export class AppHost extends DurableObject<Env> {
     if (!facets) return new Response("App objects need Durable Object facets.", { status: 503 });
     // A KV namespace or D1 database: without the app's code
     const store = opts.code || opts.bare || opts.script ? null : storeSandbox(spec);
+    if (this.thawing && !opts.quiet) await this.thaw();
     let loaderId = store ? store.id : spec.loaderId;
     // In a move's freeze a class that knows it (movingJs), once the requests
     // from before are done; after it the app's own again, when no other
@@ -1028,7 +1082,10 @@ export class AppHost extends DurableObject<Env> {
     const busyScript = opts.script ? null : this.scriptRun;
     const useId = busyScript ? busyScript.id : loaderId;
     const useWorker = busyScript ? busyScript.worker : worker;
-    if (this.startedFrom !== null && this.startedFrom !== useId) {
+    // (none started here, after a freeze: one of an earlier AppHost may still
+    // run in the freeze's class. Once: its row goes)
+    const over = this.marked && !this.frozen();
+    if (this.startedFrom !== useId && (this.startedFrom !== null || over)) {
       try {
         facets.abort("obj", new Error("This app's code or settings changed."));
       } catch (e) {
@@ -1036,6 +1093,7 @@ export class AppHost extends DurableObject<Env> {
       }
     }
     this.startedFrom = useId;
+    if (over && !moving) this.unmarkFreeze();
     if (opts.script) {
       if (this.restoring) return this.host.abort?.("undo"), busy();
       this.scriptRun = { id: spec.loaderId, worker };
@@ -1077,8 +1135,9 @@ export class AppHost extends DurableObject<Env> {
     // A move's freeze closed the sockets there were, and takes no new one: it
     // could wake the object, or outlive the freeze in the class for it
     if (isWebSocketRequest(request)) {
-      if (this.frozen()) return moving(spec.capture);
-      if (this.startedFrom?.endsWith(MOVING_ID)) this.stopFacet("This app can be written again.");
+      const wait = () => this.startedFrom?.endsWith(MOVING_ID) || this.frozen();
+      if (wait()) await this.thaw();
+      if (wait()) return moving(spec.capture);
     }
     this.inFlight++;
     try {

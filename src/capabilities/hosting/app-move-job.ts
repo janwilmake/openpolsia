@@ -219,6 +219,8 @@ export const MOVE_JOB_LIMITS = {
   /** The last check before the switch, again over what it found, at most
    *  this often: then the job stops and says which objects and why */
   finalPasses: 4,
+  /** This many renewals that came too late (tooLate): it stops */
+  lateTries: 4,
   /** How often it checks that its copy in the target is still there */
   checkMs: 60_000,
   /** A group (params.group): how often one looks whether the others are
@@ -318,6 +320,10 @@ interface Cur extends Obj {
   bytes: number;
 }
 
+/** The last check's objects by the class their code ran in: the freeze's
+ *  ("moving": the freeze held there), the app's own, or not known; and how
+ *  often a WebSocket woke one without a call. Counts only */
+type Held = { moving: number; own: number; unknown: number; woke: number };
 interface JobState {
   phase: Phase;
   beginning?: boolean;
@@ -392,7 +398,7 @@ interface JobState {
    *  done again because the others weren't there yet */
   finalAt?: number;
   finalAgain?: number;
-  fin?: { trashId: string; documentsTrashId?: string; lateRows?: string; readOnlySeconds: number } | null;
+  fin?: { trashId: string; documentsTrashId?: string; lateRows?: string; readOnlySeconds: number; finalChecks?: number; inFreeze?: Held } | null;
   /** The sign-ups the switch's step copied there (ids after lo, up to hi):
    *  only those go when it is undone (new ones made there stay) */
   tail?: { lo: number; hi?: number } | null;
@@ -419,6 +425,13 @@ interface JobState {
    *  restarted and checked again (rowids), how often, and why */
   redo?: number[] | null;
   finalPasses?: number;
+  /** What the last check found the objects' code running in (Held) */
+  held?: Held;
+  /** How often a renewal came too late (lateTries) */
+  lates?: number;
+  /** ... found while it wasn't known whether it had switched: frozen again
+   *  from the start once that is known */
+  lapsed?: boolean;
   redoWhy?: string[] | null;
   /** Steps in a row that ended on Cloudflare's subrequest depth (DEPTH)
    *  without moving on */
@@ -773,6 +786,16 @@ const schemaHash = (t: string) => "v2:" + hashOf(t);
 const schemaSqlOf = (hash: string) => (hash.startsWith("v2:") ? SCHEMA_SQL : SCHEMA_SQL_1);
 const schemaHashOf = (hash: string, t: string) => (hash.startsWith("v2:") ? schemaHash(t) : hashOf(t));
 
+/** The class an object's code runs in (Held), and how often a WebSocket woke it */
+export async function signOf(ask: () => Promise<number>): Promise<{ cls: keyof Held; woke: number }> {
+  try {
+    return { cls: "moving", woke: await ask() };
+  } catch (e) {
+    // (workerd's words; an AppHost from before freezeSign misses that one: unknown)
+    return { cls: /not implement the method "?__openpolsiaMoving/.test(String(e)) ? "own" : "unknown", woke: 0 };
+  }
+}
+
 /** One of the app's objects in the old company: its alarm, or its write
  *  mark (header): watch (a clean mark of this epoch; the row from before,
  *  if any, answered as prior; its schema's hash), written (whether the
@@ -788,7 +811,7 @@ export async function objectWatch(
   o: Obj,
   op: "alarm" | "watch" | "written" | "unmark",
   epoch: string,
-  x: { prior?: unknown; schema?: string; gone?: string } = {}
+  x: { prior?: unknown; schema?: string; gone?: string; sign?: boolean } = {}
 ): Promise<string | Err> {
   let a = out.p.app(name);
   if (x.gone) {
@@ -828,7 +851,9 @@ export async function objectWatch(
         row = null;
       }
       const why = !row ? "its mark is gone" : row.run !== epoch ? "another mark" : Number(row.dirty) !== 0 ? "rows written" : !!was && schemaHashOf(was, String(row.s ?? "")) !== was ? "its schema changed" : null;
-      return JSON.stringify({ ok: true, written: why !== null, ...(why ? { why } : {}) });
+      // (a note only: an AppHost from before it, or one that fails, is "unknown")
+      const sign = x.sign ? await signOf(async () => out.p.host(a!, o.env, await out.p.companyId(), o.cls, o.name).freezeSign(await out.p.specFor(a!, o.env, v, o.cls, o.name))) : null;
+      return JSON.stringify({ ok: true, written: why !== null, ...(why ? { why } : {}), ...(sign ? { sign } : {}) });
     }
     const was = await sqlOf([`CREATE TABLE IF NOT EXISTS ${IMPORT_MARK_TABLE} (id INTEGER PRIMARY KEY CHECK (id = 1), run TEXT, at INTEGER, dirty INTEGER NOT NULL DEFAULT 0)`, `DELETE FROM ${IMPORT_MARK_TABLE} RETURNING run, at, dirty`]);
     if (op === "watch") {
@@ -1593,7 +1618,7 @@ class Run {
     };
     if (!this.params.group!.lead) return wait();
     const all = [this as Run, ...this.others()];
-    if (!all.every((x) => x.state.phase === "switch" && (x.state.frozenUntil ?? 0) - now > L.switchLeftMs)) return wait();
+    if (!all.every((x) => x.state.phase === "switch" && !x.state.lapsed && (x.state.frozenUntil ?? 0) - now > L.switchLeftMs)) return wait();
     const old = all.filter((x) => now - (x.state.finalAt ?? 0) > L.finalFreshMs && (x.state.finalAgain ?? 0) < 2);
     for (const x of old) {
       x.state.finalAgain = (x.state.finalAgain ?? 0) + 1;
@@ -1609,7 +1634,8 @@ class Run {
     // The freeze is renewed before it ends (a long last copy)
     const s = this.state;
     if (s.frozenUntil && ["verify", "restart", "alarms", "final", "switch", "freeze"].includes(s.phase) && (!s.freezing || s.freezing.renewal) && !s.switching) {
-      if (Date.now() >= s.frozenUntil) {
+      if (Date.now() >= s.frozenUntil || s.lapsed) {
+        s.lapsed = false;
         // It ended (also half-way a renewal): what was written since is found again
         readOnlyClose(s, Date.now());
         s.freezing = null;
@@ -2039,8 +2065,12 @@ class Run {
   private heldFor(list: any[], at: number): void {
     this.d.sql.exec("UPDATE app_move_job_object SET until = ? WHERE job = ? AND rowid IN (SELECT value FROM json_each(?))", at + MOVE_JOB_LIMITS.freezeMs, this.r.id, JSON.stringify(list.map((o) => o.rid)));
   }
-  /** A renewal found a freeze that had ended: the whole freeze again (phaseStep) */
+  /** A renewal found a freeze that had ended: the whole freeze again
+   *  (phaseStep), at most lateTries times, then it stops. (An AppHost of an
+   *  earlier release can't say its freeze still held: the same) */
   private tooLate(): true {
+    this.state.lates = (this.state.lates || 0) + 1;
+    if (this.state.lates >= MOVE_JOB_LIMITS.lateTries) throw new Pause(`the freeze of an object ended before it was renewed ${this.state.lates} times (or a part of the platform was still being updated). Writes work again; resume in a few minutes to try again.`);
     this.state.frozenUntil = 1;
     this.save();
     return true;
@@ -2055,10 +2085,15 @@ class Run {
     return (await this.writtenWhy(list)).map((w) => w !== null);
   }
   /** ... and why (null: it didn't) */
-  private async writtenWhy(list: any[]): Promise<(string | null)[]> {
+  private async writtenWhy(list: any[], held?: Held): Promise<(string | null)[]> {
     const p = this.params;
     return this.each(list, async (o) => {
-      const r = this.parsed(await this.read({ name: p.name, incarnation: this.r.incarnation, object: objOf(o), op: "written", cursor: o.epoch, schema: o.schema }));
+      const r = this.parsed(await this.read({ name: p.name, incarnation: this.r.incarnation, object: objOf(o), op: "written", cursor: o.epoch, schema: o.schema, ...(held ? { sign: true } : {}) }));
+      if (held) {
+        const k: unknown = r.sign?.cls;
+        held[k === "moving" || k === "own" ? k : "unknown"]++;
+        held.woke += Number(r.sign?.woke) || 0;
+      }
       return r.written === true ? String(r.why || "written") : null;
     });
   }
@@ -2397,13 +2432,14 @@ class Run {
     if (!s.scan) {
       if (this.tooMany()) return true;
       s.redoWhy = [];
+      s.held = { moving: 0, own: 0, unknown: 0, woke: 0 };
     }
     const list = this.batch("status = 'ok' AND rest = 0", s.scan || 0);
     if (list.length) {
       const p = this.params;
       // Read-only for longer in the same go: so no renewal of all of them comes in between
       const now = Date.now();
-      const [w, fz] = await Promise.all([this.writtenWhy(list), this.must("src", "outFreezeSome", { name: p.name, incarnation: this.r.incarnation, objects: list.map(objOf), ms: MOVE_JOB_LIMITS.freezeMs, renew: true }, list.length)]);
+      const [w, fz] = await Promise.all([this.writtenWhy(list, (s.held ??= { moving: 0, own: 0, unknown: 0, woke: 0 })), this.must("src", "outFreezeSome", { name: p.name, incarnation: this.r.incarnation, objects: list.map(objOf), ms: MOVE_JOB_LIMITS.freezeMs, renew: true }, list.length)]);
       if (fz.late) return this.tooLate();
       this.heldFor(list, now);
       // An alarm set (or deleted) while read-only counts as a write too
@@ -2562,7 +2598,9 @@ class Run {
       trashId: String(fin.trashId),
       ...(fin.documentsTrashId ? { documentsTrashId: String(fin.documentsTrashId) } : {}),
       ...(fin.lateRows ? { lateRows: String(fin.lateRows) } : {}),
-      readOnlySeconds: readOnlySecondsOf(s)
+      readOnlySeconds: readOnlySecondsOf(s),
+      finalChecks: (s.finalPasses || 0) + 1,
+      ...(s.held ? { inFreeze: s.held } : {})
     };
     s.phase = "after";
     s.afterStep = 0;
@@ -2656,13 +2694,14 @@ class Run {
   /** While where a switch ended isn't known, the old app stays read-only (in a
    *  group each of them, in its own step):
    *  its freeze renewed before it ends, a batch at a time. (One that ended
-   *  all the same: frozenUntil stays past, so all is checked again.)
+   *  all the same: lapsed, so all is frozen and checked again after it.)
    *  true: there is more to renew. */
   private async holdFrozen(): Promise<boolean> {
     const s = this.state;
     const L = MOVE_JOB_LIMITS;
     if (!s.frozenUntil || (!s.holding && s.frozenUntil - Date.now() >= L.renewMs)) return false;
     s.holding ??= { rid: 0, started: Date.now() };
+    if (Date.now() >= s.frozenUntil) s.lapsed = true;
     // (those at rest: one call each; one used since is with the others)
     while (!s.holding.restDone) {
       const at = this.resting(s.holding.rid);
@@ -2675,14 +2714,18 @@ class Run {
     }
     for (;;) {
       const list = this.batch("rest = 0", s.holding.rid);
-      const fz = await this.call("src", "outFreezeSome", { name: this.params.name, incarnation: this.r.incarnation, objects: list.map(objOf), ms: L.freezeMs, renew: Date.now() < s.frozenUntil }, list.length * 3 + 1);
+      const fz = await this.call("src", "outFreezeSome", { name: this.params.name, incarnation: this.r.incarnation, objects: list.map(objOf), ms: L.freezeMs, renew: !s.lapsed }, list.length * 3 + 1);
       if (isErr(fz)) throw new Error(fz.error);
-      if (fz.late) s.frozenUntil = 1;
+      if (fz.late) {
+        // (the same ones again, from the start)
+        s.lapsed = true;
+        continue;
+      }
       if (!list.length) break;
       s.holding.rid = Number(list[list.length - 1].rid);
       if (!this.left()) return true;
     }
-    if (Date.now() < s.frozenUntil) s.frozenUntil = s.holding.started + L.freezeMs;
+    s.frozenUntil = s.holding.started + L.freezeMs;
     s.holding = null;
     return false;
   }
@@ -3013,6 +3056,8 @@ class Run {
       ...(p.after.length ? { after: p.after } : {}),
       ...(p.group?.pay ? { payments: Object.fromEntries(p.group.pay.accounts.map((x) => [x.mode, x.accountId])) } : {}),
       readOnlySeconds: s.fin?.readOnlySeconds ?? 0,
+      ...(s.fin?.finalChecks ? { finalChecks: s.fin.finalChecks } : {}),
+      ...(s.fin?.inFreeze ? { inFreeze: s.fin.inFreeze } : {}),
       ...(warnings.length ? { warnings } : {}),
       oldCopy: `In ${from?.slug ?? "the old company"}'s trash for ${TRASH_DAYS} days (trash id ${s.fin?.trashId}${s.fin?.documentsTrashId ? `, its documents ${s.fin.documentsTrashId}` : ""}): restoreFromTrash there brings the old copy back, turned off.`,
       note: `listApps in ${to?.slug ?? "the new company"} shows its addresses. Tell the founder in one line${p.stays.length ? ", with what stays" : ""}.`
@@ -3104,7 +3149,8 @@ class Run {
     // A copy read-only now isn't one any more (a background one goes on)
     if (s.cur?.frozen) s.cur = null;
     s.redo = s.redoWhy = null;
-    s.finalPasses = 0;
+    s.finalPasses = s.lates = 0;
+    s.lapsed = false;
     s.gather = s.finalAgain = 0;
     // A cancel asked while it stopped: cancelled, not paused
     const asked = !!([...sql.exec("SELECT cancel FROM app_move_job WHERE id = ?", this.r.id)][0] as any)?.cancel;
