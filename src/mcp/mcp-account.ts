@@ -114,7 +114,8 @@ import { FOUNDER_TOOLS, FOUNDER_TOOL_NAMES, runFounderTool } from "./mcp-founder
 import { ROLE_NOTE, accessSql, roleSql, withMembers, type Role } from "../platform/members";
 import type { Env } from "../platform/types";
 import { pendingCount } from "../platform/confirmations";
-import { CLOSED_NAME, MANAGED_REFUSAL, closedFor } from "../platform/ai-access";
+import { attestLink } from "../platform/customer-data";
+import { CLOSED_NAME, MANAGED_REFUSAL, closedFor, unconfirmedFor } from "../platform/ai-access";
 import { companyDo } from "../platform/company-region";
 import { wrapUntrusted } from "../platform/cards";
 
@@ -199,8 +200,13 @@ export async function actingAs(db: D1Database, userId: string, c: McpCompany): P
 
 /** The user's company a new session starts on: their own before others'
  *  (companies they are in as a member count too), latest used first, else
- *  null; never one closed to this connection. Every company is active (pricing v3: no slots, plan.ts). */
-export const defaultCompany = async (db: D1Database, grant: Pick<Grant, "id" | "user_id">): Promise<McpCompany | null> => (await companiesOf(db, grant))[0] ?? null;
+ *  null; never one closed to this connection, and one that waits for its
+ *  person's word about their AI (left out at the sign-in: unconfirmedFor)
+ *  only when there is no other. Every company is active (pricing v3: no slots, plan.ts). */
+export const defaultCompany = async (db: D1Database, grant: Pick<Grant, "id" | "user_id">): Promise<McpCompany | null> => {
+  const [all, waits] = await Promise.all([companiesOf(db, grant), unconfirmedFor(db, grant)]);
+  return all.find((c) => !waits.ids.has(c.id)) ?? all[0] ?? null;
+};
 
 /** The companies the user is in (any role): their own first, latest used
  *  first; without those closed to this connection (ai-access.ts) */
@@ -617,7 +623,8 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
       const shown = all.filter((c) => !isBoundGrant(state.grant) || c.id === state.grant.company_id);
       // Where the founder put each one (company-tree.ts): the parent's slug,
       // and the same tree as their dashboard (nestedTree)
-      const [rows, contexts] = await Promise.all([placementRows(db, userId), readContexts(db, shown.map((c) => c.id))]);
+      const waits = await unconfirmedFor(db, state.grant);
+      const [rows, contexts] = await Promise.all([placementRows(db, userId), readContexts(db, shown.filter((c) => !waits.ids.has(c.id)).map((c) => c.id))]);
       const parents = effectiveParents(rows, new Set(shown.map((c) => c.id)));
       const slugOf = new Map(all.map((c) => [c.id, c.slug]));
       return answer({
@@ -631,8 +638,8 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
             ...(deleting.has(c.id) ? { deleting: true } : {}),
             // Someone else's company: the caller's role there (members)
             ...(c.role !== "owner" ? { role: c.role } : {}),
-            // What it is, its stage, KPIs, this week's momentum (company-context.ts)
-            ...contextShown(contexts.get(c.id))
+            // What it is, its stage, KPIs, this week's momentum (company-context.ts); without this connection's tick only the name
+            ...(waits.ids.has(c.id) ? { aiConfirmation: `Closed to this connection, so only its name is here. Only when the person wants to work on it: they confirm, signed in, that their AI account is covered by a data processing agreement with it, at ${attestLink(state.origin, c.id, state.grant.id)}` } : contextShown(contexts.get(c.id)))
           })),
           parents
         ),

@@ -18,7 +18,7 @@ import { registrarConfigured } from "../capabilities/domains/registrar";
 import { wrapUntrusted } from "../platform/cards";
 import { recordGrantAudit } from "../platform/audit";
 import { attestAnswer, attestationMissing } from "../platform/customer-data";
-import { closedFor, MANAGED_REFUSAL } from "../platform/ai-access";
+import { closedFor, MANAGED_REFUSAL, unconfirmedFor } from "../platform/ai-access";
 import { APP_USER_DOMAINS, appUserDomainsOfOwner, type AppUsersGroup } from "../capabilities/domains/app-user-domains";
 
 /** The domains apps' users connected (app-user-domains.ts), in their own group */
@@ -78,9 +78,11 @@ export async function runDomainsTool(env: Env, state: McpState, args: Record<str
   const userId = state.grant.user_id;
   if (!ACTIONS.includes(a.action)) return fail(`action: ${ACTIONS.map((x) => `"${x}"`).join(", ")}`);
   // The companies that take only their own organisation's AI, when this
-  // connection isn't one (ai-access.ts): none of their domains here
+  // connection isn't one (ai-access.ts): none of their domains here, nor in
+  // the list of one that waits for its person's word about their AI
   const closed = await closedFor(env.DB, state.grant);
-  const open = <T extends { company?: string | null }>(l: T[]): T[] => l.filter((d) => !d.company || !closed.slugs.has(d.company));
+  const waits = a.action === "list" ? await unconfirmedFor(env.DB, state.grant) : null;
+  const open = <T extends { company?: string | null }>(l: T[]): T[] => l.filter((d) => !d.company || (!closed.slugs.has(d.company) && !waits?.slugs.has(d.company)));
   if (a.action === "list") {
     const users = appUsersPart(open(await appUserDomainsOfOwner(env.DB, userId).catch((e) => (console.error("app user domains not listed", String(e).slice(0, 200)), []))));
     if (!registrarConfigured(env)) return answer({ domains: [], ...users, note: "No domains are bought or moved here yet. domainStatus price checks one to buy." });

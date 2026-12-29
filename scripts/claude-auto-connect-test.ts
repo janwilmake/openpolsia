@@ -34,7 +34,7 @@ import { insertTransfer } from "../src/platform/members";
 import { unacceptedTerms } from "../src/platform/terms-versions";
 import { afterTransfer } from "../src/mcp/mcp-members";
 import { addConfirmation, seenOf } from "../src/platform/confirmations";
-import { attestText, setCustomerData } from "../src/platform/customer-data";
+import { orgAttestText, setCustomerData } from "../src/platform/customer-data";
 import { recordAudit, recordGrantAudit } from "../src/platform/audit";
 import { createAuth, emailLinkAuth, googleSignInRedirect } from "../src/platform/auth";
 import { deleteAccount, buildExport } from "../src/platform/account";
@@ -859,13 +859,13 @@ await test("a company that holds customer data: the owner ticks the DPA sentence
   assert.deepEqual(live(), []);
   assert.equal(cfRow(no.id).status, "pending");
   const html = await (await call(`${ORIGIN}/approvals/${no.id}`, { headers: { cookie: await sessionCookie("u1") } })).text();
-  assert.ok(html.includes('name="attest" value="1" required') && html.includes(attestText("Acme Care").replace(/'/g, "&#39;")));
+  assert.ok(html.includes('name="attest" value="1" required') && html.includes(orgAttestText("Acme Care", "acme-care.com")));
   await confirm(no.id, { attest: true });
   assert.equal(live().length, 1, cfRow(no.id).result);
   const tok = await token("new.person@acme-care.com");
   assert.equal((await tool(tok, "whoami")).isError, false);
   const rows = q(`SELECT user_id, text, via FROM ai_attestation`);
-  assert.deepEqual(rows, [{ user_id: "u1", text: attestText("Acme Care"), via: "auto-connect" }]);
+  assert.deepEqual(rows, [{ user_id: "u1", text: orgAttestText("Acme Care", "acme-care.com"), via: "auto-connect" }]);
   await token("new.person@acme-care.com");
   assert.equal(q(`SELECT COUNT(*) AS n FROM ai_attestation`)[0].n, 1);
   // Switched on again later: the earlier word doesn't count; each person is asked, or the owner confirms again
@@ -882,12 +882,14 @@ await test("a company that holds customer data: the owner ticks the DPA sentence
   await attest("u2", `trust=${tid}`);
   assert.equal((await tool(tok2, "whoami")).isError, true);
   const asked = await (await attest("u1")).text();
-  assert.ok(asked.includes(`name="trust" value="${tid}"`) && asked.includes("Everyone in your Claude organisation at acme-care.com"));
+  assert.ok(asked.includes(`name="trust" value="${tid}"`) && asked.includes("The Claude accounts of everyone who joins through our organisation at acme-care.com are covered by a data processing agreement with Acme Care."));
   assert.match(await (await call(`${ORIGIN}/dashboard`, { headers: { cookie: await sessionCookie("u1") } })).text(), /href="\/attest\/c1">Confirm yours/);
   assert.match(await (await attest("u1", `trust=${tid}`)).text(), /<h1>Confirmed<\/h1>/);
   assert.equal((await tool(tok2, "whoami")).isError, false, "works at once, without a new sign-in");
+  // On the colleague's connection: the owner's word about the team's accounts, never the colleague's "I use"
+  assert.deepEqual(q(`SELECT DISTINCT user_id, text FROM ai_attestation`), [{ user_id: "u1", text: orgAttestText("Acme Care", "acme-care.com") }]);
   assert.equal((await tool(await token("new.person@acme-care.com"), "whoami")).isError, false, "and with the next token");
-  assert.ok(q(`SELECT 1 FROM company_audit WHERE company_id = 'c1' AND action = 'ai.attest' AND actor_id = 'u1' AND detail LIKE 'Claude organisation at acme-care.com%'`).length);
+  assert.ok(q(`SELECT 1 FROM company_audit WHERE company_id = 'c1' AND action = 'ai.attest' AND actor_id = 'u1' AND detail LIKE 'The Claude accounts of everyone who joins through our organisation at acme-care.com are covered%'`).length);
   // A company that takes only its organisation's AI is asked this too
   run(`UPDATE claude_org_trust SET attested_at = NULL WHERE id = ?`, tid);
   run(`UPDATE "company" SET ai_access = 'managed' WHERE id = 'c1'`);

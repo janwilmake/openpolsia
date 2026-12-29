@@ -1,6 +1,6 @@
 // The form "Confirm your AI" (ai-confirm.ts): one box per connection of the
 // person, for one company. On /attest/<company> and on the company's page.
-import { ATTEST_NOTE, ATTEST_PATH, attestText } from "../customer-data";
+import { ATTEST_NOTE, ATTEST_PATH, attestText, orgAttestText } from "../customer-data";
 import type { ToConfirm } from "../ai-confirm";
 import { escapeHtml } from "../types";
 
@@ -20,10 +20,14 @@ export function confirmForm(c: ToConfirm, o: { back?: "company"; next?: string |
   const box = (name: string, value: string, label: string, note: string) =>
     `<label class="tick"><input type="checkbox" name="${name}" value="${escapeHtml(value)}"><span>${escapeHtml(label)} <small>${escapeHtml(note)}</small></span></label>`;
   const ends = (until: string | null, otherwise: string) => (until ? `confirmed until ${day(until)}` : otherwise);
+  const [soon, never] = [[...c.trusts, ...c.apps].some((x) => x.until), [...c.trusts, ...c.apps].some((x) => !x.until)];
+  const name = escapeHtml(c.name);
+  // (what happens without a tick: one confirmed before works on until its date)
+  const without = [never ? `Without a tick it gets nothing of ${name}${soon ? ", if it isn't confirmed yet" : ""}.` : "", soon ? `One that is confirmed keeps working until its date.` : ""].filter(Boolean).join(" ");
   return `<form class="confirm-ai" method="post" action="${ATTEST_PATH}/${encodeURIComponent(c.id)}">${o.back ? `<input type="hidden" name="back" value="${o.back}">` : ""}${o.next ? `<input type="hidden" name="next" value="${escapeHtml(o.next)}">` : ""}
-<p>For each one you tick, you confirm: “${escapeHtml(attestText(c.name))}”</p>
-${c.trusts.map((t) => box("trust", t.id, `Everyone in your Claude organisation at ${t.domain}`, ends(t.until, "your one tick counts for all of them"))).join("")}${c.apps.map((a) => box("grant", a.grantId, a.client, ends(a.until, `connected ${day(a.connected)}`))).join("")}
-${o.missing ? `<p class="wrong" role="alert">Tick at least one to confirm. Nothing was stored.</p>` : ""}<p class="hint muted">${escapeHtml(ATTEST_NOTE)} It counts 180 days. One you don't tick gets nothing of ${escapeHtml(c.name)}.</p>
+${c.trusts.map((t) => box("trust", t.id, orgAttestText(c.name, t.domain), ends(t.until, "your one tick counts for all of them"))).join("")}${c.apps.length ? `<p>For each app you tick, you confirm: “${escapeHtml(attestText(c.name))}”</p>` : ""}
+${c.apps.map((a) => box("grant", a.grantId, a.client, ends(a.until, `connected ${day(a.connected)}`))).join("")}
+${o.missing ? `<p class="wrong" role="alert">Tick at least one to confirm. Nothing was stored.</p>` : ""}<p class="hint muted">${escapeHtml(ATTEST_NOTE)} It counts 180 days. ${without}</p>
 <button type="submit" class="${o.button ?? "sec sm"}">Confirm</button></form>`;
 }
 

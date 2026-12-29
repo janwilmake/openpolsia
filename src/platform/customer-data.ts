@@ -37,6 +37,12 @@ export const CUSTOMER_DATA_HINT = "This company's data then goes only to provide
 export const attestText = (companyName: string): string =>
   `The AI account I use here (e.g. Claude Team, ChatGPT Enterprise) is covered by a data processing agreement with ${companyName}.`;
 /** Next to the box: what the tick is, plainly */
+/** ... and what a company's owner confirms once for everyone who comes in by
+ *  its Claude organisation (auto-connect): their word about the team's
+ *  accounts, so it doesn't speak as the person whose connection it is */
+export const orgAttestText = (companyName: string, domain: string): string =>
+  `The Claude accounts of everyone who joins through our organisation at ${domain} are covered by a data processing agreement with ${companyName}.`;
+
 export const ATTEST_NOTE = "We can't check which plan your AI account is on: this is your word. It is recorded with your name, the time and the app, and the company's admins see it.";
 
 export const ATTEST_PATH = "/attest";
@@ -142,24 +148,26 @@ export async function recordAttestation(
 
 /** The companies of this user with the switch on: the Allow page asks for
  *  each. Not one that takes only its own organisation's AI (ai-access.ts): a
- *  sign-in never reaches it, ticked or not. */
+ *  sign-in never reaches it, ticked or not. Throws when it can't be read:
+ *  who asks says "try again", never "none". */
 export async function switchedOnCompanies(db: D1Database, userId: string): Promise<{ id: string; name: string }[]> {
   try {
-    const { results } = await db
+    const { results } = await retryRead(() => db
       .prepare(
         `SELECT c.id, c.name FROM "company" c WHERE c.customer_data_at IS NOT NULL AND c.ai_access IS NOT 'managed'
-           AND (c.user_id = ?1 OR c.id IN (SELECT m.company_id FROM company_member m WHERE m.user_id = ?1)) ORDER BY c.name LIMIT 50`
+           AND (c.user_id = ?1 OR c.id IN (SELECT m.company_id FROM company_member m WHERE m.user_id = ?1)) ORDER BY c.name`
       )
       .bind(userId)
-      .all<{ id: string; name: string }>();
+      .all<{ id: string; name: string }>());
     return results ?? [];
   } catch (e) {
-    if (!isMissing(e)) console.error("switched-on companies not read", String(e).slice(0, 120));
+    if (!isMissing(e)) throw e;
     // (no company_member before 0072, no ai_access before 0187: the owner's own)
     try {
-      const { results } = await db.prepare(`SELECT c.id, c.name FROM "company" c WHERE c.customer_data_at IS NOT NULL AND c.user_id = ? ORDER BY c.name LIMIT 50`).bind(userId).all<{ id: string; name: string }>();
+      const { results } = await db.prepare(`SELECT c.id, c.name FROM "company" c WHERE c.customer_data_at IS NOT NULL AND c.user_id = ? ORDER BY c.name`).bind(userId).all<{ id: string; name: string }>();
       return results ?? [];
-    } catch {
+    } catch (e) {
+      if (!isMissing(e)) throw e;
       return [];
     }
   }

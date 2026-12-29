@@ -916,15 +916,16 @@ function secretsCard(companyId: string, v: SecretsCardView): string {
 
 /** The switch "Only use providers with a data processing agreement" (customer-data.ts), for
  *  the owner and admins: on or off, what it turns off, who confirmed their AI.
- *  confirm: the viewer's own connections still to confirm (ai-confirm.ts). */
-function customerDataSwitch(companyId: string, v: CustomerDataCardView, confirm = ""): string {
+ *  confirm: the viewer's own connections still to confirm (ai-confirm.ts). repos: it has Git repos, whose links made
+ *  before stay (we don't cut them unasked: they may be in people's work). */
+function customerDataSwitch(companyId: string, v: CustomerDataCardView, confirm = "", repos = false): string {
   const off = v.off.length ? `<p class="hint">${v.on ? "Turned off now" : "Turning this on turns off"}:</p><ul class="hint offs">${v.off.map((o) => `<li>${escapeHtml(o)}</li>`).join("")}</ul>` : "";
   const who = v.on
     ? v.attested.length
       ? v.attested.map((a) => `<li><span class="name">${escapeHtml(a.email || "someone who left")}</span><span class="end">${escapeHtml(a.client || "AI app")} · ${escapeHtml(a.at.slice(0, 10))}, until ${escapeHtml(a.until.slice(0, 10))}</span></li>`).join("")
       : `<li><span class="muted">No AI can work here yet: each person confirms that their AI account has a DPA with the company. We ask it when they connect one, and on their dashboard for one already connected.</span></li>`
     : "";
-  return `<section id="customer-data" data-company="${escapeHtml(companyId)}"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="customer-data-line"${v.on ? " checked" : ""} onchange="customerData(this)">${escapeHtml(CUSTOMER_DATA_LABEL)}</label><span class="hint" id="customer-data-line">${escapeHtml(CUSTOMER_DATA_HINT)}</span></div>${confirm}${off}${who ? `<ul class="rows">${who}</ul>` : ""}</section>`;
+  return `<section id="customer-data" data-company="${escapeHtml(companyId)}"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="customer-data-line"${v.on ? " checked" : ""} onchange="customerData(this)">${escapeHtml(CUSTOMER_DATA_LABEL)}</label><span class="hint" id="customer-data-line">${escapeHtml(CUSTOMER_DATA_HINT)}</span></div>${confirm}${off}${v.on && repos ? `<p class="hint">Clone links to its repos made earlier work until they end (at most 30 days; links to push, 24 hours). To stop them now: "Revoke all links" on the repo's page.</p>` : ""}${who ? `<ul class="rows">${who}</ul>` : ""}</section>`;
 }
 
 /** "Let your Claude team in automatically" (claude-org.ts), for the owner and
@@ -1182,7 +1183,7 @@ ${confirm && !(admin && i.customerData) ? `<div class="card" id="confirm-ai">${c
       : ""
   }${
     c.repos.length ? `<div class="card"><h2>Repos</h2><ul class="rows">${c.repos.map((r) => `<li><span class="name">${extUrl(r.url)}</span></li>`).join("")}</ul></div>` : ""
-  }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${admin && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${stricterPrivacyCard((admin && i.customerData ? customerDataSwitch(c.id, i.customerData, confirm) : "") + (i.outsideEu ? outsideEuSwitch(c.id, i.outsideEu, c.role === "owner") : ""))}${i.dpa ? dpaCard(c, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null, i.dpa.saved ?? null) : ""}${
+  }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${admin && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${stricterPrivacyCard((admin && i.customerData ? customerDataSwitch(c.id, i.customerData, confirm, c.repos.length > 0) : "") + (i.outsideEu ? outsideEuSwitch(c.id, i.outsideEu, c.role === "owner") : ""))}${i.dpa ? dpaCard(c, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null, i.dpa.saved ?? null) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
   return shell({ title: c.name, css: (!i.dpa ? "" : admin ? FORM_DASHBOARD + FORM_CSS + DPA_CSS : DPA_CSS) + (confirm ? CONFIRM_CSS : ""), brand, current: "companies", email: i.email, me: i.me, body, scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", c.role === "owner" && i.outsideEu && i.outsideEu !== "unread" ? OUTSIDE_EU_SCRIPT : "", i.forward ? OWNER_MAIL_SCRIPT : "", i.revenue?.owner ? REVENUE_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next || card ? ROUTINES_SCRIPT : ""], approvals: i.approvals });

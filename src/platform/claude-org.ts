@@ -35,7 +35,7 @@ import { recordAudit, type SignIn } from "./audit";
 import { companyBrand } from "./brand";
 import { reserveDailyLimit } from "./caps";
 import { attestationMissing } from "./attest-check";
-import { ATTEST_ACTION, attestText, customerDataSince } from "./customer-data";
+import { ATTEST_ACTION, customerDataSince, orgAttestText } from "./customer-data";
 import { CODE_MS, codeInDns, dropCode, newCode, putCode, type DomainCode } from "./domain-proof";
 import { b64url, sha256Hex } from "./encode";
 import { accessSql, deleteMember, withMembers } from "./members";
@@ -285,7 +285,7 @@ export async function setTrust(
     .first<{ id: string }>();
   if (!done) return no("another company took this Claude organisation and domain just now, there are too many now, or this company isn't yours any more. Try again.");
   if (was?.dns_ref && was.dns_ref !== (code.ours ? JSON.stringify(code.ours) : null)) await dropCode(env, refOf(was.dns_ref));
-  await recordAudit(db, { companyId: o.companyId, kind: "user", actorId: o.owner.id, label: o.owner.email, via: "page", signedIn: "website", action: "autoConnect.on", detail: JSON.stringify({ claudeOrganisation: v.issuer, domain: v.domain, ...(o.attested ? { confirmed: attestText(o.companyName) } : {}) }) });
+  await recordAudit(db, { companyId: o.companyId, kind: "user", actorId: o.owner.id, label: o.owner.email, via: "page", signedIn: "website", action: "autoConnect.on", detail: JSON.stringify({ claudeOrganisation: v.issuer, domain: v.domain, ...(o.attested ? { confirmed: orgAttestText(o.companyName, v.domain) } : {}) }) });
   return { ok: true, text: `People at ${v.domain} in your Claude organisation now join ${o.companyName} as members by themselves.${code.ours ? "" : ` Keep the record at ${code.name}.${v.domain}.`}` };
 }
 const refOf = (json: string | null): DomainCode["ours"] => {
@@ -469,9 +469,9 @@ export async function confirmTrust(db: D1Database, o: { trustId: string; company
       `INSERT INTO ai_attestation (at, company_id, grant_id, user_id, client_name, text, via)
        SELECT ?1, ?2, g.id, ?3, 'Claude (auto-connect)', ?4, 'auto-connect' FROM claude_org_person p JOIN mcp_grant g ON g.id = p.grant_id AND g.revoked_at IS NULL AND g.company_id = ?2 WHERE p.trust_id = ?5`
     )
-    .bind(at, o.companyId, o.owner.id, attestText(o.companyName), o.trustId)
+    .bind(at, o.companyId, o.owner.id, orgAttestText(o.companyName, t.domain), o.trustId)
     .run();
-  await recordAudit(db, { companyId: o.companyId, kind: "user", actorId: o.owner.id, label: o.owner.email, via: "page", signedIn: "website", action: ATTEST_ACTION, detail: `Claude organisation at ${t.domain}: ${attestText(o.companyName)}`.slice(0, 400) });
+  await recordAudit(db, { companyId: o.companyId, kind: "user", actorId: o.owner.id, label: o.owner.email, via: "page", signedIn: "website", action: ATTEST_ACTION, detail: orgAttestText(o.companyName, t.domain).slice(0, 400) });
   return true;
 }
 

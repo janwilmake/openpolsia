@@ -54,7 +54,9 @@ async function confirmAll(request: Request, env: Env, url: URL, companyId: strin
   const form = request.method === "POST" ? new URLSearchParams((await request.text().catch(() => "")).slice(0, 20_000)) : null;
   const next = nextOf(form ? form.get("next") : url.searchParams.get("next"));
   const back = form?.get("back") === "company" ? companyPath(company, "#customer-data") : null;
-  const [open] = await toConfirm(env, user.id, company.id);
+  const list = await toConfirm(env, user.id, company.id).catch((e) => (console.error("AI to confirm not read", String(e).slice(0, 120)), null));
+  if (!list) return message("Try again", "Your connections couldn't be read just now. Nothing was stored. Try again in a minute.", 503);
+  const [open] = list;
   if (!open) return next || back ? go((back || next)!) : message("Nothing to confirm", `No AI of yours waits for this at ${company.name}.`, 200);
   const page = (missing = false) => html(confirmAiPageHTML({ companyName: company.name, email: user.email, form: confirmForm(open, { next, missing, button: "primary" }), next }), missing ? 400 : 200);
   if (!form) return page();

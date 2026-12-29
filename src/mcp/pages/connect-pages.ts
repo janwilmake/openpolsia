@@ -134,7 +134,7 @@ function dpaHTML(list: NonNullable<ConsentView["attest"]>, note: string): string
   return `<div class="dpa"><h2>${one ? `Use this app with ${esc(list[0].name)}?` : "Use this app with these companies?"}</h2>
 <p>${one ? "It only works" : "They only work"} with AI accounts covered by a data processing agreement (DPA).</p>${list
     .map(
-      (c) => `<fieldset${one ? ` aria-label="${esc(c.name)}"` : ""}>${one ? "" : `<legend>${esc(c.name)}</legend>`}${choice(c.id, "yes", "Confirm", c.text)}${choice(c.id, "no", "Leave it out", `This app gets no data of ${c.name}. The rest works, and you can confirm later.`)}</fieldset>`
+      (c) => `<fieldset${one ? ` aria-label="${esc(c.name)}"` : ""}>${one ? "" : `<legend>${esc(c.name)}</legend>`}${choice(c.id, "yes", "Confirm", c.text)}${choice(c.id, "no", "Leave it out", `This app gets only the name of ${c.name}, none of its data. The rest works, and you can confirm later.`)}</fieldset>`
     )
     .join("")}<p class="note">${esc(note)} It counts 180 days.</p></div>`;
 }

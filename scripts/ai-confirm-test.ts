@@ -1,7 +1,7 @@
 // Checks for "my AI account is covered by a DPA with this company", asked at
 // the sign-in (src/mcp/mcp-oauth.ts, pages/connect-pages.ts) and, where the
 // sign-in lies in the past, by ai-confirm.ts and mcp/attest.ts: node
-// scripts/check.mjs subprocessors (or ai-confirm).
+// scripts/check.mjs subprocessors.
 // Covered: nobody with such a company: the Allow page to the byte as without
 // any of it, and connecting as before; one and more: a choice each, nothing
 // chosen beforehand, Allow without one asks again, Cancel never needs it;
@@ -25,6 +25,7 @@ import worker from "../src/worker";
 import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
 import { ATTEST_DAYS, ATTEST_NOTE, CUSTOMER_DATA_LABEL, attestText, recordAttestation, setCustomerData } from "../src/platform/customer-data";
 import { CUSTOMER_DATA_WAS } from "../src/platform/subprocessors";
+import { defaultCompany, startSession } from "../src/mcp/mcp-account";
 import { RENEW_DAYS, askAfterJoin, nextOf, toAsk, toConfirm } from "../src/platform/ai-confirm";
 import { consentPageHTML, type ConsentView } from "../src/mcp/pages/connect-pages";
 import { DEFAULT_BRAND } from "../src/platform/brand";
@@ -307,6 +308,70 @@ await test("confirmed, then the switch off and on before the app picked up its c
   assert.ok(!(await works((await connected(res)).token, "acme")));
 });
 
+await test("left out and used last: a new chat, and a call without company, start on the other company; it is only a name in listCompanies, wallet and the domains; when it is the only one, the refusal", async () => {
+  run(`DELETE FROM mcp_grant`);
+  run(`DELETE FROM ai_attestation`);
+  run(`UPDATE "company" SET last_used_at = ? WHERE id = 'c1'`, new Date(Date.now() + 1000).toISOString());
+  run(`UPDATE "company" SET last_used_at = ? WHERE id = 'c2'`, new Date().toISOString());
+  run(`UPDATE "company" SET last_used_at = NULL WHERE id = 'c3'`);
+  const c = await connected(await (await allowPage("u1")).press({ "dpa:c1": "no" }));
+  assert.equal((await startSession(DB, { id: c.grant, user_id: "u1" } as any)).company?.id, "c2");
+  assert.equal((await defaultCompany(DB, { id: c.grant, user_id: "u1" }))?.id, "c2");
+  // (with the tick: the one used last)
+  const yes = await connected(await (await allowPage("u1")).press({ "dpa:c1": "yes" }));
+  assert.equal((await defaultCompany(DB, { id: yes.grant, user_id: "u1" }))?.id, "c1");
+  const listed = (await tool(c.token, "listCompanies")).data.companies;
+  const acme = listed.find((x: any) => x.id === "c1");
+  assert.deepEqual(Object.keys(acme).sort(), ["active", "aiConfirmation", "current", "id", "name", "slug"]);
+  assert.ok(acme.aiConfirmation.includes(`/attest/c1?grant=${c.grant}`));
+  assert.equal((await tool(yes.token, "listCompanies")).data.companies.find((x: any) => x.id === "c1").aiConfirmation, undefined);
+  assert.deepEqual((await tool(c.token, "wallet")).data.companies.find((x: any) => x.company === "acme"), { company: "acme" });
+  assert.ok(Object.keys((await tool(yes.token, "wallet")).data.companies.find((x: any) => x.company === "acme")).length > 1);
+  // The only one: nowhere else to start, so the refusal with the link
+  assert.equal((await defaultCompany(DB, { id: connect("u3").grant, user_id: "u3" }))?.id, "c1");
+});
+
+await test("the list of companies can't be read: the Allow page says try again, never a page without the question; a yes that can't be stored gives no connection, so it is asked again", async () => {
+  const real = env.DB;
+  const failing = (match: RegExp) => ({ ...real, prepare: (sql: string) => { if (match.test(sql)) throw new Error("D1_ERROR: the database is down"); return real.prepare(sql); }, batch: real.batch }) as any;
+  const { press } = await allowPage("u1");
+  const codes = () => q(`SELECT COUNT(*) AS n FROM mcp_code`)[0].n;
+  const before = codes();
+  env.DB = failing(/^SELECT c\.id, c\.name FROM "company" c WHERE c\.customer_data_at IS NOT NULL/);
+  try {
+    const res = await press({ "dpa:c1": "yes" });
+    assert.equal(res.status, 503);
+    assert.match(await res.text(), /couldn(&#39;|')t be read just now/);
+    assert.equal(codes(), before, "no code");
+    assert.match((await allowPage("u1")).html, /couldn(&#39;|')t be read just now/);
+  } finally {
+    env.DB = real;
+  }
+  const ok = await press({ "dpa:c1": "yes" });
+  env.DB = failing(/INSERT INTO ai_attestation/);
+  const grants = () => q(`SELECT COUNT(*) AS n FROM mcp_grant WHERE revoked_at IS NULL AND user_id = 'u1'`)[0].n;
+  const had = grants();
+  try {
+    const code = new URL(ok.headers.get("location")!).searchParams.get("code")!;
+    const t = await call(ORIGIN + "/oauth/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "authorization_code", code, client_id: clientId, redirect_uri: CB, code_verifier: VERIFIER }).toString() });
+    assert.equal(t.status, 503);
+    assert.equal(((await t.json()) as any).access_token, undefined);
+  } finally {
+    env.DB = real;
+  }
+  assert.equal(grants(), had);
+});
+
+await test("more than 50 such companies: each is asked, and each yes counts", async () => {
+  const many = Array.from({ length: 55 }, (_, i) => `m${String(i).padStart(2, "0")}`);
+  for (const id of many) run(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active, customer_data_at) VALUES (?, 'u6', ?, ?, 'describe', ?, 1, ?)`, id, id, id, old, old);
+  const { html, press } = await allowPage("u6");
+  assert.equal(html.match(/<fieldset/g)?.length, 55);
+  const c = await connected(await press(Object.fromEntries(many.map((id) => ["dpa:" + id, "yes"]))));
+  assert.equal(ticks(c.grant).length, 55);
+  for (const id of many) run(`DELETE FROM "company" WHERE id = ?`, id);
+});
+
 // ---------- The sign-in lies in the past ----------
 
 await test("the switch goes on after connecting: the owner confirms on the card itself; an admin and a member by the dashboard's line and their page; each only their own", async () => {
@@ -324,6 +389,11 @@ await test("the switch goes on after connecting: the owner confirms on the card 
   assert.ok(card.includes('action="/attest/c1"') && card.includes(`value="${claude.grant}"`) && card.includes(`value="${cursor.grant}"`), "both, on the card");
   assert.ok(!html.includes(stale.grant), "not one unused for a month");
   assert.doesNotMatch(card.slice(0, card.indexOf("</form>")), /name="grant"[^>]*checked/);
+  // Its repos' links made before stay: named, with the way to stop them (only with a repo)
+  assert.ok(!card.includes("Revoke all links"));
+  run(`INSERT INTO company_repo (company_id, name) VALUES ('c1', 'site')`);
+  assert.match(await page("/dashboard/acme", "u1"), /Clone links to its repos made earlier work until they end[^<]*Revoke all links/);
+  run(`DELETE FROM company_repo`);
   assert.match(await page("/dashboard", "u1"), /Acme Care only works with AI accounts[^<]*<a href="\/attest\/c1">Confirm yours<\/a>/);
   // Nothing ticked, another's connection, another site
   const cookie = await sessionCookie("u1");
@@ -424,6 +494,8 @@ await test(`the 180 days: in the last ${RENEW_DAYS} the dashboard and whoami say
   assert.equal((await tool(c.token, "whoami", { company: "acme" })).data.aiConfirmation, undefined);
   await tick(ATTEST_DAYS - 5);
   assert.match(await page("/dashboard", "u1"), /Your AI confirmation for Acme Care ends on [^<]*<a href="\/attest\/c1">Confirm again<\/a>/);
+  const renew = await page("/attest/c1", "u1");
+  assert.ok(renew.includes("One that is confirmed keeps working until its date.") && !renew.includes("gets nothing of"));
   const who = await tool(c.token, "whoami", { company: "acme" });
   assert.equal(who.isError, false);
   assert.ok(who.data.aiConfirmation.includes(`${ORIGIN}/attest/c1`) && who.data.aiConfirmation.includes(new Date(Date.now() + 5 * DAY).toISOString().slice(0, 10)), who.data.aiConfirmation);

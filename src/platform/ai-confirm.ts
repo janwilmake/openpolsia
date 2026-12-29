@@ -62,7 +62,7 @@ export async function toConfirm(env: AutoConnectEnv, userId: string, companyId: 
          FROM "company" c JOIN mcp_grant g ON g.user_id = ?1 AND g.revoked_at IS NULL AND g.client_id NOT IN ('${AUTO_CLIENT_ID}', '${EVAL_CLIENT_ID}', '${TRIAL_CLIENT_ID}')
         WHERE c.customer_data_at IS NOT NULL AND c.ai_access IS NOT 'managed' AND ${accessSql("?1")} AND (?2 IS NULL OR c.id = ?2)
           AND COALESCE(g.last_used_at, g.created_at) > ?3
-        ORDER BY c.name, COALESCE(g.last_used_at, g.created_at) DESC LIMIT 200`
+        ORDER BY c.name, COALESCE(g.last_used_at, g.created_at) DESC`
     )
     .bind(userId, companyId, new Date(now - USED_DAYS * DAY).toISOString())
     .all<{ id: string; name: string; slug: string; since: string; grant_id: string; client_id: string; client_name: string; created_at: string; at: string | null; joined: string | null }>();
