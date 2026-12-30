@@ -89,10 +89,10 @@ export const PREFILL_PLACEHOLDER = "2027-01-31T00:00:00Z";
 export const PREFILL_TERMS = { id: "2027-02-01-h", effectiveAt: "2026-12-28T10:51:00Z" };
 
 /** The version with "Open call" on the privacy page (RSVPs for Jan's weekly
- *  open call, the Firmkit company's app "opencall"). Its date is a guess until
- *  the release: set it to the start of that, also in the two files' "in force
- *  from" line. Before the RSVP page goes public (research/notice-mailer.md). */
-export const OPEN_CALL_TERMS = { id: "2027-02-01-k", effectiveAt: "2027-01-04T10:00:00Z" };
+ *  open call, the Firmkit company's app "opencall"). Its date is right for
+ *  a release on 30 Dec 2026 (UTC); later: that day, also in the two files' "in
+ *  force from" line. Before anyone gets the page's link (research/notice-mailer.md). */
+export const OPEN_CALL_TERMS = { id: "2027-02-01-k", effectiveAt: "2026-12-30T18:00:00Z" };
 
 /** Versions written before they take effect (research/notice-mailer.md):
  *  readable at /terms/<id> and /privacy/<id> from now on, and served as
