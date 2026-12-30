@@ -39,6 +39,8 @@ const PLACES = [
   ["src/platform/auto-connect-terms.ts", /(effectiveAt: ")[^"]+/, at],
   ["public/terms-2027-02-01-j.html", /(Version 2027-02-01-j, in force from )[^.<]+/, day],
   ["public/privacy-2027-02-01-j.html", /(Version 2027-02-01-j, in force from )[^.<]+/, day],
+  ["public/terms-2027-02-01-j.html", /(Last changed: )[^<]+/, day],
+  ["public/privacy-2027-02-01-j.html", /(Last changed: )[^<]+/, day],
   ["public/dpa.html", /(Last updated: )[^<]+/, day],
   ["public/security.html", /(Last updated: )[^<]+/, day],
   // The day the owner's yes counts from (migration 0223)

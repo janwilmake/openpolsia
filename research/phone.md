@@ -207,6 +207,8 @@ No call is lost: Twilio takes up to 5 minutes, and in that time both regions hav
 
 Before switching that on: check on the test account that deleting a call leaves its usage records as they are (release test 9), keep 7 days for a dispute about a charge, and tell founders whose own app reads old calls from Twilio. The console's own setting for message records (7 to 400 days) is the simpler way if it holds for subaccounts in both regions.
 
+**Before the secret is set:** the provider list (`src/platform/subprocessor-list.ts`, Twilio's region, shown on /dpa and /security) says Ireland too, and is live. New numbers of EU companies go there from the moment the secret is there.
+
 **Release tests** (a new subaccount of our own, one +31 or +49 number and one +1; before any founder's number). With "stop": don't go live when it fails.
 
 1. The token: `GET https://api.dublin.ie1.twilio.com/2010-04-01/Accounts/<subaccount>.json` with our main account's SID and Ireland token gives an `auth_token`, and another one than the US request. Twilio's help article says so; its API docs don't. **Stop.**

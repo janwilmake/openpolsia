@@ -2258,6 +2258,7 @@ await test("who joined through Claude is told once by email: whose address, from
     addUser("told1", "new@rival-shop.com");
     addUser("told2", "earlier@rival-shop.com");
     addUser("told3", "inalready@rival-shop.com");
+    for (const id of ["told1", "told2"]) run(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c4', ?, 'member', ?)`, id, at);
     row("tt1", "told1", 1);
     row("tt1", "told2", 1, "before");
     row("tt1", "told3", 0);
@@ -2272,20 +2273,52 @@ await test("who joined through Claude is told once by email: whose address, from
     // Again by a second organisation of the same company: told already
     row("tt2", "told1", 1);
     assert.equal(await tellJoined(e), 0);
-    // The three from before: only by the separate step
-    run(readFileSync(join(ROOT, "scripts/auto-connect-tell-earlier.sql"), "utf8").replace("WHERE joined", "WHERE company_id = 'c4' AND joined"));
+    // Joined, and removed again before the cron came: told what is so
+    addUser("told4", "short@rival-shop.com");
+    row("tt1", "told4", 1);
     assert.equal(await tellJoined(e), 1);
-    assert.equal([mails[1].to].flat()[0], "earlier@rival-shop.com");
+    const leftMail = (m: any, to: string) => {
+      assert.deepEqual([[m.to].flat()[0], m.subject], [to, "Your email address and Rival on OpenPolsia"]);
+      assert.ok(!/you are now a member|leave the team/i.test(m.text), m.text);
+      for (const part of ["You aren't any more", "We still keep it", "You can object to this: reply to this email.", "/privacy#auto-connect", "Autoriteit Persoonsgegevens"]) assert.ok(m.text.includes(part), part);
+    };
+    leftMail(mails[1], "short@rival-shop.com");
+    // Those from before: only by the separate step, however long ago they last
+    // came in, and also who has left since; the check counts each of them
+    const long = new Date(Date.now() - 90 * 86400_000).toISOString();
+    addUser("told5", "gone@rival-shop.com");
+    row("tt1", "told5", 1, "before");
+    run(`UPDATE claude_org_person SET last_at = ? WHERE user_id IN ('told2', 'told5')`, long);
+    const file = (f: string) => readFileSync(join(ROOT, `scripts/${f}.sql`), "utf8");
+    const counts = () => {
+      const r = q(file("owner-yes-check").replaceAll(":own_user_id", "'nobody'"))[0];
+      return [r.told_before, r.told_due, r.not_told];
+    };
+    assert.deepEqual(counts(), [2, 0, 0]);
     assert.equal(await tellJoined(e), 0);
+    run(file("auto-connect-tell-earlier"));
+    assert.deepEqual(counts(), [0, 2, 0]);
+    up = false;
+    assert.equal(await tellJoined(e), 0);
+    assert.deepEqual(counts(), [0, 2, 0], "not sent: the check says so, and it is tried again");
+    up = true;
+    assert.equal(await tellJoined(e), 2);
+    assert.deepEqual(counts(), [0, 0, 0]);
+    const to = (a: string) => mails.slice(2).find((m) => [m.to].flat()[0] === a);
+    assert.equal(to("earlier@rival-shop.com").subject, "You joined Rival on OpenPolsia");
+    leftMail(to("gone@rival-shop.com"), "gone@rival-shop.com");
+    assert.equal(await tellJoined(e), 0);
+    assert.equal(mails.length, 4);
   } finally {
     globalThis.fetch = before;
     run(`DELETE FROM claude_org_person WHERE trust_id IN ('tt1', 'tt2')`);
-    for (const id of ["told1", "told2", "told3"]) run(`DELETE FROM "user" WHERE id = ?`, id);
+    run(`DELETE FROM company_member WHERE user_id IN ('told1', 'told2')`);
+    for (const id of ["told1", "told2", "told3", "told4", "told5"]) run(`DELETE FROM "user" WHERE id = ?`, id);
     for (const r of old) run(`UPDATE claude_org_person SET told_at = ? WHERE rowid = ?`, r.told_at, r.id);
   }
   // Every language says all of it; a company's name brings no link or line of its own
-  for (const lang of LANG_CODES) {
-    const t = joinedEmail("Acme\nhttps://evil.example", brandOf(null), lang);
+  for (const lang of LANG_CODES) for (const left of [false, true]) {
+    const t = joinedEmail("Acme\nhttps://evil.example", brandOf(null), lang, left);
     assert.ok(!/\{\w+\}/.test(t.subject + t.text) && !t.text.includes("https://evil") && !t.subject.includes("\n"), lang);
     assert.ok(/#auto-connect/.test(t.text) && /Wilmake B\.V\./.test(t.text) && t.text.includes("Autoriteit Persoonsgegevens"), lang);
   }

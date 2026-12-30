@@ -132,7 +132,8 @@ const linksOf = (s: string | null | undefined): string[] => {
 /** SQL: true for who only came in through a company's Claude organisation
  *  (auto-connect) and never accepted the terms themselves. We don't look them
  *  up (privacy policy, "Joining through Claude"): not on the list the founder
- *  research works from, and nothing about them is kept here. */
+ *  research works from, also not with notes from before, and nothing new about
+ *  them is kept (scripts/owner-yes-check.sql counts such notes). */
 const ONLY_BY_CLAUDE = (id: string) => `(EXISTS (SELECT 1 FROM claude_org_person cp WHERE cp.user_id = ${id} AND cp.joined = 1) AND NOT EXISTS (SELECT 1 FROM user_terms ut WHERE ut.user_id = ${id} AND ut.status = 'accepted'))`;
 
 export async function saveProfile(db: D1Database, userId: string, change: Partial<Profile>, by: string, now = new Date()): Promise<{ ok: true; profile: Profile; before: Profile | null } | { error: string; status: number }> {
@@ -187,7 +188,7 @@ export async function onboardingRows(db: D1Database, leaveOut: string[] = [], no
          LEFT JOIN waitlist_contact w ON w.user_id = u.id
          LEFT JOIN founder_profile p ON p.user_id = u.id
          LEFT JOIN first_plan fp ON fp.user_id = u.id
-        WHERE ${notEvalUser("u.id")} AND ${only === undefined ? `((u."createdAt" >= ? AND NOT ${ONLY_BY_CLAUDE("u.id")}) OR p.user_id IS NOT NULL)` : "u.id = ?"}
+        WHERE ${notEvalUser("u.id")} AND NOT ${ONLY_BY_CLAUDE("u.id")} AND ${only === undefined ? `(u."createdAt" >= ? OR p.user_id IS NOT NULL)` : "u.id = ?"}
         ORDER BY (p.user_id IS NOT NULL) DESC, u."createdAt" DESC LIMIT ${ROWS_MAX}`
     )
     .bind(only ?? from)
@@ -307,7 +308,7 @@ small{color:#777}
 .fp summary{cursor:pointer;color:#2f5d46;font-weight:600}.fp pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.45 ui-monospace,Menlo,monospace;background:#f6f5f0;padding:8px;border-radius:6px;max-height:320px;overflow:auto}
 </style></head><body><main>
 <h1>Onboarding</h1>
-${one ? `<p class="note"><a href="/admin/onboarding">Everyone</a></p><div class="grid">${shown.map(card).join("") || '<p class="note">Nobody with this id (or an eval or trial account).</p>'}</div>` : `<p class="note">${rows.length} people: who signed up in the last 60 days, and everyone researched. ${researched} researched.${rows.length >= ROWS_MAX ? ` Cut at ${ROWS_MAX}: the oldest sign-ups without research are left out.` : ""} The founder research adds to this (POST /admin/api/onboarding/&lt;user id&gt;).</p>
+${one ? `<p class="note"><a href="/admin/onboarding">Everyone</a></p><div class="grid">${shown.map(card).join("") || '<p class="note">Nobody with this id (or an eval or trial account, or someone who only joined through a company&#39;s Claude: we don&#39;t look those people up).</p>'}</div>` : `<p class="note">${rows.length} people: who signed up in the last 60 days, and everyone researched. ${researched} researched.${rows.length >= ROWS_MAX ? ` Cut at ${ROWS_MAX}: the oldest sign-ups without research are left out.` : ""} The founder research adds to this (POST /admin/api/onboarding/&lt;user id&gt;).</p>
 <div class="chips"><span>Niche</span>${chips(count(nicheOf), filter.niche, (v) => q(v, filter.fit))}</div>
 <div class="chips"><span>Fit</span>${chips(count(fitOf), filter.fit, (v) => q(filter.niche, v))}</div>
 <div class="grid">${shown.map(card).join("") || '<p class="note">Nobody here.</p>'}</div>`}

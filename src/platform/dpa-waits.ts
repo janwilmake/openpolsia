@@ -3,8 +3,10 @@
 // 0223, company.dpa_waits_at): its email through Resend, whose agreement is
 // part of its terms, and its apps' sign-in with Google and Microsoft. Until
 // then both were off with that switch, so they don't start by themselves.
-// Only while the switch is on; turned on later: nothing waits. The yes is the
-// owner's, one click in the switch's card (dpa-waits-yes.ts).
+// Only while the switch is on. Turned off and on again it still waits, until
+// the owner's yes; in a company that turns it on for the first time later
+// nothing waits. The yes is the owner's, one click in the switch's card
+// (dpa-waits-yes.ts).
 // Forwarding has its own yes (customer-data.ts forwardWaits).
 // Never decided on a failed read. Before the migration: waits.
 import { retryRead } from "./db-retry";

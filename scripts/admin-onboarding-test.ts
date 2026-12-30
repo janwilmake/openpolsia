@@ -160,10 +160,21 @@ async function main() {
     try {
       assert.equal(await listed(), false);
       assert.equal((await call("POST", "/admin/api/onboarding/byclaude", { niche: "x" })).status, 409);
+      // Notes from before: not shown, in the list or on their own page; counted, and kept
+      db.exec(`INSERT INTO founder_profile (user_id, headline, links, updated_at, updated_by) VALUES ('byclaude', 'Old note', '[]', '${daysAgo(1)}', 'x')`);
+      assert.equal(await listed(), false);
+      assert.ok(!(await call("GET", "/admin/onboarding")).text.includes("Old note"));
+      const own = (await call("GET", "/admin/onboarding/byclaude")).text;
+      assert.ok(!own.includes("Old note") && own.includes("we don&#39;t look those people up"), own.slice(-400));
+      const notes = readFileSync(join(ROOT, "scripts/owner-yes-check.sql"), "utf8").match(/\((SELECT COUNT\(\*\) FROM founder_profile[\s\S]*?)\) AS notes_by_claude/)![1];
+      const count = () => (db.prepare(`SELECT (${notes}) AS n`).get() as any).n;
+      assert.equal(count(), 1);
       db.exec(`INSERT INTO user_terms (user_id, version_id, status, how, at) VALUES ('byclaude', 'v', 'accepted', 'sign-in', '${daysAgo(0)}')`);
       assert.equal(await listed(), true);
+      assert.equal(count(), 0);
     } finally {
       db.exec(`DELETE FROM "user" WHERE id = 'byclaude'`);
+      db.exec(`DELETE FROM founder_profile WHERE user_id = 'byclaude'`);
       db.exec(`DELETE FROM claude_org_person WHERE user_id = 'byclaude'`);
       db.exec(`DELETE FROM user_terms WHERE user_id = 'byclaude'`);
     }

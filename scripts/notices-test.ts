@@ -994,7 +994,7 @@ await test("the terms of 2027-02-01-e: 2027-02-01-j plus only the use of X, paid
   assert.equal(legalPageAt("terms", at - 1), raw("terms-2027-02-01-j"));
   assert.deepEqual([legalPageAt("terms", at), legalPageAt("privacy", at)], [raw("terms-2027-02-01-e"), raw("privacy-2027-02-01-e")]);
   const day = new Date(Date.parse(SCHEDULED_VERSIONS.find((v) => v.id === "2027-02-01-j")!.effectiveAt)).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
-  const back = (h: string) => h.replace(`Version 2027-02-01-e, in force from ${X_FROM_LABEL}. Last changed: 29 December 2026`, `Version 2027-02-01-j, in force from ${day}. Last changed: 29 December 2026`).replace('<a href="/privacy/2027-02-01-e">', '<a href="/privacy/2027-02-01-j">');
+  const back = (h: string) => h.replace(`Version 2027-02-01-e, in force from ${X_FROM_LABEL}. Last changed: 30 December 2026`, `Version 2027-02-01-j, in force from ${day}. Last changed: ${day}`).replace('<a href="/privacy/2027-02-01-e">', '<a href="/privacy/2027-02-01-j">');
   assert.equal(back(raw("privacy-2027-02-01-e")), raw("privacy-2027-02-01-j"));
   assert.equal(back(raw("terms-2027-02-01-e")).replace("posting and reading on X, ", "").replace(/ X is paid from that credit from the first post or read[\s\S]*?a month per company\./, ""), raw("terms-2027-02-01-j"));
   const doc = readFileSync(join(ROOT, "research/notice-mailer.md"), "utf8");
@@ -1010,7 +1010,7 @@ await test("the terms of 2027-02-01-j: 2027-02-01-i (locked: in force and accept
   assert.deepEqual([legalPageAt("terms", at), legalPageAt("privacy", at)], [raw("terms-2027-02-01-j"), raw("privacy-2027-02-01-j")]);
   const day = (t: number) => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
   const undo = (h: string, edits: [RegExp | string, string][]) => edits.reduce((x, [a, b]) => (assert.ok(typeof a === "string" ? x.includes(a) : a.test(x), String(a)), x.replace(a, b)), h);
-  const head: [string, string] = [`Version 2027-02-01-j, in force from ${day(at)}. Last changed: 29 December 2026`, `Version 2027-02-01-i, in force from ${day(Date.parse(PHONE_AI_TERMS.effectiveAt))}. Last changed: 28 December 2026`];
+  const head: [string, string] = [`Version 2027-02-01-j, in force from ${day(at)}. Last changed: ${day(at)}`, `Version 2027-02-01-i, in force from ${day(Date.parse(PHONE_AI_TERMS.effectiveAt))}. Last changed: 28 December 2026`];
   assert.equal(undo(raw("terms-2027-02-01-j"), [head, ["/privacy/2027-02-01-j", "/privacy/2027-02-01-i"], [/ {4}<p id="auto-connect">[\s\S]*?<\/p>\n/, ""], [" If you join through your company's Claude, see section 3.", ""]]), raw("terms-2027-02-01-i"));
   assert.equal(
     undo(raw("privacy-2027-02-01-j"), [
@@ -1041,7 +1041,7 @@ await test("set-legal-date.mjs: refuses a day that doesn't exist, a locked versi
     for (const v of [none, row(0, 0)]) {
       const r = run("2027-01-02T10:00:00Z", v);
       assert.ok(r.ok, r.said);
-      assert.equal(r.said.match(/: 2 January 2027/g)?.length, 7);
+      assert.equal(r.said.match(/: 2 January 2027/g)?.length, 9);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
