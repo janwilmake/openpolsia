@@ -6,6 +6,16 @@ import { retryRead } from "../platform/db-retry";
  *  any other preset (the old "read" and "build") are revoked on use. */
 export const MCP_SCOPE = "full";
 
+/** Codex's client: its metadata document, which OpenAI hosts on ChatGPT's site */
+export const CODEX_CLIENT_ID = "https://chatgpt.com/oauth/codex/client.json";
+/** Codex was taken for ChatGPT until this preset: its Allow page said it
+ *  can't charge, add keys or buy. A yes to that page ("full") isn't one to
+ *  every tool, so it is refused like any old preset, whenever it was given
+ *  (also between migration 0224 and the deploy). Older code refuses this one. */
+export const CODEX_PRESET = "full-codex";
+/** The preset a client's codes and grants need */
+export const presetOf = (clientId: string): string => (clientId === CODEX_CLIENT_ID ? CODEX_PRESET : MCP_SCOPE);
+
 export interface Grant {
   id: string;
   user_id: string;
@@ -29,7 +39,7 @@ export async function liveGrant(db: D1Database, grantId: string): Promise<Grant 
     "mcp_grant:" + grantId
   );
   if (!g || g.revoked_at) return null;
-  if (g.preset !== MCP_SCOPE) {
+  if (g.preset !== presetOf(g.client_id)) {
     await revokeGrant(db, g.id);
     return null;
   }

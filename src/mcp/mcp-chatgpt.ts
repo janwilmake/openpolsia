@@ -18,7 +18,7 @@
 import { pricingUrl } from "../platform/billing-urls";
 import { ADS_CAMPAIGN_ACTION } from "../capabilities/ads/ads-const";
 import type { Edition } from "./editions";
-import type { Grant } from "./mcp-oauth";
+import { CODEX_CLIENT_ID, type Grant } from "./grants";
 
 /** ChatGPT's OAuth client: its client ID metadata document (CIMD). The
  *  document is fetched and must name itself (mcp-oauth.ts fetchCimd), so a
@@ -132,12 +132,12 @@ export function clientOf(g: { client_id: string; client_name: string | null }): 
 
 /** A metadata document on ChatGPT's own site: client.json, or an app's own
  *  (https://chatgpt.com/oauth/<id>/client.json). Not Codex's, which OpenAI
- *  hosts there too (/oauth/codex/client.json): that is a server a founder
+ *  hosts there too (CODEX_CLIENT_ID): that is a server a founder
  *  added to their own coding agent, not our listing in ChatGPT. ChatGPT can't
  *  sign in with it: its only callbacks are on the founder's own computer. The
  *  name "Codex" says nothing here, and a request that says it is ChatGPT's
  *  is still held to its rules (isChatGptClient). */
-const isChatGptDocument = (clientId: string): boolean => /^https:\/\/chatgpt\.com\/oauth\/(?!codex\/)(?:[A-Za-z0-9_-]+\/)?client\.json$/.test(clientId);
+const isChatGptDocument = (clientId: string): boolean => clientId !== CODEX_CLIENT_ID && /^https:\/\/chatgpt\.com\/oauth\/(?:[A-Za-z0-9_-]+\/)?client\.json$/.test(clientId);
 
 /** May the Allow page say what ChatGPT can't do? Only when the grant is
  *  surely held to it: a document on chatgpt.com, or a name fixed at

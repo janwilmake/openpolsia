@@ -103,6 +103,8 @@ export interface ConsentView {
   error?: string;
   /** ChatGPT (allowPageIsChatGpt): what it can do is less */
   chatgpt?: boolean;
+  /** Codex, allowed before only when it could do less: why it asks again */
+  codexAgain?: boolean;
   /** Their companies that hold customer data (customer-data.ts): for each a
    *  choice, nothing chosen beforehand: confirm the sentence, or leave it
    *  out (this AI is refused there). None: the page is without any of it */
@@ -139,6 +141,9 @@ function dpaHTML(list: NonNullable<ConsentView["attest"]>, note: string): string
     .join("")}<p class="note">${esc(note)} It counts 180 days.</p></div>`;
 }
 
+const CODEX_AGAIN =
+  "Why again? When you allowed Codex before, it couldn't charge or refund in your Stripe account, add keys, or buy domains, phone numbers or ads. Now it can, so we ask you again.";
+
 /** brand: the host's (brand.ts), for the name at the top; the
  *  request (hidden fields, the client, where it goes back) never changes. */
 export function consentPageHTML(v: ConsentView, brand: Brand): string {
@@ -158,6 +163,7 @@ export function consentPageHTML(v: ConsentView, brand: Brand): string {
 <p class="to">Sends you back to <strong>${host}</strong></p>
 ${v.webRedirect && !v.known ? `<div class="box">Access goes to <strong>${host}</strong>. Only allow it if you just connected an app on that site.</div>` : ""}
 ${v.error ? `<div class="box" role="alert">${esc(v.error)}</div>` : ""}
+${v.codexAgain ? `<div class="box">${esc(CODEX_AGAIN)}</div>` : ""}
 <p>${esc(ACCESS_INTRO)}</p>${list(access.short)}
 <details><summary>Everything it can do</summary>${list(access.items)}</details>
 <p class="note">${access.note.map(esc).join("<br>")}</p>

@@ -51,7 +51,7 @@
 // With EMA_FROM set, Claude also gets access tokens for a company's team by
 // a signed assertion, without this server's sign-in (auto-connect.ts).
 import { retryRead } from "../platform/db-retry";
-import { MCP_SCOPE, liveGrant, revokeGrant, type Grant } from "./grants";
+import { CODEX_CLIENT_ID, MCP_SCOPE, presetOf, liveGrant, revokeGrant, type Grant } from "./grants";
 
 export { MCP_SCOPE, liveGrant, revokeGrant, type Grant } from "./grants";
 
@@ -885,8 +885,8 @@ async function token(request: Request, env: Env, issuer: string, later: Later): 
     if (p.get("redirect_uri") !== row.redirect_uri) return oauthError("invalid_grant", "redirect_uri differs from the authorization request");
     if (!(await pkceMatches(p.get("code_verifier"), row.code_challenge))) return oauthError("invalid_grant", "PKCE: code_verifier doesn't match");
     if (wrongResource(row.resource)) return oauthError("invalid_target", "Wrong resource");
-    // A code made before the one access level (5 minutes, at the deploy)
-    if (row.preset !== MCP_SCOPE) return oauthError("invalid_grant", "This code is from before an update. Connect again.");
+    // A code made before the client's access level (5 minutes, at the deploy)
+    if (row.preset !== presetOf(row.client_id)) return oauthError("invalid_grant", "This code is from before an update. Connect again.");
     // The grant is the user's: no company here (each session picks one);
     // the store's ref the authorization request carried, if any
     const grantId = crypto.randomUUID();
@@ -1045,10 +1045,10 @@ const errorPage = (message: string, status = 400) => new Response(oauthErrorPage
 
 /** The signature that ties the Allow form to this request and this user
  *  (the ref only when there is one: forms without one sign as before).
- *  ("full": the questions before Allow had forms of their own, "ask",
- *  until 16 December 2026) */
+ *  (the preset, "full": the questions before Allow had forms of their own,
+ *  "ask", until 16 December 2026; Codex's own since its page says it all) */
 const consentSig = (env: Env, userId: string, ts: string, r: AuthRequest) =>
-  mac(env.BETTER_AUTH_SECRET, ["mcp-consent-full", userId, ts, r.client.client_id, r.redirect_uri, r.code_challenge, r.state, r.resource, ...(r.ref ? [r.ref] : [])].join("\n"));
+  mac(env.BETTER_AUTH_SECRET, ["mcp-consent-" + presetOf(r.client.client_id), userId, ts, r.client.client_id, r.redirect_uri, r.code_challenge, r.state, r.resource, ...(r.ref ? [r.ref] : [])].join("\n"));
 
 /** The request as the form's hidden fields, signed now (CONSENT_TTL_MS) */
 async function signedFields(env: Env, userId: string, r: AuthRequest): Promise<Record<string, string>> {
@@ -1081,6 +1081,16 @@ const askedOf = (env: Env, userId: string) =>
     return null;
   });
 
+/** Did they allow Codex only when it could do less (grants.ts CODEX_PRESET)?
+ *  Then it was signed out, and the page says why it asks again. */
+const codexAgain = (db: D1Database, userId: string, clientId: string): Promise<boolean> | false =>
+  clientId === CODEX_CLIENT_ID &&
+  db
+    .prepare(`SELECT 1 AS x FROM mcp_grant WHERE user_id = ?1 AND client_id = ?2 AND NOT EXISTS (SELECT 1 FROM mcp_grant WHERE user_id = ?1 AND client_id = ?2 AND preset = ?3) LIMIT 1`)
+    .bind(userId, clientId, presetOf(clientId))
+    .first()
+    .then((x) => !!x, () => false);
+
 async function consentPage(request: Request, env: Env, user: { id: string; email?: string | null }, r: AuthRequest, p: URLSearchParams, o: { error?: string } = {}): Promise<Response> {
   const asked = await askedOf(env, user.id);
   if (!asked) return errorPage(UNREAD, 503);
@@ -1094,6 +1104,7 @@ async function consentPage(request: Request, env: Env, user: { id: string; email
       known: web && KNOWN_REDIRECT_URIS.has(back.origin + back.pathname) && !back.search,
       webRedirect: web,
       chatgpt: allowPageIsChatGpt(r.client),
+      codexAgain: await codexAgain(env.DB, user.id, r.client.client_id),
       hidden: await signedFields(env, user.id, r),
       // Whose companies: another account may be signed in here than they think
       account: { email: String(user.email || ""), lang: langOf(request), other: `${SIGN_IN_PATH}?next=${encodeURIComponent(connectPath(p))}&switch=1` },
@@ -1152,7 +1163,7 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
     `INSERT INTO mcp_code (code_hash, user_id, company_id, preset, client_id, client_name, redirect_uri, code_challenge, resource, ref, expires_at${attest.length ? ", attest" : ""})
      VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?${attest.length ? ", ?" : ""})`
   )
-    .bind(await hashOf(code), session.user.id, MCP_SCOPE, r.client.client_id, r.client.client_name, r.redirect_uri, r.code_challenge, r.resource, r.ref, Date.now() + CODE_TTL_MS, ...(attest.length ? [JSON.stringify(attest)] : []))
+    .bind(await hashOf(code), session.user.id, presetOf(r.client.client_id), r.client.client_id, r.client.client_name, r.redirect_uri, r.code_challenge, r.resource, r.ref, Date.now() + CODE_TTL_MS, ...(attest.length ? [JSON.stringify(attest)] : []))
     .run();
   return redirectWith(r.redirect_uri, { code, state: r.state, iss: issuer });
 }
