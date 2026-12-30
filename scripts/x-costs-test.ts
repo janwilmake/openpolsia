@@ -880,16 +880,16 @@ await named("a name bought is known for 29 days, also when its message goes soon
   }
 });
 
-await named("our database fails while the names are asked or counted, or the company's store while they are kept: the poll goes on, the mentions paid for come", async () => {
+await named("our database fails while it is asked what the names may cost, or the company's store while they are kept: the poll goes on, the mentions paid for come", async () => {
   const DB0 = env.DB;
   let broken = false;
   env.DB = new Proxy(DB0, { get: (t: any, k) => (k === "prepare" ? (q: string) => {
-    if (broken && /daily_cap/.test(q)) throw new Error("D1_ERROR");
+    if (broken && /SELECT user_id FROM "company"/.test(q)) throw new Error("D1_ERROR");
     return t.prepare(q);
   } : typeof t[k] === "function" ? t[k].bind(t) : t[k]) });
   const real = namesKnown;
   try {
-    // Asking what the month has left
+    // Asking what can be paid
     namesKnown = (c, ids, bought) => {
       broken = true;
       return real(c, ids, bought);
@@ -897,17 +897,8 @@ await named("our database fails while the names are asked or counted, or the com
     waiting = [101];
     const a = await stored("100");
     assert.deepEqual([a.who, a.cursor, nameReads.length, spent()], [{ 101: null }, "101", 0, X_POST_READ_MICROS]);
-    // Counting what the names cost
-    broken = false;
-    namesKnown = real;
-    usersAnswer = () => {
-      broken = true;
-      return Response.json({ data: [{ id: "77", username: "bob", name: "Bob" }] });
-    };
-    waiting.push(102);
-    assert.deepEqual((await stored(a.cursor)).who, { 102: "bob" });
-    broken = false;
     // Keeping them
+    broken = false;
     forget();
     fresh();
     namesKnown = (c, ids, bought) => {

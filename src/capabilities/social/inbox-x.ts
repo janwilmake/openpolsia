@@ -146,7 +146,7 @@ async function nameAuthors(env: Env, row: AccountRow, msgs: InboxMessage[]): Pro
       const got = await readXNames(env, row, row.company_id, ask.slice(0, room.size));
       for (const n of got.names) have.set(n.id, n);
       if (got.names.length) await names([], { names: got.names, accountKey: row.account_key }).catch(failed("kept"));
-      await room.done(got.micros).catch(failed("counted"));
+      await room.done(got.micros);
     }
   }
   for (const m of msgs) {
