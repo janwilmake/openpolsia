@@ -53,6 +53,8 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   // A whole company into another one, by a script (mcp-move-company.ts;
   // skills/start-my-business/move-company.md)
   moveToCompany: { tool: "move", values: { kind: ["company", "payments"] } },
+  // A long inbox in parts
+  listMail: { properties: ["skip"] },
   // Who liked and reposted an X post (x-engagement.ts; #869). Released: the
   // /social page says it too (pages/capabilities.ts: X's note, "Numbers per post")
   socialMedia: { values: { action: ["engagement"] }, tools: { postEngagement: "engagement" } },
