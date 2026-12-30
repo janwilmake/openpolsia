@@ -29,7 +29,7 @@ import { companyDo } from "../../platform/company-region";
 import { COMPUTER_USD_PER_MINUTE, lastReconciledAt, raiseAllowed } from "../../platform/usage";
 import { CONSENT_HEADERS, deleteMessagePageHTML, walletConfirmPageHTML } from "../../mcp/pages/mcp-consent";
 import { WALLET, companyCap, expiringView, money, setAutoRecharge, setCompanyCap, walletSettings, walletView } from "./wallet";
-import { closedFor } from "../../platform/ai-access";
+import { closedFor, unconfirmedFor } from "../../platform/ai-access";
 import { CREDIT_TERMS, notifyCompanies, walletStripe } from "./wallet-stripe";
 import { topUpGivesMain, topUpPage } from "./main-card";
 import { AGENT_SPEND, setSpendLimit, spendLimits } from "./agent-spend";
@@ -142,7 +142,7 @@ export async function runWalletTool(env: Env, c: WalletCaller, name: string, a: 
   switch (name) {
     case "wallet": {
       if (a.monthlyTopUp !== undefined) return monthlyTool(env, c, a);
-      const [paidBy, others, closed] = await Promise.all([paidByOthers(env, c.userId), paysFor(env, c.userId), closedFor(db, { id: c.grantId, user_id: c.userId })]);
+      const [paidBy, others, closed, waits] = await Promise.all([paidByOthers(env, c.userId), paysFor(env, c.userId), closedFor(db, { id: c.grantId, user_id: c.userId }), unconfirmedFor(db, { id: c.grantId, user_id: c.userId })]);
       const [view, monthly, expiring] = await Promise.all([
         walletView(db, c.userId, { allowed: await spendingOn(env), paidBy }),
         monthlyView(db, c.userId, c.origin).catch(() => null),
@@ -151,10 +151,10 @@ export async function runWalletTool(env: Env, c: WalletCaller, name: string, a: 
       const paid = others.filter((o) => !closed.ids.has(o.id));
       return answer({
         ...view,
-        // Without the names of those closed to this connection (ai-access.ts); their money stays in the totals
-        companies: view.companies.filter((x) => !closed.slugs.has(x.company)),
-        ledger: view.ledger.map(({ company, ...l }) => (company && !closed.slugs.has(company) && !closed.ids.has(company) ? { ...l, company } : l)),
-        ...(paid.length ? { paysFor: paid.map((o) => ({ company: o.slug, name: o.name, limitUsd: o.limitCents / 100, page: `${c.origin}${PAYER_PATH}${o.id}` })) } : {}),
+        // Without the names of those closed to this connection (ai-access.ts); their money stays in the totals. Of one without this connection's tick (customer-data.ts) only the name
+        companies: view.companies.filter((x) => !closed.slugs.has(x.company)).map((x) => (waits.slugs.has(x.company) ? { company: x.company } : x)),
+        ledger: view.ledger.map(({ company, ...l }) => (company && ![closed, waits].some((s) => s.slugs.has(company) || s.ids.has(company)) ? { ...l, company } : l)),
+        ...(paid.length ? { paysFor: paid.map((o) => waits.ids.has(o.id) ? { company: o.slug, name: o.name } : ({ company: o.slug, name: o.name, limitUsd: o.limitCents / 100, page: `${c.origin}${PAYER_PATH}${o.id}` })) } : {}),
         ...(monthly ? { monthlyTopUp: monthly } : {}),
         ...(expiring ? { expiringSoon: { usd: expiring.usd, firstOn: expiring.firstOn, note: `Credit is valid ${expiring.validMonths} months; the oldest is used first.` } } : {}),
         ...(view.balanceUsd <= 0 ? { next: "walletSettings topUp gives the founder a link to add credit." } : {})

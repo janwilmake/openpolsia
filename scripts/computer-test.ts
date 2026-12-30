@@ -138,14 +138,14 @@ await test("a job: starts the computer by itself (its container without internet
   adds(w, "shop");
 });
 
-await test("an EU company's computer is in the EU, and needs no yes for services outside it", async () => {
+await test("an EU company's computer is in the EU, and works while its owner blocks AI and phone outside it", async () => {
   const w = fresh();
   const ns = w.env.COMPUTERS as any;
   const asked: string[] = [];
   const real = ns.jurisdiction;
   ns.jurisdiction = (where: string) => (asked.push(where), real(where));
   try {
-    w.main.prepare(`UPDATE company SET region = 'eu', outside_eu_at = NULL WHERE id = 'shop'`).run();
+    w.main.prepare(`UPDATE company SET region = 'eu', outside_eu_blocked_at = '2026-12-29' WHERE id = 'shop'`).run();
     resetCompanyRegions();
     const [shop, cafe] = [as(w, "shop"), as(w, "cafe")];
     for (const c of [shop, cafe]) await c("grant", { id: "a", minutes: 30, days: 365 });

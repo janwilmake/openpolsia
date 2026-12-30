@@ -53,6 +53,7 @@ import { companyDo } from "./company-region";
 import { companyPath } from "./company-path";
 import { b64url, sha256Hex, timingSafeEqual } from "./encode";
 import { hmac } from "./hmac";
+import { askAfterJoin } from "./ai-confirm";
 import { FEW_MAX, acceptInvite, fewId, isFew, joinedBy, joinedByFew, placesLeft, takeJoinNews } from "./invite-accept";
 import { hostCookie, keyPath, readHostCookie } from "./key-path";
 import { companyCard, companyName, emailVerified, personName, posesAsUs, saveInviteWhy, whyOfInvite, type InviteWhy } from "./invite-why";
@@ -272,7 +273,7 @@ async function answerLink(request: Request, env: Env, ctx: Pick<ExecutionContext
   const path = INVITE_PATH + token;
   const view = viewOf(request, url, path);
   const post = request.method === "POST";
-  const onward = async (userId: string) => see(await startForMember(env, request, userId, row.company_id, view.brand, { byLink: true }));
+  const onward = async (userId: string) => see(await askAfterJoin(env, userId, row.company_id, await startForMember(env, request, userId, row.company_id, view.brand, { byLink: true })));
   const user = session ? { id: session.user.id, email: String(session.user.email || ""), name: session.user.name } : null;
   const joined = (u: NonNullable<typeof user>) => {
     ctx.waitUntil(tellJoined(env, url, row, u));

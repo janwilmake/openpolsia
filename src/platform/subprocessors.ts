@@ -6,12 +6,12 @@
 // switch turns off). Three things read them, so they can't drift:
 // - the public list on /security (the {{SUBPROCESSORS}} marker,
 //   price-pages.ts): one row per `row`, only once `listedFrom` has come;
-// - the company switch "This company holds customer data" (customer-data.ts):
+// - the company switch "Only use providers with a data processing agreement" (customer-data.ts):
 //   with it on, requireDpa refuses every feature of a processor without a
 //   DPA (`off` says which, on the company page);
 // - scripts/subprocessors-test.ts: every processor is on the page, every
 //   requireDpa names one of these.
-// When a DPA is signed: dpa: true here (the switch then lets it through).
+// When a DPA applies: dpa: true here (the switch then lets it through).
 // A new processor: its id, name and dpa here, its row in
 // subprocessor-list.ts (listedFrom null until its notice has run).
 //
@@ -60,14 +60,21 @@ export type SubprocessorId =
   | "openai-voice";
 
 /** Each sub-processor's name (as on the page and in a refusal) and whether
- *  we signed a DPA with it. When one is signed: dpa: true (the switch then
- *  lets it through). The rest of each: subprocessor-list.ts */
+ *  a DPA with it applies (signed, or through its terms). Then dpa: true (the switch then
+ *  lets it through). The rest of each: subprocessor-list.ts
+ *  resend: its DPA is part of the terms we accepted, so nothing is signed apart (Firmkit's files,
+ *  legal/dpa/: resend-dpa-signed). The copy doesn't name Wilmake B.V.: the customer is whoever accepted the
+ *  terms. Assumed by Jan on 29 Dec 2026, not checked yet: that the account is in Wilmake B.V.'s name (TODO.md).
+ *  If not: false again. A company that had the switch on before waits for its owner's yes (dpa-waits.ts)
+ *  twilio: false though its terms hold a DPA too (Jan, 30 Dec 2026): by it (3.4) Twilio also uses calls and
+ *  texts for its own purposes, such as improving its products. So phone stays off with the switch
+ *  openai-voice: our own account at OpenAI (phone-ai.ts), not Cloudflare's: its own DPA, signed by both on 28 Dec 2026 */
 export const PROCESSORS: Record<SubprocessorId, { name: string; dpa: boolean }> = {
   "cloudflare": { name: "Cloudflare", dpa: true },
   "cloudflare-registrar": { name: "Cloudflare Registrar and the registry", dpa: false },
   "openprovider": { name: "Openprovider and the registry", dpa: false },
   "stripe": { name: "Stripe", dpa: false },
-  "resend": { name: "Resend", dpa: false },
+  "resend": { name: "Resend", dpa: true },
   "google-signin": { name: "Google", dpa: false },
   "twilio": { name: "Twilio", dpa: false },
   "anthropic": { name: "Anthropic", dpa: true },
@@ -83,7 +90,6 @@ export const PROCESSORS: Record<SubprocessorId, { name: string; dpa: boolean }> 
   "unipile": { name: "Unipile", dpa: false },
   "tiktok-ads": { name: "TikTok", dpa: false },
   "whatsapp": { name: "Meta (WhatsApp)", dpa: false },
-  // Our own account at OpenAI (phone-ai.ts), not Cloudflare's: its own DPA, signed by both on 28 Dec 2026
   "openai-voice": { name: "OpenAI (AI on the phone)", dpa: true }
 };
 
@@ -103,9 +109,19 @@ export function subprocessor(id: SubprocessorId): { name: string; dpa: boolean }
   return s;
 }
 
-/** The refusal (Jan's words). */
+/** The company page's card for its two privacy switches: this one, and an EU
+ *  company's block of AI and phone outside the EU (outside-eu.ts) */
+export const STRICTER_PRIVACY = "Stricter privacy";
+/** The switch's name there (Jan, 29 Dec 2026) */
+export const CUSTOMER_DATA_LABEL = "Only use providers with a data processing agreement";
+/** Its name until then. The tool texts at /mcp and /claude/mcp still say it
+ *  (unreleased.ts), so updateCompany's answer names both, until those are released; a
+ *  refusal names only the new one, which is what a person finds. */
+export const CUSTOMER_DATA_OLD_LABEL = "This company holds customer data";
+
+/** The refusal. */
 export const dpaRefusal = (id: SubprocessorId): string =>
-  `This company holds customer data, so it only uses processors with a DPA; ${subprocessor(id).name} has none yet. An admin can change this in the company's settings.`;
+  `This company only uses providers with a data processing agreement (DPA) for all they do with its data; ${subprocessor(id).name} has none. An admin can change this on the company's page, under ${STRICTER_PRIVACY}.`;
 
 /** Why `id` may not get this company's data now, or null: the switch's
  *  rule, apart from where the switch is read (unit-tested). */
@@ -130,7 +146,7 @@ export class SwitchUnreadable extends Error {
   }
 }
 
-/** The company's switch "This company holds customer data" (company.customer_data_at,
+/** The company's switch "Only use providers with a data processing agreement" (company.customer_data_at,
  *  migration 0154). Before the migration (no column or table): off. A read
  *  that still fails after retryRead's tries throws SwitchUnreadable: never
  *  decided on a failed read. */

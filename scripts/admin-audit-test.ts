@@ -68,10 +68,10 @@ const company = blocks.find((b) => b.text.includes("path.match(/^\\/admin\\/api\
     while (j < end && lines[j] !== "  }") j++;
     return { line: i + 1, text: lines.slice(i, j + 1).join("\n") };
   })();
-assert.ok(/await audit\(env, actor, request, company\.id\)/.test(company.text), "/admin/api/company/<id>: admin_audit with the company");
+assert.ok(/await audit\(env, actor, request, company\.id(, move)?\)/.test(company.text), "/admin/api/company/<id>: admin_audit with the company");
 assert.ok(/await companyAdminAudit\(env, actor, company, request, /.test(company.text), "/admin/api/company/<id>: the company's own activity");
 // ...after it ran (its routes inside one closure), nothing for a refusal
-assert.ok(/const res = await \(async \(\): Promise<Response> => \{/.test(company.text) && /\}\)\(\);\n {4}if \(ran\(res\)\) await companyAdminAudit\(env, actor, company, request, companyPart\(sub, url\), dryRun\);\n {4}return res;/.test(company.text), "... after the call ran, a dry run as a view");
+assert.ok(/const res = await \(async \(\): Promise<Response> => \{/.test(company.text) && /\}\)\(\);\n {4}if \(ran\(res\)\) await companyAdminAudit\(env, actor, company, request, companyPart\(sub, url\)[^\n]*, dryRun\);\n {4}return res;/.test(company.text), "... after the call ran, a dry run as a view");
 // The other calls on one company: ads, an app's users' domains, domains, the file index
 for (const [name, start] of [
   ["ads", 'if (path === "/admin/api/ads" || path.startsWith("/admin/api/ads/")) {'],

@@ -12,7 +12,8 @@
 //   /api/phone/<company>/<app>/<live|preview>/_ai/<id>/<stream|after>   an AI has the
 //                                                       call (phone-ai.ts)
 //
-// Twilio signs each request with the subaccount's auth token
+// Twilio signs each request with the subaccount's auth token of the region
+// that handles the call or text (the US, or Ireland: phone-region.ts)
 // (X-Twilio-Signature). Apps never get that token (it is the account's
 // full access): the platform checks the signature here, then the company DO
 // forwards the request to the app, signed with the app's own PHONE_SECRET
@@ -30,9 +31,11 @@ import { requireDpaStrict } from "../../platform/subprocessors";
 import { outsideEuRefusalStrict } from "../../platform/outside-eu";
 import type { Env } from "../../platform/types";
 import { validAppName } from "../hosting/apps";
-import { phoneAccount, phoneAccountBySid, subAuthToken, capReached, type PhoneAccountRow, type PhoneEnv } from "./phone";
+import { inIreland, phoneAccount, phoneAccountBySid, subAuthToken, capReached, type PhoneAccountRow, type PhoneEnv } from "./phone";
 import { BROWSER_HOOK_APP, browserCall } from "./phone-browser";
+import { signedByAccount } from "./phone-region";
 import { validTwilioRequest } from "./twilio";
+import { twimlSendsWhatsApp } from "./whatsapp-gate";
 import { WA_HOOK_APP, whatsappInbound, whatsappStatus } from "./whatsapp";
 import { AI_PATH, aiAfter, aiAsked, aiStream, answerWithAi } from "./phone-ai";
 import { deliverPhoneRequest } from "./phone-deliver";
@@ -45,7 +48,7 @@ const MAX_BODY = 64 * 1024;
 const twiml = (xml: string, status = 200) => new Response(`<?xml version="1.0" encoding="UTF-8"?><Response>${xml}</Response>`, { status, headers: { "content-type": "text/xml; charset=utf-8" } });
 
 /** The body as text, or null past `max` bytes (read no further). */
-async function readCapped(request: Request, max: number): Promise<string | null> {
+export async function readCapped(request: Request, max: number): Promise<string | null> {
   if (!request.body) return "";
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -108,8 +111,13 @@ export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p:
   const row = await accountOf(env.DB, named, sidIn(url, contentType, body));
   if (!row) return new Response("Not found", { status: 404 });
   const companyId = row.company_id;
-  const token = await subAuthToken(env as PhoneEnv, row);
-  const signed = !!token && (await validTwilioRequest(token, request.url, signature, contentType, body));
+  let signed: boolean;
+  try {
+    signed = await signedByAccount(env, row.account_sid, await subAuthToken(env as PhoneEnv, row), (token) => validTwilioRequest(token, request.url, signature, contentType, body));
+  } catch {
+    // Not known whether Ireland signed it: Twilio tries again
+    return new Response("Try again", { status: 503, headers: { "Retry-After": "5" } });
+  }
   if (!signed) return new Response("Bad signature", { status: 403 });
   // A form post from Twilio names the account: it must be this company's
   if (/application\/x-www-form-urlencoded/i.test(contentType)) {
@@ -121,13 +129,14 @@ export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p:
   let envPart = parts[2] || "";
   let rest = parts.slice(3).join("/");
   const form = request.method === "POST" && /application\/x-www-form-urlencoded/i.test(contentType) ? new URLSearchParams(body) : null;
-  // A company that holds customer data, and Twilio has no DPA with us yet
-  // (subprocessors.ts), or an EU company without the founder's yes to
-  // services outside the EU (outside-eu.ts): nothing goes on to its apps or
+  // A company that holds customer data, while Twilio has no DPA with us
+  // (subprocessors.ts; for its WhatsApp: Meta too), or an EU company whose owner blocks
+  // phone outside the EU (outside-eu.ts): nothing goes on to its apps or
   // its WhatsApp; a call hears why
   let noDpa: string | null;
   try {
     noDpa = (await requireDpaStrict(env.DB, companyId, "twilio")) || (await outsideEuRefusalStrict(env.DB, companyId, "phone"));
+    if (!noDpa && app === WA_HOOK_APP) noDpa = await requireDpaStrict(env.DB, companyId, "whatsapp");
   } catch {
     // Not read: Twilio tries again (or its fallback), never a refusal on a guess
     return new Response("Try again", { status: 503, headers: { "Retry-After": "5" } });
@@ -165,9 +174,20 @@ export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p:
   const ai = rest.startsWith(AI_PATH) ? await aiAfter(env, row, phoneApp, rest, form) : null;
   if (ai === false) return new Response("Not found", { status: 404 });
   let out = await deliverPhoneRequest(env, companyId, row.account_sid!, ai || { ...phoneApp, method: request.method, path: "/" + rest, query: q, contentType, body });
+  // Paused, and Twilio has it active for a moment (setNumberRegion, or a pause
+  // under way): the app knows of it, and no call or text comes of it
+  if (row.status === "suspended" && (await inIreland(env as PhoneEnv, row.account_sid))) {
+    if (!form?.get("CallSid") || form.get("MessageSid")) return twiml("");
+    return twiml(form.get("CallStatus") === "ringing" ? "<Reject/>" : "<Hangup/>");
+  }
   // The app gives the call to an AI: the platform opens it, for this call only
   const asked = aiAsked(out);
   if (asked !== null) out = await answerWithAi(env, row, phoneApp, form, out, asked, url.origin);
+  // The app's answer sends a WhatsApp message: not while Meta has no DPA (whatsapp-gate.ts)
+  if (twimlSendsWhatsApp(out.body)) {
+    const no = await requireDpaStrict(env.DB, companyId, "whatsapp").catch(() => "unread");
+    if (no) return no === "unread" ? new Response("Try again", { status: 503, headers: { "Retry-After": "5" } }) : twiml("");
+  }
   const status = out.status >= 200 && out.status < 600 ? out.status : 502;
   return new Response(status === 204 || status === 304 ? null : out.body, { status, headers: { "content-type": out.contentType || "text/xml; charset=utf-8", "cache-control": "no-store" } });
 }

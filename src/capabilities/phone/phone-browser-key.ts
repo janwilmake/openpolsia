@@ -16,6 +16,13 @@ const KEY_NAME = "phone:browser-key";
  *  deleted) at Twilio. When that keeps failing, the pages' tries stop here,
  *  and it works again within a minute after Twilio does */
 export const KEY_TRIES_PER_MINUTE = 5;
+/** The row's name: the account, and in Ireland the account there, whose key
+ *  and TwiML app are its own */
+const rowOf = (creds: TwilioCreds) => (creds.region ? `${creds.user}:${creds.region}` : creds.user);
+/** Where keys are made: in Ireland the older Keys resource, the one Twilio's
+ *  docs show for it (manage-regional-api-credentials) */
+const keysAt = (creds: TwilioCreds, sid?: string) =>
+  creds.region ? `${TWILIO_HOSTS.api}/Accounts/${creds.user}/Keys${sid ? `/${sid}` : ""}.json` : `${TWILIO_HOSTS.iam}/Keys${sid ? `/${sid}` : ""}`;
 type KeyEnv = Pick<Env, "DB" | "BETTER_AUTH_SECRET">;
 
 export interface BrowserKey {
@@ -30,13 +37,13 @@ export interface BrowserKey {
 export async function browserKey(env: KeyEnv, creds: TwilioCreds, voiceUrl: string): Promise<BrowserKey> {
   let may = false;
   const mayTry = async () => {
-    may ||= await reserveDailyLimit(env.DB, `phone_browser_key:${creds.user}:${Math.floor(Date.now() / 60_000)}`, KEY_TRIES_PER_MINUTE);
+    may ||= await reserveDailyLimit(env.DB, `phone_browser_key:${rowOf(creds)}:${Math.floor(Date.now() / 60_000)}`, KEY_TRIES_PER_MINUTE);
     if (!may) throw new Error("too many tries to make the key this minute.");
   };
   // Throws when the table isn't there yet: before anything is made at Twilio
   const read = async (): Promise<BrowserKey | null> => {
-    const r = await env.DB.prepare(`SELECT key_sid, key_secret_sealed, app_sid FROM phone_browser WHERE account_sid = ?`).bind(creds.user).first<{ key_sid: string; key_secret_sealed: string; app_sid: string }>();
-    const secret = r && (await open(env.BETTER_AUTH_SECRET, creds.user, KEY_NAME, r.key_secret_sealed));
+    const r = await env.DB.prepare(`SELECT key_sid, key_secret_sealed, app_sid FROM phone_browser WHERE account_sid = ?`).bind(rowOf(creds)).first<{ key_sid: string; key_secret_sealed: string; app_sid: string }>();
+    const secret = r && (await open(env.BETTER_AUTH_SECRET, rowOf(creds), KEY_NAME, r.key_secret_sealed));
     // (ended, but Twilio didn't delete it yet; or sealed with an older platform secret: made again)
     if (r && !secret) await mayTry();
     if (r && !secret && !(await dropBrowserKey(env, creds))) throw new Error("the old key isn't deleted yet.");
@@ -49,10 +56,10 @@ export async function browserKey(env: KeyEnv, creds: TwilioCreds, voiceUrl: stri
   if (!/^AP[0-9a-f]{32}$/.test(String(app?.sid))) throw new Error("Twilio made no TwiML app.");
   let key: any;
   try {
-    key = await twilio(creds, "POST", `${TWILIO_HOSTS.iam}/Keys`, { AccountSid: creds.user, FriendlyName: "calls in the browser" });
+    key = await twilio(creds, "POST", keysAt(creds), { AccountSid: creds.region ? undefined : creds.user, FriendlyName: "calls in the browser" });
     if (!key?.sid || !key?.secret) throw new Error("Twilio made no key.");
     await env.DB.prepare(`INSERT INTO phone_browser (account_sid, key_sid, key_secret_sealed, app_sid, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(account_sid) DO NOTHING`)
-      .bind(creds.user, key.sid, await seal(env.BETTER_AUTH_SECRET, creds.user, KEY_NAME, key.secret), app.sid, new Date().toISOString())
+      .bind(rowOf(creds), key.sid, await seal(env.BETTER_AUTH_SECRET, rowOf(creds), KEY_NAME, key.secret), app.sid, new Date().toISOString())
       .run();
     const now = await read();
     if (!now) throw new Error("the key wasn't saved.");
@@ -63,7 +70,7 @@ export async function browserKey(env: KeyEnv, creds: TwilioCreds, voiceUrl: stri
     // Saved, but reading it back failed: its row goes first, or every later
     // token would be signed with a key that is gone. The row can't be
     // reached: the key stays too, so a saved one keeps working
-    const kept = key?.sid && !(await env.DB.prepare(`DELETE FROM phone_browser WHERE account_sid = ? AND key_sid = ?`).bind(creds.user, key.sid).run().catch(() => null));
+    const kept = key?.sid && !(await env.DB.prepare(`DELETE FROM phone_browser WHERE account_sid = ? AND key_sid = ?`).bind(rowOf(creds), key.sid).run().catch(() => null));
     if (kept) console.error("phone: browser key kept, its row couldn't be checked", key.sid, app.sid);
     else await undo(creds, key?.sid, app.sid);
     throw e;
@@ -77,7 +84,7 @@ export async function browserKey(env: KeyEnv, creds: TwilioCreds, voiceUrl: stri
  *  (browserKey's read) before a new key is made. False: a token it
  *  signed may still work (Twilio still has it, or our database failed). */
 export async function dropBrowserKey(env: KeyEnv, creds: TwilioCreds): Promise<boolean> {
-  const r = await env.DB.prepare(`UPDATE phone_browser SET key_secret_sealed = '' WHERE account_sid = ? RETURNING key_sid, app_sid`).bind(creds.user).first<{ key_sid: string; app_sid: string }>().catch((e) => {
+  const r = await env.DB.prepare(`UPDATE phone_browser SET key_secret_sealed = '' WHERE account_sid = ? RETURNING key_sid, app_sid`).bind(rowOf(creds)).first<{ key_sid: string; app_sid: string }>().catch((e) => {
     // (before migration 0212 there is no key)
     if (/no such table/i.test(String(e))) return null;
     console.error("phone: browser key not ended", String(e).slice(0, 200));
@@ -85,7 +92,7 @@ export async function dropBrowserKey(env: KeyEnv, creds: TwilioCreds): Promise<b
   });
   if (!r) return r === null;
   if (!(await undo(creds, r.key_sid, r.app_sid))) return false;
-  await env.DB.prepare(`DELETE FROM phone_browser WHERE account_sid = ? AND key_sid = ?`).bind(creds.user, r.key_sid).run().catch((e) => console.error("phone: browser key's row not deleted", String(e).slice(0, 200)));
+  await env.DB.prepare(`DELETE FROM phone_browser WHERE account_sid = ? AND key_sid = ?`).bind(rowOf(creds), r.key_sid).run().catch((e) => console.error("phone: browser key's row not deleted", String(e).slice(0, 200)));
   return true;
 }
 
@@ -102,6 +109,6 @@ async function undo(creds: TwilioCreds, keySid: string | undefined, appSid: stri
       return false;
     }
   };
-  const key = !keySid || (await gone(`${TWILIO_HOSTS.iam}/Keys/${keySid}`));
+  const key = !keySid || (await gone(keysAt(creds, keySid)));
   return (await gone(`${TWILIO_HOSTS.api}/Accounts/${creds.user}/Applications/${appSid}.json`)) && key;
 }

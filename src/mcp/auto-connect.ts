@@ -32,7 +32,7 @@ import { ipLimitKey } from "../capabilities/git/repos-host";
 import { recordAudit } from "../platform/audit";
 import { brandOfHost } from "../platform/brand";
 import { reserveDailyLimit } from "../platform/caps";
-import { attestText, customerDataSince } from "../platform/customer-data";
+import { customerDataSince, orgAttestText } from "../platform/customer-data";
 import { sha256Hex } from "../platform/encode";
 import { SEATS_SQL, companyMembersMax, roleOf } from "../platform/members";
 import { readCapped } from "../platform/net-guard";
@@ -347,7 +347,7 @@ async function carryAttestation(db: D1Database, t: Company, grantId: string): Pr
       `INSERT INTO ai_attestation (at, company_id, grant_id, user_id, client_name, text, via)
        SELECT ?1, ?2, ?3, ?4, 'Claude (auto-connect)', ?5, 'auto-connect' WHERE NOT EXISTS (SELECT 1 FROM ai_attestation WHERE grant_id = ?3 AND company_id = ?2 AND at >= ?1)`
     )
-    .bind(t.attested_at, t.company_id, grantId, t.set_by, attestText(t.name))
+    .bind(t.attested_at, t.company_id, grantId, t.set_by, orgAttestText(t.name, t.domain))
     .run();
 }
 

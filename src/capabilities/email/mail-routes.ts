@@ -41,6 +41,8 @@ import { escapeHtml, type Env } from "../../platform/types";
 import { b64url, sha256Hex } from "../../platform/encode";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { companyBrand } from "../../platform/brand";
+import { forwardWaits, rulesSeen } from "../../platform/customer-data";
+import { recordAudit, type AuditActorKind, type SignIn } from "../../platform/audit";
 import { MAIN_APP } from "../hosting/app-serve";
 import { isSharedMailDomain, sendPlatformEmail, singleAddress } from "./mail";
 import { getMailDomain, listMailDomains, pruneForwardDests, type MailDomainRow } from "./mail-domain";
@@ -146,6 +148,49 @@ export async function routeFor(
 /** Whether an app's live version can take email (CompanyApps.mailTarget) */
 export type AppCheck = (app: string) => { note?: string } | { error: string };
 
+/** What an AI hears while the rules' forwards wait for the owner's yes (customer-data.ts forwardWaits) */
+export const FORWARDS_PAUSED = "This company only uses providers with a data processing agreement: its rules forward nothing (that mail stays in the inbox) until its owner turns on \"Forward by rule\" on the company's page, under Addresses.";
+const rulesWait = (db: D1Database, companyId: string) => forwardWaits(db, companyId).then((w) => w.rules, () => false);
+
+/** The company page's switch "Forward by rule", for the owner of a company
+ *  that holds customer data: the rules that forward (a catch-all as *@domain),
+ *  and whether they run. null: no such rule, or the switch is off (they run). */
+export async function forwardRules(db: D1Database, companyId: string): Promise<{ on: boolean; rules: { address: string; to: string; confirmed: boolean }[] } | null> {
+  const w = await forwardWaits(db, companyId);
+  if (!w.on) return null;
+  const { results } = await db
+    .prepare(
+      `SELECT x.address, x.dest AS "to", COALESCE(d.status, '') = 'verified' AS confirmed FROM (
+         SELECT local_part || '@' || domain AS address, forward_to AS dest FROM mail_route WHERE company_id = ?1 AND action = 'forward' AND forward_to IS NOT NULL
+         UNION ALL SELECT '*@' || domain, catch_all_forward FROM mail_domain WHERE company_id = ?1 AND catch_all = 'forward' AND catch_all_forward IS NOT NULL
+       ) x LEFT JOIN mail_forward_dest d ON d.company_id = ?1 AND d.address = x.dest ORDER BY x.address`
+    )
+    .bind(companyId)
+    .all<{ address: string; to: string; confirmed: number }>();
+  return results?.length ? { on: !w.rules, rules: results.map((r) => ({ ...r, confirmed: !!r.confirmed })) } : null;
+}
+
+/** Turn it on or off (the caller checked that it is the owner). On: a yes to
+ *  the rules they saw (`seen`, rulesSeen); others by now: nothing changes, the
+ *  new list (409). A rule changed later doesn't wait again: admins' to change,
+ *  a new address confirms first, and each change is in the company's activity. */
+export async function setForwardRules(db: D1Database, companyId: string, on: boolean, seen: unknown, who: { kind: AuditActorKind; userId: string | null; label?: string | null; via: string; signedIn: SignIn | null }): Promise<{ on: boolean } | { error: string; rules?: { address: string; to: string; confirmed: boolean }[] }> {
+  const w = await forwardWaits(db, companyId);
+  if (!w.on) return { error: "Only for a company that only uses providers with a data processing agreement; elsewhere the rules always run." };
+  if (w.rules === on) {
+    const rules = (await forwardRules(db, companyId))?.rules ?? [];
+    if (on && seen !== rulesSeen(rules)) return { error: "The rules changed since you opened this page. Look at them again, then turn it on.", rules };
+    try {
+      await db.prepare(`UPDATE "company" SET forward_rules_wait_at = ? WHERE id = ?`).bind(on ? null : new Date().toISOString(), companyId).run();
+    } catch (e) {
+      if (/no such column/i.test(String(e))) return { error: "This setting isn't available yet. Try again later." };
+      throw e;
+    }
+    await recordAudit(db, { companyId, kind: who.kind, actorId: who.userId, label: who.label ?? null, via: who.via, signedIn: who.signedIn, action: "company.forwardRules", detail: on ? `on: ${rules.map((r) => `${r.address} to ${r.to}`).join(", ")}` : "off" });
+  }
+  return { on };
+}
+
 /** The rules of the company's domains (or one), for listMailRoutes. */
 export async function listMailRoutes(db: D1Database, companyId: string, domain?: string | null, appCheck?: AppCheck) {
   const rows = (await listMailDomains(db, companyId)).filter((r) => r.status !== "failed" && (!domain || r.domain === String(domain).toLowerCase()));
@@ -170,7 +215,8 @@ export async function listMailRoutes(db: D1Database, companyId: string, domain?:
         .filter((x) => x.domain === r.domain)
         .map((x) => ({ address: `${x.local_part}@${x.domain}`, action: x.action, ...(x.forward_to ? { forwardTo: x.forward_to, forward: destStatus(x.forward_to) } : {}), ...(x.action === "app" ? toApp(x.app) : {}) }))
     })),
-    forwardAddresses: dests.map((d) => ({ address: d.address, confirmed: d.status === "verified" }))
+    forwardAddresses: dests.map((d) => ({ address: d.address, confirmed: d.status === "verified" })),
+    ...((await rulesWait(db, companyId)) ? { forwardingPaused: FORWARDS_PAUSED } : {})
   };
 }
 
@@ -257,6 +303,7 @@ export async function setMailRoute(
       .run();
   }
   await pruneForwardDests(env.DB, companyId).catch(() => null);
+  if (forwardTo && (await rulesWait(env.DB, companyId))) note = FORWARDS_PAUSED;
   return { ok: true, rule, action: action as RouteAction, ...(forwardTo ? { forwardTo } : {}), ...(confirmation ? { confirmation } : {}), ...(app ? { app } : {}), ...(note ? { note } : {}) };
 }
 
