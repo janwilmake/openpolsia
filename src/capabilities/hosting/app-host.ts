@@ -365,14 +365,16 @@ for (const C of Object.values(m)) {
  *  moment instead: it is no error of the app's. */
 const MOVING_GUARD = "is moving to another company: its data is read-only";
 /** Those words aren't enough: an app can throw them too. The guard's own
- *  error has the guard on top of its stack (also through a call between
- *  objects); an alarm is refused by this AppHost, so it knows (refused). An
- *  app that writes such a stack itself only changes what its own visitors
- *  see, in its own freeze: its lines stay in its log either way. */
+ *  error has the guard on top of its stack; an alarm's, refused by the
+ *  AppHost, says it in its message (REFUSED_ALARM: a stack is lost between
+ *  Workers). Both also through a call between objects. An app that writes
+ *  such a stack itself only changes what its own visitors see and what
+ *  counts as its error, in its own freeze: its lines stay in its log. */
+const REFUSED_ALARM = `This app ${MOVING_GUARD}. Try again in a moment.\n    at __guard (__openpolsia_main.js:0)`;
 const GUARDED = new RegExp(MOVING_GUARD + ".*\\n\\s+at __guard \\(\\S*__openpolsia_main\\.js:");
-function movingWait(res: Response, plain?: boolean, refused?: boolean): Response | null {
+function movingWait(res: Response, plain?: boolean): Response | null {
   const exc = decodeHeaderText((res.status === 500 && res.headers.get(EXC_HEADER)) || "");
-  if (!(refused ? exc.includes(MOVING_GUARD) : GUARDED.test(exc))) return null;
+  if (!GUARDED.test(exc)) return null;
   res.body?.cancel().catch(() => {});
   const out = moving(plain);
   // (Its lines, use and size are kept as any answer's)
@@ -500,8 +502,6 @@ export class AppHost extends DurableObject<Env> {
    *  start after the freeze takes the row away (start) */
   private marked = false;
   /** Waiting for the freeze's class to end (thaw), and how many do */
-  /** Alarms refused in a freeze */
-  private noAlarms = 0;
   private thawing: Promise<void> | null = null;
   private parked = 0;
   /** abortApp calls so far (a request it cut off while frozen: a 503) */
@@ -787,9 +787,10 @@ export class AppHost extends DurableObject<Env> {
       const starts = this.startedFrom !== before;
       if (facet instanceof Response) throw new Error(await facet.text());
       let out: any;
+      const mode = this.modeFor(s);
       const stopped: CapturedLog[] = [];
       try {
-        out = await inFacet(() => facet.__openpolsiaCall(method, args, s.name, this.modeFor(s), this.hostInfo()));
+        out = await inFacet(() => facet.__openpolsiaCall(method, args, s.name, mode, this.hostInfo()));
       } catch (e) {
         const stop = plainStop(e, s) as Error;
         out = { error: String(stop?.message || stop).slice(0, 3000) };
@@ -798,7 +799,7 @@ export class AppHost extends DurableObject<Env> {
       const ran = Date.now();
       this.count(s, usageOfAnswer(out?.usage));
       await this.spent(s, out);
-      this.queueLines(s, [...linesOf(out?.logs, `call ${method}`), ...stopped], out?.error ? `call ${method}: ${out.error}` : null);
+      this.queueLines(s, [...linesOf(out?.logs, `call ${method}`), ...stopped], out?.error && !(mode === "moving" && GUARDED.test(out.error)) ? `call ${method}: ${out.error}` : null);
       if (typeof out?.bytes === "number") this.noteSize(s, out.bytes);
       if (out?.error) throw new Error(String(out.error));
       return timed ? { value: out?.value, parts: [Date.now() - began, leased - began, ready - leased, ran - ready, starts ? 1 : 0] } : out?.value;
@@ -837,7 +838,7 @@ export class AppHost extends DurableObject<Env> {
     // last check found it as a write, over and over in an app whose visitors
     // each set one. What began before the freeze (spec.moving isn't set) still
     // sets its own: the move reads the alarm after it
-    if (s.moving && this.frozen() && ++this.noAlarms) throw new Error(`This app ${MOVING_GUARD}. Try again in a moment.`);
+    if (s.moving && this.frozen()) throw new Error(REFUSED_ALARM);
     if (op === "delete") {
       this.restOver();
       await this.host.storage.deleteAlarm();
@@ -1179,11 +1180,11 @@ export class AppHost extends DurableObject<Env> {
           if (opts.script && this.scriptRun?.id === spec.loaderId) this.scriptRun = null;
         }
       };
-      // Before runCaptured: it takes the error off the answer and throws it
+      // Before runCaptured: it takes the error off the answer and throws it.
+      // (A move's own operation keeps its explanation)
       const call = async () => {
-        const no = this.noAlarms;
         const res = await ask();
-        return (mode === "moving" && movingWait(res, spec.capture, this.noAlarms > no)) || res;
+        return (mode === "moving" && !opts.quiet && movingWait(res, spec.capture)) || res;
       };
       let res: Response;
       if (spec.capture) {
