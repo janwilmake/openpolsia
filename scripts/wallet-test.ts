@@ -22,6 +22,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { mock } from "node:test";
 import Stripe from "stripe";
 import { fakeCompany, sqlShim } from "./app-fakes";
 import { CompanyUsage, USAGE_CAPS, USAGE_PRICES, monthOf, dayOf, nextMonthStart } from "../src/platform/usage";
@@ -65,6 +66,8 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
   }
 }
 
+// In the middle of a month: the tests go hours on and back, and the app counts per calendar month
+mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-14T12:00:00Z") });
 const ROOT = process.env.OP_ROOT || process.cwd();
 const M = 1_000_000;
 
