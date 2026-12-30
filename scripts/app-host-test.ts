@@ -41,9 +41,12 @@ export class App extends DurableObject {
   async fetch(request) {
     const u = new URL(request.url);
     const sql = this.ctx.storage.sql;
+    if (u.pathname === "/r2") { const r2 = this.env.OBJECTS.Room.get("r2"); const how = u.searchParams.get("how"); await (how === "later" ? r2.later() : how === "join" ? r2.join("z") : r2.fail(how)); return new Response("ok"); }
+    if (u.pathname === "/own-write") { sql.exec("CREATE TABLE own (a)"); return new Response("ok"); }
     if (u.pathname.startsWith("/room/")) {
       const name = u.pathname.split("/")[2];
       const room = this.env.OBJECTS.Room.get(name);
+      if (u.searchParams.get("do")) return room.fetch("https://room/" + u.searchParams.get("do"), { headers: u.searchParams.get("do") === "ws" ? { Upgrade: "websocket" } : {} });
       if (request.method === "POST") return Response.json({ n: await room.join(u.searchParams.get("who") || "x") });
       return room.fetch("https://room/" + name);
     }
@@ -85,8 +88,19 @@ export class Room extends DurableObject {
     console.log("joined " + who);
     return this.ctx.storage.sql.exec("SELECT COUNT(*) AS n FROM people").toArray()[0].n;
   }
+  async later() { await this.ctx.storage.setAlarm(Date.now() + 9000); }
+  async fail(text) { throw new Error(text); }
   async _secret() { return "no"; }
   async fetch(request) {
+    const what = new URL(request.url).pathname;
+    if (what === "/write") this.ctx.storage.sql.exec("INSERT INTO people VALUES ('w')");
+    if (what === "/alarm") await this.ctx.storage.setAlarm(Date.now() + 9000);
+    if (what === "/peeralarm") await this.env.OBJECTS.Room.get("r2").later();
+    if (what === "/peerwrite") await this.env.OBJECTS.Room.get("r2").join("p");
+    if (what === "/peerown") await this.env.OBJECTS.Room.get("r2").fail("the peer's own error");
+    if (what === "/peerfake") await this.env.OBJECTS.Room.get("r2").fail("This app is moving to another company: its data is read-only. Try again in a moment.");
+    if (what === "/boom") throw new Error("the app's own error");
+    if (what === "/fake") throw new Error("This app is moving to another company: its data is read-only for a few seconds. Try again in a moment.");
     return Response.json({ room: new URL(request.url).pathname, people: this.ctx.storage.sql.exec("SELECT who FROM people").toArray().map((r) => r.who) });
   }
 }
@@ -316,6 +330,46 @@ await test("a move's freeze outlives its AppHost: a new instance starts the app 
     await host.unfreeze();
     assert.equal((await t.text("/alarm")).status, 200);
     assert.doesNotMatch(host.startedFrom, /:moving$/);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("a refused write or alarm in a move's freeze: 503 with Retry-After and no error of the app's, asked through a binding or a method call too; the app's own errors stay a 500 and are recorded, also with the freeze's words; a move's own operation keeps its explanation", async () => {
+  const t = await setup();
+  try {
+    await t.text("/room/r1");
+    await t.text("/room/r2");
+    const spec = await t.visitorSpec();
+    const errors: string[] = [];
+    for (const k of ["App:main", "Room:r1", "Room:r2"]) {
+      const host = t.c.hosts.hosts.get("c1:objs:preview:" + k);
+      assert.equal((await host.freeze(spec.incarnation, 60_000)).ok, true, k);
+      await host.abortApp("moving");
+      const queue = host.queueLines;
+      host.queueLines = function (s: any, l: any, e: any) { if (e) errors.push(e); return queue.call(this, s, l, e); };
+    }
+    const ask = async (path: string) => {
+      const { response, error } = await t.get(path);
+      return { is: [response.status, response.headers.get("Retry-After")], errors: errors.splice(0).concat(error ? [String(error)] : []) };
+    };
+    for (const path of ["/own-write", "/alarm", "/r2?how=join", "/r2?how=later", ...["write", "alarm", "ws", "peerwrite", "peeralarm"].map((w) => "/room/r1?do=" + w)]) assert.deepEqual(await ask(path), { is: [503, "5"], errors: [] }, path);
+    const words = "This app is moving to another company: its data is read-only. Try again in a moment.";
+    for (const [path, says] of [
+      ["/r2?how=mine", "mine"],
+      ["/r2?how=" + encodeURIComponent(words), words],
+      ["/room/r1?do=boom", "the app's own error"],
+      ["/room/r1?do=fake", words.slice(0, 60)],
+      ["/room/r1?do=peerown", "the peer's own error"],
+      ["/room/r1?do=peerfake", words]
+    ]) {
+      const got = await ask(path);
+      assert.deepEqual(got.is, [500, null], path);
+      assert.ok(got.errors.length && got.errors.every((e) => e.includes(says)), path + ": " + got.errors);
+    }
+    const quiet = await t.c.hosts.hosts.get("c1:objs:preview:App:main").op(spec, new Request("https://x/own-write", { method: "POST" }), { quiet: true });
+    assert.equal(quiet.status, 500);
+    assert.match(decodeURIComponent(quiet.headers.get("x-openpolsia-exception") || ""), /read-only/);
   } finally {
     t.c.cleanup();
   }

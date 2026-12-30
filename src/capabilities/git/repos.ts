@@ -1027,22 +1027,30 @@ async function dropOtherCopy(ctx: RepoCtx, artifactName: string): Promise<void> 
   }
 }
 
-/** A repo as it is: every ref, the default branch, and all its objects,
- *  read to the end (countPack) */
-interface Whole {
-  refs: Record<string, string>;
-  head: string | null;
-  objects: number;
-  bytes: number;
+/** More than this in one repo doesn't go to the EU */
+export const WHOLE_LIMITS = { packBytes: 200 * 1024 * 1024, objects: 1_000_000 };
+/** What one call of a transfer reads and counts at most, in bytes. It runs
+ *  in the company's object, where a call gets 30 s of CPU (we set no
+ *  limits.cpu_ms, which would be for every call of the platform). Measured
+ *  on Cloudflare with 175 MB of packed text: 20 to 31 s to count it all, 2 s
+ *  to only read it. So a larger repo takes several calls: each notes how
+ *  far it came (Progress) and the next goes on there. */
+export const CALL_LIMITS = { bytes: 64 * 1024 * 1024 };
+/** This call did its part; ask again and the next goes on */
+class NotYet extends Error {
+  constructor() {
+    super("it isn't read to the end yet: ask again, it goes on where it stopped");
+  }
 }
-/** More than this in one repo isn't read. It runs in the company's object:
- *  each call there gets 30 s of CPU (Cloudflare's default; wrangler.json
- *  sets no limits.cpu_ms, 5 minutes at most), and a transfer reads all of it
- *  twice. A transfer measured on a Mac: 1 s for 150 MB of compressed files,
- *  6 s for 855,000 small ones, 22 s for 205 MB of packed text. Not yet on
- *  Cloudflare: scripts/prove-eu-repos.sh does. A call that runs out stops:
- *  the repo stays as it was, and the next try clears the copy. */
-const WHOLE_LIMITS = { packBytes: 200 * 1024 * 1024, objects: 1_000_000 };
+/** Before each step what it takes, as bytes counted: only read is an eighth,
+ *  read and sent a quarter. The first one always goes. Less than none: it took less. */
+function callRoom(): (bytes: number) => void {
+  let used = 0;
+  return (bytes) => {
+    if (bytes > 0 && used && used + bytes > CALL_LIMITS.bytes) throw new NotYet();
+    used += bytes;
+  };
+}
 /** What one push takes (the tests make it less) */
 export const PUSH_LIMITS: { packBytes: number; objects: number; refs: number; refUpdateBytes: number } = { ...IMPORT_LIMITS };
 
@@ -1057,38 +1065,136 @@ function cloneSource(at: Read, opts: Partial<Parameters<typeof remoteSource>[1]>
   });
 }
 const refsOf = (s: ImportSource): Record<string, string> => Object.fromEntries(s.refs.map((r) => [r.name, r.sha]));
-async function readWhole(at: Read): Promise<Whole> {
-  const src = await cloneSource(at, { limits: WHOLE_LIMITS });
-  try {
-    return { refs: refsOf(src), head: src.head, ...(src.refs.length ? await countPack(src.pack) : { objects: 0, bytes: 0 }) };
-  } catch (e) {
-    throw e instanceof TooLargeError ? new ImportError(`It is over ${WHOLE_LIMITS.packBytes / 1048576} MB or ${WHOLE_LIMITS.objects} objects, more than can be compared in one call.`) : e;
-  }
-}
 const sameRefs = (a: Record<string, string>, b: Record<string, string>): boolean => Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((k) => a[k] === b[k]);
 const refsHash = (refs: Record<string, string>): string => createHash("sha256").update(Object.keys(refs).sort().map((k) => `${refs[k]} ${k}\n`).join("")).digest("hex");
 
-/** The commits to send first, when it is more than one push takes */
-async function partsFor(store: RepoStorage, artifactName: string, at: Read, was: Whole): Promise<string[]> {
-  if (was.bytes <= PUSH_LIMITS.packBytes && was.objects <= PUSH_LIMITS.objects) return [];
-  return withRepo(store, artifactName, (repo) =>
-    partsOf(
-      Object.entries(was.refs).map(([name, sha]) => ({ name, sha })),
-      async (want, have) => {
-        const pack = (await cloneSource(at, { want, have, limits: PUSH_LIMITS })).pack.getReader();
-        try {
-          while (!(await pack.read()).done);
-          return true;
-        } catch (e) {
-          if (e instanceof TooLargeError) return false;
-          throw e;
-        } finally {
-          await pack.cancel().catch(() => {});
-        }
-      },
-      (ref, offset) => repo.log({ ref, offset, limit: 1000 })
-    )
-  );
+/** How far a repo is, by its artifact_name. Only true for the refs in `at`:
+ *  with any other ref or default branch it starts again. */
+interface Progress {
+  at: string;
+  /** The commits to send first, when it is more than one push takes, and whether that is all of them */
+  parts: string[];
+  whole: boolean;
+  /** Bytes of each pack: one per part, then the rest */
+  sizes: number[];
+  /** What was tried for the next part and is too much */
+  over: string[];
+  /** Objects in each pack of it, read to the end */
+  was: number[];
+  /** Its copy in the EU, once everything was sent there; how many packs of it were the same */
+  remote: string | null;
+  same: number;
+  /** Why it can't go, as it is now: not read again */
+  cant?: string;
+  /** A try failed: after the company's others, until it has moved */
+  failed?: boolean;
+}
+const PROGRESS_SQL = "CREATE TABLE IF NOT EXISTS repo_transfer (artifact_name TEXT PRIMARY KEY, data TEXT NOT NULL)";
+const NEW_PROGRESS: Progress = { at: "", parts: [], whole: false, sizes: [], over: [], was: [], remote: null, same: 0 };
+const failedBefore = (sql: any): Set<string> => {
+  sql.exec(PROGRESS_SQL);
+  const rows = [...sql.exec("SELECT artifact_name, data FROM repo_transfer")] as { artifact_name: string; data: string }[];
+  return new Set(rows.filter((r) => ((p: Progress) => p.failed || p.cant)(JSON.parse(r.data))).map((r) => r.artifact_name));
+};
+const progressSaved = (sql: any, artifactName: string, p: Progress) => void sql.exec("INSERT OR REPLACE INTO repo_transfer (artifact_name, data) VALUES (?, ?)", artifactName, JSON.stringify(p));
+const progressGone = (sql: any, artifactName: string) => {
+  sql.exec(PROGRESS_SQL);
+  sql.exec("DELETE FROM repo_transfer WHERE artifact_name = ?", artifactName);
+};
+const sum = (n: number[]) => n.reduce((a, b) => a + b, 0);
+const tipsOf = (refs: Record<string, string>) => [...new Set(Object.values(refs))];
+/** Pack i of a repo: what that part brings, or after them the rest. All of
+ *  them together are all its objects. */
+const packAt = async (at: Read, refs: Record<string, string>, parts: string[], i: number, limits: typeof PUSH_LIMITS | typeof WHOLE_LIMITS = PUSH_LIMITS) =>
+  (await cloneSource(at, { want: i < parts.length ? [parts[i]] : tipsOf(refs), have: parts.slice(0, i), limits })).pack;
+
+/** How many objects the whole repo has by its server: asked without `have`,
+ *  so it leaves nothing out as "you have that", and only the start of the
+ *  pack is read. Not the packs' sum: two of them may bring the same object. */
+async function wholeCount(at: Read): Promise<number> {
+  const src = await cloneSource(at, { limits: WHOLE_LIMITS });
+  const pack = src.pack.getReader();
+  try {
+    const head = new Uint8Array(12);
+    for (let n = 0; n < 12; ) {
+      const { value, done } = await pack.read();
+      if (done) throw new ImportError("The pack was cut off.");
+      head.set(value.subarray(0, 12 - n), n);
+      n += value.byteLength;
+    }
+    return new DataView(head.buffer).getUint32(8);
+  } finally {
+    await pack.cancel().catch(() => {});
+  }
+}
+
+/** A repo as it is: every ref, the default branch, in which packs it goes,
+ *  and all objects in them, each pack read to its end (countPack). Reads
+ *  only. NotYet: this call did its part. */
+async function readOriginal(ctx: RepoCtx, artifactName: string, at: Read, room: (bytes: number) => void): Promise<{ refs: Record<string, string>; head: string | null; p: Progress }> {
+  const src = await cloneSource(at, { refsOnly: true });
+  const refs = refsOf(src);
+  const stamp = [refsHash(refs), src.head, ...Object.values(WHOLE_LIMITS), PUSH_LIMITS.packBytes, PUSH_LIMITS.objects].join(" ");
+  ctx.sql.exec(PROGRESS_SQL);
+  const row = [...ctx.sql.exec("SELECT data FROM repo_transfer WHERE artifact_name = ?", artifactName)][0] as { data: string } | undefined;
+  let p: Progress | null = row ? JSON.parse(row.data) : null;
+  if (p?.at !== stamp) p = { ...structuredClone(NEW_PROGRESS), at: stamp, whole: !Object.keys(refs).length, failed: p?.failed };
+  const now = p;
+  if (now.cant) throw new TooLargeError(now.cant);
+  const tooLarge = () => new TooLargeError(`It is over ${WHOLE_LIMITS.packBytes / 1048576} MB or ${WHOLE_LIMITS.objects} objects, more than a transfer to the EU takes. It stays where it is and works as before.`);
+  try {
+    if (!now.whole)
+      await withRepo(ctx.artifacts!, artifactName, (repo) =>
+        partsOf(
+          Object.entries(refs).map(([name, sha]) => ({ name, sha })),
+          async (want, have) => {
+            const what = want.join(" ");
+            if (now.over.includes(what)) return false;
+            room(PUSH_LIMITS.packBytes / 8);
+            const pack = (await cloneSource(at, { want, have, limits: PUSH_LIMITS })).pack.getReader();
+            let bytes = 0;
+            try {
+              for (let r = await pack.read(); !r.done; r = await pack.read()) bytes += r.value.byteLength;
+            } catch (e) {
+              if (!(e instanceof TooLargeError)) throw e;
+              now.over.push(what);
+              progressSaved(ctx.sql, artifactName, now);
+              return false;
+            } finally {
+              await pack.cancel().catch(() => {});
+              // What it really was
+              room((bytes - PUSH_LIMITS.packBytes) / 8);
+            }
+            now.over = [];
+            now.sizes.push(bytes);
+            if (sum(now.sizes) > WHOLE_LIMITS.packBytes) throw tooLarge();
+            return true;
+          },
+          (ref, offset) => repo.log({ ref, offset, limit: 1000 }),
+          now.parts
+        )
+      );
+    now.whole = true;
+    for (let i = now.was.length; i < now.sizes.length; i++) {
+      room(now.sizes[i]);
+      now.was.push((await countPack(await packAt(at, refs, now.parts, i))).objects);
+      if (sum(now.was) > WHOLE_LIMITS.objects) throw tooLarge();
+      progressSaved(ctx.sql, artifactName, now);
+    }
+    progressSaved(ctx.sql, artifactName, now);
+    return { refs, head: src.head, p: now };
+  } catch (e) {
+    if (e instanceof TooLargeError) now.cant = e.message;
+    if (e instanceof NotYet || now.cant) progressSaved(ctx.sql, artifactName, now);
+    else progressSaved(ctx.sql, artifactName, { ...NEW_PROGRESS, failed: now.failed });
+    throw e;
+  }
+}
+/** How far, in words */
+function howFar(sql: any, artifactName: string): string {
+  const p = JSON.parse(([...sql.exec("SELECT data FROM repo_transfer WHERE artifact_name = ?", artifactName)][0] as any).data) as Progress;
+  if (!p.whole) return `looking in how many pushes it goes: ${p.parts.length} so far`;
+  return p.remote ? `copied; compared ${p.same} of ${p.was.length}` : p.was.length < p.sizes.length ? `read ${p.was.length} of ${p.sizes.length}` : "read";
 }
 
 /** The branch of a commit that is sent before the rest, until the refs are
@@ -1100,16 +1206,15 @@ function partRefs(refs: Record<string, string>): (i: number) => string {
 }
 
 /** Everything of a repo into an empty one, in pushes that fit */
-async function sendAll(at: Read, was: Whole, parts: string[], target: { remote: string; token: string }): Promise<void> {
+async function sendAll(at: Read, refs: Record<string, string>, parts: string[], target: { remote: string; token: string }): Promise<void> {
   const { caps } = await advertisedRefs(target);
-  const partRef = partRefs(was.refs);
+  const partRef = partRefs(refs);
   const push = (updates: RefUpdate[], pack: Blob | ReadableStream<Uint8Array>) => pushRefs(target, updates, pack, caps, IMPORT_LIMITS.timeoutMs);
-  const packOf = async (want: string[], have: string[]) => (await cloneSource(at, { want, have, limits: PUSH_LIMITS })).pack;
-  for (const [i, sha] of parts.entries()) await push([{ ref: partRef(i), oldSha: ZERO_SHA, newSha: sha }], await packOf([sha], parts.slice(0, i)));
+  for (const [i, sha] of parts.entries()) await push([{ ref: partRef(i), oldSha: ZERO_SHA, newSha: sha }], await packAt(at, refs, parts, i));
   // The refs, at most so many per push; the objects of all of them with the first
   const groups: RefUpdate[][] = [];
   let bytes = Infinity;
-  for (const [ref, newSha] of Object.entries(was.refs)) {
+  for (const [ref, newSha] of Object.entries(refs)) {
     bytes += 90 + ref.length;
     if (bytes > PUSH_LIMITS.refUpdateBytes || groups[groups.length - 1].length >= PUSH_LIMITS.refs) {
       groups.push([]);
@@ -1117,7 +1222,7 @@ async function sendAll(at: Read, was: Whole, parts: string[], target: { remote: 
     }
     groups[groups.length - 1].push({ ref, oldSha: ZERO_SHA, newSha });
   }
-  for (const [i, updates] of groups.entries()) await push(updates, i ? await buildPack([]) : await packOf([...new Set(Object.values(was.refs))], parts));
+  for (const [i, updates] of groups.entries()) await push(updates, i ? await buildPack([]) : await packAt(at, refs, parts, parts.length));
   if (parts.length) await push(parts.map((sha, i) => ({ ref: partRef(i), oldSha: sha, newSha: ZERO_SHA })), new Blob([]));
 }
 
@@ -1175,13 +1280,27 @@ async function withReadTokens<T>(store: RepoStorage, fn: (read: (artifactName: s
 }
 
 /** linksUntil: old private clone links may still read the old copy until then (OldCopy.links_until) */
-export type ToEu = { moved: string; branches: number; tags: number; objects: number; pushes: number; linksUntil: string | null } | { waits: string; why: string } | { failed: string; why: string };
+export type ToEu = { moved: string; branches: number; tags: number; objects: number; pushes: number; linksUntil: string | null } | { waits: string; why: string } | { failed: string; why: string } | { goesOn: string; far: string };
 /** checkToEu's answer: what a transfer would do with it now */
-export type EuCheck = { repo: string; branches: number; tags: number; objects: number; bytes: number; pushes: number; waits: string | null } | { repo: string; cant: string };
-const counts = (w: Whole, parts: string[]) => {
-  const tags = Object.keys(w.refs).filter((x) => x.startsWith("refs/tags/")).length;
-  return { branches: Object.keys(w.refs).filter((x) => x.startsWith("refs/heads/")).length, tags, objects: w.objects, pushes: w.objects ? parts.length + 1 : 0 };
+export type EuCheck = { repo: string; branches: number; tags: number; objects: number; bytes: number; pushes: number; waits: string | null } | { repo: string; cant: string } | { goesOn: string; far: string };
+const counts = (refs: Record<string, string>, p: Progress) => {
+  const n = (kind: string) => Object.keys(refs).filter((x) => x.startsWith(kind)).length;
+  const objects = sum(p.was);
+  return { branches: n("refs/heads/"), tags: n("refs/tags/"), objects, pushes: objects ? p.was.length : 0 };
 };
+
+/** A new repo under a name whose repo was just deleted: Artifacts still has
+ *  the name for a moment (2 s, measured) */
+async function createFreed(store: RepoStorage, name: string, opts: { setDefaultBranch: string }) {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await store.create(name, opts);
+    } catch (e) {
+      if (tries === 20 || !((e as any)?.code === "ALREADY_EXISTS" || /ALREADY_EXISTS/.test(errText(e)))) throw e;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+}
 
 /** One repo of an EU company, in use or in the trash, into the EU
  *  namespace: a copy with its whole history, read back and compared, then
@@ -1191,8 +1310,10 @@ const counts = (w: Whole, parts: string[]) => {
  *  limits. Until the switch nothing of the repo changes and it works as
  *  before; when anything differs or fails, it stays where it is and the
  *  copy goes. After it, what is left is to stop the old copy's links: cut
- *  off there, it has moved and the next transfer stops them. Can run again. */
-async function repoToEu(ctx: RepoCtx, r: OutsideRepo, fetcher: typeof fetch): Promise<ToEu | null> {
+ *  off there, it has moved and the next transfer stops them. Can run again.
+ *  A large one takes several calls (goesOn). Between them it works as
+ *  before; a push or commit then, and it starts again. */
+async function repoToEu(ctx: RepoCtx, r: OutsideRepo, fetcher: typeof fetch, room: ReturnType<typeof callRoom>): Promise<ToEu | null> {
   const store = ctx.artifacts!;
   const old = r.artifact_name;
   const eu = euNameFor(store, old)!;
@@ -1208,40 +1329,70 @@ async function repoToEu(ctx: RepoCtx, r: OutsideRepo, fetcher: typeof fetch): Pr
       return await withReadTokens(store, async (read) => {
         // The original, read to the end first: nothing is made for one that can't be copied
         const from: Read = { fetcher, remote: row.remote || info.remote, secret: await read(old) };
-        const was = await readWhole(from);
-        const parts = await partsFor(store, old, from, was);
+        const { refs, head, p } = await readOriginal(ctx, old, from, room);
 
-        // What an earlier one that was cut off left there: no repo's (storageUsed)
-        await deleteStorage(store, eu);
-        ctx.sql.exec(STRAY_SQL);
-        ctx.sql.exec("INSERT OR IGNORE INTO repo_stray (artifact_name) VALUES (?)", eu);
-        const target = await store.create(eu, { setDefaultBranch: info.defaultBranch || branchOf(row) });
-        made = true;
-        try {
-          if (Object.keys(was.refs).length) await sendAll(from, was, parts, target);
-        } finally {
-          await withRepo(store, eu, (x) => x.revokeToken(target.token));
+        if (!p.remote || !strays(ctx.sql).includes(eu)) {
+          room(sum(p.sizes) / 4);
+          p.remote = null;
+          p.same = 0;
+          progressSaved(ctx.sql, old, p);
+          // What an earlier one that was cut off left there: no repo's (storageUsed)
+          await deleteStorage(store, eu);
+          ctx.sql.exec(STRAY_SQL);
+          ctx.sql.exec("INSERT OR IGNORE INTO repo_stray (artifact_name) VALUES (?)", eu);
+          const target = await createFreed(store, eu, { setDefaultBranch: info.defaultBranch || branchOf(row) });
+          made = true;
+          try {
+            if (p.was.length) await sendAll(from, refs, p.parts, target);
+          } finally {
+            await withRepo(store, eu, (x) => x.revokeToken(target.token));
+          }
+          p.remote = target.remote;
+          progressSaved(ctx.sql, old, p);
         }
-        // The copy read back whole, and the original's refs once more
-        const is = await readWhole({ fetcher, remote: target.remote, secret: await read(eu) });
-        if (!sameRefs(was.refs, is.refs) || was.head !== is.head || was.objects !== is.objects) throw new ImportError("The copy doesn't match the original.");
-        if (!sameRefs(was.refs, refsOf(await cloneSource(from, { refsOnly: true })))) throw new ImportError("It changed during the copy.");
+        made = true;
+        const remote = p.remote;
+        // The copy read back: its refs, the same packs of it, and the original's refs once more
+        const copy: Read = { fetcher, remote, secret: await read(eu) };
+        const differs = () => new ImportError("The copy doesn't match the original.");
+        const is = await cloneSource(copy, { refsOnly: true });
+        if (!sameRefs(refs, refsOf(is)) || head !== is.head) throw differs();
+        while (p.same < p.was.length) {
+          room(p.sizes[p.same]);
+          if ((await countPack(await packAt(copy, refs, p.parts, p.same, WHOLE_LIMITS))).objects !== p.was[p.same]) throw differs();
+          p.same++;
+          progressSaved(ctx.sql, old, p);
+        }
+        // Both were asked for the same packs, so an object their server left out would be missing twice
+        const [had, has] = p.was.length ? [await wholeCount(from), await wholeCount(copy)] : [0, 0];
+        const last = await cloneSource(from, { refsOnly: true });
+        if (!sameRefs(refs, refsOf(last)) || head !== last.head) throw new ImportError("It changed during the copy.");
+        if (had !== has) throw new ImportError(`The copy doesn't match the original: ${has} objects in all, not ${had}.`);
         ctx.sql.exec(OLD_COPY_SQL);
 
         // The switch (no await between): into the trash or out of it meanwhile? Then not now
         if (outsideRow(ctx, r)?.artifact_name !== old) throw new ImportError("It was deleted or put back during the copy.");
-        if (r.trashId) ctx.sql.exec("UPDATE trash SET data = json_set(data, '$.row.artifact_name', ?, '$.row.remote', ?) WHERE id = ?", eu, target.remote, r.trashId);
-        else ctx.sql.exec("UPDATE repo SET artifact_name = ?, remote = ? WHERE name = ? AND artifact_name = ?", eu, target.remote, r.name, old);
-        ctx.sql.exec("INSERT OR REPLACE INTO repo_old_copy (artifact_name, repo, moved_at, refs) VALUES (?, ?, ?, ?)", old, r.name, new Date().toISOString(), refsHash(was.refs));
+        if (r.trashId) ctx.sql.exec("UPDATE trash SET data = json_set(data, '$.row.artifact_name', ?, '$.row.remote', ?) WHERE id = ?", eu, remote, r.trashId);
+        else ctx.sql.exec("UPDATE repo SET artifact_name = ?, remote = ? WHERE name = ? AND artifact_name = ?", eu, remote, r.name, old);
+        ctx.sql.exec("INSERT OR REPLACE INTO repo_old_copy (artifact_name, repo, moved_at, refs) VALUES (?, ?, ?, ?)", old, r.name, new Date().toISOString(), refsHash(refs));
         ctx.sql.exec("DELETE FROM repo_stray WHERE artifact_name = ?", eu);
+        progressGone(ctx.sql, old);
         made = false;
         forgetRepoCaches(old);
         // Its clone links and the public address's tokens are of the old copy
         ctx.sql.exec("DELETE FROM repo_proxy_token WHERE artifact_name = ?", old);
         await oldLinksOff(ctx.sql, store, old).catch((e) => console.log("old copy's links not revoked", errText(e)));
-        return { moved: r.name, ...counts(was, parts), linksUntil: oldCopies(ctx.sql).find((o) => o.artifact_name === old)?.links_until ?? null };
+        return { moved: r.name, ...counts(refs, p), linksUntil: oldCopies(ctx.sql).find((o) => o.artifact_name === old)?.links_until ?? null };
       });
     } catch (e) {
+      if (e instanceof NotYet) {
+        // (the copy stays for the next call)
+        made = false;
+        return { goesOn: r.name, far: howFar(ctx.sql, old) };
+      }
+      if (!(e instanceof TooLargeError)) progressSaved(ctx.sql, old, { ...NEW_PROGRESS, failed: true });
+      // (also the copy an earlier call left)
+      made = true;
       return { failed: r.name, why: e instanceof ImportError ? e.message : errText(e) };
     } finally {
       if (made) await clearStray(ctx, eu).catch((e) => console.log("copy to the EU not cleaned up", errText(e)));
@@ -1250,22 +1401,28 @@ async function repoToEu(ctx: RepoCtx, r: OutsideRepo, fetcher: typeof fetch): Pr
 }
 
 /** An EU company's repos from before, the ones in the trash too, one after
- *  another until one has moved (a call stays short: ask again while one
- *  did); left: how many are still outside. First the links of the old
- *  copies there are (allOldLinksOff). */
+ *  another until one has moved or goes on in the next call (a call stays
+ *  short: ask again while one did); the ones that failed last. left: how
+ *  many are still outside. First the links of the old copies there are
+ *  (allOldLinksOff). */
 export async function transferToEu(ctx: RepoCtx, fetcher: typeof fetch = (i, init) => fetch(i, init)): Promise<{ done: ToEu[]; left: number }> {
   const done: ToEu[] = [];
   await allOldLinksOff(ctx.sql, ctx.artifacts!);
-  for (const r of outsideRepos(ctx)) {
-    const out = await repoToEu(ctx, r, fetcher);
+  // One call's work, whatever the repos: one that fails doesn't use up what the others need
+  const room = callRoom();
+  const last = failedBefore(ctx.sql);
+  const repos = outsideRepos(ctx);
+  for (const r of [...repos.filter((x) => !last.has(x.artifact_name)), ...repos.filter((x) => last.has(x.artifact_name))]) {
+    const out = await repoToEu(ctx, r, fetcher, room);
     if (out) done.push(out);
-    if (out && "moved" in out) break;
+    if (out && ("moved" in out || "goesOn" in out)) break;
   }
   return { done, left: outsideRepos(ctx).length };
 }
 
 /** What a transfer would do with one repo, or why it can't: reads all of it
- *  (with a read token that ends with the call), changes nothing in it. */
+ *  (with a read token that ends with the call), changes nothing in it. A
+ *  large one in several calls (goesOn), and the transfer goes on from there. */
 export async function checkToEu(ctx: RepoCtx, artifactName: string, fetcher: typeof fetch = (i, init) => fetch(i, init)): Promise<EuCheck | null> {
   const store = ctx.artifacts!;
   const r = outsideRepos(ctx).find((x) => x.artifact_name === artifactName);
@@ -1274,11 +1431,11 @@ export async function checkToEu(ctx: RepoCtx, artifactName: string, fetcher: typ
   try {
     return await withReadTokens(store, async (read) => {
       const from: Read = { fetcher, remote: row.remote || (await withRepo(store, artifactName, (x) => x.info())).remote, secret: await read(artifactName) };
-      const was = await readWhole(from);
-      const parts = await partsFor(store, artifactName, from, was);
-      return { repo: row.name, ...counts(was, parts), bytes: was.bytes, waits: await pushesMayRun(ctx, r, row) };
+      const { refs, p } = await readOriginal(ctx, artifactName, from, callRoom());
+      return { repo: row.name, ...counts(refs, p), bytes: sum(p.sizes), waits: await pushesMayRun(ctx, r, row) };
     });
   } catch (e) {
+    if (e instanceof NotYet) return { goesOn: row.name, far: howFar(ctx.sql, artifactName) };
     return { repo: row.name, cant: e instanceof ImportError ? e.message : errText(e) };
   }
 }
@@ -1292,12 +1449,17 @@ export const outsideState = (ctx: RepoCtx): { repos: OutsideRepo[]; old: OldCopy
 });
 
 /** Why this old copy has to stay: compared once more, both read for real */
-async function oldCopyNeeded(store: RepoStorage, o: OldCopy, eu: string, fetcher: typeof fetch): Promise<string | null> {
+async function oldCopyNeeded(ctx: RepoCtx, o: OldCopy, eu: string, fetcher: typeof fetch): Promise<string | null> {
+  const store = ctx.artifacts!;
   return withReadTokens(store, async (read) => {
     const at = async (artifactName: string): Promise<Read> => ({ fetcher, remote: (await withRepo(store, artifactName, (x) => x.info())).remote, secret: await read(artifactName) });
     const was = refsOf(await cloneSource(await at(o.artifact_name), { refsOnly: true }));
     if (refsHash(was) !== o.refs) return "it changed after the transfer";
-    const is = await readWhole(await at(eu));
+    // (a large one in several calls: NotYet says so)
+    const is = await readOriginal(ctx, eu, await at(eu), callRoom());
+    // (its packs together have each object at least once)
+    if (is.p.was.length && sum(is.p.was) < (await wholeCount(await at(eu)))) return "not all of the EU one could be read";
+    progressGone(ctx.sql, eu);
     return withRepo(store, eu, async (repo) => {
       // Work went on in the EU: what each branch and tag was then is still there
       for (const [ref, sha] of Object.entries(was)) if (is.refs[ref] !== sha && !(await repo.readCommit(sha).catch(() => null))) return `what ${ref} was isn't in the EU any more`;
@@ -1318,7 +1480,7 @@ export async function deleteOldCopies(ctx: RepoCtx, names: string[], now = Date.
     const until = Date.parse(o.moved_at) + TRASH_DAYS * 86400_000;
     if (until > now) return `kept until ${new Date(until).toISOString()}`;
     if (storageUsed(ctx.sql, name) || !storageUsed(ctx.sql, eu)) return "its repo isn't the one in the EU";
-    const why = await oldCopyNeeded(ctx.artifacts!, o, eu, fetcher);
+    const why = await oldCopyNeeded(ctx, o, eu, fetcher);
     if (why) return why;
     await deleteStorage(ctx.artifacts!, name);
     ctx.sql.exec("DELETE FROM repo_old_copy WHERE artifact_name = ?", name);
@@ -3445,6 +3607,7 @@ export async function deleteAllRepos(sql: any, artifacts?: RepoStorage, db?: D1D
   sql.exec("DELETE FROM repo_proxy_token");
   sql.exec("DROP TABLE IF EXISTS repo_old_copy");
   sql.exec("DROP TABLE IF EXISTS repo_stray");
+  sql.exec("DROP TABLE IF EXISTS repo_transfer");
 }
 
 // ---------- For the AI ----------
