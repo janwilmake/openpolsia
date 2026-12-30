@@ -30,8 +30,11 @@
 #   purge during a copy: only scripts/repo-import-test.ts). Changes only that
 #   company.
 #   The clone link from before works until then, and not after it.
-#   And what the calls took of their CPU time: large is near the limits in
-#   repos.ts (WHOLE_LIMITS), of the content that takes the most.
+#   Then how each call ended and what it took of its CPU time (large is near
+#   the limits in repos.ts, of the content that takes the most, and goes in
+#   several calls), and per repo: done, failed or not tried. Can run again:
+#   only what is left moves. Without the delete by hand a-delete just moves;
+#   after then says that this isn't proven live.
 # after: clones again and compares with the mirrors: every ref, HEAD, the
 #   number of objects, git fsck; the deleted ones are in neither namespace
 #   (first restoreFromTrash b-purge, and delete it for good on its page).
@@ -65,6 +68,35 @@ throwaway() {
 # The link of a repo of that company, or stop
 own_link() {
   case "$(link "$1")" in *"/$COMPANY--$1"*) ;; *) fail "the file has no link of $1 in this company" ;; esac
+}
+
+# One line per repo that was to move: done, failed (why) or not tried
+# $1: what check said, $2: what transfer said
+outcomes() {
+  local r line
+  sed -n "s/^$COMPANY--\\([^:]*\\): .*/\\1/p" "$1" | while read -r r; do
+    if command grep -q "^$COMPANY moved $r:" "$2"; then echo "done       $r"
+    elif line=$(command grep -E "^$COMPANY (NOT MOVED|WAITS) $r:" "$2" | tail -1) && [ -n "$line" ]; then echo "FAILED     $r: ${line#*: }"
+    elif [ "$(sed -n "s/^$COMPANY goes on with \\([^:]*\\): .*/\\1/p" "$2" | tail -1)" = "$r" ]; then echo "FAILED     $r: stopped half-way, $(command grep "^$COMPANY goes on with $r:" "$2" | tail -1 | sed 's/^[^:]*: //')"
+    else echo "not tried  $r"; fi
+  done
+  # (a call that stopped says no name; with no FAILED above, it was at the start of one "not tried")
+  command grep "^CALL FAILED $COMPANY" "$2" || true
+}
+# How each call ended. The tail shows a call only once its session closes, up
+# to a few minutes later, a stopped one too: so wait for the calls that count
+# until nothing new came for a minute, four at most.
+calls_ended() {
+  local n=-1 now still=0 _
+  for _ in $(seq 24); do
+    now=$(wc -l < "$WORK/cpu")
+    if [ "$now" = "$n" ]; then still=$((still + 1)); else still=0; fi
+    [ "$still" -lt 6 ] || break
+    n=$now
+    sleep 10
+  done
+  echo "How each call ended (CPU in ms; a call gets 30,000):"
+  jq -r '"\(.outcome) \(.cpuTime) \(.why // "")"' "$WORK/cpu"
 }
 
 fill() {
@@ -127,7 +159,7 @@ move() {
   echo "$out"
   echo "$out" | not_found || fail "no clear answer for a repo that isn't there"
   # The CPU time of the company's calls; of the rest that passes by nothing is kept
-  npx wrangler tail "$WORKER" --format json 2>"$WORK/tail-errors" > >(jq -c --unbuffered 'select(.event.rpcMethod? == "reposToEu") | {outcome, cpuTime, wallTime}' > "$WORK/cpu") &
+  npx wrangler tail "$WORKER" --format json 2>"$WORK/tail-errors" > >(jq -c --unbuffered 'select(.event.rpcMethod? == "reposToEu") | {outcome, cpuTime, wallTime, why: ([.exceptions[]?.message] | join("; "))}' > "$WORK/cpu") &
   TAIL=$!
   trap 'kill "$TAIL" 2>/dev/null || true' EXIT
   sleep 15
@@ -135,11 +167,18 @@ move() {
   command grep -q "$COMPANY--parts: .*pushes: [2-9]" "$WORK/check" || fail "parts should go in more than one push"
   command grep -q "$COMPANY--large: .* objects" "$WORK/check" || fail "large can't be read in one call"
   ! command grep -q "MOVE\|WAITS\|NOT CHECKED" "$WORK/check" || fail "not everything can go now"
-  echo "Open the page of a-delete at Settings, Delete repository, with its name typed."
-  echo "Press Enter here, count to five, then press Delete this repository. b-purge moves in the trash; nothing to press."
-  read -r _
+  if command grep -q "^$COMPANY--a-delete:" "$WORK/check"; then
+    echo "Open the page of a-delete at Settings, Delete repository, with its name typed."
+    echo "Press Enter here, count to five, then press Delete this repository. b-purge moves in the trash; nothing to press."
+    echo "Or only press Enter: then a delete during the copy isn't proven live (scripts/repo-import-test.ts has it)."
+    read -r _
+  fi
   "$HERE/opadmin.sh" repos-eu transfer "$COMPANY" | tee "$WORK/transfer"
-  command grep -q "moved a-delete" "$WORK/transfer" && command grep -q "moved b-purge" "$WORK/transfer" || echo "The delete came before the copy, not during it: that isn't proven."
+  echo
+  outcomes "$WORK/check" "$WORK/transfer"
+  echo
+  calls_ended
+  command grep -q "CALL FAILED" "$WORK/transfer" && fail "a call stopped: see how the calls ended above. Its repo is where it was"
   ! command grep "to move: $COMPANY " "$WORK/transfer" || fail "not everything has moved"
   ! command grep "IN THE EU, NO COMPANY HAS IT: eu:$COMPANY--" "$WORK/transfer" || fail "something was left in the EU"
   ! command grep "OLD CLONE LINKS" "$WORK/transfer" || fail "old clone links may still work"
@@ -147,16 +186,18 @@ move() {
   if out=$(reads small 2>&1); then fail "the old clone link of small still reads the old copy"; fi
   echo "$out" | command grep -qiE "40[134]|authentication|not found|denied|terminal prompts" || fail "no clear refusal of the old clone link"
   echo "The old clone link of small: refused"
-  sleep 15
-  echo "CPU of each call (ms; a call gets 30,000):"
-  cat "$WORK/cpu"
-  [ "$(wc -l < "$WORK/cpu")" -ge 8 ] || fail "the CPU time of these calls wasn't seen (tail: $(tail -c 300 "$WORK/tail-errors")): look it up in Cloudflare's dashboard before any other company's transfer"
-  jq -se 'all(.[]; .outcome == "ok" and .cpuTime < 25000)' "$WORK/cpu" >/dev/null || fail "a call stopped, or came near its 30 seconds of CPU: raise limits.cpu_ms in wrangler.json or lower WHOLE_LIMITS in repos.ts first"
+  [ "$(wc -l < "$WORK/cpu")" -ge 8 ] || fail "how these calls ended wasn't seen (tail: $(tail -c 300 "$WORK/tail-errors")): look it up in Cloudflare's dashboard before any other company's transfer"
+  jq -se 'all(.[]; .outcome == "ok" and .cpuTime < 25000)' "$WORK/cpu" >/dev/null || fail "a call stopped, or came near its 30 seconds of CPU: lower CALL_LIMITS in repos.ts first"
 }
 
 after() {
   local r ns out b a
   for r in a-delete b-purge; do
+    # Moved and never deleted for good: nothing to see here
+    if artifacts repos get "$COMPANY--$r" --namespace "$EU" >/dev/null; then
+      echo "$r: in the EU, not deleted. NOT PROVEN LIVE: a delete during a copy, or a purge after it"
+      continue
+    fi
     for ns in "$OLD" "$EU"; do
       if out=$(artifacts repos get "$COMPANY--$r" --namespace "$ns"); then fail "$r is still in $ns"; fi
       echo "$out" | not_found || fail "$r in $ns: no clear answer: $out"

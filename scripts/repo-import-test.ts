@@ -25,7 +25,7 @@ import { withDocFiles } from "../src/capabilities/files/doc-files";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
 import { fileObjects } from "./file-index-fakes";
 import { transferToEu, outsideState, deleteOldCopies, deleteAllRepos, deleteRepo, repoTrashHandler, cloneLink, gitReadCredentials, setRepoPublic } from "../src/capabilities/git/repos";
-import { checkToEu, commitSourceFiles, PUSH_LIMITS } from "../src/capabilities/git/repos";
+import { CALL_LIMITS, WHOLE_LIMITS, checkToEu, commitSourceFiles, PUSH_LIMITS } from "../src/capabilities/git/repos";
 import { countPack } from "../src/capabilities/git/pack-count";
 import { companyFacts, euReposReport } from "../src/capabilities/git/repo-eu";
 import { repoStore, NO_EU_STORE } from "../src/capabilities/git/repo-store";
@@ -2134,6 +2134,201 @@ await test("more than one push takes: the check says in how many it goes, or why
     Object.assign(PUSH_LIMITS, limits);
   }
   assert.equal(await checkToEu((await euCompanyFromBefore()).ctx, "co0--none"), null);
+});
+
+/** Every step in a call of its own */
+const oneStepACall = async (fn: () => Promise<void>) => {
+  const [call, whole, push] = [{ ...CALL_LIMITS }, { ...WHOLE_LIMITS }, { ...PUSH_LIMITS }];
+  Object.assign(CALL_LIMITS, { bytes: 1 });
+  try {
+    await fn();
+  } finally {
+    onGit = null;
+    Object.assign(CALL_LIMITS, call);
+    Object.assign(WHOLE_LIMITS, whole);
+    Object.assign(PUSH_LIMITS, push);
+  }
+};
+const progressOf = (sql: any) => ([...sql.exec("SELECT data FROM repo_transfer")] as any[]).map((r) => JSON.parse(r.data));
+/** Calls until it says something else than "goes on"; at each: what it said */
+const until = async (ctx: RepoCtx, stop: (far: string) => boolean = () => false) => {
+  const said: string[] = [];
+  for (;;) {
+    const r = await toEu(ctx);
+    if (!r || !("goesOn" in r)) return { r, said };
+    said.push(r.far);
+    assert.ok(said.length < 200, "it goes on and on: " + said.slice(-3));
+    if (stop(r.far)) return { r, said };
+  }
+};
+
+await test("a repo that is too much for one call: each reads or counts one pack, notes how far it is and the next goes on; the same comparison, and the repo works between them", async () => {
+  await oneStepACall(async () => {
+    PUSH_LIMITS.objects = 7;
+    const c = await euCompanyFromBefore();
+    const refs = refsOf(c.old.dir);
+    const row = JSON.stringify(rowOf(c.sql, "shop"));
+    // The check goes on over calls too, and changes nothing
+    let check = await checkToEu(c.ctx, c.id);
+    let calls = 1;
+    for (; check && "goesOn" in check; calls++) check = await checkToEu(c.ctx, c.id);
+    assert.ok(check && "pushes" in check && check.pushes > 2 && calls > check.pushes, `${calls} ${JSON.stringify(check)}`);
+    assert.ok(!EU.repos.has(c.id) && JSON.stringify(rowOf(c.sql, "shop")) === row);
+    c.sql.exec("DELETE FROM repo_transfer");
+    // Packs asked for per call: one, but for the call that sends them
+    let packs = 0;
+    onGit = (_ns, name, path, method) => void (name === c.id && method === "POST" && path.startsWith("git-upload-pack") && packs++);
+    const most: Record<string, number> = {};
+    for (let n = 0; ; n++) {
+      assert.ok(n < 200);
+      packs = 0;
+      const r = await toEu(c.ctx);
+      assert.ok(r && !("failed" in r) && !("waits" in r), JSON.stringify(r));
+      if ("moved" in r) {
+        assert.ok(packs <= 1, `the last call read ${packs}`);
+        assert.equal(r.pushes, check.pushes);
+        assert.equal(r.objects, check.objects);
+        break;
+      }
+      const kind = r.far.replace(/ ?\d+/g, "");
+      most[kind] = Math.max(most[kind] ?? 0, packs);
+      assert.equal(JSON.stringify(rowOf(c.sql, "shop")), row, "between calls nothing changed");
+      assert.ok(c.old.tokens.every((t) => t.state !== "active") && (EU.repos.get(c.id)?.tokens ?? []).every((t) => t.state !== "active"));
+      assert.ok(!isErr(await repoHistory(c.ctx, { repo: "shop" })));
+    }
+    for (const [kind, n] of Object.entries(most)) if (kind.startsWith("read")) assert.ok(n <= 1, `${kind}: ${n}`);
+    const dir = EU.repos.get(c.id)!.dir;
+    assert.equal(refsOf(dir), refs);
+    assert.equal(out(dir, ["fsck", "--full", "--strict"]), "");
+    assert.deepEqual(progressOf(c.sql), []);
+    // Deleting the old copy reads the EU one whole, over calls too
+    const day8 = Date.now() + 8 * 86400_000;
+    let d = await deleteOldCopies(c.ctx, [c.id], day8);
+    for (let n = 0; d.kept.length; n++, d = await deleteOldCopies(c.ctx, [c.id], day8)) assert.ok(n < 200 && ART.repos.has(c.id) && /goes on where it stopped/.test(d.kept[0].why), JSON.stringify(d));
+    assert.ok(!ART.repos.has(c.id) && EU.repos.has(c.id));
+    assert.deepEqual(progressOf(c.sql), []);
+  });
+});
+
+await test("between two calls: a change to the repo starts it again and goes along; a call that was cut off is done again, with nothing of its half copy", async () => {
+  await oneStepACall(async () => {
+    PUSH_LIMITS.objects = 7;
+    for (const [when, at] of [["read in part", /^read 1 of/], ["copied", /^copied; compared 1 of/]] as const) {
+      const c = await euCompanyFromBefore();
+      const first = await until(c.ctx, (far) => at.test(far));
+      assert.ok(first.r && "goesOn" in first.r, `${when}: ${first.said}`);
+      git(c.old.dir, ["update-ref", "refs/heads/later", "main~1"]);
+      const { r, said } = await until(c.ctx);
+      assert.ok(r && "moved" in r && !at.test(said[0]), `${when}: ${JSON.stringify(r)} ${said}`);
+      assert.equal(refsOf(EU.repos.get(c.id)!.dir), refsOf(c.old.dir), when);
+      assert.match(refsOf(EU.repos.get(c.id)!.dir), /refs\/heads\/later/);
+    }
+    // Cut off while it sent: the copy is noted and has a part, nothing more was written
+    const c = await euCompanyFromBefore();
+    await until(c.ctx, (far) => far === "read" || /^copied/.test(far));
+    const [p] = progressOf(c.sql);
+    await until(c.ctx, (far) => /^copied/.test(far));
+    const half = EU.repos.get(c.id)!.dir;
+    git(half, ["update-ref", "refs/heads/eu-transfer-part-0", "main"]);
+    git(half, ["update-ref", "-d", "refs/heads/feature"]);
+    c.sql.exec("UPDATE repo_transfer SET data = ?", JSON.stringify({ ...p, remote: null, same: 0 }));
+    // (Artifacts still has the name for a moment after the delete)
+    const create = EU.artifacts.create;
+    let busy = 2;
+    (EU.artifacts as any).create = async (...x: Parameters<typeof create>) => {
+      if (busy-- > 0) throw Object.assign(new Error("ALREADY_EXISTS: repo already exists"), { code: "ALREADY_EXISTS" });
+      return create(...x);
+    };
+    const { r } = await until(c.ctx).finally(() => ((EU.artifacts as any).create = create));
+    assert.ok(r && "moved" in r && busy < 0, JSON.stringify(r));
+    assert.equal(refsOf(EU.repos.get(c.id)!.dir), refsOf(c.old.dir));
+    // The copy went away or lost something between calls: not moved, nothing left, and again from the start
+    const breaks: [string, (id: string) => unknown][] = [
+      ["gone", (id) => EU.repos.delete(id)],
+      ["a branch lost", (id) => git(EU.repos.get(id)!.dir, ["update-ref", "-d", "refs/heads/feature"])],
+      ["another default branch", (id) => git(EU.repos.get(id)!.dir, ["symbolic-ref", "HEAD", "refs/heads/feature"])]
+    ];
+    for (const [what, change] of breaks) {
+      const d = await euCompanyFromBefore();
+      const row = JSON.stringify(rowOf(d.sql, "shop"));
+      await until(d.ctx, (far) => /^copied; compared 1/.test(far));
+      change(d.id);
+      const no = await until(d.ctx);
+      assert.ok(no.r && "failed" in no.r && !no.said.length, `${what}: ${JSON.stringify(no)}`);
+      assert.equal(JSON.stringify(rowOf(d.sql, "shop")), row, what);
+      assert.ok(!EU.repos.has(d.id) && progressOf(d.sql).every((p) => !p.remote && !p.was.length), what);
+      if (what === "gone") rmSync(join(ROOT, `art-eu-ns-${d.id}`), { recursive: true, force: true });
+      const yes = await until(d.ctx);
+      assert.ok(yes.r && "moved" in yes.r, `${what}: ${JSON.stringify(yes.r)}`);
+    }
+    // Deleted for good between two calls: nothing of it is left
+    const e = await euCompanyFromBefore();
+    await until(e.ctx, (far) => /^copied/.test(far));
+    assert.ok(EU.repos.has(e.id));
+    assert.ok(!isErr(await deleteRepo(e.ctx, "shop", "shop")));
+    assert.ok(!EU.repos.has(e.id) && !ART.repos.has(e.id));
+  });
+});
+
+await test("a repo larger than a transfer takes: refused with the reason before anything is copied, and it works on where it is: read, cloned, pushed", async () => {
+  await oneStepACall(async () => {
+    PUSH_LIMITS.objects = 7;
+    for (const limit of [{ packBytes: 600 }, { objects: 8 }]) {
+      const c = await euCompanyFromBefore();
+      const row = JSON.stringify(rowOf(c.sql, "shop"));
+      const refs = refsOf(c.old.dir);
+      Object.assign(WHOLE_LIMITS, { packBytes: 200 * 1024 * 1024, objects: 1_000_000 }, limit);
+      let check = await checkToEu(c.ctx, c.id);
+      while (check && "goesOn" in check) check = await checkToEu(c.ctx, c.id);
+      assert.ok(check && "cant" in check && /^It is over .* more than a transfer to the EU takes\. It stays where it is and works as before\.$/.test(check.cant), JSON.stringify(check));
+      onGit = (ns) => assert.notEqual(ns, "eu-ns", "nothing goes to the EU");
+      const { r } = await until(c.ctx);
+      onGit = null;
+      assert.ok(r && "failed" in r && r.why === check.cant, JSON.stringify(r));
+      assert.ok(!EU.repos.has(c.id) && c.old.tokens.every((t) => t.state !== "active"));
+      assert.equal(JSON.stringify(rowOf(c.sql, "shop")), row);
+      assert.equal(refsOf(c.old.dir), refs);
+      // Asked again: the same answer without reading it again
+      let packs = 0;
+      onGit = (_ns, _name, path, method) => void (method === "POST" && path.startsWith("git-upload-pack") && packs++);
+      const again = (await until(c.ctx)).r;
+      onGit = null;
+      assert.deepEqual([again, packs], [r, 0]);
+      assert.equal(outsideState(c.ctx).repos.length, 1);
+      assert.ok(!isErr(await repoHistory(c.ctx, { repo: "shop" })));
+      assert.ok(!isErr(await cloneLink(c.ctx, { repo: "shop" } as any)));
+      assert.ok(!isErr(await pushLink(c.ctx, { repo: "shop" })));
+      const work = join(ROOT, "large-" + c.companyId);
+      git(ROOT, ["clone", "-q", c.old.dir, work]);
+      writeFileSync(join(work, "after.txt"), "x");
+      git(work, ["add", "-A"]);
+      git(work, ["commit", "-q", "-m", "Goes on"]);
+      git(work, ["push", "-q", "origin", "HEAD:main"]);
+      assert.match(JSON.stringify(await repoHistory(c.ctx, { repo: "shop" })), /Goes on/);
+      assert.notEqual(refsOf(c.old.dir), refs, "the push is in the old storage");
+    }
+  });
+});
+
+await test("a repo that fails each time doesn't keep the company's others from going, also when each call can do only one step", async () => {
+  await oneStepACall(async () => {
+    PUSH_LIMITS.objects = 7;
+    const c = await euCompanyFromBefore();
+    assert.ok(!isErr(await importRepo(c.before, { name: "zoo", url: "https://git.example.com/acme/shop" })));
+    onGit = (ns, name, path) => ns === "eu-ns" && name === c.id && path.startsWith("git-receive-pack") && (refuseReceive = true);
+    const done: string[] = [];
+    for (let n = 0; ; n++) {
+      assert.ok(n < 200, "it never ends: " + done.slice(-3));
+      const r = await transferToEu(c.ctx).finally(() => (refuseReceive = false));
+      done.push(...r.done.map((d) => ("moved" in d ? `moved ${d.moved}` : "failed" in d ? `failed ${d.failed}` : "")));
+      if (!r.done.some((d) => "moved" in d || "goesOn" in d)) break;
+    }
+    assert.ok(done.includes("moved zoo") && done.includes("failed shop") && !done.includes("moved shop"), done.join());
+    assert.equal(rowOf(c.sql, "shop").artifact_name, c.id);
+    onGit = null;
+    const { r } = await until(c.ctx);
+    assert.ok(r && "moved" in r && r.moved === "shop", JSON.stringify(r));
+  });
 });
 
 await test("countPack: the objects that are really in a pack (stored, fixed and dynamic codes, deltas), however it is cut in pieces; more, fewer, cut off or changed: an error", async () => {

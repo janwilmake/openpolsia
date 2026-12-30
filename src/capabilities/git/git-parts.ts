@@ -2,16 +2,16 @@
 // transfer to the EU, repos.ts transferToEu, and goes with it): the commits
 // to send first, one after another, each with what the ones before didn't
 // bring. Reads only.
-import { ImportError, type SourceRef } from "./git-import";
+import { ImportError, TooLargeError, type SourceRef } from "./git-import";
 
 type Commit = { hash: string; parents: string[] };
 /** log's most commits in one answer (Artifacts) */
 const LOG_PAGE = 1000;
 
 /** fits: is what `want` needs and `have` doesn't bring one push? log: the
- *  commits of a branch, tag or commit along the first parents, newest first */
-export async function partsOf(refs: SourceRef[], fits: (want: string[], have: string[]) => Promise<boolean>, log: (ref: string, offset: number) => Promise<Commit[]>): Promise<string[]> {
-  const sent: string[] = [];
+ *  commits of a branch, tag or commit along the first parents, newest first;
+ *  sent: what an earlier call found (one that was cut off goes on there) */
+export async function partsOf(refs: SourceRef[], fits: (want: string[], have: string[]) => Promise<boolean>, log: (ref: string, offset: number) => Promise<Commit[]>, sent: string[] = []): Promise<string[]> {
   const upTo = async (ref: string): Promise<void> => {
     // What isn't sent yet, newest first
     const chain: Commit[] = [];
@@ -33,7 +33,7 @@ export async function partsOf(refs: SourceRef[], fits: (want: string[], have: st
       // One commit is too much: a merge, whose other sides can go first
       const c = chain[chain.length - 1];
       const sides = c.parents.slice(1).filter((p) => !sent.includes(p));
-      if (!sides.length) throw new ImportError(`Commit ${c.hash.slice(0, 10)} brings more than one push takes.`);
+      if (!sides.length) throw new TooLargeError(`Commit ${c.hash.slice(0, 10)} brings more than one push takes.`);
       for (const p of sides) {
         await upTo(p);
         if (!sent.includes(p)) throw new ImportError(`Commit ${p.slice(0, 10)} can't be read.`);
@@ -47,5 +47,5 @@ export async function partsOf(refs: SourceRef[], fits: (want: string[], have: st
     await upTo(r.name.startsWith("refs/heads/") ? r.sha : r.name.replace(/^refs\/tags\//, ""));
   }
   if (await fits(tips, sent)) return sent;
-  throw new ImportError("Its tags bring more than one push takes.");
+  throw new TooLargeError("Its tags bring more than one push takes.");
 }
