@@ -32,6 +32,7 @@
 // - A person leaving takes the accounts they first connected.
 // - The API key and the webhook secret are never in an answer, a note or a log.
 import assert from "node:assert/strict";
+import { mock } from "node:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -50,6 +51,9 @@ import { pollUnipileInboxes } from "../src/capabilities/social/inbox-unipile";
 import { loadInboxProviders } from "../src/capabilities/social/inbox-all";
 import { UNIPILE_ACCOUNT_DAY } from "../src/platform/caps";
 import { setPaid } from "./paid-fixture";
+
+// The mocked messages are of December 2026; the core stores none older than PRUNE_AFTER_DAYS
+mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-14T12:00:00Z") });
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
