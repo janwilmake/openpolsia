@@ -71,7 +71,7 @@
 //   the page says so when they have any.
 // - The company's own emails (alerts) go to the new owner.
 import { LINKS_LATER, PASSES_LATER, teamLinksOff, teamShrank } from "../platform/team-shrank";
-import { requireDpa } from "../platform/subprocessors";
+import { requireResend } from "../platform/dpa-waits";
 import { attestations, customerDataSince } from "../platform/customer-data";
 import { PAID_THINGS, autoChargeOf, usesPaidThings } from "../platform/pricing";
 import { shownAction, workingTools } from "./tool-surface";
@@ -339,7 +339,7 @@ function handoverMailOf(v: { to: string; url: string; company: string; by: { ema
 async function emailInvite(env: Env, send: typeof sendMail, v: { id: string; email: string; url: string; companyId: string; company: string; why: string | null; by: { email: string; name: string | null; verified?: boolean }; /** Sent again: the days left, and a key of its own */ again?: { days: number; key: string } }): Promise<boolean> {
   // A company that holds customer data: the invite goes out, without the
   // inviter's own words, while Resend has no DPA (subprocessors.ts)
-  const why = v.why && (await requireDpa(env.DB, v.companyId, "resend").catch(() => "unread")) ? null : v.why;
+  const why = v.why && (await requireResend(env.DB, v.companyId).catch(() => "unread")) ? null : v.why;
   const mail = async () =>
     inviteMail({ to: v.email, url: v.url, company: v.company, by: v.by, why, card: await companyCard(env.DB, v.companyId), brand: await companyBrand(env.DB, v.companyId), days: v.again?.days ?? INVITE_TTL_MS / 86400_000 });
   return mail()

@@ -1327,7 +1327,7 @@ await test("a company that holds customer data (customer-data.ts): no test and n
     t.db.prepare(`UPDATE company SET customer_data_at = ? WHERE id = 'c1'`).run(new Date().toISOString());
     forgetSwitch();
     const d = await t.tool("draftNewsletter", { subject: "Two", markdown: "Hi" });
-    assert.match((await t.tool("sendToList", { id: d.newsletter.id, test: true })).error, /^No test: This company only uses providers with a data processing agreement.*Resend has none yet/);
+    assert.match((await t.tool("sendToList", { id: d.newsletter.id, test: true })).error, /^No test: This company only uses providers with a data processing agreement.*Resend has none\./);
     const before = sent.single.length;
     await t.list.tick();
     assert.equal(emailsSent(), 0, "nothing went out");

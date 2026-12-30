@@ -2,7 +2,9 @@
 // 2026; research/eu-region.md). An EU company (company-region.ts) keeps its
 // data in Cloudflare's EU jurisdiction. Two kinds of our services process
 // data elsewhere. They work by default; the company's owner can block them,
-// both at once (one switch: fewer knobs):
+// both at once (one switch: fewer knobs). In an EU company from before 30
+// December 2026 whose owner never allowed them (migration 0223,
+// outside_eu_waits_at) they stay off until the owner's yes, one click there:
 // - "ai": AI models. Apps' env.AI (the libraries' calls too), asked by
 //   the company's object with each call's hold (apps.ts aiHold; app-ai.ts
 //   reserveAi), so an app's door doesn't carry this file; an AI on the phone
@@ -37,13 +39,8 @@ import { retryRead } from "./db-retry";
 export type OutsideEuService = "ai" | "phone";
 
 export const OUTSIDE_EU_CARD = "outside-eu";
-export const OUTSIDE_EU_SWITCH = "Block AI and phone services outside the EU";
-/** What it does, off and on: also true for a maker or a place we add later */
-export const OUTSIDE_EU_HINT = "Off: AI and phone work, and may process or keep data outside the EU. On: AI models that don't run in the EU, and calls, texts and WhatsApp, stop working. Services your apps use through your own keys aren't blocked.";
 /** The old address of the setting: /outside-eu/<company id> leads to the card (links in old chats and emails) */
 export const OUTSIDE_EU_PATH = "/outside-eu";
-/** The public line (/security, research/eu-region.md) */
-export const OUTSIDE_EU_RULE = "In an EU company, AI models and phone may process or keep data outside the EU. The company's owner can block them on the company's page. Services its apps use through the company's own keys aren't blocked.";
 /** The audit action (0197's setting was "company.outsideEu", where "on" meant allowed) */
 export const OUTSIDE_EU_ACTION = "company.blockOutsideEu";
 
@@ -53,8 +50,10 @@ export const OUTSIDE_EU_NAMES: Record<OutsideEuService, string> = { ai: "AI mode
 export interface OutsideEuState {
   /** An EU company */
   eu: boolean;
-  /** Its owner blocks these services (never outside the EU) */
+  /** These services are off (never outside the EU): its owner blocks them, or `waits` */
   blocked: boolean;
+  /** ... not by a choice: they wait for the owner's yes */
+  waits: boolean;
   /** Since when */
   at: string | null;
   name: string;
@@ -88,25 +87,25 @@ export async function outsideEuState(db: D1Database, companyId: string, now = Da
     if ((e as Error)?.name === "CompanyMovingError") throw e;
     throw new OutsideEuUnreadable();
   });
-  if (region !== "eu") return { eu: false, blocked: false, at: null, name: "", brand: null };
+  if (region !== "eu") return { eu: false, blocked: false, waits: false, at: null, name: "", brand: null };
   const hit = cache.get(companyId);
   if (hit && hit.until > now) return hit.s;
-  type Row = { name: string | null; brand: string | null; outside_eu_blocked_at?: string | null };
+  type Row = { name: string | null; brand: string | null; outside_eu_blocked_at?: string | null; waits?: number };
   const one = (cols: string) => retryRead(() => db.prepare(`SELECT ${cols} FROM "company" WHERE id = ?`).bind(companyId).first<Row>(), `outside_eu:${companyId}`);
   let r: Row | null;
   try {
-    r = await one("name, brand, outside_eu_blocked_at");
+    r = await one("name, brand, outside_eu_blocked_at, outside_eu_waits_at IS NOT NULL AND outside_eu_at IS NULL AS waits");
   } catch (e) {
     if (!noBlockColumn(e)) {
       console.error("outside-EU block not read", String(e).slice(0, 120));
       throw new OutsideEuUnreadable();
     }
-    // Before migration 0218: nobody could turn it on
-    r = await one("name, brand").catch(() => {
+    // Before migrations 0218 and 0223: as it was, off without the owner's yes
+    r = await one("name, brand, outside_eu_at IS NULL AS waits").catch(() => {
       throw new OutsideEuUnreadable();
     });
   }
-  const s: OutsideEuState = { eu: true, blocked: !!r?.outside_eu_blocked_at, at: r?.outside_eu_blocked_at || null, name: r?.name || "This company", brand: r?.brand ?? null };
+  const s: OutsideEuState = { eu: true, blocked: !!r?.outside_eu_blocked_at || !!r?.waits, waits: !!r?.waits && !r.outside_eu_blocked_at, at: r?.outside_eu_blocked_at || null, name: r?.name || "This company", brand: r?.brand ?? null };
   if (cache.size > 5000) cache.clear();
   cache.set(companyId, { s, until: now + OUTSIDE_EU_CACHE_MS });
   return s;
@@ -118,8 +117,8 @@ export const outsideEuCardPath = (companyId: string): string => `/dashboard/${en
 export const outsideEuLink = (s: Pick<OutsideEuState, "brand">, companyId: string): string => `https://${brandOf(s.brand).siteDomain}${outsideEuCardPath(companyId)}`;
 
 /** The refusal: what is blocked, by whom, and where only they turn it off */
-export const outsideEuRefusalText = (s: Pick<OutsideEuState, "name" | "brand">, companyId: string, service: OutsideEuService): string =>
-  `Not done: the owner of ${s.name} blocks AI and phone services outside the EU (${OUTSIDE_EU_NAMES[service]}). Don't do it another way through a service outside the EU. Only the owner turns the block off, signed in, with their passkey: ${outsideEuLink(s, companyId)}`;
+export const outsideEuRefusalText = (s: Pick<OutsideEuState, "name" | "brand" | "waits">, companyId: string, service: OutsideEuService): string =>
+  `Not done: ${s.waits ? `${s.name} is an EU company, and ${OUTSIDE_EU_NAMES[service]} may process or keep data outside the EU, so this waits for its owner's yes` : `the owner of ${s.name} blocks AI and phone services outside the EU (${OUTSIDE_EU_NAMES[service]})`}. Don't do it another way through a service outside the EU. Only the owner ${s.waits ? "says yes, signed in, with one click" : "turns the block off, signed in, with their passkey"}: ${outsideEuLink(s, companyId)}`;
 
 /** An app, its payments or the phone out of a company whose owner blocks AI
  *  and phone outside the EU, into one that doesn't: they would work there.
@@ -132,10 +131,10 @@ export async function blockLeft(db: D1Database, from: { id: string; name: string
   if (fresh) for (const c of [from, to]) forgetOutsideEu(c.id);
   const [a, b] = await Promise.all([outsideEuState(db, from.id), outsideEuState(db, to.id)]);
   if (!a.blocked || b.blocked) return null;
-  const lift = `turns the block off in ${from.name}, with their passkey: ${outsideEuLink(a, from.id)}`;
+  const lift = `turns them on in ${from.name}: ${outsideEuLink(a, from.id)}`;
   return (
-    `Not moved: the owner blocks AI and phone services outside the EU in ${from.name}, not in ${to.name}, so the app could use them there. Only the owner decides this, signed in. ` +
-    (b.eu ? `They turn the same block on in ${to.name} (they can turn it off there after the move, with their passkey): ${outsideEuLink(b, to.id)}. Or the owner ${lift}` : `${to.name} isn't an EU company and has no such block, so the owner first ${lift}`)
+    `Not moved: AI and phone outside the EU are off in ${from.name}, not in ${to.name}, so the app could use them there. Only the owner decides this, signed in. ` +
+    (b.eu ? `They block them in ${to.name} too (off again there with their passkey): ${outsideEuLink(b, to.id)}. Or the owner ${lift}` : `${to.name} isn't an EU company and has no such block, so the owner first ${lift}`)
   );
 }
 

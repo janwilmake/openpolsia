@@ -129,9 +129,16 @@ const linksOf = (s: string | null | undefined): string[] => {
 
 /** Saves a change to one person's profile. 404: no such account.
  *  before: the profile as it was (null: there was none) */
+/** SQL: true for who only came in through a company's Claude organisation
+ *  (auto-connect) and never accepted the terms themselves. We don't look them
+ *  up (privacy policy, "Joining through Claude"): not on the list the founder
+ *  research works from, and nothing about them is kept here. */
+const ONLY_BY_CLAUDE = (id: string) => `(EXISTS (SELECT 1 FROM claude_org_person cp WHERE cp.user_id = ${id} AND cp.joined = 1) AND NOT EXISTS (SELECT 1 FROM user_terms ut WHERE ut.user_id = ${id} AND ut.status = 'accepted'))`;
+
 export async function saveProfile(db: D1Database, userId: string, change: Partial<Profile>, by: string, now = new Date()): Promise<{ ok: true; profile: Profile; before: Profile | null } | { error: string; status: number }> {
-  const user = await db.prepare(`SELECT id FROM "user" WHERE id = ? AND ${notEvalUser("id")}`).bind(userId).first<{ id: string }>();
+  const user = await db.prepare(`SELECT id, ${ONLY_BY_CLAUDE("\"user\".id")} AS by_claude FROM "user" WHERE id = ? AND ${notEvalUser("id")}`).bind(userId).first<{ id: string; by_claude: number }>();
   if (!user) return { error: "No such account (or an eval or trial account)", status: 404 };
+  if (user.by_claude) return { error: "Not saved: they only joined through their company's Claude, and we don't look those people up (privacy policy).", status: 409 };
   const row = await db.prepare(`SELECT * FROM founder_profile WHERE user_id = ?`).bind(userId).first<Record<string, any>>();
   const p: Profile = { ...profileOf(row), ...change, updatedAt: now.toISOString() };
   await db
@@ -180,7 +187,7 @@ export async function onboardingRows(db: D1Database, leaveOut: string[] = [], no
          LEFT JOIN waitlist_contact w ON w.user_id = u.id
          LEFT JOIN founder_profile p ON p.user_id = u.id
          LEFT JOIN first_plan fp ON fp.user_id = u.id
-        WHERE ${notEvalUser("u.id")} AND ${only === undefined ? `(u."createdAt" >= ? OR p.user_id IS NOT NULL)` : "u.id = ?"}
+        WHERE ${notEvalUser("u.id")} AND ${only === undefined ? `((u."createdAt" >= ? AND NOT ${ONLY_BY_CLAUDE("u.id")}) OR p.user_id IS NOT NULL)` : "u.id = ?"}
         ORDER BY (p.user_id IS NOT NULL) DESC, u."createdAt" DESC LIMIT ${ROWS_MAX}`
     )
     .bind(only ?? from)

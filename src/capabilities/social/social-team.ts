@@ -35,7 +35,7 @@
 // - Limits: invites per connection and day, open invites per company,
 //   connect links per invite and day, emails per company and day (and the
 //   platform's social_email cap); posts: social.ts reservePost.
-import { requireDpa } from "../../platform/subprocessors";
+import { requireResend } from "../../platform/dpa-waits";
 import type { Look } from "../../platform/email-layout";
 import { recordAudit } from "../../platform/audit";
 import { tool } from "ai";
@@ -316,7 +316,7 @@ export async function emailColleagues(
     // The post's text is the model's: sent as it is (textIsData), our own lines in the brand's name
     // A company that holds customer data: the draft's own text isn't emailed
     // while Resend has no DPA (subprocessors.ts); the link shows it
-    const quiet = !!(await requireDpa(ctx.db, ctx.companyId, "resend"));
+    const quiet = !!(await requireResend(ctx.db, ctx.companyId));
     // The post it answers or quotes, and that it waits for it (post-parent.ts)
     const others = parentRows(p0).map((r) => `${r.label}: ${r.where}${r.text && !quiet ? `: "${r.text}"` : ""}`);
     const after = afterParent(p0);

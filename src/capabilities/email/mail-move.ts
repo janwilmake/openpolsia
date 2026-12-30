@@ -55,7 +55,7 @@
 // FORWARD_DESTS_PER_COMPANY forward addresses, or a rule would forward to
 // one of its own email domains (a loop).
 import type { Env } from "../../platform/types";
-import { requireDpa } from "../../platform/subprocessors";
+import { requireResend } from "../../platform/dpa-waits";
 import { CARD_GATE } from "../../platform/pricing";
 import { mailDomainCap, mayHaveMailDomains, promoteDefaultMailDomain, pruneForwardDests, type MailDomainStatus } from "./mail-domain";
 import { FORWARD_DESTS_PER_COMPANY, sendForwardConfirm, type ForwardDestRow, type RouteAction, type RouteEnv } from "./mail-routes";
@@ -134,7 +134,7 @@ export async function planMailMove(
   if (!(await mayHaveMailDomains(env, o.to.id))) {
     return { error: `The email on ${what} moves with the domain, but ${o.to.slug} can't have email on its own domain yet: that needs ${CARD_GATE} (for ${o.to.slug}'s owner or the one who pays for it). Then move again. ${instead}` };
   }
-  const noDpa = await requireDpa(db, o.to.id, "resend");
+  const noDpa = await requireResend(db, o.to.id);
   if (noDpa) return { error: `The email on ${what} moves with the domain, but ${o.to.slug} can't use Resend now: ${noDpa}` };
   const there = await db.prepare(`SELECT COUNT(*) AS n FROM mail_domain WHERE company_id = ? AND status != 'failed'`).bind(o.to.id).first<{ n: number }>();
   const cap = mailDomainCap(env);

@@ -18,6 +18,9 @@ import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { joinedEmail, tellJoined } from "../src/mcp/auto-connect-mail";
+import { LANG_CODES } from "../src/platform/strings";
+import { brandOf } from "../src/platform/brand";
 import { SignJWT, exportJWK, generateKeyPair, type JWK } from "jose";
 import worker from "../src/worker";
 import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
@@ -2233,6 +2236,59 @@ await test("switched off again (EMA_FROM empty): the tokens given stop", async (
   assert.equal(await works(owner.token), true);
   env.EMA_FROM = ON;
   assert.equal(await works(tok), true);
+});
+
+await test("who joined through Claude is told once by email: whose address, from whom, what for, how to object; tried again until it is sent; not who joined before 0223, who was in the team already, or a second time", async () => {
+  const mails: any[] = [];
+  let up = false;
+  const before = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.url;
+    if (url !== "https://api.resend.com/emails") throw new Error("no network in checks: " + url);
+    if (!up) return Response.json({ message: "down" }, { status: 500 });
+    mails.push({ ...JSON.parse(String(init?.body)), key: new Headers(init?.headers).get("idempotency-key") });
+    return Response.json({ id: "em_1" });
+  }) as typeof fetch;
+  const old = q(`SELECT rowid AS id, told_at FROM claude_org_person`);
+  run(`UPDATE claude_org_person SET told_at = 'x'`);
+  const e = { DB, RESEND_API_KEY: "re_x" } as any;
+  const at = new Date().toISOString();
+  const row = (trust: string, user: string, joined: number, told: string | null = null) => run(`INSERT INTO claude_org_person (trust_id, user_id, company_id, joined, first_at, last_at, told_at) VALUES (?, ?, 'c4', ?, ?, ?, ?)`, trust, user, joined, at, at, told);
+  try {
+    addUser("told1", "new@rival-shop.com");
+    addUser("told2", "earlier@rival-shop.com");
+    addUser("told3", "inalready@rival-shop.com");
+    row("tt1", "told1", 1);
+    row("tt1", "told2", 1, "before");
+    row("tt1", "told3", 0);
+    assert.equal(await tellJoined(e), 0, "not sent: not told");
+    assert.equal(q(`SELECT told_at FROM claude_org_person WHERE user_id = 'told1'`)[0].told_at, null);
+    up = true;
+    assert.equal(await tellJoined(e), 1);
+    assert.equal(mails.length, 1);
+    const m = mails[0];
+    assert.deepEqual([[m.to].flat()[0], m.subject, m.key], ["new@rival-shop.com", "You joined Rival on OpenPolsia", "auto-connect-told:c4:told1"]);
+    for (const part of ["We got your email address from Rival's Claude organisation", "legitimate interest", "You can object to this: reply to this email.", "/privacy#auto-connect", "/terms", "Autoriteit Persoonsgegevens", "Wilmake B.V."]) assert.ok(m.text.includes(part), part);
+    // Again by a second organisation of the same company: told already
+    row("tt2", "told1", 1);
+    assert.equal(await tellJoined(e), 0);
+    // The three from before: only by the separate step
+    run(readFileSync(join(ROOT, "scripts/auto-connect-tell-earlier.sql"), "utf8").replace("WHERE joined", "WHERE company_id = 'c4' AND joined"));
+    assert.equal(await tellJoined(e), 1);
+    assert.equal([mails[1].to].flat()[0], "earlier@rival-shop.com");
+    assert.equal(await tellJoined(e), 0);
+  } finally {
+    globalThis.fetch = before;
+    run(`DELETE FROM claude_org_person WHERE trust_id IN ('tt1', 'tt2')`);
+    for (const id of ["told1", "told2", "told3"]) run(`DELETE FROM "user" WHERE id = ?`, id);
+    for (const r of old) run(`UPDATE claude_org_person SET told_at = ? WHERE rowid = ?`, r.told_at, r.id);
+  }
+  // Every language says all of it; a company's name brings no link or line of its own
+  for (const lang of LANG_CODES) {
+    const t = joinedEmail("Acme\nhttps://evil.example", brandOf(null), lang);
+    assert.ok(!/\{\w+\}/.test(t.subject + t.text) && !t.text.includes("https://evil") && !t.subject.includes("\n"), lang);
+    assert.ok(/#auto-connect/.test(t.text) && /Wilmake B\.V\./.test(t.text) && t.text.includes("Autoriteit Persoonsgegevens"), lang);
+  }
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -1011,7 +1011,7 @@ await test("the terms of 2027-02-01-j: 2027-02-01-i (locked: in force and accept
   const day = (t: number) => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
   const undo = (h: string, edits: [RegExp | string, string][]) => edits.reduce((x, [a, b]) => (assert.ok(typeof a === "string" ? x.includes(a) : a.test(x), String(a)), x.replace(a, b)), h);
   const head: [string, string] = [`Version 2027-02-01-j, in force from ${day(at)}. Last changed: 29 December 2026`, `Version 2027-02-01-i, in force from ${day(Date.parse(PHONE_AI_TERMS.effectiveAt))}. Last changed: 28 December 2026`];
-  assert.equal(undo(raw("terms-2027-02-01-j"), [head, ["/privacy/2027-02-01-j", "/privacy/2027-02-01-i"], [/ {4}<p id="auto-connect">[\s\S]*?<\/p>\n/, ""]]), raw("terms-2027-02-01-i"));
+  assert.equal(undo(raw("terms-2027-02-01-j"), [head, ["/privacy/2027-02-01-j", "/privacy/2027-02-01-i"], [/ {4}<p id="auto-connect">[\s\S]*?<\/p>\n/, ""], [" If you join through your company's Claude, see section 3.", ""]]), raw("terms-2027-02-01-i"));
   assert.equal(
     undo(raw("privacy-2027-02-01-j"), [
       head,
@@ -1041,7 +1041,7 @@ await test("set-legal-date.mjs: refuses a day that doesn't exist, a locked versi
     for (const v of [none, row(0, 0)]) {
       const r = run("2027-01-02T10:00:00Z", v);
       assert.ok(r.ok, r.said);
-      assert.equal(r.said.match(/: 2 January 2027/g)?.length, 4);
+      assert.equal(r.said.match(/: 2 January 2027/g)?.length, 7);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

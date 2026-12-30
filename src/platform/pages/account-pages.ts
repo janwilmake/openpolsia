@@ -71,8 +71,9 @@ import { AI_ACCESS_LABEL, SHARING_FIRST } from "../ai-access-text";
 import type { AutoConnectView, Paused } from "../claude-org";
 import type { ToConfirm } from "../ai-confirm";
 import { CONFIRM_CSS, confirmForm, confirmLines } from "./ai-confirm-parts";
-import { CUSTOMER_DATA_HINT, CUSTOMER_DATA_LABEL, rulesSeen, type CustomerDataCardView } from "../customer-data";
-import { OUTSIDE_EU_CARD, OUTSIDE_EU_HINT, OUTSIDE_EU_SWITCH } from "../outside-eu";
+import { CUSTOMER_DATA_HINT, CUSTOMER_DATA_LABEL, CUSTOMER_DATA_WAITS_HINT, rulesSeen, type CustomerDataCardView } from "../customer-data";
+import { OUTSIDE_EU_CARD } from "../outside-eu";
+import { DPA_WAITS_ASK, OUTSIDE_EU_HINT, OUTSIDE_EU_SWITCH, OUTSIDE_EU_WAITS, OUTSIDE_EU_WAITS_HINT } from "../dpa-waits-yes";
 import { STRICTER_PRIVACY } from "../subprocessors";
 import type { OutsideEuStops } from "../outside-eu-switch";
 import { companyPath } from "../company-path";
@@ -213,6 +214,13 @@ const CUSTOMER_DATA_SCRIPT = `function customerData(box) {
     .then(function(r) { return r.json(); })
     .then(function(d) { if (d && d.ok) { if (d.phoneKeyNotReplaced) alert(d.phoneKeyNotReplaced); location.reload(); return; } box.checked = !on; box.disabled = false; alert((d && d.error) || 'Try again.'); })
     .catch(function() { box.checked = !on; box.disabled = false; });
+}
+function customerDataAllow(btn) {
+  btn.disabled = true;
+  fetch('/api/company/' + encodeURIComponent(document.getElementById('customer-data').getAttribute('data-company')) + '/customer-data', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ allow: true }) })
+    .then(function(r) { return r.json(); })
+    .then(function(d) { if (d && d.ok) location.reload(); else { btn.disabled = false; alert((d && d.error) || 'Try again.'); } })
+    .catch(function() { btn.disabled = false; alert('Try again.'); });
 }`;
 
 // The company page's switch under its email address (POST
@@ -919,14 +927,15 @@ function secretsCard(companyId: string, v: SecretsCardView): string {
  *  the owner and admins: on or off, what it turns off, who confirmed their AI.
  *  confirm: the viewer's own connections still to confirm (ai-confirm.ts). repos: it has Git repos, whose links made
  *  before stay (we don't cut them unasked: they may be in people's work). */
-function customerDataSwitch(companyId: string, v: CustomerDataCardView, confirm = "", repos = false): string {
+function customerDataSwitch(companyId: string, v: CustomerDataCardView, confirm = "", repos = false, owner = false): string {
+  const ask = v.waits ? `<div class="ask"><p>${escapeHtml(DPA_WAITS_ASK)}</p>${owner ? `<div class="acts"><button type="button" onclick="customerDataAllow(this)">Allow email and sign-in</button></div>` : ""}</div>` : "";
   const off = v.off.length ? `<p class="hint">${v.on ? "Turned off now" : "Turning this on turns off"}:</p><ul class="hint offs">${v.off.map((o) => `<li>${escapeHtml(o)}</li>`).join("")}</ul>` : "";
   const who = v.on
     ? v.attested.length
       ? v.attested.map((a) => `<li><span class="name">${escapeHtml(a.email || "someone who left")}</span><span class="end">${escapeHtml(a.client || "AI app")} · ${escapeHtml(a.at.slice(0, 10))}, until ${escapeHtml(a.until.slice(0, 10))}</span></li>`).join("")
       : `<li><span class="muted">No AI can work here yet: each person confirms that their AI account has a DPA with the company. We ask it when they connect one, and on their dashboard for one already connected.</span></li>`
     : "";
-  return `<section id="customer-data" data-company="${escapeHtml(companyId)}"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="customer-data-line"${v.on ? " checked" : ""} onchange="customerData(this)">${escapeHtml(CUSTOMER_DATA_LABEL)}</label><span class="hint" id="customer-data-line">${escapeHtml(CUSTOMER_DATA_HINT)}</span></div>${confirm}${off}${v.on && repos ? `<p class="hint">Clone links to its repos made earlier work until they end (at most 30 days; links to push, 24 hours). To stop them now: "Revoke all links" on the repo's page.</p>` : ""}${who ? `<ul class="rows">${who}</ul>` : ""}</section>`;
+  return `<section id="customer-data" data-company="${escapeHtml(companyId)}"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="customer-data-line"${v.on ? " checked" : ""} onchange="customerData(this)">${escapeHtml(CUSTOMER_DATA_LABEL)}</label><span class="hint" id="customer-data-line">${escapeHtml(v.waits ? CUSTOMER_DATA_WAITS_HINT : CUSTOMER_DATA_HINT)}</span></div>${confirm}${ask}${off}${v.on && repos ? `<p class="hint">Clone links to its repos made earlier work until they end (at most 30 days; links to push, 24 hours). To stop them now: "Revoke all links" on the repo's page.</p>` : ""}${who ? `<ul class="rows">${who}</ul>` : ""}</section>`;
 }
 
 /** Why a trust lets nobody in now (claude-org.ts Paused) */
@@ -996,6 +1005,8 @@ function dpaCard(company: { id: string; slug: string }, last: DpaAcceptance | nu
  *  known just now). */
 export interface OutsideEuView {
   blocked: boolean;
+  /** Not by a choice: they wait for the owner's yes (outside-eu.ts) */
+  waits?: boolean;
   stops?: OutsideEuStops | null;
   /** Its phone is still off by the rule before the block (outside-eu-switch.ts phoneStillOff) */
   phoneOff?: boolean;
@@ -1014,6 +1025,8 @@ const stricterPrivacyCard = (switches: string): string => (switches ? `<div clas
 function outsideEuSwitch(companyId: string, v: OutsideEuShown, owner: boolean): string {
   if (v === "unread")
     return `<section id="${OUTSIDE_EU_CARD}"><div class="act"><b>${escapeHtml(OUTSIDE_EU_SWITCH)}</b><span class="hint" role="status">We couldn't read just now whether this is on. Reload the page to see.</span></div></section>`;
+  if (v.waits)
+    return `<section id="${OUTSIDE_EU_CARD}" data-company="${escapeHtml(companyId)}"><div class="act"><b>${escapeHtml(OUTSIDE_EU_WAITS)}</b><span class="hint">${escapeHtml(OUTSIDE_EU_WAITS_HINT)}${owner ? "" : " Only the owner changes this."}</span>${owner ? `<div class="acts"><button type="button" onclick="outsideEuSet(false)">Turn on AI and phone</button></div>` : ""}<span class="hint" id="outside-eu-say" role="status"></span></div></section>`;
   const n = v.stops?.numbers.length ?? 0;
   const own = v.stops?.own ?? [];
   const ai = (v.stops?.ai ?? []).filter((x) => !own.includes(x));
@@ -1034,7 +1047,7 @@ function outsideEuSwitch(companyId: string, v: OutsideEuShown, owner: boolean): 
 /** ask: the switch turned on shows what stops first; nothing is changed until
  *  "Block them". set(false): the passkey here (passkey-client.ts), else its page. */
 const OUTSIDE_EU_SCRIPT = `${PASSKEY_HERE_SCRIPT}
-function outsideEuBox() { return document.querySelector('#${OUTSIDE_EU_CARD} .sw input'); }
+function outsideEuBox() { return document.querySelector('#${OUTSIDE_EU_CARD} .sw input, #${OUTSIDE_EU_CARD} button'); }
 function outsideEuAsk(on) {
   document.getElementById('outside-eu-ask').hidden = !on;
   outsideEuBox().checked = on;
@@ -1199,7 +1212,7 @@ ${confirm && !(admin && i.customerData) ? `<div class="card" id="confirm-ai">${c
       : ""
   }${
     c.repos.length ? `<div class="card"><h2>Repos</h2><ul class="rows">${c.repos.map((r) => `<li><span class="name">${extUrl(r.url)}</span></li>`).join("")}</ul></div>` : ""
-  }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${admin && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${stricterPrivacyCard((admin && i.customerData ? customerDataSwitch(c.id, i.customerData, confirm, c.repos.length > 0) : "") + (i.outsideEu ? outsideEuSwitch(c.id, i.outsideEu, c.role === "owner") : ""))}${i.dpa ? dpaCard(c, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null, i.dpa.saved ?? null) : ""}${
+  }${i.revenue ? revenueCard(c.id, i.revenue) : ""}${admin && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length || i.autoConnect.managed) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${stricterPrivacyCard((admin && i.customerData ? customerDataSwitch(c.id, i.customerData, confirm, c.repos.length > 0, c.role === "owner") : "") + (i.outsideEu ? outsideEuSwitch(c.id, i.outsideEu, c.role === "owner") : ""))}${i.dpa ? dpaCard(c, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null, i.dpa.saved ?? null) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
   return shell({ title: c.name, css: (!i.dpa ? "" : admin ? FORM_DASHBOARD + FORM_CSS + DPA_CSS : DPA_CSS) + (confirm ? CONFIRM_CSS : ""), brand, current: "companies", email: i.email, me: i.me, body, scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", c.role === "owner" && i.outsideEu && i.outsideEu !== "unread" ? OUTSIDE_EU_SCRIPT : "", i.forward ? OWNER_MAIL_SCRIPT : "", i.revenue?.owner ? REVENUE_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next || card ? ROUTINES_SCRIPT : ""], approvals: i.approvals });

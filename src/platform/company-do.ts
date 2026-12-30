@@ -2,6 +2,7 @@ import { pricingV3BillingOn } from "./pricing";
 import { COMPANY_PAID_SQL } from "./plan";
 import { forgetSwitch } from "./subprocessors";
 import { forgetOutsideEu } from "./outside-eu";
+import { forgetDpaWaits } from "./dpa-waits";
 import { companyCap } from "../capabilities/payments/wallet";
 import { payerOf, payersReady } from "../capabilities/payments/payer-of";
 import { payerLinks, payerPageUrl, payerWalletEmpty } from "../capabilities/payments/payer";
@@ -2284,6 +2285,7 @@ export class CompanyDO extends DurableObject<Env> {
       // of it, so it holds, or is lifted, at once)
       forgetSwitch();
       forgetOutsideEu();
+      forgetDpaWaits();
       this.apps.phoneChanged();
       return Response.json({ ok: true });
     }

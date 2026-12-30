@@ -117,6 +117,7 @@
 
 import { holdsCustomerData, requireDpa, subprocessor } from "../../platform/subprocessors";
 import { outsideEuRefusalStrict, outsideEuState } from "../../platform/outside-eu";
+import { dpaWaits } from "../../platform/dpa-waits";
 import { isDbTrouble } from "../../platform/db-retry";
 import { CARD_GATE, FREE_ALLOWANCE_USD, pricingV3BillingOn } from "../../platform/pricing";
 import { billingState } from "../payments/billing-state";
@@ -5767,6 +5768,9 @@ export class CompanyApps {
     // (and its salt: an app made again under the same name has a new AUTH_SECRET)
     const salt = this.authOn(v) ? this.authSalt(name) : null;
     const epochTag = epoch || salt ? `:e${epoch}${salt ? `.${salt.slice(0, 8)}` : ""}` : "";
+    // Email links only, while Google and Microsoft sign-in wait for the
+    // owner's yes: its own sandbox, so the buttons come with that yes
+    const emailOnlyTag = this.authOn(v) && this.emailOnlyNow ? ":eo" : "";
     // Phone: a new restricted key (phone.ts) starts a new sandbox
     const phoneTag = trusted && this.phoneOf(v) && this.phoneKeyCache?.key ? `:ph${syncHash([this.phoneKeyCache.key.version])}` : "";
     // A version deployed with its wrangler config's settings (app-config.ts)
@@ -5778,7 +5782,7 @@ export class CompanyApps {
     // sandboxes, so none keeps the old region in its bindings (env.ASSETS:
     // copies near visitors, app-copies.ts nearOn)
     const regionTag = this.o.region ? `:r${this.o.region}` : "";
-    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}:k${this.sandboxShape(v, tier, script)}${configTag}${secretsTag}${paymentsTag}${untrustedTag}${fullTag}${epochTag}${phoneTag}${cpuTag}${v.id.length > 36 ? `:m${v.id.slice(37)}` : ""}${script ? `:script:${script.hash}` : ""}${regionTag}`;
+    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}:k${this.sandboxShape(v, tier, script)}${configTag}${secretsTag}${paymentsTag}${untrustedTag}${fullTag}${epochTag}${emailOnlyTag}${phoneTag}${cpuTag}${v.id.length > 36 ? `:m${v.id.slice(37)}` : ""}${script ? `:script:${script.hash}` : ""}${regionTag}`;
   }
 
   /** Whether the owner has paid (paid-limits.ts), as knowPays last read it
@@ -5918,7 +5922,7 @@ export class CompanyApps {
     // Sign-in: the app environment's session key and the broker's address
     // (app-auth.ts; derived, so the sandbox id needs nothing of it)
     const methods = this.authMethods(v);
-    const authEnv = methods ? await appAuthEnv(this.o.env, companyId, name, env, this.authEpoch(name, env), methods.google || methods.microsoft, this.authSalt(name)) : {};
+    const authEnv = methods ? await appAuthEnv(this.o.env, companyId, name, env, this.authEpoch(name, env), (methods.google || methods.microsoft) && !(await this.emailOnly()), this.authSalt(name)) : {};
     // Calls with a webhook: the key its events are signed with (meet.ts;
     // derived, so the sandbox id needs nothing of it)
     const meet = this.meetOf(v);
@@ -5997,6 +6001,7 @@ export class CompanyApps {
     const [tier] = await Promise.all([
       this.tier(),
       this.phoneKey().catch(() => null),
+      this.emailOnly().catch(() => null),
       this.accountSecrets().catch(() => null),
       // Old versions judged (app-trust.ts) before a sandbox id names them
       this.settleTrust().catch(() => null),
@@ -6830,6 +6835,14 @@ export class CompanyApps {
     } catch {
       return [];
     }
+  }
+
+  /** Its apps sign in by email link only until the owner's yes
+   *  (dpa-waits.ts). As last read, for sandboxId (synchronous). A failed
+   *  read throws: no env is built on a guess. */
+  private emailOnlyNow = false;
+  async emailOnly(): Promise<boolean> {
+    return (this.emailOnlyNow = !!this.o.env?.DB && (await dpaWaits(this.o.env.DB, await this.o.companyId())));
   }
 
   /** The company's phone key (phone-keys.ts), kept a minute; phoneChanged

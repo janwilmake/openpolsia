@@ -117,6 +117,7 @@ import { pendingCount } from "../platform/confirmations";
 import { attestLink } from "../platform/customer-data";
 import { CLOSED_NAME, MANAGED_REFUSAL, closedFor, unconfirmedFor } from "../platform/ai-access";
 import { companyDo } from "../platform/company-region";
+import { OUTSIDE_EU_RULE } from "../platform/dpa-waits-yes";
 import { wrapUntrusted } from "../platform/cards";
 
 export const SESSION_HEADER = "Mcp-Session-Id";
@@ -726,7 +727,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
       if (!stays) state.company = c;
       return answer({
         company: companyView(c),
-        ...(region ? { region: "EU: this company's own data, app databases and files are stored only in the EU" } : {}),
+        ...(region ? { region: `EU: this company's own data, app databases and files are stored only in the EU. ${OUTSIDE_EU_RULE}` } : {}),
         ...(placed?.parent ? (under && "error" in under ? { parentError: `Not put under "${placed.parent.name}": ${under.error}` } : { parent: { id: placed.parent.id, name: placed.parent.name, slug: placed.parent.slug } }) : {}),
         workingOn: state.sessionHash
           ? "This session works on it now; other chats keep their company."

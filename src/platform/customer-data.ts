@@ -24,6 +24,7 @@ import { MANAGED_REFUSAL } from "./ai-access-text";
 import { recordAudit, type AuditActorKind, type SignIn } from "./audit";
 import { retryRead } from "./db-retry";
 import { CUSTOMER_DATA_LABEL, STRICTER_PRIVACY, SwitchUnreadable, forgetSwitch } from "./subprocessors";
+import { waitsOff } from "./dpa-waits-yes";
 import { switchedOff } from "./subprocessor-list";
 import type { Env } from "./types";
 import { ATTEST_DAYS, attestValid, attestationMissing } from "./attest-check";
@@ -32,6 +33,9 @@ export { ATTEST_DAYS, CUSTOMER_DATA_LABEL, attestValid, attestationMissing };
 
 /** Under the switch, on the company page (what goes off is its own list there: switchedOff) */
 export const CUSTOMER_DATA_HINT = "This company's data then goes only to providers covered by one (a DPA), except sign-in with Google or Microsoft in its apps and payments through Stripe: those stay on, under their own terms. An AI works here only after the person using it confirms that their AI account has a DPA with the company.";
+
+/** ... and while email and that sign-in wait for the owner's yes (dpa-waits.ts) */
+export const CUSTOMER_DATA_WAITS_HINT = CUSTOMER_DATA_HINT.replace("sign-in with Google or Microsoft in its apps and payments through Stripe: those stay on, under their own terms", "payments through Stripe: those stay on, under Stripe's own terms");
 
 /** The sentence a person ticks, per company (Jan's words) */
 export const attestText = (companyName: string): string =>
@@ -216,6 +220,8 @@ export interface CustomerDataCardView {
   on: boolean;
   since: string | null;
   off: string[];
+  /** Email and sign-in wait for the owner's yes */
+  waits: boolean;
   attested: { email: string | null; client: string | null; at: string; until: string }[];
 }
 export async function customerDataCard(env: Pick<Env, "DB"> & Partial<Env>, companyId: string, now = Date.now()): Promise<CustomerDataCardView | null> {
@@ -227,5 +233,6 @@ export async function customerDataCard(env: Pick<Env, "DB"> & Partial<Env>, comp
     if (isMissing(e)) return null;
     throw e;
   }
-  return { on: !!since, since, off: [...switchedOff(env, now), ...(await forwardOff(db, companyId))], attested: since ? await attestations(db, companyId, now) : [] };
+  const waits = await waitsOff(db, companyId);
+  return { on: !!since, since, waits: !!waits.length, off: [...switchedOff(env, now), ...waits, ...(await forwardOff(db, companyId))], attested: since ? await attestations(db, companyId, now) : [] };
 }

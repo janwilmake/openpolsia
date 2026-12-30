@@ -24,7 +24,7 @@ import type { Env } from "../../platform/types";
 import { brandMail, companyBrand } from "../../platform/brand";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { isPaidCompany, paidCeiling } from "../../platform/paid-limits";
-import { requireDpa } from "../../platform/subprocessors";
+import { requireResend } from "../../platform/dpa-waits";
 import { COMPANY_MAIL_DOMAINS } from "../../platform/hosts";
 import { CLOUDFLARE_AUTHSERV_ID, parseAuthResults, rawHeaders, strictFromAddress } from "./inbound-mail";
 import { DAILY_EMAIL_LIMIT, releaseDailyCount, reserveDailyCount, resendSend, sendPlatformEmail, type MailSender } from "./mail";
@@ -173,7 +173,7 @@ export async function startMailTest(env: Env, from: MailSender & { db: D1Databas
   }
   // Eval companies (evals.ts): nothing leaves
   if (from.mailDryRun) return { domain, dryRun: true, note: "An eval company: no test mails are sent." };
-  const noDpa = await requireDpa(from.db, from.companyId, "resend");
+  const noDpa = await requireResend(from.db, from.companyId);
   if (noDpa) return { error: `Not tested: ${noDpa}` };
   if (!(await reserveDailyLimit(from.db, `mail_test:${from.companyId}`, MAIL_TESTS_PER_DAY))) return { error: `At most ${MAIL_TESTS_PER_DAY} email tests a day per company: try again tomorrow.` };
   const paid = await isPaidCompany(from.db, from.companyId);

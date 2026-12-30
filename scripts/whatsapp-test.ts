@@ -17,7 +17,7 @@
 // Run: node scripts/check.mjs whatsapp
 import { AppGateway } from "../src/capabilities/hosting/apps";
 import { twimlSendsWhatsApp } from "../src/capabilities/phone/whatsapp-gate";
-import { forgetSwitch } from "../src/platform/subprocessors";
+import { PROCESSORS, forgetSwitch } from "../src/platform/subprocessors";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -565,7 +565,7 @@ await test("inbound: signature checked with the subaccount's token, into the soc
   assert.equal(JSON.stringify(photo).includes("api.twilio.com"), false, "no media URL (it needs the account's credentials)");
 });
 
-await test("a company that holds customer data: WhatsApp stays closed without Meta's DPA, though Twilio has one: nothing in the inbox, no answer out; off again: back", async () => {
+await test("a company that holds customer data: WhatsApp stays closed without Meta's DPA, also if Twilio had one: nothing in the inbox, no answer out; off again: back", async () => {
   const { db, env } = await online();
   await inbound(env);
   db.exec(`DELETE FROM whatsapp_window`);
@@ -577,7 +577,10 @@ await test("a company that holds customer data: WhatsApp stays closed without Me
     assert.equal(r.status, 200, "Twilio doesn't send it again");
     assert.equal(inboxRows().length, before);
     assert.equal(q(db, `SELECT COUNT(*) AS n FROM whatsapp_window`)[0].n, 0, "nothing kept of who wrote");
-    assert.match(String(((await sendWhatsApp(env, "c1", { to: CONTACT, text: "Hi" })) as any).error), /WhatsApp\) has none yet/);
+    const refused = async () => String(((await sendWhatsApp(env, "c1", { to: CONTACT, text: "Hi" })) as any).error);
+    assert.match(await refused(), /Twilio has none\./);
+    PROCESSORS.twilio.dpa = true;
+    assert.match(await refused().finally(() => (PROCESSORS.twilio.dpa = false)), /WhatsApp\) has none\./);
     db.prepare(`UPDATE company SET customer_data_at = NULL WHERE id = 'c1'`).run();
     forgetSwitch();
     await inbound(env);
@@ -615,7 +618,7 @@ await test("... nor through an app's own requests to Twilio: a send, a TwiML ans
     const n = got.length;
     const r = await ask(url, form);
     assert.equal(r.status, 403, what);
-    assert.match(await r.text(), /WhatsApp\) has none yet/, what);
+    assert.match(await r.text(), /WhatsApp\) has none\./, what);
     return got.length - n;
   };
   const on = (at: string | null) => (db.prepare(`UPDATE company SET customer_data_at = ? WHERE id = 'c1'`).run(at), forgetSwitch());

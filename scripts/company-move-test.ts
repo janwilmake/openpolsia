@@ -621,11 +621,11 @@ await test("an app out of a company whose owner blocks AI and phone outside the 
     for (const dryRun of [true, false]) {
       const r = await w.move({ name: "dup", dryRun });
       assert.ok(r.error);
-      assert.match(r.body.error, /^Not moved: the owner blocks AI and phone services outside the EU in .*Only the owner decides this, signed in\. They turn the same block on in .*dashboard\/c2#outside-eu\. Or the owner turns the block off in .*passkey: .*dashboard\/c1#outside-eu$/);
+      assert.match(r.body.error, /^Not moved: AI and phone outside the EU are off in .*Only the owner decides this, signed in\. They block them in .* too \(off again there with their passkey\): .*dashboard\/c2#outside-eu\. Or the owner turns them on in .*dashboard\/c1#outside-eu$/);
       assert.deepEqual(apps(), before, "nothing moved");
     }
     set("c2", null, false);
-    assert.match((await w.move({ name: "dup", dryRun: true })).body.error, /isn't an EU company and has no such block, so the owner first turns the block off/);
+    assert.match((await w.move({ name: "dup", dryRun: true })).body.error, /isn't an EU company and has no such block, so the owner first turns them on in/);
     set("c2", "eu", true);
     assert.equal((await w.move({ name: "dup", dryRun: true })).error, false, "blocked in both");
     set("c2", "eu", false);
@@ -639,7 +639,7 @@ await test("an app out of a company whose owner blocks AI and phone outside the 
     });
     const late = await w.move({ name: "dup" });
     w.stubs.clear();
-    assert.match(late.body.error, /^Not moved: the owner blocks AI and phone services outside the EU in .*'s dup is as it was/);
+    assert.match(late.body.error, /^Not moved: AI and phone outside the EU are off in .*'s dup is as it was/);
     assert.deepEqual(apps(), before, "nothing moved");
   } finally {
     w.cleanup();
@@ -2044,13 +2044,13 @@ await test("the owner's block of services outside the EU turned on after a backg
         if (at === "copying") w.companies.c1.sql.exec("UPDATE app_move_job SET state = json_remove(state, '$.locksAt')");
         const end = (await runJob(w, { between: async (phase) => (at === "switch" && phase === "switch" ? block(true) : undefined) })).job;
         assert.equal(end.status, "paused", at);
-        assert.match(end.last_error, /^It stopped before the switch: big runs and writes in .* as before, and its copy is kept\. .*Not moved: the owner blocks AI and phone services outside the EU in /);
+        assert.match(end.last_error, /^It stopped before the switch: big runs and writes in .* as before, and its copy is kept\. .*Not moved: AI and phone outside the EU are off in /);
       }
       assert.deepEqual([there("c1"), there("c2")], [1, 1], "the old one runs, the copy is kept");
       assert.deepEqual((await w.req("c1", "big", "/item?k=1&t=later")).json, { ok: true }, "writes work again");
       const no = await again();
       assert.ok(no.error, no.text);
-      assert.match(no.body.error, /^Not moved: the owner blocks AI and phone services outside the EU in .*Only the owner decides this/);
+      assert.match(no.body.error, /^Not moved: AI and phone outside the EU are off in .*Only the owner decides this/);
       assert.equal((await runJob(w)).job.status, "paused", "not resumed");
       block(false);
       const go = await again();

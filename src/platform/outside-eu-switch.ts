@@ -4,6 +4,8 @@
 //        company's owner. Off: the owner, with their passkey for this company
 //        alone (stepup.ts), used up by it. An admin or a member sees the state
 //        and changes nothing: it stops calls and apps for everyone.
+//        While they only wait for the owner's yes (outside-eu.ts waits), off
+//        is that yes: one click, no passkey (nobody chose the block).
 //   /outside-eu/<company id>   its page until 28 Dec 2026: leads to the card,
 //        and never changes anything.
 // Who and when: the company's row and its activity.
@@ -23,28 +25,32 @@ export const OUTSIDE_EU_NOT_YET = "This setting isn't available yet. Nothing cha
 
 /** Turn the block on or off (the caller checked: the owner). Only for an EU
  *  company; who and when on the row and in the company's activity. Already
- *  so: as it is, nothing written. */
+ *  so: as it is, nothing written. yes: only the yes these services wait for
+ *  (outside-eu.ts waits); never lifts a block. */
 export async function setOutsideEuBlock(
   db: D1Database,
   companyId: string,
   block: boolean,
   who: { kind: AuditActorKind; userId: string; label?: string | null; via: string; signedIn: SignIn },
-  now = Date.now()
+  now = Date.now(),
+  yes = false
 ): Promise<{ blocked: boolean; changed: boolean } | { error: string }> {
   let changed: number;
   // On: the old setting's yes (0197, outside_eu_at) goes too. The version
   // before this one reads only that, so a rollback keeps the block
   try {
-    const r = block
-      ? await db.prepare(`UPDATE "company" SET outside_eu_blocked_at = ?, outside_eu_blocked_by = ?, outside_eu_at = NULL, outside_eu_by = NULL WHERE id = ? AND region = 'eu' AND outside_eu_blocked_at IS NULL`).bind(new Date(now).toISOString(), who.userId, companyId).run()
-      : await db.prepare(`UPDATE "company" SET outside_eu_blocked_at = NULL, outside_eu_blocked_by = NULL WHERE id = ? AND outside_eu_blocked_at IS NOT NULL`).bind(companyId).run();
+    const r = yes
+      ? await db.prepare(`UPDATE "company" SET outside_eu_waits_at = NULL, outside_eu_at = ?1, outside_eu_by = ?2 WHERE id = ?3 AND user_id = ?2 AND outside_eu_waits_at IS NOT NULL AND outside_eu_at IS NULL AND outside_eu_blocked_at IS NULL`).bind(new Date(now).toISOString(), who.userId, companyId).run()
+      : block
+      ? await db.prepare(`UPDATE "company" SET outside_eu_blocked_at = ?, outside_eu_blocked_by = ?, outside_eu_at = NULL, outside_eu_by = NULL, outside_eu_waits_at = NULL WHERE id = ? AND region = 'eu' AND outside_eu_blocked_at IS NULL`).bind(new Date(now).toISOString(), who.userId, companyId).run()
+      : await db.prepare(`UPDATE "company" SET outside_eu_blocked_at = NULL, outside_eu_blocked_by = NULL, outside_eu_waits_at = NULL WHERE id = ? AND outside_eu_blocked_at IS NOT NULL`).bind(companyId).run();
     changed = Number(r.meta?.changes ?? 0);
   } catch (e) {
     if (noBlockColumn(e)) return { error: OUTSIDE_EU_NOT_YET };
     throw e;
   }
   forgetOutsideEu(companyId);
-  if (changed) await recordAudit(db, { companyId, kind: who.kind, actorId: who.userId, label: who.label ?? null, via: who.via, signedIn: who.signedIn, action: OUTSIDE_EU_ACTION, detail: block ? "on" : "off" });
+  if (changed) await recordAudit(db, { companyId, kind: who.kind, actorId: who.userId, label: who.label ?? null, via: who.via, signedIn: who.signedIn, action: OUTSIDE_EU_ACTION, detail: block ? "on" : yes ? "allowed" : "off" });
   const s = await outsideEuState(db, companyId, now).catch(() => null);
   if (block && s && !s.eu) return { error: "This company isn't in the EU: there is nothing to block." };
   return { blocked: s ? s.blocked : block, changed: !!changed };
@@ -128,12 +134,15 @@ export async function handleOutsideEuSwitch(request: Request, env: Env, url: URL
   const block = (await request.json<{ block?: unknown }>().catch(() => null))?.block;
   if (typeof block !== "boolean") return answer({ error: "block: true or false" }, 400);
   let clear: Record<string, string> = {};
-  if (!block) {
+  // Read fresh: a passkey isn't asked on an old copy, nor left out on one
+  forgetOutsideEu(company.id);
+  const waits = !block && (await outsideEuState(env.DB, company.id).then((s) => s.waits, () => false));
+  if (!block && !waits) {
     const only = forOutsideEu(company.id);
     if (!(await useStepup(request, env, session.user.id, only))) return answer({ error: "Turning the block off needs your passkey.", verify: verifyHref(`${OUTSIDE_EU_PATH}/${company.id}`, only), purpose: only }, 403);
     clear = { "Set-Cookie": STEPUP_CLEAR };
   }
-  const out = await setOutsideEuBlock(env.DB, company.id, block, { kind: "user", userId: session.user.id, label: session.user.email, via: "page", signedIn: "website" });
+  const out = await setOutsideEuBlock(env.DB, company.id, block, { kind: "user", userId: session.user.id, label: session.user.email, via: "page", signedIn: "website" }, Date.now(), waits);
   if ("error" in out) return answer({ error: out.error }, 400, clear);
   if (out.changed) await afterOutsideEuChange(env, ctx, company.id, out.blocked);
   return answer({ ok: true, blocked: out.blocked }, 200, clear);

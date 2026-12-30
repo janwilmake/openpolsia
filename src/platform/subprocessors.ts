@@ -62,10 +62,12 @@ export type SubprocessorId =
 /** Each sub-processor's name (as on the page and in a refusal) and whether
  *  a DPA with it applies (signed, or through its terms). Then dpa: true (the switch then
  *  lets it through). The rest of each: subprocessor-list.ts
- *  resend and twilio: their DPA is part of the terms we accepted, so nothing is signed apart (Firmkit's
- *  files, legal/dpa/: resend-dpa-signed and twilio-dpa of 15 Dec 2026). The copies don't name Wilmake
- *  B.V.: the customer is whoever accepted the terms. Assumed by Jan on 29 Dec 2026, not checked yet: that
- *  both accounts are in Wilmake B.V.'s name, and that Twilio has no separate contract (TODO.md). If not: false again
+ *  resend: its DPA is part of the terms we accepted, so nothing is signed apart (Firmkit's files,
+ *  legal/dpa/: resend-dpa-signed). The copy doesn't name Wilmake B.V.: the customer is whoever accepted the
+ *  terms. Assumed by Jan on 29 Dec 2026, not checked yet: that the account is in Wilmake B.V.'s name (TODO.md).
+ *  If not: false again. A company that had the switch on before waits for its owner's yes (dpa-waits.ts)
+ *  twilio: false though its terms hold a DPA too (Jan, 30 Dec 2026): by it (3.4) Twilio also uses calls and
+ *  texts for its own purposes, such as improving its products. So phone stays off with the switch
  *  openai-voice: our own account at OpenAI (phone-ai.ts), not Cloudflare's: its own DPA, signed by both on 28 Dec 2026 */
 export const PROCESSORS: Record<SubprocessorId, { name: string; dpa: boolean }> = {
   "cloudflare": { name: "Cloudflare", dpa: true },
@@ -74,7 +76,7 @@ export const PROCESSORS: Record<SubprocessorId, { name: string; dpa: boolean }> 
   "stripe": { name: "Stripe", dpa: false },
   "resend": { name: "Resend", dpa: true },
   "google-signin": { name: "Google", dpa: false },
-  "twilio": { name: "Twilio", dpa: true },
+  "twilio": { name: "Twilio", dpa: false },
   "anthropic": { name: "Anthropic", dpa: true },
   "openai": { name: "OpenAI", dpa: true },
   "google-ai": { name: "Google", dpa: true },
@@ -119,7 +121,7 @@ export const CUSTOMER_DATA_OLD_LABEL = "This company holds customer data";
 
 /** The refusal. */
 export const dpaRefusal = (id: SubprocessorId): string =>
-  `This company only uses providers with a data processing agreement (DPA); ${subprocessor(id).name} has none yet. An admin can change this on the company's page, under ${STRICTER_PRIVACY}.`;
+  `This company only uses providers with a data processing agreement (DPA) for all they do with its data; ${subprocessor(id).name} has none. An admin can change this on the company's page, under ${STRICTER_PRIVACY}.`;
 
 /** Why `id` may not get this company's data now, or null: the switch's
  *  rule, apart from where the switch is read (unit-tested). */

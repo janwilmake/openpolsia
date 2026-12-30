@@ -51,6 +51,10 @@ const NOTICED = "2027-01-16";
  *  §5 (sub-processors); named before founders can buy one (OPENPROVIDER_OPEN; Jan, 20 Dec 2026) */
 const OPENPROVIDER_LISTED = "2026-12-20";
 
+/** Microsoft's sign-in is on once its secrets are set (types.ts microsoftOn), not on a day, and the terms and the
+ *  privacy policy name it. A separate controller, so listed without waiting for the notice's 16 January (Jan, 30 Dec 2026) */
+const MICROSOFT_LISTED = "2026-12-30";
+
 /** Google and Microsoft at a sign-in (Jan, 29 Dec 2026): no DPA fits, so waiting for one kept it off for ever */
 const SIGNIN_STAYS = "sign-in: the person signs in with their own account there, under Google's or Microsoft's own terms; it opens nothing of the company's files (app-company-run.ts)";
 /** Off with the switch too, though it is no processor's: env.COMPANY for someone signed in to an app (app-company-run.ts) */
@@ -69,9 +73,9 @@ const DETAILS: readonly Detail[] = [
   { id: "openai", row: "ai-models", listedFrom: LISTED, off: "OpenAI's models in apps" },
   { id: "google-ai", row: "ai-models", listedFrom: LISTED, off: "Google's models in apps" },
   { id: "ai-makers", row: "ai-makers", uses: "Only when an app uses a model of another maker in Cloudflare's catalog (such as xAI, Black Forest Labs, Alibaba, ByteDance, MiniMax, ElevenLabs), through Cloudflare AI Gateway: what the app sends to the model, and its answer. Cloudflare holds the accounts with them; the gateway's log keeps no prompts or answers", region: "Mostly the US, also China and elsewhere: each maker's own", listedFrom: AI_MAKERS_FROM, open: (_, now) => !!AI_MAKERS_FROM && Date.parse(AI_MAKERS_FROM) <= now, off: "AI models in apps of makers other than Cloudflare, Anthropic, OpenAI and Google" },
-  { id: "stripe", row: "stripe", uses: "The plan, wallet and domain payments; companies' payments (Stripe Connect); the ID check before a first ad (Stripe Identity)", region: "US, Ireland", listedFrom: LISTED, off: null, stays: "payments: the company's own Stripe account, under Stripe's own terms" },
+  { id: "stripe", row: "stripe", uses: "The plan, wallet and domain payments; companies' payments (Stripe Connect); the ID check before a first ad (Stripe Identity). For some things, such as fraud checks and its legal duties, Stripe decides itself how it uses the data, under its own terms", region: "US, Ireland", listedFrom: LISTED, off: null, stays: "payments: the company's own Stripe account; for some things, such as fraud checks, Stripe decides itself how it uses the data" },
   { id: "resend", row: "resend", uses: "Sending email; email to your own domain", region: "US", listedFrom: LISTED, off: "Email from the company and its apps, and forwarding its email to you (sign-in links still go out)" },
-  { id: "twilio", row: "twilio", uses: "Phone numbers, calls and texts, when a company turns phone on", region: "US", listedFrom: LISTED, off: "Phone: numbers, calls and texts, so also AI on the phone" },
+  { id: "twilio", row: "twilio", uses: "Phone numbers, calls and texts, when a company turns phone on. For some things, such as stopping abuse and improving its services, Twilio decides itself how it uses the data, under its own terms", region: "US", listedFrom: LISTED, off: "Phone: numbers, calls and texts, so also AI on the phone" },
   // Wilmake's own Claude isn't here (Jan, 20 Dec 2026): we don't use it on what is in a customer's company. Before that
   // changes (building a founder's first version, or support): a row here, the lines in /dpa, /privacy and /security, 30 days' notice
   // On the public page from 16 January 2027 (NOTICED)
@@ -91,7 +95,7 @@ const DETAILS: readonly Detail[] = [
   { id: "snap-ads", row: "ads", controller: true, listedFrom: LISTED, offWith: "ads", off: "Snapchat" },
   { id: "microsoft-ads", row: "ads", controller: true, listedFrom: LISTED, offWith: "ads", off: "Microsoft" },
   // On the public page from 16 January 2027 (NOTICED)
-  { id: "microsoft-signin", row: "microsoft-signin", controller: true, uses: "Sign-in with a Microsoft account (personal or work), yours and your apps' customers', under Microsoft's own terms", region: "US", listedFrom: NOTICED, off: null, stays: SIGNIN_STAYS },
+  { id: "microsoft-signin", row: "microsoft-signin", controller: true, uses: "Sign-in with a Microsoft account (personal or work), yours and your apps' customers', where the sign-in page offers it, under Microsoft's own terms", region: "US", listedFrom: MICROSOFT_LISTED, off: null, stays: SIGNIN_STAYS },
   { id: "google-apis", row: "google-apis", controller: true, uses: "Places and PageSpeed Insights for apps, Search Console for own domains: the places searched, the pages measured, the domain's search data, under Google's own terms (Google Maps Platform's controller terms for the EEA)", region: "US", listedFrom: NOTICED, off: "Google Places and PageSpeed in its apps, and Search Console" },
   { id: "tiktok-ads", row: "tiktok-ads", controller: true, uses: "Only when a company runs ads there: the approved ads (text, images, landing page, audience, budget) and the advertiser's name, under TikTok's advertiser terms", region: "US, Singapore", listedFrom: NOTICED, open: (env) => env?.TIKTOK_ADS_OPEN === "1" /* ads-tiktok.ts */, offWith: "ads", off: "TikTok" }
 ];

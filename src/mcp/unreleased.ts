@@ -271,15 +271,16 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
   ],
   "grow/pipeline-api.md": [["// JSON routes (useApp):", "// JSON routes (useAppAsFounder):"]],
   "compliance-pack/SKILL.md": [
-    ["Then only providers with a DPA get its data (except sign-in with Google or Microsoft in its apps, and payments)", "Then only providers with a signed DPA get its data"],
+    ["Then only providers with a DPA get its data (except sign-in with Google or Microsoft in its apps, and payments; phone stays off, and in a company that had it on earlier, email and that sign-in wait for the owner's yes)", "Then only providers with a signed DPA get its data"],
     ["but not in the browser (", "but not in the browser until Google or Microsoft has a DPA ("],
     ["`useApp`", "`useAppAsFounder`"],
     // The switch's new name, in the card Stricter privacy (platform/subprocessors.ts)
     [`"${CUSTOMER_DATA_LABEL}" (\`updateCompany\` with \`customerData\`, the owner or an admin; also on the company's page, under Stricter privacy)`, `"${CUSTOMER_DATA_OLD_LABEL}" (\`updateCompany\` with \`customerData\`, the owner or an admin; also on the company's page)`],
     // Git repos of EU companies in the EU (git/repo-store.ts)
     ["an EU company's Git repos are stored there too, older ones once they have been moved (a push or a clone can be received at any Cloudflare data centre first; repos not moved yet, and old copies of moved ones until they are deleted, are outside it); other companies' Git repos have no region;", "Git repos are not EU-only;"],
+    ["from 22 December 2026, or in the EU at its owner's request;", "from 22 December 2026;"],
     // The owner's block of AI and phone outside the EU (platform/outside-eu.ts)
-    [" in an EU company, AI models and phone may process or keep data outside the EU, unless its owner blocks them (`whoami` says which; services apps use through the company's own keys aren't blocked);", ""]
+    [" in an EU company, AI models and phone may process or keep data outside the EU, unless its owner blocks them, or hasn't allowed them yet in an older one (`whoami` says which; services apps use through the company's own keys aren't blocked);", ""]
   ],
   "launch/payments.md": [
     ["- `useApp` with another company's open app's address: as this company (owner or admin); a 402 has a `buy` link for the founder, and an Agents buying link when its payer hasn't allowed it (after their yes, call again). What you send reaches that company at once, also to ask a price: before a name or address, get the founder's OK.\n", ""],

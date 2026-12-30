@@ -828,7 +828,7 @@ async function switchOffAtRtk(d: MeetEventDeps): Promise<void> {
 export async function switchOffCaptions(db: D1Database, rtk: RtkCall | null, companyId?: string): Promise<void> {
   if (!rtk) return;
   const { results } = await db
-    .prepare(`SELECT p.preset_id AS id FROM meet_preset p JOIN "company" c ON c.id = p.company_id WHERE p.captions = 1 AND c.region = 'eu' AND c.outside_eu_blocked_at IS NOT NULL AND (?1 IS NULL OR c.id = ?1) LIMIT 100`)
+    .prepare(`SELECT p.preset_id AS id FROM meet_preset p JOIN "company" c ON c.id = p.company_id WHERE p.captions = 1 AND c.region = 'eu' AND (c.outside_eu_blocked_at IS NOT NULL OR (c.outside_eu_waits_at IS NOT NULL AND c.outside_eu_at IS NULL)) AND (?1 IS NULL OR c.id = ?1) LIMIT 100`)
     .bind(companyId ?? null)
     .all<{ id: string }>();
   for (const p of results || []) {

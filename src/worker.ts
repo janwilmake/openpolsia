@@ -32,6 +32,7 @@ import { sendDailyReport } from "./platform/monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, sweepAppMail } from "./capabilities/email/inbound-mail";
 import { mailTestId, pruneMailTests, recordMailTest } from "./capabilities/email/mail-test";
 import { pollSocialInboxes, pruneSocialInboxes } from "./capabilities/social/inbox";
+import { tellJoined } from "./mcp/auto-connect-mail";
 import { sweepSocialForgets } from "./capabilities/social/social-retention";
 import { handleTelegramWebhook, TELEGRAM_HOOK_PATH } from "./capabilities/social/inbox-telegram";
 import { heldSocials, shareSocials } from "./capabilities/social/join-share";
@@ -130,6 +131,7 @@ import { handleAttest } from "./mcp/attest";
 import { toAsk, toConfirmOr } from "./platform/ai-confirm";
 import { handleOutsideEuSwitch, outsideEuOldAddress, outsideEuStops, phoneStillOff } from "./platform/outside-eu-switch";
 import { outsideEuState } from "./platform/outside-eu";
+import { allowWaiting } from "./platform/dpa-waits-yes";
 import { ATTEST_PATH, PHONE_KEY_NOT_REPLACED, customerDataCard, setCustomerData } from "./platform/customer-data";
 import { acceptDpa, dpaChanged, dpaCopyHTML, dpaInput, dpaPath, dpaText, lastDpa, savedDetails } from "./platform/company-dpa";
 import { handleBillingPage, handleTokenLink, TOKEN_LINK_PATH } from "./mcp/mcp-account";
@@ -580,6 +582,8 @@ const worker = {
       // Calls (meet-events.ts): events apps didn't take yet, files to copy
       // or delete, calls over the day's minutes
       ctx.waitUntil(meetCron(meetEventDeps(env, (p) => ctx.waitUntil(p))).catch((e) => console.log("meet cron failed", String(e).slice(0, 120))));
+      // Who joined a company through its Claude organisation: one email that says so (auto-connect-mail.ts)
+      ctx.waitUntil(tellJoined(env).then((n) => n && console.log("auto-connect: told", n)).catch((e) => console.log("auto-connect mail failed", String(e).slice(0, 120))));
       // Disconnected social accounts whose data the company's object didn't delete yet: asked again (within 24 hours: social-retention.ts)
       ctx.waitUntil(sweepSocialForgets(env).then((r) => (r.done || r.failed) && console.log("social forgets", JSON.stringify(r))).catch((e) => console.log("social forget sweep failed", String(e).slice(0, 120))));
       // The social inbox (social/inbox.ts): comments, mentions and DMs read from the networks that are polled
@@ -981,7 +985,14 @@ const worker = {
       if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
       const company = await companyWithRole(env.DB, customerDataMatch[1], session.user.id, "admin", "c.id");
       if (!company) return Response.json({ error: "Only the company's owner and admins change this." }, { status: 404 });
-      const body = (await request.json().catch(() => null)) as { on?: unknown } | null;
+      const body = (await request.json().catch(() => null)) as { on?: unknown; allow?: unknown } | null;
+      // The owner's yes to email and to Google and Microsoft sign-in (dpa-waits.ts)
+      if (body?.allow === true) {
+        if (company.role !== "owner") return Response.json({ error: "Only the company's owner allows this." }, { status: 403 });
+        const allowed = await allowWaiting(env.DB, customerDataMatch[1], { userId: session.user.id, label: session.user.email });
+        if (allowed) await companyDo(env, customerDataMatch[1]).fetch(new Request("https://do/phone/changed", { method: "POST" })).catch(() => {});
+        return Response.json({ ok: true });
+      }
       if (typeof body?.on !== "boolean") return Response.json({ error: "on: true or false" }, { status: 400 });
       const out = await setCustomerData(env.DB, customerDataMatch[1], body.on, { kind: "user", userId: session.user.id, label: session.user.email, via: "page", signedIn: "website" });
       // Its apps' phone key: replaced at Twilio when it goes on (phone.ts;
@@ -1395,7 +1406,7 @@ const worker = {
         const outsideEu = await outsideEuState(env.DB, company.id)
           .then(async (s) => {
             if (!s.eu) return null;
-            if (company.role !== "owner" || s.blocked) return { blocked: s.blocked };
+            if (company.role !== "owner" || s.blocked) return { blocked: s.blocked, waits: s.waits };
             const [stops, phoneOff, passkey] = await Promise.all([outsideEuStops(env, company.id), phoneStillOff(env, company.id), passkeyFirst(env.DB, session.user.id).catch(() => undefined)]);
             return { blocked: false, stops, phoneOff, passkey };
           })

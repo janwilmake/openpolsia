@@ -56,6 +56,7 @@ import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedI
 import { ROLE_NOTE } from "../../platform/members";
 import { CUSTOMER_DATA_OLD_LABEL, STRICTER_PRIVACY } from "../../platform/subprocessors";
 import { CUSTOMER_DATA_LABEL, forwardOff, PHONE_KEY_NOT_REPLACED, attestLink, setCustomerData } from "../../platform/customer-data";
+import { waitsOff } from "../../platform/dpa-waits-yes";
 import { outsideEuLink, outsideEuState } from "../../platform/outside-eu";
 
 /** whoami in an EU company: its AI and phone services outside the EU, and
@@ -65,6 +66,7 @@ async function outsideEuLine(db: D1Database, companyId: string): Promise<string>
   const names = `AI models in apps and in our services, and phone (calls, texts, WhatsApp)`;
   const s = await outsideEuState(db, companyId).catch(() => null);
   if (!s) return `${names}: whether the owner blocks those outside the EU isn't known just now`;
+  if (s.waits) return `${names}: may process or keep data outside the EU, so they are off until the owner says yes, with one click: ${outsideEuLink(s, companyId)}. Services apps use through the company's own keys aren't blocked`;
   return s.blocked
     ? `${names}: those outside the EU are blocked by the owner since ${String(s.at).slice(0, 10)}. Services apps use through the company's own keys aren't blocked. Only the owner turns that off, signed in: ${outsideEuLink(s, companyId)}`
     : `${names}: they work, and may process or keep data outside the EU. The owner can block them: ${outsideEuLink(s, companyId)}`;
@@ -497,7 +499,7 @@ export function companyInfoTools(ctx: ToolContext) {
             switch: `${STRICTER_PRIVACY}: "${CUSTOMER_DATA_LABEL}" (before: "${CUSTOMER_DATA_OLD_LABEL}")`,
             ...(out.on
               ? {
-                  off: [...switchedOff(ctx.env), ...(await forwardOff(ctx.db, ctx.companyId))],
+                  off: [...switchedOff(ctx.env), ...(await waitsOff(ctx.db, ctx.companyId)), ...(await forwardOff(ctx.db, ctx.companyId))],
                   ...(phone?.error ? { phoneKeyNotReplaced: PHONE_KEY_NOT_REPLACED } : {}),
                   note: "Every AI connection, this one too, now needs its user to confirm once for this company that their AI account is covered by a DPA with it. Give the founder attestUrl (signed in), then go on.",
                   ...(ctx.mcp?.grantId ? { attestUrl: attestLink(platformOrigin(ctx), ctx.companyId, ctx.mcp.grantId) } : {})

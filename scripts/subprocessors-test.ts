@@ -29,6 +29,7 @@ import worker from "../src/worker";
 import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
 import { PROCESSORS, dpaRefusal, dpaRefuses, forgetSwitch, holdsCustomerData, requireDpa, subprocessor, type SubprocessorId } from "../src/platform/subprocessors";
 import { CONTROLLERS_HEADING, SUBPROCESSORS, subprocessorRows, switchedOff } from "../src/platform/subprocessor-list";
+import { RESEND_WAITS, dpaWaits, forgetDpaWaits, requireResend } from "../src/platform/dpa-waits";
 import { FORWARDS_PAUSED } from "../src/capabilities/email/mail-routes";
 import { ATTEST_DAYS, CUSTOMER_DATA_HINT, FORWARD_RULES_WAIT_OFF, FORWARD_WAITS_OFF, PHONE_KEY_NOT_REPLACED, attestAnswer, attestText, attestValid, attestationMissing, recordAttestation, setCustomerData } from "../src/platform/customer-data";
 import { SwitchUnreadable, requireDpaStrict } from "../src/platform/subprocessors";
@@ -113,10 +114,11 @@ for (const f of readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort()
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 const nowIso = new Date().toISOString();
-/** As while these have no DPA with us (the switch then stops them) */
-async function withoutDpa<T>(ids: SubprocessorId[], fn: () => Promise<T>): Promise<T> {
+/** As while these have no DPA with us (the switch then stops them), or one */
+const withoutDpa = <T>(ids: SubprocessorId[], fn: () => Promise<T>) => withDpa(ids, fn, false);
+async function withDpa<T>(ids: SubprocessorId[], fn: () => Promise<T>, dpa = true): Promise<T> {
   const was = ids.map((id) => PROCESSORS[id].dpa);
-  for (const id of ids) PROCESSORS[id].dpa = false;
+  for (const id of ids) PROCESSORS[id].dpa = dpa;
   try {
     return await fn();
   } finally {
@@ -216,7 +218,7 @@ await test("the list: unique ids, each row's text and region once, the DPAs: Clo
   const order = SUBPROCESSORS.map((s) => s.row).filter((r, i, a) => r !== a[i - 1]);
   assert.equal(new Set(order).size, order.length, "each row's processors are next to each other");
   // Anthropic, OpenAI and Google's models: reached through Cloudflare AI Gateway (Unified Billing), Cloudflare's sub-processors (Jan, 15 Dec 2026)
-  assert.deepEqual(SUBPROCESSORS.filter((s) => s.dpa).map((s) => s.id), ["cloudflare", "anthropic", "openai", "google-ai", "resend", "twilio", "openai-voice"], "flip dpa as DPAs are signed: then change this line");
+  assert.deepEqual(SUBPROCESSORS.filter((s) => s.dpa).map((s) => s.id), ["cloudflare", "anthropic", "openai", "google-ai", "resend", "openai-voice"], "flip dpa as DPAs are signed: then change this line");
 });
 
 await test("/security: every processor in its table, or waiting for its 30 days' notice; on 20 December 2026 exactly the rows of 13 December and Openprovider", async () => {
@@ -250,8 +252,10 @@ await test("/security: every processor in its table, or waiting for its 30 days'
   // (notice move-subprocessors-2027-01): from 16 January 2027
   const VOICE = "OpenAI (AI on the phone)";
   const VOICE_DAY = PHONE_AI_TERMS.effectiveAt.slice(0, 10);
+  // Microsoft's sign-in, a separate controller: on where its secrets are set, so listed without waiting for that day (Jan, 30 Dec 2026)
+  const MICROSOFT_DAY = "2026-12-30";
   const at = (iso: string) => [...subprocessorRows(Date.parse(iso)).matchAll(/<tr><td>([^<]+)<\/td>/g)].map((m) => m[1]);
-  assert.deepEqual(SUBPROCESSORS.filter((s) => s.listedFrom && Date.parse(s.listedFrom) > Date.parse("2026-12-15")).map((s) => [s.id, s.listedFrom]), [["whatsapp", "2027-01-16"], ["openai-voice", VOICE_DAY], ["openprovider", "2026-12-20"], ...["microsoft-signin", "google-apis", "tiktok-ads"].map((id) => [id, "2027-01-16"])]);
+  assert.deepEqual(SUBPROCESSORS.filter((s) => s.listedFrom && Date.parse(s.listedFrom) > Date.parse("2026-12-15")).map((s) => [s.id, s.listedFrom]), [["whatsapp", "2027-01-16"], ["openai-voice", VOICE_DAY], ["openprovider", "2026-12-20"], ["microsoft-signin", MICROSOFT_DAY], ...["google-apis", "tiktok-ads"].map((id) => [id, "2027-01-16"])]);
   assert.ok(!at("2099-01-01").some((r) => /Claude/.test(r)), "our own Claude isn't a sub-processor (Jan, 20 Dec 2026)");
   const today = rows.filter((r) => !r.startsWith("W (") && !r.startsWith("Wilmake"));
   const firstController = today.indexOf("Cloudflare Registrar and the registry");
@@ -260,7 +264,7 @@ await test("/security: every processor in its table, or waiting for its 30 days'
   // AI on the phone: no 30 days' notice, only for companies that turned it on (dpa.html §5); from the terms with it
   assert.deepEqual(at(new Date(Date.parse(VOICE_DAY) - 1000).toISOString()), today, "the list doesn't change before the day");
   const voice = [...today.slice(0, firstController), VOICE, ...today.slice(firstController)];
-  assert.deepEqual(at("2027-01-15T23:59:59Z"), voice);
+  assert.deepEqual(at("2027-01-15T23:59:59Z"), [...voice, "Microsoft"]);
   assert.match(subprocessorRows(Date.parse(VOICE_DAY)), /Only after your yes, for AI on the phone:.*<td>Ireland \(our contract is with OpenAI Ireland Ltd\.\); also processed in the US<\/td>/);
   const later = [...today.slice(0, firstController), "Meta (WhatsApp)", VOICE, ...today.slice(firstController), "Microsoft", "Google", "TikTok"];
   assert.deepEqual(at("2027-01-16T00:00:00Z"), later);
@@ -358,6 +362,7 @@ await test("before migration 0154: the switch reads off everywhere and can't be 
 });
 
 main.exec(readFileSync(join(ROOT, "migrations/0154_customer_data.sql"), "utf8"));
+main.exec(`ALTER TABLE "company" ADD COLUMN dpa_waits_at TEXT`); // 0223
 main.exec(readFileSync(join(ROOT, "migrations/0204_ideas_email_news.sql"), "utf8"));
 
 // ---------- requireDpa ----------
@@ -367,15 +372,15 @@ await test("requireDpa: refuses with the switch on and no DPA, in Jan's words; o
   assert.equal(dpaRefuses(false, "unipile"), null);
   assert.equal(dpaRefuses(true, "cloudflare"), null);
   assert.equal(dpaRefuses(true, "unipile"), dpaRefusal("unipile"));
-  assert.match(dpaRefusal("unipile"), /^This company only uses providers with a data processing agreement \(DPA\); Unipile has none yet\. An admin can change this on the company's page, under Stricter privacy\.$/);
+  assert.match(dpaRefusal("unipile"), /^This company only uses providers with a data processing agreement \(DPA\) for all they do with its data; Unipile has none\. An admin can change this on the company's page, under Stricter privacy\.$/);
   assert.equal(await requireDpa(DB, "c1", "unipile"), null, "off by default");
   await setCustomerData(DB, "c1", true, { kind: "user", userId: "u1" });
   for (const id of ["unipile", "google-apis", "whatsapp"] as SubprocessorId[]) assert.equal(await requireDpa(DB, "c1", id), dpaRefusal(id), id);
-  // Resend and Twilio: their DPA is part of their terms (Jan, 29 Dec 2026); without it they'd stop again
-  for (const id of ["resend", "twilio"] as SubprocessorId[]) {
-    assert.equal(await requireDpa(DB, "c1", id), null, id);
-    assert.equal(await withoutDpa([id], () => requireDpa(DB, "c1", id)), dpaRefusal(id), id);
-  }
+  // Resend: its DPA is part of its terms (Jan, 29 Dec 2026); without it it'd stop again
+  assert.equal(await requireDpa(DB, "c1", "resend"), null);
+  assert.equal(await withoutDpa(["resend"], () => requireDpa(DB, "c1", "resend")), dpaRefusal("resend"));
+  // Twilio: its own use of calls and texts (Jan, 30 Dec 2026)
+  assert.equal(await requireDpa(DB, "c1", "twilio"), dpaRefusal("twilio"));
   assert.equal(await requireDpa(DB, "c1", "cloudflare"), null);
   assert.equal(await requireDpa(DB, "c2", "unipile"), null, "another company: its own switch");
   // A DPA signed (dpa: true): through again
@@ -412,11 +417,11 @@ await test("at the call sites: app AI by the model's maker (Cloudflare's own mod
   for (const maker of ["deepgram", "meta", "black-forest-labs"]) await aiDpaCheck({ db: DB }, "c2", { via: "workers-ai", maker });
   await aiDpaCheck({ db: DB }, "c1", gw("xai"));
   const send = () => sendCompanyEmail({ sql: null, resendApiKey: "re_x", companySlug: "beta", companyName: "Beta", db: DB, companyId: "c2" } as any, { to: "someone@example.com", subject: "Hi", body: "Hello" }).catch((e) => ({ error: String(e) }));
-  assert.match(((await withoutDpa(["resend"], send)) as { error: string }).error, /^Not sent: .*Resend has none yet/);
+  assert.match(((await withoutDpa(["resend"], send)) as { error: string }).error, /^Not sent: .*Resend has none\./);
   assert.doesNotMatch(String(((await send()) as { error?: string }).error), /DPA|customer data/, "with its DPA: past the switch");
   const places = await handleAppPlacesApi(new Request("https://places.googleapis.com/v1/places:searchText", { method: "POST" }), { companyId: "c2", app: "site", env: "production" }, { key: "k", db: DB, fetch, hold: async () => null, settle: async () => {} });
   assert.equal(places.status, 403);
-  assert.match(JSON.stringify(await places.json()), /Google has none yet/);
+  assert.match(JSON.stringify(await places.json()), /Google has none\./);
   const auth = await appAuthEnv(env, "c2", "site", "production");
   assert.ok(auth.AUTH_SECRET && auth.AUTH_URL, "the Google and Microsoft buttons stay");
   assert.ok((await appAuthEnv(env, "c1", "site", "production")).AUTH_URL, "and at the other company");
@@ -429,9 +434,9 @@ await test("what goes off, a line each: the ad networks together, no sign-in, no
   const off = switchedOff();
   assert.ok(off.includes("New ads on Google, Meta, Snapchat and Microsoft"), off.join("\n"));
   assert.ok(!off.some((l) => /^Sign-in/.test(l)), "Google and Microsoft sign-in stay on");
-  // Resend and Twilio have a DPA: no line, and back if it didn't hold. WhatsApp (Meta) has none
-  assert.ok(!off.some((l) => /^(Email|Phone)/.test(l)) && off.includes("WhatsApp"), off.join("\n"));
-  assert.equal((await withoutDpa(["resend", "twilio"], async () => switchedOff())).filter((l) => /^(Email from the company|Phone: numbers)/.test(l)).length, 2);
+  // Resend has a DPA: no line, and back if it didn't hold. Phone (Twilio) and WhatsApp (Meta) are off
+  assert.ok(!off.some((l) => /^Email/.test(l)) && off.some((l) => /^Phone: numbers, calls and texts, so also AI on the phone$/.test(l)) && off.includes("WhatsApp"), off.join("\n"));
+  assert.equal((await withoutDpa(["resend"], async () => switchedOff())).filter((l) => /^(Email from the company|Phone: numbers)/.test(l)).length, 2);
   assert.equal(off.filter((l) => /^Apps showing this company's files/.test(l)).length, 1);
   // Not open yet: other AI makers (AI_MAKERS_FROM), Unipile (UNIPILE_CONNECT), TikTok (TIKTOK_ADS_OPEN). When one opens, its line comes back
   assert.ok(!off.some((l) => /makers other than|Unipile|TikTok/.test(l)), off.join("\n"));
@@ -661,7 +666,7 @@ await test("daily ideas: a company that holds customer data stays out (its name 
   assert.ok(!again.data.leftOut && JSON.stringify(again.data).includes("Acme Care"), JSON.stringify(again.data).slice(0, 300));
   const noDpa = await withoutDpa(["resend"], () => tool(late.token, "dailyIdeas", { founderAsks: true }));
   assert.deepEqual(noDpa.data.leftOut, ["Acme Care"]);
-  assert.match(noDpa.data.leftOutWhy, /no DPA with the email provider/);
+  assert.match(noDpa.data.leftOutWhy, /its owner allows email/);
   main.prepare(`DELETE FROM ai_attestation WHERE grant_id = ?`).run(late.grant);
   main.prepare(
     `INSERT INTO idea (id, user_id, company_id, email_id, code, token_hash, lang, kind, title, pitch, prompt, sent_at) VALUES ('i1', 'u1', 'c1', 'e1', 'K7F2', 'h1', 'en', 'fix', 'T', 'P', 'Brief', ?)`
@@ -678,21 +683,20 @@ await test("inbound mail forwarding, while Resend has no DPA: not out again thro
 });
 
 await test("the phone: turning the switch on replaces the apps' key while Twilio has no DPA (none here: nothing to do)", async () => {
-  assert.deepEqual(await withoutDpa(["twilio"], () => phoneOffForCustomerData(env, "c1")), { rotated: false });
+  assert.deepEqual(await phoneOffForCustomerData(env, "c1"), { rotated: false });
 });
 
-await test("the phone with Twilio's DPA: the switch on, a company's apps get their key (also one that had it on before: nothing kept says no), and nothing is replaced at Twilio", async () => {
+await test("the phone: with the switch on, a company's apps get no key; only with Twilio's DPA (dpa: true) they would, and nothing is replaced there", async () => {
   const c = fakeCompany({ companyId: "c1" });
   try {
     c.workerEnv.DB = DB as any;
     main.prepare(`INSERT INTO phone_account (company_id, user_id, account_sid, key_sid, key_secret_sealed, status, created_at, updated_at) VALUES ('c1', 'u1', 'AC00000000000000000000000000000001', 'SK1', ?, 'active', ?, ?)`).run(await seal(c.workerEnv.BETTER_AUTH_SECRET as string, "c1", PHONE_KEY_NAME, "key-secret"), nowIso, nowIso);
     assert.equal(await holdsCustomerData(DB, "c1"), true);
-    // As it was before Twilio's DPA: no key
-    assert.equal(await withoutDpa(["twilio"], () => c.apps.phoneKey()), null);
+    assert.equal(await c.apps.phoneKey(), null);
     c.apps.phoneChanged();
-    assert.equal((await c.apps.phoneKey())?.keySecret, "key-secret");
+    assert.equal((await withDpa(["twilio"], () => c.apps.phoneKey()))?.keySecret, "key-secret");
     // (a rotation would call Twilio: no network here)
-    assert.deepEqual(await phoneOffForCustomerData(env, "c1"), { rotated: false });
+    assert.deepEqual(await withDpa(["twilio"], () => phoneOffForCustomerData(env, "c1")), { rotated: false });
   } finally {
     main.prepare(`DELETE FROM phone_account WHERE company_id = 'c1'`).run();
     c.cleanup();
@@ -753,15 +757,66 @@ await test("a switch that can't be read: work that is tried again is tried again
   forgetTrouble();
 });
 
+await test("a company that had the switch on before (0223): its email and its apps' Google and Microsoft sign-in wait for the owner's yes, one click; an admin can't; off and on again it still waits; another company never", async () => {
+  const has = q(`SELECT customer_data_at AS at FROM "company" WHERE id = 'c1'`)[0].at;
+  await setCustomerData(DB, "c1", true, { kind: "user", userId: "u1" });
+  main.prepare(`UPDATE "company" SET dpa_waits_at = ? WHERE id = 'c1'`).run(nowIso);
+  forgetDpaWaits();
+  const post = async (user: string, body: unknown) => {
+    const r = await call(`${ORIGIN}/api/company/c1/customer-data`, jsonPost(await sessionCookie(user), body));
+    return { status: r.status, body: (await r.json()) as any };
+  };
+  const c = fakeCompany({ companyId: "c1" });
+  c.workerEnv.DB = DB as any;
+  try {
+    assert.equal(await requireResend(DB, "c1"), RESEND_WAITS);
+    assert.equal(await requireResend(DB, "c2"), null, "another company");
+    assert.equal(await c.apps.emailOnly(), true);
+    const send = () => sendCompanyEmail({ sql: null, resendApiKey: "re_x", companySlug: "acme", companyName: "Acme Care", db: DB, companyId: "c1" } as any, { to: "someone@example.com", subject: "Hi", body: "Hello" }).catch((e) => ({ error: String(e) }));
+    assert.match(((await send()) as { error: string }).error, /^Not sent: .*waits for the owner's yes/);
+    const page = async (user: string) => (await call(`${ORIGIN}/dashboard/acme`, { headers: { cookie: await sessionCookie(user) } })).text();
+    const owner = await page("u1");
+    assert.ok(owner.includes("Allow email and sign-in") && owner.includes("Email from the company and its apps (sign-in links still go out)") && owner.includes("Sign-in with Google and Microsoft in its apps (email links still work)"));
+    assert.ok(!owner.includes("sign-in with Google or Microsoft in its apps and payments through Stripe: those stay on"), "not said while it waits");
+    const admin = await page("u2");
+    assert.ok(!admin.includes(">Allow email and sign-in</button>") && admin.includes("They are off here until the owner says yes."));
+    // Who may
+    assert.equal((await post("u2", { allow: true })).status, 403);
+    assert.equal((await post("u3", { allow: true })).status, 404);
+    // A state that can't be read: never open, work that is tried again throws
+    forgetDpaWaits();
+    const down = { prepare: () => ({ bind: () => ({ first: async () => { throw new Error("D1_ERROR: down"); } }) }) } as unknown as D1Database;
+    await assert.rejects(dpaWaits(down, "c1"), SwitchUnreadable);
+    // Off: nothing waits; on again: as before
+    await post("u1", { on: false });
+    forgetDpaWaits();
+    assert.equal(await dpaWaits(DB, "c1"), false);
+    await post("u1", { on: true });
+    forgetDpaWaits();
+    assert.equal(await dpaWaits(DB, "c1"), true);
+    assert.equal((await post("u1", { allow: true })).body.ok, true);
+    assert.equal(await requireResend(DB, "c1"), null);
+    forgetDpaWaits();
+    assert.equal(await c.apps.emailOnly(), false);
+    assert.deepEqual(q(`SELECT actor_id, detail FROM company_audit WHERE action = 'company.allowEmailAndSignIn'`), [{ actor_id: "u1", detail: "email through Resend, sign-in with Google and Microsoft" }]);
+    assert.ok(!(await page("u1")).includes("They are off here until"));
+  } finally {
+    c.cleanup();
+    main.prepare(`UPDATE "company" SET dpa_waits_at = NULL, customer_data_at = ? WHERE id = 'c1'`).run(has);
+    forgetSwitch();
+    forgetDpaWaits();
+  }
+});
+
 await test("the dashboard, while Twilio has no DPA, says when the apps' phone key wasn't replaced there", async () => {
   await setCustomerData(DB, "c1", false, { kind: "user", userId: "u1" });
   main.prepare(`INSERT INTO phone_account (company_id, user_id, account_sid, key_sid, status, created_at, updated_at) VALUES ('c1', 'u1', 'AC00000000000000000000000000000001', 'SK1', 'active', ?, ?)`).run(nowIso, nowIso);
   const turnOn = async () => (await call(`${ORIGIN}/api/company/c1/customer-data`, jsonPost(await sessionCookie("u2"), { on: true }))).json() as Promise<any>;
-  const kept = await turnOn();
+  const kept = await withDpa(["twilio"], turnOn);
   assert.ok(kept.ok && !kept.phoneKeyNotReplaced, "Twilio has a DPA: the key stays");
   assert.equal(q(`SELECT key_sid FROM phone_account WHERE company_id = 'c1'`)[0].key_sid, "SK1");
   await setCustomerData(DB, "c1", false, { kind: "user", userId: "u1" });
-  const body = await withoutDpa(["twilio"], turnOn);
+  const body = await turnOn();
   assert.equal(body.ok, true);
   assert.equal(body.phoneKeyNotReplaced, PHONE_KEY_NOT_REPLACED);
   main.prepare(`DELETE FROM phone_account WHERE company_id = 'c1'`).run();

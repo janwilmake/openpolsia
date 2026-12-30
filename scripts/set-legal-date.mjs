@@ -40,14 +40,17 @@ const PLACES = [
   ["public/terms-2027-02-01-j.html", /(Version 2027-02-01-j, in force from )[^.<]+/, day],
   ["public/privacy-2027-02-01-j.html", /(Version 2027-02-01-j, in force from )[^.<]+/, day],
   ["public/dpa.html", /(Last updated: )[^<]+/, day],
-  ["public/security.html", /(Last updated: )[^<]+/, day]
+  ["public/security.html", /(Last updated: )[^<]+/, day],
+  // The day the owner's yes counts from (migration 0223)
+  ["public/dpa.html", /(switch on before )\d+ \w+ \d{4}/, day],
+  ["public/dpa.html", /(company that existed before )\d+ \w+ \d{4}/, day],
+  ["public/security.html", /(company that existed before )\d+ \w+ \d{4}/, day]
 ];
-const texts = PLACES.map(([file, where, value]) => {
-  const old = readFileSync(join(ROOT, file), "utf8");
+const texts = new Map();
+for (const [file, where, value] of PLACES) {
+  const old = texts.get(file) ?? readFileSync(join(ROOT, file), "utf8");
   if (!where.test(old)) stop(`${file}: no date found`);
-  return [file, old.replace(where, (_, before) => before + value), value];
-});
-for (const [file, text, value] of texts) {
-  if (!check) writeFileSync(join(ROOT, file), text);
-  console.log(`${file}: ${value}`);
+  texts.set(file, old.replace(where, (_, before) => before + value));
 }
+if (!check) for (const [file, text] of texts) writeFileSync(join(ROOT, file), text);
+for (const [file, , value] of PLACES) console.log(`${file}: ${value}`);

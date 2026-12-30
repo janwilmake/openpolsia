@@ -17,7 +17,8 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { resetCompanyRegions } from "../src/platform/company-region";
-import { OUTSIDE_EU_HINT, OUTSIDE_EU_RULE, OUTSIDE_EU_SWITCH, forgetOutsideEu, isOutsideEuRefusal, outsideEuRefusal, outsideEuState } from "../src/platform/outside-eu";
+import { forgetOutsideEu, isOutsideEuRefusal, outsideEuRefusal, outsideEuState } from "../src/platform/outside-eu";
+import { OUTSIDE_EU_HINT, OUTSIDE_EU_RULE, OUTSIDE_EU_SWITCH } from "../src/platform/dpa-waits-yes";
 import { aiKeyName, handleOutsideEuSwitch, outsideEuOldAddress, outsideEuStops, phoneStillOff, setOutsideEuBlock } from "../src/platform/outside-eu-switch";
 import { saveSecret } from "../src/platform/secrets";
 import { forOutsideEu, passkeyFirst, stepupNext, verifyHref } from "../src/platform/stepup";
@@ -182,10 +183,10 @@ await test("other companies: no change, their switch is never read, and they can
   assert.equal(q(`SELECT outside_eu_blocked_at AS at FROM "company" WHERE id = 'cus'`)[0].at, null);
 });
 
-await test("before migration 0218: not blocked, and the block can't be stored (said, not swallowed)", async () => {
+await test("before migration 0218: as it was, off without the owner's yes, and the block can't be stored (said, not swallowed)", async () => {
   const OLD = d1(database("0218"));
   fresh();
-  assert.equal(await outsideEuRefusal(OLD, "ceu", "ai"), null);
+  assert.match((await outsideEuRefusal(OLD, "ceu", "ai"))!, /waits for its owner's yes/);
   const out = await setOutsideEuBlock(OLD, "ceu", true, by);
   assert.ok("error" in out && /isn't available yet/.test(out.error));
   fresh();
@@ -479,7 +480,7 @@ await test("before it is turned on, the owner reads what stops in this company, 
 
 await test("own keys: the card and /security say they aren't blocked; an app that lists an AI maker's key is never said to stop", () => {
   assert.match(OUTSIDE_EU_HINT, /Services your apps use through your own keys aren't blocked\.$/);
-  assert.match(OUTSIDE_EU_RULE, /through the company's own keys aren't blocked\.$/);
+  assert.match(read("public/security.html"), /Services its apps use through the company's own keys aren't blocked\./);
   const { card } = cardOf("owner", { blocked: false, stops: { numbers: [], ai: ["chat", "helper"], meet: [], own: ["chat"] } });
   assert.match(card, /<b>helper<\/b>: the AI in this app stops answering\./);
   assert.match(card, /<b>chat<\/b>: our AI models stop\. What this app does with your own key goes on\./);
@@ -542,7 +543,7 @@ await test("a phone still paused by the rule before the block: the owner's card 
   } finally {
     main.exec(`DELETE FROM phone_account WHERE company_id = 'ceu'`);
   }
-  assert.match(read("src/worker.ts"), /s\.blocked\) return \{ blocked: s\.blocked \};[\s\S]{0,250}phoneStillOff\(env, company\.id\)/);
+  assert.match(read("src/worker.ts"), /s\.blocked\) return \{ blocked: s\.blocked, waits: s\.waits \};[\s\S]{0,250}phoneStillOff\(env, company\.id\)/);
 });
 
 await test("a setting that can't be read is said on the card, with no switch to press, for the owner and the team", () => {
@@ -564,7 +565,7 @@ await test("the block reaches the company's object at once: its copy of the swit
   main.prepare(`UPDATE "company" SET outside_eu_blocked_at = ?, outside_eu_blocked_by = 'u1' WHERE id = 'ceu'`).run(new Date().toISOString());
   assert.equal((await outsideEuState(DB, "ceu")).blocked, false, "still its own copy");
   const handler = read("src/platform/company-do.ts").match(/url\.pathname === "\/phone\/changed"[\s\S]{0,600}?return Response\.json\(\{ ok: true \}\);/)?.[0] ?? "";
-  assert.match(handler, /forgetSwitch\(\);\s*forgetOutsideEu\(\);\s*this\.apps\.phoneChanged\(\);/);
+  assert.match(handler, /forgetSwitch\(\);\s*forgetOutsideEu\(\);\s*forgetDpaWaits\(\);\s*this\.apps\.phoneChanged\(\);/);
   forgetOutsideEu();
   assert.equal((await outsideEuState(DB, "ceu")).blocked, true);
   await block(false);
@@ -652,7 +653,121 @@ await test("the texts: /security, /for/teams and research say it; the skill too"
   assert.match(read("public/security.html"), /Cloudflare Artifacts: in the EU for EU companies \(older ones once moved, below\)/);
   assert.match(read("skills/compliance-pack/SKILL.md"), /an EU company's Git repos are stored there too, older ones once they have been moved/);
   assert.match(read("src/platform/pages/for-teams.ts"), /AI models and phone may process or keep data outside the EU; the owner can block them/);
-  assert.match(read("skills/compliance-pack/SKILL.md"), /AI models and phone may process or keep data outside the EU, unless its owner blocks them/);
+  assert.match(read("skills/compliance-pack/SKILL.md"), /AI models and phone may process or keep data outside the EU, unless its owner blocks them, or hasn't allowed them yet in an older one/);
+  // Companies from before: the same in both, with the release's day (set-legal-date.mjs)
+  for (const f of ["dpa", "security"]) assert.match(read(`public/${f}.html`).replace(/\s+/g, " "), /They work unless the owner blocks them on the company's page\. In an EU company that existed before \d+ \w+ \d{4} and whose owner hadn't allowed them by then, they work only after the owner's yes\. Services/);
+});
+
+// ---------- Companies from before: they wait for the owner's yes (migration 0223) ----------
+
+/** The database right before 0223, with what `fill` puts in it, then 0223 */
+function through(fill: (db: DatabaseSync) => void) {
+  const db = database("0223");
+  fill(db);
+  db.exec(read("migrations/0223_owner_yes.sql"));
+  return db;
+}
+const say = (db: DatabaseSync) => {
+  const refusal = (id: string) => (fresh(), outsideEuRefusal(d1(db), id, "ai"));
+  return { refusal, row: (id: string) => ({ ...(db.prepare(`SELECT * FROM "company" WHERE id = ?`).get(id) as any) }) };
+};
+
+await test("0223: an EU company without a yes waits, one with a yes or outside the EU works, one made later works; also through the trash; who joined earlier is marked, not mailed", async () => {
+  const db = through((x) => {
+    withOld(x, "yes", "u4", { yes: true });
+    withOld(x, "never", "u4");
+    withOld(x, "us", "u4", { region: null });
+    withOld(x, "binned", "u4", { trash: true });
+    x.prepare(`UPDATE "company" SET customer_data_at = ? WHERE id = 'yes'`).run(at);
+    x.prepare(`INSERT INTO claude_org_person (trust_id, user_id, company_id, joined, first_at, last_at) VALUES ('t', 'u2', 'ceu', 1, ?, ?), ('t', 'u3', 'ceu', 0, ?, ?)`).run(at, at, at, at);
+  });
+  withOld(db, "later", "u4");
+  const { refusal, row } = say(db);
+  assert.match((await refusal("never"))!, /^Not done: never is an EU company, and AI models[^.]* outside the EU, so this waits for its owner's yes\. .*one click.*\/dashboard\/never#outside-eu$/);
+  assert.doesNotMatch((await refusal("never"))!, /block/);
+  assert.ok(isOutsideEuRefusal((await refusal("never"))!));
+  for (const id of ["yes", "us", "later"]) assert.equal(await refusal(id), null, id);
+  assert.ok(JSON.parse((db.prepare(`SELECT company FROM company_trash WHERE company_id = 'binned'`).get() as any).company).outside_eu_waits_at);
+  assert.ok(row("yes").dpa_waits_at && !row("never").dpa_waits_at);
+  assert.deepEqual((db.prepare(`SELECT told_at FROM claude_org_person ORDER BY user_id`).all() as any[]).map((r) => r.told_at), ["before", null]);
+  // A yes given in the version before, between the migration and the release, counts
+  db.prepare(`UPDATE "company" SET outside_eu_at = ?, outside_eu_by = 'u4' WHERE id = 'never'`).run(at);
+  assert.equal(await refusal("never"), null);
+  // A state that can't be read: try again, never a guess
+  fresh();
+  assert.doesNotMatch((await outsideEuRefusal(d1(db, { fail: /outside_eu/ }), "later", "ai")) ?? "null", /^null$|owner's yes/);
+  fresh();
+});
+
+await test("the owner's yes: one click without a passkey, only the owner; stored so that the version before keeps it; the activity; blocking after it needs the passkey again to lift", async () => {
+  const wait = () => main.prepare(`UPDATE "company" SET outside_eu_waits_at = ?, outside_eu_at = NULL, outside_eu_by = NULL WHERE id = 'ceu'`).run(at);
+  wait();
+  fresh();
+  const post = async (user: string | null, body: unknown) => {
+    const url = new URL("https://openpolsia.com/api/company/ceu/outside-eu");
+    const auth = { api: { getSession: async () => (user ? { user: { id: user, email: `${user}@example.com` } } : null) } } as any;
+    const changed: string[] = [];
+    const e = { ...env, DB, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ fetch: async (r: Request) => (changed.push(new URL(r.url).pathname), new Response("{}")) }) } } as any;
+    const r = (await handleOutsideEuSwitch(new Request(url, { method: "POST", headers: { origin: url.origin, "content-type": "application/json" }, body: JSON.stringify(body) }), e, url, auth, { waitUntil: (p: Promise<unknown>) => void waits.push(p) } as any))!;
+    return { status: r.status, body: (await r.json()) as any };
+  };
+  try {
+    for (const u of ["u2", "u3"]) assert.equal((await post(u, { block: false })).status, 403, u);
+    assert.equal((await post(null, { block: false })).status, 401);
+    fresh();
+    assert.equal((await outsideEuState(DB, "ceu")).waits, true);
+    const yes = await post("u1", { block: false });
+    assert.deepEqual([yes.status, yes.body.ok, yes.body.blocked], [200, true, false]);
+    const r = q(`SELECT outside_eu_at AS at, outside_eu_by AS by, outside_eu_waits_at AS waits FROM "company" WHERE id = 'ceu'`)[0];
+    assert.ok(r.at && r.by === "u1" && r.waits === null);
+    assert.deepEqual(activity().at(-1), { action: "company.blockOutsideEu", detail: "allowed", actor: "u1", via: "page" });
+    // Now a choice: lifting a block takes the passkey, and leaves no wait behind
+    await block(true);
+    assert.equal((await post("u1", { block: false })).body.verify !== undefined, true);
+    wait();
+    main.prepare(`UPDATE "company" SET outside_eu_blocked_at = ? WHERE id = 'ceu'`).run(at);
+    fresh();
+    const both = await outsideEuState(DB, "ceu");
+    assert.deepEqual([both.blocked, both.waits], [true, false], "their own no goes before the wait");
+    assert.equal((await post("u1", { block: false })).body.ok, undefined, "no yes past a block");
+    await block(false);
+    assert.equal((await outsideEuState(DB, "ceu")).blocked, false);
+  } finally {
+    main.exec(`UPDATE "company" SET outside_eu_waits_at = NULL, outside_eu_at = NULL, outside_eu_by = NULL, outside_eu_blocked_at = NULL WHERE id = 'ceu'`);
+    fresh();
+  }
+});
+
+await test("the card while it waits: the owner has the button, the others read that it waits; no switch", () => {
+  const owner = cardOf("owner", { blocked: true, waits: true }).card;
+  assert.ok(owner.includes("Turn on AI and phone") && owner.includes("Off until the owner says yes") && !owner.includes("<input"));
+  const member = cardOf("member", { blocked: true, waits: true }).card;
+  assert.ok(!member.includes("<button") && member.includes("Only the owner changes this."));
+});
+
+await test("the founder's own companies: on at once, but not one they turned off; nobody else's; the counts before and after", () => {
+  const own = (f: string) => read(`scripts/${f}.sql`).replaceAll(":own_user_id", "'u1'").replaceAll(":released_at", "'2099-01-01T00:00:00.000Z'");
+  let before: any[] = [];
+  const db = through((x) => {
+    withOld(x, "mine", "u1");
+    withOld(x, "mineoff", "u1", { log: ["on", "off"] });
+    withOld(x, "minebin", "u1", { trash: true });
+    withOld(x, "theirs", "u4");
+    x.prepare(`UPDATE "company" SET customer_data_at = ? WHERE id = 'theirs'`).run(at);
+    before = x.prepare(own("owner-yes-before")).all() as any[];
+  });
+  assert.deepEqual(before.map((r) => [r.owner, r.eu_no_yes, r.switch_on, r.joined_through_claude]), [["other", 1, 1, 0], ["own", 4, 0, 0]]);
+  db.exec(read("scripts/eu-block-carry-over.sql"));
+  for (let i = 0; i < 2; i++) db.exec(own("eu-own-companies-on"));
+  const check = () => (db.prepare(own("owner-yes-check")).all() as any[]).map((r) => [r.owner, r.eu, r.eu_yes, r.eu_blocked, r.eu_waits, r.eu_missed, r.dpa_waits, r.dpa_missed]);
+  assert.deepEqual(check(), [["other", 1, 0, 0, 1, 0, 1, 0], ["own", 4, 3, 1, 0, 0, 0, 0]]);
+  assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM company_audit WHERE detail = 'allowed'`).get() as any).n, 2, "once each");
+  // Made by the version before, after the migration
+  withOld(db, "gap", "u4");
+  db.prepare(`UPDATE "company" SET customer_data_at = ? WHERE id = 'gap'`).run(at);
+  assert.deepEqual(check()[0], ["other", 2, 0, 0, 1, 1, 1, 1]);
+  db.exec(own("owner-yes-missed"));
+  assert.deepEqual(check()[0], ["other", 2, 0, 0, 2, 0, 2, 0]);
 });
 
 await test("no copy of the old rule is left (allowed only after a yes), nor of its page and code", () => {
@@ -665,7 +780,9 @@ await test("no copy of the old rule is left (allowed only after a yes), nor of i
     /outside-eu-page|setOutsideEu\b|handleOutsideEu\b|OUTSIDE_EU_LEAVES|outsideEuRow|outside_eu_(at|by)\b/
   ];
   // Where the old one may be named: the history, the count of it, this check
-  const history = new Set(["migrations/0197_company_outside_eu.sql", "migrations/0218_outside_eu_block.sql", "scripts/eu-block-count.sql", "scripts/eu-block-carry-over.sql", "scripts/outside-eu-test.ts"]);
+  const history = new Set(["migrations/0197_company_outside_eu.sql", "migrations/0218_outside_eu_block.sql", "scripts/eu-block-count.sql", "scripts/eu-block-carry-over.sql", "scripts/outside-eu-test.ts",
+    // ... and the wait for a yes in companies from before (migration 0223)
+    "migrations/0223_owner_yes.sql", "scripts/eu-own-companies-on.sql", "scripts/owner-yes-check.sql", "scripts/owner-yes-before.sql", "scripts/owner-yes-missed.sql", "src/platform/outside-eu.ts", "src/platform/outside-eu-switch.ts"]);
   const files: string[] = [];
   const walk = (dir: string) => {
     for (const e of readdirSync(join(ROOT, dir), { withFileTypes: true })) {
@@ -677,8 +794,11 @@ await test("no copy of the old rule is left (allowed only after a yes), nor of i
   };
   for (const dir of ["src", "public", "skills", "scripts", "research", "docs", "migrations"]) walk(dir);
   assert.ok(files.length > 500);
-  // (the block's own UPDATE clears the old columns: a rollback)
-  const text = (f: string) => (f === "src/platform/outside-eu-switch.ts" ? read(f).replace(/, outside_eu_at = NULL, outside_eu_by = NULL WHERE|\(0197, outside_eu_at\)/g, "") : read(f));
+  // (the sentence about companies from before on the two pages, and the captions of who waits)
+  const text = (f: string) =>
+    read(f)
+      .replace(/whose owner\s+hadn't allowed them by then, they work only after the owner's\s+yes/g, "")
+      .replace("OR (c.outside_eu_waits_at IS NOT NULL AND c.outside_eu_at IS NULL)", "");
   const left = files.filter((f) => !history.has(f)).flatMap((f) => text(f).split("\n").flatMap((line, i) => (OLD.some((re) => re.test(line)) ? [`${f}:${i + 1}: ${line.trim().slice(0, 200)}`] : [])));
   assert.deepEqual(left, []);
   // The check finds the old ones

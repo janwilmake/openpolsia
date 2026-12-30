@@ -84,7 +84,7 @@
 // app and environment) and is one line in appLogs; each email Resend sends
 // is billed ($1 per 1,000, usage.ts "emails").
 
-import { requireDpa } from "../../platform/subprocessors";
+import { requireResend } from "../../platform/dpa-waits";
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import type { AppEnv, Tier } from "../hosting/app-serve";
@@ -1490,7 +1490,7 @@ export class CompanyAppMail {
     // link (signInLinkMail, exactly its text, its next set to "/") still
     // goes out: else a customer without Google or Microsoft can't sign in
     {
-      const noDpa = await requireDpa(this.h.env.DB, await this.h.companyId(), "resend");
+      const noDpa = await requireResend(this.h.env.DB, await this.h.companyId());
       if (noDpa) {
         const link = await signInLinkMail(email, await this.signInCheck(app, env));
         if (!link) return refuse(fail(403, "restricted_api_key", noDpa));
