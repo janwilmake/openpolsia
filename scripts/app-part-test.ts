@@ -140,7 +140,10 @@ import { build, type Metafile } from "esbuild";
 // 1395: that block kept on a background move (outside-eu.ts blockLeft, also used by
 // app-move-job.ts) and an older pause kept on a phone (phone.ts
 // pausedByOldRule), 28 Dec 2026; measured, 1 KB
-const MAX_FIRST_KB = 1395;
+// 1396: the poll asks a company's object which people on X it knows by name, so
+// the founder doesn't pay for one twice (30 Dec 2026, company-do.ts
+// socialXNames; the look itself, x-known.ts, is behind late()); 0.2 KB
+const MAX_FIRST_KB = 1396;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 // 381: App Provenance's second review (21 Dec 2026): the app's Link parsed
