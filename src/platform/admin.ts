@@ -23,6 +23,7 @@ import { cappedText } from "./capped-body";
 import { forgetAudit, recordAudit } from "./audit";
 import { reconcileFilesPages } from "../capabilities/files/files-cron";
 import { forgetMeet } from "../capabilities/meet/meet-events";
+import { deleteOldCopiesOf, companyFacts, euReposReport, checkOf, transferNextOf } from "../capabilities/git/repo-eu";
 import { handleAdsAdmin } from "../capabilities/ads/ads-admin";
 import { handleDomainsAdmin } from "../capabilities/domains/domain-admin";
 import { handleAppUserDomainsAdmin } from "../capabilities/domains/app-user-domains";
@@ -747,6 +748,43 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const res = json({ company, ...(await reconcileFilesPages(env, company, { after: typeof b?.after === "string" ? b.after : null, pages })) });
     const row = await env.DB.prepare(`SELECT id, brand FROM "company" WHERE id = ?`).bind(company).first<{ id: string; brand: string | null }>().catch(() => null);
     if (row) await companyAdminAudit(env, actor, row, request, "its file index checked against storage and fixed");
+    return res;
+  }
+  // EU companies' Git repos still outside the EU, and what their transfer
+  // left there (repo-eu.ts; scripts/opadmin.sh repos-eu). GET: every one,
+  // reads only; ?company=<id>: that company's name, region, and how many
+  // domains, payments and other people it has (scripts/prove-eu-repos.sh).
+  // POST {company, do: "check", storage}: what a transfer would do
+  // with that repo, reads only. POST {company, do: "transfer"}:
+  // that company's next one.
+  // POST {company, do: "delete-old", copies: [...]}: those old copies for
+  // good, only on Jan's yes to that list
+  if (path === "/admin/api/repos-eu" && method === "GET") {
+    const one = url.searchParams.get("company");
+    await audit(env, actor, request, one);
+    if (!one) return json(await euReposReport(env));
+    return json((await companyFacts(env, one)) ?? { error: "Company not found" });
+  }
+  if (path === "/admin/api/repos-eu" && method === "POST") {
+    const b = jsonObject(await request.text());
+    const company = typeof b?.company === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(b.company) ? b.company : null;
+    const copies = Array.isArray(b?.copies) ? b.copies.filter((c: unknown): c is string => typeof c === "string") : [];
+    if (company && b?.do === "check" && typeof b.storage === "string") {
+      await audit(env, actor, request, company, { do: b.do, storage: b.storage });
+      return json(await checkOf(env, company, b.storage));
+    }
+    if (!company || !(b?.do === "transfer" || (b?.do === "delete-old" && copies.length))) return json({ error: 'company: an id; do: "check" with storage, "transfer", or "delete-old" with copies' }, 400);
+    await audit(env, actor, request, company, { do: b.do, ...(copies.length ? { copies } : {}) });
+    const out = b.do === "transfer" ? await transferNextOf(env, company) : await deleteOldCopiesOf(env, company, copies);
+    const res = json(out, "error" in out ? 409 : 200);
+    const row = await env.DB.prepare(`SELECT id, brand FROM "company" WHERE id = ?`).bind(company).first<{ id: string; brand: string | null }>().catch(() => null);
+    const what =
+      "done" in out
+        ? out.done.flatMap((d) => ("moved" in d ? [`its Git repo ${d.moved} moved to storage in the EU; private clone links made before stopped`] : []))
+        : "deleted" in out && out.deleted.length
+          ? [`old copies of its Git repos outside the EU deleted: ${out.deleted.length}`]
+          : [];
+    if (row && what.length) await companyAdminAudit(env, actor, row, request, what.join("; "));
     return res;
   }
   // App runtimes (runtimes/index.ts; the rules: app-runtime.ts). GET: the

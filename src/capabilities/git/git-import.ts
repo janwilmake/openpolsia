@@ -45,6 +45,8 @@ export const IMPORT_LIMITS = {
 } as const;
 
 export class ImportError extends Error {}
+/** More than one push takes (IMPORT_LIMITS) */
+export class TooLargeError extends ImportError {}
 
 export interface SourceRef {
   /** refs/heads/<branch> or refs/tags/<tag> */
@@ -103,14 +105,14 @@ const tooLarge = () =>
 
 /** Check a pack as it streams: the "PACK" header and its object count
  *  first, then its size. Errors are ImportErrors with what to do. */
-export function checkedPack(pack: ReadableStream<Uint8Array>, maxBytes: number = IMPORT_LIMITS.packBytes): ReadableStream<Uint8Array> {
+export function checkedPack(pack: ReadableStream<Uint8Array>, maxBytes: number = IMPORT_LIMITS.packBytes, maxObjects: number = IMPORT_LIMITS.objects): ReadableStream<Uint8Array> {
   let n = 0;
   let head = new Uint8Array(0);
   return pack.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, c) {
         n += chunk.byteLength;
-        if (n > maxBytes) return c.error(new ImportError(tooLarge()));
+        if (n > maxBytes) return c.error(new TooLargeError(tooLarge()));
         if (head.length < 12) {
           const h = new Uint8Array(Math.min(12, head.length + chunk.byteLength));
           h.set(head);
@@ -122,10 +124,10 @@ export function checkedPack(pack: ReadableStream<Uint8Array>, maxBytes: number =
             const version = v.getUint32(4);
             const objects = v.getUint32(8);
             if (version !== 2 && version !== 3) return c.error(new ImportError(`Unsupported pack version ${version}.`));
-            if (objects > IMPORT_LIMITS.objects) {
+            if (objects > maxObjects) {
               return c.error(
-                new ImportError(
-                  `The repository has ${objects} Git objects; one import takes at most ${IMPORT_LIMITS.objects}. Create it with createRepo and push its history in parts with repoPushLink.`
+                new TooLargeError(
+                  `The repository has ${objects} Git objects; one import takes at most ${maxObjects}. Create it with createRepo and push its history in parts with repoPushLink.`
                 )
               );
             }
@@ -188,9 +190,11 @@ export function sourceUrl(raw: string): string | { error: string } {
 
 /** The refs and pack of a public repository over smart HTTP (v1). ofsDelta:
  *  the pack may use offset deltas (the receiving server's ofs-delta
- *  capability; Artifacts has it). A redirect (a renamed GitHub repo) is
+ *  capability; Artifacts has it). every: all its refs as they are, also none
+ *  at all, not only the branches and tags an import takes. want and have:
+ *  only what these commits need that those don't. A redirect (a renamed GitHub repo) is
  *  followed once, to another public https address. */
-export async function remoteSource(base: string, opts: { fetch: typeof fetch; ofsDelta: boolean; refsOnly?: boolean }): Promise<ImportSource> {
+export async function remoteSource(base: string, opts: { fetch: typeof fetch; ofsDelta: boolean; refsOnly?: boolean; every?: boolean; want?: string[]; have?: string[]; limits?: { packBytes: number; objects: number } }): Promise<ImportSource> {
   const headers = { "User-Agent": "git/2.47.0 (firmkit-import)" };
   const signal = AbortSignal.timeout(IMPORT_LIMITS.timeoutMs);
   let res: Response;
@@ -224,23 +228,27 @@ export async function remoteSource(base: string, opts: { fetch: typeof fetch; of
   const refs: SourceRef[] = [];
   let caps = new Set<string>();
   let head: string | null = null;
-  let first = true;
+  // The flush after "# service=" isn't the list's end
+  let announced = false;
   try {
     for (;;) {
       const p = await readPkt(advert);
-      if (p === null) break;
+      if (p === null) throw new ImportError("The repository's list of branches was cut off.");
       if (p === "flush" || p === "delim") {
-        if (first) continue;
-        break;
+        if (!announced) break;
+        announced = false;
+        continue;
       }
       const line = dec.decode(p).replace(/\n$/, "");
-      if (line.startsWith("# service=")) continue;
+      if (line.startsWith("# service=")) {
+        announced = true;
+        continue;
+      }
       const [refPart, capPart] = line.split("\0");
       if (capPart !== undefined) {
         caps = new Set(capPart.trim().split(" ").filter(Boolean));
         for (const c of caps) if (c.startsWith("symref=HEAD:")) head = c.slice("symref=HEAD:".length);
       }
-      first = false;
       if (line.startsWith("ERR ")) throw new ImportError(`The repository's server refused: ${line.slice(4, 200)}`);
       if (line.startsWith("version 2")) throw new ImportError("The server only speaks Git protocol v2, which isn't supported for imports yet.");
       const m = refPart.match(/^([0-9a-f]{40}) (.+)$/);
@@ -252,15 +260,15 @@ export async function remoteSource(base: string, opts: { fetch: typeof fetch; of
       .cancel()
       .catch(() => {});
   }
-  const wanted = checkRefs(refs);
+  const wanted = opts.every ? refs.filter((r) => r.name !== "HEAD") : checkRefs(refs);
   // Only what it points at now (a move's last check): no pack
-  if (opts.refsOnly) return { refs: wanted, head, pack: new ReadableStream<Uint8Array>({ start: (c) => c.close() }) };
+  if (opts.refsOnly || !wanted.length) return { refs: wanted, head, pack: new ReadableStream<Uint8Array>({ start: (c) => c.close() }) };
 
-  // One request: every ref's object, no haves, done
-  const want = [...new Set(wanted.map((r) => r.sha))];
+  // One request: every ref's object (or `want`), `have` or none, done
+  const want = opts.want ?? [...new Set(wanted.map((r) => r.sha))];
   const band = caps.has("side-band-64k") ? "side-band-64k" : caps.has("side-band") ? "side-band" : "";
   const asked = [band, opts.ofsDelta && caps.has("ofs-delta") ? "ofs-delta" : "", caps.has("no-progress") ? "no-progress" : "", "agent=firmkit-import"].filter(Boolean);
-  const body: Uint8Array[] = [pkt(`want ${want[0]} ${asked.join(" ")}\n`), ...want.slice(1).map((s) => pkt(`want ${s}\n`)), enc.encode("0000"), pkt("done\n")];
+  const body: Uint8Array[] = [pkt(`want ${want[0]} ${asked.join(" ")}\n`), ...want.slice(1).map((s) => pkt(`want ${s}\n`)), enc.encode("0000"), ...(opts.have ?? []).map((s) => pkt(`have ${s}\n`)), pkt("done\n")];
   let packRes: Response;
   try {
     packRes = await opts.fetch(`${base}/git-upload-pack`, {
@@ -292,7 +300,7 @@ export async function remoteSource(base: string, opts: { fetch: typeof fetch; of
       .catch(() => {});
     throw e;
   }
-  return { refs: wanted, head, pack: checkedPack(band ? sideBand(r) : r.rest()) };
+  return { refs: wanted, head, pack: checkedPack(band ? sideBand(r) : r.rest(), opts.limits?.packBytes, opts.limits?.objects) };
 }
 
 /** The pack out of side-band packets (band 1); band 2 is progress, band 3
@@ -302,7 +310,8 @@ function sideBand(r: ByteReader): ReadableStream<Uint8Array> {
     async pull(c) {
       for (;;) {
         const p = await readPkt(r);
-        if (p === null || p === "flush") return c.close();
+        if (p === "flush") return c.close();
+        if (p === null) return c.error(new ImportError("The repository's answer was cut off."));
         if (p === "delim" || p.length === 0) continue;
         if (p[0] === 1) return c.enqueue(p.subarray(1));
         if (p[0] === 3) return c.error(new ImportError(`The repository's server failed: ${dec.decode(p.subarray(1)).trim().slice(0, 200)}`));

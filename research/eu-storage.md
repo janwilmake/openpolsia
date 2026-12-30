@@ -24,7 +24,7 @@ Nothing can be moved into the EU in place. Existing data has to be copied to a n
 | App R2, files, images | one R2 bucket, `FILES` | yes, a second bucket |
 | Documents, mail, newsletter subscribers, secrets, app code, logs, activity, the list of objects | the company's `CompanyDO` (reached directly in about 55 places) | yes |
 | Accounts, meetings and who joined, domains, billing | the platform's D1 | only as one new database for everyone |
-| Git repos | Cloudflare Artifacts | no pin found |
+| Git repos | Cloudflare Artifacts | a namespace's `jurisdiction: "eu"`, since 13 Aug 2026 ("no pin found" here before was wrong): eu-region.md, "Git repos" |
 | Mail, phone, frontier AI | Resend, Twilio, the model makers | no, US |
 
 So pinning only an app's database would be a half-truth: its logs, secrets and mail stay in `CompanyDO`, its files in `FILES`.

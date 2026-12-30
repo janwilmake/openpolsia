@@ -10,6 +10,7 @@
 // outside agent (MCP) deployed `blog` to preview", chat-note.ts), for
 // OpenPolsia support. A note never holds a secret's value or a Stripe
 // request's body.
+import type { RepoStorage } from "../capabilities/git/repo-store";
 import type { EditionId } from "./editions";
 import { DOMAIN_VIEW_TOOLS, domainViewMeta } from "./domain-app";
 import { bashSummary } from "./tools/bash";
@@ -100,7 +101,7 @@ export interface McpDeps {
   db: D1Database;
   env?: Env;
   apps?: CompanyApps;
-  artifacts?: Artifacts;
+  artifacts?: RepoStorage;
   companyId: string;
   companySlug: string;
   companyName: string;
