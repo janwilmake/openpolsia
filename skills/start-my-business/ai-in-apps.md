@@ -14,7 +14,7 @@ Every model in Cloudflare's catalog: its own (@cf/...) and, through its AI Gatew
 - Search (embeddings): @cf/baai/bge-base-en-v1.5 (English), @cf/baai/bge-m3 (many languages).
 - Speech to text: @cf/openai/whisper-large-v3-turbo (cheap), @cf/deepgram/nova-3 (tells speakers apart).
 
-A model's inputs are on its page in Cloudflare's catalog. A model we can't bill is refused with "No price known": take another. Text models stream, call tools (below) and answer out.response. max_tokens: 2,048 by default, at most 4,096 on Cloudflare's own models.
+A model's inputs are on its page in Cloudflare's catalog (other makers don't get user, metadata or store). A model we can't bill is refused with "No price known": take another. Text models stream, call tools (below) and answer out.response. max_tokens: 2,048 by default, at most 4,096 on Cloudflare's own models.
 
 ```js
 export default {
@@ -96,8 +96,6 @@ await env.FILES.put("og/home.jpg", out.image, { contentType: out.contentType });
 const photo = await env.AI.run("openai/gpt-image-2", { prompt: "A white ceramic mug with a blue logo on a light grey table, studio photo" });
 return new Response(photo.image, { headers: { "content-type": photo.contentType } });
 ```
-
-Another maker's image, video and speech models don't get user, metadata, store, service_tier, safety_identifier or the prompt_cache_... fields: we leave them out, as for text, without an error.
 
 An image costs a few cents and takes 5 to 30 seconds: make it once and keep it. No pictures of real people or other brands' logos.
 
