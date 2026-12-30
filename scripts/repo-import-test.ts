@@ -1765,6 +1765,7 @@ await test("the check: from the namespace's own names; repos in use, in the tras
   names.length = 0;
   inEu.push(c.id, gone.id, `${c.companyId}--left`, "left--shop");
   const eu = await euReposReport(env, state);
+  assert.equal(eu.asked, 2);
   assert.deepEqual([eu.ready, eu.strayInEu], [true, ["eu:left--shop", `eu:${c.companyId}--left`]]);
 });
 
@@ -2185,7 +2186,7 @@ await test("a repo that is too much for one call: each reads or counts one pack,
       const r = await toEu(c.ctx);
       assert.ok(r && !("failed" in r) && !("waits" in r), JSON.stringify(r));
       if ("moved" in r) {
-        assert.ok(packs <= 1, `the last call read ${packs}`);
+        assert.ok(packs <= 3, `the last call read ${packs}: one, and the start of both wholes`);
         assert.equal(r.pushes, check.pushes);
         assert.equal(r.objects, check.objects);
         break;
@@ -2267,6 +2268,78 @@ await test("between two calls: a change to the repo starts it again and goes alo
     assert.ok(EU.repos.has(e.id));
     assert.ok(!isErr(await deleteRepo(e.ctx, "shop", "shop")));
     assert.ok(!EU.repos.has(e.id) && !ART.repos.has(e.id));
+    // The company's delete too, and what it noted
+    const f = await euCompanyFromBefore();
+    await until(f.ctx, (far) => /^copied/.test(far));
+    await deleteAllRepos(f.sql, f.ctx.artifacts, undefined, f.companyId);
+    assert.ok(!EU.repos.has(f.id) && !ART.repos.has(f.id));
+    assert.equal([...f.sql.exec("SELECT 1 FROM sqlite_master WHERE name IN ('repo_transfer', 'repo_stray', 'repo_old_copy')")].length, 0);
+  });
+});
+
+await test("an object the server leaves out of the packs asked with `have`, so out of both sides: seen in the number of the whole, not moved; the old copy isn't deleted on such an answer either", async () => {
+  await oneStepACall(async () => {
+    PUSH_LIMITS.objects = 7;
+    const real = globalThis.fetch;
+    let hidden = "";
+    /** Git's answer made by hand: without `hidden` when asked with `have`, and with what isn't there left out */
+    const leavesOut = (async (input: any, init: any) => {
+      const m = String(input?.url ?? input).match(/git\/(eu-)?ns\/([^/]+)\.git\/git-upload-pack$/);
+      if (!m) return real(input, init);
+      const body = Buffer.from(await new Response(init.body).arrayBuffer()).toString();
+      const ids = (word: string) => [...body.matchAll(new RegExp(`${word} ([0-9a-f]{40})`, "g"))].map((x) => x[1]);
+      const have = ids("have");
+      const dir = (m[1] ? EU : ART).repos.get(m[2])!.dir;
+      const list = out(dir, ["rev-list", "--objects", "--no-object-names", "--missing=allow-any", ...ids("want"), "--not", ...have]).split("\n").filter((h) => h && !(have.length && h === hidden));
+      const there = list.filter((h) => spawnSync("git", ["cat-file", "-e", h], { cwd: dir, env: GIT_ENV }).status === 0);
+      const pack = git(dir, ["pack-objects", "--stdout", "-q"], Buffer.from(there.join("\n") + "\n"));
+      const pkt = (b: Buffer) => Buffer.concat([Buffer.from((b.length + 4).toString(16).padStart(4, "0")), b]);
+      const parts = [pkt(Buffer.from("NAK\n"))];
+      for (let i = 0; i < pack.length; i += 60_000) parts.push(pkt(Buffer.concat([Buffer.from([1]), pack.subarray(i, i + 60_000)])));
+      return new Response(Buffer.concat([...parts, Buffer.from("0000")]), { headers: { "Content-Type": "application/x-git-upload-pack-result" } });
+    }) as typeof fetch;
+    /** The copy without that object, as if it never came */
+    const lose = (dir: string) => {
+      const keep = out(dir, ["rev-list", "--all", "--objects", "--no-object-names"]).split("\n").filter((h) => h !== hidden);
+      const pack = git(dir, ["pack-objects", "--stdout", "-q"], Buffer.from(keep.join("\n") + "\n"));
+      rmSync(join(dir, "objects"), { recursive: true, force: true });
+      mkdirSync(join(dir, "objects/pack"), { recursive: true });
+      git(dir, ["unpack-objects", "-q"], pack);
+    };
+    const c = await euCompanyFromBefore();
+    const row = JSON.stringify(rowOf(c.sql, "shop"));
+    hidden = out(c.old.dir, ["rev-parse", "feature:feature-2.txt"]);
+    try {
+      // Sent whole by the real server, so what it takes isn't in doubt
+      await until(c.ctx, (far) => /^copied; compared 0/.test(far));
+      lose(EU.repos.get(c.id)!.dir);
+      const p = progressOf(c.sql)[0];
+      c.sql.exec("DELETE FROM repo_transfer");
+      globalThis.fetch = leavesOut;
+      const check = async () => {
+        let k = await checkToEu(c.ctx, c.id);
+        while (k && "goesOn" in k) k = await checkToEu(c.ctx, c.id);
+        return k;
+      };
+      assert.ok("repo" in (await check())!);
+      const q = progressOf(c.sql)[0];
+      c.sql.exec("UPDATE repo_transfer SET data = ?", JSON.stringify({ ...q, remote: p.remote }));
+      const { r, said } = await until(c.ctx);
+      assert.ok(said.length, "its packs are the same on both sides");
+      assert.ok(r && "failed" in r && /doesn't match the original: \d+ objects in all, not \d+/.test(r.why), JSON.stringify(r));
+      assert.equal(JSON.stringify(rowOf(c.sql, "shop")), row);
+      assert.ok(!EU.repos.has(c.id) && ART.repos.has(c.id));
+      // With a server that answers right it moves; then the old copy stays while an answer leaves something out
+      globalThis.fetch = real;
+      const ok = await until(c.ctx);
+      assert.ok(ok.r && "moved" in ok.r, JSON.stringify(ok.r));
+      globalThis.fetch = leavesOut;
+      let d = await deleteOldCopies(c.ctx, [c.id], Date.now() + 8 * 86400_000);
+      for (let n = 0; n < 100 && /goes on/.test(d.kept[0]?.why ?? ""); n++) d = await deleteOldCopies(c.ctx, [c.id], Date.now() + 8 * 86400_000);
+      assert.ok(d.kept.length === 1 && /not all of the EU one could be read/.test(d.kept[0].why) && ART.repos.has(c.id), JSON.stringify(d));
+    } finally {
+      globalThis.fetch = real;
+    }
   });
 });
 
@@ -2328,6 +2401,24 @@ await test("a repo that fails each time doesn't keep the company's others from g
     onGit = null;
     const { r } = await until(c.ctx);
     assert.ok(r && "moved" in r && r.moved === "shop", JSON.stringify(r));
+
+    // Two that fail each time, and a good one: it moves, and opadmin.sh's stop at a second failure comes after it
+    const d = await euCompanyFromBefore();
+    for (const name of ["ant", "zoo"]) assert.ok(!isErr(await importRepo(d.before, { name, url: "https://git.example.com/acme/shop" })));
+    onGit = (ns, name, path) => ns === "eu-ns" && name !== `${d.companyId}--zoo` && path.startsWith("git-receive-pack") && (refuseReceive = true);
+    const seen: string[] = [];
+    let calls = 0;
+    for (let twice = false; !twice; calls++) {
+      assert.ok(calls < 100, "it never ends: " + seen);
+      const t = await transferToEu(d.ctx).finally(() => (refuseReceive = false));
+      for (const x of t.done) {
+        const what = "moved" in x ? `moved ${x.moved}` : "failed" in x ? `failed ${x.failed}` : "";
+        twice ||= what.startsWith("failed") && seen.includes(what);
+        if (what) seen.push(what);
+      }
+    }
+    assert.ok(seen.includes("moved zoo") && seen.includes("failed ant") && seen.includes("failed shop"), seen.join());
+    assert.ok(seen.indexOf("moved zoo") < seen.length - 1);
   });
 });
 

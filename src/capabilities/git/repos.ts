@@ -1086,15 +1086,15 @@ interface Progress {
   same: number;
   /** Why it can't go, as it is now: not read again */
   cant?: string;
+  /** A try failed: after the company's others, until it has moved */
+  failed?: boolean;
 }
 const PROGRESS_SQL = "CREATE TABLE IF NOT EXISTS repo_transfer (artifact_name TEXT PRIMARY KEY, data TEXT NOT NULL)";
 const NEW_PROGRESS: Progress = { at: "", parts: [], whole: false, sizes: [], over: [], was: [], remote: null, same: 0 };
-/** Instead of its refs: the last try failed, so it starts again, after the company's others */
-const FAILED = "failed";
 const failedBefore = (sql: any): Set<string> => {
   sql.exec(PROGRESS_SQL);
   const rows = [...sql.exec("SELECT artifact_name, data FROM repo_transfer")] as { artifact_name: string; data: string }[];
-  return new Set(rows.filter((r) => ((p: Progress) => p.at === FAILED || p.cant)(JSON.parse(r.data))).map((r) => r.artifact_name));
+  return new Set(rows.filter((r) => ((p: Progress) => p.failed || p.cant)(JSON.parse(r.data))).map((r) => r.artifact_name));
 };
 const progressSaved = (sql: any, artifactName: string, p: Progress) => void sql.exec("INSERT OR REPLACE INTO repo_transfer (artifact_name, data) VALUES (?, ?)", artifactName, JSON.stringify(p));
 const progressGone = (sql: any, artifactName: string) => {
@@ -1108,6 +1108,26 @@ const tipsOf = (refs: Record<string, string>) => [...new Set(Object.values(refs)
 const packAt = async (at: Read, refs: Record<string, string>, parts: string[], i: number, limits: typeof PUSH_LIMITS | typeof WHOLE_LIMITS = PUSH_LIMITS) =>
   (await cloneSource(at, { want: i < parts.length ? [parts[i]] : tipsOf(refs), have: parts.slice(0, i), limits })).pack;
 
+/** How many objects the whole repo has by its server: asked without `have`,
+ *  so it leaves nothing out as "you have that", and only the start of the
+ *  pack is read. Not the packs' sum: two of them may bring the same object. */
+async function wholeCount(at: Read): Promise<number> {
+  const src = await cloneSource(at, { limits: WHOLE_LIMITS });
+  const pack = src.pack.getReader();
+  try {
+    const head = new Uint8Array(12);
+    for (let n = 0; n < 12; ) {
+      const { value, done } = await pack.read();
+      if (done) throw new ImportError("The pack was cut off.");
+      head.set(value.subarray(0, 12 - n), n);
+      n += value.byteLength;
+    }
+    return new DataView(head.buffer).getUint32(8);
+  } finally {
+    await pack.cancel().catch(() => {});
+  }
+}
+
 /** A repo as it is: every ref, the default branch, in which packs it goes,
  *  and all objects in them, each pack read to its end (countPack). Reads
  *  only. NotYet: this call did its part. */
@@ -1118,7 +1138,7 @@ async function readOriginal(ctx: RepoCtx, artifactName: string, at: Read, room: 
   ctx.sql.exec(PROGRESS_SQL);
   const row = [...ctx.sql.exec("SELECT data FROM repo_transfer WHERE artifact_name = ?", artifactName)][0] as { data: string } | undefined;
   let p: Progress | null = row ? JSON.parse(row.data) : null;
-  if (p?.at !== stamp) p = { ...structuredClone(NEW_PROGRESS), at: stamp, whole: !Object.keys(refs).length };
+  if (p?.at !== stamp) p = { ...structuredClone(NEW_PROGRESS), at: stamp, whole: !Object.keys(refs).length, failed: p?.failed };
   const now = p;
   if (now.cant) throw new TooLargeError(now.cant);
   const tooLarge = () => new TooLargeError(`It is over ${WHOLE_LIMITS.packBytes / 1048576} MB or ${WHOLE_LIMITS.objects} objects, more than a transfer to the EU takes. It stays where it is and works as before.`);
@@ -1166,7 +1186,7 @@ async function readOriginal(ctx: RepoCtx, artifactName: string, at: Read, room: 
   } catch (e) {
     if (e instanceof TooLargeError) now.cant = e.message;
     if (e instanceof NotYet || now.cant) progressSaved(ctx.sql, artifactName, now);
-    else progressGone(ctx.sql, artifactName);
+    else progressSaved(ctx.sql, artifactName, { ...NEW_PROGRESS, failed: now.failed });
     throw e;
   }
 }
@@ -1343,8 +1363,11 @@ async function repoToEu(ctx: RepoCtx, r: OutsideRepo, fetcher: typeof fetch, roo
           p.same++;
           progressSaved(ctx.sql, old, p);
         }
+        // Both were asked for the same packs, so an object their server left out would be missing twice
+        const [had, has] = p.was.length ? [await wholeCount(from), await wholeCount(copy)] : [0, 0];
         const last = await cloneSource(from, { refsOnly: true });
         if (!sameRefs(refs, refsOf(last)) || head !== last.head) throw new ImportError("It changed during the copy.");
+        if (had !== has) throw new ImportError(`The copy doesn't match the original: ${has} objects in all, not ${had}.`);
         ctx.sql.exec(OLD_COPY_SQL);
 
         // The switch (no await between): into the trash or out of it meanwhile? Then not now
@@ -1367,7 +1390,7 @@ async function repoToEu(ctx: RepoCtx, r: OutsideRepo, fetcher: typeof fetch, roo
         made = false;
         return { goesOn: r.name, far: howFar(ctx.sql, old) };
       }
-      if (!(e instanceof TooLargeError)) progressSaved(ctx.sql, old, { ...NEW_PROGRESS, at: FAILED });
+      if (!(e instanceof TooLargeError)) progressSaved(ctx.sql, old, { ...NEW_PROGRESS, failed: true });
       // (also the copy an earlier call left)
       made = true;
       return { failed: r.name, why: e instanceof ImportError ? e.message : errText(e) };
@@ -1434,6 +1457,8 @@ async function oldCopyNeeded(ctx: RepoCtx, o: OldCopy, eu: string, fetcher: type
     if (refsHash(was) !== o.refs) return "it changed after the transfer";
     // (a large one in several calls: NotYet says so)
     const is = await readOriginal(ctx, eu, await at(eu), callRoom());
+    // (its packs together have each object at least once)
+    if (is.p.was.length && sum(is.p.was) < (await wholeCount(await at(eu)))) return "not all of the EU one could be read";
     progressGone(ctx.sql, eu);
     return withRepo(store, eu, async (repo) => {
       // Work went on in the EU: what each branch and tag was then is still there
@@ -3582,6 +3607,7 @@ export async function deleteAllRepos(sql: any, artifacts?: RepoStorage, db?: D1D
   sql.exec("DELETE FROM repo_proxy_token");
   sql.exec("DROP TABLE IF EXISTS repo_old_copy");
   sql.exec("DROP TABLE IF EXISTS repo_stray");
+  sql.exec("DROP TABLE IF EXISTS repo_transfer");
 }
 
 // ---------- For the AI ----------

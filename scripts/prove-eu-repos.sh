@@ -33,8 +33,8 @@
 #   Then how each call ended and what it took of its CPU time (large is near
 #   the limits in repos.ts, of the content that takes the most, and goes in
 #   several calls), and per repo: done, failed or not tried. Can run again:
-#   only what is left moves. Without the delete by hand a-delete just moves;
-#   after then says that this isn't proven live.
+#   only what is left moves. Without the delete by hand a-delete just moves.
+#   What wasn't shown is kept in <work-dir>/not-live, and after ends with it.
 # after: clones again and compares with the mirrors: every ref, HEAD, the
 #   number of objects, git fsck; the deleted ones are in neither namespace
 #   (first restoreFromTrash b-purge, and delete it for good on its page).
@@ -83,20 +83,27 @@ outcomes() {
   # (a call that stopped says no name; with no FAILED above, it was at the start of one "not tried")
   command grep "^CALL FAILED $COMPANY" "$2" || true
 }
-# How each call ended. The tail shows a call only once its session closes, up
-# to a few minutes later, a stopped one too: so wait for the calls that count
-# until nothing new came for a minute, four at most.
+# What this proof couldn't show; after names it all in its last line
+not_live() {
+  echo "NOT PROVEN LIVE: $*"
+  command grep -qxF -- "$*" "$WORK/not-live" 2>/dev/null || echo "$*" >> "$WORK/not-live"
+}
+# How each call ended. One that stopped has no answer: opadmin.sh says CALL
+# FAILED. Its CPU time only the tail knows, and that shows a call minutes
+# later, or never: so wait for all that were made, four minutes at most, and
+# say of how many it is.
 calls_ended() {
-  local n=-1 now still=0 _
-  for _ in $(seq 24); do
-    now=$(wc -l < "$WORK/cpu")
-    if [ "$now" = "$n" ]; then still=$((still + 1)); else still=0; fi
-    [ "$still" -lt 6 ] || break
-    n=$now
-    sleep 10
+  local made seen _
+  made=$(awk '{ n += $1 } END { print n + 0 }' "$WORK/calls")
+  for _ in $(seq "${TAIL_ROUNDS:-24}"); do
+    seen=$(jq -s length "$WORK/cpu")
+    [ "$seen" -lt "$made" ] || break
+    sleep "${TAIL_WAIT:-10}"
   done
-  echo "How each call ended (CPU in ms; a call gets 30,000):"
+  seen=$(jq -s length "$WORK/cpu")
+  echo "How each call ended (CPU in ms; a call gets 30,000), $seen seen of $made made:"
   jq -r '"\(.outcome) \(.cpuTime) \(.why // "")"' "$WORK/cpu"
+  [ "$seen" -ge "$made" ] || not_live "the CPU time of $((made - seen)) of $made calls (the tail didn't show them; Cloudflare's dashboard has them)"
 }
 
 fill() {
@@ -162,7 +169,10 @@ move() {
   npx wrangler tail "$WORKER" --format json 2>"$WORK/tail-errors" > >(jq -c --unbuffered 'select(.event.rpcMethod? == "reposToEu") | {outcome, cpuTime, wallTime, why: ([.exceptions[]?.message] | join("; "))}' > "$WORK/cpu") &
   TAIL=$!
   trap 'kill "$TAIL" 2>/dev/null || true' EXIT
-  sleep 15
+  sleep "${TAIL_START:-15}"
+  # (of this run: what an earlier one couldn't show stays in not-live)
+  : > "$WORK/calls"
+  export EU_CALLS="$WORK/calls"
   "$HERE/opadmin.sh" repos-eu check "$COMPANY" | tee "$WORK/check"
   command grep -q "$COMPANY--parts: .*pushes: [2-9]" "$WORK/check" || fail "parts should go in more than one push"
   command grep -q "$COMPANY--large: .* objects" "$WORK/check" || fail "large can't be read in one call"
@@ -176,6 +186,10 @@ move() {
   "$HERE/opadmin.sh" repos-eu transfer "$COMPANY" | tee "$WORK/transfer"
   echo
   outcomes "$WORK/check" "$WORK/transfer"
+  if command grep -q "^$COMPANY--a-delete:" "$WORK/check" && ! command grep -qE "^$COMPANY (moved|NOT MOVED|WAITS|goes on with) a-delete:|^to move: $COMPANY a-delete( |$)" "$WORK/transfer"; then
+    echo "The delete of a-delete came before its copy, not during it."
+    not_live "a delete during a copy"
+  fi
   echo
   calls_ended
   command grep -q "CALL FAILED" "$WORK/transfer" && fail "a call stopped: see how the calls ended above. Its repo is where it was"
@@ -186,7 +200,6 @@ move() {
   if out=$(reads small 2>&1); then fail "the old clone link of small still reads the old copy"; fi
   echo "$out" | command grep -qiE "40[134]|authentication|not found|denied|terminal prompts" || fail "no clear refusal of the old clone link"
   echo "The old clone link of small: refused"
-  [ "$(wc -l < "$WORK/cpu")" -ge 8 ] || fail "how these calls ended wasn't seen (tail: $(tail -c 300 "$WORK/tail-errors")): look it up in Cloudflare's dashboard before any other company's transfer"
   jq -se 'all(.[]; .outcome == "ok" and .cpuTime < 25000)' "$WORK/cpu" >/dev/null || fail "a call stopped, or came near its 30 seconds of CPU: lower CALL_LIMITS in repos.ts first"
 }
 
@@ -195,7 +208,8 @@ after() {
   for r in a-delete b-purge; do
     # Moved and never deleted for good: nothing to see here
     if artifacts repos get "$COMPANY--$r" --namespace "$EU" >/dev/null; then
-      echo "$r: in the EU, not deleted. NOT PROVEN LIVE: a delete during a copy, or a purge after it"
+      echo "$r: in the EU, not deleted"
+      if [ "$r" = a-delete ]; then not_live "a delete during a copy"; else not_live "a purge after the transfer"; fi
       continue
     fi
     for ns in "$OLD" "$EU"; do
@@ -211,11 +225,18 @@ after() {
     b="$WORK/before-$r" a="$WORK/after-$r"
     [ "$(git -C "$b" for-each-ref)" = "$(git -C "$a" for-each-ref)" ] || fail "$r: other refs"
     [ "$(git -C "$b" symbolic-ref HEAD)" = "$(git -C "$a" symbolic-ref HEAD)" ] || fail "$r: another default branch"
-    [ "$(git -C "$b" rev-list --all --objects | wc -l)" = "$(git -C "$a" rev-list --all --objects | wc -l)" ] || fail "$r: other objects"
+    git -C "$b" rev-list --all --objects --no-object-names | sort > "$WORK/objects-before" || fail "$r: its objects can't be listed (before)"
+    git -C "$a" rev-list --all --objects --no-object-names | sort > "$WORK/objects-after" || fail "$r: its objects can't be listed (after)"
+    cmp -s "$WORK/objects-before" "$WORK/objects-after" || fail "$r: other objects"
     git -C "$a" fsck --full --strict || fail "$r: git fsck"
     echo "$r: the same, $(git -C "$a" for-each-ref | wc -l | tr -d ' ') refs, $(git -C "$a" rev-list --all --objects | wc -l | tr -d ' ') objects"
   done
-  echo "Proven. The rest by hand: see the top of this file."
+  echo "The rest by hand: see the top of this file."
+  if [ -s "$WORK/not-live" ]; then
+    echo "The copies are the same. NOT PROVEN LIVE: $(awk 'NR > 1 { printf "; " } { printf "%s", $0 }' "$WORK/not-live")"
+  else
+    echo "Proven."
+  fi
 }
 
 STEP="${1:-}" WORK="${2:-}"
