@@ -97,6 +97,8 @@ const photo = await env.AI.run("openai/gpt-image-2", { prompt: "A white ceramic 
 return new Response(photo.image, { headers: { "content-type": photo.contentType } });
 ```
 
+Another maker's image, video and speech models don't get user, metadata, store, service_tier, safety_identifier or the prompt_cache_... fields: we leave them out, as for text, without an error.
+
 An image costs a few cents and takes 5 to 30 seconds: make it once and keep it. No pictures of real people or other brands' logos.
 
 ## Voice notes and calls (speech to text)

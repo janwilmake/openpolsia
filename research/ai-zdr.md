@@ -56,13 +56,13 @@ The gateways' own log: Cloudflare always logs a Unified Billing call, as metadat
 
 ## Setup
 
-The release itself changes nothing: the secret isn't set. So a gateway that is missing or wrong is found before any company depends on it.
+The release itself turns no zero data retention on: the secret isn't set. Two things do change at release, in every company: image, video and speech calls to other makers no longer pass on `user`, `metadata`, `store`, `service_tier`, `safety_identifier` and `prompt_cache_...` (`CHAT_DROPPED`, as text calls already did), and each call's entry in the gateway's log says `zdr: "no"`. So a gateway that is missing or wrong is found before any company depends on it.
 
 In the Cloudflare account of `AI_GATEWAY_ACCOUNT_ID`, by someone with access:
 
 1. Make the gateway `firmkit-apps-zdr`: `zdr` on, authentication on, caching off, logpush off, log classification off, no OTEL export, multi-provider routing **off** (it is on by default for new gateways). Spend limits: see below, not a copy.
 2. The token `AI_GATEWAY_TOKEN` must reach it: AI Gateway Run and Read. If it is limited to one gateway, add this one.
-3. Read the settings back: `GET /accounts/<account>/ai-gateway/gateways/firmkit-apps-zdr` must name every setting above with its value. If Cloudflare leaves one out, the code refuses: save it once by hand, and if it stays out, tell us before the secret is set. The proof script checks the same.
+3. On that day: run `node scripts/ai-zdr-list.mjs` (nothing scheduled notices a listed model that lost the mark), and compare the live catalog's ids with both lists (`unclassified()` in `app-ai-zdr-alert.ts`): an id spelled differently there goes through the ordinary gateway, without a refusal. Read the settings back: `GET /accounts/<account>/ai-gateway/gateways/firmkit-apps-zdr` must name every setting above with its value. If Cloudflare leaves one out, the code refuses: save it once by hand, and if it stays out, tell us before the secret is set. The proof script checks the same.
 4. The proof of the setting (below).
 5. Split the spend limits (below).
 6. Turn it on: `npx wrangler secret put AI_GATEWAY_ZDR_ID --env prod`, value `firmkit-apps-zdr`. Then at once the proof of our side.
