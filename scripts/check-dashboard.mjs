@@ -57,7 +57,7 @@
 //   each linked with its Official and Beta tags, one CTA; every guide's
 //   footer and the docs link it, the landing page doesn't.
 import { build } from "esbuild";
-import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync, rmSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -588,7 +588,7 @@ const ownPart = (html) => html.replace(/<header class="sh[\s\S]*?<\/header>/, ""
       "account: Connected agents near the top (id agents): Claude, Grok Bot and ChatGPT as equal options to their add pages, the address to copy, Other AIs to /agents",
       agents.includes('<div class="card" id="agents"><h2>Connected agents</h2>') &&
         agents.indexOf('id="agents"') < agents.indexOf("<h2>About you</h2>") &&
-        [...box.matchAll(/<a class="opt" href="([^"]+)">/g)].map((x) => x[1]).join() === "/add/claude,/add/grok-bot,/start/interview/chatgpt" &&
+        [...box.matchAll(/<a class="opt" href="([^"]+)"/g)].map((x) => x[1]).join() === "/add/claude,/add/grok-bot,/start/interview/chatgpt" &&
         />Claude<\/span>[\s\S]*>Grok Bot<\/span>[\s\S]*>ChatGPT<\/span>/.test(box) &&
         box.includes('<input class="url" readonly value="https://openpolsia.com/mcp"') &&
         box.includes('<a class="other" href="/agents">Other AIs</a>') &&
@@ -992,11 +992,23 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   check("guides: every title and description is the page's own", !dupTitles.length && !dupDescriptions.length, JSON.stringify([...dupTitles, ...dupDescriptions]));
 
   // Client pages
+  // Our listing in ChatGPT: its address once in the code (site-kit.ts CHATGPT_LISTING), on every page that says how to
+  // connect ChatGPT; the steps to add the server by hand only as the way out on /chatgpt and /help
+  const kit = readFileSync(join(root, "src/platform/pages/site-kit.ts"), "utf8");
+  const listing = kit.match(/CHATGPT_LISTING = [^;]*?url: "([^"]+)"/)?.[1] ?? "no listing";
+  const sources = (dir) => readdirSync(join(root, dir), { recursive: true }).map((f) => join(dir, String(f))).filter((f) => /\.(ts|html|md)$/.test(f));
+  const copies = ["src", "public", "skills"].flatMap(sources).filter((f) => readFileSync(join(root, f), "utf8").includes("plugin_asdk_app_"));
+  check("ChatGPT: our listing's address is written once, in site-kit.ts", copies.join() === join("src", "platform", "pages", "site-kit.ts"), copies.join(", "));
+  const listed = ["/chatgpt", "/dots", "/agents", "/help", "/can-chatgpt-build-a-website"];
+  check("ChatGPT: every page that says how to connect it links our listing", listing.startsWith("https://chatgpt.com/plugins/") && listed.every((p) => m.GUIDE_PAGES[p].includes(`href="${listing}"`)), listed.filter((p) => !m.GUIDE_PAGES[p].includes(`href="${listing}"`)).join(", "));
+  const byHand = Object.keys(m.GUIDE_PAGES).filter((p) => m.GUIDE_PAGES[p].includes("chatgpt.com/plugins\""));
+  check("ChatGPT: adding the server by hand only on /chatgpt and /help, never in the start flow's texts", byHand.sort().join() === "/chatgpt,/help" && !sources("src/platform/strings").some((f) => /custom MCP server/i.test(readFileSync(join(root, f), "utf8"))), byHand.join(", "));
   const refs = new Set();
   for (const g of m.CLIENT_GUIDES) {
     const html = m.GUIDE_PAGES[g.path];
     const found = [...html.matchAll(/openpolsia\.com(?:\/|%2F)mcp(?:\?|%3F)ref(?:=|%3D)([a-z0-9-]+)/g)].map((x) => x[1]);
-    check(`${g.path}: the connector URL carries ?ref=${g.ref}, no other ref`, found.length > 0 && found.every((r) => r === g.ref), found.join(", "));
+    // (Dots: only our listing in ChatGPT, whose server address is OpenAI's to call)
+    check(`${g.path}: the connector URL carries ?ref=${g.ref}, no other ref`, (found.length > 0 || (g.ref === "dots" && html.includes(listing))) && found.every((r) => r === g.ref), found.join(", "));
     check(`${g.path}: the ref is clean (mcp-oauth.ts cleanRef) and no other page's`, /^[a-z0-9-]{1,32}$/.test(g.ref) && !refs.has(g.ref));
     refs.add(g.ref);
     check(`${g.path}: links all AIs (/agents) and the capabilities`, html.includes('href="/agents"') && capPaths.every((p) => html.includes(`href="${p}"`)));
@@ -1297,15 +1309,14 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   const top3 = agents.split('<div class="grid g3 top3">')[1]?.split("</section>")[0] || "";
   const topNames = [...top3.matchAll(/<h2>([^<]+?)(?: <span|<\/h2>)/g)].map((x) => x[1]);
   check(
-    "/agents: the three AIs of /start first, as big cards in its order (Claude, Grok Bot, ChatGPT), each with its line and button; ChatGPT says it isn't in yet",
+    "/agents: the three AIs of /start first, as big cards in its order (Claude, Grok Bot, ChatGPT), each with its line and button; ChatGPT's opens our listing",
     topRefs.join() === "claude,grok-bot,chatgpt" &&
       topNames.join() === topGuides.map((g) => g?.name).join() &&
       (top3.match(/<div class="card">/g) || []).length === 3 &&
       top3.includes(`class="btn btn-ink" href="${topGuides[0].add.href}" target="_blank" rel="noopener">Add to Claude</a>`) &&
       top3.includes('class="btn btn-ink" href="/grok-bot">Add to Grok Bot</a>') &&
-      top3.includes('<span class="tag dim">In review</span>') &&
-      top3.includes("Not in ChatGPT yet.") &&
-      top3.includes('class="btn btn-line" href="/chatgpt">') &&
+      top3.includes(`class="btn btn-ink" href="${listing}" target="_blank" rel="noopener">Open in ChatGPT</a>`) &&
+      top3.includes("Listed there as Firmkit.") &&
       agents.indexOf('class="grid g3 top3"') < agents.indexOf('id="clients"'),
     topNames.join(", ")
   );

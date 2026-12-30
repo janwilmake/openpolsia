@@ -308,7 +308,7 @@ export const SIGNUP_WORDS: Record<SignupStep, [name: string, how: string, short?
   ],
   connect: [
     "Connect clicked",
-    "Of those people: funnel_event interview_connect (the /add/claude button signed in) or start_install (before 18 Dec), or an mcp_grant with ref 'interview' (Grok Bot adds it itself), before the period's end. Clicks signed out are not people: next to it."
+    "Of those people: funnel_event interview_connect (the /add/claude button or ChatGPT's tile, signed in) or start_install (before 18 Dec), or an mcp_grant with ref 'interview' (Grok Bot adds it itself), before the period's end. Clicks signed out are not people: next to it."
   ],
   plan: [
     "Plan pasted",
@@ -342,9 +342,9 @@ export function signupFunnelSection(r: SignupFunnelReport | null, days = PERIOD)
   const sub: Partial<Record<SignupStep, [text: string, how: string]>> = {
     seen: [`by a person${r.peopleFrom ? `, since ${r.peopleFrom}` : ""} · all page loads ${r.loads}`, "All page loads: start_count step 'seen', everything that opens the page with a browser's headers. Most are scripts: it loads, and nobody touches it."],
     signedUp: [`via /start ${r.signUpBy.start} · via the AI sign-in ${r.signUpBy.aiSignIn}`, "Via the AI sign-in: signup_source.mcp_client set, the account made on the sign-in page an AI's connect (OAuth) opened, same exclusions. Not in the steps below: they skip the interview. Missed when the sign-in link opened in another browser (no source cookie)."],
-    interview: [by(r.interviewBy, "other (old)") + ` · ChatGPT ${r.chatgpt.tapped} (${r.chatgpt.only} no other AI)`, "ChatGPT: tapped it on the interview page, which says it isn't there yet (from 20 Dec); not in the step's number. People per AI they tapped; someone who tapped both is in both. Other (old): an AI chosen on /start/ai before 18 Dec."],
+    interview: [by(r.interviewBy, "other (old)") + ` · ChatGPT ${r.chatgpt.tapped} (${r.chatgpt.only} no other AI)`, "ChatGPT: tapped it on the interview page, which opens our listing there (before 30 Dec: said it isn't there yet); not in the step's number, but counted as a connect click since. People per AI they tapped; someone who tapped both is in both. Other (old): an AI chosen on /start/ai before 18 Dec."],
     read: [by(r.readBy, "other"), "People per AI from the fetch's user agent; one read by two is in both. Other: no AI named (Grok, another AI, or the founder opening the link)."],
-    connect: [`+${r.connectSignedOut} signed out · /add seen ${r.addSeen}`, "Clicks and views, not people: start_count 'connector' claude (the /add/claude button clicked signed out) and page (/add/claude opened by a person), summed per day."]
+    connect: [`+${r.connectSignedOut} signed out · /add seen ${r.addSeen}`, "Clicks and views, not people: start_count 'connector' claude and chatgpt (the /add/claude button or ChatGPT's tile clicked signed out) and page (/add/claude opened by a person), summed per day."]
   };
   const rows = r.steps
     .map((s) => {
