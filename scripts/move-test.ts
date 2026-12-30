@@ -1387,6 +1387,32 @@ await test("the company DO: its repos (each with the app whose folder it mirrors
     await doReq(d, "/nothing-here", "GET");
     await settle();
     assert.deepEqual(docs(), [n + 1]);
+    // The company's own skills (skill-index.ts): written when a document under skills/ or the slug changed, only then
+    if (!q(`SELECT 1 FROM sqlite_master WHERE name = 'company_skill'`).length) main.exec(readFileSync(join(ROOT, "migrations/0186_company_skills.sql"), "utf8"));
+    const skills = () => q(`SELECT files FROM company_skill WHERE company_id = 'r1' ORDER BY name`).map((r) => JSON.parse(r.files)[0].as);
+    const visit = async (o: ReturnType<typeof makeDO>) => {
+      await doReq(o.d, "/nothing-here", "GET");
+      while (o.waits.length) await Promise.all(o.waits.splice(0));
+    };
+    st.sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('sk', 'skills/tone/SKILL.md', ?, ?)", "---\ndescription: How we write.\n---\n", now);
+    const o = makeDO(st);
+    await visit(o);
+    const slug = st.kv.get("companySlug") as string;
+    assert.deepEqual(skills(), [`${slug}-tone`]);
+    const was = batches;
+    await visit(o);
+    await visit(makeDO(st));
+    assert.equal(batches, was, "unchanged: not written again");
+    // Indexed before the slug was in the gate (until 30 Dec 2026): again, with the same documents
+    await st.put({ skillGate: "sk:1" });
+    main.exec(`UPDATE company_skill SET files = '[]' WHERE company_id = 'r1'`);
+    await visit(makeDO(st));
+    assert.deepEqual(skills(), [`${slug}-tone`]);
+    // Another slug: under that name
+    await st.put({ companySlug: "renamed" });
+    await visit(o);
+    assert.deepEqual(skills(), ["renamed-tone"]);
+    await st.put({ companySlug: slug });
   } finally {
     (DB as any).batch = batch;
   }
@@ -1397,6 +1423,7 @@ await test("the company DO: its repos (each with the app whose folder it mirrors
   await settle();
   assert.deepEqual(rows(), [], "a deleted company's repos go from D1");
   assert.deepEqual(apps(), [], "and its apps");
+  assert.deepEqual(q(`SELECT name FROM company_skill WHERE company_id = 'r1'`), [], "and its skills");
 });
 
 await test("a deleted company with more app objects than one invocation wipes: only their list stays, and the alarm finishes it", async () => {
