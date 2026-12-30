@@ -14,7 +14,7 @@ const [url, n = "1"] = process.argv.slice(2);
 if (!url) { console.error("node scripts/pageload.mjs <url> [loads]"); process.exit(1); }
 const home = mkdtempSync(join(tmpdir(), "pageload-"));
 const port = 9300 + Math.floor(Math.random() * 500);
-const p = spawn(process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", ["--headless=new", "--disable-gpu", "--no-first-run", `--remote-debugging-port=${port}`, `--user-data-dir=${home}`, "--window-size=1280,900", "about:blank"], { stdio: "ignore" });
+const p = spawn(process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", ["--headless=new", "--use-mock-keychain", "--disable-gpu", "--no-first-run", `--remote-debugging-port=${port}`, `--user-data-dir=${home}`, "--window-size=1280,900", "about:blank"], { stdio: "ignore" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let t; for (let i = 0; i < 50 && !t; i++) { await sleep(200); t = await fetch(`http://127.0.0.1:${port}/json`).then((r) => r.json()).then((l) => l.find((x) => x.type === "page")).catch(() => null); }
 if (!t) { p.kill(); throw new Error("Chrome did not start"); }

@@ -1700,7 +1700,7 @@ await test("the drop zone's view in headless Chrome: files over 25 MB straight t
   await new Promise<void>((ok) => host.listen(0, "127.0.0.1", ok));
   const dir = mkdtempSync(join(tmpdir(), "op-dz-"));
   const profile = join(dir, "profile");
-  const proc = spawn(chrome, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", ...(process.platform === "linux" ? ["--no-sandbox"] : []), "about:blank"], { stdio: "ignore" });
+  const proc = spawn(chrome, ["--headless=new", "--use-mock-keychain", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", ...(process.platform === "linux" ? ["--no-sandbox"] : []), "about:blank"], { stdio: "ignore" });
   let ws: WebSocket | null = null;
   try {
     let port = "";
