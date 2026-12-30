@@ -1199,7 +1199,7 @@ function agentRows(grants: GrantListItem[]): string {
  *  /start's three AIs to add (first-run-pages.ts), the address to copy,
  *  Other AIs (/agents), and the connected ones with Revoke */
 function agentsCard(brand: Brand, grants: GrantListItem[]): string {
-  return `<div class="card" id="agents"><h2>Connected agents</h2><div class="connect"><ul class="opts ais">${startAiOptions({ href: startAiAddPath })}</ul><input class="url" readonly value="${escapeHtml(brandText(MCP_ADDRESS, brand))}" aria-label="MCP address" onfocus="this.select()"><a class="other" href="/agents">Other AIs</a></div><ul class="rows agents">${agentRows(grants)}</ul></div>`;
+  return `<div class="card" id="agents"><h2>Connected agents</h2><div class="connect"><ul class="opts ais">${startAiOptions({ href: startAiAddPath, newTab: ["chatgpt"] })}</ul><input class="url" readonly value="${escapeHtml(brandText(MCP_ADDRESS, brand))}" aria-label="MCP address" onfocus="this.select()"><a class="other" href="/agents">Other AIs</a></div><ul class="rows agents">${agentRows(grants)}</ul></div>`;
 }
 
 /** Who the founder is (founder-intro.ts): their words and links, escaped;

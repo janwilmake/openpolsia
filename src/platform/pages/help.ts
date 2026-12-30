@@ -17,7 +17,7 @@ import { CLAUDE_CONNECTORS_URL } from "./clients";
 import { CONFIRM_STILL } from "./account-pages";
 import { BY_NAME, LINKS } from "./routines-button";
 import { GET_PAID_PATH } from "../founder-step";
-import { MCP_URL, SITE, appLd, claudeAddUrl, esc, faqLd, icon, page, plain, urlFor } from "./site-kit";
+import { CHATGPT_LISTING, MCP_URL, SITE, appLd, claudeAddUrl, esc, faqLd, icon, page, plain, urlFor } from "./site-kit";
 
 export const HELP_PATH = "/help";
 /** Where "Still stuck?" is counted (help-count.ts) */
@@ -35,11 +35,15 @@ const out = (href: string, text: string, cls = "") => `<a${cls ? ` class="${cls}
 const button = (href: string, text: string) => out(href, text, "btn btn-ink");
 const copy = (text: string, label = "Copy") => `<div class="cp"><pre>${esc(text)}</pre><button type="button" class="btn btn-line">${label}</button></div>`;
 
+/** In ChatGPT we have the listing's name */
+const named = (ai: HelpAi, text: string): string => (ai === "chatgpt" ? text.replaceAll("OpenPolsia", CHATGPT_LISTING.name) : text);
+
 /** "Send this": the AI opened with it where a link can, else to copy */
-function say(ai: HelpAi, message: string, label: string): string {
+function say(ai: HelpAi, text: string, label: string): string {
+  const message = named(ai, text);
   const url = opener(ai, message);
   if (url) return `${button(url, `${label} in ${HELP_AIS[ai]}`)}<q>${esc(message)}</q>`;
-  return `${ai === "chatgpt" ? "In a chat, type <strong>@</strong>, pick OpenPolsia and send:" : "Send this to your AI:"}${copy(message)}`;
+  return `${ai === "chatgpt" ? `In a chat, type <strong>@</strong>, pick ${CHATGPT_LISTING.name} and send:` : "Send this to your AI:"}${copy(message)}`;
 }
 
 /** What an admin gets: to copy, or to send on as an email */
@@ -63,9 +67,9 @@ In the team dashboard, open Plugins & MCPs and allow this server: ${MCP_URL}
 ${CAN}`,
   chatgpt: `Hi, can you let us use OpenPolsia in ChatGPT? You need to be an admin or owner.
 
-1. Open https://chatgpt.com/plugins and click + → Add custom MCP server. Address: ${MCP_URL} Authentication: OAuth.
-2. Publish it: Admin Console → Plugins → Manage Legacy Apps → Drafts → Publish.
-3. Is a tool missing later? Refresh its tools there.
+1. Open its plugin and allow it for us. It's listed as ${CHATGPT_LISTING.name}: ${CHATGPT_LISTING.url}
+2. Not possible there? Add it yourself: open https://chatgpt.com/plugins and click + → Add custom MCP server. Address: ${MCP_URL} Authentication: OAuth. Then publish it: Admin Console → Plugins → Manage Legacy Apps → Drafts → Publish.
+3. Added it yourself and a tool is missing later? Refresh its tools there.
 
 ${CAN}`,
   other: `Hi, can you allow OpenPolsia in our AI? It's a connector (a remote MCP server), with OAuth sign-in: ${MCP_URL}
@@ -99,9 +103,9 @@ export const HELP_STOPS: HelpStop[] = [
       ],
       "grok-bot": [`Send this to your Bot:${copy(`Add this MCP server: ${urlFor("help")}`)}`, "Tap <strong>Authorize</strong> on its card within 10 minutes.", "Sign in, <strong>Allow</strong>."],
       chatgpt: [
-        `On a computer: ${out("https://chatgpt.com/plugins", "ChatGPT's plugins")}, <strong>+</strong>, <strong>Add custom MCP server</strong>.`,
-        `Choose <strong>OAuth</strong> and paste:${copy(urlFor("help"))}`,
-        'For Business, Enterprise or Edu: <a href="#admin">your admin adds it</a>. Another plan? Use Claude.'
+        `${button(CHATGPT_LISTING.url, "Open in ChatGPT")}<span>On a computer. It's listed as <strong>${CHATGPT_LISTING.name}</strong>.</span>`,
+        "<strong>Connect</strong>, sign in with the email you use here, <strong>Allow</strong>.",
+        `Can't connect it there? At work, <a href="#admin">ask your admin</a>. Or ${out("https://chatgpt.com/plugins", "add it yourself")}: <strong>+</strong>, <strong>Add custom MCP server</strong>, <strong>OAuth</strong>, and paste:${copy(urlFor("help"))}`
       ],
       other: [`Find your AI: <a href="/agents">the steps for each</a>.`, `Asked for an address? Paste:${copy(urlFor("help"))}`, "Sign in, <strong>Allow</strong>."]
     }
@@ -112,7 +116,7 @@ export const HELP_STOPS: HelpStop[] = [
     see: "Your AI waits until you ask for something.",
     steps: all((ai) => [
       say(ai, "Use OpenPolsia: show me my companies and what to do next.", "Start"),
-      ai === "claude" ? "No answer from OpenPolsia? In the chat: <strong>+</strong>, <strong>Connectors</strong>, turn it on." : "Does it ask to use OpenPolsia? Allow it.",
+      ai === "claude" ? "No answer from OpenPolsia? In the chat: <strong>+</strong>, <strong>Connectors</strong>, turn it on." : named(ai, "Does it ask to use OpenPolsia? Allow it."),
       'Still nothing? Start a new chat. At work, ask <a href="#admin">your admin</a>.'
     ])
   },
@@ -161,7 +165,7 @@ export const HELP_STOPS: HelpStop[] = [
         ai === "claude"
           ? `Done? ${out(CLAUDE_CONNECTORS_URL, "Open your connectors")}, <strong>Connect</strong>.`
           : ai === "chatgpt"
-            ? "Done? <strong>Plugins</strong>, OpenPolsia, <strong>Connect</strong>."
+            ? `Done? ${out(CHATGPT_LISTING.url, "Open the plugin")}, <strong>Connect</strong>.`
             : 'Done? <a href="#connect">Connect it</a>.',
         ...(ai === "claude" ? ['Then <a href="#asks">set Always allow</a> for yourself too.'] : [])
       ];

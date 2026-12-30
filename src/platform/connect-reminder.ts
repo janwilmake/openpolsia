@@ -7,8 +7,8 @@
 // connect for: the step is the interview page itself (19 Dec: 5 of the 6
 // founders who tapped an AI's button had no read).
 //
-// Who: a signed-in account with an interview_ai or interview_connect event
-// (funnel_event) or a first_plan, no connection (mcp_grant, but agent
+// Who: a signed-in account with an interview_ai or Claude's interview_connect
+// event (funnel_event; ChatGPT's tile opens our listing, with no plan in a chat) or a first_plan, no connection (mcp_grant, but agent
 // trials and connection tokens), the last of those at least REMIND_AFTER_MS
 // (24 h) and at most REMIND_WINDOW_MS (7 days) ago. As connect-welcome.ts:
 // a verified address, not a placeholder or eval account, no company of their
@@ -119,12 +119,12 @@ export async function sendConnectReminders(env: Pick<Env, "DB" | "RESEND_API_KEY
       await env.DB.prepare(
         `WITH last AS (
            SELECT user_id, MAX(at) AS at FROM (
-             SELECT user_id, last_at AS at FROM funnel_event WHERE kind IN ('interview_ai', 'interview_connect')
+             SELECT user_id, last_at AS at FROM funnel_event WHERE kind = 'interview_ai' OR (kind = 'interview_connect' AND feature = 'claude')
              UNION ALL SELECT user_id, updated_at AS at FROM first_plan
            ) GROUP BY user_id
          )
          SELECT l.user_id, u.email, u.brand, COALESCE(pc.lang, sf.lang) AS lang, EXISTS (SELECT 1 FROM first_plan p WHERE p.user_id = l.user_id) AS has_plan,
-                EXISTS (SELECT 1 FROM funnel_event f WHERE f.user_id = l.user_id AND f.kind = 'interview_connect') AS in_chat,
+                EXISTS (SELECT 1 FROM funnel_event f WHERE f.user_id = l.user_id AND f.kind = 'interview_connect' AND f.feature = 'claude') AS in_chat,
                 EXISTS (SELECT 1 FROM funnel_event f WHERE f.user_id = l.user_id AND f.kind = 'start_fetched' AND (f.feature != 'other'
                   OR EXISTS (SELECT 1 FROM funnel_event g WHERE g.user_id = l.user_id AND g.kind = 'interview_ai' AND g.feature = 'grok-bot'))) AS was_read
            FROM last l JOIN "user" u ON u.id = l.user_id LEFT JOIN plan_mail_code pc ON pc.user_id = l.user_id LEFT JOIN start_flow sf ON sf.user_id = l.user_id
